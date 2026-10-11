@@ -45,11 +45,11 @@ function batch(count, start = 1) {
 							...msg.options,
 							apply(state, cmd, ctx) {
 								if (cmd.append) authority.enqueue(ctx.key, cmd.append);
-								if (cmd.failOnce && !failed.has(cmd.label)) { failed.add(cmd.label); throw new Error('apply failed once'); }
 								ctx.emitEvent('applied', cmd.label);
+								if (cmd.failOnce && !failed.has(cmd.label)) { failed.add(cmd.label); throw new Error('apply failed once'); }
 								return { x: state.x + cmd.dx, trail: [...state.trail, cmd.label] };
 							},
-							onMissing: msg.missing ? state => ({ x: state.x + 10, trail: [...state.trail, 'missing'] }) : undefined
+							onMissing: msg.missing ? (state, lastCommand) => ({ x: state.x + 10, trail: [...state.trail, msg.missing === 'lastCommand' ? lastCommand?.label : 'missing'] }) : undefined
 						});
 						result = { configured: true };
 					} catch (error) { result = { error: error.message }; }
@@ -63,6 +63,7 @@ function batch(count, start = 1) {
 					for (const ack of tick.acks) platform.send(ack.ws, 'smooth', 'ack', { key: ack.key, id: ack.id, state: ack.state });
 					result = {
 						idle: tick.idle,
+						eventKeys: tick.events.map(event => event.key),
 						acks: tick.acks.map(({ key, id, state }) => ({ key, id, state })),
 						updates: tick.updates.map(({ key, state, commanded }) => ({ key, state, commanded })),
 						events: tick.events.map(({ data, commanded }) => ({ data, commanded }))
@@ -175,6 +176,54 @@ function batch(count, start = 1) {
 		const retry = await command(client, 'tick');
 		expect(retry.acks[0]).toMatchObject({ id: 2, state: { x: 2, trail: [1, 2] } });
 		expect((await command(client, 'tick')).acks[0]).toMatchObject({ id: 3, state: { x: 3, trail: [1, 2, 3] } });
+	});
+
+	for (const options of [{}, { maxCommandsPerTick: 2 }]) {
+		it('commits command metadata only with the full successful prefix: ' + JSON.stringify(options), async () => {
+			const client = await connect();
+			await command(client, 'configure', { options });
+			await command(client, 'join', { key: 'a' });
+			await command(client, 'queue', { key: 'a', commands: batch(1) });
+			await command(client, 'tick');
+			const commands = batch(2, 2); commands[1].cmd.failOnce = true;
+			await command(client, 'queue', { key: 'a', commands });
+			expect((await command(client, 'tick')).error).toBe('apply failed once');
+			expect(await command(client, 'join', { key: 'a' })).toMatchObject({ state: { x: 1, trail: [1] }, lastAckedId: 1 });
+			const retried = await command(client, 'tick');
+			expect(retried.acks[0]).toMatchObject({ id: 3, state: { x: 3, trail: [1, 2, 3] } });
+			expect(retried.events.map(event => event.data)).toEqual([2, 3]);
+			expect(retried.eventKeys).toEqual(['2:0', '3:0']);
+		});
+
+		it('retains the last committed command for onMissing after a failed prefix: ' + JSON.stringify(options), async () => {
+			const client = await connect();
+			await command(client, 'configure', { options, missing: 'lastCommand' });
+			await command(client, 'join', { key: 'a' });
+			await command(client, 'queue', { key: 'a', commands: batch(1) });
+			await command(client, 'tick');
+			const commands = batch(2, 2); commands[1].cmd.failOnce = true;
+			await command(client, 'queue', { key: 'a', commands });
+			expect((await command(client, 'tick')).error).toBe('apply failed once');
+			const replacement = await connect();
+			await command(replacement, 'join', { key: 'a' });
+			const missing = await command(replacement, 'tick');
+			expect(missing.updates[0].state).toEqual({ x: 11, trail: [1, 1] });
+		});
+	}
+
+	it('discards scratch events when an injected command throws before its state commits', async () => {
+		const client = await connect();
+		await command(client, 'configure', { options: {} });
+		await command(client, 'join', { key: 'a' });
+		await command(client, 'inject', { key: 'a', command: { dx: 10, label: 'one' } });
+		await command(client, 'inject', { key: 'a', command: { dx: 20, label: 'two', failOnce: true } });
+		expect((await command(client, 'tick')).error).toBe('apply failed once');
+		expect(await command(client, 'join', { key: 'a' })).toMatchObject({ state: { x: 0, trail: [] }, lastAckedId: 0 });
+		const retried = await command(client, 'tick');
+		expect(retried.acks).toEqual([]);
+		expect(retried.updates[0]).toMatchObject({ state: { x: 30, trail: ['one', 'two'] }, commanded: false });
+		expect(retried.events).toEqual([{ data: 'one', commanded: false }, { data: 'two', commanded: false }]);
+		expect(retried.eventKeys).toEqual(['-1:0', '-2:0']);
 	});
 
 	it('keeps queueCap as the drop point when a failing callback also appends commands', async () => {

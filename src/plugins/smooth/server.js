@@ -295,6 +295,7 @@ export function createSmoothAuthority(options) {
 				let commanded = false;
 				if (e.queue.length > 0) {
 					let s = e.state;
+					let lastAckedId, lastCommand;
 					// The default keeps its dynamic full-drain behavior. A bounded
 					// tick owns its prefix before apply can enqueue more work, so
 					// queueCap eviction can only change the waiting tail.
@@ -306,8 +307,8 @@ export function createSmoothAuthority(options) {
 							currentId = c.id;
 							eventOrdinal = 0;
 							s = apply(s, c.cmd, ctx);
-							e.lastAckedId = c.id;
-							e.lastCommand = c.cmd;
+							lastAckedId = c.id;
+							lastCommand = c.cmd;
 							for (let j = 0; j < eventSink.length; j++) {
 								const ev = eventSink[j];
 								events.push({ type: ev.type, key: ev.key, data: ev.data, id: ev.id, opts: ev.opts, ws: e.ws, commanded: true });
@@ -315,6 +316,7 @@ export function createSmoothAuthority(options) {
 							eventSink.length = 0;
 						}
 					} catch (error) {
+						eventSink.length = 0;
 						if (queue !== e.queue) {
 							// State is committed only after the whole prefix succeeds.
 							// Restore it for retry, subject to the usual drop-oldest cap;
@@ -327,6 +329,8 @@ export function createSmoothAuthority(options) {
 					}
 					if (queue === e.queue) e.queue.length = 0;
 					e.state = s;
+					e.lastAckedId = lastAckedId;
+					e.lastCommand = lastCommand;
 					e.active = true;
 					commanded = true;
 				} else if (e.active && onMissing) {
@@ -347,17 +351,22 @@ export function createSmoothAuthority(options) {
 				let injected = false;
 				if (e.serverQueue !== undefined && e.serverQueue.length > 0) {
 					let s = e.state;
-					for (let i = 0; i < e.serverQueue.length; i++) {
-						const c = e.serverQueue[i];
-						rng.reseed(c.id);
-						currentId = c.id;
-						eventOrdinal = 0;
-						s = apply(s, c.cmd, ctx);
-						for (let j = 0; j < eventSink.length; j++) {
-							const ev = eventSink[j];
-							events.push({ type: ev.type, key: ev.key, data: ev.data, id: ev.id, opts: ev.opts, ws: e.ws, commanded: false });
+					try {
+						for (let i = 0; i < e.serverQueue.length; i++) {
+							const c = e.serverQueue[i];
+							rng.reseed(c.id);
+							currentId = c.id;
+							eventOrdinal = 0;
+							s = apply(s, c.cmd, ctx);
+							for (let j = 0; j < eventSink.length; j++) {
+								const ev = eventSink[j];
+								events.push({ type: ev.type, key: ev.key, data: ev.data, id: ev.id, opts: ev.opts, ws: e.ws, commanded: false });
+							}
+							eventSink.length = 0;
 						}
+					} catch (error) {
 						eventSink.length = 0;
+						throw error;
 					}
 					e.serverQueue.length = 0;
 					e.state = s;
