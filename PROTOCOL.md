@@ -1473,8 +1473,9 @@ Each stream record is:
   subscriber is larger than it may emit, and MUST NOT reset that subscriber's
   lane for it, as section 14.3 handles an over-size datagram. A `game.fanout:1`
   record left undelivered this way is a dropped frame for section 6.7. The room
-  `seq` advances regardless, so the gap is visible. Recovery of such an event
-  follows the truncation rule above. A `batch` record (section 3.3) is one
+  `seq` advances regardless, but the undelivered event is lost for that
+  subscriber. No gap signal is sent, and later received events can advance
+  the client's resume offset past the loss. A `batch` record (section 3.3) is one
   message on the wire, but which events share one is the server's own choice, so
   a server MUST NOT form one larger than it may emit: an event larger than the
   sender may emit goes out as a bare data-event in its place and is judged as
@@ -1847,8 +1848,8 @@ only where 15.1 withholds it (a `batch` record that would have carried only
 withheld events included), cuts it from a `__replay:{topic}` recovery, drops the
 `end` of a cut gap-fill whose standalone `truncated` came first, or does not
 deliver it, and such a message never enters the send queue: 15.1's truncation
-signals the gaps that withheld frames and cut messages leave, the room `seq`
-shows the gap an undelivered `game` event leaves, and a withheld or undelivered
+signals the gaps that withheld frames and cut messages leave, an undelivered
+`game` event is lost without a gap signal, and a withheld or undelivered
 `0x03` record degrades a capability or a room only as 15.1 says.
 
 Bytes sent but not yet acknowledged are a separate store: a peer that grants

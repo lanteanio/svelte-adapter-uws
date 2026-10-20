@@ -1271,7 +1271,7 @@ describe('WebTransport reliable-stream carriage', () => {
 		expect(flatProtocol).toContain('only the gap-fill, and what the server writes for a topic while a recovery window for it is open, differ, by 15.1\'s rule for a message larger than its sender may emit.');
 		expect(flatProtocol).toContain('a signalled `RECORD_TOO_LARGE` here (15.1\'s two exceptions aside)');
 		expect(root.description).toContain('rather than emitting, dropping, or splitting it, except that a recovery answers with truncation and withholds a topic\'s sequenced frames from the first over-bound one while a recovery window for it is open (PROTOCOL.md 15.1), and a live relayed game event outside a recovery window for its room is not delivered');
-		expect(flatProtocol).toContain('15.1\'s truncation signals the gaps that withheld frames and cut messages leave, the room `seq` shows the gap an undelivered `game` event leaves, and a withheld or undelivered `0x03` record degrades a capability or a room only as 15.1 says.');
+		expect(flatProtocol).toContain('15.1\'s truncation signals the gaps that withheld frames and cut messages leave, an undelivered `game` event is lost without a gap signal, and a withheld or undelivered `0x03` record degrades a capability or a room only as 15.1 says.');
 		expect(flatProtocol).toContain('`truncated:true` means the history from the requested point could not be delivered whole: the buffer was trimmed past it (the in-memory backend inlines truncation here), or on section 15\'s stream a message was too large to carry. |');
 		// A relayed game event too large for the lane is loss, as the datagram
 		// carriage of the same lane already treats it - never a reset, and never a
@@ -1282,7 +1282,7 @@ describe('WebTransport reliable-stream carriage', () => {
 		expect(flatProtocol).toContain('This binding leaves out a message the server would otherwise write only where 15.1 withholds it (a `batch` record that would have carried only withheld events included), cuts it from a `__replay:{topic}` recovery, drops the `end` of a cut gap-fill whose standalone `truncated` came first, or does not deliver it, and such a message never enters the send queue');
 		expect(flatProtocol).toContain('resets its lane with the same code (15.1), as does a server whose recovery hold outlasts its bound (15.1).');
 		expect(flatProtocol).toContain('the server MUST NOT deliver a relayed event whose fan-out to a stream subscriber is larger than it may emit, and MUST NOT reset that subscriber\'s lane for it, as section 14.3 handles an over-size datagram');
-		expect(flatProtocol).toContain('The room `seq` advances regardless, so the gap is visible. Recovery of such an event follows the truncation rule above');
+		expect(flatProtocol).toContain('The room `seq` advances regardless, but the undelivered event is lost for that subscriber. No gap signal is sent, and later received events can advance the client\'s resume offset past the loss.');
 		expect(flatProtocol).toContain('An envelope that exceeds the session\'s maximum datagram size is not delivered to that session');
 		// Every sentence of the bullet that states the sender rule and its two exceptions.
 		expect(bulletAt('- **A sender MUST NOT emit a record whose'), '15.1 sender bullet').toBe([
@@ -1295,8 +1295,8 @@ describe('WebTransport reliable-stream carriage', () => {
 			'On this carriage truncation therefore also covers history the server holds but cannot carry; 8.1\'s client action applies as written.',
 			'The second exception is live delivery on the relayed `game` lane (section 3.10) while no recovery window for its room is open, because its WebTransport carriage already treats an over-size event as loss: the server MUST NOT deliver a relayed event whose fan-out to a stream subscriber is larger than it may emit, and MUST NOT reset that subscriber\'s lane for it, as section 14.3 handles an over-size datagram.',
 			'A `game.fanout:1` record left undelivered this way is a dropped frame for section 6.7.',
-			'The room `seq` advances regardless, so the gap is visible.',
-			'Recovery of such an event follows the truncation rule above.',
+			'The room `seq` advances regardless, but the undelivered event is lost for that subscriber.',
+			'No gap signal is sent, and later received events can advance the client\'s resume offset past the loss.',
 			'A `batch` record (section 3.3) is one message on the wire, but which events share one is the server\'s own choice, so a server MUST NOT form one larger than it may emit: an event larger than the sender may emit goes out as a bare data-event in its place and is judged as above, so no event queued after it goes out in an earlier record.'
 		].join(' '));
 		const binding = flatProtocol.slice(flatProtocol.indexOf('## 15. '), flatProtocol.indexOf('## Appendix A.'));
@@ -1814,6 +1814,14 @@ describe('WebTransport reliable-stream carriage', () => {
 			'a relayed game event dropped for a room with no window while another room has one': (c) => recovering(c).length === 1 && !c.thenResets &&
 				overBound(c).some((m) => m.relayedGame && m.kind === 'text' && !recovering(c)[0].recovers.includes(m.frame.topic) && c.transcript.indexOf(m) > c.transcript.indexOf(recovering(c)[0]) && c.transcript.indexOf(m) < answerAt(c, recovering(c)[0])),
 			'a relayed game event dropped with no request in flight': (c) => requests(c).length === 0 && overBound(c).some((m) => m.relayedGame && m.kind === 'text') && !c.thenResets,
+			'a later resume starts after a lost relayed game event': (c) => {
+				const request = recovering(c)[0];
+				return recovering(c).length === 1 && request.client.type === 'resume' && !c.thenResets &&
+					overBound(c).some((m) => m.relayedGame && c.transcript.indexOf(m) < c.transcript.indexOf(request) &&
+						request.client.lastSeenSeqs[m.frame.topic] > m.frame.seq &&
+						c.written.some((w) => w.frame?.topic === m.frame.topic && w.frame.seq === request.client.lastSeenSeqs[m.frame.topic])) &&
+					!c.written.some((m) => m.frame?.event === 'gap' || m.frame?.event === 'truncated');
+			},
 			'a relayed game event withheld inside a window': (c) => recovering(c).length === 1 && oneOverInsideWindow(c) && c.transcript[firstOver(c)]?.relayedGame === true && c.transcript[firstOver(c)].kind === 'text' && truncatedCount(c) === 1,
 			'a relayed game event dropped during a replay': (c) => replays(c).length === 1 && !c.thenResets &&
 				overBound(c).some((m) => m.relayedGame && m.frame?.topic === replays(c)[0].topic && c.transcript.indexOf(m) > c.transcript.findIndex((e) => e.client === replays(c)[0]) &&
@@ -1990,7 +1998,7 @@ describe('WebTransport reliable-stream carriage', () => {
 			'Recoverable topics then resume on a new connection by section 15.5; non-recoverable topics re-snapshot as section 7 already requires.',
 			'The datagram lane may continue after the reset.',
 			'While the lane is open it MUST NOT drop that record or any queued record, or spill into a second stream; section 6.4\'s drop under backpressure does not apply on this carriage.',
-			'This binding leaves out a message the server would otherwise write only where 15.1 withholds it (a `batch` record that would have carried only withheld events included), cuts it from a `__replay:{topic}` recovery, drops the `end` of a cut gap-fill whose standalone `truncated` came first, or does not deliver it, and such a message never enters the send queue: 15.1\'s truncation signals the gaps that withheld frames and cut messages leave, the room `seq` shows the gap an undelivered `game` event leaves, and a withheld or undelivered `0x03` record degrades a capability or a room only as 15.1 says.'
+			'This binding leaves out a message the server would otherwise write only where 15.1 withholds it (a `batch` record that would have carried only withheld events included), cuts it from a `__replay:{topic}` recovery, drops the `end` of a cut gap-fill whose standalone `truncated` came first, or does not deliver it, and such a message never enters the send queue: 15.1\'s truncation signals the gaps that withheld frames and cut messages leave, an undelivered `game` event is lost without a gap signal, and a withheld or undelivered `0x03` record degrades a capability or a room only as 15.1 says.'
 		].join(' '));
 	});
 

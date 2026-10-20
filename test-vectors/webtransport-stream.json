@@ -939,7 +939,7 @@
       ]
     },
     {
-      "reason": "an over-bound relayed game event while no recovery window for its room is open is not delivered and does not reset the lane; the room seq shows the gap",
+      "reason": "an over-bound relayed game event while no recovery window for its room is open is not delivered and does not reset the lane; the event is lost without a gap signal",
       "transcript": [
         {"kind":"text","frame":{"topic":"room:1","event":"move","data":{"n":5},"seq":5},"relayedGame":true},
         {"kind":"text","length":1048577,"frame":{"topic":"room:1","event":"move","seq":6},"overBound":true,"relayedGame":true},
@@ -948,6 +948,23 @@
       "written": [
         {"kind":"text","frame":{"topic":"room:1","event":"move","data":{"n":5},"seq":5},"relayedGame":true},
         {"kind":"text","frame":{"topic":"room:1","event":"move","data":{"n":7},"seq":7},"relayedGame":true}
+      ]
+    },
+    {
+      "reason": "a lost relayed game event is not recovered when a later received event advances the resume offset past it",
+      "transcript": [
+        {"kind":"text","frame":{"topic":"room:1","event":"move","data":{"n":5},"seq":5},"relayedGame":true},
+        {"kind":"text","length":1048577,"frame":{"topic":"room:1","event":"move","seq":6},"overBound":true,"relayedGame":true},
+        {"kind":"text","frame":{"topic":"room:1","event":"move","data":{"n":7},"seq":7},"relayedGame":true},
+        {"client":{"type":"resume","sessionId":"00000000-0000-4000-8000-000000000001","lastSeenSeqs":{"room:1":7},"lastSeenEpochs":{"room:1":7}},"recovers":["room:1"]},
+        {"kind":"text","frame":{"topic":"room:1","event":"move","data":{"n":8},"seq":8}},
+        {"kind":"text","frame":{"type":"resumed"},"answers":3}
+      ],
+      "written": [
+        {"kind":"text","frame":{"topic":"room:1","event":"move","data":{"n":5},"seq":5},"relayedGame":true},
+        {"kind":"text","frame":{"topic":"room:1","event":"move","data":{"n":7},"seq":7},"relayedGame":true},
+        {"kind":"text","frame":{"topic":"room:1","event":"move","data":{"n":8},"seq":8}},
+        {"kind":"text","frame":{"type":"resumed"},"answers":3}
       ]
     },
     {
