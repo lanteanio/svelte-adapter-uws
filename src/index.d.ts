@@ -1072,7 +1072,7 @@ export interface WebSocketOptions {
 			 * template: '<!doctype html><html lang="en" dir="ltr"><head>' +
 			 *   '<title>Please wait</title></head><body><main><h1>Server at capacity</h1>' +
 			 *   '<p role="status" aria-live="polite" aria-atomic="true">' +
-			 *   'About {{queueDepth}} browsers are waiting.</p>' +
+			 *   'Waiting for a free slot. Recent availability checks: {{queueDepth}}.</p>' +
 			 *   '<form method="get"><button type="submit">Try again</button></form>' +
 			 *   '</main></body></html>'
 			 * ```
@@ -1155,7 +1155,7 @@ export interface WebSocketOptions {
 	 * - `ws_connection_headroom` - remaining reserved-or-live connection
 	 *   permits (gauge). Registered only when `maxConnections` is enabled
 	 *   and updated on each permit acquire/release.
-	 * - `waiting_room_queue_depth` - clients polling the waiting room
+	 * - `waiting_room_queue_depth` - recent waiting-room poll requests, including repeats
 	 *   (gauge, sampled; `0` when the room is off).
 	 * - `protection_posture_state` - `0` normal / `1` elevated / `2` siege
 	 *   (gauge, sampled).
@@ -1825,9 +1825,9 @@ export interface AuthenticateCookies {
  * are UX estimates surfaced for the holding page, never an admission input.
  */
 export interface WaitingRoomContext {
-	/** Polls seen in the last poll interval (a UX estimate, not an admission input). */
+	/** Rolling count of poll requests over two poll intervals. Repeated requests each count; not unique visitors or an admission input. */
 	queueDepth: number;
-	/** Rolling drain-rate estimate in seconds (a UX estimate). */
+	/** Poll count projected at a nominal one slot per second; not a measured wait or an admission input. */
 	estimatedSeconds: number;
 	/** Configured page poll cadence in ms. */
 	pollIntervalMs: number;

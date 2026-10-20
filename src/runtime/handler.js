@@ -682,7 +682,7 @@ if (WS_ENABLED) {
 		: undefined;
 	gConnectionHeadroom?.set(admission.connectionHeadroom);
 	const gQueueDepth = containMetricInstrument(METRICS?.gauge(
-		'waiting_room_queue_depth', 'Clients currently polling the waiting room'
+		'waiting_room_queue_depth', 'Recent waiting-room poll requests, including repeated polls'
 	));
 	// Outbound-backpressure telemetry, sampled from the 1 Hz pressure snapshot.
 	// Worst per-connection buffered bytes seen over the sampled connection set,

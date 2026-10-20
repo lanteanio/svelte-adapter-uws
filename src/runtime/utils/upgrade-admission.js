@@ -406,15 +406,12 @@ export function isCursorLaneUpgrade(secProtocol) {
 const ANNOUNCE_FLOOR_MS = 10000;
 
 /**
- * Compose the holding page's status line for a live waiting count.
+ * Compose the holding page's status line for a rolling poll-request count.
  *
- * The count is a rolling estimate of how many browsers are polling the holding
- * page right now. It is NOT a position and NOT a reservation: admission is a
- * concurrency gate that keeps no per-client identity, arrival order or hold, so
- * a waiting visitor can be overtaken by anyone and two tabs of one person count
- * twice. The wording therefore states a crowd size and nothing else, and a
- * count of zero - which is also what an unseeded first paint carries - renders
- * the neutral line instead of "0 people".
+ * Every request contributes, including repeated polls from one browser. No
+ * client identity, arrival order or reservation is kept. The count describes
+ * recent availability checks, not people or a position in a queue. Zero, also
+ * used by an unseeded first paint, renders the neutral line.
  *
  * The value is bucketed before it is shown. The underlying number is not
  * precise enough to justify single-unit churn, and the line is a live region:
@@ -429,7 +426,7 @@ const ANNOUNCE_FLOOR_MS = 10000;
  * script element early. The `'en'` locale is pinned for the same reason - the
  * page is `lang="en"` and the two sides must format an identical string.
  *
- * @param {number} waiting rolling count of browsers currently holding the page
+ * @param {number} waiting rolling count of recent poll requests
  * @returns {string}
  */
 export function waitingRoomStatusText(waiting) {
@@ -437,7 +434,7 @@ export function waitingRoomStatusText(waiting) {
 	if (!(n > 0)) return 'Waiting for a free slot.';
 	const rounded = n < 10 ? n : n < 100 ? Math.round(n / 10) * 10 : Math.round(n / 100) * 100;
 	const shown = new Intl.NumberFormat('en').format(rounded);
-	return 'About ' + shown + (rounded === 1 ? ' person is' : ' people are') + ' waiting for a free slot.';
+	return 'Waiting for a free slot. About ' + shown + ' recent availability ' + (rounded === 1 ? 'check.' : 'checks.');
 }
 
 /**
@@ -690,8 +687,8 @@ export function jitterRetryAfter(baseSeconds, spread) {
  * admit.
  *
  * The page states only what the gate actually observes: that new connections
- * cannot be opened, and (when the caller seeds one) a rolling estimate of how
- * many browsers are waiting. There is no queue position and no wait estimate,
+ * cannot be opened, and (when the caller seeds one) a rolling count of recent
+ * availability checks. There is no queue position and no wait estimate,
  * because nothing in the runtime orders waiting clients or measures the drain
  * rate. A caller that renders without a depth therefore gets an honest neutral
  * line rather than a fabricated zero.
@@ -894,8 +891,9 @@ export function buildWaitingRoomPage(ctx) {
  *
  * What the two estimate tokens actually carry, so an operator page does not
  * repeat a claim the runtime cannot back: `{{queueDepth}}` is a rolling count
- * of browsers polling the holding page - a crowd size, never a position in a
- * line - and `{{estimatedSeconds}}` is that count projected at a nominal one
+ * of poll requests, including repeated checks from one browser, never a count
+ * of unique visitors or a position in a line. `{{estimatedSeconds}}` projects
+ * that count at a nominal one
  * slot per second, never a measured wait. Both are kept for templates written
  * against them; the built-in page words the first honestly and shows no wait
  * estimate at all.
@@ -1043,7 +1041,7 @@ export function resolveWaitingRoom(upgradeAdmission, rendererModule = null) {
 			return jitterRetryAfter(retryAfterSeconds, spread);
 		},
 		/**
-		 * The polling-browser count projected at a nominal one slot per second.
+		 * The poll-request count projected at a nominal one slot per second.
 		 * Nothing measures the real release rate, so this is a shape for a
 		 * template that asks for it - never an admission input, and never shown
 		 * by the built-in page, which does not claim a wait it cannot observe.
@@ -1064,7 +1062,7 @@ export function resolveWaitingRoom(upgradeAdmission, rendererModule = null) {
 		 * Called with no depth - which the refusal path does, having no counter
 		 * of its own to read - the built-in page opens on its neutral status
 		 * line and the first poll fills in the count. Nothing invents a zero
-		 * crowd for a visitor who was just refused.
+		 * visitor count for someone who was just refused.
 		 *
 		 * Request-less body render. With a localizing renderer configured this
 		 * DELIBERATELY yields the renderer's default locale (it is handed a
@@ -1148,7 +1146,8 @@ export function resolveWaitingRoom(upgradeAdmission, rendererModule = null) {
  * a periodic sampler that keeps reading after the last poll arrived: a window
  * nothing has rolled fades to zero instead of freezing at its final count.
  * Cheap by construction (two ints and a window marker, never per-client
- * state), so it cannot itself become a DoS vector.
+ * state). Repeated polls from one caller count separately; this display-only
+ * estimate never controls admission.
  *
  * @param {number} windowMs
  * @returns {{ record(t: number): void, depth(t: number): number }}

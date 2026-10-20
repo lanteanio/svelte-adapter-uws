@@ -37,7 +37,7 @@ const RUNGS = [
 ];
 
 const FAILURE_TEXT = 'The last check did not reach the server. Retrying.';
-const HEALTHY_STATUS = /(Waiting for a free slot\.|About .+ waiting for a free slot\.)/;
+const HEALTHY_STATUS = /^Waiting for a free slot\.(?: About [\d,]+ recent availability checks?\.)?$/;
 
 function pickFreePort() {
 	return new Promise((resolve, reject) => {
@@ -170,9 +170,9 @@ for (const rung of RUNGS) {
 
 	test(`holding page status region updates from the live poll at ${label}`, async ({ page }) => {
 		await page.setViewportSize(rung);
-		// Let the rolling crowd estimate from earlier pages drain (it reads 0
+		// Let the rolling poll count from earlier pages drain (it reads 0
 		// after two silent poll windows), so the server-rendered seed is the
-		// no-crowd line and the transition below is an OBSERVED rewrite, not
+		// neutral line and the transition below is an OBSERVED rewrite, not
 		// a seed that already carried the count. Two 2000ms windows plus the
 		// runtime's 1s-cached clock plus margin.
 		await page.waitForTimeout(6000);
@@ -180,9 +180,9 @@ for (const rung of RUNGS) {
 		const status = page.locator('#s[role="status"]');
 		// The seed before any poll registered.
 		await expect(status).toHaveText('Waiting for a free slot.');
-		// UPDATE: the page's own first poll registers in the crowd estimate
+		// UPDATE: the page's own first poll registers in the poll count
 		// and the inline script rewrites the persistent live region.
-		await expect(status).toHaveText('About 1 person is waiting for a free slot.', { timeout: 10000 });
+		await expect(status).toHaveText('Waiting for a free slot. About 1 recent availability check.', { timeout: 10000 });
 		await expectPanelFits(page, rung);
 	});
 

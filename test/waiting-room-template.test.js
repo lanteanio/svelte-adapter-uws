@@ -483,15 +483,15 @@ describe('resolveWaitingRoom with a string template', () => {
 });
 
 describe('waitingRoomStatusText', () => {
-	it('reads as a crowd size, never a position or a wait', () => {
+	it('describes recent checks, never people, a position or a wait', () => {
 		const line = waitingRoomStatusText(6);
-		expect(line).toBe('About 6 people are waiting for a free slot.');
-		expect(line).not.toMatch(/ahead|in line|position|estimated|second/i);
+		expect(line).toBe('Waiting for a free slot. About 6 recent availability checks.');
+		expect(line).not.toMatch(/people|person|browser|ahead|in line|position|estimated|second/i);
 	});
 
-	it('agrees the verb and the noun with the count', () => {
-		expect(waitingRoomStatusText(1)).toBe('About 1 person is waiting for a free slot.');
-		expect(waitingRoomStatusText(2)).toBe('About 2 people are waiting for a free slot.');
+	it('agrees the noun with the count', () => {
+		expect(waitingRoomStatusText(1)).toBe('Waiting for a free slot. About 1 recent availability check.');
+		expect(waitingRoomStatusText(2)).toBe('Waiting for a free slot. About 2 recent availability checks.');
 	});
 
 	it('renders nothing countable for an empty or unknown room', () => {
@@ -508,7 +508,7 @@ describe('waitingRoomStatusText', () => {
 	});
 
 	it('groups large counts with an explicit locale', () => {
-		expect(waitingRoomStatusText(1234)).toBe('About 1,200 people are waiting for a free slot.');
+		expect(waitingRoomStatusText(1234)).toBe('Waiting for a free slot. About 1,200 recent availability checks.');
 	});
 
 	it('is embeddable in a script element (no early close, self-contained)', () => {
@@ -629,9 +629,9 @@ describe('the built-in holding page', () => {
 
 	it('agrees the first-paint grammar with the seeded depth', () => {
 		expect(parseElement(buildWaitingRoomPage({ queueDepth: 1 }), 's').text)
-			.toBe('About 1 person is waiting for a free slot.');
+			.toBe('Waiting for a free slot. About 1 recent availability check.');
 		expect(parseElement(buildWaitingRoomPage({ queueDepth: 3 }), 's').text)
-			.toBe('About 3 people are waiting for a free slot.');
+			.toBe('Waiting for a free slot. About 3 recent availability checks.');
 	});
 
 	it('carries a persistent status region at first paint', () => {
