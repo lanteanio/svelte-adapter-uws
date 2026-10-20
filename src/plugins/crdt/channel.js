@@ -203,13 +203,17 @@ export function createCrdtChannel(options) {
 	let pendingResyncTimer = null;
 	/** @type {any} */
 	let reconcileTimer = null;
-	/** Frames buffered while the first sync is in flight (topic unknown). */
-	/** @type {Array<{ topic: string, bytes: Uint8Array }>} */
+	/**
+	 * Frames buffered while the first sync is in flight (topic unknown).
+	 * @type {Array<{ topic: string, bytes: Uint8Array }>}
+	 */
 	let presyncBuffer = [];
 	/** @type {((state: { synced: boolean, degraded: boolean, access: { read: boolean, write: boolean, comment: boolean } | null }) => void) | null} */
 	let stateCb = null;
-	/** Facet kind per container name, to fail fast on a kind conflict. */
-	/** @type {Map<string, string>} */
+	/**
+	 * Facet kind per container name, to fail fast on a kind conflict.
+	 * @type {Map<string, string>}
+	 */
 	const facetKinds = new Map();
 
 	function notifyState() {

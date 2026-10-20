@@ -2738,9 +2738,6 @@ function createConnection(options) {
 		}
 	}
 
-	/**
-	 * Close the connection permanently.
-	 */
 	/** @type {(() => void) | null} */
 	let visibilityHandler = null;
 	/** @type {(() => void) | null} */
@@ -2771,6 +2768,9 @@ function createConnection(options) {
 		doConnect();
 	}
 
+	/**
+	 * Close the connection permanently.
+	 */
 	function close() {
 		if (singleton === connection) singletonClosed = true;
 		intentionallyClosed = true;

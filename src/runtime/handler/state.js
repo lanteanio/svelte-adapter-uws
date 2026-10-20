@@ -95,8 +95,9 @@ export function foreignSeqLatched() { return foreignSeqRecorded; }
  * A non-number `seq` (a frame relayed for a `{ seq: false }` topic) is ignored,
  * so such topics never enter the map on any worker.
  *
- * Pure with respect to inputs other than the supplied map (mirrors
- * `nextTopicSeq`), so a unit test can pass a fresh map per case.
+ * Apart from setting the module's foreign-seq latch, it touches only the
+ * supplied map, so a unit test can pass a fresh map per case and clear the latch
+ * with `resetForeignSeqLatch`.
  *
  * @param {Map<string, number>} seenMap
  * @param {string} topic
@@ -167,8 +168,9 @@ export function recordSeen(seenMap, topic, seq, bound) {
  * A non-number `seq` is ignored, exactly as in `recordSeen`: every call site
  * guards on the stamp being non-null, and the day one stops, a null recorded
  * here would become the `prev` that every later relay frame for that topic
- * compares against. Pure with respect to inputs other than the supplied map,
- * so a unit test can pass a fresh map per case.
+ * compares against. It writes only the supplied map and reads the module's
+ * foreign-seq latch to choose the compare, so a unit test can pass a fresh map
+ * per case.
  *
  * @param {Map<string, number>} seenMap
  * @param {string} topic
@@ -385,8 +387,7 @@ function aboveRangesContain(ranges, ord) {
  * drains anything buffered above it, a lower one is a duplicate, and a higher
  * one opens a hole.
  *
- * Pure with respect to inputs other than the supplied map (mirrors
- * `recordSeen`), and `nowFn` is called ONLY when a hole opens - never on the
+ * Pure with respect to inputs other than the supplied map, and `nowFn` is called ONLY when a hole opens - never on the
  * contiguous path - so a healthy relay pays no clock read per frame.
  *
  * @param {Map<string, Map<number, { w: number, hi: number, above: Set<number> | null, aboveMax: number, aboveRanges: Array<[number, number]>, saturated: boolean, forgottenFloor: number, holeSince: number }>>} streams

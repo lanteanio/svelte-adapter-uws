@@ -270,6 +270,8 @@ and has no config:
 - **check-scope** - every identifier a tracked source file reads resolves to
   something: a declaration, an import, or a declared global. Catches the name
   that parses fine and throws only when the line runs.
+- **check-jsdoc-placement** - no JSDoc block is directly followed by another,
+  so each one documents the declaration under it.
 - **check-syntax** - every tracked `.js`/`.mjs` parses as a native ES module,
   not merely under vitest's transform pipeline.
 

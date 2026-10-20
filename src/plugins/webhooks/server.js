@@ -41,7 +41,8 @@ const DEFAULT_SIGNATURE_TOLERANCE_S = 300;
  * Ceiling on the `x-webhook-signature` header this will parse at all.
  *
  * One entry is `sha256=` plus 64 hex characters, so 1 KB already admits about
- * fourteen. The header is attacker-controlled and was previously unbounded.
+ * fourteen. The header is attacker-controlled, so its length is capped before
+ * any parsing.
  */
 const MAX_SIGNATURE_HEADER_LENGTH = 1024;
 
