@@ -6,6 +6,8 @@ import {
 	parseDiagnostic,
 	setOperationalEventSink
 } from '../src/observability.js';
+import { readFileSync } from 'node:fs';
+import { legacyDiagnosticPrefixes } from '../src/runtime/diagnostic.js';
 
 afterEach(() => {
 	setOperationalEventSink(null);
@@ -158,6 +160,66 @@ describe('cross-package diagnostic contract', () => {
 			expect(parseDiagnostic(`[svelte-adapter-bunserve/${component}] listener failed`)).toBeNull();
 		}
 	);
+
+	it.each([
+		['svelte-adapter-ws', 'runtime.adapter', 'warn'],
+		['adapter-ws', 'runtime.adapter', 'warn'],
+		['svelte-adapter-ws/runtime.worker', 'runtime.worker', 'error'],
+		['svelte-adapter-ws/runtime.tls', 'runtime.tls', 'error']
+	])('attributes the ws adapter legacy prefix %s', (prefix, component, severity) => {
+		expect(parseDiagnostic(`[${prefix}] listener failed`, { defaultSeverity: 'error' })).toMatchObject({
+			format: 'legacy', record: {
+				source: 'svelte-adapter-ws', component, severity,
+				event: 'diagnostic.legacy', message: 'listener failed', attributes: { legacyPrefix: prefix }
+			}
+		});
+	});
+
+	it.each([
+		'svelte-adapter-wsx', 'adapter-wsx', 'adapter-ws/runtime.worker', 'svelte-adapter-ws/',
+		'svelte-adapter-ws/tls', 'svelte-adapter-ws/runtime..worker', 'svelte-adapter-ws/runtime/worker', 'svelte-adapter-ws/runtime worker'
+	])('rejects the near-miss ws adapter prefix %s', (prefix) => {
+		expect(parseDiagnostic(`[${prefix}] listener failed`)).toBeNull();
+	});
+
+	it('keeps the bare ws, tls, primary and pressure lines attributed to this package', () => {
+		for (const prefix of ['ws', 'tls', 'primary', 'pressure']) {
+			expect(parseDiagnostic(`[${prefix}] listener failed`)?.record.source, prefix).toBe('svelte-adapter-uws');
+		}
+	});
+
+	it('publishes the legacy prefix table that parseDiagnostic applies', () => {
+		const published = JSON.parse(readFileSync(new URL('../docs/legacy-diagnostic-prefixes.v1.json', import.meta.url), 'utf8'));
+		expect(published, 'run node scripts/generate-legacy-diagnostics.js').toEqual(legacyDiagnosticPrefixes());
+		expect(published.schemaVersion).toBe(1);
+		const seen = new Set();
+		for (const row of published.prefixes) {
+			expect(seen.has(row.prefix), row.prefix).toBe(false);
+			seen.add(row.prefix);
+			expect(parseDiagnostic(`[${row.prefix}] listener failed`), row.prefix).toMatchObject({
+				format: 'legacy',
+				record: { source: row.source, component: row.component, event: row.event, severity: row.severity }
+			});
+		}
+		// One line per family, keyed by the published pattern: a family row the
+		// parser no longer applies, or a new one without a sample, fails here.
+		const samples = {
+			'^svelte-adapter-uws\\/(.+)$': ['svelte-adapter-uws/runtime.listener', 'runtime.listener'],
+			'^svelte-adapter-bunserve\\/(.+)$': ['svelte-adapter-bunserve/runtime.listener', 'runtime.listener'],
+			'^svelte-adapter-ws\\/(.+)$': ['svelte-adapter-ws/runtime.listener', 'runtime.listener'],
+			'^worker \\d+$': ['worker 7', 'runtime.worker'],
+			'^group .+$': ['group lobby', 'plugins.groups'],
+			'^(redis|postgres)\\/([a-z0-9._-]+)$': ['postgres/notify', 'runtime.postgres.notify']
+		};
+		expect(published.families.map(family => family.pattern)).toEqual(Object.keys(samples));
+		for (const family of published.families) {
+			const [prefix, component] = samples[family.pattern];
+			expect(new RegExp(family.pattern).test(prefix), family.pattern).toBe(true);
+			expect(parseDiagnostic(`[${prefix}] listener failed`, { defaultSeverity: 'error' }), prefix).toMatchObject({
+				format: 'legacy', record: { source: family.source, component, event: family.event, severity: 'error' }
+			});
+		}
+	});
 
 	it('rejects unknown and prefix/record disagreement', () => {
 		expect(parseDiagnostic('[other] nope')).toBeNull();

@@ -1131,6 +1131,13 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	//   reader, one addition per sampled connection on the 1 Hz sampler.
 	// The HTTP body bridge and TLS listeners are outside this reachable graph.
 	// No ingress-frame statement changed and no copy primitive entered.
+	//
+	// Re-pinned for the ws adapter legacy prefixes. diagnostic.js gains two
+	// exact legacy prefixes and a table of prefix families that legacyRecord
+	// walks instead of an if-chain, plus legacyDiagnosticPrefixes, which copies
+	// both tables into plain data for the published JSON. Diagnostic parsing
+	// only: no frame byte is read, allocated or copied, and no copy primitive
+	// entered.
 	ingress: '1b372a15c835550214d639ac23601a000f37d95eca47a4667cbbe1a122013d77',
 	// Re-pinned after review of the publishWireBatch stamping-loop change: the
 	// drift is three scalar locals (a running highest seq and message/byte
@@ -2143,6 +2150,13 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// lifecycle and SNI reload are outside this graph.
 	// Frame construction and stateful-drop poisoning stay in their original
 	// operations. No additional frame backing store or byte copy is introduced.
+	//
+	// Re-pinned for the ws adapter legacy prefixes. diagnostic.js gains two
+	// exact legacy prefixes and a table of prefix families that legacyRecord
+	// walks instead of an if-chain, plus legacyDiagnosticPrefixes, which copies
+	// both tables into plain data for the published JSON. Diagnostic parsing
+	// only: no frame byte is read, allocated or copied, and no copy primitive
+	// entered.
 	platform: '570c8d6fbd3d6a23bee767dade3f5cfba69bcbb45251f0d68beef48263436bba',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
@@ -2569,6 +2583,13 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	//   their masked prose strings do not.
 	// The HTTP body bridge and TLS listeners are outside this graph. Every frame
 	// still reaches the same reference-only sender; no fan-out copy is added.
+	//
+	// Re-pinned for the ws adapter legacy prefixes. diagnostic.js gains two
+	// exact legacy prefixes and a table of prefix families that legacyRecord
+	// walks instead of an if-chain, plus legacyDiagnosticPrefixes, which copies
+	// both tables into plain data for the published JSON. Diagnostic parsing
+	// only: no frame byte is read, allocated or copied, and no copy primitive
+	// entered.
 	'wire-fanout': '96a5fca445cc851d6f577327e18e4e214742ade0af299ebc4d2df5d0c6313e71',
 	// Re-pinned for the replenish backlog report, whose drift is this graph's
 	// own root module: requestNFrame's optional `queued` serialization arm (a

@@ -218,6 +218,10 @@ and has no config:
 - **check-entry-points** - every public export has an owned README route.
 - **check-diagnostic-attribution** - every diagnostic is attributed to a
   canonical area rather than an ad-hoc string.
+- **generate-legacy-diagnostics --check** - the published
+  `docs/legacy-diagnostic-prefixes.v1.json` matches the legacy prefix table
+  `parseDiagnostic()` applies. Regenerate it with
+  `node scripts/generate-legacy-diagnostics.js`.
 - **check-console-index** - every console-printed failure anywhere in `src` is
   either printed through the error registry (so it lands in `docs/errors.md`
   and carries its stable id) or recorded in the gate's allowlist with a reason
