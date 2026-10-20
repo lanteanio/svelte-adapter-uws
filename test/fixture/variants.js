@@ -464,6 +464,16 @@ export const FIXTURE_VARIANTS = {
 		}
 	},
 
+	// Hold a wire authorization while server code grants or tracks membership.
+	parkserverjoin: {
+		out: 'build-parkserverjoin',
+		handler: './src/hooks.ws.parkserverjoin.js',
+		websocket: {
+			allowedOrigins: '*',
+			upgradeRateLimit: 100
+		}
+	},
+
 	// A parking `subscribe` hook that releases INTO a group join - so the
 	// revoked attempt's own hook installs tracked membership inside the
 	// begin/settle window, and the landing finds the topic held. The
