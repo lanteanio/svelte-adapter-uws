@@ -1961,6 +1961,18 @@ describe('WebTransport reliable-stream carriage', () => {
 		expect(flatProtocol).toContain('The reset names no topic, so every unanswered recovery counts as truncated; the cost is a re-snapshot of each.');
 		expect(flatProtocol).toContain('A request the server refuses with an `error` (section 3.7) gets none of these answers, so its topics stay unanswered for the rest of the lane; for a `resume` frame that reaches the topics of every later `resume` frame too, since the two counts never meet again; that is the intended outcome, a re-snapshot of those topics at each later reset, and a client that resends a refused frame in smaller pieces names its topics again, which counts like any other request.');
 		expect(flatProtocol).toContain('or a server\'s recovery hold outlasted its bound (15.1). |');
+		// The section 7 rule the 15.7 paragraph points at, whole and inside
+		// section 7, so weakening its MUST NOT, dropping it or moving it fails here.
+		const unansweredRecovery = 'While a topic\'s recovery is unanswered, a client MUST NOT advance its resume offset';
+		expect(paragraphAt(unansweredRecovery), 'section 7 unanswered-recovery paragraph').toBe([
+			'While a topic\'s recovery is unanswered, a client MUST NOT advance its resume offset beyond the offset that request presented, even if newer live frames arrive.',
+			'It MAY keep their highest sequence separately and commit it once the matching topic `subscribed` or whole-session `resumed` acknowledges completion; `subscribe-denied` ends that attempt without committing speculative progress.',
+			'A truncation, denial, rehydrate or gap marker still invalidates the saved offset as described in section 8.1.',
+			'If the connection ends before the answer, the next recovery uses the saved offset, so live traffic cannot skip an unreceived gap-fill.',
+			'Match acknowledgements to the outstanding request\'s reference and topic when the request carries a reference.'
+		].join(' '));
+		const sectionSeven = flatProtocol.slice(flatProtocol.indexOf('## 7. Resume'), flatProtocol.indexOf('## 8. Plugin ingress frames'));
+		expect(sectionSeven.split('\n\n').some((p) => p.startsWith(unansweredRecovery)), 'the rule sits in section 7').toBe(true);
 		// The whole 15.7 client paragraph and the whole 15.6 bound paragraph, so a
 		// sentence added between two pinned ones is caught.
 		expect(paragraphAt('A client SHOULD treat `truncated` in either form'), '8.1 client paragraph').toBe([
