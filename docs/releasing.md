@@ -161,8 +161,10 @@ their source.
    must pack and install the selected commits together; a skipped rung is not a
    pass.
 5. Run `npm pack --json` in each clean checkout and retain the tarball, file
-   list and pack output as release artifacts. Install those exact tarballs into
-   the disposable cross-repository consumer.
+   list and pack output as release artifacts. Run
+   `node scripts/check-pack-line-endings.js <tarball>` on each adapter tarball,
+   which refuses one that carries a CRLF text file. Install those exact
+   tarballs into the disposable cross-repository consumer.
 6. Confirm that the target version does not exist and the target Git tag does
    not exist locally or remotely. Record the current `latest`, `next` and
    quarantine `candidate` dist-tags for rollback before moving any pointer.

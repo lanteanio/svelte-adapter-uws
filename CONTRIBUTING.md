@@ -155,6 +155,10 @@ and has no config:
 - **check-formatting** - every tracked file matches what `.editorconfig`
   declares for it: indent style, final newline, trailing whitespace, and the
   committed line ending. It reports and refuses; it never rewrites.
+- **check-pack-line-endings** - no text file that `npm pack` would include
+  has CRLF line endings on disk. Git compares normalized content, so a stale
+  CRLF working copy reads clean while npm packs its bytes. Pass a `.tgz` to
+  check a packed tarball instead.
 - **check-source-bytes** - no tracked text file carries a raw control
   character, and none is recorded as binary by git unless `.gitattributes`
   declares it so. Every text-declared path is scanned byte by byte (tab, LF and
