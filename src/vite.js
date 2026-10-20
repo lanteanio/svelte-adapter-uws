@@ -1,3 +1,4 @@
+import { createDeliveryAuthorization, DEFAULT_DELIVERY_PENDING_BYTES } from './runtime/utils/delivery-authorization.js';
 import { isSet } from 'node:util/types';
 import { createUnaccountedSubscriptionRegistry, addLogicalSubscription, removeLogicalSubscription, accountClosedLogicalSubscriptions } from './runtime/utils/ws-symbols.js';
 import path from 'node:path';
@@ -7,7 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { validateHeaderValue } from 'node:http';
 import { authRequestBody } from './vite-request-body.js';
 import { parseCookies, createCookies } from './runtime/cookies.js';
-import { parse_origin, esc, isValidWireTopic, createScopedTopic, createTopicHelperCache, resolveRequestId, completeEnvelope, completeGameEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, nextTopicSeq, stampSeq, resolveEntrySeq, resolveSendSeq, throwInvalidSeq, createHlc, processEpoch, topicEpochValue, mintTopicEpoch, isAuthOriginAccepted, isOriginAllowed, assert, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_STATS, WS_PLATFORM, CARRY_REQUEST_ID, WS_CAPS, WS_ATTRIBUTION, WS_LEASE, WS_CONTROL_BUDGET, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, PUBLISH_WARN_DEDUP_MAX } from './runtime/utils.js';
+import { parse_origin, esc, isValidWireTopic, createScopedTopic, createTopicHelperCache, resolveRequestId, completeEnvelope, completeGameEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, drainCoalesced, nextTopicSeq, stampSeq, resolveEntrySeq, resolveSendSeq, throwInvalidSeq, createHlc, processEpoch, topicEpochValue, mintTopicEpoch, isAuthOriginAccepted, isOriginAllowed, assert, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_STATS, WS_PLATFORM, CARRY_REQUEST_ID, WS_CAPS, WS_ATTRIBUTION, WS_LEASE, WS_CONTROL_BUDGET, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, PUBLISH_WARN_DEDUP_MAX } from './runtime/utils.js';
 import { createLeaseState, leaseGrantFrame, leaseReportedSaturation, controlFrameTooLargeFrame, DEFAULT_GRANT } from './runtime/wire.js';
 import { isAuthorizationHook, releaseDerivedSubscriptions, beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, WS_REVOKED_UNSUBSCRIBE, WS_RELEASE_MEMBERSHIP } from './runtime/utils/ws-symbols.js';
 import { runUnsubscribeHook } from './runtime/utils/unsubscribe-hook.js';
@@ -474,6 +475,14 @@ export default function uws(options = {}) {
 
 	/** @type {Map<import('ws').WebSocket, object>} */
 	const wsWrappers = new Map();
+	// Production's default bound and overflow rule (maxBackpressure 1 MiB, no close).
+	const deliveryAuthorization = createDeliveryAuthorization({
+		maxPendingBytes: DEFAULT_DELIVERY_PENDING_BYTES,
+		closeOnOverflow: false,
+		onIdle: (wrapped) => flushCoalescedV(wrapped)
+	});
+	/** @type {WeakMap<object, Map<unknown, { topic: string, event: string, data: unknown }>>} */
+	const coalescedV = new WeakMap();
 
 	/** @type {{ upgrade?: Function, open?: Function, message?: Function, close?: Function, drain?: Function, subscribe?: Function, subscribeBatch?: Function, unsubscribe?: Function, resume?: Function, authenticate?: Function, attribution?: Function, egressTenantOf?: Function }} */
 	let userHandlers = {};
@@ -497,14 +506,23 @@ export default function uws(options = {}) {
 		return {
 			send(message, isBinary = false, _compress = false) {
 				if (rawWs.readyState !== 1) return 0;
-				rawWs.send(typeof message === 'string' ? message : Buffer.from(message));
+				rawWs.send(typeof message === 'string' ? message : Buffer.from(message), () => {
+					const wrapped = wsWrappers.get(rawWs);
+					if (wrapped) deliveryAuthorization.drain(wrapped);
+				});
 				return 1;
 			},
 			// As on uWS: close() drops the connection with no close frame, so the
 			// peer reads 1006, and end() sends one under the shared close rule.
-			close() { rawWs.terminate(); },
+			// Both close at once for the delivery policy, as the native socket's
+			// close handler runs inside close() and end(); the ws library's own
+			// close event arrives later.
+			close() { deliveryAuthorization.closed(this); rawWs.terminate(); },
 			end(code, message) {
+				// An invalid code or reason throws before the connection is marked
+				// closed, as the native end() throws before it closes anything.
 				const reason = closeFrameReason(code, message);
+				deliveryAuthorization.closed(this);
 				if (code === undefined) rawWs.close();
 				else if (reason === undefined) rawWs.close(code);
 				else rawWs.close(code, typeof reason === 'string' ? reason : Buffer.from(reason.buffer, reason.byteOffset, reason.byteLength));
@@ -513,9 +531,15 @@ export default function uws(options = {}) {
 			unsubscribe(topic) { topics.delete(topic); return true; },
 			publish(topic, message, isBinary = false, _compress = false) {
 				const msg = typeof message === 'string' ? message : Buffer.from(message);
+				// A raw socket publish, like the native one, is outside the
+				// delivery policy: only adapter platform methods pass it.
 				for (const [ws, wsTopics] of subscriptions) {
 					if (ws !== rawWs && wsTopics.has(topic) && ws.readyState === 1) {
-						ws.send(msg);
+						// The write callback hands on anything the policy held behind it.
+						ws.send(msg, () => {
+							const wrapped = wsWrappers.get(ws);
+							if (wrapped) deliveryAuthorization.drain(wrapped);
+						});
 					}
 				}
 				return true;
@@ -567,49 +591,64 @@ export default function uws(options = {}) {
 	 * @returns {boolean}
 	 */
 	function deliver(topic, event, data, options, excludeWs = null) {
-		// The seq VALUE is refused here exactly as production refuses it,
-		// though dev stamps none: a string, a zero, a negative or a fraction
-		// throws the same TypeError under `vite dev` as under `npm start`,
-		// instead of delivering here and throwing there. The cluster-topology
-		// refusals stay out - dev is one process.
-		assertStampableSeq(options != null ? options.seq : undefined);
-		// Mirror the production `{ jitterMs }` de-herd window stamp (platform.publish):
-		// carry the window so each client rolls its own dispatch delay.
-		const jitterMs = (options && typeof options.jitterMs === 'number' && options.jitterMs > 0) ? options.jitterMs : null;
-		const envelope = '{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":' + envelopeData(data) + (jitterMs == null ? '}' : ',"j":' + jitterMs + '}');
-		// Dev-live egress enforcement, one charge point (the wire and batch
-		// mirrors delegate here). Recipients are counted before the first
-		// frame so the refusal is pre-hoc; dev stamps no seq, so building the
-		// envelope ahead of the decision moves nothing authoritative.
-		if (egressAccountV.enabled) {
-			let recipients = 0;
+		if (deliveryAuthorization.deciding) {
+			const captured = options == null ? options : { seq: options.seq, relay: options.relay, compress: options.compress, jitterMs: options.jitterMs };
+			assertStampableSeq(captured?.seq);
+			if (admittedByBatch(options)) markAdmitted(captured);
+			deliveryAuthorization.deferOperation(() => deliver(topic, event, data, captured, excludeWs));
+			return countEgressRecipientsV(topic, excludeWs) > 0;
+		}
+		const operation = deliveryAuthorization.begin();
+		try {
+			// The seq VALUE is refused here exactly as production refuses it,
+			// though dev stamps none: a string, a zero, a negative or a fraction
+			// throws the same TypeError under `vite dev` as under `npm start`,
+			// instead of delivering here and throwing there. The cluster-topology
+			// refusals stay out - dev is one process.
+			assertStampableSeq(options != null ? options.seq : undefined);
+			// Mirror the production `{ jitterMs }` de-herd window stamp (platform.publish):
+			// carry the window so each client rolls its own dispatch delay.
+			const jitterMs = (options && typeof options.jitterMs === 'number' && options.jitterMs > 0) ? options.jitterMs : null;
+			const envelope = '{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":' + envelopeData(data) + (jitterMs == null ? '}' : ',"j":' + jitterMs + '}');
+			// Dev-live egress enforcement, one charge point (the wire and batch
+			// mirrors delegate here). Recipients are counted before the first
+			// frame so the refusal is pre-hoc; dev stamps no seq, so building the
+			// envelope ahead of the decision moves nothing authoritative.
+			if (egressAccountV.enabled) {
+				let recipients = 0;
+				for (const [ws, topics] of subscriptions) {
+					if (excludeWs !== null && (ws === excludeWs || wsWrappers.get(ws) === excludeWs)) continue;
+					if (topics.has(topic) && ws.readyState === 1) recipients++;
+				}
+				const egressTenant = egressTenantForV(topic);
+				// The admitted marker names an event whose call already decided for the
+				// whole batch (publishBatched's slow path below). It still charges -
+				// every event is its own logical publish in the ledger - but
+				// re-deciding here would deliver a prefix of an atomic batch: the
+				// batch estimate bounds the per-event message and delivery sums, so
+				// those survive a re-decision, while `over()` refuses bytes at
+				// `usage.b >= ceiling`, which the batch admission passes at zero and
+				// the per-event charges then cross mid-batch.
+				if (!admittedByBatch(options) &&
+					!egressAccountV.admit(topic, egressTenant, 1, recipients)) return false;
+				egressAccountV.charge(topic, egressTenant, 1, recipients, chargeableBytesV(envelope, recipients));
+			}
+			if (resumeBuffersV.size > 0) captureResumeFrameV(topic, envelope);
+			let sent = false;
+			const envelopeCache = deliveryAuthorization.cache();
 			for (const [ws, topics] of subscriptions) {
 				if (excludeWs !== null && (ws === excludeWs || wsWrappers.get(ws) === excludeWs)) continue;
-				if (topics.has(topic) && ws.readyState === 1) recipients++;
+				if (topics.has(topic) && ws.readyState === 1) {
+					deliveryAuthorization.send(wsWrappers.get(ws) || ws, envelope, false, false, null, envelopeCache);
+					sent = true;
+				}
 			}
-			const egressTenant = egressTenantForV(topic);
-			// The admitted marker names an event whose call already decided for the
-			// whole batch (publishBatched's slow path below). It still charges -
-			// every event is its own logical publish in the ledger - but
-			// re-deciding here would deliver a prefix of an atomic batch: the
-			// batch estimate bounds the per-event message and delivery sums, so
-			// those survive a re-decision, while `over()` refuses bytes at
-			// `usage.b >= ceiling`, which the batch admission passes at zero and
-			// the per-event charges then cross mid-batch.
-			if (!admittedByBatch(options) &&
-				!egressAccountV.admit(topic, egressTenant, 1, recipients)) return false;
-			egressAccountV.charge(topic, egressTenant, 1, recipients, chargeableBytesV(envelope, recipients));
+
+			return sent;
+
+		} finally {
+			deliveryAuthorization.finish(operation);
 		}
-		if (resumeBuffersV.size > 0) captureResumeFrameV(topic, envelope);
-		let sent = false;
-		for (const [ws, topics] of subscriptions) {
-			if (excludeWs !== null && (ws === excludeWs || wsWrappers.get(ws) === excludeWs)) continue;
-			if (topics.has(topic) && ws.readyState === 1) {
-				ws.send(envelope);
-				sent = true;
-			}
-		}
-		return sent;
 	}
 
 	/**
@@ -685,93 +724,108 @@ export default function uws(options = {}) {
 		// throws with nothing of the batch out. Vetting inside the per-event
 		// fall-back would deliver the entries before the bad one first.
 		const snapshots = snapshotBatchOptions(messages);
-		const firstTopic = messages[0].topic;
-		let allSameTopic = true;
-		for (let i = 1; i < messages.length; i++) {
-			if (messages[i].topic !== firstTopic) { allSameTopic = false; break; }
-		}
-		let allSeeAll = allSameTopic;
-		let batchTopics = null;
-		if (!allSameTopic) {
-			batchTopics = new Set();
-			for (let i = 0; i < messages.length; i++) batchTopics.add(messages[i].topic);
-			allSeeAll = true;
-			for (const [ws, topics] of subscriptions) {
-				if (ws.readyState !== 1 || topics.size === 0) continue;
-				let touchesAny = false;
-				let touchesAll = true;
-				for (const t of batchTopics) {
-					if (topics.has(t)) touchesAny = true;
-					else touchesAll = false;
-				}
-				if (touchesAny && !touchesAll) { allSeeAll = false; break; }
-			}
-		}
-		if (!allSameTopic && !allSeeAll) {
-			// Slow-path fallback: per-event publish() so the caller
-			// pays no penalty on small / disjoint batch shapes (parity
-			// with the production handler). The batch is still atomic:
-			// admitting per event would deliver a prefix and refuse the
-			// tail, and dev is where an operator validates the budget.
-			if (egressAccountV.enabled && !admitBatchEgressV(messages, null)) return;
-			for (let i = 0; i < messages.length; i++) {
-				const m = messages[i];
-				// The snapshot, never the caller's object: the value vetted
-				// above is the value delivered, whatever an accessor answers now.
-				const per = snapshots[i] ?? {};
-				if (egressAccountV.enabled) markAdmitted(per);
-				publish(m.topic, m.event, m.data, per);
-			}
+		if (deliveryAuthorization.deciding) {
+			const captured = messages.map((message, i) => ({ topic: message.topic, event: message.event, data: message.data, options: snapshots[i] }));
+			deliveryAuthorization.deferOperation(() => publishBatched(captured));
 			return;
 		}
-		// Fast path: build envelopes and a shared batch frame.
-		const events = new Array(messages.length);
-		for (let i = 0; i < messages.length; i++) {
-			const m = messages[i];
-			events[i] = {
-				topic: m.topic,
-				env: '{"topic":' + esc(m.topic) + ',"event":' + esc(m.event) + ',"data":' + envelopeData(m.data) + '}'
-			};
-		}
-		// Dev-live egress enforcement for the fast path (the slow path above
-		// delegates to publish(), which enforces itself): admit each distinct
-		// batch topic's share against the shared recipient set, refuse the
-		// whole batch on any refusal, then charge per event - as production.
-		if (egressAccountV.enabled) {
-			const recipients = countEgressRecipientsV(messages[0].topic);
-			if (!admitBatchEgressV(messages, recipients)) return;
-			for (let i = 0; i < events.length; i++) {
-				egressAccountV.charge(events[i].topic, egressTenantForV(events[i].topic), 1, recipients,
-					chargeableBytesV(events[i].env, recipients));
+		const operation = deliveryAuthorization.begin();
+		try {
+			const firstTopic = messages[0].topic;
+			let allSameTopic = true;
+			for (let i = 1; i < messages.length; i++) {
+				if (messages[i].topic !== firstTopic) { allSameTopic = false; break; }
 			}
-		}
-		// A caps-less resuming connection receives these as per-event JSON.
-		if (resumeBuffersV.size > 0) {
-			for (let i = 0; i < events.length; i++) captureResumeFrameV(events[i].topic, events[i].env);
-		}
-		const slice = new Array(events.length);
-		for (let i = 0; i < events.length; i++) slice[i] = events[i].env;
-		const sharedBatchEnv = wrapBatchEnvelope(slice);
-		for (const [ws, topics] of subscriptions) {
-			if (ws.readyState !== 1) continue;
-			let receives = false;
-			if (allSameTopic) {
-				receives = topics.has(firstTopic);
-			} else {
-				for (const t of batchTopics) {
-					if (topics.has(t)) { receives = true; break; }
+			let allSeeAll = allSameTopic;
+			let batchTopics = null;
+			if (!allSameTopic) {
+				batchTopics = new Set();
+				for (let i = 0; i < messages.length; i++) batchTopics.add(messages[i].topic);
+				allSeeAll = true;
+				for (const [ws, topics] of subscriptions) {
+					if (ws.readyState !== 1 || topics.size === 0) continue;
+					let touchesAny = false;
+					let touchesAll = true;
+					for (const t of batchTopics) {
+						if (topics.has(t)) touchesAny = true;
+						else touchesAll = false;
+					}
+					if (touchesAny && !touchesAll) { allSeeAll = false; break; }
 				}
 			}
-			if (!receives) continue;
-			const userData = /** @type {any} */ (ws).__userData || {};
-			const caps = userData[WS_CAPS];
-			if (caps && caps.has('batch')) {
-				ws.send(sharedBatchEnv);
-			} else {
+			if (!allSameTopic && !allSeeAll) {
+				// Slow-path fallback: per-event publish() so the caller
+				// pays no penalty on small / disjoint batch shapes (parity
+				// with the production handler). The batch is still atomic:
+				// admitting per event would deliver a prefix and refuse the
+				// tail, and dev is where an operator validates the budget.
+				if (egressAccountV.enabled && !admitBatchEgressV(messages, null)) return;
+				for (let i = 0; i < messages.length; i++) {
+					const m = messages[i];
+					// The snapshot, never the caller's object: the value vetted
+					// above is the value delivered, whatever an accessor answers now.
+					const per = snapshots[i] ?? {};
+					if (egressAccountV.enabled) markAdmitted(per);
+					publish(m.topic, m.event, m.data, per);
+				}
+
+				return;
+			}
+			// Fast path: build envelopes and a shared batch frame.
+			const events = new Array(messages.length);
+			for (let i = 0; i < messages.length; i++) {
+				const m = messages[i];
+				events[i] = {
+					topic: m.topic,
+					env: '{"topic":' + esc(m.topic) + ',"event":' + esc(m.event) + ',"data":' + envelopeData(m.data) + '}'
+				};
+			}
+			// Dev-live egress enforcement for the fast path (the slow path above
+			// delegates to publish(), which enforces itself): admit each distinct
+			// batch topic's share against the shared recipient set, refuse the
+			// whole batch on any refusal, then charge per event - as production.
+			if (egressAccountV.enabled) {
+				const recipients = countEgressRecipientsV(messages[0].topic);
+				if (!admitBatchEgressV(messages, recipients)) return;
 				for (let i = 0; i < events.length; i++) {
-					ws.send(events[i].env);
+					egressAccountV.charge(events[i].topic, egressTenantForV(events[i].topic), 1, recipients,
+						chargeableBytesV(events[i].env, recipients));
 				}
 			}
+			// A caps-less resuming connection receives these as per-event JSON.
+			if (resumeBuffersV.size > 0) {
+				for (let i = 0; i < events.length; i++) captureResumeFrameV(events[i].topic, events[i].env);
+			}
+			const slice = new Array(events.length);
+			for (let i = 0; i < events.length; i++) slice[i] = events[i].env;
+			const sharedBatchEnv = wrapBatchEnvelope(slice);
+			// One parse per envelope for the whole walk.
+			const batchCache = deliveryAuthorization.cache();
+			const eventCaches = batchCache === null ? null : events.map(() => deliveryAuthorization.cache());
+			for (const [ws, topics] of subscriptions) {
+				if (ws.readyState !== 1) continue;
+				let receives = false;
+				if (allSameTopic) {
+					receives = topics.has(firstTopic);
+				} else {
+					for (const t of batchTopics) {
+						if (topics.has(t)) { receives = true; break; }
+					}
+				}
+				if (!receives) continue;
+				const userData = /** @type {any} */ (ws).__userData || {};
+				const caps = userData[WS_CAPS];
+				if (caps && caps.has('batch')) {
+					deliveryAuthorization.send(wsWrappers.get(ws) || ws, sharedBatchEnv, false, false, null, batchCache);
+				} else {
+					for (let i = 0; i < events.length; i++) {
+						deliveryAuthorization.send(wsWrappers.get(ws) || ws, events[i].env, false, false, null, eventCaches === null ? null : eventCaches[i]);
+					}
+				}
+			}
+
+		} finally {
+			deliveryAuthorization.finish(operation);
 		}
 	}
 
@@ -791,9 +845,46 @@ export default function uws(options = {}) {
 		const seq = resolveSendSeq(options != null ? options.seq : undefined);
 		const payload = '{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":' + envelopeData(data)
 			+ (seq === null ? '' : ',"seq":' + seq) + '}';
-		const result = ws.send(payload, false, false) ?? 1;
+		const result = deliveryAuthorization.send(wsWrappers.get(ws) || ws, payload, false, false) ?? 1;
 		bumpOutV(ws.getUserData(), payload);
 		return result;
+	}
+
+	/**
+	 * Send the newest coalesced value per key once the delivery policy has
+	 * handed every frame it held for this connection to the socket. A value
+	 * with no JSON form is dropped, as a deferred production flush drops it.
+	 * @param {object} wrapped
+	 */
+	function flushCoalescedV(wrapped) {
+		const pending = coalescedV.get(wrapped);
+		if (pending === undefined) return;
+		// One scope for every value this flush sends, as production.
+		const fanout = deliveryAuthorization.begin();
+		try {
+			const again = drainCoalesced(pending, (entry) => {
+				try { return sendReplaceableV(wrapped, entry.topic, entry.event, entry.data) ? 1 : 2; }
+				catch { return 1; } // no JSON form: discard this value
+			});
+			// The shared drain retries one same-key replacement, then yields;
+			// a policy continually replacing its own value cannot monopolize I/O.
+			if (again) setImmediate(() => flushCoalescedV(wrapped));
+			if (pending.size === 0) coalescedV.delete(wrapped);
+		} finally {
+			deliveryAuthorization.finish(fanout);
+		}
+	}
+
+	/**
+	 * Send one latest-value frame, as production's coalesced flush does: false
+	 * when the delivery policy refused it for now, so the caller keeps it.
+	 * @param {object} wrapped
+	 */
+	function sendReplaceableV(wrapped, topic, event, data) {
+		const payload = '{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":' + envelopeData(data) + '}';
+		if (deliveryAuthorization.sendReplaceable(wrapped, payload) === 2) return false;
+		bumpOutV(wrapped.getUserData(), payload);
+		return true;
 	}
 
 	/**
@@ -832,10 +923,16 @@ export default function uws(options = {}) {
 			egressAccountV.charge(topic, egressTenant, 1, targets.length, chargeableBytesV(envelope, targets.length));
 		}
 		let count = 0;
-		for (const wrapped of targets) {
-			wrapped.send(envelope);
-			bumpOutV(wrapped.getUserData(), envelope);
-			count++;
+		const envelopeCache = deliveryAuthorization.cache();
+		const fanout = deliveryAuthorization.begin();
+		try {
+			for (const wrapped of targets) {
+				deliveryAuthorization.send(wrapped, envelope, false, false, null, envelopeCache);
+				bumpOutV(wrapped.getUserData(), envelope);
+				count++;
+			}
+		} finally {
+			deliveryAuthorization.finish(fanout);
 		}
 		return count;
 	}
@@ -898,11 +995,13 @@ export default function uws(options = {}) {
 			// The wrapper's send returns 0 without sending when the socket is
 			// not open, so only a 1 counts as handed to the transport - the
 			// close sweep reads this to say which side of transmission the
-			// close landed on.
-			const entry = { resolve, reject, timer, sent: false };
+			// close landed on. A frame the delivery policy holds answers 0
+			// until it is handed over, when the policy's boundary records the
+			// socket's answer here.
+			const entry = { resolve, reject, timer, status: 0, held: false };
 			pending.set(ref, entry);
 			const payload = JSON.stringify({ type: 'request', ref, event, data: data ?? null });
-			entry.sent = wrapped.send(payload) === 1;
+			entry.status = deliveryAuthorization.send(wrapped, payload, false, false, null, null, entry);
 			bumpOutV(wrapped.getUserData(), payload);
 		});
 	}
@@ -966,12 +1065,18 @@ export default function uws(options = {}) {
 		if (entry === undefined) return;
 		const ws = handle.ws;
 		if (ws.readyState !== 1) { unregisterResumeV(entry); return; }
-		if (entry.buffer.overflow) {
-			// Overflow: signal truncation FIRST so the resync marker is not lost
-			// behind the partial flush (mirror of production).
-			ws.send('{"topic":' + JSON.stringify('__replay:' + topic) + ',"event":"truncated","data":null}');
+		// One scope for the whole flush, as production.
+		const fanout = deliveryAuthorization.begin();
+		try {
+			if (entry.buffer.overflow) {
+				// Overflow: signal truncation FIRST so the resync marker is not lost
+				// behind the partial flush (mirror of production).
+				deliveryAuthorization.control(wsWrappers.get(ws) || ws, '{"topic":' + JSON.stringify('__replay:' + topic) + ',"event":"truncated","data":null}');
+			}
+			for (const env of entry.buffer.frames) deliveryAuthorization.send(wsWrappers.get(ws) || ws, env);
+		} finally {
+			deliveryAuthorization.finish(fanout);
 		}
-		for (const env of entry.buffer.frames) ws.send(env);
 		unregisterResumeV(entry);
 		// Drop the entry from the handle too, so a repeat flush for this topic is a
 		// no-op and the batch final-sweep discard only touches un-flushed topics.
@@ -980,6 +1085,7 @@ export default function uws(options = {}) {
 	}
 
 	const platform = {
+		authorizeDelivery(callback, options) { deliveryAuthorization.configure(callback, options); },
 		// The observer lane's deny-unwind (authorizeDerivedSubscribe) runs the
 		// app's unsubscribe hook through this slot - the shared primitive has
 		// no reference to this server's hook container. See
@@ -1004,6 +1110,12 @@ export default function uws(options = {}) {
 			return deliver(topic, event, data, options, (options && options.excludeWs) || null);
 		},
 		sendWire(ws, topic, event, data, _wire, options) {
+			if (deliveryAuthorization.deciding) {
+				const captured = { seq: options?.seq, compress: options?.compress };
+				resolveSendSeq(captured.seq);
+				deliveryAuthorization.deferOperation(() => platform.sendWire(ws, topic, event, data, _wire, captured));
+				return 0;
+			}
 			return send(ws, topic, event, data, options);
 		},
 		// The batched wire forms delegate to N per-entry JSON deliveries - the
@@ -1028,6 +1140,18 @@ export default function uws(options = {}) {
 			// ceiling already at its limit emit a refusal production never
 			// emits, and would seat a ledger key for a topic nothing sent on.
 			if (!Array.isArray(entries) || entries.length === 0) return false;
+			if (deliveryAuthorization.deciding) {
+				const capturedEntries = entries.map((entry, i) => {
+					const data = entry.data;
+					const excludeWs = entry.excludeWs;
+					const seq = resolveEntrySeq(entry.seq, i);
+					if (typeof seq === 'number') assertBatchEntrySequenceAuthority(opts);
+					else if (seq === true) assertClusterSequenceAuthorityValues(true, opts?.relay);
+					return { data, excludeWs, seq };
+				});
+				deliveryAuthorization.deferOperation(() => platform.publishWireBatch(topic, event, capturedEntries, _wire, opts));
+				return countEgressRecipientsV(topic, opts?.excludeWs) > 0;
+			}
 			// Same one-read rule as production: the first publish runs application
 			// toJSON, and every read for a later entry happens after it. Dev that
 			// re-read them would disagree with production about what was sent.
@@ -1089,27 +1213,45 @@ export default function uws(options = {}) {
 				admitOpts = markAdmitted({ ...(opts || {}) });
 			}
 			let ok = false;
-			for (let i = 0; i < count; i++) {
-				const entrySeq = entrySeqs === null ? undefined : entrySeqs[i];
-				let per = admitOpts;
-				// An entry's own exclusion overrides the call-level one the
-				// delegated options already carry; null is absent, as production.
-				if (excludes[i] != null || entrySeq !== undefined) {
-					per = { ...(admitOpts || {}) };
-					if (excludes[i] != null) per.excludeWs = excludes[i];
-					if (entrySeq !== undefined) per.seq = entrySeq;
+			// One scope for every entry, as production.
+			const fanout = deliveryAuthorization.begin();
+			try {
+				for (let i = 0; i < count; i++) {
+					const entrySeq = entrySeqs === null ? undefined : entrySeqs[i];
+					let per = admitOpts;
+					// An entry's own exclusion overrides the call-level one the
+					// delegated options already carry; null is absent, as production.
+					if (excludes[i] != null || entrySeq !== undefined) {
+						per = { ...(admitOpts || {}) };
+						if (excludes[i] != null) per.excludeWs = excludes[i];
+						if (entrySeq !== undefined) per.seq = entrySeq;
+					}
+					ok = deliver(topic, event, datas[i], per, (per && per.excludeWs) || null) || ok;
 				}
-				ok = deliver(topic, event, datas[i], per, (per && per.excludeWs) || null) || ok;
+			} finally {
+				deliveryAuthorization.finish(fanout);
 			}
 			return ok;
 		},
 		sendWireBatch(ws, topic, event, entries, _wire) {
+			if (deliveryAuthorization.deciding) {
+				if (!Array.isArray(entries) || entries.length === 0) return 1;
+				const captured = entries.map((entry) => ({ data: entry.data }));
+				deliveryAuthorization.deferOperation(() => platform.sendWireBatch(ws, topic, event, captured, _wire));
+				return 0;
+			}
 			const count = entries.length;
 			const datas = new Array(count);
 			for (let i = 0; i < count; i++) datas[i] = entries[i].data;
 			let result = 1;
-			for (let i = 0; i < count; i++) {
-				result = send(ws, topic, event, datas[i]);
+			// One scope for every frame this call sends, as production.
+			const fanout = deliveryAuthorization.begin();
+			try {
+				for (let i = 0; i < count; i++) {
+					result = send(ws, topic, event, datas[i]);
+				}
+			} finally {
+				deliveryAuthorization.finish(fanout);
 			}
 			return result;
 		},
@@ -1125,29 +1267,52 @@ export default function uws(options = {}) {
 			// 0..k-1 already delivered, and an accessor answering the check
 			// with one value and the delivery with another would do the same.
 			const snapshots = snapshotBatchOptions(messages);
+			if (deliveryAuthorization.deciding) {
+				const captured = messages.map((message, i) => ({ topic: message.topic, event: message.event, data: message.data, options: snapshots[i] }));
+				deliveryAuthorization.deferOperation(() => platform.batch(captured));
+				return captured.map((message) => countEgressRecipientsV(message.topic, null) > 0);
+			}
 			const results = [];
-			for (let i = 0; i < messages.length; i++) {
-				const { topic, event, data } = messages[i];
-				// Each entry carries its own options, exactly as it does through
-				// production's batch and the harness's: this method is a loop over
-				// independent publishes, so an entry's `jitterMs` is as
-				// load-bearing here as it is when the caller publishes directly.
-				// Dropping it made a dev batch quietly deliver a different frame
-				// than the same call under `npm start`. Exclusion is not among
-				// them: production's batch snapshots seq, relay, compress and
-				// jitterMs, and no exclusion, so neither does this.
-				results.push(publish(topic, event, data, snapshots[i]));
+			const fanout = deliveryAuthorization.begin();
+			try {
+				for (let i = 0; i < messages.length; i++) {
+					const { topic, event, data } = messages[i];
+					// Each entry carries its own options, exactly as it does through
+					// production's batch and the harness's: this method is a loop over
+					// independent publishes, so an entry's `jitterMs` is as
+					// load-bearing here as it is when the caller publishes directly.
+					// Dropping it made a dev batch quietly deliver a different frame
+					// than the same call under `npm start`. Exclusion is not among
+					// them: production's batch snapshots seq, relay, compress and
+					// jitterMs, and no exclusion, so neither does this.
+					results.push(publish(topic, event, data, snapshots[i]));
+				}
+			} finally {
+				deliveryAuthorization.finish(fanout);
 			}
 			return results;
 		},
 		send,
 		sendTo,
-		sendCoalesced(ws, { topic, event, data }) {
+		sendCoalesced(ws, { key, topic, event, data }) {
 			// dev runs over the `ws` library; there is no real C++ outbound
 			// queue, so no backpressure to coalesce against. Immediate-send
 			// matches the production happy-path observable behavior (entry
-			// flushes on the first attempt with result === 0).
-			send(ws, topic, event, data);
+			// flushes on the first attempt with result === 0). A delivery
+			// policy holding frames for this connection, or deciding one, is the
+			// one queue dev has; while it does, only the newest value per key is
+			// kept.
+			let pending = coalescedV.get(ws);
+			if (pending === undefined) {
+				if (sendReplaceableV(ws, topic, event, data)) return;
+				pending = new Map();
+				coalescedV.set(ws, pending);
+			}
+			if (pending.size >= MAX_COALESCED_KEYS_PER_CONNECTION && !pending.has(key)) {
+				const oldest = pending.keys().next().value;
+				if (oldest !== undefined) pending.delete(oldest);
+			}
+			pending.set(key, { topic, event, data });
 		},
 		adviseReconnect(options) {
 			// Dev-mode parity with the production platform: advise connected dev
@@ -1169,9 +1334,9 @@ export default function uws(options = {}) {
 					if (decision && typeof decision.then === 'function') continue;
 					if (!decision) continue;
 				}
-				wrapped.send(frame);
+				deliveryAuthorization.control(wrapped, frame);
 				bumpOutV(wrapped.getUserData(), frame);
-				if (doClose && typeof wrapped.end === 'function') { try { wrapped.end(1001, 'Server draining'); } catch { /* already closed */ } }
+				if (doClose && typeof wrapped.end === 'function') { try { deliveryAuthorization.end(wrapped, 1001, 'Server draining'); } catch { /* already closed */ } }
 				count++;
 			}
 			return count;
@@ -1437,6 +1602,10 @@ export default function uws(options = {}) {
 			return ud?.[WS_PUBLISH_GRANT] ?? null;
 		},
 		publishGame(senderWs, topic, event, data, id) {
+			if (deliveryAuthorization.deciding) {
+				deliveryAuthorization.deferOperation(() => platform.publishGame(senderWs, topic, event, data, id));
+				return { seq: null, delivered: 0 };
+			}
 			// Stamp the per-room game seq and fan the game envelope out to the
 			// topic's local subscribers EXCLUDING the sender (echo suppression),
 			// echoing the sender's client id. Sender match handles both a raw
@@ -1465,12 +1634,17 @@ export default function uws(options = {}) {
 			}
 			if (resumeBuffersV.size > 0) captureResumeFrameV(topic, env);
 			let delivered = 0;
-			for (const [ws, topics] of subscriptions) {
-				if (ws === senderWs || wsWrappers.get(ws) === senderWs) continue;
-				if (!topics.has(topic) || ws.readyState !== 1) continue;
-				ws.send(env);
-				bumpOutV(/** @type {any} */ (ws).__userData, env);
-				delivered++;
+			const fanout = deliveryAuthorization.begin();
+			try {
+				for (const [ws, topics] of subscriptions) {
+					if (ws === senderWs || wsWrappers.get(ws) === senderWs) continue;
+					if (!topics.has(topic) || ws.readyState !== 1) continue;
+					deliveryAuthorization.send(wsWrappers.get(ws) || ws, env);
+					bumpOutV(/** @type {any} */ (ws).__userData, env);
+					delivered++;
+				}
+			} finally {
+				deliveryAuthorization.finish(fanout);
 			}
 			return { seq, delivered };
 		},
@@ -1556,11 +1730,17 @@ export default function uws(options = {}) {
 				const wrapped = wsWrappers.get(ws);
 				if (wrapped) targets.push(wrapped);
 			}
-			return Promise.all(targets.map((ws) =>
-				request(ws, event, data, { timeoutMs })
-					.then((reply) => ({ ok: true, reply }))
-					.catch((err) => ({ ok: false, error: (err && err.message) ? err.message : String(err) }))
-			));
+			let requests;
+			const fanout = deliveryAuthorization.begin();
+			try {
+				requests = targets.map((ws) =>
+					request(ws, event, data, { timeoutMs })
+						.then((reply) => ({ ok: true, reply }))
+						.catch((err) => ({ ok: false, error: (err && err.message) ? err.message : String(err) })));
+			} finally {
+				deliveryAuthorization.finish(fanout);
+			}
+			return Promise.all(requests);
 		},
 		// The same value is installed as WebSocketServer.maxPayload below, so
 		// application sizing logic observes the limit the dev server enforces.
@@ -1570,8 +1750,9 @@ export default function uws(options = {}) {
 		bufferedAmount(ws) {
 			try {
 				const raw = /** @type {any} */ (ws);
-				if (typeof raw.getBufferedAmount === 'function') return raw.getBufferedAmount();
-				return typeof raw.bufferedAmount === 'number' ? raw.bufferedAmount : 0;
+				const held = deliveryAuthorization.pendingBytes(ws);
+				if (typeof raw.getBufferedAmount === 'function') return raw.getBufferedAmount() + held;
+				return (typeof raw.bufferedAmount === 'number' ? raw.bufferedAmount : 0) + held;
 			} catch { return 0; }
 		},
 		topic(name) {
@@ -1776,7 +1957,7 @@ export default function uws(options = {}) {
 	function sendControlV(ws, payload) {
 		const ud = /** @type {any} */ (ws).__userData;
 		if (!chargeControlV(ud, payload, () => ws.close(CONTROL_FLOOD_CLOSE_CODE, 'control frame budget exhausted'))) return;
-		ws.send(payload);
+		deliveryAuthorization.control(wsWrappers.get(ws) || ws, payload);
 		bumpOutV(ud, payload);
 	}
 
@@ -1791,7 +1972,7 @@ export default function uws(options = {}) {
 	function sendControlWrappedV(wrapped, payload) {
 		const ud = wrapped.getUserData();
 		if (!chargeControlV(ud, payload, () => wrapped.end(CONTROL_FLOOD_CLOSE_CODE, 'control frame budget exhausted'))) return;
-		try { wrapped.send(payload, false, false); bumpOutV(ud, payload); } catch {}
+		try { deliveryAuthorization.control(wrapped, payload); bumpOutV(ud, payload); } catch {}
 	}
 
 	/**
@@ -1866,7 +2047,16 @@ export default function uws(options = {}) {
 			// the once-guard when init throws, so a later recovery would
 			// report "no operator action is required" while the user's init
 			// never ran.
-			await userHandlers.init({ platform });
+			const policyBefore = deliveryAuthorization.armed;
+			try {
+				await userHandlers.init({ platform });
+			} catch (err) {
+				// The retry runs init again: drop a delivery policy this failed
+				// attempt installed, so the retry reports init's own failure
+				// rather than a second installation.
+				if (!policyBefore) deliveryAuthorization.reset();
+				throw err;
+			}
 		}
 		initFired = true;
 	}
@@ -3432,86 +3622,92 @@ export default function uws(options = {}) {
 										} catch (err) { console.error(adapterConsoleLine(ADAPTER_ERROR_IDS.RECOVER_HOOK), err); }
 									}
 								}
-								for (let i = 0; i < valid.length; i++) {
-									const topic = valid[i];
-									// Re-evaluated HERE against the current grant set, not from the
-									// reading taken before the awaits, so a revocation landing in
-									// the await window cannot be defeated by a pre-await decision.
-									// Mirrors the production landing in runtime/handler.js.
-									//
-									// Settle this topic's enrolment exactly once, and MEMBERSHIP
-									// FIRST: the tombstone is consulted only after the topic has
-									// failed to be an existing membership. Consulting it before
-									// (which this lane used to do) cannot tell a revoke from a
-									// revoke followed by a legitimate re-grant inside the same
-									// await window, so it denied a topic the connection holds -
-									// the same reasoning recoverIsRevoked is built on. It also
-									// answered FORBIDDEN over the hook's own denial reason and
-									// over RATE_LIMITED. Production and src/testing.js both
-									// settle last; this lane was the only one that did not.
-									const settleV = (granted) => (batchTokensV === null
-										? true
-										: settlePendingSubscribe(batchUdV, topic, batchTokensV[i], granted === true));
-									const settleHeldV = () => (batchTokensV === null
-										? 'ack'
-										: settleHeldSubscribe(batchUdV, topic, batchTokensV[i]));
-									const settleDeniedV = (heldNow) => (batchTokensV === null
-										? 'deny'
-										: settleDeniedSubscribe(batchUdV, topic, batchTokensV[i], heldNow));
-									// Read once and handed to both decisions below; nothing
-									// between here and the subscribe mutates it for this topic.
-									const held = udSubs.has(topic);
-									const denial = (authzDeniedV?.[i] ? 'FORBIDDEN' : null)
-										?? (deniesWireSubscribeLanding({ armed: SUBSCRIBE_AUTHZ_V, hasUserHook: _hasUserHookV && !SUBSCRIBE_AUTHZ_STRICT_V, held: held && heldSubscribeIsAuthorized(batchUdV, topic, batchTokensV?.[i]), topic }) ? 'FORBIDDEN' : null)
-										?? (batchDenials !== null
-											? (batchDenials[topic] ?? null)
-											: (perTopicDenials !== null ? perTopicDenials[i] : null));
-									if (denial !== null) {
-										// The hook denied, but it may have installed tracked membership
-										// (a plugin join) before deciding, and a revocation may have tombstoned
-										// this attempt mid-await. Settling blindly here left that membership
-										// standing: the held branch below defers to a sibling attempt still in
-										// flight, so when that sibling's hook denies too, every attempt leaves
-										// through this exit and nothing remains to judge the membership.
-										if (settleDeniedV(held) === 'deny-unwind') {
-											unwindRevokedMembership(wrapped, topic);
-											runUnsubscribeHook(userHandlers.unsubscribe, wrapped, topic, { platform: batchUdV[WS_PLATFORM] });
-										}
-										sendDenied(ws, topic, ref, denial);
-										continue;
-									}
-									if (held) {
-										// Same provenance read as the single lane: a revoked
-										// attempt whose own hook installed the membership must
-										// not ack it.
-										const heldVerdictV = settleHeldV();
-										if (heldVerdictV === 'ack') {
-											sendSubscribedV(ws, topic, ref);
+								// One scope for every topic's resume flush in this batch.
+								const fanout = deliveryAuthorization.begin();
+								try {
+									for (let i = 0; i < valid.length; i++) {
+										const topic = valid[i];
+										// Re-evaluated HERE against the current grant set, not from the
+										// reading taken before the awaits, so a revocation landing in
+										// the await window cannot be defeated by a pre-await decision.
+										// Mirrors the production landing in runtime/handler.js.
+										//
+										// Settle this topic's enrolment exactly once, and MEMBERSHIP
+										// FIRST: the tombstone is consulted only after the topic has
+										// failed to be an existing membership. Consulting it before
+										// (which this lane used to do) cannot tell a revoke from a
+										// revoke followed by a legitimate re-grant inside the same
+										// await window, so it denied a topic the connection holds -
+										// the same reasoning recoverIsRevoked is built on. It also
+										// answered FORBIDDEN over the hook's own denial reason and
+										// over RATE_LIMITED. Production and src/testing.js both
+										// settle last; this lane was the only one that did not.
+										const settleV = (granted) => (batchTokensV === null
+											? true
+											: settlePendingSubscribe(batchUdV, topic, batchTokensV[i], granted === true));
+										const settleHeldV = () => (batchTokensV === null
+											? 'ack'
+											: settleHeldSubscribe(batchUdV, topic, batchTokensV[i]));
+										const settleDeniedV = (heldNow) => (batchTokensV === null
+											? 'deny'
+											: settleDeniedSubscribe(batchUdV, topic, batchTokensV[i], heldNow));
+										// Read once and handed to both decisions below; nothing
+										// between here and the subscribe mutates it for this topic.
+										const held = udSubs.has(topic);
+										const denial = (authzDeniedV?.[i] ? 'FORBIDDEN' : null)
+											?? (deniesWireSubscribeLanding({ armed: SUBSCRIBE_AUTHZ_V, hasUserHook: _hasUserHookV && !SUBSCRIBE_AUTHZ_STRICT_V, held: held && heldSubscribeIsAuthorized(batchUdV, topic, batchTokensV?.[i]), topic }) ? 'FORBIDDEN' : null)
+											?? (batchDenials !== null
+												? (batchDenials[topic] ?? null)
+												: (perTopicDenials !== null ? perTopicDenials[i] : null));
+										if (denial !== null) {
+											// The hook denied, but it may have installed tracked membership
+											// (a plugin join) before deciding, and a revocation may have tombstoned
+											// this attempt mid-await. Settling blindly here left that membership
+											// standing: the held branch below defers to a sibling attempt still in
+											// flight, so when that sibling's hook denies too, every attempt leaves
+											// through this exit and nothing remains to judge the membership.
+											if (settleDeniedV(held) === 'deny-unwind') {
+												unwindRevokedMembership(wrapped, topic);
+												runUnsubscribeHook(userHandlers.unsubscribe, wrapped, topic, { platform: batchUdV[WS_PLATFORM] });
+											}
+											sendDenied(ws, topic, ref, denial);
 											continue;
 										}
-										if (heldVerdictV === 'deny-unwind') {
-											unwindRevokedMembership(wrapped, topic);
-											runUnsubscribeHook(userHandlers.unsubscribe, wrapped, topic, { platform: batchUdV[WS_PLATFORM] });
+										if (held) {
+											// Same provenance read as the single lane: a revoked
+											// attempt whose own hook installed the membership must
+											// not ack it.
+											const heldVerdictV = settleHeldV();
+											if (heldVerdictV === 'ack') {
+												sendSubscribedV(ws, topic, ref);
+												continue;
+											}
+											if (heldVerdictV === 'deny-unwind') {
+												unwindRevokedMembership(wrapped, topic);
+												runUnsubscribeHook(userHandlers.unsubscribe, wrapped, topic, { platform: batchUdV[WS_PLATFORM] });
+											}
+											sendDenied(ws, topic, ref, 'FORBIDDEN');
+											continue;
 										}
-										sendDenied(ws, topic, ref, 'FORBIDDEN');
-										continue;
+										if (exceedsSubscriptionCap({ held, size: udSubs.size, max: MAX_SUBSCRIPTIONS_PER_CONNECTION })) {
+											settleV();
+											sendDenied(ws, topic, ref, 'RATE_LIMITED');
+											continue;
+										}
+										// Revocation tombstone: a platform.unsubscribe that landed
+										// during the hook or resume awaits cancelled this topic -
+										// discard the grant and answer truthfully rather than acking.
+										if (!settleV(true)) {
+											sendDenied(ws, topic, ref, 'FORBIDDEN');
+											continue;
+										}
+										subs?.add(topic);
+										addLogicalSubscription(udSubs, topic);
+										if (_batchCap) flushResumeTopicV(_batchCap, topic);
+										sendSubscribedV(ws, topic, ref);
 									}
-									if (exceedsSubscriptionCap({ held, size: udSubs.size, max: MAX_SUBSCRIPTIONS_PER_CONNECTION })) {
-										settleV();
-										sendDenied(ws, topic, ref, 'RATE_LIMITED');
-										continue;
-									}
-									// Revocation tombstone: a platform.unsubscribe that landed
-									// during the hook or resume awaits cancelled this topic -
-									// discard the grant and answer truthfully rather than acking.
-									if (!settleV(true)) {
-										sendDenied(ws, topic, ref, 'FORBIDDEN');
-										continue;
-									}
-									subs?.add(topic);
-									addLogicalSubscription(udSubs, topic);
-									if (_batchCap) flushResumeTopicV(_batchCap, topic);
-									sendSubscribedV(ws, topic, ref);
+								} finally {
+									deliveryAuthorization.finish(fanout);
 								}
 								if (_batchCap) discardResumeCaptureV(_batchCap);
 								return;
@@ -3633,6 +3829,7 @@ export default function uws(options = {}) {
 				});
 
 				ws.on('close', (code, reason) => {
+					deliveryAuthorization.closed(wsWrappers.get(ws));
 					const reasonBuf = reason || Buffer.alloc(0);
 					const reasonAB = reasonBuf.buffer.slice(reasonBuf.byteOffset, reasonBuf.byteOffset + reasonBuf.byteLength);
 					const ud = /** @type {any} */ (ws).__userData || {};
@@ -3646,7 +3843,7 @@ export default function uws(options = {}) {
 							try {
 								entry.reject(new Error(adapterErrorMessage(
 									ADAPTER_ERROR_IDS.REQUEST_CLOSED,
-									entry.sent
+									entry.status === 1
 										? REQUEST_CLOSED_DETAIL.UNANSWERED
 										: REQUEST_CLOSED_DETAIL.NEVER_SENT
 								)));

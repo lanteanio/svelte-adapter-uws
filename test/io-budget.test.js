@@ -16,6 +16,7 @@ import { writeChunkWithBackpressure } from '../src/runtime/utils/backpressure.js
 import { buildBinaryFrame, parseBinaryFrame } from '../src/runtime/wire.js';
 import { dispatchIngressFrame } from '../src/runtime/handler/ingress.js';
 import { deliverStatefulWireBatch } from '../src/runtime/handler/wire-fanout.js';
+import { createDeliveryAuthorization } from '../src/runtime/utils/delivery-authorization.js';
 import { WS_CAPS, WS_INGRESS_BINDINGS, WS_SUBSCRIPTIONS, WS_TOPIC_IDS } from '../src/runtime/utils.js';
 import { buildFixtureOnce } from './helpers/fixture-build.js';
 import { variantOut } from './fixture/variants.js';
@@ -436,7 +437,10 @@ const PLATFORM_SOURCE = readFileSync(path.join(ROOT, 'src/runtime/handler/platfo
 const FANOUT_SOURCE = readFileSync(path.join(ROOT, 'src/runtime/handler/wire-fanout.js'), 'utf8');
 const INGRESS_SOURCE = readFileSync(path.join(ROOT, 'src/runtime/handler/ingress.js'), 'utf8');
 const UTILS_SOURCE = readFileSync(path.join(ROOT, 'src/runtime/utils.js'), 'utf8');
+const GATE_SOURCE = readFileSync(path.join(ROOT, 'src/runtime/utils/delivery-authorization.js'), 'utf8');
+const GATE_SINGLETON_SOURCE = readFileSync(path.join(ROOT, 'src/runtime/handler/delivery-authorization.js'), 'utf8');
 const COPY_AUTHORITY_MODULE_PATHS = Object.freeze({
+	'delivery-authorization': path.join(ROOT, 'src/runtime/utils/delivery-authorization.js'),
 	ingress: path.join(ROOT, 'src/runtime/handler/ingress.js'),
 	platform: path.join(ROOT, 'src/runtime/handler/platform.js'),
 	'wire-fanout': path.join(ROOT, 'src/runtime/handler/wire-fanout.js'),
@@ -543,10 +547,32 @@ const COPY_AUTHORITY_SYNTAX = Object.freeze({
 	// byte is read, allocated or copied, and no copy primitive entered.
 	// Codec-result guards inspect the native Uint8Array brand before admission;
 	// no payload is read or copied and the valid frame construction is unchanged.
-	publishWire: '5d9ef0c62da8b2b7798cc737e4b1ca16d4656e75298e98e138849c8f3239e3c4',
+	// Re-pinned for recipient delivery authorization: every ws.send and
+	// app.publish in the body is now the imported delivery boundary's send or
+	// publish (its one branch reaches the same native call without a policy),
+	// each binary send or cohort publish passes the frame's application topic,
+	// and the per-connection walk passes one parse cache for its envelope and
+	// runs inside the boundary's begin/finish fan-out scope. Both
+	// deliverStatelessWireFanout calls (the excluding walk of a declined frame
+	// and the final walk) pass a parse cache from the boundary and run inside
+	// a begin/finish scope opened directly before them, and the shared-codec
+	// split's two cohort publishes share one scope. The
+	// boundary is a checked consumer (assertDeliveryGateCopyAuthority): it holds
+	// a frame by reference and hands it to ws.send, never copies it. No byte is
+	// read, allocated or copied in this body, and no copy primitive entered it.
+	// The operation scope now includes relay enqueue; policy-issued calls defer
+	// their entire encode/sequence/relay operation. Scalar option snapshots and
+	// borrowed payload references add no binary read or copy. Inner scopes were
+	// removed because the public operation owns the single surrounding scope.
+	publishWire: 'e952f0ef243233c9f8718a65142f912547beefee837543b9beda04e743b8f063',
 	deliverStatelessWireFanout: '98c4246e4bea446d1647f6bf0b13fb0e0cde521ac27dfe899eff42b884113afa',
 	dispatchIngressFrame: '31eb28387d69104c3c46a19a5b5ab934f678730e4d143121e62030d6704ddb19',
-	send: 'c900028ed26614f6a0d83b1d57a6649a52db522503def86eee3000541d285b11',
+	// Re-pinned for recipient delivery authorization: the default sender is the
+	// imported delivery boundary's send, and both senders receive io.topic and a
+	// parse cache (io.cache unless the caller passes one) so a binary frame names
+	// its application topic and a shared envelope is parsed once. References and
+	// a string handed on; the outbound bytes are passed exactly as before.
+	send: 'ac71a82dae9e546462e4fbb4e70100e313a0b1b81e44ddce5a0134bb1f993aa8',
 	// The encoded reference is checked once with the native brand predicate,
 	// then returned unchanged; nullish decline and original throws still pass.
 	encodeStatelessWirePayload: 'b95ac428cd6a9de9f7a14db3135023ff29ce5f000caa587faa093e29fe7cefac',
@@ -1097,11 +1123,15 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// one manifest signal, two legacy diagnostic prefixes, a clearImmediate
 	// timer seam and a waiting-room Date header key. No frame byte is read,
 	// allocated or copied.
-	// The TLS cipher-policy refusal adds one id constant and one frozen entry
-	// to error-registry.js, the only changed module this graph reaches. Its
-	// structure stays sealed; its prose is masked. TLS setup and HTTP body
-	// handling are outside this graph, and no ingress-frame byte access changes.
-	ingress: '66a046f2e18de1c412785c6f6994173f8b4b0fb86c6021b560cb23ba5b92da71',
+	// The next.97 graph changes are confined to these shared modules:
+	// - error-registry.js: the delivery-denied, delivery-failed and invalid TLS
+	//   cipher-policy entries, each with an id constant and frozen entry object.
+	//   Their structure stays sealed while their prose strings are masked.
+	// - utils/backpressure.js: foldConnectionBackpressure's optional held-bytes
+	//   reader, one addition per sampled connection on the 1 Hz sampler.
+	// The HTTP body bridge and TLS listeners are outside this reachable graph.
+	// No ingress-frame statement changed and no copy primitive entered.
+	ingress: '1b372a15c835550214d639ac23601a000f37d95eca47a4667cbbe1a122013d77',
 	// Re-pinned after review of the publishWireBatch stamping-loop change: the
 	// drift is three scalar locals (a running highest seq and message/byte
 	// accumulators) plus the move of `maxSeenSeq.set`, `stats.m/b` and
@@ -2079,24 +2109,41 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// state.js, an env-prefixed proxy warning in config.js, wire-state.js
 	// retiring an unannounced wire id, and _init.js joining the graph through
 	// the bridges that now await it. No frame byte is read, allocated or copied.
-	// Route body budgets and TLS policy change this graph's configuration:
-	// handler/config.js imports normalizeBodyLimits and requestBodyLimit,
-	// normalizes the build-supplied rules once, and exports bodyLimitFor.
-	// utils/body-limits.js validates rule paths, methods and byte ceilings,
-	// takes the minimum matching ceiling, treats each request target as a path
-	// by concatenating a fixed origin, rejects GET and HEAD rules, and escapes
-	// comment terminators when serializing rules for build substitution.
-	// config.js also reads the new env.js SSL_CIPHER_POLICY key, names its
-	// prefixed variable when parsing, exports ssl_cipher_policy and gives
-	// tlsOptions to SSLApp. utils/tls-policy.js validates the two supported
-	// choices and selects the cipher options; error-registry.js adds the
-	// invalid-policy id and frozen entry, whose structure stays sealed.
-	// These operations inspect path/configuration strings, never frame bytes.
-	// The HTTP request bridge, input pausing, answer/close decisions, primary
-	// boot validation and SNI reload execution are outside this graph. No
-	// WebSocket frame allocation or copy is added. Wire and every named-function
-	// seal stay unchanged; ingress and wire-fanout move only with the registry.
-	platform: '9101196f7a5798f559e97c3776456519ff1a80b72b4e160a242609da3372f442',
+	// The next.97 graph combines recipient authorization, HTTP budget matching
+	// and TLS configuration. The reachable changes are:
+	// - handler/platform.js: send, publish, control and end use the delivery
+	//   boundary, carrying binary topics, per-call parse caches and request
+	//   receipts; bufferedAmount includes held payload bytes. Whole operation
+	//   begin/finish scopes include encoding, sequence allocation and relay.
+	//   Nested calls retain scalar options and payload/codec references until
+	//   the outer operation finishes; they retain no prepared binary delta.
+	// - handler/delivery-authorization.js: the factory receives the transport
+	//   bound and drop counter; assertDeliveryGateSingleton checks its shape.
+	//   utils/delivery-authorization.js is independently sealed and checked
+	//   below for reference-only retention, including deferred calls and their
+	//   deciding socket, deferred refusal ends and reset's native-send fallback.
+	// - handler/control-egress.js, handler/wire-fanout.js and
+	//   handler/subscribe-hooks.js: their sends enter the boundary. Its
+	//   coalesced flushes are scoped; idle callbacks preserve replacement
+	//   values after the outer call.
+	// - handler/pressure-metrics.js and utils/backpressure.js: the sampler adds
+	//   held payload bytes to each sampled connection's native queue reading.
+	// - handler/config.js: imports the body-limit and TLS-policy helpers,
+	//   exports bodyLimitFor and ssl_cipher_policy, passes the prefixed setting
+	//   name to the policy parser, and gives tlsOptions to SSLApp. env.js adds
+	//   SSL_CIPHER_POLICY. utils/tls-policy.js parses that setting and selects
+	//   cipher options; its refusal now names the actual prefixed variable.
+	// - utils/body-limits.js: validates and matches route budgets, treats the
+	//   request target as a path by concatenating a fixed origin, rejects GET
+	//   and HEAD rules and escapes comment terminators in build substitution.
+	//   These operate on path/configuration strings, never WebSocket frames.
+	// - error-registry.js: the delivery-denied, delivery-failed and invalid TLS
+	//   cipher-policy id constants and entry objects; structure remains sealed.
+	// The HTTP request bridge, early boot validation, resume flush, relay
+	// lifecycle and SNI reload are outside this graph.
+	// Frame construction and stateful-drop poisoning stay in their original
+	// operations. No additional frame backing store or byte copy is introduced.
+	platform: '570c8d6fbd3d6a23bee767dade3f5cfba69bcbb45251f0d68beef48263436bba',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,
@@ -2503,10 +2550,26 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// utils/epoch.js, metric mirror methods, registry state in a WeakMap,
 	// copyUpgradeUserData, retireWireId, and data entries. No fan-out payload is
 	// read, allocated or copied.
-	// The only TLS-related change this graph reaches is error-registry.js:
-	// one invalid cipher-policy id constant and frozen entry. Structure moves
-	// this seal, while masked prose does not. No fan-out frame access changes.
-	'wire-fanout': '9cc0ff50a3701c402b258b456680a7c358f037ae6720a80354a78c78b5dde559',
+	// The next.97 graph changes are:
+	// - handler/wire-fanout.js: send hands frames to the imported delivery
+	//   boundary with io.topic and a parse cache; the stateful batch passes its
+	//   per-entry cache.
+	// - handler/delivery-authorization.js: one factory call, sealed as
+	//   part of this graph and shape-checked by assertDeliveryGateSingleton. Its
+	//   counters import makes handler/state.js and divergence-diagnostics.js
+	//   reachable without changing their byte ownership.
+	// - utils/delivery-authorization.js: independently sealed and copy-checked
+	//   below, including payload-size accounting, receipts, deferred overflow
+	//   and refusal closes, native send after reset, and idle callbacks after
+	//   the outer operation. It retains whole-operation callbacks and their
+	//   deciding sockets; the checked socket aliases carry no payload bytes.
+	// - utils/backpressure.js: the sampler's optional held-bytes reader.
+	// - error-registry.js: the delivery-denied, delivery-failed and invalid TLS
+	//   cipher-policy id constants and entry objects. Structure moves the seal;
+	//   their masked prose strings do not.
+	// The HTTP body bridge and TLS listeners are outside this graph. Every frame
+	// still reaches the same reference-only sender; no fan-out copy is added.
+	'wire-fanout': '96a5fca445cc851d6f577327e18e4e214742ade0af299ebc4d2df5d0c6313e71',
 	// Re-pinned for the replenish backlog report, whose drift is this graph's
 	// own root module: requestNFrame's optional `queued` serialization arm (a
 	// client-to-server control-frame builder, called on no server frame path)
@@ -2524,8 +2587,42 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// and never reuses the id. One cold Map delete; no byte is read, allocated
 	// or copied, and the frame builder and parser are unchanged.
 	wire: 'fd6db273734ca3ceef9fe18d5e2d5c945d41dd78cbabcde0a32b7e85db338405',
+	// The recipient delivery boundary. It retains every frame a fan-out path
+	// hands it while a policy decides, so its whole module is sealed here and
+	// assertDeliveryGateCopyAuthority holds it to reference retention: no copy
+	// constructor or method, no backing-buffer access, and every use of a frame
+	// (followed by binding) on an allow-list - ws.send, app.publish, its own
+	// functions, Buffer.byteLength, byteLength and typeof reads, identity
+	// comparison, the held entry, and a text-only JSON.parse after the binary
+	// branch.
+	//
+	// The next.97 boundary's accounting and ordering changes: a held entry
+	// records its payload size beside its charge (pendingBytes reports the
+	// former), the one native send of a held or admitted application frame
+	// moved into transmit(), which also settles a caller's receipt (two
+	// scalar writes), the overflow close is deferred to the end of the
+	// operation, the queue does not run while a decision is in progress, a
+	// refused send with nothing left held releases the backlog, the walk
+	// answers whether the topic had a subscriber, closed() returns early
+	// without a policy, drain() returns whether the socket is still open, and
+	// both diagnostic messages changed wording. The frame is still held by
+	// reference and handed only to ws.send or app.publish; no copy primitive
+	// entered the module.
+	// Refusal ends wait for the outer operation, admit uses native send when
+	// reset removed the policy, and replaceable sends defer the idle handler
+	// while a policy runs. Held frames remain the same references, with no
+	// added parse or byte copy.
+	// deferOperation retains a callback and its policy socket, then invokes it
+	// after the complete public scope. Failure reports close that socket; the
+	// queue holds no extra frame representation and copies no payload bytes.
+	// Its shared error-registry also adds the invalid TLS cipher-policy id and
+	// frozen entry beside the two delivery entries. Their structure is sealed;
+	// masked prose does not affect it. HTTP body and TLS execution are outside
+	// this graph, so their implementation adds no byte access here.
+	'delivery-authorization': '331ae4155d12e80b68de255c9cc55b4d719c0f83024954aea97602147be0d5f5',
 });
 const COPY_AUTHORITY_MODULE_ROOTS = Object.freeze({
+	'delivery-authorization': Object.freeze(['createDeliveryAuthorization']),
 	ingress: Object.freeze(['dispatchIngressFrame']),
 	platform: Object.freeze(['platform', 'relayPublishWire']),
 	'wire-fanout': Object.freeze([
@@ -3707,6 +3804,7 @@ function isAllowedFanoutCall(node) {
 
 function assertSendCopyAuthority(source, options = {}) {
 	const fn = namedFunction(source, 'send');
+	const gateBinding = hasDeliveryGateBinding(source, fn);
 	const flow = deriveBinaryFlow(fn, new Set(['value']));
 	walkAst(fn, (node) => {
 		if (isBinaryRestDestructuring(node, flow, flow.binaryCatchClauses)) {
@@ -3741,6 +3839,8 @@ function assertSendCopyAuthority(source, options = {}) {
 			const property = memberName(node.callee);
 			if (object?.type === 'Identifier' && object.name === 'io' && property === 'send') return;
 			if (object?.type === 'Identifier' && object.name === 'ws' && property === 'send') return;
+			if (gateBinding && object?.type === 'Identifier' && object.name === 'deliveryAuthorization' &&
+				property === 'send') return;
 		}
 		if (node.arguments.some((argument) => expressionCarriesBinary(argument, flow)) ||
 			(node.callee.type === 'MemberExpression' && expressionCarriesBinary(node.callee.object, flow))) {
@@ -3890,6 +3990,7 @@ function hasNativeUint8ArrayBrandBinding(source, fn) {
 function assertFanoutCopyAuthority(source, functionName, options = {}) {
 	const fn = namedFunction(source, functionName);
 	const nativeBrandBinding = hasNativeUint8ArrayBrandBinding(source, fn);
+	const gateBinding = hasDeliveryGateBinding(source, fn);
 	const binaryValues = new Set(['payload', 'sharedPayload', 'frame']);
 	const flow = deriveBinaryFlow(fn, binaryValues);
 	const binaryCatchClauses = flow.binaryCatchClauses;
@@ -3940,6 +4041,8 @@ function assertFanoutCopyAuthority(source, functionName, options = {}) {
 			const property = memberName(node.callee);
 			if (object?.type === 'Identifier' && object.name === 'ws' && property === 'send') return;
 			if (object?.type === 'Identifier' && object.name === 'app' && property === 'publish') return;
+			if (gateBinding && object?.type === 'Identifier' && object.name === 'deliveryAuthorization' &&
+				(property === 'send' || property === 'publish')) return;
 			if (object?.type === 'Identifier' && object.name === 'console' && property === 'log') return;
 			if (object?.type === 'Identifier' && (object.name === 'frames' || object.name === 'sharedFrameById') && property === 'set') return;
 		}
@@ -3954,6 +4057,789 @@ function assertFanoutCopyAuthority(source, functionName, options = {}) {
 		}
 	}
 }
+
+// The delivery boundary is a counted consumer only under the name its module
+// imports: a local rebinding could route the bytes anywhere.
+function hasDeliveryGateBinding(source, fn) {
+	const ast = acorn.parse(source, { ecmaVersion: 'latest', sourceType: 'module' });
+	const imported = ast.body.some(node => node.type === 'ImportDeclaration' &&
+		node.source.value === './delivery-authorization.js' && node.specifiers.some(specifier =>
+			specifier.type === 'ImportSpecifier' && specifier.imported.name === 'deliveryAuthorization' &&
+			specifier.local.name === 'deliveryAuthorization'));
+	if (!imported) return false;
+	const localBindings = new Set();
+	walkAst(fn, node => {
+		if (node.type === 'VariableDeclarator' || node.type === 'ClassDeclaration' || isFunctionNode(node)) {
+			collectBindingNames(node.id, localBindings);
+		}
+		if (isFunctionNode(node)) for (const param of node.params) collectBindingNames(param, localBindings);
+		if (node.type === 'CatchClause') collectBindingNames(node.param, localBindings);
+	});
+	return !localBindings.has('deliveryAuthorization');
+}
+
+// The imported name must resolve to one boundary built by the checked factory.
+function assertDeliveryGateSingleton(source) {
+	const ast = acorn.parse(source, { ecmaVersion: 'latest', sourceType: 'module' });
+	const factoryImported = ast.body.some(node => node.type === 'ImportDeclaration' &&
+		node.source.value === '../utils/delivery-authorization.js' && node.specifiers.length === 1 &&
+		node.specifiers[0].type === 'ImportSpecifier' &&
+		node.specifiers[0].imported.name === 'createDeliveryAuthorization' &&
+		node.specifiers[0].local.name === 'createDeliveryAuthorization');
+	const exported = ast.body.filter(node => node.type === 'ExportNamedDeclaration' ||
+		node.type === 'ExportDefaultDeclaration' || node.type === 'ExportAllDeclaration');
+	const declaration = exported.length === 1 ? exported[0].declaration : null;
+	const declarator = declaration?.type === 'VariableDeclaration' && declaration.kind === 'const' &&
+		declaration.declarations.length === 1 ? declaration.declarations[0] : null;
+	if (!factoryImported || declarator?.id.name !== 'deliveryAuthorization' ||
+		declarator.init?.type !== 'CallExpression' || declarator.init.callee.type !== 'Identifier' ||
+		declarator.init.callee.name !== 'createDeliveryAuthorization') {
+		throw new Error('the delivery boundary is not the checked factory instance');
+	}
+}
+
+// The delivery boundary holds frames for one socket while a policy decides
+// them, so it retains every frame the fan-out paths hand it. It may keep a
+// frame by reference and give it to the transport; it may not copy one. Text
+// frames are parsed for the policy only in `describe`, once, after its binary
+// branch has returned.
+//
+// Frames are followed by binding, not by name: from each entry point's frame
+// parameter (by position), through every local call (argument position to
+// parameter), alias, destructuring (at any depth, parameters included) and the
+// object properties they are stored under. The objects that hold a frame are
+// followed the same way: the held entry `entryOf` builds, the queue it is
+// pushed onto, any object a frame or holder is assigned onto as a property, any
+// object literal carrying one, and every object containing a holder (the
+// backlog, the backlog map). A holder is followed in both directions: an alias
+// of one, the argument a local callee stores a frame on, the default of a
+// holder parameter, and whatever a local function returns into a holder are
+// holders too, and iterating a holder binds what it holds (of a map entry, its
+// value). A frame or holder is stored only in a binding the module declares or
+// on an object rooted in one, never on a global, an import or `this`, and
+// never on an object the module was handed (a parameter, or a local bound to
+// one) but the parse cache, as `cache.payload` in `messagesOf`. Every
+// use of a frame or a holder is then checked against an allow-list; anything
+// else (`arguments`, a literal wrapping either, a return from anything but a
+// local function, a computed read other than the queue head, a computed
+// destructuring key, a compound assignment, a holder method other than the
+// queue's and the map's, an unknown callee) fails. A logical, conditional,
+// assignment or sequence expression is checked where its value goes, and a
+// comparison with null may be loose.
+//
+// What `describe` answers is the frame's parse, followed the same way through
+// bindings, calls, returns and the parse cache's `messages`. It is bound,
+// compared, handed to a local function or returned by one, counted, stored only
+// as `cache.messages` in `messagesOf`, and read element by element only in
+// `decide`, each element going to the policy; any other use fails.
+//
+// Sink receivers and callees are trusted only as the bindings the module
+// declares for them, so a local rebinding of one fails too. `ws.send` and
+// `app.publish` are trusted only on the `ws` or `app` parameter of the
+// functions that send. The `ws`, `app` and `connections` parameters are
+// declared only as plain parameters of the module's functions or of the
+// boundary's methods, and each local call passes them the caller's own binding
+// of that name, or a `socket` iterated from `connections` or the backlog map;
+// nothing else binds `socket`. A local function is only ever called by name,
+// never handed on as a value, so every argument it receives is checked here.
+//
+// This works together with the module digest seal above, not instead of it:
+// the seal makes every change to the module a reviewed re-pin, and this check
+// is the second, semantic line over the source it pins and over the altered sources
+// below. It follows the shapes this module uses; it is not a sound analysis of
+// arbitrary JavaScript.
+const GATE_COPYING_CONSTRUCTORS = new Set([
+	'Uint8Array', 'Uint8ClampedArray', 'Int8Array', 'Uint16Array', 'Int16Array', 'Uint32Array', 'Int32Array',
+	'Float32Array', 'Float64Array', 'BigInt64Array', 'BigUint64Array', 'ArrayBuffer', 'SharedArrayBuffer',
+	'DataView', 'Buffer', 'Blob', 'TextDecoder', 'TextEncoder'
+]);
+const GATE_COPYING_METHODS = new Set([
+	'slice', 'subarray', 'from', 'of', 'concat', 'copyWithin', 'set', 'fill', 'alloc', 'allocUnsafe',
+	'allocUnsafeSlow', 'copy', 'decode', 'encode', 'toString', 'transfer', 'map', 'filter', 'join'
+]);
+const GATE_FRAME_ENTRY_POINTS = Object.freeze({ send: 1, sendReplaceable: 1, control: 1, publish: 3 });
+// The one place a frame is wrapped in a literal: the held entry it is queued in.
+const GATE_ENTRY_CONSTRUCTOR = 'entryOf';
+// The parser whose answer is derived frame data, the policy it is shown to,
+// the one function reading it element by element, and the parse cache: the
+// binding its owner stores a frame and that frame's parse on.
+const GATE_PARSER = 'describe';
+const GATE_POLICY = 'authorize';
+const GATE_POLICY_CALLER = 'decide';
+const GATE_PARSE_CACHE = Object.freeze({ owner: 'messagesOf', binding: 'cache', frame: 'payload', parse: 'messages' });
+// The methods a holder (the queue, the backlog map) may be called with, those
+// that store a value into it, and those that answer with it or its contents.
+const GATE_HOLDER_METHODS = new Set(['push', 'splice', 'get', 'set', 'has', 'delete']);
+const GATE_HOLDER_STORES = new Set(['push', 'splice', 'set']);
+const GATE_HOLDER_READS = new Set(['get', 'splice', 'set']);
+// Parameters carrying the caller's transport objects, never otherwise bound.
+const GATE_SOCKET_PARAMETERS = new Set(['ws', 'app', 'connections']);
+// The binding a connection loop iterates sockets as.
+const GATE_SOCKET_LOOP = 'socket';
+// Each sink by its receiver: the method a frame leaves by, and the functions
+// whose own parameter the receiver must be.
+const GATE_SINKS = new Map([
+	['ws', { method: 'send', functions: new Set(['admit', 'transmit', 'send', 'sendReplaceable', 'control']) }],
+	['app', { method: 'publish', functions: new Set(['publish']) }]
+]);
+// Globals trusted as sinks, never rebound.
+const GATE_SINK_GLOBALS = new Set(['Buffer', 'JSON']);
+// Assignments that store their right side unchanged.
+const GATE_STORING_OPERATORS = new Set(['=', '&&=', '||=', '??=']);
+// The expression kinds a frame or holder is checked in.
+const GATE_VALUE_NODES = new Set([
+	'Identifier', 'MemberExpression', 'CallExpression', 'ObjectExpression', 'LogicalExpression',
+	'ConditionalExpression', 'AssignmentExpression', 'SequenceExpression'
+]);
+
+function walkScoped(node, visit, parent = null, stack = [node]) {
+	if (!node || typeof node !== 'object') return;
+	visit(node, parent, stack);
+	const inner = isFunctionNode(node) ? [...stack, node] : stack;
+	for (const [key, value] of Object.entries(node)) {
+		if (key === 'start' || key === 'end' || key === 'loc' || key === 'range') continue;
+		if (Array.isArray(value)) {
+			for (const child of value) walkScoped(child, visit, node, inner);
+		} else if (value && typeof value === 'object' && typeof value.type === 'string') {
+			walkScoped(value, visit, node, inner);
+		}
+	}
+}
+
+function gateParamName(param) {
+	if (param?.type === 'Identifier') return param.name;
+	if (param?.type === 'AssignmentPattern' && param.left.type === 'Identifier') return param.left.name;
+	return null;
+}
+
+function gatePatternNames(pattern, names = []) {
+	if (!pattern) return names;
+	if (pattern.type === 'Identifier') names.push(pattern.name);
+	else if (pattern.type === 'AssignmentPattern') gatePatternNames(pattern.left, names);
+	else if (pattern.type === 'ObjectPattern') for (const property of pattern.properties) gatePatternNames(property.value ?? property.argument, names);
+	else if (pattern.type === 'ArrayPattern') for (const element of pattern.elements) gatePatternNames(element, names);
+	else if (pattern.type === 'RestElement') gatePatternNames(pattern.argument, names);
+	return names;
+}
+
+function gateKeyName(property) {
+	if (!property.computed) return property.key.name ?? property.key.value;
+	return property.key.type === 'Literal' && typeof property.key.value === 'string' ? property.key.value : null;
+}
+
+// `queue[backlog.head]` or `queue[backlog.head++]`: the one computed read a
+// holder allows.
+function isQueueHead(node) {
+	const key = node.property;
+	const head = key.type === 'UpdateExpression' ? key.argument : key;
+	return head.type === 'MemberExpression' && !head.computed && head.property.name === 'head' &&
+		head.object.type === 'Identifier' && head.object.name === 'backlog';
+}
+
+// Every lexical binding the module declares, by name.
+function gateBindings(ast) {
+	const counts = new Map();
+	const add = (name) => counts.set(name, (counts.get(name) ?? 0) + 1);
+	walkAst(ast, (node) => {
+		if (node.type === 'VariableDeclarator') for (const name of gatePatternNames(node.id)) add(name);
+		if ((node.type === 'FunctionDeclaration' || node.type === 'ClassDeclaration') && node.id) add(node.id.name);
+		if (node.type === 'CatchClause' && node.param) for (const name of gatePatternNames(node.param)) add(name);
+		if (node.type === 'ImportSpecifier' || node.type === 'ImportDefaultSpecifier' || node.type === 'ImportNamespaceSpecifier') add(node.local.name);
+		if (isFunctionNode(node)) {
+			for (const param of node.params) for (const name of gatePatternNames(param)) add('param:' + name);
+		}
+		if (node.type === 'AssignmentExpression' && node.left.type === 'Identifier') add('assign:' + node.left.name);
+	});
+	return counts;
+}
+
+function gateFlow(ast) {
+	const functions = new Map();
+	const methods = new Set();
+	walkAst(ast, (node) => {
+		let name = null;
+		let fn = null;
+		if (node.type === 'FunctionDeclaration' && node.id) { name = node.id.name; fn = node; }
+		if (node.type === 'Property' && !node.computed && isFunctionNode(node.value)) { name = node.key.name ?? node.key.value; fn = node.value; methods.add(name); }
+		if (node.type === 'VariableDeclarator' && node.id.type === 'Identifier' && isFunctionNode(node.init)) { name = node.id.name; fn = node.init; }
+		if (name === null) return;
+		// A name is one function, or calls to it could reach another unseen.
+		if (functions.has(name)) throw new Error(`delivery boundary declares two functions named ${name}`);
+		functions.set(name, fn);
+	});
+	// Sink receivers and callees are what the module declares for them.
+	const bindings = gateBindings(ast);
+	for (const name of GATE_SOCKET_PARAMETERS) {
+		if ((bindings.get(name) ?? 0) > 0 || (bindings.get('assign:' + name) ?? 0) > 0) throw new Error(`delivery boundary rebinds ${name}`);
+	}
+	for (const name of GATE_SINK_GLOBALS) {
+		if ((bindings.get(name) ?? 0) > 0 || (bindings.get('assign:' + name) ?? 0) > 0) throw new Error(`delivery boundary rebinds ${name}`);
+	}
+	if (bindings.get('backlogs') !== 1 || (bindings.get('param:backlogs') ?? 0) > 0 || (bindings.get('assign:backlogs') ?? 0) > 0) {
+		throw new Error('delivery boundary rebinds backlogs');
+	}
+	// The module's own functions are trusted callees; methods of the returned
+	// object are entry points, never called by a bare name.
+	const callables = new Map([...functions].filter(([name]) => !methods.has(name)));
+	for (const name of callables.keys()) {
+		if ((bindings.get(name) ?? 0) !== 1 || (bindings.get('param:' + name) ?? 0) > 0 ||
+			(bindings.get('assign:' + name) ?? 0) > 0) {
+			throw new Error(`delivery boundary rebinds ${name}`);
+		}
+	}
+
+	// The scope (a function, or the module) declaring each name, and the names
+	// the module imports.
+	const declared = new Map();
+	const imported = new Set();
+	const declare = (scope, name) => {
+		let names = declared.get(scope);
+		if (!names) declared.set(scope, names = new Set());
+		names.add(name);
+	};
+	// Every node in walk order with its parent and scope chain, collected once
+	// and replayed by each later pass.
+	const visits = [];
+	const replay = (visit) => { for (const [node, parent, stack] of visits) visit(node, parent, stack); };
+	// Each function's parameter names, and every value a plain binding is given.
+	const parameters = new Map();
+	const definitions = [];
+	// The values each function returns, with the scope chain they are read in.
+	const returns = new Map();
+	const addReturn = (fn, value, stack) => {
+		if (!returns.has(fn)) returns.set(fn, []);
+		returns.get(fn).push({ value, stack });
+	};
+	walkScoped(ast, (node, parent, stack) => {
+		visits.push([node, parent, stack]);
+		const scope = stack.at(-1);
+		if (node.type === 'VariableDeclarator') for (const name of gatePatternNames(node.id)) declare(scope, name);
+		if ((node.type === 'FunctionDeclaration' || node.type === 'ClassDeclaration') && node.id) declare(scope, node.id.name);
+		if (node.type === 'CatchClause' && node.param) for (const name of gatePatternNames(node.param)) declare(scope, name);
+		if (node.type === 'ImportSpecifier' || node.type === 'ImportDefaultSpecifier' || node.type === 'ImportNamespaceSpecifier') {
+			declare(scope, node.local.name);
+			imported.add(node.local.name);
+		}
+		if (isFunctionNode(node)) {
+			for (const param of node.params) {
+				for (const name of gatePatternNames(param)) {
+					declare(node, name);
+					if (!parameters.has(node)) parameters.set(node, new Set());
+					parameters.get(node).add(name);
+				}
+			}
+			if (node.type === 'FunctionExpression' && node.id) declare(node, node.id.name);
+			if (node.type === 'ArrowFunctionExpression' && node.body.type !== 'BlockStatement') addReturn(node, node.body, [...stack, node]);
+		}
+		if (node.type === 'ReturnStatement' && node.argument && isFunctionNode(scope)) addReturn(scope, node.argument, stack);
+		if (node.type === 'VariableDeclarator' && node.id.type === 'Identifier' && node.init) definitions.push({ name: node.id.name, value: node.init, stack });
+		if (node.type === 'AssignmentExpression' && node.left.type === 'Identifier') definitions.push({ name: node.left.name, value: node.right, stack });
+	});
+	const declaringScope = (name, stack) => {
+		for (let i = stack.length - 1; i >= 0; i--) if (declared.get(stack[i])?.has(name)) return stack[i];
+		return null;
+	};
+	// A name bound outside the module: undeclared, or imported.
+	const external = (name, stack) => {
+		const scope = declaringScope(name, stack);
+		return scope === null || (scope === ast && imported.has(name));
+	};
+	// The bindings a value is an object of: a member's object, either branch.
+	const roots = (node) => {
+		if (!node) return [];
+		if (node.type === 'Identifier') return [node];
+		if (node.type === 'MemberExpression') return roots(node.object);
+		if (node.type === 'LogicalExpression') return [...roots(node.left), ...roots(node.right)];
+		if (node.type === 'ConditionalExpression') return [...roots(node.consequent), ...roots(node.alternate)];
+		if (node.type === 'AssignmentExpression') return roots(node.right);
+		if (node.type === 'SequenceExpression') return roots(node.expressions.at(-1));
+		if (node.type === 'CallExpression' && node.callee.type === 'MemberExpression' && !node.callee.computed &&
+			GATE_HOLDER_READS.has(node.callee.property.name)) return roots(node.callee.object);
+		return [];
+	};
+	// A binding holding an object the module was handed: a parameter, or a
+	// local bound to one.
+	const handed = (name, stack, seen = new Set()) => {
+		const scope = declaringScope(name, stack);
+		if (scope === null) return false;
+		if (parameters.get(scope)?.has(name)) return true;
+		const key = `${name}@${scope.start}`;
+		if (seen.has(key)) return false;
+		seen.add(key);
+		return definitions.some((definition) => definition.name === name &&
+			declaringScope(name, definition.stack) === scope &&
+			roots(definition.value).some((root) => handed(root.name, definition.stack, seen)));
+	};
+
+	const frames = new Map();
+	const holders = new Map();
+	const frameProperties = new Set();
+	const holderProperties = new Set();
+	// The local functions whose result is a holder, and those whose returned
+	// values were marked as aliases of one.
+	const holderResults = new Set();
+	// What `describe` answers: the logical messages parsed from a frame, as
+	// bindings, properties, element reads, and the local functions returning them.
+	const parsed = new Map();
+	const parsedProperties = new Set();
+	const parsedResults = new Set();
+	const returnedInto = new Set();
+	let changed = true;
+	const mark = (table, scope, name) => {
+		if (!scope || !name) return;
+		let names = table.get(scope);
+		if (!names) table.set(scope, names = new Set());
+		if (!names.has(name)) { names.add(name); changed = true; }
+	};
+	const markProperty = (set, name) => {
+		if (name && !set.has(name)) { set.add(name); changed = true; }
+	};
+	// A name is marked in the scope declaring it, so a write from a closure
+	// reaches every use; an undeclared name is marked for the whole module.
+	const markName = (table, name, stack) => mark(table, declaringScope(name, stack) ?? stack[0], name);
+	const bound = (table, node, stack) => stack.some((scope) => table.get(scope)?.has(node.name));
+	const memberName = (node) => (node.computed ? (node.property.type === 'Literal' ? node.property.value : null) : node.property.name);
+	const isFrame = (node, stack) => {
+		if (!node) return false;
+		if (node.type === 'Identifier') return bound(frames, node, stack);
+		if (node.type === 'MemberExpression') return frameProperties.has(memberName(node));
+		if (node.type === 'LogicalExpression') return isFrame(node.left, stack) || isFrame(node.right, stack);
+		if (node.type === 'ConditionalExpression') return isFrame(node.consequent, stack) || isFrame(node.alternate, stack);
+		if (node.type === 'AssignmentExpression') return isFrame(node.right, stack);
+		if (node.type === 'SequenceExpression') return isFrame(node.expressions.at(-1), stack);
+		return false;
+	};
+	const isParsed = (node, stack) => {
+		if (!node) return false;
+		if (node.type === 'Identifier') return bound(parsed, node, stack);
+		if (node.type === 'MemberExpression') {
+			return parsedProperties.has(memberName(node)) || (node.computed && isParsed(node.object, stack));
+		}
+		if (node.type === 'CallExpression') {
+			return node.callee.type === 'Identifier' &&
+				(node.callee.name === GATE_PARSER || parsedResults.has(node.callee.name));
+		}
+		if (node.type === 'LogicalExpression') return isParsed(node.left, stack) || isParsed(node.right, stack);
+		if (node.type === 'ConditionalExpression') return isParsed(node.consequent, stack) || isParsed(node.alternate, stack);
+		if (node.type === 'AssignmentExpression') return isParsed(node.right, stack);
+		if (node.type === 'SequenceExpression') return isParsed(node.expressions.at(-1), stack);
+		return false;
+	};
+	const isHolder = (node, stack) => {
+		if (!node) return false;
+		if (node.type === 'Identifier') return bound(holders, node, stack);
+		if (node.type === 'MemberExpression') {
+			if (holderProperties.has(memberName(node))) return true;
+			return node.computed && isHolder(node.object, stack) && node.property.type !== 'Literal';
+		}
+		if (node.type === 'CallExpression') {
+			const callee = node.callee;
+			if (callee.type === 'Identifier') return callee.name === GATE_ENTRY_CONSTRUCTOR || holderResults.has(callee.name);
+			return callee.type === 'MemberExpression' && !callee.computed && GATE_HOLDER_READS.has(callee.property.name) &&
+				isHolder(callee.object, stack);
+		}
+		if (node.type === 'ObjectExpression') {
+			return node.properties.some((property) => property.type === 'Property' &&
+				(isFrame(property.value, stack) || isHolder(property.value, stack)));
+		}
+		if (node.type === 'LogicalExpression') return isHolder(node.left, stack) || isHolder(node.right, stack);
+		if (node.type === 'ConditionalExpression') return isHolder(node.consequent, stack) || isHolder(node.alternate, stack);
+		if (node.type === 'AssignmentExpression') return isHolder(node.right, stack);
+		if (node.type === 'SequenceExpression') return isHolder(node.expressions.at(-1), stack);
+		return false;
+	};
+	// Every binding and property an object holding a frame is reached by: its
+	// aliases, what contains it, and what a local function returned it from.
+	const markAlias = (node, stack) => {
+		if (!node) return;
+		if (node.type === 'Identifier') {
+			if (node.name !== 'undefined' || declaringScope(node.name, stack) !== null) markName(holders, node.name, stack);
+		} else if (node.type === 'MemberExpression') {
+			if (!node.computed || typeof node.property.value === 'string') markProperty(holderProperties, memberName(node));
+			markAlias(node.object, stack);
+		} else if (node.type === 'CallExpression') {
+			const callee = node.callee;
+			if (callee.type === 'Identifier' && callables.has(callee.name)) {
+				if (returnedInto.has(callee.name)) return;
+				returnedInto.add(callee.name);
+				for (const { value, stack: inner } of returns.get(callables.get(callee.name)) ?? []) markAlias(value, inner);
+			} else if (callee.type === 'MemberExpression' && !callee.computed && GATE_HOLDER_READS.has(callee.property.name)) {
+				markAlias(callee.object, stack);
+			}
+		} else if (node.type === 'LogicalExpression') {
+			markAlias(node.left, stack);
+			markAlias(node.right, stack);
+		} else if (node.type === 'ConditionalExpression') {
+			markAlias(node.consequent, stack);
+			markAlias(node.alternate, stack);
+		} else if (node.type === 'AssignmentExpression') {
+			markAlias(node.left, stack);
+			markAlias(node.right, stack);
+		} else if (node.type === 'SequenceExpression') {
+			markAlias(node.expressions.at(-1), stack);
+		}
+	};
+	const holdsTarget = (target, stack) => (target.type === 'Identifier' ? bound(holders, target, stack) :
+		target.type === 'MemberExpression' && isHolder(target, stack));
+	// `held`: the value destructured is a holder, so each element of it is one.
+	const bindPattern = (pattern, stack, held = false) => {
+		if (!pattern) return;
+		if (pattern.type === 'Identifier') { if (held) markName(holders, pattern.name, stack); return; }
+		if (pattern.type === 'AssignmentPattern') { bindPattern(pattern.left, stack, held); return; }
+		if (pattern.type === 'ArrayPattern') { for (const element of pattern.elements) bindPattern(element, stack, held); return; }
+		if (pattern.type !== 'ObjectPattern') return;
+		for (const property of pattern.properties) {
+			if (property.type !== 'Property') continue;
+			const key = gateKeyName(property);
+			if (frameProperties.has(key)) for (const name of gatePatternNames(property.value)) markName(frames, name, stack);
+			else if (holderProperties.has(key)) for (const name of gatePatternNames(property.value)) markName(holders, name, stack);
+			else bindPattern(property.value, stack);
+		}
+	};
+	for (const [name, index] of Object.entries(GATE_FRAME_ENTRY_POINTS)) {
+		const fn = functions.get(name);
+		if (!fn) throw new Error(`delivery boundary has no ${name} entry point`);
+		mark(frames, fn, gateParamName(fn.params[index]));
+	}
+	while (changed) {
+		changed = false;
+		replay((node, parent, stack) => {
+			if (isFunctionNode(node)) for (const param of node.params) bindPattern(param, [...stack, node]);
+			if (node.type === 'CallExpression' && node.callee.type === 'Identifier' && callables.has(node.callee.name)) {
+				const fn = callables.get(node.callee.name);
+				node.arguments.forEach((argument, index) => {
+					const param = fn.params[index];
+					const name = gateParamName(param);
+					if (isFrame(argument, stack)) mark(frames, fn, name);
+					if (isParsed(argument, stack)) mark(parsed, fn, name);
+					if (isHolder(argument, stack)) {
+						mark(holders, fn, name);
+						bindPattern(param, [fn], true);
+					}
+					// An object the callee holds a frame on is the caller's argument.
+					if (name && holders.get(fn)?.has(name)) markAlias(argument, stack);
+				});
+			}
+			// A frame or holder stored into a queue or map makes it a holder.
+			if (node.type === 'CallExpression' && node.callee.type === 'MemberExpression' && !node.callee.computed &&
+				GATE_HOLDER_STORES.has(node.callee.property.name) &&
+				node.arguments.some((argument) => isHolder(argument, stack) || isFrame(argument, stack))) {
+				markAlias(node.callee.object, stack);
+			}
+			if (node.type === 'VariableDeclarator') {
+				if (node.id.type === 'Identifier' && isFrame(node.init, stack)) markName(frames, node.id.name, stack);
+				if (node.id.type === 'Identifier' && isParsed(node.init, stack)) markName(parsed, node.id.name, stack);
+				bindPattern(node.id, stack, isHolder(node.init, stack));
+				if (node.id.type === 'Identifier' && bound(holders, node.id, stack)) markAlias(node.init, stack);
+			}
+			if (node.type === 'AssignmentExpression') {
+				const stored = isFrame(node.right, stack) || isHolder(node.right, stack);
+				if (node.left.type === 'Identifier' && isFrame(node.right, stack)) markName(frames, node.left.name, stack);
+				if (node.left.type === 'Identifier' && isParsed(node.right, stack)) markName(parsed, node.left.name, stack);
+				if (node.left.type === 'MemberExpression') {
+					const key = node.left.computed ? node.left.property.value : node.left.property.name;
+					if (isFrame(node.right, stack)) markProperty(frameProperties, key);
+					if (isParsed(node.right, stack)) markProperty(parsedProperties, key);
+					if (isHolder(node.right, stack)) markProperty(holderProperties, key);
+					// The object a frame or holder is assigned onto holds it.
+					if (stored) markAlias(node.left.object, stack);
+				}
+				bindPattern(node.left, stack, isHolder(node.right, stack));
+				if (holdsTarget(node.left, stack)) markAlias(node.right, stack);
+			}
+			if (node.type === 'AssignmentPattern' && holdsTarget(node.left, stack)) markAlias(node.right, stack);
+			if (node.type === 'Property' && parent?.type === 'ObjectExpression') {
+				if (isFrame(node.value, stack)) markProperty(frameProperties, gateKeyName(node));
+				if (isHolder(node.value, stack)) markProperty(holderProperties, gateKeyName(node));
+				if (holderProperties.has(gateKeyName(node))) markAlias(node.value, stack);
+			}
+			// Iterating a holder binds what it holds; a map entry binds its value.
+			if (node.type === 'ForOfStatement' && isHolder(node.right, stack)) {
+				const target = node.left.type === 'VariableDeclaration' ? node.left.declarations[0]?.id : node.left;
+				if (target?.type === 'ArrayPattern') for (const element of target.elements.slice(1)) bindPattern(element, stack, true);
+				else bindPattern(target, stack, true);
+			}
+		});
+		for (const [name, fn] of callables) {
+			if (!holderResults.has(name) && (returns.get(fn) ?? []).some(({ value, stack }) => isHolder(value, stack))) {
+				holderResults.add(name);
+				changed = true;
+			}
+			if (!parsedResults.has(name) && (returns.get(fn) ?? []).some(({ value, stack }) => isParsed(value, stack))) {
+				parsedResults.add(name);
+				changed = true;
+			}
+		}
+	}
+	return { isFrame, isHolder, isParsed, functions, callables, bindings, declaringScope, external, handed, replay };
+}
+
+function assertDeliveryGateCopyAuthority(source, options = {}) {
+	const ast = acorn.parse(source, { ecmaVersion: 'latest', sourceType: 'module' });
+	const describe = namedFunction(source, 'describe');
+	const first = describe.body.body[0];
+	const binaryBranch = first?.type === 'IfStatement' && first.test.type === 'Identifier' &&
+		first.test.name === 'binary' && first.consequent.type === 'BlockStatement' && !first.alternate
+		? first.consequent.body : null;
+	if (!binaryBranch || binaryBranch.at(-1)?.type !== 'ReturnStatement') {
+		throw new Error('delivery boundary parses a frame before its binary branch returns');
+	}
+	let parses = 0;
+	walkAst(describe, (node) => {
+		if (node.type === 'CallExpression' && node.callee.type === 'MemberExpression' && memberName(node.callee) === 'parse' &&
+			node.callee.object.type === 'Identifier' && node.callee.object.name === 'JSON') parses++;
+	});
+	if (parses !== 1) throw new Error('delivery boundary parses a frame more than once');
+	const { isFrame, isHolder, isParsed, functions, callables, bindings, declaringScope, external, handed, replay } = gateFlow(ast);
+	// `cache.payload = payload` or `cache.messages = messages` in the parse cache's owner.
+	const cacheStore = (node, stack, field) => stack.at(-1) === functions.get(GATE_PARSE_CACHE.owner) &&
+		node.left.type === 'MemberExpression' && !node.left.computed && node.left.object.type === 'Identifier' &&
+		node.left.object.name === GATE_PARSE_CACHE.binding && node.left.property.name === field &&
+		node.right.type === 'Identifier' && node.right.name === field;
+	const patternProperties = new Set();
+	const entryProperties = new Set();
+	walkAst(ast, (node) => {
+		if (node.type === 'ObjectPattern') for (const property of node.properties) patternProperties.add(property);
+	});
+	const entryConstructor = functions.get(GATE_ENTRY_CONSTRUCTOR);
+	if (entryConstructor) {
+		walkAst(entryConstructor, (node) => {
+			if (node.type === 'ReturnStatement' && node.argument?.type === 'ObjectExpression') {
+				for (const property of node.argument.properties) entryProperties.add(property);
+			}
+		});
+	}
+	// The functions a socket parameter may be declared by: the module's own,
+	// and the methods of the object the entry points belong to.
+	let boundary = null;
+	walkAst(ast, (node) => {
+		if (node.type === 'ObjectExpression' && node.properties.some((property) => property.value === functions.get('send'))) boundary = node;
+	});
+	const socketFunctions = new Set([...callables.values(), ...(boundary?.properties ?? []).map((property) => property.value)]);
+	const localFunctions = new Set(callables.values());
+	// Deferred operation failures retain the deciding socket through local
+	// aliases. Admit only aliases whose EVERY assignment is null or another
+	// proven socket; an unrelated object with a send method is still foreign.
+	const socketDefinitions = [];
+	replay((node, _parent, stack) => {
+		if (node.type === 'VariableDeclarator' && node.id.type === 'Identifier' && node.init) {
+			socketDefinitions.push({ name: node.id.name, value: node.init, stack });
+		} else if (node.type === 'AssignmentExpression' && node.left.type === 'Identifier') {
+			socketDefinitions.push({ name: node.left.name, value: node.right, stack });
+		}
+	});
+	const socketAlias = (node, stack, seen = new Set()) => {
+		if (node?.type === 'Literal' && node.value === null) return true;
+		if (node?.type !== 'Identifier') return false;
+		const scope = declaringScope(node.name, stack);
+		if (scope === null) return false;
+		if (node.name === 'ws' && socketFunctions.has(scope)) return true;
+		if (node.name === GATE_SOCKET_LOOP) return true;
+		const key = node.name + '@' + scope.start;
+		if (seen.has(key)) return true;
+		seen.add(key);
+		const writes = socketDefinitions.filter(definition => definition.name === node.name &&
+			declaringScope(definition.name, definition.stack) === scope);
+		return writes.length > 0 && writes.every(definition => socketAlias(definition.value, definition.stack, new Set(seen)));
+	};
+	// `socket` is bound only by a loop over the caller's connections, or over
+	// the backlog map as its key.
+	let socketLoops = 0;
+	replay((node, parent, stack) => {
+		if (node.type !== 'ForOfStatement' || node.left.type !== 'VariableDeclaration' || node.left.declarations.length !== 1 ||
+			node.right.type !== 'Identifier' || declaringScope(node.right.name, stack) === null) return;
+		const id = node.left.declarations[0].id;
+		if ((node.right.name === 'connections' && id.type === 'Identifier' && id.name === GATE_SOCKET_LOOP) ||
+			(node.right.name === 'backlogs' && id.type === 'ArrayPattern' && id.elements[0]?.type === 'Identifier' &&
+				id.elements[0].name === GATE_SOCKET_LOOP)) socketLoops++;
+	});
+	if ((bindings.get(GATE_SOCKET_LOOP) ?? 0) !== socketLoops || (bindings.get('param:' + GATE_SOCKET_LOOP) ?? 0) > 0 ||
+		(bindings.get('assign:' + GATE_SOCKET_LOOP) ?? 0) > 0) {
+		throw new Error('delivery boundary binds socket outside a connection loop');
+	}
+	const bindingSite = (node, parent) =>
+		(isFunctionNode(parent) && parent.params.includes(node)) ||
+		(parent?.type === 'AssignmentPattern' && parent.left === node) ||
+		(parent?.type === 'Property' && patternProperties.has(parent)) ||
+		parent?.type === 'ArrayPattern' ||
+		parent?.type === 'VariableDeclarator' ||
+		(parent?.type === 'AssignmentExpression' && GATE_STORING_OPERATORS.has(parent.operator) && (parent.left === node ||
+			parent.left.type === 'Identifier' || parent.left.type === 'MemberExpression'));
+	const ownCall = (node, parent) => parent?.type === 'CallExpression' && parent.arguments.includes(node) &&
+		parent.callee.type === 'Identifier' && callables.has(parent.callee.name);
+	// An operand a logical, conditional or sequence expression evaluates to:
+	// the expression is checked in its place.
+	const passesOn = (node, parent) => parent?.type === 'LogicalExpression' ||
+		(parent?.type === 'ConditionalExpression' && parent.test !== node) ||
+		(parent?.type === 'SequenceExpression' && parent.expressions.at(-1) === node);
+	const discarded = (node, parent) => parent?.type === 'ExpressionStatement' ||
+		(parent?.type === 'SequenceExpression' && parent.expressions.at(-1) !== node);
+	const nullCheck = (parent) => parent?.type === 'BinaryExpression' && (parent.operator === '==' || parent.operator === '!=') &&
+		[parent.left, parent.right].some((side) => side.type === 'Literal' && side.raw === 'null');
+	// Parsed frame data is bound, compared, handed to a local function or
+	// returned by one, counted, and read element by element only to show each
+	// element to the policy.
+	const checkParsed = (node, parent, stack) => {
+		if (bindingSite(node, parent) || passesOn(node, parent) || discarded(node, parent)) return;
+		if (parent?.type === 'BinaryExpression' && (parent.operator === '===' || parent.operator === '!==')) return;
+		if (nullCheck(parent) || ownCall(node, parent)) return;
+		if ((parent?.type === 'ReturnStatement' || (parent?.type === 'ArrowFunctionExpression' && parent.body === node)) &&
+			localFunctions.has(stack.at(-1))) return;
+		if (parent?.type === 'MemberExpression' && parent.object === node && !parent.computed && parent.property.name === 'length') return;
+		const reader = stack.at(-1) === functions.get(GATE_POLICY_CALLER);
+		if (reader && parent?.type === 'MemberExpression' && parent.object === node && parent.computed) return;
+		if (reader && node.type === 'MemberExpression' && node.computed && parent?.type === 'CallExpression' &&
+			parent.callee.type === 'Identifier' && parent.callee.name === GATE_POLICY && parent.arguments[1] === node) return;
+		throw new Error('delivery boundary passes parsed frame data to an uncounted consumer');
+	};
+	replay((node, parent, stack) => {
+		if (node.type === 'Identifier' && node.name === 'arguments') {
+			throw new Error('delivery boundary reads arguments');
+		}
+		if (node.type === 'Identifier' && (node.name === 'eval' || node.name === 'Function' ||
+			node.name === 'structuredClone' || node.name === 'Reflect' || node.name === 'Proxy')) {
+			throw new Error('delivery boundary references a dynamic or copying producer');
+		}
+		if (node.type === 'NewExpression' && node.callee.type === 'Identifier' &&
+			GATE_COPYING_CONSTRUCTORS.has(node.callee.name)) {
+			throw new Error('delivery boundary constructs a byte copy');
+		}
+		if (node.type === 'SpreadElement' || node.type === 'RestElement' || node.type === 'TaggedTemplateExpression') {
+			throw new Error('delivery boundary spreads or tags a value');
+		}
+		if (node.type === 'MemberExpression' && !node.computed && node.property.name === 'buffer') {
+			throw new Error('delivery boundary reaches a backing buffer');
+		}
+		if (node.type === 'MemberExpression' && node.computed) {
+			const key = node.property;
+			if (!(key.type === 'Identifier' || key.type === 'MemberExpression' || key.type === 'UpdateExpression' ||
+				(key.type === 'Literal' && (typeof key.value === 'number' || typeof key.value === 'string')))) {
+				throw new Error('delivery boundary computes a property name');
+			}
+			if ((isHolder(node.object, stack) || isFrame(node.object, stack)) && key.type !== 'Literal' && !isQueueHead(node)) {
+				throw new Error('delivery boundary makes a computed read of a frame holder');
+			}
+		}
+		if (node.type === 'Property' && parent?.type === 'ObjectPattern' && node.computed && node.key.type !== 'Literal') {
+			throw new Error('delivery boundary computes a property name');
+		}
+		if (node.type === 'CallExpression' && node.callee.type === 'MemberExpression') {
+			const object = node.callee.object;
+			const property = memberName(node.callee);
+			if (GATE_COPYING_METHODS.has(property) &&
+				!(property === 'set' && object.type === 'Identifier' && object.name === 'backlogs')) {
+				throw new Error(`delivery boundary invokes ${property}, a copying method`);
+			}
+			if (object.type === 'Identifier' && object.name === 'Buffer' && property !== 'byteLength') {
+				throw new Error('delivery boundary invokes a Buffer producer');
+			}
+			if (isHolder(object, stack) && (node.callee.computed || !GATE_HOLDER_METHODS.has(property))) {
+				throw new Error('delivery boundary calls a method of a frame holder');
+			}
+		}
+		// Stored only in what the module declares.
+		if (node.type === 'AssignmentExpression' && (isFrame(node.right, stack) || isHolder(node.right, stack))) {
+			let root = node.left;
+			while (root.type === 'MemberExpression') root = root.object;
+			if (root.type === 'Identifier' ? external(root.name, stack) : node.left.type === 'MemberExpression') {
+				throw new Error('delivery boundary stores a frame outside a declared holder');
+			}
+			// Never on an object the module was handed, but for the parse cache.
+			if (node.left.type === 'MemberExpression' && handed(root.name, stack) && !cacheStore(node, stack, GATE_PARSE_CACHE.frame)) {
+				throw new Error('delivery boundary stores a frame on an object it was handed');
+			}
+		}
+		// The parse of a frame is stored only in the parse cache.
+		if (node.type === 'AssignmentExpression' && isParsed(node.right, stack) &&
+			(node.left.type === 'Identifier' ? external(node.left.name, stack) : !cacheStore(node, stack, GATE_PARSE_CACHE.parse))) {
+			throw new Error('delivery boundary stores parsed frame data outside the parse cache');
+		}
+		// Socket parameters, and the module functions handed them.
+		if (isFunctionNode(node)) {
+			for (const param of node.params) {
+				for (const name of gatePatternNames(param)) {
+					if (GATE_SOCKET_PARAMETERS.has(name) && (param.type !== 'Identifier' || !socketFunctions.has(node))) {
+						throw new Error(`delivery boundary declares a ${name} parameter outside its checked functions`);
+					}
+				}
+			}
+		}
+		if (node.type === 'CallExpression' && node.callee.type === 'Identifier' && callables.has(node.callee.name)) {
+			callables.get(node.callee.name).params.forEach((param, index) => {
+				const name = gateParamName(param);
+				if (!GATE_SOCKET_PARAMETERS.has(name)) return;
+				const argument = node.arguments[index];
+				const own = argument?.type === 'Identifier' && declaringScope(argument.name, stack) !== null &&
+					(argument.name === name || (name === 'ws' && socketAlias(argument, stack)));
+				if (!own) throw new Error(`delivery boundary passes a foreign ${name} to ${node.callee.name}`);
+			});
+		}
+		if (node.type === 'Identifier' && callables.has(node.name) &&
+			!(parent?.type === 'CallExpression' && parent.callee === node) &&
+			!((parent?.type === 'FunctionDeclaration' || parent?.type === 'VariableDeclarator') && parent.id === node) &&
+			!(parent?.type === 'MemberExpression' && parent.property === node && !parent.computed) &&
+			!(parent?.type === 'Property' && parent.key === node && !parent.shorthand)) {
+			throw new Error(`delivery boundary passes ${node.name} on as a value`);
+		}
+		if (!GATE_VALUE_NODES.has(node.type)) return;
+		if (parent?.type === 'MemberExpression' && parent.property === node && !parent.computed) return;
+		if (parent?.type === 'Property' && parent.key === node && !parent.shorthand) return;
+		const frame = isFrame(node, stack);
+		const holder = !frame && isHolder(node, stack);
+		if (!frame && !holder) {
+			if (isParsed(node, stack)) checkParsed(node, parent, stack);
+			return;
+		}
+		if (node.type === 'Identifier' && external(node.name, stack)) {
+			throw new Error('delivery boundary stores a frame outside a declared holder');
+		}
+		if (bindingSite(node, parent)) return;
+		if (passesOn(node, parent) || discarded(node, parent)) return;
+		if (parent?.type === 'BinaryExpression' && (parent.operator === '===' || parent.operator === '!==')) return;
+		if (nullCheck(parent)) return;
+		if (ownCall(node, parent)) return;
+		if (frame) {
+			// Reads that copy nothing, the held entry, and the sinks.
+			if (parent?.type === 'MemberExpression' && parent.object === node &&
+				!parent.computed && parent.property.name === 'byteLength') return;
+			if (parent?.type === 'UnaryExpression' && parent.operator === 'typeof') return;
+			if (parent?.type === 'Property' && entryProperties.has(parent)) return;
+			if (parent?.type === 'CallExpression' && parent.arguments.includes(node)) {
+				const callee = parent.callee;
+				if (callee.type === 'MemberExpression' && !callee.computed && callee.object.type === 'Identifier') {
+					const object = callee.object.name;
+					const property = callee.property.name;
+					const sink = GATE_SINKS.get(object);
+					if (sink && property === sink.method) {
+						const scope = declaringScope(object, stack);
+						if ([...sink.functions].some((name) => functions.get(name) === scope)) return;
+						throw new Error('delivery boundary sends a frame outside its sending functions');
+					}
+					if (object === 'Buffer' && property === 'byteLength') return;
+					if (object === 'JSON' && property === 'parse' && parent.start > first.end && parent.end <= describe.end) return;
+				}
+			}
+			throw new Error('delivery boundary passes a frame to an uncounted consumer');
+		}
+		// A holder: its fields read or written, the queue head, a holder's own
+		// methods, a loop over it, the entry it is built in, and the answer of a
+		// local function.
+		if (parent?.type === 'MemberExpression' && parent.object === node) {
+			if (!parent.computed || isQueueHead(parent)) return;
+		}
+		if (parent?.type === 'MemberExpression' && parent.property === node && parent.computed) return;
+		if (parent?.type === 'Property' && entryProperties.has(parent)) return;
+		if (parent?.type === 'ForOfStatement' && parent.right === node) return;
+		if ((parent?.type === 'ReturnStatement' || (parent?.type === 'ArrowFunctionExpression' && parent.body === node)) &&
+			localFunctions.has(stack.at(-1))) return;
+		if (parent?.type === 'CallExpression' && parent.arguments.includes(node) &&
+			parent.callee.type === 'MemberExpression' && !parent.callee.computed &&
+			GATE_HOLDER_STORES.has(parent.callee.property.name) && isHolder(parent.callee.object, stack)) return;
+		throw new Error('delivery boundary passes a frame holder to an uncounted consumer');
+	});
+	if (!options.allowSyntaxExtensions) assertClosedCopyModuleSyntax(source, 'delivery-authorization');
+}
+
 
 function assertIngressCopyAuthority(source, options = {}) {
 	if (!options.allowSyntaxExtensions) {
@@ -4106,6 +4992,9 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 	});
 
 	it('seals the complete reachable byte-owning helper boundary', () => {
+		expect(() => assertClosedCopyModuleSyntax(GATE_SOURCE, 'delivery-authorization')).not.toThrow();
+		expect(() => assertDeliveryGateCopyAuthority(GATE_SOURCE)).not.toThrow();
+		expect(() => assertDeliveryGateSingleton(GATE_SINGLETON_SOURCE)).not.toThrow();
 		expect(() => assertClosedCopyModuleSyntax(INGRESS_SOURCE, 'ingress')).not.toThrow();
 		expect(() => assertClosedCopyModuleSyntax(PLATFORM_SOURCE, 'platform')).not.toThrow();
 		expect(() => assertClosedCopyModuleSyntax(FANOUT_SOURCE, 'wire-fanout')).not.toThrow();
@@ -4458,7 +5347,7 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 	});
 
 	it('rejects discarded copies in send, default frame I/O, and parsing', () => {
-		const sendMarker = 'function send(io, ws, value, binary) {\n';
+		const sendMarker = 'function send(io, ws, value, binary, cache = io.cache) {\n';
 		const sendMutant = FANOUT_SOURCE.replace(sendMarker,
 			sendMarker + '\tif (value instanceof Uint8Array) structuredClone(value);\n');
 		expect(sendMutant).not.toBe(FANOUT_SOURCE);
@@ -4511,7 +5400,7 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 			'\nfunction dormantScalarWork() { const scalar = 1; return structuredClone(scalar); }\n';
 		expect(() => assertClosedCopyModuleSyntax(unrelatedWireClean, 'wire')).not.toThrow();
 
-		const sendMarker = 'function send(io, ws, value, binary) {\n';
+		const sendMarker = 'function send(io, ws, value, binary, cache = io.cache) {\n';
 		const sendClean = FANOUT_SOURCE.replace(sendMarker, sendMarker +
 			'\t{ const scalar = 1; structuredClone(scalar); }\n' +
 			'\tconst outboundView = value instanceof Uint8Array ? value.subarray(0).subarray(0) : value; void outboundView;\n');
@@ -4548,6 +5437,210 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 			expect(mutant).not.toBe(WIRE_SOURCE);
 			expect(() => assertFrameBuilderAuthority(mutant), bypass).toThrow();
 		}
+	});
+
+	it('admits the delivery boundary as a consumer only while it copies no frame', () => {
+		const options = { allowSyntaxExtensions: true };
+		expect(() => assertDeliveryGateCopyAuthority(GATE_SOURCE, options)).not.toThrow();
+		const marker = '\t\tconst parsed = !binary && kind === APPLICATION;';
+		expect(GATE_SOURCE).toContain(marker);
+		const inject = (line) => {
+			const altered = GATE_SOURCE.replace(marker, `\t\t${line}\n${marker}`);
+			expect(altered).not.toBe(GATE_SOURCE);
+			return altered;
+		};
+		for (const bypass of [
+			'payload = payload.slice();',
+			'const copy = new Uint8Array(payload);',
+			'const copy = Uint8Array.from(payload);',
+			'const copy = Buffer.from(payload);',
+			'const copy = structuredClone(payload);',
+			'const view = payload.buffer;',
+			'const copy = [...payload];',
+			'stash(payload);',
+			'const alias = payload; stash(alias);',
+			'retained.set(payload, true);'
+		]) {
+			expect(() => assertDeliveryGateCopyAuthority(inject(bypass), options), bypass).toThrow();
+		}
+		// Each ban list on its own, on values that are not frames at all.
+		for (const [bypass, message] of [
+			['const probe = new ArrayBuffer(8);', 'constructs a byte copy'],
+			['const probe = topic.slice();', 'copying method'],
+			['const probe = topic.buffer;', 'backing buffer'],
+			['const probe = [...topic];', 'spreads']
+		]) {
+			expect(() => assertDeliveryGateCopyAuthority(inject(bypass), options), bypass).toThrow(message);
+		}
+		// The frame is followed through renames, not by its name.
+		const entryLine = '\t\t\tconst entry = queue[backlog.head];\n';
+		const sendHead = 'send(ws, payload, binary = false, compress = false, topic = null, cache = null, receipt = null) {\n' +
+			'\t\t\tif (authorize === null) return ws.send(payload, binary, compress);';
+		expect(GATE_SOURCE).toContain(entryLine);
+		expect(GATE_SOURCE).toContain(sendHead);
+		for (const renamed of [
+			GATE_SOURCE.replace(entryLine, entryLine + '\t\t\tconst { payload: frameRef } = entry; stash(frameRef);\n'),
+			GATE_SOURCE.replace('function describe(payload, binary, topic) {', 'function describe(text, binary, topic) {')
+				.replace('const value = JSON.parse(payload);', 'const value = JSON.parse(text); stash(text);'),
+			GATE_SOURCE.replace(sendHead, sendHead.replaceAll('payload', 'frame') + '\n\t\t\tstash(frame);')
+		]) {
+			expect(renamed).not.toBe(GATE_SOURCE);
+			expect(() => assertDeliveryGateCopyAuthority(renamed, options)).toThrow('uncounted consumer');
+		}
+		// Every other way out of the tracker, each refused by the rule named.
+		const holdHead = '\tfunction hold(backlog, entry) {\n';
+		const admitHead = '\tfunction admit(ws, kind, payload, binary, compress, topic, cache, receipt) {\n';
+		const decideLine = '\t\t\t\tconst verdict = decideFrame(ws, payload, binary, topic, cache);\n';
+		for (const [anchor, line, message] of [
+			[sendHead, 'stash(arguments[1]);', 'reads arguments'],
+			[entryLine, "stash(entry['payload']);", 'uncounted consumer'],
+			[entryLine, "stash(entry['pay' + 'load']);", 'computes a property name'],
+			[marker, 'stash({ payload });', 'uncounted consumer'],
+			[marker, 'emitOperationalEvent({ attributes: { frame: payload } });', 'uncounted consumer'],
+			[marker, 'const wrapped = [payload]; stash(wrapped);', 'uncounted consumer'],
+			[holdHead, 'const [{ payload: nested }] = backlog.queue; stash(nested);', 'uncounted consumer'],
+			[holdHead, 'const { queue: [{ payload: deep }] } = backlog; stash(deep);', 'uncounted consumer'],
+			[entryLine, 'const peek = ({ payload: inner }) => stash(inner); peek(entry);', 'uncounted consumer'],
+			[admitHead, 'function hold(frame) { stash(frame); }', 'declares two functions named hold'],
+			[marker, 'const probe = Buffer.isBuffer(topic);', 'Buffer producer'],
+			[marker, 'const probe = Reflect.ownKeys(topic);', 'dynamic or copying producer'],
+			// The objects holding a frame are followed as well.
+			[entryLine, 'stash(entry);', 'frame holder to an uncounted consumer'],
+			[holdHead, 'stash(backlog.queue);', 'frame holder to an uncounted consumer'],
+			[holdHead, 'emitOperationalEvent({ attributes: { entry } });', 'frame holder to an uncounted consumer'],
+			[entryLine, "const k = 'payload'; stash(entry[k]);", 'computed read of a frame holder'],
+			// So is an object a frame is assigned onto, the parse cache, and
+			// everything containing a holder, through aliases and calls.
+			[marker, 'const box = {}; box.p = payload; onDrop(ws, box);', 'frame holder to an uncounted consumer'],
+			[marker, 'const box = {}; const alias = box; alias.p = payload; onDrop(ws, box);', 'frame holder to an uncounted consumer'],
+			[entryLine, 'emitOperationalEvent({ attributes: { c: entry.cache } });', 'frame holder to an uncounted consumer'],
+			[decideLine, 'onDrop(ws, cache);', 'frame holder to an uncounted consumer'],
+			[holdHead, 'stash(backlog);', 'frame holder to an uncounted consumer'],
+			[holdHead, 'stash(backlogs);', 'frame holder to an uncounted consumer'],
+			[holdHead, 'const [first] = backlog.queue; stash(first);', 'frame holder to an uncounted consumer'],
+			[holdHead, 'const peek = ([first]) => stash(first); peek(backlog.queue);', 'frame holder to an uncounted consumer'],
+			[holdHead, 'for (const held of backlog.queue) stash(held);', 'frame holder to an uncounted consumer'],
+			[holdHead, 'backlog.queue.forEach(stash);', 'method of a frame holder'],
+			[entryLine, "const k = 'payload'; const { [k]: x } = entry; stash(x);", 'computes a property name'],
+			// A frame is stored only in what the module declares.
+			[marker, 'globalThis.leak = payload;', 'outside a declared holder'],
+			[marker, 'const g = globalThis; g.leak = payload;', 'outside a declared holder'],
+			[marker, 'WS_PLATFORM.x = payload;', 'outside a declared holder'],
+			// The parse of a frame stays with the policy and the parse cache.
+			[entryLine, 'emitOperationalEvent({ attributes: { m: entry.cache.messages } });', 'parsed frame data to an uncounted consumer'],
+			[entryLine, 'const copy = JSON.stringify(entry.cache.messages);', 'parsed frame data to an uncounted consumer'],
+			// A frame is stored unchanged, and an assignment is checked where its value goes.
+			[marker, "let text = ''; text += payload;", 'frame to an uncounted consumer'],
+			[marker, "payload += '';", 'frame to an uncounted consumer'],
+			[marker, 'let alias; stash(alias = payload);', 'frame to an uncounted consumer'],
+			// Sinks are trusted only as the bindings the module declares for them.
+			[marker, 'const ws = { send: stash }; ws.send(payload);', 'rebinds ws'],
+			[admitHead, 'const forget = stash; forget(ws, payload);', 'rebinds forget'],
+			// And only on the socket a sending function was handed.
+			[marker, 'function forward(ws, frame) { return ws.send(frame); } forward({ send: onDrop }, payload);',
+				'outside its sending functions'],
+			[entryLine, 'ws.send(entry.payload);', 'outside its sending functions'],
+			[marker, 'policySocket = { send: onDrop };', 'foreign ws to fail'],
+			[marker, 'admit({ send: onDrop }, CONTROL, payload, false, false, null, null, null);', 'foreign ws to admit'],
+			[marker, 'admit(ws, CONTROL, payload, false, false, null, null, null);', 'foreign ws to admit'],
+			[marker, 'walk([{ isSubscribed: () => true, send: onDrop }], topic, payload, binary, false, topic);',
+				'foreign connections to walk'],
+			[marker, 'const relay = (ws) => admit(ws, CONTROL, payload, false, false, null, null, null); [{ send: onDrop }].forEach(relay);',
+				'passes relay on as a value'],
+			[marker, '[{ send: onDrop }].forEach((ws) => admit(ws, CONTROL, payload, false, false, null, null, null));',
+				'ws parameter outside its checked functions'],
+			[marker, 'const relay = { go(ws) { admit(ws, CONTROL, payload, false, false, null, null, null); } }; relay.go({ send: onDrop });',
+				'ws parameter outside its checked functions'],
+			[marker, 'const socket = { send: onDrop }; admit(socket, CONTROL, payload, false, false, null, null, null);',
+				'binds socket outside a connection loop'],
+			[marker, 'for (const socket of connections) transmit(socket, payload, false, false, null);',
+				'binds socket outside a connection loop']
+		]) {
+			expect(GATE_SOURCE).toContain(anchor);
+			const at = anchor === sendHead ? sendHead + '\n\t\t\t' + line : anchor === marker ? '\t\t' + line + '\n' + marker : anchor + '\t\t\t' + line + '\n';
+			const altered = GATE_SOURCE.replace(anchor, at);
+			expect(altered).not.toBe(GATE_SOURCE);
+			expect(() => assertDeliveryGateCopyAuthority(altered, options), line).toThrow(message);
+		}
+		// A parameter default binds neither a holder nor a socket to anything else.
+		for (const [from, to, message] of [
+			['topic = null, cache = null, receipt = null) {', 'topic = null, cache = globalThis, receipt = null) {', 'outside a declared holder'],
+			['control(ws, payload, compress = false) {', 'control(ws = { send: onDrop }, payload, compress = false) {',
+				'ws parameter outside its checked functions']
+		]) {
+			const defaulted = GATE_SOURCE.replace(from, to);
+			expect(defaulted).not.toBe(GATE_SOURCE);
+			expect(() => assertDeliveryGateCopyAuthority(defaulted, options), to).toThrow(message);
+		}
+		// A frame is stored on no object the module was handed but the parse
+		// cache, the parse only in that cache, and a frame is parsed once.
+		const receiptLine = 'if (receipt !== null) { receipt.held = false; receipt.status = status; }';
+		for (const [from, to, message] of [
+			[receiptLine, receiptLine.replace(' }', ' receipt.frame = payload; }'), 'stores a frame on an object it was handed'],
+			[receiptLine, receiptLine.replace(' }', ' const record = receipt; record.frame = payload; }'),
+				'stores a frame on an object it was handed'],
+			['\t\tlet messages;\n', '\t\tlet messages;\n\t\tmessages = messagesOf(payload, binary, topic, cache); const box = {}; box.m = messages;\n',
+				'stores parsed frame data outside the parse cache'],
+			['const value = JSON.parse(payload);', 'const value = JSON.parse(payload); const again = JSON.parse(payload);',
+				'parses a frame more than once']
+		]) {
+			expect(GATE_SOURCE).toContain(from);
+			const rewritten = GATE_SOURCE.replace(from, to);
+			expect(rewritten).not.toBe(GATE_SOURCE);
+			expect(() => assertDeliveryGateCopyAuthority(rewritten, options), to).toThrow(message);
+		}
+		// A text parse ahead of the binary branch would coerce a frame to a string.
+		const parseFirst = GATE_SOURCE.replace('function describe(payload, binary, topic) {\n',
+			'function describe(payload, binary, topic) {\n\tJSON.parse(payload);\n');
+		expect(parseFirst).not.toBe(GATE_SOURCE);
+		expect(() => assertDeliveryGateCopyAuthority(parseFirst, options)).toThrow('binary branch');
+		expect(() => assertClosedCopyModuleSyntax(`${GATE_SOURCE}\nexport const probe = 1;\n`, 'delivery-authorization'))
+			.toThrow('delivery-authorization module syntax changed');
+
+		// The consumers trust the boundary only under its imported name.
+		const importLine = "import { deliveryAuthorization } from './delivery-authorization.js';";
+		expect(PLATFORM_SOURCE).toContain(importLine);
+		expect(FANOUT_SOURCE).toContain(importLine);
+		const method = '\tpublishWire(topic, event, data, wire, options, relayToken, relaySeq) {';
+		for (const altered of [
+			PLATFORM_SOURCE.replace(importLine, "import { deliveryAuthorization } from './elsewhere.js';"),
+			PLATFORM_SOURCE.replace(importLine, "import { other as deliveryAuthorization } from './delivery-authorization.js';"),
+			PLATFORM_SOURCE.replace(method, method + '\n const deliveryAuthorization = { send: (ws, f) => f.slice() };')
+		]) {
+			expect(altered).not.toBe(PLATFORM_SOURCE);
+			expect(() => assertFanoutCopyAuthority(altered, 'publishWire', options)).toThrow('uncounted consumer');
+		}
+		const alteredSend = FANOUT_SOURCE.replace(importLine, "import { deliveryAuthorization } from './elsewhere.js';");
+		expect(() => assertSendCopyAuthority(alteredSend, options)).toThrow('uncounted call boundary');
+		const otherGate = PLATFORM_SOURCE.replace(
+			'deliveryAuthorization.send(ws, frame, true, compress, topic); } catch { counters.closedWsAborts++; }',
+			'deliveryAuthorization.stash(ws, frame, true, compress, topic); } catch { counters.closedWsAborts++; }');
+		expect(otherGate).not.toBe(PLATFORM_SOURCE);
+		expect(() => assertFanoutCopyAuthority(otherGate, 'publishWire', options)).toThrow('uncounted consumer');
+		expect(() => assertDeliveryGateSingleton(GATE_SINGLETON_SOURCE.replace(
+			'export const deliveryAuthorization = createDeliveryAuthorization(',
+			'export const deliveryAuthorization = wrap(')))
+			.toThrow('checked factory');
+	}, 20_000);
+
+	it('hands the transport the frame it was given, inline and after a held decision', async () => {
+		let copies = 0;
+		class CountedFrame extends Uint8Array {
+			slice(start, end) { copies++; return super.slice(start, end); }
+			subarray(start, end) { copies++; return super.subarray(start, end); }
+		}
+		const frame = new CountedFrame(buildBinaryFrame(1, 9, 0, new Uint8Array(64).fill(7)));
+		for (const policy of [() => true, async () => true]) {
+			const gate = createDeliveryAuthorization();
+			gate.configure(policy);
+			const sent = [];
+			const ws = { send(value) { sent.push(value); return 1; }, getBufferedAmount: () => 0, end() {} };
+			gate.send(ws, frame, true, false, 'io-budget:fanout');
+			for (let i = 0; i < 10; i++) await Promise.resolve();
+			expect(sent).toHaveLength(1);
+			expect(sent[0]).toBe(frame);
+		}
+		expect(copies).toBe(0);
 	});
 
 	it('permits only the imported native Uint8Array brand predicate', () => {

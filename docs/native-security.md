@@ -78,6 +78,127 @@ canonical-host redirect or refusal, the auth and admin method refusals - closes 
 connection when the request declares a body, and keeps it otherwise. A client that keeps sending
 after a closing answer can see a reset before it reads that answer.
 
+## Authorization before application delivery
+
+Install platform.authorizeDelivery(authorize, options) once, during initialization,
+in every worker; a second installation throws. The callback receives the recipient
+socket and { topic, event, data, binary, kind }, and only a literal true admits the
+message. Consult current authoritative session and membership state; checking only
+the identity captured on connection cannot detect later revocation. Deliveries
+made before installation were not checked. A text frame one adapter call sends to
+several sockets is parsed once and the same frozen object is shown to every
+recipient's check; a binary frame's descriptor is built for each recipient.
+
+The policy sees every adapter-built frame that carries application data, per
+recipient: sends, publishes, batches (once per event), replay, resume flushes,
+relayed frames, requests and binary wire frames. Branch on kind first. kind is
+message for ordinary frames. It is replay for a replay-channel frame, shown under
+the topic it replays: the replay plugin's own msg and end frames on __replay:chat
+(end may carry truncated: true) arrive as topic chat. It is request for a
+platform.request frame, which the server addressed to that one socket: its topic
+is null, so decide it on event and data, and never call a string method on its
+topic. A binary frame carries its application topic, a null event and no data;
+event is null too for an envelope that names none. Plugin channels keep their own
+topic names, for example __group:name. The adapter's own payload-free markers, the
+relay gap marker and the resume truncation marker, ride the control lane with
+protocol control frames and are never shown to the policy. The object is frozen;
+its data is not, and must be treated as read-only.
+
+A synchronous true delivers at once. A promise, or any thenable, holds that frame,
+and every later frame for the socket, control frames and markers included, queues
+behind it, so nothing overtakes a pending decision. A frame sent from inside a
+policy call for the same socket follows the frame being decided. An application
+frame that meets unflushed transport bytes waits too and is decided when the
+socket drains; a control frame waits only behind held frames. sendCoalesced keeps
+only the newest value per key while frames are held or a policy call is running.
+bufferedAmount adds the payload bytes held, and so does the production runtime's
+pressure sample (maxBufferedBytes); createTestServer and the Vite plugin report
+no pressure sample.
+
+With a policy installed, a publish no longer rides the native topic fan-out: it
+walks every local connection, asks the policy for each subscriber and sends to
+each one separately. Its cost is therefore O(connections) per publish rather than
+O(subscribers), with one shared parse per adapter call and a policy call per recipient. It still
+answers as the native publish does: true when the topic had a subscriber, whatever
+each send returned. A policy that answers from state the worker already holds
+keeps the per-recipient cost to one function call.
+
+maxPendingBytes bounds what a socket may hold, counted with the transport's own
+unflushed bytes, and defaults to websocket.maxBackpressure. The bound charges a
+held application text frame twice its encoded size, because it keeps its parse,
+and a held control or binary frame once; every held frame adds a fixed 128-byte
+entry. bufferedAmount reports the payload bytes held, not this charge. A frame
+offered once what is held plus the unflushed transport bytes exceed the bound is
+dropped with send status 2 and, in the production runtime, counted in the pressure
+sample's droppedFrames as a transport drop is; createTestServer and the Vite
+plugin report no pressure sample. closeOnBackpressureLimit closes the connection
+instead, once the adapter call in progress finished, as the transport closes after
+its own drop. A frame is never refused for its own size: one offered to an empty
+transport with nothing held is admitted. timeoutMs (default 5000, at most
+2147483647) bounds each pending decision.
+
+A refusal ends the connection with 1013 and emits delivery-authorization.denied.
+1013 is a retry-class close: the bundled client reconnects after its base
+reconnect delay (about 3 s; every successful connection resets its backoff), and
+the authenticate, upgrade and subscribe hooks decide what the new connection may
+receive, so revoking one room does not strand the user; a fully revoked user is
+stopped there, for example with 4401 from authenticate. Every refusal is reported
+once. If the connection was already closed when the decision landed - by the
+policy itself (ws.end(4401) and return false, synchronously or not), by the
+application or by the client - the report carries a null closeCode, nothing more
+is sent, and a decision still pending at that moment arms no timeout. A throw, a
+non-boolean answer, a decision slower than timeoutMs or a frame that cannot be
+described ends the connection with 1011 and emits delivery-authorization.failed.
+The reason attribute tells refusal and failure apart; a frame that could not be
+described is reported by error class only, never its text. Both discard every
+frame still held, so a stateful binary stream never continues past a refused
+frame. A platform.request whose frame was held and then refused rejects as never
+sent. Unsubscribe a connection when its access changes, and keep the subscribe
+hook consistent with the policy: one that admits what the policy refuses lets each
+reconnect subscribe again and be refused, once per reconnect interval.
+
+Every send, publish, control frame or end a policy issues through the adapter
+while a policy call is running, for any socket, runs after the platform call
+being decided, in the order
+the policy issued them, and none runs while a policy call is still running. A
+platform method that hands several frames to the policy decides them all first:
+publish, publishWire (both cohorts of a shared codec), publishWireBatch,
+publishBatched on either path, batch, sendTo, sendWireBatch, sendCoalesced,
+publishGame and requestTopic, and so do relayed publishes and resume flushes, with
+the same rule in createTestServer and the Vite plugin. A refusal decided inside
+such a call closes its connection once the call finished, so what the close hook
+publishes follows the frame being decided. Drain advisories, gap markers and
+shutdown send only control frames and ends, which the policy never decides.
+Plugin helpers that send through the platform make one platform call per frame:
+replay.replay(), for example, sends each missed row and its end separately, so an
+operation a policy issues while deciding one row can precede the next. Operations
+a policy issues after an await are not deferred.
+
+A publish or wire send issued synchronously by the policy queues its complete
+operation: serialization, codec state, sequence allocation and relay all run after
+the enclosing call. Scalar options and entry references are captured when issued;
+keep payload objects and codecs unchanged until the enclosing platform call
+returns. A queued wire send returns 0. A publish reports current subscribers (or
+relay), not eventual admission. A deferred serialization or codec error fails the
+policy recipient with 1011. A nested publishGame returns
+{ seq: null, delivered: 0 }, meaning queued with no assigned sequence or delivered
+frames yet; that result does not change later. Issue it outside the policy when
+the assigned sequence is needed.
+
+After a connection's close event, adapter sends to it fail exactly as sends to the
+closed socket do (the native socket throws; the Vite plugin's socket answers 0),
+publishes skip it, and nothing is held for it.
+
+Adapter-initiated closes (drain advisories, shutdown, resync and incomplete
+resume) wait for held frames, bounded by timeoutMs; shutdown waits within its own
+budget, then the worker, or a createTestServer close, closes what still waits. A
+direct ws.end() is not seen by the adapter: it delivers what was already handed to
+the transport, which with a synchronous policy and no backlog includes a send made
+just before it, and discards frames still waiting for a decision. Raw ws.send and
+ws.publish calls are outside the policy, and bytes already accepted by native or
+kernel buffers cannot be recalled. Without this option every send and publish is
+the native call.
+
 ## Native TLS cipher policy
 
 SSL_CIPHER_POLICY=aead is the default. TLS 1.2 accepts only ECDHE with AES-GCM or

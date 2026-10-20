@@ -2,8 +2,8 @@
 
 Search this page with the exact stable ID, code, event, or beginning of the message you saw.
 Every failure emitted as a diagnostic event is indexed below with its cause, what it means
-for traffic, whether anything recovers on its own, and what to do next: 45 entries
-against the 48 distinct diagnostic events emitted from the scanned sources, plus
+for traffic, whether anything recovers on its own, and what to do next: 47 entries
+against the 50 distinct diagnostic events emitted from the scanned sources, plus
 39 entries indexing consequential plain console lines that never enter the diagnostic
 pipeline - each such line is printed through the registry and carries its stable ID tag, so
 the emitted text cannot drift from the prefix indexed here. The remaining emitted events are
@@ -60,6 +60,8 @@ generate and ship their own runtime-owned references on the same release channel
 | [ADAPTER-ERR-CONNECTION-SETUP](#adapter-err-connection-setup) | `runtime.websocket-open.failed` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.websocket-open event=runtime.websocket-open.failed severity=error] Connection setup failed after the upgrade completed.` |
 | [ADAPTER-ERR-SUBSCRIPTION-SINK-DISPLACED](#adapter-err-subscription-sink-displaced) | `runtime.subscription-accounting.sink-displaced` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.subscription-accounting event=runtime.subscription-accounting.sink-displaced severity=warn] A second adapter runtime in this worker took over the subscription accounting sink. One subscription total is now frozen and the other is charged releases it never matched.` |
 | [ADAPTER-ERR-CONTROL-EGRESS-EXHAUSTED](#adapter-err-control-egress-exhausted) | `control-egress.exhausted` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.control-egress event=control-egress.exhausted severity=warn] A connection exhausted its control-frame egress budget and was closed.` |
+| [ADAPTER-ERR-DELIVERY-AUTHORIZATION-DENIED](#adapter-err-delivery-authorization-denied) | `delivery-authorization.denied` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.delivery-authorization event=delivery-authorization.denied severity=warn] The delivery policy refused a frame and its connection is closed; closeCode is 1013, or null when it was already closed.` |
+| [ADAPTER-ERR-DELIVERY-AUTHORIZATION-FAILED](#adapter-err-delivery-authorization-failed) | `delivery-authorization.failed` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.delivery-authorization event=delivery-authorization.failed severity=error] The delivery policy could not decide a frame and its connection is closed; closeCode is 1011, or null when it was already closed.` |
 | [ADAPTER-ERR-ATTRIBUTION](#adapter-err-attribution) | `runtime.websocket-attribution.failed` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.websocket-attribution event=runtime.websocket-attribution.failed severity=error] The WebSocket attribution hook failed; the connection was refused at open.` |
 | [ADAPTER-ERR-SUBSCRIBE-BATCH-HOOK](#adapter-err-subscribe-batch-hook) | `subscribe.batch-hook-failed` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.subscribe event=subscribe.batch-hook-failed severity=error] The subscribeBatch hook threw; every topic in the batch was denied INTERNAL_ERROR.` |
 | [ADAPTER-ERR-SUBSCRIBE-BATCH-RESULT](#adapter-err-subscribe-batch-result) | `subscribe.batch-result-read-failed` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.subscribe event=subscribe.batch-result-read-failed severity=error] Reading the subscribeBatch result threw; every topic in the batch was denied INTERNAL_ERROR.` |
@@ -113,8 +115,8 @@ generate and ship their own runtime-owned references on the same release channel
 ## Emitted diagnostic event coverage
 
 This inventory is derived at generation time by scanning `src/runtime/`, `src/observability.js`,
-and `src/vite.js` for emitted diagnostic events; the runtime emits 48 distinct events.
-The 45 indexed above carry stable IDs and full operator guidance; the remaining 3
+and `src/vite.js` for emitted diagnostic events; the runtime emits 50 distinct events.
+The 47 indexed above carry stable IDs and full operator guidance; the remaining 3
 are informational. That split is enforced by severity rather than by a list: an emitted event
 is exempt from the indexed reference only while every severity it is emitted at is
 informational, so promoting one to a warning or an error fails generation until it is indexed.
@@ -156,6 +158,8 @@ Indexed events:
 - `runtime.websocket-open.failed` - [ADAPTER-ERR-CONNECTION-SETUP](#adapter-err-connection-setup)
 - `runtime.subscription-accounting.sink-displaced` - [ADAPTER-ERR-SUBSCRIPTION-SINK-DISPLACED](#adapter-err-subscription-sink-displaced)
 - `control-egress.exhausted` - [ADAPTER-ERR-CONTROL-EGRESS-EXHAUSTED](#adapter-err-control-egress-exhausted)
+- `delivery-authorization.denied` - [ADAPTER-ERR-DELIVERY-AUTHORIZATION-DENIED](#adapter-err-delivery-authorization-denied)
+- `delivery-authorization.failed` - [ADAPTER-ERR-DELIVERY-AUTHORIZATION-FAILED](#adapter-err-delivery-authorization-failed)
 - `runtime.websocket-attribution.failed` - [ADAPTER-ERR-ATTRIBUTION](#adapter-err-attribution)
 - `subscribe.batch-hook-failed` - [ADAPTER-ERR-SUBSCRIBE-BATCH-HOOK](#adapter-err-subscribe-batch-hook)
 - `subscribe.batch-result-read-failed` - [ADAPTER-ERR-SUBSCRIBE-BATCH-RESULT](#adapter-err-subscribe-batch-result)
@@ -649,6 +653,30 @@ searchable log prefix is:
 - **Next action:** Identify the client. A repeating cycle from one page is usually a resubscribe loop - a store that re-subscribes on every render, or a reconnect handler that restores topics it never released - and fixing that removes the condition. The budget is a fixed ceiling with no option to raise it: about 4 MiB of control frames in ten seconds, and a subscribe ack costs roughly sixty bytes plus the topic name, once per topic whether or not the subscribes were batched. A binary-capable connection also receives a wire-id announce of about forty bytes plus the topic name for each shared-codec topic. The one legitimate shape that reaches it is a connection subscribing to, or a reconnect restoring, a topic set whose acks, wire-id announces, and denials for topics the app hook no longer grants add up to more than the window. The bundled client is one connection per page and restores every held topic in one burst, so with it the only lever is fewer topics per connection; a custom client can split the set across connections, or spread the subscribes across windows more than ten seconds apart.
 - **Runtime help:** `docs/errors.md#adapter-err-control-egress-exhausted`
 - **Runtime sources:** [src/runtime/handler/control-egress.js](../src/runtime/handler/control-egress.js)
+
+<a id="adapter-err-delivery-authorization-denied"></a>
+## `ADAPTER-ERR-DELIVERY-AUTHORIZATION-DENIED`
+
+- **Code/event:** `delivery-authorization.denied`
+- **Message prefix:** `[lantean/diagnostic source=svelte-adapter-uws component=runtime.delivery-authorization event=delivery-authorization.denied severity=warn] The delivery policy refused a frame and its connection is closed; closeCode is 1013, or null when it was already closed.`
+- **Cause:** The callback installed with platform.authorizeDelivery returned false for one logical message of an outgoing frame: a publish, send, replay, relayed frame or request the connection was about to receive. Usually the application revoked a session or a membership after the subscription was admitted, which is what the policy exists to catch.
+- **Consequence:** That one connection was ended with 1013 and every frame still held for it was discarded, so nothing after the refused frame reached it. 1013 is a retry-class close: the bundled client reconnects after its base reconnect delay (about 3 s; each successful connection resets its backoff), and the authenticate, upgrade and subscribe hooks decide what the new connection may receive. The closeCode attribute is null when the connection was already closed when the decision landed (by the policy, the application or the client); nothing more was sent then. Other connections are unaffected.
+- **Automatic recovery:** The client reconnects and is admitted again to what the admission hooks still allow. A fully revoked user is stopped by those hooks, for example a 4401 from authenticate.
+- **Next action:** Nothing when the refusal follows a deliberate revocation. If this repeats for the same user about once per reconnect interval, the subscribe hook still admits a topic the delivery policy refuses: make the two agree, and unsubscribe a connection when its access changes so the policy only catches the race.
+- **Runtime help:** `docs/errors.md#adapter-err-delivery-authorization-denied`
+- **Runtime sources:** [src/runtime/utils/delivery-authorization.js](../src/runtime/utils/delivery-authorization.js)
+
+<a id="adapter-err-delivery-authorization-failed"></a>
+## `ADAPTER-ERR-DELIVERY-AUTHORIZATION-FAILED`
+
+- **Code/event:** `delivery-authorization.failed`
+- **Message prefix:** `[lantean/diagnostic source=svelte-adapter-uws component=runtime.delivery-authorization event=delivery-authorization.failed severity=error] The delivery policy could not decide a frame and its connection is closed; closeCode is 1011, or null when it was already closed.`
+- **Cause:** The attribute reason names it. error: the platform.authorizeDelivery callback threw or its promise rejected (the error attribute carries it). invalid-result: it answered with something other than true or false. timeout: a pending decision outlived timeoutMs. unattributed: an outgoing frame could not be described for the policy (only the error class is reported, never the frame text). reset: the policy was removed while the connection still held frames.
+- **Consequence:** That one connection was ended with 1011 and every frame still held for it was discarded, because a frame the adapter cannot decide is never delivered. The closeCode attribute is null when the connection was already closed when the decision landed. The bundled client reconnects after its base reconnect delay (about 3 s, reset by each successful connection), so a policy that keeps failing closes each new connection on its first frame, once per reconnect interval.
+- **Automatic recovery:** The client reconnects. Delivery succeeds again once the policy answers in time.
+- **Next action:** For error, fix the callback or the dependency it reads; resolve authorization from state the worker already holds where possible and keep remote lookups for misses. For invalid-result, return a boolean. For timeout, make the decision faster or raise timeoutMs within 2147483647. For unattributed, report it: every adapter frame can be described. For reset, install the policy once and let initialization finish.
+- **Runtime help:** `docs/errors.md#adapter-err-delivery-authorization-failed`
+- **Runtime sources:** [src/runtime/utils/delivery-authorization.js](../src/runtime/utils/delivery-authorization.js)
 
 <a id="adapter-err-attribution"></a>
 ## `ADAPTER-ERR-ATTRIBUTION`

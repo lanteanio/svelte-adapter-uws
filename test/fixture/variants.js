@@ -26,6 +26,13 @@ export const POSTURE_EXPORT_PATH = process.platform === 'win32'
 	: join(tmpdir(), 'svelte-adapter-uws-fixture-posture.sock');
 
 export const FIXTURE_VARIANTS = {
+	deliveryauth: { out: 'build-delivery-auth', handler: './src/hooks.ws.delivery-auth.js', websocket: { allowedOrigins: '*', authPathRateLimit: 0, upgradeRateLimit: 1000 } },
+	deliveryclose: {
+		out: 'build-delivery-close',
+		handler: './src/hooks.ws.delivery-auth.js',
+		websocket: { allowedOrigins: '*', authPathRateLimit: 0, upgradeRateLimit: 100, maxBackpressure: 500000, closeOnBackpressureLimit: true }
+	},
+	deliveryreentrant: { out: 'build-delivery-reentrant', handler: './src/hooks.ws.delivery-reentrant.js', websocket: { allowedOrigins: '*', upgradeRateLimit: 1000 } },
 	bodybudget: {
 		out: 'build-body-budget',
 		handler: './src/hooks.ws.body-budget.js',

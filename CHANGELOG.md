@@ -17,6 +17,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - **Compatibility:** Opt-in rules only lower BODY_SIZE_LIMIT, match the requested path before reroute and count multipart framing; a refused body closes its connection.
   - **Detail:** [Added engineering detail](#added).
 
+- **Added: recipient authorization at delivery time.** An optional per-worker policy checks every outgoing application frame for each recipient, delivering synchronous approvals immediately and holding frames behind pending decisions in order, so an application can revoke active connections from current session or membership state, while refused connections reconnect through the admission hooks.
+  - **Affects:** Applications that must revoke access after a subscription was admitted.
+  - **Action:** Install platform.authorizeDelivery once during worker initialization; answer synchronously from state the worker holds where possible.
+  - **Requires:** Application-owned authoritative policy; higher-level frameworks must forward their logical topic context.
+  - **Compatibility:** Opt-in; with a policy, publish walks local connections instead of native fan-out; refusals close with 1013 and failures with 1011.
+  - **Detail:** [Added engineering detail](#added).
+
 - **Changed: native TLS defaults require forward-secret AEAD ciphers.** Native HTTPS and WSS listeners now restrict TLS 1.2 to ephemeral key exchange with authenticated encryption, including clustered acceptors and renewed SNI certificates, so clients offering only CBC or static RSA suites no longer negotiate a connection with the default deployment policy.
   - **Affects:** Native TLS deployments and older clients with limited cipher support.
   - **Action:** Keep the default aead policy or explicitly set SSL_CIPHER_POLICY=compatibility for the former native defaults.
@@ -35,6 +42,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Native bodyLimits rules cap declared and chunked request bytes before buffering; a refusal closes the connection, or cuts a response already under way. The request target is always read as a path, so a leading `//` or `/\` never names an authority; canonicalization and segment-boundary prefix matching keep endpoint budgets consistent, rules match before SvelteKit reroute and cannot name GET or HEAD, and a rule path containing `*/` survives the build substitution.
+- Opt-in platform.authorizeDelivery checks every adapter-built frame carrying application data per recipient, including batches, replay (under the replayed topic, kind replay), resume flushes, relayed frames, requests (kind request) and binary wire frames; payload-free gap and truncation markers ride the control lane. Synchronous decisions deliver inline. A pending decision (any thenable) holds that frame and every later frame, control frames included, in a per-socket FIFO with one decision timer per socket; an application frame meeting unflushed transport bytes is held until drain, while a control frame waits only behind held frames. With a policy, publish walks every local connection (O(connections) per publish) and sends to each subscriber corked, one parse per adapter call, and still answers true when the topic had a subscriber.
+- Delivery authorization's maxPendingBytes, default websocket.maxBackpressure, bounds held frames charged at twice their size for application text and once for control and binary frames, plus 128 bytes each; bufferedAmount and the pressure sample report the payload bytes held, in the production runtime drops past the bound count as droppedFrames, and closeOnBackpressureLimit closes the connection once the adapter call in progress finished.
+- A delivery authorization refusal closes with retry-class 1013 and a throw, non-boolean answer, timeoutMs overrun or undescribable frame with 1011, each reported once as a delivery-authorization diagnostic with its reason; a request held and then refused rejects as never sent. Adapter-initiated closes and shutdown wait for held frames up to timeoutMs, and createTestServer close() closes what still waits once its budget is spent. Operations a policy issues through the adapter while a policy call is running run after the whole platform call being decided, in the order issued, on all three surfaces, a refused connection closes once that call finished, sendCoalesced keeps only the newest value while a policy call is running, and a closed connection answers as the closed socket. Binary frames are held by reference.
 
 ### Changed
 

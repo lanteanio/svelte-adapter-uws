@@ -8,6 +8,7 @@ import { counters, wsConnections, topicSeqs, topicPublishStats, pressureSnapshot
 import { closeHookRegistered } from './config.js';
 import { emitOperationalEvent, diagnosticError } from '../diagnostic.js';
 import { privateValueMetadata } from '../utils/observability-privacy.js';
+import { deliveryAuthorization } from './delivery-authorization.js';
 
 // Kernel pressure sources (PSI + cgroup CPU quota), sampled on the same 1 Hz
 // tick as the process-local counters. Probes once; on hosts without the
@@ -190,7 +191,8 @@ function samplePressure(thresholds) {
 	// publish path (uWS fans out in C++; this reads a coarse 1 Hz health
 	// gauge). The fold is zero-alloc and unit-tested in isolation.
 	const { maxBufferedBytes, backpressuredConnections } = foldConnectionBackpressure(
-		wsConnections, BACKPRESSURE_SAMPLE_CAP, BACKPRESSURE_SAMPLE_THRESHOLD_BYTES
+		wsConnections, BACKPRESSURE_SAMPLE_CAP, BACKPRESSURE_SAMPLE_THRESHOLD_BYTES,
+		deliveryAuthorization.armed ? deliveryAuthorization.pendingBytes : null
 	);
 	// uWS reports every frame it sheds through `dropped`. Close that exact event
 	// window independently of the bounded queue-depth walk above: a queue can

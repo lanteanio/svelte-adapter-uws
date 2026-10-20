@@ -1,3 +1,4 @@
+import { deliveryAuthorization } from './delivery-authorization.js';
 import { resumeBuffers, maxSeenSeq, counters } from './state.js';
 import { WS_COMPRESSION_ON } from './config.js';
 import { bumpOut } from './pressure-metrics.js';
@@ -100,9 +101,11 @@ export function flushResumeTopic(handle, topic, coveredSeq) {
 	// only the second must stop us calling end() on a corpse.
 	let gone = false;
 	/** @param {string} payload @param {boolean} compress @returns {boolean} */
-	const deliver = (payload, compress) => {
+	// The truncation marker carries no application data: it rides the control
+	// lane, never checked, still ordered behind any held frame.
+	const deliver = (payload, compress, marker = false) => {
 		let result;
-		try { result = ws.send(payload, false, compress); }
+		try { result = marker ? deliveryAuthorization.control(ws, payload, compress) : deliveryAuthorization.send(ws, payload, false, compress); }
 		catch { counters.closedWsAborts++; gone = true; return false; }
 		if (result === 2) return false;
 		bumpOut(ws, payload);
@@ -120,35 +123,42 @@ export function flushResumeTopic(handle, topic, coveredSeq) {
 	// instead let a dropped marker satisfy the check below, so the one case that
 	// most needs the escalation - a socket refusing from the very first byte -
 	// was the case that skipped it.
-	let needsSignal = entry.buffer.overflow;
-	let signalled = needsSignal && deliver(truncationMarker(), false);
-	const floor = typeof coveredSeq === 'number' ? coveredSeq : entry.before;
-	for (const f of entry.buffer.frames) {
-		if (gone) break;
-		if (f.seq !== null && f.seq <= floor) continue; // already covered by the resume
-		if (!deliver(f.envelope, WS_COMPRESSION_ON && f.compress)) {
-			// Same consequence as the overflow above - an uncoverable hole - so it
-			// earns the same signal. Stop here rather than keep feeding a socket
-			// that is discarding everything.
-			if (!gone) needsSignal = true;
-			break;
-		}
-	}
 	let closed = false;
-	if (needsSignal && !signalled && !gone) {
-		// Either the overflow marker above was itself dropped, or the flush was
-		// refused partway. The client drops its stale offset and cold-resyncs
-		// rather than trusting a window it only partly received.
-		if (!deliver(truncationMarker(), false) && !gone) {
-			// The socket is refusing even this: there is no way to tell the
-			// client it has a hole, and staying connected is the one outcome
-			// that leaves it silently wrong. Closing forces a reconnect, whose
-			// resume starts from the last seq the client actually received - so
-			// the missed tail is re-delivered rather than lost. 1013 is a RETRY
-			// class code for the client, not a terminal one.
-			try { ws.end(1013, 'Resume incomplete'); closed = true; }
-			catch { counters.closedWsAborts++; gone = true; }
+	// One scope for the whole flush: what a policy issues while deciding one
+	// held frame runs after the last frame and the marker.
+	const fanout = deliveryAuthorization.begin();
+	try {
+		let needsSignal = entry.buffer.overflow;
+		let signalled = needsSignal && deliver(truncationMarker(), false, true);
+		const floor = typeof coveredSeq === 'number' ? coveredSeq : entry.before;
+		for (const f of entry.buffer.frames) {
+			if (gone) break;
+			if (f.seq !== null && f.seq <= floor) continue; // already covered by the resume
+			if (!deliver(f.envelope, WS_COMPRESSION_ON && f.compress)) {
+				// Same consequence as the overflow above - an uncoverable hole - so it
+				// earns the same signal. Stop here rather than keep feeding a socket
+				// that is discarding everything.
+				if (!gone) needsSignal = true;
+				break;
+			}
 		}
+		if (needsSignal && !signalled && !gone) {
+			// Either the overflow marker above was itself dropped, or the flush was
+			// refused partway. The client drops its stale offset and cold-resyncs
+			// rather than trusting a window it only partly received.
+			if (!deliver(truncationMarker(), false, true) && !gone) {
+				// The socket is refusing even this: there is no way to tell the
+				// client it has a hole, and staying connected is the one outcome
+				// that leaves it silently wrong. Closing forces a reconnect, whose
+				// resume starts from the last seq the client actually received - so
+				// the missed tail is re-delivered rather than lost. 1013 is a RETRY
+				// class code for the client, not a terminal one.
+				try { deliveryAuthorization.end(ws, 1013, 'Resume incomplete'); closed = true; }
+				catch { counters.closedWsAborts++; gone = true; }
+			}
+		}
+	} finally {
+		deliveryAuthorization.finish(fanout);
 	}
 	unregister(handle, entry);
 	// Drop the entry from the handle too, so a repeat flush for this topic is a

@@ -39,6 +39,15 @@ describeUWS('createTestServer', () => {
 		expect(server.wsUrl).toBe(`ws://localhost:${server.port}/ws`);
 	});
 
+	it('binds an explicit loopback address and advertises that address', async () => {
+		const { createTestServer } = await import('../src/testing.js');
+		server = await createTestServer({ host: '127.0.0.1' });
+		expect(server.url).toBe(`http://127.0.0.1:${server.port}`);
+		expect(server.wsUrl).toBe(`ws://127.0.0.1:${server.port}/ws`);
+		const ws = server.track(await connectClient(server.wsUrl));
+		expect(ws.readyState).toBe(1);
+	});
+
 	it('uses custom wsPath', async () => {
 		const { createTestServer } = await import('../src/testing.js');
 		server = await createTestServer({ wsPath: '/live' });

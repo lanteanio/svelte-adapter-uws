@@ -1,3 +1,4 @@
+import { deliveryAuthorization } from './delivery-authorization.js';
 import { setTimer } from '../runtime.js';
 import { isNativeError } from 'node:util/types';
 import { wsModule } from '../ws-handler-bridge.js';
@@ -278,45 +279,53 @@ export function flushCoalescedFor(ws, callerEntry) {
 	assert(pending instanceof Map, 'coalesce.pending-type', null);
 	let aborted = false;
 	let callerError = null;
-	const yielded = drainCoalesced(pending, (msg, key) => {
-		if (aborted) return 2;
-		assert(typeof msg.topic === 'string', 'coalesce.entry-topic-type', null);
-		assert(typeof msg.event === 'string', 'coalesce.entry-event-type', null);
-		let payload;
-		let failure;
-		try {
-			const body = JSON.stringify(msg.data ?? null);
-			if (typeof body === 'string') payload = msg.prefix + body + '}';
-		}
-		catch (err) { failure = err; }
-		// A serializer may have queued a newer value for this key.
-		if (pending.get(key) !== msg) return 1;
-		if (payload === undefined) {
-			const err = isNativeError(failure) ? failure : new TypeError('sendCoalesced data has no JSON form');
-			if (msg === callerEntry) callerError = err;
-			else reportCoalescedFailure(userData, msg, key, err);
-			return 1;
-		}
-		let result;
-		try { result = ws.send(payload, false, false); }
-		catch {
-			// Socket closed mid-drain. There will be no further `drain`
-			// event to retry on, so dropping the rest of the buffer is the
-			// only correct outcome - returning 0 (enqueued-under-backpressure,
-			// which is drainCoalesced's "stop" signal) clears the current
-			// entry and halts the loop; `pending.clear()` below wipes the rest.
-			counters.closedWsAborts++;
-			aborted = true;
-			return 0;
-		}
-		// `result` is the raw uWS send status and MUST propagate to
-		// drainCoalesced: 1=sent removes the entry and continues; 0=enqueued-
-		// under-backpressure removes it and halts; 2=dropped retains the entry
-		// for retry on next drain. Don't refactor away the explicit return -
-		// a previous refactor did and silently lost every DROPPED message.
-		if (result !== 2) bumpOut(ws, payload);
-		return result;
-	});
+	// One scope for every value this flush sends.
+	let yielded;
+	const fanout = deliveryAuthorization.begin();
+	try {
+		yielded = drainCoalesced(pending, (msg, key) => {
+			if (aborted) return 2;
+			assert(typeof msg.topic === 'string', 'coalesce.entry-topic-type', null);
+			assert(typeof msg.event === 'string', 'coalesce.entry-event-type', null);
+			let payload;
+			let failure;
+			try {
+				const body = JSON.stringify(msg.data ?? null);
+				if (typeof body === 'string') payload = msg.prefix + body + '}';
+			}
+			catch (err) { failure = err; }
+			// A serializer may have queued a newer value for this key.
+			if (pending.get(key) !== msg) return 1;
+			if (payload === undefined) {
+				const err = isNativeError(failure) ? failure : new TypeError('sendCoalesced data has no JSON form');
+				if (msg === callerEntry) callerError = err;
+				else reportCoalescedFailure(userData, msg, key, err);
+				return 1;
+			}
+			let result;
+			try { result = deliveryAuthorization.sendReplaceable(ws, payload); }
+			catch {
+				// Socket closed mid-drain. There will be no further `drain`
+				// event to retry on, so dropping the rest of the buffer is the
+				// only correct outcome - returning 0 (enqueued-under-backpressure,
+				// which is drainCoalesced's "stop" signal) clears the current
+				// entry and halts the loop; `pending.clear()` below wipes the rest.
+				counters.closedWsAborts++;
+				aborted = true;
+				return 0;
+			}
+			// `result` is the raw uWS send status and MUST propagate to
+			// drainCoalesced: 1=sent removes the entry and continues; 0=enqueued-
+			// under-backpressure removes it and halts; 2=dropped (or refused while
+			// the delivery policy holds frames or decides) retains the entry for the
+			// next drain or idle flush. Without the explicit return every refused
+			// value would be removed as if it had been sent.
+			if (result !== 2) bumpOut(ws, payload);
+			return result;
+		});
+	} finally {
+		deliveryAuthorization.finish(fanout);
+	}
 	if (aborted) pending.clear();
 	else if (yielded && !coalescedContinuations.has(pending)) {
 		coalescedContinuations.add(pending);

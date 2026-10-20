@@ -9,6 +9,7 @@ import { monotonicNow, processMonotonicNow, randomU32, wallEpoch, setTimer, setI
 import { captureResumeFrame, counters, maxSeenSeq, originStreams, recordOriginStream, recordSeen, relayAttach, requestSignals, resumeBuffers, streamTracking, topicSubscriberCounts, wsConnections } from './state.js';
 import { app, is_tls, _t_app, WS_COMPRESSION_ON, reconnect_dispersal_ms, ssl_cert, ssl_key, ssl_cipher_policy, ssl_watch, ssl_reload_debounce_ms, ssl_sni_hosts, boot_cert_fingerprint } from './config.js';
 import { platform, relayPublishWire } from './platform.js';
+import { deliveryAuthorization } from './delivery-authorization.js';
 import { bumpOut, stopPressureSampling } from './pressure-metrics.js';
 import { applyServerNames, certExpiryAlert, createCertWatcher, createTlsDegradedLedger, readCertIdentity } from '../utils/tls-reload.js';
 import { ADAPTER_ERROR_IDS, adapterConsoleLine } from '../error-registry.js';
@@ -669,8 +670,13 @@ export async function shutdown(ctx) {
 		platform.adviseReconnect({ windowMs: reconnect_dispersal_ms, close: false });
 	}
 	for (const ws of [...wsConnections]) {
-		ws.end(1001, 'Server shutting down');
+		deliveryAuthorization.end(ws, 1001, 'Server shutting down');
 	}
+	// A connection whose delivery policy still holds frames ends once they are
+	// out, each within the policy's timeoutMs; the caller force-closes the app
+	// after this resolves, so it waits here (or until the budget is spent).
+	const held = deliveryAuthorization.ended();
+	if (held !== null) await Promise.race([held, whenAborted(signal)]);
 }
 
 let appClosed = false;
@@ -768,16 +774,21 @@ export function relayPublish(topic, envelope, compress, seq, capability, event, 
 	// fallback) when no codec is registered for the capability or this worker has no
 	// binary subscriber for it; the local re-encode enters under the relay-receive
 	// marker, which suppresses the relay decision, so it cannot loop.
-	if (capability !== undefined &&
-		relayPublishWire(topic, event, data, capability, seq, compress)) {
-		return;
+	const fanout = deliveryAuthorization.begin();
+	try {
+		if (capability !== undefined &&
+			relayPublishWire(topic, event, data, capability, seq, compress)) {
+			return;
+		}
+		// Resume cutover in flight on this worker: hold the JSON envelope a caps-less
+		// resuming subscriber would receive from this cross-worker frame. The codec
+		// re-encode path above delivers through publishWire, which captures there.
+		if (resumeBuffers.size > 0) captureResumeFrame(topic, seq, envelope, compress === true);
+		const result = deliveryAuthorization.publish(app, wsConnections, topic, envelope, false, WS_COMPRESSION_ON && compress === true);
+		counters.publishOutcomeHook?.(result);
+	} finally {
+		deliveryAuthorization.finish(fanout);
 	}
-	// Resume cutover in flight on this worker: hold the JSON envelope a caps-less
-	// resuming subscriber would receive from this cross-worker frame. The codec
-	// re-encode path above delivers through publishWire, which captures there.
-	if (resumeBuffers.size > 0) captureResumeFrame(topic, seq, envelope, compress === true);
-	const result = app.publish(topic, envelope, false, WS_COMPRESSION_ON && compress === true);
-	counters.publishOutcomeHook?.(result);
 }
 
 /**
@@ -859,10 +870,15 @@ export function relayPublishBatched(events, compress) {
 		// fallback and matching the receive-side semantics that
 		// cap-able subs on this worker would have seen if the
 		// originator had taken its slow path too.
-		for (let i = 0; i < events.length; i++) {
-			if (resumeBuffers.size > 0) captureResumeFrame(events[i].topic, events[i].seq, events[i].env, compress === true);
-			const result = app.publish(events[i].topic, events[i].env, false, WS_COMPRESSION_ON && compress === true);
-			counters.publishOutcomeHook?.(result);
+		const fanout = deliveryAuthorization.begin();
+		try {
+			for (let i = 0; i < events.length; i++) {
+				if (resumeBuffers.size > 0) captureResumeFrame(events[i].topic, events[i].seq, events[i].env, compress === true);
+				const result = deliveryAuthorization.publish(app, wsConnections, events[i].topic, events[i].env, false, WS_COMPRESSION_ON && compress === true);
+				counters.publishOutcomeHook?.(result);
+			}
+		} finally {
+			deliveryAuthorization.finish(fanout);
 		}
 		return;
 	}
@@ -878,7 +894,7 @@ export function relayPublishBatched(events, compress) {
 	for (let i = 0; i < events.length; i++) slice[i] = events[i].env;
 	const sharedBatchEnv = wrapBatchEnvelope(slice);
 	const fanoutTopic = allSameTopic ? firstTopic : events[0].topic;
-	const result = app.publish(fanoutTopic, sharedBatchEnv, false, WS_COMPRESSION_ON && compress === true);
+	const result = deliveryAuthorization.publish(app, wsConnections, fanoutTopic, sharedBatchEnv, false, WS_COMPRESSION_ON && compress === true);
 	counters.publishOutcomeHook?.(result);
 }
 
@@ -983,10 +999,11 @@ export function signalRelayGaps(gaps) {
 		for (const [topic, entry] of byTopic) {
 			if (gone || !subs.has(topic)) continue;
 			let result;
-			try { result = ws.send(entry.marker, false, false); }
+			// Payload-free adapter marker: the control lane, ordered behind held frames.
+			try { result = deliveryAuthorization.control(ws, entry.marker); }
 			catch { counters.closedWsAborts++; gone = true; continue; }
 			if (result === 2) {
-				try { ws.end(1013, 'Resync required'); entry.closed++; }
+				try { deliveryAuthorization.end(ws, 1013, 'Resync required'); entry.closed++; }
 				catch { counters.closedWsAborts++; }
 				gone = true;
 				continue;

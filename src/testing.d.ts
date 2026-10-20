@@ -12,6 +12,8 @@ import type {
 export interface TestServerOptions {
 	/** Port to listen on. Defaults to 0 (random available port). */
 	port?: number;
+	/** Optional bind address. Omit to preserve the native wildcard listener. */
+	host?: string;
 	/** WebSocket endpoint path. @default '/ws' */
 	wsPath?: string;
 	/** WebSocket handler hooks (same shape as hooks.ws.ts exports). */
