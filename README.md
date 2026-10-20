@@ -2752,7 +2752,7 @@ if (reply.confirmed) {
 
 The framework picks a fresh `ref`, sends `{type:'request', ref, event, data}`, and the returned Promise resolves with whatever the client's `onRequest` handler returned. Rejects with `Error('request timed out')` after `timeoutMs` (default `5000`) and with `Error('connection closed')` if the WebSocket closes before a reply arrives - the closed rejection appends whether the frame was never sent (safe to retry after reconnect) or was handed to the transport unanswered (retry only idempotently).
 
-The client side opts in by registering a single handler:
+The client side opts in by registering a single handler. Module-level `onRequest()` follows an explicit `connect()` after `close()` until its returned cleanup function is called or a newer handler replaces it:
 
 ```js
 import { onRequest } from "svelte-adapter-uws/client";
@@ -3294,7 +3294,7 @@ platform.topic("online-users").set(42);
 
 ### `once(topic, event?, options?)` - wait for one event
 
-Returns a promise that resolves with the first matching event and then unsubscribes:
+Returns a promise that resolves with the first matching event and then unsubscribes. A pending `once()` follows an explicit `connect()` after `close()` until it resolves or times out:
 
 <!-- doc-code: no-run reason="external-service: awaits events from a live adapter server" -->
 ```js
@@ -3421,7 +3421,7 @@ In SSR (no browser WebSocket and no explicit `url`), `ready()` resolves immediat
 
 ### `connect(options?)` - power-user API
 
-Most users don't need this - `on()` and `status` auto-connect on first use. After `close()`, accessors stay inert until an explicit `connect()` creates a replacement. Existing global topic/diagnostic stores, derived helpers and ingress handles follow that replacement; stores obtained from the closed connection object stay bound to it. Use `connect()` when you need `close()`, `send()`, or custom options. `send(data)` reports local admission to the current open socket, not server receipt or processing. Serialization and transport exceptions propagate. A self-initiated socket close reports `disconnected` before its closing handshake finishes. Use `ws.simulateOffline()` and `ws.resumeOnline()` for temporary offline simulation. Pause cancels socket/auth attempts and suppresses retries and browser reconnect triggers while preserving subscriptions, listeners, queued messages and the retry budget. Resume uses the configured URL and a fresh auth preflight, then restores subscriptions and queued sends. Both methods are idempotent and inert during SSR without a URL; permanent close, server refusal and exhausted retries remain terminal. `connect().sendSerialized(text): boolean` sends a complete JSON message that you have already encoded, without parsing or serializing it again. It returns `true` after the open WebSocket accepts the text and `false` when the socket is absent, connecting, closing or closed, including during SSR. It never queues a message for reconnect. A `true` result is local transport acceptance, not confirmation from the server. Pass a primitive string containing valid JSON; non-string input throws `TypeError`, and errors from `WebSocket.send` propagate. Available on the 0.6 prerelease line.
+Most users don't need this - `on()` and `status` auto-connect on first use. After `close()`, accessors stay inert until an explicit `connect()` creates a replacement. Existing global topic/diagnostic stores, derived helpers, ingress handles, the module-level `onRequest()` handler and pending `once()` calls follow that replacement; stores obtained from the closed connection object stay bound to it. Use `connect()` when you need `close()`, `send()`, or custom options. `send(data)` reports local admission to the current open socket, not server receipt or processing. Serialization and transport exceptions propagate. A self-initiated socket close reports `disconnected` before its closing handshake finishes. Use `ws.simulateOffline()` and `ws.resumeOnline()` for temporary offline simulation. Pause cancels socket/auth attempts and suppresses retries and browser reconnect triggers while preserving subscriptions, listeners, queued messages and the retry budget. Resume uses the configured URL and a fresh auth preflight, then restores subscriptions and queued sends. Both methods are idempotent and inert during SSR without a URL; permanent close, server refusal and exhausted retries remain terminal. `connect().sendSerialized(text): boolean` sends a complete JSON message that you have already encoded, without parsing or serializing it again. It returns `true` after the open WebSocket accepts the text and `false` when the socket is absent, connecting, closing or closed, including during SSR. It never queues a message for reconnect. A `true` result is local transport acceptance, not confirmation from the server. Pass a primitive string containing valid JSON; non-string input throws `TypeError`, and errors from `WebSocket.send` propagate. Available on the 0.6 prerelease line.
 
 **If you pass custom options** (like a non-default `path`), call `connect()` before any `on()`, `status`, `ready()`, or `once()` calls. Those functions auto-connect with defaults, and the connection is locked once created. A console warning will fire if your options are ignored due to ordering:
 
