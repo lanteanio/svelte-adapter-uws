@@ -259,8 +259,11 @@ const FILES = [
 const FACTORY_METHODS = new Set(['counter', 'gauge', 'histogram']);
 const EMIT_METHODS = new Set(['inc', 'dec', 'set', 'observe']);
 
-// These modules receive instruments across a module boundary. Their emitted
-// labels are exercised by transport-metric-labels and metrics-registry tests.
+// These modules receive instruments across a module boundary, so the static
+// scan cannot bind their receivers to a registration. transport-metric-labels
+// drives transport-metrics, os-pressure and leak-probes with instruments that
+// refuse any key the production call site does not pass; utils/metrics.js
+// only forwards the caller's own labels to the operator's instrument.
 const DRIVEN_FILES = [
 	'src/runtime/transport-metrics.js',
 	'src/runtime/utils/os-pressure.js',
@@ -432,6 +435,7 @@ function scan(file) {
 describe('metrics label contract', () => {
 	it('every source module emitting instrument methods has label coverage', () => {
 		const uncovered = [];
+		const seen = new Set();
 		for (const relative of readdirSync(path.join(ROOT, 'src'), { recursive: true })) {
 			if (!relative.endsWith('.js')) continue;
 			const file = `src/${relative.replaceAll('\\', '/')}`;
@@ -445,17 +449,35 @@ describe('metrics label contract', () => {
 				if (!EMIT_METHODS.has(method)) continue;
 				const receiver = source.slice(callee.object.start, callee.object.end);
 				const key = `${receiver}.${method}`;
+				seen.add(`${file}: ${key}`);
 				if (!NON_METRIC_CALLS[file]?.includes(key)) uncovered.push(`${file}: ${key}`);
 			}
 		}
 		expect(uncovered, 'Instrument emitters need static or driven label coverage; non-metric methods need an explicit receiver exemption').toEqual([]);
+		const stale = Object.entries(NON_METRIC_CALLS)
+			.flatMap(([file, keys]) => keys.map(key => `${file}: ${key}`))
+			.filter(entry => !seen.has(entry));
+		expect(stale, 'every receiver exemption must still match a call in its file').toEqual([]);
 	});
 
 	it('production resource probe names exactly match the resource label domain', () => {
 		const source = readFileSync(path.join(ROOT, 'src/runtime/handler.js'), 'utf8');
-		const calls = nodes(parse(source, { ecmaVersion: 'latest', sourceType: 'module' }))
-			.filter(node => node.type === 'CallExpression' && node.callee.name === 'structuralResourceProbes');
+		const tree = nodes(parse(source, { ecmaVersion: 'latest', sourceType: 'module' }));
+		const calls = tree.filter(node => node.type === 'CallExpression' && node.callee.name === 'structuralResourceProbes');
 		expect(calls).toHaveLength(1);
+		// The auditor's probe list is exactly that one call: no spread of extra
+		// options, no array that mixes in other probe sources.
+		const auditors = tree.filter(node => node.type === 'CallExpression' && node.callee.name === 'createResourceGrowthAuditor');
+		expect(auditors).toHaveLength(1);
+		const options = auditors[0].arguments[0];
+		expect(options.type).toBe('ObjectExpression');
+		for (const property of options.properties) {
+			expect(property.type, 'createResourceGrowthAuditor options must be plain properties').toBe('Property');
+			expect(property.computed).toBe(false);
+		}
+		const probes = options.properties.filter(property => (property.key.name ?? property.key.value) === 'probes');
+		expect(probes).toHaveLength(1);
+		expect(probes[0].value, 'probes must be the structuralResourceProbes call itself').toBe(calls[0]);
 		const argument = calls[0].arguments[0];
 		expect(argument.type).toBe('ObjectExpression');
 		const keys = argument.properties.map(property => {
