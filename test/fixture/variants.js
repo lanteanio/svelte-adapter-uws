@@ -622,6 +622,18 @@ export const FIXTURE_VARIANTS = {
 		}
 	},
 
+	// A registry whose gauges support remove(), in its own build so a child
+	// process can boot it with a substituted memory wall.
+	metricswall: {
+		out: 'build-metrics-wall',
+		handler: null,
+		websocket: {
+			allowedOrigins: '*',
+			upgradeRateLimit: 100,
+			metrics: './src/metrics-removable.js'
+		}
+	},
+
 	// Dotfile serving OPTED IN, so the exclusion default's opposite branch is a
 	// real build rather than a re-wired unit: the option has to survive the
 	// whole path - fixture config, adapter factory validation, placeholder
