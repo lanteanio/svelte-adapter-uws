@@ -1,6 +1,6 @@
 format=adapter-migration-baseline-v1
 adapter.name=svelte-adapter-uws
-adapter.version=0.5.10
-adapter.integrity=sha512-v1wR2uwNcGJvrqZv0yl/fSgst8yGLGBfBkWOdIJWpqaHY+97/OGBZsdeGSWjKpY1O1CE3EixWH06zjIjsGVmcw==
+adapter.version=0.5.11
+adapter.integrity=sha512-mMIOEeUulBNFWCG1miaAaMjEDEMqrfgGEyZKNoSf3Sp+m0VDkU3vE0nqE9KppUMGaXtwjwuO6AKsxsMTI3Sm5w==
 node=>=22.0.0
 uwebsockets=github:uNetworking/uWebSockets.js#v20.69.0

@@ -8248,6 +8248,32 @@ Published release; its changes are recorded under [0.6.0-next.22] above.
 
 - **Binary cursor frames (`cursor.protocol:2`), on by default.** The cursor plugin declares its built-in binary codec, so `cursor()` / `move()` get the binary win transparently - no API change, no flag. Cursor positions and roster ride a compact codec (length-prefixed string key, big-endian float32 `x`/`y`, JSON `user` for join/catalog) instead of JSON envelopes: a 221-entry coalesced BULK measures **~83% smaller on the wire** and decodes ~4-5x faster than `JSON.parse` (no `JSON.parse` on the cursor receive path at all). Non-`{x, y}`-numeric cursor data (extra fields, non-numeric positions) transparently falls back to JSON per frame, so richer cursor payloads keep working. `createCursor({ binary: false })` forces JSON for every client. The same client bundle decodes correctly against both the in-process and the Redis-backed (extensions) cursor backends.
 
+## [0.5.11] - 2026-10-20
+
+### Added
+
+- SvelteKit 3 support on the stable 0.5 line, including projects configured entirely in `vite.config.js`. SvelteKit 2 and Svelte 4 remain supported.
+- Reproducible release archives with source identity checks and trusted npm publication.
+
+### Changed
+
+- Update the development and test dependencies past their published security advisories, apart from the last Svelte 4 and Vite 5 releases, and the esbuild release Vite 5 requires, that the Svelte 4 compatibility fixture tests against. The dependencies installed with the package are unchanged.
+
+### Fixed
+
+- Initialize SvelteKit before evaluating the WebSocket handler and, on SvelteKit 3, generated server entries, so module-scope environment reads receive initialized values.
+- Load development WebSocket handlers through the SvelteKit 3 SSR environment so HTTP routes and WebSocket handlers share one module graph, including after route-only hot reloads.
+- Bundle SvelteKit 3 instrumentation environment initialization for the single-process production entrypoint.
+- Run the WebSocket handler's `init` hook in acceptor-mode cluster workers, which never called it, and finish it before the worker registers to receive connections. Acceptor mode is the default cluster mode outside Linux.
+- Await WebSocket handler shutdown and initialization during development reloads, keep pending requests attached to the newest available handler, and discard stale module loads before they can replace it. Vite 5 returns 503 while a superseded load is pending, then reloads the current source after it settles. An import that never settles requires restarting the dev process. Preserve the shared HTTP/WebSocket module graph on Kit 2 and platform properties assigned during initialization.
+- Give each development handler instance its own platform object with fresh built-in methods, so wrappers installed on them never stack across reloads, and copy custom platform properties, including shutdown restores and deletions, to the next platform. Reset the development platform after a lifecycle deadline so late property writes stay with the expired instance.
+- Select the SvelteKit 3 development module graph independently of the configured adapter. Provide configuration instructions when handler builds lack esbuild on either Kit version or use unsupported Kit 3 fallback virtual imports.
+- Preserve shutdown-before-init ordering during in-process development server restarts, including reused plugin instances, bound development lifecycle hooks to 30 seconds, and reject upgrades or streamed authentication responses from superseded handlers. Reload Kit 3 handlers when a missing dependency is created, and support handler reloads on Vite 5.0. With HMR, load a WebSocket handler file created while the dev server runs, also at a configured `handler` path, and retire the handler when its file is deleted, which Vite 5 kept live.
+- Allow promises in the TypeScript declarations for subscription hooks and document asynchronous authorization.
+- Deny development `platform.subscribe` and `platform.checkSubscribe` calls for sockets no handler owns when they go through a retired handler's platform, connections or authentication requests, or once a handler file has been found or configured but no handler instance is live, including before the first handler loads and after the file is deleted. Explain locked platform property errors on the next reload.
+- Keep the development server running when a client resets its connection during a WebSocket upgrade, whether the upgrade is waiting for the handler or its `upgrade` hook or has just been refused.
+- Ignore a development WebSocket upgrade request whose target does not parse as a URL, such as `//`, instead of stopping the dev server.
+
 ## [0.5.10] - 2026-10-09
 
 ### Fixed
