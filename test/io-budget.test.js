@@ -1097,7 +1097,11 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// one manifest signal, two legacy diagnostic prefixes, a clearImmediate
 	// timer seam and a waiting-room Date header key. No frame byte is read,
 	// allocated or copied.
-	ingress: '39358cc7da2623e077b48ab2c3a5f06aa23f2bb5f181735d4fd660dca7b6df6d',
+	// The TLS cipher-policy refusal adds one id constant and one frozen entry
+	// to error-registry.js, the only changed module this graph reaches. Its
+	// structure stays sealed; its prose is masked. TLS setup and HTTP body
+	// handling are outside this graph, and no ingress-frame byte access changes.
+	ingress: '66a046f2e18de1c412785c6f6994173f8b4b0fb86c6021b560cb23ba5b92da71',
 	// Re-pinned after review of the publishWireBatch stamping-loop change: the
 	// drift is three scalar locals (a running highest seq and message/byte
 	// accumulators) plus the move of `maxSeenSeq.set`, `stats.m/b` and
@@ -2075,18 +2079,24 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// state.js, an env-prefixed proxy warning in config.js, wire-state.js
 	// retiring an unannounced wire id, and _init.js joining the graph through
 	// the bridges that now await it. No frame byte is read, allocated or copied.
-	// Route body budgets add two modules to this graph's changed surface:
+	// Route body budgets and TLS policy change this graph's configuration:
 	// handler/config.js imports normalizeBodyLimits and requestBodyLimit,
 	// normalizes the build-supplied rules once, and exports bodyLimitFor.
 	// utils/body-limits.js validates rule paths, methods and byte ceilings,
 	// takes the minimum matching ceiling, treats each request target as a path
 	// by concatenating a fixed origin, rejects GET and HEAD rules, and escapes
 	// comment terminators when serializing rules for build substitution.
-	// Those operations inspect path/configuration strings, never frame bytes.
-	// The HTTP request bridge, input pausing and answer/close decisions are
-	// outside this graph. No WebSocket frame allocation or copy is added, and
-	// ingress, wire-fanout, wire and every named-function seal stay unchanged.
-	platform: '2065a3450a82ee157dbeb90c0ad4d0226ae624478838812713fde28745feb96f',
+	// config.js also reads the new env.js SSL_CIPHER_POLICY key, names its
+	// prefixed variable when parsing, exports ssl_cipher_policy and gives
+	// tlsOptions to SSLApp. utils/tls-policy.js validates the two supported
+	// choices and selects the cipher options; error-registry.js adds the
+	// invalid-policy id and frozen entry, whose structure stays sealed.
+	// These operations inspect path/configuration strings, never frame bytes.
+	// The HTTP request bridge, input pausing, answer/close decisions, primary
+	// boot validation and SNI reload execution are outside this graph. No
+	// WebSocket frame allocation or copy is added. Wire and every named-function
+	// seal stay unchanged; ingress and wire-fanout move only with the registry.
+	platform: '9101196f7a5798f559e97c3776456519ff1a80b72b4e160a242609da3372f442',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,
@@ -2493,7 +2503,10 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// utils/epoch.js, metric mirror methods, registry state in a WeakMap,
 	// copyUpgradeUserData, retireWireId, and data entries. No fan-out payload is
 	// read, allocated or copied.
-	'wire-fanout': '0412fff7a9cb9d20c10df45267db7153e7e54b31ed89c00038d5d7501a5b26b4',
+	// The only TLS-related change this graph reaches is error-registry.js:
+	// one invalid cipher-policy id constant and frozen entry. Structure moves
+	// this seal, while masked prose does not. No fan-out frame access changes.
+	'wire-fanout': '9cc0ff50a3701c402b258b456680a7c358f037ae6720a80354a78c78b5dde559',
 	// Re-pinned for the replenish backlog report, whose drift is this graph's
 	// own root module: requestNFrame's optional `queued` serialization arm (a
 	// client-to-server control-frame builder, called on no server frame path)

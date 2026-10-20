@@ -78,3 +78,22 @@ canonical-host redirect or refusal, the auth and admin method refusals - closes 
 connection when the request declares a body, and keeps it otherwise. A client that keeps sending
 after a closing answer can see a reset before it reads that answer.
 
+## Native TLS cipher policy
+
+SSL_CIPHER_POLICY=aead is the default. TLS 1.2 accepts only ECDHE with AES-GCM or
+ChaCha20-Poly1305, using RSA or ECDSA certificates and forward-secret key exchange.
+TLS 1.3 retains native AES-GCM and ChaCha20-Poly1305 suites; TLS 1.0/1.1 are rejected.
+The same policy applies to each listener, a cluster acceptor's included, and to
+renewed SNI certificates. An acceptor hands each connection to a worker before its
+handshake, so connections negotiate under the worker's context. A non-SNI or
+unmatched-SNI client retains the boot certificate until restart because the native
+default certificate context is static.
+
+This deliberately rejects CBC and static-RSA TLS 1.2 clients accepted by older
+native defaults. Update those clients, or explicitly select
+SSL_CIPHER_POLICY=compatibility while migrating. Compatibility restores the native
+cipher defaults and does not guarantee AEAD-only negotiation. An empty or unknown
+value stops startup, even without TLS configured; a cluster primary refuses it with
+ADAPTER-ERR-TLS-CIPHER-POLICY before its primary init hook runs, and again after the
+hook, which is handed the environment its workers inherit. A terminating proxy owns
+its external TLS policy independently.

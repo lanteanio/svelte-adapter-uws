@@ -71,6 +71,7 @@ export const ADAPTER_ERROR_IDS = Object.freeze({
 	CLUSTER_CONFIG_MODE: 'ADAPTER-ERR-CLUSTER-CONFIG-MODE',
 	CLUSTER_CONFIG_REUSEPORT: 'ADAPTER-ERR-CLUSTER-CONFIG-REUSEPORT',
 	CLUSTER_CONFIG_PORT: 'ADAPTER-ERR-CLUSTER-CONFIG-PORT',
+	TLS_CIPHER_POLICY: 'ADAPTER-ERR-TLS-CIPHER-POLICY',
 	TLS_PRIMARY_BOOT_READ: 'ADAPTER-ERR-TLS-PRIMARY-BOOT-READ',
 	TLS_PRIMARY_RELOAD_READ: 'ADAPTER-ERR-TLS-PRIMARY-RELOAD-READ',
 	TLS_PRIMARY_WATCH: 'ADAPTER-ERR-TLS-PRIMARY-WATCH',
@@ -955,6 +956,23 @@ export const ADAPTER_ERROR_REGISTRY = Object.freeze([
 		anchor: 'adapter-err-cluster-config-reuseport',
 		help: 'docs/errors.md#adapter-err-cluster-config-reuseport',
 		link: 'https://svti.me/cluster-mode'
+	}),
+	Object.freeze({
+		id: ADAPTER_ERROR_IDS.TLS_CIPHER_POLICY,
+		code: null,
+		event: 'tls.config.invalid-cipher-policy',
+		component: null,
+		severity: 'fatal',
+		emission: 'console',
+		problemPrefix: null,
+		messagePrefix: '[svelte-adapter-uws] Invalid TLS cipher policy: ',
+		cause: 'SSL_CIPHER_POLICY is set to a value other than aead or compatibility, including an empty value, at boot or by the primary init hook. It is read whether or not TLS is configured.',
+		consequence: 'The process exits with status 1 and the service never comes up: a cluster primary before any worker spawns (a value set at boot before the primary init hook runs), a single-process server before it loads the application.',
+		automaticRecovery: 'None. Startup configuration is validated once, at boot.',
+		nextAction: 'Unset SSL_CIPHER_POLICY for the default aead policy, or set it to compatibility to keep the native cipher defaults for older TLS 1.2 clients; a primary init hook that writes it must write one of the two.',
+		sources: Object.freeze(['src/runtime/index.js']),
+		anchor: 'adapter-err-tls-cipher-policy',
+		help: 'docs/errors.md#adapter-err-tls-cipher-policy'
 	}),
 	Object.freeze({
 		id: ADAPTER_ERROR_IDS.TLS_PRIMARY_BOOT_READ,

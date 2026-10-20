@@ -70,7 +70,7 @@ if (!hasUWS && (process.env.REQUIRE_UWS === '1' || process.env.CI === 'true')) {
 export const EVAL_TIME_ENV = [
 	'ADDRESS_HEADER', 'BODY_SIZE_LIMIT', 'CANONICAL_HOST_ALIASES', 'HOST_HEADER', 'ORIGIN', 'PORT_HEADER',
 	'PROTOCOL_HEADER', 'PROXY_PROTOCOL', 'RECONNECT_DISPERSAL_MS', 'SSL_CERT',
-	'SSL_KEY', 'SSL_RELOAD_DEBOUNCE_MS', 'SSL_SNI_HOSTS', 'SSL_WATCH',
+	'SSL_KEY', 'SSL_CIPHER_POLICY', 'SSL_RELOAD_DEBOUNCE_MS', 'SSL_SNI_HOSTS', 'SSL_WATCH',
 	'TRUSTED_PROXIES', 'WS_DEBUG', 'XFF_DEPTH',
 	// Read by `src/runtime/index.js`, the server BOOT entry - which this helper
 	// does not import (it imports the built `handler.js`, and nothing in that
@@ -109,6 +109,7 @@ export const EVAL_TIME_ENV = [
 export const OBSERVABLE = [
 	{ env: 'SSL_CERT', read: (c) => c.ssl_cert, expect: (raw) => raw },
 	{ env: 'SSL_KEY', read: (c) => c.ssl_key, expect: (raw) => raw },
+	{ env: 'SSL_CIPHER_POLICY', read: (c) => c.ssl_cipher_policy, expect: (raw) => raw ?? 'aead' },
 	{
 		env: 'SSL_WATCH',
 		read: (c) => c.ssl_watch,

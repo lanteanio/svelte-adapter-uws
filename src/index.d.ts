@@ -19,6 +19,7 @@ export type { WebSocket } from 'uWebSockets.js';
  * | `ORIGIN` | *(derived)* | Fixed origin (e.g. `https://example.com`) |
  * | `SSL_CERT` | - | Path to TLS certificate file (enables HTTPS/WSS natively) |
  * | `SSL_KEY` | - | Path to TLS private key file |
+ * | `SSL_CIPHER_POLICY` | `aead` | Native TLS 1.2 AEAD policy; `compatibility` restores native cipher defaults; an empty or unknown value stops startup |
  * | `SSL_WATCH` | `1` | Hot-reload the cert on disk change (SNI swap, no restart); `0` disables |
  * | `SSL_RELOAD_DEBOUNCE_MS` | `500` | Debounce window (ms) for the cert-reload watcher |
  * | `SSL_SNI_HOSTS` | *(cert SAN)* | Comma-separated SNI host override for hot-reload |

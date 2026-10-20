@@ -42,6 +42,18 @@ export const FIXTURE_VARIANTS = {
 			{ path: '/__realtime', prefix: true, bytes: 1024 }
 		]
 	},
+	tlspolicy: {
+		out: 'build-tls-policy',
+		handler: null,
+		websocket: { allowedOrigins: '*', upgradeRateLimit: 100 }
+	},
+	// SSL_CIPHER_POLICY is read at module eval, so the compatibility policy
+	// needs a module instance of its own.
+	tlscompat: {
+		out: 'build-tls-compat',
+		handler: null,
+		websocket: { allowedOrigins: '*', upgradeRateLimit: 100 }
+	},
 	systemtopics: {
 		out: 'build-system-topics',
 		handler: './src/hooks.ws.system-topics.js',

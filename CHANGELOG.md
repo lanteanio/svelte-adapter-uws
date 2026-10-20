@@ -17,6 +17,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - **Compatibility:** Opt-in rules only lower BODY_SIZE_LIMIT, match the requested path before reroute and count multipart framing; a refused body closes its connection.
   - **Detail:** [Added engineering detail](#added).
 
+- **Changed: native TLS defaults require forward-secret AEAD ciphers.** Native HTTPS and WSS listeners now restrict TLS 1.2 to ephemeral key exchange with authenticated encryption, including clustered acceptors and renewed SNI certificates, so clients offering only CBC or static RSA suites no longer negotiate a connection with the default deployment policy.
+  - **Affects:** Native TLS deployments and older clients with limited cipher support.
+  - **Action:** Keep the default aead policy or explicitly set SSL_CIPHER_POLICY=compatibility for the former native defaults.
+  - **Requires:** No new dependency; the pinned native addon provides the cipher configuration.
+  - **Compatibility:** Deliberate TLS 1.2 compatibility change; TLS 1.3 suites remain unchanged, and an empty or unknown policy stops startup.
+  - **Detail:** [Changed engineering detail](#changed).
+
 - **Fixed: request streams cooperate with native input backpressure.** A request body the application reads slowly pauses native input for up to ten seconds at a time until the response starts, and final responses wait for incomplete bodies or close their connections.
   - **Affects:** Endpoints that read request bodies slowly, answer before reading them, or receive bodies over budget.
   - **Action:** None; continue consuming or cancelling request bodies through the standard Request API.
@@ -28,6 +35,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Native bodyLimits rules cap declared and chunked request bytes before buffering; a refusal closes the connection, or cuts a response already under way. The request target is always read as a path, so a leading `//` or `/\` never names an authority; canonicalization and segment-boundary prefix matching keep endpoint budgets consistent, rules match before SvelteKit reroute and cannot name GET or HEAD, and a rule path containing `*/` survives the build substitution.
+
+### Changed
+
+- SSL_CIPHER_POLICY defaults to aead across initial TLS, cluster acceptors and SNI reloads; compatibility explicitly restores native cipher defaults. An empty or unknown value stops startup: a single-process server and a cluster primary both refuse it with ADAPTER-ERR-TLS-CIPHER-POLICY, the primary before its init hook runs and again after it.
 
 ### Fixed
 

@@ -123,7 +123,7 @@ describe('the post-import guard compares values, not merely presence', () => {
 	// module always exports every one of these, so a partial object here would
 	// test a shape production never produces.
 	const BOOTED_WITH_NOTHING_SET = {
-		ssl_cert: '', ssl_key: '', is_tls: false, ssl_watch: false,
+		ssl_cert: '', ssl_key: '', ssl_cipher_policy: 'aead', is_tls: false, ssl_watch: false,
 		ssl_reload_debounce_ms: 500, ssl_sni_hosts: [], origin: undefined,
 		address_header: '', protocol_header: '', host_header: '', port_header: '',
 		body_size_limit: 524288, xff_depth: 1, proxy_protocol: false,

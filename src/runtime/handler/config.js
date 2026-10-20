@@ -8,6 +8,7 @@ import { normalizeBodyLimits, requestBodyLimit } from '../utils/body-limits.js';
 import { X509Certificate } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { env } from '../env.js';
+import { parseTlsCipherPolicy, tlsOptions } from '../utils/tls-policy.js';
 import { parseCanonicalHostAliases } from '../utils/canonical-host.js';
 import { wsModule } from '../ws-handler-bridge.js';
 import { parse_as_bytes, parse_origin, originFromHeaders, OriginHeaderError, refusedHeaderSetting } from '../utils.js';
@@ -19,6 +20,8 @@ export const textDecoder = new TextDecoder();
 export const ssl_cert = env('SSL_CERT', '');
 
 export const ssl_key = env('SSL_KEY', '');
+
+export const ssl_cipher_policy = parseTlsCipherPolicy(env('SSL_CIPHER_POLICY', 'aead'), ENV_PREFIX + 'SSL_CIPHER_POLICY');
 
 export const is_tls = !!(ssl_cert && ssl_key);
 
@@ -146,7 +149,7 @@ export function resolveTransportAddress(res) {
 export const _t_app = monotonicNow();
 
 export const app = is_tls
-	? uWS.SSLApp({ cert_file_name: ssl_cert, key_file_name: ssl_key })
+	? uWS.SSLApp(tlsOptions(ssl_cert, ssl_key, ssl_cipher_policy))
 	: uWS.App();
 
 // Fingerprint of the certificate the SSLApp default context is SERVING,

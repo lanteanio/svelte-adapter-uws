@@ -25,6 +25,7 @@
 import { X509Certificate, createPrivateKey } from 'node:crypto';
 import { readFileSync, statSync as fsStatSync, watch as fsWatch } from 'node:fs';
 import { basename, dirname } from 'node:path';
+import { tlsOptions } from './tls-policy.js';
 import { setTimer as seamSetTimer, clearTimer as seamClearTimer } from '../runtime.js';
 
 /**
@@ -228,7 +229,7 @@ export function createTlsDegradedLedger({ health, onRecovered, armSentinel, disa
  * returned hosts (route-registry.js mirrorRoutes) before the next request.
  *
  * @param {{ addServerName: (host: string, options: object) => void, removeServerName: (host: string) => void }} app
- * @param {{ certPath: string, keyPath: string, hosts?: string[] }} source
+ * @param {{ certPath: string, keyPath: string, hosts?: string[], cipherPolicy?: string }} source
  *   `hosts` overrides SAN auto-discovery when provided (SSL_SNI_HOSTS).
  * @param {{ hosts: string[], fingerprint: string | null }} prev
  *   the hosts currently registered and the fingerprint of the cert they serve
@@ -256,7 +257,7 @@ export function applyServerNames(app, source, prev) {
 	if (hosts.length === 0) {
 		throw new Error('tls-reload: certificate has no SAN DNS names or CN, and no SSL_SNI_HOSTS override');
 	}
-	const options = { cert_file_name: source.certPath, key_file_name: source.keyPath };
+	const options = tlsOptions(source.certPath, source.keyPath, source.cipherPolicy);
 	const prevSet = new Set(prevHosts);
 	const next = new Set(hosts);
 	// Everything below mutates the app. A throw from here on leaves it PARTIALLY

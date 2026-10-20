@@ -1,10 +1,12 @@
 // Substituted by the adapter's build step; a free identifier until then.
 /* global WORKERS_CONFIG */
+/* global ENV_PREFIX */
 import process from 'node:process';
 import { isMainThread, parentPort, threadId, Worker, workerData } from 'node:worker_threads';
 import { fileURLToPath } from 'node:url';
 import { dirname } from 'node:path';
 import { env } from 'ENV';
+import { parseTlsCipherPolicy, tlsOptions } from './utils/tls-policy.js';
 import { certExpiryAlert, createCertWatcher, createTlsDegradedLedger, readCertIdentity, reloadClusterTls } from './utils/tls-reload.js';
 import { monotonicNow, wallEpoch, randomUuid, randomBytes as runtimeRandomBytes, setTimer, setIntervalTimer, clearTimer, clearIntervalTimer } from './runtime.js';
 import { createRelayRingBuffer, RingWriter, RingReader, decodeRelayFrame } from './relay-ring.js';
@@ -145,6 +147,22 @@ if (isMainThread) {
 	if (fdWarning !== null) console.warn('[svelte-adapter-uws] file-descriptor preflight: ' + fdWarning);
 }
 
+/**
+ * SSL_CIPHER_POLICY as both boot paths read it, or the indexed refusal and
+ * exit 1. The handler would refuse the same value when imported; refusing
+ * here first gives a single-process server and a cluster primary one line.
+ */
+function cipherPolicyOrExit() {
+	const raw = env('SSL_CIPHER_POLICY', 'aead');
+	try {
+		return parseTlsCipherPolicy(raw);
+	} catch {
+		console.error(adapterConsoleLine(ADAPTER_ERROR_IDS.TLS_CIPHER_POLICY,
+			`${ENV_PREFIX}SSL_CIPHER_POLICY='${raw}'. Use 'aead' or 'compatibility'.`));
+		process.exit(1);
+	}
+}
+
 if (is_primary) {
 	// ── Primary thread: spawn workers, coordinate shutdown ──
 
@@ -231,6 +249,13 @@ if (is_primary) {
 	}
 	const io_count = num - compute_count;
 
+	// The acceptor below takes this policy; the workers judge it again for
+	// their own listeners. Judged before the app's primary hook, like the
+	// capacity checks above, so a refused value costs neither hook side
+	// effects nor a worker spawn, and again after it (below), since the hook is
+	// handed the environment the workers inherit.
+	let ssl_cipher_policy = cipherPolicyOrExit();
+
 	// primaryInit: run the app's optional primary-thread hook ONCE, before any
 	// worker spawns. Its return value is retained and replayed as the IDENTICAL
 	// `workerData.app` to every worker AND every respawn (a SharedArrayBuffer is
@@ -241,6 +266,7 @@ if (is_primary) {
 	let app_worker_data = null;
 	if (typeof primaryInit === 'function') {
 		app_worker_data = (await primaryInit({ env: process.env })) ?? null;
+		ssl_cipher_policy = cipherPolicyOrExit();
 	}
 
 	// On Linux, uWS sets SO_REUSEPORT by default so each worker can bind
@@ -292,7 +318,7 @@ if (is_primary) {
 	if (cluster_mode === 'acceptor') {
 		uWS = (await import('uWebSockets.js')).default;
 		acceptorApp = is_tls
-			? uWS.SSLApp({ cert_file_name: ssl_cert, key_file_name: ssl_key })
+			? uWS.SSLApp(tlsOptions(ssl_cert, ssl_key, ssl_cipher_policy))
 			: uWS.App();
 	}
 
@@ -1372,6 +1398,9 @@ if (is_primary) {
 	if (boot_signal) graceful_shutdown(boot_signal);
 } else {
 	// ── Worker thread or single-process mode ─────────────────────────────
+
+	// A worker's primary has judged the policy already.
+	if (isMainThread) cipherPolicyOrExit();
 
 	const { start, shutdown, drain, getDescriptor, relayPublish, relayPublishBatched, forceCloseApp, reloadTls, setRelayRingWriter, setRelayFrameCeiling, markRelayAttached, collectLocalMetrics, resolveMetricsSnapshot, noteRelayFrameRefused } = await import('HANDLER');
 	// The readiness/drain state machine lives in the lifecycle module, imported

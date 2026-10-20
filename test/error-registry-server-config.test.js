@@ -283,6 +283,59 @@ describeUWS('ADAPTER-ERR-CLUSTER-CONFIG-MODE', () => {
 	}, 120000);
 });
 
+describeUWS('ADAPTER-ERR-TLS-CIPHER-POLICY', () => {
+	// This variant carries a primary init hook that prints a marker when
+	// SLOW_PRIMARY_INIT_MS is set, so the output shows whether it ran, and
+	// writes PRIMARY_INIT_CIPHER_POLICY into the policy when that is set.
+	const builtEntry = path.join(fixtureDir, variantOut('slowprimary'), 'index.js');
+
+	beforeAll(() => {
+		expect(buildFixtureOnce('slowprimary')).toBe(true);
+	}, 400000);
+
+	afterEach(killChild);
+
+	it.each(['bogus', ''])('a cipher policy of %j exits 1 with the indexed line before the primary hook runs', async (policy) => {
+		const { code, output } = await refusalOf(builtEntry, {
+			CLUSTER_WORKERS: '1',
+			SSL_CIPHER_POLICY: policy,
+			SLOW_PRIMARY_INIT_MS: '1'
+		});
+		expect(code, `SSL_CIPHER_POLICY=${policy} must exit 1: ${output.slice(0, 400)}`).toBe(1);
+		// Refused without TLS configured, and named as the operator sets it.
+		expect(output).toContain(
+			adapterConsoleLine(ADAPTER_ERROR_IDS.TLS_CIPHER_POLICY, `SSL_CIPHER_POLICY='${policy}'. Use 'aead' or 'compatibility'.`)
+		);
+		expect(output).not.toContain('__PRIMARY_INIT_HOLDING__');
+		expect(output).not.toContain('Primary thread starting');
+		expect(entryFor(ADAPTER_ERROR_IDS.TLS_CIPHER_POLICY).severity).toBe('fatal');
+	}, 120000);
+
+	// The primary hook is handed the environment the workers inherit, so a
+	// value it writes is judged too, before any worker spawns.
+	it.each(['bogus', ''])('a cipher policy of %j written by the primary hook exits 1 with the indexed line before any worker spawns', async (policy) => {
+		const { code, output } = await refusalOf(builtEntry, {
+			CLUSTER_WORKERS: '1',
+			PRIMARY_INIT_CIPHER_POLICY: policy
+		});
+		expect(code, `a hook writing SSL_CIPHER_POLICY=${policy} must exit 1: ${output.slice(0, 400)}`).toBe(1);
+		expect(output).toContain('__PRIMARY_INIT_POLICY_SET__');
+		expect(output).toContain(
+			adapterConsoleLine(ADAPTER_ERROR_IDS.TLS_CIPHER_POLICY, `SSL_CIPHER_POLICY='${policy}'. Use 'aead' or 'compatibility'.`)
+		);
+		expect(output).not.toContain('Primary thread starting');
+	}, 120000);
+
+	it.each(['bogus', ''])('a single-process server refuses a cipher policy of %j with the same indexed line before it loads the app', async (policy) => {
+		const { code, output } = await refusalOf(builtEntry, { SSL_CIPHER_POLICY: policy });
+		expect(code, `single-process SSL_CIPHER_POLICY=${policy} must exit 1: ${output.slice(0, 400)}`).toBe(1);
+		expect(output).toContain(
+			adapterConsoleLine(ADAPTER_ERROR_IDS.TLS_CIPHER_POLICY, `SSL_CIPHER_POLICY='${policy}'. Use 'aead' or 'compatibility'.`)
+		);
+		expect(output).not.toContain('Listening on');
+	}, 120000);
+});
+
 describeUWS('ADAPTER-ERR-CLUSTER-CONFIG-COMPUTE', () => {
 	// This variant is built with websocket.workers.compute = 1, so a total
 	// worker count of 1 leaves no I/O worker to listen - exactly the cause the

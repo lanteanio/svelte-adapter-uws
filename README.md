@@ -358,10 +358,9 @@ HOST=0.0.0.0 PORT=8080 node build
 Native HTTPS requires both `SSL_CERT` and `SSL_KEY`; with them set,
 uWebSockets.js terminates TLS directly and a reverse proxy is optional.
 
-Use the HTTP configuration above. See [native request body budgets](./docs/native-security.md)
-to set route-specific upload limits.
-Rules combine with `BODY_SIZE_LIMIT` by taking the lowest matching budget.
-Vite dev and preview retain their own HTTP transports.
+The default `SSL_CIPHER_POLICY=aead` requires forward-secret TLS 1.2 AEAD suites.
+See [native security policies](./docs/native-security.md) for compatibility mode
+and route body budgets. Use the HTTP configuration above.
 
 **Build and run with TLS:**
 
@@ -1576,6 +1575,7 @@ All variables are set at **runtime** (when you run `node build`), not at build t
 | `CANONICAL_HOST_ALIASES` | _(disabled)_ | Comma-separated host authorities redirected to `ORIGIN` with 308 before static, prerendered and SSR handling. Example: `www.example.com,preview.example.com:8443`. Matching ignores case and preserves explicit ports; no wildcards. `ORIGIN` must be an HTTP(S) origin without credentials, path, query or fragment and cannot be listed as an alias. |
 | `SSL_CERT`                    | -            | Path to TLS certificate file                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `SSL_KEY`                     | -            | Path to TLS private key file                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `SSL_CIPHER_POLICY` | `aead` | TLS 1.2 ECDHE AEAD-only cipher policy; `compatibility` explicitly retains native defaults. TLS 1.3 is unchanged. An empty or unknown value stops startup, even without TLS configured. |
 | `SSL_WATCH`                   | `1`          | Hot-reload the cert on disk change (SNI swap, no restart); `0` disables                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `SSL_RELOAD_DEBOUNCE_MS`      | `500`        | Debounce (ms) for the cert-reload watcher                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `SSL_SNI_HOSTS`               | _(cert SAN)_ | Comma-separated SNI host override for cert hot-reload                                                                                                                                                                                                                                                                                                                                                                                                                              |
