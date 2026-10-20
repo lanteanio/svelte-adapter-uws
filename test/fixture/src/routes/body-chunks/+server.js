@@ -32,6 +32,15 @@ export async function GET({ url }) {
 			cancel() { clearTimeout(timer); cancelled++; }
 		}));
 	}
+	if (shape === 'number-only' || shape === 'null-only') {
+		// The refused value is the whole body: enqueued and closed in one turn.
+		return new Response(new ReadableStream({
+			start(controller) {
+				controller.enqueue(shape === 'number-only' ? 42 : null);
+				controller.close();
+			}
+		}), { headers: { 'content-type': 'text/plain' } });
+	}
 	const values = shape === 'string' ? [text]
 		: shape === 'buffer' ? [bytes.buffer]
 			: shape === 'views' ? [new DataView(bytes.buffer, 1, 3), new Uint16Array(bytes.buffer, 4, 2)]

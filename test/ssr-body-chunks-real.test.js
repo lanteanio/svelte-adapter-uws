@@ -1,4 +1,4 @@
-import { request } from 'node:http';
+import { Agent, request } from 'node:http';
 import { gunzipSync } from 'node:zlib';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { hasUWS, startRealRuntime } from './helpers/real-runtime.js';
@@ -37,6 +37,17 @@ function read(url, options = {}, onFirst) {
 			expect(response.status).toBe(500);
 			const after = await (await fetch(server.httpUrl + '/body-chunks?shape=stats')).json();
 			expect(after.cancelled).toBe(before.cancelled + 1);
+		});
+		it.each(['number-only', 'null-only'])(`${lane} answers a complete 500 when the only chunk (%s) is refused`, async shape => {
+			const agent = new Agent({ keepAlive: true, maxSockets: 1 });
+			try {
+				const response = await read(server.httpUrl + '/body-chunks?shape=' + shape, { ...options, agent });
+				expect(response.status).toBe(500);
+				expect(response.body.length).toBe(Number(response.headers['content-length']));
+				const next = await read(server.httpUrl + '/body-chunks?shape=bytes', { ...options, agent });
+				expect(next.status).toBe(200);
+				expect([...next.body]).toEqual(bytes);
+			} finally { agent.destroy(); }
 		});
 	}
 	it('shares exact offset-view bytes with concurrent anonymous waiters', async () => {
