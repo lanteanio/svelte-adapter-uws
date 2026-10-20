@@ -2,7 +2,7 @@ import { canonical_host_aliases, origin, host_header, port_header, protocol_head
 import { collectRequestHeaders, isFramingHeader } from '../utils/request-headers.js';
 import { originFromHeaders } from '../utils/origin.js';
 import { invalidHost } from '../utils/request-target.js';
-import { FORBIDDEN_METHODS, send400, send405 } from './http-helpers.js';
+import { FORBIDDEN_METHODS, send400, send405, requestDeclaresBody } from './http-helpers.js';
 
 export const canonicalRedirectEnabled = canonical_host_aliases.length !== 0;
 const aliases = new Set(canonical_host_aliases);
@@ -13,6 +13,8 @@ const source = { isTls: is_tls, hostHeader: host_header, portHeader: port_header
  * static delivery or SSR deduplication. Mounted adapter probes never enter
  * this catch-all. Header collection preserves the existing proxy trust and
  * duplicate rules; unconfigured forwarding headers cannot select an alias.
+ * Each answer here closes a connection whose request still has a body coming,
+ * which nothing reads.
  * @param {import('uWebSockets.js').HttpResponse} res
  * @param {import('uWebSockets.js').HttpRequest} req
  * @param {string} pathname
@@ -25,7 +27,7 @@ export function tryCanonicalHostRedirect(res, req, pathname, query, method) {
 	const headers = {};
 	const ambiguous = collectRequestHeaders(req, headers);
 	if (ambiguous !== null || !pathname.startsWith('/') || invalidHost(headers.host)) {
-		send400(res, headOnly, isFramingHeader(ambiguous));
+		send400(res, headOnly, isFramingHeader(ambiguous) || requestDeclaresBody(req));
 		return true;
 	}
 	let authority;
@@ -35,18 +37,19 @@ export function tryCanonicalHostRedirect(res, req, pathname, query, method) {
 		new URL(fromHeaders);
 		authority = fromHeaders.slice(fromHeaders.indexOf('://') + 3).toLowerCase();
 	} catch {
-		send400(res, headOnly);
+		send400(res, headOnly, requestDeclaresBody(req));
 		return true;
 	}
 	if (!aliases.has(authority)) return false;
 	if (FORBIDDEN_METHODS.has(method)) {
-		send405(res, headOnly);
+		send405(res, headOnly, requestDeclaresBody(req));
 		return true;
 	}
+	const closing = requestDeclaresBody(req);
 	res.cork(() => {
 		res.writeStatus('308 Permanent Redirect');
 		res.writeHeader('location', origin + pathname + (query ? '?' + query : ''));
-		res.endWithoutBody(0);
+		res.endWithoutBody(0, closing);
 	});
 	return true;
 }

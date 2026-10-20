@@ -31,14 +31,14 @@ import { DIVERGENCE_TOPIC_LIMIT, summarizeTopicSequences } from './divergence-di
 import { createConsistencyAuditor } from './auditor.js';
 import { buildConnectionAuditSnapshot } from './audit-snapshot.js';
 import { structuralResourceProbes, createResourceGrowthAuditor } from './leak-probes.js';
-import { isPayloadTooLargeError, METHODS, send400, send413, send500, endText, endBodyless, sendHandshakeRefusal, assertResponseStatus } from './handler/http-helpers.js';
+import { METHODS, send400, send413, send500, endText, endBodyless, bodylessCanClose, sendHandshakeRefusal, assertResponseStatus, declaresBody, requestDeclaresBody } from './handler/http-helpers.js';
 import { webSocketHandshakeRefusal, isWebSocketUpgradeAttempt, readUwsHandshake } from './utils/ws-handshake.js';
 import { invalidRequestTarget } from './utils/request-target.js';
 import { acquireState, releaseState } from './handler/state-pool.js';
 import { ENVELOPE_CACHE_MAX, envelopePrefix } from './handler/envelope-cache.js';
 import { batchRelay } from './handler/relay.js';
 import { readHlc } from './handler/hlc.js';
-import { textDecoder, ssl_cert, ssl_key, is_tls, origin, xff_depth, address_header, protocol_header, host_header, port_header, body_size_limit, resolveClientIp, resolveTransportAddress, _t_app, app, wsDebug, closeHookRegistered, get_origin, WS_COMPRESSION_ON, ADMIN_PATH } from './handler/config.js';
+import { textDecoder, ssl_cert, ssl_key, is_tls, origin, xff_depth, address_header, protocol_header, host_header, port_header, body_size_limit, bodyLimitFor, resolveClientIp, resolveTransportAddress, _t_app, app, wsDebug, closeHookRegistered, get_origin, WS_COMPRESSION_ON, ADMIN_PATH } from './handler/config.js';
 import { cacheDir, clientDir, prerenderedDir, _t_static, serveStatic, DECODE_CACHE_MAX, tryPrerendered } from './handler/static-assets.js';
 import { bumpIn, bumpOut, maybeWarnTopicRegistry, BATCH_FRAME_WARN_BYTES, warnLargeBatchFrame, grantSizeFor, resolvePressureThresholds, startPressureSampling, stopPressureSampling } from './handler/pressure-metrics.js';
 import { hasRef, runSubscribeHook, runSubscribeBatchHook, runUserSubscribeGate, hasUserSubscribeHook, sendSubscribed, sendSubscribeDenied, flushCoalescedFor } from './handler/subscribe-hooks.js';
@@ -139,7 +139,7 @@ if (setSubscriptionAccountingHook(adjustTotalSubscriptions)) {
 	});
 }
 import { platform } from './handler/platform.js';
-import { readBody, handleSSR } from './handler/ssr.js';
+import { readBody, handleSSR, answerBody } from './handler/ssr.js';
 import { requestDone, isDraining, lifecycleState } from './handler/lifecycle.js';
 // The lifecycle module's whole public surface, re-exported here because
 // handler.js is the module the built runtime imports: a caller reaching into
@@ -205,7 +205,7 @@ const guardFraming = (handler, checkTarget) => (res, req) => {
 	// does not allow. The catch-all asks the same question itself, where it
 	// reads the path anyway.
 	if (checkTarget && invalidRequestTarget(req.getUrl(), req.getQuery())) {
-		send400(res, req.getMethod() === 'head');
+		send400(res, req.getMethod() === 'head', requestDeclaresBody(req));
 		return;
 	}
 	handler(res, req);
@@ -1357,7 +1357,7 @@ if (WS_ENABLED) {
 			const authHeaders = {};
 			const ambiguousAuthHeader = collectRequestHeaders(req, authHeaders);
 			if (ambiguousAuthHeader !== null) {
-				send400(res, false, isFramingHeader(ambiguousAuthHeader));
+				send400(res, false, isFramingHeader(ambiguousAuthHeader) || requestDeclaresBody(req));
 				return;
 			}
 			const method = 'POST';
@@ -1365,6 +1365,9 @@ if (WS_ENABLED) {
 			const authAddr = resolveTransportAddress(res);
 			const clientIp = resolveClientIp(authAddr.effective, authHeaders, authAddr.direct);
 
+			// A refusal before the body is read closes a connection that still
+			// has one coming, so uWS does not read and discard it first.
+			const carriesBody = declaresBody(authHeaders);
 			if (AUTH_PATH_REQUIRE_ORIGIN && !isAuthOriginAccepted(authHeaders, {
 				allowedOrigins,
 				hostHeader: host_header,
@@ -1378,7 +1381,7 @@ if (WS_ENABLED) {
 				res.cork(() => {
 					res.writeStatus('403 Forbidden');
 					res.writeHeader('content-type', 'text/plain');
-					res.end('Origin not allowed');
+					res.end('Origin not allowed', carriesBody);
 				});
 				return;
 			}
@@ -1396,7 +1399,7 @@ if (WS_ENABLED) {
 					res.writeStatus('429 Too Many Requests');
 					res.writeHeader('retry-after', String(retryAfter));
 					res.writeHeader('content-type', 'text/plain');
-					res.end('Too many authentication requests');
+					res.end('Too many authentication requests', carriesBody);
 				});
 				return;
 			}
@@ -1419,28 +1422,29 @@ if (WS_ENABLED) {
 			try {
 				base_origin = origin || get_origin(authHeaders);
 			} catch {
-				send400(res);
+				send400(res, false, carriesBody);
+				return;
+			}
+
+			const authBodyLimit = bodyLimitFor(method, url, AUTH_BODY_LIMIT);
+			const contentLength = parseInt(authHeaders['content-length'], 10);
+			if (!isNaN(contentLength) && contentLength > authBodyLimit) {
+				send413(res, true);
 				return;
 			}
 
 			const state = acquireState();
-			res.onAborted(() => { state.aborted = true; state.failBody?.(); });
+			res.onAborted(() => { state.aborted = true; state.body?.fail(); });
 
-			const contentLength = parseInt(authHeaders['content-length'], 10);
-			if (!isNaN(contentLength) && contentLength > AUTH_BODY_LIMIT) {
-				send413(res);
-				releaseState(state);
-				return;
-			}
-
-			const body = readBody(res, AUTH_BODY_LIMIT, state, isNaN(contentLength) ? -1 : contentLength);
+			const body = carriesBody ? readBody(res, authBodyLimit, state, contentLength) : undefined;
 
 			// A base origin that satisfied the protocol and port checks can still
 			// build a URL the WHATWG parser refuses, and a header value the
 			// Headers constructor rejects throws here too. Same guard the admin
-			// route already carries, with the pooled state handed back on the way
-			// out - the response is ended first, so uWS will not call onAborted
-			// against a state object that now belongs to another request.
+			// route already carries. The installed body reader is settled before
+			// the answer and the pooled state handed back after it - the response
+			// is ended first, so uWS will not call onAborted against a state
+			// object that now belongs to another request.
 			let request;
 			let cookies;
 			try {
@@ -1457,8 +1461,16 @@ if (WS_ENABLED) {
 				// today; the guard is what keeps that a 400 if this ever moves.
 				cookies = createCookies(authHeaders['cookie'], request.url);
 			} catch {
-				send400(res);
-				releaseState(state);
+				const close = answerBody(state);
+				if (close === false) {
+					send400(res, false, false);
+					releaseState(state);
+				} else {
+					void close.then((closing) => {
+						if (closing !== null && !state.aborted) send400(res, false, closing);
+						releaseState(state);
+					});
+				}
 				return;
 			}
 
@@ -1482,10 +1494,15 @@ if (WS_ENABLED) {
 					if (state.aborted) return;
 
 					if (result === false) {
+						let close = answerBody(state);
+						if (close !== false) {
+							close = await close;
+							if (close === null || state.aborted) return;
+						}
 						res.cork(() => {
 							res.writeStatus('401 Unauthorized');
 							res.writeHeader('content-type', 'text/plain');
-							res.end('Unauthorized');
+							res.end('Unauthorized', close);
 						});
 						return;
 					}
@@ -1496,38 +1513,46 @@ if (WS_ENABLED) {
 						// cookies set via cookies.set() so both APIs work together.
 						const buf = result.body ? Buffer.from(await result.arrayBuffer()) : null;
 						if (state.aborted) return;
+						let close = state.body ? state.body.answer(buf !== null || bodylessCanClose(result.status, result.headers.get('content-length'))) : false;
+						if (close !== false) {
+							close = await close;
+							if (close === null || state.aborted) return;
+						}
 						res.cork(() => {
 							res.writeStatus(String(result.status));
 							for (const [hk, hv] of result.headers) {
 								if (hk === 'set-cookie' || hk === 'content-length' || hk === 'transfer-encoding' || hk === 'date') continue;
+								if (close && hk === 'connection') continue;
 								res.writeHeader(hk, hv);
 							}
 							for (const c of result.headers.getSetCookie()) res.writeHeader('set-cookie', c);
 							for (const c of cookies._serialize()) res.writeHeader('set-cookie', c);
-							if (buf) res.end(buf);
+							if (buf) res.end(buf, close);
 							// Bodyless: what a 204 or 304 may say about its length is
 							// endBodyless's rule; `end()` would write a zero.
-							else endBodyless(res, result.status, result.headers.get('content-length'), false);
+							else endBodyless(res, result.status, result.headers.get('content-length'), false, close);
 						});
 						return;
 					}
 
 					// Implicit success: 204 No Content with any Set-Cookie headers.
 					// No length reported: RFC 9110 8.6 forbids Content-Length on a
-					// 204, and uWS then writes neither framing header.
+					// 204, and uWS then writes neither framing header - nor can it
+					// then close the connection (see endBodyless), so it waits for
+					// the rest of the body instead.
+					const done = answerBody(state, false);
+					if (done !== false && ((await done) === null || state.aborted)) return;
 					res.cork(() => {
 						res.writeStatus('204 No Content');
 						for (const c of cookies._serialize()) res.writeHeader('set-cookie', c);
 						res.endWithoutBody();
 					});
 				})
-				.catch((err) => {
+				.catch(async (err) => {
 					try { span?.recordException?.(err); } catch {}
+					// A body over its budget was answered 413 by the transport,
+					// which marked the request aborted.
 					if (state.aborted) return;
-					if (isPayloadTooLargeError(err)) {
-						send413(res);
-						return;
-					}
 					emitOperationalEvent({
 						source: 'svelte-adapter-uws',
 						component: 'runtime.authenticate',
@@ -1537,7 +1562,12 @@ if (WS_ENABLED) {
 						message: 'The WebSocket authentication endpoint failed.',
 						attributes: { requestId: authRequestId, error: diagnosticError(err) }
 					});
-					if (!state.aborted) send500(res, authRequestId);
+					let close = answerBody(state);
+					if (close !== false) {
+						close = await close;
+						if (close === null || state.aborted) return;
+					}
+					send500(res, authRequestId, false, close);
 				})
 				.finally(() => { releaseState(state); });
 			if (tracingEnabled) {
@@ -1556,14 +1586,18 @@ if (WS_ENABLED) {
 
 		// Reject non-POST verbs on the auth path so GET/HEAD do not fall through
 		// to the SSR catch-all (which would try to render a SvelteKit route).
-		// HEAD lands here too, and takes the headers without the payload.
+		// HEAD lands here too, and takes the headers without the payload. uWS
+		// routes the request line as sent, so a `post` in lower case is one of
+		// these. Nothing reads a body sent along, so the connection closes behind
+		// one.
 		route('any', authPath, (res, req) => {
 			const headOnly = req.getMethod() === 'head';
+			const closing = requestDeclaresBody(req);
 			res.cork(() => {
 				res.writeStatus('405 Method Not Allowed');
 				res.writeHeader('allow', 'POST');
 				res.writeHeader('content-type', 'text/plain');
-				endText(res, 'Method Not Allowed', headOnly);
+				endText(res, 'Method Not Allowed', headOnly, closing);
 			});
 		});
 

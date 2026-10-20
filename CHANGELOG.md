@@ -5,6 +5,34 @@ All notable changes to `svelte-adapter-uws` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.0-next.97] - 2026-10-15
+
+<!-- consumer-release-summary:start -->
+### Consumer summary
+
+- **Added: native HTTP route body budgets.** Applications can declare method and pathname limits that the native transport enforces before request bytes accumulate, including chunked uploads, so a large video endpoint can coexist with smaller avatar and image endpoints without granting every request the global upload allowance.
+  - **Affects:** Applications with endpoints that accept different upload sizes.
+  - **Action:** Configure bodyLimits with decoded absolute paths, methods and byte ceilings.
+  - **Requires:** Native production adapter runtime; Vite retains its own HTTP transport.
+  - **Compatibility:** Opt-in rules only lower BODY_SIZE_LIMIT, match the requested path before reroute and count multipart framing; a refused body closes its connection.
+  - **Detail:** [Added engineering detail](#added).
+
+- **Fixed: request streams cooperate with native input backpressure.** A request body the application reads slowly pauses native input for up to ten seconds at a time until the response starts, and final responses wait for incomplete bodies or close their connections.
+  - **Affects:** Endpoints that read request bodies slowly, answer before reading them, or receive bodies over budget.
+  - **Action:** None; continue consuming or cancelling request bodies through the standard Request API.
+  - **Requires:** No new dependency or option.
+  - **Compatibility:** A peer that closes or resets during a pause aborts request.signal when that pause ends, within ten seconds, and a silent one at the receive timeout after it; a paused request still holds what the current read pass delivered beyond its 64 KiB queue.
+  - **Detail:** [Fixed engineering detail](#fixed).
+<!-- consumer-release-summary:end -->
+
+### Added
+
+- Native bodyLimits rules cap declared and chunked request bytes before buffering; a refusal closes the connection, or cuts a response already under way. The request target is always read as a path, so a leading `//` or `/\` never names an authority; canonicalization and segment-boundary prefix matching keep endpoint budgets consistent, rules match before SvelteKit reroute and cannot name GET or HEAD, and a rule path containing `*/` survives the build substitution.
+
+### Fixed
+
+- Request streams pause native input while their 64 KiB queue is full, for at most ten seconds per pause and never once a response is under way. A response is written only once its request body has arrived in full, or with Connection: close: a body nothing reads closes the connection behind its answer (a declared body up to 64 KiB waits for its rest instead), a 204, a 304 without a length or the end of a streamed response waits for the rest to be discarded, and a held answer gives up the connection when its reader stops taking chunks or the rest arrives below 16 KiB/s. A refusal written before the body is read closes the connection when a body is coming. A request with neither Content-Length nor Transfer-Encoding has no body, so a disconnect leaves its signal alone.
+
 ## [0.6.0-next.96] - 2026-10-13
 
 <!-- consumer-release-summary:start -->

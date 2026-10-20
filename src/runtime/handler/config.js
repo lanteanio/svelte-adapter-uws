@@ -1,8 +1,10 @@
 // Substituted by the adapter's build step; free identifiers until then.
 /* global WS_ENABLED */
 /* global WS_OPTIONS */
+/* global BODY_LIMIT_RULES */
 /* global ENV_PREFIX */
 import uWS from 'uWebSockets.js';
+import { normalizeBodyLimits, requestBodyLimit } from '../utils/body-limits.js';
 import { X509Certificate } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { env } from '../env.js';
@@ -54,6 +56,8 @@ export const host_header = env('HOST_HEADER', '').toLowerCase();
 export const port_header = env('PORT_HEADER', '').toLowerCase();
 
 export const body_size_limit = parse_as_bytes(env('BODY_SIZE_LIMIT', '512K'));
+const bodyLimits = normalizeBodyLimits(BODY_LIMIT_RULES);
+export const bodyLimitFor = (method, url, ceiling = body_size_limit) => requestBodyLimit(bodyLimits, method, url, Math.min(body_size_limit, ceiling));
 
 /**
  * Trusted-proxy allowlist (comma-separated IPs / CIDR ranges, IPv4 + IPv6).

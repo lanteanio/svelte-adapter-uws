@@ -39,7 +39,7 @@ deployments should follow the ordered [ecosystem sequence](./docs/migrations/eco
 [compatibility manifest](./docs/compatibility.v1.csv) |
 [protocol conformance](./docs/protocol-conformance.md) |
 [protocol schema](./protocol.schema.json) | [test vectors](./test-vectors/README.md) |
-[current release](./docs/releases/0.6.0-next.96.md) |
+[current release](./docs/releases/0.6.0-next.97.md) |
 [release history](./CHANGELOG.md)
 
 **Documentation ownership (`docs-ownership-v1`):**
@@ -196,21 +196,21 @@ Each exported entry declares its role, execution environment, stability, owned g
 The three ecosystem packages move together. Bump them as a group:
 
 <!-- compatibility:start -->
-> **Prerelease channel:** This branch documents the staged, unpublished `0.6.0-next.96` candidate. Maintainers publish all three ecosystem packages together before the exact candidate is installable. The moving `@next` tag may currently resolve an earlier published candidate; `@latest` remains the stable `0.5.x` line.
+> **Prerelease channel:** This branch documents the staged, unpublished `0.6.0-next.97` candidate. Maintainers publish all three ecosystem packages together before the exact candidate is installable. The moving `@next` tag may currently resolve an earlier published candidate; `@latest` remains the stable `0.5.x` line.
 
 | Channel | `svelte-adapter-uws` | `svelte-realtime` | `svelte-adapter-uws-extensions` | Install tag | Runtime |
 |---|---|---|---|---|---|
 | legacy | `0.4.x` | `0.4.x` | `0.4.x` | n/a | n/a |
 | stable | `0.5.10` | `0.5.x` | `0.5.x` | `@latest` | Node `>=22.0.0`; uWS `v20.69.0` |
-| prerelease | `0.6.0-next.96` | `0.6.0-next` | `0.6.0-next` | `@next` after publish; may currently be older | Node `>=22.0.0`; uWS `v20.69.0` |
+| prerelease | `0.6.0-next.97` | `0.6.0-next` | `0.6.0-next` | `@next` after publish; may currently be older | Node `>=22.0.0`; uWS `v20.69.0` |
 
 Choose one complete adapter/native-addon tuple; do not mix rows:
 
 ```bash
 # stable 0.5.10 (@latest)
 npm install svelte-adapter-uws@latest github:uNetworking/uWebSockets.js#v20.69.0
-# prerelease 0.6.0-next.96 (staged; run only after coordinated publication)
-npm install svelte-adapter-uws@0.6.0-next.96 https://github.com/uNetworking/uWebSockets.js/archive/refs/tags/v20.69.0.tar.gz
+# prerelease 0.6.0-next.97 (staged; run only after coordinated publication)
+npm install svelte-adapter-uws@0.6.0-next.97 https://github.com/uNetworking/uWebSockets.js/archive/refs/tags/v20.69.0.tar.gz
 # @next is moving and may still resolve an earlier published candidate.
 ```
 <!-- compatibility:end -->
@@ -278,13 +278,13 @@ If you plan to use WebSockets during development, also install `ws`:
 npm install -D ws
 ```
 
-The prerelease candidate `0.6.0-next.96` adds an installed preflight
-binary; stable `0.5.10` does not contain this command and relies on its
-automatic postinstall native-load check. On the prerelease candidate, run the
-preflight before editing configuration or spending a build on the app. It
-checks the running Node version, OS, CPU, Linux libc, and an actual load of the
-pinned native addon. A prerequisite failure exits non-zero here, with the
-matched archive to install, rather than later inside a SvelteKit build:
+The 0.6 prerelease line includes an installed preflight binary and an automatic
+postinstall native-load check. Stable `0.5.10` contains neither. For the
+prerelease candidate, run preflight before editing configuration or spending
+a build on the app. It checks the running Node version, OS, CPU, Linux libc,
+and an actual load of the pinned native addon. A prerequisite failure exits
+non-zero here, with the matched archive to install, rather than later inside
+a SvelteKit build:
 
 ```bash
 npm exec -- svelte-adapter-uws-preflight
@@ -358,17 +358,10 @@ HOST=0.0.0.0 PORT=8080 node build
 Native HTTPS requires both `SSL_CERT` and `SSL_KEY`; with them set,
 uWebSockets.js terminates TLS directly and a reverse proxy is optional.
 
-**vite.config.ts** - same consolidated configuration as HTTP, no changes needed:
-
-```ts
-import adapter from "svelte-adapter-uws";
-import { sveltekit } from "@sveltejs/kit/vite";
-import { defineConfig } from "vite";
-
-export default defineConfig({
-  plugins: [sveltekit({ adapter: adapter() })],
-});
-```
+Use the HTTP configuration above. See [native request body budgets](./docs/native-security.md)
+to set route-specific upload limits.
+Rules combine with `BODY_SIZE_LIMIT` by taking the lowest matching budget.
+Vite dev and preview retain their own HTTP transports.
 
 **Build and run with TLS:**
 
@@ -3428,7 +3421,7 @@ In SSR (no browser WebSocket and no explicit `url`), `ready()` resolves immediat
 
 ### `connect(options?)` - power-user API
 
-Most users don't need this - `on()` and `status` auto-connect on first use. After `close()`, accessors stay inert until an explicit `connect()` creates a replacement. Existing global topic/diagnostic stores, derived helpers and ingress handles follow that replacement; stores obtained from the closed connection object stay bound to it. Use `connect()` when you need `close()`, `send()`, or custom options. `send(data)` reports local admission to the current open socket, not server receipt or processing. Serialization and transport exceptions propagate. A self-initiated socket close reports `disconnected` before its closing handshake finishes. Use `ws.simulateOffline()` and `ws.resumeOnline()` for temporary offline simulation. Pause cancels socket/auth attempts and suppresses retries and browser reconnect triggers while preserving subscriptions, listeners, queued messages and the retry budget. Resume uses the configured URL and a fresh auth preflight, then restores subscriptions and queued sends. Both methods are idempotent and inert during SSR without a URL; permanent close, server refusal and exhausted retries remain terminal. `connect().sendSerialized(text): boolean` sends a complete JSON message that you have already encoded, without parsing or serializing it again. It returns `true` after the open WebSocket accepts the text and `false` when the socket is absent, connecting, closing or closed, including during SSR. It never queues a message for reconnect. A `true` result is local transport acceptance, not confirmation from the server. Pass a primitive string containing valid JSON; non-string input throws `TypeError`, and errors from `WebSocket.send` propagate. Available since `0.6.0-next.96`.
+Most users don't need this - `on()` and `status` auto-connect on first use. After `close()`, accessors stay inert until an explicit `connect()` creates a replacement. Existing global topic/diagnostic stores, derived helpers and ingress handles follow that replacement; stores obtained from the closed connection object stay bound to it. Use `connect()` when you need `close()`, `send()`, or custom options. `send(data)` reports local admission to the current open socket, not server receipt or processing. Serialization and transport exceptions propagate. A self-initiated socket close reports `disconnected` before its closing handshake finishes. Use `ws.simulateOffline()` and `ws.resumeOnline()` for temporary offline simulation. Pause cancels socket/auth attempts and suppresses retries and browser reconnect triggers while preserving subscriptions, listeners, queued messages and the retry budget. Resume uses the configured URL and a fresh auth preflight, then restores subscriptions and queued sends. Both methods are idempotent and inert during SSR without a URL; permanent close, server refusal and exhausted retries remain terminal. `connect().sendSerialized(text): boolean` sends a complete JSON message that you have already encoded, without parsing or serializing it again. It returns `true` after the open WebSocket accepts the text and `false` when the socket is absent, connecting, closing or closed, including during SSR. It never queues a message for reconnect. A `true` result is local transport acceptance, not confirmation from the server. Pass a primitive string containing valid JSON; non-string input throws `TypeError`, and errors from `WebSocket.send` propagate. Available on the 0.6 prerelease line.
 
 **If you pass custom options** (like a non-default `path`), call `connect()` before any `on()`, `status`, `ready()`, or `once()` calls. Those functions auto-connect with defaults, and the connection is locked once created. A console warning will fire if your options are ignored due to ordering:
 

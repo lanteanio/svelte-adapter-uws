@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { spawnSync } from 'node:child_process';
+import net from 'node:net';
 import { pathToFileURL } from 'node:url';
 import { resolve } from 'node:path';
 import { hasUWS, startRealRuntime, EVAL_TIME_ENV } from './helpers/real-runtime.js';
@@ -84,6 +85,44 @@ describeUWS('canonical hosts on the built HTTP runtime', () => {
 			expect((await requestWire(server.port, target, { host: 'www.example.com' })).status).toBe(400);
 		}
 		expect((await requestWire(server.port, '/', { host: 'www.example.com', method: 'TRACE' })).status).toBe(405);
+	});
+
+	// A keep-alive exchange: the status, and whether the server closed the
+	// connection within the window.
+	function exchange(head, body = '', ms = 500) {
+		return new Promise((resolve) => {
+			let text = '';
+			const socket = net.connect(server.port, '127.0.0.1', () => socket.write(head + body));
+			const finish = (closed) => {
+				clearTimeout(timer);
+				socket.destroy();
+				resolve({ status: Number(text.slice(9, 12)) || null, closed, text });
+			};
+			socket.on('data', (data) => { text += data.toString('latin1'); });
+			socket.on('error', () => {});
+			socket.once('close', () => finish(true));
+			const timer = setTimeout(() => finish(false), ms);
+		});
+	}
+
+	// Nothing reads a body behind these answers, so a connection that still has
+	// one coming is closed rather than read through to a next request.
+	it.each([
+		['the alias redirect', 'POST /form HTTP/1.1\r\nHost: www.example.com\r\n', 308],
+		['the alias method refusal', 'TRACE / HTTP/1.1\r\nHost: www.example.com\r\n', 405],
+		['the Host refusal', 'POST / HTTP/1.1\r\nHost: www.example.com/path\r\n', 400],
+		['the port refusal', 'POST / HTTP/1.1\r\nHost: www.example.com:99999\r\n', 400],
+		['the repeated header refusal', 'POST / HTTP/1.1\r\nHost: www.example.com\r\nOrigin: http://a.test\r\nOrigin: http://b.test\r\n', 400]
+	])('closes behind %s only when a body is coming', async (_case, head, status) => {
+		for (const [framing, body] of [['Transfer-Encoding: chunked\r\n', '5\r\nhello\r\n'], ['Content-Length: 5\r\n', 'hello']]) {
+			const withBody = await exchange(head + framing + '\r\n', body);
+			expect(withBody.status, framing).toBe(status);
+			expect(withBody.closed, framing).toBe(true);
+		}
+		const without = await exchange(head + '\r\n');
+		expect(without.status).toBe(status);
+		expect(without.text).not.toMatch(/\r\nconnection: close\r\n/i);
+		expect(without.closed).toBe(false);
 	});
 
 	it.each([

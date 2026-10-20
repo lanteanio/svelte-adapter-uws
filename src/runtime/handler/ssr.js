@@ -8,9 +8,9 @@ import { negotiateEncoding } from '../utils/content-coding.js';
 import { server } from '../_init.js';
 import { emitOperationalEvent, diagnosticError } from '../diagnostic.js';
 import { resolveRequestId, writeChunkWithBackpressure } from '../utils.js';
-import { randomUuid } from '../runtime.js';
-import { PayloadTooLargeError, isPayloadTooLargeError, send400, send413, send500, endText, endBodyless, assertResponseStatus } from './http-helpers.js';
-import { origin, address_header, xff_depth, body_size_limit, get_origin, WS_COMPRESSION_ON, trusted_proxies, warnUntrustedClaim } from './config.js';
+import { randomUuid, setTimer, clearTimer, setImmediateTimer, clearImmediateTimer } from '../runtime.js';
+import { PayloadTooLargeError, send400, send413, send500, endText, endBodyless, bodylessCanClose, assertResponseStatus, declaresBody } from './http-helpers.js';
+import { origin, address_header, xff_depth, bodyLimitFor, get_origin, WS_COMPRESSION_ON, trusted_proxies, warnUntrustedClaim } from './config.js';
 import { platform } from './platform.js';
 import { declaresBodyPastCap, isDedupBufferable, readBodyUpTo } from './ssr-dedup.js';
 import { extractTraceContext, traceOperation, tracingEnabled } from '../tracing.js';
@@ -57,105 +57,384 @@ const COMPRESSIBLE_TYPES = new Set([
 	'image/svg+xml'
 ]);
 
+// Bytes the request stream queues before it asks uWS to stop reading.
+const BODY_HIGH_WATER_MARK = 64 * 1024;
+
+// uWS pause() stops polling the socket for reads AND writes and disables its
+// timeout, so a peer that goes away while paused is noticed only once input
+// is polled again. Each pause therefore lasts at most uWS's own HTTP idle
+// timeout: then the socket is resumed for one more poll than a read needs, so
+// a disconnect queued behind the waiting bytes shows, and is paused again
+// while the stream queue is still full. A read by the consumer resumes it
+// earlier, and the next pause starts a fresh limit.
+//
+// The pause is taken once the current read pass is over (setImmediate), never
+// inside it. uSockets keeps reading a socket for as long as each read fills its
+// whole 512 KiB buffer, whatever the poll says, and uWS re-arms its timeout as
+// those bytes arrive; a pause taken mid-pass would be undone that way, and one
+// still standing when the last chunk arrives could only be lifted by resume(),
+// which arms a 10 s timeout that nothing switches off once no body is coming.
+const BODY_PAUSE_LIMIT_MS = 10000;
+
+// An answer held for the rest of its body is bounded the way uWS bounds a
+// pending body, whose timeout the adapter cannot rely on: a writable event on
+// a backed-up response sets it to none. While the socket is not paused, the
+// rest has to arrive at 16 KiB/s or more, measured over each period; a period
+// that falls short ends the wait and the connection with it.
+const BODY_WAIT_LIMIT_MS = 10000;
+const BODY_WAIT_BYTES = 16 * 1024 * (BODY_WAIT_LIMIT_MS / 1000);
+
+const BODY_STRATEGY = { highWaterMark: BODY_HIGH_WATER_MARK, size: (chunk) => chunk.byteLength };
+
+// No body timer may hold the process open on its own.
+const unref = (timer) => {
+	if (typeof timer?.unref === 'function') timer.unref();
+	return timer;
+};
+
 /**
+ * One request body bridged from uWS into a ReadableStream under a byte budget.
+ * A class so a request pays for one object and one data callback; the timer
+ * callbacks are only made when a timer is armed.
+ *
+ * The lane that owns the request reaches it as `state.body`:
+ * - `fail()` from the abort callback ends a read in progress;
+ * - `streamStarts()` before the first write of a streamed response, and
+ *   `answer(canClose)` (through answerBody) before the write that ends one;
+ * - `release()` from releaseState, after which neither `res` nor `state` is
+ *   touched again, so a pooled state never sees writes from a finished request.
+ *
+ * Once a response ends, uWS invalidates `res`, so nothing could close the
+ * connection after it, and it would give the connection no idle timeout once a
+ * body arriving later completed. So no answer leaves a connection open behind a
+ * body that has not arrived in full. A body something still holds is read on
+ * until it has, under the same backpressure, and its answer waits for that;
+ * the connection closes instead once the reader stops taking chunks or the
+ * client stops sending. A body nothing will read closes the connection behind
+ * its answer, after the read in progress, which can complete it; a small
+ * declared one, and any answer that cannot carry the close, wait for the rest
+ * to arrive and be discarded. Every answer resumes a paused socket first - uWS
+ * cannot drain a response while paused - and ends pausing for the request.
+ */
+class RequestBody {
+	/**
+	 * @param {import('uWebSockets.js').HttpResponse} res
+	 * @param {number} limit
+	 * @param {any} state
+	 * @param {number} contentLength - Known Content-Length (NaN if unknown)
+	 */
+	constructor(res, limit, state, contentLength) {
+		this.res = res;
+		this.limit = limit;
+		this.state = state;
+		this.buf = contentLength >= 0 && contentLength <= SMALL_BODY_THRESHOLD && contentLength <= limit
+			? Buffer.alloc(contentLength)
+			: null;
+		this.controller = null;
+		this.size = 0;
+		this.complete = false;   // the last chunk arrived
+		this.settled = false;    // the stream takes no more bytes
+		this.refused = false;    // the budget was exceeded
+		this.live = true;        // `res` may be called: not ended, aborted or released
+		this.pausable = true;
+		this.responding = false;
+		this.finalized = false;
+		this.closing = false;    // once finalized: close with the answer, or null for no answer
+		this.paused = false;
+		this.pausedAt = 0;       // what the reader had taken when the pause began
+		this.waiting = null;     // an answer held until the rest arrives
+		this.canClose = true;    // whether that answer can carry Connection: close
+		this.passCheck = null;
+		this.waitTimer = null;
+		this.waitBytes = 0;
+		this.keepUpCheck = null;
+		this.polled = false;     // a pause limit ran out: poll once more before pausing
+		this.pauseTask = null;
+		this.pauseTimer = null;
+		this.stream = new ReadableStream(this, BODY_STRATEGY);
+	}
+
+	// Underlying source of the stream.
+	start(controller) {
+		this.controller = controller;
+		if (this.state.aborted) {
+			this.settled = true;
+			this.live = false;
+			controller.error(new Error('Request aborted'));
+			return;
+		}
+		this.state.body = this;
+		// Install synchronously: native chunks arriving while the route is
+		// awaiting authentication must never be lost before the first pull.
+		this.res.onData((chunk, isLast) => this.onData(chunk, isLast));
+	}
+
+	pull() { this.resume(); }
+
+	cancel() {
+		// Discard, not retain, what still arrives. Never touch the stream
+		// controller after it was closed.
+		this.settle();
+		// A held answer no longer has a reader to wait for. Small declared
+		// bodies and answers that cannot close still wait for their rest.
+		if (this.waiting !== null && this.canClose && this.buf === null) this.closeAfterRead();
+	}
+
+	closeAfterRead() {
+		if (this.passCheck !== null) return;
+		this.passCheck = setImmediateTimer(() => {
+			this.passCheck = null;
+			if (this.waiting !== null) this.endWait(true);
+		});
+	}
+
+	onData(chunk, isLast) {
+		if (this.refused) return;
+		const length = chunk.byteLength;
+		const buf = this.buf;
+		// Bytes discarded after a cancel still count, so cancelling never lifts
+		// the budget.
+		if (length > this.limit - this.size || (buf !== null && length > buf.byteLength - this.size)) {
+			this.refuse();
+			return;
+		}
+		this.size += length;
+		if (isLast) {
+			this.complete = true;
+			if (this.waiting !== null) this.endWait(false);
+		} else if (this.waitTimer !== null && (this.waitBytes += length) >= BODY_WAIT_BYTES) {
+			this.armWait();
+		}
+		if (this.settled) return;
+		if (buf !== null) buf.set(new Uint8Array(chunk), this.size - length);
+		else if (length !== 0) this.controller.enqueue(Buffer.from(new Uint8Array(chunk)));
+		if (isLast) {
+			this.state.bodyReceived = true;
+			if (buf !== null) this.controller.enqueue(buf.subarray(0, this.size));
+			this.controller.close();
+			this.settle();
+			return;
+		}
+		if (buf !== null || this.controller.desiredSize > 0) return;
+		if (this.pausable) {
+			// The rest of this read pass still arrives and is held within the
+			// byte budget.
+			if (this.pauseTask === null && !this.paused && this.live) this.pauseTask = setImmediateTimer(() => this.pauseAfterRead());
+		} else if (this.waiting !== null) this.checkKeepsUp();
+	}
+
+	// Never while a response may be written: uWS polls neither direction while
+	// paused, and a partial write would re-arm both behind this flag.
+	pauseAfterRead() {
+		this.pauseTask = null;
+		if (!this.pausable || !this.live || this.paused || this.settled || this.controller.desiredSize > 0) return;
+		if (this.polled) {
+			// Bytes that waited out the limit came in this pass; an end of stream
+			// behind them is only read by the next poll.
+			this.polled = false;
+			this.pauseTask = setImmediateTimer(() => this.pauseAfterRead());
+			return;
+		}
+		this.paused = true;
+		this.res.pause();
+		this.pausedAt = this.size + this.controller.desiredSize;
+		// A paused client is held back, not slow: a held answer stops counting
+		// its pace until the socket is read again.
+		if (this.waitTimer !== null) { clearTimer(this.waitTimer); this.waitTimer = null; }
+		this.pauseTimer = unref(setTimer(() => this.onPauseLimit(), BODY_PAUSE_LIMIT_MS));
+	}
+
+	onPauseLimit() {
+		this.pauseTimer = null;
+		// An answer is held for a reader that took nothing in a whole limit: it
+		// has stopped, and nothing will read the rest.
+		if (this.waiting !== null && this.size + this.controller.desiredSize === this.pausedAt) {
+			this.settle(new Error('Request body not read'));
+			if (this.canClose) this.endWait(true);
+			return;
+		}
+		this.polled = true;
+		this.resume();
+	}
+
+	stopPauseTimers() {
+		if (this.pauseTask !== null) { clearImmediateTimer(this.pauseTask); this.pauseTask = null; }
+		if (this.pauseTimer !== null) { clearTimer(this.pauseTimer); this.pauseTimer = null; }
+	}
+
+	resume() {
+		if (!this.paused) return;
+		this.paused = false;
+		this.stopPauseTimers();
+		if (this.live) this.res.resume();
+		if (this.waiting !== null && this.waitTimer === null) this.armWait();
+	}
+
+	// `res` is gone (aborted, or the response ended elsewhere): forget the
+	// pause without calling it.
+	detach() {
+		this.live = false;
+		this.paused = false;
+		this.stopPauseTimers();
+	}
+
+	// A response under way cannot be paused under, so the reader of a body
+	// whose end waits for it has to keep up: a queue still full once this read
+	// pass is over fails the body, and the end waits for the rest to be
+	// discarded instead.
+	checkKeepsUp() {
+		if (this.keepUpCheck !== null) return;
+		this.keepUpCheck = setImmediateTimer(() => {
+			this.keepUpCheck = null;
+			if (this.waiting === null || this.settled || this.controller.desiredSize > 0) return;
+			this.settle(new Error('Request body not read'));
+		});
+	}
+
+	settle(error) {
+		if (this.settled) return;
+		this.settled = true;
+		if (this.keepUpCheck !== null) { clearImmediateTimer(this.keepUpCheck); this.keepUpCheck = null; }
+		this.resume();
+		if (error) this.controller.error(error);
+	}
+
+	refuse() {
+		this.refused = true;
+		this.settle(new PayloadTooLargeError());
+		if (!this.live) return;
+		// SvelteKit or user code can catch a failed body read. The transport
+		// still owns its limit and answers independently: 413 before any
+		// response byte, an abrupt close once a response is under way. A live
+		// body is never released yet, so the state is still this request's.
+		this.live = false;
+		this.state.aborted = true;
+		if (this.responding) this.res.cork(() => this.res.close());
+		else send413(this.res, true);
+		if (this.waiting !== null) this.endWait(null);
+		else this.finish(null);
+	}
+
+	fail() {
+		this.detach();
+		this.settle(new Error('Request aborted'));
+		if (this.waiting !== null) this.endWait(null);
+		else this.finish(null);
+	}
+
+	// The answer is decided: whether it closes the connection, or null when it
+	// must not be written. The socket is read again for it, and nothing calls
+	// `res` for the body after this.
+	finish(close) {
+		this.pausable = false;
+		this.resume();
+		this.finalized = true;
+		this.live = false;
+		this.closing = close;
+		return close;
+	}
+
+	// Resolve a held answer with its decision (see finish).
+	endWait(close) {
+		const resolve = this.waiting;
+		this.waiting = null;
+		if (this.passCheck !== null) { clearImmediateTimer(this.passCheck); this.passCheck = null; }
+		if (this.waitTimer !== null) { clearTimer(this.waitTimer); this.waitTimer = null; }
+		this.finish(close);
+		resolve(close);
+	}
+
+	// Each period of a held answer starts afresh once enough of the rest came.
+	armWait() {
+		if (this.waitTimer !== null) clearTimer(this.waitTimer);
+		this.waitBytes = 0;
+		this.waitTimer = unref(setTimer(() => this.onWaitLimit(), BODY_WAIT_LIMIT_MS));
+	}
+
+	onWaitLimit() {
+		this.waitTimer = null;
+		if (this.waiting === null) return;
+		if (this.canClose) {
+			if (!this.settled) this.settle(new Error('Request body not read'));
+			this.endWait(true);
+			return;
+		}
+		// An answer that cannot close goes with its connection; the abort
+		// callback this fires ends the wait.
+		if (this.live) this.res.cork(() => this.res.close());
+		if (this.waiting !== null) this.endWait(null);
+	}
+
+	// A response is under way: uWS must poll to drain it, so pausing is over.
+	streamStarts() {
+		if (this.finalized) return;
+		this.pausable = false;
+		this.resume();
+		this.responding = true;
+	}
+
+	/**
+	 * Settle the body for the final answer the caller is about to write.
+	 *
+	 * @param {boolean} [canClose] - that answer can carry Connection: close
+	 * @returns {false | Promise<boolean | null>} false: write it and keep the
+	 *   connection. Otherwise a promise for the decision: null when the answer
+	 *   must not be written, else whether it closes the connection.
+	 */
+	answer(canClose = true) {
+		// Asked again, as a failure path does after a throw: the same decision,
+		// and never a second write behind an answer still held.
+		if (this.finalized) return this.closing === false ? false : Promise.resolve(this.closing);
+		if (this.waiting !== null) return Promise.resolve(null);
+		if (this.complete) return this.finish(false);
+		// A body something holds is read on and its answer waits for the rest.
+		// Nothing will ask for the rest of any other; bytes that arrived with the
+		// request are handed over only after the callback in progress returns,
+		// so a decision to close waits for this read pass to end.
+		const locked = !this.settled && this.stream.locked;
+		if (!locked) this.settle(new Error('Request completed'));
+		return new Promise((resolve) => {
+			this.waiting = resolve;
+			this.canClose = canClose;
+			if (!this.paused) this.armWait();
+			if (locked) {
+				if (!this.pausable && this.buf === null && this.controller.desiredSize <= 0) this.checkKeepsUp();
+			} else if (canClose && this.buf === null) {
+				this.closeAfterRead();
+			}
+		});
+	}
+
+	release() {
+		this.detach();
+		if (this.waiting !== null) this.endWait(null);
+	}
+}
+
+/**
+ * Settle a request's body, if it has one, for the final answer about to be
+ * written (see RequestBody.answer).
+ *
+ * @param {{ body?: RequestBody | null }} state
+ * @param {boolean} [canClose]
+ * @returns {false | Promise<boolean | null>}
+ */
+export const answerBody = (state, canClose = true) => (state.body ? state.body.answer(canClose) : false);
+
+/**
+ * Bridge a uWS request body into a ReadableStream under a byte budget, and
+ * hand the lane its controls as `state.body` (see RequestBody).
+ *
  * @param {import('uWebSockets.js').HttpResponse} res
  * @param {number} limit
- * @param {{ aborted: boolean, bodyReceived?: boolean, failBody?: (() => void) | null }} state - Shared abort flag
- *   from request handler; `bodyReceived` is set once the last chunk of the body
- *   has arrived, and `failBody` is what the abort calls to end a read in progress
+ * @param {{ aborted: boolean, bodyReceived?: boolean, body?: RequestBody | null }} state -
+ *   Shared with the request handler; `bodyReceived` is set once the last chunk
+ *   of the body has arrived, and `aborted` once the transport refused it
  * @param {number} [contentLength] - Known Content-Length (NaN if unknown)
  * @returns {ReadableStream<Uint8Array>}
  */
 export function readBody(res, limit, state, contentLength) {
-	// Fast path: pre-allocate one buffer when size is known and small.
-	// Avoids per-chunk allocations for incoming chunks: one buffer + in-place fills.
-	const usePrealloc = contentLength >= 0 && contentLength <= SMALL_BODY_THRESHOLD &&
-		(limit === Infinity || contentLength <= limit);
-
-	let initialized = false;
-	let done = false;
-	return new ReadableStream({
-		start(controller) {
-			if (state.aborted) {
-				done = true;
-				controller.error(new Error('Request aborted'));
-				return;
-			}
-			// A client that goes away mid-body sends no last chunk, so a read in
-			// progress would wait forever - and the request with it. The abort
-			// ends the read instead.
-			state.failBody = () => {
-				done = true;
-				try { controller.error(new Error('Request aborted')); } catch { /* already closed */ }
-			};
-		},
-		pull(controller) {
-			if (done) return;
-			if (state.aborted) {
-				try { controller.error(new Error('Request aborted')); } catch { /* already closed */ }
-				return;
-			}
-			// The default highWaterMark (1) schedules this first pull after start,
-			// even before SvelteKit reads the body. Register onData eagerly: uWS
-			// does not retain chunks that arrive without a callback, so waiting
-			// for a reader would lose bytes while an async route is suspended.
-			// Both paths copy incoming bytes because uWS reuses each chunk after
-			// its callback; preallocation only avoids allocating per-chunk buffers.
-			if (initialized) return;
-			initialized = true;
-
-			if (usePrealloc) {
-				// alloc (zero-fill), not allocUnsafe: prevents heap residue from
-				// leaking via the trailing bytes when offset < contentLength.
-				const buf = Buffer.alloc(contentLength);
-				let offset = 0;
-				res.onData((chunk, isLast) => {
-					if (done || state.aborted) return;
-					const view = new Uint8Array(chunk);
-					if (offset + view.byteLength > buf.byteLength) {
-						// Body exceeded Content-Length - treat as too large
-						done = true;
-						controller.error(new PayloadTooLargeError());
-						return;
-					}
-					// Copy into the preallocated buffer without allocating per chunk.
-					buf.set(view, offset);
-					offset += view.byteLength;
-					if (isLast) {
-						done = true;
-						state.bodyReceived = true;
-						controller.enqueue(buf.subarray(0, offset));
-						controller.close();
-					}
-				});
-				return;
-			}
-
-			let size = 0;
-			res.onData((chunk, isLast) => {
-				if (done || state.aborted) return;
-				// MUST copy - uWS reuses the ArrayBuffer after callback returns
-				const copy = Buffer.from(new Uint8Array(chunk));
-				size += copy.byteLength;
-				if (limit !== Infinity && size > limit) {
-					done = true;
-					controller.error(new PayloadTooLargeError());
-					return;
-				}
-				controller.enqueue(copy);
-				if (isLast) {
-					done = true;
-					state.bodyReceived = true;
-					controller.close();
-				}
-			});
-		},
-		cancel() {
-			// Native chunks can arrive after the consumer closes its stream.
-			// Drain them without copying or touching its closed controller.
-			done = true;
-		}
-	});
+	return new RequestBody(res, limit, state, contentLength).stream;
 }
 
 /**
@@ -187,38 +466,48 @@ async function handleSSRTraced(res, method, url, headers, remoteAddress, state, 
 	try {
 		// A request whose Host (or configured proxy header) cannot be part of an
 		// origin is the client's fault, and refused before any body is read, as
-		// the admin and auth lanes refuse it.
+		// the admin and auth lanes refuse it. A refusal before the body is read
+		// closes a connection that still has one coming, so uWS does not read
+		// and discard it to reach the next request.
 		let base_origin;
 		try {
 			base_origin = origin || get_origin(headers);
 		} catch {
-			send400(res, headOnly);
+			send400(res, headOnly, declaresBody(headers));
 			return;
 		}
 
 		// Parse Content-Length once for both the 413 check and the small-body
 		// pre-allocation hint. Keep NaN when the header is absent or non-numeric.
-		let contentLengthHint = NaN;
-		if (method !== 'GET' && method !== 'HEAD') {
+		// GET and HEAD bodies are never read, and a request without a length
+		// or chunked framing has none, as SvelteKit's Node adapter reads it; a
+		// request without a body never selects a budget.
+		const carriesBody = method !== 'GET' && method !== 'HEAD' && declaresBody(headers);
+		let body;
+		if (carriesBody) {
+			const bodyLimit = bodyLimitFor(method, url);
+			let contentLengthHint = NaN;
 			const cl = parseInt(headers['content-length'], 10);
 			if (!isNaN(cl)) {
-				if (body_size_limit !== Infinity && cl > body_size_limit) {
-					send413(res);
+				if (cl > bodyLimit) {
+					send413(res, true);
 					return;
 				}
 				contentLengthHint = cl;
 			}
+			body = readBody(res, bodyLimit, state, contentLengthHint);
+		} else if (method !== 'GET' && method !== 'HEAD') {
+			// A form post without fields has all of its body already: a
+			// disconnect from here on leaves its signal alone, as it does once
+			// any other body has arrived.
+			state.bodyReceived = true;
 		}
 
-		const body =
-			method === 'GET' || method === 'HEAD'
-				? undefined
-				: readBody(res, body_size_limit, state, contentLengthHint);
-
 		// An origin that passed the checks above can still name a host the URL
-		// parser refuses - a port past 65535, a malformed `xn--` label - and the
-		// client sent that too. Nothing has asked for the body yet, so uWS reads
-		// past it to the next request as it does behind the 413 above.
+		// parser refuses - a port past 65535, a malformed `xn--` label - and a
+		// method token the Request constructor refuses; the client sent those
+		// too. The body reader is already installed, so it is settled first and
+		// never touches the response after this answer.
 		let request;
 		try {
 			request = new Request(base_origin + url, {
@@ -230,7 +519,12 @@ async function handleSSRTraced(res, method, url, headers, remoteAddress, state, 
 				duplex: 'half'
 			});
 		} catch {
-			send400(res, headOnly);
+			let close = answerBody(state);
+			if (close !== false) {
+				close = await close;
+				if (close === null || state.aborted) return;
+			}
+			send400(res, headOnly, close);
 			return;
 		}
 
@@ -454,15 +748,9 @@ async function handleSSRTraced(res, method, url, headers, remoteAddress, state, 
 		await writeResponse(res, response, state, respAcceptEncoding, headOnly);
 	} catch (err) {
 		try { span?.recordException?.(err); } catch {}
+		// A body over its budget was answered by the transport, which marked the
+		// request aborted; so does any failure that follows from it.
 		if (state.aborted && !state.closedByServer) return;
-		if (isPayloadTooLargeError(err)) {
-			// The limit can also trip mid-stream, through a route that pipes the
-			// request body into its response: the reader rejection aborts the
-			// exchange in the stream teardown, and a 413 written there would be
-			// a second response into a closed exchange - same rule as the 500.
-			if (!state.aborted && !state.responseStarted) send413(res);
-			return;
-		}
 		emitOperationalEvent({
 			source: 'svelte-adapter-uws',
 			component: 'runtime.ssr',
@@ -476,7 +764,14 @@ async function handleSSRTraced(res, method, url, headers, remoteAddress, state, 
 		// response can be delivered: the streaming path has either ended or
 		// abruptly closed the exchange, and writing a 500 into it would be a
 		// second response. The event above is the failure's record.
-		if (!state.aborted && !state.responseStarted) send500(res, requestId, method === 'HEAD');
+		if (!state.aborted && !state.responseStarted) {
+			let close = answerBody(state);
+			if (close !== false) {
+				close = await close;
+				if (close === null || state.aborted) return;
+			}
+			send500(res, requestId, headOnly, close);
+		}
 	}
 }
 
@@ -500,11 +795,13 @@ async function handleSSRTraced(res, method, url, headers, remoteAddress, state, 
  * @param {import('uWebSockets.js').HttpResponse} res
  * @param {Response} response
  */
-function writeHeaders(res, response) {
+function writeHeaders(res, response, closing = false) {
 	res.writeStatus(String(response.status));
 	let hasContentTypeOptions = false;
 	for (const [key, value] of response.headers) {
 		if (key === 'set-cookie' || key === 'content-length' || key === 'transfer-encoding' || key === 'date') continue;
+		// uWS writes its own Connection: close for an answer that closes.
+		if (closing && key === 'connection') continue;
 		if (key === 'x-content-type-options') hasContentTypeOptions = true;
 		res.writeHeader(key, value);
 	}
@@ -536,16 +833,26 @@ async function writeResponse(res, response, state, acceptEncoding, headOnly = fa
 	if (!response.body) {
 		if (state.aborted) return;
 		const cl = response.headers.get('content-length');
+		let close = state.body ? state.body.answer(bodylessCanClose(response.status, cl)) : false;
+		if (close !== false) {
+			close = await close;
+			if (close === null || state.aborted) return;
+		}
 		state.responseStarted = true;
 		res.cork(() => {
-			writeHeaders(res, response);
-			endBodyless(res, response.status, cl, headOnly);
+			writeHeaders(res, response, close);
+			endBodyless(res, response.status, cl, headOnly, close);
 		});
 		return;
 	}
 
 	if (response.body.locked) {
 		if (state.aborted) return;
+		let close = answerBody(state);
+		if (close !== false) {
+			close = await close;
+			if (close === null || state.aborted) return;
+		}
 		state.responseStarted = true;
 		res.cork(() => {
 			res.writeStatus('500 Internal Server Error');
@@ -553,7 +860,7 @@ async function writeResponse(res, response, state, acceptEncoding, headOnly = fa
 			endText(res,
 				'Fatal error: Response body is locked. ' +
 					"This can happen when the response was already read (for example through 'response.json()' or 'response.text()').",
-				headOnly);
+				headOnly, close);
 		});
 		return;
 	}
@@ -591,8 +898,13 @@ async function writeResponse(res, response, state, acceptEncoding, headOnly = fa
 		const first = await reader.read();
 		if (first.done || state.aborted) {
 			if (!state.aborted) {
+				let close = answerBody(state);
+				if (close !== false) {
+					close = await close;
+					if (close === null || state.aborted) return;
+				}
 				state.responseStarted = true;
-				res.cork(() => { writeHeaders(res, response); res.end(); });
+				res.cork(() => { writeHeaders(res, response, close); res.end(undefined, close); });
 			}
 			return;
 		}
@@ -602,6 +914,11 @@ async function writeResponse(res, response, state, acceptEncoding, headOnly = fa
 		if (second.done || state.aborted) {
 			// Single-chunk response (common for SSR) - one cork, one syscall
 			if (!state.aborted) {
+				let close = answerBody(state);
+				if (close !== false) {
+					close = await close;
+					if (close === null || state.aborted) return;
+				}
 				let body = firstBytes;
 				let encoding = '';
 				if (acceptEncoding && body.byteLength >= COMPRESS_MIN_SIZE &&
@@ -626,12 +943,12 @@ async function writeResponse(res, response, state, acceptEncoding, headOnly = fa
 				}
 				state.responseStarted = true;
 				res.cork(() => {
-					writeHeaders(res, response);
+					writeHeaders(res, response, close);
 					if (encoding) {
 						res.writeHeader('content-encoding', encoding);
 						res.writeHeader('vary', 'Accept-Encoding');
 					}
-					res.end(body);
+					res.end(body, close);
 				});
 			}
 			return;
@@ -645,6 +962,7 @@ async function writeResponse(res, response, state, acceptEncoding, headOnly = fa
 		if (state.aborted) return;
 		const secondBytes = second.pending ? null : responseChunkBytes(second.value);
 		streaming = true;
+		state.body?.streamStarts();
 		state.responseStarted = true;
 		res.cork(() => {
 			writeHeaders(res, response);
@@ -671,7 +989,10 @@ async function writeResponse(res, response, state, acceptEncoding, headOnly = fa
 		if (state.cancelResponse === cancel) state.cancelResponse = null;
 		if (streaming && !state.aborted) {
 			if (streamDone) {
-				res.cork(() => res.end());
+				// A chunked response cannot add Connection: close after its
+				// headers, so its end waits for the rest of the body.
+				const end = answerBody(state, false);
+				if (end === false || ((await end) !== null && !state.aborted)) res.cork(() => res.end());
 			} else {
 				// Backpressure drained past the 30s deadline, or the source
 				// failed mid-body (a rejecting reader.read() exits the loop

@@ -52,7 +52,7 @@ describeUWS('authentication body reads after a client abort', () => {
 				expect(outcome.rejected).toBe(true);
 				expect(outcome.error).toBe('Request aborted');
 				await expect.poll(() => state.statePool.length).toBe(available + 1);
-				expect(state.statePool.every(entry => entry.failBody === null && entry.signal === null)).toBe(true);
+				expect(state.statePool.every(entry => entry.body === null && entry.signal === null)).toBe(true);
 			} finally { socket.destroy(); }
 		});
 	}

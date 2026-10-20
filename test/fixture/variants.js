@@ -26,6 +26,22 @@ export const POSTURE_EXPORT_PATH = process.platform === 'win32'
 	: join(tmpdir(), 'svelte-adapter-uws-fixture-posture.sock');
 
 export const FIXTURE_VARIANTS = {
+	bodybudget: {
+		out: 'build-body-budget',
+		handler: './src/hooks.ws.body-budget.js',
+		// A fixed origin list, so the auth path has an origin refusal to exercise.
+		websocket: { allowedOrigins: ['http://allowed.test'], authPathRateLimit: 0, upgradeRateLimit: 100 },
+		bodyLimits: [
+			{ path: '/body-budget/small', bytes: 3 * 1024 * 1024 },
+			{ path: '/body-budget/large', prefix: true, bytes: 16 * 1024 * 1024 },
+			{ path: '/body-budget/large/capped', bytes: 256 * 1024 },
+			{ path: '/body-budget/star*/path', bytes: 5 },
+			{ path: '/body-budget/method', methods: ['POST'], bytes: 10 },
+			{ path: '/body-budget/zero', bytes: 0 },
+			{ path: '/__ws/auth', bytes: 1024 },
+			{ path: '/__realtime', prefix: true, bytes: 1024 }
+		]
+	},
 	systemtopics: {
 		out: 'build-system-topics',
 		handler: './src/hooks.ws.system-topics.js',

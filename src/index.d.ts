@@ -89,6 +89,26 @@ export interface StaticCacheControlRule {
 }
 
 /**
+ * A native HTTP transport body budget, selected before request bytes are buffered.
+ * Rules match the path the client requested, before any SvelteKit `reroute` hook.
+ */
+export interface BodyLimitRule {
+	/** Decoded absolute pathname including SvelteKit's base. No query, fragment or dot segments. */
+	path: string;
+	/** Match this path and descendants at a segment boundary. Exact match by default. */
+	prefix?: boolean;
+	/**
+	 * Uppercase HTTP methods, compared with the request method in upper case. Omit
+	 * to match every method. A fallback handler can receive any method, so list every
+	 * method that should share the budget. GET and HEAD bodies are never read, so no
+	 * rule applies to them and neither may be listed.
+	 */
+	methods?: string[];
+	/** Maximum received bytes, including multipart framing. A nonnegative safe integer. */
+	bytes: number;
+}
+
+/**
  * Options for the adapter factory. An unrecognized KEY (top-level or under
  * `websocket`) warns at build time with a closest-match suggestion and is
  * ignored, so a config carrying a newer version's key still builds; a
@@ -254,6 +274,21 @@ export interface AdapterOptions {
 	 * @default false
 	 */
 	staticDotfiles?: boolean;
+
+	/**
+	 * Narrow the native HTTP body ceiling per route, before buffering or parsing.
+	 * Every matching rule applies: the effective budget is the minimum of the
+	 * rules and BODY_SIZE_LIMIT. Declared and chunked bodies share this budget;
+	 * a body over it is answered 413 and its connection closed, or its response
+	 * cut short once under way. A GET or HEAD body is never read or budgeted.
+	 * Paths include SvelteKit's base; queries are ignored and trailing slashes
+	 * are equivalent. Prefix matching respects segment boundaries.
+	 *
+	 * These build-time rules apply to the generated native server. Vite dev
+	 * and preview own their transports and do not enforce this option.
+	 * Omit to retain only the process-wide ceiling.
+	 */
+	bodyLimits?: BodyLimitRule[];
 
 	/**
 	 * Module path to an optional vendor-neutral tracing provider. The module's

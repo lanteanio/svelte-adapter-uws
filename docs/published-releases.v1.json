@@ -1,7 +1,7 @@
 {
 	"schemaVersion": 1,
 	"source": "https://registry.npmjs.org/svelte-adapter-uws",
-	"verifiedAt": "2026-10-10",
+	"verifiedAt": "2026-10-15",
 	"identities": {
 		"0.1.0": "2b36ca48a7fbdcd9751f7d836fd7736de849d2296964b96fa9e7f2e3cb470272",
 		"0.1.1": "9f6e92d0b7f4394d98ddefbecd5cda94ac03e971bff3cc754c6c83df784df048",
@@ -185,6 +185,7 @@
 		"0.6.0-next.93": "8ed22791fa49fd123ddc9c839c490778be929920e134e9788c518a90ea31f23e",
 		"0.6.0-next.94": "891031c6a9af58d76ef3e6ef215729db69f14d6ecc6cff2a0c29206a7d6ddfb1",
 		"0.6.0-next.95": "ee5e91b625c75e433e1c70c9f39dc1dfc6b3bb062ae2245c5185dd57bce21efa",
-		"0.5.10": "5917edba0320177812912a7f3feddf91fa9a0bf073ecabd8f7c953b989371b66"
+		"0.5.10": "5917edba0320177812912a7f3feddf91fa9a0bf073ecabd8f7c953b989371b66",
+		"0.6.0-next.96": "72a083a8b404841ca78008d96d5ffa9e8703f8a656256ffee4f0c9cc2801f827"
 	}
 }

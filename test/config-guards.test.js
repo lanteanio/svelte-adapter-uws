@@ -719,6 +719,7 @@ describe('an unknown top-level adapter option is reported with the closest docum
 			staticHeaders: {},
 			staticCacheControl: [],
 			staticDotfiles: false,
+			bodyLimits: [],
 			websocket: true
 		})).toEqual([]);
 		expect(unknownAdapterOptionKeys(null)).toEqual([]);
@@ -732,7 +733,7 @@ describe('an unknown top-level adapter option is reported with the closest docum
 		// (test/websocket-option-contract.test.js), which parses the published
 		// declaration and holds the set equal to it.
 		expect([...KNOWN_ADAPTER_OPTION_KEYS].sort()).toEqual([
-			'envPrefix', 'healthCheckPath', 'out', 'precompress', 'readinessCheckPath',
+			'bodyLimits', 'envPrefix', 'healthCheckPath', 'out', 'precompress', 'readinessCheckPath',
 			'staticCacheControl', 'staticDotfiles', 'staticHeaders', 'tracing', 'warmup', 'websocket'
 		]);
 	});

@@ -31,6 +31,7 @@ export default {
 			envPrefix: variant.envPrefix,
 			tracing: variant.tracing,
 			staticDotfiles: variant.staticDotfiles,
+			bodyLimits: variant.bodyLimits,
 			websocket: variant.handler
 				? { ...variant.websocket, handler: variant.handler }
 				: variant.websocket

@@ -2075,7 +2075,18 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// state.js, an env-prefixed proxy warning in config.js, wire-state.js
 	// retiring an unannounced wire id, and _init.js joining the graph through
 	// the bridges that now await it. No frame byte is read, allocated or copied.
-	platform: '36eb534cc6700c9995bf87f3b185902ee0205f7a5cdd1e6003d24706efd554dd',
+	// Route body budgets add two modules to this graph's changed surface:
+	// handler/config.js imports normalizeBodyLimits and requestBodyLimit,
+	// normalizes the build-supplied rules once, and exports bodyLimitFor.
+	// utils/body-limits.js validates rule paths, methods and byte ceilings,
+	// takes the minimum matching ceiling, treats each request target as a path
+	// by concatenating a fixed origin, rejects GET and HEAD rules, and escapes
+	// comment terminators when serializing rules for build substitution.
+	// Those operations inspect path/configuration strings, never frame bytes.
+	// The HTTP request bridge, input pausing and answer/close decisions are
+	// outside this graph. No WebSocket frame allocation or copy is added, and
+	// ingress, wire-fanout, wire and every named-function seal stay unchanged.
+	platform: '2065a3450a82ee157dbeb90c0ad4d0226ae624478838812713fde28745feb96f',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,

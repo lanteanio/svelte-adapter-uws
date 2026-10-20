@@ -1,5 +1,5 @@
 import { counters, staticCache } from './state.js';
-import { METHODS, FORBIDDEN_METHODS, send400, send405 } from './http-helpers.js';
+import { METHODS, FORBIDDEN_METHODS, send400, send405, requestDeclaresBody } from './http-helpers.js';
 import { collectRequestHeaders, isFramingHeader } from '../utils/request-headers.js';
 import { acquireState, releaseState, openRequestSignal, closeRequestSignal } from './state-pool.js';
 import { resolveTransportAddress, ADMIN_PATH } from './config.js';
@@ -86,7 +86,11 @@ export function handleRequest(res, req) {
 	// it routes on, so `/healthz#frag` would miss the probe and reach the app's
 	// router truncated. bench/40 put the query read and the scan inside the
 	// noise of a built-asset answer.
-	if (invalidRequestTarget(pathname, query)) return send400(res, method === 'head');
+	//
+	// Every refusal from here on is answered before a body reader exists, and
+	// closes a connection whose request still has a body coming, so uWS does
+	// not read and discard that body to reach a next request.
+	if (invalidRequestTarget(pathname, query)) return send400(res, method === 'head', requestDeclaresBody(req));
 	if (canonicalRedirectEnabled && tryCanonicalHostRedirect(res, req, pathname, query, method)) return;
 
 	// === STATIC FILE FAST PATH ===
@@ -129,7 +133,7 @@ export function handleRequest(res, req) {
 	// Only a method the map does not know pays the forbidden-set check, so the
 	// hot path is unchanged.
 	const mapped = METHODS[method];
-	if (mapped === undefined && FORBIDDEN_METHODS.has(method)) return send405(res);
+	if (mapped === undefined && FORBIDDEN_METHODS.has(method)) return send405(res, false, requestDeclaresBody(req));
 	const METHOD = mapped || method.toUpperCase();
 
 	// The lane is chosen from the RAW target - uWS matches the request line as
@@ -180,7 +184,7 @@ export function handleRequest(res, req) {
 	// `/healthz/__data.json`, which SvelteKit answers for the path in front of
 	// the suffix. A target that resolves, decodes or strips onto one of them
 	// without being spelled as it is refused here too.
-	if (entersExactMount(pathname, pathname, query)) return send400(res, METHOD === 'HEAD');
+	if (entersExactMount(pathname, pathname, query)) return send400(res, METHOD === 'HEAD', requestDeclaresBody(req));
 	const dropsSegment = DROPS_SEGMENT.test(pathname);
 	if (dropsSegment || pathname.includes('%')) {
 		let resolved = pathname;
@@ -193,8 +197,8 @@ export function handleRequest(res, req) {
 			try { resolved = new URL(RESOLUTION_BASE + pathname).pathname; } catch { /* read as sent */ }
 		}
 		const guardsPrefix = ADMIN_PREFIX !== null && adminRouteMounted() && !pathname.startsWith(ADMIN_PREFIX);
-		if (entersExactMount(resolved, pathname, query)) return send400(res, METHOD === 'HEAD');
-		if (guardsPrefix && resolved.startsWith(ADMIN_PREFIX)) return send400(res, METHOD === 'HEAD');
+		if (entersExactMount(resolved, pathname, query)) return send400(res, METHOD === 'HEAD', requestDeclaresBody(req));
+		if (guardsPrefix && resolved.startsWith(ADMIN_PREFIX)) return send400(res, METHOD === 'HEAD', requestDeclaresBody(req));
 		if (resolved.includes('%')) {
 			// Decoded the STRONGER way, `%2F` included, rather than the router's
 			// gentler decode, because the two lanes below disagree: the
@@ -208,8 +212,8 @@ export function handleRequest(res, req) {
 			// SvelteKit answers such a path 400 itself, but only after the app's
 			// `handle` hook has run on it.
 			const decodedPath = resolved.replace(ASCII_ESCAPE, asciiFromEscape);
-			if (entersExactMount(decodedPath, pathname, query)) return send400(res, METHOD === 'HEAD');
-			if (guardsPrefix && decodedPath.startsWith(ADMIN_PREFIX)) return send400(res, METHOD === 'HEAD');
+			if (entersExactMount(decodedPath, pathname, query)) return send400(res, METHOD === 'HEAD', requestDeclaresBody(req));
+			if (guardsPrefix && decodedPath.startsWith(ADMIN_PREFIX)) return send400(res, METHOD === 'HEAD', requestDeclaresBody(req));
 		}
 	}
 
@@ -222,7 +226,7 @@ export function handleRequest(res, req) {
 		if ((METHOD === 'GET' || METHOD === 'HEAD') && pathname.includes('%')) {
 			reservedFile = encodedStaticEntry(pathname);
 		}
-		if (reservedFile === undefined) return send400(res, METHOD === 'HEAD');
+		if (reservedFile === undefined) return send400(res, METHOD === 'HEAD', requestDeclaresBody(req));
 	}
 
 	// === PRERENDERED CHECK ===
@@ -291,7 +295,7 @@ export function handleRequest(res, req) {
 	const headers = {};
 	const ambiguousHeader = collectRequestHeaders(req, headers);
 	if (ambiguousHeader !== null) {
-		return send400(res, METHOD === 'HEAD', isFramingHeader(ambiguousHeader));
+		return send400(res, METHOD === 'HEAD', isFramingHeader(ambiguousHeader) || requestDeclaresBody(req));
 	}
 
 	// Decode remote address eagerly - uWS may reuse the underlying buffer.
@@ -311,7 +315,7 @@ export function handleRequest(res, req) {
 	state.signal = controller.signal;
 	res.onAborted(() => {
 		state.aborted = true;
-		state.failBody?.();
+		state.body?.fail();
 		state.cancelResponse?.();
 		if (!state.bodyReceived) controller.abort();
 	});

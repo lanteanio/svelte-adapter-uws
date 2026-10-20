@@ -1,6 +1,6 @@
-import { origin, get_origin, body_size_limit, ADMIN_PATH } from './config.js';
-import { METHODS, FORBIDDEN_METHODS, send405, endBodyless, assertResponseStatus } from './http-helpers.js';
-import { readBody } from './ssr.js';
+import { origin, get_origin, bodyLimitFor, ADMIN_PATH } from './config.js';
+import { METHODS, FORBIDDEN_METHODS, send405, endBodyless, bodylessCanClose, assertResponseStatus, declaresBody, requestDeclaresBody } from './http-helpers.js';
+import { readBody, answerBody } from './ssr.js';
 import { openRequestSignal, closeRequestSignal } from './state-pool.js';
 import { collectRequestHeaders, isFramingHeader } from '../utils/request-headers.js';
 import { wsModule } from '../ws-handler-bridge.js';
@@ -10,16 +10,22 @@ import { emitOperationalEvent, diagnosticError } from '../diagnostic.js';
 function runAdminHandler(request, res, state, span, headOnly) {
 	return Promise.resolve()
 		.then(() => wsModule.admin(request))
-		.then((response) => {
+		.then(async (response) => {
 			if (state.aborted) return;
 			if (!(response instanceof Response)) {
-				sendAdminError(res, 500, 'internal error', headOnly);
+				let close = answerBody(state);
+				if (close !== false) {
+					close = await close;
+					if (close === null || state.aborted) return;
+				}
+				sendAdminError(res, 500, 'internal error', headOnly, close);
 				return;
 			}
 			assertResponseStatus(response.status);
 			return writeAdminResponse(res, response, state, headOnly);
 		})
-		.catch((err) => {
+		.catch(async (err) => {
+			if (state.aborted) return;
 			try { span?.recordException?.(err); } catch {}
 			emitOperationalEvent({
 				source: 'svelte-adapter-uws',
@@ -30,7 +36,13 @@ function runAdminHandler(request, res, state, span, headOnly) {
 				message: 'The admin handler failed; the request was answered 500.',
 				attributes: { error: diagnosticError(err) }
 			});
-			if (!state.aborted) sendAdminError(res, 500, 'internal error', headOnly);
+			if (state.aborted) return;
+			let close = answerBody(state);
+			if (close !== false) {
+				close = await close;
+				if (close === null || state.aborted) return;
+			}
+			sendAdminError(res, 500, 'internal error', headOnly, close);
 		});
 }
 
@@ -96,10 +108,21 @@ async function writeAdminResponse(res, response, state, headOnly = false) {
 	try {
 		if (response.body) body = Buffer.from(await response.arrayBuffer());
 	} catch {
-		if (!state.aborted) sendAdminError(res, 500, 'internal error', headOnly);
+		if (state.aborted) return;
+		let close = answerBody(state);
+		if (close !== false) {
+			close = await close;
+			if (close === null || state.aborted) return;
+		}
+		sendAdminError(res, 500, 'internal error', headOnly, close);
 		return;
 	}
 	if (state.aborted) return;
+	let close = state.body ? state.body.answer((body !== null && body.byteLength > 0) || bodylessCanClose(response.status, response.headers.get('content-length'))) : false;
+	if (close !== false) {
+		close = await close;
+		if (close === null || state.aborted) return;
+	}
 	res.cork(() => {
 		res.writeStatus(String(response.status));
 		let hasContentTypeOptions = false;
@@ -107,6 +130,7 @@ async function writeAdminResponse(res, response, state, headOnly = false) {
 			// Framing belongs to this writer; set-cookie is
 			// emitted via getSetCookie() so multiple cookies are not folded.
 			if (key === 'content-length' || key === 'transfer-encoding' || key === 'set-cookie' || key === 'date') continue;
+			if (close && key === 'connection') continue;
 			if (key === 'x-content-type-options') hasContentTypeOptions = true;
 			res.writeHeader(key, value);
 		}
@@ -116,9 +140,9 @@ async function writeAdminResponse(res, response, state, headOnly = false) {
 		}
 		if (body && body.byteLength) {
 			if (headOnly) res.endWithoutBody(body.byteLength);
-			else res.end(body);
+			else res.end(body, close);
 		} else {
-			endBodyless(res, response.status, response.headers.get('content-length'), headOnly);
+			endBodyless(res, response.status, response.headers.get('content-length'), headOnly, close);
 		}
 	});
 }
@@ -162,7 +186,8 @@ export function handleAdminRequest(res, req) {
 	// Same refusal as the main request edge: this route builds a Request too, so
 	// a forbidden method would throw here for the same reason.
 	const mapped = METHODS[method];
-	if (mapped === undefined && FORBIDDEN_METHODS.has(method)) return send405(res);
+	// A body sent along is never read, so the connection closes behind it.
+	if (mapped === undefined && FORBIDDEN_METHODS.has(method)) return send405(res, false, requestDeclaresBody(req));
 	const METHOD = mapped || method.toUpperCase();
 	// uWS routes HEAD to this `any` mount like every other method; every write
 	// below takes this so the payload stays off the wire for it.
@@ -176,17 +201,18 @@ export function handleAdminRequest(res, req) {
 	const headers = {};
 	const ambiguousHeader = collectRequestHeaders(req, headers);
 	if (ambiguousHeader !== null) {
-		sendAdminError(res, 400, 'bad request', headOnly, isFramingHeader(ambiguousHeader));
+		sendAdminError(res, 400, 'bad request', headOnly, isFramingHeader(ambiguousHeader) || requestDeclaresBody(req));
 		return;
 	}
 
 	// Shared abort flag, mandatory uWS pattern: set onAborted before any async
-	// work so an aborted request never writes to a freed response.
-	const state = { aborted: false, bodyReceived: false, failBody: null };
+	// work so an aborted request never writes to a freed response. Not pooled:
+	// nothing else ever owns it, so its body is never released early.
+	const state = { aborted: false, bodyReceived: false, body: null };
 	/** @type {AbortController | null} */
 	let controller = null;
 	// Aborted as the SSR lane aborts it: on a disconnect before the body arrived.
-	res.onAborted(() => { state.aborted = true; state.failBody?.(); if (!state.bodyReceived) controller?.abort(); });
+	res.onAborted(() => { state.aborted = true; state.body?.fail(); if (!state.bodyReceived) controller?.abort(); });
 
 	// `get_origin` derives the base origin from the Host (and proxy) headers
 	// when ORIGIN is unset - the zero-config default. It throws on a missing /
@@ -194,11 +220,15 @@ export function handleAdminRequest(res, req) {
 	// trigger, so it MUST be guarded: an unguarded throw here escapes the uWS
 	// callback as an unhandled synchronous exception (the request would hang).
 	// A usable origin is the client's responsibility, so this is a 400.
+	// A refusal before the body is read closes a connection that still has
+	// one coming, so uWS does not read and discard it first.
+	const declaredBody = declaresBody(headers);
+	const carriesBody = !headOnly && METHOD !== 'GET' && declaredBody;
 	let base_origin;
 	try {
 		base_origin = origin || get_origin(headers);
 	} catch {
-		if (!state.aborted) sendAdminError(res, 400, 'bad request', headOnly);
+		if (!state.aborted) sendAdminError(res, 400, 'bad request', headOnly, declaredBody);
 		return;
 	}
 	const url = query ? `${pathname}?${query}` : pathname;
@@ -222,34 +252,38 @@ export function handleAdminRequest(res, req) {
 	try {
 		parsed = new URL(base_origin + url);
 	} catch {
-		if (!state.aborted) sendAdminError(res, 400, 'bad request', headOnly);
+		if (!state.aborted) sendAdminError(res, 400, 'bad request', headOnly, declaredBody);
 		return;
 	}
 	if (ADMIN_PATH !== false &&
 		parsed.pathname !== ADMIN_PATH &&
 		!parsed.pathname.startsWith(ADMIN_PATH + '/')) {
-		if (!state.aborted) sendAdminError(res, 400, 'bad request', headOnly);
+		if (!state.aborted) sendAdminError(res, 400, 'bad request', headOnly, declaredBody);
 		return;
 	}
 
-	// GET/HEAD carry no body; other methods stream through readBody under the
-	// global body-size cap (the admin router may grow POST endpoints). A
-	// declared Content-Length over the cap is refused early with 413 before any
-	// body is read, mirroring the SSR handler.
-	let contentLengthHint = NaN;
-	if (METHOD !== 'GET' && METHOD !== 'HEAD') {
+	// GET/HEAD carry no body, and neither does a request without a length or
+	// chunked framing; others stream through readBody under the
+	// body budget for this path (the admin router may grow POST endpoints). A
+	// declared Content-Length over the budget is refused early with 413 before
+	// any body is read, mirroring the SSR handler.
+	let body;
+	if (carriesBody) {
+		const bodyLimit = bodyLimitFor(METHOD, url);
+		let contentLengthHint = NaN;
 		const cl = parseInt(headers['content-length'], 10);
 		if (!isNaN(cl)) {
-			if (body_size_limit !== Infinity && cl > body_size_limit) {
-				if (!state.aborted) sendAdminError(res, 413, 'payload too large');
+			if (cl > bodyLimit) {
+				if (!state.aborted) sendAdminError(res, 413, 'payload too large', false, true);
 				return;
 			}
 			contentLengthHint = cl;
 		}
+		body = readBody(res, bodyLimit, state, contentLengthHint);
+	} else if (METHOD !== 'GET' && METHOD !== 'HEAD') {
+		// No body is a body that has arrived in full (see the SSR lane).
+		state.bodyReceived = true;
 	}
-	const body = (METHOD === 'GET' || METHOD === 'HEAD')
-		? undefined
-		: readBody(res, body_size_limit, state, contentLengthHint);
 
 	// Opened here, past every early answer above, so a request refused before
 	// it reaches the handler never registers one.
@@ -265,8 +299,14 @@ export function handleAdminRequest(res, req) {
 			duplex: 'half'
 		});
 	} catch {
+		// A method token the Request constructor refuses, for one. The body
+		// reader is already installed and is settled before this answer.
 		closeRequestSignal(controller);
-		if (!state.aborted) sendAdminError(res, 400, 'bad request', headOnly);
+		if (!state.aborted) {
+			const close = answerBody(state);
+			if (close === false) sendAdminError(res, 400, 'bad request', headOnly, false);
+			else void close.then((closing) => { if (closing !== null && !state.aborted) sendAdminError(res, 400, 'bad request', headOnly, closing); });
+		}
 		return;
 	}
 

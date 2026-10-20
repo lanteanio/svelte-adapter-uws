@@ -1,18 +1,11 @@
 import { WEBSOCKET_VERSION } from '../utils/ws-handshake.js';
 
-const payloadTooLargeErrors = new WeakSet();
-
+// What a body read rejects with once the body passes its budget. The transport
+// has answered 413, or cut the response short, by then.
 export class PayloadTooLargeError extends Error {
 	constructor() {
 		super('Payload too large');
-		payloadTooLargeErrors.add(this);
 	}
-}
-
-/** @param {unknown} error */
-export function isPayloadTooLargeError(error) {
-	// Application throws may be revoked proxies or have hostile prototypes.
-	return typeof error === 'object' && error !== null && payloadTooLargeErrors.has(error);
 }
 
 // Uppercase method lookup - avoids a string allocation from toUpperCase() per SSR request.
@@ -59,13 +52,14 @@ export function endText(res, text, headOnly, closeConnection = false) {
 /**
  * @param {import('uWebSockets.js').HttpResponse} res
  * @param {boolean} [headOnly]
+ * @param {boolean} [closeConnection] see `endText`
  */
-export function send405(res, headOnly = false) {
+export function send405(res, headOnly = false, closeConnection = false) {
 	res.cork(() => {
 		res.writeStatus('405 Method Not Allowed');
 		res.writeHeader('allow', ALLOW_HEADER);
 		res.writeHeader('content-type', 'text/plain');
-		endText(res, 'Method Not Allowed', headOnly);
+		endText(res, 'Method Not Allowed', headOnly, closeConnection);
 	});
 }
 
@@ -111,13 +105,41 @@ export function sendHandshakeRefusal(res, status) {
  * No HEAD flag: a 413 answers a request body, which a HEAD never carries.
  *
  * @param {import('uWebSockets.js').HttpResponse} res
+ * @param {boolean} [closeConnection] close once written, so uWS does not
+ *   read and discard the refused remainder to reach a next request
  */
-export function send413(res) {
+export function send413(res, closeConnection = false) {
 	res.cork(() => {
 		res.writeStatus('413 Content Too Large');
 		res.writeHeader('content-type', 'text/plain');
-		res.end('Content Too Large');
+		res.end('Content Too Large', closeConnection);
 	});
+}
+
+/**
+ * Does this request frame a body that still has bytes to come? Framing was
+ * validated where the headers were collected: a Transfer-Encoding is chunked,
+ * and a Content-Length is digits.
+ *
+ * @param {Record<string, string>} headers
+ * @returns {boolean}
+ */
+export function declaresBody(headers) {
+	return headers['transfer-encoding'] !== undefined || parseInt(headers['content-length'], 10) > 0;
+}
+
+/**
+ * The same question asked of the native request, for a refusal written before
+ * the headers are collected: it closes the connection when a body is coming,
+ * so uWS does not read and discard that body to reach a next request. uWS
+ * frames a request as chunked for any nonempty Transfer-Encoding, and only
+ * refusals read these two headers.
+ *
+ * @param {import('uWebSockets.js').HttpRequest} req
+ * @returns {boolean}
+ */
+export function requestDeclaresBody(req) {
+	return req.getHeader('transfer-encoding') !== '' || parseInt(req.getHeader('content-length'), 10) > 0;
 }
 
 /**
@@ -134,19 +156,38 @@ export function send413(res) {
  * waiting for them. With no length reported uWS emits neither Content-Length
  * nor Transfer-Encoding.
  *
+ * uWS.js takes the close flag only together with a length, so an answer that
+ * reports none cannot close the connection, and keeps it.
+ *
  * @param {import('uWebSockets.js').HttpResponse} res
  * @param {number} status
  * @param {string | null | undefined} declaredLength the response's own
  *   Content-Length header, when it carries one
  * @param {boolean} headOnly the request was a HEAD
+ * @param {boolean} [closeConnection]
  */
-export function endBodyless(res, status, declaredLength, headOnly) {
+export function endBodyless(res, status, declaredLength, headOnly, closeConnection = false) {
 	if (status === 204) res.endWithoutBody();
 	else if (status === 304 || headOnly) {
 		const length = declaredLength ? parseInt(declaredLength, 10) : NaN;
-		if (Number.isSafeInteger(length) && length >= 0) res.endWithoutBody(length);
+		if (Number.isSafeInteger(length) && length >= 0) res.endWithoutBody(length, closeConnection);
 		else res.endWithoutBody();
-	} else res.endWithoutBody(0);
+	} else res.endWithoutBody(0, closeConnection);
+}
+
+/**
+ * Whether endBodyless can carry the close flag for this answer to a request
+ * other than HEAD: only when it reports a length (see there). A HEAD never
+ * has a body to close behind.
+ *
+ * @param {number} status
+ * @param {string | null | undefined} declaredLength
+ */
+export function bodylessCanClose(status, declaredLength) {
+	if (status === 204) return false;
+	if (status !== 304) return true;
+	const length = declaredLength ? parseInt(declaredLength, 10) : NaN;
+	return Number.isSafeInteger(length) && length >= 0;
 }
 
 /**
@@ -165,12 +206,13 @@ export function assertResponseStatus(status) {
  * @param {import('uWebSockets.js').HttpResponse} res
  * @param {string} [requestId]
  * @param {boolean} [headOnly]
+ * @param {boolean} [closeConnection]
  */
-export function send500(res, requestId, headOnly = false) {
+export function send500(res, requestId, headOnly = false, closeConnection = false) {
 	res.cork(() => {
 		res.writeStatus('500 Internal Server Error');
 		res.writeHeader('content-type', 'text/plain');
 		if (requestId) res.writeHeader('x-request-id', requestId);
-		endText(res, 'Internal Server Error', headOnly);
+		endText(res, 'Internal Server Error', headOnly, closeConnection);
 	});
 }

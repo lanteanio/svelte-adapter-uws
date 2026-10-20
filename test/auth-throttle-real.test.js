@@ -7,6 +7,7 @@
 // back in the same second.
 
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import net from 'node:net';
 import { hasUWS, startRealRuntime } from './helpers/real-runtime.js';
 
 const describeUWS = hasUWS ? describe : describe.skip;
@@ -28,5 +29,29 @@ describeUWS('auth preflight rate limit on the built runtime', () => {
 		expect(Number.isInteger(retryAfter)).toBe(true);
 		expect(retryAfter).toBeGreaterThanOrEqual(10);
 		expect(retryAfter).toBeLessThan(10 + 6);
+	});
+
+	// A refusal answered before any body is read closes only a connection with
+	// a body coming.
+	it.each([
+		['with a chunked body', 'Transfer-Encoding: chunked\r\n\r\n4000\r\n' + 'a'.repeat(0x4000) + '\r\n', true],
+		['without a body', '\r\n', false]
+	])('closes behind a refusal %s only when a body is coming', async (_case, rest, closes) => {
+		// Run alone too: spend the budget first.
+		for (let i = 0; i < 40; i++) {
+			if ((await fetch(`${server.httpUrl}/__ws/auth`, { method: 'POST' })).status === 429) break;
+		}
+		const result = await new Promise((resolve) => {
+			let text = '';
+			const socket = net.connect(server.port, '127.0.0.1', () => {
+				socket.write(`POST /__ws/auth HTTP/1.1\r\nHost: 127.0.0.1:${server.port}\r\n` + rest);
+			});
+			const timer = setTimeout(() => { socket.destroy(); resolve({ text, closed: false }); }, 500);
+			socket.on('data', (data) => { text += data.toString('latin1'); });
+			socket.on('error', () => {});
+			socket.on('close', () => { clearTimeout(timer); resolve({ text, closed: true }); });
+		});
+		expect(result.text.slice(9, 12)).toBe('429');
+		expect(result.closed).toBe(closes);
 	});
 });

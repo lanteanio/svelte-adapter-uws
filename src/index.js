@@ -8,6 +8,7 @@ import commonjs from '@rollup/plugin-commonjs';
 import json from '@rollup/plugin-json';
 import { normalizeStaticCacheControl, normalizeStaticHeaders } from './build-config.js';
 import { listExcludedDotPaths } from './static-scan.js';
+import { normalizeBodyLimits, serializeBodyLimits } from './runtime/utils/body-limits.js';
 import {
 	assertWireSubscribeAuthorization,
 	assertProtectiveNumber,
@@ -101,7 +102,7 @@ export const KNOWN_WEBSOCKET_OPTION_KEYS = new Set([
 export const KNOWN_ADAPTER_OPTION_KEYS = new Set([
 	'out', 'precompress', 'envPrefix', 'healthCheckPath', 'readinessCheckPath',
 	'tracing', 'staticHeaders', 'staticCacheControl', 'staticDotfiles', 'websocket',
-	'warmup'
+	'warmup', 'bodyLimits'
 ]);
 
 /**
@@ -663,6 +664,7 @@ export default function (opts = {}) {
 	// build work. The reserved-key warning needs builder.log, so it is emitted
 	// inside adapt(); the throw-on-bad-shape path runs here at factory time.
 	const staticHeadersResult = normalizeStaticHeaders(opts.staticHeaders);
+	const bodyLimits = normalizeBodyLimits(opts.bodyLimits);
 	const staticCacheControl = normalizeStaticCacheControl(opts.staticCacheControl);
 
 	if (opts.staticDotfiles !== undefined && typeof opts.staticDotfiles !== 'boolean') {
@@ -1295,6 +1297,7 @@ export default function (opts = {}) {
 					WS_ENABLED: JSON.stringify(!!websocket),
 					WS_PATH: JSON.stringify(wsPath),
 					WS_OPTIONS: JSON.stringify(wsOpts),
+					BODY_LIMIT_RULES: serializeBodyLimits(bodyLimits),
 					WS_AUTH_PATH: JSON.stringify(wsAuthPath),
 					HEALTH_CHECK_PATH: JSON.stringify(healthCheckPath),
 					READINESS_CHECK_PATH: JSON.stringify(readinessCheckPath),
