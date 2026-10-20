@@ -43,10 +43,10 @@ describe('the cluster relay refuses a frame too large to carry', () => {
 		// reason this call can return without throwing.
 		//
 		// The entry shape is the PRODUCTION shape: platform.publishBatched relays
-		// `{ topic, env, seq }`, with the envelope under `env`. The first version
-		// of this file invented `envelope` here, and the ceiling read the same
-		// invented field - so the suite was green while every clustered
-		// publishBatched crashed on the real shape.
+		// `{ topic, env, seq }`, with the envelope under `env`. An invented field
+		// here, read by a ceiling that used the same invented field, would keep
+		// the suite green while every clustered publishBatched crashed on the
+		// real shape.
 		relayBatched([{ topic: 'room', env: 'x'.repeat(4096), seq: null }], false);
 
 		expect(refusals).toEqual([['batched', 'room', 4096, 1024]]);

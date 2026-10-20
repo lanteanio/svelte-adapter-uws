@@ -17,26 +17,23 @@
 //   - the same decision was spelled `isNew` in one file and `!subs.has(topic)`
 //     in another, which is how it drifted unnoticed in the first place.
 //
-// WHY EVERYTHING HERE RESOLVES THROUGH THE AST AND THE IMPORT BINDING. This
-// file has been defeated twice by adversarial review, and the second time was
-// worse than the first:
+// WHY EVERYTHING HERE RESOLVES THROUGH THE AST AND THE IMPORT BINDING. Each
+// weaker form of this check has a cheap way to pass while a surface computes
+// its own answer:
 //
-//   v1 asserted a surface merely CONTAINED a call to each predicate. One call
-//   in the single lane satisfied it while three other lanes had none.
+//   - Asserting that a surface merely CONTAINS a call to each predicate passes
+//     when one lane calls it and three other lanes do not.
 //
-//   v2 scanned lines for a list of known inline spellings. Wrapping any
-//   expression across two lines evaded every pattern at once - and these call
-//   sites sit at eight tabs of indentation, so wrapping is the NATURAL
-//   formatting, not a contrivance. One pattern could never fire at any of the
-//   three sites it was written for.
+//   - Scanning lines for known inline spellings misses any expression wrapped
+//     across two lines - and these call sites sit at eight tabs of
+//     indentation, so wrapping is the NATURAL formatting, not a contrivance.
 //
-//   v3 (AST rules, but text everywhere else) was defeated in minutes: the
-//   import check was `src.includes('subscribe-policy.js')`, which a COMMENT
-//   satisfies, and the call counts were `src.split(fn).length - 1`, which
-//   comments and dead code satisfy. A reviewer deleted the import from
-//   `src/vite.js`, gave the dev surface its own local copies of all five
-//   predicates, left one comment mentioning the path, and every oracle in the
-//   project stayed green. That is the pre-extraction state exactly.
+//   - Text checks next to AST rules pass on comments and dead code: an import
+//     check of `src.includes('subscribe-policy.js')` is satisfied by a
+//     COMMENT, and a call count of `src.split(fn).length - 1` by comments and
+//     dead code. Deleting the import from `src/vite.js`, giving the dev
+//     surface local copies of all five predicates and leaving one comment
+//     that mentions the path would keep every such oracle green.
 //
 // So: a call counts only when the callee RESOLVES TO THE IMPORT. A surface must
 // import the policy through a real ImportDeclaration, unaliased, and may not
@@ -1132,7 +1129,7 @@ describe('every socket surface routes its subscribe decisions through the shared
 			expect(
 				importing.length,
 				`${label} must have an ImportDeclaration from subscribe-policy.js in one of ${files.join(', ')} - ` +
-				'a mention in a comment is not an import, and that is exactly how this check was defeated before'
+				'a mention in a comment is not an import'
 			).toBeGreaterThan(0);
 
 			// Aliasing would put every name-keyed rule below out of reach.
@@ -1144,8 +1141,8 @@ describe('every socket surface routes its subscribe decisions through the shared
 
 		it(`${label} does not redeclare a policy name in any binding position`, () => {
 			// A local `function exceedsSubscriptionCap(...)` would satisfy every
-			// call count while the real decision never runs. This is the shape a
-			// reviewer used to give the dev surface private copies of all five.
+			// call count while the real decision never runs, which is what a
+			// surface with private copies of all five would look like.
 			for (const f of files) {
 				const { locals } = ast(f);
 				const shadowed = POLICY_NAMES.filter((n) => locals.has(n));
@@ -1239,12 +1236,10 @@ describe('every socket surface routes its subscribe decisions through the shared
 
 	// The enrolment machinery is the revocation guard rather than a policy
 	// decision, so it is counted by name across the surface's files. These are
-	// the REAL counts, asserted as EQUALITY: the previous global minimum of 11
-	// carried two of slack on production and testing, and a reviewer deleted the
-	// batch lane's revocation guard outright while this file stayed green; a
-	// floor also stays green when a NEW enroller appears without its own
-	// settle discipline, which is precisely how the observer lane in
-	// ws-symbols.js shipped without the held seed or a denial-exit reading. An
+	// the REAL counts, asserted as EQUALITY: a global minimum leaves slack, so
+	// a lane's revocation guard can be deleted outright while this file stays
+	// green, and a floor also stays green when a NEW enroller appears without
+	// its own settle discipline (the held seed and the denial-exit reading). An
 	// exact count forces every added or removed call site through this table.
 	// The held-at-landing branches settle through settleHeldSubscribe - the
 	// plain settle cannot read the membership's provenance there - and the
@@ -1477,9 +1472,9 @@ describe('no surface re-derives a decision the policy owns', () => {
 	// computing the answer itself, whatever the spelling - `>=`, `> max - 1`,
 	// operands swapped, a hoisted local, or wrapped across lines.
 	//
-	// Note `max:` specifically, not "anywhere inside the call": the previous
-	// version exempted any node nested in an argument, which let a reviewer
-	// smuggle the whole comparison in as a different property -
+	// Note `max:` specifically, not "anywhere inside the call": exempting any
+	// node nested in an argument would admit the whole comparison as a
+	// different property -
 	// `exceedsSubscriptionCap({ held: subs.size >= MAX_..., size: 0, max: 1 })`.
 	for (const file of CAP_DECISION_FILES) {
 		it(`${file} reads the subscription cap only as exceedsSubscriptionCap's max`, () => {

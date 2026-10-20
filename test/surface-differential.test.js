@@ -743,10 +743,10 @@ describe('the three socket surfaces answer identically', () => {
 
 	// Guard for the harness. Without the native binding this suite silently
 	// becomes a testing-vs-dev comparison and stops covering the runtime that
-	// actually ships. The previous version of this check tried to say so through
-	// the assertion MESSAGE, which vitest never prints on a pass - so it reported
-	// green while production was absent, under a name asserting the opposite.
-	// A conditional skip is visible in the reporter; a passing test is not.
+	// actually ships. An assertion MESSAGE cannot say so, because vitest never
+	// prints it on a pass - the check would report green while production was
+	// absent, under a name asserting the opposite. A conditional skip is
+	// visible in the reporter; a passing test is not.
 	const itProd = hasUWS ? it : it.skip;
 	itProd('runs production, not just the two in-process surfaces', () => {
 		expect(

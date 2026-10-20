@@ -7,8 +7,7 @@
 // second entry additionally carries repair guidance, and guidance is exactly
 // what a counting gate cannot judge: advice that names a return shape the
 // normalization does not honor would disarm authorization while reading as a
-// fix. The array case below exists because the entry used to give precisely
-// that advice.
+// fix. The array case below pins that the entry never gives that advice.
 //
 // Real runtime, real socket: src/testing.js reimplements this path by hand and
 // does not emit the operational events at all. The fixture variant exports

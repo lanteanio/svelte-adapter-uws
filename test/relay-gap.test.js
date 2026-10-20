@@ -744,8 +744,8 @@ describe('the detector is actually wired into the runtime', () => {
 	 * The nearest enclosing function of a node, plus whether that function is
 	 * REACHABLE - exported, or referenced by name somewhere else in the file.
 	 * A call parked inside a function nobody calls satisfies a presence check
-	 * while never running, which is how the first version of these guards was
-	 * defeated by moving the wiring into a dead `__neverCalled()`.
+	 * while never running, for example wiring moved into a dead
+	 * `__neverCalled()`.
 	 */
 	function enclosing(ancestors, src) {
 		for (let i = ancestors.length - 1; i >= 0; i--) {

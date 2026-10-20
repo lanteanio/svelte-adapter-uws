@@ -245,9 +245,9 @@ describeMaybe('index-time exclusion (built runtime)', () => {
 	it('states the carve-out the same way on every surface that documents it', () => {
 		// Fixing this per surface is what let surfaces be missed, so this does not
 		// hold a hand-written list either - a list is the same defect one level up.
-		// The first version named four files and called itself every-surface while
-		// the released consumer entry and its generated page still promised the
-		// whole tree. The inventory now comes from the tree.
+		// A named file list can call itself every-surface while a consumer entry
+		// and its generated page still promise the whole tree, so the inventory
+		// comes from the tree.
 		const root = fileURLToPath(new URL('..', import.meta.url));
 		const tracked = execFileSync('git', ['ls-files', '*.md', '*.ts', '*.js'], {
 			cwd: root, encoding: 'utf8', maxBuffer: 1 << 24

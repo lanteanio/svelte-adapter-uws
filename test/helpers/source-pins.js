@@ -592,10 +592,10 @@ function ancestryAt(program, index) {
  * when it does.
  *
  * TWO QUESTIONS, both answered from the parse rather than from the text of the
- * line above. Line equality alone was defeated three times running, each time
- * by a neutralization one line long: a wrapper on the previous line, a ternary
- * whose `:` looked like a label, a jump above it, a `false &&` opening a block.
- * Reading what is AROUND a line cannot settle those; reading the tree can.
+ * line above. Line equality alone is beaten by a neutralization one line
+ * long: a wrapper on the previous line, a ternary whose `:` looks like a
+ * label, a jump above it, a `false &&` opening a block. Reading what is AROUND
+ * a line cannot settle those; reading the tree can.
  *
  * 1. STANDS ON ITS OWN. The pinned statement's parent must be a statement list
  *    - a block, a program, a class static block, a switch case. A statement

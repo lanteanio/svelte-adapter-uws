@@ -1,10 +1,9 @@
 // Generated build output must never enter the committable set.
 //
-// Kit's output was ignored by two PATH-SPECIFIC rules, so the moment a third
-// fixture app was added it committed 84 build artifacts and the only thing
-// standing between that and a release was a reviewer noticing by eye. The
-// ignore rule is now about the DIRECTORY rather than the two places that
-// happened to exist when it was written, and this is the guard that says so -
+// A PATH-SPECIFIC ignore rule for Kit's output covers only the fixture apps
+// that existed when it was written; a new fixture app would commit its whole
+// build and nothing but a person reading the diff would notice. The ignore
+// rule is about the DIRECTORY instead, and this is the guard that says so -
 // because the next fixture will be added by someone who never read that rule.
 
 import { execFileSync } from 'node:child_process';

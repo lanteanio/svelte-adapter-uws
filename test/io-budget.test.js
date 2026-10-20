@@ -1547,10 +1547,10 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// steady-state read. No byte of any frame is read, allocated or copied, and
 	// no copy primitive entered the graph.
 	//
-	// Re-pinned for the reclamation's own repair, which moved WHERE the decision
-	// to surrender a ceiling is taken rather than adding work. Eviction is now
-	// gated on the ledger being full, not on a sweep having reported the ledger
-	// clean; the sweep's finding became a time horizon, recorded from the
+	// Re-pinned for gating eviction on a full ledger, which moves WHERE the
+	// decision to surrender a ceiling is taken rather than adding work. Eviction
+	// is gated on the ledger being full, not on a sweep having reported the
+	// ledger clean; the sweep's result is a time horizon, recorded from the
 	// smallest window expiry a completed pass saw, and read as a comparison
 	// against the clock. The insert that arrives at the bound may walk a full
 	// pass for a lapsed window rather than take a live one - the same cursor,

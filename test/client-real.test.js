@@ -569,8 +569,8 @@ describe('client.js (real module)', () => {
 		// PROTOCOL.md 1.3 documents the client cap as 1 MiB "in either
 		// encoding". A JS string's length is UTF-16 code units, which
 		// understates UTF-8 by up to 3x on non-ASCII text, so a code-unit cap
-		// admitted ~3 MB CJK payloads straight into JSON.parse - the blocking
-		// the guard exists to prevent, defeated exactly where it is worst.
+		// would admit ~3 MB CJK payloads straight into JSON.parse - the blocking
+		// the guard exists to prevent, exactly where it is worst.
 		// Expected sizes here are computed with TextEncoder, an encoder
 		// independent of the client's counting loop, so the two cannot agree
 		// by construction.
