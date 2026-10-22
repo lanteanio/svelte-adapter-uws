@@ -161,19 +161,22 @@ const surfaces = [
 		file: new URL('../src/runtime/handler.js', import.meta.url),
 		ingressWork: 'runIngressApplicationWork',
 		gameWork: 'runGameApplicationWork',
-		hookBoundaries: 2
+		hookBoundaries: 2,
+		selfDeferrals: 0
 	},
 	{
 		file: new URL('../src/testing.js', import.meta.url),
 		ingressWork: 'runIngressApplicationWorkT',
 		gameWork: 'runGameApplicationWorkT',
-		hookBoundaries: 1
+		hookBoundaries: 1,
+		selfDeferrals: 1
 	},
 	{
 		file: new URL('../src/vite.js', import.meta.url),
 		ingressWork: 'runIngressApplicationWorkV',
 		gameWork: 'runGameApplicationWorkV',
-		hookBoundaries: 1
+		hookBoundaries: 1,
+		selfDeferrals: 1
 	}
 ];
 
@@ -182,7 +185,7 @@ function occurrences(source, pattern) {
 }
 
 describe('application-message admission containment', () => {
-	it.each(surfaces)('enumerates every application dispatch sink in $file', ({ file, ingressWork, gameWork, hookBoundaries }) => {
+	it.each(surfaces)('enumerates every application dispatch sink in $file', ({ file, ingressWork, gameWork, hookBoundaries, selfDeferrals }) => {
 		const source = readFileSync(file, 'utf8');
 		const ingressStart = source.indexOf(`const ${ingressWork}`);
 		const ingressDefinition = source.slice(ingressStart, source.indexOf(';', ingressStart) + 1);
@@ -193,7 +196,13 @@ describe('application-message admission containment', () => {
 		// hook. Exactly one ingress/game sink per surface prevents a new bypass
 		// from being added without extending this explicit manifest.
 		expect(occurrences(source, /\bdispatchIngressFrame\(/g)).toBe(1);
-		expect(occurrences(source, /\.publishGame\(/g)).toBe(1);
+		// A platform defined in this file re-enters its own publishGame once
+		// while a delivery authorization decision is pending. That deferral is
+		// not a dispatch sink, so it is pinned on its own and kept out of the
+		// sink count. The production platform lives in handler/platform.js.
+		const selfDeferral = /^\t\tpublishGame\(senderWs, topic, event, data, id\) \{\n\t\t\tif \(deliveryAuthorization\.deciding\) \{\n\t\t\t\tdeliveryAuthorization\.deferOperation\(\(\) => platform\.publishGame\(senderWs, topic, event, data, id\)\);\n/gm;
+		expect(occurrences(source, selfDeferral)).toBe(selfDeferrals);
+		expect(occurrences(source, /\.publishGame\(/g) - occurrences(source, selfDeferral)).toBe(1);
 		expect(occurrences(source, /await runAdmittedMessageHook\(/g)).toBe(hookBoundaries);
 		expect(ingressDefinition).toContain('dispatchIngressFrame(');
 		expect(gameDefinition).toContain('.publishGame(');
