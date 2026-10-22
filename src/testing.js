@@ -2306,10 +2306,10 @@ export async function createTestServer(options = {}) {
 			if (deliveryAuthorization.deciding) {
 
 				const captured = messages.map((message) => {
-					const options = message.options;
-					const captured = options == null ? options : { seq: options.seq, relay: options.relay, compress: options.compress, jitterMs: options.jitterMs };
-					assertStampableSeq(captured?.seq);
-					return { topic: message.topic, event: message.event, data: message.data, options: captured };
+					const given = message.options;
+					const snapshot = given == null ? given : { seq: given.seq, relay: given.relay, compress: given.compress, jitterMs: given.jitterMs };
+					assertStampableSeq(snapshot?.seq);
+					return { topic: message.topic, event: message.event, data: message.data, options: snapshot };
 				});
 				deliveryAuthorization.deferOperation(() => platform.batch(captured));
 				return captured.map((message) => app.numSubscribers(message.topic) > 0);
@@ -2334,12 +2334,12 @@ export async function createTestServer(options = {}) {
 				if (!Array.isArray(messages) || messages.length === 0) return;
 				messages = collapseByCoalesceKey(messages);
 				const captured = messages.map((message) => {
-					const options = message.options;
-					const captured = options == null ? options : { seq: options.seq, relay: options.relay, compress: options.compress, jitterMs: options.jitterMs };
-					assertStampableSeq(captured?.seq);
-					return { topic: message.topic, event: message.event, data: message.data, options: captured };
+					const given = message.options;
+					const snapshot = given == null ? given : { seq: given.seq, relay: given.relay, compress: given.compress, jitterMs: given.jitterMs };
+					assertStampableSeq(snapshot?.seq);
+					return { topic: message.topic, event: message.event, data: message.data, options: snapshot };
 				});
-				deliveryAuthorization.deferOperation(() => platform.publishBatched(captured));
+				deliveryAuthorization.deferOperation(() => platform.publishBatched(captured, options));
 				return ;
 			}
 			const operation = deliveryAuthorization.begin();
