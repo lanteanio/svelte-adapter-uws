@@ -7,6 +7,7 @@ import { existsSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { validateHeaderValue } from 'node:http';
 import { authRequestBody } from './vite-request-body.js';
+import { bodylessCanClose, declaresBody } from './runtime/handler/http-helpers.js';
 import { parseCookies, createCookies } from './runtime/cookies.js';
 import { parse_origin, esc, isValidWireTopic, createScopedTopic, createTopicHelperCache, resolveRequestId, completeEnvelope, completeGameEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, drainCoalesced, nextTopicSeq, stampSeq, resolveEntrySeq, resolveSendSeq, throwInvalidSeq, createHlc, processEpoch, topicEpochValue, mintTopicEpoch, isAuthOriginAccepted, isOriginAllowed, assert, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_STATS, WS_PLATFORM, CARRY_REQUEST_ID, WS_CAPS, WS_ATTRIBUTION, WS_LEASE, WS_CONTROL_BUDGET, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, PUBLISH_WARN_DEDUP_MAX } from './runtime/utils.js';
 import { createLeaseState, leaseGrantFrame, leaseReportedSaturation, controlFrameTooLargeFrame, DEFAULT_GRANT } from './runtime/wire.js';
@@ -2663,18 +2664,53 @@ export default function uws(options = {}) {
 
 				const overHttp2 = req.httpVersionMajor >= 2;
 				const AUTH_BODY_LIMIT = 64 * 1024;
+				// Closing the connection behind an answer is HTTP/1.1's to say;
+				// over HTTP/2 the answer ends the stream and the rest is drained.
+				/** @param {boolean} close */
+				const closeBehind = (close) => {
+					if (close && !overHttp2) res.setHeader('connection', 'close');
+				};
+				// A refused body closes the connection behind its answer, so
+				// node does not read and discard the rest to reach a next request.
 				const answerOversized = () => {
 					res.statusCode = 413;
 					if (!overHttp2) res.statusMessage = 'Content Too Large';
 					res.setHeader('content-type', 'text/plain');
+					closeBehind(true);
 					res.end('Content Too Large');
 				};
-				if (parseInt(headers['content-length'], 10) > AUTH_BODY_LIMIT) {
+				const declaredLength = parseInt(headers['content-length'], 10);
+				if (declaredLength > AUTH_BODY_LIMIT) {
 					answerOversized();
 					req.resume();
 					return;
 				}
-				const input = authRequestBody(req, AUTH_BODY_LIMIT);
+				// As production, a request that frames no body gets no reader.
+				const carriesBody = overHttp2
+					? !/** @type {import('node:http2').Http2ServerRequest} */ (req).stream?.endAfterHeaders
+					: declaresBody(headers);
+				const input = carriesBody
+					? authRequestBody(req, AUTH_BODY_LIMIT, {
+						declared: declaredLength >= 0,
+						// The budget is the transport's, as in production: the 413
+						// goes out whatever the hook is doing, unless an answer
+						// already has.
+						refuse: () => { if (!res.headersSent && !res.destroyed) answerOversized(); },
+						close: () => { res.destroy(); }
+					})
+					: null;
+				// Settle the body for the answer about to be written: false or
+				// true for whether that answer closes the connection, null when
+				// it must not be written.
+				/**
+				 * @param {boolean} canClose
+				 * @returns {Promise<boolean | null>}
+				 */
+				const settleBody = async (canClose) => {
+					const settled = input === null ? false : input.answer(canClose);
+					const close = settled === false ? false : await settled;
+					return close === null || req.aborted || res.destroyed || res.headersSent ? null : close;
+				};
 
 				// A host that passed the check above can still be one the URL
 				// parser refuses, as production answers it.
@@ -2687,14 +2723,17 @@ export default function uws(options = {}) {
 					request = new Request(origin + url, {
 						method: 'POST',
 						headers,
-						body: input.body,
+						body: input?.body,
 						// @ts-expect-error
 						duplex: 'half'
 					});
 				} catch {
-					input.discard();
+					const close = await settleBody(true);
+					input?.release();
+					if (close === null) return;
 					res.statusCode = 400;
 					res.setHeader('content-type', 'text/plain');
+					closeBehind(close);
 					res.end('Bad Request');
 					return;
 				}
@@ -2726,8 +2765,11 @@ export default function uws(options = {}) {
 					const result = await Promise.resolve(userHandlers.authenticate(event));
 
 					if (result === false) {
+						const close = await settleBody(true);
+						if (close === null) return;
 						res.statusCode = 401;
 						res.setHeader('content-type', 'text/plain');
+						closeBehind(close);
 						res.end('Unauthorized');
 						return;
 					}
@@ -2768,11 +2810,14 @@ export default function uws(options = {}) {
 							for (const [hk, hv] of outHeaders) validateHeaderValue(hk, hv);
 							for (const cookie of outCookies) validateHeaderValue('set-cookie', cookie);
 						}
+						const close = await settleBody(buf !== null || bodylessCanClose(result.status, result.headers.get('content-length')));
+						if (close === null) return;
 						// Over HTTP/2 the setter refuses 600-999 before storing it.
 						res.statusCode = result.status;
 						writing = true;
 						for (const [hk, hv] of outHeaders) res.setHeader(hk, hv);
 						if (outCookies.length > 0) res.setHeader('set-cookie', outCookies);
+						closeBehind(close);
 						if (buf !== null) res.end(buf);
 						else res.end();
 						return;
@@ -2782,13 +2827,17 @@ export default function uws(options = {}) {
 					if (!overHttp2) {
 						for (const cookie of outCookies) validateHeaderValue('set-cookie', cookie);
 					}
+					// No answer leaves a body behind it, and a 204 cannot carry the
+					// close, as production's cannot: it waits for the rest.
+					if ((await settleBody(false)) === null) return;
 					res.statusCode = 204;
 					writing = true;
 					if (outCookies.length > 0) res.setHeader('set-cookie', outCookies);
 					res.end();
 				} catch (err) {
 					if (req.aborted || res.destroyed) return;
-					if (input.isTooLargeError(err) && !writing) { answerOversized(); return; }
+					// A body over its budget was answered 413 as it went over.
+					if (input?.refused) return;
 					// Same event and echo as the production endpoint: a
 					// developer verifying correlation under `vite dev` must
 					// see the id and the structured record, not dev-only
@@ -2806,12 +2855,15 @@ export default function uws(options = {}) {
 						res.destroy();
 						return;
 					}
+					const close = await settleBody(true);
+					if (close === null) return;
 					res.statusCode = 500;
 					res.setHeader('content-type', 'text/plain');
 					if (authRequestId) res.setHeader('x-request-id', authRequestId);
+					closeBehind(close);
 					res.end('Internal Server Error');
 				} finally {
-					input.discard();
+					input?.release();
 				}
 			});
 

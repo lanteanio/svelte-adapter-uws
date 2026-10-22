@@ -226,6 +226,42 @@ function postBody(port, size, sent = size, headers = { 'x-requested-with': 'XMLH
 }
 
 /**
+ * An auth POST over HTTP/1.1 declaring a body of `size` bytes that sends the
+ * first `first` of them, holds back the rest for `holdMs`, then sends it. It
+ * reports whether an answer came while the rest was held back.
+ *
+ * @param {number} port
+ * @param {number} size
+ * @param {number} first
+ * @param {number} holdMs
+ */
+function postHeld(port, size, first, holdMs) {
+	return new Promise((resolve, reject) => {
+		let restSent = false;
+		let answeredEarly = false;
+		const req = httpRequest({
+			host: '127.0.0.1',
+			port,
+			path: '/__ws/auth',
+			method: 'POST',
+			headers: { 'x-requested-with': 'XMLHttpRequest', 'content-length': String(size) }
+		}, (res) => {
+			answeredEarly = !restSent;
+			res.resume();
+			res.once('end', () => resolve({ status: res.statusCode, answeredEarly }));
+		});
+		req.once('error', reject);
+		req.setTimeout(holdMs + 5000, () => { req.destroy(); reject(new Error('Auth response timed out')); });
+		req.write('x'.repeat(first));
+		setTimeout(() => {
+			if (answeredEarly) return;
+			restSent = true;
+			req.end('x'.repeat(size - first));
+		}, holdMs);
+	});
+}
+
+/**
  * An auth POST over HTTP/1.1 whose body of `size` bytes goes out chunked, with
  * no declared length, optionally asking the fixture's hook to read it.
  *
@@ -384,6 +420,7 @@ for (const surface of SURFACES) {
 			expect(over.statusMessage).toBe('Content Too Large');
 			expect(over.headers['content-type']).toBe('text/plain');
 			expect(over.body).toBe('Content Too Large');
+			expect(over.headers.connection).toBe('close');
 			expect((await postBody(server.port, 64 * 1024)).status).toBe(204);
 		});
 
@@ -397,14 +434,16 @@ for (const surface of SURFACES) {
 			expect(within.headers['x-body-length']).toBe('1024');
 		});
 
-		it('answers without reading an undeclared body past 64 KiB', async () => {
+		it('counts the bytes of an undeclared body the hook does not read, and refuses one past 64 KiB', async () => {
 			const res = await postChunked(server.port, 70 * 1024, false);
-			expect(res.status).toBe(204);
-			expect(res.headers['x-body-length']).toBeUndefined();
+			expect(res.status).toBe(413);
+			expect(res.body).toBe('Content Too Large');
+			expect(res.headers.connection).toBe('close');
 		});
 
-		it('answers an ignored body before the client finishes sending a permitted declared length', async () => {
-			const res = await postBody(server.port, 64 * 1024, 10);
+		it('holds the answer to an ignored declared body until the rest of it arrives', async () => {
+			const res = await postHeld(server.port, 64 * 1024, 10, 300);
+			expect(res.answeredEarly).toBe(false);
 			expect(res.status).toBe(204);
 		});
 
@@ -858,16 +897,16 @@ describe('the dev auth lane\'s body read', () => {
 		expect(calls).toBe(1);
 	});
 
-	it('refuses a declared body past 64 KiB before the hook and permits an ignored chunked body', async () => {
+	it('refuses a declared body past 64 KiB before the hook, and an ignored chunked one as it crosses the budget', async () => {
 		release();
 		const before = calls;
 		expect((await postBody(server.port, 64 * 1024 + 1)).status).toBe(413);
 		expect(calls).toBe(before);
-		expect((await postChunked(server.port, 70 * 1024, false)).status).toBe(204);
+		expect((await postChunked(server.port, 70 * 1024, false)).status).toBe(413);
 		expect(calls).toBe(before + 1);
 	});
 
-	it('drains an ignored body past 64 KiB over HTTP/2 after answering', async () => {
+	it('refuses an ignored HTTP/2 body as it crosses 64 KiB', async () => {
 		release();
 		const before = calls;
 		const res = await h2Exchange(server.h2Port, {
@@ -876,7 +915,8 @@ describe('the dev auth lane\'s body read', () => {
 			':authority': `127.0.0.1:${server.h2Port}`,
 			'x-requested-with': 'XMLHttpRequest'
 		}, undefined, 'x'.repeat(4 * 1024 * 1024));
-		expect(res.status).toBe(204);
+		expect(res.status).toBe(413);
+		expect(res.body).toBe('Content Too Large');
 		await new Promise((resolve) => setTimeout(resolve, 100));
 		expect(calls).toBe(before + 1);
 	});
@@ -955,7 +995,7 @@ describe('the dev auth request stream', () => {
 		expect(next.headers['x-body-length']).toBe('9');
 	});
 
-	it('answers an ignored HTTP/2 body before its declared length has arrived', async () => {
+	it('holds the answer to an ignored HTTP/2 body until its declared length has arrived', async () => {
 		const session = http2Connect(`http://127.0.0.1:${server.h2Port}`);
 		session.on('error', () => {});
 		const stream = session.request({
@@ -964,8 +1004,12 @@ describe('the dev auth request stream', () => {
 		});
 		stream.on('error', () => {});
 		try {
-			const response = new Promise((resolve) => stream.once('response', resolve));
+			let answered = false;
+			const response = new Promise((resolve) => stream.once('response', (headers) => { answered = true; resolve(headers); }));
 			stream.write('partial');
+			await new Promise((resolve) => setTimeout(resolve, 300));
+			expect(answered).toBe(false);
+			stream.end('x'.repeat(64 * 1024 - 'partial'.length));
 			expect((await response)[':status']).toBe(204);
 		} finally { session.destroy(); }
 	});
