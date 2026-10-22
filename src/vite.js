@@ -2422,16 +2422,20 @@ export default function uws(options = {}) {
 
 			// Vite installs CORS before configureServer. Insert a refusal-only
 			// guard ahead of it through Connect's stack so auth preflights cannot
-			// be approved by the application's broader CORS policy. Other paths
-			// and methods keep the existing middleware order.
+			// be approved by the application's broader CORS policy. A target on
+			// the auth path with a fragment is refused here too, as production
+			// refuses it, ahead of Vite's own bare 400 for one. Other paths and
+			// methods keep the existing middleware order. Either refusal closes
+			// the connection when a body is coming, as production's does.
 			const refuseAuthPreflight = (req, res, next) => {
-				if (req.method !== 'OPTIONS') return next();
 				const target = req.originalUrl || req.url || '';
-				if (target.split('?')[0] !== wsAuthPath) return next();
+				if (target.split(/[?#]/)[0] !== wsAuthPath) return next();
 				const invalid = invalidRequestTarget(target, undefined);
+				if (!invalid && req.method !== 'OPTIONS') return next();
 				res.statusCode = invalid ? 400 : 405;
 				if (!invalid) res.setHeader('allow', 'POST');
 				res.setHeader('content-type', 'text/plain');
+				if (req.httpVersionMajor < 2 && declaresBody(/** @type {Record<string, string>} */ (req.headers))) res.setHeader('connection', 'close');
 				req.resume();
 				res.end(invalid ? 'Bad Request' : 'Method Not Allowed');
 			};
@@ -2604,10 +2608,18 @@ export default function uws(options = {}) {
 				// in front of what remains after it strips the mount, so the URL
 				// built below would read that scheme into its host
 				// (`https://pinned.examplehttp//host`).
+				// A refusal before the body is read closes a connection that still
+				// has one coming, as production's does, so node does not read and
+				// discard that body to reach a next request. Over HTTP/2 the
+				// answer ends the stream.
+				const closeBehindRefusal = () => {
+					if (req.httpVersionMajor < 2 && declaresBody(/** @type {Record<string, string>} */ (req.headers))) res.setHeader('connection', 'close');
+				};
 				const authTarget = req.originalUrl || req.url || '';
 				if (invalidRequestTarget(authTarget, undefined) || authTarget[0] !== '/') {
 					res.statusCode = 400;
 					res.setHeader('content-type', 'text/plain');
+					closeBehindRefusal();
 					res.end('Bad Request');
 					return;
 				}
@@ -2624,6 +2636,7 @@ export default function uws(options = {}) {
 					res.statusCode = 405;
 					res.setHeader('allow', 'POST');
 					res.setHeader('content-type', 'text/plain');
+					closeBehindRefusal();
 					res.end('Method Not Allowed');
 					return;
 				}
@@ -2646,6 +2659,7 @@ export default function uws(options = {}) {
 				})) {
 					res.statusCode = 403;
 					res.setHeader('content-type', 'text/plain');
+					closeBehindRefusal();
 					res.end('Origin not allowed');
 					return;
 				}
@@ -2658,6 +2672,7 @@ export default function uws(options = {}) {
 				if (!PINNED_ORIGIN_V && invalidHost(headers['host'])) {
 					res.statusCode = 400;
 					res.setHeader('content-type', 'text/plain');
+					closeBehindRefusal();
 					res.end('Bad Request');
 					return;
 				}

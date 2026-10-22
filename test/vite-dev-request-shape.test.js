@@ -17,7 +17,12 @@ import { connect as http2Connect, constants as http2Constants, Http2ServerRespon
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { connect as netConnect } from 'node:net';
+import { once, EventEmitter } from 'node:events';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { WebSocket } from 'ws';
+import { variantOut } from './fixture/variants.js';
+import { authRequestBody } from '../src/vite-request-body.js';
 import { hasUWS, startRealRuntime } from './helpers/real-runtime.js';
 import { bootViteDev, APP_STATUS } from './helpers/vite-dev.js';
 import { findOpenssl, loopbackCertificate } from './helpers/openssl.js';
@@ -355,9 +360,158 @@ async function bootWithoutOrigin(options) {
 	}
 }
 
+/** The bound on an answer held for the rest of its body, on both surfaces. */
+const WAIT_LIMIT_MS = 10000;
+
+const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+// A macrotask, then a poll: an answer the server had written would have
+// reached a loopback client by now.
+const settleTurn = async () => { await new Promise((resolve) => setImmediate(resolve)); await pause(50); };
+
+/**
+ * @param {() => boolean} predicate
+ * @param {number} [ms]
+ */
+async function until(predicate, ms = 5000) {
+	const deadline = Date.now() + ms;
+	while (!predicate()) {
+		if (Date.now() > deadline) throw new Error('The condition was never met');
+		await pause(5);
+	}
+}
+
+/**
+ * A raw HTTP/1.1 connection, and what came back on it.
+ *
+ * @param {number} port
+ */
+async function wire(port) {
+	const socket = netConnect(port, '127.0.0.1');
+	const conn = { socket, text: '', closed: false };
+	socket.on('data', (data) => { conn.text += data.toString('latin1'); });
+	socket.on('error', () => {});
+	socket.on('close', () => { conn.closed = true; });
+	await once(socket, 'connect');
+	return conn;
+}
+
+/** @param {string} text */
+const headerBlock = (text) => text.slice(0, text.indexOf('\r\n\r\n'));
+
+/** @param {number} size */
+const chunk = (size) => size.toString(16) + '\r\n' + 'x'.repeat(size) + '\r\n';
+
+/**
+ * The runtime timer seam of the module graph a surface runs: timers of
+ * `ms` are held back for the case to fire, every other timer runs.
+ *
+ * @param {string} runtimeUrl
+ * @param {number} ms
+ * @param {(held: Set<{ fire: () => void }>) => Promise<void>} run
+ */
+async function withHeldTimers(runtimeUrl, ms, run) {
+	const runtime = await import(runtimeUrl);
+	/** @type {Set<{ fire: () => void }>} */
+	const held = new Set();
+	runtime.setRuntimeEnv({ timers: {
+		/**
+		 * @param {(...args: any[]) => void} callback
+		 * @param {number} delay
+		 * @param {...any} args
+		 */
+		set: (callback, delay, ...args) => {
+			if (delay !== ms) return setTimeout(callback, delay, ...args);
+			const timer = { fire: () => { held.delete(timer); callback(...args); } };
+			held.add(timer);
+			return timer;
+		},
+		/** @param {any} timer */
+		clear: (timer) => { if (!held.delete(timer)) clearTimeout(timer); }
+	} });
+	try { await run(held); } finally { runtime.resetRuntimeEnv(); }
+}
+
+/**
+ * Refusals of the auth endpoint answered before any body is read: the case,
+ * the request line, header fields beyond Host, and the status.
+ *
+ * @type {Array<[string, string, Record<string, string>, number]>}
+ */
+const REFUSALS = [
+	['a method other than POST', 'GET /__ws/auth', {}, 405],
+	['a preflight', 'OPTIONS /__ws/auth', { origin: 'https://other.example', 'access-control-request-method': 'POST' }, 405],
+	['a Host that is not an authority', 'POST /__ws/auth', { 'x-requested-with': 'XMLHttpRequest', host: 'a/other?' }, 400],
+	['a target with a fragment', 'POST /__ws/auth#x', { 'x-requested-with': 'XMLHttpRequest' }, 400]
+];
+
+/**
+ * A refusal answered before the body is read: with a body still coming,
+ * declared or chunked, it closes the connection; without one it keeps it.
+ *
+ * @param {number} port
+ * @param {string} line
+ * @param {Record<string, string>} extra
+ * @param {number} status
+ */
+async function expectRefusalCloses(port, line, extra, status) {
+	for (const framing of ['content-length: 5', 'transfer-encoding: chunked', null]) {
+		const conn = await wire(port);
+		try {
+			const fields = { host: `127.0.0.1:${port}`, ...extra };
+			const head = line + ' HTTP/1.1\r\n' + Object.entries(fields).map(([k, v]) => k + ': ' + v + '\r\n').join('') +
+				(framing === null ? '' : framing + '\r\n') + '\r\n';
+			// A body still on its way: only part of it is sent.
+			conn.socket.write(head + (framing === null ? '' : framing.startsWith('content') ? 'ab' : '2\r\nab\r\n'));
+			await until(() => conn.text.includes('\r\n\r\n'));
+			expect(conn.text.slice(0, 12), String(framing)).toBe('HTTP/1.1 ' + status);
+			const connection = headerBlock(conn.text).match(/^connection:.*$/gim)?.map((h) => h.toLowerCase());
+			if (framing === null) {
+				expect(connection ?? ['connection: keep-alive'], 'no body').toEqual(['connection: keep-alive']);
+				await settleTurn();
+				expect(conn.closed, 'no body').toBe(false);
+			} else {
+				expect(connection, String(framing)).toEqual(['connection: close']);
+				await until(() => conn.closed);
+			}
+		} finally { conn.socket.destroy(); }
+	}
+}
+
+// The same-origin rule, which the default production fixture relaxes to any
+// origin, on both surfaces.
+const SAME_ORIGIN_SURFACES = [
+	...(hasUWS ? [{
+		label: 'production',
+		boot: async () => {
+			const server = await startRealRuntime({ variant: 'authFraction', env: { ORIGIN: undefined } });
+			return { port: server.port, close: () => server.stop() };
+		}
+	}] : []),
+	{
+		label: 'vite dev',
+		boot: () => bootWithoutOrigin({ handler: { authenticate } })
+	}
+];
+
+for (const surface of SAME_ORIGIN_SURFACES) {
+	describe(`the auth endpoint's origin refusal on ${surface.label}`, () => {
+		/** @type {{ port: number, close: () => Promise<void> }} */
+		let server;
+		beforeAll(async () => { server = await surface.boot(); }, 400_000);
+		afterAll(async () => { await server?.close(); });
+
+		it('closes the connection behind a refused origin only while a body is coming', async () => {
+			for (const extra of [{ origin: 'https://other.example' }, {}, { 'sec-fetch-site': 'cross-site' }]) {
+				await expectRefusalCloses(server.port, 'POST /__ws/auth', extra, 403);
+			}
+		});
+	});
+}
+
 const SURFACES = [
 	...(hasUWS ? [{
 		label: 'production',
+		runtimeUrl: pathToFileURL(join(fileURLToPath(new URL('./fixture', import.meta.url)), variantOut('default'), 'runtime.js')).href,
 		boot: async () => {
 			const server = await startRealRuntime({ variant: 'default' });
 			return { port: server.port, close: () => server.stop() };
@@ -365,6 +519,7 @@ const SURFACES = [
 	}] : []),
 	{
 		label: 'vite dev',
+		runtimeUrl: new URL('../src/runtime/runtime.js', import.meta.url).href,
 		boot: () => bootWithoutOrigin({ handler: { authenticate } })
 	}
 ];
@@ -445,6 +600,52 @@ for (const surface of SURFACES) {
 			const res = await postHeld(server.port, 64 * 1024, 10, 300);
 			expect(res.answeredEarly).toBe(false);
 			expect(res.status).toBe(204);
+		});
+
+		it.each(REFUSALS)('closes the connection behind a refusal of %s only while a body is coming', async (_case, line, extra, status) => {
+			await expectRefusalCloses(server.port, line, extra, status);
+		});
+
+		it('drops the implicit 204, with its connection, once the rest of an ignored body stops coming', async () => {
+			await withHeldTimers(surface.runtimeUrl, WAIT_LIMIT_MS, async (waits) => {
+				const before = new Set(waits);
+				const conn = await wire(server.port);
+				try {
+					conn.socket.write(`POST /__ws/auth HTTP/1.1\r\nHost: 127.0.0.1:${server.port}\r\nX-Requested-With: XMLHttpRequest\r\nContent-Length: 1000\r\n\r\n` + 'x'.repeat(10));
+					await until(() => [...waits].some((t) => !before.has(t)));
+					const wait = /** @type {{ fire: () => void }} */ ([...waits].find((t) => !before.has(t)));
+					await settleTurn();
+					expect(conn.text).toBe('');
+					expect(conn.closed).toBe(false);
+					wait.fire();
+					await until(() => conn.closed);
+					expect(conn.text).toBe('');
+				} finally { conn.socket.destroy(); }
+			});
+		});
+
+		// The wait is measured in what the client delivers: 160 KiB per period
+		// starts the next one. Under the 64 KiB cap the whole rest of a body is
+		// less than that, so its period is never restarted.
+		it('keeps the period of a held answer for a rest short of 160 KiB, and answers once it has arrived', async () => {
+			await withHeldTimers(surface.runtimeUrl, WAIT_LIMIT_MS, async (waits) => {
+				const before = new Set(waits);
+				const conn = await wire(server.port);
+				try {
+					conn.socket.write(`POST /__ws/auth HTTP/1.1\r\nHost: 127.0.0.1:${server.port}\r\nX-Requested-With: XMLHttpRequest\r\nTransfer-Encoding: chunked\r\n\r\n` + chunk(512));
+					await until(() => [...waits].some((t) => !before.has(t)));
+					const wait = /** @type {{ fire: () => void }} */ ([...waits].find((t) => !before.has(t)));
+					conn.socket.write(chunk(60 * 1024));
+					await settleTurn();
+					expect(waits.has(wait)).toBe(true);
+					expect(conn.text).toBe('');
+					conn.socket.write('0\r\n\r\n');
+					await until(() => conn.text.startsWith('HTTP/1.1 204'));
+					expect(waits.has(wait)).toBe(false);
+					await settleTurn();
+					expect(conn.closed).toBe(false);
+				} finally { conn.socket.destroy(); }
+			});
 		});
 
 		it('reads all 64 KiB of a body at the cap', async () => {
@@ -919,6 +1120,56 @@ describe('the dev auth lane\'s body read', () => {
 		expect(res.body).toBe('Content Too Large');
 		await new Promise((resolve) => setTimeout(resolve, 100));
 		expect(calls).toBe(before + 1);
+	});
+});
+
+describe('the dev auth body\'s held answer', () => {
+	const runtimeUrl = new URL('../src/runtime/runtime.js', import.meta.url).href;
+
+	/** A request that delivers what a case emits on it. */
+	const fakeRequest = () => Object.assign(new EventEmitter(), {
+		aborted: false,
+		readableEnded: false,
+		pause() {},
+		resume() {}
+	});
+
+	// The endpoint's 64 KiB cap is under one period's 160 KiB, so the restart
+	// is driven on the reader itself with a larger budget.
+	it('starts a new period once 160 KiB of the rest has come, and drops an answer that cannot close when one falls short', async () => {
+		await withHeldTimers(runtimeUrl, WAIT_LIMIT_MS, async (waits) => {
+			const req = fakeRequest();
+			let closed = 0;
+			const input = authRequestBody(/** @type {any} */ (req), 1024 * 1024, { declared: false, refuse: () => {}, close: () => { closed++; } });
+			const answer = /** @type {Promise<boolean | null>} */ (input.answer(false));
+			expect(waits.size).toBe(1);
+			const first = [...waits][0];
+			req.emit('data', Buffer.alloc(100 * 1024));
+			expect(waits.has(first)).toBe(true);
+			req.emit('data', Buffer.alloc(100 * 1024));
+			expect(waits.has(first)).toBe(false);
+			expect(waits.size).toBe(1);
+			const second = [...waits][0];
+			req.emit('data', Buffer.alloc(100 * 1024));
+			expect(waits.has(second)).toBe(true);
+			second.fire();
+			expect(await answer).toBe(null);
+			expect(closed).toBe(1);
+		});
+	});
+
+	it('answers with the close once the rest falls short, when the answer can carry it', async () => {
+		await withHeldTimers(runtimeUrl, WAIT_LIMIT_MS, async (waits) => {
+			const req = fakeRequest();
+			let closed = 0;
+			const input = authRequestBody(/** @type {any} */ (req), 64 * 1024, { declared: true, refuse: () => {}, close: () => { closed++; } });
+			const answer = /** @type {Promise<boolean | null>} */ (input.answer(true));
+			req.emit('data', Buffer.alloc(10));
+			expect(waits.size).toBe(1);
+			[...waits][0].fire();
+			expect(await answer).toBe(true);
+			expect(closed).toBe(0);
+		});
 	});
 });
 
