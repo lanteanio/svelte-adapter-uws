@@ -91,6 +91,13 @@ function connect(url) {
 
 const settle = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// A flood is cut once the server has worked through what it was sent, which
+// under load takes longer than any fixed pause. Bounded, so a server that never
+// cuts still fails the expectation that follows.
+const awaitCut = async (state) => {
+	for (let i = 0; i < 400 && state.closeCode === null; i++) await settle(50);
+};
+
 describeUWS('the control-egress budget against the real runtime', () => {
 	/** @type {Awaited<ReturnType<typeof startRealRuntime>> | null} */
 	let server = null;
@@ -132,7 +139,7 @@ describeUWS('the control-egress budget against the real runtime', () => {
 			ws.send(frame);
 			await settle(5);
 		}
-		await settle(500);
+		await awaitCut(state);
 
 		expect(state.closeCode, 'the connection must be cut').toBe(CONTROL_FLOOD_CLOSE_CODE);
 		// 4429 and not 1008 on purpose: this repo's own client classes 4429 as
@@ -217,7 +224,7 @@ async function denialFlood(ws, state) {
 		for (let n = 0; n < 5000; n++) ws.send(frame);
 		await settle(20);
 	}
-	await settle(500);
+	await awaitCut(state);
 }
 
 describeUWS('the control-egress budget on the published test server', () => {
@@ -342,7 +349,7 @@ describe('the control-egress budget on the dev plugin', () => {
 			for (let n = 0; n < 5000; n++) ws.send(frame);
 			await settle(20);
 		}
-		await settle(500);
+		await awaitCut(state);
 		expect(state.closeCode, 'the connection must be cut').toBe(CONTROL_FLOOD_CLOSE_CODE);
 		expect(state.frames, 'the denials flowed before the cut').toBeGreaterThan(1000);
 		expect(state.last.join(' ')).toContain('game-denied');

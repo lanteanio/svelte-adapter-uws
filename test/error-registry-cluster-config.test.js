@@ -107,11 +107,24 @@ describeLinux('ADAPTER-ERR-CLUSTER-CONFIG-PORT', () => {
 	it('permits an ephemeral port under acceptor, where one bind serves the fleet', async () => {
 		// The control. Acceptor mode binds once in the primary and hands
 		// descriptors to the workers, so an ephemeral port is still one port and
-		// refusing it would be wrong.
-		const { code, output } = await refusalOf('2');
+		// refusing it would be wrong. A fleet that is not refused never exits,
+		// so the case waits for it to serve, as the boot cases below do.
+		const proc = bootWorkers('2', 0);
+		let output = '';
+		const serving = await new Promise((resolve) => {
+			const scan = (chunk) => {
+				output += chunk.toString();
+				if ((output.match(/Worker thread \d+ registered/g) || []).length >= 2
+					&& output.includes('Acceptor listening')) resolve(true);
+			};
+			proc.stdout.on('data', scan);
+			proc.stderr.on('data', scan);
+			proc.on('exit', () => resolve(false));
+			setTimeout(() => resolve(false), 30000);
+		});
 		expect(output).not.toContain('ADAPTER-ERR-CLUSTER-CONFIG-PORT');
-		expect(code, 'an acceptor fleet on an ephemeral port must not be refused').not.toBe(1);
-	});
+		expect(serving, `an acceptor fleet on an ephemeral port must boot and serve.\n--- server output ---\n${output}`).toBe(true);
+	}, 120000);
 });
 
 describeUWS('ADAPTER-ERR-CLUSTER-CONFIG-WORKERS', () => {
