@@ -76,6 +76,15 @@ function refusalOf(value) {
 const describeLinux = process.platform === 'linux' ? describeUWS : describe.skip;
 
 describeLinux('ADAPTER-ERR-CLUSTER-CONFIG-PORT', () => {
+	// A fleet that is not refused keeps serving, so each case's child is
+	// stopped here, as the WORKERS cases below stop theirs.
+	afterEach(() => {
+		if (child && !child.killed) {
+			try { child.kill('SIGKILL'); } catch { /* already gone */ }
+		}
+		child = null;
+	});
+
 	it('refuses an ephemeral port under reuseport, before any worker spawns', async () => {
 		// Each I/O worker calls listen() for itself under reuseport, so PORT=0
 		// gives each of them a DIFFERENT kernel-assigned port - the one thing
