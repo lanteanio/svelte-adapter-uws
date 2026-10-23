@@ -77,10 +77,10 @@ const REQUIRED_CHANNELS = new Map([
 	["prerelease", "next"],
 ]);
 const PUBLISHED_BASELINE_DIGESTS = new Map([
-	// Verified against immutable npm metadata for svelte-adapter-uws@0.5.11,
-	// published 2026-10-20T15:53:31.927Z. The release ledger records its
+	// Verified against immutable npm metadata for svelte-adapter-uws@0.5.12,
+	// published 2026-10-22T22:45:12.386Z. The release ledger records its
 	// integrity and shasum; this digest binds all compatibility columns.
-	["npm:svelte-adapter-uws@0.5.11", "dc68de2f8f91d39554d0ece2be67a60b84b7298b6f8e05c92c5fa547fbc37b4d"],
+	["npm:svelte-adapter-uws@0.5.12", "2dd11617ae490c020cd81a36585dcefc856d378c09cfd967cdc8601d70293916"],
 ]);
 const COMPATIBILITY_GATE_COMMAND = "node scripts/check-compatibility.js";
 // The check chain already begins with the compatibility gate, so publication

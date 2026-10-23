@@ -238,6 +238,7 @@ identity cannot open a second quarantine transaction.
 | svelte-adapter-uws | 0.5.10 | latest | 7450a8ee19d60168ad7ac28f79bcf15fb47f837c | legacy-none | sha512-v1wR2uwNcGJvrqZv0yl/fSgst8yGLGBfBkWOdIJWpqaHY+97/OGBZsdeGSWjKpY1O1CE3EixWH06zjIjsGVmcw== | b4f711f3f2c33f76abddd4037e6d1254e6575477 | 2026-10-09T19:15:32.275Z | Published directly from the stable source worktree; npm recorded no gitHead and no version tag was created. |
 | svelte-adapter-uws | 0.6.0-next.96 | next | 85c83744004f582445ac4f126ce12e720a6eabb1 | legacy-none | sha512-dTqZEWXOKm7s9tG6dXoeOOnz2/FLmwus4Foj3hVk2N4h6nKUObI5CZGDe9O0TJyPQ//BgOvyFhJxgdS1bZ70Qg== | 8af076b4c2c8da07b2fea09fec88b627de62dd99 | 2026-10-13T21:55:41.501Z | Identity verified from exact-version npm metadata on 2026-10-15; no remote version tag exists. |
 | svelte-adapter-uws | 0.5.11 | latest | 525ce5fe9298d1d80880cc2faf71b1aa0cfd94ff | legacy-none | sha512-mMIOEeUulBNFWCG1miaAaMjEDEMqrfgGEyZKNoSf3Sp+m0VDkU3vE0nqE9KppUMGaXtwjwuO6AKsxsMTI3Sm5w== | e08f571d265dcef7404dff2c30bc7b35c918035a | 2026-10-20T15:53:31.927Z | Published directly as the verified stable archive; no version tag was created. |
+| svelte-adapter-uws | 0.5.12 | latest | 5743b554e48faeeafbf3b8040632a0e66f386622 | legacy-none | sha512-j/Ss6JbeNQZ1tiuDgqb4s5//CTZ2EHM+LSLKOMu7NbHWcXn1zKgOcAmrJkuvQlUA2OtCB8g9GIigl3N+Y/xViw== | ff2052d0b351885846dd6e20f86d65f54f493502 | 2026-10-22T22:45:12.386Z | Published directly as the verified stable archive; no version tag was created. |
 
 ## Routing, corrections and rollback events
 
