@@ -770,6 +770,47 @@ for (const narrowed of NARROWED) {
 	}
 }
 
+// A handler that exports no `authenticate`: production mounts no auth route.
+const WITHOUT_AUTH_SURFACES = [
+	...(hasUWS ? [{
+		label: 'production',
+		boot: async () => {
+			const server = await startRealRuntime({ variant: 'deliveryauth' });
+			return { port: server.port, close: () => server.stop() };
+		}
+	}] : []),
+	{ label: 'vite dev', boot: () => bootWithoutOrigin({ handler: {} }) }
+];
+
+for (const surface of WITHOUT_AUTH_SURFACES) {
+	describe(`the auth path without an authenticate hook on ${surface.label}`, () => {
+		/** @type {{ port: number, close: () => Promise<void> }} */
+		let server;
+		beforeAll(async () => { server = await surface.boot(); }, 120_000);
+		afterAll(async () => { await server?.close(); });
+
+		// Answered as a preflight to any other path is: by the application, or
+		// under Vite by its CORS middleware.
+		it('answers a preflight as it answers one to another path', async () => {
+			const preflight = { method: 'OPTIONS', headers: { origin: 'https://other.example', 'access-control-request-method': 'POST' } };
+			const res = await send(server.port, '/__ws/auth', preflight);
+			const elsewhere = await send(server.port, '/__ws/elsewhere', preflight);
+			expect(res.status).not.toBe(405);
+			expect(res.headers.allow).toBeUndefined();
+			expect(res.status).toBe(elsewhere.status);
+		});
+
+		it('still refuses a target with a fragment', async () => {
+			const conn = await wire(server.port);
+			try {
+				conn.socket.write(`POST /__ws/auth#x HTTP/1.1\r\nHost: 127.0.0.1:${server.port}\r\nContent-Length: 0\r\n\r\n`);
+				await until(() => conn.text.includes('\r\n\r\n'));
+				expect(conn.text.slice(0, 12)).toBe('HTTP/1.1 400');
+			} finally { conn.socket.destroy(); }
+		});
+	});
+}
+
 describe('the dev plugin\'s BODY_SIZE_LIMIT', () => {
 	it('refuses to start on a value that is not a size, as production does', async () => {
 		await expect(withEnv('BODY_SIZE_LIMIT', 'lots', () => bootWithoutOrigin({ handler: { authenticate } })))
