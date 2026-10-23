@@ -60,7 +60,7 @@ describeReal('real clustered relay frame ceiling', () => {
 				// The acceptor listens once its first worker is ready, and every
 				// connection made before the second registers lands on the first.
 				if (output.includes('Acceptor listening')
-					&& (output.match(/Worker thread \d+ registered/g) || []).length >= 2) resolve(true);
+					&& [...new Set([...output.matchAll(/Worker thread (\d+) registered/g)].map((m) => m[1]))].length >= 2) resolve(true);
 			};
 			child.stdout.on('data', scan);
 			child.stderr.on('data', scan);

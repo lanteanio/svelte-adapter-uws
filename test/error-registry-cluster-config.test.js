@@ -76,6 +76,10 @@ function refusalOf(value) {
 const describeLinux = process.platform === 'linux' ? describeUWS : describe.skip;
 
 describeLinux('ADAPTER-ERR-CLUSTER-CONFIG-PORT', () => {
+	beforeAll(() => {
+		expect(buildFixtureOnce()).toBe(true);
+	}, 400000);
+
 	// A fleet that is not refused keeps serving, so each case's child is
 	// stopped here, as the WORKERS cases below stop theirs.
 	afterEach(() => {
@@ -111,19 +115,20 @@ describeLinux('ADAPTER-ERR-CLUSTER-CONFIG-PORT', () => {
 		expect(output).toContain('ADAPTER-ERR-CLUSTER-CONFIG-PORT');
 		// And it must be THIS refusal, not the platform one it sits beside.
 		expect(output).not.toContain('ADAPTER-ERR-CLUSTER-CONFIG-REUSEPORT');
-	});
+	}, 120000);
 
 	it('permits an ephemeral port under acceptor, where one bind serves the fleet', async () => {
 		// The control. Acceptor mode binds once in the primary and hands
 		// descriptors to the workers, so an ephemeral port is still one port and
 		// refusing it would be wrong. A fleet that is not refused never exits,
-		// so the case waits for it to serve, as the boot cases below do.
+		// so the case waits for its listen and both workers, as the boot cases
+		// below do.
 		const proc = bootWorkers('2', 0);
 		let output = '';
 		const serving = await new Promise((resolve) => {
 			const scan = (chunk) => {
 				output += chunk.toString();
-				if ((output.match(/Worker thread \d+ registered/g) || []).length >= 2
+				if ([...new Set([...output.matchAll(/Worker thread (\d+) registered/g)].map((m) => m[1]))].length >= 2
 					&& output.includes('Acceptor listening')) resolve(true);
 			};
 			proc.stdout.on('data', scan);
@@ -132,7 +137,7 @@ describeLinux('ADAPTER-ERR-CLUSTER-CONFIG-PORT', () => {
 			setTimeout(() => resolve(false), 30000);
 		});
 		expect(output).not.toContain('ADAPTER-ERR-CLUSTER-CONFIG-PORT');
-		expect(serving, `an acceptor fleet on an ephemeral port must boot and serve.\n--- server output ---\n${output}`).toBe(true);
+		expect(serving, `an acceptor fleet on an ephemeral port must listen with both workers.\n--- server output ---\n${output}`).toBe(true);
 	}, 120000);
 });
 
