@@ -2432,8 +2432,9 @@ export default function uws(options = {}) {
 			// refuses it, ahead of Vite's own bare 400 for one. Other paths and
 			// methods keep the existing middleware order. Either refusal closes
 			// the connection when a body is coming, as production's does. The
-			// preflight is refused only while the handler exports `authenticate`:
-			// production has no auth route without one, and the app answers it.
+			// preflight is refused only while the handler exports an `authenticate`
+			// function: production has no auth route without one, and the app
+			// answers it.
 			const refuseAuthPreflight = async (req, res, next) => {
 				const target = req.originalUrl || req.url || '';
 				if (target.split(/[?#]/)[0] !== wsAuthPath) return next();
@@ -2443,7 +2444,7 @@ export default function uws(options = {}) {
 					req.on('error', ignoreRequestError);
 					await handlerReady;
 					if (req.aborted || res.destroyed) return;
-					if (!userHandlers.authenticate) return next();
+					if (typeof userHandlers.authenticate !== 'function') return next();
 				}
 				res.statusCode = invalid ? 400 : 405;
 				if (!invalid) res.setHeader('allow', 'POST');
@@ -2653,7 +2654,7 @@ export default function uws(options = {}) {
 				req.on('error', ignoreRequestError);
 				await handlerReady;
 				if (req.aborted || res.destroyed) return;
-				if (!userHandlers.authenticate) { next(); return; }
+				if (typeof userHandlers.authenticate !== 'function') { next(); return; }
 				if (req.method !== 'POST') {
 					res.statusCode = 405;
 					res.setHeader('allow', 'POST');

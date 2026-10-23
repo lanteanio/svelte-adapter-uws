@@ -789,8 +789,8 @@ for (const surface of WITHOUT_AUTH_SURFACES) {
 		beforeAll(async () => { server = await surface.boot(); }, 120_000);
 		afterAll(async () => { await server?.close(); });
 
-		// Answered as a preflight to any other path is: by the application, or
-		// under Vite by its CORS middleware.
+		// The same answer a preflight to any other path gets: the application's,
+		// or under Vite that of its CORS middleware.
 		it('answers a preflight as it answers one to another path', async () => {
 			const preflight = { method: 'OPTIONS', headers: { origin: 'https://other.example', 'access-control-request-method': 'POST' } };
 			const res = await send(server.port, '/__ws/auth', preflight);
@@ -800,16 +800,33 @@ for (const surface of WITHOUT_AUTH_SURFACES) {
 			expect(res.status).toBe(elsewhere.status);
 		});
 
-		it('still refuses a target with a fragment', async () => {
+		it.each(['POST', 'OPTIONS'])('still refuses a %s target with a fragment', async (method) => {
 			const conn = await wire(server.port);
 			try {
-				conn.socket.write(`POST /__ws/auth#x HTTP/1.1\r\nHost: 127.0.0.1:${server.port}\r\nContent-Length: 0\r\n\r\n`);
+				conn.socket.write(`${method} /__ws/auth#x HTTP/1.1\r\nHost: 127.0.0.1:${server.port}\r\nContent-Length: 0\r\n\r\n`);
 				await until(() => conn.text.includes('\r\n\r\n'));
 				expect(conn.text.slice(0, 12)).toBe('HTTP/1.1 400');
 			} finally { conn.socket.destroy(); }
 		});
 	});
 }
+
+// Production mounts the route only for an `authenticate` that is a function.
+describe('the dev auth path with an authenticate export that is not a function', () => {
+	/** @type {{ port: number, close: () => Promise<void> }} */
+	let server;
+	beforeAll(async () => { server = await bootWithoutOrigin({ handler: { authenticate: /** @type {any} */ (true) } }); }, 120_000);
+	afterAll(async () => { await server?.close(); });
+
+	it('hands the preflight and the POST to the application', async () => {
+		const options = { method: 'OPTIONS', headers: { origin: 'https://other.example', 'access-control-request-method': 'POST' } };
+		const preflight = await send(server.port, '/__ws/auth', options);
+		expect(preflight.status).not.toBe(405);
+		expect(preflight.headers.allow).toBeUndefined();
+		expect(preflight.status).toBe((await send(server.port, '/__ws/elsewhere', options)).status);
+		expect((await send(server.port, '/__ws/auth')).status).toBe(APP_STATUS);
+	});
+});
 
 describe('the dev plugin\'s BODY_SIZE_LIMIT', () => {
 	it('refuses to start on a value that is not a size, as production does', async () => {
