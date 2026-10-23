@@ -33,7 +33,8 @@ A zero-byte rule rejects any nonempty body it covers; GET and HEAD bodies stay
 outside every rule. The native auth route retains its own 64 KiB ceiling even if a
 matching application rule grants more.
 
-These are native production HTTP rules; Vite owns its own HTTP transport. The request
+These are native production HTTP rules; Vite owns its own HTTP transport, and under
+vite dev only the auth endpoint's cap follows them. The request
 stream queues 64 KiB, then pauses native input until the application reads again.
 uWebSockets pauses reading and writing together and stops the socket timeout, so
 pausing ends for a request once its response starts. A single pause also lasts at

@@ -7,9 +7,10 @@ import { existsSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { validateHeaderValue } from 'node:http';
 import { authRequestBody } from './vite-request-body.js';
+import { normalizeBodyLimits, requestBodyLimit } from './runtime/utils/body-limits.js';
 import { bodylessCanClose, declaresBody } from './runtime/handler/http-helpers.js';
 import { parseCookies, createCookies } from './runtime/cookies.js';
-import { parse_origin, esc, isValidWireTopic, createScopedTopic, createTopicHelperCache, resolveRequestId, completeEnvelope, completeGameEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, drainCoalesced, nextTopicSeq, stampSeq, resolveEntrySeq, resolveSendSeq, throwInvalidSeq, createHlc, processEpoch, topicEpochValue, mintTopicEpoch, isAuthOriginAccepted, isOriginAllowed, assert, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_STATS, WS_PLATFORM, CARRY_REQUEST_ID, WS_CAPS, WS_ATTRIBUTION, WS_LEASE, WS_CONTROL_BUDGET, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, PUBLISH_WARN_DEDUP_MAX } from './runtime/utils.js';
+import { parse_as_bytes, parse_origin, esc, isValidWireTopic, createScopedTopic, createTopicHelperCache, resolveRequestId, completeEnvelope, completeGameEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, drainCoalesced, nextTopicSeq, stampSeq, resolveEntrySeq, resolveSendSeq, throwInvalidSeq, createHlc, processEpoch, topicEpochValue, mintTopicEpoch, isAuthOriginAccepted, isOriginAllowed, assert, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_STATS, WS_PLATFORM, CARRY_REQUEST_ID, WS_CAPS, WS_ATTRIBUTION, WS_LEASE, WS_CONTROL_BUDGET, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, PUBLISH_WARN_DEDUP_MAX } from './runtime/utils.js';
 import { createLeaseState, leaseGrantFrame, leaseReportedSaturation, controlFrameTooLargeFrame, DEFAULT_GRANT } from './runtime/wire.js';
 import { isAuthorizationHook, releaseDerivedSubscriptions, beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, WS_REVOKED_UNSUBSCRIBE, WS_RELEASE_MEMBERSHIP } from './runtime/utils/ws-symbols.js';
 import { runUnsubscribeHook } from './runtime/utils/unsubscribe-hook.js';
@@ -452,6 +453,8 @@ export default function uws(options = {}) {
 	// server from being quietly more permissive than the deployment.
 	/** @type {string | undefined} Resolved from the adapter before dev starts. */
 	let PINNED_ORIGIN_V;
+	/** The auth endpoint body cap, resolved with the origin pin. */
+	let DEV_AUTH_BODY_LIMIT = 64 * 1024;
 
 	/** @type {import('ws').WebSocketServer | undefined} */
 	let wss;
@@ -2100,7 +2103,7 @@ export default function uws(options = {}) {
 	 *
 	 * @param {string} root
 	 * @param {{ plugins?: Array<any> } | null | undefined} resolved
-	 * @returns {Promise<{ handler: string | null, metrics: string | null, envPrefix: string, from: string | null, configName: string | null }>}
+	 * @returns {Promise<{ handler: string | null, metrics: string | null, envPrefix: string, bodyLimits: Array<any>, from: string | null, configName: string | null }>}
 	 */
 	async function adapterHandlerOption(root, resolved) {
 		for (const plugin of resolved?.plugins ?? []) {
@@ -2113,6 +2116,7 @@ export default function uws(options = {}) {
 				handler: typeof handler === 'string' && handler ? handler : null,
 				metrics: typeof metrics === 'string' && metrics ? metrics : null,
 				envPrefix: typeof adapter.envPrefix === 'string' ? adapter.envPrefix : '',
+				bodyLimits: normalizeBodyLimits(adapter.bodyLimits),
 				from: 'websocket.handler in SvelteKit config',
 				configName: 'SvelteKit config'
 			};
@@ -2128,21 +2132,22 @@ export default function uws(options = {}) {
 				// API path above to avoid evaluating app config twice.
 				const mod = await import(pathToFileURL(full).href);
 				const adapter = mod?.default?.kit?.adapter;
-				if (adapter?.name !== 'adapter-uws') return { handler: null, metrics: null, envPrefix: '', from: null, configName: null };
+				if (adapter?.name !== 'adapter-uws') return { handler: null, metrics: null, envPrefix: '', bodyLimits: [], from: null, configName: null };
 				const handler = adapter.websocketHandler;
 				const metrics = adapter.websocketMetrics;
 				return {
 					handler: typeof handler === 'string' && handler ? handler : null,
 					metrics: typeof metrics === 'string' && metrics ? metrics : null,
 					envPrefix: typeof adapter.envPrefix === 'string' ? adapter.envPrefix : '',
+					bodyLimits: normalizeBodyLimits(adapter.bodyLimits),
 					from: `websocket.handler in ${name}`,
 					configName: name
 				};
 			} catch {
-				return { handler: null, metrics: null, envPrefix: '', from: null, configName: null };
+				return { handler: null, metrics: null, envPrefix: '', bodyLimits: [], from: null, configName: null };
 			}
 		}
-		return { handler: null, metrics: null, envPrefix: '', from: null, configName: null };
+		return { handler: null, metrics: null, envPrefix: '', bodyLimits: [], from: null, configName: null };
 	}
 
 	/**
@@ -2508,6 +2513,15 @@ export default function uws(options = {}) {
 			// build raises, surfaced at the earliest moment an app can see it.
 			const adapterOption = await adapterHandlerOption(root, server.config);
 			PINNED_ORIGIN_V = parse_origin(process.env[adapterOption.envPrefix + 'ORIGIN'] || undefined);
+			// The auth endpoint's body cap, as production derives it: 64 KiB, or less
+			// under BODY_SIZE_LIMIT or a bodyLimits rule matching the path. Only that
+			// exact path reaches the hook, so the cap is fixed for the server.
+			const bodySizeSetting = process.env[adapterOption.envPrefix + 'BODY_SIZE_LIMIT'];
+			const bodySizeLimit = parse_as_bytes(bodySizeSetting ?? '512K');
+			if (isNaN(bodySizeLimit)) {
+				throw new Error(`Invalid BODY_SIZE_LIMIT: '${bodySizeSetting}'. Please provide a numeric value.`);
+			}
+			DEV_AUTH_BODY_LIMIT = requestBodyLimit(adapterOption.bodyLimits, 'POST', wsAuthPath, Math.min(bodySizeLimit, 64 * 1024));
 			const resolvedHandler = await discoverHandler(root, server.config, adapterOption);
 
 			// Kit 3 serves routes through the runnable SSR environment. Its legacy
@@ -2678,7 +2692,7 @@ export default function uws(options = {}) {
 				}
 
 				const overHttp2 = req.httpVersionMajor >= 2;
-				const AUTH_BODY_LIMIT = 64 * 1024;
+				const AUTH_BODY_LIMIT = DEV_AUTH_BODY_LIMIT;
 				// Closing the connection behind an answer is HTTP/1.1's to say;
 				// over HTTP/2 the answer ends the stream and the rest is drained.
 				/** @param {boolean} close */

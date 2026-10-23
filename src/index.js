@@ -737,6 +737,10 @@ export default function (opts = {}) {
 		// that - a separate bundle is a separate instance by construction.
 		websocketMetrics: websocket?.metrics ?? null,
 
+		// The normalized rules, so the dev auth endpoint caps its body as the
+		// production one does.
+		bodyLimits,
+
 		async adapt(builder) {
 			const kitConfig = builder.config.paths ? builder.config : builder.config.kit;
 			// Verify the native addon is present before starting build work.
