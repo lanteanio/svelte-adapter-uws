@@ -7,7 +7,8 @@ import { anchorsOf } from './check-links.js';
 const START = '<!-- consumer-release-summary:start -->';
 const END = '<!-- consumer-release-summary:end -->';
 const FIELDS = ['Affects', 'Action', 'Requires', 'Compatibility', 'Detail'];
-const KINDS = ['Added', 'Changed', 'Fixed'];
+const KINDS = ['Breaking Changes', 'Added', 'Changed', 'Deprecated', 'Removed', 'Fixed', 'Security'];
+const ENTRY_LEAD = new RegExp(`^\\*\\*(${KINDS.join('|')}): ([^.]+)\\.\\*\\* (.+)$`);
 const ROOT = new URL('../', import.meta.url);
 const DOCS_ROOT = new URL('docs/', ROOT);
 const RELEASES_ROOT = new URL('docs/releases/', ROOT);
@@ -170,8 +171,8 @@ export function validateReleaseSummary(source, expectedVersion = PACKAGE_VERSION
 			lead += ' ' + lines[index].trim();
 			index++;
 		}
-		const match = lead.match(/^\*\*(Added|Changed|Fixed): ([^.]+)\.\*\* (.+)$/);
-		if (!match) throw new Error('consumer entry must lead with Added, Changed, or Fixed plus a capability');
+		const match = lead.match(ENTRY_LEAD);
+		if (!match) throw new Error('consumer entry must lead with a change category plus a capability');
 		const [, kind, capability, outcome] = match;
 		const count = markdownWords(lead);
 		if (count < 40 || count > 60) throw new Error(`${kind}: ${capability} lead has ${count} words; expected 40-60`);
@@ -187,7 +188,7 @@ export function validateReleaseSummary(source, expectedVersion = PACKAGE_VERSION
 			values[field] = fieldMatch[2];
 			index++;
 		}
-		const expectedAnchor = kind.toLowerCase();
+		const expectedAnchor = kind.toLowerCase().replaceAll(' ', '-');
 		if (!new RegExp(`^\\[[^\\]]+\\]\\(#${expectedAnchor}\\)\\.$`).test(values.Detail)) {
 			throw new Error(`${kind}: ${capability} detail must link to #${expectedAnchor}`);
 		}

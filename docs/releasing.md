@@ -46,11 +46,13 @@ fit a later template. Each current summary entry uses this exact shape:
   - **Detail:** [Added engineering detail](#added).
 ```
 
-Use `Added`, `Changed`, or `Fixed` to match the linked engineering section.
+Use `Breaking Changes`, `Added`, `Changed`, `Deprecated`, `Removed`, `Fixed`, or
+`Security` to match the linked engineering section, in that order. A breaking
+entry links to `#breaking-changes`.
 Keep failure history, implementation mechanics, test transcripts, and benchmark
 conditions in that detail section; the lead states one consumer outcome. The
-summary must cover exactly the `### Added`, `### Changed`, and `### Fixed`
-sections the newest release actually contains: a Fixed-only release passes with
+summary must cover exactly the change sections the newest release actually contains:
+a Fixed-only release passes with
 Fixed-only coverage, a release with a `### Changed` section fails without
 Changed coverage, and an entry may not point at a section the release does not
 have. Engineering bullets in releases after `0.6.0-next.91` are bounded to

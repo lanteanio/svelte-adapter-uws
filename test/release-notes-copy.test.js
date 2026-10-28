@@ -40,7 +40,7 @@ const NEWEST_BODY = (() => {
 // nothing the moment that copy moves into history, and a mutation that does
 // not mutate passes vacuously - the whole block goes green while asserting
 // nothing at all.
-const FIRST_ENTRY = NEWEST_BODY.match(/^- \*\*(Added|Changed|Fixed): [^.]+\.\*\* (.+)$/m);
+const FIRST_ENTRY = NEWEST_BODY.match(/^- \*\*(Breaking Changes|Added|Changed|Deprecated|Removed|Fixed|Security): [^.]+\.\*\* (.+)$/m);
 
 function summaryEntry(kind) {
 	return [
@@ -49,7 +49,7 @@ function summaryEntry(kind) {
 		'  - **Action:** None.',
 		'  - **Requires:** Nothing.',
 		'  - **Compatibility:** Unchanged.',
-		`  - **Detail:** [${kind} engineering detail](#${kind.toLowerCase()}).`
+		`  - **Detail:** [${kind} engineering detail](#${kind.toLowerCase().replaceAll(' ', '-')}).`
 	].join('\n');
 }
 
@@ -89,7 +89,7 @@ describe('consumer release summary', () => {
 			body.indexOf('<!-- consumer-release-summary:start -->'),
 			body.indexOf('<!-- consumer-release-summary:end -->')
 		);
-		const leads = [...summary.matchAll(/^- \*\*(Added|Changed|Fixed|Removed|Deprecated|Security):/gm)]
+		const leads = [...summary.matchAll(/^- \*\*(Breaking Changes|Added|Changed|Deprecated|Removed|Fixed|Security):/gm)]
 			.map((match) => match[1]);
 		expect(entries.map(({ kind }) => kind)).toEqual(leads);
 
@@ -97,13 +97,13 @@ describe('consumer release summary', () => {
 		//    not read Changed, then Fixed, then Changed again - which is
 		//    exactly what happens when a new entry is appended to the end
 		//    instead of joining its group, and nothing else catches it.
-		const ORDER = ['Added', 'Changed', 'Deprecated', 'Removed', 'Fixed', 'Security'];
+		const ORDER = ['Breaking Changes', 'Added', 'Changed', 'Deprecated', 'Removed', 'Fixed', 'Security'];
 		const ranks = leads.map((kind) => ORDER.indexOf(kind));
 		expect(ranks, 'summary entries must be grouped in Keep-a-Changelog order')
 			.toEqual([...ranks].sort((a, b) => a - b));
 
 		// 3. Coverage matches the engineering sections that exist.
-		const sections = [...body.matchAll(/^### (Added|Changed|Fixed|Removed|Deprecated|Security)$/gm)]
+		const sections = [...body.matchAll(/^### (Breaking Changes|Added|Changed|Deprecated|Removed|Fixed|Security)$/gm)]
 			.map((match) => match[1]);
 		expect(new Set(leads)).toEqual(new Set(sections));
 	});
@@ -199,6 +199,25 @@ describe('consumer release summary', () => {
 			Changed: ['- One changed engineering bullet.']
 		});
 		expect(() => validateReleaseSummary(sectionless)).toThrow(/links to missing Fixed detail/);
+	});
+
+	it.each(['Breaking Changes', 'Deprecated', 'Removed', 'Security'])('requires matching %s summary and detail', kind => {
+		const sections = { [kind]: ['- One engineering bullet.'] };
+		expect(validateReleaseSummary(syntheticChangelog(NEWEST_VERSION, [kind], sections))[0].kind).toBe(kind);
+		const uncovered = syntheticChangelog(NEWEST_VERSION, ['Added'], {
+			Added: ['- One added engineering bullet.'], ...sections
+		});
+		expect(() => validateReleaseSummary(uncovered)).toThrow(`missing ${kind} coverage`);
+		const missingDetail = syntheticChangelog(NEWEST_VERSION, [kind], { Added: ['- One added engineering bullet.'] });
+		expect(() => validateReleaseSummary(missingDetail)).toThrow();
+	});
+
+	it('accepts all change categories in order and rejects a later breaking entry', () => {
+		const kinds = ['Breaking Changes', 'Added', 'Changed', 'Deprecated', 'Removed', 'Fixed', 'Security'];
+		const sections = Object.fromEntries(kinds.map(kind => [kind, ['- One engineering bullet.']]));
+		expect(validateReleaseSummary(syntheticChangelog(NEWEST_VERSION, kinds, sections))).toHaveLength(7);
+		expect(() => validateReleaseSummary(syntheticChangelog(NEWEST_VERSION, [...kinds.slice(1), kinds[0]], sections)))
+			.toThrow(/Keep-a-Changelog order/);
 	});
 
 	it('bounds engineering bullet length for releases after the frozen baseline', () => {
