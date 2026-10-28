@@ -8,6 +8,27 @@ function answered(mode) {
 
 export async function authenticate({ request, url }) {
 	const mode = query(url);
+	if (mode.has('hold')) {
+		let release;
+		const ready = new Promise(resolve => { release = resolve; });
+		const entry = { release, answered: false };
+		(globalThis.__bodyBudgetRequests ??= new Map()).set(mode.get('id'), entry);
+		await ready;
+		entry.answered = true;
+		if (mode.has('read')) return new Response(await request.arrayBuffer());
+		if (mode.has('late-read')) {
+			const reader = request.body.getReader();
+			entry.read = async () => {
+				const chunks = [];
+				for (;;) {
+					const { done, value } = await reader.read();
+					if (done) return Buffer.concat(chunks);
+					chunks.push(value);
+				}
+			};
+		}
+		return new Response('ok');
+	}
 	if (mode.has('hasbody')) return new Response(String(request.body !== null));
 	// Answers that leave the body unread, one per way the lane can answer.
 	if (mode.has('deny')) return false;

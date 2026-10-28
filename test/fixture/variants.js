@@ -58,6 +58,11 @@ export const FIXTURE_VARIANTS = {
 		websocket: { path: '/socket', authPath: '/api/ws-auth', allowedOrigins: '*', authPathRateLimit: 0, upgradeRateLimit: 100 },
 		bodyLimits: [{ path: '/api/ws-auth', bytes: 16 }]
 	},
+	authbodytiming: {
+		out: 'build-auth-body-timing',
+		handler: './src/hooks.ws.body-budget.js',
+		websocket: { allowedOrigins: '*', authPathRateLimit: 0, upgradeRateLimit: 100 }
+	},
 	tlspolicy: {
 		out: 'build-tls-policy',
 		handler: null,

@@ -6,6 +6,8 @@ import { setTimer, clearTimer, setImmediateTimer, clearImmediateTimer } from './
 // period that falls short ends the wait and the connection with it.
 const BODY_WAIT_LIMIT_MS = 10000;
 const BODY_WAIT_BYTES = 16 * 1024 * (BODY_WAIT_LIMIT_MS / 1000);
+const BODY_HIGH_WATER_MARK = 64 * 1024;
+const BODY_PAUSE_LIMIT_MS = 10000;
 
 /** @param {any} timer */
 const unref = (timer) => {
@@ -18,7 +20,9 @@ const unref = (timer) => {
  * production settles it before each answer.
  *
  * Node owns these chunks beyond its callback, so the Request can consume them
- * directly. Reads pause between pulls. Every byte that arrives counts toward
+ * directly. The stream queues up to 64 KiB before pausing after the current
+ * read pass. Each pause lasts at most ten seconds, so an ignoring hook cannot
+ * indefinitely defer counting bytes behind the queue. Every byte counts toward
  * the budget, including the ones discarded once nothing reads the body, and
  * the first byte past it calls `refuse`, which answers 413 and closes the
  * connection.
@@ -59,8 +63,24 @@ export function authRequestBody(req, limit, { declared, refuse, close }) {
 	let passCheck = null;
 	/** @type {any} */
 	let keepUpCheck = null;
+	/** @type {Buffer | null} */
+	let queuedFirst = null;
+	/** @type {Array<Buffer | undefined> | null} */
+	let queued = null;
+	let queuedHead = 0;
+	let queuedBytes = 0;
+	let pulling = false;
+	/** @type {any} */
+	let pauseTask = null;
+	/** @type {any} */
+	let pauseTimer = null;
+	const stopPause = () => {
+		if (pauseTask !== null) { clearImmediateTimer(pauseTask); pauseTask = null; }
+		if (pauseTimer !== null) { clearTimer(pauseTimer); pauseTimer = null; }
+	};
 
 	const detach = () => {
+		stopPause();
 		req.off('data', onData);
 		req.off('end', onEnd);
 		req.off('aborted', onAborted);
@@ -70,6 +90,11 @@ export function authRequestBody(req, limit, { declared, refuse, close }) {
 	const settle = (error) => {
 		if (settled) return;
 		settled = true;
+		stopPause();
+		queuedFirst = null;
+		queued = null;
+		queuedHead = queuedBytes = 0;
+		pulling = false;
 		if (keepUpCheck !== null) { clearImmediateTimer(keepUpCheck); keepUpCheck = null; }
 		if (error) controller.error(error);
 		else controller.close();
@@ -121,13 +146,14 @@ export function authRequestBody(req, limit, { declared, refuse, close }) {
 		if (keepUpCheck !== null) return;
 		keepUpCheck = setImmediateTimer(() => {
 			keepUpCheck = null;
-			if (!settled && (controller.desiredSize ?? 0) < 0) settle(new Error('Request body not read'));
+			if (!settled && !complete && queuedBytes > 0) settle(new Error('Request body not read'));
 		});
 	};
 	const onEnd = () => {
 		complete = true;
+		if (keepUpCheck !== null) { clearImmediateTimer(keepUpCheck); keepUpCheck = null; }
 		detach();
-		if (!settled) {
+		if (!settled && queuedFirst === null) {
 			settled = true;
 			controller.close();
 		}
@@ -157,25 +183,68 @@ export function authRequestBody(req, limit, { declared, refuse, close }) {
 		}
 		if (waitTimer !== null && (waitBytes += chunk.byteLength) >= BODY_WAIT_BYTES) armWait();
 		if (settled) return;
-		controller.enqueue(chunk);
+		if (pulling) {
+			pulling = false;
+			controller.enqueue(chunk);
+		} else {
+			if (queuedFirst === null) queuedFirst = chunk;
+			else (queued ??= []).push(chunk);
+			queuedBytes += chunk.byteLength;
+		}
 		if (answering) checkKeepsUp();
-		else if ((controller.desiredSize ?? 0) <= 0) req.pause();
+		else if (queuedBytes >= BODY_HIGH_WATER_MARK && pauseTask === null && pauseTimer === null) {
+			pauseTask = setImmediateTimer(() => {
+				pauseTask = null;
+				if (settled || complete || answering || queuedBytes < BODY_HIGH_WATER_MARK) return;
+				req.pause();
+				pauseTimer = unref(setTimer(() => {
+					pauseTimer = null;
+					req.resume();
+				}, BODY_PAUSE_LIMIT_MS));
+			});
+		}
 	};
 	const body = new ReadableStream({
 		start(value) {
 			controller = value;
-			req.pause();
 			req.on('data', onData);
 			req.once('end', onEnd);
 			req.once('aborted', onAborted);
 			req.once('error', onError);
 			if (req.aborted) onAborted();
 			else if (req.readableEnded) onEnd();
+			else req.resume();
 		},
-		pull() { if (!settled) req.resume(); },
+		pull() {
+			if (settled) return;
+			if (queuedFirst !== null) {
+				const chunk = queuedFirst;
+				queuedBytes -= chunk.byteLength;
+				if (queued === null) queuedFirst = null;
+				else {
+					queuedFirst = /** @type {Buffer} */ (queued[queuedHead]);
+					queued[queuedHead++] = undefined;
+					if (queuedHead === queued.length) { queued = null; queuedHead = 0; }
+					else if (queuedHead >= 64 && queuedHead * 2 >= queued.length) {
+						queued = queued.slice(queuedHead);
+						queuedHead = 0;
+					}
+				}
+				controller.enqueue(chunk);
+				if (complete && queuedFirst === null) { settled = true; controller.close(); return; }
+			} else {
+				pulling = true;
+			}
+			if (queuedBytes < BODY_HIGH_WATER_MARK) { stopPause(); req.resume(); }
+		},
 		cancel() {
 			// Discard, not retain, what still arrives; it still counts.
 			settled = true;
+			queuedFirst = null;
+			queued = null;
+			queuedHead = queuedBytes = 0;
+			pulling = false;
+			stopPause();
 			req.resume();
 			if (waiting !== null && canCloseHeld && !declared) closeAfterRead();
 		}
@@ -205,8 +274,9 @@ export function authRequestBody(req, limit, { declared, refuse, close }) {
 			const locked = !settled && body.locked;
 			if (locked) {
 				answering = true;
+				stopPause();
 				req.resume();
-				if ((controller.desiredSize ?? 0) < 0) checkKeepsUp();
+				if (queuedBytes > 0) checkKeepsUp();
 			} else {
 				settle(new Error('Request completed'));
 			}

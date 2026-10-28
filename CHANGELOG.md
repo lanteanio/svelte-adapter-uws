@@ -62,6 +62,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The test server exposes the shared clock, RNG, HLC and warmup predicate. Its handler types omit unavailable pressure subscriptions and worker-level request IDs.
 
 - Hashed client assets keep immutable cache headers when `kit.paths.base` is set; other client files retain revalidation.
+- Vite enforces authentication body limits while a hook is still running, with a bounded unread queue and a ten-second pause limit matching production.
 - Vite uses the adapter's WebSocket and authentication paths, applies body limits at the configured auth path, and rejects conflicting or unreadable configuration at startup.
 - Same-origin checks refuse non-digit forwarded ports and preserve default-port prefixes inside longer ports and IPv6 addresses without allocating a regular expression per request.
 - CRDT replica updates return `null` when a merge adds no state, avoiding duplicate fan-out and persistence scheduling for repeated edits or already-held resync replies.
