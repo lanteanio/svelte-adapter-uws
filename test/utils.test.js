@@ -2679,6 +2679,14 @@ describe('isOriginAllowed', () => {
 				expect(isOriginAllowed('http://example.com', headers, ctx)).toBe(false);
 			});
 
+			it.each(['3000:80', '3000:443', '80/path', '80?', '80#', '+80', '8e1', ' 80', '80 '])('refuses a non-digit PORT_HEADER: %s', (port) => {
+				for (const isTls of [false, true]) {
+					const ctx = { ...baseCtx, allowedOrigins: 'same-origin', portHeader: 'x-forwarded-port', isTls };
+					const headers = { host: 'example.com', 'x-forwarded-port': port };
+					expect(isOriginAllowed(`${isTls ? 'https' : 'http'}://example.com:3000`, headers, ctx)).toBe(false);
+				}
+			});
+
 			it('merges PORT_HEADER into the host as the request origin does', () => {
 				// With PORT_HEADER set, the Origin check and the origin the request
 				// URL is built on merge the port alike, the Host header's own empty
@@ -2770,10 +2778,17 @@ describe('isOriginAllowed', () => {
 				expect(isOriginAllowed('http://example.com', { host: 'example.com:8000' }, ctx)).toBe(false);
 			});
 
-			it('does not eat the :443 inside :8443 (https)', () => {
+			it('does not eat the :443 inside :4433 (https)', () => {
 				const ctx = { ...baseCtx, allowedOrigins: 'same-origin', isTls: true };
-				expect(isOriginAllowed('https://example.com:8443', { host: 'example.com:8443' }, ctx)).toBe(true);
-				expect(isOriginAllowed('https://example.com', { host: 'example.com:8443' }, ctx)).toBe(false);
+				expect(isOriginAllowed('https://example.com:4433', { host: 'example.com:4433' }, ctx)).toBe(true);
+				expect(isOriginAllowed('https://example.com', { host: 'example.com:4433' }, ctx)).toBe(false);
+			});
+
+			it('preserves default-port prefixes inside an IPv6 address', () => {
+				for (const [scheme, host] of [['http', '[2001:80::1]'], ['https', '[2001:443::1]']]) {
+					const ctx = { ...baseCtx, allowedOrigins: 'same-origin', isTls: scheme === 'https' };
+					expect(isOriginAllowed(`${scheme}://${host}`, { host }, ctx)).toBe(true);
+				}
 			});
 
 			it('still strips an exact trailing default port', () => {

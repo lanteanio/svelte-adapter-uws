@@ -1,10 +1,6 @@
-// Microbenchmark: A/B test the cost of moving the WebSocket Origin
-// validation from an inline 4-level-nested ladder in handler.js to a
-// single helper call (isOriginAllowed in src/runtime/utils.js).
-//
-// Same alternating-round methodology as bench/micro-utils.mjs:
-// each variant runs N iterations per round, R rounds, alternating;
-// reports median + stddev + delta + verdict.
+// Compare same-origin checks with a per-call RegExp and a suffix check.
+// Rotate baseline, candidate and identical-control arms over the same inputs.
+// Each arm must answer every case correctly before its timing is measured.
 //
 // The Origin check runs once per WebSocket upgrade (per new connection),
 // so this is per-request not per-message. Still on a hot path under
@@ -14,44 +10,38 @@
 //   node bench/micro-origin.mjs [iterations] [rounds]
 // Defaults: 5_000_000 iterations, 10 rounds.
 
-import { isOriginAllowed as extracted } from '../src/runtime/utils.js';
+import assert from 'node:assert/strict';
+import { isOriginAllowed as extracted } from '../src/runtime/utils/origin.js';
+import { invalidHost } from '../src/runtime/utils/request-target.js';
 
 const ITERATIONS = parseInt(process.argv[2] || '5000000', 10);
 const ROUNDS = parseInt(process.argv[3] || '10', 10);
 
-// Local copy matching the previous inline form in handler.js. Keeps
-// the same control flow (one `let allowed = false` plus branches).
-function inline(reqOrigin, headers, ctx) {
+// The same-origin implementation with a per-call anchored RegExp.
+function baseline(reqOrigin, headers, ctx) {
 	if (ctx.allowedOrigins === '*') return true;
-	let allowed = false;
-	if (!reqOrigin) {
-		allowed = ctx.hasUpgradeHook;
-	} else if (ctx.allowedOrigins === 'same-origin') {
+	if (!reqOrigin) return ctx.hasUpgradeHook;
+	if (ctx.allowedOrigins === 'same-origin') {
 		try {
 			const parsed = new URL(reqOrigin);
+			if (ctx.pinnedOrigin) return parsed.origin === new URL(ctx.pinnedOrigin).origin;
 			const requestHost = (ctx.hostHeader && headers[ctx.hostHeader]) || headers['host'];
-			if (!requestHost) {
-				allowed = false;
-			} else {
-				const requestScheme = ctx.protocolHeader
-					? (headers[ctx.protocolHeader] || (ctx.isTls ? 'https' : 'http'))
-					: (ctx.isTls ? 'https' : 'http');
-				const requestPort = ctx.portHeader ? headers[ctx.portHeader] : undefined;
-				let expectedHost = requestHost;
-				if (requestPort) {
-					expectedHost = requestHost.replace(/:\d+$/, '') + ':' + requestPort;
-				}
-				const defaultPort = requestScheme === 'https' ? '443' : '80';
-				expectedHost = expectedHost.replace(':' + defaultPort, '');
-				allowed = parsed.host === expectedHost && parsed.protocol === requestScheme + ':';
-			}
+			if (!requestHost || invalidHost(requestHost)) return false;
+			const requestScheme = ctx.protocolHeader
+				? (headers[ctx.protocolHeader] || (ctx.isTls ? 'https' : 'http'))
+				: (ctx.isTls ? 'https' : 'http');
+			const requestPort = ctx.portHeader ? headers[ctx.portHeader] : undefined;
+			let expectedHost = requestHost;
+			if (requestPort) expectedHost = requestHost.replace(/:[0-9]*$/, '') + ':' + requestPort;
+			const defaultPort = requestScheme === 'https' ? '443' : '80';
+			expectedHost = expectedHost.replace(new RegExp(':' + defaultPort + '$'), '');
+			return parsed.host === expectedHost && parsed.protocol === requestScheme + ':';
 		} catch {
-			allowed = false;
+			return false;
 		}
-	} else if (Array.isArray(ctx.allowedOrigins)) {
-		allowed = ctx.allowedOrigins.includes(reqOrigin);
 	}
-	return allowed;
+	if (Array.isArray(ctx.allowedOrigins)) return ctx.allowedOrigins.includes(reqOrigin);
+	return false;
 }
 
 // Realistic input mix. The Origin validation in production sees a
@@ -140,6 +130,22 @@ const INPUTS = [
 	}
 ];
 
+for (const [scheme, host] of [
+	['http', 'example.com:8080'], ['https', 'example.com:4433'],
+	['http', '[2001:80::1]'], ['https', '[2001:443::1]']
+]) INPUTS.push({ reqOrigin: `${scheme}://${host}`, headers: { host },
+	ctx: { allowedOrigins: 'same-origin', isTls: scheme === 'https', hasUpgradeHook: false } });
+INPUTS.push({ reqOrigin: 'https://example.com:8443',
+	headers: { host: 'example.com:3000', 'x-forwarded-port': '8443' },
+	ctx: { allowedOrigins: 'same-origin', isTls: true, portHeader: 'x-forwarded-port', hasUpgradeHook: false } });
+const EXPECTED = [true, true, true, false, true, true, false, false, true, false, true, true, true, true, true];
+const ARMS = { baseline, candidate: extracted, control: baseline };
+for (const [name, fn] of Object.entries(ARMS)) {
+	for (const [i, input] of INPUTS.entries()) {
+		assert.equal(fn(input.reqOrigin, input.headers, input.ctx), EXPECTED[i], `${name} case ${i}`);
+	}
+}
+
 function median(xs) {
 	const s = [...xs].sort((a, b) => a - b);
 	const n = s.length;
@@ -163,42 +169,23 @@ function runOnce(fn) {
 }
 
 console.log(`Node ${process.version}, ${ITERATIONS.toLocaleString()} iterations x ${ROUNDS} rounds`);
-console.log(`isOriginAllowed   (input mix: 10 cases incl. wildcard, same-origin pass/fail, array, malformed)`);
+console.log(`isOriginAllowed (${INPUTS.length} checked cases, including 80xx ports and IPv6)`);
 
 // Warmup
-for (let i = 0; i < 3; i++) { runOnce(inline); runOnce(extracted); }
-
-const inlineMs = [];
-const extractedMs = [];
-let aSum = 0, bSum = 0;
+for (let i = 0; i < 3; i++) for (const fn of Object.values(ARMS)) runOnce(fn);
+const samples = Object.fromEntries(Object.keys(ARMS).map(name => [name, []]));
+const names = Object.keys(ARMS);
 for (let r = 0; r < ROUNDS; r++) {
-	const a = runOnce(inline); aSum += a.acc; inlineMs.push(a.ms);
-	const b = runOnce(extracted); bSum += b.acc; extractedMs.push(b.ms);
-	process.stdout.write(`  Round ${r + 1}/${ROUNDS}: inline ${a.ms.toFixed(1)}ms  extracted ${b.ms.toFixed(1)}ms\n`);
+	const order = names.slice(r % names.length).concat(names.slice(0, r % names.length));
+	let accumulator;
+	for (const name of order) {
+		const result = runOnce(ARMS[name]);
+		if (accumulator !== undefined) assert.equal(result.acc, accumulator, 'timed arms must agree');
+		accumulator = result.acc;
+		samples[name].push(result.ms);
+	}
+	console.log(`  Round ${r + 1}/${ROUNDS}: ` + names.map(name => `${name} ${samples[name].at(-1).toFixed(1)}ms`).join('  '));
 }
-
-if (aSum !== bSum) {
-	console.log(`  WARNING: accumulator mismatch inline=${aSum} extracted=${bSum} (functional drift)`);
-}
-
-const aMed = median(inlineMs);
-const bMed = median(extractedMs);
-const aSd = stddev(inlineMs);
-const bSd = stddev(extractedMs);
-// Positive delta = extracted slower (took longer) = bad
-const deltaPct = ((bMed - aMed) / aMed) * 100;
-const noiseFloor = (aSd / aMed) * 100;
-
-console.log(`  ${'inline'.padEnd(20)} median ${aMed.toFixed(2).padStart(8)}ms  +/- ${aSd.toFixed(2)}`);
-console.log(`  ${'extracted'.padEnd(20)} median ${bMed.toFixed(2).padStart(8)}ms  +/- ${bSd.toFixed(2)}`);
-console.log(`  ${'delta (slowdown)'.padEnd(20)} ${deltaPct >= 0 ? '+' : ''}${deltaPct.toFixed(2)}%   (positive = extracted slower)`);
-if (Math.abs(deltaPct) <= noiseFloor) {
-	console.log(`  VERDICT: noise (within baseline stddev ${noiseFloor.toFixed(2)}%) -> safe to extract`);
-} else if (deltaPct < 0) {
-	console.log(`  VERDICT: extracted FASTER by ${Math.abs(deltaPct).toFixed(2)}% -> safe to extract`);
-} else if (deltaPct < 1) {
-	console.log(`  VERDICT: extracted slower by <1% (${deltaPct.toFixed(2)}%) -> borderline`);
-} else {
-	console.log(`  VERDICT: extracted slower by ${deltaPct.toFixed(2)}% -> KEEP INLINE`);
-}
-console.log();
+for (const name of names) console.log(`${name}: median ${median(samples[name]).toFixed(2)}ms; stddev ${stddev(samples[name]).toFixed(2)}ms`);
+const base = median(samples.baseline);
+for (const name of ['candidate', 'control']) console.log(`${name} vs baseline: ${((median(samples[name]) / base - 1) * 100).toFixed(2)}% elapsed`);

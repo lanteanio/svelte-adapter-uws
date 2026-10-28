@@ -65,14 +65,15 @@ export function isOriginAllowed(reqOrigin, headers, ctx) {
 			const requestPort = ctx.portHeader ? headers[ctx.portHeader] : undefined;
 			let expectedHost = requestHost;
 			if (requestPort) {
+				if (!PORT.test(requestPort)) return false;
 				expectedHost = withPort(requestHost, requestPort);
 			}
 			// Strip the default port so "example.com" matches "example.com:443"
 			// (URL.host omits the port when it is the default for the scheme).
 			// Anchored to the end: an unanchored strip would eat the ':80' inside
 			// 'example.com:8080'.
-			const defaultPort = requestScheme === 'https' ? '443' : '80';
-			expectedHost = expectedHost.replace(new RegExp(':' + defaultPort + '$'), '');
+			const defaultPort = requestScheme === 'https' ? ':443' : ':80';
+			if (expectedHost.endsWith(defaultPort)) expectedHost = expectedHost.slice(0, -defaultPort.length);
 			return parsed.host === expectedHost && parsed.protocol === requestScheme + ':';
 		} catch {
 			return false;

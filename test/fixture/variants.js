@@ -167,6 +167,11 @@ export const FIXTURE_VARIANTS = {
 		handler: null,
 		websocket: { allowedOrigins: 'same-origin', upgradeRateLimit: 100 }
 	},
+	originproxy: {
+		out: 'build-origin-proxy',
+		handler: null,
+		websocket: { allowedOrigins: 'same-origin', authPathRateLimit: 0, upgradeRateLimit: 100 }
+	},
 
 	// The long-standing default. Several suites already boot `build/`, so this
 	// entry must keep both its output directory and its options unchanged.
