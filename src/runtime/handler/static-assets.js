@@ -4,7 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { appPath, prerendered } from '../manifest-bridge.js';
+import { appPath, prerendered, base } from '../manifest-bridge.js';
 import { excludedDotPath } from '../utils/dot-path.js';
 import { mimeLookup, mergeStaticHeaders, resolveStaticCacheControl, contentDispositionValue } from '../utils.js';
 import { parseRange } from '../utils/byte-range.js';
@@ -187,6 +187,8 @@ function cacheCleanPath(name, entry, directory) {
  *   prevalidated path-specific cache policies, resolved once per file.
  */
 export function cacheDir(dir, urlPrefix, immutable, staticHeaders = null, staticCacheControl = null) {
+	// The directory walker starts below base; appPath still includes it.
+	const immutablePrefix = `${appPath.slice(base.length)}/immutable/`;
 	walk(dir, (relPath, absPath) => {
 		if (relPath.endsWith('.br') || relPath.endsWith('.gz')) return;
 
@@ -204,7 +206,7 @@ export function cacheDir(dir, urlPrefix, immutable, staticHeaders = null, static
 		let etag = '';
 		let lastModifiedMs;
 		let lastModified;
-		if (immutable && relPath.startsWith(`${appPath}/immutable/`)) {
+		if (immutable && relPath.startsWith(immutablePrefix)) {
 			headers.push(['cache-control', 'public, max-age=31536000, immutable']);
 		} else {
 			etag = `W/"${stat.mtimeMs.toString(36)}-${stat.size.toString(36)}"`;
