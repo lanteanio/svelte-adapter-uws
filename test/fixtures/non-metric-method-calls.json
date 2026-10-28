@@ -11,6 +11,7 @@
 	"src/runtime/invariants.js": ["lastChangedTick.set","prevSeqs.set"],
 	"src/runtime/keydict.js": ["this.byId.set","this.byKey.set"],
 	"src/runtime/leak-detect.js": ["seriesByName.set"],
+	"src/runtime/metric-profile.js": ["signalSources.set"],
 	"src/runtime/metrics-collector.js": ["lastByThread.set","retired.set"],
 	"src/runtime/posture-collector.js": ["byWorker.set"],
 	"src/runtime/relay-ring.js": ["buf.set","out.set","this.data.set"],
