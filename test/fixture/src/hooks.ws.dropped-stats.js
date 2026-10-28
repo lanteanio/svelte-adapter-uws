@@ -1,5 +1,6 @@
 const targets = new Map();
 const closed = new Map();
+const requestErrors = new Map();
 const statsKey = Symbol.for('adapter-uws.ws.stats');
 const filler = new Uint8Array(4096).fill(0xfe);
 const codecs = new Map();
@@ -23,7 +24,7 @@ function invoke(platform, target, msg) {
 	if (msg.lane === 'advice') return platform.adviseReconnect({ windowMs: 100, close: false, filter: (ud) => ud.droppedProbe === msg.id });
 	if (msg.lane === 'game') return platform.publishGame(null, topic, 'probe', data);
 	if (msg.lane === 'request') {
-		platform.request(target, 'probe', data, { timeoutMs: 1000 }).catch(() => {});
+		platform.request(target, 'probe', data, { timeoutMs: 5000 }).catch((error) => { requestErrors.set(msg.id, error.message); });
 		return null;
 	}
 	throw new Error('unknown directed lane');
@@ -72,7 +73,7 @@ export async function message(ws, { data, platform }) {
 		finally { target.send = nativeSend; }
 		reply(msg.type === 'warm' ? 'warmed' : 'exercised', { before, sends, error });
 	} else if (msg.type === 'buffered') reply('buffered', { bytes: targets.get(msg.id).getBufferedAmount() });
-	else if (msg.type === 'report') reply('reported', { stats: closed.get(msg.id) });
+	else if (msg.type === 'report') reply('reported', { stats: closed.get(msg.id), requestError: requestErrors.get(msg.id) ?? null });
 }
 export function close(ws, ctx) {
 	const id = ws.getUserData().droppedProbe;

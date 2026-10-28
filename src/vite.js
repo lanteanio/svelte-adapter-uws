@@ -455,6 +455,7 @@ export default function uws(options = {}) {
 
 	/** @type {Map<import('ws').WebSocket, object>} */
 	const wsWrappers = new Map();
+	let closedWsAbortsV = 0;
 	// Production's default bound and overflow rule (maxBackpressure 1 MiB, no close).
 	const deliveryAuthorization = createDeliveryAuthorization({
 		maxPendingBytes: DEFAULT_DELIVERY_PENDING_BYTES,
@@ -476,6 +477,15 @@ export default function uws(options = {}) {
 	/** @type {Map<string, number>} */
 	const gameTopicSeqs = new Map();
 
+	function sendAuthorizedV(ws, payload, binary = false, compress = false, topic = null, cache = null, receipt = null) {
+		try { return deliveryAuthorization.send(ws, payload, binary, compress, topic, cache, receipt); }
+		catch { closedWsAbortsV++; return 2; }
+	}
+
+	function controlAuthorizedV(ws, payload) {
+		try { return deliveryAuthorization.control(ws, payload); }
+		catch { closedWsAbortsV++; return 2; }
+	}
 	/**
 	 * Wrap a ws WebSocket to mimic the uWS WebSocket API.
 	 * @param {import('ws').WebSocket} rawWs
@@ -485,12 +495,13 @@ export default function uws(options = {}) {
 		const topics = subscriptions.get(rawWs) || new Set();
 		return {
 			send(message, isBinary = false, _compress = false) {
-				if (rawWs.readyState !== 1) return 0;
+				if (rawWs.readyState !== 1) throw new Error('Cannot send on a closed WebSocket');
+				if (rawWs.bufferedAmount > DEFAULT_DELIVERY_PENDING_BYTES) return 2;
 				rawWs.send(typeof message === 'string' ? message : Buffer.from(message), () => {
 					const wrapped = wsWrappers.get(rawWs);
 					if (wrapped) deliveryAuthorization.drain(wrapped);
 				});
-				return 1;
+				return rawWs.bufferedAmount > 0 ? 0 : 1;
 			},
 			// As on uWS: close() drops the connection with no close frame, so the
 			// peer reads 1006, and end() sends one under the shared close rule.
@@ -619,7 +630,7 @@ export default function uws(options = {}) {
 			for (const [ws, topics] of subscriptions) {
 				if (excludeWs !== null && (ws === excludeWs || wsWrappers.get(ws) === excludeWs)) continue;
 				if (topics.has(topic) && ws.readyState === 1) {
-					deliveryAuthorization.send(wsWrappers.get(ws) || ws, envelope, false, false, null, envelopeCache);
+					sendAuthorizedV(wsWrappers.get(ws) || ws, envelope, false, false, null, envelopeCache);
 					sent = true;
 				}
 			}
@@ -796,10 +807,10 @@ export default function uws(options = {}) {
 				const userData = /** @type {any} */ (ws).__userData || {};
 				const caps = userData[WS_CAPS];
 				if (caps && caps.has('batch')) {
-					deliveryAuthorization.send(wsWrappers.get(ws) || ws, sharedBatchEnv, false, false, null, batchCache);
+					sendAuthorizedV(wsWrappers.get(ws) || ws, sharedBatchEnv, false, false, null, batchCache);
 				} else {
 					for (let i = 0; i < events.length; i++) {
-						deliveryAuthorization.send(wsWrappers.get(ws) || ws, events[i].env, false, false, null, eventCaches === null ? null : eventCaches[i]);
+						sendAuthorizedV(wsWrappers.get(ws) || ws, events[i].env, false, false, null, eventCaches === null ? null : eventCaches[i]);
 					}
 				}
 			}
@@ -825,8 +836,8 @@ export default function uws(options = {}) {
 		const seq = resolveSendSeq(options != null ? options.seq : undefined);
 		const payload = '{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":' + envelopeData(data)
 			+ (seq === null ? '' : ',"seq":' + seq) + '}';
-		const result = deliveryAuthorization.send(wsWrappers.get(ws) || ws, payload, false, false) ?? 1;
-		bumpOutV(ws.getUserData(), payload);
+		const result = sendAuthorizedV(wsWrappers.get(ws) || ws, payload, false, false) ?? 1;
+		if (result !== 2) bumpOutV(ws.getUserData(), payload);
 		return result;
 	}
 
@@ -862,7 +873,8 @@ export default function uws(options = {}) {
 	 */
 	function sendReplaceableV(wrapped, topic, event, data) {
 		const payload = '{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":' + envelopeData(data) + '}';
-		if (deliveryAuthorization.sendReplaceable(wrapped, payload) === 2) return false;
+		try { if (deliveryAuthorization.sendReplaceable(wrapped, payload) === 2) return false; }
+		catch { closedWsAbortsV++; return false; }
 		bumpOutV(wrapped.getUserData(), payload);
 		return true;
 	}
@@ -907,8 +919,8 @@ export default function uws(options = {}) {
 		const fanout = deliveryAuthorization.begin();
 		try {
 			for (const wrapped of targets) {
-				deliveryAuthorization.send(wrapped, envelope, false, false, null, envelopeCache);
-				bumpOutV(wrapped.getUserData(), envelope);
+				const result = sendAuthorizedV(wrapped, envelope, false, false, null, envelopeCache);
+				if (result !== 2) bumpOutV(wrapped.getUserData(), envelope);
 				count++;
 			}
 		} finally {
@@ -972,17 +984,19 @@ export default function uws(options = {}) {
 			const timer = setTimeout(() => {
 				if (pending.delete(ref)) reject(new Error(adapterErrorMessage(ADAPTER_ERROR_IDS.REQUEST_TIMEOUT)));
 			}, timeoutMs);
-			// The wrapper's send returns 0 without sending when the socket is
-			// not open, so only a 1 counts as handed to the transport - the
-			// close sweep reads this to say which side of transmission the
-			// close landed on. A frame the delivery policy holds answers 0
-			// until it is handed over, when the policy's boundary records the
-			// socket's answer here.
-			const entry = { resolve, reject, timer, status: 0, held: false };
+			// Buffered frames reached the transport; dropped or policy-held frames did not.
+			const entry = { resolve, reject, timer, status: 2, held: false };
 			pending.set(ref, entry);
 			const payload = JSON.stringify({ type: 'request', ref, event, data: data ?? null });
-			entry.status = deliveryAuthorization.send(wrapped, payload, false, false, null, null, entry);
-			bumpOutV(wrapped.getUserData(), payload);
+			try { entry.status = deliveryAuthorization.send(wrapped, payload, false, false, null, null, entry); }
+			catch {
+				closedWsAbortsV++;
+				clearTimeout(timer);
+				pending.delete(ref);
+				reject(new Error(adapterErrorMessage(ADAPTER_ERROR_IDS.REQUEST_CLOSED, REQUEST_CLOSED_DETAIL.SEND_FAILED)));
+				return;
+			}
+			if (entry.status !== 2) bumpOutV(wrapped.getUserData(), payload);
 		});
 	}
 
@@ -1051,9 +1065,9 @@ export default function uws(options = {}) {
 			if (entry.buffer.overflow) {
 				// Overflow: signal truncation FIRST so the resync marker is not lost
 				// behind the partial flush (mirror of production).
-				deliveryAuthorization.control(wsWrappers.get(ws) || ws, '{"topic":' + JSON.stringify('__replay:' + topic) + ',"event":"truncated","data":null}');
+				controlAuthorizedV(wsWrappers.get(ws) || ws, '{"topic":' + JSON.stringify('__replay:' + topic) + ',"event":"truncated","data":null}');
 			}
-			for (const env of entry.buffer.frames) deliveryAuthorization.send(wsWrappers.get(ws) || ws, env);
+			for (const env of entry.buffer.frames) sendAuthorizedV(wsWrappers.get(ws) || ws, env);
 		} finally {
 			deliveryAuthorization.finish(fanout);
 		}
@@ -1314,8 +1328,8 @@ export default function uws(options = {}) {
 					if (decision && typeof decision.then === 'function') continue;
 					if (!decision) continue;
 				}
-				deliveryAuthorization.control(wrapped, frame);
-				bumpOutV(wrapped.getUserData(), frame);
+				const result = controlAuthorizedV(wrapped, frame);
+				if (result !== 2) bumpOutV(wrapped.getUserData(), frame);
 				if (doClose && typeof wrapped.end === 'function') { try { deliveryAuthorization.end(wrapped, 1001, 'Server draining'); } catch { /* already closed */ } }
 				count++;
 			}
@@ -1619,8 +1633,8 @@ export default function uws(options = {}) {
 				for (const [ws, topics] of subscriptions) {
 					if (ws === senderWs || wsWrappers.get(ws) === senderWs) continue;
 					if (!topics.has(topic) || ws.readyState !== 1) continue;
-					deliveryAuthorization.send(wsWrappers.get(ws) || ws, env);
-					bumpOutV(/** @type {any} */ (ws).__userData, env);
+					const result = sendAuthorizedV(wsWrappers.get(ws) || ws, env);
+					if (result !== 2) bumpOutV(/** @type {any} */ (ws).__userData, env);
 					delivered++;
 				}
 			} finally {
@@ -1636,11 +1650,7 @@ export default function uws(options = {}) {
 			return new Map();
 		},
 		get closedWsAborts() {
-			// Dev uses Node's `ws` library, not uWS - sockets do not
-			// throw "Invalid access" when written to after close, so
-			// the closed-WS abort path doesn't exist here. Mirror the
-			// prod surface as a constant zero.
-			return 0;
+			return closedWsAbortsV;
 		},
 		introspect() {
 			// PII-free transport snapshot, mirroring the production platform over
@@ -1937,8 +1947,7 @@ export default function uws(options = {}) {
 	function sendControlV(ws, payload) {
 		const ud = /** @type {any} */ (ws).__userData;
 		if (!chargeControlV(ud, payload, () => ws.close(CONTROL_FLOOD_CLOSE_CODE, 'control frame budget exhausted'))) return;
-		deliveryAuthorization.control(wsWrappers.get(ws) || ws, payload);
-		bumpOutV(ud, payload);
+		if (controlAuthorizedV(wsWrappers.get(ws) || ws, payload) !== 2) bumpOutV(ud, payload);
 	}
 
 	/**
@@ -1952,7 +1961,7 @@ export default function uws(options = {}) {
 	function sendControlWrappedV(wrapped, payload) {
 		const ud = wrapped.getUserData();
 		if (!chargeControlV(ud, payload, () => wrapped.end(CONTROL_FLOOD_CLOSE_CODE, 'control frame budget exhausted'))) return;
-		try { deliveryAuthorization.control(wrapped, payload); bumpOutV(ud, payload); } catch {}
+		try { if (controlAuthorizedV(wrapped, payload) !== 2) bumpOutV(ud, payload); } catch {}
 	}
 
 	/**
@@ -3911,7 +3920,7 @@ export default function uws(options = {}) {
 							try {
 								entry.reject(new Error(adapterErrorMessage(
 									ADAPTER_ERROR_IDS.REQUEST_CLOSED,
-									entry.status === 1
+									!entry.held && entry.status !== 2
 										? REQUEST_CLOSED_DETAIL.UNANSWERED
 										: REQUEST_CLOSED_DETAIL.NEVER_SENT
 								)));

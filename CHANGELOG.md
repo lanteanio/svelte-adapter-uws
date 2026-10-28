@@ -60,6 +60,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Startup messages report the bound port when a single-process server or acceptor fleet uses `PORT=0`.
 - Generated SvelteKit 3 server entries load after environment initialization in serving workers, retaining static sibling import ordering. Instrumentation initializes on every cluster worker, and standalone Kit 3 builds explain when a server module needs the Vite plugin.
 - SvelteKit 3 development shares the HTTP module graph with WebSocket hooks when the adapter is wrapped or omitted from the development configuration.
+- Development sends return `0` when queued and `2` when the existing socket queue exceeds the native default bound. Closed sends return `2` and increment `platform.closedWsAborts`; dropped frames are excluded from outbound traffic counts.
 - Egress window eviction guidance names the registered `egress_window_evicted_total` metric, and the error-reference generator checks quoted metric names against the signal manifest.
 - Proxied and hook Response headers keep their original bytes and discard connection-specific fields, including fields named by Connection. Application cookie serializer output keeps its UTF-8 encoding.
 - Clarified that oversized live WebTransport game events are lost without a gap signal; later resume offsets can advance past them.

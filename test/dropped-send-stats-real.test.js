@@ -1,11 +1,13 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { WebSocket } from 'ws';
+import { once } from 'node:events';
+import { bootViteDev } from './helpers/vite-dev.js';
 import { hasUWS, startRealRuntime } from './helpers/real-runtime.js';
 import * as handler from './fixture/src/hooks.ws.dropped-stats.js';
 
 let nonce = 0;
-async function connect(url) {
-	const ws = new WebSocket(url);
+async function connect(url, headers) {
+	const ws = new WebSocket(url, { headers });
 	const frames = [];
 	ws.on('message', (data, binary) => {
 		const raw = Buffer.from(data);
@@ -56,22 +58,25 @@ const lanes = [
 	['unannounced game', 'game', 'stateless', true, true],
 	['per-entry binary batch', 'batch', 'stateful-split', true]
 ];
-for (const surface of ['built', 'testing']) {
-	(hasUWS ? describe : describe.skip)('native directed close counters on ' + surface, () => {
+for (const surface of ['built', 'testing', 'vite']) {
+	(hasUWS || surface === 'vite' ? describe : describe.skip)('directed close counters on ' + surface, () => {
 		let server;
 		let observer;
 		beforeAll(async () => {
 			if (surface === 'built') server = await startRealRuntime({ variant: 'droppedstats' });
-			else {
+			else if (surface === 'testing') {
 				const { createTestServer } = await import('../src/testing.js');
 				const test = await createTestServer({ handler });
 				server = { wsUrl: test.wsUrl, stop: () => test.close() };
+			} else {
+				const dev = await bootViteDev({ handler });
+				server = { wsUrl: 'ws://127.0.0.1:' + dev.port + '/ws', headers: { origin: 'http://127.0.0.1:' + dev.port }, stop: () => dev.close() };
 			}
-			observer = await connect(server.wsUrl);
+			observer = await connect(server.wsUrl, server.headers);
 		}, 400000);
 		afterAll(async () => { if (observer) await close(observer); await server?.stop(); });
 		async function exercise(mode, lane, kind, capable, cold = false, delay = false) {
-			const client = await connect(server.wsUrl);
+			const client = await connect(server.wsUrl, server.headers);
 			const id = surface + ':' + ++nonce;
 			const params = { id, lane, kind, mode, cold, delay };
 			try {
@@ -99,12 +104,28 @@ for (const surface of ['built', 'testing']) {
 					messagesOut: result.before.messagesOut + accepted.length,
 					bytesOut: result.before.bytesOut + accepted.reduce((sum, send) => sum + send.length, 0)
 				};
-				expect((await command(observer, 'report', 'reported', { id })).stats).toEqual(expected);
+				await expect.poll(async () => (await command(observer, 'report', 'reported', { id })).stats).toEqual(expected);
 			} finally { await close(client); }
 		}
 		for (const mode of ['healthy', 'queued', 'dropped']) {
 			it.each(lanes)(mode + ' %s', async (_label, lane, kind, capable, cold) => exercise(mode, lane, kind, capable, cold));
 		}
+		it.each(['queued', 'dropped'])('distinguishes a %s request when its socket closes', async (mode) => {
+			const client = await connect(server.wsUrl, server.headers);
+			const id = surface + ':' + ++nonce;
+			try {
+				expect((await command(client, 'join', 'joined', { id })).denial).toBeNull();
+				client.ws._socket.pause();
+				const result = await command(observer, 'exercise', 'exercised', { id, mode, lane: 'request' });
+				expect(result.error).toBeNull();
+				expect(result.sends.map((send) => send.result)).toEqual([mode === 'queued' ? 0 : 2]);
+				const closed = once(client.ws, 'close', { signal: AbortSignal.timeout(5000) });
+				client.ws.terminate();
+				await closed;
+				await expect.poll(async () => (await command(observer, 'report', 'reported', { id })).requestError)
+					.toContain(mode === 'queued' ? 'handed to the transport and no reply had arrived' : 'never sent');
+			} finally { await close(client); }
+		});
 		if (surface === 'testing') for (const binary of [false, true]) {
 			it('delayed native dropped ' + (binary ? 'binary' : 'JSON'), () => exercise('dropped', 'wire', 'stateless', binary, false, true));
 			it('delayed native queued ' + (binary ? 'binary' : 'JSON'), () => exercise('queued', 'wire', 'stateless', binary, false, true));
