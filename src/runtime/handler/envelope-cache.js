@@ -13,6 +13,8 @@ export const ENVELOPE_CACHE_MAX = 256;
  * @returns {string} e.g. '{"topic":"chat","event":"created","data":'
  */
 export function envelopePrefix(topic, event) {
+	// Check before key coercion, including when a string equivalent is cached.
+	if (typeof topic !== 'string' || typeof event !== 'string') throw new TypeError('Topic/event names must be strings.');
 	const key = topic + '\0' + event;
 	let prefix = envelopePrefixCache.get(key);
 	if (prefix === undefined) {

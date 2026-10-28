@@ -10,6 +10,7 @@
  * @returns {string} JSON-quoted string, e.g. '"chat"'
  */
 export function esc(s) {
+	if (typeof s !== 'string') throw new TypeError('Topic/event names must be strings.');
 	for (let i = 0; i < s.length; i++) {
 		const c = s.charCodeAt(i);
 		if (c < 32 || c === 34 || c === 92) {

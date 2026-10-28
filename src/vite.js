@@ -145,6 +145,8 @@ import { renderAppShell, createDashboardSnapshots, checkDashboardAccess } from '
 import { registerGameIngress } from './runtime/handler/game-ingress.js';
 import { now, monotonicNow, randomFloat, randomU32, randomUuid, randomBytes } from './runtime/runtime.js';
 
+const INVALID_ENVELOPE_NAME = /["\\\x00-\x1f]/;
+
 /**
  * Vite plugin that provides WebSocket support during development.
  *
@@ -608,6 +610,7 @@ export default function uws(options = {}) {
 	 * @returns {boolean}
 	 */
 	function deliver(topic, event, data, options, excludeWs = null) {
+		if (typeof topic !== 'string' || typeof event !== 'string') throw new TypeError('Topic/event names must be strings.');
 		if (deliveryAuthorization.deciding) {
 			const captured = options == null ? options : { seq: options.seq, relay: options.relay, compress: options.compress, jitterMs: options.jitterMs };
 			assertStampableSeq(captured?.seq);
@@ -1327,10 +1330,18 @@ export default function uws(options = {}) {
 				if (sendReplaceableV(ws, topic, event, data)) return;
 				pending = new Map();
 				coalescedV.set(ws, pending);
+			} else {
+				// A pending value must not be replaced by an invalid name that
+				// would only be refused when its deferred flush builds the frame.
+				if (typeof topic !== 'string' || typeof event !== 'string') throw new TypeError('Topic/event names must be strings.');
+				if (INVALID_ENVELOPE_NAME.test(topic) || INVALID_ENVELOPE_NAME.test(event)) {
+					esc(topic);
+					esc(event);
+				}
 			}
 			if (pending.size >= MAX_COALESCED_KEYS_PER_CONNECTION && !pending.has(key)) {
 				const oldest = pending.keys().next().value;
-				if (oldest !== undefined) pending.delete(oldest);
+				pending.delete(oldest);
 			}
 			pending.set(key, { topic, event, data });
 		},

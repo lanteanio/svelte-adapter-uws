@@ -298,6 +298,15 @@ describe('decodePath', () => {
 // contents).
 
 describe('esc', () => {
+	it.each([undefined, null, 123, true, 1n, Symbol('name'), [], {}, new String('name'), () => 'name'])('refuses non-string names without coercion: %s', value => {
+		expect(() => esc(value)).toThrow(TypeError);
+	});
+
+	it('does not inspect a non-string name', () => {
+		const value = new Proxy({}, { get() { throw new Error('unexpected property read'); } });
+		expect(() => esc(value)).toThrow(TypeError);
+	});
+
 	it('wraps normal identifiers in quotes', () => {
 		expect(esc('todos')).toBe('"todos"');
 		expect(esc('created')).toBe('"created"');
@@ -324,6 +333,13 @@ describe('esc', () => {
 });
 
 describe('envelopePrefix', () => {
+	it.each(['topic', 'event'])('refuses a non-string %s before a colliding cache hit or coercion', field => {
+		envelopePrefix('123', '123');
+		for (const value of [123, ['123'], new String('123'), { toString() { return '123'; } }, new Proxy({}, { get() { throw new Error('unexpected coercion'); } })]) {
+			expect(() => envelopePrefix(field === 'topic' ? value : '123', field === 'event' ? value : '123')).toThrow(TypeError);
+		}
+	});
+
 	it('builds correct prefix string', () => {
 		expect(envelopePrefix('chat', 'created'))
 			.toBe('{"topic":"chat","event":"created","data":');

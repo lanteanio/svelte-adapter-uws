@@ -152,6 +152,7 @@ export const platform = {
 	 * No-op if no clients are subscribed - safe to call unconditionally.
 	 */
 	publish(topic, event, data, options) {
+		if (typeof topic !== 'string' || typeof event !== 'string') throw new TypeError('Topic/event names must be strings.');
 		// One read per option field, before anything judges them. The value the
 		// authority check refuses and the value the stamp uses must be the SAME
 		// read: an options object with a stateful `seq` accessor could otherwise
@@ -1440,7 +1441,7 @@ export const platform = {
 		// is the most stale value to lose).
 		if (pending.size >= MAX_COALESCED_KEYS_PER_CONNECTION && !pending.has(key)) {
 			const oldest = pending.keys().next().value;
-			if (oldest !== undefined) pending.delete(oldest);
+			pending.delete(oldest);
 		}
 		const entry = { topic, event, data, prefix };
 		pending.set(key, entry);

@@ -69,6 +69,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - SvelteKit 3 development shares the HTTP module graph with WebSocket hooks when the adapter is wrapped or omitted from the development configuration.
 - Development sends return `0` when queued and `2` when the existing socket queue exceeds the native default bound. Closed sends return `2` and increment `platform.closedWsAborts`; dropped frames are excluded from outbound traffic counts.
 - Egress window eviction guidance names the registered `egress_window_evicted_total` metric, and the error-reference generator checks quoted metric names against the signal manifest.
+- Coalesced queues evict an oldest `undefined` key at capacity, keeping the configured distinct-key bound and latest-value replacement semantics on production, Vite and test-server paths.
+- Envelope topic and event names reject non-string values with `TypeError` before native calls, deferred publish admission or coalesced replacement on production, Vite and test-server paths. Warm prefix-cache entries cannot admit coerced names; invalid string characters retain their existing `Error` behavior.
+
 - Smooth authority callback failures throw `SmoothDrainError` with the original `cause` and a committed `partial` drain result. Callers can deliver earlier updates, acknowledgements and events once before handling the failure, including owner commands committed before an injected command throws; failed batch events are discarded.
 - Proxied and hook Response headers keep their original bytes and discard connection-specific fields, including fields named by Connection. Application cookie serializer output keeps its UTF-8 encoding.
 - Clarified that oversized live WebTransport game events are lost without a gap signal; later resume offsets can advance past them.

@@ -1205,6 +1205,7 @@ export async function createTestServer(options = {}) {
 			if (sharedTopicsT.has(topic)) leaveCohortT(ws, ud, topic);
 		},
 		publish(topic, event, data, options) {
+			if (typeof topic !== 'string' || typeof event !== 'string') throw new TypeError('Topic/event names must be strings.');
 			if (deliveryAuthorization.deciding) {
 				const captured = options == null ? options : { seq: options.seq, relay: options.relay, compress: options.compress, jitterMs: options.jitterMs };
 				assertStampableSeq(captured?.seq);
@@ -1908,7 +1909,7 @@ export async function createTestServer(options = {}) {
 			}
 			if (pending.size >= MAX_COALESCED_KEYS_PER_CONNECTION && !pending.has(key)) {
 				const oldest = pending.keys().next().value;
-				if (oldest !== undefined) pending.delete(oldest);
+				pending.delete(oldest);
 			}
 			const entry = { topic, event, data, prefix };
 			pending.set(key, entry);
