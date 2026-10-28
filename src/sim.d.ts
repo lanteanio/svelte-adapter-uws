@@ -450,6 +450,62 @@ export class LeakError extends Error {
 }
 
 export function detectGrowth(samples: number[], opts?: GrowthOptions): GrowthReport;
+
+/** Shared resident-memory lane thresholds, including measurement window and sample floors. */
+export const LEAK_LANE_THRESHOLDS: Readonly<{
+	minWindowMinutes: number;
+	maxWindowMinutes: number;
+	minSamples: number;
+	minRSquared: number;
+	minMonotonicFraction: number;
+	maxErrorRate: number;
+	maxP95Creep: number;
+	rssToleranceBytes: number;
+	rssMinSlopeBytes: number;
+	maxRetainedGrowth: number;
+	retainedToleranceBytes: number;
+	warmupMs: number;
+	resettleMs: number;
+	cooldownMs: number;
+	settledProbeRounds: number;
+	settledProbeTolerance: number;
+}>;
+
+export interface LeakLaneMeasurements {
+	rss: number[];
+	errors: number;
+	requests: number;
+	baselineP95: number;
+	windowP95: number;
+	settled: boolean;
+	retained?: { baseline: number; final: number; settled: boolean };
+	connectionsAfter?: number;
+}
+
+export interface LeakLaneOptions {
+	minRSquared?: number;
+	maxErrorRate?: number;
+	maxP95Creep?: number;
+	tolerance?: number;
+	minSlope?: number;
+	maxRetainedGrowth?: number;
+	retainedTolerance?: number;
+}
+
+export interface LeakLaneVerdict {
+	growth: GrowthReport;
+	retained?: { baseline: number; final: number; delta: number; ratio: number; leaking: boolean };
+	errorRate: number;
+	p95Creep: number | null;
+	failures: string[];
+	health: string[];
+	failing: boolean;
+}
+
+/** Judge the measured series; an empty health list is required for a usable verdict. */
+export function judgeLeakLane(measurements: LeakLaneMeasurements, options?: LeakLaneOptions): LeakLaneVerdict;
+/** A planted memory leak must be detected by the growth gate itself. */
+export function judgeLeakLaneSelfCheck(record: { growth?: { leaking?: boolean }; failing?: boolean; failures?: string[] }): { pass: boolean; reason: string };
 export function createResourceTracker(probes: ResourceProbe[] | Record<string, () => number>, opts?: { maxSamples?: number }): ResourceTracker;
 export function assertNoResourceGrowth(trackerOrReport: ResourceTracker | GrowthReport[] | GrowthReport | { leaks: GrowthReport[] }, opts?: GrowthOptions): void;
 export function structuralResourceProbes(sources: Record<string, ResourceSource>): ResourceProbe[];

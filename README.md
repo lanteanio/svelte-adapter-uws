@@ -6752,7 +6752,7 @@ try {
 
 ### Resource-leak harness
 
-`svelte-adapter-uws/sim` also ships a reusable leak detector. Its core is a pure, deterministic trend kernel: give `detectGrowth` a numeric series (successive samples of some bookkeeping size) and it votes four ways - least-squares **slope**, total **delta**, **monotonic fraction**, and the fit's **r-squared** (`minRSquared`, off by default) - so a flat or sawtooth series is never mistaken for a leak, only a sustained climb is. The fit vote is what a noisy real-world series needs: least squares tilts a line through any cloud, so on a long enough window a healthy resident set eventually produces a positive slope and a delta over any fixed tolerance, and r-squared is what says whether the line explains the samples or merely passes through them.
+`svelte-adapter-uws/sim` also ships a reusable leak detector. Its core is a pure, deterministic trend kernel: give `detectGrowth` a numeric series (successive samples of some bookkeeping size) and it votes four ways - least-squares **slope**, total **delta**, **monotonic fraction**, and the fit's **r-squared** (`minRSquared`, off by default) - so a flat or sawtooth series is never mistaken for a leak, only a sustained climb is. For resident-memory lanes, `LEAK_LANE_THRESHOLDS` supplies the shared window, sample, growth and retention limits; `judgeLeakLane(measurements)` reports failures and measurement health, and `judgeLeakLaneSelfCheck(verdict)` requires a planted leak to trip the growth gate itself. A usable clean verdict has no `failures` and no `health` entries.
 
 ```js
 import {

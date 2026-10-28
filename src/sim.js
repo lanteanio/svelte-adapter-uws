@@ -35,6 +35,7 @@ export {
 // so a framework leak test and the adapter's own DST harness share one detector.
 export { detectGrowth, createResourceTracker, assertNoResourceGrowth, LeakError } from './runtime/leak-detect.js';
 export { structuralResourceProbes, processResourceProbes, createResourceGrowthAuditor } from './runtime/leak-probes.js';
+export { LEAK_LANE_THRESHOLDS, judge as judgeLeakLane, selfCheckVerdict as judgeLeakLaneSelfCheck } from './runtime/leak-lane-rules.js';
 
 import { readAssertionCounts } from './runtime/utils/assertions.js';
 

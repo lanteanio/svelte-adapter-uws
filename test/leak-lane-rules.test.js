@@ -17,6 +17,7 @@ import {
 	MIN_R_SQUARED, MAX_ERROR_RATE, MAX_P95_CREEP, RSS_TOLERANCE_BYTES, MAX_RETAINED_GROWTH, RETAINED_TOLERANCE_BYTES
 } from '../scripts/leak-lane.js';
 import { detectGrowth, DEFAULT_MIN_SAMPLES } from '../src/runtime/leak-detect.js';
+import { LEAK_LANE_THRESHOLDS, judgeLeakLane, judgeLeakLaneSelfCheck } from '../src/sim.js';
 import { hasUWS, startRealRuntime, connectRealClient, REAL_BOOT_BUDGET_MS } from './helpers/real-runtime.js';
 
 const MiB = 1048576;
@@ -35,6 +36,16 @@ const HEALTHY = {
 };
 
 describe('the leak lane reaches a verdict the way it says it does', () => {
+	it('uses the published verdict rules and frozen thresholds', () => {
+		expect(judge).toBe(judgeLeakLane);
+		expect(selfCheckVerdict).toBe(judgeLeakLaneSelfCheck);
+		expect(Object.isFrozen(LEAK_LANE_THRESHOLDS)).toBe(true);
+		expect(LEAK_LANE_THRESHOLDS).toMatchObject({
+			minWindowMinutes: 1, maxWindowMinutes: 60, minSamples: 8,
+			minRSquared: 0.5, minMonotonicFraction: 0,
+			maxRetainedGrowth: 0.3, retainedToleranceBytes: 2 * MiB
+		});
+	});
 	it('calls a noisy but flat resident set clean', () => {
 		const verdict = judge(HEALTHY);
 		expect(verdict.failing).toBe(false);
