@@ -146,6 +146,14 @@ jobs:
       # real-runtime suite skip its way to green), then the static gates and the
       # product smoke over real HTTP/WebSocket, packed export/type publishing
       # checks, then the static gates and the whole test run under REQUIRE_UWS.
+      - name: Verify service cgroup pressure under a real CPU quota
+        if: runner.os == 'Linux'
+        run: >-
+          docker run --rm --network=none --cpus=0.25 --memory=256m --pids-limit=64
+          -v "$PWD:/source:ro" -w /source
+          node@sha256:ead00acb9f552752e0fe17a428d692094ab5f9e021e7bb97202fa7b0cd702a04
+          node test/fixtures/cgroup-service.mjs
+
       - name: Verify
         run: npm run verify:suite
 

@@ -1,55 +1,76 @@
 /**
- * Kernel-level pressure sources for the protection posture: PSI stall time
- * and cgroup CPU-quota throttling.
+ * Service cgroup PSI and CPU-quota throttling, sampled outside frame paths.
+ * Quota counters belong to their hierarchy and inode; replacing a group or
+ * moving the process starts a new delta baseline. Ancestor quotas overlap,
+ * so the reported throttle ratio is their maximum, never their sum.
  *
- * The existing pressure inputs (heap ratio, publish rate, subscriber ratio)
- * are process-local proxies. The kernel publishes two sharper signals this
- * module samples at the same 1 Hz cadence:
+ * Membership reads can wait on the kernel's cgroup lock. Like the memory-wall
+ * sampler, discovery refreshes every 60 samples, and immediately when a known
+ * source disappears or a sampled CPU counter's inode changes. A move that leaves the old files in
+ * place is followed within that bound. Quotas and pressure files are reread on
+ * every sample. No host-wide PSI or fixed root cpu.stat substitutes for a service.
  *
- * - PSI (/proc/pressure/{cpu,memory,io}): the fraction of wall time tasks
- *   spent STALLED on a contended resource over the last 10s. "some" = at
- *   least one task stalled; "full" = every non-idle task stalled at once
- *   (for memory that is thrash, for io a device saturated). A rising PSI
- *   catches an overload the heap ratio cannot see - CPU contention from a
- *   noisy neighbor, memory pressure absorbed by reclaim before OOM, an io
- *   device pinning the event loop.
- * - cgroup cpu.stat (nr_throttled / throttled_usec): time the container's
- *   CFS quota SUSPENDED the whole process. A quota-throttled worker is not
- *   contended, it is stopped - PSI "some" can miss it entirely, which is
- *   why it is a distinct signal with its own reason.
- *
- * Availability is probed once. A confirmed absence (non-Linux, PSI compiled
- * out, no cgroup limits) permanently disables that source at zero further
- * cost. Once a source has been confirmed, a transient sample failure reports
- * no reading for that tick and keeps recovery armed. Parsers are pure and
- * exported for tests; the sampler takes an injectable read function so tests
- * drive fixture strings.
- *
- * Determinism: no clock, no RNG, no timers - the caller's 1 Hz sampler
- * drives `sample(intervalMs)` and supplies the window length for the
- * throttle-ratio math.
- *
- * @module svelte-adapter-uws/runtime/utils/os-pressure
+ * The caller supplies the interval; there are no clocks, timers or random draws.
  */
+import { readFileSync, openSync, closeSync, fstatSync } from 'node:fs';
+import { resolveCgroupScope } from './cgroup.js';
 
-import { readFileSync } from 'node:fs';
-
-const PSI_FILES = {
-	cpu: '/proc/pressure/cpu',
-	memory: '/proc/pressure/memory',
-	io: '/proc/pressure/io'
-};
-
-// cgroup v2 first (the modern default), then the two v1 layouts.
-const CPU_STAT_PATHS = [
-	'/sys/fs/cgroup/cpu.stat',
-	'/sys/fs/cgroup/cpu/cpu.stat',
-	'/sys/fs/cgroup/cpu,cpuacct/cpu.stat'
-];
+export const OS_SCOPE_EVERY = 60;
+const MAX_SOURCE_BYTES = 1024 * 1024;
+const SELF_CGROUP = '/proc/self/cgroup';
+const MOUNTINFO = '/proc/self/mountinfo';
 
 function isConfirmedAbsence(error) {
 	const code = error?.code ?? String(error?.message ?? error).split(/[:\s]/, 1)[0];
 	return code === 'ENOENT' || code === 'ENOTDIR' || code === 'ENOSYS';
+}
+
+function readText(path) {
+	const text = readFileSync(path, 'utf8');
+	if (text.length > MAX_SOURCE_BYTES) throw new Error('Cgroup source exceeds the read bound');
+	return text;
+}
+
+/** Read counters and identity from the same open file, even during replacement. */
+function readStatFile(path) {
+	const fd = openSync(path, 'r');
+	try {
+		const identity = fstatSync(fd, { bigint: true });
+		return { content: readText(fd), dev: identity.dev, ino: identity.ino };
+	} finally { closeSync(fd); }
+}
+
+function discover(readFile) {
+	const membership = readFile(SELF_CGROUP);
+	const mounts = readFile(MOUNTINFO);
+	const psi = resolveCgroupScope(membership, mounts);
+	const cpu = resolveCgroupScope(membership, mounts, 'cpu');
+	return { psi, cpu, identity: membership + '\0' + JSON.stringify([psi, cpu]) };
+}
+
+function readServicePsi(scope, readFile) {
+	if (!scope) return null;
+	try {
+		// The host hierarchy root has no events file; a private namespace's
+		// service root does, even if its visible path is simply '/'.
+		if (scope.directory === scope.mount) readFile(scope.directory + '/cgroup.events');
+		const cpu = readFile(scope.directory + '/cpu.pressure');
+		const memory = readFile(scope.directory + '/memory.pressure');
+		const io = readFile(scope.directory + '/io.pressure');
+		if (!/^some\s+avg10=[0-9.]+/m.test(cpu) || !/^full\s+avg10=[0-9.]+/m.test(memory) || !/^full\s+avg10=[0-9.]+/m.test(io)) return null;
+		return { cpuSome10: parsePsi(cpu).some10, memoryFull10: parsePsi(memory).full10, ioFull10: parsePsi(io).full10 };
+	} catch { return null; }
+}
+
+function quotaState(content, unified) {
+	const text = String(content).trim();
+	if (unified) {
+		const match = /^(max|[0-9]+)\s+([0-9]+)$/.exec(text);
+		if (!match || Number(match[2]) <= 0) return null;
+		return match[1] === 'max' ? false : Number(match[1]) > 0 ? true : null;
+	}
+	if (text === '-1') return false;
+	return /^[0-9]+$/.test(text) && Number(text) > 0 ? true : null;
 }
 
 /**
@@ -79,51 +100,6 @@ export function emitPressureMetricTelemetry(telemetry, instruments) {
 	}
 	if (telemetry.os.cpuThrottle === null) instruments.cpuThrottled?.set(NaN);
 	else instruments.cpuThrottled?.set(telemetry.os.cpuThrottle.throttledRatio);
-}
-
-/**
- * Which kernel pressure sources this host exposes.
- *
- * Probed once at startup so the metric instruments for these readings can be
- * registered at startup like every other one. Registering them lazily on the
- * first reading instead would move instrument creation into a 1 Hz timer
- * callback, where a registry that throws while creating an instrument - a
- * configuration fault that is meant to fail loudly at boot - becomes an
- * uncaught exception on every tick, and a registry that returns nothing
- * becomes an endless re-registration attempt.
- *
- * Two file reads on Linux, two failed opens elsewhere, once per worker.
- *
- * @param {{ readFile?: (path: string) => string }} [deps]
- * @returns {{ psi: boolean | null, cpuThrottle: boolean | null }} true when
- *   present, false only for a confirmed absence, null after a transient probe
- *   failure that the sampler must retry
- */
-export function probeOsPressureSources(deps) {
-	const readFile = deps?.readFile ?? ((path) => readFileSync(path, 'utf8'));
-	let psi = false;
-	try {
-		readFile(PSI_FILES.cpu);
-		readFile(PSI_FILES.memory);
-		readFile(PSI_FILES.io);
-		psi = true;
-	} catch (error) {
-		psi = isConfirmedAbsence(error) ? false : null;
-	}
-	let cpuThrottle = false;
-	let cpuThrottleUncertain = false;
-	for (const path of CPU_STAT_PATHS) {
-		try {
-			if (parseCpuStat(readFile(path)) !== null) {
-				cpuThrottle = true;
-				break;
-			}
-		} catch (error) {
-			if (!isConfirmedAbsence(error)) cpuThrottleUncertain = true;
-		}
-	}
-	if (!cpuThrottle && cpuThrottleUncertain) cpuThrottle = null;
-	return { psi, cpuThrottle };
 }
 
 /**
@@ -172,109 +148,136 @@ export function parseCpuStat(content) {
 }
 
 /**
- * Stateful sampler over both sources. `sample(intervalMs)` returns
+ * Probe optional gauges before the registry is installed. A visible hierarchy
+ * can gain a controller or quota later, so missing service files remain unknown.
+ * Only an absent discovery interface confirms the zero-read disabled state.
  *
- *   {
- *     psi: { cpuSome10, memoryFull10, ioFull10 } | null,
- *     cpuThrottle: { throttledRatio, nrThrottledDelta } | null
- *   }
- *
- * where `throttledRatio` is the fraction of the sampled window the quota
- * held the process suspended (delta of throttled_usec over the window) and
- * null marks a source that is unavailable on this host. The first
- * cpu.stat sample establishes the delta baseline and reports zeros.
+ * @param {{ readFile?: (path: string) => string, readStat?: (path: string) => { content: string, dev: number | bigint, ino: number | bigint } }} [deps]
+ * @returns {{ psi: boolean | null, cpuThrottle: boolean | null }}
+ */
+export function probeOsPressureSources(deps) {
+	const readFile = deps?.readFile ?? readText;
+	const readStat = deps?.readStat ?? readStatFile;
+	let scope;
+	try { scope = discover(readFile); }
+	catch (error) {
+		const available = isConfirmedAbsence(error) ? false : null;
+		return { psi: available, cpuThrottle: available };
+	}
+	const psi = readServicePsi(scope.psi, readFile) === null ? null : true;
+	let cpuThrottle = null;
+	for (const directory of scope.cpu?.ancestors ?? []) {
+		try {
+			const quota = readFile(directory + (scope.cpu.unified ? '/cpu.max' : '/cpu.cfs_quota_us'));
+			if (quotaState(quota, scope.cpu.unified) === null) continue;
+			if (parseCpuStat(readStat(directory + '/cpu.stat').content) !== null) { cpuThrottle = true; break; }
+		} catch { /* The next sample retries an unavailable controller. */ }
+	}
+	return { psi, cpuThrottle };
+}
+
+/**
+ * Stateful service sampler. First samples and changed counter identities report
+ * a zero delta; unavailable or incomplete readings are null. An unavailable
+ * sample discards its baseline, so recovery cannot divide several windows by one.
  *
  * @param {{
  *   readFile?: (path: string) => string,
+ *   readStat?: (path: string) => { content: string, dev: number | bigint, ino: number | bigint },
  *   sources?: { psi: boolean | null, cpuThrottle: boolean | null }
- * }} [deps] `sources` is the result of a registration-time availability
- *   probe. A confirmed source stays armed across a transient first sample;
- *   a confirmed absence performs no reads.
+ * }} [deps]
  */
 export function createOsPressureSampler(deps) {
-	const readFile = deps?.readFile ?? ((path) => readFileSync(path, 'utf8'));
+	const readFile = deps?.readFile ?? readText;
+	const readStat = deps?.readStat ?? readStatFile;
+	const psiEnabled = deps?.sources?.psi !== false;
+	const cpuEnabled = deps?.sources?.cpuThrottle !== false;
+	const confirmed = deps?.sources?.psi === true || deps?.sources?.cpuThrottle === true;
+	let disabled = !psiEnabled && !cpuEnabled;
+	let scope = null;
+	let discovered = false;
+	let sinceDiscovery = OS_SCOPE_EVERY;
+	let baselines = new Map();
+	const seen = new Set();
 
-	/** @type {boolean | null} null = not probed yet */
-	let psiAvailable = deps?.sources?.psi ?? null;
-	/** @type {string | null | false} false = probed, none found */
-	let cpuStatPath = deps?.sources?.cpuThrottle === false ? false : null;
-	const cpuThrottleConfirmed = deps?.sources?.cpuThrottle === true;
-	/** @type {{ nrThrottled: number, throttledUsec: number } | null} */
-	let lastCpuStat = null;
-
-	function readPsi() {
-		if (psiAvailable === false) return null;
+	function refresh() {
 		try {
-			const cpu = parsePsi(readFile(PSI_FILES.cpu));
-			const memory = parsePsi(readFile(PSI_FILES.memory));
-			const io = parsePsi(readFile(PSI_FILES.io));
-			psiAvailable = true;
-			return { cpuSome10: cpu.some10, memoryFull10: memory.full10, ioFull10: io.full10 };
+			const next = discover(readFile);
+			if (scope?.identity !== next.identity) { baselines.clear(); seen.clear(); }
+			scope = next;
+			discovered = true;
+			sinceDiscovery = 0;
+			return true;
 		} catch (error) {
-			// Only the startup probe may disable the source for good; a later
-			// transient read error keeps the source armed and reports nothing
-			// for this sample.
-			if (psiAvailable === null && isConfirmedAbsence(error)) psiAvailable = false;
-			return null;
+			baselines.clear();
+			scope = null;
+			if (!discovered && !confirmed && isConfirmedAbsence(error)) disabled = true;
+			return false;
 		}
 	}
 
-	function readCpuStat() {
-		if (cpuStatPath === false) return null;
-		if (cpuStatPath === null) {
-			let uncertain = false;
-			for (const path of CPU_STAT_PATHS) {
-				try {
-					const parsed = parseCpuStat(readFile(path));
-					if (parsed !== null) {
-						cpuStatPath = path;
-						return parsed;
-					}
-				} catch (error) {
-					if (!isConfirmedAbsence(error)) uncertain = true;
+	function collect(intervalMs) {
+		let changed = false;
+		const read = path => {
+			try { const value = readFile(path); seen.add(path); return value; }
+			catch (error) { if (seen.has(path) && isConfirmedAbsence(error)) { seen.delete(path); changed = true; } throw error; }
+		};
+		const psi = psiEnabled ? readServicePsi(scope.psi, read) : null;
+		const next = new Map();
+		let cpuThrottle = null;
+		let incomplete = false;
+		if (cpuEnabled && scope.cpu) for (const directory of scope.cpu.ancestors) {
+			const quotaPath = directory + (scope.cpu.unified ? '/cpu.max' : '/cpu.cfs_quota_us');
+			let quota;
+			try { quota = quotaState(read(quotaPath), scope.cpu.unified); }
+			catch (error) { if (!isConfirmedAbsence(error)) incomplete = true; continue; }
+			if (quota === false) continue;
+			if (quota === null) { incomplete = true; continue; }
+			const path = directory + '/cpu.stat';
+			try {
+				const file = readStat(path);
+				seen.add(path);
+				const counters = parseCpuStat(file.content);
+				if (!counters) { incomplete = true; continue; }
+				const identity = String(file.dev) + ':' + String(file.ino);
+				const before = baselines.get(path);
+				let reading = { throttledRatio: 0, nrThrottledDelta: 0 };
+				if (before && before.identity !== identity) changed = true;
+				if (before && before.identity === identity && intervalMs > 0 &&
+					counters.throttledUsec >= before.counters.throttledUsec && counters.nrThrottled >= before.counters.nrThrottled) {
+					reading = {
+						throttledRatio: Math.min(1, (counters.throttledUsec - before.counters.throttledUsec) / (intervalMs * 1000)),
+						nrThrottledDelta: counters.nrThrottled - before.counters.nrThrottled
+					};
 				}
+				next.set(path, { identity, counters });
+				if (cpuThrottle === null || reading.throttledRatio > cpuThrottle.throttledRatio) cpuThrottle = reading;
+			} catch (error) {
+				incomplete = true;
+				if (seen.has(path) && isConfirmedAbsence(error)) { seen.delete(path); changed = true; }
 			}
-			// A registration-time probe already proved the source exists. Failure
-			// to rediscover its path on this tick is transient, so leave discovery
-			// armed for the next sample. Without that evidence, this was the lazy
-			// startup probe and a full miss is a confirmed zero-cost absence.
-			if (!cpuThrottleConfirmed && !uncertain) cpuStatPath = false;
-			return null;
 		}
-		try {
-			return parseCpuStat(readFile(cpuStatPath));
-		} catch {
-			return null;
-		}
+		baselines = next;
+		if (incomplete) cpuThrottle = null;
+		return { psi, cpuThrottle, changed };
 	}
 
 	return {
-		/**
-		 * @param {number} intervalMs the sampled window length
-		 */
+		/** @param {number} intervalMs elapsed window supplied by the caller */
 		sample(intervalMs) {
-			const psi = readPsi();
-			let cpuThrottle = null;
-			const stat = readCpuStat();
-			if (stat !== null) {
-				if (lastCpuStat !== null && intervalMs > 0) {
-					const usecDelta = Math.max(0, stat.throttledUsec - lastCpuStat.throttledUsec);
-					const nrDelta = Math.max(0, stat.nrThrottled - lastCpuStat.nrThrottled);
-					cpuThrottle = {
-						throttledRatio: Math.min(1, usecDelta / (intervalMs * 1000)),
-						nrThrottledDelta: nrDelta
-					};
-				} else {
-					cpuThrottle = { throttledRatio: 0, nrThrottledDelta: 0 };
-				}
-				lastCpuStat = stat;
-			} else {
-				// A later successful read must establish a fresh baseline. Retaining
-				// the pre-failure stat would divide a multi-window delta by one sample
-				// interval and fabricate a throttle spike on recovery.
-				lastCpuStat = null;
+			if (disabled) return { psi: null, cpuThrottle: null };
+			if (!scope || ++sinceDiscovery >= OS_SCOPE_EVERY) {
+				if (!refresh()) return { psi: null, cpuThrottle: null };
 			}
-			return { psi, cpuThrottle };
+			let result = collect(intervalMs);
+			if (result.changed) {
+				baselines.clear();
+				if (!refresh()) return { psi: null, cpuThrottle: null };
+				result = collect(intervalMs);
+				// A hierarchy changing again within one sample cannot define a window.
+				if (result.changed) { baselines.clear(); return { psi: null, cpuThrottle: null }; }
+			}
+			return { psi: result.psi, cpuThrottle: result.cpuThrottle };
 		}
 	};
 }

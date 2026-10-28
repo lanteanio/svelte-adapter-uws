@@ -52,6 +52,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Documented forwarding decoded fetch responses without stale compression headers, while preserving application-compressed response bodies.
+- OS pressure follows the service cgroup and quota-bearing ancestors, with bounded membership refresh and fresh baselines after migration or counter replacement.
+
 - Documented EOF requirements for finite SSR response bodies.
 - Adapter options and plugin references ship as packaged guides, with existing README routes retained. Each README section has its own size budget and explicit growth records.
 - Documented the normalized-value identity-header exception for Fetch-only transports, with real Bun probes showing why valid credential commas cannot reveal repeated lines.

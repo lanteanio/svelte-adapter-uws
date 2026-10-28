@@ -476,6 +476,17 @@ describe('no produced signal gains a second threshold consumer silently', () => 
 // producer; the folded pressureSnapshot.value has no fixed-threshold consumer
 // in the runtime (the introspection export and a gauge read it, nothing gates
 // on it).
+
+function serviceIo(deps) {
+	const readFile = path => {
+		if (path === '/proc/self/cgroup') return '0::/service\n';
+		if (path === '/proc/self/mountinfo') return '29 23 0:26 / /sys/fs/cgroup rw - cgroup2 cgroup rw\n';
+		if (path === '/sys/fs/cgroup/service/cpu.max') return '50000 100000\n';
+		return deps.readFile(path);
+	};
+	return { ...deps, readFile, readStat: path => ({ content: deps.readFile(path), dev: 1, ino: 1 }) };
+}
+
 describe('every kernel signal keeps the basis its threshold was tuned against', () => {
 	const enoent = (p) => { const e = new Error('ENOENT: no fixture for ' + p); e.code = 'ENOENT'; throw e; };
 
@@ -504,14 +515,14 @@ describe('every kernel signal keeps the basis its threshold was tuned against', 
 		const psiFile = (some, full) =>
 			`some avg10=${some} avg60=97.00 avg300=98.00 total=11111\nfull avg10=${full} avg60=95.00 avg300=96.00 total=22222\n`;
 		const quietFiles = () => ({
-			'/proc/pressure/cpu': psiFile('6.50', '7.50'),
-			'/proc/pressure/memory': psiFile('2.50', '1.50'),
-			'/proc/pressure/io': psiFile('3.50', '4.50')
+			'/sys/fs/cgroup/service/cpu.pressure': psiFile('6.50', '7.50'),
+			'/sys/fs/cgroup/service/memory.pressure': psiFile('2.50', '1.50'),
+			'/sys/fs/cgroup/service/io.pressure': psiFile('3.50', '4.50')
 		});
 		const files = quietFiles();
 
 		// The shipped parser and its line/column selection, alone.
-		const parseOnly = os.createOsPressureSampler({ readFile: (p) => files[p] ?? enoent(p) });
+		const parseOnly = os.createOsPressureSampler(serviceIo({ readFile: (p) => files[p] ?? enoent(p) }));
 		expect(parseOnly.sample(1000).psi, 'the parser must read cpu from some and memory/io from full, at avg10')
 			.toEqual({ cpuSome10: 6.5, memoryFull10: 1.5, ioFull10: 4.5 });
 
@@ -536,16 +547,16 @@ describe('every kernel signal keeps the basis its threshold was tuned against', 
 				subscriberRatio: false,
 				topicPublishRatePerSec: false,
 				topicPublishBytesPerSec: false
-			}, { psi: true, cpuThrottle: false, readFile: (p) => files[p] ?? enoent(p) });
+			}, serviceIo({ psi: true, cpuThrottle: false, readFile: (p) => files[p] ?? enoent(p) }));
 			await tick();
 			expect(state.pressureSnapshot.psi, 'the running sampler did not carry the parsed readings')
 				.toEqual({ cpuSome10: 6.5, memoryFull10: 1.5, ioFull10: 4.5 });
 			expect(state.counters.lastBasePressureReason, 'quiet fixture readings must not engage').toBe('NONE');
 
 			for (const [file, key, mk] of [
-				['/proc/pressure/cpu', 'psiCpuSome', (v) => psiFile(v, '7.50')],
-				['/proc/pressure/memory', 'psiMemoryFull', (v) => psiFile('2.50', v)],
-				['/proc/pressure/io', 'psiIoFull', (v) => psiFile('3.50', v)]
+				['/sys/fs/cgroup/service/cpu.pressure', 'psiCpuSome', (v) => psiFile(v, '7.50')],
+				['/sys/fs/cgroup/service/memory.pressure', 'psiMemoryFull', (v) => psiFile('2.50', v)],
+				['/sys/fs/cgroup/service/io.pressure', 'psiIoFull', (v) => psiFile('3.50', v)]
 			]) {
 				expect(typeof t[key], key + ' must be a live number to calibrate against').toBe('number');
 				files[file] = mk((t[key] - 0.01).toFixed(2));
@@ -574,10 +585,10 @@ describe('every kernel signal keeps the basis its threshold was tuned against', 
 		// Baseline and cap on the shipped sampler alone: the first read
 		// establishes the delta baseline, and a delta past the window caps.
 		let n = 0;
-		const capSampler = os.createOsPressureSampler({
-			readFile: (p) => p === '/sys/fs/cgroup/cpu.stat'
+		const capSampler = os.createOsPressureSampler(serviceIo({
+			readFile: (p) => p === '/sys/fs/cgroup/service/cpu.stat'
 				? `nr_throttled ${n + 1}\nthrottled_usec ${(n++) * 10 ** 9}\n` : enoent(p)
-		});
+		}));
 		expect(capSampler.sample(100).cpuThrottle, 'the first read must be a baseline, not a spike')
 			.toEqual({ throttledRatio: 0, nrThrottledDelta: 0 });
 		expect(capSampler.sample(100).cpuThrottle.throttledRatio, 'a delta past the window must cap at 1').toBe(1);
@@ -587,10 +598,10 @@ describe('every kernel signal keeps the basis its threshold was tuned against', 
 		// delta coincide by construction. Constant increments separate them -
 		// a sampler dividing the cumulative count reads double on sample 3.
 		let k = 0;
-		const deltaSampler = os.createOsPressureSampler({
-			readFile: (p) => p === '/sys/fs/cgroup/cpu.stat'
+		const deltaSampler = os.createOsPressureSampler(serviceIo({
+			readFile: (p) => p === '/sys/fs/cgroup/service/cpu.stat'
 				? `nr_throttled ${k}\nthrottled_usec ${(k++) * 25000}\n` : enoent(p)
-		});
+		}));
 		expect(deltaSampler.sample(100).cpuThrottle.throttledRatio).toBe(0);
 		expect(deltaSampler.sample(100).cpuThrottle.throttledRatio).toBeCloseTo(0.25, 10);
 		expect(deltaSampler.sample(100).cpuThrottle.throttledRatio,
@@ -615,11 +626,11 @@ describe('every kernel signal keeps the basis its threshold was tuned against', 
 				subscriberRatio: false,
 				topicPublishRatePerSec: false,
 				topicPublishBytesPerSec: false
-			}, {
+			}, serviceIo({
 				psi: false, cpuThrottle: true,
-				readFile: (p) => p === '/sys/fs/cgroup/cpu.stat'
+				readFile: (p) => p === '/sys/fs/cgroup/service/cpu.stat'
 					? `nr_throttled ${reads}\nthrottled_usec ${(reads++) * usecPerTick}\n` : enoent(p)
-			});
+			}));
 			const deadline = Date.now() + 5000;
 			while ((state.pressureSnapshot.cpuThrottle?.throttledRatio ?? 0) === 0 && Date.now() < deadline) await sleep(20);
 			const seen = {

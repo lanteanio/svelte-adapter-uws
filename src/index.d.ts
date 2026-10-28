@@ -1236,8 +1236,8 @@ export interface WebSocketOptions {
 	 *   disappears. Above 0.7 the send gate grants flow-controlled connections
 	 *   smaller windows, half-size at the default 0.85 MEMORY threshold.
 	 * - `psi_cpu_some_avg10`, `psi_memory_full_avg10`, `psi_io_full_avg10` -
-	 *   kernel pressure-stall readings (gauges, sampled). Registered only when
-	 *   the startup probe finds PSI; a later transient read failure writes `NaN`
+	 *   service cgroup pressure-stall readings (gauges, sampled). Registered when
+	 *   discovery is available or inconclusive; unavailable readings write `NaN`
 	 *   instead of serving a stale reading beside a fresh sample timestamp.
 	 * - `cpu_throttled_ratio` - fraction of the sampled window the cgroup CPU
 	 *   quota held the process suspended (gauge, sampled). Same startup-probe and
@@ -1605,8 +1605,8 @@ export interface WebSocketOptions {
 
 		/**
 		 * Trigger `'PSI'` pressure when the kernel's cpu `some` avg10 stall
-		 * percentage (`/proc/pressure/cpu`) reaches this value - the share of
-		 * the last 10s in which at least one runnable task waited for a CPU.
+		 * percentage (the service cgroup's `cpu.pressure`) reaches this value -
+		 * the share of the last 10s in which at least one runnable task waited for a CPU.
 		 * Active only on a PSI-enabled Linux kernel; elsewhere the source is
 		 * absent and this signal never fires. Set to `false` to disable.
 		 *
@@ -1616,8 +1616,8 @@ export interface WebSocketOptions {
 
 		/**
 		 * Trigger `'PSI'` pressure when the kernel's memory `full` avg10
-		 * stall percentage (`/proc/pressure/memory`) reaches this value -
-		 * time in which every non-idle task stalled on memory at once
+		 * stall percentage (the service cgroup's `memory.pressure`) reaches this
+		 * value - time in which every non-idle task stalled on memory at once
 		 * (thrash), which fires meaningfully earlier than an OOM-adjacent
 		 * heap ratio. Set to `false` to disable.
 		 *
@@ -1627,8 +1627,8 @@ export interface WebSocketOptions {
 
 		/**
 		 * Trigger `'PSI'` pressure when the kernel's io `full` avg10 stall
-		 * percentage (`/proc/pressure/io`) reaches this value. Set to
-		 * `false` to disable.
+		 * percentage (the service cgroup's `io.pressure`) reaches this value.
+		 * Set to `false` to disable.
 		 *
 		 * @default 50
 		 */
@@ -2741,14 +2741,15 @@ export interface PressureSnapshot {
 	 */
 	readonly reason: 'NONE' | 'PUBLISH_RATE' | 'SUBSCRIBERS' | 'MEMORY' | 'CPU_QUOTA' | 'PSI' | 'CAPACITY';
 	/**
-	 * Kernel stall-time readings (avg10 percentages from `/proc/pressure`),
-	 * or `null` on hosts without PSI.
+	 * Service cgroup v2 stall-time readings (avg10 percentages), or `null`
+	 * while those files are unavailable. Host-wide PSI is not substituted.
 	 */
 	readonly psi: { cpuSome10: number, memoryFull10: number, ioFull10: number } | null;
 	/**
-	 * Container CFS-quota throttling over the last sample window, or `null`
-	 * outside a quota-limited cgroup. `throttledRatio` is the fraction of
-	 * the window the whole process sat suspended by the scheduler.
+	 * Maximum CFS-quota throttling across visible quota-bearing ancestors over
+	 * the last sample window, or `null` when no complete reading is available.
+	 * `throttledRatio` is the fraction of the window the whole process sat
+	 * suspended by the scheduler.
 	 */
 	readonly cpuThrottle: { throttledRatio: number, nrThrottledDelta: number } | null;
 	/**

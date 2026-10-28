@@ -35,22 +35,33 @@ describe('os-pressure parsers', () => {
 	});
 });
 
+
+function serviceIo(deps) {
+	const readFile = path => {
+		if (path === '/proc/self/cgroup') return '0::/service\n';
+		if (path === '/proc/self/mountinfo') return '29 23 0:26 / /sys/fs/cgroup rw - cgroup2 cgroup rw\n';
+		if (path === '/sys/fs/cgroup/service/cpu.max') return '50000 100000\n';
+		return deps.readFile(path);
+	};
+	return { ...deps, readFile, readStat: path => ({ content: deps.readFile(path), dev: 1, ino: 1 }) };
+}
+
 describe('os-pressure sampler', () => {
 	function files(map) {
-		return { readFile: (path) => { if (path in map) return map[path]; throw new Error('ENOENT ' + path); } };
+		return serviceIo({ readFile: (path) => { if (path in map) return map[path]; throw new Error('ENOENT ' + path); } });
 	}
 
 	it('reads PSI and reports throttle deltas over the window', () => {
 		let throttledUsec = 250000;
-		const sampler = createOsPressureSampler({
+		const sampler = createOsPressureSampler(serviceIo({
 			readFile: (path) => {
-				if (path === '/proc/pressure/cpu') return PSI_CPU;
-				if (path === '/proc/pressure/memory') return PSI_MEM;
-				if (path === '/proc/pressure/io') return PSI_IO;
-				if (path === '/sys/fs/cgroup/cpu.stat') return `nr_throttled 4\nthrottled_usec ${throttledUsec}\n`;
+				if (path === '/sys/fs/cgroup/service/cpu.pressure') return PSI_CPU;
+				if (path === '/sys/fs/cgroup/service/memory.pressure') return PSI_MEM;
+				if (path === '/sys/fs/cgroup/service/io.pressure') return PSI_IO;
+				if (path === '/sys/fs/cgroup/service/cpu.stat') return `nr_throttled 4\nthrottled_usec ${throttledUsec}\n`;
 				throw new Error('ENOENT');
 			}
-		});
+		}));
 		const first = sampler.sample(1000);
 		expect(first.psi).toEqual({ cpuSome10: 12.34, memoryFull10: 0.75, ioFull10: 22.5 });
 		expect(first.cpuThrottle).toEqual({ throttledRatio: 0, nrThrottledDelta: 0 }); // baseline sample
@@ -72,17 +83,17 @@ describe('os-pressure sampler', () => {
 
 	it('recovers when a successful startup probe is followed by one transient first-sample failure', () => {
 		const sourceFiles = {
-			'/proc/pressure/cpu': PSI_CPU,
-			'/proc/pressure/memory': PSI_MEM,
-			'/proc/pressure/io': PSI_IO,
-			'/sys/fs/cgroup/cpu.stat': CPU_STAT_V2
+			'/sys/fs/cgroup/service/cpu.pressure': PSI_CPU,
+			'/sys/fs/cgroup/service/memory.pressure': PSI_MEM,
+			'/sys/fs/cgroup/service/io.pressure': PSI_IO,
+			'/sys/fs/cgroup/service/cpu.stat': CPU_STAT_V2
 		};
 		const sources = probeOsPressureSources(files(sourceFiles));
 		expect(sources).toEqual({ psi: true, cpuThrottle: true });
 
 		let fail = true;
 		let reads = 0;
-		const sampler = createOsPressureSampler({
+		const sampler = createOsPressureSampler(serviceIo({
 			sources,
 			readFile: (path) => {
 				reads++;
@@ -90,7 +101,7 @@ describe('os-pressure sampler', () => {
 				if (path in sourceFiles) return sourceFiles[path];
 				throw new Error('ENOENT ' + path);
 			}
-		});
+		}));
 		expect(sampler.sample(1000)).toEqual({ psi: null, cpuThrottle: null });
 		const afterFailure = reads;
 
@@ -104,10 +115,10 @@ describe('os-pressure sampler', () => {
 
 	it('keeps a transient registration probe unknown and recovers on the sampler tick', () => {
 		const sourceFiles = {
-			'/proc/pressure/cpu': PSI_CPU,
-			'/proc/pressure/memory': PSI_MEM,
-			'/proc/pressure/io': PSI_IO,
-			'/sys/fs/cgroup/cpu.stat': CPU_STAT_V2
+			'/sys/fs/cgroup/service/cpu.pressure': PSI_CPU,
+			'/sys/fs/cgroup/service/memory.pressure': PSI_MEM,
+			'/sys/fs/cgroup/service/io.pressure': PSI_IO,
+			'/sys/fs/cgroup/service/cpu.stat': CPU_STAT_V2
 		};
 		let fail = true;
 		const readFile = (path) => {
@@ -121,11 +132,11 @@ describe('os-pressure sampler', () => {
 			error.code = 'ENOENT';
 			throw error;
 		};
-		const sources = probeOsPressureSources({ readFile });
+		const sources = probeOsPressureSources(serviceIo({ readFile }));
 		expect(sources).toEqual({ psi: null, cpuThrottle: null });
 
 		fail = false;
-		const sampler = createOsPressureSampler({ sources, readFile });
+		const sampler = createOsPressureSampler(serviceIo({ sources, readFile }));
 		expect(sampler.sample(1000)).toEqual({
 			psi: { cpuSome10: 12.34, memoryFull10: 0.75, ioFull10: 22.5 },
 			cpuThrottle: { throttledRatio: 0, nrThrottledDelta: 0 }
@@ -135,7 +146,7 @@ describe('os-pressure sampler', () => {
 	it('retries a transient lazy first tick when metrics did not run a startup probe', () => {
 		let fail = true;
 		let reads = 0;
-		const sampler = createOsPressureSampler({
+		const sampler = createOsPressureSampler(serviceIo({
 			readFile: (path) => {
 				reads++;
 				if (fail) {
@@ -143,15 +154,15 @@ describe('os-pressure sampler', () => {
 					error.code = 'EIO';
 					throw error;
 				}
-				if (path === '/proc/pressure/cpu') return PSI_CPU;
-				if (path === '/proc/pressure/memory') return PSI_MEM;
-				if (path === '/proc/pressure/io') return PSI_IO;
-				if (path === '/sys/fs/cgroup/cpu.stat') return CPU_STAT_V2;
+				if (path === '/sys/fs/cgroup/service/cpu.pressure') return PSI_CPU;
+				if (path === '/sys/fs/cgroup/service/memory.pressure') return PSI_MEM;
+				if (path === '/sys/fs/cgroup/service/io.pressure') return PSI_IO;
+				if (path === '/sys/fs/cgroup/service/cpu.stat') return CPU_STAT_V2;
 				const error = new Error('ENOENT ' + path);
 				error.code = 'ENOENT';
 				throw error;
 			}
-		});
+		}));
 		expect(sampler.sample(1000)).toEqual({ psi: null, cpuThrottle: null });
 		const afterFailure = reads;
 
@@ -181,36 +192,44 @@ describe('os-pressure sampler', () => {
 		expect(sampleReads).toBe(0);
 	});
 
-	it('probes the v1 cgroup layouts when v2 is absent', () => {
-		const sampler = createOsPressureSampler(files({
-			'/sys/fs/cgroup/cpu,cpuacct/cpu.stat': CPU_STAT_V1
-		}));
-		const s = sampler.sample(1000);
-		expect(s.psi).toBe(null);
-		expect(s.cpuThrottle).toEqual({ throttledRatio: 0, nrThrottledDelta: 0 });
+
+	it('reads the v1 membership and controller mount when v2 is absent', () => {
+		const map = {
+			'/proc/self/cgroup': '2:cpu,cpuacct:/service\n',
+			'/proc/self/mountinfo': '29 23 0:26 / /sys/fs/cgroup/cpu,cpuacct rw - cgroup cgroup rw,cpu,cpuacct\n',
+			'/sys/fs/cgroup/cpu,cpuacct/service/cpu.cfs_quota_us': '50000\n'
+		};
+		const sampler = createOsPressureSampler({
+			readFile: path => { if (path in map) return map[path]; throw new Error('ENOENT ' + path); },
+			readStat: path => {
+				expect(path).toBe('/sys/fs/cgroup/cpu,cpuacct/service/cpu.stat');
+				return { content: CPU_STAT_V1, dev: 1, ino: 2 };
+			}
+		});
+		expect(sampler.sample(1000)).toEqual({ psi: null, cpuThrottle: { throttledRatio: 0, nrThrottledDelta: 0 } });
 	});
 
 	it('exports an incident timeline and clears optional readings on a transient source failure', () => {
 		let phase = 'normal';
 		let failed = false;
 		let throttledUsec = 250000;
-		const sampler = createOsPressureSampler({
+		const sampler = createOsPressureSampler(serviceIo({
 			readFile: (path) => {
 				if (failed) throw new Error('transient EIO');
-				if (path === '/proc/pressure/cpu') {
+				if (path === '/sys/fs/cgroup/service/cpu.pressure') {
 					return phase === 'incident'
 						? 'some avg10=90.00 avg60=0 avg300=0 total=1\n'
 						: 'some avg10=1.00 avg60=0 avg300=0 total=1\n';
 				}
-				if (path === '/proc/pressure/memory' || path === '/proc/pressure/io') {
+				if (path === '/sys/fs/cgroup/service/memory.pressure' || path === '/sys/fs/cgroup/service/io.pressure') {
 					return 'some avg10=0 avg60=0 avg300=0 total=1\nfull avg10=0 avg60=0 avg300=0 total=1\n';
 				}
-				if (path === '/sys/fs/cgroup/cpu.stat') {
+				if (path === '/sys/fs/cgroup/service/cpu.stat') {
 					return `nr_throttled 4\nthrottled_usec ${throttledUsec}\n`;
 				}
 				throw new Error('ENOENT');
 			}
-		});
+		}));
 
 		const transitions = [];
 		const psiCpu = [];
