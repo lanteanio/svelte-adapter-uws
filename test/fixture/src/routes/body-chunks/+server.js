@@ -9,6 +9,21 @@ export async function GET({ url }) {
 	if (shape === 'stats') return Response.json({ cancelled, finished, renders });
 	renders++;
 	if (url.searchParams.has('defer')) await new Promise(resolve => setTimeout(resolve, 30));
+	if (shape === 'invalid-metadata') {
+		const response = new Response(bytes, { headers: { 'x-invalid-metadata': 'must-not-escape' } });
+		Object.defineProperties(response, {
+			status: { value: Number(url.searchParams.get('status')) },
+			statusText: { value: url.searchParams.get('statusText') ?? '' }
+		});
+		return response;
+	}
+	if (shape === 'declared-prefix') {
+		return new Response(new ReadableStream({ start(controller) {
+			controller.enqueue(bytes);
+			controller.enqueue(bytes);
+			controller.close();
+		} }), { headers: { 'content-type': 'application/octet-stream', 'content-length': String(bytes.byteLength) } });
+	}
 	if (shape === 'large') {
 		finished = false;
 		let sent = 0;

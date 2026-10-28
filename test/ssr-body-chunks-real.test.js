@@ -21,8 +21,18 @@ function read(url, options = {}, onFirst) {
 	beforeAll(async () => { server = await startRealRuntime({ variant: 'ssrbody' }); }, 400000);
 	afterAll(async () => { await server?.stop(); });
 	const bytes = [17, 34, 51, 68, 85, 102, 119, 136];
+	it.each(['204', '205', '304', '600', '200&statusText=bad%0D%0Avalue'])('refuses invalid shared response metadata: %s', async status => {
+		const response = await read(server.httpUrl + '/body-chunks?shape=invalid-metadata&status=' + status);
+		expect(response.status).toBe(500);
+		expect(response.headers['x-invalid-metadata']).toBeUndefined();
+	});
 	for (const lane of ['anonymous', 'credentialed', 'post']) {
 		const options = lane === 'post' ? { method: 'POST' } : lane === 'credentialed' ? { headers: { cookie: 'session=test' } } : {};
+		it(`${lane} keeps later chunks when the first equals an inaccurate declared length`, async () => {
+			const response = await read(server.httpUrl + '/body-chunks?shape=declared-prefix', options);
+			expect(response.status).toBe(200);
+			expect([...response.body]).toEqual([...bytes, ...bytes]);
+		});
 		it.each([
 			['bytes', bytes], ['buffer', bytes], ['views', [34, 51, 68, 85, 102, 119, 136]],
 			['string', [...Buffer.from('Grüße '.repeat(400))]]

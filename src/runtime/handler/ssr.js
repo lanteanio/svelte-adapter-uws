@@ -577,7 +577,7 @@ async function handleSSRTraced(res, method, url, headers, remoteAddress, state, 
 		const requestPlatform = Object.create(platform);
 		requestPlatform.requestId = requestId;
 
-		// Dedup: for anonymous GET/HEAD requests that arrive concurrently for the
+		// Dedup: for anonymous GET requests that arrive concurrently for the
 		// same URL, only the first (the leader) calls server.respond(). Subsequent
 		// requests (waiters) await the leader's promise and reconstruct a Response
 		// from the shared buffer. This prevents redundant SSR work during traffic
@@ -620,7 +620,7 @@ async function handleSSRTraced(res, method, url, headers, remoteAddress, state, 
 				const shared = await existing;
 				if (state.aborted) return;
 				if (shared) {
-					// Reconstruct a fresh Response from the shared buffer (zero-copy view)
+					// Copy the completed shared bytes into this request's Response.
 					await writeResponse(
 						res,
 						new Response(shared.body, {
