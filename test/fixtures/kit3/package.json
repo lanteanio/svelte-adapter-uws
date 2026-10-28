@@ -6,7 +6,8 @@
 		"dev": "vite dev",
 		"build": "vite build",
 		"smoke": "node smoke.mjs",
-		"smoke:dev": "node smoke.mjs --dev"
+		"smoke:dev": "node smoke.mjs --dev",
+		"smoke:runner": "node runner-selection.mjs direct && node runner-selection.mjs wrapped && node runner-selection.mjs none"
 	},
 	"dependencies": {
 		"@sveltejs/kit": "3.0.1",

@@ -2535,7 +2535,9 @@ export default function uws(options = {}) {
 
 			// Kit 3 serves routes through the runnable SSR environment. Its legacy
 			// ssrLoadModule graph is separate, so using it would duplicate shared state.
-			const useEnvironmentRunner = (server.config.plugins ?? []).some(plugin => plugin?.api?.options?.adapter?.name === 'adapter-uws');
+			const useEnvironmentRunner = (server.config.plugins ?? []).some(plugin =>
+				plugin?.name === 'vite-plugin-sveltekit-setup' && plugin.api?.options?.paths
+			);
 			const environmentReady = useEnvironmentRunner && !server.httpServer.listening
 				? new Promise(resolve => server.httpServer.once('listening', resolve))
 				: Promise.resolve();
