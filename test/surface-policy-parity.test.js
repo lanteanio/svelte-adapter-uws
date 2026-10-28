@@ -115,8 +115,8 @@ function jsFiles(dir, prefix = dir) {
  * Every node paired with its ancestor chain, nearest first.
  *
  * Hand-rolled because acorn-walk is not a dependency. Note the thing that must
- * NOT be hand-rolled: a JS SCANNER. One previously read `/['"]/` as a string
- * opening and ate 42,000 characters of a source file. Parsing is acorn's job.
+ * NOT be hand-rolled: a JS SCANNER. A regular expression such as `/['"]/`
+ * contains quotes without opening a string. Parsing is acorn's job.
  * @param {string} src
  */
 function nodesWithAncestors(src) {
@@ -948,7 +948,7 @@ function ast(f) {
 	return parsed.get(f);
 }
 
-describe('the oracle itself rejects the padding classes found by review', () => {
+describe('the oracle itself rejects padded call sites', () => {
 	it('finds policy-name shadows in parameters and destructuring patterns', () => {
 		const nodes = nodesWithAncestors(`
 			function shadow({ deniesWireSubscribePreHook }, [recoverIsRevoked], exceedsSubscriptionCap) {
@@ -987,7 +987,7 @@ describe('the oracle itself rejects the padding classes found by review', () => 
 		expect(realCallCount(nodes, imports, 'deniesWireSubscribePreHook', reachableFunctions(nodes))).toBe(1);
 	});
 
-	it('rejects the reviewed inert cap call plus constant-expression private decision', () => {
+	it('rejects an inert cap call beside a constant-expression private decision', () => {
 		const nodes = nodesWithAncestors(`
 			export function subscribe(ud, topic) {
 				const subs = ud[WS_SUBSCRIPTIONS];
@@ -1164,9 +1164,8 @@ describe('every socket surface routes its subscribe decisions through the shared
 		});
 	}
 
-	// COUNTS, not presence - and REAL calls, not text. v1 asserted only that a
-	// surface contained a call to each predicate, and one call in the single
-	// lane satisfied it while three other lanes had none.
+	// Count real calls per lane: one call to each predicate in a single lane
+	// does not prove that the other lanes consult it.
 	//
 	// The numbers are the counts the lanes actually have. Raise them when a
 	// surface gains a lane; NEVER lower one to clear a red - a red here means a
@@ -1516,7 +1515,7 @@ describe('no surface re-derives a decision the policy owns', () => {
 				.map(({ node }) => `${file}:${node.loc.start.line}`);
 			expect(
 				offenders,
-				`the reviewed cap value must enter through MAX_SUBSCRIPTIONS_PER_CONNECTION, not a local copy: ${offenders.join(', ')}`
+				`the cap value must enter through MAX_SUBSCRIPTIONS_PER_CONNECTION, not a local copy: ${offenders.join(', ')}`
 			).toEqual([]);
 		});
 	}
@@ -1527,7 +1526,7 @@ describe('no surface re-derives a decision the policy owns', () => {
 	// itself as the way to disable it: raising caps.js to a number no connection
 	// can ever hit removes the limit while every other rule in this file stays
 	// green. Moving the cap is a deliberate act and must move this line with it.
-	it('the cap constant is one numeric literal, pinned at its reviewed value', async () => {
+	it('the cap constant is one numeric literal, pinned at its documented value', async () => {
 		const src = read('src/runtime/utils/caps.js');
 		const declared = [...src.matchAll(/export const MAX_SUBSCRIPTIONS_PER_CONNECTION\s*=\s*([^;]+);/g)];
 		expect(
