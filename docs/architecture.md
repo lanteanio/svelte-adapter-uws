@@ -315,6 +315,15 @@ stops. Simulations supply notifications and source readings through their
 controlled runtime environment; they never install a host notification
 listener or derive a fingerprint from host pressure events.
 
+## Response headers
+
+SSR, authentication and admin responses relay Fetch Headers values byte for
+byte, including separate Set-Cookie values. Application cookie serializer
+output remains UTF-8 text. Connection-specific fields and fields named by
+Connection are removed before writing to the client; the serving transport
+owns framing and connection lifetime. The Vite authentication lane applies
+the same rule over HTTP/1.1 and HTTP/2.
+
 ## Failure ownership
 
 | Failure | First owner | Required response |

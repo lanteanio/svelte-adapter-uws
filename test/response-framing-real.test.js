@@ -2,6 +2,7 @@ import { createServer, request } from 'node:http';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { hasUWS, startRealRuntime } from './helpers/real-runtime.js';
 import { createTestServer } from '../src/testing.js';
+import { headerResponse } from './fixture/src/response-headers.js';
 
 function read(url, options = {}) {
 	return new Promise((resolve, reject) => {
@@ -22,16 +23,50 @@ function within(promise, ms = 1000) {
 (hasUWS ? describe : describe.skip)('Response framing and HEAD body ownership', () => {
 	let server, mirror, upstream, upstreamUrl, nonce = 0;
 	beforeAll(async () => {
-		upstream = createServer((_req, res) => { res.setHeader('content-type', 'text/plain'); res.write('relay '); res.end('response'); });
+		upstream = createServer((_req, res) => {
+			res.setHeader('content-type', 'text/plain');
+			res.setHeader('connection', 'keep-alive, X-Private, x-other');
+			res.setHeader('keep-alive', 'timeout=7');
+			res.setHeader('proxy-connection', 'keep-alive');
+			res.setHeader('upgrade', 'h2c');
+			res.setHeader('http2-settings', 'AAMAAABkAAQAAP__');
+			res.setHeader('te', 'trailers');
+			res.setHeader('trailer', 'x-sum');
+			res.setHeader('x-private', 'hidden');
+			res.setHeader('x-other', 'hidden');
+			res.setHeader('x-kept', 'visible');
+			res.setHeader('x-latin1', '\u00e9');
+			res.setHeader('x-upstream-utf8', '\u00c3\u00a9');
+			res.setHeader('set-cookie', ['a=\u00e9', 'b=\u00c3\u00a9']);
+			res.write('relay ');
+			res.end('response');
+		});
 		await new Promise(resolve => upstream.listen(0, '127.0.0.1', resolve));
 		upstreamUrl = 'http://127.0.0.1:' + upstream.address().port;
 		server = await startRealRuntime({ variant: 'responseframing' });
 		mirror = await createTestServer({ handler: { admin(request) {
-			return request.headers.get('x-framing-upstream') ? fetch(upstreamUrl) : new Response('relay response', { headers: { 'transfer-encoding': 'chunked' } });
+			return headerResponse(request.headers.get('x-framing-upstream') ? upstreamUrl : null, request.headers.get('x-framing-policy'));
 		} } });
 	}, 400000);
 	afterAll(async () => { await mirror?.close(); await server?.stop(); if (upstream) await new Promise(resolve => upstream.close(resolve)); });
 	for (const lane of ['anonymous SSR', 'credentialed SSR', 'POST SSR', 'authenticate', 'admin', 'testing admin']) {
+		it(`${lane} drops nominated cookies and the declared 304 length`, async () => {
+			const headers = { 'x-framing-policy': 'nominated' }, options = { headers };
+			let url = server.httpUrl + '/response-framing?policy=nominated';
+			if (lane === 'credentialed SSR') headers.cookie = 'session=test';
+			if (lane === 'POST SSR') options.method = 'POST';
+			if (lane === 'authenticate') { url = server.httpUrl + '/__ws/auth'; options.method = 'POST'; headers.origin = server.httpUrl; }
+			if (lane === 'admin') url = server.httpUrl + '/__realtime/framing';
+			if (lane === 'testing admin') url = mirror.url + '/__realtime/framing';
+			const response = await read(url, options);
+			expect(response.status).toBe(304);
+			expect(response.headers['content-length']).toBeUndefined();
+			expect(response.headers['x-kept']).toBe('visible');
+			const cookies = response.headers['set-cookie'] ?? [];
+			expect(cookies.some(cookie => cookie.startsWith('hidden='))).toBe(false);
+			if (lane === 'authenticate') expect(cookies.some(cookie => cookie.startsWith('retained=visible;'))).toBe(true);
+			else expect(cookies).toEqual([]);
+		});
 		it.each(['explicit header', 'fetch response'])(`${lane} owns framing for a %s`, async shape => {
 			const headers = {}, options = { headers };
 			let url = server.httpUrl + '/response-framing';
@@ -46,10 +81,24 @@ function within(promise, ms = 1000) {
 			expect(response.headers['transfer-encoding']).toBeUndefined();
 			expect(Number(response.headers['content-length'])).toBe(14);
 			expect(response.body.toString()).toBe('relay response');
+			for (const name of ['keep-alive', 'proxy-connection', 'upgrade', 'http2-settings', 'te', 'trailer', 'x-private', 'x-other']) {
+				expect(response.headers[name], name).toBeUndefined();
+			}
+			expect(response.headers.connection ?? '').not.toMatch(/x-private/i);
+			expect(response.headers['x-kept']).toBe('visible');
+			expect(Buffer.from(response.headers['x-latin1'], 'latin1').toString('hex')).toBe('e9');
+			expect(Buffer.from(response.headers['x-upstream-utf8'], 'latin1').toString('hex')).toBe('c3a9');
+			expect(response.headers['set-cookie']).toEqual(['a=\u00e9', 'b=\u00c3\u00a9']);
 		});
 	}
 	const state = id => fetch(server.httpUrl + '/response-framing?mode=stats&id=' + id).then(r => r.json());
 	const release = id => fetch(server.httpUrl + '/response-framing?mode=release&id=' + id);
+	it('HEAD does not relay a Connection-nominated declared length', async () => {
+		const response = await read(server.httpUrl + '/response-framing?policy=nominated-head', { method: 'HEAD' });
+		expect(response.status).toBe(200);
+		expect(response.headers['content-length']).toBeUndefined();
+		expect(response.headers['set-cookie']).toBeUndefined();
+	});
 	it.each(['anonymous', 'credentialed'])('%s HEAD cancels without pulling the response body', async lane => {
 		const id = String(++nonce);
 		const pending = read(server.httpUrl + '/response-framing?mode=head&id=' + id, { method: 'HEAD', headers: lane === 'credentialed' ? { cookie: 'session=test' } : {} });

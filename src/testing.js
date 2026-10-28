@@ -1,3 +1,4 @@
+import { responseConnectionHeaders, responseContentLength, isResponseHopHeader, responseHeaderBytes } from './runtime/utils/response-headers.js';
 import { createDeliveryAuthorization, DEFAULT_DELIVERY_PENDING_BYTES } from './runtime/utils/delivery-authorization.js';
 import { isSet, isUint8Array, isNativeError } from 'node:util/types';
 import { activeTraceContext, trace } from './runtime/tracing.js';
@@ -4072,18 +4073,19 @@ export async function createTestServer(options = {}) {
 						res.cork(() => {
 							res.writeStatus(String(response.status));
 							let hasCTO = false;
+							const nominated = responseConnectionHeaders(response.headers);
 							for (const [k, v] of response.headers) {
-								if (k === 'content-length' || k === 'transfer-encoding' || k === 'set-cookie' || k === 'date') continue;
+								if (k === 'content-length' || k === 'set-cookie' || k === 'date' || isResponseHopHeader(k, nominated)) continue;
 								if (k === 'x-content-type-options') hasCTO = true;
-								res.writeHeader(k, v);
+								res.writeHeader(k, responseHeaderBytes(v));
 							}
 							if (!hasCTO) res.writeHeader('x-content-type-options', 'nosniff');
-							for (const c of response.headers.getSetCookie()) res.writeHeader('set-cookie', c);
+							for (const c of nominated?.has('set-cookie') ? [] : response.headers.getSetCookie()) res.writeHeader('set-cookie', responseHeaderBytes(c));
 							if (body && body.byteLength) {
 								if (headOnly) res.endWithoutBody(body.byteLength);
 								else res.end(body);
 							} else {
-								endBodyless(res, response.status, response.headers.get('content-length'), headOnly);
+								endBodyless(res, response.status, responseContentLength(response.headers), headOnly);
 							}
 						});
 					})

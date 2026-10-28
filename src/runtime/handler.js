@@ -1,4 +1,5 @@
 import 'SHIMS';
+import { responseConnectionHeaders, responseContentLength, isResponseHopHeader, responseHeaderBytes } from './utils/response-headers.js';
 import { isSet } from 'node:util/types';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -1517,24 +1518,24 @@ if (WS_ENABLED) {
 						// cookies set via cookies.set() so both APIs work together.
 						const buf = result.body ? Buffer.from(await result.arrayBuffer()) : null;
 						if (state.aborted) return;
-						let close = state.body ? state.body.answer(buf !== null || bodylessCanClose(result.status, result.headers.get('content-length'))) : false;
+						let close = state.body ? state.body.answer(buf !== null || bodylessCanClose(result.status, responseContentLength(result.headers))) : false;
 						if (close !== false) {
 							close = await close;
 							if (close === null || state.aborted) return;
 						}
 						res.cork(() => {
 							res.writeStatus(String(result.status));
+							const nominated = responseConnectionHeaders(result.headers);
 							for (const [hk, hv] of result.headers) {
-								if (hk === 'set-cookie' || hk === 'content-length' || hk === 'transfer-encoding' || hk === 'date') continue;
-								if (close && hk === 'connection') continue;
-								res.writeHeader(hk, hv);
+								if (hk === 'set-cookie' || hk === 'content-length' || hk === 'date' || isResponseHopHeader(hk, nominated)) continue;
+								res.writeHeader(hk, responseHeaderBytes(hv));
 							}
-							for (const c of result.headers.getSetCookie()) res.writeHeader('set-cookie', c);
+							for (const c of nominated?.has('set-cookie') ? [] : result.headers.getSetCookie()) res.writeHeader('set-cookie', responseHeaderBytes(c));
 							for (const c of cookies._serialize()) res.writeHeader('set-cookie', c);
 							if (buf) res.end(buf, close);
 							// Bodyless: what a 204 or 304 may say about its length is
 							// endBodyless's rule; `end()` would write a zero.
-							else endBodyless(res, result.status, result.headers.get('content-length'), false, close);
+							else endBodyless(res, result.status, responseContentLength(result.headers), false, close);
 						});
 						return;
 					}

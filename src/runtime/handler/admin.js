@@ -1,3 +1,4 @@
+import { responseConnectionHeaders, responseContentLength, isResponseHopHeader, responseHeaderBytes } from '../utils/response-headers.js';
 import { origin, get_origin, bodyLimitFor, ADMIN_PATH } from './config.js';
 import { METHODS, FORBIDDEN_METHODS, send405, endBodyless, bodylessCanClose, assertResponseStatus, declaresBody, requestDeclaresBody } from './http-helpers.js';
 import { readBody, answerBody } from './ssr.js';
@@ -118,7 +119,7 @@ async function writeAdminResponse(res, response, state, headOnly = false) {
 		return;
 	}
 	if (state.aborted) return;
-	let close = state.body ? state.body.answer((body !== null && body.byteLength > 0) || bodylessCanClose(response.status, response.headers.get('content-length'))) : false;
+	let close = state.body ? state.body.answer((body !== null && body.byteLength > 0) || bodylessCanClose(response.status, responseContentLength(response.headers))) : false;
 	if (close !== false) {
 		close = await close;
 		if (close === null || state.aborted) return;
@@ -126,23 +127,23 @@ async function writeAdminResponse(res, response, state, headOnly = false) {
 	res.cork(() => {
 		res.writeStatus(String(response.status));
 		let hasContentTypeOptions = false;
+		const nominated = responseConnectionHeaders(response.headers);
 		for (const [key, value] of response.headers) {
 			// Framing belongs to this writer; set-cookie is
 			// emitted via getSetCookie() so multiple cookies are not folded.
-			if (key === 'content-length' || key === 'transfer-encoding' || key === 'set-cookie' || key === 'date') continue;
-			if (close && key === 'connection') continue;
+			if (key === 'content-length' || key === 'set-cookie' || key === 'date' || isResponseHopHeader(key, nominated)) continue;
 			if (key === 'x-content-type-options') hasContentTypeOptions = true;
-			res.writeHeader(key, value);
+			res.writeHeader(key, responseHeaderBytes(value));
 		}
 		if (!hasContentTypeOptions) res.writeHeader('x-content-type-options', 'nosniff');
-		for (const cookie of response.headers.getSetCookie()) {
-			res.writeHeader('set-cookie', cookie);
+		for (const cookie of nominated?.has('set-cookie') ? [] : response.headers.getSetCookie()) {
+			res.writeHeader('set-cookie', responseHeaderBytes(cookie));
 		}
 		if (body && body.byteLength) {
 			if (headOnly) res.endWithoutBody(body.byteLength);
 			else res.end(body, close);
 		} else {
-			endBodyless(res, response.status, response.headers.get('content-length'), headOnly, close);
+			endBodyless(res, response.status, responseContentLength(response.headers), headOnly, close);
 		}
 	});
 }

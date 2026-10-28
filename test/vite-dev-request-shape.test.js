@@ -75,8 +75,8 @@ function expectNonAscii(lane, headers) {
 	const cookie = cookies.find((c) => c.startsWith(asWire(NON_ASCII_COOKIE.slice(0, 2))));
 	expect(cookie?.slice(0, asWire(NON_ASCII_COOKIE).length), lane).toBe(asWire(NON_ASCII_COOKIE));
 	if (lane !== 'response') return;
-	expect(headers['x-text']).toBe(asWire(NON_ASCII_TEXT));
-	expect(cookies).toContain(asWire(NON_ASCII_RESPONSE_COOKIE));
+	expect(headers['x-text']).toBe(NON_ASCII_TEXT);
+	expect(cookies).toContain(NON_ASCII_RESPONSE_COOKIE);
 }
 
 /**
@@ -107,34 +107,43 @@ class StatusResponse extends Response {
 	}
 }
 
-/** The headers HTTP/2 does not carry, as a hook Response may hold them. */
+/** Connection-specific response headers, including a nominated field. */
 const CONNECTION_HEADERS = {
 	// node's http2 layer throws only on this value; it drops any other.
-	connection: 'trailers',
+	connection: 'trailers, X-Private',
 	// Not node's own default, so a value it wrote itself does not pass.
 	'keep-alive': 'timeout=7',
 	'proxy-connection': 'keep-alive',
 	'transfer-encoding': 'chunked',
 	upgrade: 'h2c',
 	'http2-settings': 'AAMAAABkAAQAAP__',
-	te: 'gzip'
+	te: 'gzip',
+	trailer: 'x-sum',
+	'x-private': 'hidden'
 };
 
-/** The ones that do not frame the body; `transfer-encoding` does, so it is left out. */
-const NONFRAMING_CONNECTION_HEADERS = ['connection', 'keep-alive', 'proxy-connection', 'upgrade', 'http2-settings', 'te'];
+/** Fields the HTTP/1.1 transport does not generate itself. */
+const NONFRAMING_CONNECTION_HEADERS = ['proxy-connection', 'upgrade', 'http2-settings', 'te', 'trailer', 'x-private'];
 
 /**
  * The fixture's hook, with lanes of this file's own: a Response carrying the
  * HTTP/1.1 connection headers an app may pass on from an upstream fetch;
  * answers that carry something node's HTTP/1.1 writer refuses, before
  * writing (a header value, a Set-Cookie value, the status of
- * `Response.error()`, a cookie on the implicit 204) or as it writes (a
- * `trailer` on a 204); a Response reporting a given status; and 304s
+ * `Response.error()`, a cookie on the implicit 204); a trailer declaration
+ * on a 204; a Response reporting a given status; and 304s
  * declaring a given length.
  */
 const withOwnLanes = {
 	/** @param {any} event */
 	authenticate(event) {
+		if (event.headers['x-cookie-hop'] === '1') {
+			event.cookies.set('retained', 'visible', { path: '/' });
+			return new Response(null, {
+				status: 304,
+				headers: { connection: 'Set-Cookie, Content-Length', 'set-cookie': 'hidden=secret', 'content-length': '123' }
+			});
+		}
 		if (event.headers['x-connection-headers'] === '1') {
 			return new Response('kept', { headers: { ...CONNECTION_HEADERS, 'x-kept': '1' } });
 		}
@@ -667,7 +676,7 @@ for (const surface of SURFACES) {
 			expect(res.headers.date).not.toBe(HOOK_DATE);
 		});
 
-		it('writes cookies and header values past ASCII as their UTF-8 bytes', async () => {
+		it('preserves Response header bytes and encodes cookie serializer text as UTF-8', async () => {
 			for (const [lane, status] of [['response', 200], ['implicit', 204]]) {
 				const res = await send(server.port, '/__ws/auth', {
 					headers: { 'x-requested-with': 'XMLHttpRequest', 'x-auth-non-ascii': lane }
@@ -880,10 +889,12 @@ describe('the dev plugin over plain HTTP/1.1', () => {
 		expect(highest.body).toBe('written');
 	});
 
-	it('closes the connection on what node refuses only as it writes, and keeps serving', async () => {
-		await expect(send(server.port, '/__ws/auth', {
+	it('drops a trailer declaration on a bodyless response', async () => {
+		const response = await send(server.port, '/__ws/auth', {
 			headers: { 'x-requested-with': 'XMLHttpRequest', 'x-refused': 'trailer' }
-		})).rejects.toThrow(/socket hang up|ECONNRESET/);
+		});
+		expect(response.status).toBe(204);
+		expect(response.headers.trailer).toBeUndefined();
 		expect((await send(server.port, '/__ws/auth')).status).toBe(200);
 	});
 
@@ -911,15 +922,27 @@ describe('the dev plugin over plain HTTP/1.1', () => {
 		expect(res.headers['access-control-allow-origin']).toBe('http://localhost:5173');
 	});
 
-	it('keeps a hook Response\'s connection headers over HTTP/1.1', async () => {
+	it('drops nominated Response cookies and length but keeps separately serialized cookies', async () => {
+		const res = await send(server.port, '/__ws/auth', {
+			headers: { 'x-requested-with': 'XMLHttpRequest', 'x-cookie-hop': '1' }
+		});
+		expect(res.status).toBe(304);
+		expect(res.headers['content-length']).toBeUndefined();
+		expect(res.headers['set-cookie']).toHaveLength(1);
+		expect(res.headers['set-cookie'][0]).toMatch(/^retained=visible;/);
+	});
+
+	it('strips a hook Response\'s connection headers over HTTP/1.1', async () => {
 		const res = await send(server.port, '/__ws/auth', {
 			headers: { 'x-requested-with': 'XMLHttpRequest', 'x-connection-headers': '1' }
 		});
 		expect(res.status).toBe(200);
 		expect(res.body).toBe('kept');
 		expect(res.headers['x-kept']).toBe('1');
+		expect(res.headers.connection).not.toBe(CONNECTION_HEADERS.connection);
+		expect(res.headers['keep-alive']).not.toBe(CONNECTION_HEADERS['keep-alive']);
 		for (const name of NONFRAMING_CONNECTION_HEADERS) {
-			expect(res.headers[name], name).toBe(CONNECTION_HEADERS[name]);
+			expect(res.headers[name], name).toBeUndefined();
 		}
 	});
 });
@@ -989,6 +1012,17 @@ describe('the dev plugin over HTTP/2', () => {
 		expect(JSON.parse(res.body).requestUrl).toBe(`http://${authority}/__ws/auth`);
 	});
 
+	it('drops nominated Response cookies and length over HTTP/2 while retaining app cookies', async () => {
+		const res = await h2Exchange(server.h2Port, {
+			':method': 'POST', ':path': '/__ws/auth', ':authority': `127.0.0.1:${server.h2Port}`,
+			'x-requested-with': 'XMLHttpRequest', 'x-cookie-hop': '1'
+		});
+		expect(res.status).toBe(304);
+		expect(res.headers['content-length']).toBeUndefined();
+		expect(res.headers['set-cookie']).toHaveLength(1);
+		expect(res.headers['set-cookie'][0]).toMatch(/^retained=visible;/);
+	});
+
 	it('writes a hook Response without the headers HTTP/2 does not carry', async () => {
 		const res = await h2Exchange(server.h2Port, {
 			':method': 'POST',
@@ -1021,7 +1055,7 @@ describe('the dev plugin over HTTP/2', () => {
 		}
 	});
 
-	it('writes cookies and header values past ASCII as their UTF-8 bytes', async () => {
+	it('preserves Response header bytes and encodes cookie serializer text as UTF-8', async () => {
 		for (const [lane, status] of [['response', 200], ['implicit', 204]]) {
 			const res = await h2Exchange(server.h2Port, {
 				':method': 'POST',
@@ -1590,12 +1624,14 @@ function sendTls(port, headers, ca) {
 		expect((await sendTls(server.port, { origin: `http://${authority}`, 'x-auth-echo': '1' }, ca)).status).toBe(403);
 	});
 
-	it('keeps a hook Response\'s connection headers over HTTP/1.1 on TLS', async () => {
+	it('strips a hook Response\'s connection headers over HTTP/1.1 on TLS', async () => {
 		const res = await sendTls(server.port, { 'x-requested-with': 'XMLHttpRequest', 'x-connection-headers': '1' }, ca);
 		expect(res.status).toBe(200);
 		expect(res.body).toBe('kept');
+		expect(res.headers.connection).not.toBe(CONNECTION_HEADERS.connection);
+		expect(res.headers['keep-alive']).not.toBe(CONNECTION_HEADERS['keep-alive']);
 		for (const name of NONFRAMING_CONNECTION_HEADERS) {
-			expect(res.headers[name], name).toBe(CONNECTION_HEADERS[name]);
+			expect(res.headers[name], name).toBeUndefined();
 		}
 	});
 

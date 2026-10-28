@@ -1,3 +1,4 @@
+import { headerResponse } from '../../response-headers.js';
 const states = new Map();
 export async function GET({ url }) {
 	const mode = url.searchParams.get('mode');
@@ -23,6 +24,6 @@ export async function GET({ url }) {
 		return new Response(body, { headers: { 'content-length': '123', 'content-type': 'text/plain' } });
 	}
 	const upstream = url.searchParams.get('upstream');
-	return upstream ? fetch(upstream) : new Response('relay response', { headers: { 'transfer-encoding': 'chunked', 'content-type': 'text/plain' } });
+	return headerResponse(upstream, url.searchParams.get('policy'));
 }
 export const POST = GET;

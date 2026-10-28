@@ -5,6 +5,7 @@ import { brotliCompressSync, gzipSync, constants as zlibConstants } from 'node:z
 import { responseChunkBytes } from './response-body.js';
 import { readReady } from './response-read.js';
 import { negotiateEncoding } from '../utils/content-coding.js';
+import { responseConnectionHeaders, responseContentLength, isResponseHopHeader, responseHeaderBytes } from '../utils/response-headers.js';
 import { server } from '../_init.js';
 import { emitOperationalEvent, diagnosticError } from '../diagnostic.js';
 import { resolveRequestId, writeChunkWithBackpressure } from '../utils.js';
@@ -795,21 +796,20 @@ async function handleSSRTraced(res, method, url, headers, remoteAddress, state, 
  * @param {import('uWebSockets.js').HttpResponse} res
  * @param {Response} response
  */
-function writeHeaders(res, response, closing = false) {
+function writeHeaders(res, response) {
 	res.writeStatus(String(response.status));
 	let hasContentTypeOptions = false;
+	const nominated = responseConnectionHeaders(response.headers);
 	for (const [key, value] of response.headers) {
-		if (key === 'set-cookie' || key === 'content-length' || key === 'transfer-encoding' || key === 'date') continue;
-		// uWS writes its own Connection: close for an answer that closes.
-		if (closing && key === 'connection') continue;
+		if (key === 'set-cookie' || key === 'content-length' || key === 'date' || isResponseHopHeader(key, nominated)) continue;
 		if (key === 'x-content-type-options') hasContentTypeOptions = true;
-		res.writeHeader(key, value);
+		res.writeHeader(key, responseHeaderBytes(value));
 	}
 	if (!hasContentTypeOptions) {
 		res.writeHeader('x-content-type-options', 'nosniff');
 	}
-	for (const cookie of response.headers.getSetCookie()) {
-		res.writeHeader('set-cookie', cookie);
+	for (const cookie of nominated?.has('set-cookie') ? [] : response.headers.getSetCookie()) {
+		res.writeHeader('set-cookie', responseHeaderBytes(cookie));
 	}
 }
 
@@ -832,7 +832,7 @@ async function writeResponse(res, response, state, acceptEncoding, headOnly = fa
 	// counts - is endBodyless's rule.
 	if (!response.body) {
 		if (state.aborted) return;
-		const cl = response.headers.get('content-length');
+		const cl = responseContentLength(response.headers);
 		let close = state.body ? state.body.answer(bodylessCanClose(response.status, cl)) : false;
 		if (close !== false) {
 			close = await close;
@@ -840,7 +840,7 @@ async function writeResponse(res, response, state, acceptEncoding, headOnly = fa
 		}
 		state.responseStarted = true;
 		res.cork(() => {
-			writeHeaders(res, response, close);
+			writeHeaders(res, response);
 			endBodyless(res, response.status, cl, headOnly, close);
 		});
 		return;
@@ -878,7 +878,7 @@ async function writeResponse(res, response, state, acceptEncoding, headOnly = fa
 	// generating the content; the GET's coded length is one).
 	if (headOnly) {
 		if (state.aborted) return;
-		const cl = response.headers.get('content-length');
+		const cl = responseContentLength(response.headers);
 		state.responseStarted = true;
 		res.cork(() => {
 			writeHeaders(res, response);
@@ -904,7 +904,7 @@ async function writeResponse(res, response, state, acceptEncoding, headOnly = fa
 					if (close === null || state.aborted) return;
 				}
 				state.responseStarted = true;
-				res.cork(() => { writeHeaders(res, response, close); res.end(undefined, close); });
+				res.cork(() => { writeHeaders(res, response); res.end(undefined, close); });
 			}
 			return;
 		}
@@ -943,7 +943,7 @@ async function writeResponse(res, response, state, acceptEncoding, headOnly = fa
 				}
 				state.responseStarted = true;
 				res.cork(() => {
-					writeHeaders(res, response, close);
+					writeHeaders(res, response);
 					if (encoding) {
 						res.writeHeader('content-encoding', encoding);
 						res.writeHeader('vary', 'Accept-Encoding');
