@@ -60,7 +60,7 @@ import { parse as parseYaml } from 'yaml';
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const manifestPath = join(root, 'docs', 'code-blocks.v1.json');
 const markdown = new MarkdownIt({ html: true, linkify: true, typographer: false });
-const documents = ['README.md'];
+const documents = ['README.md', 'docs/smooth-authority.md'];
 const COMPILER_CHANNEL = new Map([
 	['js', 'acorn'],
 	['ts', 'typescript'],

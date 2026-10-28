@@ -64,7 +64,8 @@ function structureFailures(markdown) {
 
 const sections = [
 	between(README, '#### Smooth remote cursors (`smooth`)', '#### Server API'),
-	between(README, '### Smooth (prediction and reconciliation)', '### CRDT documents')
+	between(README, '### Smooth (prediction and reconciliation)', '### CRDT documents'),
+	readFileSync(new URL('../docs/smooth-authority.md', import.meta.url), 'utf8')
 ];
 
 describe('critical smoothing copy has one visible job per prose unit', () => {

@@ -8,10 +8,13 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { inventoryMarkdown } from '../scripts/check-doc-code.js';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
-const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8').replace(/\r\n?/g, '\n');
 const manifest = JSON.parse(readFileSync(new URL('../docs/code-blocks.v1.json', import.meta.url), 'utf8'));
+const sources = Object.fromEntries(manifest.documents.map(document => [document, readFileSync(new URL('../' + document, import.meta.url), 'utf8').replace(/\r\n?/g, '\n')]));
 
 function fencedSnippet(marker) {
+	const matches = Object.values(sources).filter(source => source.includes(marker));
+	if (matches.length !== 1) throw new Error(`Expected one documentation snippet marker: ${marker}`);
+	const readme = matches[0];
 	const markerAt = readme.indexOf(marker);
 	if (markerAt < 0) throw new Error(`README snippet marker not found: ${marker}`);
 	const fenceAt = readme.lastIndexOf('```js\n', markerAt);
@@ -28,16 +31,17 @@ function fencedSnippet(marker) {
 // a full run. check-doc-code now refuses a stale line, and this reads by the
 // fingerprint the manifest is keyed on, so neither half depends on the other.
 const FENCES_BY_KEY = new Map(
-	inventoryMarkdown(readme).map((fence) => [`${fence.fingerprint}:${fence.occurrence}`, fence])
+	Object.entries(sources).flatMap(([document, source]) => inventoryMarkdown(source, document))
+		.map(fence => [`${fence.document}:${fence.fingerprint}:${fence.occurrence}`, fence])
 );
 
 /** Fence body by its manifest record. */
 function fenceBody(block) {
-	const fence = FENCES_BY_KEY.get(`${block.fingerprint}:${block.occurrence}`);
+	const fence = FENCES_BY_KEY.get(`${block.document}:${block.fingerprint}:${block.occurrence}`);
 	if (!fence) {
 		throw new Error(
 			`manifest record has no matching README fence: ${block.fingerprint}:${block.occurrence} ` +
-			`(recorded at README.md:${block.line} in ${block.section}); ` +
+			`(recorded at ${block.document}:${block.line} in ${block.section}); ` +
 			'rerun node scripts/check-doc-code.js --write'
 		);
 	}
@@ -116,7 +120,7 @@ describe('packed README examples', () => {
 		expect(EXECUTED.length).toBeGreaterThan(30);
 		const failures = [];
 		for (const block of EXECUTED) {
-			const file = path.join(consumer, `readme-${block.line}.mjs`);
+			const file = path.join(consumer, `${block.document.replace(/[^a-z0-9-]/gi, '_')}-${block.line}.mjs`);
 			const body = fenceBody(block);
 			writeFileSync(file, block.language === 'ts'
 				? ts.transpileModule(body, {
@@ -132,7 +136,7 @@ describe('packed README examples', () => {
 				});
 			} catch (error) {
 				const detail = (error.stderr || error.message || '').toString().split('\n').slice(0, 6).join('\n');
-				failures.push(`README.md:${block.line} (${block.section}) failed:\n${detail}`);
+				failures.push(`${block.document}:${block.line} (${block.section}) failed:\n${detail}`);
 			}
 		}
 		expect(failures, failures.join('\n\n')).toEqual([]);

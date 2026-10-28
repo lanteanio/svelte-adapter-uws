@@ -13,12 +13,14 @@ const read = (relative) => readFileSync(new URL('../' + relative, import.meta.ur
 const README = read('README.md');
 const MANIFEST = JSON.parse(read('docs/code-blocks.v1.json'));
 const PACKAGE = JSON.parse(read('package.json'));
+const SOURCES = Object.fromEntries(MANIFEST.documents.map(document => [document, read(document)]));
+const sampleSources = source => Object.fromEntries(MANIFEST.documents.map(document => [document, document === 'README.md' ? source : '']));
 
 describe('README code-block contract', () => {
 	it('classifies every real README fence and compiles every compiler channel', () => {
-		expect(validateManifest(MANIFEST, { 'README.md': README })).toEqual([]);
+		expect(validateManifest(MANIFEST, SOURCES)).toEqual([]);
 		const coverage = coverageOf(MANIFEST);
-		expect(coverage.total).toBe(inventoryMarkdown(README).length);
+		expect(coverage.total).toBe(Object.entries(SOURCES).reduce((total, [document, source]) => total + inventoryMarkdown(source, document).length, 0));
 		expect(coverage.total).toBeGreaterThan(200);
 		expect(coverage.classifications.syntax).toBeGreaterThan(100);
 		expect(coverage.classifications.executed).toBeGreaterThan(0);
@@ -26,11 +28,11 @@ describe('README code-block contract', () => {
 
 	it('fails closed when a fence is added, changed, or moved under another section', () => {
 		const added = README + '\n## Unreviewed\n\n```js\nexport const missed = true;\n```\n';
-		expect(validateManifest(MANIFEST, { 'README.md': added })
+		expect(validateManifest(MANIFEST, { ...SOURCES, 'README.md': added })
 			.some((error) => error.includes('unclassified js fence'))).toBe(true);
 
 		const changed = README.replace('const r = await runSim(', 'const r = await runSimBROKEN(');
-		expect(validateManifest(MANIFEST, { 'README.md': changed }).length).toBeGreaterThan(0);
+		expect(validateManifest(MANIFEST, { ...SOURCES, 'README.md': changed }).length).toBeGreaterThan(0);
 	}, 60000);
 
 	it('refuses a manifest whose recorded lines drifted, without any fence changing', () => {
@@ -41,13 +43,25 @@ describe('README code-block contract', () => {
 		const shifted = README.replace('\n## ', '\n<!-- prose -->\n\n## ');
 		expect(shifted).not.toBe(README);
 
-		const errors = validateManifest(MANIFEST, { 'README.md': shifted });
+		const errors = validateManifest(MANIFEST, { ...SOURCES, 'README.md': shifted });
 		expect(errors.some((error) => error.includes('line is stale'))).toBe(true);
 		// The failure has to carry its own fix; that is the whole complaint.
 		expect(errors.some((error) => error.includes('node scripts/check-doc-code.js --write'))).toBe(true);
 		// Content is untouched, so nothing may be reported as reclassified.
 		expect(errors.some((error) => error.includes('unclassified'))).toBe(false);
 	}, 60000);
+
+	it('checks moved guide fences and refuses a missing companion source', () => {
+		const guide = 'docs/smooth-authority.md';
+		const sources = { ...sampleSources(''), [guide]: '# Authority\n\n```js\nexport const held = true;\n```\n' };
+		const manifest = buildManifest(sources);
+		expect(validateManifest(manifest, sources)).toEqual([]);
+		const changed = { ...sources, [guide]: sources[guide] + '\n```js\nexport const added = true;\n```\n' };
+		expect(validateManifest(manifest, changed).some(error => error.includes(guide) && error.includes('unclassified js fence'))).toBe(true);
+		const missing = { ...sources };
+		delete missing[guide];
+		expect(validateManifest(manifest, missing)).toContain('missing documentation source: ' + guide);
+	});
 
 	it('distinguishes standalone syntax, intentional fragments, and manual commands', () => {
 		const marker = '<!-- doc-code: fragment reason="deliberate excerpt" -->';
@@ -64,14 +78,14 @@ describe('README code-block contract', () => {
 			'npm test',
 			'```'
 		].join('\n');
-		const manifest = buildManifest({ 'README.md': source });
+		const manifest = buildManifest(sampleSources(source));
 		expect(manifest.blocks.map((block) => block.classification))
 			.toEqual(['syntax', 'fragment', 'command']);
-		expect(validateManifest(manifest, { 'README.md': source })).toEqual([]);
+		expect(validateManifest(manifest, sampleSources(source))).toEqual([]);
 
 		// An unmarked parse failure fails closed instead of inventing a fragment.
 		const unmarked = source.replace(marker + '\n', '');
-		expect(() => buildManifest({ 'README.md': unmarked }))
+		expect(() => buildManifest(sampleSources(unmarked)))
 			.toThrow(/deliberate excerpt needs <!-- doc-code: fragment/);
 	});
 

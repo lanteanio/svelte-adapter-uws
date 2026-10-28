@@ -15,12 +15,12 @@ const code: 'SMOOTH_DRAIN_FAILED' = error.code;
 // @ts-expect-error State remains typed through the error result.
 const wrong: string = error.partial.acks[0].state.x;
 try { authority.drain(); } catch (caught) {
-  if (caught instanceof SmoothDrainError) {
-    const partial: SmoothDrainResult = caught.partial;
-    const cause: unknown = caught.cause;
-    // @ts-expect-error Arbitrary thrown values are not necessarily Errors.
-    const message: string = caught.cause.message;
-  }
+	if (caught instanceof SmoothDrainError) {
+		const partial: SmoothDrainResult = caught.partial;
+		const cause: unknown = caught.cause;
+		// @ts-expect-error Arbitrary thrown values are not necessarily Errors.
+		const message: string = caught.cause.message;
+	}
 }
 `;
 	const options = {

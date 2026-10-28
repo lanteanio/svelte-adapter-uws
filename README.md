@@ -4811,73 +4811,7 @@ Latency cost vs. the alternate "fire-the-first-mover-synchronously" design: the 
 
 **Required action:** Send commands, never client-authored state. Run the same deterministic `apply` on the predicting client and authority, then acknowledge each owner with the resulting server state. To pace catch-up, give `createSmoothAuthority` a positive integer `maxCommandsPerTick`: each caller-driven tick applies at most that many commands per entity, the tail stays queued in order, only applied commands are acknowledged, and `queueCap` drops the oldest overflow. Without it, everything drains; keep the tick cadence bounded. Trusted server injections are never paced.
 
-```js
-// Server: the authoritative command processor + the binary codec.
-import {
-  createSmoothAuthority,
-  createSmoothWireCodec,
-  SmoothDrainError,
-  SMOOTH_TOPIC_PREFIX,
-} from "svelte-adapter-uws/plugins/smooth";
-
-const authority = createSmoothAuthority({ apply }); // apply: (state, command, ctx) => state
-const codec = createSmoothWireCodec();
-
-// Per tick (the caller owns the cadence). The wire topic is the room name
-// behind the reserved smooth prefix - the same topic the client's tap binds.
-const wireTopic = SMOOTH_TOPIC_PREFIX + room;
-let result;
-let failure;
-try {
-  result = authority.drain();
-} catch (error) {
-  if (!(error instanceof SmoothDrainError)) throw error;
-  result = error.partial;
-  failure = error;
-}
-const { updates, acks, events, idle } = result;
-for (const u of updates)
-  platform.publishWire(
-    wireTopic,
-    "update",
-    { key: u.key, data: u.state },
-    codec,
-    u.commanded ? { excludeWs: u.ws } : undefined,
-  );
-for (const a of acks)
-  platform.sendWire(
-    a.ws,
-    wireTopic,
-    "ack",
-    { id: a.id, state: a.state, t: Date.now() },
-    codec,
-  );
-// Discrete one-shot events (ctx.emitEvent): author-excluded by default - the
-// owner drew its own copy optimistically - unless the event opted into toAuthor.
-// The codec declines 'event', so this rides the JSON fallback, which honors excludeWs.
-for (const e of events)
-  platform.publishWire(
-    wireTopic,
-    "event",
-    { type: e.type, key: e.key, data: e.data, id: e.id },
-    codec,
-    !e.commanded || e.opts?.toAuthor ? undefined : { excludeWs: e.ws },
-  );
-// Publish the committed prefix before applying the application's failure policy.
-if (failure) throw failure.cause;
-```
-
-`drain()` wraps a thrown `apply` or `onMissing` value in `SmoothDrainError`
-(`code: 'SMOOTH_DRAIN_FAILED'`). Its `cause` is the exact original value, even
-`undefined`; its non-enumerable `partial` carries only committed updates, acks and
-events, with `idle: false`. Publish that result once through the ordinary delivery
-path before reporting the failure. It includes earlier entities and a committed
-owner or `onMissing` phase before a failed injection. The failed batch's state and
-events are discarded, and its queued commands remain subject to `queueCap`.
-Calling `drain()` again does not recover the committed output. Keep `apply` pure
-and return immutable state; callback side effects are not rolled back. The caller
-owns failure handling and tick scheduling, including whether retained work should
-be retried after an error.
+**Required action:** Use `svelte-adapter-uws/plugins/smooth` with the [authority delivery and callback failure guide](docs/smooth-authority.md) to route updates, owner acknowledgements and events, and to deliver the committed `SmoothDrainError.partial` result exactly once before handling its cause.
 
 ```js
 // Client: the channel composes prediction, interpolation, and the wire glue.
