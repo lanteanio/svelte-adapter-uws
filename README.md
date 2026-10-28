@@ -1120,7 +1120,7 @@ diagnostic formatter, or with a reason recorded in that gate.
 
 The scrape route above reads `platform.metrics.serialize()`, and in a clustered deployment that is **one worker's registry, chosen at random**. Every worker thread builds its own registry, and they all serve the same port - `reuseport` lets the kernel pick, the acceptor mode picks for you - so consecutive scrapes land on different workers. Counters look like they jump backwards, gauges alias, and every `rate()` over them is noise. There is no per-worker port to scrape instead.
 
-`platform.metricsSnapshot()` is the whole picture. It asks the primary to collect every live worker's values and merges them under the aggregation law in the table above:
+`platform.metricsSnapshot()` is the whole picture. It asks the primary to collect every live worker's values and merges them under the aggregation law in the table above. Cross-runtime integrations use `createMetricProfile` from `svelte-adapter-uws/observability` to declare [measurement availability and drop coverage](docs/transport-availability.md#metric-sources); the native adapter retains its full inventory:
 
 ```js
 // src/routes/metrics/+server.js

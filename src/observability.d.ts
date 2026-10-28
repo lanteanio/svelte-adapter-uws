@@ -154,3 +154,24 @@ export interface TraceOperationOptions {
 export declare function normalizeTraceContext(value: unknown): TraceContext | null;
 export declare function extractTraceContext(carrier: Headers | Record<string, unknown>): TraceContext | null;
 export declare function injectTraceContext<T extends Headers | Record<string, string>>(carrier: T, context?: TraceContext | null): T;
+
+export type MetricSource = 'http' | 'upgrade' | 'upgrade-rate-limit' | 'upgrade-admission'
+	| 'upgrade-pacing' | 'waiting-room' | 'protection-posture' | 'websocket'
+	| 'message-admission' | 'subscriptions' | 'publish' | 'backpressure' | 'drops'
+	| 'egress' | 'pressure' | 'process-memory' | 'os-pressure' | 'descriptors'
+	| 'state-audit' | 'relay' | 'framework-assertions' | 'resource-audit';
+export type DroppedFrameCoverage = 'all-deliveries' | 'direct-sends' | 'unavailable';
+export interface MetricProfile {
+	readonly schemaVersion: 1;
+	readonly sources: readonly MetricSource[];
+	readonly droppedFrameCoverage: DroppedFrameCoverage;
+	readonly signals: readonly Signal[];
+	readonly requiredWorkerSignals: readonly Signal[];
+}
+export declare const METRIC_SOURCE_GROUPS: Readonly<Record<MetricSource, readonly SignalName[]>>;
+export declare const NATIVE_METRIC_PROFILE: MetricProfile;
+/** Declare implementation support before collection; never infer it from absent samples. */
+export declare function createMetricProfile(options: {
+	sources: readonly MetricSource[];
+	droppedFrameCoverage?: DroppedFrameCoverage;
+}): MetricProfile;

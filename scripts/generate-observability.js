@@ -32,6 +32,8 @@ import {
 	TELEMETRY_LEVELS
 } from '../src/runtime/observability-manifest.js';
 
+import { METRIC_SOURCE_GROUPS } from '../src/runtime/metric-profile.js';
+
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const queryTarget = resolve(root, 'examples/observability/queries.md');
 const contractTarget = resolve(root, 'docs/observability.md');
@@ -246,6 +248,21 @@ export function renderContract() {
 	out.push('A zero is never substituted for an unavailable optional source. Required');
 	out.push('registered counters may produce a real zero only when every reporting worker');
 	out.push('attests the family; a required unsampled gauge makes the snapshot incomplete.');
+	out.push('');
+	out.push('## Transport metric sources');
+	out.push('');
+	out.push('`createMetricProfile({ sources, droppedFrameCoverage })` declares the sources');
+	out.push('an implementation supports. It selects canonical signal entries without changing');
+	out.push('their names, HELP, labels or no-data laws. `NATIVE_METRIC_PROFILE` keeps every');
+	out.push('native source required exactly as before. This is an implementation inventory,');
+	out.push('not an adapter option or a way to hide a failed sampler. See the');
+	out.push('[transport availability rules](transport-availability.md#metric-sources).');
+	out.push('');
+	out.push('| Source | Signals |');
+	out.push('| --- | --- |');
+	for (const [source, names] of Object.entries(METRIC_SOURCE_GROUPS)) {
+		out.push('| `' + source + '` | ' + names.map(name => '`' + name + '`').join(', ') + ' |');
+	}
 	out.push('');
 	out.push('## Adapter metric inventory');
 	out.push('');

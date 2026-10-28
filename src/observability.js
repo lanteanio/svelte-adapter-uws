@@ -26,3 +26,5 @@ export {
 	extractTraceContext,
 	injectTraceContext
 } from './trace-context.js';
+
+export { METRIC_SOURCE_GROUPS, NATIVE_METRIC_PROFILE, createMetricProfile } from './runtime/metric-profile.js';

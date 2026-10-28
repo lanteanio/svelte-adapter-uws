@@ -82,6 +82,40 @@ A zero is never substituted for an unavailable optional source. Required
 registered counters may produce a real zero only when every reporting worker
 attests the family; a required unsampled gauge makes the snapshot incomplete.
 
+## Transport metric sources
+
+`createMetricProfile({ sources, droppedFrameCoverage })` declares the sources
+an implementation supports. It selects canonical signal entries without changing
+their names, HELP, labels or no-data laws. `NATIVE_METRIC_PROFILE` keeps every
+native source required exactly as before. This is an implementation inventory,
+not an adapter option or a way to hide a failed sampler. See the
+[transport availability rules](transport-availability.md#metric-sources).
+
+| Source | Signals |
+| --- | --- |
+| `http` | `http_requests_total`, `http_request_duration_seconds` |
+| `upgrade` | `upgrade_admitted_total`, `upgrade_rejected_total`, `upgrade_duration_seconds` |
+| `upgrade-rate-limit` | `upgrade_rate_map_evicted_total` |
+| `upgrade-admission` | `upgrade_inflight`, `ws_connection_headroom` |
+| `upgrade-pacing` | `upgrade_deferred_depth`, `upgrade_deferred_oldest_age_seconds`, `upgrade_deferred_rejected_total` |
+| `waiting-room` | `waiting_room_queue_depth` |
+| `protection-posture` | `protection_posture_transitions_total`, `protection_posture_state` |
+| `websocket` | `ws_connections`, `ws_connection_duration_seconds`, `ws_messages_total`, `ws_message_duration_seconds` |
+| `message-admission` | `ws_message_admission_rejected_total` |
+| `subscriptions` | `ws_subscriptions` |
+| `publish` | `ws_publishes_total`, `ws_publish_outcomes_total` |
+| `backpressure` | `ws_backpressure_max_bytes`, `ws_backpressure_connections` |
+| `drops` | `ws_dropped_frames_total`, `ws_dropped_bytes_total` |
+| `egress` | `egress_refused_total`, `egress_window_evicted_total` |
+| `pressure` | `pressure_saturation`, `pressure_reason`, `pressure_reason_transitions_total`, `pressure_sample_timestamp_seconds` |
+| `process-memory` | `resident_memory_bytes`, `heap_used_ratio` |
+| `os-pressure` | `psi_cpu_some_avg10`, `psi_memory_full_avg10`, `psi_io_full_avg10`, `cpu_throttled_ratio` |
+| `descriptors` | `open_fds`, `fd_soft_limit` |
+| `state-audit` | `state_divergence_total` |
+| `relay` | `relay_gap_frames_total`, `relay_spill_quarantines_total`, `relay_spill_dropped_bytes_total`, `relay_spill_pending_age_seconds`, `relay_frame_refused_total`, `relay_frame_oversized_total` |
+| `framework-assertions` | `framework_assertion_violations_total` |
+| `resource-audit` | `framework_resource_growth_suspected_total` |
+
 ## Adapter metric inventory
 
 | Metric | Type | Unit | Scope | Merge | Data class | Local no data | Snapshot no data | Label domains | Histogram buckets | Enum values |

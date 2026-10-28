@@ -28,16 +28,15 @@
 // adapter's own declared names, bounded by the manifest's cardinality, and
 // contain only source-declared label vocabularies.
 
-import { SIGNALS, SIGNALS_BY_NAME } from '../observability-manifest.js';
+import { SIGNALS_BY_NAME } from '../observability-manifest.js';
 import { METRIC_REGISTRATIONS_SAMPLE } from './metrics.js';
+import { NATIVE_METRIC_PROFILE, createMetricProfile } from '../metric-profile.js';
 
 // A required counter is complete once its factory registered: no mirrored
 // value means a truthful zero-event family. A required gauge needs a numeric
 // sample as well; registration alone cannot invent the connection count or
 // heap ratio of a worker whose first sampler tick has not completed.
-const REQUIRED_WORKER_SIGNALS = SIGNALS.filter((signal) =>
-	signal.merged !== true && signal.optional !== true && signal.scope === 'worker'
-);
+const REQUIRED_WORKER_SIGNALS = NATIVE_METRIC_PROFILE.requiredWorkerSignals;
 
 // Label sets are the one sample field whose size the sender controls, and the
 // document's own size follows from how many distinct series get seated. These
@@ -130,7 +129,7 @@ function registeredFamilies(report) {
  *
  * @param {{ samples?: any[] }} report
  */
-function reportIsComplete(report) {
+function reportIsComplete(report, required = REQUIRED_WORKER_SIGNALS) {
 	if (!Array.isArray(report?.samples) || report.samples.length === 0) return false;
 	const registered = registeredFamilies(report);
 	if (registered === null) return false;
@@ -141,7 +140,7 @@ function reportIsComplete(report) {
 			sampled.add(sample.name);
 		}
 	}
-	return REQUIRED_WORKER_SIGNALS.every((signal) =>
+	return required.every((signal) =>
 		registered.has(signal.name) && (signal.type === 'counter' || sampled.has(signal.name))
 	);
 }
@@ -233,13 +232,20 @@ function combine(values, law) {
  * than guessed at - the merge never invents an aggregation law.
  *
  * @param {Array<{ worker: string | number, samples: any[] }>} reports
- * @param {{ expected: number, reporting?: number, degraded?: boolean }} context
+ * @param {{ expected: number, reporting?: number, degraded?: boolean, metricSources?: readonly string[], droppedFrameCoverage?: 'all-deliveries' | 'direct-sends' | 'unavailable' }} context
  *   The CONFIGURED worker count, how many answered IPC, and whether the
  *   collection completed at all. The rendered reporting count discounts an
  *   answered worker whose required factories/gauge samples are incomplete.
  * @returns {string} Prometheus exposition text.
  */
 export function mergeSamples(reports, context) {
+	if (context.metricSources === undefined && context.droppedFrameCoverage !== undefined) {
+		throw new TypeError('Drop coverage requires an explicit metric source inventory');
+	}
+	const profile = context.metricSources === undefined ? NATIVE_METRIC_PROFILE
+		: createMetricProfile({ sources: context.metricSources, droppedFrameCoverage: context.droppedFrameCoverage });
+	const applicable = profile === NATIVE_METRIC_PROFILE ? SIGNALS_BY_NAME
+		: new Map(profile.signals.map(signal => [signal.name, signal]));
 	// name -> seriesKey -> { labels, values }
 	/** @type {Map<string, Map<string, { labels: Record<string, string>, values: number[] }>>} */
 	const collected = new Map();
@@ -257,7 +263,7 @@ export function mergeSamples(reports, context) {
 		if (report === null || report === undefined || !Array.isArray(report.samples)) continue;
 		for (const sample of report.samples) {
 			if (sample === null || typeof sample !== 'object') continue;
-			const signal = SIGNALS_BY_NAME.get(sample.name);
+			const signal = applicable.get(sample.name);
 			if (signal === undefined) continue;
 			const labels = boundedLabels(sample.labels);
 			if (labels === null) continue;
@@ -317,7 +323,7 @@ export function mergeSamples(reports, context) {
 	const currentWorkerReports = reports.filter((report) =>
 		report !== null && typeof report === 'object' && typeof report.worker === 'number'
 	);
-	const completeCurrentWorkers = currentWorkerReports.filter(reportIsComplete).length;
+	const completeCurrentWorkers = currentWorkerReports.filter(report => reportIsComplete(report, profile.requiredWorkerSignals)).length;
 	const reporting = Math.max(0, answered - (currentWorkerReports.length - completeCurrentWorkers));
 	const currentRegistrations = currentWorkerReports.map(registeredFamilies);
 	// Registration is enough to prove a counter that has never been incremented
@@ -330,8 +336,12 @@ export function mergeSamples(reports, context) {
 		currentRegistrations.every((families) => families !== null);
 
 	const out = [];
+	if (profile !== NATIVE_METRIC_PROFILE) {
+		out.push('# metric_sources ' + profile.sources.join(','));
+		out.push('# ws_dropped_coverage ' + profile.droppedFrameCoverage);
+	}
 	// Manifest order, so two scrapes are diffable and the document is stable.
-	for (const signal of SIGNALS) {
+	for (const signal of profile.signals) {
 		if (signal.merged === true) continue;
 		// A DEGRADED document is one worker's view of an N-worker cluster, so its
 		// counters are a fraction of the cluster's. Emitting them would publish a
@@ -392,7 +402,7 @@ export function mergeSamples(reports, context) {
 
 	// The merge's own completeness, always present. A scrape that reached fewer
 	// workers than it asked must not read as a real drop in every summed series.
-	for (const signal of SIGNALS) {
+	for (const signal of profile.signals) {
 		if (signal.merged !== true) continue;
 		let value;
 		if (signal.name === 'metrics_snapshot_workers_expected') value = context.expected;
