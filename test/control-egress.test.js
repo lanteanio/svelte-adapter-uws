@@ -171,13 +171,20 @@ describeUWS('the control-egress budget against the real runtime', () => {
 		// anywhere near the budget, or the default would be closing healthy
 		// connections.
 		const { ws, state } = await connect(server.wsUrl);
+		const acknowledged = new Set();
+		ws.on('message', data => {
+			const frame = JSON.parse(String(data));
+			if (frame.type === 'subscribed' && frame.ref === 20) acknowledged.add(frame.topic);
+		});
 		for (let batch = 0; batch < 20; batch++) {
 			const topics = [];
 			for (let n = 0; n < 256; n++) topics.push('room:' + batch + ':' + n);
 			ws.send(JSON.stringify({ type: 'subscribe-batch', topics, ref: batch + 1 }));
 			await settle(10);
 		}
-		await settle(500);
+		for (let i = 0; i < 400 && acknowledged.size < 256 && state.closeCode === null; i++) await settle(50);
+		expect(acknowledged, 'every topic in the final batch must be acknowledged')
+			.toEqual(new Set(Array.from({ length: 256 }, (_, n) => 'room:19:' + n)));
 
 		expect(state.closeCode, 'a healthy resubscribe must not be cut').toBeNull();
 		expect(ws.readyState).toBe(WebSocket.OPEN);
