@@ -64,6 +64,7 @@ import { now, monotonicNow, randomU32, setTimer, clearTimer } from '../../runtim
  * A module-private object reference cannot collide with any app origin.
  */
 const REMOTE_ORIGIN = Object.freeze({ crdt: 'remote' });
+const MAX_CACHED_NOOP_BYTES = 256;
 
 /**
  * Normalize opaque CRDT bytes: accept a Uint8Array (native) or the JSON
@@ -82,6 +83,14 @@ function toBytes(bytes) {
 		out[i] = b;
 	}
 	return out;
+}
+
+/** @param {Uint8Array | null | undefined} left @param {Uint8Array | null | undefined} right */
+function sameBytes(left, right) {
+	if (left === right) return true;
+	if (!left || !right || left.length !== right.length) return false;
+	for (let i = 0; i < left.length; i++) if (left[i] !== right[i]) return false;
+	return true;
 }
 
 /**
@@ -240,6 +249,7 @@ export function createCrdtAuthority(options = {}) {
 	 *   loading: Promise<void> | null,
 	 *   loaded: boolean,
 	 *   dirty: boolean,
+	 *   lastNoop: Uint8Array | null,
 	 *   updatesSinceStore: number,
 	 *   debounceTimer: any,
 	 *   maxWaitStart: number | null,
@@ -550,6 +560,7 @@ export function createCrdtAuthority(options = {}) {
 			loading: null,
 			loaded: false,
 			dirty: false,
+			lastNoop: null,
 			updatesSinceStore: 0,
 			debounceTimer: null,
 			maxWaitStart: null,
@@ -791,8 +802,8 @@ export function createCrdtAuthority(options = {}) {
 		 * bytes every capable subscriber decodes; design rule: never re-encode
 		 * from the replica's own update event, so an applied-remote update is
 		 * never re-broadcast to its sender by accident). Returns `null` when
-		 * the topic is not loaded or the bytes are malformed - the frame is
-		 * dropped and the sender's next sync reconciles.
+		 * the topic is not loaded, the bytes are malformed, or the replica
+		 * already holds the update. An unchanged merge schedules no store.
 		 *
 		 * Apply + persist-schedule is one synchronous unit: a second update
 		 * arriving in the next task sees this one's applied state.
@@ -805,10 +816,33 @@ export function createCrdtAuthority(options = {}) {
 			if (!rec || !rec.loaded || destroyed) return null;
 			const u8 = toBytes(bytes);
 			if (u8 === null || u8.length === 0) return null;
+			// Once a merge proves an update redundant it stays redundant: CRDT
+			// state only advances. Keep one small copy for repeated relay frames;
+			// callers can mutate their input without changing the cached bytes.
+			if (rec.lastNoop && sameBytes(rec.lastNoop, u8)) return null;
+			// Out-of-order structs and deletes are durable state too, even
+			// before their missing predecessors let a transaction integrate them.
+			const pendingStructs = rec.doc.store.pendingStructs?.update;
+			const pendingDeletes = rec.doc.store.pendingDs;
+			let transaction;
 			try {
-				Y.applyUpdate(rec.doc, u8, REMOTE_ORIGIN);
+				transaction = Y.transact(rec.doc, tx => {
+					Y.applyUpdate(rec.doc, u8, REMOTE_ORIGIN);
+					return tx;
+				}, REMOTE_ORIGIN);
 			} catch {
 				return null; // malformed update: drop, never corrupt the replica
+			}
+			let changed = transaction.changed.size > 0 || transaction.deleteSet.clients.size > 0;
+			// Integrating an already-deleted struct may advance a clock without
+			// changing a visible type. The transaction owns the captured vectors.
+			if (!changed) for (const [client, clock] of transaction.afterState) {
+				if (transaction.beforeState.get(client) !== clock) { changed = true; break; }
+			}
+			if (!changed && sameBytes(pendingStructs, rec.doc.store.pendingStructs?.update)
+				&& sameBytes(pendingDeletes, rec.doc.store.pendingDs)) {
+				if (u8.length <= MAX_CACHED_NOOP_BYTES) rec.lastNoop = new Uint8Array(u8);
+				return null;
 			}
 			rec.dirty = true;
 			rec.updatesSinceStore++;

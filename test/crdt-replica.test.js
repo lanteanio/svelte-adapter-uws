@@ -246,8 +246,71 @@ describe('update merge and convergence', () => {
 		const update = captureUpdate(client, () => client.getMap('root').set('a', 1));
 		auth.applyUpdate('t', update);
 		const before = auth.diff('t');
-		auth.applyUpdate('t', update);
+		expect(auth.applyUpdate('t', update)).toBeNull();
 		expect(Array.from(auth.diff('t'))).toEqual(Array.from(before));
+	});
+
+	it('returns null for an already-held full resync reply', () => {
+		const client = docWith({ a: 1, b: 2 });
+		const snapshot = Y.encodeStateAsUpdate(client);
+		expect(auth.applyUpdate('t', snapshot)).not.toBeNull();
+		expect(auth.applyUpdate('t', snapshot)).toBeNull();
+		expect(readState(auth, 't')).toEqual({ a: 1, b: 2 });
+	});
+
+	it('does not trust a caller-owned buffer after recognizing a duplicate', () => {
+		const first = new Y.Doc();
+		const second = new Y.Doc();
+		try {
+			first.clientID = 19;
+			second.clientID = 20;
+			first.getMap('root').set('a', 1);
+			second.getMap('root').set('a', 2);
+			const bytes = Buffer.from(Y.encodeStateAsUpdate(first));
+			expect(auth.applyUpdate('t', bytes)).not.toBeNull();
+			expect(auth.applyUpdate('t', bytes)).toBeNull();
+			const replacement = Y.encodeStateAsUpdate(second);
+			expect(replacement.length).toBe(bytes.length);
+			bytes.set(replacement);
+			expect(auth.applyUpdate('t', bytes)).not.toBeNull();
+			expect(readState(auth, 't')).toEqual({ a: 2 });
+		} finally {
+			first.destroy();
+			second.destroy();
+		}
+	});
+
+	it('accepts a delete-only change with an unchanged state vector and drops its duplicate', () => {
+		const client = docWith({ a: 1 });
+		auth.applyUpdate('t', Y.encodeStateAsUpdate(client));
+		const before = auth.stateVector('t');
+		const deletion = captureUpdate(client, () => client.getMap('root').delete('a'));
+		expect(auth.applyUpdate('t', deletion)).not.toBeNull();
+		expect(auth.stateVector('t')).toEqual(before);
+		expect(readState(auth, 't')).toEqual({});
+		expect(auth.applyUpdate('t', deletion)).toBeNull();
+	});
+
+	it.each(['insert', 'delete'])('relays a pending %s once before its predecessor arrives', kind => {
+		const client = new Y.Doc();
+		const receiver = new Y.Doc();
+		try {
+			const array = client.getArray('items');
+			const first = captureUpdate(client, () => array.push(['a']));
+			const second = captureUpdate(client, () => kind === 'insert' ? array.push(['b']) : array.delete(0));
+			const pending = auth.applyUpdate('t', second);
+			expect(pending).not.toBeNull();
+			Y.applyUpdate(receiver, pending);
+			expect(auth.applyUpdate('t', second)).toBeNull();
+			const ready = auth.applyUpdate('t', first);
+			expect(ready).not.toBeNull();
+			Y.applyUpdate(receiver, ready);
+			expect(receiver.getArray('items').toArray()).toEqual(kind === 'insert' ? ['a', 'b'] : []);
+			expect(auth.applyUpdate('t', Y.encodeStateAsUpdate(client))).toBeNull();
+		} finally {
+			client.destroy();
+			receiver.destroy();
+		}
 	});
 
 	it('concurrent updates converge regardless of apply order', async () => {
@@ -345,6 +408,60 @@ describe('persistence schedule', () => {
 			snapshotEvery: 100,
 			...opts
 		});
+
+	it('does not dirty or schedule a store for duplicate updates or already-held resync state', async () => {
+		auth = makeAuth();
+		await auth.acquire('t');
+		const client = docWith({});
+		const update = captureUpdate(client, () => client.getMap('root').set('a', 1));
+		auth.applyUpdate('t', update);
+		await vi.advanceTimersByTimeAsync(2100);
+		expect(stores).toHaveLength(1);
+		expect(auth.applyUpdate('t', update)).toBeNull();
+		expect(auth.applyUpdate('t', Y.encodeStateAsUpdate(client))).toBeNull();
+		await vi.advanceTimersByTimeAsync(6000);
+		expect(stores).toHaveLength(1);
+		auth.release('t');
+		await vi.advanceTimersByTimeAsync(1);
+		expect(stores).toHaveLength(1);
+	});
+
+	it('does not advance the checkpoint count or postpone a dirty store on duplicates', async () => {
+		auth = makeAuth({ snapshotEvery: 2 });
+		await auth.acquire('t');
+		const client = docWith({});
+		const update = captureUpdate(client, () => client.getMap('root').set('a', 1));
+		auth.applyUpdate('t', update);
+		await vi.advanceTimersByTimeAsync(1500);
+		expect(auth.applyUpdate('t', update)).toBeNull();
+		await vi.advanceTimersByTimeAsync(1);
+		expect(stores).toHaveLength(0);
+		await vi.advanceTimersByTimeAsync(500);
+		expect(stores).toHaveLength(1);
+	});
+
+	it('stores pending updates once and restores them before their predecessor arrives', async () => {
+		auth = makeAuth({ snapshotEvery: 1 });
+		await auth.acquire('t');
+		const client = new Y.Doc();
+		const restored = new Y.Doc();
+		try {
+			const first = captureUpdate(client, () => client.getArray('items').push(['a']));
+			const second = captureUpdate(client, () => client.getArray('items').push(['b']));
+			expect(auth.applyUpdate('t', second)).not.toBeNull();
+			await vi.advanceTimersByTimeAsync(1);
+			expect(stores).toHaveLength(1);
+			Y.applyUpdate(restored, stores[0].bytes);
+			Y.applyUpdate(restored, first);
+			expect(restored.getArray('items').toArray()).toEqual(['a', 'b']);
+			expect(auth.applyUpdate('t', second)).toBeNull();
+			await vi.advanceTimersByTimeAsync(6000);
+			expect(stores).toHaveLength(1);
+		} finally {
+			client.destroy();
+			restored.destroy();
+		}
+	});
 
 	it('coalesces a burst of edits into one store after debounceWait', async () => {
 		auth = makeAuth();

@@ -224,8 +224,9 @@ export interface CrdtAuthority {
 	release(topic: string): void;
 	/**
 	 * Merge one inbound update into the replica and return the normalized
-	 * bytes for fan-out, or null when the topic is unloaded or the bytes are
-	 * malformed (the frame drops; the sender's next sync reconciles).
+	 * bytes for fan-out, or null when the topic is unloaded, the bytes are
+	 * malformed, or the replica already holds the update. An unchanged merge
+	 * schedules no store.
 	 */
 	applyUpdate(topic: string, bytes: Uint8Array | number[]): Uint8Array | null;
 	/**

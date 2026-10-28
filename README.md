@@ -4950,7 +4950,7 @@ const reply = {
   sv: authority.stateVector(topic), // so the client can upload what the SERVER lacks
 };
 
-// An inbound edit: merge, then fan the same bytes out (excluding the sender).
+// Merge a new edit; duplicate or already-held state returns null.
 const bytes = authority.applyUpdate(topic, updateBytes);
 if (bytes)
   platform.publishWire(

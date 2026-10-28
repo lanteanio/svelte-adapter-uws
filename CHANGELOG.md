@@ -53,6 +53,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- CRDT replica updates return `null` when a merge adds no state, avoiding duplicate fan-out and persistence scheduling for repeated edits or already-held resync replies.
 - Consumer release summaries cover breaking changes, deprecations, removals and security fixes as well as additions, changes and bug fixes.
 - Startup messages report the bound port when a single-process server or acceptor fleet uses `PORT=0`.
 - SvelteKit 3 development shares the HTTP module graph with WebSocket hooks when the adapter is wrapped or omitted from the development configuration.
