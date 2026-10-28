@@ -134,23 +134,23 @@ describe("accessible cursor example", () => {
 		expect(source).toContain("describeBoardPosition(data, cells)");
 	});
 
-	it("is the README cursor accessibility reference", () => {
-		const readme = readFileSync(
-			new URL("../README.md", import.meta.url),
+	it("is the packaged cursor accessibility reference", () => {
+		const reference = readFileSync(
+			new URL("../docs/plugins.md", import.meta.url),
 			"utf8",
 		);
 		// The composition is repository-only (the library ships primitives,
-		// reference UI stays out of the tarball), so the README reaches it
+		// reference UI stays out of the tarball), so the guide reaches it
 		// through the stable source route rather than a packaged-relative
 		// link that would be dead in an installed copy.
-		expect(readme).toContain(
+		expect(reference).toContain(
 			"[complete Svelte composition](https://github.com/lanteanio/svelte-adapter-uws/blob/dev/examples/cursor-accessible.svelte)",
 		);
-		expect(readme).toMatch(
+		expect(reference).toMatch(
 			/Do not put continuous\s+position updates in an `aria-live` region/,
 		);
-		expect(readme).toContain("A cursor layer never replaces the board");
-		expect(readme).toContain("prefers-reduced-motion: reduce");
-		expect(readme).toContain("application-owned pause or hide control");
+		expect(reference).toContain("A cursor layer never replaces the board");
+		expect(reference).toContain("prefers-reduced-motion: reduce");
+		expect(reference).toContain("application-owned pause or hide control");
 	});
 });

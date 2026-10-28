@@ -3,12 +3,16 @@ import { describe, expect, it } from 'vitest';
 
 const README = readFileSync(new URL('../README.md', import.meta.url), 'utf8');
 
-function between(start, end) {
-	const from = README.indexOf(start);
-	const to = README.indexOf(end, from + start.length);
+const OPTIONS = readFileSync(new URL('../docs/adapter-options.md', import.meta.url), 'utf8');
+const PLUGINS = readFileSync(new URL('../docs/plugins.md', import.meta.url), 'utf8');
+const COPY = [README, OPTIONS, PLUGINS].join('\n\n');
+
+function between(start, end, source = README) {
+	const from = source.indexOf(start);
+	const to = source.indexOf(end, from + start.length);
 	expect(from, start).toBeGreaterThanOrEqual(0);
 	expect(to, end).toBeGreaterThan(from);
-	return README.slice(from, to);
+	return source.slice(from, to);
 }
 
 function proseUnits(markdown) {
@@ -103,7 +107,7 @@ describe('consequential copy keeps prerequisites beside assurances', () => {
 		const scope = [
 			between('## What you get', '**Upgrading?**'),
 			between('## Quick start: WebSocket', '**Configuration**'),
-			between('### Dedup (idempotency window)', '### Presence'),
+			between('### Dedup (idempotency window)', '### Presence', PLUGINS),
 			between('### SSR request deduplication', '### The bottom line')
 		].join('\n\n');
 
@@ -145,9 +149,9 @@ describe('consequential copy keeps prerequisites beside assurances', () => {
 	});
 
 	it('describes capacity defaults by their failure behavior rather than labeling users', () => {
-		const caps = between('**Plugin caps**', 'The `webhooks` row');
+		const caps = between('**Plugin caps**', 'The `webhooks` row', OPTIONS);
 		expect(caps).toContain('finite defaults and fail by refusing work or evicting bounded state');
-		expect(README.toLowerCase()).not.toContain('idiot-proof');
+		expect(COPY.toLowerCase()).not.toContain('idiot-proof');
 	});
 
 	it('names TLS separately from authentication and authorization before WSS convenience', () => {
@@ -163,7 +167,7 @@ describe('consequential copy keeps prerequisites beside assurances', () => {
 	});
 
 	it('puts process/window/capacity limits before the dedup use case', () => {
-		const dedup = between('### Dedup (idempotency window)', '#### Setup');
+		const dedup = between('### Dedup (idempotency window)', '#### Setup', PLUGINS);
 		const prerequisite = dedup.indexOf('Within one process, while an entry remains inside its fixed TTL and capacity');
 		const use = dedup.indexOf('suited to bounded retry suppression');
 
@@ -183,7 +187,7 @@ describe('consequential copy keeps prerequisites beside assurances', () => {
 			'charge a card once',
 			'side effects only run once per id within ttl'
 		]) {
-			expect(README.toLowerCase(), phrase).not.toContain(phrase.toLowerCase());
+			expect(COPY.toLowerCase(), phrase).not.toContain(phrase.toLowerCase());
 		}
 	});
 });

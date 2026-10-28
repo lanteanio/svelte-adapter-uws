@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
 const read = (relative) => readFileSync(new URL('../' + relative, import.meta.url), 'utf8');
-const README = read('README.md').replace(/\r\n/g, '\n');
+const README = ['README.md', 'docs/adapter-options.md', 'docs/plugins.md'].map(read).join('\n\n').replace(/\r\n/g, '\n');
 
 // A README claim is either a measurement (Measured, Conditions, Reproduce) or a
 // behavioral promise (Guarantee, Requires, Verified). Each block carries its

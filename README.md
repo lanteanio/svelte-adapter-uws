@@ -607,957 +607,71 @@ SSL_CERT=./cert.pem SSL_KEY=./key.pem PORT=443 node build
 
 ## Adapter options
 
-```js
-adapter({
-  // Output directory for the build
-  out: "build", // default: 'build'
-
-  // Precompress static assets with brotli and gzip
-  precompress: true, // default: true
-
-  // Prefix for environment variables (e.g. 'MY_APP_' -> MY_APP_PORT)
-  envPrefix: "", // default: ''
-
-  // Liveness probe, GET or HEAD - 200 whenever the process is up, even during a drain (false to disable)
-  healthCheckPath: "/healthz", // default: '/healthz'
-
-  // Readiness probe, GET or HEAD - 200 when ready, 503 during graceful shutdown so a load balancer drains this instance (false to disable)
-  readinessCheckPath: "/readyz", // default: '/readyz'
-
-  // WebSocket configuration
-  websocket: true, // or false, or an options object (see below)
-});
-```
-
-An unrecognized option key (top-level or under `websocket`) is warned about and ignored, with a closest-match suggestion - a config carrying a newer version's key still builds on an older adapter. A recognized key whose value the option cannot honor fails the build instead, with an error naming what the option accepts.
-
-The two probes answer different questions, and wiring them the other way round is the classic rolling-deploy outage:
-
-- `healthCheckPath` is **liveness**: `200` for as long as the process runs, in every state including the whole drain. Wire a liveness probe here and nothing else.
-- `readinessCheckPath` is **routing**: `200 ready` only while the instance is ready; `503` while it is starting up (before `init` commits) and once shutdown has begun. The 503 body is the state - `starting` or `draining` - because those are opposite things to an operator watching a rolling deploy: every new pod reporting `draining` reads as a stuck or reversed rollout. Wire the load balancer and the readiness probe here. **Boot warmup** extends this `starting` window: by default the adapter renders `/` once through the real SSR engine before readiness flips to `ready`, so the first request routed in after a deploy does not pay the cold-render penalty (a cold SvelteKit render is roughly 20x a warm one). Set `warmup: { paths: ['/', '/dashboard'] }` to warm more routes or `warmup: false` to disable; a warmup render runs your `hooks.server.js`, so call `platform.isWarmupRequest(event.request)` in the handle hook to skip per-visit side effects. Only a serving worker warms, and a warmup that throws is logged without blocking readiness.
-- Accepting connections is neither: the socket stays open through the drain delay, which is what makes a rolling restart lossless.
-- Both probes, like every path the adapter answers ahead of your routes - the auth path, the waiting-room pages, the WebSocket path while an admission ceiling answers its GETs - are matched on the target **as sent**. A target that resolves or decodes onto one of them without being spelled as it, such as `/x/../healthz` or `/%68ealthz`, or that SvelteKit answers as a data or route-resolution request for one of them, such as `/healthz/__data.json`, is refused with `400` rather than handed to your router. So is any request target carrying a byte outside visible ASCII or a `#`, which RFC 9112 does not allow in a request line: send such characters percent-encoded, as browsers and HTTP libraries do.
+Configure builds, HTTP handling, and WebSockets with the [adapter options reference](./docs/adapter-options.md).
 
 ### WebSocket options
 
-```js
-adapter({
-  websocket: {
-    // Path for WebSocket connections
-    path: "/ws", // default: '/ws'
-
-    // Path to your custom handler module (auto-discovers src/hooks.ws.js if omitted)
-    handler: "./src/lib/server/websocket.js", // default: auto-discover
-
-    // Max message size in bytes (connections sending larger messages are closed)
-    maxPayloadLength: 1024 * 1024, // default: 1 MB
-
-    // Seconds of inactivity before the connection is closed.
-    // 0 DISABLES the idle timeout entirely - a silent connection is then never
-    // closed and holds its slot until the client goes away, so pair it with
-    // upgradeAdmission.maxConnections if you set it.
-    idleTimeout: 120, // default: 120
-
-    // Max bytes of backpressure per connection before messages are dropped.
-    // uWS defaults to 64 KB; this adapter uses 1 MB to handle pub/sub spikes.
-    // Lower this if you expect many slow consumers.
-    maxBackpressure: 1024 * 1024, // default: 1 MB
-
-    // Close a connection that stays pinned over maxBackpressure instead of
-    // shedding its frames forever - the bounded-recovery knob for a chronically
-    // slow consumer that would otherwise wedge a worker. Default false keeps the
-    // zero-config shed-and-continue behavior. Watch platform.pressure.maxBufferedBytes.
-    closeOnBackpressureLimit: false, // default: false
-
-    // Enable per-message deflate. Default false (byte-identical to no
-    // compression). `true` = SHARED_COMPRESSOR; a uWS constant (e.g.
-    // uWS.DEDICATED_COMPRESSOR_4KB) for finer control. Applied per frame,
-    // not blanket - see "WebSocket compression" below.
-    compression: false, // default: false
-
-    // Automatically send pings to keep the connection alive
-    sendPingsAutomatically: true, // default: true
-
-    // Seconds before an async upgrade handler is rejected with 504 (0 to disable)
-    upgradeTimeout: 10, // default: 10
-
-    // Sliding-window rate limit: max WebSocket upgrade requests per IP per window.
-    // Prevents connection flood attacks. Uses a sliding window so a client cannot
-    // double the effective rate by placing requests at a fixed-window boundary.
-    // Set to 0 to disable.
-    upgradeRateLimit: 10, // default: 10
-    upgradeRateLimitWindow: 10, // window size in seconds, default: 10
-
-    // Allowed origins for WebSocket connections
-    // 'same-origin' - only accept where Origin matches Host and scheme (default)
-    // '*' - accept from any origin
-    // ['https://example.com'] - whitelist specific origins
-    // Requests without an Origin header (non-browser clients) are rejected
-    // unless an upgrade handler is configured to authenticate them.
-    allowedOrigins: "same-origin", // default: 'same-origin'
-  },
-});
-```
+See [WebSocket options](./docs/adapter-options.md#websocket-options).
 
 ### Backpressure and connection limits
 
-These options control how the server handles misbehaving or slow clients at the WebSocket level:
-
-**`maxPayloadLength`** (default: 1 MB) - the maximum size of a single incoming WebSocket message. If a client sends a message larger than this, uWS closes the connection immediately (not just the message - the entire connection is dropped). Set this based on the largest message your application expects to receive. uWS's own default is 16 KB, which the adapter previously matched; the 1 MB default ships now to handle typical app payloads in a single frame without forcing chunked-upload frameworks into ~12 KB chunks (which the previous 16 KB cap did). For a stricter cap, pin an explicit value (e.g. `16 * 1024` for the uWS-matching 16 KB).
-
-**`maxTopicSeqEntries`** (default: 1,000,000) - the ceiling on the per-topic sequence registries a worker retains (the publish counters and the highest-observed map). A high-cardinality topic scheme - a topic per user, per document, per match - previously grew these maps for the worker lifetime with only a one-shot warning. At the cap, inserting a new topic evicts the oldest entry that has no live subscribers and no open resume buffer, and both registries forget it together. Eviction is safe for a resuming client because a forgotten counter is never **reused**: the evicted value is carried in a bounded floor map, and once that map is full every floor in it collapses into a single high-water number, so a re-published topic always resumes above what any forgotten topic reached. A counter may therefore skip numbers; it never repeats one, no epoch changes, and no client is asked to rehydrate. The search for a victim is a bounded sweep that rotates whatever it passes over to the back, so a block of busy or subscribed topics cannot occupy the front of the registry indefinitely; when the sweep still finds nothing, the insert is admitted over the cap and the cardinality warning fires with the real size. Subscriber protection is best-effort - an exact-topic subscriber count does not see a wildcard subscription - and correctness does not depend on it, because the carried floor holds either way. In a **cluster**, eviction additionally takes only topics the cross-worker state reporter has judged quiet: a sibling worker that still holds a busy topic this worker forgot would otherwise read the difference as active divergence, which is the signal `RESTART_ON_STATE_DIVERGENCE` acts on. A topic is therefore unevictable until the reporter has judged it, which makes the effective clustered ceiling `maxTopicSeqEntries + newTopicsPerSecond * 2 * stateHashIntervalMs/1000` - two reporter intervals of arrivals, a full minute of them at the recommended 30s interval. Size the option with that second term in mind rather than from the cap alone. Note that a registry which rises above the cap **holds** that level rather than draining back to it: eviction is what stops further growth, not a compactor, so a gauge sitting a little above `maxTopicSeqEntries` is the bound working, not failing. Set `0` to disable the bound (the pre-existing unbounded behavior). Topics published with `seq: false` never enter these registries, still the right first choice for genuinely ephemeral families. The carried floor covers the counter this worker issues; a topic sequenced by an external authority (a numeric `seq`) is that authority's to keep continuous, and its numbers are deliberately not folded into this worker's counters. The option applies to the production runtime and `createTestServer`; `vite dev` stamps per-topic sequences only on the `game` lane, so its registry is bounded by one dev session's rooms and needs no ceiling. The default equals the long-standing warning threshold, so zero-config behavior only changes where a deployment was already in warned pathology.
-
-**`maxBackpressure`** (default: 1 MB) - the per-connection outbound send buffer, AND the threshold above which `publish` / `send` / `publishBatched` silently skip a subscriber. When a specific subscriber's buffer is over this size, uWS drops that frame _for that subscriber only_ while continuing to deliver to every non-backpressured subscriber. This makes `publish` / `send` / `publishBatched` volatile-by-default for slow consumers (the right behavior for cursor positions, typing indicators, presence pings - see "Volatile / fire-and-forget delivery" below). The `drain` hook fires per-connection when the buffer empties again. `platform.pressure.droppedFrames` / `.droppedBytes` report the exact uWS drop events in the last pressure window, and `ws_dropped_frames_total` / `ws_dropped_bytes_total` retain cumulative counts. The bounded queue-depth gauges remain headroom telemetry; they are not used to infer loss. Lower this if you want subscribers shed sooner; raise it if you prefer to keep the connection queued and absorb temporary slowness. uWS's own default is 64 KB; this adapter sets 1 MB to favor keeping the connection alive under pub/sub spikes.
-
-**`closeOnBackpressureLimit`** (default: `false`) - when `true`, uWS **closes** a connection that stays pinned over `maxBackpressure` instead of perpetually shedding its frames. The default shed-and-continue behavior keeps the connection alive and silently drops frames past the cap, which is correct for a transient spike but lets a permanently-slow client tie up buffer memory indefinitely; opt in to drop such a client instead. This is the bounded-recovery knob for a chronically slow consumer that would otherwise wedge a worker's outbound queue. Watch `platform.pressure.maxBufferedBytes` / `platform.pressure.backpressuredConnections` (or the `ws_backpressure_max_bytes` / `ws_backpressure_connections` metrics gauges) to decide whether your workload needs it. Default `false` is byte-identical to the previous behavior.
-
-**`compression`** (default: `false`) - per-message deflate for outbound frames. The default is byte-identical to no compression. Set `true` for `SHARED_COMPRESSOR` (one shared sliding window across all sockets), or pass a uWS constant like `uWS.DEDICATED_COMPRESSOR_4KB` (a per-socket window whose memory grows with connection count). When a compressor is configured, compression is applied **per frame, not blanket**: text frames (`publish` / `send`) compress by default, binary codec frames (`publishWire` / `sendWire`) are opt-in, the **cursor** plugin stays uncompressed (its 60 Hz hot path), and the **presence** plugin opts in (low-frequency). This split matters because permessage-deflate CPU scales **per subscriber** - uWS does not compress-once-and-fan-out, even for `SHARED_COMPRESSOR`. Measure your own subscriber count and payload with `node bench/ws-compression-cpu.mjs`; for a high-frequency, high-fan-out **text** topic, pass `{ compress: false }` to `publish` / `send` to opt it out. None of this applies until you enable compression.
-
-**`upgradeRateLimit`** (default: 10 per 10s window) - sliding-window rate limit on WebSocket upgrade requests per client IP. Clients exceeding the limit get a `429 Too Many Requests` response. The IP rate map is capped at 10,000 entries, enforced when an entry is inserted rather than only by the 60s sweep, so a flood of rotating client identities cannot grow it unbounded in between. At the cap the least active entry in a rotating sample is evicted and the new client is admitted, rather than the new client being refused - refusing would let one host rotating `X-Forwarded-For` fill the map and lock every other client out until the next sweep. Keys are truncated to 128 characters, matching the accepted single-address-header ceiling, so the entry cap bounds memory rather than only entry count while accepted identities remain distinct; longer `X-Forwarded-For` chains sharing that prefix share a limiter bucket. Set to `0` to disable.
-
-**`authPathRateLimit`** (default: 30 per 10s window) - the same sliding-window limit on the auth preflight endpoint, the request `connect({ auth: true })` clients POST before upgrading. Over the limit they get `429 Too Many Requests` with a `Retry-After` of about one window, jittered, and your `authenticate` hook is never called, so a credential check against a database cannot be driven at full server speed from one address. The default is higher than `upgradeRateLimit` on purpose: every reconnect that preflights also upgrades, so this door sees at least as much traffic during a reconnect wave, and matching them would make the preflight refuse traffic the upgrade limit would have admitted. `authPathRateLimitWindow` sets the window; a fractional window is rounded up to whole seconds before adding `Retry-After` jitter. `authPathRateLimit: 0` disables the limit. Same client-address resolution as `upgradeRateLimit`, so the same proxy caveat applies.
-
-> **Behind a proxy?** The limit is keyed on the client IP, which is the raw socket address unless you set `ADDRESS_HEADER`. If the server sits behind a reverse proxy, an L4 load balancer, or docker's `userland-proxy` (its default) that rewrites the source address, **every client arrives as the same gateway IP** and the "per-IP" limit silently collapses into a single **global** cap - 10 new connections per 10s for the entire site, trivially tripped by normal traffic or a crawler. The runtime emits a one-time warning the first time it rejects an upgrade keyed on a private/loopback address while `ADDRESS_HEADER` is unset. To restore real per-IP limiting, set `ADDRESS_HEADER=x-forwarded-for` (with [`XFF_DEPTH`](#environment-variables) for the trusted-proxy hop count) so the limiter sees the real client, set docker `userland-proxy: false` so iptables DNAT preserves the source IP, or set `upgradeRateLimit: 0` if you rate-limit upstream. Match `XFF_DEPTH` to the number of hops that actually append: a value larger than the real chain finds fewer addresses than hops and falls back to the socket address, which resolves every client to the gateway again - the exact collapse this callout is about. The same applies to the per-message [`plugins/ratelimit`](https://github.com/lanteanio/svelte-adapter-uws-extensions), which keys on the same resolved address.
-
-**`upgradeAdmission`** (default: disabled) - three independent admission controls, all opt-in, plus a finite bound on pacing's deferred work:
-
-- `maxConcurrent` caps how many upgrades may be in flight at once. Crossed requests get a fast `503 Service Unavailable` before any per-request work, so a connection storm can be shed without spending CPU on TLS, header parsing, or cookie decoding. Set this just above your steady-state in-flight count to act as a circuit breaker.
-- `maxConnections` is a finite per-worker ceiling for reserved upgrades plus live WebSocket connections. The adapter acquires the permit before per-request work and holds it until that socket's `close` callback, so a sequence of completed handshakes cannot bypass the ceiling. Crossed requests get the same `503`; `0` or omitted preserves the backward-compatible unlimited default. Size it from the worker's file-descriptor and connection-memory budget, and multiply by the number of I/O workers for the process-wide envelope.
-- `perTickBudget` caps how many actual `res.upgrade()` calls run per Node.js event-loop tick. Once the budget is spent, subsequent calls are deferred via `setImmediate` so the loop is not starved by 10K synchronous handshakes from one I/O batch. Pre-upgrade work (rate limit, origin check, hook dispatch) still runs in the original tick; only the hand-off to the C++ upgrade path is paced. Start with `64` and adjust based on your peak burst envelope.
-- `maxDeferred` caps callbacks retained behind `perTickBudget` per worker. It defaults to `1024` whenever pacing is enabled. Once full, a new upgrade is released and answered with `503 Service Unavailable` instead of retaining another response closure; `0` allows only the current tick budget and queues nothing. The queue is an O(1) ring rather than a front-removing array. Watch `upgrade_deferred_depth`, `upgrade_deferred_oldest_age_seconds`, and `upgrade_deferred_rejected_total`.
-- `waitingRoom` upgrades the over-capacity rejection from a bare `503` to a content-negotiated waiting room: a browser navigation gets a self-polling HTML holding page that reloads itself when capacity frees, while a WebSocket upgrade or non-HTML client keeps a `503` with a jittered `Retry-After`. On by default once `maxConcurrent > 0`, `maxConnections > 0`, or `perTickBudget > 0`; set `waitingRoom: false` to disable polling. Opted-out HTML navigations still receive a minimal accessible `503` document; WebSocket upgrades and non-HTML clients retain the exact bare text body. Every refused lane - waiting room on or off, cursor lane included - carries the jittered `Retry-After`, drawn over a band of at least two whole seconds (base `2` when no room configures one) so refusals are never answered one constant second. The page polls a read-only `/__admit-check` endpoint (`202` with a waiting-count body while full, `200` when capacity exists) that consumes no gate slot. Tune with `waitingRoom: { path, admitCheckPath, retryAfterSeconds, pollIntervalMs, appName, statusUrl, supportUrl, incidentId, template, renderer }`.
-  - The built-in page is deliberately unbranded: no adapter name or logo. Add only the host identity visitors need with the optional `appName`, `statusUrl`, `supportUrl`, and `incidentId` fields. Text and link attributes are trimmed and HTML-escaped, and a link is rendered only for a relative URL or the `http`, `https`, `mailto`, and `tel` schemes - one safe-scheme set for both link fields. Its palette follows the visitor's light/dark preference and is expressed through semantic `--waiting-room-*` CSS custom properties; a full `template` remains the escape hatch for a different page or language.
-  - The built-in page carries a `Pause live updates` control. A paused page keeps polling but hands the visitor a `Reload now` button instead of navigating for them. `/__admit-check` reports live capacity and reserves nothing, so a slot it offers can be taken by another browser first: the page keeps polling across an offer, withdraws it when a later check disagrees, and pressing `Reload now` after that simply re-serves the holding page.
-  - The page states the capacity situation and, when a count is available, the approximate number of recent availability checks. The poll body's `queueDepth` counts requests over a rolling two-window counter using `pollIntervalMs`; repeated polls from the same browser each contribute. It is neither a count of unique visitors nor a queue position. `estimatedSeconds` projects that count at a nominal one slot per second, without measuring a drain rate; the built-in page shows no wait estimate. Both values are display-only and never affect admission. A deployment that wants a real position and a real estimate has to implement a ticketed queue and render it through `waitingRoom.template`.
-  - String templates are compiled when the adapter is configured. Unknown tokens and an unclosed `{{` fail immediately with the offending token and the supported list; repeated supported tokens are valid. Besides the live capacity tokens, `{{appName}}`, `{{statusUrl}}`, `{{supportUrl}}`, and `{{incidentId}}` expose the same escaped optional identity fields. Write `{{{{token}}}}` when the page should display literal `{{token}}` text rather than substitute it. Every template is parsed and validated against `AccessibleWaitingDocument`: doctype, valid `html[lang]` and `html[dir]`, non-empty title and body, exposed main landmark and non-empty status live region, plus an exposed enabled named recovery control or non-empty safe link. Comments and hidden, inert, template, script, and style subtrees do not count. A fragment is not a holding page.
-  - For per-request localization, set `renderer` to a server module path instead of `template`. The module synchronously default-exports a function (a named `renderWaitingRoom` export also works) receiving the live queue context plus `request.method`, `request.url`, and `request.headers.get(name)`. It returns `AccessibleWaitingDocument` as `{ body, lang, dir, headers? }`: the body meets the same document baseline, `lang` is a BCP 47 tag, and `dir` is one of `ltr`, `rtl`, or `auto`. The adapter makes those values authoritative on `<html>`, validates the final document, and emits `Content-Language` plus `Vary: Accept-Language` on localized holding-page responses. Adapter-owned content/framing/cache/language headers and the transport-owned Date header cannot be overridden. The returned body is trusted application HTML, so the renderer must escape any request or configuration values it interpolates. Request metadata is snapshotted before the native request expires; rendering remains synchronous so an overload response never retains a response while application code waits. A throw, promise, or invalid result is logged once and safely falls back to the built-in English page while retaining `Vary: Accept-Language`. `renderer` and `template` are mutually exclusive.
-
-Accessible string-template starter:
-
-```js
-const waitingRoomTemplate = `<!doctype html>
-<html lang="en" dir="ltr">
-  <head>
-    <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Please wait</title>
-  </head>
-  <body>
-    <main>
-      <h1>Server at capacity</h1>
-      <p role="status" aria-live="polite" aria-atomic="true">
-        Waiting for a free slot. Recent availability checks: {{queueDepth}}.
-      </p>
-      <form method="get"><button type="submit">Try again</button></form>
-    </main>
-  </body>
-</html>`;
-
-adapter({
-  websocket: {
-    upgradeAdmission: {
-      maxConcurrent: 1000,
-      waitingRoom: { template: waitingRoomTemplate },
-    },
-  },
-});
-```
-
-```js
-// src/lib/server/waiting-room.js
-export function renderWaitingRoom({ request, admitCheckPath }) {
-  const german = request.headers.get("accept-language")?.startsWith("de");
-  const lang = german ? "de" : "en";
-  const title = german ? "Bitte warten" : "Please wait";
-  const retry = german ? "Erneut versuchen" : "Try again";
-  const escapedPath = admitCheckPath.replace(
-    /[&<>"']/g,
-    (character) =>
-      ({
-        "&": "&amp;",
-        "<": "&lt;",
-        ">": "&gt;",
-        '"': "&quot;",
-        "'": "&#39;",
-      })[character],
-  );
-  return {
-    body: `<!doctype html><html><head><title>${title}</title></head><body>
-      <main><h1>${title}</h1>
-        <p role="status" aria-live="polite">The server is at capacity.</p>
-        <form method="get"><button type="submit">${retry}</button></form>
-        <p><a href="${escapedPath}">Service status</a></p>
-      </main>
-    </body></html>`,
-    lang,
-    dir: "ltr",
-    headers: { "content-security-policy": "default-src 'self'" },
-  };
-}
-
-// vite.config.ts - inside sveltekit({ adapter: ... })
-adapter({
-  websocket: {
-    upgradeAdmission: {
-      maxConcurrent: 1000,
-      waitingRoom: { renderer: "./src/lib/server/waiting-room.js" },
-    },
-  },
-});
-```
-
-- `cursorLane` reserves a fraction of `maxConcurrent` (default `0.25`, at least one slot) for a deprioritised cursor-only upgrade lane - a second WebSocket that requests the `svelte-realtime-cursor` subprotocol. A cursor upgrade is admitted only while both the main ceiling and the cursor sub-budget have room, so a flood of cursor connects can never starve main-WebSocket admission; the main lane never waits on the cursor sub-budget. The cursor lane is refused first and, under `siege`, refused entirely - always with a bare `503` (never the holding page, since the cursor connection is not a browser). Omit `cursorLane` to disable the lane: the second counter never increments and admission is unchanged. Set it with `cursorLane: { fraction }`.
-
-```js
-adapter({
-  websocket: {
-    upgradeAdmission: {
-      maxConcurrent: 1000,
-      maxConnections: 50000,
-      perTickBudget: 64,
-      maxDeferred: 1024,
-    },
-  },
-});
-```
-
-The three admission controls are independent: each works without the others and defaults to `0` (disabled), so the upgrade path stays unchanged unless you opt in. `maxDeferred` applies only to enabled pacing, where its finite default is `1024`; set it to `0` to queue nothing. `maxConcurrent` remains a handshake-only circuit breaker; use `maxConnections` whenever the deployment needs a finite live-socket bound.
-
-**`protection`** (default: `'normal'`) - a graduated admission posture layered over `upgradeAdmission`. `'auto'` escalates under sustained pressure and relaxes on recovery, with hysteresis so it cannot flap (escalate fast, relax slow); `'normal'` / `'elevated'` / `'siege'` pin a level for incident response.
-
-- `elevated` widens the refusal `Retry-After` jitter (and tightens any loaded per-IP / capability-cookie extensions).
-- `siege` refuses every new upgrade (the waiting-room holding page or a `503`) and makes `/__admit-check` always poll-again. Existing connections are never touched at any level.
-
-`platform.protection` reads the live level. While a posture is engaged, `platform.pressure.reason` can surface `CAPACITY` (precedence `MEMORY > CAPACITY > CPU_QUOTA > PSI > PUBLISH_RATE > SUBSCRIBERS`). Default `'normal'` is a true no-op - the reject path and pressure are byte-identical to before.
-
-**Kernel pressure sources** (on by default where the host exposes them, invisible elsewhere) - two signals the process-local counters cannot see feed the same pressure surface:
-
-- **PSI stall time** (`/proc/pressure/{cpu,memory,io}`, PSI-enabled Linux kernels): the share of the last 10 seconds tasks spent stalled on a contended resource. Fires the `PSI` reason at `pressure.psiCpuSome` (cpu `some`, default `60`), `pressure.psiMemoryFull` (memory `full` - thrash, which fires meaningfully earlier than an OOM-adjacent heap ratio; default `15`), or `pressure.psiIoFull` (default `50`). Each accepts `false` to disable.
-- **CFS quota throttling** (cgroup `cpu.stat`, v1 and v2 layouts): the fraction of the sample window the container's CPU quota held the whole process suspended. A quota-throttled worker is not merely contended - it is periodically STOPPED, a failure mode PSI `some` can miss - so it fires its own `CPU_QUOTA` reason at `pressure.cpuThrottledRatio` (default `0.25`).
-
-Both sources are probed once at startup: on any host without them (non-Linux, PSI compiled out, no cgroup limits) the sample fields are simply absent and every path is byte-identical to before. The readings ride `platform.pressure.psi` / `platform.pressure.cpuThrottle` and fold into the `platform.pressure.value` saturation scalar worst-of.
-
-**`postureExport`** (default: off) - a local stream socket where an external process follows the live posture without speaking the app's protocol:
-
-```js
-adapter({ websocket: { postureExport: "/run/app/posture.sock" } });
-```
-
-Consumers connect to the unix socket (or a `\\.\pipe\...` named pipe on Windows) and receive newline-delimited JSON - `{"v":1,"posture":"elevated","reason":"PSI","value":0.83,"psi":{...},"cpuThrottle":{...}}` - once on connect, once on every posture/reason transition, and once per pressure sample. The steady 1 Hz cadence doubles as a liveness contract: a consumer that stops receiving lines knows the adapter is gone (killed, frozen, deadlocked) with no extra protocol. Built for an edge-defense daemon or an external watchdog; local-only, read-only (inbound bytes are ignored), and payload-free - posture, reason, and kernel pressure numbers only. The export can never hurt the server it reports on: a failed listen logs once and disables it, serialization is skipped entirely with zero consumers, and a consumer that stops draining is disconnected rather than buffered without bound. With `workers` configured the line describes the **deployment**, not a thread: one socket cannot have several owners, so each worker reports its posture inward and the primary serves the highest posture any worker is in, carrying that worker's own `reason` and pressure numbers plus a `workers` count of the threads it summarizes - a daemon has to react to the thread under the most pressure, and a worker that exits is dropped rather than remembered. The liveness contract is then the **primary's**: a worker that freezes keeps its last reported posture on the line until the heartbeat watchdog terminates it (about 30 seconds) and its exit drops it, so worker liveness is enforced by the watchdog rather than read off the cadence. Single-process deployments are unchanged and carry no `workers` field.
-
-**systemd integration** (automatic under a `Type=notify` unit, a no-op everywhere else) - the runtime detects `NOTIFY_SOCKET` and sends `READY` once the service actually accepts traffic (after the app's `init` hook resolves in single-process mode; on first listen in clustered modes), `STOPPING` when a graceful shutdown begins, and - when `WatchdogSec=` is set - a `WATCHDOG` ping at half the timeout from a main-loop timer. `Type=notify` is the startup/readiness gate: systemd does not consider the unit started before `READY=1`. A frozen event loop stops watchdog pings. The messages go through the `systemd-notify` helper, which on systemd 246 and later waits until the manager has processed each one before it exits; an older manager may fail to attribute a datagram whose sender has already exited and silently drop it, so below systemd 246 run the unit as `Type=simple` without `WatchdogSec=`.
-
-The restart policy is not optional. Fatal primary paths and the last-resort recovery for a worker whose event loop is too wedged to close its uWS App deliberately terminate the process (including with `SIGKILL`); without an external supervisor that is a permanent outage. Notifications go through the `systemd-notify` helper, so use `NotifyAccess=all` and pair the watchdog with an explicit restart and stop budget:
-
-```ini
-[Unit]
-Wants=network-online.target
-After=network-online.target
-StartLimitIntervalSec=60s
-StartLimitBurst=10
-
-[Service]
-Type=notify
-NotifyAccess=all
-WorkingDirectory=/srv/app
-Environment=NODE_ENV=production
-Environment=SHUTDOWN_DELAY_MS=5000
-Environment=SHUTDOWN_TIMEOUT=30
-ExecStart=/usr/bin/node build/index.js
-TimeoutStartSec=90s
-WatchdogSec=30s
-Restart=on-failure
-RestartSec=2s
-KillSignal=SIGTERM
-TimeoutStopSec=45s
-```
-
-`TimeoutStopSec` is deliberately longer than the routing delay plus shutdown budget. The complete installable unit is [`examples/deployment/svelte-adapter-uws.service`](./examples/deployment/svelte-adapter-uws.service); adjust its user, paths, environment, and start-limit policy for the host.
-
-**`metrics`** (default: off) - a **module path** whose default export (or a named `metrics` / `registry` export) is a Prometheus-style registry that makes the whole admission stack chartable. Any registry implementing the four-method contract below works - the `createMetrics()` registry from [`svelte-adapter-uws-extensions/prometheus`](https://github.com/lanteanio/svelte-adapter-uws-extensions) fits as-is and owns naming concerns like a global prefix.
-
-It is a module path (like `handler`), not a live object: adapter options are serialized into the build, so a registry constructed inline in `svelte.config.js` never reaches the production runtime. Put the registry in its own module; the adapter populates it and exposes it on `platform.metrics`. With the Vite plugin (the standard setup) the module is bundled into the app's own server graph, so `platform.metrics` and a direct import read the **same instance**; without the plugin the build falls back to a standalone bundle, warns, and only `platform.metrics` reaches the populated copy.
-
-```js
-// src/lib/server/metrics.js
-import { createMetrics } from "svelte-adapter-uws-extensions/prometheus";
-export const metrics = createMetrics();
-
-// vite.config.ts - inside sveltekit({ adapter: ... })
-adapter({
-  websocket: {
-    upgradeAdmission: {
-      maxConcurrent: 1000,
-      maxConnections: 50000,
-      perTickBudget: 64,
-      maxDeferred: 1024,
-    },
-    protection: "auto",
-    metrics: "./src/lib/server/metrics.js",
-  },
-});
-
-// src/routes/metrics/+server.js  (scrape endpoint)
-export const GET = ({ platform }) =>
-  new Response(platform.metrics.serialize(), {
-    headers: { "content-type": "text/plain; version=0.0.4" },
-  });
-```
-
-The registry contract is four methods, two of them optional:
-
-| Method | Required | Returns, and what a registry must get right |
-| ---------------------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `counter(name, help, labelNames?)` | yes      | `{ inc(labels?, value?) }`. Implement `value`: `ws_publishes_total` is incremented once per pressure sample with the whole window's publish count, so a registry that ignores `value` reports roughly one publish per second on a server doing thousands - a wrong number that looks plausible. The relay-gap counter increments in bulk the same way. |
-| `gauge(name, help)`                | yes      | `{ set(value), remove?() }`. No label names: every adapter gauge is unlabelled, and `set` receives the bare number. Optional `remove()` drops a sample that became unavailable.                                                                                                                                                                        |
-| `histogram(name, help, options?)`  | no       | `{ observe(labels?, value?) }`. Takes an **options object** - `{ labelNames, buckets }` - not a positional `labelNames`, because a registry that cannot be told which buckets to use silently falls back to its own.                                                                                                                                   |
-| `serialize()`                      | no       | Prometheus text exposition. Any route that renders `platform.metrics` itself needs it, and that is always one worker's view; [`platform.metricsSnapshot()`](#cluster-wide-metrics) is built from mirrored values and never calls it.                                                                                                                   |
-
-Durations are **seconds with fractional bucket bounds**; sizes are **bytes** with a `_bytes` suffix. That convention matters most for `histogram`: buckets that start at `1` put a 5 ms call and a 900 ms call in the same bucket and measure nothing. **`createMetrics()` defaults to millisecond-shaped buckets beginning at `1`**, so every adapter duration histogram passes an explicit seconds-valued bucket list. A registry may omit the optional `histogram` factory for backward compatibility; counters still register, while duration families are absent and the public manifest says so instead of silently using wrong defaults.
-
-Every metric below declares how it combines across worker threads, and that column is not documentation - it is the law [`platform.metricsSnapshot()`](#cluster-wide-metrics) executes when it merges the cluster. `sum` means the workers hold disjoint parts of one whole; `max` means they report the same underlying quantity (or the worst one is the useful answer); `min` is freshness, where the stalest worker is the honest cluster-level reading.
-
-| Metric | Type | Across workers | What it charts |
-| --------------------------------------------------------- | --------- | -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `http_requests_total{method,outcome}`                     | counter   | sum            | Completed HTTP requests. `method` is a bounded verb or `other`; `outcome` is `ok`, `client_error`, `server_error`, or `aborted`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| `http_request_duration_seconds{method,outcome}`           | histogram | sum            | HTTP completion duration, with explicit fractional-second buckets from 1 ms through 10 s.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| `upgrade_admitted_total`                                  | counter   | sum            | Upgrades accepted (the `res.upgrade()` actually ran).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| `upgrade_rejected_total{reason}`                          | counter   | sum            | Upgrades rejected before open. Reasons, in the order the upgrade path can reach them, except `ambiguous_framing`, which comes first of all when the handshake's own `Transfer-Encoding` is unreadable and again below for the shapes only the whole header set shows: `siege`, `over_capacity`, `cursor_lane`, `connection_capacity`, `duplicate_header` (a repeated `Host`, `Origin`, `Authorization`, `Proxy-Authorization` or `Content-Type`, which cannot be given one reading), `ambiguous_framing` (a header that says where the body ends two ways, or says it twice, on a handshake that carries no body - the connection is closed with the refusal), `malformed_handshake` (answered before any capacity check: `400` without exactly one Upgrade line naming `websocket`, a Connection that lists `upgrade`, exactly one key that is the base64 of 16 bytes, or with a repeated version line or a query outside visible ASCII or carrying a `#`; `426` with `Sec-WebSocket-Version: 13` for any version but 13), `ip_rate_limit`, `bad_origin`, `deferred_overflow`, `auth_timeout`, `auth_rejected`, `hook_error`. One more, `auth_rate_limit`, is emitted on the auth preflight POST rather than on an upgrade - it shares this counter because it refuses the same client at the door in front of the handshake. That preflight also answers a repeated framing header with a `400`, and that rejection is counted on no series, so a dashboard built on this counter sees duplicate-header refusals from the upgrade path only. |
-| `upgrade_duration_seconds{outcome}`                       | histogram | sum            | Time from upgrade callback entry to admit, reject, abort, or error, with explicit 1 ms through 10 s buckets.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| `upgrade_rate_map_evicted_total{door}`                    | counter   | sum            | Rate-limit entries evicted to make room at the map cap. `door` is `upgrade` or `auth` - a sustained rate on either door means rotating client identities are churning that limiter's map faster than the periodic sweep reclaims it.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| `upgrade_inflight`                                        | gauge     | sum            | Upgrades currently between admission and open (sampled once per pressure interval).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `upgrade_deferred_depth`                                  | gauge     | sum            | Upgrade callbacks retained by the bounded per-worker pacing queue.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| `upgrade_deferred_oldest_age_seconds`                     | gauge     | max            | Age of the oldest callback retained by any worker's pacing queue; `0` when empty.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| `upgrade_deferred_rejected_total`                         | counter   | sum            | Upgrade callbacks shed because the bounded pacing queue was full. The same decisions also increment `upgrade_rejected_total{reason="deferred_overflow"}`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| `ws_connection_headroom`                                  | gauge     | sum            | Remaining per-worker `maxConnections` permits across reserved upgrades and live sockets. Registered only when the finite ceiling is enabled and updated on every acquire/release.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| `waiting_room_queue_depth`                                | gauge     | sum            | Recent waiting-room poll requests, including repeated polls (sampled; `0` with the room off).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| `protection_posture_state`                                | gauge     | max            | The live posture: `0` normal, `1` elevated, `2` siege (sampled). Levels are severity-ordered, so the cluster reads as the most defensive posture any worker has engaged.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| `protection_posture_transitions_total{from,to}`           | counter   | sum            | Posture level changes - chart it next to the rejected reasons for an incident timeline.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| `ws_connections`                                          | gauge     | sum            | Live WebSocket connections on this worker (sampled).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| `ws_connection_duration_seconds{outcome}`                 | histogram | sum            | Connection lifetime, split into `clean` (1000/1001) and `abnormal` closure, with explicit 1 s through 24 h buckets.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `ws_messages_total{kind,outcome}`                         | counter   | sum            | Completed inbound text/binary messages, split into successful and throwing handler outcomes.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| `ws_message_admission_rejected_total{reason,scope}`       | counter   | sum            | Application messages shed before app-hook, binary-ingress, or game-publish work by established-message admission. `reason` is `rate_limit`, `concurrency_limit`, or `queue_full`; `scope` is `connection` or `global`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `ws_message_duration_seconds{kind,outcome}`               | histogram | sum            | End-to-end inbound message handling duration, including awaited hooks, with explicit 100 us through 1 s buckets.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| `ws_subscriptions`                                        | gauge     | sum            | Live topic subscriptions across this worker's connections (sampled). Divide by `ws_connections` for the subscriber ratio - the two are exported separately rather than as a precomputed ratio, because averaging per-worker ratios is not the cluster ratio, while summing numerator and denominator is.                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| `ws_publishes_total`                                      | counter   | sum            | Publish calls made on this worker. Counts publishes, never per-recipient deliveries: uWS fans out in C++, and counting recipients would mean walking the subscriber set in JS on every publish. A counter rather than the sampler's precomputed rate, so the query picks its own window.                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| `ws_publish_outcomes_total{outcome}`                      | counter   | sum            | Every native C++ TopicTree publish result, classified as `delivered` or `no_subscribers`; aggregate only, never a recipient walk. Per native call, not per logical publish: a publish that excludes a socket takes the per-socket walk and is absent from this counter, while a publish on a `shared: true` codec's topic makes one native call per cohort it publishes to and is counted once for each, so a `no_subscribers` there answers for one cohort and says nothing by itself about what the other call delivered. `ws_publishes_total` counts the logical publishes.                                                                                                                                                                                                                                              |
-| `ws_backpressure_max_bytes`                               | gauge     | max            | Worst per-connection outbound buffered bytes over the sampled connection set (`0` when healthy). Compare against `maxBackpressure` for headroom before uWS sheds.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| `ws_backpressure_connections`                             | gauge     | sum            | Sampled connections holding a backpressured outbound queue (`0` when healthy).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| `ws_dropped_frames_total`                                 | counter   | sum            | Exact outbound frames uWS shed at the configured backpressure limit.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| `ws_dropped_bytes_total`                                  | counter   | sum            | Exact payload bytes in outbound frames uWS shed at the configured backpressure limit.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| `egress_refused_total{scope}`                             | counter   | sum            | Publishes refused pre-hoc by a configured [`websocket.egress`](#publish-egress-budget-websocketegress) ceiling: nothing was delivered, relayed, or sequence-stamped for them, unlike the backpressure drops above, which shed frames already accepted for delivery. `scope` is `topic` or `tenant`; per-window figures ride `platform.pressure.egress`.                                                                                                                                                                                                                                                                                                                                                                      |
-| `egress_window_evicted_total{scope}`                      | counter   | sum            | Live usage windows dropped at the egress ledger key cap, one per evicted key. The evicted key stops being held to its ceiling for the rest of its window, and because the symptom is FEWER refusals, this is the only signal that distinguishes a budget out of ledger room from traffic that simply fits. `scope` is `topic` or `tenant`.                                                                                                                                                                                                                                                                                                                                     |
-| `pressure_saturation`                                     | gauge     | max            | Worker saturation scalar, `0` healthy to `1` at the configured thresholds.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| `pressure_reason`                                         | gauge     | max            | The live pressure reason as a severity-ordered code: `0` none, `1` subscribers, `2` publish rate, `3` psi, `4` cpu quota, `5` capacity, `6` memory. Ordered so the cluster reads as the worst reason any worker reported, matching the precedence the sampler itself applies.                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| `pressure_reason_transitions_total{from,to}`              | counter   | sum            | Pressure reason changes, including both incident entry and recovery. The bounded reason vocabulary keeps the transition matrix low-cardinality, and the counter preserves a brief incident that starts and recovers between scrapes.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| `pressure_sample_timestamp_seconds`                       | gauge     | min            | Unix time of the most recent completed pressure sample. The sampling timer is `unref`'d; if it ever stops, every sampled gauge above keeps serving its last value while the target still reports up. **Alert on the age of this timestamp** - it is the only thing that separates healthy-and-steady from frozen.                                                                                                                                                                                                                                                                                                                                                                                                          |
-| `resident_memory_bytes`                                   | gauge     | max            | Resident set size of the process. Worker threads share one address space, so every worker reports the same value.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| `heap_used_ratio`                                         | gauge     | max            | Used fraction of the nearest memory wall: heap against the V8 `heap_size_limit`, resident set against the cgroup memory limit, worst-of. The heap arm is per-isolate; the rss arm is process-wide, so workers converge when the container wall dominates. The worst worker is the one nearest a wall. The sample is absent when no memory wall is available; optional gauge.remove() clears an unavailable sample, while registries without removal omit cgroup-only samples. Above 0.7 the send gate grants flow-controlled connections smaller windows, half-size at the default 0.85 MEMORY threshold.                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| `psi_cpu_some_avg10`                                      | gauge     | max            | Kernel pressure-stall CPU `some` avg10: percent of the last 10s any task was stalled on CPU. Registered only where the kernel exposes PSI, probed once at startup, so absent elsewhere rather than reporting a zero that reads as "no pressure". After registration, a transient read failure emits `NaN` for that sample instead of serving a stale value beside a fresh generic timestamp.                                                                                                                                                                                                                                                                                                                               |
-| `psi_memory_full_avg10`                                   | gauge     | max            | Kernel pressure-stall memory `full` avg10. Same startup availability and transient-`NaN` semantics.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `psi_io_full_avg10`                                       | gauge     | max            | Kernel pressure-stall IO `full` avg10. Same startup availability and transient-`NaN` semantics.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| `cpu_throttled_ratio`                                     | gauge     | max            | Fraction of the sampled window the cgroup CPU quota held this process suspended. Registered only where a cgroup CPU stat is readable, probed once at startup. A transient failure emits `NaN`; recovery establishes a new delta baseline so a multi-window gap cannot fabricate a throttle spike.                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| `state_divergence_total{role}`                            | counter   | sum            | Cross-worker state-hash divergence detections (clustered mode, when [`stateHashIntervalMs`](#cross-worker-state-divergence-detection) is set). `role` is `majority` or `minority`. No topic strings or client identity - the hash is structure-only.                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| `relay_gap_frames_total`                                  | counter   | sum            | Relayed frames proven lost to this worker (interior relay gaps). Counts frames, not incidents, so one lost burst reads as the burst it was. A lower bound: losses inside an already-reported window fold into that report.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| `relay_spill_quarantines_total{reason}`                   | counter   | sum            | Lagging cross-worker relay peers quarantined at the finite spill ceiling. `reason` is `bytes` or `age`; the normal clean-exit supervisor replaces the worker.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| `relay_spill_dropped_bytes_total`                         | counter   | sum            | Pending relay bytes discarded when the lagging peer is quarantined. Counts only producer spill already outside the shared ring, not an inferred application-delivery total.                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| `relay_spill_pending_age_seconds`                         | gauge     | max            | Worst oldest-pending relay spill age observed at quarantine; `0` until a worker has seen one, so healthy is queryable as zero rather than absent. The age measures time since the peer last made drain progress - a stall detector - not how long a backlog has merely existed, so a peer draining steadily while behind never accrues it. A peer that has not yet attached its relay reader is handed no frames at all, so it never accrues one either. Compare with `CLUSTER_RELAY_MAX_PENDING_MS`; no topic or client identity is exposed.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| `relay_frame_refused_total{lane}`                         | counter   | sum            | Publishes refused by this worker's sender-side relay frame ceiling ([`CLUSTER_RELAY_MAX_FRAME_KB`](#environment-variables)): local subscribers received them, only the cross-worker copy was dropped. `lane` is `publish` or `batched`; a `batched` refusal is wholesale, because the whole `publishBatched` array travels as one frame.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| `relay_frame_oversized_total`                             | counter   | sum            | Relay frames the primary refused to reassemble, decided from the length prefix before allocating for the frame. A frame this far past the sender ceiling means a peer not applying it, or a corrupt stream; the sender's relay stream is stopped and its own spill ceiling then retires it. A primary-side incident, attributed once to a surviving worker's registry like the quarantines.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| `open_fds`                                                | gauge     | max            | File descriptors currently open by the process (sampled every ~5 pressure intervals). Registered only where an fd directory exists (Linux, macOS). Worker threads share one process-wide table, so every worker reports the same whole-process value - `max()`, never `sum()`.                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| `fd_soft_limit`                                           | gauge     | max            | The soft file-descriptor limit; new sockets fail with `EMFILE` at this count. Chart `open_fds` against it for connection headroom. Registered only where the limit is readable. Same whole-process note as `open_fds`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| `framework_assertion_violations_total{category,severity}` | counter   | sum            | Framework invariant violations, mirroring the queryable `platform.assertions` Map. `severity` is `soft` (a recoverable `assert`) or `fatal` (a hard-tier termination). Category cardinality is bounded by the source-declared categories - never user input.                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| `framework_resource_growth_suspected_total{resource}`     | counter   | sum            | Sustained-growth suspicions raised by the optional resource-growth auditor. Registered only when `resourceGrowthAuditIntervalMs` is set (off by default).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| `metrics_snapshot_workers_expected`                       | gauge     | max            | Workers a [`metricsSnapshot()`](#cluster-wide-metrics) asked for a report. Present only in a snapshot document; no worker registers it.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| `metrics_snapshot_workers_reporting`                      | gauge     | max            | Workers that answered before the deadline with every required counter registered and every required worker gauge sampled. Below `_expected` means the merged document is partial - every summed series may be understated, and a dip must not be read as a real drop in traffic.                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| `metrics_snapshot_degraded`                               | gauge     | max            | `1` when the collection did not complete at all - the primary could not be reached, or the deadline expired - so the document is one worker rather than the cluster. A worker that never heard back cannot know how many siblings it has, so `_expected` and `_reporting` would agree with each other and the document would read as complete. **This is the flag to alert on**; the expected/reporting difference catches the partial case, this catches the total one.                                                                                                                                                                                                                                                   |
-
-The compact table below is the canonical machine-checked contract behind the operator notes above. `count` maps to the manifest's dimensionless `null` unit; `worker` and `merge` in Origin distinguish factories the runtime calls from families written only by `metricsSnapshot()`. A dash means no labels or no derived formula.
-
-| Metric | Factory/type | Labels | Unit | Scope | Aggregate | Origin | Formula | Help |
-| ------------------------------------------- | ------------ | ----------------- | ------- | ------- | --------- | ------ | --------------------------------------------- | --------------------------------------------------------------------------------------- |
-| `http_requests_total`                       | counter      | method,outcome    | count   | worker  | sum       | worker | -                                             | Completed HTTP requests by bounded method and outcome                                   |
-| `http_request_duration_seconds`             | histogram    | method,outcome    | seconds | worker  | sum       | worker | -                                             | HTTP request completion duration in seconds                                             |
-| `upgrade_admitted_total`                    | counter      | -                 | count   | worker  | sum       | worker | -                                             | WebSocket upgrades accepted                                                             |
-| `upgrade_rejected_total`                    | counter      | reason            | count   | worker  | sum       | worker | -                                             | WebSocket upgrades rejected before open                                                 |
-| `upgrade_duration_seconds`                  | histogram    | outcome           | seconds | worker  | sum       | worker | -                                             | WebSocket upgrade decision duration in seconds                                          |
-| `upgrade_rate_map_evicted_total`            | counter      | door              | count   | worker  | sum       | worker | -                                             | Rate-limit entries evicted at the map cap                                               |
-| `upgrade_inflight`                          | gauge        | -                 | count   | worker  | sum       | worker | -                                             | Upgrades currently between admission and open                                           |
-| `upgrade_deferred_depth`                    | gauge        | -                 | count   | worker  | sum       | worker | -                                             | Upgrade callbacks waiting in the bounded pacing queue                                   |
-| `upgrade_deferred_oldest_age_seconds`       | gauge        | -                 | seconds | worker  | max       | worker | -                                             | Age of the oldest callback in the bounded upgrade pacing queue                          |
-| `upgrade_deferred_rejected_total`           | counter      | -                 | count   | worker  | sum       | worker | -                                             | Upgrade callbacks shed because the bounded deferral queue was full                      |
-| `ws_connection_headroom`                    | gauge        | -                 | count   | worker  | sum       | worker | -                                             | Remaining reserved-or-live WebSocket connection permits                                 |
-| `waiting_room_queue_depth`                  | gauge        | -                 | count   | worker  | sum       | worker | -                                             | Recent waiting-room poll requests, including repeated polls                                              |
-| `protection_posture_transitions_total`      | counter      | from,to           | count   | worker  | sum       | worker | -                                             | Protection posture level changes                                                        |
-| `protection_posture_state`                  | gauge        | -                 | enum    | worker  | max       | worker | -                                             | Current protection posture (0 normal, 1 elevated, 2 siege)                              |
-| `ws_connections`                            | gauge        | -                 | count   | worker  | sum       | worker | -                                             | Live WebSocket connections                                                              |
-| `ws_connection_duration_seconds`            | histogram    | outcome           | seconds | worker  | sum       | worker | -                                             | WebSocket connection lifetime in seconds                                                |
-| `ws_messages_total`                         | counter      | kind,outcome      | count   | worker  | sum       | worker | -                                             | Completed inbound WebSocket messages by kind and outcome                                |
-| `ws_message_admission_rejected_total`       | counter      | reason,scope      | count   | worker  | sum       | worker | -                                             | Application WebSocket messages shed by established-message admission                    |
-| `ws_message_duration_seconds`               | histogram    | kind,outcome      | seconds | worker  | sum       | worker | -                                             | Inbound WebSocket message handling duration in seconds                                  |
-| `ws_subscriptions`                          | gauge        | -                 | count   | worker  | sum       | worker | `sum(ws_subscriptions) / sum(ws_connections)` | Live topic subscriptions; divide by ws_connections for the subscriber ratio             |
-| `ws_publishes_total`                        | counter      | -                 | count   | worker  | sum       | worker | -                                             | Publish calls made, never per-recipient deliveries               |
-| `ws_publish_outcomes_total`                 | counter      | outcome           | count   | worker  | sum       | worker | -                                             | Publish calls by aggregate delivery outcome                                      |
-| `ws_backpressure_max_bytes`                 | gauge        | -                 | bytes   | worker  | max       | worker | -                                             | Worst per-connection outbound buffered bytes over the sampled set                       |
-| `ws_backpressure_connections`               | gauge        | -                 | count   | worker  | sum       | worker | -                                             | Sampled connections holding a backpressured outbound queue                              |
-| `ws_dropped_frames_total`                   | counter      | -                 | count   | worker  | sum       | worker | -                                             | Outbound WebSocket frames dropped under backpressure                      |
-| `ws_dropped_bytes_total`                    | counter      | -                 | bytes   | worker  | sum       | worker | -                                             | Outbound WebSocket payload bytes dropped under backpressure               |
-| `egress_refused_total`                      | counter      | scope             | count   | worker  | sum       | worker | -                                             | Publishes refused by a configured egress ceiling; nothing was delivered or relayed for them |
-| `egress_window_evicted_total`               | counter      | scope             | count   | worker  | sum       | worker | -                                             | Live usage windows evicted at the ledger cap; each one stops enforcing its ceiling for the rest of its window |
-| `pressure_saturation`                       | gauge        | -                 | ratio   | worker  | max       | worker | -                                             | Worker saturation, 0 healthy to 1 at the configured thresholds                          |
-| `pressure_reason`                           | gauge        | -                 | enum    | worker  | max       | worker | -                                             | Pressure reason as a severity-ordered code (0 none to 6 memory)                         |
-| `pressure_reason_transitions_total`         | counter      | from,to           | count   | worker  | sum       | worker | -                                             | Pressure reason changes, including incidents and recoveries                             |
-| `pressure_sample_timestamp_seconds`         | gauge        | -                 | seconds | worker  | min       | worker | -                                             | Unix time of the most recent pressure sample; alert on its age                          |
-| `resident_memory_bytes`                     | gauge        | -                 | bytes   | process | max       | worker | -                                             | Resident set size of the process                                                        |
-| `heap_used_ratio`                           | gauge        | -                 | ratio   | worker  | max       | worker | -                                             | Used fraction of the nearest memory wall (heap vs the V8 limit, resident set vs the cgroup memory limit, worst-of) |
-| `psi_cpu_some_avg10`                        | gauge        | -                 | percent | process | max       | worker | -                                             | Kernel pressure-stall CPU some avg10                                                    |
-| `psi_memory_full_avg10`                     | gauge        | -                 | percent | process | max       | worker | -                                             | Kernel pressure-stall memory full avg10                                                 |
-| `psi_io_full_avg10`                         | gauge        | -                 | percent | process | max       | worker | -                                             | Kernel pressure-stall IO full avg10                                                     |
-| `cpu_throttled_ratio`                       | gauge        | -                 | ratio   | process | max       | worker | -                                             | Fraction of the window the cgroup CPU quota held the process suspended                  |
-| `open_fds`                                  | gauge        | -                 | count   | process | max       | worker | -                                             | File descriptors currently open by the process                                          |
-| `fd_soft_limit`                             | gauge        | -                 | count   | process | max       | worker | -                                             | Soft file-descriptor limit; new sockets fail with EMFILE at this count                  |
-| `state_divergence_total`                    | counter      | role              | count   | worker  | sum       | worker | -                                             | Cross-worker state hash divergence detections                                           |
-| `relay_gap_frames_total`                    | counter      | -                 | count   | worker  | sum       | worker | -                                             | Relayed frames proven lost to this worker                                               |
-| `relay_spill_quarantines_total`             | counter      | reason            | count   | worker  | sum       | worker | -                                             | Workers quarantined after a relay spill ceiling                                         |
-| `relay_spill_dropped_bytes_total`           | counter      | -                 | bytes   | worker  | sum       | worker | -                                             | Pending relay bytes discarded when a lagging worker was quarantined                     |
-| `relay_spill_pending_age_seconds`           | gauge        | -                 | seconds | worker  | max       | worker | -                                             | Worst oldest-pending age observed at relay spill quarantine                             |
-| `relay_frame_refused_total`                 | counter      | lane              | count   | worker  | sum       | worker | -                                             | Publishes refused by the sender-side relay frame ceiling; local subscribers still received them |
-| `relay_frame_oversized_total`               | counter      | -                 | count   | worker  | sum       | worker | -                                             | Relay frames refused at the reassembly ceiling; the sending worker relay stream was stopped |
-| `framework_assertion_violations_total`      | counter      | category,severity | count   | worker  | sum       | worker | -                                             | Framework production-assertion violations by category and severity                      |
-| `framework_resource_growth_suspected_total` | counter      | resource          | count   | worker  | sum       | worker | -                                             | Sustained resource-growth suspicions raised by the optional auditor                     |
-| `metrics_snapshot_workers_expected`         | gauge        | -                 | count   | process | max       | merge  | -                                             | Workers the cluster metrics snapshot asked for a report                                 |
-| `metrics_snapshot_workers_reporting`        | gauge        | -                 | count   | process | max       | merge  | -                                             | Workers with complete metric reports before the deadline                                |
-| `metrics_snapshot_degraded`                 | gauge        | -                 | count   | process | max       | merge  | -                                             | 1 when the collection did not complete and this document is one worker, not the cluster |
-
-Each posture change also logs one `[ws] protection posture <from> -> <to>` line with the rolling reject rate and the base pressure reason at the moment of transition. When enabled, HTTP/upgrade/message wrappers read one monotonic timer and emit bounded-label counters/histograms; native publishes add one boolean outcome increment; sampled gauges still ride the existing 1 Hz pressure timer. When metrics are off the original route and WebSocket handlers are registered unchanged, the publish hook is null, and no timer, label object, request closure, WeakMap entry, or subscriber walk is created. Instrument failures are contained (a registry that throws on emit logs once and is silenced; one that throws at instrument creation fails at startup, loudly). No client identity (IP, session) ever appears in a label - the per-IP picture lives in the extensions per-IP bucket's own `upgrade_bucket_*` counters, and capability-cookie failures in its `capability_cookie_misses_total{reason}` (an app hook that rejects on a cookie miss surfaces here as `auth_rejected`).
+See [Backpressure and connection limits](./docs/adapter-options.md#backpressure-and-connection-limits).
 
 #### Package-attributed diagnostics
 
-Adapter, extensions, and realtime structured diagnostics share one one-line
-prefix. Its four routing fields are stable even when the human message or JSON
-attributes evolve:
-
-```text
-[lantean/diagnostic source=svelte-adapter-uws component=runtime.listener event=runtime.listen.failed severity=fatal] ... {"schemaVersion":1,...}
-```
-
-Use the universal `svelte-adapter-uws/observability` entry point to emit the
-same contract from an integration, or to normalize a mixed-version log stream:
-
-```js
-import {
-  emitOperationalEvent,
-  formatDiagnostic,
-  parseDiagnostic,
-  setOperationalEventSink,
-} from "svelte-adapter-uws/observability";
-
-const line = formatDiagnostic({
-  source: "my-realtime-plugin",
-  component: "runtime.delivery",
-  event: "delivery.rejected",
-  severity: "warn",
-  message: "delivery was rejected",
-  attributes: { reason: "queue-full" },
-});
-
-const parsed = parseDiagnostic(line);
-// { format: 'canonical', record: { source, component, event, severity, ... } }
-
-// One process-wide sink receives adapter, extensions, and realtime failures.
-// Omit this to keep the canonical one-line JSON console default.
-const restore = setOperationalEventSink((record) => {
-  productionLogger[record.severity]({ operationalEvent: record });
-});
-
-emitOperationalEvent({
-  source: "my-realtime-plugin",
-  component: "runtime.delivery",
-  event: "delivery.failed",
-  severity: "error",
-  message: "delivery failed",
-});
-
-// Tests and hot-reload owners can unregister this sink. Nested registrations
-// resume the newest still-active sink; out-of-order disposal never resurrects one.
-restore();
-```
-
-The sink is shared through one process-global symbol, so configuring it from
-the adapter observability entry point also captures events emitted by
-`svelte-adapter-uws-extensions` and `svelte-realtime` in that process.
-Sink throws and rejected promises cannot hide the original failure: the event
-and an `operational.sink.failed` record fall back to the canonical console
-line. Operational callbacks such as realtime `onError` remain supported but
-do not suppress this framework-owned record.
-
-The `message` is fixed package-owned English fallback text. Topics, paths,
-names, errors, and other externally supplied values remain in `attributes`,
-so collectors can route on `event` without parsing prose. Canonical physical
-lines are ASCII-safe: control, bidirectional, and non-ASCII message characters
-are rendered as visible `\uXXXX` sequences, while the JSON suffix uses JSON
-Unicode escapes and `parseDiagnostic()` restores the original attribute values.
-An HTML dashboard must still escape those values and wrap each one in
-`<bdi dir="auto">`; the terminal formatter deliberately emits no markup. See
-[`translating.md`](./docs/translating.md#bidirectional-text) for the rendering
-boundary.
-
-`parseDiagnostic()` returns `null` for unknown or malformed lines. During the
-0.6 compatibility window it also returns `format: 'legacy'` for the adapter,
-Bun and ws adapters, extensions, and realtime prefixes in the packaged inventory:
-[`docs/legacy-diagnostic-prefixes.v1.json`](./docs/legacy-diagnostic-prefixes.v1.json).
-Assertions and the migrated operational events use the canonical prefix; other
-owned warning/error sites keep those parser-covered families for this window.
-Each package runs `scripts/check-diagnostic-attribution.js` in `npm run check`,
-whose executable family manifest rejects a new unattributed or unparseable
-warning/error prefix and prints the bounded residual call-site counts.
-Attribution is not findability, so `scripts/check-console-index.js` also holds
-every console failure under `src` - bar the build-time adapter and browser
-halves, excluded by name - to printing through the registry, through a
-diagnostic formatter, or with a reason recorded in that gate.
+`svelte-adapter-uws/observability`: see [Package-attributed diagnostics](./docs/adapter-options.md#package-attributed-diagnostics).
 
 #### Cluster-wide metrics
 
-The scrape route above reads `platform.metrics.serialize()`, and in a clustered deployment that is **one worker's registry, chosen at random**. Every worker thread builds its own registry, and they all serve the same port - `reuseport` lets the kernel pick, the acceptor mode picks for you - so consecutive scrapes land on different workers. Counters look like they jump backwards, gauges alias, and every `rate()` over them is noise. There is no per-worker port to scrape instead.
-
-`platform.metricsSnapshot()` is the whole picture. It asks the primary to collect every live worker's values and merges them under the aggregation law in the table above. Cross-runtime integrations use `createMetricProfile` from `svelte-adapter-uws/observability` to declare [measurement availability and drop coverage](docs/transport-availability.md#metric-sources); the native adapter retains its full inventory:
-
-```js
-// src/routes/metrics/+server.js
-export const GET = async ({ platform }) => {
-  const body = await platform.metricsSnapshot();
-  if (body === null)
-    return new Response("metrics not configured", { status: 503 });
-  return new Response(body, {
-    headers: { "content-type": "text/plain; version=0.0.4" },
-  });
-};
-```
-
-- **It merges in a single process too**, so the document has the same shape whether or not clustering is on. Turning `CLUSTER_WORKERS` on does not change what your dashboard reads.
-- **Partial answers announce themselves.** Every document carries `metrics_snapshot_workers_expected` and `metrics_snapshot_workers_reporting`. Reporting counts only workers whose required counter factories are registered and whose required worker gauges have produced a real sample; a worker that answers IPC while empty, restarting, or partly initialized does not claim a complete metrics report. When a worker misses the deadline or lacks those families the counts differ, and every summed series may be understated for that scrape - alert on the difference rather than reading the dip as a real drop in traffic. A collection that fails outright sets `metrics_snapshot_degraded` to `1` instead: a worker that never heard back cannot know how many siblings it has, so the expected/reporting pair alone would read as complete. Alert on both.
-- **It covers the adapter's own metrics, not yours.** What crosses the thread boundary is the values the adapter itself wrote, keyed by the names in its manifest - never your registry's rendered text. So a metric your app registered is not in the snapshot: the adapter cannot know whether yours should be summed, maxed or averaged, and guessing would be a silent wrong number. Read those from `platform.metrics` per worker, where they are true.
-- **Prefix semantics are intentionally split by surface.** `createMetrics({ prefix: 'app_' })` makes the operator registry's own `platform.metrics.serialize()` output use names such as `app_open_fds`. `platform.metricsSnapshot()` always emits the canonical unprefixed manifest names such as `open_fds`: recognition and merge happen upstream of the registry's renderer. The snapshot never emits a mixture of prefixed and unprefixed adapter families.
-- **One collection runs at a time, cluster-wide.** A scrape route is often unauthenticated, and one request that fans out to every worker is an amplifier. The bound lives in the primary, not in each worker: a request arriving while a collection is open joins it. Two scrapes microseconds apart want the same answer anyway.
-- **It does not need `serialize()`.** The snapshot is built from mirrored values, so a registry that cannot render Prometheus text still gets a correct cluster document. `serialize()` is only needed for the single-worker `platform.metrics` route.
-- **Cumulative families do not decrease.** Prometheus reads a decreasing counter or histogram bucket/count as a reset and spikes `rate()`. A worker that **exits** has its final counters and cumulative histogram state carried forward; a **live** worker that misses the deadline contributes its last known cumulative state; and a **degraded** document omits those families instead of publishing one worker's fraction. Gauges are never carried: a stale connection count is a wrong number rather than a lagging one, so gauges can dip when a worker is missing. `metrics_snapshot_workers_reporting` makes that partial view explicit. The residual is one-directional: a cumulative total can lag reality by up to one collection interval of one worker's traffic, and does not go backwards.
-
-`timeoutMs` (default 2000, clamped to 50-10000) bounds the wait. The ceiling is deliberately below a default Prometheus scrape timeout: a snapshot slower than that is of no use to the thing asking for it, and a generous deadline on one caller would otherwise become the wait for every caller that joins its collection. The primary uses a slightly shorter budget than the caller, so the normal partial-answer path is the primary reporting who was missing, and the caller's own timer is only a backstop for a primary that never answers at all.
+See [Cluster-wide metrics](./docs/adapter-options.md#cluster-wide-metrics).
 
 #### Shipped queries, alerts and a runbook
 
-The aggregation laws above are the kind of thing an adopter reads once and then writes the wrong query against anyway. So they ship as executable artifacts rather than prose, in [`examples/observability/`](examples/observability/):
-
-- **[`queries.md`](examples/observability/queries.md)** - the canonical expression for every metric, with its cross-worker law. Generated from the adapter's signal manifest, and regenerated by a test, so a new metric cannot ship without an entry.
-- **[`rules.yml`](examples/observability/rules.yml)** - Prometheus recording and alerting rules. The recording rules encode the derived quantities most often written wrongly by hand: the subscriber ratio (numerator and denominator, never an average of per-worker ratios), descriptor headroom, the upgrade reject share, and the age of the pressure sample.
-- **[`runbook.md`](examples/observability/runbook.md)** - what each alert means, what to check, and what not to do. Every alert names a section, and a test fails if one points at a section that does not exist.
-- **[`dashboard.v1.json`](examples/observability/dashboard.v1.json)** - a compact Grafana dashboard with target filters and legends on every query, so independent deployments are never folded into one line.
-- **[`rule-tests.v1.yml`](examples/observability/rule-tests.v1.yml)** - official `promtool test rules` fixtures for low-volume rejection math, target isolation, missing completeness families, degraded snapshots, sampler stalls, down-target suppression, and unrelated-target isolation.
-
-Every metric must either be covered by a rule or appear in the runbook's explicit no-alert list, and that is also enforced by a test. In a rules file "nobody thought about this metric" and "we decided not to alert on it" look identical; the list forces them apart.
-
-The shipped rules identify adapter deployments by a constant scrape target
-label: add `adapter: svelte-adapter-uws` under `labels:` in the
-`static_configs` entry (or via a `relabel_configs` rule) of every scrape job
-that reads `platform.metricsSnapshot()`. Without it the whole pack evaluates
-over an empty set and never fires. The pack's `AdapterTargetMissing`
-meta-alert pages when no target carries the label, so a forgotten relabel
-surfaces as an alert instead of permanent silence; the deployment contract in
-[`runbook.md`](examples/observability/runbook.md) shows the exact config.
-
-The dashboard and rule-test corpus carry an explicit version in their filenames;
-the dashboard also carries it in its payload. Treat a later version as a reviewed
-migration rather than silently rewriting an imported dashboard. The alert rules read the deployer's
-`adapter_runbook_url` external label, so Alertmanager receives an absolute
-base URL instead of a repository-relative link it cannot resolve.
+See [Shipped queries, alerts and a runbook](./docs/adapter-options.md#shipped-queries-alerts-and-a-runbook).
 
 #### Layered admission: upgrade-path + message-path
 
-`upgradeAdmission` operates at the WebSocket handshake. It sheds connection attempts before TLS work and before any per-request CPU is spent. That is the right primitive when the threat is "too many clients are trying to connect" - a connection flood, a thundering herd after a deploy, a runaway client retry loop.
-
-It is NOT the right primitive when the threat is "established connections are sending too many RPCs" - a chatty client, an abusive presence ping loop, a misbehaving game tick. Those calls have already passed the handshake; the connection is open; you want to shed at the message dispatch layer instead.
-
-For that second layer, [`svelte-adapter-uws-extensions`](https://github.com/lanteanio/svelte-adapter-uws-extensions) ships `createAdmissionControl`, an opt-in message-path admission wrapper that runs against already-accepted connections. The two stack naturally:
-
-```js
-// Production wiring sketch
-import { createAdmissionControl } from "svelte-adapter-uws-extensions/admission";
-
-const messageAdmission = createAdmissionControl({
-  /* RPC concurrency, per-key buckets, ... */
-});
-
-// In hooks.ws.js
-export function message(ws, ctx) {
-  messageAdmission.run(ws, ctx, async () => {
-    // ... your message handler ...
-  });
-}
-
-// In vite.config.ts - inside sveltekit({ adapter: ... })
-adapter({
-  websocket: {
-    upgradeAdmission: {
-      maxConcurrent: 1000,
-      maxConnections: 50000,
-      perTickBudget: 64,
-      maxDeferred: 1024,
-    }, // connection-attempt and live-socket layer
-  },
-});
-```
-
-The two layers do not share state, configuration, or call sites. They cannot drift apart because the WebSocket lifecycle enforces the ordering: a connection that fails `upgradeAdmission` never reaches the message handler at all, so `createAdmissionControl` only ever sees connections that were already admitted at the handshake. The layering is a structural property, not a runtime one.
+See [Layered admission: upgrade-path + message-path](./docs/adapter-options.md#layered-admission-upgrade-path--message-path).
 
 #### Publish-egress budget (`websocket.egress`)
 
-The admission layers above bound what comes IN. `websocket.egress` bounds what goes OUT: every publish-family fan-out (`publish`, `publishWire`, `publishWireBatch`, `publishBatched`, `publishGame`, `sendTo`) is charged once per logical publish as serialized wire bytes times local recipients, and optional per-window ceilings refuse a publish before anything happens - no sequence is stamped, no frame is built, nothing reaches the native layer or the cross-worker relay, so subscribers never see a sequence gap. The caller gets the refusal shape (`false`, a zero count, or `{ seq: null, delivered: 0 }` on the game lane); relayed frames from sibling workers are charged once at their origin and never refused. [docs/tenancy.md](./docs/tenancy.md) carries the cross-surface contract, including the extensions bus's half (cross-instance multiplication).
-
-```js
-adapter({
-  websocket: {
-    egress: {
-      windowMs: 1000, // default; floor 100
-      topic: { messages: 5000, bytes: 10_000_000, deliveries: 500_000 },
-      tenant: { messages: 2000, bytes: 4_000_000, deliveries: 200_000 },
-    },
-  },
-});
-```
-
-Each ceiling is a non-negative safe integer per window; `0` (or omitted) disables that ceiling deliberately, and a misshaped value refuses the build on every intake surface. `messages` and `deliveries` refuse the publish that would cross them; `bytes` refuses once the window's charge has reached it (byte weight exists only after serialization, which must not precede admission), so the crossing publish is delivered and the next is refused. A batch frame is atomic - admitted whole against the pooled weight of every topic it spans, or refused whole, though [platform.batch()](#platformbatchmessages) is a loop over independent publishes rather than one frame - so size ceilings above your largest single publish: one heavier than the whole window allowance never fits and is refused every time. The `tenant` ceilings key on the tenant a publish is charged to: the sender's [`attribution`](#authorization-model) tenant id on the game lane, or the handler module's `egressTenantOf(topic)` export - a pure synchronous `topic -> tenantId | null` resolver, which is how a framework's topic namespace (svelte-realtime's `@t/<id>/` prefix) plugs in without the adapter hardcoding topic grammar. Unattributed publishes fall under `topic` ceilings only; `principalId` is deliberately not a budget key here (per-principal budgets are the inbound rate limiter's job; egress budgets are tenant fair-share). Ceilings are tracked in a per-scope ledger bounded to 4096 keys unless `egress.maxKeys` sizes it (a safe integer 1024..2^24, rounded up to the next power of two - V8 sizes the backing table to a power of two either way, so the rounded bound holds no fewer keys in the same memory); memory is paid only for keys actually seated, so size it to the keys LIVE inside one window when `egress_window_evicted_total{scope}` shows sustained churn, and `egress.evictionSample` (default 8) widens the at-cap victim sample to match a much larger cap. [docs/tenancy.md](./docs/tenancy.md) carries the sizing math.
-
-Protocol control frames - `welcome`, subscribe acks, `lease-ok`, the flow-control window grants - are charged against no **egress** budget, and that part is a design position rather than an oversight: those budgets meter application-data fan-out, and charging control frames to them would let an exhausted tenant budget refuse the very grant frames that pace a client down, wedging the flow-control loop exactly when it is needed.
-
-They carry their own ceiling instead, because the channel amplifies: a client names a topic in a few bytes and is answered with a whole frame. One measured shape on this runtime is an 8,191-byte `subscribe-batch` with numeric `ref: 1`, 256 distinct topics and empty overflow entries: 2,496 replies carry 177,042 payload bytes, about **21.6 times** the request size. Filling the same byte budget with a 128-character ASCII ref instead yields 2,453 replies and 490,383 payload bytes, about **59.9 times**. These are measured examples, not upper bounds: every reply echoes the ref, and longer refs can amplify further. Counts exclude the welcome frame and WebSocket/TCP framing.
-
-Each connection may be sent **4 MiB of control frames per 10-second window**, after which it is closed with **4429**, the throttle code the bundled client already reconnects on. The ceiling is fixed, with no configuration option: a JSON subscription acknowledgement costs about 60 bytes plus its topic, while a shared binary codec also needs a wire-id announcement of about 40 bytes plus its topic. Restore size depends on topic names, refs and negotiated codecs; long names can exhaust the budget well below 70,000 topics. The measured numeric-ref overflow shape reaches the budget from about 20 KB/s of sustained inbound traffic; larger echoed refs need less. Application `send` and `publish` traffic is never charged here. See [`ADAPTER-ERR-CONTROL-EGRESS-EXHAUSTED`](docs/errors.md#adapter-err-control-egress-exhausted).
+See [Publish-egress budget (`websocket.egress`)](./docs/adapter-options.md#publish-egress-budget-websocketegress).
 
 ### Security configuration
 
-Defense-in-depth opt-ins layered on top of `allowedOrigins`. All default to safe values; flip them only after the documented audit step.
-
-- **`websocket.authPathRequireOrigin`** (default `true`) - the `/__ws/auth` POST endpoint requires `x-requested-with: XMLHttpRequest`, `Sec-Fetch-Site: same-origin`, or an `Origin` matching `allowedOrigins`. The adapter client always stamps `x-requested-with: XMLHttpRequest` so the browser path is unaffected. Set `false` to accept native (non-browser) clients without those headers.
-- **`websocket.compressCredentialedResponses`** (default `false`) - requests carrying `Cookie` or `Authorization` skip dynamic brotli/gzip compression to defend against the [BREACH](https://en.wikipedia.org/wiki/BREACH) attack (compressed length leaks attacker-influenced reflected input alongside a secret). Set `true` only after auditing the page surface for BREACH defenses (random per-response masking, prefix randomization, no secrets reflected with attacker input). Build-time precompressed static files are unaffected.
-- **`websocket.unsafeSameOriginWithoutHostPin`** (default `false`) - when `allowedOrigins: 'same-origin'` is paired with no fronting trust (no `ORIGIN` env, no `HOST_HEADER` env, no native TLS, no `upgrade()` hook), the runtime throws at startup because the same-origin check then compares two attacker-controlled headers (Origin vs Host). Set `true` to restore the previous warn-only behavior. Pin the deployment shape first (`ORIGIN`, `HOST_HEADER`, native TLS, or an `upgrade()` hook).
-
-`websocket.allowSystemTopicSubscribe` (default `false`) and `websocket.allowNonAsciiTopics` (default `false`) are documented in [Topic validation](#topic-validation); `websocket.authorizeWireSubscribe` (default `false`) is documented in [Wire-subscribe authorization](#wire-subscribe-authorization). The Vite plugin mirrors all of these flags, but its options are a separate flat bag: repeat the production posture in `vite.config.js` (for example, `uws({ authorizeWireSubscribe: true })`). Flags are not copied from `svelte.config.js` into the dev plugin. `devSkipOriginCheck` (default `false`) on the plugin disables the dev-mode `allowedOrigins` enforcement for local-only scenarios.
+See [Security configuration](./docs/adapter-options.md#security-configuration).
 
 ### Outbound SSRF gate (`svelte-adapter-uws/safe-url`)
 
-Server-side code that fetches a user-supplied URL - an outbound webhook, a link preview, an avatar import - is a classic SSRF target. `isSafeUrl` answers "is it safe to fetch this" with one boolean, and never throws:
-
-```js
-import {
-  isSafeUrl,
-  checkUrl,
-  classifyAddress,
-} from "svelte-adapter-uws/safe-url";
-
-if (!isSafeUrl(userWebhookUrl)) throw new Error("Webhook URL is not allowed");
-
-checkUrl("http://169.254.169.254/"); // { safe: false, reason: 'metadata' }
-classifyAddress("8.8.8.8"); // null, i.e. a real public address
-```
-
-It is pure and synchronous, classifying the URL's _literal_ host: loopback, link-local, RFC1918, CGNAT, cloud metadata (v4, v6 and by hostname), and the IPv4-embedding IPv6 forms - IPv4-mapped, NAT64, 6to4, ISATAP - are unwrapped to the embedded IPv4 and re-checked, so `http://[64:ff9b::a9fe:a9fe]/` cannot smuggle the metadata IP past an IPv4-only check. Non-http(s) schemes are refused in every mode. To also close DNS rebinding, pass a resolver to the async `checkUrlResolved`.
-
-**On a NAT64 network, declare your prefix.** The default classifier recognises NAT64 embeddings across `64:ff9b::/32`; if your translator uses a Network-Specific Prefix elsewhere, `nat64Prefix` is required for SSRF protection because that range otherwise looks like ordinary public IPv6. Inside the recognised range, an IPv6 address still does not record which of the six RFC 6052 prefix lengths produced it, so without a declaration the embedded IPv4 is read at all of them and the URL refused if _any_ reading looks private. That is fail-closed but costs real destinations - the readings that do not match your prefix decode prefix bits into a phantom address, which refuses roughly a quarter of public destinations at `/48` and a third at `/32` and `/40`. For a `/96` inside `64:ff9b:1::/48` the subnet id becomes the phantom's leading octets, so about a quarter of subnet ids refuse _everything_.
-
-```js
-isSafeUrl(url, { nat64Prefix: "64:ff9b::/96" }); // or '64:ff9b:1:a::/96', or your own NSP
-```
-
-One reading is then taken instead of six, which removes the over-block entirely. A private embedded address is still refused, so a _correct_ declaration cannot re-open a blocked destination.
-
-> **Declare the exact prefix your translator uses.** Treat this option as a trusted assertion about your network. A parseable wrong length in _either_ direction can turn an address the guard would otherwise refuse into an allowed one. A shorter declaration reads prefix bits as the destination; a longer declaration reads destination and suffix bits. For example, declaring a parent `/48` for a real `/96` can miss `169.254.169.254`, while declaring `/64` for a real `/48` can read private `10.8.8.8` as public `8.8.0.0`. The real prefix length is not recoverable from the address text, and trying every length would restore the false positives this option exists to remove. A non-zero suffix proves some mismatches and is refused, but a clean suffix does not prove the declaration correct. Only a value that does not parse at all is safe by default - that one is ignored in favour of reading every length. At `/96`, RFC 6052 also requires bits 64-71 of the prefix itself to be zero; a `/96` declaration that breaks that rule refuses the whole range rather than none.
-
-The dead-subnet problem is not confined to `/96` either: a `/56` on an unlucky subnet byte refuses 100% of destinations, and a `/40` averages ~44% across subnet bytes for the same reason. Nothing about the prefix tells you whether yours is one of the bad ones, which is the whole argument for declaring it.
-
-Note `allow` (in `allowlist` mode) narrows the permitted set - it never widens it. The range checks run first, so allowlisting a private host does not re-open it, and `allow` is not an escape from the over-block above.
-
-**Guarantee:** Literal private, local, metadata, disallowed-scheme, and supported
-IPv4-embedding forms fail closed; resolved addresses receive the same range
-classification.
-
-**Requires:** Use `checkUrlResolved` with a trustworthy resolver to cover DNS
-rebinding, and declare the exact translator prefix on a NAT64 network whose
-prefix is not safely inferable.
-
-**Verified:** The executable address, DNS, allowlist, NAT64, 6to4, ISATAP, and
-metadata corpus is in [`test/safe-url.test.js`](https://github.com/lanteanio/svelte-adapter-uws/blob/dev/test/safe-url.test.js).
+`svelte-adapter-uws/safe-url`: see [Outbound SSRF gate (`svelte-adapter-uws/safe-url`)](./docs/adapter-options.md#outbound-ssrf-gate-svelte-adapter-uwssafe-url).
 
 ### Verifying a received webhook (`svelte-adapter-uws/plugins/webhooks`)
 
-`verifyWebhookSignature` is the receiving half of the delivery signature, shipped as code rather than a prose snippet because the contract has four ways to get subtly wrong and every receiver that re-implements it from documentation gets to make those mistakes independently.
-
-```js
-import { verifyWebhookSignature } from "svelte-adapter-uws/plugins/webhooks";
-
-export async function POST({ request }) {
-  const headers = Object.fromEntries(request.headers);
-  // The RAW bytes, before any JSON round-trip.
-  const rawBody = await request.arrayBuffer();
-
-  if (
-    !verifyWebhookSignature(headers, rawBody, {
-      secret: process.env.WEBHOOK_SECRET,
-    })
-  ) {
-    return new Response("bad signature", { status: 401 });
-  }
-  const event = JSON.parse(new TextDecoder().decode(rawBody));
-  // ...
-}
-```
-
-**Pass the body as bytes, not as a parsed object.** Any byte container works - a Node `Buffer`, the `ArrayBuffer` from `request.arrayBuffer()`, a typed-array view over one, or the raw string. A parsed object is refused rather than coerced, because `JSON.stringify` does not reproduce the bytes the sender signed: key order, whitespace and number formatting all differ, so a re-serialized body verifies against nothing.
-
-It returns a boolean and never throws, including when `options` is omitted entirely - every malformed input fails closed. The signature covers `"<timestamp>.<body>"`, and the timestamp is required and checked against a freshness window (`toleranceSeconds`, default 300) so a captured delivery cannot replay forever. Comparison is constant-time. During a secret rotation pass `secrets: [next, previous]`; the sender emits both entries in one header and either one accepts.
-
-> **Breaking receiver change: update receivers before upgrading senders.** A
-> receiver that still verifies `HMAC(secret, body)` rejects every delivery from
-> the timestamped sender. The sender deliberately does not emit a second,
-> body-only signature: accepting that legacy entry would keep captured
-> deliveries replayable forever while making the migration look secure.
-
-Freshness bounds replay; it does not make a request single-use inside the
-five-minute window. After successful verification, deduplicate on the
-authenticated `x-webhook-signature` value or on a unique event identifier
-inside the signed body. Do not rely on the mutable `idempotency-key` header
-alone as a security replay token: that header is not part of the HMAC.
-
-**Guarantee:** Verification covers the received timestamp and exact body bytes,
-uses constant-time digest comparison, rejects stale or malformed inputs, and
-returns `false` rather than throwing for invalid input shapes.
-
-**Requires:** Preserve the raw bytes, configure at least one secret, keep the
-freshness check enabled, and add application deduplication when replay inside
-the accepted window matters.
-
-**Verified:** Byte-container, rotation, freshness, malformed-input, and sender
-round-trip cases are executable in
-[`test/webhooks-delivery.test.js`](https://github.com/lanteanio/svelte-adapter-uws/blob/dev/test/webhooks-delivery.test.js).
+`svelte-adapter-uws/plugins/webhooks`: see [Verifying a received webhook (`svelte-adapter-uws/plugins/webhooks`)](./docs/adapter-options.md#verifying-a-received-webhook-svelte-adapter-uwspluginswebhooks).
 
 ### Sending a webhook (`deliverWebhook` and the delivery controls)
 
-`deliverWebhook(config, topic, event, data, hooks?)` performs one outbound delivery and returns its terminal outcome. It never throws and reports nothing - the caller owns reporting and dead-letter capture. The optional `hooks` are three independent controls; omit them and delivery behaves as it always has, with first attempts unrationed and retries bounded only by `retry.attempts` (default 3).
-
-```js
-import {
-  deliverWebhook,
-  createWebhookAdmission,
-  createRetryBudget,
-  createWebhookBreaker,
-} from "svelte-adapter-uws/plugins/webhooks";
-
-// One set of controls per process, shared by every delivery.
-const admission = createWebhookAdmission(); // first attempts, per destination address
-const budget = createRetryBudget(); // retries, per hooks.key
-const breaker = createWebhookBreaker(); // endpoint ejection, per hooks.key
-
-const outcome = await deliverWebhook(
-  {
-    url: "https://hooks.example.com/inbox",
-    secret: process.env.WEBHOOK_SECRET,
-  },
-  "orders",
-  "created",
-  { id: 17 },
-  { admission, budget, breaker, key: registrationId },
-);
-
-if (!outcome.ok) {
-  if (outcome.err.code === "WEBHOOK_ADMISSION_DENIED")
-    queue.push(event); // over allowance, retry later
-  else if (outcome.err.code === "WEBHOOK_CIRCUIT_OPEN")
-    deadLetter(event); // endpoint ejected
-  else deadLetter(event, outcome.err, outcome.attempts);
-}
-```
-
-Three controls, three different questions, and the scoping differs on purpose:
-
-| Hook              | Rations                              | Keyed by                                                                                             | Denial                                                                                     |
-| ----------------- | ------------------------------------ | ---------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
-| `hooks.admission` | the FIRST attempt of each delivery   | `<address>:<port>` - every address the SSRF gate pinned the socket to (not `hooks.key`, not the URL) | terminal `attempts: 0`, `WebhookAdmissionDeniedError` (`code: 'WEBHOOK_ADMISSION_DENIED'`) |
-| `hooks.budget`    | each RETRY, before its backoff       | `hooks.key`                                                                                          | terminal, carrying the last delivery error                                                 |
-| `hooks.breaker`   | every attempt to an ejected endpoint | `hooks.key`                                                                                          | terminal `attempts: 0`, `WebhookCircuitOpenError` (`code: 'WEBHOOK_CIRCUIT_OPEN'`)         |
-
-The admission gate ignores both `hooks.key` and the URL because a scheduler typically holds one registration (and one key) per subscription, and several registrations routinely point at the same endpoint. Keying the first-attempt ceiling on the caller's key would give each of them a full allowance, so the configured ceiling would come out multiplied by the number of registrations. Keying on the URL or its origin only narrows that, because the caller picks the hostname too - `127.0.0.1:8080`, `localhost:8080`, `localhost.:8080` and any number of wildcard-DNS names are distinct URLs reaching one listener. A pinned address is the one part the caller cannot rename, so registrations, aliases, path rewrites and per-event `url` callbacks that land on one address draw on one bucket.
-
-The gate charges every address in the pin, not one chosen member of it: which member the socket ends up on is decided by the connect logic, and the caller orders its own DNS answer, so a single-member rule would name a bucket a padded answer can point away from. Charging the set settles it - whichever address the request goes to has paid for it.
-
-What that does not cover, stated so nobody has to discover it:
-
-- One endpoint published on several addresses (separate IPv4 and IPv6 literals, or DNS answers whose address sets differ) is several destinations, holds one allowance each, and a delivery to it spends one unit at each of them. A caller who controls its own DNS answer can therefore spend an unrelated address's allowance without sending it any traffic. What holds without qualification is narrower: a request cannot be put on an address **at the first hop** without spending that address's unit - see the redirect bullet below for what happens after it.
-- A refusal part-way through a multi-address set keeps the units already taken (the interface only takes), so a refused delivery can cost more than it sent, never less.
-- A DNS answer wider than 32 addresses is pinned to its first 32, so the socket may use only those and only those are charged.
-- The in-process gate is per process, so a cluster multiplies allowances by replica count until a shared implementation with the same `take(destination)` interface is injected through the same seam.
-- A redirect hop is not charged. The redirect target is chosen by the endpoint being delivered to, so charging it would let anyone who can register a webhook drain a bystander's allowance by answering `302` to that bystander. Size what that leaves unmetered from both knobs rather than from `maxRedirects` alone: delivery is attempted once per hop and retries inside each hop, so one admitted delivery can issue up to `(maxRedirects + 1) * retry.attempts` requests - **18** at the defaults of `5` and `3` - and only the first hop's destination set is charged. The SSRF gate still runs on every hop, so none of them can reach an address the gate refuses; they are unmetered, not unchecked.
-
-A URL the SSRF gate rejects costs nothing: the gate runs first, so an unparseable URL, a `file:` / `data:` / `gopher:` scheme and a blocked address (link-local metadata, private ranges) never spend a destination's allowance.
-
-A denial is deliberately distinguishable from a delivery failure: nothing was sent and the endpoint said nothing about its health, so requeue the event rather than dead-lettering it, and note that the breaker is not moved by an admission denial (only outcomes with `attempts > 0` move it). Only a definite no from an injected gate (`false`, or the `0` a Lua-scripted shared backend replies with) refuses a delivery - a throw, or an implementation that answers with nothing, admits, because a shared backend having a bad minute must not become an outbound outage.
+See [Sending a webhook (`deliverWebhook` and the delivery controls)](./docs/adapter-options.md#sending-a-webhook-deliverwebhook-and-the-delivery-controls).
 
 ### Capacity model
 
-Every internal `Map` / `Set` that grows with client behaviour or topic cardinality has an explicit upper bound and a defined behaviour at saturation. The defaults are deliberately generous (1,000,000 for the retained-state caps, except subscriptions per connection at 65,536, since each landed subscription is also a native topic-tree entry of about 700 bytes and one admitted connection must not be able to hold hundreds of megabytes) - far above any healthy single-connection use, even at uWS's million-connection scale - so the cap catches obvious bugs and runaway clients without ever biting real apps. Aggregate live-connection memory is bounded separately by the opt-in `upgradeAdmission.maxConnections`; per-connection caps are not the right place to defend against a 1M-connection DoS.
-
-One row is deliberately far tighter than the rest: subscribe attempts **in authorization** are capped at 4,096 rather than a retained-state figure, because each one is a live invocation of your `subscribe` / `subscribeBatch` hook - typically a database or session-store query - and not a Set entry. It bounds concurrency, not ownership, so it is transient by construction: every attempt that settles frees its slot, the refusal is the retryable `RATE_LIMITED`, and the stock client re-asks for a topic refused that way on a jittered exponential backoff, giving up after a few attempts and leaving the denial on the `denials` store. The landed-subscription cap in the row above is what bounds how many topics one connection may end up holding.
-
-| Site                                            | Default cap                        | Behaviour at saturation                                               | Override                                             |
-| ----------------------------------------------- | ---------------------------------- | --------------------------------------------------------------------- | ---------------------------------------------------- |
-| Subscriptions per connection                    | 65,536                             | `subscribe-denied` with reason `'RATE_LIMITED'`                       | not exposed                                          |
-| Subscribe attempts in authorization per connection | 4,096                           | `subscribe-denied` with reason `'RATE_LIMITED'`; the attempt never reaches the hook | not exposed                            |
-| Pending `platform.request` calls per connection | 1,000,000                          | promise rejects with "pending requests exceeded"                      | not exposed                                          |
-| `sendCoalesced` keys per connection             | 1,000,000                          | drop oldest insertion-order entry on insert                           | not exposed                                          |
-| Topic seq registry (`topicSeqs`)                | 1,000,000                          | one structured `console.warn` with topN publishers; publish continues | not exposed (resume protocol depends on persistence) |
-| Runaway-publisher warn dedup                    | 1,000,000                          | FIFO-evict oldest entry on insert                                     | not exposed                                          |
-| `envelopePrefixCache`                           | 256                                | FIFO half-evict                                                       | not exposed                                          |
-| `decodeCache`                                   | 256                                | FIFO half-evict                                                       | not exposed                                          |
-| SSR dedup in-flight                             | 500                                | new request bypasses dedup                                            | not exposed                                          |
-| SSR dedup body buffer per request               | 512 KB                             | response replays without dedup                                        | not exposed                                          |
-| Upgrade rate-limit IP map                       | 10,000 entries, 128-character keys | least active of rotating sample, at insertion                         | not exposed                                          |
-| Auth-preflight rate-limit IP map                | 10,000 entries, 128-character keys | least active of rotating sample, at insertion                         | not exposed                                          |
-| Aggregate live connections per worker           | unbounded by default               | reject upgrade with 503 once `maxConnections` permits are held        | `upgradeAdmission.maxConnections`                    |
-| Upgrade callbacks deferred per worker            | 1,024 when pacing is enabled       | reject upgrade with 503; O(1) FIFO drain                              | `upgradeAdmission.maxDeferred`                       |
-| Outbound buffer per connection                  | 1 MB                               | uWS drops the frame for that subscriber only                          | `wsOptions.maxBackpressure`                          |
-
-Both rate-limit maps key IPv6 on its **/64 prefix**, not the full address: a /64 is the smallest block a host is routinely given, so keying on the /128 would let one ordinary attacker source every request from a fresh address and never share a bucket with itself. IPv4 keeps its full address, and so does anything whose /64 is shared by unrelated clients - IPv4-mapped, NAT64 (`64:ff9b::/32`), Teredo (`2001::/32`) and link-local. A 6to4 address (`2002::/16`) encodes its site allocation and is keyed coarser, on its **/48 site prefix**, so the whole site shares one bucket. Note the consequence for legitimate traffic: clients behind one /64 (a campus, an office, a VPN) share a bucket.
-
-**Plugin caps** use finite defaults and fail by refusing work or evicting bounded state:
-
-| Plugin                  | Cap                                                                                                                                                                                                                                                              | Behaviour at saturation                                                                                                                                                                                                                  | Override                                                                               |
-| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
-| `replay`                | `maxTopics: 100`, ring `size: 1000`                                                                                                                                                                                                                              | LRU evict / ring overwrite                                                                                                                                                                                                               | per-topic options                                                                      |
-| `presence`              | `maxConnections: 1_000_000`, `maxTopics: 1_000_000`, `maxTopicsPerConnection: 100`                                                                                                                                                                               | drop oldest registry entry; refuse a connection's over-cap join                                                                                                                                                                          | constructor options                                                                    |
-| `cursor`                | `maxConnections: 1_000_000`, `maxTopics: 1_000_000`                                                                                                                                                                                                              | drop oldest insertion-order entry; pending throttle timers cleared                                                                                                                                                                       | constructor options                                                                    |
-| `throttle` / `debounce` | `maxTopics: 1_000_000`                                                                                                                                                                                                                                           | flush pending then drop oldest topic                                                                                                                                                                                                     | second arg to `throttle(interval, options)` / `debounce(...)`                          |
-| `lock`                  | `maxKeys: 1_000_000`                                                                                                                                                                                                                                             | new-key `withLock` rejects with "active key count exceeded"                                                                                                                                                                              | constructor options                                                                    |
-| `ratelimit`             | `maxBuckets: 1_000_000`                                                                                                                                                                                                                                          | evict the least active unbanned bucket of a sample on insert; `onEvict` callback fires                                                                                                                                                   | constructor options                                                                    |
-| `queue`                 | `maxSize: 1_000_000` per key, `maxKeys` / `maxPendingTotal` / `maxRunningTotal` `1_000_000` aggregate                                                                                                                                                            | `push` rejects with a typed `err.code`, `onDrop` fires with the bound that tripped; work over `maxRunningTotal` waits its turn rather than being rejected                                                                                | constructor options (pass `Infinity` to opt out)                                       |
-| `dedup`                 | `maxEntries: 10_000`                                                                                                                                                                                                                                             | soft + hard cap, oldest insertion-order evicted                                                                                                                                                                                          | constructor options                                                                    |
-| `session`               | `maxEntries: 10_000`                                                                                                                                                                                                                                             | soft + hard cap, oldest insertion-order evicted                                                                                                                                                                                          | constructor options                                                                    |
-| `groups`                | `maxMembers: 1_000_000` per group                                                                                                                                                                                                                                | `join` returns `false`, `onFull` callback fires                                                                                                                                                                                          | constructor options (pass `Infinity` to opt out)                                       |
-| `webhooks`              | opt-in: `createWebhookAdmission` `capacity: 100`, `refillPerSec: 10` per destination address, `maxKeys: 1024` destinations, so an aggregate 102,400 admitted deliveries in a burst / 10,240 per second per process; same per-key figures for `createRetryBudget` | delivery refused with `WEBHOOK_ADMISSION_DENIED` (admission) / retries stop early (budget); at `maxKeys` only a bucket refilled to full is reclaimed, and a destination that cannot be tracked is refused rather than admitted untracked | factory options (lower `maxKeys` to lower the aggregate); omit the hook for no ceiling |
-
-The `webhooks` row is the only opt-in one: those caps exist only once you pass the hooks to `deliverWebhook`, so the row states the default figures of the control rather than of the plugin. `capacity: 100` bounds one destination and `maxKeys * capacity` bounds the process, but both count ADMITTED DELIVERIES rather than HTTP requests, so neither is the figure to size an outbound path off on its own: one admitted delivery may issue up to `retry.attempts` x (`maxRedirects` + 1) requests - 18 on the delivery defaults - and the path has to carry that multiple. Lower `retry.attempts` or `maxRedirects` to shrink the multiplier, `maxKeys` to shrink the aggregate. A delivery to a host answering with several addresses spends one unit at each of them, so both figures are upper bounds on deliveries rather than exact counts of them.
-
-Two policy notes:
-
-- **Per-conn cap math at uWS scale.** The per-conn caps catch single-connection bugs (a `for (i=0; i<N; i++) ws.subscribe('topic-' + i)` loop, a misbehaving extension) and, for subscriptions, bound what one admitted connection can pin in native memory (about 46 MB at 65,536). They do not pretend to OOM-protect a 1M-connection server on their own: set the per-worker `upgradeAdmission.maxConnections` ceiling for the aggregate.
-- **`topicSeqs` is warn-only.** The seq registry cannot evict entries - the resume protocol depends on each topic's monotonic counter persisting for the process lifetime, and dropping a row would corrupt any reconnecting client trying to resume that topic. The cap fires a single structured `console.warn` with the topN recent publishers when the threshold is first crossed; ops sees the leak shape and can reduce topic cardinality (or opt out with `{ seq: false }` per publish) before OOM.
+See [Capacity model](./docs/adapter-options.md#capacity-model). Plan peak load with the [capacity worksheet and launch gate](./docs/capacity/v1/README.md).
 
 ### Static file behavior
 
-All static assets (from the `client/` and `prerendered/` output directories) are loaded once at startup and served directly from RAM. Browser-encoded names match indexed filenames, including Unicode names with a tilde on Windows. Large responses advance through the cached buffer as each socket becomes writable, so a slow reader does not retain a separate copy of the unsent body. Full responses and open-ended ranges retain their complete requested length. Prerendered clean URLs also accept a composed Unicode alias when it remains non-ASCII and does not conflict with a real name; directory-style aliases keep their trailing slash. Each response automatically includes:
-
-- `Content-Type`: detected from the file extension, with `charset=utf-8` for plain text, CSV, Markdown, HTML, CSS, JavaScript, calendar, WebVTT, and YAML. XML and RTF retain their in-band encoding declarations.
-- `Vary: Accept-Encoding`: required for correct CDN/proxy caching when serving precompressed variants
-- `Accept-Ranges: bytes`: enables partial content requests (e.g. for download resume)
-- `X-Content-Type-Options: nosniff`: prevents MIME-type sniffing in browsers
-- `ETag`: derived from the file's modification time and size; enables `304 Not Modified` responses. Each content-coding is a distinct representation and carries its own validator, with the coding appended inside the quotes (`W/"lx3k9-1f4"`, `W/"lx3k9-1f4-br"`, `W/"lx3k9-1f4-gzip"`), so revalidation cannot cross representations. `If-None-Match` uses weak comparison: the selected tag matches with or without its `W/` prefix, including in a list. `If-Match` keeps the adapter's exact-issued-validator policy: a complete tag issued for any coding succeeds; removing `W/` does not
-- `Cache-Control: public, max-age=31536000, immutable`: for versioned assets under `/_app/immutable/`. These assets omit `ETag` and `Last-Modified`, but `If-None-Match: *` still answers `304` for GET and HEAD because the representation exists. `If-Match: *` succeeds; a specific tag cannot match and answers `412`. Date conditions are ignored without `Last-Modified`.
-- `Cache-Control: no-cache`: for all other assets by default (forces ETag revalidation); matching `staticCacheControl` rules replace this value. Files whose modification time is before 1900 or newer than the held indexing clock omit `Last-Modified` and ignore date conditions; their ETag remains available for revalidation. The clock refreshes once per second, so very recent files can also omit this validator for the lifetime of that cache entry.
-
-**Range requests (HTTP 206):** The server handles `Range: bytes=start-end` requests for static files that carry a validator. Single byte ranges are supported (`bytes=0-499`, `bytes=-500`, `bytes=500-`). Multi-range requests (comma-separated) are served as full `200` responses. An unsatisfiable range returns `416 Range Not Satisfiable`, quoting the negotiated representation's length in `Content-Range: bytes */N`; a zero-length suffix (`bytes=-0`) is unsatisfiable too. A range is served from whichever representation the request negotiates, in that representation's own coordinates: a resume sent with `Accept-Encoding: br` gets a `206` of the brotli bytes, carrying `Content-Encoding: br` and a `Content-Range` measured against the brotli length, so the client can join it onto the prefix it already has. `If-Range` is matched against that representation's ETag, so a validator from a different representation does not match and the full body is returned rather than a slice whose offsets would be meaningless. A `Range` that cannot be honoured (malformed, multi-range, or a stale `If-Range`) falls through to a normal negotiated response, compression included. Versioned assets under `/_app/immutable/` carry no validator and are therefore never served as a range - a client could not tell a resume apart from a changed file.
-
-Files with extensions that browsers cannot render inline (`.zip`, `.tar`, `.tgz`, `.exe`, `.dmg`, `.pkg`, `.deb`, `.apk`, `.iso`, `.img`, `.bin`, etc.) automatically receive `Content-Disposition: attachment` so browsers prompt a download dialog instead of attempting to display them.
-
-If `precompress: true` is set in the adapter options, brotli (`.br`) and gzip (`.gz`) precompressed variants are loaded at startup and served by the weights in the client's `Accept-Encoding` header, read as RFC 9110 12.5.3 reads them: `q=0` refuses a coding, the highest weight wins, brotli breaks a tie, `*` stands for the codings not named, and identity is served when neither coding is acceptable. Dynamic SSR compression negotiates the same way. Precompressed variants are only used when they are smaller than the original file. Each variant is a separate representation: mutable assets carry a separate ETag for each coding, byte ranges into it are measured against its own length, and `Vary: Accept-Encoding` is sent on every response - including `304 Not Modified`, which repeats the validated representation's `ETag`, `Cache-Control` and every configured `staticHeaders` entry, so a shared cache updates the right stored variant under the right freshness policy and a revalidating client keeps seeing its security headers.
+See [Static file behavior](./docs/adapter-options.md#static-file-behavior).
 
 #### Cache policy for versioned custom assets (`staticCacheControl`)
 
-Custom assets keep `Cache-Control: no-cache` by default. If your application
-puts a content hash or version in a font, picture, or logo filename, opt that
-path into a longer policy without adding request-time hooks:
-
-```js
-adapter({
-  staticCacheControl: [
-    {
-      pattern: "/fonts/",
-      cacheControl: "public, max-age=31536000, immutable",
-    },
-    {
-      pattern: "/pictures/",
-      cacheControl: "public, max-age=86400",
-    },
-    {
-      pattern: "/logo.v2.svg",
-      cacheControl: "public, max-age=31536000, immutable",
-    },
-  ],
-});
-```
-
-Patterns are relative to SvelteKit's configured base path. A pattern ending in
-`/` selects that directory tree; any other pattern selects one exact asset.
-The most specific matching pattern wins. The adapter validates the rules at
-construction and resolves them once while building the in-memory static index,
-so serving remains a precomputed header loop. SvelteKit's built-in
-`/_app/immutable/` policy always wins. Configured custom assets retain their
-ETag and byte-range support.
-
-Only use `immutable` when changing the asset also changes its URL. Applying it
-to a stable filename can leave clients on obsolete bytes for the full max age.
+See [Cache policy for versioned custom assets (`staticCacheControl`)](./docs/adapter-options.md#cache-policy-for-versioned-custom-assets-staticcachecontrol).
 
 #### Security headers on static assets (`staticHeaders`)
 
-> **Important:** security headers set in `hooks.server.ts` (`handle`) apply to **SSR responses only**. Static and prerendered assets are served from the in-memory fast path that returns _before_ SSR is reached, so they never see the `handle` hook. A CSP, HSTS, or `X-Frame-Options` you set in `handle` will be missing on `/llms.txt`, `favicon.ico`, `robots.txt`, `.well-known/*`, and every prerendered page.
-
-Use the top-level `staticHeaders` adapter option to attach app-chosen headers to every static and prerendered response:
-
-```js
-adapter({
-  staticHeaders: {
-    "content-security-policy": "default-src 'self'",
-    "strict-transport-security": "max-age=63072000; includeSubDomains; preload",
-    "x-frame-options": "DENY",
-    "referrer-policy": "strict-origin-when-cross-origin",
-    "permissions-policy": "geolocation=(), camera=()",
-  },
-});
-```
-
-Keys are case-insensitive and merged once while the static index is built, rather than being merged on each request. The handler's own transfer / caching / range headers cannot be overridden - `content-type`, `content-encoding`, `content-range`, `content-length`, `date`, `etag`, `cache-control`, `vary`, `accept-ranges` - supplying one logs a build warning and is ignored. Use `staticCacheControl` for path-specific cache policies. Every other header (including overriding the default `x-content-type-options`) is applied, provided the name is an RFC 9110 token and the value carries no control character - a name or value that could split the response fails the build rather than reaching the wire. To keep headers identical across SSR and static responses, set the same values in both `handle` and `staticHeaders`.
+See [Security headers on static assets (`staticHeaders`)](./docs/adapter-options.md#security-headers-on-static-assets-staticheaders).
 
 #### Dotfiles are not served (`staticDotfiles`)
 
-A path with a dot-prefixed segment (`/.env`, `/deep/.hidden`, anything under
-`/.git/`) is left out of the static index and responds `404`. What lands in
-`static/` by accident is exactly what is sensitive - a stray `.env`, an
-`.htpasswd`, editor backups, an unpacked `.git` - and `adapter-node` refuses
-plain dotfiles too, so a migrating app keeps that posture. The exclusion is
-segment-wise and decided once while the index is built: no per-request check to
-bypass, and an encoded `/%2Eenv` decodes to a key the index never contained.
-
-A top-level `.well-known/` keeps serving its own non-dot files - RFC 8615
-discovery (`security.txt`, ACME HTTP-01 challenges) is documented static surface
-above. The carve-out exempts that first path **segment**, not the tree beneath
-it: `x/.well-known/y` is no escape hatch and a dotfile inside `.well-known/` is
-still refused - both stricter than `adapter-node`, which keeps that whole tree.
-
-The build warning names each refused path once - a refused directory is one
-entry, and a `.br`/`.gz` sibling is covered by its source file - so the mistake
-surfaces at build time instead of as a production `404`. To serve them anyway:
-
-```js
-adapter({
-  staticDotfiles: true, // index and serve every dotfile
-});
-```
-
-Dev and preview serve `static/` through SvelteKit's own pipeline, which ignores
-`staticDotfiles` and matches neither the rule above nor each other: `vite dev`
-calls `sirv` with `dev: true`, a branch with no dotfile filter, so `/.env`
-answers `200` there but `404` in preview and production; preview's pre-built
-list keeps everything under `.well-known/`, so `/.well-known/.nested-secret`
-answers `200` in both where this adapter answers `404`. Fetching a dotfile
-before building proves nothing - verify against the production build.
-
----
+See [Dotfiles are not served (`staticDotfiles`)](./docs/adapter-options.md#dotfiles-are-not-served-staticdotfiles).
 
 ## Environment variables
 
@@ -3569,1807 +2683,371 @@ export async function subscribe(ws, topic, { platform }) {
 
 ## Plugins
 
-Opt-in modules that build on top of the adapter's public API. They don't change any core behavior - if you don't import them, they don't exist. Each plugin ships in its own subdirectory under `plugins/` with separate server and client entry points. A plugin of your own that joins or leaves a connection's topics outside the wire protocol should do it through `trackedSubscribe(ws, topic)` / `trackedUnsubscribe(ws, topic)` from `svelte-adapter-uws/subscriptions`, the helpers the bundled plugins use: calling `ws.subscribe` directly changes native membership without updating the adapter registry, subscription caps or binary cohorts; editing the registry by hand can instead create `subs.total-mismatch` and, when close releases an uncounted entry, `subs.total-negative`. These helpers record membership without minting an authorization grant: when a server grant must survive a denied wire attempt already awaiting its hook, `await platform.subscribe(ws, topic)` instead; once the application hook allows it, the grant it records survives that denial. For rollback after an admitted loader or setup fails, see [subscription rollback](./docs/subscription-lifecycle.md).
+Compose opt-in server and client primitives with the [plugin reference](./docs/plugins.md). Custom plugins account for topic membership through `svelte-adapter-uws/subscriptions`.
 
 ### Authorization model
 
-Plugin action APIs are **authorization-free primitives**: they do not know roles or ownership, and execute whatever trusted server code passes. Calling `withLock(key, fn)`, `replay.replay(ws, topic, since)`, or `idempotency.handle(key, fn)` is no more an authorization check than calling `Map.set(key, value)` is one. The narrow exception is a client-facing observer handshake: `presence.sync()` and `cursor.snapshot()` consult `platform.checkSubscribe` before installing their private tap, because the built-in `message` hooks feed them a client-named topic. That transport check does not replace your application authorization for mutations or other plugin calls.
-
-Your message handler is the gate. Identity is established at connect time by the [`upgrade()` hook](#authentication) and stashed on the socket via `ws.getUserData()`. Your `message()` handler reads that identity, decides whether the action is allowed, and **only then** invokes the plugin:
-
-```js
-// packed-example: plugin-authorization-lock
-// hooks.ws.js
-import { createLock } from "svelte-adapter-uws/plugins/lock";
-
-const locks = createLock();
-
-export async function message(ws, { data }) {
-  const { topic, action, payload } = JSON.parse(Buffer.from(data).toString());
-  const { userId, role } = ws.getUserData() ?? {};
-
-  // 1. Authentication: did upgrade() reject? If not, ws.getUserData() is non-empty.
-  if (!userId) return;
-
-  // 2. Authorization: this handler decides. The plugin does not.
-  if (action === "reset-counter" && role !== "admin") return;
-
-  // 3. Only now is the plugin invoked. The lock has no idea who the caller is.
-  await locks.withLock(`counter:${topic}`, async () => {
-    // ... critical section
-  });
-}
-```
-
-Higher-level frameworks built on this adapter (e.g. [`svelte-realtime`](https://github.com/lanteanio/svelte-realtime)) wrap this pattern: `ctx.user` is the same identity object the `upgrade()` hook returned, and the framework's `_guard` / `live.public()` / `// realtime-allow-public` machinery is the authorization layer at the RPC seam. Apart from the observer transport check above, the framework's application authorization lives outside the plugins.
-
-The same pattern applies to every plugin in this section: read identity, decide, then invoke. A plugin that "looks like an auth gate" by virtue of taking a userId-shaped key (e.g. `presence.subscribe(`user:${userId}`)`) is just substituting whatever string the caller hands it - if your handler interpolates `payload.targetUserId` from the wire without checking that the caller owns it, the plugin will happily address a user the caller has no business touching.
+See [Authorization model](./docs/plugins.md#authorization-model).
 
 ### Middleware
 
-Composable message processing pipeline. Chain functions that run on inbound messages before your handler logic. Each middleware receives a context and a `next` function - call `next()` to continue, skip it to stop the chain.
+`svelte-adapter-uws/plugins/middleware`: see [Middleware](./docs/plugins.md#middleware).
 
 #### Setup
 
-```js
-// src/lib/server/pipeline.js
-import { createMiddleware } from "svelte-adapter-uws/plugins/middleware";
-
-export const pipeline = createMiddleware(
-  // logging
-  async (ctx, next) => {
-    console.log(`[${ctx.topic}] ${ctx.event}`);
-    await next();
-  },
-  // auth check
-  async (ctx, next) => {
-    const userId = ctx.ws.getUserData()?.userId;
-    if (!userId) return; // stop chain - unauthenticated
-    ctx.locals.userId = userId;
-    await next();
-  },
-  // data enrichment
-  async (ctx, next) => {
-    ctx.data = { ...ctx.data, processedAt: Date.now() };
-    await next();
-  },
-);
-```
+See [Setup](./docs/plugins.md#setup).
 
 #### Usage
 
-```js
-// src/hooks.ws.js
-import { pipeline } from "$lib/server/pipeline";
-
-export async function message(ws, { data, platform }) {
-  const msg = JSON.parse(Buffer.from(data).toString());
-  const ctx = await pipeline.run(ws, msg, platform);
-  if (!ctx) return; // chain was stopped (e.g. auth failed)
-
-  // ctx.locals.userId is available here
-  // ctx.data has the enriched data
-}
-```
+See [Usage](./docs/plugins.md#usage).
 
 #### API
 
-| Method                                | Description                                             |
-| ------------------------------------- | ------------------------------------------------------- |
-| `pipeline.run(ws, message, platform)` | Execute the chain. Returns context or `null` if stopped |
-| `pipeline.use(fn)`                    | Append a middleware at runtime                          |
-
-The context object:
-
-| Field          | Description                                |
-| -------------- | ------------------------------------------ |
-| `ctx.ws`       | The WebSocket connection                   |
-| `ctx.message`  | Original parsed message                    |
-| `ctx.topic`    | Message topic (mutable)                    |
-| `ctx.event`    | Message event (mutable)                    |
-| `ctx.data`     | Message data (mutable)                     |
-| `ctx.platform` | Platform reference                         |
-| `ctx.locals`   | Scratch space for middleware to share data |
+See [API](./docs/plugins.md#api).
 
 #### Limitations
 
-- **Server-side only.** No client component.
-- **No state.** The middleware itself is stateless - it's a pure pipeline. Use `ctx.locals` to pass data between middlewares within a single message.
-- **Double `next()` guard.** Calling `next()` twice in the same middleware is a no-op (the second call does nothing).
+See [Limitations](./docs/plugins.md#limitations).
 
 ### Replay (SSR gap)
 
-When you combine SSR with WebSocket live updates, there's a gap between server-side data loading and the moment the client's WebSocket connects. Messages published during that window are lost.
-
-The replay plugin solves this without touching the adapter core. It's opt-in - if you don't import it, it doesn't exist.
-
-> **Authorization:** the replay buffer is identity-blind. It replays whatever messages were captured to whoever asks for them. Your `message()` handler (or your topic-subscribe gate) is the place that decides whether the requesting socket is allowed to see this topic's history. See [Authorization model](#authorization-model).
+`svelte-adapter-uws/plugins/replay`, `svelte-adapter-uws/plugins/replay/client`: see [Replay (SSR gap)](./docs/plugins.md#replay-ssr-gap).
 
 #### How it works
 
-1. **Server:** publish through a replay buffer instead of `platform.publish()` directly - messages get a sequence number and are stored in a ring buffer
-2. **SSR:** pass the current sequence number to the client via your `load()` function
-3. **Client:** `onReplay()` connects, requests missed messages, and switches to live mode once caught up
+See [How it works](./docs/plugins.md#how-it-works).
 
 #### Setup
 
-Create a shared replay instance:
-
-```js
-// src/lib/server/replay.js
-import { createReplay } from "svelte-adapter-uws/plugins/replay";
-
-export const replay = createReplay({ size: 500 });
-```
-
-Use it when publishing:
-
-```js
-// src/routes/chat/+page.server.js
-import { replay } from "$lib/server/replay";
-
-export async function load() {
-  const messages = await db.getRecentMessages();
-  return { messages, seq: replay.seq("chat") };
-}
-
-export const actions = {
-  send: async ({ request, platform }) => {
-    const form = await request.formData();
-    const msg = await db.createMessage(Object.fromEntries(form));
-    replay.publish(platform, "chat", "created", msg);
-  },
-};
-```
-
-Handle replay requests in your WebSocket handler:
-
-```js
-// src/hooks.ws.js
-import { replay } from "$lib/server/replay";
-
-export function message(ws, { data, platform }) {
-  const msg = JSON.parse(Buffer.from(data).toString());
-  if (msg.type === "replay") {
-    // Authorize first: the buffer is identity-blind. Only replay topics
-    // this connection is subscribed to (i.e. passed the subscribe gate) -
-    // without the check, a client can name any topic and read its history.
-    if (!ws.isSubscribed(msg.topic)) return;
-    replay.replay(ws, msg.topic, msg.since, platform, msg.reqId);
-    return;
-  }
-}
-```
-
-Subscribe on the client with gap-free delivery:
-
-```svelte
-<!-- src/routes/chat/+page.svelte -->
-<script>
-  import { onReplay } from 'svelte-adapter-uws/plugins/replay/client';
-  let { data } = $props();
-
-  const messages = onReplay('chat', { since: data.seq }).scan(
-    data.messages,
-    (list, { event, data }) => {
-      if (event === 'created') return [...list, data];
-      return list;
-    }
-  );
-</script>
-
-{#each $messages as msg}
-  <p>{msg.text}</p>
-{/each}
-```
+See [Setup](./docs/plugins.md#setup-1).
 
 #### Server API
 
-```js
-import { createReplay } from "svelte-adapter-uws/plugins/replay";
-
-const replay = createReplay({
-  size: 1000, // max messages per topic (default: 1000)
-  maxTopics: 100, // max tracked topics, LRU evicted (default: 100)
-});
-
-replay.publish(platform, topic, event, data); // publish + buffer
-replay.seq(topic); // current sequence number
-replay.since(topic, seq); // buffered messages after seq
-replay.replay(ws, topic, sinceSeq, platform, reqId); // send missed messages to one client
-replay.clear(); // reset everything
-replay.clearTopic(topic); // reset one topic
-```
+See [Server API](./docs/plugins.md#server-api).
 
 #### Client API
 
-```js
-import { onReplay } from "svelte-adapter-uws/plugins/replay/client";
-
-// Works exactly like on() but bridges the SSR gap
-const store = onReplay("chat", { since: data.seq });
-
-// .scan() works the same as on().scan()
-const messages = onReplay("chat", { since: data.seq }).scan([], reducer);
-```
-
-Each `onReplay()` call generates a unique request ID that is sent with the replay request and matched against the server's responses. This means multiple `onReplay('chat', ...)` instances on the same page (e.g. two components subscribing to the same topic) each receive only their own replay stream and don't see each other's events. The server must pass `msg.reqId` to `replay.replay()` as shown above for this to work.
-
-**Buffer overflow:** If more than `size` messages were published before the client connected and the ring buffer wrapped around, the store emits a synthetic `{ event: 'truncated', data: null }` event after the replayed messages. Check for it in your reducer or subscriber to decide whether to reload all data from the server:
-
-```js
-const messages = onReplay("chat", { since: data.seq }).scan(
-  data.messages,
-  (list, { event, data }) => {
-    if (event === "truncated") return []; // buffer overflow - reload from server
-    if (event === "created") return [...list, data];
-    return list;
-  },
-);
-```
+See [Client API](./docs/plugins.md#client-api).
 
 #### Limitations
 
-- **In-memory only.** The ring buffer lives in the server process. A restart loses the buffer. For most apps this is fine - the gap is typically under a second, and a page reload after a server restart gives fresh SSR data anyway.
-- **Single-worker only.** In clustered mode, each worker has its own buffer. If the SSR load runs on worker A and the WebSocket connects to worker B, the replay won't have the right messages. If you need replay with clustering, stick to a single worker or use an external store.
-- **Buffer overflow.** If more than `size` messages are published to a topic before a client requests replay, the oldest are gone. Size the buffer from your measured publish rate and worst-case SSR-to-connect window.
-
----
+See [Limitations](./docs/plugins.md#limitations-1).
 
 ### Dedup (idempotency window)
 
-Within one process, while an entry remains inside its fixed TTL and capacity,
-this cache lets a handler suppress a retry carrying the same trusted id. It is
-not durable, cluster-coherent, or exactly-once; use a durable shared
-idempotency store for payment or other one-shot effects. The in-process form is
-suited to bounded retry suppression where those prerequisites are acceptable.
-
-The TTL is the deduplication window: an id is considered "fresh" for `ttl` ms after the first claim. Duplicate claims within the window do NOT extend the TTL (semantics match Redis `SET NX EX`, which is the eventual swap target if you outgrow the in-process variant).
-
-> **Authorization:** dedup keys are whatever the caller passes. If your handler builds the id from a wire field without checking ownership (e.g. `id: payload.clientRequestId`), one user can deliberately collide with another user's id and block their next legitimate request. Derive the dedup key from a trusted identity prefix - e.g. `\`order:${ws.getUserData().userId}:${payload.clientRequestId}\``. See [Authorization model](#authorization-model).
+`svelte-adapter-uws/plugins/dedup`: see [Dedup (idempotency window)](./docs/plugins.md#dedup-idempotency-window).
 
 #### Setup
 
-```js
-// src/lib/server/dedup.js
-import { createDedup } from "svelte-adapter-uws/plugins/dedup";
-
-// 5-minute window: a retry within 5 minutes sees the duplicate; after
-// the window the same id is treated as a fresh delivery.
-export const messages = createDedup({ ttl: 5 * 60 * 1000 });
-```
+See [Setup](./docs/plugins.md#setup-2).
 
 #### Usage
 
-```js
-// src/hooks.ws.js
-import { messages } from "$lib/server/dedup";
-
-export function message(ws, { data }) {
-  const msg = JSON.parse(Buffer.from(data).toString());
-  if (!messages.claim(msg.id)) return; // duplicate in this retained process window
-  processMessage(msg); // first sight in this process/window; not durable exactly-once
-}
-```
-
-When the client persists one stable id before submission and reuses it on retry,
-the first retained claim in that process/window returns `true` and a retry
-returns `false`. Restart, cross-worker routing, expiry, or capacity eviction
-removes that assurance, as the limitations below spell out.
+See [Usage](./docs/plugins.md#usage-1).
 
 #### API
 
-| Method             | Description                                                                                                                                                |
-| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `dedup.claim(id)`  | Try to claim `id` as first-sight. Returns `true` if unseen / expired (and records a fresh window). Returns `false` if `id` is currently inside its window. |
-| `dedup.has(id)`    | `true` iff `id` was claimed and is still within its window. Lazy-prunes expired ids on access.                                                             |
-| `dedup.delete(id)` | Forget `id` explicitly. Returns `true` if the entry was live before deletion, `false` otherwise.                                                           |
-| `dedup.size()`     | Current number of retained ids (may include expired ids not yet pruned).                                                                                   |
-| `dedup.clear()`    | Forget all ids.                                                                                                                                            |
+See [API](./docs/plugins.md#api-1).
 
 #### Options
 
-| Option       | Default    | Description                                                                                                                                                                                                                       |
-| ------------ | ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ttl`        | _required_ | Deduplication window in milliseconds. Must be positive.                                                                                                                                                                           |
-| `maxEntries` | `10000`    | Soft cap on retained ids. When the map grows past 110% of this cap, expired entries are pruned in a single pass; if still over cap (every entry is inside its window), the oldest insertion-order entries are evicted regardless. |
+See [Options](./docs/plugins.md#options).
 
 #### Limitations
 
-- **In-memory and per-process.** In cluster mode, each worker has its own dedup cache. If a client retry lands on a different worker than the original, it will not see the duplicate. For cluster-coherent dedup, swap to the Redis variant in `svelte-adapter-uws-extensions`.
-- **No persistence.** Restarting the worker forgets all in-flight ids. The window after a restart is effectively zero until clients re-claim. For payment-grade idempotency, back the cache with a durable store.
-- **Window-bounded, not exactly-once.** A retry that arrives more than `ttl` after the original is treated as a fresh delivery. Choose `ttl` longer than your worst-case retry latency.
-- **Shared capacity under flood.** The pool is one global map across all users, so eviction pressure does not respect key namespaces. A flood of more than 110% of `maxEntries` distinct ids inside one TTL hard-evicts other users' live entries and re-arms their operations: a victim's retry of an already-processed id is treated as first-sight and the side effect double-executes. Key namespacing (e.g. `order:${userId}:${clientRequestId}`) scopes collision resistance, not capacity, so it does NOT mitigate the flood. Size `maxEntries` above your peak claim rate multiplied by `ttl`, and pair with the [rate limiter](#rate-limiting) so a single caller cannot mint distinct ids fast enough to saturate the pool. Hosts handling financial or other one-shot side effects should monitor `dedup.size()` against `maxEntries` and alert on saturation.
-
----
+See [Limitations](./docs/plugins.md#limitations-2).
 
 ### Presence
 
-Track who's connected to a topic in real time. Handles multi-tab dedup (same user with two tabs open = one presence entry), broadcasts compact join/leave diffs (microtask-batched so multi-event ticks collapse to one frame), and provides a live store on the client.
-
-> **Authorization:** the presence list shows whoever subscribes to the topic - the plugin does not gate topic-subscribe. If a topic should be limited to a subset of users (`team:42` -> only team-42 members), enforce that in your `subscribe` handler or via a [topic gate](#topic-validation). The `select` callback only chooses which fields of `ws.getUserData()` to publish; it does not decide whether the caller is allowed on the topic. See [Authorization model](#authorization-model).
+`svelte-adapter-uws/plugins/presence`, `svelte-adapter-uws/plugins/presence/client`: see [Presence](./docs/plugins.md#presence).
 
 #### Setup
 
-Create a shared presence instance:
-
-```js
-// src/lib/server/presence.js
-import { createPresence } from "svelte-adapter-uws/plugins/presence";
-
-export const presence = createPresence({
-  key: "id",
-  select: (userData) => ({ id: userData.id, name: userData.name }),
-  // heartbeat:      30_000 (default) - broadcast every 30s; clients refresh maxAge / re-add aged-out entries
-  // maxConnections: 1_000_000 (default) - hard cap on tracked connections
-  // maxTopics:      1_000_000 (default) - hard cap on active topic registry
-  // maxTopicsPerConnection: 100 (default) - bounds one socket's presence-topic multiplier
-  // binary:         true (default) - send compact 0x03 frames to binary-capable clients (presence.protocol:1); false forces JSON for all
-  // topicThrottle:  16 (default) - roughly one topic-wide diff per display frame; 0 restores next-tick-only batching
-  // maxFieldsBytes: 8192 (default) - per-update() fields size cap; over-cap updates are dropped
-  // maxTotalFieldsBytes: 65_536 (default) - cumulative per-user budget for durable update() fields
-  // clientUpdateFields: unset (default) - wire presence-update frames accept no fields
-  //                   set to an array to allow ONLY those client-controlled fields
-});
-```
-
-Without `select`, presence publishes only the configured `key` field, and only
-when its value is a string or finite number. Names, avatars, roles, profile data,
-and every other field require an explicit selector. This is intentionally
-fail-closed: applications upgrading from a release that projected extra
-`userData` fields must add `select` for every public display field they need.
-An explicit selector is an application-owned policy override and is not
-redacted by the plugin, so return only values that may cross the wire.
-
-Client-originated `presence-update` frames are also fail-closed. With
-`clientUpdateFields` omitted they cannot add durable fields; configure the
-allowlist when the browser needs to publish typing, selection, or similar
-state. Trusted server calls to `presence.update()` retain their server-side
-field rules and do not depend on this wire allowlist.
-
-The registry caps bound internal Maps that grow with topic cardinality (`chat-${userId}` patterns) and connection count. `maxTopicsPerConnection` also composes with `maxTotalFieldsBytes`: at the defaults one socket can retain at most about 6.25 MiB of dynamic fields across its presence entries, rather than multiplying 64 KB by the global one-million-topic limit. Registry eviction drops the oldest insertion-order state. In practice eviction is rare because `presence.hooks.close` calls `leave(ws)` automatically on disconnect.
-
-Wire it into your WebSocket hooks:
-
-```js
-// src/hooks.ws.js
-import { presence } from "$lib/server/presence";
-
-export function upgrade({ cookies }) {
-  const user = validateSession(cookies.session_id);
-  if (!user) return false;
-  return { id: user.id, name: user.name };
-}
-
-export const { subscribe, unsubscribe, message, close } = presence.hooks;
-```
-
-The `hooks` object handles everything: `subscribe` calls `join()` for regular topics and sends the current presence snapshot for `__presence:*` topics, `message` answers the client's reconnect/late-join snapshot request (so a reconnecting client re-binds its roster instead of waiting for the next diff), `close` calls `leave()`. Wire `message` in - omitting it leaves board-scoped presence stale across reconnects. If you need custom logic (auth gating, topic filtering), wrap the hook:
-
-```js
-export function subscribe(ws, topic, ctx) {
-  if (topic === "vip" && !ws.getUserData().isVip) return false;
-  presence.hooks.subscribe(ws, topic, ctx);
-}
-
-export const { unsubscribe, message, close } = presence.hooks;
-```
-
-The snapshot `message` path does gate the requested topic through `platform.checkSubscribe` before it subscribes the socket to `__presence:<topic>` or emits a roster. With `authorizeWireSubscribe` armed and no application authorization hook, the connection must already hold a server grant from `platform.subscribe`; otherwise the request is dropped. Under `authorizeWireSubscribe: 'strict'` the server grant is required even when an application authorization hook exists - strict means both authorities, so a permissive hook alone can no longer admit an observer. With the policy unarmed, the normal subscribe-hook decision applies. A missing `checkSubscribe` method fails closed. This is a transport/topic gate, not a role policy: keep application-specific checks in your subscribe hook, and grant protected rooms server-side before the client asks for its observer snapshot.
+See [Setup](./docs/plugins.md#setup-3).
 
 #### Binary wire mode
 
-Presence frames ride a compact **binary wire** for capable clients by default (`presence.protocol:1`): `state` / `diff` / `heartbeat` are encoded as a `0x03` frame instead of a JSON envelope whenever the client supports it, and sent as the identical JSON to everyone else - from one publish. Fully transparent: the `presence()` store decodes back to the same `{ event, data }`. Unlike the cursor wire, the codec is **stateless** (no per-connection dictionary): a presence value is arbitrary user data carried as a length-prefixed JSON string, so any size difference comes from the framing rather than a value codec. `createPresence({ binary: false })` forces JSON for every client; a value the codec cannot represent falls back to JSON for that one frame. The same `platform.publishWire` / `registerWireCodec` mechanism documented under the cursor plugin powers it.
-
-**Measured:** In the 2026-08-02 live-compression sample, 50-entry presence
-state/heartbeat frames were 5.9-6.9% smaller with the shared compressor and
-11.9-12.9% smaller with dedicated compressors. A 500-entry heartbeat was
-0.8-2.4% smaller. A one-entry diff was 35.6% smaller with the shared compressor
-but 5.4% larger with dedicated context takeover, so no blanket reduction is
-claimed for every presence frame.
-
-**Conditions:** Live local uWS plus a `ws` client negotiating
-permessage-deflate; TCP bytes per frame and the runner's fixed roster corpus, on
-Node 24.13.1, Windows 10.0.26200, and an AMD Ryzen 9 9950X3D. Proxy, TLS,
-payload, and compression history can change the result.
-
-**Reproduce:** Run `node bench/ws-compression-ab.mjs` and preserve every mode,
-including rows where binary is larger.
-
-Use it on the client:
-
-```svelte
-<!-- src/routes/room/+page.svelte -->
-<script>
-  import { on } from 'svelte-adapter-uws/client';
-  import { presence } from 'svelte-adapter-uws/plugins/presence/client';
-
-  const messages = on('room');
-  const users = presence('room');
-</script>
-
-<aside>
-  <h3>{$users.length} online</h3>
-  {#each $users as user (user.id)}
-    <span>{user.name}</span>
-  {/each}
-</aside>
-```
-
-Use `presence.list()` in load functions for SSR:
-
-```js
-// +page.server.js
-import { presence } from "$lib/server/presence";
-
-export async function load() {
-  return { users: presence.list("room"), online: presence.count("room") };
-}
-```
+See [Binary wire mode](./docs/plugins.md#binary-wire-mode).
 
 #### Server API
 
-```js
-import { createPresence } from "svelte-adapter-uws/plugins/presence";
-
-const presence = createPresence({
-  key: "id", // field for multi-tab dedup (default: 'id')
-  // Explicit public-field allowlist; omit `select` to publish only a safe key.
-  select: (userData) => ({ id: userData.id, name: userData.name }),
-  heartbeat: 30_000, // broadcast every 30s (default: 30000; 0 disables it - pair with client maxAge: 0)
-});
-
-presence.hooks; // ready-made { subscribe, unsubscribe, close } hooks
-presence.join(ws, topic, platform); // add user to topic (call from subscribe hook)
-presence.leave(ws, platform); // remove from all topics (call from close hook)
-presence.sync(ws, topic, platform); // send snapshot without joining (for observers)
-presence.list(topic); // current user data array
-presence.count(topic); // unique user count
-presence.flushDiffs(); // drain buffered diff publishes synchronously
-presence.clear(); // reset everything (stops heartbeat timer)
-```
+See [Server API](./docs/plugins.md#server-api-1).
 
 #### Wire format
 
-The plugin emits three frame types on the `__presence:{topic}` channel:
-
-- `{event: 'state', data: {[key]: meta}}` - full snapshot, sent to a single connection on join or sync.
-- `{event: 'diff', data: {joins: {[key]: meta}, leaves: {[key]: meta}}}` - changes, broadcast to all subscribers of the topic.
-- `{event: 'heartbeat', data: {[key]: meta}}` - periodic full-roster refresh, broadcast every `heartbeat` ms (30 s default). Carries a `{userKey: data}` map so a client whose entry aged out of its local `maxAge` sweep can re-add it from the heartbeat alone, without waiting for the next `diff`.
-
-Diffs are buffered in a microtask queue: multiple joins / leaves in the same tick collapse into one diff frame. Within a diff, `leaves` are applied first then `joins`, so an update (same key in both) ends with the user present using the new data. If a key cycles join then leave in the same tick, the diff carries only the latest op (`leave` wins).
-
-The Redis-backed variant in the [extensions](https://github.com/lanteanio/svelte-adapter-uws-extensions) package emits the same three frame shapes, so the same client bundle works against either backend.
+See [Wire format](./docs/plugins.md#wire-format).
 
 #### Client API
 
-```js
-import { presence } from "svelte-adapter-uws/plugins/presence/client";
-
-const users = presence("room");
-// $users = [{ id: '1', name: 'Alice' }, { id: '2', name: 'Bob' }]
-```
-
-The client store defaults to a 90 s `maxAge` sweep: entries that haven't been refreshed by a heartbeat or `diff` / `state` inside the window are removed from the local map. With the server's 30 s default heartbeat, still-present users are refreshed three times per window and never flicker; ghost entries left over by silent server-side cleanup (cluster mass-disconnect, ungraceful client close) clear within one sweep window.
-
-For admin / audit views that want unbounded retention ("show every user who ever touched this topic"), opt out with `maxAge: 0`:
-
-```js
-const everyoneEver = presence("room", { maxAge: 0 });
-```
-
-To customize the window, set `maxAge` and the matching server `heartbeat` together (rule of thumb: heartbeat is one-third of `maxAge` or less, so a still-present user gets at least two refreshes per sweep window). They are one mechanism split across the two sides, which is why `heartbeat: 0` is only half a decision: presence diffs carry no sequence, so the heartbeat is the only thing that re-establishes a roster mid-session. Turn it off and a missed `join` or `leave` diverges silently until the client rejoins - and a client still on the default sweep empties its roster roughly 135 s after the last diff even when nothing was dropped, since the sweep has no counterpart that restores an entry. Complete the opt-out with `maxAge: 0` on every client (`createPresence` warns once when it sees `heartbeat: 0`), and accept that a dropped diff is then permanent:
-
-```js
-// Server: heartbeat every 60s
-const presence = createPresence({ key: "id", heartbeat: 60_000 });
-
-// Client: entries expire after 180s without a heartbeat refresh
-const users = presence("room", { maxAge: 180_000 });
-```
+See [Client API](./docs/plugins.md#client-api-1).
 
 #### How multi-tab dedup works
 
-If user "Alice" (key `id: '1'`) has three browser tabs open, `presence.join()` is called three times with the same key. The plugin ref-counts connections per key: Alice appears once in the list. When she closes two tabs, she stays present. Only when the last tab closes does the plugin broadcast a `leave` event.
-
-If Alice's data changes between connections (for example she updates her avatar in one session and opens a fresh tab), `join()` detects the difference and broadcasts an `updated` event so other clients immediately see the new data. The `updated` event has the same shape as `join`: `{ key, data }`.
-
-If no `key` field is found in the selected data (e.g. no auth), each connection is tracked separately.
-
-The dedup key is read from the data the `select` callback returned, so a field the projection drops cannot dedup. The default `select` denylist covers the `key` field too, deliberately: the resolved key is broadcast as the roster key in every frame, so it must never be a secret. Naming a credential-shaped dedup key (`key: 'sessionId'`, `key: 'apiKey'`) logs a warning at startup and falls back to per-connection entries rather than publishing the value. Dedup on a non-secret identifier such as a user id, or pass an explicit `select` that returns the field if it genuinely is one.
+See [How multi-tab dedup works](./docs/plugins.md#how-multi-tab-dedup-works).
 
 #### Field-level updates and transient fields
 
-`presence.update(ws, topic, fields, platform)` sets dynamic fields on the present user as a field-level delta - only fields whose value actually changed are merged into the user and broadcast in the next `diff` under `updates[key]`. A typing toggle sends `{ typing: true }`, not the whole user object. The update applies to the user (per dedup key), so any of a multi-tab user's connections may call it and every observer sees one change. A connection that is not present on the topic, or an update where nothing changed, is a no-op.
-
-Updates are bounded and identity-safe: a fields blob over `maxFieldsBytes` (default 8 KB, same shape as the cursor plugin's `maxDataBytes`) is dropped, a user's durable fields may not exceed the cumulative `maxTotalFieldsBytes` budget (default 64 KB - durable fields ride every future snapshot and heartbeat), and one connection may hold at most `maxTopicsPerConnection` presence memberships (default 100), which bounds the cross-topic multiplier. Topic-wide diffs are coalesced behind `topicThrottle` (default 16 ms); pass `0` only when the old next-tick latency is worth giving up the default rate bound. Server-reserved field names (the dedup key field, `id`, `role`, `__`-prefixed, `constructor`/`prototype`, credential-shaped names) are stripped so a client cannot overwrite the server-selected identity its peers see. The identity-key guard compares names after lowercasing and removing everything except ASCII letters and digits. When the configured key has an empty result, such as `key: '用户'`, only its exact spelling is reserved by that rule; unrelated Unicode or punctuation names remain eligible for updates, subject to the other guards. Pass `clientUpdateFields: ['typing', 'selection']` to accept only an explicit allowlist (which is also the escape hatch for deliberately letting clients write a reserved name).
-
-```js
-// server
-presence.update(ws, "room", { typing: true }, platform);
-```
-
-```svelte
-<script>
-  // client: the field is merged into the existing user object
-  import { presence } from 'svelte-adapter-uws/plugins/presence/client';
-
-  const users = presence('room');
-</script>
-
-{#each $users as u (u.id)}
-  <span>{u.name}{#if u.typing} is typing...{/if}</span>
-{/each}
-```
-
-A browser can push its own fields directly with `presenceUpdate(topic, fields)` from the presence client - no out-of-band RPC. It sends a `presence-update` frame that the server routes to the same `update()`. The connection must already be present on the topic (subscribed), so a push from a non-member is a silent no-op; whether a field is durable or transient is decided by the server config, not the caller.
-
-```svelte
-<script>
-  import { presence, presenceUpdate } from 'svelte-adapter-uws/plugins/presence/client';
-
-  const users = presence('doc-1');
-  // Toggle a transient typing flag as the user types.
-  function onInput() { presenceUpdate('doc-1', { typing: true }); }
-</script>
-```
-
-Fields named in the `transient` option are broadcast live to the subscribers connected at the moment they change, but are **excluded from the `state` snapshot and the heartbeat roster**. So a (re)joining or swept-then-readded client never inherits a possibly-stale transient value - a disconnected typer leaves no stuck indicator. Identity fields (from `select`) and durable `update()` fields not listed in `transient` ride the snapshot normally.
-
-```js
-const presence = createPresence({
-  key: "id",
-  select: (ud) => ({ id: ud.id, name: ud.name }),
-  transient: ["typing", "selection"], // live-only; never in the snapshot
-});
-```
-
-The wire stays additive: a deployment that never calls `update()` sends the exact `{ joins, leaves }` diff as before, and an old client ignores the `updates` field. (The field-level `updates` map rides the JSON form; pure join/leave diffs keep the binary wire.)
+See [Field-level updates and transient fields](./docs/plugins.md#field-level-updates-and-transient-fields).
 
 #### Limitations
 
-- **In-memory only.** Same as replay - server restart clears presence. On restart, clients reconnect and re-subscribe, so the list rebuilds within seconds.
-- **Single-worker only.** Each worker tracks its own presence. In clustered mode, the list reflects only the local worker's connections.
-- **Requires subscription.** The client must subscribe to the topic (via `on()`, `crud()`, etc.) for the server's `subscribe` hook to fire. `presence('room')` alone shows you the list but doesn't register you as present unless you're also subscribed to `room`.
+See [Limitations](./docs/plugins.md#limitations-3).
 
 ### Typed channels
 
-Define message schemas per topic so event names and data shapes are validated at publish time. Catches typos and shape mismatches before they reach the wire - instead of silently sending garbage that the client ignores.
-
-> **Authorization:** typed channels validate **shape**, not **identity**. A schema check that the payload has `{id, text, done}` does not prove the caller is allowed to publish on this channel. Gate the publish in your handler before invoking the channel. See [Authorization model](#authorization-model).
+`svelte-adapter-uws/plugins/channels`, `svelte-adapter-uws/plugins/channels/client`: see [Typed channels](./docs/plugins.md#typed-channels).
 
 #### Setup
 
-```js
-// src/lib/server/channels.js
-import { createChannel } from "svelte-adapter-uws/plugins/channels";
-
-export const todos = createChannel("todos", {
-  created: (d) => ({ id: d.id, text: d.text, done: d.done }),
-  updated: (d) => ({ id: d.id, text: d.text, done: d.done }),
-  deleted: (d) => ({ id: d.id }),
-});
-```
-
-Each event maps to a validator function. The function receives the raw data and returns the validated (and optionally transformed) output. Throw to reject.
-
-With Zod (or any library that exposes `.parse()`):
-
-```js
-import { z } from "zod";
-import { createChannel } from "svelte-adapter-uws/plugins/channels";
-
-const Todo = z.object({ id: z.string(), text: z.string(), done: z.boolean() });
-
-export const todos = createChannel("todos", {
-  created: Todo,
-  updated: Todo,
-  deleted: z.object({ id: z.string() }),
-});
-```
+See [Setup](./docs/plugins.md#setup-4).
 
 #### Server API
 
-```js
-import { todos } from "$lib/server/channels";
-
-// In a form action or API route:
-export async function POST({ request, platform }) {
-  const data = await request.json();
-  const todo = await db.save(data);
-
-  todos.publish(platform, "created", todo); // validates, then publishes
-  todos.publish(platform, "typo", todo); // throws: unknown event "typo"
-  todos.publish(platform, "created", {}); // throws: validation failed (if validator rejects)
-}
-```
-
-| Method                                    | Description                               |
-| ----------------------------------------- | ----------------------------------------- |
-| `channel.publish(platform, event, data)`  | Validate and broadcast to all subscribers |
-| `channel.send(platform, ws, event, data)` | Validate and send to a single connection  |
-| `channel.topic`                           | The topic string                          |
-| `channel.events`                          | Array of valid event names                |
-
-Validators can strip private fields before publishing. If your validator returns `{ id, text }` but the input had `{ id, text, secret }`, only `id` and `text` reach clients.
+See [Server API](./docs/plugins.md#server-api-2).
 
 #### Client API
 
-The client wrapper is optional - it catches event name typos on the receiving side too.
-
-```svelte
-<script>
-  import { channel } from 'svelte-adapter-uws/plugins/channels/client';
-
-  const todos = channel('todos', ['created', 'updated', 'deleted']);
-
-  const all     = todos.on();          // all events (same as on('todos'))
-  const created = todos.on('created'); // filtered  (same as on('todos', 'created'))
-  const typo    = todos.on('craeted'); // throws Error immediately
-</script>
-```
-
-The `events` array is optional. Without it, `.on()` works exactly like the regular `on()` with the topic pre-filled - no validation, just convenience.
-
-You can still use `crud()`, `lookup()`, `latest()`, etc. directly with the topic string. The client channel is purely additive.
+See [Client API](./docs/plugins.md#client-api-2).
 
 #### Limitations
 
-- **Runtime only.** The validation happens at publish/send time, not at compile time. TypeScript generics give you autocomplete for event names, but data shape checking is runtime.
-- **No dependency on Zod.** The plugin accepts any validator function or any object with a `.parse()` method. You bring your own validation library (or use plain functions).
+See [Limitations](./docs/plugins.md#limitations-4).
 
 ### Throttle/debounce
 
-Per-topic publish rate limiting. Wraps `platform.publish()` to coalesce rapid-fire updates (mouse position, typing indicators, live metrics). Sends the latest value at most once per interval. No timers to manage yourself.
-
-Two modes:
-
-- **`throttle(ms)`** - sends immediately on first call (leading edge), then at most once per interval (trailing edge). Latest value wins within each interval.
-- **`debounce(ms)`** - waits until no calls for the full interval, then sends the latest value. Each new call resets the timer.
-
-> **Authorization:** throttle/debounce shape outbound publish rate, nothing else. The plugin does not check who is publishing or whether they are allowed to. Gate the publish in your handler. See [Authorization model](#authorization-model).
+`svelte-adapter-uws/plugins/throttle`: see [Throttle/debounce](./docs/plugins.md#throttledebounce).
 
 #### Setup
 
-```js
-import { throttle, debounce } from "svelte-adapter-uws/plugins/throttle";
-
-const mouse = throttle(50); // at most once per 50ms per topic
-const search = debounce(300); // wait for 300ms of silence
-
-// Both factories accept an optional second argument with a `maxTopics`
-// cap on the active topic registry (default 1_000_000). When the cap is
-// reached, the oldest insertion-order topic is flushed (its pending
-// value publishes immediately) and dropped before the new topic is
-// inserted. Lower the cap if you want louder feedback when topic
-// cardinality runs away.
-const positions = throttle(50, { maxTopics: 10_000 });
-```
+See [Setup](./docs/plugins.md#setup-5).
 
 #### Usage
 
-```js
-// In hooks.ws.js
-import { mouse, search } from "$lib/server/rate-limiters";
-
-export function message(ws, { data, platform }) {
-  const msg = JSON.parse(Buffer.from(data).toString());
-
-  if (msg.type === "cursor") {
-    // 60 mouse moves/sec from 20 users = 1200 publishes/sec
-    // With throttle(50), each topic publishes at most 20/sec
-    mouse.publish(platform, "cursors", "move", {
-      userId: ws.getUserData().id,
-      x: msg.x,
-      y: msg.y,
-    });
-  }
-
-  if (msg.type === "search") {
-    // User types fast - only publish when they pause
-    search.publish(platform, "search-results", "query", { q: msg.q });
-  }
-}
-```
-
-Rate limiting is per-topic. If you call `mouse.publish()` for topics `'room-a'` and `'room-b'`, each topic has its own independent timer.
+See [Usage](./docs/plugins.md#usage-2).
 
 #### API
 
-| Method                                          | Description                                    |
-| ----------------------------------------------- | ---------------------------------------------- |
-| `limiter.publish(platform, topic, event, data)` | Publish with rate limiting                     |
-| `limiter.flush()`                               | Send all pending immediately, clear all timers |
-| `limiter.flush(topic)`                          | Send pending for one topic                     |
-| `limiter.cancel()`                              | Discard all pending, clear all timers          |
-| `limiter.cancel(topic)`                         | Discard pending for one topic                  |
-| `limiter.interval`                              | The configured interval in ms                  |
+See [API](./docs/plugins.md#api-2).
 
 #### How throttle works
 
-```
-t=0    publish({x:0})  --> sends immediately (leading edge)
-t=10   publish({x:1})  --> stored (latest)
-t=30   publish({x:2})  --> stored (overwrites x:1)
-t=50   [timer fires]   --> sends {x:2} (trailing edge)
-t=60   publish({x:3})  --> stored
-t=100  [timer fires]   --> sends {x:3}
-t=150  [timer fires]   --> nothing pending, goes idle
-t=200  publish({x:4})  --> sends immediately (new leading edge)
-```
+See [How throttle works](./docs/plugins.md#how-throttle-works).
 
 #### How debounce works
 
-```
-t=0    publish({q:"h"})      --> stored, timer starts
-t=80   publish({q:"he"})     --> stored, timer resets
-t=160  publish({q:"hel"})    --> stored, timer resets
-t=260  [timer fires, 100ms]  --> sends {q:"hel"}
-```
+See [How debounce works](./docs/plugins.md#how-debounce-works).
 
 #### Limitations
 
-- **Server-side only.** No client component - the client receives messages at the throttled rate naturally.
-- **Latest value only.** Intermediate values within an interval are discarded, not queued. If you need every message delivered, don't throttle.
-- **Timer-based.** Uses `setTimeout` internally. Precision depends on Node.js event loop load (typically < 1ms drift).
+See [Limitations](./docs/plugins.md#limitations-5).
 
 ### Rate limiting
 
-Fixed-window rate limiter for inbound WebSocket messages. Protects against spam, abuse, and runaway clients. Supports per-IP, per-connection, or custom key extraction, with optional auto-ban when a bucket is exhausted.
-
-The allowance refills in full at each interval boundary (fixed window, not token bucket): a client can fire a full window of messages at the end of one interval and another full window at the start of the next - up to 2x `points` inside a short seam. If burst smoothness matters, prefer a smaller `points` / `interval` pair with the same average rate (e.g. `points: 5, interval: 500` instead of `points: 10, interval: 1000`).
-
-Different from throttle - throttle shapes **outbound** publish rate, rate limiting protects **inbound** against abuse.
-
-> **Authorization:** rate limiting is anti-abuse, not authorization. A bucket-exhaustion check answers "is this caller flooding?", not "is this caller allowed?". Identity-based access checks (role, ownership, tenant) still live in your handler. The two layers compose: gate auth first, then meter. See [Authorization model](#authorization-model).
+`svelte-adapter-uws/plugins/ratelimit`: see [Rate limiting](./docs/plugins.md#rate-limiting).
 
 #### Setup
 
-```js
-// src/lib/server/ratelimit.js
-import { createRateLimit } from "svelte-adapter-uws/plugins/ratelimit";
-
-export const limiter = createRateLimit({
-  points: 10, // 10 messages
-  interval: 1000, // per second
-  blockDuration: 30000, // auto-ban for 30s when exhausted
-});
-```
+See [Setup](./docs/plugins.md#setup-6).
 
 #### Usage
 
-```js
-// src/hooks.ws.js
-import { limiter } from "$lib/server/ratelimit";
-
-export function message(ws, { data, platform }) {
-  const { allowed, remaining, resetMs } = limiter.consume(ws);
-  if (!allowed) return; // drop the message
-
-  // ... handle message normally
-}
-```
+See [Usage](./docs/plugins.md#usage-3).
 
 #### API
 
-| Method                        | Description                                                                                                                                                                                                                                                                                   |
-| ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `limiter.consume(ws, cost?)`  | Deduct tokens (cost must be >= 0, defaults to 1), returns `{ allowed, remaining, resetMs }`                                                                                                                                                                                                   |
-| `limiter.reset(key)`          | Clear the bucket for a key                                                                                                                                                                                                                                                                    |
-| `limiter.ban(key, duration?)` | Manually ban a key. Banning a key the limiter has not seen is an insert, so at `maxBuckets` it evicts another key's bucket - an app that bans ids supplied by the traffic it is defending against therefore lets that traffic force one eviction of another client's rate-limit state per ban |
-| `limiter.unban(key)`          | Remove a ban (the window counter is untouched)                                                                                                                                                                                                                                                |
-| `limiter.clear()`             | Reset all state                                                                                                                                                                                                                                                                               |
-
-`reset`, `ban`, `unban` and `clear` take an optional trailing tenant id when a `tenant` resolver is configured, so a tenant's calls touch only that tenant's buckets.
+See [API](./docs/plugins.md#api-3).
 
 #### Options
 
-| Option           | Default     | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| ---------------- | ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `points`         | _required_  | Tokens per interval (positive integer)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `interval`       | _required_  | Refill interval in ms                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| `blockDuration`  | `0`         | Auto-ban duration in ms when exhausted (0 = no auto-ban)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| `keyBy`          | `'ip'`      | `'ip'`, `'connection'`, or `(ws) => string`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| `tenant`         | -           | `(ws) => id \| null`, an optional per-connection tenant resolver. When set, the bucket key is scoped by the returned id so two tenants sharing an IP, connection or custom key get independent buckets. Return `null`/`undefined` for an unscoped connection. When omitted, the limiter reads the tenant id the adapter resolved from the handler module's `attribution` export; with neither, the deployment stays byte-identical single-tenant                                                                                                                                             |
-| `budget`         | `'principal'` | What one bucket's allowance covers inside a tenant's namespace: `'principal'` gives each resolved key its own bucket; `'tenant'` keys the bucket by the tenant id alone, so all of a tenant's principals draw from one shared allowance. Under `'tenant'`, a connection with no tenant id (no `tenant` resolver and no adapter attribution) throws from `consume` - a shared bucket for every id-less connection would be one global bucket, which is not what the option means                                                                                                            |
-| `maxBuckets`     | `1_000_000` | Hard cap on retained buckets. The lazy expired-entry sweep runs first; the hard cap protects against sustained DDoS where every entry is unexpired. At the cap an insert evicts the least active bucket of a sample, where activity is the allowance drawn across the current window and the one before it. A bucket serving a ban is taken only when every sampled candidate is banned, and then it is the most recently placed ban of that sample - so the oldest ban in the map is never the one evicted, but a newer one can be, since the choice sees a sample rather than the whole map |
-| `evictionSample` | `16`        | How many buckets an eviction inspects before choosing its victim. The whole map is inspected when it holds fewer entries than this                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| `onEvict`        | -           | `({ key, banned }) => void`, called once per eviction, after the call that triggered it has finished deciding. `key` is the stored bucket key (`tenantId + '\0' + key` when `tenant` is set). `banned: true` means every sampled candidate was still serving a ban, so enforcement state had to be dropped - alert on it: the cap is too small for the number of bans in flight                                                                                                                                                                                                               |
-
-With `keyBy: 'ip'` (default), the limiter reads `userData.remoteAddress`, `.ip`, or `.address`. With `keyBy: 'connection'`, each WebSocket gets its own bucket. Pass a function for custom grouping (e.g. by user ID or room).
+See [Options](./docs/plugins.md#options-1).
 
 #### Attribution and tenant fair-share
 
-The handler module (the one exporting `upgrade`/`open`/`message`/`close`) may also export `attribution(user)`, where `user` is `ws.getUserData()` - the identity your `upgrade` hook established, never the wire. The adapter resolves it once per connection at open, before your `open` hook, validates each present field (`tenantId`, `principalId`, `entitlement`; each `[a-zA-Z0-9_-]`, at most 64 chars), freezes the result, and stores it for the connection's life; read it anywhere with `attribution(ws)` from `svelte-adapter-uws/connection`. A throwing or invalid resolver refuses the connection at open (close `1008`, one logged [`ADAPTER-ERR-ATTRIBUTION`](./docs/errors.md#adapter-err-attribution) line) rather than silently admitting it unattributed; returning `null` means unattributed and is always fine.
-
-```js
-// src/hooks.ws.js - runs once per connection at open, over the userData
-// your upgrade hook returned.
-export function attribution(user) {
-  return { tenantId: user.orgId, principalId: user.userId };
-}
-```
-
-The limiter then distinguishes two kinds of scoping. **Namespace** scoping (any tenant source) keeps tenants' buckets and admin ops apart - but a tenant with many principals still gets many buckets. **Budget** scoping (`budget: 'tenant'`) additionally makes all of a tenant's principals draw from one shared allowance, so a tenant cannot outgrow its share by adding connections. Which layer owns the namespace and the budget for every abuse-relevant surface (this plugin, message admission, the Redis limiters, realtime's per-ctx limits, backpressure) is contracted in [docs/tenancy.md](./docs/tenancy.md).
-
-**Eviction is not a reset, and it is not a ban amnesty.** At `maxBuckets` an insert reclaims a slot from the least active bucket of a rotating sample, measured over the current window and the one before it. A bucket serving a ban is taken only when every sampled candidate is banned, and then it is the most recently placed ban of that sample. The rule is sample-local - an eviction inspects `evictionSample` buckets, not the whole map - so read what it guarantees at the far end: the ban placed longest ago is never the victim, and a flood minting identities, which can only add newer bans, cannot clear the oldest ban in the map (that needs an eviction able to compare two entries, so `evictionSample: 1` or a one-bucket cap simply takes the entry it lands on). It is not a promise that a ban always survives. A saturated map has to drop one ban to admit any new key, the one it drops is only the newest of the buckets that eviction walked, and traffic that first fills the map with its own bans can then have a ban placed after those churned out. Every such drop is reported through `onEvict` with `banned: true`, and sizing `maxBuckets` above the number of bans you expect in flight is what actually keeps enforcement intact.
+See [Attribution and tenant fair-share](./docs/plugins.md#attribution-and-tenant-fair-share).
 
 #### Limitations
 
-- **Server-side only.** No client component needed.
-- **In-memory.** Buckets live in the process. In cluster mode, each worker has independent rate limits (acceptable for most apps - abusers hit the same worker via the acceptor).
-- **Lazy cleanup.** Expired buckets are swept when the internal map exceeds 1000 entries.
-- **Fixed-window seam burst.** Refills happen in full at each interval boundary, so up to 2x `points` can pass inside a short seam across a boundary (e.g. 9 accepted messages in ~1s at `points: 5, interval: 1000`). The adapter core's upgrade limiter uses a sliding window to avoid this; this plugin keeps the simpler fixed-window model.
+See [Limitations](./docs/plugins.md#limitations-6).
 
 ### Cursor (ephemeral state)
 
-Lightweight fire-and-forget broadcasting for transient state - mouse cursors, text selections, drag positions, drawing strokes. Built-in throttle with trailing edge ensures the final position always arrives. Auto-cleanup on disconnect.
-
-> **Authorization:** the cursor plugin broadcasts whatever the caller publishes to whoever is subscribed to the topic. It does not gate topic-subscribe or topic-publish. The `select` callback chooses which fields of the publisher's userData to attach to the broadcast - it does not authorize. If a cursor topic should be limited (e.g. `doc:42` -> only doc-42 collaborators), enforce that in your subscribe/publish handler. See [Authorization model](#authorization-model).
+`svelte-adapter-uws/plugins/cursor`, `svelte-adapter-uws/plugins/cursor/client`: see [Cursor (ephemeral state)](./docs/plugins.md#cursor-ephemeral-state).
 
 #### Setup
 
-```js
-// src/lib/server/cursors.js
-import { createCursor } from "svelte-adapter-uws/plugins/cursor";
-
-export const cursors = createCursor({
-  throttle: 16, // per-cursor: at most one broadcast per 16ms (~60 Hz)
-  topicThrottle: 16, // per-topic: coalesce all movers into one frame per 16ms
-  select: (userData) => ({
-    id: userData.id,
-    name: userData.name,
-    color: userData.color,
-  }),
-  // maxConnections: 1_000_000 (default) - hard cap on tracked connections
-  // maxTopics:      1_000_000 (default) - hard cap on active topic registry
-});
-```
-
-Without `select`, cursor broadcasts attach only an own `id` whose value is a
-string or finite number. Names, colors, avatars, roles, and other metadata are
-omitted. Add an explicit selector for the public display fields your cursor UI
-needs. As with presence, an explicit selector is the application's policy
-override and its result is not redacted.
-
-Both `throttle` and `topicThrottle` default to 16 ms (~60 Hz). For a 120 Hz demo, halve them to 8. To disable per-topic coalescing entirely (every broadcast goes straight out), pass `topicThrottle: 0`. The two cap options bound internal Maps that grow with client behaviour. Eviction at cap drops the oldest insertion-order entry; for `maxTopics` the dropped topic's pending timers (per-cursor and topic-coalesce) are cleared first.
-
-`topicThrottle` is the bandwidth lever for crowded rooms: rather than fan out one frame per cursor per tick, the server emits one `bulk` array per topic per window carrying every cursor that moved in that window. Bandwidth per peer scales with active-mover count, not with mover-count times per-mover rate.
+See [Setup](./docs/plugins.md#setup-7).
 
 #### Cutting cursor volume (opt-in reducers)
 
-`topicThrottle` shrinks each frame; three opt-in reducers cut volume further - one at ingest, two at fan-out:
-
-```js
-export const cursors = createCursor({
-  minMove: 1, // jitter filter: drop a move smaller than 1 unit (here: exact repeats)
-  viewport: true, // viewport culling, defaults (shorthand for { enabled: true })
-  backpressure: true, // backpressure drop, default 1 MiB cap
-  // viewport: { enabled: true, padding: 256, cell: 256 } to tune
-  // backpressure: { enabled: true, maxBufferedBytes: 1024 * 1024 } to tune
-  // position: (data) => ({ x: data.x, y: data.y }) if coords are nested elsewhere
-});
-```
-
-All three default off and are independent. `viewport: true` / `backpressure: true` are shorthand for `{ enabled: true }`; setting a tuning key (`padding`, `cell`, `maxBufferedBytes`) without `enabled` throws rather than silently doing nothing.
-
-**Jitter filter (`minMove`)** drops a cursor move at ingest - before it reaches the flush - when it hasn't moved at least `minMove` (Chebyshev distance, in the units `position` returns) from the **last broadcast** position, so a burst of wobble around a point is never fanned out. When movement then stops, a debounced settle delivers the final resting position once - even if it is within `minMove` of the last broadcast - so a still cursor is never left stranded at a stale point (an exact repeat stays dropped: the settle sends nothing when the rest position is unchanged). It is off by default (`0`); for integer-pixel cursor data `minMove: 1` drops exact-repeat frames at no visual cost, and `2`-`4` suppresses sub-pixel wobble from high-DPI input. Pick the value for your coordinate scale (1 board unit can be many on-screen pixels when zoomed in), which is why there is no default. A dropped frame is still kept as the latest value, so `list()` / `snapshot()` (SSR, late joiners) see the true current position.
-
-**Viewport culling** pairs with the client's `cursor(topic, { viewport })` (see Client usage below). A subscriber that reports its visible region receives only the cursors moving inside it (widened by `padding`, in board units, so a cursor just off-screen is already present when the user pans toward it; the overscan grows with `1 / zoom` when zoomed out). A subscriber that never reports a viewport is treated as **whole-board and is never culled** - culling is opt-in per subscriber and can never blank a board. The traffic reduction is the workload's actual in-view subset, so measure it with `cursors.stats().culledEntriesDropped` rather than assuming a multiplier. `position` returning `null` (or throwing) opts a single frame out of culling - it is delivered to everyone - so a coordinate-less frame is never culled to nothing.
-
-> **Coordinate space.** The reported viewport rect and your `move()` data must be in the **same** space - the board's. A scroll container reports `{ x: scrollLeft, y: scrollTop, w: clientWidth, h: clientHeight }` (board coordinates), so a `move()` that sends raw `e.clientX/clientY` (screen coordinates) will be culled away as soon as the user scrolls. Send board coordinates: `move('board', { x: e.clientX + board.scrollLeft, y: e.clientY + board.scrollTop })`, or report a screen-space rect if you send screen coordinates. Getting this wrong is the one way culling can hide cursors.
-
-**Backpressure** reads each subscriber's queued bytes (`platform.bufferedAmount`) and skips one whose queue exceeds `maxBufferedBytes` for the current flush. Cursors are latest-value, so a skipped subscriber catches up on the next flush with the latest coalesced positions - it renders one cadence later, never a backlog - and a stalled consumer's write queue can never exceed the cap plus one flush of cursor bytes. It is independent of culling: enable it alone to get the memory bound without viewport reporting.
-
-The two fan-out reducers (culling and backpressure) use a per-subscriber walk (`O(connections)` per flush), so enable them on high-fan-out topics; the jitter filter has no such cost (it drops at ingest). Culling pays for the walk lazily: a viewport-enabled topic stays on the shared C++ fan-out until at least one of its subscribers reports a viewport, avoiding that per-subscriber walk on topics whose clients never report. These two also assume a non-zero `topicThrottle` (the default) - with `topicThrottle: 0` every individual update triggers a full walk, defeating the coalescing the walk relies on.
-
-**Is it working?** `cursors.stats()` exposes `viewportsReported`, `perSubscriberFlushes`, `bpSkips`, `culledEntriesDropped`, and `jitterDropped` (moves the `minMove` filter dropped at ingest; `0` unless `minMove > 0`). If culling seems to do nothing, read them in order: `viewportsReported === 0` means no client is reporting a viewport (you forgot `cursor(topic, { viewport })`, or the element is unmounted); `viewportsReported > 0` but `culledEntriesDropped === 0` means clients report but nothing is being culled - usually a coordinate-space mismatch (see above) or a `position` extractor returning `null` for your data shape. `remove` (a cursor leaving) is always broadcast to everyone, so a departing cursor is never stuck on a culled screen.
+See [Cutting cursor volume (opt-in reducers)](./docs/plugins.md#cutting-cursor-volume-opt-in-reducers).
 
 #### Wire shape
 
-Positions live on the `update` / `bulk` channel; user metadata lives on the `catalog` / `join` channel. The split keeps repeated position frames free of the user object (name, color, avatar, etc.), which flows only when a user first appears.
-
-| Event     | Payload              | Sent by                                                  |
-| --------- | -------------------- | -------------------------------------------------------- |
-| `catalog` | `[{key, user}, ...]` | `snapshot()` - initial roster to a single new subscriber |
-| `join`    | `{key, user}`        | first `update()` on a (ws, topic) pair                   |
-| `update`  | `{key, data}`        | single-mover position frame                              |
-| `bulk`    | `[{key, data}, ...]` | multi-mover coalesced position frame                     |
-| `remove`  | `{key}`              | `remove()` or `hooks.close`                              |
-
-The cluster-aware [extensions](https://github.com/lanteanio/svelte-adapter-uws-extensions) Redis-backed cursor speaks the same wire format, so the same client bundle works against either backend.
+See [Wire shape](./docs/plugins.md#wire-shape).
 
 #### Binary wire mode
 
-Cursor frames ride a compact **binary wire** by default. The events above are the same; on the wire they are encoded as a binary `0x03` frame instead of a JSON envelope whenever the client supports it. This is fully transparent: `cursor()` / `move()` are unchanged, the store still yields `Map<key, { user, data }>`, and the decode happens in the framework before your code sees the event.
-
-The binary wire forms, negotiated per connection by capability:
-
-- **Full-string keys (`cursor.protocol:2`, schema 1).** Every frame carries each cursor's key string. A 221-cursor coalesced `bulk` measured **82.9% smaller** than JSON with a **4.1x faster** decode.
-- **Short-id dictionary (`cursor.protocol:3`, schema 2), the default for capable clients.** Each cursor key is announced once, then referenced by a 1-2 byte per-connection id, so the key bytes leave the wire after the first frame and the decoder resolves the id from a cached map - **no per-entry string decode**. For realistic clustered keys this lands a warm `bulk` at **88.7% smaller than JSON** with a **14.6x faster decode than `JSON.parse`** (3.6x the full-string wire's in-process 4.1x). No `JSON.parse` on the cursor receive path at all.
-- **Temporally-streamed positions (`cursor.protocol:5`, schema 4), for smoothing clients.** On top of the stamped dictionary wire (`cursor.protocol:4`, schema 3 - see the interpolation section below), each cursor's position is bit-packed against that cursor's _previous_ sample instead of sent as two raw float32s: whole-pixel drift costs a few bits per axis, fractional drift a couple of bytes. The streamed value is the float32-narrowed position, so a client decodes exactly what the float32 wire would have delivered - the precision contract never changes across versions, only the bytes drop. Advertised automatically by smoothing cursor pipelines; the per-cursor stream state is per-connection, cleared by that cursor's `remove`, and reset on reconnect.
-
-**Measured:** For the 221-entry in-process-key corpus, the full-string frame was
-82.9% smaller than JSON and decoded 4.1x faster. The warm short-id frame was
-86.0% smaller and decoded 18.2x faster than JSON. With realistic clustered
-keys, the warm short-id frame was 88.7% smaller and decoded 14.6x faster.
-
-**Conditions:** Warmed CPU-only microbenchmark sampled on 2026-08-02 with Node
-24.13.1, Windows 10.0.26200, and an AMD Ryzen 9 9950X3D; seven rounds, fixed
-entry counts, random numeric positions, decode plus a complete result walk. It
-excludes sockets, compression, rendering, and dictionary warm-up.
-
-**Reproduce:** Run `node bench/micro-wire-decode.mjs`; cite the exact key corpus
-and schema row.
-
-- **Capability-gated wire selection.** **Guarantee:** From one publish, the server sends the dictionary form to a connection that advertised `cursor.protocol:3` in its `hello` frame, the full-string form to one that advertised only `cursor.protocol:2`, and the JSON envelope to one that advertised neither; the frame's 1-byte schema version identifies the form, and a frame with an unknown schema version is dropped rather than mis-decoded. **Requires:** The capability handshake on connect; a payload the codec declines rides the JSON fallback. This binds wire-form selection, not application semantics across releases. **Verified:** Run `npm exec vitest -- run test/wire-mode.test.js test/wire-dict.test.js test/wire-codec.test.js`.
-- **`binary: false` to disable, `dictionary: false` to keep the full-string wire.** `createCursor({ binary: false })` forces JSON for every client (e.g. to keep DevTools' WS inspector readable). `createCursor({ dictionary: false })` keeps binary but uses the full-string form for everyone, encoded once and fanned out to all subscribers. The dictionary is per-connection stateful, so each capable subscriber's frame is encoded independently; the full-string form encodes once but sends larger warm frames. Use `node bench/encode-crossover.mjs` with your subscriber count and key shape to choose between those CPU and byte costs. The wire format is the server's decision; the library reads no URL parameter and a client cannot force its own connection back to JSON.
-- **Positions are `float32`, keys are strings.** Fractional positions (e.g. `clientX - getBoundingClientRect().left`) are carried losslessly enough for cursors (sub-0.01 px at screen scale). Cursor `data` that is not exactly `{ x, y }` numeric - extra fields, non-numeric values - transparently falls back to JSON for that frame, so richer cursor payloads keep working.
-
-Writing your own high-throughput plugin? The same mechanism is available via `platform.publishWire(topic, event, data, wire)` / `platform.sendWire(...)` on the server (where `wire = { capability, schemaVersion, encode(event, data, state?), state? }` and `encode` returns a `Uint8Array` payload or `null` to fall back to JSON), plus `registerWireCodec(prefix, { capability, capabilities?, sink?, state?, decode })` from `svelte-adapter-uws/client` on the client. The optional `wire.state` slot gives the codec one object per connection (`onAttach(ws)` / `onDetach(ws, state)`) for a stateful wire like the cursor dictionary; the per-connection `state` is reset on reconnect. A codec marked `sink: true` applies each frame in place inside `decode` (e.g. into a local document replica that drives its own reactive surface) instead of returning a `{ event, data }` store event - its return is ignored and nothing is dispatched, so a frame that mutated local state never also fans out as a store update. When no connected client advertises the binary capability, `publishWire` takes the ordinary single JSON broadcast path used by `publish`.
+See [Binary wire mode](./docs/plugins.md#binary-wire-mode-1).
 
 #### Server usage
 
-Use the `hooks` helper for zero-config cursor handling. The `message` hook handles `cursor` and `cursor-snapshot` messages automatically, and `close` calls `remove()`. A snapshot first runs `platform.checkSubscribe` for the client-named base topic and, only when allowed, establishes the `__cursor:{topic}` tap. Later `cursor` and `cursor-viewport` frames require that tap and fail closed if membership cannot be queried. With `authorizeWireSubscribe` armed and no application authorization hook - and always under `'strict'`, which requires the server grant even when an application hook exists - grant the base topic server-side with `platform.subscribe` before the client requests its snapshot.
-
-```js
-// src/hooks.ws.js
-import { cursors } from "$lib/server/cursors";
-
-export function message(ws, ctx) {
-  if (cursors.hooks.message(ws, ctx)) return;
-  // handle other messages...
-}
-
-export const close = cursors.hooks.close;
-```
-
-For custom auth or topic filtering, handle the messages manually:
-
-```js
-export async function message(ws, { data, platform }) {
-  const msg = JSON.parse(Buffer.from(data).toString());
-  if (msg.type === "cursor") {
-    cursors.update(ws, msg.topic, { x: msg.x, y: msg.y }, platform);
-  }
-  if (msg.type === "cursor-snapshot") {
-    await cursors.snapshot(ws, msg.topic, platform);
-  }
-}
-
-export function close(ws, { platform }) {
-  cursors.remove(ws, platform);
-}
-```
+See [Server usage](./docs/plugins.md#server-usage).
 
 #### Client usage
 
-```svelte
-<script>
-  import { cursor, move } from 'svelte-adapter-uws/plugins/cursor/client';
-
-  const positions = cursor('canvas');
-
-  function onmousemove(e) {
-    move('canvas', { x: e.clientX, y: e.clientY });
-  }
-</script>
-
-<div on:mousemove={onmousemove}>
-  {#each [...$positions] as [key, { user, data }] (key)}
-    <div
-      class="cursor-dot"
-      style="left: {data.x}px; top: {data.y}px; background: {user.color}"
-    >
-      {user.name}
-    </div>
-  {/each}
-</div>
-```
-
-`move(topic, data)` is the recommended path for sending cursor updates. Calls are coalesced via `requestAnimationFrame` so even a 1000 Hz high-DPI mouse collapses to at most one send per repaint, matching the server-side `topicThrottle` default. Multi-topic callers do not clobber each other. No-op in non-browser environments.
-
-**Reporting a viewport (for cursor culling).** Pass a `viewport` source to `cursor(topic, { viewport })` and the store reports the visible region automatically - on scroll, resize, zoom, and even a late-bound element - while subscribed, sending a frame only when the rect actually changes. No manual `onscroll` / `ResizeObserver` wiring.
-
-```svelte
-<script>
-  import { cursor, move } from 'svelte-adapter-uws/plugins/cursor/client';
-  let board;
-  // Auto-reports board's visible region; omit `viewport` to see all cursors.
-  const cursors = cursor('board', { viewport: () => board });
-</script>
-
-<div bind:this={board}
-     onpointermove={(e) => move('board', { x: e.clientX + board.scrollLeft, y: e.clientY + board.scrollTop })}>
-  {#each [...$cursors] as [key, { user, data }] (key)}
-    <div class="cursor" style="left:{data.x}px; top:{data.y}px">{user.name}</div>
-  {/each}
-</div>
-```
-
-Note the `move()` data is in **board coordinates** (`clientX + scrollLeft`), matching the reported rect's space - see the coordinate-space note in [Viewport culling](#cutting-cursor-volume-opt-in-reducers). The `viewport` source can be a scroll-container element, an explicit `{ x, y, w, h, zoom? }` rect (virtualized canvas), or a getter returning either. For an advanced case the lower-level `reportViewport(topic, source)` is also exported.
-
-Reporting is **per-subscriber and opt-in**: a subscriber that never reports a viewport is treated as whole-board and is never culled, so this can never blank a board by accident. The server records the latest rect per `(subscriber, topic)`; turn on [viewport culling](#cutting-cursor-volume-opt-in-reducers) (`viewport: true`) so the server sends each reporter only the cursors inside its rect. On the server, `cursors.hooks.message` handles the `cursor-viewport` frame automatically alongside `cursor` and `cursor-snapshot`; `cursors.viewportFor(ws, topic)` reads the recorded rect (or `null` if the subscriber never reported one).
-
-The client store is a `Readable<Map<string, { user, data }>>`. The Map updates when cursors move, join, or disconnect. Internally the store merges the `catalog`/`join` stream (user metadata) with the `update`/`bulk` stream (positions); positions whose user has not yet been seen are withheld until the matching join arrives - they appear on the next render once the catalog catches up.
-
-**Which entry is mine?** The store's `self` readable carries this connection's own roster key (`null` until the server assigns one): the server sends it single-target as a `you` event in every snapshot reply and once before the connection's first `join` broadcast on the topic, so it is known as soon as the store syncs - or, for a connection that never snapshots, as soon as it first `move()`s. Compare it against the Map's keys to badge or skip the local user's own cursor:
-
-```svelte
-<script>
-  const cursors = cursor('board');
-  const me = cursors.self;
-</script>
-
-{#each [...$cursors] as [key, { user, data }] (key)}
-  {#if key !== $me}
-    <div class="cursor" style="left:{data.x}px; top:{data.y}px">{user.name}</div>
-  {/if}
-{/each}
-```
-
-**Initial sync and reconnect.** The `cursor(topic)` store sends a `{ type: 'cursor-snapshot', topic }` message every time the WebSocket connection opens - both on first connect and on every reconnect. The server calls `cursors.snapshot(ws, topic, platform)` in its `message` handler, which sends a `catalog` event (roster) followed by a `bulk` event (positions) back to the requesting client. Late joiners see existing cursors immediately. Wire `cursors.snapshot()` in your message handler as shown in the server example above.
-
-The `cursor()` function accepts an optional second argument with a `maxAge` option (in milliseconds). When set, cursor entries that haven't received a position update within that window are automatically removed. This makes clients self-healing when the server fails to broadcast `remove` events under load:
-
-```js
-const positions = cursor("canvas", { maxAge: 30_000 });
-```
+See [Client usage](./docs/plugins.md#client-usage).
 
 #### Accessible cursor composition
 
-A cursor layer never replaces the board's own semantics. Treat visual markers
-as supplementary presence: keep the underlying board operable with ordinary
-links, buttons, form controls, and focus order, and publish the local cursor
-from those same keyboard interactions. The
-[complete Svelte composition](https://github.com/lanteanio/svelte-adapter-uws/blob/dev/examples/cursor-accessible.svelte) demonstrates
-the contract using the existing `cursor()` store and `move()` function:
-
-- Every collaborator has an application-selected public name plus a
-  deterministic shape and color. Shape and text preserve identity when color
-  cannot be perceived.
-- Visual markers are `aria-hidden`; a visible collaborator roster exposes each
-  name, shape, and an application-owned location such as `at Review`. Map raw
-  coordinates to meaningful regions for your product rather than reading
-  pixel values as user-facing content.
-- Remote names are normalized, stripped of control and bidirectional formatting
-  characters, and capped by code point before they reach the roster or status
-  region. Non-finite coordinates never reach the visual marker's inline style.
-- A polite status region summarizes joins and leaves. Do not put continuous
-  position updates in an `aria-live` region, and summarize large roster
-  changes instead of speaking every name. The roster remains available for
-  someone who chooses to inspect current positions without turning pointer
-  motion into an announcement stream.
-- A visible `Pause remote cursor motion` control removes the animated layer
-  while leaving the semantic board and collaborator roster available. Keep
-  this application-owned escape hatch even when the browser does not report a
-  reduced-motion preference.
-- The example's board columns are real buttons. Pointer movement and keyboard
-  focus call the same `move()` path, so sharing a position never creates a
-  pointer-only way to operate the board.
-
-For the worker-canvas path, mark the canvas `aria-hidden="true"` and enable a
-low-rate `mainThreadFeed` to render the same in-view roster beside it. Keep that
-feed out of `aria-live`; use it for inspectable state, while a presence roster
-can remain the authoritative all-room participant list. Localize the
-application-owned name, location, join, and leave strings in the composition.
+See [Accessible cursor composition](./docs/plugins.md#accessible-cursor-composition).
 
 #### Canvas rendering (worker offload)
 
-At high cursor density the DOM `{#each}` above stops being the bottleneck you can fix: every frame still lands on the main thread, gets parsed there, and re-renders through reactivity. Hand `cursor()` a canvas instead and the entire ingest-decode-merge-paint pipeline moves into a dedicated worker that owns its own WebSocket (subscribed only to the cursor topic) and the canvas's transferred drawing surface. The main thread reads nothing from the cursor stream - at any density.
-
-```svelte
-<script>
-  import { cursor, move } from 'svelte-adapter-uws/plugins/cursor/client';
-  let canvas = $state();
-  $effect(() => cursor('board:42', { canvas }).mount());
-
-  function share(x, y) {
-    move('board:42', { x, y });
-  }
-</script>
-
-<!-- The painted layer is presentation only: hide it from the accessibility
-     tree and expose collaborators through a roster (see the composition
-     linked above). Focusable regions share the same publish path as the
-     pointer, so keyboard users are visible collaborators too. -->
-<canvas bind:this={canvas} class="cursor-layer" aria-hidden="true"></canvas>
-<div
-  role="button"
-  tabindex="0"
-  onpointermove={(e) => share(e.clientX, e.clientY)}
-  onfocus={(e) => {
-    const r = e.currentTarget.getBoundingClientRect();
-    share(r.x + r.width / 2, r.y + r.height / 2);
-  }}
->
-  ...
-</div>
-```
-
-That is the whole zero-config path. `mount()` returns its teardown, so the `$effect` one-liner is the complete lifecycle; unmounting pauses the pipeline (socket closed, state cleared) and a remount on the same canvas resumes it, same or different topic. `move()` is unchanged - sending stays on the main thread (pointer events only exist there); only receiving and rendering move off it. On a browser without the worker pipeline (no `OffscreenCanvas`, an old Safari) the identical call renders on the main thread through the same renderer backends: same visuals, lower ceiling, no API difference, no thrown error.
-
-What the worker does for you:
-
-- **Decodes off the main thread.** The worker uses the same measured binary codec path documented above, and moves that decode cost off the app's main thread.
-- **Renders through a density-aware backend.** Canvas2D below 500 in-view cursors (zero GPU setup for quiet boards), automatic promotion to an instanced WebGL2 renderer at the threshold - one draw call per frame at any count. Crossing back down never thrashes backends.
-- **Culls and reports the viewport.** The worker tracks your `viewport` source (or the canvas element itself), paints only the in-view subset, and reports the rect on its own socket so [server-side culling](#cutting-cursor-volume-opt-in-reducers) also shrinks the wire.
-- **Reconnects independently.** The cursor socket has its own backoff and liveness check; a cursor-stream hiccup never disturbs your main connection, and vice versa.
-
-Options, all opt-in:
-
-```js
-const handle = cursor("board:42", {
-  canvas,
-  rendering: "auto", // 'auto' | 'main' (forces main thread, adds handle.store) | 'worker' (throws if unsupported)
-  gpu: "auto", // 'auto' | 'canvas2d' | 'webgl2' | 'webgpu' (reserved; throws until it ships)
-  gpuThreshold: 500, // in-view count where 'auto' promotes to the GPU backend
-  smooth: true, // render-in-the-past interpolation for remote cursors (see below)
-  mainThreadFeed: { rate: 10 }, // opt-in thinned position feed back to the main thread
-  hideSelf: true, // exclude the viewer's own cursor from the canvas (and the feed)
-  maxAge: 30_000, // same self-healing sweep as the store
-  viewport: () => board, // same sources as the store path; defaults to the canvas element
-});
-```
-
-`hideSelf` keeps the canvas from painting a trailing echo of the local pointer (the OS cursor already marks it). The filter key is this connection's server-assigned roster key - exposed as `handle.self`, `null` until the first `move()` on the topic triggers the server's single-target `you` event - and it always comes from the main connection: the worker's own socket has a different key and never self-filters from it. Remote cursors are unaffected, and the underlying data (`handle.store`, the plain store) stays complete - `hideSelf` filters pixels, never data.
+See [Canvas rendering (worker offload)](./docs/plugins.md#canvas-rendering-worker-offload).
 
 #### Smooth remote cursors (`smooth`)
 
-**Decision:** Enable `smooth: true` when remote cursors look steppy at the chosen wire cadence. Smoothing changes rendered pixels, never stored or fed cursor data.
-
-**Why:** Each cursor keeps a short sample history. Every display frame interpolates between samples around a slightly delayed render time, so motion fills the gaps between wire frames and one dropped frame can remain invisible.
-
-**Limits:** Your own pointer is unaffected because the OS draws it. `mainThreadFeed` continues to expose raw wire positions.
-
-**Accessibility:** The canvas renderer watches
-`prefers-reduced-motion: reduce` by default. While it matches, smoothing
-stops synthesizing intermediate frames and paints only the newest discrete
-wire changes. A live preference change takes effect on the existing worker or
-main-thread handle. The raw store and `mainThreadFeed` contracts are
-unchanged. This automatic baseline complements, but does not replace, an
-application-owned pause or hide control.
-
-**Required action:** Choose the latency budget with `interpolationMs`. A larger value tolerates longer delivery gaps but renders remote cursors further behind their newest known position.
-
-**Why:** The `'auto'` default tracks twice the measured update interval. A display-rate stream approaches the 32 ms floor; a coarser stream widens the buffer only as its cadence requires.
-
-**Required action:** Keep `snapSpeedPerSec: 'auto'` unless the application has a trustworthy world-units-per-second ceiling. Use a number above the fastest legitimate flick to add that ceiling, or `0` to disable both automatic and absolute speed checks.
-
-**Why:** `snapGapMs` detects discontinuities that arrive after a delivery gap. It cannot detect a server-driven teleport that arrives on the ordinary cadence, so the speed check prevents that jump from being interpolated across the board.
-
-```js
-cursor("board:42", { canvas, smooth: true }); // tuned defaults
-cursor("board:42", {
-  canvas,
-  smooth: {
-    interpolationMs: "auto", // or a fixed ms: the render-in-the-past delay
-    extrapolateMs: 250, // dead-reckoning cap when the buffer runs dry
-    snapGapMs: 500, // sample gap snapped (a view re-entry, an idle resume), not smeared
-    snapSpeedPerSec: "auto", // jump detection; a number adds a hard ceiling, 0 turns it off
-  },
-});
-```
-
-**Mechanics:** `cursor.protocol:4` stamps position frames with server time. A leading snapshot `time` event seeds a per-socket clock estimate, and the worker or main-thread fallback samples each cursor at estimated server time minus the configured delay.
-
-**Mechanics:** `cursor.protocol:5` bit-packs each position against that cursor's previous sample instead of sending two raw float32 values. Decoded values remain identical to the float32 wire while using fewer bytes.
-
-**Limits:** Old peers keep their negotiated form. Without server timestamps, interpolation uses arrival times and still smooths motion, but network jitter can vary the apparent delay.
-
-**Required action:** Enable `mainThreadFeed` only for a thinned board-coordinate feed such as a leader badge, minimap, or participant count. Apps that need full reactive cursor data beside their canvas should use `rendering: 'main'` and read `handle.store`.
-
-**Mechanics:** `handle.feed` is a `Readable<Map<key, { user, data, colorRGBA }>>` sampled at the requested rate. At 500 in-view cursors, one feed tick measured about 30 microseconds on the benchmark host.
-
-**Required action:** Use `handle.configure({ colorOf, hide })` for display policy. `colorOf(user)` may return a hex string or packed RGBA integer; any other result keeps the deterministic palette. Hidden users disappear from both the canvas and feed.
-
-**Mechanics:** Configuration callbacks run on the main thread against the live roster and rerun as users join. Only resolved per-key results cross to the worker.
-
-**Limits:** One canvas renders one topic, and a transferred surface belongs to its worker for the element's lifetime. `handle.destroy()` is terminal; use the `mount()` teardown for component lifecycles. The worker's `svelte-realtime-cursor` subprotocol lets admission control shed cursor sockets before main connections.
+See [Smooth remote cursors (`smooth`)](./docs/plugins.md#smooth-remote-cursors-smooth).
 
 #### Server API
 
-| Method                                      | Description                                                                                                                                                                                  |
-| ------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `cursors.update(ws, topic, data, platform)` | Broadcast position (per-cursor + per-topic throttled). The first call per (ws, topic) sends the mover its own roster key (single-target `you`), then broadcasts `join`.                      |
-| `cursors.remove(ws, platform)`              | Remove from all topics, broadcast `remove` per topic                                                                                                                                         |
-| `cursors.snapshot(ws, topic, platform)`     | Send current positions to one connection as `time` + `you` + `catalog` + `bulk` (initial sync; `time` seeds the smoothing clock, `you` is the requester's own roster key)                    |
-| `cursors.list(topic)`                       | Current positions (for SSR)                                                                                                                                                                  |
-| `cursors.viewport(ws, topic, rect)`         | Record a subscriber's viewport rect (called for you by `hooks.message` on a `cursor-viewport` frame)                                                                                         |
-| `cursors.viewportFor(ws, topic)`            | The subscriber's last reported rect, or `null` if it never reported one                                                                                                                      |
-| `cursors.stats()`                           | Scheduler + fan-out health: `flushes`, `driftMeanMs`/`driftMaxMs`, `dirtyTopicsCurrent`, `activeTopicsTotal`, `viewportsReported`, `perSubscriberFlushes`, `bpSkips`, `culledEntriesDropped` |
-| `cursors.clear()`                           | Reset all state and timers                                                                                                                                                                   |
+See [Server API](./docs/plugins.md#server-api-3).
 
 #### How throttle works
 
-The cursor plugin uses two layers of throttle:
-
-1. **`throttle`** caps how often a single user broadcasts on a single topic. Leading edge fires the first move immediately; subsequent moves within the window are stored and a trailing timer flushes the latest position at the window boundary.
-2. **`topicThrottle`** caps how often a topic emits a frame at all. Every move appends to the topic's dirty set and shares a single tracker-wide timer that fires once per cadence cycle. Multiple movers in the same window coalesce into one `bulk` array; a single mover in the window emits one `update`. There is no synchronous leading-edge fire: every flush goes through the tick, so movers arriving from different sockets (each a separate JS task in production) batch into the same frame regardless of how many task boundaries separate them.
-
-```
-throttle: 16, topicThrottle: 16
-
-t=0    A.update({x:0})         --> 'join' A (catalog channel)
-                                   position queued in topic dirty set
-t=4    B.update({x:0})         --> 'join' B (catalog channel)
-                                   position queued in topic dirty set
-t=8    A.update({x:5})         --> queued (entry-level throttle says wait until t=16)
-t=16   [tick timer fires]      --> 'bulk' [{key:A, data:{x:5}}, {key:B, data:{x:0}}]
-```
-
-Latency cost vs. the alternate "fire-the-first-mover-synchronously" design: the first mover on an idle topic waits up to `topicThrottleMs` before its frame leaves. At the default 16 ms (~60 Hz) that's one frame-budget; well below the perceptual floor for cursor. The cost buys cross-socket coalescing - without it, the first mover from each socket fragments out as its own single-cursor `update` because uWS dispatches each WS message as its own JS task and microtasks drain between dispatches.
+See [How throttle works](./docs/plugins.md#how-throttle-works-1).
 
 #### Limitations
 
-- **In-memory.** Cursor positions live in the process. In cluster mode, each worker tracks its own connections. For cross-instance cursor sharing use the Redis-backed variant from the [extensions](https://github.com/lanteanio/svelte-adapter-uws-extensions) package.
-- **No persistence.** Positions are lost on restart. This is intentional - cursors are ephemeral.
+See [Limitations](./docs/plugins.md#limitations-7).
 
 ### Smooth (prediction and reconciliation)
 
-**Decision:** Use these primitives for server-authoritative entities whose owners predict input locally: a dragged shape, avatar, or game character. Most apps should use [svelte-realtime](https://github.com/lanteanio/svelte-realtime)'s higher-level `live.smooth()` surface.
-
-**Required action:** Send commands, never client-authored state. Run the same deterministic `apply` on the predicting client and authority, then acknowledge each owner with the resulting server state. To pace catch-up, give `createSmoothAuthority` a positive integer `maxCommandsPerTick`: each caller-driven tick applies at most that many commands per entity, the tail stays queued in order, only applied commands are acknowledged, and `queueCap` drops the oldest overflow. Without it, everything drains; keep the tick cadence bounded. Trusted server injections are never paced.
-
-**Required action:** Use `svelte-adapter-uws/plugins/smooth` with the [authority delivery and callback failure guide](docs/smooth-authority.md) to route updates, owner acknowledgements and events, and to deliver the committed `SmoothDrainError.partial` result exactly once before handling its cause.
-
-```js
-// Client: the channel composes prediction, interpolation, and the wire glue.
-import { createSmoothChannel } from "svelte-adapter-uws/plugins/smooth/client";
-
-const channel = createSmoothChannel({
-  apply,
-  initial,
-  transport: { sendCommand, sync },
-});
-channel.onFrame((local, remote) => paint(local, remote));
-channel.onEvent((e) => {
-  if (e.type === "shot") muzzleFlash(e.data);
-}); // origin:'local' optimistically; 'server' for other authors
-channel.command({ dx: 4, dy: 0 }); // applied locally this frame, reconciled on ack
-```
-
-**Mechanics:** On every acknowledgement, the client rebases on the server state and replays its unacknowledged command tail. The simulation adopts corrections immediately; rendering hides small corrections and eases larger ones over `smoothTimeMs`.
-
-**Limits:** A correction arriving over `snapGapMs` after the previous acknowledgement snaps instead of easing. `snapSpeedPerSec` also snaps ordinary-cadence local placements: it compares correction speed over `smoothTimeMs` with eight times the peak of the last 32 tick-like command intervals, with only an explicit ceiling before two intervals are measured; sync/reset clears this history and `0` disables it. Snaps clear render offsets but keep unacknowledged replay. Beyond the prediction-window bounds, prediction stops at the last authoritative state and the channel resyncs automatically.
-
-**Required action:** Guard one-shot side effects in `apply` with `ctx.firstTime`, and draw randomness from `ctx.rng`. Use `ctx.key` to attribute authoritative effects to the entity whose command is being applied.
-
-**Why:** Reconciliation replays commands. The first-time guard prevents duplicate effects, while the command-seeded RNG makes the client replay and authority choose the same values. The client's key remains `null` until its first sync announces its identity.
-
-**Required action:** Monitor both `onOverflow(cb)` and `onStall(cb)`. Overflow means the local prediction window stopped receiving acknowledgements; stall means tracked remote entities received no authority frame for `stallMs` (default 1000) on a still-open socket.
-
-**Required action:** Read `state[SMOOTH_FRESHNESS]` when the renderer must distinguish `'live'`, `'coasting'`, and `'stale'` remote states. The same stall state is available synchronously through `channel.stalled` and `stats().stalled`.
-
-**Mechanics:** After a brief reconnect or manual `resync()`, each entity eases from its last drawn position into the rebuilt basis over `resumeEaseMs` (default 150; `0` snaps). A blackout longer than `snapGapMs` snaps, while a surviving socket's refocus reconciles the catalog in place.
-
-**Required action:** Keep `snapSpeedPerSec: 'auto'` unless the application can supply a safe absolute movement ceiling. Use a numeric world-units-per-second ceiling to add that limit, or `0` for pure interpolation.
-
-**Why:** A server-side teleport, respawn, or placement can arrive on the ordinary cadence, so `snapGapMs` does not see it. The speed check detects that jump from neighbouring samples and also applies during dead reckoning and resume easing.
-
-**Required action:** Send discrete effects through `ctx.emitEvent(type, data, opts?)` and consume them with `channel.onEvent`. Keep the authority's fan-out author-excluded by passing the originating `ws` as `excludeWs`.
-
-**Why:** The owner receives the optimistic event with `origin: 'local'`; other clients receive the matching `<commandId>:<ordinal>` event with `origin: 'server'`. Author exclusion prevents the owner from drawing both copies.
-
-**Required action:** Set `opts.toAuthor` when the owner must compare its optimistic event with server adjudication. Preserve author exclusion explicitly in hand-written or cross-instance fan-out, because the channel never suppresses events by key and worker-local exclusion cannot cross a relay.
-
-**Evidence:** The pure cores take time as arguments, so the same code runs in a worker, on the main thread, and under deterministic simulation. Replaying a five-command window measures about 85 ns in `bench/35-smooth-replay-ab.mjs`; steady state allocates only the configured window entries.
+`svelte-adapter-uws/plugins/smooth`, `svelte-adapter-uws/plugins/smooth/client`: see [Smooth (prediction and reconciliation)](./docs/plugins.md#smooth-prediction-and-reconciliation).
 
 #### Deterministic shared random
 
-**Required action:** Import the generator from its dependency-free universal
-entry point when world generation, tests, prediction, and authority must replay
-the same draws. Reseed with the same command or simulation seed before
-consuming the stream.
-
-```js
-import { createSharedRandom } from "svelte-adapter-uws/plugins/smooth/random";
-
-const rng = createSharedRandom(42);
-const spawnX = rng.float();
-rng.reseed(42); // the next draw is spawnX again
-```
+`svelte-adapter-uws/plugins/smooth/random`: see [Deterministic shared random](./docs/plugins.md#deterministic-shared-random).
 
 ### CRDT documents (replicas, sync, persistence)
 
-The building blocks for conflict-free shared documents: every participant holds a local replica, concurrent edits merge to the same value everywhere without a transform step, and reconnect/offline recovery is one idempotent state-vector exchange. The high-level surface lives in [svelte-realtime](https://github.com/lanteanio/svelte-realtime)'s `live.doc()` / `live.map()` / `live.array()`; the adapter ships the primitives for apps composing their own wire. Built on [yjs](https://github.com/yjs/yjs) (a regular dependency, loaded only when these subpaths are imported); Yjs types never appear on the public surface - documents are opaque bytes to everything but these two modules.
-
-```js
-// Server: the per-topic authoritative replica set + the persistence schedule.
-import {
-  createCrdtAuthority,
-  normalizeCrdtAccess,
-} from "svelte-adapter-uws/plugins/crdt/replica";
-import {
-  createCrdtWireCodec,
-  CRDT_TOPIC_PREFIX,
-} from "svelte-adapter-uws/plugins/crdt";
-
-const authority = createCrdtAuthority({
-  persist: {
-    load: (topic, { signal }) => db.loadSnapshot(topic, { signal }), // once per cold topic; concurrent joins coalesce
-    store: (topic, bytes, { signal, deadline, attempt }) =>
-      // debounced, compacted, flushed on empty
-      db.saveSnapshot(topic, bytes, {
-        signal,
-        timeout: deadline && deadline - Date.now(),
-      }),
-  },
-});
-const codec = createCrdtWireCodec();
-
-// A joiner syncs: reference the replica, answer with exactly what it lacks.
-await authority.acquire(topic);
-const reply = {
-  diff: authority.diff(topic, clientStateVector), // the missing structs (full state for a new client)
-  sv: authority.stateVector(topic), // so the client can upload what the SERVER lacks
-};
-
-// Merge a new edit; duplicate or already-held state returns null.
-const bytes = authority.applyUpdate(topic, updateBytes);
-if (bytes)
-  platform.publishWire(
-    CRDT_TOPIC_PREFIX + topic,
-    "crdt",
-    { op: "update", bytes: Array.from(bytes) },
-    codec,
-    { excludeWs: sender },
-  );
-
-// The last leaver: the final store runs before the replica unloads.
-authority.release(topic);
-
-// Graceful shutdown: flush, then act on what did NOT land. destroy() discards.
-const flushed = await authority.persistNow(); // bounded by flushTimeout (default 10s)
-if (!flushed.ok)
-  console.error("crdt documents not persisted", flushed.dirty, flushed.failed);
-authority.destroy();
-```
-
-`ok` is exactly `flushed.dirty.length === 0`, so an authority configured with no `persist.store` hook reports `ok: false` for any topic holding edits - it has nothing to make them durable with, and the snippet above logs on shutdown for an in-memory-only setup.
-
-```js
-// Client: the channel owns the local replica and the recovery loop.
-import { createCrdtChannel } from "svelte-adapter-uws/plugins/crdt/channel";
-
-const channel = createCrdtChannel({ transport: { sendUpdate, sync, close } });
-const cards = channel.map("cards");
-cards.onChange((keys) => render(keys));
-cards.set("c1", { title: "hello" }); // applies locally now, merges everywhere
-```
+`svelte-adapter-uws/plugins/crdt`, `svelte-adapter-uws/plugins/crdt/replica`, `svelte-adapter-uws/plugins/crdt/channel`: see [CRDT documents (replicas, sync, persistence)](./docs/plugins.md#crdt-documents-replicas-sync-persistence).
 
 #### CRDT binary client sink
 
-Importing this browser entry advertises `crdt.protocol:1` before the first
-hello and installs the binary sink. Register a handler to route each decoded
-opaque update to the correct mounted replica; retain the returned unsubscribe
-function for component teardown.
-
-```js
-import { onCrdtFrame } from "svelte-adapter-uws/plugins/crdt/client";
-
-const off = onCrdtFrame(({ topic, op, bytes }) => {
-  replicas.get(topic)?.apply(op, bytes);
-});
-
-// on component teardown
-off();
-```
-
-A collaborative `text` facet additionally exposes **position anchors that survive concurrent edits** - the primitive a selection or cursor highlight needs so it stays on the same characters as other users type around it. `text.anchorRange(start, end)` encodes a `[start, end)` range as opaque bytes; `text.resolveRange(bytes)` maps them back to current `{ start, end }` offsets on any converged replica, after arbitrary concurrent inserts and deletes. The start binds right and the end binds left, so an insert exactly at either edge stays outside the range while one strictly inside extends it; deleting the anchored text collapses the range to a caret at the deletion point, and a malformed or unresolvable blob returns `null`. `anchorRange` is a read (no write access). The bytes are opaque - no CRDT-library type crosses the API - so they ride a presence roster or any side channel; this is what `svelte-realtime`'s `live.multiplayer({ selections: 'crdt' })` is built on.
-
-The properties that make it correct: the merge is commutative and idempotent, so apply order never matters and replaying overlap is a no-op - which collapses every recovery path (reconnect, offline, a frame lost to backpressure) into the same two-way exchange: the client sends its state vector, applies the server's diff, and uploads `encodeStateAsUpdate(localDoc, serverVector)`. The local replica IS the offline queue; there is no frame bookkeeping to lose. A dependency gap after any apply (the fingerprint of a lost frame, whatever dropped it) schedules a debounced resync through the same exchange - and because that detector needs a causally-later update to expose the gap, the healthy channel also runs the exchange on a low-frequency background cadence (`reconcileIntervalMs`, default 30s, `0` disables; finite values above 2147483647 ms are capped at that timer limit), so a lost frame with no successor - the last edit before everyone goes idle - converges within one cadence tick instead of standing until the next reconnect. An in-sync exchange costs one tiny request answered with an empty diff; the server re-runs the document guard on each exchange (that is also how a mid-session permission change reaches a connected client), so a guard that queries a database sees roughly one call per mounted client per cadence. Persistence is never on the message path: the authority captures a consistent full-state snapshot and writes it on a debounce/max-wait/compaction schedule, with the final store gating the unload so a dirty replica is never destroyed - and stores for one topic are chained so they can never race each other out of order.
-
-The scheduled path is best-effort - a rejected store retries at the max-wait cadence and the operator watches `onError` - but an explicit `persistNow()` is not, because a caller that awaits it is usually about to exit. It resolves (never rejects) to `{ ok, durable, declined, failed, timedOut, dirty }`, so a shutdown path can tell "every store rejected" from "everything is durable" instead of both looking like success, and it is bounded by `flushTimeout` (default 10000 ms; per call `persistNow(topic?, { timeout })`, `Infinity` to wait indefinitely) so one wedged backend cannot hold the process open until the orchestrator kills it. `ok` is exactly "nothing is left unconfirmed", so `if (result.ok) authority.destroy()` can never discard bytes - and `destroy()` discards pending edits by contract, so check the flush result before calling it. On expiry the unfinished topics are reported in `timedOut` and their `store` call's `AbortSignal` fires; that write is then abandoned - whatever it eventually answers is discarded, the replica goes back to dirty, and a fresh full-state write is scheduled - so a flush that gave up can never leave unwritten bytes looking stored. It is one rescheduled write, not an unbounded retry loop: if that one also never settles, only the next `persistNow()` recovers the topic - editing does not, because the edit's own write queues behind the wedged one - which is why a deployment that can wedge a write wants a periodic flush, and why a shutdown path should act on `dirty` rather than flush and exit. A write that a second, longer-budget `persistNow()` is still waiting on is left running, and the `deadline` it was handed is that longer flush's: the shortest budget in the process decides for nobody but itself.
-
-The hooks receive the context they run in: `store(topic, bytes, { signal, deadline, attempt })` and `load(topic, { signal })`. `attempt` counts consecutive writes of the same unstored state that did not confirm - 1 after a durable write, and 1 however fast the edits arrive against a healthy backend - and `signal` also aborts when the topic is erased with `drop()` or the authority is destroyed. Honouring `signal` is optional; a host that ignores it can see the rescheduled write overlap the one it abandoned, so honour it if you want a topic's writes strictly serialized. `deadline` is the epoch-ms reading at which the LAST flush waiting on that write stops waiting (`null` when nothing bounds it), taken when the write is dispatched; a flush that joins a write already in flight cannot widen the reading the host took, so a host that must keep a write alive for whoever is still waiting bounds on `signal` as well. A call cancelled by `drop()` or `destroy()` does not reach `onError` - tearing down is not a persistence fault - while one cancelled by a flush deadline does, and only the flush-deadline case re-dirties the record and reschedules, since an erase or teardown has no record left.
-
-`normalizeCrdtAccess` is the one definition of the `{read, write, comment}` access record both layers share: a boolean widens to all three rights, a partial record defaults missing rights to false. The `comment` right is carried and cached in full but no comment producer exists yet - the server cannot structurally verify that a client-tagged update touches only comment marks until the rich-text marks layer lands, and trusting the tag would be a write bypass, so the right activates with that layer.
-
-Single-edit merge measures ~2us, a 500-edit offline flush applies in ~0.4ms, and full-state compaction at a 100-entry document costs ~51us (`bench/micro-crdt-apply.mjs`).
+`svelte-adapter-uws/plugins/crdt/client`: see [CRDT binary client sink](./docs/plugins.md#crdt-binary-client-sink).
 
 ### Queue (ordered delivery)
 
-Per-key async task queue with configurable concurrency and backpressure. With the default `concurrency: 1`, tasks are processed strictly in order per key - useful for sequential operations like collaborative editing, turn-based games, or transaction sequences. With `concurrency > 1`, dequeue order is preserved but tasks run in parallel, so completion order is not guaranteed.
-
-> **Authorization:** the queue serializes tasks by key; it does not decide who is allowed to enqueue under a given key. If your handler builds the queue key from a wire field without checking ownership (e.g. `key: payload.docId`), an unauthorized client can interleave tasks into another tenant's queue and either DoS the owner with high-priority work or starve their queue with low-priority padding. Derive the queue key from a trusted prefix - e.g. `\`doc:${assertedDocId(ctx, payload.docId)}\``. See [Authorization model](#authorization-model).
+`svelte-adapter-uws/plugins/queue`: see [Queue (ordered delivery)](./docs/plugins.md#queue-ordered-delivery).
 
 #### Setup
 
-```js
-// src/lib/server/queue.js
-import { createQueue } from "svelte-adapter-uws/plugins/queue";
-
-// Sequential processing per key (default concurrency: 1)
-export const queue = createQueue({ maxSize: 100 });
-```
+See [Setup](./docs/plugins.md#setup-8).
 
 #### Usage
 
-```js
-// src/hooks.ws.js
-import { queue } from "$lib/server/queue";
-
-export async function message(ws, { data, platform }) {
-  const msg = JSON.parse(Buffer.from(data).toString());
-
-  // Messages for the same topic are processed one at a time
-  const result = await queue.push(msg.topic, async () => {
-    const record = await db.update(msg.data);
-    platform.publish(msg.topic, "updated", record);
-    return record;
-  });
-}
-```
+See [Usage](./docs/plugins.md#usage-4).
 
 #### API
 
-| Method                  | Description                                                  |
-| ----------------------- | ------------------------------------------------------------ |
-| `queue.push(key, task)` | Enqueue a task, returns promise with the task's return value |
-| `queue.size(key?)`      | Waiting + running count for a key, or total                  |
-| `queue.clear(key?)`     | Cancel waiting tasks (running tasks continue)                |
-| `queue.drain(key?)`     | Wait for all tasks to complete                               |
-| `queue.stats()`         | Occupancy gauges, peaks, and lifetime totals                 |
+See [API](./docs/plugins.md#api-4).
 
 #### Options
 
-| Option            | Default     | Description                                                                                                                                                                                                                                                                                                           |
-| ----------------- | ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `concurrency`     | `1`         | Max concurrent tasks per key                                                                                                                                                                                                                                                                                          |
-| `maxSize`         | `1_000_000` | Max waiting tasks per key (rejects with `QUEUE_FULL` when exceeded). Pass `Infinity` to disable the cap (not recommended at uWS scale)                                                                                                                                                                                |
-| `maxKeys`         | `1_000_000` | Max keys with live work. A key is live from its first accepted `push()` until it has no waiting and no running task, so draining a key frees its slot. A `push()` for a key that is not live rejects with `QUEUE_TOO_MANY_KEYS`; pushes to already-live keys are unaffected. Pass `Infinity` to disable               |
-| `maxPendingTotal` | `1_000_000` | Max waiting tasks summed across all keys. Rejects with `QUEUE_BACKLOG_FULL` regardless of how much room the selected key still has under `maxSize`. Pass `Infinity` to disable                                                                                                                                        |
-| `maxRunningTotal` | `1_000_000` | Max tasks in flight summed across all keys. A scheduling bound, not an admission bound: work above it waits its turn (and is then subject to `maxPendingTotal`) rather than being rejected. Pass `Infinity` to disable                                                                                                |
-| `maxKeyLength`    | `256`       | Reject keys longer than this at `push()` entry                                                                                                                                                                                                                                                                        |
-| `onDrop`          | `null`      | Called with `{ key, task, reason }` when a bound rejects a task; `reason` is `'maxSize'`, `'maxKeys'` or `'maxPendingTotal'`. A throw from it is contained and counted as `stats().onDropErrorsTotal`, so a broken metrics sink cannot change the shed decision or turn `push()`'s rejection into a synchronous throw |
-
-Different keys are independent - `push('room-a', ...)` and `push('room-b', ...)` run concurrently. Only tasks with the same key are queued.
-
-**Per-key bounds do not bound the queue.** `maxSize` and `concurrency` are per key, so N distinct keys each below `maxSize` still add up to N x maxSize waiting tasks, and N keys each below `concurrency` still start N x concurrency tasks at once. That is the shape a high-cardinality key (`user:${userId}`, `doc:${docId}`) produces under load: queueing is bypassed entirely and arbitrary work launches. The three aggregate bounds are what cap the totals, and **they only do anything once you set them**: at the `1_000_000` defaults none of them binds at any realistic load, so a default queue still starts a task per key exactly as it always did. Treat the defaults as a ceiling that turns an OOM into a typed rejection, and set your real capacity:
-
-```js
-export const queue = createQueue({
-  concurrency: 4,
-  maxKeys: 10_000, // how many docs can be mid-flight
-  maxPendingTotal: 50_000, // total backlog you are willing to hold
-  maxRunningTotal: 64, // total work you are willing to run at once
-});
-```
-
-Once `maxRunningTotal` binds, keys are serviced round-robin - one task per key per turn - so a saturated key cannot hold the whole budget and starve keys that arrived later.
+See [Options](./docs/plugins.md#options-2).
 
 #### Shedding
 
-Rejections carry a typed `err.code` and the bound that tripped, so a handler can shed without parsing messages:
-
-| `err.code`            | Raised when                                                                    |
-| --------------------- | ------------------------------------------------------------------------------ |
-| `QUEUE_FULL`          | the key's waiting list is at `maxSize` (`err.maxSize`)                         |
-| `QUEUE_TOO_MANY_KEYS` | the key is new and `maxKeys` keys are live (`err.maxKeys`)                     |
-| `QUEUE_BACKLOG_FULL`  | waiting tasks across all keys are at `maxPendingTotal` (`err.maxPendingTotal`) |
-| `QUEUE_CLEARED`       | `clear()` cancelled the task before it ran                                     |
-
-Every one also carries `err.key`.
-
-<!-- doc-code: fragment reason="return-statement excerpt from a request handler body" -->
-```js
-try {
-  await queue.push("doc:" + docId, work);
-} catch (err) {
-  if (err.code === "QUEUE_BACKLOG_FULL")
-    return new Response("busy", { status: 503 });
-  throw err;
-}
-```
+See [Shedding](./docs/plugins.md#shedding).
 
 #### Observability
 
-`queue.stats()` returns live gauges plus lifetime totals. The peaks are what tell you whether a bound needs raising - a `pendingPeak` that sits at `maxPendingTotal` means you are shedding, a `runningPeak` well under `maxRunningTotal` means the bound is not the constraint. `readyCurrent` is how many keys are queued for a running slot, so a `readyCurrent` that stays high is `maxRunningTotal` holding work back.
-
-```js
-queue.stats();
-// {
-//   keysCurrent: 12, pendingCurrent: 340, runningCurrent: 64, readyCurrent: 8,
-//   keysPeak: 91, pendingPeak: 12_004, runningPeak: 64,
-//   pushedTotal: 918_233, completedTotal: 917_829, failedTotal: 40,
-//   clearedTotal: 0, onDropErrorsTotal: 0,
-//   dropped: { maxSize: 0, maxKeys: 0, maxPendingTotal: 320 }
-// }
-```
+See [Observability](./docs/plugins.md#observability).
 
 #### Limitations
 
-- **Server-side only.** No client component.
-- **In-memory.** Queue state lives in the process. Not durable across restarts.
-- **No cancellation.** Running tasks cannot be aborted. `clear()` only rejects waiting tasks, with `QUEUE_CLEARED`.
+See [Limitations](./docs/plugins.md#limitations-8).
 
 ### Lock (per-key serialization)
 
-Per-key critical-section primitive. Concurrent `withLock(key, fn)` calls on the same key run one at a time in FIFO order; calls on different keys run in parallel. Use this for atomic read-modify-write on user state, "only one in-flight upgrade per resource," or anywhere two concurrent requests racing the same record would corrupt it.
-
-Backed by a per-key FIFO waiter queue: the holder runs `fn` until it settles, then the next waiter is promoted to head. Errors in one caller's `fn` propagate to that caller and do NOT block subsequent waiters.
-
-> **Authorization:** `withLock(key, fn)` serializes whoever calls it under that key. The plugin does not check whether the caller is allowed to mutate the resource the key represents. If your handler interpolates a wire-supplied key, an attacker can grab a lock on a resource they don't own and stall any legitimate owner trying to acquire it (denial of service) - or worse, race ahead of legitimate write paths if your business logic assumes "I hold the lock therefore I have permission to mutate." Derive the lock key from a trusted prefix - e.g. `\`account:${assertedAccountId(ctx, payload.accountId)}\``. See [Authorization model](#authorization-model).
+`svelte-adapter-uws/plugins/lock`: see [Lock (per-key serialization)](./docs/plugins.md#lock-per-key-serialization).
 
 #### Setup
 
-```js
-// src/lib/server/locks.js
-import { createLock } from "svelte-adapter-uws/plugins/lock";
-
-export const locks = createLock();
-// Or with an explicit cap:
-// export const locks = createLock({ maxKeys: 100_000 });
-```
+See [Setup](./docs/plugins.md#setup-9).
 
 #### Usage
 
-```js
-// src/routes/account/+page.server.js
-import { locks } from "$lib/server/locks";
-
-export const actions = {
-  topUp: async ({ request, locals }) => {
-    const amount = Number((await request.formData()).get("amount"));
-
-    // Two concurrent top-ups for the same user must not interleave.
-    return locks.withLock("user:" + locals.userId, async () => {
-      const user = await db.getUser(locals.userId);
-      user.balance += amount;
-      await db.saveUser(user);
-      return { balance: user.balance };
-    });
-  },
-};
-```
-
-The lock holds until `fn` resolves (or rejects); the next waiter in line then runs. Different keys are independent - `withLock('user:1', ...)` and `withLock('user:2', ...)` run in parallel.
+See [Usage](./docs/plugins.md#usage-5).
 
 #### Bounded wait with `maxWaitMs`
 
-The third argument to `withLock` is an optional `{ maxWaitMs }`. When set, the caller is rejected with a `LOCK_TIMEOUT` error if it does not acquire the lock within `maxWaitMs` milliseconds. The current holder's `fn` is not interrupted; only the waiting caller gives up. Subsequent waiters on the same key are unaffected - they continue in their original order, and a timeout never blocks the queue.
-
-<!-- doc-code: fragment reason="return-statement excerpt from a request handler body" -->
-```js
-try {
-  return await locks.withLock("user:" + userId, work, { maxWaitMs: 5000 });
-} catch (err) {
-  if (err.code === "LOCK_TIMEOUT") {
-    // Surface a 503, retry elsewhere, fall back to a degraded path...
-    return new Response("busy", { status: 503 });
-  }
-  throw err;
-}
-```
-
-The thrown error carries `code: 'LOCK_TIMEOUT'`, `key` (the contended key), and `maxWaitMs` (the configured wait), so error-handler code can render a useful response without parsing the message string.
-
-`maxWaitMs: 0` fails immediately if any other caller currently holds or is queued ahead of you. Useful for "try-lock" patterns where you want to fall back instead of wait.
+See [Bounded wait with `maxWaitMs`](./docs/plugins.md#bounded-wait-with-maxwaitms).
 
 #### API
 
-| Method                              | Description                                                                                                                                                                                                                      |
-| ----------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `locks.withLock(key, fn, options?)` | Run `fn` with exclusive access to `key`. Returns the promise `fn` returns. Pass `{ maxWaitMs }` to bound the wait.                                                                                                               |
-| `locks.held(key)`                   | `true` iff a lock is currently in flight for `key` (running `fn` or with at least one queued waiter). Observational only - do not branch on it to decide whether to acquire (the answer can change before your `withLock` call). |
-| `locks.size()`                      | Number of keys with any in-flight or queued activity.                                                                                                                                                                            |
-| `locks.clear()`                     | Drop all in-flight tracking AND reject any pending waiters with a `LOCK_CLEARED` error. Currently-running `fn` calls are not interrupted; they finish normally. Use in tests / teardown.                                         |
+See [API](./docs/plugins.md#api-5).
 
 #### Options
 
-| Option    | Default     | Description                                                                                                                                                                                                                                                                                             |
-| --------- | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `maxKeys` | `1_000_000` | Hard cap on the number of distinct keys with any in-flight or queued activity. New-key `withLock` calls reject synchronously with "active key count exceeded" when the registry is at cap; existing keys can still be entered. Protects against unbounded key cardinality on `lock-${userId}` patterns. |
+See [Options](./docs/plugins.md#options-3).
 
 #### Limitations
 
-- **Re-entrant calls deadlock.** Calling `locks.withLock(key, ...)` from inside a function already holding `key` queues behind the outer lock and never resolves. Avoid recursive locking; if you need it, derive a sub-key.
-- **Single-process only.** In cluster mode, each worker has its own waiter queue. If two requests race the same key on different workers, the lock does not coordinate them. For cluster-coherent locks, use Redis `SET NX` or a database advisory lock.
-- **No hold-time bound.** `maxWaitMs` caps how long a caller waits for the lock, but does NOT cap how long the holder retains it. A `fn` that hangs holds the lock until it resolves. Wrap `fn` in a timeout guard if you need to cap hold time.
+See [Limitations](./docs/plugins.md#limitations-9).
 
 ### Session (in-process store with sliding TTL)
 
-In-process key-value store with sliding TTL: every read or `touch()` extends an entry's lifetime by another full `ttl` window. Designed for the "load on WebSocket upgrade, refresh on activity" pattern - the upgrade handler reads a session by token, and any subsequent message keeps it alive while the user is active.
-
-Use this when your auth layer hands you a token (cookie, header, query param) and you need a place to put the resolved session data without re-querying your database on every message. Pair with the `dedup` plugin if you want once-per-window semantics on side effects.
-
-> **Authorization:** the session store maps tokens to data. Producing the token-to-user binding (your auth layer) and validating the token before lookup (your `upgrade()` hook or middleware) are NOT the plugin's job. If your handler calls `sessions.get(payload.token)` with a wire-supplied token without first confirming the caller owns it, an attacker can lift any active token they happen to know and impersonate its owner. The plugin is a cache; the auth check belongs upstream. See [Authorization model](#authorization-model).
+`svelte-adapter-uws/plugins/session`: see [Session (in-process store with sliding TTL)](./docs/plugins.md#session-in-process-store-with-sliding-ttl).
 
 #### Setup
 
-```js
-// src/lib/server/sessions.js
-import { createSession } from "svelte-adapter-uws/plugins/session";
-
-// 30-minute sliding window.
-export const sessions = createSession({ ttl: 30 * 60 * 1000 });
-```
+See [Setup](./docs/plugins.md#setup-10).
 
 #### Usage
 
-```js
-// src/hooks.server.js - populate on login.
-import { sessions } from "$lib/server/sessions";
-
-export const handle = async ({ event, resolve }) => {
-  if (event.url.pathname === "/login" && event.request.method === "POST") {
-    const { username, password } = await event.request.formData();
-    const user = await db.authenticate(username, password);
-    if (user) {
-      const token = crypto.randomUUID();
-      sessions.set(token, { userId: user.id, role: user.role });
-      event.cookies.set("session_id", token, { path: "/", httpOnly: true });
-    }
-  }
-  return resolve(event);
-};
-```
-
-```js
-// src/hooks.ws.js - read on upgrade, refresh on every message.
-import { sessions } from "$lib/server/sessions";
-
-export function upgrade({ cookies }) {
-  const token = cookies.session_id;
-  if (!token) return false;
-  const session = sessions.get(token); // get() also extends TTL
-  if (!session) return false;
-  return { token, userId: session.userId, role: session.role };
-}
-
-export function message(ws) {
-  // Keep the session alive on any client traffic
-  sessions.touch(ws.getUserData().token);
-}
-```
+See [Usage](./docs/plugins.md#usage-6).
 
 #### API
 
-| Method                      | Description                                                                                                                                                              |
-| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `sessions.get(token)`       | Look up by token. Returns the stored data if present and not expired, else `null`. On a hit, extends TTL (sliding window). Expired entries are removed lazily on access. |
-| `sessions.set(token, data)` | Store or replace data for `token`. Resets the TTL.                                                                                                                       |
-| `sessions.delete(token)`    | Remove an entry. Returns `true` if the token was present (and not yet expired), `false` otherwise.                                                                       |
-| `sessions.touch(token)`     | Extend TTL without reading data. Returns `true` if the entry was present and refreshed, `false` if missing / expired.                                                    |
-| `sessions.size()`           | Current number of retained entries (may include expired entries not yet pruned).                                                                                         |
-| `sessions.clear()`          | Remove all entries.                                                                                                                                                      |
+See [API](./docs/plugins.md#api-6).
 
 #### Options
 
-| Option       | Default    | Description                                                                                                                                                                                                      |
-| ------------ | ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ttl`        | _required_ | Time to live in milliseconds. Each `get` / `touch` / `set` extends an entry's expiry to `Date.now() + ttl`. Must be positive.                                                                                    |
-| `maxEntries` | `10000`    | Soft cap on retained entries. When the map grows past 110% of this cap, expired entries are pruned in a single pass; if still over cap after pruning, the oldest insertion-order entries are evicted regardless. |
+See [Options](./docs/plugins.md#options-4).
 
 #### Limitations
 
-- **In-memory and per-process.** In cluster mode, each worker has its own store. A user's WebSocket connection sticks to one worker (uWS sticky-routing), so this is fine for the connect-time read; if you need cross-worker session sharing, swap to Redis or database-backed sessions.
-- **No persistence.** A worker restart forgets all sessions. For long-lived sessions across restarts, store the canonical record in a durable store and use this plugin only as a hot cache.
-- **No pubsub on expiry.** Sessions silently disappear when their TTL elapses. If you need a logout-on-expiry signal to the client, layer your own timer on top.
+See [Limitations](./docs/plugins.md#limitations-10).
 
 ### Broadcast groups
 
-Named groups with explicit membership, roles, metadata, and lifecycle hooks. Like topics with an admission step: you decide who can join, what role they have, and what happens when the group fills up or closes.
-
-> **Authorization:** the group's `onJoin` hook is **the** place the join decision lives; the plugin itself does not authorize. Returning a role from `onJoin` admits the socket; throwing rejects. If your `onJoin` accepts every caller and only relies on `maxMembers` for backpressure, the group is effectively public - which may be fine, but is your decision, not the plugin's. The "access control" framing above refers to the **mechanism** (membership lookup, roles, slot counts) you can wire up; the policy is yours. See [Authorization model](#authorization-model).
+`svelte-adapter-uws/plugins/groups`, `svelte-adapter-uws/plugins/groups/client`: see [Broadcast groups](./docs/plugins.md#broadcast-groups).
 
 #### Setup
 
-`onJoin` is synchronous. Return `false` for an ordinary policy rejection, return `'member'`, `'admin'`, or `'viewer'` to override the requested role, or return `undefined` to accept it unchanged. It runs before membership, the join broadcast, the native subscription, and the member-list response, so a rejection cannot disclose the roster or leave a hidden subscription behind.
-
-```js
-// src/lib/server/lobby.js
-import { createGroup } from "svelte-adapter-uws/plugins/groups";
-
-export const lobby = createGroup("lobby", {
-  maxMembers: 50,
-  meta: { game: "chess" },
-  onJoin: (ws) => {
-    const user = ws.getUserData();
-    if (!user.canJoinLobby) return false;
-    return user.isAdmin ? "admin" : "member";
-  },
-  onFull: (ws, role) => {
-    // optionally notify the rejected client
-  },
-});
-```
+See [Setup](./docs/plugins.md#setup-11).
 
 #### Server usage
 
-Use the `hooks` helper for ready-made admission and membership wiring. The `subscribe` hook intercepts the internal `__group:lobby` topic, calls `join()`, and blocks the subscription when `onJoin` rejects or the group is full or closed. The registered `__group:` namespace is allowed through the default system-topic guard only to reach this hook; the wire request is not accepted unless `join()` establishes tracked membership. The `close` hook calls `leave()`.
-
-```js
-// src/hooks.ws.js
-import { lobby } from "$lib/server/lobby";
-
-export const { subscribe, unsubscribe, close } = lobby.hooks;
-```
-
-The exported `subscribe` function is marked as a plugin side effect, so it does not disarm an enabled server-grant gate for unrelated topics. If your app relies on server-issued grants, keep `websocket.authorizeWireSubscribe: true` in the adapter and repeat `authorizeWireSubscribe: true` in the Vite plugin's separate option bag. You do not need `allowSystemTopicSubscribe`; that broad opt-out exposes every `__` namespace to your authorization hook.
-
-Prefer `onJoin` for group-specific role selection and admission. If you need a custom wire `subscribe` hook, remember that wrapping the plugin hook makes it an application authorization hook: it decides every client-named topic and the server-grant gate deliberately steps aside. Deny every topic your wrapper does not explicitly authorize:
-
-```js
-// src/hooks.ws.js
-import { lobby } from "$lib/server/lobby";
-
-export function subscribe(ws, topic, ctx) {
-  if (topic === "__group:lobby") {
-    const role = ws.getUserData().isAdmin ? "admin" : "member";
-    return lobby.join(ws, ctx.platform, role) ? undefined : false;
-  }
-  return false;
-}
-
-export const { unsubscribe, close } = lobby.hooks;
-```
-
-Publish to group members:
-
-```js
-// Broadcast to everyone
-lobby.publish(platform, "chat", { text: "hello" });
-
-// Broadcast only to admins
-lobby.publish(platform, "admin-alert", { msg: "new report" }, "admin");
-```
+See [Server usage](./docs/plugins.md#server-usage-1).
 
 #### Client usage
 
-```svelte
-<script>
-  import { group } from 'svelte-adapter-uws/plugins/groups/client';
-
-  const lobby = group('lobby');
-  const members = lobby.members;
-</script>
-
-<p>{$members.length} members</p>
-```
-
-The client store exposes two reactive values: the main store for events (`$lobby` - latest message) and `.members` for the live member list. The member list updates automatically on join, leave, and close events - no polling needed.
+See [Client usage](./docs/plugins.md#client-usage-1).
 
 #### Server API
 
-| Method                                        | Description                                                                   |
-| --------------------------------------------- | ----------------------------------------------------------------------------- |
-| `group.join(ws, platform, role?)`             | Add member. Returns `true` or `false` if full/closed                          |
-| `group.leave(ws, platform)`                   | Remove member                                                                 |
-| `group.publish(platform, event, data, role?)` | Broadcast (optionally filtered by role)                                       |
-| `group.send(platform, ws, event, data)`       | Send to one member (throws if not a member)                                   |
-| `group.members()`                             | Array of `{ ws, role }`                                                       |
-| `group.count()`                               | Member count                                                                  |
-| `group.has(ws)`                               | Check membership                                                              |
-| `group.close(platform)`                       | Dissolve group, notify everyone                                               |
-| `group.name`                                  | Group name (read-only)                                                        |
-| `group.maxMembers`                            | Resolved member cap, including the default (read-only)                        |
-| `group.meta`                                  | Metadata (get/set)                                                            |
-| `group.hooks`                                 | Ready-made `{ subscribe, unsubscribe, close }` admission and membership hooks |
-
-Roles: `'member'` (default), `'admin'`, `'viewer'`.
+See [Server API](./docs/plugins.md#server-api-4).
 
 #### Options
 
-| Option       | Default     | Description                                                           |
-| ------------ | ----------- | --------------------------------------------------------------------- |
-| `maxMembers` | `1_000_000` | Maximum members. Pass `Infinity` to disable the cap                   |
-| `meta`       | `{}`        | Initial metadata (shallow-copied)                                     |
-| `onJoin`     | -           | Synchronous admission: `(ws, requestedRole) => false \| role \| void` |
-| `onLeave`    | -           | `(ws, role) => void`                                                  |
-| `onFull`     | -           | `(ws, role) => void`                                                  |
-| `onClose`    | -           | `() => void`                                                          |
+See [Options](./docs/plugins.md#options-5).
 
 #### Limitations
 
-- **In-memory.** Group state lives in the process. In cluster mode, each worker manages its own groups independently.
-- **No persistence.** Groups are lost on restart. If you need durable rooms, store membership in a database and rebuild on start.
-- **Role-filtered publish uses `send()`.** When filtering by role, the plugin iterates members and sends individually instead of using the topic broadcast. Fine for typical group sizes, but O(n) with member count.
-
----
-
-**Deployment & scaling**
+See [Limitations](./docs/plugins.md#limitations-11).
 
 ## Deploying with Docker
 
@@ -5847,7 +3525,7 @@ When multiple concurrent requests arrive for the same anonymous (no cookie/auth)
 Dedup is skipped for:
 
 - Any request with a `Cookie` or `Authorization` header (personalized responses must not be shared)
-- All methods other than GET; HEAD cancels without pulling the response body and preserves only a declared identity length, while mutations reach the handler individually. A departing client also cancels an unfinished body. Stream sources must stop timers and unsubscribe in `cancel()`: enqueueing after cancellation throws. The adapter does not drain HEAD bodies because an event stream may never end.
+- All methods other than GET; HEAD cancels without pulling the response body and preserves only a declared identity length, while mutations reach the handler individually. A departing client also cancels an unfinished body. Stream sources must stop timers and unsubscribe in `cancel()`: enqueueing after cancellation throws. The adapter does not drain HEAD bodies because an event stream can stay open indefinitely.
 - Responses with a `Set-Cookie` header (personalized)
 - Response bodies larger than 512 KB, decided before the body is held: a declared length past the cap streams at once, an undeclared body streams once it passes the cap. Both shared and direct responses encode string chunks as UTF-8 and preserve the exact bytes of ArrayBuffers and views; unsupported chunks cancel the source and fail the response. String bytes count toward the cap and qualify for the same compression as byte chunks. Ready finite bodies retain length framing and compression. A subsequent body read still pending after one event-loop check-phase allowance for the buffered prefix switches both shared and direct responses to chunked streaming, sending a deferred page shell or SSE event without waiting for later data; these streams are not shared or compressed by the adapter. Socket disconnects cancel the active response producer even after a POST body has arrived. SSR, authentication and admin relays discard upstream `Transfer-Encoding` because their writers choose the outgoing framing.
 

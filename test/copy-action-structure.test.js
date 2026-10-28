@@ -3,7 +3,7 @@ import MarkdownIt from 'markdown-it';
 import { parseFragment } from 'parse5';
 import { describe, expect, it } from 'vitest';
 
-const README = readFileSync(new URL('../README.md', import.meta.url), 'utf8');
+const PLUGINS = readFileSync(new URL('../docs/plugins.md', import.meta.url), 'utf8');
 const markdownRenderer = new MarkdownIt({ html: true, linkify: true, typographer: false });
 const PROSE_ELEMENTS = new Set(['article', 'aside', 'blockquote', 'dd', 'div', 'dt', 'li', 'p', 'section']);
 const NON_PROSE_ELEMENTS = new Set(['code', 'pre', 'script', 'style', 'table', 'template']);
@@ -63,8 +63,8 @@ function structureFailures(markdown) {
 }
 
 const sections = [
-	between(README, '#### Smooth remote cursors (`smooth`)', '#### Server API'),
-	between(README, '### Smooth (prediction and reconciliation)', '### CRDT documents'),
+	between(PLUGINS, '#### Smooth remote cursors (`smooth`)', '#### Server API'),
+	between(PLUGINS, '### Smooth (prediction and reconciliation)', '### CRDT documents'),
 	readFileSync(new URL('../docs/smooth-authority.md', import.meta.url), 'utf8')
 ];
 

@@ -79,6 +79,9 @@ describe('packed README examples', () => {
 		execFileSync('tar', [
 			'-xzf', tarball, '-C', installed, '--strip-components=1'
 		], { encoding: 'utf8', timeout: 120000 });
+		for (const [document, source] of Object.entries(sources)) {
+			expect(readFileSync(path.join(installed, document), 'utf8').replace(/\r\n/g, '\n'), document).toBe(source.replace(/\r\n/g, '\n'));
+		}
 		writeFileSync(path.join(consumer, 'package.json'), JSON.stringify({
 			name: 'readme-consumer',
 			private: true,

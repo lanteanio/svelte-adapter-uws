@@ -62,14 +62,21 @@ describe('related-project cards', () => {
 			'svelte-adapter-uws-extensions/admission',
 			'svelte-adapter-uws-extensions'
 		);
-		expect(errors(bare)).toContain('README imports the nonexistent extensions root export');
+		expect(errors(bare)).toContain('Reference examples import the nonexistent extensions root export');
 		expect(errors(bare)).toContain(
-			'README must import createAdmissionControl from the ./admission export'
+			'Reference examples must import createAdmissionControl from the ./admission export'
 		);
 		const noAdmission = { ...extensionPackage, exports: { './redis': './src/redis.js' } };
 		expect(errors(goodReadme, noAdmission)).toContain(
 			'svelte-adapter-uws-extensions must export ./admission'
 		);
+	});
+
+	it('checks imports after their example moves into a companion reference', () => {
+		const input = { readme: renderRelatedProjects(), examples: goodReadme, extensionsPackage: extensionPackage, realtimePackage };
+		expect(validateRelatedProjects(input)).toEqual([]);
+		expect(validateRelatedProjects({ ...input, examples: '' })).toContain('Reference examples must import createAdmissionControl from the ./admission export');
+		expect(validateRelatedProjects({ ...input, examples: goodReadme + '\nimport { invalid } from \"svelte-adapter-uws-extensions\";' })).toContain('Reference examples import the nonexistent extensions root export');
 	});
 
 	it('rejects duplicate or unbounded generated-card markers', () => {
@@ -90,7 +97,7 @@ describe('related-project exact-head workflow', () => {
 	const workflow = parse(source);
 
 	it('runs for README changes and checks one structurally exact command', () => {
-		expect(workflow.on.pull_request.paths).toContain('README.md');
+		expect(workflow.on.pull_request.paths).toEqual(expect.arrayContaining(['README.md', 'docs/adapter-options.md', 'docs/plugins.md']));
 		const steps = workflow.jobs['packed-heads'].steps;
 		const step = steps.find(
 			(candidate) => candidate.name === 'Verify related-project cards against exact heads'

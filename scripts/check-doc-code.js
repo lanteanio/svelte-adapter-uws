@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Classify, compile, type-check, and execution-gate every fenced code block in
- * the package README.
+ * the package README and its extracted reference guides.
  *
  * Classifications and channels:
  *   executed  / packed-runtime    - self-contained JS/TS; executed against the
@@ -60,7 +60,7 @@ import { parse as parseYaml } from 'yaml';
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const manifestPath = join(root, 'docs', 'code-blocks.v1.json');
 const markdown = new MarkdownIt({ html: true, linkify: true, typographer: false });
-const documents = ['README.md', 'docs/smooth-authority.md'];
+const documents = ['README.md', 'docs/adapter-options.md', 'docs/plugins.md', 'docs/smooth-authority.md'];
 const COMPILER_CHANNEL = new Map([
 	['js', 'acorn'],
 	['ts', 'typescript'],

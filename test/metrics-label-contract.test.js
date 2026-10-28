@@ -31,7 +31,7 @@ import {
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 /**
- * Metric names in the README's metrics table. Anchored on the header row
+ * Metric names in the options reference's metrics table. Anchored on the header row
  * rather than a heading, so the table can move. Only the FIRST cell is read:
  * the description cells backtick plenty of things that are not metric names
  * (reject reasons, `max()`, option names), and harvesting the whole row would
@@ -39,10 +39,10 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
  *
  * @returns {Set<string>}
  */
-function readmeTableMetrics() {
-	const lines = readFileSync(path.join(ROOT, 'README.md'), 'utf8').split('\n');
+function referenceTableMetrics() {
+	const lines = readFileSync(path.join(ROOT, 'docs/adapter-options.md'), 'utf8').split('\n');
 	const header = lines.findIndex((l) => l.trim().startsWith('| Metric | Type | Across workers |'));
-	expect(header, 'the README metrics table header row was not found - if the table moved or its columns changed, update this parser').toBeGreaterThan(-1);
+	expect(header, 'the options reference metrics table header row was not found - if the table moved or its columns changed, update this parser').toBeGreaterThan(-1);
 	const names = new Set();
 	// Skip the header and the |---| separator beneath it.
 	for (let i = header + 2; i < lines.length; i++) {
@@ -55,11 +55,11 @@ function readmeTableMetrics() {
 	return names;
 }
 
-/** Exact, bidirectional signal contract from the README's canonical table. */
-function readmeSignalContract() {
-	const lines = readFileSync(path.join(ROOT, 'README.md'), 'utf8').split(/\r?\n/);
+/** Exact, bidirectional signal contract from the options reference's canonical table. */
+function referenceSignalContract() {
+	const lines = readFileSync(path.join(ROOT, 'docs/adapter-options.md'), 'utf8').split(/\r?\n/);
 	const header = lines.findIndex((l) => l.trim().startsWith('| Metric | Factory/type | Labels | Unit | Scope | Aggregate | Origin | Formula | Help |'));
-	expect(header, 'the README canonical signal contract table was not found').toBeGreaterThan(-1);
+	expect(header, 'the options reference canonical signal contract table was not found').toBeGreaterThan(-1);
 	const contract = new Map();
 	for (let i = header + 2; i < lines.length; i++) {
 		const line = lines[i].trim();
@@ -67,7 +67,7 @@ function readmeSignalContract() {
 		const cells = line.split('|').map((cell) => cell.trim());
 		const metric = /^`([a-z][a-z0-9_]*)`$/.exec(cells[1] ?? '');
 		if (!metric) continue;
-		expect(contract.has(metric[1]), `the canonical README table lists ${metric[1]} twice`).toBe(false);
+		expect(contract.has(metric[1]), `the canonical options reference table lists ${metric[1]} twice`).toBe(false);
 		contract.set(metric[1], {
 			type: cells[2],
 			labels: cells[3] === '-' ? [] : cells[3].split(','),
@@ -163,7 +163,7 @@ function splitTopLevel(text, sep) {
 /**
  * The `MetricsRegistry` interface in src/index.d.ts: each member's name,
  * whether it is optional, and its parameter names rebuilt in the shape the
- * README documents them (`counter(name, help, labelNames?)`).
+ * options reference documents them (`counter(name, help, labelNames?)`).
  *
  * SIGNATURES, not just names. The drift this exists to catch is a method still
  * documented in the positional form after the type moved to an options object,
@@ -202,7 +202,7 @@ function dtsRegistryContract() {
 			.map((m) => `${m[1] ?? ''}${m[2]}${m[3]}`);
 		expect(
 			members.has(head[1]),
-			`MetricsRegistry declares ${head[1]} twice; the README can only document one of them`
+			`MetricsRegistry declares ${head[1]} twice; the options reference can only document one of them`
 		).toBe(false);
 		members.set(head[1], { optional: head[2] === '?', signature: `${head[1]}(${names.join(', ')})` });
 	}
@@ -210,16 +210,16 @@ function dtsRegistryContract() {
 }
 
 /**
- * The README's registry contract table: the same three facts, read out of the
+ * The options reference's registry contract table: the same three facts, read out of the
  * documented signature and the Required column. Anchored on the header row
  * rather than a heading, in the same idiom as the metrics table above.
  *
  * @returns {Map<string, { optional: boolean, signature: string }>}
  */
 function readmeRegistryContract() {
-	const lines = readFileSync(path.join(ROOT, 'README.md'), 'utf8').split(/\r?\n/);
+	const lines = readFileSync(path.join(ROOT, 'docs/adapter-options.md'), 'utf8').split(/\r?\n/);
 	const header = lines.findIndex((l) => l.trim().startsWith('| Method | Required |'));
-	expect(header, 'the README registry contract table header row was not found - if the table moved or its columns changed, update this parser').toBeGreaterThan(-1);
+	expect(header, 'the options reference registry contract table header row was not found - if the table moved or its columns changed, update this parser').toBeGreaterThan(-1);
 	/** @type {Map<string, { optional: boolean, signature: string }>} */
 	const methods = new Map();
 	// Skip the header and the |---| separator beneath it.
@@ -240,7 +240,7 @@ function readmeRegistryContract() {
 		).toContain(required);
 		expect(
 			methods.has(m[1]),
-			`the README registry contract table lists ${m[1]} twice, so it can state two different contracts`
+			`the options reference registry contract table lists ${m[1]} twice, so it can state two different contracts`
 		).toBe(false);
 		methods.set(m[1], { optional: required === 'no', signature: m[1] + m[2] });
 	}
@@ -581,20 +581,20 @@ describe('metrics label contract', () => {
 			).toEqual([]);
 		});
 
-		it('every signal appears in the README metrics table', () => {
-			const table = readmeTableMetrics();
+		it('every signal appears in the options reference metrics table', () => {
+			const table = referenceTableMetrics();
 			const missing = SIGNALS.map((s) => s.name).filter((n) => !table.has(n)).sort();
-			expect(missing, 'missing from the README metrics table: ' + JSON.stringify(missing)).toEqual([]);
+			expect(missing, 'missing from the options reference metrics table: ' + JSON.stringify(missing)).toEqual([]);
 			const phantom = [...table].filter((n) => !manifest.has(n)).sort();
-			expect(phantom, 'the README metrics table lists names no code registers: ' + JSON.stringify(phantom)).toEqual([]);
+			expect(phantom, 'the options reference metrics table lists names no code registers: ' + JSON.stringify(phantom)).toEqual([]);
 		});
 
-		it('the canonical README table exactly matches every manifest field and formula, bidirectionally', () => {
-			const documented = readmeSignalContract();
+		it('the canonical options reference table exactly matches every manifest field and formula, bidirectionally', () => {
+			const documented = referenceSignalContract();
 			const missing = SIGNALS.map((s) => s.name).filter((name) => !documented.has(name));
 			const phantom = [...documented.keys()].filter((name) => !manifest.has(name));
-			expect(missing, 'manifest signals missing from the canonical README contract: ' + JSON.stringify(missing)).toEqual([]);
-			expect(phantom, 'canonical README contract rows absent from the manifest: ' + JSON.stringify(phantom)).toEqual([]);
+			expect(missing, 'manifest signals missing from the canonical options reference contract: ' + JSON.stringify(missing)).toEqual([]);
+			expect(phantom, 'canonical options reference contract rows absent from the manifest: ' + JSON.stringify(phantom)).toEqual([]);
 			const mismatched = [];
 			for (const signal of SIGNALS) {
 				const docs = documented.get(signal.name);
@@ -610,7 +610,7 @@ describe('metrics label contract', () => {
 					help: signal.help
 				};
 				if (JSON.stringify(docs) !== JSON.stringify(expected)) {
-					mismatched.push(`${signal.name}: README ${JSON.stringify(docs)} vs manifest ${JSON.stringify(expected)}`);
+					mismatched.push(`${signal.name}: options reference ${JSON.stringify(docs)} vs manifest ${JSON.stringify(expected)}`);
 				}
 			}
 			expect(mismatched).toEqual([]);
@@ -701,8 +701,8 @@ describe('metrics label contract', () => {
 
 		it('the registry contract is documented method for method, signature included', () => {
 			// `metrics` takes a registry the OPERATOR supplies, so every member of
-			// the interface is a thing somebody has to implement against the README.
-			// A method declared in the types and absent from the README ships a
+			// the interface is a thing somebody has to implement against the options reference.
+			// A method declared in the types and absent from the options reference ships a
 			// contract nobody can discover, and a method documented in the wrong
 			// SHAPE is worse: `histogram` takes an options object, and a registry
 			// told to expect a positional `labelNames` never receives buckets. Its
@@ -719,10 +719,10 @@ describe('metrics label contract', () => {
 			expect(declared.size, 'the MetricsRegistry walk found fewer members than the interface has').toBeGreaterThanOrEqual(4);
 
 			const missing = [...declared.keys()].filter((m) => !documented.has(m));
-			expect(missing, 'declared in the MetricsRegistry interface but missing from the README registry contract table: ' + JSON.stringify(missing)).toEqual([]);
+			expect(missing, 'declared in the MetricsRegistry interface but missing from the options reference registry contract table: ' + JSON.stringify(missing)).toEqual([]);
 
 			const phantom = [...documented.keys()].filter((m) => !declared.has(m));
-			expect(phantom, 'the README registry contract table documents methods the interface does not declare: ' + JSON.stringify(phantom)).toEqual([]);
+			expect(phantom, 'the options reference registry contract table documents methods the interface does not declare: ' + JSON.stringify(phantom)).toEqual([]);
 
 			/** @type {string[]} */
 			const disagree = [];
@@ -732,15 +732,15 @@ describe('metrics label contract', () => {
 				// Optionality is part of the contract: a registry author reads
 				// "Required: yes" and implements it.
 				if (readme.optional !== dts.optional) {
-					disagree.push(`${name}: index.d.ts says ${dts.optional ? 'optional' : 'required'}, the README says ${readme.optional ? 'optional' : 'required'}`);
+					disagree.push(`${name}: index.d.ts says ${dts.optional ? 'optional' : 'required'}, the options reference says ${readme.optional ? 'optional' : 'required'}`);
 				}
 				if (readme.signature !== dts.signature) {
-					disagree.push(`${name}: index.d.ts declares ${dts.signature}, the README documents ${readme.signature}`);
+					disagree.push(`${name}: index.d.ts declares ${dts.signature}, the options reference documents ${readme.signature}`);
 				}
 			}
-			expect(disagree, 'the types and the README disagree: ' + JSON.stringify(disagree)).toEqual([]);
+			expect(disagree, 'the types and the options reference disagree: ' + JSON.stringify(disagree)).toEqual([]);
 
-			// The runtime's own view of the contract, so the types and the README
+			// The runtime's own view of the contract, so the types and the options reference
 			// cannot agree with each other while both drift from the code that
 			// actually calls the registry.
 			const unknownToTypes = [...FACTORY_METHODS].filter((m) => !declared.has(m));
@@ -781,7 +781,7 @@ describe('every enum label VALUE emitted is declared in the manifest', () => {
 	// carried on it is not: `upgrade_rejected_total{reason}` shipped with
 	// `deferred_overflow` emitted from two surfaces and absent from the
 	// manifest's enum, and nothing noticed - the label-name comparison passes,
-	// and the README/manifest table comparison is over metric ROWS, not over the
+	// and the options reference/manifest table comparison is over metric ROWS, not over the
 	// prose reason list inside a cell.
 	//
 	// It costs more than tidiness: everything generated from the manifest treats

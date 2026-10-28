@@ -11,6 +11,8 @@ on:
       - 'test/**'
       - 'scripts/**'
       - 'README.md'
+      - 'docs/adapter-options.md'
+      - 'docs/plugins.md'
       - 'package.json'
       - 'package-lock.json'
       - '.nvmrc'

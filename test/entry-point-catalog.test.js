@@ -65,21 +65,22 @@ describe('public entry-point catalog', () => {
 	});
 
 	it('gives the formerly orphaned adapter entries direct runnable homes', () => {
-		for (const specifier of [
-			'svelte-adapter-uws/upgrade-response',
-			'svelte-adapter-uws/safe-url',
-			'svelte-adapter-uws/plugins/crdt/client',
-			'svelte-adapter-uws/plugins/smooth/random',
-			'svelte-adapter-uws/plugins/webhooks'
+		for (const [specifier, document] of [
+			['svelte-adapter-uws/upgrade-response', 'README.md'],
+			['svelte-adapter-uws/safe-url', 'docs/adapter-options.md'],
+			['svelte-adapter-uws/plugins/crdt/client', 'docs/plugins.md'],
+			['svelte-adapter-uws/plugins/smooth/random', 'docs/plugins.md'],
+			['svelte-adapter-uws/plugins/webhooks', 'docs/adapter-options.md']
 		]) {
 			expect(readme).toContain('`' + specifier + '`');
-			// The README's prettier-normalized fences use double quotes; hand-written
+			const examples = readFileSync(new URL('../' + document, import.meta.url), 'utf8');
+			// The reference's prettier-normalized fences use double quotes; hand-written
 			// snippets may use single quotes. Accept either, require the import.
 			const runnableImport = new RegExp(`from\\s+["']${escapeRegExp(specifier)}["']`);
-			expect(readme).toMatch(runnableImport);
+			expect(examples).toMatch(runnableImport);
 			// Non-vacuous: with every import of this specifier stripped, the same
 			// assertion fails even though inline-code mentions survive.
-			const stripped = readme.replace(new RegExp(`from\\s+["']${escapeRegExp(specifier)}["']`, 'g'), 'from "elsewhere"');
+			const stripped = examples.replace(new RegExp(`from\\s+["']${escapeRegExp(specifier)}["']`, 'g'), 'from "elsewhere"');
 			expect(stripped).not.toMatch(runnableImport);
 		}
 	});

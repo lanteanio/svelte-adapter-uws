@@ -51,8 +51,7 @@ describe('README code-block contract', () => {
 		expect(errors.some((error) => error.includes('unclassified'))).toBe(false);
 	}, 60000);
 
-	it('checks moved guide fences and refuses a missing companion source', () => {
-		const guide = 'docs/smooth-authority.md';
+	it.each(['docs/adapter-options.md', 'docs/plugins.md', 'docs/smooth-authority.md'])('checks fences and missing source for %s', (guide) => {
 		const sources = { ...sampleSources(''), [guide]: '# Authority\n\n```js\nexport const held = true;\n```\n' };
 		const manifest = buildManifest(sources);
 		expect(validateManifest(manifest, sources)).toEqual([]);

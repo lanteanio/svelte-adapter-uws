@@ -92,11 +92,13 @@ function validateManifest(pkg, name, errors) {
 
 export function validateRelatedProjects({
 	readme,
+	examples = readme,
 	extensionsPackage = null,
 	realtimePackage = null
 }) {
 	const errors = [];
 	if (typeof readme !== 'string') return ['README must be text'];
+	if (typeof examples !== 'string') return ['Reference examples must be text'];
 	if ((extensionsPackage === null) !== (realtimePackage === null)) {
 		errors.push('both sibling manifests must be supplied together');
 	}
@@ -136,11 +138,11 @@ export function validateRelatedProjects({
 	if (readme.includes('Opinionated full-stack starter')) {
 		errors.push('README contains the retired svelte-realtime positioning');
 	}
-	if (/from\s+['"]svelte-adapter-uws-extensions['"]/.test(readme)) {
-		errors.push('README imports the nonexistent extensions root export');
+	if (/from\s+['"]svelte-adapter-uws-extensions['"]/.test(examples)) {
+		errors.push('Reference examples import the nonexistent extensions root export');
 	}
-	if (!/from\s+['"]svelte-adapter-uws-extensions\/admission['"]/.test(readme)) {
-		errors.push('README must import createAdmissionControl from the ./admission export');
+	if (!/from\s+['"]svelte-adapter-uws-extensions\/admission['"]/.test(examples)) {
+		errors.push('Reference examples must import createAdmissionControl from the ./admission export');
 	}
 	return errors;
 }
@@ -177,6 +179,7 @@ function main() {
 	const realtimePackage = realtimePath === null ? null : readPackage(realtimePath);
 	const errors = validateRelatedProjects({
 		readme: readFileSync(readmePath, 'utf8'),
+		examples: ['README.md', 'docs/adapter-options.md', 'docs/plugins.md'].map(path => readFileSync(resolve(root, path), 'utf8')).join('\n\n'),
 		extensionsPackage,
 		realtimePackage
 	});

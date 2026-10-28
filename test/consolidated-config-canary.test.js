@@ -5,6 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { hasUWS, startRealRuntime } from './helpers/real-runtime.js';
 
 const README = readFileSync(new URL('../README.md', import.meta.url), 'utf8');
+const GUIDANCE = [README, ...['adapter-options', 'plugins'].map(name => readFileSync(new URL('../docs/' + name + '.md', import.meta.url), 'utf8'))].join('\n\n');
 const fixtureDir = fileURLToPath(new URL('./fixture', import.meta.url));
 
 describe('current sv consolidated configuration guidance', () => {
@@ -29,9 +30,9 @@ describe('current sv consolidated configuration guidance', () => {
 		// who reached them created the file this same README forbids and got a
 		// green build with no runnable output. Every remaining mention has to
 		// carry its version scope.
-		const headings = [...README.matchAll(/^\*\*svelte\.config\.js\*\*$/gm)];
+		const headings = [...GUIDANCE.matchAll(/^\*\*svelte\.config\.js\*\*$/gm)];
 		expect(
-			headings.map((match) => README.slice(0, match.index).split('\n').length),
+			headings.map((match) => GUIDANCE.slice(0, match.index).split('\n').length),
 			'a section presents svelte.config.js as its own config block'
 		).toEqual([]);
 
@@ -39,7 +40,7 @@ describe('current sv consolidated configuration guidance', () => {
 		// not fine is a code comment naming it as the place to put the snippet
 		// below, because that is an instruction a current `sv` user will follow
 		// into an ignored file. Those must carry their scope inline.
-		for (const line of README.split('\n')) {
+		for (const line of GUIDANCE.split('\n')) {
 			if (!/^\s*\/\/.*svelte\.config\.js/.test(line)) continue;
 			expect(
 				/legacy|2\.61|or the adapter call/i.test(line),
