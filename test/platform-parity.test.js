@@ -92,3 +92,10 @@ describe('platform dev/prod parity', () => {
 		).toEqual([]);
 	});
 });
+
+// Sample subscriptions require the built runtime, whose periodic sampler owns them.
+it('mirrors the remaining production base members in the in-process test server', () => {
+	const production = platformKeys(path.join(ROOT, 'src/runtime/handler/platform.js'));
+	const testing = platformKeys(path.join(ROOT, 'src/testing.js'));
+	expect([...production].filter(key => !testing.has(key)).sort()).toEqual(['onPressure', 'onPublishRate']);
+});

@@ -4035,7 +4035,7 @@ npx playwright install chromium
 
 ### Test harness for WebSocket handlers
 
-The `svelte-adapter-uws/testing` entry point provides `createTestServer()` for integration-testing your `hooks.ws` handlers against a real uWebSockets.js server:
+The `svelte-adapter-uws/testing` entry point provides `createTestServer()` for integration-testing your `hooks.ws` handlers against a real uWebSockets.js server. Its `TestWebSocketHandler` callbacks expose clock, RNG, HLC and connection request IDs; `server.platform`, `init` and `shutdown` have no request ID. The harness runs no pressure sampler, so `onPressure` and `onPublishRate` are absent: exercise those subscriptions in the built runtime. `isWarmupRequest()` returns `false` because this server does not render warmup requests:
 
 ```js
 import { createTestServer } from "svelte-adapter-uws/testing";
