@@ -293,3 +293,11 @@ jobs:
       - name: Exercise SvelteKit 3 runner selection with direct, wrapped and absent adapters
         working-directory: test/fixtures/kit3
         run: npm run smoke:runner
+      - name: Exercise independent SvelteKit 2 builder capabilities and worker instrumentation
+        run: node test/fixtures/kit2-capabilities/smoke.mjs
+      - name: Exercise initialized SvelteKit 3 entries and worker instrumentation
+        working-directory: test/fixtures/kit3
+        run: npm run smoke:initialized
+      - name: Check actionable SvelteKit 3 fallback import errors
+        working-directory: test/fixtures/kit3
+        run: npm run smoke:fallback

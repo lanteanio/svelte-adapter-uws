@@ -1,9 +1,9 @@
 // Substituted by the adapter's build step; a free identifier until then.
 /* global WORKERS_CONFIG */
 /* global ENV_PREFIX */
+/* global EXTRA_ENTRIES */
 import process from 'node:process';
 import { isMainThread, parentPort, threadId, Worker, workerData } from 'node:worker_threads';
-import { fileURLToPath } from 'node:url';
 import { dirname } from 'node:path';
 import { env } from 'ENV';
 import { parseTlsCipherPolicy, tlsOptions } from './utils/tls-policy.js';
@@ -643,7 +643,7 @@ if (is_primary) {
 				maxPendingAgeMs: relay_pending_max_ms,
 			}
 			: null;
-		const worker = new Worker(fileURLToPath(import.meta.url), {
+		const worker = new Worker(new URL('./index.js', import.meta.url), {
 			// `app` is the retained primaryInit output, replayed identically on every
 			// spawn and respawn so a compute worker's replacement rejoins the same
 			// shared-memory world.
@@ -1401,6 +1401,8 @@ if (is_primary) {
 
 	// A worker's primary has judged the policy already.
 	if (isMainThread) cipherPolicyOrExit();
+
+	EXTRA_ENTRIES;
 
 	const { start, shutdown, drain, getDescriptor, relayPublish, relayPublishBatched, forceCloseApp, reloadTls, setRelayRingWriter, setRelayFrameCeiling, markRelayAttached, collectLocalMetrics, resolveMetricsSnapshot, noteRelayFrameRefused } = await import('HANDLER');
 	// The readiness/drain state machine lives in the lifecycle module, imported

@@ -742,7 +742,8 @@ export default function (opts = {}) {
 		bodyLimits,
 
 		async adapt(builder) {
-			const kitConfig = builder.config.paths ? builder.config : builder.config.kit;
+			const flatConfig = !!builder.config.paths;
+			const kitConfig = flatConfig ? builder.config : builder.config.kit;
 			// Verify the native addon is present before starting build work.
 			try {
 				await import('uWebSockets.js');
@@ -836,6 +837,10 @@ export default function (opts = {}) {
 								namespace: 'sveltekit'
 							}));
 							build.onLoad({ filter: /.*/, namespace: 'sveltekit' }, (args) => {
+								if (flatConfig) {
+									throw new Error('SvelteKit 3 virtual imports in server modules require the Vite plugin. ' +
+										"Add uws() from 'svelte-adapter-uws/vite' after sveltekit() in vite.config.js.");
+								}
 								if (args.path === '$app/environment') {
 									return { contents: `export const dev = false;\nexport const building = false;\nexport const version = ${JSON.stringify(version)};` };
 								}
@@ -1083,6 +1088,12 @@ export default function (opts = {}) {
 
 			if (builder.hasServerInstrumentationFile?.()) {
 				input['instrumentation.server'] = `${tmp}/instrumentation.server.js`;
+				if (typeof builder.createInstrumentationInitializer === 'function') {
+					input['instrumentation-init'] = builder.createInstrumentationInitializer({
+						outputDirectory: `${tmp}/instrumentation`,
+						serverDirectory: tmp
+					});
+				}
 			}
 
 			// Include extra entry files written by Vite plugins (e.g. __live-registry.js).
@@ -1293,6 +1304,7 @@ export default function (opts = {}) {
 				replace: {
 					ENV: './env.js',
 					HANDLER: './handler.js',
+					EXTRA_ENTRIES: flatConfig && extraEntries.length > 0 ? "await import('./extra-entries-bridge.js')" : '',
 					MANIFEST: './server/manifest.js',
 					SHIMS: './shims.js',
 					WS_HANDLER: './server/ws-handler.js',
@@ -1349,9 +1361,16 @@ export default function (opts = {}) {
 			// Import discovered __-prefixed entries so they execute at startup
 			if (extraEntries.length > 0) {
 				const entryImports = extraEntryImports(written, tmp, extraEntries);
-				const indexPath = `${out}/index.js`;
-				const indexContent = readFileSync(indexPath, 'utf8');
-				writeFileSync(indexPath, entryImports + '\n' + indexContent);
+				if (flatConfig) {
+					// Static siblings retain their top-level-await interleaving, after
+					// initialization and only in the processes that load the handler.
+					writeFileSync(`${out}/extra-entries.js`, entryImports + '\n');
+					writeFileSync(`${out}/extra-entries-bridge.js`,
+						"import './_init.js';\nawait import('./extra-entries.js');\n");
+				} else {
+					const indexPath = `${out}/index.js`;
+					writeFileSync(indexPath, entryImports + '\n' + readFileSync(indexPath, 'utf8'));
+				}
 				builder.log.minor(`Extra entries: ${extraEntries.join(', ')}`);
 			}
 
@@ -1359,6 +1378,7 @@ export default function (opts = {}) {
 				builder.instrument?.({
 					entrypoint: `${out}/index.js`,
 					instrumentation: `${out}/server/instrumentation.server.js`,
+					...(input['instrumentation-init'] ? { initializer: `${out}/server/instrumentation-init.js` } : {}),
 					module: {
 						exports: ['host', 'port']
 					}

@@ -7,7 +7,9 @@
 		"build": "vite build",
 		"smoke": "node smoke.mjs",
 		"smoke:dev": "node smoke.mjs --dev",
-		"smoke:runner": "node runner-selection.mjs direct && node runner-selection.mjs wrapped && node runner-selection.mjs none"
+		"smoke:runner": "node runner-selection.mjs direct && node runner-selection.mjs wrapped && node runner-selection.mjs none",
+		"smoke:initialized": "node build-capabilities.mjs",
+		"smoke:fallback": "node build-capabilities.mjs --fallback"
 	},
 	"dependencies": {
 		"@sveltejs/kit": "3.0.1",

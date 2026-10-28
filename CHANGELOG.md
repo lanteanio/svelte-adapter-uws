@@ -58,6 +58,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CRDT replica updates return `null` when a merge adds no state, avoiding duplicate fan-out and persistence scheduling for repeated edits or already-held resync replies.
 - Consumer release summaries cover breaking changes, deprecations, removals and security fixes as well as additions, changes and bug fixes.
 - Startup messages report the bound port when a single-process server or acceptor fleet uses `PORT=0`.
+- Generated SvelteKit 3 server entries load after environment initialization in serving workers, retaining static sibling import ordering. Instrumentation initializes on every cluster worker, and standalone Kit 3 builds explain when a server module needs the Vite plugin.
 - SvelteKit 3 development shares the HTTP module graph with WebSocket hooks when the adapter is wrapped or omitted from the development configuration.
 - Egress window eviction guidance names the registered `egress_window_evicted_total` metric, and the error-reference generator checks quoted metric names against the signal manifest.
 - Proxied and hook Response headers keep their original bytes and discard connection-specific fields, including fields named by Connection. Application cookie serializer output keeps its UTF-8 encoding.

@@ -450,7 +450,7 @@ WebSockets. It does two things:
 1. **Dev mode** - spins up a WebSocket server so `event.platform` works during `npm run dev`
 2. **Production builds** - runs your `hooks.ws` file through Vite's pipeline so `$lib`, `$env`, and `$app` imports resolve correctly
 
-Without it, your `hooks.ws` file won't be able to import from `$lib` or use `$env` variables, and `event.platform` won't work in dev.
+Without it, your `hooks.ws` file won't be able to import from `$lib` or use `$env` variables, and `event.platform` won't work in dev. On SvelteKit 3, server modules that import `$app` or `$env` require `uws()`; the standalone build fallback refuses those imports with a configuration hint.
 
 For a legacy two-file project, keep the adapter options in
 `svelte.config.js` and add `uws()` beside the existing no-argument
