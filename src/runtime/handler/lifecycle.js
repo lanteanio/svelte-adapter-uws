@@ -517,7 +517,7 @@ export async function start(host, port, opts) {
 					// Bound, not ready: readiness stays 503 until the init hook commits
 					// below, and saying "ready" here is what let a balancer route into
 					// an instance whose app boot work had not run.
-					console.log(`[svelte-adapter-uws] Listening on ${is_tls ? 'https' : 'http'}://${host}:${port} (bound in ${startup}ms)`);
+					console.log(`[svelte-adapter-uws] Listening on ${is_tls ? 'https' : 'http'}://${host}:${uWS.us_socket_local_port(socket)} (bound in ${startup}ms)`);
 					resolve();
 				} else {
 					emitOperationalDiagnostic(listenFailureDiagnostic(host, port));

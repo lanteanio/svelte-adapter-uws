@@ -805,7 +805,7 @@ if (is_primary) {
 					acceptorApp.listen(host, portNum, (socket) => {
 						if (socket) {
 							listen_socket = socket;
-							console.log(`[svelte-adapter-uws] Acceptor listening on ${is_tls ? 'https' : 'http'}://${host}:${portNum}`);
+							console.log(`[svelte-adapter-uws] Acceptor listening on ${is_tls ? 'https' : 'http'}://${host}:${uWS.us_socket_local_port(socket)}`);
 							sdReadyOnce();
 						} else {
 							emitOperationalDiagnostic(listenFailureDiagnostic(host, portNum));
