@@ -50,6 +50,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Documented the normalized-value identity-header exception for Fetch-only transports, with real Bun probes showing why valid credential commas cannot reveal repeated lines.
 - SSL_CIPHER_POLICY defaults to aead across initial TLS, cluster acceptors and SNI reloads; compatibility explicitly restores native cipher defaults. An empty or unknown value stops startup: a single-process server and a cluster primary both refuse it with ADAPTER-ERR-TLS-CIPHER-POLICY, the primary before its init hook runs and again after it.
 
 ### Fixed
