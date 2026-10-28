@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { sectionGrowthRecords, validateSectionGrowth } from './readme-sections.js';
 
 const path = 'docs/documentation.v1.json';
 const records = manifest => manifest?.readmeGrowth ?? [];
@@ -8,7 +9,13 @@ export function validateGrowthRecords(manifest) {
 	if (!Array.isArray(manifest.readmeGrowth)) return ['readmeGrowth must be an array'];
 	const failures = [];
 	for (const record of manifest.readmeGrowth) {
-		if (!record || typeof record !== 'object' || Array.isArray(record) || Object.keys(record).length !== 2 || !Number.isInteger(record.from) || !Number.isInteger(record.to) || record.from < 1 || record.to <= record.from) failures.push('README growth records require positive from/to limits with to greater than from');
+		const scoped = typeof record?.section === 'string';
+		if (!record || typeof record !== 'object' || Array.isArray(record) ||
+			Object.keys(record).length !== (scoped ? 3 : 2) ||
+			(scoped && !/^(?:\$preamble|#[^\s#]+)$/.test(record.section)) ||
+			!Number.isInteger(record.from) || !Number.isInteger(record.to) || record.from < (scoped ? 0 : 1) || record.to <= record.from) {
+			failures.push('README growth records require from/to limits with to greater than from, and new section records name their section');
+		}
 	}
 	return failures;
 }
@@ -19,8 +26,9 @@ export function validateReadmeGrowth(manifest, baseline) {
 	if (Object.hasOwn(baseline, 'readmeGrowth') && !Object.hasOwn(manifest, 'readmeGrowth')) failures.push('Committed README growth records cannot be edited or removed');
 	if (failures.length) return failures;
 	const current = records(manifest), previous = records(baseline);
-	if (current.length < previous.length || previous.some((record, index) => record.from !== current[index]?.from || record.to !== current[index]?.to)) failures.push('Committed README growth records cannot be edited or removed');
+	if (current.length < previous.length || previous.some((record, index) => record.from !== current[index]?.from || record.to !== current[index]?.to || record.section !== current[index]?.section)) failures.push('Committed README growth records cannot be edited or removed');
 	const added = current.slice(previous.length);
+	if (Array.isArray(baseline.readmeSections)) return [...failures, ...validateSectionGrowth(manifest, baseline, added)];
 	if (manifest.readmeMaxLines > baseline.readmeMaxLines) {
 		if (added.length !== 1 || added[0].from !== baseline.readmeMaxLines || added[0].to !== manifest.readmeMaxLines) failures.push('Increasing the committed limit requires an accepted README growth record; run node scripts/check-documentation-contract.js --write --accept-readme-growth for an intentional reviewed increase');
 	} else if (added.length) failures.push('A README growth record must describe an increase above the committed limit');
@@ -48,7 +56,16 @@ export function readReadmeBaselines(directory) {
 	return { head: manifests[0], history: manifests.slice(1) };
 }
 
-export function resizeReadmeManifest(manifest, baseline, lines, acceptGrowth) {
+export function resizeReadmeManifest(manifest, baseline, lines, acceptGrowth, sections) {
+	if (sections) {
+		const growth = Array.isArray(baseline.readmeSections) ? sectionGrowthRecords(baseline, sections)
+			: lines > baseline.readmeMaxLines ? [{ from: baseline.readmeMaxLines, to: lines }] : [];
+		if ((growth.length || lines > baseline.readmeMaxLines) && !acceptGrowth &&
+			(manifest.readmeMaxLines !== lines || JSON.stringify(manifest.readmeSections) !== JSON.stringify(sections) || validateReadmeGrowth(manifest, baseline).length)) {
+			throw new Error('Increasing section limits requires an accepted README growth record; pass --accept-readme-growth with --write');
+		}
+		return { ...manifest, readmeMaxLines: lines, readmeSections: sections, readmeGrowth: [...records(baseline), ...growth] };
+	}
 	const grows = lines > baseline.readmeMaxLines;
 	if (grows && !acceptGrowth && (manifest.readmeMaxLines !== lines || validateReadmeGrowth(manifest, baseline).length)) throw new Error('Increasing the committed limit requires an accepted README growth record; pass --accept-readme-growth with --write');
 	return {

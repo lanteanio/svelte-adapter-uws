@@ -6,11 +6,12 @@ import { fileURLToPath } from 'node:url';
 import MarkdownIt from 'markdown-it';
 import { readReadmeBaselines, resizeReadmeManifest, validateGrowthRecords, validateReadmeGrowth } from './readme-ratchet.js';
 import { uwsRefFromSpec } from './check-compatibility.js';
+import { formatDocumentationManifest, readmeSectionSizes, validateSectionDeclarations, validateSectionSizes } from './readme-sections.js';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 export const PATHS_START = '<!-- documentation-paths:start -->';
 export const PATHS_END = '<!-- documentation-paths:end -->';
-const ROOT_FIELDS = ['schemaVersion', 'owner', 'compatibilitySource', 'entryBudgetLines', 'readmeMaxLines', 'readmeGrowth', 'paths'];
+const ROOT_FIELDS = ['schemaVersion', 'owner', 'compatibilitySource', 'entryBudgetLines', 'readmeMaxLines', 'readmeSections', 'readmeGrowth', 'paths'];
 const PATH_FIELDS = ['key', 'type', 'need', 'label', 'destination', 'owner'];
 const PATH_KEYS = ['identity', 'first-success', 'compatibility', 'tutorial', 'how-to', 'reference', 'explanation', 'operations'];
 const PATH_TYPES = ['Identity', 'First success', 'Compatibility', 'Tutorial', 'How-to', 'Reference', 'Explanation', 'Operations'];
@@ -32,7 +33,7 @@ function printable(value) {
 export function validateManifest(manifest, pkg, compatibilityExists = true) {
 	const errors = exactFields(manifest, ROOT_FIELDS, 'documentation manifest');
 	if (errors.length) return errors;
-	errors.push(...validateGrowthRecords(manifest));
+	errors.push(...validateGrowthRecords(manifest), ...validateSectionDeclarations(manifest));
 	if (manifest.schemaVersion !== 1) errors.push('schemaVersion must be 1');
 	if (manifest.owner !== pkg.name) errors.push('owner must match package.json name');
 	if (manifest.compatibilitySource !== 'docs/compatibility.v1.csv') errors.push('compatibilitySource must name docs/compatibility.v1.csv');
@@ -146,6 +147,7 @@ export function validateReadme(readme, manifest, nativeRefs = []) {
 	// next line added to the README is a deliberate act that has to be paid
 	// for by moving content out or by raising the pin on the record.
 	const readmeLines = readme.split(/\r?\n/).length;
+	errors.push(...validateSectionSizes(manifest, readme));
 	if (readmeLines > manifest.readmeMaxLines) {
 		errors.push('README.md is ' + readmeLines + ' lines; the readmeMaxLines ratchet is ' + manifest.readmeMaxLines + '. The ratchet exists to force content out of the README over time: move content to docs/ or the site and lower the pin when it moves; never raise it casually.');
 	}
@@ -211,7 +213,7 @@ export function main({ directory = root, write = false, acceptReadmeGrowth = fal
 	let readme = readFileSync(readmeFile, 'utf8').replace(/\r\n/g, '\n');
 	if (write) {
 		readme = replacePaths(readme, renderPaths(manifest));
-		manifest = resizeReadmeManifest(manifest, head, readme.split('\n').length, acceptReadmeGrowth);
+		manifest = resizeReadmeManifest(manifest, head, readme.split('\n').length, acceptReadmeGrowth, readmeSectionSizes(readme));
 	}
 	const compatibilityPath = join(directory, String(manifest.compatibilitySource || ''));
 	const compatibilityExists = existsSync(compatibilityPath);
@@ -223,7 +225,7 @@ export function main({ directory = root, write = false, acceptReadmeGrowth = fal
 	if (errors.length) throw new Error(errors.join('\n'));
 	if (write) {
 		writeFileSync(readmeFile, readme);
-		writeFileSync(manifestFile, JSON.stringify(manifest, null, '\t') + '\n');
+		writeFileSync(manifestFile, formatDocumentationManifest(manifest));
 	}
 	const local = manifest.paths.filter((path) => path.owner === 'README.md').length;
 	const endLine = readme.slice(0, readme.indexOf(PATHS_END) + PATHS_END.length).split('\n').length;

@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { resizeReadmeManifest, validateGrowthRecords, validateReadmeGrowth } from '../scripts/readme-ratchet.js';
 import { describe, expect, it } from 'vitest';
+import { readmeSectionSizes, validateSectionSizes } from '../scripts/readme-sections.js';
 import {
 	main,
 	PATHS_END,
@@ -89,7 +90,7 @@ describe('documentation entry-surface contract', () => {
 		// current length, so they would trip it incidentally. This test is about
 		// which version facts are owned, not about size: relax the one pin that
 		// is not under test so a control case can still assert no errors at all.
-		const unsized = { ...manifest, readmeMaxLines: Number.MAX_SAFE_INTEGER };
+		const unsized = { ...manifest, readmeMaxLines: Number.MAX_SAFE_INTEGER, readmeSections: manifest.readmeSections.map(entry => ({ ...entry, maxLines: Number.MAX_SAFE_INTEGER })) };
 		expect(nativeRefs).toContain('v20.69.0');
 		expect(governedNativeRefs(pkg)).toContain('v20.69.0');
 		// The stable row's pin is governed on its own, not only through the
@@ -167,7 +168,8 @@ it('rejects unrecorded working and committed growth through the real documentati
 		run({ write: true, acceptReadmeGrowth: true });
 		run();
 		const accepted = JSON.parse(readFileSync(join(directory, 'docs/documentation.v1.json'), 'utf8'));
-		expect(accepted.readmeGrowth).toEqual([{ from: manifest.readmeMaxLines, to: manifest.readmeMaxLines + 1 }]);
+		const last = manifest.readmeSections.at(-1);
+		expect(accepted.readmeGrowth).toEqual([{ section: last.section, from: last.maxLines, to: last.maxLines + 1 }]);
 		git('add', 'docs/documentation.v1.json'); git('commit', '-qm', 'Accept documentation growth');
 		run();
 		writeFileSync(join(directory, 'README.md'), readme + '\n\n');
@@ -185,3 +187,56 @@ it('rejects unrecorded working and committed growth through the real documentati
 		rmSync(target, { recursive: true, force: true });
 	}
 }, 600_000);
+
+
+it('budgets actual H2 sections rather than fenced heading text', () => {
+	const source = '# Title\n\n## First\nbody\n```md\n## Hidden\n```\n\n## Second\nend\n';
+	const sections = [
+		{ section: '$preamble', maxLines: 2 },
+		{ section: '#first', maxLines: 6 },
+		{ section: '#second', maxLines: 3 }
+	];
+	expect(readmeSectionSizes(source)).toEqual(sections);
+	expect(validateSectionSizes({ readmeSections: sections }, source)).toEqual([]);
+	expect(validateSectionSizes({ readmeSections: sections }, source.replace('body', 'body\nmore')).join('\n')).toContain('README section #first is 7 lines; its budget is 6');
+	expect(validateSectionSizes({ readmeSections: sections }, source + '\n## Added\n').join('\n')).toContain('every README H2');
+});
+
+it('records section growth even when the whole README does not grow', () => {
+	const baseline = { readmeMaxLines: 11, readmeSections: [
+		{ section: '$preamble', maxLines: 2 },
+		{ section: '#first', maxLines: 6 },
+		{ section: '#second', maxLines: 3 }
+	], readmeGrowth: [] };
+	const sections = [baseline.readmeSections[0], { section: '#first', maxLines: 7 }, { section: '#second', maxLines: 2 }];
+	expect(() => resizeReadmeManifest(baseline, baseline, 11, false, sections)).toThrow('accepted README growth record');
+	const accepted = resizeReadmeManifest(baseline, baseline, 11, true, sections);
+	expect(accepted.readmeGrowth).toEqual([{ section: '#first', from: 6, to: 7 }]);
+	expect(validateReadmeGrowth(accepted, baseline)).toEqual([]);
+	expect(validateReadmeGrowth({ ...accepted, readmeMaxLines: 1_000_000_000 }, baseline)).toContain('The total README limit cannot exceed the sum of section limits');
+	expect(resizeReadmeManifest(accepted, baseline, 11, false, sections)).toEqual(accepted);
+	expect(validateReadmeGrowth({ ...accepted, readmeGrowth: [] }, baseline).join('\n')).toContain('accepted README growth record');
+	expect(validateReadmeGrowth({ ...accepted, readmeGrowth: [{ section: '#second', from: 6, to: 7 }] }, baseline).join('\n')).toContain('naming that section');
+	expect(validateReadmeGrowth({ ...accepted, readmeGrowth: [{ section: '#second', from: 6, to: 7 }] }, accepted).join('\n')).toContain('cannot be edited or removed');
+});
+
+it('keeps every current section budget pinned and rejects missing or duplicate declarations', () => {
+	expect(manifest.readmeSections).toEqual(readmeSectionSizes(readme));
+	expect(validateManifest({ ...manifest, readmeSections: [] }, pkg).join('\n')).toContain('every H2 section');
+	expect(validateManifest({ ...manifest, readmeSections: [...manifest.readmeSections, manifest.readmeSections[0]] }, pkg).join('\n')).toContain('Duplicate README section budget');
+	const removed = { ...manifest };
+	delete removed.readmeSections;
+	expect(validateReadmeGrowth(removed, manifest).join('\n')).toContain('cannot be removed');
+});
+
+it('records an explicit total increase while initializing section budgets from a legacy baseline', () => {
+	const baseline = { readmeMaxLines: 5, readmeGrowth: [] };
+	const sections = [{ section: '$preamble', maxLines: 2 }, { section: '#first', maxLines: 5 }];
+	expect(() => resizeReadmeManifest(baseline, baseline, 7, false, sections)).toThrow('accepted README growth record');
+	const initialized = resizeReadmeManifest(baseline, baseline, 7, true, sections);
+	expect(initialized.readmeGrowth).toEqual([{ from: 5, to: 7 }]);
+	expect(validateReadmeGrowth(initialized, baseline)).toEqual([]);
+	const grown = resizeReadmeManifest(initialized, initialized, 8, true, [sections[0], { section: '#first', maxLines: 6 }]);
+	expect(grown.readmeGrowth).toEqual([{ from: 5, to: 7 }, { section: '#first', from: 5, to: 6 }]);
+	expect(validateReadmeGrowth(grown, initialized)).toEqual([]);
+});
