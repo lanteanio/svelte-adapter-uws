@@ -4,6 +4,7 @@ import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ADAPTER_ERROR_IDS, ADAPTER_ERROR_REGISTRY } from '../src/runtime/error-registry.js';
 import { DIAGNOSTIC_PREFIX } from '../src/runtime/diagnostic-format.js';
+import { SIGNALS_BY_NAME } from '../src/runtime/observability-manifest.js';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const outputPath = join(root, 'docs', 'errors.md');
@@ -216,6 +217,9 @@ export function validateErrorRegistry(entries) {
 		prefixes.add(entry.messagePrefix);
 		for (const field of ['event', 'messagePrefix', 'cause', 'consequence', 'automaticRecovery', 'nextAction', 'help']) {
 			if (typeof entry[field] !== 'string' || !entry[field].trim()) errors.push(label + ': missing ' + field);
+			for (const [, metric] of String(entry[field] ?? '').matchAll(/`([a-z][a-z0-9_]*_(?:total|seconds|bytes|ratio|depth|count|headroom|inflight))(?:\{[^`]*\})?`/g)) {
+				if (!SIGNALS_BY_NAME.has(metric)) errors.push(label + ': unknown metric reference: ' + metric);
+			}
 		}
 		if (entry.help !== 'docs/errors.md#' + entry.anchor) errors.push(label + ': help route does not match anchor');
 		// `link` is displayed by the runtime itself (the See: suffix on adapter

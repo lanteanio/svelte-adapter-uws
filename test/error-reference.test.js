@@ -62,6 +62,17 @@ describe('generated operational error reference', () => {
 		expect(renderErrorReference(ADAPTER_ERROR_REGISTRY, { siblingRef: 'dev' })).toContain('/blob/dev/docs/errors.md');
 	});
 
+	it('checks quoted metric names in operator guidance against the signal manifest', () => {
+		const entry = byId.get(ADAPTER_ERROR_IDS.EGRESS_EVICTED);
+		expect(entry.nextAction).toContain('`egress_window_evicted_total{scope}`');
+		for (const field of ['cause', 'consequence', 'automaticRecovery', 'nextAction']) {
+			const changed = { ...entry, [field]: 'Watch `egress_evicted_total{scope}`.' };
+			expect(validateErrorRegistry([changed])).toContain(entry.id + ': unknown metric reference: egress_evicted_total');
+		}
+		expect(validateErrorRegistry([{ ...entry, nextAction: 'Watch `egress_refused_total`.' }])).toEqual([]);
+		expect(validateErrorRegistry([{ ...entry, nextAction: 'Check the `client_id` field.' }])).toEqual([]);
+	});
+
 	it('binds operational and native message prefixes to emitted text', () => {
 		const listen = formatOperationalDiagnostic(listenFailureDiagnostic('127.0.0.1', 3000));
 		expect(listen.startsWith(byId.get(ADAPTER_ERROR_IDS.LISTEN).messagePrefix)).toBe(true);
