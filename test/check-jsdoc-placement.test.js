@@ -51,7 +51,7 @@ describe('check-jsdoc-placement', () => {
 		const source = [
 			'// @ts-check',
 			"import { x } from './x.js';",
-			"export { y } from './y.js';",
+			"export { helper } from './helper.js';",
 			'/**',
 			' * What this module is for.',
 			' */',
