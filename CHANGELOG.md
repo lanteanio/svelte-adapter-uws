@@ -80,6 +80,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A request pipelined behind a refusal for ambiguous framing (a repeated `Content-Length`, an empty or non-chunked `Transfer-Encoding`) is no longer parsed and served. uWS cleared the refusal's close flag when it dispatched the next request from the same read, so the connection stayed open behind the 400. The refusal now waits for the check phase, and a further request in that read closes the connection before it is dispatched. A refused request with nothing behind it still answers 400 and closes. This covers the SSR, authenticate, admin, handshake and built-asset doors, and `createTestServer`.
+
 - A client that disconnects while a streamed SSR response waits for its socket to drain cancels the response body at once. The wait used to hold the body reader and its source until the 30-second drain deadline.
 
 - The test server exposes the shared clock, RNG, HLC and warmup predicate. Its handler types omit unavailable pressure subscriptions and worker-level request IDs.

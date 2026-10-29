@@ -396,14 +396,20 @@ pins synchronous responses, waiting routes, and the Linux large-static case;
 `test/static-backpressure-real.test.js` pins bounded memory and complete delivery
 for slow clients without pipelining.
 
-The native close flag also has a narrower meaning than a request-dispatch
-boundary. With uWebSockets.js 20.69, `end(body, true)` sends `Connection: close`
-and ends the connection after writing, but the parser can still dispatch a
-following request already buffered in that read. This includes bytes behind an
-ambiguous-framing 400 response. The 400 and server hangup therefore do not prove
-that buffered following bytes were never interpreted as another request. Stopping
-that dispatch requires a native parser change; the adapter does not claim that
-property for this runtime version.
+The native close flag is not a request-dispatch boundary on its own. With
+uWebSockets.js 20.69, a response ended with `end(body, true)` inside the native
+read has its close flag reset when the parser dispatches the next request from
+the same buffer, so the connection stays open and the bytes behind it are
+served. A refusal for ambiguous framing (a repeated `Content-Length`, an empty
+or non-chunked `Transfer-Encoding`) therefore stays pending until the check
+phase. When the parser reaches a further request while a response is pending,
+it closes the connection before dispatching it, and the 400 is never written;
+a refused request with nothing behind it gets the 400 and the close.
+`test/request-framing-real.test.js` pins every door that refuses for framing
+with a pipelined follower that must never reach application code. Refusals
+that close only to skip a body nobody will read keep their inline answer:
+their framing is unambiguous, so a request the parser dispatches after that
+body starts where the sender said it does.
 
 A native cork can span multiple synchronous request callbacks in the same read.
 If a later handler calls `res.close()`, it can discard corked bytes belonging to

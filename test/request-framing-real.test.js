@@ -15,17 +15,16 @@
 //
 // Two oracles, and the second is the one that matters:
 //
-// 1. The refusal is 400, from whichever lane would have answered.
+// 1. A standalone refusal is 400, from whichever lane would have answered.
 // 2. The server ENDS the connection, without the client asking it to. What a
 //    pooled connection carries next is the request the two readings disagree
 //    about, so a 400 that keeps reading leaves the desync in place; a case
 //    asserting only the status would pass on a fix that fixes nothing.
 //
-// Measured, so the cases below read correctly: uWS ends the connection when a
-// response is finished with its close flag, but a request it has ALREADY
-// parsed out of the same segment is still answered first. So these probes go
-// one request at a time and watch for the server's own hangup, rather than
-// pipelining a follower and asserting silence.
+// A malformed request stays pending through the native read: a pipelined
+// follower then closes the connection before application dispatch. A standalone
+// refusal sends 400 on the next check phase and closes; a pipelined refusal may
+// close before sending any response bytes.
 //
 // The discriminator for the second oracle closes the first block below: a
 // repeated Authorization line is also refused 400, and its connection stays
@@ -39,7 +38,7 @@ import { hasUWS, startRealRuntime, connectRealClient } from './helpers/real-runt
 const describeUWS = hasUWS ? describe : describe.skip;
 
 /**
- * Send ONE request, keep the connection open from this side, and report what
+ * Send raw request bytes, keep the connection open from this side, and report what
  * came back and whether the SERVER hung up.
  *
  * Nothing here sends `Connection: close`, so an ordinary exchange leaves the
@@ -49,9 +48,10 @@ const describeUWS = hasUWS ? describe : describe.skip;
  * @param {number} port
  * @param {string[]} lines request line and headers, no terminator
  * @param {string} [body] raw bytes after the header block
+ * @param {string} [late] another write attempted after 100 ms
  * @returns {Promise<{ statuses: string[], raw: string, closedByServer: boolean }>}
  */
-function probe(port, lines, body = '') {
+function probe(port, lines, body = '', late = '') {
 	const wire = [...lines, `Host: 127.0.0.1:${port}`].join('\r\n') + '\r\n\r\n' + body;
 	return new Promise((resolve, reject) => {
 		const socket = connect(port, '127.0.0.1', () => socket.write(wire));
@@ -59,6 +59,7 @@ function probe(port, lines, body = '') {
 		let closedByServer = false;
 		const done = () => {
 			clearTimeout(timer);
+			clearTimeout(later);
 			resolve({ statuses: [...raw.matchAll(/HTTP\/1\.1 (\d{3})/g)].map((m) => m[1]), raw, closedByServer });
 		};
 		socket.on('data', (chunk) => { raw += chunk.toString('latin1'); });
@@ -73,6 +74,7 @@ function probe(port, lines, body = '') {
 		});
 		// Long enough that a server which was going to hang up has, short
 		// enough that a case proving it did not stays quick.
+		const later = late ? setTimeout(() => { if (!socket.destroyed) socket.write(late); }, 100) : null;
 		const timer = setTimeout(() => socket.destroy(), 1000);
 		timer.unref?.();
 	});
@@ -143,6 +145,43 @@ describeUWS('ambiguous request framing at the built runtime', () => {
 			.filter((line) => line.toLowerCase().replace(/ /g, '') === 'connection:close');
 		expect(closeHeaders, 'exactly one Connection: close line').toHaveLength(1);
 		return raw;
+	}
+
+	for (const [name, fields] of [
+		['repeated Content-Length', ['Content-Length: 0', 'Content-Length: 0']],
+		['empty Transfer-Encoding', ['Transfer-Encoding:']]
+	]) {
+		it('never dispatches a request pipelined behind ' + name, async () => {
+			const renders = async () => Number(await (await fetch(server.httpUrl + '/big-shared?renders=1')).text());
+			const before = await renders();
+			const follower = 'GET /big-shared?kb=64&after=10 HTTP/1.1\r\nHost: localhost\r\n\r\n';
+			const result = await probe(port, ['GET /ssr-echo HTTP/1.1', ...fields], follower, follower);
+			expect(result.closedByServer, result.raw.slice(0, 300)).toBe(true);
+			expect(result.statuses).not.toContain('200');
+			expect(await renders(), 'the follower never ran application code').toBe(before);
+		}, 30000);
+	}
+
+	// Every door that refuses for framing, each with a follower the parser can
+	// frame: an unknown coding still decodes as chunked, so its terminator ends
+	// the refused request and the follower comes next in the same read.
+	for (const [name, lines, body] of [
+		['an unknown coding on a built probe', ['GET /healthz HTTP/1.1', 'Transfer-Encoding: xchunked'], '0\r\n\r\n'],
+		['an unknown coding on the SSR lane', ['POST /ssr-echo HTTP/1.1', 'Transfer-Encoding: xchunked'], '0\r\n\r\n'],
+		['a repeated Content-Length on the authenticate path', ['POST /__ws/auth HTTP/1.1', 'Origin: http://127.0.0.1', 'Content-Length: 0', 'Content-Length: 0'], ''],
+		['an unknown coding on the handshake', [...HANDSHAKE, 'Transfer-Encoding: xchunked'], '0\r\n\r\n'],
+		['a repeated Content-Length on the handshake', [...HANDSHAKE, 'Content-Length: 0', 'Content-Length: 0'], '']
+	]) {
+		it('never dispatches a request pipelined behind ' + name, async () => {
+			const renders = async () => Number(await (await fetch(server.httpUrl + '/big-shared?renders=1')).text());
+			const before = await renders();
+			const follower = 'GET /big-shared?kb=64&after=10 HTTP/1.1\r\nHost: localhost\r\n\r\n';
+			const result = await probe(port, lines, body + follower, follower);
+			expect(result.closedByServer, result.raw.slice(0, 300)).toBe(true);
+			expect(result.statuses).not.toContain('200');
+			expect(result.statuses).not.toContain('101');
+			expect(await renders(), 'the follower never ran application code').toBe(before);
+		}, 30000);
 	}
 
 	describe('a Transfer-Encoding this server cannot read as exactly chunked', () => {
@@ -364,6 +403,13 @@ describeUWS('the admin lane, on a build that mounts a handler', () => {
 
 	afterAll(async () => { await server?.stop(); });
 
+	it('never serves a follower after an ambiguous admin request', async () => {
+		const follower = 'GET /healthz HTTP/1.1\r\nHost: localhost\r\n\r\n';
+		const result = await probe(port, ['GET /__realtime/introspect HTTP/1.1', 'Content-Length: 0', 'Content-Length: 0'], follower, follower);
+		expect(result.closedByServer).toBe(true);
+		expect(result.statuses).not.toContain('200');
+	});
+
 	it('refuses through its own JSON writer and hangs up', async () => {
 		// The lane has a writer of its own, and the rule has to be wired into
 		// it rather than inherited. A repeated Content-Length is the probe,
@@ -397,6 +443,22 @@ describeUWS('the test server mirrors the framing refusal', () => {
 	afterEach(async () => {
 		await mirror?.close();
 		mirror = null;
+	});
+
+	it.each(['admin', 'upgrade'])('never invokes a %s handler behind an ambiguous request', async (lane) => {
+		const { createTestServer } = await import('../src/testing.js');
+		let calls = 0;
+		mirror = await createTestServer({ handler: {
+			admin() { calls++; return new Response('admin'); },
+			upgrade() { calls++; return {}; }
+		} });
+		const request = lane === 'admin' ? ['GET /__realtime/introspect HTTP/1.1'] : [...HANDSHAKE];
+		const follower = [...request, 'Host: localhost'].join('\r\n') + '\r\n\r\n';
+		const result = await probe(mirror.port, [...request, 'Content-Length: 0', 'Content-Length: 0'], follower, follower);
+		expect(result.closedByServer).toBe(true);
+		expect(result.statuses).not.toContain('200');
+		expect(result.statuses).not.toContain('101');
+		expect(calls, 'no application hook ran').toBe(0);
 	});
 
 	it('answers the framing question before the siege short-circuit', async () => {

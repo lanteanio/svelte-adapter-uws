@@ -1,6 +1,6 @@
 import { responseConnectionHeaders, responseContentLength, isResponseHopHeader, responseHeaderBytes } from '../utils/response-headers.js';
 import { origin, get_origin, bodyLimitFor, ADMIN_PATH } from './config.js';
-import { METHODS, FORBIDDEN_METHODS, send405, endBodyless, bodylessCanClose, assertResponseStatus, declaresBody, requestDeclaresBody } from './http-helpers.js';
+import { METHODS, FORBIDDEN_METHODS, send405, endBodyless, bodylessCanClose, assertResponseStatus, declaresBody, requestDeclaresBody, deferFramingRefusal } from './http-helpers.js';
 import { readBody, answerBody } from './ssr.js';
 import { openRequestSignal, closeRequestSignal } from './state-pool.js';
 import { collectRequestHeaders, isFramingHeader } from '../utils/request-headers.js';
@@ -202,7 +202,8 @@ export function handleAdminRequest(res, req) {
 	const headers = {};
 	const ambiguousHeader = collectRequestHeaders(req, headers);
 	if (ambiguousHeader !== null) {
-		sendAdminError(res, 400, 'bad request', headOnly, isFramingHeader(ambiguousHeader) || requestDeclaresBody(req));
+		if (isFramingHeader(ambiguousHeader)) deferFramingRefusal(res, () => sendAdminError(res, 400, 'bad request', headOnly, true));
+		else sendAdminError(res, 400, 'bad request', headOnly, requestDeclaresBody(req));
 		return;
 	}
 

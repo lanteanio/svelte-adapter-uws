@@ -1,5 +1,5 @@
 import { counters, staticCache } from './state.js';
-import { METHODS, FORBIDDEN_METHODS, send400, send405, requestDeclaresBody } from './http-helpers.js';
+import { METHODS, FORBIDDEN_METHODS, send400, send405, requestDeclaresBody, sendFramingRefusal } from './http-helpers.js';
 import { collectRequestHeaders, isFramingHeader } from '../utils/request-headers.js';
 import { acquireState, releaseState, openRequestSignal, closeRequestSignal } from './state-pool.js';
 import { resolveTransportAddress, ADMIN_PATH } from './config.js';
@@ -295,7 +295,8 @@ export function handleRequest(res, req) {
 	const headers = {};
 	const ambiguousHeader = collectRequestHeaders(req, headers);
 	if (ambiguousHeader !== null) {
-		return send400(res, METHOD === 'HEAD', isFramingHeader(ambiguousHeader) || requestDeclaresBody(req));
+		if (isFramingHeader(ambiguousHeader)) return sendFramingRefusal(res, METHOD === 'HEAD');
+		return send400(res, METHOD === 'HEAD', requestDeclaresBody(req));
 	}
 
 	// Decode remote address eagerly - uWS may reuse the underlying buffer.

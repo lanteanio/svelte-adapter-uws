@@ -2,7 +2,7 @@ import { canonical_host_aliases, origin, host_header, port_header, protocol_head
 import { collectRequestHeaders, isFramingHeader } from '../utils/request-headers.js';
 import { originFromHeaders } from '../utils/origin.js';
 import { invalidHost } from '../utils/request-target.js';
-import { FORBIDDEN_METHODS, send400, send405, requestDeclaresBody } from './http-helpers.js';
+import { FORBIDDEN_METHODS, send400, send405, requestDeclaresBody, sendFramingRefusal } from './http-helpers.js';
 
 export const canonicalRedirectEnabled = canonical_host_aliases.length !== 0;
 const aliases = new Set(canonical_host_aliases);
@@ -27,7 +27,8 @@ export function tryCanonicalHostRedirect(res, req, pathname, query, method) {
 	const headers = {};
 	const ambiguous = collectRequestHeaders(req, headers);
 	if (ambiguous !== null || !pathname.startsWith('/') || invalidHost(headers.host)) {
-		send400(res, headOnly, isFramingHeader(ambiguous) || requestDeclaresBody(req));
+		if (isFramingHeader(ambiguous)) sendFramingRefusal(res, headOnly);
+		else send400(res, headOnly, requestDeclaresBody(req));
 		return true;
 	}
 	let authority;

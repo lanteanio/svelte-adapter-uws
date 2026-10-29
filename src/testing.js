@@ -4,7 +4,7 @@ import { isSet, isUint8Array, isNativeError } from 'node:util/types';
 import { activeTraceContext, trace } from './runtime/tracing.js';
 import { createUnaccountedSubscriptionRegistry, addLogicalSubscription, removeLogicalSubscription, accountClosedLogicalSubscriptions } from './runtime/utils/ws-symbols.js';
 import { completeSerializedEnvelope, envelopeData, createHlc } from './runtime/utils/epoch.js';
-import { now, monotonicNow, wallEpoch, setTimer, clearTimer, randomFloat, randomU32, randomUuid, randomBytes } from './runtime/runtime.js';
+import { now, monotonicNow, wallEpoch, setTimer, clearTimer, setImmediateTimer, randomFloat, randomU32, randomUuid, randomBytes } from './runtime/runtime.js';
 import { parseCookies } from './runtime/cookies.js';
 import { collectRequestHeaders, framingRefusal, isFramingHeader } from './runtime/utils/request-headers.js';
 import { stampSeq, resolveEntrySeq, resolveSendSeq, assertStampableSeq, throwInvalidSeq, processEpoch, topicEpochValue, mintTopicEpoch, completeEnvelope, completeGameEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, drainCoalesced, esc, isValidWireTopic, createScopedTopic, createTopicHelperCache, resolveRequestId, createChaosState, createUpgradeAdmission, negotiateRejection, buildAccessibleCapacityRefusalPage, isCursorLaneUpgrade, resolveWaitingRoom, createWaitingRoomRequest, sendWaitingRoomPage, jitterRetryAfter, REFUSAL_RETRY_AFTER_SECONDS, createPollCounter, containMetricInstrument, mirrorRegistry, readMetricMirror, applyCapacityReason, createPosture, readAssertionCounts, assert, fatal, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_COALESCED, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_STATS, WS_PLATFORM, WS_REQUEST_ID_KEY, CARRY_REQUEST_ID, WS_CONNECTION_PERMIT, WS_CAPS, WS_ATTRIBUTION, WS_TOPIC_IDS, WS_WIRE_STATE, WS_LEASE, WS_SHARED_COHORTS, WS_CONTROL_BUDGET, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, TOPIC_SEQS_WARN_THRESHOLD, PUBLISH_WARN_DEDUP_MAX } from './runtime/utils.js';
@@ -13,7 +13,7 @@ import { createByteBudget, controlFrameBytes, MAX_CONTROL_EGRESS_BYTES, CONTROL_
 import { mergeSamples } from './runtime/utils/metrics-merge.js';
 import { buildBinaryFrame, allocWireId, retireWireId, wireIdAnnounce, createCapCounts, createLeaseState, leaseGrantFrame, leaseReportedSaturation, controlFrameTooLargeFrame, DEFAULT_GRANT } from './runtime/wire.js';
 import { createSharedWireIdTable } from './runtime/handler/shared-wire-id.js';
-import { FORBIDDEN_METHODS, send405, endText, endBodyless, sendHandshakeRefusal, assertResponseStatus } from './runtime/handler/http-helpers.js';
+import { FORBIDDEN_METHODS, send400, send405, endText, endBodyless, sendHandshakeRefusal, assertResponseStatus, sendFramingRefusal } from './runtime/handler/http-helpers.js';
 import { webSocketHandshakeRefusal, isWebSocketUpgradeAttempt, readUwsHandshake } from './runtime/utils/ws-handshake.js';
 import { invalidRequestTarget, invalidHost } from './runtime/utils/request-target.js';
 import { deliverStatefulWireBatch, deliverStatelessWireFanout, encodeStatelessWirePayload } from './runtime/handler/wire-fanout.js';
@@ -62,14 +62,7 @@ import { createDivergenceDiagnosticStore } from './runtime/divergence-diagnostic
  */
 const guardFramingMirror = (handler) => (res, req) => {
 	if (framingRefusal(req.getHeader('transfer-encoding') || undefined, undefined) !== null) {
-		const headOnly = req.getMethod() === 'head';
-		res.cork(() => {
-			res.writeStatus('400 Bad Request');
-			res.writeHeader('content-type', 'text/plain');
-			// uWS writes `connection: close` itself for the flag below.
-			if (headOnly) res.endWithoutBody('Bad Request'.length, true);
-			else res.end('Bad Request', true);
-		});
+		sendFramingRefusal(res, req.getMethod() === 'head');
 		return;
 	}
 	// And the target, as production reads it on every route.
@@ -2836,11 +2829,7 @@ export async function createTestServer(options = {}) {
 			// connections.
 			if (framingRefusal(req.getHeader('transfer-encoding') || undefined, undefined) !== null) {
 				mUpgradeRejectedT?.inc({ reason: 'ambiguous_framing' });
-				res.cork(() => {
-					res.writeStatus('400 Bad Request');
-					res.writeHeader('content-type', 'text/plain');
-					res.end('Bad Request', true);
-				});
+				sendFramingRefusal(res);
 				return;
 			}
 
@@ -2952,11 +2941,8 @@ export async function createTestServer(options = {}) {
 				// A literal per branch; see the production door for why.
 				if (framingUpgrade) mUpgradeRejectedT?.inc({ reason: 'ambiguous_framing' });
 				else mUpgradeRejectedT?.inc({ reason: 'duplicate_header' });
-				res.cork(() => {
-					res.writeStatus('400 Bad Request');
-					res.writeHeader('content-type', 'text/plain');
-					res.end('Bad Request', framingUpgrade);
-				});
+				if (framingUpgrade) sendFramingRefusal(res);
+				else send400(res);
 				releaseInFlight();
 				return;
 			}
@@ -4056,7 +4042,10 @@ export async function createTestServer(options = {}) {
 			};
 
 			if (ambiguousAdminHeader !== null) {
-				failAdmin(400, isFramingHeader(ambiguousAdminHeader));
+				// Pending until the check phase, as deferFramingRefusal keeps it in
+				// production; the abort flag above guards the late write.
+				if (isFramingHeader(ambiguousAdminHeader)) setImmediateTimer(() => failAdmin(400, true));
+				else failAdmin(400);
 				return;
 			}
 			// The Host value is the URL's authority, so one carrying a path or a

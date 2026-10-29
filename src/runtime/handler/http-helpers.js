@@ -1,4 +1,5 @@
 import { WEBSOCKET_VERSION } from '../utils/ws-handshake.js';
+import { setImmediateTimer } from '../runtime.js';
 
 // What a body read rejects with once the body passes its budget. The transport
 // has answered 413, or cut the response short, by then.
@@ -77,6 +78,40 @@ export function send400(res, headOnly = false, closeConnection = false) {
 		// the wire twice.
 		endText(res, 'Bad Request', headOnly, closeConnection);
 	});
+}
+
+/**
+ * Refuse a request whose framing two readings disagree about, and end its
+ * connection before anything behind it is dispatched.
+ *
+ * The answer waits for the check phase with the response still pending. uWS
+ * resets a finished response's close flag when the parser dispatches the next
+ * request from the same read, so a 400 ended inline would leave the connection
+ * open and serve the bytes behind it. A response still pending when the parser
+ * reaches a further request makes uWS close the connection before dispatching
+ * it, without the refusal. A request with nothing behind it gets the refusal
+ * and the close here.
+ *
+ * Takes the response's abort callback, so it must run before any other is
+ * installed.
+ *
+ * @param {import('uWebSockets.js').HttpResponse} res
+ * @param {() => void} write ends the response with its close flag set
+ */
+export function deferFramingRefusal(res, write) {
+	let aborted = false;
+	res.onAborted(() => { aborted = true; });
+	setImmediateTimer(() => { if (!aborted) write(); });
+}
+
+/**
+ * The plain-text 400 for an ambiguous framing (see `deferFramingRefusal`).
+ *
+ * @param {import('uWebSockets.js').HttpResponse} res
+ * @param {boolean} [headOnly]
+ */
+export function sendFramingRefusal(res, headOnly = false) {
+	deferFramingRefusal(res, () => send400(res, headOnly, true));
 }
 
 /**

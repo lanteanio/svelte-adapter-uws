@@ -32,7 +32,7 @@ import { DIVERGENCE_TOPIC_LIMIT, summarizeTopicSequences } from './divergence-di
 import { createConsistencyAuditor } from './auditor.js';
 import { buildConnectionAuditSnapshot } from './audit-snapshot.js';
 import { structuralResourceProbes, createResourceGrowthAuditor } from './leak-probes.js';
-import { METHODS, send400, send413, send500, endText, endBodyless, bodylessCanClose, sendHandshakeRefusal, assertResponseStatus, declaresBody, requestDeclaresBody } from './handler/http-helpers.js';
+import { METHODS, send400, send413, send500, endText, endBodyless, bodylessCanClose, sendHandshakeRefusal, assertResponseStatus, declaresBody, requestDeclaresBody, sendFramingRefusal } from './handler/http-helpers.js';
 import { webSocketHandshakeRefusal, isWebSocketUpgradeAttempt, readUwsHandshake } from './utils/ws-handshake.js';
 import { invalidRequestTarget } from './utils/request-target.js';
 import { acquireState, releaseState } from './handler/state-pool.js';
@@ -201,7 +201,7 @@ let transportMetricHooks = null;
  */
 const guardFraming = (handler, checkTarget) => (res, req) => {
 	if (framingRefusal(req.getHeader('transfer-encoding') || undefined, undefined) !== null) {
-		send400(res, req.getMethod() === 'head', true);
+		sendFramingRefusal(res, req.getMethod() === 'head');
 		return;
 	}
 	// A target with a byte outside visible ASCII or a fragment, which RFC 9112
@@ -1363,7 +1363,8 @@ if (WS_ENABLED) {
 			const authHeaders = {};
 			const ambiguousAuthHeader = collectRequestHeaders(req, authHeaders);
 			if (ambiguousAuthHeader !== null) {
-				send400(res, false, isFramingHeader(ambiguousAuthHeader) || requestDeclaresBody(req));
+				if (isFramingHeader(ambiguousAuthHeader)) sendFramingRefusal(res);
+				else send400(res, false, requestDeclaresBody(req));
 				return;
 			}
 			const method = 'POST';
@@ -1690,7 +1691,7 @@ if (WS_ENABLED) {
 			if (framingRefusal(req.getHeader('transfer-encoding') || undefined, undefined) !== null) {
 				mUpgradeRejected?.inc({ reason: 'ambiguous_framing' });
 				traceUpgradeRejection(req, undefined, 'ambiguous_framing');
-				send400(res, false, true);
+				sendFramingRefusal(res);
 				return;
 			}
 
@@ -1827,7 +1828,7 @@ if (WS_ENABLED) {
 				if (isFramingHeader(ambiguousUpgradeHeader)) {
 					mUpgradeRejected?.inc({ reason: 'ambiguous_framing' });
 					traceUpgradeRejection(req, null, 'ambiguous_framing');
-					send400(res, false, true);
+					sendFramingRefusal(res);
 				} else {
 					mUpgradeRejected?.inc({ reason: 'duplicate_header' });
 					traceUpgradeRejection(req, null, 'duplicate_header');
