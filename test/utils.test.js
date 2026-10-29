@@ -1622,6 +1622,27 @@ describe('writeChunkWithBackpressure', () => {
 		await expect(result).resolves.toBe(true);
 	});
 
+	it('cancels a drain, clears its deadline and leaves a later state owner untouched', async () => {
+		vi.useFakeTimers();
+		try {
+			const { res } = makeFakeRes({ writeReturns: [false] });
+			const cancelReader = vi.fn();
+			const state = { cancelResponse: cancelReader };
+			const result = writeChunkWithBackpressure(res, 'chunk', 1000, state);
+			expect(vi.getTimerCount()).toBe(1);
+			state.cancelResponse();
+			await expect(result).resolves.toBe(false);
+			expect(cancelReader).toHaveBeenCalledOnce();
+			expect(state.cancelResponse).toBe(cancelReader);
+			expect(vi.getTimerCount()).toBe(0);
+			const nextCancel = vi.fn();
+			state.cancelResponse = nextCancel;
+			res.trigger();
+			expect(state.cancelResponse).toBe(nextCancel);
+			expect(nextCancel).not.toHaveBeenCalled();
+		} finally { vi.useRealTimers(); }
+	});
+
 	it('returned promise resolves false when the timeout elapses', async () => {
 		vi.useFakeTimers();
 		try {

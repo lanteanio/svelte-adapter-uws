@@ -12,9 +12,10 @@ import { setTimer, clearTimer } from '../runtime.js';
  * @param {{ cork: (fn: () => void) => void, write: (value: any) => boolean, onWritable: (fn: () => boolean) => void }} res
  * @param {any} value
  * @param {number} [timeoutMs]
- * @returns {true | Promise<boolean>} true if the write succeeded without drain; otherwise a promise that resolves true on drain or false on timeout.
+ * @param {{ cancelResponse?: (() => void) | null }} [state]
+ * @returns {true | Promise<boolean>} true if the write succeeded without drain; otherwise a promise that resolves true on drain or false on timeout or cancellation.
  */
-export function writeChunkWithBackpressure(res, value, timeoutMs = 30000) {
+export function writeChunkWithBackpressure(res, value, timeoutMs = 30000, state) {
 	let ok = false;
 	/** @type {Promise<boolean> | null} */
 	let drainPromise = null;
@@ -22,10 +23,22 @@ export function writeChunkWithBackpressure(res, value, timeoutMs = 30000) {
 		ok = res.write(value);
 		if (!ok) {
 			drainPromise = new Promise((resolve) => {
-				const timer = setTimer(() => resolve(false), timeoutMs);
-				res.onWritable(() => {
+				const previousCancel = state?.cancelResponse;
+				let settled = false;
+				const finish = (drained) => {
+					if (settled) return;
+					settled = true;
 					clearTimer(timer);
-					resolve(true);
+					if (state?.cancelResponse === cancel) state.cancelResponse = previousCancel;
+					resolve(drained);
+				};
+				const cancel = () => {
+					try { previousCancel?.(); } finally { finish(false); }
+				};
+				const timer = setTimer(() => finish(false), timeoutMs);
+				if (state) state.cancelResponse = cancel;
+				res.onWritable(() => {
+					finish(true);
 					return true;
 				});
 			});

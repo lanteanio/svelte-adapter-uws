@@ -978,7 +978,7 @@ async function writeResponse(res, response, state, acceptEncoding, headOnly = fa
 			if (done) { streamDone = true; break; }
 			if (state.aborted) break;
 
-			const result = writeChunkWithBackpressure(res, responseChunkBytes(value));
+			const result = writeChunkWithBackpressure(res, responseChunkBytes(value), 30000, state);
 			if (result !== true) {
 				const drained = await result;
 				if (!drained) break;

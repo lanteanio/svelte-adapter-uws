@@ -80,6 +80,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A client that disconnects while a streamed SSR response waits for its socket to drain cancels the response body at once. The wait used to hold the body reader and its source until the 30-second drain deadline.
+
 - The test server exposes the shared clock, RNG, HLC and warmup predicate. Its handler types omit unavailable pressure subscriptions and worker-level request IDs.
 
 - Hashed client assets keep immutable cache headers when `kit.paths.base` is set; other client files retain revalidation.
