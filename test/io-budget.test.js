@@ -1269,7 +1269,7 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// over four invocations and within run noise
 	// (bench/micro-wire-batch-alias-ab.mjs, variant G vs F).
 	//
-	// Re-pinned with the review repairs to the same change: the entry
+	// Re-pinned for four corrections to the same change: the entry
 	// predicate keys on typeof number (non-numbers fall through to the shared
 	// options, the family spelling) instead of refusing anything defined; the
 	// options copy reads its four fields instead of spreading own properties,
