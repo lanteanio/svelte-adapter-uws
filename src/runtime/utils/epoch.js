@@ -309,6 +309,29 @@ export function reportBatchCommits(hook, count, datas, seqs) {
 	for (let i = 0; i < count; i++) hook({ index: i, data: datas[i], seq: seqs === null ? undefined : seqs[i] });
 }
 
+/**
+ * End a wire batch's delivery loop: report the `count` entries it delivered
+ * and rethrow what stopped it. A delivery failure is never masked by the
+ * report: when `onCommit` throws too, both propagate as one AggregateError,
+ * the delivery failure first.
+ * @param {((entry: { index: number, data: unknown, seq: number | boolean | undefined }) => void) | undefined} hook
+ * @param {number} count
+ * @param {unknown[]} datas
+ * @param {Array<number | boolean | undefined> | null} seqs
+ * @param {boolean} failed - the loop threw
+ * @param {unknown} [failure] - what it threw
+ */
+export function settleBatchCommits(hook, count, datas, seqs, failed, failure) {
+	if (hook !== undefined) {
+		if (!failed) reportBatchCommits(hook, count, datas, seqs);
+		else {
+			try { reportBatchCommits(hook, count, datas, seqs); }
+			catch (hookError) { throw new AggregateError([failure, hookError], 'publishWireBatch delivery failed and its onCommit threw'); }
+		}
+	}
+	if (failed) throw failure;
+}
+
 /** @param {unknown} value @returns {number | boolean | undefined} */
 function resolveEntrySeqValue(value) {
 	if (value === undefined) return undefined;

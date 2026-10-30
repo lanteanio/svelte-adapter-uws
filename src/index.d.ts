@@ -3213,7 +3213,7 @@ export interface Platform {
 			excludeWs?: WebSocket<any>;
 			/**
 			 * Called synchronously, in entry order, once for every entry this
-			 * call committed, with the batch's own snapshot of it: `index` in
+			 * call delivered, with the batch's own snapshot of it: `index` in
 			 * `entries`, the `data` reference it delivered, and the entry's
 			 * own `seq` as resolved (a validated number, `true`, `false` for
 			 * both `false` and `null`, or `undefined` when the entry
@@ -3223,16 +3223,21 @@ export interface Platform {
 			 * admission, return value and exceptions, and relays exactly the
 			 * reported entries with the same `seq` and options.
 			 *
-			 * A refused batch (a thrown contract violation, an egress refusal or
-			 * an empty array) reports nothing. A stateless codec commits per
-			 * entry: when a later entry's codec throws, the earlier entries,
-			 * already delivered and relayed, are reported before the exception
-			 * propagates. A stateful codec commits after its per-connection walk,
-			 * where the built-in relay commits: an exception inside that walk
-			 * propagates with no report. A deferred call (one made while a
-			 * delivery policy is deciding) reports when it runs. An exception
-			 * from `onCommit` propagates after local delivery finished. Must be
-			 * a function when present.
+			 * Nothing is reported for an entry that was not delivered: a refused
+			 * batch (a thrown contract violation, an egress refusal or an empty
+			 * array) reports nothing, and when a codec or `toJSON` exception
+			 * propagates, only the entries already delivered, if any, are
+			 * reported before it. The report runs where the built-in relay
+			 * commits, inside the call. A deferred call (one made while a
+			 * delivery policy is deciding) reports when it runs.
+			 *
+			 * An exception from `onCommit` propagates once delivery has finished
+			 * and stops the report there: entries after the one that threw were
+			 * delivered but are not reported. When a delivery exception is
+			 * already propagating, the two are thrown together as an
+			 * `AggregateError`, the delivery exception first. Must be a function
+			 * when present; anything else throws a TypeError before the batch
+			 * runs.
 			 */
 			onCommit?: (entry: { index: number; data: unknown; seq: number | boolean | undefined }) => void;
 		}

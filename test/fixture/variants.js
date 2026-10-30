@@ -92,6 +92,13 @@ export const FIXTURE_VARIANTS = {
 		handler: './src/hooks.ws.platform-contract.js',
 		websocket: { allowedOrigins: '*', upgradeRateLimit: 100 }
 	},
+	// The platform-contract hooks under a per-topic egress ceiling, so a batch
+	// can be refused whole.
+	batchcommit: {
+		out: 'build-batch-commit',
+		handler: './src/hooks.ws.platform-contract.js',
+		websocket: { allowedOrigins: '*', upgradeRateLimit: 100, egress: { windowMs: 60000, topic: { messages: 3 } } }
+	},
 	plugintaps: {
 		out: 'build-plugin-taps',
 		handler: './src/hooks.ws.plugin-taps.js',

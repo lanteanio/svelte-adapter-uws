@@ -34,12 +34,40 @@ export function platformContractHooks(contract) {
 	const sockets = new Map();
 	// What publishRateFor answers before any sample window has completed.
 	let initialRate;
+	// A batch to publish from inside the delivery policy's next decision.
+	let deferredBatch = null;
+	// A socket to tell, from inside a delivery decision, that the policy ran.
+	let orderProbe = null;
+
+	// The fixture items over the wire: `jsonBoom` becomes a payload whose
+	// toJSON throws, the same delivery failure on every surface.
+	const batchEntries = (items) => items.map((item) => ({
+		data: item.jsonBoom ? { n: item.n, toJSON() { throw new Error('json boom'); } } : item,
+		seq: item.seq
+	}));
+	const describeError = (cause) => cause instanceof AggregateError
+		? { name: 'AggregateError', messages: cause.errors.map((error) => error.message) }
+		: { name: cause.name, messages: [cause.message] };
 
 	function init({ platform }) {
 		assertPlatformContract(platform, contract, { context: 'worker' });
 		initialRate = platform.pressure.publishRateFor('rate:never');
 		platform.authorizeDelivery((ws, delivery) => {
 			if (delivery.event === 'close-during-send' && ws.getUserData().closeDelivery) ws.close();
+			if (orderProbe !== null && delivery.event === 'item') {
+				const probe = orderProbe;
+				orderProbe = null;
+				platform.send(probe, 'contract', 'policy-side', null);
+			}
+			if (delivery.event === 'trigger-deferred' && deferredBatch !== null) {
+				const batch = deferredBatch;
+				deferredBatch = null;
+				// Published while the policy is deciding: the call is deferred and
+				// reports when it runs, after this decision.
+				platform.publishWireBatch(batch.topic, 'item', batchEntries(batch.items), COMMIT_STATELESS,
+					{ onCommit: (entry) => batch.committed.push(entry.data.n) });
+				batch.duringDecision = batch.committed.length;
+			}
 			return true;
 		});
 	}
@@ -61,12 +89,31 @@ export function platformContractHooks(contract) {
 			const committed = [];
 			let error = null;
 			let result = null;
+			let thrown = null;
+			const onCommit = request.badHook ? 'not a function' : (entry) => {
+				if (request.hookThrows) throw new Error('hook boom');
+				if (request.orderProbe && entry.index === 0) platform.send(ws, 'contract', 'hook-side', null);
+				committed.push({ index: entry.index, n: entry.data.n, seq: entry.seq ?? null });
+			};
+			if (request.orderProbe) orderProbe = ws;
 			try {
-				result = platform.publishWireBatch(request.topic, 'item', request.items.map((item) => ({ data: item, seq: item.seq })),
-					request.stateful ? COMMIT_STATEFUL : COMMIT_STATELESS,
-					{ onCommit: (entry) => committed.push({ index: entry.index, n: entry.data.n, seq: entry.seq ?? null }) });
-			} catch (cause) { error = cause.message; }
-			platform.send(ws, 'contract', 'commit-report', { ref: request.ref, result, committed, error });
+				result = platform.publishWireBatch(request.topic, 'item', batchEntries(request.items),
+					request.stateful ? COMMIT_STATEFUL : COMMIT_STATELESS, { onCommit });
+			} catch (cause) {
+				error = cause.message;
+				thrown = describeError(cause);
+			}
+			platform.send(ws, 'contract', 'commit-report', { ref: request.ref, result, committed, error, thrown });
+			return;
+		}
+		if (request.type === 'deferred-batch') {
+			await platform.subscribe(ws, request.topic);
+			const batch = { topic: request.topic, items: request.items, committed: [], duringDecision: null };
+			deferredBatch = batch;
+			platform.send(ws, 'contract', 'trigger-deferred', null);
+			setTimeout(() => {
+				platform.send(ws, 'contract', 'deferred-report', { ref: request.ref, duringDecision: batch.duringDecision, committed: batch.committed });
+			}, 50);
 			return;
 		}
 		if (request.type === 'rate-probe') {

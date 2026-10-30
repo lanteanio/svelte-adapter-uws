@@ -1,31 +1,36 @@
-// publishWireBatch's onCommit reports exactly the entries the call committed,
+// publishWireBatch's onCommit reports exactly the entries the call delivered,
 // so a wrapper relaying a batch to other instances keeps the source call's
 // validation, admission, return and exceptions and relays what was delivered.
 // Driven on the built runtime, the in-process test server and Vite dev through
 // the platform-contract fixture, and across two real test servers wired the way
 // a cross-instance bus wraps the source platform.
+//
+// Every assertion compares what was reported with what the socket received;
+// none depends on how much of a failing batch a lane delivers.
 
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { hasUWS, startRealRuntime, connectRealClient } from './helpers/real-runtime.js';
 import { bootViteDev } from './helpers/vite-dev.js';
-import * as handler from './fixture/src/hooks.ws.platform-contract.js';
 import { platformContractHooks } from './fixture/src/platform-contract-hooks.js';
+import { settleBatchCommits } from '../src/runtime/utils/epoch.js';
 
 const CAPS = ['fixture.commit:1', 'fixture.commitstate:1'];
+// Matches the batchcommit variant: a fresh topic admits three messages per window.
+const EGRESS = { windowMs: 60000, topic: { messages: 3 } };
 
 for (const surface of ['built', 'testing', 'vite']) {
 	(hasUWS || surface === 'vite' ? describe : describe.skip)('publishWireBatch onCommit on ' + surface, () => {
 		let server;
 		let nextRef = 0;
 		beforeAll(async () => {
-			if (surface === 'built') server = await startRealRuntime({ variant: 'platformcontract' });
+			const { PLATFORM_CONTRACT, TEST_PLATFORM_CONTRACT } = await import('../src/platform-contract.js');
+			if (surface === 'built') server = await startRealRuntime({ variant: 'batchcommit' });
 			else if (surface === 'testing') {
 				const { createTestServer } = await import('../src/testing.js');
-				const { TEST_PLATFORM_CONTRACT } = await import('../src/platform-contract.js');
-				const test = await createTestServer({ handler: platformContractHooks(TEST_PLATFORM_CONTRACT) });
+				const test = await createTestServer({ egress: EGRESS, handler: platformContractHooks(TEST_PLATFORM_CONTRACT) });
 				server = { wsUrl: test.wsUrl, stop: () => test.close() };
 			} else {
-				const dev = await bootViteDev({ handler });
+				const dev = await bootViteDev({ handler: platformContractHooks(PLATFORM_CONTRACT), pluginOptions: { egress: EGRESS } });
 				const origin = 'http://127.0.0.1:' + dev.port;
 				server = { wsUrl: 'ws://127.0.0.1:' + dev.port + '/ws', headers: { origin }, stop: () => dev.close() };
 			}
@@ -36,14 +41,14 @@ for (const surface of ['built', 'testing', 'vite']) {
 		// exception can occur there.
 		const codecRuns = surface !== 'vite';
 
-		async function batch(items, stateful = false) {
+		async function run(type, items, extra = {}, reportEvent = 'commit-report') {
 			const client = await connectRealClient(server.wsUrl, { headers: server.headers });
 			try {
 				client.send({ type: 'hello', caps: CAPS });
 				const ref = surface + ':' + ++nextRef;
 				const topic = 'commit-' + ref.replace(':', '-');
-				client.send({ type: 'commit-batch', ref, topic, items, stateful });
-				const report = await client.waitFor(frame => frame?.event === 'commit-report' && frame.data.ref === ref, 3000);
+				client.send({ type, ref, topic, items, ...extra });
+				const report = await client.waitFor(frame => frame?.event === reportEvent && frame.data.ref === ref, 3000);
 				expect(report, 'the batch answered').not.toBeNull();
 				// The report follows the batch on the same socket, so every frame the
 				// batch delivered to it has arrived.
@@ -54,22 +59,10 @@ for (const surface of ['built', 'testing', 'vite']) {
 				client.close();
 			}
 		}
+		const batch = (items, extra) => run('commit-batch', items, extra);
+		const reportedNs = (out) => out.committed.map(entry => entry.n);
 
-		it('reports the delivered prefix when a stateless codec throws on a later entry', async () => {
-			const out = await batch([{ n: 1 }, { n: 2 }, { n: 3, boom: true }, { n: 4 }]);
-			if (codecRuns) {
-				expect(out.error).toBe('codec boom');
-				expect(out.delivered).toEqual([1, 2]);
-				expect(out.committed.map(entry => entry.n)).toEqual([1, 2]);
-				expect(out.committed.map(entry => entry.index)).toEqual([0, 1]);
-			} else {
-				expect(out.error).toBeNull();
-				expect(out.delivered).toEqual([1, 2, 3, 4]);
-				expect(out.committed.map(entry => entry.n)).toEqual([1, 2, 3, 4]);
-			}
-		});
-
-		it('reports every entry of a committed batch with its resolved entry seq', async () => {
+		it('reports every entry of a delivered batch with its resolved entry seq', async () => {
 			const out = await batch([{ n: 1 }, { n: 2, seq: 7 }, { n: 3, seq: false }]);
 			expect(out.error).toBeNull();
 			expect(out.result).toBe(true);
@@ -77,25 +70,56 @@ for (const surface of ['built', 'testing', 'vite']) {
 			expect(out.committed).toEqual([{ index: 0, n: 1, seq: null }, { index: 1, n: 2, seq: 7 }, { index: 2, n: 3, seq: false }]);
 		});
 
-		it('reports a stateful batch after its walk, and nothing when the walk throws', async () => {
-			const ok = await batch([{ n: 1 }, { n: 2 }], true);
-			expect(ok.error).toBeNull();
-			expect(ok.committed.map(entry => entry.n)).toEqual([1, 2]);
-			const failed = await batch([{ n: 1 }, { n: 2, boom: true }], true);
-			if (codecRuns) {
-				expect(failed.error).toBe('codec boom');
-				expect(failed.committed).toEqual([]);
-				expect(failed.delivered).toEqual([]);
-			} else {
-				expect(failed.committed.map(entry => entry.n)).toEqual([1, 2]);
+		it('reports exactly what was delivered when a codec throws', async () => {
+			for (const stateful of [false, true]) {
+				const out = await batch([{ n: 1 }, { n: 2 }, { n: 3, boom: true }], { stateful });
+				if (codecRuns) expect(out.error, 'stateful: ' + stateful).toBe('codec boom');
+				expect(reportedNs(out), 'stateful: ' + stateful).toEqual(out.delivered);
 			}
 		});
 
+		it('never lets a throwing onCommit hide the delivery error', async () => {
+			const out = await batch([{ n: 1 }, { n: 2, jsonBoom: true }], { hookThrows: true });
+			expect(out.thrown.messages[0], 'the delivery error comes first').toBe('json boom');
+			// Whatever was delivered before it was offered to the hook, which threw.
+			expect(out.thrown).toEqual(out.delivered.length > 0
+				? { name: 'AggregateError', messages: ['json boom', 'hook boom'] }
+				: { name: 'Error', messages: ['json boom'] });
+		});
+
 		it('reports nothing for a batch refused before it starts', async () => {
-			const out = await batch([{ n: 1 }, { n: 2, seq: -1 }]);
-			expect(out.error).toMatch(/batch entry 1/);
-			expect(out.committed).toEqual([]);
-			expect(out.delivered).toEqual([]);
+			const invalid = await batch([{ n: 1 }, { n: 2, seq: -1 }]);
+			expect(invalid.error).toMatch(/batch entry 1/);
+			expect(invalid.committed).toEqual([]);
+			expect(invalid.delivered).toEqual([]);
+			const notAFunction = await batch([{ n: 1 }], { badHook: true });
+			expect(notAFunction.thrown).toEqual({ name: 'TypeError', messages: ['publishWireBatch options.onCommit must be a function'] });
+			expect(notAFunction.delivered).toEqual([]);
+			// Four messages on a fresh topic cross its three-message window: the
+			// whole batch is refused by egress admission.
+			const refused = await batch([{ n: 1 }, { n: 2 }, { n: 3 }, { n: 4 }]);
+			expect(refused).toMatchObject({ error: null, result: false, committed: [], delivered: [] });
+		});
+
+		it('reports inside the delivery scope, before work a deciding policy deferred', async () => {
+			const client = await connectRealClient(server.wsUrl, { headers: server.headers });
+			try {
+				const ref = surface + ':' + ++nextRef;
+				client.send({ type: 'commit-batch', ref, topic: 'order-' + nextRef, items: [{ n: 1 }], orderProbe: true });
+				expect(await client.waitFor(frame => frame?.event === 'commit-report' && frame.data.ref === ref, 3000)).not.toBeNull();
+				const order = client.frames.map(raw => { try { return JSON.parse(raw).event; } catch { return null; } })
+					.filter(event => event === 'hook-side' || event === 'policy-side');
+				expect(order).toEqual(['hook-side', 'policy-side']);
+			} finally {
+				client.close();
+			}
+		});
+
+		it('reports a call deferred by a deciding delivery policy when it runs', async () => {
+			const out = await run('deferred-batch', [{ n: 1 }, { n: 2 }], {}, 'deferred-report');
+			expect(out.duringDecision, 'nothing is reported while the policy decides').toBe(0);
+			expect(out.committed).toEqual([1, 2]);
+			expect(out.delivered).toEqual([1, 2]);
 		});
 	});
 }
@@ -108,7 +132,7 @@ for (const surface of ['built', 'testing', 'vite']) {
 		for (const server of servers.splice(0)) await server.close();
 	});
 
-	it('delivers the same successful entries locally and on the remote instance', async () => {
+	it('delivers the same entries locally and on the remote instance', async () => {
 		const { createTestServer } = await import('../src/testing.js');
 		const source = await createTestServer({});
 		const remote = await createTestServer({});
@@ -127,7 +151,7 @@ for (const surface of ['built', 'testing', 'vite']) {
 		const relayBatch = (topic, event, entries, wire, options) => source.platform.publishWireBatch(topic, event, entries, wire, {
 			...options,
 			onCommit(entry) {
-				relayed.push(entry.index);
+				relayed.push(entry.data.n);
 				remote.platform.publishWire(topic, event, entry.data, wire, { relay: false });
 			}
 		});
@@ -139,17 +163,39 @@ for (const surface of ['built', 'testing', 'vite']) {
 			client.send({ type: 'subscribe', topic: 'room', ref: 1 });
 			expect(await client.waitFor(frame => frame?.type === 'subscribed', 3000)).not.toBeNull();
 		}
-
-		expect(() => relayBatch('room', 'item', [{ data: { n: 1 } }, { data: { n: 2 } }, { data: { n: 3, boom: true } }, { data: { n: 4 } }], codec)).toThrow('codec boom');
-		expect(relayed).toEqual([0, 1]);
-		// A fence on each socket: a later publish arrives after the batch frames.
-		source.platform.publish('room', 'fence', null);
-		remote.platform.publish('room', 'fence', null);
+		let fence = 0;
 		const items = async (client) => {
-			expect(await client.waitFor(frame => frame?.topic === 'room' && frame.event === 'fence', 3000)).not.toBeNull();
+			expect(await client.waitFor(frame => frame?.topic === 'room' && frame.event === 'fence' && frame.data === fence, 3000)).not.toBeNull();
 			return client.frames.map(raw => JSON.parse(raw)).filter(frame => frame.topic === 'room' && frame.event === 'item').map(frame => frame.data.n);
 		};
-		expect(await items(local)).toEqual([1, 2]);
-		expect(await items(far)).toEqual([1, 2]);
+		for (const entries of [
+			[{ data: { n: 1 } }, { data: { n: 2 } }],
+			[{ data: { n: 3 } }, { data: { n: 4, boom: true } }, { data: { n: 5 } }]
+		]) {
+			try { relayBatch('room', 'item', entries, codec); } catch (error) { expect(error.message).toBe('codec boom'); }
+			// A fence on each socket: a later publish arrives after the batch frames.
+			fence++;
+			source.platform.publish('room', 'fence', fence);
+			remote.platform.publish('room', 'fence', fence);
+			const here = await items(local);
+			expect(await items(far)).toEqual(here);
+			expect(relayed).toEqual(here);
+		}
+		expect(relayed.slice(0, 2)).toEqual([1, 2]);
 	});
+});
+
+it('rethrows the delivery failure and keeps a hook failure beside it', () => {
+	const failure = new Error('delivery');
+	const seen = [];
+	expect(() => settleBatchCommits((entry) => seen.push(entry.index), 2, ['a', 'b'], null, true, failure)).toThrow(failure);
+	expect(seen).toEqual([0, 1]);
+	let both;
+	try { settleBatchCommits(() => { throw new Error('hook'); }, 1, ['a'], null, true, failure); } catch (error) { both = error; }
+	expect(both).toBeInstanceOf(AggregateError);
+	expect(both.errors.map((error) => error.message)).toEqual(['delivery', 'hook']);
+	// Without a delivery failure the hook's own error propagates as it is.
+	expect(() => settleBatchCommits(() => { throw new Error('hook'); }, 1, ['a'], null, false)).toThrow('hook');
+	// A thrown non-Error value is rethrown unchanged.
+	expect(() => settleBatchCommits(undefined, 0, [], null, true, 'plain')).toThrow('plain');
 });

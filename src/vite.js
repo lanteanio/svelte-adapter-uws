@@ -13,7 +13,7 @@ import { assertMountPath, assertDistinctMounts } from './runtime/utils/mount-pat
 import { bodylessCanClose, declaresBody } from './runtime/handler/http-helpers.js';
 import { readResponseBytes, discardResponseBody } from './runtime/handler/response-body.js';
 import { parseCookies, createCookies } from './runtime/cookies.js';
-import { parse_as_bytes, parse_origin, esc, isValidWireTopic, createScopedTopic, createTopicHelperCache, resolveRequestId, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, CoalescedQueue, drainCoalesced, drainCoalescedEntry, supersededCoalesced, nextTopicSeq, stampSeq, resolveEntrySeq, NO_SAMPLER_PUBLISH_RATE, readBatchCommitHook, reportBatchCommits, resolveSendSeq, throwInvalidSeq, createHlc, processEpoch, topicEpochValue, mintTopicEpoch, isAuthOriginAccepted, isOriginAllowed, assert, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_STATS, WS_PLATFORM, CARRY_REQUEST_ID, WS_CAPS, WS_ATTRIBUTION, WS_LEASE, WS_CONTROL_BUDGET, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, PUBLISH_WARN_DEDUP_MAX } from './runtime/utils.js';
+import { parse_as_bytes, parse_origin, esc, isValidWireTopic, createScopedTopic, createTopicHelperCache, resolveRequestId, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, CoalescedQueue, drainCoalesced, drainCoalescedEntry, supersededCoalesced, nextTopicSeq, stampSeq, resolveEntrySeq, NO_SAMPLER_PUBLISH_RATE, readBatchCommitHook, settleBatchCommits, resolveSendSeq, throwInvalidSeq, createHlc, processEpoch, topicEpochValue, mintTopicEpoch, isAuthOriginAccepted, isOriginAllowed, assert, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_STATS, WS_PLATFORM, CARRY_REQUEST_ID, WS_CAPS, WS_ATTRIBUTION, WS_LEASE, WS_CONTROL_BUDGET, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, PUBLISH_WARN_DEDUP_MAX } from './runtime/utils.js';
 import { createLeaseState, leaseGrantFrame, leaseReportedSaturation, controlFrameTooLargeFrame, DEFAULT_GRANT } from './runtime/wire.js';
 import { isAuthorizationHook, releaseDerivedSubscriptions, beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, WS_REVOKED_UNSUBSCRIBE, WS_RELEASE_MEMBERSHIP } from './runtime/utils/ws-symbols.js';
 import { runUnsubscribeHook } from './runtime/utils/unsubscribe-hook.js';
@@ -1351,27 +1351,35 @@ export default function uws(options = {}) {
 			const jsons = new Array(count);
 			for (let i = 0; i < count; i++) jsons[i] = envelopeData(datas[i]);
 			let ok = false;
-			// The delivered prefix, reported as production reports it.
+			// What was delivered, reported as production reports it: inside the
+			// delivery scope, before what a policy deferred runs.
 			let committed = 0;
+			let failed = false;
+			let failure;
 			// One scope for every entry, as production.
 			const fanout = deliveryAuthorization.begin();
 			try {
-				for (let i = 0; i < count; i++) {
-					const entrySeq = entrySeqs === null ? undefined : entrySeqs[i];
-					let per = admitOpts;
-					// An entry's own exclusion overrides the call-level one the
-					// delegated options already carry; null is absent, as production.
-					if (excludes[i] != null || entrySeq !== undefined) {
-						per = { ...(admitOpts || {}) };
-						if (excludes[i] != null) per.excludeWs = excludes[i];
-						if (entrySeq !== undefined) per.seq = entrySeq;
+				try {
+					for (let i = 0; i < count; i++) {
+						const entrySeq = entrySeqs === null ? undefined : entrySeqs[i];
+						let per = admitOpts;
+						// An entry's own exclusion overrides the call-level one the
+						// delegated options already carry; null is absent, as production.
+						if (excludes[i] != null || entrySeq !== undefined) {
+							per = { ...(admitOpts || {}) };
+							if (excludes[i] != null) per.excludeWs = excludes[i];
+							if (entrySeq !== undefined) per.seq = entrySeq;
+						}
+						ok = deliver(topic, event, datas[i], per, (per && per.excludeWs) || null, jsons[i]) || ok;
+						committed = i + 1;
 					}
-					ok = deliver(topic, event, datas[i], per, (per && per.excludeWs) || null, jsons[i]) || ok;
-					committed = i + 1;
+				} catch (error) {
+					failed = true;
+					failure = error;
 				}
+				settleBatchCommits(onCommit, committed, datas, entrySeqs, failed, failure);
 			} finally {
 				deliveryAuthorization.finish(fanout);
-				if (onCommit !== undefined) reportBatchCommits(onCommit, committed, datas, entrySeqs);
 			}
 			return ok;
 		},

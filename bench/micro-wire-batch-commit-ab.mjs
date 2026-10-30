@@ -11,16 +11,18 @@
 // reporting arm (onCommit set) is measured too, as the cost a relaying wrapper
 // pays.
 //
-// Result, three runs at 9 rounds: the shipped loop reads within the control
-// arm's own spread of the previous loop at 1, 8 and 64 entries (control -16%
-// to +4%, shipped -16% to +4%), and the reporting arm within +3%.
+// Result, three runs at 9 rounds with realistic options on every arm: the
+// shipped loop reads within the identical control arm's own spread at 8 and 64
+// entries; at 1 entry it reads 3% over the previous loop in every run (about
+// 3 ns of a 100 ns stand-in), the option read and the settle call, against a
+// per-entry publishWire that costs far more than the stand-in here.
 //
 // Usage:
 //   node bench/micro-wire-batch-commit-ab.mjs [iterations] [rounds]
 // Defaults: 200_000 iterations, 9 rounds.
 
 import { performance } from 'node:perf_hooks';
-import { stampSeq, completeEnvelope, readBatchCommitHook, reportBatchCommits } from '../src/runtime/utils/epoch.js';
+import { stampSeq, completeEnvelope, readBatchCommitHook, settleBatchCommits } from '../src/runtime/utils/epoch.js';
 
 const ITERATIONS = parseInt(process.argv[2] || '200000', 10);
 const ROUNDS = parseInt(process.argv[3] || '9', 10);
@@ -75,14 +77,18 @@ function after(entries, options) {
 	const count = datas.length;
 	let ok = false;
 	let committed = 0;
+	let failed = false;
+	let failure;
 	try {
 		for (let i = 0; i < count; i++) {
 			ok = publishWire(datas[i]) || ok;
 			committed = i + 1;
 		}
-	} finally {
-		if (onCommit !== undefined) reportBatchCommits(onCommit, committed, datas, null);
+	} catch (error) {
+		failed = true;
+		failure = error;
 	}
+	settleBatchCommits(onCommit, committed, datas, null, failed, failure);
 	return ok;
 }
 
@@ -90,11 +96,14 @@ function makeEntries(count) {
 	return Array.from({ length: count }, (_, i) => ({ data: { x: i, y: i * 2, id: 'e' + i, n: 42 } }));
 }
 
-const reported = { onCommit(entry) { sink += entry.index; } };
+// Callers pass options, so every arm reads them: the no-hook arms measure the
+// onCommit miss on a real options object, not on undefined.
+const plain = { seq: false, relay: true };
+const reported = { seq: false, relay: true, onCommit(entry) { sink += entry.index; } };
 const variants = [
-	['before', before, undefined],
-	['control', control, undefined],
-	['after', after, undefined],
+	['before', before, plain],
+	['control', control, plain],
+	['after', after, plain],
 	['after+onCommit', after, reported]
 ];
 
