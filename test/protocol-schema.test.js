@@ -2214,7 +2214,7 @@ describe('protocol error code registry', () => {
 	});
 });
 
-describe('epoch errata', () => {
+describe('epoch is an opaque generation token', () => {
 	// The default epoch is a random token latched per process, never the boot
 	// time: section 7 and the appendix A transcript must not describe it as one.
 	it('describes the default epoch as an opaque random token, never a time', () => {
