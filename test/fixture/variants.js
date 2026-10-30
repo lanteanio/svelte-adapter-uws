@@ -27,6 +27,7 @@ export const POSTURE_EXPORT_PATH = process.platform === 'win32'
 
 export const FIXTURE_VARIANTS = {
 	cachebase: { out: 'build-cache-base', handler: null, base: '/foo' },
+	relaycodecfailure: { out: 'build-relay-codec-failure', handler: './src/hooks.ws.relay-codec-failure.js', websocket: { allowedOrigins: '*', upgradeRateLimit: 100 } },
 	coalescedcap: { out: 'build-coalesced-cap', handler: './src/hooks.ws.coalesced-cap.js', websocket: { allowedOrigins: '*' } },
 	envelopenames: { out: 'build-envelope-names', handler: './src/hooks.ws.envelope-names.js', websocket: { allowedOrigins: '*', upgradeRateLimit: 1000 } },
 	deliveryauth: { out: 'build-delivery-auth', handler: './src/hooks.ws.delivery-auth.js', websocket: { allowedOrigins: '*', authPathRateLimit: 0, upgradeRateLimit: 1000 } },

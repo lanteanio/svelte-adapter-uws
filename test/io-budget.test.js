@@ -569,7 +569,15 @@ const COPY_AUTHORITY_SYNTAX = Object.freeze({
 	// completeSerializedEnvelope, and the publish-rate counter moves below it.
 	// The same string concatenation in a different order; no byte is read,
 	// allocated or copied, and no copy primitive entered the body.
-	publishWire: '61b739832d0c263c91ca4e15f449d16b1e2a2f9f7cc6240d36f4964457136b8e',
+	// Re-pinned for relay-receive codec containment: on the relay path only,
+	// each wire.encode call goes through encodeRelayWirePayload, which returns
+	// a marker instead of throwing, and a marked connection is poisoned and
+	// handed the same JSON envelope the declined-frame branch sends; the
+	// stateless lane calls relayStatelessWirePayload, which poisons the capable
+	// subscribers and answers null so the frame takes the declined path. The
+	// two copy-authority mutation markers name that statement. The origin path's encodes are unchanged. No byte is read,
+	// allocated or copied, and no copy primitive entered the body.
+	publishWire: '97b0a89114680f9695782227a1a6c263a21b3f4cb5419da8e71ef4ba45f23608',
 	deliverStatelessWireFanout: '98c4246e4bea446d1647f6bf0b13fb0e0cde521ac27dfe899eff42b884113afa',
 	dispatchIngressFrame: '31eb28387d69104c3c46a19a5b5ab934f678730e4d143121e62030d6704ddb19',
 	// Re-pinned for recipient delivery authorization: the default sender is the
@@ -1154,8 +1162,10 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// utils/epoch.js splits completeGameEnvelope into a serialize step and
 	// completeSerializedGameEnvelope, which finishes an already-built body:
 	// string concatenation only.
+	// error-registry.js gains one registry entry, ADAPTER-ERR-RELAY-CODEC-FAILED:
+	// string literals only.
 	// No frame byte is read, allocated or copied, and no copy primitive entered.
-	ingress: '9337bae2d4aebde40884e5a1f32eed34beccceb415791234c47a43803a256c0a',
+	ingress: '63ac10dcb662791ca77f647d6b6a5b692e1a9c54be2ef1b8747b917dc73a461f',
 	// Re-pinned after review of the publishWireBatch stamping-loop change: the
 	// drift is three scalar locals (a running highest seq and message/byte
 	// accumulators) plus the move of `maxSeenSeq.set`, `stats.m/b` and
@@ -2201,8 +2211,15 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// bodies first, then completes them in place), through utils/epoch.js
 	// completeSerializedEnvelope and completeSerializedGameEnvelope. Strings
 	// only.
+	// Relay-receive codec containment adds encodeRelayWirePayload (a try
+	// around wire.encode plus the Uint8Array brand check),
+	// poisonRelayWireState (poisonWireState and a shared-cohort move),
+	// reportRelayCodecFailure (one operational event), relayStatelessWirePayload
+	// (the stateless lane's containment) and a subscriber scan in
+	// relayPublishWire. error-registry.js gains one registry entry of
+	// string literals.
 	// No frame byte is read, allocated or copied, and no copy primitive entered.
-	platform: '69dd16a418a9705e88b24324d4d3609c9d30a63e67915c77d2359085d55009df',
+	platform: '1acd748f5b2c2b7961b968df0d91677d7fc9e0d2c805cff74afe7a29f3d0ccef',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,
@@ -2647,7 +2664,9 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// completeSerializedGameEnvelope, which finishes an already-built body:
 	// string concatenation only.
 	// No frame byte is read, allocated or copied, and no copy primitive entered.
-	'wire-fanout': 'd5a0822464d66164e7812c543dc6fb22f340f5aa11f1c9c92cc83dda70819bcf',
+	// error-registry.js gains one registry entry, ADAPTER-ERR-RELAY-CODEC-FAILED:
+	// string literals only.
+	'wire-fanout': '3c9e2a7e5c61d8a5041e5616f9cd47b453b794f376b168544d328410054b7ed2',
 	// Re-pinned for the replenish backlog report, whose drift is this graph's
 	// own root module: requestNFrame's optional `queued` serialization arm (a
 	// client-to-server control-frame builder, called on no server frame path)
@@ -2705,8 +2724,10 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// families that legacyRecord walks instead of an if-chain, plus
 	// legacyDiagnosticPrefixes, which copies both tables into plain data.
 	// Diagnostic parsing only.
+	// error-registry.js gains one registry entry, ADAPTER-ERR-RELAY-CODEC-FAILED:
+	// string literals only.
 	// No frame byte is read, allocated or copied, and no copy primitive entered.
-	'delivery-authorization': 'ef5c391c23bc85eb19bf855d4e76aa0b9b3fbdd97f8ae4038d7d1f86c17af1a9',
+	'delivery-authorization': '90674c2c73abd25718dca423a0cd7f595ad1e3db13f87837e1501d622f4e3a63',
 });
 const COPY_AUTHORITY_MODULE_ROOTS = Object.freeze({
 	'delivery-authorization': Object.freeze(['createDeliveryAuthorization']),
@@ -5754,7 +5775,7 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 		const decoy = `${PLATFORM_SOURCE}\nconst copyAuthorityDecoy = { publishWire() { return false; } };\n`;
 		expect(() => assertFanoutCopyAuthority(decoy, 'publishWire'))
 			.toThrow('I/O budget authority expected one publishWire, found 2');
-		const marker = '\t\tconst payload = encodeStatelessWirePayload(wire, event, data);';
+		const marker = '\t\tconst payload = isRelay ? relayStatelessWirePayload(wire, event, data, topic) : encodeStatelessWirePayload(wire, event, data);';
 		for (const bypass of [
 			'payload.buffer.slice(payload.byteOffset, payload.byteOffset + payload.byteLength);',
 			'new DataView(payload.buffer.slice(payload.byteOffset, payload.byteOffset + payload.byteLength));',
@@ -5897,7 +5918,7 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 	});
 
 	it('allows caught non-binary values, suppressed throws, and constant tags', () => {
-		const platformMarker = '\t\tconst payload = encodeStatelessWirePayload(wire, event, data);';
+		const platformMarker = '\t\tconst payload = isRelay ? relayStatelessWirePayload(wire, event, data, topic) : encodeStatelessWirePayload(wire, event, data);';
 		const platformClean = (EXTERNAL_CLONE_TAG + EXTERNAL_THUNK_CLONE_TAG + PLATFORM_SOURCE).replace(platformMarker,
 			platformMarker + '\n' +
 			'\t\t{ const payload = 1; structuredClone(payload); }\n' +

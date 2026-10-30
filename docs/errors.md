@@ -3,7 +3,7 @@
 Search this page with the exact stable ID, code, event, or beginning of the message you saw.
 Every failure emitted as a diagnostic event is indexed below with its cause, what it means
 for traffic, whether anything recovers on its own, and what to do next: 48 entries
-against the 54 distinct diagnostic events emitted from the scanned sources, plus
+against the 51 distinct diagnostic events emitted from the scanned sources, plus
 39 entries indexing consequential plain console lines that never enter the diagnostic
 pipeline - each such line is printed through the registry and carries its stable ID tag, so
 the emitted text cannot drift from the prefix indexed here. The remaining emitted events are
@@ -35,6 +35,7 @@ generate and ship their own runtime-owned references on the same release channel
 | [ADAPTER-ERR-RELAY-FRAME-OVERSIZED](#adapter-err-relay-frame-oversized) | `cluster-relay.frame-oversized` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.cluster-relay event=cluster-relay.frame-oversized severity=error] A worker sent a relay frame larger than this process will reassemble; its relay stream was stopped.` |
 | [ADAPTER-ERR-RELAY-FRAME-REFUSED](#adapter-err-relay-frame-refused) | `cluster-relay.frame-refused` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.cluster-relay event=cluster-relay.frame-refused severity=warn] A publish was too large for the cluster relay and was not sent to other workers. Local subscribers received it.` |
 | [ADAPTER-ERR-RELAY-SPILL-OVERFLOW](#adapter-err-relay-spill-overflow) | `cluster-relay.up-spill-overflow` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.cluster-relay event=cluster-relay.up-spill-overflow severity=error] This worker could not hand its relay backlog to the primary within its spill ceiling and is exiting to be replaced.` |
+| [ADAPTER-ERR-RELAY-CODEC-FAILED](#adapter-err-relay-codec-failed) | `relay.codec.failed` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.relay event=relay.codec.failed severity=error] A relayed wire codec failed to encode on this worker; the affected connections receive JSON until they reconnect.` |
 | [ADAPTER-ERR-CLUSTER-WORKER-ERROR](#adapter-err-cluster-worker-error) | `cluster.worker-error` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.cluster event=cluster.worker-error severity=error] A worker thread reported an error.` |
 | [ADAPTER-ERR-DIVERGENCE](#adapter-err-divergence) | `divergence.detected` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.divergence event=divergence.detected severity=error] Cross-worker state divergence was detected; evidence is retained behind the authenticated diagnostic lookup.` |
 | [ADAPTER-ERR-DIVERGENCE-QUIET](#adapter-err-divergence-quiet) | `divergence.quiet-state` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.divergence event=divergence.quiet-state severity=warn] Workers disagree about quiet-topic history; this is expected after a worker restart and never triggers a restart.` |
@@ -116,8 +117,8 @@ generate and ship their own runtime-owned references on the same release channel
 ## Emitted diagnostic event coverage
 
 This inventory is derived at generation time by scanning `src/runtime/`, `src/observability.js`,
-and `src/vite.js` for emitted diagnostic events; the runtime emits 54 distinct events.
-The 48 indexed above carry stable IDs and full operator guidance; the remaining 6
+and `src/vite.js` for emitted diagnostic events; the runtime emits 51 distinct events.
+The 48 indexed above carry stable IDs and full operator guidance; the remaining 3
 are informational. That split is enforced by severity rather than by a list: an emitted event
 is exempt from the indexed reference only while every severity it is emitted at is
 informational, so promoting one to a warning or an error fails generation until it is indexed.
@@ -134,6 +135,7 @@ Indexed events:
 - `cluster-relay.frame-oversized` - [ADAPTER-ERR-RELAY-FRAME-OVERSIZED](#adapter-err-relay-frame-oversized)
 - `cluster-relay.frame-refused` - [ADAPTER-ERR-RELAY-FRAME-REFUSED](#adapter-err-relay-frame-refused)
 - `cluster-relay.up-spill-overflow` - [ADAPTER-ERR-RELAY-SPILL-OVERFLOW](#adapter-err-relay-spill-overflow)
+- `relay.codec.failed` - [ADAPTER-ERR-RELAY-CODEC-FAILED](#adapter-err-relay-codec-failed)
 - `cluster.worker-error` - [ADAPTER-ERR-CLUSTER-WORKER-ERROR](#adapter-err-cluster-worker-error)
 - `divergence.detected` - [ADAPTER-ERR-DIVERGENCE](#adapter-err-divergence)
 - `divergence.quiet-state` - [ADAPTER-ERR-DIVERGENCE-QUIET](#adapter-err-divergence-quiet)
@@ -358,6 +360,18 @@ searchable log prefix is:
 - **Next action:** Read the reason, droppedBytes, and pendingAgeMs attributes. A blocked or slow primary is the usual cause; if the backlog is legitimate peak traffic, raise the relay ring pending ceilings. Check whether siblings are reporting this too - a process-wide cause will not resolve by replacing one worker.
 - **Runtime help:** `docs/errors.md#adapter-err-relay-spill-overflow`
 - **Runtime sources:** [src/runtime/index.js](../src/runtime/index.js)
+
+<a id="adapter-err-relay-codec-failed"></a>
+## `ADAPTER-ERR-RELAY-CODEC-FAILED`
+
+- **Code/event:** `relay.codec.failed`
+- **Message prefix:** `[lantean/diagnostic source=svelte-adapter-uws component=runtime.relay event=relay.codec.failed severity=error] A relayed wire codec failed to encode on this worker; the affected connections receive JSON until they reconnect.`
+- **Cause:** A publishWire from another worker carried a registered codec, and re-encoding it here for this worker's binary-capable subscribers threw or returned something other than a Uint8Array, null or undefined. The publishing worker may never have called the codec for that value, because it had no capable subscriber of its own.
+- **Consequence:** The frame still reaches every subscriber on this worker: the connections the codec failed for receive the JSON envelope, and that capability stays on JSON for them until they reconnect. Nothing is thrown into the relay, so the worker and both relay transports keep running. A direct application call to the codec still throws to its caller.
+- **Automatic recovery:** Partial. Delivery continues as JSON for the affected connections; a fresh connection negotiates binary again and the codec is retried for it.
+- **Next action:** Read the failure attribute (encode-threw or invalid-payload) and the capability attribute, then make that codec total over every value the application publishes on the topic, or decline a value it cannot encode by returning null. The codec's error message is not reported because it can echo the payload; reproduce with the same value in a test.
+- **Runtime help:** `docs/errors.md#adapter-err-relay-codec-failed`
+- **Runtime sources:** [src/runtime/handler/platform.js](../src/runtime/handler/platform.js), [src/testing.js](../src/testing.js)
 
 <a id="adapter-err-cluster-worker-error"></a>
 ## `ADAPTER-ERR-CLUSTER-WORKER-ERROR`

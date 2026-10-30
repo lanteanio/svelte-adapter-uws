@@ -43,6 +43,98 @@ import { ADAPTER_ERROR_IDS, REQUEST_CLOSED_DETAIL, adapterConsoleLine, adapterEr
 import { seqBound } from './seq-bound.js';
 import { privateValueMetadata } from '../utils/observability-privacy.js';
 import { resolveTraceContext, trace } from '../tracing.js';
+import { emitOperationalEvent } from '../diagnostic.js';
+
+// A relayed wire publish re-encodes on this worker for its own capable
+// subscribers, and no application caller is on the stack to receive a codec
+// exception: it would escape into the relay dispatch and take the worker down.
+// The receive half therefore contains the codec: a throw or a non-Uint8Array
+// result is recorded and answered with this marker, the affected connections
+// get the JSON envelope and keep the capability poisoned until reconnect, and
+// the codec is remembered so a later relay skips the walk when every capable
+// subscriber is already on JSON. Containment is decided before anything is
+// sent, so no recipient of the walk receives the frame twice.
+const RELAY_CODEC_FAILED = Symbol('adapter-uws.relay-codec-failed');
+/** @type {WeakSet<object>} */
+const failedRelayCodecs = new WeakSet();
+
+/**
+ * One relay-receive encode. An undefined state calls the stateless arity.
+ * @param {any} wire @param {string} event @param {unknown} data @param {any} state
+ * @param {{ failure: string | null, connections: number }} report
+ */
+function encodeRelayWirePayload(wire, event, data, state, report) {
+	try {
+		const payload = state === undefined ? wire.encode(event, data) : wire.encode(event, data, state);
+		if (payload == null || isUint8Array(payload)) return payload;
+		report.failure = 'invalid-payload';
+	} catch {
+		report.failure = 'encode-threw';
+	}
+	failedRelayCodecs.add(wire);
+	return RELAY_CODEC_FAILED;
+}
+
+/**
+ * Poison the capability, and move any shared cohort the connection holds for it to JSON.
+ * @param {any} ws @param {any} ud @param {string} capability
+ */
+function poisonRelayWireState(ws, ud, capability) {
+	poisonWireState(ws, ud, capability);
+	const subscriptions = ud[WS_SUBSCRIPTIONS];
+	if (subscriptions) for (const topic of subscriptions) {
+		if (sharedTopics.get(topic) === capability) joinSharedCohort(ws, ud, topic, capability);
+	}
+}
+
+/**
+ * The stateless relay-receive encode. A failure is contained before anything
+ * is sent: every capable subscriber of the topic moves to JSON and the frame
+ * takes the declined path (null).
+ * @param {any} wire @param {string} event @param {unknown} data @param {string} topic
+ * @returns {Uint8Array | null | undefined}
+ */
+function relayStatelessWirePayload(wire, event, data, topic) {
+	const report = { failure: null, connections: 0 };
+	const payload = encodeRelayWirePayload(wire, event, data, undefined, report);
+	if (payload !== RELAY_CODEC_FAILED) return payload;
+	for (const ws of wsConnections) {
+		let ud;
+		try { ud = ws.getUserData(); } catch { continue; }
+		if (ud[WS_SUBSCRIPTIONS]?.has(topic) && ud[WS_CAPS]?.has(wire.capability) && !wireStatePoisoned(ud, wire.capability)) {
+			poisonRelayWireState(ws, ud, wire.capability);
+			report.connections++;
+		}
+	}
+	reportRelayCodecFailure(wire, topic, report);
+	return null;
+}
+
+/**
+ * One event per relayed frame, however many connections it degraded. The codec
+ * error itself is not reported: its message can echo the payload.
+ * @param {any} wire @param {string} topic @param {{ failure: string | null, connections: number }} report
+ */
+function reportRelayCodecFailure(wire, topic, report) {
+	try {
+		emitOperationalEvent({
+			source: 'svelte-adapter-uws',
+			component: 'runtime.relay',
+			event: 'relay.codec.failed',
+			severity: 'error',
+			dataClass: 'pseudonymous',
+			message: 'A relayed wire codec failed to encode on this worker; the affected connections receive JSON until they reconnect.',
+			attributes: {
+				errorId: ADAPTER_ERROR_IDS.RELAY_CODEC_FAILED,
+				failure: report.failure,
+				// The registered codec identifier, not application data.
+				capability: String(wire.capability),
+				topic: privateValueMetadata(topic, 'topic'),
+				connections: report.connections
+			}
+		});
+	} catch { /* reporting must not escape the relay receive */ }
+}
 
 // Lazily-built LRU cache of scoped topic helpers, bound to platform.publish once
 // on first platform.topic() call (platform.publish exists by then). Reuses one
@@ -500,6 +592,7 @@ export const platform = {
 				let sharedEncoded = false;
 				/** @type {Map<number, Uint8Array>} */
 				const sharedFrameById = new Map();
+				const relayReport = isRelay ? { failure: null, connections: 0 } : null;
 				const envelopeCache = deliveryAuthorization.cache();
 				for (const ws of wsConnections) {
 					if (ws === excludeWs) continue;
@@ -523,7 +616,16 @@ export const platform = {
 							continue;
 						}
 						// Shared encode-once at the codec's baseline schema version.
-						if (!sharedEncoded) { sharedPayload = wire.encode(event, data, null); sharedEncoded = true; }
+						if (!sharedEncoded) {
+							sharedPayload = relayReport !== null ? encodeRelayWirePayload(wire, event, data, null, relayReport) : wire.encode(event, data, null);
+							sharedEncoded = true;
+						}
+						if (sharedPayload === RELAY_CODEC_FAILED) {
+							poisonRelayWireState(ws, ud, wire.capability);
+							/** @type {{ connections: number }} */ (relayReport).connections++;
+							try { deliveryAuthorization.send(ws, envelope, false, compress, null, envelopeCache); } catch { counters.closedWsAborts++; }
+							continue;
+						}
 						if (sharedPayload == null) { try { deliveryAuthorization.send(ws, envelope, false, compress, null, envelopeCache); } catch { counters.closedWsAborts++; } continue; }
 						if (!isUint8Array(sharedPayload)) throw new TypeError('wire.encode must return Uint8Array or null');
 						const id = ensureWireId(ws, ud, topic);
@@ -544,7 +646,13 @@ export const platform = {
 					} else {
 						// Per-connection encode against this connection's state, stamped
 						// with the schema version that state negotiated.
-						const payload = wire.encode(event, data, state);
+						const payload = relayReport !== null ? encodeRelayWirePayload(wire, event, data, state, relayReport) : wire.encode(event, data, state);
+						if (payload === RELAY_CODEC_FAILED) {
+							poisonRelayWireState(ws, ud, wire.capability);
+							/** @type {{ connections: number }} */ (relayReport).connections++;
+							try { deliveryAuthorization.send(ws, envelope, false, compress, null, envelopeCache); } catch { counters.closedWsAborts++; }
+							continue;
+						}
 						if (payload == null) { try { deliveryAuthorization.send(ws, envelope, false, compress, null, envelopeCache); } catch { counters.closedWsAborts++; } continue; }
 						if (!isUint8Array(payload)) throw new TypeError('wire.encode must return Uint8Array or null');
 						const sv = typeof state.schemaVersion === 'number' ? state.schemaVersion : wire.schemaVersion;
@@ -569,6 +677,7 @@ export const platform = {
 						if (result === 2) poisonWireState(ws, ud, wire.capability);
 					}
 				}
+				if (relayReport !== null && relayReport.failure !== null) reportRelayCodecFailure(wire, topic, relayReport);
 
 				if (relayed) batchRelay(topic, envelope, compressIntent, seq, relayCap, relayEvent, relayData);
 				return true;
@@ -580,7 +689,7 @@ export const platform = {
 			// is shared across recipients; only the tiny per-connection frame header
 			// (topic-id + seq) differs, memoized per distinct id so the common
 			// all-same-id case builds one frame and reuses it for every binary send.
-			const payload = encodeStatelessWirePayload(wire, event, data);
+			const payload = isRelay ? relayStatelessWirePayload(wire, event, data, topic) : encodeStatelessWirePayload(wire, event, data);
 			if (payload == null) {
 				// The codec declined this frame: every recipient gets the JSON
 				// envelope, on the single fan-out or the excluding walk alike.
@@ -3020,6 +3129,21 @@ export function relayPublishWire(topic, event, data, capability, seq, compress) 
 	const codec = getWireCodec(capability);
 	if (!codec) return false;
 	if (!capCounts.has(capability)) return false;
+	// A codec that already failed here walks only while some subscriber of the
+	// topic could still take its binary form; otherwise the single JSON fan-out
+	// serves everyone without calling the codec again.
+	if (failedRelayCodecs.has(codec)) {
+		let needsBinary = false;
+		for (const ws of wsConnections) {
+			let ud;
+			try { ud = ws.getUserData(); } catch { continue; }
+			if (ud[WS_SUBSCRIPTIONS]?.has(topic) && ud[WS_CAPS]?.has(capability) && !wireStatePoisoned(ud, capability)) {
+				needsBinary = true;
+				break;
+			}
+		}
+		if (!needsBinary) return false;
+	}
 	platform.publishWire(topic, event, data, codec, { compress }, RELAY_RECEIVE, seq);
 	return true;
 }

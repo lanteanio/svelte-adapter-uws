@@ -1,0 +1,37 @@
+// Codecs that fail only when re-encoding a frame relayed from another worker
+// (data.origin is the publishing thread), so the publishing worker never sees
+// the failure. A stateful codec fails only for connections joined as unhealthy.
+import { threadId } from 'node:worker_threads';
+const codecs = new Map();
+export function init({ platform }) {
+	for (const kind of ['stateless', 'stateful', 'baseline', 'shared']) for (const failure of ['throw', 'invalid']) {
+		const capability = 'relay.' + kind + '.' + failure + ':1';
+		const codec = {
+			capability, schemaVersion: 1,
+			encode(_event, data, state) {
+				if (data.fault && data.origin !== threadId && !state?.healthy) {
+					if (failure === 'throw') throw new Error('private payload must not be logged');
+					return { invalid: true };
+				}
+				return new Uint8Array([data.marker]);
+			}
+		};
+		if (kind === 'stateful') codec.state = { onAttach(ws) { return { healthy: ws.getUserData().healthy }; } };
+		if (kind === 'baseline') codec.state = { onAttach() { return null; } };
+		if (kind === 'shared') codec.shared = true;
+		codecs.set(capability, codec);
+		platform.registerWireCodec(codec);
+	}
+}
+export async function message(ws, { data, platform }) {
+	const msg = JSON.parse(Buffer.from(data).toString());
+	const reply = (event, data = {}) => platform.send(ws, 'probe', event, { ...data, nonce: msg.nonce });
+	if (msg.type === 'whoami') reply('whoami', { threadId });
+	else if (msg.type === 'join') {
+		ws.getUserData().healthy = msg.healthy;
+		reply('joined', { denial: await platform.subscribe(ws, msg.topic) });
+	} else if (msg.type === 'publish') {
+		platform.publishWire(msg.topic, 'update', { marker: msg.marker, fault: msg.fault, origin: threadId }, codecs.get(msg.capability), { seq: false });
+		reply('published');
+	}
+}

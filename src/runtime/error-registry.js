@@ -32,6 +32,7 @@ export const ADAPTER_ERROR_IDS = Object.freeze({
 	RELAY_FRAME_OVERSIZED: 'ADAPTER-ERR-RELAY-FRAME-OVERSIZED',
 	RELAY_FRAME_REFUSED: 'ADAPTER-ERR-RELAY-FRAME-REFUSED',
 	RELAY_SPILL_OVERFLOW: 'ADAPTER-ERR-RELAY-SPILL-OVERFLOW',
+	RELAY_CODEC_FAILED: 'ADAPTER-ERR-RELAY-CODEC-FAILED',
 	CLUSTER_WORKER_ERROR: 'ADAPTER-ERR-CLUSTER-WORKER-ERROR',
 	DIVERGENCE: 'ADAPTER-ERR-DIVERGENCE',
 	DIVERGENCE_QUIET: 'ADAPTER-ERR-DIVERGENCE-QUIET',
@@ -294,6 +295,23 @@ export const ADAPTER_ERROR_REGISTRY = Object.freeze([
 		sources: Object.freeze(['src/runtime/index.js']),
 		anchor: 'adapter-err-relay-spill-overflow',
 		help: 'docs/errors.md#adapter-err-relay-spill-overflow'
+	}),
+	Object.freeze({
+		id: ADAPTER_ERROR_IDS.RELAY_CODEC_FAILED,
+		code: null,
+		event: 'relay.codec.failed',
+		component: 'runtime.relay',
+		severity: 'error',
+		emission: 'direct',
+		problemPrefix: 'A relayed wire codec failed to encode on this worker; the affected connections receive JSON until they reconnect.',
+		messagePrefix: direct('runtime.relay', 'relay.codec.failed', 'error', 'A relayed wire codec failed to encode on this worker; the affected connections receive JSON until they reconnect.'),
+		cause: 'A publishWire from another worker carried a registered codec, and re-encoding it here for this worker\'s binary-capable subscribers threw or returned something other than a Uint8Array, null or undefined. The publishing worker may never have called the codec for that value, because it had no capable subscriber of its own.',
+		consequence: 'The frame still reaches every subscriber on this worker: the connections the codec failed for receive the JSON envelope, and that capability stays on JSON for them until they reconnect. Nothing is thrown into the relay, so the worker and both relay transports keep running. A direct application call to the codec still throws to its caller.',
+		automaticRecovery: 'Partial. Delivery continues as JSON for the affected connections; a fresh connection negotiates binary again and the codec is retried for it.',
+		nextAction: 'Read the failure attribute (encode-threw or invalid-payload) and the capability attribute, then make that codec total over every value the application publishes on the topic, or decline a value it cannot encode by returning null. The codec\'s error message is not reported because it can echo the payload; reproduce with the same value in a test.',
+		sources: Object.freeze(['src/runtime/handler/platform.js', 'src/testing.js']),
+		anchor: 'adapter-err-relay-codec-failed',
+		help: 'docs/errors.md#adapter-err-relay-codec-failed'
 	}),
 	Object.freeze({
 		id: ADAPTER_ERROR_IDS.CLUSTER_WORKER_ERROR,
