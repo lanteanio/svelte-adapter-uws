@@ -17,15 +17,19 @@ let warned = false;
  * Warn once per process, outside production, when an application closes with
  * 4403 and a reason that is not a registered token. The reason itself is not
  * printed: it may be exactly the text the warning is about.
+ *
+ * Takes the reason closeFrameReason returned - the text or bytes that will
+ * actually go on the wire, already checked as UTF-8 - so every view type and
+ * shared buffer the close rule accepts reads here exactly as it is sent.
  * @param {unknown} code
- * @param {unknown} reason
+ * @param {string | Uint8Array | undefined} reason
  */
 export function noteRevocationReason(code, reason) {
 	if (code !== 4403 || warned || reason === undefined || reason === null) return;
 	if (process.env.NODE_ENV === 'production') return;
 	let text;
 	if (typeof reason === 'string') text = reason;
-	else if (ArrayBuffer.isView(reason) || reason instanceof ArrayBuffer) text = Buffer.from(/** @type {any} */ (reason)).toString('utf8');
+	else if (reason instanceof Uint8Array) text = Buffer.from(reason.buffer, reason.byteOffset, reason.byteLength).toString('utf8');
 	else return;
 	if (text === '' || REGISTERED.has(text)) return;
 	warned = true;

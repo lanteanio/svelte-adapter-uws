@@ -96,7 +96,7 @@ function guardedEnd(code, reason) {
 	const nativeEnd = Object.getPrototypeOf(this).end;
 	if (code === undefined && reason === undefined) return nativeEnd.call(this);
 	const sent = closeFrameReason(code, reason);
-	noteRevocationReason(code, reason);
+	noteRevocationReason(code, sent);
 	if (code === undefined) return nativeEnd.call(this);
 	if (sent === undefined) return nativeEnd.call(this, code);
 	return nativeEnd.call(this, code, sent);

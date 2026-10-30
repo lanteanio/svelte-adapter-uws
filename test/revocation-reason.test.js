@@ -58,4 +58,40 @@ describe('revocation reason warning', () => {
 		expect(sent).toEqual([[4403, 'not a token']]);
 		expect(warn).toHaveBeenCalledTimes(1);
 	});
+	/** A guarded fake socket and the warning spy, on fresh modules. */
+	async function guarded() {
+		const { guardCloseFrames } = await fresh();
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		const ws = Object.create({ end() {} });
+		guardCloseFrames(ws);
+		return { ws, warn };
+	}
+
+	/** `text` as UTF-8 bytes in a buffer of the given kind. */
+	function utf8In(text, shared) {
+		const bytes = new TextEncoder().encode(text);
+		const buffer = shared ? new SharedArrayBuffer(bytes.length) : new ArrayBuffer(bytes.length);
+		new Uint8Array(buffer).set(bytes);
+		return buffer;
+	}
+
+	const views = [
+		['a string', (text) => text],
+		['a Buffer', (text) => Buffer.from(text)],
+		['a Uint16Array', (text) => new Uint16Array(utf8In(text))],
+		['a DataView', (text) => new DataView(utf8In(text))],
+		['a SharedArrayBuffer', (text) => utf8In(text, true)],
+		['a view over a SharedArrayBuffer', (text) => new Uint8Array(utf8In(text, true))]
+	];
+
+	for (const [label, make] of views) {
+		it('reads the bytes the close sends from ' + label, { timeout: 30_000 }, async () => {
+			const registered = await guarded();
+			registered.ws.end(4403, make('policy'));
+			expect(registered.warn, 'a registered token is silent').not.toHaveBeenCalled();
+			const free = await guarded();
+			free.ws.end(4403, make('free text!')); // an even byte count, for the Uint16Array
+			expect(free.warn, 'free text warns').toHaveBeenCalledTimes(1);
+		});
+	}
 });

@@ -575,7 +575,7 @@ export default function uws(options = {}) {
 				// An invalid code or reason throws before the connection is marked
 				// closed, as the native end() throws before it closes anything.
 				const reason = closeFrameReason(code, message);
-				noteRevocationReason(code, message);
+				noteRevocationReason(code, reason);
 				deliveryAuthorization.closed(this);
 				if (code === undefined) rawWs.close();
 				else if (reason === undefined) rawWs.close(code);

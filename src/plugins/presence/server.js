@@ -1058,9 +1058,10 @@ export function createPresence(options = {}) {
 
 	/**
 	 * Free a slot for one more held member under `maxConnections`, by sending
-	 * the oldest holds' leaves early. The closing connection has already left
-	 * `wsTopics` (see leaveAll), and every other live connection fits under the
-	 * cap, so evicting holds always frees a slot.
+	 * the oldest holds' leaves early. While a closing connection leaves its
+	 * topics it still counts as live, so its own holds can pass the cap for
+	 * that moment; its last topic removes it, and the bound holds again once
+	 * the close has finished.
 	 */
 	function makeRoomToHold() {
 		while (heldMembers.size > 0 && wsTopics.size + heldMembers.size >= maxConnections) evictOldestHeld();
@@ -1092,13 +1093,10 @@ export function createPresence(options = {}) {
 		capturePlatform(platform);
 		const connTopics = wsTopics.get(ws);
 		if (connTopics) {
-			// Out of the live set first: a closing connection must not count
-			// against the cap its own held members are measured by, or the
-			// first of its topics would leave at once and the last be held.
-			wsTopics.delete(ws);
 			for (const [topic] of connTopics) {
 				leaveTopic(ws, topic, connTopics, platform, graceful);
 			}
+			wsTopics.delete(ws);
 		}
 
 		// Release any sync-observer subscriptions held by this socket. leave()

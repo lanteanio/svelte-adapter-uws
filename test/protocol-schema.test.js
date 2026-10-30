@@ -2175,7 +2175,7 @@ describeUWS('reference server frames conform to the schema', () => {
 });
 
 describe('revocation reason registry', () => {
-	it('names the same 4403 reason tokens in the schema, section 3.7, appendix C.7, the client and the server warning', async () => {
+	it('names the same 4403 reason tokens in the schema, section 3.7, appendix C.7, the client, its types and the server warning', async () => {
 		const declared = root['x-close-reasons']['4403'];
 		const tokens = declared.enum;
 		expect(tokens).toEqual(['session_revoked', 'user_banned', 'tenant_suspended', 'replaced', 'policy']);
@@ -2194,6 +2194,11 @@ describe('revocation reason registry', () => {
 		// The server's development warning knows the same list.
 		const { REVOCATION_REASONS } = await import('../src/runtime/utils/revocation-reason.js');
 		expect([...REVOCATION_REASONS]).toEqual(tokens);
+		// And the client's typed union.
+		const types = readFileSync(new URL('../src/client.d.ts', import.meta.url), 'utf8');
+		const union = /export type ConnectionRevocationReason = ([^;]+);/.exec(types);
+		expect(union, 'the ConnectionRevocationReason union').not.toBeNull();
+		expect([...union[1].matchAll(/'([a-z0-9_]+)'/g)].map((m) => m[1])).toEqual(tokens);
 	});
 });
 
