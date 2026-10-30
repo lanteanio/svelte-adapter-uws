@@ -260,7 +260,10 @@ export class SubscribeDeniedError extends Error {
 	/** Dotted operation path, `'cursor.attach'`. */
 	operation: string;
 	topic: string;
-	/** The check's denial reason (`'FORBIDDEN'` when it gave none, and for an attach a `detach` cancelled), or `'RATE_LIMITED'` at the cap. */
+	/**
+	 * The check's denial reason (`'FORBIDDEN'` when it gave none, and for an
+	 * attach a `detach` cancelled), or `'RATE_LIMITED'` at the cap.
+	 */
 	reason: string;
 }
 

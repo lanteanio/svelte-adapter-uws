@@ -238,6 +238,20 @@ describe('cursor attach error classes', () => {
 		const foreign = vm.runInNewContext('const e = new Error("other realm"); e[brand] = true; e', { brand: Symbol.for('lantean.error.ws-closed.v1') });
 		expect(foreign instanceof Error).toBe(false);
 		expect(foreign).toBeInstanceOf(WsClosedError);
+		// Where Error.isError is missing (Node 22), a same-realm object spoofing
+		// the Error tag is still refused, and the other-realm error still passes.
+		const isError = Error.isError;
+		try {
+			Error.isError = undefined;
+			const spoof = { [Symbol.for('lantean.error.ws-closed.v1')]: true, [Symbol.toStringTag]: 'Error' };
+			expect(Object.prototype.toString.call(spoof)).toBe('[object Error]');
+			expect(spoof).not.toBeInstanceOf(WsClosedError);
+			expect(Object.assign(Object.create(null), { [Symbol.for('lantean.error.ws-closed.v1')]: true })).not.toBeInstanceOf(WsClosedError);
+			expect(foreign).toBeInstanceOf(WsClosedError);
+			expect(new WsClosedError('cursor.attach', 'room')).toBeInstanceOf(WsClosedError);
+		} finally {
+			Error.isError = isError;
+		}
 		// A subclass keeps the ordinary prototype check.
 		class Narrower extends SubscribeDeniedError {}
 		expect(denied).not.toBeInstanceOf(Narrower);
