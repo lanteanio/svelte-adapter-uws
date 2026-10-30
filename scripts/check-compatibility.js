@@ -20,6 +20,7 @@ import { parseFragment } from "parse5";
 import {
 	fetchPackuments,
 	resolveInstallTuple,
+	trainHeadErrors,
 	validateInstallTuple,
 	validateInstallTupleAgainstRegistry,
 } from "./install-tuple.js";
@@ -2312,8 +2313,12 @@ async function main() {
 	};
 	if (process.argv.includes("--registry")) {
 		const packuments = await fetchPackuments();
-		const { errors: registryErrors, pending } =
+		const { errors: tupleRegistryErrors, pending } =
 			validateInstallTupleAgainstRegistry(pkg, packuments, readReport);
+		const registryErrors = [
+			...tupleRegistryErrors,
+			...trainHeadErrors(rows.find((row) => row.current === "true") ?? {}, packuments),
+		];
 		if (registryErrors.length) {
 			console.error("check-compatibility --registry FAILED:");
 			for (const error of registryErrors) console.error("  x " + error);

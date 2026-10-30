@@ -9,8 +9,10 @@
  * Usage:
  *   node scripts/qualify-install-tuple.js --channel latest|next [--work DIR] [--out DIR]
  *   node scripts/qualify-install-tuple.js --adapter VERSION [--work DIR] [--out DIR]
+ *   node scripts/qualify-install-tuple.js --self [--work DIR] [--out DIR]
  *
- * --adapter qualifies the tuple that version declares (or its record); --channel
+ * --adapter qualifies the tuple that version declares (or its record); --self
+ * the one this checkout's version declares, once published; --channel
  * the one resolveInstallTuple returns. Reports land in --out (default
  * docs/qualification/<adapter>/), named <platform>-kit<version>.json; the work
  * directory (default under the OS temp directory) is removed afterwards.
@@ -129,8 +131,9 @@ function qualifyOne(tuple, kit, dependencies, work) {
 
 async function main() {
 	const channel = argument('--channel');
-	const version = argument('--adapter');
-	if ((channel === undefined) === (version === undefined)) throw new Error('pass exactly one of --channel or --adapter');
+	const self = process.argv.includes('--self');
+	const version = self ? JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).version : argument('--adapter');
+	if ([channel, version].filter((value) => value !== undefined).length !== 1) throw new Error('pass exactly one of --channel, --adapter or --self');
 	const packuments = await fetchPackuments();
 	let tuple;
 	if (channel !== undefined) {
@@ -141,6 +144,7 @@ async function main() {
 		const local = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).installTuple?.published ?? [];
 		const records = publishedRecords(packuments[ADAPTER]);
 		for (const record of local) if (!records.has(record.adapter)) records.set(record.adapter, record);
+		if (!packuments[ADAPTER].versions?.[version]) throw new Error(ADAPTER + '@' + version + ' is not published yet; qualification installs what the registry serves');
 		tuple = tupleForVersion(packuments[ADAPTER], version, records);
 		if (!tuple) throw new Error(ADAPTER + '@' + version + ' declares no tuple');
 	}

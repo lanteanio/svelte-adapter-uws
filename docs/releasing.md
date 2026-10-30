@@ -105,8 +105,10 @@ to tags matching svelte-adapter-uws@*. Protect the same tag pattern against
 unreviewed creation.
 
 The workflow has no manual or branch trigger and no token fallback. It runs as
-two jobs on GitHub-hosted runners, because id-token: write is granted per job
-and would otherwise cover every dependency install and test in the same job.
+separate verify and publish jobs on GitHub-hosted runners, because id-token:
+write is granted per job and would otherwise cover every dependency install
+and test in the same job. A third job, qualify, runs after publication with
+contents: read only (see [Publishing a tuple](#publishing-a-tuple)).
 
 The verify job holds only contents: read, so it can mint no publication
 identity at all. It rejects any tag that is not the exact annotated
@@ -467,8 +469,11 @@ implements:
 2. A version's tuple is its own manifest's `installTuple` or, for a version
    that predates the field, the newest `installTuple.published` record for it
    in any version's manifest.
-3. Skip the version while its tuple is incomplete: a sibling it names is not
-   published yet, or the peer graph does not close. Closure uses npm's
+3. Skip the version while its tuple is incomplete or withdrawn: a sibling it
+   names is not published yet, it or a sibling is deprecated, its tuple is
+   malformed (a range where an exact version belongs, a sibling outside the
+   adapter's train or stability class), or the peer graph does not close.
+   Each skip is reported with its reason. Closure uses npm's
    semantics (loose ranges, no implicit prereleases, as `--strict-peer-deps`
    resolves them): each member's peer on another member accepts that exact
    version, every pair of members declaring the same third-party peer leaves
@@ -478,6 +483,29 @@ implements:
 
 A dist-tag therefore never resolves to a candidate whose siblings are still
 unpublished, and it moves to a new tuple the moment that tuple is complete.
+
+Resolution fails loudly instead of falling back in three cases: the version
+the dist-tag names declares no tuple and no record covers it, it declares a
+malformed one, or any version declares a `schemaVersion` the resolver does not
+read. So every release that moves a channel tag must declare `installTuple`,
+or be covered by an `installTuple.published` record, before the tag moves; a
+release cut from a line without the field gets a record first.
+`schemaVersion` 1 is append-only: fields may be added, never renamed,
+retyped or given a new meaning. A resolver also fails, naming the package,
+when a packument is missing or a registry fetch exceeds its timeout.
+
+Tools can resolve only once the first release that carries `installTuple`
+(0.6.0-next.97 on `next`, carrying the records for 0.5.12 and
+0.6.0-next.96) is published; until then no registry metadata holds a tuple.
+
+### Publishing a tuple
+
+The release workflow publishes the tarball under the quarantine `candidate`
+tag. Its `qualify` job then runs `node scripts/qualify-install-tuple.js --self`
+on Linux and Windows against what the registry serves, and retains the
+reports. Move the channel tag (`npm dist-tag add svelte-adapter-uws@<version>
+next`) only after that job passed on both platforms. When a sibling this
+release names is published after the adapter, rerun the job once it is.
 
 ### Gates and qualification
 

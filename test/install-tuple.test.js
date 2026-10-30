@@ -6,7 +6,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { parseCompatibility, publishedAdapterReleases } from '../scripts/check-compatibility.js';
-import { qualificationReportErrors, resolveInstallTuple, tupleGraphErrors, validateInstallTuple } from '../scripts/install-tuple.js';
+import { fetchPackuments, qualificationReportErrors, resolveInstallTuple, trainHeadErrors, tupleGraphErrors, validateInstallTuple } from '../scripts/install-tuple.js';
 
 const read = (relative) => readFileSync(new URL('../' + relative, import.meta.url), 'utf8');
 const pkg = JSON.parse(read('package.json'));
@@ -188,6 +188,53 @@ describe('resolving the tuple for a dist-tag', () => {
 		expect(() => resolveInstallTuple('beta', registry())).toThrow(TypeError);
 	});
 
+	it('skips a deprecated adapter or sibling version and says why', () => {
+		const adapterDeprecated = registry();
+		adapterDeprecated['svelte-adapter-uws'].versions['1.0.0-next.2'].deprecated = 'broken resume';
+		const first = resolveInstallTuple('next', adapterDeprecated);
+		expect(first.packages['svelte-adapter-uws']).toBe('1.0.0-next.1');
+		expect(first.skipped).toEqual([{ version: '1.0.0-next.2', reason: 'deprecated: broken resume' }]);
+		const siblingDeprecated = registry();
+		siblingDeprecated['svelte-realtime'].versions['1.0.0-next.2'].deprecated = 'use next.3';
+		expect(resolveInstallTuple('next', siblingDeprecated).skipped).toEqual([{ version: '1.0.0-next.2', reason: 'svelte-realtime@1.0.0-next.2 is deprecated: use next.3' }]);
+	});
+
+	it('fails loudly when the tagged version declares no tuple and no record covers it', () => {
+		const packuments = registry();
+		packuments['svelte-adapter-uws'].versions['1.0.0-next.3'] = adapterManifest('1.0.0-next.3');
+		packuments['svelte-adapter-uws']['dist-tags'].next = '1.0.0-next.3';
+		expect(() => resolveInstallTuple('next', packuments)).toThrow('svelte-adapter-uws@1.0.0-next.3, which next names, declares no installTuple and no published record covers it. Every release that moves a channel tag must declare installTuple');
+	});
+
+	it('refuses a tuple whose shape is wrong: loudly on the tag, as a skip below it', () => {
+		const packuments = registry();
+		packuments['svelte-adapter-uws'].versions['1.0.0-next.2'].installTuple.siblings['svelte-realtime'] = '1.0.0';
+		expect(() => resolveInstallTuple('next', packuments)).toThrow(/declares an invalid tuple: .*crosses stable and prerelease/);
+		const older = registry();
+		older['svelte-adapter-uws'].versions['1.0.0-next.3'] = adapterManifest('1.0.0-next.3', ownTuple('1.0.0-next.3', '1.0.0-next.3'));
+		older['svelte-adapter-uws'].versions['1.0.0-next.2'].installTuple.siblings['svelte-realtime'] = '^1.0.0-next.2';
+		older['svelte-adapter-uws']['dist-tags'].next = '1.0.0-next.3';
+		const resolved = resolveInstallTuple('next', older);
+		expect(resolved.packages['svelte-adapter-uws']).toBe('1.0.0-next.1');
+		expect(resolved.skipped[0]).toEqual({ version: '1.0.0-next.3', reason: 'svelte-realtime@1.0.0-next.3 is not published' });
+		expect(resolved.skipped[1].version).toBe('1.0.0-next.2');
+		expect(resolved.skipped[1].reason).toMatch(/^invalid tuple: .*must be an exact version/);
+	});
+
+	it('fails loudly on a schemaVersion it does not read, and on a missing packument', () => {
+		const packuments = registry();
+		packuments['svelte-adapter-uws'].versions['1.0.0-next.2'].installTuple.schemaVersion = 2;
+		expect(() => resolveInstallTuple('next', packuments)).toThrow(/declares installTuple schemaVersion 2, which this resolver does not read/);
+		const partial = registry();
+		delete partial['svelte-adapter-uws-extensions'];
+		expect(() => resolveInstallTuple('next', partial)).toThrow('the registry packument of svelte-adapter-uws-extensions is missing');
+	});
+
+	it('bounds each registry fetch and names what timed out', async () => {
+		const hanging = (_url, init) => new Promise((_resolve, reject) => init.signal.addEventListener('abort', () => reject(init.signal.reason)));
+		await expect(fetchPackuments(hanging, 50)).rejects.toThrow('fetching the svelte-adapter-uws packument from https://registry.npmjs.org/ failed after 50 ms');
+	});
+
 	it('answers this repository\'s channels from its own records once this release joins the registry', () => {
 		// The shape check-compatibility --registry builds: today's published
 		// versions carry no field, so the records this release ships decide.
@@ -217,4 +264,17 @@ it('requires every advertised prerequisite to be one a member declares', () => {
 	const members = [{ name: 'svelte-adapter-uws', version: '1.0.0', node: '>=22.0.0', peerDependencies: { svelte: '^5.0.0' } }];
 	expect(tupleGraphErrors(members, { node: '>=22.0.0', '@sveltejs/kit': '^9.0.0', svelte: '^5.0.0' }, 't'))
 		.toEqual(['t: requires @sveltejs/kit names a prerequisite no member declares']);
+});
+
+it('binds the train row heads to the commits the named sibling versions were published from', () => {
+	const row = rows.find((candidate) => candidate.current === 'true');
+	const packuments = {
+		'svelte-realtime': { versions: { [row.realtime_version]: { gitHead: row.realtime_head } } },
+		'svelte-adapter-uws-extensions': { versions: { [row.extensions_version]: { gitHead: row.extensions_head } } }
+	};
+	expect(trainHeadErrors(row, packuments)).toEqual([]);
+	const stale = { ...row, realtime_head: '84421574722f9029399d29c8ee932fd575903ee7' };
+	expect(trainHeadErrors(stale, packuments)).toEqual(['train row realtime_head 84421574722f9029399d29c8ee932fd575903ee7 is not the commit svelte-realtime@' + row.realtime_version + ' was published from (' + row.realtime_head + ')']);
+	// A sibling version not published yet is not checked.
+	expect(trainHeadErrors({ ...stale, realtime_version: '0.6.0-next.999' }, packuments)).toEqual([]);
 });

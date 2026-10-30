@@ -197,7 +197,28 @@ describe('trusted release workflow', () => {
 		const merged = workflow.replace('  verify:\n', '  release:\n');
 		expect(merged).not.toBe(workflow);
 		expect(validateReleaseWorkflow(merged, pkg, policy).join('\n'))
-			.toContain('exactly the verify and publish jobs');
+			.toContain('exactly the verify, publish and qualify jobs');
+
+		// The qualify job runs repository code after publication: it may never
+		// hold the publication identity, must follow publish, and must run the
+		// pinned qualification on both platforms.
+		const qualifyAt = workflow.indexOf('\n  qualify:\n');
+		expect(qualifyAt).toBeGreaterThan(0);
+		const minting = workflow.slice(0, qualifyAt) +
+			workflow.slice(qualifyAt).replace('    permissions:\n      contents: read\n', '    permissions:\n      contents: read\n      id-token: write\n');
+		expect(minting).not.toBe(workflow);
+		expect(validateReleaseWorkflow(minting, pkg, policy).join('\n')).toContain('qualify job permissions must be exactly contents read');
+		const early = workflow.replace('    needs: publish\n', '    needs: verify\n');
+		expect(early).not.toBe(workflow);
+		expect(validateReleaseWorkflow(early, pkg, policy).join('\n')).toContain('qualify job must depend on the publish job');
+		const linuxOnly = workflow.replace('os: [ubuntu-latest, windows-latest]', 'os: [ubuntu-latest]');
+		expect(linuxOnly).not.toBe(workflow);
+		expect(validateReleaseWorkflow(linuxOnly, pkg, policy).join('\n')).toContain('qualify job must run on GitHub-hosted Linux and Windows runners');
+		const skipped = workflow.replace('node scripts/qualify-install-tuple.js --self --out qualification', 'echo skipped');
+		expect(skipped).not.toBe(workflow);
+		expect(validateReleaseWorkflow(skipped, pkg, policy).join('\n')).toContain('qualify job step');
+		const dropped = workflow.slice(0, workflow.indexOf('\n  # Install evidence for this release'));
+		expect(validateReleaseWorkflow(dropped, pkg, policy).join('\n')).toContain('exactly the verify, publish and qualify jobs');
 	});
 
 	it('rejects a shell override, which replaces the interpreter of an exact-matched command', () => {

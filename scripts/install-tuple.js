@@ -343,9 +343,32 @@ export function qualificationReportErrors(report, record, label) {
 	return errors;
 }
 
+/** Schema versions this resolver reads. Version 1 is append-only: fields may be added, never changed. */
+export const SUPPORTED_TUPLE_SCHEMAS = [1];
+
+function unsupportedSchema(where, schemaVersion) {
+	return new Error(where + ' declares installTuple schemaVersion ' + JSON.stringify(schemaVersion) +
+		', which this resolver does not read; update the resolver from svelte-adapter-uws/scripts/install-tuple.js');
+}
+
+/**
+ * What is wrong with a tuple read from the registry, or null: exact sibling
+ * versions in the adapter's train and stability class, valid ranges, exact
+ * tested versions inside requires, an exact tagged native spec.
+ */
+function tupleShapeError(tuple) {
+	const errors = [];
+	validateTupleBody(tuple, tuple.adapter, ADAPTER + '@' + tuple.adapter, errors);
+	if (typeof tuple.native !== 'string' || !/^(?:github:uNetworking\/uWebSockets\.js#v\d+\.\d+\.\d+|https:\/\/github\.com\/uNetworking\/uWebSockets\.js\/archive\/refs\/tags\/v\d+\.\d+\.\d+\.tar\.gz)$/.test(tuple.native))
+		errors.push('no exact tagged native spec');
+	if (!range(tuple.node)) errors.push('no adapter Node engine range');
+	return errors.length ? 'invalid tuple: ' + errors.join('; ') : null;
+}
+
 /**
  * The tuple an adapter version declares, from its registry manifest, or the
- * published record for a version that predates the field.
+ * published record for a version that predates the field. Throws for a
+ * schemaVersion this resolver does not read.
  *
  * @returns {{ adapter: string, siblings: Record<string, string>, native: string, node: string, requires: Record<string, string>, tested: { '@sveltejs/kit': string[] }, preflight: string | null, source: 'release' | 'record' } | null}
  */
@@ -353,7 +376,8 @@ export function tupleForVersion(adapterPackument, version, records) {
 	const manifest = adapterPackument.versions?.[version];
 	if (!manifest) return null;
 	const own = manifest.installTuple;
-	if (plain(own) && own.schemaVersion === 1) {
+	if (own !== undefined) {
+		if (!plain(own) || !SUPPORTED_TUPLE_SCHEMAS.includes(own.schemaVersion)) throw unsupportedSchema(ADAPTER + '@' + version, plain(own) ? own.schemaVersion : own);
 		return {
 			adapter: version,
 			siblings: own.siblings,
@@ -375,21 +399,31 @@ export function publishedRecords(adapterPackument) {
 	const records = new Map();
 	const versions = Object.keys(adapterPackument.versions ?? {}).filter(exact).sort(rcompare);
 	for (const version of versions) {
-		const list = adapterPackument.versions[version].installTuple?.published;
+		const own = adapterPackument.versions[version].installTuple;
+		if (own === undefined) continue;
+		if (!plain(own) || !SUPPORTED_TUPLE_SCHEMAS.includes(own.schemaVersion)) throw unsupportedSchema(ADAPTER + '@' + version, plain(own) ? own.schemaVersion : own);
+		const list = own.published;
 		if (!Array.isArray(list)) continue;
 		for (const record of list) if (plain(record) && exact(record.adapter) && !records.has(record.adapter)) records.set(record.adapter, record);
 	}
 	return records;
 }
 
+const deprecation = (manifest) => (typeof manifest?.deprecated === 'string' && manifest.deprecated !== '' ? manifest.deprecated : null);
+
 /**
  * Resolve the tuple to install for a dist-tag.
  *
  * Starts at the version the dist-tag names and walks back through earlier
  * adapter versions of the same train and stability class. A version is
- * skipped while its tuple is incomplete: a sibling it names is not published
- * yet, a member or its native spec is missing, or the peer graph does not
+ * skipped while its tuple is incomplete or withdrawn: a sibling it names is
+ * not published yet, it or a sibling is deprecated, or the peer graph does not
  * close. The first complete one is returned; nothing else is ever installable.
+ *
+ * Fails loudly, rather than falling back, when the tagged version itself
+ * declares no tuple and no record covers it, or declares an invalid one: a
+ * release that moves a channel tag must carry its tuple. A schemaVersion this
+ * resolver does not read fails loudly too.
  *
  * @param {'latest' | 'next'} channel
  * @param {Record<string, any>} packuments - registry packuments of the three packages
@@ -397,27 +431,41 @@ export function publishedRecords(adapterPackument) {
  */
 export function resolveInstallTuple(channel, packuments) {
 	if (!CHANNELS.includes(channel)) throw new TypeError('channel must be latest or next');
+	for (const name of ECOSYSTEM) {
+		if (!plain(packuments[name]) || !plain(packuments[name].versions)) throw new Error('the registry packument of ' + name + ' is missing');
+	}
 	const adapter = packuments[ADAPTER];
-	const tagged = adapter?.['dist-tags']?.[channel];
+	const tagged = adapter['dist-tags']?.[channel];
 	if (!exact(tagged)) throw new Error(ADAPTER + ' has no ' + channel + ' dist-tag');
+	if (!adapter.versions[tagged]) throw new Error(ADAPTER + '@' + tagged + ' on ' + channel + ' is not in its packument');
 	const records = publishedRecords(adapter);
-	const candidates = Object.keys(adapter.versions ?? {})
+	const candidates = Object.keys(adapter.versions)
 		.filter((version) => exact(version) && train(version) === train(tagged) &&
 			isPrerelease(version) === isPrerelease(tagged) && rcompare(version, tagged) >= 0)
 		.sort(rcompare);
 	const skipped = [];
 	for (const version of candidates) {
 		const tuple = tupleForVersion(adapter, version, records);
+		const shape = tuple ? tupleShapeError(tuple) : null;
+		if (version === tagged && (!tuple || shape)) {
+			throw new Error(ADAPTER + '@' + version + ', which ' + channel + ' names, ' +
+				(tuple ? 'declares an ' + shape : 'declares no installTuple and no published record covers it') +
+				'. Every release that moves a channel tag must declare installTuple in its package.json, or be covered by an installTuple.published record, before the tag moves.');
+		}
 		if (!tuple) { skipped.push({ version, reason: 'declares no tuple' }); continue; }
+		if (shape) { skipped.push({ version, reason: shape }); continue; }
+		const adapterDeprecated = deprecation(adapter.versions[version]);
+		if (adapterDeprecated) { skipped.push({ version, reason: 'deprecated: ' + adapterDeprecated }); continue; }
 		const members = [adapterMember(adapter.versions[version])];
-		let missing = null;
+		let problem = null;
 		for (const name of SIBLINGS) {
-			const manifest = packuments[name]?.versions?.[tuple.siblings?.[name]];
-			if (!manifest) { missing = name + '@' + tuple.siblings?.[name] + ' is not published'; break; }
+			const manifest = packuments[name].versions[tuple.siblings[name]];
+			if (!manifest) { problem = name + '@' + tuple.siblings[name] + ' is not published'; break; }
+			const siblingDeprecated = deprecation(manifest);
+			if (siblingDeprecated) { problem = name + '@' + tuple.siblings[name] + ' is deprecated: ' + siblingDeprecated; break; }
 			members.push(siblingMember(manifest));
 		}
-		if (missing) { skipped.push({ version, reason: missing }); continue; }
-		if (typeof tuple.native !== 'string') { skipped.push({ version, reason: 'no native spec' }); continue; }
+		if (problem) { skipped.push({ version, reason: problem }); continue; }
 		const graph = tupleGraphErrors(members, tuple.requires, ADAPTER + '@' + version);
 		if (graph.length) { skipped.push({ version, reason: graph.join('; ') }); continue; }
 		return {
@@ -435,15 +483,40 @@ export function resolveInstallTuple(channel, packuments) {
 	throw new Error('no installable ' + channel + ' tuple: ' + skipped.map((entry) => entry.version + ' (' + entry.reason + ')').join(', '));
 }
 
-/** Fetch the three packuments from the registry. */
-export async function fetchPackuments(fetchImpl = fetch) {
+/** Fetch the three packuments from the registry, each bounded by timeoutMs. */
+export async function fetchPackuments(fetchImpl = fetch, timeoutMs = 30000) {
 	const packuments = {};
 	for (const name of ECOSYSTEM) {
-		const response = await fetchImpl(REGISTRY + name, { headers: { accept: 'application/json' } });
+		let response;
+		try {
+			response = await fetchImpl(REGISTRY + name, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(timeoutMs) });
+		} catch (error) {
+			throw new Error('fetching the ' + name + ' packument from ' + REGISTRY + ' failed' +
+				(error?.name === 'TimeoutError' ? ' after ' + timeoutMs + ' ms' : ': ' + (error?.message ?? error)), { cause: error });
+		}
 		if (!response.ok) throw new Error('registry returned ' + response.status + ' for ' + name);
 		packuments[name] = await response.json();
 	}
 	return packuments;
+}
+
+/**
+ * The train row's qualification heads must be the commits its published
+ * sibling versions were built from (their registry `gitHead`); a sibling not
+ * published yet is not checked.
+ * @param {Record<string, string>} row
+ * @param {Record<string, any>} packuments
+ * @returns {string[]}
+ */
+export function trainHeadErrors(row, packuments) {
+	const errors = [];
+	for (const [versionField, headField, name] of [['realtime_version', 'realtime_head', 'svelte-realtime'], ['extensions_version', 'extensions_head', 'svelte-adapter-uws-extensions']]) {
+		const manifest = packuments[name]?.versions?.[row[versionField]];
+		if (!manifest) continue;
+		if (manifest.gitHead !== row[headField])
+			errors.push('train row ' + headField + ' ' + row[headField] + ' is not the commit ' + name + '@' + row[versionField] + ' was published from (' + manifest.gitHead + ')');
+	}
+	return errors;
 }
 
 /**
