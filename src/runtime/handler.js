@@ -47,7 +47,7 @@ import { deliveryAuthorization } from './handler/delivery-authorization.js';
 import { runUnsubscribeHook } from './utils/unsubscribe-hook.js';
 import { runOpenHook, runDrainHook, runCloseHook } from './utils/hook-boundary.js';
 import { guardCloseFrames } from './utils/close-frame.js';
-import { sendControl } from './handler/control-egress.js';
+import { sendControl, CONTROL_REFUSED } from './handler/control-egress.js';
 import { LIVENESS_CAP, LIVENESS_FRAME, isLivenessProbe } from './handler/liveness.js';
 import { ensureWireId, ensureWireState, wireStatePoisoned, poisonWireState, detachWireStates } from './handler/wire-state.js';
 import { joinSharedCohort, leaveSharedCohort } from './handler/cohort.js';
@@ -499,6 +499,19 @@ if (!origin && !host_header && !protocol_header && !is_tls) {
 
 // - Response writer (with backpressure) -------------------------------------
 
+
+/**
+ * Hand a lease window to the client. A grant refused past the backpressure
+ * limit is not lost: the slot is marked and the socket's drain sends a fresh
+ * one. Without that, a client whose replenish was answered while the server was
+ * backed up keeps its queued sends until it queues enough more to ask again.
+ * @param {any} ws
+ * @param {{ regrant: boolean }} slot
+ * @param {{ count: number, ttlMs: number }} grant
+ */
+function sendLeaseGrant(ws, slot, grant) {
+	slot.regrant = sendControl(ws, leaseGrantFrame(grant.count, grant.ttlMs)) === CONTROL_REFUSED;
+}
 
 // - Main request handler ----------------------------------------------------
 
@@ -3180,12 +3193,13 @@ if (WS_ENABLED) {
 						const g = grantSizeFor();
 						const window = createLeaseState({ requestCount: g.count, ttlMs: g.ttlMs });
 						window.grant();
-						ud[WS_LEASE] = { gate: window, saturation: 0 };
+						const slot = { gate: window, saturation: 0, regrant: false };
+						ud[WS_LEASE] = slot;
 						// Echo that the capability is honoured, then hand out
 						// the first window. Additive: old clients never sent the
 						// cap so never receive these.
 						sendControl(ws, '{"type":"lease-ok"}');
-						sendControl(ws, leaseGrantFrame(g.count, g.ttlMs));
+						sendLeaseGrant(ws, slot, g);
 					}
 					// Opt-in confirm for binary ingress. When the client advertised
 					// the ingress cap, echo `ingress-ok` (mirror of lease-ok) so it
@@ -3316,7 +3330,7 @@ if (WS_ENABLED) {
 						if (slot.saturation > counters.leaseSaturationPeak) counters.leaseSaturationPeak = slot.saturation;
 						const g = grantSizeFor();
 						slot.gate.requestN(g.count, g.ttlMs);
-						sendControl(ws, leaseGrantFrame(g.count, g.ttlMs));
+						sendLeaseGrant(ws, slot, g);
 					}
 					return;
 				}
@@ -3373,7 +3387,16 @@ if (WS_ENABLED) {
 			// A frame the delivery policy refused while draining closes the
 			// connection; nothing more runs for it, as no drain follows a close.
 			if (!deliveryAuthorization.drain(ws)) return;
-			assert(ws.getUserData()[WS_PLATFORM], 'ws.platform-missing-in-drain', null);
+			const drainUd = ws.getUserData();
+			assert(drainUd[WS_PLATFORM], 'ws.platform-missing-in-drain', null);
+			// A window refused past the backpressure limit goes out now, ahead
+			// of the coalesced values: the client may be holding sends for it.
+			const lease = drainUd[WS_LEASE];
+			if (lease && lease.regrant) {
+				const g = grantSizeFor();
+				lease.gate.requestN(g.count, g.ttlMs);
+				sendLeaseGrant(ws, lease, g);
+			}
 			// Resume any sendCoalesced traffic held back by backpressure
 			// before delegating to the user's drain hook.
 			flushCoalescedFor(ws);

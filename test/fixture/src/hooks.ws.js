@@ -210,6 +210,13 @@ export function message(ws, ctx) {
 	if (msg.type === 'coalesce-reentrant-probe') { coalescedReentrantProbe(ws, platform, msg); return; }
 	if (msg.type === 'coalesce-reentrant-calls') { coalescedReentrantCalls(ws, platform); return; }
 	if (msg.type === 'coalesce-overwrite-probe') { coalescedOverwriteProbe(ws, platform, msg); return; }
+	if (msg.type === 'fill-buffer') {
+		// Push the outbound buffer past maxBackpressure (1 MB here) so the next
+		// frame this connection is sent is refused.
+		const chunk = new Uint8Array(1024 * 1024);
+		for (let i = 0; i < 64 && ws.getBufferedAmount() <= 1024 * 1024; i++) ws.send(chunk, true);
+		return;
+	}
 	if (msg.type === 'coalesce-name-probe') { coalescedNameProbe(ws, platform, msg); return; }
 	if (msg.type === 'coalesce-probe') {
 		// The client has stopped reading: back the socket up past the 1 MB

@@ -906,6 +906,11 @@ export async function createTestServer(options = {}) {
 		return deliveryAuthorization.send(ws, payload, false, false, null, cache);
 	}
 
+	/** As production's sendLeaseGrant: a refused window is re-sent on drain. */
+	function sendLeaseGrantT(ws, slot) {
+		slot.regrant = sendControlT(ws, leaseGrantFrame(DEFAULT_GRANT.requestCount, DEFAULT_GRANT.ttlMs)) === 2 && chaos.scenario === null;
+	}
+
 	/**
 	 * Send a control frame against this connection's egress budget, mirroring
 	 * handler/control-egress.js.
@@ -3681,9 +3686,10 @@ export async function createTestServer(options = {}) {
 							if (caps.has('lease') && !helloUd[WS_LEASE]) {
 								const window = createLeaseState({ requestCount: DEFAULT_GRANT.requestCount, ttlMs: DEFAULT_GRANT.ttlMs });
 								window.grant();
-								helloUd[WS_LEASE] = { gate: window, saturation: 0 };
+								const slot = { gate: window, saturation: 0, regrant: false };
+								helloUd[WS_LEASE] = slot;
 								sendControlT(ws, '{"type":"lease-ok"}');
-								sendControlT(ws, leaseGrantFrame(DEFAULT_GRANT.requestCount, DEFAULT_GRANT.ttlMs));
+								sendLeaseGrantT(ws, slot);
 							}
 							// Opt-in confirm for binary ingress (mirror of lease-ok).
 							if (caps.has(WIRE_INGRESS_CAP)) {
@@ -3975,7 +3981,7 @@ export async function createTestServer(options = {}) {
 								// always say 0.
 								slot.saturation = leaseReportedSaturation(msg.queued);
 								slot.gate.requestN(DEFAULT_GRANT.requestCount, DEFAULT_GRANT.ttlMs);
-								sendControlT(ws, leaseGrantFrame(DEFAULT_GRANT.requestCount, DEFAULT_GRANT.ttlMs));
+								sendLeaseGrantT(ws, slot);
 							}
 							return;
 						}
@@ -4029,8 +4035,14 @@ export async function createTestServer(options = {}) {
 			// As production: a drain whose held frame was refused closed the
 			// connection, and nothing more runs for it.
 			if (!deliveryAuthorization.drain(ws)) return;
-			// As production: resume any sendCoalesced traffic held back by
+			// As production: a lease window refused past the backpressure limit
+			// goes out first, then any sendCoalesced traffic held back by
 			// backpressure, then the app drain hook inside its boundary.
+			const lease = ws.getUserData()[WS_LEASE];
+			if (lease && lease.regrant) {
+				lease.gate.requestN(DEFAULT_GRANT.requestCount, DEFAULT_GRANT.ttlMs);
+				sendLeaseGrantT(ws, lease);
+			}
 			flushCoalescedForT(ws);
 			if (handler.drain) runDrainHook(handler, ws, { platform: ws.getUserData()[WS_PLATFORM] });
 		},
