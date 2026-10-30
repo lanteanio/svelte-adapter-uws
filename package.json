@@ -265,7 +265,7 @@
 		"@lezer/lr": "^1.4.10",
 		"@playwright/test": "^1.59.1",
 		"@prometheus-io/lezer-promql": "^0.313.1",
-		"@vitest/coverage-v8": "^4.0.18",
+		"@vitest/coverage-v8": "^4.1.12",
 		"acorn": "^8.16.0",
 		"ajv": "^8.17.1",
 		"ajv-formats": "^3.0.1",
@@ -278,8 +278,8 @@
 		"socket.io": "^4.8.3",
 		"socket.io-client": "^4.8.3",
 		"typescript": "^6.0.3",
-		"vitest": "^4.0.18",
-		"ws": "^8.19.0",
+		"vitest": "^4.1.12",
+		"ws": "^8.22.0",
 		"yaml": "^2.9.0"
 	},
 	"optionalDependencies": {

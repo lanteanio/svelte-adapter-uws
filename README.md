@@ -808,7 +808,7 @@ profile. This row is generated from that fixture's package metadata:
 <!-- svelte-support:start -->
 | Profile | Svelte | SvelteKit | Vite plugin | Vite | Type checker | Node |
 |---|---|---|---|---|---|---|
-| Locked Svelte 4 | `4.2.20` | `2.70.2` | `3.1.2` | `5.4.21` | `3.8.6` | `22.23.2` |
+| Locked Svelte 4 | `4.2.20` | `2.70.2` | `3.1.2` | `5.4.21` | `4.7.7` | `22.23.2` |
 
 Reproduce the type/store, build, HTTP, and WebSocket checks from a clean tree.
 The preflight runs before the first check so an unmet Node, platform or native
