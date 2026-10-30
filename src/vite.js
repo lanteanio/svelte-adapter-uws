@@ -10,7 +10,7 @@ import { validateHeaderValue } from 'node:http';
 import { authRequestBody } from './vite-request-body.js';
 import { normalizeBodyLimits, requestBodyLimit } from './runtime/utils/body-limits.js';
 import { bodylessCanClose, declaresBody } from './runtime/handler/http-helpers.js';
-import { readResponseBytes } from './runtime/handler/response-body.js';
+import { readResponseBytes, discardResponseBody } from './runtime/handler/response-body.js';
 import { parseCookies, createCookies } from './runtime/cookies.js';
 import { parse_as_bytes, parse_origin, esc, isValidWireTopic, createScopedTopic, createTopicHelperCache, resolveRequestId, completeEnvelope, completeGameEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, drainCoalesced, nextTopicSeq, stampSeq, resolveEntrySeq, resolveSendSeq, throwInvalidSeq, createHlc, processEpoch, topicEpochValue, mintTopicEpoch, isAuthOriginAccepted, isOriginAllowed, assert, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_STATS, WS_PLATFORM, CARRY_REQUEST_ID, WS_CAPS, WS_ATTRIBUTION, WS_LEASE, WS_CONTROL_BUDGET, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, PUBLISH_WARN_DEDUP_MAX } from './runtime/utils.js';
 import { createLeaseState, leaseGrantFrame, leaseReportedSaturation, controlFrameTooLargeFrame, DEFAULT_GRANT } from './runtime/wire.js';
@@ -2789,15 +2789,17 @@ export default function uws(options = {}) {
 				// parser refuses, as production answers it.
 				const origin = PINNED_ORIGIN_V || ((req.socket?.encrypted ? 'https://' : 'http://') + headers['host']);
 				// As production: the hook's `request.signal` aborts when the client
-				// goes away before its request body has arrived in full, and the
+				// goes away before the answer is written, body or not, and the
 				// disconnect cancels the read of a Response body the hook returned.
 				const controller = new AbortController();
 				/** @type {{ cancelResponse: (() => void) | null }} */
 				const reading = { cancelResponse: null };
+				let gone = false;
 				res.once('close', () => {
 					if (res.writableFinished) return;
+					gone = true;
 					reading.cancelResponse?.();
-					if (input !== null && !input.complete) controller.abort();
+					controller.abort();
 				});
 				// The target as the client sent it, not the remainder connect leaves
 				// in `req.url` (`/`). Production drops the `?` of an empty query.
@@ -2848,6 +2850,8 @@ export default function uws(options = {}) {
 				let writing = false;
 				try {
 					const result = await Promise.resolve(userHandlers.authenticate(event));
+					// Returned after the client left: nothing reads the body.
+					if (gone) { discardResponseBody(result); return; }
 
 					if (result === false) {
 						const close = await settleBody(true);
@@ -2863,6 +2867,7 @@ export default function uws(options = {}) {
 						// A network-error Response (`Response.error()`) has status 0, and
 						// a 1xx is no final status.
 						if (!(Number.isInteger(result.status) && result.status >= 200 && result.status <= 999)) {
+							discardResponseBody(result);
 							throw new RangeError('the authenticate hook returned a Response with status ' + result.status);
 						}
 						// Read first, as production reads it.

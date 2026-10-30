@@ -34,10 +34,15 @@ export async function authenticate({ request, headers }) {
 		return holdOnSignal(request, id, Number(headers['x-signal-hold']));
 	}
 	if (headers['x-response-stream'] === '1') {
-		// A Response body that never ends by itself and records its cancel.
-		const record = { started: false, cancelled: false };
+		// A Response body that never ends by itself and records its cancel:
+		// `started` once its first chunk was pulled. `x-late-ms` returns it only
+		// after that long, and `x-response-status` gives it a status no answer
+		// can carry.
+		const record = { started: false, cancelled: false, returned: false };
 		streams.set(id, record);
-		return new Response(new ReadableStream({
+		if (headers['x-late-ms']) await new Promise((resolve) => setTimeout(resolve, Number(headers['x-late-ms'])));
+		record.returned = true;
+		const response = new Response(new ReadableStream({
 			pull(controller) {
 				if (!record.started) {
 					record.started = true;
@@ -47,6 +52,8 @@ export async function authenticate({ request, headers }) {
 			},
 			cancel() { record.cancelled = true; }
 		}));
+		if (headers['x-response-status']) Object.defineProperty(response, 'status', { value: Number(headers['x-response-status']) });
+		return response;
 	}
 	const method = headers['x-body-reader'];
 	if (!method) return {};

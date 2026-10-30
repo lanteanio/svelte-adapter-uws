@@ -1,8 +1,10 @@
-// The authenticate hook's `request.signal` aborts as the SSR lane's does: when
-// the client goes away before its request body has arrived in full, and (in
+// The authenticate hook's `request.signal` aborts when the client goes away
+// before the answer is written, whether or not a body was sent, and (in
 // production) when shutdown stops waiting. A disconnect also cancels the read
-// of a Response body the hook returned. Production runs the built runtime,
-// dev runs the plugin inside a real Vite server; both run the fixture's hook.
+// of a Response body the hook returned, and a Response returned after the
+// client left, or with a status no answer can carry, has its body cancelled
+// rather than left open. Production runs the built runtime, dev runs the
+// plugin inside a real Vite server; both run the fixture's hook.
 
 import net from 'node:net';
 import { once } from 'node:events';
@@ -37,29 +39,47 @@ function signalCases(surface) {
 		return response.json();
 	};
 
-	it('aborts the signal when the client goes away while the body is still arriving', async () => {
-		const id = 'partial-' + ++serial;
-		const socket = await openAuth(surface.port(), { 'x-body-probe': id, 'x-signal-hold': '3000' }, 'Content-Length: 100', 'abc');
+	/** Hold the hook on its signal, cut the client off once it watches, and report. */
+	async function holdAndLeave(framing, body, extra = {}) {
+		const id = 'hold-' + ++serial;
+		const socket = await openAuth(surface.port(), { 'x-body-probe': id, 'x-signal-hold': '3000', ...extra }, framing, body);
 		try {
 			await expect.poll(async () => (await status('hold', id))?.started).toBe(true);
 			socket.destroy();
 			await expect.poll(async () => (await status('hold', id))?.settled).toBe(true);
-			const record = await status('hold', id);
-			expect(record.aborted, 'the hook hears the disconnect').toBe(true);
-			expect(record.reason).toBe('AbortError');
+			return await status('hold', id);
 		} finally { socket.destroy(); }
+	}
+
+	it('aborts the signal when a bodyless client goes away before the answer', async () => {
+		const record = await holdAndLeave('Content-Length: 0');
+		expect(record.aborted, 'the shipped client preflight is a bodyless POST').toBe(true);
+		expect(record.reason).toBe('AbortError');
 		await surface.released?.();
 	});
 
-	it('leaves the signal alone once the body arrived, as the SSR lane does', async () => {
-		const id = 'complete-' + ++serial;
-		const socket = await openAuth(surface.port(), { 'x-body-probe': id, 'x-signal-hold': '400', 'x-hold-after-body': '1' }, 'Content-Length: 3', 'abc');
-		try {
-			await expect.poll(async () => (await status('hold', id))?.started).toBe(true);
-			socket.destroy();
-			await expect.poll(async () => (await status('hold', id))?.settled, { timeout: 3000 }).toBe(true);
-			expect((await status('hold', id)).aborted).toBe(false);
-		} finally { socket.destroy(); }
+	it('aborts the signal when the client goes away while the body is still arriving', async () => {
+		const record = await holdAndLeave('Content-Length: 100', 'abc');
+		expect(record.aborted).toBe(true);
+		expect(record.reason).toBe('AbortError');
+		await surface.released?.();
+	});
+
+	it('aborts the signal when the client goes away after its body arrived', async () => {
+		const record = await holdAndLeave('Content-Length: 3', 'abc', { 'x-hold-after-body': '1' });
+		expect(record.aborted).toBe(true);
+		await surface.released?.();
+	});
+
+	it('leaves the signal alone for an answer that was written', async () => {
+		const id = 'answered-' + ++serial;
+		const response = await fetch(surface.url() + '/__ws/auth', {
+			method: 'POST',
+			headers: { 'x-requested-with': 'XMLHttpRequest', 'x-body-probe': id, 'x-signal-hold': '20' }
+		});
+		expect(response.status).toBe(204);
+		await new Promise((resolve) => setTimeout(resolve, 100));
+		expect(await status('hold', id)).toMatchObject({ settled: true, aborted: false });
 		await surface.released?.();
 	});
 
@@ -72,6 +92,28 @@ function signalCases(surface) {
 			socket.destroy();
 			await expect.poll(async () => (await status('stream', id))?.cancelled, { timeout: 3000 }).toBe(true);
 		} finally { socket.destroy(); }
+		await surface.released?.();
+	});
+
+	it('cancels a Response body returned after the client went away', async () => {
+		const id = 'late-' + ++serial;
+		const socket = await openAuth(surface.port(), { 'x-body-probe': id, 'x-response-stream': '1', 'x-late-ms': '300' }, 'Content-Length: 0');
+		await expect.poll(async () => (await status('stream', id)) !== null).toBe(true);
+		socket.destroy();
+		await expect.poll(async () => (await status('stream', id))?.returned, { timeout: 3000 }).toBe(true);
+		await expect.poll(async () => (await status('stream', id))?.cancelled, { timeout: 3000 }).toBe(true);
+		await surface.released?.();
+	});
+
+	it('cancels the body of a Response whose status no answer can carry', async () => {
+		const id = 'status-' + ++serial;
+		const response = await fetch(surface.url() + '/__ws/auth', {
+			method: 'POST',
+			headers: { 'x-requested-with': 'XMLHttpRequest', 'x-body-probe': id, 'x-response-stream': '1', 'x-response-status': '103' }
+		});
+		expect(response.status).toBe(500);
+		await response.arrayBuffer();
+		await expect.poll(async () => (await status('stream', id))?.cancelled, { timeout: 3000 }).toBe(true);
 		await surface.released?.();
 	});
 }

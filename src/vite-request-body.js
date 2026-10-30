@@ -254,8 +254,6 @@ export function authRequestBody(req, limit, { declared, refuse, close }) {
 		body,
 		/** Whether the budget was exceeded, and `refuse` called for it. */
 		get refused() { return refused; },
-		/** Whether the last byte of the body arrived. */
-		get complete() { return complete; },
 		/**
 		 * Settle the body for the final answer about to be written.
 		 *

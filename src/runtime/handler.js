@@ -143,7 +143,7 @@ if (setSubscriptionAccountingHook(adjustTotalSubscriptions)) {
 }
 import { platform } from './handler/platform.js';
 import { readBody, handleSSR, answerBody } from './handler/ssr.js';
-import { readResponseBytes } from './handler/response-body.js';
+import { readResponseBytes, discardResponseBody } from './handler/response-body.js';
 import { requestDone, isDraining, lifecycleState } from './handler/lifecycle.js';
 // The lifecycle module's whole public surface, re-exported here because
 // handler.js is the module the built runtime imports: a caller reaching into
@@ -1441,21 +1441,21 @@ if (WS_ENABLED) {
 				return;
 			}
 
-			// The hook's `request.signal` aborts as the SSR lane's does: when the
-			// client goes away before its request body has arrived in full, and
-			// when shutdown stops waiting. A disconnect also cancels the read of
-			// a Response body the hook returned.
+			// The hook's `request.signal` aborts when the client goes away before
+			// the answer is written, body or not: the client's own preflight is a
+			// bodyless POST, and a hook waiting on a slow credential backend can
+			// stop with it. Shutdown aborts it too. A disconnect also cancels the
+			// read of a Response body the hook returned.
 			const state = acquireState();
 			const controller = openRequestSignal();
 			res.onAborted(() => {
 				state.aborted = true;
 				state.body?.fail();
 				state.cancelResponse?.();
-				if (!state.bodyReceived) controller.abort();
+				controller.abort();
 			});
 
 			const body = carriesBody ? readBody(res, authBodyLimit, state, contentLength) : undefined;
-			if (!carriesBody) state.bodyReceived = true;
 
 			// A base origin that satisfied the protocol and port checks can still
 			// build a URL the WHATWG parser refuses, and a header value the
@@ -1513,7 +1513,7 @@ if (WS_ENABLED) {
 			const authenticate = (span = null) => Promise.resolve()
 				.then(() => wsModule.authenticate(event))
 				.then(async (result) => {
-					if (state.aborted) return;
+					if (state.aborted) { discardResponseBody(result); return; }
 
 					if (result === false) {
 						let close = answerBody(state);
@@ -1530,7 +1530,8 @@ if (WS_ENABLED) {
 					}
 
 					if (result instanceof Response) {
-						assertResponseStatus(result.status);
+						try { assertResponseStatus(result.status); }
+						catch (error) { discardResponseBody(result); throw error; }
 						// User returned a full Response - honour it, but merge any
 						// cookies set via cookies.set() so both APIs work together.
 						const buf = result.body ? await readResponseBytes(result.body, state) : null;

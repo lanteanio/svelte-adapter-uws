@@ -7,12 +7,13 @@ import { collectRequestHeaders, isFramingHeader } from '../utils/request-headers
 import { wsModule } from '../ws-handler-bridge.js';
 import { extractTraceContext, traceOperation, tracingEnabled } from '../tracing.js';
 import { emitOperationalEvent, diagnosticError } from '../diagnostic.js';
+import { readResponseBytes, discardResponseBody } from './response-body.js';
 
 function runAdminHandler(request, res, state, span, headOnly) {
 	return Promise.resolve()
 		.then(() => wsModule.admin(request))
 		.then(async (response) => {
-			if (state.aborted) return;
+			if (state.aborted) { discardResponseBody(response); return; }
 			if (!(response instanceof Response)) {
 				let close = answerBody(state);
 				if (close !== false) {
@@ -22,7 +23,8 @@ function runAdminHandler(request, res, state, span, headOnly) {
 				sendAdminError(res, 500, 'internal error', headOnly, close);
 				return;
 			}
-			assertResponseStatus(response.status);
+			try { assertResponseStatus(response.status); }
+			catch (error) { discardResponseBody(response); throw error; }
 			return writeAdminResponse(res, response, state, headOnly);
 		})
 		.catch(async (err) => {
@@ -101,13 +103,14 @@ function sendAdminError(res, status, message, headOnly = false, closeConnection 
  *
  * @param {import('uWebSockets.js').HttpResponse} res
  * @param {Response} response
- * @param {{ aborted: boolean }} state
+ * @param {{ aborted: boolean, cancelResponse: (() => void) | null }} state -
+ *   a disconnect calls `cancelResponse`, which stops the body read
  * @param {boolean} [headOnly]
  */
 async function writeAdminResponse(res, response, state, headOnly = false) {
 	let body = null;
 	try {
-		if (response.body) body = Buffer.from(await response.arrayBuffer());
+		if (response.body) body = await readResponseBytes(response.body, state);
 	} catch {
 		if (state.aborted) return;
 		let close = answerBody(state);
@@ -210,11 +213,18 @@ export function handleAdminRequest(res, req) {
 	// Shared abort flag, mandatory uWS pattern: set onAborted before any async
 	// work so an aborted request never writes to a freed response. Not pooled:
 	// nothing else ever owns it, so its body is never released early.
-	const state = { aborted: false, bodyReceived: false, body: null };
+	/** @type {{ aborted: boolean, bodyReceived: boolean, body: any, cancelResponse: (() => void) | null }} */
+	const state = { aborted: false, bodyReceived: false, body: null, cancelResponse: null };
 	/** @type {AbortController | null} */
 	let controller = null;
 	// Aborted as the SSR lane aborts it: on a disconnect before the body arrived.
-	res.onAborted(() => { state.aborted = true; state.body?.fail(); if (!state.bodyReceived) controller?.abort(); });
+	// The disconnect also stops the read of the handler's Response body.
+	res.onAborted(() => {
+		state.aborted = true;
+		state.body?.fail();
+		state.cancelResponse?.();
+		if (!state.bodyReceived) controller?.abort();
+	});
 
 	// `get_origin` derives the base origin from the Host (and proxy) headers
 	// when ORIGIN is unset - the zero-config default. It throws on a missing /

@@ -12,6 +12,17 @@ export function responseChunkBytes(value) {
 }
 
 /**
+ * Cancel the body of a value a hook returned, when nothing will read it: the
+ * client left first, or the Response cannot be answered. Its source (a
+ * proxied upstream fetch, a file stream) is released instead of staying open.
+ *
+ * @param {unknown} value
+ */
+export function discardResponseBody(value) {
+	if (value instanceof Response && value.body !== null && !value.body.locked) value.body.cancel().catch(() => {});
+}
+
+/**
  * Read a Response body to its bytes, as `arrayBuffer()` does, but stoppable:
  * while the read runs, `holder.cancelResponse` cancels it, which ends the read
  * with the bytes so far. A caller that cancels on a client abort checks for the

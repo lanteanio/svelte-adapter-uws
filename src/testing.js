@@ -14,6 +14,7 @@ import { mergeSamples } from './runtime/utils/metrics-merge.js';
 import { buildBinaryFrame, allocWireId, retireWireId, wireIdAnnounce, createCapCounts, createLeaseState, leaseGrantFrame, leaseReportedSaturation, controlFrameTooLargeFrame, DEFAULT_GRANT } from './runtime/wire.js';
 import { createSharedWireIdTable } from './runtime/handler/shared-wire-id.js';
 import { FORBIDDEN_METHODS, send400, send405, endText, endBodyless, sendHandshakeRefusal, assertResponseStatus, sendFramingRefusal } from './runtime/handler/http-helpers.js';
+import { readResponseBytes, discardResponseBody } from './runtime/handler/response-body.js';
 import { webSocketHandshakeRefusal, isWebSocketUpgradeAttempt, readUwsHandshake } from './runtime/utils/ws-handshake.js';
 import { invalidRequestTarget, invalidHost } from './runtime/utils/request-target.js';
 import { deliverStatefulWireBatch, deliverStatelessWireFanout, encodeStatelessWirePayload } from './runtime/handler/wire-fanout.js';
@@ -4028,7 +4029,15 @@ export async function createTestServer(options = {}) {
 			let adminBodyReceived = false;
 			/** @type {AbortController | null} */
 			let adminController = null;
-			res.onAborted(() => { adminAborted = true; if (!adminBodyReceived) adminController?.abort(); });
+			// As production, a disconnect also stops the read of the handler's
+			// Response body.
+			/** @type {{ cancelResponse: (() => void) | null }} */
+			const adminReading = { cancelResponse: null };
+			res.onAborted(() => {
+				adminAborted = true;
+				adminReading.cancelResponse?.();
+				if (!adminBodyReceived) adminController?.abort();
+			});
 
 			const failAdmin = (status, closeConnection = false) => {
 				if (adminAborted) return;
@@ -4073,10 +4082,9 @@ export async function createTestServer(options = {}) {
 			}
 
 			const writeAdmin = (response) => {
-				Promise.resolve(response.body ? response.arrayBuffer() : null)
-					.then((ab) => {
+				Promise.resolve(response.body ? readResponseBytes(response.body, adminReading) : null)
+					.then((body) => {
 						if (adminAborted) return;
-						const body = ab ? Buffer.from(ab) : null;
 						res.cork(() => {
 							res.writeStatus(String(response.status));
 							let hasCTO = false;
@@ -4108,9 +4116,10 @@ export async function createTestServer(options = {}) {
 				Promise.resolve()
 					.then(() => handler.admin(request))
 					.then((response) => {
-						if (adminAborted) return;
+						if (adminAborted) { discardResponseBody(response); return; }
 						if (!(response instanceof Response)) { failAdmin(500); return; }
-						assertResponseStatus(response.status);
+						try { assertResponseStatus(response.status); }
+						catch (error) { discardResponseBody(response); throw error; }
 						writeAdmin(response);
 					})
 					.catch(() => failAdmin(500));

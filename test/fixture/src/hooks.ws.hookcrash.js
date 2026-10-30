@@ -155,6 +155,32 @@ export function admin(request) {
 			}, { once: true });
 		});
 	}
+	// A Response body that never ends by itself and records, on
+	// `globalThis.__adminStreams`, whether it was pulled and cancelled. `late`
+	// returns it 300 ms after the request, `bad-status` with a status no answer
+	// can carry.
+	if (path.includes('/stream/')) {
+		const id = path.slice(path.lastIndexOf('/') + 1);
+		const record = { started: false, cancelled: false, returned: false };
+		(globalThis.__adminStreams ??= new Map()).set(id, record);
+		const make = () => {
+			record.returned = true;
+			const response = new Response(new ReadableStream({
+				pull(controller) {
+					if (!record.started) {
+						record.started = true;
+						controller.enqueue(new Uint8Array(8));
+					}
+					return new Promise(() => {});
+				},
+				cancel() { record.cancelled = true; }
+			}));
+			if (path.includes('/bad-status/')) Object.defineProperty(response, 'status', { value: 103 });
+			return response;
+		};
+		if (path.includes('/late/')) return new Promise((resolve) => setTimeout(() => resolve(make()), 300));
+		return make();
+	}
 	// Bodyless answers, so the wire the admin writer produces for them is
 	// observable on a real build: a 204, and a 200 that declares a length it
 	// carries no bytes for (what a HEAD-answering handler does).
