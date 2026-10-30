@@ -42,7 +42,8 @@ let _reqIdCounter = 0;
  * done, the store switches to live mode with no gaps.
  *
  * @param {string} topic - Topic to subscribe to
- * @param {{ since: number }} options - `since` is the sequence number from your load() function
+ * @param {{ since: number, epoch?: number }} options - `since` is the sequence number from your
+ *   load() function; `epoch` is the generation it was read in (`replay.currentEpoch(topic)`)
  * @returns {import('../../client.js').TopicStore<import('../../client.js').WSEvent | TruncatedEvent>}
  *
  * @example
@@ -81,8 +82,15 @@ export function onReplay(topic, options) {
 	if (!options || typeof options.since !== 'number') {
 		throw new Error('onReplay: options.since must be a number (the sequence from your load function)');
 	}
+	if (options.epoch !== undefined && typeof options.epoch !== 'number') {
+		throw new Error('onReplay: options.epoch must be a number (the generation from your load function)');
+	}
 
 	const since = options.since;
+	// The generation `since` was read in. Sent with every request, including
+	// the ones a reconnect reissues, so a server whose sequence restarted in
+	// between answers with a truncated end instead of a foreign history.
+	const epoch = options.epoch;
 
 	// Unique ID for this request, used to correlate responses on the shared
 	// __replay:{topic} channel when multiple onReplay() instances exist for the
@@ -183,7 +191,10 @@ export function onReplay(topic, options) {
 				reqId = ++_reqIdCounter;
 				truncated = false;
 				replayPending = true;
-				if (!connection.send({ type: 'replay', topic, since: replaySince, reqId })) replayPending = false;
+				const frame = epoch === undefined
+					? { type: 'replay', topic, since: replaySince, reqId }
+					: { type: 'replay', topic, since: replaySince, reqId, epoch };
+				if (!connection.send(frame)) replayPending = false;
 			});
 		});
 	}

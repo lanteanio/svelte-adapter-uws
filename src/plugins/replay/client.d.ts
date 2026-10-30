@@ -8,6 +8,14 @@ export interface OnReplayOptions {
 	 * Get this value from `replay.seq('topic')` on the server side.
 	 */
 	since: number;
+
+	/**
+	 * The generation `since` was read in, from `replay.currentEpoch('topic')`
+	 * in the same `load()`. Sent with the replay request; when the server's
+	 * sequence for the topic restarted in between, nothing is replayed and
+	 * the store emits a `TruncatedEvent`. Omit it to replay without the check.
+	 */
+	epoch?: number;
 }
 
 /**
@@ -35,8 +43,10 @@ export interface TruncatedEvent {
  * server signals replay is done, the store switches to live mode with no gaps.
  *
  * **Buffer overflow:** If the ring buffer was overwritten before the client
- * connected, the store emits a `TruncatedEvent` (`{ event: 'truncated', data: null }`)
- * so your app can react (e.g. reload all data from the server).
+ * connected, or the topic's sequence restarted since `since` was read (with
+ * `epoch` passed), the store emits a `TruncatedEvent`
+ * (`{ event: 'truncated', data: null }`) so your app can react (e.g. reload
+ * all data from the server).
  *
  * @param topic - Topic to subscribe to
  * @param options - Must include `since` (the sequence number from your load function)

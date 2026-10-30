@@ -26,6 +26,7 @@
  */
 
 import { workerData } from 'node:worker_threads';
+import { randomU32 } from '../../runtime/runtime.js';
 
 const TOPIC_PREFIX = '__replay:';
 
@@ -52,14 +53,25 @@ const TOPIC_PREFIX = '__replay:';
  *   Get the current sequence number for a topic. Returns 0 if no messages have
  *   been published to this topic. Use this in your load() function to pass the
  *   current position to the client.
- * @property {(topic: string, since: number) => BufferedMessage[]} since -
+ * @property {(topic: string) => number} currentEpoch -
+ *   Get the generation of a topic's sequence space. It changes whenever the
+ *   topic's sequence restarts (the topic is evicted, cleared, or the process
+ *   restarts), so a cursor that carries it next to its seq can tell a
+ *   restarted sequence from the one it was read from.
+ * @property {(topic: string) => number} cachedEpoch -
+ *   Synchronous read of the same generation. Identical to currentEpoch here;
+ *   backends whose generation lives in a remote store answer it from cache.
+ * @property {(topic: string, since: number, epoch?: number) => BufferedMessage[] | null} since -
  *   Get all buffered messages for a topic after a given sequence number.
  *   Returns an empty array if the sequence is current or the topic has no buffer.
- * @property {(ws: any, topic: string, sinceSeq: number, platform: import('../../index.js').Platform) => void} replay -
+ *   With `epoch`, returns null when it is not the topic's current generation.
+ * @property {(ws: any, topic: string, sinceSeq: number, platform: import('../../index.js').Platform, reqId?: number | string, epoch?: number) => void} replay -
  *   Send buffered messages to a single connection. Call this when a client
  *   subscribes with a sequence number to fill the gap. Sends each missed
  *   message to `__replay:{topic}` with the sequence number embedded, then
- *   an end marker. The client uses these to reconstruct missed state.
+ *   an end marker. The client uses these to reconstruct missed state. An
+ *   `epoch` that is not the topic's current generation sends no messages
+ *   and a truncated end marker.
  * @property {() => void} clear -
  *   Clear all buffers and reset all sequence numbers.
  * @property {(topic: string) => void} clearTopic -
@@ -154,10 +166,48 @@ export function createReplay(options = {}) {
 	const maxTopics = options.maxTopics || 100;
 
 	/**
-	 * Per-topic state: sequence counter + ring buffer.
-	 * @type {Map<string, { seq: number, buf: BufferedMessage[], start: number, len: number }>}
+	 * Per-topic state: sequence counter + ring buffer + the generation of
+	 * that sequence.
+	 * @type {Map<string, { seq: number, epoch: number, buf: BufferedMessage[], start: number, len: number }>}
 	 */
 	const topics = new Map();
+
+	// Generation tokens. A topic without state reports `vacantEpoch`, and the
+	// state a publish creates inherits it, so a cursor read while the topic
+	// was empty (seq 0) still matches once the first message lands. Every
+	// time a topic's state is dropped its sequence restarts, so the vacant
+	// token is re-minted: the dropped topic, now vacant, no longer matches any
+	// cursor taken from it. The re-mint also moves every other vacant topic,
+	// which only turns their seq-0 cursors into a gap; a false gap costs a
+	// reload, a missed one serves a foreign history. Random per instance, so a
+	// restarted process never repeats the previous one's tokens.
+	let vacantEpoch = randomU32();
+
+	// The platform the last publish went through, so a drop outside publish
+	// (clear, clearTopic) can still repudiate the transport-level offsets
+	// clients recorded for the topic. Unset until something was published,
+	// and nothing can be dropped before that.
+	/** @type {import('../../index.js').Platform | null} */
+	let lastPlatform = null;
+
+	/**
+	 * Record that a topic's sequence restarted. Mints a fresh vacant token,
+	 * distinct from both the current one and the dropped topic's, and mints the
+	 * topic a fresh transport epoch, so a resume hook comparing
+	 * `platform.topicEpoch(topic)` cold-rehydrates instead of gap-filling
+	 * against the new sequence.
+	 * @param {string} topic
+	 * @param {number} dropped
+	 * @param {import('../../index.js').Platform | null} platform
+	 */
+	function restarted(topic, dropped, platform) {
+		let next = randomU32();
+		while (next === vacantEpoch || next === dropped) next = randomU32();
+		vacantEpoch = next;
+		if (platform !== null && typeof platform.bumpTopicEpoch === 'function') {
+			try { platform.bumpTopicEpoch(topic); } catch { /* best effort: the replay epoch still moved */ }
+		}
+	}
 
 	/** @type {Map<string, null>} - LRU order (first key = least recently used, last = most recently used) */
 	const topicOrder = new Map();
@@ -178,19 +228,22 @@ export function createReplay(options = {}) {
 	 * Get or create topic state. Touches the LRU order so recently accessed topics
 	 * are not evicted before cold ones.
 	 * @param {string} topic
+	 * @param {import('../../index.js').Platform | null} platform
 	 */
-	function getTopic(topic) {
+	function getTopic(topic, platform) {
 		let state = topics.get(topic);
 		if (!state) {
 			// Evict least-recently-used topic if at capacity
 			if (topics.size >= maxTopics) {
 				const lru = topicOrder.keys().next().value;
 				if (lru !== undefined) {
+					const evicted = topics.get(lru);
 					topics.delete(lru);
 					topicOrder.delete(lru);
+					if (evicted) restarted(lru, evicted.epoch, platform);
 				}
 			}
-			state = { seq: 0, buf: new Array(maxSize), start: 0, len: 0 };
+			state = { seq: 0, epoch: vacantEpoch, buf: new Array(maxSize), start: 0, len: 0 };
 			topics.set(topic, state);
 			topicOrder.set(topic, null);
 		} else {
@@ -238,7 +291,8 @@ export function createReplay(options = {}) {
 
 	return {
 		publish(platform, topic, event, data) {
-			const state = getTopic(topic);
+			lastPlatform = platform;
+			const state = getTopic(topic, platform);
 			state.seq++;
 			let snapshot = data;
 			if (data != null && typeof data === 'object') {
@@ -260,7 +314,18 @@ export function createReplay(options = {}) {
 			return state ? state.seq : 0;
 		},
 
-		since(topic, since) {
+		currentEpoch(topic) {
+			touchTopic(topic);
+			const state = topics.get(topic);
+			return state ? state.epoch : vacantEpoch;
+		},
+
+		cachedEpoch(topic) {
+			const state = topics.get(topic);
+			return state ? state.epoch : vacantEpoch;
+		},
+
+		since(topic, since, epoch) {
 			// Reject malformed since values defensively. The plugin is a
 			// building block; the host app is supposed to authorize the
 			// caller before invoking this (see plugin README). But a
@@ -272,11 +337,15 @@ export function createReplay(options = {}) {
 			if (!Number.isInteger(since) || since < 0) return [];
 			touchTopic(topic);
 			const state = topics.get(topic);
+			// A cursor from another generation points into a sequence that no
+			// longer exists; any run returned against it would be a different
+			// history with matching numbers. null is the gap answer.
+			if (epoch !== undefined && epoch !== null && epoch !== (state ? state.epoch : vacantEpoch)) return null;
 			if (!state) return [];
 			return readSince(state, since);
 		},
 
-		replay(ws, topic, sinceSeq, platform, reqId) {
+		replay(ws, topic, sinceSeq, platform, reqId, epoch) {
 			// Same input gate as `since`: a malformed sinceSeq would dump
 			// the entire ring buffer to the caller. Send an empty `end`
 			// marker so the protocol response shape is preserved.
@@ -286,6 +355,13 @@ export function createReplay(options = {}) {
 			}
 			touchTopic(topic);
 			const state = topics.get(topic);
+			if (epoch !== undefined && epoch !== null && epoch !== (state ? state.epoch : vacantEpoch)) {
+				// The client's cursor belongs to a sequence that restarted since
+				// it was read. Replaying the new sequence from that offset would
+				// splice a foreign history onto its view, so report the gap.
+				platform.send(ws, TOPIC_PREFIX + topic, 'end', reqId != null ? { reqId, truncated: true } : { truncated: true });
+				return;
+			}
 			if (!state) {
 				// No buffer for this topic - just send end marker
 				platform.send(ws, TOPIC_PREFIX + topic, 'end', reqId != null ? { reqId } : null);
@@ -315,13 +391,17 @@ export function createReplay(options = {}) {
 		},
 
 		clear() {
+			const dropped = [...topics];
 			topics.clear();
 			topicOrder.clear();
+			for (let i = 0; i < dropped.length; i++) restarted(dropped[i][0], dropped[i][1].epoch, lastPlatform);
 		},
 
 		clearTopic(topic) {
+			const state = topics.get(topic);
 			topics.delete(topic);
 			topicOrder.delete(topic);
+			if (state) restarted(topic, state.epoch, lastPlatform);
 		}
 	};
 }

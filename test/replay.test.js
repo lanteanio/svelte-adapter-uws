@@ -556,4 +556,103 @@ describe('replay plugin - server', () => {
 			expect(msgFrames).toHaveLength(5);
 		});
 	});
+
+	describe('sequence generation', () => {
+		/** A platform that records which topics it was asked to re-epoch. */
+		function epochPlatform() {
+			const bumped = [];
+			return Object.assign(mockPlatform, { bumped, bumpTopicEpoch(topic) { bumped.push(topic); return bumped.length; } });
+		}
+
+		it('is stable while the sequence continues, and survives the first publish of an empty topic', () => {
+			const before = replay.currentEpoch('chat');
+			expect(Number.isInteger(before)).toBe(true);
+			replay.publish(mockPlatform, 'chat', 'created', 1);
+			replay.publish(mockPlatform, 'chat', 'created', 2);
+			expect(replay.currentEpoch('chat')).toBe(before);
+			expect(replay.cachedEpoch('chat')).toBe(before);
+		});
+
+		it('changes when clearTopic restarts the sequence, and since() answers a stale cursor with null', () => {
+			replay.publish(mockPlatform, 'chat', 'created', 'a');
+			replay.publish(mockPlatform, 'chat', 'created', 'b');
+			replay.publish(mockPlatform, 'chat', 'created', 'c');
+			const cursor = { seq: 1, epoch: replay.currentEpoch('chat') };
+			replay.clearTopic('chat');
+			for (const d of ['x', 'y', 'z']) replay.publish(mockPlatform, 'chat', 'created', d);
+			expect(replay.seq('chat')).toBe(3);
+			expect(replay.currentEpoch('chat')).not.toBe(cursor.epoch);
+			// Without the epoch the restarted sequence passes for a continuation.
+			expect(replay.since('chat', cursor.seq).map((m) => m.data)).toEqual(['y', 'z']);
+			expect(replay.since('chat', cursor.seq, cursor.epoch)).toBeNull();
+			expect(replay.since('chat', 1, replay.currentEpoch('chat')).map((m) => m.data)).toEqual(['y', 'z']);
+		});
+
+		it('changes when clear() restarts every sequence', () => {
+			replay.publish(mockPlatform, 'a', 'e', 1);
+			replay.publish(mockPlatform, 'b', 'e', 1);
+			const a = replay.currentEpoch('a');
+			const b = replay.currentEpoch('b');
+			replay.clear();
+			expect(replay.currentEpoch('a')).not.toBe(a);
+			expect(replay.currentEpoch('b')).not.toBe(b);
+		});
+
+		it('changes when LRU eviction restarts a topic', () => {
+			const small = createReplay({ size: 5, maxTopics: 1 });
+			small.publish(mockPlatform, 'a', 'e', 1);
+			small.publish(mockPlatform, 'a', 'e', 2);
+			const cursor = { seq: 1, epoch: small.currentEpoch('a') };
+			small.publish(mockPlatform, 'b', 'e', 1); // evicts a
+			small.publish(mockPlatform, 'a', 'e', 'new-1'); // evicts b, restarts a
+			small.publish(mockPlatform, 'a', 'e', 'new-2');
+			expect(small.since('a', cursor.seq).map((m) => m.data)).toEqual(['new-2']);
+			expect(small.since('a', cursor.seq, cursor.epoch)).toBeNull();
+		});
+
+		it('does not move for a clearTopic of a topic that holds nothing', () => {
+			const empty = replay.currentEpoch('never');
+			replay.clearTopic('never');
+			expect(replay.currentEpoch('never')).toBe(empty);
+		});
+
+		it('differs between buffer instances, so a restarted process matches no old cursor', () => {
+			const seen = new Set();
+			for (let i = 0; i < 8; i++) seen.add(createReplay().currentEpoch('chat'));
+			expect(seen.size).toBe(8);
+		});
+
+		it('re-epochs the topic on the platform on every restart', () => {
+			const platform = epochPlatform();
+			const small = createReplay({ size: 5, maxTopics: 1 });
+			small.publish(platform, 'a', 'e', 1);
+			expect(platform.bumped).toEqual([]);
+			small.publish(platform, 'b', 'e', 1); // evicts a
+			expect(platform.bumped).toEqual(['a']);
+			small.clearTopic('b');
+			small.clearTopic('b'); // already empty: nothing restarted
+			expect(platform.bumped).toEqual(['a', 'b']);
+			small.publish(platform, 'c', 'e', 1);
+			small.clear();
+			expect(platform.bumped).toEqual(['a', 'b', 'c']);
+		});
+
+		it('replay() answers a stale epoch with a truncated end and no messages, and a current one as before', () => {
+			replay.publish(mockPlatform, 'chat', 'created', 'a');
+			const stale = replay.currentEpoch('chat');
+			replay.clearTopic('chat');
+			replay.publish(mockPlatform, 'chat', 'created', 'x');
+			replay.publish(mockPlatform, 'chat', 'created', 'y');
+			replay.replay({}, 'chat', 1, mockPlatform, 7, stale);
+			expect(mockPlatform.sent).toEqual([{ topic: '__replay:chat', event: 'end', data: { reqId: 7, truncated: true } }]);
+			mockPlatform.sent.length = 0;
+			replay.replay({}, 'chat', 1, mockPlatform, undefined, stale);
+			expect(mockPlatform.sent).toEqual([{ topic: '__replay:chat', event: 'end', data: { truncated: true } }]);
+			mockPlatform.sent.length = 0;
+			replay.replay({}, 'chat', 1, mockPlatform, 8, replay.currentEpoch('chat'));
+			expect(mockPlatform.sent.map((f) => f.event)).toEqual(['msg', 'end']);
+			expect(mockPlatform.sent[0].data).toEqual({ reqId: 8, seq: 2, event: 'created', data: 'y' });
+			expect(mockPlatform.sent[1].data).toEqual({ reqId: 8 });
+		});
+	});
 });

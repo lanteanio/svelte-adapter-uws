@@ -123,7 +123,7 @@ The replay plugin solves this without touching the adapter core. It's opt-in - i
 #### How it works
 
 1. **Server:** publish through a replay buffer instead of `platform.publish()` directly - messages get a sequence number and are stored in a ring buffer
-2. **SSR:** pass the current sequence number to the client via your `load()` function
+2. **SSR:** pass the current sequence number and its generation to the client via your `load()` function
 3. **Client:** `onReplay()` connects, requests missed messages, and switches to live mode once caught up
 
 #### Setup
@@ -145,7 +145,7 @@ import { replay } from "$lib/server/replay";
 
 export async function load() {
   const messages = await db.getRecentMessages();
-  return { messages, seq: replay.seq("chat") };
+  return { messages, seq: replay.seq("chat"), epoch: replay.currentEpoch("chat") };
 }
 
 export const actions = {
@@ -170,7 +170,7 @@ export function message(ws, { data, platform }) {
     // this connection is subscribed to (i.e. passed the subscribe gate) -
     // without the check, a client can name any topic and read its history.
     if (!ws.isSubscribed(msg.topic)) return;
-    replay.replay(ws, msg.topic, msg.since, platform, msg.reqId);
+    replay.replay(ws, msg.topic, msg.since, platform, msg.reqId, msg.epoch);
     return;
   }
 }
@@ -184,7 +184,7 @@ Subscribe on the client with gap-free delivery:
   import { onReplay } from 'svelte-adapter-uws/plugins/replay/client';
   let { data } = $props();
 
-  const messages = onReplay('chat', { since: data.seq }).scan(
+  const messages = onReplay('chat', { since: data.seq, epoch: data.epoch }).scan(
     data.messages,
     (list, { event, data }) => {
       if (event === 'created') return [...list, data];
@@ -210,11 +210,26 @@ const replay = createReplay({
 
 replay.publish(platform, topic, event, data); // publish + buffer
 replay.seq(topic); // current sequence number
+replay.currentEpoch(topic); // generation of the topic's sequence
+replay.cachedEpoch(topic); // the same, synchronous on every backend
 replay.since(topic, seq); // buffered messages after seq
-replay.replay(ws, topic, sinceSeq, platform, reqId); // send missed messages to one client
+replay.since(topic, seq, epoch); // the same, or null when epoch is stale
+replay.replay(ws, topic, sinceSeq, platform, reqId, epoch); // send missed messages to one client
 replay.clear(); // reset everything
 replay.clearTopic(topic); // reset one topic
 ```
+
+#### Sequence generations
+
+Sequence numbers alone cannot tell a restarted sequence from the old one. When a topic is evicted (`maxTopics`), cleared, or the process restarts, its sequence starts again at 1, and once it catches up past a client's cursor a plain `since(topic, cursor)` returns a contiguous run from a different history. `currentEpoch(topic)` names the generation: an opaque integer, compared only for equality, that changes whenever the topic's sequence restarts. A cursor is the pair `(seq, epoch)`, read together in the same `load()`:
+
+- `onReplay(topic, { since, epoch })` sends the epoch with every replay request, and `replay.replay(..., reqId, epoch)` answers a stale one with no messages and a truncated end marker, which the store surfaces as a `truncated` event.
+- `since(topic, seq, epoch)` returns `null` for a stale epoch, so a caller that gap-fills its own protocol from it falls back to a full reload.
+- Without an epoch, both behave exactly as before.
+
+A restart also mints the topic a fresh `platform.topicEpoch(topic)`, so a `resume` hook that compares the client's `lastSeenEpochs` (see [Detecting a reset seq space](../README.md#detecting-a-reset-seq-space-per-topic-epoch)) cold-rehydrates that topic instead of gap-filling from the new sequence.
+
+A topic that holds no messages reports the generation its first publish inherits, so a cursor read at seq 0 stays valid across that publish. Any eviction or clear moves that shared generation for every empty topic: a seq-0 cursor read before it reloads instead of replaying. The generation is random per buffer instance, so a restarted process never matches a cursor from the previous one.
 
 #### Client API
 
@@ -222,7 +237,7 @@ replay.clearTopic(topic); // reset one topic
 import { onReplay } from "svelte-adapter-uws/plugins/replay/client";
 
 // Works exactly like on() but bridges the SSR gap
-const store = onReplay("chat", { since: data.seq });
+const store = onReplay("chat", { since: data.seq, epoch: data.epoch });
 
 // .scan() works the same as on().scan()
 const messages = onReplay("chat", { since: data.seq }).scan([], reducer);
@@ -245,7 +260,7 @@ const messages = onReplay("chat", { since: data.seq }).scan(
 
 #### Limitations
 
-- **In-memory only.** The ring buffer lives in the server process. A restart loses the buffer. For most apps this is fine - the gap is typically under a second, and a page reload after a server restart gives fresh SSR data anyway.
+- **In-memory only.** The ring buffer lives in the server process. A restart loses the buffer; a client that passed `epoch` gets a `truncated` event instead of the new process's history. For most apps this is fine - the gap is typically under a second, and a page reload after a server restart gives fresh SSR data anyway.
 - **Single-worker only.** In clustered mode, each worker has its own buffer. If the SSR load runs on worker A and the WebSocket connects to worker B, the replay won't have the right messages. If you need replay with clustering, stick to a single worker or use an external store.
 - **Buffer overflow.** If more than `size` messages are published to a topic before a client requests replay, the oldest are gone. Size the buffer from your measured publish rate and worst-case SSR-to-connect window.
 
