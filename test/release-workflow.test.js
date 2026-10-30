@@ -551,9 +551,11 @@ describe('candidate dist-tag on the packed tarball', () => {
 			});
 		});
 		try {
+			// Empty user and global config, and no proxy for loopback, so no npmrc
+			// token or proxy setting reaches or reroutes the stub.
 			const userconfig = join(directory, 'empty.npmrc');
 			writeFileSync(userconfig, '');
-			const packed = spawnSync(process.execPath, [npmCli, 'pack', '--json', '--ignore-scripts', '--pack-destination', directory, '--userconfig', userconfig], {
+			const packed = spawnSync(process.execPath, [npmCli, 'pack', '--json', '--ignore-scripts', '--pack-destination', directory, '--userconfig', userconfig, '--globalconfig', userconfig], {
 				cwd: fileURLToPath(new URL('..', import.meta.url)), encoding: 'utf8', windowsHide: true, maxBuffer: 64 * 1024 * 1024
 			});
 			expect(packed.status, packed.stderr).toBe(0);
@@ -563,7 +565,8 @@ describe('candidate dist-tag on the packed tarball', () => {
 			const publish = (extra) => new Promise((resolve, reject) => {
 				const child = spawn(process.execPath, [npmCli, 'publish', tarball, ...extra,
 					'--registry', `http://127.0.0.1:${port}/`, `--//127.0.0.1:${port}/:_authToken=stub`,
-					'--userconfig', userconfig, '--ignore-scripts', '--provenance=false', '--fetch-retries=0'], {
+					'--userconfig', userconfig, '--globalconfig', userconfig, '--noproxy=127.0.0.1',
+					'--ignore-scripts', '--provenance=false', '--fetch-retries=0'], {
 					cwd: directory, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe']
 				});
 				let output = '';
