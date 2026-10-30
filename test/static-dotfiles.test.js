@@ -271,8 +271,17 @@ describeMaybe('index-time exclusion (built runtime)', () => {
 		);
 		expect(documenting.length).toBeGreaterThan(4);
 		expect(documenting).toContain('src/index.d.ts');
-		// The adapter options guide owns the carve-out; the README routes to it.
+		// The adapter options guide owns the carve-out, inside its own section;
+		// the README routes to it.
 		expect(documenting).toContain('docs/adapter-options.md');
+		const guide = fs.readFileSync(path.join(root, 'docs/adapter-options.md'), 'utf8').replace(/\r\n/g, '\n');
+		const start = guide.indexOf('#### Dotfiles are not served (`staticDotfiles`)');
+		expect(start).toBeGreaterThan(-1);
+		const next = guide.slice(start + 1).search(/\n#{1,4} |\n---\n/);
+		const section = (next === -1 ? guide.slice(start) : guide.slice(start, start + 1 + next)).replace(/\s+/g, ' ');
+		expect(section).toContain('A top-level `.well-known/` keeps serving its own non-dot files');
+		expect(section).toContain('The carve-out exempts that first path **segment**, not the tree beneath it');
+		expect(section).toContain("preview's pre-built list keeps everything under `.well-known/`");
 		expect(fs.readFileSync(path.join(root, 'README.md'), 'utf8'))
 			.toContain('(./docs/adapter-options.md#dotfiles-are-not-served-staticdotfiles)');
 	});
