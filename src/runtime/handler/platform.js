@@ -113,6 +113,7 @@ function relayStatelessWirePayload(wire, event, data, topic) {
 const reportRelayCodecFailure = createRelayCodecReporter({
 	monotonicNow,
 	setTimer,
+	clearTimer,
 	emit(attributes) {
 		try {
 			emitOperationalEvent({

@@ -7,6 +7,10 @@
  * are only counted, and the interval ends with one summary event carrying
  * that count when there was any. The next failure after that opens a new
  * interval. The connection count is taken only for a frame that is reported.
+ *
+ * `repeated` counts relayed frames whose encode failed and that were not
+ * reported on their own. A stateful codec's failing frame may degrade several
+ * connections; the summary counts the frame once, not its connections.
  */
 
 /** Length of one reporting interval per codec and failure kind. */
@@ -19,15 +23,21 @@ const MAX_TRACKED_RELAY_CODEC_FAILURES = 1024;
  * @param {{
  *   monotonicNow: () => number,
  *   setTimer: (fn: () => void, ms: number) => any,
+ *   clearTimer?: (timer: any) => void,
  *   emit: (attributes: { failure: string, capability: string, topic: string | null, connections: number | null, repeated: number }) => void
  * }} deps
- * @returns {(capability: string, failure: string, topic: string, countConnections: () => number) => boolean}
- *   true when this failure was reported, false when it was only counted
+ * @returns {((capability: string, failure: string, topic: string, countConnections: () => number) => boolean) & { dispose: () => void }}
+ *   the reporter, true when a failure was reported and false when it was only
+ *   counted; dispose() cancels every pending summary for a closing server
  */
-export function createRelayCodecReporter({ monotonicNow, setTimer, emit }) {
+export function createRelayCodecReporter({ monotonicNow, setTimer, clearTimer, emit }) {
 	/** @type {Map<string, { until: number, repeated: number }>} */
 	const windows = new Map();
-	return function reportRelayCodecFailure(capability, failure, topic, countConnections) {
+	/** @type {Set<any>} */
+	const timers = new Set();
+	let disposed = false;
+	function reportRelayCodecFailure(capability, failure, topic, countConnections) {
+		if (disposed) return false;
 		const key = capability + '\0' + failure;
 		const at = monotonicNow();
 		const open = windows.get(key);
@@ -44,10 +54,19 @@ export function createRelayCodecReporter({ monotonicNow, setTimer, emit }) {
 		windows.set(key, state);
 		emit({ failure, capability, topic, connections: countConnections(), repeated: 0 });
 		const timer = setTimer(() => {
+			timers.delete(timer);
 			if (windows.get(key) === state) windows.delete(key);
 			if (state.repeated > 0) emit({ failure, capability, topic: null, connections: null, repeated: state.repeated });
 		}, RELAY_CODEC_REPORT_INTERVAL_MS);
+		timers.add(timer);
 		if (timer && typeof timer.unref === 'function') timer.unref();
 		return true;
+	}
+	reportRelayCodecFailure.dispose = () => {
+		disposed = true;
+		for (const timer of timers) clearTimer?.(timer);
+		timers.clear();
+		windows.clear();
 	};
+	return reportRelayCodecFailure;
 }

@@ -3,6 +3,8 @@
 // taken only for the frame that is reported.
 
 import { describe, expect, it } from 'vitest';
+import { hasUWS } from './helpers/real-runtime.js';
+import { resetRuntimeEnv, setRuntimeEnv } from '../src/runtime/runtime.js';
 import { createRelayCodecReporter, RELAY_CODEC_REPORT_INTERVAL_MS } from '../src/runtime/utils/relay-codec-report.js';
 
 function harness() {
@@ -12,6 +14,7 @@ function harness() {
 	const report = createRelayCodecReporter({
 		monotonicNow: () => clock,
 		setTimer: (fn, ms) => { const t = { fn, at: clock + ms }; timers.push(t); return t; },
+		clearTimer: (t) => { const i = timers.indexOf(t); if (i !== -1) timers.splice(i, 1); },
 		emit: (attributes) => events.push(attributes)
 	});
 	const advance = (ms) => {
@@ -52,5 +55,70 @@ describe('relay codec failure reporting', () => {
 		expect(events.map((e) => [e.capability, e.failure, e.repeated])).toEqual([
 			['cap:1', 'encode-threw', 0], ['cap:1', 'invalid-payload', 0], ['cap:2', 'encode-threw', 0]
 		]);
+	});
+});
+
+describe('relay codec failure reporting on a closing server', () => {
+	it('dispose cancels the pending summary and stops reporting', () => {
+		const { report, events, advance } = harness();
+		report('cap:1', 'encode-threw', 'room', () => 1);
+		report('cap:1', 'encode-threw', 'room', () => 1);
+		report.dispose();
+		advance(RELAY_CODEC_REPORT_INTERVAL_MS);
+		expect(report('cap:1', 'encode-threw', 'room', () => 1)).toBe(false);
+		expect(events).toHaveLength(1);
+	});
+
+	(hasUWS ? it : it.skip)('createTestServer close() leaves no summary to emit later', async () => {
+		// Real timers for everything but the reporter's interval, which the test
+		// holds so it can fire whatever is still pending after close().
+		const held = new Set();
+		setRuntimeEnv({
+			timers: {
+				set: (fn, ms, ...a) => {
+					if (ms !== RELAY_CODEC_REPORT_INTERVAL_MS) return setTimeout(fn, ms, ...a);
+					const handle = { fn, unref() {} };
+					held.add(handle);
+					return handle;
+				},
+				clear: (handle) => { if (!held.delete(handle)) clearTimeout(handle); },
+				setInterval: (fn, ms, ...a) => setInterval(fn, ms, ...a),
+				clearInterval: (h) => clearInterval(h),
+				setImmediate: (fn, ...a) => setImmediate(fn, ...a),
+				clearImmediate: (h) => clearImmediate(h)
+			}
+		});
+		const { setOperationalEventSink } = await import('../src/runtime/diagnostic.js');
+		const events = [];
+		setOperationalEventSink((record) => { if (record.event === 'relay.codec.failed') events.push(record.attributes); });
+		try {
+			const { createTestServer } = await import('../src/testing.js');
+			const server = await createTestServer();
+			const capability = 'relay.close:1';
+			server.platform.registerWireCodec({ capability, schemaVersion: 1, encode() { throw new Error('cannot encode'); } });
+			const { WebSocket } = await import('ws');
+			const ws = new WebSocket(server.wsUrl);
+			await new Promise((resolve, reject) => { ws.once('open', resolve); ws.once('error', reject); });
+			const frames = [];
+			ws.on('message', (d) => { try { frames.push(JSON.parse(d.toString())); } catch { /* binary */ } });
+			ws.send(JSON.stringify({ type: 'hello', caps: [capability] }));
+			ws.send(JSON.stringify({ type: 'subscribe', topic: 'room', ref: 1 }));
+			await expect.poll(() => frames.some((f) => f.type === 'subscribed'), { timeout: 3000 }).toBe(true);
+			for (let i = 0; i < 2; i++) {
+				server.platform.__relayReceive({
+					kind: 'publish', topic: 'room', envelope: JSON.stringify({ topic: 'room', event: 'update', data: i }),
+					seq: null, compress: false, capability, event: 'update', data: i
+				});
+			}
+			expect(events.map((e) => e.repeated)).toEqual([0]);
+			expect(held.size).toBe(1);
+			ws.terminate();
+			await server.close();
+			for (const handle of [...held]) handle.fn();
+			expect(events.map((e) => e.repeated)).toEqual([0]);
+		} finally {
+			setOperationalEventSink(null);
+			resetRuntimeEnv();
+		}
 	});
 });

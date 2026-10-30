@@ -1133,6 +1133,7 @@ export async function createTestServer(options = {}) {
 	const reportRelayCodecFailureOnceT = createRelayCodecReporter({
 		monotonicNow,
 		setTimer,
+		clearTimer,
 		emit(attributes) {
 			try {
 				emitOperationalEvent({
@@ -4496,6 +4497,9 @@ export async function createTestServer(options = {}) {
 				platform,
 				wsConnections,
 				async close() {
+					// A closed server never reports again: cancel the relay codec
+					// failure summaries still pending.
+					reportRelayCodecFailureOnceT.dispose();
 					// Enter the draining state at the start of graceful shutdown,
 					// mirroring production's `beginDrain()` - the readiness route now
 					// reports 503 `draining` while we drain.

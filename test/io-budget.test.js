@@ -2355,7 +2355,12 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// the walk, so no frame byte is read, allocated or copied, and no copy
 	// primitive entered. The two copy-authority mutation markers name the moved
 	// statement.
-	platform: 'bf51c6d20411abde241caceb5a8597f6e4c79c1c17a8cdbd46574d34922354f7',
+	//
+	// Re-pinned for the relay codec reporter's dispose: utils/relay-codec-report.js
+	// keeps its pending summary timers in a Set and a disposed flag, and
+	// platform.js hands it clearTimer. Timer bookkeeping only; no frame byte is
+	// read, allocated or copied.
+	platform: '0395f61aa83e50c2486e951e664b7ea35fdb6007a92e18bfa3700df62a148063',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,
