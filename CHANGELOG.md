@@ -67,6 +67,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The SSR writer no longer arms and clears a check-phase timer for a ready string or bytes `Response` body. Its next read settles one microtask after the first check, so the writer waits that microtask before treating the read as pending; a body that is still pending gets the same check-phase bound as before.
 - Documented forwarding decoded fetch responses without stale compression headers, while preserving application-compressed response bodies.
 - OS pressure follows the service cgroup and quota-bearing ancestors, with bounded membership refresh and fresh baselines after migration or counter replacement.
 

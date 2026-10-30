@@ -14,7 +14,8 @@ export function releaseReadAllowance(allowance) {
 
 /**
  * Preserve ready finite bodies without holding output on a later I/O read.
- * The microtask fast path covers an already-fulfilled read. Later settlement
+ * The microtask fast path covers a read that settles within two microtasks,
+ * which every ready string, bytes or start-enqueued body does. Later settlement
  * races one shared check-phase deadline for the whole buffered prefix, so a
  * chain of ready transforms can finish in this turn without renewing it.
  * The pending read is handed to the streaming owner exactly once.
@@ -31,6 +32,10 @@ export async function readReady(reader, allowance) {
 	pending.then(value => { result = value; settled = true; }, error => { failure = error; failed = true; settled = true; });
 	try {
 		await Promise.resolve();
+		// A ready Fetch body (a string or bytes Response) settles its next read
+		// one microtask later; waiting for it keeps the deadline timer to reads
+		// that are actually pending.
+		if (!settled) await Promise.resolve();
 		if (!settled && !allowance?.spent) {
 			if (!allowance) { allowance = { spent: false }; owned = true; }
 			const budget = allowance;

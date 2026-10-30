@@ -12,6 +12,7 @@ it('accepts custom immediate schedulers without a cancellation method', async ()
 	const deferred = Promise.withResolvers();
 	const active = readReady({ read: () => deferred.promise });
 	await Promise.resolve();
+	await Promise.resolve();
 	deferred.resolve({ done: true });
 	expect(await active).toEqual({ done: true });
 	expect(() => callback()).not.toThrow();
@@ -22,6 +23,7 @@ it('removes the deadline from the deterministic scheduler after a ready read', a
 	setRuntimeEnv(scheduler.buildEnv(createSeededRng(1)));
 	const deferred = Promise.withResolvers();
 	const active = readReady({ read: () => deferred.promise });
+	await Promise.resolve();
 	await Promise.resolve();
 	expect(scheduler.pending()).toBe(1);
 	deferred.resolve({ done: true });
@@ -46,6 +48,7 @@ it('shares one deadline across late microtask settlements without renewing an ex
 			const deferred = Promise.withResolvers();
 			const active = readReady({ read: () => deferred.promise }, allowance);
 			await Promise.resolve();
+			await Promise.resolve();
 			expect(queue.waiting.size).toBe(1);
 			deferred.resolve({ done: false, value: String(i) });
 			expect(await active).toEqual({ done: false, value: String(i) });
@@ -54,6 +57,7 @@ it('shares one deadline across late microtask settlements without renewing an ex
 		expect(queue.scheduled).toBe(1);
 		const pending = new Promise(() => {});
 		const active = readReady({ read: () => pending }, allowance);
+		await Promise.resolve();
 		await Promise.resolve();
 		const [handle, expire] = queue.waiting.entries().next().value;
 		queue.waiting.delete(handle); expire();
@@ -65,9 +69,27 @@ it('shares one deadline across late microtask settlements without renewing an ex
 	} finally { releaseReadAllowance(allowance); }
 });
 
+// A ready string or bytes Response settles its next read one microtask after
+// the read starts; no deadline is armed for it. One microtask later is the
+// first settlement that counts as pending.
+it('arms the deadline only for a read still pending after two microtasks', async () => {
+	const queue = checkQueue();
+	const late = (ticks) => ({ read: () => {
+		let p = Promise.resolve({ done: true });
+		for (let i = 0; i < ticks; i++) p = p.then((v) => v);
+		return p;
+	} });
+	expect(await readReady(late(1))).toEqual({ done: true });
+	expect(queue.scheduled, 'a read settling on the second microtask').toBe(0);
+	expect(await readReady(late(2))).toEqual({ done: true });
+	expect(queue.scheduled, 'a read settling on the third microtask').toBe(1);
+	expect(queue.cleared).toBe(1);
+});
+
 it('cancels a private deadline when its read rejects before the check phase', async () => {
 	const queue = checkQueue(), deferred = Promise.withResolvers();
 	const active = readReady({ read: () => deferred.promise });
+	await Promise.resolve();
 	await Promise.resolve();
 	expect(queue.waiting.size).toBe(1);
 	deferred.reject(new Error('producer failed'));
