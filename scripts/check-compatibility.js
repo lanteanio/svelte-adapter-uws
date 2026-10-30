@@ -2286,9 +2286,11 @@ export function adapterFloor(manifest) {
  * Registry binding of the adapter floor columns: every tagged row's floor is
  * the minimum of the peer range the sibling release it pairs with declares.
  * The current row pairs with its recorded sibling versions; a published row
- * with the siblings of its `installTuple.published` record. A sibling version
- * that is not on the registry yet is skipped, as the tuple check reports it
- * pending.
+ * with the siblings of its `installTuple.published` record. A sibling the
+ * registry does not list is an error, with one exception: the current row's
+ * sibling version when its package is on the registry, because the tuple
+ * check reports this release's not-yet-published siblings as pending and the
+ * release procedure publishes them after the adapter.
  *
  * @param {Array<Record<string, string>>} rows
  * @param {any} pkg
@@ -2318,8 +2320,22 @@ export function adapterFloorRegistryErrors(rows, pkg, packuments) {
 			continue;
 		}
 		for (const [field, name] of ADAPTER_FLOOR_FIELDS) {
-			const manifest = packuments[name]?.versions?.[siblings[name]];
-			if (!manifest) continue;
+			const packument = packuments[name];
+			const manifest = packument?.versions?.[siblings[name]];
+			if (!manifest) {
+				if (row.current === "true" && packument?.versions) continue;
+				errors.push(
+					row.channel +
+						": " +
+						field +
+						" cannot be verified: " +
+						name +
+						"@" +
+						siblings[name] +
+						" is not on the registry",
+				);
+				continue;
+			}
 			const floor = adapterFloor(manifest);
 			if (floor !== row[field]) {
 				errors.push(

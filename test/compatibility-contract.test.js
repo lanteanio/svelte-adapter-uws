@@ -2939,8 +2939,24 @@ describe("adapter floor columns", () => {
 				record.siblings["svelte-realtime"] +
 				" on the registry, whose svelte-adapter-uws peer range starts at 0.5.3",
 		]);
-		// An unpublished sibling is reported pending by the tuple check, not here.
-		expect(adapterFloorRegistryErrors(rows, pkg, {})).toEqual([]);
+		// A sibling release the registry does not list is a manifest defect...
+		const stableRealtime = record.siblings["svelte-realtime"];
+		const withoutStableRealtime = packuments("^0.5.11");
+		delete withoutStableRealtime["svelte-realtime"].versions[stableRealtime];
+		expect(adapterFloorRegistryErrors(rows, pkg, withoutStableRealtime)).toEqual([
+			"stable: realtime_adapter_floor cannot be verified: svelte-realtime@" + stableRealtime + " is not on the registry",
+		]);
+		expect(adapterFloorRegistryErrors(rows, pkg, {})).toEqual([
+			"stable: realtime_adapter_floor cannot be verified: svelte-realtime@" + stableRealtime + " is not on the registry",
+			"stable: extensions_adapter_floor cannot be verified: svelte-adapter-uws-extensions@" + record.siblings["svelte-adapter-uws-extensions"] + " is not on the registry",
+			"prerelease: realtime_adapter_floor cannot be verified: svelte-realtime@" + rows[2].realtime_version + " is not on the registry",
+			"prerelease: extensions_adapter_floor cannot be verified: svelte-adapter-uws-extensions@" + rows[2].extensions_version + " is not on the registry",
+		]);
+		// ...except this release's own sibling version, which the tuple check
+		// reports pending until it is published after the adapter.
+		const pendingCurrent = packuments("^0.5.11");
+		delete pendingCurrent["svelte-realtime"].versions[rows[2].realtime_version];
+		expect(adapterFloorRegistryErrors(rows, pkg, pendingCurrent)).toEqual([]);
 		const unrecorded = { ...pkg, installTuple: { ...pkg.installTuple, published: [] } };
 		expect(adapterFloorRegistryErrors(rows, unrecorded, packuments("^0.5.11"))).toEqual([
 			"stable: no installTuple record names the siblings of adapter 0.5.12, so its adapter floors cannot be verified",
