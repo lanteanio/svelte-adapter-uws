@@ -154,6 +154,18 @@ describe('local smooth corrections over actual socket acknowledgements', () => {
 		for (let i = 0; i < 32; i++) await ack(await submit(0), 168);
 		expect(await ack(await submit(0), 323)).toEqual({ x: 323, y: 0 });
 	});
+	it('falls back to the remaining lower motion peak when the fastest interval expires', async () => {
+		await warm();
+		await ack(await submit(160), 168);
+		await ack(await submit(80), 248);
+		for (let i = 0; i < 30; i++) await ack(await submit(0), 248);
+		// The fast interval has left the window; the slower one still allows this correction.
+		expect((await ack(await submit(0), 3248)).x).toBeCloseTo(248, 8);
+		expect(channel.stats().correcting).toBe(true);
+		// One more measured interval expires the slower one too.
+		expect(await ack(await submit(0), 3348)).toEqual({ x: 3348, y: 0 });
+		expect(channel.stats().correcting).toBe(false);
+	});
 	it('clears the old motion baseline on a full sync', async () => {
 		await warm();
 		await channel.resync();

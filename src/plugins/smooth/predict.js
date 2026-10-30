@@ -126,15 +126,42 @@ export function createPredictor(options) {
 	const speeds = speedSnaps ? new Float64Array(32) : null;
 	let speedCount = 0;
 	let speedCursor = 0;
-	function isSpeedJump(dx, dy) {
-		if (!speedSnaps) return false;
-		const distanceSquared = dx * dx + dy * dy;
-		const durationSquared = smoothTimeMs * smoothTimeMs;
-		if (absoluteSpeed > 0 && distanceSquared > absoluteSpeed * absoluteSpeed * durationSquared) return true;
+	const durationSquared = smoothTimeMs * smoothTimeMs;
+	// A correction is a placement when its squared distance exceeds the
+	// absolute limit (Infinity when no ceiling is configured) or, once two
+	// intervals were measured, 64 times the peak speed across smoothTimeMs.
+	const absoluteLimit = speedSnaps && absoluteSpeed > 0 ? absoluteSpeed * absoluteSpeed * durationSquared : Infinity;
+	// The peak of the window, kept as intervals are recorded. When the interval
+	// holding it is overwritten by a slower one the value is only an upper
+	// bound until the window is rescanned, and that rescan waits for a
+	// correction that needs the exact peak: decelerating motion overwrites its
+	// peak on nearly every command, and most commands are never corrected.
+	let peakSpeed = 0;
+	let peakStale = false;
+	function recordSpeed(speed) {
+		const displaced = speeds[speedCursor];
+		speeds[speedCursor] = speed;
+		speedCursor = (speedCursor + 1) & 31;
+		if (speedCount < 32) speedCount++;
+		if (speed > peakSpeed) {
+			peakSpeed = speed;
+			peakStale = false;
+		} else if (speed < peakSpeed && displaced === peakSpeed) peakStale = true;
+	}
+	function isPlacement(distanceSquared) {
+		if (distanceSquared > absoluteLimit) return true;
 		if (speedCount < 2) return false;
-		let peak = 0;
-		for (let i = 0; i < speedCount; i++) if (speeds[i] > peak) peak = speeds[i];
-		return distanceSquared > 64 * peak * durationSquared;
+		if (peakStale) {
+			peakStale = false;
+			peakSpeed = 0;
+			for (let i = 0; i < speedCount; i++) if (speeds[i] > peakSpeed) peakSpeed = speeds[i];
+		}
+		return distanceSquared > 64 * peakSpeed * durationSquared;
+	}
+	function forgetSpeeds() {
+		speedCount = speedCursor = 0;
+		peakSpeed = 0;
+		peakStale = false;
 	}
 
 	/** Last server-acknowledged authoritative state - the replay base. */
@@ -264,7 +291,7 @@ export function createPredictor(options) {
 		errY = 0;
 		errAtMono = -1;
 		clearSweep();
-		speedCount = speedCursor = 0;
+		forgetSpeeds();
 		overflowed = true;
 	}
 
@@ -327,11 +354,7 @@ export function createPredictor(options) {
 					const vx = (next.x - prev.x) / gap;
 					const vy = (next.y - prev.y) / gap;
 					const speed = vx * vx + vy * vy;
-					if (Number.isFinite(speed)) {
-						speeds[speedCursor] = speed;
-						speedCursor = (speedCursor + 1) & 31;
-						if (speedCount < 32) speedCount++;
-					}
+					if (Number.isFinite(speed)) recordSpeed(speed);
 				}
 				const dx = next.x - fromX;
 				const dy = next.y - fromY;
@@ -451,7 +474,7 @@ export function createPredictor(options) {
 					) {
 						errX = before.x + errX * f - next.x;
 						errY = before.y + errY * f - next.y;
-						if (isSpeedJump(errX, errY)) {
+						if (speedSnaps && isPlacement(errX * errX + errY * errY)) {
 							errX = errY = 0;
 							errAtMono = -1;
 							clearSweep();
@@ -485,7 +508,7 @@ export function createPredictor(options) {
 			clearSweep();
 			lastApplyMono = -1;
 			gapEma = -1;
-			speedCount = speedCursor = 0;
+			forgetSpeeds();
 			lastDivergence = 0;
 			overflowed = false;
 			// A sync already snapped state to authority; the next ack must not
@@ -608,7 +631,7 @@ export function createPredictor(options) {
 			clearSweep();
 			lastApplyMono = -1;
 			gapEma = -1;
-			speedCount = speedCursor = 0;
+			forgetSpeeds();
 			lastDivergence = 0;
 			overflowed = false;
 			// Same rationale as sync(): a post-reset ack must not read the span
