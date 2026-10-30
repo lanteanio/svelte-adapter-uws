@@ -42,6 +42,13 @@ import { encodePresence, PRESENCE_CAPABILITY, PRESENCE_SCHEMA_VERSION } from './
 import { setTimer, clearTimer, setIntervalTimer, clearIntervalTimer } from '../../runtime/runtime.js';
 import { trackedSubscribe, trackedUnsubscribe, registerDerivedTopicPrefix, markSideEffectHooks, authorizeDerivedSubscribe } from '../../runtime/utils.js';
 import { isSensitiveFieldName, isStructurallyUnsafeFieldName, MAX_PROJECTION_DEPTH, exceedsDepth, isUnsafeProjectionFieldName } from '../_shared/sensitive.js';
+import { readPluginOptions, assertBooleanOption, assertStringArrayOption, assertTimerCeiling } from '../_shared/options.js';
+
+/** The keys createPresence reads; anything else draws one unknown-key warning. */
+const PRESENCE_OPTION_KEYS = new Set([
+	'key', 'select', 'heartbeat', 'maxConnections', 'maxTopics', 'binary', 'transient',
+	'topicThrottle', 'maxFieldsBytes', 'maxTotalFieldsBytes', 'maxTopicsPerConnection', 'clientUpdateFields'
+]);
 
 /**
  * @typedef {Object} PresenceOptions
@@ -363,6 +370,18 @@ function makeDefaultPresenceSelect(keyField) {
  * ```
  */
 export function createPresence(options = {}) {
+	// null means "not set" for every option, as in the adapter's own config.
+	options = readPluginOptions(options, {
+		factory: 'createPresence',
+		types: 'PresenceOptions in svelte-adapter-uws/plugins/presence',
+		known: PRESENCE_OPTION_KEYS
+	});
+	// Checked here rather than at the first join, where a non-function select
+	// would only fail once a user is already connecting.
+	if (options.select !== undefined && typeof options.select !== 'function') {
+		throw new Error('presence: select must be a function');
+	}
+	assertStringArrayOption('presence: transient', options.transient);
 	const keyField = options.key || 'id';
 	const select = options.select || makeDefaultPresenceSelect(keyField);
 
@@ -389,6 +408,7 @@ export function createPresence(options = {}) {
 	if (typeof heartbeatMs !== 'number' || !Number.isFinite(heartbeatMs) || heartbeatMs < 0) {
 		throw new Error('presence: heartbeat must be a non-negative number');
 	}
+	assertTimerCeiling('presence: heartbeat', heartbeatMs);
 	// `heartbeat: 0` is only half a decision, and the other half lives on the
 	// client where this constructor cannot see it. Diffs carry no sequence, so
 	// the heartbeat is both the refresh that holds an entry inside the client's
@@ -455,20 +475,19 @@ export function createPresence(options = {}) {
 	if (typeof topicThrottle !== 'number' || !Number.isFinite(topicThrottle) || topicThrottle < 0) {
 		throw new Error('presence: topicThrottle must be a non-negative number');
 	}
+	assertTimerCeiling('presence: topicThrottle', topicThrottle);
 
 	// Wire presence-update frames are fail closed: without an explicit
 	// allowlist they cannot add durable or transient fields. Direct server calls
 	// retain the reserved-name guard for compatibility. When configured, the
 	// allowlist applies to both paths and is the deliberate escape hatch for an
 	// app that accepts a client-owned display field such as `role`.
-	if (options.clientUpdateFields !== undefined && !Array.isArray(options.clientUpdateFields)) {
-		// A bare string is the obvious typo. Silently treating it as the omitted
-		// fail-closed default would make the requested client update disappear,
-		// so this stays loud like every other malformed option here.
-		throw new Error('presence: clientUpdateFields must be an array of field names');
-	}
+	// A bare string is the obvious typo. Silently treating it as the omitted
+	// fail-closed default would make the requested client update disappear, so
+	// it is refused, and so is a non-string entry, which could never match.
+	assertStringArrayOption('presence: clientUpdateFields', options.clientUpdateFields);
 	const clientUpdateFields = Array.isArray(options.clientUpdateFields)
-		? new Set(options.clientUpdateFields.filter((f) => typeof f === 'string'))
+		? new Set(options.clientUpdateFields)
 		: null;
 	// The allowlist is an escape hatch for identity-ish names an app really
 	// does let clients write (a display `role`). It is NOT a way to opt into
@@ -587,11 +606,7 @@ export function createPresence(options = {}) {
 	// a disconnected typer leaves no stuck indicator. Identity fields (from
 	// `select`) are unaffected. Dynamic fields set via `update()` that are NOT
 	// tagged transient are durable and ride the snapshot like identity fields.
-	const transientFields = new Set(
-		Array.isArray(options.transient)
-			? options.transient.filter((f) => typeof f === 'string')
-			: []
-	);
+	const transientFields = new Set(Array.isArray(options.transient) ? options.transient : []);
 
 	/**
 	 * The public presence value for a user: the identity `data` (from `select`)
@@ -1389,6 +1404,7 @@ export function createPresence(options = {}) {
  * @param {{ binary?: boolean }} [options]
  */
 export function createPresenceWireCodec(options = {}) {
+	assertBooleanOption('presence: binary', options?.binary);
 	return options.binary === false
 		? null
 		: { capability: PRESENCE_CAPABILITY, schemaVersion: PRESENCE_SCHEMA_VERSION, encode: encodePresence };

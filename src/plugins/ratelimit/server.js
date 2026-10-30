@@ -31,6 +31,32 @@
 
 import { now, wallEpoch } from '../../runtime/runtime.js';
 import { WS_ATTRIBUTION } from '../../runtime/utils/ws-symbols.js';
+import { readPluginOptions, describeValue } from '../_shared/options.js';
+
+/** The keys createRateLimit reads; anything else draws one unknown-key warning. */
+const RATELIMIT_OPTION_KEYS = new Set([
+	'points', 'interval', 'blockDuration', 'keyBy', 'tenant', 'budget',
+	'maxBuckets', 'evictionSample', 'onEvict'
+]);
+
+/**
+ * The bucket key for what a custom keyBy returned. A string is used as is and
+ * any other primitive by its string form, so `42` and `'42'` share a bucket,
+ * as they do in the Redis limiter. An object or a function is refused: keyed
+ * by identity, an object built per call (`{ user, ip }`) would get a fresh,
+ * never-exhausted bucket on every call, and its string form would put every
+ * such caller in one shared bucket.
+ * @param {unknown} key
+ * @returns {string}
+ */
+function customKeyString(key) {
+	if (typeof key === 'string') return key;
+	if (key === null || (typeof key !== 'object' && typeof key !== 'function' && typeof key !== 'symbol')) return String(key);
+	throw new Error(
+		`ratelimit: keyBy must return a string (or a number) - got ${describeValue(key)} (${typeof key}). ` +
+		'Join the parts into one string yourself, e.g. `${user}:${ip}`.'
+	);
+}
 
 /**
  * @typedef {Object} RateLimitOptions
@@ -39,7 +65,7 @@ import { WS_ATTRIBUTION } from '../../runtime/utils/ws-symbols.js';
  * @property {number} [blockDuration=0] - If > 0, automatically ban the key for this many
  *   milliseconds when the allowance is exhausted. Subsequent `consume()` calls return
  *   `{ allowed: false }` until the ban expires.
- * @property {'ip' | 'connection' | ((ws: any) => string)} [keyBy='ip'] - How to derive the
+ * @property {'ip' | 'connection' | ((ws: any) => string | number)} [keyBy='ip'] - How to derive the
  *   rate-limit key from a WebSocket connection.
  *   - `'ip'` (default): uses `userData.remoteAddress`, `userData.ip`, or `'unknown'`
  *   - `'connection'`: each WebSocket object gets its own independent bucket
@@ -164,6 +190,12 @@ export function createRateLimit(options) {
 	if (!options || typeof options !== 'object') {
 		throw new Error('ratelimit: options object is required');
 	}
+	// null means "not set" for every option, as in the adapter's own config.
+	options = readPluginOptions(options, {
+		factory: 'createRateLimit',
+		types: 'RateLimitOptions in svelte-adapter-uws/plugins/ratelimit',
+		known: RATELIMIT_OPTION_KEYS
+	});
 
 	const {
 		points,
@@ -279,7 +311,7 @@ export function createRateLimit(options) {
 			// A custom key function may derive a different key per call, so
 			// only the tenant half is cacheable; it is read through the
 			// per-connection cache below.
-			return bucketKey(keyBy(ws), attributionTenantId(ws));
+			return bucketKey(customKeyString(keyBy(ws)), attributionTenantId(ws));
 		}
 		// 'ip': the userData object is already in hand for the address read,
 		// so the attribution slot costs one property read on it - no second
@@ -302,7 +334,7 @@ export function createRateLimit(options) {
 	 * @returns {string}
 	 */
 	function resolveRawKey(ws) {
-		if (typeof keyBy === 'function') return keyBy(ws);
+		if (typeof keyBy === 'function') return customKeyString(keyBy(ws));
 		if (keyBy === 'connection') {
 			let k = wsKeys.get(ws);
 			if (!k) {

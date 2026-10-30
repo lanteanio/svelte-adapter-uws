@@ -27,6 +27,10 @@
 
 import { workerData } from 'node:worker_threads';
 import { randomU32 } from '../../runtime/runtime.js';
+import { readPluginOptions } from '../_shared/options.js';
+
+/** The keys createReplay reads; anything else draws one unknown-key warning. */
+const REPLAY_OPTION_KEYS = new Set(['size', 'maxTopics']);
 
 const TOPIC_PREFIX = '__replay:';
 
@@ -149,6 +153,12 @@ const TOPIC_PREFIX = '__replay:';
  * ```
  */
 export function createReplay(options = {}) {
+	// null means "not set" for every option, as in the adapter's own config.
+	options = readPluginOptions(options, {
+		factory: 'createReplay',
+		types: 'ReplayOptions in svelte-adapter-uws/plugins/replay',
+		known: REPLAY_OPTION_KEYS
+	});
 	// The buffer and its sequence counter live in this worker's memory. In a
 	// multi-worker runtime every worker would hold a divergent history and a
 	// divergent counter for the same topic, so a resuming client gap-fills

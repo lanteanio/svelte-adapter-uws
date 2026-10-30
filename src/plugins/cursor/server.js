@@ -54,6 +54,17 @@ import { encodeCursor, CURSOR_CAPABILITY, CURSOR_SCHEMA_VERSION, CURSOR_CAPABILI
 import { WS_CAPS, WS_SUBSCRIPTIONS, trackedSubscribe, trackedUnsubscribe, registerDerivedTopicPrefix, authorizeDerivedSubscribe, beginPendingSubscribe, settlePendingSubscribe, markSideEffectHooks } from '../../runtime/utils.js';
 import { MAX_PROJECTION_DEPTH, exceedsDepth } from '../_shared/sensitive.js';
 import { monotonicNow, wallEpoch, setTimer, clearTimer } from '../../runtime/runtime.js';
+import { readPluginOptions, assertBooleanOption, assertTimerCeiling } from '../_shared/options.js';
+
+/** The keys createCursor reads; anything else draws one unknown-key warning. */
+const CURSOR_OPTION_KEYS = new Set([
+	'throttle', 'topicThrottle', 'select', 'maxConnections', 'maxTopics', 'maxTopicLength',
+	'maxDataBytes', 'binary', 'dictionary', 'backpressure', 'position', 'minMove', 'viewport'
+]);
+const CURSOR_NESTED_OPTION_KEYS = {
+	viewport: new Set(['enabled', 'padding', 'cell']),
+	backpressure: new Set(['enabled', 'maxBufferedBytes'])
+};
 
 const TOPIC_PREFIX = '__cursor:';
 // One decoder for the process, like every other decode site in the runtime
@@ -310,6 +321,13 @@ function defaultCursorSelect(obj) {
  * ```
  */
 export function createCursor(options = {}) {
+	// null means "not set" for every option, as in the adapter's own config.
+	options = readPluginOptions(options, {
+		factory: 'createCursor',
+		types: 'CursorOptions in svelte-adapter-uws/plugins/cursor',
+		known: CURSOR_OPTION_KEYS,
+		nested: CURSOR_NESTED_OPTION_KEYS
+	});
 	const throttleMs = options.throttle ?? 16;
 	const topicThrottleMs = options.topicThrottle ?? 16;
 	const select = options.select || defaultCursorSelect;
@@ -427,9 +445,11 @@ export function createCursor(options = {}) {
 	if (typeof throttleMs !== 'number' || !Number.isFinite(throttleMs) || throttleMs < 0) {
 		throw new Error('cursor: throttle must be a non-negative number');
 	}
+	assertTimerCeiling('cursor: throttle', throttleMs);
 	if (typeof topicThrottleMs !== 'number' || !Number.isFinite(topicThrottleMs) || topicThrottleMs < 0) {
 		throw new Error('cursor: topicThrottle must be a non-negative number');
 	}
+	assertTimerCeiling('cursor: topicThrottle', topicThrottleMs);
 	if (typeof select !== 'function') {
 		throw new Error('cursor: select must be a function');
 	}
@@ -451,11 +471,15 @@ export function createCursor(options = {}) {
 			throw new Error(`cursor: ${name} must be true or an options object`);
 		}
 	}
-	if (bp.maxBufferedBytes !== undefined && bp.enabled === undefined) {
+	// Read with `=== true`, so `enabled: 'true'` would silently leave the
+	// section off.
+	assertBooleanOption('cursor: backpressure.enabled', bp.enabled);
+	assertBooleanOption('cursor: viewport.enabled', vp.enabled);
+	if (bp.maxBufferedBytes != null && bp.enabled == null) {
 		throw new Error('cursor: backpressure.maxBufferedBytes is set but backpressure.enabled is not - did you mean { enabled: true }?');
 	}
 	if (
-		bp.maxBufferedBytes !== undefined &&
+		bp.maxBufferedBytes != null &&
 		(!Number.isInteger(bpMaxBufferedBytes) || bpMaxBufferedBytes < 1)
 	) {
 		throw new Error('cursor: backpressure.maxBufferedBytes must be a positive integer');
@@ -466,17 +490,17 @@ export function createCursor(options = {}) {
 	if (typeof minMove !== 'number' || !Number.isFinite(minMove) || minMove < 0) {
 		throw new Error('cursor: minMove must be a non-negative number');
 	}
-	if ((vp.padding !== undefined || vp.cell !== undefined) && vp.enabled === undefined) {
+	if ((vp.padding != null || vp.cell != null) && vp.enabled == null) {
 		throw new Error('cursor: viewport.padding/cell is set but viewport.enabled is not - did you mean { enabled: true }?');
 	}
 	if (
-		vp.padding !== undefined &&
+		vp.padding != null &&
 		(typeof viewportPadding !== 'number' || !Number.isFinite(viewportPadding) || viewportPadding < 0)
 	) {
 		throw new Error('cursor: viewport.padding must be a non-negative number');
 	}
 	if (
-		vp.cell !== undefined &&
+		vp.cell != null &&
 		(typeof viewportCell !== 'number' || !Number.isFinite(viewportCell) || viewportCell <= 0)
 	) {
 		throw new Error('cursor: viewport.cell must be a positive number');
@@ -1650,6 +1674,8 @@ export function createCursor(options = {}) {
  * @param {{ binary?: boolean, dictionary?: boolean }} [options]
  */
 export function createCursorWireCodec(options = {}) {
+	assertBooleanOption('cursor: binary', options?.binary);
+	assertBooleanOption('cursor: dictionary', options?.dictionary);
 	// Every cursor codec - stateless full-string or stateful short-id dictionary -
 	// shares CURSOR_CAPABILITY: the capability identifies ONE wire contract that any
 	// `cursor.protocol:2` client decodes (a v1 full-string frame is decodable by a

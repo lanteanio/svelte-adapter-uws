@@ -6,6 +6,10 @@ Opt-in modules that build on top of the adapter's public API. They don't change 
 
 A plugin whose own subscribe hook decides a `__name:` namespace calls `registerPluginOwnedPrefix('__name:')` from the same entry once at import time. With `authorizeWireSubscribe` armed, the grant gate then lets that hook run for topics under the prefix, and the hook admits a topic by subscribing the socket with `trackedSubscribe`; a topic under the prefix that the connection does not hold when the hook lands is refused in every posture. The prefix must match `__<namespace>:` with a `[A-Za-z][A-Za-z0-9_-]*` namespace and at most 64 characters, and anything else throws. A hook that never admits a topic the gate should decide - a roster join, or one that only denies or answers for its own plugin channels, as the bundled presence and cursor hooks do - is exported through `markSideEffectHooks(hooks, ['subscribe', 'subscribeBatch'])`: it still runs, but exporting it does not count as the application taking over authorization, so the gate keeps refusing ungranted topics. Both helpers write process-wide registered slots, so a plugin package carrying its own copy of the adapter reaches the runtime that owns the connection.
 
+### Option rules
+
+The presence, cursor, replay, rate limit and groups factories read their options the way the adapter reads its own configuration. `null` means not set, so the default applies exactly as for an omitted key. A key the factory does not read logs one warning per distinct set of unknown keys, naming the closest documented key when one is close, and is otherwise ignored. A known key whose value cannot be honored throws a plain `Error` when the plugin is created: a flag that is not a boolean (`binary: 'false'` would leave binary on), a field list with a non-string entry, a timer interval above 2147483647 ms (Node would fire it every millisecond), or a `meta` that is not a plain object.
+
 ### Authorization model
 
 Plugin action APIs are **authorization-free primitives**: they do not know roles or ownership, and execute whatever trusted server code passes. Calling `withLock(key, fn)`, `replay.replay(ws, topic, since)`, or `idempotency.handle(key, fn)` is no more an authorization check than calling `Map.set(key, value)` is one. The narrow exception is a client-facing observer handshake: `presence.sync()` and `cursor.snapshot()` consult `platform.checkSubscribe` before installing their private tap, because the built-in `message` hooks feed them a client-named topic. That transport check does not replace your application authorization for mutations or other plugin calls.
@@ -197,6 +201,8 @@ Subscribe on the client with gap-free delivery:
   <p>{msg.text}</p>
 {/each}
 ```
+
+Replay options follow the [option rules](#option-rules).
 
 #### Server API
 
@@ -411,6 +417,8 @@ export const { unsubscribe, message, close } = presence.hooks;
 Return the plugin hook's result. When system topics are wire-subscribable (`allowSystemTopicSubscribe`) and the grant gate is not armed, a client can subscribe to `__presence:<topic>` directly; the hook then runs the same observer check as the snapshot path and resolves to its denial reason (`'INVALID_TOPIC'` for a name that cannot frame a snapshot topic), so a wrapper that drops it would let the refused tap subscription stand.
 
 The snapshot `message` path does gate the requested topic through `platform.checkSubscribe` before it subscribes the socket to `__presence:<topic>` or emits a roster. With `authorizeWireSubscribe` armed and no application authorization hook, the connection must already hold a server grant from `platform.subscribe`; otherwise the request is dropped. Under `authorizeWireSubscribe: 'strict'` the server grant is required even when an application authorization hook exists - strict means both authorities, so a permissive hook alone can no longer admit an observer. With the policy unarmed, the normal subscribe-hook decision applies. A missing `checkSubscribe` method fails closed. This is a transport/topic gate, not a role policy: keep application-specific checks in your subscribe hook, and grant protected rooms server-side before the client asks for its observer snapshot.
+
+Presence options follow the [option rules](#option-rules): `binary` must be a boolean, `transient` and `clientUpdateFields` must be arrays of strings, `select` must be a function when given, and `heartbeat` and `topicThrottle` stop at the 2147483647 ms timer ceiling.
 
 #### Binary wire mode
 
@@ -824,7 +832,7 @@ export function message(ws, { data, platform }) {
 | `points`         | _required_  | Tokens per interval (positive integer)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `interval`       | _required_  | Refill interval in ms                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `blockDuration`  | `0`         | Auto-ban duration in ms when exhausted (0 = no auto-ban). Bans are timed on the exact wall clock; window refills use the cached clock that steps once a second                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| `keyBy`          | `'ip'`      | `'ip'`, `'connection'`, or `(ws) => string`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `keyBy`          | `'ip'`      | `'ip'`, `'connection'`, or `(ws) => string`. A number (or other primitive) from the function is keyed by its string form, so `42` and `'42'` share a bucket; an object or function is refused on `consume`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `tenant`         | -           | `(ws) => id \| null`, an optional per-connection tenant resolver. When set, the bucket key is scoped by the returned id so two tenants sharing an IP, connection or custom key get independent buckets. Return `null`/`undefined` for an unscoped connection. When omitted, the limiter reads the tenant id the adapter resolved from the handler module's `attribution` export; with neither, the deployment stays byte-identical single-tenant                                                                                                                                             |
 | `budget`         | `'principal'` | What one bucket's allowance covers inside a tenant's namespace: `'principal'` gives each resolved key its own bucket; `'tenant'` keys the bucket by the tenant id alone, so all of a tenant's principals draw from one shared allowance. Under `'tenant'`, a connection with no tenant id (no `tenant` resolver and no adapter attribution) throws from `consume` - a shared bucket for every id-less connection would be one global bucket, which is not what the option means                                                                                                            |
 | `maxBuckets`     | `1_000_000` | Hard cap on retained buckets. The lazy expired-entry sweep runs first; the hard cap protects against sustained DDoS where every entry is unexpired. At the cap an insert evicts the least active bucket of a sample, where activity is the allowance drawn across the current window and the one before it. A bucket serving a ban is taken only when every sampled candidate is banned, and then it is the most recently placed ban of that sample - so the oldest ban in the map is never the one evicted, but a newer one can be, since the choice sees a sample rather than the whole map |
@@ -832,6 +840,8 @@ export function message(ws, { data, platform }) {
 | `onEvict`        | -           | `({ key, banned }) => void`, called once per eviction, after the call that triggered it has finished deciding. `key` is the stored bucket key (`tenantId + '\0' + key` when `tenant` is set). `banned: true` means every sampled candidate was still serving a ban, so enforcement state had to be dropped - alert on it: the cap is too small for the number of bans in flight                                                                                                                                                                                                               |
 
 With `keyBy: 'ip'` (default), the limiter reads `userData.remoteAddress`, `.ip`, or `.address`. With `keyBy: 'connection'`, each WebSocket gets its own bucket. Pass a function for custom grouping (e.g. by user ID or room).
+
+Rate limit options follow the [option rules](#option-rules); `blockDuration`, `keyBy`, `tenant` and `budget` take their defaults for `null`.
 
 #### Attribution and tenant fair-share
 
@@ -890,6 +900,8 @@ override and its result is not redacted.
 Both `throttle` and `topicThrottle` default to 16 ms (~60 Hz). For a 120 Hz demo, halve them to 8. To disable per-topic coalescing entirely (every broadcast goes straight out), pass `topicThrottle: 0`. The two cap options bound internal Maps that grow with client behaviour. Eviction at cap drops the oldest insertion-order entry; for `maxTopics` the dropped topic's pending timers (per-cursor and topic-coalesce) are cleared first.
 
 `topicThrottle` is the bandwidth lever for crowded rooms: rather than fan out one frame per cursor per tick, the server emits one `bulk` array per topic per window carrying every cursor that moved in that window. Bandwidth per peer scales with active-mover count, not with mover-count times per-mover rate.
+
+Cursor options follow the [option rules](#option-rules): `binary`, `dictionary`, `viewport.enabled` and `backpressure.enabled` must be booleans, `throttle` and `topicThrottle` stop at the 2147483647 ms timer ceiling, and an unknown key inside `viewport` or `backpressure` is named in the warning too.
 
 #### Cutting cursor volume (opt-in reducers)
 
@@ -1836,11 +1848,13 @@ Roles: `'member'` (default), `'admin'`, `'viewer'`.
 | Option       | Default     | Description                                                           |
 | ------------ | ----------- | --------------------------------------------------------------------- |
 | `maxMembers` | `1_000_000` | Maximum members. Pass `Infinity` to disable the cap                   |
-| `meta`       | `{}`        | Initial metadata (shallow-copied)                                     |
+| `meta`       | `{}`        | Initial metadata (shallow-copied). Must be a plain object             |
 | `onJoin`     | -           | Synchronous admission: `(ws, requestedRole) => false \| role \| void` |
 | `onLeave`    | -           | `(ws, role) => void`                                                  |
 | `onFull`     | -           | `(ws, role) => void`                                                  |
 | `onClose`    | -           | `() => void`                                                          |
+
+Group options follow the [option rules](#option-rules).
 
 #### Limitations
 

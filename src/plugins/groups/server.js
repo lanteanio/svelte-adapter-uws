@@ -24,6 +24,10 @@
  */
 
 import { trackedSubscribe, trackedUnsubscribe, markSideEffectHooks, registerPluginOwnedPrefix } from '../../runtime/utils.js';
+import { readPluginOptions, describeValue } from '../_shared/options.js';
+
+/** The keys createGroup reads; anything else draws one unknown-key warning. */
+const GROUP_OPTION_KEYS = new Set(['maxMembers', 'meta', 'onJoin', 'onLeave', 'onFull', 'onClose']);
 
 const TOPIC_PREFIX = '__group:';
 
@@ -121,6 +125,12 @@ export function createGroup(name, options = {}) {
 	if (!name || typeof name !== 'string') {
 		throw new Error('group: name must be a non-empty string');
 	}
+	// null means "not set" for every option, as in the adapter's own config.
+	options = readPluginOptions(options, {
+		factory: 'createGroup',
+		types: 'GroupOptions in svelte-adapter-uws/plugins/groups',
+		known: GROUP_OPTION_KEYS
+	});
 
 	// Membership is a Map keyed by the socket, and every join broadcasts to
 	// everyone already in it, so an unbounded group is both a memory site and a
@@ -150,6 +160,13 @@ export function createGroup(name, options = {}) {
 	if (onClose != null && typeof onClose !== 'function') {
 		throw new Error('group: onClose must be a function');
 	}
+	// meta is copied with a spread, which turns a string into indexed
+	// characters and an array into index keys, and drops any other non-object
+	// without a word.
+	const meta = options.meta;
+	if (meta !== undefined && (typeof meta !== 'object' || Array.isArray(meta))) {
+		throw new Error(`group: meta must be a plain object - got ${describeValue(meta)} (${typeof meta})`);
+	}
 
 	const VALID_ROLES = new Set(['member', 'admin', 'viewer']);
 	const internalTopic = TOPIC_PREFIX + name;
@@ -157,7 +174,7 @@ export function createGroup(name, options = {}) {
 	/** @type {Map<any, { role: GroupRole }>} */
 	const members = new Map();
 
-	let metadata = options.meta ? { ...options.meta } : {};
+	let metadata = meta ? { ...meta } : {};
 	let closed = false;
 
 	/** Build a members list for broadcasting. */
