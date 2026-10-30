@@ -1,0 +1,42 @@
+// A body that declares its Content-Length, the shape of a file download.
+// `?chunks=N` chunks of `?size=` bytes (64 KiB by default) go out a few
+// milliseconds apart, so the body streams instead of arriving in one read;
+// chunk i is filled with the byte i & 255. `?declare=N` declares N chunks'
+// worth, so a declaration above or below `chunks` gives a body that ends short
+// of its length or runs past it; `?length=N` declares N bytes. `?ready=1` enqueues every chunk at once, so
+// the body is in hand before the head is written (one chunk, or several the
+// anonymous lane buffers whole). `?te=1` adds a Transfer-Encoding beside the
+// length. `?detach=1` transfers each chunk's buffer away 100 ms after it was
+// enqueued, the way a producer that recycles buffers would. Any path under
+// /declared-stream serves the same body, so a case can use a route path of its
+// own.
+export function GET({ url }) {
+	const size = Number(url.searchParams.get('size') ?? 64 * 1024);
+	const chunks = Number(url.searchParams.get('chunks') ?? 3);
+	const declared = url.searchParams.has('length') ? Number(url.searchParams.get('length')) : Number(url.searchParams.get('declare') ?? chunks) * size;
+	const detach = url.searchParams.has('detach');
+	const chunk = (i) => {
+		const bytes = new Uint8Array(size).fill(i & 255);
+		if (detach) setTimeout(() => bytes.buffer.transfer(), 100);
+		return bytes;
+	};
+	const headers = { 'content-type': 'application/octet-stream', 'content-length': String(declared) };
+	if (url.searchParams.has('te')) headers['transfer-encoding'] = 'chunked';
+	if (url.searchParams.has('ready')) {
+		return new Response(new ReadableStream({
+			start(controller) {
+				for (let i = 0; i < chunks; i++) controller.enqueue(chunk(i));
+				controller.close();
+			}
+		}), { headers });
+	}
+	let i = 0;
+	return new Response(new ReadableStream({
+		async pull(controller) {
+			if (i > 0) await new Promise((resolve) => setTimeout(resolve, 5));
+			if (i < chunks) controller.enqueue(chunk(i++));
+			else controller.close();
+		}
+	}), { headers });
+}
+export const POST = GET;

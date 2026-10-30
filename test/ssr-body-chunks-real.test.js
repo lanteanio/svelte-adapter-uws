@@ -28,20 +28,12 @@ function read(url, options = {}, onFirst) {
 	});
 	for (const lane of ['anonymous', 'credentialed', 'post']) {
 		const options = lane === 'post' ? { method: 'POST' } : lane === 'credentialed' ? { headers: { cookie: 'session=test' } } : {};
-		// A body the dedup leader holds whole is framed by its own length; a
-		// streamed one is framed by the declared length and cut before it
-		// completes once the body runs past it.
-		if (lane === 'anonymous') {
-			it(`${lane} keeps later chunks of a buffered body when the first equals an inaccurate declared length`, async () => {
-				const response = await read(server.httpUrl + '/body-chunks?shape=declared-prefix', options);
-				expect(response.status).toBe(200);
-				expect([...response.body]).toEqual([...bytes, ...bytes]);
-			});
-		} else {
-			it(`${lane} truncates a streamed body that runs past an inaccurate declared length`, async () => {
-				await expect(read(server.httpUrl + '/body-chunks?shape=declared-prefix', options)).rejects.toThrow();
-			});
-		}
+		// The declared length frames the body on every lane, the one the dedup
+		// leader buffers whole included, and a body that runs past it is cut
+		// before it completes.
+		it(`${lane} truncates a body that runs past an inaccurate declared length`, async () => {
+			await expect(read(server.httpUrl + '/body-chunks?shape=declared-prefix', options)).rejects.toThrow();
+		});
 		it.each([
 			['bytes', bytes], ['buffer', bytes], ['views', [34, 51, 68, 85, 102, 119, 136]],
 			['string', [...Buffer.from('Grüße '.repeat(400))]]

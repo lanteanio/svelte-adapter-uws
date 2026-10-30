@@ -2,8 +2,8 @@
 
 Search this page with the exact stable ID, code, event, or beginning of the message you saw.
 Every failure emitted as a diagnostic event is indexed below with its cause, what it means
-for traffic, whether anything recovers on its own, and what to do next: 47 entries
-against the 50 distinct diagnostic events emitted from the scanned sources, plus
+for traffic, whether anything recovers on its own, and what to do next: 48 entries
+against the 51 distinct diagnostic events emitted from the scanned sources, plus
 39 entries indexing consequential plain console lines that never enter the diagnostic
 pipeline - each such line is printed through the registry and carries its stable ID tag, so
 the emitted text cannot drift from the prefix indexed here. The remaining emitted events are
@@ -56,6 +56,7 @@ generate and ship their own runtime-owned references on the same release channel
 | [ADAPTER-ERR-AUTHENTICATE](#adapter-err-authenticate) | `runtime.authenticate.failed` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.authenticate event=runtime.authenticate.failed severity=error] The WebSocket authentication endpoint failed.` |
 | [ADAPTER-ERR-RELAY-GAP](#adapter-err-relay-gap) | `runtime.relay-gap.detected` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.relay-gap event=runtime.relay-gap.detected severity=error] This worker is missing relayed state that sibling workers received.` |
 | [ADAPTER-ERR-SSR](#adapter-err-ssr) | `runtime.ssr.failed` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.ssr event=runtime.ssr.failed severity=error] SvelteKit request handling failed.` |
+| [ADAPTER-ERR-SSR-LENGTH](#adapter-err-ssr-length) | `runtime.ssr.length-mismatch` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.ssr event=runtime.ssr.length-mismatch severity=warn] A response body did not match its declared Content-Length.` |
 | [ADAPTER-ERR-UPGRADE-HOOK](#adapter-err-upgrade-hook) | `runtime.websocket-upgrade.failed` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.websocket-upgrade event=runtime.websocket-upgrade.failed severity=error] The WebSocket upgrade hook failed.` |
 | [ADAPTER-ERR-CONNECTION-SETUP](#adapter-err-connection-setup) | `runtime.websocket-open.failed` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.websocket-open event=runtime.websocket-open.failed severity=error] Connection setup failed after the upgrade completed.` |
 | [ADAPTER-ERR-SUBSCRIPTION-SINK-DISPLACED](#adapter-err-subscription-sink-displaced) | `runtime.subscription-accounting.sink-displaced` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.subscription-accounting event=runtime.subscription-accounting.sink-displaced severity=warn] A second adapter runtime in this worker took over the subscription accounting sink. One subscription total is now frozen and the other is charged releases it never matched.` |
@@ -115,8 +116,8 @@ generate and ship their own runtime-owned references on the same release channel
 ## Emitted diagnostic event coverage
 
 This inventory is derived at generation time by scanning `src/runtime/`, `src/observability.js`,
-and `src/vite.js` for emitted diagnostic events; the runtime emits 50 distinct events.
-The 47 indexed above carry stable IDs and full operator guidance; the remaining 3
+and `src/vite.js` for emitted diagnostic events; the runtime emits 51 distinct events.
+The 48 indexed above carry stable IDs and full operator guidance; the remaining 3
 are informational. That split is enforced by severity rather than by a list: an emitted event
 is exempt from the indexed reference only while every severity it is emitted at is
 informational, so promoting one to a warning or an error fails generation until it is indexed.
@@ -154,6 +155,7 @@ Indexed events:
 - `runtime.authenticate.failed` - [ADAPTER-ERR-AUTHENTICATE](#adapter-err-authenticate)
 - `runtime.relay-gap.detected` - [ADAPTER-ERR-RELAY-GAP](#adapter-err-relay-gap)
 - `runtime.ssr.failed` - [ADAPTER-ERR-SSR](#adapter-err-ssr)
+- `runtime.ssr.length-mismatch` - [ADAPTER-ERR-SSR-LENGTH](#adapter-err-ssr-length)
 - `runtime.websocket-upgrade.failed` - [ADAPTER-ERR-UPGRADE-HOOK](#adapter-err-upgrade-hook)
 - `runtime.websocket-open.failed` - [ADAPTER-ERR-CONNECTION-SETUP](#adapter-err-connection-setup)
 - `runtime.subscription-accounting.sink-displaced` - [ADAPTER-ERR-SUBSCRIPTION-SINK-DISPLACED](#adapter-err-subscription-sink-displaced)
@@ -604,6 +606,18 @@ searchable log prefix is:
 - **Automatic recovery:** None for the failed request.
 - **Next action:** Read the attached error. This is application rendering code rather than adapter transport, so the fault is normally in a route, hook, or load function.
 - **Runtime help:** `docs/errors.md#adapter-err-ssr`
+- **Runtime sources:** [src/runtime/handler/ssr.js](../src/runtime/handler/ssr.js)
+
+<a id="adapter-err-ssr-length"></a>
+## `ADAPTER-ERR-SSR-LENGTH`
+
+- **Code/event:** `runtime.ssr.length-mismatch`
+- **Message prefix:** `[lantean/diagnostic source=svelte-adapter-uws component=runtime.ssr event=runtime.ssr.length-mismatch severity=warn] A response body did not match its declared Content-Length.`
+- **Cause:** An endpoint or page returned a Response whose body was shorter or longer than the Content-Length it declares, most often a proxied fetch() body forwarded with the upstream headers after fetch decoded it.
+- **Consequence:** The declared length frames the answer on every lane, so the client receives at most the declared length less one byte and the connection closes: the answer reads as truncated. Reported once per route path; the record carries the request id and the declared and observed lengths only.
+- **Automatic recovery:** None for the answer. Other requests on other connections are unaffected.
+- **Next action:** Drop the content-length header from a Response whose body is not exactly that many bytes, for example after copying the headers of a decoded fetch() response (see docs/proxy-responses.md), or set it to the body length.
+- **Runtime help:** `docs/errors.md#adapter-err-ssr-length`
 - **Runtime sources:** [src/runtime/handler/ssr.js](../src/runtime/handler/ssr.js)
 
 <a id="adapter-err-upgrade-hook"></a>

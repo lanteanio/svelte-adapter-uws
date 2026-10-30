@@ -1,13 +1,18 @@
-// A streamed SSR body that declares its Content-Length goes out framed by it,
-// on the built runtime: the client sees the size up front, and the connection
-// stays usable after the body. A body that ends short of its declared length
-// or runs past it ends the connection before the length completes, so the
-// client sees a truncated answer and never more bytes than it was told.
+// An SSR body whose Response declares its Content-Length goes out framed by
+// it, on the built runtime and on every lane: streamed or in hand, credentialed,
+// POST or anonymous (where the dedup leader buffers it). The client sees the
+// size up front and the connection stays usable after the body. A body that
+// ends short of its declared length or runs past it ends the connection before
+// the length completes, leaving the same bytes on the wire whatever the lane
+// or the chunking, and the mismatch is reported once per route. A slow reader
+// that keeps reading is never cut, a Transfer-Encoding beside the length wins,
+// and a chunk whose buffer is detached before it went out fails the response.
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import net from 'node:net';
 import { createHash } from 'node:crypto';
 import { hasUWS, startRealRuntime } from './helpers/real-runtime.js';
+import { setOperationalEventSink } from '../src/runtime/diagnostic.js';
 
 const describeUWS = hasUWS ? describe : describe.skip;
 const CHUNK = 64 * 1024;
@@ -27,12 +32,14 @@ const lanes = {
 
 /**
  * Send `count` requests one after another on one keep-alive socket. Each
- * answer is read by its Content-Length; resolves with the parsed answers, the
- * bytes past the last complete one, and whether the server closed.
+ * answer is read by its Content-Length, or by chunked coding; resolves with
+ * the parsed answers, the bytes past the last complete one, and whether the
+ * server closed. `readDelayMs` paces the client: it pauses that long after
+ * every read, a slow reader that keeps reading.
  */
-function exchange(port, lane, target, { count = 1, pauseMs = 0 } = {}) {
+function exchange(port, lane, target, { count = 1, pauseMs = 0, readDelayMs = 0, timeoutMs = 15000 } = {}) {
 	return new Promise((resolve) => {
-		const socket = net.connect({ host: '127.0.0.1', port, highWaterMark: 1024 });
+		const socket = net.connect({ host: '127.0.0.1', port, highWaterMark: 16 * 1024 });
 		const answers = [];
 		let buffer = Buffer.alloc(0);
 		let closed = false;
@@ -42,21 +49,48 @@ function exchange(port, lane, target, { count = 1, pauseMs = 0 } = {}) {
 			socket.destroy();
 			resolve({ answers, rest: buffer, closed });
 		};
-		const deadline = setTimeout(finish, 15000);
+		const deadline = setTimeout(finish, timeoutMs);
 		const parse = () => {
 			for (;;) {
 				const end = buffer.indexOf('\r\n\r\n');
 				if (end < 0) return;
 				const head = buffer.subarray(0, end).toString('latin1');
-				const length = Number(/\r\ncontent-length: (\d+)/i.exec(head)?.[1] ?? NaN);
-				if (!Number.isFinite(length) || buffer.length < end + 4 + length) return;
-				answers.push({ head, body: buffer.subarray(end + 4, end + 4 + length) });
-				buffer = buffer.subarray(end + 4 + length);
+				let body;
+				let consumed;
+				if (/\r\ntransfer-encoding: chunked/i.test(head)) {
+					const parts = [];
+					let at = end + 4;
+					for (;;) {
+						const line = buffer.indexOf('\r\n', at);
+						if (line < 0) return;
+						const size = parseInt(buffer.subarray(at, line).toString('latin1'), 16);
+						if (buffer.length < line + 2 + size + 2) return;
+						parts.push(buffer.subarray(line + 2, line + 2 + size));
+						at = line + 2 + size + 2;
+						if (size === 0) break;
+					}
+					body = Buffer.concat(parts);
+					consumed = at;
+				} else {
+					const length = Number(/\r\ncontent-length: (\d+)/i.exec(head)?.[1] ?? NaN);
+					if (!Number.isFinite(length) || buffer.length < end + 4 + length) return;
+					body = buffer.subarray(end + 4, end + 4 + length);
+					consumed = end + 4 + length;
+				}
+				answers.push({ head, body });
+				buffer = buffer.subarray(consumed);
 				if (answers.length === count) { finish(); return; }
 				request();
 			}
 		};
-		socket.on('data', (chunk) => { buffer = Buffer.concat([buffer, chunk]); parse(); });
+		socket.on('data', (chunk) => {
+			buffer = Buffer.concat([buffer, chunk]);
+			parse();
+			if (readDelayMs > 0 && !socket.destroyed) {
+				socket.pause();
+				setTimeout(() => socket.resume(), readDelayMs);
+			}
+		});
 		socket.on('close', () => { closed = true; finish(); });
 		socket.on('error', () => {});
 		socket.on('connect', () => {
@@ -69,43 +103,91 @@ function exchange(port, lane, target, { count = 1, pauseMs = 0 } = {}) {
 	});
 }
 
-describeUWS('streamed SSR bodies framed by their declared length', () => {
+const lengthHeader = (length) => new RegExp('\\r\\ncontent-length: ' + length + '(\\r\\n|$)', 'i');
+
+/** The head and the body bytes of an answer the connection cut short. */
+function truncated(rest) {
+	const end = rest.indexOf('\r\n\r\n');
+	return { head: rest.subarray(0, end).toString('latin1'), body: rest.subarray(end + 4) };
+}
+
+// Body shapes that reach different writers: a stream, several ready chunks
+// (streamed on the credentialed and POST lanes, buffered whole by the
+// anonymous one), one large ready chunk, one small ready chunk.
+const shapes = [
+	{ name: 'streamed', query: 'chunks=3', chunks: 3, size: CHUNK },
+	{ name: 'ready', query: 'chunks=3&ready=1', chunks: 3, size: CHUNK },
+	{ name: 'large single-chunk', query: `chunks=1&size=${3 * CHUNK}&ready=1`, chunks: 1, size: 3 * CHUNK },
+	{ name: 'small single-chunk', query: 'chunks=1&size=3000&ready=1', chunks: 1, size: 3000 }
+];
+
+describeUWS('SSR bodies framed by their declared length', () => {
 	let server;
-	beforeAll(async () => { server = await startRealRuntime({ variant: 'default' }); }, 400000);
-	afterAll(async () => { await server?.stop(); });
+	/** @type {any[]} */
+	const events = [];
+	let dispose;
+	beforeAll(async () => {
+		server = await startRealRuntime({ variant: 'default' });
+		dispose = setOperationalEventSink((record) => { events.push(record); });
+	}, 400000);
+	afterAll(async () => { dispose?.(); await server?.stop(); });
 
-	it.each(Object.keys(lanes))('frames a %s download by its length and keeps the connection', async (name) => {
-		const { answers, closed } = await exchange(server.port, lanes[name], '/declared-stream?chunks=3', { count: 2 });
-		expect(closed, 'the connection serves the next request').toBe(false);
-		expect(answers).toHaveLength(2);
-		for (const { head, body } of answers) {
-			expect(head).toMatch(/^HTTP\/1\.1 200/);
-			expect(head).toMatch(new RegExp('\\r\\ncontent-length: ' + 3 * CHUNK + '(\\r\\n|$)', 'i'));
-			expect(head).not.toMatch(/transfer-encoding/i);
-			expect(body.equals(expectedBody(3)), 'the body, byte for byte').toBe(true);
-		}
+	for (const shape of shapes) {
+		const total = shape.chunks * shape.size;
+		const body = expectedBody(shape.chunks, shape.size);
+
+		it.each(Object.keys(lanes))(`frames a %s ${shape.name} body by its length and keeps the connection`, async (name) => {
+			const { answers, closed } = await exchange(server.port, lanes[name], `/declared-stream?${shape.query}`, { count: 2 });
+			expect(closed, 'the connection serves the next request').toBe(false);
+			expect(answers).toHaveLength(2);
+			for (const answer of answers) {
+				expect(answer.head).toMatch(/^HTTP\/1\.1 200/);
+				expect(answer.head).toMatch(lengthHeader(total));
+				expect(answer.head).not.toMatch(/transfer-encoding/i);
+				expect(answer.body.equals(body), 'the body, byte for byte').toBe(true);
+			}
+		});
+
+		it.each(Object.keys(lanes))(`truncates a %s ${shape.name} body that ends short of its declared length`, async (name) => {
+			const { answers, rest, closed } = await exchange(server.port, lanes[name], `/declared-stream?${shape.query}&length=${total + 100}`);
+			expect(answers, 'no answer completes').toHaveLength(0);
+			expect(closed).toBe(true);
+			const cut = truncated(rest);
+			expect(cut.head).toMatch(lengthHeader(total + 100));
+			expect(cut.body.equals(body), 'every byte the body had, nothing more').toBe(true);
+		});
+
+		it.each(Object.keys(lanes))(`cuts a %s ${shape.name} body that runs past its declared length before the length completes`, async (name) => {
+			const declared = total - 100;
+			const { answers, rest, closed } = await exchange(server.port, lanes[name], `/declared-stream?${shape.query}&length=${declared}`);
+			expect(answers, 'no answer completes').toHaveLength(0);
+			expect(closed).toBe(true);
+			const cut = truncated(rest);
+			expect(cut.head).toMatch(lengthHeader(declared));
+			expect(cut.body.equals(body.subarray(0, declared - 1)), 'exactly the declared length less its last byte').toBe(true);
+		});
+	}
+
+	it('reports a mismatch once per route, with the two lengths and nothing else', async () => {
+		const before = events.length;
+		for (let i = 0; i < 2; i++) await exchange(server.port, lanes.credentialed, '/declared-stream/report-once?chunks=2&declare=3');
+		await exchange(server.port, lanes.anonymous, '/declared-stream/report-other?chunks=3&declare=2&ready=1');
+		const reports = events.slice(before).filter((r) => r.event === 'runtime.ssr.length-mismatch');
+		expect(reports).toHaveLength(2);
+		expect(Object.keys(reports[0].attributes).sort()).toEqual(['declaredLength', 'direction', 'observedLength', 'requestId']);
+		expect(reports[0].attributes).toMatchObject({ declaredLength: 3 * CHUNK, observedLength: 2 * CHUNK, direction: 'short' });
+		expect(reports[1].attributes).toMatchObject({ declaredLength: 2 * CHUNK, direction: 'long' });
+		expect(reports[1].attributes.observedLength).toBeGreaterThan(2 * CHUNK);
+		expect(reports[0].severity).toBe('warn');
 	});
 
-	it.each(Object.keys(lanes))('truncates a %s body that ends short of its declared length', async (name) => {
-		const { answers, rest, closed } = await exchange(server.port, lanes[name], '/declared-stream?chunks=2&declare=3');
-		expect(answers, 'no answer completes').toHaveLength(0);
-		expect(closed).toBe(true);
-		const end = rest.indexOf('\r\n\r\n');
-		expect(rest.subarray(0, end).toString('latin1')).toMatch(new RegExp('\\r\\ncontent-length: ' + 3 * CHUNK + '(\\r\\n|$)', 'i'));
-		const body = rest.subarray(end + 4);
-		expect(body.equals(expectedBody(2).subarray(0, body.length)), 'a prefix of what the body sent').toBe(true);
-		expect(body.length).toBeLessThan(3 * CHUNK);
-	});
-
-	it.each(Object.keys(lanes))('cuts a %s body that runs past its declared length before the length completes', async (name) => {
-		const { answers, rest, closed } = await exchange(server.port, lanes[name], '/declared-stream?chunks=3&declare=2');
-		expect(answers, 'no answer completes').toHaveLength(0);
-		expect(closed).toBe(true);
-		const end = rest.indexOf('\r\n\r\n');
-		expect(rest.subarray(0, end).toString('latin1')).toMatch(new RegExp('\\r\\ncontent-length: ' + 2 * CHUNK + '(\\r\\n|$)', 'i'));
-		const body = rest.subarray(end + 4);
-		expect(body.length, 'never more bytes than declared').toBeLessThan(2 * CHUNK);
-		expect(body.equals(expectedBody(2).subarray(0, body.length))).toBe(true);
+	it.each(Object.keys(lanes))('streams a %s body chunked when its Response carries Transfer-Encoding beside the length', async (name) => {
+		const { answers, closed } = await exchange(server.port, lanes[name], '/declared-stream?chunks=3&declare=2&te=1');
+		expect(closed).toBe(false);
+		expect(answers).toHaveLength(1);
+		expect(answers[0].head).toMatch(/\r\ntransfer-encoding: chunked/i);
+		expect(answers[0].head).not.toMatch(/content-length/i);
+		expect(answers[0].body.equals(expectedBody(3))).toBe(true);
 	});
 
 	it('resumes a large framed body for a reader that pauses, without loss or duplication', async () => {
@@ -117,4 +199,41 @@ describeUWS('streamed SSR bodies framed by their declared length', () => {
 		expect(answers[0].body.length).toBe(expected.length);
 		expect(createHash('sha256').update(answers[0].body).digest('hex')).toBe(createHash('sha256').update(expected).digest('hex'));
 	}, 30000);
+
+	// Where the socket leaves part of a chunk unsent; Windows loopback takes
+	// these bodies whole.
+	it.skipIf(process.platform !== 'linux')('fails the response when a chunk buffer is detached before it went out', async () => {
+		const before = events.length;
+		const size = 16 * 1024 * 1024;
+		const { answers, rest, closed } = await exchange(server.port, lanes.credentialed, `/declared-stream?chunks=2&size=${size}&detach=1`, { pauseMs: 400 });
+		expect(answers).toHaveLength(0);
+		expect(closed).toBe(true);
+		expect(truncated(rest).body.length).toBeLessThan(2 * size);
+		await expect.poll(() => events.slice(before).filter((r) => r.event === 'runtime.ssr.failed').length).toBe(1);
+		expect(events.slice(before).find((r) => r.event === 'runtime.ssr.failed').attributes.error.message).toMatch(/detached/);
+	}, 30000);
+});
+
+// The drain deadline counts time without progress. A short deadline, through
+// the runtime's timer seam, lets a reader that keeps reading take longer than
+// it without the case taking thirty seconds.
+describeUWS('a framed body to a slow reader that keeps reading', () => {
+	let server;
+	let runtime;
+	beforeAll(async () => {
+		server = await startRealRuntime({ variant: 'default' });
+		runtime = await import('./fixture/build/runtime.js');
+		runtime.setRuntimeEnv({ timers: { set: (fn, ms, ...args) => setTimeout(fn, ms === 30000 ? 1000 : ms, ...args) } });
+	}, 400000);
+	afterAll(async () => { runtime?.resetRuntimeEnv(); await server?.stop(); });
+
+	it.skipIf(process.platform !== 'linux')('delivers the whole body however long the reader takes', async () => {
+		const size = 16 * 1024 * 1024;
+		const started = Date.now();
+		const { answers, closed } = await exchange(server.port, lanes.credentialed, `/declared-stream?chunks=2&size=${size}`, { readDelayMs: 5, timeoutMs: 60000 });
+		expect(Date.now() - started, 'the read takes longer than the deadline').toBeGreaterThan(1500);
+		expect(closed).toBe(false);
+		expect(answers).toHaveLength(1);
+		expect(answers[0].body.equals(expectedBody(2, size))).toBe(true);
+	}, 90000);
 });

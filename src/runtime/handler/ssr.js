@@ -630,7 +630,9 @@ async function handleSSRTraced(res, method, url, headers, remoteAddress, state, 
 						}),
 						state,
 						respAcceptEncoding,
-						headOnly
+						headOnly,
+						url,
+						requestId
 					);
 					return;
 				}
@@ -656,7 +658,7 @@ async function handleSSRTraced(res, method, url, headers, remoteAddress, state, 
 					// leader's content to waiters that may legitimately differ.
 					if (response.headers.has('set-cookie') || !response.body) {
 						resolveShared(null);
-						await writeResponse(res, response, state, respAcceptEncoding, headOnly);
+						await writeResponse(res, response, state, respAcceptEncoding, headOnly, url, requestId);
 						return;
 					}
 					const varyHeader = response.headers.get('vary');
@@ -666,7 +668,7 @@ async function handleSSRTraced(res, method, url, headers, remoteAddress, state, 
 						);
 						if (personalized) {
 							resolveShared(null);
-							await writeResponse(res, response, state, respAcceptEncoding, headOnly);
+							await writeResponse(res, response, state, respAcceptEncoding, headOnly, url, requestId);
 							return;
 						}
 					}
@@ -678,7 +680,7 @@ async function handleSSRTraced(res, method, url, headers, remoteAddress, state, 
 					// only while their reads are ready within the current turn.
 					if (!isDedupBufferable(response)) {
 						resolveShared(null);
-						await writeResponse(res, response, state, respAcceptEncoding, headOnly);
+						await writeResponse(res, response, state, respAcceptEncoding, headOnly, url, requestId);
 						return;
 					}
 
@@ -691,7 +693,7 @@ async function handleSSRTraced(res, method, url, headers, remoteAddress, state, 
 					// which is what the cap exists to prevent.
 					if (declaresBodyPastCap(response, MAX_SSR_DEDUP_BODY)) {
 						resolveShared(null);
-						await writeResponse(res, response, state, respAcceptEncoding, headOnly);
+						await writeResponse(res, response, state, respAcceptEncoding, headOnly, url, requestId);
 						return;
 					}
 					const read = await readBodyUpTo(response.body, MAX_SSR_DEDUP_BODY, state);
@@ -711,7 +713,9 @@ async function handleSSRTraced(res, method, url, headers, remoteAddress, state, 
 							}),
 							state,
 							respAcceptEncoding,
-							headOnly
+							headOnly,
+							url,
+							requestId
 						);
 						return;
 					}
@@ -733,7 +737,9 @@ async function handleSSRTraced(res, method, url, headers, remoteAddress, state, 
 						}),
 						state,
 						respAcceptEncoding,
-						headOnly
+						headOnly,
+						url,
+						requestId
 					);
 				} catch (err) {
 					resolveShared(null);
@@ -746,7 +752,7 @@ async function handleSSRTraced(res, method, url, headers, remoteAddress, state, 
 		// Normal (non-dedup) path
 		const response = await server.respond(request, { platform: requestPlatform, getClientAddress });
 		if (state.aborted) { response.body?.cancel().catch(() => {}); return; }
-		await writeResponse(res, response, state, respAcceptEncoding, headOnly);
+		await writeResponse(res, response, state, respAcceptEncoding, headOnly, url, requestId);
 	} catch (err) {
 		try { span?.recordException?.(err); } catch {}
 		// A body over its budget was answered by the transport, which marked the
@@ -794,8 +800,10 @@ async function handleSSRTraced(res, method, url, headers, remoteAddress, state, 
  * decisions and the right tier is `hooks.server.js`.
  *
  * The Response's own Content-Length is never written here: uWS writes the
- * framing. It is returned instead, when it is an end-to-end field, for a
- * streamed body to be framed by (see framedLength).
+ * framing. It is returned instead, when it is an end-to-end field, for the
+ * body to be framed by (see framedLength). A Response that also carries
+ * Transfer-Encoding returns none: that field overrides a length (RFC 9112
+ * 6.3), so its body is sent chunked.
  *
  * @param {import('uWebSockets.js').HttpResponse} res
  * @param {Response} response
@@ -805,12 +813,14 @@ function writeHeaders(res, response) {
 	res.writeStatus(String(response.status));
 	let hasContentTypeOptions = false;
 	let length = null;
+	let coded = false;
 	const nominated = responseConnectionHeaders(response.headers);
 	for (const [key, value] of response.headers) {
 		if (key === 'content-length') {
 			if (nominated === null || !nominated.has(key)) length = value;
 			continue;
 		}
+		if (key === 'transfer-encoding') coded = true;
 		if (key === 'set-cookie' || key === 'date' || isResponseHopHeader(key, nominated)) continue;
 		if (key === 'x-content-type-options') hasContentTypeOptions = true;
 		res.writeHeader(key, responseHeaderBytes(value));
@@ -821,7 +831,7 @@ function writeHeaders(res, response) {
 	for (const cookie of nominated?.has('set-cookie') ? [] : response.headers.getSetCookie()) {
 		res.writeHeader('set-cookie', responseHeaderBytes(cookie));
 	}
-	return length;
+	return coded ? null : length;
 }
 
 // A complete body past this size that the socket does not take at once stays
@@ -910,9 +920,23 @@ function endBoundedBody(res, body, state) {
 }
 
 /**
- * The Content-Length a streamed response frames its body by: an end-to-end
- * field of plain decimal digits, on a status that carries a body. Anything
- * else streams chunked, as does a response without one.
+ * Whether the response declares a length other than the body it has in hand,
+ * read off its headers for the paths that do not write them first.
+ *
+ * @param {Response} response
+ * @param {Uint8Array} body
+ */
+function declaresOtherLength(response, body) {
+	const declared = framedLength(response.status, response.headers.has('transfer-encoding') ? null : responseContentLength(response.headers));
+	return declared !== null && declared !== body.byteLength;
+}
+
+/**
+ * The Content-Length a response frames its body by: an end-to-end field of
+ * plain decimal digits, on a status that carries a body, with no
+ * Transfer-Encoding beside it. A body the adapter compresses is framed by its
+ * coded length instead; anything else streams chunked, as does a response
+ * without one.
  *
  * @param {number} status
  * @param {string | null} value - what writeHeaders returned
@@ -925,27 +949,69 @@ function framedLength(status, value) {
 
 const EMPTY = new Uint8Array(0);
 
+// A response with no progress on its socket for this long ends the wait.
+const DRAIN_DEADLINE_MS = 30000;
+
+// Routes whose length mismatch was reported, so each is reported once. The
+// path is the dedupe key only; it never reaches the report.
+const LENGTH_REPORTED_LIMIT = 1024;
+const lengthReported = new Set();
+
 /**
- * A streamed body framed by its declared length. Each chunk goes out by
- * tryEnd, which writes what the socket takes and leaves the rest of the chunk
- * to be retried from the response's write offset once it drains, so nothing
- * is copied into a native buffer. The last declared byte is held back until
- * the body has ended: tryEnd completes the response with it, after which the
- * connection can no longer be closed. So a body that runs past its declared
- * length is cut before that byte and closed, and one that ends short of it
- * closes too; the client sees either as a truncated answer, and the bytes on
- * the connection never disagree with the length it was told.
+ * Report a body that did not match its declared Content-Length, once per route
+ * path. The record carries the request id and the two lengths, nothing of the
+ * body or of any other header.
+ *
+ * @param {string} target - the request target; its path is the dedupe key
+ * @param {string} requestId
+ * @param {number} declaredLength
+ * @param {number} observedLength - bytes the body produced; for a body that
+ *   ran past its length, the count when the overrun was seen
+ * @param {'short' | 'long'} direction
+ */
+function reportLengthMismatch(target, requestId, declaredLength, observedLength, direction) {
+	const query = target.indexOf('?');
+	const path = query === -1 ? target : target.slice(0, query);
+	if (lengthReported.has(path) || lengthReported.size >= LENGTH_REPORTED_LIMIT) return;
+	lengthReported.add(path);
+	emitOperationalEvent({
+		source: 'svelte-adapter-uws',
+		component: 'runtime.ssr',
+		event: 'runtime.ssr.length-mismatch',
+		severity: 'warn',
+		dataClass: 'pseudonymous',
+		message: 'A response body did not match its declared Content-Length.',
+		attributes: { requestId, declaredLength, observedLength, direction }
+	});
+}
+
+/**
+ * A body framed by its declared length. Each chunk goes out by tryEnd, which
+ * writes what the socket takes and leaves the rest of the chunk to be retried
+ * from the response's write offset once it drains, so nothing is copied into
+ * a native buffer. The last declared byte is held back until the body has
+ * ended: tryEnd completes the response with it, after which the connection can
+ * no longer be closed. So a body that runs past its declared length is cut
+ * before that byte and closed, and one that ends short of it closes too; the
+ * client sees either as a truncated answer and never more bytes than it was
+ * told, whatever the body's chunks were, and the mismatch is reported once
+ * per route. A wait for the socket ends after DRAIN_DEADLINE_MS without
+ * progress, not per chunk, so a slow reader that keeps reading is not cut.
  */
 class FramedBody {
 	/**
 	 * @param {import('uWebSockets.js').HttpResponse} res
 	 * @param {number} total
 	 * @param {{ aborted: boolean, cancelResponse?: (() => void) | null }} state
+	 * @param {string} target - request target, for the mismatch report
+	 * @param {string} requestId
 	 */
-	constructor(res, total, state) {
+	constructor(res, total, state, target, requestId) {
 		this.res = res;
 		this.total = total;
 		this.state = state;
+		this.target = target;
+		this.requestId = requestId;
 		this.sent = 0;
 		/** @type {Uint8Array | null} */
 		this.tail = null;
@@ -957,13 +1023,24 @@ class FramedBody {
 	 * @param {Uint8Array} bytes
 	 * @returns {true | false | Promise<boolean>} true: written; false: the body
 	 *   ran past its declared length; a promise: true once the socket drained,
-	 *   false on the drain deadline or an abort
+	 *   false on the drain deadline, an abort or an overrun. It rejects when the
+	 *   chunk's buffer was detached before it went out.
 	 */
 	push(bytes) {
 		const n = bytes.byteLength;
-		if (n > 0 && (this.tail !== null || this.sent + n > this.total)) return false;
+		if (n === 0) return true;
+		const held = this.tail === null ? 0 : 1;
+		if (held === 1 || this.sent + n > this.total) {
+			reportLengthMismatch(this.target, this.requestId, this.total, this.sent + held + n, 'long');
+			// What fits before the held byte still goes out, so every lane and
+			// every chunking of the same body leaves the same bytes on the wire.
+			const room = held === 1 ? 0 : this.total - 1 - this.sent;
+			if (room <= 0) return false;
+			const written = this.send(bytes.subarray(0, room), false);
+			return written === true ? false : written.then(() => false);
+		}
 		let out = bytes;
-		if (n > 0 && this.sent + n === this.total) {
+		if (this.sent + n === this.total) {
 			this.tail = bytes.subarray(n - 1);
 			out = bytes.subarray(0, n - 1);
 		}
@@ -977,7 +1054,11 @@ class FramedBody {
 	 *   its declared length
 	 */
 	finish() {
-		if (this.tail === null) return this.total === 0 ? this.send(EMPTY, true) : false;
+		if (this.tail === null) {
+			if (this.total === 0) return this.send(EMPTY, true);
+			reportLengthMismatch(this.target, this.requestId, this.total, this.sent, 'short');
+			return false;
+		}
 		const tail = this.tail;
 		this.tail = null;
 		return this.send(tail, true);
@@ -991,26 +1072,39 @@ class FramedBody {
 	send(out, final) {
 		const { res, total } = this;
 		const start = this.sent;
-		this.sent += out.byteLength;
+		const length = out.byteLength;
+		this.sent += length;
 		let ok = true;
-		if (out.byteLength > 0 || final) res.cork(() => { ok = res.tryEnd(out, total)[0]; });
+		if (length > 0 || final) res.cork(() => { ok = res.tryEnd(out, total)[0]; });
 		if (ok) return true;
-		return new Promise((resolve) => {
+		return new Promise((resolve, reject) => {
 			const state = this.state;
 			const previous = state.cancelResponse ?? null;
 			let settled = false;
-			const settle = (/** @type {boolean} */ drained) => {
-				if (settled) return;
+			let progress = start;
+			const end = () => {
+				if (settled) return false;
 				settled = true;
 				clearTimer(timer);
 				if (state.cancelResponse === cancel) state.cancelResponse = previous;
-				resolve(drained);
+				return true;
 			};
+			const settle = (/** @type {boolean} */ drained) => { if (end()) resolve(drained); };
 			const cancel = () => { try { previous?.(); } finally { settle(false); } };
-			const timer = setTimer(() => settle(false), 30000);
+			let timer = setTimer(() => settle(false), DRAIN_DEADLINE_MS);
 			state.cancelResponse = cancel;
 			res.onWritable((offset) => {
 				if (settled) return true;
+				// The unsent part is read from the chunk as the socket drains.
+				if (out.byteLength !== length) {
+					if (end()) reject(detachedChunk());
+					return true;
+				}
+				if (offset > progress) {
+					progress = offset;
+					clearTimer(timer);
+					timer = setTimer(() => settle(false), DRAIN_DEADLINE_MS);
+				}
 				let written = false;
 				res.cork(() => { written = res.tryEnd(out.subarray(offset - start), total)[0]; });
 				if (written) settle(true);
@@ -1054,8 +1148,10 @@ function closeAtCheckPhase(res, state) {
  * @param {string} [acceptEncoding]
  * @param {boolean} [headOnly] the request was a HEAD: headers go out, the
  *   body never does
+ * @param {string} [target] the request target and
+ * @param {string} [requestId] the request id, for a length mismatch report
  */
-async function writeResponse(res, response, state, acceptEncoding, headOnly = false) {
+async function writeResponse(res, response, state, acceptEncoding, headOnly = false, target = '', requestId = '') {
 	assertResponseStatus(response.status);
 	// No body - write headers + end in a single cork (one syscall). What the
 	// response may say about its length - and when a declared Content-Length
@@ -1154,7 +1250,7 @@ async function writeResponse(res, response, state, acceptEncoding, headOnly = fa
 				let body = firstBytes;
 				let encoding = '';
 				if (acceptEncoding && body.byteLength >= COMPRESS_MIN_SIZE &&
-					!response.headers.has('content-encoding')) {
+					!response.headers.has('content-encoding') && !declaresOtherLength(response, body)) {
 					const ctRaw = response.headers.get('content-type') || '';
 					const semi = ctRaw.indexOf(';');
 					const ct = semi === -1 ? ctRaw : ctRaw.slice(0, semi).trimEnd();
@@ -1174,20 +1270,41 @@ async function writeResponse(res, response, state, acceptEncoding, headOnly = fa
 					}
 				}
 				state.responseStarted = true;
+				// A body that differs from the length its response declares is
+				// framed by that length, as a streamed one is (see FramedBody).
 				// A large body that keeps the connection goes out by tryEnd, which
 				// writes what the socket takes now and leaves the rest in `body`,
 				// not in a per-connection native copy (see endBoundedBody).
+				/** @type {true | false | Promise<boolean>} */
+				let opened = true;
 				if (close !== false || body.byteLength <= SSR_BACKPRESSURE_THRESHOLD) {
 					res.cork(() => {
-						writeHeaders(res, response);
+						const length = writeHeaders(res, response);
 						if (encoding) {
 							res.writeHeader('content-encoding', encoding);
 							res.writeHeader('vary', 'Accept-Encoding');
+						} else if (length !== null) {
+							const declared = framedLength(response.status, length);
+							if (declared !== null && declared !== body.byteLength) {
+								framed = new FramedBody(res, declared, state, target, requestId);
+								opened = framed.push(body);
+								return;
+							}
 						}
 						res.end(body, close);
 					});
+				} else if (!encoding && declaresOtherLength(response, body)) {
+					res.cork(() => {
+						framed = new FramedBody(res, /** @type {number} */ (framedLength(response.status, writeHeaders(res, response))), state, target, requestId);
+						opened = framed.push(body);
+					});
 				} else if (!startBoundedBody(res, response, body, encoding)) {
 					await endBoundedBody(res, body, state);
+				}
+				if (framed !== null) {
+					// The finish path below ends or closes it, as for a stream.
+					streaming = true;
+					streamDone = opened === true || (opened !== false && await opened);
 				}
 			}
 			return;
@@ -1213,7 +1330,7 @@ async function writeResponse(res, response, state, acceptEncoding, headOnly = fa
 		res.cork(() => {
 			const declared = framedLength(response.status, writeHeaders(res, response));
 			if (declared !== null) {
-				framed = new FramedBody(res, declared, state);
+				framed = new FramedBody(res, declared, state, target, requestId);
 				opened = framed.push(firstBytes);
 				return;
 			}
@@ -1257,6 +1374,8 @@ async function writeResponse(res, response, state, acceptEncoding, headOnly = fa
 			}
 		}
 	} finally {
+		/** @type {unknown} */
+		let failure = null;
 		if (state.cancelResponse === cancel) state.cancelResponse = null;
 		if (streaming && !state.aborted) {
 			if (streamDone) {
@@ -1268,8 +1387,12 @@ async function writeResponse(res, response, state, acceptEncoding, headOnly = fa
 				if (end === false || ((await end) !== null && !state.aborted)) {
 					if (framed === null) res.cork(() => res.end());
 					else {
-						const finished = framed.finish();
-						if (finished !== true && (finished === false || !(await finished)) && !state.aborted) {
+						let ended = false;
+						try {
+							const finished = framed.finish();
+							ended = finished === true || (finished !== false && await finished);
+						} catch (error) { failure = error; }
+						if (!ended && !state.aborted) {
 							state.closedByServer = true;
 							await closeAtCheckPhase(res, state);
 						}
@@ -1291,5 +1414,6 @@ async function writeResponse(res, response, state, acceptEncoding, headOnly = fa
 		}
 		reader.cancel().catch(() => {});
 		reader.releaseLock();
+		if (failure !== null) throw failure;
 	}
 }

@@ -53,6 +53,7 @@ export const ADAPTER_ERROR_IDS = Object.freeze({
 	AUTHENTICATE: 'ADAPTER-ERR-AUTHENTICATE',
 	RELAY_GAP: 'ADAPTER-ERR-RELAY-GAP',
 	SSR: 'ADAPTER-ERR-SSR',
+	SSR_LENGTH: 'ADAPTER-ERR-SSR-LENGTH',
 	UPGRADE_HOOK: 'ADAPTER-ERR-UPGRADE-HOOK',
 	CONNECTION_SETUP: 'ADAPTER-ERR-CONNECTION-SETUP',
 	ATTRIBUTION_HOOK: 'ADAPTER-ERR-ATTRIBUTION',
@@ -650,6 +651,23 @@ export const ADAPTER_ERROR_REGISTRY = Object.freeze([
 		sources: Object.freeze(['src/runtime/handler/ssr.js']),
 		anchor: 'adapter-err-ssr',
 		help: 'docs/errors.md#adapter-err-ssr'
+	}),
+	Object.freeze({
+		id: ADAPTER_ERROR_IDS.SSR_LENGTH,
+		code: null,
+		event: 'runtime.ssr.length-mismatch',
+		component: 'runtime.ssr',
+		severity: 'warn',
+		emission: 'direct',
+		problemPrefix: 'A response body did not match its declared Content-Length.',
+		messagePrefix: direct('runtime.ssr', 'runtime.ssr.length-mismatch', 'warn', 'A response body did not match its declared Content-Length.'),
+		cause: 'An endpoint or page returned a Response whose body was shorter or longer than the Content-Length it declares, most often a proxied fetch() body forwarded with the upstream headers after fetch decoded it.',
+		consequence: 'The declared length frames the answer on every lane, so the client receives at most the declared length less one byte and the connection closes: the answer reads as truncated. Reported once per route path; the record carries the request id and the declared and observed lengths only.',
+		automaticRecovery: 'None for the answer. Other requests on other connections are unaffected.',
+		nextAction: 'Drop the content-length header from a Response whose body is not exactly that many bytes, for example after copying the headers of a decoded fetch() response (see docs/proxy-responses.md), or set it to the body length.',
+		sources: Object.freeze(['src/runtime/handler/ssr.js']),
+		anchor: 'adapter-err-ssr-length',
+		help: 'docs/errors.md#adapter-err-ssr-length'
 	}),
 	Object.freeze({
 		id: ADAPTER_ERROR_IDS.UPGRADE_HOOK,

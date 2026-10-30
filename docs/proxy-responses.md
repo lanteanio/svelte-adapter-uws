@@ -1,6 +1,6 @@
 # Proxying a decoded fetch response
 
-Node's built-in `fetch()` decodes gzip, deflate and Brotli response bodies while retaining the upstream `Content-Encoding` and `Content-Length` headers. When an endpoint forwards those decoded bytes, remove both headers from a copied `Headers` object. The adapter then frames the outgoing body and can negotiate its own compression. A streamed body is framed by the `Content-Length` its response declares, so a stale upstream length would cut the decoded body short.
+Node's built-in `fetch()` decodes gzip, deflate and Brotli response bodies while retaining the upstream `Content-Encoding` and `Content-Length` headers. When an endpoint forwards those decoded bytes, remove both headers from a copied `Headers` object. The adapter then frames the outgoing body and can negotiate its own compression. The adapter frames a body by the `Content-Length` its response declares, so a stale upstream length cuts the decoded body short and is reported as [`ADAPTER-ERR-SSR-LENGTH`](errors.md#adapter-err-ssr-length).
 
 Set `REPORT_ORIGIN` to the trusted upstream origin, then use this endpoint as `src/routes/report/+server.js`. The upstream report in this example uses only identity, gzip, deflate or Brotli encoding. The client cannot choose the upstream destination.
 
