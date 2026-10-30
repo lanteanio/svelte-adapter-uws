@@ -59,7 +59,7 @@
 	"src/runtime/handler/pressure-metrics.js": ["lastPublishWarnAt.set"],
 	"src/runtime/handler/relay.js": ["relayStreams.set"],
 	"src/runtime/handler/resume-buffer.js": ["resumeBuffers.set"],
-	"src/runtime/handler/route-registry.js": ["recordedByApp.set"],
+	"src/runtime/handler/route-registry.js": ["escapedMounts.set","recordedByApp.set"],
 	"src/runtime/handler/shared-wire-id.js": ["byTopic.set"],
 	"src/runtime/handler/ssr-dedup.js": ["bytes.set"],
 	"src/runtime/handler/ssr.js": ["buf.set","ssrInflight.set"],
@@ -78,5 +78,9 @@
 	"src/runtime/utils/seq-bound.js": ["floors.set","from.set"],
 	"src/runtime/utils/topic.js": ["cache.set"],
 	"src/runtime/utils/ws-symbols.js": ["pending.set","states.set","subscriptionRegistryStates().set"],
-	"src/plugins/cursor/render/canvas2d.js": ["this._colors.set"]
+	"src/plugins/cursor/render/canvas2d.js": ["this._colors.set"],
+	"src/build-resolve.js": ["cache.set","packageCache.set","realCache.set"],
+	"src/runtime/utils/mount-path.js": ["seen.set"],
+	"src/runtime/utils/pressure.js": ["table.set"],
+	"src/runtime/utils/relay-codec-report.js": ["windows.set"]
 }
