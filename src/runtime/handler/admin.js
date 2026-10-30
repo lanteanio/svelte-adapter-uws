@@ -1,6 +1,6 @@
 import { responseConnectionHeaders, responseContentLength, isResponseHopHeader, responseHeaderBytes } from '../utils/response-headers.js';
 import { origin, get_origin, bodyLimitFor, ADMIN_PATH } from './config.js';
-import { METHODS, FORBIDDEN_METHODS, send405, endBodyless, bodylessCanClose, assertResponseStatus, declaresBody, requestDeclaresBody, deferFramingRefusal } from './http-helpers.js';
+import { METHODS, FORBIDDEN_METHODS, send405, endBodyless, bodylessCanClose, assertResponseStatus, declaresBody, requestDeclaresBody, deferFramingRefusal, settleEscapedRequest } from './http-helpers.js';
 import { readBody, answerBody } from './ssr.js';
 import { openRequestSignal, closeRequestSignal } from './state-pool.js';
 import { collectRequestHeaders, isFramingHeader } from '../utils/request-headers.js';
@@ -326,13 +326,15 @@ export function handleAdminRequest(res, req) {
 	// Resolve through Promise.resolve so a synchronous throw inside the app
 	// handler is caught here too, not just a rejected promise.
 	const opened = controller;
+	const done = () => closeRequestSignal(opened);
+	const escaped = (error) => settleEscapedRequest(res, state, 'admin.request-escaped', error, done);
 	if (!tracingEnabled) {
-		void runAdminHandler(request, res, state, null, headOnly).finally(() => closeRequestSignal(opened));
+		void runAdminHandler(request, res, state, null, headOnly).then(done, escaped);
 		return;
 	}
 	traceOperation('adapter.http.admin', {
 		kind: 'server',
 		parent: extractTraceContext(headers),
 		attributes: { 'http.request.method': METHOD, 'http.route.type': 'admin' }
-	}, (span) => runAdminHandler(request, res, state, span, headOnly).finally(() => closeRequestSignal(opened)));
+	}, (span) => runAdminHandler(request, res, state, span, headOnly).then(done, escaped));
 }

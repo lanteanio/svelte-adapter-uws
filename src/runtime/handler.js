@@ -1510,7 +1510,8 @@ if (WS_ENABLED) {
 			};
 
 			const done = () => { closeRequestSignal(controller); releaseState(state); };
-			const authenticate = (span = null) => Promise.resolve()
+			const escaped = (error) => settleEscapedRequest(res, state, 'authenticate.request-escaped', error, done);
+			const answer = (span = null) => Promise.resolve()
 				.then(() => wsModule.authenticate(event))
 				.then(async (result) => {
 					if (state.aborted) { discardResponseBody(result); return; }
@@ -1591,8 +1592,8 @@ if (WS_ENABLED) {
 						if (close === null || state.aborted) return;
 					}
 					send500(res, authRequestId, false, close);
-				})
-				.then(done, (error) => settleEscapedRequest(res, state, 'authenticate.request-escaped', error, done));
+				});
+			const authenticate = (span = null) => answer(span).then(done, escaped);
 			if (tracingEnabled) {
 				traceOperation('adapter.http.websocket-authenticate', {
 					kind: 'server',

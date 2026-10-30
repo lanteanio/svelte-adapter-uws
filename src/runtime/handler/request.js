@@ -324,6 +324,6 @@ export function handleRequest(res, req) {
 	// === ASYNC PHASE: SSR ===
 	counters.inFlightCount++;
 	const done = () => { closeRequestSignal(controller); releaseState(state); requestDone(); };
-	handleSSR(res, METHOD, url, headers, remoteAddress, state, directAddress)
-		.then(done, (error) => settleEscapedRequest(res, state, 'ssr.request-escaped', error, done));
+	const escaped = (error) => settleEscapedRequest(res, state, 'ssr.request-escaped', error, done);
+	handleSSR(res, METHOD, url, headers, remoteAddress, state, directAddress).then(done, escaped);
 }
