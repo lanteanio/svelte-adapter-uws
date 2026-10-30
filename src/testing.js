@@ -1106,11 +1106,10 @@ export async function createTestServer(options = {}) {
 
 	// Relay-receive codec containment, mirroring handler/platform.js: a codec
 	// that throws or returns a non-Uint8Array while re-encoding a relayed frame
-	// degrades the affected connections to JSON instead of throwing into the
-	// relay receive.
+	// sends the affected connections this frame's JSON envelope instead of
+	// throwing into the relay receive; only a per-connection stateful encode
+	// also poisons that connection's capability.
 	const RELAY_CODEC_FAILED_T = Symbol('adapter-uws.relay-codec-failed');
-	/** @type {WeakSet<object>} */
-	const failedRelayCodecsT = new WeakSet();
 	function encodeRelayWirePayloadT(wire, event, data, state, report) {
 		try {
 			const payload = state === undefined ? wire.encode(event, data) : wire.encode(event, data, state);
@@ -1119,15 +1118,7 @@ export async function createTestServer(options = {}) {
 		} catch {
 			report.failure = 'encode-threw';
 		}
-		failedRelayCodecsT.add(wire);
 		return RELAY_CODEC_FAILED_T;
-	}
-	function poisonRelayWireStateT(ws, ud, capability) {
-		poisonWireStateT(ws, ud, capability);
-		const subscriptions = ud[WS_SUBSCRIPTIONS];
-		if (subscriptions) for (const t of subscriptions) {
-			if (sharedTopicsT.get(t) === capability) joinCohortT(ws, ud, t, capability);
-		}
 	}
 	function reportRelayCodecFailureT(wire, topic, report) {
 		try {
@@ -1502,7 +1493,6 @@ export async function createTestServer(options = {}) {
 								sharedEncoded = true;
 							}
 							if (sharedPayload === RELAY_CODEC_FAILED_T) {
-								poisonRelayWireStateT(ws, ud, wire.capability);
 								relayReport.connections++;
 								sendWireFanoutT(ws, env, false, topic, envCache);
 								delivered = true;
@@ -1526,7 +1516,7 @@ export async function createTestServer(options = {}) {
 						} else {
 							const payload = relayReport !== null ? encodeRelayWirePayloadT(wire, event, data, state, relayReport) : wire.encode(event, data, state);
 							if (payload === RELAY_CODEC_FAILED_T) {
-								poisonRelayWireStateT(ws, ud, wire.capability);
+								poisonWireStateT(ws, ud, wire.capability);
 								relayReport.connections++;
 								sendWireFanoutT(ws, env, false, topic, envCache);
 								delivered = true;
@@ -1565,10 +1555,7 @@ export async function createTestServer(options = {}) {
 						for (const ws of wsConnections) {
 							let ud;
 							try { ud = ws.getUserData(); } catch { continue; }
-							if (ud[WS_SUBSCRIPTIONS]?.has(topic) && ud[WS_CAPS]?.has(wire.capability) && !wireStatePoisonedT(ud, wire.capability)) {
-								poisonRelayWireStateT(ws, ud, wire.capability);
-								relayReport.connections++;
-							}
+							if (ud[WS_SUBSCRIPTIONS]?.has(topic) && ud[WS_CAPS]?.has(wire.capability) && !wireStatePoisonedT(ud, wire.capability)) relayReport.connections++;
 						}
 						reportRelayCodecFailureT(wire, topic, relayReport);
 						payload = null;
@@ -1962,18 +1949,6 @@ export async function createTestServer(options = {}) {
 			const codec = byCapabilityT.get(capability);
 			if (!codec) return false;
 			if (!capCountsT.has(capability)) return false;
-			if (failedRelayCodecsT.has(codec)) {
-				let needsBinary = false;
-				for (const ws of wsConnections) {
-					let ud;
-					try { ud = ws.getUserData(); } catch { continue; }
-					if (ud[WS_SUBSCRIPTIONS]?.has(topic) && ud[WS_CAPS]?.has(capability) && !wireStatePoisonedT(ud, capability)) {
-						needsBinary = true;
-						break;
-					}
-				}
-				if (!needsBinary) return false;
-			}
 			platform.publishWire(topic, event, data, codec, { compress }, RELAY_RECEIVE_T, seq);
 			return true;
 		},

@@ -103,7 +103,7 @@ describeUWS('codec failure containment between real workers', () => {
 				expect(frames.map(marker)).toEqual([0, 1, 2]);
 				if (client === origin) expect(frames.every(frame => !frame.binary)).toBe(true);
 				else if (client === healthy && kind === 'stateful') expect(frames.every(frame => frame.binary)).toBe(true);
-				else expect(frames.slice(1).every(frame => !frame.binary)).toBe(true);
+				else expect(frames.map(frame => frame.binary)).toEqual([true, false, false]);
 			}
 			expect((await command(broken, 'whoami', 'whoami')).threadId).toBe(receiverThread);
 			// A fresh connection can still use a valid encode after peers degraded.
@@ -113,19 +113,24 @@ describeUWS('codec failure containment between real workers', () => {
 			await command(origin, 'publish', 'published', { topic, capability, marker: 3, fault: false });
 			await until(() => updates(fresh, topic).some(frame => marker(frame) === 3), 'fresh connection binary');
 			expect(updates(fresh, topic)[0].binary).toBe(true);
+			// Only a per-connection stateful encode can leave codec state out of
+			// step, so only that connection stays on JSON; every other failure
+			// was this frame's alone and the next value is binary again.
 			for (const client of [healthy, broken]) {
-				await until(() => updates(client, topic).some(frame => marker(frame) === 3), 'poison remains effective');
-				if (client === broken || kind !== 'stateful') expect(updates(client, topic).at(-1).binary).toBe(false);
+				await until(() => updates(client, topic).some(frame => marker(frame) === 3), 'next value after the failures');
+				expect(updates(client, topic).at(-1).binary).toBe(!(client === broken && kind === 'stateful'));
 			}
 		}
 		// One event per failed relayed frame, naming the codec and the failure
-		// kind and counting the connections it degraded; never the codec error.
+		// kind and counting the connections that received JSON instead; never
+		// the codec error. A stateless or baseline codec fails on both faulty
+		// frames; a stateful one only until its broken connection is poisoned.
 		const diagnostics = server.output().split('\n')
 			.filter(line => line.includes('"event":"relay.codec.failed"'))
 			.map(line => JSON.parse(line.slice(line.indexOf('{'))).attributes);
 		const expected = [];
 		for (const kind of ['stateless', 'stateful', 'baseline', 'shared']) for (const failure of ['throw', 'invalid']) {
-			expected.push({
+			const event = {
 				errorId: 'ADAPTER-ERR-RELAY-CODEC-FAILED',
 				failure: failure === 'throw' ? 'encode-threw' : 'invalid-payload',
 				capability: 'relay.' + kind + '.' + failure + ':1',
@@ -133,7 +138,9 @@ describeUWS('codec failure containment between real workers', () => {
 				// A stateful codec fails only for the connection whose state is
 				// unhealthy; the others fail for every capable subscriber at once.
 				connections: kind === 'stateful' ? 1 : 2
-			});
+			};
+			expected.push(event);
+			if (kind !== 'stateful') expected.push(event);
 		}
 		expect(diagnostics).toEqual(expected);
 		expect(server.output()).not.toContain('private payload must not be logged');
@@ -191,13 +198,17 @@ describeUWS('codec failure containment on the createTestServer relay receive', (
 		relayed({ marker: 2, fault: true });
 		await until(() => updates().length === 3, 'contained delivery');
 		expect(updates().slice(1).map(frame => [frame.binary, frame.value.data?.marker])).toEqual([[false, 1], [false, 2]]);
-		// One event: the second frame finds every capable subscriber on JSON
-		// already and never calls the codec.
-		expect(events).toEqual([expect.objectContaining({
+		// A stateless codec keeps no state to fall out of step: each failing
+		// frame is reported, and the next good value is binary again.
+		const report = expect.objectContaining({
 			errorId: 'ADAPTER-ERR-RELAY-CODEC-FAILED',
 			failure: failure === 'throw' ? 'encode-threw' : 'invalid-payload',
 			capability,
 			connections: 1
-		})]);
+		});
+		expect(events).toEqual([report, report]);
+		relayed({ marker: 3, fault: false });
+		await until(() => updates().length === 4, 'binary after the failures');
+		expect(updates()[3].binary).toBe(true);
 	});
 });

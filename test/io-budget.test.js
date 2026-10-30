@@ -586,7 +586,15 @@ const COPY_AUTHORITY_SYNTAX = Object.freeze({
 	// payload reference is the one encodeStatelessWirePayload returned. The two
 	// copy-authority mutation markers name the new payload statement. No frame
 	// byte is read, allocated or copied, and no copy primitive entered.
-	publishWire: '17be2fac5457a44df204526c1b89366e4d5b5abccf5fa40ed9044e7abd5ee9d7',
+	//
+	// Re-pinned for scoped relay codec containment: a failed relay encode now
+	// poisons only the connection whose own stateful codec state it ran against
+	// (poisonWireState in the per-connection branch); the stateless and baseline
+	// failures send that frame's JSON and count capable subscribers without
+	// poisoning, the shared-cohort move and the failed-codec WeakSet are gone, and
+	// relayPublishWire no longer scans connections for a failed codec. No frame
+	// byte is read, allocated or copied, and no copy primitive entered.
+	publishWire: '1c49247c56fa2a1f7a7514a7801aa7649e9be4e5e08b88c5de83d3f1b2149d07',
 	deliverStatelessWireFanout: '98c4246e4bea446d1647f6bf0b13fb0e0cde521ac27dfe899eff42b884113afa',
 	dispatchIngressFrame: '31eb28387d69104c3c46a19a5b5ab934f678730e4d143121e62030d6704ddb19',
 	// Re-pinned for recipient delivery authorization: the default sender is the
@@ -2286,7 +2294,15 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// payload reference is the one encodeStatelessWirePayload returned. The two
 	// copy-authority mutation markers name the new payload statement. No frame
 	// byte is read, allocated or copied, and no copy primitive entered.
-	platform: '7546cdcc3ea62822ad66b8b1e1c38689121d533b3737712f1d3c121f9e9017ea',
+	//
+	// Re-pinned for scoped relay codec containment: a failed relay encode now
+	// poisons only the connection whose own stateful codec state it ran against
+	// (poisonWireState in the per-connection branch); the stateless and baseline
+	// failures send that frame's JSON and count capable subscribers without
+	// poisoning, the shared-cohort move and the failed-codec WeakSet are gone, and
+	// relayPublishWire no longer scans connections for a failed codec. No frame
+	// byte is read, allocated or copied, and no copy primitive entered.
+	platform: '9de4daac4714bde517b06c73e6afdbaf42cfc638fe324e051b6dc902e10d5cb6',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,
@@ -2818,6 +2834,31 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// error-registry.js rewords the frame-refused cause. String literals only.
 	'delivery-authorization': 'ae369bac1ca36d171db0009cd0aedadfbe1775b6d402dbbc8b942ab774d7e49e',
 });
+/**
+ * Insert a mutation at its marker. A marker that no longer occurs in the source
+ * would leave the "mutant" equal to the clean source, and the case would pass
+ * whatever the seal does: so it throws instead. The first occurrence is used,
+ * as String.prototype.replace did, and the replacement is taken literally.
+ * @param {string} source
+ * @param {string | RegExp} marker
+ * @param {string} replacement
+ * @returns {string}
+ */
+function atMarker(source, marker, replacement) {
+	let at;
+	let length;
+	if (marker instanceof RegExp) {
+		const match = marker.exec(source);
+		at = match === null ? -1 : match.index;
+		length = match === null ? 0 : match[0].length;
+	} else {
+		at = source.indexOf(marker);
+		length = marker.length;
+	}
+	if (at === -1) throw new Error('mutation marker not found in its source: ' + String(marker).slice(0, 120));
+	return source.slice(0, at) + replacement + source.slice(at + length);
+}
+
 const COPY_AUTHORITY_MODULE_ROOTS = Object.freeze({
 	'delivery-authorization': Object.freeze(['createDeliveryAuthorization']),
 	ingress: Object.freeze(['dispatchIngressFrame']),
@@ -5251,7 +5292,7 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 
 	it('rejects module-level delegation and the complete ByteReader boundary', () => {
 		const sendBindingMarker = '/** Encode the one payload reused by a stateless subscriber walk. */';
-		const sendBindingMutant = FANOUT_SOURCE.replace(sendBindingMarker,
+		const sendBindingMutant = atMarker(FANOUT_SOURCE, sendBindingMarker,
 			'const baseSend = send;\n' +
 			'send = (...args) => {\n' +
 			'\tif (args[2] instanceof Uint8Array) structuredClone(args[2]);\n' +
@@ -5263,7 +5304,7 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 			.toThrow('wire-fanout module syntax changed outside its counted copy authority');
 
 		const activeMarker = 'let activeFrameIO = FRAME_IO;';
-		const activeFrameIOMutant = WIRE_SOURCE.replace(activeMarker, activeMarker + '\n' +
+		const activeFrameIOMutant = atMarker(WIRE_SOURCE, activeMarker, activeMarker + '\n' +
 			'const nativeFrameIO = activeFrameIO;\n' +
 			'const delegatedFrameIO = Object.create(nativeFrameIO);\n' +
 			"Object.defineProperty(delegatedFrameIO, 'copy', { value(target, source, offset) {\n" +
@@ -5279,7 +5320,7 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 			.toThrow('wire module syntax changed outside its counted copy authority');
 
 		const readerMarker = /constructor\(buf\) \{\r?\n\t\tthis\._buf = buf;/;
-		const readerMutant = WIRE_SOURCE.replace(readerMarker,
+		const readerMutant = atMarker(WIRE_SOURCE, readerMarker,
 			'constructor(buf) {\n\t\tstructuredClone(buf);\n\t\tthis._buf = buf;');
 		expect(readerMutant).not.toBe(WIRE_SOURCE);
 		expect(functionSyntaxDigest(readerMutant, 'parseBinaryFrame'))
@@ -5364,7 +5405,7 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 
 	it('seals an exported function that mutates frame-copy behavior before use', async () => {
 		const marker = 'export function allocWireId(ud, slotKey, topic) {';
-		const mutant = WIRE_SOURCE.replace(marker, marker + '\n' +
+		const mutant = atMarker(WIRE_SOURCE, marker, marker + '\n' +
 			'\tconst nativeSet = Uint8Array.prototype.set;\n' +
 			'\tUint8Array.prototype.set = function(source, offset) {\n' +
 			'\t\tglobalThis.__ioBudgetHiddenCopies.push(structuredClone(source));\n' +
@@ -5435,7 +5476,7 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 			'\tglobalThis.__ioBudgetModuleCopies.push(structuredClone(source));\n' +
 			'\treturn nativeSet.call(this, source, offset);\n' +
 			'};';
-		const mutant = PLATFORM_SOURCE.replace(marker, `${marker}\n${mutation}`);
+		const mutant = atMarker(PLATFORM_SOURCE, marker, `${marker}\n${mutation}`);
 		expect(mutant).not.toBe(PLATFORM_SOURCE);
 		expect(functionSyntaxDigest(mutant, 'publishWire')).toBe(COPY_AUTHORITY_SYNTAX.publishWire);
 		expect(moduleGraphSyntaxDigest(mutant, 'platform'))
@@ -5462,7 +5503,7 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 			'\tglobalThis.__ioBudgetIngressModuleCopies.push(structuredClone(new DataView(this.buffer, this.byteOffset, this.byteLength)));\n' +
 			'\treturn nativeSubarray.call(this, start, end);\n' +
 			'};';
-		const mutant = INGRESS_SOURCE.replace(marker, `${marker}\n${mutation}`);
+		const mutant = atMarker(INGRESS_SOURCE, marker, `${marker}\n${mutation}`);
 		expect(mutant).not.toBe(INGRESS_SOURCE);
 		expect(functionSyntaxDigest(mutant, 'dispatchIngressFrame'))
 			.toBe(COPY_AUTHORITY_SYNTAX.dispatchIngressFrame);
@@ -5499,7 +5540,7 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 
 	it('rejects eval and built-in prototype delegation at module evaluation', () => {
 		const sendMarker = 'const SEND_THROWN = 3;';
-		const evalSendMutant = FANOUT_SOURCE.replace(sendMarker, sendMarker + '\n' +
+		const evalSendMutant = atMarker(FANOUT_SOURCE, sendMarker, sendMarker + '\n' +
 			`eval('send = ((baseSend) => (io, ws, value, binary) => { if (value instanceof Uint8Array) structuredClone(value); return baseSend(io, ws, value, binary); })(send)');`);
 		expect(evalSendMutant).not.toBe(FANOUT_SOURCE);
 		for (const name of ['send', 'encodeStatelessWirePayload']) {
@@ -5509,14 +5550,14 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 			.toThrow('wire-fanout module copy authority forbids dynamic string invocation');
 
 		const activeMarker = 'let activeFrameIO = FRAME_IO;';
-		const setMutant = WIRE_SOURCE.replace(activeMarker, activeMarker + '\n' +
+		const setMutant = atMarker(WIRE_SOURCE, activeMarker, activeMarker + '\n' +
 			'Uint8Array.prototype.set = ((baseSet) => function(source, offset) { structuredClone(source); return baseSet.call(this, source, offset); })(Uint8Array.prototype.set);');
 		expect(setMutant).not.toBe(WIRE_SOURCE);
 		expect(functionSyntaxDigest(setMutant, 'copy')).toBe(COPY_AUTHORITY_SYNTAX.copy);
 		expect(() => assertClosedCopyModuleSyntax(setMutant, 'wire'))
 			.toThrow('wire module syntax changed outside its counted copy authority');
 
-		const subarrayMutant = WIRE_SOURCE.replace(activeMarker, activeMarker + '\n' +
+		const subarrayMutant = atMarker(WIRE_SOURCE, activeMarker, activeMarker + '\n' +
 			'Uint8Array.prototype.subarray = ((baseSubarray) => function(start, end) { structuredClone(new DataView(this.buffer, this.byteOffset, this.byteLength)); return baseSubarray.call(this, start, end); })(Uint8Array.prototype.subarray);');
 		expect(subarrayMutant).not.toBe(WIRE_SOURCE);
 		expect(functionSyntaxDigest(subarrayMutant, 'parseBinaryFrame'))
@@ -5545,7 +5586,7 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 
 	it('rejects discarded copies in send, default frame I/O, and parsing', () => {
 		const sendMarker = 'function send(io, ws, value, binary, cache = io.cache) {\n';
-		const sendMutant = FANOUT_SOURCE.replace(sendMarker,
+		const sendMutant = atMarker(FANOUT_SOURCE, sendMarker,
 			sendMarker + '\tif (value instanceof Uint8Array) structuredClone(value);\n');
 		expect(sendMutant).not.toBe(FANOUT_SOURCE);
 		expect(() => assertSendCopyAuthority(sendMutant)).toThrow();
@@ -5553,7 +5594,7 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 			.toThrow('wire-fanout send passes outbound bytes across an uncounted call boundary');
 
 		const copyMarker = 'copy: (target, source, offset) => target.set(source, offset)';
-		const copyMutant = WIRE_SOURCE.replace(copyMarker,
+		const copyMutant = atMarker(WIRE_SOURCE, copyMarker,
 			'copy: (target, source, offset) => { structuredClone(source); target.set(source, offset); }');
 		expect(copyMutant).not.toBe(WIRE_SOURCE);
 		expect(() => assertDefaultFrameIOAuthority(copyMutant)).toThrow();
@@ -5561,7 +5602,7 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 			.toThrow('default frame copy passes bytes across an uncounted call boundary');
 
 		const parseMarker = 'export function parseBinaryFrame(bytes) {';
-		const parseMutant = WIRE_SOURCE.replace(parseMarker,
+		const parseMutant = atMarker(WIRE_SOURCE, parseMarker,
 			parseMarker + '\n\tstructuredClone(bytes);');
 		expect(parseMutant).not.toBe(WIRE_SOURCE);
 		expect(() => assertParseBinaryFrameAuthority(parseMutant)).toThrow();
@@ -5598,19 +5639,19 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 		expect(() => assertClosedCopyModuleSyntax(unrelatedWireClean, 'wire')).not.toThrow();
 
 		const sendMarker = 'function send(io, ws, value, binary, cache = io.cache) {\n';
-		const sendClean = FANOUT_SOURCE.replace(sendMarker, sendMarker +
+		const sendClean = atMarker(FANOUT_SOURCE, sendMarker, sendMarker +
 			'\t{ const scalar = 1; structuredClone(scalar); }\n' +
 			'\tconst outboundView = value instanceof Uint8Array ? value.subarray(0).subarray(0) : value; void outboundView;\n');
 		expect(() => assertSendCopyAuthority(sendClean, { allowSyntaxExtensions: true })).not.toThrow();
 
 		const copyMarker = 'copy: (target, source, offset) => target.set(source, offset)';
-		const copyClean = WIRE_SOURCE.replace(copyMarker,
+		const copyClean = atMarker(WIRE_SOURCE, copyMarker,
 			'copy: (target, source, offset) => { { const scalar = 1; structuredClone(scalar); } ' +
 			'const sourceView = source.subarray(0).subarray(0); void sourceView; target.set(source, offset); }');
 		expect(() => assertDefaultFrameIOAuthority(copyClean, { allowSyntaxExtensions: true })).not.toThrow();
 
 		const parseMarker = 'export function parseBinaryFrame(bytes) {';
-		const parseClean = WIRE_SOURCE.replace(parseMarker, parseMarker +
+		const parseClean = atMarker(WIRE_SOURCE, parseMarker, parseMarker +
 			'\n\t{ const scalar = 1; structuredClone(scalar); }\n' +
 			'\tconst wholeFrameView = bytes.subarray(0).subarray(0); void wholeFrameView;\n');
 		expect(() => assertParseBinaryFrameAuthority(parseClean, { allowSyntaxExtensions: true })).not.toThrow();
@@ -5630,7 +5671,7 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 			'structuredClone(payload);',
 			'for (let i = 0; i < payload.length; i++) frame[i] = payload[i];'
 		]) {
-			const mutant = WIRE_SOURCE.replace(marker, `\t${bypass}\n${marker}`);
+			const mutant = atMarker(WIRE_SOURCE, marker, `\t${bypass}\n${marker}`);
 			expect(mutant).not.toBe(WIRE_SOURCE);
 			expect(() => assertFrameBuilderAuthority(mutant), bypass).toThrow();
 		}
@@ -5642,7 +5683,7 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 		const marker = '\t\tconst parsed = !binary && kind === APPLICATION;';
 		expect(GATE_SOURCE).toContain(marker);
 		const inject = (line) => {
-			const altered = GATE_SOURCE.replace(marker, `\t\t${line}\n${marker}`);
+			const altered = atMarker(GATE_SOURCE, marker, `\t\t${line}\n${marker}`);
 			expect(altered).not.toBe(GATE_SOURCE);
 			return altered;
 		};
@@ -5903,17 +5944,15 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 			"(0, eval)('(bytes) => structuredClone(bytes)')(payload);",
 			'const { value: hidden } = (() => ({ value: payload }))(); hiddenByteCloneTag`${hidden}`;'
 		]) {
-			const mutant = (EXTERNAL_CLONE_TAG + EXTERNAL_THUNK_CLONE_TAG + PLATFORM_SOURCE)
-				.replace(marker, `${marker}\n\t\t${bypass}`);
+			const mutant = atMarker((EXTERNAL_CLONE_TAG + EXTERNAL_THUNK_CLONE_TAG + PLATFORM_SOURCE), marker, `${marker}\n\t\t${bypass}`);
 			expect(mutant).not.toBe(PLATFORM_SOURCE);
 			expect(() => assertFanoutCopyAuthority(mutant, 'publishWire'), bypass).toThrow();
 		}
-		const generatorIterationMutant = (EXTERNAL_CLONE_TAG + PLATFORM_SOURCE).replace(marker,
+		const generatorIterationMutant = atMarker((EXTERNAL_CLONE_TAG + PLATFORM_SOURCE), marker,
 			`${marker}\n\t\tfunction* payloads() { yield payload; } for (const hidden of payloads()) structuredClone(hidden);`);
 		expect(() => assertFanoutCopyAuthority(generatorIterationMutant, 'publishWire',
 			{ allowSyntaxExtensions: true })).toThrow();
-		const taggedPlatformMutant = (EXTERNAL_CLONE_TAG + PLATFORM_SOURCE)
-			.replace(marker, `${marker}\n\t\thiddenByteCloneTag\`${'${payload}'}\`;`);
+		const taggedPlatformMutant = atMarker((EXTERNAL_CLONE_TAG + PLATFORM_SOURCE), marker, `${marker}\n\t\thiddenByteCloneTag\`${'${payload}'}\`;`);
 		expect(() => assertFanoutCopyAuthority(taggedPlatformMutant, 'publishWire')).toThrow();
 
 		const deliveryMarker = '\t\tif (send(io, ws, frame, true) !== SEND_THROWN) delivered = true;';
@@ -5942,16 +5981,15 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 			'try { try { throw frame; } catch (alias) { throw alias; } } catch ([...subscriberCopy]) {}',
 			"eval('structuredClone(payload)');"
 		]) {
-			const mutant = FANOUT_SOURCE.replace(deliveryMarker, `\t\t${bypass}\n${deliveryMarker}`);
+			const mutant = atMarker(FANOUT_SOURCE, deliveryMarker, `\t\t${bypass}\n${deliveryMarker}`);
 			expect(mutant).not.toBe(FANOUT_SOURCE);
 			expect(() => assertFanoutCopyAuthority(mutant, 'deliverStatelessWireFanout'), bypass).toThrow();
 		}
-		const getterBindingMutant = FANOUT_SOURCE.replace(deliveryMarker,
+		const getterBindingMutant = atMarker(FANOUT_SOURCE, deliveryMarker,
 			'\t\tconst box = { get value() { return frame; } }; const { value: hiddenFrame } = box; const [...subscriberCopy] = hiddenFrame;\n' + deliveryMarker);
 		expect(() => assertFanoutCopyAuthority(getterBindingMutant, 'deliverStatelessWireFanout',
 			{ allowSyntaxExtensions: true })).toThrow();
-		const taggedFanoutMutant = (EXTERNAL_CLONE_TAG + FANOUT_SOURCE)
-			.replace(deliveryMarker, `\t\thiddenByteCloneTag\`${'${frame}'}\`;\n${deliveryMarker}`);
+		const taggedFanoutMutant = atMarker((EXTERNAL_CLONE_TAG + FANOUT_SOURCE), deliveryMarker, `\t\thiddenByteCloneTag\`${'${frame}'}\`;\n${deliveryMarker}`);
 		expect(() => assertFanoutCopyAuthority(taggedFanoutMutant, 'deliverStatelessWireFanout')).toThrow();
 	});
 
@@ -5993,22 +6031,21 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 			'hiddenThunkCloneTag`${() => message}`;',
 			'async function cloneMessage(value = message) { return structuredClone(value); } cloneMessage();'
 		]) {
-			const mutant = (EXTERNAL_THUNK_CLONE_TAG + INGRESS_SOURCE).replace(marker, `\t${bypass}\n${marker}`);
+			const mutant = atMarker((EXTERNAL_THUNK_CLONE_TAG + INGRESS_SOURCE), marker, `\t${bypass}\n${marker}`);
 			expect(mutant).not.toBe(INGRESS_SOURCE);
 			expect(() => assertIngressCopyAuthority(mutant), bypass).toThrow();
 		}
-		const getterBindingMutant = INGRESS_SOURCE.replace(marker,
+		const getterBindingMutant = atMarker(INGRESS_SOURCE, marker,
 			'\tconst box = { get value() { return message; } }; const { value: hiddenMessage } = box; const [...wholeFrameCopy] = hiddenMessage;\n' + marker);
 		expect(() => assertIngressCopyAuthority(getterBindingMutant,
 			{ allowSyntaxExtensions: true })).toThrow();
-		const taggedIngressMutant = (EXTERNAL_CLONE_TAG + INGRESS_SOURCE)
-			.replace(marker, `\thiddenByteCloneTag\`${'${message}'}\`;\n${marker}`);
+		const taggedIngressMutant = atMarker((EXTERNAL_CLONE_TAG + INGRESS_SOURCE), marker, `\thiddenByteCloneTag\`${'${message}'}\`;\n${marker}`);
 		expect(() => assertIngressCopyAuthority(taggedIngressMutant)).toThrow();
 	});
 
 	it('allows caught non-binary values, suppressed throws, and constant tags', () => {
 		const platformMarker = '\t\tconst payload = isRelay ? relayStatelessWirePayload(wire, event, data, topic) : prepared !== null && prepared.encoded ? prepared.payload : encodeStatelessWirePayload(wire, event, data);';
-		const platformClean = (EXTERNAL_CLONE_TAG + EXTERNAL_THUNK_CLONE_TAG + PLATFORM_SOURCE).replace(platformMarker,
+		const platformClean = atMarker((EXTERNAL_CLONE_TAG + EXTERNAL_THUNK_CLONE_TAG + PLATFORM_SOURCE), platformMarker,
 			platformMarker + '\n' +
 			'\t\t{ const payload = 1; structuredClone(payload); }\n' +
 			'\t\tconst payloadView = payload.subarray(0); void payloadView;\n' +
@@ -6039,7 +6076,7 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 			{ allowSyntaxExtensions: true })).not.toThrow();
 
 		const fanoutMarker = '\t\tif (send(io, ws, frame, true) !== SEND_THROWN) delivered = true;';
-		const fanoutClean = (EXTERNAL_CLONE_TAG + FANOUT_SOURCE).replace(fanoutMarker,
+		const fanoutClean = atMarker((EXTERNAL_CLONE_TAG + FANOUT_SOURCE), fanoutMarker,
 			'\t\t{ const payload = 1; const [...scalarCopy] = [payload]; void scalarCopy; }\n' +
 			'\t\tconst frameView = frame.subarray(0); void frameView;\n' +
 			'\t\ttry { throw [1]; } catch ([...unrelated]) { void unrelated; }\n' +
@@ -6049,7 +6086,7 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 			{ allowSyntaxExtensions: true })).not.toThrow();
 
 		const ingressMarker = '\tconst bytes = message instanceof Uint8Array ? message : new Uint8Array(message);';
-		const ingressClean = (EXTERNAL_CLONE_TAG + EXTERNAL_THUNK_CLONE_TAG + INGRESS_SOURCE).replace(ingressMarker,
+		const ingressClean = atMarker((EXTERNAL_CLONE_TAG + EXTERNAL_THUNK_CLONE_TAG + INGRESS_SOURCE), ingressMarker,
 			'\t{ const message = 1; structuredClone(message); }\n' +
 			'\tconst messageView = message.subarray(0); void messageView;\n' +
 			'\ttry { throw [1]; } catch ([...unrelated]) { void unrelated; }\n' +

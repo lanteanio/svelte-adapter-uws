@@ -55,14 +55,14 @@ import { emitOperationalEvent } from '../diagnostic.js';
 // subscribers, and no application caller is on the stack to receive a codec
 // exception: it would escape into the relay dispatch and take the worker down.
 // The receive half therefore contains the codec: a throw or a non-Uint8Array
-// result is recorded and answered with this marker, the affected connections
-// get the JSON envelope and keep the capability poisoned until reconnect, and
-// the codec is remembered so a later relay skips the walk when every capable
-// subscriber is already on JSON. Containment is decided before anything is
-// sent, so no recipient of the walk receives the frame twice.
+// result is recorded and answered with this marker, and the affected
+// connections get this frame's JSON envelope. Only an encode against a
+// connection's own codec state also poisons that connection's capability until
+// reconnect, because that encode may have advanced the state for a frame the
+// client never decodes. A stateless or baseline encode keeps no state to fall
+// out of step, so the next frame is encoded again. Containment is decided
+// before anything is sent, so no recipient receives the frame twice.
 const RELAY_CODEC_FAILED = Symbol('adapter-uws.relay-codec-failed');
-/** @type {WeakSet<object>} */
-const failedRelayCodecs = new WeakSet();
 
 /**
  * One relay-receive encode. An undefined state calls the stateless arity.
@@ -77,26 +77,14 @@ function encodeRelayWirePayload(wire, event, data, state, report) {
 	} catch {
 		report.failure = 'encode-threw';
 	}
-	failedRelayCodecs.add(wire);
 	return RELAY_CODEC_FAILED;
 }
 
 /**
- * Poison the capability, and move any shared cohort the connection holds for it to JSON.
- * @param {any} ws @param {any} ud @param {string} capability
- */
-function poisonRelayWireState(ws, ud, capability) {
-	poisonWireState(ws, ud, capability);
-	const subscriptions = ud[WS_SUBSCRIPTIONS];
-	if (subscriptions) for (const topic of subscriptions) {
-		if (sharedTopics.get(topic) === capability) joinSharedCohort(ws, ud, topic, capability);
-	}
-}
-
-/**
  * The stateless relay-receive encode. A failure is contained before anything
- * is sent: every capable subscriber of the topic moves to JSON and the frame
- * takes the declined path (null).
+ * is sent: the frame takes the declined path (null), so every subscriber gets
+ * its JSON envelope, and the next frame is encoded again. The count of capable
+ * subscribers that received JSON instead is taken only on failure.
  * @param {any} wire @param {string} event @param {unknown} data @param {string} topic
  * @returns {Uint8Array | null | undefined}
  */
@@ -107,10 +95,7 @@ function relayStatelessWirePayload(wire, event, data, topic) {
 	for (const ws of wsConnections) {
 		let ud;
 		try { ud = ws.getUserData(); } catch { continue; }
-		if (ud[WS_SUBSCRIPTIONS]?.has(topic) && ud[WS_CAPS]?.has(wire.capability) && !wireStatePoisoned(ud, wire.capability)) {
-			poisonRelayWireState(ws, ud, wire.capability);
-			report.connections++;
-		}
+		if (ud[WS_SUBSCRIPTIONS]?.has(topic) && ud[WS_CAPS]?.has(wire.capability) && !wireStatePoisoned(ud, wire.capability)) report.connections++;
 	}
 	reportRelayCodecFailure(wire, topic, report);
 	return null;
@@ -636,7 +621,8 @@ export const platform = {
 							sharedEncoded = true;
 						}
 						if (sharedPayload === RELAY_CODEC_FAILED) {
-							poisonRelayWireState(ws, ud, wire.capability);
+							// A baseline encode keeps no per-connection state: JSON for
+							// this frame only.
 							/** @type {{ connections: number }} */ (relayReport).connections++;
 							try { deliveryAuthorization.send(ws, envelope, false, compress, null, envelopeCache); } catch { counters.closedWsAborts++; }
 							continue;
@@ -663,7 +649,7 @@ export const platform = {
 						// with the schema version that state negotiated.
 						const payload = relayReport !== null ? encodeRelayWirePayload(wire, event, data, state, relayReport) : wire.encode(event, data, state);
 						if (payload === RELAY_CODEC_FAILED) {
-							poisonRelayWireState(ws, ud, wire.capability);
+							poisonWireState(ws, ud, wire.capability);
 							/** @type {{ connections: number }} */ (relayReport).connections++;
 							try { deliveryAuthorization.send(ws, envelope, false, compress, null, envelopeCache); } catch { counters.closedWsAborts++; }
 							continue;
@@ -3178,21 +3164,6 @@ export function relayPublishWire(topic, event, data, capability, seq, compress) 
 	const codec = getWireCodec(capability);
 	if (!codec) return false;
 	if (!capCounts.has(capability)) return false;
-	// A codec that already failed here walks only while some subscriber of the
-	// topic could still take its binary form; otherwise the single JSON fan-out
-	// serves everyone without calling the codec again.
-	if (failedRelayCodecs.has(codec)) {
-		let needsBinary = false;
-		for (const ws of wsConnections) {
-			let ud;
-			try { ud = ws.getUserData(); } catch { continue; }
-			if (ud[WS_SUBSCRIPTIONS]?.has(topic) && ud[WS_CAPS]?.has(capability) && !wireStatePoisoned(ud, capability)) {
-				needsBinary = true;
-				break;
-			}
-		}
-		if (!needsBinary) return false;
-	}
 	platform.publishWire(topic, event, data, codec, { compress }, RELAY_RECEIVE, seq);
 	return true;
 }

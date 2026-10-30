@@ -821,10 +821,12 @@ are interchangeable at the topic level; a deployment can serve binary and JSON
 subscribers of the same topic simultaneously.
 
 Binary delivery for a capability MAY cease permanently mid-connection. If a
-`wire-id` announce or a stateful binary frame is dropped under backpressure, the
-server can no longer trust that connection's decoder state for that capability, so
-it degrades that capability to JSON for the rest of the connection (it recovers on
-reconnect). Therefore **a client MUST accept the JSON data-event form of any
+`wire-id` announce or a stateful binary frame is dropped under backpressure, or a
+stateful codec fails while encoding against that connection's state, the server
+can no longer trust that connection's decoder state for that capability, so it
+degrades that capability to JSON for the rest of the connection (it recovers on
+reconnect). A server MAY also send any single frame as JSON, for example when a
+stateless codec cannot encode that value. Therefore **a client MUST accept the JSON data-event form of any
 topic at any time, even after it has received `0x03` frames for that topic.** A
 client that treats the first binary frame for a topic as a commitment to binary
 will break.
