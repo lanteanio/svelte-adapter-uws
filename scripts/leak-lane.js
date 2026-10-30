@@ -63,13 +63,13 @@ import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import {
 	MAX_ERROR_RATE, WARMUP_MS, RESETTLE_MS, COOLDOWN_MS, SETTLED_PROBE_ROUNDS,
-	SETTLED_PROBE_TOLERANCE, quantile, retainedBytes, judge, selfCheckVerdict, LEAK_LANE_THRESHOLDS
+	SETTLED_PROBE_TOLERANCE, quantile, retainedBytes, judge, selfCheckVerdict, settleSteady, LEAK_LANE_THRESHOLDS
 } from '../src/runtime/leak-lane-rules.js';
 export {
 	MIN_R_SQUARED, MAX_ERROR_RATE, MAX_P95_CREEP, RSS_TOLERANCE_BYTES, RSS_MIN_SLOPE_BYTES,
 	MAX_RETAINED_GROWTH, RETAINED_TOLERANCE_BYTES, WARMUP_MS, RESETTLE_MS, COOLDOWN_MS,
-	SETTLED_PROBE_ROUNDS, SETTLED_PROBE_TOLERANCE, quantile, retainedBytes, judge, selfCheckVerdict,
-	LEAK_LANE_THRESHOLDS
+	SETTLED_PROBE_ROUNDS, SETTLED_PROBE_TOLERANCE, SETTLE_TREND_ROUNDS, SETTLE_BAND_BYTES, SETTLE_BAND_SHARE,
+	quantile, retainedBytes, judge, selfCheckVerdict, settleSteady, LEAK_LANE_THRESHOLDS
 } from '../src/runtime/leak-lane-rules.js';
 import { buildFixtureOnce } from '../test/helpers/fixture-build.js';
 import { FIXTURE_VARIANTS } from '../test/fixture/variants.js';
@@ -409,9 +409,8 @@ async function runScenario(name, { minutes }) {
 		// reading to stop falling therefore reports "settled" at the exact
 		// instant the climb begins, and the window opens on the most
 		// leak-shaped stretch a healthy process ever produces. Stability here
-		// means a run of rounds inside a band, not one round that failed to
-		// fall - see the run length below, which is calibrated against this
-		// server's own plateaus.
+		// means no trend across a run of rounds, not one round that failed to
+		// fall - see settleSteady below.
 		//
 		// The collection is also the retention gate's baseline: forced until two
 		// readings agree. No cooldown before it, unlike the final reading - the
@@ -419,30 +418,18 @@ async function runScenario(name, { minutes }) {
 		const baseline = await settledProbe(port, probeAgent);
 		nextIndex =(await driveAtRate({ ms: RESETTLE_MS, ratePerSecond, drive, startIndex: nextIndex })).nextIndex;
 		let settled = false;
-		let previous = null;
-		let stableRounds = 0;
 		/** Every settle reading, kept in the record: a false alarm is unarguable with them and guesswork without. */
 		const settleReadings = [];
 		for (let round = 0; round < 30; round++) {
 			nextIndex = (await driveAtRate({ ms: 4000, ratePerSecond, drive, startIndex: nextIndex })).nextIndex;
 			const { rss } = await probe(port, 'mem', probeAgent);
 			settleReadings.push(rss);
-			if (previous !== null) {
-				// Relative band with an absolute floor: a 400 MiB working set
-				// wobbling by 3 MiB is as settled as a 100 MiB one wobbling by 1.
-				const band = Math.max(2 * 1048576, previous * 0.01);
-				stableRounds = Math.abs(rss - previous) <= band ? stableRounds + 1 : 0;
-				// EIGHT consecutive rounds - half a minute of not moving. A plateau is not
-				// a resting point on this server: it holds one for thirty to sixty
-				// seconds, jumps twenty to forty MiB, and holds again. Two rounds
-				// inside the band was satisfied by the middle of a plateau, and so
-				// was three - both opened the window just before the next step,
-				// which the fit then read as a leak at r-squared 0.6. The
-				// stability requirement has to outlast the plateaus it must not
-				// be fooled by.
-				if (stableRounds >= 8) { settled = true; break; }
-			}
-			previous = rss;
+			// Steady means no trend over the trailing eight rounds, half a minute:
+			// longer than the plateaus a step-wise working set holds between
+			// jumps, so the window never opens just before the next step, and a
+			// trend rather than adjacent deltas, so collections that drop more
+			// than the band every few rounds do not read as never settling.
+			if (settleSteady(settleReadings)) { settled = true; break; }
 		}
 
 		// WINDOW. Sample every 2s while the same workload continues.

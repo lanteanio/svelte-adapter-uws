@@ -28,6 +28,36 @@ export const COOLDOWN_MS = 3000;
 export const SETTLED_PROBE_ROUNDS = 8;
 /** Two consecutive settled readings agreeing within this share are one reading. */
 export const SETTLED_PROBE_TOLERANCE = 0.02;
+/** Settle rounds the trend is fitted over. */
+export const SETTLE_TREND_ROUNDS = 8;
+/** Trend across the settle window that still counts as not moving: the larger of these. */
+export const SETTLE_BAND_BYTES = 2 * 1024 * 1024;
+export const SETTLE_BAND_SHARE = 0.01;
+
+/**
+ * Whether the resident set has stopped trending: the trailing
+ * SETTLE_TREND_ROUNDS readings fit a line whose rise across them is within
+ * max(SETTLE_BAND_BYTES, SETTLE_BAND_SHARE of their mean) and whose r-squared
+ * is below MIN_R_SQUARED, the same least-squares fit the window verdict uses.
+ *
+ * A trend, not adjacent deltas: unforced collections can return more than the
+ * band every few rounds, a sawtooth with no slope, which is the working set
+ * the settle phase waits for. A climb during settle still fails, as a line
+ * with a positive slope and a high r-squared. Readings that do not move at all
+ * have no variance for a fit to explain and count as steady.
+ *
+ * @param {number[]} readings every settle reading so far, oldest first
+ * @returns {boolean}
+ */
+export function settleSteady(readings) {
+	if (readings.length < SETTLE_TREND_ROUNDS) return false;
+	const window = readings.slice(-SETTLE_TREND_ROUNDS);
+	if (window.every((value) => value === window[0])) return true;
+	const { slope, rSquared } = detectGrowth(window, { warmup: 0, minSamples: SETTLE_TREND_ROUNDS });
+	const mean = window.reduce((sum, value) => sum + value, 0) / window.length;
+	const band = Math.max(SETTLE_BAND_BYTES, mean * SETTLE_BAND_SHARE);
+	return Math.abs(slope * (window.length - 1)) <= band && rSquared < MIN_R_SQUARED;
+}
 
 /**
  * @param {number[]} values

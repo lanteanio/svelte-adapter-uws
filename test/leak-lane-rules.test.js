@@ -13,7 +13,7 @@
 
 import { describe, it, expect } from 'vitest';
 import {
-	judge, selfCheckVerdict, quantile, retainedBytes,
+	judge, selfCheckVerdict, quantile, retainedBytes, settleSteady, SETTLE_TREND_ROUNDS, SETTLE_BAND_BYTES, SETTLE_BAND_SHARE,
 	MIN_R_SQUARED, MAX_ERROR_RATE, MAX_P95_CREEP, RSS_TOLERANCE_BYTES, MAX_RETAINED_GROWTH, RETAINED_TOLERANCE_BYTES
 } from '../scripts/leak-lane.js';
 import { detectGrowth, DEFAULT_MIN_SAMPLES } from '../src/runtime/leak-detect.js';
@@ -303,4 +303,51 @@ describeUWS('the leak probe answers nothing unless it was armed', () => {
 			await server.stop();
 		}
 	}, REAL_BOOT_BUDGET_MS);
+});
+
+describe('the settle phase waits for no trend, not for small steps', () => {
+	/** Every prefix of a settle series at which the rule would open the window. */
+	const settledAt = (series) => series.flatMap((_, i) => (settleSteady(series.slice(0, i + 1)) ? [i + 1] : []));
+
+	// A stationary process whose unforced collections return more than the
+	// band: climbs of 0.2-1.2 MiB per round, then 3-4 MiB back every fifth.
+	const SAWTOOTH = [62.0, 63.2, 63.8, 64.7, 61.9, 63.0, 63.4, 64.6, 65.0, 62.1, 62.9, 64.0, 64.4, 65.3, 62.0,
+		62.6, 63.8, 64.3, 65.4, 62.2, 63.1, 63.6, 64.8, 65.2, 61.8, 62.9, 63.5, 64.6, 65.1, 62.0].map((mb) => mb * MiB);
+	// A leak during settle: 1.5 MiB every round, each step inside the band.
+	const STAIRCASE = Array.from({ length: 30 }, (_, i) => (100 + i * 1.5 + [0, 0.3, -0.2, 0.1][i % 4]) * MiB);
+
+	it('settles a sawtooth with no slope at the first full window', () => {
+		expect(SETTLE_TREND_ROUNDS).toBe(8);
+		expect(settledAt(SAWTOOTH)[0]).toBe(SETTLE_TREND_ROUNDS);
+		// No run of eight adjacent steps inside the band exists in it.
+		let longest = 0;
+		for (let i = 1, run = 0; i < SAWTOOTH.length; i++) {
+			run = Math.abs(SAWTOOTH[i] - SAWTOOTH[i - 1]) <= Math.max(2 * MiB, SAWTOOTH[i - 1] * 0.01) ? run + 1 : 0;
+			longest = Math.max(longest, run);
+		}
+		expect(longest).toBeLessThan(SETTLE_TREND_ROUNDS);
+	});
+
+	it('never settles a staircase climb whose every step is inside the band', () => {
+		expect(STAIRCASE.every((v, i) => i === 0 || Math.abs(v - STAIRCASE[i - 1]) <= 2 * MiB)).toBe(true);
+		expect(settledAt(STAIRCASE)).toEqual([]);
+		// Nor a slow straight climb whose whole trend fits inside the band.
+		expect(settledAt(Array.from({ length: 30 }, (_, i) => (100 + i * 0.25) * MiB))).toEqual([]);
+		// Nor the same climb carrying the sawtooth.
+		expect(settledAt(SAWTOOTH.map((v, i) => v + i * 1.5 * MiB))).toEqual([]);
+	});
+
+	it('needs a full window, counts unmoving readings as steady, and scales the band with the working set', () => {
+		expect(settleSteady(SAWTOOTH.slice(0, SETTLE_TREND_ROUNDS - 1))).toBe(false);
+		expect(settleSteady(Array(SETTLE_TREND_ROUNDS).fill(80 * MiB))).toBe(true);
+		// A plateau that jumps inside the window is a trend, not a resting point.
+		expect(settleSteady([...Array(5).fill(200 * MiB), ...Array(3).fill(230 * MiB)])).toBe(false);
+		// The same noisy 2.4 MiB trend is inside the 1% band of a 400 MiB set
+		// and outside the 2 MiB floor that governs a 100 MiB one.
+		const offsets = [0, 6, -3, 4, -2, 7, 0, 5];
+		expect(SETTLE_BAND_BYTES).toBe(2 * MiB);
+		expect(SETTLE_BAND_SHARE).toBe(0.01);
+		expect(settleSteady(offsets.map((mb) => (400 + mb) * MiB))).toBe(true);
+		expect(settleSteady(offsets.map((mb) => (100 + mb) * MiB))).toBe(false);
+	});
 });
