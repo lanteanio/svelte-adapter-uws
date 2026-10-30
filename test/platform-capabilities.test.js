@@ -199,3 +199,13 @@ it('refuses to generate an optional Platform member as a required capability', (
 		rmSync(temp, { recursive: true, force: true });
 	}
 }, 60000);
+
+it('accepts a forwarding Proxy through its has trap, except for built-in prototype names', () => {
+	const source = { publish() { return 'sent'; } };
+	const forward = new Proxy({}, { has: (_target, name) => name in source, get: (_target, name) => source[name] });
+	expect(() => assertPlatformContract(forward, define({ publish: { kind: 'function', context: 'worker' } }), { context: 'worker' })).not.toThrow();
+	expect(() => assertPlatformContract(forward, define({ batch: { kind: 'function', context: 'worker' } }), { context: 'worker' })).toThrow('batch: missing function');
+	// A has trap that claims everything cannot satisfy a name Object.prototype carries.
+	const claimsAll = new Proxy({}, { has: () => true, get: () => () => {} });
+	expect(() => assertPlatformContract(claimsAll, define({ toString: { kind: 'function', context: 'worker' } }), { context: 'worker' })).toThrow('toString: missing function');
+});
