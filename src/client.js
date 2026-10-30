@@ -475,6 +475,19 @@ export const overloads = {
 };
 
 /**
+ * The latest revocation of the connection: the server closed it with 4403 and
+ * one reason token (PROTOCOL.md section 3.7). The client does not reconnect.
+ * `null` until a revocation arrives.
+ *
+ * @type {import('svelte/store').Readable<import('./client.js').ConnectionRevocation | null>}
+ */
+export const revoked = {
+	subscribe(fn) {
+		return followStore(conn => conn.revoked).subscribe(fn);
+	}
+};
+
+/**
  * Keep the compatibility alias byte-identical to the explicit diagnostic field.
  * This text can come from a browser, intermediary, or remote server and is not
  * a localized application message.
@@ -949,6 +962,14 @@ const ATTEMPT_TIMEOUT_MS = 15_000;
 // at once instead of holding it for a reconnect (PROTOCOL.md section 3.7).
 const LEAVE_CLOSE_CODE = 4410;
 
+// A revocation is a 4403 close whose reason is exactly one token from the
+// registry in PROTOCOL.md section 3.7 (session_revoked, user_banned,
+// tenant_suspended, replaced, policy). The registry is additive, so any
+// token-shaped reason counts and an unknown one is surfaced as it came; a 4403
+// with other text, or none, is a plain refusal.
+const REVOCATION_CLOSE_CODE = 4403;
+const REVOCATION_TOKEN = /^[a-z][a-z0-9_]{0,63}$/;
+
 // Close codes indicating server-side throttling. Reconnect is still attempted
 // but we jump ahead in the backoff curve to avoid hammering a rate-limited server.
 const THROTTLE_CLOSE_CODES = new Set([
@@ -1338,6 +1359,8 @@ function createConnection(options) {
 	const denialsStore = writable(null);
 	/** @type {import('svelte/store').Writable<import('./client.js').MessageOverload | null>} */
 	const overloadsStore = writable(null);
+	/** @type {import('svelte/store').Writable<import('./client.js').ConnectionRevocation | null>} */
+	const revokedStore = writable(null);
 
 	// - Internal flow-control window (client mirror) -----------------------
 	// Off until the server echoes acceptance. While off, every send takes the
@@ -2432,6 +2455,18 @@ function createConnection(options) {
 				// retry loop; ws.close() sends no code and reads here as 1006.
 				if (debug) console.warn('[ws] connection permanently closed by server (code ' + event?.code + ')');
 				terminalClosed = true;
+				if (code === REVOCATION_CLOSE_CODE && REVOCATION_TOKEN.test(reason)) {
+					const revocation = { code, reason };
+					if (debug) console.warn(formatDiagnostic({
+						source: 'svelte-adapter-uws',
+						component: 'client.connection',
+						event: 'client.connection.revoked',
+						severity: 'warn',
+						message: 'The server revoked this connection; the client does not reconnect.',
+						attributes: revocation
+					}));
+					revokedStore.set(revocation);
+				}
 				permaClosedStore.set(true);
 				failureStore.set({ kind: 'ws-close', class: 'TERMINAL', code, ...failureDiagnosticText(reason) });
 				statusStore.set('failed');
@@ -3198,6 +3233,7 @@ function createConnection(options) {
 		status: { subscribe: statusStore.subscribe },
 		denials: { subscribe: denialsStore.subscribe },
 		overloads: { subscribe: overloadsStore.subscribe },
+		revoked: { subscribe: revokedStore.subscribe },
 		failure: { subscribe: failureStore.subscribe },
 		_permaClosed: { subscribe: permaClosedStore.subscribe },
 		_hasUrl: !!url,

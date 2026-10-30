@@ -54,6 +54,14 @@
       "SLOW_CONSUMER": 4
     }
   },
+  "x-close-reasons": {
+    "description": "Close reasons with a registered meaning (PROTOCOL.md section 3.7, appendix C.7), keyed by close code. Additive within a revision.",
+    "4403": {
+      "description": "Revocation: exactly one reason token as the whole close reason. A client surfaces an unknown token as it arrived.",
+      "pattern": "^[a-z][a-z0-9_]{0,63}$",
+      "enum": ["session_revoked", "user_banned", "tenant_suspended", "replaced", "policy"]
+    }
+  },
   "oneOf": [
     { "$ref": "#/$defs/welcome" },
     { "$ref": "#/$defs/hello" },

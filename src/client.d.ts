@@ -287,6 +287,32 @@ export interface MessageOverload {
 export const overloads: Readable<MessageOverload | null>;
 
 /**
+ * Registered reasons a server gives when it revokes a connection. The
+ * registry is additive (PROTOCOL.md section 3.7), so a client may also see a
+ * token it does not know; it arrives as the plain string.
+ */
+export type ConnectionRevocationReason = 'session_revoked' | 'user_banned' | 'tenant_suspended' | 'replaced' | 'policy';
+
+/**
+ * A server-initiated revocation: the server closed the connection with 4403
+ * and one reason token. No free text travels with it; fetch any detail for
+ * the user over HTTP after the close.
+ */
+export interface ConnectionRevocation {
+	code: 4403;
+	reason: ConnectionRevocationReason | (string & {});
+}
+
+/**
+ * The latest revocation of the connection, or `null`. Set when the server
+ * closes with 4403 and a reason token (`ws.end(4403, 'session_revoked')`);
+ * the client does not reconnect, and `failure` reports the close as
+ * `TERMINAL` as for any 4403. With `debug`, the client also logs a
+ * `client.connection.revoked` diagnostic.
+ */
+export const revoked: Readable<ConnectionRevocation | null>;
+
+/**
  * Coarse classification of the cause behind a non-open status transition.
  *
  * - `'TERMINAL'` - server permanently rejected the client (1008, 4401, 4403).
@@ -591,6 +617,9 @@ export interface WSConnection {
 
 	/** Latest established-message overload response. */
 	overloads: Readable<MessageOverload | null>;
+
+	/** The latest revocation of this connection, or `null`. See the top-level `revoked`. */
+	revoked: Readable<ConnectionRevocation | null>;
 
 	/**
 	 * Readable store - cause of the most recent non-open status

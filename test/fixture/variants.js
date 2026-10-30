@@ -280,6 +280,14 @@ export const FIXTURE_VARIANTS = {
 		}
 	},
 
+	// Server-initiated revocation (4403 plus a reason token) for the bundled
+	// client revocation suite.
+	revoke: {
+		out: 'build-revoke',
+		handler: './src/hooks.ws.revoke.js',
+		websocket: { allowedOrigins: '*', upgradeRateLimit: 2000 }
+	},
+
 	// Two cursor trackers with a small per-tick mover bound, for the maxMovers
 	// suite on the built runtime.
 	cursormovers: {

@@ -2185,6 +2185,26 @@ describeUWS('reference server frames conform to the schema', () => {
 // hand-rolled clients it was written for. The codes are discovered from the
 // source rather than listed here, so a new one cannot be added without either
 // registering it or failing this.
+describe('revocation reason registry', () => {
+	it('names the same 4403 reason tokens in the schema, section 3.7, appendix C.7 and the client', () => {
+		const declared = root['x-close-reasons']['4403'];
+		const tokens = declared.enum;
+		expect(tokens).toEqual(['session_revoked', 'user_banned', 'tenant_suspended', 'replaced', 'policy']);
+		const pattern = new RegExp(declared.pattern);
+		for (const token of tokens) expect(pattern.test(token), token).toBe(true);
+		const body = protocol.slice(protocol.indexOf('### 3.7 '), protocol.indexOf('### 3.8 '));
+		const row = protocol.slice(protocol.indexOf('### C.7 ')).split('\n').find((line) => line.startsWith('| `4403` |'));
+		expect(row, 'the C.7 4403 row').toBeTruthy();
+		for (const token of tokens) {
+			expect(body, token).toContain('`' + token + '`');
+			expect(row, token).toContain('`' + token + '`');
+		}
+		// The client tells a token from free text with the schema's own pattern.
+		const client = readFileSync(new URL('../src/client.js', import.meta.url), 'utf8');
+		expect(client).toContain('const REVOCATION_TOKEN = /' + declared.pattern + '/;');
+	});
+});
+
 describe('protocol error code registry', () => {
 	const EMITTERS = ['src/runtime/utils/subscribe-policy.js', 'src/runtime/wire.js'];
 

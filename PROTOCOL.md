@@ -455,6 +455,17 @@ A server that refuses a client for good closes with `4401` (unauthorized) or
 `4403` (forbidden). Both are terminal, as `1008` is: the client MUST NOT
 reconnect on its own and surfaces the refusal instead.
 
+A server that revokes a connection it had admitted closes with `4403` and a
+close reason of exactly one token: `session_revoked`, `user_banned`,
+`tenant_suspended`, `replaced` or `policy` (added in 0.6.0-next.97). The
+token list is a registry (appendix C.7) and is additive: a client surfaces a
+token it does not know as it arrived, with the code. A token is lowercase
+letters, digits and underscores, starting with a letter. The reason carries
+nothing else: no free text and nothing about the user, because a close reason
+is logged and cannot be withdrawn; an application that wants to tell the user
+more serves it over HTTP after the close. A `4403` without a token stays a
+plain refusal.
+
 A client whose user ended the session on purpose SHOULD close with `4410`
 (leave; added in 0.6.0-next.97). Every other client close, including the
 normal close of a page entering the back/forward cache and a close with no
@@ -2241,7 +2252,7 @@ that does not know one treats it as any other close of that code.
 | Code | Sent by | Meaning |
 |---|---|---|
 | `4401` | server | Unauthorized; terminal (3.7). |
-| `4403` | server | Forbidden; terminal (3.7). |
+| `4403` | server | Forbidden; terminal (3.7). A revocation carries one reason token: `session_revoked`, `user_banned`, `tenant_suspended`, `replaced`, `policy` (3.7; tokens added in 0.6.0-next.97). |
 | `4410` | client | Leave: the user ended the session on purpose (3.7; added in 0.6.0-next.97). |
 | `4429` | server | Throttled; reconnect on a slower schedule (3.7). |
 

@@ -2515,7 +2515,7 @@ type Failure =
 support details, or debugging. Six `class` values let consumers select
 localized UI without parsing either diagnostic string:
 
-- `'TERMINAL'` - server permanently rejected the client (close codes 1008 / 4401 / 4403). The retry loop is stopped; the user must re-authenticate or refresh.
+- `'TERMINAL'` - server permanently rejected the client (close codes 1008 / 4401 / 4403). The retry loop is stopped; the user must re-authenticate or refresh. A server revokes a connection with `ws.end(4403, token)`, the reason being exactly one token (`session_revoked`, `user_banned`, `tenant_suspended`, `replaced` or `policy`) and no free text; the client then also sets the `revoked` store to `{ code: 4403, reason }`, an unknown token included as sent.
 - `'EXHAUSTED'` - consecutive retries reached `maxReconnectAttempts` (the count restarts when a connection opens or the page becomes visible or online again); surface a manual-retry button. Throttling increases the delay without spending extra attempts. Each auth preflight and WebSocket opening has a 15-second timeout; there is no overall reconnection deadline, and the default infinite retry budget can keep retrying.
 - `'THROTTLE'` - server signalled rate-limiting (close code 4429). Reconnect is still scheduled, jumped ahead in the backoff curve.
 - `'RETRY'` - normal transient drop (1006 abnormal closure, network blip, server restart). Reconnect is in progress; usually paired with the `'disconnected'` status.
