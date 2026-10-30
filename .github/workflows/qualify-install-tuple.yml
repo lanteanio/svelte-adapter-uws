@@ -1,0 +1,60 @@
+name: qualify-install-tuple
+
+# Install evidence for a published release's own tuple: install it from the
+# npm registry on Linux and Windows and retain the reports. Started by hand
+# with the version, after that version is published (by hand or by the
+# release workflow) and before its channel dist-tag moves. It holds no
+# publication identity and moves no dist-tag. Commit the retained reports to
+# docs/qualification/<version>/.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Published svelte-adapter-uws version to qualify'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  qualify:
+    name: qualify the published install tuple
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - name: Check out the dispatched ref
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Set up pinned Node and npm registry
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: '.nvmrc'
+          registry-url: 'https://registry.npmjs.org'
+
+      - name: Install locked root dependencies
+        run: npm ci
+
+      - name: Qualify the published tuple from the registry
+        shell: bash
+        env:
+          VERSION: ${{ inputs.version }}
+        run: node scripts/qualify-install-tuple.js --adapter "$VERSION"
+
+      - name: Retain the qualification reports
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: install-tuple-qualification-${{ matrix.os }}-${{ github.run_attempt }}
+          path: docs/qualification
+          if-no-files-found: error
+          retention-days: 90

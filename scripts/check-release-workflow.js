@@ -6,6 +6,7 @@ import { parse } from 'yaml';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const workflowPath = resolve(root, '.github', 'workflows', 'release.yml');
+const qualifyWorkflowPath = resolve(root, '.github', 'workflows', 'qualify-install-tuple.yml');
 const packagePath = resolve(root, 'package.json');
 const policyPath = resolve(root, 'docs/releasing.md');
 
@@ -108,14 +109,16 @@ const PUBLISH_STEPS = [
 ];
 
 const QUALIFY_STEPS = [
-	{ name: 'Check out immutable tag', uses: CHECKOUT, with: { ref: '${{ github.sha }}', 'fetch-depth': 1, 'persist-credentials': false } },
+	{ name: 'Check out the dispatched ref', uses: CHECKOUT, with: { 'fetch-depth': 1, 'persist-credentials': false } },
 	{ name: 'Set up pinned Node and npm registry', uses: SETUP_NODE, with: { 'node-version-file': '.nvmrc', 'registry-url': 'https://registry.npmjs.org' } },
 	{ name: 'Install locked root dependencies', run: 'npm ci' },
-	{ name: 'Qualify this release\'s tuple from the registry', run: 'node scripts/qualify-install-tuple.js --self --out qualification' },
+	// The input reaches the command through the environment, never by
+	// expression substitution into the script text.
+	{ name: 'Qualify the published tuple from the registry', shell: 'bash', env: { VERSION: '${{ inputs.version }}' }, run: 'node scripts/qualify-install-tuple.js --adapter "$VERSION"' },
 	{
 		name: 'Retain the qualification reports',
 		uses: UPLOAD_ARTIFACT,
-		with: { name: 'install-tuple-qualification-${{ matrix.os }}-${{ github.run_attempt }}', path: 'qualification', 'if-no-files-found': 'error', 'retention-days': 90 }
+		with: { name: 'install-tuple-qualification-${{ matrix.os }}-${{ github.run_attempt }}', path: 'docs/qualification', 'if-no-files-found': 'error', 'retention-days': 90 }
 	}
 ];
 
@@ -225,8 +228,8 @@ export function validateReleaseWorkflow(source, pkg, policy) {
 		errors.push('release workflow must not have a branch or manual-dispatch path');
 	}
 	if (!same(workflow.permissions, { contents: 'read' })) errors.push('workflow default permission must be contents read');
-	if (!same(Object.keys(workflow.jobs || {}), ['verify', 'publish', 'qualify'])) {
-		errors.push('release workflow must have exactly the verify, publish and qualify jobs, in that order');
+	if (!same(Object.keys(workflow.jobs || {}), ['verify', 'publish'])) {
+		errors.push('release workflow must have exactly the verify and publish jobs, in that order');
 	}
 
 	// `id-token: write` is a JOB-scoped grant. Splitting the workflow is what
@@ -269,24 +272,9 @@ export function validateReleaseWorkflow(source, pkg, policy) {
 	}
 	checkSteps(errors, 'publish job', publish, PUBLISH_STEPS);
 
-	// The install evidence for this release's own tuple runs after publication,
-	// against what the registry serves. It executes repository code, so it is
-	// held to contents read like verify, and it never moves a dist-tag.
-	const qualify = workflow.jobs?.qualify;
-	if (!qualify) return errors;
-	if (!sameKeys(qualify, ['name', 'needs', 'runs-on', 'timeout-minutes', 'permissions', 'strategy', 'steps'])) {
-		errors.push('qualify job key inventory is not exact: ' + keys(qualify).join(', '));
-	}
-	if (qualify.needs !== 'publish' && !same(qualify.needs, ['publish'])) errors.push('qualify job must depend on the publish job');
-	if (qualify['runs-on'] !== '${{ matrix.os }}' || !same(qualify.strategy, { 'fail-fast': false, matrix: { os: ['ubuntu-latest', 'windows-latest'] } })) {
-		errors.push('qualify job must run on GitHub-hosted Linux and Windows runners without fail-fast');
-	}
-	if (!same(qualify.permissions, { contents: 'read' })) errors.push('qualify job permissions must be exactly contents read');
-	checkSteps(errors, 'qualify job', qualify, QUALIFY_STEPS);
-
-	const actionRefs = [...verify.steps, ...publish.steps, ...(qualify.steps ?? [])].filter((step) => step?.uses).map((step) => step.uses);
-	if (actionRefs.length !== 9 || actionRefs.some((ref) => !/@[0-9a-f]{40}$/.test(ref))) {
-		errors.push('release workflow must use exactly nine fully pinned actions');
+	const actionRefs = [...verify.steps, ...publish.steps].filter((step) => step?.uses).map((step) => step.uses);
+	if (actionRefs.length !== 6 || actionRefs.some((ref) => !/@[0-9a-f]{40}$/.test(ref))) {
+		errors.push('release workflow must use exactly six fully pinned actions');
 	}
 	if (source.includes('NODE_AUTH_TOKEN') || source.includes('secrets.') ||
 		/\bnpm\s+publish\s+(?:\.|--)/.test(source)) {
@@ -343,11 +331,51 @@ export function validateReleaseWorkflow(source, pkg, policy) {
 	return errors;
 }
 
+/**
+ * The install-tuple qualification workflow: started by hand with a published
+ * version, independent of how that version was published. It executes
+ * repository code against registry artifacts, so it holds contents read only,
+ * runs no publication step and moves no dist-tag.
+ */
+export function validateQualifyWorkflow(source) {
+	const errors = [];
+	let workflow;
+	try {
+		workflow = parse(source);
+	} catch (error) {
+		return ['qualify workflow is not valid YAML: ' + error.message];
+	}
+	if (!sameKeys(workflow, ['name', 'on', 'permissions', 'jobs'])) {
+		errors.push('qualify workflow key inventory is not exact: ' + keys(workflow).join(', '));
+	}
+	if (!same(workflow.on, { workflow_dispatch: { inputs: { version: { description: 'Published svelte-adapter-uws version to qualify', required: true, type: 'string' } } } })) {
+		errors.push('qualify workflow must be started only by hand, with exactly the required version input');
+	}
+	if (!same(workflow.permissions, { contents: 'read' })) errors.push('qualify workflow default permission must be contents read');
+	if (!same(Object.keys(workflow.jobs || {}), ['qualify'])) errors.push('qualify workflow must have exactly the qualify job');
+	const qualify = workflow.jobs?.qualify;
+	if (!qualify) return errors;
+	if (!sameKeys(qualify, ['name', 'runs-on', 'timeout-minutes', 'permissions', 'strategy', 'steps'])) {
+		errors.push('qualify job key inventory is not exact: ' + keys(qualify).join(', '));
+	}
+	if (qualify['runs-on'] !== '${{ matrix.os }}' || !same(qualify.strategy, { 'fail-fast': false, matrix: { os: ['ubuntu-latest', 'windows-latest'] } })) {
+		errors.push('qualify job must run on GitHub-hosted Linux and Windows runners without fail-fast');
+	}
+	if (!same(qualify.permissions, { contents: 'read' })) errors.push('qualify job permissions must be exactly contents read');
+	checkSteps(errors, 'qualify job', qualify, QUALIFY_STEPS);
+	const refs = (qualify.steps ?? []).filter((step) => step?.uses).map((step) => step.uses);
+	if (refs.length !== 3 || refs.some((ref) => !/@[0-9a-f]{40}$/.test(ref))) errors.push('qualify workflow must use exactly three fully pinned actions');
+	if (source.includes('id-token') || source.includes('secrets.') || /\bnpm\s+(?:publish|dist-tag)\b/.test(source)) {
+		errors.push('qualify workflow must not publish, move a dist-tag or hold credentials');
+	}
+	return errors;
+}
+
 function main() {
 	const source = readFileSync(workflowPath, 'utf8');
 	const pkg = JSON.parse(readFileSync(packagePath, 'utf8'));
 	const policy = readFileSync(policyPath, 'utf8');
-	const errors = validateReleaseWorkflow(source, pkg, policy);
+	const errors = [...validateReleaseWorkflow(source, pkg, policy), ...validateQualifyWorkflow(readFileSync(qualifyWorkflowPath, 'utf8'))];
 	if (errors.length > 0) throw new Error(errors.join('\n- '));
 	console.log('check-release-workflow: tag-only trusted OIDC publication path is structurally closed');
 }

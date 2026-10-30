@@ -2311,10 +2311,19 @@ async function main() {
 		const file = join(root, ...path.split("/"));
 		return existsSync(file) ? readFileSync(file, "utf8") : null;
 	};
+	// This release's own install reports, committed after it was qualified.
+	const listReports = (version) => {
+		const dir = join(root, "docs", "qualification", version);
+		if (!existsSync(dir)) return [];
+		return readdirSync(dir)
+			.filter((name) => name.endsWith(".json"))
+			.sort()
+			.map((name) => "docs/qualification/" + version + "/" + name);
+	};
 	if (process.argv.includes("--registry")) {
 		const packuments = await fetchPackuments();
 		const { errors: tupleRegistryErrors, pending } =
-			validateInstallTupleAgainstRegistry(pkg, packuments, readReport);
+			validateInstallTupleAgainstRegistry(pkg, packuments, readReport, listReports(pkg.version));
 		const registryErrors = [
 			...tupleRegistryErrors,
 			...trainHeadErrors(rows.find((row) => row.current === "true") ?? {}, packuments),
@@ -2382,6 +2391,7 @@ async function main() {
 		siblingManifest,
 		releases,
 		readReport,
+		listReports,
 		today: new Date().toISOString().slice(0, 10),
 	});
 	const errors = [

@@ -22,7 +22,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { maxSatisfying } from 'semver';
+import { maxSatisfying, valid } from 'semver';
 import { ADAPTER, ECOSYSTEM, NATIVE, PREFLIGHT_BIN, QUALIFICATION_REPORT_SCHEMA, REGISTRY, SIBLINGS, fetchPackuments, publishedRecords, resolveInstallTuple, tupleForVersion } from './install-tuple.js';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -134,6 +134,7 @@ async function main() {
 	const self = process.argv.includes('--self');
 	const version = self ? JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).version : argument('--adapter');
 	if ([channel, version].filter((value) => value !== undefined).length !== 1) throw new Error('pass exactly one of --channel, --adapter or --self');
+	if (version !== undefined && valid(version) !== version) throw new Error('--adapter takes an exact version, not ' + JSON.stringify(version));
 	const packuments = await fetchPackuments();
 	let tuple;
 	if (channel !== undefined) {

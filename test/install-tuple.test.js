@@ -278,3 +278,44 @@ it('binds the train row heads to the commits the named sibling versions were pub
 	// A sibling version not published yet is not checked.
 	expect(trainHeadErrors({ ...stale, realtime_version: '0.6.0-next.999' }, packuments)).toEqual([]);
 });
+
+describe('this release\'s own committed install reports', () => {
+	// A report as qualify-install-tuple writes it, for this release's tuple.
+	const own = (edit = () => {}) => {
+		const base = JSON.parse(readReport(pkg.installTuple.published[0].qualification.reports[0]));
+		const dependencies = { ...base.dependencies, 'svelte-adapter-uws': pkg.version, ...pkg.installTuple.siblings, 'uWebSockets.js': pkg.optionalDependencies['uWebSockets.js'], '@sveltejs/kit': pkg.installTuple.tested['@sveltejs/kit'][0] };
+		const report = { ...structuredClone(base), dependencies, resolved: { ...base.resolved, 'svelte-adapter-uws': pkg.version, ...pkg.installTuple.siblings } };
+		edit(report);
+		return JSON.stringify(report);
+	};
+	const withOwn = (files) => context({
+		listReports: (version) => (version === pkg.version ? Object.keys(files) : []),
+		readReport: (path) => files[path] ?? readReport(path)
+	});
+	const path = 'docs/qualification/' + pkg.version + '/linux-x64-kit' + pkg.installTuple.tested['@sveltejs/kit'][0] + '.json';
+
+	it('are held to this release\'s exact tuple once present', () => {
+		expect(validateInstallTuple(pkg, withOwn({ [path]: own() }))).toEqual([]);
+		expect(validateInstallTuple(pkg, withOwn({ [path]: own((r) => { r.dependencies['svelte-realtime'] = '0.6.0-next.90'; r.resolved['svelte-realtime'] = '0.6.0-next.90'; }) })).join('\n'))
+			.toContain('installTuple svelte-adapter-uws@' + pkg.version + ' report ' + path + ': installed svelte-realtime@0.6.0-next.90');
+		expect(validateInstallTuple(pkg, withOwn({ [path]: own((r) => { r.ok = false; }) })).join('\n')).toContain('the install graph did not qualify');
+		expect(validateInstallTuple(pkg, withOwn({ [path]: 'not json' })).join('\n')).toContain(path + ': not readable JSON');
+	});
+
+	it('cover every tested SvelteKit version on each platform they name', () => {
+		const tested = ['2.70.2'];
+		const wider = structuredClone(pkg);
+		wider.installTuple.tested['@sveltejs/kit'] = tested;
+		expect(validateInstallTuple(wider, withOwn({ [path]: own((r) => { r.dependencies['@sveltejs/kit'] = '2.70.1'; }) })).join('\n'))
+			.toContain('no linux-x64 report installed tested @sveltejs/kit 2.70.2');
+	});
+});
+
+it('names the repository resolver when a schemaVersion is unknown', () => {
+	const packuments = {
+		'svelte-adapter-uws': { 'dist-tags': { next: '9.0.0-next.1' }, versions: { '9.0.0-next.1': { version: '9.0.0-next.1', installTuple: { schemaVersion: 2 } } } },
+		'svelte-realtime': { versions: {} },
+		'svelte-adapter-uws-extensions': { versions: {} }
+	};
+	expect(() => resolveInstallTuple('next', packuments)).toThrow('update it from scripts/install-tuple.js in the svelte-adapter-uws repository (https://github.com/lanteanio/svelte-adapter-uws)');
+});

@@ -107,8 +107,8 @@ unreviewed creation.
 The workflow has no manual or branch trigger and no token fallback. It runs as
 separate verify and publish jobs on GitHub-hosted runners, because id-token:
 write is granted per job and would otherwise cover every dependency install
-and test in the same job. A third job, qualify, runs after publication with
-contents: read only (see [Publishing a tuple](#publishing-a-tuple)).
+and test in the same job. Qualifying the published install tuple is a
+separate step after publication (see [Publishing a tuple](#publishing-a-tuple)).
 
 The verify job holds only contents: read, so it can mint no publication
 identity at all. It rejects any tag that is not the exact annotated
@@ -500,12 +500,31 @@ Tools can resolve only once the first release that carries `installTuple`
 
 ### Publishing a tuple
 
-The release workflow publishes the tarball under the quarantine `candidate`
-tag. Its `qualify` job then runs `node scripts/qualify-install-tuple.js --self`
-on Linux and Windows against what the registry serves, and retains the
-reports. Move the channel tag (`npm dist-tag add svelte-adapter-uws@<version>
-next`) only after that job passed on both platforms. When a sibling this
-release names is published after the adapter, rerun the job once it is.
+A release's own tuple is qualified against the artifacts the registry serves,
+after the tarball is published under the quarantine `candidate` tag and
+before the channel tag moves. The primary path is by hand, the same way the
+tarball is published:
+
+1. Publish the verified tarball: `npm publish <tarball> --tag candidate`.
+2. On Linux and on Windows, from a checkout of the release:
+   `node scripts/qualify-install-tuple.js --adapter <version>`. It writes one
+   report per tested SvelteKit version to `docs/qualification/<version>/` and
+   exits non-zero if any install, `npm ls --all`, preflight or import failed.
+   When a sibling the release names is published after the adapter, run it
+   once that sibling is.
+3. Move the channel tag only after both platforms passed:
+   `npm dist-tag add svelte-adapter-uws@<version> <channel>`.
+4. Commit the reports in the next dev commit. From then on
+   `node scripts/check-compatibility.js` holds every report in
+   `docs/qualification/<version>/` to this release's exact tuple (strict peers,
+   a clean graph, the native addon loaded, every export imported, every tested
+   SvelteKit version covered per platform), and `--registry` holds them to the
+   artifacts and publication times the registry serves.
+
+The `qualify-install-tuple` workflow does step 2 on GitHub-hosted Linux and
+Windows runners when started by hand with the version; it holds contents read
+only, publishes nothing, moves no dist-tag, and retains the reports as an
+artifact to commit as in step 4.
 
 ### Gates and qualification
 

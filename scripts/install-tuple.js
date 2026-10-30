@@ -201,6 +201,7 @@ export function siblingMember(manifest) {
  * @param {(name: string, version: string) => object | null} context.siblingManifest - a sibling's manifest at that exact version, when known offline
  * @param {Map<string, { publishedAt: string }>} context.releases - the adapter's published identities
  * @param {(path: string) => string | null} context.readReport - committed qualification report text
+ * @param {(version: string) => string[]} [context.listReports] - committed report paths under docs/qualification/<version>/
  * @param {string} context.today - YYYY-MM-DD, UTC
  * @returns {string[]}
  */
@@ -242,6 +243,10 @@ export function validateInstallTuple(pkg, context) {
 			errors.push(...tupleGraphErrors(members, tuple.requires, label).filter((error) => !/no member declares/.test(error)));
 		}
 	}
+	// This release's own install evidence, once committed after publication:
+	// every report there must show this exact tuple qualified.
+	const ownReports = context.listReports ? context.listReports(pkg.version) : [];
+	if (ownReports.length) errors.push(...ownReportErrors(pkg, ownReports, context.readReport));
 	if (!Array.isArray(tuple.published)) {
 		errors.push('installTuple.published must be an array');
 		return errors;
@@ -249,6 +254,42 @@ export function validateInstallTuple(pkg, context) {
 	const seen = new Set();
 	for (const [index, record] of tuple.published.entries()) {
 		errors.push(...validatePublishedRecord(record, index, seen, context));
+	}
+	return errors;
+}
+
+/** This release's own tuple in the shape of a published record. */
+export function ownTupleRecord(pkg) {
+	return {
+		adapter: pkg.version,
+		siblings: pkg.installTuple?.siblings,
+		native: pkg.optionalDependencies?.[NATIVE],
+		node: pkg.engines?.node,
+		requires: pkg.installTuple?.requires,
+		tested: pkg.installTuple?.tested,
+		preflight: pkg.bin?.[PREFLIGHT_BIN] ? PREFLIGHT_BIN : null
+	};
+}
+
+function ownReportErrors(pkg, paths, readReport) {
+	const errors = [];
+	const record = ownTupleRecord(pkg);
+	const label = 'installTuple ' + ADAPTER + '@' + pkg.version + ' report ';
+	const covered = new Map();
+	for (const path of paths) {
+		const text = readReport(path);
+		let report = null;
+		try { report = text === null ? null : JSON.parse(text); } catch { /* reported below */ }
+		if (report === null) { errors.push(label + path + ': not readable JSON'); continue; }
+		errors.push(...qualificationReportErrors(report, record, label + path));
+		const platform = String(report.platform);
+		if (!covered.has(platform)) covered.set(platform, new Set());
+		covered.get(platform).add(report.dependencies?.['@sveltejs/kit']);
+	}
+	for (const [platform, kits] of covered) {
+		for (const kit of record.tested?.['@sveltejs/kit'] ?? []) {
+			if (!kits.has(kit)) errors.push(label.trimEnd() + 's: no ' + platform + ' report installed tested @sveltejs/kit ' + kit);
+		}
 	}
 	return errors;
 }
@@ -348,7 +389,7 @@ export const SUPPORTED_TUPLE_SCHEMAS = [1];
 
 function unsupportedSchema(where, schemaVersion) {
 	return new Error(where + ' declares installTuple schemaVersion ' + JSON.stringify(schemaVersion) +
-		', which this resolver does not read; update the resolver from svelte-adapter-uws/scripts/install-tuple.js');
+		', which this resolver does not read; update it from scripts/install-tuple.js in the svelte-adapter-uws repository (https://github.com/lanteanio/svelte-adapter-uws)');
 }
 
 /**
@@ -527,7 +568,7 @@ export function trainHeadErrors(row, packuments) {
  *
  * @returns {{ errors: string[], pending: string[] }}
  */
-export function validateInstallTupleAgainstRegistry(pkg, packuments, readReport) {
+export function validateInstallTupleAgainstRegistry(pkg, packuments, readReport, ownReports = []) {
 	const errors = [];
 	const pending = [];
 	const tuple = pkg.installTuple;
@@ -538,6 +579,11 @@ export function validateInstallTupleAgainstRegistry(pkg, packuments, readReport)
 		else pending.push(name + '@' + tuple.siblings[name]);
 	}
 	if (pending.length === 0) errors.push(...tupleGraphErrors(members, tuple.requires, 'installTuple ' + ADAPTER + '@' + pkg.version));
+	for (const path of ownReports) {
+		const text = readReport(path);
+		if (text === null) continue;
+		errors.push(...reportRegistryErrors(JSON.parse(text), path, 'installTuple ' + ADAPTER + '@' + pkg.version, packuments));
+	}
 	for (const record of tuple.published) {
 		const where = 'installTuple.published ' + ADAPTER + '@' + record.adapter;
 		const adapterManifest = packuments[ADAPTER]?.versions?.[record.adapter];
@@ -556,17 +602,21 @@ export function validateInstallTupleAgainstRegistry(pkg, packuments, readReport)
 		for (const path of record.qualification.reports) {
 			const text = readReport(path);
 			if (text === null) continue;
-			const report = JSON.parse(text);
-			for (const name of ECOSYSTEM) {
-				const version = report.dependencies?.[name];
-				const integrity = packuments[name]?.versions?.[version]?.dist?.integrity;
-				if (report.integrity?.[name] !== integrity) errors.push(where + ': report ' + path + ' installed a ' + name + ' artifact the registry does not serve');
-			}
-			for (const name of ECOSYSTEM) {
-				const publishedAt = packuments[name]?.time?.[report.dependencies?.[name]];
-				if (typeof publishedAt === 'string' && report.at < publishedAt) errors.push(where + ': report ' + path + ' predates the publication of ' + name);
-			}
+			errors.push(...reportRegistryErrors(JSON.parse(text), path, where, packuments));
 		}
 	}
 	return { errors, pending };
+}
+
+/** A report installed what the registry serves, after it was published. */
+function reportRegistryErrors(report, path, where, packuments) {
+	const errors = [];
+	for (const name of ECOSYSTEM) {
+		const version = report.dependencies?.[name];
+		const integrity = packuments[name]?.versions?.[version]?.dist?.integrity;
+		if (report.integrity?.[name] !== integrity) errors.push(where + ': report ' + path + ' installed a ' + name + ' artifact the registry does not serve');
+		const publishedAt = packuments[name]?.time?.[version];
+		if (typeof publishedAt === 'string' && report.at < publishedAt) errors.push(where + ': report ' + path + ' predates the publication of ' + name);
+	}
+	return errors;
 }

@@ -3,7 +3,7 @@ import { parse, stringify } from 'yaml';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { validateReleaseWorkflow } from '../scripts/check-release-workflow.js';
+import { validateQualifyWorkflow, validateReleaseWorkflow } from '../scripts/check-release-workflow.js';
 import { validateReleaseContext } from '../scripts/prepare-release.js';
 
 const read = (path) => readFileSync(fileURLToPath(new URL('../' + path, import.meta.url)), 'utf8');
@@ -197,28 +197,7 @@ describe('trusted release workflow', () => {
 		const merged = workflow.replace('  verify:\n', '  release:\n');
 		expect(merged).not.toBe(workflow);
 		expect(validateReleaseWorkflow(merged, pkg, policy).join('\n'))
-			.toContain('exactly the verify, publish and qualify jobs');
-
-		// The qualify job runs repository code after publication: it may never
-		// hold the publication identity, must follow publish, and must run the
-		// pinned qualification on both platforms.
-		const qualifyAt = workflow.indexOf('\n  qualify:\n');
-		expect(qualifyAt).toBeGreaterThan(0);
-		const minting = workflow.slice(0, qualifyAt) +
-			workflow.slice(qualifyAt).replace('    permissions:\n      contents: read\n', '    permissions:\n      contents: read\n      id-token: write\n');
-		expect(minting).not.toBe(workflow);
-		expect(validateReleaseWorkflow(minting, pkg, policy).join('\n')).toContain('qualify job permissions must be exactly contents read');
-		const early = workflow.replace('    needs: publish\n', '    needs: verify\n');
-		expect(early).not.toBe(workflow);
-		expect(validateReleaseWorkflow(early, pkg, policy).join('\n')).toContain('qualify job must depend on the publish job');
-		const linuxOnly = workflow.replace('os: [ubuntu-latest, windows-latest]', 'os: [ubuntu-latest]');
-		expect(linuxOnly).not.toBe(workflow);
-		expect(validateReleaseWorkflow(linuxOnly, pkg, policy).join('\n')).toContain('qualify job must run on GitHub-hosted Linux and Windows runners');
-		const skipped = workflow.replace('node scripts/qualify-install-tuple.js --self --out qualification', 'echo skipped');
-		expect(skipped).not.toBe(workflow);
-		expect(validateReleaseWorkflow(skipped, pkg, policy).join('\n')).toContain('qualify job step');
-		const dropped = workflow.slice(0, workflow.indexOf('\n  # Install evidence for this release'));
-		expect(validateReleaseWorkflow(dropped, pkg, policy).join('\n')).toContain('exactly the verify, publish and qualify jobs');
+			.toContain('exactly the verify and publish jobs');
 	});
 
 	it('rejects a shell override, which replaces the interpreter of an exact-matched command', () => {
@@ -519,5 +498,25 @@ describe('release source identity', () => {
 		for (const [env, details] of cases) {
 			expect(validateReleaseContext(env, pkg, details).length).toBeGreaterThan(0);
 		}
+	});
+});
+
+describe('install-tuple qualification workflow', () => {
+	const qualify = readFileSync(new URL('../.github/workflows/qualify-install-tuple.yml', import.meta.url), 'utf8');
+	const refused = (edited, message) => {
+		expect(edited).not.toBe(qualify);
+		expect(validateQualifyWorkflow(edited).join('\n')).toContain(message);
+	};
+
+	it('runs by hand for a published version, without a publication path', () => {
+		expect(validateQualifyWorkflow(qualify)).toEqual([]);
+		refused(qualify.replace('  workflow_dispatch:\n', '  push:\n    tags: [\'x\']\n  workflow_dispatch:\n'), 'started only by hand');
+		refused(qualify.replace('        required: true\n', '        required: false\n'), 'started only by hand');
+		refused(qualify.replace('    permissions:\n      contents: read\n', '    permissions:\n      contents: read\n      id-token: write\n'), 'qualify job permissions must be exactly contents read');
+		refused(qualify.replace('os: [ubuntu-latest, windows-latest]', 'os: [ubuntu-latest]'), 'Linux and Windows');
+		// The version reaches the command through the environment, never as
+		// expression text inside the script.
+		refused(qualify.replace('--adapter "$VERSION"', '--adapter "${{ inputs.version }}"'), 'qualify job step');
+		refused(qualify.replace('        run: npm ci\n', '        run: npm ci && npm dist-tag add svelte-adapter-uws@x next\n'), 'must not publish, move a dist-tag');
 	});
 });
