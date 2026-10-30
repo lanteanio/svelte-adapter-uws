@@ -304,7 +304,15 @@ describe('grant-model wiring - source guards', () => {
 			');',
 			'if (!allowed) return;'
 		];
-		expectStatementBlock(presenceSrc, strictTap, 'presence asks for the stricter gate and acts on its answer');
+		// Presence also hands the check's reason back to its subscribe hook, which
+		// answers a wire subscribe to the tap channel with it.
+		const presenceTap = [
+			'const allowed = await authorizeDerivedSubscribe(ws, topic, async () =>',
+			'(reason = await platform.checkSubscribe(ws, topic, { requireGrant: true }))',
+			');',
+			"if (!allowed) return typeof reason === 'string' ? reason : 'FORBIDDEN';"
+		];
+		expectStatementBlock(presenceSrc, presenceTap, 'presence asks for the stricter gate and acts on its answer');
 		expectStatementBlock(cursorSrc, strictTap, 'cursor asks for the stricter gate and acts on its answer');
 		expect(platformSrc).toContain('const requireGrant = Boolean(options && options.requireGrant)');
 	});

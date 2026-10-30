@@ -384,11 +384,13 @@ The `hooks` object handles everything: `subscribe` calls `join()` for regular to
 ```js
 export function subscribe(ws, topic, ctx) {
   if (topic === "vip" && !ws.getUserData().isVip) return false;
-  presence.hooks.subscribe(ws, topic, ctx);
+  return presence.hooks.subscribe(ws, topic, ctx);
 }
 
 export const { unsubscribe, message, close } = presence.hooks;
 ```
+
+Return the plugin hook's result. When system topics are wire-subscribable (`allowSystemTopicSubscribe`) and the grant gate is not armed, a client can subscribe to `__presence:<topic>` directly; the hook then runs the same observer check as the snapshot path and resolves to its denial reason (`'INVALID_TOPIC'` for a name that cannot frame a snapshot topic), so a wrapper that drops it would let the refused tap subscription stand.
 
 The snapshot `message` path does gate the requested topic through `platform.checkSubscribe` before it subscribes the socket to `__presence:<topic>` or emits a roster. With `authorizeWireSubscribe` armed and no application authorization hook, the connection must already hold a server grant from `platform.subscribe`; otherwise the request is dropped. Under `authorizeWireSubscribe: 'strict'` the server grant is required even when an application authorization hook exists - strict means both authorities, so a permissive hook alone can no longer admit an observer. With the policy unarmed, the normal subscribe-hook decision applies. A missing `checkSubscribe` method fails closed. This is a transport/topic gate, not a role policy: keep application-specific checks in your subscribe hook, and grant protected rooms server-side before the client asks for its observer snapshot.
 

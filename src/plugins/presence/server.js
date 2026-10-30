@@ -346,7 +346,7 @@ function makeDefaultPresenceSelect(keyField) {
  *
  * export function subscribe(ws, topic, ctx) {
  *   if (topic === 'vip' && !ws.getUserData().isVip) return false;
- *   presence.hooks.subscribe(ws, topic, ctx);
+ *   return presence.hooks.subscribe(ws, topic, ctx);
  * }
  *
  * export const { unsubscribe, close } = presence.hooks;
@@ -952,6 +952,54 @@ export function createPresence(options = {}) {
 		}
 	}
 
+	/**
+	 * Install the observer tap for `topic` and send its snapshot. Resolves to
+	 * null once the socket holds `__presence:{topic}`, or to the reason it was
+	 * refused, so the wire subscribe hook can deny the tap with it.
+	 * @returns {Promise<string | null>}
+	 */
+	async function observe(ws, topic, platform) {
+		// Client snapshot topics are application topics. Never let an
+		// internal tap minted by this plugin self-authorize a second,
+		// doubly-prefixed tap.
+		if (typeof topic !== 'string' || topic.length === 0 || topic.startsWith('__')) return 'INVALID_TOPIC';
+		try { assertSafeTopic(topic); } catch { return 'INVALID_TOPIC'; }
+		capturePlatform(platform);
+		// Authorize against the REAL topic before granting tap-channel
+		// membership: the presence-snapshot message is otherwise an
+		// un-authorized path to subscribe to __presence:{topic} and read its
+		// roster, around the wire-level `__`-subscribe block. Gate it on the
+		// same check a wire-subscribe to `topic` would run. A Platform without
+		// that method cannot prove access, so fail closed; the snapshot is
+		// low-frequency (once per (re)connect) so the await is off the hot path.
+		// Run under the revocation guard: a `platform.unsubscribe` landing
+		// while this await is parked must cancel the tap, not be undone by it.
+		if (!platform || typeof platform.checkSubscribe !== 'function') return 'FORBIDDEN';
+		let reason = null;
+		const allowed = await authorizeDerivedSubscribe(ws, topic, async () =>
+			(reason = await platform.checkSubscribe(ws, topic, { requireGrant: true }))
+		);
+		// A refusal without a reason of its own (pending-attempt budget, a
+		// revocation while the check was parked, a closed socket) is FORBIDDEN.
+		if (!allowed) return typeof reason === 'string' ? reason : 'FORBIDDEN';
+		const users = topicPresence.get(topic);
+		const presenceTopic = TOPIC_PREFIX + topic;
+		// Record the observer interest BEFORE subscribing so leaveTopic knows
+		// the socket still wants the channel even after its participant role
+		// (if any) leaves.
+		let observed = syncObservers.get(ws);
+		if (!observed) { observed = new Set(); syncObservers.set(ws, observed); }
+		observed.add(topic);
+		if (!trackedSubscribe(ws, presenceTopic)) {
+			observed.delete(topic);
+			if (observed.size === 0) syncObservers.delete(ws);
+			// Closed, or at the per-connection subscription cap.
+			return 'RATE_LIMITED';
+		}
+		emitTo(ws, presenceTopic, 'state', snapshotState(users), platform);
+		return null;
+	}
+
 	/** @type {PresenceTracker} */
 	const tracker = {
 		join(ws, topic, platform) {
@@ -1089,40 +1137,7 @@ export function createPresence(options = {}) {
 		},
 
 		async sync(ws, topic, platform) {
-			// Client snapshot topics are application topics. Never let an
-			// internal tap minted by this plugin self-authorize a second,
-			// doubly-prefixed tap.
-			if (typeof topic !== 'string' || topic.startsWith('__')) return;
-			try { assertSafeTopic(topic); } catch { return; }
-			capturePlatform(platform);
-			// Authorize against the REAL topic before granting tap-channel
-			// membership: the presence-snapshot message is otherwise an
-			// un-authorized path to subscribe to __presence:{topic} and read its
-			// roster, around the wire-level `__`-subscribe block. Gate it on the
-			// same check a wire-subscribe to `topic` would run. A Platform without
-			// that method cannot prove access, so fail closed; the snapshot is
-			// low-frequency (once per (re)connect) so the await is off the hot path.
-			// Run under the revocation guard: a `platform.unsubscribe` landing
-			// while this await is parked must cancel the tap, not be undone by it.
-			if (!platform || typeof platform.checkSubscribe !== 'function') return;
-			const allowed = await authorizeDerivedSubscribe(ws, topic, () =>
-				platform.checkSubscribe(ws, topic, { requireGrant: true })
-			);
-			if (!allowed) return;
-			const users = topicPresence.get(topic);
-			const presenceTopic = TOPIC_PREFIX + topic;
-			// Record the observer interest BEFORE subscribing so leaveTopic knows
-			// the socket still wants the channel even after its participant role
-			// (if any) leaves.
-			let observed = syncObservers.get(ws);
-			if (!observed) { observed = new Set(); syncObservers.set(ws, observed); }
-			observed.add(topic);
-			if (!trackedSubscribe(ws, presenceTopic)) {
-				observed.delete(topic);
-				if (observed.size === 0) syncObservers.delete(ws);
-				return;
-			}
-			emitTo(ws, presenceTopic, 'state', snapshotState(users), platform);
+			await observe(ws, topic, platform);
 		},
 
 		update(ws, topic, fields, platform, fromClient = false) {
@@ -1291,8 +1306,9 @@ export function createPresence(options = {}) {
 			flushDiffs(_platform);
 		},
 
-		// This subscribe hook is a SIDE EFFECT, never a decision: it joins the
-		// roster and returns undefined on every path. Marked as such (see
+		// This subscribe hook is a SIDE EFFECT for the grant gate: it joins the
+		// roster, and for a `__presence:` tap it answers only for the tap it
+		// installs (see below). Marked as such (see
 		// markSideEffectHooks) because the server-grant gate steps aside whenever
 		// the app exports a subscribe hook, and the documented wiring re-exports
 		// this one - so arming `authorizeWireSubscribe` and following this
@@ -1303,10 +1319,11 @@ export function createPresence(options = {}) {
 		// that wrapper is app code which may decide.
 		hooks: markSideEffectHooks({
 			subscribe(ws, topic, { platform }) {
-				if (topic.startsWith(TOPIC_PREFIX)) {
-					tracker.sync(ws, topic.slice(TOPIC_PREFIX.length), platform);
-					return;
-				}
+				// A wire subscribe to the tap channel itself is reachable when
+				// system topics are wire-subscribable. Deny it with the observer
+				// decision, so a refused check cannot leave the native
+				// subscription to `__presence:{topic}` standing after this hook.
+				if (topic.startsWith(TOPIC_PREFIX)) return observe(ws, topic.slice(TOPIC_PREFIX.length), platform);
 				tracker.join(ws, topic, platform);
 			},
 			unsubscribe(ws, topic, { platform }) {
