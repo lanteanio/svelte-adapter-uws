@@ -105,6 +105,15 @@ describe('packed README examples', () => {
 		if (temp) rmSync(temp, { recursive: true, force: true });
 	});
 
+	it('activates explicit contracts through the packed public subpath', () => {
+		const result = execFileSync(process.execPath, ['--input-type=module', '-e', `
+import { PLATFORM_CONTRACT, TEST_PLATFORM_CONTRACT, definePlatformContract, assertPlatformContract } from 'svelte-adapter-uws/platform-contract';
+const contract = definePlatformContract({ schemaVersion: 1, adapter: 'example', members: { publish: { kind: 'function', context: 'worker' } } });
+assertPlatformContract({ publish() {} }, contract, { context: 'worker' });
+console.log(JSON.stringify({ productionKind: PLATFORM_CONTRACT.members.publish.kind, requestContext: PLATFORM_CONTRACT.members.requestId.context, testSampler: 'onPressure' in TEST_PLATFORM_CONTRACT.members, frozen: Object.isFrozen(contract.members.publish) }));
+`], { cwd: consumer, encoding: 'utf8' });
+		expect(JSON.parse(result)).toEqual({ productionKind: 'function', requestContext: 'connection', testSampler: false, frozen: true });
+	});
 	it('imports and executes the authorization lock example from the packed public subpath', async () => {
 		const modulePath = path.join(consumer, 'hooks.ws.mjs');
 		writeFileSync(modulePath, fencedSnippet('// packed-example: plugin-authorization-lock'));

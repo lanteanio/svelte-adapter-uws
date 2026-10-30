@@ -1,4 +1,8 @@
-// Generated from src/index.d.ts by scripts/generate-platform-contract.js.
+// Generated from src/index.d.ts and src/testing.d.ts by scripts/generate-platform-contract.js.
+import type { PlatformContract, PlatformMemberRequirement } from './platform-contract-validation.js';
+export { definePlatformContract, assertPlatformContract } from './platform-contract-validation.js';
+export type { PlatformContract, PlatformMemberRequirement, PlatformValueKind } from './platform-contract-validation.js';
+
 /**
  * All public Platform member names, including per-request and per-connection
  * context fields. This inventory describes the uWS contract, not the
@@ -60,3 +64,9 @@ export declare const PLATFORM_MEMBERS: readonly [
 
 /** A public Platform member name. */
 export type PlatformMember = typeof PLATFORM_MEMBERS[number];
+
+/** Complete production platform requirements, including connection context. */
+export declare const PLATFORM_CONTRACT: PlatformContract & { readonly members: Readonly<Record<PlatformMember, PlatformMemberRequirement>> };
+
+/** Capabilities supplied by the in-process test server. */
+export declare const TEST_PLATFORM_CONTRACT: PlatformContract & { readonly members: Readonly<Record<Exclude<PlatformMember, "onPressure" | "onPublishRate">, PlatformMemberRequirement>> };

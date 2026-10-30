@@ -1,47 +1,107 @@
-# Platform member inventory
+# Platform capability contracts
 
-`svelte-adapter-uws/platform-contract` is a supported, dependency-free entry
-point for wrappers and mocks that must keep the complete public `Platform`
-surface. It exports the frozen `PLATFORM_MEMBERS` array and the TypeScript
-`PlatformMember` name union. The inventory includes inherited methods, readable
-properties such as `metrics` and `traceContext`, and contextual fields such as
-`requestId`. Symbol-keyed runtime internals and plugin-added members are outside
-this public inventory.
+`svelte-adapter-uws/platform-contract` is a dependency-free entry point for
+wrappers and consumers that activate against an adapter platform. Pass the
+adapter's contract explicitly; a platform object's method presence does not
+identify its adapter.
+
+- `PLATFORM_MEMBERS` remains the frozen inventory of all public uWS `Platform`
+  names, including inherited and contextual members. `PlatformMember` is its
+  TypeScript name union. Symbol-keyed internals and plugin additions are outside
+  that inventory.
+- `PLATFORM_CONTRACT` declares the production uWS requirements.
+- `TEST_PLATFORM_CONTRACT` declares the capabilities of `createTestServer`.
+  Its pressure snapshot has no sampler, so it declares no `onPressure` or
+  `onPublishRate` subscriptions.
+- `definePlatformContract({ schemaVersion: 1, adapter, members })` validates and
+  freezes a positive declaration. Each named member has a `kind` and `context`.
+  Accepted kinds are `function`, `object`, `string`, `number`, `boolean`, or any
+  of those followed by `|null`. `object` means any non-null object, so a
+  callable value such as a function-based metrics registry satisfies it;
+  `function` requires a callable. Contract fields must be data fields, not
+  getters.
+- `assertPlatformContract(platform, contract, { context })` validates the
+  declaration before inspecting the platform. It throws one `TypeError` listing
+  every missing, unreadable or wrong-kind member in deterministic name order.
+  Error messages contain names and expected kinds, never platform values or
+  getter exception text.
+
+`context: 'worker'` requires worker members. `context: 'connection'` also
+requires connection members. `requestId` is connection-scoped; it is absent on
+an unbound worker platform. `traceContext` is a worker member whose live getter
+can return `null`, including outside an active trace. Validation reads getters
+with their original receiver and never calls methods. It checks top-level
+runtime kinds, not nested object shape, method signatures or behavior.
+
+## Activating and forwarding
+
+For a known uWS platform, pass `PLATFORM_CONTRACT`. For a test server, pass
+`TEST_PLATFORM_CONTRACT`. An alternate adapter supplies its own positive
+contract; consumers use that declaration without guessing from absent methods.
+A legacy caller can pass the authoritative contract explicitly even when its
+platform object carries no contract association. The reserved adapter names
+`svelte-adapter-uws` and `svelte-adapter-uws/testing` require their exact canonical
+member declarations; a reduced or changed declaration needs its own adapter
+name. A caller cannot weaken the uWS requirements while claiming that contract.
 
 ```js
-import { PLATFORM_MEMBERS } from 'svelte-adapter-uws/platform-contract';
+import { assertPlatformContract } from 'svelte-adapter-uws/platform-contract';
 
-export function forwardPlatform(source) {
-  const forwarded = {};
-  for (const name of PLATFORM_MEMBERS) {
-    if (!(name in source)) continue;
-    Object.defineProperty(forwarded, name, {
-      enumerable: true,
-      get() {
-        const value = source[name];
-        return typeof value === 'function' ? value.bind(source) : value;
-      }
-    });
-  }
-  return forwarded;
+export function forwardPlatform(source, contract, context) {
+	assertPlatformContract(source, contract, { context });
+	const forwarded = {};
+	for (const [name, requirement] of Object.entries(contract.members)) {
+		if (context === 'worker' && requirement.context === 'connection') continue;
+		Object.defineProperty(forwarded, name, {
+			enumerable: true,
+			get() {
+				const value = Reflect.get(source, name, source);
+				return typeof value === 'function' ? value.bind(source) : value;
+			}
+		});
+	}
+	return { platform: forwarded, contract };
 }
 ```
 
-Read through the source to retain live getters and invoke methods with their
-original receiver. A wrapper that replaces a method must preserve that
-method's documented behavior, including locality and return semantics.
+Carry the explicit contract through each wrapper. Read through the source so
+getters stay live and methods retain their original `this`. Do not copy getter
+values into a snapshot or fill unsupported methods with no-op stubs. A wrapper
+that replaces a method preserves its documented locality, return and failure
+semantics. A consumer that needs an optional member can check the declaration
+and report that requirement before activating that feature. Indexed members on
+the shared `PlatformContract` type may be absent; declarations returned by
+`definePlatformContract` retain the exact known keys.
 
-This array is an inventory of the uWS contract. It does not certify an
-arbitrary object, select an adapter by heuristics, or require another adapter
-to implement every member. Wrappers of other adapters preserve absent members;
-they must use that adapter's declared capabilities before requiring a method.
-Per-request fields are available on a request or connection platform rather
-than the unbound worker base object. Plugin-added fields need the plugin's own
-contract.
+## Declaring an alternate adapter
 
-The inventory is generated from the complete public `Platform` declaration.
-`node scripts/generate-platform-contract.js --check` rejects drift, and a
-real-connection test compares the exported names against the running handler
-platform. After changing `Platform`, run the generator and keep the runtime
-and declaration in agreement. Consumers import this export or generate from
-it instead of maintaining another list.
+This small example declares only the two members its transport provides. Real
+adapter declarations list all supported public members and their contexts.
+Omitting a member means it is unsupported; it does not make an incomplete uWS
+platform valid under `PLATFORM_CONTRACT`.
+
+```js
+import { definePlatformContract } from 'svelte-adapter-uws/platform-contract';
+
+export const contract = definePlatformContract({
+	schemaVersion: 1,
+	adapter: 'example-adapter',
+	members: {
+		publish: { kind: 'function', context: 'worker' },
+		traceContext: { kind: 'object|null', context: 'worker' }
+	}
+});
+```
+
+Extensions and realtime consumers import the same `PlatformContract` type and
+validation function. Adapter-specific absences such as batch or request/reply
+methods remain absent when its positive declaration omits them. Plugin-added
+fields need the plugin's own contract.
+
+The uWS inventory and member kinds are generated from the complete public
+`Platform` declaration. Connection scope comes from the members the worker
+`TestPlatform` type omits, and the test contract from `TestConnectionPlatform`.
+Run `node scripts/generate-platform-contract.js` after changing those types.
+Its `--check` mode rejects drift. Native connection tests validate the generated
+contract against the running handler, and test-server checks cover both worker
+and connection contexts.

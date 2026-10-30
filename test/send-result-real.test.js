@@ -3,6 +3,7 @@ import { once } from 'node:events';
 import { hasUWS, startRealRuntime, connectRealClient } from './helpers/real-runtime.js';
 import { bootViteDev } from './helpers/vite-dev.js';
 import * as handler from './fixture/src/hooks.ws.platform-contract.js';
+import { platformContractHooks } from './fixture/src/platform-contract-hooks.js';
 
 for (const surface of ['built', 'testing', 'vite']) {
 	(hasUWS || surface === 'vite' ? describe : describe.skip)('closed send result on ' + surface, () => {
@@ -11,7 +12,8 @@ for (const surface of ['built', 'testing', 'vite']) {
 			if (surface === 'built') server = await startRealRuntime({ variant: 'platformcontract' });
 			else if (surface === 'testing') {
 				const { createTestServer } = await import('../src/testing.js');
-				const test = await createTestServer({ handler });
+				const { TEST_PLATFORM_CONTRACT } = await import('../src/platform-contract.js');
+				const test = await createTestServer({ handler: platformContractHooks(TEST_PLATFORM_CONTRACT) });
 				server = { wsUrl: test.wsUrl, stop: () => test.close() };
 			} else {
 				const dev = await bootViteDev({ handler });
