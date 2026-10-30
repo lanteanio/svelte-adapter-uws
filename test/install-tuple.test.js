@@ -565,7 +565,8 @@ describe('qualification install isolation', () => {
 			writeFileSync(join(base, 'nested.js'), "import { createRequire } from 'node:module';\n");
 			writeFileSync(join(base, 'more.js'), "import './extensionless';\nimport './query.js?v=1';\nimport 'node:fs';\nimport 'fs';\nimport 'semver';\nimport '@scope/pkg/deep.js';\n" +
 				"import 'svelte-adapter-uws/vite';\nimport 'file:///tmp/helper.js';\nexport * from '/abs/helper.js';\n" +
-				"import 'node:test';\nimport 'node:test/reporters';\nimport 'node:sqlite';\nimport 'test';\nimport 'semver/../../scripts/install-tuple.js';\nimport 'semver/./x.js';\n");
+				"import 'node:test';\nimport 'node:test/reporters';\nimport 'node:sqlite';\nimport 'test';\nimport 'semver/../../scripts/install-tuple.js';\nimport 'semver/./x.js';\n" +
+				"import 'semver/%2e%2e/%2e%2e/scripts/install-tuple.js';\nimport 'semver/.%2e/x.js';\n");
 			const result = auditChildProcessClosure(join(base, 'entry.js'), base, ['semver', '@scope/pkg']);
 			expect(Object.keys(result).sort()).toEqual(['entry.js', 'helper.js', 'more.js', 'nested.js']);
 			expect(result['entry.js']).toEqual({ calls: 0, problems: [] });
@@ -580,7 +581,9 @@ describe('qualification install isolation', () => {
 				'import of neither a Node builtin nor a declared dependency: /abs/helper.js',
 				'import of neither a Node builtin nor a declared dependency: test',
 				'package import with a . or .. path segment: semver/../../scripts/install-tuple.js',
-				'package import with a . or .. path segment: semver/./x.js'
+				'package import with a . or .. path segment: semver/./x.js',
+				'package import with a percent-encoded character: semver/%2e%2e/%2e%2e/scripts/install-tuple.js',
+				'package import with a percent-encoded character: semver/.%2e/x.js'
 			]);
 		});
 	});

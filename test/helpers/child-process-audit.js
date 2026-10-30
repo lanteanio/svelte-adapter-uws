@@ -89,9 +89,11 @@ export function auditChildProcessClosure(entry, root, dependencies) {
 			// Some builtins exist only with the prefix (node:test, node:sqlite).
 			const builtin = builtins.has(specifier) || (specifier.startsWith('node:') && builtins.has(specifier.slice(5)));
 			// A dot segment walks a package specifier out of the package, onto a
-			// local file the closure never audited.
+			// local file the closure never audited; percent-encoding can spell one.
 			if (!builtin && specifier.split('/').some((segment) => segment === '.' || segment === '..')) {
 				problems.push('package import with a . or .. path segment: ' + specifier);
+			} else if (!builtin && specifier.includes('%')) {
+				problems.push('package import with a percent-encoded character: ' + specifier);
 			} else if (!builtin && !declared.has(packageOf(specifier))) problems.push('import of neither a Node builtin nor a declared dependency: ' + specifier);
 		}
 	}
