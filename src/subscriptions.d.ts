@@ -83,7 +83,9 @@ export function registerPluginOwnedPrefix(prefix: string): void;
  * `authorizeWireSubscribe` gate keeps refusing ungranted topics. Names that
  * are missing or not functions are skipped.
  *
- * Mark only hooks that never deny. An application function that wraps a
- * marked hook is its own, unmarked decision.
+ * Mark only hooks that never admit a topic the grant gate should decide: a
+ * marked hook may deny, or answer for its own plugin channels, as the bundled
+ * presence and cursor hooks do. An application function that wraps a marked
+ * hook is its own, unmarked decision unless it is marked too.
  */
 export function markSideEffectHooks<Hooks extends object>(hooks: Hooks, names: readonly string[]): Hooks;
