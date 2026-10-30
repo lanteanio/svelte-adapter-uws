@@ -117,6 +117,36 @@ describe('Vite upgrade lifetime while waiting', () => {
 		}
 	});
 
+	it('survives a TCP reset on an upgrade path it leaves to other owners', async () => {
+		// Nothing else claims /other here (no HMR socket, no proxy), so the
+		// adapter's error sink is the only listener on that socket.
+		const server = await bootViteDev({ handler: { upgrade() { return {}; } } });
+		/** @type {unknown[]} */
+		const uncaught = [];
+		const record = (/** @type {unknown} */ error) => { uncaught.push(error); };
+		process.on('uncaughtException', record);
+		const socket = connect({ host: '127.0.0.1', port: server.port });
+		socket.on('error', () => {});
+		try {
+			const acceptedUpgrade = once(server.httpServer, 'upgrade');
+			await once(socket, 'connect');
+			socket.write(upgradeRequest(server.port, '/other'));
+			const [request, accepted] = await acceptedUpgrade;
+			expect(request.url).toBe('/other');
+			const closed = new Promise((resolve) => accepted.once('close', resolve));
+			socket.resetAndDestroy();
+			await closed;
+			await new Promise((resolve) => setImmediate(resolve));
+			expect(uncaught).toEqual([]);
+			expect(accepted.destroyed).toBe(true);
+			expect(await healthyUpgrade(server.port)).toBe(101);
+		} finally {
+			process.off('uncaughtException', record);
+			socket.destroy();
+			await server.close();
+		}
+	});
+
 	it('survives a TCP reset during an asynchronous upgrade hook', async () => {
 		const entered = deferred();
 		const release = deferred();
