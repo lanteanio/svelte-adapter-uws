@@ -114,6 +114,22 @@ console.log(JSON.stringify({ productionKind: PLATFORM_CONTRACT.members.publish.k
 `], { cwd: consumer, encoding: 'utf8' });
 		expect(JSON.parse(result)).toEqual({ productionKind: 'function', requestContext: 'connection', testSampler: false, frozen: true });
 	});
+	it('registers plugin namespaces and side-effect hooks through the packed subscriptions subpath', () => {
+		const result = execFileSync(process.execPath, ['--input-type=module', '-e', `
+import { registerPluginOwnedPrefix, markSideEffectHooks, trackedSubscribe } from 'svelte-adapter-uws/subscriptions';
+registerPluginOwnedPrefix('__packedplug:');
+let refused = false;
+try { registerPluginOwnedPrefix('room:'); } catch { refused = true; }
+const hooks = markSideEffectHooks({ subscribe() {} }, ['subscribe']);
+console.log(JSON.stringify({
+	registered: globalThis[Symbol.for('adapter-uws.plugin-owned-topic-prefixes')].has('__packedplug:'),
+	refused,
+	marked: hooks.subscribe[Symbol.for('adapter-uws.hook.side-effect-only')],
+	tracked: typeof trackedSubscribe
+}));
+`], { cwd: consumer, encoding: 'utf8' });
+		expect(JSON.parse(result)).toEqual({ registered: true, refused: true, marked: true, tracked: 'function' });
+	});
 	it('imports and executes the authorization lock example from the packed public subpath', async () => {
 		const modulePath = path.join(consumer, 'hooks.ws.mjs');
 		writeFileSync(modulePath, fencedSnippet('// packed-example: plugin-authorization-lock'));

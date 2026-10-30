@@ -13,5 +13,15 @@
 // accounting move together. Every slot they touch is a registered symbol or a
 // global hook, so a copy of this module loaded by another package reaches the
 // same connection state as the runtime that owns it.
+//
+// A plugin that decides subscriptions for its own `__name:` namespace registers
+// that prefix and marks its exported subscribe hooks as side effects, so the
+// server-grant gate stays armed for every other topic.
 
-export { trackedSubscribe, trackedUnsubscribe, releaseSubscription } from './runtime/utils/ws-symbols.js';
+export {
+	trackedSubscribe,
+	trackedUnsubscribe,
+	releaseSubscription,
+	registerPluginOwnedPrefix,
+	markSideEffectHooks
+} from './runtime/utils/ws-symbols.js';

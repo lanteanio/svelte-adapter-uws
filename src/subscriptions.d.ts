@@ -54,3 +54,36 @@ export function trackedUnsubscribe(ws: SubscribableConnection, topic: string): b
  *   already released, missing, or closed. Safe to repeat.
  */
 export function releaseSubscription(ws: SubscribableConnection, topic: string): boolean;
+
+/**
+ * Declare that wire subscribes to topics under `prefix` are decided by this
+ * plugin's own subscribe hook rather than by the server-grant gate.
+ * Process-wide and idempotent; call it once at import time with a literal.
+ *
+ * `prefix` must be 4-64 characters of the form `__<namespace>:`, where the
+ * namespace matches `[A-Za-z][A-Za-z0-9_-]*`, so a claim stays inside the
+ * reserved system-topic namespace and two distinct prefixes never overlap.
+ *
+ * The exemption only lets the plugin's hook run. That hook must subscribe the
+ * socket with {@link trackedSubscribe} for each topic it admits: when the hook
+ * lands, a topic under the prefix that the connection does not hold is refused
+ * in every posture, gate armed or not. Observer, recover and resume lanes keep
+ * their own grant checks.
+ *
+ * @throws {TypeError} when `prefix` is not a string.
+ * @throws {Error} when `prefix` does not have the required form.
+ */
+export function registerPluginOwnedPrefix(prefix: string): void;
+
+/**
+ * Mark the named hooks on `hooks` as side effects rather than authorization
+ * decisions, and return the same object. A marked `subscribe` or
+ * `subscribeBatch` still runs on every subscribe, but exporting it does not
+ * count as the application taking over authorization, so an armed
+ * `authorizeWireSubscribe` gate keeps refusing ungranted topics. Names that
+ * are missing or not functions are skipped.
+ *
+ * Mark only hooks that never deny. An application function that wraps a
+ * marked hook is its own, unmarked decision.
+ */
+export function markSideEffectHooks<Hooks extends object>(hooks: Hooks, names: readonly string[]): Hooks;
