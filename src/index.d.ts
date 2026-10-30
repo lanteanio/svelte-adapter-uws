@@ -3462,7 +3462,10 @@ export interface Platform {
 	 *
 	 * The flush attempts immediately and again on every uWS drain event.
 	 * On backpressure or drop from the underlying socket, pumping stops
-	 * and resumes when the connection drains. A value JSON cannot carry
+	 * and resumes when the connection drains; until then a call only records
+	 * its value, without serializing it or attempting a send. A toJSON that
+	 * queues its own key again on every serialization is dropped after eight
+	 * consecutive replacements and reported with a RangeError. A value JSON cannot carry
 	 * throws from this call when it flushes at once, as `send`
 	 * does; one queued behind backpressure is dropped when it drains and
 	 * reported as `ADAPTER-ERR-COALESCED-UNSERIALIZABLE` through the operational

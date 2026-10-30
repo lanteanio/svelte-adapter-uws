@@ -12,7 +12,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import { WebSocket } from 'ws';
 import { hasUWS, startRealRuntime } from './helpers/real-runtime.js';
 import { parseDiagnostic, setOperationalEventSink } from '../src/observability.js';
-import { coalescedBadValue, coalescedNameProbe, coalescedReentrantCalls, coalescedReentrantProbe } from './fixture/src/coalesced-probe.js';
+import { coalescedBadValue, coalescedNameProbe, coalescedOverwriteProbe, coalescedReentrantCalls, coalescedReentrantProbe } from './fixture/src/coalesced-probe.js';
 
 let teardown = [];
 
@@ -34,6 +34,7 @@ function probeHandler(seen) {
 			const msg = JSON.parse(Buffer.from(data).toString());
 			if (msg.type === 'coalesce-reentrant-probe') { coalescedReentrantProbe(ws, platform, msg); return; }
 			if (msg.type === 'coalesce-reentrant-calls') { coalescedReentrantCalls(ws, platform); return; }
+			if (msg.type === 'coalesce-overwrite-probe') { coalescedOverwriteProbe(ws, platform, msg); return; }
 			if (msg.type === 'coalesce-name-probe') { coalescedNameProbe(ws, platform, msg); return; }
 			if (msg.type === 'coalesce-probe') {
 				const chunk = new Uint8Array(1024 * 1024);
@@ -118,6 +119,24 @@ describeUWS.each(SURFACES)('sendCoalesced on $label', ({ boot }) => {
 		expect(frames.find((f) => f.event === 'coalesced-reentrant-report').data.calls).toBe(1);
 		if (stall) expect(c.state.binaryBytes).toBeGreaterThan(1024 * 1024);
 		expect(error.mock.calls.some((call) => String(call[0]).includes('COALESCED-UNSERIALIZABLE'))).toBe(false);
+	}, 30000);
+
+	it('serializes nothing for overwrites behind backpressure and sends only the latest after the drain', async () => {
+		const { url } = await boot();
+		const c = await client(url, { stall: true });
+		c.ws.send(JSON.stringify({ type: 'coalesce-overwrite-probe', count: 1000 }));
+		await new Promise((r) => setTimeout(r, 300));
+		c.resume();
+		expect(await until(() => c.state.frames.some((f) => f.includes('"coalesced-overwrite-report"')))).toBe(true);
+		expect(c.state.binaryBytes).toBeGreaterThan(1024 * 1024);
+		const frames = c.state.frames.map((f) => JSON.parse(f));
+		// The first value met the full buffer; every later overwrite only
+		// replaced it, and the drain serialized the latest one once.
+		expect(frames.find((f) => f.event === 'coalesced-overwrite-report').data.serializations).toBe(2);
+		expect(frames.filter((f) => f.event === 'coalesced-tick').map((f) => f.data)).toEqual([{ n: 999 }]);
+		// Once drained, the next value goes out at once again.
+		c.ws.send(JSON.stringify({ type: 'coalesce-now-probe', kind: 'bigint' }));
+		expect(await until(() => c.state.frames.some((f) => f.includes('"coalesce-threw"')))).toBe(true);
 	}, 30000);
 
 	it.each([false, true])('drops and reports a value that queues its own key on every serialization, stalled=%s', async (stall) => {

@@ -29,6 +29,19 @@ export function coalescedNameProbe(ws, platform, msg) {
 	platform.sendCoalesced(ws, { key: 'report', topic: 'probe', event: 'coalesced-name-report', data: { threw, buffered: ws.getBufferedAmount() } });
 }
 
+// Behind backpressure, overwrite one key `count` times, then queue a report
+// whose serialization reads how many times the overwritten values were
+// serialized by then. The report drains after the latest overwrite.
+export function coalescedOverwriteProbe(ws, platform, msg) {
+	const chunk = new Uint8Array(1024 * 1024);
+	for (let i = 0; i < 64 && ws.getBufferedAmount() <= 1024 * 1024; i++) ws.send(chunk, true);
+	let serializations = 0;
+	for (let n = 0; n < msg.count; n++) {
+		platform.sendCoalesced(ws, { key: 'tick', topic: 'probe', event: 'coalesced-tick', data: { toJSON() { serializations++; return { n }; } } });
+	}
+	platform.sendCoalesced(ws, { key: 'overwrite-report', topic: 'probe', event: 'coalesced-overwrite-report', data: { toJSON() { return { serializations }; } } });
+}
+
 // Serializations of the most recent reentrant probe value, readable after the
 // probe's own report frame has gone out.
 let reentrantCalls = 0;

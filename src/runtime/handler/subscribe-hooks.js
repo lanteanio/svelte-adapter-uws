@@ -275,9 +275,14 @@ export function flushCoalescedFor(ws, callerEntry) {
 	try { userData = ws.getUserData(); }
 	catch { counters.closedWsAborts++; return; }
 	const pending = userData[WS_COALESCED];
-	if (!pending || pending.size === 0) return;
+	if (!pending) return;
+	// Any flush ends the wait, an empty one too: the value that met pressure may
+	// have been the last one, and the next sendCoalesced must flush at once.
+	pending.awaitingDrain = false;
+	if (pending.size === 0) return;
 	assert(pending instanceof Map, 'coalesce.pending-type', null);
 	let aborted = false;
+	let pressured = false;
 	let callerError = null;
 	// One scope for every value this flush sends.
 	let yielded;
@@ -331,8 +336,12 @@ export function flushCoalescedFor(ws, callerEntry) {
 			// next drain or idle flush. Without the explicit return every refused
 			// value would be removed as if it had been sent.
 			if (result !== 2) bumpOut(ws, payload);
+			if (result !== 1) pressured = true;
 			return result;
 		});
+		// Set before the scope closes: a delivery decision that refused the
+		// value runs the idle handler from finish(), which flushes again.
+		if (pressured && !aborted) pending.awaitingDrain = true;
 	} finally {
 		deliveryAuthorization.finish(fanout);
 	}

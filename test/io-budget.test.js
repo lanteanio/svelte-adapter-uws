@@ -1169,7 +1169,10 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// for a sendCoalesced value replaced during its own serialization, and
 	// caps.js one constant; error-registry.js rewords one cause string. No frame
 	// byte is read, allocated or copied.
-	ingress: '7f10725b1decbf3234429bba9ba2da976cc7d8a58bffe26bd07a76abc2bb32a0',
+	// utils/backpressure.js adds CoalescedQueue, a Map subclass with one boolean
+	// field; sendCoalesced reads it before flushing and flushCoalescedFor sets
+	// and clears it around the drain. No frame byte is read, allocated or copied.
+	ingress: 'a575989dfa2c6401f33d64f8f3762bf84b9a1d16437a4f9c57cfefe3046ab8f4',
 	// Re-pinned after review of the publishWireBatch stamping-loop change: the
 	// drift is three scalar locals (a running highest seq and message/byte
 	// accumulators) plus the move of `maxSeenSeq.set`, `stats.m/b` and
@@ -2227,7 +2230,10 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// for a sendCoalesced value replaced during its own serialization, and
 	// caps.js one constant; error-registry.js rewords one cause string. No frame
 	// byte is read, allocated or copied.
-	platform: '651b3503c5d237a7262719ec745ea3be88cc0abf0390407501c6827777d558b2',
+	// utils/backpressure.js adds CoalescedQueue, a Map subclass with one boolean
+	// field; sendCoalesced reads it before flushing and flushCoalescedFor sets
+	// and clears it around the drain. No frame byte is read, allocated or copied.
+	platform: 'd6e869568e4c3a97e4509f5885436ad4bb31ab07aed8663295237b1fa5a2a678',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,
@@ -2678,7 +2684,10 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// for a sendCoalesced value replaced during its own serialization, and
 	// caps.js one constant; error-registry.js rewords one cause string. No frame
 	// byte is read, allocated or copied.
-	'wire-fanout': '1be0b1849a6b54fff3076858ec640066a786f952bce21440621e7abb42f3130e',
+	// utils/backpressure.js adds CoalescedQueue, a Map subclass with one boolean
+	// field; sendCoalesced reads it before flushing and flushCoalescedFor sets
+	// and clears it around the drain. No frame byte is read, allocated or copied.
+	'wire-fanout': '3b7fa69ad173bcdaed0dd48d29d2b6dcbee7f7fdb35c9480f95a07e7cb7404ed',
 	// Re-pinned for the replenish backlog report, whose drift is this graph's
 	// own root module: requestNFrame's optional `queued` serialization arm (a
 	// client-to-server control-frame builder, called on no server frame path)

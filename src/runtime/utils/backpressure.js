@@ -48,6 +48,19 @@ export function writeChunkWithBackpressure(res, value, timeoutMs = 30000, state)
 	return ok ? true : /** @type {Promise<boolean>} */ (drainPromise);
 }
 
+/**
+ * One connection's sendCoalesced queue: the newest pending value per key, in
+ * insertion order. `awaitingDrain` is set when a flush stopped because the
+ * socket answered with pressure (status 0 or 2). Until the next flush - from the
+ * socket's drain event or the delivery policy's idle handler - sendCoalesced
+ * only records the newest value, so overwrites behind backpressure cost no
+ * serialization and no send attempt.
+ * @extends {Map<any, any>}
+ */
+export class CoalescedQueue extends Map {
+	awaitingDrain = false;
+}
+
 // Only nested drains need a set; the ordinary synchronous call owns one slot.
 let drainingCoalesced = null;
 const parentDrains = new Set();

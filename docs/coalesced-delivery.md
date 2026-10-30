@@ -14,8 +14,10 @@ subscriber once.
 - **Lazy serialization.** `data` is held as-is in the per-connection buffer and
   only `JSON.stringify`'d at flush time. A stream that overwrites the same key
   1000 times before a single drain pays one serialization, not 1000.
-- **Auto-resume on drain.** When `maxBackpressure` is hit, pumping stops and
-  resumes on the next uWS drain event automatically. No manual flow control.
+- **Auto-resume on drain.** When a send meets backpressure, pumping stops and
+  resumes on the next uWS drain event automatically. Until then a call only
+  records the newest value for its key: no serialization, no send attempt. No
+  manual flow control.
 - **Bounded reentrancy.** A `toJSON` that queues a newer value for its own key
   replaces the value in its slot, and the newer one is sent. One that does so on
   every serialization is dropped after eight consecutive replacements and
