@@ -3547,7 +3547,7 @@ The adapter applies several allocation and caching strategies to stay off the GC
 
 ### SSR request deduplication
 
-When multiple concurrent requests arrive for the same anonymous (no cookie/auth) GET URL, only one is dispatched to SvelteKit. The others wait for the result and reconstruct their own response from the shared buffer. A declared Content-Length alone never proves that a body has ended; the source must reach EOF before its bytes can be shared. This prevents redundant rendering work during traffic spikes, a common pattern when a post goes viral or a cron job hits a popular page at the same time as real users.
+When multiple concurrent requests arrive for the same anonymous (no cookie/auth) GET URL, only one is dispatched to SvelteKit. The others wait for the result and reconstruct their own response from the shared buffer. Its bytes are shared only once the source reaches EOF: a declared Content-Length does not by itself prove that a body has ended. This prevents redundant rendering work during traffic spikes, a common pattern when a post goes viral or a cron job hits a popular page at the same time as real users.
 
 Dedup is skipped for:
 
