@@ -118,7 +118,7 @@ const QUALIFY_STEPS = [
 	{
 		name: 'Retain the qualification reports',
 		uses: UPLOAD_ARTIFACT,
-		with: { name: 'install-tuple-qualification-${{ matrix.os }}-${{ github.run_attempt }}', path: 'docs/qualification', 'if-no-files-found': 'error', 'retention-days': 90 }
+		with: { name: 'install-tuple-qualification-${{ matrix.os }}-${{ github.run_attempt }}', path: 'docs/qualification/${{ inputs.version }}', 'if-no-files-found': 'error', 'retention-days': 90 }
 	}
 ];
 

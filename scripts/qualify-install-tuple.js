@@ -23,7 +23,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { maxSatisfying, valid } from 'semver';
-import { ADAPTER, ECOSYSTEM, NATIVE, PREFLIGHT_BIN, QUALIFICATION_REPORT_SCHEMA, REGISTRY, SIBLINGS, fetchPackuments, publishedRecords, resolveInstallTuple, tupleForVersion } from './install-tuple.js';
+import { QUALIFIED_TUPLE_FILE, ADAPTER, ECOSYSTEM, NATIVE, PREFLIGHT_BIN, QUALIFICATION_REPORT_SCHEMA, REGISTRY, SIBLINGS, fetchPackuments, publishedRecords, resolveInstallTuple, tupleForVersion } from './install-tuple.js';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const argument = (name) => {
@@ -139,7 +139,7 @@ async function main() {
 	let tuple;
 	if (channel !== undefined) {
 		const resolved = resolveInstallTuple(channel, packuments);
-		tuple = { adapter: resolved.packages[ADAPTER], siblings: Object.fromEntries(SIBLINGS.map((name) => [name, resolved.packages[name]])), native: resolved.native, tested: resolved.tested, preflight: resolved.preflight };
+		tuple = { adapter: resolved.packages[ADAPTER], siblings: Object.fromEntries(SIBLINGS.map((name) => [name, resolved.packages[name]])), native: resolved.native, node: resolved.node, requires: resolved.requires, tested: resolved.tested, preflight: resolved.preflight };
 	} else {
 		// Records in this checkout cover versions the registry metadata predates.
 		const local = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).installTuple?.published ?? [];
@@ -153,6 +153,8 @@ async function main() {
 	const work = argument('--work') ? resolve(argument('--work')) : mkdtempSync(join(tmpdir(), 'install-tuple-'));
 	const cache = new Map(Object.entries(packuments));
 	mkdirSync(out, { recursive: true });
+	const { source: _source, ...qualified } = tuple;
+	writeFileSync(join(out, QUALIFIED_TUPLE_FILE), JSON.stringify({ adapter: qualified.adapter, siblings: qualified.siblings, native: qualified.native, node: qualified.node, requires: qualified.requires, tested: qualified.tested, preflight: qualified.preflight }, null, '\t') + '\n');
 	let failed = false;
 	try {
 		for (const kit of tuple.tested['@sveltejs/kit']) {

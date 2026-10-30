@@ -2311,19 +2311,30 @@ async function main() {
 		const file = join(root, ...path.split("/"));
 		return existsSync(file) ? readFileSync(file, "utf8") : null;
 	};
-	// This release's own install reports, committed after it was qualified.
+	// Committed install reports, one folder per qualified adapter version.
+	const qualificationRoot = join(root, "docs", "qualification");
+	const qualifiedVersions = () =>
+		existsSync(qualificationRoot)
+			? readdirSync(qualificationRoot).filter((name) => statSync(join(qualificationRoot, name)).isDirectory())
+			: [];
 	const listReports = (version) => {
-		const dir = join(root, "docs", "qualification", version);
+		const dir = join(qualificationRoot, version);
 		if (!existsSync(dir)) return [];
 		return readdirSync(dir)
-			.filter((name) => name.endsWith(".json"))
+			.filter((name) => name.endsWith(".json") && name !== "tuple.json")
 			.sort()
 			.map((name) => "docs/qualification/" + version + "/" + name);
 	};
+	const recordedVersions = new Set(pkg.installTuple?.published?.map((record) => record.adapter) ?? []);
+	const ownReports = Object.fromEntries(
+		qualifiedVersions()
+			.filter((version) => !recordedVersions.has(version))
+			.map((version) => [version, listReports(version)]),
+	);
 	if (process.argv.includes("--registry")) {
 		const packuments = await fetchPackuments();
 		const { errors: tupleRegistryErrors, pending } =
-			validateInstallTupleAgainstRegistry(pkg, packuments, readReport, listReports(pkg.version));
+			validateInstallTupleAgainstRegistry(pkg, packuments, readReport, ownReports);
 		const registryErrors = [
 			...tupleRegistryErrors,
 			...trainHeadErrors(rows.find((row) => row.current === "true") ?? {}, packuments),
@@ -2392,6 +2403,7 @@ async function main() {
 		releases,
 		readReport,
 		listReports,
+		qualifiedVersions,
 		today: new Date().toISOString().slice(0, 10),
 	});
 	const errors = [

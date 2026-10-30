@@ -6,7 +6,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { parseCompatibility, publishedAdapterReleases } from '../scripts/check-compatibility.js';
-import { fetchPackuments, qualificationReportErrors, resolveInstallTuple, trainHeadErrors, tupleGraphErrors, validateInstallTuple } from '../scripts/install-tuple.js';
+import { fetchPackuments, ownTupleRecord, qualificationReportErrors, resolveInstallTuple, trainHeadErrors, tupleGraphErrors, validateInstallTuple } from '../scripts/install-tuple.js';
 
 const read = (relative) => readFileSync(new URL('../' + relative, import.meta.url), 'utf8');
 const pkg = JSON.parse(read('package.json'));
@@ -90,7 +90,7 @@ describe('published records', () => {
 		expect(validateInstallTuple(record((r) => { r.adapter = '0.5.99'; }), context()).join('\n')).toContain('has no published release identity');
 		expect(validateInstallTuple(record((r) => { r.qualification.reports = []; }), context()).join('\n')).toContain('needs at least one install-graph report');
 		expect(validateInstallTuple(record((r) => { r.qualification.reports = r.qualification.reports.filter((path) => !path.includes('kit3')); }), context()).join('\n'))
-			.toContain('no report installed tested @sveltejs/kit 3.0.1');
+			.toContain('no linux-x64 report installed tested @sveltejs/kit 3.0.1');
 		expect(validateInstallTuple(record((r) => { r.qualification.reports = ['docs/qualification/0.5.12/missing.json']; }), context()).join('\n'))
 			.toContain('is missing');
 	});
@@ -279,35 +279,74 @@ it('binds the train row heads to the commits the named sibling versions were pub
 	expect(trainHeadErrors({ ...stale, realtime_version: '0.6.0-next.999' }, packuments)).toEqual([]);
 });
 
-describe('this release\'s own committed install reports', () => {
-	// A report as qualify-install-tuple writes it, for this release's tuple.
-	const own = (edit = () => {}) => {
+describe('install reports for releases that declare their tuple', () => {
+	const PUBLISHED = '0.6.0-next.97';
+	const NEXT = '0.6.0-next.98';
+	// This repository's package moved past a published next.97 that declared a tuple.
+	const movedPast = { ...structuredClone(pkg), version: NEXT };
+	const tupleOf = (version) => ({ ...ownTupleRecord(pkg), adapter: version });
+	const report = (version, platform, kit, edit = () => {}) => {
 		const base = JSON.parse(readReport(pkg.installTuple.published[0].qualification.reports[0]));
-		const dependencies = { ...base.dependencies, 'svelte-adapter-uws': pkg.version, ...pkg.installTuple.siblings, 'uWebSockets.js': pkg.optionalDependencies['uWebSockets.js'], '@sveltejs/kit': pkg.installTuple.tested['@sveltejs/kit'][0] };
-		const report = { ...structuredClone(base), dependencies, resolved: { ...base.resolved, 'svelte-adapter-uws': pkg.version, ...pkg.installTuple.siblings } };
-		edit(report);
-		return JSON.stringify(report);
+		const tuple = tupleOf(version);
+		const dependencies = { ...base.dependencies, 'svelte-adapter-uws': version, ...tuple.siblings, 'uWebSockets.js': tuple.native, '@sveltejs/kit': kit };
+		const out = { ...structuredClone(base), platform, dependencies, resolved: { ...base.resolved, 'svelte-adapter-uws': version, ...tuple.siblings } };
+		edit(out);
+		return JSON.stringify(out);
 	};
-	const withOwn = (files) => context({
-		listReports: (version) => (version === pkg.version ? Object.keys(files) : []),
-		readReport: (path) => files[path] ?? readReport(path)
-	});
-	const path = 'docs/qualification/' + pkg.version + '/linux-x64-kit' + pkg.installTuple.tested['@sveltejs/kit'][0] + '.json';
+	const folder = (version, platforms = ['linux-x64', 'win32-x64'], edit) => {
+		const files = { ['docs/qualification/' + version + '/tuple.json']: JSON.stringify(tupleOf(version)) };
+		for (const platform of platforms) {
+			for (const kit of pkg.installTuple.tested['@sveltejs/kit']) files['docs/qualification/' + version + '/' + platform + '-kit' + kit + '.json'] = report(version, platform, kit, edit);
+		}
+		return files;
+	};
+	const withFolders = (files, releasesWith = [PUBLISHED]) => {
+		const versions = [...new Set(Object.keys(files).map((path) => path.split('/')[2]))];
+		const published = new Map(releases);
+		for (const version of releasesWith) published.set(version, { channel: 'next', integrity: 'sha512-x', publishedAt: '2026-10-30T00:00:00.000Z' });
+		return context({
+			releases: published,
+			qualifiedVersions: () => [...versions, ...['0.5.12', '0.6.0-next.96']],
+			listReports: (version) => Object.keys(files).filter((path) => path.split('/')[2] === version && !path.endsWith('/tuple.json')).sort(),
+			readReport: (path) => files[path] ?? readReport(path)
+		});
+	};
 
-	it('are held to this release\'s exact tuple once present', () => {
-		expect(validateInstallTuple(pkg, withOwn({ [path]: own() }))).toEqual([]);
-		expect(validateInstallTuple(pkg, withOwn({ [path]: own((r) => { r.dependencies['svelte-realtime'] = '0.6.0-next.90'; r.resolved['svelte-realtime'] = '0.6.0-next.90'; }) })).join('\n'))
-			.toContain('installTuple svelte-adapter-uws@' + pkg.version + ' report ' + path + ': installed svelte-realtime@0.6.0-next.90');
-		expect(validateInstallTuple(pkg, withOwn({ [path]: own((r) => { r.ok = false; }) })).join('\n')).toContain('the install graph did not qualify');
-		expect(validateInstallTuple(pkg, withOwn({ [path]: 'not json' })).join('\n')).toContain(path + ': not readable JSON');
+	it('never require reports before a release that declares its tuple is published', () => {
+		expect(validateInstallTuple(pkg, withFolders({}, []))).toEqual([]);
+		// Published, but this checkout is still that version: not required yet.
+		expect(validateInstallTuple({ ...structuredClone(pkg), version: PUBLISHED }, withFolders({}))).toEqual([]);
+		// A checkout behind the published release (a stable-line hotfix) is not asked for it.
+		expect(validateInstallTuple({ ...structuredClone(pkg), version: '0.6.0-next.96' }, withFolders({})).join(' ')).not.toContain('is published but has no qualification reports');
 	});
 
-	it('cover every tested SvelteKit version on each platform they name', () => {
-		const tested = ['2.70.2'];
-		const wider = structuredClone(pkg);
-		wider.installTuple.tested['@sveltejs/kit'] = tested;
-		expect(validateInstallTuple(wider, withOwn({ [path]: own((r) => { r.dependencies['@sveltejs/kit'] = '2.70.1'; }) })).join('\n'))
-			.toContain('no linux-x64 report installed tested @sveltejs/kit 2.70.2');
+	it('require a complete folder once the checkout moved past a published release', () => {
+		expect(validateInstallTuple(movedPast, withFolders(folder(PUBLISHED)))).toEqual([]);
+		expect(validateInstallTuple(movedPast, withFolders({})).join('\n'))
+			.toContain('installTuple svelte-adapter-uws@' + PUBLISHED + ' is published but has no qualification reports under docs/qualification/' + PUBLISHED + '/');
+		expect(validateInstallTuple(movedPast, withFolders(folder(PUBLISHED, ['linux-x64']))).join('\n'))
+			.toContain('docs/qualification/' + PUBLISHED + ': no win32-x64 report installed tested @sveltejs/kit');
+		expect(validateInstallTuple(movedPast, withFolders(folder(PUBLISHED, undefined, (r) => { r.ok = false; }))).join('\n'))
+			.toContain('the install graph did not qualify');
+		const noTuple = folder(PUBLISHED);
+		delete noTuple['docs/qualification/' + PUBLISHED + '/tuple.json'];
+		expect(validateInstallTuple(movedPast, withFolders(noTuple)).join('\n')).toContain('tuple.json must name the qualified tuple of svelte-adapter-uws@' + PUBLISHED);
+	});
+
+	it('check every folder present, and the current release\'s against its own tuple', () => {
+		// A folder for an older version is checked even though nothing requires it here.
+		const stray = folder('0.6.0-next.95', ['linux-x64'], (r) => { r.dependencies['svelte-realtime'] = '0.6.0-next.1'; });
+		const errors = validateInstallTuple(pkg, withFolders(stray, [])).join('\n');
+		expect(errors).toContain('docs/qualification/0.6.0-next.95: no win32-x64 report');
+		expect(errors).toContain('installed svelte-realtime@0.6.0-next.1');
+		const own = folder(pkg.version);
+		own['docs/qualification/' + pkg.version + '/tuple.json'] = JSON.stringify({ ...tupleOf(pkg.version), siblings: { 'svelte-realtime': '0.6.0-next.90', 'svelte-adapter-uws-extensions': '0.6.0-next.64' } });
+		expect(validateInstallTuple(pkg, withFolders(own, [])).join('\n')).toContain('tuple.json is not this release\'s tuple');
+	});
+
+	it('hold published records to both required platforms', () => {
+		const linuxOnly = withTuple((t) => { t.published[0].qualification.reports = t.published[0].qualification.reports.filter((path) => path.includes('linux')); });
+		expect(validateInstallTuple(linuxOnly, context()).join('\n')).toContain('no win32-x64 report installed tested @sveltejs/kit 2.70.2');
 	});
 });
 

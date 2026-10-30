@@ -27,6 +27,12 @@ export const REQUIREMENTS = ['node', '@sveltejs/kit', 'svelte'];
 export const CHANNELS = ['latest', 'next'];
 export const REGISTRY = 'https://registry.npmjs.org/';
 export const QUALIFICATION_REPORT_SCHEMA = 1;
+/** Platforms every qualification must cover, each for every tested SvelteKit version. */
+export const REQUIRED_PLATFORMS = ['linux-x64', 'win32-x64'];
+/** The first adapter release whose package.json declares installTuple. */
+export const TUPLE_FIELD_SINCE = '0.6.0-next.97';
+/** The qualified tuple qualify-install-tuple writes beside its reports. */
+export const QUALIFIED_TUPLE_FILE = 'tuple.json';
 
 const TUPLE_KEYS = ['schemaVersion', 'siblings', 'requires', 'tested', 'published'];
 const RECORD_KEYS = ['adapter', 'siblings', 'native', 'node', 'requires', 'tested', 'preflight', 'qualification'];
@@ -201,7 +207,8 @@ export function siblingMember(manifest) {
  * @param {(name: string, version: string) => object | null} context.siblingManifest - a sibling's manifest at that exact version, when known offline
  * @param {Map<string, { publishedAt: string }>} context.releases - the adapter's published identities
  * @param {(path: string) => string | null} context.readReport - committed qualification report text
- * @param {(version: string) => string[]} [context.listReports] - committed report paths under docs/qualification/<version>/
+ * @param {(version: string) => string[]} [context.listReports] - committed report paths under docs/qualification/<version>/ (the qualified tuple file excluded)
+ * @param {() => string[]} [context.qualifiedVersions] - every folder name under docs/qualification/
  * @param {string} context.today - YYYY-MM-DD, UTC
  * @returns {string[]}
  */
@@ -243,10 +250,7 @@ export function validateInstallTuple(pkg, context) {
 			errors.push(...tupleGraphErrors(members, tuple.requires, label).filter((error) => !/no member declares/.test(error)));
 		}
 	}
-	// This release's own install evidence, once committed after publication:
-	// every report there must show this exact tuple qualified.
-	const ownReports = context.listReports ? context.listReports(pkg.version) : [];
-	if (ownReports.length) errors.push(...ownReportErrors(pkg, ownReports, context.readReport));
+	errors.push(...qualificationFolderErrors(pkg, context));
 	if (!Array.isArray(tuple.published)) {
 		errors.push('installTuple.published must be an array');
 		return errors;
@@ -271,25 +275,64 @@ export function ownTupleRecord(pkg) {
 	};
 }
 
-function ownReportErrors(pkg, paths, readReport) {
+/** Every required platform must have a report for every tested SvelteKit version. */
+function coverageErrors(covered, tested, label) {
 	const errors = [];
-	const record = ownTupleRecord(pkg);
-	const label = 'installTuple ' + ADAPTER + '@' + pkg.version + ' report ';
-	const covered = new Map();
-	for (const path of paths) {
-		const text = readReport(path);
-		let report = null;
-		try { report = text === null ? null : JSON.parse(text); } catch { /* reported below */ }
-		if (report === null) { errors.push(label + path + ': not readable JSON'); continue; }
-		errors.push(...qualificationReportErrors(report, record, label + path));
-		const platform = String(report.platform);
-		if (!covered.has(platform)) covered.set(platform, new Set());
-		covered.get(platform).add(report.dependencies?.['@sveltejs/kit']);
-	}
-	for (const [platform, kits] of covered) {
-		for (const kit of record.tested?.['@sveltejs/kit'] ?? []) {
-			if (!kits.has(kit)) errors.push(label.trimEnd() + 's: no ' + platform + ' report installed tested @sveltejs/kit ' + kit);
+	for (const platform of REQUIRED_PLATFORMS) {
+		for (const kit of tested ?? []) {
+			if (!covered.get(platform)?.has(kit)) errors.push(label + ': no ' + platform + ' report installed tested @sveltejs/kit ' + kit);
 		}
+	}
+	return errors;
+}
+
+function sameTuple(a, b) {
+	const keys = ['adapter', 'siblings', 'native', 'node', 'requires', 'tested', 'preflight'];
+	return JSON.stringify(keys.map((key) => a?.[key])) === JSON.stringify(keys.map((key) => b?.[key]));
+}
+
+/**
+ * Install evidence for releases that declare their own tuple. Every folder
+ * under docs/qualification/ that no published record owns holds the qualified
+ * tuple file and its reports: all passing, each for that exact tuple, both
+ * required platforms covering every tested SvelteKit version. Once a release
+ * that declares installTuple is published (it is in the release manifest) and
+ * this checkout has moved past it, its folder is required. Before then nothing
+ * is required, so the dev line is never blocked waiting on a publication.
+ */
+function qualificationFolderErrors(pkg, context) {
+	const errors = [];
+	const recorded = new Set((Array.isArray(pkg.installTuple?.published) ? pkg.installTuple.published : []).map((record) => record?.adapter));
+	const folders = new Set(context.qualifiedVersions ? context.qualifiedVersions() : []);
+	for (const version of context.releases.keys()) {
+		if (!exact(version) || recorded.has(version) || version === pkg.version) continue;
+		if (rcompare(version, TUPLE_FIELD_SINCE) > 0) continue;
+		if (rcompare(version, pkg.version) <= 0) continue;
+		if (!folders.has(version)) errors.push('installTuple ' + ADAPTER + '@' + version + ' is published but has no qualification reports under docs/qualification/' + version + '/');
+	}
+	for (const version of folders) {
+		if (recorded.has(version)) continue;
+		const label = 'docs/qualification/' + version;
+		const tupleText = context.readReport(label + '/' + QUALIFIED_TUPLE_FILE);
+		let qualified = null;
+		try { qualified = tupleText === null ? null : JSON.parse(tupleText); } catch { /* reported below */ }
+		if (!plain(qualified) || qualified.adapter !== version) {
+			errors.push(label + ': ' + QUALIFIED_TUPLE_FILE + ' must name the qualified tuple of ' + ADAPTER + '@' + version);
+			continue;
+		}
+		if (version === pkg.version && !sameTuple(qualified, ownTupleRecord(pkg))) errors.push(label + ': ' + QUALIFIED_TUPLE_FILE + ' is not this release\'s tuple');
+		const covered = new Map();
+		for (const path of context.listReports ? context.listReports(version) : []) {
+			const text = context.readReport(path);
+			let report = null;
+			try { report = text === null ? null : JSON.parse(text); } catch { /* reported below */ }
+			if (report === null) { errors.push(path + ': not readable JSON'); continue; }
+			errors.push(...qualificationReportErrors(report, qualified, path));
+			const platform = String(report.platform);
+			if (!covered.has(platform)) covered.set(platform, new Set());
+			covered.get(platform).add(report.dependencies?.['@sveltejs/kit']);
+		}
+		errors.push(...coverageErrors(covered, qualified.tested?.['@sveltejs/kit'], label));
 	}
 	return errors;
 }
@@ -325,8 +368,7 @@ function validatePublishedRecord(record, index, seen, context) {
 		errors.push(where + ': qualification needs at least one install-graph report');
 		return errors;
 	}
-	const kitsCovered = new Set();
-	const platforms = new Set();
+	const covered = new Map();
 	let latest = '';
 	for (const path of q.reports) {
 		if (typeof path !== 'string' || !REPORT_PATH_RE.test(path)) {
@@ -345,14 +387,13 @@ function validatePublishedRecord(record, index, seen, context) {
 		}
 		errors.push(...qualificationReportErrors(report, record, where + ' report ' + path));
 		if (report && typeof report === 'object') {
-			kitsCovered.add(report.dependencies?.['@sveltejs/kit']);
-			platforms.add(report.platform);
+			const platform = String(report.platform);
+			if (!covered.has(platform)) covered.set(platform, new Set());
+			covered.get(platform).add(report.dependencies?.['@sveltejs/kit']);
 			if (typeof report.at === 'string' && report.at.slice(0, 10) > latest) latest = report.at.slice(0, 10);
 		}
 	}
-	for (const kit of record.tested?.['@sveltejs/kit'] ?? []) {
-		if (!kitsCovered.has(kit)) errors.push(where + ': no report installed tested @sveltejs/kit ' + kit);
-	}
+	errors.push(...coverageErrors(covered, record.tested?.['@sveltejs/kit'], where));
 	if (latest && latest !== q.verifiedAt) errors.push(where + ': verifiedAt ' + q.verifiedAt + ' is not the date of its newest report (' + latest + ')');
 	return errors;
 }
@@ -568,7 +609,7 @@ export function trainHeadErrors(row, packuments) {
  *
  * @returns {{ errors: string[], pending: string[] }}
  */
-export function validateInstallTupleAgainstRegistry(pkg, packuments, readReport, ownReports = []) {
+export function validateInstallTupleAgainstRegistry(pkg, packuments, readReport, ownReports = {}) {
 	const errors = [];
 	const pending = [];
 	const tuple = pkg.installTuple;
@@ -579,10 +620,19 @@ export function validateInstallTupleAgainstRegistry(pkg, packuments, readReport,
 		else pending.push(name + '@' + tuple.siblings[name]);
 	}
 	if (pending.length === 0) errors.push(...tupleGraphErrors(members, tuple.requires, 'installTuple ' + ADAPTER + '@' + pkg.version));
-	for (const path of ownReports) {
-		const text = readReport(path);
-		if (text === null) continue;
-		errors.push(...reportRegistryErrors(JSON.parse(text), path, 'installTuple ' + ADAPTER + '@' + pkg.version, packuments));
+	for (const [version, paths] of Object.entries(ownReports)) {
+		const where = 'docs/qualification/' + version;
+		const qualifiedText = readReport(where + '/' + QUALIFIED_TUPLE_FILE);
+		const registryTuple = packuments[ADAPTER]?.versions?.[version] ? tupleForVersion(packuments[ADAPTER], version, new Map()) : null;
+		if (qualifiedText !== null && registryTuple) {
+			const { source: _source, ...declared } = registryTuple;
+			if (!sameTuple(JSON.parse(qualifiedText), declared)) errors.push(where + ': ' + QUALIFIED_TUPLE_FILE + ' is not the tuple ' + ADAPTER + '@' + version + ' declares on the registry');
+		}
+		for (const path of paths) {
+			const text = readReport(path);
+			if (text === null) continue;
+			errors.push(...reportRegistryErrors(JSON.parse(text), path, where, packuments));
+		}
 	}
 	for (const record of tuple.published) {
 		const where = 'installTuple.published ' + ADAPTER + '@' + record.adapter;
