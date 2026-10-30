@@ -271,7 +271,10 @@ describeMaybe('index-time exclusion (built runtime)', () => {
 		);
 		expect(documenting.length).toBeGreaterThan(4);
 		expect(documenting).toContain('src/index.d.ts');
-		expect(documenting).toContain('README.md');
+		// The adapter options guide owns the carve-out; the README routes to it.
+		expect(documenting).toContain('docs/adapter-options.md');
+		expect(fs.readFileSync(path.join(root, 'README.md'), 'utf8'))
+			.toContain('(./docs/adapter-options.md#dotfiles-are-not-served-staticdotfiles)');
 	});
 
 	it('reports those paths in a warning that does not contradict its own list', () => {
