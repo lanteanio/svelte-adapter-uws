@@ -793,15 +793,25 @@ async function handleSSRTraced(res, method, url, headers, remoteAddress, state, 
  * embeds; Referrer-Policy choices vary by app. Those are app-level
  * decisions and the right tier is `hooks.server.js`.
  *
+ * The Response's own Content-Length is never written here: uWS writes the
+ * framing. It is returned instead, when it is an end-to-end field, for a
+ * streamed body to be framed by (see framedLength).
+ *
  * @param {import('uWebSockets.js').HttpResponse} res
  * @param {Response} response
+ * @returns {string | null}
  */
 function writeHeaders(res, response) {
 	res.writeStatus(String(response.status));
 	let hasContentTypeOptions = false;
+	let length = null;
 	const nominated = responseConnectionHeaders(response.headers);
 	for (const [key, value] of response.headers) {
-		if (key === 'set-cookie' || key === 'content-length' || key === 'date' || isResponseHopHeader(key, nominated)) continue;
+		if (key === 'content-length') {
+			if (nominated === null || !nominated.has(key)) length = value;
+			continue;
+		}
+		if (key === 'set-cookie' || key === 'date' || isResponseHopHeader(key, nominated)) continue;
 		if (key === 'x-content-type-options') hasContentTypeOptions = true;
 		res.writeHeader(key, responseHeaderBytes(value));
 	}
@@ -811,6 +821,7 @@ function writeHeaders(res, response) {
 	for (const cookie of nominated?.has('set-cookie') ? [] : response.headers.getSetCookie()) {
 		res.writeHeader('set-cookie', responseHeaderBytes(cookie));
 	}
+	return length;
 }
 
 // A complete body past this size that the socket does not take at once stays
@@ -879,6 +890,117 @@ function endBoundedBody(res, body, state) {
 			return ok;
 		});
 	});
+}
+
+/**
+ * The Content-Length a streamed response frames its body by: an end-to-end
+ * field of plain decimal digits, on a status that carries a body. Anything
+ * else streams chunked, as does a response without one.
+ *
+ * @param {number} status
+ * @param {string | null} value - what writeHeaders returned
+ * @returns {number | null}
+ */
+function framedLength(status, value) {
+	if (value === null || status === 204 || status === 205 || status === 304 || !/^\d{1,15}$/.test(value)) return null;
+	return Number(value);
+}
+
+const EMPTY = new Uint8Array(0);
+
+/**
+ * A streamed body framed by its declared length. Each chunk goes out by
+ * tryEnd, which writes what the socket takes and leaves the rest of the chunk
+ * to be retried from the response's write offset once it drains, so nothing
+ * is copied into a native buffer. The last declared byte is held back until
+ * the body has ended: tryEnd completes the response with it, after which the
+ * connection can no longer be closed. So a body that runs past its declared
+ * length is cut before that byte and closed, and one that ends short of it
+ * closes too; the client sees either as a truncated answer, and the bytes on
+ * the connection never disagree with the length it was told.
+ */
+class FramedBody {
+	/**
+	 * @param {import('uWebSockets.js').HttpResponse} res
+	 * @param {number} total
+	 * @param {{ aborted: boolean, cancelResponse?: (() => void) | null }} state
+	 */
+	constructor(res, total, state) {
+		this.res = res;
+		this.total = total;
+		this.state = state;
+		this.sent = 0;
+		/** @type {Uint8Array | null} */
+		this.tail = null;
+	}
+
+	/**
+	 * Write one chunk.
+	 *
+	 * @param {Uint8Array} bytes
+	 * @returns {true | false | Promise<boolean>} true: written; false: the body
+	 *   ran past its declared length; a promise: true once the socket drained,
+	 *   false on the drain deadline or an abort
+	 */
+	push(bytes) {
+		const n = bytes.byteLength;
+		if (n > 0 && (this.tail !== null || this.sent + n > this.total)) return false;
+		let out = bytes;
+		if (n > 0 && this.sent + n === this.total) {
+			this.tail = bytes.subarray(n - 1);
+			out = bytes.subarray(0, n - 1);
+		}
+		return this.send(out, false);
+	}
+
+	/**
+	 * End the body: write the held byte, which completes the response.
+	 *
+	 * @returns {true | false | Promise<boolean>} false: the body ended short of
+	 *   its declared length
+	 */
+	finish() {
+		if (this.tail === null) return this.total === 0 ? this.send(EMPTY, true) : false;
+		const tail = this.tail;
+		this.tail = null;
+		return this.send(tail, true);
+	}
+
+	/**
+	 * @param {Uint8Array} out
+	 * @param {boolean} final - this write completes the response
+	 * @returns {true | Promise<boolean>}
+	 */
+	send(out, final) {
+		const { res, total } = this;
+		const start = this.sent;
+		this.sent += out.byteLength;
+		let ok = true;
+		if (out.byteLength > 0 || final) res.cork(() => { ok = res.tryEnd(out, total)[0]; });
+		if (ok) return true;
+		return new Promise((resolve) => {
+			const state = this.state;
+			const previous = state.cancelResponse ?? null;
+			let settled = false;
+			const settle = (/** @type {boolean} */ drained) => {
+				if (settled) return;
+				settled = true;
+				clearTimer(timer);
+				if (state.cancelResponse === cancel) state.cancelResponse = previous;
+				resolve(drained);
+			};
+			const cancel = () => { try { previous?.(); } finally { settle(false); } };
+			const timer = setTimer(() => settle(false), 30000);
+			state.cancelResponse = cancel;
+			res.onWritable((offset) => {
+				if (settled) return true;
+				let written = false;
+				res.cork(() => { written = res.tryEnd(out.subarray(offset - start), total)[0]; });
+				if (written) settle(true);
+				return written;
+			});
+		});
+	}
 }
 
 /**
@@ -984,6 +1106,8 @@ async function writeResponse(res, response, state, acceptEncoding, headOnly = fa
 	state.cancelResponse = cancel;
 	let streaming = false;
 	let streamDone = false;
+	/** @type {FramedBody | null} */
+	let framed = null;
 	try {
 		// Read first chunk - if it's also the last, write headers + body in one cork
 		const first = await reader.read();
@@ -1062,13 +1186,45 @@ async function writeResponse(res, response, state, acceptEncoding, headOnly = fa
 		streaming = true;
 		state.body?.streamStarts();
 		state.responseStarted = true;
+		let pending = second.pending;
+
+		// A declared length frames the stream instead of chunked coding, so a
+		// download reports its size and progress (see FramedBody). The first
+		// chunk goes out in the head's cork either way.
+		/** @type {true | false | Promise<boolean>} */
+		let opened = true;
 		res.cork(() => {
-			writeHeaders(res, response);
+			const declared = framedLength(response.status, writeHeaders(res, response));
+			if (declared !== null) {
+				framed = new FramedBody(res, declared, state);
+				opened = framed.push(firstBytes);
+				return;
+			}
 			res.write(firstBytes);
 			if (secondBytes) res.write(secondBytes);
 		});
+		if (framed !== null) {
+			/** @type {Uint8Array | null} */
+			let ready = secondBytes;
+			let result = opened;
+			for (;;) {
+				if (result === false) break;
+				if (result !== true && (!(await result) || state.aborted)) break;
+				let bytes;
+				if (ready !== null) { bytes = ready; ready = null; }
+				else {
+					const next = pending || reader.read();
+					pending = null;
+					const { done, value } = await next;
+					if (done) { streamDone = true; break; }
+					if (state.aborted) break;
+					bytes = responseChunkBytes(value);
+				}
+				result = framed.push(bytes);
+			}
+			return;
+		}
 
-		let pending = second.pending;
 		for (;;) {
 			const next = pending || reader.read();
 			pending = null;
@@ -1089,12 +1245,24 @@ async function writeResponse(res, response, state, acceptEncoding, headOnly = fa
 			if (streamDone) {
 				// A chunked response cannot add Connection: close after its
 				// headers, so its end waits for the rest of the body.
+				// A framed one ends with its last byte, held back for this, and
+				// one that ended short of its declared length closes instead.
 				const end = answerBody(state, false);
-				if (end === false || ((await end) !== null && !state.aborted)) res.cork(() => res.end());
+				if (end === false || ((await end) !== null && !state.aborted)) {
+					if (framed === null) res.cork(() => res.end());
+					else {
+						const finished = framed.finish();
+						if (finished !== true && (finished === false || !(await finished)) && !state.aborted) {
+							state.closedByServer = true;
+							await closeAtCheckPhase(res, state);
+						}
+					}
+				}
 			} else {
-				// Backpressure drained past the 30s deadline, or the source
+				// Backpressure drained past the 30s deadline, the source
 				// failed mid-body (a rejecting reader.read() exits the loop
-				// without setting streamDone). Abruptly close the connection
+				// without setting streamDone), or a framed body ran past its
+				// declared length. Abruptly close the connection
 				// rather than sending a clean EOF on a partial body, which
 				// would look like a successful but truncated response.
 				// close() fires the abort callback, so mark the close as ours:
