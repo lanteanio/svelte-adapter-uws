@@ -39,10 +39,10 @@ export function discoverExtraEntries(files, knownFiles) {
  * rewrites characters it will not put in a file name (a `#` or `%` becomes
  * `_`), and each specifier is JSON-quoted, so an apostrophe cannot end it.
  *
- * An entry is matched to its chunk by real path on both sides: a resolver such
- * as @rollup/plugin-node-resolve reports an entry's id with its symlinks
- * resolved, so a project reached through a symlink or a junction would
- * otherwise match nothing and fall back to the entry name.
+ * An entry is matched to its chunk by real path on both sides: the server
+ * bundle resolver reports an entry's id with its symlinks resolved, so a
+ * project reached through a symlink or a junction would otherwise match
+ * nothing and fall back to the entry name.
  *
  * @param {import('rollup').RollupOutput} written
  * @param {string} sourceDir - where the entry files were read from

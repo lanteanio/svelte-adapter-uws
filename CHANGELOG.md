@@ -58,6 +58,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Adapter options and plugin references ship as packaged guides, with existing README routes retained. Each README section has its own size budget and explicit growth records.
 - Documented the normalized-value identity-header exception for Fetch-only transports, with real Bun probes showing why valid credential commas cannot reveal repeated lines.
 - SSL_CIPHER_POLICY defaults to aead across initial TLS, cluster acceptors and SNI reloads; compatibility explicitly restores native cipher defaults. An empty or unknown value stops startup: a single-process server and a cluster primary both refuse it with ADAPTER-ERR-TLS-CIPHER-POLICY, the primary before its init hook runs and again after it.
+- The production build resolves the modules it bundles with its own resolver instead of `@rollup/plugin-node-resolve`, so installing the adapter no longer brings in `deepmerge`, which has an open advisory and no patched release. Export and import maps, the `module` and `main` fields, `sideEffects` declarations and real-path module ids resolve as before, and the bundled server output is unchanged.
 
 ### Fixed
 

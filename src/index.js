@@ -3,7 +3,6 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUuid } from './runtime/runtime.js';
 import { rollup } from 'rollup';
-import { nodeResolve } from '@rollup/plugin-node-resolve';
 import commonjs from '@rollup/plugin-commonjs';
 import json from '@rollup/plugin-json';
 import { normalizeStaticCacheControl, normalizeStaticHeaders } from './build-config.js';
@@ -21,6 +20,7 @@ import {
 } from './config-guards.js';
 import { uwsLoadErrorMessage, readAdapterPackageJson } from './uws-load-hint.js';
 import { writeAndCloseRollupBundle, extraEntryImports, discoverExtraEntries } from './build-rollup-lifecycle.js';
+import { serverBundleResolver } from './build-resolve.js';
 import { compileAccessibleWaitingRoomTemplate } from './runtime/utils/waiting-room-template.js';
 import { normalizeMessageAdmission } from './runtime/utils/message-admission.js';
 
@@ -1115,10 +1115,7 @@ export default function (opts = {}) {
 					/^uWebSockets\.js$/
 				],
 				plugins: [
-					nodeResolve({
-						preferBuiltins: true,
-						exportConditions: ['node']
-					}),
+					serverBundleResolver(),
 					commonjs({ strictRequires: true }),
 					json()
 				]

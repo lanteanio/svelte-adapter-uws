@@ -14,7 +14,7 @@ import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { rollup } from 'rollup';
-import { nodeResolve } from '@rollup/plugin-node-resolve';
+import { serverBundleResolver } from '../src/build-resolve.js';
 import { writeAndCloseRollupBundle, extraEntryImports, discoverExtraEntries } from '../src/build-rollup-lifecycle.js';
 
 const dirs = [];
@@ -82,7 +82,7 @@ describe('extra entry imports', () => {
 		symlinkSync(real, linked, 'junction');
 		try {
 			const input = Object.fromEntries(names.map((name) => [name, path.join(linked, name + '.js')]));
-			const bundle = await rollup({ input, plugins: [nodeResolve()] });
+			const bundle = await rollup({ input, plugins: [serverBundleResolver()] });
 			const written = await writeAndCloseRollupBundle(bundle, { dir: path.join(out, 'server'), format: 'esm' });
 			for (const name of names) {
 				expect(written.output.some((chunk) => chunk.type === 'chunk' &&
