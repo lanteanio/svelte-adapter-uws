@@ -431,12 +431,21 @@ body starts where the sender said it does.
 
 A native cork spans every request callback of one read, and a `res.close()`
 inside that read discards what the cork holds, complete answers to earlier
-pipelined requests included. So the SSR writer closes a stream that fails after
-its headers went out at the next check phase rather than inline. By then the
-cork has been handed to the socket, the earlier answers first and the failed
-answer's prefix behind them, and the missing terminating chunk marks the failed
-answer as truncated. The close is abrupt, as every close of a truncated answer
-is: bytes the socket could not take yet and uWS still buffers for a client that
-reads slower than the server writes end with the connection.
+pipelined requests included. The SSR writer closes a stream that fails after its
+headers went out at the next check phase rather than inline. When the failing
+request is the last one in its read, the cork has been handed to the socket by
+then, the earlier answers first and the failed answer's prefix behind them, and
+the missing terminating chunk marks the failed answer as truncated. When the
+read holds another request behind it, uWS closes the connection inside the read
+as soon as it parses that request behind the pending response, and the earlier
+answers go with the cork. The other closes inside a read stay inline: a request
+body that passes its budget once the response is under way, and the last-resort
+close of a request whose promise chain rejected. They mark the request aborted
+at once so nothing writes to it again, and a deferred close would fire its
+abort callback after the request handed its state back. So the adapter does not
+promise that an earlier completed response survives a later close in the same
+read; a pipelining client detects the incomplete exchange and retries, as
+described above. Every one of these closes is abrupt: bytes the socket could not
+take yet and uWS still buffers for a slow reader end with the connection.
 `test/http-pipelining-real.test.js` pins a complete answer followed, in the same
 read, by a stream that fails after its prefix.

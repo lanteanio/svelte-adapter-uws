@@ -104,6 +104,18 @@ describeUWS('pipelined requests on the built runtime', () => {
 		expect(body, 'the prefix of the failed answer, without a terminating chunk').toBe(['8', prefix, '8', prefix].join('\r\n'));
 	});
 
+	// The guarantee above holds for the last request of a read. A request parsed
+	// behind the failing stream makes uWS close inside the read, as behind any
+	// pending response, and the cork with the earlier answer goes with it.
+	it('drops the earlier answer when a request follows the failing stream in the same read', async () => {
+		const get = ['GET /healthz HTTP/1.1', 'Host: 127.0.0.1', '', ''].join('\r\n');
+		const wire = get + ['POST /body-chunks?shape=fail-after HTTP/1.1', 'Host: 127.0.0.1', 'Content-Length: 0', '', ''].join('\r\n') + get;
+		await (await fetch(`http://127.0.0.1:${server.port}/body-chunks?shape=bytes`, { method: 'POST' })).arrayBuffer();
+		const { received, closedByServer } = await pipelineRaw(server.port, wire);
+		expect(closedByServer).toBe(true);
+		expect(received).toBe('');
+	});
+
 	it.skipIf(process.platform !== 'linux')('completes a large static response without a pipelined request', async () => {
 		const { received, closedByServer } = await pipeline(server.port, ['/pipeline-static/large.bin'], true, 15000);
 		const headerEnd = received.indexOf('\r\n\r\n');
