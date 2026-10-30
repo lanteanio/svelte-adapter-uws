@@ -1330,6 +1330,10 @@ channel.command({ dx: 4, dy: 0 }); // applied locally this frame, reconciled on 
 
 **Required action:** Set `opts.toAuthor` when the owner must compare its optimistic event with server adjudication. Preserve author exclusion explicitly in hand-written or cross-instance fan-out, because the channel never suppresses events by key and worker-local exclusion cannot cross a relay.
 
+**Mechanics:** The channel applies remote updates and removes in arrival order and delivers each server event as it arrives. Ordering and single delivery belong to the transport: one connection and the adapter's worker relay keep one origin's frames in order and deliver each once, and a relay between instances must do the same before it republishes (svelte-realtime's cluster drops any broadcast at or below the owning instance's sequence watermark).
+
+**Limits:** A remove that never arrives leaves the entity in place, reported `stale` by its freshness tag, until the next resync, reconnect or overflow rebuilds the roster from the server. A per-entity expiry would remove an entity that is merely resting.
+
 **Evidence:** The pure cores take time as arguments, so the same code runs in a worker, on the main thread, and under deterministic simulation. Replaying a five-command window measures about 85 ns in `bench/35-smooth-replay-ab.mjs`; steady state allocates only the configured window entries.
 
 #### Deterministic shared random
