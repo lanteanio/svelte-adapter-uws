@@ -78,7 +78,12 @@ export interface ReplayBuffer {
 	 *
 	 * A restart also mints the topic a fresh `platform.topicEpoch(topic)`, so
 	 * a `resume` hook that compares the client's `lastSeenEpochs` cold-
-	 * rehydrates the topic instead of gap-filling from the new sequence.
+	 * rehydrates the topic instead of gap-filling from the new sequence, no
+	 * matter how many other topics restart afterwards.
+	 *
+	 * Generations count up from a random start per buffer, so none repeats
+	 * within a process; a restarted process matches an old cursor only by a
+	 * 2^-32 chance.
 	 *
 	 * A topic that holds no messages reports the generation its first publish
 	 * will inherit, so a cursor read at seq 0 stays valid across that publish.

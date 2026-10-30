@@ -1219,7 +1219,17 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// Re-pinned for the coalesced-unserializable registry entry: its sources list
 	// names src/vite.js, which now emits it, and its message is reworded. String
 	// literals only; no frame byte is read, allocated or copied.
-	ingress: '872a167eb07bf511a4b6c2b4cc5809ae6a8ca172836966e66112c9bcf9aaa166',
+	//
+	// Re-pinned for the non-reverting topic epoch fallback, reached through
+	// utils.js -> utils/epoch.js: a dropped epoch override advances a counter in
+	// a lazily allocated 4096-entry Uint32Array, and topicEpochValue answers a
+	// topic whose bucket advanced with a 32-bit integer mix of the process
+	// generation, the bucket and its counter (an FNV-1a pass over the topic
+	// name finds the bucket, only once any override was ever dropped). It runs
+	// on subscribe acks, resume compares and override installs, never on a
+	// frame path; no frame byte is read, allocated or copied, and no copy
+	// primitive entered the graph.
+	ingress: '9fb71bbb5071a0e9e0cbf5d4b14d51effde62f6e313b7f4e5e93de044341d35a',
 	// Re-pinned after review of the publishWireBatch stamping-loop change: the
 	// drift is three scalar locals (a running highest seq and message/byte
 	// accumulators) plus the move of `maxSeenSeq.set`, `stats.m/b` and
@@ -2360,7 +2370,17 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// keeps its pending summary timers in a Set and a disposed flag, and
 	// platform.js hands it clearTimer. Timer bookkeeping only; no frame byte is
 	// read, allocated or copied.
-	platform: '0395f61aa83e50c2486e951e664b7ea35fdb6007a92e18bfa3700df62a148063',
+	//
+	// Re-pinned for the non-reverting topic epoch fallback, reached through
+	// utils.js -> utils/epoch.js: a dropped epoch override advances a counter in
+	// a lazily allocated 4096-entry Uint32Array, and topicEpochValue answers a
+	// topic whose bucket advanced with a 32-bit integer mix of the process
+	// generation, the bucket and its counter (an FNV-1a pass over the topic
+	// name finds the bucket, only once any override was ever dropped). It runs
+	// on subscribe acks, resume compares and override installs, never on a
+	// frame path; no frame byte is read, allocated or copied, and no copy
+	// primitive entered the graph.
+	platform: '5b593af3b87c106b90d8b18a0eab2dfb4dc163263ce47c338a73e3cca9661eae',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,
@@ -2827,7 +2847,17 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// Re-pinned for the coalesced-unserializable registry entry: its sources list
 	// names src/vite.js, which now emits it, and its message is reworded. String
 	// literals only; no frame byte is read, allocated or copied.
-	'wire-fanout': 'c645708abdeb5e8d71480338f0a15ea1a8a1fbc68b259f1d6ef3d798ccd21cb5',
+//
+	// Re-pinned for the non-reverting topic epoch fallback, reached through
+	// utils.js -> utils/epoch.js: a dropped epoch override advances a counter in
+	// a lazily allocated 4096-entry Uint32Array, and topicEpochValue answers a
+	// topic whose bucket advanced with a 32-bit integer mix of the process
+	// generation, the bucket and its counter (an FNV-1a pass over the topic
+	// name finds the bucket, only once any override was ever dropped). It runs
+	// on subscribe acks, resume compares and override installs, never on a
+	// frame path; no frame byte is read, allocated or copied, and no copy
+	// primitive entered the graph.
+	'wire-fanout': '4331934000db503418869592d3d137304c85a95692210cbdd2e0e5ed6284d91b',
 	// Re-pinned for the replenish backlog report, whose drift is this graph's
 	// own root module: requestNFrame's optional `queued` serialization arm (a
 	// client-to-server control-frame builder, called on no server frame path)
@@ -2898,7 +2928,17 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// Re-pinned for the coalesced-unserializable registry entry: its sources list
 	// names src/vite.js, which now emits it, and its message is reworded. String
 	// literals only; no frame byte is read, allocated or copied.
-	'delivery-authorization': 'db103d52d005ea724eb6864f416c526078cba8f7af69b7d028907c10bed6a5be',
+	//
+	// Re-pinned for the non-reverting topic epoch fallback, reached through
+	// utils.js -> utils/epoch.js: a dropped epoch override advances a counter in
+	// a lazily allocated 4096-entry Uint32Array, and topicEpochValue answers a
+	// topic whose bucket advanced with a 32-bit integer mix of the process
+	// generation, the bucket and its counter (an FNV-1a pass over the topic
+	// name finds the bucket, only once any override was ever dropped). It runs
+	// on subscribe acks, resume compares and override installs, never on a
+	// frame path; no frame byte is read, allocated or copied, and no copy
+	// primitive entered the graph.
+	'delivery-authorization': '5041f3b70a6c8ce75f0f06984849cddf3ed4e96dbc98877981b76c334d078aa9',
 });
 /**
  * Insert a mutation at its marker. A marker that no longer occurs in the source

@@ -14,6 +14,16 @@ import {
 
 afterEach(() => resetTopicEpochs());
 
+/**
+ * A topic whose override was dropped answers neither the override nor the
+ * process generation its earlier acks carried.
+ * @param {string} topic @param {number} override
+ */
+function dropped(topic, override) {
+	const v = topicEpochValue(topic);
+	return v !== override && v !== processEpoch();
+}
+
 describe('topic epoch overrides', () => {
 	it('falls back to the process generation until a topic is overridden', () => {
 		expect(topicEpochValue('quiet-topic')).toBe(processEpoch());
@@ -41,16 +51,33 @@ describe('topic epoch overrides', () => {
 		for (let i = 0; i < 4096; i++) overrideTopicEpoch('cap-' + i, i);
 		overrideTopicEpoch('cap-5', 555555);
 		overrideTopicEpoch('cap-one-more', 4096);
-		expect(topicEpochValue('cap-0'), 'the longest-undisturbed override is the one evicted').toBe(processEpoch());
+		expect(dropped('cap-0', 0), 'the longest-undisturbed override is the one evicted').toBe(true);
 		// cap-1 present pins the EXACT cap: one entry under it, the fill loop
 		// itself would already have evicted cap-0 and this insert would take
 		// cap-1; one entry over it, nothing would be evicted at all.
 		expect(topicEpochValue('cap-1'), 'exactly one eviction for exactly one over-cap insert').toBe(1);
 		for (let i = 0; i < 5; i++) overrideTopicEpoch('cap-extra-' + i, 5000 + i);
 		expect(topicEpochValue('cap-5'), 'the refreshed override outlives its original eviction turn').toBe(555555);
-		expect(topicEpochValue('cap-6'), 'the evictions marched past the refreshed entry to its neighbour').toBe(processEpoch());
+		expect(dropped('cap-6', 6), 'the evictions marched past the refreshed entry to its neighbour').toBe(true);
 		expect(topicEpochValue('cap-one-more')).toBe(4096);
 		expect(topicEpochValue('cap-4095'), 'entries inside the cap are untouched').toBe(4095);
+	});
+
+	it('never lets a dropped override fall back to an earlier generation, however many follow', () => {
+		const ack = processEpoch();
+		overrideTopicEpoch('lost-relay', 77);
+		overrideTopicEpoch('restarted', 88);
+		for (let round = 0; round < 3; round++) {
+			for (let i = 0; i < 5000; i++) overrideTopicEpoch('churn-' + round + '-' + i, i);
+			expect(dropped('lost-relay', 77), 'relay-loss override after churn round ' + round).toBe(true);
+			expect(dropped('restarted', 88), 'bumped topic after churn round ' + round).toBe(true);
+		}
+		// Re-dropping a topic that was overridden again moves it on, never back.
+		const first = topicEpochValue('restarted');
+		overrideTopicEpoch('restarted', 99);
+		for (let i = 0; i < 5000; i++) overrideTopicEpoch('again-' + i, i);
+		const second = topicEpochValue('restarted');
+		expect([ack, 88, 99, first].includes(second)).toBe(false);
 	});
 
 	it('clears every override on reset', () => {

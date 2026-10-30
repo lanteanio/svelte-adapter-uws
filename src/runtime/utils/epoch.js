@@ -54,15 +54,60 @@ export function resetProcessEpoch() { _processEpoch = undefined; }
  * is the only one a pre-loss offset could still match, and the repudiation
  * lasts as long as the override below does.
  *
- * The map is bounded: relay losses are rare, but nothing should grow without a
- * ceiling. At the cap the oldest override is dropped - reads then fall back to
- * the process generation, which for a long-dead loss window is the honest
- * degradation (an offset old enough to outlive the cap has usually cycled
- * through a resume, and the cap is far above any plausible concurrent count).
+ * The map is bounded: nothing should grow without a ceiling, and an app or a
+ * replay buffer that restarts many topics mints many overrides. At the cap the
+ * oldest override is dropped, and a dropped override must never let the topic
+ * answer the process generation again: that is the value subscribe acks
+ * carried before the mint, so a pre-mint offset would match and gap-fill. The
+ * drop therefore advances a counter in a fixed table of buckets the topic
+ * hashes into, and a topic whose bucket has advanced answers a value derived
+ * from the process generation, the bucket and its counter. Counters only
+ * grow, so the derived value never returns to anything the topic answered
+ * before (up to a 2^-32 collision). The cost is a false mismatch, once per
+ * drop, for the other topics in that bucket: a cold rehydrate where a gap-fill
+ * would have done, never the reverse.
  */
 const TOPIC_EPOCH_OVERRIDE_MAX = 4096;
 /** @type {Map<string, number>} */
 const _topicEpochs = new Map();
+const EVICTED_BUCKETS = 4096;
+/** @type {Uint32Array | null} allocated on the first dropped override */
+let _evicted = null;
+
+/**
+ * Bucket of a topic in the dropped-override table (FNV-1a over UTF-16 units).
+ * @param {string} topic
+ * @returns {number}
+ */
+function evictedBucket(topic) {
+	let h = 0x811c9dc5;
+	for (let i = 0; i < topic.length; i++) h = Math.imul(h ^ topic.charCodeAt(i), 0x01000193);
+	return (h >>> 0) & (EVICTED_BUCKETS - 1);
+}
+
+/**
+ * The generation a topic answers once its bucket has advanced: a 32-bit mix of
+ * the process generation, the bucket and its counter, never equal to the
+ * process generation itself.
+ * @param {number} bucket @param {number} count
+ * @returns {number}
+ */
+function evictedEpoch(bucket, count) {
+	const base = processEpoch();
+	let h = Math.imul(base ^ Math.imul(bucket + 1, 0x9e3779b1) ^ Math.imul(count, 0x85ebca6b), 0xc2b2ae35);
+	h ^= h >>> 16;
+	h = Math.imul(h, 0x27d4eb2f);
+	h = (h ^ (h >>> 15)) >>> 0;
+	return h === base ? (h ^ 1) >>> 0 : h;
+}
+
+/** @param {string} topic */
+function fallbackEpoch(topic) {
+	if (_evicted === null) return processEpoch();
+	const bucket = evictedBucket(topic);
+	const count = _evicted[bucket];
+	return count === 0 ? processEpoch() : evictedEpoch(bucket, count);
+}
 
 /**
  * The epoch for one topic: its override when a loss minted one, else the
@@ -74,7 +119,7 @@ const _topicEpochs = new Map();
  */
 export function topicEpochValue(topic) {
 	const override = _topicEpochs.get(topic);
-	return override !== undefined ? override : processEpoch();
+	return override !== undefined ? override : fallbackEpoch(topic);
 }
 
 /**
@@ -87,13 +132,20 @@ export function topicEpochValue(topic) {
 export function overrideTopicEpoch(topic, epoch) {
 	if (_topicEpochs.delete(topic) === false && _topicEpochs.size >= TOPIC_EPOCH_OVERRIDE_MAX) {
 		const oldest = _topicEpochs.keys().next().value;
-		if (oldest !== undefined) _topicEpochs.delete(oldest);
+		if (oldest !== undefined) {
+			_topicEpochs.delete(oldest);
+			if (_evicted === null) _evicted = new Uint32Array(EVICTED_BUCKETS);
+			const bucket = evictedBucket(oldest);
+			// Skip 0 on wrap: 0 means "never dropped" and would answer the
+			// process generation.
+			_evicted[bucket] = (_evicted[bucket] + 1) >>> 0 || 1;
+		}
 	}
 	_topicEpochs.set(topic, epoch);
 }
 
-/** Clear every topic override. Simulation and harness use only. */
-export function resetTopicEpochs() { _topicEpochs.clear(); }
+/** Clear every topic override and dropped-override counter. Simulation and harness use only. */
+export function resetTopicEpochs() { _topicEpochs.clear(); _evicted = null; }
 
 /**
  * Mint and install a fresh generation for ONE topic, returning it. The same

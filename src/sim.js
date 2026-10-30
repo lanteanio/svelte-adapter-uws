@@ -568,7 +568,18 @@ async function runClusterSim(config) {
 			// every respawn of one presents a DISTINCT opaque u32 that
 			// reproduces across runs.
 			const epoch = (processEpoch() + incarnations++) >>> 0;
-			server.platform.topicEpoch = (t) => { void t; return epoch; };
+			// A topic bumped on this worker answers its own minted value from then
+			// on, as production's per-worker override does. Mints step through a
+			// per-worker sequence offset from the worker's token, so they are
+			// distinct, reproducible, and never the token itself.
+			const minted = new Map();
+			let mints = 0;
+			server.platform.topicEpoch = (t) => { const v = minted.get(t); return v === undefined ? epoch : v; };
+			server.platform.bumpTopicEpoch = (t) => {
+				const v = (epoch + Math.imul(++mints, 0x9e3779b1)) >>> 0;
+				minted.set(t, v);
+				return v;
+			};
 			bus.register(id, server.platform.__relayReceive);
 			const wobj = { id, app, server, relay, epoch, clients: [], auditor: createSimAuditor(() => app) };
 			workers.set(id, wobj);

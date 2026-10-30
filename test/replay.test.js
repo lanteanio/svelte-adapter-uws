@@ -561,7 +561,12 @@ describe('replay plugin - server', () => {
 		/** A platform that records which topics it was asked to re-epoch. */
 		function epochPlatform() {
 			const bumped = [];
-			return Object.assign(mockPlatform, { bumped, bumpTopicEpoch(topic) { bumped.push(topic); return bumped.length; } });
+			return {
+				bumped,
+				publish() { return true; },
+				send() { return 1; },
+				bumpTopicEpoch(topic) { bumped.push(topic); return bumped.length; }
+			};
 		}
 
 		it('is stable while the sequence continues, and survives the first publish of an empty topic', () => {
@@ -620,6 +625,61 @@ describe('replay plugin - server', () => {
 			const seen = new Set();
 			for (let i = 0; i < 8; i++) seen.add(createReplay().currentEpoch('chat'));
 			expect(seen.size).toBe(8);
+		});
+
+		it('keeps a cursor read on an empty topic valid when its first publish evicts another topic', () => {
+			const small = createReplay({ size: 5, maxTopics: 2 });
+			small.publish(mockPlatform, 'x', 'e', 1);
+			small.publish(mockPlatform, 'y', 'e', 1);
+			const cursor = { seq: small.seq('room'), epoch: small.currentEpoch('room') };
+			small.publish(mockPlatform, 'room', 'e', 'first'); // evicts x
+			expect(small.since('room', cursor.seq, cursor.epoch)?.map((m) => m.data)).toEqual(['first']);
+			expect(small.read('room', cursor.seq, cursor.epoch).complete).toBe(true);
+			expect(small.currentEpoch('x'), 'the evicted topic itself did restart').not.toBe(cursor.epoch);
+		});
+
+		it('never repeats a generation within a buffer, across many restarts', () => {
+			const seen = new Set();
+			for (let i = 0; i < 2000; i++) {
+				replay.publish(mockPlatform, 'chat', 'e', i);
+				const epoch = replay.currentEpoch('chat');
+				expect(seen.has(epoch)).toBe(false);
+				seen.add(epoch);
+				replay.clearTopic('chat');
+			}
+		});
+
+		it('never repeats a generation even when the RNG repeats itself', async () => {
+			const { setRuntimeEnv, resetRuntimeEnv } = await import('../src/runtime/runtime.js');
+			let flip = 0;
+			setRuntimeEnv({ rng: { u32: () => (flip ^= 1) ? 5 : 6 } });
+			try {
+				const r = createReplay();
+				const seen = new Set();
+				for (let i = 0; i < 6; i++) {
+					r.publish(mockPlatform, 't', 'e', i);
+					seen.add(r.currentEpoch('t'));
+					r.clearTopic('t');
+				}
+				expect(seen.size).toBe(6);
+			} finally { resetRuntimeEnv(); }
+		});
+
+		it('is reproducible under a seeded runtime RNG', async () => {
+			const { setRuntimeEnv, resetRuntimeEnv } = await import('../src/runtime/runtime.js');
+			const run = () => {
+				let n = 7;
+				setRuntimeEnv({ rng: { u32: () => (n = Math.imul(n, 1664525) + 1013904223 >>> 0) } });
+				try {
+					const r = createReplay({ maxTopics: 1 });
+					const out = [r.currentEpoch('a')];
+					r.publish(mockPlatform, 'a', 'e', 1);
+					r.publish(mockPlatform, 'b', 'e', 1);
+					out.push(r.currentEpoch('a'), r.currentEpoch('b'));
+					return out;
+				} finally { resetRuntimeEnv(); }
+			};
+			expect(run()).toEqual(run());
 		});
 
 		it('re-epochs the topic on the platform on every restart', () => {

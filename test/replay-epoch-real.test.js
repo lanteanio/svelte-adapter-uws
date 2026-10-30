@@ -148,8 +148,10 @@ async function waitFor(predicate, label, ms = 5000) {
 		}
 	});
 
-	it('cold-rehydrates a resumed topic whose replay sequence restarted while the page was away', async () => {
-		const topic = 'resumed-topic';
+	it.each([
+		['restarted while the page was away', 'resumed-topic', 0],
+		['restarted, then outlived by thousands of other restarts', 'churned-topic', 4400]
+	])('cold-rehydrates a resumed topic whose replay sequence %s', async (_label, topic, churn) => {
 		const win = Object.assign(new EventTarget(), { location: { protocol: 'http:', host: '127.0.0.1' } });
 		globalThis.window = win;
 		globalThis.document = Object.assign(new EventTarget(), { hidden: false });
@@ -167,6 +169,13 @@ async function waitFor(predicate, label, ms = 5000) {
 		replay.clearTopic(topic);
 		replay.publish(test.platform, topic, 'update', 'restarted-1');
 		replay.publish(test.platform, topic, 'update', 'restarted-2');
+		// Each cold topic's first publish evicts the least recently used one,
+		// which restarts it and bumps its epoch: past the per-worker table of
+		// minted epochs, the bumped topic's own entry is dropped.
+		for (let i = 0; i < churn; i++) {
+			replay.publish(test.platform, 'cold-' + i, 'update', i);
+			replay.seq(topic);
+		}
 
 		win.dispatchEvent(new Event('pageshow'));
 		await waitFor(() => resumes.some((r) => r.topic === topic), 'resume');

@@ -4564,7 +4564,8 @@ export interface Platform {
 	 * lands (app code runs on every worker); the epoch is equality-only, so
 	 * independently minted values repudiate old offsets on every worker
 	 * identically. The subscribe ack and every resume compare pick the new
-	 * value up immediately.
+	 * value up immediately. A bumped topic never answers its earlier
+	 * generation again, however many other topics are bumped later.
 	 */
 	bumpTopicEpoch(topic: string): number;
 

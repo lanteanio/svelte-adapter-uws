@@ -228,11 +228,11 @@ Sequence numbers alone cannot tell a restarted sequence from the old one. When a
 - `since(topic, seq, epoch)` returns `null` for a stale epoch, so a caller that gap-fills its own protocol from it falls back to a full reload.
 - Without an epoch, both behave exactly as before.
 
-A caller that gap-fills its own protocol should use `read(topic, seq, epoch)` instead of `since()`: it returns `{ events, seq, epoch, complete }` from one read, and `complete` is true only when `events` is every message after the cursor in the cursor's generation. Apply the events and hand back `(seq, epoch)` when it is; otherwise reload from the source of truth. An empty `since()` result does not mean nothing was missed - the cursor may be past a restarted counter, or the buffer may have dropped the next message - so `complete` is false for a missing or stale epoch, a malformed cursor or one past `seq` (all with no events), and for a buffer that no longer holds the message after the cursor (with what is left).
+A caller that gap-fills its own protocol should use `read(topic, seq, epoch)` instead of `since()`: it returns `{ events, seq, epoch, complete }` from one read, and `complete` is true only when `events` is every message after the cursor in the cursor's generation. Apply the events and hand back `(seq, epoch)` when it is; otherwise reload from the source of truth. An empty `since()` result does not mean nothing was missed - the cursor may be past a restarted counter, or the buffer may have dropped the next message - so `complete` is false for a stale epoch, a malformed cursor or one past `seq` (all with no events), for a missing epoch (with the buffered run, as `since()` returns it, since the cursor cannot prove its generation), and for a buffer that no longer holds the message after the cursor (with what is left).
 
-A restart also mints the topic a fresh `platform.topicEpoch(topic)`, so a `resume` hook that compares the client's `lastSeenEpochs` (see [Detecting a reset seq space](../README.md#detecting-a-reset-seq-space-per-topic-epoch)) cold-rehydrates that topic instead of gap-filling from the new sequence.
+A restart also mints the topic a fresh `platform.topicEpoch(topic)`, so a `resume` hook that compares the client's `lastSeenEpochs` (see [Detecting a reset seq space](../README.md#detecting-a-reset-seq-space-per-topic-epoch)) cold-rehydrates that topic instead of gap-filling from the new sequence. That answer does not lapse: however many topics restart later, a restarted topic never reports the generation its pre-restart subscribers were acknowledged with.
 
-A topic that holds no messages reports the generation its first publish inherits, so a cursor read at seq 0 stays valid across that publish. Any eviction or clear moves that shared generation for every empty topic: a seq-0 cursor read before it reloads instead of replaying. The generation is random per buffer instance, so a restarted process never matches a cursor from the previous one.
+A topic that holds no messages reports the generation its first publish inherits, so a cursor read at seq 0 stays valid across that publish. Any eviction or clear of another topic moves that shared generation for every empty topic: a seq-0 cursor read before it reloads instead of replaying. Generations count up from a random start per buffer instance, so none repeats within a process, and a restarted process matches a cursor from the previous one only by a 2^-32 chance.
 
 #### Client API
 
@@ -243,7 +243,7 @@ import { onReplay } from "svelte-adapter-uws/plugins/replay/client";
 const store = onReplay("chat", { since: data.seq, epoch: data.epoch });
 
 // .scan() works the same as on().scan()
-const messages = onReplay("chat", { since: data.seq }).scan([], reducer);
+const messages = onReplay("chat", { since: data.seq, epoch: data.epoch }).scan([], reducer);
 ```
 
 Each `onReplay()` call generates a unique request ID that is sent with the replay request and matched against the server's responses. This means multiple `onReplay('chat', ...)` instances on the same page (e.g. two components subscribing to the same topic) each receive only their own replay stream and don't see each other's events. The server must pass `msg.reqId` to `replay.replay()` as shown above for this to work.
@@ -251,10 +251,10 @@ Each `onReplay()` call generates a unique request ID that is sent with the repla
 **Buffer overflow:** If more than `size` messages were published before the client connected and the ring buffer wrapped around, the store emits a synthetic `{ event: 'truncated', data: null }` event after the replayed messages. Check for it in your reducer or subscriber to decide whether to reload all data from the server:
 
 ```js
-const messages = onReplay("chat", { since: data.seq }).scan(
+const messages = onReplay("chat", { since: data.seq, epoch: data.epoch }).scan(
   data.messages,
   (list, { event, data }) => {
-    if (event === "truncated") return []; // buffer overflow - reload from server
+    if (event === "truncated") return []; // history lost or restarted - reload from server
     if (event === "created") return [...list, data];
     return list;
   },

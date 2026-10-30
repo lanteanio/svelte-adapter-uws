@@ -187,11 +187,13 @@ export function createReplay(options = {}) {
 	// state a publish creates inherits it, so a cursor read while the topic
 	// was empty (seq 0) still matches once the first message lands. Every
 	// time a topic's state is dropped its sequence restarts, so the vacant
-	// token is re-minted: the dropped topic, now vacant, no longer matches any
-	// cursor taken from it. The re-mint also moves every other vacant topic,
+	// token advances: the dropped topic, now vacant, no longer matches any
+	// cursor taken from it. The advance also moves every other vacant topic,
 	// which only turns their seq-0 cursors into a gap; a false gap costs a
-	// reload, a missed one serves a foreign history. Random per instance, so a
-	// restarted process never repeats the previous one's tokens.
+	// reload, a missed one serves a foreign history. Tokens are a counter from
+	// a random start, so no token repeats within an instance (short of 2^32
+	// restarts) and two instances, such as a process and its restart, share a
+	// token only by a 2^-32 chance.
 	let vacantEpoch = randomU32();
 
 	// The platform the last publish went through, so a drop outside publish
@@ -202,19 +204,16 @@ export function createReplay(options = {}) {
 	let lastPlatform = null;
 
 	/**
-	 * Record that a topic's sequence restarted. Mints a fresh vacant token,
-	 * distinct from both the current one and the dropped topic's, and mints the
-	 * topic a fresh transport epoch, so a resume hook comparing
+	 * Record that a topic's sequence restarted. Advances the vacant token past
+	 * every token issued so far, and mints the topic a fresh transport epoch,
+	 * so a resume hook comparing
 	 * `platform.topicEpoch(topic)` cold-rehydrates instead of gap-filling
 	 * against the new sequence.
 	 * @param {string} topic
-	 * @param {number} dropped
 	 * @param {import('../../index.js').Platform | null} platform
 	 */
-	function restarted(topic, dropped, platform) {
-		let next = randomU32();
-		while (next === vacantEpoch || next === dropped) next = randomU32();
-		vacantEpoch = next;
+	function restarted(topic, platform) {
+		vacantEpoch = (vacantEpoch + 1) >>> 0;
 		if (platform !== null && typeof platform.bumpTopicEpoch === 'function') {
 			try { platform.bumpTopicEpoch(topic); } catch { /* best effort: the replay epoch still moved */ }
 		}
@@ -244,6 +243,10 @@ export function createReplay(options = {}) {
 	function getTopic(topic, platform) {
 		let state = topics.get(topic);
 		if (!state) {
+			// The generation a cursor read while this topic was empty carries.
+			// Captured before the eviction below advances the vacant token, so
+			// making room for this topic does not invalidate its own cursors.
+			const inherited = vacantEpoch;
 			// Evict least-recently-used topic if at capacity
 			if (topics.size >= maxTopics) {
 				const lru = topicOrder.keys().next().value;
@@ -251,10 +254,10 @@ export function createReplay(options = {}) {
 					const evicted = topics.get(lru);
 					topics.delete(lru);
 					topicOrder.delete(lru);
-					if (evicted) restarted(lru, evicted.epoch, platform);
+					if (evicted) restarted(lru, platform);
 				}
 			}
-			state = { seq: 0, epoch: vacantEpoch, buf: new Array(maxSize), start: 0, len: 0 };
+			state = { seq: 0, epoch: inherited, buf: new Array(maxSize), start: 0, len: 0 };
 			topics.set(topic, state);
 			topicOrder.set(topic, null);
 		} else {
@@ -421,17 +424,17 @@ export function createReplay(options = {}) {
 		},
 
 		clear() {
-			const dropped = [...topics];
+			const dropped = [...topics.keys()];
 			topics.clear();
 			topicOrder.clear();
-			for (let i = 0; i < dropped.length; i++) restarted(dropped[i][0], dropped[i][1].epoch, lastPlatform);
+			for (let i = 0; i < dropped.length; i++) restarted(dropped[i], lastPlatform);
 		},
 
 		clearTopic(topic) {
 			const state = topics.get(topic);
 			topics.delete(topic);
 			topicOrder.delete(topic);
-			if (state) restarted(topic, state.epoch, lastPlatform);
+			if (state) restarted(topic, lastPlatform);
 		}
 	};
 }

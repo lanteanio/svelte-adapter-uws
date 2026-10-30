@@ -422,6 +422,33 @@ describe('runSim multi-worker - per-worker epoch', () => {
 		expect(ep0.epoch).not.toBe(ep1.epoch);
 	});
 
+	it('a topic bumped on one worker acks a new generation there and nowhere else', async () => {
+		const r = await runSim({
+			workers: 2, seed: 'epoch-bump',
+			handler: {
+				message(ws, { data, platform }) {
+					const msg = JSON.parse(Buffer.from(data).toString());
+					if (msg.bump) platform.bumpTopicEpoch(msg.bump);
+				}
+			},
+			scenario: async (api) => {
+				api.worker(0).connect();
+				api.worker(1).connect();
+				await api.advance();
+				for (const w of [0, 1]) for (const c of api.worker(w).clients()) c.subscribe('before');
+				await api.advance();
+				api.worker(0).clients()[0].sendRaw(JSON.stringify({ bump: 'room' }));
+				await api.advance();
+				for (const w of [0, 1]) for (const c of api.worker(w).clients()) { c.subscribe('room'); c.subscribe('other'); }
+				await api.advance();
+			}
+		});
+		const ack = (w, topic) => flat(r.clusterFrames, w).find((f) => f && f.type === 'subscribed' && f.topic === topic).epoch;
+		expect(ack(0, 'room'), 'the bumped topic moved on the worker that bumped it').not.toBe(ack(0, 'before'));
+		expect(ack(0, 'other'), 'other topics keep the worker generation').toBe(ack(0, 'before'));
+		expect(ack(1, 'room'), 'the bump is worker-local').toBe(ack(1, 'before'));
+	});
+
 	it('a respawned worker presents a NEW generation, never the one it carried before', async () => {
 		// A restart resets the worker's sequence space, so presenting the token
 		// it carried before would claim continuity with a space that no longer

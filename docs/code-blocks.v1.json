@@ -2151,7 +2151,7 @@
 		},
 		{
 			"document": "docs/plugins.md",
-			"fingerprint": "a39589bb700c2c3402778bc5df6079a0310cfa678c57935067e9a1b3fdd5b3d6",
+			"fingerprint": "ee2f2f9d2b85664b3addea9dabac9e0383e2cd87a7972be4185e588903ca1455",
 			"occurrence": 1,
 			"language": "js",
 			"line": 239,
@@ -2162,7 +2162,7 @@
 		},
 		{
 			"document": "docs/plugins.md",
-			"fingerprint": "7ca77a9afb0159860df9427d6b242bdee0a34b0b340726d5d6ac78426b6ee0f2",
+			"fingerprint": "26b1d0637054d4be53d7bee8638128eb3de66de487646cd48f26aa41ede78204",
 			"occurrence": 1,
 			"language": "js",
 			"line": 253,

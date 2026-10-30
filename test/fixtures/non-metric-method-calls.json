@@ -2,7 +2,7 @@
 	"src/client-runtime.js": ["current.timers.set"],
 	"src/client.js": ["accumulated.set","denialsStore.set","eStore.set","eventStores.set","eventsStore.set","failureStore.set","ingressBindings.set","lastSeenEpochs.set","lastSeenSeqs.set","output.set","overloadsStore.set","pendingRecoveries.set","pendingRetryRefs.set","permaClosedStore.set","rateLimitedTopics.set","statusStore.set","tStore.set","timestamps.set","topicRefCounts.set","topicStores.set","wireCodecs.set","wireDecoderStates.set","wireIdMap.set"],
 	"src/dev-dashboard.js": ["registry.set"],
-	"src/sim.js": ["actual.set","byWorker.set","originators.set","workers.set"],
+	"src/sim.js": ["actual.set","byWorker.set","minted.set","originators.set","workers.set"],
 	"src/trace-context.js": ["carrier.set"],
 	"src/vite.js": ["coalescedV.set","counts.set","egressEvictWarnAtV.set","egressWarnAtV.set","pending.set","pendingUpgradeHeaders.set","perTenant.set","perTopic.set","resumeBuffersV.set","subscriptions.set","wsWrappers.set"],
 	"src/runtime/cookies.js": ["api.set","outgoing.set"],
