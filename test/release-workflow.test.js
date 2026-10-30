@@ -551,12 +551,28 @@ describe('candidate dist-tag on the packed tarball', () => {
 			});
 		});
 		try {
-			// Empty user and global config, and no proxy for loopback, so no npmrc
-			// token or proxy setting reaches or reroutes the stub.
-			const userconfig = join(directory, 'empty.npmrc');
+			// Empty user and global config files, and no proxy for loopback, so no
+			// npmrc token or proxy setting reaches or reroutes the stub. Under npm
+			// the environment carries npm_config_userconfig/globalconfig, which
+			// npm reads before the command line, so they are removed. A global
+			// config naming another registry is planted first to prove it.
+			const userconfig = join(directory, 'user.npmrc');
+			const globalconfig = join(directory, 'global.npmrc');
+			const planted = join(directory, 'planted.npmrc');
 			writeFileSync(userconfig, '');
-			const packed = spawnSync(process.execPath, [npmCli, 'pack', '--json', '--ignore-scripts', '--pack-destination', directory, '--userconfig', userconfig, '--globalconfig', userconfig], {
-				cwd: fileURLToPath(new URL('..', import.meta.url)), encoding: 'utf8', windowsHide: true, maxBuffer: 64 * 1024 * 1024
+			writeFileSync(globalconfig, '');
+			writeFileSync(planted, 'registry=http://planted-global.invalid/\n');
+			const env = Object.fromEntries(Object.entries({ ...process.env, npm_config_globalconfig: planted })
+				.filter(([name]) => !/^npm_config_(?:global|user)config$/i.test(name)));
+			const configArgs = ['--userconfig', userconfig, '--globalconfig', globalconfig];
+			const config = (key) => spawnSync(process.execPath, [npmCli, 'config', 'get', key, ...configArgs], {
+				cwd: directory, encoding: 'utf8', windowsHide: true, env
+			}).stdout.trim();
+			expect(config('globalconfig')).toBe(globalconfig);
+			expect(config('userconfig')).toBe(userconfig);
+			expect(config('registry')).not.toContain('planted-global');
+			const packed = spawnSync(process.execPath, [npmCli, 'pack', '--json', '--ignore-scripts', '--pack-destination', directory, ...configArgs], {
+				cwd: fileURLToPath(new URL('..', import.meta.url)), encoding: 'utf8', windowsHide: true, maxBuffer: 64 * 1024 * 1024, env
 			});
 			expect(packed.status, packed.stderr).toBe(0);
 			const tarball = join(directory, JSON.parse(packed.stdout)[0].filename);
@@ -565,9 +581,8 @@ describe('candidate dist-tag on the packed tarball', () => {
 			const publish = (extra) => new Promise((resolve, reject) => {
 				const child = spawn(process.execPath, [npmCli, 'publish', tarball, ...extra,
 					'--registry', `http://127.0.0.1:${port}/`, `--//127.0.0.1:${port}/:_authToken=stub`,
-					'--userconfig', userconfig, '--globalconfig', userconfig, '--noproxy=127.0.0.1',
-					'--ignore-scripts', '--provenance=false', '--fetch-retries=0'], {
-					cwd: directory, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe']
+					...configArgs, '--noproxy=127.0.0.1', '--ignore-scripts', '--provenance=false', '--fetch-retries=0'], {
+					cwd: directory, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env
 				});
 				let output = '';
 				child.stdout.on('data', (chunk) => { output += chunk; });
