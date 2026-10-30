@@ -84,11 +84,11 @@ export function moduleResolutionLeaks(work, context = {}) {
  * does not declare) and NODE_PATH. Matched without regard to case, as Windows
  * environment names are.
  *
- * @param {Record<string, string | undefined>} [env]
+ * @param {Record<string, string | undefined>} [inherited]
  * @returns {Record<string, string | undefined>}
  */
-export function isolatedEnv(env = process.env) {
-	return Object.fromEntries(Object.entries(env).filter(([name]) => !/^node_(?:options|path)$/i.test(name)));
+export function isolatedEnv(inherited = process.env) {
+	return Object.fromEntries(Object.entries(inherited).filter(([name]) => !/^node_(?:options|path)$/i.test(name)));
 }
 const argument = (name) => {
 	const index = process.argv.indexOf(name);

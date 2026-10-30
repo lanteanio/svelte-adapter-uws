@@ -8,10 +8,10 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import * as acorn from 'acorn';
 import { describe, expect, it } from 'vitest';
 import { parseCompatibility, publishedAdapterReleases } from '../scripts/check-compatibility.js';
 import { isolatedEnv, moduleResolutionLeaks } from '../scripts/qualify-install-tuple.js';
+import { auditChildProcesses } from './helpers/child-process-audit.js';
 import { fetchPackuments, ownTupleRecord, qualificationDir, qualificationReportErrors, resolveInstallTuple, trainHeadErrors, tupleGraphErrors, validateInstallTuple, validateInstallTupleAgainstRegistry } from '../scripts/install-tuple.js';
 
 const read = (relative) => readFileSync(new URL('../' + relative, import.meta.url), 'utf8');
@@ -408,35 +408,6 @@ it('names the repository resolver when a schemaVersion is unknown', () => {
 	expect(() => resolveInstallTuple('next', packuments)).toThrow('update it from scripts/install-tuple.js in the svelte-adapter-uws repository (https://github.com/lanteanio/svelte-adapter-uws)');
 });
 
-// Every child_process call in a source, and the lines of those whose options
-// do not set env to isolatedEnv(...) or to a const bound to isolatedEnv(...).
-const CHILD_PROCESS = new Set(['spawn', 'spawnSync', 'exec', 'execSync', 'execFile', 'execFileSync', 'fork']);
-function childProcessCalls(source) {
-	const ast = acorn.parse(source, { ecmaVersion: 'latest', sourceType: 'module', locations: true });
-	const isolatedNames = new Set();
-	const calls = [];
-	const isIsolated = (node) => node?.type === 'CallExpression' && node.callee.type === 'Identifier' && node.callee.name === 'isolatedEnv';
-	(function walk(node) {
-		if (!node || typeof node.type !== 'string') return;
-		if (node.type === 'VariableDeclarator' && node.id.type === 'Identifier' && isIsolated(node.init)) isolatedNames.add(node.id.name);
-		if (node.type === 'CallExpression') {
-			const name = node.callee.type === 'Identifier' ? node.callee.name
-				: node.callee.type === 'MemberExpression' && !node.callee.computed ? node.callee.property.name : null;
-			if (CHILD_PROCESS.has(name)) calls.push(node);
-		}
-		for (const [key, value] of Object.entries(node)) {
-			if (key === 'loc') continue;
-			if (Array.isArray(value)) value.forEach(walk);
-			else if (value && typeof value.type === 'string') walk(value);
-		}
-	})(ast);
-	const withoutIsolatedEnv = calls.filter((call) => !call.arguments.some((argument) => argument.type === 'ObjectExpression' &&
-		argument.properties.some((property) => property.type === 'Property' && !property.computed && property.key.name === 'env' &&
-			(isIsolated(property.value) || (property.value.type === 'Identifier' && isolatedNames.has(property.value.name))))))
-		.map((call) => call.loc.start.line);
-	return { total: calls.length, withoutIsolatedEnv };
-}
-
 describe('qualification install isolation', () => {
 	const script = fileURLToPath(new URL('../scripts/qualify-install-tuple.js', import.meta.url));
 	/** @param {(base: string) => void} body */
@@ -532,8 +503,43 @@ describe('qualification install isolation', () => {
 			// Windows environment names match without regard to case.
 			const mixed = isolatedEnv({ Node_Options: '--require x', node_path: 'y', PATH: 'p' });
 			expect(mixed).toEqual({ PATH: 'p' });
-			expect(childProcessCalls(readFileSync(script, 'utf8'))).toEqual({ total: 4, withoutIsolatedEnv: [] });
+			expect(auditChildProcesses(readFileSync(script, 'utf8'))).toEqual({ calls: 4, problems: [] });
 		});
+	});
+
+	it('audits child processes so no spelling of a spawn escapes isolatedEnv', () => {
+		const head = "import { isolatedEnv } from './x.js';\n";
+		const audit = (body) => auditChildProcesses(head + body);
+		const ok = (body, calls) => expect(audit(body), body).toEqual({ calls, problems: [] });
+		const bad = (body, fragment) => {
+			const { problems } = audit(body);
+			expect(problems.join('\n'), body).toContain(fragment);
+		};
+		ok("import { spawnSync } from 'node:child_process';\nconst env = isolatedEnv();\nspawnSync('a', [], { env });\nspawnSync('b', [], { cwd: '.', env: isolatedEnv() });", 2);
+		ok("import cp from 'child_process';\ncp.execFile('a', [], { env: isolatedEnv() });", 1);
+		ok("import * as cp from 'node:child_process';\ncp.spawn('a', [], { env: isolatedEnv() });", 1);
+		// Aliases, default and namespace imports are calls like any other.
+		bad("import { spawnSync as run2 } from 'node:child_process';\nrun2('node', []);", 'needs exactly one env property, found 0');
+		bad("import cp from 'node:child_process';\ncp.spawnSync('node', [], { env: process.env });", 'env is not isolatedEnv()');
+		bad("import * as cp from 'child_process';\ncp.fork('x');", 'needs exactly one env property');
+		// Any other use of a binding.
+		bad("import { spawnSync } from 'node:child_process';\nspawnSync.call(null, 'a', [], { env: isolatedEnv() });", 'spawnSync used other than as a direct call');
+		bad("import { spawnSync } from 'node:child_process';\nconst f = spawnSync;", 'spawnSync used other than as a direct call');
+		bad("import { spawnSync } from 'node:child_process';\n[1].map(spawnSync);", 'spawnSync used other than as a direct call');
+		bad("import * as cp from 'node:child_process';\ncp['spawnSync']('a', [], { env: isolatedEnv() });", 'cp used other than as cp.method(...)');
+		bad("import * as cp from 'node:child_process';\nconst { spawnSync } = cp;", 'cp used other than as cp.method(...)');
+		bad("export { spawnSync } from 'node:child_process';", 're-exports node:child_process');
+		bad("const cp = await import('node:child_process');", 'dynamic import');
+		bad("const cp = require('child_process');", 'require()');
+		bad("import { Worker } from 'node:worker_threads';", 'imports node:worker_threads');
+		// An env that is not exactly an isolated environment.
+		bad("import { spawnSync } from 'node:child_process';\nspawnSync('a', [], { env: { ...isolatedEnv(), NODE_OPTIONS: '--require x' } });", 'env is not isolatedEnv()');
+		bad("import { spawnSync } from 'node:child_process';\nconst env = isolatedEnv();\nenv.NODE_OPTIONS = '--require x';\nspawnSync('a', [], { env });", 'env used other than as an env value');
+		bad("import { spawnSync } from 'node:child_process';\nconst env = isolatedEnv();\nObject.assign(env, { NODE_PATH: 'x' });\nspawnSync('a', [], { env });", 'env used other than as an env value');
+		bad("import { spawnSync } from 'node:child_process';\nspawnSync('a', [], { env: isolatedEnv(), env: process.env });", 'needs exactly one env property, found 2');
+		bad("import { spawnSync } from 'node:child_process';\nspawnSync('a', [], { env: isolatedEnv(), ...extra });", 'a spread after env can replace it');
+		bad("import { spawnSync } from 'node:child_process';\nlet env = isolatedEnv();\nspawnSync('a', [], { env });", 'isolated env is not const');
+		bad("import { spawnSync } from 'node:child_process';\nconst env = isolatedEnv();\nfunction f(env) { spawnSync('a', [], { env }); }", 'an isolated env name is bound more than once');
 	});
 
 	it('refuses to start in a work directory below a node_modules, before installing anything', () => {
