@@ -1,6 +1,6 @@
 import { responseConnectionHeaders, responseContentLength, isResponseHopHeader } from './runtime/utils/response-headers.js';
 import { createDeliveryAuthorization, DEFAULT_DELIVERY_PENDING_BYTES } from './runtime/utils/delivery-authorization.js';
-import { isSet } from 'node:util/types';
+import { isNativeError, isSet } from 'node:util/types';
 import { createUnaccountedSubscriptionRegistry, addLogicalSubscription, removeLogicalSubscription, accountClosedLogicalSubscriptions } from './runtime/utils/ws-symbols.js';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -13,7 +13,7 @@ import { assertMountPath, assertDistinctMounts } from './runtime/utils/mount-pat
 import { bodylessCanClose, declaresBody } from './runtime/handler/http-helpers.js';
 import { readResponseBytes, discardResponseBody } from './runtime/handler/response-body.js';
 import { parseCookies, createCookies } from './runtime/cookies.js';
-import { parse_as_bytes, parse_origin, esc, isValidWireTopic, createScopedTopic, createTopicHelperCache, resolveRequestId, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, drainCoalesced, nextTopicSeq, stampSeq, resolveEntrySeq, resolveSendSeq, throwInvalidSeq, createHlc, processEpoch, topicEpochValue, mintTopicEpoch, isAuthOriginAccepted, isOriginAllowed, assert, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_STATS, WS_PLATFORM, CARRY_REQUEST_ID, WS_CAPS, WS_ATTRIBUTION, WS_LEASE, WS_CONTROL_BUDGET, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, PUBLISH_WARN_DEDUP_MAX } from './runtime/utils.js';
+import { parse_as_bytes, parse_origin, esc, isValidWireTopic, createScopedTopic, createTopicHelperCache, resolveRequestId, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, CoalescedQueue, drainCoalesced, drainCoalescedEntry, supersededCoalesced, nextTopicSeq, stampSeq, resolveEntrySeq, resolveSendSeq, throwInvalidSeq, createHlc, processEpoch, topicEpochValue, mintTopicEpoch, isAuthOriginAccepted, isOriginAllowed, assert, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_STATS, WS_PLATFORM, CARRY_REQUEST_ID, WS_CAPS, WS_ATTRIBUTION, WS_LEASE, WS_CONTROL_BUDGET, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, PUBLISH_WARN_DEDUP_MAX } from './runtime/utils.js';
 import { createLeaseState, leaseGrantFrame, leaseReportedSaturation, controlFrameTooLargeFrame, DEFAULT_GRANT } from './runtime/wire.js';
 import { isAuthorizationHook, releaseDerivedSubscriptions, beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, WS_REVOKED_UNSUBSCRIBE, WS_RELEASE_MEMBERSHIP } from './runtime/utils/ws-symbols.js';
 import { runUnsubscribeHook } from './runtime/utils/unsubscribe-hook.js';
@@ -147,8 +147,6 @@ import { LIVENESS_CAP, LIVENESS_FRAME, isLivenessProbe } from './runtime/handler
 import { renderAppShell, createDashboardSnapshots, checkDashboardAccess } from './dev-dashboard.js';
 import { registerGameIngress } from './runtime/handler/game-ingress.js';
 import { now, monotonicNow, randomFloat, randomU32, randomUuid, randomBytes } from './runtime/runtime.js';
-
-const INVALID_ENVELOPE_NAME = /["\\\x00-\x1f]/;
 
 /**
  * Vite plugin that provides WebSocket support during development.
@@ -508,8 +506,10 @@ export default function uws(options = {}) {
 		closeOnOverflow: false,
 		onIdle: (wrapped) => flushCoalescedV(wrapped)
 	});
-	/** @type {WeakMap<object, Map<unknown, { topic: string, event: string, data: unknown }>>} */
+	/** @type {WeakMap<object, CoalescedQueue>} */
 	const coalescedV = new WeakMap();
+	/** @type {WeakSet<object>} */
+	const coalescedContinuationsV = new WeakSet();
 
 	/** @type {{ upgrade?: Function, open?: Function, message?: Function, close?: Function, drain?: Function, subscribe?: Function, subscribeBatch?: Function, unsubscribe?: Function, resume?: Function, authenticate?: Function, attribution?: Function, egressTenantOf?: Function }} */
 	let userHandlers = {};
@@ -545,7 +545,11 @@ export default function uws(options = {}) {
 				if (rawWs.bufferedAmount > DEFAULT_DELIVERY_PENDING_BYTES) return 2;
 				rawWs.send(typeof message === 'string' ? message : Buffer.from(message), () => {
 					const wrapped = wsWrappers.get(rawWs);
-					if (wrapped) deliveryAuthorization.drain(wrapped);
+					if (!wrapped || !deliveryAuthorization.drain(wrapped)) return;
+					// The dev transport's drain: a coalesced queue that met pressure
+					// flushes once the ws library has written what it buffered.
+					const pending = coalescedV.get(wrapped);
+					if (pending !== undefined && pending.awaitingDrain === true && rawWs.bufferedAmount === 0) flushCoalescedV(wrapped);
 				});
 				return rawWs.bufferedAmount > 0 ? 0 : 1;
 			},
@@ -894,36 +898,107 @@ export default function uws(options = {}) {
 	 * with no JSON form is dropped, as a deferred production flush drops it.
 	 * @param {object} wrapped
 	 */
-	function flushCoalescedV(wrapped) {
-		const pending = coalescedV.get(wrapped);
-		if (pending === undefined) return;
-		// One scope for every value this flush sends, as production.
-		const fanout = deliveryAuthorization.begin();
+	const COALESCED_DROPPED_MESSAGE = 'A queued sendCoalesced value could not be sent and was dropped.';
+
+	/** Report a dropped entry as production's flush does (see subscribe-hooks.js). */
+	function reportCoalescedFailureV(wrapped, msg, key, err) {
 		try {
-			const again = drainCoalesced(pending, (entry) => {
-				try { return sendReplaceableV(wrapped, entry.topic, entry.event, entry.data) ? 1 : 2; }
-				catch { return 1; } // no JSON form: discard this value
+			let requestId = null;
+			try { requestId = wrapped.getUserData()[WS_PLATFORM]?.requestId ?? null; } catch { /* closed */ }
+			emitOperationalEvent({
+				source: 'svelte-adapter-uws',
+				component: 'runtime.websocket',
+				event: 'ws.send-coalesced.unserializable',
+				severity: 'error',
+				dataClass: 'pseudonymous',
+				message: COALESCED_DROPPED_MESSAGE,
+				attributes: {
+					errorId: ADAPTER_ERROR_IDS.COALESCED_UNSERIALIZABLE,
+					requestId,
+					key: privateValueMetadata(key, 'coalesced-key'),
+					topic: privateValueMetadata(msg.topic, 'topic'),
+					event: privateValueMetadata(msg.event, 'event'),
+					error: diagnosticError(err)
+				}
 			});
-			// The shared drain retries one same-key replacement, then yields;
-			// a policy continually replacing its own value cannot monopolize I/O.
-			if (again) setImmediate(() => flushCoalescedV(wrapped));
-			if (pending.size === 0) coalescedV.delete(wrapped);
-		} finally {
-			deliveryAuthorization.finish(fanout);
-		}
+		} catch { /* reporting must not escape drain */ }
 	}
 
 	/**
-	 * Send one latest-value frame, as production's coalesced flush does: false
-	 * when the delivery policy refused it for now, so the caller keeps it.
+	 * Drain one connection's pending sendCoalesced values exactly as
+	 * production's flushCoalescedFor does: serialization waits for the flush, a
+	 * value the caller just set and JSON cannot carry throws to that caller, one
+	 * flushed later is dropped and reported, a value replaced from inside its own
+	 * serialization is retried and dropped after the self-replacement bound, and
+	 * a send that meets pressure leaves the queue waiting for the transport.
 	 * @param {object} wrapped
+	 * @param {object} [callerEntry]
+	 * @param {unknown} [callerKey]
 	 */
-	function sendReplaceableV(wrapped, topic, event, data) {
-		const payload = '{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":' + envelopeData(data) + '}';
-		try { if (deliveryAuthorization.sendReplaceable(wrapped, payload) === 2) return false; }
-		catch { closedWsAbortsV++; return false; }
-		bumpOutV(wrapped.getUserData(), payload);
-		return true;
+	function flushCoalescedV(wrapped, callerEntry, callerKey) {
+		const pending = coalescedV.get(wrapped);
+		if (pending === undefined) return;
+		pending.awaitingDrain = false;
+		if (pending.size === 0) return;
+		let aborted = false;
+		let pressured = false;
+		let callerError = null;
+		let yielded;
+		// One scope for every value this flush sends, as production.
+		const fanout = deliveryAuthorization.begin();
+		try {
+			/** @param {any} msg @param {any} key */
+			const send = (msg, key) => {
+				if (aborted) return 2;
+				let payload;
+				let failure;
+				try {
+					const body = JSON.stringify(msg.data ?? null);
+					if (typeof body === 'string') payload = msg.prefix + body + '}';
+				}
+				catch (err) { failure = err; }
+				// A serializer may have queued a newer value for this key.
+				const current = pending.get(key);
+				if (current !== msg) {
+					if (current !== undefined) {
+						const err = supersededCoalesced(pending, key, msg, current);
+						if (err !== null) reportCoalescedFailureV(wrapped, current, key, err);
+					}
+					return 1;
+				}
+				if (payload === undefined) {
+					const err = isNativeError(failure) ? failure : new TypeError('sendCoalesced data has no JSON form');
+					if (msg === callerEntry) callerError = err;
+					else reportCoalescedFailureV(wrapped, msg, key, err);
+					return 1;
+				}
+				let result;
+				try { result = deliveryAuthorization.sendReplaceable(wrapped, payload); }
+				catch {
+					closedWsAbortsV++;
+					aborted = true;
+					return 0;
+				}
+				if (result !== 2) bumpOutV(wrapped.getUserData(), payload);
+				if (result !== 1) pressured = true;
+				return result;
+			};
+			yielded = callerKey !== undefined && pending.size === 1
+				? drainCoalescedEntry(pending, callerKey, callerEntry, send)
+				: drainCoalesced(pending, send);
+			if (pressured && !aborted) pending.awaitingDrain = true;
+		} finally {
+			deliveryAuthorization.finish(fanout);
+		}
+		if (aborted) pending.clear();
+		else if (yielded && !coalescedContinuationsV.has(pending)) {
+			coalescedContinuationsV.add(pending);
+			setImmediate(() => {
+				coalescedContinuationsV.delete(pending);
+				flushCoalescedV(wrapped);
+			});
+		}
+		if (callerError !== null) throw callerError;
 	}
 
 	/**
@@ -1342,32 +1417,24 @@ export default function uws(options = {}) {
 		send,
 		sendTo,
 		sendCoalesced(ws, { key, topic, event, data }) {
-			// dev runs over the `ws` library; there is no real C++ outbound
-			// queue, so no backpressure to coalesce against. Immediate-send
-			// matches the production happy-path observable behavior (entry
-			// flushes on the first attempt with result === 0). A delivery
-			// policy holding frames for this connection, or deciding one, is the
-			// one queue dev has; while it does, only the newest value per key is
-			// kept.
+			// The production queue, drain rules and pressure wait over the ws
+			// library transport: a send that meets the delivery policy or the
+			// transport's buffer leaves only the newest value per key queued
+			// until the frame is written or the policy hands frames on.
+			// Names are validated before queueing, as production does.
+			const prefix = '{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":';
 			let pending = coalescedV.get(ws);
 			if (pending === undefined) {
-				if (sendReplaceableV(ws, topic, event, data)) return;
-				pending = new Map();
+				pending = new CoalescedQueue();
 				coalescedV.set(ws, pending);
-			} else {
-				// A pending value must not be replaced by an invalid name that
-				// would only be refused when its deferred flush builds the frame.
-				if (typeof topic !== 'string' || typeof event !== 'string') throw new TypeError('Topic/event names must be strings.');
-				if (INVALID_ENVELOPE_NAME.test(topic) || INVALID_ENVELOPE_NAME.test(event)) {
-					esc(topic);
-					esc(event);
-				}
 			}
 			if (pending.size >= MAX_COALESCED_KEYS_PER_CONNECTION && !pending.has(key)) {
 				const oldest = pending.keys().next().value;
 				pending.delete(oldest);
 			}
-			pending.set(key, { topic, event, data });
+			const entry = { topic, event, data, prefix };
+			pending.set(key, entry);
+			if (pending.awaitingDrain !== true) flushCoalescedV(ws, entry, key);
 		},
 		relayCoalesced(topic, event, data, coalesceKey) {
 			// The dev server is one process: there is no sibling worker to relay

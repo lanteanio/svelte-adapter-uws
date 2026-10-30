@@ -774,7 +774,7 @@ export async function createTestServer(options = {}) {
 				event: 'ws.send-coalesced.unserializable',
 				severity: 'error',
 				dataClass: 'pseudonymous',
-				message: 'A queued sendCoalesced value has no JSON form and was dropped.',
+				message: 'A queued sendCoalesced value could not be sent and was dropped.',
 				attributes: {
 					errorId: ADAPTER_ERROR_IDS.COALESCED_UNSERIALIZABLE,
 					requestId: userData[WS_PLATFORM]?.requestId ?? null,
@@ -824,10 +824,7 @@ export async function createTestServer(options = {}) {
 				if (current !== msg) {
 					if (current !== undefined) {
 						const err = supersededCoalesced(pending, key, msg, current);
-						if (err !== null) {
-							if (msg === callerEntry) callerError = err;
-							else reportCoalescedFailureT(userData, current, key, err);
-						}
+						if (err !== null) reportCoalescedFailureT(userData, current, key, err);
 					}
 					return 1;
 				}

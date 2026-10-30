@@ -97,7 +97,7 @@ generate and ship their own runtime-owned references on the same release channel
 | [ADAPTER-ERR-OPEN-HOOK](#adapter-err-open-hook) | `ws.open-hook.threw` | `[ws] the open hook threw` |
 | [ADAPTER-ERR-DRAIN-HOOK](#adapter-err-drain-hook) | `ws.drain-hook.threw` | `[ws] the drain hook threw` |
 | [ADAPTER-ERR-CLOSE-HOOK](#adapter-err-close-hook) | `ws.close-hook.threw` | `[ws] the close hook threw` |
-| [ADAPTER-ERR-COALESCED-UNSERIALIZABLE](#adapter-err-coalesced-unserializable) | `ws.send-coalesced.unserializable` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.websocket event=ws.send-coalesced.unserializable severity=error] A queued sendCoalesced value has no JSON form and was dropped.` |
+| [ADAPTER-ERR-COALESCED-UNSERIALIZABLE](#adapter-err-coalesced-unserializable) | `ws.send-coalesced.unserializable` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.websocket event=ws.send-coalesced.unserializable severity=error] A queued sendCoalesced value could not be sent and was dropped.` |
 | [ADAPTER-ERR-RECOVER-HOOK](#adapter-err-recover-hook) | `ws.recover-hook.threw` | `[ws] the recover-on-subscribe hook threw` |
 | [ADAPTER-ERR-METRICS-MODULE-SHAPE](#adapter-err-metrics-module-shape) | `ws.metrics.module-shape` | ``[ws] the metrics module must export a registry object as `default`, `metrics` or `registry`; got `` |
 | [ADAPTER-ERR-METRICS-INSTRUMENT](#adapter-err-metrics-instrument) | `ws.metrics.instrument-threw` | `[ws] a metrics instrument threw; further errors from it are suppressed` |
@@ -1113,13 +1113,13 @@ searchable log prefix is:
 ## `ADAPTER-ERR-COALESCED-UNSERIALIZABLE`
 
 - **Code/event:** `ws.send-coalesced.unserializable`
-- **Message prefix:** `[lantean/diagnostic source=svelte-adapter-uws component=runtime.websocket event=ws.send-coalesced.unserializable severity=error] A queued sendCoalesced value has no JSON form and was dropped.`
+- **Message prefix:** `[lantean/diagnostic source=svelte-adapter-uws component=runtime.websocket event=ws.send-coalesced.unserializable severity=error] A queued sendCoalesced value could not be sent and was dropped.`
 - **Cause:** A value passed to `platform.sendCoalesced` while the connection was backpressured could not be serialized when the queue drained: a BigInt, a cycle, a `toJSON` that throws, or a value such as a function that JSON has no form for. The same event, with a RangeError, reports a value whose `toJSON` queued its own key again on every serialization: after eight consecutive replacements the key is dropped instead of being serialized forever.
 - **Consequence:** That one entry is dropped and the rest of the queue for the connection still goes out. The connection stays open. A value that fails while it is flushed at once throws from the `sendCoalesced` call instead and never emits this event.
 - **Automatic recovery:** None for the entry; the next value set under the same key is sent normally.
 - **Next action:** Send only JSON-serializable data, or convert it (for example a BigInt to a string) before calling sendCoalesced. Register setOperationalEventSink from svelte-adapter-uws/observability to handle ws.send-coalesced.unserializable. Attributes contain the stable errorId, connection requestId, process-local key/topic/event references and a bounded error projection. No queued payload object is retained; identifier fields use private references, while bounded error text remains application-provided and may contain identifiers. Without a custom sink the record goes to console.
 - **Runtime help:** `docs/errors.md#adapter-err-coalesced-unserializable`
-- **Runtime sources:** [src/runtime/handler/subscribe-hooks.js](../src/runtime/handler/subscribe-hooks.js), [src/testing.js](../src/testing.js)
+- **Runtime sources:** [src/runtime/handler/subscribe-hooks.js](../src/runtime/handler/subscribe-hooks.js), [src/testing.js](../src/testing.js), [src/vite.js](../src/vite.js)
 
 <a id="adapter-err-recover-hook"></a>
 ## `ADAPTER-ERR-RECOVER-HOOK`

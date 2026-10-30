@@ -1198,7 +1198,11 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// Re-pinned for the relay refusal lane: observability-manifest.js adds the
 	// coalesced value to the relay_frame_refused_total lane enum and
 	// error-registry.js rewords the frame-refused cause. String literals only.
-	ingress: 'e8714398a5b916bb8aeb7ce99d3296b6d61815384c60514019f44c2dbd6c0b26',
+	//
+	// Re-pinned for the coalesced-unserializable registry entry: its sources list
+	// names src/vite.js, which now emits it, and its message is reworded. String
+	// literals only; no frame byte is read, allocated or copied.
+	ingress: '872a167eb07bf511a4b6c2b4cc5809ae6a8ca172836966e66112c9bcf9aaa166',
 	// Re-pinned after review of the publishWireBatch stamping-loop change: the
 	// drift is three scalar locals (a running highest seq and message/byte
 	// accumulators) plus the move of `maxSeenSeq.set`, `stats.m/b` and
@@ -2302,7 +2306,16 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// poisoning, the shared-cohort move and the failed-codec WeakSet are gone, and
 	// relayPublishWire no longer scans connections for a failed codec. No frame
 	// byte is read, allocated or copied, and no copy primitive entered.
-	platform: '9de4daac4714bde517b06c73e6afdbaf42cfc638fe324e051b6dc902e10d5cb6',
+	//
+	// Re-pinned for the coalesced flush: subscribe-hooks.js reports a value
+	// dropped by the self-replacement bound instead of keeping an unreachable
+	// throw-to-caller branch, and the dropped-value message string is reworded.
+	// No frame byte is read, allocated or copied.
+	//
+	// Re-pinned for the coalesced-unserializable registry entry: its sources list
+	// names src/vite.js, which now emits it, and its message is reworded. String
+	// literals only; no frame byte is read, allocated or copied.
+	platform: '0e0090d658eddc9f694615ff14a98f1fea0a44718168b5e021bd927d06ee210a',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,
@@ -2765,7 +2778,11 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// Re-pinned for the relay refusal lane: observability-manifest.js adds the
 	// coalesced value to the relay_frame_refused_total lane enum and
 	// error-registry.js rewords the frame-refused cause. String literals only.
-	'wire-fanout': '69de6ac8f60f5d260f2e642fca047044b50072be730ede9f372c721f31337f8c',
+	//
+	// Re-pinned for the coalesced-unserializable registry entry: its sources list
+	// names src/vite.js, which now emits it, and its message is reworded. String
+	// literals only; no frame byte is read, allocated or copied.
+	'wire-fanout': 'c645708abdeb5e8d71480338f0a15ea1a8a1fbc68b259f1d6ef3d798ccd21cb5',
 	// Re-pinned for the replenish backlog report, whose drift is this graph's
 	// own root module: requestNFrame's optional `queued` serialization arm (a
 	// client-to-server control-frame builder, called on no server frame path)
@@ -2832,7 +2849,11 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// Re-pinned for the relay refusal lane: observability-manifest.js adds the
 	// coalesced value to the relay_frame_refused_total lane enum and
 	// error-registry.js rewords the frame-refused cause. String literals only.
-	'delivery-authorization': 'ae369bac1ca36d171db0009cd0aedadfbe1775b6d402dbbc8b942ab774d7e49e',
+	//
+	// Re-pinned for the coalesced-unserializable registry entry: its sources list
+	// names src/vite.js, which now emits it, and its message is reworded. String
+	// literals only; no frame byte is read, allocated or copied.
+	'delivery-authorization': 'db103d52d005ea724eb6864f416c526078cba8f7af69b7d028907c10bed6a5be',
 });
 /**
  * Insert a mutation at its marker. A marker that no longer occurs in the source

@@ -3469,7 +3469,9 @@ export interface Platform {
 	 * The flush attempts immediately and again on every uWS drain event.
 	 * On backpressure or drop from the underlying socket, pumping stops
 	 * and resumes when the connection drains; until then a call only records
-	 * its value, without serializing it or attempting a send. A toJSON that
+	 * its value, without serializing it or attempting a send. A `send` or
+	 * `publish` made while it waits is not held behind it, so it can reach the
+	 * client before a coalesced value queued earlier. A toJSON that
 	 * queues its own key again on every serialization is dropped after eight
 	 * consecutive replacements and reported with a RangeError. A value JSON cannot carry
 	 * throws from this call when it flushes at once, as `send`

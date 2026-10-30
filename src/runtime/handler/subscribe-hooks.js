@@ -241,7 +241,7 @@ function reportCoalescedFailure(userData, msg, key, err) {
 			event: 'ws.send-coalesced.unserializable',
 			severity: 'error',
 			dataClass: 'pseudonymous',
-			message: 'A queued sendCoalesced value has no JSON form and was dropped.',
+			message: 'A queued sendCoalesced value could not be sent and was dropped.',
 			attributes: {
 				errorId: ADAPTER_ERROR_IDS.COALESCED_UNSERIALIZABLE,
 				requestId: userData[WS_PLATFORM]?.requestId ?? null,
@@ -308,11 +308,10 @@ export function flushCoalescedFor(ws, callerEntry, callerUserData, callerKey) {
 			const current = pending.get(key);
 			if (current !== msg) {
 				if (current !== undefined) {
+					// Dropped on a later pass than the caller's own flush, so
+					// it is always reported, never thrown.
 					const err = supersededCoalesced(pending, key, msg, current);
-					if (err !== null) {
-						if (msg === callerEntry) callerError = err;
-						else reportCoalescedFailure(userData, current, key, err);
-					}
+					if (err !== null) reportCoalescedFailure(userData, current, key, err);
 				}
 				return 1;
 			}
