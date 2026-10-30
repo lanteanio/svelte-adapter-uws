@@ -69,6 +69,9 @@ const CURSOR_OPTION_KEYS = new Set([
  * room from multiplying without bound; 64 positions is still one compact frame.
  */
 const DEFAULT_MAX_MOVERS = 64;
+
+/** Warn once per process about a maxMovers that topicThrottle: 0 makes inert. */
+let maxMoversInertWarned = false;
 const CURSOR_NESTED_OPTION_KEYS = {
 	viewport: new Set(['enabled', 'padding', 'cell']),
 	backpressure: new Set(['enabled', 'maxBufferedBytes'])
@@ -222,7 +225,7 @@ function packCell(cx, cy) {
  *   numbers, booleans, null). The same applies to the `data` argument
  *   passed to `update()`.
  * @property {number} [maxMovers=64] - Most cursors one topic delivers per
- *   `topicThrottle` tick. Extra movers stay queued in arrival order with
+ *   `topicThrottle` tick, per tracker (so per process). Extra movers stay queued in arrival order with
  *   their latest position and go out on later ticks. `Infinity` removes the
  *   bound; with `topicThrottle: 0` there is no tick to bound.
  */
@@ -263,13 +266,17 @@ function packCell(cx, cy) {
  *   Stop receiving the topic's tap and end the connection's frame membership.
  * @property {() => void} clear -
  *   Clear all cursor tracking state and pending timers.
- * @property {() => { flushes: number, driftMeanMs: number, driftMaxMs: number, dirtyTopicsCurrent: number, activeTopicsTotal: number }} stats -
+ * @property {() => { flushes: number, driftMeanMs: number, driftMaxMs: number, dirtyTopicsCurrent: number, activeTopicsTotal: number, viewportsReported: number, perSubscriberFlushes: number, bpSkips: number, culledEntriesDropped: number, jitterDropped: number, moversDeferred: number }} stats -
  *   Snapshot of scheduler health. `flushes` is the total tick-driven
  *   flushes; `driftMeanMs` / `driftMaxMs` measure the gap between the
  *   target deadline and the actual fire time (`> topicThrottle` indicates
  *   sustained event-loop saturation); `dirtyTopicsCurrent` is topics with
  *   pending coalesced entries (should hover near zero); `activeTopicsTotal`
- *   is topics with at least one local cursor.
+ *   is topics with at least one local cursor. `viewportsReported`,
+ *   `perSubscriberFlushes`, `bpSkips` and `culledEntriesDropped` describe the
+ *   per-subscriber reducers, `jitterDropped` the `minMove` filter, and
+ *   `moversDeferred` counts mover-ticks held back by `maxMovers` (a mover
+ *   held for three ticks counts three).
  */
 
 /**
@@ -485,6 +492,14 @@ export function createCursor(options = {}) {
 	}
 	if (maxMovers !== Infinity && (!Number.isInteger(maxMovers) || maxMovers < 1)) {
 		throw new Error('cursor: maxMovers must be a positive integer or Infinity');
+	}
+	if (options.maxMovers !== undefined && topicThrottleMs === 0 && !maxMoversInertWarned) {
+		maxMoversInertWarned = true;
+		console.warn(
+			'[svelte-adapter-uws] cursor: maxMovers has no effect with topicThrottle: 0, because the bound ' +
+			'counts movers per tick and topicThrottle: 0 sends every move at once with no tick. ' +
+			'Set a topicThrottle above 0 to bound fan-out per topic.'
+		);
 	}
 	for (const name of ['viewport', 'backpressure']) {
 		const val = options[name];

@@ -1890,6 +1890,58 @@ describe('cursor plugin - viewport culling', () => {
 		vi.useRealTimers();
 	});
 
+	it('bounds a tick at 64 movers by default', () => {
+		vi.useFakeTimers();
+		const c = createCursor({ throttle: 0, select: (ud) => ({ id: ud.id }) });
+		const p = mockPlatform();
+		for (let i = 0; i < 65; i++) c.update(mockWs({ id: 'm' + i }), 'board', { x: i, y: i }, p);
+		vi.advanceTimersByTime(0);
+		const first = p.published.filter((e) => e.event === 'bulk' || e.event === 'update');
+		expect(first.map((e) => (e.event === 'bulk' ? e.data.length : 1))).toEqual([64]);
+		expect(c.stats().moversDeferred).toBe(1);
+		vi.advanceTimersByTime(16);
+		const all = p.published.filter((e) => e.event === 'bulk' || e.event === 'update');
+		expect(all.map((e) => (e.event === 'bulk' ? e.data.length : 1))).toEqual([64, 1]);
+		vi.useRealTimers();
+	});
+
+	it('never delivers a waiting mover after its remove', () => {
+		vi.useFakeTimers();
+		const c = createCursor({ throttle: 0, maxMovers: 2, select: (ud) => ({ id: ud.id }) });
+		const p = mockPlatform();
+		const sockets = [];
+		for (let i = 0; i < 10; i++) {
+			const ws = mockWs({ id: 'm' + i });
+			sockets.push(ws);
+			c.update(ws, 'board', { x: i, y: i }, p);
+		}
+		vi.advanceTimersByTime(0); // m0, m1 out; m2..m9 wait
+		const gone = sockets[6];
+		const goneKey = p.published.find((e) => e.event === 'join' && e.data.user.id === 'm6').data.key;
+		c.remove(gone, p);
+		const removedAt = p.published.length;
+		vi.advanceTimersByTime(16 * 10);
+		const after = p.published.slice(removedAt).filter((e) => e.event === 'bulk' || e.event === 'update')
+			.flatMap((e) => (e.event === 'bulk' ? e.data : [e.data]));
+		expect(after.map((entry) => entry.key)).not.toContain(goneKey);
+		expect(after).toHaveLength(7);
+		vi.useRealTimers();
+	});
+
+	it('warns once that maxMovers is inert with topicThrottle: 0', async () => {
+		vi.resetModules();
+		const { createCursor: fresh } = await import('../src/plugins/cursor/server.js');
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		const inert = () => warn.mock.calls.map((call) => String(call[0])).filter((l) => l.includes('maxMovers has no effect')).length;
+		fresh({ topicThrottle: 0 });
+		fresh({ maxMovers: 8 });
+		expect(inert(), 'no explicit maxMovers, or a tick to bound').toBe(0);
+		fresh({ topicThrottle: 0, maxMovers: 8 });
+		fresh({ topicThrottle: 0, maxMovers: 8 });
+		expect(inert()).toBe(1);
+		warn.mockRestore();
+	});
+
 	it('splits an over-limit tick across later ticks on the per-subscriber walk too', () => {
 		vi.useFakeTimers();
 		const c = createCursor({ throttle: 0, topicThrottle: 16, viewport: { enabled: true }, maxMovers: 4, select: (ud) => ({ id: ud.id }) });

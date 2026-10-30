@@ -73,13 +73,15 @@ export interface CursorOptions<UserData = unknown, UserInfo = unknown> {
 	maxTopics?: number;
 
 	/**
-	 * Most cursors one topic delivers per `topicThrottle` tick. Fan-out per
-	 * tick is movers times subscribers, so this bounds a crowded or farmed
-	 * room. Past the limit nothing is dropped: the extra movers stay queued
+	 * Most cursors one topic delivers per `topicThrottle` tick. The bound is
+	 * per tracker, so per process: each worker or node running its own tracker
+	 * bounds its own ticks. Fan-out per tick is movers times subscribers, so
+	 * this bounds a crowded or farmed room. Past the limit nothing is dropped: the extra movers stay queued
 	 * in arrival order, keep only their latest position, and go out on the
 	 * following ticks, so each still arrives, a few ticks later. Count them
 	 * with `stats().moversDeferred`. `Infinity` removes the bound. With
-	 * `topicThrottle: 0` there is no tick and the bound does not apply.
+	 * `topicThrottle: 0` there is no tick and the bound does not apply; an
+	 * explicit `maxMovers` there draws a one-time warning.
 	 * Backpressure and viewport culling never switch on by themselves; they
 	 * stay opt-in.
 	 *
@@ -435,8 +437,9 @@ export interface CursorTracker<UserInfo = unknown> {
 	 *   divided by `perSubscriberFlushes` it approximates entries saved per flush.
 	 * - `jitterDropped`: cumulative moves the `minMove` jitter filter dropped at
 	 *   ingest. Zero unless `minMove > 0`; confirms the filter is firing.
-	 * - `moversDeferred`: cumulative cursor positions a tick held for a later
-	 *   tick because their topic had more than `maxMovers` pending.
+	 * - `moversDeferred`: cumulative mover-ticks held back because their topic
+	 *   had more than `maxMovers` pending; a mover held for three ticks counts
+	 *   three.
 	 */
 	stats(): {
 		flushes: number;

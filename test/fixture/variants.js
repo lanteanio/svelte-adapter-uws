@@ -280,6 +280,14 @@ export const FIXTURE_VARIANTS = {
 		}
 	},
 
+	// Two cursor trackers with a small per-tick mover bound, for the maxMovers
+	// suite on the built runtime.
+	cursormovers: {
+		out: 'build-cursormovers',
+		handler: './src/hooks.ws.cursor-movers.js',
+		websocket: { allowedOrigins: '*', upgradeRateLimit: 2000 }
+	},
+
 	// Presence with a reconnect grace window and a close audit lane, for the
 	// intentional-departure suite. Its own build for the same reason as
 	// `presence`: the handler is a build-time choice.

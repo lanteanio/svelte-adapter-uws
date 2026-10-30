@@ -1,55 +1,40 @@
-// The per-topic mover bound, driven through real ws clients: a tick delivers at
-// most maxMovers cursors to each subscriber, and the movers past the limit are
-// delivered on the following ticks with their latest position.
+// The per-topic mover bound, driven through real ws clients on the built
+// runtime, createTestServer and Vite dev: a tick delivers at most maxMovers
+// cursors to each subscriber, and the movers past the limit are delivered on
+// the following ticks with their latest position.
+//
+// The handler is test/fixture/src/hooks.ws.cursor-movers.js: topic `queue`
+// runs maxMovers 1 on a slow tick, every other topic maxMovers 3.
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { createCursor } from '../src/plugins/cursor/server.js';
-import { hasUWS, connectRealClient } from './helpers/real-runtime.js';
+import { hasUWS, startRealRuntime, connectRealClient } from './helpers/real-runtime.js';
 import { bootViteDev } from './helpers/vite-dev.js';
-
-const TICK_MS = 150;
-
-function cursorHandler(options) {
-	const cursor = createCursor({ throttle: 0, topicThrottle: TICK_MS, ...options });
-	let next = 0;
-	return {
-		cursor,
-		upgrade() { return { id: 'user-' + ++next }; },
-		message(ws, ctx) {
-			const request = JSON.parse(Buffer.from(ctx.data).toString());
-			if (request.type === 'join') {
-				cursor.attach(ws, request.topic, ctx.platform).then(
-					() => { try { ctx.platform.send(ws, 'rpc', 'attached', { nonce: request.nonce }); } catch { /* closed */ } },
-					() => { try { ctx.platform.send(ws, 'rpc', 'attach-failed', { nonce: request.nonce }); } catch { /* closed */ } }
-				);
-				return;
-			}
-			if (request.type === 'ping') {
-				ctx.platform.send(ws, 'rpc', 'pong', { nonce: request.nonce });
-				return;
-			}
-			cursor.hooks.message(ws, ctx);
-		},
-		subscribe: (ws, topic, ctx) => cursor.hooks.subscribe(ws, topic, ctx),
-		close: cursor.hooks.close
-	};
-}
+import * as fixtureHandler from './fixture/src/hooks.ws.cursor-movers.js';
 
 const surfaces = [
 	{
+		name: 'built runtime',
+		enabled: hasUWS,
+		async start() {
+			const server = await startRealRuntime({ variant: 'cursormovers' });
+			return { wsUrl: server.wsUrl, stop: () => server.stop() };
+		}
+	},
+	{
 		name: 'testing',
 		enabled: hasUWS,
-		async start(handler) {
+		async start() {
 			const { createTestServer } = await import('../src/testing.js');
-			const server = await createTestServer({ handler });
+			const server = await createTestServer({ handler: fixtureHandler });
 			return { wsUrl: server.wsUrl, stop: () => server.close() };
 		}
 	},
 	{
 		name: 'vite',
 		enabled: true,
-		async start(handler) {
-			const dev = await bootViteDev({ handler });
+		async start() {
+			const dev = await bootViteDev({ handler: fixtureHandler });
 			const origin = 'http://127.0.0.1:' + dev.port;
 			return { wsUrl: 'ws://127.0.0.1:' + dev.port + '/ws', headers: { origin }, stop: () => dev.close() };
 		}
@@ -79,10 +64,10 @@ for (const surface of surfaces) {
 	(surface.enabled ? describe : describe.skip)('cursor maxMovers on ' + surface.name, () => {
 		let server;
 		const clients = [];
-		afterEach(async () => {
+		beforeAll(async () => { server = await surface.start(); }, 120_000);
+		afterAll(async () => { await server?.stop(); });
+		afterEach(() => {
 			for (const client of clients.splice(0)) client.close();
-			await server?.stop();
-			server = null;
 		});
 		async function connect() {
 			const client = await connectRealClient(server.wsUrl, { headers: server.headers });
@@ -90,16 +75,23 @@ for (const surface of surfaces) {
 			return client;
 		}
 		let nonce = 0;
-		async function join(client, topic) {
+		async function rpc(client, request) {
 			const id = ++nonce;
-			client.send({ type: 'join', topic, nonce: id });
+			client.send({ ...request, nonce: id });
 			const answer = await client.waitFor(frame => frame?.topic === 'rpc' && frame.data?.nonce === id, 3000);
-			expect(answer?.parsed?.event).toBe('attached');
+			return answer?.parsed;
+		}
+		async function join(client, topic) {
+			expect((await rpc(client, { type: 'join', topic }))?.event).toBe('attached');
+		}
+		// Frames from one socket are handled in order, so a reply to a later
+		// ping proves the move before it reached the plugin.
+		async function moveAndFence(client, topic, x) {
+			client.send({ type: 'cursor', topic, data: { x, y: 0 } });
+			expect(await rpc(client, { type: 'ping' })).not.toBeUndefined();
 		}
 
 		it('delivers at most maxMovers cursors per tick and every mover on a later tick', async () => {
-			const handler = cursorHandler({ maxMovers: 3 });
-			server = await surface.start(handler);
 			const watcher = await connect();
 			await join(watcher, 'room');
 			const movers = [];
@@ -108,6 +100,7 @@ for (const surface of surfaces) {
 				await join(mover, 'room');
 				movers.push(mover);
 			}
+			const before = (await rpc(watcher, { type: 'stats', topic: 'room' })).data.stats.moversDeferred;
 			// The first move on a fresh topic flushes on the next turn; once it is
 			// out, the next six land inside one tick window.
 			movers[0].send({ type: 'cursor', topic: 'room', data: { x: 1000, y: 0 } });
@@ -120,43 +113,33 @@ for (const surface of surfaces) {
 			expect(xs).toEqual([1000, 1001, 1002, 1003, 1004, 1005, 1006]);
 			for (const frame of frames) expect(frame.length).toBeLessThanOrEqual(3);
 			expect(frames.some(frame => frame.length === 3), 'the bound engaged').toBe(true);
-			expect(handler.cursor.stats().moversDeferred).toBeGreaterThanOrEqual(3);
-		});
-
-		// Frames from one socket are handled in order, so a reply to a later
-		// ping proves the move before it reached the plugin.
-		async function moveAndFence(client, x) {
-			client.send({ type: 'cursor', topic: 'room', data: { x, y: 0 } });
-			const id = ++nonce;
-			client.send({ type: 'ping', nonce: id });
-			expect(await client.waitFor(frame => frame?.topic === 'rpc' && frame.data?.nonce === id, 3000)).not.toBeNull();
-		}
+			const after = (await rpc(watcher, { type: 'stats', topic: 'room' })).data.stats.moversDeferred;
+			expect(after - before).toBeGreaterThanOrEqual(3);
+		}, 30_000);
 
 		it('keeps a pending mover in its place and sends only its latest position', async () => {
-			const handler = cursorHandler({ maxMovers: 1, topicThrottle: 600 });
-			server = await surface.start(handler);
 			const watcher = await connect();
-			await join(watcher, 'room');
+			await join(watcher, 'queue');
 			const [a, b, c] = [await connect(), await connect(), await connect()];
-			for (const m of [a, b, c]) await join(m, 'room');
-			a.send({ type: 'cursor', topic: 'room', data: { x: 1, y: 0 } });
-			expect(await watcher.waitFor(f => f?.topic === '__cursor:room' && JSON.stringify(f.data).includes('"x":1,'), 3000)).not.toBeNull();
-			await moveAndFence(b, 20);
-			await moveAndFence(c, 30);
+			for (const m of [a, b, c]) await join(m, 'queue');
+			a.send({ type: 'cursor', topic: 'queue', data: { x: 1, y: 0 } });
+			expect(await watcher.waitFor(f => f?.topic === '__cursor:queue' && JSON.stringify(f.data).includes('"x":1,'), 3000)).not.toBeNull();
+			await moveAndFence(b, 'queue', 20);
+			await moveAndFence(c, 'queue', 30);
 			// b moves again while queued: it keeps its place ahead of c, and only
 			// its newer position goes out.
-			await moveAndFence(b, 21);
-			expect(positionFrames(watcher, 'room').flat().length, 'all three moves landed inside one tick window').toBe(1);
+			await moveAndFence(b, 'queue', 21);
+			expect(positionFrames(watcher, 'queue').flat().length, 'all three moves landed inside one tick window').toBe(1);
 
-			await expect.poll(() => positionFrames(watcher, 'room').flat().length, { timeout: 5000 }).toBe(3);
-			const xs = positionFrames(watcher, 'room').map(frame => frame.map(entry => entry.data.x));
+			await expect.poll(() => positionFrames(watcher, 'queue').flat().length, { timeout: 5000 }).toBe(3);
+			const xs = positionFrames(watcher, 'queue').map(frame => frame.map(entry => entry.data.x));
 			expect(xs).toEqual([[1], [21], [30]]);
-		});
+		}, 30_000);
 	});
 }
 
 describe('cursor maxMovers option', () => {
-	it('defaults to 64 and accepts Infinity', () => {
+	it('accepts Infinity and takes the default for null', () => {
 		expect(() => createCursor({ maxMovers: Infinity })).not.toThrow();
 		expect(() => createCursor({ maxMovers: null })).not.toThrow();
 	});
