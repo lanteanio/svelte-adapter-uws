@@ -228,6 +228,32 @@ export interface CursorOptions<UserData = unknown, UserInfo = unknown> {
 	};
 }
 
+/**
+ * Thrown by `attach()` when the websocket closed before the tap subscription
+ * landed. Nothing was subscribed or sent.
+ */
+export class WsClosedError extends Error {
+	name: 'WsClosedError';
+	code: 'WS_CLOSED';
+	/** Dotted operation path, `'cursor.attach'`. */
+	operation: string;
+	topic: string;
+}
+
+/**
+ * Thrown by `attach()` when authorization or the per-connection subscription
+ * cap refuses the topic. Nothing was subscribed or sent.
+ */
+export class SubscribeDeniedError extends Error {
+	name: 'SubscribeDeniedError';
+	code: 'SUBSCRIBE_DENIED';
+	/** Dotted operation path, `'cursor.attach'`. */
+	operation: string;
+	topic: string;
+	/** The check's denial reason (`'FORBIDDEN'` when it gave none), or `'RATE_LIMITED'` at the cap. */
+	reason: string;
+}
+
 export interface CursorEntry<UserInfo = unknown, Data = unknown> {
 	/** Unique connection key. */
 	key: string;
@@ -297,6 +323,46 @@ export interface CursorTracker<UserInfo = unknown> {
 	snapshot(ws: WebSocket<any>, topic: string, platform: Platform): void;
 
 	/**
+	 * Server-side join: authorize `topic`, subscribe the connection to its
+	 * `__cursor:{topic}` tap and send the same `time` + `you` + `catalog` +
+	 * `bulk` snapshot. Call it from trusted server code such as a "join room"
+	 * RPC, the way `presence.join` is called. The membership it grants is what
+	 * lets `hooks.message` accept the connection's `cursor` and
+	 * `cursor-viewport` frames for the topic.
+	 *
+	 * Authorization runs first and is the ordinary `platform.checkSubscribe`
+	 * a server-side `platform.subscribe` would run (the application hook), not
+	 * the observer lane's grant requirement. Nothing is subscribed or sent
+	 * when it refuses. A `platform.unsubscribe(ws, topic)` landing while the
+	 * check is parked cancels the attach.
+	 *
+	 * @throws {TypeError} before authorizing, when `topic` is not a string, is
+	 *   empty or longer than `maxTopicLength`, starts with `__`, or contains a
+	 *   double quote, a backslash or a control character.
+	 * @throws {SubscribeDeniedError} when the check refuses the topic
+	 *   (`reason` is its denial, `'FORBIDDEN'` when it gave none or the
+	 *   Platform has no `checkSubscribe`) or the connection is at its
+	 *   subscription cap (`'RATE_LIMITED'`).
+	 * @throws {WsClosedError} when the socket closed before the subscription
+	 *   landed.
+	 *
+	 * @example
+	 * ```js
+	 * await cursors.attach(ws, 'board:' + boardId, platform);
+	 * ```
+	 */
+	attach(ws: WebSocket<any>, topic: string, platform: Platform): Promise<void>;
+
+	/**
+	 * Stop the connection receiving `__cursor:{topic}` and end its frame
+	 * membership, so its `cursor` frames for the topic are dropped. Also
+	 * cancels an `attach` or snapshot still waiting on authorization. Safe on
+	 * a closed connection; the socket's close releases taps by itself. The
+	 * connection's own cursor stays in the roster until `remove` or close.
+	 */
+	detach(ws: WebSocket<any>, topic: string, platform: Platform): void;
+
+	/**
 	 * Record a subscriber's viewport rect for a topic, from the inbound
 	 * `cursor-viewport` frame (handled automatically by `hooks.message`).
 	 * The rect bounds which cursors the subscriber receives once viewport
@@ -359,6 +425,14 @@ export interface CursorTracker<UserInfo = unknown> {
 	 *
 	 * `message` handles `cursor`, `cursor-snapshot`, and `cursor-viewport`
 	 * messages automatically.
+	 * `subscribe` answers a client wire subscribe to `__cursor:{topic}`, which
+	 * reaches it only where the app enabled `allowSystemTopicSubscribe`. It
+	 * runs the same observer authorization as `cursor-snapshot`, installs the
+	 * tap and sends the snapshot, and resolves to `null` then; to
+	 * `'INVALID_TOPIC'` for a name `attach` would reject; or to the denial
+	 * reason. Other topics return `undefined`. It is marked as a plugin side
+	 * effect, so exporting it does not disarm an armed `authorizeWireSubscribe`
+	 * gate. An application hook that wraps it must return its result.
 	 * Returns `true` when the message was handled (use this to skip your own
 	 * message handler). `close` calls `remove()`.
 	 *
@@ -377,6 +451,7 @@ export interface CursorTracker<UserInfo = unknown> {
 	 * ```
 	 */
 	hooks: {
+		subscribe(ws: WebSocket<any>, topic: string, ctx: { platform: Platform }): void | Promise<string | null>;
 		message(ws: WebSocket<any>, ctx: { data: ArrayBuffer; isBinary?: boolean; platform: Platform }): boolean | void;
 		close(ws: WebSocket<any>, ctx: { platform: Platform }): void;
 	};

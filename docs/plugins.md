@@ -979,6 +979,10 @@ export function close(ws, { platform }) {
 }
 ```
 
+To put a connection in a room from trusted server code, such as a "join room" RPC, call `await cursors.attach(ws, topic, platform)`. It validates the name, runs the ordinary `platform.checkSubscribe` a server-side `platform.subscribe` would run, subscribes the connection to `__cursor:{topic}` and sends the snapshot; nothing is subscribed when it throws. It throws `TypeError` for a name that is not a string, is empty or longer than `maxTopicLength`, starts with `__`, or contains a quote, backslash or control character; `SubscribeDeniedError` (`code: 'SUBSCRIBE_DENIED'`, `reason` set to the denial, `'RATE_LIMITED'` at the subscription cap) when refused; and `WsClosedError` (`code: 'WS_CLOSED'`) when the socket closed first. Both classes are exported from `svelte-adapter-uws/plugins/cursor`. `cursors.detach(ws, topic, platform)` ends that membership: the connection stops receiving the room and its `cursor` frames for it are dropped, while its own cursor stays in the roster until `remove` or close.
+
+Where the app enables `allowSystemTopicSubscribe`, a client can also wire-subscribe `__cursor:{topic}`. Export or return `cursors.hooks.subscribe` for that: it runs the same observer check as `cursor-snapshot`, installs the tap and sends the snapshot, and resolves to the denial reason (`'INVALID_TOPIC'` for a name `attach` would reject) so a refused subscribe does not stand. It is marked as a side effect, so exporting it does not disarm an armed `authorizeWireSubscribe` gate; a wrapper must return its result.
+
 #### Client usage
 
 ```svelte

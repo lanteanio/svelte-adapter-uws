@@ -50,7 +50,7 @@
 
 import { assertSafeTopic } from '../_shared/topic.js';
 import { encodeCursor, CURSOR_CAPABILITY, CURSOR_SCHEMA_VERSION, CURSOR_CAPABILITY_DICT, CURSOR_CAPABILITY_TIME, CURSOR_CAPABILITY_STREAM, CursorEncodeDict, CursorTimeEncodeDict, CursorStreamEncodeDict } from './codec.js';
-import { WS_CAPS, trackedSubscribe, registerDerivedTopicPrefix, authorizeDerivedSubscribe } from '../../runtime/utils.js';
+import { WS_CAPS, trackedSubscribe, trackedUnsubscribe, registerDerivedTopicPrefix, authorizeDerivedSubscribe, markSideEffectHooks } from '../../runtime/utils.js';
 import { MAX_PROJECTION_DEPTH, exceedsDepth } from '../_shared/sensitive.js';
 import { monotonicNow, wallEpoch, setTimer, clearTimer } from '../../runtime/runtime.js';
 
@@ -68,6 +68,40 @@ const FALLBACK_DECODER = new TextDecoder();
 // the socket still holds the tap - so leaving it in place let a revoked client
 // keep broadcasting as well as keep receiving.
 registerDerivedTopicPrefix(TOPIC_PREFIX);
+
+/**
+ * Thrown by `attach()` when the websocket closed before the tap subscription
+ * landed. Nothing was subscribed or sent.
+ */
+export class WsClosedError extends Error {
+	/** @param {string} operation @param {string} topic */
+	constructor(operation, topic) {
+		super(operation + ': websocket closed before the subscription landed (topic="' + topic + '")');
+		this.name = 'WsClosedError';
+		this.code = 'WS_CLOSED';
+		this.operation = operation;
+		this.topic = topic;
+	}
+}
+
+/**
+ * Thrown by `attach()` when authorization or the subscription cap refuses the
+ * topic. Nothing was subscribed or sent; `reason` carries the denial.
+ */
+export class SubscribeDeniedError extends Error {
+	/** @param {string} operation @param {string} topic @param {string} reason */
+	constructor(operation, topic, reason) {
+		super(operation + ': subscribe denied for topic="' + topic + '" (' + reason + ')');
+		this.name = 'SubscribeDeniedError';
+		this.code = 'SUBSCRIBE_DENIED';
+		this.operation = operation;
+		this.topic = topic;
+		this.reason = reason;
+	}
+}
+
+/** Observer-lane authorization: the connection must already hold the topic when the gate is armed. */
+const OBSERVER_CHECK = Object.freeze({ requireGrant: true });
 
 /** Wire-protocol event names. */
 const EVENTS = Object.freeze({
@@ -160,6 +194,12 @@ function packCell(cx, cy) {
  *   'cursor-snapshot', topic}`. The `cursor()` client store sends this
  *   automatically on subscribe so late joiners see existing cursors
  *   immediately.
+ * @property {(ws: any, topic: string, platform: import('../../index.js').Platform) => Promise<void>} attach -
+ *   Server-side join: authorize the topic, subscribe the connection to its
+ *   tap and send the snapshot. Throws TypeError for an invalid name,
+ *   SubscribeDeniedError on refusal, WsClosedError on a closed socket.
+ * @property {(ws: any, topic: string, platform: import('../../index.js').Platform) => void} detach -
+ *   Stop receiving the topic's tap and end the connection's frame membership.
  * @property {() => void} clear -
  *   Clear all cursor tracking state and pending timers.
  * @property {() => { flushes: number, driftMeanMs: number, driftMaxMs: number, dirtyTopicsCurrent: number, activeTopicsTotal: number }} stats -
@@ -1042,6 +1082,107 @@ export function createCursor(options = {}) {
 		armTick(delay);
 	}
 
+	/**
+	 * Why `topic` cannot name a cursor room, or null: the bounds `update`
+	 * applies, the tap-recursion guard and the frame-safety check.
+	 * @param {unknown} topic
+	 * @returns {string | null}
+	 */
+	function invalidTopicReason(topic) {
+		if (typeof topic !== 'string') return 'topic must be a string';
+		if (topic.length === 0 || topic.length > maxTopicLength) return 'topic must be 1-' + maxTopicLength + ' characters';
+		// A tap this plugin minted must never satisfy authorization for a
+		// client-supplied internal name and create `__cursor:__cursor:...`.
+		if (topic.startsWith('__')) return 'topic must not start with "__"';
+		try { assertSafeTopic(topic); } catch { return 'topic must not contain quotes, backslashes, or control characters'; }
+		return null;
+	}
+
+	/**
+	 * Authorize `topic` and subscribe the socket to its tap channel. Resolves
+	 * to null once the socket holds `__cursor:{topic}`, otherwise to the
+	 * refusal: the check's denial reason (FORBIDDEN when it gives none or the
+	 * Platform cannot check), RATE_LIMITED at the subscription cap, or
+	 * WS_CLOSED when the socket is gone. Authorization runs first, so a
+	 * refused socket is never subscribed.
+	 *
+	 * Runs under the revocation guard: a `platform.unsubscribe` landing while
+	 * the check is parked cancels the tap instead of being undone by it.
+	 * @param {any} ws
+	 * @param {string} topic
+	 * @param {any} platform
+	 * @param {{ requireGrant: true } | undefined} check
+	 * @returns {Promise<string | null>}
+	 */
+	async function admitTap(ws, topic, platform, check) {
+		if (!platform || typeof platform.checkSubscribe !== 'function') return 'FORBIDDEN';
+		let reason = null;
+		const allowed = await authorizeDerivedSubscribe(ws, topic, async () =>
+			(reason = await platform.checkSubscribe(ws, topic, check))
+		);
+		if (!allowed) return typeof reason === 'string' ? reason : 'FORBIDDEN';
+		// Tracked: the native subscribe alone would deliver JSON publishes
+		// (uWS fans those out itself) but silently miss every binary
+		// publishWire frame, whose per-subscriber walk reads the
+		// connection's subscription registry rather than asking uWS.
+		if (trackedSubscribe(ws, TOPIC_PREFIX + topic)) return null;
+		try { ws.getBufferedAmount(); } catch { return 'WS_CLOSED'; }
+		return 'RATE_LIMITED';
+	}
+
+	/**
+	 * Send the `time` + `you` + `catalog` + `bulk` snapshot to one socket
+	 * that holds the tap.
+	 * @param {any} ws
+	 * @param {string} topic
+	 * @param {any} platform
+	 */
+	function sendSnapshot(ws, topic, platform) {
+		// Server time first, so the requester's clock estimator is seeded
+		// before the first stamped position frame and the request/reply
+		// round trip is measurable. Rides the codec's JSON fallback (the
+		// codec declines the event), so it is an additive envelope an
+		// older client's merge ignores as an unknown event.
+		emitTo(ws, TOPIC_PREFIX + topic, EVENTS.TIME, { t: wallEpoch() }, platform);
+		// The requester's own roster key, ahead of the roster it appears in
+		// (or will appear in on its first move). getWsState only allocates
+		// the connection key - the join broadcast still keys off
+		// `state.topics` on the first move - so a pure viewer is never
+		// announced to others by snapshotting. Snapshot-then-move keeps one
+		// identity: the key handed out here is the key the later join
+		// broadcasts.
+		emitTo(ws, TOPIC_PREFIX + topic, EVENTS.YOU, { key: getWsState(ws).key }, platform);
+		const topicMap = topics.get(topic);
+		const catalog = [];
+		const positions = [];
+		if (topicMap) {
+			for (const [key, entry] of topicMap) {
+				catalog.push({ key, user: entry.user });
+				positions.push({ key, data: entry.data });
+			}
+		}
+		emitTo(ws, TOPIC_PREFIX + topic, EVENTS.CATALOG, catalog, platform);
+		emitTo(ws, TOPIC_PREFIX + topic, EVENTS.BULK, positions, platform);
+	}
+
+	/**
+	 * The observer lane shared by the `cursor-snapshot` frame and a wire
+	 * subscribe to `__cursor:{topic}`: resolves to null after the tap is
+	 * installed and the snapshot sent, or to the refusal reason.
+	 * @param {any} ws
+	 * @param {unknown} topic
+	 * @param {any} platform
+	 * @returns {Promise<string | null>}
+	 */
+	async function observe(ws, topic, platform) {
+		if (invalidTopicReason(topic) !== null) return 'INVALID_TOPIC';
+		const room = /** @type {string} */ (topic);
+		const refused = await admitTap(ws, room, platform, OBSERVER_CHECK);
+		if (refused !== null) return refused === 'WS_CLOSED' ? 'FORBIDDEN' : refused;
+		sendSnapshot(ws, room, platform);
+		return null;
+	}
+
 	/** @type {CursorTracker} */
 	const tracker = {
 		update(ws, topic, data, platform) {
@@ -1242,61 +1383,36 @@ export function createCursor(options = {}) {
 		},
 
 		async snapshot(ws, topic, platform) {
-			// Client snapshot topics are application topics. A tap this plugin
-			// minted must never satisfy authorization for a client-supplied
-			// internal name and create `__cursor:__cursor:...` recursively.
-			if (typeof topic !== 'string' || topic.startsWith('__')) return;
-			try { assertSafeTopic(topic); } catch { return; }
 			// The snapshot handshake is the membership-establishing path for this
-			// tap channel: the client never wire-subscribes a `__`-prefixed topic
-			// (the wire gate blocks that), so the plugin subscribes the socket
-			// server-side here. Gate that on the REAL topic's authorization first -
-			// the same check a wire-subscribe to `topic` would run - so a client
-			// cannot join `__cursor:{topic}` for a topic it is not allowed to
-			// subscribe to (closing the message-triggered path around the wire-level
-			// `__`-subscribe block). checkSubscribe is async and was added to the
-			// platform. If the method is missing access cannot be established, so
-			// fail closed; the handshake is low-frequency (once per (re)connect) so
-			// the await is off the hot path.
-			// Subsequent `cursor` / `cursor-viewport` frames require this established
-			// membership via the isSubscribed gate in hooks.message.
-			// Run under the revocation guard: a `platform.unsubscribe` landing
-			// while this await is parked must cancel the tap, not be undone by it.
-			if (!platform || typeof platform.checkSubscribe !== 'function') return;
-			const allowed = await authorizeDerivedSubscribe(ws, topic, () =>
-				platform.checkSubscribe(ws, topic, { requireGrant: true })
-			);
-			if (!allowed) return;
-			// Tracked: the native subscribe alone would deliver JSON publishes
-			// (uWS fans those out itself) but silently miss every binary
-			// publishWire frame, whose per-subscriber walk reads the
-			// connection's subscription registry rather than asking uWS.
-			if (!trackedSubscribe(ws, TOPIC_PREFIX + topic)) return;
-			// Server time first, so the requester's clock estimator is seeded
-			// before the first stamped position frame and the request/reply
-			// round trip is measurable. Rides the codec's JSON fallback (the
-			// codec declines the event), so it is an additive envelope an
-			// older client's merge ignores as an unknown event.
-			emitTo(ws, TOPIC_PREFIX + topic, EVENTS.TIME, { t: wallEpoch() }, platform);
-			// The requester's own roster key, ahead of the roster it appears in
-			// (or will appear in on its first move). getWsState only allocates
-			// the connection key - the join broadcast still keys off
-			// `state.topics` on the first move - so a pure viewer is never
-			// announced to others by snapshotting. Snapshot-then-move keeps one
-			// identity: the key handed out here is the key the later join
-			// broadcasts.
-			emitTo(ws, TOPIC_PREFIX + topic, EVENTS.YOU, { key: getWsState(ws).key }, platform);
-			const topicMap = topics.get(topic);
-			const catalog = [];
-			const positions = [];
-			if (topicMap) {
-				for (const [key, entry] of topicMap) {
-					catalog.push({ key, user: entry.user });
-					positions.push({ key, data: entry.data });
-				}
-			}
-			emitTo(ws, TOPIC_PREFIX + topic, EVENTS.CATALOG, catalog, platform);
-			emitTo(ws, TOPIC_PREFIX + topic, EVENTS.BULK, positions, platform);
+			// tap channel: a client wire-subscribes a `__`-prefixed topic only
+			// where the app opted into system-topic subscribes, so the plugin
+			// subscribes the socket server-side here. It is gated on the REAL
+			// topic's observer authorization first - the same check a
+			// wire-subscribe to `topic` would run - so a client cannot join
+			// `__cursor:{topic}` for a topic it is not allowed to subscribe to.
+			// Subsequent `cursor` / `cursor-viewport` frames require this
+			// membership via the isSubscribed gate in hooks.message. A refusal
+			// sends nothing; the handshake is low-frequency (once per
+			// (re)connect) so the await is off the hot path.
+			await observe(ws, topic, platform);
+		},
+
+		async attach(ws, topic, platform) {
+			const invalid = invalidTopicReason(topic);
+			if (invalid !== null) throw new TypeError('cursor.attach: ' + invalid);
+			// Trusted server path: the ordinary check, as platform.subscribe runs
+			// it, rather than the observer lane's grant requirement.
+			const refused = await admitTap(ws, topic, platform, undefined);
+			if (refused === 'WS_CLOSED') throw new WsClosedError('cursor.attach', topic);
+			if (refused !== null) throw new SubscribeDeniedError('cursor.attach', topic, refused);
+			sendSnapshot(ws, topic, platform);
+		},
+
+		detach(ws, topic) {
+			if (typeof topic !== 'string' || topic.length === 0) return;
+			// Also cancels an attach or snapshot still parked in authorization,
+			// so it cannot land afterwards. Ends the frame gate's membership.
+			trackedUnsubscribe(ws, TOPIC_PREFIX + topic);
 		},
 
 		/**
@@ -1405,7 +1521,17 @@ export function createCursor(options = {}) {
 			};
 		},
 
-		hooks: {
+		// The subscribe hook answers only for its own `__cursor:` channel and
+		// never decides an application topic. Marked as a side effect so that
+		// exporting it does not disarm the server-grant gate for other topics.
+		hooks: markSideEffectHooks({
+			subscribe(ws, topic, { platform }) {
+				// Reached for a client wire subscribe to the tap channel itself,
+				// where the app opted into system-topic subscribes. The observer
+				// decision is the answer, so a refused check cannot leave the
+				// native subscription standing after this hook returns.
+				if (typeof topic === 'string' && topic.startsWith(TOPIC_PREFIX)) return observe(ws, topic.slice(TOPIC_PREFIX.length), platform);
+			},
 			message(ws, { data, msg, platform }) {
 				// The runtime decoded and parsed this frame already and handed the
 				// object over as `msg`, so take it: decoding and parsing it a second
@@ -1448,7 +1574,7 @@ export function createCursor(options = {}) {
 			close(ws, { platform }) {
 				tracker.remove(ws, platform);
 			}
-		}
+		}, ['subscribe'])
 	};
 
 	return tracker;
