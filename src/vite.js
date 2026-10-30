@@ -13,7 +13,7 @@ import { assertMountPath, assertDistinctMounts } from './runtime/utils/mount-pat
 import { bodylessCanClose, declaresBody } from './runtime/handler/http-helpers.js';
 import { readResponseBytes, discardResponseBody } from './runtime/handler/response-body.js';
 import { parseCookies, createCookies } from './runtime/cookies.js';
-import { parse_as_bytes, parse_origin, esc, isValidWireTopic, createScopedTopic, createTopicHelperCache, resolveRequestId, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, CoalescedQueue, drainCoalesced, drainCoalescedEntry, supersededCoalesced, nextTopicSeq, stampSeq, resolveEntrySeq, resolveSendSeq, throwInvalidSeq, createHlc, processEpoch, topicEpochValue, mintTopicEpoch, isAuthOriginAccepted, isOriginAllowed, assert, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_STATS, WS_PLATFORM, CARRY_REQUEST_ID, WS_CAPS, WS_ATTRIBUTION, WS_LEASE, WS_CONTROL_BUDGET, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, PUBLISH_WARN_DEDUP_MAX } from './runtime/utils.js';
+import { parse_as_bytes, parse_origin, esc, isValidWireTopic, createScopedTopic, createTopicHelperCache, resolveRequestId, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, CoalescedQueue, drainCoalesced, drainCoalescedEntry, supersededCoalesced, nextTopicSeq, stampSeq, resolveEntrySeq, readBatchCommitHook, reportBatchCommits, resolveSendSeq, throwInvalidSeq, createHlc, processEpoch, topicEpochValue, mintTopicEpoch, isAuthOriginAccepted, isOriginAllowed, assert, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_STATS, WS_PLATFORM, CARRY_REQUEST_ID, WS_CAPS, WS_ATTRIBUTION, WS_LEASE, WS_CONTROL_BUDGET, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, PUBLISH_WARN_DEDUP_MAX } from './runtime/utils.js';
 import { createLeaseState, leaseGrantFrame, leaseReportedSaturation, controlFrameTooLargeFrame, DEFAULT_GRANT } from './runtime/wire.js';
 import { isAuthorizationHook, releaseDerivedSubscriptions, beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, WS_REVOKED_UNSUBSCRIBE, WS_RELEASE_MEMBERSHIP } from './runtime/utils/ws-symbols.js';
 import { runUnsubscribeHook } from './runtime/utils/unsubscribe-hook.js';
@@ -1257,6 +1257,7 @@ export default function uws(options = {}) {
 			const opts = options == null
 				? options
 				: { seq: options.seq, relay: options.relay, compress: options.compress, excludeWs: options.excludeWs, jitterMs: options.jitterMs };
+			const onCommit = readBatchCommitHook(options);
 			assertBatchSequenceAuthority(opts);
 			// Refused before the gate, in production's order: an empty batch
 			// publishes nothing, so charging it a decision would let a bytes
@@ -1272,7 +1273,8 @@ export default function uws(options = {}) {
 					else if (seq === true) assertClusterSequenceAuthorityValues(true, opts?.relay);
 					return { data, excludeWs, seq };
 				});
-				deliveryAuthorization.deferOperation(() => platform.publishWireBatch(topic, event, capturedEntries, _wire, opts));
+				const deferredOpts = onCommit === undefined ? opts : { ...opts, onCommit };
+				deliveryAuthorization.deferOperation(() => platform.publishWireBatch(topic, event, capturedEntries, _wire, deferredOpts));
 				return countEgressRecipientsV(topic, opts?.excludeWs) > 0;
 			}
 			// Same one-read rule as production: the first publish runs application
@@ -1340,6 +1342,8 @@ export default function uws(options = {}) {
 			const jsons = new Array(count);
 			for (let i = 0; i < count; i++) jsons[i] = envelopeData(datas[i]);
 			let ok = false;
+			// The delivered prefix, reported as production reports it.
+			let committed = 0;
 			// One scope for every entry, as production.
 			const fanout = deliveryAuthorization.begin();
 			try {
@@ -1354,9 +1358,11 @@ export default function uws(options = {}) {
 						if (entrySeq !== undefined) per.seq = entrySeq;
 					}
 					ok = deliver(topic, event, datas[i], per, (per && per.excludeWs) || null, jsons[i]) || ok;
+					committed = i + 1;
 				}
 			} finally {
 				deliveryAuthorization.finish(fanout);
+				if (onCommit !== undefined) reportBatchCommits(onCommit, committed, datas, entrySeqs);
 			}
 			return ok;
 		},

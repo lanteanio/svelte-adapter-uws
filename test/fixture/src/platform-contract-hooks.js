@@ -1,5 +1,26 @@
 import { assertPlatformContract } from 'svelte-adapter-uws/platform-contract';
 
+// Codecs for the batch commit report. Each throws on an entry carrying
+// `boom`; otherwise it declines the frame, so capable clients read JSON.
+const COMMIT_STATELESS = {
+	capability: 'fixture.commit:1',
+	schemaVersion: 1,
+	encode(_event, data) {
+		if (data && data.boom) throw new Error('codec boom');
+		return null;
+	}
+};
+const COMMIT_STATEFUL = {
+	capability: 'fixture.commitstate:1',
+	schemaVersion: 1,
+	state: { onAttach() { return {}; } },
+	encode(_event, data) {
+		const updates = data && Array.isArray(data.updates) ? data.updates : [data];
+		if (updates.some((update) => update && update.boom)) throw new Error('codec boom');
+		return null;
+	}
+};
+
 /**
  * Handler hooks that activate against an explicit platform contract. A
  * platform object does not name its adapter, so the host that serves these
@@ -32,6 +53,19 @@ export function platformContractHooks(contract) {
 
 	async function message(ws, { data, platform }) {
 		const request = JSON.parse(Buffer.from(data).toString());
+		if (request.type === 'commit-batch') {
+			await platform.subscribe(ws, request.topic);
+			const committed = [];
+			let error = null;
+			let result = null;
+			try {
+				result = platform.publishWireBatch(request.topic, 'item', request.items.map((item) => ({ data: item, seq: item.seq })),
+					request.stateful ? COMMIT_STATEFUL : COMMIT_STATELESS,
+					{ onCommit: (entry) => committed.push({ index: entry.index, n: entry.data.n, seq: entry.seq ?? null }) });
+			} catch (cause) { error = cause.message; }
+			platform.send(ws, 'contract', 'commit-report', { ref: request.ref, result, committed, error });
+			return;
+		}
 		if (request.type === 'reentrant-send') {
 			const target = sockets.get(request.id);
 			const targetData = target.getUserData();

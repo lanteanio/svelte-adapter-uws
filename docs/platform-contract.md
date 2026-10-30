@@ -73,6 +73,15 @@ and report that requirement before activating that feature. Indexed members on
 the shared `PlatformContract` type may be absent; declarations returned by
 `definePlatformContract` retain the exact known keys.
 
+A wrapper that relays a `publishWireBatch` call to other instances calls the
+source method with its own receiver and passes `onCommit` in the options. The
+source keeps its whole-batch validation, egress admission, return value and
+exceptions, and reports each entry it committed, in entry order, with the
+payload reference it delivered and the entry's own resolved `seq`. Relay
+exactly those entries: when a stateless codec throws on a later entry, the
+delivered prefix is reported before the exception propagates, and a refused
+batch reports nothing.
+
 ## Declaring an alternate adapter
 
 This small example declares only the two members its transport provides. Real

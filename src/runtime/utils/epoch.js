@@ -283,6 +283,32 @@ export function resolveEntrySeq(value, index) {
 	}
 }
 
+/**
+ * Read a wire batch's `onCommit` option once, before the batch does anything.
+ * Absent is undefined; anything else that is not a function is refused here,
+ * so a typo cannot silently drop a relay.
+ * @param {any} options
+ * @returns {((entry: { index: number, data: unknown, seq: number | boolean | undefined }) => void) | undefined}
+ */
+export function readBatchCommitHook(options) {
+	const hook = options == null ? undefined : options.onCommit;
+	if (hook === undefined || typeof hook === 'function') return hook;
+	throw new TypeError('publishWireBatch options.onCommit must be a function');
+}
+
+/**
+ * Report the first `count` entries of a wire batch as committed, in entry
+ * order, from the batch's own snapshot: the payload reference it delivered and
+ * the entry's own seq as resolved (undefined when it inherits the options).
+ * @param {(entry: { index: number, data: unknown, seq: number | boolean | undefined }) => void} hook
+ * @param {number} count
+ * @param {unknown[]} datas
+ * @param {Array<number | boolean | undefined> | null} seqs
+ */
+export function reportBatchCommits(hook, count, datas, seqs) {
+	for (let i = 0; i < count; i++) hook({ index: i, data: datas[i], seq: seqs === null ? undefined : seqs[i] });
+}
+
 /** @param {unknown} value @returns {number | boolean | undefined} */
 function resolveEntrySeqValue(value) {
 	if (value === undefined) return undefined;

@@ -8,7 +8,7 @@ import { now, monotonicNow, wallEpoch, setTimer, clearTimer, setImmediateTimer, 
 import { assertMountPath, assertDistinctMounts } from './runtime/utils/mount-path.js';
 import { parseCookies } from './runtime/cookies.js';
 import { collectRequestHeaders, framingRefusal, isFramingHeader } from './runtime/utils/request-headers.js';
-import { stampSeq, resolveEntrySeq, resolveSendSeq, assertStampableSeq, throwInvalidSeq, processEpoch, topicEpochValue, mintTopicEpoch, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, CoalescedQueue, drainCoalesced, drainCoalescedEntry, supersededCoalesced, esc, isValidWireTopic, createScopedTopic, createTopicHelperCache, resolveRequestId, createChaosState, createUpgradeAdmission, negotiateRejection, buildAccessibleCapacityRefusalPage, isCursorLaneUpgrade, resolveWaitingRoom, createWaitingRoomRequest, sendWaitingRoomPage, jitterRetryAfter, REFUSAL_RETRY_AFTER_SECONDS, createPollCounter, containMetricInstrument, mirrorRegistry, readMetricMirror, applyCapacityReason, createPosture, readAssertionCounts, assert, fatal, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_COALESCED, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_STATS, WS_PLATFORM, WS_REQUEST_ID_KEY, CARRY_REQUEST_ID, WS_CONNECTION_PERMIT, WS_CAPS, WS_ATTRIBUTION, WS_TOPIC_IDS, WS_WIRE_STATE, WS_LEASE, WS_SHARED_COHORTS, WS_CONTROL_BUDGET, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, TOPIC_SEQS_WARN_THRESHOLD, PUBLISH_WARN_DEDUP_MAX } from './runtime/utils.js';
+import { stampSeq, resolveEntrySeq, readBatchCommitHook, reportBatchCommits, resolveSendSeq, assertStampableSeq, throwInvalidSeq, processEpoch, topicEpochValue, mintTopicEpoch, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, CoalescedQueue, drainCoalesced, drainCoalescedEntry, supersededCoalesced, esc, isValidWireTopic, createScopedTopic, createTopicHelperCache, resolveRequestId, createChaosState, createUpgradeAdmission, negotiateRejection, buildAccessibleCapacityRefusalPage, isCursorLaneUpgrade, resolveWaitingRoom, createWaitingRoomRequest, sendWaitingRoomPage, jitterRetryAfter, REFUSAL_RETRY_AFTER_SECONDS, createPollCounter, containMetricInstrument, mirrorRegistry, readMetricMirror, applyCapacityReason, createPosture, readAssertionCounts, assert, fatal, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_COALESCED, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_STATS, WS_PLATFORM, WS_REQUEST_ID_KEY, CARRY_REQUEST_ID, WS_CONNECTION_PERMIT, WS_CAPS, WS_ATTRIBUTION, WS_TOPIC_IDS, WS_WIRE_STATE, WS_LEASE, WS_SHARED_COHORTS, WS_CONTROL_BUDGET, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, TOPIC_SEQS_WARN_THRESHOLD, PUBLISH_WARN_DEDUP_MAX } from './runtime/utils.js';
 import { createSeqBound } from './runtime/utils/seq-bound.js';
 import { createByteBudget, controlFrameBytes, MAX_CONTROL_EGRESS_BYTES, CONTROL_EGRESS_WINDOW_MS, CONTROL_FLOOD_CLOSE_CODE } from './runtime/utils/byte-budget.js';
 import { mergeSamples } from './runtime/utils/metrics-merge.js';
@@ -1692,6 +1692,7 @@ export async function createTestServer(options = {}) {
 			const opts = options == null
 				? options
 				: { seq: options.seq, relay: options.relay, compress: options.compress, excludeWs: options.excludeWs };
+			const onCommit = readBatchCommitHook(options);
 			assertBatchSequenceAuthority(opts);
 			// Mirror of handler/platform.js publishWireBatch: one binary frame per
 			// capable connection (the codec's `<event>-batch` form), per-entry JSON
@@ -1707,7 +1708,8 @@ export async function createTestServer(options = {}) {
 					else if (seq === true) assertClusterSequenceAuthorityValues(true, opts?.relay);
 					return { data, excludeWs, seq };
 				});
-				deliveryAuthorization.deferOperation(() => platform.publishWireBatch(topic, event, capturedEntries, wire, opts));
+				const deferredOpts = onCommit === undefined ? opts : { ...opts, onCommit };
+				deliveryAuthorization.deferOperation(() => platform.publishWireBatch(topic, event, capturedEntries, wire, deferredOpts));
 				return app.numSubscribers(topic) > 0;
 			}
 			const operation = deliveryAuthorization.begin();
@@ -1793,17 +1795,24 @@ export async function createTestServer(options = {}) {
 						};
 					}
 					let ok = false;
-					for (let i = 0; i < count; i++) {
-						const entrySeq = statelessSeqs === null ? undefined : statelessSeqs[i];
-						let per = statelessOpts;
-						// An entry's own exclusion overrides the call-level one the
-						// delegated options already carry; null is absent, as production.
-						if (statelessExcludes[i] != null || entrySeq !== undefined) {
-							per = { ...(statelessOpts || {}) };
-							if (statelessExcludes[i] != null) per.excludeWs = statelessExcludes[i];
-							if (entrySeq !== undefined) per.seq = entrySeq;
+					// The returned prefix, reported as production reports it.
+					let committed = 0;
+					try {
+						for (let i = 0; i < count; i++) {
+							const entrySeq = statelessSeqs === null ? undefined : statelessSeqs[i];
+							let per = statelessOpts;
+							// An entry's own exclusion overrides the call-level one the
+							// delegated options already carry; null is absent, as production.
+							if (statelessExcludes[i] != null || entrySeq !== undefined) {
+								per = { ...(statelessOpts || {}) };
+								if (statelessExcludes[i] != null) per.excludeWs = statelessExcludes[i];
+								if (entrySeq !== undefined) per.seq = entrySeq;
+							}
+							ok = platform.publishWire(topic, event, statelessDatas[i], wire, per, BATCH_PREPARED_T, prepared[i]) || ok;
+							committed = i + 1;
 						}
-						ok = platform.publishWire(topic, event, statelessDatas[i], wire, per, BATCH_PREPARED_T, prepared[i]) || ok;
+					} finally {
+						if (onCommit !== undefined) reportBatchCommits(onCommit, committed, statelessDatas, statelessSeqs);
 					}
 					return ok;
 
@@ -1913,10 +1922,15 @@ export async function createTestServer(options = {}) {
 				const sendJsonT = (ws, list, caches = jsonCachesT) => {
 					for (let i = 0; i < list.length; i++) sendWireFanoutT(ws, list[i], false, topic, caches === null ? null : caches[i]);
 				};
+				// Reported after the walk, as production reports it: a codec
+				// exception inside the walk propagates without a report.
+				const reportCommitsT = () => {
+					if (onCommit !== undefined) reportBatchCommits(onCommit, count, datas, entrySeqs);
+				};
 				if (!anyExclude && !capCountsT.has(wire.capability)) {
 					if (chaos.scenario === null) {
 						for (let i = 0; i < count; i++) deliveryAuthorization.publish(app, wsConnections, topic, envs[i], false, false);
-
+						reportCommitsT();
 						return true;
 					}
 					let delivered = false;
@@ -1925,7 +1939,7 @@ export async function createTestServer(options = {}) {
 						sendJsonT(ws, envs);
 						delivered = true;
 					}
-
+					reportCommitsT();
 					return delivered;
 				}
 				let delivered = false;
@@ -1963,7 +1977,7 @@ export async function createTestServer(options = {}) {
 					});
 					delivered = true;
 				}
-
+				reportCommitsT();
 				return delivered;
 
 			} finally {

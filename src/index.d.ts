@@ -3176,6 +3176,30 @@ export interface Platform {
 			 * excluded.
 			 */
 			excludeWs?: WebSocket<any>;
+			/**
+			 * Called synchronously, in entry order, once for every entry this
+			 * call committed, with the batch's own snapshot of it: `index` in
+			 * `entries`, the `data` reference it delivered, and the entry's
+			 * own `seq` as resolved (a validated number, `true`, `false` for
+			 * both `false` and `null`, or `undefined` when the entry
+			 * inherits these options). This is the seam for a wrapper that
+			 * relays a batch to other instances: it calls this method on the
+			 * source platform, keeps its whole-batch validation, egress
+			 * admission, return value and exceptions, and relays exactly the
+			 * reported entries with the same `seq` and options.
+			 *
+			 * A refused batch (a thrown contract violation, an egress refusal or
+			 * an empty array) reports nothing. A stateless codec commits per
+			 * entry: when a later entry's codec throws, the earlier entries,
+			 * already delivered and relayed, are reported before the exception
+			 * propagates. A stateful codec commits after its per-connection walk,
+			 * where the built-in relay commits: an exception inside that walk
+			 * propagates with no report. A deferred call (one made while a
+			 * delivery policy is deciding) reports when it runs. An exception
+			 * from `onCommit` propagates after local delivery finished. Must be
+			 * a function when present.
+			 */
+			onCommit?: (entry: { index: number; data: unknown; seq: number | boolean | undefined }) => void;
 		}
 	): boolean;
 

@@ -9,7 +9,7 @@ import { parentPort, workerData } from 'node:worker_threads';
 import { isUint8Array } from 'node:util/types';
 import { deliveryAuthorization } from './delivery-authorization.js';
 import { exceedsSubscriptionCap, exceedsPendingSubscribeCap, deniesUngrantedObserve } from '../utils/subscribe-policy.js';
-import { MAX_COALESCED_KEYS_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_SUBSCRIPTIONS_PER_CONNECTION, WS_ATTRIBUTION, WS_CAPS, WS_COALESCED, WS_PENDING_REQUESTS, WS_PLATFORM, WS_PUBLISH_GRANT, WS_REVOKED_UNSUBSCRIBE, WS_COHORT_JOIN, WS_COHORT_LEAVE, WS_RELEASE_MEMBERSHIP, WS_SUBSCRIPTIONS, assert, fatal, beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, settleDeniedSubscribe, unwindRevokedMembership, collapseByCoalesceKey, CoalescedQueue, completeEnvelope, envelopeData, createScopedTopic, createTopicHelperCache, isValidWireTopic, mintTopicEpoch, topicEpochValue, readAssertionCounts, resolveEntrySeq, resolveSendSeq, stampSeqValue, assertStampableSeq, throwInvalidSeq, tombstonePendingSubscribe, releaseDerivedSubscriptions, addLogicalSubscription, removeLogicalSubscription, wrapBatchEnvelope } from '../utils.js';
+import { MAX_COALESCED_KEYS_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_SUBSCRIPTIONS_PER_CONNECTION, WS_ATTRIBUTION, WS_CAPS, WS_COALESCED, WS_PENDING_REQUESTS, WS_PLATFORM, WS_PUBLISH_GRANT, WS_REVOKED_UNSUBSCRIBE, WS_COHORT_JOIN, WS_COHORT_LEAVE, WS_RELEASE_MEMBERSHIP, WS_SUBSCRIPTIONS, assert, fatal, beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, settleDeniedSubscribe, unwindRevokedMembership, collapseByCoalesceKey, CoalescedQueue, completeEnvelope, envelopeData, createScopedTopic, createTopicHelperCache, isValidWireTopic, mintTopicEpoch, topicEpochValue, readAssertionCounts, resolveEntrySeq, readBatchCommitHook, reportBatchCommits, resolveSendSeq, stampSeqValue, assertStampableSeq, throwInvalidSeq, tombstonePendingSubscribe, releaseDerivedSubscriptions, addLogicalSubscription, removeLogicalSubscription, wrapBatchEnvelope } from '../utils.js';
 import { egressGate, resolvePublishTenant, admitPublishEgress, admitTopicEgress, admitTenantEgress, chargePublishEgress, chargeDirectEgress, excludedRecipient, binaryFrameChargeBytes, envelopeWireBytes, markAdmitted, admittedByBatch } from './egress-budget.js';
 import { buildBinaryFrame } from '../wire.js';
 import { now, monotonicNow, clearTimer, setTimer, randomBytes, randomFloat, randomU32, randomUuid } from '../runtime.js';
@@ -911,6 +911,7 @@ export const platform = {
 		const opts = options == null
 			? options
 			: { seq: options.seq, relay: options.relay, compress: options.compress, excludeWs: options.excludeWs };
+		const onCommit = readBatchCommitHook(options);
 		assertBatchSequenceAuthority(opts);
 		if (!Array.isArray(entries) || entries.length === 0) return false;
 		if (deliveryAuthorization.deciding) {
@@ -922,7 +923,8 @@ export const platform = {
 				else if (seq === true) assertClusterSequenceAuthorityValues(true, opts?.relay);
 				return { data, excludeWs, seq };
 			});
-			deliveryAuthorization.deferOperation(() => platform.publishWireBatch(topic, event, capturedEntries, wire, opts));
+			const deferredOpts = onCommit === undefined ? opts : { ...opts, onCommit };
+			deliveryAuthorization.deferOperation(() => platform.publishWireBatch(topic, event, capturedEntries, wire, deferredOpts));
 			return app.numSubscribers(topic) > 0 || !!(parentPort && opts?.relay !== false);
 		}
 		const operation = deliveryAuthorization.begin();
@@ -1034,18 +1036,27 @@ export const platform = {
 					};
 				}
 				let ok = false;
-				for (let i = 0; i < count; i++) {
-					const entrySeq = entrySeqs === null ? undefined : entrySeqs[i];
-					let per = admitOpts;
-					// An entry's own exclusion overrides the call-level one the
-					// delegated options already carry; a null entry exclusion is
-					// ABSENT (it inherits), matching the stateful lane.
-					if (excludes[i] != null || entrySeq !== undefined) {
-						per = { ...(admitOpts || {}) };
-						if (excludes[i] != null) per.excludeWs = excludes[i];
-						if (entrySeq !== undefined) per.seq = entrySeq;
+				// Entries whose publishWire returned. A codec exception on a later
+				// entry propagates, and the prefix before it stays delivered and
+				// relayed, so that prefix is what onCommit reports.
+				let committed = 0;
+				try {
+					for (let i = 0; i < count; i++) {
+						const entrySeq = entrySeqs === null ? undefined : entrySeqs[i];
+						let per = admitOpts;
+						// An entry's own exclusion overrides the call-level one the
+						// delegated options already carry; a null entry exclusion is
+						// ABSENT (it inherits), matching the stateful lane.
+						if (excludes[i] != null || entrySeq !== undefined) {
+							per = { ...(admitOpts || {}) };
+							if (excludes[i] != null) per.excludeWs = excludes[i];
+							if (entrySeq !== undefined) per.seq = entrySeq;
+						}
+						ok = this.publishWire(topic, event, datas[i], wire, per, BATCH_PREPARED, prepared[i]) || ok;
+						committed = i + 1;
 					}
-					ok = this.publishWire(topic, event, datas[i], wire, per, BATCH_PREPARED, prepared[i]) || ok;
+				} finally {
+					if (onCommit !== undefined) reportBatchCommits(onCommit, committed, datas, entrySeqs);
 				}
 				return ok;
 			}
@@ -1319,6 +1330,9 @@ export const platform = {
 						relayCap !== undefined ? datas[i] : undefined);
 				}
 			}
+			// Reported where the built-in relay commits: after the walk, so a
+			// codec exception inside it propagates with neither.
+			if (onCommit !== undefined) reportBatchCommits(onCommit, count, datas, entrySeqs);
 			return true;
 
 		} finally {
