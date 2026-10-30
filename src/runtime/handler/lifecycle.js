@@ -498,17 +498,20 @@ function whenAborted(signal) {
  *
  * @param {string} host
  * @param {number} port
- * @param {{ listen?: boolean }} [opts] - `listen: false` fires the `init` hook
- *   without binding a listen socket, for workers that must boot fully but never
- *   own the socket: a compute worker (runs app boot work over the shared memory
- *   from primaryInit but never accepts connections) and an acceptor-mode io
- *   worker (the primary's acceptor owns the socket and routes connections to
- *   this child app by descriptor). Omitted / `listen: true` is the normal
- *   listen-and-init path.
+ * @param {{ listen?: boolean, serves?: boolean }} [opts] - `listen: false` fires
+ *   the `init` hook without binding a listen socket, for workers that must boot
+ *   fully but never own the socket: a compute worker (runs app boot work over
+ *   the shared memory from primaryInit but never accepts connections) and an
+ *   acceptor-mode io worker (the primary's acceptor owns the socket and routes
+ *   connections to this child app by descriptor). Omitted / `listen: true` is
+ *   the normal listen-and-init path. `serves` says whether this worker answers
+ *   requests, which decides whether it warms; it defaults to `listen`, and an
+ *   acceptor io worker passes `serves: true` with `listen: false`.
  * @returns {Promise<void>}
  */
 export async function start(host, port, opts) {
 	const doListen = !opts || opts.listen !== false;
+	const serves = opts?.serves ?? doListen;
 	if (doListen) {
 		await new Promise((resolve) => {
 			app.listen(host, port, (socket) => {
@@ -546,11 +549,12 @@ export async function start(host, port, opts) {
 
 	// Warm the SSR render path before readiness commits, so the first real
 	// client a balancer routes in does not pay the cold-render penalty (a cold
-	// render is ~20x a warm one). Only a worker that actually serves traffic
-	// warms - a listen:false compute worker owns no socket and never renders,
-	// so warming it would burn boot time to warm a path it will not use. Never
-	// throws: warmup is an optimization, not a correctness gate.
-	if (doListen && WARMUP_PATHS.length > 0) {
+	// render is ~20x a warm one). Every worker that serves traffic warms,
+	// whether it owns the listen socket or is handed connections by the
+	// acceptor; a compute worker never renders, so warming it would burn boot
+	// time on a path it will not use. Never throws: warmup is an optimization,
+	// not a correctness gate.
+	if (serves && WARMUP_PATHS.length > 0) {
 		await runWarmup({ paths: WARMUP_PATHS, platform });
 	}
 

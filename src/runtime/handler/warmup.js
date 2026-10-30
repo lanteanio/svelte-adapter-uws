@@ -9,10 +9,10 @@
 // is ever routed in. A bare boot-time request burst cannot make that guarantee:
 // it races the balancer.
 //
-// Only the SSR lane is warmed, because only it was measured to pay - a cold
-// static or health route already answers at warm latency, and the first
-// envelope build after boot costs about 70 microseconds once (0.3 warm),
-// against the tens of milliseconds of a cold render.
+// Only the SSR lane is warmed, because only it was measured to pay: a cold
+// static, prerendered or health answer costs about a millisecond more than a
+// warm one, and the first envelope build after boot about 70 microseconds
+// once (0.3 warm), against several to tens of milliseconds for a cold render.
 //
 // The warmup render goes straight through `server.respond`, the same engine
 // entry a real request reaches, with a Request object this module constructs

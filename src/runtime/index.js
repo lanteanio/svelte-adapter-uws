@@ -1846,7 +1846,8 @@ if (is_primary) {
 			// resolves makes registration success-gated (a throwing init crashes the
 			// boot loudly instead of serving a half-initialized worker) and brings the
 			// acceptor path under the boot-deadline watchdog like every other role.
-			await start(host, port, { listen: false });
+			// It serves through the descriptor, so it warms before registering too.
+			await start(host, port, { listen: false, serves: true });
 			parentPort.postMessage({ type: 'descriptor', descriptor: getDescriptor() });
 		}
 

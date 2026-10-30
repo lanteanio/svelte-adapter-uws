@@ -33,6 +33,7 @@ export default {
 			tracing: variant.tracing,
 			staticDotfiles: variant.staticDotfiles,
 			bodyLimits: variant.bodyLimits,
+			warmup: variant.warmup,
 			websocket: variant.handler
 				? { ...variant.websocket, handler: variant.handler }
 				: variant.websocket

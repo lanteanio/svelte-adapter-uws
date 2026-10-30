@@ -104,6 +104,14 @@ export const FIXTURE_VARIANTS = {
 		readinessCheckPath: '/status:ready',
 		websocket: { allowedOrigins: '*', upgradeRateLimit: 100 }
 	},
+	// Warms a probe route that records whether each request it answers was
+	// the boot warmup render.
+	warmupprobe: {
+		out: 'build-warmup-probe',
+		handler: null,
+		warmup: { paths: ['/', '/warmup-probe'] },
+		websocket: { allowedOrigins: '*', upgradeRateLimit: 100 }
+	},
 	// One upgrade per tick, so two hooks settling together defer the second,
 	// and a one-second upgrade timeout for the lane whose hook never settles.
 	upgradelanes: {
