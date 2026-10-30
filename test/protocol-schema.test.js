@@ -1139,7 +1139,19 @@ describe('WebTransport reliable-stream carriage', () => {
 		expect(frozenEnd).toBeGreaterThan(protocol.indexOf('\n## 13. '));
 		const meaningful = new Set();
 		for (const match of protocol.slice(0, frozenEnd).matchAll(/`(\d{4})`/g)) meaningful.add(Number(match[1]));
-		expect([...meaningful].sort((a, b) => a - b)).toEqual([1001, 1008, 4401, 4429]);
+		expect([...meaningful].sort((a, b) => a - b)).toEqual([1001, 1008, 4401, 4403, 4410, 4429]);
+		// Every application-range code given a meaning has a C.7 row, every row
+		// names such a code, and a row marked terminal is one the bundled client
+		// stops on.
+		const registry = protocol.slice(protocol.indexOf('### C.7 '), protocol.indexOf('\n---\n', protocol.indexOf('### C.7 ')));
+		const rows = [...registry.matchAll(/^\| `(\d{4})` \| (\w+) \| (.+) \|$/gm)].map((m) => ({ code: Number(m[1]), meaning: m[3] }));
+		const appRange = [...meaningful].filter((code) => code >= 3000 && code <= 4999).sort((a, b) => a - b);
+		expect(rows.map((row) => row.code).sort((a, b) => a - b)).toEqual(appRange);
+		expect(registry).toContain('treats it as any other close of that code');
+		const { classifyCloseCode } = await import('../src/client.js');
+		for (const row of rows) {
+			expect(/\bterminal\b/.test(row.meaning), String(row.code)).toBe(classifyCloseCode(row.code) === 'TERMINAL');
+		}
 		// A code written without backticks in a sentence about closing is caught
 		// too: every such number must be one of the codes found above.
 		const frozenFlat = flatProtocol.slice(0, flatProtocol.indexOf('## 14. '));
@@ -1162,8 +1174,10 @@ describe('WebTransport reliable-stream carriage', () => {
 		expect(clamped.equals(Buffer.from(longReason).subarray(0, closeRecord.maximumReasonBytes - 1))).toBe(true);
 		expect(isUtf8Text(clamped)).toBe(true);
 		const closure = flatProtocol.slice(flatProtocol.indexOf('### 15.4'), flatProtocol.indexOf('### 15.5'));
-		for (const code of meaningful) {
-			expect(allowed(code), String(code)).toBe(true);
+		for (const code of meaningful) expect(allowed(code), String(code)).toBe(true);
+		// The WebTransport closure text predates the application close code
+		// registry and names the codes it carries with a meaning of their own.
+		for (const code of [1001, 1008, 4401, 4429]) {
 			expect(closure, String(code)).toContain(`\`${code}\``);
 		}
 		// Every WebSocket close frame, a codeless one included, becomes a close

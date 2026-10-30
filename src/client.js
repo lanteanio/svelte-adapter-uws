@@ -946,7 +946,7 @@ const ATTEMPT_TIMEOUT_MS = 15_000;
 
 // The close code close({ leave: true }) sends: the user left on purpose, which
 // the server's close hook reports as ctx.leave so presence can drop the member
-// at once instead of holding it for a reconnect (PROTOCOL.md appendix C.7).
+// at once instead of holding it for a reconnect (PROTOCOL.md section 3.7).
 const LEAVE_CLOSE_CODE = 4410;
 
 // Close codes indicating server-side throttling. Reconnect is still attempted

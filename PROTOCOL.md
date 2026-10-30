@@ -451,6 +451,21 @@ as terminal, and stop whatever was driving the control traffic. The bundled
 client does exactly this. `4429` is a close code, not an `error` code, so it is
 not in the registry below and adds nothing to any frame.
 
+A server that refuses a client for good closes with `4401` (unauthorized) or
+`4403` (forbidden). Both are terminal, as `1008` is: the client MUST NOT
+reconnect on its own and surfaces the refusal instead.
+
+A client whose user ended the session on purpose SHOULD close with `4410`
+(leave; added in 0.6.0-next.97). Every other client close, including the
+normal close of a page entering the back/forward cache and a close with no
+code, says nothing about intent. A server MAY end per-user state such as a
+presence entry at once on `4410` instead of holding it for a reconnect.
+`4410` is the client's statement, not an authenticated fact, so a server MUST
+NOT grant anything on it.
+
+These close codes are registered in appendix C.7, which section 10 makes
+additive.
+
 The `code` set is a registry (appendix C.4): a client MUST ignore an `error`
 frame whose `code` it does not recognize (per section 1.4). Codes are additive
 within a revision - a new one does not change any existing frame's shape, and
@@ -1149,6 +1164,9 @@ author can ignore all of it:
 - A zero-`hello`, JSON-only client is a fully supported first-class client.
 - This document is revision 1, frozen for the 0.6.x line (see Meta). The shapes
   above are stable; only additive changes land within revision 1.
+- Application close codes this protocol gives a meaning form a registry
+  (appendix C.7). Its rows are additive within a revision: a peer that does not
+  know a code treats it as any other close of that code.
 
 ---
 
@@ -2222,10 +2240,10 @@ that does not know one treats it as any other close of that code.
 
 | Code | Sent by | Meaning |
 |---|---|---|
-| `4401` | server | Unauthorized; terminal, the client does not reconnect (section 3.7). |
-| `4403` | server | Forbidden; terminal, the client does not reconnect. |
-| `4429` | server | Throttled; the client reconnects on a slower schedule (section 3.7). |
-| `4410` | client | Leave: the user ended the session on purpose. A server MAY end per-user state such as a presence entry at once instead of holding it for a reconnect. Every other client close, a `1000` on a page entering the back/forward cache and a close with no code included, says nothing about intent. The code is the client's statement, not an authenticated fact, so a server MUST NOT grant anything on it. On the WebTransport carriage it rides a close record like any other code (15.4). |
+| `4401` | server | Unauthorized; terminal (3.7). |
+| `4403` | server | Forbidden; terminal (3.7). |
+| `4410` | client | Leave: the user ended the session on purpose (3.7; added in 0.6.0-next.97). |
+| `4429` | server | Throttled; reconnect on a slower schedule (3.7). |
 
 ---
 
