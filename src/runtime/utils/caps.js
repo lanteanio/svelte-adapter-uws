@@ -46,6 +46,14 @@ export const MAX_PENDING_SUBSCRIBES_PER_CONNECTION = 4096;
 export const MAX_COALESCED_KEYS_PER_CONNECTION = 1_000_000;
 
 /**
+ * Consecutive times a sendCoalesced value may be replaced, from inside its own
+ * serialization, by a newer value for the same key before that key is dropped
+ * and reported. A toJSON that queues its own key again on every call would
+ * otherwise be serialized forever without a frame ever going out.
+ */
+export const MAX_COALESCED_SELF_REPLACEMENTS = 8;
+
+/**
  * Distinct topics in the server-side seq registry that triggers a single
  * structured warning. The registry cannot be evicted (the resume protocol
  * depends on each topic's monotonic counter persisting), so the limit is

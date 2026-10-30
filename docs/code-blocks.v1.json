@@ -2033,7 +2033,7 @@
 			"fingerprint": "51b06f250420fc9cd5bdcf5ab159dee1d84a4bbf3f0df00ff03becf62ae21c20",
 			"occurrence": 1,
 			"language": "js",
-			"line": 34,
+			"line": 39,
 			"section": "Coalesced delivery > Coalesced topics across workers",
 			"classification": "executed",
 			"channel": "packed-runtime",

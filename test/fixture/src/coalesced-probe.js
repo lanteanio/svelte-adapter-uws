@@ -29,6 +29,14 @@ export function coalescedNameProbe(ws, platform, msg) {
 	platform.sendCoalesced(ws, { key: 'report', topic: 'probe', event: 'coalesced-name-report', data: { threw, buffered: ws.getBufferedAmount() } });
 }
 
+// Serializations of the most recent reentrant probe value, readable after the
+// probe's own report frame has gone out.
+let reentrantCalls = 0;
+
+export function coalescedReentrantCalls(ws, platform) {
+	platform.send(ws, 'probe', 'coalesced-reentrant-calls', { calls: reentrantCalls });
+}
+
 export function coalescedReentrantProbe(ws, platform, msg) {
 	if (msg.stall) {
 		const chunk = new Uint8Array(1024 * 1024);
@@ -36,9 +44,11 @@ export function coalescedReentrantProbe(ws, platform, msg) {
 		platform.sendCoalesced(ws, { key: 'barrier', topic: 'probe', event: 'coalesced-barrier', data: 0 });
 	}
 	let calls = 0;
+	reentrantCalls = 0;
 	const value = {
 		toJSON() {
 			calls++;
+			reentrantCalls = calls;
 			platform.sendCoalesced(ws, { key: msg.repeat === 'new' ? 'chain:' + calls : msg.sameKey || msg.repeat ? 'value' : 'other', topic: 'probe', event: 'coalesced-latest', data: msg.repeat ? value : 2 });
 			if (msg.fail) throw new Error('superseded serialization');
 			return 1;

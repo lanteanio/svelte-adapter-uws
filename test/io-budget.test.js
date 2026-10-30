@@ -1165,7 +1165,11 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// error-registry.js gains one registry entry, ADAPTER-ERR-RELAY-CODEC-FAILED:
 	// string literals only.
 	// No frame byte is read, allocated or copied, and no copy primitive entered.
-	ingress: '63ac10dcb662791ca77f647d6b6a5b692e1a9c54be2ef1b8747b917dc73a461f',
+	// utils/backpressure.js adds supersededCoalesced, a WeakMap depth count
+	// for a sendCoalesced value replaced during its own serialization, and
+	// caps.js one constant; error-registry.js rewords one cause string. No frame
+	// byte is read, allocated or copied.
+	ingress: '7f10725b1decbf3234429bba9ba2da976cc7d8a58bffe26bd07a76abc2bb32a0',
 	// Re-pinned after review of the publishWireBatch stamping-loop change: the
 	// drift is three scalar locals (a running highest seq and message/byte
 	// accumulators) plus the move of `maxSeenSeq.set`, `stats.m/b` and
@@ -2219,7 +2223,11 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// relayPublishWire. error-registry.js gains one registry entry of
 	// string literals.
 	// No frame byte is read, allocated or copied, and no copy primitive entered.
-	platform: '1acd748f5b2c2b7961b968df0d91677d7fc9e0d2c805cff74afe7a29f3d0ccef',
+	// utils/backpressure.js adds supersededCoalesced, a WeakMap depth count
+	// for a sendCoalesced value replaced during its own serialization, and
+	// caps.js one constant; error-registry.js rewords one cause string. No frame
+	// byte is read, allocated or copied.
+	platform: '651b3503c5d237a7262719ec745ea3be88cc0abf0390407501c6827777d558b2',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,
@@ -2666,7 +2674,11 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// No frame byte is read, allocated or copied, and no copy primitive entered.
 	// error-registry.js gains one registry entry, ADAPTER-ERR-RELAY-CODEC-FAILED:
 	// string literals only.
-	'wire-fanout': '3c9e2a7e5c61d8a5041e5616f9cd47b453b794f376b168544d328410054b7ed2',
+	// utils/backpressure.js adds supersededCoalesced, a WeakMap depth count
+	// for a sendCoalesced value replaced during its own serialization, and
+	// caps.js one constant; error-registry.js rewords one cause string. No frame
+	// byte is read, allocated or copied.
+	'wire-fanout': '1be0b1849a6b54fff3076858ec640066a786f952bce21440621e7abb42f3130e',
 	// Re-pinned for the replenish backlog report, whose drift is this graph's
 	// own root module: requestNFrame's optional `queued` serialization arm (a
 	// client-to-server control-frame builder, called on no server frame path)
@@ -2727,7 +2739,11 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// error-registry.js gains one registry entry, ADAPTER-ERR-RELAY-CODEC-FAILED:
 	// string literals only.
 	// No frame byte is read, allocated or copied, and no copy primitive entered.
-	'delivery-authorization': '90674c2c73abd25718dca423a0cd7f595ad1e3db13f87837e1501d622f4e3a63',
+	// utils/backpressure.js adds supersededCoalesced, a WeakMap depth count
+	// for a sendCoalesced value replaced during its own serialization, and
+	// caps.js one constant; error-registry.js rewords one cause string. No frame
+	// byte is read, allocated or copied.
+	'delivery-authorization': 'e11feb72ddd946a0bbedf3c6d6d7a862e7b45a5ecdb2ec8fcc61517d06d396e3',
 });
 const COPY_AUTHORITY_MODULE_ROOTS = Object.freeze({
 	'delivery-authorization': Object.freeze(['createDeliveryAuthorization']),

@@ -16,6 +16,11 @@ subscriber once.
   1000 times before a single drain pays one serialization, not 1000.
 - **Auto-resume on drain.** When `maxBackpressure` is hit, pumping stops and
   resumes on the next uWS drain event automatically. No manual flow control.
+- **Bounded reentrancy.** A `toJSON` that queues a newer value for its own key
+  replaces the value in its slot, and the newer one is sent. One that does so on
+  every serialization is dropped after eight consecutive replacements and
+  reported as `ADAPTER-ERR-COALESCED-UNSERIALIZABLE` with a `RangeError`, so
+  the queue never serializes it forever.
 
 ## Coalesced topics across workers
 

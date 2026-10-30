@@ -2,7 +2,7 @@ import { deliveryAuthorization } from './delivery-authorization.js';
 import { setTimer } from '../runtime.js';
 import { isNativeError } from 'node:util/types';
 import { wsModule } from '../ws-handler-bridge.js';
-import { WS_COALESCED, WS_PLATFORM, assert, drainCoalesced, isAuthorizationHook, topicEpochValue } from '../utils.js';
+import { WS_COALESCED, WS_PLATFORM, assert, drainCoalesced, isAuthorizationHook, supersededCoalesced, topicEpochValue } from '../utils.js';
 import { counters, wsConnections } from './state.js';
 import { bumpOut } from './pressure-metrics.js';
 import { sendControl } from './control-egress.js';
@@ -295,7 +295,17 @@ export function flushCoalescedFor(ws, callerEntry) {
 			}
 			catch (err) { failure = err; }
 			// A serializer may have queued a newer value for this key.
-			if (pending.get(key) !== msg) return 1;
+			const current = pending.get(key);
+			if (current !== msg) {
+				if (current !== undefined) {
+					const err = supersededCoalesced(pending, key, msg, current);
+					if (err !== null) {
+						if (msg === callerEntry) callerError = err;
+						else reportCoalescedFailure(userData, current, key, err);
+					}
+				}
+				return 1;
+			}
 			if (payload === undefined) {
 				const err = isNativeError(failure) ? failure : new TypeError('sendCoalesced data has no JSON form');
 				if (msg === callerEntry) callerError = err;

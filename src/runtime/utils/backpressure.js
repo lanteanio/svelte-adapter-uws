@@ -1,4 +1,5 @@
 import { setTimer, clearTimer } from '../runtime.js';
+import { MAX_COALESCED_SELF_REPLACEMENTS } from './caps.js';
 
 /**
  * Write a chunk to a uWS HttpResponse inside a cork and, if backpressure
@@ -112,6 +113,33 @@ export function drainCoalesced(pending, send) {
 		drainingCoalesced = previous;
 		if (previous !== null) parentDrains.delete(previous);
 	}
+}
+
+/** Self-replacement depth per entry: how many consecutive values led to it. */
+const selfReplacements = new WeakMap();
+
+/**
+ * Record that `current` replaced `previous` under `key` while `previous` was
+ * being serialized. A chain of such replacements longer than
+ * MAX_COALESCED_SELF_REPLACEMENTS means the value queues its own key on every
+ * serialization: the key is dropped and the returned RangeError is reported (or
+ * thrown to the caller that set `previous`). Otherwise returns null and the
+ * drain sends `current` in the same slot.
+ *
+ * @param {Map<string, object>} pending
+ * @param {string} key
+ * @param {object} previous
+ * @param {object} current
+ * @returns {RangeError | null}
+ */
+export function supersededCoalesced(pending, key, previous, current) {
+	const depth = (selfReplacements.get(previous) ?? 0) + 1;
+	if (depth < MAX_COALESCED_SELF_REPLACEMENTS) {
+		selfReplacements.set(current, depth);
+		return null;
+	}
+	pending.delete(key);
+	return new RangeError('a sendCoalesced value queued its own key from inside its serialization ' + depth + ' times in a row; the key was dropped');
 }
 
 /**
