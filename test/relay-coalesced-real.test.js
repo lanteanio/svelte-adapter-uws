@@ -223,6 +223,41 @@ describeReal('platform.relayCoalesced on a real clustered runtime', () => {
 		await deliveryScenario(server.port);
 	}, 60_000);
 
+	it('re-coalesces on a backpressured receiver: latest value per topic and key, sent once after the drain', async () => {
+		const server = await boot();
+		const topicA = 'coalesced:alpha';
+		const topicB = 'coalesced:beta';
+		const { a, b } = await connectOnDistinctWorkers(server.port);
+		try {
+			for (const topic of [topicA, topicB]) {
+				const ref = ++nonce;
+				b.send({ type: 'subscribe', topic, ref });
+				await b.until((f) => f.type === 'subscribed' && f.topic === topic, 'subscribed');
+			}
+			// The receiver stops reading and its server-side buffer goes past
+			// maxBackpressure, so every relayed value meets pressure there.
+			b.ws.pause();
+			b.send({ type: 'fill-buffer' });
+			await new Promise((r) => setTimeout(r, 100));
+			for (let n = 1; n <= 3; n++) await coalesced(a, { topic: topicA, key: 'k', payload: { n } });
+			// Same coalesce key on another topic: a different slot on the receiver.
+			await coalesced(a, { topic: topicB, key: 'k', payload: { beta: true } });
+			await new Promise((r) => setTimeout(r, 300));
+			b.ws.resume();
+			// A publish after the values is relayed behind them: once it arrives,
+			// every value the receiver will send has been sent.
+			const id = ++nonce;
+			a.send({ type: 'broadcast', topic: topicA, payload: { fence: id } });
+			await b.until((f) => f.topic === topicA && f.data?.fence === id, 'remote fence');
+			await new Promise((r) => setTimeout(r, 100));
+			expect(valuesOf(b, topicA).map((f) => f.data)).toEqual([{ n: 3 }]);
+			expect(valuesOf(b, topicB).map((f) => f.data)).toEqual([{ beta: true }]);
+		} finally {
+			a.close();
+			b.close();
+		}
+	}, 60_000);
+
 	it('applies the relay frame ceiling to the serialized value', async () => {
 		const server = await boot({ CLUSTER_RELAY_MAX_FRAME_KB: '4' });
 		const topic = 'coalesced:ceiling';

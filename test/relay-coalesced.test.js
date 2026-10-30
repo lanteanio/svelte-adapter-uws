@@ -183,4 +183,32 @@ describeUWS('platform.relayCoalesced under the cluster simulator relay', () => {
 		expect(b.frames.find((f) => f.event === 'coalesced')).not.toHaveProperty('seq');
 		expect(() => servers[0].platform.relayCoalesced('room', 'e', { n: 1n })).toThrow(TypeError);
 	});
+
+	it('re-coalesces through the receiving server\'s delivery policy, held until it decides', async () => {
+		const { createTestServer } = await import('../src/testing.js');
+		const bus = createClusterBus({ faultEngine: { plan: (payload) => [{ delayMs: 0, payload }] } });
+		const servers = [];
+		const decided = [];
+		for (const workerId of [1, 2]) {
+			const relay = createClusterRelay({ workerId, bus });
+			const server = await createTestServer({ handler: coalescedHandler(), __onPublish: relay.onPublish });
+			teardown.push(() => server.close());
+			bus.register(workerId, (frame) => server.platform.__relayReceive(frame));
+			servers.push(server);
+		}
+		const b = await client(servers[1].wsUrl);
+		await b.subscribe('room');
+		// An asynchronous policy on the receiving server only: every relayed
+		// value is decided there before it reaches the socket.
+		servers[1].platform.authorizeDelivery((_ws, delivery) => {
+			if (delivery.event !== 'coalesced') return true;
+			decided.push(delivery.data);
+			return new Promise((resolve) => setTimeout(() => resolve(true), 20));
+		});
+		const a = await client(servers[0].wsUrl);
+		await coalesced(a, { topic: 'room', key: 'k', payload: { n: 1 } });
+		await b.until((f) => f.event === 'coalesced');
+		expect(decided).toEqual([{ n: 1 }]);
+		expect(valuesOf(b, 'room')).toEqual([{ n: 1 }]);
+	});
 });

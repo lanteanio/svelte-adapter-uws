@@ -271,7 +271,7 @@ export const ADAPTER_ERROR_REGISTRY = Object.freeze([
 		emission: 'direct',
 		problemPrefix: 'A publish was too large for the cluster relay and was not sent to other workers. Local subscribers received it.',
 		messagePrefix: direct('runtime.cluster-relay', 'cluster-relay.frame-refused', 'warn', 'A publish was too large for the cluster relay and was not sent to other workers. Local subscribers received it.'),
-		cause: 'A publish exceeded the configured relay frame ceiling for cross-worker delivery.',
+		cause: 'A publish exceeded the configured relay frame ceiling for cross-worker delivery, or named a topic, event or codec capability longer than 65535 UTF-8 bytes, which a relay frame cannot carry. The lane attribute is publish, batched or coalesced (platform.relayCoalesced).',
 		consequence: 'Subscribers on this worker received the message and subscribers on every other worker did not. Clients therefore disagree about state depending on which worker they landed on.',
 		automaticRecovery: 'None. The refused publish is not retried or fragmented.',
 		nextAction: 'Reduce the payload size, or raise the relay frame ceiling to cover it. Treat repeated occurrences as a correctness problem rather than a capacity warning, because the split is invisible to clients.',

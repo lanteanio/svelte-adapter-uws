@@ -135,16 +135,42 @@ let onRelayFrameRefused = null;
  * The refusal sink is injected rather than imported because this module has no
  * access to the metrics registry the handler builds.
  * @param {number} bytes
- * @param {((lane: 'publish' | 'batched', topic: string, bytes: number, limit: number) => void) | null} [onRefused]
+ * @param {((lane: 'publish' | 'batched' | 'coalesced', topic: string, bytes: number, limit: number) => void) | null} [onRefused]
  */
 export function setRelayFrameCeiling(bytes, onRefused) {
 	maxRelayEnvelopeBytes = Number.isFinite(bytes) && bytes > 0 ? bytes : Infinity;
 	onRelayFrameRefused = onRefused ?? null;
 }
 
-/** A refusal is never silent: the publish reached local subscribers, the cluster did not. */
-function refuseRelayFrame(lane, topic, bytes) {
-	try { onRelayFrameRefused?.(lane, topic, bytes, maxRelayEnvelopeBytes); } catch { /* never break a publish */ }
+/**
+ * A refusal is never silent: the publish reached local subscribers, the cluster did not.
+ * @param {'publish' | 'batched' | 'coalesced'} lane
+ * @param {string} topic
+ * @param {number} bytes
+ * @param {number} [limit]
+ */
+function refuseRelayFrame(lane, topic, bytes, limit = maxRelayEnvelopeBytes) {
+	try { onRelayFrameRefused?.(lane, topic, bytes, limit); } catch { /* never break a publish */ }
+}
+
+/**
+ * Largest UTF-8 length of a topic, event or capability name: a relay-ring frame
+ * carries each behind a u16 length. A longer one cannot be framed; it is
+ * refused at the sender on both lanes, so every sibling gets the same answer
+ * instead of the ring lane alone failing to decode it.
+ */
+export const MAX_RELAY_NAME_BYTES = 0xffff;
+
+/** @param {string | undefined} name @returns {number} its byte size when too long to frame, else 0 */
+function nameBytesOver(name) {
+	if (typeof name !== 'string' || name.length * 3 <= MAX_RELAY_NAME_BYTES) return 0;
+	const bytes = Buffer.byteLength(name);
+	return bytes > MAX_RELAY_NAME_BYTES ? bytes : 0;
+}
+
+/** @param {RelayQueued} m @returns {number} the first oversized name's byte size, else 0 */
+function relayedNameBytesOver(m) {
+	return nameBytesOver(m.topic) || nameBytesOver(m.event) || nameBytesOver(m.capability);
 }
 
 /**
@@ -204,27 +230,32 @@ function flushRelayBatch() {
 	// Frame admission, decided once for the whole relay and ABOVE the lane
 	// split so both lanes inherit it. A refused message still reached this
 	// worker's own subscribers; only the cross-worker copy is dropped, and
-	// the ordinal it already took leaves a hole its receivers can see. One
-	// comparison per message, allocating nothing; a message inside the
+	// the ordinal it already took leaves a hole its receivers can see. A few
+	// length comparisons per message, allocating nothing; a message inside a
 	// fast path's undecidable band additionally pays one string walk.
 	let admitted = batch;
-	if (maxRelayEnvelopeBytes !== Infinity) {
-		let anyOver = false;
+	const ceiling = maxRelayEnvelopeBytes !== Infinity;
+	let anyRefused = false;
+	for (const m of batch) {
+		if (relayedNameBytesOver(m) > 0 || (ceiling && relayedBytesOverCeiling(m) > 0)) { anyRefused = true; break; }
+	}
+	if (anyRefused) {
+		admitted = [];
 		for (const m of batch) {
-			if (relayedBytesOverCeiling(m) > 0) { anyOver = true; break; }
-		}
-		if (anyOver) {
-			admitted = [];
-			for (const m of batch) {
-				const over = relayedBytesOverCeiling(m);
-				if (over > 0) {
-					refuseRelayFrame('publish', m.topic, over);
-					continue;
-				}
-				admitted.push(m);
+			const lane = m.coalesced === true ? 'coalesced' : 'publish';
+			const nameOver = relayedNameBytesOver(m);
+			if (nameOver > 0) {
+				refuseRelayFrame(lane, m.topic, nameOver, MAX_RELAY_NAME_BYTES);
+				continue;
 			}
-			if (admitted.length === 0) return;
+			const over = ceiling ? relayedBytesOverCeiling(m) : 0;
+			if (over > 0) {
+				refuseRelayFrame(lane, m.topic, over);
+				continue;
+			}
+			admitted.push(m);
 		}
+		if (admitted.length === 0) return;
 	}
 	if (ringWriter !== null) {
 		// Ring path: each message is encoded to bytes ONCE here; the

@@ -64,8 +64,12 @@ value and returns `false`, so single-process output is unchanged.
 
 On a clustered runtime the value is serialized once by the call, a value with
 no JSON form throwing `TypeError`, and the call returns `true` once the value is
-queued on the relay. It shares the per-tick relay queue with `publish`, so the
-other workers receive it in the order the calling worker issued it relative to
-its publishes. `CLUSTER_RELAY_MAX_FRAME_KB` measures the serialized value
-together with the topic, event and key; a frame over it is not relayed and is
-reported as `cluster-relay.frame-refused`, as an oversized publish is.
+queued on the relay. It shares the per-tick relay queue with single
+`publish` calls, so the other workers receive it in the order the calling
+worker issued it relative to those. `publishBatched` hands its frame to the
+relay at once, so a batch issued later in the same tick can reach the other
+workers first. `CLUSTER_RELAY_MAX_FRAME_KB` measures the serialized value
+together with the topic, event and key; a frame over it, or one whose topic or
+event is longer than 65535 UTF-8 bytes, is not relayed and is reported as
+`cluster-relay.frame-refused` with lane `coalesced`, as an oversized publish
+is with lane `publish`.

@@ -1177,7 +1177,11 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// (the one-entry drain) and a budget parameter on drainCoalesced; caps.js adds
 	// one constant. Map operations and counters; no frame byte is read, allocated
 	// or copied.
-	ingress: 'ed7dd67d2d72afea25a79baec0082d8f5db2268ed640d42113328a2f99d8e5ec',
+	//
+	// Re-pinned for the relay refusal lane: observability-manifest.js adds the
+	// coalesced value to the relay_frame_refused_total lane enum and
+	// error-registry.js rewords the frame-refused cause. String literals only.
+	ingress: 'e8714398a5b916bb8aeb7ce99d3296b6d61815384c60514019f44c2dbd6c0b26',
 	// Re-pinned after review of the publishWireBatch stamping-loop change: the
 	// drift is three scalar locals (a running highest seq and message/byte
 	// accumulators) plus the move of `maxSeenSeq.set`, `stats.m/b` and
@@ -2257,7 +2261,14 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// Re-pinned for platform.processId: a getter that reads workerData once or
 	// mints a UUID.
 	// No frame byte is read, allocated or copied, and no copy primitive entered.
-	platform: '8e3626eca4889a42ed6f17384431e2f09089faf1374e64f56853c58aca9961e4',
+	//
+	// Re-pinned for relay name bounds: relay.js refuses, before the lane split, a
+	// message whose topic, event or capability is longer than 65535 UTF-8 bytes
+	// (a length fast path, else one Buffer.byteLength walk) and reports a refused
+	// coalesced frame under its own lane. observability-manifest.js adds that lane
+	// to an enum and error-registry.js rewords one cause. No WebSocket frame byte
+	// is read, allocated or copied.
+	platform: '902d64856204f48c1ccfd74eaca11b142850f8a521d39aeb0831f698169da90d',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,
@@ -2716,7 +2727,11 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// (the one-entry drain) and a budget parameter on drainCoalesced; caps.js adds
 	// one constant. Map operations and counters; no frame byte is read, allocated
 	// or copied.
-	'wire-fanout': '99a692f108ffee3b00b6a427cb9e8dd374f9b1ee50a018bcf1f60bf5e7456a16',
+	//
+	// Re-pinned for the relay refusal lane: observability-manifest.js adds the
+	// coalesced value to the relay_frame_refused_total lane enum and
+	// error-registry.js rewords the frame-refused cause. String literals only.
+	'wire-fanout': '69de6ac8f60f5d260f2e642fca047044b50072be730ede9f372c721f31337f8c',
 	// Re-pinned for the replenish backlog report, whose drift is this graph's
 	// own root module: requestNFrame's optional `queued` serialization arm (a
 	// client-to-server control-frame builder, called on no server frame path)
@@ -2779,7 +2794,11 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// the reworded coalesced-unserializable texts. String literals only.
 	// utils/caps.js gains one constant (MAX_COALESCED_SELF_REPLACEMENTS).
 	// No frame byte is read, allocated or copied.
-	'delivery-authorization': 'e11feb72ddd946a0bbedf3c6d6d7a862e7b45a5ecdb2ec8fcc61517d06d396e3',
+	//
+	// Re-pinned for the relay refusal lane: observability-manifest.js adds the
+	// coalesced value to the relay_frame_refused_total lane enum and
+	// error-registry.js rewords the frame-refused cause. String literals only.
+	'delivery-authorization': 'ae369bac1ca36d171db0009cd0aedadfbe1775b6d402dbbc8b942ab774d7e49e',
 });
 const COPY_AUTHORITY_MODULE_ROOTS = Object.freeze({
 	'delivery-authorization': Object.freeze(['createDeliveryAuthorization']),

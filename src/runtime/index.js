@@ -1969,8 +1969,10 @@ if (is_primary) {
 		// enabled: `CLUSTER_RELAY_RING_KB=0` is a documented configuration and its
 		// postMessage fan-out is no more able to absorb an arbitrarily large frame
 		// than the ring is. Set BEFORE the ring block for that reason.
-		if (typeof workerData?.relayMaxFrameBytes === 'number' && workerData.relayMaxFrameBytes > 0) {
-			setRelayFrameCeiling(workerData.relayMaxFrameBytes, (lane, topic, bytes, limit) => {
+		// Wired for every clustered worker, ceiling or not: a name too long for a
+		// relay frame is refused at the sender and reported through this sink too.
+		if (workerData && typeof workerData === 'object') {
+			setRelayFrameCeiling(typeof workerData.relayMaxFrameBytes === 'number' ? workerData.relayMaxFrameBytes : 0, (lane, topic, bytes, limit) => {
 				emitOperationalEvent({
 					source: 'svelte-adapter-uws',
 					component: 'runtime.cluster-relay',

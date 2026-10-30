@@ -260,7 +260,7 @@ export { isWarmupRequest } from './handler/warmup-registry.js';
 // registry exists (or without a `metrics` option) it is a no-op, matching
 // every other instrument in this file.
 let relayFrameRefusedInc = null;
-/** @param {'publish' | 'batched'} lane */
+/** @param {'publish' | 'batched' | 'coalesced'} lane */
 export function noteRelayFrameRefused(lane) {
 	relayFrameRefusedInc?.(lane);
 }

@@ -342,7 +342,7 @@ searchable log prefix is:
 
 - **Code/event:** `cluster-relay.frame-refused`
 - **Message prefix:** `[lantean/diagnostic source=svelte-adapter-uws component=runtime.cluster-relay event=cluster-relay.frame-refused severity=warn] A publish was too large for the cluster relay and was not sent to other workers. Local subscribers received it.`
-- **Cause:** A publish exceeded the configured relay frame ceiling for cross-worker delivery.
+- **Cause:** A publish exceeded the configured relay frame ceiling for cross-worker delivery, or named a topic, event or codec capability longer than 65535 UTF-8 bytes, which a relay frame cannot carry. The lane attribute is publish, batched or coalesced (platform.relayCoalesced).
 - **Consequence:** Subscribers on this worker received the message and subscribers on every other worker did not. Clients therefore disagree about state depending on which worker they landed on.
 - **Automatic recovery:** None. The refused publish is not retried or fragmented.
 - **Next action:** Reduce the payload size, or raise the relay frame ceiling to cover it. Treat repeated occurrences as a correctness problem rather than a capacity warning, because the split is invisible to clients.

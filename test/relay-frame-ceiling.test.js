@@ -26,7 +26,7 @@ import {
 	RingReader,
 	RingWriter
 } from '../src/runtime/relay-ring.js';
-import { relayBatched, batchRelay, setRelayFrameCeiling, setRelayRingWriter } from '../src/runtime/handler/relay.js';
+import { relayBatched, batchRelay, batchRelayCoalesced, setRelayFrameCeiling, setRelayRingWriter, MAX_RELAY_NAME_BYTES } from '../src/runtime/handler/relay.js';
 
 afterEach(() => {
 	setRelayFrameCeiling(0, null);
@@ -50,6 +50,31 @@ describe('the cluster relay refuses a frame too large to carry', () => {
 		relayBatched([{ topic: 'room', env: 'x'.repeat(4096), seq: null }], false);
 
 		expect(refusals).toEqual([['batched', 'room', 4096, 1024]]);
+	});
+
+	it('refuses a name too long for a relay frame on both single lanes, with or without a ceiling', async () => {
+		// A relay-ring frame carries topic, event and capability behind u16
+		// lengths. Encoded anyway, the receiving ring decoder fails on the frame
+		// and drops it while the postMessage lane would deliver it: refused at
+		// the sender instead, so every sibling gets the same answer.
+		const refusals = [];
+		setRelayFrameCeiling(0, (...args) => refusals.push(args));
+		const long = 't'.repeat(MAX_RELAY_NAME_BYTES + 1);
+		batchRelay(long, '{}', false, null, undefined, undefined, undefined);
+		batchRelayCoalesced('room', 'ü'.repeat(40000), 'k', 'null');
+		await new Promise((resolve) => setTimeout(resolve, 5));
+		expect(refusals).toEqual([
+			['publish', long, MAX_RELAY_NAME_BYTES + 1, MAX_RELAY_NAME_BYTES],
+			['coalesced', 'room', 80000, MAX_RELAY_NAME_BYTES]
+		]);
+	});
+
+	it('names a refused coalesced frame by its own lane', async () => {
+		const refusals = [];
+		setRelayFrameCeiling(1024, (...args) => refusals.push(args));
+		batchRelayCoalesced('room', 'e', 'k', JSON.stringify('x'.repeat(4096)));
+		await new Promise((resolve) => setTimeout(resolve, 5));
+		expect(refusals).toEqual([['coalesced', 'room', 4098 + 'room'.length + 'e'.length + 'k'.length, 1024]]);
 	});
 
 	it('lets an admitted batched publish reach the transport', () => {

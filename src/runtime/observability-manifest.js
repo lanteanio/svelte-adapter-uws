@@ -359,7 +359,7 @@ const LABEL_DOMAINS = Object.freeze({
 		reason: Object.freeze({ kind: 'enum', dataClass: 'operational', values: Object.freeze(['bytes', 'age']) })
 	}),
 	relay_frame_refused_total: Object.freeze({
-		lane: Object.freeze({ kind: 'enum', dataClass: 'operational', values: Object.freeze(['publish', 'batched']) })
+		lane: Object.freeze({ kind: 'enum', dataClass: 'operational', values: Object.freeze(['publish', 'batched', 'coalesced']) })
 	}),
 	egress_refused_total: Object.freeze({
 		scope: Object.freeze({ kind: 'enum', dataClass: 'operational', values: Object.freeze(['topic', 'tenant']) })
