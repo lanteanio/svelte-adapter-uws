@@ -8,6 +8,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import * as acorn from 'acorn';
 import { describe, expect, it } from 'vitest';
 import { parseCompatibility, publishedAdapterReleases } from '../scripts/check-compatibility.js';
 import { isolatedEnv, moduleResolutionLeaks } from '../scripts/qualify-install-tuple.js';
@@ -407,6 +408,35 @@ it('names the repository resolver when a schemaVersion is unknown', () => {
 	expect(() => resolveInstallTuple('next', packuments)).toThrow('update it from scripts/install-tuple.js in the svelte-adapter-uws repository (https://github.com/lanteanio/svelte-adapter-uws)');
 });
 
+// Every child_process call in a source, and the lines of those whose options
+// do not set env to isolatedEnv(...) or to a const bound to isolatedEnv(...).
+const CHILD_PROCESS = new Set(['spawn', 'spawnSync', 'exec', 'execSync', 'execFile', 'execFileSync', 'fork']);
+function childProcessCalls(source) {
+	const ast = acorn.parse(source, { ecmaVersion: 'latest', sourceType: 'module', locations: true });
+	const isolatedNames = new Set();
+	const calls = [];
+	const isIsolated = (node) => node?.type === 'CallExpression' && node.callee.type === 'Identifier' && node.callee.name === 'isolatedEnv';
+	(function walk(node) {
+		if (!node || typeof node.type !== 'string') return;
+		if (node.type === 'VariableDeclarator' && node.id.type === 'Identifier' && isIsolated(node.init)) isolatedNames.add(node.id.name);
+		if (node.type === 'CallExpression') {
+			const name = node.callee.type === 'Identifier' ? node.callee.name
+				: node.callee.type === 'MemberExpression' && !node.callee.computed ? node.callee.property.name : null;
+			if (CHILD_PROCESS.has(name)) calls.push(node);
+		}
+		for (const [key, value] of Object.entries(node)) {
+			if (key === 'loc') continue;
+			if (Array.isArray(value)) value.forEach(walk);
+			else if (value && typeof value.type === 'string') walk(value);
+		}
+	})(ast);
+	const withoutIsolatedEnv = calls.filter((call) => !call.arguments.some((argument) => argument.type === 'ObjectExpression' &&
+		argument.properties.some((property) => property.type === 'Property' && !property.computed && property.key.name === 'env' &&
+			(isIsolated(property.value) || (property.value.type === 'Identifier' && isolatedNames.has(property.value.name))))))
+		.map((call) => call.loc.start.line);
+	return { total: calls.length, withoutIsolatedEnv };
+}
+
 describe('qualification install isolation', () => {
 	const script = fileURLToPath(new URL('../scripts/qualify-install-tuple.js', import.meta.url));
 	/** @param {(base: string) => void} body */
@@ -502,7 +532,7 @@ describe('qualification install isolation', () => {
 			// Windows environment names match without regard to case.
 			const mixed = isolatedEnv({ Node_Options: '--require x', node_path: 'y', PATH: 'p' });
 			expect(mixed).toEqual({ PATH: 'p' });
-			expect(readFileSync(script, 'utf8').match(/spawnSync\([^;]*?\{ cwd: dir, encoding: 'utf8', env[,\s}]/g)).toHaveLength(4);
+			expect(childProcessCalls(readFileSync(script, 'utf8'))).toEqual({ total: 4, withoutIsolatedEnv: [] });
 		});
 	});
 

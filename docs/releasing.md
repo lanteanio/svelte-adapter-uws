@@ -549,7 +549,9 @@ tarball is published:
    folder (`~/.node_modules`, `~/.node_libraries`, `<prefix>/lib/node`)
    exists: `require()`, in the native-load probe or a CommonJS package of the
    graph, consults those, though ESM `import` does not. npm and the probes
-   run without `NODE_OPTIONS` and `NODE_PATH`.
+   run without `NODE_OPTIONS` and `NODE_PATH`, so a flag such as
+   `--use-system-ca` set there does not reach them; supply a custom CA with
+   `NODE_EXTRA_CA_CERTS`, which they keep.
 3. If a platform fails, its report records `ok: false`. Leave the channel tag
    where it is and delete that run's `docs/qualification/<version>/` folder
    from the working tree, not only from the commit: the gate checks every
