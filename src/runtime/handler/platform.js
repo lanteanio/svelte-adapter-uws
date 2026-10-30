@@ -50,6 +50,7 @@ import { seqBound } from './seq-bound.js';
 import { privateValueMetadata } from '../utils/observability-privacy.js';
 import { resolveTraceContext, trace } from '../tracing.js';
 import { emitOperationalEvent } from '../diagnostic.js';
+import { createRelayCodecReporter } from '../utils/relay-codec-report.js';
 
 // A relayed wire publish re-encodes on this worker for its own capable
 // subscribers, and no application caller is on the stack to receive a codec
@@ -92,40 +93,48 @@ function relayStatelessWirePayload(wire, event, data, topic) {
 	const report = { failure: null, connections: 0 };
 	const payload = encodeRelayWirePayload(wire, event, data, undefined, report);
 	if (payload !== RELAY_CODEC_FAILED) return payload;
-	for (const ws of wsConnections) {
-		let ud;
-		try { ud = ws.getUserData(); } catch { continue; }
-		if (ud[WS_SUBSCRIPTIONS]?.has(topic) && ud[WS_CAPS]?.has(wire.capability) && !wireStatePoisoned(ud, wire.capability)) report.connections++;
-	}
-	reportRelayCodecFailure(wire, topic, report);
+	reportRelayCodecFailure(String(wire.capability), /** @type {string} */ (report.failure), topic, () => {
+		let connections = 0;
+		for (const ws of wsConnections) {
+			let ud;
+			try { ud = ws.getUserData(); } catch { continue; }
+			if (ud[WS_SUBSCRIPTIONS]?.has(topic) && ud[WS_CAPS]?.has(wire.capability) && !wireStatePoisoned(ud, wire.capability)) connections++;
+		}
+		return connections;
+	});
 	return null;
 }
 
 /**
- * One event per relayed frame, however many connections it degraded. The codec
- * error itself is not reported: its message can echo the payload.
- * @param {any} wire @param {string} topic @param {{ failure: string | null, connections: number }} report
+ * Reports relay codec failures, at most one event per codec and failure kind
+ * per interval plus a counted summary (utils/relay-codec-report.js). The codec
+ * error itself is never reported: its message can echo the payload.
  */
-function reportRelayCodecFailure(wire, topic, report) {
-	try {
-		emitOperationalEvent({
-			source: 'svelte-adapter-uws',
-			component: 'runtime.relay',
-			event: 'relay.codec.failed',
-			severity: 'error',
-			dataClass: 'pseudonymous',
-			message: 'A relayed wire codec failed to encode on this worker; the affected connections receive JSON until they reconnect.',
-			attributes: {
-				errorId: ADAPTER_ERROR_IDS.RELAY_CODEC_FAILED,
-				failure: report.failure,
-				// The registered codec identifier, not application data.
-				capability: String(wire.capability),
-				topic: privateValueMetadata(topic, 'topic'),
-				connections: report.connections
-			}
-		});
-	} catch { /* reporting must not escape the relay receive */ }
-}
+const reportRelayCodecFailure = createRelayCodecReporter({
+	monotonicNow,
+	setTimer,
+	emit(attributes) {
+		try {
+			emitOperationalEvent({
+				source: 'svelte-adapter-uws',
+				component: 'runtime.relay',
+				event: 'relay.codec.failed',
+				severity: 'error',
+				dataClass: 'pseudonymous',
+				message: 'A relayed wire codec failed to encode on this worker; the affected connections received that frame as JSON.',
+				attributes: {
+					errorId: ADAPTER_ERROR_IDS.RELAY_CODEC_FAILED,
+					failure: attributes.failure,
+					// The registered codec identifier, not application data.
+					capability: attributes.capability,
+					topic: attributes.topic === null ? null : privateValueMetadata(attributes.topic, 'topic'),
+					connections: attributes.connections,
+					repeated: attributes.repeated
+				}
+			});
+		} catch { /* reporting must not escape the relay receive */ }
+	}
+});
 
 // Lazily-built LRU cache of scoped topic helpers, bound to platform.publish once
 // on first platform.topic() call (platform.publish exists by then). Reuses one
@@ -678,7 +687,10 @@ export const platform = {
 						if (result === 2) poisonWireState(ws, ud, wire.capability);
 					}
 				}
-				if (relayReport !== null && relayReport.failure !== null) reportRelayCodecFailure(wire, topic, relayReport);
+				if (relayReport !== null && relayReport.failure !== null) {
+					const affected = relayReport.connections;
+					reportRelayCodecFailure(String(wire.capability), relayReport.failure, topic, () => affected);
+				}
 
 				if (relayed) batchRelay(topic, envelope, compressIntent, seq, relayCap, relayEvent, relayData);
 				return true;

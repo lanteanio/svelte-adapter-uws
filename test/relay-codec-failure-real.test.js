@@ -137,10 +137,12 @@ describeUWS('codec failure containment between real workers', () => {
 				topic: expect.objectContaining({ kind: 'topic', ref: expect.any(String) }),
 				// A stateful codec fails only for the connection whose state is
 				// unhealthy; the others fail for every capable subscriber at once.
-				connections: kind === 'stateful' ? 1 : 2
+				connections: kind === 'stateful' ? 1 : 2,
+				// The second failing frame of a stateless or baseline codec falls
+				// inside the first report's interval: counted, not logged.
+				repeated: 0
 			};
 			expected.push(event);
-			if (kind !== 'stateful') expected.push(event);
 		}
 		expect(diagnostics).toEqual(expected);
 		expect(server.output()).not.toContain('private payload must not be logged');
@@ -198,15 +200,16 @@ describeUWS('codec failure containment on the createTestServer relay receive', (
 		relayed({ marker: 2, fault: true });
 		await until(() => updates().length === 3, 'contained delivery');
 		expect(updates().slice(1).map(frame => [frame.binary, frame.value.data?.marker])).toEqual([[false, 1], [false, 2]]);
-		// A stateless codec keeps no state to fall out of step: each failing
-		// frame is reported, and the next good value is binary again.
-		const report = expect.objectContaining({
+		// A stateless codec keeps no state to fall out of step, so the next good
+		// value is binary again; the second failure of the same codec and kind
+		// falls inside the first report's interval and is only counted.
+		expect(events).toEqual([expect.objectContaining({
 			errorId: 'ADAPTER-ERR-RELAY-CODEC-FAILED',
 			failure: failure === 'throw' ? 'encode-threw' : 'invalid-payload',
 			capability,
-			connections: 1
-		});
-		expect(events).toEqual([report, report]);
+			connections: 1,
+			repeated: 0
+		})]);
 		relayed({ marker: 3, fault: false });
 		await until(() => updates().length === 4, 'binary after the failures');
 		expect(updates()[3].binary).toBe(true);

@@ -594,7 +594,15 @@ const COPY_AUTHORITY_SYNTAX = Object.freeze({
 	// poisoning, the shared-cohort move and the failed-codec WeakSet are gone, and
 	// relayPublishWire no longer scans connections for a failed codec. No frame
 	// byte is read, allocated or copied, and no copy primitive entered.
-	publishWire: '1c49247c56fa2a1f7a7514a7801aa7649e9be4e5e08b88c5de83d3f1b2149d07',
+	//
+	// Re-pinned for bounded relay codec failure reports: reportRelayCodecFailure
+	// is now built by utils/relay-codec-report.js (a Map of per codec and failure
+	// kind intervals, one timer per reported interval) and is handed the
+	// connection count as a thunk taken only for a reported frame; the stateful
+	// walk passes its count, the stateless path counts subscribers inside the
+	// thunk. The event message string is reworded. No frame byte is read,
+	// allocated or copied, and no copy primitive entered.
+	publishWire: '1ba8024116de62fea350afe8051bf4a6b0d2ba01fba8817e77802aa6abded5fd',
 	deliverStatelessWireFanout: '98c4246e4bea446d1647f6bf0b13fb0e0cde521ac27dfe899eff42b884113afa',
 	dispatchIngressFrame: '31eb28387d69104c3c46a19a5b5ab934f678730e4d143121e62030d6704ddb19',
 	// Re-pinned for recipient delivery authorization: the default sender is the
@@ -2315,7 +2323,15 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// Re-pinned for the coalesced-unserializable registry entry: its sources list
 	// names src/vite.js, which now emits it, and its message is reworded. String
 	// literals only; no frame byte is read, allocated or copied.
-	platform: '0e0090d658eddc9f694615ff14a98f1fea0a44718168b5e021bd927d06ee210a',
+	//
+	// Re-pinned for bounded relay codec failure reports: reportRelayCodecFailure
+	// is now built by utils/relay-codec-report.js (a Map of per codec and failure
+	// kind intervals, one timer per reported interval) and is handed the
+	// connection count as a thunk taken only for a reported frame; the stateful
+	// walk passes its count, the stateless path counts subscribers inside the
+	// thunk. The event message string is reworded. No frame byte is read,
+	// allocated or copied, and no copy primitive entered.
+	platform: '6c54fb3fd7ab58bda0c4fd8a7a80a0dffdb65849be7e62820ddef910bfe1cfc3',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,

@@ -1,0 +1,53 @@
+/**
+ * Rate-bounded reporting for relay-receive codec failures.
+ *
+ * A codec that fails on every relayed frame of a 60 Hz topic would otherwise
+ * log 60 error events a second per topic per worker. The first failure of a
+ * codec and failure kind is reported at once; later ones inside the interval
+ * are only counted, and the interval ends with one summary event carrying
+ * that count when there was any. The next failure after that opens a new
+ * interval. The connection count is taken only for a frame that is reported.
+ */
+
+/** Length of one reporting interval per codec and failure kind. */
+export const RELAY_CODEC_REPORT_INTERVAL_MS = 60_000;
+
+/** Bound on tracked codec and failure-kind pairs; the oldest is dropped past it. */
+const MAX_TRACKED_RELAY_CODEC_FAILURES = 1024;
+
+/**
+ * @param {{
+ *   monotonicNow: () => number,
+ *   setTimer: (fn: () => void, ms: number) => any,
+ *   emit: (attributes: { failure: string, capability: string, topic: string | null, connections: number | null, repeated: number }) => void
+ * }} deps
+ * @returns {(capability: string, failure: string, topic: string, countConnections: () => number) => boolean}
+ *   true when this failure was reported, false when it was only counted
+ */
+export function createRelayCodecReporter({ monotonicNow, setTimer, emit }) {
+	/** @type {Map<string, { until: number, repeated: number }>} */
+	const windows = new Map();
+	return function reportRelayCodecFailure(capability, failure, topic, countConnections) {
+		const key = capability + '\0' + failure;
+		const at = monotonicNow();
+		const open = windows.get(key);
+		if (open !== undefined && at < open.until) {
+			open.repeated++;
+			return false;
+		}
+		if (open === undefined && windows.size >= MAX_TRACKED_RELAY_CODEC_FAILURES) {
+			const oldest = windows.keys().next().value;
+			if (oldest !== undefined) windows.delete(oldest);
+		}
+		const state = { until: at + RELAY_CODEC_REPORT_INTERVAL_MS, repeated: 0 };
+		windows.delete(key);
+		windows.set(key, state);
+		emit({ failure, capability, topic, connections: countConnections(), repeated: 0 });
+		const timer = setTimer(() => {
+			if (windows.get(key) === state) windows.delete(key);
+			if (state.repeated > 0) emit({ failure, capability, topic: null, connections: null, repeated: state.repeated });
+		}, RELAY_CODEC_REPORT_INTERVAL_MS);
+		if (timer && typeof timer.unref === 'function') timer.unref();
+		return true;
+	};
+}

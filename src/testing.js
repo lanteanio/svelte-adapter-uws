@@ -50,6 +50,7 @@ import { uwsLoadErrorMessage, readAdapterPackageJson } from './uws-load-hint.js'
 import { runtimeVersionInfo } from './runtime/version-info.js';
 import { ADAPTER_ERROR_IDS, REQUEST_CLOSED_DETAIL, adapterConsoleLine, adapterErrorMessage } from './runtime/error-registry.js';
 import { emitOperationalEvent, formatDiagnostic, diagnosticError } from './runtime/diagnostic.js';
+import { createRelayCodecReporter } from './runtime/utils/relay-codec-report.js';
 import { createDivergenceDiagnosticStore } from './runtime/divergence-diagnostics.js';
 
 /**
@@ -1127,24 +1128,44 @@ export async function createTestServer(options = {}) {
 		}
 		return RELAY_CODEC_FAILED_T;
 	}
+	// As production: one report per codec and failure kind per interval, then
+	// a counted summary.
+	const reportRelayCodecFailureOnceT = createRelayCodecReporter({
+		monotonicNow,
+		setTimer,
+		emit(attributes) {
+			try {
+				emitOperationalEvent({
+					source: 'svelte-adapter-uws',
+					component: 'runtime.relay',
+					event: 'relay.codec.failed',
+					severity: 'error',
+					dataClass: 'pseudonymous',
+					message: 'A relayed wire codec failed to encode on this worker; the affected connections received that frame as JSON.',
+					attributes: {
+						errorId: ADAPTER_ERROR_IDS.RELAY_CODEC_FAILED,
+						failure: attributes.failure,
+						capability: attributes.capability,
+						topic: attributes.topic === null ? null : privateValueMetadata(attributes.topic, 'topic'),
+						connections: attributes.connections,
+						repeated: attributes.repeated
+					}
+				});
+			} catch { /* reporting must not escape the relay receive */ }
+		}
+	});
+	/** @param {any} wire @param {string} topic @param {{ failure: string | null, connections: number | null }} report */
 	function reportRelayCodecFailureT(wire, topic, report) {
-		try {
-			emitOperationalEvent({
-				source: 'svelte-adapter-uws',
-				component: 'runtime.relay',
-				event: 'relay.codec.failed',
-				severity: 'error',
-				dataClass: 'pseudonymous',
-				message: 'A relayed wire codec failed to encode on this worker; the affected connections receive JSON until they reconnect.',
-				attributes: {
-					errorId: ADAPTER_ERROR_IDS.RELAY_CODEC_FAILED,
-					failure: report.failure,
-					capability: String(wire.capability),
-					topic: privateValueMetadata(topic, 'topic'),
-					connections: report.connections
-				}
-			});
-		} catch { /* reporting must not escape the relay receive */ }
+		reportRelayCodecFailureOnceT(String(wire.capability), /** @type {string} */ (report.failure), topic, () => {
+			if (report.connections !== null) return report.connections;
+			let connections = 0;
+			for (const ws of wsConnections) {
+				let ud;
+				try { ud = ws.getUserData(); } catch { continue; }
+				if (ud[WS_SUBSCRIPTIONS]?.has(topic) && ud[WS_CAPS]?.has(wire.capability) && !wireStatePoisonedT(ud, wire.capability)) connections++;
+			}
+			return connections;
+		});
 	}
 	// Per-server wire-id table (NOT the module singleton), so two test servers in one
 	// process never co-mingle shared ids or refcounts. Production uses one table per
