@@ -662,7 +662,7 @@ export const ADAPTER_ERROR_REGISTRY = Object.freeze([
 		problemPrefix: 'A response body did not match its declared Content-Length.',
 		messagePrefix: direct('runtime.ssr', 'runtime.ssr.length-mismatch', 'warn', 'A response body did not match its declared Content-Length.'),
 		cause: 'An endpoint or page returned a Response whose body was shorter or longer than the Content-Length it declares, most often a proxied fetch() body forwarded with the upstream headers after fetch decoded it.',
-		consequence: 'The declared length frames the answer on every lane, so the client receives at most the declared length less one byte and the connection closes: the answer reads as truncated. Reported once per route path; the record carries the request id and the declared and observed lengths only.',
+		consequence: 'The declared length frames the answer on every lane, so the client receives at most the declared length less one byte and the connection closes: the answer reads as truncated. Reported once per SvelteKit route (its route id, or the request path when no route pattern matches it); after 1024 distinct routes the record of reported ones starts over, so a route can report again. The record carries the request id and the declared and observed lengths only.',
 		automaticRecovery: 'None for the answer. Other requests on other connections are unaffected.',
 		nextAction: 'Drop the content-length header from a Response whose body is not exactly that many bytes, for example after copying the headers of a decoded fetch() response (see docs/proxy-responses.md), or set it to the body length.',
 		sources: Object.freeze(['src/runtime/handler/ssr.js']),

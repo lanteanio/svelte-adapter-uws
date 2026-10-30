@@ -13,6 +13,7 @@ import { randomUuid, setTimer, clearTimer, setImmediateTimer, clearImmediateTime
 import { PayloadTooLargeError, send400, send413, send500, endText, endBodyless, bodylessCanClose, assertResponseStatus, declaresBody } from './http-helpers.js';
 import { origin, address_header, xff_depth, bodyLimitFor, get_origin, WS_COMPRESSION_ON, trusted_proxies, warnUntrustedClaim } from './config.js';
 import { platform } from './platform.js';
+import { base as basePath, routePatterns } from '../manifest-bridge.js';
 import { declaresBodyPastCap, isDedupBufferable, readBodyUpTo } from './ssr-dedup.js';
 import { extractTraceContext, traceOperation, tracingEnabled } from '../tracing.js';
 
@@ -952,28 +953,48 @@ const EMPTY = new Uint8Array(0);
 // A response with no progress on its socket for this long ends the wait.
 const DRAIN_DEADLINE_MS = 30000;
 
-// Routes whose length mismatch was reported, so each is reported once. The
-// path is the dedupe key only; it never reaches the report.
-const LENGTH_REPORTED_LIMIT = 1024;
+// Routes whose length mismatch was reported, so each is reported once. The key
+// is the SvelteKit route id, or the request path for one no route pattern
+// matches (a rerouted request); it never reaches the report. Once the set
+// holds LENGTH_REPORTED_LIMIT keys it starts over, so a sweep of paths cannot
+// silence the report for good: past that, a route reports again.
+export const LENGTH_REPORTED_LIMIT = 1024;
 const lengthReported = new Set();
 
 /**
- * Report a body that did not match its declared Content-Length, once per route
- * path. The record carries the request id and the two lengths, nothing of the
- * body or of any other header.
+ * The route a request target reached: the id of the first route whose
+ * pattern matches its path with the base removed, as SvelteKit matches it, or
+ * the path itself when none does.
  *
- * @param {string} target - the request target; its path is the dedupe key
+ * @param {string} target
+ * @returns {string}
+ */
+function routeKey(target) {
+	const query = target.indexOf('?');
+	const path = query === -1 ? target : target.slice(0, query);
+	let routed = basePath && path.startsWith(basePath) ? path.slice(basePath.length) || '/' : path;
+	try { routed = decodeURI(routed); } catch { /* matched as sent */ }
+	for (const [id, pattern] of routePatterns) if (pattern.test(routed)) return id;
+	return path;
+}
+
+/**
+ * Report a body that did not match its declared Content-Length, once per
+ * route (see routeKey). The record carries the request id and the two
+ * lengths, nothing of the body or of any other header.
+ *
+ * @param {string} target - the request target; its route is the dedupe key
  * @param {string} requestId
  * @param {number} declaredLength
  * @param {number} observedLength - bytes the body produced; for a body that
  *   ran past its length, the count when the overrun was seen
  * @param {'short' | 'long'} direction
  */
-function reportLengthMismatch(target, requestId, declaredLength, observedLength, direction) {
-	const query = target.indexOf('?');
-	const path = query === -1 ? target : target.slice(0, query);
-	if (lengthReported.has(path) || lengthReported.size >= LENGTH_REPORTED_LIMIT) return;
-	lengthReported.add(path);
+export function reportLengthMismatch(target, requestId, declaredLength, observedLength, direction) {
+	const key = routeKey(target);
+	if (lengthReported.has(key)) return;
+	if (lengthReported.size >= LENGTH_REPORTED_LIMIT) lengthReported.clear();
+	lengthReported.add(key);
 	emitOperationalEvent({
 		source: 'svelte-adapter-uws',
 		component: 'runtime.ssr',

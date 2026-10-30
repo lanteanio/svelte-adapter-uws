@@ -168,17 +168,36 @@ describeUWS('SSR bodies framed by their declared length', () => {
 		});
 	}
 
-	it('reports a mismatch once per route, with the two lengths and nothing else', async () => {
-		const before = events.length;
-		for (let i = 0; i < 2; i++) await exchange(server.port, lanes.credentialed, '/declared-stream/report-once?chunks=2&declare=3');
-		await exchange(server.port, lanes.anonymous, '/declared-stream/report-other?chunks=3&declare=2&ready=1');
-		const reports = events.slice(before).filter((r) => r.event === 'runtime.ssr.length-mismatch');
-		expect(reports).toHaveLength(2);
-		expect(Object.keys(reports[0].attributes).sort()).toEqual(['declaredLength', 'direction', 'observedLength', 'requestId']);
-		expect(reports[0].attributes).toMatchObject({ declaredLength: 3 * CHUNK, observedLength: 2 * CHUNK, direction: 'short' });
-		expect(reports[1].attributes).toMatchObject({ declaredLength: 2 * CHUNK, direction: 'long' });
-		expect(reports[1].attributes.observedLength).toBeGreaterThan(2 * CHUNK);
-		expect(reports[0].severity).toBe('warn');
+	// One case, because the record of reported routes is process-wide: it fills
+	// the record first, so what follows starts from a known state.
+	it('reports a mismatch once per route id, and keeps reporting once the record of routes fills', async () => {
+		const { reportLengthMismatch, LENGTH_REPORTED_LIMIT } = await import('./fixture/build/handler/ssr.js');
+		const reports = (from) => events.slice(from).filter((r) => r.event === 'runtime.ssr.length-mismatch');
+		// Paths no route pattern matches are keyed by the path. Past the bound
+		// the record starts over instead of going quiet.
+		let before = events.length;
+		for (let i = 0; i < LENGTH_REPORTED_LIMIT + 5; i++) reportLengthMismatch(`/zz-unrouted/${i}?q=1`, 'id-' + i, 10, 5, 'short');
+		expect(reports(before), 'every new path reports, past the bound too').toHaveLength(LENGTH_REPORTED_LIMIT + 5);
+		reportLengthMismatch('/zz-unrouted/' + (LENGTH_REPORTED_LIMIT + 4), 'again', 10, 5, 'short');
+		expect(reports(before), 'a path reported since the record started over stays quiet').toHaveLength(LENGTH_REPORTED_LIMIT + 5);
+
+		// Two paths of one SvelteKit route are one route.
+		before = events.length;
+		await exchange(server.port, lanes.credentialed, '/declared-stream/report-a?chunks=2&declare=3');
+		await exchange(server.port, lanes.credentialed, '/declared-stream/report-b?chunks=3&declare=2');
+		const wire = reports(before);
+		expect(wire, 'one report for the route /declared-stream/[[path]]').toHaveLength(1);
+		expect(Object.keys(wire[0].attributes).sort()).toEqual(['declaredLength', 'direction', 'observedLength', 'requestId']);
+		expect(wire[0].attributes).toMatchObject({ declaredLength: 3 * CHUNK, observedLength: 2 * CHUNK, direction: 'short' });
+		expect(wire[0].severity).toBe('warn');
+
+		// A body that runs long reports its direction and what it saw.
+		before = events.length;
+		await exchange(server.port, lanes.credentialed, '/body-chunks?shape=declared-prefix');
+		const long = reports(before);
+		expect(long).toHaveLength(1);
+		expect(long[0].attributes).toMatchObject({ declaredLength: 8, direction: 'long' });
+		expect(long[0].attributes.observedLength).toBeGreaterThan(8);
 	});
 
 	it.each(Object.keys(lanes))('streams a %s body chunked when its Response carries Transfer-Encoding beside the length', async (name) => {
