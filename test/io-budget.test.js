@@ -564,7 +564,12 @@ const COPY_AUTHORITY_SYNTAX = Object.freeze({
 	// their entire encode/sequence/relay operation. Scalar option snapshots and
 	// borrowed payload references add no binary read or copy. Inner scopes were
 	// removed because the public operation owns the single surrounding scope.
-	publishWire: 'e952f0ef243233c9f8718a65142f912547beefee837543b9beda04e743b8f063',
+	// Re-pinned for serialize-before-stamp: the envelope body (prefix plus the
+	// value's JSON) is built ahead of the seq stamp and finished with
+	// completeSerializedEnvelope, and the publish-rate counter moves below it.
+	// The same string concatenation in a different order; no byte is read,
+	// allocated or copied, and no copy primitive entered the body.
+	publishWire: '61b739832d0c263c91ca4e15f449d16b1e2a2f9f7cc6240d36f4964457136b8e',
 	deliverStatelessWireFanout: '98c4246e4bea446d1647f6bf0b13fb0e0cde521ac27dfe899eff42b884113afa',
 	dispatchIngressFrame: '31eb28387d69104c3c46a19a5b5ab934f678730e4d143121e62030d6704ddb19',
 	// Re-pinned for recipient delivery authorization: the default sender is the
@@ -1146,8 +1151,11 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// default port with endsWith/slice instead of a RegExp. handler/
 	// envelope-cache.js and utils/topic.js refuse a non-string name with one
 	// typeof check before building a prefix.
+	// utils/epoch.js splits completeGameEnvelope into a serialize step and
+	// completeSerializedGameEnvelope, which finishes an already-built body:
+	// string concatenation only.
 	// No frame byte is read, allocated or copied, and no copy primitive entered.
-	ingress: '9eb1570047a1f33dc66de796361b71ae5f0a4dde969d5e3f19ff7cd29e7a6671',
+	ingress: '9337bae2d4aebde40884e5a1f32eed34beccceb415791234c47a43803a256c0a',
 	// Re-pinned after review of the publishWireBatch stamping-loop change: the
 	// drift is three scalar locals (a running highest seq and message/byte
 	// accumulators) plus the move of `maxSeenSeq.set`, `stats.m/b` and
@@ -2188,8 +2196,13 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// envelope, and encodes them with relay-ring.js encodePublishCoalescedFrame,
 	// one fresh frame filled by TextEncoder exactly as the publish kind is.
 	// None of it touches a WebSocket frame.
+	// publishWire, publishGame and publishWireBatch's stamping lane serialize
+	// each value before stamping a seq (the batch fills its envs array with
+	// bodies first, then completes them in place), through utils/epoch.js
+	// completeSerializedEnvelope and completeSerializedGameEnvelope. Strings
+	// only.
 	// No frame byte is read, allocated or copied, and no copy primitive entered.
-	platform: '4afb7314fc24d0f1e6d387b9a97e2399335463c8e778314c75518ad267ef98a8',
+	platform: '69dd16a418a9705e88b24324d4d3609c9d30a63e67915c77d2359085d55009df',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,
@@ -2630,8 +2643,11 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// default port with endsWith/slice instead of a RegExp. handler/
 	// envelope-cache.js and utils/topic.js refuse a non-string name with one
 	// typeof check before building a prefix.
+	// utils/epoch.js splits completeGameEnvelope into a serialize step and
+	// completeSerializedGameEnvelope, which finishes an already-built body:
+	// string concatenation only.
 	// No frame byte is read, allocated or copied, and no copy primitive entered.
-	'wire-fanout': '76aeb107a3c8fc11c0436e659c9014776d5d7e6c913a9767c2606f2c0952d9bb',
+	'wire-fanout': 'd5a0822464d66164e7812c543dc6fb22f340f5aa11f1c9c92cc83dda70819bcf',
 	// Re-pinned for the replenish backlog report, whose drift is this graph's
 	// own root module: requestNFrame's optional `queued` serialization arm (a
 	// client-to-server control-frame builder, called on no server frame path)

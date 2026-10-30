@@ -3,12 +3,12 @@ import { createDeliveryAuthorization, DEFAULT_DELIVERY_PENDING_BYTES } from './r
 import { isSet, isUint8Array, isNativeError } from 'node:util/types';
 import { activeTraceContext, trace } from './runtime/tracing.js';
 import { createUnaccountedSubscriptionRegistry, addLogicalSubscription, removeLogicalSubscription, accountClosedLogicalSubscriptions } from './runtime/utils/ws-symbols.js';
-import { completeSerializedEnvelope, envelopeData, createHlc } from './runtime/utils/epoch.js';
+import { completeSerializedEnvelope, completeSerializedGameEnvelope, envelopeData, createHlc } from './runtime/utils/epoch.js';
 import { now, monotonicNow, wallEpoch, setTimer, clearTimer, setImmediateTimer, microtask, randomFloat, randomU32, randomUuid, randomBytes } from './runtime/runtime.js';
 import { assertMountPath, assertDistinctMounts } from './runtime/utils/mount-path.js';
 import { parseCookies } from './runtime/cookies.js';
 import { collectRequestHeaders, framingRefusal, isFramingHeader } from './runtime/utils/request-headers.js';
-import { stampSeq, resolveEntrySeq, resolveSendSeq, assertStampableSeq, throwInvalidSeq, processEpoch, topicEpochValue, mintTopicEpoch, completeEnvelope, completeGameEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, drainCoalesced, esc, isValidWireTopic, createScopedTopic, createTopicHelperCache, resolveRequestId, createChaosState, createUpgradeAdmission, negotiateRejection, buildAccessibleCapacityRefusalPage, isCursorLaneUpgrade, resolveWaitingRoom, createWaitingRoomRequest, sendWaitingRoomPage, jitterRetryAfter, REFUSAL_RETRY_AFTER_SECONDS, createPollCounter, containMetricInstrument, mirrorRegistry, readMetricMirror, applyCapacityReason, createPosture, readAssertionCounts, assert, fatal, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_COALESCED, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_STATS, WS_PLATFORM, WS_REQUEST_ID_KEY, CARRY_REQUEST_ID, WS_CONNECTION_PERMIT, WS_CAPS, WS_ATTRIBUTION, WS_TOPIC_IDS, WS_WIRE_STATE, WS_LEASE, WS_SHARED_COHORTS, WS_CONTROL_BUDGET, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, TOPIC_SEQS_WARN_THRESHOLD, PUBLISH_WARN_DEDUP_MAX } from './runtime/utils.js';
+import { stampSeq, resolveEntrySeq, resolveSendSeq, assertStampableSeq, throwInvalidSeq, processEpoch, topicEpochValue, mintTopicEpoch, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, drainCoalesced, esc, isValidWireTopic, createScopedTopic, createTopicHelperCache, resolveRequestId, createChaosState, createUpgradeAdmission, negotiateRejection, buildAccessibleCapacityRefusalPage, isCursorLaneUpgrade, resolveWaitingRoom, createWaitingRoomRequest, sendWaitingRoomPage, jitterRetryAfter, REFUSAL_RETRY_AFTER_SECONDS, createPollCounter, containMetricInstrument, mirrorRegistry, readMetricMirror, applyCapacityReason, createPosture, readAssertionCounts, assert, fatal, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_COALESCED, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_STATS, WS_PLATFORM, WS_REQUEST_ID_KEY, CARRY_REQUEST_ID, WS_CONNECTION_PERMIT, WS_CAPS, WS_ATTRIBUTION, WS_TOPIC_IDS, WS_WIRE_STATE, WS_LEASE, WS_SHARED_COHORTS, WS_CONTROL_BUDGET, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, TOPIC_SEQS_WARN_THRESHOLD, PUBLISH_WARN_DEDUP_MAX } from './runtime/utils.js';
 import { createSeqBound } from './runtime/utils/seq-bound.js';
 import { createByteBudget, controlFrameBytes, MAX_CONTROL_EGRESS_BYTES, CONTROL_EGRESS_WINDOW_MS, CONTROL_FLOOD_CLOSE_CODE } from './runtime/utils/byte-budget.js';
 import { mergeSamples } from './runtime/utils/metrics-merge.js';
@@ -1351,10 +1351,12 @@ export async function createTestServer(options = {}) {
 							!egressAccountT.admit(topic, egressTenant, 1, recipients)) return false;
 					}
 				}
+				// Serialized before the stamp, as production.
+				const body = envelopeBody(topic, event, data);
 				const seq = isRelay
 					? (typeof relaySeq === 'number' ? relaySeq : null)
 					: stampSeq(options, topicSeqs, topic, seqBoundT);
-				const env = envelope(topic, event, data, seq);
+				const env = completeSerializedEnvelope(body, seq);
 				// The relay carries the JSON envelope plus, for a registered codec, its
 				// capability + raw payload so the receiving server re-encodes binary
 				// locally (codec-aware relay, mirroring handler.js). An unregistered codec
@@ -1721,8 +1723,10 @@ export async function createTestServer(options = {}) {
 				}
 				let batchWireBytes = 0;
 				const hasEntrySeqs = entrySeqs !== null;
+				// Every entry serializes before any is stamped, as production: a
+				// later value with no JSON form refuses the batch with no seq taken.
+				for (let i = 0; i < count; i++) envs[i] = envelopeBody(topic, event, datas[i]);
 				for (let i = 0; i < count; i++) {
-					const data = datas[i];
 					// A resolved entry seq overrides the shared options: an explicit
 					// value is stamped verbatim without advancing the counter, true
 					// draws this entry its own counter value, false leaves it
@@ -1736,7 +1740,7 @@ export async function createTestServer(options = {}) {
 					? stampSeq({ seq: true }, topicSeqs, topic)
 					: resolvedEntry;
 					seqs[i] = seq == null ? 0 : seq;
-					envs[i] = envelope(topic, event, data, seq);
+					envs[i] = completeSerializedEnvelope(envs[i], seq);
 					batchWireBytes += chargeableBytes(envs[i], recipients - (exDeduct === null ? 0 : exDeduct[i]));
 					if (onPublishT && !(opts && opts.relay === false)) {
 						onPublishT({ kind: 'publish', topic, envelope: envs[i], seq, compress: false });
@@ -2307,8 +2311,9 @@ export async function createTestServer(options = {}) {
 				}
 				if (!egressAccountT.admit(topic, egressTenant, 1, recipients)) return { seq: null, delivered: 0 };
 			}
+			const body = envelopeBody(topic, event, data);
 			const seq = stampSeq(undefined, topicSeqs, topic);
-			const env = completeGameEnvelope('{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":', data, seq, id);
+			const env = completeSerializedGameEnvelope(body, seq, id);
 			chargeEgressT(topic, egressTenant, 1, recipients, chargeableBytes(env, recipients));
 			// Compact fan-out (PROTOCOL.md 6.7): mirror of the production
 			// publishGame - a game.fanout:1 subscriber receives the value-codec

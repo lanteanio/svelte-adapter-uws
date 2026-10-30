@@ -577,7 +577,19 @@ export function envelopeData(data) {
  * @returns {string}
  */
 export function completeGameEnvelope(prefix, data, seq, id) {
-	const body = prefix + envelopeData(data);
+	return completeSerializedGameEnvelope(prefix + envelopeData(data), seq, id);
+}
+
+/**
+ * Finish a game-lane envelope whose prefix and data are already serialized, so
+ * the lane can serialize before it stamps a seq.
+ *
+ * @param {string} body  envelope through the data value, without the closing brace
+ * @param {number | null | undefined} seq
+ * @param {number | string | null | undefined} id
+ * @returns {string}
+ */
+export function completeSerializedGameEnvelope(body, seq, id) {
 	const seqTail = seq == null ? '' : ',"seq":' + seq;
 	const idTail = id == null ? '' : ',"id":' + JSON.stringify(id);
 	return body + seqTail + idTail + '}';

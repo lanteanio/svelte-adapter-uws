@@ -70,6 +70,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - **Requires:** No newly installed package; @rollup/pluginutils, already installed with the Rollup plugins, becomes a direct dependency in its place.
   - **Compatibility:** Resolution and bundled output are unchanged; a SvelteKit application still installs deepmerge through @sveltejs/vite-plugin-svelte.
   - **Detail:** [Security engineering detail](#security).
+- **Fixed: a refused publish value no longer skips a sequence number.** A publish, wire publish, wire batch or game-lane publish whose value has no JSON form now throws before it takes a seq or raises the recovery watermark, so the next good publish carries the following number and a republished authoritative seq is no longer discarded on gap-fill.
+  - **Affects:** Applications that can pass a BigInt, a cycle, a function, a symbol or a throwing toJSON to a publish call.
+  - **Action:** None; a refused value still throws TypeError from the call, now without moving sequence state.
+  - **Requires:** No new dependency or option.
+  - **Compatibility:** Only refused calls change; every delivered frame keeps its seq, and a batch with one refused value stamps none of its entries.
+  - **Detail:** [Fixed engineering detail](#fixed).
 <!-- consumer-release-summary:end -->
 
 ### Added
@@ -114,6 +120,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A request pipelined behind a refusal for ambiguous framing (a repeated `Content-Length`, an empty or non-chunked `Transfer-Encoding`) is no longer parsed and served. uWS cleared the refusal's close flag when it dispatched the next request from the same read, so the connection stayed open behind the 400. The refusal now waits for the check phase, and a further request in that read closes the connection before it is dispatched. A refused request with nothing behind it still answers 400 and closes. When a further request is in that read, the connection closes without the 400, and complete answers to requests earlier in the same read go with it: uWS closes inside the read, which discards everything that read wrote. This covers the SSR, authenticate, admin, canonical-host, handshake and built-asset doors, and `createTestServer`.
 
 - A client that disconnects while a streamed SSR response waits for its socket to drain cancels the response body at once. The wait used to hold the body reader and its source until the 30-second drain deadline.
+- platform.publish, publishWire, publishWireBatch and publishGame serialize the value before they stamp a seq, on the production platform and createTestServer, and the vite dev game lane does the same for its room counter. A value with no JSON form (a BigInt, a cycle, a function, a symbol, or a toJSON that throws or returns undefined) throws TypeError without advancing the topic counter, the max-seen recovery watermark or the publish-rate window, so the next publish delivers the next seq and an explicit seq can be republished once the value is fixed. publishBatched and the stateful publishWireBatch lane serialize every entry before stamping any, so a batch with one refused value stamps none; the stateless publishWireBatch lane still delivers the entries ahead of the refused one, each with its own seq.
 
 - The test server exposes the shared clock, RNG, HLC and warmup predicate. Its handler types omit unavailable pressure subscriptions and worker-level request IDs.
 

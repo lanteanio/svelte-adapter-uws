@@ -9,12 +9,12 @@ import { parentPort } from 'node:worker_threads';
 import { isUint8Array } from 'node:util/types';
 import { deliveryAuthorization } from './delivery-authorization.js';
 import { exceedsSubscriptionCap, exceedsPendingSubscribeCap, deniesUngrantedObserve } from '../utils/subscribe-policy.js';
-import { MAX_COALESCED_KEYS_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_SUBSCRIPTIONS_PER_CONNECTION, WS_ATTRIBUTION, WS_CAPS, WS_COALESCED, WS_PENDING_REQUESTS, WS_PLATFORM, WS_PUBLISH_GRANT, WS_REVOKED_UNSUBSCRIBE, WS_COHORT_JOIN, WS_COHORT_LEAVE, WS_RELEASE_MEMBERSHIP, WS_SUBSCRIPTIONS, assert, fatal, beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, settleDeniedSubscribe, unwindRevokedMembership, collapseByCoalesceKey, completeEnvelope, completeGameEnvelope, envelopeData, createScopedTopic, createTopicHelperCache, isValidWireTopic, mintTopicEpoch, topicEpochValue, readAssertionCounts, resolveEntrySeq, resolveSendSeq, stampSeqValue, assertStampableSeq, throwInvalidSeq, tombstonePendingSubscribe, releaseDerivedSubscriptions, addLogicalSubscription, removeLogicalSubscription, wrapBatchEnvelope } from '../utils.js';
+import { MAX_COALESCED_KEYS_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_SUBSCRIPTIONS_PER_CONNECTION, WS_ATTRIBUTION, WS_CAPS, WS_COALESCED, WS_PENDING_REQUESTS, WS_PLATFORM, WS_PUBLISH_GRANT, WS_REVOKED_UNSUBSCRIBE, WS_COHORT_JOIN, WS_COHORT_LEAVE, WS_RELEASE_MEMBERSHIP, WS_SUBSCRIPTIONS, assert, fatal, beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, settleDeniedSubscribe, unwindRevokedMembership, collapseByCoalesceKey, completeEnvelope, envelopeData, createScopedTopic, createTopicHelperCache, isValidWireTopic, mintTopicEpoch, topicEpochValue, readAssertionCounts, resolveEntrySeq, resolveSendSeq, stampSeqValue, assertStampableSeq, throwInvalidSeq, tombstonePendingSubscribe, releaseDerivedSubscriptions, addLogicalSubscription, removeLogicalSubscription, wrapBatchEnvelope } from '../utils.js';
 import { egressGate, resolvePublishTenant, admitPublishEgress, admitTopicEgress, admitTenantEgress, chargePublishEgress, chargeDirectEgress, excludedRecipient, binaryFrameChargeBytes, envelopeWireBytes, markAdmitted, admittedByBatch } from './egress-budget.js';
 import { buildBinaryFrame } from '../wire.js';
 import { now, monotonicNow, clearTimer, setTimer, randomBytes, randomFloat, randomU32, randomUuid } from '../runtime.js';
 import { capCounts, captureResumeFrame, counters, maxSeenSeq, divergenceDiagnostics, pressureListeners, pressureSnapshot, publishRateListeners, recordSeen, recordStampedSeen, resumeBuffers, sharedTopics, subscribeAuth, topicSeqs, topicSubscriberCounts, wsConnections } from './state.js';
-import { completeSerializedEnvelope } from '../utils/epoch.js';
+import { completeSerializedEnvelope, completeSerializedGameEnvelope } from '../utils/epoch.js';
 import { app, wsDebug, WS_COMPRESSION_ON, ALLOW_NON_ASCII_TOPICS } from './config.js';
 import { envelopePrefix } from './envelope-cache.js';
 import { batchRelay, batchRelayCoalesced, relayBatched } from './relay.js';
@@ -400,8 +400,12 @@ export const platform = {
 					if (!admittedByBatch(options) &&
 						!admitPublishEgress(topic, egressTenant, 1, recipients)) return false;
 				}
-				counters.publishCountWindow++;
 			}
+			// Serialize before stamping, as publish() does: a value with no JSON
+			// form must not consume a seq, raise the recovery watermark or count
+			// as a publish.
+			const body = envelopePrefix(topic, event) + envelopeData(data);
+			if (!isRelay) counters.publishCountWindow++;
 			// The coercion stays on the READ side: it is what decides the number
 			// that reaches the wire, whatever the caller of the relay path passed.
 			const seq = isRelay
@@ -416,7 +420,7 @@ export const platform = {
 				if (typeof seqOption === 'number' || typeof seqOption === 'bigint') recordSeen(maxSeenSeq, topic, seq, seqBound);
 				else recordStampedSeen(maxSeenSeq, topic, seq, seqBound);
 			}
-			const envelope = completeEnvelope(envelopePrefix(topic, event), data, seq);
+			const envelope = completeSerializedEnvelope(body, seq, null);
 			// A zero-length frame at a send site would broadcast garbage to every
 			// subscriber - unrecoverable framing corruption. One length guard, identical
 			// in cost to the assert it replaces.
@@ -1006,22 +1010,27 @@ export const platform = {
 				egressTenant = resolvePublishTenant(topic);
 				if (!admitPublishEgress(topic, egressTenant, count, deliveries)) return false;
 			}
-			// Nothing AUTHORITATIVE moves until every entry has both stamped and
-			// serialised. completeEnvelope runs JSON.stringify, so a payload whose
-			// toJSON throws aborts this loop part-way; advancing the topic watermark
-			// or the counters per entry would leave them raised for a batch that put
-			// nothing on any wire. Republishing those same seqs after fixing the
-			// payload would then be discarded as already-seen - a silent gap.
+			// Nothing AUTHORITATIVE moves until every entry has serialised and
+			// stamped. JSON.stringify runs a payload's toJSON, which can throw;
+			// advancing the topic watermark or the counters per entry would leave
+			// them raised for a batch that put nothing on any wire. Republishing
+			// those same seqs after fixing the payload would then be discarded as
+			// already-seen - a silent gap.
 			let highestSeq = null;
 			let batchMessages = 0;
 			let batchBytes = 0;
 			let batchWireBytes = 0;
 			// Hoisted so the common no-entry-seq batch tests one boolean per entry.
 			const hasEntrySeqs = entrySeqs !== null;
+			// Every entry serializes before any is stamped: a later value with no
+			// JSON form throws here, before the counter has advanced for the
+			// entries ahead of it, so a refused batch leaves no seq gap. The bodies
+			// reuse `envs`, which the loop below overwrites with the envelopes.
+			// Serialization reads the snapshot, never the caller: application code
+			// has already run by the second iteration.
+			const prefix = envelopePrefix(topic, event);
+			for (let i = 0; i < count; i++) envs[i] = prefix + envelopeData(datas[i]);
 			for (let i = 0; i < count; i++) {
-				// Reads the snapshot, never the caller: application code has already
-				// run by the second iteration.
-				const data = datas[i];
 				// A resolved entry seq overrides the shared options for this entry:
 				// an explicit value (already validated in the snapshot pass) is
 				// stamped verbatim and does NOT advance the counter - the explicit
@@ -1038,7 +1047,7 @@ export const platform = {
 				? stampSeqValue(true, topicSeqs, topic, seqBound)
 				: resolvedEntry;
 				seqs[i] = seq == null ? 0 : seq;
-				const envelope = completeEnvelope(envelopePrefix(topic, event), data, seq);
+				const envelope = completeSerializedEnvelope(envs[i], seq, null);
 				fatal(envelope.length > 0, 'envelope.empty', null);
 				if (seq !== null && (highestSeq === null || seq > highestSeq)) highestSeq = seq;
 				batchMessages++;
@@ -2233,10 +2242,13 @@ export const platform = {
 			// delivered: 0 } is this lane's refusal shape.
 			if (!admitPublishEgress(topic, egressTenant, 1, recipients)) return { seq: null, delivered: 0 };
 		}
+		// Serialized before the stamp: a value with no JSON form must not
+		// consume this room's seq.
+		const body = envelopePrefix(topic, event) + envelopeData(data);
 		counters.publishCountWindow++;
 		const seq = stampSeqValue(undefined, topicSeqs, topic, seqBound);
 		if (seq !== null) recordStampedSeen(maxSeenSeq, topic, seq, seqBound);
-		const envelope = completeGameEnvelope(envelopePrefix(topic, event), data, seq, id);
+		const envelope = completeSerializedGameEnvelope(body, seq, id);
 		fatal(envelope.length > 0, 'envelope.empty', null);
 		// The one egress charge for this logical publish. Compact-binary
 		// recipients are charged the envelope size too: the 0x03 form is
