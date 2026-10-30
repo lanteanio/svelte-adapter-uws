@@ -4,10 +4,13 @@
 // a dist-tag.
 
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { parseCompatibility, publishedAdapterReleases } from '../scripts/check-compatibility.js';
+import { moduleResolutionLeaks } from '../scripts/qualify-install-tuple.js';
 import { fetchPackuments, ownTupleRecord, qualificationDir, qualificationReportErrors, resolveInstallTuple, trainHeadErrors, tupleGraphErrors, validateInstallTuple, validateInstallTupleAgainstRegistry } from '../scripts/install-tuple.js';
 
 const read = (relative) => readFileSync(new URL('../' + relative, import.meta.url), 'utf8');
@@ -402,4 +405,65 @@ it('names the repository resolver when a schemaVersion is unknown', () => {
 		'svelte-adapter-uws-extensions': { versions: {} }
 	};
 	expect(() => resolveInstallTuple('next', packuments)).toThrow('update it from scripts/install-tuple.js in the svelte-adapter-uws repository (https://github.com/lanteanio/svelte-adapter-uws)');
+});
+
+describe('qualification install isolation', () => {
+	const script = fileURLToPath(new URL('../scripts/qualify-install-tuple.js', import.meta.url));
+	/** @param {(base: string) => void} body */
+	const withTree = (body) => {
+		const base = mkdtempSync(join(tmpdir(), 'uws-qualify-isolation-'));
+		try { body(base); } finally {
+			if (dirname(base) !== tmpdir()) throw new Error('Unexpected isolation directory');
+			rmSync(base, { recursive: true, force: true });
+		}
+	};
+	/** @param {string} base */
+	const poison = (base) => {
+		mkdirSync(join(base, 'node_modules', 'undeclared-probe'), { recursive: true });
+		writeFileSync(join(base, 'node_modules', 'undeclared-probe', 'package.json'), '{"name":"undeclared-probe","version":"1.0.0","main":"index.js"}');
+		writeFileSync(join(base, 'node_modules', 'undeclared-probe', 'index.js'), 'module.exports = 1;\n');
+	};
+
+	it('lets an ancestor node_modules satisfy the import probe, which is why it refuses one', () => {
+		withTree((base) => {
+			poison(base);
+			const kit = join(base, 'work', 'kit-3');
+			mkdirSync(kit, { recursive: true });
+			writeFileSync(join(kit, 'package.json'), '{"type":"module","dependencies":{}}');
+			const probe = spawnSync(process.execPath, ['--input-type=module', '-e', 'await import("undeclared-probe")'], { cwd: kit, encoding: 'utf8', windowsHide: true });
+			expect(probe.status, probe.stderr).toBe(0);
+			expect(moduleResolutionLeaks(join(base, 'work'), { env: {}, home: join(base, 'home'), execPath: join(base, 'bin', 'node') }))
+				.toEqual([join(base, 'node_modules')]);
+		});
+	});
+
+	it('reports NODE_PATH and the global CommonJS folders, and nothing for a clean tree', () => {
+		withTree((base) => {
+			const context = { env: {}, home: join(base, 'home'), execPath: join(base, 'prefix', 'bin', 'node'), platform: 'linux' };
+			mkdirSync(join(base, 'work'));
+			expect(moduleResolutionLeaks(join(base, 'work'), context)).toEqual([]);
+			expect(moduleResolutionLeaks(join(base, 'work'), { ...context, env: { NODE_PATH: '/opt/modules' } })).toEqual(['NODE_PATH=/opt/modules']);
+			for (const folder of [join(base, 'home', '.node_modules'), join(base, 'home', '.node_libraries'), join(base, 'prefix', 'lib', 'node')]) {
+				mkdirSync(folder, { recursive: true });
+				expect(moduleResolutionLeaks(join(base, 'work'), context)).toContain(folder);
+			}
+			// Windows keeps node.exe in the prefix directory itself.
+			mkdirSync(join(base, 'winprefix', 'lib', 'node'), { recursive: true });
+			expect(moduleResolutionLeaks(join(base, 'work'), { ...context, execPath: join(base, 'winprefix', 'node.exe'), platform: 'win32' }))
+				.toContain(join(base, 'winprefix', 'lib', 'node'));
+		});
+	});
+
+	it('refuses to start in a work directory below a node_modules, before installing anything', () => {
+		withTree((base) => {
+			poison(base);
+			const work = join(base, 'work');
+			const out = join(base, 'out');
+			const result = spawnSync(process.execPath, [script, '--adapter', '0.0.1', '--work', work, '--out', out], { encoding: 'utf8', windowsHide: true, timeout: 60000 });
+			expect(result.status).toBe(1);
+			expect(result.stderr).toContain('the work directory can resolve packages outside its install: ' + join(base, 'node_modules'));
+			expect(existsSync(work)).toBe(false);
+			expect(existsSync(out)).toBe(false);
+		});
+	});
 });

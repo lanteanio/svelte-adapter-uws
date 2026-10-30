@@ -539,7 +539,12 @@ tarball is published:
    per tested SvelteKit version to `docs/qualification/<version>/`, and exits
    non-zero if any install, `npm ls --all`, preflight or import failed. When a
    sibling the release names is published after the adapter, run it once that
-   sibling is.
+   sibling is. The install lives in a fresh directory under the OS temp
+   directory (or `--work`), and the script refuses to start while a
+   `node_modules` directory in it or any ancestor, `NODE_PATH`, or a global
+   CommonJS folder (`~/.node_modules`, `~/.node_libraries`,
+   `<prefix>/lib/node`) is visible from there, because each would let an
+   undeclared dependency import cleanly.
 3. If a platform fails, its report records `ok: false`. Leave the channel tag
    where it is and delete that run's `docs/qualification/<version>/` folder
    from the working tree, not only from the commit: the gate checks every

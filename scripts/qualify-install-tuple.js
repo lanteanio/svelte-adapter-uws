@@ -16,16 +16,46 @@
  * the one resolveInstallTuple returns. Reports land in --out (default
  * docs/qualification/<adapter>/), named <platform>-kit<version>.json; the work
  * directory (default under the OS temp directory) is removed afterwards.
+ *
+ * The probes resolve packages the way Node does, so a node_modules directory in
+ * the work directory or any ancestor, NODE_PATH, or a global CommonJS folder
+ * would let an undeclared dependency pass. Qualification refuses to start while
+ * any of them is visible.
  */
 import { spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { maxSatisfying, valid } from 'semver';
 import { QUALIFIED_TUPLE_FILE, ADAPTER, ECOSYSTEM, NATIVE, PREFLIGHT_BIN, QUALIFICATION_REPORT_SCHEMA, REGISTRY, SIBLINGS, fetchPackuments, publishedRecords, qualificationDir, resolveInstallTuple, tupleForVersion } from './install-tuple.js';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+
+/**
+ * Module directories outside the install that Node would search from inside
+ * `work`: a node_modules directory in `work` or any ancestor, NODE_PATH
+ * entries, and the global folders CommonJS require() consults.
+ *
+ * @param {string} work
+ * @param {{ env?: Record<string, string | undefined>, home?: string, execPath?: string, platform?: string }} [context]
+ * @returns {string[]}
+ */
+export function moduleResolutionLeaks(work, context = {}) {
+	const { env = process.env, home = homedir(), execPath = process.execPath, platform = process.platform } = context;
+	const leaks = [];
+	for (let current = resolve(work); ; current = dirname(current)) {
+		const candidate = join(current, 'node_modules');
+		if (existsSync(candidate)) leaks.push(candidate);
+		if (dirname(current) === current) break;
+	}
+	if (env.NODE_PATH) leaks.push('NODE_PATH=' + env.NODE_PATH);
+	const prefix = platform === 'win32' ? resolve(execPath, '..') : resolve(execPath, '..', '..');
+	for (const folder of [join(home, '.node_modules'), join(home, '.node_libraries'), join(prefix, 'lib', 'node')]) {
+		if (existsSync(folder)) leaks.push(folder);
+	}
+	return leaks;
+}
 const argument = (name) => {
 	const index = process.argv.indexOf(name);
 	return index === -1 ? undefined : process.argv[index + 1];
@@ -137,6 +167,8 @@ async function main() {
 	if (version !== undefined && valid(version) !== version) throw new Error('--adapter takes an exact version, not ' + JSON.stringify(version));
 	// The folder is written to GITHUB_OUTPUT as one line.
 	if (/[\r\n]/.test(argument('--out') ?? '')) throw new Error('--out takes a path without line breaks, not ' + JSON.stringify(argument('--out')));
+	const leaks = moduleResolutionLeaks(argument('--work') ? resolve(argument('--work')) : tmpdir());
+	if (leaks.length) throw new Error('the work directory can resolve packages outside its install: ' + leaks.join(', ') + '; choose a --work directory with no node_modules in it or above it, and unset NODE_PATH');
 	const packuments = await fetchPackuments();
 	let tuple;
 	if (channel !== undefined) {
@@ -176,4 +208,4 @@ async function main() {
 	if (failed) process.exitCode = 1;
 }
 
-await main();
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) await main();
