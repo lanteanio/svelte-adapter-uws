@@ -35,8 +35,11 @@ describe('external recovery deployment examples', () => {
 
 	it('ships the examples and links operators to them', () => {
 		expect(pkg.files).toContain('examples');
-		expect(readme).toContain('./examples/deployment/svelte-adapter-uws.service');
-		expect(readme).toContain('./examples/deployment/compose.yaml');
+		// The README links the compose example; the systemd unit is linked from the adapter
+		// options guide, which the README links in turn.
+		expect(readme).toContain('(./examples/deployment/compose.yaml)');
+		expect(readme).toContain('(./docs/adapter-options.md)');
+		expect(read('docs/adapter-options.md')).toContain('(../examples/deployment/svelte-adapter-uws.service)');
 	});
 });
 
