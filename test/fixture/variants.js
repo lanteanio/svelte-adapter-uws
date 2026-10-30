@@ -286,7 +286,9 @@ export const FIXTURE_VARIANTS = {
 	presencegrace: {
 		out: 'build-presencegrace',
 		handler: './src/hooks.ws.presence-grace.js',
-		websocket: { allowedOrigins: '*' }
+		// Every case connects from one loopback address, where the per-IP
+		// upgrade limit acts as a global cap.
+		websocket: { allowedOrigins: '*', upgradeRateLimit: 2000 }
 	},
 
 	// Wire-subscribe authorization ARMED.

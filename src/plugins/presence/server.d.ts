@@ -173,11 +173,17 @@ export interface PresenceOptions<UserData = unknown, Selected extends Record<str
 	 * `list()` and `count()`; its transient fields stay as last sent until it
 	 * returns or leaves.
 	 *
-	 * Grace applies only to closes that reach `hooks.close` without the
-	 * close context's `leave` flag. A client that called `close({ leave: true })`,
-	 * an explicit `leave()`, an unsubscribe and a connection whose selected data
-	 * has no key field all leave at once. The window is per process: a reconnect
-	 * that lands on another worker or node is a fresh join there.
+	 * Grace applies only to a close that reaches `hooks.close` with a code a
+	 * reload, a navigation, a network drop or a server restart produces: 1000,
+	 * 1001, 1005 (no code), 1006 (no close frame), 1012 or 1014. Any other code
+	 * leaves at once - the client's 4410 (`close({ leave: true })`), a policy or
+	 * auth refusal such as 1008, 4401 or 4403, and every other code the server
+	 * or the app chose - so a revoked or kicked user does not linger. An explicit
+	 * `leave()`, an unsubscribe, a context without a `code` and a connection
+	 * whose selected data has no key field also leave at once. Held members
+	 * count against `maxConnections` together with live connections; at the cap
+	 * the oldest hold sends its leave early. The window is per process: a
+	 * reconnect that lands on another worker or node is a fresh join there.
 	 *
 	 * @default 0
 	 */
@@ -415,7 +421,8 @@ export interface PresenceTracker<Selected extends Record<string, any> = Record<s
 	 * wrap `message` (or `subscribe`) with your own gate, the same way the
 	 * `subscribe` example does.
 	 * `close` removes the connection from all topics, holding a member for
-	 * `grace` ms unless the close context says the client left on purpose.
+	 * `grace` ms only after a close code a drop or a navigation produces (see
+	 * `grace`). Pass it the whole close context.
 	 *
 	 * @example
 	 * ```js
@@ -428,7 +435,7 @@ export interface PresenceTracker<Selected extends Record<string, any> = Record<s
 		subscribe(ws: WebSocket<any>, topic: string, ctx: { platform: Platform }): void | Promise<string | null>;
 		unsubscribe(ws: WebSocket<any>, topic: string, ctx: { platform: Platform }): void;
 		message(ws: WebSocket<any>, ctx: { data: ArrayBuffer | Uint8Array | Record<string, any>; msg?: any; platform: Platform }): true | void;
-		close(ws: WebSocket<any>, ctx: { platform: Platform; leave?: boolean }): void;
+		close(ws: WebSocket<any>, ctx: { platform: Platform; code?: number; leave?: boolean }): void;
 	};
 }
 

@@ -44,6 +44,15 @@ import { trackedSubscribe, trackedUnsubscribe, registerDerivedTopicPrefix, markS
 import { isSensitiveFieldName, isStructurallyUnsafeFieldName, MAX_PROJECTION_DEPTH, exceedsDepth, isUnsafeProjectionFieldName } from '../_shared/sensitive.js';
 import { readPluginOptions, assertBooleanOption, assertStringArrayOption, assertTimerCeiling } from '../_shared/options.js';
 
+/**
+ * Close codes after which a member may be held for its `grace` window: the
+ * ones a reload, a navigation, a network drop or a server restart produce, as
+ * opposed to a close someone decided on. 1000 normal and page-cache close,
+ * 1001 going away, 1005 no code (a plain client close), 1006 abnormal (no
+ * close frame), 1012 service restart, 1014 bad gateway.
+ */
+const GRACE_CLOSE_CODES = new Set([1000, 1001, 1005, 1006, 1012, 1014]);
+
 /** The keys createPresence reads; anything else draws one unknown-key warning. */
 const PRESENCE_OPTION_KEYS = new Set([
 	'key', 'select', 'heartbeat', 'maxConnections', 'maxTopics', 'binary', 'transient',
@@ -110,10 +119,11 @@ const PRESENCE_OPTION_KEYS = new Set([
  *   dropped stays in the roster before its `leave` goes out. A connection that
  *   joins the topic under the same presence key inside that window takes the
  *   entry back with no leave or join diff, so a network blip does not flap the
- *   roster. Applies only through `hooks.close`, and only when the client did not
- *   close with `close({ leave: true })` (the close context's `leave` flag); an
- *   explicit `leave()`, an unsubscribe and a connection without its own key
- *   field leave at once. 0 (default) leaves at once.
+ *   roster. Applies only through `hooks.close`, and only for a close code a
+ *   drop, a navigation or a server restart produces (GRACE_CLOSE_CODES); the
+ *   client's 4410 leave, a refusal or revocation code, an explicit `leave()`,
+ *   an unsubscribe and a connection without its own key field leave at once.
+ *   Held members count against `maxConnections`. 0 (default) leaves at once.
  * @property {number} [topicThrottle=16] - Minimum gap in milliseconds between
  *   two diff publishes for a topic. The byte caps bound how much state one user
  *   can retain; this bounds how often it is re-broadcast, which is the other
@@ -736,6 +746,15 @@ export function createPresence(options = {}) {
 	const topicPresence = new Map();
 
 	/**
+	 * Members held by the grace window, oldest hold first. A held member has no
+	 * connection left, so the per-connection cap cannot see it through
+	 * `wsTopics`; it counts here instead, and connections plus held members
+	 * together stay within `maxConnections`.
+	 * @type {Map<object, { topic: string, key: string, platform: any }>}
+	 */
+	const heldMembers = new Map();
+
+	/**
 	 * Sync-observer interest: Map<ws, Set<topic>>. A socket becomes an observer
 	 * of a topic via the presence-snapshot handshake (`sync`), independently of
 	 * any participant role (`join`). Tracked so a participant leaving a topic does
@@ -972,7 +991,7 @@ export function createPresence(options = {}) {
 
 		existing.count--;
 		if (existing.count <= 0) {
-			if (graceful && graceMs > 0 && entry.matchable) {
+			if (graceful && graceMs > 0 && entry.matchable && makeRoomToHold()) {
 				// Keep the member in the roster - snapshots, heartbeats, list()
 				// and count() still show it - and send its leave only if no
 				// connection with the same key joins before the timer.
@@ -980,6 +999,7 @@ export function createPresence(options = {}) {
 				const key = entry.key;
 				existing.held = setTimer(() => expireHeld(topic, key, existing, platform), graceMs);
 				if (existing.held && existing.held.unref) existing.held.unref();
+				heldMembers.set(existing, { topic, key, platform });
 			} else {
 				removeMember(topic, users, entry.key, existing, platform);
 			}
@@ -1009,6 +1029,42 @@ export function createPresence(options = {}) {
 	}
 
 	/**
+	 * Stop holding a member: cancel its timer and drop it from the held set.
+	 * @param {{ held?: any }} existing
+	 */
+	function releaseHeld(existing) {
+		if (!existing.held) return;
+		clearTimer(existing.held);
+		existing.held = null;
+		heldMembers.delete(existing);
+	}
+
+	/**
+	 * Send the leave of the member held longest, now.
+	 */
+	function evictOldestHeld() {
+		const first = heldMembers.entries().next().value;
+		if (!first) return;
+		const [existing, { topic, key, platform }] = first;
+		releaseHeld(existing);
+		const users = topicPresence.get(topic);
+		if (users && users.get(key) === existing && existing.count <= 0) {
+			removeMember(topic, users, key, existing, platform);
+		}
+	}
+
+	/**
+	 * Free a slot for one more held member under `maxConnections`, by sending
+	 * the oldest holds' leaves early. False when live connections alone fill
+	 * the cap, in which case the member leaves at once instead of being held.
+	 * @returns {boolean}
+	 */
+	function makeRoomToHold() {
+		while (heldMembers.size > 0 && wsTopics.size + heldMembers.size >= maxConnections) evictOldestHeld();
+		return wsTopics.size + heldMembers.size < maxConnections;
+	}
+
+	/**
 	 * The grace window of a held member ran out with no reconnect.
 	 * @param {string} topic
 	 * @param {string} key
@@ -1017,6 +1073,7 @@ export function createPresence(options = {}) {
 	 */
 	function expireHeld(topic, key, existing, platform) {
 		existing.held = null;
+		heldMembers.delete(existing);
 		const users = topicPresence.get(topic);
 		// Gone already (topic evicted, clear(), or replaced): nothing to send.
 		if (!users || users.get(key) !== existing || existing.count > 0) return;
@@ -1140,6 +1197,9 @@ export function createPresence(options = {}) {
 
 			// Track per-connection
 			if (!connTopics) {
+				// Held members count against the cap too, and go first: they
+				// have no connection to lose.
+				while (heldMembers.size > 0 && wsTopics.size + heldMembers.size >= maxConnections) evictOldestHeld();
 				if (wsTopics.size >= maxConnections) {
 					const oldest = wsTopics.keys().next().value;
 					if (oldest !== undefined) {
@@ -1166,7 +1226,10 @@ export function createPresence(options = {}) {
 			if (!users) {
 				if (topicPresence.size >= maxTopics) {
 					const oldest = topicPresence.keys().next().value;
-					if (oldest !== undefined) topicPresence.delete(oldest);
+					if (oldest !== undefined) {
+						for (const member of topicPresence.get(oldest).values()) releaseHeld(member);
+						topicPresence.delete(oldest);
+					}
 				}
 				users = new Map();
 				topicPresence.set(topic, users);
@@ -1181,10 +1244,7 @@ export function createPresence(options = {}) {
 				// the existing key with the new data.
 				// A member held after a dropped connection is taken back here,
 				// silently: peers never saw it leave.
-				if (existing.held) {
-					clearTimer(existing.held);
-					existing.held = null;
-				}
+				releaseHeld(existing);
 				existing.count++;
 				if (!deepEqual(existing.data, data)) {
 					existing.data = data;
@@ -1371,11 +1431,7 @@ export function createPresence(options = {}) {
 				heartbeatTimer = null;
 			}
 			_platform = null;
-			for (const users of topicPresence.values()) {
-				for (const entry of users.values()) {
-					if (entry.held) { clearTimer(entry.held); entry.held = null; }
-				}
-			}
+			for (const existing of [...heldMembers.keys()]) releaseHeld(existing);
 			wsTopics.clear();
 			topicPresence.clear();
 			pendingDiffs.clear();
@@ -1465,11 +1521,13 @@ export function createPresence(options = {}) {
 					return true;
 				}
 			},
-			close(ws, { platform, leave }) {
-				// A client that closed with close({ leave: true }) said it is gone,
-				// so its members leave at once; any other close may be a network
-				// drop and gets the grace window.
-				leaveAll(ws, platform, leave !== true);
+			close(ws, { platform, code, leave }) {
+				// Only a close that can be an unplanned or navigational drop gets
+				// the grace window. A client that said it left (4410), and every
+				// close the server chose for a reason - a policy or auth refusal,
+				// a revocation, an app-range code - leaves at once, so a removed
+				// user does not linger in the roster.
+				leaveAll(ws, platform, leave !== true && GRACE_CLOSE_CODES.has(code));
 			}
 		}, ['subscribe'])
 	};

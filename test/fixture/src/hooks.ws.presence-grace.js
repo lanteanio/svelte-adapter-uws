@@ -23,7 +23,14 @@ export function upgrade({ url }) {
 
 export const subscribe = presence.hooks.subscribe;
 export const unsubscribe = presence.hooks.unsubscribe;
-export const message = presence.hooks.message;
+// A client may ask to be closed with a code, standing in for a server-side
+// kick or revocation the app would decide on.
+export function message(ws, ctx) {
+	if (presence.hooks.message(ws, ctx)) return;
+	let env = ctx.msg;
+	if (!env) { try { env = JSON.parse(Buffer.from(ctx.data).toString()); } catch { return; } }
+	if (env && env.type === 'kick' && Number.isInteger(env.code)) ws.end(env.code, 'kicked');
+}
 
 export function close(ws, ctx) {
 	let token = null;

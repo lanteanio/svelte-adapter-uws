@@ -124,6 +124,16 @@ for (const surface of surfaces) {
 			await expect.poll(() => leavesOf(watcher, 'alice'), { timeout: GRACE_MS / 2 }).toBe(1);
 		}, 30_000);
 
+		it('does not hold a member the server closed on purpose', async () => {
+			const watcher = await peer('watcher-d', ['room']);
+			for (const [token, code] of [['kicked', 4403], ['refused', 1008], ['appcode', 4000]]) {
+				const member = await peer(token, ['room']);
+				await expect.poll(() => joinsOf(watcher, token), { timeout: 3000 }).toBe(1);
+				member.send({ type: 'kick', code });
+				await expect.poll(() => leavesOf(watcher, token), { timeout: GRACE_MS / 2 }).toBe(1);
+			}
+		}, 30_000);
+
 		it('sends the leave once the window runs out without a reconnect', async () => {
 			const watcher = await peer('watcher-c', ['room']);
 			const bob = await peer('bob', ['room']);
