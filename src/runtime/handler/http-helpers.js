@@ -1,5 +1,7 @@
 import { WEBSOCKET_VERSION } from '../utils/ws-handshake.js';
 import { setImmediateTimer } from '../runtime.js';
+import { diagnosticError } from '../diagnostic.js';
+import { assert } from '../utils/assertions.js';
 
 // What a body read rejects with once the body passes its budget. The transport
 // has answered 413, or cut the response short, by then.
@@ -250,4 +252,27 @@ export function send500(res, requestId, headOnly = false, closeConnection = fals
 		if (requestId) res.writeHeader('x-request-id', requestId);
 		endText(res, 'Internal Server Error', headOnly, closeConnection);
 	});
+}
+
+/**
+ * The rejection handler at the end of a request lane's promise chain. The lane
+ * answers every failure it can inside the chain, so a rejection that gets here
+ * is an adapter defect. The connection closes if the response may still be
+ * open, so the request does not hang; `done` releases what the request holds;
+ * and the escape is recorded as an invariant violation under `category`. That
+ * logs it in production, where an unhandled rejection would end the process,
+ * and throws in tests, where it has to fail the run.
+ *
+ * @param {import('uWebSockets.js').HttpResponse} res
+ * @param {{ aborted: boolean }} state
+ * @param {string} category
+ * @param {unknown} error
+ * @param {() => void} done
+ */
+export function settleEscapedRequest(res, state, category, error, done) {
+	if (!state.aborted) {
+		try { res.cork(() => res.close()); } catch { /* the response already ended */ }
+	}
+	done();
+	assert(false, category, { error: diagnosticError(error) });
 }

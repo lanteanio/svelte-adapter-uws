@@ -1,5 +1,5 @@
 import { counters, staticCache } from './state.js';
-import { METHODS, FORBIDDEN_METHODS, send400, send405, requestDeclaresBody, sendFramingRefusal } from './http-helpers.js';
+import { METHODS, FORBIDDEN_METHODS, send400, send405, requestDeclaresBody, sendFramingRefusal, settleEscapedRequest } from './http-helpers.js';
 import { collectRequestHeaders, isFramingHeader } from '../utils/request-headers.js';
 import { acquireState, releaseState, openRequestSignal, closeRequestSignal } from './state-pool.js';
 import { resolveTransportAddress, ADMIN_PATH } from './config.js';
@@ -323,6 +323,7 @@ export function handleRequest(res, req) {
 
 	// === ASYNC PHASE: SSR ===
 	counters.inFlightCount++;
+	const done = () => { closeRequestSignal(controller); releaseState(state); requestDone(); };
 	handleSSR(res, METHOD, url, headers, remoteAddress, state, directAddress)
-		.finally(() => { closeRequestSignal(controller); releaseState(state); requestDone(); });
+		.then(done, (error) => settleEscapedRequest(res, state, 'ssr.request-escaped', error, done));
 }

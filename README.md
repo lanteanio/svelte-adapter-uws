@@ -1585,7 +1585,7 @@ The walk is O(connections) and synchronous, and is paid only by the caller, so r
 
 ### `platform.assertions`
 
-Per-category counter of framework invariant violations. The adapter ships internal hard-asserts at ~30 invariant sites (envelope build, WebSocket lifecycle, subscription bookkeeping, cross-worker IPC payloads, server-initiated request entry shape, sendCoalesced state). When one fires, the counter for that category increments and a structured `[lantean/diagnostic source=svelte-adapter-uws component=runtime.assertion ...]` line is logged.
+Per-category counter of framework invariant violations. The adapter ships internal hard-asserts at ~30 invariant sites (envelope build, WebSocket lifecycle, subscription bookkeeping, cross-worker IPC payloads, server-initiated request entry shape, sendCoalesced state, a rejection that escapes an SSR or authenticate request, which also closes that request's connection). When one fires, the counter for that category increments and a structured `[lantean/diagnostic source=svelte-adapter-uws component=runtime.assertion ...]` line is logged.
 
 Most apps will never see a non-empty entry here. A non-zero counter indicates a regression in the framework or a third-party plugin and should be reported as a GitHub issue with the category string and accompanying log context.
 

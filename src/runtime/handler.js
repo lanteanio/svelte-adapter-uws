@@ -32,7 +32,7 @@ import { DIVERGENCE_TOPIC_LIMIT, summarizeTopicSequences } from './divergence-di
 import { createConsistencyAuditor } from './auditor.js';
 import { buildConnectionAuditSnapshot } from './audit-snapshot.js';
 import { structuralResourceProbes, createResourceGrowthAuditor } from './leak-probes.js';
-import { METHODS, send400, send413, send500, endText, endBodyless, bodylessCanClose, sendHandshakeRefusal, assertResponseStatus, declaresBody, requestDeclaresBody, sendFramingRefusal } from './handler/http-helpers.js';
+import { METHODS, send400, send413, send500, endText, endBodyless, bodylessCanClose, sendHandshakeRefusal, assertResponseStatus, declaresBody, requestDeclaresBody, sendFramingRefusal, settleEscapedRequest } from './handler/http-helpers.js';
 import { webSocketHandshakeRefusal, isWebSocketUpgradeAttempt, readUwsHandshake } from './utils/ws-handshake.js';
 import { invalidRequestTarget } from './utils/request-target.js';
 import { acquireState, releaseState, openRequestSignal, closeRequestSignal } from './handler/state-pool.js';
@@ -1509,6 +1509,7 @@ if (WS_ENABLED) {
 				platform: authPlatform
 			};
 
+			const done = () => { closeRequestSignal(controller); releaseState(state); };
 			const authenticate = (span = null) => Promise.resolve()
 				.then(() => wsModule.authenticate(event))
 				.then(async (result) => {
@@ -1590,7 +1591,7 @@ if (WS_ENABLED) {
 					}
 					send500(res, authRequestId, false, close);
 				})
-				.finally(() => { closeRequestSignal(controller); releaseState(state); });
+				.then(done, (error) => settleEscapedRequest(res, state, 'authenticate.request-escaped', error, done));
 			if (tracingEnabled) {
 				traceOperation('adapter.http.websocket-authenticate', {
 					kind: 'server',
