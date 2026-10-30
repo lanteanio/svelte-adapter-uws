@@ -1220,27 +1220,28 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// names src/vite.js, which now emits it, and its message is reworded. String
 	// literals only; no frame byte is read, allocated or copied.
 	//
-	// Re-pinned for the non-reverting topic epoch fallback, reached through
-	// utils.js -> utils/epoch.js: a dropped epoch override advances a counter in
-	// a lazily allocated 65536-entry Uint32Array, and topicEpochValue answers a
-	// topic whose bucket advanced with a 32-bit integer mix of the process
-	// generation, the bucket and its counter (an FNV-1a pass over the topic
-	// name finds the bucket, only once any override was ever dropped). It runs
-	// on subscribe acks, resume compares and override installs, never on a
-	// frame path; no frame byte is read, allocated or copied, and no copy
-	// primitive entered the graph.
-	//
-	// Re-pinned for the text-frame rule: utils/text-frame.js joins the graph
-	// through utils/delivery-authorization.js, whose sends now call its
-	// sendFrame(ws, payload, binary, compress) - the socket's own send, or
-	// the transport send under the application's text-frame guard - with the
-	// same arguments, copying nothing (the gate's sink model counts it as the
-	// ws sink, tested by its own mutants). utils/topic.js's esc also refuses an
-	// unpaired surrogate in a name: one comparison per character in its
-	// existing scan and a cold throw. The guard's own isWellFormed/isUtf8
-	// checks run only on the application's raw send and publish, never on an
-	// adapter frame; no frame byte is read, allocated or copied on the
-	// adapter's paths, and no copy primitive entered.
+	// Re-pinned on a seal that was already stale at b3b8584 (every digest
+	// here is computed under this file's current rules): that tree digests
+	// to f8d920f0..., not the 872a167e... above it. Measured against the
+	// 77737b7 tree, the earlier drift in this graph is utils/epoch.js and
+	// utils/pressure.js. Two changes since then move it, each measured alone
+	// on the b3b8584 tree: the epoch fallback (to f1d543d8...) and the
+	// text-frame rule (to 2b646b19...); together they give the value below.
+	// The epoch fallback, through utils.js -> utils/epoch.js: a dropped epoch
+	// override advances a counter in a lazily allocated 65536-entry
+	// Uint32Array, and topicEpochValue answers a topic whose bucket advanced
+	// with a 32-bit mix of the process generation, the bucket and its counter
+	// (an FNV-1a pass over the topic name, only once an override was ever
+	// dropped). Subscribe acks, resume compares and override installs; never
+	// a frame path.
+	// The text-frame rule adds utils/text-frame.js to the graph through
+	// utils/delivery-authorization.js: its sends call sendFrame(ws, payload,
+	// binary, compress), which hands the same arguments to the socket's own
+	// send (the transport send past the application's guard), and esc in
+	// utils/topic.js refuses an unpaired surrogate with one comparison per
+	// character in its existing scan. The guard's isWellFormed/isUtf8 checks
+	// run only on the application's raw send and publish; no frame byte is
+	// read, allocated or copied on an adapter path.
 	ingress: 'd310bb6734b5baa4636d986e725b478ebd70956154b4ffb868d18e9c86042e24',
 	// Re-pinned after review of the publishWireBatch stamping-loop change: the
 	// drift is three scalar locals (a running highest seq and message/byte
@@ -2383,27 +2384,29 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// platform.js hands it clearTimer. Timer bookkeeping only; no frame byte is
 	// read, allocated or copied.
 	//
-	// Re-pinned for the non-reverting topic epoch fallback, reached through
-	// utils.js -> utils/epoch.js: a dropped epoch override advances a counter in
-	// a lazily allocated 65536-entry Uint32Array, and topicEpochValue answers a
-	// topic whose bucket advanced with a 32-bit integer mix of the process
-	// generation, the bucket and its counter (an FNV-1a pass over the topic
-	// name finds the bucket, only once any override was ever dropped). It runs
-	// on subscribe acks, resume compares and override installs, never on a
-	// frame path; no frame byte is read, allocated or copied, and no copy
-	// primitive entered the graph.
-	//
-	// Re-pinned for the text-frame rule: utils/text-frame.js joins the graph
-	// through utils/delivery-authorization.js, whose sends now call its
-	// sendFrame(ws, payload, binary, compress) - the socket's own send, or
-	// the transport send under the application's text-frame guard - with the
-	// same arguments, copying nothing (the gate's sink model counts it as the
-	// ws sink, tested by its own mutants). utils/topic.js's esc also refuses an
-	// unpaired surrogate in a name: one comparison per character in its
-	// existing scan and a cold throw. The guard's own isWellFormed/isUtf8
-	// checks run only on the application's raw send and publish, never on an
-	// adapter frame; no frame byte is read, allocated or copied on the
-	// adapter's paths, and no copy primitive entered.
+	// Re-pinned on a seal that was already stale at b3b8584 (every digest
+	// here is computed under this file's current rules): that tree digests
+	// to 60ede4ba..., not the 0395f61a... above it. Measured against the
+	// 77737b7 tree, the earlier drift in this graph is handler/platform.js,
+	// handler/pressure-metrics.js, handler/state.js, utils/epoch.js and
+	// utils/pressure.js. Two changes since then move it, each measured alone
+	// on the b3b8584 tree: the epoch fallback (to ec5c1bd3...) and the
+	// text-frame rule (to 2740fdab...); together they give the value below.
+	// The epoch fallback, through utils.js -> utils/epoch.js: a dropped epoch
+	// override advances a counter in a lazily allocated 65536-entry
+	// Uint32Array, and topicEpochValue answers a topic whose bucket advanced
+	// with a 32-bit mix of the process generation, the bucket and its counter
+	// (an FNV-1a pass over the topic name, only once an override was ever
+	// dropped). Subscribe acks, resume compares and override installs; never
+	// a frame path.
+	// The text-frame rule adds utils/text-frame.js to the graph through
+	// utils/delivery-authorization.js: its sends call sendFrame(ws, payload,
+	// binary, compress), which hands the same arguments to the socket's own
+	// send (the transport send past the application's guard), and esc in
+	// utils/topic.js refuses an unpaired surrogate with one comparison per
+	// character in its existing scan. The guard's isWellFormed/isUtf8 checks
+	// run only on the application's raw send and publish; no frame byte is
+	// read, allocated or copied on an adapter path.
 	platform: 'e8802dc7c748ed7a9f87a1c262151fbff0488bea2706f7f2e61dffab017f7902',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
@@ -2872,27 +2875,29 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// names src/vite.js, which now emits it, and its message is reworded. String
 	// literals only; no frame byte is read, allocated or copied.
 	//
-	// Re-pinned for the non-reverting topic epoch fallback, reached through
-	// utils.js -> utils/epoch.js: a dropped epoch override advances a counter in
-	// a lazily allocated 65536-entry Uint32Array, and topicEpochValue answers a
-	// topic whose bucket advanced with a 32-bit integer mix of the process
-	// generation, the bucket and its counter (an FNV-1a pass over the topic
-	// name finds the bucket, only once any override was ever dropped). It runs
-	// on subscribe acks, resume compares and override installs, never on a
-	// frame path; no frame byte is read, allocated or copied, and no copy
-	// primitive entered the graph.
-	//
-	// Re-pinned for the text-frame rule: utils/text-frame.js joins the graph
-	// through utils/delivery-authorization.js, whose sends now call its
-	// sendFrame(ws, payload, binary, compress) - the socket's own send, or
-	// the transport send under the application's text-frame guard - with the
-	// same arguments, copying nothing (the gate's sink model counts it as the
-	// ws sink, tested by its own mutants). utils/topic.js's esc also refuses an
-	// unpaired surrogate in a name: one comparison per character in its
-	// existing scan and a cold throw. The guard's own isWellFormed/isUtf8
-	// checks run only on the application's raw send and publish, never on an
-	// adapter frame; no frame byte is read, allocated or copied on the
-	// adapter's paths, and no copy primitive entered.
+	// Re-pinned on a seal that was already stale at b3b8584 (every digest
+	// here is computed under this file's current rules): that tree digests
+	// to beed9ec8..., not the c645708a... above it. Measured against the
+	// 77737b7 tree, the earlier drift in this graph is handler/state.js,
+	// utils/epoch.js and utils/pressure.js. Two changes since then move it,
+	// each measured alone on the b3b8584 tree: the epoch fallback (to
+	// 11002723...) and the text-frame rule (to 6e5c61d3...); together they
+	// give the value below.
+	// The epoch fallback, through utils.js -> utils/epoch.js: a dropped epoch
+	// override advances a counter in a lazily allocated 65536-entry
+	// Uint32Array, and topicEpochValue answers a topic whose bucket advanced
+	// with a 32-bit mix of the process generation, the bucket and its counter
+	// (an FNV-1a pass over the topic name, only once an override was ever
+	// dropped). Subscribe acks, resume compares and override installs; never
+	// a frame path.
+	// The text-frame rule adds utils/text-frame.js to the graph through
+	// utils/delivery-authorization.js: its sends call sendFrame(ws, payload,
+	// binary, compress), which hands the same arguments to the socket's own
+	// send (the transport send past the application's guard), and esc in
+	// utils/topic.js refuses an unpaired surrogate with one comparison per
+	// character in its existing scan. The guard's isWellFormed/isUtf8 checks
+	// run only on the application's raw send and publish; no frame byte is
+	// read, allocated or copied on an adapter path.
 	'wire-fanout': '0ab1d0f79be0aa2b764d97544192fe824cec883219ea70ec06ba72044da71e52',
 	// Re-pinned for the replenish backlog report, whose drift is this graph's
 	// own root module: requestNFrame's optional `queued` serialization arm (a
@@ -2965,27 +2970,21 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// names src/vite.js, which now emits it, and its message is reworded. String
 	// literals only; no frame byte is read, allocated or copied.
 	//
-	// Re-pinned for the non-reverting topic epoch fallback, reached through
-	// utils.js -> utils/epoch.js: a dropped epoch override advances a counter in
-	// a lazily allocated 65536-entry Uint32Array, and topicEpochValue answers a
-	// topic whose bucket advanced with a 32-bit integer mix of the process
-	// generation, the bucket and its counter (an FNV-1a pass over the topic
-	// name finds the bucket, only once any override was ever dropped). It runs
-	// on subscribe acks, resume compares and override installs, never on a
-	// frame path; no frame byte is read, allocated or copied, and no copy
-	// primitive entered the graph.
-	//
-	// Re-pinned for the text-frame rule: utils/text-frame.js joins the graph
-	// through utils/delivery-authorization.js, whose sends now call its
-	// sendFrame(ws, payload, binary, compress) - the socket's own send, or
-	// the transport send under the application's text-frame guard - with the
-	// same arguments, copying nothing (the gate's sink model counts it as the
-	// ws sink, tested by its own mutants). utils/topic.js's esc also refuses an
-	// unpaired surrogate in a name: one comparison per character in its
-	// existing scan and a cold throw. The guard's own isWellFormed/isUtf8
-	// checks run only on the application's raw send and publish, never on an
-	// adapter frame; no frame byte is read, allocated or copied on the
-	// adapter's paths, and no copy primitive entered.
+	// Re-pinned on a seal that was already stale at b3b8584 (every digest
+	// here is computed under this file's current rules): that tree digests
+	// to 5041f3b7..., not the db103d52... above it, and so does the 77737b7
+	// tree, so the drift predates every source change since that pin. This
+	// graph does not reach utils/epoch.js (adding the epoch fallback leaves
+	// 5041f3b7...). The one change that moves it is the text-frame rule (to
+	// the value below).
+	// The text-frame rule adds utils/text-frame.js to the graph through
+	// utils/delivery-authorization.js: its sends call sendFrame(ws, payload,
+	// binary, compress), which hands the same arguments to the socket's own
+	// send (the transport send past the application's guard), and esc in
+	// utils/topic.js refuses an unpaired surrogate with one comparison per
+	// character in its existing scan. The guard's isWellFormed/isUtf8 checks
+	// run only on the application's raw send and publish; no frame byte is
+	// read, allocated or copied on an adapter path.
 	'delivery-authorization': '276db2af3ee5bd079435e34f08ba15776e16d3cb41fb0f9f4a451789a21912a9',
 });
 /**

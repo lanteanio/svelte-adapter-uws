@@ -209,7 +209,7 @@ export function createReplay(options = {}) {
 		let l = n >>> 16, r = n & 0xffff;
 		for (let i = 0; i < 4; i++) {
 			const k = roundKeys[i];
-			const f = (Math.imul(r ^ k, 0x45d9f3b) ^ (k >>> 16)) >>> 16;
+			const f = (Math.imul(r ^ k, 0x45d9f3b) >>> 16) ^ (k >>> 16);
 			const next = l ^ (f & 0xffff);
 			l = r;
 			r = next;
