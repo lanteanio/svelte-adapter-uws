@@ -49,9 +49,11 @@ import { readPluginOptions, assertBooleanOption, assertStringArrayOption, assert
  * ones a reload, a navigation, a network drop or a server restart produce, as
  * opposed to a close someone decided on. 1000 normal and page-cache close,
  * 1001 going away, 1005 no code (a plain client close), 1006 abnormal (no
- * close frame), 1012 service restart, 1014 bad gateway.
+ * close frame), 1011 internal error (a fault such as a throwing message hook
+ * or a failed connection setup, after which the client reconnects at once),
+ * 1012 service restart, 1014 bad gateway.
  */
-const GRACE_CLOSE_CODES = new Set([1000, 1001, 1005, 1006, 1012, 1014]);
+const GRACE_CLOSE_CODES = new Set([1000, 1001, 1005, 1006, 1011, 1012, 1014]);
 
 /** The keys createPresence reads; anything else draws one unknown-key warning. */
 const PRESENCE_OPTION_KEYS = new Set([
@@ -991,7 +993,8 @@ export function createPresence(options = {}) {
 
 		existing.count--;
 		if (existing.count <= 0) {
-			if (graceful && graceMs > 0 && entry.matchable && makeRoomToHold()) {
+			if (graceful && graceMs > 0 && entry.matchable) {
+				makeRoomToHold();
 				// Keep the member in the roster - snapshots, heartbeats, list()
 				// and count() still show it - and send its leave only if no
 				// connection with the same key joins before the timer.
@@ -1055,13 +1058,12 @@ export function createPresence(options = {}) {
 
 	/**
 	 * Free a slot for one more held member under `maxConnections`, by sending
-	 * the oldest holds' leaves early. False when live connections alone fill
-	 * the cap, in which case the member leaves at once instead of being held.
-	 * @returns {boolean}
+	 * the oldest holds' leaves early. The closing connection has already left
+	 * `wsTopics` (see leaveAll), and every other live connection fits under the
+	 * cap, so evicting holds always frees a slot.
 	 */
 	function makeRoomToHold() {
 		while (heldMembers.size > 0 && wsTopics.size + heldMembers.size >= maxConnections) evictOldestHeld();
-		return wsTopics.size + heldMembers.size < maxConnections;
 	}
 
 	/**
@@ -1090,10 +1092,13 @@ export function createPresence(options = {}) {
 		capturePlatform(platform);
 		const connTopics = wsTopics.get(ws);
 		if (connTopics) {
+			// Out of the live set first: a closing connection must not count
+			// against the cap its own held members are measured by, or the
+			// first of its topics would leave at once and the last be held.
+			wsTopics.delete(ws);
 			for (const [topic] of connTopics) {
 				leaveTopic(ws, topic, connTopics, platform, graceful);
 			}
-			wsTopics.delete(ws);
 		}
 
 		// Release any sync-observer subscriptions held by this socket. leave()

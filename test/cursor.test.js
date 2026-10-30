@@ -1935,7 +1935,9 @@ describe('cursor plugin - viewport culling', () => {
 		const inert = () => warn.mock.calls.map((call) => String(call[0])).filter((l) => l.includes('maxMovers has no effect')).length;
 		fresh({ topicThrottle: 0 });
 		fresh({ maxMovers: 8 });
-		expect(inert(), 'no explicit maxMovers, or a tick to bound').toBe(0);
+		fresh({ topicThrottle: 0, maxMovers: null });
+		fresh({ topicThrottle: 0, maxMovers: Infinity });
+		expect(inert(), 'no finite maxMovers, or a tick to bound').toBe(0);
 		fresh({ topicThrottle: 0, maxMovers: 8 });
 		fresh({ topicThrottle: 0, maxMovers: 8 });
 		expect(inert()).toBe(1);

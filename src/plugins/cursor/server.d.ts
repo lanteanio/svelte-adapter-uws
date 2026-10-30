@@ -81,7 +81,8 @@ export interface CursorOptions<UserData = unknown, UserInfo = unknown> {
 	 * following ticks, so each still arrives, a few ticks later. Count them
 	 * with `stats().moversDeferred`. `Infinity` removes the bound. With
 	 * `topicThrottle: 0` there is no tick and the bound does not apply; an
-	 * explicit `maxMovers` there draws a one-time warning.
+	 * explicit finite `maxMovers` there draws a one-time warning (`null` and
+	 * `Infinity` do not).
 	 * Backpressure and viewport culling never switch on by themselves; they
 	 * stay opt-in.
 	 *

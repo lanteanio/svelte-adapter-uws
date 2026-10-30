@@ -175,7 +175,8 @@ export interface PresenceOptions<UserData = unknown, Selected extends Record<str
 	 *
 	 * Grace applies only to a close that reaches `hooks.close` with a code a
 	 * reload, a navigation, a network drop or a server restart produces: 1000,
-	 * 1001, 1005 (no code), 1006 (no close frame), 1012 or 1014. Any other code
+	 * 1001, 1005 (no code), 1006 (no close frame), 1011 (a server fault such
+	 * as a throwing hook), 1012 or 1014. Any other code
 	 * leaves at once - the client's 4410 (`close({ leave: true })`), a policy or
 	 * auth refusal such as 1008, 4401 or 4403, and every other code the server
 	 * or the app chose - so a revoked or kicked user does not linger. An explicit

@@ -114,7 +114,7 @@ describe('presence grace window', () => {
 		});
 	}
 
-	for (const code of [1000, 1001, 1005, 1006, 1012, 1014]) {
+	for (const code of [1000, 1001, 1005, 1006, 1011, 1012, 1014]) {
 		it('holds after close code ' + code, () => {
 			const { presence, platform, join, drop } = setup();
 			const a = join('u1');
@@ -172,7 +172,7 @@ describe('presence grace and the connection cap', () => {
 		expect(live).toHaveLength(2);
 	});
 
-	it('leaves at once when live connections alone fill the cap', () => {
+	it('gives a held slot to a new connection before touching a live one', () => {
 		const { presence, platform, join, drop } = setup({ maxConnections: 2, grace: 60_000 });
 		const a = join('a');
 		join('b');
@@ -187,5 +187,18 @@ describe('presence grace and the connection cap', () => {
 		vi.advanceTimersByTime(20);
 		expect(leavesOf(platform, 'a')).toBe(1);
 		expect(leavesOf(platform, 'b')).toBe(0);
+	});
+
+	it('holds a multi-topic connection within the cap, sending the oldest hold early', () => {
+		const { presence, platform } = setup({ maxConnections: 5, grace: 60_000 });
+		const ws = mockWs({ id: 'u1', name: 'n' });
+		const topics = ['t1', 't2', 't3', 't4', 't5', 't6'];
+		for (const topic of topics) presence.hooks.subscribe(ws, topic, { platform });
+		vi.advanceTimersByTime(20);
+		presence.hooks.close(ws, { platform, code: 1006, leave: false });
+		vi.advanceTimersByTime(20);
+		const left = topics.filter((topic) => platform.published.some((e) => e.event === 'diff' && e.topic === '__presence:' + topic && 'u1' in e.data.leaves));
+		expect(left, 'only the oldest hold gave way').toEqual(['t1']);
+		expect(topics.map((topic) => presence.count(topic))).toEqual([0, 1, 1, 1, 1, 1]);
 	});
 });

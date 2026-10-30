@@ -493,7 +493,9 @@ export function createCursor(options = {}) {
 	if (maxMovers !== Infinity && (!Number.isInteger(maxMovers) || maxMovers < 1)) {
 		throw new Error('cursor: maxMovers must be a positive integer or Infinity');
 	}
-	if (options.maxMovers !== undefined && topicThrottleMs === 0 && !maxMoversInertWarned) {
+	// null was read as not set above, and Infinity asks for no bound, which is
+	// what topicThrottle: 0 already gives; only a finite bound is inert here.
+	if (options.maxMovers !== undefined && maxMovers !== Infinity && topicThrottleMs === 0 && !maxMoversInertWarned) {
 		maxMoversInertWarned = true;
 		console.warn(
 			'[svelte-adapter-uws] cursor: maxMovers has no effect with topicThrottle: 0, because the bound ' +
