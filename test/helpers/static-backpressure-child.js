@@ -10,6 +10,9 @@ process.on('message', async ({ id, op }) => {
 	if (op === 'memory') {
 		globalThis.gc();
 		process.send({ id, rss: process.memoryUsage().rss });
+	} else if (op === 'inflight') {
+		const { counters, requestSignals } = await import(pathToFileURL(path.join(build, 'handler/state.js')).href);
+		process.send({ id, inFlight: counters.inFlightCount, signals: requestSignals.size });
 	} else if (op === 'stop') {
 		await handler.shutdown();
 		handler.forceCloseApp();

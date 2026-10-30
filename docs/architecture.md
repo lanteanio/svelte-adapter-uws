@@ -396,6 +396,20 @@ pins synchronous responses, waiting routes, and the Linux large-static case;
 `test/static-backpressure-real.test.js` pins bounded memory and complete delivery
 for slow clients without pipelining.
 
+A complete SSR body over 64 KiB, the single chunk of an endpoint that serves a
+buffer it holds, takes the same `tryEnd` path when its answer keeps the
+connection: the unsent part stays in that buffer and the request stays in
+flight until the body is out or the client is gone, so the pipelining position
+above applies to it as well. An answer that closes the connection behind an
+unread request body is written with `end()`, the only call that carries the
+close, and so copies its unsent remainder. A `Response` built from a buffer is
+copied once per request by the Fetch layer itself; the per-connection saving is
+for a body stream that hands over the application's own buffer.
+`test/ssr-large-body-backpressure-real.test.js` pins complete delivery to paused
+readers on the credentialed, POST and declared-length anonymous lanes, and on
+Linux the release of an abandoned request and bounded memory for eight paused
+readers.
+
 The native close flag is not a request-dispatch boundary on its own. With
 uWebSockets.js 20.69, a response ended with `end(body, true)` inside the native
 read has its close flag reset when the parser dispatches the next request from

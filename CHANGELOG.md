@@ -82,6 +82,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A slow reader of a large single-chunk SSR body no longer holds a native copy of the unsent part. A body over 64 KiB whose answer keeps the connection is written by `tryEnd` from the application's buffer as the socket drains, so an endpoint that streams one cached buffer to many paused clients keeps one copy, and the request counts as in flight until its body is out. An answer that closes the connection still copies, and HTTP/1.1 pipelining behind such a body closes the connection, as for large static files.
+
 - The `authenticate` hook's `event.request.signal` aborts when the client disconnects before the request body has arrived in full, in production and under Vite, and in production when shutdown stops waiting, as an SSR request's signal does. A disconnect also cancels the read of a `Response` body the hook returned, which used to run until the body ended.
 
 - A complete answer to a pipelined request is no longer lost when a later request in the same read has its streamed SSR response fail after the headers went out. uWS corks every answer of one read together, and the failure's inline `close()` discarded the cork. The writer now closes at the next check phase, once the cork went to the socket, so the earlier answers and the failed answer's prefix go out first; the missing terminating chunk still marks that answer as truncated.

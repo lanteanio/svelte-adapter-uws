@@ -813,6 +813,74 @@ function writeHeaders(res, response) {
 	}
 }
 
+// A complete body past this size that the socket does not take at once stays
+// in its own buffer while the socket drains: each tryEnd writes from the
+// connection's offset into it. res.end() would copy the unsent remainder into
+// a per-connection native buffer, one copy per slow reader of a body the
+// application may share between requests. An answer that closes the
+// connection keeps res.end(), which is the only call that can carry the close.
+const SSR_BACKPRESSURE_THRESHOLD = 64 * 1024;
+
+/**
+ * Write the head and as much of a large complete body as the socket takes.
+ *
+ * @param {import('uWebSockets.js').HttpResponse} res
+ * @param {Response} response
+ * @param {Uint8Array} body
+ * @param {string} encoding
+ * @returns {boolean} whether the whole body went out
+ */
+function startBoundedBody(res, response, body, encoding) {
+	let finished = false;
+	res.cork(() => {
+		writeHeaders(res, response);
+		if (encoding) {
+			res.writeHeader('content-encoding', encoding);
+			res.writeHeader('vary', 'Accept-Encoding');
+		}
+		finished = res.tryEnd(body, body.byteLength)[1];
+	});
+	return finished;
+}
+
+/**
+ * Finish a body whose first tryEnd left part of it unsent. The request stays
+ * in flight until the body is out or the client is gone, so its state is still
+ * its own when the abort callback fires; a client that stops reading is closed
+ * by uWS's idle timeout, which fires that callback.
+ *
+ * @param {import('uWebSockets.js').HttpResponse} res
+ * @param {Uint8Array} body
+ * @param {{ aborted: boolean, cancelResponse?: (() => void) | null }} state
+ * @returns {Promise<void>}
+ */
+function endBoundedBody(res, body, state) {
+	if (state.aborted) return Promise.resolve();
+	return new Promise((resolve) => {
+		const total = body.byteLength;
+		const previous = state.cancelResponse ?? null;
+		let open = true;
+		const settle = () => {
+			if (!open) return;
+			open = false;
+			if (state.cancelResponse === stop) state.cancelResponse = previous;
+			resolve();
+		};
+		const stop = () => { previous?.(); settle(); };
+		state.cancelResponse = stop;
+		res.onWritable((offset) => {
+			if (!open) return true;
+			let ok = false;
+			res.cork(() => {
+				const [written, done] = res.tryEnd(body.subarray(offset), total);
+				ok = written;
+				if (done) settle();
+			});
+			return ok;
+		});
+	});
+}
+
 /**
  * Close a response whose body failed after bytes went out, once the native
  * read in progress is over. uWS corks the answers of one read together, and a
@@ -965,14 +1033,21 @@ async function writeResponse(res, response, state, acceptEncoding, headOnly = fa
 					}
 				}
 				state.responseStarted = true;
-				res.cork(() => {
-					writeHeaders(res, response);
-					if (encoding) {
-						res.writeHeader('content-encoding', encoding);
-						res.writeHeader('vary', 'Accept-Encoding');
-					}
-					res.end(body, close);
-				});
+				// A large body that keeps the connection goes out by tryEnd, which
+				// writes what the socket takes now and leaves the rest in `body`,
+				// not in a per-connection native copy (see endBoundedBody).
+				if (close !== false || body.byteLength <= SSR_BACKPRESSURE_THRESHOLD) {
+					res.cork(() => {
+						writeHeaders(res, response);
+						if (encoding) {
+							res.writeHeader('content-encoding', encoding);
+							res.writeHeader('vary', 'Accept-Encoding');
+						}
+						res.end(body, close);
+					});
+				} else if (!startBoundedBody(res, response, body, encoding)) {
+					await endBoundedBody(res, body, state);
+				}
 			}
 			return;
 		}
