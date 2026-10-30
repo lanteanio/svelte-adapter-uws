@@ -80,6 +80,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The `authenticate` hook's `event.request.signal` aborts when the client disconnects before the request body has arrived in full, in production and under Vite, and in production when shutdown stops waiting, as an SSR request's signal does. A disconnect also cancels the read of a `Response` body the hook returned, which used to run until the body ended.
+
 - A complete answer to a pipelined request is no longer lost when a later request in the same read has its streamed SSR response fail after the headers went out. uWS corks every answer of one read together, and the failure's inline `close()` discarded the cork. The writer now closes at the next check phase, once the cork went to the socket, so the earlier answers and the failed answer's prefix go out first; the missing terminating chunk still marks that answer as truncated.
 
 - A request pipelined behind a refusal for ambiguous framing (a repeated `Content-Length`, an empty or non-chunked `Transfer-Encoding`) is no longer parsed and served. uWS cleared the refusal's close flag when it dispatched the next request from the same read, so the connection stayed open behind the 400. The refusal now waits for the check phase, and a further request in that read closes the connection before it is dispatched. A refused request with nothing behind it still answers 400 and closes. This covers the SSR, authenticate, admin, handshake and built-asset doors, and `createTestServer`.

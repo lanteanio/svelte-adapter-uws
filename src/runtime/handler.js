@@ -35,7 +35,7 @@ import { structuralResourceProbes, createResourceGrowthAuditor } from './leak-pr
 import { METHODS, send400, send413, send500, endText, endBodyless, bodylessCanClose, sendHandshakeRefusal, assertResponseStatus, declaresBody, requestDeclaresBody, sendFramingRefusal } from './handler/http-helpers.js';
 import { webSocketHandshakeRefusal, isWebSocketUpgradeAttempt, readUwsHandshake } from './utils/ws-handshake.js';
 import { invalidRequestTarget } from './utils/request-target.js';
-import { acquireState, releaseState } from './handler/state-pool.js';
+import { acquireState, releaseState, openRequestSignal, closeRequestSignal } from './handler/state-pool.js';
 import { ENVELOPE_CACHE_MAX, envelopePrefix } from './handler/envelope-cache.js';
 import { batchRelay } from './handler/relay.js';
 import { readHlc } from './handler/hlc.js';
@@ -143,6 +143,7 @@ if (setSubscriptionAccountingHook(adjustTotalSubscriptions)) {
 }
 import { platform } from './handler/platform.js';
 import { readBody, handleSSR, answerBody } from './handler/ssr.js';
+import { readResponseBytes } from './handler/response-body.js';
 import { requestDone, isDraining, lifecycleState } from './handler/lifecycle.js';
 // The lifecycle module's whole public surface, re-exported here because
 // handler.js is the module the built runtime imports: a caller reaching into
@@ -1440,10 +1441,21 @@ if (WS_ENABLED) {
 				return;
 			}
 
+			// The hook's `request.signal` aborts as the SSR lane's does: when the
+			// client goes away before its request body has arrived in full, and
+			// when shutdown stops waiting. A disconnect also cancels the read of
+			// a Response body the hook returned.
 			const state = acquireState();
-			res.onAborted(() => { state.aborted = true; state.body?.fail(); });
+			const controller = openRequestSignal();
+			res.onAborted(() => {
+				state.aborted = true;
+				state.body?.fail();
+				state.cancelResponse?.();
+				if (!state.bodyReceived) controller.abort();
+			});
 
 			const body = carriesBody ? readBody(res, authBodyLimit, state, contentLength) : undefined;
+			if (!carriesBody) state.bodyReceived = true;
 
 			// A base origin that satisfied the protocol and port checks can still
 			// build a URL the WHATWG parser refuses, and a header value the
@@ -1459,6 +1471,7 @@ if (WS_ENABLED) {
 					method,
 					headers: authHeaders,
 					body,
+					signal: controller.signal,
 					// @ts-expect-error
 					duplex: 'half'
 				});
@@ -1468,6 +1481,7 @@ if (WS_ENABLED) {
 				// today; the guard is what keeps that a 400 if this ever moves.
 				cookies = createCookies(authHeaders['cookie'], request.url);
 			} catch {
+				closeRequestSignal(controller);
 				const close = answerBody(state);
 				if (close === false) {
 					send400(res, false, false);
@@ -1518,7 +1532,7 @@ if (WS_ENABLED) {
 						assertResponseStatus(result.status);
 						// User returned a full Response - honour it, but merge any
 						// cookies set via cookies.set() so both APIs work together.
-						const buf = result.body ? Buffer.from(await result.arrayBuffer()) : null;
+						const buf = result.body ? await readResponseBytes(result.body, state) : null;
 						if (state.aborted) return;
 						let close = state.body ? state.body.answer(buf !== null || bodylessCanClose(result.status, responseContentLength(result.headers))) : false;
 						if (close !== false) {
@@ -1576,7 +1590,7 @@ if (WS_ENABLED) {
 					}
 					send500(res, authRequestId, false, close);
 				})
-				.finally(() => { releaseState(state); });
+				.finally(() => { closeRequestSignal(controller); releaseState(state); });
 			if (tracingEnabled) {
 				traceOperation('adapter.http.websocket-authenticate', {
 					kind: 'server',

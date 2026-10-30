@@ -10,3 +10,38 @@ export function responseChunkBytes(value) {
 	if (ArrayBuffer.isView(value)) return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
 	throw new TypeError('Response body chunks must be strings, ArrayBuffers or ArrayBuffer views');
 }
+
+/**
+ * Read a Response body to its bytes, as `arrayBuffer()` does, but stoppable:
+ * while the read runs, `holder.cancelResponse` cancels it, which ends the read
+ * with the bytes so far. A caller that cancels on a client abort checks for the
+ * abort itself before writing anything.
+ *
+ * @param {ReadableStream<unknown>} body
+ * @param {{ cancelResponse?: (() => void) | null }} holder
+ * @returns {Promise<Buffer>}
+ */
+export async function readResponseBytes(body, holder) {
+	const reader = body.getReader();
+	const cancel = () => { reader.cancel().catch(() => {}); };
+	holder.cancelResponse = cancel;
+	/** @type {Uint8Array[]} */
+	const chunks = [];
+	let total = 0;
+	try {
+		for (;;) {
+			const { done, value } = await reader.read();
+			if (done) break;
+			const bytes = responseChunkBytes(value);
+			chunks.push(bytes);
+			total += bytes.byteLength;
+		}
+	} catch (error) {
+		reader.cancel(error).catch(() => {});
+		throw error;
+	} finally {
+		if (holder.cancelResponse === cancel) holder.cancelResponse = null;
+		reader.releaseLock();
+	}
+	return Buffer.concat(chunks, total);
+}
