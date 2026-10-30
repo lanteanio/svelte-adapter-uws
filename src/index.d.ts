@@ -4586,8 +4586,8 @@ export interface Platform {
 	 * differs from it by the wall-clock drift or steps since that moment. Each
 	 * worker thread anchors when it loads, so a worker started later (a
 	 * respawn) can sit off its siblings by that drift: compare readings within
-	 * one worker only. A controlled runtime (`createTestServer` with an
-	 * injected clock, the simulator) returns its own clock's values.
+	 * one worker only. Under a controlled clock, such as the simulator's
+	 * virtual time, it returns that clock's values instead.
 	 */
 	monotonic(): number;
 

@@ -102,6 +102,8 @@ worker plus the monotonic time elapsed since, so it is epoch-scale like `now()`
 and differs from it only by the wall-clock drift since that moment. An adapter
 that declares the member returns the same scale, never milliseconds since its
 own start; durations are still the difference of two reads in one worker.
+Under a controlled clock, such as the simulator's virtual time, `monotonic()`
+returns that clock's values instead.
 
 A wrapper that relays a `publishWireBatch` call to other instances calls the
 source method with its own receiver and passes `onCommit` in the options. The
