@@ -89,4 +89,48 @@ describeUWS.each([
 		await new Promise((r) => setTimeout(r, 200));
 		expect(grants()).toBe(2);
 	}, 30000);
+
+	it('releases a send the bundled client queued behind the refused window', async () => {
+		const url = await boot();
+		/** @type {WebSocket | null} */
+		let socket = null;
+		const raw = [];
+		// The bundled client, on a real socket the test can pause.
+		class TestSocket extends WebSocket {
+			constructor(target) {
+				super(target);
+				socket = this;
+				this.on('message', (data, binary) => { if (!binary) raw.push(data.toString()); });
+			}
+		}
+		const previous = { WebSocket: globalThis.WebSocket, window: globalThis.window };
+		globalThis.WebSocket = /** @type {any} */ (TestSocket);
+		const parsed = new URL(url);
+		globalThis.window = /** @type {any} */ ({ location: { protocol: 'http:', host: parsed.host } });
+		teardown.push(() => { globalThis.WebSocket = previous.WebSocket; globalThis.window = previous.window; });
+		const client = await import('../src/client.js?lease-regrant-' + Date.now());
+		const conn = client.connect({ path: parsed.pathname, reconnectInterval: 60000 });
+		teardown.push(() => conn.close?.());
+		const window = () => raw.filter((f) => f.includes('"type":"lease"')).length;
+		expect(await until(() => window() >= 1 && socket !== null), 'the hello window arrives').toBe(true);
+		// Stop reading and push the server past maxBackpressure, then spend the
+		// window one flow-controlled send at a time: the low-water replenish is
+		// answered while the buffer is full, and the last send has to queue.
+		socket.pause();
+		socket.send(JSON.stringify({ type: 'fill-buffer' }));
+		await new Promise((r) => setTimeout(r, 100));
+		const unsubscribe = [];
+		const topics = [];
+		for (let i = 0; i <= 256; i++) {
+			const topic = 'lease:held:' + i;
+			topics.push(topic);
+			unsubscribe.push(conn.on(topic).subscribe(() => {}));
+			await new Promise((r) => setTimeout(r, 1));
+		}
+		teardown.push(() => { for (const u of unsubscribe) u(); });
+		socket.resume();
+		const last = topics[topics.length - 1];
+		expect(await until(() => raw.some((f) => f.includes('"subscribed"') && f.includes('"' + last + '"')), 10000),
+			'the queued subscribe goes out once the re-sent window arrives').toBe(true);
+	}, 60000);
 });

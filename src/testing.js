@@ -908,9 +908,19 @@ export async function createTestServer(options = {}) {
 		return deliveryAuthorization.send(ws, payload, false, false, null, cache);
 	}
 
-	/** As production's sendLeaseGrant: a refused window is re-sent on drain. */
+	/**
+	 * As production's sendLeaseGrant: a window refused past the backpressure
+	 * limit is re-sent on drain. sendControlT also answers 2 for a connection it
+	 * cut over its control budget or that is gone, which production reports as
+	 * CONTROL_GONE and never re-grants, so those are told apart here.
+	 */
 	function sendLeaseGrantT(ws, slot) {
-		slot.regrant = sendControlT(ws, leaseGrantFrame(DEFAULT_GRANT.requestCount, DEFAULT_GRANT.ttlMs)) === 2 && chaos.scenario === null;
+		const result = sendControlT(ws, leaseGrantFrame(DEFAULT_GRANT.requestCount, DEFAULT_GRANT.ttlMs));
+		let gone = !wsConnections.has(ws);
+		if (!gone) {
+			try { gone = ws.getUserData()[WS_CONTROL_BUDGET] === null; } catch { gone = true; }
+		}
+		slot.regrant = result === 2 && !gone && chaos.scenario === null;
 	}
 
 	/**
