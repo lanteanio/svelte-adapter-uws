@@ -196,7 +196,10 @@ configurations that would silently claim a global order it cannot provide.
 
 Each process still owns its local listener, workers, and connections. An
 extensions bus or an application-provided equivalent owns cross-instance
-fan-out. Distributed presence, replay, rate limits, locks, and leaders require
+fan-out. `platform.processId`, a non-secret id every worker of one process
+shares and a restart replaces, lets that bus drop the messages its own process
+published, so the in-process relay keeps serving sibling workers when the bus
+is unavailable. Distributed presence, replay, rate limits, locks, and leaders require
 the matching extension primitive; enabling a bus does not make unrelated
 in-memory state distributed.
 

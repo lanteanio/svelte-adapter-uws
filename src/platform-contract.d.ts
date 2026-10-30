@@ -29,6 +29,7 @@ export declare const PLATFORM_MEMBERS: readonly [
 	"onPressure",
 	"onPublishRate",
 	"pressure",
+	"processId",
 	"protection",
 	"publish",
 	"publishBatched",

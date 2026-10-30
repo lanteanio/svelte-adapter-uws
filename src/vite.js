@@ -1125,6 +1125,8 @@ export default function uws(options = {}) {
 		if (ei !== -1) handle.entries.splice(ei, 1);
 	}
 
+	/** @type {string | null} */
+	let processIdV = null;
 	const platform = {
 		authorizeDelivery(callback, options) { deliveryAuthorization.configure(callback, options); },
 		// The observer lane's deny-unwind (authorizeDerivedSubscribe) runs the
@@ -1401,6 +1403,11 @@ export default function uws(options = {}) {
 		},
 		request,
 		get connections() { return connections.size; },
+		// The dev server is one process.
+		get processId() {
+			if (processIdV === null) processIdV = randomUuid();
+			return processIdV;
+		},
 		// Explicit contexts remain available even without a tracing provider.
 		get traceContext() { return trace.current(); },
 		trace,

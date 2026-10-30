@@ -5,7 +5,7 @@ import { runUnsubscribeHook } from '../utils/unsubscribe-hook.js';
 import { metricsRegistry } from '../metrics-bridge.js';
 import { metricsSnapshot } from './metrics-snapshot.js';
 import { isWarmupRequest } from './warmup-registry.js';
-import { parentPort } from 'node:worker_threads';
+import { parentPort, workerData } from 'node:worker_threads';
 import { isUint8Array } from 'node:util/types';
 import { deliveryAuthorization } from './delivery-authorization.js';
 import { exceedsSubscriptionCap, exceedsPendingSubscribeCap, deniesUngrantedObserve } from '../utils/subscribe-policy.js';
@@ -141,6 +141,13 @@ function reportRelayCodecFailure(wire, topic, report) {
 // helper object per topic name instead of allocating a fresh one each call.
 /** @type {((name: string) => ReturnType<typeof createScopedTopic>) | null} */
 let _topicHelperCache = null;
+
+/**
+ * platform.processId, read once: the primary's value on a worker, minted here
+ * single-process.
+ * @type {string | null}
+ */
+let processIdValue = null;
 
 /**
  * Wire bytes for `recipients` copies of one JSON envelope. Measured exactly
@@ -1731,6 +1738,19 @@ export const platform = {
 	 */
 	get connections() {
 		return wsConnections.size;
+	},
+
+	/**
+	 * A random id shared by every worker of this process and different in every
+	 * other process and after a restart. Lets an external fan-out drop the
+	 * messages its own process published, which the cluster relay already
+	 * delivered to this process's workers.
+	 */
+	get processId() {
+		if (processIdValue === null) {
+			processIdValue = typeof workerData?.processId === 'string' ? workerData.processId : randomUuid();
+		}
+		return processIdValue;
 	},
 
 	/**

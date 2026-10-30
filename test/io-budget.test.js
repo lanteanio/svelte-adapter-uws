@@ -2241,7 +2241,9 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// drainCoalesced, and a budget parameter on drainCoalesced; pressure-metrics.js
 	// adds bumpOutUserData, bumpOut for a caller holding userData. Counters and
 	// Map operations only; no frame byte is read, allocated or copied.
-	platform: 'd258e4a782f8c1b3fc0044277f9cc1533a2e420d743a21d0b9e7a3e661b5aab4',
+	// platform.processId is a getter that reads workerData once or mints a
+	// UUID; no frame byte is read, allocated or copied.
+	platform: '8e3626eca4889a42ed6f17384431e2f09089faf1374e64f56853c58aca9961e4',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,

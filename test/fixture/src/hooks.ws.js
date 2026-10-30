@@ -470,7 +470,7 @@ export function message(ws, ctx) {
 		// Which worker thread owns this connection. A clustered test needs it to
 		// place two clients on DIFFERENT workers before asserting anything about
 		// cross-worker relay - the topology cannot be observed from outside.
-		platform.send(ws, 'probe', 'whoami', { nonce: msg.nonce, threadId });
+		platform.send(ws, 'probe', 'whoami', { nonce: msg.nonce, threadId, processId: platform.processId });
 	}
 	if (msg.type === 'sendto') {
 		platform.sendTo(

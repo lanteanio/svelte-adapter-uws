@@ -3630,6 +3630,31 @@ export interface Platform {
 	readonly connections: number;
 
 	/**
+	 * A random id (a UUID string) shared by every worker of this process,
+	 * worker respawns included, and different in every other process and after
+	 * the process restarts. Single-process it is still present and stable for
+	 * the process lifetime; `createTestServer` gives each server its own id and
+	 * the dev server has one.
+	 *
+	 * It is not a secret and is safe to put on the wire. The intended use is an
+	 * external fan-out (a Redis or Postgres bus) that lets the built-in cluster
+	 * relay reach this process's workers: stamp outgoing messages with it and
+	 * drop incoming ones that carry this process's id, which the relay already
+	 * delivered.
+	 *
+	 * @example
+	 * ```js
+	 * bus.publish(channel, JSON.stringify({ origin: platform.processId, topic, event, data }));
+	 * bus.on('message', (raw) => {
+	 *   const msg = JSON.parse(raw);
+	 *   if (msg.origin === platform.processId) return; // already relayed here
+	 *   platform.publish(msg.topic, msg.event, msg.data, { relay: false });
+	 * });
+	 * ```
+	 */
+	readonly processId: string;
+
+	/**
 	 * Per-worker count of best-effort uWS operations that aborted
 	 * because the underlying WebSocket had already closed.
 	 *

@@ -1294,6 +1294,8 @@ export async function createTestServer(options = {}) {
 	}
 
 	let testHlc;
+	/** @type {string | null} */
+	let processIdT = null;
 	const platform = {
 		now,
 		monotonic: monotonicNow,
@@ -2183,6 +2185,11 @@ export async function createTestServer(options = {}) {
 			return count;
 		},
 		get connections() { return wsConnections.size; },
+		// One id per test server: it stands for one process.
+		get processId() {
+			if (processIdT === null) processIdT = randomUuid();
+			return processIdT;
+		},
 		get assertions() { return readAssertionCounts(); },
 		get closedWsAborts() { return closedWsAbortsT; },
 		// PII-free transport-layer snapshot, mirroring the production platform.

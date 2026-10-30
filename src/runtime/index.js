@@ -369,6 +369,9 @@ if (is_primary) {
 	// diagnostic snapshot; the key itself never crosses back into logs, metrics,
 	// or the admin response. A restart rotates all stream identifiers.
 	const divergenceDiagnosticKey = runtimeRandomBytes(32);
+	// platform.processId: one value for every worker and every respawn in this
+	// primary lifetime, a new one when the process restarts. Not a secret.
+	const processId = randomUuid();
 	/** @type {Map<string, { epoch: number, observedAt: number, expectedThreadIds: number[], minorityThreadIds: number[], reports: Map<number, any>, timer: any }>} */
 	const divergenceCollections = new Map();
 	/** @type {Map<string, any>} */
@@ -708,7 +711,8 @@ if (is_primary) {
 				// and every worker must apply the SAME one or a large publish is
 				// refused by some siblings and relayed by others.
 				relayMaxFrameBytes: relay_frame_max_bytes,
-				divergenceDiagnosticKey
+				divergenceDiagnosticKey,
+				processId
 			}
 		});
 		// lastHeartbeat starts at 0  - worker is confirmed alive only after the
