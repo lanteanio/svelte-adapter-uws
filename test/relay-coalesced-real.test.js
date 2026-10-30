@@ -227,34 +227,56 @@ describeReal('platform.relayCoalesced on a real clustered runtime', () => {
 		const server = await boot();
 		const topicA = 'coalesced:alpha';
 		const topicB = 'coalesced:beta';
+		const fenceTopic = 'coalesced:observer';
 		const { a, b } = await connectOnDistinctWorkers(server.port);
+		// An observer on the receiver's worker that keeps reading: what it sees
+		// tells the test how far that worker has got, with no fixed sleeps.
+		const bThread = await b.threadId();
+		let observer = null;
+		const parked = [];
+		for (let attempt = 0; attempt < 12 && observer === null; attempt++) {
+			const candidate = await connect(server.port);
+			if (await candidate.threadId() === bThread) observer = candidate;
+			else parked.push(candidate);
+		}
+		for (const client of parked) client.close();
+		expect(observer, 'no observer on the receiving worker').not.toBeNull();
 		try {
 			for (const topic of [topicA, topicB]) {
 				const ref = ++nonce;
 				b.send({ type: 'subscribe', topic, ref });
 				await b.until((f) => f.type === 'subscribed' && f.topic === topic, 'subscribed');
 			}
+			observer.send({ type: 'subscribe', topic: fenceTopic, ref: ++nonce });
+			await observer.until((f) => f.type === 'subscribed' && f.topic === fenceTopic, 'observer subscribed');
 			// The receiver stops reading and its server-side buffer goes past
-			// maxBackpressure, so every relayed value meets pressure there.
+			// maxBackpressure, so every relayed value meets pressure there. Its
+			// worker handles the fill before the broadcast that follows it.
 			b.ws.pause();
 			b.send({ type: 'fill-buffer' });
-			await new Promise((r) => setTimeout(r, 100));
+			b.send({ type: 'broadcast', topic: fenceTopic, payload: { filled: true } });
+			await observer.until((f) => f.topic === fenceTopic && f.data?.filled === true, 'buffer filled');
 			for (let n = 1; n <= 3; n++) await coalesced(a, { topic: topicA, key: 'k', payload: { n } });
 			// Same coalesce key on another topic: a different slot on the receiver.
 			await coalesced(a, { topic: topicB, key: 'k', payload: { beta: true } });
-			await new Promise((r) => setTimeout(r, 300));
+			// A publish after the values is relayed behind them: once the observer
+			// has it, the receiving worker has queued every value.
+			const relayed = ++nonce;
+			a.send({ type: 'broadcast', topic: fenceTopic, payload: { relayed } });
+			await observer.until((f) => f.topic === fenceTopic && f.data?.relayed === relayed, 'values relayed');
 			b.ws.resume();
-			// A publish after the values is relayed behind them: once it arrives,
-			// every value the receiver will send has been sent.
+			await b.until((f) => f.topic === topicA && f.event === 'coalesced' && f.data?.n === 3, 'latest alpha value');
+			await b.until((f) => f.topic === topicB && f.event === 'coalesced', 'beta value');
+			// Sent after both values arrived, so any further copy would precede it.
 			const id = ++nonce;
 			a.send({ type: 'broadcast', topic: topicA, payload: { fence: id } });
 			await b.until((f) => f.topic === topicA && f.data?.fence === id, 'remote fence');
-			await new Promise((r) => setTimeout(r, 100));
 			expect(valuesOf(b, topicA).map((f) => f.data)).toEqual([{ n: 3 }]);
 			expect(valuesOf(b, topicB).map((f) => f.data)).toEqual([{ beta: true }]);
 		} finally {
 			a.close();
 			b.close();
+			observer?.close();
 		}
 	}, 60_000);
 
