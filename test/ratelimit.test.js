@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { createRateLimit } from '../src/plugins/ratelimit/server.js';
 import { installAttribution } from '../src/runtime/utils/attribution.js';
 import { mockWs, installFakeRuntimeClock, releaseRuntimeClock } from './_helpers.js';
+import { setRuntimeEnv } from '../src/runtime/runtime.js';
 
 /**
  * A mock connection whose userData carries the attribution slot exactly as the
@@ -413,6 +414,69 @@ describe('ratelimit plugin', () => {
 			const result = rl.consume(ws);
 			expect(result.allowed).toBe(false);
 			expect(result.resetMs).toBe(2000);
+		});
+	});
+
+	describe('ban timing on the exact clock', () => {
+		// The production cached clock steps about once a second. Model it as
+		// the exact time floored to the second, so a ban placed or checked
+		// between steps shows whether it is timed on the step or on the
+		// exact time.
+		let exact = 0;
+		beforeEach(() => {
+			setRuntimeEnv({
+				clock: {
+					now: () => Math.floor(exact / 1000) * 1000,
+					monotonic: () => exact,
+					wallEpoch: () => exact
+				}
+			});
+		});
+
+		it('a ban placed late in a cached second runs its full blockDuration', () => {
+			const rl = createRateLimit({ points: 1, interval: 100_000, blockDuration: 1500 });
+			const ws = mockWs({ ip: '1.2.3.4' });
+			exact = 10_900;
+			expect(rl.consume(ws).allowed).toBe(true);
+			const banned = rl.consume(ws);
+			expect(banned.allowed).toBe(false);
+			expect(banned.resetMs).toBe(1500);
+
+			// 1200 ms in: the cached clock reads 12_000, already past a ban
+			// stamped from the step (10_000 + 1500), but the ban owes 300 ms more.
+			exact = 12_100;
+			const mid = rl.consume(ws);
+			expect(mid.allowed).toBe(false);
+			expect(mid.resetMs).toBe(300);
+
+			exact = 12_399;
+			expect(rl.consume(ws).allowed).toBe(false);
+		});
+
+		it('a ban ends at exactly blockDuration even while the cached clock lags', () => {
+			const rl = createRateLimit({ points: 1, interval: 100, blockDuration: 1500 });
+			const ws = mockWs({ ip: '1.2.3.4' });
+			exact = 10_000;
+			rl.consume(ws);
+			expect(rl.consume(ws).allowed).toBe(false);
+
+			// 1500 ms on, the cached clock still reads 11_000.
+			exact = 11_500;
+			const after = rl.consume(ws);
+			expect(after.allowed).toBe(true);
+		});
+
+		it('a manual ban is timed on the exact clock too', () => {
+			const rl = createRateLimit({ points: 5, interval: 100 });
+			const ws = mockWs({ ip: '9.9.9.9' });
+			exact = 20_700;
+			rl.ban('9.9.9.9', 800);
+			exact = 21_400;
+			const mid = rl.consume(ws);
+			expect(mid.allowed).toBe(false);
+			expect(mid.resetMs).toBe(100);
+			exact = 21_500;
+			expect(rl.consume(ws).allowed).toBe(true);
 		});
 	});
 

@@ -186,6 +186,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Acceptor-mode io workers run the boot warmup before registering with the primary, so the first request each one serves after `/readyz` reports ready is no longer a cold SSR render. Compute workers still skip it.
 - In acceptor cluster mode the primary no longer crashes (`0xC0000005` or `0xC0000409` on Windows) when a worker exits while connections keep arriving. A leaving acceptor worker asks the primary to stop handing it connections, closes once the primary confirms (waiting at most half the five-second exit grace), and exits only when no socket is left, closing again each turn for TLS handshakes the first close missed; a worker the primary asks to exit, or that starts leaving before its boot finishes, is never registered, and with no worker left the acceptor pauses until the replacement registers.
 - PROTOCOL.md section 7 and appendix A describe the default epoch as what it is, an opaque random 32-bit token latched once per process, instead of a wall-clock stamp. The wire is unchanged.
+- The rate limit plugin places and expires bans, from `blockDuration` and from `ban()`, on the exact wall clock, so a ban refuses for exactly its duration and `resetMs` during a ban is exact. Bans used the cached clock that steps about once a second and could end up to a second early or late. Window refills stay on the cached clock, and only a call that meets a ban pays for the exact read.
 
 ### Security
 

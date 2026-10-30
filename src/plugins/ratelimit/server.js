@@ -13,6 +13,15 @@
  * If burst smoothness matters, prefer a smaller `points` / `interval`
  * pair with the same average rate.
  *
+ * Two clocks, on purpose. Window refills read the runtime's cached wall
+ * clock, which steps about once a second: that is one variable read per
+ * message, and a window boundary that lands up to a second off does not
+ * change the long-run rate a window allows. A ban is different - it is a
+ * promise of exactly `blockDuration` ms of refusal - so placing a ban and
+ * deciding whether one has ended read the exact wall clock. The exact read
+ * happens only on calls that touch a ban, so the unbanned path costs what
+ * it always did.
+ *
  * Zero impact on the adapter core - this is a standalone module
  * that you call from your `message` hook to decide whether to
  * process or drop a message.
@@ -20,7 +29,7 @@
  * @module svelte-adapter-uws/plugins/ratelimit
  */
 
-import { now } from '../../runtime/runtime.js';
+import { now, wallEpoch } from '../../runtime/runtime.js';
 import { WS_ATTRIBUTION } from '../../runtime/utils/ws-symbols.js';
 
 /**
@@ -390,9 +399,12 @@ export function createRateLimit(options) {
 	/** Lazy cleanup when the map grows large. */
 	function cleanup(t) {
 		if (buckets.size <= 1000) return;
+		// The sweep walks the whole map, so one exact read for the ban half of
+		// the test is noise next to it.
+		const te = wallEpoch();
 		let deleted = false;
 		for (const [key, bucket] of buckets) {
-			if (bucket.resetAt <= t && bucket.bannedUntil <= t) {
+			if (bucket.resetAt <= t && bucket.bannedUntil <= te) {
 				buckets.delete(key);
 				deleted = true;
 			}
@@ -478,10 +490,13 @@ export function createRateLimit(options) {
 	 * tiebreak: letting it win outright would feed eviction every client that
 	 * messages more slowly than one interval, which is an ordinary client.
 	 *
-	 * @param {number} t
+	 * @param {number} t - cached clock, for the window half of the score
 	 * @returns {{ key: string, banned: boolean } | null}
 	 */
 	function evictOne(t) {
+		// Ban expiry is judged on the exact clock everywhere; eviction runs
+		// only at the cap, so the extra read stays off the common path.
+		const te = wallEpoch();
 		/** @type {string | null} */
 		let victim = null;
 		let victimScore = Infinity;
@@ -503,7 +518,7 @@ export function createRateLimit(options) {
 			}
 			sampled++;
 			const [k, bucket] = step.value;
-			if (bucket.bannedUntil > t) {
+			if (bucket.bannedUntil > te) {
 				// Last resort only, and then the most recently placed ban of
 				// the entries THIS sample walked - not of the whole map.
 				if (bucket.banSeq > bannedSeq) {
@@ -535,6 +550,19 @@ export function createRateLimit(options) {
 			return { key: bannedVictim, banned: true };
 		}
 		return null;
+	}
+
+	/**
+	 * Milliseconds left on a bucket's ban by the exact clock, or 0 once it has
+	 * ended - in which case the ban is cleared so later calls skip the read.
+	 * @param {Bucket} bucket
+	 * @returns {number}
+	 */
+	function banRemaining(bucket) {
+		const left = bucket.bannedUntil - wallEpoch();
+		if (left > 0) return left;
+		bucket.bannedUntil = 0;
+		return 0;
 	}
 
 	return {
@@ -571,9 +599,12 @@ export function createRateLimit(options) {
 			/** @type {ConsumeResult} */
 			let result;
 
-			// Check ban
-			if (bucket.bannedUntil > t) {
-				result = { allowed: false, remaining: 0, resetMs: bucket.bannedUntil - t };
+			// Check ban. bannedUntil is 0 for a key that was never banned or
+			// whose ban has been seen to end, so only a ban in force or one
+			// that just ran out pays for the exact clock read.
+			const banLeft = bucket.bannedUntil === 0 ? 0 : banRemaining(bucket);
+			if (banLeft > 0) {
+				result = { allowed: false, remaining: 0, resetMs: banLeft };
 			} else {
 				// Refill if interval elapsed. The window that just ended becomes
 				// `prev` so the activity score spans two windows; a window that
@@ -594,7 +625,7 @@ export function createRateLimit(options) {
 					};
 				} else if (blockDuration > 0) {
 					// Exhausted - auto-ban if configured
-					bucket.bannedUntil = t + blockDuration;
+					bucket.bannedUntil = wallEpoch() + blockDuration;
 					bucket.banSeq = ++banSeq;
 					result = { allowed: false, remaining: 0, resetMs: blockDuration };
 				} else {
@@ -633,7 +664,7 @@ export function createRateLimit(options) {
 				bucket = { points: 0, resetAt: t + interval, bannedUntil: 0, prev: 0, banSeq: 0 };
 				buckets.set(bk, bucket);
 			}
-			bucket.bannedUntil = t + dur;
+			bucket.bannedUntil = wallEpoch() + dur;
 			bucket.banSeq = ++banSeq;
 			// Reported only once this ban is recorded, so a throwing listener cannot
 			// leave the key inserted but unbanned.

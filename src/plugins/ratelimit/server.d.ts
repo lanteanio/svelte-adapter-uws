@@ -19,7 +19,9 @@ export interface RateLimitOptions<UserData = unknown> {
 	/**
 	 * If > 0, automatically ban the key for this many milliseconds
 	 * when the allowance is exhausted. Subsequent `consume()` calls
-	 * return `{ allowed: false }` until the ban expires.
+	 * return `{ allowed: false }` until the ban expires. The ban is
+	 * timed on the exact wall clock, not the once-a-second cached one
+	 * the window refills read.
 	 *
 	 * @default 0
 	 */
