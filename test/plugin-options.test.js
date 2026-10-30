@@ -56,6 +56,11 @@ describe('plugin options: unknown keys', () => {
 		expect(rp.join('\n')).toContain("sizee (did you mean 'size'?)");
 	});
 
+	it('still warns about an unknown key whose value is null', () => {
+		const lines = warnings(() => createReplay({ maxTopic: null }));
+		expect(lines.some((line) => line.includes("maxTopic (did you mean 'maxTopics'?)"))).toBe(true);
+	});
+
 	it('stays silent for documented keys', () => {
 		const lines = warnings(() => {
 			createCursor({ throttle: 8, topicThrottle: 8, viewport: { enabled: true, padding: 0, cell: 64 } });
@@ -91,6 +96,11 @@ describe('plugin options: null means not set', () => {
 	it('cursor takes the defaults for position, viewport and backpressure', () => {
 		expect(() => createCursor({ position: null, viewport: null, backpressure: null, minMove: null })).not.toThrow();
 		expect(createCursorWireCodec({ binary: null, dictionary: null })).not.toBeNull();
+	});
+
+	it('the wire codec factories take null as not set', () => {
+		expect(createPresenceWireCodec(null)).not.toBeNull();
+		expect(createCursorWireCodec(null)).not.toBeNull();
 	});
 
 	it('groups takes the default for meta', () => {
@@ -144,10 +154,11 @@ describe('plugin options: values that cannot be honored are refused', () => {
 	});
 
 	it('groups meta must be a plain object', () => {
-		for (const bad of ['chess', ['chess'], 5, false, '']) {
+		for (const bad of ['chess', ['chess'], 5, false, '', new Map([['game', 'chess']]), new Date(0)]) {
 			expect(() => createGroup('g-bad-meta', { meta: bad })).toThrow(/group: meta must be a plain object/);
 		}
 		expect(createGroup('g-good-meta', { meta: { game: 'chess' } }).meta).toEqual({ game: 'chess' });
+		expect(createGroup('g-null-proto-meta', { meta: Object.assign(Object.create(null), { game: 'go' }) }).meta).toEqual({ game: 'go' });
 	});
 });
 
@@ -158,6 +169,32 @@ describe('ratelimit keyBy results', () => {
 		expect(rl.consume(mockWs()).allowed).toBe(true);
 		next = '42';
 		expect(rl.consume(mockWs()).allowed).toBe(false);
+	});
+
+	it('limits a numeric key and its string form together under a tenant resolver too', () => {
+		let next = 7;
+		const rl = createRateLimit({ points: 1, interval: 60_000, keyBy: () => next, tenant: () => null });
+		expect(rl.consume(mockWs()).allowed).toBe(true);
+		next = '7';
+		expect(rl.consume(mockWs()).allowed).toBe(false);
+	});
+
+	it('puts undefined and null keys in one bucket, apart from the strings', () => {
+		let next;
+		const rl = createRateLimit({ points: 1, interval: 60_000, keyBy: () => next });
+		next = undefined;
+		expect(rl.consume(mockWs()).allowed).toBe(true);
+		next = null;
+		expect(rl.consume(mockWs()).allowed, 'null shares the no-key bucket').toBe(false);
+		next = 'undefined';
+		expect(rl.consume(mockWs()).allowed, 'the string is its own key').toBe(true);
+		next = 'null';
+		expect(rl.consume(mockWs()).allowed).toBe(true);
+	});
+
+	it('refuses a symbol key', () => {
+		const rl = createRateLimit({ points: 1, interval: 60_000, keyBy: () => Symbol('k') });
+		expect(() => rl.consume(mockWs())).toThrow(/keyBy must return a string/);
 	});
 
 	it('refuses an object key instead of giving every call a fresh bucket', () => {

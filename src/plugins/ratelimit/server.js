@@ -52,17 +52,26 @@ const RATELIMIT_OPTION_KEYS = new Set([
 ]);
 
 /**
+ * The one bucket every `undefined` or `null` keyBy result shares - a caller
+ * with no key, such as an anonymous user keyed by user id. Kept apart from the
+ * strings `'undefined'` and `'null'`, which are ordinary keys.
+ */
+const NO_KEY_BUCKET = '\u0000no-key';
+
+/**
  * The bucket key for a custom keyBy result that is not a string (callers test
- * for the string case inline). Any other primitive is keyed by its string form, so `42` and `'42'` share a bucket,
- * as they do in the Redis limiter. An object or a function is refused: keyed
- * by identity, an object built per call (`{ user, ip }`) would get a fresh,
- * never-exhausted bucket on every call, and its string form would put every
- * such caller in one shared bucket.
+ * for the string case inline). A number, bigint or boolean is keyed by its
+ * string form, so `42` and `'42'` share a bucket, as they do in the Redis
+ * limiter; `undefined` and `null` share one bucket of their own. An object, a
+ * function or a symbol is refused: keyed by identity, an object built per call
+ * (`{ user, ip }`) would get a fresh, never-exhausted bucket on every call,
+ * and its string form would put every such caller in one shared bucket.
  * @param {unknown} key
  * @returns {string}
  */
 function customKeyString(key) {
-	if (key === null || (typeof key !== 'object' && typeof key !== 'function' && typeof key !== 'symbol')) return String(key);
+	if (key === undefined || key === null) return NO_KEY_BUCKET;
+	if (typeof key !== 'object' && typeof key !== 'function' && typeof key !== 'symbol') return String(key);
 	throw new Error(
 		`ratelimit: keyBy must return a string (or a number) - got ${describeValue(key)} (${typeof key}). ` +
 		'Join the parts into one string yourself, e.g. `${user}:${ip}`.'

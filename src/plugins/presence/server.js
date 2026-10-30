@@ -1544,7 +1544,9 @@ export function createPresence(options = {}) {
  * @param {{ binary?: boolean }} [options]
  */
 export function createPresenceWireCodec(options = {}) {
-	assertBooleanOption('presence: binary', options?.binary);
+	// null means "not set", as for every plugin option.
+	if (options == null) options = {};
+	assertBooleanOption('presence: binary', options.binary);
 	return options.binary === false
 		? null
 		: { capability: PRESENCE_CAPABILITY, schemaVersion: PRESENCE_SCHEMA_VERSION, encode: encodePresence };

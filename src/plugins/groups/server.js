@@ -161,10 +161,12 @@ export function createGroup(name, options = {}) {
 		throw new Error('group: onClose must be a function');
 	}
 	// meta is copied with a spread, which turns a string into indexed
-	// characters and an array into index keys, and drops any other non-object
-	// without a word.
+	// characters and an array into index keys, drops any other non-object
+	// without a word, and flattens a class instance (a Map, a Date) to its own
+	// enumerable fields. Only a plain object copies as written.
 	const meta = options.meta;
-	if (meta !== undefined && (typeof meta !== 'object' || Array.isArray(meta))) {
+	const metaProto = meta !== null && typeof meta === 'object' ? Object.getPrototypeOf(meta) : undefined;
+	if (meta !== undefined && metaProto !== Object.prototype && metaProto !== null) {
 		throw new Error(`group: meta must be a plain object - got ${describeValue(meta)} (${typeof meta})`);
 	}
 

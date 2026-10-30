@@ -33,13 +33,14 @@ export interface RateLimitOptions<UserData = unknown> {
 	 * - `'ip'` (default): reads `userData.remoteAddress`, `.ip`, or `.address`
 	 * - `'connection'`: each WebSocket object gets its own independent bucket
 	 * - `function`: custom extractor, receives the ws and returns a string key.
-	 *   A number is keyed by its string form (`42` and `'42'` share a bucket);
+	 *   A number is keyed by its string form (`42` and `'42'` share a bucket),
+	 *   and `undefined` or `null` puts the call in one shared no-key bucket;
 	 *   an object or function is refused when `consume()` calls it, because
 	 *   neither its identity nor its string form names one caller.
 	 *
 	 * @default 'ip'
 	 */
-	keyBy?: 'ip' | 'connection' | ((ws: import('uWebSockets.js').WebSocket<UserData>) => string | number);
+	keyBy?: 'ip' | 'connection' | ((ws: import('uWebSockets.js').WebSocket<UserData>) => string | number | null | undefined);
 
 	/**
 	 * Optional per-connection tenant resolver. When set, the bucket key is scoped by the

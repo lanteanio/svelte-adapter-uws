@@ -1721,8 +1721,10 @@ export function createCursor(options = {}) {
  * @param {{ binary?: boolean, dictionary?: boolean }} [options]
  */
 export function createCursorWireCodec(options = {}) {
-	assertBooleanOption('cursor: binary', options?.binary);
-	assertBooleanOption('cursor: dictionary', options?.dictionary);
+	// null means "not set", as for every plugin option.
+	if (options == null) options = {};
+	assertBooleanOption('cursor: binary', options.binary);
+	assertBooleanOption('cursor: dictionary', options.dictionary);
 	// Every cursor codec - stateless full-string or stateful short-id dictionary -
 	// shares CURSOR_CAPABILITY: the capability identifies ONE wire contract that any
 	// `cursor.protocol:2` client decodes (a v1 full-string frame is decodable by a
