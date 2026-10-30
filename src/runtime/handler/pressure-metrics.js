@@ -1,7 +1,7 @@
 import { computePressureReason, computeTopPublishers, buildPublishRateTable, applyCapacityReason, WS_STATS, TOPIC_SEQS_WARN_THRESHOLD, PUBLISH_WARN_DEDUP_MAX } from '../utils.js';
 import { foldConnectionBackpressure, takeBackpressureDropWindow, BACKPRESSURE_SAMPLE_CAP, BACKPRESSURE_SAMPLE_THRESHOLD_BYTES } from '../utils/backpressure.js';
 import { DEFAULT_GRANT, leaseGrantSize, samplePressureValue } from '../wire.js';
-import { now, setIntervalTimer, clearIntervalTimer } from '../runtime.js';
+import { now, monotonicNow, setIntervalTimer, clearIntervalTimer } from '../runtime.js';
 import { createOsPressureSampler } from '../utils/os-pressure.js';
 import { createMemoryWallReader } from '../utils/memory-wall.js';
 import { counters, wsConnections, topicSeqs, topicPublishStats, pressureSnapshot, publishRateWindow, pressureListeners, publishRateListeners, lastPublishWarnAt } from './state.js';
@@ -82,7 +82,7 @@ export function bumpOutUserData(userData, payload) {
 // threshold loudly with the topN publishers lets ops identify the source
 // before OOM.
 let topicSeqsWarnFired = false;
-// Wall-clock start of the publish-stats window still open, or null before the
+// Monotonic start of the publish-stats window still open, or null before the
 // sampler starts. The warning above reads rates out of that open window.
 let publishWindowOpenedAt = null;
 
@@ -97,14 +97,15 @@ export function maybeWarnTopicRegistry(threshold = TOPIC_SEQS_WARN_THRESHOLD, ob
 	topicSeqsWarnFired = true;
 	let topPublishers;
 	try {
-		// The busiest topics of the window still open, by message count. Rates
-		// divide by that window's age so far; before the sampler opens a window
-		// there is no age to divide by and the rates read 0.
-		const ageSec = publishWindowOpenedAt === null ? 0 : Math.max(0.001, (now() - publishWindowOpenedAt) / 1000);
+		// The busiest topics of the open window, by message count. Rates
+		// divide by that window's true age so far; before the sampler opens a
+		// window, or within the millisecond it opened, there is no age to divide
+		// by and the rates read 0 rather than an inflated figure.
+		const ageMs = publishWindowOpenedAt === null ? 0 : monotonicNow() - publishWindowOpenedAt;
 		topPublishers = [...topicPublishStats].sort((a, b) => b[1].m - a[1].m).slice(0, 5).map(([topic, stats]) => ({
 			topic: privateValueMetadata(topic, 'topic'),
-			messagesPerSec: ageSec > 0 ? stats.m / ageSec : 0,
-			bytesPerSec: ageSec > 0 ? stats.b / ageSec : 0
+			messagesPerSec: ageMs > 0 ? stats.m * 1000 / ageMs : 0,
+			bytesPerSec: ageMs > 0 ? stats.b * 1000 / ageMs : 0
 		}));
 	}
 	catch { topPublishers = []; }
@@ -263,7 +264,7 @@ function samplePressure(thresholds) {
 		topicPublishStats, interval, thresholds
 	);
 	topicPublishStats.clear();
-	publishWindowOpenedAt = now();
+	publishWindowOpenedAt = monotonicNow();
 	// The per-topic lookup for this window, swapped in whole with the other
 	// snapshot fields below so a reader never mixes two windows.
 	const rateTable = buildPublishRateTable(rates);
@@ -514,7 +515,7 @@ export function startPressureSampling(opts, sources) {
 	const thresholds = resolvePressureThresholds(opts);
 	if (pressureTimer) clearIntervalTimer(pressureTimer);
 	if (sources !== undefined) osPressure = createOsPressureSampler({ sources, readFile: sources.readFile, readStat: sources.readStat });
-	publishWindowOpenedAt = now();
+	publishWindowOpenedAt = monotonicNow();
 	pressureTimer = setIntervalTimer(() => samplePressure(thresholds), thresholds.sampleIntervalMs);
 	if (typeof pressureTimer.unref === 'function') pressureTimer.unref();
 }

@@ -4,6 +4,7 @@
 // an operational-event sink capturing the record the warning emits.
 
 import { afterEach, expect, it } from 'vitest';
+import { performance } from 'node:perf_hooks';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { buildFixtureOnce } from './helpers/fixture-build.js';
@@ -38,5 +39,40 @@ it('reports the five busiest topics of the open window by message count', async 
 	for (const entry of warning.attributes.topPublishers) {
 		expect(entry.messagesPerSec).toBeGreaterThanOrEqual(0);
 		expect(entry.bytesPerSec).toBeGreaterThanOrEqual(0);
+	}
+}, 180000);
+
+it('divides by the open window\'s true age once the sampler has opened one', async () => {
+	expect(buildFixtureOnce('default'), 'fixture build must succeed').toBe(true);
+	const state = await import(pathToFileURL(path.join(builtDir, 'state.js')).href);
+	// A module instance of its own: the warning latches once per instance.
+	const metrics = await import(pathToFileURL(path.join(builtDir, 'pressure-metrics.js')).href + '?open-window');
+	const privacy = await import(pathToFileURL(path.join(builtDir, '..', 'utils', 'observability-privacy.js')).href);
+	const records = [];
+	globalThis[SINK] = (record) => { records.push(record); };
+	const openedBefore = performance.now();
+	metrics.startPressureSampling({ sampleIntervalMs: 600000 });
+	const openedAfter = performance.now();
+	try {
+		await new Promise((resolve) => setTimeout(resolve, 250));
+		state.topicPublishStats.clear();
+		state.topicPublishStats.set('hot', { m: 100, b: 2000 });
+		state.topicPublishStats.set('cold', { m: 1, b: 20 });
+		const firedBefore = performance.now();
+		metrics.maybeWarnTopicRegistry(1, 2);
+		const firedAfter = performance.now();
+		const warning = records.find((record) => record.event === 'pressure.topic-registry-high');
+		const [hot] = warning.attributes.topPublishers;
+		expect(hot.topic.ref).toBe(privacy.privateValueMetadata('hot', 'topic').ref);
+		// The window is between these two ages old when the warning reads it.
+		const youngest = (firedBefore - openedAfter) / 1000;
+		const oldest = (firedAfter - openedBefore) / 1000;
+		expect(youngest).toBeGreaterThan(0.2);
+		expect(hot.messagesPerSec).toBeGreaterThanOrEqual(100 / oldest);
+		expect(hot.messagesPerSec).toBeLessThanOrEqual(100 / youngest);
+		expect(hot.bytesPerSec).toBeCloseTo(hot.messagesPerSec * 20, 6);
+	} finally {
+		metrics.stopPressureSampling();
+		state.topicPublishStats.clear();
 	}
 }, 180000);

@@ -2804,6 +2804,10 @@ export interface PressureSnapshot {
 	/**
 	 * Publish rate of one topic in the last completed sample window, for
 	 * per-topic shedding that must not fall back on the whole worker's rate.
+	 * It counts what THIS worker originated and admitted on the publish
+	 * family: not frames relayed in from sibling workers or other instances,
+	 * not publishes an egress ceiling refused, and not `sendTo`. A cluster
+	 * wide rate is the sum over workers.
 	 * The window keeps an exact record for its 4096 busiest topics by message
 	 * rate. A topic among them reads its own figures with `exact: true`. Any
 	 * other topic reads exact zeros when the window omitted no topic (it
