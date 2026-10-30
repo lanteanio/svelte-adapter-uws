@@ -1659,7 +1659,7 @@ adapter({
 });
 ```
 
-Set a **string** to relocate the route (defense-in-depth, or to avoid colliding with an app route), or **`false`** to disable the auto-mount entirely - for apps that mount the `admin` handler themselves through a SvelteKit `+server.js` route (with their own middleware), so there is no second adapter-owned mount point. It must be an absolute path differing from `websocket.path` and `websocket.authPath`; an invalid value fails the build. The `svelte-realtime` admin handler is mount-prefix agnostic, so the path is configured here in one place.
+Set a **string** to relocate the route (defense-in-depth, or to avoid colliding with an app route), or **`false`** to disable the auto-mount entirely - for apps that mount the `admin` handler themselves through a SvelteKit `+server.js` route (with their own middleware), so there is no second adapter-owned mount point. It must be an absolute path differing from `websocket.path` and `websocket.authPath`, spelled as [every mounted path](docs/adapter-options.md) is but without escapes, with no other adapter mount at or beneath it; an invalid value fails the build. The `svelte-realtime` admin handler is mount-prefix agnostic, so the path is configured here in one place.
 
 ### `platform.pressure` and `platform.onPressure(cb)`
 

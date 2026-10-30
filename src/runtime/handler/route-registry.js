@@ -21,7 +21,9 @@
 const recordedByApp = new WeakMap();
 
 /**
- * Every exact path registered - no `*` and no parameter - which is every path
+ * Every exact path registered without a percent-escape - no segment starting
+ * with `*` or `:`, which the router reads as a wildcard and a parameter - which
+ * is every such path
  * the adapter mounts ahead of the catch-all: the probes, the auth path, the
  * waiting-room pages, and the WebSocket path unless its GET route yields to
  * the application (`yieldsToApp`). One set per module rather than per app:
@@ -29,6 +31,33 @@ const recordedByApp = new WeakMap();
  * paths. @type {Set<string>}
  */
 const exactMounts = new Set();
+
+/**
+ * The exact mounts spelled with percent-escapes, by their decoded reading.
+ * uWS matches such a mount only in its written spelling, while SvelteKit's
+ * router reads the decoded path, so any other spelling decoding onto it -
+ * lowercase hex, a raw character the escape stands for - would reach the app
+ * as the mounted path. Kept apart from `exactMounts`, which the catch-all also
+ * reads after its own ASCII decode: an escaped spelling there would match a
+ * target that only decodes to that spelling (`%2520` to `%20`), a different
+ * path. Empty unless a mount carries an escape, so a request pays for the
+ * lookup only on a deployment that has one.
+ * @type {Map<string, string>}
+ */
+const escapedMounts = new Map();
+
+const ESCAPE_RUN = /(?:%[0-9A-Fa-f]{2})+/g;
+
+/**
+ * `path` with each run of escapes decoded where it forms UTF-8 text, and left
+ * as written where it does not, so a malformed escape does not hide the rest.
+ * @param {string} path
+ */
+function decodedReading(path) {
+	return path.replace(ESCAPE_RUN, (run) => {
+		try { return decodeURIComponent(run); } catch { return run; }
+	});
+}
 
 /**
  * The page path SvelteKit answers `path` for. A route-resolution request
@@ -70,6 +99,7 @@ function kitPagePath(path, query) {
  */
 export function yieldsToApp(path) {
 	exactMounts.delete(path);
+	escapedMounts.delete(decodedReading(path));
 }
 
 /**
@@ -79,12 +109,33 @@ export function yieldsToApp(path) {
  * router as the mounted path. The raw spelling itself reaches the catch-all
  * only for a method the mount does not answer, and goes on to the app.
  *
- * @param {string} path  the raw target, or a resolved or decoded reading of it
+ * A mount spelled with escapes is judged by decoded readings instead. Without
+ * one that costs one size check; with one, a page carrying no escape is its own
+ * decoded reading and costs one lookup.
+ *
+ * @param {string} path  the raw target or its resolved reading
  * @param {string} raw  the raw target
  * @param {string} [query]  the raw query, which carries a data request's trailing slash
  */
 export function entersExactMount(path, raw, query) {
 	const page = kitPagePath(path, query);
+	if (page !== raw && exactMounts.has(page)) return true;
+	if (escapedMounts.size === 0) return false;
+	const mount = escapedMounts.get(page.includes('%') ? decodedReading(page) : page);
+	return mount !== undefined && mount !== raw;
+}
+
+/**
+ * `entersExactMount` for the catch-all's ASCII-decoded reading, which is
+ * checked against the plain mounts only: decoding it again for an escaped
+ * mount would read `%2520` as a space.
+ *
+ * @param {string} decoded  an ASCII-decoded reading of the raw target
+ * @param {string} raw  the raw target
+ * @param {string} [query]  the raw query
+ */
+export function entersPlainMount(decoded, raw, query) {
+	const page = kitPagePath(decoded, query);
 	return page !== raw && exactMounts.has(page);
 }
 
@@ -107,7 +158,10 @@ export function registerRoute(app, method, ...args) {
 	recorded.push({ method, args });
 	// A WebSocket route takes upgrades only; the GET route beside it says whose
 	// the path's pages are.
-	if (method !== 'ws' && typeof args[0] === 'string' && !/[*:]/.test(args[0])) exactMounts.add(args[0]);
+	if (method !== 'ws' && typeof args[0] === 'string' && !/(?:^|\/)[*:]/.test(args[0])) {
+		if (args[0].includes('%')) escapedMounts.set(decodedReading(args[0]), args[0]);
+		else exactMounts.add(args[0]);
+	}
 	app[method](...args);
 }
 

@@ -25,7 +25,11 @@ uws({ dashboard: { path: '/__diag' } }) // move the mount path
 It answers its path and the paths under it exactly as written; trailing
 slashes on the option are dropped. Any other spelling, such as
 `/__UWS/DASHBOARD` or `/__uws/dashboard.json`, goes on to the app, although
-Vite's middleware mount would match it.
+Vite's middleware mount would match it. The path follows the adapter's
+mount spelling rule (see [Adapter options](adapter-options.md)) and, like
+`websocket.adminPath`, takes no escapes; since the dashboard answers every
+path beneath it, neither `websocket.path` nor `websocket.authPath` may sit
+at or under it. The plugin refuses such a config.
 
 ## The diagnostic report
 

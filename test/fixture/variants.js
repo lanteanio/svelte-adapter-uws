@@ -95,6 +95,15 @@ export const FIXTURE_VARIANTS = {
 		handler: './src/hooks.ws.setup-failure.js',
 		websocket: { allowedOrigins: '*', upgradeRateLimit: 100, upgradeAdmission: { maxConnections: 1 } }
 	},
+	// Probes spelled with an escape and with router syntax inside a segment,
+	// for the catch-all's guard against other spellings of a mounted path.
+	mountspelling: {
+		out: 'build-mount-spelling',
+		handler: null,
+		healthCheckPath: '/gesundheit-pr%C3%BCfung',
+		readinessCheckPath: '/status:ready',
+		websocket: { allowedOrigins: '*', upgradeRateLimit: 100 }
+	},
 	// One upgrade per tick, so two hooks settling together defer the second,
 	// and a one-second upgrade timeout for the lane whose hook never settles.
 	upgradelanes: {

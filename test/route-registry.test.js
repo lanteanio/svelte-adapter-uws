@@ -6,7 +6,7 @@
 // current registration target exactly like uWS's.
 
 import { describe, it, expect } from 'vitest';
-import { registerRoute, mirrorRoutes, entersExactMount, yieldsToApp } from '../src/runtime/handler/route-registry.js';
+import { registerRoute, mirrorRoutes, entersExactMount, entersPlainMount, yieldsToApp } from '../src/runtime/handler/route-registry.js';
 
 function mockApp() {
 	/** @type {Record<string, Array<{ method: string, args: any[] }>>} */
@@ -167,5 +167,47 @@ describe('entersExactMount', () => {
 		yieldsToApp('/shared');
 		expect(entersExactMount('/shared', '/x/../shared')).toBe(false);
 		expect(entersExactMount('/shared/__data.json', '/shared/__data.json')).toBe(false);
+	});
+});
+
+describe('entersExactMount with mounts spelled with escapes', () => {
+	// An escaped mount is matched by uWS only as written; the catch-all judges
+	// other spellings by the decoded path they share with it.
+	const app = mockApp();
+	registerRoute(app, 'get', '/files/x%20y', () => {});
+	registerRoute(app, 'get', '/gesundheit-pr%C3%BCfung', () => {});
+	registerRoute(app, 'get', '/a%22b', () => {});
+	registerRoute(app, 'get', '/odd%25zz', () => {});
+	registerRoute(app, 'get', '/status:ready', () => {});
+
+	it('holds another spelling of the same decoded path, and never the mount\'s own', () => {
+		expect(entersExactMount('/gesundheit-pr%c3%bcfung', '/gesundheit-pr%c3%bcfung'), 'lowercase hex').toBe(true);
+		expect(entersExactMount('/a"b', '/a"b'), 'the raw character, no escape at all').toBe(true);
+		expect(entersExactMount('/gesundheit-pr%C3%BCfung/__data.json', '/gesundheit-pr%C3%BCfung/__data.json'), 'its data').toBe(true);
+		expect(entersExactMount('/gesundheit-pr%C3%BCfung', '/gesundheit-pr%C3%BCfung')).toBe(false);
+		expect(entersExactMount('/files/x%20y', '/files/x%20y')).toBe(false);
+	});
+
+	it('does not hold a path that only decodes to the mount\'s spelling', () => {
+		expect(entersExactMount('/files/x%2520y', '/files/x%2520y')).toBe(false);
+		expect(entersExactMount('/gesundheit-pr%25C3%25BCfung', '/gesundheit-pr%25C3%25BCfung')).toBe(false);
+		// The catch-all's own ASCII-decoded reading is checked against plain
+		// mounts only.
+		expect(entersPlainMount('/files/x%20y', '/files/x%2520y')).toBe(false);
+	});
+
+	it('decodes each run of escapes on its own, so a malformed one does not hide the rest', () => {
+		expect(entersExactMount('/odd%zz', '/odd%zz'), 'a target reading as the mount with its bad escape kept').toBe(true);
+	});
+
+	it('treats a colon inside a segment as part of a plain mount', () => {
+		expect(entersExactMount('/status:ready', '/x/../status:ready')).toBe(true);
+	});
+
+	it('lets an escaped mount yield to the application', () => {
+		registerRoute(app, 'get', '/shared%20page', () => {});
+		expect(entersExactMount('/shared page', '/shared page')).toBe(true);
+		yieldsToApp('/shared%20page');
+		expect(entersExactMount('/shared page', '/shared page')).toBe(false);
 	});
 });

@@ -10,7 +10,7 @@ import { adminRouteMounted } from './admin.js';
 import { extractTraceContext, traceOperation, tracingEnabled } from '../tracing.js';
 import { windowsReservedPath } from '../utils/windows-path.js';
 import { invalidRequestTarget } from '../utils/request-target.js';
-import { entersExactMount } from './route-registry.js';
+import { entersExactMount, entersPlainMount } from './route-registry.js';
 import { canonicalRedirectEnabled, tryCanonicalHostRedirect } from './canonical-host.js';
 
 // Read once: the platform does not change under a running process.
@@ -212,7 +212,7 @@ export function handleRequest(res, req) {
 			// SvelteKit answers such a path 400 itself, but only after the app's
 			// `handle` hook has run on it.
 			const decodedPath = resolved.replace(ASCII_ESCAPE, asciiFromEscape);
-			if (entersExactMount(decodedPath, pathname, query)) return send400(res, METHOD === 'HEAD', requestDeclaresBody(req));
+			if (entersPlainMount(decodedPath, pathname, query)) return send400(res, METHOD === 'HEAD', requestDeclaresBody(req));
 			if (guardsPrefix && decodedPath.startsWith(ADMIN_PREFIX)) return send400(res, METHOD === 'HEAD', requestDeclaresBody(req));
 		}
 	}
