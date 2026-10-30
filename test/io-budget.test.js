@@ -1213,8 +1213,8 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// or copied.
 	//
 	// Re-pinned for the relay refusal lane: observability-manifest.js adds the
-	// coalesced value to the relay_frame_refused_total lane enum and
-	// error-registry.js rewords the frame-refused cause. String literals only.
+	// coalesced value to the relay_frame_refused_total lane enum. String
+	// literals only.
 	//
 	// Re-pinned for the coalesced-unserializable registry entry: its sources list
 	// names src/vite.js, which now emits it, and its message is reworded. String
@@ -2293,8 +2293,14 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// (a WeakMap depth count for a value replaced during its own serialization),
 	// CoalescedQueue (a Map subclass with one boolean field), drainCoalescedEntry
 	// (the one-entry drain) and a budget parameter on drainCoalesced; caps.js adds
-	// one constant; pressure-metrics.js adds bumpOutUserData. Map operations and
-	// counters.
+	// one constant; pressure-metrics.js adds bumpOutUserData.
+	// handler/subscribe-hooks.js flushCoalescedFor reports a value dropped by the
+	// self-replacement bound, clears awaitingDrain on every flush and sets it when
+	// a send met pressure, takes the caller's userData and key, and drains a
+	// one-entry queue through drainCoalescedEntry. handler/platform.js
+	// sendCoalesced creates a CoalescedQueue, skips the flush while awaitingDrain
+	// is set, and hands its userData and key to the flush. Map operations, flags
+	// and counters; no frame byte is read, allocated or copied.
 	//
 	// Re-pinned for platform.processId: a getter that reads workerData once or
 	// mints a UUID.
@@ -2810,8 +2816,8 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// or copied.
 	//
 	// Re-pinned for the relay refusal lane: observability-manifest.js adds the
-	// coalesced value to the relay_frame_refused_total lane enum and
-	// error-registry.js rewords the frame-refused cause. String literals only.
+	// coalesced value to the relay_frame_refused_total lane enum. String
+	// literals only.
 	//
 	// Re-pinned for the coalesced-unserializable registry entry: its sources list
 	// names src/vite.js, which now emits it, and its message is reworded. String
@@ -2881,8 +2887,8 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// No frame byte is read, allocated or copied.
 	//
 	// Re-pinned for the relay refusal lane: observability-manifest.js adds the
-	// coalesced value to the relay_frame_refused_total lane enum and
-	// error-registry.js rewords the frame-refused cause. String literals only.
+	// coalesced value to the relay_frame_refused_total lane enum. String
+	// literals only.
 	//
 	// Re-pinned for the coalesced-unserializable registry entry: its sources list
 	// names src/vite.js, which now emits it, and its message is reworded. String
