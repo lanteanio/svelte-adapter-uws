@@ -25,7 +25,7 @@ import { buildBinaryFrame, allocWireId, wireIdAnnounce, createCapCounts, createL
 import { dispatchIngressFrame, bindIngress, ingressOkFrame, ingressBoundFrame, WIRE_INGRESS_CAP } from './handler/ingress.js';
 import { registerGameIngress, gameLaneClusterSafe } from './handler/game-ingress.js';
 import { seqBound } from './handler/seq-bound.js';
-import { now, monotonicNow, processMonotonicNow, randomUuid, randomFloat, randomU32, randomBytes, setTimer, setIntervalTimer, clearTimer, clearIntervalTimer } from './runtime.js';
+import { now, monotonicNow, processMonotonicNow, randomUuid, randomFloat, randomU32, randomBytes, setTimer, setIntervalTimer, clearTimer, clearIntervalTimer, setImmediateTimer, microtask } from './runtime.js';
 import { statePool, envelopePrefixCache, staticCache, prerenderedDirStyle, wsConnections, topicPublishStats, topicSubscriberCounts, pressureSnapshot, pressureListeners, publishRateListeners, lastPublishWarnAt, capCounts, decodeCache, counters, maxSeenSeq, divergenceDiagnostics, sharedTopics, subscribeAuth, originStreams, streamTracking, takeConfirmedGaps, GAP_CONFIRM_MS } from './handler/state.js';
 import { computeStateHash, partitionActiveTopics } from './invariants.js';
 import { DIVERGENCE_TOPIC_LIMIT, summarizeTopicSequences } from './divergence-diagnostics.js';
@@ -2078,7 +2078,19 @@ if (WS_ENABLED) {
 			} catch (err) {
 				upgradeHookResult = Promise.reject(err);
 			}
+			// uWS credits an upgrade completed while it is parsing a request to
+			// the socket it is parsing: the flag is per context, not per socket.
+			// A hook settled from inside ANOTHER connection's callback (a shared
+			// lookup that request resolved, a second upgrade releasing the first)
+			// would hand that parser this socket and leave its cork held across
+			// the loop turn, which terminates the process. An answer that arrives
+			// within this upgrade's own callback turn completes here as before;
+			// any later one waits for the check phase, outside every uWS callback.
+			let upgradeTurnOpen = true;
 			Promise.resolve(upgradeHookResult)
+				.then((result) => upgradeTurnOpen
+					? result
+					: new Promise((resolve) => setImmediateTimer(resolve, result)))
 				.then((result) => {
 					clearTimer(timer);
 					if (aborted || timedOut) return;
@@ -2195,6 +2207,10 @@ if (WS_ENABLED) {
 					}
 					releaseInFlight();
 				});
+			// Queued after the reaction above, so a hook that answered
+			// synchronously, or with an already settled promise, still finds the
+			// turn open.
+			microtask(() => { upgradeTurnOpen = false; });
 		},
 
 		open: (ws) => {

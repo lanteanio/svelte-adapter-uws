@@ -4,7 +4,7 @@ import { isSet, isUint8Array, isNativeError } from 'node:util/types';
 import { activeTraceContext, trace } from './runtime/tracing.js';
 import { createUnaccountedSubscriptionRegistry, addLogicalSubscription, removeLogicalSubscription, accountClosedLogicalSubscriptions } from './runtime/utils/ws-symbols.js';
 import { completeSerializedEnvelope, envelopeData, createHlc } from './runtime/utils/epoch.js';
-import { now, monotonicNow, wallEpoch, setTimer, clearTimer, setImmediateTimer, randomFloat, randomU32, randomUuid, randomBytes } from './runtime/runtime.js';
+import { now, monotonicNow, wallEpoch, setTimer, clearTimer, setImmediateTimer, microtask, randomFloat, randomU32, randomUuid, randomBytes } from './runtime/runtime.js';
 import { parseCookies } from './runtime/cookies.js';
 import { collectRequestHeaders, framingRefusal, isFramingHeader } from './runtime/utils/request-headers.js';
 import { stampSeq, resolveEntrySeq, resolveSendSeq, assertStampableSeq, throwInvalidSeq, processEpoch, topicEpochValue, mintTopicEpoch, completeEnvelope, completeGameEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, drainCoalesced, esc, isValidWireTopic, createScopedTopic, createTopicHelperCache, resolveRequestId, createChaosState, createUpgradeAdmission, negotiateRejection, buildAccessibleCapacityRefusalPage, isCursorLaneUpgrade, resolveWaitingRoom, createWaitingRoomRequest, sendWaitingRoomPage, jitterRetryAfter, REFUSAL_RETRY_AFTER_SECONDS, createPollCounter, containMetricInstrument, mirrorRegistry, readMetricMirror, applyCapacityReason, createPosture, readAssertionCounts, assert, fatal, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_COALESCED, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_STATS, WS_PLATFORM, WS_REQUEST_ID_KEY, CARRY_REQUEST_ID, WS_CONNECTION_PERMIT, WS_CAPS, WS_ATTRIBUTION, WS_TOPIC_IDS, WS_WIRE_STATE, WS_LEASE, WS_SHARED_COHORTS, WS_CONTROL_BUDGET, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, TOPIC_SEQS_WARN_THRESHOLD, PUBLISH_WARN_DEDUP_MAX } from './runtime/utils.js';
@@ -3010,7 +3010,13 @@ export async function createTestServer(options = {}) {
 			} catch (err) {
 				upgradeHookResult = Promise.reject(err);
 			}
+			// Completed outside every uWS callback unless the hook answered within
+			// this upgrade's own turn, as production does; see handler.js.
+			let upgradeTurnOpen = true;
 			Promise.resolve(upgradeHookResult)
+				.then((result) => upgradeTurnOpen
+					? result
+					: new Promise((resolve) => setImmediateTimer(resolve, result)))
 				.then((result) => {
 					if (aborted) { releaseInFlight(); return; }
 					if (result === false) {
@@ -3109,6 +3115,7 @@ export async function createTestServer(options = {}) {
 					}
 					releaseInFlight();
 				});
+			microtask(() => { upgradeTurnOpen = false; });
 		},
 
 		open(ws) {
