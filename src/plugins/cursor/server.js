@@ -48,6 +48,7 @@
  * @module svelte-adapter-uws/plugins/cursor
  */
 
+import { types as utilTypes } from 'node:util';
 import { assertSafeTopic } from '../_shared/topic.js';
 import { encodeCursor, CURSOR_CAPABILITY, CURSOR_SCHEMA_VERSION, CURSOR_CAPABILITY_DICT, CURSOR_CAPABILITY_TIME, CURSOR_CAPABILITY_STREAM, CursorEncodeDict, CursorTimeEncodeDict, CursorStreamEncodeDict } from './codec.js';
 import { WS_CAPS, WS_SUBSCRIPTIONS, trackedSubscribe, trackedUnsubscribe, registerDerivedTopicPrefix, authorizeDerivedSubscribe, beginPendingSubscribe, settlePendingSubscribe, markSideEffectHooks } from '../../runtime/utils.js';
@@ -86,17 +87,10 @@ const SUBSCRIBE_DENIED_BRAND = Symbol.for('lantean.error.subscribe-denied.v1');
 function brandedInstance(self, base, brand, value) {
 	if (self !== base) return Function.prototype[Symbol.hasInstance].call(self, value);
 	if (value === null || typeof value !== 'object' || /** @type {any} */ (value)[brand] !== true) return false;
-	// Only an actual error carries the brand meaningfully.
-	if (typeof Error.isError === 'function') return Error.isError(value);
-	if (value instanceof Error) return true;
-	// Without Error.isError, an object of this realm that is not an Error is
-	// refused outright: its toString tag is settable through
-	// Symbol.toStringTag. Only an object from another realm, which fails
-	// instanceof Error even when it is one, is judged by the tag.
-	for (let proto = Object.getPrototypeOf(value); proto !== null; proto = Object.getPrototypeOf(proto)) {
-		if (proto === Object.prototype) return false;
-	}
-	return Object.prototype.toString.call(value) === '[object Error]';
+	// Only an actual error carries the brand meaningfully. Both checks read
+	// the engine's own error marker: they hold across realms and cannot be
+	// spoofed through Symbol.toStringTag or a prototype.
+	return typeof Error.isError === 'function' ? Error.isError(value) : utilTypes.isNativeError(value);
 }
 
 /**

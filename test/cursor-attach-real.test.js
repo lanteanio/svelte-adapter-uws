@@ -247,6 +247,17 @@ describe('cursor attach error classes', () => {
 			expect(Object.prototype.toString.call(spoof)).toBe('[object Error]');
 			expect(spoof).not.toBeInstanceOf(WsClosedError);
 			expect(Object.assign(Object.create(null), { [Symbol.for('lantean.error.ws-closed.v1')]: true })).not.toBeInstanceOf(WsClosedError);
+			// Forgeries that never reach this realm's Object.prototype.
+			const brand = Symbol.for('lantean.error.ws-closed.v1');
+			const tagged = (object) => Object.assign(object, { [brand]: true, [Symbol.toStringTag]: 'Error' });
+			expect(tagged(Object.create(null))).not.toBeInstanceOf(WsClosedError);
+			expect(tagged(Object.create(Object.create(null)))).not.toBeInstanceOf(WsClosedError);
+			expect(tagged(Object.setPrototypeOf({}, null))).not.toBeInstanceOf(WsClosedError);
+			const proxied = new Proxy(tagged({}), { getPrototypeOf: () => null });
+			expect(Object.prototype.toString.call(proxied)).toBe('[object Error]');
+			expect(proxied).not.toBeInstanceOf(WsClosedError);
+			const otherRealmPlain = vm.runInNewContext('const o = {}; o[brand] = true; o[Symbol.toStringTag] = "Error"; o', { brand });
+			expect(otherRealmPlain).not.toBeInstanceOf(WsClosedError);
 			expect(foreign).toBeInstanceOf(WsClosedError);
 			expect(new WsClosedError('cursor.attach', 'room')).toBeInstanceOf(WsClosedError);
 		} finally {
