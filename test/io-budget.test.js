@@ -2180,8 +2180,16 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// signal tables, and pressure-metrics.js hands a readStat source to the
 	// 1 Hz OS pressure sampler (utils/os-pressure.js, utils/cgroup.js parse
 	// cgroup files).
+	// platform.relayCoalesced validates two names, serializes one value to a
+	// string and queues it on the relay batch. relay.js splits its per-tick
+	// flush out of batchRelay, gives coalesced entries no stream ordinal,
+	// measures their topic, event, key and value against the frame ceiling
+	// with the same length fast path and Buffer.byteLength walk as an
+	// envelope, and encodes them with relay-ring.js encodePublishCoalescedFrame,
+	// one fresh frame filled by TextEncoder exactly as the publish kind is.
+	// None of it touches a WebSocket frame.
 	// No frame byte is read, allocated or copied, and no copy primitive entered.
-	platform: '213c35797166768590aa5258c388a7b28591e2892f7a69f2478f107814aa809e',
+	platform: '4afb7314fc24d0f1e6d387b9a97e2399335463c8e778314c75518ad267ef98a8',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,

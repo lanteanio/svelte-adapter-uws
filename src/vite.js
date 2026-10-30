@@ -1363,6 +1363,15 @@ export default function uws(options = {}) {
 			}
 			pending.set(key, { topic, event, data });
 		},
+		relayCoalesced(topic, event, data, coalesceKey) {
+			// The dev server is one process: there is no sibling worker to relay
+			// to, so this validates the names as production does and returns false.
+			void data;
+			esc(topic);
+			esc(event);
+			if (coalesceKey != null) void ('' + coalesceKey);
+			return false;
+		},
 		adviseReconnect(options) {
 			// Dev-mode parity with the production platform: advise connected dev
 			// clients to reconnect on a jittered schedule, then (default) close them.

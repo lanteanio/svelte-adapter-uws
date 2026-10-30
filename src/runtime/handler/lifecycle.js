@@ -940,6 +940,39 @@ export function relayPublishBatched(events, compress) {
 }
 
 /**
+ * Re-coalesce a sibling worker's `platform.relayCoalesced` value onto this
+ * worker's own subscribers of `topic`: one `sendCoalesced` per subscriber under
+ * the key `topic + '\0' + key`, the key the origin's local fan-out used, so a
+ * newer value for the same key replaces an older one still queued behind
+ * backpressure here exactly as it does there. Unsequenced: no seq is recorded
+ * and no stream ordinal is checked. The value is parsed once per frame and only
+ * when this worker has a subscriber for the topic.
+ * @param {string} topic
+ * @param {string} event
+ * @param {string} key  the origin's coalesce key, '' when it passed none
+ * @param {string} json  the value, serialized once by the origin
+ */
+export function relayPublishCoalesced(topic, event, key, json) {
+	// Hard tier, as relayPublish: a malformed frame from a sibling means the
+	// relay's own serialization is broken, not that one value was bad.
+	fatal(typeof topic === 'string', 'relay.topic-type', { topic: typeof topic });
+	fatal(typeof event === 'string' && typeof key === 'string' && typeof json === 'string', 'relay.coalesced-frame-type', {
+		event: typeof event, key: typeof key, json: typeof json
+	});
+	if (!topicSubscriberCounts.has(topic)) return;
+	const data = JSON.parse(json);
+	const fullKey = topic + '\0' + key;
+	const fanout = deliveryAuthorization.begin();
+	try {
+		platform.forEachSubscriber(topic, (ws) => {
+			platform.sendCoalesced(ws, { key: fullKey, topic, event, data });
+		});
+	} finally {
+		deliveryAuthorization.finish(fanout);
+	}
+}
+
+/**
  * The `hello` capability token that opts a connection into unsolicited
  * `__replay:{topic}` `gap` markers (PROTOCOL.md sections 5.1 and 8.1). A
  * connection that never advertised it never receives one, which is what lets

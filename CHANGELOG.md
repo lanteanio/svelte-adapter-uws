@@ -29,6 +29,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - **Action:** Rename any application message that is exactly {"type":"liveness"}, and expect presence and connection counts to drop while a page sits in the back/forward cache.
   - **Requires:** A server from this release for the probe; an older server is never probed and the previous silence detection still applies.
   - **Compatibility:** A `{"type":"liveness"}` frame from a client that advertised `liveness:1` is answered by the framework instead of reaching the message hook; other clients pass it through unchanged.
+- **Added: coalesced topics reach subscribers on every worker.** platform.relayCoalesced carries one latest-value message from the publishing worker to the other workers of a clustered process, which re-coalesce it onto their own subscribers, so a coalesced topic reaches every subscriber exactly once instead of only those on the publishing worker.
+  - **Affects:** Multi-worker applications and frameworks that fan out latest-value data with sendCoalesced.
+  - **Action:** After the local sendCoalesced loop, call platform.relayCoalesced with the same topic, event, value and coalesce key.
+  - **Requires:** No new dependency or option.
+  - **Compatibility:** Additive; single-process, vite dev and createTestServer return false and send nothing, so their output is unchanged.
   - **Detail:** [Added engineering detail](#added).
 
 - **Changed: native TLS defaults require forward-secret AEAD ciphers.** Native HTTPS and WSS listeners now restrict TLS 1.2 to ephemeral key exchange with authenticated encryption, including clustered acceptors and renewed SNI certificates, so clients offering only CBC or static RSA suites no longer negotiate a connection with the default deployment policy.
@@ -69,6 +74,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- platform.relayCoalesced(topic, event, data, coalesceKey?) hands one latest-value message to every other worker of the process over the cluster relay, in order with that worker's other single-publish relays on both the ring and postMessage lanes. Each receiving worker re-coalesces it with sendCoalesced onto its own subscribers of the topic under the key `topic + '\0' + (coalesceKey ?? '')`. Nothing is delivered on the calling worker; the value is unsequenced, serialized once by the call on a clustered runtime (a value with no JSON form throws TypeError), and the relay frame ceiling measures it together with its topic, event and key. Single-process, vite dev and createTestServer return false and send nothing; createTestServer relays it under the cluster simulator's relay hook. PLATFORM_MEMBERS lists the new member.
 - The simulator exports shared leak-lane thresholds and verdict functions so external lanes use the same growth, retention and self-check rules as the adapter.
 - Observability metric profiles declare supported measurement sources and direct-send versus all-delivery drop coverage. Unsupported families remain absent; the native snapshot retains its full completeness requirements.
 - Native bodyLimits rules cap declared and chunked request bytes before buffering; a refusal closes the connection, or cuts a response already under way. The request target is always read as a path, so a leading `//` or `/\` never names an authority; canonicalization and segment-boundary prefix matching keep endpoint budgets consistent, rules match before SvelteKit reroute and cannot name GET or HEAD, and a rule path containing `*/` survives the build substitution.

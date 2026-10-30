@@ -1964,6 +1964,16 @@ export async function createTestServer(options = {}) {
 			pending.set(key, entry);
 			flushCoalescedForT(ws, entry);
 		},
+		relayCoalesced(topic, event, data, coalesceKey) {
+			// As production: names are validated in every mode, and with no
+			// sibling to reach (no simulated cluster) the call does nothing.
+			esc(topic);
+			esc(event);
+			const key = coalesceKey == null ? '' : '' + coalesceKey;
+			if (!onPublishT) return false;
+			onPublishT({ kind: 'coalesced', topic, event, key, json: envelopeData(data) });
+			return true;
+		},
 		sendTo(filter, topic, event, data, options) {
 			void options; // Platform-shape parity; the test server configures no compressor.
 			const msg = envelope(topic, event, data);
@@ -2841,6 +2851,19 @@ export async function createTestServer(options = {}) {
 					const sharedBatchEnv = wrapBatchEnvelope(relaySlice);
 					const fanoutTopic = allSameTopic ? firstTopic : events[0].topic;
 					deliveryAuthorization.publish(app, wsConnections, fanoutTopic, sharedBatchEnv, false, false);
+					return;
+				}
+				if (frame.kind === 'coalesced') {
+					// Mirrors handler/lifecycle.js relayPublishCoalesced: re-coalesce onto
+					// this server's own subscribers under the origin's key.
+					if (typeof frame.topic !== 'string' || typeof frame.json !== 'string') return;
+					let data;
+					let parsed = false;
+					const fullKey = frame.topic + '\0' + frame.key;
+					platform.forEachSubscriber(frame.topic, (ws) => {
+						if (!parsed) { data = JSON.parse(frame.json); parsed = true; }
+						platform.sendCoalesced(ws, { key: fullKey, topic: frame.topic, event: frame.event, data });
+					});
 					return;
 				}
 				if (typeof frame.topic === 'string' && typeof frame.envelope === 'string' && frame.envelope.length > 0) {

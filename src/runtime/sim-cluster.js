@@ -68,6 +68,11 @@ export function createClusterRelay(opts) {
 			batchTimer = setTimer(flushBatch, 0);
 			if (batchTimer.unref) batchTimer.unref();
 		}
+		if (frame.kind === 'coalesced') {
+			// platform.relayCoalesced rides the same per-tick batch, as production.
+			batch.push({ coalesced: true, topic: frame.topic, event: frame.event, key: frame.key, json: frame.json });
+			return;
+		}
 		// The fault sim models the relay at the JSON-envelope level only: it drops any
 		// codec-aware re-encode fields (capability/event/data) a wire publish carries,
 		// so a receiving worker delivers the envelope, not a re-encoded 0x03 frame.
@@ -136,6 +141,7 @@ export function createClusterBus(opts) {
 		if (plan.length === 0) { metrics.dropped++; return; }
 		for (const d of plan) {
 			const out = withPayload(frame, d.payload);
+			if (out === null) { metrics.dropped++; continue; }
 			const timer = setTimer(() => {
 				if (set) set.delete(timer);
 				const sink = sinks.get(targetId);
@@ -150,11 +156,14 @@ export function createClusterBus(opts) {
 	function post(fromId, msg) {
 		if (msg.type === 'publish-batch') {
 			for (const m of msg.messages) {
-				const single = { kind: 'publish', topic: m.topic, envelope: m.envelope, compress: m.compress };
+				const single = m.coalesced === true
+					? { kind: 'coalesced', topic: m.topic, event: m.event, key: m.key, json: m.json }
+					: { kind: 'publish', topic: m.topic, envelope: m.envelope, compress: m.compress };
+				const key = m.coalesced === true ? m.json : m.envelope;
 				for (const [id] of sinks) {
 					if (id === fromId) continue;
 					metrics.forwarded++;
-					deliverTo(id, single, m.envelope);
+					deliverTo(id, single, key);
 				}
 			}
 			return;
@@ -190,6 +199,9 @@ export function createClusterBus(opts) {
  * @param {any} frame @param {string} payload
  */
 function withPayload(frame, payload) {
+	// A coalesced frame carries a value, not an envelope: a corrupted one cannot
+	// be delivered, so the model drops it (latest-wins, so the next value heals).
+	if (frame.kind === 'coalesced') return payload === frame.json ? frame : null;
 	if (frame.kind === 'publishBatched') {
 		if (payload === (frame.events[0] && frame.events[0].env)) return frame;
 		const events = frame.events.map((e, i) => (i === 0 ? { topic: e.topic, env: payload } : e));

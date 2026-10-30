@@ -1509,11 +1509,11 @@ export function message(ws, { data, platform }) {
 }
 ```
 
-Three properties worth knowing:
+The [coalesced delivery guide](./docs/coalesced-delivery.md) describes the queue in detail: latest value wins without reordering, serialization waits for the flush, and pumping resumes on drain.
 
-- **Latest value wins.** `set` on an existing key replaces the value but keeps the original slot, so coalescing one key never reorders the rest of the queue.
-- **Lazy serialization.** `data` is held as-is in the per-connection buffer and only `JSON.stringify`'d at flush time. A stream that overwrites the same key 1000 times before a single drain pays one serialization, not 1000.
-- **Auto-resume on drain.** When `maxBackpressure` is hit, pumping stops and resumes on the next uWS drain event automatically. No manual flow control.
+### `platform.relayCoalesced(topic, event, data, coalesceKey?)`
+
+The cluster half of a coalesced topic: carries one latest value to every **other** worker of the process, which re-coalesces it onto its own subscribers of `topic` with `sendCoalesced` under the key `topic + '\0' + (coalesceKey ?? '')`. Nothing is delivered on the calling worker, so a local `sendCoalesced` loop under that key followed by one `relayCoalesced` reaches every subscriber once; a `publish` in its place would deliver twice on the calling worker. Unsequenced, like `sendCoalesced`. Without worker threads (single-process, `vite dev`, `createTestServer`) it sends nothing and returns `false`. See [coalesced topics across workers](./docs/coalesced-delivery.md#coalesced-topics-across-workers) for the example, serialization and the relay frame ceiling.
 
 ### `platform.sendTo(filter, topic, event, data)`
 
@@ -3141,7 +3141,7 @@ Setting `CLUSTER_MODE=reuseport` on non-Linux platforms is an error (SO_REUSEPOR
 
 The built-in relay provides cluster-wide **fan-out**, not a multi-origin sequence authority. In a multi-worker runtime, publish calls therefore must either omit the promise with `{ seq:false }`, or carry an externally allocated positive seq with `{ relay:false }` while that external ordered source performs the fan-out. Implicit per-worker counters and numeric seqs sent through the built-in multi-origin relay throw before delivery; this prevents clients observing sequences such as `1, 2, 1` under an unchanged epoch.
 
-If you add your own cross-process messaging (Redis, Postgres LISTEN/NOTIFY, etc.), pass `{ relay: false }` to prevent duplicate delivery - your external source already fans out to every worker, so the built-in relay would double it.
+If you add your own cross-process messaging (Redis, Postgres LISTEN/NOTIFY, etc.), pass `{ relay: false }` to prevent duplicate delivery - your external source already fans out to every worker, so the built-in relay would double it. `platform.sendCoalesced` is per connection and never relayed; follow the local loop with [`platform.relayCoalesced`](#platformrelaycoalescedtopic-event-data-coalescekey) to reach the other workers' subscribers.
 
 Per-worker limitations (acceptable for most apps):
 

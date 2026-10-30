@@ -38,6 +38,7 @@ export const PLATFORM_MEMBERS = Object.freeze([
 	"publishWireBatch",
 	"random",
 	"registerWireCodec",
+	"relayCoalesced",
 	"request",
 	"requestId",
 	"requestTopic",

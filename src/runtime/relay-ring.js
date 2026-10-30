@@ -493,9 +493,15 @@ export class RingReader {
 //   past 2^32 frames, and birth is a fractional-ms clock reading.
 // kind 2 (publish-batched): [u8 flags(bit0 compress)][u32le len][eventsJson]
 //   (its per-event origin/ord/birth ride inside the JSON)
+// kind 3 (publish-coalesced): [u8 flags(0)][u16le topicLen][topic]
+//                          [u16le eventLen][event][u32le keyLen][key]
+//                          [u32le dataLen][dataJson]
+//   No seq and no stream stamps: a coalesced value is latest-wins and
+//   unsequenced, so it takes no place in the topic's relay stream.
 
 const KIND_PUBLISH = 1;
 const KIND_PUBLISH_BATCHED = 2;
+const KIND_PUBLISH_COALESCED = 3;
 
 /**
  * Encode one relayed publish. Field semantics identical to the postMessage
@@ -564,6 +570,37 @@ export function encodePublishBatchedFrame(events, compress) {
 }
 
 /**
+ * Encode one relay-only coalesced value (`platform.relayCoalesced`). `json` is
+ * the value already serialized by the sender, so this never throws on data.
+ * @param {string} topic
+ * @param {string} event
+ * @param {string} key  the caller's coalesce key, '' when none
+ * @param {string} json
+ */
+export function encodePublishCoalescedFrame(topic, event, key, json) {
+	const topicB = textEncoder.encode(topic);
+	const eventB = textEncoder.encode(event);
+	const keyB = textEncoder.encode(key);
+	const dataB = textEncoder.encode(json);
+	const len = 1 + 1 + 2 + topicB.length + 2 + eventB.length + 4 + keyB.length + 4 + dataB.length;
+	const out = new Uint8Array(4 + len);
+	const dv = new DataView(out.buffer);
+	dv.setUint32(0, len, true);
+	out[4] = KIND_PUBLISH_COALESCED;
+	out[5] = 0;
+	let o = 6;
+	dv.setUint16(o, topicB.length, true); o += 2;
+	out.set(topicB, o); o += topicB.length;
+	dv.setUint16(o, eventB.length, true); o += 2;
+	out.set(eventB, o); o += eventB.length;
+	dv.setUint32(o, keyB.length, true); o += 4;
+	out.set(keyB, o); o += keyB.length;
+	dv.setUint32(o, dataB.length, true); o += 4;
+	out.set(dataB, o);
+	return out;
+}
+
+/**
  * Decode a complete frame (as emitted by RingReader, length prefix included)
  * back into the exact message shape the postMessage relay path dispatches.
  * Returns null for an unrecognized kind (skip - the frame boundary is intact).
@@ -621,6 +658,18 @@ export function decodeRelayFrame(frame) {
 		const n = dv.getUint32(6, true);
 		const events = JSON.parse(textDecoder.decode(frame.subarray(10, 10 + n)));
 		return { type: 'publish-batched', events, compress: (frame[5] & 1) !== 0 };
+	}
+	if (kind === KIND_PUBLISH_COALESCED) {
+		let o = 6;
+		const topicLen = dv.getUint16(o, true); o += 2;
+		const topic = textDecoder.decode(frame.subarray(o, o + topicLen)); o += topicLen;
+		const eventLen = dv.getUint16(o, true); o += 2;
+		const event = textDecoder.decode(frame.subarray(o, o + eventLen)); o += eventLen;
+		const keyLen = dv.getUint32(o, true); o += 4;
+		const key = textDecoder.decode(frame.subarray(o, o + keyLen)); o += keyLen;
+		const jsonLen = dv.getUint32(o, true); o += 4;
+		const json = textDecoder.decode(frame.subarray(o, o + jsonLen));
+		return { type: 'publish-coalesced', topic, event, key, json };
 	}
 	return null;
 }

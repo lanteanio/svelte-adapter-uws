@@ -3,16 +3,17 @@
 	"documents": [
 		"README.md",
 		"docs/adapter-options.md",
+		"docs/coalesced-delivery.md",
 		"docs/plugins.md",
 		"docs/smooth-authority.md"
 	],
 	"fragmentCeiling": 5,
 	"summary": {
-		"total": 255,
+		"total": 256,
 		"classifications": {
 			"command": 30,
 			"tutorial": 35,
-			"executed": 42,
+			"executed": 43,
 			"syntax": 127,
 			"fragment": 5,
 			"output": 11,
@@ -21,7 +22,7 @@
 		"channels": {
 			"manual-command": 30,
 			"app-context": 35,
-			"packed-runtime": 42,
+			"packed-runtime": 43,
 			"svelte": 29,
 			"acorn": 91,
 			"typescript": 2,
@@ -2026,6 +2027,17 @@
 			"classification": "syntax",
 			"channel": "acorn",
 			"reason": "not runnable: ambient-identifiers adapter"
+		},
+		{
+			"document": "docs/coalesced-delivery.md",
+			"fingerprint": "51b06f250420fc9cd5bdcf5ab159dee1d84a4bbf3f0df00ff03becf62ae21c20",
+			"occurrence": 1,
+			"language": "js",
+			"line": 34,
+			"section": "Coalesced delivery > Coalesced topics across workers",
+			"classification": "executed",
+			"channel": "packed-runtime",
+			"verification": "test/packed-readme-examples.test.js"
 		},
 		{
 			"document": "docs/plugins.md",

@@ -930,9 +930,14 @@ if (is_primary) {
 				// stamped seq rides along so the receiver can advance its
 				// delivered-seq tracker without re-parsing the envelope, and the
 				// sender's origin/ordinal/birth so it can also tell whether the
-				// stream it is being handed has a hole in it.
-				for (const { topic, envelope, compress, seq, capability, event, data, origin, ord, birth } of msg.messages) {
-					const relay = { type: 'publish', topic, envelope, compress, seq, capability, event, data, origin, ord, birth };
+				// stream it is being handed has a hole in it. A relay-only
+				// coalesced value (platform.relayCoalesced) shares this batch so
+				// it keeps its place in the sender's order, and is forwarded as
+				// its own message type.
+				for (const { topic, envelope, compress, seq, capability, event, data, origin, ord, birth, coalesced, key, json } of msg.messages) {
+					const relay = coalesced === true
+						? { type: 'publish-coalesced', topic, event, key, json }
+						: { type: 'publish', topic, envelope, compress, seq, capability, event, data, origin, ord, birth };
 					for (const [w, m] of workers) {
 						if (w !== worker && relayEligible(m)) w.postMessage(relay);
 					}
@@ -1449,7 +1454,7 @@ if (is_primary) {
 
 	EXTRA_ENTRIES;
 
-	const { start, shutdown, drain, getDescriptor, relayPublish, relayPublishBatched, forceCloseApp, trackAppSockets, liveAppSockets, closeAppSocketsAgain, reloadTls, setRelayRingWriter, setRelayFrameCeiling, markRelayAttached, collectLocalMetrics, resolveMetricsSnapshot, noteRelayFrameRefused } = await import('HANDLER');
+	const { start, shutdown, drain, getDescriptor, relayPublish, relayPublishBatched, relayPublishCoalesced, forceCloseApp, trackAppSockets, liveAppSockets, closeAppSocketsAgain, reloadTls, setRelayRingWriter, setRelayFrameCeiling, markRelayAttached, collectLocalMetrics, resolveMetricsSnapshot, noteRelayFrameRefused } = await import('HANDLER');
 	// The readiness/drain state machine lives in the lifecycle module, imported
 	// here directly (the same instance the handler graph above loaded) because
 	// entering the draining state and closing the sockets are two separate acts
@@ -1846,6 +1851,8 @@ if (is_primary) {
 				relayPublish(msg.topic, msg.envelope, msg.compress, msg.seq, msg.capability, msg.event, msg.data, msg.origin, msg.ord, msg.birth);
 			} else if (msg.type === 'publish-batched') {
 				relayPublishBatched(msg.events, msg.compress);
+			} else if (msg.type === 'publish-coalesced') {
+				relayPublishCoalesced(msg.topic, msg.event, msg.key, msg.json);
 			} else if (msg.type === 'tls-reload') {
 				// Primary detected a renewed cert on disk and broadcast a reload.
 				// Swap this worker app's SNI context in place (validated before the
@@ -2010,6 +2017,8 @@ if (is_primary) {
 					relayPublish(msg.topic, msg.envelope, msg.compress, msg.seq, msg.capability, msg.event, msg.data, msg.origin, msg.ord, msg.birth);
 				} else if (msg.type === 'publish-batched') {
 					relayPublishBatched(msg.events, msg.compress);
+				} else if (msg.type === 'publish-coalesced') {
+					relayPublishCoalesced(msg.topic, msg.event, msg.key, msg.json);
 				}
 			});
 			relayReader.start();

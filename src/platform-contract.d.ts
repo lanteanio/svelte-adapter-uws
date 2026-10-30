@@ -38,6 +38,7 @@ export declare const PLATFORM_MEMBERS: readonly [
 	"publishWireBatch",
 	"random",
 	"registerWireCodec",
+	"relayCoalesced",
 	"request",
 	"requestId",
 	"requestTopic",

@@ -3503,6 +3503,48 @@ export interface Platform {
 	): void;
 
 	/**
+	 * The cluster half of a coalesced topic: carry one latest-value message to
+	 * every OTHER worker of this process. Each receiving worker re-coalesces it
+	 * onto its own subscribers of `topic` with `sendCoalesced` under the key
+	 * `topic + '\0' + (coalesceKey ?? '')`, so a newer value for the same key
+	 * replaces one still queued behind backpressure there.
+	 *
+	 * Nothing is delivered on the calling worker. The intended shape is a local
+	 * `sendCoalesced` loop over this worker's subscribers, using that same key,
+	 * followed by one `relayCoalesced`; a `publish` in its place would deliver the
+	 * value a second time to the subscribers the loop already reached.
+	 *
+	 * Unsequenced and latest-wins, like `sendCoalesced`: no `seq` is stamped and a
+	 * value lost to a restarting worker is not replayed. Topic and event names are
+	 * validated in every mode. Without worker threads (single-process, the dev
+	 * server, `createTestServer`) there is no sibling to reach: the call sends
+	 * nothing, does not serialize the value, and returns `false`. On a clustered
+	 * runtime the value is serialized once by this call (one with no JSON form
+	 * throws a `TypeError`) and the call returns `true` once it is queued for the
+	 * relay. The relay frame ceiling (`CLUSTER_RELAY_MAX_FRAME_KB`) applies to the
+	 * serialized value together with the topic, event and key; a frame over it
+	 * still returns `true`, is not relayed, and is reported as a refused relay
+	 * frame, as a publish envelope over the ceiling is.
+	 *
+	 * @example
+	 * ```js
+	 * // Latest cursor per user, on every worker.
+	 * const key = 'doc:' + docId + '\0' + userId;
+	 * platform.forEachSubscriber('doc:' + docId, (peer) => {
+	 *   platform.sendCoalesced(peer, { key, topic: 'doc:' + docId, event: 'cursor', data: pos });
+	 * });
+	 * platform.relayCoalesced('doc:' + docId, 'cursor', pos, userId);
+	 * ```
+	 *
+	 * @param topic - Topic whose subscribers on the other workers receive the value.
+	 * @param event - Envelope event name.
+	 * @param data - Any JSON-serializable value.
+	 * @param coalesceKey - Per-topic coalesce slot; absent or null means the
+	 *   topic's single slot.
+	 */
+	relayCoalesced(topic: string, event: string, data?: unknown, coalesceKey?: string | null): boolean;
+
+	/**
 	 * Send a message to all connections whose userData matches a filter.
 	 * Returns the number of connections the message was sent to.
 	 *

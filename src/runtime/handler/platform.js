@@ -17,7 +17,7 @@ import { capCounts, captureResumeFrame, counters, maxSeenSeq, divergenceDiagnost
 import { completeSerializedEnvelope } from '../utils/epoch.js';
 import { app, wsDebug, WS_COMPRESSION_ON, ALLOW_NON_ASCII_TOPICS } from './config.js';
 import { envelopePrefix } from './envelope-cache.js';
-import { batchRelay, relayBatched } from './relay.js';
+import { batchRelay, batchRelayCoalesced, relayBatched } from './relay.js';
 import { readHlc } from './hlc.js';
 import { BATCH_FRAME_WARN_BYTES, bumpOut, warnLargeBatchFrame } from './pressure-metrics.js';
 import { flushCoalescedFor, runUserSubscribeGate, hasUserSubscribeHook } from './subscribe-hooks.js';
@@ -1446,6 +1446,29 @@ export const platform = {
 		const entry = { topic, event, data, prefix };
 		pending.set(key, entry);
 		flushCoalescedFor(ws, entry);
+	},
+
+	/**
+	 * The cluster half of a coalesced topic. Hands one latest-value message to
+	 * every OTHER worker of this process, where it is re-coalesced onto that
+	 * worker's subscribers of `topic` with `sendCoalesced` under the key
+	 * `topic + '\0' + (coalesceKey ?? '')`. Nothing is delivered on this worker:
+	 * the caller has already sent the value to its own subscribers with
+	 * `sendCoalesced`, and a `publish` would deliver it to them a second time.
+	 *
+	 * Unsequenced and latest-wins, like `sendCoalesced`. Names are validated in
+	 * every mode. Single-process there is no sibling to reach, so the call does
+	 * nothing (the value is not even serialized) and returns false. Clustered,
+	 * the value is serialized once here, one with no JSON form throwing a
+	 * TypeError from this call, and it returns true once the value is queued for
+	 * the relay.
+	 */
+	relayCoalesced(topic, event, data, coalesceKey) {
+		envelopePrefix(topic, event);
+		const key = coalesceKey == null ? '' : '' + coalesceKey;
+		if (!parentPort) return false;
+		batchRelayCoalesced(topic, event, key, envelopeData(data));
+		return true;
 	},
 
 	/**

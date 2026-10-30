@@ -1,7 +1,7 @@
 import { parentPort, threadId } from 'node:worker_threads';
 import { processMonotonicNow, setTimer } from '../runtime.js';
 import { streamTracking } from './state.js';
-import { encodePublishFrame, encodePublishBatchedFrame } from '../relay-ring.js';
+import { encodePublishFrame, encodePublishBatchedFrame, encodePublishCoalescedFrame } from '../relay-ring.js';
 
 /**
  * Per-topic outbound relay streams: what this worker has handed to the relay.
@@ -57,7 +57,14 @@ function nextRelayOrdinal(topic) {
 	return st;
 }
 
-/** @type {Array<{topic: string, envelope: string, compress?: boolean, seq?: number | null, capability?: string, event?: string, data?: any, origin?: number, ord?: number, birth?: number}> | null} */
+/**
+ * One queued relay message. A coalesced entry (`coalesced: true`) carries the
+ * caller's key and the value's JSON instead of an envelope; the primary
+ * forwards it as `publish-coalesced` and it takes no stream ordinal.
+ * @typedef {{topic: string, envelope?: string, compress?: boolean, seq?: number | null, capability?: string, event?: string, data?: any, origin?: number, ord?: number, birth?: number, coalesced?: true, key?: string, json?: string}} RelayQueued
+ */
+
+/** @type {Array<RelayQueued> | null} */
 let relayBatch = null;
 
 /** @type {ReturnType<typeof setTimeout> | null} */
@@ -166,77 +173,123 @@ function refuseRelayFrame(lane, topic, bytes) {
  * without ever parsing them, so it cannot stamp an origin on the way through).
  */
 export function batchRelay(topic, envelope, compress, seq, capability, event, data) {
-	if (!relayBatch) {
-		relayBatch = [];
-		relayTimer = setTimer(() => {
-			relayTimer = null;
-			const batch = relayBatch;
-			relayBatch = null;
-			if (!batch) return;
-			// Number the frames at the wire, in the order they go out. Done for the
-			// whole batch up front so both send paths below number identically.
-			for (const m of batch) {
-				const stream = nextRelayOrdinal(m.topic);
-				if (stream !== null) {
-					m.origin = threadId;
-					m.ord = stream.ord;
-					m.birth = stream.birth;
-				}
-			}
-			// Frame admission, decided once for the whole relay and ABOVE the lane
-			// split so both lanes inherit it. A refused message still reached this
-			// worker's own subscribers; only the cross-worker copy is dropped, and
-			// the ordinal it already took leaves a hole its receivers can see. One
-			// comparison per message, allocating nothing; a message inside the
-			// fast path's undecidable band additionally pays one string walk.
-			let admitted = batch;
-			if (maxRelayEnvelopeBytes !== Infinity) {
-				let anyOver = false;
-				for (const m of batch) {
-					if (envelopeBytesOverCeiling(m.envelope) > 0) { anyOver = true; break; }
-				}
-				if (anyOver) {
-					admitted = [];
-					for (const m of batch) {
-						const over = envelopeBytesOverCeiling(m.envelope);
-						if (over > 0) {
-							refuseRelayFrame('publish', m.topic, over);
-							continue;
-						}
-						admitted.push(m);
-					}
-					if (admitted.length === 0) return;
-				}
-			}
-			if (ringWriter !== null) {
-				// Ring path: each message is encoded to bytes ONCE here; the
-				// primary forwards the framed bytes verbatim (no clone, no
-				// parse) and only receiving workers decode. One notify wakes
-				// the primary for the whole batch.
-				let wroteAny = false;
-				for (const m of admitted) {
-					let frame;
-					try {
-						frame = encodePublishFrame(m.topic, m.envelope, m.compress, m.seq, m.capability, m.event, m.data, m.origin, m.ord, m.birth);
-					} catch {
-						// Unreachable by construction (`data` produced the JSON
-						// envelope, so it stringifies) - but a defensive fallback
-						// must not silently drop a publish: ship this one via the
-						// structured-clone path.
-						parentPort.postMessage({ type: 'publish-batch', messages: [m] });
-						continue;
-					}
-					ringWriter.write(frame);
-					wroteAny = true;
-				}
-				if (wroteAny) ringWriter.notify();
-			} else {
-				parentPort.postMessage({ type: 'publish-batch', messages: admitted });
-			}
-		}, 0);
-		if (relayTimer.unref) relayTimer.unref();
+	if (!relayBatch) armRelayBatch();
+	/** @type {Array<RelayQueued>} */ (relayBatch).push({ topic, envelope, compress, seq, capability, event, data });
+}
+
+/** Open the per-tick relay batch: the first queued message of a tick arms its flush. */
+function armRelayBatch() {
+	relayBatch = [];
+	relayTimer = setTimer(flushRelayBatch, 0);
+	if (relayTimer.unref) relayTimer.unref();
+}
+
+/** Hand one tick's queued relay messages to the wire. */
+function flushRelayBatch() {
+	relayTimer = null;
+	const batch = relayBatch;
+	relayBatch = null;
+	if (!batch) return;
+	// Number the frames at the wire, in the order they go out. Done for the
+	// whole batch up front so both send paths below number identically.
+	for (const m of batch) {
+		if (m.coalesced === true) continue;
+		const stream = nextRelayOrdinal(m.topic);
+		if (stream !== null) {
+			m.origin = threadId;
+			m.ord = stream.ord;
+			m.birth = stream.birth;
+		}
 	}
-	relayBatch.push({ topic, envelope, compress, seq, capability, event, data });
+	// Frame admission, decided once for the whole relay and ABOVE the lane
+	// split so both lanes inherit it. A refused message still reached this
+	// worker's own subscribers; only the cross-worker copy is dropped, and
+	// the ordinal it already took leaves a hole its receivers can see. One
+	// comparison per message, allocating nothing; a message inside the
+	// fast path's undecidable band additionally pays one string walk.
+	let admitted = batch;
+	if (maxRelayEnvelopeBytes !== Infinity) {
+		let anyOver = false;
+		for (const m of batch) {
+			if (relayedBytesOverCeiling(m) > 0) { anyOver = true; break; }
+		}
+		if (anyOver) {
+			admitted = [];
+			for (const m of batch) {
+				const over = relayedBytesOverCeiling(m);
+				if (over > 0) {
+					refuseRelayFrame('publish', m.topic, over);
+					continue;
+				}
+				admitted.push(m);
+			}
+			if (admitted.length === 0) return;
+		}
+	}
+	if (ringWriter !== null) {
+		// Ring path: each message is encoded to bytes ONCE here; the
+		// primary forwards the framed bytes verbatim (no clone, no
+		// parse) and only receiving workers decode. One notify wakes
+		// the primary for the whole batch.
+		let wroteAny = false;
+		for (const m of admitted) {
+			let frame;
+			try {
+				frame = m.coalesced === true
+					? encodePublishCoalescedFrame(m.topic, /** @type {string} */ (m.event), /** @type {string} */ (m.key), /** @type {string} */ (m.json))
+					: encodePublishFrame(m.topic, m.envelope, m.compress, m.seq, m.capability, m.event, m.data, m.origin, m.ord, m.birth);
+			} catch {
+				// Unreachable by construction (`data` produced the JSON
+				// envelope, so it stringifies) - but a defensive fallback
+				// must not silently drop a publish: ship this one via the
+				// structured-clone path.
+				parentPort.postMessage({ type: 'publish-batch', messages: [m] });
+				continue;
+			}
+			ringWriter.write(frame);
+			wroteAny = true;
+		}
+		if (wroteAny) ringWriter.notify();
+	} else {
+		parentPort.postMessage({ type: 'publish-batch', messages: admitted });
+	}
+}
+
+/**
+ * Frame-size admission for one queued message: its byte size when over the
+ * ceiling, 0 when admitted. A publish is measured by its envelope, which already
+ * names the topic and event. A coalesced frame carries the topic, event and key
+ * beside the value, so all four count: a key is caller-sized, and leaving it out
+ * would let a frame pass here that the primary's reassembly cap then refuses,
+ * stopping this worker's whole relay stream.
+ * @param {RelayQueued} m
+ * @returns {number}
+ */
+function relayedBytesOverCeiling(m) {
+	if (m.coalesced !== true) return envelopeBytesOverCeiling(/** @type {string} */ (m.envelope));
+	const event = /** @type {string} */ (m.event);
+	const key = /** @type {string} */ (m.key);
+	const json = /** @type {string} */ (m.json);
+	if ((m.topic.length + event.length + key.length + json.length) * 3 <= maxRelayEnvelopeBytes) return 0;
+	const bytes = Buffer.byteLength(m.topic) + Buffer.byteLength(event) + Buffer.byteLength(key) + Buffer.byteLength(json);
+	return bytes > maxRelayEnvelopeBytes ? bytes : 0;
+}
+
+/**
+ * Queue one relay-only coalesced value (`platform.relayCoalesced`) on the same
+ * per-tick batch as `batchRelay`, so it reaches every sibling in the order the
+ * origin issued it relative to this worker's other single-publish relays. The
+ * size ceiling measures the topic, event, key and `json` together; a coalesced frame takes no relay ordinal
+ * because the value is unsequenced and latest-wins, so a dropped one is never a
+ * stream hole.
+ * @param {string} topic
+ * @param {string} event
+ * @param {string} key  the caller's coalesce key, '' when none
+ * @param {string} json  the value, already serialized by the caller
+ */
+export function batchRelayCoalesced(topic, event, key, json) {
+	if (!relayBatch) armRelayBatch();
+	/** @type {Array<RelayQueued>} */ (relayBatch).push({ topic, coalesced: true, event, key, json });
 }
 
 /**

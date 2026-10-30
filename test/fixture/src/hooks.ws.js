@@ -438,6 +438,25 @@ export function message(ws, ctx) {
 			});
 		}
 	}
+	if (msg.type === 'coalesced-broadcast') {
+		// The coalesced-topic shape an RPC layer uses: sendCoalesced to this
+		// worker's subscribers, then relayCoalesced for every other worker. The
+		// ack reports what relayCoalesced returned, or what it threw.
+		const topic = msg.topic || 'coalesced:room';
+		const key = topic + '\0' + (msg.key == null ? '' : msg.key);
+		const data = msg.bigint === true ? { n: 1n } : msg.payload;
+		try {
+			if (msg.bigint !== true) {
+				platform.forEachSubscriber(topic, (peer) => {
+					platform.sendCoalesced(peer, { key, topic, event: 'coalesced', data });
+				});
+			}
+			const relayed = platform.relayCoalesced(topic, 'coalesced', data, msg.key);
+			platform.send(ws, 'probe', 'coalesced-ack', { nonce: msg.nonce, ok: true, relayed });
+		} catch (error) {
+			platform.send(ws, 'probe', 'coalesced-ack', { nonce: msg.nonce, ok: false, name: error?.name });
+		}
+	}
 	if (msg.type === 'whoami') {
 		// Which worker thread owns this connection. A clustered test needs it to
 		// place two clients on DIFFERENT workers before asserting anything about
