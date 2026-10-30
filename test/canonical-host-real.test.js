@@ -125,11 +125,14 @@ describeUWS('canonical hosts on the built HTTP runtime', () => {
 		expect(without.closed).toBe(false);
 	});
 
-	// A refusal for ambiguous framing at this door waits for the check phase, so
-	// a request pipelined behind it in the same read is never dispatched.
+	// A refusal for ambiguous framing waits for the check phase, so a request
+	// pipelined behind it in the same read is never dispatched. The repeated
+	// Content-Length is refused by the canonical-host door itself; an unknown
+	// coding is refused earlier, by the route wrapper every route has, and the
+	// alias host does not change that.
 	it.each([
-		['a repeated Content-Length', 'Content-Length: 0\r\nContent-Length: 0\r\n', ''],
-		['an unknown coding', 'Transfer-Encoding: xchunked\r\n', '0\r\n\r\n']
+		['a repeated Content-Length, at the canonical-host door', 'Content-Length: 0\r\nContent-Length: 0\r\n', ''],
+		['an unknown coding, at the route wrapper ahead of it', 'Transfer-Encoding: xchunked\r\n', '0\r\n\r\n']
 	])('never serves a request pipelined behind %s on an alias', async (_case, framing, body) => {
 		const renders = async () => Number((await requestWire(server.port, '/big-shared?renders=1')).body);
 		const before = await renders();

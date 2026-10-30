@@ -422,8 +422,9 @@ never written and complete answers to requests earlier in that read are dropped
 with it; a refused request with nothing behind it gets the 400 and the close.
 Not serving the follower is the point: its bytes start where the two readings of
 the refused request disagree, and an earlier answer lost with the connection is
-one a pipelining client has to retry anyway, as described above for pipelining.
-`test/request-framing-real.test.js` and `test/canonical-host-real.test.js` pin every door that refuses for framing
+one a pipelining client has to retry anyway, as described above for
+pipelining. `test/request-framing-real.test.js` and
+`test/canonical-host-real.test.js` pin every door that refuses for framing
 with a pipelined follower that must never reach application code. Refusals
 that close only to skip a body nobody will read keep their inline answer:
 their framing is unambiguous, so a request the parser dispatches after that
