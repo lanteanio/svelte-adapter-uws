@@ -968,9 +968,10 @@ is a per-topic `(offset, epoch)` pair:
 - **epoch** - the sequence-space generation for a topic. The server reports the
   current epoch in the `subscribed` ack; the client tracks it and reports it back
   per topic (in `recover.epoch`, or in the optional `resume.lastSeenEpochs`). An
-  epoch is an OPAQUE generation stamp (wall-clock ms in the single-process
-  default; backend-defined otherwise). **Epochs compare by EQUALITY ONLY** - a
-  client MUST NOT infer ordering from epoch values.
+  epoch is an OPAQUE generation token, never a timestamp (a random 32-bit
+  integer latched once per process in the single-process default;
+  backend-defined otherwise). **Epochs compare by EQUALITY ONLY** - a client
+  MUST NOT infer ordering, age or time from epoch values.
 
 Two mechanisms carry the same `(offset, epoch)` recovery, and both drive the
 identical per-topic gap-fill:
@@ -2079,9 +2080,9 @@ Reading the `0x03` frame byte by byte:
 - `AA BB CC` - payload, opaque to the framework (the `smooth.protocol:1` codec's
   own bytes).
 
-The epoch `1720094400000` is a wall-clock-ms generation stamp in the
-single-process default; the client stores it verbatim and reports it back on
-`recover`. Because the reconnect reported the same epoch, the server gap-fills
+The epoch `1720094400000` is an example generation token, an opaque integer
+with no meaning beyond equality; the client stores it verbatim and reports it
+back on `recover`. Because the reconnect reported the same epoch, the server gap-fills
 from seq 300 rather than cold-rehydrating.
 
 ---
@@ -2243,7 +2244,7 @@ These non-choices are deliberate and are recorded so they are not relitigated:
   meant to spread, so each client rolls its own delay in `[0, j)`.
 - **Poison-to-JSON on a dropped binary frame** degrades one capability rather than
   desyncing a client dictionary or dropping the connection.
-- **Epoch on resume.** A generation stamp per topic is what lets a resume survive
+- **Epoch on resume.** A generation token per topic is what lets a resume survive
   a server restart or a shard move without silently serving stale sequence
   numbers - the failure mode most homegrown resume schemes hit.
 - **`schemaVersion` rides every `0x03` frame** even though a connection's

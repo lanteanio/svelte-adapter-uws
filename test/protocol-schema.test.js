@@ -2213,3 +2213,17 @@ describe('protocol error code registry', () => {
 		}
 	});
 });
+
+describe('epoch errata', () => {
+	// The default epoch is a random token latched per process, never the boot
+	// time: section 7 and the appendix A transcript must not describe it as one.
+	it('describes the default epoch as an opaque random token, never a time', () => {
+		const bullet = bulletAt('- **epoch**');
+		expect(bullet).toContain('An epoch is an OPAQUE generation token, never a timestamp (a random 32-bit integer latched once per process in the single-process default; backend-defined otherwise).');
+		expect(bullet).toContain('MUST NOT infer ordering, age or time from epoch values');
+		expect(flatProtocol).toContain('The epoch `1720094400000` is an example generation token, an opaque integer with no meaning beyond equality');
+		const epochParagraphs = flatProtocol.split('\n\n').filter((paragraph) => /\bepochs?\b/i.test(paragraph));
+		expect(epochParagraphs.length).toBeGreaterThan(5);
+		for (const paragraph of epochParagraphs) expect(paragraph).not.toMatch(/wall-clock|generation stamp/i);
+	});
+});
