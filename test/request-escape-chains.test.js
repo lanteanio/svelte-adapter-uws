@@ -24,7 +24,8 @@ describe('request lane chains end in the escape handler', () => {
 	it('the authenticate lane', () => {
 		const source = read('src/runtime/handler.js');
 		expectStatement(source, "const escaped = (error) => settleEscapedRequest(res, state, 'authenticate.request-escaped', error, done);", 'the authenticate escape handler');
-		expectStatement(source, 'const authenticate = (span = null) => answer(span).then(done, escaped);', 'the authenticate chain tail');
+		expectStatement(source, 'answer(null).then(done, escaped);', 'the untraced authenticate chain tail');
+		expectStatementCount(source, '}, (span) => answer(span).then(done, escaped));', 1, 'the traced authenticate chain tail');
 	});
 
 	it('the admin lane, traced or not', () => {

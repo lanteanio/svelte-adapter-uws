@@ -1593,7 +1593,6 @@ if (WS_ENABLED) {
 					}
 					send500(res, authRequestId, false, close);
 				});
-			const authenticate = (span = null) => answer(span).then(done, escaped);
 			if (tracingEnabled) {
 				traceOperation('adapter.http.websocket-authenticate', {
 					kind: 'server',
@@ -1602,9 +1601,9 @@ if (WS_ENABLED) {
 						'http.request.method': method,
 						'network.protocol.name': 'http'
 					}
-				}, authenticate);
+				}, (span) => answer(span).then(done, escaped));
 			} else {
-				authenticate(null);
+				answer(null).then(done, escaped);
 			}
 		});
 
