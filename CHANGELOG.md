@@ -37,6 +37,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - **Requires:** No new dependency or option.
   - **Compatibility:** A peer that closes or resets during a pause aborts request.signal when that pause ends, within ten seconds, and a silent one at the receive timeout after it; a paused request still holds what the current read pass delivered beyond its 64 KiB queue.
   - **Detail:** [Fixed engineering detail](#fixed).
+
+- **Security: installs without deepmerge.** Installing the adapter no longer pulls in deepmerge, whose prototype-poisoning advisory has no patched release, because the production build now resolves bundled modules with its own resolver while export maps, entry fields, sideEffects declarations and the bundled server output stay exactly as they were.
+  - **Affects:** Applications that audit the dependencies the adapter installs.
+  - **Action:** None; reinstall to drop @rollup/plugin-node-resolve and the adapter's route to deepmerge from the lockfile.
+  - **Requires:** No newly installed package; @rollup/pluginutils, already installed with the Rollup plugins, becomes a direct dependency in its place.
+  - **Compatibility:** Resolution and bundled output are unchanged; a SvelteKit application still installs deepmerge through @sveltejs/vite-plugin-svelte.
+  - **Detail:** [Security engineering detail](#security).
 <!-- consumer-release-summary:end -->
 
 ### Added
@@ -58,8 +65,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Adapter options and plugin references ship as packaged guides, with existing README routes retained. Each README section has its own size budget and explicit growth records.
 - Documented the normalized-value identity-header exception for Fetch-only transports, with real Bun probes showing why valid credential commas cannot reveal repeated lines.
 - SSL_CIPHER_POLICY defaults to aead across initial TLS, cluster acceptors and SNI reloads; compatibility explicitly restores native cipher defaults. An empty or unknown value stops startup: a single-process server and a cluster primary both refuse it with ADAPTER-ERR-TLS-CIPHER-POLICY, the primary before its init hook runs and again after it.
-- The production build resolves the modules it bundles with its own resolver instead of `@rollup/plugin-node-resolve`, so installing the adapter no longer brings in `deepmerge`, which has an open advisory and no patched release. Export and import maps, the `module` and `main` fields, `sideEffects` declarations and real-path module ids resolve as before, and the bundled server output is unchanged.
-- Update the development and test dependencies past their published security advisories, apart from the last Svelte 4 and Vite 5 releases, and the esbuild release Vite 5 requires, that the Svelte 4 compatibility fixture tests against, and the SvelteKit 2 releases the Kit 2 fixtures exist to cover. The SvelteKit 3 fixture builds with Vite 8.3.5 and the Svelte 4 profile type-checks with svelte-check 4.7.7. The dependencies installed with the package are unchanged.
+- The development and test lockfiles are updated past their published advisories. A few remain because the line each one pins has no patched release: `deepmerge` (GHSA-gcqx-w48m-w2h4) in every lockfile, reached through `@sveltejs/vite-plugin-svelte`; the SvelteKit 2 advisories fixed only in SvelteKit 3, in the trees that test against SvelteKit 2; and Svelte 4, Vite 5 and the esbuild Vite 5 requires, in the Svelte 4 compatibility fixture. The SvelteKit 3 fixture now builds with Vite 8.3.5, and the Svelte 4 fixture type-checks with svelte-check 4.7.7.
 
 ### Fixed
 
@@ -87,6 +93,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Under `vite dev` the WebSocket auth endpoint settles its request body as production does. Its body cap is production's: 64 KiB, or less under `BODY_SIZE_LIMIT` or a `bodyLimits` rule for the path, and an invalid `BODY_SIZE_LIMIT` stops the dev server from starting. Bytes the hook does not read still count toward the cap, so an ignored body past it answers 413, and over HTTP/1.1 a 413 closes the connection. An answer is written only once the body has arrived in full, or with Connection: close behind it; the implicit 204 waits for the rest of an ignored body, and a rest arriving below 16 KiB/s loses the connection. A refusal written before the body is read (a method other than POST, a refused origin, a Host that is not an authority, a target with a fragment) closes the connection when a body is coming. When the handler exports no `authenticate` function, a preflight to the auth path goes on to the application, as in production, instead of being answered 405.
 - A response body whose only chunk is a value the transport cannot send, such as a number or `null`, now answers a complete 500 instead of leaving a partial header block on an open connection.
 - A smooth authority `apply` that throws during `drain()` no longer advances the entity's last acknowledged id or last command past the state it kept, and events emitted by the failed command are discarded instead of being sent again with the retry.
+
+### Security
+
+- Installing the adapter no longer installs `deepmerge`, which has an advisory (GHSA-gcqx-w48m-w2h4) with no patched release. The production build resolves the modules it bundles with its own resolver instead of `@rollup/plugin-node-resolve`. Export and import maps, the `module` and `main` fields, `sideEffects` declarations and real-path module ids resolve as before, and the bundled server output is unchanged. A SvelteKit application still installs `deepmerge` through `@sveltejs/vite-plugin-svelte`, a development dependency of the application.
 
 ## [0.6.0-next.96] - 2026-10-13
 
