@@ -12,7 +12,8 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { fork } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { hasUWS } from './helpers/real-runtime.js';
+import { hasUWS, startRealRuntime } from './helpers/real-runtime.js';
+import { setOperationalEventSink } from '../src/runtime/diagnostic.js';
 import { buildFixtureOnce } from './helpers/fixture-build.js';
 
 const describeUWS = hasUWS ? describe : describe.skip;
@@ -155,5 +156,31 @@ describeUWS('large single-chunk SSR bodies under backpressure', () => {
 		const delta = (await ask('memory')).rss - before;
 		expect(delta, 'eight paused readers must not each pin a native copy of a 32 MiB body').toBeLessThan(SIZE * 3);
 		for (const peer of held) { peer.socket.destroy(); sockets.delete(peer.socket); }
+	}, 30000);
+});
+
+describeUWS('a large single-chunk SSR body whose buffer is detached while it goes out', () => {
+	let server;
+	/** @type {any[]} */
+	const events = [];
+	let dispose;
+	beforeAll(async () => {
+		server = await startRealRuntime({ variant: 'default' });
+		dispose = setOperationalEventSink((record) => { events.push(record); });
+	}, 400000);
+	afterAll(async () => { dispose?.(); await server?.stop(); });
+
+	// Only where the socket leaves part of the body unsent: Windows loopback
+	// takes all of it at once.
+	it.skipIf(process.platform !== 'linux')('closes the connection and reports the failure', async () => {
+		const before = events.length;
+		const peer = await hold(server.port, { method: 'GET', target: '/big-buffer?detach=1', headers: 'Cookie: session=test\r\n' });
+		expect(peer.status).toBe(200);
+		await delay(300);
+		const received = await peer.resume();
+		expect(received.length, 'the body is cut short, not padded or completed').toBeLessThan(SIZE);
+		await expect.poll(() => events.slice(before).filter((r) => r.event === 'runtime.ssr.failed').length).toBe(1);
+		const failure = events.slice(before).find((r) => r.event === 'runtime.ssr.failed');
+		expect(failure.attributes.error.message).toMatch(/detached/);
 	}, 30000);
 });

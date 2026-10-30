@@ -855,32 +855,49 @@ function startBoundedBody(res, response, body, encoding) {
 }
 
 /**
+ * The error a body chunk reports when its buffer was detached (transferred)
+ * after it was handed to the writer and before all of it went out.
+ */
+const detachedChunk = () => new TypeError('A response body chunk was detached before it was written in full');
+
+/**
  * Finish a body whose first tryEnd left part of it unsent. The request stays
  * in flight until the body is out or the client is gone, so its state is still
  * its own when the abort callback fires; a client that stops reading is closed
- * by uWS's idle timeout, which fires that callback.
+ * by uWS's idle timeout, which fires that callback. The unsent part is read
+ * from `body` as the socket drains, so a producer that detaches the buffer in
+ * between fails the response: the connection closes as for any body that
+ * fails part way, and the error reaches the request's failure report.
  *
  * @param {import('uWebSockets.js').HttpResponse} res
  * @param {Uint8Array} body
- * @param {{ aborted: boolean, cancelResponse?: (() => void) | null }} state
+ * @param {{ aborted: boolean, closedByServer?: boolean, cancelResponse?: (() => void) | null }} state
  * @returns {Promise<void>}
  */
 function endBoundedBody(res, body, state) {
 	if (state.aborted) return Promise.resolve();
-	return new Promise((resolve) => {
+	return new Promise((resolve, reject) => {
 		const total = body.byteLength;
 		const previous = state.cancelResponse ?? null;
 		let open = true;
-		const settle = () => {
-			if (!open) return;
+		const finish = () => {
+			if (!open) return false;
 			open = false;
 			if (state.cancelResponse === stop) state.cancelResponse = previous;
-			resolve();
+			return true;
 		};
+		const settle = () => { if (finish()) resolve(); };
 		const stop = () => { previous?.(); settle(); };
 		state.cancelResponse = stop;
 		res.onWritable((offset) => {
 			if (!open) return true;
+			if (body.byteLength !== total) {
+				if (finish()) {
+					state.closedByServer = true;
+					void closeAtCheckPhase(res, state).then(() => reject(detachedChunk()));
+				}
+				return true;
+			}
 			let ok = false;
 			res.cork(() => {
 				const [written, done] = res.tryEnd(body.subarray(offset), total);
