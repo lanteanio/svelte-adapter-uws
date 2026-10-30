@@ -8,6 +8,7 @@
 import { createCapCounts } from '../wire.js';
 import { processMonotonicNow } from '../runtime.js';
 import { createDivergenceDiagnosticStore } from '../divergence-diagnostics.js';
+import { assertPublishRateTopic } from '../utils/pressure.js';
 
 /** Pooled HttpResponse abort-flag objects, reused to avoid per-request allocation. @type {{ aborted: boolean }[]} */
 export const statePool = [];
@@ -781,6 +782,28 @@ export const pressureSnapshot = {
 	egress: { deliveries: 0, bytes: 0, refusedTopic: 0, refusedTenant: 0 },
 	topPublishers: []
 };
+
+/**
+ * The per-topic publish-rate lookup of the last completed sample window,
+ * replaced whole by the sampler beside the snapshot fields. `rates` stays
+ * null until the first fold. A holder object, so the sampler's writes are
+ * visible to the reader below.
+ * @type {{ rates: Map<string, Readonly<{ messagesPerSec: number, bytesPerSec: number, deliveriesPerSec: number, exact: boolean }>> | null, fallback: Readonly<{ messagesPerSec: number, bytesPerSec: number, deliveriesPerSec: number, exact: boolean }> | null }}
+ */
+export const publishRateWindow = { rates: null, fallback: null };
+
+// Non-enumerable, so the snapshot's data shape - what spreads, key walks and
+// serialisers see - is unchanged. A lookup only: no allocation per call.
+Object.defineProperty(pressureSnapshot, 'publishRateFor', {
+	value: function publishRateFor(topic) {
+		assertPublishRateTopic(topic);
+		if (publishRateWindow.rates === null) return null;
+		return publishRateWindow.rates.get(topic) ?? publishRateWindow.fallback;
+	},
+	enumerable: false,
+	writable: false,
+	configurable: false
+});
 
 /**
  * Wire-subscribe authorization policy. When `enabled`, a CLIENT-initiated

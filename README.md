@@ -1760,7 +1760,7 @@ Set any individual threshold to `false` to disable that signal. `sampleIntervalM
 
 #### Per-topic publish-rate detection
 
-Beyond the aggregate `publishRatePerSec` signal, the sampler also tracks **per-topic** publish rates and surfaces the top 5 each tick:
+Beyond the aggregate `publishRatePerSec` signal, the sampler also tracks **per-topic** publish rates, answers for any one topic through [`platform.pressure.publishRateFor(topic)`](./docs/adapter-options.md#per-topic-publish-rate-pressurepublishratefor), and surfaces the top 5 each tick:
 
 ```js
 platform.pressure.topPublishers;

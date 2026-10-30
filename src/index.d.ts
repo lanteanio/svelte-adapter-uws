@@ -2801,6 +2801,41 @@ export interface PressureSnapshot {
 	 * no `platform.publish()` calls landed in the window.
 	 */
 	readonly topPublishers: TopicPublishRate[];
+	/**
+	 * Publish rate of one topic in the last completed sample window, for
+	 * per-topic shedding that must not fall back on the whole worker's rate.
+	 * The window keeps an exact record for its 4096 busiest topics by message
+	 * rate. A topic among them reads its own figures with `exact: true`. Any
+	 * other topic reads exact zeros when the window omitted no topic (it
+	 * published nothing), and otherwise the per-dimension maximum over the
+	 * omitted topics with `exact: false` - an upper bound, since an idle topic
+	 * cannot be told apart from an omitted one.
+	 *
+	 * Returns `null` before the first sample, and always on `createTestServer`
+	 * and the Vite dev plugin, which run no sampler. The answer always
+	 * describes the latest window, like every other field here. A lookup with
+	 * no allocation; the topic is never exported to metrics or introspection.
+	 * Non-enumerable, so spreading or serialising the snapshot leaves it out.
+	 *
+	 * @throws {TypeError} when `topic` is not a string.
+	 *
+	 * @example
+	 * ```js
+	 * const rate = platform.pressure.publishRateFor(topic);
+	 * if (rate !== null && rate.messagesPerSec > 100) return 'RATE_LIMITED';
+	 * ```
+	 */
+	publishRateFor(topic: string): TopicPublishRateEstimate | null;
+}
+
+/** One topic's figures from {@link PressureSnapshot.publishRateFor}. Frozen. */
+export interface TopicPublishRateEstimate {
+	readonly messagesPerSec: number;
+	/** Envelope size per second, in the unit of {@link TopicPublishRate.bytesPerSec}. */
+	readonly bytesPerSec: number;
+	readonly deliveriesPerSec: number;
+	/** False when the figures are the omitted-topic upper bound rather than this topic's own. */
+	readonly exact: boolean;
 }
 
 /**

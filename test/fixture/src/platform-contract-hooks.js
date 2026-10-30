@@ -32,9 +32,12 @@ export function platformContractHooks(contract) {
 	const socketIds = new WeakMap();
 	const closedSends = new Map();
 	const sockets = new Map();
+	// What publishRateFor answers before any sample window has completed.
+	let initialRate;
 
 	function init({ platform }) {
 		assertPlatformContract(platform, contract, { context: 'worker' });
+		initialRate = platform.pressure.publishRateFor('rate:never');
 		platform.authorizeDelivery((ws, delivery) => {
 			if (delivery.event === 'close-during-send' && ws.getUserData().closeDelivery) ws.close();
 			return true;
@@ -64,6 +67,37 @@ export function platformContractHooks(contract) {
 					{ onCommit: (entry) => committed.push({ index: entry.index, n: entry.data.n, seq: entry.seq ?? null }) });
 			} catch (cause) { error = cause.message; }
 			platform.send(ws, 'contract', 'commit-report', { ref: request.ref, result, committed, error });
+			return;
+		}
+		if (request.type === 'rate-probe') {
+			// Publish request.perTick messages to each of request.topics topics
+			// every 100 ms for request.durationMs, then read the per-topic
+			// estimates out of the last completed sample window.
+			const topics = Array.from({ length: request.topics }, (_, i) => 'rate:' + i);
+			for (const topic of topics) await platform.subscribe(ws, topic);
+			const tick = setInterval(() => {
+				for (const topic of topics) for (let k = 0; k < request.perTick; k++) platform.publish(topic, 'r', k);
+			}, 100);
+			await new Promise((resolve) => setTimeout(resolve, request.durationMs));
+			clearInterval(tick);
+			const pressure = platform.pressure;
+			let invalid = null;
+			try { pressure.publishRateFor(42); } catch (cause) { invalid = cause.name; }
+			platform.send(ws, 'contract', 'rate-report', {
+				ref: request.ref,
+				initialRate,
+				sampled: pressure.sampledAt !== null,
+				rates: topics.map((topic) => pressure.publishRateFor(topic)),
+				cold: pressure.publishRateFor('rate:cold'),
+				frozen: Object.isFrozen(pressure.publishRateFor(topics[0])),
+				enumerable: Object.keys(pressure).includes('publishRateFor'),
+				topPublishers: pressure.topPublishers.length,
+				publishRate: pressure.publishRate,
+				invalid
+			});
+			// Two more sample windows with nothing published.
+			await new Promise((resolve) => setTimeout(resolve, request.quietMs));
+			platform.send(ws, 'contract', 'rate-quiet', { ref: request.ref, rate: platform.pressure.publishRateFor(topics[0]) });
 			return;
 		}
 		if (request.type === 'reentrant-send') {

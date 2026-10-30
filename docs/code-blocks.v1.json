@@ -1953,6 +1953,17 @@
 		},
 		{
 			"document": "docs/adapter-options.md",
+			"fingerprint": "f196e5fdaa8c164355f2b287264092555f03c882c595fe1fac93771453b7bf2a",
+			"occurrence": 1,
+			"language": "js",
+			"line": 635,
+			"section": "Adapter options > Backpressure and connection limits > Per-topic publish rate (`pressure.publishRateFor`)",
+			"classification": "executed",
+			"channel": "packed-runtime",
+			"verification": "test/packed-readme-examples.test.js"
+		},
+		{
+			"document": "docs/adapter-options.md",
 			"fingerprint": "6d8778c5d60a280d012a34cca8c4828924a31ac01cdab662cab43ae3d032d705",
 			"occurrence": 1,
 			"language": "js",

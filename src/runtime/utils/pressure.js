@@ -307,5 +307,70 @@ export function computeTopPublishers(stats, intervalSec, thresholds) {
 		if (tooManyMsg || tooManyBytes) overThreshold.push(entry);
 	}
 	topicRates.sort((a, b) => b.messagesPerSec - a.messagesPerSec);
-	return { topPublishers: topicRates.slice(0, 5), overThreshold };
+	return { topPublishers: topicRates.slice(0, 5), overThreshold, rates: topicRates };
 }
+
+/** Topics a sample window keeps an exact publish-rate record for. */
+export const PUBLISH_RATE_TABLE_CAP = 4096;
+
+/** The answer for a topic that published nothing in a window that omitted no topic. */
+export const EXACT_ZERO_PUBLISH_RATE = Object.freeze({ messagesPerSec: 0, bytesPerSec: 0, deliveriesPerSec: 0, exact: true });
+
+/**
+ * Fold one window's per-topic rates (sorted by message rate, busiest first)
+ * into the lookup `pressure.publishRateFor` serves: an exact frozen record
+ * for each of the first `cap` topics, and one answer for every other topic.
+ * With no topic omitted that answer is an exact zero, since a topic absent
+ * from the window published nothing. Once topics are omitted it is the
+ * per-dimension maximum over the omitted topics, marked inexact: it bounds
+ * every omitted topic from above, and an idle topic cannot be told apart
+ * from an omitted one.
+ *
+ * Pure: reads the rates, allocates the table and its records, mutates
+ * nothing.
+ *
+ * @param {{ topic: string, messagesPerSec: number, bytesPerSec: number, deliveriesPerSec: number }[]} rates
+ * @param {number} [cap]
+ * @returns {{ rates: Map<string, Readonly<{ messagesPerSec: number, bytesPerSec: number, deliveriesPerSec: number, exact: boolean }>>, fallback: Readonly<{ messagesPerSec: number, bytesPerSec: number, deliveriesPerSec: number, exact: boolean }> }}
+ */
+export function buildPublishRateTable(rates, cap = PUBLISH_RATE_TABLE_CAP) {
+	const table = new Map();
+	const kept = Math.min(rates.length, cap);
+	for (let i = 0; i < kept; i++) {
+		const r = rates[i];
+		table.set(r.topic, Object.freeze({ messagesPerSec: r.messagesPerSec, bytesPerSec: r.bytesPerSec, deliveriesPerSec: r.deliveriesPerSec, exact: true }));
+	}
+	if (kept === rates.length) return { rates: table, fallback: EXACT_ZERO_PUBLISH_RATE };
+	let messagesPerSec = 0;
+	let bytesPerSec = 0;
+	let deliveriesPerSec = 0;
+	for (let i = kept; i < rates.length; i++) {
+		const r = rates[i];
+		if (r.messagesPerSec > messagesPerSec) messagesPerSec = r.messagesPerSec;
+		if (r.bytesPerSec > bytesPerSec) bytesPerSec = r.bytesPerSec;
+		if (r.deliveriesPerSec > deliveriesPerSec) deliveriesPerSec = r.deliveriesPerSec;
+	}
+	return { rates: table, fallback: Object.freeze({ messagesPerSec, bytesPerSec, deliveriesPerSec, exact: false }) };
+}
+
+/**
+ * Reject anything but a topic string, the same way on every surface.
+ * @param {unknown} topic
+ */
+export function assertPublishRateTopic(topic) {
+	if (typeof topic !== 'string') throw new TypeError('pressure.publishRateFor(topic) takes a topic string');
+}
+
+/**
+ * `pressure.publishRateFor` on a surface that runs no pressure sampler: there
+ * is never a completed window to answer from.
+ * @param {unknown} topic
+ * @returns {null}
+ */
+export function publishRateWithoutSampler(topic) {
+	assertPublishRateTopic(topic);
+	return null;
+}
+
+/** Property descriptor installing {@link publishRateWithoutSampler}, non-enumerable as production's is. */
+export const NO_SAMPLER_PUBLISH_RATE = Object.freeze({ value: publishRateWithoutSampler, enumerable: false });

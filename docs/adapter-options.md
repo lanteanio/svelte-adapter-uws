@@ -629,6 +629,18 @@ They carry their own ceiling instead, because the channel amplifies: a client na
 
 Each connection may be sent **4 MiB of control frames per 10-second window**, after which it is closed with **4429**, the throttle code the bundled client already reconnects on. The ceiling is fixed, with no configuration option: a JSON subscription acknowledgement costs about 60 bytes plus its topic, while a shared binary codec also needs a wire-id announcement of about 40 bytes plus its topic. Restore size depends on topic names, refs and negotiated codecs; long names can exhaust the budget well below 70,000 topics. The measured numeric-ref overflow shape reaches the budget from about 20 KB/s of sustained inbound traffic; larger echoed refs need less. Application `send` and `publish` traffic is never charged here. See [`ADAPTER-ERR-CONTROL-EGRESS-EXHAUSTED`](./errors.md#adapter-err-control-egress-exhausted).
 
+#### Per-topic publish rate (`pressure.publishRateFor`)
+
+To shed or throttle one topic, look up that topic rather than the worker total. `platform.pressure.publishRateFor(topic)` answers from the last completed sample window with a frozen `{ messagesPerSec, bytesPerSec, deliveriesPerSec, exact }`. The window keeps exact figures for its 4096 busiest topics; a topic outside them reads exact zeros when no topic was left out, and otherwise the highest figures among the left-out topics with `exact: false` - an upper bound, never an under-estimate. It returns `null` before the first sample and on `createTestServer` and Vite dev, which run no sampler, and throws `TypeError` for a non-string topic. The lookup allocates nothing and the topic never reaches metrics or introspection.
+
+```js
+function publishUnlessHot(platform, topic, event, data) {
+  const rate = platform.pressure.publishRateFor(topic);
+  if (rate !== null && rate.messagesPerSec > 100) return false; // shed this topic only
+  return platform.publish(topic, event, data);
+}
+```
+
 ### Security configuration
 
 Defense-in-depth opt-ins layered on top of `allowedOrigins`. All default to safe values; flip them only after the documented audit step.
