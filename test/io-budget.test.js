@@ -1138,7 +1138,16 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// both tables into plain data for the published JSON. Diagnostic parsing
 	// only: no frame byte is read, allocated or copied, and no copy primitive
 	// entered.
-	ingress: '1b372a15c835550214d639ac23601a000f37d95eca47a4667cbbe1a122013d77',
+	//
+	// Re-pinned for shared-module edits in this graph. observability-manifest.js rewords one signal help string and
+	// utils/upgrade-admission.js rewords the waiting-room status line: string
+	// literals only.
+	// utils/origin.js tests a forwarded port against its pattern and strips the
+	// default port with endsWith/slice instead of a RegExp. handler/
+	// envelope-cache.js and utils/topic.js refuse a non-string name with one
+	// typeof check before building a prefix.
+	// No frame byte is read, allocated or copied, and no copy primitive entered.
+	ingress: '9eb1570047a1f33dc66de796361b71ae5f0a4dde969d5e3f19ff7cd29e7a6671',
 	// Re-pinned after review of the publishWireBatch stamping-loop change: the
 	// drift is three scalar locals (a running highest seq and message/byte
 	// accumulators) plus the move of `maxSeenSeq.set`, `stats.m/b` and
@@ -2157,7 +2166,22 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// both tables into plain data for the published JSON. Diagnostic parsing
 	// only: no frame byte is read, allocated or copied, and no copy primitive
 	// entered.
-	platform: '570c8d6fbd3d6a23bee767dade3f5cfba69bcbb45251f0d68beef48263436bba',
+	//
+	// Re-pinned for shared-module edits in this graph. observability-manifest.js rewords one signal help string and
+	// utils/upgrade-admission.js rewords the waiting-room status line: string
+	// literals only.
+	// utils/origin.js tests a forwarded port against its pattern and strips the
+	// default port with endsWith/slice instead of a RegExp. handler/
+	// envelope-cache.js and utils/topic.js refuse a non-string name with one
+	// typeof check before building a prefix.
+	// platform.publish makes the same typeof check, and sendCoalesced's eviction
+	// drops a guard its size check already implies. utils/metrics-merge.js reads
+	// its required worker signals from metric-profile.js, a module of frozen
+	// signal tables, and pressure-metrics.js hands a readStat source to the
+	// 1 Hz OS pressure sampler (utils/os-pressure.js, utils/cgroup.js parse
+	// cgroup files).
+	// No frame byte is read, allocated or copied, and no copy primitive entered.
+	platform: '213c35797166768590aa5258c388a7b28591e2892f7a69f2478f107814aa809e',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,
@@ -2590,7 +2614,16 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// both tables into plain data for the published JSON. Diagnostic parsing
 	// only: no frame byte is read, allocated or copied, and no copy primitive
 	// entered.
-	'wire-fanout': '96a5fca445cc851d6f577327e18e4e214742ade0af299ebc4d2df5d0c6313e71',
+	//
+	// Re-pinned for shared-module edits in this graph. observability-manifest.js rewords one signal help string and
+	// utils/upgrade-admission.js rewords the waiting-room status line: string
+	// literals only.
+	// utils/origin.js tests a forwarded port against its pattern and strips the
+	// default port with endsWith/slice instead of a RegExp. handler/
+	// envelope-cache.js and utils/topic.js refuse a non-string name with one
+	// typeof check before building a prefix.
+	// No frame byte is read, allocated or copied, and no copy primitive entered.
+	'wire-fanout': '76aeb107a3c8fc11c0436e659c9014776d5d7e6c913a9767c2606f2c0952d9bb',
 	// Re-pinned for the replenish backlog report, whose drift is this graph's
 	// own root module: requestNFrame's optional `queued` serialization arm (a
 	// client-to-server control-frame builder, called on no server frame path)
@@ -2640,7 +2673,16 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// frozen entry beside the two delivery entries. Their structure is sealed;
 	// masked prose does not affect it. HTTP body and TLS execution are outside
 	// this graph, so their implementation adds no byte access here.
-	'delivery-authorization': '331ae4155d12e80b68de255c9cc55b4d719c0f83024954aea97602147be0d5f5',
+	//
+	// Re-pinned for shared-module edits in this graph. observability-manifest.js rewords one signal help string and
+	// utils/upgrade-admission.js rewords the waiting-room status line: string
+	// literals only.
+	// diagnostic.js gains two exact legacy prefixes and a table of prefix
+	// families that legacyRecord walks instead of an if-chain, plus
+	// legacyDiagnosticPrefixes, which copies both tables into plain data.
+	// Diagnostic parsing only.
+	// No frame byte is read, allocated or copied, and no copy primitive entered.
+	'delivery-authorization': 'ef5c391c23bc85eb19bf855d4e76aa0b9b3fbdd97f8ae4038d7d1f86c17af1a9',
 });
 const COPY_AUTHORITY_MODULE_ROOTS = Object.freeze({
 	'delivery-authorization': Object.freeze(['createDeliveryAuthorization']),
