@@ -258,38 +258,261 @@ describe('server bundle resolver', () => {
 		await bundle.close();
 		expect(seen).toContain(path.join(root, 'node_modules', 'q', 'index.js') + '?raw');
 	});
-});
 
-// What the package brings into an application is its dependencies and
-// optional dependencies, transitively, as the lockfile resolves them.
-describe('installed dependency closure', () => {
-	it('does not reach deepmerge', () => {
-		const lock = JSON.parse(readFileSync(new URL('../package-lock.json', import.meta.url), 'utf8'));
-		const packages = lock.packages;
-		const locate = (from, name) => {
-			for (let dir = from; ; dir = dir.includes('node_modules/') ? dir.slice(0, dir.lastIndexOf('/node_modules/')) : '') {
-				const key = (dir ? dir + '/' : '') + 'node_modules/' + name;
-				if (packages[key]) return key;
-				if (!dir) return null;
-			}
-		};
-		const seen = new Set();
-		const queue = [''];
-		while (queue.length) {
-			const key = queue.shift();
-			const entry = packages[key];
-			for (const name of Object.keys({ ...entry.dependencies, ...entry.optionalDependencies })) {
-				const found = locate(key, name);
-				if (found && !seen.has(found)) {
-					seen.add(found);
-					queue.push(found);
-				}
+	it('matches a sideEffects entry without a slash at any depth of the package', async () => {
+		const root = tree({
+			'node_modules/deep/package.json': { name: 'deep', sideEffects: ['keep.mjs'], module: 'index.mjs' },
+			'node_modules/deep/index.mjs': 'import "./lib/keep.mjs"; import "./lib/drop.mjs"; export const used = "deep-used";',
+			'node_modules/deep/lib/keep.mjs': 'globalThis.deepKeepRan = true;',
+			'node_modules/deep/lib/drop.mjs': 'globalThis.deepDropRan = true;',
+			'src/esm.mjs': 'import { used } from "deep"; export default [used, !!globalThis.deepKeepRan, !!globalThis.deepDropRan];'
+		});
+		const { out } = await build(root, ['src/esm.mjs']);
+		expect(run(out, 'esm_mjs')).toEqual(['deep-used', true, false]);
+	});
+
+	it('takes the export pattern with the longest prefix, whatever order the map lists them in', async () => {
+		const root = tree({
+			'node_modules/pat/package.json': { name: 'pat', exports: { './lib/*': './generic/*.mjs', './lib/special/*': './special/*.mjs' } },
+			'node_modules/pat/generic/y.mjs': 'export default "generic-y";',
+			'node_modules/pat/generic/special/x.mjs': 'export default "generic-special-x";',
+			'node_modules/pat/special/x.mjs': 'export default "special-x";',
+			'src/esm.mjs': 'import x from "pat/lib/special/x"; import y from "pat/lib/y"; export default [x, y];'
+		});
+		const { out } = await build(root, ['src/esm.mjs']);
+		expect(run(out, 'esm_mjs')).toEqual(['special-x', 'generic-y']);
+	});
+
+	it('tries .mjs before .js for an extensionless path', async () => {
+		const root = tree({
+			'node_modules/ext/package.json': { name: 'ext' },
+			'node_modules/ext/thing.mjs': 'export default "mjs";',
+			'node_modules/ext/thing.js': 'export default "js";',
+			'src/esm.mjs': 'import v from "ext/thing"; export default v;'
+		});
+		const { out } = await build(root, ['src/esm.mjs']);
+		expect(run(out, 'esm_mjs')).toBe('mjs');
+	});
+
+	it('does not apply sideEffects to a package importing itself by name', async () => {
+		const root = tree({
+			'package.json': { name: 'app', sideEffects: false, exports: { './effect': './src/effect.mjs' } },
+			'src/effect.mjs': 'globalThis.selfEffectRan = true;',
+			'src/esm.mjs': 'import "app/effect"; export default !!globalThis.selfEffectRan;'
+		});
+		const { out } = await build(root, ['src/esm.mjs']);
+		expect(run(out, 'esm_mjs')).toBe(true);
+	});
+
+	it('does not apply the target package sideEffects to an imports map entry', async () => {
+		const root = tree({
+			'package.json': { name: 'app', imports: { '#fx': 'pure/effect.mjs' } },
+			'node_modules/pure/package.json': { name: 'pure', sideEffects: false },
+			'node_modules/pure/effect.mjs': 'globalThis.mappedEffectRan = true;',
+			'src/esm.mjs': 'import "#fx"; export default !!globalThis.mappedEffectRan;'
+		});
+		const { out, written } = await build(root, ['src/esm.mjs']);
+		expect(written.output.find((o) => o.fileName === 'esm_mjs.mjs').imports).toEqual([]);
+		expect(run(out, 'esm_mjs')).toBe(true);
+	});
+
+	it('does not take sideEffects from a package.json above node_modules', async () => {
+		const root = tree({
+			'package.json': { name: 'app', sideEffects: false },
+			'node_modules/noman/index.mjs': 'globalThis.nomanRan = true;',
+			'src/esm.mjs': 'import "noman"; export default !!globalThis.nomanRan;'
+		});
+		const { out } = await build(root, ['src/esm.mjs']);
+		expect(run(out, 'esm_mjs')).toBe(true);
+	});
+
+	it('refuses an exports map that mixes subpath and condition keys', async () => {
+		const root = tree({
+			'node_modules/mixed/package.json': { name: 'mixed', exports: { '.': './a.mjs', node: './b.mjs' } },
+			'node_modules/mixed/a.mjs': 'export default "a";',
+			'node_modules/mixed/b.mjs': 'export default "b";',
+			'src/esm.mjs': 'import v from "mixed"; export default v;'
+		});
+		const { warnings, modules } = await build(root, ['src/esm.mjs']);
+		const own = warnings.filter((w) => w.plugin === 'svelte-adapter-uws:resolve').map((w) => w.message);
+		expect(own.length).toBeGreaterThan(0);
+		expect(own[0]).toContain('All keys must either start with ./, or without one.');
+		expect(modules.some((id) => id.includes('node_modules'))).toBe(false);
+	});
+
+	it('refuses a pattern match that steps out of the mapped folder', async () => {
+		const root = tree({
+			'node_modules/seg/package.json': { name: 'seg', exports: { './lib/*': './lib/*.mjs' } },
+			'node_modules/seg/lib/ok.mjs': 'export default "ok";',
+			'node_modules/seg/secret.mjs': 'export default "secret";',
+			'src/esm.mjs': 'import ok from "seg/lib/ok"; import secret from "seg/lib/../secret"; export default [ok, secret];'
+		});
+		const { warnings, modules } = await build(root, ['src/esm.mjs']);
+		const own = warnings.filter((w) => w.plugin === 'svelte-adapter-uws:resolve').map((w) => w.message);
+		expect(own.some((m) => m.includes('Could not resolve import "seg/lib/../secret"'))).toBe(true);
+		expect(modules).toContain(path.join(root, 'node_modules', 'seg', 'lib', 'ok.mjs'));
+		expect(modules.some((id) => id.endsWith('secret.mjs'))).toBe(false);
+	});
+
+	it('applies sideEffects to subpaths reached through an exports map', async () => {
+		const root = tree({
+			'node_modules/expfx/package.json': {
+				name: 'expfx',
+				sideEffects: ['./keep.mjs'],
+				exports: { './keep': './keep.mjs', './drop': './drop.mjs' }
+			},
+			'node_modules/expfx/keep.mjs': 'globalThis.exportKeepRan = true;',
+			'node_modules/expfx/drop.mjs': 'globalThis.exportDropRan = true;',
+			'src/esm.mjs': 'import "expfx/keep"; import "expfx/drop"; export default [!!globalThis.exportKeepRan, !!globalThis.exportDropRan];'
+		});
+		const { out } = await build(root, ['src/esm.mjs']);
+		expect(run(out, 'esm_mjs')).toEqual([true, false]);
+	});
+
+	// Some installers give every file of a package its own symlink into a
+	// store, package.json included, so the package root is only found by
+	// resolving the manifest file itself.
+	it('judges sideEffects of a package whose files are each a symlink against the store folder', async (ctx) => {
+		const root = tree({
+			'store/fx/package.json': { name: 'fx', sideEffects: ['./keep.mjs', './extra.mjs'], module: 'index.mjs' },
+			'store/fx/index.mjs': 'import "./keep.mjs"; import "./drop.mjs"; export const used = "fx-used";',
+			'store/fx/keep.mjs': 'globalThis.storeKeepRan = true;',
+			'store/fx/drop.mjs': 'globalThis.storeDropRan = true;',
+			'store/fx/extra.mjs': 'globalThis.storeExtraRan = true;',
+			'src/esm.mjs': [
+				'import { used } from "fx";',
+				'import "fx/extra.mjs";',
+				'export default [used, !!globalThis.storeKeepRan, !!globalThis.storeDropRan, !!globalThis.storeExtraRan];'
+			].join('\n')
+		});
+		mkdirSync(path.join(root, 'node_modules', 'fx'), { recursive: true });
+		for (const name of ['package.json', 'index.mjs', 'keep.mjs', 'drop.mjs', 'extra.mjs']) {
+			try {
+				symlinkSync(path.join(root, 'store', 'fx', name), path.join(root, 'node_modules', 'fx', name), 'file');
+			} catch (error) {
+				if (error.code !== 'EPERM') throw error;
+				ctx.skip('creating a file symlink needs the symlink privilege on Windows (EPERM); the Linux CI job runs this case');
 			}
 		}
-		const names = [...seen].map((k) => k.slice(k.lastIndexOf('node_modules/') + 'node_modules/'.length));
+		const { out } = await build(root, ['src/esm.mjs']);
+		expect(run(out, 'esm_mjs')).toEqual(['fx-used', true, false, true]);
+	});
+
+	it('judges sideEffects patterns of a linked package against its real path', async () => {
+		const root = tree({
+			'real/linkfx/package.json': { name: 'linkfx', sideEffects: ['./keep.mjs', './extra.mjs'], module: 'index.mjs' },
+			'real/linkfx/index.mjs': 'import "./keep.mjs"; import "./drop.mjs"; export const used = "linkfx-used";',
+			'real/linkfx/keep.mjs': 'globalThis.linkKeepRan = true;',
+			'real/linkfx/drop.mjs': 'globalThis.linkDropRan = true;',
+			'real/linkfx/extra.mjs': 'globalThis.linkExtraRan = true;',
+			'real/linkmain/package.json': { name: 'linkmain', sideEffects: ['./index.mjs'], main: 'index.mjs' },
+			'real/linkmain/index.mjs': 'globalThis.linkMainRan = true;',
+			'src/esm.mjs': [
+				'import { used } from "linkfx";',
+				'import "linkfx/extra.mjs";',
+				'import "linkmain";',
+				'export default [used, !!globalThis.linkKeepRan, !!globalThis.linkDropRan, !!globalThis.linkExtraRan, !!globalThis.linkMainRan];'
+			].join('\n')
+		});
+		mkdirSync(path.join(root, 'node_modules'), { recursive: true });
+		for (const name of ['linkfx', 'linkmain']) {
+			symlinkSync(path.join(root, 'real', name), path.join(root, 'node_modules', name), 'junction');
+		}
+		const { out } = await build(root, ['src/esm.mjs']);
+		// A deep import reads the package from the folder it walks up to, a
+		// bare one from the folder it lands in; both must be the real one.
+		expect(run(out, 'esm_mjs')).toEqual(['linkfx-used', true, false, true, true]);
+	});
+
+	it('resolves an entry written as a path fragment from the project root, directory index included', async () => {
+		const root = tree({ 'src/lib/index.mjs': 'export default "fragment-entry";' });
+		const cwd = process.cwd();
+		process.chdir(root);
+		let modules;
+		try {
+			const bundle = await rollup({ input: 'src/lib', onwarn() {}, plugins: [serverBundleResolver()] });
+			modules = bundle.cache.modules.map((m) => m.id);
+			await bundle.close();
+		} finally {
+			process.chdir(cwd);
+		}
+		expect(modules).toEqual([path.join(root, 'src', 'lib', 'index.mjs')]);
+	});
+
+	it('resolves an import from a virtual module as if it came from the project root', async () => {
+		const root = tree({
+			'node_modules/qpkg/package.json': { name: 'qpkg', main: 'index.js' },
+			'node_modules/qpkg/index.js': 'export default "from-root";'
+		});
+		const cwd = process.cwd();
+		process.chdir(root);
+		let resolver;
+		try {
+			resolver = serverBundleResolver();
+		} finally {
+			process.chdir(cwd);
+		}
+		const virtual = {
+			name: 'virtual',
+			resolveId(id) { return id === 'virtual:entry' ? '\0virtual' : null; },
+			load(id) { return id === '\0virtual' ? 'import v from "qpkg"; export default v;' : null; }
+		};
+		const bundle = await rollup({ input: 'virtual:entry', onwarn() {}, plugins: [virtual, resolver] });
+		const modules = bundle.cache.modules.map((m) => m.id);
+		await bundle.close();
+		expect(modules).toContain(path.join(root, 'node_modules', 'qpkg', 'index.js'));
+	});
+});
+
+// What the package brings into an application is its dependencies, optional
+// dependencies and required peers, transitively, as the lockfile resolves them.
+// SvelteKit is one of those peers, and its own peer @sveltejs/vite-plugin-svelte
+// depends on deepmerge; every SvelteKit application installs that plugin
+// itself, so it is the one way in allowed.
+function installedClosure(packages, { without = [] } = {}) {
+	const parent = (key) => (key.includes('/node_modules/') ? key.slice(0, key.lastIndexOf('/node_modules/')) : '');
+	const locate = (from, name) => {
+		for (let dir = from; ; dir = parent(dir)) {
+			const key = (dir ? dir + '/' : '') + 'node_modules/' + name;
+			if (packages[key]) return key;
+			if (!dir) return null;
+		}
+	};
+	const nameOf = (key) => key.slice(key.lastIndexOf('node_modules/') + 'node_modules/'.length);
+	const seen = new Set();
+	const queue = [''];
+	while (queue.length) {
+		const key = queue.shift();
+		const entry = packages[key];
+		const required = Object.keys(entry.peerDependencies || {})
+			.filter((name) => !entry.peerDependenciesMeta?.[name]?.optional);
+		for (const name of [...Object.keys({ ...entry.dependencies, ...entry.optionalDependencies }), ...required]) {
+			if (without.includes(name)) continue;
+			const found = locate(key, name);
+			if (found && !seen.has(found)) {
+				seen.add(found);
+				queue.push(found);
+			}
+		}
+	}
+	return new Map([...seen].map((key) => [key, nameOf(key)]));
+}
+
+describe('installed dependency closure', () => {
+	const lock = JSON.parse(readFileSync(new URL('../package-lock.json', import.meta.url), 'utf8'));
+
+	it('reaches deepmerge only through @sveltejs/vite-plugin-svelte', () => {
+		const closure = installedClosure(lock.packages);
+		const names = [...closure.values()];
 		expect(names).toContain('rollup');
 		expect(names).toContain('@rollup/pluginutils');
+		expect(names).toContain('@sveltejs/kit');
 		expect(names).not.toContain('@rollup/plugin-node-resolve');
-		expect(names).not.toContain('deepmerge');
+		const dependents = [...closure].filter(([key]) => {
+			const entry = lock.packages[key];
+			return Object.hasOwn({ ...entry.dependencies, ...entry.optionalDependencies, ...entry.peerDependencies }, 'deepmerge');
+		}).map(([, name]) => name);
+		expect([...new Set(dependents)]).toEqual(['@sveltejs/vite-plugin-svelte']);
+		expect([...installedClosure(lock.packages, { without: ['@sveltejs/vite-plugin-svelte'] }).values()]).not.toContain('deepmerge');
 	});
 });

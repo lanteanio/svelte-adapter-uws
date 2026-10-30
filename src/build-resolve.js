@@ -94,6 +94,9 @@ export function serverBundleResolver() {
 	 * Read a package.json once per real path. Its entry point is the first
 	 * string among the main fields, and its `sideEffects` declaration becomes a
 	 * predicate over module ids. A file that is not valid JSON is no package.
+	 * The manifest itself is resolved, not only its folder: in a layout where
+	 * every file of a package is its own symlink into a store, the package
+	 * root is the store folder, where the real-path module ids live.
 	 *
 	 * @param {string} file
 	 * @returns {Promise<PackageInfo | null>}
@@ -380,10 +383,10 @@ export function serverBundleResolver() {
 			}
 			if (!scope.pkg.json.imports) throw new ResolveError(mapError(context, '', 'imports'));
 			// The target's own package decides nothing here: an import through a
-			// private map carries no sideEffects declaration.
+			// private map carries no sideEffects declaration, so the map resolves
+			// against a state of its own and `state.pkg` stays unset.
 			const resolved = await resolveMapKey(context, specifier, scope.pkg.json.imports, true, { pkg: null });
 			if (resolved == null) throw new ResolveError(`Could not resolve import "${specifier}" in ${importer} using imports.`);
-			state.pkg = null;
 			return real(fileURLToPath(resolved));
 		}
 		const name = packageName(specifier);
