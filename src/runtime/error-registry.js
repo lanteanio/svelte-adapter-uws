@@ -304,7 +304,7 @@ export const ADAPTER_ERROR_REGISTRY = Object.freeze([
 		emission: 'direct',
 		problemPrefix: 'A worker thread reported an error.',
 		messagePrefix: direct('runtime.cluster', 'cluster.worker-error', 'error', 'A worker thread reported an error.'),
-		cause: 'A worker thread emitted an error event to the primary, which usually means it threw outside a request or failed during startup.',
+		cause: 'A worker thread failed: it threw outside a request and reported the exception to the primary before exiting, or the thread itself emitted an error event, which usually means it failed during startup.',
 		consequence: 'That worker is unhealthy. Its connections are lost when it exits, and cluster capacity drops until it is replaced.',
 		automaticRecovery: "The supervisor replaces an exiting worker; the error itself is reported, not retried. Under a startup or import fault every replacement hits the same error, each attempt is charged against the slot's restart budget, and an exhausted slot takes the whole service down - the outcome ADAPTER-ERR-WORKER-RESTART-LIMIT documents from the other end.",
 		nextAction: 'Read the attached error attribute. A repeating worker error at startup usually means a configuration or import fault that every replacement will hit as well.',

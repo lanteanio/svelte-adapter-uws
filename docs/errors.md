@@ -364,7 +364,7 @@ searchable log prefix is:
 
 - **Code/event:** `cluster.worker-error`
 - **Message prefix:** `[lantean/diagnostic source=svelte-adapter-uws component=runtime.cluster event=cluster.worker-error severity=error] A worker thread reported an error.`
-- **Cause:** A worker thread emitted an error event to the primary, which usually means it threw outside a request or failed during startup.
+- **Cause:** A worker thread failed: it threw outside a request and reported the exception to the primary before exiting, or the thread itself emitted an error event, which usually means it failed during startup.
 - **Consequence:** That worker is unhealthy. Its connections are lost when it exits, and cluster capacity drops until it is replaced.
 - **Automatic recovery:** The supervisor replaces an exiting worker; the error itself is reported, not retried. Under a startup or import fault every replacement hits the same error, each attempt is charged against the slot's restart budget, and an exhausted slot takes the whole service down - the outcome ADAPTER-ERR-WORKER-RESTART-LIMIT documents from the other end.
 - **Next action:** Read the attached error attribute. A repeating worker error at startup usually means a configuration or import fault that every replacement will hit as well.

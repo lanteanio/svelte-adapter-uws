@@ -1432,7 +1432,9 @@ if (is_primary) {
 		// bare disconnect: a request cut off here is cut off by the shutdown, and
 		// its signal says so whichever timer - this worker's budget or the
 		// primary's - ran out first.
-		abortInFlightRequests();
+		// Guarded so nothing it runs can keep the App open below: a thread torn
+		// down around live uWS handles takes the whole process with it.
+		try { abortInFlightRequests(); } catch { /* the exit below still stands */ }
 		if (isMainThread) { process.exit(code); return; }
 		try { forceCloseApp(); } catch { /* nothing to close */ }
 		const t = setTimer(() => process.exit(code), 0);
