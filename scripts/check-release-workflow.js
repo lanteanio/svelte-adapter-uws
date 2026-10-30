@@ -86,6 +86,7 @@ const VERIFY_STEPS = [
 	// run AFTER npm ci - an earlier order killed every tag push with
 	// ERR_MODULE_NOT_FOUND before any check could refuse.
 	{ name: 'Verify tag, package, and source identity', run: 'node scripts/prepare-release.js' },
+	{ name: 'Check the install tuple against the npm registry', run: 'node scripts/check-compatibility.js --registry' },
 	{ name: 'Install locked fixture dependencies', run: 'npm ci --prefix test/fixture' },
 	{ name: 'Run the complete pull-request verification contract', run: 'npm run verify:pr' },
 	{ name: 'Run the publication lifecycle gate', run: 'npm run prepublishOnly' },

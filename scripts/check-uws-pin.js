@@ -48,7 +48,7 @@
  *
  * @module scripts/check-uws-pin
  */
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { dirname, resolve, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
@@ -56,14 +56,13 @@ import { uwsInstallSpec } from '../src/uws-load-hint.js';
 import {
 	COMPATIBILITY_END,
 	COMPATIBILITY_START,
-	INSTALL_CHANNELS_RELATIVE_PATH,
 	parseCompatibility,
 	publishedAdapterReleases,
 	renderCompatibility,
 	uwsRefFromSpec,
-	validateCompatibility,
-	validateInstallChannels
+	validateCompatibility
 } from './check-compatibility.js';
+import { validateInstallTuple } from './install-tuple.js';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -380,8 +379,8 @@ export function migrationBaselineException(rel, text, refValue, historicalRefByA
 	return allowed !== undefined && allowed === refValue;
 }
 
-export function authenticatedReadmeSpan(text, rows, channels) {
-	const rendered = renderCompatibility(rows, channels);
+export function authenticatedReadmeSpan(text, rows, pkg) {
+	const rendered = renderCompatibility(rows, pkg);
 	if (text.split(COMPATIBILITY_START).length !== 2 || text.split(COMPATIBILITY_END).length !== 2) return null;
 	const offset = text.indexOf(rendered);
 	if (offset === -1 || text.indexOf(rendered, offset + 1) !== -1) return null;
@@ -409,20 +408,31 @@ function main() {
 			.map((row) => uwsRefFromSpec(row.uwebsockets))
 			.filter(Boolean)
 	);
-	// The install-channel contract names the native spec each PUBLISHED
-	// adapter declares, which can trail the worktree pin. Those refs ride the
-	// contract's own validation, like the published manifest rows.
-	let installChannels = null;
+	// A published install-tuple record names the native spec that earlier
+	// adapter declared, which can trail the worktree pin. Those refs ride the
+	// tuple's own validation, like the published manifest rows.
+	let installTupleRecords = [];
 	try {
-		const parsed = JSON.parse(readFileSync(join(root, ...INSTALL_CHANNELS_RELATIVE_PATH.split('/')), 'utf8'));
 		const releases = publishedAdapterReleases(readFileSync(join(root, 'docs', 'release-manifest.md'), 'utf8'));
-		if (validateInstallChannels(parsed, compatibilityRows, pkg, releases).length === 0) installChannels = parsed;
+		const errors = validateInstallTuple(pkg, {
+			currentRow: undefined,
+			sveltekit: undefined,
+			siblingManifest: () => null,
+			releases,
+			readReport: (path) => {
+				const file = join(root, ...path.split('/'));
+				return existsSync(file) ? readFileSync(file, 'utf8') : null;
+			},
+			today: new Date().toISOString().slice(0, 10)
+		});
+		if (errors.length === 0) installTupleRecords = pkg.installTuple.published;
 	} catch {
-		// check-compatibility reports a malformed contract; this scanner grants it no exception.
+		// check-compatibility reports a malformed tuple; this scanner grants it no exception.
 	}
-	const installChannelRefs = new Set(
-		(installChannels?.channels ?? []).map((entry) => uwsRefFromSpec(entry.native.spec)).filter(Boolean)
-	);
+	const installTupleRefs = new Set(installTupleRecords.map((record) => uwsRefFromSpec(record.native)).filter(Boolean));
+	// A record's committed install reports quote what npm resolved, which for a
+	// github: spec is the tag's commit; they are evidence, not install guidance.
+	const installTupleReports = new Set(installTupleRecords.flatMap((record) => record.qualification.reports));
 	const historicalRefByAdapterVersion = new Map(
 		compatibilityRows
 			.filter((row) => row.provenance.startsWith('npm:'))
@@ -436,7 +446,7 @@ function main() {
 	// stable row's own historical tag as a stale pin. Line NUMBERS are unaffected
 	// by the normalisation, so the reported location stays correct.
 	const readme = readFileSync(join(root, 'README.md'), 'utf8').replace(/\r\n/g, '\n');
-	const readmeCompatibilitySpan = authenticatedCompatibility ? authenticatedReadmeSpan(readme, compatibilityRows, installChannels ?? undefined) : null;
+	const readmeCompatibilitySpan = authenticatedCompatibility ? authenticatedReadmeSpan(readme, compatibilityRows, pkg) : null;
 	let authenticatedBinaryPackage = null;
 	try {
 		const accepted = JSON.parse(readFileSync(join(root, 'scripts', 'uws-accepted.json'), 'utf8'));
@@ -471,8 +481,8 @@ function main() {
 				historicalCompatibilityRefs.has(ref.ref);
 			const generatedReadmeFact = rel === 'README.md' && readmeCompatibilitySpan !== null &&
 				ref.start >= readmeCompatibilitySpan.start && ref.end <= readmeCompatibilitySpan.end &&
-				(historicalCompatibilityRefs.has(ref.ref) || installChannelRefs.has(ref.ref));
-			const installChannelFact = rel === INSTALL_CHANNELS_RELATIVE_PATH && installChannelRefs.has(ref.ref);
+				(historicalCompatibilityRefs.has(ref.ref) || installTupleRefs.has(ref.ref));
+			const installTupleFact = (rel === 'package.json' && installTupleRefs.has(ref.ref)) || installTupleReports.has(rel);
 			const authenticatedBinaryRecord = rel === 'scripts/uws-accepted.json' &&
 				authenticatedBinaryPackage !== null && ref.ref === null &&
 				text.includes('"package": "' + authenticatedBinaryPackage + '"');
@@ -486,7 +496,7 @@ function main() {
 			// or never - fails like any other stale spec.
 			const authenticatedMigrationBaseline = authenticatedCompatibility &&
 				migrationBaselineException(rel, text, ref.ref, historicalRefByAdapterVersion);
-			if (markdownNavigationTarget || immutableCompatibilityFact || generatedReadmeFact || installChannelFact || authenticatedBinaryRecord || authenticatedMigrationBaseline) {
+			if (markdownNavigationTarget || immutableCompatibilityFact || generatedReadmeFact || installTupleFact || authenticatedBinaryRecord || authenticatedMigrationBaseline) {
 				allowed++;
 				continue;
 			}

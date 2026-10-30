@@ -13,11 +13,16 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { createHash } from "node:crypto";
-import { gunzipSync } from "node:zlib";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import MarkdownIt from "markdown-it";
 import { parseFragment } from "parse5";
+import {
+	fetchPackuments,
+	resolveInstallTuple,
+	validateInstallTuple,
+	validateInstallTupleAgainstRegistry,
+} from "./install-tuple.js";
 import {
 	lte as semverLte,
 	major as semverMajor,
@@ -33,7 +38,6 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const manifestPath = join(root, "docs", "compatibility.v1.csv");
 const packagePath = join(root, "package.json");
 const readmePath = join(root, "README.md");
-const installChannelsPath = join(root, "docs", "install-channels.v1.json");
 const releaseManifestPath = join(root, "docs", "release-manifest.md");
 const migrationPath = join(root, "MIGRATION.md");
 
@@ -756,82 +760,11 @@ export function validateCompatibility(rows, pkg, facts = {}) {
 	return [...errors, ...validateLifecycleScripts(pkg)];
 }
 
-/**
- * docs/install-channels.v1.json names, per npm dist-tag, the exact ecosystem
- * tuple a tool may install: three exact package versions with their registry
- * identities, the native addon spec in the form the adapter declares, the
- * prerequisite ranges the whole tuple accepts, and how the tuple was
- * qualified. The CSV above describes release trains (series plus the
- * workspace candidate); this file describes only what is installable, so a
- * staged candidate can never stand in for a published channel.
- */
-export const INSTALL_CHANNELS_RELATIVE_PATH = "docs/install-channels.v1.json";
 export const ECOSYSTEM_PACKAGES = [
 	"svelte-adapter-uws",
 	"svelte-realtime",
 	"svelte-adapter-uws-extensions",
 ];
-const INSTALL_CHANNEL_ORDER = ["latest", "next"];
-const INSTALL_CHANNEL_ROWS = new Map([
-	["latest", "stable"],
-	["next", "prerelease"],
-]);
-const INSTALL_CHANNEL_KEYS = [
-	"channel",
-	"train",
-	"packages",
-	"native",
-	"requires",
-	"tested",
-	"preflight",
-	"qualification",
-];
-const INSTALL_PACKAGE_KEYS = [
-	"version",
-	"integrity",
-	"publishedAt",
-	"node",
-	"peerDependencies",
-];
-const INSTALL_REQUIREMENTS = ["node", "@sveltejs/kit", "svelte"];
-const QUALIFICATION_EVIDENCE = new Set(["release-row", "install-graph"]);
-const QUALIFICATION_PLATFORM_RE = /^(?:linux|darwin|win32)-(?:x64|arm64)$/;
-const PREFLIGHT_BIN = "svelte-adapter-uws-preflight";
-const NPM_REGISTRY = "https://registry.npmjs.org/";
-const CANONICAL_UTC_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
-const CALENDAR_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
-const NPM_INTEGRITY_RE = /^sha512-[A-Za-z0-9+/]+={0,2}$/;
-
-function plainObject(value) {
-	// Tag-based, not prototype identity: a contract parsed or cloned in
-	// another realm is still a plain JSON object.
-	return Object.prototype.toString.call(value) === "[object Object]";
-}
-
-function exactKeys(value, keys, label, errors) {
-	if (!plainObject(value)) {
-		errors.push(label + " must be an object");
-		return false;
-	}
-	const actual = Object.keys(value);
-	const missing = keys.filter((key) => !actual.includes(key));
-	const extra = actual.filter((key) => !keys.includes(key));
-	if (missing.length || extra.length) {
-		errors.push(
-			label +
-				" must have exactly the keys " +
-				keys.join(", ") +
-				(missing.length ? "; missing " + missing.join(", ") : "") +
-				(extra.length ? "; unexpected " + extra.join(", ") : ""),
-		);
-		return false;
-	}
-	return true;
-}
-
-// Peer and prerequisite ranges obey the same single-line canonical grammar
-// as the manifest Node column.
-const singleLineRange = validNodeRange;
 
 /**
  * The adapter's own published identities, parsed from the immutable
@@ -870,529 +803,6 @@ export function publishedAdapterReleases(manifest) {
 		});
 	}
 	return releases;
-}
-
-/**
- * @param {unknown} contract - parsed docs/install-channels.v1.json
- * @param {Array<Record<string, string>>} rows - parsed compatibility manifest
- * @param {object} pkg - this package.json
- * @param {Map<string, { channel: string, integrity: string, publishedAt: string }>} [releases]
- *   the adapter's published identities; when absent the ledger binding is
- *   skipped, as for every other repository fact
- * @returns {string[]}
- */
-export function validateInstallChannels(contract, rows, pkg, releases) {
-	const errors = [];
-	if (
-		!exactKeys(
-			contract,
-			["schemaVersion", "owner", "registry", "channels"],
-			"install channels",
-			errors,
-		)
-	)
-		return errors;
-	if (contract.schemaVersion !== 1)
-		errors.push("install channels: unsupported schemaVersion");
-	if (contract.owner !== pkg.name)
-		errors.push("install channels: owner does not match package name");
-	if (contract.registry !== NPM_REGISTRY)
-		errors.push("install channels: registry must be " + NPM_REGISTRY);
-	if (!Array.isArray(contract.channels)) {
-		errors.push("install channels: channels must be an array");
-		return errors;
-	}
-	const names = contract.channels.map((entry) => entry?.channel);
-	if (names.join(",") !== INSTALL_CHANNEL_ORDER.join(",")) {
-		errors.push(
-			"install channels must be exactly " +
-				INSTALL_CHANNEL_ORDER.join(", ") +
-				" in that order, each once",
-		);
-	}
-	for (const [index, entry] of contract.channels.entries()) {
-		const label =
-			"install channel " +
-			(typeof entry?.channel === "string" ? entry.channel : "#" + index);
-		if (!exactKeys(entry, INSTALL_CHANNEL_KEYS, label, errors)) continue;
-		const isNext = entry.channel === "next";
-		if (!TRAIN_SERIES_RE.test(entry.train)) {
-			errors.push(label + ": train must be a major.minor release train");
-			continue;
-		}
-		if (
-			!exactKeys(
-				entry.packages,
-				ECOSYSTEM_PACKAGES,
-				label + " packages",
-				errors,
-			)
-		)
-			continue;
-		let packagesValid = true;
-		for (const name of ECOSYSTEM_PACKAGES) {
-			const record = entry.packages[name];
-			const where = label + " " + name;
-			if (!exactKeys(record, INSTALL_PACKAGE_KEYS, where, errors)) {
-				packagesValid = false;
-				continue;
-			}
-			if (validVersion(record.version) !== record.version) {
-				errors.push(where + ": version must be an exact SemVer version");
-				packagesValid = false;
-				continue;
-			}
-			if (
-				semverMajor(record.version) + "." + semverMinor(record.version) !==
-				entry.train
-			) {
-				errors.push(
-					where +
-						": " +
-						record.version +
-						" mixes release generations with train " +
-						entry.train,
-				);
-			}
-			if ((semverPrerelease(record.version) !== null) !== isNext) {
-				errors.push(
-					where +
-						": " +
-						record.version +
-						(isNext
-							? " is a stable version on the prerelease channel"
-							: " is a prerelease on the stable channel"),
-				);
-			}
-			if (!NPM_INTEGRITY_RE.test(record.integrity))
-				errors.push(where + ": integrity must be an npm sha512 identity");
-			if (!CANONICAL_UTC_RE.test(record.publishedAt))
-				errors.push(where + ": publishedAt must be a canonical UTC time");
-			if (!validNodeRange(record.node))
-				errors.push(where + ": node must be a canonical npm semver range");
-			if (!plainObject(record.peerDependencies)) {
-				errors.push(where + ": peerDependencies must be an object");
-				packagesValid = false;
-			} else {
-				for (const [peer, range] of Object.entries(
-					record.peerDependencies,
-				)) {
-					if (!singleLineRange(range)) {
-						errors.push(
-							where + ": peer range for " + peer + " is not a valid range",
-						);
-						packagesValid = false;
-					}
-				}
-			}
-		}
-		const native = entry.native;
-		if (exactKeys(native, ["name", "spec"], label + " native", errors)) {
-			if (native.name !== "uWebSockets.js")
-				errors.push(label + ": native addon must be uWebSockets.js");
-			if (uwsRefFromSpec(native.spec) === null)
-				errors.push(
-					label +
-						": native spec must name an exact tagged GitHub source",
-				);
-		}
-		let requiresValid = exactKeys(
-			entry.requires,
-			INSTALL_REQUIREMENTS,
-			label + " requires",
-			errors,
-		);
-		if (requiresValid) {
-			for (const requirement of INSTALL_REQUIREMENTS) {
-				if (!singleLineRange(entry.requires[requirement])) {
-					errors.push(
-						label + ": requires " + requirement + " is not a valid range",
-					);
-					requiresValid = false;
-				}
-			}
-		}
-		// The tuple is installable only when its own peer graph closes: every
-		// sibling accepts this exact adapter, and every prerequisite range the
-		// tuple advertises is one that each package declaring it accepts.
-		if (packagesValid) {
-			const adapter = entry.packages["svelte-adapter-uws"];
-			for (const name of ECOSYSTEM_PACKAGES.slice(1)) {
-				const range =
-					entry.packages[name].peerDependencies["svelte-adapter-uws"];
-				if (range === undefined) {
-					errors.push(
-						label + " " + name + ": declares no svelte-adapter-uws peer range",
-					);
-				} else if (
-					!satisfies(adapter.version, range, { includePrerelease: true })
-				) {
-					errors.push(
-						label +
-							" " +
-							name +
-							": peer range " +
-							range +
-							" does not accept svelte-adapter-uws@" +
-							adapter.version,
-					);
-				}
-			}
-			if (requiresValid) {
-				for (const name of ECOSYSTEM_PACKAGES) {
-					const record = entry.packages[name];
-					const declared = {
-						...record.peerDependencies,
-						node: record.node,
-					};
-					for (const requirement of INSTALL_REQUIREMENTS) {
-						if (declared[requirement] === undefined) continue;
-						if (
-							!semverSubset(
-								entry.requires[requirement],
-								declared[requirement],
-							)
-						) {
-							errors.push(
-								label +
-									": requires " +
-									requirement +
-									" " +
-									entry.requires[requirement] +
-									" is wider than " +
-									name +
-									" accepts (" +
-									declared[requirement] +
-									")",
-							);
-						}
-					}
-				}
-			}
-		}
-		if (
-			exactKeys(entry.tested, ["@sveltejs/kit"], label + " tested", errors)
-		) {
-			const tested = entry.tested["@sveltejs/kit"];
-			if (
-				!Array.isArray(tested) ||
-				tested.length === 0 ||
-				!exactVersionList(tested.join(" "))
-			) {
-				errors.push(
-					label +
-						": tested @sveltejs/kit must list exact versions in ascending order",
-				);
-			} else if (requiresValid) {
-				for (const version of tested) {
-					if (!satisfies(version, entry.requires["@sveltejs/kit"]))
-						errors.push(
-							label +
-								": tested @sveltejs/kit " +
-								version +
-								" is outside requires " +
-								entry.requires["@sveltejs/kit"],
-						);
-				}
-			}
-		}
-		if (entry.preflight !== null && entry.preflight !== PREFLIGHT_BIN)
-			errors.push(
-				label + ": preflight must be null or " + PREFLIGHT_BIN,
-			);
-		const qualification = entry.qualification;
-		if (
-			exactKeys(
-				qualification,
-				["status", "verifiedAt", "evidence", "platforms"],
-				label + " qualification",
-				errors,
-			)
-		) {
-			if (qualification.status !== "qualified")
-				errors.push(label + ": only a qualified tuple may be consumable");
-			if (
-				!CALENDAR_DATE_RE.test(qualification.verifiedAt) ||
-				Number.isNaN(Date.parse(qualification.verifiedAt + "T00:00:00Z"))
-			) {
-				errors.push(label + ": qualification verifiedAt must be a date");
-			} else if (packagesValid) {
-				// Qualification installs the published artifacts, so it cannot
-				// predate the publication of any member.
-				for (const name of ECOSYSTEM_PACKAGES) {
-					if (
-						entry.packages[name].publishedAt.slice(0, 10) >
-						qualification.verifiedAt
-					)
-						errors.push(
-							label +
-								": qualification predates the publication of " +
-								name,
-						);
-				}
-			}
-			for (const [field, allowed] of [
-				["evidence", (value) => QUALIFICATION_EVIDENCE.has(value)],
-				["platforms", (value) => QUALIFICATION_PLATFORM_RE.test(value)],
-			]) {
-				const list = qualification[field];
-				if (
-					!Array.isArray(list) ||
-					list.length === 0 ||
-					new Set(list).size !== list.length ||
-					!list.every((value) => typeof value === "string" && allowed(value))
-				) {
-					errors.push(
-						label +
-							": qualification " +
-							field +
-							" must be a non-empty list of known values without duplicates",
-					);
-				}
-			}
-		}
-		if (!packagesValid) continue;
-		const adapter = entry.packages["svelte-adapter-uws"];
-		if (releases !== undefined) {
-			const published = releases.get(adapter.version);
-			if (published === undefined) {
-				errors.push(
-					label +
-						": svelte-adapter-uws@" +
-						adapter.version +
-						" has no published release identity; a staged candidate is not installable",
-				);
-			} else {
-				if (published.channel !== entry.channel)
-					errors.push(
-						label +
-							": svelte-adapter-uws@" +
-							adapter.version +
-							" was published for " +
-							published.channel,
-					);
-				if (published.integrity !== adapter.integrity)
-					errors.push(
-						label +
-							": svelte-adapter-uws integrity disagrees with the release manifest",
-					);
-				if (published.publishedAt !== adapter.publishedAt)
-					errors.push(
-						label +
-							": svelte-adapter-uws publishedAt disagrees with the release manifest",
-					);
-			}
-		}
-		const row = rows.find(
-			(candidate) =>
-				candidate.channel === INSTALL_CHANNEL_ROWS.get(entry.channel),
-		);
-		if (row === undefined) continue;
-		if (row.train !== entry.train)
-			errors.push(
-				label + ": train disagrees with the " + row.channel + " row",
-			);
-		if (row.current === "true") {
-			// The workspace candidate becomes this channel only after it is
-			// published; until then the channel keeps the last published tuple.
-			if (
-				row.provenance === "workspace" &&
-				validVersion(row.adapter_version) === row.adapter_version &&
-				!semverLte(adapter.version, row.adapter_version)
-			) {
-				errors.push(
-					label +
-						": svelte-adapter-uws@" +
-						adapter.version +
-						" is newer than the current candidate " +
-						row.adapter_version,
-				);
-			}
-		} else {
-			// A published row carries that release's own facts.
-			if (row.adapter_version !== adapter.version)
-				errors.push(
-					label +
-						": svelte-adapter-uws@" +
-						adapter.version +
-						" disagrees with the " +
-						row.channel +
-						" row " +
-						row.adapter_version,
-				);
-			if (native && row.uwebsockets !== native.spec)
-				errors.push(
-					label +
-						": native spec disagrees with the " +
-						row.channel +
-						" row",
-				);
-			if (row.node !== adapter.node)
-				errors.push(
-					label + ": adapter node disagrees with the " + row.channel + " row",
-				);
-		}
-		if (adapter.version === pkg.version) {
-			if (native && native.spec !== pkg.optionalDependencies?.["uWebSockets.js"])
-				errors.push(label + ": native spec disagrees with package.json");
-			if (adapter.node !== pkg.engines?.node)
-				errors.push(label + ": adapter node disagrees with package.json");
-			if (
-				JSON.stringify(adapter.peerDependencies) !==
-				JSON.stringify(pkg.peerDependencies)
-			)
-				errors.push(
-					label + ": adapter peerDependencies disagree with package.json",
-				);
-			if (entry.preflight !== (pkg.bin?.[PREFLIGHT_BIN] ? PREFLIGHT_BIN : null))
-				errors.push(label + ": preflight disagrees with package.json bin");
-		}
-	}
-	return errors;
-}
-
-/**
- * Compare the contract with registry metadata. Network-free: the caller
- * supplies each package's packument and, for every channel that cites
- * `release-row` evidence, the compatibility rows packed inside that adapter
- * tarball.
- *
- * @param {any} contract
- * @param {Record<string, any>} packuments - name -> registry packument
- * @param {Map<string, Array<Record<string, string>>>} releaseRows - adapter version -> its packed rows
- * @returns {string[]}
- */
-export function validateInstallChannelsAgainstRegistry(
-	contract,
-	packuments,
-	releaseRows,
-) {
-	const errors = [];
-	const same = (a, b) =>
-		JSON.stringify(sortedObject(a)) === JSON.stringify(sortedObject(b));
-	for (const entry of contract.channels) {
-		const label = "install channel " + entry.channel;
-		for (const name of ECOSYSTEM_PACKAGES) {
-			const record = entry.packages[name];
-			const where = label + " " + name + "@" + record.version;
-			const manifest = packuments[name]?.versions?.[record.version];
-			if (!manifest) {
-				errors.push(where + ": not published on the registry");
-				continue;
-			}
-			if (manifest.dist?.integrity !== record.integrity)
-				errors.push(where + ": integrity disagrees with the registry");
-			if (packuments[name].time?.[record.version] !== record.publishedAt)
-				errors.push(where + ": publishedAt disagrees with the registry");
-			if ((manifest.engines?.node ?? "") !== record.node)
-				errors.push(where + ": node disagrees with the registry engines");
-			if (!same(manifest.peerDependencies ?? {}, record.peerDependencies))
-				errors.push(where + ": peerDependencies disagree with the registry");
-			if (name === "svelte-adapter-uws") {
-				if (manifest.optionalDependencies?.["uWebSockets.js"] !== entry.native.spec)
-					errors.push(
-						where +
-							": native spec is not the adapter's declared optional dependency",
-					);
-				if ((manifest.bin?.[PREFLIGHT_BIN] ? PREFLIGHT_BIN : null) !== entry.preflight)
-					errors.push(where + ": preflight disagrees with the published bin");
-			}
-		}
-		if (entry.qualification.evidence.includes("release-row")) {
-			const adapter = entry.packages["svelte-adapter-uws"].version;
-			const packed = releaseRows.get(adapter);
-			const row = packed?.find((candidate) => candidate.current === "true");
-			if (!row) {
-				errors.push(
-					label + ": release-row evidence needs the packed current row of " + adapter,
-				);
-			} else if (
-				row.adapter_version !== adapter ||
-				row.realtime_version !== entry.packages["svelte-realtime"].version ||
-				row.extensions_version !==
-					entry.packages["svelte-adapter-uws-extensions"].version ||
-				row.uwebsockets !== entry.native.spec
-			) {
-				errors.push(
-					label +
-						": the packed compatibility row of " +
-						adapter +
-						" does not name this tuple",
-				);
-			}
-		}
-	}
-	return errors;
-}
-
-function sortedObject(value) {
-	return Object.fromEntries(
-		Object.entries(value).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
-	);
-}
-
-/** One file out of a gzipped npm tarball, by its path inside the archive. */
-function tarballEntry(gzipped, wanted) {
-	const archive = gunzipSync(gzipped);
-	for (let offset = 0; offset + 512 <= archive.length; ) {
-		const header = archive.subarray(offset, offset + 512);
-		if (header.every((byte) => byte === 0)) break;
-		const field = (start, length) =>
-			header
-				.subarray(start, start + length)
-				.toString("utf8")
-				.replace(/\0[\s\S]*$/, "");
-		const prefix = field(345, 155);
-		const name = (prefix ? prefix + "/" : "") + field(0, 100);
-		const size = parseInt(field(124, 12).trim() || "0", 8);
-		const body = offset + 512;
-		if (name === wanted)
-			return archive.subarray(body, body + size).toString("utf8");
-		offset = body + Math.ceil(size / 512) * 512;
-	}
-	return null;
-}
-
-async function registryEvidence(contract) {
-	const packuments = {};
-	for (const name of ECOSYSTEM_PACKAGES) {
-		const response = await fetch(NPM_REGISTRY + name);
-		if (!response.ok)
-			throw new Error("registry returned " + response.status + " for " + name);
-		packuments[name] = await response.json();
-	}
-	const releaseRows = new Map();
-	for (const entry of contract.channels) {
-		if (!entry.qualification.evidence.includes("release-row")) continue;
-		const version = entry.packages["svelte-adapter-uws"].version;
-		const tarball =
-			packuments["svelte-adapter-uws"].versions?.[version]?.dist?.tarball;
-		if (!tarball) continue;
-		const response = await fetch(tarball);
-		if (!response.ok)
-			throw new Error("registry returned " + response.status + " for " + tarball);
-		const csv = tarballEntry(
-			Buffer.from(await response.arrayBuffer()),
-			"package/docs/compatibility.v1.csv",
-		);
-		if (csv !== null) releaseRows.set(version, parseCompatibilityRows(csv));
-	}
-	return { packuments, releaseRows };
-}
-
-/**
- * Header-tolerant row parser for a compatibility manifest of another
- * release, whose column set may predate or postdate this checkout's.
- */
-function parseCompatibilityRows(text) {
-	const lines = text.trim().split(/\r?\n/);
-	const headers = lines.shift().split(",");
-	return lines.map((line) => {
-		const values = line.split(",");
-		return Object.fromEntries(
-			headers.map((header, index) => [header, values[index] ?? ""]),
-		);
-	});
 }
 
 function boundedBlockBounds(source, startMarker, endMarker, label) {
@@ -2283,10 +1693,37 @@ function cell(value) {
 
 /**
  * @param {Array<Record<string, string>>} rows
- * @param {any} [channels] - parsed docs/install-channels.v1.json; when given,
- *   the published install lines name its exact tuples instead of dist-tags
+ * @param {any} [pkg] - this package.json; when it declares an installTuple,
+ *   the exact installable tuples are rendered beside the train table
  */
-export function renderCompatibility(rows, channels) {
+export function renderCompatibility(rows, pkg) {
+	const tuple = pkg?.installTuple;
+	const tuples = tuple
+		? [
+				{
+					label: "this release",
+					adapter: pkg.version,
+					siblings: tuple.siblings,
+					native: pkg.optionalDependencies?.["uWebSockets.js"],
+					node: pkg.engines?.node,
+					requires: tuple.requires,
+					tested: tuple.tested,
+					preflight: pkg.bin?.["svelte-adapter-uws-preflight"]
+						? "svelte-adapter-uws-preflight"
+						: null,
+				},
+				// A record on this release's own train and stability class is
+				// superseded by it for anyone reading the table.
+				...tuple.published
+					.filter(
+						(record) =>
+							record.adapter.split(".").slice(0, 2).join(".") !==
+								pkg.version.split(".").slice(0, 2).join(".") ||
+							record.adapter.includes("-") !== pkg.version.includes("-"),
+					)
+					.map((record) => ({ label: "published", ...record })),
+			]
+		: [];
 	const current = rows.find((row) => row.current === "true");
 	const stable = rows.find((row) => row.channel === "stable");
 	if (!current || !stable)
@@ -2317,7 +1754,7 @@ export function renderCompatibility(rows, channels) {
 		COMPATIBILITY_START,
 		channelNotice,
 		"",
-		"| Channel | `svelte-adapter-uws` | `svelte-realtime` | `svelte-adapter-uws-extensions` | SvelteKit | Install tag | Runtime |",
+		"| Channel | `svelte-adapter-uws` | `svelte-realtime` | `svelte-adapter-uws-extensions` | SvelteKit the adapter gate builds | Install tag | Runtime |",
 		"|---|---|---|---|---|---|---|",
 	];
 	const versionCells = (value) =>
@@ -2354,66 +1791,67 @@ export function renderCompatibility(rows, channels) {
 				" |",
 		);
 	}
-	if (channels) {
+	if (tuples.length) {
 		lines.push(
 			"",
-			"Installable tuples, each published and qualified together (machine-readable in [`" +
-				INSTALL_CHANNELS_RELATIVE_PATH +
-				"`](./" +
-				INSTALL_CHANNELS_RELATIVE_PATH +
-				")):",
+			"Installable tuples (machine-readable as `installTuple` in `svelte-adapter-uws/package.json`; tools resolve the current one per dist-tag from registry metadata, see [releasing](./docs/releasing.md#install-tuples)):",
 			"",
-			"| Install tag | `svelte-adapter-uws` | `svelte-realtime` | `svelte-adapter-uws-extensions` | SvelteKit | Runtime |",
+			"| Tuple | `svelte-adapter-uws` | `svelte-realtime` | `svelte-adapter-uws-extensions` | SvelteKit range (tested) | Runtime |",
 			"|---|---|---|---|---|---|",
 		);
-		for (const entry of channels.channels) {
+		for (const entry of tuples) {
 			lines.push(
-				"| `@" +
-					entry.channel +
-					"` | " +
-					ECOSYSTEM_PACKAGES.map((name) =>
-						cell(entry.packages[name].version),
-					).join(" | ") +
+				"| " +
+					entry.label +
+					" | " +
+					cell(entry.adapter) +
+					" | " +
+					cell(entry.siblings["svelte-realtime"]) +
+					" | " +
+					cell(entry.siblings["svelte-adapter-uws-extensions"]) +
 					" | " +
 					cell(entry.requires["@sveltejs/kit"]) +
-					" | Node " +
+					" (" +
+					entry.tested["@sveltejs/kit"].map(cell).join(", ") +
+					") | Node " +
 					cell(entry.requires.node) +
 					"; uWS " +
-					cell(uwsRefFromSpec(entry.native.spec)) +
+					cell(uwsRefFromSpec(entry.native)) +
 					" |",
 			);
 		}
 	}
 	lines.push(
 		"",
-		channels
+		tuples.length
 			? "Choose one complete tuple; do not mix rows. Install the adapter with its native addon, then only the sibling packages you use:"
 			: "Choose one complete adapter/native-addon tuple; do not mix rows:",
 		"",
 		"```bash",
 	);
-	if (channels) {
-		for (const entry of channels.channels) {
-			const adapter = entry.packages["svelte-adapter-uws"].version;
-			lines.push(
-				"# @" + entry.channel + ": svelte-adapter-uws " + adapter,
-				"npm install " +
-					"svelte-adapter-uws@" +
-					adapter +
-					" " +
-					uwsDeclaredInstallSpec(entry.native.spec),
-				"npm install " +
-					ECOSYSTEM_PACKAGES.slice(1)
-						.map((name) => name + "@" + entry.packages[name].version)
-						.join(" "),
-			);
-			if (entry.preflight)
-				lines.push("npm exec -- " + entry.preflight);
-		}
+	for (const entry of tuples) {
+		lines.push(
+			"# " +
+				entry.label +
+				": svelte-adapter-uws " +
+				entry.adapter +
+				(entry.label === "this release" && currentIsStaged
+					? " (run only after coordinated publication)"
+					: ""),
+			"npm install svelte-adapter-uws@" +
+				entry.adapter +
+				" " +
+				uwsDeclaredInstallSpec(entry.native),
+			"npm install " +
+				ECOSYSTEM_PACKAGES.slice(1)
+					.map((name) => name + "@" + entry.siblings[name])
+					.join(" "),
+		);
+		if (entry.preflight) lines.push("npm exec -- " + entry.preflight);
 	}
 	for (const row of rows.filter((candidate) => candidate.dist_tag)) {
 		const staged = row === current && currentIsStaged;
-		if (channels && !staged) continue;
+		if (tuples.length) continue;
 		lines.push(
 			staged
 				? "# " +
@@ -2865,29 +2303,85 @@ async function main() {
 			].sort((a, b) => (semverLte(a, b) ? -1 : 1));
 		})(),
 	};
-	const channels = JSON.parse(readFileSync(installChannelsPath, "utf8"));
 	const releases = publishedAdapterReleases(
 		readFileSync(releaseManifestPath, "utf8"),
 	);
+	const readReport = (path) => {
+		const file = join(root, ...path.split("/"));
+		return existsSync(file) ? readFileSync(file, "utf8") : null;
+	};
 	if (process.argv.includes("--registry")) {
-		const evidence = await registryEvidence(channels);
-		const registryErrors = validateInstallChannelsAgainstRegistry(
-			channels,
-			evidence.packuments,
-			evidence.releaseRows,
-		);
+		const packuments = await fetchPackuments();
+		const { errors: registryErrors, pending } =
+			validateInstallTupleAgainstRegistry(pkg, packuments, readReport);
 		if (registryErrors.length) {
 			console.error("check-compatibility --registry FAILED:");
 			for (const error of registryErrors) console.error("  x " + error);
 			process.exit(1);
 		}
-		console.log(
-			"check-compatibility: install channels agree with the npm registry.",
-		);
+		for (const name of pending)
+			console.log(
+				"check-compatibility: " + name + " is not published yet; this release's tuple is installable once it is.",
+			);
+		// Resolve against the registry as it will be once this release is
+		// published beside it: its manifest (and the records it carries) joins
+		// the adapter packument, without moving any dist-tag.
+		const adapterPackument = packuments["svelte-adapter-uws"];
+		const withRelease = {
+			...packuments,
+			"svelte-adapter-uws": {
+				...adapterPackument,
+				versions: { ...adapterPackument.versions, [pkg.version]: pkg },
+			},
+		};
+		for (const channel of ["latest", "next"]) {
+			const resolved = resolveInstallTuple(channel, withRelease);
+			console.log(
+				"check-compatibility: @" +
+					channel +
+					" resolves to " +
+					Object.entries(resolved.packages)
+						.map(([name, version]) => name + "@" + version)
+						.join(" ") +
+					" (" +
+					resolved.source +
+					")",
+			);
+		}
+		// And this release once its own dist-tag names it.
+		const ownChannel = pkg.version.includes("-") ? "next" : "latest";
+		const tagged = resolveInstallTuple(ownChannel, {
+			...withRelease,
+			"svelte-adapter-uws": {
+				...withRelease["svelte-adapter-uws"],
+				"dist-tags": { ...adapterPackument["dist-tags"], [ownChannel]: pkg.version },
+			},
+		});
+		if (tagged.packages["svelte-adapter-uws"] !== pkg.version && pending.length === 0) {
+			console.error("check-compatibility --registry FAILED: this release does not resolve as @" + ownChannel + ": " + tagged.skipped.map((entry) => entry.version + " (" + entry.reason + ")").join(", "));
+			process.exit(1);
+		}
+		console.log("check-compatibility: once published as @" + ownChannel + ", it resolves to " + Object.entries(tagged.packages).map(([name, version]) => name + "@" + version).join(" "));
+
 	}
+	const currentRow = rows.find((row) => row.current === "true");
+	const siblingManifest = (name, version) => {
+		const sibling = readWorkspaceSibling(name);
+		return sibling && !sibling.unreadable && sibling.name === name && sibling.version === version
+			? sibling
+			: null;
+	};
+	const tupleErrors = validateInstallTuple(pkg, {
+		currentRow,
+		sveltekit: facts.sveltekit,
+		siblingManifest,
+		releases,
+		readReport,
+		today: new Date().toISOString().slice(0, 10),
+	});
 	const errors = [
 		...validateCompatibility(rows, pkg, facts),
-		...validateInstallChannels(channels, rows, pkg, releases),
+		...tupleErrors,
 		...validateWorkspaceSiblings(rows, readWorkspaceSibling),
 		...validatePublishedCompatibilityDocuments(publishedDocuments, rows),
 		...validateUnownedVersionLiterals(
@@ -2903,7 +2397,7 @@ async function main() {
 		process.exit(1);
 	}
 
-	const rendered = renderCompatibility(rows, channels);
+	const rendered = renderCompatibility(rows, pkg);
 	const updated = replaceCompatibilityBlock(readme, rendered);
 	const renderedMigration = renderMigrationCompatibility(rows);
 	const updatedMigration = replaceMigrationCompatibilityBlock(

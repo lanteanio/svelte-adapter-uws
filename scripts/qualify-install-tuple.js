@@ -1,0 +1,168 @@
+#!/usr/bin/env node
+/**
+ * Qualify an installable tuple: install it from the npm registry into a fresh
+ * project with strict peers, once per tested SvelteKit version, and record
+ * whether the graph is clean, the native addon loads and every JavaScript
+ * export of the three packages imports. The report is what a published record
+ * in package.json `installTuple.published` cites as its evidence.
+ *
+ * Usage:
+ *   node scripts/qualify-install-tuple.js --channel latest|next [--work DIR] [--out DIR]
+ *   node scripts/qualify-install-tuple.js --adapter VERSION [--work DIR] [--out DIR]
+ *
+ * --adapter qualifies the tuple that version declares (or its record); --channel
+ * the one resolveInstallTuple returns. Reports land in --out (default
+ * docs/qualification/<adapter>/), named <platform>-kit<version>.json; the work
+ * directory (default under the OS temp directory) is removed afterwards.
+ */
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { maxSatisfying } from 'semver';
+import { ADAPTER, ECOSYSTEM, NATIVE, PREFLIGHT_BIN, QUALIFICATION_REPORT_SCHEMA, REGISTRY, SIBLINGS, fetchPackuments, publishedRecords, resolveInstallTuple, tupleForVersion } from './install-tuple.js';
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const argument = (name) => {
+	const index = process.argv.indexOf(name);
+	return index === -1 ? undefined : process.argv[index + 1];
+};
+
+async function packument(name, cache) {
+	if (!cache.has(name)) {
+		const response = await fetch(REGISTRY + name.replace('/', '%2f'), { headers: { accept: 'application/json' } });
+		if (!response.ok) throw new Error('registry returned ' + response.status + ' for ' + name);
+		cache.set(name, await response.json());
+	}
+	return cache.get(name);
+}
+
+/**
+ * Exact versions for every required peer of the tuple and of the SvelteKit
+ * version under test: the newest published version every declaring package
+ * accepts. Iterated until nothing new appears, so a peer's own peers resolve.
+ */
+async function resolvePeers(root, cache) {
+	const chosen = new Map(Object.entries(root));
+	for (let pass = 0; pass < 4; pass++) {
+		const wanted = new Map();
+		for (const [name, version] of chosen) {
+			if (name === NATIVE) continue;
+			const manifest = (await packument(name, cache)).versions?.[version];
+			if (!manifest) throw new Error(name + '@' + version + ' is not published');
+			for (const [peer, range] of Object.entries(manifest.peerDependencies ?? {})) {
+				if (manifest.peerDependenciesMeta?.[peer]?.optional) continue;
+				if (!wanted.has(peer)) wanted.set(peer, []);
+				wanted.get(peer).push(range);
+			}
+		}
+		let added = false;
+		for (const [peer, ranges] of wanted) {
+			if (chosen.has(peer)) continue;
+			const versions = Object.keys((await packument(peer, cache)).versions ?? {});
+			const pick = maxSatisfying(versions.filter((version) => ranges.every((range) => maxSatisfying([version], range, { loose: true }))), '*');
+			if (!pick) throw new Error('no ' + peer + ' version satisfies ' + ranges.join(' and '));
+			chosen.set(peer, pick);
+			added = true;
+		}
+		if (!added) break;
+	}
+	return Object.fromEntries(chosen);
+}
+
+function qualifyOne(tuple, kit, dependencies, work) {
+	const dir = join(work, 'kit-' + kit);
+	mkdirSync(dir, { recursive: true });
+	writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'install-tuple-qualification', private: true, type: 'module', dependencies }, null, 2));
+	const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+	const run = (args) => spawnSync(npm, args, { cwd: dir, encoding: 'utf8', shell: process.platform === 'win32' });
+	const report = {
+		schemaVersion: QUALIFICATION_REPORT_SCHEMA,
+		node: process.version,
+		platform: process.platform + '-' + process.arch,
+		at: new Date().toISOString(),
+		strictPeerDeps: true,
+		dependencies
+	};
+	const install = run(['install', '--no-audit', '--no-fund', '--strict-peer-deps']);
+	report.install = { status: install.status, stderrTail: install.stderr.slice(-2000) };
+	const ls = run(['ls', '--all', '--json']);
+	let tree = {};
+	try { tree = JSON.parse(ls.stdout); } catch { /* reported as a failed status */ }
+	report.ls = { status: ls.status, problems: tree.problems ?? [] };
+	report.resolved = {};
+	for (const name of Object.keys(dependencies)) {
+		try { report.resolved[name] = JSON.parse(readFileSync(join(dir, 'node_modules', name, 'package.json'), 'utf8')).version; }
+		catch { report.resolved[name] = null; }
+	}
+	try {
+		const lock = JSON.parse(readFileSync(join(dir, 'package-lock.json'), 'utf8'));
+		report.integrity = Object.fromEntries(ECOSYSTEM.map((name) => [name, lock.packages['node_modules/' + name]?.integrity ?? null]));
+		report.nativeResolved = lock.packages['node_modules/' + NATIVE]?.resolved ?? null;
+	} catch (error) { report.lockError = String(error); }
+	report.imports = {};
+	if (install.status === 0) {
+		const preflight = tuple.preflight
+			? spawnSync(process.execPath, [join(dir, 'node_modules', ADAPTER, JSON.parse(readFileSync(join(dir, 'node_modules', ADAPTER, 'package.json'), 'utf8')).bin[PREFLIGHT_BIN])], { cwd: dir, encoding: 'utf8' })
+			: spawnSync(process.execPath, ['-e', 'require(' + JSON.stringify(NATIVE) + ')'], { cwd: dir, encoding: 'utf8' });
+		report.preflight = { kind: tuple.preflight ? 'bin' : 'native-load', status: preflight.status, stderrTail: preflight.stderr.slice(-1500) };
+		for (const name of ECOSYSTEM) {
+			const manifest = JSON.parse(readFileSync(join(dir, 'node_modules', name, 'package.json'), 'utf8'));
+			for (const [subpath, target] of Object.entries(manifest.exports ?? { '.': manifest.main })) {
+				if (subpath.includes('*') || subpath.endsWith('.json')) continue;
+				const file = typeof target === 'string' ? target : target?.import ?? target?.default ?? target?.svelte;
+				if (typeof file !== 'string' || !/\.m?js$/.test(file)) continue;
+				const specifier = name + subpath.slice(1);
+				const child = spawnSync(process.execPath, ['--input-type=module', '-e', 'await import(' + JSON.stringify(specifier) + ')'], { cwd: dir, encoding: 'utf8' });
+				report.imports[specifier] = child.status === 0 ? 'ok' : 'FAIL ' + (child.stderr.split('\n').find((line) => /Error/.test(line)) ?? child.stderr.slice(0, 300));
+			}
+		}
+	} else {
+		report.preflight = { kind: 'skipped', status: null };
+	}
+	report.ok = install.status === 0 && ls.status === 0 && report.ls.problems.length === 0 &&
+		report.preflight.status === 0 && Object.values(report.imports).length > 0 &&
+		Object.values(report.imports).every((value) => value === 'ok');
+	return report;
+}
+
+async function main() {
+	const channel = argument('--channel');
+	const version = argument('--adapter');
+	if ((channel === undefined) === (version === undefined)) throw new Error('pass exactly one of --channel or --adapter');
+	const packuments = await fetchPackuments();
+	let tuple;
+	if (channel !== undefined) {
+		const resolved = resolveInstallTuple(channel, packuments);
+		tuple = { adapter: resolved.packages[ADAPTER], siblings: Object.fromEntries(SIBLINGS.map((name) => [name, resolved.packages[name]])), native: resolved.native, tested: resolved.tested, preflight: resolved.preflight };
+	} else {
+		// Records in this checkout cover versions the registry metadata predates.
+		const local = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).installTuple?.published ?? [];
+		const records = publishedRecords(packuments[ADAPTER]);
+		for (const record of local) if (!records.has(record.adapter)) records.set(record.adapter, record);
+		tuple = tupleForVersion(packuments[ADAPTER], version, records);
+		if (!tuple) throw new Error(ADAPTER + '@' + version + ' declares no tuple');
+	}
+	const out = resolve(argument('--out') ?? join(root, 'docs', 'qualification', tuple.adapter));
+	const work = argument('--work') ? resolve(argument('--work')) : mkdtempSync(join(tmpdir(), 'install-tuple-'));
+	const cache = new Map(Object.entries(packuments));
+	mkdirSync(out, { recursive: true });
+	let failed = false;
+	try {
+		for (const kit of tuple.tested['@sveltejs/kit']) {
+			const base = { [ADAPTER]: tuple.adapter, ...tuple.siblings, [NATIVE]: tuple.native, '@sveltejs/kit': kit };
+			const dependencies = await resolvePeers(base, cache);
+			const report = qualifyOne(tuple, kit, dependencies, work);
+			const file = join(out, report.platform + '-kit' + kit + '.json');
+			writeFileSync(file, JSON.stringify(report, null, '\t') + '\n');
+			console.log((report.ok ? 'qualified ' : 'FAILED ') + file);
+			if (!report.ok) failed = true;
+		}
+	} finally {
+		if (!argument('--work') && existsSync(work)) rmSync(work, { recursive: true, force: true });
+	}
+	if (failed) process.exitCode = 1;
+}
+
+await main();

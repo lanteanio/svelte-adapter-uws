@@ -114,6 +114,15 @@ console.log(JSON.stringify({ productionKind: PLATFORM_CONTRACT.members.publish.k
 `], { cwd: consumer, encoding: 'utf8' });
 		expect(JSON.parse(result)).toEqual({ productionKind: 'function', requestContext: 'connection', testSampler: false, frozen: true });
 	});
+	it('resolves the install tuple through the packed package.json subpath', () => {
+		const result = execFileSync(process.execPath, ['--input-type=module', '-e', `
+const resolved = import.meta.resolve('svelte-adapter-uws/package.json');
+const { default: manifest } = await import('svelte-adapter-uws/package.json', { with: { type: 'json' } });
+console.log(JSON.stringify({ resolved: resolved.endsWith('/node_modules/svelte-adapter-uws/package.json'), version: manifest.version, siblings: manifest.installTuple.siblings, records: manifest.installTuple.published.map((record) => record.adapter) }));
+`], { cwd: consumer, encoding: 'utf8' });
+		const local = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'));
+		expect(JSON.parse(result)).toEqual({ resolved: true, version: local.version, siblings: local.installTuple.siblings, records: local.installTuple.published.map((record) => record.adapter) });
+	});
 	it('registers plugin namespaces and side-effect hooks through the packed subscriptions subpath', () => {
 		const result = execFileSync(process.execPath, ['--input-type=module', '-e', `
 import { registerPluginOwnedPrefix, markSideEffectHooks, trackedSubscribe } from 'svelte-adapter-uws/subscriptions';

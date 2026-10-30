@@ -62,7 +62,8 @@ export const ENTRY_POINTS = Object.freeze({
 	'./plugins/smooth': p('Server prediction authority and codec', 'Node runtime', '[Smooth](#smooth-prediction-and-reconciliation)', 'supported'),
 	'./plugins/smooth/client': p('Prediction and interpolation client', 'Browser', '[Smooth](#smooth-prediction-and-reconciliation)', 'supported'),
 	'./plugins/smooth/random': p('Shared deterministic random stream', 'Browser/Node', '[Shared random](#deterministic-shared-random)', 'supported'),
-	'./plugins/webhooks': p('SSRF-gated webhook delivery', 'Node runtime', '[Webhooks](#verifying-a-received-webhook-svelte-adapter-uwspluginswebhooks)', 'supported')
+	'./plugins/webhooks': p('SSRF-gated webhook delivery', 'Node runtime', '[Webhooks](#verifying-a-received-webhook-svelte-adapter-uwspluginswebhooks)', 'supported'),
+	'./package.json': p('Package manifest and installable ecosystem tuple', 'Universal', '[Install tuples](./docs/releasing.md#install-tuples)', 'supported')
 });
 
 export function catalogErrors(exportsMap, catalog = ENTRY_POINTS) {

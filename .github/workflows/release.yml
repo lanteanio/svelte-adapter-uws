@@ -55,6 +55,9 @@ jobs:
       - name: Verify tag, package, and source identity
         run: node scripts/prepare-release.js
 
+      - name: Check the install tuple against the npm registry
+        run: node scripts/check-compatibility.js --registry
+
       - name: Install locked fixture dependencies
         run: npm ci --prefix test/fixture
 

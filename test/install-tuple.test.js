@@ -1,0 +1,220 @@
+// The installable ecosystem tuple: this release's own declaration, the
+// published records for versions that predate it, the npm-semantics peer
+// closure both are held to, and the registry-side resolution a tool runs for
+// a dist-tag.
+
+import { existsSync, readFileSync } from 'node:fs';
+import { describe, expect, it } from 'vitest';
+import { parseCompatibility, publishedAdapterReleases } from '../scripts/check-compatibility.js';
+import { qualificationReportErrors, resolveInstallTuple, tupleGraphErrors, validateInstallTuple } from '../scripts/install-tuple.js';
+
+const read = (relative) => readFileSync(new URL('../' + relative, import.meta.url), 'utf8');
+const pkg = JSON.parse(read('package.json'));
+const rows = parseCompatibility(read('docs/compatibility.v1.csv'));
+const releases = publishedAdapterReleases(read('docs/release-manifest.md'));
+const lockedKit = JSON.parse(read('package-lock.json')).packages['node_modules/@sveltejs/kit'].version;
+const kit3Pin = JSON.parse(read('test/fixtures/kit3/package.json')).dependencies['@sveltejs/kit'];
+const readReport = (path) => {
+	const url = new URL('../' + path, import.meta.url);
+	return existsSync(url) ? readFileSync(url, 'utf8') : null;
+};
+const context = (overrides = {}) => ({
+	currentRow: rows.find((row) => row.current === 'true'),
+	sveltekit: [lockedKit, kit3Pin],
+	siblingManifest: () => null,
+	releases,
+	readReport,
+	today: '2026-10-30',
+	...overrides
+});
+const withTuple = (edit) => {
+	const copy = structuredClone(pkg);
+	edit(copy.installTuple, copy);
+	return copy;
+};
+
+describe('this release declares its tuple', () => {
+	it('passes the gate as shipped, bound to the train row', () => {
+		expect(validateInstallTuple(pkg, context())).toEqual([]);
+		const current = rows.find((row) => row.current === 'true');
+		expect(pkg.installTuple.siblings).toEqual({ 'svelte-realtime': current.realtime_version, 'svelte-adapter-uws-extensions': current.extensions_version });
+	});
+
+	it('refuses siblings that disagree with the train, cross trains or stability, or are ranges', () => {
+		expect(validateInstallTuple(withTuple((t) => { t.siblings['svelte-realtime'] = '0.6.0-next.90'; }), context()))
+			.toContain('installTuple svelte-adapter-uws@' + pkg.version + ' svelte-realtime: 0.6.0-next.90 disagrees with the current train row 0.6.0-next.91');
+		const noRow = context({ currentRow: undefined });
+		expect(validateInstallTuple(withTuple((t) => { t.siblings['svelte-realtime'] = '0.5.16'; }), noRow).join('\n'))
+			.toMatch(/mixes release trains[\s\S]*crosses stable and prerelease/);
+		expect(validateInstallTuple(withTuple((t) => { t.siblings['svelte-realtime'] = '^0.6.0-next.91'; }), noRow).join('\n'))
+			.toMatch(/must be an exact version/);
+	});
+
+	it('refuses tested SvelteKit versions outside requires or outside what the gate builds', () => {
+		expect(validateInstallTuple(withTuple((t) => { t.tested['@sveltejs/kit'] = [lockedKit, kit3Pin]; }), context()).join('\n'))
+			.toContain('tested @sveltejs/kit ' + kit3Pin + ' is outside requires ^2.0.0');
+		expect(validateInstallTuple(withTuple((t) => { t.tested['@sveltejs/kit'] = ['2.70.1']; }), context()).join('\n'))
+			.toContain('tested @sveltejs/kit 2.70.1 is not a version the release gate builds against');
+	});
+
+	it('closes the graph against workspace siblings at their exact versions', () => {
+		const siblings = {
+			'svelte-realtime': { name: 'svelte-realtime', version: '0.6.0-next.91', engines: { node: '>=22.0.0' }, peerDependencies: { '@sveltejs/kit': '^2.0.0', svelte: '^4.0.0 || ^5.0.0', 'svelte-adapter-uws': '^0.6.0-next.96' } },
+			'svelte-adapter-uws-extensions': { name: 'svelte-adapter-uws-extensions', version: '0.6.0-next.64', engines: { node: '>=22.0.0' }, peerDependencies: { 'svelte-adapter-uws': '>=0.6.0-next.96' } }
+		};
+		const known = (overrides = {}) => context({ siblingManifest: (name) => ({ ...siblings[name], ...overrides[name] }) });
+		expect(validateInstallTuple(pkg, known())).toEqual([]);
+		// npm's peer check takes no implicit prereleases: >=0.5.8 refuses 0.6.0-next.97.
+		expect(validateInstallTuple(pkg, known({ 'svelte-adapter-uws-extensions': { peerDependencies: { 'svelte-adapter-uws': '>=0.5.8' } } })).join('\n'))
+			.toContain('svelte-adapter-uws-extensions@0.6.0-next.64 peer svelte-adapter-uws >=0.5.8 does not accept svelte-adapter-uws@' + pkg.version);
+		// Two members naming one third-party peer must leave a common version.
+		expect(validateInstallTuple(pkg, known({ 'svelte-realtime': { peerDependencies: { ...siblings['svelte-realtime'].peerDependencies, ws: '^9.0.0' } } })).join('\n'))
+			.toContain('svelte-adapter-uws and svelte-realtime accept no common ws (^8.0.0 vs ^9.0.0)');
+		// requires may not be wider than a sibling's declaration.
+		expect(validateInstallTuple(withTuple((t) => { t.requires['@sveltejs/kit'] = '^2.0.0 || ^3.0.0'; }), { ...known(), sveltekit: undefined }).join('\n'))
+			.toContain('requires @sveltejs/kit ^2.0.0 || ^3.0.0 is wider than svelte-realtime accepts (^2.0.0)');
+	});
+});
+
+describe('published records', () => {
+	const record = (edit) => withTuple((t) => edit(t.published[0]));
+
+	it('refuse a qualification date in the future or other than the newest report', () => {
+		expect(validateInstallTuple(record((r) => { r.qualification.verifiedAt = '2099-01-01'; }), context()).join('\n'))
+			.toContain('qualification verifiedAt 2099-01-01 is in the future');
+		expect(validateInstallTuple(record((r) => { r.qualification.verifiedAt = '2026-10-29'; }), context()).join('\n'))
+			.toContain('verifiedAt 2026-10-29 is not the date of its newest report');
+	});
+
+	it('refuse a record without a published identity, without reports, or with a tested version no report installed', () => {
+		expect(validateInstallTuple(record((r) => { r.adapter = '0.5.99'; }), context()).join('\n')).toContain('has no published release identity');
+		expect(validateInstallTuple(record((r) => { r.qualification.reports = []; }), context()).join('\n')).toContain('needs at least one install-graph report');
+		expect(validateInstallTuple(record((r) => { r.qualification.reports = r.qualification.reports.filter((path) => !path.includes('kit3')); }), context()).join('\n'))
+			.toContain('no report installed tested @sveltejs/kit 3.0.1');
+		expect(validateInstallTuple(record((r) => { r.qualification.reports = ['docs/qualification/0.5.12/missing.json']; }), context()).join('\n'))
+			.toContain('is missing');
+	});
+
+	it('hold each report to the exact tuple, strict peers, a clean graph, the native addon and every export', () => {
+		const target = pkg.installTuple.published[0];
+		const report = JSON.parse(readReport(target.qualification.reports[0]));
+		expect(qualificationReportErrors(report, target, 'r')).toEqual([]);
+		const broken = (edit) => { const copy = structuredClone(report); edit(copy); return qualificationReportErrors(copy, target, 'r'); };
+		expect(broken((r) => { r.dependencies['svelte-realtime'] = '0.5.15'; })).toContain('r: installed svelte-realtime@0.5.15');
+		expect(broken((r) => { r.strictPeerDeps = false; })).toContain('r: install did not use strict peers');
+		expect(broken((r) => { r.ls.problems = ['invalid: ws']; })).toContain('r: the install graph did not qualify');
+		expect(broken((r) => { r.preflight.status = 1; })).toContain('r: the native addon did not load');
+		expect(broken((r) => { r.imports['svelte-realtime/client'] = 'FAIL'; })).toContain('r: not every export imported');
+	});
+});
+
+describe('resolving the tuple for a dist-tag', () => {
+	const manifest = (name, version, peers, extra = {}) => ({ name, version, engines: { node: '>=22.0.0' }, peerDependencies: peers, ...extra });
+	const adapterManifest = (version, extra) => manifest('svelte-adapter-uws', version, { '@sveltejs/kit': '^2.0.0', svelte: '^4.0.0 || ^5.0.0' }, {
+		optionalDependencies: { 'uWebSockets.js': 'github:uNetworking/uWebSockets.js#v20.69.0' }, ...extra
+	});
+	const ownTuple = (realtime, extensions, published = []) => ({
+		installTuple: {
+			schemaVersion: 1,
+			siblings: { 'svelte-realtime': realtime, 'svelte-adapter-uws-extensions': extensions },
+			requires: { node: '>=22.0.0', '@sveltejs/kit': '^2.0.0', svelte: '^4.0.0 || ^5.0.0' },
+			tested: { '@sveltejs/kit': ['2.70.2'] },
+			published
+		}
+	});
+	const legacyRecord = {
+		adapter: '1.0.0-next.1',
+		siblings: { 'svelte-realtime': '1.0.0-next.1', 'svelte-adapter-uws-extensions': '1.0.0-next.1' },
+		native: 'github:uNetworking/uWebSockets.js#v20.69.0',
+		node: '>=22.0.0',
+		requires: { node: '>=22.0.0', '@sveltejs/kit': '^2.0.0', svelte: '^4.0.0 || ^5.0.0' },
+		tested: { '@sveltejs/kit': ['2.70.2'] },
+		preflight: null,
+		qualification: { verifiedAt: '2026-10-30', reports: ['docs/qualification/1.0.0-next.1/linux-x64-kit2.70.2.json'] }
+	};
+	const registry = () => ({
+		'svelte-adapter-uws': {
+			'dist-tags': { next: '1.0.0-next.2' },
+			versions: {
+				'1.0.0-next.1': adapterManifest('1.0.0-next.1'),
+				'1.0.0-next.2': adapterManifest('1.0.0-next.2', ownTuple('1.0.0-next.2', '1.0.0-next.2', [legacyRecord]))
+			}
+		},
+		'svelte-realtime': { versions: {
+			'1.0.0-next.1': manifest('svelte-realtime', '1.0.0-next.1', { 'svelte-adapter-uws': '^1.0.0-next.1', '@sveltejs/kit': '^2.0.0' }),
+			'1.0.0-next.2': manifest('svelte-realtime', '1.0.0-next.2', { 'svelte-adapter-uws': '^1.0.0-next.2', '@sveltejs/kit': '^2.0.0' })
+		} },
+		'svelte-adapter-uws-extensions': { versions: {
+			'1.0.0-next.1': manifest('svelte-adapter-uws-extensions', '1.0.0-next.1', { 'svelte-adapter-uws': '>=1.0.0-next.1' }),
+			'1.0.0-next.2': manifest('svelte-adapter-uws-extensions', '1.0.0-next.2', { 'svelte-adapter-uws': '>=1.0.0-next.2' })
+		} }
+	});
+
+	it('returns the tuple the version on the dist-tag declares', () => {
+		const resolved = resolveInstallTuple('next', registry());
+		expect(resolved).toMatchObject({
+			packages: { 'svelte-adapter-uws': '1.0.0-next.2', 'svelte-realtime': '1.0.0-next.2', 'svelte-adapter-uws-extensions': '1.0.0-next.2' },
+			native: 'github:uNetworking/uWebSockets.js#v20.69.0',
+			requires: { '@sveltejs/kit': '^2.0.0' },
+			preflight: null,
+			source: 'release',
+			skipped: []
+		});
+	});
+
+	it('walks back to the last complete tuple while a named sibling is unpublished', () => {
+		const packuments = registry();
+		delete packuments['svelte-realtime'].versions['1.0.0-next.2'];
+		const resolved = resolveInstallTuple('next', packuments);
+		expect(resolved.packages['svelte-adapter-uws']).toBe('1.0.0-next.1');
+		expect(resolved.source).toBe('record');
+		expect(resolved.skipped).toEqual([{ version: '1.0.0-next.2', reason: 'svelte-realtime@1.0.0-next.2 is not published' }]);
+	});
+
+	it('skips a version whose peer graph does not close under npm semantics', () => {
+		const packuments = registry();
+		packuments['svelte-adapter-uws-extensions'].versions['1.0.0-next.2'].peerDependencies['svelte-adapter-uws'] = '>=0.9.0';
+		const resolved = resolveInstallTuple('next', packuments);
+		expect(resolved.packages['svelte-adapter-uws']).toBe('1.0.0-next.1');
+		expect(resolved.skipped[0].reason).toMatch(/peer svelte-adapter-uws >=0\.9\.0 does not accept svelte-adapter-uws@1\.0\.0-next\.2/);
+	});
+
+	it('refuses when nothing on the channel is complete, or the channel is unknown', () => {
+		const packuments = registry();
+		delete packuments['svelte-realtime'].versions['1.0.0-next.2'];
+		delete packuments['svelte-realtime'].versions['1.0.0-next.1'];
+		expect(() => resolveInstallTuple('next', packuments)).toThrow(/no installable next tuple/);
+		expect(() => resolveInstallTuple('latest', registry())).toThrow(/has no latest dist-tag/);
+		expect(() => resolveInstallTuple('beta', registry())).toThrow(TypeError);
+	});
+
+	it('answers this repository\'s channels from its own records once this release joins the registry', () => {
+		// The shape check-compatibility --registry builds: today's published
+		// versions carry no field, so the records this release ships decide.
+		const packuments = {
+			'svelte-adapter-uws': { 'dist-tags': { latest: '0.5.12', next: '0.6.0-next.96' }, versions: {
+				'0.5.12': { name: 'svelte-adapter-uws', version: '0.5.12', engines: { node: '>=22.0.0' }, peerDependencies: { '@sveltejs/kit': '^2.0.0 || ^3.0.0', svelte: '^4.0.0 || ^5.0.0', ws: '^8.0.0' }, optionalDependencies: { 'uWebSockets.js': 'github:uNetworking/uWebSockets.js#v20.69.0' } },
+				'0.6.0-next.96': { name: 'svelte-adapter-uws', version: '0.6.0-next.96', engines: { node: '>=22.0.0' }, peerDependencies: pkg.peerDependencies, optionalDependencies: pkg.optionalDependencies, bin: pkg.bin },
+				[pkg.version]: pkg
+			} },
+			'svelte-realtime': { versions: {
+				'0.5.16': { name: 'svelte-realtime', version: '0.5.16', engines: { node: '>=22.0.0' }, peerDependencies: { '@sveltejs/kit': '^2.0.0 || ^3.0.0', svelte: '^4.0.0 || ^5.0.0', 'svelte-adapter-uws': '^0.5.11' } },
+				'0.6.0-next.91': { name: 'svelte-realtime', version: '0.6.0-next.91', engines: { node: '>=22.0.0' }, peerDependencies: { '@sveltejs/kit': '^2.0.0', svelte: '^4.0.0 || ^5.0.0', 'svelte-adapter-uws': '^0.6.0-next.96' } }
+			} },
+			'svelte-adapter-uws-extensions': { versions: {
+				'0.5.11': { name: 'svelte-adapter-uws-extensions', version: '0.5.11', engines: { node: '>=22.0.0' }, peerDependencies: { 'svelte-adapter-uws': '^0.5.8' } },
+				'0.6.0-next.64': { name: 'svelte-adapter-uws-extensions', version: '0.6.0-next.64', engines: { node: '>=22.0.0' }, peerDependencies: { 'svelte-adapter-uws': '>=0.6.0-next.96' } }
+			} }
+		};
+		expect(resolveInstallTuple('latest', packuments).packages).toEqual({ 'svelte-adapter-uws': '0.5.12', 'svelte-realtime': '0.5.16', 'svelte-adapter-uws-extensions': '0.5.11' });
+		expect(resolveInstallTuple('next', packuments).packages['svelte-adapter-uws']).toBe('0.6.0-next.96');
+		packuments['svelte-adapter-uws']['dist-tags'].next = pkg.version;
+		expect(resolveInstallTuple('next', packuments)).toMatchObject({ packages: { 'svelte-adapter-uws': pkg.version }, source: 'release', preflight: 'svelte-adapter-uws-preflight' });
+	});
+});
+
+it('requires every advertised prerequisite to be one a member declares', () => {
+	const members = [{ name: 'svelte-adapter-uws', version: '1.0.0', node: '>=22.0.0', peerDependencies: { svelte: '^5.0.0' } }];
+	expect(tupleGraphErrors(members, { node: '>=22.0.0', '@sveltejs/kit': '^9.0.0', svelte: '^5.0.0' }, 't'))
+		.toEqual(['t: requires @sveltejs/kit names a prerequisite no member declares']);
+});
