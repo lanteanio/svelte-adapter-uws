@@ -3639,8 +3639,10 @@ export interface Platform {
 	 * A random id (a UUID string) shared by every worker of this process,
 	 * worker respawns included, and different in every other process and after
 	 * the process restarts. Single-process it is still present and stable for
-	 * the process lifetime; `createTestServer` gives each server its own id and
-	 * the dev server has one.
+	 * the process lifetime; `createTestServer` gives each server its own id, the
+	 * cluster simulator (`svelte-adapter-uws/sim`) gives every worker of its
+	 * simulated process one id derived from the seed, respawns included, and the
+	 * dev server has one.
 	 *
 	 * It is not a secret and is safe to put on the wire. The intended use is an
 	 * external fan-out (a Redis or Postgres bus) that lets the built-in cluster

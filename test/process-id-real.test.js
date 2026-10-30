@@ -42,7 +42,7 @@ async function whoami(url) {
 			await new Promise((r) => setTimeout(r, 5));
 		}
 	};
-	return { ...(await ask()), ask };
+	return { ...(await ask()), ask, send: (message) => ws.send(JSON.stringify(message)) };
 }
 
 async function bootCluster() {
@@ -100,6 +100,28 @@ describeUWS('platform.processId on a real clustered runtime', () => {
 		expect(second[1].processId).toBe(second[0].processId);
 		expect(second[0].processId).not.toBe(first[0].processId);
 	}, 90000);
+
+	it('keeps the id across a worker respawn', async () => {
+		const url = await bootCluster();
+		const before = await whoami(url);
+		const known = new Set([before.threadId]);
+		const victim = await whoami(url);
+		known.add(victim.threadId);
+		// The fixture ends the worker thread this connection landed on; the
+		// primary respawns that slot as a new thread.
+		victim.send({ type: 'exit-worker' });
+		let respawned = null;
+		const deadline = Date.now() + 30000;
+		while (respawned === null && Date.now() < deadline) {
+			await new Promise((r) => setTimeout(r, 200));
+			try {
+				const probe = await whoami(url);
+				if (!known.has(probe.threadId)) respawned = probe;
+			} catch { /* the slot is still restarting */ }
+		}
+		expect(respawned, 'no respawned worker answered').not.toBeNull();
+		expect(respawned.processId).toBe(before.processId);
+	}, 90000);
 });
 
 describeUWS('platform.processId without worker threads', () => {
@@ -110,6 +132,33 @@ describeUWS('platform.processId without worker threads', () => {
 		const b = await whoami(runtime.wsUrl);
 		expect(a.processId).toMatch(UUID);
 		expect(b.processId).toBe(a.processId);
+	});
+
+	it('gives every worker of the cluster simulator one id, respawns included', async () => {
+		const { runSim } = await import('../src/sim.js');
+		const run = async () => {
+			const ids = [];
+			const handler = { open(_ws, ctx) { ids.push(ctx.platform.processId); } };
+			await runSim({
+				workers: 2, clients: 0, steps: 50, handler, seed: 'process-id',
+				scenario: async (api) => {
+					api.worker(0).connect();
+					api.worker(1).connect();
+					await api.advance(20);
+					api.flapWorker(1);
+					await api.advance(200);
+					api.worker(1).connect();
+					await api.advance(20);
+				}
+			});
+			return ids;
+		};
+		const ids = await run();
+		expect(ids.length).toBe(3);
+		expect(new Set(ids).size).toBe(1);
+		expect(ids[0]).toMatch(UUID);
+		// Derived from the seed: the same run reports the same id.
+		expect(await run()).toEqual(ids);
 	});
 
 	it('gives each createTestServer its own stable id', async () => {

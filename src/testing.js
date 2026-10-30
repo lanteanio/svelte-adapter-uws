@@ -1287,8 +1287,11 @@ export async function createTestServer(options = {}) {
 	}
 
 	let testHlc;
+	// One id per test server, which stands for one process. The cluster
+	// simulator passes its simulated process's id to every worker it builds,
+	// respawns included; otherwise it is minted on first read.
 	/** @type {string | null} */
-	let processIdT = null;
+	let processIdT = typeof options.__processId === 'string' ? options.__processId : null;
 	const platform = {
 		now,
 		monotonic: monotonicNow,
@@ -2181,7 +2184,6 @@ export async function createTestServer(options = {}) {
 			return count;
 		},
 		get connections() { return wsConnections.size; },
-		// One id per test server: it stands for one process.
 		get processId() {
 			if (processIdT === null) processIdT = randomUuid();
 			return processIdT;

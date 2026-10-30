@@ -1,4 +1,4 @@
-import { threadId, workerData as threadWorkerData } from 'node:worker_threads';
+import { isMainThread, parentPort, threadId, workerData as threadWorkerData } from 'node:worker_threads';
 import { createCursor } from 'svelte-adapter-uws/plugins/cursor';
 import { trackedSubscribe, trackedUnsubscribe } from 'svelte-adapter-uws/subscriptions';
 import { coalescedBadValue, coalescedNameProbe, coalescedOverwriteProbe, coalescedReentrantCalls, coalescedReentrantProbe } from './coalesced-probe.js';
@@ -465,6 +465,12 @@ export function message(ws, ctx) {
 		} catch (error) {
 			platform.send(ws, 'probe', 'coalesced-ack', { nonce: msg.nonce, ok: false, name: error?.name });
 		}
+	}
+	if (msg.type === 'exit-worker' && !isMainThread && parentPort) {
+		// End this worker thread the way the primary's terminate request does
+		// (its clean-close path), so the primary respawns the slot.
+		parentPort.emit('message', { type: 'terminate', code: 1 });
+		return;
 	}
 	if (msg.type === 'whoami') {
 		// Which worker thread owns this connection. A clustered test needs it to

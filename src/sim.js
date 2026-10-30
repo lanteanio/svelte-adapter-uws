@@ -260,6 +260,7 @@ export async function runSim(config = {}) {
 			allowNonAsciiTopics: config.allowNonAsciiTopics === true,
 			upgradeAdmission: config.upgradeAdmission,
 			protection: config.protection,
+			__processId: simProcessId(seed),
 			__app: app,
 			__uws: uws
 		});
@@ -427,6 +428,17 @@ async function defaultClusterScenario(api, opts) {
 }
 
 /**
+ * The simulated process's platform.processId: drawn from its own stream derived
+ * from the seed, so it reproduces for a seed and reading it never shifts the
+ * seam's uuid stream that framework code draws from.
+ * @param {string} seed
+ * @returns {string}
+ */
+function simProcessId(seed) {
+	return createSeededRng(seed + ':process-id').uuid();
+}
+
+/**
  * Run one multi-worker simulation. N createTestServer instances share ONE virtual
  * clock and ONE seam env; a fault-gated relay bus + a restart-budget supervisor
  * model the production primary (src/runtime/index.js) and the cross-worker relay
@@ -452,6 +464,7 @@ async function runClusterSim(config) {
 	const rng = createSeededRng(seed);
 	const scheduler = createScheduler({ startEpoch, tz: config.tz });
 	const relayRng = createSeededRng(seed + ':relay');
+	const processId = simProcessId(seed);
 	const busMetrics = { forwarded: 0, delivered: 0, dropped: 0 };
 	const bus = createClusterBus({
 		faultEngine: createFaultEngine({ rng: relayRng, faults: config.relayFaults || {} }),
@@ -539,6 +552,10 @@ async function runClusterSim(config) {
 				allowNonAsciiTopics: config.allowNonAsciiTopics === true,
 				upgradeAdmission: config.upgradeAdmission,
 				protection: config.protection,
+				// Every worker of the simulated process, and every respawn,
+				// reports one platform.processId, as the production primary
+				// hands one to all of its workers.
+				__processId: processId,
 				__app: app,
 				__uws: uws,
 				__onPublish: relay.onPublish
