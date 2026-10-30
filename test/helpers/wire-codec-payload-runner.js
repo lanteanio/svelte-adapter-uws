@@ -60,7 +60,8 @@ async function connected(run, count = 1) {
 		const flushAll = async () => {
 			for (const ws of sockets) platform.send(ws, topic, 'complete', null);
 			await waitFor(() => peers.every(({ frames }) => frames.some(f => f.value?.event === 'complete')), 'delivery barrier');
-			return peers.map(({ frames }) => frames.filter(f => f.value?.event !== 'complete'));
+			// Drained, so a second flush waits on its own barrier frame.
+			return peers.map(({ frames }) => frames.splice(0).filter(f => f.value?.event !== 'complete'));
 		};
 		await run({ ws: sockets[0], sockets, topic, flushAll, flush: async () => (await flushAll())[0] });
 		cases++;
@@ -164,7 +165,9 @@ try {
 			assert.deepEqual(await flush(), []);
 		});
 	}
-	for (const api of ['publishWireBatch-entry', 'publishWireBatch-stateless'].filter(api => api === requestedApi)) {
+	// The stateful per-entry fallback encodes against each connection's state
+	// during the walk, so the entries ahead of an invalid result stay delivered.
+	for (const api of ['publishWireBatch-entry'].filter(api => api === requestedApi)) {
 		await connected(async ({ ws, topic, flush }) => {
 			const calls = [];
 			const wire = codec(api, (_event, data) => {
@@ -174,6 +177,33 @@ try {
 			assert.throws(() => invoke(api, ws, topic, wire, [...entries, { data: { n: 3 } }]), TypeError);
 			assert.deepEqual(calls, [1, 2]);
 			assertBinaryFrames(await flush(), topic, [new Uint8Array([1])]);
+		});
+	}
+	// The stateless lane encodes every entry before the first is stamped or
+	// sent: an invalid result on a later entry refuses the whole batch, with no
+	// entry delivered and no seq taken.
+	for (const api of ['publishWireBatch-stateless'].filter(api => api === requestedApi)) {
+		await connected(async ({ topic, flush }) => {
+			const calls = [];
+			const wire = codec(api, (_event, data) => {
+				calls.push(data.n);
+				return data.n === 1 ? new Uint8Array([1]) : {};
+			});
+			// Stamped from the topic counter, unlike invoke(), so the seqs of the
+			// next batch show whether the refusal advanced it.
+			assert.throws(() => platform.publishWireBatch(topic, 'update', [...entries, { data: { n: 3 } }], wire, { relay: false }), {
+				name: 'TypeError', message: 'wire.encode must return Uint8Array or null'
+			});
+			assert.deepEqual(calls, [1, 2], 'the encode walk stops at the invalid result');
+			assert.deepEqual(await flush(), [], 'a refused batch sends no frame, not even a wire-id announce');
+			// A following stamped batch is all that reaches the client: nothing
+			// of the refused batch (its first entry would carry payload [1]), and
+			// the topic counter starts at 1 because the refusal took no seq.
+			assert.equal(platform.publishWireBatch(topic, 'update', entries, codec(api, () => new Uint8Array([4])), { relay: false }), true);
+			const delivered = await flush();
+			assert.equal(delivered.length, entries.length + 1, 'a refused batch delivers no entry');
+			assert.equal(delivered[0].value.type, 'wire-id');
+			assert.deepEqual(delivered.slice(1).map(frame => [frame.binary, frame.value.seq, [...frame.value.payload]]), entries.map((_, i) => [true, i + 1, [4]]));
 		});
 	}
 	for (const api of ['publishWire-stateful', 'publishWireBatch-batch'].filter(api => api === requestedApi)) {
