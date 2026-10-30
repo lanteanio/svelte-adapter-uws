@@ -49,10 +49,10 @@
 /**
  * @param {HealthMeta} meta
  * @param {number} now  monotonic clock reading for this scan
- * @param {{ steadyTimeoutMs: number, bootTimeoutMs: number }} opts
+ * @param {{ steadyTimeoutMs: number, bootTimeoutMs: number, bootTimeoutSetting?: string }} opts - bootTimeoutSetting names the boot deadline as the operator sets it
  * @returns {HealthVerdict}
  */
-export function classifyWorkerHealth(meta, now, { steadyTimeoutMs, bootTimeoutMs }) {
+export function classifyWorkerHealth(meta, now, { steadyTimeoutMs, bootTimeoutMs, bootTimeoutSetting = 'WORKER_BOOT_TIMEOUT_MS' }) {
 	if (meta.ready) {
 		if (now - meta.lastHeartbeat > steadyTimeoutMs) {
 			return { escalate: true, regime: 'steady', reason: `unresponsive (no heartbeat ack in ${steadyTimeoutMs}ms)` };
@@ -75,7 +75,7 @@ export function classifyWorkerHealth(meta, now, { steadyTimeoutMs, bootTimeoutMs
 			return {
 				escalate: true,
 				regime: 'boot',
-				reason: `wedged during init (no liveness ack within the ${bootTimeoutMs}ms WORKER_BOOT_TIMEOUT_MS boot deadline)`
+				reason: `wedged during init (no liveness ack within the ${bootTimeoutMs}ms ${bootTimeoutSetting} boot deadline)`
 			};
 		}
 	}
@@ -175,7 +175,7 @@ export function recordWorkerMessage(meta, msg, now, clusterMode) {
  * @template W
  * @param {Iterable<[W, HealthMeta]>} workers
  * @param {number} now
- * @param {{ steadyTimeoutMs: number, bootTimeoutMs: number }} opts
+ * @param {{ steadyTimeoutMs: number, bootTimeoutMs: number, bootTimeoutSetting?: string }} opts
  * @param {{ escalate: (worker: W, meta: HealthMeta, verdict: { escalate: true, regime: string, reason: string }) => void, keep: (worker: W, meta: HealthMeta) => void }} hooks
  */
 export function sweepWorkerHealth(workers, now, opts, hooks) {

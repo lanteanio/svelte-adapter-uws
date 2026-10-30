@@ -23,9 +23,10 @@ export function parse_as_bytes(value) {
 
 /**
  * @param {string | undefined} value
+ * @param {string} [setting] - the setting as the operator spells it
  * @returns {string | undefined}
  */
-export function parse_origin(value) {
+export function parse_origin(value, setting = 'ORIGIN') {
 	if (value === undefined) return undefined;
 	const trimmed = value.trim();
 	let url;
@@ -33,13 +34,13 @@ export function parse_origin(value) {
 		url = new URL(trimmed);
 	} catch (error) {
 		throw new Error(
-			`Invalid ORIGIN: '${trimmed}'. ORIGIN must be a valid URL with http:// or https:// protocol.`,
+			`Invalid ${setting}: '${trimmed}'. ${setting} must be a valid URL with http:// or https:// protocol.`,
 			{ cause: error }
 		);
 	}
 	if (url.protocol !== 'http:' && url.protocol !== 'https:') {
 		throw new Error(
-			`Invalid ORIGIN: '${trimmed}'. Only http:// and https:// protocols are supported.`
+			`Invalid ${setting}: '${trimmed}'. Only http:// and https:// protocols are supported.`
 		);
 	}
 	return url.origin;

@@ -47,11 +47,21 @@ function sdReadyOnce() {
 const host = env('HOST', '0.0.0.0');
 const port_raw = env('PORT', '3000');
 
+/**
+ * The registered refusal lines keep their searchable prefix, which names the
+ * setting unprefixed; under an envPrefix this tail names the variable the
+ * operator actually sets.
+ * @param {string} name
+ */
+function prefixedSettingHint(name) {
+	return ENV_PREFIX ? ' in ' + ENV_PREFIX + name : '';
+}
+
 function parseIntEnv(name, raw, min) {
 	const trimmed = raw.trim();
 	const n = Number(trimmed);
-	if (trimmed === '' || !Number.isInteger(n)) throw new Error(`${name} must be a valid integer, got "${raw}"`);
-	if (n < min) throw new Error(`${name} must be >= ${min}, got ${n}`);
+	if (trimmed === '' || !Number.isInteger(n)) throw new Error(`${ENV_PREFIX}${name} must be a valid integer, got "${raw}"`);
+	if (n < min) throw new Error(`${ENV_PREFIX}${name} must be >= ${min}, got ${n}`);
 	return n;
 }
 
@@ -231,7 +241,7 @@ if (is_primary) {
 
 	if (isNaN(num) || num < 1) {
 		console.error(adapterConsoleLine(ADAPTER_ERROR_IDS.CLUSTER_CONFIG_WORKERS,
-			`${cluster_workers}'. Use a positive integer or 'auto'.`));
+			`${cluster_workers}'. Use a positive integer or 'auto'${prefixedSettingHint('CLUSTER_WORKERS')}.`));
 		process.exit(1);
 	}
 
@@ -278,7 +288,7 @@ if (is_primary) {
 
 	if (cluster_mode === 'reuseport' && process.platform !== 'linux') {
 		console.error(adapterConsoleLine(ADAPTER_ERROR_IDS.CLUSTER_CONFIG_REUSEPORT,
-			`${process.platform}). Remove CLUSTER_MODE to use the default acceptor mode.`));
+			`${process.platform}). Remove ${ENV_PREFIX}CLUSTER_MODE to use the default acceptor mode.`));
 		process.exit(1);
 	}
 
@@ -291,13 +301,13 @@ if (is_primary) {
 	// the capacity misconfigurations, so it costs no worker spawn.
 	if (cluster_mode === 'reuseport' && port === 0) {
 		console.error(adapterConsoleLine(ADAPTER_ERROR_IDS.CLUSTER_CONFIG_PORT,
-			`${num} worker(s) would each bind a different one). Set PORT to a real port, or use CLUSTER_MODE=acceptor.`));
+			`${num} worker(s) would each bind a different one). Set ${ENV_PREFIX}PORT to a real port, or use ${ENV_PREFIX}CLUSTER_MODE=acceptor.`));
 		process.exit(1);
 	}
 
 	if (cluster_mode !== 'reuseport' && cluster_mode !== 'acceptor') {
 		console.error(adapterConsoleLine(ADAPTER_ERROR_IDS.CLUSTER_CONFIG_MODE,
-			`${cluster_mode}'. Use 'reuseport' or 'acceptor'.`));
+			`${cluster_mode}'. Use 'reuseport' or 'acceptor'${prefixedSettingHint('CLUSTER_MODE')}.`));
 		process.exit(1);
 	}
 
@@ -546,7 +556,7 @@ if (is_primary) {
 	const { bootTimeoutMs: WORKER_BOOT_TIMEOUT_MS, clamped: _boot_timeout_clamped } = resolveBootTimeout(_boot_timeout_raw, WORKER_BOOT_TIMEOUT_FLOOR_MS);
 	if (_boot_timeout_clamped) {
 		console.warn(
-			`[primary] WORKER_BOOT_TIMEOUT_MS=${_boot_timeout_raw}ms is below the ${WORKER_BOOT_TIMEOUT_FLOOR_MS}ms floor ` +
+			`[primary] ${ENV_PREFIX}WORKER_BOOT_TIMEOUT_MS=${_boot_timeout_raw}ms is below the ${WORKER_BOOT_TIMEOUT_FLOOR_MS}ms floor ` +
 			`(two heartbeat intervals) and would risk false-killing a healthy slow boot; using ${WORKER_BOOT_TIMEOUT_FLOOR_MS}ms.`
 		);
 	}
@@ -605,7 +615,7 @@ if (is_primary) {
 		// responder, so its clock stays fresh under either timeout - only a
 		// genuine wedge goes stale. The sweep is the shared one the cluster sim
 		// runs too, so both judge a cohort the same way.
-		sweepWorkerHealth(workers, t, { steadyTimeoutMs: HEARTBEAT_TIMEOUT_MS, bootTimeoutMs: WORKER_BOOT_TIMEOUT_MS }, {
+		sweepWorkerHealth(workers, t, { steadyTimeoutMs: HEARTBEAT_TIMEOUT_MS, bootTimeoutMs: WORKER_BOOT_TIMEOUT_MS, bootTimeoutSetting: ENV_PREFIX + 'WORKER_BOOT_TIMEOUT_MS' }, {
 			escalate: (worker, meta, verdict) => {
 				console.error(
 					`[primary] Worker ${worker.threadId} (${meta.slot.role}#${meta.slot.index}) ${verdict.reason}, asking it to exit...`
@@ -971,7 +981,7 @@ if (is_primary) {
 					if (restart_on_state_divergence) {
 						for (const [w] of workers) {
 							if (minoritySet.has(w.threadId)) {
-								console.error('[primary] asking minority worker %d to exit to re-converge (RESTART_ON_STATE_DIVERGENCE=1)', w.threadId);
+								console.error(`[primary] asking minority worker %d to exit to re-converge (${ENV_PREFIX}RESTART_ON_STATE_DIVERGENCE=1)`, w.threadId);
 								requestWorkerExit(w, 1);
 							}
 						}
@@ -1057,7 +1067,7 @@ if (is_primary) {
 				// missing state its siblings have, and a restart is what re-syncs it.
 				// Off by default - logged and counted, never auto-killed.
 				if (restart_on_state_divergence) {
-					console.error('[primary] asking worker %d to exit to re-sync after a relay gap (RESTART_ON_STATE_DIVERGENCE=1)', msg.threadId);
+					console.error(`[primary] asking worker %d to exit to re-sync after a relay gap (${ENV_PREFIX}RESTART_ON_STATE_DIVERGENCE=1)`, msg.threadId);
 					requestWorkerExit(worker, 1);
 				}
 			}
@@ -1387,7 +1397,7 @@ if (is_primary) {
 				for (const [worker] of workers) requestWorkerExit(worker, 0);
 			}, shutdown_timeout * 1000).unref();
 		} else {
-			console.log('[primary] SHUTDOWN_TIMEOUT=0: no shutdown budget - workers exit when their own teardown finishes, however long that takes.');
+			console.log(`[primary] ${ENV_PREFIX}SHUTDOWN_TIMEOUT=0: no shutdown budget - workers exit when their own teardown finishes, however long that takes.`);
 		}
 	}
 
@@ -1605,7 +1615,7 @@ if (is_primary) {
 		const signal = bounded ? expiry.signal : null;
 		if (!bounded) {
 			console.log(
-				`[svelte-adapter-uws] ${prefix}SHUTDOWN_TIMEOUT=0: no shutdown budget - the shutdown hook, the in-flight drain and the ` +
+				`[svelte-adapter-uws] ${prefix}${ENV_PREFIX}SHUTDOWN_TIMEOUT=0: no shutdown budget - the shutdown hook, the in-flight drain and the ` +
 				'cleanup listeners are awaited for as long as they take, so a wedged one holds this process until it is killed.'
 			);
 		}

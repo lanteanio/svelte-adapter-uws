@@ -361,6 +361,19 @@ export const FIXTURE_VARIANTS = {
 		}
 	},
 
+	// Prefixed, same-origin and without an upgrade hook: the startup refusal for
+	// a same-origin policy with no host pin is reachable, and names the prefixed
+	// settings that would supply one.
+	hookcrashpin: {
+		out: 'build-hook-crash-pin',
+		envPrefix: 'TEST_PIN_',
+		handler: './src/hooks.ws.hookcrash.js',
+		websocket: {
+			allowedOrigins: 'same-origin',
+			upgradeRateLimit: 100
+		}
+	},
+
 	// An `attribution` export whose behavior is selected per connection through
 	// upgrade-header-derived userData: healthy ids, an unattributed default, an
 	// invalid id, and a throwing resolver. The refusal (close 1008 before the

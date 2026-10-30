@@ -46,6 +46,12 @@ describe('classifyWorkerHealth - boot regime (still-booting worker)', () => {
 		expect(v.reason).toContain('WORKER_BOOT_TIMEOUT_MS');
 	});
 
+	it('names the boot deadline setting as the operator spells it', () => {
+		const meta = { ready: false, lastHeartbeat: 0, spawnedAt: 1000 };
+		const v = classifyWorkerHealth(meta, 1000 + 60001, { ...OPTS, bootTimeoutSetting: 'MY_APP_WORKER_BOOT_TIMEOUT_MS' });
+		expect(v.escalate && v.reason).toContain('ms MY_APP_WORKER_BOOT_TIMEOUT_MS boot deadline');
+	});
+
 	it('never escalates a slow-but-healthy async init that keeps acking, however old its spawn', () => {
 		// Spawned long ago but still acking every heartbeat: reference is the fresh
 		// lastHeartbeat, so a genuinely slow warmup that stays responsive is safe.

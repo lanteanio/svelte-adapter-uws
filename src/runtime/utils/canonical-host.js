@@ -6,15 +6,16 @@ import { invalidHost } from './request-target.js';
  * the request path and keeps ORIGIN's existing normalization unchanged.
  * @param {string} value
  * @param {string | undefined} origin
+ * @param {string} [envPrefix] - the adapter's `envPrefix`, '' when unset
  * @returns {string[]}
  */
-export function parseCanonicalHostAliases(value, origin) {
+export function parseCanonicalHostAliases(value, origin, envPrefix = '') {
 	if (!value.trim()) return [];
 	let target;
 	try { target = new URL(origin ?? ''); } catch { /* diagnosed below */ }
 	if (!target || !['http:', 'https:'].includes(target.protocol) || target.username || target.password ||
 		target.pathname !== '/' || target.search || target.hash) {
-		throw new Error('CANONICAL_HOST_ALIASES requires ORIGIN to be an HTTP(S) origin without credentials, path, query or fragment.');
+		throw new Error(`${envPrefix}CANONICAL_HOST_ALIASES requires ${envPrefix}ORIGIN to be an HTTP(S) origin without credentials, path, query or fragment.`);
 	}
 	const aliases = new Set();
 	for (const raw of value.split(',')) {
@@ -22,10 +23,10 @@ export function parseCanonicalHostAliases(value, origin) {
 		let parsed;
 		try { parsed = new URL(target.protocol + '//' + alias); } catch { /* diagnosed below */ }
 		if (!alias || invalidHost(alias) || alias.endsWith(':') || !parsed || parsed.username || parsed.password) {
-			throw new Error('CANONICAL_HOST_ALIASES must contain comma-separated host authorities with optional numeric ports.');
+			throw new Error(`${envPrefix}CANONICAL_HOST_ALIASES must contain comma-separated host authorities with optional numeric ports.`);
 		}
 		if (parsed.origin === target.origin) {
-			throw new Error('CANONICAL_HOST_ALIASES must not include the canonical ORIGIN authority.');
+			throw new Error(`${envPrefix}CANONICAL_HOST_ALIASES must not include the canonical ${envPrefix}ORIGIN authority.`);
 		}
 		aliases.add(alias);
 	}

@@ -1,4 +1,5 @@
 // Substituted by the adapter's build step; a free identifier until then.
+/* global ENV_PREFIX */
 /* global WS_ENABLED */
 /* global WARMUP_PATHS */
 import uWS from 'uWebSockets.js';
@@ -186,7 +187,7 @@ export function reloadTls() {
 	if (!is_tls || !ssl_watch || tlsState === null) return;
 	let swappedHosts = null;
 	try {
-		const result = applyServerNames(app, { certPath: ssl_cert, keyPath: ssl_key, hosts: ssl_sni_hosts, cipherPolicy: ssl_cipher_policy }, tlsState);
+		const result = applyServerNames(app, { certPath: ssl_cert, keyPath: ssl_key, hosts: ssl_sni_hosts, hostsSetting: ENV_PREFIX + 'SSL_SNI_HOSTS', cipherPolicy: ssl_cipher_policy }, tlsState);
 		if (!result.changed) return;
 		swappedHosts = result.hosts;
 		// The swap just replaced each host's SNI domain router with a fresh empty

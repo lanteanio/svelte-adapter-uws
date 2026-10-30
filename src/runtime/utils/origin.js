@@ -138,6 +138,7 @@ export function isAuthOriginAccepted(headers, originCtx) {
  * @property {boolean} isTls                    - true when running under SSLApp
  * @property {boolean} hasUpgradeHook           - true when the user supplied an upgrade handler
  * @property {boolean} optOut                   - explicit opt-out for the misconfig case
+ * @property {string} [envPrefix]               - the adapter's `envPrefix`, '' when unset
  */
 
 /**
@@ -164,16 +165,18 @@ export function describeUnsafeSameOriginConfig(input) {
 	if (input.allowedOrigins !== 'same-origin') return null;
 	if (input.hasOriginEnv || input.hasHostHeader || input.isTls || input.hasUpgradeHook) return null;
 	if (input.optOut) return null;
+	// Every setting is named as the operator sets it.
+	const p = input.envPrefix ?? '';
 	return (
 		"WebSocket upgrade is configured with allowedOrigins: 'same-origin' but " +
-		'no host pin is in place: ORIGIN env unset, HOST_HEADER env unset, no ' +
-		'SSL_CERT/SSL_KEY for native TLS, and no upgrade() hook to authenticate ' +
+		`no host pin is in place: ${p}ORIGIN env unset, ${p}HOST_HEADER env unset, no ` +
+		`${p}SSL_CERT/${p}SSL_KEY for native TLS, and no upgrade() hook to authenticate ` +
 		'non-browser clients. The same-origin check then compares two ' +
 		'attacker-controlled headers (Origin vs Host) and trivially passes for ' +
 		'any non-browser scripted client. Resolve with one of:\n' +
-		'  - SSL_CERT + SSL_KEY for native TLS (no proxy needed)\n' +
-		'  - ORIGIN=https://example.com (behind a TLS proxy)\n' +
-		'  - PROTOCOL_HEADER=x-forwarded-proto + HOST_HEADER=x-forwarded-host (flexible proxy)\n' +
+		`  - ${p}SSL_CERT + ${p}SSL_KEY for native TLS (no proxy needed)\n` +
+		`  - ${p}ORIGIN=https://example.com (behind a TLS proxy)\n` +
+		`  - ${p}PROTOCOL_HEADER=x-forwarded-proto + ${p}HOST_HEADER=x-forwarded-host (flexible proxy)\n` +
 		'  - export an upgrade() hook from hooks.ws.{js,ts} that authenticates the connection itself\n' +
 		'  - allowedOrigins: [...] with an explicit allowlist\n' +
 		"Apps that have audited this and want the previous warn-only behavior can pass " +

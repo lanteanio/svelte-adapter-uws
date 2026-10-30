@@ -37,6 +37,8 @@ beforeAll(() => {
 	certs.CN = gen('cn', 'legacy.example.com', 'IP:10.0.0.1'); // no DNS SAN -> CN fallback
 	// CN-trap: an earlier RDN value literally contains "CN=", CN is last, no SAN DNS.
 	certs.CNTRAP = gen('cntrap', null, 'IP:10.0.0.2', '/O=Foo CN=Corp/CN=host.example.com');
+	// Neither a DNS SAN nor a CN: nothing to register without an override.
+	certs.NONAME = gen('noname', null, 'IP:10.0.0.3', '/O=No Name');
 });
 
 function readPem(p) { return readFileSync(p, 'utf8'); }
@@ -154,6 +156,15 @@ describeSsl()('applyServerNames', () => {
 	it('throws on a cert/key mismatch (never registers a broken pair)', () => {
 		const app = mockApp();
 		expect(() => applyServerNames(app, { certPath: certs.A.crt, keyPath: certs.B.key }, { hosts: [], fingerprint: null })).toThrow(/do not match/);
+		expect(app.calls.add).toEqual([]);
+	});
+
+	it('names the host override setting as the operator spells it when the cert names no host', () => {
+		const app = mockApp();
+		const source = { certPath: certs.NONAME.crt, keyPath: certs.NONAME.key };
+		expect(() => applyServerNames(app, source, { hosts: [], fingerprint: null })).toThrow(/and no SSL_SNI_HOSTS override$/);
+		expect(() => applyServerNames(app, { ...source, hostsSetting: 'MY_APP_SSL_SNI_HOSTS' }, { hosts: [], fingerprint: null }))
+			.toThrow(/and no MY_APP_SSL_SNI_HOSTS override$/);
 		expect(app.calls.add).toEqual([]);
 	});
 

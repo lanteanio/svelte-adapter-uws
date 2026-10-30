@@ -134,9 +134,10 @@ function v6ToBigInt(host) {
  * an entry would fail open or closed unpredictably.
  *
  * @param {string} spec - e.g. "10.0.0.0/8, 172.16.0.5, 2001:db8::/32, ::1"
+ * @param {string} [setting] - the setting as the operator spells it
  * @returns {{ match(ip: string): boolean } | null}
  */
-export function createTrustedProxyMatcher(spec) {
+export function createTrustedProxyMatcher(spec, setting = 'TRUSTED_PROXIES') {
 	const entries = String(spec || '').split(',').map((s) => s.trim()).filter(Boolean);
 	if (entries.length === 0) return null;
 
@@ -150,14 +151,14 @@ export function createTrustedProxyMatcher(spec) {
 		const isV4 = v4 !== null;
 		const v6 = isV4 ? null : v6ToBigInt(host);
 		if (!isV4 && v6 === null) {
-			throw new Error(`TRUSTED_PROXIES entry "${entry}" is not a valid IP address or CIDR range`);
+			throw new Error(`${setting} entry "${entry}" is not a valid IP address or CIDR range`);
 		}
 		const maxBits = isV4 ? 32 : 128;
 		let bits = maxBits;
 		if (slash !== -1) {
 			bits = Number(entry.slice(slash + 1));
 			if (!Number.isInteger(bits) || bits < 0 || bits > maxBits) {
-				throw new Error(`TRUSTED_PROXIES entry "${entry}" has an invalid prefix length (0-${maxBits})`);
+				throw new Error(`${setting} entry "${entry}" has an invalid prefix length (0-${maxBits})`);
 			}
 		}
 		if (isV4) {

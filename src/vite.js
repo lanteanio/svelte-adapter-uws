@@ -2554,14 +2554,14 @@ export default function uws(options = {}) {
 			// authorization hooks and ship another. A misconfiguration throws here
 			// and aborts dev startup, which is the point: it is the same error the
 			// build raises, surfaced at the earliest moment an app can see it.
-			PINNED_ORIGIN_V = parse_origin(process.env[adapterOption.envPrefix + 'ORIGIN'] || undefined);
+			PINNED_ORIGIN_V = parse_origin(process.env[adapterOption.envPrefix + 'ORIGIN'] || undefined, adapterOption.envPrefix + 'ORIGIN');
 			// The auth endpoint's body cap, as production derives it: 64 KiB, or less
 			// under BODY_SIZE_LIMIT or a bodyLimits rule matching the path. Only that
 			// exact path reaches the hook, so the cap is fixed for the server.
 			const bodySizeSetting = process.env[adapterOption.envPrefix + 'BODY_SIZE_LIMIT'];
 			const bodySizeLimit = parse_as_bytes(bodySizeSetting ?? '512K');
 			if (isNaN(bodySizeLimit)) {
-				throw new Error(`Invalid BODY_SIZE_LIMIT: '${bodySizeSetting}'. Please provide a numeric value.`);
+				throw new Error(`Invalid ${adapterOption.envPrefix}BODY_SIZE_LIMIT: '${bodySizeSetting}'. Please provide a numeric value.`);
 			}
 			DEV_AUTH_BODY_LIMIT = requestBodyLimit(adapterOption.bodyLimits, 'POST', wsAuthPath, Math.min(bodySizeLimit, 64 * 1024));
 			const resolvedHandler = await discoverHandler(root, server.config, adapterOption);

@@ -1072,7 +1072,7 @@ export default function (opts = {}) {
 					if (!Number.isInteger(w.compute) || w.compute < 0) {
 						throw new Error(
 							`websocket.workers.compute must be a non-negative integer (how many of the ` +
-							`CLUSTER_WORKERS total are compute workers), got ${JSON.stringify(w.compute)}.`
+							`${envPrefix}CLUSTER_WORKERS total are compute workers), got ${JSON.stringify(w.compute)}.`
 						);
 					}
 					computeWorkers = w.compute;

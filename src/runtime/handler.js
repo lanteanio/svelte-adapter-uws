@@ -293,9 +293,9 @@ console.log(`[svelte-adapter-uws] Static files indexed in ${(monotonicNow() - _t
 
 if ((ssl_cert || ssl_key) && !is_tls) {
 	throw new Error(
-		'Incomplete TLS config: both SSL_CERT and SSL_KEY must be set.\n' +
-		`  SSL_CERT: ${ssl_cert ? 'set' : 'missing'}\n` +
-		`  SSL_KEY: ${ssl_key ? 'set' : 'missing'}`
+		`Incomplete TLS config: both ${ENV_PREFIX}SSL_CERT and ${ENV_PREFIX}SSL_KEY must be set.\n` +
+		`  ${ENV_PREFIX}SSL_CERT: ${ssl_cert ? 'set' : 'missing'}\n` +
+		`  ${ENV_PREFIX}SSL_KEY: ${ssl_key ? 'set' : 'missing'}`
 	);
 }
 
@@ -304,24 +304,24 @@ if ((ssl_cert || ssl_key) && !is_tls) {
 
 if (isNaN(xff_depth) || xff_depth < 1) {
 	throw new Error(
-		`Invalid XFF_DEPTH: '${env('XFF_DEPTH', '1')}'. Must be a positive integer.`
+		`Invalid ${ENV_PREFIX}XFF_DEPTH: '${env('XFF_DEPTH', '1')}'. Must be a positive integer.`
 	);
 }
 
 if (isNaN(body_size_limit)) {
 	throw new Error(
-		`Invalid BODY_SIZE_LIMIT: '${env('BODY_SIZE_LIMIT')}'. Please provide a numeric value.`
+		`Invalid ${ENV_PREFIX}BODY_SIZE_LIMIT: '${env('BODY_SIZE_LIMIT')}'. Please provide a numeric value.`
 	);
 }
 
 if (!origin && !host_header && !protocol_header && !is_tls) {
 	console.warn(
-		'[svelte-adapter-uws] Warning: No ORIGIN, HOST_HEADER, or PROTOCOL_HEADER configured. ' +
+		'[svelte-adapter-uws] Warning: No ' + ENV_PREFIX + 'ORIGIN, ' + ENV_PREFIX + 'HOST_HEADER, or ' + ENV_PREFIX + 'PROTOCOL_HEADER configured. ' +
 		'The server will use http:// with the request Host header. ' +
 		'For production, either:\n' +
-		'  SSL_CERT + SSL_KEY for native TLS (no proxy needed)\n' +
-		'  ORIGIN=https://example.com (behind a TLS proxy)\n' +
-		'  PROTOCOL_HEADER=x-forwarded-proto + HOST_HEADER=x-forwarded-host (flexible proxy)\n' +
+		'  ' + ENV_PREFIX + 'SSL_CERT + ' + ENV_PREFIX + 'SSL_KEY for native TLS (no proxy needed)\n' +
+		'  ' + ENV_PREFIX + 'ORIGIN=https://example.com (behind a TLS proxy)\n' +
+		'  ' + ENV_PREFIX + 'PROTOCOL_HEADER=x-forwarded-proto + ' + ENV_PREFIX + 'HOST_HEADER=x-forwarded-host (flexible proxy)\n' +
 		'  See: https://svti.me/adapter-origin'
 	);
 }
@@ -453,7 +453,8 @@ if (WS_ENABLED) {
 		hasHostHeader: !!host_header,
 		isTls: is_tls,
 		hasUpgradeHook: !!wsModule.upgrade,
-		optOut: wsOptions.unsafeSameOriginWithoutHostPin === true
+		optOut: wsOptions.unsafeSameOriginWithoutHostPin === true,
+		envPrefix: ENV_PREFIX
 	});
 	if (_unsafeOriginErr) throw new Error(_unsafeOriginErr);
 

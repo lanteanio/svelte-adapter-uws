@@ -229,7 +229,7 @@ export function createTlsDegradedLedger({ health, onRecovered, armSentinel, disa
  * returned hosts (route-registry.js mirrorRoutes) before the next request.
  *
  * @param {{ addServerName: (host: string, options: object) => void, removeServerName: (host: string) => void }} app
- * @param {{ certPath: string, keyPath: string, hosts?: string[], cipherPolicy?: string }} source
+ * @param {{ certPath: string, keyPath: string, hosts?: string[], hostsSetting?: string, cipherPolicy?: string }} source
  *   `hosts` overrides SAN auto-discovery when provided (SSL_SNI_HOSTS).
  * @param {{ hosts: string[], fingerprint: string | null }} prev
  *   the hosts currently registered and the fingerprint of the cert they serve
@@ -255,7 +255,7 @@ export function applyServerNames(app, source, prev) {
 	}
 	const hosts = (source.hosts && source.hosts.length > 0) ? source.hosts : parseSniHosts(certPem);
 	if (hosts.length === 0) {
-		throw new Error('tls-reload: certificate has no SAN DNS names or CN, and no SSL_SNI_HOSTS override');
+		throw new Error(`tls-reload: certificate has no SAN DNS names or CN, and no ${source.hostsSetting ?? 'SSL_SNI_HOSTS'} override`);
 	}
 	const options = tlsOptions(source.certPath, source.keyPath, source.cipherPolicy);
 	const prevSet = new Set(prevHosts);
