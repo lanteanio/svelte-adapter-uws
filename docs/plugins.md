@@ -888,6 +888,7 @@ export const cursors = createCursor({
   }),
   // maxConnections: 1_000_000 (default) - hard cap on tracked connections
   // maxTopics:      1_000_000 (default) - hard cap on active topic registry
+  // maxMovers:      64 (default) - most cursors one topic delivers per tick
 });
 ```
 
@@ -900,6 +901,8 @@ override and its result is not redacted.
 Both `throttle` and `topicThrottle` default to 16 ms (~60 Hz). For a 120 Hz demo, halve them to 8. To disable per-topic coalescing entirely (every broadcast goes straight out), pass `topicThrottle: 0`. The two cap options bound internal Maps that grow with client behaviour. Eviction at cap drops the oldest insertion-order entry; for `maxTopics` the dropped topic's pending timers (per-cursor and topic-coalesce) are cleared first.
 
 `topicThrottle` is the bandwidth lever for crowded rooms: rather than fan out one frame per cursor per tick, the server emits one `bulk` array per topic per window carrying every cursor that moved in that window. Bandwidth per peer scales with active-mover count, not with mover-count times per-mover rate.
+
+`maxMovers` (default 64) bounds the other factor of a crowded room's fan-out. Each tick a topic delivers at most that many cursors, so a tick costs at most `maxMovers` positions times the subscriber count, however many sockets move at once. Nothing is dropped past the limit: the extra movers stay queued in arrival order with only their latest position and go out on the following ticks, so in a room of 200 simultaneous movers each cursor updates about every fourth tick instead of every tick. A mover that moves again keeps its place in the queue. `stats().moversDeferred` counts the positions held back. Pass `Infinity` to remove the bound; with `topicThrottle: 0` there is no tick, so it does not apply. Backpressure and viewport culling below stay opt-in at every room size: both run a per-subscriber walk that costs more than the shared frame, and culling only helps clients that report a viewport.
 
 Cursor options follow the [option rules](#option-rules): `binary`, `dictionary`, `viewport.enabled` and `backpressure.enabled` must be booleans, `throttle` and `topicThrottle` stop at the 2147483647 ms timer ceiling, and an unknown key inside `viewport` or `backpressure` is named in the warning too.
 

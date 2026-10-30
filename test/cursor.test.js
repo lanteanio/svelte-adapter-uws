@@ -525,7 +525,8 @@ describe('cursor plugin - server', () => {
 				perSubscriberFlushes: 0,
 				bpSkips: 0,
 				culledEntriesDropped: 0,
-				jitterDropped: 0
+				jitterDropped: 0,
+				moversDeferred: 0
 			});
 		});
 
@@ -1881,7 +1882,7 @@ describe('cursor plugin - viewport culling', () => {
 
 	it('indexed path (above crossover) matches the same brute-force bounds test', () => {
 		vi.useFakeTimers();
-		const c = createCursor({ throttle: 0, topicThrottle: 16, viewport: { enabled: true }, select: (ud) => ({ id: ud.id }) });
+		const c = createCursor({ throttle: 0, topicThrottle: 16, viewport: { enabled: true }, maxMovers: Infinity, select: (ud) => ({ id: ud.id }) });
 		const p = mockWalkPlatform();
 		const { viewer, expected } = gridScenario(c, p, 600); // > 512 -> indexed
 		vi.advanceTimersByTime(16);
@@ -1889,9 +1890,29 @@ describe('cursor plugin - viewport culling', () => {
 		vi.useRealTimers();
 	});
 
+	it('splits an over-limit tick across later ticks on the per-subscriber walk too', () => {
+		vi.useFakeTimers();
+		const c = createCursor({ throttle: 0, topicThrottle: 16, viewport: { enabled: true }, maxMovers: 4, select: (ud) => ({ id: ud.id }) });
+		const p = mockWalkPlatform();
+		const viewer = mockWs({ id: 'V' });
+		p.addSubscriber(viewer, CURSOR);
+		c.viewport(viewer, 'board', { x: 0, y: 0, w: 1000, h: 1000, zoom: 1 });
+		for (let i = 0; i < 10; i++) c.update(mockWs({ id: 'm' + i }), 'board', { x: i, y: i }, p);
+		const sizes = () => p.sentTo(viewer).filter((e) => e.event === 'bulk' || e.event === 'update')
+			.map((e) => (e.event === 'bulk' ? e.data.length : 1));
+		vi.advanceTimersByTime(0);
+		expect(sizes()).toEqual([4]);
+		vi.advanceTimersByTime(16);
+		expect(sizes()).toEqual([4, 4]);
+		vi.advanceTimersByTime(16);
+		expect(sizes()).toEqual([4, 4, 2]);
+		expect(c.stats().moversDeferred).toBe(6 + 2);
+		vi.useRealTimers();
+	});
+
 	it('delivers everything (no blank board) for a degenerate wide viewport (deliver-all clamp)', () => {
 		vi.useFakeTimers();
-		const c = createCursor({ throttle: 0, topicThrottle: 16, viewport: { enabled: true }, select: (ud) => ({ id: ud.id }) });
+		const c = createCursor({ throttle: 0, topicThrottle: 16, viewport: { enabled: true }, maxMovers: Infinity, select: (ud) => ({ id: ud.id }) });
 		const p = mockWalkPlatform();
 		const viewer = mockWs({ id: 'V' });
 		p.addSubscriber(viewer, CURSOR);

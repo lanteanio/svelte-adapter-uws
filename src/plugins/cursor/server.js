@@ -59,8 +59,16 @@ import { readPluginOptions, assertBooleanOption, assertTimerCeiling } from '../_
 /** The keys createCursor reads; anything else draws one unknown-key warning. */
 const CURSOR_OPTION_KEYS = new Set([
 	'throttle', 'topicThrottle', 'select', 'maxConnections', 'maxTopics', 'maxTopicLength',
-	'maxDataBytes', 'binary', 'dictionary', 'backpressure', 'position', 'minMove', 'viewport'
+	'maxDataBytes', 'binary', 'dictionary', 'backpressure', 'position', 'minMove', 'viewport',
+	'maxMovers'
 ]);
+
+/**
+ * Default cap on cursors one topic delivers per tick. Fan-out per tick is
+ * movers x subscribers, so this is the factor that keeps a crowded or farmed
+ * room from multiplying without bound; 64 positions is still one compact frame.
+ */
+const DEFAULT_MAX_MOVERS = 64;
 const CURSOR_NESTED_OPTION_KEYS = {
 	viewport: new Set(['enabled', 'padding', 'cell']),
 	backpressure: new Set(['enabled', 'maxBufferedBytes'])
@@ -170,7 +178,8 @@ const EVENTS = Object.freeze({
  * index only repays its per-cell probes once the per-subscriber mover scan it
  * replaces is large. The bench/30 sweep puts the crossover near here for the
  * default cell/padding; the index then earns a multiple-x CPU win at the
- * thousands-of-simultaneous-movers tail.
+ * thousands-of-simultaneous-movers tail. A tick carries at most `maxMovers`
+ * cursors, so the index only engages where an app raised that bound past this.
  */
 const INDEX_CROSSOVER = 512;
 
@@ -212,6 +221,10 @@ function packCell(cx, cy) {
  *   Should return JSON-serializable data (plain objects, arrays, strings,
  *   numbers, booleans, null). The same applies to the `data` argument
  *   passed to `update()`.
+ * @property {number} [maxMovers=64] - Most cursors one topic delivers per
+ *   `topicThrottle` tick. Extra movers stay queued in arrival order with
+ *   their latest position and go out on later ticks. `Infinity` removes the
+ *   bound; with `topicThrottle: 0` there is no tick to bound.
  */
 
 /**
@@ -335,6 +348,11 @@ export function createCursor(options = {}) {
 	const maxTopics = options.maxTopics ?? 1_000_000;
 	const maxTopicLength = options.maxTopicLength ?? 256;
 	const maxDataBytes = options.maxDataBytes ?? 8192;
+	// Per-topic, per-tick mover bound. A tick delivers at most this many
+	// cursors; the rest stay queued in arrival order with their latest
+	// position and go out on the following ticks, so every mover is still
+	// delivered, just later, and per-tick fan-out stays maxMovers x subscribers.
+	const maxMovers = options.maxMovers ?? DEFAULT_MAX_MOVERS;
 
 	// Backpressure-aware per-subscriber drop (opt-in). When enabled, a topic's
 	// flush switches from the shared-frame fan-out to a per-subscriber walk that
@@ -464,6 +482,9 @@ export function createCursor(options = {}) {
 	}
 	if (!Number.isInteger(maxDataBytes) || maxDataBytes < 1) {
 		throw new Error('cursor: maxDataBytes must be a positive integer');
+	}
+	if (maxMovers !== Infinity && (!Number.isInteger(maxMovers) || maxMovers < 1)) {
+		throw new Error('cursor: maxMovers must be a positive integer or Infinity');
 	}
 	for (const name of ['viewport', 'backpressure']) {
 		const val = options[name];
@@ -629,6 +650,15 @@ export function createCursor(options = {}) {
 	// an operator confirm the filter is firing, the way bpSkips/culledEntriesDropped
 	// do for the fan-out reducers. Count only - no keys or coordinates.
 	let jitterDropped = 0;
+	// Lifetime count of cursor positions a tick held back for a later tick
+	// because the topic had more than maxMovers pending.
+	let moversDeferred = 0;
+	/**
+	 * Scratch view of the movers one over-limit tick delivers, reused across
+	 * ticks; only the over-limit path fills it.
+	 * @type {Map<string, { data: any, platform: any }>}
+	 */
+	const moverBatch = new Map();
 
 	/**
 	 * Per-flush scratch, reused every flush so the per-subscriber walk allocates
@@ -1061,12 +1091,28 @@ export function createCursor(options = {}) {
 				driftCount++;
 				if (drift > driftMax) driftMax = drift;
 
-				try { flushDirty(topic, state.dirty); }
-				catch { /* A failed ephemeral frame must not stop other topics or the timer. */ }
-				state.dirty.clear();
-				dirtyTopics.delete(topic);
-
 				state.lastFlush = drift < topicThrottleMs ? deadline : now;
+				if (state.dirty.size <= maxMovers) {
+					try { flushDirty(topic, state.dirty); }
+					catch { /* A failed ephemeral frame must not stop other topics or the timer. */ }
+					state.dirty.clear();
+					dirtyTopics.delete(topic);
+				} else {
+					// Deliver the movers that have waited longest. A pending
+					// mover keeps its place when it moves again (Map set on an
+					// existing key), so every mover reaches the front.
+					for (const [k, v] of state.dirty) {
+						moverBatch.set(k, v);
+						if (moverBatch.size === maxMovers) break;
+					}
+					for (const k of moverBatch.keys()) state.dirty.delete(k);
+					moversDeferred += state.dirty.size;
+					try { flushDirty(topic, moverBatch); }
+					catch { /* A failed ephemeral frame must not stop other topics or the timer. */ }
+					moverBatch.clear();
+					const next = state.lastFlush + topicThrottleMs;
+					if (next < nextDeadline) nextDeadline = next;
+				}
 			} else if (deadline < nextDeadline) {
 				nextDeadline = deadline;
 			}
@@ -1592,7 +1638,8 @@ export function createCursor(options = {}) {
 				perSubscriberFlushes,
 				bpSkips,
 				culledEntriesDropped,
-				jitterDropped
+				jitterDropped,
+				moversDeferred
 			};
 		},
 

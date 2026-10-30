@@ -73,6 +73,21 @@ export interface CursorOptions<UserData = unknown, UserInfo = unknown> {
 	maxTopics?: number;
 
 	/**
+	 * Most cursors one topic delivers per `topicThrottle` tick. Fan-out per
+	 * tick is movers times subscribers, so this bounds a crowded or farmed
+	 * room. Past the limit nothing is dropped: the extra movers stay queued
+	 * in arrival order, keep only their latest position, and go out on the
+	 * following ticks, so each still arrives, a few ticks later. Count them
+	 * with `stats().moversDeferred`. `Infinity` removes the bound. With
+	 * `topicThrottle: 0` there is no tick and the bound does not apply.
+	 * Backpressure and viewport culling never switch on by themselves; they
+	 * stay opt-in.
+	 *
+	 * @default 64
+	 */
+	maxMovers?: number;
+
+	/**
 	 * Reject cursor `update()` calls whose `topic` string is longer than
 	 * this many characters. Generous for typical cursor-topic shapes
 	 * (`board:${boardId}:cursor`, etc.). The cap prevents an oversized
@@ -420,6 +435,8 @@ export interface CursorTracker<UserInfo = unknown> {
 	 *   divided by `perSubscriberFlushes` it approximates entries saved per flush.
 	 * - `jitterDropped`: cumulative moves the `minMove` jitter filter dropped at
 	 *   ingest. Zero unless `minMove > 0`; confirms the filter is firing.
+	 * - `moversDeferred`: cumulative cursor positions a tick held for a later
+	 *   tick because their topic had more than `maxMovers` pending.
 	 */
 	stats(): {
 		flushes: number;
@@ -432,6 +449,7 @@ export interface CursorTracker<UserInfo = unknown> {
 		bpSkips: number;
 		culledEntriesDropped: number;
 		jitterDropped: number;
+		moversDeferred: number;
 	};
 
 	/**
