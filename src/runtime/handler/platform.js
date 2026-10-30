@@ -1565,7 +1565,7 @@ export const platform = {
 		const entry = { topic, event, data, prefix };
 		pending.set(key, entry);
 		// Behind backpressure only the newest value is kept; the drain sends it.
-		if (pending.awaitingDrain !== true) flushCoalescedFor(ws, entry);
+		if (pending.awaitingDrain !== true) flushCoalescedFor(ws, entry, userData, key);
 	},
 
 	/**

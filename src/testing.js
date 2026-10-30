@@ -8,7 +8,7 @@ import { now, monotonicNow, wallEpoch, setTimer, clearTimer, setImmediateTimer, 
 import { assertMountPath, assertDistinctMounts } from './runtime/utils/mount-path.js';
 import { parseCookies } from './runtime/cookies.js';
 import { collectRequestHeaders, framingRefusal, isFramingHeader } from './runtime/utils/request-headers.js';
-import { stampSeq, resolveEntrySeq, resolveSendSeq, assertStampableSeq, throwInvalidSeq, processEpoch, topicEpochValue, mintTopicEpoch, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, CoalescedQueue, drainCoalesced, supersededCoalesced, esc, isValidWireTopic, createScopedTopic, createTopicHelperCache, resolveRequestId, createChaosState, createUpgradeAdmission, negotiateRejection, buildAccessibleCapacityRefusalPage, isCursorLaneUpgrade, resolveWaitingRoom, createWaitingRoomRequest, sendWaitingRoomPage, jitterRetryAfter, REFUSAL_RETRY_AFTER_SECONDS, createPollCounter, containMetricInstrument, mirrorRegistry, readMetricMirror, applyCapacityReason, createPosture, readAssertionCounts, assert, fatal, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_COALESCED, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_STATS, WS_PLATFORM, WS_REQUEST_ID_KEY, CARRY_REQUEST_ID, WS_CONNECTION_PERMIT, WS_CAPS, WS_ATTRIBUTION, WS_TOPIC_IDS, WS_WIRE_STATE, WS_LEASE, WS_SHARED_COHORTS, WS_CONTROL_BUDGET, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, TOPIC_SEQS_WARN_THRESHOLD, PUBLISH_WARN_DEDUP_MAX } from './runtime/utils.js';
+import { stampSeq, resolveEntrySeq, resolveSendSeq, assertStampableSeq, throwInvalidSeq, processEpoch, topicEpochValue, mintTopicEpoch, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, CoalescedQueue, drainCoalesced, drainCoalescedEntry, supersededCoalesced, esc, isValidWireTopic, createScopedTopic, createTopicHelperCache, resolveRequestId, createChaosState, createUpgradeAdmission, negotiateRejection, buildAccessibleCapacityRefusalPage, isCursorLaneUpgrade, resolveWaitingRoom, createWaitingRoomRequest, sendWaitingRoomPage, jitterRetryAfter, REFUSAL_RETRY_AFTER_SECONDS, createPollCounter, containMetricInstrument, mirrorRegistry, readMetricMirror, applyCapacityReason, createPosture, readAssertionCounts, assert, fatal, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_COALESCED, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_STATS, WS_PLATFORM, WS_REQUEST_ID_KEY, CARRY_REQUEST_ID, WS_CONNECTION_PERMIT, WS_CAPS, WS_ATTRIBUTION, WS_TOPIC_IDS, WS_WIRE_STATE, WS_LEASE, WS_SHARED_COHORTS, WS_CONTROL_BUDGET, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, TOPIC_SEQS_WARN_THRESHOLD, PUBLISH_WARN_DEDUP_MAX } from './runtime/utils.js';
 import { createSeqBound } from './runtime/utils/seq-bound.js';
 import { createByteBudget, controlFrameBytes, MAX_CONTROL_EGRESS_BYTES, CONTROL_EGRESS_WINDOW_MS, CONTROL_FLOOD_CLOSE_CODE } from './runtime/utils/byte-budget.js';
 import { mergeSamples } from './runtime/utils/metrics-merge.js';
@@ -791,8 +791,9 @@ export async function createTestServer(options = {}) {
 	 * that set it or, flushed later from a drain, dropped and reported.
 	 * @param {any} ws
 	 * @param {object} [callerEntry]
+	 * @param {any} [callerKey]
 	 */
-	function flushCoalescedForT(ws, callerEntry) {
+	function flushCoalescedForT(ws, callerEntry, callerKey) {
 		let userData;
 		try { userData = ws.getUserData(); }
 		catch { closedWsAbortsT++; return; }
@@ -807,7 +808,8 @@ export async function createTestServer(options = {}) {
 		// One scope for every value this flush sends, as production.
 		const fanout = deliveryAuthorization.begin();
 		try {
-			yielded = drainCoalesced(pending, (msg, key) => {
+			/** @param {any} msg @param {any} key */
+			const send = (msg, key) => {
 				let payload;
 				let failure;
 				try {
@@ -836,7 +838,12 @@ export async function createTestServer(options = {}) {
 				const result = sendOutboundT(ws, payload, true, OUTBOUND_REPLACEABLE);
 				if (result !== 1) pressured = true;
 				return result;
-			});
+			};
+			// As production: a queue of one right after the caller's set holds
+			// only the caller's entry.
+			yielded = callerKey !== undefined && pending.size === 1
+				? drainCoalescedEntry(pending, callerKey, callerEntry, send)
+				: drainCoalesced(pending, send);
 			// As production. A chaos drop answers 0 with nothing buffered, so no
 			// drain event would follow: under a chaos scenario every call flushes.
 			if (pressured && chaos.scenario === null) pending.awaitingDrain = true;
@@ -2079,7 +2086,7 @@ export async function createTestServer(options = {}) {
 			}
 			const entry = { topic, event, data, prefix };
 			pending.set(key, entry);
-			if (pending.awaitingDrain !== true) flushCoalescedForT(ws, entry);
+			if (pending.awaitingDrain !== true) flushCoalescedForT(ws, entry, key);
 		},
 		relayCoalesced(topic, event, data, coalesceKey) {
 			// As production: names are validated in every mode, and with no

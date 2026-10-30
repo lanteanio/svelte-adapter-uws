@@ -9,6 +9,7 @@ import {
 	parse_origin,
 	writeChunkWithBackpressure,
 	drainCoalesced,
+	drainCoalescedEntry,
 	computePressureReason,
 	computeTopPublishers,
 	nextTopicSeq,
@@ -1745,6 +1746,60 @@ describe('drainCoalesced', () => {
 		expect(calls).toBe(2);
 		expect([...pending.values()]).toEqual([2]);
 	});
+	it('drains a one-entry queue through drainCoalescedEntry exactly as drainCoalesced does', () => {
+		// Differential: the same seeded send behaviour - statuses, same-key
+		// replacements, appended keys, deletions and nested reentrant drains -
+		// runs against both functions, which must make the same sends, return
+		// the same truthiness and leave the same queue.
+		function run(seed, drain) {
+			let state = seed;
+			const rand = (n) => { state = (state * 1103515245 + 12345) >>> 0; return (state >>> 8) % n; };
+			const pending = new Map([['k', 0]]);
+			const sends = [];
+			let counter = 1;
+			const send = (value, key) => {
+				sends.push([key, value]);
+				if (sends.length > 40) return 2;
+				const action = rand(8);
+				if (action === 0) pending.set(key, counter++);
+				else if (action === 1) pending.set('n' + counter, counter++);
+				else if (action === 2) pending.delete(key);
+				else if (action === 3) drainCoalesced(pending, () => 1);
+				else if (action === 4) { pending.set(key, counter++); pending.set('n' + counter, counter++); }
+				const status = rand(6);
+				return status === 0 ? 0 : status === 1 ? 2 : 1;
+			};
+			const result = drain(pending, send);
+			return { sends, yielded: !!result, left: [...pending] };
+		}
+		for (let seed = 1; seed <= 4000; seed++) {
+			const general = run(seed, (pending, send) => drainCoalesced(pending, send));
+			const entry = run(seed, (pending, send) => drainCoalescedEntry(pending, 'k', 0, send));
+			expect(entry, 'seed ' + seed).toEqual(general);
+		}
+	});
+
+	it('defers to the general drain inside an active drain', () => {
+		const pending = new Map([['k', 1]]);
+		const outer = new Map([['o', 1]]);
+		const sends = [];
+		drainCoalesced(outer, () => {
+			expect(drainCoalescedEntry(pending, 'k', 1, (value) => { sends.push(value); return 1; })).toBeFalsy();
+			return 1;
+		});
+		expect(sends).toEqual([1]);
+		expect(pending.size).toBe(0);
+		// Reentrant on its own queue: only enqueues, as drainCoalesced does.
+		const self = new Map([['k', 1]]);
+		const inner = [];
+		drainCoalescedEntry(self, 'k', 1, () => {
+			drainCoalescedEntry(self, 'k', 1, (value) => { inner.push(value); return 1; });
+			return 1;
+		});
+		expect(inner).toEqual([]);
+		expect(self.size).toBe(0);
+	});
+
 	it('releases the active drain after a callback throws', () => {
 		const pending = new Map([['a', 1]]);
 		expect(() => drainCoalesced(pending, () => { throw new Error('send failed'); })).toThrow('send failed');

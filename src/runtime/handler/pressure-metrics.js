@@ -60,6 +60,19 @@ export function bumpOut(ws, payload) {
 	stats.bytesOut += payload.length;
 }
 
+/**
+ * bumpOut for a caller that already holds the connection's userData.
+ * @param {any} userData
+ * @param {string | Uint8Array} payload
+ */
+export function bumpOutUserData(userData, payload) {
+	if (!closeHookRegistered) return;
+	const stats = userData[WS_STATS];
+	if (!stats) return;
+	stats.messagesOut++;
+	stats.bytesOut += payload.length;
+}
+
 // Fires once when a topic registry first crosses the warn threshold. Apps
 // with unbounded topic cardinality (e.g. publishing to a topic keyed on a
 // per-user id) work the registries hard: the bound (handler/seq-bound.js)

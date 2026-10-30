@@ -49,6 +49,38 @@ export function writeChunkWithBackpressure(res, value, timeoutMs = 30000, state)
 }
 
 /**
+ * drainCoalesced for a queue that holds exactly `(key, value)`, the shape every
+ * sendCoalesced on an idle socket leaves: one send with no Map iterator, under
+ * the same reentrancy guard. When that send leaves anything behind - the
+ * serializer replaced the value or queued other keys - the general drain takes
+ * over with the one send this pass has left, so the replacement, growth and
+ * yield rules are drainCoalesced's own.
+ *
+ * @template T
+ * @param {Map<string, T>} pending  must hold only `key`, set to `value`
+ * @param {string} key
+ * @param {T} value
+ * @param {(value: T, key: string) => number} send
+ * @returns {boolean | undefined}
+ */
+export function drainCoalescedEntry(pending, key, value, send) {
+	if (drainingCoalesced !== null) return drainCoalesced(pending, send);
+	drainingCoalesced = pending;
+	let result;
+	try { result = send(value, key); }
+	finally { drainingCoalesced = null; }
+	if (result === 2) return;
+	const current = pending.get(key);
+	if (Object.is(current, value)) {
+		pending.delete(key);
+		if (result === 0 || pending.size === 0) return;
+	} else if (result === 0) {
+		return;
+	}
+	return drainCoalesced(pending, send, 1);
+}
+
+/**
  * One connection's sendCoalesced queue: the newest pending value per key, in
  * insertion order. `awaitingDrain` is set when a flush stopped because the
  * socket answered with pressure (status 0 or 2). Until the next flush - from the
@@ -90,16 +122,17 @@ const parentDrains = new Set();
  * @template T
  * @param {Map<string, T>} pending
  * @param {(value: T, key: string) => number} send  uWS send status: 1 sent clean, 0 enqueued-under-backpressure, 2 dropped
+ * @param {number} [budget]  sends this pass may make; twice the queue size by default
  * @returns {boolean | undefined} true when reentrant work needs a continuation
  */
-export function drainCoalesced(pending, send) {
+export function drainCoalesced(pending, send, budget) {
 	const previous = drainingCoalesced;
 	if (previous !== null) {
 		if (previous === pending || parentDrains.has(pending)) return;
 		parentDrains.add(previous);
 	}
 	drainingCoalesced = pending;
-	let remaining = pending.size * 2;
+	let remaining = budget === undefined ? pending.size * 2 : budget;
 	let yielded = false;
 	try {
 		for (const [key, first] of pending) {

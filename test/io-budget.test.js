@@ -1172,7 +1172,11 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// utils/backpressure.js adds CoalescedQueue, a Map subclass with one boolean
 	// field; sendCoalesced reads it before flushing and flushCoalescedFor sets
 	// and clears it around the drain. No frame byte is read, allocated or copied.
-	ingress: 'a575989dfa2c6401f33d64f8f3762bf84b9a1d16437a4f9c57cfefe3046ab8f4',
+	// utils/backpressure.js adds drainCoalescedEntry, the one-entry form of
+	// drainCoalesced, and a budget parameter on drainCoalesced; pressure-metrics.js
+	// adds bumpOutUserData, bumpOut for a caller holding userData. Counters and
+	// Map operations only; no frame byte is read, allocated or copied.
+	ingress: 'ed7dd67d2d72afea25a79baec0082d8f5db2268ed640d42113328a2f99d8e5ec',
 	// Re-pinned after review of the publishWireBatch stamping-loop change: the
 	// drift is three scalar locals (a running highest seq and message/byte
 	// accumulators) plus the move of `maxSeenSeq.set`, `stats.m/b` and
@@ -2233,7 +2237,11 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// utils/backpressure.js adds CoalescedQueue, a Map subclass with one boolean
 	// field; sendCoalesced reads it before flushing and flushCoalescedFor sets
 	// and clears it around the drain. No frame byte is read, allocated or copied.
-	platform: 'd6e869568e4c3a97e4509f5885436ad4bb31ab07aed8663295237b1fa5a2a678',
+	// utils/backpressure.js adds drainCoalescedEntry, the one-entry form of
+	// drainCoalesced, and a budget parameter on drainCoalesced; pressure-metrics.js
+	// adds bumpOutUserData, bumpOut for a caller holding userData. Counters and
+	// Map operations only; no frame byte is read, allocated or copied.
+	platform: 'd258e4a782f8c1b3fc0044277f9cc1533a2e420d743a21d0b9e7a3e661b5aab4',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,
@@ -2687,7 +2695,11 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// utils/backpressure.js adds CoalescedQueue, a Map subclass with one boolean
 	// field; sendCoalesced reads it before flushing and flushCoalescedFor sets
 	// and clears it around the drain. No frame byte is read, allocated or copied.
-	'wire-fanout': '3b7fa69ad173bcdaed0dd48d29d2b6dcbee7f7fdb35c9480f95a07e7cb7404ed',
+	// utils/backpressure.js adds drainCoalescedEntry, the one-entry form of
+	// drainCoalesced, and a budget parameter on drainCoalesced; pressure-metrics.js
+	// adds bumpOutUserData, bumpOut for a caller holding userData. Counters and
+	// Map operations only; no frame byte is read, allocated or copied.
+	'wire-fanout': '99a692f108ffee3b00b6a427cb9e8dd374f9b1ee50a018bcf1f60bf5e7456a16',
 	// Re-pinned for the replenish backlog report, whose drift is this graph's
 	// own root module: requestNFrame's optional `queued` serialization arm (a
 	// client-to-server control-frame builder, called on no server frame path)

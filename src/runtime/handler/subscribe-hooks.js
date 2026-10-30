@@ -2,9 +2,9 @@ import { deliveryAuthorization } from './delivery-authorization.js';
 import { setTimer } from '../runtime.js';
 import { isNativeError } from 'node:util/types';
 import { wsModule } from '../ws-handler-bridge.js';
-import { WS_COALESCED, WS_PLATFORM, assert, drainCoalesced, isAuthorizationHook, supersededCoalesced, topicEpochValue } from '../utils.js';
+import { WS_COALESCED, WS_PLATFORM, assert, drainCoalesced, drainCoalescedEntry, isAuthorizationHook, supersededCoalesced, topicEpochValue } from '../utils.js';
 import { counters, wsConnections } from './state.js';
-import { bumpOut } from './pressure-metrics.js';
+import { bumpOutUserData } from './pressure-metrics.js';
 import { sendControl } from './control-egress.js';
 import { emitOperationalEvent, diagnosticError } from '../diagnostic.js';
 import { ADAPTER_ERROR_IDS } from '../error-registry.js';
@@ -269,11 +269,15 @@ function reportCoalescedFailure(userData, msg, key, err) {
  *
  * @param {import('uWebSockets.js').WebSocket<any>} ws
  * @param {object} [callerEntry] the entry the calling `sendCoalesced` just set
+ * @param {any} [callerUserData] that caller's `ws.getUserData()`
+ * @param {string} [callerKey] the key it set `callerEntry` under
  */
-export function flushCoalescedFor(ws, callerEntry) {
-	let userData;
-	try { userData = ws.getUserData(); }
-	catch { counters.closedWsAborts++; return; }
+export function flushCoalescedFor(ws, callerEntry, callerUserData, callerKey) {
+	let userData = callerUserData;
+	if (userData === undefined) {
+		try { userData = ws.getUserData(); }
+		catch { counters.closedWsAborts++; return; }
+	}
 	const pending = userData[WS_COALESCED];
 	if (!pending) return;
 	// Any flush ends the wait, an empty one too: the value that met pressure may
@@ -288,7 +292,8 @@ export function flushCoalescedFor(ws, callerEntry) {
 	let yielded;
 	const fanout = deliveryAuthorization.begin();
 	try {
-		yielded = drainCoalesced(pending, (msg, key) => {
+		/** @param {any} msg @param {string} key */
+		const send = (msg, key) => {
 			if (aborted) return 2;
 			assert(typeof msg.topic === 'string', 'coalesce.entry-topic-type', null);
 			assert(typeof msg.event === 'string', 'coalesce.entry-event-type', null);
@@ -335,10 +340,15 @@ export function flushCoalescedFor(ws, callerEntry) {
 			// the delivery policy holds frames or decides) retains the entry for the
 			// next drain or idle flush. Without the explicit return every refused
 			// value would be removed as if it had been sent.
-			if (result !== 2) bumpOut(ws, payload);
+			if (result !== 2) bumpOutUserData(userData, payload);
 			if (result !== 1) pressured = true;
 			return result;
-		});
+		};
+		// The caller set its entry just before this flush, so a queue of one
+		// holds exactly that entry: the idle-socket case.
+		yielded = callerKey !== undefined && pending.size === 1
+			? drainCoalescedEntry(pending, callerKey, callerEntry, send)
+			: drainCoalesced(pending, send);
 		// Set before the scope closes: a delivery decision that refused the
 		// value runs the idle handler from finish(), which flushes again.
 		if (pressured && !aborted) pending.awaitingDrain = true;
