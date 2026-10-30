@@ -104,7 +104,8 @@ instance or the cluster budget means nothing:
   zero count, when that count would cross the topic or tenant `deliveries`
   ceiling. There is no per-call recipient cap, preview or paging: a page
   would turn one refusal into a partial delivery, and a per-call cap would be
-  a second budget the ledger and its tenant fair-share never see.
+  a second budget the ledger and its tenant fair-share never see. With no
+  `deliveries` ceiling configured there is no recipient bound at all.
 - **Relay is exempt**: a frame received from a sibling instance was charged
   once at its origin and is never re-charged or refused on receipt. The bus
   multiplying a publish across instances owns the cross-instance sum; each
