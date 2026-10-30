@@ -198,17 +198,29 @@ The three ecosystem packages move together. Bump them as a group:
 <!-- compatibility:start -->
 > **Prerelease channel:** This branch documents the staged, unpublished `0.6.0-next.97` candidate. Maintainers publish all three ecosystem packages together before the exact candidate is installable. The moving `@next` tag may currently resolve an earlier published candidate; `@latest` remains the stable `0.5.x` line.
 
-| Channel | `svelte-adapter-uws` | `svelte-realtime` | `svelte-adapter-uws-extensions` | Install tag | Runtime |
-|---|---|---|---|---|---|
-| legacy | `0.4.x` | `0.4.x` | `0.4.x` | n/a | n/a |
-| stable | `0.5.12` | `0.5.x` | `0.5.x` | `@latest` | Node `>=22.0.0`; uWS `v20.69.0` |
-| prerelease | `0.6.0-next.97` | `0.6.0-next` | `0.6.0-next` | `@next` after publish; may currently be older | Node `>=22.0.0`; uWS `v20.69.0` |
+| Channel | `svelte-adapter-uws` | `svelte-realtime` | `svelte-adapter-uws-extensions` | SvelteKit | Install tag | Runtime |
+|---|---|---|---|---|---|---|
+| legacy | `0.4.x` | `0.4.x` | `0.4.x` | n/a | n/a | n/a |
+| stable | `0.5.12` | `0.5.x` | `0.5.x` | n/a | `@latest` | Node `>=22.0.0`; uWS `v20.69.0` |
+| prerelease | `0.6.0-next.97` | `0.6.0-next.91` | `0.6.0-next.64` | `2.70.2`, `3.0.1` | `@next` after publish; may currently be older | Node `>=22.0.0`; uWS `v20.69.0` |
 
-Choose one complete adapter/native-addon tuple; do not mix rows:
+Installable tuples, each published and qualified together (machine-readable in [`docs/install-channels.v1.json`](./docs/install-channels.v1.json)):
+
+| Install tag | `svelte-adapter-uws` | `svelte-realtime` | `svelte-adapter-uws-extensions` | SvelteKit | Runtime |
+|---|---|---|---|---|---|
+| `@latest` | `0.5.12` | `0.5.16` | `0.5.11` | `^2.0.0 \|\| ^3.0.0` | Node `>=22.0.0`; uWS `v20.69.0` |
+| `@next` | `0.6.0-next.96` | `0.6.0-next.91` | `0.6.0-next.64` | `^2.0.0` | Node `>=22.0.0`; uWS `v20.69.0` |
+
+Choose one complete tuple; do not mix rows. Install the adapter with its native addon, then only the sibling packages you use:
 
 ```bash
-# stable 0.5.12 (@latest)
-npm install svelte-adapter-uws@latest github:uNetworking/uWebSockets.js#v20.69.0
+# @latest: svelte-adapter-uws 0.5.12
+npm install svelte-adapter-uws@0.5.12 github:uNetworking/uWebSockets.js#v20.69.0
+npm install svelte-realtime@0.5.16 svelte-adapter-uws-extensions@0.5.11
+# @next: svelte-adapter-uws 0.6.0-next.96
+npm install svelte-adapter-uws@0.6.0-next.96 https://github.com/uNetworking/uWebSockets.js/archive/refs/tags/v20.69.0.tar.gz
+npm install svelte-realtime@0.6.0-next.91 svelte-adapter-uws-extensions@0.6.0-next.64
+npm exec -- svelte-adapter-uws-preflight
 # prerelease 0.6.0-next.97 (staged; run only after coordinated publication)
 npm install svelte-adapter-uws@0.6.0-next.97 https://github.com/uNetworking/uWebSockets.js/archive/refs/tags/v20.69.0.tar.gz
 # @next is moving and may still resolve an earlier published candidate.
@@ -246,7 +258,7 @@ the sidecar file.
 
 ### Adding the adapter
 
-Use one of the matched adapter/native-addon commands in [Version compatibility](#version-compatibility). Each command keeps the adapter dist-tag and uWebSockets.js pin on the same release row.
+Use one of the matched adapter/native-addon commands in [Version compatibility](#version-compatibility). Each command keeps the exact adapter version and the uWebSockets.js spec it declares on the same row.
 
 > **Note:** uWebSockets.js is a native C++ addon acquired from the exact HTTPS
 > tag archive in the matching compatibility row, not from the npm registry.

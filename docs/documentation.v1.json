@@ -3,13 +3,13 @@
 	"owner": "svelte-adapter-uws",
 	"compatibilitySource": "docs/compatibility.v1.csv",
 	"entryBudgetLines": 120,
-	"readmeMaxLines": 4445,
+	"readmeMaxLines": 4457,
 	"readmeSections": [
 		{"section":"$preamble","maxLines":15},
 		{"section":"#what-you-get","maxLines":40},
 		{"section":"#public-entry-points","maxLines":62},
 		{"section":"#table-of-contents","maxLines":76},
-		{"section":"#version-compatibility","maxLines":35},
+		{"section":"#version-compatibility","maxLines":47},
 		{"section":"#installation","maxLines":68},
 		{"section":"#quick-start-http","maxLines":59},
 		{"section":"#quick-start-https","maxLines":52},
@@ -38,7 +38,8 @@
 		{"section":"#license","maxLines":4}
 	],
 	"readmeGrowth": [
-		{"from":6807,"to":6819}
+		{"from":6807,"to":6819},
+		{"section":"#version-compatibility","from":35,"to":47}
 	],
 	"paths": [
 		{"key":"identity","type":"Identity","need":"Decide whether the adapter fits","label":"What you get","destination":"#what-you-get","owner":"README.md"},

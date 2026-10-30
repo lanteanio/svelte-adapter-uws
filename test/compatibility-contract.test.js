@@ -26,11 +26,14 @@ import {
 	NPM_VALUE_SHORTHANDS,
 	MIGRATION_GUIDE_RELATIVE_PATH,
 	parseCompatibility,
+	publishedAdapterReleases,
 	renderCompatibility,
 	uwsDeclaredInstallSpec,
 	renderMigrationCompatibility,
 	replaceCompatibilityBlock,
 	validateCompatibility,
+	validateInstallChannels,
+	validateInstallChannelsAgainstRegistry,
 	validateLifecycleScripts,
 	validateMigrationCompatibility,
 	validateMigrationGuideTupleTable,
@@ -54,10 +57,18 @@ const rows = parseCompatibility(manifest);
 const releasePolicy = read("docs/releasing.md");
 const crossRepoWorkflow = read(".github/workflows/cross-repo-heads.yml");
 const protocolSchema = JSON.parse(read("protocol.schema.json"));
+const installChannels = JSON.parse(read("docs/install-channels.v1.json"));
+const releases = publishedAdapterReleases(read("docs/release-manifest.md"));
+const lockedKit =
+	JSON.parse(read("package-lock.json")).packages["node_modules/@sveltejs/kit"]
+		.version;
+const kit3Pin = JSON.parse(read("test/fixtures/kit3/package.json"))
+	.dependencies["@sveltejs/kit"];
 const trainFacts = {
 	policy: releasePolicy,
 	workflow: crossRepoWorkflow,
 	protocolSchema,
+	sveltekit: [lockedKit, kit3Pin],
 };
 const TRAIN_FACT_FIELDS = [
 	"realtime_version",
@@ -66,6 +77,7 @@ const TRAIN_FACT_FIELDS = [
 	"extensions_head",
 	"wire_protocol",
 	"procedure",
+	"sveltekit",
 ];
 const nativeSpec = (ref) => "github:uNetworking/" + "uWebSockets.js#" + ref;
 const nativeArchive = (ref) =>
@@ -155,6 +167,7 @@ describe("ecosystem compatibility manifest", () => {
 			wire_protocol: "1",
 			procedure:
 				"docs/releasing.md#prerelease-publication docs/releasing.md#abort",
+			sveltekit: lockedKit + " " + kit3Pin,
 		});
 		// The shipped anchors point at real policy headings, and the slug rule
 		// (lowercase, spaces to hyphens, everything else stripped) is what maps
@@ -162,7 +175,7 @@ describe("ecosystem compatibility manifest", () => {
 		expect(releasePolicy).toContain("## Prerelease publication");
 		expect(releasePolicy).toContain("## Abort");
 		// Rows written before the train contract keep the documented empty
-		// spelling for all six release facts and still pass.
+		// spelling for every release fact and still pass.
 		for (const channel of ["legacy", "stable"]) {
 			const row = rows.find((candidate) => candidate.channel === channel);
 			expect(row.train).toBe(channel === "legacy" ? "0.4" : "0.5");
@@ -193,7 +206,7 @@ describe("ecosystem compatibility manifest", () => {
 		);
 	});
 
-	it("treats the six train release facts as one all-or-nothing unit", () => {
+	it("treats the train release facts as one all-or-nothing unit", () => {
 		const partialCurrent = rows.map((row) =>
 			row.current === "true" ? { ...row, realtime_head: "" } : row,
 		);
@@ -202,7 +215,7 @@ describe("ecosystem compatibility manifest", () => {
 			"prerelease: train release facts form one unit and must be all present or all empty",
 		);
 		expect(partialErrors).toContain(
-			"prerelease: current row must record all six train release facts",
+			"prerelease: current row must record every train release fact",
 		);
 		const bareCurrent = rows.map((row) =>
 			row.current === "true"
@@ -215,7 +228,7 @@ describe("ecosystem compatibility manifest", () => {
 				: row,
 		);
 		expect(validateCompatibility(bareCurrent, pkg)).toContain(
-			"prerelease: current row must record all six train release facts",
+			"prerelease: current row must record every train release fact",
 		);
 		const partialStable = rows.map((row) =>
 			row.channel === "stable" ? { ...row, wire_protocol: "1" } : row,
@@ -335,7 +348,7 @@ describe("ecosystem compatibility manifest", () => {
 		const start = readme.indexOf(COMPATIBILITY_START);
 		const end =
 			readme.indexOf(COMPATIBILITY_END) + COMPATIBILITY_END.length;
-		const rendered = renderCompatibility(rows);
+		const rendered = renderCompatibility(rows, installChannels);
 		expect(readme.slice(start, end)).toBe(rendered);
 		// Each line names the spec its OWN row records, in that row's own form.
 		// The stable row records a git spec because that is what the published
@@ -344,15 +357,53 @@ describe("ecosystem compatibility manifest", () => {
 		const stable = rows.find((row) => row.channel === "stable");
 		const prerelease = rows.find((row) => row.channel === "prerelease");
 		expect(rendered).toContain(
-			"npm install svelte-adapter-uws@latest " + stable.uwebsockets,
+			"npm install svelte-adapter-uws@" +
+				stable.adapter_version +
+				" " +
+				stable.uwebsockets,
 		);
 		expect(rendered).toContain(
-			"npm install svelte-adapter-uws@0.6.0-next.97 " + prerelease.uwebsockets,
+			"npm install svelte-adapter-uws@" +
+				prerelease.adapter_version +
+				" " +
+				prerelease.uwebsockets,
+		);
+		// Each installable tuple renders exact versions of all three packages
+		// and the SvelteKit range the whole tuple accepts.
+		for (const entry of installChannels.channels) {
+			const versions = Object.values(entry.packages).map(
+				(record) => "`" + record.version + "`",
+			);
+			expect(rendered).toContain(
+				"| `@" + entry.channel + "` | " + versions.join(" | ") + " | ",
+			);
+			expect(rendered).toContain(
+				"npm install svelte-realtime@" +
+					entry.packages["svelte-realtime"].version +
+					" svelte-adapter-uws-extensions@" +
+					entry.packages["svelte-adapter-uws-extensions"].version,
+			);
+		}
+		// The train table names the exact siblings and SvelteKit versions the
+		// current row was qualified with, not their generic series.
+		expect(rendered).toContain(
+			"| prerelease | `" +
+				prerelease.adapter_version +
+				"` | `" +
+				prerelease.realtime_version +
+				"` | `" +
+				prerelease.extensions_version +
+				"` | " +
+				prerelease.sveltekit
+					.split(" ")
+					.map((version) => "`" + version + "`")
+					.join(", ") +
+				" | ",
 		);
 		expect(stable.uwebsockets.startsWith("github:")).toBe(true);
 		expect(prerelease.uwebsockets).toBe(nativeArchive("v20.69.0"));
 		expect(rendered).toContain(
-			"staged, unpublished `0.6.0-next.97` candidate",
+			"staged, unpublished `" + prerelease.adapter_version + "` candidate",
 		);
 		expect(rendered).toContain(
 			"`@next` tag may currently resolve an earlier published candidate",
@@ -2068,7 +2119,7 @@ describe("ecosystem compatibility manifest", () => {
 		expect(validateReadmeCompatibility(suffixed, rows)).toContain(
 			"README compatibility markers must be ordered and occupy complete lines",
 		);
-		const span = authenticatedReadmeSpan(suffixed, rows);
+		const span = authenticatedReadmeSpan(suffixed, rows, installChannels);
 		const stale = scanTextWithOffsets(suffixed, "v20.69.0")
 			.filter((ref) => ref.ref === "v20.67.0")
 			.at(-1);
@@ -2111,7 +2162,7 @@ describe("ecosystem compatibility manifest", () => {
 		);
 		const repaired = replaceCompatibilityBlock(
 			stale,
-			renderCompatibility(rows),
+			renderCompatibility(rows, installChannels),
 		);
 		expect(repaired).toBe(readme);
 	});
@@ -2732,5 +2783,302 @@ describe("ecosystem compatibility manifest", () => {
 				migrationBaselineException(baselinePath, text.replaceAll("\n", "\r\n"), eraRef, refs),
 			).toBe(true);
 		});
+	});
+});
+
+describe("installable channel contract", () => {
+	const clone = () => structuredClone(installChannels);
+	const channel = (contract, name) =>
+		contract.channels.find((entry) => entry.channel === name);
+	const errorsFor = (mutate) => {
+		const contract = clone();
+		mutate(contract);
+		return validateInstallChannels(contract, rows, pkg, releases);
+	};
+
+	it("ships exact published tuples bound to the manifest and the release ledger", () => {
+		expect(pkg.files).toContain("docs");
+		expect(validateInstallChannels(installChannels, rows, pkg, releases)).toEqual(
+			[],
+		);
+		const stable = rows.find((row) => row.channel === "stable");
+		const latest = channel(installChannels, "latest");
+		expect(latest.packages["svelte-adapter-uws"].version).toBe(
+			stable.adapter_version,
+		);
+		expect(latest.native.spec).toBe(stable.uwebsockets);
+		const next = channel(installChannels, "next");
+		const nextAdapter = next.packages["svelte-adapter-uws"].version;
+		expect(releases.get(nextAdapter)?.channel).toBe("next");
+		// The workspace candidate is not installable until it is published.
+		expect(nextAdapter).not.toBe(pkg.version);
+		expect(releases.has(pkg.version)).toBe(false);
+	});
+
+	it("refuses a staged candidate in place of the last published channel", () => {
+		const staged = errorsFor((contract) => {
+			channel(contract, "next").packages["svelte-adapter-uws"].version =
+				pkg.version;
+		});
+		expect(staged).toContain(
+			"install channel next: svelte-adapter-uws@" +
+				pkg.version +
+				" has no published release identity; a staged candidate is not installable",
+		);
+		const ahead = errorsFor((contract) => {
+			channel(contract, "next").packages["svelte-adapter-uws"].version =
+				"0.6.0-next.999";
+		});
+		expect(ahead).toContain(
+			"install channel next: svelte-adapter-uws@0.6.0-next.999 is newer than the current candidate " +
+				pkg.version,
+		);
+		const wrongIdentity = errorsFor((contract) => {
+			const latest = channel(contract, "latest").packages["svelte-adapter-uws"];
+			latest.integrity = releases.get("0.6.0-next.96").integrity;
+		});
+		expect(wrongIdentity).toContain(
+			"install channel latest: svelte-adapter-uws integrity disagrees with the release manifest",
+		);
+	});
+
+	it("refuses missing, duplicate, and reordered channels", () => {
+		for (const mutate of [
+			(contract) => contract.channels.pop(),
+			(contract) =>
+				contract.channels.push(structuredClone(contract.channels[1])),
+			(contract) => contract.channels.reverse(),
+			(contract) => {
+				contract.channels[1].channel = "latest";
+			},
+		]) {
+			expect(errorsFor(mutate)).toContain(
+				"install channels must be exactly latest, next in that order, each once",
+			);
+		}
+		expect(
+			errorsFor((contract) => {
+				delete channel(contract, "next").packages["svelte-realtime"];
+			}),
+		).toContain(
+			"install channel next packages must have exactly the keys svelte-adapter-uws, svelte-realtime, svelte-adapter-uws-extensions; missing svelte-realtime",
+		);
+	});
+
+	it("refuses ranges, mixed generations, and stability crossing channels", () => {
+		expect(
+			errorsFor((contract) => {
+				channel(contract, "latest").packages["svelte-realtime"].version =
+					"^0.5.16";
+			}),
+		).toContain(
+			"install channel latest svelte-realtime: version must be an exact SemVer version",
+		);
+		const mixed = errorsFor((contract) => {
+			channel(contract, "next").packages["svelte-realtime"].version = "0.5.16";
+		});
+		expect(mixed).toContain(
+			"install channel next svelte-realtime: 0.5.16 mixes release generations with train 0.6",
+		);
+		expect(mixed).toContain(
+			"install channel next svelte-realtime: 0.5.16 is a stable version on the prerelease channel",
+		);
+		expect(
+			errorsFor((contract) => {
+				channel(contract, "latest").packages[
+					"svelte-adapter-uws-extensions"
+				].version = "0.5.12-rc.1";
+			}),
+		).toContain(
+			"install channel latest svelte-adapter-uws-extensions: 0.5.12-rc.1 is a prerelease on the stable channel",
+		);
+	});
+
+	it("refuses unqualified tuples and qualification that predates publication", () => {
+		expect(
+			errorsFor((contract) => {
+				channel(contract, "next").qualification.status = "candidate";
+			}),
+		).toContain(
+			"install channel next: only a qualified tuple may be consumable",
+		);
+		for (const evidence of [
+			[],
+			["vibes"],
+			["install-graph", "install-graph"],
+		]) {
+			expect(
+				errorsFor((contract) => {
+					channel(contract, "latest").qualification.evidence = evidence;
+				}),
+			).toContain(
+				"install channel latest: qualification evidence must be a non-empty list of known values without duplicates",
+			);
+		}
+		expect(
+			errorsFor((contract) => {
+				channel(contract, "latest").qualification.verifiedAt = "2026-10-21";
+			}),
+		).toContain(
+			"install channel latest: qualification predates the publication of svelte-adapter-uws",
+		);
+	});
+
+	it("requires the tuple's own peer graph to close", () => {
+		expect(
+			errorsFor((contract) => {
+				channel(contract, "next").packages[
+					"svelte-realtime"
+				].peerDependencies["svelte-adapter-uws"] = "^0.6.0-next.97";
+			}),
+		).toContain(
+			"install channel next svelte-realtime: peer range ^0.6.0-next.97 does not accept svelte-adapter-uws@0.6.0-next.96",
+		);
+		// svelte-realtime 0.6.0-next.91 declares Kit ^2 only, so the next
+		// tuple cannot advertise the adapter's wider Kit range.
+		expect(
+			errorsFor((contract) => {
+				channel(contract, "next").requires["@sveltejs/kit"] =
+					"^2.0.0 || ^3.0.0";
+			}),
+		).toContain(
+			"install channel next: requires @sveltejs/kit ^2.0.0 || ^3.0.0 is wider than svelte-realtime accepts (^2.0.0)",
+		);
+		expect(
+			errorsFor((contract) => {
+				channel(contract, "next").tested["@sveltejs/kit"] = [
+					"2.70.2",
+					"3.0.1",
+				];
+			}),
+		).toContain(
+			"install channel next: tested @sveltejs/kit 3.0.1 is outside requires ^2.0.0",
+		);
+		expect(
+			errorsFor((contract) => {
+				channel(contract, "latest").requires.node = ">=20.0.0";
+			}),
+		).toContain(
+			"install channel latest: requires node >=20.0.0 is wider than svelte-adapter-uws accepts (>=22.0.0)",
+		);
+	});
+
+	it("keeps the native spec in the form the published adapter declares", () => {
+		expect(
+			errorsFor((contract) => {
+				channel(contract, "latest").native.spec = nativeArchive("v20.69.0");
+			}),
+		).toContain(
+			"install channel latest: native spec disagrees with the stable row",
+		);
+		expect(
+			errorsFor((contract) => {
+				channel(contract, "next").native.spec =
+					"uNetworking/" + "uWebSockets.js#master";
+			}),
+		).toContain(
+			"install channel next: native spec must name an exact tagged GitHub source",
+		);
+	});
+
+	it("verifies every recorded fact against registry metadata", () => {
+		const packuments = {};
+		const releaseRows = new Map();
+		for (const entry of installChannels.channels) {
+			for (const [name, record] of Object.entries(entry.packages)) {
+				packuments[name] ??= { versions: {}, time: {} };
+				packuments[name].time[record.version] = record.publishedAt;
+				packuments[name].versions[record.version] = {
+					dist: { integrity: record.integrity },
+					engines: { node: record.node },
+					peerDependencies: { ...record.peerDependencies },
+					...(name === "svelte-adapter-uws"
+						? {
+								optionalDependencies: {
+									"uWebSockets.js": entry.native.spec,
+								},
+								...(entry.preflight
+									? {
+											bin: {
+												[entry.preflight]: "./scripts/preflight.js",
+											},
+										}
+									: {}),
+							}
+						: {}),
+				};
+			}
+			if (entry.qualification.evidence.includes("release-row")) {
+				releaseRows.set(entry.packages["svelte-adapter-uws"].version, [
+					{
+						current: "true",
+						adapter_version: entry.packages["svelte-adapter-uws"].version,
+						realtime_version: entry.packages["svelte-realtime"].version,
+						extensions_version:
+							entry.packages["svelte-adapter-uws-extensions"].version,
+						uwebsockets: entry.native.spec,
+					},
+				]);
+			}
+		}
+		const check = () =>
+			validateInstallChannelsAgainstRegistry(
+				installChannels,
+				packuments,
+				releaseRows,
+			);
+		expect(check()).toEqual([]);
+		const realtime = packuments["svelte-realtime"].versions["0.6.0-next.91"];
+		realtime.peerDependencies["@sveltejs/kit"] = "^2.0.0 || ^3.0.0";
+		expect(check()).toEqual([
+			"install channel next svelte-realtime@0.6.0-next.91: peerDependencies disagree with the registry",
+		]);
+		realtime.peerDependencies["@sveltejs/kit"] = "^2.0.0";
+		const adapter = packuments["svelte-adapter-uws"].versions["0.5.12"];
+		adapter.optionalDependencies["uWebSockets.js"] = nativeArchive("v20.69.0");
+		adapter.bin = {
+			"svelte-adapter-uws-preflight": "./scripts/preflight.js",
+		};
+		expect(check()).toEqual([
+			"install channel latest svelte-adapter-uws@0.5.12: native spec is not the adapter's declared optional dependency",
+			"install channel latest svelte-adapter-uws@0.5.12: preflight disagrees with the published bin",
+		]);
+		adapter.optionalDependencies["uWebSockets.js"] = channel(
+			installChannels,
+			"latest",
+		).native.spec;
+		delete adapter.bin;
+		releaseRows.get("0.6.0-next.96")[0].extensions_version = "0.6.0-next.63";
+		expect(check()).toEqual([
+			"install channel next: the packed compatibility row of 0.6.0-next.96 does not name this tuple",
+		]);
+		releaseRows.clear();
+		delete packuments["svelte-adapter-uws-extensions"].versions["0.5.11"];
+		expect(check()).toEqual([
+			"install channel latest svelte-adapter-uws-extensions@0.5.11: not published on the registry",
+			"install channel next: release-row evidence needs the packed current row of 0.6.0-next.96",
+		]);
+	});
+
+	it("binds the current row's SvelteKit versions to the release gate", () => {
+		const reversed = rows.map((row) =>
+			row.current === "true"
+				? { ...row, sveltekit: kit3Pin + " " + lockedKit }
+				: row,
+		);
+		expect(validateCompatibility(reversed, pkg)).toContain(
+			"prerelease: sveltekit must be space-separated exact SvelteKit versions in ascending order",
+		);
+		const drifted = rows.map((row) =>
+			row.current === "true" ? { ...row, sveltekit: lockedKit } : row,
+		);
+		expect(validateCompatibility(drifted, pkg)).toEqual([]);
+		expect(validateCompatibility(drifted, pkg, trainFacts)).toContain(
+			"prerelease: sveltekit disagrees with the SvelteKit versions the release gate builds against (" +
+				lockedKit +
+				" " +
+				kit3Pin +
+				")",
+		);
 	});
 });

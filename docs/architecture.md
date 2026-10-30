@@ -161,6 +161,7 @@ whole system.
 | Core-owned machine-readable frame schema | [`protocol.schema.json`](../protocol.schema.json) |
 | Conformance examples | [`test-vectors/`](../test-vectors/README.md) |
 | Supported release lines and native tuple | [`docs/compatibility.v1.csv`](./compatibility.v1.csv) |
+| Exact installable tuple per npm dist-tag | [`docs/install-channels.v1.json`](./install-channels.v1.json) |
 | Published adapter identities and candidate evidence | [`release-manifest.md`](./release-manifest.md) and [`releasing.md`](./releasing.md) |
 | Adapter observability names and aggregation | [`observability.md`](./observability.md) |
 | Tenancy: namespace, budget, and attribution ownership | [`docs/tenancy.md`](./tenancy.md) |

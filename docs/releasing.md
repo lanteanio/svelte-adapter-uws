@@ -411,5 +411,52 @@ train, the exact qualified sibling versions, the qualification heads (which
 must equal the cross-repo workflow's `REALTIME_REF` and `EXTENSIONS_REF`
 pins - the compatibility gate enforces that equality), the frozen
 wire-protocol revision (parsed from `protocol.schema.json`, never duplicated
-by hand), and the procedure anchors into this document. A new train row is
-filled in when the cross-repo gate's pins move.
+by hand), the procedure anchors into this document, and the exact SvelteKit
+versions the release gate builds against (the root lockfile and the kit3
+fixture pin). A new train row is filled in when the cross-repo gate's pins
+move.
+
+## Install channels
+
+`docs/install-channels.v1.json` is the packaged contract tools read to install
+one complete ecosystem tuple per npm dist-tag (`latest`, `next`). It is not
+the train table: the CSV row describes the candidate being built, while each
+install channel names only a tuple that is already published and qualified.
+The workspace candidate therefore never appears there; after it publishes,
+record its registry identity in the release manifest, qualify the new tuple,
+then move the `next` channel to it.
+
+Each channel records:
+
+- `train` - the `major.minor` series every member belongs to.
+- `packages` - for each of `svelte-adapter-uws`, `svelte-realtime` and
+  `svelte-adapter-uws-extensions`: the exact `version`, the registry
+  `integrity` and `publishedAt`, and the `node` engine and
+  `peerDependencies` that version declares.
+- `native` - the uWebSockets.js spec exactly as that adapter version declares
+  it in `optionalDependencies` (a `github:` spec stays `github:`, an HTTPS
+  tag archive stays an archive), so npm resolves one copy.
+- `requires` - the Node, SvelteKit and Svelte ranges the whole tuple accepts;
+  each must lie inside what every member declares.
+- `tested` - the exact SvelteKit versions the qualification installed.
+- `preflight` - the adapter's preflight binary, or `null` for a version that
+  ships none.
+- `qualification` - `status` (only `qualified` is consumable), the
+  `verifiedAt` date, the `platforms` it ran on, and its `evidence`:
+  `release-row` when the adapter tarball's own compatibility row names exactly
+  these sibling versions, `install-graph` when the exact tuple installed
+  together with `--strict-peer-deps`, `npm ls --all` reported no problems,
+  the native addon loaded (through the preflight where the adapter ships one),
+  and every JavaScript export of the three packages imported, once per tested
+  SvelteKit version.
+
+`node scripts/check-compatibility.js` refuses a missing, duplicate or
+reordered channel, a range where an exact version belongs, a tuple that mixes
+release generations or crosses stable and prerelease, a peer graph that does
+not close, an unqualified tuple, a qualification dated before a member was
+published, an adapter version without a published identity in the release
+manifest, and a `latest` channel that disagrees with the stable row.
+`node scripts/check-compatibility.js --registry` additionally compares every
+recorded fact with the npm registry and, for `release-row` evidence, reads the
+compatibility row packed inside that adapter tarball; run it whenever a
+channel moves.

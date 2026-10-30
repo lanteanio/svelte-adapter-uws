@@ -56,10 +56,13 @@ import { uwsInstallSpec } from '../src/uws-load-hint.js';
 import {
 	COMPATIBILITY_END,
 	COMPATIBILITY_START,
+	INSTALL_CHANNELS_RELATIVE_PATH,
 	parseCompatibility,
+	publishedAdapterReleases,
 	renderCompatibility,
 	uwsRefFromSpec,
-	validateCompatibility
+	validateCompatibility,
+	validateInstallChannels
 } from './check-compatibility.js';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -377,8 +380,8 @@ export function migrationBaselineException(rel, text, refValue, historicalRefByA
 	return allowed !== undefined && allowed === refValue;
 }
 
-export function authenticatedReadmeSpan(text, rows) {
-	const rendered = renderCompatibility(rows);
+export function authenticatedReadmeSpan(text, rows, channels) {
+	const rendered = renderCompatibility(rows, channels);
 	if (text.split(COMPATIBILITY_START).length !== 2 || text.split(COMPATIBILITY_END).length !== 2) return null;
 	const offset = text.indexOf(rendered);
 	if (offset === -1 || text.indexOf(rendered, offset + 1) !== -1) return null;
@@ -406,6 +409,20 @@ function main() {
 			.map((row) => uwsRefFromSpec(row.uwebsockets))
 			.filter(Boolean)
 	);
+	// The install-channel contract names the native spec each PUBLISHED
+	// adapter declares, which can trail the worktree pin. Those refs ride the
+	// contract's own validation, like the published manifest rows.
+	let installChannels = null;
+	try {
+		const parsed = JSON.parse(readFileSync(join(root, ...INSTALL_CHANNELS_RELATIVE_PATH.split('/')), 'utf8'));
+		const releases = publishedAdapterReleases(readFileSync(join(root, 'docs', 'release-manifest.md'), 'utf8'));
+		if (validateInstallChannels(parsed, compatibilityRows, pkg, releases).length === 0) installChannels = parsed;
+	} catch {
+		// check-compatibility reports a malformed contract; this scanner grants it no exception.
+	}
+	const installChannelRefs = new Set(
+		(installChannels?.channels ?? []).map((entry) => uwsRefFromSpec(entry.native.spec)).filter(Boolean)
+	);
 	const historicalRefByAdapterVersion = new Map(
 		compatibilityRows
 			.filter((row) => row.provenance.startsWith('npm:'))
@@ -419,7 +436,7 @@ function main() {
 	// stable row's own historical tag as a stale pin. Line NUMBERS are unaffected
 	// by the normalisation, so the reported location stays correct.
 	const readme = readFileSync(join(root, 'README.md'), 'utf8').replace(/\r\n/g, '\n');
-	const readmeCompatibilitySpan = authenticatedCompatibility ? authenticatedReadmeSpan(readme, compatibilityRows) : null;
+	const readmeCompatibilitySpan = authenticatedCompatibility ? authenticatedReadmeSpan(readme, compatibilityRows, installChannels ?? undefined) : null;
 	let authenticatedBinaryPackage = null;
 	try {
 		const accepted = JSON.parse(readFileSync(join(root, 'scripts', 'uws-accepted.json'), 'utf8'));
@@ -454,7 +471,8 @@ function main() {
 				historicalCompatibilityRefs.has(ref.ref);
 			const generatedReadmeFact = rel === 'README.md' && readmeCompatibilitySpan !== null &&
 				ref.start >= readmeCompatibilitySpan.start && ref.end <= readmeCompatibilitySpan.end &&
-				historicalCompatibilityRefs.has(ref.ref);
+				(historicalCompatibilityRefs.has(ref.ref) || installChannelRefs.has(ref.ref));
+			const installChannelFact = rel === INSTALL_CHANNELS_RELATIVE_PATH && installChannelRefs.has(ref.ref);
 			const authenticatedBinaryRecord = rel === 'scripts/uws-accepted.json' &&
 				authenticatedBinaryPackage !== null && ref.ref === null &&
 				text.includes('"package": "' + authenticatedBinaryPackage + '"');
@@ -468,7 +486,7 @@ function main() {
 			// or never - fails like any other stale spec.
 			const authenticatedMigrationBaseline = authenticatedCompatibility &&
 				migrationBaselineException(rel, text, ref.ref, historicalRefByAdapterVersion);
-			if (markdownNavigationTarget || immutableCompatibilityFact || generatedReadmeFact || authenticatedBinaryRecord || authenticatedMigrationBaseline) {
+			if (markdownNavigationTarget || immutableCompatibilityFact || generatedReadmeFact || installChannelFact || authenticatedBinaryRecord || authenticatedMigrationBaseline) {
 				allowed++;
 				continue;
 			}
