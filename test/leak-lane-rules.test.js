@@ -14,7 +14,7 @@
 import { describe, it, expect } from 'vitest';
 import {
 	judge, selfCheckVerdict, quantile, retainedBytes, settleSteady, SETTLE_TREND_ROUNDS, SETTLE_BAND_BYTES, SETTLE_BAND_SHARE,
-	MIN_R_SQUARED, MAX_ERROR_RATE, MAX_P95_CREEP, RSS_TOLERANCE_BYTES, MAX_RETAINED_GROWTH, RETAINED_TOLERANCE_BYTES
+	MIN_R_SQUARED, MAX_ERROR_RATE, MAX_P95_CREEP, RSS_TOLERANCE_BYTES, RSS_MIN_SLOPE_BYTES, MAX_RETAINED_GROWTH, RETAINED_TOLERANCE_BYTES
 } from '../scripts/leak-lane.js';
 import { detectGrowth, DEFAULT_MIN_SAMPLES } from '../src/runtime/leak-detect.js';
 import { LEAK_LANE_THRESHOLDS, judgeLeakLane, judgeLeakLaneSelfCheck } from '../src/sim.js';
@@ -337,9 +337,21 @@ describe('the settle phase waits for no trend, not for small steps', () => {
 		expect(settledAt(SAWTOOTH.map((v, i) => v + i * 1.5 * MiB))).toEqual([]);
 	});
 
-	it('needs a full window, counts unmoving readings as steady, and scales the band with the working set', () => {
+	it('needs a full window, settles flat and near-flat runs, and scales the band with the working set', () => {
 		expect(settleSteady(SAWTOOTH.slice(0, SETTLE_TREND_ROUNDS - 1))).toBe(false);
 		expect(settleSteady(Array(SETTLE_TREND_ROUNDS).fill(80 * MiB))).toBe(true);
+		// Near-flat runs with a tiny straight drift: a fit near r-squared 1 over
+		// a rise within RSS_MIN_SLOPE_BYTES settles at once.
+		const KiB = 1024;
+		const near = (step) => Array.from({ length: 30 }, (_, i) => 120 * MiB + step(i));
+		const creep = near((i) => i * 16 * KiB);
+		const page = near((i) => Math.floor(i / 2) * 4 * KiB);
+		const release = near((i) => -i * 16 * KiB);
+		for (const series of [creep, page, release]) expect(settledAt(series)[0]).toBe(SETTLE_TREND_ROUNDS);
+		expect(RSS_MIN_SLOPE_BYTES).toBe(256 * KiB);
+		// A straight line past that floor is a trend in either direction.
+		expect(settledAt(near((i) => i * 64 * KiB))).toEqual([]);
+		expect(settledAt(near((i) => -i * 64 * KiB))).toEqual([]);
 		// A plateau that jumps inside the window is a trend, not a resting point.
 		expect(settleSteady([...Array(5).fill(200 * MiB), ...Array(3).fill(230 * MiB)])).toBe(false);
 		// The same noisy 2.4 MiB trend is inside the 1% band of a 400 MiB set

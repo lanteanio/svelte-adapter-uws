@@ -36,15 +36,18 @@ export const SETTLE_BAND_SHARE = 0.01;
 
 /**
  * Whether the resident set has stopped trending: the trailing
- * SETTLE_TREND_ROUNDS readings fit a line whose rise across them is within
- * max(SETTLE_BAND_BYTES, SETTLE_BAND_SHARE of their mean) and whose r-squared
- * is below MIN_R_SQUARED, the same least-squares fit the window verdict uses.
+ * SETTLE_TREND_ROUNDS readings are steady when the fitted rise over those
+ * rounds is within max(SETTLE_BAND_BYTES, SETTLE_BAND_SHARE of the mean) AND
+ * either r-squared is below MIN_R_SQUARED or that rise is within
+ * RSS_MIN_SLOPE_BYTES, the same floor the window verdict's growth detection
+ * applies. The fit is the window verdict's own least-squares fit.
  *
  * A trend, not adjacent deltas: unforced collections can return more than the
  * band every few rounds, a sawtooth with no slope, which is the working set
  * the settle phase waits for. A climb during settle still fails, as a line
- * with a positive slope and a high r-squared. Readings that do not move at all
- * have no variance for a fit to explain and count as steady.
+ * with a positive slope and a high r-squared. A near-flat run with a tiny
+ * steady drift (a few KiB per round) fits a line with r-squared near 1, so the
+ * rise floor is what settles it.
  *
  * @param {number[]} readings every settle reading so far, oldest first
  * @returns {boolean}
@@ -52,11 +55,11 @@ export const SETTLE_BAND_SHARE = 0.01;
 export function settleSteady(readings) {
 	if (readings.length < SETTLE_TREND_ROUNDS) return false;
 	const window = readings.slice(-SETTLE_TREND_ROUNDS);
-	if (window.every((value) => value === window[0])) return true;
 	const { slope, rSquared } = detectGrowth(window, { warmup: 0, minSamples: SETTLE_TREND_ROUNDS });
+	const rise = slope * (window.length - 1);
 	const mean = window.reduce((sum, value) => sum + value, 0) / window.length;
 	const band = Math.max(SETTLE_BAND_BYTES, mean * SETTLE_BAND_SHARE);
-	return Math.abs(slope * (window.length - 1)) <= band && rSquared < MIN_R_SQUARED;
+	return Math.abs(rise) <= band && (rSquared < MIN_R_SQUARED || Math.abs(rise) <= RSS_MIN_SLOPE_BYTES);
 }
 
 /**
