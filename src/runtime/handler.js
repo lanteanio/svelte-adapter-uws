@@ -48,6 +48,7 @@ import { runUnsubscribeHook } from './utils/unsubscribe-hook.js';
 import { runOpenHook, runDrainHook, runCloseHook } from './utils/hook-boundary.js';
 import { guardCloseFrames } from './utils/close-frame.js';
 import { sendControl } from './handler/control-egress.js';
+import { LIVENESS_CAP, LIVENESS_FRAME, isLivenessProbe } from './handler/liveness.js';
 import { ensureWireId, ensureWireState, wireStatePoisoned, poisonWireState, detachWireStates } from './handler/wire-state.js';
 import { joinSharedCohort, leaveSharedCohort } from './handler/cohort.js';
 import { beginResumeCapture, discardResumeCapture, flushResumeTopic, coveredSeqFor } from './handler/resume-buffer.js';
@@ -3031,6 +3032,9 @@ if (WS_ENABLED) {
 					if (caps.has(WIRE_INGRESS_CAP)) {
 						sendControl(ws, ingressOkFrame());
 					}
+					// Liveness confirm: the echo tells the client this server answers
+					// its probes. Old clients never send the token, so never receive it.
+					if (caps.has(LIVENESS_CAP)) sendControl(ws, LIVENESS_FRAME);
 					if (wsDebug) console.log('[ws] hello caps=%o', [...caps]);
 					return;
 				}
@@ -3181,6 +3185,13 @@ if (WS_ENABLED) {
 					// this lane like every other application-work lane; the game
 					// work itself reads only `msg`.
 					await runAdmittedMessageWork(messageAdmission, ws, { msg, platform, data: message }, runGameApplicationWork, rejectApplicationMessage);
+					return;
+				}
+				if (msg.type === 'liveness' && isLivenessProbe(message, ws.getUserData()[WS_CAPS])) {
+					// Answer a liveness probe in kind, last in the chain so no other
+					// control frame pays for the check. Without the negotiated token
+					// the frame is application data and falls through to the message hook.
+					sendControl(ws, LIVENESS_FRAME);
 					return;
 				}
 			}

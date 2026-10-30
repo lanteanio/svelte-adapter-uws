@@ -1,0 +1,87 @@
+// The back/forward cache against the built runtime: the bundled client closes
+// on pagehide, the server reads that close as a normal one, and once the page
+// is restored the resume hook gap-fills the events published while it sat in
+// the cache. The `pagecache` fixture variant supplies the replaying hook and
+// records close codes.
+
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { WebSocket } from 'ws';
+import { hasUWS, startRealRuntime } from './helpers/real-runtime.js';
+import * as client from '../src/client.js';
+
+const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+async function waitFor(predicate, label, ms = 5000) {
+	const until = Date.now() + ms;
+	while (!predicate()) {
+		if (Date.now() >= until) throw new Error(label + ' deadline');
+		await pause(5);
+	}
+}
+
+(hasUWS ? describe : describe.skip)('the back/forward cache on the built runtime', () => {
+	let server, control, connection;
+	const probes = [];
+	beforeAll(async () => {
+		server = await startRealRuntime({ variant: 'pagecache' });
+		// A second, plain connection drives publishes and reads server state.
+		control = new WebSocket(server.wsUrl);
+		control.on('message', (raw) => {
+			const frame = JSON.parse(raw.toString());
+			if (frame.topic === 'probe') probes.push(frame);
+		});
+		await new Promise((resolve, reject) => { control.once('open', resolve); control.once('error', reject); });
+	}, 400000);
+	afterEach(() => {
+		connection?.close();
+		connection = undefined;
+		delete globalThis.window;
+		delete globalThis.document;
+	});
+	afterAll(async () => {
+		control?.terminate();
+		await server?.stop();
+	});
+
+	async function ask(type, extra) {
+		const before = probes.length;
+		control.send(JSON.stringify({ type, topic: 'cached-topic', ...extra }));
+		await waitFor(() => probes.length > before, type);
+		return probes.at(-1).data;
+	}
+
+	it('closes normally on pagehide and replays what was missed once the page is restored', async () => {
+		const win = Object.assign(new EventTarget(), { location: { protocol: 'http:', host: '127.0.0.1' } });
+		globalThis.window = win;
+		globalThis.document = Object.assign(new EventTarget(), { hidden: false });
+		connection = client.connect({ url: server.wsUrl, reconnectInterval: 50 });
+		const live = [];
+		const replayed = [];
+		connection.on('cached-topic').subscribe((e) => { if (e) live.push(e.data); });
+		connection.on('__replay:cached-topic').subscribe((e) => { if (e?.event === 'msg') replayed.push(e.data.data); });
+		const until = Date.now() + 5000;
+		while ((await ask('cache-state')).subscribers < 1) {
+			if (Date.now() > until) throw new Error('subscribe deadline');
+			await pause(10);
+		}
+		await ask('cache-publish', { data: 'before' });
+		await waitFor(() => live.includes('before'), 'live before');
+
+		win.dispatchEvent(new Event('pagehide'));
+		const deadline = Date.now() + 5000;
+		let state;
+		while ((state = await ask('cache-state')).subscribers !== 0) {
+			if (Date.now() > deadline) throw new Error('close deadline');
+			await pause(10);
+		}
+		expect(state.closeCodes, 'a navigation reads as a normal close').toEqual([1000]);
+		await ask('cache-publish', { data: 'while-cached-1' });
+		await ask('cache-publish', { data: 'while-cached-2' });
+
+		win.dispatchEvent(new Event('pageshow'));
+		await waitFor(() => replayed.length === 2, 'replay');
+		expect(replayed).toEqual(['while-cached-1', 'while-cached-2']);
+		await ask('cache-publish', { data: 'after' });
+		await waitFor(() => live.includes('after'), 'live after');
+		expect(live).toEqual(['before', 'after']);
+	}, 30000);
+});

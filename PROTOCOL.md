@@ -57,8 +57,8 @@ speak the identical wire.
 - **Additive additions.** A new optional carriage or token that no existing peer
   can observe until it opts in lands inside this revision rather than as a new
   one, and stays provisional until it freezes. **Section 15's wire-status line
-  is the single normative status** for the surface below; this list and the
-  companion schema's description restate it and move with it. While that line
+  is the single normative status** for the section 15 surface below; this list
+  and the companion schema's description restate it and move with it. While that line
   reads anything other than frozen an implementer MUST NOT read the commitment
   above as covering any of it. Provisional today (added in 0.6.0-next.91):
   - **section 15** in whole;
@@ -76,6 +76,14 @@ speak the identical wire.
     because the section around it is. Section 14's datagram carriage, its frame
     shapes, and its posture of declaring capabilities in the CONNECT query are
     frozen; only the spelling of that carrier can still move.
+
+  Also provisional, under its own wire-status line in section 3.12 rather
+  than section 15's: the `liveness:1` capability token, its section 5.1
+  registry row and the `liveness` frame of section 3.12 (added in
+  0.6.0-next.97), with every reference to them elsewhere in this document
+  (sections 1.3, 5 and 15.4, appendices C.1 and E). While that line reads
+  anything other than frozen an implementer MUST NOT read the commitment above
+  as covering them.
 - **Errata:** corrections that document shipped behavior more accurately (never a
   wire change) land as editorial updates to this revision; report them on the
   repository issue tracker. A wire change lands as a new revision.
@@ -167,8 +175,10 @@ rejected by this ceiling; it is bounded only by the transport limit (section 1.3
 - **Liveness.** The server relies on the WebSocket transport's own keepalive: it
   sends protocol-level pings automatically (default idle timeout 120 seconds) and
   closes an idle connection. A client only needs standard WebSocket pong behavior
-  (automatic in browsers). There is no application-level JSON heartbeat frame; a
-  third-party client MUST NOT invent one.
+  (automatic in browsers). That ping/pong never reaches browser script, so a
+  client that wants its own view of the path MAY negotiate the `liveness` probe
+  of section 3.12. Beyond that frame there is no application-level JSON
+  heartbeat; a third-party client MUST NOT invent another.
 
 ### 1.4 Unknown frames
 
@@ -582,6 +592,53 @@ perform recovery. A concurrency-limited frame may wait only in the configured
 bounded queue; once that queue is full, later frames receive `queue_full`
 immediately.
 
+### 3.12 Liveness (optional)
+
+| Frame | Dir | Shape |
+|---|---|---|
+| `liveness` | both | `{"type":"liveness"}` |
+
+**Wire status:** provisional (see Meta). The token, the frame and the rules
+below can still change before they freeze; an implementer that ships them
+tracks this line.
+
+A client that advertises `liveness:1` in `hello.caps` receives one `liveness`
+frame right after that `hello`: the server's confirmation that it answers
+probes. From then on the client MAY send `liveness` at any time, and the server
+answers each one with a `liveness` frame of its own. A re-sent `hello` that
+still carries the token is confirmed again; a client treats a confirmation it
+already holds as a no-op. A re-sent `hello` without the token replaces the set
+(3.1), so the server stops answering; a client MUST NOT drop the token from a
+re-sent `hello` while it still probes.
+
+The probe is the exact 19-byte text frame `{"type":"liveness"}`: no other
+field, no whitespace, no escape. A client MUST send it in exactly that form. Any
+other frame whose `type` is `liveness` - one with further fields, or spelled
+differently - is not a probe: the server forwards it to the application message
+handler unchanged (section 1.4) and does not answer it. The same holds for every
+frame from a connection that did not negotiate the token, and the server never
+sends a `liveness` frame to one. A client MUST NOT probe before it holds the
+confirmation for the current connection; like every capability the token is
+connection-scoped (section 2), so a reconnect learns it again.
+
+The answer is a core control frame, outside established-message admission
+(3.11) and flow control (3.6), and the server keeps no state for it: a probe
+costs one small frame in each direction.
+
+The reference client probes a socket that has received nothing for an idle
+window it draws once per connection between 30 and 35 seconds, and drops it
+without waiting for a closing handshake when no inbound frame of any kind
+arrives within 15 seconds of the probe; any frame counts as the answer. It does
+not condemn a socket on a budget its own timers did not keep (a throttled
+background page asks again instead). It gives a probe queued behind outbound
+data more time while that data visibly drains, and at most three further
+budgets while it does not (the application keeps writing to a path that may be
+dead). Those numbers are the reference client's, not a requirement. A client
+chooses its own cadence and SHOULD probe only a socket that has been quiet for
+several seconds, with a per-connection spread so the quiet subscribers of one
+broadcast do not probe in the same instant; the probes then stay a negligible
+share of a server's traffic.
+
 ---
 
 ## 4. The data-event envelope
@@ -625,8 +682,8 @@ handshake - capability is connection-level and one-directional (the client
 declares what it can decode; the server honours it or falls back to JSON).
 
 The reference client assembles `caps` as `["batch", "lease", "wire.ingress:1",
-"game.fanout:1", "relay.resync:1"]` plus every token each registered wire codec
-can decode.
+"game.fanout:1", "relay.resync:1", "liveness:1"]` plus every token each
+registered wire codec can decode.
 
 ### 5.1 Capability registry
 
@@ -648,6 +705,7 @@ token here.
 | `wire.ingress:1` | yes | n/a | Client-to-server binary payload frames (sections 3.8, 6.5). |
 | `game.fanout:1` | yes | 1 | Server-to-client compact binary fan-out of the `game` lane (section 6.7); the egress mirror of the `game:1` ingress twin. Independent of `wire.ingress:1`. |
 | `relay.resync:1` | no | n/a | Unsolicited `__replay:{topic}` `gap` markers (section 8.1): the server MAY tell this connection, outside any `replay` request or resume, that it proved it lost relayed frames for a topic the connection subscribes. |
+| `liveness:1` | no | n/a | Application-level liveness (section 3.12): the server confirms the token right after `hello` and answers each client `liveness` frame in kind. |
 
 Rules:
 
@@ -1712,7 +1770,10 @@ protocol action exists before `welcome`.
 
 Liveness uses QUIC/WebTransport idle timeout, keepalive, path validation, and
 connection health. The WebSocket ping behavior in section 1.3 does not become an
-inner record, and a peer MUST NOT invent a JSON heartbeat.
+inner record, and a peer MUST NOT invent a JSON heartbeat. The negotiated
+`liveness` frame of section 3.12 keeps its meaning on this carriage, but QUIC
+liveness already covers what it detects, so a stream client has no need to
+advertise it.
 
 A close record (`kind` `0x02`, 15.1) is the WebSocket close frame. Its
 `messageBytes` are that frame's payload: empty, or a 2-byte big-endian status
@@ -2075,7 +2136,7 @@ Framework-defined `type` values. An unrecognized `type` is passed through
 `subscribed`, `subscribe-denied`, `batch`, `request`, `reply`, `wire-id`,
 `resume`, `resumed`, `lease`, `request-n`, `error`, `ingress-ok`,
 `ingress-bind`, `ingress-bound`, `reconnect`, `game`, `game-denied`,
-`message-overloaded`, and the
+`message-overloaded`, `liveness`, and the
 plugin frames of section 8 (`cursor`,
 `cursor-snapshot`, `cursor-viewport`, `presence-update`, `presence-snapshot`,
 `replay`).
@@ -2301,6 +2362,7 @@ These non-choices are deliberate and are recorded so they are not relitigated:
 | `game` | c->s | 3.10 |
 | `game-denied` | s->c | 3.10 |
 | `message-overloaded` | s->c | 3.11 |
+| `liveness` | both | 3.12 |
 | data-event envelope | both | 4 |
 | `0x03` binary | both | 6 |
 | plugin ingress (`cursor`, `presence-*`, `replay`, ...) | c->s | 8 |

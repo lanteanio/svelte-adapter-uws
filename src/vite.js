@@ -141,6 +141,7 @@ function targetPath(target) {
 
 function ignoreRequestError() {}
 import { dispatchIngressFrame, bindIngress, ingressOkFrame, ingressBoundFrame, WIRE_INGRESS_CAP } from './runtime/handler/ingress.js';
+import { LIVENESS_CAP, LIVENESS_FRAME, isLivenessProbe } from './runtime/handler/liveness.js';
 import { renderAppShell, createDashboardSnapshots, checkDashboardAccess } from './dev-dashboard.js';
 import { registerGameIngress } from './runtime/handler/game-ingress.js';
 import { now, monotonicNow, randomFloat, randomU32, randomUuid, randomBytes } from './runtime/runtime.js';
@@ -3603,6 +3604,8 @@ export default function uws(options = {}) {
 									if (caps.has(WIRE_INGRESS_CAP)) {
 										sendControlV(ws, ingressOkFrame());
 									}
+									// Liveness confirm, mirroring the production handler.
+									if (caps.has(LIVENESS_CAP)) sendControlV(ws, LIVENESS_FRAME);
 								}
 								return;
 							}
@@ -3933,6 +3936,10 @@ export default function uws(options = {}) {
 								// application-work lane; the game work itself
 								// reads only `msg`.
 								await runAdmittedMessageWork(messageAdmission, wrapped, { msg, platform, data: raw }, runGameApplicationWorkV, rejectApplicationMessageV);
+								return;
+							}
+							if (msg.type === 'liveness' && isLivenessProbe(buf, /** @type {any} */ (ws).__userData?.[WS_CAPS])) {
+								sendControlV(ws, LIVENESS_FRAME);
 								return;
 							}
 						} catch {

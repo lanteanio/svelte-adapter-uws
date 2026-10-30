@@ -35,12 +35,14 @@
     { "def": "game", "frame": { "type": "game", "event": "chat", "data": "gg", "id": "c-9" } },
     { "def": "game-denied", "frame": { "type": "game-denied", "reason": "FORBIDDEN" } },
     { "def": "game-denied", "frame": { "type": "game-denied", "reason": "INVALID", "id": 42 } },
+    { "def": "liveness", "frame": { "type": "liveness" } },
     { "def": "data-event", "frame": { "topic": "arena:1", "event": "state", "data": { "tick": 41 }, "seq": 1 } },
     { "def": "data-event", "frame": { "topic": "arena:1", "event": "state", "data": { "tick": 41 }, "seq": 1, "j": 12.5 } },
     { "def": "data-event", "frame": { "topic": "arena:1", "event": "move", "data": { "dx": 1, "dy": 0 }, "seq": 7, "id": 42 } },
     { "def": "data-event", "frame": { "topic": "chat", "event": "message", "data": "hello" } }
   ],
   "invalid": [
+    { "reason": "liveness with a further field is application data, not a probe", "frame": { "type": "liveness", "payload": 1 } },
     { "reason": "subscribed missing epoch", "frame": { "type": "subscribed", "topic": "a", "ref": 1 } },
     { "reason": "wire-id id is a string", "frame": { "type": "wire-id", "topic": "a", "id": "1" } },
     { "reason": "error missing code", "frame": { "type": "error", "limit": 8192 } },

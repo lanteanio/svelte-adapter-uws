@@ -151,6 +151,12 @@ export function message(ws, ctx) {
 	if (cursors.hooks.message(ws, ctx)) return;
 	const { data, platform } = ctx;
 	const msg = JSON.parse(Buffer.from(data).toString());
+	if (msg?.type === 'liveness') {
+		// A liveness-typed frame the framework did not answer as a probe: report
+		// its size, so a suite can tell which frames reached the application.
+		platform.send(ws, 'probe', 'liveness-hook', { bytes: data.byteLength });
+		return;
+	}
 	if (Array.isArray(msg) || msg.type === 'envelope-shape-probe') {
 		// What the runtime put in `ctx.msg`, reported back so a case can assert
 		// it. Both shapes take this branch on purpose: an array must arrive

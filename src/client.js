@@ -1,7 +1,7 @@
 import { writable, derived } from 'svelte/store';
 import { parseBinaryFrame, buildBinaryFrame, requestNFrame } from './runtime/wire.js';
 import { decodeValue } from './runtime/wire-value.js';
-import { now, monotonicNow, setTimer, setIntervalTimer, clearTimer, clearIntervalTimer, microtask, nextReconnectDelay, dispersedReconnectDelay } from './client-runtime.js';
+import { now, monotonicNow, randomFloat, setTimer, setIntervalTimer, clearTimer, clearIntervalTimer, microtask, nextReconnectDelay, dispersedReconnectDelay } from './client-runtime.js';
 import { formatDiagnostic } from './runtime/diagnostic-format.js';
 import { clientConnection } from './client-connection.js';
 
@@ -173,7 +173,7 @@ function utf8ByteLength(s) {
  * @returns {string[]}
  */
 function buildHelloCaps() {
-	const caps = ['batch', 'lease', 'wire.ingress:1', 'game.fanout:1', 'relay.resync:1'];
+	const caps = ['batch', 'lease', 'wire.ingress:1', 'game.fanout:1', 'relay.resync:1', 'liveness:1'];
 	for (const codec of wireCodecs.values()) {
 		const tokens = codec.capabilities || [codec.capability];
 		for (let i = 0; i < tokens.length; i++) caps.push(tokens[i]);
@@ -1066,6 +1066,47 @@ function createConnection(options) {
 	// Wall stamp of the last activity tick, to detect a throttled (late) timer.
 	let lastActivityTickWall = now();
 
+	// Application-level liveness, active once the server echoed `liveness:1`.
+	// The transport's own ping/pong never reaches script, so a half-open
+	// socket - the peer gone without a close, the network path silently dead -
+	// reads OPEN forever. A socket quiet for its idle window gets a probe;
+	// no inbound frame of any kind within LIVENESS_TIMEOUT_MS of it means the
+	// path is dead and the socket is dropped at once. The budget is generous
+	// so a briefly stalled server is not mistaken for a dead one. Each
+	// connection draws its window from LIVENESS_IDLE_MS plus up to
+	// LIVENESS_SPREAD_MS, so the quiet subscribers of one broadcast do not
+	// all probe in the same instant.
+	const LIVENESS_IDLE_MS = 30000;
+	const LIVENESS_SPREAD_MS = 5000;
+	const LIVENESS_TIMEOUT_MS = 15000;
+	// A probe still queued behind outbound data that is not visibly draining
+	// (the application keeps adding to it) gets at most this many further
+	// budgets before the socket is condemned.
+	const LIVENESS_MAX_EXTENSIONS = 3;
+	// A timer that fires this much past its delay did not run on time (a
+	// throttled or frozen page), so the budget it measured proves nothing.
+	const LIVENESS_LATE_MS = 5000;
+	// A page coming back probes at once when the socket has been quiet this
+	// long; anything more recent already proves it.
+	const WAKE_PROBE_SILENCE_MS = 5000;
+	let livenessSupported = false;
+	let livenessIdleMs = LIVENESS_IDLE_MS;
+	let probeExtensions = 0;
+	/** @type {ReturnType<typeof setTimer> | null} */
+	let livenessTimer = null;
+	let livenessDueWall = 0;
+	let probeOutstanding = false;
+	// lastServerMessage when the outstanding probe went out: any frame after it
+	// moves the stamp. Compared for equality, so a clock step cannot fake an answer.
+	let messageStampAtProbe = 0;
+	let bufferedAtProbe = 0;
+	// The page went into the back/forward cache: the socket was closed on
+	// pagehide and nothing reconnects until pageshow.
+	let pageSuspended = false;
+	// Wall deadline of the pending reconnect timer, so a wake can run an
+	// overdue retry that a throttled timer would have deferred.
+	let reconnectDueWall = 0;
+
 	// Sleep-gap excess accumulated since the last reference stamp; re-stamps.
 	function readSuspendGap() {
 		const wall = now();
@@ -1767,7 +1808,7 @@ function createConnection(options) {
 	}
 
 	function currentAttempt(generation) {
-		return generation === connectionGeneration && !intentionallyClosed && !terminalClosed && !offlineSimulated;
+		return generation === connectionGeneration && !intentionallyClosed && !terminalClosed && !offlineSimulated && !pageSuspended;
 	}
 
 	function clearSubscriptionRetries() {
@@ -1804,13 +1845,13 @@ function createConnection(options) {
 		const sock = ws;
 		if (!sock) return;
 		sock.close();
-		if (ws === sock && !intentionallyClosed && !terminalClosed && !offlineSimulated) {
+		if (ws === sock && !intentionallyClosed && !terminalClosed && !offlineSimulated && !pageSuspended) {
 			statusStore.set('disconnected');
 		}
 	}
 
 	function doConnect() {
-		if (intentionallyClosed || terminalClosed || offlineSimulated) return;
+		if (intentionallyClosed || terminalClosed || offlineSimulated || pageSuspended) return;
 		if (!url && typeof window === 'undefined') return;
 		if (ws && (ws.readyState === WebSocket.CONNECTING || ws.readyState === WebSocket.OPEN)) return;
 		if (authInFlight) return;
@@ -1926,6 +1967,10 @@ function createConnection(options) {
 		// map with this fresh connection - clear support/bound so every binding
 		// re-announces once the new connection's `ingress-ok` arrives.
 		resetIngress();
+		// Liveness is per connection too: probing resumes once this socket's
+		// server echoes the token.
+		clearLiveness();
+		livenessSupported = false;
 
 		ws.onopen = () => {
 			clearTimer(attemptTimer);
@@ -2333,6 +2378,17 @@ function createConnection(options) {
 					}
 					return;
 				}
+				if (msg.type === 'liveness') {
+					// The server answers liveness probes. Its first echo (sent right
+					// after hello) arms the idle check; later ones are probe answers,
+					// already counted by lastServerMessage above.
+					if (!livenessSupported) {
+						livenessSupported = true;
+						livenessIdleMs = LIVENESS_IDLE_MS + randomFloat() * LIVENESS_SPREAD_MS;
+						armLiveness(livenessIdleMs);
+					}
+					return;
+				}
 			} catch {
 				// Not a valid envelope - ignore
 			}
@@ -2346,6 +2402,7 @@ function createConnection(options) {
 			if (ws !== sock) return;
 			reconnectAttemptReserved = false;
 			clearSubscriptionRetries();
+			clearLiveness();
 			ws = null;
 			const generation = connectionGeneration;
 			if (debug) console.log('[ws] disconnected');
@@ -2417,7 +2474,7 @@ function createConnection(options) {
 	 * @param {number} [floorMs] the least delay the server asked for (Retry-After)
 	 */
 	function scheduleReconnect(overrideDelayMs, floorMs) {
-		if (intentionallyClosed || terminalClosed || offlineSimulated || reconnectTimer !== null) return;
+		if (intentionallyClosed || terminalClosed || offlineSimulated || pageSuspended || reconnectTimer !== null) return;
 		if (attempt >= maxReconnectAttempts) {
 			terminalClosed = true;
 			permaClosedStore.set(true);
@@ -2442,6 +2499,12 @@ function createConnection(options) {
 			backoffAttempt++;
 			reconnectAttemptReserved = true;
 		}
+		reconnectDueWall = now() + delay;
+		armReconnectTimer(delay);
+	}
+
+	/** @param {number} delay */
+	function armReconnectTimer(delay) {
 		const generation = connectionGeneration;
 		reconnectTimer = setTimer(() => {
 			if (generation !== connectionGeneration) return;
@@ -2744,20 +2807,47 @@ function createConnection(options) {
 	let offlineHandler = null;
 	/** @type {(() => void) | null} */
 	let onlineHandler = null;
+	/** @type {(() => void) | null} */
+	let pagehideHandler = null;
+	/** @type {(() => void) | null} */
+	let pageshowHandler = null;
+	/** @type {(() => void) | null} */
+	let lifecycleResumeHandler = null;
+
+	// Drop the socket and every pending retry while the connection is held
+	// (simulated offline, or a page entering the back/forward cache). The old
+	// socket's late close finds itself replaced and is ignored.
+	/** @param {number} [code] the close code the server sees */
+	function holdConnection(code) {
+		cancelAttempt();
+		clearReconnect(true);
+		clearSubscriptionRetries();
+		clearLiveness();
+		reconnectAdvisory = null;
+		const sock = ws;
+		ws = null;
+		statusStore.set('disconnected');
+		if (!intentionallyClosed && !terminalClosed) failureStore.set(null);
+		try { sock?.close(code); } catch { /* already closing */ }
+	}
+
+	// The page left the back/forward cache: reconnect at once, with the resume
+	// offsets the hold kept.
+	function restorePage() {
+		pageSuspended = false;
+		if (intentionallyClosed || terminalClosed || offlineSimulated) return;
+		if (debug) console.log('[ws] page restored, reconnecting');
+		readSuspendGap();
+		attempt = backoffAttempt = 0;
+		doConnect();
+		rearmAfterWake();
+	}
 
 	function simulateOffline() {
 		if (intentionallyClosed || terminalClosed || offlineSimulated) return;
 		if (!url && typeof window === 'undefined') return;
 		offlineSimulated = true;
-		cancelAttempt();
-		clearReconnect(true);
-		clearSubscriptionRetries();
-		reconnectAdvisory = null;
-		const sock = ws;
-		ws = null;
-		statusStore.set('disconnected');
-		if (offlineSimulated && !intentionallyClosed && !terminalClosed) failureStore.set(null);
-		try { sock?.close(); } catch { /* already closing */ }
+		holdConnection();
 	}
 
 	function resumeOnline() {
@@ -2766,6 +2856,111 @@ function createConnection(options) {
 		readSuspendGap();
 		lastActivityTickWall = now();
 		doConnect();
+	}
+
+	// Give up on a socket we no longer trust without waiting for its closing
+	// handshake: a half-open peer never answers it, and a browser can take a
+	// minute to give up on its own. The ordinary close path runs now with the
+	// abnormal-closure code a dead peer eventually produces, so the reconnect
+	// is classified and scheduled exactly as for a real drop; the browser's
+	// own close event later finds the socket replaced and is ignored.
+	/** @param {string} reason */
+	function abandonSocket(reason) {
+		const sock = ws;
+		if (!sock) return;
+		try { sock.close(); } catch { /* already closing */ }
+		if (ws === sock) sock.onclose?.(/** @type {any} */ ({ code: 1006, reason }));
+	}
+
+	function clearLiveness() {
+		if (livenessTimer !== null) clearTimer(livenessTimer);
+		livenessTimer = null;
+		probeOutstanding = false;
+	}
+
+	/** @param {number} delay */
+	function armLiveness(delay) {
+		if (livenessTimer !== null) clearTimer(livenessTimer);
+		const ms = delay > 0 ? delay : 0;
+		livenessDueWall = now() + ms;
+		livenessTimer = setTimer(livenessTick, ms);
+	}
+
+	function sendProbe() {
+		const sock = ws;
+		if (!sock || sock.readyState !== WebSocket.OPEN) return;
+		probeOutstanding = true;
+		messageStampAtProbe = lastServerMessage;
+		bufferedAtProbe = sock.bufferedAmount ?? 0;
+		probeExtensions = 0;
+		sock.send('{"type":"liveness"}');
+		armLiveness(LIVENESS_TIMEOUT_MS);
+	}
+
+	function livenessTick() {
+		livenessTimer = null;
+		const late = now() - livenessDueWall > LIVENESS_LATE_MS;
+		if (!livenessSupported || ws?.readyState !== WebSocket.OPEN ||
+			intentionallyClosed || terminalClosed || offlineSimulated || pageSuspended) {
+			probeOutstanding = false;
+			return;
+		}
+		if (probeOutstanding) {
+			if (lastServerMessage !== messageStampAtProbe) {
+				probeOutstanding = false;
+			} else {
+				const buffered = ws.bufferedAmount ?? 0;
+				if (late) {
+					// Our own timers stalled, so the budget never really ran:
+					// ask again rather than condemn a socket we did not watch.
+					sendProbe();
+					return;
+				}
+				if (buffered > 0 && (buffered < bufferedAtProbe || probeExtensions < LIVENESS_MAX_EXTENSIONS)) {
+					// The probe may still sit behind outbound data. A buffer that
+					// shrank is draining, which a dead path would not do, so keep
+					// waiting; one that did not shrink (the application keeps
+					// writing) is only given a bounded number of further budgets.
+					if (buffered >= bufferedAtProbe) probeExtensions++;
+					bufferedAtProbe = buffered;
+					armLiveness(LIVENESS_TIMEOUT_MS);
+					return;
+				}
+				if (debug) console.log('[ws] no answer to a liveness probe in', LIVENESS_TIMEOUT_MS, 'ms, reconnecting');
+				probeOutstanding = false;
+				abandonSocket('liveness timeout');
+				return;
+			}
+		}
+		const silence = now() - lastServerMessage;
+		if (silence >= livenessIdleMs) sendProbe();
+		else armLiveness(silence > 0 ? livenessIdleMs - silence : livenessIdleMs);
+	}
+
+	// The page is running again after time in the background (made visible,
+	// restored, unfrozen, back online). Timers scheduled meanwhile may have
+	// been throttled far past their due time, so re-arm each one against its
+	// real deadline: an overdue reconnect runs now, the activity check restarts
+	// on cadence, and an open socket that has been quiet is probed at once
+	// instead of on whatever schedule the throttled timer kept.
+	function rearmAfterWake() {
+		if (intentionallyClosed || terminalClosed || offlineSimulated || pageSuspended) return;
+		lastActivityTickWall = now();
+		if (activityTimer !== null) {
+			clearIntervalTimer(activityTimer);
+			activityTimer = setIntervalTimer(activityTick, ACTIVITY_INTERVAL_MS);
+		}
+		if (reconnectTimer !== null) {
+			const remaining = reconnectDueWall - now();
+			clearTimer(reconnectTimer);
+			reconnectTimer = null;
+			if (remaining <= 0) doConnect();
+			else armReconnectTimer(remaining);
+		}
+		if (livenessSupported && ws?.readyState === WebSocket.OPEN) {
+			if (probeOutstanding || now() - lastServerMessage >= WAKE_PROBE_SILENCE_MS) sendProbe();
+			else armLiveness(livenessIdleMs - (now() - lastServerMessage));
+		}
 	}
 
 	/**
@@ -2777,18 +2972,21 @@ function createConnection(options) {
 		cancelAttempt();
 		clearReconnect();
 		clearSubscriptionRetries();
+		clearLiveness();
 		permaClosedStore.set(true);
 		if (activityTimer) {
 			clearIntervalTimer(activityTimer);
 			activityTimer = null;
 		}
-		if (visibilityHandler && typeof document !== 'undefined') {
-			document.removeEventListener('visibilitychange', visibilityHandler);
-			visibilityHandler = null;
+		if (typeof document !== 'undefined') {
+			if (visibilityHandler) { document.removeEventListener('visibilitychange', visibilityHandler); visibilityHandler = null; }
+			if (lifecycleResumeHandler) { document.removeEventListener('resume', lifecycleResumeHandler); lifecycleResumeHandler = null; }
 		}
 		if (typeof window !== 'undefined') {
 			if (offlineHandler) { window.removeEventListener('offline', offlineHandler); offlineHandler = null; }
 			if (onlineHandler) { window.removeEventListener('online', onlineHandler); onlineHandler = null; }
+			if (pagehideHandler) { window.removeEventListener('pagehide', pagehideHandler); pagehideHandler = null; }
+			if (pageshowHandler) { window.removeEventListener('pageshow', pageshowHandler); pageshowHandler = null; }
 		}
 		const sock = ws;
 		ws = null;
@@ -2818,12 +3016,12 @@ function createConnection(options) {
 				// detector tick could read it): act on it here, or the
 				// re-stamp would silently swallow it.
 				const gapAtHide = readSuspendGap();
-				if (intentionallyClosed || terminalClosed || offlineSimulated) return;
+				if (intentionallyClosed || terminalClosed || offlineSimulated || pageSuspended) return;
 				if (ws?.readyState === WebSocket.OPEN) {
 					if (gapAtHide > SUSPEND_GAP_MS && now() - lastServerMessage > 5000) {
 						if (debug) console.log('[ws] suspend gap detected at hide, reconnecting');
 						attempt = backoffAttempt = 0;
-						disconnectSocket();
+						abandonSocket('suspend gap');
 						return;
 					}
 					// Tab moved to the background. Downgrade to 'suspended' as a
@@ -2833,26 +3031,32 @@ function createConnection(options) {
 				}
 				return;
 			}
-			// Tab is visible.
+			// Tab is visible. A page shown again after pagehide is restored
+			// here too, should its pageshow never arrive.
+			if (pageSuspended) {
+				restorePage();
+				return;
+			}
 			if (intentionallyClosed || terminalClosed || offlineSimulated) return;
 			if (ws?.readyState === WebSocket.OPEN) {
 				if (readSuspendGap() > SUSPEND_GAP_MS && now() - lastServerMessage > 5000) {
 					// The device slept through the hide. The socket still reads
 					// OPEN, but the server has likely idle-dropped it with the
 					// close suppressed - trusting it would freeze live data
-					// until the silence detector caught up. Close it; onclose
-					// classifies RETRY and reconnects with a resume. A frame
-					// received in the last few seconds proves the socket
+					// until the silence detector caught up. Drop it; the close
+					// path classifies RETRY and reconnects with a resume. A
+					// frame received in the last few seconds proves the socket
 					// survived the sleep, so that case is trusted as-is.
 					if (debug) console.log('[ws] suspend gap detected on resume, reconnecting');
 					hiddenDisconnect = false;
 					attempt = backoffAttempt = 0;
-					disconnectSocket();
+					abandonSocket('suspend gap');
 					return;
 				}
 				// Connection survived the hide - clear the 'suspended' overlay.
 				statusStore.set('open');
 				hiddenDisconnect = false;
+				rearmAfterWake();
 				return;
 			}
 			// Connection did not survive (or was never open) - force a reconnect.
@@ -2860,8 +3064,13 @@ function createConnection(options) {
 			attempt = backoffAttempt = 0;
 			clearReconnect();
 			doConnect();
+			rearmAfterWake();
 		};
 		document.addEventListener('visibilitychange', visibilityHandler);
+		// Page Lifecycle: a frozen background page runs no timers at all, so
+		// the moment it is unfrozen is a wake like any other.
+		lifecycleResumeHandler = () => rearmAfterWake();
+		document.addEventListener('resume', lifecycleResumeHandler);
 	}
 
 	// Network connectivity: the browser fires `offline` / `online` on the window
@@ -2872,7 +3081,7 @@ function createConnection(options) {
 	// off these events so a drop is reflected at once and recovery is immediate.
 	if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
 		offlineHandler = () => {
-			if (intentionallyClosed || terminalClosed || offlineSimulated) return;
+			if (intentionallyClosed || terminalClosed || offlineSimulated || pageSuspended) return;
 			if (debug) console.log('[ws] browser reported offline, dropping the socket');
 			if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
 				// Report the drop now; onclose classifies RETRY and schedules the
@@ -2884,9 +3093,13 @@ function createConnection(options) {
 			}
 		};
 		onlineHandler = () => {
-			if (intentionallyClosed || terminalClosed || offlineSimulated) return;
-			// The socket survived the drop (rare) - nothing to do.
-			if (ws?.readyState === WebSocket.OPEN) return;
+			if (intentionallyClosed || terminalClosed || offlineSimulated || pageSuspended) return;
+			// The socket survived the drop (rare): it may still be a dead path
+			// the browser has not noticed, so let the liveness probe decide.
+			if (ws?.readyState === WebSocket.OPEN) {
+				rearmAfterWake();
+				return;
+			}
 			if (debug) console.log('[ws] browser reported online, reconnecting now');
 			// Connectivity is back: skip the remaining backoff and reconnect now,
 			// mirroring the tab-visible recovery branch.
@@ -2896,38 +3109,60 @@ function createConnection(options) {
 		};
 		window.addEventListener('offline', offlineHandler);
 		window.addEventListener('online', onlineHandler);
+
+		// Back/forward cache: a page that keeps an open socket is not eligible
+		// for it in every browser, and one that is cached keeps a socket the
+		// server will idle-drop while nothing runs. Close it on pagehide and
+		// reconnect - with the resume offsets intact, so the gap is replayed -
+		// when the page is shown again. A page that is really unloading never
+		// sees the pageshow, and closing it first costs nothing. The close is a
+		// normal one (1000): pagehide fires on every navigation, and the server
+		// must not count each of them as an abnormal drop.
+		pagehideHandler = () => {
+			if (intentionallyClosed || terminalClosed || pageSuspended) return;
+			if (debug) console.log('[ws] page hidden into the back/forward cache, closing the socket');
+			pageSuspended = true;
+			holdConnection(1000);
+		};
+		pageshowHandler = () => {
+			if (pageSuspended) restorePage();
+		};
+		window.addEventListener('pagehide', pagehideHandler);
+		window.addEventListener('pageshow', pageshowHandler);
 	}
 
 	// Zombie connection detection: check every 30s whether the server has gone
 	// completely silent. If so, the connection is likely a zombie (server dropped
 	// us but the client's onclose was suppressed by browser throttling  - common
-	// on mobile after wake from sleep). Force a close so onclose fires and the
-	// normal reconnect path takes over.
+	// on mobile after wake from sleep). Drop it so the normal reconnect path
+	// takes over. Against a server that answers liveness probes, the probe
+	// traffic keeps a healthy quiet socket far below this threshold.
+	function activityTick() {
+		if (intentionallyClosed || terminalClosed || offlineSimulated || pageSuspended) return;
+		// The suspend check catches sleeps the visibility handler never
+		// sees (lid close on a visible tab, OS suspend without a hide):
+		// the first tick after wake reads the whole gap in one delta,
+		// where the silence check alone would ignore sleeps shorter than
+		// the timeout. Read unconditionally so the reference stamps stay
+		// fresh even while disconnected.
+		const nowMs = now();
+		const suspendGap = readSuspendGap();
+		const silence = nowMs - lastServerMessage;
+		// If THIS tick fired much later than its interval, the browser
+		// throttled our timer (backgrounded tab): the "silence" is our own
+		// frozen loop, not a dead server. Suppress ONLY the pure-silence
+		// close in that case - a real OS sleep still reconnects via the
+		// suspend-gap branch (re-measured on the next on-cadence tick).
+		const timerThrottled = (nowMs - lastActivityTickWall) > ACTIVITY_INTERVAL_MS * 1.5;
+		lastActivityTickWall = nowMs;
+		if (ws?.readyState === WebSocket.OPEN
+			&& ((silence > SERVER_TIMEOUT_MS && !timerThrottled) || (suspendGap > SUSPEND_GAP_MS && silence > 5000))) {
+			if (debug) console.log('[ws] server silent for', silence, 'ms (suspend gap', suspendGap, 'ms), reconnecting');
+			abandonSocket('server silent');
+		}
+	}
 	if (typeof window !== 'undefined') {
-		activityTimer = setIntervalTimer(() => {
-			if (intentionallyClosed || terminalClosed || offlineSimulated) return;
-			// The suspend check catches sleeps the visibility handler never
-			// sees (lid close on a visible tab, OS suspend without a hide):
-			// the first tick after wake reads the whole gap in one delta,
-			// where the silence check alone would ignore sleeps shorter than
-			// the timeout. Read unconditionally so the reference stamps stay
-			// fresh even while disconnected.
-			const nowMs = now();
-			const suspendGap = readSuspendGap();
-			const silence = nowMs - lastServerMessage;
-			// If THIS tick fired much later than its interval, the browser
-			// throttled our timer (backgrounded tab): the "silence" is our own
-			// frozen loop, not a dead server. Suppress ONLY the pure-silence
-			// close in that case - a real OS sleep still reconnects via the
-			// suspend-gap branch (re-measured on the next on-cadence tick).
-			const timerThrottled = (nowMs - lastActivityTickWall) > ACTIVITY_INTERVAL_MS * 1.5;
-			lastActivityTickWall = nowMs;
-			if (ws?.readyState === WebSocket.OPEN
-				&& ((silence > SERVER_TIMEOUT_MS && !timerThrottled) || (suspendGap > SUSPEND_GAP_MS && silence > 5000))) {
-				if (debug) console.log('[ws] server silent for', silence, 'ms (suspend gap', suspendGap, 'ms), reconnecting');
-				disconnectSocket();
-			}
-		}, ACTIVITY_INTERVAL_MS);
+		activityTimer = setIntervalTimer(activityTick, ACTIVITY_INTERVAL_MS);
 	}
 
 	function onRequest(handler) {

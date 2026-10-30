@@ -83,7 +83,7 @@ const streamVector = JSON.parse(readFileSync(new URL('../test-vectors/webtranspo
 
 // A minimal JSON Schema validator covering exactly the subset protocol.schema.json
 // uses: $ref (local), type (string or array), const, enum, minimum, exclusiveMinimum, required, properties,
-// items, oneOf, and the empty schema {} (matches anything). Kept dependency-free
+// additionalProperties (false only), items, oneOf, and the empty schema {} (matches anything). Kept dependency-free
 // so the schema is enforced in CI without pulling a validator into the tree; a
 // third party validates the same schema with any standard tool.
 function resolveRef(ref) {
@@ -140,6 +140,11 @@ function validate(schema, value, path = '$') {
 	if (schema.properties && value && typeof value === 'object' && !Array.isArray(value)) {
 		for (const [key, sub] of Object.entries(schema.properties)) {
 			if (key in value) errors.push(...validate(sub, value[key], `${path}.${key}`));
+		}
+	}
+	if (schema.additionalProperties === false && schema.properties && value && typeof value === 'object' && !Array.isArray(value)) {
+		for (const key of Object.keys(value)) {
+			if (!(key in schema.properties)) errors.push(`${path}: unexpected property "${key}"`);
 		}
 	}
 	if (schema.items && Array.isArray(value)) {
@@ -2118,13 +2123,14 @@ describeUWS('reference server frames conform to the schema', () => {
 		server = null;
 	});
 
-	it('welcome, subscribed, subscribe-denied, lease/lease-ok, and error all validate', async () => {
+	it('welcome, subscribed, subscribe-denied, lease/lease-ok, liveness, and error all validate', async () => {
 		const { createTestServer } = await import('../src/testing.js');
 		server = await createTestServer({});
 
 		const { ws, messages } = await connectClient(server.wsUrl);
 		await tick();
-		ws.send(JSON.stringify({ type: 'hello', caps: ['lease'] }));
+		ws.send(JSON.stringify({ type: 'hello', caps: ['lease', 'liveness:1'] }));
+		ws.send(JSON.stringify({ type: 'liveness' }));
 		ws.send(JSON.stringify({ type: 'subscribe', topic: 'chat', ref: 1 }));
 		ws.send(JSON.stringify({ type: 'subscribe', topic: '__system', ref: 2 }));
 		// Oversized control-shaped frame -> error CONTROL_FRAME_TOO_LARGE.
@@ -2141,6 +2147,8 @@ describeUWS('reference server frames conform to the schema', () => {
 		expect(seen.welcome).toBeDefined();
 		expect(seen['lease-ok']).toBeDefined();
 		expect(seen.lease).toBeDefined();
+		// One confirmation after the hello, one answer to the probe.
+		expect(messages.filter((m) => m.type === 'liveness')).toHaveLength(2);
 		expect(seen.subscribed).toBeDefined();
 		expect(seen.subscribed.epoch).toBeTypeOf('number');
 		expect(seen['subscribe-denied']).toBeDefined();
