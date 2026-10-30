@@ -430,6 +430,19 @@ versions the release gate builds against (the root lockfile and the kit3
 fixture pin). A new train row is filled in when the cross-repo gate's pins
 move.
 
+The `realtime_adapter_floor` and `extensions_adapter_floor` columns record the
+lowest exact `svelte-adapter-uws` release each sibling train accepts: the
+minimum of the `svelte-adapter-uws` peer range declared by the sibling release
+the row pairs with (the current row's `realtime_version` and
+`extensions_version`, a published row's `installTuple.published` siblings).
+Every row with a dist-tag carries both, each an exact version inside the row's
+adapter series and no higher than its `adapter_version`; the untagged legacy
+row leaves them empty. The compatibility gate checks the current row against a
+workspace sibling checkout at that exact version, and
+`node scripts/check-compatibility.js --registry` checks every tagged row
+against the registry. Update a floor when the paired sibling release raises
+its peer range.
+
 ## Install tuples
 
 Each adapter release declares the ecosystem tuple it installs with, in

@@ -29,6 +29,7 @@ import {
 import {
 	lte as semverLte,
 	major as semverMajor,
+	minVersion as semverMinVersion,
 	minor as semverMinor,
 	prerelease as semverPrerelease,
 	satisfies,
@@ -75,6 +76,15 @@ const EXPECTED_HEADERS = [
 	"wire_protocol",
 	"procedure",
 	"sveltekit",
+	"realtime_adapter_floor",
+	"extensions_adapter_floor",
+];
+// The lowest exact adapter release each sibling train declares as its peer
+// (the minimum of its svelte-adapter-uws peer range). Every tagged row carries
+// both, inside the row's adapter series; an untagged legacy row carries none.
+export const ADAPTER_FLOOR_FIELDS = [
+	["realtime_adapter_floor", "svelte-realtime"],
+	["extensions_adapter_floor", "svelte-adapter-uws-extensions"],
 ];
 // The per-train release facts form ONE unit: the current row must carry all
 // of them, and a row written before the train contract existed carries none.
@@ -90,9 +100,15 @@ const TRAIN_FACT_FIELDS = [
 ];
 // A published baseline is pinned by a digest over the columns it was
 // published with. A column added later is a train fact, so a baseline row
-// that predates it is empty there and the pinned digest stays valid.
+// that predates it is empty there and the pinned digest stays valid. The
+// adapter floors are left out too: a sibling patch release can raise its peer
+// floor after the adapter row was published, without changing that release.
+const POST_BASELINE_FIELDS = new Set([
+	"sveltekit",
+	...ADAPTER_FLOOR_FIELDS.map(([field]) => field),
+]);
 const PUBLISHED_BASELINE_FIELDS = EXPECTED_HEADERS.filter(
-	(field) => field !== "sveltekit",
+	(field) => !POST_BASELINE_FIELDS.has(field),
 );
 const TRAIN_SERIES_RE = /^\d+\.\d+$/;
 const GIT_HEAD_RE = /^[0-9a-f]{40}$/;
@@ -508,7 +524,8 @@ export function validateCompatibility(rows, pkg, facts = {}) {
 				row.node ||
 				row.uwebsockets ||
 				row.adapter_version ||
-				row.provenance
+				row.provenance ||
+				ADAPTER_FLOOR_FIELDS.some(([field]) => row[field])
 			) {
 				errors.push(
 					row.channel +
@@ -535,6 +552,35 @@ export function validateCompatibility(rows, pkg, facts = {}) {
 					row.channel +
 						": uWebSockets.js must be an exact tagged GitHub source",
 				);
+			}
+			for (const [field] of ADAPTER_FLOOR_FIELDS) {
+				const floor = row[field];
+				if (
+					typeof floor !== "string" ||
+					validVersion(floor) !== floor ||
+					!matchesSeries(floor, row.adapter)
+				) {
+					errors.push(
+						row.channel +
+							": " +
+							field +
+							" must be an exact adapter release inside the series " +
+							row.adapter,
+					);
+				} else if (
+					validVersion(row.adapter_version) === row.adapter_version &&
+					!semverLte(floor, row.adapter_version)
+				) {
+					errors.push(
+						row.channel +
+							": " +
+							field +
+							" " +
+							floor +
+							" is above the row's adapter release " +
+							row.adapter_version,
+					);
+				}
 			}
 		}
 		if (!TRAIN_SERIES_RE.test(row.train)) {
@@ -2195,6 +2241,103 @@ export function validateWorkspaceSiblings(rows, readSibling) {
 					current[field],
 			);
 		}
+		// The floor is a fact of the exact sibling release the row records; a
+		// checkout that has moved on to another version is not that release.
+		if (sibling.version === current[field + "_version"]) {
+			const floorField = field + "_adapter_floor";
+			const floor = adapterFloor(sibling);
+			if (floor !== current[floorField]) {
+				errors.push(
+					current.channel +
+						": " +
+						floorField +
+						" " +
+						current[floorField] +
+						" disagrees with workspace sibling " +
+						name +
+						"@" +
+						sibling.version +
+						", whose svelte-adapter-uws peer range " +
+						(floor === null
+							? "is missing or invalid"
+							: "starts at " + floor),
+				);
+			}
+		}
+	}
+	return errors;
+}
+
+/**
+ * The lowest exact svelte-adapter-uws release a sibling manifest admits as its
+ * peer, or null when it declares no valid peer range for the adapter.
+ *
+ * @param {{ peerDependencies?: Record<string, string> }} manifest
+ * @returns {string | null}
+ */
+export function adapterFloor(manifest) {
+	const range = manifest?.peerDependencies?.["svelte-adapter-uws"];
+	if (typeof range !== "string" || validRange(range) === null) return null;
+	return semverMinVersion(range)?.version ?? null;
+}
+
+/**
+ * Registry binding of the adapter floor columns: every tagged row's floor is
+ * the minimum of the peer range the sibling release it pairs with declares.
+ * The current row pairs with its recorded sibling versions; a published row
+ * with the siblings of its `installTuple.published` record. A sibling version
+ * that is not on the registry yet is skipped, as the tuple check reports it
+ * pending.
+ *
+ * @param {Array<Record<string, string>>} rows
+ * @param {any} pkg
+ * @param {Record<string, { versions?: Record<string, object> }>} packuments
+ * @returns {string[]}
+ */
+export function adapterFloorRegistryErrors(rows, pkg, packuments) {
+	const errors = [];
+	for (const row of rows) {
+		if (!row.dist_tag) continue;
+		const siblings =
+			row.current === "true"
+				? {
+						"svelte-realtime": row.realtime_version,
+						"svelte-adapter-uws-extensions": row.extensions_version,
+					}
+				: pkg.installTuple?.published?.find(
+						(record) => record.adapter === row.adapter_version,
+					)?.siblings;
+		if (!siblings) {
+			errors.push(
+				row.channel +
+					": no installTuple record names the siblings of adapter " +
+					row.adapter_version +
+					", so its adapter floors cannot be verified",
+			);
+			continue;
+		}
+		for (const [field, name] of ADAPTER_FLOOR_FIELDS) {
+			const manifest = packuments[name]?.versions?.[siblings[name]];
+			if (!manifest) continue;
+			const floor = adapterFloor(manifest);
+			if (floor !== row[field]) {
+				errors.push(
+					row.channel +
+						": " +
+						field +
+						" " +
+						row[field] +
+						" disagrees with " +
+						name +
+						"@" +
+						siblings[name] +
+						" on the registry, whose svelte-adapter-uws peer range " +
+						(floor === null
+							? "is missing or invalid"
+							: "starts at " + floor),
+				);
+			}
+		}
 	}
 	return errors;
 }
@@ -2343,6 +2486,7 @@ async function main() {
 		const registryErrors = [
 			...tupleRegistryErrors,
 			...trainHeadErrors(rows.find((row) => row.current === "true") ?? {}, packuments),
+			...adapterFloorRegistryErrors(rows, pkg, packuments),
 		];
 		if (registryErrors.length) {
 			console.error("check-compatibility --registry FAILED:");

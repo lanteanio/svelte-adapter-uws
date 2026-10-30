@@ -1,4 +1,4 @@
-schema_version,owner,current,channel,dist_tag,adapter_version,provenance,adapter,realtime,extensions,node,uwebsockets,train,realtime_version,extensions_version,realtime_head,extensions_head,wire_protocol,procedure,sveltekit
-1,svelte-adapter-uws,false,legacy,,,,0.4.x,0.4.x,0.4.x,,,0.4,,,,,,,
-1,svelte-adapter-uws,false,stable,latest,0.5.12,npm:svelte-adapter-uws@0.5.12,0.5.x,0.5.x,0.5.x,>=22.0.0,github:uNetworking/uWebSockets.js#v20.69.0,0.5,,,,,,,
-1,svelte-adapter-uws,true,prerelease,next,0.6.0-next.97,workspace,0.6.0-next,0.6.0-next,0.6.0-next,>=22.0.0,https://github.com/uNetworking/uWebSockets.js/archive/refs/tags/v20.69.0.tar.gz,0.6,0.6.0-next.91,0.6.0-next.64,54c8c55e2df0c0807650d20a72375d42591baec3,bab9b7b944eb73bea93637fd4686881ff5fffe8b,1,docs/releasing.md#prerelease-publication docs/releasing.md#abort,2.70.2 3.0.1
+schema_version,owner,current,channel,dist_tag,adapter_version,provenance,adapter,realtime,extensions,node,uwebsockets,train,realtime_version,extensions_version,realtime_head,extensions_head,wire_protocol,procedure,sveltekit,realtime_adapter_floor,extensions_adapter_floor
+1,svelte-adapter-uws,false,legacy,,,,0.4.x,0.4.x,0.4.x,,,0.4,,,,,,,,,
+1,svelte-adapter-uws,false,stable,latest,0.5.12,npm:svelte-adapter-uws@0.5.12,0.5.x,0.5.x,0.5.x,>=22.0.0,github:uNetworking/uWebSockets.js#v20.69.0,0.5,,,,,,,,0.5.11,0.5.8
+1,svelte-adapter-uws,true,prerelease,next,0.6.0-next.97,workspace,0.6.0-next,0.6.0-next,0.6.0-next,>=22.0.0,https://github.com/uNetworking/uWebSockets.js/archive/refs/tags/v20.69.0.tar.gz,0.6,0.6.0-next.91,0.6.0-next.64,54c8c55e2df0c0807650d20a72375d42591baec3,bab9b7b944eb73bea93637fd4686881ff5fffe8b,1,docs/releasing.md#prerelease-publication docs/releasing.md#abort,2.70.2 3.0.1,0.6.0-next.96,0.6.0-next.96

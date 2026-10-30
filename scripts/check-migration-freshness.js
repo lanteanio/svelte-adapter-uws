@@ -70,7 +70,8 @@ export function versionIndependentCompatibilitySurface(csvText) {
 	// they are what a migration guide is about.
 	const dropped = new Set([
 		'adapter_version', 'realtime_version', 'extensions_version',
-		'realtime_head', 'extensions_head', 'wire_protocol', 'procedure', 'sveltekit'
+		'realtime_head', 'extensions_head', 'wire_protocol', 'procedure', 'sveltekit',
+		'realtime_adapter_floor', 'extensions_adapter_floor'
 	]);
 	const dropIndexes = headers
 		.map((header, index) => (dropped.has(header) ? index : -1))

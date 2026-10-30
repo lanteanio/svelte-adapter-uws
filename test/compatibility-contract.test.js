@@ -15,6 +15,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import MarkdownIt from "markdown-it";
 import {
+	adapterFloorRegistryErrors,
 	COMPATIBILITY_END,
 	COMPATIBILITY_START,
 	MIGRATION_COMPATIBILITY_END,
@@ -2815,5 +2816,134 @@ describe("train SvelteKit binding", () => {
 				kit3Pin +
 				")",
 		);
+	});
+});
+
+describe("adapter floor columns", () => {
+	const at = (channel, patch) =>
+		rows.map((row) => (row.channel === channel ? { ...row, ...patch } : row));
+	const workspace = (peers) => (name) => ({
+		name,
+		version:
+			name === "svelte-realtime"
+				? rows[2].realtime_version
+				: rows[2].extensions_version,
+		peerDependencies:
+			peers[name] === undefined ? {} : { "svelte-adapter-uws": peers[name] },
+	});
+
+	it("records the floor each sibling release declares, on every tagged row", () => {
+		expect(manifest.split(/\r?\n/, 1)[0].split(",").slice(-2)).toEqual([
+			"realtime_adapter_floor",
+			"extensions_adapter_floor",
+		]);
+		expect(
+			rows.map((row) => [
+				row.channel,
+				row.realtime_adapter_floor,
+				row.extensions_adapter_floor,
+			]),
+		).toEqual([
+			["legacy", "", ""],
+			["stable", "0.5.11", "0.5.8"],
+			["prerelease", "0.6.0-next.96", "0.6.0-next.96"],
+		]);
+		expect(validateCompatibility(rows, pkg, trainFacts)).toEqual([]);
+		expect(() =>
+			parseCompatibility(
+				manifest
+					.split(/\r?\n/)
+					.map((line) => line.split(",").slice(0, -2).join(","))
+					.join("\n"),
+			),
+		).toThrow("header must be exactly");
+	});
+
+	it("requires an exact release inside the adapter series on tagged rows and nothing on the legacy row", () => {
+		for (const [channel, floor, series] of [
+			["stable", "", "0.5.x"],
+			["stable", "0.6.0-next.96", "0.5.x"],
+			["stable", "^0.5.11", "0.5.x"],
+			["stable", "0.5", "0.5.x"],
+			["prerelease", "0.5.12", "0.6.0-next"],
+			["prerelease", "0.6.0", "0.6.0-next"],
+		]) {
+			for (const field of ["realtime_adapter_floor", "extensions_adapter_floor"]) {
+				expect(validateCompatibility(at(channel, { [field]: floor }), pkg), channel + " " + field + " " + floor).toContain(
+					channel + ": " + field + " must be an exact adapter release inside the series " + series,
+				);
+			}
+		}
+		expect(validateCompatibility(at("legacy", { realtime_adapter_floor: "0.4.0" }), pkg)).toContain(
+			"legacy: untagged legacy channel must not claim release or runtime facts",
+		);
+		expect(validateCompatibility(at("prerelease", { extensions_adapter_floor: "0.6.0-next.98" }), pkg)).toContain(
+			"prerelease: extensions_adapter_floor 0.6.0-next.98 is above the row's adapter release 0.6.0-next.97",
+		);
+		expect(validateCompatibility(at("stable", { realtime_adapter_floor: "0.5.13" }), pkg)).toContain(
+			"stable: realtime_adapter_floor 0.5.13 is above the row's adapter release 0.5.12",
+		);
+	});
+
+	it("lets a published row's floor move without disturbing its pinned registry identity", () => {
+		expect(validateCompatibility(at("stable", { realtime_adapter_floor: "0.5.12" }), pkg)).toEqual([]);
+	});
+
+	it("binds the current row's floors to a workspace sibling at the recorded version", () => {
+		const declared = {
+			"svelte-realtime": "^0.6.0-next.96",
+			"svelte-adapter-uws-extensions": ">=0.6.0-next.96",
+		};
+		expect(validateWorkspaceSiblings(rows, workspace(declared))).toEqual([]);
+		expect(
+			validateWorkspaceSiblings(rows, workspace({ ...declared, "svelte-realtime": "^0.6.0-next.97" })),
+		).toEqual([
+			"prerelease: realtime_adapter_floor 0.6.0-next.96 disagrees with workspace sibling svelte-realtime@" +
+				rows[2].realtime_version +
+				", whose svelte-adapter-uws peer range starts at 0.6.0-next.97",
+		]);
+		expect(
+			validateWorkspaceSiblings(rows, workspace({ ...declared, "svelte-adapter-uws-extensions": undefined })),
+		).toEqual([
+			"prerelease: extensions_adapter_floor 0.6.0-next.96 disagrees with workspace sibling svelte-adapter-uws-extensions@" +
+				rows[2].extensions_version +
+				", whose svelte-adapter-uws peer range is missing or invalid",
+		]);
+		// A checkout that moved past the recorded release is not that release.
+		const moved = (name) => ({
+			...workspace({ ...declared, "svelte-realtime": "^0.6.0-next.99" })(name),
+			...(name === "svelte-realtime" ? { version: "0.6.0-next.999" } : {}),
+		});
+		expect(validateWorkspaceSiblings(rows, moved)).toEqual([]);
+	});
+
+	it("binds every tagged row's floors to the registry manifests it pairs with", () => {
+		const record = pkg.installTuple.published.find((entry) => entry.adapter === rows[1].adapter_version);
+		const packuments = (stableRealtimePeer) => ({
+			"svelte-realtime": {
+				versions: {
+					[record.siblings["svelte-realtime"]]: { peerDependencies: { "svelte-adapter-uws": stableRealtimePeer } },
+					[rows[2].realtime_version]: { peerDependencies: { "svelte-adapter-uws": "^0.6.0-next.96" } },
+				},
+			},
+			"svelte-adapter-uws-extensions": {
+				versions: {
+					[record.siblings["svelte-adapter-uws-extensions"]]: { peerDependencies: { "svelte-adapter-uws": "^0.5.8" } },
+					[rows[2].extensions_version]: { peerDependencies: { "svelte-adapter-uws": ">=0.6.0-next.96" } },
+				},
+			},
+		});
+		expect(adapterFloorRegistryErrors(rows, pkg, packuments("^0.5.11"))).toEqual([]);
+		expect(adapterFloorRegistryErrors(rows, pkg, packuments("^0.5.3"))).toEqual([
+			"stable: realtime_adapter_floor 0.5.11 disagrees with svelte-realtime@" +
+				record.siblings["svelte-realtime"] +
+				" on the registry, whose svelte-adapter-uws peer range starts at 0.5.3",
+		]);
+		// An unpublished sibling is reported pending by the tuple check, not here.
+		expect(adapterFloorRegistryErrors(rows, pkg, {})).toEqual([]);
+		const unrecorded = { ...pkg, installTuple: { ...pkg.installTuple, published: [] } };
+		expect(adapterFloorRegistryErrors(rows, unrecorded, packuments("^0.5.11"))).toEqual([
+			"stable: no installTuple record names the siblings of adapter 0.5.12, so its adapter floors cannot be verified",
+		]);
 	});
 });
