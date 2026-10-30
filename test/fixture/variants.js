@@ -27,6 +27,7 @@ export const POSTURE_EXPORT_PATH = process.platform === 'win32'
 
 export const FIXTURE_VARIANTS = {
 	cachebase: { out: 'build-cache-base', handler: null, base: '/foo' },
+	resumewire: { out: 'build-resume-wire', handler: './src/hooks.ws.resume-wire.js', websocket: { allowedOrigins: '*', upgradeRateLimit: 100 } },
 	relaycodecfailure: { out: 'build-relay-codec-failure', handler: './src/hooks.ws.relay-codec-failure.js', websocket: { allowedOrigins: '*', upgradeRateLimit: 100 } },
 	coalescedcap: { out: 'build-coalesced-cap', handler: './src/hooks.ws.coalesced-cap.js', websocket: { allowedOrigins: '*' } },
 	envelopenames: { out: 'build-envelope-names', handler: './src/hooks.ws.envelope-names.js', websocket: { allowedOrigins: '*', upgradeRateLimit: 1000 } },

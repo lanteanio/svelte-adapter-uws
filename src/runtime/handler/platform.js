@@ -506,6 +506,18 @@ export const platform = {
 			// form must not consume a seq, raise the recovery watermark or count
 			// as a publish.
 			const body = prepared !== null ? prepared.body : envelopePrefix(topic, event) + envelopeData(data);
+			// Sender exclusion: when set, this one local socket must never receive
+			// the frame. The single C++ app.publish fan-out cannot skip a socket,
+			// so an excluding publish always takes the per-subscriber walk (the
+			// walk already hands caps-less connections the identical JSON envelope).
+			const excludeWs = excludeOption || null;
+			// A stateless codec encodes once for every recipient, so it encodes
+			// here, before anything is stamped, recorded or held for a resuming
+			// client: a codec that throws leaves no seq, watermark or resume frame
+			// behind, as the batch lane's prepared entries do. Only a frame the walk
+			// will send binary needs it; the JSON fast path below never calls the codec.
+			const statelessEncodes = !wire.state && (excludeWs !== null || capCounts.has(wire.capability));
+			const payload = !statelessEncodes ? null : isRelay ? relayStatelessWirePayload(wire, event, data, topic) : prepared !== null && prepared.encoded ? prepared.payload : encodeStatelessWirePayload(wire, event, data);
 			if (!isRelay) counters.publishCountWindow++;
 			// The coercion stays on the READ side: it is what decides the number
 			// that reaches the wire, whatever the caller of the relay path passed.
@@ -561,12 +573,6 @@ export const platform = {
 			const relayCap = relayed && getWireCodec(wire.capability) ? wire.capability : undefined;
 			const relayEvent = relayCap !== undefined ? event : undefined;
 			const relayData = relayCap !== undefined ? data : undefined;
-
-			// Sender exclusion: when set, this one local socket must never receive
-			// the frame. The single C++ app.publish fan-out cannot skip a socket,
-			// so an excluding publish always takes the per-subscriber walk (the
-			// walk already hands caps-less connections the identical JSON envelope).
-			const excludeWs = excludeOption || null;
 
 			// JSON fast path: no live connection wants binary for this codec. Byte-
 			// and instruction-identical to platform.publish - a JSON-only deployment
@@ -696,13 +702,13 @@ export const platform = {
 				return true;
 			}
 
-			// Stateless codec: encode once, send many. A null payload (the codec
-			// declined this frame) falls through to the single C++ app.publish
-			// fan-out, instruction-identical to platform.publish. The codec payload
-			// is shared across recipients; only the tiny per-connection frame header
-			// (topic-id + seq) differs, memoized per distinct id so the common
-			// all-same-id case builds one frame and reuses it for every binary send.
-			const payload = isRelay ? relayStatelessWirePayload(wire, event, data, topic) : prepared !== null && prepared.encoded ? prepared.payload : encodeStatelessWirePayload(wire, event, data);
+			// Stateless codec: encode once (above, before the stamp), send many. A
+			// null payload (the codec declined this frame) falls through to the
+			// single C++ app.publish fan-out, instruction-identical to
+			// platform.publish. The codec payload is shared across recipients; only
+			// the tiny per-connection frame header (topic-id + seq) differs,
+			// memoized per distinct id so the common all-same-id case builds one
+			// frame and reuses it for every binary send.
 			if (payload == null) {
 				// The codec declined this frame: every recipient gets the JSON
 				// envelope, on the single fan-out or the excluding walk alike.

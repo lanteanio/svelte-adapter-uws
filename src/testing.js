@@ -1456,6 +1456,26 @@ export async function createTestServer(options = {}) {
 				}
 				// Serialized before the stamp, as production.
 				const body = prepared !== null ? prepared.body : envelopeBody(topic, event, data);
+				// Sender exclusion, mirroring handler.js: the single C++ app.publish
+				// fan-out cannot skip a socket, so an excluding publish always takes
+				// the per-subscriber walk.
+				const excludeWs = (options && options.excludeWs) || null;
+				// A stateless codec encodes before the stamp and the resume capture,
+				// as production: a throwing codec leaves nothing behind.
+				const statelessEncodes = !wire.state && (excludeWs !== null || capCountsT.has(wire.capability));
+				let payload = null;
+				if (statelessEncodes) {
+					if (isRelay) {
+						const relayReport = { failure: null, connections: null };
+						payload = encodeRelayWirePayloadT(wire, event, data, undefined, relayReport);
+						if (payload === RELAY_CODEC_FAILED_T) {
+							reportRelayCodecFailureT(wire, topic, relayReport);
+							payload = null;
+						}
+					} else {
+						payload = prepared !== null && prepared.encoded ? prepared.payload : encodeStatelessWirePayload(wire, event, data);
+					}
+				}
 				const seq = isRelay
 					? (typeof relaySeq === 'number' ? relaySeq : null)
 					: stampSeq(options, topicSeqs, topic, seqBoundT);
@@ -1475,10 +1495,6 @@ export async function createTestServer(options = {}) {
 					});
 				}
 				if (resumeBuffersT.size > 0) captureResumeFrameT(topic, seq, env);
-				// Sender exclusion, mirroring handler.js: the single C++ app.publish
-				// fan-out cannot skip a socket, so an excluding publish always takes
-				// the per-subscriber walk.
-				const excludeWs = (options && options.excludeWs) || null;
 				// JSON fast path: no capable client.
 				if (excludeWs === null && !capCountsT.has(wire.capability)) {
 					if (!isRelay) chargeEgressT(topic, egressTenant, 1, recipients, chargeableBytes(env, recipients));
@@ -1577,23 +1593,7 @@ export async function createTestServer(options = {}) {
 
 					return delivered;
 				}
-				// Stateless codec: encode once, send many.
-				let payload;
-				if (isRelay) {
-					const relayReport = { failure: null, connections: 0 };
-					payload = encodeRelayWirePayloadT(wire, event, data, undefined, relayReport);
-					if (payload === RELAY_CODEC_FAILED_T) {
-						for (const ws of wsConnections) {
-							let ud;
-							try { ud = ws.getUserData(); } catch { continue; }
-							if (ud[WS_SUBSCRIPTIONS]?.has(topic) && ud[WS_CAPS]?.has(wire.capability) && !wireStatePoisonedT(ud, wire.capability)) relayReport.connections++;
-						}
-						reportRelayCodecFailureT(wire, topic, relayReport);
-						payload = null;
-					}
-				} else {
-					payload = prepared !== null && prepared.encoded ? prepared.payload : encodeStatelessWirePayload(wire, event, data);
-				}
+				// Stateless codec: encoded once above, sent many.
 				if (payload == null) {
 					// Declined frame: every recipient gets the JSON envelope.
 					if (!isRelay) chargeEgressT(topic, egressTenant, 1, recipients, chargeableBytes(env, recipients));

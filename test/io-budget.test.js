@@ -602,7 +602,16 @@ const COPY_AUTHORITY_SYNTAX = Object.freeze({
 	// walk passes its count, the stateless path counts subscribers inside the
 	// thunk. The event message string is reworded. No frame byte is read,
 	// allocated or copied, and no copy primitive entered.
-	publishWire: '1ba8024116de62fea350afe8051bf4a6b0d2ba01fba8817e77802aa6abded5fd',
+	//
+	// Re-pinned for encode-before-stamp on stateless publishWire: the stateless
+	// payload (prepared, relayed or encodeStatelessWirePayload) is computed right
+	// after the body and before the publish counter, the seq stamp, the max-seen
+	// record and the resume capture, only when the frame will be sent binary; the
+	// sender-exclusion read moves up with it. The same payload reference reaches
+	// the walk, so no frame byte is read, allocated or copied, and no copy
+	// primitive entered. The two copy-authority mutation markers name the moved
+	// statement.
+	publishWire: '969cb0df95aaf54b4e8a733aa58927f83a25e81f3ba27b8fa7713d91c6786ad7',
 	deliverStatelessWireFanout: '98c4246e4bea446d1647f6bf0b13fb0e0cde521ac27dfe899eff42b884113afa',
 	dispatchIngressFrame: '31eb28387d69104c3c46a19a5b5ab934f678730e4d143121e62030d6704ddb19',
 	// Re-pinned for recipient delivery authorization: the default sender is the
@@ -2331,7 +2340,16 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// walk passes its count, the stateless path counts subscribers inside the
 	// thunk. The event message string is reworded. No frame byte is read,
 	// allocated or copied, and no copy primitive entered.
-	platform: '6c54fb3fd7ab58bda0c4fd8a7a80a0dffdb65849be7e62820ddef910bfe1cfc3',
+	//
+	// Re-pinned for encode-before-stamp on stateless publishWire: the stateless
+	// payload (prepared, relayed or encodeStatelessWirePayload) is computed right
+	// after the body and before the publish counter, the seq stamp, the max-seen
+	// record and the resume capture, only when the frame will be sent binary; the
+	// sender-exclusion read moves up with it. The same payload reference reaches
+	// the walk, so no frame byte is read, allocated or copied, and no copy
+	// primitive entered. The two copy-authority mutation markers name the moved
+	// statement.
+	platform: 'bf51c6d20411abde241caceb5a8597f6e4c79c1c17a8cdbd46574d34922354f7',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,
@@ -5942,7 +5960,7 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 		const decoy = `${PLATFORM_SOURCE}\nconst copyAuthorityDecoy = { publishWire() { return false; } };\n`;
 		expect(() => assertFanoutCopyAuthority(decoy, 'publishWire'))
 			.toThrow('I/O budget authority expected one publishWire, found 2');
-		const marker = '\t\tconst payload = isRelay ? relayStatelessWirePayload(wire, event, data, topic) : prepared !== null && prepared.encoded ? prepared.payload : encodeStatelessWirePayload(wire, event, data);';
+		const marker = '\t\tconst payload = !statelessEncodes ? null : isRelay ? relayStatelessWirePayload(wire, event, data, topic) : prepared !== null && prepared.encoded ? prepared.payload : encodeStatelessWirePayload(wire, event, data);';
 		for (const bypass of [
 			'payload.buffer.slice(payload.byteOffset, payload.byteOffset + payload.byteLength);',
 			'new DataView(payload.buffer.slice(payload.byteOffset, payload.byteOffset + payload.byteLength));',
@@ -6081,7 +6099,7 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 	});
 
 	it('allows caught non-binary values, suppressed throws, and constant tags', () => {
-		const platformMarker = '\t\tconst payload = isRelay ? relayStatelessWirePayload(wire, event, data, topic) : prepared !== null && prepared.encoded ? prepared.payload : encodeStatelessWirePayload(wire, event, data);';
+		const platformMarker = '\t\tconst payload = !statelessEncodes ? null : isRelay ? relayStatelessWirePayload(wire, event, data, topic) : prepared !== null && prepared.encoded ? prepared.payload : encodeStatelessWirePayload(wire, event, data);';
 		const platformClean = atMarker((EXTERNAL_CLONE_TAG + EXTERNAL_THUNK_CLONE_TAG + PLATFORM_SOURCE), platformMarker,
 			platformMarker + '\n' +
 			'\t\t{ const payload = 1; structuredClone(payload); }\n' +
