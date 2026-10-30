@@ -440,8 +440,10 @@ adapter series and no higher than its `adapter_version`; the untagged legacy
 row leaves them empty. The compatibility gate checks the current row against a
 workspace sibling checkout at that exact version, and
 `node scripts/check-compatibility.js --registry` checks every tagged row
-against the registry. Update a floor when the paired sibling release raises
-its peer range.
+against the registry. A floor changes only when the row is paired with a
+different sibling release. The published-baseline digest does not cover the
+floors, since they were added after that row was pinned; the registry check
+is what binds them.
 
 ## Install tuples
 

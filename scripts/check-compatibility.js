@@ -101,8 +101,9 @@ const TRAIN_FACT_FIELDS = [
 // A published baseline is pinned by a digest over the columns it was
 // published with. A column added later is a train fact, so a baseline row
 // that predates it is empty there and the pinned digest stays valid. The
-// adapter floors are left out too: a sibling patch release can raise its peer
-// floor after the adapter row was published, without changing that release.
+// adapter floors are left out too: they did not exist when the published row
+// was pinned, and --registry binds each one to the peer range of the exact
+// sibling release the row pairs with.
 const POST_BASELINE_FIELDS = new Set([
 	"sveltekit",
 	...ADAPTER_FLOOR_FIELDS.map(([field]) => field),
