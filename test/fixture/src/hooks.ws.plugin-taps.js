@@ -11,6 +11,8 @@ const cursor = createCursor({ throttle: 0, topicThrottle: 0, select: (userData) 
 registerPluginOwnedPrefix('__builtplug:');
 
 let next = 0;
+// platform.subscribe outcomes, readable from another socket after the caller closed.
+const subscribeOutcomes = [];
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 export function upgrade() {
@@ -35,6 +37,17 @@ export const { subscribe } = markSideEffectHooks({
 export function message(ws, ctx) {
 	const request = JSON.parse(Buffer.from(ctx.data).toString());
 	const reply = (event, data) => { try { ctx.platform.send(ws, 'rpc', event, { nonce: request.nonce, ...data }); } catch { /* closed */ } };
+	if (request.type === 'server-subscribe') {
+		ctx.platform.subscribe(ws, request.topic).then(
+			(value) => subscribeOutcomes.push({ topic: request.topic, resolved: value }),
+			(error) => subscribeOutcomes.push({ topic: request.topic, rejected: error.message })
+		);
+		return;
+	}
+	if (request.type === 'subscribe-outcomes') {
+		reply('outcomes', { outcomes: subscribeOutcomes });
+		return;
+	}
 	if (request.type === 'arm') {
 		ctx.platform.authorizeWireSubscribe('legacy');
 		reply('armed', {});

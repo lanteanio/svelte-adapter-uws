@@ -85,7 +85,10 @@ const SUBSCRIBE_DENIED_BRAND = Symbol.for('lantean.error.subscribe-denied.v1');
  */
 function brandedInstance(self, base, brand, value) {
 	if (self !== base) return Function.prototype[Symbol.hasInstance].call(self, value);
-	return value !== null && typeof value === 'object' && /** @type {any} */ (value)[brand] === true;
+	if (value === null || typeof value !== 'object' || /** @type {any} */ (value)[brand] !== true) return false;
+	// Only an actual error carries the brand meaningfully; the tag check holds
+	// across realms where an Error from another context fails instanceof Error.
+	return typeof Error.isError === 'function' ? Error.isError(value) : Object.prototype.toString.call(value) === '[object Error]';
 }
 
 /**

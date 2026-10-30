@@ -996,6 +996,9 @@ export function createSubscribe(presence, cursors) {
     }
   }, ['subscribe']).subscribe;
 }
+
+// src/hooks.ws.js, with the app's own presence and cursor trackers:
+// export const subscribe = createSubscribe(presence, cursors);
 ```
 
 #### Client usage

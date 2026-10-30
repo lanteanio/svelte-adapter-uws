@@ -4,6 +4,7 @@
 // a refused connection neither receives a room's cursors nor writes into it.
 
 import { afterEach, describe, expect, it } from 'vitest';
+import vm from 'node:vm';
 import { createCursor, SubscribeDeniedError, WsClosedError } from '../src/plugins/cursor/server.js';
 import { hasUWS, connectRealClient } from './helpers/real-runtime.js';
 import { bootViteDev } from './helpers/vite-dev.js';
@@ -30,6 +31,13 @@ function cursorHandler({ wrap = true } = {}) {
 						outcomes.push({ topic: request.topic, ok: false, name: error.name, reason: error.reason ?? null });
 						try { ctx.platform.send(ws, 'rpc', 'attach-failed', { nonce: request.nonce, name: error.name, code: error.code ?? null, reason: error.reason ?? null, operation: error.operation ?? null }); } catch { /* closed */ }
 					}
+				);
+				return;
+			}
+			if (request.type === 'server-subscribe') {
+				ctx.platform.subscribe(ws, request.topic).then(
+					(value) => outcomes.push({ topic: request.topic, resolved: value }),
+					(error) => outcomes.push({ topic: request.topic, rejected: error.message })
 				);
 				return;
 			}
@@ -164,6 +172,17 @@ for (const surface of surfaces) {
 			expect(tapFrames(alice, 'slow')).toEqual([]);
 		});
 
+		it('resolves platform.subscribe with null when the socket closes during the hook', async () => {
+			const handler = cursorHandler();
+			server = await surface.start(handler);
+			const alice = await connect();
+			alice.send({ type: 'server-subscribe', topic: 'slow' });
+			await sleep(50);
+			alice.close();
+			await expect.poll(() => handler.outcomes.length, { timeout: 3000 }).toBe(1);
+			expect(handler.outcomes[0]).toEqual({ topic: 'slow', resolved: null });
+		});
+
 		it('refuses an attach whose socket closed while it waited', async () => {
 			const handler = cursorHandler();
 			server = await surface.start(handler);
@@ -213,6 +232,12 @@ describe('cursor attach error classes', () => {
 		}
 		expect(new ForeignDenied()).toBeInstanceOf(SubscribeDeniedError);
 		expect(Object.assign(new Error('x'), { code: 'SUBSCRIBE_DENIED' })).not.toBeInstanceOf(SubscribeDeniedError);
+		// The brand alone, on something that is not an error, does not pass.
+		expect({ [Symbol.for('lantean.error.subscribe-denied.v1')]: true }).not.toBeInstanceOf(SubscribeDeniedError);
+		// An error from another realm carrying the brand does.
+		const foreign = vm.runInNewContext('const e = new Error("other realm"); e[brand] = true; e', { brand: Symbol.for('lantean.error.ws-closed.v1') });
+		expect(foreign instanceof Error).toBe(false);
+		expect(foreign).toBeInstanceOf(WsClosedError);
 		// A subclass keeps the ordinary prototype check.
 		class Narrower extends SubscribeDeniedError {}
 		expect(denied).not.toBeInstanceOf(Narrower);

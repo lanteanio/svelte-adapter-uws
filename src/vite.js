@@ -1651,7 +1651,9 @@ export default function uws(options = {}) {
 			}
 			if (exceedsSubscriptionCap({ held: subs.has(topic), size: subs.size, max: MAX_SUBSCRIPTIONS_PER_CONNECTION })) { settlePendingSubscribe(ud, topic, tokenS); return 'RATE_LIMITED'; }
 			if (!settlePendingSubscribe(ud, topic, tokenS, true)) return 'FORBIDDEN';
-			ws.subscribe(topic);
+			// The socket can close during the hook await. As in production, that
+			// is a counted abort with the success-shaped null, not a rejection.
+			try { ws.subscribe(topic); } catch { closedWsAbortsV++; return null; }
 			addLogicalSubscription(subs, topic);
 			return null;
 		},

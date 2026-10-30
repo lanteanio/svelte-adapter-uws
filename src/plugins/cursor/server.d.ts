@@ -233,8 +233,9 @@ export interface CursorOptions<UserData = unknown, UserInfo = unknown> {
  * landed. Nothing was subscribed or sent.
  *
  * Branded with `Symbol.for('lantean.error.ws-closed.v1')`: `instanceof`
- * answers by the brand, so it holds across module copies and for another
- * package's class that sets the same brand. `code` is the stable value to
+ * answers by the brand on an error (one from another realm included), so it
+ * holds across module copies and for another package's class that sets the
+ * same brand; a non-error object carrying the brand does not pass. `code` is the stable value to
  * branch on either way.
  */
 export class WsClosedError extends Error {

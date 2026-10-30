@@ -65,6 +65,16 @@ import { hasUWS, startRealRuntime, connectRealClient } from './helpers/real-runt
 		expect(await moved(bob, 'slow', 23, 200), 'the cancelled socket receives nothing').toBeNull();
 	});
 
+	it('resolves platform.subscribe with null when the socket closes during the hook', async () => {
+		const caller = await connect();
+		caller.send({ type: 'server-subscribe', topic: 'slow' });
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		caller.close();
+		await new Promise((resolve) => setTimeout(resolve, 600));
+		const reader = await connect();
+		expect((await rpc(reader, 'subscribe-outcomes', null)).data.outcomes).toEqual([{ topic: 'slow', resolved: null }]);
+	});
+
 	it('defers only the registered namespace and keeps the armed gate armed for the marked hook', async () => {
 		const client = await connect();
 		expect(await subscribe(client, '__builtplug:member')).toEqual({ type: 'subscribed', reason: undefined });
