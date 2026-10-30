@@ -390,7 +390,7 @@ describe('server bundle resolver', () => {
 			try {
 				symlinkSync(path.join(root, 'store', 'fx', name), path.join(root, 'node_modules', 'fx', name), 'file');
 			} catch (error) {
-				if (error.code !== 'EPERM') throw error;
+				if (error.code !== 'EPERM' || process.platform !== 'win32') throw error;
 				ctx.skip('creating a file symlink needs the symlink privilege on Windows (EPERM); the Linux CI job runs this case');
 			}
 		}
