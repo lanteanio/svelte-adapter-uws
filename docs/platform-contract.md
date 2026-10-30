@@ -25,6 +25,16 @@ identify its adapter.
   every missing, unreadable or wrong-kind member in deterministic name order.
   Error messages contain names and expected kinds, never platform values or
   getter exception text.
+- Both failures carry a stable `code`, exported as constants: a refused
+  declaration or options object throws `code: 'INVALID_PLATFORM_CONTRACT'`
+  before the platform is read; an incomplete platform throws
+  `code: 'PLATFORM_ACTIVATION_FAILED'` with `adapter`, `context` and a frozen
+  `failures` list of `{ member, problem: 'missing' | 'unreadable' |
+  'wrong-kind', expected }`. Branch on `code`, not on the message.
+- A member counts when the platform or an object it inherits from defines it;
+  `Object.prototype` and `Function.prototype` members never satisfy a
+  requirement. A declaration `definePlatformContract` returned is not
+  validated again, so activation checks cost a walk over the members only.
 
 `context: 'worker'` requires worker members. `context: 'connection'` also
 requires connection members. `requestId` is connection-scoped; it is absent on
@@ -35,14 +45,25 @@ runtime kinds, not nested object shape, method signatures or behavior.
 
 ## Activating and forwarding
 
-For a known uWS platform, pass `PLATFORM_CONTRACT`. For a test server, pass
+For a uWS platform - the built runtime or the Vite dev plugin, which serves
+the same members - pass `PLATFORM_CONTRACT`. For `createTestServer`, pass
 `TEST_PLATFORM_CONTRACT`. An alternate adapter supplies its own positive
 contract; consumers use that declaration without guessing from absent methods.
+A plugin or library that activates against whatever platform it is handed takes
+the contract from its caller and defaults to `PLATFORM_CONTRACT`; a test that
+runs it under `createTestServer` passes `TEST_PLATFORM_CONTRACT`, because the
+production contract requires the sampler subscriptions the test server lacks.
 A legacy caller can pass the authoritative contract explicitly even when its
-platform object carries no contract association. The reserved adapter names
-`svelte-adapter-uws` and `svelte-adapter-uws/testing` require their exact canonical
-member declarations; a reduced or changed declaration needs its own adapter
-name. A caller cannot weaken the uWS requirements while claiming that contract.
+platform object carries no contract association.
+
+The whole `svelte-adapter-uws` namespace of adapter names is reserved. Only its
+canonical contracts may use it, and they must carry exactly the member
+declarations this copy of the package generated; a reduced or changed
+declaration needs its own adapter name, so a caller cannot weaken the uWS
+requirements while claiming that contract. The check is per copy: when an
+application loads two copies of the adapter at different versions, a contract
+from one is refused by the other if their members differ. Activate a platform
+against the contract exported by the copy that serves it.
 
 ```js
 import { assertPlatformContract } from 'svelte-adapter-uws/platform-contract';

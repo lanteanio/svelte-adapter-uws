@@ -1,7 +1,7 @@
 // Generated from src/index.d.ts and src/testing.d.ts by scripts/generate-platform-contract.js.
 import type { PlatformContract, PlatformMemberRequirement } from './platform-contract-validation.js';
-export { definePlatformContract, assertPlatformContract } from './platform-contract-validation.js';
-export type { PlatformContract, PlatformMemberRequirement, PlatformValueKind } from './platform-contract-validation.js';
+export { definePlatformContract, assertPlatformContract, INVALID_PLATFORM_CONTRACT, PLATFORM_ACTIVATION_FAILED } from './platform-contract-validation.js';
+export type { PlatformContract, PlatformMemberRequirement, PlatformValueKind, PlatformActivationError, PlatformActivationFailure } from './platform-contract-validation.js';
 
 /**
  * All public Platform member names, including per-request and per-connection

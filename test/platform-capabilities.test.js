@@ -1,8 +1,9 @@
-import { readFileSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { afterEach, expect, it } from 'vitest';
-import { assertPlatformContract, definePlatformContract, PLATFORM_CONTRACT, TEST_PLATFORM_CONTRACT } from '../src/platform-contract.js';
+import { assertPlatformContract, definePlatformContract, INVALID_PLATFORM_CONTRACT, PLATFORM_ACTIVATION_FAILED, PLATFORM_CONTRACT, TEST_PLATFORM_CONTRACT } from '../src/platform-contract.js';
 import { createTestServer } from '../src/testing.js';
 import { connectRealClient } from './helpers/real-runtime.js';
 
@@ -134,3 +135,67 @@ console.log(JSON.stringify({ associated: wrapped.contract === contract, publishe
 `], { cwd: fileURLToPath(new URL('../', import.meta.url)), encoding: 'utf8' });
 	expect(JSON.parse(result)).toEqual({ associated: true, published: 2, context: { version: 2 }, cleared: null });
 });
+
+it('gives both failure kinds a stable code and the activation error its failures', () => {
+	let invalid;
+	try { definePlatformContract({ schemaVersion: 2, adapter: 'example', members: {} }); } catch (error) { invalid = error; }
+	expect(invalid).toBeInstanceOf(TypeError);
+	expect(invalid.code).toBe(INVALID_PLATFORM_CONTRACT);
+	let activation;
+	const contract = define({ b: { kind: 'function', context: 'worker' }, a: { kind: 'number', context: 'worker' }, c: { kind: 'string', context: 'worker' } });
+	try { assertPlatformContract({ b: 1, get a() { throw new Error('secret'); } }, contract, { context: 'worker' }); } catch (error) { activation = error; }
+	expect(activation).toBeInstanceOf(TypeError);
+	expect(activation).toMatchObject({ code: PLATFORM_ACTIVATION_FAILED, adapter: 'example-adapter', context: 'worker' });
+	expect(activation.failures).toEqual([
+		{ member: 'a', problem: 'unreadable', expected: 'number' },
+		{ member: 'b', problem: 'wrong-kind', expected: 'function' },
+		{ member: 'c', problem: 'missing', expected: 'string' }
+	]);
+	expect(Object.isFrozen(activation.failures) && Object.isFrozen(activation.failures[0])).toBe(true);
+	expect(JSON.stringify(activation.failures)).not.toContain('secret');
+});
+
+it('does not count Object.prototype members as platform capabilities', () => {
+	const contract = define({ toString: { kind: 'function', context: 'worker' }, hasOwnProperty: { kind: 'function', context: 'worker' } });
+	expect(() => assertPlatformContract({}, contract, { context: 'worker' })).toThrow('toString: missing function');
+	expect(() => assertPlatformContract(() => {}, define({ call: { kind: 'function', context: 'worker' } }), { context: 'worker' })).toThrow('call: missing function');
+	// An own or inherited non-built-in definition still counts.
+	const base = { toString() { return 'platform'; }, hasOwnProperty() { return true; } };
+	expect(() => assertPlatformContract(Object.create(base), contract, { context: 'worker' })).not.toThrow();
+});
+
+it('reserves the whole svelte-adapter-uws namespace and refuses malformed names', () => {
+	for (const adapter of ['svelte-adapter-uws/vite', 'svelte-adapter-uws/testing/extra', 'svelte-adapter-uws/', 'example//x', '/example', 'Example']) {
+		expect(() => definePlatformContract({ schemaVersion: 1, adapter, members: {} }), adapter).toThrow(/^Invalid platform contract:/);
+	}
+	for (const adapter of ['@scope/adapter', '@scope/adapter/testing', 'svelte-adapter-bunserve', 'svelte-adapter-uws-extensions']) {
+		expect(() => definePlatformContract({ schemaVersion: 1, adapter, members: {} }), adapter).not.toThrow();
+	}
+});
+
+it('returns an already defined declaration as is, without validating it again', () => {
+	expect(definePlatformContract(PLATFORM_CONTRACT)).toBe(PLATFORM_CONTRACT);
+	const own = define({ publish: { kind: 'function', context: 'worker' } });
+	expect(definePlatformContract(own)).toBe(own);
+	// A copy is not a declaration this module produced: it is validated afresh.
+	expect(definePlatformContract({ ...own })).not.toBe(own);
+});
+
+it('refuses to generate an optional Platform member as a required capability', () => {
+	const root = fileURLToPath(new URL('../', import.meta.url));
+	const temp = mkdtempSync(join(root, 'test', '.generate-'));
+	try {
+		cpSync(join(root, 'src'), join(temp, 'src'), { recursive: true });
+		mkdirSync(join(temp, 'scripts'));
+		cpSync(join(root, 'scripts', 'generate-platform-contract.js'), join(temp, 'scripts', 'generate-platform-contract.js'));
+		const declaration = readFileSync(join(temp, 'src', 'index.d.ts'), 'utf8');
+		const marker = 'export interface Platform {';
+		expect(declaration.split(marker)).toHaveLength(2);
+		writeFileSync(join(temp, 'src', 'index.d.ts'), declaration.replace(marker, marker + '\n\tmaybeLater?(): void;'));
+		const run = spawnSync(process.execPath, ['scripts/generate-platform-contract.js', '--check'], { cwd: temp, encoding: 'utf8' });
+		expect(run.status).not.toBe(0);
+		expect(run.stderr).toContain('Platform member maybeLater is optional; define its contract policy in the generator.');
+	} finally {
+		rmSync(temp, { recursive: true, force: true });
+	}
+}, 60000);

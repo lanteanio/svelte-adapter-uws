@@ -2,9 +2,24 @@ import { CANONICAL_PLATFORM_CONTRACTS } from './runtime/platform-contract-data.j
 
 const VALUE_KINDS = new Set(['function', 'object', 'string', 'number', 'boolean']);
 const CONTEXTS = new Set(['worker', 'connection']);
+// An npm package name, optionally followed by path segments: no empty, leading
+// or trailing segment, so `svelte-adapter-uws/` cannot pass for a new name.
+const ADAPTER_NAME = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*(?:\/[a-z0-9][a-z0-9._-]*)*$/;
+const RESERVED_NAMESPACE = 'svelte-adapter-uws';
+
+/** Stable `code` of a refused contract declaration. */
+export const INVALID_PLATFORM_CONTRACT = 'INVALID_PLATFORM_CONTRACT';
+/** Stable `code` of a platform that does not satisfy its contract. */
+export const PLATFORM_ACTIVATION_FAILED = 'PLATFORM_ACTIVATION_FAILED';
+
+// Declarations this module produced. They are deep-frozen data, so validating
+// one again would only repeat work on every activation.
+const defined = new WeakSet();
 
 function invalidContract(detail) {
-	throw new TypeError('Invalid platform contract: ' + detail);
+	const error = new TypeError('Invalid platform contract: ' + detail);
+	error.code = INVALID_PLATFORM_CONTRACT;
+	throw error;
 }
 
 function ownValues(value, label, keys) {
@@ -24,9 +39,10 @@ function ownValues(value, label, keys) {
 
 /** Validate and freeze an adapter's explicit positive capability declaration. */
 export function definePlatformContract(input) {
+	if (defined.has(input)) return input;
 	const contract = ownValues(input, 'contract', ['schemaVersion', 'adapter', 'members']);
 	if (contract.schemaVersion !== 1) invalidContract('schemaVersion must be 1.');
-	if (typeof contract.adapter !== 'string' || !/^[a-z0-9@][a-z0-9@/._-]{0,127}$/.test(contract.adapter)) {
+	if (typeof contract.adapter !== 'string' || contract.adapter.length > 128 || !ADAPTER_NAME.test(contract.adapter)) {
 		invalidContract('adapter must be a bounded package-style name.');
 	}
 	const source = ownValues(contract.members, 'members');
@@ -42,14 +58,34 @@ export function definePlatformContract(input) {
 		if (!CONTEXTS.has(requirement.context)) invalidContract('member ' + name + ' requires worker or connection context.');
 		members[name] = Object.freeze({ kind: requirement.kind, context: requirement.context });
 	}
-	if (Object.hasOwn(CANONICAL_PLATFORM_CONTRACTS, contract.adapter)) {
+	// The whole svelte-adapter-uws namespace is reserved: its canonical names
+	// carry exactly the declarations this copy generated, and no other name
+	// under it can be claimed by a caller.
+	const reserved = contract.adapter === RESERVED_NAMESPACE || contract.adapter.startsWith(RESERVED_NAMESPACE + '/');
+	if (reserved) {
+		if (!Object.hasOwn(CANONICAL_PLATFORM_CONTRACTS, contract.adapter)) {
+			invalidContract('adapter names under ' + RESERVED_NAMESPACE + ' are reserved for its own contracts.');
+		}
 		const canonical = CANONICAL_PLATFORM_CONTRACTS[contract.adapter].members;
 		const differences = [...new Set([...Object.keys(canonical), ...Object.keys(members)])].filter(name =>
 			!members[name] || !canonical[name] || members[name].kind !== canonical[name].kind || members[name].context !== canonical[name].context
 		).sort();
 		if (differences.length) invalidContract('reserved adapter ' + contract.adapter + ' requires canonical member declarations: ' + differences.join(', ') + '.');
 	}
-	return Object.freeze({ schemaVersion: 1, adapter: contract.adapter, members: Object.freeze(members) });
+	const result = Object.freeze({ schemaVersion: 1, adapter: contract.adapter, members: Object.freeze(members) });
+	defined.add(result);
+	return result;
+}
+
+// A member counts when the platform or an object it inherits from defines it,
+// short of the built-in prototypes: `toString` on a plain object is not a
+// platform capability.
+function definesMember(platform, name) {
+	for (let object = platform; object !== null; object = Object.getPrototypeOf(object)) {
+		if (object === Object.prototype || object === Function.prototype) return false;
+		if (Object.hasOwn(object, name)) return true;
+	}
+	return false;
 }
 
 /** Check top-level member kinds at activation without invoking platform methods. */
@@ -65,13 +101,13 @@ export function assertPlatformContract(platform, contract, options) {
 		if (requirement.context === 'connection' && settings.context === 'worker') continue;
 		let value;
 		try {
-			if (!readable || !(name in platform)) {
-				failures.push(name + ': missing ' + requirement.kind);
+			if (!readable || !definesMember(platform, name)) {
+				failures.push({ member: name, problem: 'missing', expected: requirement.kind });
 				continue;
 			}
 			value = Reflect.get(platform, name, platform);
 		} catch {
-			failures.push(name + ': unreadable; expected ' + requirement.kind);
+			failures.push({ member: name, problem: 'unreadable', expected: requirement.kind });
 			continue;
 		}
 		const actual = value === null ? 'null' : typeof value;
@@ -79,11 +115,20 @@ export function assertPlatformContract(platform, contract, options) {
 		// A function is an object: an interface-typed member such as a metrics
 		// registry may be implemented by a callable value.
 		if (!accepted.includes(actual) && !(actual === 'function' && accepted.includes('object'))) {
-			failures.push(name + ': expected ' + requirement.kind);
+			failures.push({ member: name, problem: 'wrong-kind', expected: requirement.kind });
 		}
 	}
 	if (failures.length) {
-		throw new TypeError('Platform activation failed for ' + declared.adapter + ' (' + settings.context + '): ' +
-			failures.join('; ') + '. Supply the complete platform or the explicit contract declared by its adapter.');
+		const text = failures.map((failure) => failure.member + ': ' +
+			(failure.problem === 'missing' ? 'missing ' + failure.expected
+				: failure.problem === 'unreadable' ? 'unreadable; expected ' + failure.expected
+					: 'expected ' + failure.expected));
+		const error = new TypeError('Platform activation failed for ' + declared.adapter + ' (' + settings.context + '): ' +
+			text.join('; ') + '. Supply the complete platform or the explicit contract declared by its adapter.');
+		error.code = PLATFORM_ACTIVATION_FAILED;
+		error.adapter = declared.adapter;
+		error.context = settings.context;
+		error.failures = Object.freeze(failures.map((failure) => Object.freeze(failure)));
+		throw error;
 	}
 }

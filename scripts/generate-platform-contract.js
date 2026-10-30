@@ -60,6 +60,9 @@ const connectionScoped = omittedNames(workerBase.typeArguments[1], 'TestPlatform
 const requirements = new Map();
 for (const member of interfaces[0].members) {
 	const name = member.name.text;
+	// An optional member is one an adapter may leave out; the contract has no
+	// spelling for that, so it must be decided here rather than generated as required.
+	if (member.questionToken) throw new Error('Platform member ' + name + ' is optional; define its contract policy in the generator.');
 	const kind = ts.isMethodSignature(member) ? 'function' : valueKind(checker.getTypeAtLocation(member));
 	const requirement = { kind, context: connectionScoped.has(name) ? 'connection' : 'worker' };
 	if (requirements.has(name) && JSON.stringify(requirements.get(name)) !== JSON.stringify(requirement)) {
@@ -85,7 +88,7 @@ const privateData = notice +
 	'const testing = ' + contractData('svelte-adapter-uws/testing', members.filter(member => !excluded.has(member))) + ';\n\n' +
 	'for (const contract of [production, testing]) {\n\tfor (const requirement of Object.values(contract.members)) Object.freeze(requirement);\n\tObject.freeze(contract.members);\n\tObject.freeze(contract);\n}\n\n' +
 	'export const CANONICAL_PLATFORM_CONTRACTS = Object.freeze({\n\t"svelte-adapter-uws": production,\n\t"svelte-adapter-uws/testing": testing\n});\n';
-const exports = "export { definePlatformContract, assertPlatformContract } from './platform-contract-validation.js';\n";
+const exports = "export { definePlatformContract, assertPlatformContract, INVALID_PLATFORM_CONTRACT, PLATFORM_ACTIVATION_FAILED } from './platform-contract-validation.js';\n";
 const outputs = new Map([
 	['src/runtime/platform-contract-data.js', privateData],
 	['src/platform-contract.js', notice + "import { definePlatformContract } from './platform-contract-validation.js';\nimport { CANONICAL_PLATFORM_CONTRACTS } from './runtime/platform-contract-data.js';\n" + exports + '\n' + documentation +
@@ -93,7 +96,7 @@ const outputs = new Map([
 		'/** Complete production platform requirements, including connection context. */\n' + 'export const PLATFORM_CONTRACT = definePlatformContract(CANONICAL_PLATFORM_CONTRACTS[\'svelte-adapter-uws\']);\n' + '\n' +
 		'/** Capabilities supplied by the in-process test server. */\n' + 'export const TEST_PLATFORM_CONTRACT = definePlatformContract(CANONICAL_PLATFORM_CONTRACTS[\'svelte-adapter-uws/testing\']);\n'],
 	['src/platform-contract.d.ts', notice + "import type { PlatformContract, PlatformMemberRequirement } from './platform-contract-validation.js';\n" + exports +
-		"export type { PlatformContract, PlatformMemberRequirement, PlatformValueKind } from './platform-contract-validation.js';\n\n" + documentation +
+		"export type { PlatformContract, PlatformMemberRequirement, PlatformValueKind, PlatformActivationError, PlatformActivationFailure } from './platform-contract-validation.js';\n\n" + documentation +
 		'export declare const PLATFORM_MEMBERS: readonly [\n' + entries + '\n];\n\n/** A public Platform member name. */\nexport type PlatformMember = typeof PLATFORM_MEMBERS[number];\n\n' +
 		'/** Complete production platform requirements, including connection context. */\nexport declare const PLATFORM_CONTRACT: PlatformContract & { readonly members: Readonly<Record<PlatformMember, PlatformMemberRequirement>> };\n\n' +
 		'/** Capabilities supplied by the in-process test server. */\nexport declare const TEST_PLATFORM_CONTRACT: PlatformContract & { readonly members: Readonly<Record<Exclude<PlatformMember, ' + [...excluded].sort().map(member => JSON.stringify(member)).join(' | ') + '>, PlatformMemberRequirement>> };\n']
