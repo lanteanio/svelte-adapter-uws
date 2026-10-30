@@ -13,7 +13,7 @@
 
 import { describe, it, expect } from 'vitest';
 import {
-	judge, selfCheckVerdict, quantile, retainedBytes, settleSteady, SETTLE_TREND_ROUNDS, SETTLE_BAND_BYTES, SETTLE_BAND_SHARE,
+	judge, selfCheckVerdict, quantile, retainedBytes, settleSteady, settleOutcome, SETTLE_TREND_ROUNDS, SETTLE_MAX_ROUNDS, SETTLE_BAND_BYTES, SETTLE_BAND_SHARE,
 	MIN_R_SQUARED, MAX_ERROR_RATE, MAX_P95_CREEP, RSS_TOLERANCE_BYTES, RSS_MIN_SLOPE_BYTES, MAX_RETAINED_GROWTH, RETAINED_TOLERANCE_BYTES
 } from '../scripts/leak-lane.js';
 import { detectGrowth, DEFAULT_MIN_SAMPLES } from '../src/runtime/leak-detect.js';
@@ -361,5 +361,26 @@ describe('the settle phase waits for no trend, not for small steps', () => {
 		expect(SETTLE_BAND_SHARE).toBe(0.01);
 		expect(settleSteady(offsets.map((mb) => (400 + mb) * MiB))).toBe(true);
 		expect(settleSteady(offsets.map((mb) => (100 + mb) * MiB))).toBe(false);
+	});
+
+	it('opens the window on a release that outlasts the round cap, and only on a release', () => {
+		const KiB = 1024;
+		const near = (step) => Array.from({ length: SETTLE_MAX_ROUNDS }, (_, i) => 120 * MiB + step(i));
+		/** The outcome after each round, as the lane's settle loop sees it. */
+		const outcomes = (series) => series.map((_, i) => settleOutcome(series.slice(0, i + 1)));
+		expect(SETTLE_MAX_ROUNDS).toBe(30);
+		// Inside the floor a release is steady at the first full window.
+		expect(outcomes(near((i) => -i * 16 * KiB))[SETTLE_TREND_ROUNDS - 1]).toBe('settled');
+		// Past the floor it waits for the cap, then opens annotated.
+		const release = outcomes(near((i) => -i * 64 * KiB));
+		expect(release.slice(0, -1).every((outcome) => outcome === null)).toBe(true);
+		expect(release.at(-1)).toBe('settled-by-release');
+		// A climb at the cap stays unsettled, and HEALTH says so.
+		const climb = outcomes(near((i) => i * 64 * KiB));
+		expect(climb.at(-1)).toBe('unsettled');
+		expect(judge({ ...HEALTHY, settled: climb.at(-1) !== 'unsettled' }).health.join(' ')).toContain('never settled');
+		expect(judge({ ...HEALTHY, settled: release.at(-1) !== 'unsettled' }).health).toEqual([]);
+		// So does a sawtooth that never steadies within the band, at the cap.
+		expect(settleOutcome(near((i) => (i % 2 ? 6 : -6) * MiB))).toBe('unsettled');
 	});
 });

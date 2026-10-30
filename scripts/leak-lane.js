@@ -63,13 +63,14 @@ import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import {
 	MAX_ERROR_RATE, WARMUP_MS, RESETTLE_MS, COOLDOWN_MS, SETTLED_PROBE_ROUNDS,
-	SETTLED_PROBE_TOLERANCE, quantile, retainedBytes, judge, selfCheckVerdict, settleSteady, LEAK_LANE_THRESHOLDS
+	SETTLED_PROBE_TOLERANCE, SETTLE_MAX_ROUNDS, quantile, retainedBytes, judge, selfCheckVerdict, settleOutcome,
+	LEAK_LANE_THRESHOLDS
 } from '../src/runtime/leak-lane-rules.js';
 export {
 	MIN_R_SQUARED, MAX_ERROR_RATE, MAX_P95_CREEP, RSS_TOLERANCE_BYTES, RSS_MIN_SLOPE_BYTES,
 	MAX_RETAINED_GROWTH, RETAINED_TOLERANCE_BYTES, WARMUP_MS, RESETTLE_MS, COOLDOWN_MS,
 	SETTLED_PROBE_ROUNDS, SETTLED_PROBE_TOLERANCE, SETTLE_TREND_ROUNDS, SETTLE_BAND_BYTES, SETTLE_BAND_SHARE,
-	quantile, retainedBytes, judge, selfCheckVerdict, settleSteady, LEAK_LANE_THRESHOLDS
+	SETTLE_MAX_ROUNDS, quantile, retainedBytes, judge, selfCheckVerdict, settleSteady, settleOutcome, LEAK_LANE_THRESHOLDS
 } from '../src/runtime/leak-lane-rules.js';
 import { buildFixtureOnce } from '../test/helpers/fixture-build.js';
 import { FIXTURE_VARIANTS } from '../test/fixture/variants.js';
@@ -410,17 +411,18 @@ async function runScenario(name, { minutes }) {
 		// instant the climb begins, and the window opens on the most
 		// leak-shaped stretch a healthy process ever produces. Stability here
 		// means no trend across a run of rounds, not one round that failed to
-		// fall - see settleSteady below.
+		// fall - see settleOutcome below.
 		//
 		// The collection is also the retention gate's baseline: forced until two
 		// readings agree. No cooldown before it, unlike the final reading - the
 		// cooldown exists for the connections gate, which reads only the final.
 		const baseline = await settledProbe(port, probeAgent);
 		nextIndex =(await driveAtRate({ ms: RESETTLE_MS, ratePerSecond, drive, startIndex: nextIndex })).nextIndex;
-		let settled = false;
+		/** @type {'settled' | 'settled-by-release' | 'unsettled' | null} */
+		let outcome = null;
 		/** Every settle reading, kept in the record: a false alarm is unarguable with them and guesswork without. */
 		const settleReadings = [];
-		for (let round = 0; round < 30; round++) {
+		while (outcome === null) {
 			nextIndex = (await driveAtRate({ ms: 4000, ratePerSecond, drive, startIndex: nextIndex })).nextIndex;
 			const { rss } = await probe(port, 'mem', probeAgent);
 			settleReadings.push(rss);
@@ -429,8 +431,12 @@ async function runScenario(name, { minutes }) {
 			// jumps, so the window never opens just before the next step, and a
 			// trend rather than adjacent deltas, so collections that drop more
 			// than the band every few rounds do not read as never settling.
-			if (settleSteady(settleReadings)) { settled = true; break; }
+			// At the round cap a process still releasing memory opens the window
+			// annotated settled-by-release (see settleOutcome for the masking
+			// risk that carries); a climb stays unsettled.
+			outcome = settleOutcome(settleReadings);
 		}
+		const settled = outcome !== 'unsettled';
 
 		// WINDOW. Sample every 2s while the same workload continues.
 		/** @type {number[]} */
@@ -482,7 +488,7 @@ async function runScenario(name, { minutes }) {
 		return {
 			scenario: name, port, ratePerSecond, minutes,
 			requests, errors, baselineP95, windowP95: quantile(latencies, 0.95),
-			rss, settled, settleReadings, warmRequests: warm.requests, warmErrors: warm.errors,
+			rss, settled, settleOutcome: outcome, settleReadings, warmRequests: warm.requests, warmErrors: warm.errors,
 			achievedRatePerSecond: achieved.length > 0 ? achieved.reduce((a, b) => a + b, 0) / achieved.length : 0,
 			settledRounds: { baseline: baseline.rounds, final: final.rounds },
 			connectionsAfter: final.connections,
@@ -559,7 +565,8 @@ async function main() {
 		if (record.settleReadings) {
 			console.log(`[leak-lane] ${name}: settle MiB before the window opened: ` +
 				record.settleReadings.map((b) => (b / 1048576).toFixed(0)).join(' ') +
-				(record.settled ? '' : ' (NEVER STEADY)'));
+				(record.settleOutcome === 'settled-by-release' ? ' (settled-by-release: still releasing at round ' + SETTLE_MAX_ROUNDS + ')'
+					: record.settled ? '' : ' (NEVER STEADY)'));
 		}
 
 		if (name === 'selfcheck') {

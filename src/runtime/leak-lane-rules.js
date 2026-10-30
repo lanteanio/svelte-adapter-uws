@@ -33,6 +33,8 @@ export const SETTLE_TREND_ROUNDS = 8;
 /** Trend across the settle window that still counts as not moving: the larger of these. */
 export const SETTLE_BAND_BYTES = 2 * 1024 * 1024;
 export const SETTLE_BAND_SHARE = 0.01;
+/** Settle rounds before the settle phase ends whatever the readings do. */
+export const SETTLE_MAX_ROUNDS = 30;
 
 /**
  * Whether the resident set has stopped trending: the trailing
@@ -60,6 +62,30 @@ export function settleSteady(readings) {
 	const mean = window.reduce((sum, value) => sum + value, 0) / window.length;
 	const band = Math.max(SETTLE_BAND_BYTES, mean * SETTLE_BAND_SHARE);
 	return Math.abs(rise) <= band && (rSquared < MIN_R_SQUARED || Math.abs(rise) <= RSS_MIN_SLOPE_BYTES);
+}
+
+/**
+ * How the settle phase stands after these readings: 'settled' once
+ * settleSteady holds, null while rounds remain, and at the SETTLE_MAX_ROUNDS
+ * cap 'settled-by-release' when the trailing fit is a release (a fitted fall
+ * beyond RSS_MIN_SLOPE_BYTES) or 'unsettled' otherwise.
+ *
+ * A release beyond the floor is not steady while rounds remain. At the cap it
+ * opens the window anyway, annotated, and the unchanged growth verdict judges
+ * it: a process still handing memory back is not a reason to fail HEALTH. A
+ * climb at the cap stays unsettled. The cost is a masking risk: a leak smaller
+ * than a release that lasts the whole window is hidden for that run; a longer
+ * run, once the release ends, sees it.
+ *
+ * @param {number[]} readings every settle reading so far, oldest first
+ * @returns {'settled' | 'settled-by-release' | 'unsettled' | null}
+ */
+export function settleOutcome(readings) {
+	if (settleSteady(readings)) return 'settled';
+	if (readings.length < SETTLE_MAX_ROUNDS) return null;
+	const window = readings.slice(-SETTLE_TREND_ROUNDS);
+	const { slope } = detectGrowth(window, { warmup: 0, minSamples: SETTLE_TREND_ROUNDS });
+	return slope * (window.length - 1) < -RSS_MIN_SLOPE_BYTES ? 'settled-by-release' : 'unsettled';
 }
 
 /**
