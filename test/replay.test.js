@@ -655,4 +655,63 @@ describe('replay plugin - server', () => {
 			expect(mockPlatform.sent[1].data).toEqual({ reqId: 8 });
 		});
 	});
+
+	describe('read', () => {
+		const data = (r) => r.events.map((m) => m.data);
+
+		it('answers a current-generation cursor with the run, the counter and the generation, complete', () => {
+			for (const d of ['a', 'b', 'c']) replay.publish(mockPlatform, 'chat', 'e', d);
+			const epoch = replay.currentEpoch('chat');
+			const r = replay.read('chat', 1, epoch);
+			expect(data(r)).toEqual(['b', 'c']);
+			expect(r).toMatchObject({ seq: 3, epoch, complete: true });
+			expect(replay.read('chat', 3, epoch)).toEqual({ events: [], seq: 3, epoch, complete: true });
+			expect(replay.read('chat', 0, epoch).complete).toBe(true);
+		});
+
+		it('is complete for an empty topic read at seq 0 in its generation', () => {
+			const epoch = replay.currentEpoch('empty');
+			expect(replay.read('empty', 0, epoch)).toEqual({ events: [], seq: 0, epoch, complete: true });
+		});
+
+		it('is incomplete without an epoch, still returning the buffered run', () => {
+			for (const d of ['a', 'b']) replay.publish(mockPlatform, 'chat', 'e', d);
+			const r = replay.read('chat', 1);
+			expect(data(r)).toEqual(['b']);
+			expect(r.complete).toBe(false);
+			expect(r.epoch).toBe(replay.currentEpoch('chat'));
+		});
+
+		it('is incomplete and empty for a cursor from another generation', () => {
+			for (const d of ['a', 'b', 'c']) replay.publish(mockPlatform, 'chat', 'e', d);
+			const stale = replay.currentEpoch('chat');
+			replay.clearTopic('chat');
+			for (const d of ['x', 'y', 'z']) replay.publish(mockPlatform, 'chat', 'e', d);
+			expect(replay.read('chat', 1, stale)).toEqual({ events: [], seq: 3, epoch: replay.currentEpoch('chat'), complete: false });
+		});
+
+		it('is incomplete and empty for a cursor past the counter, where since() answers an empty run', () => {
+			for (const d of ['a', 'b']) replay.publish(mockPlatform, 'chat', 'e', d);
+			const epoch = replay.currentEpoch('chat');
+			expect(replay.since('chat', 5)).toEqual([]);
+			expect(replay.read('chat', 5, epoch)).toEqual({ events: [], seq: 2, epoch, complete: false });
+		});
+
+		it('is incomplete when the ring buffer no longer holds the message after the cursor', () => {
+			for (let i = 1; i <= 8; i++) replay.publish(mockPlatform, 'chat', 'e', i);
+			const epoch = replay.currentEpoch('chat');
+			const r = replay.read('chat', 2, epoch);
+			expect(data(r)).toEqual([4, 5, 6, 7, 8]);
+			expect(r.complete).toBe(false);
+			expect(replay.read('chat', 3, epoch).complete).toBe(true);
+		});
+
+		it('is incomplete and empty for a malformed cursor', () => {
+			replay.publish(mockPlatform, 'chat', 'e', 1);
+			const epoch = replay.currentEpoch('chat');
+			for (const bad of [-1, 1.5, NaN, '0', null, undefined]) {
+				expect(replay.read('chat', /** @type {any} */ (bad), epoch)).toEqual({ events: [], seq: 1, epoch, complete: false });
+			}
+		});
+	});
 });

@@ -45,6 +45,14 @@ const TOPIC_PREFIX = '__replay:';
  */
 
 /**
+ * @typedef {Object} ReplayRead
+ * @property {BufferedMessage[]} events - Buffered messages after the cursor, oldest first
+ * @property {number} seq - The topic's current sequence number
+ * @property {number} epoch - The topic's current generation
+ * @property {boolean} complete - True only when `events` is every message after the cursor
+ */
+
+/**
  * @typedef {Object} ReplayBuffer
  * @property {(platform: import('../../index.js').Platform, topic: string, event: string, data?: unknown) => boolean} publish -
  *   Publish a message through the buffer. Stores it with a sequence number, then
@@ -65,6 +73,9 @@ const TOPIC_PREFIX = '__replay:';
  *   Get all buffered messages for a topic after a given sequence number.
  *   Returns an empty array if the sequence is current or the topic has no buffer.
  *   With `epoch`, returns null when it is not the topic's current generation.
+ * @property {(topic: string, sinceSeq: number, epoch?: number) => ReplayRead} read -
+ *   Read the run after a cursor together with the topic's current seq and
+ *   generation, and whether that run is the complete recovery of the cursor.
  * @property {(ws: any, topic: string, sinceSeq: number, platform: import('../../index.js').Platform, reqId?: number | string, epoch?: number) => void} replay -
  *   Send buffered messages to a single connection. Call this when a client
  *   subscribes with a sequence number to fill the gap. Sends each missed
@@ -343,6 +354,25 @@ export function createReplay(options = {}) {
 			if (epoch !== undefined && epoch !== null && epoch !== (state ? state.epoch : vacantEpoch)) return null;
 			if (!state) return [];
 			return readSince(state, since);
+		},
+
+		read(topic, sinceSeq, epoch) {
+			touchTopic(topic);
+			const state = topics.get(topic);
+			const seq = state ? state.seq : 0;
+			const current = state ? state.epoch : vacantEpoch;
+			// Every early answer is incomplete: a malformed cursor, one from
+			// another generation, or one past the counter cannot be continued,
+			// and the caller recovers from the source of truth instead.
+			if (!Number.isInteger(sinceSeq) || sinceSeq < 0 || sinceSeq > seq) return { events: [], seq, epoch: current, complete: false };
+			if (epoch !== undefined && epoch !== null && epoch !== current) return { events: [], seq, epoch: current, complete: false };
+			const events = state ? readSince(state, sinceSeq) : [];
+			// A cursor without a generation cannot prove which sequence it was
+			// read in, so its run is never complete. With one, the run is
+			// complete when the buffer still holds the message after it.
+			let complete = epoch !== undefined && epoch !== null;
+			if (complete && sinceSeq < seq) complete = state.len > 0 && state.buf[state.start].seq <= sinceSeq + 1;
+			return { events, seq, epoch: current, complete };
 		},
 
 		replay(ws, topic, sinceSeq, platform, reqId, epoch) {

@@ -27,6 +27,16 @@ async function waitFor(predicate, label, ms = 5000) {
 			handler: {
 				message(ws, { data, platform }) {
 					const msg = JSON.parse(Buffer.from(data).toString());
+					if (msg.type === 'stream-resume') {
+						// A stream resume the way an RPC layer answers one: the
+						// buffered run when it is a complete recovery of the
+						// client's cursor, else the authoritative snapshot.
+						const r = replay.read(msg.topic, msg.seq, msg.epoch);
+						platform.send(ws, 'stream', 'resumed', r.complete
+							? { events: r.events.map((m) => m.data), seq: r.seq, epoch: r.epoch }
+							: { snapshot: 'from-source', seq: r.seq, epoch: r.epoch });
+						return;
+					}
 					if (msg.type !== 'replay' || !ws.isSubscribed(msg.topic)) return;
 					replay.replay(ws, msg.topic, msg.since, platform, msg.reqId, msg.epoch);
 				},
@@ -102,6 +112,40 @@ async function waitFor(predicate, label, ms = 5000) {
 		await pause(50);
 		stop();
 		expect(seen).toEqual(['b', 'c']);
+	});
+
+	it('answers a stream resume with the run only when it is a complete recovery', async () => {
+		connection = client.connect({ url: test.wsUrl, reconnectInterval: 50 });
+		const answers = [];
+		connection.on('stream').subscribe((e) => { if (e) answers.push(e.data); });
+		await waitFor(() => test.platform.subscribers('stream') === 1, 'subscribed');
+		const ask = async (topic, seq, epoch) => {
+			const before = answers.length;
+			connection.send({ type: 'stream-resume', topic, seq, epoch });
+			await waitFor(() => answers.length > before, 'stream answer');
+			return answers[answers.length - 1];
+		};
+		const small = createReplay({ size: 3 });
+		const original = replay.read;
+		replay.read = small.read;
+		try {
+			for (const d of [1, 2, 3, 4, 5]) small.publish(test.platform, 'feed', 'e', d);
+			const epoch = small.currentEpoch('feed');
+			expect(await ask('feed', 2, epoch)).toEqual({ events: [3, 4, 5], seq: 5, epoch });
+			expect(await ask('feed', 5, epoch)).toEqual({ events: [], seq: 5, epoch });
+			// The buffer dropped seq 2: only a reload recovers a cursor at 1.
+			expect(await ask('feed', 1, epoch)).toEqual({ snapshot: 'from-source', seq: 5, epoch });
+			// The sequence restarted below the cursor: a plain since() answers an
+			// empty run here, which a caller would take for "nothing missed".
+			small.clearTopic('feed');
+			small.publish(test.platform, 'feed', 'e', 'restarted');
+			const next = small.currentEpoch('feed');
+			expect(small.since('feed', 5)).toEqual([]);
+			expect(await ask('feed', 5, epoch)).toEqual({ snapshot: 'from-source', seq: 1, epoch: next });
+			expect(await ask('feed', 5)).toEqual({ snapshot: 'from-source', seq: 1, epoch: next });
+		} finally {
+			replay.read = original;
+		}
 	});
 
 	it('cold-rehydrates a resumed topic whose replay sequence restarted while the page was away', async () => {

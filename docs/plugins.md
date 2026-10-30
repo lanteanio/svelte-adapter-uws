@@ -214,6 +214,7 @@ replay.currentEpoch(topic); // generation of the topic's sequence
 replay.cachedEpoch(topic); // the same, synchronous on every backend
 replay.since(topic, seq); // buffered messages after seq
 replay.since(topic, seq, epoch); // the same, or null when epoch is stale
+replay.read(topic, seq, epoch); // { events, seq, epoch, complete } in one read
 replay.replay(ws, topic, sinceSeq, platform, reqId, epoch); // send missed messages to one client
 replay.clear(); // reset everything
 replay.clearTopic(topic); // reset one topic
@@ -226,6 +227,8 @@ Sequence numbers alone cannot tell a restarted sequence from the old one. When a
 - `onReplay(topic, { since, epoch })` sends the epoch with every replay request, and `replay.replay(..., reqId, epoch)` answers a stale one with no messages and a truncated end marker, which the store surfaces as a `truncated` event.
 - `since(topic, seq, epoch)` returns `null` for a stale epoch, so a caller that gap-fills its own protocol from it falls back to a full reload.
 - Without an epoch, both behave exactly as before.
+
+A caller that gap-fills its own protocol should use `read(topic, seq, epoch)` instead of `since()`: it returns `{ events, seq, epoch, complete }` from one read, and `complete` is true only when `events` is every message after the cursor in the cursor's generation. Apply the events and hand back `(seq, epoch)` when it is; otherwise reload from the source of truth. An empty `since()` result does not mean nothing was missed - the cursor may be past a restarted counter, or the buffer may have dropped the next message - so `complete` is false for a missing or stale epoch, a malformed cursor or one past `seq` (all with no events), and for a buffer that no longer holds the message after the cursor (with what is left).
 
 A restart also mints the topic a fresh `platform.topicEpoch(topic)`, so a `resume` hook that compares the client's `lastSeenEpochs` (see [Detecting a reset seq space](../README.md#detecting-a-reset-seq-space-per-topic-epoch)) cold-rehydrates that topic instead of gap-filling from the new sequence.
 

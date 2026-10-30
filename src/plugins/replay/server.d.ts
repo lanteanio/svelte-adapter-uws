@@ -29,6 +29,18 @@ export interface BufferedMessage {
 	data: unknown;
 }
 
+/** The answer of `ReplayBuffer.read()`. */
+export interface ReplayRead {
+	/** Buffered messages after the cursor, oldest first. */
+	events: BufferedMessage[];
+	/** The topic's current sequence number. */
+	seq: number;
+	/** The topic's current generation, as `currentEpoch()` reports it. */
+	epoch: number;
+	/** True only when `events` is every message after the cursor, in the cursor's generation. */
+	complete: boolean;
+}
+
 export interface ReplayBuffer {
 	/**
 	 * Publish a message through the buffer. Stores it with a sequence number,
@@ -104,6 +116,35 @@ export interface ReplayBuffer {
 	 */
 	since(topic: string, since: number): BufferedMessage[];
 	since(topic: string, since: number, epoch: number | undefined): BufferedMessage[] | null;
+
+	/**
+	 * Read the run after a cursor `(sinceSeq, epoch)` in one step, with the
+	 * topic's current `seq` and `epoch` and whether `events` is the complete
+	 * recovery of that cursor. Use it wherever a caller gap-fills its own
+	 * protocol and must fall back to a full reload otherwise: apply `events`
+	 * and hand the client `(seq, epoch)` only when `complete` is true.
+	 *
+	 * `complete` is false when:
+	 * - `epoch` is absent: a cursor without its generation cannot prove which
+	 *   sequence it was read in (`events` still holds the buffered run);
+	 * - `epoch` is not the topic's current generation (`events` is empty);
+	 * - `sinceSeq` is not a non-negative integer, or is past `seq` (`events`
+	 *   is empty);
+	 * - the buffer no longer holds the message after `sinceSeq` (`events`
+	 *   holds what is left).
+	 *
+	 * A current cursor (`sinceSeq === seq`, matching epoch) is complete with
+	 * no events. Backends that read a remote store answer asynchronously
+	 * with the same shape, read atomically.
+	 *
+	 * @example
+	 * ```js
+	 * const { events, seq, epoch, complete } = replay.read(topic, cursor.seq, cursor.epoch);
+	 * if (complete) return { events, seq, epoch };
+	 * return { snapshot: await loadFromDb(), seq, epoch };
+	 * ```
+	 */
+	read(topic: string, sinceSeq: number, epoch?: number): ReplayRead;
 
 	/**
 	 * Send buffered messages to a single connection to fill the SSR gap.
