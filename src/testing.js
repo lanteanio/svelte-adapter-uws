@@ -29,6 +29,7 @@ import { createMessageAdmission, messageOverloadedFrame, runAdmittedMessageHook,
 import { runUnsubscribeHook } from './runtime/utils/unsubscribe-hook.js';
 import { runOpenHook, runDrainHook, runCloseHook } from './runtime/utils/hook-boundary.js';
 import { guardCloseFrames, closeFrameReason } from './runtime/utils/close-frame.js';
+import { guardTextFrames } from './runtime/utils/text-frame.js';
 import { createConnectionPermitCarrier } from './runtime/utils/connection-permit.js';
 import { installAttribution } from './runtime/utils/attribution.js';
 import { normalizeEgressOptions, createEgressAccount, excludedRecipient, binaryFrameChargeBytes, envelopeWireBytes, markAdmitted, admittedByBatch } from './runtime/utils/egress-account.js';
@@ -3371,6 +3372,7 @@ export async function createTestServer(options = {}) {
 			// The same close rule as production, installed before anything can
 			// close this socket.
 			guardCloseFrames(ws);
+			guardTextFrames(ws);
 			const userData = ws.getUserData();
 			// Same reason as the production handler: claim the slots as own
 			// properties before anything writes one, so an accessor on the

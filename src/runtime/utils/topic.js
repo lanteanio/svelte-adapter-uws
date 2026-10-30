@@ -4,7 +4,9 @@
  * Topics and events are developer-defined identifiers, so a quote,
  * backslash, or control character is always a bug. We throw rather than
  * silently escape, so the bug surfaces at the publish site instead of
- * producing malformed JSON on the wire.
+ * producing malformed JSON on the wire. An unpaired surrogate is refused for
+ * the same reason: spliced raw into a text frame it is not UTF-8, and a peer
+ * fails the connection on it.
  *
  * @param {string} s
  * @returns {string} JSON-quoted string, e.g. '"chat"'
@@ -17,6 +19,16 @@ export function esc(s) {
 			throw new Error(
 				`Topic/event name contains invalid character at index ${i}: '${s}'. ` +
 				'Names must not contain quotes, backslashes, or control characters.'
+			);
+		}
+		if (c >= 0xd800 && c <= 0xdfff) {
+			if (c <= 0xdbff && i + 1 < s.length) {
+				const next = s.charCodeAt(i + 1);
+				if (next >= 0xdc00 && next <= 0xdfff) { i++; continue; }
+			}
+			throw new Error(
+				`Topic/event name contains an unpaired surrogate at index ${i}. ` +
+				'Names must be well-formed Unicode.'
 			);
 		}
 	}

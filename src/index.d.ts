@@ -3532,8 +3532,9 @@ export interface Platform {
 	 * A send made from inside `toJSON` queues without recursively flushing.
 	 * A newer value for the current key replaces it before its frame is sent.
 	 *
-	 * Topic and event names containing quotes, backslashes or control
-	 * characters throw before queueing, leaving any pending value unchanged.
+	 * Topic and event names containing quotes, backslashes, control
+	 * characters or an unpaired surrogate throw before queueing, leaving any
+	 * pending value unchanged.
 	 *
 	 * The flush attempts immediately and again on every uWS drain event.
 	 * On backpressure or drop from the underlying socket, pumping stops

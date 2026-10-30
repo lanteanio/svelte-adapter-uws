@@ -134,6 +134,25 @@ export const contract = definePlatformContract({
 });
 ```
 
+## Text frames
+
+A text frame is UTF-8 on the wire, and a peer fails the connection on one that
+is not (RFC 6455 section 8.1), so such a frame never delivers a message. Every
+adapter in the family applies the same three rules, on the production handler,
+`createTestServer` and Vite dev alike:
+
+1. A string sent as text goes out well-formed: each unpaired surrogate becomes
+   U+FFFD before the bytes reach the socket. This covers the application's raw
+   `ws.send(string, false)` and `ws.publish(topic, string, false)`. Platform
+   envelopes are JSON, which escapes a lone surrogate in data, so they are
+   well-formed already.
+2. Bytes sent as text (`ws.send(bytes, false)`, `ws.publish(topic, bytes,
+   false)`) must be valid UTF-8; otherwise the call throws a `TypeError` and
+   nothing is sent. Binary frames carry any bytes.
+3. A topic or event name containing an unpaired surrogate is invalid: platform
+   calls refuse it like any other invalid name, a client-named topic is refused
+   as `INVALID_TOPIC`, and a raw `ws.publish` throws a `TypeError`.
+
 Extensions and realtime consumers import the same `PlatformContract` type and
 validation function. Adapter-specific absences such as batch or request/reply
 methods remain absent when its positive declaration omits them. Plugin-added

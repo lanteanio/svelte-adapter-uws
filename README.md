@@ -1385,7 +1385,7 @@ Available in server hooks, load functions, form actions, API routes, and WebSock
 
 Send a message to all WebSocket clients subscribed to a topic.
 
-Topic and event names must be primitive strings: other values throw `TypeError` without coercion, including when an equivalent string is already cached. Quotes, backslashes, and control characters throw `Error` before an envelope is written. This prevents JSON injection when names are built from dynamic values like user IDs (`platform.publish(\`user:\${id}\`, ...)`).
+Topic and event names must be primitive strings: other values throw `TypeError` without coercion, including when an equivalent string is already cached. Quotes, backslashes, control characters and unpaired surrogates throw `Error` before an envelope is written. An application's raw `ws.send` and `ws.publish` follow the [text-frame rules](docs/platform-contract.md#text-frames): a string goes out with U+FFFD for each unpaired surrogate, and bytes sent as text must be valid UTF-8 or the call throws `TypeError`. This prevents JSON injection when names are built from dynamic values like user IDs (`platform.publish(\`user:\${id}\`, ...)`).
 
 In cluster mode, the message is automatically relayed to all other workers. Pass `{ relay: false }` to skip the relay when the message originates from an external pub/sub source (Redis, Postgres LISTEN/NOTIFY, etc.) that already delivers to every process:
 

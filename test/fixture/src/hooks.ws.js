@@ -151,6 +151,36 @@ export function message(ws, ctx) {
 	if (cursors.hooks.message(ws, ctx)) return;
 	const { data, platform } = ctx;
 	const msg = JSON.parse(Buffer.from(data).toString());
+	if (msg?.type === 'name-probe') {
+		// Topic and event names with an unpaired surrogate are refused; one in
+		// data is escaped by JSON and stays a valid text frame.
+		const outcome = (fn) => { try { fn(); return 'sent'; } catch (error) { return error.constructor.name; } };
+		platform.send(ws, 'probe', 'names', {
+			topic: outcome(() => platform.publish('n' + String.fromCharCode(0xd800), 'e', 1)),
+			event: outcome(() => platform.publish('n', String.fromCharCode(0xdfff), 1)),
+			pair: outcome(() => platform.publish('n' + String.fromCodePoint(0x1f600), 'e', 1)),
+			data: outcome(() => platform.send(ws, 'probe', 'lone-data', String.fromCharCode(0xd800)))
+		});
+		return;
+	}
+	if (msg?.type === 'text-frame-probe') {
+		// The application's raw socket calls, as a hook makes them: a string
+		// with an unpaired surrogate, bytes that are and are not UTF-8, and a
+		// publish naming a topic with an unpaired surrogate. Each outcome is
+		// reported on the probe topic; the frames themselves reach the client.
+		const outcome = (fn) => { try { fn(); return 'sent'; } catch (error) { return error instanceof TypeError ? 'TypeError' : String(error); } };
+		const results = {
+			lone: outcome(() => ws.send(String.fromCharCode(0x6c, 0xd800, 0x21), false)),
+			badBytes: outcome(() => ws.send(new Uint8Array([0x62, 0xff]), false)),
+			goodBytes: outcome(() => ws.send(new TextEncoder().encode('ok-é'), false)),
+			binaryAny: outcome(() => ws.send(new Uint8Array([0xff]), true)),
+			badTopic: outcome(() => ws.publish('room' + String.fromCharCode(0xdc00), 'x', false)),
+			// A native publish reaches the topic only from a subscribed socket.
+			publishLone: outcome(() => { ws.subscribe('text-frame-room'); ws.publish('text-frame-room', String.fromCharCode(0xd83d) + 'p', false); })
+		};
+		platform.send(ws, 'probe', 'text-frame', results);
+		return;
+	}
 	if (msg?.type === 'liveness') {
 		// A liveness-typed frame the framework did not answer as a probe: report
 		// its size, so a suite can tell which frames reached the application.

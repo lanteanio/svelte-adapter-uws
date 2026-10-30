@@ -47,6 +47,7 @@ import { deliveryAuthorization } from './handler/delivery-authorization.js';
 import { runUnsubscribeHook } from './utils/unsubscribe-hook.js';
 import { runOpenHook, runDrainHook, runCloseHook } from './utils/hook-boundary.js';
 import { guardCloseFrames } from './utils/close-frame.js';
+import { guardTextFrames } from './utils/text-frame.js';
 import { sendControl, CONTROL_REFUSED } from './handler/control-egress.js';
 import { LIVENESS_CAP, LIVENESS_FRAME, isLivenessProbe } from './handler/liveness.js';
 import { ensureWireId, ensureWireState, wireStatePoisoned, poisonWireState, detachWireStates } from './handler/wire-state.js';
@@ -2352,6 +2353,8 @@ if (WS_ENABLED) {
 			// Before anything can close this socket: every end() on it, the
 			// application's included, goes through the close rule.
 			guardCloseFrames(ws);
+			// The application's raw send and publish go out as well-formed text.
+			guardTextFrames(ws);
 			// Track which topics this connection is subscribed to.
 			// Used to populate CloseContext.subscriptions for the user's close handler,
 			// enabling deterministic cleanup of per-subscription server state.

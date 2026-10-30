@@ -1229,7 +1229,19 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// on subscribe acks, resume compares and override installs, never on a
 	// frame path; no frame byte is read, allocated or copied, and no copy
 	// primitive entered the graph.
-	ingress: 'f1d543d8afcdb45fef1d2f4e3e91e2815abd9aa2ff4f08a8502060ebd028fd0c',
+	//
+	// Re-pinned for the text-frame rule: utils/text-frame.js joins the graph
+	// through utils/delivery-authorization.js, whose sends now call its
+	// sendFrame(ws, payload, binary, compress) - the socket's own send, or
+	// the transport send under the application's text-frame guard - with the
+	// same arguments, copying nothing (the gate's sink model counts it as the
+	// ws sink, tested by its own mutants). utils/topic.js's esc also refuses an
+	// unpaired surrogate in a name: one comparison per character in its
+	// existing scan and a cold throw. The guard's own isWellFormed/isUtf8
+	// checks run only on the application's raw send and publish, never on an
+	// adapter frame; no frame byte is read, allocated or copied on the
+	// adapter's paths, and no copy primitive entered.
+	ingress: 'd310bb6734b5baa4636d986e725b478ebd70956154b4ffb868d18e9c86042e24',
 	// Re-pinned after review of the publishWireBatch stamping-loop change: the
 	// drift is three scalar locals (a running highest seq and message/byte
 	// accumulators) plus the move of `maxSeenSeq.set`, `stats.m/b` and
@@ -2380,7 +2392,19 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// on subscribe acks, resume compares and override installs, never on a
 	// frame path; no frame byte is read, allocated or copied, and no copy
 	// primitive entered the graph.
-	platform: 'ec5c1bd37a85f83f9e488666a935e431322e1a144de6fbaee4319da6fe301e85',
+	//
+	// Re-pinned for the text-frame rule: utils/text-frame.js joins the graph
+	// through utils/delivery-authorization.js, whose sends now call its
+	// sendFrame(ws, payload, binary, compress) - the socket's own send, or
+	// the transport send under the application's text-frame guard - with the
+	// same arguments, copying nothing (the gate's sink model counts it as the
+	// ws sink, tested by its own mutants). utils/topic.js's esc also refuses an
+	// unpaired surrogate in a name: one comparison per character in its
+	// existing scan and a cold throw. The guard's own isWellFormed/isUtf8
+	// checks run only on the application's raw send and publish, never on an
+	// adapter frame; no frame byte is read, allocated or copied on the
+	// adapter's paths, and no copy primitive entered.
+	platform: 'e8802dc7c748ed7a9f87a1c262151fbff0488bea2706f7f2e61dffab017f7902',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,
@@ -2857,7 +2881,19 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// on subscribe acks, resume compares and override installs, never on a
 	// frame path; no frame byte is read, allocated or copied, and no copy
 	// primitive entered the graph.
-	'wire-fanout': '11002723f215bda23f9ad23ffffb584dd3dd33151cc96e9b4545087f8d65a0b8',
+	//
+	// Re-pinned for the text-frame rule: utils/text-frame.js joins the graph
+	// through utils/delivery-authorization.js, whose sends now call its
+	// sendFrame(ws, payload, binary, compress) - the socket's own send, or
+	// the transport send under the application's text-frame guard - with the
+	// same arguments, copying nothing (the gate's sink model counts it as the
+	// ws sink, tested by its own mutants). utils/topic.js's esc also refuses an
+	// unpaired surrogate in a name: one comparison per character in its
+	// existing scan and a cold throw. The guard's own isWellFormed/isUtf8
+	// checks run only on the application's raw send and publish, never on an
+	// adapter frame; no frame byte is read, allocated or copied on the
+	// adapter's paths, and no copy primitive entered.
+	'wire-fanout': '0ab1d0f79be0aa2b764d97544192fe824cec883219ea70ec06ba72044da71e52',
 	// Re-pinned for the replenish backlog report, whose drift is this graph's
 	// own root module: requestNFrame's optional `queued` serialization arm (a
 	// client-to-server control-frame builder, called on no server frame path)
@@ -2938,7 +2974,19 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// on subscribe acks, resume compares and override installs, never on a
 	// frame path; no frame byte is read, allocated or copied, and no copy
 	// primitive entered the graph.
-	'delivery-authorization': '5041f3b70a6c8ce75f0f06984849cddf3ed4e96dbc98877981b76c334d078aa9',
+	//
+	// Re-pinned for the text-frame rule: utils/text-frame.js joins the graph
+	// through utils/delivery-authorization.js, whose sends now call its
+	// sendFrame(ws, payload, binary, compress) - the socket's own send, or
+	// the transport send under the application's text-frame guard - with the
+	// same arguments, copying nothing (the gate's sink model counts it as the
+	// ws sink, tested by its own mutants). utils/topic.js's esc also refuses an
+	// unpaired surrogate in a name: one comparison per character in its
+	// existing scan and a cold throw. The guard's own isWellFormed/isUtf8
+	// checks run only on the application's raw send and publish, never on an
+	// adapter frame; no frame byte is read, allocated or copied on the
+	// adapter's paths, and no copy primitive entered.
+	'delivery-authorization': '276db2af3ee5bd079435e34f08ba15776e16d3cb41fb0f9f4a451789a21912a9',
 });
 /**
  * Insert a mutation at its marker. A marker that no longer occurs in the source
@@ -4526,6 +4574,13 @@ const GATE_SINKS = new Map([
 	['ws', { method: 'send', functions: new Set(['admit', 'transmit', 'send', 'sendReplaceable', 'control']) }],
 	['app', { method: 'publish', functions: new Set(['publish']) }]
 ]);
+// The transport send the boundary calls as a function: `sendFrame(ws, frame,
+// ...)` from utils/text-frame.js, which hands the frame to the socket's own
+// send unchanged (the native one past the application's text-frame guard).
+// It counts as the `ws` sink above, under the same sending functions, only
+// while it is the imported binding; its body sits in this module's sealed
+// graph, so changing what it does with the frame moves the seal.
+const GATE_TRANSPORT_SEND = 'sendFrame';
 // Globals trusted as sinks, never rebound.
 const GATE_SINK_GLOBALS = new Set(['Buffer', 'JSON']);
 // Assignments that store their right side unchanged.
@@ -4935,6 +4990,8 @@ function assertDeliveryGateCopyAuthority(source, options = {}) {
 	});
 	if (parses !== 1) throw new Error('delivery boundary parses a frame more than once');
 	const { isFrame, isHolder, isParsed, functions, callables, bindings, declaringScope, external, handed, replay } = gateFlow(ast);
+	const importsTransportSend = ast.body.some((n) => n.type === 'ImportDeclaration' && n.source.value === './text-frame.js' &&
+		n.specifiers.some((sp) => sp.type === 'ImportSpecifier' && sp.imported.name === GATE_TRANSPORT_SEND && sp.local.name === GATE_TRANSPORT_SEND));
 	// `cache.payload = payload` or `cache.messages = messages` in the parse cache's owner.
 	const cacheStore = (node, stack, field) => stack.at(-1) === functions.get(GATE_PARSE_CACHE.owner) &&
 		node.left.type === 'MemberExpression' && !node.left.computed && node.left.object.type === 'Identifier' &&
@@ -5150,6 +5207,13 @@ function assertDeliveryGateCopyAuthority(source, options = {}) {
 			if (parent?.type === 'Property' && entryProperties.has(parent)) return;
 			if (parent?.type === 'CallExpression' && parent.arguments.includes(node)) {
 				const callee = parent.callee;
+				if (callee.type === 'Identifier' && callee.name === GATE_TRANSPORT_SEND &&
+					importsTransportSend && external(callee.name, stack) &&
+					parent.arguments[1] === node && parent.arguments[0]?.type === 'Identifier') {
+					const scope = declaringScope(parent.arguments[0].name, stack);
+					if ([...GATE_SINKS.get('ws').functions].some((name) => functions.get(name) === scope)) return;
+					throw new Error('delivery boundary sends a frame outside its sending functions');
+				}
 				if (callee.type === 'MemberExpression' && !callee.computed && callee.object.type === 'Identifier') {
 					const object = callee.object.name;
 					const property = callee.property.name;
@@ -5819,7 +5883,7 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 		// The frame is followed through renames, not by its name.
 		const entryLine = '\t\t\tconst entry = queue[backlog.head];\n';
 		const sendHead = 'send(ws, payload, binary = false, compress = false, topic = null, cache = null, receipt = null) {\n' +
-			'\t\t\tif (authorize === null) return ws.send(payload, binary, compress);';
+			'\t\t\tif (authorize === null) return sendFrame(ws, payload, binary, compress);';
 		expect(GATE_SOURCE).toContain(entryLine);
 		expect(GATE_SOURCE).toContain(sendHead);
 		for (const renamed of [
@@ -5884,6 +5948,11 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 			[marker, 'function forward(ws, frame) { return ws.send(frame); } forward({ send: onDrop }, payload);',
 				'outside its sending functions'],
 			[entryLine, 'ws.send(entry.payload);', 'outside its sending functions'],
+			// The transport send function obeys the same rules as ws.send.
+			[marker, 'function forward(ws, frame) { return sendFrame(ws, frame); } forward({ send: onDrop }, payload);',
+				'outside its sending functions'],
+			[entryLine, 'sendFrame(ws, entry.payload);', 'outside its sending functions'],
+			[marker, 'sendFrame(payload, ws);', 'uncounted consumer'],
 			[marker, 'policySocket = { send: onDrop };', 'foreign ws to fail'],
 			[marker, 'admit({ send: onDrop }, CONTROL, payload, false, false, null, null, null);', 'foreign ws to admit'],
 			[marker, 'admit(ws, CONTROL, payload, false, false, null, null, null);', 'foreign ws to admit'],
