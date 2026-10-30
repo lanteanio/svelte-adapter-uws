@@ -31,6 +31,22 @@ function pipeline(port, targets, close = false, timeout = 3000) {
 	});
 }
 
+/** Write raw request bytes in one packet; resolve with what came back before the close. */
+function pipelineRaw(port, wire, timeout = 3000) {
+	return new Promise((resolve) => {
+		const socket = net.connect(port, '127.0.0.1');
+		let received = Buffer.alloc(0);
+		let closed = false;
+		const done = () => { if (!closed) { closed = true; clearTimeout(deadline); resolve({ received: received.toString('latin1'), closedByServer: socket.readableEnded || socket.destroyed }); } };
+		socket.on('data', (d) => { received = Buffer.concat([received, d]); });
+		socket.on('end', done);
+		socket.on('close', done);
+		socket.on('error', done);
+		socket.on('connect', () => socket.write(wire));
+		const deadline = setTimeout(() => { closed = true; socket.destroy(); resolve({ received: received.toString('latin1'), closedByServer: false }); }, timeout);
+	});
+}
+
 describeUWS('pipelined requests on the built runtime', () => {
 	let server;
 	let dir;
@@ -62,6 +78,32 @@ describeUWS('pipelined requests on the built runtime', () => {
 		expect(received, 'neither request is answered').toBe('');
 		expect(closedByServer, 'the server closed the connection').toBe(true);
 	});
+	// A later request in the same read whose stream fails after its prefix went
+	// out ends the connection; the answer already ended ahead of it must still
+	// reach the client whole, followed by the failed answer's prefix and no
+	// terminating chunk.
+	it('keeps an ended answer when a pipelined stream fails in the same read', async () => {
+		const wire = ['GET /healthz HTTP/1.1', 'Host: 127.0.0.1', '', ''].join('\r\n') +
+			['POST /body-chunks?shape=fail-after HTTP/1.1', 'Host: 127.0.0.1', 'Content-Length: 0', '', ''].join('\r\n');
+		// A route module is imported on its first request, which takes the
+		// answer out of the read; load it first so the answer stays inside.
+		await (await fetch(`http://127.0.0.1:${server.port}/body-chunks?shape=bytes`, { method: 'POST' })).arrayBuffer();
+		const { received, closedByServer } = await pipelineRaw(server.port, wire);
+		expect(closedByServer, 'the failed stream ends the connection').toBe(true);
+		const firstEnd = received.indexOf('\r\n\r\n');
+		expect(firstEnd, JSON.stringify(received.slice(0, 200))).toBeGreaterThan(0);
+		const firstHead = received.slice(0, firstEnd);
+		expect(firstHead).toMatch(/^HTTP\/1\.1 200[\r ]/);
+		const length = Number(/content-length: (\d+)/i.exec(firstHead)?.[1]);
+		expect(received.slice(firstEnd + 4, firstEnd + 4 + length), 'the ended answer, whole').toBe('OK');
+		const rest = received.slice(firstEnd + 4 + length);
+		expect(rest).toMatch(/^HTTP\/1\.1 200[\r ]/);
+		expect(rest).toMatch(/transfer-encoding: chunked/i);
+		const body = rest.slice(rest.indexOf('\r\n\r\n') + 4);
+		const prefix = String.fromCharCode(17, 34, 51, 68, 85, 102, 119, 136);
+		expect(body, 'the prefix of the failed answer, without a terminating chunk').toBe(['8', prefix, '8', prefix].join('\r\n'));
+	});
+
 	it.skipIf(process.platform !== 'linux')('completes a large static response without a pipelined request', async () => {
 		const { received, closedByServer } = await pipeline(server.port, ['/pipeline-static/large.bin'], true, 15000);
 		const headerEnd = received.indexOf('\r\n\r\n');

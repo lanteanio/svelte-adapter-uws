@@ -47,6 +47,18 @@ export async function GET({ url }) {
 			cancel() { clearTimeout(timer); cancelled++; }
 		}));
 	}
+	if (shape === 'fail-after') {
+		// Two ready chunks, then a value the writer refuses, all in one turn: the
+		// stream fails after its headers and a prefix went out.
+		return new Response(new ReadableStream({
+			start(controller) {
+				controller.enqueue(bytes);
+				controller.enqueue(bytes);
+				controller.enqueue(42);
+				controller.close();
+			}
+		}), { headers: { 'content-type': 'application/octet-stream' } });
+	}
 	if (shape === 'number-only' || shape === 'null-only') {
 		// The refused value is the whole body: enqueued and closed in one turn.
 		return new Response(new ReadableStream({

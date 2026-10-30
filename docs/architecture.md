@@ -411,10 +411,14 @@ that close only to skip a body nobody will read keep their inline answer:
 their framing is unambiguous, so a request the parser dispatches after that
 body starts where the sender said it does.
 
-A native cork can span multiple synchronous request callbacks in the same read.
-If a later handler calls `res.close()`, it can discard corked bytes belonging to
-an earlier response that the application already completed. A large earlier
-response may have overflowed the cork and reached the socket, so the amount
-retained by the client depends on what was flushed before the close. The adapter
-does not promise preservation of an earlier completed response across that later
-close; per-request cork ownership requires a native change.
+A native cork spans every request callback of one read, and a `res.close()`
+inside that read discards what the cork holds, complete answers to earlier
+pipelined requests included. So the SSR writer closes a stream that fails after
+its headers went out at the next check phase rather than inline. By then the
+cork has been handed to the socket, the earlier answers first and the failed
+answer's prefix behind them, and the missing terminating chunk marks the failed
+answer as truncated. The close is abrupt, as every close of a truncated answer
+is: bytes the socket could not take yet and uWS still buffers for a client that
+reads slower than the server writes end with the connection.
+`test/http-pipelining-real.test.js` pins a complete answer followed, in the same
+read, by a stream that fails after its prefix.

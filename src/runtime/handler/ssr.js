@@ -814,6 +814,29 @@ function writeHeaders(res, response) {
 }
 
 /**
+ * Close a response whose body failed after bytes went out, once the native
+ * read in progress is over. uWS corks the answers of one read together, and a
+ * close inside that read discards the cork, taking with it the answers to
+ * earlier pipelined requests that were already complete. By the check phase
+ * the cork has been handed to the socket: those answers first, then this
+ * answer's prefix. The state stays with the request until then, so its abort
+ * callback still runs: for the close itself, or for an abort in between, which
+ * leaves nothing to close.
+ *
+ * @param {import('uWebSockets.js').HttpResponse} res
+ * @param {{ aborted: boolean }} state
+ * @returns {Promise<void>}
+ */
+function closeAtCheckPhase(res, state) {
+	return new Promise((resolve) => {
+		setImmediateTimer(() => {
+			if (!state.aborted) res.cork(() => res.close());
+			resolve();
+		});
+	});
+}
+
+/**
  * @param {import('uWebSockets.js').HttpResponse} res
  * @param {Response} response
  * @param {{ aborted: boolean, responseStarted?: boolean, closedByServer?: boolean, cancelResponse?: (() => void) | null }} state -
@@ -1003,7 +1026,7 @@ async function writeResponse(res, response, state, acceptEncoding, headOnly = fa
 				// the failure path must still report a source fault it is
 				// about to rethrow, where a client-initiated abort stays silent.
 				state.closedByServer = true;
-				res.cork(() => res.close());
+				await closeAtCheckPhase(res, state);
 			}
 		}
 		reader.cancel().catch(() => {});
