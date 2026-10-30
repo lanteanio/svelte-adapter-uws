@@ -19,8 +19,9 @@
  * change the long-run rate a window allows. A ban is different - it is a
  * promise of exactly `blockDuration` ms of refusal - so placing a ban and
  * deciding whether one has ended read the exact wall clock. The exact read
- * happens only on calls that touch a ban, so the unbanned path costs what
- * it always did.
+ * happens only on calls that meet a ban the cached clock still sees in
+ * force, so the unbanned path costs what it always did. If the wall clock
+ * steps backward, a ban can end up to one cached-clock step early.
  *
  * Zero impact on the adapter core - this is a standalone module
  * that you call from your `message` hook to decide whether to
@@ -40,8 +41,8 @@ const RATELIMIT_OPTION_KEYS = new Set([
 ]);
 
 /**
- * The bucket key for what a custom keyBy returned. A string is used as is and
- * any other primitive by its string form, so `42` and `'42'` share a bucket,
+ * The bucket key for a custom keyBy result that is not a string (callers test
+ * for the string case inline). Any other primitive is keyed by its string form, so `42` and `'42'` share a bucket,
  * as they do in the Redis limiter. An object or a function is refused: keyed
  * by identity, an object built per call (`{ user, ip }`) would get a fresh,
  * never-exhausted bucket on every call, and its string form would put every
@@ -50,7 +51,6 @@ const RATELIMIT_OPTION_KEYS = new Set([
  * @returns {string}
  */
 function customKeyString(key) {
-	if (typeof key === 'string') return key;
 	if (key === null || (typeof key !== 'object' && typeof key !== 'function' && typeof key !== 'symbol')) return String(key);
 	throw new Error(
 		`ratelimit: keyBy must return a string (or a number) - got ${describeValue(key)} (${typeof key}). ` +
@@ -311,7 +311,8 @@ export function createRateLimit(options) {
 			// A custom key function may derive a different key per call, so
 			// only the tenant half is cacheable; it is read through the
 			// per-connection cache below.
-			return bucketKey(customKeyString(keyBy(ws)), attributionTenantId(ws));
+			const k = keyBy(ws);
+			return bucketKey(typeof k === 'string' ? k : customKeyString(k), attributionTenantId(ws));
 		}
 		// 'ip': the userData object is already in hand for the address read,
 		// so the attribution slot costs one property read on it - no second
@@ -334,7 +335,10 @@ export function createRateLimit(options) {
 	 * @returns {string}
 	 */
 	function resolveRawKey(ws) {
-		if (typeof keyBy === 'function') return customKeyString(keyBy(ws));
+		if (typeof keyBy === 'function') {
+			const k = keyBy(ws);
+			return typeof k === 'string' ? k : customKeyString(k);
+		}
 		if (keyBy === 'connection') {
 			let k = wsKeys.get(ws);
 			if (!k) {
@@ -584,6 +588,9 @@ export function createRateLimit(options) {
 		return null;
 	}
 
+	/** The exact clock reading taken by the last {@link banRemaining}. */
+	let lastExact = 0;
+
 	/**
 	 * Milliseconds left on a bucket's ban by the exact clock, or 0 once it has
 	 * ended - in which case the ban is cleared so later calls skip the read.
@@ -591,7 +598,8 @@ export function createRateLimit(options) {
 	 * @returns {number}
 	 */
 	function banRemaining(bucket) {
-		const left = bucket.bannedUntil - wallEpoch();
+		lastExact = wallEpoch();
+		const left = bucket.bannedUntil - lastExact;
 		if (left > 0) return left;
 		bucket.bannedUntil = 0;
 		return 0;
@@ -631,12 +639,12 @@ export function createRateLimit(options) {
 			/** @type {ConsumeResult} */
 			let result;
 
-			// Check ban. bannedUntil is 0 for a key that was never banned or
-			// whose ban has been seen to end, so only a ban in force or one
-			// that just ran out pays for the exact clock read.
-			const banLeft = bucket.bannedUntil === 0 ? 0 : banRemaining(bucket);
-			if (banLeft > 0) {
-				result = { allowed: false, remaining: 0, resetMs: banLeft };
+			// Check ban. The cached clock never runs ahead of the exact one, so
+			// a ban it already sees as over is over; only a ban it still sees
+			// in force pays for the exact read, which may find it ended. The
+			// unbanned path is the same single compare it always was.
+			if (bucket.bannedUntil > t && banRemaining(bucket) > 0) {
+				result = { allowed: false, remaining: 0, resetMs: bucket.bannedUntil - lastExact };
 			} else {
 				// Refill if interval elapsed. The window that just ended becomes
 				// `prev` so the activity score spans two windows; a window that
