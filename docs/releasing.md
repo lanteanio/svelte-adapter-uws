@@ -542,11 +542,14 @@ tarball is published:
    non-zero if any install, `npm ls --all`, preflight or import failed. When a
    sibling the release names is published after the adapter, run it once that
    sibling is. The install lives in a fresh directory under the OS temp
-   directory (or `--work`), and the script refuses to start while a
-   `node_modules` directory in it or any ancestor, `NODE_PATH`, or a global
-   CommonJS folder (`~/.node_modules`, `~/.node_libraries`,
-   `<prefix>/lib/node`) is visible from there, because each would let an
-   undeclared dependency import cleanly.
+   directory (or `--work`). The script refuses to start while a
+   `node_modules` directory sits in it or any ancestor, following any junction
+   or symlink in the path, because the import probes would resolve an
+   undeclared package from there. It also refuses while a global CommonJS
+   folder (`~/.node_modules`, `~/.node_libraries`, `<prefix>/lib/node`)
+   exists: `require()`, in the native-load probe or a CommonJS package of the
+   graph, consults those, though ESM `import` does not. npm and the probes
+   run without `NODE_OPTIONS` and `NODE_PATH`.
 3. If a platform fails, its report records `ok: false`. Leave the channel tag
    where it is and delete that run's `docs/qualification/<version>/` folder
    from the working tree, not only from the commit: the gate checks every

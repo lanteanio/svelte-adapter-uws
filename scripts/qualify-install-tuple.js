@@ -18,14 +18,16 @@
  * directory (default under the OS temp directory) is removed afterwards.
  *
  * The probes resolve packages the way Node does, so a node_modules directory in
- * the work directory or any ancestor, NODE_PATH, or a global CommonJS folder
- * would let an undeclared dependency pass. Qualification refuses to start while
- * any of them is visible.
+ * the work directory or any ancestor (spelled or real), or a global folder that
+ * CommonJS require() consults, would let an undeclared dependency pass.
+ * Qualification refuses to start while any of them is visible, and runs npm and
+ * every probe without NODE_OPTIONS and NODE_PATH, so no preload, loader or
+ * extra search path takes part.
  */
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { dirname, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { maxSatisfying, valid } from 'semver';
 import { QUALIFIED_TUPLE_FILE, ADAPTER, ECOSYSTEM, NATIVE, PREFLIGHT_BIN, QUALIFICATION_REPORT_SCHEMA, REGISTRY, SIBLINGS, fetchPackuments, publishedRecords, qualificationDir, resolveInstallTuple, tupleForVersion } from './install-tuple.js';
@@ -33,28 +35,60 @@ import { QUALIFIED_TUPLE_FILE, ADAPTER, ECOSYSTEM, NATIVE, PREFLIGHT_BIN, QUALIF
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
 /**
- * Module directories outside the install that Node would search from inside
- * `work`: a node_modules directory in `work` or any ancestor, NODE_PATH
- * entries, and the global folders CommonJS require() consults.
+ * `work` with its nearest existing ancestor replaced by that ancestor's real
+ * path: Node resolves a module from the directory its file really lives in.
  *
  * @param {string} work
- * @param {{ env?: Record<string, string | undefined>, home?: string, execPath?: string, platform?: string }} [context]
+ * @returns {string}
+ */
+function realWorkPath(work) {
+	let existing = resolve(work);
+	const rest = [];
+	while (!existsSync(existing) && dirname(existing) !== existing) {
+		rest.unshift(basename(existing));
+		existing = dirname(existing);
+	}
+	return join(realpathSync.native(existing), ...rest);
+}
+
+/**
+ * Module directories outside the install that Node would search from inside
+ * `work`: a node_modules directory in `work` or any ancestor, along both the
+ * path as spelled and its real path (a junction or symlink in it, or a linked
+ * temp directory), and the global folders CommonJS require() consults.
+ *
+ * @param {string} work
+ * @param {{ home?: string, execPath?: string, platform?: string }} [context]
  * @returns {string[]}
  */
 export function moduleResolutionLeaks(work, context = {}) {
-	const { env = process.env, home = homedir(), execPath = process.execPath, platform = process.platform } = context;
+	const { home = homedir(), execPath = process.execPath, platform = process.platform } = context;
 	const leaks = [];
-	for (let current = resolve(work); ; current = dirname(current)) {
-		const candidate = join(current, 'node_modules');
-		if (existsSync(candidate)) leaks.push(candidate);
-		if (dirname(current) === current) break;
+	for (const start of new Set([resolve(work), realWorkPath(work)])) {
+		for (let current = start; ; current = dirname(current)) {
+			const candidate = join(current, 'node_modules');
+			if (existsSync(candidate) && !leaks.includes(candidate)) leaks.push(candidate);
+			if (dirname(current) === current) break;
+		}
 	}
-	if (env.NODE_PATH) leaks.push('NODE_PATH=' + env.NODE_PATH);
 	const prefix = platform === 'win32' ? resolve(execPath, '..') : resolve(execPath, '..', '..');
 	for (const folder of [join(home, '.node_modules'), join(home, '.node_libraries'), join(prefix, 'lib', 'node')]) {
 		if (existsSync(folder)) leaks.push(folder);
 	}
 	return leaks;
+}
+
+/**
+ * The environment npm and the probes run with: the caller's, without
+ * NODE_OPTIONS (a --require, --import or loader could resolve what the install
+ * does not declare) and NODE_PATH. Matched without regard to case, as Windows
+ * environment names are.
+ *
+ * @param {Record<string, string | undefined>} [env]
+ * @returns {Record<string, string | undefined>}
+ */
+export function isolatedEnv(env = process.env) {
+	return Object.fromEntries(Object.entries(env).filter(([name]) => !/^node_(?:options|path)$/i.test(name)));
 }
 const argument = (name) => {
 	const index = process.argv.indexOf(name);
@@ -108,7 +142,8 @@ function qualifyOne(tuple, kit, dependencies, work) {
 	mkdirSync(dir, { recursive: true });
 	writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'install-tuple-qualification', private: true, type: 'module', dependencies }, null, 2));
 	const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
-	const run = (args) => spawnSync(npm, args, { cwd: dir, encoding: 'utf8', shell: process.platform === 'win32' });
+	const env = isolatedEnv();
+	const run = (args) => spawnSync(npm, args, { cwd: dir, encoding: 'utf8', env, shell: process.platform === 'win32' });
 	const report = {
 		schemaVersion: QUALIFICATION_REPORT_SCHEMA,
 		node: process.version,
@@ -136,8 +171,8 @@ function qualifyOne(tuple, kit, dependencies, work) {
 	report.imports = {};
 	if (install.status === 0) {
 		const preflight = tuple.preflight
-			? spawnSync(process.execPath, [join(dir, 'node_modules', ADAPTER, JSON.parse(readFileSync(join(dir, 'node_modules', ADAPTER, 'package.json'), 'utf8')).bin[PREFLIGHT_BIN])], { cwd: dir, encoding: 'utf8' })
-			: spawnSync(process.execPath, ['-e', 'require(' + JSON.stringify(NATIVE) + ')'], { cwd: dir, encoding: 'utf8' });
+			? spawnSync(process.execPath, [join(dir, 'node_modules', ADAPTER, JSON.parse(readFileSync(join(dir, 'node_modules', ADAPTER, 'package.json'), 'utf8')).bin[PREFLIGHT_BIN])], { cwd: dir, encoding: 'utf8', env })
+			: spawnSync(process.execPath, ['-e', 'require(' + JSON.stringify(NATIVE) + ')'], { cwd: dir, encoding: 'utf8', env });
 		report.preflight = { kind: tuple.preflight ? 'bin' : 'native-load', status: preflight.status, stderrTail: preflight.stderr.slice(-1500) };
 		for (const name of ECOSYSTEM) {
 			const manifest = JSON.parse(readFileSync(join(dir, 'node_modules', name, 'package.json'), 'utf8'));
@@ -146,7 +181,7 @@ function qualifyOne(tuple, kit, dependencies, work) {
 				const file = typeof target === 'string' ? target : target?.import ?? target?.default ?? target?.svelte;
 				if (typeof file !== 'string' || !/\.m?js$/.test(file)) continue;
 				const specifier = name + subpath.slice(1);
-				const child = spawnSync(process.execPath, ['--input-type=module', '-e', 'await import(' + JSON.stringify(specifier) + ')'], { cwd: dir, encoding: 'utf8' });
+				const child = spawnSync(process.execPath, ['--input-type=module', '-e', 'await import(' + JSON.stringify(specifier) + ')'], { cwd: dir, encoding: 'utf8', env });
 				report.imports[specifier] = child.status === 0 ? 'ok' : 'FAIL ' + (child.stderr.split('\n').find((line) => /Error/.test(line)) ?? child.stderr.slice(0, 300));
 			}
 		}
@@ -168,7 +203,7 @@ async function main() {
 	// The folder is written to GITHUB_OUTPUT as one line.
 	if (/[\r\n]/.test(argument('--out') ?? '')) throw new Error('--out takes a path without line breaks, not ' + JSON.stringify(argument('--out')));
 	const leaks = moduleResolutionLeaks(argument('--work') ? resolve(argument('--work')) : tmpdir());
-	if (leaks.length) throw new Error('the work directory can resolve packages outside its install: ' + leaks.join(', ') + '; choose a --work directory with no node_modules in it or above it, and unset NODE_PATH');
+	if (leaks.length) throw new Error('the work directory can resolve packages outside its install: ' + leaks.join(', ') + '; choose a --work directory with no node_modules in it or above it, also through any junction or symlink in its path');
 	const packuments = await fetchPackuments();
 	let tuple;
 	if (channel !== undefined) {

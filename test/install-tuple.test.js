@@ -4,13 +4,13 @@
 // a dist-tag.
 
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { parseCompatibility, publishedAdapterReleases } from '../scripts/check-compatibility.js';
-import { moduleResolutionLeaks } from '../scripts/qualify-install-tuple.js';
+import { isolatedEnv, moduleResolutionLeaks } from '../scripts/qualify-install-tuple.js';
 import { fetchPackuments, ownTupleRecord, qualificationDir, qualificationReportErrors, resolveInstallTuple, trainHeadErrors, tupleGraphErrors, validateInstallTuple, validateInstallTupleAgainstRegistry } from '../scripts/install-tuple.js';
 
 const read = (relative) => readFileSync(new URL('../' + relative, import.meta.url), 'utf8');
@@ -424,6 +424,11 @@ describe('qualification install isolation', () => {
 		writeFileSync(join(base, 'node_modules', 'undeclared-probe', 'index.js'), 'module.exports = 1;\n');
 	};
 
+	// Leaks inside the test tree only: a machine may have its own above tmpdir.
+	/** @param {string} base @param {string[]} leaks */
+	const within = (base, leaks) => leaks.filter((leak) => leak.startsWith(realpathSync.native(base)) || leak.startsWith(base));
+	const clean = (base) => ({ home: join(base, 'home'), execPath: join(base, 'prefix', 'bin', 'node'), platform: 'linux' });
+
 	it('lets an ancestor node_modules satisfy the import probe, which is why it refuses one', () => {
 		withTree((base) => {
 			poison(base);
@@ -432,17 +437,37 @@ describe('qualification install isolation', () => {
 			writeFileSync(join(kit, 'package.json'), '{"type":"module","dependencies":{}}');
 			const probe = spawnSync(process.execPath, ['--input-type=module', '-e', 'await import("undeclared-probe")'], { cwd: kit, encoding: 'utf8', windowsHide: true });
 			expect(probe.status, probe.stderr).toBe(0);
-			expect(moduleResolutionLeaks(join(base, 'work'), { env: {}, home: join(base, 'home'), execPath: join(base, 'bin', 'node') }))
-				.toEqual([join(base, 'node_modules')]);
+			expect(moduleResolutionLeaks(join(base, 'work'), clean(base))).toContain(join(base, 'node_modules'));
 		});
 	});
 
-	it('reports NODE_PATH and the global CommonJS folders, and nothing for a clean tree', () => {
+	it('follows a junction or symlink in the work path to the ancestors Node resolves from', () => {
 		withTree((base) => {
-			const context = { env: {}, home: join(base, 'home'), execPath: join(base, 'prefix', 'bin', 'node'), platform: 'linux' };
+			const deep = join(base, 'real', 'deep');
+			poison(deep);
+			mkdirSync(join(deep, 'w'));
+			const link = join(base, 'link');
+			symlinkSync(join(deep, 'w'), link, process.platform === 'win32' ? 'junction' : 'dir');
+			// A package installed below the link imports what the link target's
+			// ancestor holds, although no node_modules sits above the link itself.
+			const pkg = join(link, 'kit', 'node_modules', 'pkg');
+			mkdirSync(pkg, { recursive: true });
+			writeFileSync(join(pkg, 'package.json'), '{"name":"pkg","version":"1.0.0","type":"module","main":"index.js"}');
+			writeFileSync(join(pkg, 'index.js'), 'import "undeclared-probe";\n');
+			const probe = spawnSync(process.execPath, ['--input-type=module', '-e', 'await import("pkg")'], { cwd: join(link, 'kit'), encoding: 'utf8', windowsHide: true });
+			expect(probe.status, probe.stderr).toBe(0);
+			const real = join(realpathSync.native(deep), 'node_modules');
+			expect(within(base, moduleResolutionLeaks(link, clean(base)))).toEqual([real]);
+			// A work directory not created yet resolves through its existing ancestor.
+			expect(within(base, moduleResolutionLeaks(join(link, 'not', 'yet'), clean(base)))).toEqual([real]);
+		});
+	});
+
+	it('reports the global CommonJS folders, and nothing for a clean tree', () => {
+		withTree((base) => {
+			const context = clean(base);
 			mkdirSync(join(base, 'work'));
-			expect(moduleResolutionLeaks(join(base, 'work'), context)).toEqual([]);
-			expect(moduleResolutionLeaks(join(base, 'work'), { ...context, env: { NODE_PATH: '/opt/modules' } })).toEqual(['NODE_PATH=/opt/modules']);
+			expect(within(base, moduleResolutionLeaks(join(base, 'work'), context))).toEqual([]);
 			for (const folder of [join(base, 'home', '.node_modules'), join(base, 'home', '.node_libraries'), join(base, 'prefix', 'lib', 'node')]) {
 				mkdirSync(folder, { recursive: true });
 				expect(moduleResolutionLeaks(join(base, 'work'), context)).toContain(folder);
@@ -451,6 +476,33 @@ describe('qualification install isolation', () => {
 			mkdirSync(join(base, 'winprefix', 'lib', 'node'), { recursive: true });
 			expect(moduleResolutionLeaks(join(base, 'work'), { ...context, execPath: join(base, 'winprefix', 'node.exe'), platform: 'win32' }))
 				.toContain(join(base, 'winprefix', 'lib', 'node'));
+		});
+	});
+
+	it('runs npm and the probes without NODE_OPTIONS or NODE_PATH', () => {
+		withTree((base) => {
+			poison(join(base, 'outside'));
+			// A preload that resolves an undeclared package, the shape a Yarn PnP
+			// --require or a loader takes.
+			const preload = join(base, 'preload.cjs');
+			writeFileSync(preload, 'const M = require("module"); const r = M._resolveFilename; M._resolveFilename = function (s, ...a) { return s === "undeclared-probe" ? ' +
+				JSON.stringify(join(base, 'outside', 'node_modules', 'undeclared-probe', 'index.js')) + ' : r.call(this, s, ...a); };\n');
+			const dir = join(base, 'work');
+			mkdirSync(dir);
+			const parent = isolatedEnv(process.env);
+			const probe = (env) => spawnSync(process.execPath, ['-e', 'require("undeclared-probe")'], { cwd: dir, encoding: 'utf8', windowsHide: true, env });
+			expect(probe(parent).status).not.toBe(0);
+			for (const inherited of [
+				{ ...parent, NODE_OPTIONS: '--require ' + JSON.stringify(preload) },
+				{ ...parent, NODE_PATH: join(base, 'outside', 'node_modules') }
+			]) {
+				expect(probe(inherited).status, JSON.stringify(inherited.NODE_OPTIONS ?? inherited.NODE_PATH)).toBe(0);
+				expect(probe(isolatedEnv(inherited)).status).not.toBe(0);
+			}
+			// Windows environment names match without regard to case.
+			const mixed = isolatedEnv({ Node_Options: '--require x', node_path: 'y', PATH: 'p' });
+			expect(mixed).toEqual({ PATH: 'p' });
+			expect(readFileSync(script, 'utf8').match(/spawnSync\([^;]*?\{ cwd: dir, encoding: 'utf8', env[,\s}]/g)).toHaveLength(4);
 		});
 	});
 
