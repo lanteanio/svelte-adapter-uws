@@ -577,7 +577,16 @@ const COPY_AUTHORITY_SYNTAX = Object.freeze({
 	// subscribers and answers null so the frame takes the declined path. The
 	// two copy-authority mutation markers name that statement. The origin path's encodes are unchanged. No byte is read,
 	// allocated or copied, and no copy primitive entered the body.
-	publishWire: '97b0a89114680f9695782227a1a6c263a21b3f4cb5419da8e71ef4ba45f23608',
+	//
+	// Re-pinned for whole-batch stateless publishWireBatch: the lane serializes
+	// every entry and encodes each payload its delivery needs before the first
+	// publishWire, and hands each entry's prepared body and payload to publishWire
+	// behind a module-private token in the relay-token slot. publishWire uses a
+	// prepared body or payload in place of its own serialize or encode; the
+	// payload reference is the one encodeStatelessWirePayload returned. The two
+	// copy-authority mutation markers name the new payload statement. No frame
+	// byte is read, allocated or copied, and no copy primitive entered.
+	publishWire: '17be2fac5457a44df204526c1b89366e4d5b5abccf5fa40ed9044e7abd5ee9d7',
 	deliverStatelessWireFanout: '98c4246e4bea446d1647f6bf0b13fb0e0cde521ac27dfe899eff42b884113afa',
 	dispatchIngressFrame: '31eb28387d69104c3c46a19a5b5ab934f678730e4d143121e62030d6704ddb19',
 	// Re-pinned for recipient delivery authorization: the default sender is the
@@ -2268,7 +2277,16 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// coalesced frame under its own lane. observability-manifest.js adds that lane
 	// to an enum and error-registry.js rewords one cause. No WebSocket frame byte
 	// is read, allocated or copied.
-	platform: '902d64856204f48c1ccfd74eaca11b142850f8a521d39aeb0831f698169da90d',
+	//
+	// Re-pinned for whole-batch stateless publishWireBatch: the lane serializes
+	// every entry and encodes each payload its delivery needs before the first
+	// publishWire, and hands each entry's prepared body and payload to publishWire
+	// behind a module-private token in the relay-token slot. publishWire uses a
+	// prepared body or payload in place of its own serialize or encode; the
+	// payload reference is the one encodeStatelessWirePayload returned. The two
+	// copy-authority mutation markers name the new payload statement. No frame
+	// byte is read, allocated or copied, and no copy primitive entered.
+	platform: '7546cdcc3ea62822ad66b8b1e1c38689121d533b3737712f1d3c121f9e9017ea',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,
@@ -5846,7 +5864,7 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 		const decoy = `${PLATFORM_SOURCE}\nconst copyAuthorityDecoy = { publishWire() { return false; } };\n`;
 		expect(() => assertFanoutCopyAuthority(decoy, 'publishWire'))
 			.toThrow('I/O budget authority expected one publishWire, found 2');
-		const marker = '\t\tconst payload = isRelay ? relayStatelessWirePayload(wire, event, data, topic) : encodeStatelessWirePayload(wire, event, data);';
+		const marker = '\t\tconst payload = isRelay ? relayStatelessWirePayload(wire, event, data, topic) : prepared !== null && prepared.encoded ? prepared.payload : encodeStatelessWirePayload(wire, event, data);';
 		for (const bypass of [
 			'payload.buffer.slice(payload.byteOffset, payload.byteOffset + payload.byteLength);',
 			'new DataView(payload.buffer.slice(payload.byteOffset, payload.byteOffset + payload.byteLength));',
@@ -5989,7 +6007,7 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 	});
 
 	it('allows caught non-binary values, suppressed throws, and constant tags', () => {
-		const platformMarker = '\t\tconst payload = isRelay ? relayStatelessWirePayload(wire, event, data, topic) : encodeStatelessWirePayload(wire, event, data);';
+		const platformMarker = '\t\tconst payload = isRelay ? relayStatelessWirePayload(wire, event, data, topic) : prepared !== null && prepared.encoded ? prepared.payload : encodeStatelessWirePayload(wire, event, data);';
 		const platformClean = (EXTERNAL_CLONE_TAG + EXTERNAL_THUNK_CLONE_TAG + PLATFORM_SOURCE).replace(platformMarker,
 			platformMarker + '\n' +
 			'\t\t{ const payload = 1; structuredClone(payload); }\n' +

@@ -148,14 +148,44 @@ for (const surface of ['production', 'testing']) {
 			expect(frames.some(frame => frame.topic === topic && frame.event === 'refused')).toBe(false);
 		});
 
-		it('does not stamp a refused entry of a stateless wire batch', async () => {
+		it('delivers and stamps no entry of a stateless wire batch whose later value is refused', async () => {
 			const topic = `serialization:${surface}:wire-batch-stateless`;
 			await subscribe(topic);
 			platform.publishWire(topic, 'value', 'before', statelessWire);
-			expect(() => platform.publishWireBatch(topic, 'refused', [{ data: 1n }], statelessWire)).toThrow(TypeError);
-			platform.publishWireBatch(topic, 'value', [{ data: 'after' }], statelessWire);
-			await waitFor(frame => frame.topic === topic && frame.data === 'after');
-			expect(seqsOf(topic)).toEqual([1, 2]);
+			expect(() => platform.publishWireBatch(topic, 'refused', [{ data: 'first' }, { data: 1n }], statelessWire)).toThrow(TypeError);
+			platform.publishWireBatch(topic, 'value', [{ data: 'second' }, { data: 'third' }], statelessWire);
+			await waitFor(frame => frame.topic === topic && frame.data === 'third');
+			expect(seqsOf(topic)).toEqual([1, 2, 3]);
+			expect(frames.some(frame => frame.topic === topic && frame.event === 'refused')).toBe(false);
+		});
+
+		it('delivers no entry of a stateless wire batch whose codec fails on a later value', async () => {
+			// A binary-capable subscriber makes the walk need the codec payload.
+			const capability = `serialization.encode-${surface}:1`;
+			const failing = {
+				capability, schemaVersion: 1,
+				encode: (_event, data) => {
+					if (data === 'bad') throw new Error('cannot encode');
+					return new Uint8Array([1]);
+				}
+			};
+			const topic = `serialization:${surface}:wire-batch-encode`;
+			const binary = new WebSocket(runtime.wsUrl);
+			const received = [];
+			binary.on('message', (data, isBinary) => received.push(isBinary ? 'binary' : JSON.parse(data.toString())));
+			await new Promise((resolve, reject) => { binary.once('open', resolve); binary.once('error', reject); });
+			try {
+				binary.send(JSON.stringify({ type: 'hello', caps: [capability] }));
+				binary.send(JSON.stringify({ type: 'subscribe', topic, ref: topic }));
+				await expect.poll(() => received.some(f => f.type === 'subscribed'), { timeout: 3000 }).toBe(true);
+				expect(() => platform.publishWireBatch(topic, 'refused', [{ data: 'good' }, { data: 'bad' }], failing)).toThrow('cannot encode');
+				platform.publishWireBatch(topic, 'value', [{ data: 'after' }], failing);
+				await expect.poll(() => received.filter(f => f === 'binary').length, { timeout: 3000 }).toBe(1);
+				await new Promise((r) => setTimeout(r, 50));
+				expect(received.filter(f => f === 'binary')).toHaveLength(1);
+			} finally {
+				binary.terminate();
+			}
 		});
 
 		if (surface === 'production') {
@@ -232,5 +262,46 @@ describe('dev game lane serialization', () => {
 		platform.publishGame(null, topic, 'value', 'after');
 		await expect.poll(() => frames.some(frame => frame.topic === topic && frame.data === 'after'), { timeout: 3000 }).toBe(true);
 		expect(frames.filter(frame => frame.topic === topic && frame.event === 'value').map(frame => frame.seq)).toEqual([1, 2]);
+	});
+});
+
+// vite dev stamps no seq, but its wire batch must refuse the same call with
+// nothing delivered, as production does.
+describe('dev wire batch serialization', () => {
+	let httpServer;
+	let ws;
+
+	afterAll(async () => {
+		ws?.terminate();
+		if (httpServer) await new Promise(resolve => httpServer.close(() => resolve(undefined)));
+	});
+
+	it('delivers no entry of a batch whose later value is refused', async () => {
+		const { createServer } = await import('node:http');
+		const { default: uws } = await import('../src/vite.js');
+		let platform = null;
+		const handler = { open(_ws, ctx) { platform = ctx.platform; } };
+		httpServer = createServer();
+		await new Promise(resolve => httpServer.listen(0, '127.0.0.1', resolve));
+		await uws({ allowedOrigins: '*', handler: '/virtual-ws-handler' }).configureServer({
+			httpServer,
+			middlewares: { stack: [], use() {} },
+			config: { root: process.cwd(), logger: { warn() {}, info() {}, error() {} }, server: {} },
+			async ssrLoadModule() { return { default: handler, ...handler }; }
+		});
+		const frames = [];
+		ws = new WebSocket('ws://127.0.0.1:' + httpServer.address().port + '/ws');
+		ws.on('message', data => frames.push(JSON.parse(data.toString())));
+		await new Promise((resolve, reject) => { ws.once('open', resolve); ws.once('error', reject); });
+		const topic = 'serialization:dev:wire-batch';
+		ws.send(JSON.stringify({ type: 'subscribe', topic, ref: topic }));
+		await expect.poll(() => frames.some(frame => frame.type === 'subscribed' && frame.ref === topic), { timeout: 3000 }).toBe(true);
+		const wire = { capability: 'serialization.dev:1', schemaVersion: 1, encode: () => null };
+		for (const codec of [wire, { ...wire, state: {} }]) {
+			expect(() => platform.publishWireBatch(topic, 'refused', [{ data: 'first' }, { data: 1n }], codec)).toThrow(TypeError);
+		}
+		platform.publishWireBatch(topic, 'value', [{ data: 'after' }], wire);
+		await expect.poll(() => frames.some(frame => frame.topic === topic && frame.data === 'after'), { timeout: 3000 }).toBe(true);
+		expect(frames.some(frame => frame.topic === topic && frame.event === 'refused')).toBe(false);
 	});
 });

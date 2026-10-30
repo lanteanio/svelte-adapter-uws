@@ -44,6 +44,8 @@ import { assertBatchSequenceAuthority, assertBatchEntrySequenceAuthority, assert
 // The relay receive half's token, mirroring handler/platform.js: module-private,
 // never exported, never a property key, and compared by identity.
 const RELAY_RECEIVE_T = Symbol('adapter-uws.relay-receive');
+// The stateless publishWireBatch lane's prepared-entry token, as production.
+const BATCH_PREPARED_T = Symbol('adapter-uws.batch-prepared');
 import { uwsLoadErrorMessage, readAdapterPackageJson } from './uws-load-hint.js';
 import { runtimeVersionInfo } from './runtime/version-info.js';
 import { ADAPTER_ERROR_IDS, REQUEST_CLOSED_DETAIL, adapterConsoleLine, adapterErrorMessage } from './runtime/error-registry.js';
@@ -1413,6 +1415,7 @@ export async function createTestServer(options = {}) {
 				// compared by identity, as production: a marker read off the options
 				// object would be answered by anything that answers every key.
 				const isRelay = relayToken === RELAY_RECEIVE_T;
+				const prepared = relayToken === BATCH_PREPARED_T ? relaySeq : null;
 				// Egress admission, origin-side only (a relayed frame was charged on
 				// the worker that published it), before the stamp - as production.
 				let recipients = 0;
@@ -1430,7 +1433,7 @@ export async function createTestServer(options = {}) {
 					}
 				}
 				// Serialized before the stamp, as production.
-				const body = envelopeBody(topic, event, data);
+				const body = prepared !== null ? prepared.body : envelopeBody(topic, event, data);
 				const seq = isRelay
 					? (typeof relaySeq === 'number' ? relaySeq : null)
 					: stampSeq(options, topicSeqs, topic, seqBoundT);
@@ -1571,7 +1574,7 @@ export async function createTestServer(options = {}) {
 						payload = null;
 					}
 				} else {
-					payload = encodeStatelessWirePayload(wire, event, data);
+					payload = prepared !== null && prepared.encoded ? prepared.payload : encodeStatelessWirePayload(wire, event, data);
 				}
 				if (payload == null) {
 					// Declined frame: every recipient gets the JSON envelope.
@@ -1752,6 +1755,24 @@ export async function createTestServer(options = {}) {
 						if (!egressAccountT.admit(topic, egressTenantForT(topic), count, deliveries)) return false;
 						statelessOpts = markAdmitted({ ...(opts || {}) });
 					}
+					const datas = statelessDatas;
+					const excludes = statelessExcludes;
+					// Whole batch or nothing, as the stateful lane: every entry serializes, and
+					// encodes where its delivery will need the codec payload, before the first
+					// one is stamped or sent. A value with no JSON form, or a codec that throws
+					// or returns a non-Uint8Array, refuses the call with nothing delivered.
+					const preparedPrefix = '{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":';
+					const capable = capCountsT.has(wire.capability);
+					const sharedPreparedExclude = opts != null && opts.excludeWs != null ? opts.excludeWs : null;
+					const prepared = new Array(count);
+					for (let i = 0; i < count; i++) {
+						const encodes = capable || excludes[i] != null || sharedPreparedExclude !== null;
+						prepared[i] = {
+							body: preparedPrefix + envelopeData(datas[i]),
+							encoded: encodes,
+							payload: encodes ? encodeStatelessWirePayload(wire, event, datas[i]) : undefined
+						};
+					}
 					let ok = false;
 					for (let i = 0; i < count; i++) {
 						const entrySeq = statelessSeqs === null ? undefined : statelessSeqs[i];
@@ -1763,7 +1784,7 @@ export async function createTestServer(options = {}) {
 							if (statelessExcludes[i] != null) per.excludeWs = statelessExcludes[i];
 							if (entrySeq !== undefined) per.seq = entrySeq;
 						}
-						ok = platform.publishWire(topic, event, statelessDatas[i], wire, per) || ok;
+						ok = platform.publishWire(topic, event, statelessDatas[i], wire, per, BATCH_PREPARED_T, prepared[i]) || ok;
 					}
 					return ok;
 

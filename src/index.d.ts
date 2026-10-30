@@ -3126,8 +3126,14 @@ export interface Platform {
 	 * and a dropped frame or announce poisons the capability to JSON until
 	 * reconnect. A stateless codec routes through the per-entry path unchanged.
 	 * Non-null batch and per-entry codec results must be Uint8Array values.
-	 * An invalid result throws TypeError before its wire id or frame is sent;
-	 * codec exceptions propagate, with earlier deliveries and bookkeeping kept.
+	 * An invalid result throws TypeError before its wire id or frame is sent.
+	 * Both lanes serialize every entry before the first is stamped or sent,
+	 * and the stateless lane also encodes each payload it will send first, so
+	 * a value with no JSON form, or a stateless codec that throws or returns an
+	 * invalid result, refuses the whole call with nothing delivered or
+	 * stamped. A stateful codec encodes against each connection's own state
+	 * during the walk, and that encode cannot be taken back once it ran, so
+	 * its exception propagates with earlier deliveries and bookkeeping kept.
 	 *
 	 * The whole array is read before any of it is published. The length and the
 	 * options object are pinned on entry, and every entry's `data`,

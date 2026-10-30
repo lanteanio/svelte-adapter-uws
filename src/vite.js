@@ -627,13 +627,13 @@ export default function uws(options = {}) {
 	 * @param {object | null} [excludeWs] - the connection this delivery skips
 	 * @returns {boolean}
 	 */
-	function deliver(topic, event, data, options, excludeWs = null) {
+	function deliver(topic, event, data, options, excludeWs = null, dataJson = undefined) {
 		if (typeof topic !== 'string' || typeof event !== 'string') throw new TypeError('Topic/event names must be strings.');
 		if (deliveryAuthorization.deciding) {
 			const captured = options == null ? options : { seq: options.seq, relay: options.relay, compress: options.compress, jitterMs: options.jitterMs };
 			assertStampableSeq(captured?.seq);
 			if (admittedByBatch(options)) markAdmitted(captured);
-			deliveryAuthorization.deferOperation(() => deliver(topic, event, data, captured, excludeWs));
+			deliveryAuthorization.deferOperation(() => deliver(topic, event, data, captured, excludeWs, dataJson));
 			return countEgressRecipientsV(topic, excludeWs) > 0;
 		}
 		const operation = deliveryAuthorization.begin();
@@ -647,7 +647,7 @@ export default function uws(options = {}) {
 			// Mirror the production `{ jitterMs }` de-herd window stamp (platform.publish):
 			// carry the window so each client rolls its own dispatch delay.
 			const jitterMs = (options && typeof options.jitterMs === 'number' && options.jitterMs > 0) ? options.jitterMs : null;
-			const envelope = '{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":' + envelopeData(data) + (jitterMs == null ? '}' : ',"j":' + jitterMs + '}');
+			const envelope = '{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":' + (dataJson !== undefined ? dataJson : envelopeData(data)) + (jitterMs == null ? '}' : ',"j":' + jitterMs + '}');
 			// Dev-live egress enforcement, one charge point (the wire and batch
 			// mirrors delegate here). Recipients are counted before the first
 			// frame so the refusal is pre-hoc; dev stamps no seq, so building the
@@ -1255,6 +1255,10 @@ export default function uws(options = {}) {
 				if (!egressAccountV.admit(topic, egressTenantForV(topic), count, deliveries)) return false;
 				admitOpts = markAdmitted({ ...(opts || {}) });
 			}
+			// Whole batch or nothing, as production: every entry serializes before
+			// the first is sent, so a value with no JSON form refuses the call.
+			const jsons = new Array(count);
+			for (let i = 0; i < count; i++) jsons[i] = envelopeData(datas[i]);
 			let ok = false;
 			// One scope for every entry, as production.
 			const fanout = deliveryAuthorization.begin();
@@ -1269,7 +1273,7 @@ export default function uws(options = {}) {
 						if (excludes[i] != null) per.excludeWs = excludes[i];
 						if (entrySeq !== undefined) per.seq = entrySeq;
 					}
-					ok = deliver(topic, event, datas[i], per, (per && per.excludeWs) || null) || ok;
+					ok = deliver(topic, event, datas[i], per, (per && per.excludeWs) || null, jsons[i]) || ok;
 				}
 			} finally {
 				deliveryAuthorization.finish(fanout);

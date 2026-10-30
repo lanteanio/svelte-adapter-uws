@@ -34,6 +34,12 @@ import { assertClusterSequenceAuthority, assertClusterSequenceAuthorityValues, a
 // the stamp, and the relay decision - because a sibling worker already did all
 // of them for this frame.
 const RELAY_RECEIVE = Symbol('adapter-uws.relay-receive');
+
+// The stateless publishWireBatch lane's token, passed in publishWire's relay
+// token slot with the entry's prepared body and payload in the seq slot. Never
+// exported or used as a key, so no other caller can hand publishWire bytes it
+// did not serialize itself.
+const BATCH_PREPARED = Symbol('adapter-uws.batch-prepared');
 import { registerWireCodec as _registerWireCodec, getWireCodec } from './codec-registry.js';
 import { cohortTopics, joinSharedCohort, leaveSharedCohort } from './cohort.js';
 import { getSharedWireId, sharedWireIdRefs } from './shared-wire-id.js';
@@ -463,6 +469,8 @@ export const platform = {
 		// counter. There is no property lookup here for such an object to
 		// answer, and the origin path pays one comparison rather than a read.
 		const isRelay = relayToken === RELAY_RECEIVE;
+		/** @type {{ body: string, encoded: boolean, payload: Uint8Array | null | undefined } | null} */
+		const prepared = relayToken === BATCH_PREPARED ? relaySeq : null;
 		// The authority check keeps its own statement, in the canonical one-line
 		// form the policy pin greps for: it is the security-relevant guard, and
 		// what follows it here is accounting.
@@ -503,7 +511,7 @@ export const platform = {
 			// Serialize before stamping, as publish() does: a value with no JSON
 			// form must not consume a seq, raise the recovery watermark or count
 			// as a publish.
-			const body = envelopePrefix(topic, event) + envelopeData(data);
+			const body = prepared !== null ? prepared.body : envelopePrefix(topic, event) + envelopeData(data);
 			if (!isRelay) counters.publishCountWindow++;
 			// The coercion stays on the READ side: it is what decides the number
 			// that reaches the wire, whatever the caller of the relay path passed.
@@ -696,7 +704,7 @@ export const platform = {
 			// is shared across recipients; only the tiny per-connection frame header
 			// (topic-id + seq) differs, memoized per distinct id so the common
 			// all-same-id case builds one frame and reuses it for every binary send.
-			const payload = isRelay ? relayStatelessWirePayload(wire, event, data, topic) : encodeStatelessWirePayload(wire, event, data);
+			const payload = isRelay ? relayStatelessWirePayload(wire, event, data, topic) : prepared !== null && prepared.encoded ? prepared.payload : encodeStatelessWirePayload(wire, event, data);
 			if (payload == null) {
 				// The codec declined this frame: every recipient gets the JSON
 				// envelope, on the single fan-out or the excluding walk alike.
@@ -856,7 +864,10 @@ export const platform = {
 	 * before: the counter, or nothing under `{ seq: false }`. All numeric
 	 * per-entry seqs are validated in the snapshot pass BEFORE anything is
 	 * stamped, serialised, or fanned out - whole batch or nothing, so a
-	 * mid-batch refusal cannot leave earlier entries already delivered. A
+	 * mid-batch refusal cannot leave earlier entries already delivered. The
+	 * same holds for a value with no JSON form and, on the stateless lane, for
+	 * a codec that throws or returns a non-Uint8Array: both lanes serialize and
+	 * encode every entry before the first is stamped or sent. A
 	 * batch-level numeric `options.seq` stays refused outright: one number
 	 * cannot be one-seq-per-entry.
 	 *
@@ -1001,6 +1012,22 @@ export const platform = {
 					// The entries inherit the decision rather than re-taking it.
 					admitOpts = markAdmitted({ ...(opts || {}) });
 				}
+				// Whole batch or nothing, as the stateful lane: every entry serializes, and
+				// encodes where its delivery will need the codec payload, before the first
+				// one is stamped or sent. A value with no JSON form, or a codec that throws
+				// or returns a non-Uint8Array, refuses the call with nothing delivered.
+				const preparedPrefix = envelopePrefix(topic, event);
+				const capable = capCounts.has(wire.capability);
+				const sharedPreparedExclude = opts != null && opts.excludeWs != null ? opts.excludeWs : null;
+				const prepared = new Array(count);
+				for (let i = 0; i < count; i++) {
+					const encodes = capable || excludes[i] != null || sharedPreparedExclude !== null;
+					prepared[i] = {
+						body: preparedPrefix + envelopeData(datas[i]),
+						encoded: encodes,
+						payload: encodes ? encodeStatelessWirePayload(wire, event, datas[i]) : undefined
+					};
+				}
 				let ok = false;
 				for (let i = 0; i < count; i++) {
 					const entrySeq = entrySeqs === null ? undefined : entrySeqs[i];
@@ -1013,7 +1040,7 @@ export const platform = {
 						if (excludes[i] != null) per.excludeWs = excludes[i];
 						if (entrySeq !== undefined) per.seq = entrySeq;
 					}
-					ok = this.publishWire(topic, event, datas[i], wire, per) || ok;
+					ok = this.publishWire(topic, event, datas[i], wire, per, BATCH_PREPARED, prepared[i]) || ok;
 				}
 				return ok;
 			}
