@@ -4,21 +4,32 @@
 // a refused connection neither receives a room's cursors nor writes into it.
 
 import { afterEach, describe, expect, it } from 'vitest';
-import { createCursor } from '../src/plugins/cursor/server.js';
+import { createCursor, SubscribeDeniedError, WsClosedError } from '../src/plugins/cursor/server.js';
 import { hasUWS, connectRealClient } from './helpers/real-runtime.js';
 import { bootViteDev } from './helpers/vite-dev.js';
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function cursorHandler({ wrap = true } = {}) {
 	const cursor = createCursor({ throttle: 0, topicThrottle: 0, select: (userData) => ({ id: userData.id }) });
 	let next = 0;
+	// Every attach outcome, for a socket that cannot read its own reply.
+	const outcomes = [];
 	const handler = {
-		upgrade() { return { id: 'user-' + ++next }; },
+		outcomes,
+		upgrade(ctx) { return { id: 'user-' + ++next, vip: String(ctx?.url ?? '').includes('vip=1') }; },
 		message(ws, ctx) {
 			const request = JSON.parse(Buffer.from(ctx.data).toString());
 			if (request.type === 'join') {
 				cursor.attach(ws, request.topic, ctx.platform).then(
-					() => ctx.platform.send(ws, 'rpc', 'attached', { nonce: request.nonce }),
-					(error) => ctx.platform.send(ws, 'rpc', 'attach-failed', { nonce: request.nonce, name: error.name, code: error.code ?? null, reason: error.reason ?? null, operation: error.operation ?? null })
+					() => {
+						outcomes.push({ topic: request.topic, ok: true });
+						try { ctx.platform.send(ws, 'rpc', 'attached', { nonce: request.nonce }); } catch { /* closed */ }
+					},
+					(error) => {
+						outcomes.push({ topic: request.topic, ok: false, name: error.name, reason: error.reason ?? null });
+						try { ctx.platform.send(ws, 'rpc', 'attach-failed', { nonce: request.nonce, name: error.name, code: error.code ?? null, reason: error.reason ?? null, operation: error.operation ?? null }); } catch { /* closed */ }
+					}
 				);
 				return;
 			}
@@ -32,8 +43,13 @@ function cursorHandler({ wrap = true } = {}) {
 		close: cursor.hooks.close
 	};
 	// The application gate wraps the plugin hook and returns its result.
+	// 'private' admits only a vip socket; 'slow' authorizes after 300 ms.
 	handler.subscribe = wrap
-		? (ws, topic, ctx) => (topic === 'private' ? 'FORBIDDEN' : cursor.hooks.subscribe(ws, topic, ctx))
+		? async (ws, topic, ctx) => {
+			if (topic === 'private' && !ws.getUserData().vip) return 'FORBIDDEN';
+			if (topic === 'slow') await sleep(300);
+			return cursor.hooks.subscribe(ws, topic, ctx);
+		}
 		: cursor.hooks.subscribe;
 	return handler;
 }
@@ -68,8 +84,8 @@ for (const surface of surfaces) {
 			await server?.stop();
 			server = null;
 		});
-		async function connect() {
-			const client = await connectRealClient(server.wsUrl, { headers: server.headers });
+		async function connect(query = '') {
+			const client = await connectRealClient(server.wsUrl + query, { headers: server.headers });
 			clients.push(client);
 			return client;
 		}
@@ -113,13 +129,50 @@ for (const surface of surfaces) {
 
 		it('refuses an unauthorized or invalid attach before subscribing anything', async () => {
 			server = await surface.start(cursorHandler());
+			const member = await connect('?vip=1');
 			const mallory = await connect();
+			expect((await rpc(member, 'join', 'private')).event, 'the vip member is admitted').toBe('attached');
 			expect(await rpc(mallory, 'join', 'private')).toMatchObject({ event: 'attach-failed', data: { name: 'SubscribeDeniedError', code: 'SUBSCRIBE_DENIED', reason: 'FORBIDDEN', operation: 'cursor.attach' } });
 			expect(await rpc(mallory, 'join', '__cursor:room')).toMatchObject({ event: 'attach-failed', data: { name: 'TypeError', code: null } });
 			expect(await rpc(mallory, 'join', 'x'.repeat(257))).toMatchObject({ event: 'attach-failed', data: { name: 'TypeError' } });
-			// The refused socket holds no tap, so its frames for the room are dropped.
+			// The refused socket holds no tap: its frame for the room is dropped and
+			// it receives none. Mallory's frame is handled before her later rpc
+			// reply, and the member's own later move fences the member's socket.
 			mallory.send({ type: 'cursor', topic: 'private', data: { x: 44, y: 4 } });
+			expect((await rpc(mallory, 'leave', 'nothing')).event).toBe('detached');
+			member.send({ type: 'cursor', topic: 'private', data: { x: 45, y: 5 } });
+			expect(await moved(member, 'private', 45), 'the positive control').not.toBeNull();
+			expect(await moved(member, 'private', 44, 0), 'the refused socket wrote nothing').toBeNull();
+			expect(await moved(mallory, 'private', 45, 200), 'the refused socket receives nothing').toBeNull();
 			expect(tapFrames(mallory, 'private')).toEqual([]);
+		});
+
+		it('cancels an attach still waiting on authorization when detach lands first', async () => {
+			server = await surface.start(cursorHandler());
+			const alice = await connect();
+			const bob = await connect();
+			const join = rpc(alice, 'join', 'slow');
+			alice.send({ type: 'leave', topic: 'slow', nonce: 'early' });
+			expect(await join).toMatchObject({ event: 'attach-failed', data: { name: 'SubscribeDeniedError', reason: 'FORBIDDEN' } });
+			expect((await rpc(bob, 'join', 'slow')).event).toBe('attached');
+			alice.send({ type: 'cursor', topic: 'slow', data: { x: 66, y: 6 } });
+			expect((await rpc(alice, 'leave', 'nothing')).event).toBe('detached');
+			bob.send({ type: 'cursor', topic: 'slow', data: { x: 67, y: 7 } });
+			expect(await moved(bob, 'slow', 67), 'the positive control').not.toBeNull();
+			expect(await moved(bob, 'slow', 66, 0), 'the cancelled socket wrote nothing').toBeNull();
+			expect(await moved(alice, 'slow', 67, 200), 'the cancelled socket receives nothing').toBeNull();
+			expect(tapFrames(alice, 'slow')).toEqual([]);
+		});
+
+		it('refuses an attach whose socket closed while it waited', async () => {
+			const handler = cursorHandler();
+			server = await surface.start(handler);
+			const alice = await connect();
+			alice.send({ type: 'join', topic: 'slow', nonce: 'gone' });
+			await sleep(50);
+			alice.close();
+			await expect.poll(() => handler.outcomes.length, { timeout: 3000 }).toBe(1);
+			expect(handler.outcomes[0]).toMatchObject({ topic: 'slow', ok: false, name: 'WsClosedError' });
 		});
 
 		it('answers a wire subscribe to the tap channel with the observer decision', async () => {
@@ -146,3 +199,24 @@ for (const surface of surfaces) {
 		});
 	});
 }
+
+describe('cursor attach error classes', () => {
+	it('answer instanceof by their registered brand', () => {
+		const denied = new SubscribeDeniedError('cursor.attach', 'room', 'FORBIDDEN');
+		expect(denied).toBeInstanceOf(SubscribeDeniedError);
+		expect(denied).toBeInstanceOf(Error);
+		expect(denied).not.toBeInstanceOf(WsClosedError);
+		expect(new WsClosedError('cursor.attach', 'room')).toBeInstanceOf(WsClosedError);
+		// Another copy of the class, or another package's, carries the same brand.
+		class ForeignDenied extends Error {
+			constructor() { super('denied'); this.code = 'SUBSCRIBE_DENIED'; this[Symbol.for('lantean.error.subscribe-denied.v1')] = true; }
+		}
+		expect(new ForeignDenied()).toBeInstanceOf(SubscribeDeniedError);
+		expect(Object.assign(new Error('x'), { code: 'SUBSCRIBE_DENIED' })).not.toBeInstanceOf(SubscribeDeniedError);
+		// A subclass keeps the ordinary prototype check.
+		class Narrower extends SubscribeDeniedError {}
+		expect(denied).not.toBeInstanceOf(Narrower);
+		expect(new Narrower('op', 't', 'R')).toBeInstanceOf(Narrower);
+		expect(new Narrower('op', 't', 'R')).toBeInstanceOf(SubscribeDeniedError);
+	});
+});

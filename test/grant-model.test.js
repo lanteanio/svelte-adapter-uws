@@ -314,7 +314,9 @@ describe('grant-model wiring - source guards', () => {
 			'const allowed = await authorizeDerivedSubscribe(ws, topic, async () =>',
 			'(reason = await platform.checkSubscribe(ws, topic, check))',
 			');',
-			"if (!allowed) return typeof reason === 'string' ? reason : 'FORBIDDEN';"
+			'const live = settlePendingSubscribe(ud, tap, tapToken, allowed);',
+			"if (!allowed) return typeof reason === 'string' ? reason : 'FORBIDDEN';",
+			"if (!live) return 'FORBIDDEN';"
 		];
 		expectStatementBlock(cursorSrc, cursorTap, 'cursor asks the platform and acts on its answer');
 		expectStatement(cursorSrc, 'const OBSERVER_CHECK = Object.freeze({ requireGrant: true });', 'the observer check asks for the stricter gate');

@@ -50,7 +50,7 @@
 
 import { assertSafeTopic } from '../_shared/topic.js';
 import { encodeCursor, CURSOR_CAPABILITY, CURSOR_SCHEMA_VERSION, CURSOR_CAPABILITY_DICT, CURSOR_CAPABILITY_TIME, CURSOR_CAPABILITY_STREAM, CursorEncodeDict, CursorTimeEncodeDict, CursorStreamEncodeDict } from './codec.js';
-import { WS_CAPS, trackedSubscribe, trackedUnsubscribe, registerDerivedTopicPrefix, authorizeDerivedSubscribe, markSideEffectHooks } from '../../runtime/utils.js';
+import { WS_CAPS, WS_SUBSCRIPTIONS, trackedSubscribe, trackedUnsubscribe, registerDerivedTopicPrefix, authorizeDerivedSubscribe, beginPendingSubscribe, settlePendingSubscribe, markSideEffectHooks } from '../../runtime/utils.js';
 import { MAX_PROJECTION_DEPTH, exceedsDepth } from '../_shared/sensitive.js';
 import { monotonicNow, wallEpoch, setTimer, clearTimer } from '../../runtime/runtime.js';
 
@@ -69,6 +69,25 @@ const FALLBACK_DECODER = new TextDecoder();
 // keep broadcasting as well as keep receiving.
 registerDerivedTopicPrefix(TOPIC_PREFIX);
 
+// Registered brands, so `instanceof` holds across module copies and across
+// another package's classes that carry the same brand. `code` stays the
+// stable string to branch on either way.
+const WS_CLOSED_BRAND = Symbol.for('lantean.error.ws-closed.v1');
+const SUBSCRIBE_DENIED_BRAND = Symbol.for('lantean.error.subscribe-denied.v1');
+
+/**
+ * Brand check for a class's own `instanceof`; a subclass keeps the ordinary
+ * prototype check.
+ * @param {Function} self
+ * @param {Function} base
+ * @param {symbol} brand
+ * @param {unknown} value
+ */
+function brandedInstance(self, base, brand, value) {
+	if (self !== base) return Function.prototype[Symbol.hasInstance].call(self, value);
+	return value !== null && typeof value === 'object' && /** @type {any} */ (value)[brand] === true;
+}
+
 /**
  * Thrown by `attach()` when the websocket closed before the tap subscription
  * landed. Nothing was subscribed or sent.
@@ -81,12 +100,19 @@ export class WsClosedError extends Error {
 		this.code = 'WS_CLOSED';
 		this.operation = operation;
 		this.topic = topic;
+		Object.defineProperty(this, WS_CLOSED_BRAND, { value: true });
+	}
+
+	/** @param {unknown} value */
+	static [Symbol.hasInstance](value) {
+		return brandedInstance(this, WsClosedError, WS_CLOSED_BRAND, value);
 	}
 }
 
 /**
- * Thrown by `attach()` when authorization or the subscription cap refuses the
- * topic. Nothing was subscribed or sent; `reason` carries the denial.
+ * Thrown by `attach()` when authorization, a detach while it waited, or the
+ * subscription cap refuses the topic. Nothing was subscribed or sent;
+ * `reason` carries the denial.
  */
 export class SubscribeDeniedError extends Error {
 	/** @param {string} operation @param {string} topic @param {string} reason */
@@ -97,6 +123,12 @@ export class SubscribeDeniedError extends Error {
 		this.operation = operation;
 		this.topic = topic;
 		this.reason = reason;
+		Object.defineProperty(this, SUBSCRIBE_DENIED_BRAND, { value: true });
+	}
+
+	/** @param {unknown} value */
+	static [Symbol.hasInstance](value) {
+		return brandedInstance(this, SubscribeDeniedError, SUBSCRIBE_DENIED_BRAND, value);
 	}
 }
 
@@ -1106,8 +1138,12 @@ export function createCursor(options = {}) {
 	 * WS_CLOSED when the socket is gone. Authorization runs first, so a
 	 * refused socket is never subscribed.
 	 *
-	 * Runs under the revocation guard: a `platform.unsubscribe` landing while
-	 * the check is parked cancels the tap instead of being undone by it.
+	 * Two revocations cancel it while the check is parked: a
+	 * `platform.unsubscribe` of the base topic (the derived-subscribe guard) and
+	 * a `detach` or `platform.unsubscribe` of the tap itself (the tap's own
+	 * in-flight record, tombstoned by the unsubscribe). A cancelled attempt
+	 * subscribes nothing and answers FORBIDDEN, as a revoked
+	 * `platform.subscribe` does.
 	 * @param {any} ws
 	 * @param {string} topic
 	 * @param {any} platform
@@ -1116,16 +1152,25 @@ export function createCursor(options = {}) {
 	 */
 	async function admitTap(ws, topic, platform, check) {
 		if (!platform || typeof platform.checkSubscribe !== 'function') return 'FORBIDDEN';
+		const tap = TOPIC_PREFIX + topic;
+		let ud;
+		try { ud = ws.getUserData(); } catch { return 'WS_CLOSED'; }
+		const subs = ud[WS_SUBSCRIPTIONS];
+		const tapToken = beginPendingSubscribe(ud, tap, subs instanceof Set && subs.has(tap));
 		let reason = null;
 		const allowed = await authorizeDerivedSubscribe(ws, topic, async () =>
 			(reason = await platform.checkSubscribe(ws, topic, check))
 		);
+		const live = settlePendingSubscribe(ud, tap, tapToken, allowed);
 		if (!allowed) return typeof reason === 'string' ? reason : 'FORBIDDEN';
+		if (!live) return 'FORBIDDEN';
 		// Tracked: the native subscribe alone would deliver JSON publishes
 		// (uWS fans those out itself) but silently miss every binary
 		// publishWire frame, whose per-subscriber walk reads the
 		// connection's subscription registry rather than asking uWS.
-		if (trackedSubscribe(ws, TOPIC_PREFIX + topic)) return null;
+		if (trackedSubscribe(ws, tap)) return null;
+		// A refused tracked subscribe is a closed socket or the cap. Every
+		// surface's socket throws from getBufferedAmount once it has closed.
 		try { ws.getBufferedAmount(); } catch { return 'WS_CLOSED'; }
 		return 'RATE_LIMITED';
 	}
@@ -1410,8 +1455,9 @@ export function createCursor(options = {}) {
 
 		detach(ws, topic) {
 			if (typeof topic !== 'string' || topic.length === 0) return;
-			// Also cancels an attach or snapshot still parked in authorization,
-			// so it cannot land afterwards. Ends the frame gate's membership.
+			// Tombstones the tap's in-flight record too, so an attach or snapshot
+			// still parked in authorization lands refused (see admitTap). Ends
+			// the frame gate's membership.
 			trackedUnsubscribe(ws, TOPIC_PREFIX + topic);
 		},
 

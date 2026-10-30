@@ -231,6 +231,11 @@ export interface CursorOptions<UserData = unknown, UserInfo = unknown> {
 /**
  * Thrown by `attach()` when the websocket closed before the tap subscription
  * landed. Nothing was subscribed or sent.
+ *
+ * Branded with `Symbol.for('lantean.error.ws-closed.v1')`: `instanceof`
+ * answers by the brand, so it holds across module copies and for another
+ * package's class that sets the same brand. `code` is the stable value to
+ * branch on either way.
  */
 export class WsClosedError extends Error {
 	name: 'WsClosedError';
@@ -241,8 +246,12 @@ export class WsClosedError extends Error {
 }
 
 /**
- * Thrown by `attach()` when authorization or the per-connection subscription
- * cap refuses the topic. Nothing was subscribed or sent.
+ * Thrown by `attach()` when authorization, a `detach` while it waited, or
+ * the per-connection subscription cap refuses the topic. Nothing was
+ * subscribed or sent.
+ *
+ * Branded with `Symbol.for('lantean.error.subscribe-denied.v1')`, as
+ * {@link WsClosedError} is.
  */
 export class SubscribeDeniedError extends Error {
 	name: 'SubscribeDeniedError';
@@ -250,7 +259,7 @@ export class SubscribeDeniedError extends Error {
 	/** Dotted operation path, `'cursor.attach'`. */
 	operation: string;
 	topic: string;
-	/** The check's denial reason (`'FORBIDDEN'` when it gave none), or `'RATE_LIMITED'` at the cap. */
+	/** The check's denial reason (`'FORBIDDEN'` when it gave none, and for an attach a `detach` cancelled), or `'RATE_LIMITED'` at the cap. */
 	reason: string;
 }
 
@@ -333,8 +342,9 @@ export interface CursorTracker<UserInfo = unknown> {
 	 * Authorization runs first and is the ordinary `platform.checkSubscribe`
 	 * a server-side `platform.subscribe` would run (the application hook), not
 	 * the observer lane's grant requirement. Nothing is subscribed or sent
-	 * when it refuses. A `platform.unsubscribe(ws, topic)` landing while the
-	 * check is parked cancels the attach.
+	 * when it refuses. A `platform.unsubscribe(ws, topic)` or a
+	 * `detach(ws, topic)` landing while the check is parked cancels the attach,
+	 * which then throws {@link SubscribeDeniedError} with `'FORBIDDEN'`.
 	 *
 	 * @throws {TypeError} before authorizing, when `topic` is not a string, is
 	 *   empty or longer than `maxTopicLength`, starts with `__`, or contains a

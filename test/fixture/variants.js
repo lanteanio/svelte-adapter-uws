@@ -92,6 +92,11 @@ export const FIXTURE_VARIANTS = {
 		handler: './src/hooks.ws.platform-contract.js',
 		websocket: { allowedOrigins: '*', upgradeRateLimit: 100 }
 	},
+	plugintaps: {
+		out: 'build-plugin-taps',
+		handler: './src/hooks.ws.plugin-taps.js',
+		websocket: { allowedOrigins: '*', upgradeRateLimit: 100, allowSystemTopicSubscribe: true }
+	},
 	setupfailure: {
 		out: 'build-setup-failure',
 		handler: './src/hooks.ws.setup-failure.js',
