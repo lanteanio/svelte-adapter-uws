@@ -417,9 +417,13 @@ the same buffer, so the connection stays open and the bytes behind it are
 served. A refusal for ambiguous framing (a repeated `Content-Length`, an empty
 or non-chunked `Transfer-Encoding`) therefore stays pending until the check
 phase. When the parser reaches a further request while a response is pending,
-it closes the connection before dispatching it, and the 400 is never written;
-a refused request with nothing behind it gets the 400 and the close.
-`test/request-framing-real.test.js` pins every door that refuses for framing
+it closes the connection before dispatching it, inside the read, so the 400 is
+never written and complete answers to requests earlier in that read are dropped
+with it; a refused request with nothing behind it gets the 400 and the close.
+Not serving the follower is the point: its bytes start where the two readings of
+the refused request disagree, and an earlier answer lost with the connection is
+one a pipelining client has to retry anyway, as described above for pipelining.
+`test/request-framing-real.test.js` and `test/canonical-host-real.test.js` pin every door that refuses for framing
 with a pipelined follower that must never reach application code. Refusals
 that close only to skip a body nobody will read keep their inline answer:
 their framing is unambiguous, so a request the parser dispatches after that

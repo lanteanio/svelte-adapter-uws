@@ -125,6 +125,21 @@ describeUWS('canonical hosts on the built HTTP runtime', () => {
 		expect(without.closed).toBe(false);
 	});
 
+	// A refusal for ambiguous framing at this door waits for the check phase, so
+	// a request pipelined behind it in the same read is never dispatched.
+	it.each([
+		['a repeated Content-Length', 'Content-Length: 0\r\nContent-Length: 0\r\n', ''],
+		['an unknown coding', 'Transfer-Encoding: xchunked\r\n', '0\r\n\r\n']
+	])('never serves a request pipelined behind %s on an alias', async (_case, framing, body) => {
+		const renders = async () => Number((await requestWire(server.port, '/big-shared?renders=1')).body);
+		const before = await renders();
+		const follower = 'GET /big-shared?kb=64&after=10 HTTP/1.1\r\nHost: example.com\r\n\r\n';
+		const result = await exchange('GET / HTTP/1.1\r\nHost: www.example.com\r\n' + framing + '\r\n', body + follower, 1000);
+		expect(result.closed, result.text.slice(0, 200)).toBe(true);
+		expect(result.text).not.toMatch(/HTTP\/1\.1 200/);
+		expect(await renders(), 'the follower never ran application code').toBe(before);
+	});
+
 	it.each([
 		[undefined, 'www.example.com'], ['https://user@example.com', 'www.example.com'],
 		['https://example.com/path', 'www.example.com'], ['https://example.com?query', 'www.example.com'],

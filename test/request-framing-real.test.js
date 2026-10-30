@@ -461,6 +461,22 @@ describeUWS('the test server mirrors the framing refusal', () => {
 		expect(calls, 'no application hook ran').toBe(0);
 	});
 
+	it.each(['admin', 'upgrade'])('never invokes a %s handler behind an unknown coding', async (lane) => {
+		const { createTestServer } = await import('../src/testing.js');
+		let calls = 0;
+		mirror = await createTestServer({ handler: {
+			admin() { calls++; return new Response('admin'); },
+			upgrade() { calls++; return {}; }
+		} });
+		const request = lane === 'admin' ? ['GET /__realtime/introspect HTTP/1.1'] : [...HANDSHAKE];
+		const follower = [...request, 'Host: localhost'].join('\r\n') + '\r\n\r\n';
+		const result = await probe(mirror.port, [...request, 'Transfer-Encoding: xchunked'], '0\r\n\r\n' + follower, follower);
+		expect(result.closedByServer).toBe(true);
+		expect(result.statuses).not.toContain('200');
+		expect(result.statuses).not.toContain('101');
+		expect(calls, 'no application hook ran').toBe(0);
+	});
+
 	it('answers the framing question before the siege short-circuit', async () => {
 		// The mirror's upgrade guard sits at the top of its upgrade callback for
 		// the same reason production's does: the refusal below it writes a 503
