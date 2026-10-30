@@ -1152,30 +1152,31 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// only: no frame byte is read, allocated or copied, and no copy primitive
 	// entered.
 	//
-	// Re-pinned for shared-module edits in this graph. observability-manifest.js rewords one signal help string and
-	// utils/upgrade-admission.js rewords the waiting-room status line: string
-	// literals only.
-	// utils/origin.js tests a forwarded port against its pattern and strips the
-	// default port with endsWith/slice instead of a RegExp. handler/
-	// envelope-cache.js and utils/topic.js refuse a non-string name with one
-	// typeof check before building a prefix.
-	// utils/epoch.js splits completeGameEnvelope into a serialize step and
-	// completeSerializedGameEnvelope, which finishes an already-built body:
-	// string concatenation only.
-	// error-registry.js gains one registry entry, ADAPTER-ERR-RELAY-CODEC-FAILED:
-	// string literals only.
-	// No frame byte is read, allocated or copied, and no copy primitive entered.
-	// utils/backpressure.js adds supersededCoalesced, a WeakMap depth count
-	// for a sendCoalesced value replaced during its own serialization, and
-	// caps.js one constant; error-registry.js rewords one cause string. No frame
-	// byte is read, allocated or copied.
-	// utils/backpressure.js adds CoalescedQueue, a Map subclass with one boolean
-	// field; sendCoalesced reads it before flushing and flushCoalescedFor sets
-	// and clears it around the drain. No frame byte is read, allocated or copied.
-	// utils/backpressure.js adds drainCoalescedEntry, the one-entry form of
-	// drainCoalesced, and a budget parameter on drainCoalesced; pressure-metrics.js
-	// adds bumpOutUserData, bumpOut for a caller holding userData. Counters and
-	// Map operations only; no frame byte is read, allocated or copied.
+	// Re-pinned for edits that reached shared modules of this graph after the
+	// pin above was recorded. Digest moves per module:
+	// - diagnostic.js: the legacy-prefix tables recorded in the paragraph above
+	//   (that re-pin carried no digest).
+	// - observability-manifest.js: one signal help string reworded.
+	// - utils/upgrade-admission.js: the waiting-room status-line literal reworded.
+	// - utils/origin.js: a forwarded port is tested against its pattern, and the
+	//   default port is stripped with endsWith/slice instead of a RegExp.
+	// - utils/topic.js: esc() refuses a non-string name with one typeof check.
+	// Header and path strings only; no frame byte is read, allocated or copied.
+	//
+	// Re-pinned for serialize-before-stamp: utils/epoch.js splits
+	// completeGameEnvelope into a serialize step and
+	// completeSerializedGameEnvelope, which finishes an already-built body. String
+	// concatenation only.
+	//
+	// Re-pinned for error-registry.js: the ADAPTER-ERR-RELAY-CODEC-FAILED entry and
+	// the reworded coalesced-unserializable texts. String literals only.
+	//
+	// Re-pinned for sendCoalesced: utils/backpressure.js adds supersededCoalesced
+	// (a WeakMap depth count for a value replaced during its own serialization),
+	// CoalescedQueue (a Map subclass with one boolean field), drainCoalescedEntry
+	// (the one-entry drain) and a budget parameter on drainCoalesced; caps.js adds
+	// one constant. Map operations and counters; no frame byte is read, allocated
+	// or copied.
 	ingress: 'ed7dd67d2d72afea25a79baec0082d8f5db2268ed640d42113328a2f99d8e5ec',
 	// Re-pinned after review of the publishWireBatch stamping-loop change: the
 	// drift is three scalar locals (a running highest seq and message/byte
@@ -2196,53 +2197,66 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// only: no frame byte is read, allocated or copied, and no copy primitive
 	// entered.
 	//
-	// Re-pinned for shared-module edits in this graph. observability-manifest.js rewords one signal help string and
-	// utils/upgrade-admission.js rewords the waiting-room status line: string
-	// literals only.
-	// utils/origin.js tests a forwarded port against its pattern and strips the
-	// default port with endsWith/slice instead of a RegExp. handler/
-	// envelope-cache.js and utils/topic.js refuse a non-string name with one
-	// typeof check before building a prefix.
-	// platform.publish makes the same typeof check, and sendCoalesced's eviction
-	// drops a guard its size check already implies. utils/metrics-merge.js reads
-	// its required worker signals from metric-profile.js, a module of frozen
-	// signal tables, and pressure-metrics.js hands a readStat source to the
-	// 1 Hz OS pressure sampler (utils/os-pressure.js, utils/cgroup.js parse
-	// cgroup files).
-	// platform.relayCoalesced validates two names, serializes one value to a
-	// string and queues it on the relay batch. relay.js splits its per-tick
-	// flush out of batchRelay, gives coalesced entries no stream ordinal,
-	// measures their topic, event, key and value against the frame ceiling
-	// with the same length fast path and Buffer.byteLength walk as an
-	// envelope, and encodes them with relay-ring.js encodePublishCoalescedFrame,
-	// one fresh frame filled by TextEncoder exactly as the publish kind is.
-	// None of it touches a WebSocket frame.
-	// publishWire, publishGame and publishWireBatch's stamping lane serialize
-	// each value before stamping a seq (the batch fills its envs array with
-	// bodies first, then completes them in place), through utils/epoch.js
-	// completeSerializedEnvelope and completeSerializedGameEnvelope. Strings
-	// only.
-	// Relay-receive codec containment adds encodeRelayWirePayload (a try
-	// around wire.encode plus the Uint8Array brand check),
+	// Re-pinned for edits that reached shared modules of this graph after the
+	// pin above was recorded. Digest moves per module:
+	// - diagnostic.js: the legacy-prefix tables recorded in the paragraph above
+	//   (that re-pin carried no digest).
+	// - observability-manifest.js: one signal help string reworded.
+	// - utils/upgrade-admission.js: the waiting-room status-line literal reworded.
+	// - utils/origin.js: a forwarded port is tested against its pattern, and the
+	//   default port is stripped with endsWith/slice instead of a RegExp.
+	// - utils/topic.js: esc() refuses a non-string name with one typeof check.
+	// - handler/envelope-cache.js: envelopePrefix refuses a non-string name with
+	//   one typeof check.
+	// - handler/platform.js: publish makes the same check, and sendCoalesced's
+	//   eviction drops a guard its size check already implies.
+	// - utils/metrics-merge.js and the new metric-profile.js: the merged snapshot
+	//   takes its required worker signals from a metric profile. With declared
+	//   metricSources or droppedFrameCoverage each merge builds a profile and a
+	//   Map of its applicable signals; otherwise the frozen native profile.
+	// - handler/pressure-metrics.js, utils/os-pressure.js and the new
+	//   utils/cgroup.js: the 1 Hz OS pressure sampler reads the service cgroup.
+	//   Each sample opens, fstats, reads and closes the cgroup stat files
+	//   synchronously (counters and dev/ino identity from one descriptor), and
+	//   rediscovers the cgroup from /proc/self/cgroup and /proc/self/mountinfo
+	//   every 60 samples or when a source disappears or its inode changes.
+	// These run on timers and metric reads, never on a frame path; no frame byte
+	// is read, allocated or copied.
+	//
+	// Re-pinned for platform.relayCoalesced: it validates two names, serializes
+	// one value to a string and queues it on the relay batch. relay.js splits its
+	// per-tick flush out of batchRelay, gives coalesced entries no stream
+	// ordinal, and measures their topic, event, key and value against the frame
+	// ceiling with the same length fast path and Buffer.byteLength walk as an
+	// envelope. relay-ring.js encodePublishCoalescedFrame makes four TextEncoder
+	// encodes and copies them with four .set calls into one fresh relay buffer,
+	// as the publish kind does. That buffer is a relay frame for the primary,
+	// not a WebSocket frame: no WebSocket frame byte is read, allocated or
+	// copied.
+	//
+	// Re-pinned for serialize-before-stamp: publishWire, publishGame and
+	// publishWireBatch's stamping lane serialize each value before stamping a
+	// seq (the batch fills its envs array with bodies first, then completes them
+	// in place), through utils/epoch.js completeSerializedEnvelope and
+	// completeSerializedGameEnvelope. Strings only.
+	//
+	// Re-pinned for relay-receive codec containment: encodeRelayWirePayload (a
+	// try around wire.encode plus the Uint8Array brand check),
 	// poisonRelayWireState (poisonWireState and a shared-cohort move),
 	// reportRelayCodecFailure (one operational event), relayStatelessWirePayload
 	// (the stateless lane's containment) and a subscriber scan in
-	// relayPublishWire. error-registry.js gains one registry entry of
-	// string literals.
+	// relayPublishWire; error-registry.js gains one entry of string literals.
+	//
+	// Re-pinned for sendCoalesced: utils/backpressure.js adds supersededCoalesced
+	// (a WeakMap depth count for a value replaced during its own serialization),
+	// CoalescedQueue (a Map subclass with one boolean field), drainCoalescedEntry
+	// (the one-entry drain) and a budget parameter on drainCoalesced; caps.js adds
+	// one constant; pressure-metrics.js adds bumpOutUserData. Map operations and
+	// counters.
+	//
+	// Re-pinned for platform.processId: a getter that reads workerData once or
+	// mints a UUID.
 	// No frame byte is read, allocated or copied, and no copy primitive entered.
-	// utils/backpressure.js adds supersededCoalesced, a WeakMap depth count
-	// for a sendCoalesced value replaced during its own serialization, and
-	// caps.js one constant; error-registry.js rewords one cause string. No frame
-	// byte is read, allocated or copied.
-	// utils/backpressure.js adds CoalescedQueue, a Map subclass with one boolean
-	// field; sendCoalesced reads it before flushing and flushCoalescedFor sets
-	// and clears it around the drain. No frame byte is read, allocated or copied.
-	// utils/backpressure.js adds drainCoalescedEntry, the one-entry form of
-	// drainCoalesced, and a budget parameter on drainCoalesced; pressure-metrics.js
-	// adds bumpOutUserData, bumpOut for a caller holding userData. Counters and
-	// Map operations only; no frame byte is read, allocated or copied.
-	// platform.processId is a getter that reads workerData once or mints a
-	// UUID; no frame byte is read, allocated or copied.
 	platform: '8e3626eca4889a42ed6f17384431e2f09089faf1374e64f56853c58aca9961e4',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
@@ -2677,30 +2691,31 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// only: no frame byte is read, allocated or copied, and no copy primitive
 	// entered.
 	//
-	// Re-pinned for shared-module edits in this graph. observability-manifest.js rewords one signal help string and
-	// utils/upgrade-admission.js rewords the waiting-room status line: string
-	// literals only.
-	// utils/origin.js tests a forwarded port against its pattern and strips the
-	// default port with endsWith/slice instead of a RegExp. handler/
-	// envelope-cache.js and utils/topic.js refuse a non-string name with one
-	// typeof check before building a prefix.
-	// utils/epoch.js splits completeGameEnvelope into a serialize step and
-	// completeSerializedGameEnvelope, which finishes an already-built body:
-	// string concatenation only.
-	// No frame byte is read, allocated or copied, and no copy primitive entered.
-	// error-registry.js gains one registry entry, ADAPTER-ERR-RELAY-CODEC-FAILED:
-	// string literals only.
-	// utils/backpressure.js adds supersededCoalesced, a WeakMap depth count
-	// for a sendCoalesced value replaced during its own serialization, and
-	// caps.js one constant; error-registry.js rewords one cause string. No frame
-	// byte is read, allocated or copied.
-	// utils/backpressure.js adds CoalescedQueue, a Map subclass with one boolean
-	// field; sendCoalesced reads it before flushing and flushCoalescedFor sets
-	// and clears it around the drain. No frame byte is read, allocated or copied.
-	// utils/backpressure.js adds drainCoalescedEntry, the one-entry form of
-	// drainCoalesced, and a budget parameter on drainCoalesced; pressure-metrics.js
-	// adds bumpOutUserData, bumpOut for a caller holding userData. Counters and
-	// Map operations only; no frame byte is read, allocated or copied.
+	// Re-pinned for edits that reached shared modules of this graph after the
+	// pin above was recorded. Digest moves per module:
+	// - diagnostic.js: the legacy-prefix tables recorded in the paragraph above
+	//   (that re-pin carried no digest).
+	// - observability-manifest.js: one signal help string reworded.
+	// - utils/upgrade-admission.js: the waiting-room status-line literal reworded.
+	// - utils/origin.js: a forwarded port is tested against its pattern, and the
+	//   default port is stripped with endsWith/slice instead of a RegExp.
+	// - utils/topic.js: esc() refuses a non-string name with one typeof check.
+	// Header and path strings only; no frame byte is read, allocated or copied.
+	//
+	// Re-pinned for serialize-before-stamp: utils/epoch.js splits
+	// completeGameEnvelope into a serialize step and
+	// completeSerializedGameEnvelope, which finishes an already-built body. String
+	// concatenation only.
+	//
+	// Re-pinned for error-registry.js: the ADAPTER-ERR-RELAY-CODEC-FAILED entry and
+	// the reworded coalesced-unserializable texts. String literals only.
+	//
+	// Re-pinned for sendCoalesced: utils/backpressure.js adds supersededCoalesced
+	// (a WeakMap depth count for a value replaced during its own serialization),
+	// CoalescedQueue (a Map subclass with one boolean field), drainCoalescedEntry
+	// (the one-entry drain) and a budget parameter on drainCoalesced; caps.js adds
+	// one constant. Map operations and counters; no frame byte is read, allocated
+	// or copied.
 	'wire-fanout': '99a692f108ffee3b00b6a427cb9e8dd374f9b1ee50a018bcf1f60bf5e7456a16',
 	// Re-pinned for the replenish backlog report, whose drift is this graph's
 	// own root module: requestNFrame's optional `queued` serialization arm (a
@@ -2752,20 +2767,18 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// masked prose does not affect it. HTTP body and TLS execution are outside
 	// this graph, so their implementation adds no byte access here.
 	//
-	// Re-pinned for shared-module edits in this graph. observability-manifest.js rewords one signal help string and
-	// utils/upgrade-admission.js rewords the waiting-room status line: string
-	// literals only.
-	// diagnostic.js gains two exact legacy prefixes and a table of prefix
-	// families that legacyRecord walks instead of an if-chain, plus
-	// legacyDiagnosticPrefixes, which copies both tables into plain data.
-	// Diagnostic parsing only.
-	// error-registry.js gains one registry entry, ADAPTER-ERR-RELAY-CODEC-FAILED:
-	// string literals only.
-	// No frame byte is read, allocated or copied, and no copy primitive entered.
-	// utils/backpressure.js adds supersededCoalesced, a WeakMap depth count
-	// for a sendCoalesced value replaced during its own serialization, and
-	// caps.js one constant; error-registry.js rewords one cause string. No frame
-	// byte is read, allocated or copied.
+	// Re-pinned for edits that reached shared modules of this graph after the
+	// pin above was recorded. Digest moves per module:
+	// - diagnostic.js: two exact legacy prefixes and a table of prefix families
+	//   that legacyRecord walks instead of an if-chain, plus
+	//   legacyDiagnosticPrefixes, which copies both tables into plain data.
+	// - observability-manifest.js: one signal help string reworded.
+	// Diagnostic text only; no frame byte is read, allocated or copied.
+	//
+	// Re-pinned for error-registry.js: the ADAPTER-ERR-RELAY-CODEC-FAILED entry and
+	// the reworded coalesced-unserializable texts. String literals only.
+	// utils/caps.js gains one constant (MAX_COALESCED_SELF_REPLACEMENTS).
+	// No frame byte is read, allocated or copied.
 	'delivery-authorization': 'e11feb72ddd946a0bbedf3c6d6d7a862e7b45a5ecdb2ec8fcc61517d06d396e3',
 });
 const COPY_AUTHORITY_MODULE_ROOTS = Object.freeze({
