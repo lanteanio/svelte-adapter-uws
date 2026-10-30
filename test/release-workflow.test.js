@@ -1,7 +1,10 @@
-import { spawnSync } from 'node:child_process';
-import { parse, stringify } from 'yaml';
-import { readFileSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parse, stringify } from 'yaml';
 import { describe, expect, it } from 'vitest';
 import { validateQualifyWorkflow, validateReleaseWorkflow } from '../scripts/check-release-workflow.js';
 import { validateReleaseContext } from '../scripts/prepare-release.js';
@@ -522,4 +525,62 @@ describe('install-tuple qualification workflow', () => {
 		refused(qualify.replace('        id: qualify' + '\n', ''), 'qualify job step');
 		refused(qualify.replace('        run: npm ci\n', '        run: npm ci && npm dist-tag add svelte-adapter-uws@x next\n'), 'must not publish, move a dist-tag');
 	});
+});
+
+describe('candidate dist-tag on the packed tarball', () => {
+	// npm applies the tarball's own publishConfig.tag unless the command names
+	// a tag, so the workflow's explicit --tag candidate is what keeps a publish
+	// from moving `next`. A stub registry on loopback records the dist-tags of
+	// each PUT; nothing reaches a real registry.
+	it('publishes under candidate with --tag candidate and under publishConfig.tag without it', async () => {
+		const npmCli = process.env.npm_execpath;
+		expect(npmCli, 'run under npm so npm_execpath names the CLI').toBeTruthy();
+		expect(workflow).toContain('" --tag candidate\n');
+		expect(pkg.publishConfig.tag).toBe('next');
+		const directory = mkdtempSync(join(tmpdir(), 'uws-publish-tag-'));
+		/** @type {Array<Record<string, string>>} */
+		const puts = [];
+		const server = createServer((req, res) => {
+			let body = '';
+			req.setEncoding('utf8');
+			req.on('data', (chunk) => { body += chunk; });
+			req.on('end', () => {
+				if (req.method === 'PUT') puts.push(JSON.parse(body)['dist-tags']);
+				res.writeHead(req.method === 'PUT' ? 200 : 404, { 'content-type': 'application/json' });
+				res.end('{}');
+			});
+		});
+		try {
+			const userconfig = join(directory, 'empty.npmrc');
+			writeFileSync(userconfig, '');
+			const packed = spawnSync(process.execPath, [npmCli, 'pack', '--json', '--ignore-scripts', '--pack-destination', directory, '--userconfig', userconfig], {
+				cwd: fileURLToPath(new URL('..', import.meta.url)), encoding: 'utf8', windowsHide: true, maxBuffer: 64 * 1024 * 1024
+			});
+			expect(packed.status, packed.stderr).toBe(0);
+			const tarball = join(directory, JSON.parse(packed.stdout)[0].filename);
+			await new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(undefined)));
+			const port = /** @type {import('node:net').AddressInfo} */ (server.address()).port;
+			const publish = (extra) => new Promise((resolve, reject) => {
+				const child = spawn(process.execPath, [npmCli, 'publish', tarball, ...extra,
+					'--registry', `http://127.0.0.1:${port}/`, `--//127.0.0.1:${port}/:_authToken=stub`,
+					'--userconfig', userconfig, '--ignore-scripts', '--provenance=false', '--fetch-retries=0'], {
+					cwd: directory, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe']
+				});
+				let output = '';
+				child.stdout.on('data', (chunk) => { output += chunk; });
+				child.stderr.on('data', (chunk) => { output += chunk; });
+				child.once('error', reject);
+				child.once('close', (status) => resolve({ status, output }));
+			});
+			const explicit = /** @type {{ status: number, output: string }} */ (await publish(['--tag', 'candidate']));
+			expect(explicit.status, explicit.output).toBe(0);
+			const implicit = /** @type {{ status: number, output: string }} */ (await publish([]));
+			expect(implicit.status, implicit.output).toBe(0);
+			expect(puts).toEqual([{ candidate: pkg.version }, { [pkg.publishConfig.tag]: pkg.version }]);
+		} finally {
+			await new Promise((resolve) => server.close(() => resolve(undefined)));
+			if (dirname(directory) !== tmpdir()) throw new Error('Unexpected publish directory');
+			rmSync(directory, { recursive: true, force: true });
+		}
+	}, 120_000);
 });
