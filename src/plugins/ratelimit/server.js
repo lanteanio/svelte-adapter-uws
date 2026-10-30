@@ -659,17 +659,25 @@ export function createRateLimit(options) {
 			/** @type {ConsumeResult} */
 			let result;
 
-			// Check ban. The cached clock lags the exact one by at most about a
-			// second, so a ban it sees ending more than BAN_EXACT_WINDOW_MS out is
-			// still in force and is refused on that alone; a ban it already sees
-			// as over is over. Only the last stretch pays for the exact read. The
-			// unbanned path is the same single compare it always was.
-			const banLeftCached = bucket.bannedUntil - t;
-			if (banLeftCached > BAN_EXACT_WINDOW_MS) {
-				result = { allowed: false, remaining: 0, resetMs: banLeftCached };
-			} else if (banLeftCached > 0 && banRemaining(bucket) > 0) {
-				result = { allowed: false, remaining: 0, resetMs: bucket.bannedUntil - lastExact };
-			} else {
+			decide: {
+				// Check ban. The cached clock lags the exact one by at most about
+				// a second, so a ban it sees ending more than BAN_EXACT_WINDOW_MS
+				// out is still in force and is refused on that alone; a ban it
+				// already sees as over is over. Only the last stretch pays for the
+				// exact read, and the unbanned path is the single compare it
+				// always was.
+				if (bucket.bannedUntil > t) {
+					const banLeft = bucket.bannedUntil - t;
+					if (banLeft > BAN_EXACT_WINDOW_MS) {
+						result = { allowed: false, remaining: 0, resetMs: banLeft };
+						break decide;
+					}
+					if (banRemaining(bucket) > 0) {
+						result = { allowed: false, remaining: 0, resetMs: bucket.bannedUntil - lastExact };
+						break decide;
+					}
+				}
+
 				// Refill if interval elapsed. The window that just ended becomes
 				// `prev` so the activity score spans two windows; a window that
 				// elapsed with a whole empty one behind it leaves nothing behind.
