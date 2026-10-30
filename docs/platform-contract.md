@@ -147,11 +147,18 @@ production handler, `createTestServer` and Vite dev alike:
    `JSON.parse` returns the same string the server sent.
 2. The adapter never sends bytes as a text frame: codec output goes out as
    binary frames.
-3. A topic or event name containing an unpaired surrogate is invalid. Platform
-   calls (`publish`, `send`, `subscribe`, `topic()` and the rest) refuse it
-   like any other invalid name, and a client-named topic on the wire is refused
-   as `INVALID_TOPIC`. The topic set the adapter's surface can name is
-   therefore the same on every runtime.
+3. A topic or event name containing an unpaired surrogate is invalid. The
+   calls that put a name into an envelope refuse it like a quote or backslash:
+   `publish`, `send`, `sendTo`, `sendCoalesced`, `relayCoalesced`, `batch`,
+   `publishBatched`, `publishWire`, `publishWireBatch`, `sendWire`,
+   `sendWireBatch` and the `topic()` helpers. The calls that take a room
+   refuse it as a topic: `subscribe` answers `INVALID_TOPIC`, `grantPublish`
+   returns `false`, and a client-named topic on the wire is refused as
+   `INVALID_TOPIC`. The topic set the adapter's surface can name is therefore
+   the same on every runtime. `request(ws, event, data)` and
+   `requestTopic(topic, event, data)` carry `event` as JSON-encoded data, not
+   as a name, so it may hold any string; `requestTopic` addresses only current
+   subscribers, and none can hold such a topic.
 
 The socket object a hook receives keeps the runtime's own `send`, `publish`,
 `subscribe` and fragment methods, unchecked: a text frame that is not valid

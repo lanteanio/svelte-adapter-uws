@@ -159,7 +159,8 @@ export function message(ws, ctx) {
 			topic: outcome(() => platform.publish('n' + String.fromCharCode(0xd800), 'e', 1)),
 			event: outcome(() => platform.publish('n', String.fromCharCode(0xdfff), 1)),
 			pair: outcome(() => platform.publish('n' + String.fromCodePoint(0x1f600), 'e', 1)),
-			data: outcome(() => platform.send(ws, 'probe', 'lone-data', String.fromCharCode(0xd800)))
+			data: outcome(() => platform.send(ws, 'probe', 'lone-data', String.fromCharCode(0xd800))),
+			grant: String(platform.grantPublish(ws, 'r' + String.fromCharCode(0xd800)))
 		});
 		return;
 	}

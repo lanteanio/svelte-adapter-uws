@@ -4231,7 +4231,10 @@ export interface Platform {
 	 * sender with `{ type: 'game-denied', reason, id? }`.
 	 *
 	 * Closed-WS safe: returns `false` (and bumps `platform.closedWsAborts`) if the
-	 * socket has already closed, otherwise binds and returns `true`.
+	 * socket has already closed, otherwise binds and returns `true`. A topic
+	 * `platform.subscribe` would refuse as `INVALID_TOPIC` (empty, over 256
+	 * UTF-16 units, a quote, backslash, control character or unpaired
+	 * surrogate) is not granted: the call returns `false` and binds nothing.
 	 * Throws when the runtime has more than one I/O worker: this lane's sequencer
 	 * is deliberately single-home. A clustered deployment may keep one I/O
 	 * worker and use the remaining workers as compute workers, or supply an

@@ -2399,7 +2399,12 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// unpaired surrogate in a topic or event name with one range comparison
 	// per character in its existing scan and a cold throw. No frame byte is
 	// read, allocated or copied.
-	platform: 'fbc6c1cf96ab78140260d3a1b5b8a08d5771e908c849678ea3176a5c20e4ddd1',
+	//
+	// Re-pinned for grantPublish refusing a topic platform.subscribe would
+	// refuse: one isValidWireTopic call before the binding is written, on
+	// the grant call only, never on a frame path. No frame byte is read,
+	// allocated or copied.
+	platform: '603397bd4e66659ac86687d503218edfdc3d35b09799c588e0d59af48790a36e',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,

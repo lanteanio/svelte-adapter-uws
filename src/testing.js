@@ -2447,6 +2447,7 @@ export async function createTestServer(options = {}) {
 		// room it was not granted. See src/runtime/handler/platform.js for the
 		// production contract.
 		grantPublish(ws, topic) {
+			if (!isValidWireTopic(topic, true)) return false;
 			let ud;
 			try { ud = ws.getUserData(); } catch { closedWsAbortsT++; return false; }
 			ud[WS_PUBLISH_GRANT] = topic;

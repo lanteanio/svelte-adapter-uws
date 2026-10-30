@@ -1756,6 +1756,7 @@ export default function uws(options = {}) {
 		// not granted. Dev's `ws.getUserData()` never throws (Node ws, not uWS),
 		// so there is no closed-socket abort path here.
 		grantPublish(ws, topic) {
+			if (!isValidWireTopic(topic, true)) return false;
 			const ud = ws.getUserData();
 			if (!ud) return false;
 			ud[WS_PUBLISH_GRANT] = topic;

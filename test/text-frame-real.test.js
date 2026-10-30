@@ -29,7 +29,8 @@ const handler = {
 				topic: outcome(() => platform.publish('n' + String.fromCharCode(0xd800), 'e', 1)),
 				event: outcome(() => platform.publish('n', String.fromCharCode(0xdfff), 1)),
 				pair: outcome(() => platform.publish('n' + String.fromCodePoint(0x1f600), 'e', 1)),
-				data: outcome(() => platform.send(ws, 'probe', 'lone-data', String.fromCharCode(0xd800)))
+				data: outcome(() => platform.send(ws, 'probe', 'lone-data', String.fromCharCode(0xd800))),
+				grant: String(platform.grantPublish(ws, 'r' + String.fromCharCode(0xd800)))
 			});
 			return;
 		}
@@ -84,7 +85,7 @@ for (const [surface, available, nativeSocket, boot] of SURFACES) {
 			try {
 				client.ws.send(JSON.stringify({ type: 'name-probe' }));
 				await waitFor(() => client.probe('names') !== undefined && client.probe('lone-data') !== undefined, 'names answer');
-				expect(client.probe('names').data).toEqual({ topic: 'Error', event: 'Error', pair: 'sent', data: 'sent' });
+				expect(client.probe('names').data).toEqual({ topic: 'Error', event: 'Error', pair: 'sent', data: 'sent', grant: 'false' });
 				expect(client.probe('lone-data').data, 'JSON escapes a lone surrogate in data').toBe(String.fromCharCode(0xd800));
 				// The wire lane refuses a client-named topic with one too.
 				client.ws.send('{"type":"subscribe","topic":"room\\ud800","ref":7}');

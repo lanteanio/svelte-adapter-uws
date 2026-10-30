@@ -2336,6 +2336,9 @@ export const platform = {
 		// first grant in a multi-I/O-worker topology instead of authorizing a lane
 		// that would silently omit remote participants and fork its sequence.
 		assertGameLaneClusterSafe();
+		// The same name rule platform.subscribe applies: a room no client can
+		// name is not granted.
+		if (!isValidWireTopic(topic, true)) return false;
 		let ud;
 		try { ud = ws.getUserData(); } catch { counters.closedWsAborts++; return false; }
 		ud[WS_PUBLISH_GRANT] = topic;
