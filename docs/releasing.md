@@ -314,6 +314,18 @@ consumer fails, stop and use the abort or rollback procedure.
   `routing-aborted`, because target routing already occurred. The rolled-back
   transaction may only restore or clear its quarantine pointer; it can never
   route that immutable version forward again. Fix forward with a new version.
+- A published release that declares `installTuple` but never becomes
+  installable (its tuple never qualifies, or a sibling it names is never
+  published): deprecate it so resolution skips it,
+  `npm deprecate svelte-adapter-uws@<version> "<reason>"`, and commit
+  `docs/qualification/<version>/withdrawn.json` holding exactly
+  `{ "adapter": "<version>", "reason": "<reason>" }` and nothing else in
+  that folder. It takes the place of the qualification the gate would
+  otherwise require once the checkout moves past that version, so later
+  checkouts are not blocked by reports that can never exist. The gate
+  accepts it only for a version the release manifest lists, never for the
+  checkout's own version, and `--registry` requires that version to be
+  deprecated. Fix forward with a new version.
 
 Never use `npm unpublish` as rollback and never overwrite a version.
 
@@ -516,26 +528,44 @@ tarball is published:
    sibling the release names is published after the adapter, run it once that
    sibling is.
 3. If a platform fails, its report records `ok: false`. Leave the channel tag
-   where it is and do not commit the failed report: fix the cause outside the
-   release (a sibling or registry problem) and run step 2 again, or abort and
-   cut a new version.
+   where it is and delete that run's `docs/qualification/<version>/` folder
+   from the working tree, not only from the commit: the gate checks every
+   folder that exists, so a failed report left on disk fails `npm run check`
+   in that checkout. Then fix the cause outside the release (a sibling or
+   registry problem) and run step 2 again, or withdraw the version (see
+   [Abort](#abort)) and cut a new one.
 4. Move the channel tag only after both platforms passed:
    `npm dist-tag add svelte-adapter-uws@<version> <channel>`.
-5. Commit `docs/qualification/<version>/` from both platforms in the next dev
-   commit. Once the release manifest lists a published version that declares
-   `installTuple` and the checkout's version has moved past it,
-   `node scripts/check-compatibility.js` requires that folder: a `tuple.json`
-   for the version and passing reports for both linux-x64 and win32-x64, for
-   every tested SvelteKit version, each showing that exact tuple installed with
-   strict peers, a clean graph, the native addon loaded and every export
-   imported. Every folder under `docs/qualification/` is checked, and
+5. Copy both platforms' folders into one `docs/qualification/<version>/`
+   (their `tuple.json` files are identical, so keep one), holding
+   `tuple.json`, the linux-x64 reports and the win32-x64 reports, and commit
+   it in the next dev commit. Once the release manifest lists a published
+   version that declares `installTuple` and the checkout's version has moved
+   past it, `node scripts/check-compatibility.js` requires that folder: a
+   `tuple.json` for the version and passing reports for both linux-x64 and
+   win32-x64, for every tested SvelteKit version, each showing that exact
+   tuple installed with strict peers, a clean graph, the native addon loaded
+   and every export imported, or the `withdrawn.json` of a version that never
+   became installable (see [Abort](#abort)). Every folder under `docs/qualification/` is checked, and
    `--registry` additionally holds each one to the tuple and artifacts the
    registry serves. Nothing is required before such a release is published.
 
+The requirement starts at `TUPLE_FIELD_SINCE` in `scripts/install-tuple.js`
+(0.6.0-next.97, the first release that declares `installTuple`), so it covers
+the 0.6 train and every later release; no 0.5.x release is ever required on
+this line. If main adopts `installTuple` for a 0.5.x release, port the gate
+there with `TUPLE_FIELD_SINCE` set to that first 0.5.x release and qualify and
+commit each later 0.5.x release on main the same way. A checkout only
+requires releases older than itself, so main is not asked for the 0.6
+prereleases the release manifest lists. Until main declares the field, a
+0.5.x release that moves `latest` needs an `installTuple.published` record
+before the tag moves.
+
 The `qualify-install-tuple` workflow does step 2 on GitHub-hosted Linux and
 Windows runners when started by hand with the version; it holds contents read
-only, publishes nothing, moves no dist-tag, and retains the reports as an
-artifact to commit as in step 4.
+only, publishes nothing, moves no dist-tag, and retains the reports of the
+validated version's folder as an artifact per platform to combine and commit
+as in step 5.
 
 ### Gates and qualification
 

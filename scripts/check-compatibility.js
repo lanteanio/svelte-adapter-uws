@@ -19,10 +19,12 @@ import MarkdownIt from "markdown-it";
 import { parseFragment } from "parse5";
 import {
 	fetchPackuments,
+	QUALIFIED_TUPLE_FILE,
 	resolveInstallTuple,
 	trainHeadErrors,
 	validateInstallTuple,
 	validateInstallTupleAgainstRegistry,
+	WITHDRAWN_FILE,
 } from "./install-tuple.js";
 import {
 	lte as semverLte,
@@ -2321,20 +2323,23 @@ async function main() {
 		const dir = join(qualificationRoot, version);
 		if (!existsSync(dir)) return [];
 		return readdirSync(dir)
-			.filter((name) => name.endsWith(".json") && name !== "tuple.json")
+			.filter((name) => name.endsWith(".json") && name !== QUALIFIED_TUPLE_FILE && name !== WITHDRAWN_FILE)
 			.sort()
 			.map((name) => "docs/qualification/" + version + "/" + name);
 	};
 	const recordedVersions = new Set(pkg.installTuple?.published?.map((record) => record.adapter) ?? []);
+	const withdrawnVersions = qualifiedVersions().filter(
+		(version) => !recordedVersions.has(version) && existsSync(join(qualificationRoot, version, WITHDRAWN_FILE)),
+	);
 	const ownReports = Object.fromEntries(
 		qualifiedVersions()
-			.filter((version) => !recordedVersions.has(version))
+			.filter((version) => !recordedVersions.has(version) && !withdrawnVersions.includes(version))
 			.map((version) => [version, listReports(version)]),
 	);
 	if (process.argv.includes("--registry")) {
 		const packuments = await fetchPackuments();
 		const { errors: tupleRegistryErrors, pending } =
-			validateInstallTupleAgainstRegistry(pkg, packuments, readReport, ownReports);
+			validateInstallTupleAgainstRegistry(pkg, packuments, readReport, ownReports, withdrawnVersions);
 		const registryErrors = [
 			...tupleRegistryErrors,
 			...trainHeadErrors(rows.find((row) => row.current === "true") ?? {}, packuments),

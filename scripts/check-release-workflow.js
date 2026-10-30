@@ -114,11 +114,12 @@ const QUALIFY_STEPS = [
 	{ name: 'Install locked root dependencies', run: 'npm ci' },
 	// The input reaches the command through the environment, never by
 	// expression substitution into the script text.
-	{ name: 'Qualify the published tuple from the registry', shell: 'bash', env: { VERSION: '${{ inputs.version }}' }, run: 'node scripts/qualify-install-tuple.js --adapter "$VERSION"' },
+	// The upload path is the folder the script validated and reported.
+	{ name: 'Qualify the published tuple from the registry', id: 'qualify', shell: 'bash', env: { VERSION: '${{ inputs.version }}' }, run: 'node scripts/qualify-install-tuple.js --adapter "$VERSION"' },
 	{
 		name: 'Retain the qualification reports',
 		uses: UPLOAD_ARTIFACT,
-		with: { name: 'install-tuple-qualification-${{ matrix.os }}-${{ github.run_attempt }}', path: 'docs/qualification/${{ inputs.version }}', 'if-no-files-found': 'error', 'retention-days': 90 }
+		with: { name: 'install-tuple-qualification-${{ matrix.os }}-${{ github.run_attempt }}', path: '${{ steps.qualify.outputs.reports }}', 'if-no-files-found': 'error', 'retention-days': 90 }
 	}
 ];
 

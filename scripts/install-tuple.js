@@ -33,6 +33,17 @@ export const REQUIRED_PLATFORMS = ['linux-x64', 'win32-x64'];
 export const TUPLE_FIELD_SINCE = '0.6.0-next.97';
 /** The qualified tuple qualify-install-tuple writes beside its reports. */
 export const QUALIFIED_TUPLE_FILE = 'tuple.json';
+/**
+ * Marks a published release that never becomes installable (deprecated on
+ * npm, fixed forward with a new version) in place of its qualification.
+ */
+export const WITHDRAWN_FILE = 'withdrawn.json';
+
+/** The repository-relative folder holding an exact version's qualification. */
+export function qualificationDir(version) {
+	if (typeof version !== 'string' || valid(version) !== version) throw new Error('not an exact ' + ADAPTER + ' version: ' + JSON.stringify(version));
+	return 'docs/qualification/' + version;
+}
 
 const TUPLE_KEYS = ['schemaVersion', 'siblings', 'requires', 'tested', 'published'];
 const RECORD_KEYS = ['adapter', 'siblings', 'native', 'node', 'requires', 'tested', 'preflight', 'qualification'];
@@ -207,7 +218,7 @@ export function siblingMember(manifest) {
  * @param {(name: string, version: string) => object | null} context.siblingManifest - a sibling's manifest at that exact version, when known offline
  * @param {Map<string, { publishedAt: string }>} context.releases - the adapter's published identities
  * @param {(path: string) => string | null} context.readReport - committed qualification report text
- * @param {(version: string) => string[]} [context.listReports] - committed report paths under docs/qualification/<version>/ (the qualified tuple file excluded)
+ * @param {(version: string) => string[]} [context.listReports] - committed report paths under docs/qualification/<version>/ (the qualified tuple and withdrawn files excluded)
  * @param {() => string[]} [context.qualifiedVersions] - every folder name under docs/qualification/
  * @param {string} context.today - YYYY-MM-DD, UTC
  * @returns {string[]}
@@ -299,6 +310,8 @@ function sameTuple(a, b) {
  * that declares installTuple is published (it is in the release manifest) and
  * this checkout has moved past it, its folder is required. Before then nothing
  * is required, so the dev line is never blocked waiting on a publication.
+ * A published release that never becomes installable holds the withdrawn
+ * file instead, and nothing else.
  */
 function qualificationFolderErrors(pkg, context) {
 	const errors = [];
@@ -313,6 +326,11 @@ function qualificationFolderErrors(pkg, context) {
 	for (const version of folders) {
 		if (recorded.has(version)) continue;
 		const label = 'docs/qualification/' + version;
+		const withdrawnText = context.readReport(label + '/' + WITHDRAWN_FILE);
+		if (withdrawnText !== null) {
+			errors.push(...withdrawnErrors(withdrawnText, version, label, pkg, context));
+			continue;
+		}
 		const tupleText = context.readReport(label + '/' + QUALIFIED_TUPLE_FILE);
 		let qualified = null;
 		try { qualified = tupleText === null ? null : JSON.parse(tupleText); } catch { /* reported below */ }
@@ -334,6 +352,20 @@ function qualificationFolderErrors(pkg, context) {
 		}
 		errors.push(...coverageErrors(covered, qualified.tested?.['@sveltejs/kit'], label));
 	}
+	return errors;
+}
+
+function withdrawnErrors(text, version, label, pkg, context) {
+	const errors = [];
+	let withdrawn = null;
+	try { withdrawn = JSON.parse(text); } catch { /* reported below */ }
+	const where = label + '/' + WITHDRAWN_FILE;
+	if (!plain(withdrawn) || Object.keys(withdrawn).sort().join() !== 'adapter,reason' || withdrawn.adapter !== version || typeof withdrawn.reason !== 'string' || withdrawn.reason.trim() === '')
+		errors.push(where + ': must be { "adapter": "' + version + '", "reason": "<why it never became installable>" }');
+	if (version === pkg.version) errors.push(where + ': this checkout is ' + ADAPTER + '@' + version + '; withdraw a release only after moving past it');
+	else if (!context.releases.has(version)) errors.push(where + ': ' + ADAPTER + '@' + version + ' is not a published release in the release manifest');
+	if (context.readReport(label + '/' + QUALIFIED_TUPLE_FILE) !== null || (context.listReports ? context.listReports(version) : []).length > 0)
+		errors.push(where + ': a withdrawn release holds no ' + QUALIFIED_TUPLE_FILE + ' or reports');
 	return errors;
 }
 
@@ -609,9 +641,15 @@ export function trainHeadErrors(row, packuments) {
  *
  * @returns {{ errors: string[], pending: string[] }}
  */
-export function validateInstallTupleAgainstRegistry(pkg, packuments, readReport, ownReports = {}) {
+export function validateInstallTupleAgainstRegistry(pkg, packuments, readReport, ownReports = {}, withdrawn = []) {
 	const errors = [];
 	const pending = [];
+	for (const version of withdrawn) {
+		const where = 'docs/qualification/' + version + '/' + WITHDRAWN_FILE + ': ' + ADAPTER + '@' + version;
+		const manifest = packuments[ADAPTER]?.versions?.[version];
+		if (!manifest) errors.push(where + ' is not published');
+		else if (!deprecation(manifest)) errors.push(where + ' is not deprecated on the registry, so a dist-tag can still resolve it');
+	}
 	const tuple = pkg.installTuple;
 	const members = [adapterMember(pkg)];
 	for (const name of SIBLINGS) {

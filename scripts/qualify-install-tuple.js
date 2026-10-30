@@ -18,12 +18,12 @@
  * directory (default under the OS temp directory) is removed afterwards.
  */
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { maxSatisfying, valid } from 'semver';
-import { QUALIFIED_TUPLE_FILE, ADAPTER, ECOSYSTEM, NATIVE, PREFLIGHT_BIN, QUALIFICATION_REPORT_SCHEMA, REGISTRY, SIBLINGS, fetchPackuments, publishedRecords, resolveInstallTuple, tupleForVersion } from './install-tuple.js';
+import { QUALIFIED_TUPLE_FILE, ADAPTER, ECOSYSTEM, NATIVE, PREFLIGHT_BIN, QUALIFICATION_REPORT_SCHEMA, REGISTRY, SIBLINGS, fetchPackuments, publishedRecords, qualificationDir, resolveInstallTuple, tupleForVersion } from './install-tuple.js';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const argument = (name) => {
@@ -149,7 +149,9 @@ async function main() {
 		tuple = tupleForVersion(packuments[ADAPTER], version, records);
 		if (!tuple) throw new Error(ADAPTER + '@' + version + ' declares no tuple');
 	}
-	const out = resolve(argument('--out') ?? join(root, 'docs', 'qualification', tuple.adapter));
+	const out = resolve(argument('--out') ?? join(root, ...qualificationDir(tuple.adapter).split('/')));
+	// A workflow step reads the folder from here, never from its raw input.
+	if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, 'reports=' + relative(root, out).split(sep).join('/') + '\n');
 	const work = argument('--work') ? resolve(argument('--work')) : mkdtempSync(join(tmpdir(), 'install-tuple-'));
 	const cache = new Map(Object.entries(packuments));
 	mkdirSync(out, { recursive: true });

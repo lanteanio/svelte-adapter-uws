@@ -517,6 +517,9 @@ describe('install-tuple qualification workflow', () => {
 		// The version reaches the command through the environment, never as
 		// expression text inside the script.
 		refused(qualify.replace('--adapter "$VERSION"', '--adapter "${{ inputs.version }}"'), 'qualify job step');
+		// The retained folder is the one the script validated, not the raw input.
+		refused(qualify.replace('path: ${{ steps.qualify.outputs.reports }}', 'path: docs/qualification/${{ inputs.version }}'), 'qualify job step');
+		refused(qualify.replace('        id: qualify' + '\n', ''), 'qualify job step');
 		refused(qualify.replace('        run: npm ci\n', '        run: npm ci && npm dist-tag add svelte-adapter-uws@x next\n'), 'must not publish, move a dist-tag');
 	});
 });

@@ -46,6 +46,7 @@ jobs:
         run: npm ci
 
       - name: Qualify the published tuple from the registry
+        id: qualify
         shell: bash
         env:
           VERSION: ${{ inputs.version }}
@@ -55,6 +56,6 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: install-tuple-qualification-${{ matrix.os }}-${{ github.run_attempt }}
-          path: docs/qualification/${{ inputs.version }}
+          path: ${{ steps.qualify.outputs.reports }}
           if-no-files-found: error
           retention-days: 90

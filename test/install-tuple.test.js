@@ -6,7 +6,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { parseCompatibility, publishedAdapterReleases } from '../scripts/check-compatibility.js';
-import { fetchPackuments, ownTupleRecord, qualificationReportErrors, resolveInstallTuple, trainHeadErrors, tupleGraphErrors, validateInstallTuple } from '../scripts/install-tuple.js';
+import { fetchPackuments, ownTupleRecord, qualificationDir, qualificationReportErrors, resolveInstallTuple, trainHeadErrors, tupleGraphErrors, validateInstallTuple, validateInstallTupleAgainstRegistry } from '../scripts/install-tuple.js';
 
 const read = (relative) => readFileSync(new URL('../' + relative, import.meta.url), 'utf8');
 const pkg = JSON.parse(read('package.json'));
@@ -307,7 +307,7 @@ describe('install reports for releases that declare their tuple', () => {
 		return context({
 			releases: published,
 			qualifiedVersions: () => [...versions, ...['0.5.12', '0.6.0-next.96']],
-			listReports: (version) => Object.keys(files).filter((path) => path.split('/')[2] === version && !path.endsWith('/tuple.json')).sort(),
+			listReports: (version) => Object.keys(files).filter((path) => path.split('/')[2] === version && !path.endsWith('/tuple.json') && !path.endsWith('/withdrawn.json')).sort(),
 			readReport: (path) => files[path] ?? readReport(path)
 		});
 	};
@@ -344,10 +344,44 @@ describe('install reports for releases that declare their tuple', () => {
 		expect(validateInstallTuple(pkg, withFolders(own, [])).join('\n')).toContain('tuple.json is not this release\'s tuple');
 	});
 
+	it('accept a withdrawn release in place of its reports, and nothing beside it', () => {
+		const withdrawn = (body) => ({ ['docs/qualification/' + PUBLISHED + '/withdrawn.json']: JSON.stringify(body) });
+		const valid = { adapter: PUBLISHED, reason: 'svelte-realtime 0.6.0-next.90 was never published' };
+		expect(validateInstallTuple(movedPast, withFolders(withdrawn(valid)))).toEqual([]);
+		const shape = 'docs/qualification/' + PUBLISHED + '/withdrawn.json: must be { "adapter": "' + PUBLISHED + '"';
+		expect(validateInstallTuple(movedPast, withFolders(withdrawn({ ...valid, reason: ' ' }))).join('\n')).toContain(shape);
+		expect(validateInstallTuple(movedPast, withFolders(withdrawn({ ...valid, adapter: NEXT }))).join('\n')).toContain(shape);
+		expect(validateInstallTuple(movedPast, withFolders(withdrawn({ ...valid, extra: 1 }))).join('\n')).toContain(shape);
+		expect(validateInstallTuple(movedPast, withFolders({ ...folder(PUBLISHED, ['linux-x64']), ...withdrawn(valid) })).join('\n'))
+			.toContain('withdrawn.json: a withdrawn release holds no tuple.json or reports');
+		// Only a release the manifest lists can be withdrawn, and never the checkout's own version.
+		expect(validateInstallTuple(movedPast, withFolders(withdrawn(valid), [])).join('\n'))
+			.toContain('svelte-adapter-uws@' + PUBLISHED + ' is not a published release in the release manifest');
+		expect(validateInstallTuple({ ...structuredClone(pkg), version: PUBLISHED }, withFolders(withdrawn(valid))).join('\n'))
+			.toContain('withdraw a release only after moving past it');
+	});
+
+	it('require a withdrawn release to be deprecated on the registry', () => {
+		const packuments = (manifest) => ({
+			'svelte-adapter-uws': { 'dist-tags': {}, versions: manifest ? { [PUBLISHED]: manifest } : {} },
+			'svelte-realtime': { versions: {} },
+			'svelte-adapter-uws-extensions': { versions: {} }
+		});
+		const withdrawnErrors = (manifest) => validateInstallTupleAgainstRegistry(movedPast, packuments(manifest), readReport, {}, [PUBLISHED]).errors.filter((error) => error.includes('withdrawn.json'));
+		expect(withdrawnErrors({ version: PUBLISHED, deprecated: 'never installable, use ' + NEXT })).toEqual([]);
+		expect(withdrawnErrors({ version: PUBLISHED })).toEqual(['docs/qualification/' + PUBLISHED + '/withdrawn.json: svelte-adapter-uws@' + PUBLISHED + ' is not deprecated on the registry, so a dist-tag can still resolve it']);
+		expect(withdrawnErrors(null)).toEqual(['docs/qualification/' + PUBLISHED + '/withdrawn.json: svelte-adapter-uws@' + PUBLISHED + ' is not published']);
+	});
+
 	it('hold published records to both required platforms', () => {
 		const linuxOnly = withTuple((t) => { t.published[0].qualification.reports = t.published[0].qualification.reports.filter((path) => path.includes('linux')); });
 		expect(validateInstallTuple(linuxOnly, context()).join('\n')).toContain('no win32-x64 report installed tested @sveltejs/kit 2.70.2');
 	});
+});
+
+it('names a qualification folder only for an exact version', () => {
+	expect(qualificationDir('0.6.0-next.97')).toBe('docs/qualification/0.6.0-next.97');
+	for (const bad of ['../0.6.0', '0.6.0/../../x', 'v0.6.0', '0.6', '0.6.0\nreports=x', '', undefined]) expect(() => qualificationDir(bad)).toThrow('not an exact svelte-adapter-uws version');
 });
 
 it('names the repository resolver when a schemaVersion is unknown', () => {
