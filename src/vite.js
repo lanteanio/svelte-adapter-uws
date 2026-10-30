@@ -19,6 +19,7 @@ import { isAuthorizationHook, releaseDerivedSubscriptions, beginPendingSubscribe
 import { runUnsubscribeHook } from './runtime/utils/unsubscribe-hook.js';
 import { runOpenHook, runCloseHook } from './runtime/utils/hook-boundary.js';
 import { closeFrameReason } from './runtime/utils/close-frame.js';
+import { noteRevocationReason } from './runtime/utils/revocation-reason.js';
 import { LEAVE_CLOSE_CODE } from './runtime/utils/leave-close.js';
 import { carriesPreParsedEnvelope, deniesWireSystemTopicSubscribe, deniesWireSubscribePreHook, deniesWireSubscribeLanding, wantsRecover, recoverIsRevoked, deniesRefLessRecover, deniesRefLessRecoverBatch, recoverRequiresRefFrame, exceedsSubscriptionCap, exceedsPendingSubscribeCap, deniesUngrantedObserve } from './runtime/utils/subscribe-policy.js';
 import {
@@ -574,6 +575,7 @@ export default function uws(options = {}) {
 				// An invalid code or reason throws before the connection is marked
 				// closed, as the native end() throws before it closes anything.
 				const reason = closeFrameReason(code, message);
+				noteRevocationReason(code, message);
 				deliveryAuthorization.closed(this);
 				if (code === undefined) rawWs.close();
 				else if (reason === undefined) rawWs.close(code);

@@ -4,13 +4,16 @@
 // not know arrives as it was sent; a 4403 with free text is a plain refusal.
 // Runs on the built runtime, createTestServer and Vite dev.
 
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { hasUWS, startRealRuntime, connectRealClient } from './helpers/real-runtime.js';
-import { bootViteDev } from './helpers/vite-dev.js';
 import * as client from '../src/client.js';
 import * as fixtureHandler from './fixture/src/hooks.ws.revoke.js';
 
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// Whether the server prints its development warning for an unregistered
+// revocation reason on each surface.
+const SERVER_WARNS = { 'built runtime': true, createTestServer: true, 'vite dev': true };
 
 const surfaces = [
 	{
@@ -34,6 +37,10 @@ const surfaces = [
 		name: 'vite dev',
 		enabled: true,
 		async start() {
+			// A module graph of its own, so the once-per-process development
+			// warning is not already spent by the createTestServer surface.
+			vi.resetModules();
+			const { bootViteDev } = await import('./helpers/vite-dev.js');
 			const dev = await bootViteDev({ handler: fixtureHandler, pluginOptions: { allowedOrigins: '*' } });
 			return { wsUrl: 'ws://127.0.0.1:' + dev.port + '/ws', stop: () => dev.close() };
 		}
@@ -92,14 +99,44 @@ for (const surface of surfaces) {
 			return { revoked, failure, reconnected };
 		}
 
-		for (const token of ['session_revoked', 'user_banned', 'tenant_suspended', 'replaced', 'policy', 'device_lost']) {
-			it('surfaces ' + token + ' and does not reconnect', async () => {
+		for (const token of ['session_revoked', 'user_banned', 'tenant_suspended', 'replaced', 'policy', 'device_lost', 'a'.repeat(64)]) {
+			it('surfaces ' + token.slice(0, 20) + ' and does not reconnect', async () => {
+				const warn = vi.spyOn(console, 'warn');
 				const { revoked, failure, reconnected } = await revokeWith(token);
+				const advised = warn.mock.calls.some((call) => String(call[0]).includes('not a registered revocation token'));
+				warn.mockRestore();
+				if (token === 'device_lost') {
+					// The first unregistered reason on this surface draws the
+					// server's development warning.
+					expect(advised, 'server warning for an unregistered token').toBe(SERVER_WARNS[surface.name]);
+				}
 				expect(revoked).toEqual({ code: 4403, reason: token });
 				expect(failure).toMatchObject({ kind: 'ws-close', class: 'TERMINAL', code: 4403 });
 				expect(reconnected).toBe(false);
 			}, 30_000);
 		}
+
+		it('treats a 65-character reason as text, not a token', async () => {
+			const { revoked, failure } = await revokeWith('a'.repeat(65));
+			expect(revoked).toBeNull();
+			expect(failure).toMatchObject({ class: 'TERMINAL', code: 4403 });
+		}, 30_000);
+
+		it('follows the current connection on the top-level revoked store', async () => {
+			let latest = 'unset';
+			const stop = client.revoked.subscribe((value) => { latest = value; });
+			const first = client.connect({ url: server.wsUrl, reconnectInterval: 50 });
+			await until(first.status, (s) => s === 'open');
+			first.send({ type: 'revoke', code: 4403, reason: 'replaced' });
+			await until(client.revoked, (value) => value !== null);
+			expect(latest).toEqual({ code: 4403, reason: 'replaced' });
+			first.close();
+			const second = client.connect({ url: server.wsUrl, reconnectInterval: 50 });
+			await until(second.status, (s) => s === 'open');
+			expect(latest, 'a replacement connection starts unrevoked').toBeNull();
+			second.close();
+			stop();
+		}, 30_000);
 
 		it('treats a 4403 with free text as a plain refusal', async () => {
 			const { revoked, failure, reconnected } = await revokeWith('Forbidden: no access');

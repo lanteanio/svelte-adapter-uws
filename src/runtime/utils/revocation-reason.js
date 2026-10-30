@@ -1,0 +1,37 @@
+// The registered reasons of a 4403 revocation close (PROTOCOL.md section 3.7,
+// `x-close-reasons` in protocol.schema.json), and a development-time warning
+// for a 4403 whose reason is something else.
+//
+// A close reason is logged by browsers, proxies and the server alike and
+// cannot be withdrawn, which is why a revocation carries one token and nothing
+// about the user. The rule lives in the protocol text; this makes it visible
+// where the application writes the close.
+
+/** The registered revocation tokens. The registry is additive. */
+export const REVOCATION_REASONS = Object.freeze(['session_revoked', 'user_banned', 'tenant_suspended', 'replaced', 'policy']);
+
+const REGISTERED = new Set(REVOCATION_REASONS);
+let warned = false;
+
+/**
+ * Warn once per process, outside production, when an application closes with
+ * 4403 and a reason that is not a registered token. The reason itself is not
+ * printed: it may be exactly the text the warning is about.
+ * @param {unknown} code
+ * @param {unknown} reason
+ */
+export function noteRevocationReason(code, reason) {
+	if (code !== 4403 || warned || reason === undefined || reason === null) return;
+	if (process.env.NODE_ENV === 'production') return;
+	let text;
+	if (typeof reason === 'string') text = reason;
+	else if (ArrayBuffer.isView(reason) || reason instanceof ArrayBuffer) text = Buffer.from(/** @type {any} */ (reason)).toString('utf8');
+	else return;
+	if (text === '' || REGISTERED.has(text)) return;
+	warned = true;
+	console.warn(
+		'[svelte-adapter-uws] ws.end(4403, reason): the reason is not a registered revocation token, so clients ' +
+		'read the close as a plain refusal and the text travels in a close frame that browsers and proxies log. ' +
+		'Close with one of ' + REVOCATION_REASONS.join(', ') + ' and serve any detail for the user over HTTP.'
+	);
+}

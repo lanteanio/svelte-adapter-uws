@@ -2174,19 +2174,8 @@ describeUWS('reference server frames conform to the schema', () => {
 	});
 });
 
-// Every protocol `error` code the runtime can put on the wire must be declared
-// in PROTOCOL.md - both in section 3.7's prose and in the C.4 registry.
-//
-// This exists because a code shipped without either. Section 3.7 went on
-// saying "Revision 1 defines one code" while the runtime emitted a second one,
-// so a third-party client implementer reading the spec had no way to learn it
-// existed - and the client-side rule for an unknown code is to IGNORE it,
-// which means the refusal would have been silently dropped by exactly the
-// hand-rolled clients it was written for. The codes are discovered from the
-// source rather than listed here, so a new one cannot be added without either
-// registering it or failing this.
 describe('revocation reason registry', () => {
-	it('names the same 4403 reason tokens in the schema, section 3.7, appendix C.7 and the client', () => {
+	it('names the same 4403 reason tokens in the schema, section 3.7, appendix C.7, the client and the server warning', async () => {
 		const declared = root['x-close-reasons']['4403'];
 		const tokens = declared.enum;
 		expect(tokens).toEqual(['session_revoked', 'user_banned', 'tenant_suspended', 'replaced', 'policy']);
@@ -2202,9 +2191,23 @@ describe('revocation reason registry', () => {
 		// The client tells a token from free text with the schema's own pattern.
 		const client = readFileSync(new URL('../src/client.js', import.meta.url), 'utf8');
 		expect(client).toContain('const REVOCATION_TOKEN = /' + declared.pattern + '/;');
+		// The server's development warning knows the same list.
+		const { REVOCATION_REASONS } = await import('../src/runtime/utils/revocation-reason.js');
+		expect([...REVOCATION_REASONS]).toEqual(tokens);
 	});
 });
 
+// Every protocol `error` code the runtime can put on the wire must be declared
+// in PROTOCOL.md - both in section 3.7's prose and in the C.4 registry.
+//
+// This exists because a code shipped without either. Section 3.7 went on
+// saying "Revision 1 defines one code" while the runtime emitted a second one,
+// so a third-party client implementer reading the spec had no way to learn it
+// existed - and the client-side rule for an unknown code is to IGNORE it,
+// which means the refusal would have been silently dropped by exactly the
+// hand-rolled clients it was written for. The codes are discovered from the
+// source rather than listed here, so a new one cannot be added without either
+// registering it or failing this.
 describe('protocol error code registry', () => {
 	const EMITTERS = ['src/runtime/utils/subscribe-policy.js', 'src/runtime/wire.js'];
 
