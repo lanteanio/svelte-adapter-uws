@@ -283,6 +283,7 @@ export async function createTestServer(options = {}) {
 	// perTickBudget is the only enabled admission control.
 	const admission = createUpgradeAdmission(upgradeAdmission);
 	const connectionPermitCarrier = createConnectionPermitCarrier();
+	const failedOpenConnections = new WeakSet();
 	const ADMISSION_PER_TICK_BUDGET = upgradeAdmission?.perTickBudget || 0;
 	const messageAdmission = createMessageAdmission(messageAdmissionOptions);
 	// Publish-egress ledger and ceilings, mirroring the production wiring: the
@@ -3124,47 +3125,72 @@ export async function createTestServer(options = {}) {
 				fatal(permitRestored, 'ws.connection-permit-carrier', null);
 				if (!permitRestored) return;
 			}
-			userData[WS_SUBSCRIPTIONS] = createUnaccountedSubscriptionRegistry();
-			// Promote the upgrade-time requestId into a per-connection platform
-			// clone and drop the carry slot, as the production handler does.
-			const wsPlatform = Object.create(platform);
 			const carriedRequestId = userData[CARRY_REQUEST_ID];
 			assert(typeof carriedRequestId === 'string', 'ws.request-id-carry', null);
-			wsPlatform.requestId = typeof carriedRequestId === 'string' ? carriedRequestId : randomUuid();
-			userData[WS_PLATFORM] = wsPlatform;
-			delete userData[CARRY_REQUEST_ID];
-			// Attribution parity with the production handler: resolved once, before
-			// the app open hook, fail-closed. A test server that admitted what
-			// production refuses would certify a resolver production closes on.
+			// Same containment as the production handler: an internal setup step
+			// that throws after the handshake completed closes only this
+			// connection with 1011, releases its live entry and permit, and runs
+			// neither app hook for it.
 			try {
-				installAttribution(handler.attribution, userData);
+				userData[WS_SUBSCRIPTIONS] = createUnaccountedSubscriptionRegistry();
+				// Promote the upgrade-time requestId into a per-connection platform
+				// clone and drop the carry slot, as the production handler does.
+				const wsPlatform = Object.create(platform);
+				wsPlatform.requestId = typeof carriedRequestId === 'string' ? carriedRequestId : randomUuid();
+				userData[WS_PLATFORM] = wsPlatform;
+				delete userData[CARRY_REQUEST_ID];
+				// Attribution parity with the production handler: resolved once, before
+				// the app open hook, fail-closed. A test server that admitted what
+				// production refuses would certify a resolver production closes on.
+				try {
+					installAttribution(handler.attribution, userData);
+				} catch (err) {
+					emitOperationalEvent({
+						source: 'svelte-adapter-uws',
+						component: 'runtime.websocket-attribution',
+						event: 'runtime.websocket-attribution.failed',
+						severity: 'error',
+						dataClass: 'pseudonymous',
+						message: 'The WebSocket attribution hook failed; the connection was refused at open.',
+						attributes: { requestId: wsPlatform.requestId, error: diagnosticError(err) }
+					});
+					try { ws.end(1008, 'Attribution failed'); } catch { /* native side already gone */ }
+					return;
+				}
+				const sessionId = randomUuid();
+				userData[WS_SESSION_ID] = sessionId;
+				if (closeHookRegisteredT) {
+					userData[WS_STATS] = {
+						openedAt: monotonicNow(),
+						messagesIn: 0,
+						messagesOut: 0,
+						bytesIn: 0,
+						bytesOut: 0
+					};
+				}
+				const welcome = '{"type":"welcome","sessionId":"' + sessionId + '"}';
+				sendControlT(ws, welcome);
+				wsConnections.add(ws);
 			} catch (err) {
+				failedOpenConnections.add(ws);
+				wsConnections.delete(ws);
+				if (userData[WS_CONNECTION_PERMIT]) {
+					userData[WS_CONNECTION_PERMIT] = undefined;
+					admission.releaseConnection();
+					gConnectionHeadroomT?.set(admission.connectionHeadroom);
+				}
 				emitOperationalEvent({
 					source: 'svelte-adapter-uws',
-					component: 'runtime.websocket-attribution',
-					event: 'runtime.websocket-attribution.failed',
+					component: 'runtime.websocket-open',
+					event: 'runtime.websocket-open.failed',
 					severity: 'error',
 					dataClass: 'pseudonymous',
-					message: 'The WebSocket attribution hook failed; the connection was refused at open.',
-					attributes: { requestId: wsPlatform.requestId, error: diagnosticError(err) }
+					message: 'Connection setup failed after the upgrade completed.',
+					attributes: { requestId: userData[WS_PLATFORM]?.requestId ?? carriedRequestId, error: diagnosticError(err) }
 				});
-				try { ws.end(1008, 'Attribution failed'); } catch { /* native side already gone */ }
+				try { ws.end(1011, 'Connection setup failed'); } catch { /* native side already gone */ }
 				return;
 			}
-			const sessionId = randomUuid();
-			userData[WS_SESSION_ID] = sessionId;
-			if (closeHookRegisteredT) {
-				userData[WS_STATS] = {
-					openedAt: monotonicNow(),
-					messagesIn: 0,
-					messagesOut: 0,
-					bytesIn: 0,
-					bytesOut: 0
-				};
-			}
-			const welcome = '{"type":"welcome","sessionId":"' + sessionId + '"}';
-			sendControlT(ws, welcome);
-			wsConnections.add(ws);
 			if (handler.open) runOpenHook(handler, ws, { platform: userData[WS_PLATFORM] });
 			for (const resolve of connectionWaiters) resolve(undefined);
 			connectionWaiters = [];
@@ -3815,6 +3841,7 @@ export async function createTestServer(options = {}) {
 			deliveryAuthorization.closed(ws);
 			const ud = ws.getUserData() || {};
 			messageAdmission.close(ws);
+			if (failedOpenConnections.delete(ws)) return;
 			const subscriptionSlot = ud[WS_SUBSCRIPTIONS];
 			const subs = isSet(subscriptionSlot) ? subscriptionSlot : new Set();
 			const pending = ud[WS_PENDING_REQUESTS];

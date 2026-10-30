@@ -699,7 +699,7 @@ export const ADAPTER_ERROR_REGISTRY = Object.freeze([
 		consequence: 'The accepted connection is closed with code 1011. Its live-connection entry and admission permit are released. Application open and close hooks do not run for the failed setup; other connections remain available.',
 		automaticRecovery: 'The client can reconnect and repeat setup. The worker remains available to accept connections.',
 		nextAction: 'Read the attached error and requestId. Check custom instrumentation or changes to runtime built-ins, then reproduce the exception with the same adapter version. This event describes internal setup, not an exception thrown by the application open hook.',
-		sources: Object.freeze(['src/runtime/handler.js']),
+		sources: Object.freeze(['src/runtime/handler.js', 'src/vite.js', 'src/testing.js']),
 		anchor: 'adapter-err-connection-setup',
 		help: 'docs/errors.md#adapter-err-connection-setup'
 	}),

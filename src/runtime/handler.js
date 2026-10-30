@@ -2222,6 +2222,10 @@ if (WS_ENABLED) {
 			// would overwrite live per-connection state, so escalate to the hard tier.
 			fatal(!userData[WS_PLATFORM], 'ws.platform-double-init', null);
 			const carriedRequestId = userData[CARRY_REQUEST_ID];
+			// Only a uWS that stopped copying Symbol keys would lose it; say so
+			// rather than let the minted id hide it. Outside the setup containment
+			// below, so a violation is not reported as a setup failure.
+			assert(typeof carriedRequestId === 'string', 'ws.request-id-carry', null);
 			try {
 				userData[WS_SUBSCRIPTIONS] = new Set();
 				// Promote the upgrade-time requestId and trace context (carried across
@@ -2231,9 +2235,6 @@ if (WS_ENABLED) {
 				// is minted rather than left undefined: every log line for the
 				// connection correlates on it.
 				const wsPlatform = Object.create(platform);
-				// Only a uWS that stopped copying Symbol keys would lose it; say so
-				// rather than let the minted id hide it.
-				assert(typeof carriedRequestId === 'string', 'ws.request-id-carry', null);
 				wsPlatform.requestId = typeof carriedRequestId === 'string' ? carriedRequestId : randomUuid();
 				Object.defineProperty(wsPlatform, 'connectionTraceContext', {
 					value: userData[CARRY_TRACE_CONTEXT] ?? null

@@ -16,7 +16,9 @@ export function upgrade({ headers }) {
 		const original = Set.prototype.add;
 		Set.prototype.add = function (value) {
 			const result = original.call(this, value);
-			if (typeof value?.getUserData === 'function') {
+			// A uWS socket, or a dev-server socket once it carries its user data
+			// (the ws server's own client set sees it earlier, without).
+			if (typeof value?.getUserData === 'function' || (typeof value === 'object' && value !== null && Object.hasOwn(value, '__userData'))) {
 				Set.prototype.add = original;
 				throw new Error('fixture connection registration failed');
 			}
