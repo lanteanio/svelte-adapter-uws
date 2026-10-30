@@ -19,6 +19,7 @@ import { isAuthorizationHook, releaseDerivedSubscriptions, beginPendingSubscribe
 import { runUnsubscribeHook } from './runtime/utils/unsubscribe-hook.js';
 import { runOpenHook, runCloseHook } from './runtime/utils/hook-boundary.js';
 import { closeFrameReason } from './runtime/utils/close-frame.js';
+import { LEAVE_CLOSE_CODE } from './runtime/utils/leave-close.js';
 import { carriesPreParsedEnvelope, deniesWireSystemTopicSubscribe, deniesWireSubscribePreHook, deniesWireSubscribeLanding, wantsRecover, recoverIsRevoked, deniesRefLessRecover, deniesRefLessRecoverBatch, recoverRequiresRefFrame, exceedsSubscriptionCap, exceedsPendingSubscribeCap, deniesUngrantedObserve } from './runtime/utils/subscribe-policy.js';
 import {
 	assertWireSubscribeAuthorization,
@@ -4170,6 +4171,7 @@ export default function uws(options = {}) {
 						? {
 							code,
 							message: reasonAB,
+							leave: code === LEAVE_CLOSE_CODE,
 							platform: closePlatform,
 							subscriptions: subs,
 							id: ud[WS_SESSION_ID],
@@ -4179,7 +4181,7 @@ export default function uws(options = {}) {
 							bytesIn: stats.bytesIn,
 							bytesOut: stats.bytesOut
 						}
-						: { code, message: reasonAB, platform: closePlatform, subscriptions: subs };
+						: { code, message: reasonAB, leave: code === LEAVE_CLOSE_CODE, platform: closePlatform, subscriptions: subs };
 					runCloseHook(userHandlers, wrapped, ctx);
 					accountClosedLogicalSubscriptions(subs);
 					if (ud[WS_LEASE]) ud[WS_LEASE] = undefined;

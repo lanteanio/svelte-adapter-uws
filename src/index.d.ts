@@ -2068,6 +2068,14 @@ export interface CloseContext {
 	code: number;
 	/** The close reason (as ArrayBuffer). */
 	message: ArrayBuffer;
+	/**
+	 * True when the connection closed with code 4410, which the bundled client
+	 * sends for `close({ leave: true })`: the user left on purpose, as opposed
+	 * to a dropped network path or a page entering the back/forward cache
+	 * (1000). It is the client's statement, so use it only to make a departure
+	 * take effect sooner, never to grant anything.
+	 */
+	leave: boolean;
 	/** The platform API - publish, send, topic helpers, etc. */
 	platform: Platform;
 	/**

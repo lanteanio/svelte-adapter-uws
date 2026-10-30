@@ -2215,6 +2215,18 @@ the transport itself also closes.
 | `0x03` | `PROTOCOL_ERROR` | Record framing or body was malformed: a bad prefix (including one over 5 bytes), an unknown `kind` byte, an invalid-UTF-8 text record, a malformed close record or bytes after one, or FIN inside a record (15.1, 15.4, 15.6). A malformed inner message is handled as on WebSocket instead. |
 | `0x04` | `SLOW_CONSUMER` | Pending unsent message bytes would exceed this endpoint's own per-session bound (15.6; at least 1 MiB, and at least the largest record this endpoint may itself emit), or pending records would exceed its optional record bound (at least 65,536); also the combined bound of an endpoint whose stack reports only acknowledgement (at least 2 MiB), and a peer withholding acknowledgement until the pending bounds fill (15.6). |
 
+### C.7 Application close code registry
+
+Close codes in the 3000-4999 range that this protocol gives a meaning. A peer
+that does not know one treats it as any other close of that code.
+
+| Code | Sent by | Meaning |
+|---|---|---|
+| `4401` | server | Unauthorized; terminal, the client does not reconnect (section 3.7). |
+| `4403` | server | Forbidden; terminal, the client does not reconnect. |
+| `4429` | server | Throttled; the client reconnects on a slower schedule (section 3.7). |
+| `4410` | client | Leave: the user ended the session on purpose. A server MAY end per-user state such as a presence entry at once instead of holding it for a reconnect. Every other client close, a `1000` on a page entering the back/forward cache and a close with no code included, says nothing about intent. The code is the client's statement, not an authenticated fact, so a server MUST NOT grant anything on it. On the WebTransport carriage it rides a close record like any other code (15.4). |
+
 ---
 
 ## Appendix D. Design rationale (why the wire is shaped this way)

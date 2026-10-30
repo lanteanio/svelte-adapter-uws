@@ -47,6 +47,7 @@ import { deliveryAuthorization } from './handler/delivery-authorization.js';
 import { runUnsubscribeHook } from './utils/unsubscribe-hook.js';
 import { runOpenHook, runDrainHook, runCloseHook } from './utils/hook-boundary.js';
 import { guardCloseFrames } from './utils/close-frame.js';
+import { LEAVE_CLOSE_CODE } from './utils/leave-close.js';
 import { sendControl, CONTROL_REFUSED } from './handler/control-egress.js';
 import { LIVENESS_CAP, LIVENESS_FRAME, isLivenessProbe } from './handler/liveness.js';
 import { ensureWireId, ensureWireState, wireStatePoisoned, poisonWireState, detachWireStates } from './handler/wire-state.js';
@@ -3440,6 +3441,7 @@ if (WS_ENABLED) {
 				? {
 					code,
 					message,
+					leave: code === LEAVE_CLOSE_CODE,
 					platform: closePlatform,
 					subscriptions,
 					id: userData[WS_SESSION_ID],
@@ -3449,7 +3451,7 @@ if (WS_ENABLED) {
 					bytesIn: stats.bytesIn,
 					bytesOut: stats.bytesOut
 				}
-				: { code, message, platform: closePlatform, subscriptions };
+				: { code, message, leave: code === LEAVE_CLOSE_CODE, platform: closePlatform, subscriptions };
 			try {
 				// The app close hook mirrors the app open hook: a connection
 				// refused at open (a failed attribution) never ran open, so

@@ -280,6 +280,15 @@ export const FIXTURE_VARIANTS = {
 		}
 	},
 
+	// Presence with a reconnect grace window and a close audit lane, for the
+	// intentional-departure suite. Its own build for the same reason as
+	// `presence`: the handler is a build-time choice.
+	presencegrace: {
+		out: 'build-presencegrace',
+		handler: './src/hooks.ws.presence-grace.js',
+		websocket: { allowedOrigins: '*' }
+	},
+
 	// Wire-subscribe authorization ARMED.
 	//
 	// Pointed at a handler whose `subscribe` export wraps a real groups-plugin

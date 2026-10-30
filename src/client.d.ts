@@ -705,8 +705,14 @@ export interface WSConnection {
 	 * inert until a later explicit connect() creates a replacement, which global
 	 * topic/diagnostic stores and ingress handles follow. Connection-bound stores
 	 * remain attached to this closed connection.
+	 *
+	 * Pass `{ leave: true }` when the user is leaving on purpose (signing out,
+	 * leaving a room view): the socket closes with code 4410 and the server's
+	 * close hook sees `ctx.leave === true`, so a presence `grace` window is
+	 * skipped and peers see the user go at once. Without it the close carries no
+	 * code, which the server treats like a dropped connection.
 	 */
-	close(): void;
+	close(options?: { leave?: boolean }): void;
 }
 
 /**

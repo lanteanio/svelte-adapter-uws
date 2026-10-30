@@ -29,6 +29,7 @@ import { createMessageAdmission, messageOverloadedFrame, runAdmittedMessageHook,
 import { runUnsubscribeHook } from './runtime/utils/unsubscribe-hook.js';
 import { runOpenHook, runDrainHook, runCloseHook } from './runtime/utils/hook-boundary.js';
 import { guardCloseFrames, closeFrameReason } from './runtime/utils/close-frame.js';
+import { LEAVE_CLOSE_CODE } from './runtime/utils/leave-close.js';
 import { createConnectionPermitCarrier } from './runtime/utils/connection-permit.js';
 import { installAttribution } from './runtime/utils/attribution.js';
 import { normalizeEgressOptions, createEgressAccount, excludedRecipient, binaryFrameChargeBytes, envelopeWireBytes, markAdmitted, admittedByBatch } from './runtime/utils/egress-account.js';
@@ -4129,6 +4130,7 @@ export async function createTestServer(options = {}) {
 				? {
 					code,
 					message,
+					leave: code === LEAVE_CLOSE_CODE,
 					platform: closePlatform,
 					subscriptions: subs,
 					id: ud[WS_SESSION_ID],
@@ -4138,7 +4140,7 @@ export async function createTestServer(options = {}) {
 					bytesIn: stats.bytesIn,
 					bytesOut: stats.bytesOut
 				}
-				: { code, message, platform: closePlatform, subscriptions: subs };
+				: { code, message, leave: code === LEAVE_CLOSE_CODE, platform: closePlatform, subscriptions: subs };
 			// Mirror production handler.js: the per-connection cleanup (cap
 			// counts, wire-codec state, the connection set) sits in a finally,
 			// so it runs whatever happens above it - otherwise a leaked cap count

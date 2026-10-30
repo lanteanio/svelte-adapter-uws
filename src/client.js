@@ -944,6 +944,11 @@ function retryAfterMs(value) {
  */
 const ATTEMPT_TIMEOUT_MS = 15_000;
 
+// The close code close({ leave: true }) sends: the user left on purpose, which
+// the server's close hook reports as ctx.leave so presence can drop the member
+// at once instead of holding it for a reconnect (PROTOCOL.md appendix C.7).
+const LEAVE_CLOSE_CODE = 4410;
+
 // Close codes indicating server-side throttling. Reconnect is still attempted
 // but we jump ahead in the backoff curve to avoid hammering a rate-limited server.
 const THROTTLE_CLOSE_CODES = new Set([
@@ -2964,9 +2969,13 @@ function createConnection(options) {
 	}
 
 	/**
-	 * Close the connection permanently.
+	 * Close the connection permanently. With `{ leave: true }` the socket closes
+	 * with code 4410, telling the server the user left on purpose; otherwise it
+	 * closes with no code, which the server cannot tell from a dropped network.
+	 * @param {{ leave?: boolean }} [options]
 	 */
-	function close() {
+	function close(options) {
+		const leave = options !== null && typeof options === 'object' && options.leave === true;
 		if (singleton === connection) singletonClosed = true;
 		intentionallyClosed = true;
 		cancelAttempt();
@@ -2990,7 +2999,11 @@ function createConnection(options) {
 		}
 		const sock = ws;
 		ws = null;
-		sock?.close();
+		if (leave) {
+			try { sock?.close(LEAVE_CLOSE_CODE); } catch { /* already closing */ }
+		} else {
+			sock?.close();
+		}
 		// Intentional termination is not a failure cause. Clear any prior
 		// value here too because if the user calls close() while we are
 		// already disconnected (no live ws), onclose never re-enters and

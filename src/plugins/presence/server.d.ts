@@ -164,6 +164,26 @@ export interface PresenceOptions<UserData = unknown, Selected extends Record<str
 	topicThrottle?: number;
 
 	/**
+	 * Milliseconds a member whose last connection dropped stays in the roster
+	 * before its `leave` goes out. A connection that joins the topic under the
+	 * same presence key (the `key` field of `select`'s result, so the identity
+	 * the server authenticated) inside the window takes the entry back with no
+	 * leave and no join diff, so a network blip or a reload does not flap the
+	 * roster. While held, the member still appears in snapshots, heartbeats,
+	 * `list()` and `count()`; its transient fields stay as last sent until it
+	 * returns or leaves.
+	 *
+	 * Grace applies only to closes that reach `hooks.close` without the
+	 * close context's `leave` flag. A client that called `close({ leave: true })`,
+	 * an explicit `leave()`, an unsubscribe and a connection whose selected data
+	 * has no key field all leave at once. The window is per process: a reconnect
+	 * that lands on another worker or node is a fresh join there.
+	 *
+	 * @default 0
+	 */
+	grace?: number;
+
+	/**
 	 * Maximum serialized size (bytes) of one `update()` fields blob.
 	 *
 	 * An over-cap (or unserializable) update is silently dropped - presence is
@@ -255,7 +275,8 @@ export interface PresenceTracker<Selected extends Record<string, any> = Record<s
 	 * Call this from your `close` hook. Handles multi-tab correctly:
 	 * if the user has other connections still open, they stay present.
 	 * Only buffers a `leave` entry into the next diff when the
-	 * last connection closes.
+	 * last connection closes. Always immediate: the `grace` window applies
+	 * through `hooks.close`, which reads the close context.
 	 *
 	 * @example
 	 * ```js
@@ -393,7 +414,8 @@ export interface PresenceTracker<Selected extends Record<string, any> = Record<s
 	 * fields, never credentials). If a topic must be limited to a subset of users,
 	 * wrap `message` (or `subscribe`) with your own gate, the same way the
 	 * `subscribe` example does.
-	 * `close` calls `leave` (removes from all topics).
+	 * `close` removes the connection from all topics, holding a member for
+	 * `grace` ms unless the close context says the client left on purpose.
 	 *
 	 * @example
 	 * ```js
@@ -406,7 +428,7 @@ export interface PresenceTracker<Selected extends Record<string, any> = Record<s
 		subscribe(ws: WebSocket<any>, topic: string, ctx: { platform: Platform }): void | Promise<string | null>;
 		unsubscribe(ws: WebSocket<any>, topic: string, ctx: { platform: Platform }): void;
 		message(ws: WebSocket<any>, ctx: { data: ArrayBuffer | Uint8Array | Record<string, any>; msg?: any; platform: Platform }): true | void;
-		close(ws: WebSocket<any>, ctx: { platform: Platform }): void;
+		close(ws: WebSocket<any>, ctx: { platform: Platform; leave?: boolean }): void;
 	};
 }
 

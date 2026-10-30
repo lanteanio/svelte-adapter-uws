@@ -47,7 +47,8 @@ import { readPluginOptions, assertBooleanOption, assertStringArrayOption, assert
 /** The keys createPresence reads; anything else draws one unknown-key warning. */
 const PRESENCE_OPTION_KEYS = new Set([
 	'key', 'select', 'heartbeat', 'maxConnections', 'maxTopics', 'binary', 'transient',
-	'topicThrottle', 'maxFieldsBytes', 'maxTotalFieldsBytes', 'maxTopicsPerConnection', 'clientUpdateFields'
+	'topicThrottle', 'maxFieldsBytes', 'maxTotalFieldsBytes', 'maxTopicsPerConnection', 'clientUpdateFields',
+	'grace'
 ]);
 
 /**
@@ -105,6 +106,14 @@ const PRESENCE_OPTION_KEYS = new Set([
  *   stuck indicator. Typical: `['typing', 'selection']`. Identity fields (from
  *   `select`) and durable `update()` fields not listed here ride the snapshot
  *   normally. Default: none (every `update()` field is durable).
+ * @property {number} [grace=0] - Milliseconds a member whose last connection
+ *   dropped stays in the roster before its `leave` goes out. A connection that
+ *   joins the topic under the same presence key inside that window takes the
+ *   entry back with no leave or join diff, so a network blip does not flap the
+ *   roster. Applies only through `hooks.close`, and only when the client did not
+ *   close with `close({ leave: true })` (the close context's `leave` flag); an
+ *   explicit `leave()`, an unsubscribe and a connection without its own key
+ *   field leave at once. 0 (default) leaves at once.
  * @property {number} [topicThrottle=16] - Minimum gap in milliseconds between
  *   two diff publishes for a topic. The byte caps bound how much state one user
  *   can retain; this bounds how often it is re-broadcast, which is the other
@@ -432,6 +441,11 @@ export function createPresence(options = {}) {
 	const maxConnections = options.maxConnections ?? 1_000_000;
 	const maxTopics = options.maxTopics ?? 1_000_000;
 	const maxTopicsPerConnection = options.maxTopicsPerConnection ?? 100;
+	const graceMs = options.grace ?? 0;
+	if (typeof graceMs !== 'number' || !Number.isFinite(graceMs) || graceMs < 0) {
+		throw new Error('presence: grace must be a non-negative number');
+	}
+	assertTimerCeiling('presence: grace', graceMs);
 
 	if (!Number.isInteger(maxConnections) || maxConnections < 1) {
 		throw new Error('presence: maxConnections must be a positive integer');
@@ -699,7 +713,10 @@ export function createPresence(options = {}) {
 
 	/**
 	 * Per-connection state: which topics they've joined and their key on each.
-	 * @type {Map<any, Map<string, { key: string, data: Record<string, any> }>>}
+	 * `matchable` is true when the key came from the selected key field, so a
+	 * later connection can be recognised as the same member; a per-connection
+	 * fallback key never can.
+	 * @type {Map<any, Map<string, { key: string, data: Record<string, any>, matchable: boolean }>>}
 	 */
 	const wsTopics = new Map();
 
@@ -712,7 +729,9 @@ export function createPresence(options = {}) {
 	 * `fieldsBytes` is the running serialized size of `fields`, enforced against
 	 * the `maxTotalFieldsBytes` budget by `update()` (meaningful only once
 	 * `fields` is allocated).
-	 * @type {Map<string, Map<string, { data: Record<string, any>, fields: Record<string, any> | null, fieldsBytes: number, count: number }>>}
+	 * `held` is the grace timer while a member with no connection left waits for
+	 * a reconnect (count 0), otherwise null.
+	 * @type {Map<string, Map<string, { data: Record<string, any>, fields: Record<string, any> | null, fieldsBytes: number, count: number, held?: any }>>}
 	 */
 	const topicPresence = new Map();
 
@@ -936,8 +955,10 @@ export function createPresence(options = {}) {
 	 * @param {string} topic
 	 * @param {Map<string, { key: string, data: Record<string, any> }>} connTopics
 	 * @param {import('../../index.js').Platform} platform
+	 * @param {boolean} [graceful] - the connection dropped without saying it
+	 *   left; hold a matchable member for `grace` ms instead of removing it
 	 */
-	function leaveTopic(ws, topic, connTopics, platform) {
+	function leaveTopic(ws, topic, connTopics, platform, graceful = false) {
 		const entry = connTopics.get(topic);
 		if (!entry) return;
 		connTopics.delete(topic);
@@ -951,12 +972,17 @@ export function createPresence(options = {}) {
 
 		existing.count--;
 		if (existing.count <= 0) {
-			const data = publicData(existing);
-			users.delete(entry.key);
-			if (users.size === 0) {
-				topicPresence.delete(topic);
+			if (graceful && graceMs > 0 && entry.matchable) {
+				// Keep the member in the roster - snapshots, heartbeats, list()
+				// and count() still show it - and send its leave only if no
+				// connection with the same key joins before the timer.
+				existing.count = 0;
+				const key = entry.key;
+				existing.held = setTimer(() => expireHeld(topic, key, existing, platform), graceMs);
+				if (existing.held && existing.held.unref) existing.held.unref();
+			} else {
+				removeMember(topic, users, entry.key, existing, platform);
 			}
-			bufferDiff(topic, 'leave', entry.key, data, platform);
 		}
 		// Release the wire subscription only if this socket is not ALSO a
 		// sync-observer of the topic: a participant leaving must not evict a
@@ -964,6 +990,66 @@ export function createPresence(options = {}) {
 		// is released on socket close (see leave()).
 		if (!syncObservers.get(ws)?.has(topic)) {
 			trackedUnsubscribe(ws, TOPIC_PREFIX + topic);
+		}
+	}
+
+	/**
+	 * Drop a member from a topic's roster and queue its leave diff.
+	 * @param {string} topic
+	 * @param {Map<string, any>} users
+	 * @param {string} key
+	 * @param {{ data: Record<string, any>, fields: Record<string, any> | null }} existing
+	 * @param {import('../../index.js').Platform} platform
+	 */
+	function removeMember(topic, users, key, existing, platform) {
+		const data = publicData(existing);
+		users.delete(key);
+		if (users.size === 0) topicPresence.delete(topic);
+		bufferDiff(topic, 'leave', key, data, platform);
+	}
+
+	/**
+	 * The grace window of a held member ran out with no reconnect.
+	 * @param {string} topic
+	 * @param {string} key
+	 * @param {{ count: number, held?: any, data: Record<string, any>, fields: Record<string, any> | null }} existing
+	 * @param {import('../../index.js').Platform} platform
+	 */
+	function expireHeld(topic, key, existing, platform) {
+		existing.held = null;
+		const users = topicPresence.get(topic);
+		// Gone already (topic evicted, clear(), or replaced): nothing to send.
+		if (!users || users.get(key) !== existing || existing.count > 0) return;
+		removeMember(topic, users, key, existing, platform);
+	}
+
+	/**
+	 * Leave every topic a connection joined, and release its observer taps.
+	 * @param {any} ws
+	 * @param {import('../../index.js').Platform} platform
+	 * @param {boolean} graceful
+	 */
+	function leaveAll(ws, platform, graceful) {
+		capturePlatform(platform);
+		const connTopics = wsTopics.get(ws);
+		if (connTopics) {
+			for (const [topic] of connTopics) {
+				leaveTopic(ws, topic, connTopics, platform, graceful);
+			}
+			wsTopics.delete(ws);
+		}
+
+		// Release any sync-observer subscriptions held by this socket. leave()
+		// runs on socket close, so the unsubscribe is belt-and-suspenders (uWS
+		// drops a closing socket from every topic); the map entry must be
+		// cleared to avoid a leak. An observer-only socket (no participant
+		// topics) is handled here too.
+		const observed = syncObservers.get(ws);
+		if (observed) {
+			for (const topic of observed) {
+				trackedUnsubscribe(ws, TOPIC_PREFIX + topic);
+			}
+			syncObservers.delete(ws);
 		}
 	}
 
@@ -1049,6 +1135,8 @@ export function createPresence(options = {}) {
 				);
 			}
 			const key = resolveKey(data);
+			const matchable = Object.prototype.hasOwnProperty.call(data, keyField) &&
+				data[keyField] != null && String(data[keyField]) === key;
 
 			// Track per-connection
 			if (!connTopics) {
@@ -1071,7 +1159,7 @@ export function createPresence(options = {}) {
 				connTopics = new Map();
 				wsTopics.set(ws, connTopics);
 			}
-			connTopics.set(topic, { key, data });
+			connTopics.set(topic, { key, data, matchable });
 
 			// Track per-topic
 			let users = topicPresence.get(topic);
@@ -1091,6 +1179,12 @@ export function createPresence(options = {}) {
 				// A data change (e.g. avatar updated in another session) becomes
 				// a `join` entry in the next diff: client overwrites
 				// the existing key with the new data.
+				// A member held after a dropped connection is taken back here,
+				// silently: peers never saw it leave.
+				if (existing.held) {
+					clearTimer(existing.held);
+					existing.held = null;
+				}
 				existing.count++;
 				if (!deepEqual(existing.data, data)) {
 					existing.data = data;
@@ -1128,27 +1222,7 @@ export function createPresence(options = {}) {
 		},
 
 		leave(ws, platform) {
-			capturePlatform(platform);
-			const connTopics = wsTopics.get(ws);
-			if (connTopics) {
-				for (const [topic] of connTopics) {
-					leaveTopic(ws, topic, connTopics, platform);
-				}
-				wsTopics.delete(ws);
-			}
-
-			// Release any sync-observer subscriptions held by this socket. leave()
-			// runs on socket close, so the unsubscribe is belt-and-suspenders (uWS
-			// drops a closing socket from every topic); the map entry must be
-			// cleared to avoid a leak. An observer-only socket (no participant
-			// topics) is handled here too.
-			const observed = syncObservers.get(ws);
-			if (observed) {
-				for (const topic of observed) {
-					trackedUnsubscribe(ws, TOPIC_PREFIX + topic);
-				}
-				syncObservers.delete(ws);
-			}
+			leaveAll(ws, platform, false);
 		},
 
 		async sync(ws, topic, platform) {
@@ -1297,6 +1371,11 @@ export function createPresence(options = {}) {
 				heartbeatTimer = null;
 			}
 			_platform = null;
+			for (const users of topicPresence.values()) {
+				for (const entry of users.values()) {
+					if (entry.held) { clearTimer(entry.held); entry.held = null; }
+				}
+			}
 			wsTopics.clear();
 			topicPresence.clear();
 			pendingDiffs.clear();
@@ -1386,8 +1465,11 @@ export function createPresence(options = {}) {
 					return true;
 				}
 			},
-			close(ws, { platform }) {
-				tracker.leave(ws, platform);
+			close(ws, { platform, leave }) {
+				// A client that closed with close({ leave: true }) said it is gone,
+				// so its members leave at once; any other close may be a network
+				// drop and gets the grace window.
+				leaveAll(ws, platform, leave !== true);
 			}
 		}, ['subscribe'])
 	};
