@@ -18,10 +18,15 @@
  * message, and a window boundary that lands up to a second off does not
  * change the long-run rate a window allows. A ban is different - it is a
  * promise of exactly `blockDuration` ms of refusal - so placing a ban and
- * deciding whether one has ended read the exact wall clock. The exact read
- * happens only on calls that meet a ban the cached clock still sees in
- * force, so the unbanned path costs what it always did. If the wall clock
- * steps backward, a ban can end up to one cached-clock step early.
+ * deciding whether one has ended read the exact wall clock. A call that
+ * meets a ban reads the exact clock only in the ban's last two seconds,
+ * where the cached clock's lag could decide the answer; further out the
+ * cached clock alone refuses it, so a client flooding while banned costs
+ * one compare per message. `resetMs` is therefore exact within the last two
+ * seconds of a ban and may be overstated by the cached lag before that.
+ * After an event-loop stall longer than two seconds, or a backward step of
+ * the wall clock, a ban can end late or early by that much, until the
+ * cached clock next refreshes.
  *
  * Zero impact on the adapter core - this is a standalone module
  * that you call from your `message` hook to decide whether to
@@ -33,6 +38,12 @@
 import { now, wallEpoch } from '../../runtime/runtime.js';
 import { WS_ATTRIBUTION } from '../../runtime/utils/ws-symbols.js';
 import { readPluginOptions, describeValue } from '../_shared/options.js';
+
+/**
+ * How close to its end a ban must be, by the cached clock, before a call
+ * reads the exact clock to decide it: one cached-clock step plus slack.
+ */
+const BAN_EXACT_WINDOW_MS = 2000;
 
 /** The keys createRateLimit reads; anything else draws one unknown-key warning. */
 const RATELIMIT_OPTION_KEYS = new Set([
@@ -639,11 +650,15 @@ export function createRateLimit(options) {
 			/** @type {ConsumeResult} */
 			let result;
 
-			// Check ban. The cached clock never runs ahead of the exact one, so
-			// a ban it already sees as over is over; only a ban it still sees
-			// in force pays for the exact read, which may find it ended. The
+			// Check ban. The cached clock lags the exact one by at most about a
+			// second, so a ban it sees ending more than BAN_EXACT_WINDOW_MS out is
+			// still in force and is refused on that alone; a ban it already sees
+			// as over is over. Only the last stretch pays for the exact read. The
 			// unbanned path is the same single compare it always was.
-			if (bucket.bannedUntil > t && banRemaining(bucket) > 0) {
+			const banLeftCached = bucket.bannedUntil - t;
+			if (banLeftCached > BAN_EXACT_WINDOW_MS) {
+				result = { allowed: false, remaining: 0, resetMs: banLeftCached };
+			} else if (banLeftCached > 0 && banRemaining(bucket) > 0) {
 				result = { allowed: false, remaining: 0, resetMs: bucket.bannedUntil - lastExact };
 			} else {
 				// Refill if interval elapsed. The window that just ended becomes

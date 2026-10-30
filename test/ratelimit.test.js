@@ -423,14 +423,55 @@ describe('ratelimit plugin', () => {
 		// between steps shows whether it is timed on the step or on the
 		// exact time.
 		let exact = 0;
+		let exactReads = 0;
 		beforeEach(() => {
+			exactReads = 0;
 			setRuntimeEnv({
 				clock: {
 					now: () => Math.floor(exact / 1000) * 1000,
 					monotonic: () => exact,
-					wallEpoch: () => exact
+					wallEpoch: () => { exactReads++; return exact; }
 				}
 			});
+		});
+
+		it('refuses a call far from the end of a ban without reading the exact clock', () => {
+			const rl = createRateLimit({ points: 1, interval: 100_000, blockDuration: 10_000 });
+			const ws = mockWs({ ip: '1.2.3.4' });
+			exact = 10_900;
+			rl.consume(ws);
+			rl.consume(ws); // banned until 20_900
+			exactReads = 0;
+			exact = 12_900; // cached 12_000
+			const far = rl.consume(ws);
+			expect(far).toEqual({ allowed: false, remaining: 0, resetMs: 8_900 });
+			expect(exactReads, 'far from the end the cached clock decides').toBe(0);
+			exact = 19_300; // cached 19_000: inside the last two seconds
+			expect(rl.consume(ws).resetMs, 'exact near the end').toBe(1_600);
+			expect(exactReads).toBe(1);
+		});
+
+		it('the cleanup sweep frees a bucket whose ban ended by the exact clock', () => {
+			const evicted = [];
+			const rl = createRateLimit({ points: 5, interval: 1000, maxBuckets: 1001, onEvict: (e) => evicted.push(e) });
+			exact = 10_900;
+			for (let i = 0; i < 1000; i++) rl.ban('long' + i, 1e9);
+			rl.ban('short', 500); // ends at 11_400 exact
+			exact = 11_500; // cached 11_000 still sees it in force
+			rl.consume(mockWs({ ip: 'newcomer' }));
+			expect(evicted, 'the sweep made room, so nothing was evicted').toEqual([]);
+		});
+
+		it('eviction treats a ban that ended by the exact clock as unbanned', () => {
+			const evicted = [];
+			const rl = createRateLimit({ points: 5, interval: 1000, maxBuckets: 2, onEvict: (e) => evicted.push(e) });
+			exact = 10_900;
+			rl.ban('ended', 500); // ends at 11_400 exact
+			const busy = mockWs({ ip: 'busy' });
+			for (let i = 0; i < 5; i++) rl.consume(busy);
+			exact = 11_500; // cached 11_000 still sees the ban in force
+			rl.consume(mockWs({ ip: 'newcomer' }));
+			expect(evicted).toEqual([{ key: 'ended', banned: false }]);
 		});
 
 		it('a ban placed late in a cached second runs its full blockDuration', () => {
