@@ -21,10 +21,10 @@ afterEach(async () => {
 
 async function bootDev() {
 	const { default: uws } = await import('../src/vite.js');
-	const app = { platform: null, socket: null };
+	const app = { platform: null, socket: null, sockets: [], httpServer: null };
 	const handler = {
 		init({ platform }) { app.platform = platform; },
-		open(ws) { app.socket = ws; }
+		open(ws) { app.socket = ws; app.sockets.push(ws); }
 	};
 	const httpServer = createServer();
 	await new Promise((resolve) => httpServer.listen(0, '127.0.0.1', resolve));
@@ -41,7 +41,8 @@ async function bootDev() {
 	client.on('message', (data) => frames.push(JSON.parse(data.toString())));
 	await new Promise((resolve, reject) => { client.once('open', resolve); client.once('error', reject); });
 	await expect.poll(() => app.socket !== null && app.platform !== null, { timeout: 3000 }).toBe(true);
-	return { ...app, frames };
+	app.httpServer = httpServer;
+	return { ...app, frames, app };
 }
 
 const settle = (ms = 100) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -87,6 +88,39 @@ describe('sendCoalesced on vite dev', () => {
 		expect(() => platform.sendCoalesced(socket, { key: 'b', topic: 't', event: 'e', data: { n: 1n } })).toThrow(TypeError);
 		expect(() => platform.sendCoalesced(socket, { key: 'b', topic: 'bad"name', event: 'e', data: 1 })).toThrow(/invalid character/);
 		expect(records.filter((r) => r.event === 'ws.send-coalesced.unserializable')).toEqual([]);
+	});
+
+	it('releases a pressured queue when a raw publish frame is the last one written', async () => {
+		const { platform, app, httpServer } = await bootDev();
+		// A second client whose socket stops reading, and a peer to publish from.
+		const stalled = new WebSocket('ws://127.0.0.1:' + httpServer.address().port + '/ws');
+		teardown.push(() => stalled.terminate());
+		const frames = [];
+		stalled.on('message', (data, binary) => { if (!binary) frames.push(JSON.parse(data.toString())); });
+		stalled.once('upgrade', (response) => response.socket.pause());
+		await new Promise((resolve, reject) => { stalled.once('open', resolve); stalled.once('error', reject); });
+		stalled.pause();
+		await expect.poll(() => app.sockets.length, { timeout: 3000 }).toBe(2);
+		const [peer, target] = app.sockets;
+		// Past what the kernel absorbs, so the ws library itself holds bytes.
+		const chunk = new Uint8Array(1024 * 1024);
+		for (let i = 0; i < 64 && target.getBufferedAmount() === 0; i++) {
+			target.send(chunk, true);
+			await new Promise((r) => setTimeout(r, 5));
+		}
+		expect(target.getBufferedAmount()).toBeGreaterThan(0);
+		const value = (tag) => ({ topic: 't', event: 'c', key: 'S', data: tag });
+		// Meets the buffered socket: the queue now waits for the transport.
+		platform.sendCoalesced(target, value('S1'));
+		// A raw publish from the peer is written after it, then a newer value.
+		target.subscribe('raw');
+		peer.publish('raw', new Uint8Array(256 * 1024), true);
+		platform.sendCoalesced(target, value('S2'));
+		stalled.resume();
+		await expect.poll(() => frames.filter((f) => f.event === 'c').map((f) => f.data).at(-1), { timeout: 5000 }).toBe('S2');
+		// Released: the next value goes out at once.
+		platform.sendCoalesced(target, { topic: 't', event: 'c', key: 'D', data: 'D1' });
+		await expect.poll(() => frames.filter((f) => f.event === 'c').map((f) => f.data).at(-1), { timeout: 3000 }).toBe('D1');
 	});
 
 	it('records overwrites without serializing them while a delivery decision holds the socket', async () => {

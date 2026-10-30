@@ -511,6 +511,21 @@ export default function uws(options = {}) {
 	/** @type {WeakSet<object>} */
 	const coalescedContinuationsV = new WeakSet();
 
+	/**
+	 * The dev transport's drain, run from the write callback of every frame the
+	 * raw socket sends (an adapter send or a raw publish alike): hand on what
+	 * the delivery policy held, and flush a coalesced queue that met pressure
+	 * once the ws library's buffer is empty. Whichever frame is written last,
+	 * its callback is the one that sees the empty buffer.
+	 * @param {any} rawWs
+	 */
+	function afterWriteV(rawWs) {
+		const wrapped = wsWrappers.get(rawWs);
+		if (!wrapped || !deliveryAuthorization.drain(wrapped)) return;
+		const pending = coalescedV.get(wrapped);
+		if (pending !== undefined && pending.awaitingDrain === true && rawWs.bufferedAmount === 0) flushCoalescedV(wrapped);
+	}
+
 	/** @type {{ upgrade?: Function, open?: Function, message?: Function, close?: Function, drain?: Function, subscribe?: Function, subscribeBatch?: Function, unsubscribe?: Function, resume?: Function, authenticate?: Function, attribution?: Function, egressTenantOf?: Function }} */
 	let userHandlers = {};
 	let sendToAsyncWarnedV = false;
@@ -543,14 +558,7 @@ export default function uws(options = {}) {
 			send(message, isBinary = false, _compress = false) {
 				if (rawWs.readyState !== 1) throw new Error('Cannot send on a closed WebSocket');
 				if (rawWs.bufferedAmount > DEFAULT_DELIVERY_PENDING_BYTES) return 2;
-				rawWs.send(typeof message === 'string' ? message : Buffer.from(message), () => {
-					const wrapped = wsWrappers.get(rawWs);
-					if (!wrapped || !deliveryAuthorization.drain(wrapped)) return;
-					// The dev transport's drain: a coalesced queue that met pressure
-					// flushes once the ws library has written what it buffered.
-					const pending = coalescedV.get(wrapped);
-					if (pending !== undefined && pending.awaitingDrain === true && rawWs.bufferedAmount === 0) flushCoalescedV(wrapped);
-				});
+				rawWs.send(typeof message === 'string' ? message : Buffer.from(message), () => afterWriteV(rawWs));
 				return rawWs.bufferedAmount > 0 ? 0 : 1;
 			},
 			// As on uWS: close() drops the connection with no close frame, so the
@@ -577,10 +585,7 @@ export default function uws(options = {}) {
 				for (const [ws, wsTopics] of subscriptions) {
 					if (ws !== rawWs && wsTopics.has(topic) && ws.readyState === 1) {
 						// The write callback hands on anything the policy held behind it.
-						ws.send(msg, () => {
-							const wrapped = wsWrappers.get(ws);
-							if (wrapped) deliveryAuthorization.drain(wrapped);
-						});
+						ws.send(msg, () => afterWriteV(ws));
 					}
 				}
 				return true;
