@@ -3,17 +3,22 @@
 // Bindings imported from node:child_process (named, aliased, default or
 // namespace) may only be called: a named binding as `name(...)`, a module
 // binding as `cp.method(...)`. Any other use (passing one as a value, .call or
-// .apply, a computed member, a re-export, require or a dynamic import of the
-// module) is reported, as is any import of worker_threads. Each call must pass
-// an options object whose only `env` property is isolatedEnv(...) or a const
-// bound to isolatedEnv(...), with no spread after it; such a const may only
-// appear as an `env` value and its name may not be bound anywhere else in the
-// file.
+// .apply, a computed member, a re-export, require or any dynamic import) is
+// reported, as is any import of worker_threads or of createRequire. Each call
+// must pass an options object whose only `env` property is isolatedEnv(...)
+// or a const bound to isolatedEnv(...), with no spread after it; such a const
+// may only appear as an `env` value and its name may not be bound anywhere
+// else in the file. isolatedEnv must be the file's own top-level function and
+// its only binding of that name. auditChildProcessClosure applies this to a
+// script and every file its relative static imports reach.
 
 import * as acorn from 'acorn';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 
 const CHILD_PROCESS_MODULES = new Set(['child_process', 'node:child_process']);
 const WORKER_MODULES = new Set(['worker_threads', 'node:worker_threads']);
+const MODULE_MODULES = new Set(['module', 'node:module']);
 
 function children(node) {
 	const out = [];
@@ -42,13 +47,42 @@ function boundNames(pattern, out = []) {
 }
 
 const isIsolatedCall = (node) => node?.type === 'CallExpression' && node.callee.type === 'Identifier' && node.callee.name === 'isolatedEnv';
-const moduleName = (node) => node?.type === 'Literal' && typeof node.value === 'string' ? node.value : null;
 
 /**
  * @param {string} source
  * @returns {{ calls: number, problems: string[] }}
  */
 export function auditChildProcesses(source) {
+	const { calls, problems } = analyze(source);
+	return { calls, problems };
+}
+
+/**
+ * The audit of `entry` and of every file its relative static imports reach,
+ * keyed by path relative to `root` with forward slashes.
+ *
+ * @param {string} entry absolute path
+ * @param {string} root
+ * @returns {Record<string, { calls: number, problems: string[] }>}
+ */
+export function auditChildProcessClosure(entry, root) {
+	const results = {};
+	const pending = [path.resolve(entry)];
+	while (pending.length) {
+		const file = pending.shift();
+		const key = path.relative(root, file).split(path.sep).join('/');
+		if (Object.hasOwn(results, key)) continue;
+		const { calls, problems, relativeImports } = analyze(readFileSync(file, 'utf8'));
+		results[key] = { calls, problems };
+		for (const specifier of relativeImports) {
+			if (!/\.[cm]?js$/.test(specifier)) problems.push('relative import without a .js file name: ' + specifier);
+			else pending.push(path.resolve(path.dirname(file), specifier));
+		}
+	}
+	return results;
+}
+
+function analyze(source) {
 	const ast = acorn.parse(source, { ecmaVersion: 'latest', sourceType: 'module', locations: true });
 	const problems = [];
 	const at = (node, what) => problems.push('line ' + node.loc.start.line + ': ' + what);
@@ -56,10 +90,17 @@ export function auditChildProcesses(source) {
 	const modules = new Set();
 	const isolated = new Set();
 	const bindings = new Map();
+	const relativeImports = [];
+	const declare = (names) => { for (const name of names) bindings.set(name, (bindings.get(name) ?? 0) + 1); };
 	walk(ast, (node) => {
+		if ((node.type === 'ImportDeclaration' || node.type === 'ExportNamedDeclaration' || node.type === 'ExportAllDeclaration') &&
+			node.source && /^\.\.?\//.test(node.source.value)) relativeImports.push(node.source.value);
 		if (node.type === 'ImportDeclaration') {
 			const from = node.source.value;
+			declare(node.specifiers.map((specifier) => specifier.local.name));
 			if (WORKER_MODULES.has(from)) at(node, 'imports ' + from);
+			if (MODULE_MODULES.has(from) && node.specifiers.some((specifier) => specifier.type !== 'ImportSpecifier' ||
+				(specifier.imported.name ?? specifier.imported.value) === 'createRequire')) at(node, 'imports createRequire');
 			if (!CHILD_PROCESS_MODULES.has(from)) return;
 			for (const specifier of node.specifiers) {
 				(specifier.type === 'ImportSpecifier' ? functions : modules).add(specifier.local.name);
@@ -67,11 +108,8 @@ export function auditChildProcesses(source) {
 		}
 		if ((node.type === 'ExportNamedDeclaration' || node.type === 'ExportAllDeclaration') && node.source &&
 			(CHILD_PROCESS_MODULES.has(node.source.value) || WORKER_MODULES.has(node.source.value))) at(node, 're-exports ' + node.source.value);
-		if (node.type === 'ImportExpression' && (CHILD_PROCESS_MODULES.has(moduleName(node.source)) || WORKER_MODULES.has(moduleName(node.source)) || moduleName(node.source) === null)) {
-			at(node, 'dynamic import');
-		}
+		if (node.type === 'ImportExpression') at(node, 'dynamic import');
 		if (node.type === 'CallExpression' && node.callee.type === 'Identifier' && node.callee.name === 'require') at(node, 'require()');
-		const declare = (names) => { for (const name of names) bindings.set(name, (bindings.get(name) ?? 0) + 1); };
 		if (node.type === 'VariableDeclarator') {
 			declare(boundNames(node.id));
 			if (node.id.type === 'Identifier' && isIsolatedCall(node.init)) isolated.add(node.id.name);
@@ -87,6 +125,13 @@ export function auditChildProcesses(source) {
 			node.declarations.some((d) => d.id.type === 'Identifier' && isolated.has(d.id.name))) at(node, 'isolated env is not const');
 	});
 	for (const name of isolated) if (bindings.get(name) !== 1) problems.push(name + ': an isolated env name is bound more than once');
+	const ownIsolatedEnv = ast.body.some((statement) => {
+		const declaration = statement.type === 'ExportNamedDeclaration' ? statement.declaration : statement;
+		return declaration?.type === 'FunctionDeclaration' && declaration.id?.name === 'isolatedEnv';
+	}) && bindings.get('isolatedEnv') === 1;
+	walk(ast, (node) => {
+		if (isIsolatedCall(node) && !ownIsolatedEnv) at(node, "isolatedEnv is not this file's own top-level function");
+	});
 
 	let calls = 0;
 	const checkOptions = (call) => {
@@ -124,5 +169,5 @@ export function auditChildProcesses(source) {
 			if (!declaration && !envValue) at(node, node.name + ' used other than as an env value');
 		}
 	});
-	return { calls, problems };
+	return { calls, problems, relativeImports };
 }

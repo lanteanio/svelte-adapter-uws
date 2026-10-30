@@ -2349,9 +2349,11 @@ export function adapterFloorRegistryErrors(rows, pkg, packuments) {
 						"@" +
 						siblings[name] +
 						" is not on the registry" +
-						(row.current === "true" && newest !== null
-							? " and is not above the newest published release " + newest
-							: ""),
+						(validVersion(siblings[name]) !== siblings[name]
+							? " and is not a valid version"
+							: row.current === "true" && newest !== null
+								? " and is not above the newest published release " + newest
+								: ""),
 				);
 				continue;
 			}

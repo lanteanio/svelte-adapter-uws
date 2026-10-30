@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { parseCompatibility, publishedAdapterReleases } from '../scripts/check-compatibility.js';
 import { isolatedEnv, moduleResolutionLeaks } from '../scripts/qualify-install-tuple.js';
-import { auditChildProcesses } from './helpers/child-process-audit.js';
+import { auditChildProcessClosure, auditChildProcesses } from './helpers/child-process-audit.js';
 import { fetchPackuments, ownTupleRecord, qualificationDir, qualificationReportErrors, resolveInstallTuple, trainHeadErrors, tupleGraphErrors, validateInstallTuple, validateInstallTupleAgainstRegistry } from '../scripts/install-tuple.js';
 
 const read = (relative) => readFileSync(new URL('../' + relative, import.meta.url), 'utf8');
@@ -503,12 +503,15 @@ describe('qualification install isolation', () => {
 			// Windows environment names match without regard to case.
 			const mixed = isolatedEnv({ Node_Options: '--require x', node_path: 'y', PATH: 'p' });
 			expect(mixed).toEqual({ PATH: 'p' });
-			expect(auditChildProcesses(readFileSync(script, 'utf8'))).toEqual({ calls: 4, problems: [] });
+			expect(auditChildProcessClosure(script, fileURLToPath(new URL('..', import.meta.url)))).toEqual({
+				'scripts/qualify-install-tuple.js': { calls: 4, problems: [] },
+				'scripts/install-tuple.js': { calls: 0, problems: [] }
+			});
 		});
 	});
 
 	it('audits child processes so no spelling of a spawn escapes isolatedEnv', () => {
-		const head = "import { isolatedEnv } from './x.js';\n";
+		const head = 'function isolatedEnv() { return {}; }\n';
 		const audit = (body) => auditChildProcesses(head + body);
 		const ok = (body, calls) => expect(audit(body), body).toEqual({ calls, problems: [] });
 		const bad = (body, fragment) => {
@@ -540,6 +543,33 @@ describe('qualification install isolation', () => {
 		bad("import { spawnSync } from 'node:child_process';\nspawnSync('a', [], { env: isolatedEnv(), ...extra });", 'a spread after env can replace it');
 		bad("import { spawnSync } from 'node:child_process';\nlet env = isolatedEnv();\nspawnSync('a', [], { env });", 'isolated env is not const');
 		bad("import { spawnSync } from 'node:child_process';\nconst env = isolatedEnv();\nfunction f(env) { spawnSync('a', [], { env }); }", 'an isolated env name is bound more than once');
+		// isolatedEnv must be this file's own top-level function.
+		const imported = auditChildProcesses("import { isolatedEnv } from './x.js';\nimport { spawnSync } from 'node:child_process';\nspawnSync('a', [], { env: isolatedEnv() });");
+		expect(imported.problems.join('\n')).toContain("isolatedEnv is not this file's own top-level function");
+		bad("import { spawnSync } from 'node:child_process';\nfunction f() { function isolatedEnv() { return process.env; } spawnSync('a', [], { env: isolatedEnv() }); }", "isolatedEnv is not this file's own top-level function");
+		bad("import { spawnSync } from 'node:child_process';\nconst g = (isolatedEnv) => spawnSync('a', [], { env: isolatedEnv() });", "isolatedEnv is not this file's own top-level function");
+		// createRequire and any dynamic import load child_process past the audit.
+		bad("import { createRequire } from 'node:module';\nconst load = createRequire(import.meta.url);", 'imports createRequire');
+		bad("import { createRequire as cr } from 'module';", 'imports createRequire');
+		bad("import Module from 'node:module';", 'imports createRequire');
+		bad("const helper = await import('./helper.js');", 'dynamic import');
+		bad("const helper = await import(name);", 'dynamic import');
+	});
+
+	it('audits every file the script reaches through relative static imports', () => {
+		withTree((base) => {
+			writeFileSync(join(base, 'entry.js'), "import { run } from './helper.js';\nexport * from './more.js';\nrun();\n");
+			writeFileSync(join(base, 'helper.js'), "import { spawnSync } from 'node:child_process';\nimport './nested.js';\nexport function run() { spawnSync('node', []); }\n");
+			writeFileSync(join(base, 'nested.js'), "import { createRequire } from 'node:module';\n");
+			writeFileSync(join(base, 'more.js'), "import './extensionless';\n");
+			const result = auditChildProcessClosure(join(base, 'entry.js'), base);
+			expect(Object.keys(result).sort()).toEqual(['entry.js', 'helper.js', 'more.js', 'nested.js']);
+			expect(result['entry.js']).toEqual({ calls: 0, problems: [] });
+			expect(result['helper.js'].calls).toBe(1);
+			expect(result['helper.js'].problems.join('\n')).toContain('needs exactly one env property, found 0');
+			expect(result['nested.js'].problems.join('\n')).toContain('imports createRequire');
+			expect(result['more.js'].problems).toEqual(['relative import without a .js file name: ./extensionless']);
+		});
 	});
 
 	it('refuses to start in a work directory below a node_modules, before installing anything', () => {

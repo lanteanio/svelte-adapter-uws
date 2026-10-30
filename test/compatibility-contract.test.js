@@ -2968,6 +2968,10 @@ describe("adapter floor columns", () => {
 			"prerelease: realtime_adapter_floor cannot be verified: svelte-realtime@" + rows[2].realtime_version +
 				" is not on the registry and is not above the newest published release 0.6.0-next.999",
 		]);
+		const malformed = rows.map((row) => (row.current === "true" ? { ...row, realtime_version: "0.6.next.91" } : row));
+		expect(adapterFloorRegistryErrors(malformed, pkg, packuments("^0.5.11"))).toEqual([
+			"prerelease: realtime_adapter_floor cannot be verified: svelte-realtime@0.6.next.91 is not on the registry and is not a valid version",
+		]);
 		const typo = rows.map((row) => (row.current === "true" ? { ...row, realtime_version: "0.6.0-next.2" } : row));
 		const published = packuments("^0.5.11");
 		expect(adapterFloorRegistryErrors(typo, pkg, published)).toEqual([
