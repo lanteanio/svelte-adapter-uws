@@ -35,8 +35,11 @@
 // (setTimer, setTimeout, setImmediate, queueMicrotask, unless the file
 // declares a function of that name) or to a promise or event method
 // (x.then, x.catch, x.finally, x.on, x.once, x.addEventListener); it runs
-// once, inside the call, when handed to x.cork, x.run or x.withContext.
-// These exemptions apply only in those member positions.
+// once, inside the call, when handed to x.cork, x.run or x.withContext. A
+// function in the last position of x.send(data, ..., callback) or x.write
+// is a stream write callback, which runs once, after the write, as an
+// operation of its own. These exemptions apply only in those member
+// positions, and never to the gate's own methods.
 //
 // A function counts as scoped when every reference to it in the audited files
 // is a call made inside a scope. This follows the shapes these files use; it
@@ -50,6 +53,7 @@ const GATE_METHODS = new Set([...DECIDING_GATE_METHODS, 'control', 'end', 'begin
 const TIMER_CALLEES = new Set(['setTimer', 'setTimeout', 'setImmediate', 'setImmediateTimer', 'queueMicrotask']);
 const LATER_METHODS = new Set(['then', 'catch', 'finally', 'on', 'once', 'addEventListener']);
 const ONCE_METHODS = new Set(['cork', 'run', 'withContext']);
+const WRITE_METHODS = new Set(['send', 'write']);
 const CONTROL_LANE = 'OUTBOUND_CONTROL';
 const LANE_PARAMETER = 'kind';
 
@@ -317,11 +321,15 @@ export function auditDeliveryScopes(modules) {
 		}
 	}
 
-	// A callback handed to this call runs later, or once inside it.
-	function exemptCallee(file, call) {
+	// A callback handed to this call (as `argument`, when given) runs later,
+	// or once inside it.
+	function exemptCallee(file, call, argument) {
 		const callee = call.callee;
 		if (callee.type === 'MemberExpression' && !callee.computed) {
-			return (callee.object.type === 'Identifier' && callee.object.name === GATE_NAME && callee.property.name === 'deferOperation') ||
+			const gate = callee.object.type === 'Identifier' && callee.object.name === GATE_NAME;
+			const writeCallback = !gate && WRITE_METHODS.has(callee.property.name) && call.arguments.length >= 2 &&
+				argument !== undefined && argument === call.arguments.at(-1) && isFunction(argument);
+			return (gate && callee.property.name === 'deferOperation') || writeCallback ||
 				LATER_METHODS.has(callee.property.name) || ONCE_METHODS.has(callee.property.name);
 		}
 		return callee.type === 'Identifier' && TIMER_CALLEES.has(callee.name) && !tables.get(file).bare.has(callee.name);
@@ -444,13 +452,14 @@ export function auditDeliveryScopes(modules) {
 					if (!reachingCall(file, inner) || insideScope(innerAncestors)) return;
 					// A callback a deferred or once-only callee runs is not this loop's.
 					const handled = innerAncestors.some((a, i) => isFunction(a) && innerAncestors[i - 1]?.type === 'CallExpression' &&
-						exemptCallee(file, innerAncestors[i - 1]));
+						exemptCallee(file, innerAncestors[i - 1], a));
 					if (!handled) reaches = true;
 				});
 				if (reaches) report('loop');
 			}
 			if (node.type === 'CallExpression' && !insideScope(here) && !exemptCallee(file, node)) {
 				for (const argument of node.arguments) {
+					if (exemptCallee(file, node, argument)) continue;
 					if (handedOver(file, argument, here).some((t) => !scopedFunctions.has(t.fn))) {
 						const callee = node.callee.type === 'MemberExpression' && !node.callee.computed ? node.callee.property.name
 							: node.callee.type === 'Identifier' ? node.callee.name : '<call>';

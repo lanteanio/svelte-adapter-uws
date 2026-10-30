@@ -37,7 +37,7 @@ const EXEMPT = new Map([
 // The scopes each surface opens, so one removed or added is a reviewed change.
 const SCOPES = {
 	'src/runtime/handler.js': 1,
-	'src/runtime/handler/lifecycle.js': 2,
+	'src/runtime/handler/lifecycle.js': 3,
 	'src/runtime/handler/platform.js': 10,
 	'src/runtime/handler/resume-buffer.js': 1,
 	'src/runtime/handler/subscribe-hooks.js': 1,
@@ -153,6 +153,25 @@ describe('delivery authorization fan-out scopes', () => {
 			promise.then(() => { for (const s of sockets) deliveryAuthorization.send(s, 'f'); });
 			for (const s of sockets) setTimeout(() => deliveryAuthorization.send(s, 'f'), 10);
 		}`)).toEqual([file + ':exempt:loop']);
+	});
+
+	it('treats only the final function argument of a stream send or write as a later callback', () => {
+		const file = 'src/fixture.js';
+		const drain = 'function drain(ws) { const s = deliveryAuthorization.begin(); try { deliveryAuthorization.send(ws, "a"); deliveryAuthorization.send(ws, "b"); } finally { deliveryAuthorization.finish(s); } }\n';
+		// The dev transport's shape: each raw write's callback drains later.
+		expect(one(drain + `export function raw(sockets, msg) {
+			for (const ws of sockets) ws.send(msg, () => drain(ws));
+			sockets[0].write(msg, 'utf8', () => drain(sockets[0]));
+		}`)).toEqual([]);
+		// A deciding call beside the write callback still makes it a loop.
+		expect(one(drain + `export function beside(sockets, msg) {
+			for (const ws of sockets) { ws.send(msg, () => drain(ws)); deliveryAuthorization.send(ws, msg); }
+		}`)).toEqual([file + ':beside:loop']);
+		// Not in the last position, a named function, or the gate's own send.
+		expect(one(drain + `export function first(ws, list) { list.send((x) => drain(x), 1); }
+			export function named(ws, list) { list.send(1, drain); }
+			export function gate(sockets) { for (const ws of sockets) deliveryAuthorization.send(ws, () => drain(ws)); }`))
+			.toEqual([file + ':first -> send:callback', file + ':gate -> send:callback', file + ':gate:loop', file + ':named -> send:callback'].sort());
 	});
 
 	it('takes the control lane only from the outbound kind parameter', () => {
