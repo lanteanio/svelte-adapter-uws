@@ -10,6 +10,20 @@ const COMMIT_STATELESS = {
 		return null;
 	}
 };
+// A stateless codec whose `state` read throws once its trap is sprung. The
+// delivery policy springs it when the first entry reaches a socket, so the
+// next entry's publish throws after one entry was delivered: every value has
+// a JSON form and the codec never throws on encode, so nothing refuses the
+// batch up front.
+const trappedCommitCodec = (trap) => ({
+	capability: COMMIT_STATELESS.capability,
+	schemaVersion: 1,
+	encode: COMMIT_STATELESS.encode,
+	get state() {
+		if (trap.sprung) throw new Error('state boom');
+		return undefined;
+	}
+});
 const COMMIT_STATEFUL = {
 	capability: 'fixture.commitstate:1',
 	schemaVersion: 1,
@@ -38,6 +52,8 @@ export function platformContractHooks(contract) {
 	let deferredBatch = null;
 	// A socket to tell, from inside a delivery decision, that the policy ran.
 	let orderProbe = null;
+	// The trap of the trapped codec in use, sprung by the next delivered item.
+	let stateTrap = null;
 
 	// The fixture items over the wire: `jsonBoom` becomes a payload whose
 	// toJSON throws, the same delivery failure on every surface.
@@ -54,6 +70,7 @@ export function platformContractHooks(contract) {
 		initialRate = platform.pressure.publishRateFor('rate:never');
 		platform.authorizeDelivery((ws, delivery) => {
 			if (delivery.event === 'close-during-send' && ws.getUserData().closeDelivery) ws.close();
+			if (stateTrap !== null && delivery.event === 'item') stateTrap.sprung = true;
 			if (orderProbe !== null && delivery.event === 'item') {
 				const probe = orderProbe;
 				orderProbe = null;
@@ -96,12 +113,16 @@ export function platformContractHooks(contract) {
 				committed.push({ index: entry.index, n: entry.data.n, seq: entry.seq ?? null });
 			};
 			if (request.orderProbe) orderProbe = ws;
+			const wire = request.trapState
+				? trappedCommitCodec(stateTrap = { sprung: false })
+				: request.stateful ? COMMIT_STATEFUL : COMMIT_STATELESS;
 			try {
-				result = platform.publishWireBatch(request.topic, 'item', batchEntries(request.items),
-					request.stateful ? COMMIT_STATEFUL : COMMIT_STATELESS, { onCommit });
+				result = platform.publishWireBatch(request.topic, 'item', batchEntries(request.items), wire, { onCommit });
 			} catch (cause) {
 				error = cause.message;
 				thrown = describeError(cause);
+			} finally {
+				stateTrap = null;
 			}
 			platform.send(ws, 'contract', 'commit-report', { ref: request.ref, result, committed, error, thrown });
 			return;

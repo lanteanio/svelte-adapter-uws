@@ -5,8 +5,9 @@
 // the platform-contract fixture, and across two real test servers wired the way
 // a cross-instance bus wraps the source platform.
 //
-// Every assertion compares what was reported with what the socket received;
-// none depends on how much of a failing batch a lane delivers.
+// Every assertion compares what was reported with what the socket received.
+// A batch a codec or a value refuses delivers nothing; the one way a lane
+// delivers part of a batch is a codec object that throws between entries.
 
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { hasUWS, startRealRuntime, connectRealClient } from './helpers/real-runtime.js';
@@ -70,21 +71,30 @@ for (const surface of ['built', 'testing', 'vite']) {
 			expect(out.committed).toEqual([{ index: 0, n: 1, seq: null }, { index: 1, n: 2, seq: 7 }, { index: 2, n: 3, seq: false }]);
 		});
 
-		it('reports exactly what was delivered when a codec throws', async () => {
+		it('reports nothing when a codec refuses the batch, which delivers nothing', async () => {
 			for (const stateful of [false, true]) {
 				const out = await batch([{ n: 1 }, { n: 2 }, { n: 3, boom: true }], { stateful });
 				if (codecRuns) expect(out.error, 'stateful: ' + stateful).toBe('codec boom');
+				expect(out.delivered, 'stateful: ' + stateful).toEqual(codecRuns ? [] : [1, 2, 3]);
 				expect(reportedNs(out), 'stateful: ' + stateful).toEqual(out.delivered);
 			}
 		});
 
-		it('never lets a throwing onCommit hide the delivery error', async () => {
+		it('throws a refused value\'s own error, never the hook\'s', async () => {
 			const out = await batch([{ n: 1 }, { n: 2, jsonBoom: true }], { hookThrows: true });
-			expect(out.thrown.messages[0], 'the delivery error comes first').toBe('json boom');
-			// Whatever was delivered before it was offered to the hook, which threw.
-			expect(out.thrown).toEqual(out.delivered.length > 0
-				? { name: 'AggregateError', messages: ['json boom', 'hook boom'] }
-				: { name: 'Error', messages: ['json boom'] });
+			expect(out.delivered).toEqual([]);
+			expect(out.thrown).toEqual({ name: 'Error', messages: ['json boom'] });
+		});
+
+		// Vite dev runs no codec, so nothing can throw between its entries.
+		(codecRuns ? it : it.skip)('reports the delivered entry when a later one throws, and joins a hook error to it', async () => {
+			const out = await batch([{ n: 1 }, { n: 2 }], { trapState: true });
+			expect(out.delivered).toEqual([1]);
+			expect(out.thrown).toEqual({ name: 'Error', messages: ['state boom'] });
+			expect(reportedNs(out)).toEqual([1]);
+			const both = await batch([{ n: 1 }, { n: 2 }], { trapState: true, hookThrows: true });
+			expect(both.delivered).toEqual([1]);
+			expect(both.thrown, 'the delivery error comes first').toEqual({ name: 'AggregateError', messages: ['state boom', 'hook boom'] });
 		});
 
 		it('reports nothing for a batch refused before it starts', async () => {

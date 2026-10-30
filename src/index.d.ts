@@ -3228,12 +3228,13 @@ export interface Platform {
 			 * reported entries with the same `seq` and options.
 			 *
 			 * Nothing is reported for an entry that was not delivered: a refused
-			 * batch (a thrown contract violation, an egress refusal or an empty
-			 * array) reports nothing, and when a codec or `toJSON` exception
-			 * propagates, only the entries already delivered, if any, are
-			 * reported before it. The report runs where the built-in relay
-			 * commits, inside the call. A deferred call (one made while a
-			 * delivery policy is deciding) reports when it runs.
+			 * batch (a thrown contract violation, a value with no JSON form, a
+			 * stateless codec that throws or returns a non-Uint8Array, an egress
+			 * refusal or an empty array) delivers and reports nothing, and when
+			 * an exception propagates after entries were delivered, only those
+			 * entries are reported before it. The report runs where the
+			 * built-in relay commits, inside the call. A deferred call (one made
+			 * while a delivery policy is deciding) reports when it runs.
 			 *
 			 * An exception from `onCommit` propagates once delivery has finished
 			 * and stops the report there: entries after the one that threw were
