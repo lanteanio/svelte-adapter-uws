@@ -67,8 +67,11 @@ export function settleSteady(readings) {
 /**
  * How the settle phase stands after these readings: 'settled' once
  * settleSteady holds, null while rounds remain, and at the SETTLE_MAX_ROUNDS
- * cap 'settled-by-release' when the trailing fit is a release (a fitted fall
- * beyond RSS_MIN_SLOPE_BYTES) or 'unsettled' otherwise.
+ * cap 'settled-by-release' when the trailing fit is a steady release (a fitted
+ * fall beyond RSS_MIN_SLOPE_BYTES with r-squared at least MIN_R_SQUARED, the
+ * window verdict's own fit threshold) or 'unsettled' otherwise. Without the fit
+ * requirement a sawtooth's phase would decide: the same swing reads as a fall
+ * or a rise depending on which tooth the window ends on.
  *
  * A release beyond the floor is not steady while rounds remain. At the cap it
  * opens the window anyway, annotated, and the unchanged growth verdict judges
@@ -84,8 +87,8 @@ export function settleOutcome(readings) {
 	if (settleSteady(readings)) return 'settled';
 	if (readings.length < SETTLE_MAX_ROUNDS) return null;
 	const window = readings.slice(-SETTLE_TREND_ROUNDS);
-	const { slope } = detectGrowth(window, { warmup: 0, minSamples: SETTLE_TREND_ROUNDS });
-	return slope * (window.length - 1) < -RSS_MIN_SLOPE_BYTES ? 'settled-by-release' : 'unsettled';
+	const { slope, rSquared } = detectGrowth(window, { warmup: 0, minSamples: SETTLE_TREND_ROUNDS });
+	return slope * (window.length - 1) < -RSS_MIN_SLOPE_BYTES && rSquared >= MIN_R_SQUARED ? 'settled-by-release' : 'unsettled';
 }
 
 /**

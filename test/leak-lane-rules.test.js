@@ -380,7 +380,9 @@ describe('the settle phase waits for no trend, not for small steps', () => {
 		expect(climb.at(-1)).toBe('unsettled');
 		expect(judge({ ...HEALTHY, settled: climb.at(-1) !== 'unsettled' }).health.join(' ')).toContain('never settled');
 		expect(judge({ ...HEALTHY, settled: release.at(-1) !== 'unsettled' }).health).toEqual([]);
-		// So does a sawtooth that never steadies within the band, at the cap.
+		// So does a swing past the band at the cap, in either phase: a falling
+		// fit with no fit quality is not a release.
 		expect(settleOutcome(near((i) => (i % 2 ? 6 : -6) * MiB))).toBe('unsettled');
+		expect(settleOutcome(near((i) => (i % 2 ? -6 : 6) * MiB))).toBe('unsettled');
 	});
 });
