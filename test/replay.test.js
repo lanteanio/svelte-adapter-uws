@@ -649,6 +649,19 @@ describe('replay plugin - server', () => {
 			}
 		});
 
+		it('does not reveal how many restarts happened between two reads', () => {
+			const steps = new Set();
+			let before = replay.currentEpoch('chat');
+			for (let i = 0; i < 50; i++) {
+				replay.publish(mockPlatform, 'chat', 'e', i);
+				replay.clearTopic('chat');
+				const after = replay.currentEpoch('chat');
+				steps.add((after - before) >>> 0);
+				before = after;
+			}
+			expect(steps.size, 'one restart is not a fixed step').toBeGreaterThan(40);
+		});
+
 		it('never repeats a generation even when the RNG repeats itself', async () => {
 			const { setRuntimeEnv, resetRuntimeEnv } = await import('../src/runtime/runtime.js');
 			let flip = 0;

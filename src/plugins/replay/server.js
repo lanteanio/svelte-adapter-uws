@@ -191,10 +191,32 @@ export function createReplay(options = {}) {
 	// cursor taken from it. The advance also moves every other vacant topic,
 	// which only turns their seq-0 cursors into a gap; a false gap costs a
 	// reload, a missed one serves a foreign history. Tokens are a counter from
-	// a random start, so no token repeats within an instance (short of 2^32
-	// restarts) and two instances, such as a process and its restart, share a
-	// token only by a 2^-32 chance.
-	let vacantEpoch = randomU32();
+	// a counter passed through a permutation keyed per instance: the counter
+	// never repeats within an instance (short of 2^32 restarts), the keyed
+	// permutation keeps two tokens from revealing how many topics restarted
+	// between them, and two instances, such as a process and its restart,
+	// share a token only by a 2^-32 chance. Keys and start come from the
+	// runtime RNG, so a seeded harness reproduces them.
+	const roundKeys = [randomU32(), randomU32(), randomU32(), randomU32()];
+	let restarts = randomU32();
+	/**
+	 * Four-round Feistel permutation of a 32-bit counter: a bijection, so
+	 * distinct counters give distinct tokens.
+	 * @param {number} n
+	 * @returns {number}
+	 */
+	function token(n) {
+		let l = n >>> 16, r = n & 0xffff;
+		for (let i = 0; i < 4; i++) {
+			const k = roundKeys[i];
+			const f = (Math.imul(r ^ k, 0x45d9f3b) ^ (k >>> 16)) >>> 16;
+			const next = l ^ (f & 0xffff);
+			l = r;
+			r = next;
+		}
+		return ((l << 16) | r) >>> 0;
+	}
+	let vacantEpoch = token(restarts);
 
 	// The platform the last publish went through, so a drop outside publish
 	// (clear, clearTopic) can still repudiate the transport-level offsets
@@ -213,7 +235,8 @@ export function createReplay(options = {}) {
 	 * @param {import('../../index.js').Platform | null} platform
 	 */
 	function restarted(topic, platform) {
-		vacantEpoch = (vacantEpoch + 1) >>> 0;
+		restarts = (restarts + 1) >>> 0;
+		vacantEpoch = token(restarts);
 		if (platform !== null && typeof platform.bumpTopicEpoch === 'function') {
 			try { platform.bumpTopicEpoch(topic); } catch { /* best effort: the replay epoch still moved */ }
 		}

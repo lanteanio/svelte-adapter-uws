@@ -1222,14 +1222,14 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	//
 	// Re-pinned for the non-reverting topic epoch fallback, reached through
 	// utils.js -> utils/epoch.js: a dropped epoch override advances a counter in
-	// a lazily allocated 4096-entry Uint32Array, and topicEpochValue answers a
+	// a lazily allocated 65536-entry Uint32Array, and topicEpochValue answers a
 	// topic whose bucket advanced with a 32-bit integer mix of the process
 	// generation, the bucket and its counter (an FNV-1a pass over the topic
 	// name finds the bucket, only once any override was ever dropped). It runs
 	// on subscribe acks, resume compares and override installs, never on a
 	// frame path; no frame byte is read, allocated or copied, and no copy
 	// primitive entered the graph.
-	ingress: '9fb71bbb5071a0e9e0cbf5d4b14d51effde62f6e313b7f4e5e93de044341d35a',
+	ingress: 'f1d543d8afcdb45fef1d2f4e3e91e2815abd9aa2ff4f08a8502060ebd028fd0c',
 	// Re-pinned after review of the publishWireBatch stamping-loop change: the
 	// drift is three scalar locals (a running highest seq and message/byte
 	// accumulators) plus the move of `maxSeenSeq.set`, `stats.m/b` and
@@ -2373,14 +2373,14 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	//
 	// Re-pinned for the non-reverting topic epoch fallback, reached through
 	// utils.js -> utils/epoch.js: a dropped epoch override advances a counter in
-	// a lazily allocated 4096-entry Uint32Array, and topicEpochValue answers a
+	// a lazily allocated 65536-entry Uint32Array, and topicEpochValue answers a
 	// topic whose bucket advanced with a 32-bit integer mix of the process
 	// generation, the bucket and its counter (an FNV-1a pass over the topic
 	// name finds the bucket, only once any override was ever dropped). It runs
 	// on subscribe acks, resume compares and override installs, never on a
 	// frame path; no frame byte is read, allocated or copied, and no copy
 	// primitive entered the graph.
-	platform: '5b593af3b87c106b90d8b18a0eab2dfb4dc163263ce47c338a73e3cca9661eae',
+	platform: 'ec5c1bd37a85f83f9e488666a935e431322e1a144de6fbaee4319da6fe301e85',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,
@@ -2847,17 +2847,17 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// Re-pinned for the coalesced-unserializable registry entry: its sources list
 	// names src/vite.js, which now emits it, and its message is reworded. String
 	// literals only; no frame byte is read, allocated or copied.
-//
+	//
 	// Re-pinned for the non-reverting topic epoch fallback, reached through
 	// utils.js -> utils/epoch.js: a dropped epoch override advances a counter in
-	// a lazily allocated 4096-entry Uint32Array, and topicEpochValue answers a
+	// a lazily allocated 65536-entry Uint32Array, and topicEpochValue answers a
 	// topic whose bucket advanced with a 32-bit integer mix of the process
 	// generation, the bucket and its counter (an FNV-1a pass over the topic
 	// name finds the bucket, only once any override was ever dropped). It runs
 	// on subscribe acks, resume compares and override installs, never on a
 	// frame path; no frame byte is read, allocated or copied, and no copy
 	// primitive entered the graph.
-	'wire-fanout': '4331934000db503418869592d3d137304c85a95692210cbdd2e0e5ed6284d91b',
+	'wire-fanout': '11002723f215bda23f9ad23ffffb584dd3dd33151cc96e9b4545087f8d65a0b8',
 	// Re-pinned for the replenish backlog report, whose drift is this graph's
 	// own root module: requestNFrame's optional `queued` serialization arm (a
 	// client-to-server control-frame builder, called on no server frame path)
@@ -2931,7 +2931,7 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	//
 	// Re-pinned for the non-reverting topic epoch fallback, reached through
 	// utils.js -> utils/epoch.js: a dropped epoch override advances a counter in
-	// a lazily allocated 4096-entry Uint32Array, and topicEpochValue answers a
+	// a lazily allocated 65536-entry Uint32Array, and topicEpochValue answers a
 	// topic whose bucket advanced with a 32-bit integer mix of the process
 	// generation, the bucket and its counter (an FNV-1a pass over the topic
 	// name finds the bucket, only once any override was ever dropped). It runs

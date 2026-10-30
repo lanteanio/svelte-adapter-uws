@@ -65,12 +65,15 @@ export function resetProcessEpoch() { _processEpoch = undefined; }
  * grow, so the derived value never returns to anything the topic answered
  * before (up to a 2^-32 collision). The cost is a false mismatch, once per
  * drop, for the other topics in that bucket: a cold rehydrate where a gap-fill
- * would have done, never the reverse.
+ * would have done, never the reverse. With N buckets, k drops send about
+ * 1 - e^(-k/N) of all other topics' next resume to a cold rehydrate, so the
+ * table is wide (N = 65536) and costs nothing until the first drop.
  */
 const TOPIC_EPOCH_OVERRIDE_MAX = 4096;
 /** @type {Map<string, number>} */
 const _topicEpochs = new Map();
-const EVICTED_BUCKETS = 4096;
+// 65536 counters, 256 KB, allocated on the first dropped override only.
+const EVICTED_BUCKETS = 65536;
 /** @type {Uint32Array | null} allocated on the first dropped override */
 let _evicted = null;
 

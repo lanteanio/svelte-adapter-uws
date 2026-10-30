@@ -81,9 +81,11 @@ export interface ReplayBuffer {
 	 * rehydrates the topic instead of gap-filling from the new sequence, no
 	 * matter how many other topics restart afterwards.
 	 *
-	 * Generations count up from a random start per buffer, so none repeats
-	 * within a process; a restarted process matches an old cursor only by a
-	 * 2^-32 chance.
+	 * Generations never repeat within a process and do not reveal how many
+	 * topics restarted between two reads; a restarted process matches an old
+	 * cursor only by a 2^-32 chance. Size `maxTopics` above the working set:
+	 * past 4096 restarts on a worker, each further one sends about 1/65536 of
+	 * other topics' next resume to a cold rehydrate (it fails safe).
 	 *
 	 * A topic that holds no messages reports the generation its first publish
 	 * will inherit, so a cursor read at seq 0 stays valid across that publish.
