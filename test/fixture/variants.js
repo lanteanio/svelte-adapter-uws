@@ -95,11 +95,12 @@ export const FIXTURE_VARIANTS = {
 		handler: './src/hooks.ws.setup-failure.js',
 		websocket: { allowedOrigins: '*', upgradeRateLimit: 100, upgradeAdmission: { maxConnections: 1 } }
 	},
-	// One upgrade per tick, so two hooks settling together defer the second.
+	// One upgrade per tick, so two hooks settling together defer the second,
+	// and a one-second upgrade timeout for the lane whose hook never settles.
 	upgradelanes: {
 		out: 'build-upgrade-lanes',
 		handler: './src/hooks.ws.upgrade-lanes.js',
-		websocket: { allowedOrigins: '*', upgradeRateLimit: 100, upgradeAdmission: { perTickBudget: 1 } }
+		websocket: { allowedOrigins: '*', upgradeRateLimit: 100, upgradeTimeout: 1, upgradeAdmission: { perTickBudget: 1 } }
 	},
 	topicstats: {
 		out: 'build-topic-stats',

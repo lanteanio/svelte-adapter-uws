@@ -1,6 +1,6 @@
 // Upgrade hooks that settle at chosen moments, chosen by the `x-upgrade-lane`
 // header, so a suite can hold the runtime to upgrades completed from inside
-// another connection's callback.
+// another connection's callback and to each way an upgrade can end.
 
 /** @type {Array<(value: object) => void>} */
 const paired = [];
@@ -9,6 +9,12 @@ let releaseFirst = null;
 
 export function upgrade({ headers }) {
 	const lane = headers['x-upgrade-lane'];
+	if (lane === 'reject') return false;
+	if (lane === 'error') throw new Error('fixture upgrade lane failed');
+	// Never settles: the adapter's upgradeTimeout answers it.
+	if (lane === 'stall') return new Promise(() => {});
+	// Settles long after the client has gone.
+	if (lane === 'hold') return new Promise((resolve) => setTimeout(() => resolve({}), 3000));
 	// Two upgrades whose hooks settle in the same microtask turn, inside the
 	// second one's upgrade callback; with one upgrade per tick the second is
 	// deferred.

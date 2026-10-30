@@ -2,8 +2,8 @@
 
 Search this page with the exact stable ID, code, event, or beginning of the message you saw.
 Every failure emitted as a diagnostic event is indexed below with its cause, what it means
-for traffic, whether anything recovers on its own, and what to do next: 48 entries
-against the 51 distinct diagnostic events emitted from the scanned sources, plus
+for traffic, whether anything recovers on its own, and what to do next: 47 entries
+against the 53 distinct diagnostic events emitted from the scanned sources, plus
 39 entries indexing consequential plain console lines that never enter the diagnostic
 pipeline - each such line is printed through the registry and carries its stable ID tag, so
 the emitted text cannot drift from the prefix indexed here. The remaining emitted events are
@@ -116,8 +116,8 @@ generate and ship their own runtime-owned references on the same release channel
 ## Emitted diagnostic event coverage
 
 This inventory is derived at generation time by scanning `src/runtime/`, `src/observability.js`,
-and `src/vite.js` for emitted diagnostic events; the runtime emits 51 distinct events.
-The 48 indexed above carry stable IDs and full operator guidance; the remaining 3
+and `src/vite.js` for emitted diagnostic events; the runtime emits 53 distinct events.
+The 47 indexed above carry stable IDs and full operator guidance; the remaining 6
 are informational. That split is enforced by severity rather than by a list: an emitted event
 is exempt from the indexed reference only while every severity it is emitted at is
 informational, so promoting one to a warning or an error fails generation until it is indexed.
@@ -228,6 +228,9 @@ searchable log prefix is:
 |---|---|---|---|
 | `runtime.subscription.accepted` | `runtime.subscription` | debug | [src/runtime/handler.js](../src/runtime/handler.js) |
 | `runtime.subscription.removed` | `runtime.subscription` | debug | [src/runtime/handler.js](../src/runtime/handler.js) |
+| `runtime.websocket-upgrade.aborted` | `runtime.websocket-upgrade` | debug | [src/runtime/handler.js](../src/runtime/handler.js) |
+| `runtime.websocket-upgrade.admitted` | `runtime.websocket-upgrade` | debug | [src/runtime/handler.js](../src/runtime/handler.js) |
+| `runtime.websocket-upgrade.refused` | `runtime.websocket-upgrade` | debug | [src/runtime/handler.js](../src/runtime/handler.js) |
 | `vite.handler.recovered` | `vite.websocket` | info | [src/runtime/utils/operational-diagnostic.js](../src/runtime/utils/operational-diagnostic.js) |
 
 <a id="adapter-err-listen"></a>

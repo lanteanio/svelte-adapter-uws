@@ -98,6 +98,101 @@ function traceUpgradeRejection(req, headers, reason) {
 	}, () => undefined);
 }
 
+// WS_DEBUG upgrade outcomes: one line per upgrade, carrying the request id and
+// the client address class only - never headers, cookies or userData. Callers
+// test `wsDebug` first, so a server without it pays one branch per outcome.
+// A refusal written before the headers are read reports the id the client
+// sent (null without one) and the class of the transport peer; from the rate
+// limit on, the class of the client address the proxy settings resolve. Every
+// line names which one it carries in `addressSource` ('transport' or
+// 'resolved'), since behind a proxy the two differ for the same client.
+
+/** The carried upgrade facts the admitted line reports from `open`. */
+const CARRY_UPGRADE_DEBUG = Symbol('adapter-uws.carry.upgrade-debug');
+
+/** @param {any} req */
+function debugRequestId(req) {
+	return resolveRequestId(req.getHeader('x-request-id')) || null;
+}
+
+/**
+ * @typedef {{ address: string, addressSource: 'transport' | 'resolved' }} DebugAddress
+ */
+
+/**
+ * @param {any} res
+ * @returns {DebugAddress}
+ */
+function debugPeerScope(res) {
+	return { address: addressScope(textDecoder.decode(res.getRemoteAddressAsText())), addressSource: 'transport' };
+}
+
+/**
+ * @param {string} clientIp - the address the proxy settings resolved
+ * @returns {DebugAddress}
+ */
+function debugClientScope(clientIp) {
+	return { address: addressScope(clientIp), addressSource: 'resolved' };
+}
+
+/**
+ * @param {string | null} requestId
+ * @param {DebugAddress} scope
+ * @param {number} status
+ * @param {string} reason - the gate that refused it, as the rejection metric names it
+ */
+function debugUpgradeRefused(requestId, scope, status, reason) {
+	console.log(formatDiagnostic({
+		source: 'svelte-adapter-uws',
+		component: 'runtime.websocket-upgrade',
+		event: 'runtime.websocket-upgrade.refused',
+		severity: 'debug',
+		dataClass: 'pseudonymous',
+		message: 'A WebSocket upgrade was refused.',
+		attributes: { requestId, address: scope.address, addressSource: scope.addressSource, status, reason }
+	}));
+}
+
+/**
+ * @param {string} requestId
+ * @param {DebugAddress} scope
+ * @param {'hook' | 'deferred'} stage - what the upgrade was waiting on
+ */
+function debugUpgradeAborted(requestId, scope, stage) {
+	console.log(formatDiagnostic({
+		source: 'svelte-adapter-uws',
+		component: 'runtime.websocket-upgrade',
+		event: 'runtime.websocket-upgrade.aborted',
+		severity: 'debug',
+		dataClass: 'pseudonymous',
+		message: 'The client went away before its WebSocket upgrade completed.',
+		attributes: { requestId, address: scope.address, addressSource: scope.addressSource, stage }
+	}));
+}
+
+/**
+ * @param {string} requestId
+ * @param {string} sessionId
+ * @param {{ scope: DebugAddress, deferred: boolean } | undefined} carried
+ */
+function debugUpgradeAdmitted(requestId, sessionId, carried) {
+	console.log(formatDiagnostic({
+		source: 'svelte-adapter-uws',
+		component: 'runtime.websocket-upgrade',
+		event: 'runtime.websocket-upgrade.admitted',
+		severity: 'debug',
+		dataClass: 'pseudonymous',
+		message: 'A WebSocket upgrade was admitted.',
+		attributes: {
+			requestId,
+			sessionId,
+			address: carried?.scope.address ?? 'unknown',
+			addressSource: carried?.scope.addressSource ?? 'resolved',
+			deferred: carried?.deferred === true
+		}
+	}));
+}
+
 // Every logical membership mutation (wire, platform, or tracked plugin lane)
 // routes through add/removeLogicalSubscription. Keep the counter non-negative
 // even if a pre-existing mismatch is encountered; the assertion makes that
@@ -1708,6 +1803,7 @@ if (WS_ENABLED) {
 			if (framingRefusal(req.getHeader('transfer-encoding') || undefined, undefined) !== null) {
 				mUpgradeRejected?.inc({ reason: 'ambiguous_framing' });
 				traceUpgradeRejection(req, undefined, 'ambiguous_framing');
+				if (wsDebug) debugUpgradeRefused(debugRequestId(req), debugPeerScope(res), 400, 'ambiguous_framing');
 				sendFramingRefusal(res);
 				return;
 			}
@@ -1727,6 +1823,7 @@ if (WS_ENABLED) {
 			if (handshakeRefusal !== null) {
 				mUpgradeRejected?.inc({ reason: 'malformed_handshake' });
 				traceUpgradeRejection(req, undefined, 'malformed_handshake');
+				if (wsDebug) debugUpgradeRefused(debugRequestId(req), debugPeerScope(res), handshakeRefusal, 'malformed_handshake');
 				sendHandshakeRefusal(res, handshakeRefusal);
 				return;
 			}
@@ -1767,6 +1864,7 @@ if (WS_ENABLED) {
 				if (counters.activePosture !== null) counters.activePosture.recordCapacityReject();
 				mUpgradeRejected?.inc({ reason: 'siege' });
 				traceUpgradeRejection(req, undefined, 'siege');
+				if (wsDebug) debugUpgradeRefused(debugRequestId(req), debugPeerScope(res), 503, 'siege');
 				serveUpgradeRefusal();
 				return;
 			}
@@ -1785,6 +1883,7 @@ if (WS_ENABLED) {
 				if (counters.activePosture !== null) counters.activePosture.recordCapacityReject();
 				mUpgradeRejected?.inc({ reason: isCursor ? 'cursor_lane' : 'over_capacity' });
 				traceUpgradeRejection(req, undefined, isCursor ? 'cursor_lane' : 'over_capacity');
+				if (wsDebug) debugUpgradeRefused(debugRequestId(req), debugPeerScope(res), 503, isCursor ? 'cursor_lane' : 'over_capacity');
 				serveUpgradeRefusal();
 				return;
 			}
@@ -1805,11 +1904,12 @@ if (WS_ENABLED) {
 				}
 				releaseConnectionPermit();
 			}
-			function rejectDeferredOverflow(headers) {
+			function rejectDeferredOverflow(headers, requestId, clientIp) {
 				if (counters.activePosture !== null) counters.activePosture.recordCapacityReject();
 				mUpgradeRejected?.inc({ reason: 'deferred_overflow' });
 				mUpgradeDeferredRejected?.inc();
 				traceUpgradeRejection(null, headers, 'deferred_overflow');
+				if (wsDebug) debugUpgradeRefused(requestId, debugClientScope(clientIp), 503, 'deferred_overflow');
 				releaseInFlight();
 				serveUpgradeRefusal();
 			}
@@ -1818,6 +1918,7 @@ if (WS_ENABLED) {
 				if (counters.activePosture !== null) counters.activePosture.recordCapacityReject();
 				mUpgradeRejected?.inc({ reason: 'connection_capacity' });
 				traceUpgradeRejection(req, undefined, 'connection_capacity');
+				if (wsDebug) debugUpgradeRefused(debugRequestId(req), debugPeerScope(res), 503, 'connection_capacity');
 				releaseInFlight();
 				serveUpgradeRefusal();
 				return;
@@ -1845,10 +1946,12 @@ if (WS_ENABLED) {
 				if (isFramingHeader(ambiguousUpgradeHeader)) {
 					mUpgradeRejected?.inc({ reason: 'ambiguous_framing' });
 					traceUpgradeRejection(req, null, 'ambiguous_framing');
+					if (wsDebug) debugUpgradeRefused(debugRequestId(req), debugPeerScope(res), 400, 'ambiguous_framing');
 					sendFramingRefusal(res);
 				} else {
 					mUpgradeRejected?.inc({ reason: 'duplicate_header' });
 					traceUpgradeRejection(req, null, 'duplicate_header');
+					if (wsDebug) debugUpgradeRefused(debugRequestId(req), debugPeerScope(res), 400, 'duplicate_header');
 					send400(res, false, false);
 				}
 				releaseInFlight();
@@ -1883,6 +1986,7 @@ if (WS_ENABLED) {
 					if (counters.activePosture !== null) counters.activePosture.recordRateLimitReject();
 					mUpgradeRejected?.inc({ reason: 'ip_rate_limit' });
 					traceUpgradeRejection(req, headers, 'ip_rate_limit');
+					if (wsDebug) debugUpgradeRefused(resolveRequestId(headers['x-request-id']) || null, debugClientScope(clientIp), 429, 'ip_rate_limit');
 					res.cork(() => {
 						res.writeStatus('429 Too Many Requests');
 						res.writeHeader('content-type', 'text/plain');
@@ -1960,6 +2064,7 @@ if (WS_ENABLED) {
 			})) {
 				mUpgradeRejected?.inc({ reason: 'bad_origin' });
 				traceUpgradeRejection(req, headers, 'bad_origin');
+				if (wsDebug) debugUpgradeRefused(resolveRequestId(headers['x-request-id']) || null, debugClientScope(clientIp), 403, 'bad_origin');
 				res.cork(() => {
 					res.writeStatus('403 Forbidden');
 					res.writeHeader('content-type', 'text/plain');
@@ -1985,20 +2090,28 @@ if (WS_ENABLED) {
 				// on a connection the client already closed. Only relevant when
 				// the per-tick budget pushes the call onto setImmediate.
 				let fastPathAborted = false;
+				let fastPathDeferred = false;
 				if (ADMISSION_PER_TICK_BUDGET > 0) {
-					res.onAborted(() => { fastPathAborted = true; releaseInFlight(); });
+					res.onAborted(() => {
+						fastPathAborted = true;
+						if (wsDebug) debugUpgradeAborted(wsRequestId, debugClientScope(clientIp), 'deferred');
+						releaseInFlight();
+					});
 				}
 				const pacingOutcome = admission.admit(() => {
 					if (fastPathAborted) return;
 					try {
 						const acceptUpgrade = () => {
 							const connectionTraceContext = activeTraceContext() ?? wsTraceParent;
+							/** @type {Record<string | symbol, unknown>} */
+							const fastUserData = {
+								remoteAddress: clientIp,
+								[CARRY_REQUEST_ID]: wsRequestId,
+								[CARRY_TRACE_CONTEXT]: connectionTraceContext
+							};
+							if (wsDebug) fastUserData[CARRY_UPGRADE_DEBUG] = { scope: debugClientScope(clientIp), deferred: fastPathDeferred };
 							res.cork(() => {
-								upgradeWithConnectionPermit({
-									remoteAddress: clientIp,
-									[CARRY_REQUEST_ID]: wsRequestId,
-									[CARRY_TRACE_CONTEXT]: connectionTraceContext
-								});
+								upgradeWithConnectionPermit(fastUserData);
 							});
 						};
 						if (tracingEnabled) {
@@ -2016,7 +2129,8 @@ if (WS_ENABLED) {
 						releaseInFlight();
 					}
 				});
-				if (pacingOutcome === null) rejectDeferredOverflow(headers);
+				if (pacingOutcome === null) rejectDeferredOverflow(headers, wsRequestId, clientIp);
+				else if (pacingOutcome === false) fastPathDeferred = true;
 				return;
 			}
 
@@ -2025,8 +2139,11 @@ if (WS_ENABLED) {
 			const url = query ? req.getUrl() + '?' + query : req.getUrl();
 
 			let aborted = false;
+			/** @type {'hook' | 'deferred'} */
+			let hookStage = 'hook';
 			res.onAborted(() => {
 				aborted = true;
+				if (wsDebug) debugUpgradeAborted(wsRequestId, debugClientScope(clientIp), hookStage);
 				releaseInFlight();
 			});
 
@@ -2040,6 +2157,7 @@ if (WS_ENABLED) {
 					if (!aborted) {
 						mUpgradeRejected?.inc({ reason: 'auth_timeout' });
 						traceUpgradeRejection(req, headers, 'auth_timeout');
+						if (wsDebug) debugUpgradeRefused(wsRequestId, debugClientScope(clientIp), 504, 'auth_timeout');
 						res.cork(() => {
 							res.writeStatus('504 Gateway Timeout');
 							res.writeHeader('content-type', 'text/plain');
@@ -2097,6 +2215,7 @@ if (WS_ENABLED) {
 					if (result === false) {
 						mUpgradeRejected?.inc({ reason: 'auth_rejected' });
 						traceUpgradeRejection(req, headers, 'auth_rejected');
+						if (wsDebug) debugUpgradeRefused(wsRequestId, debugClientScope(clientIp), 401, 'auth_rejected');
 						res.cork(() => {
 							res.writeStatus('401 Unauthorized');
 							res.writeHeader('content-type', 'text/plain');
@@ -2172,6 +2291,7 @@ if (WS_ENABLED) {
 										}
 									}
 								}
+								if (wsDebug) ud[CARRY_UPGRADE_DEBUG] = { scope: debugClientScope(clientIp), deferred: hookStage === 'deferred' };
 								upgradeWithConnectionPermit(ud);
 							});
 							mUpgradeAdmitted?.inc();
@@ -2182,7 +2302,8 @@ if (WS_ENABLED) {
 						}
 					});
 					// This path runs after the native request handle has expired.
-					if (pacingOutcome === null) rejectDeferredOverflow(headers);
+					if (pacingOutcome === null) rejectDeferredOverflow(headers, wsRequestId, clientIp);
+					else if (pacingOutcome === false) hookStage = 'deferred';
 				})
 				.catch((err) => {
 					clearTimer(timer);
@@ -2198,6 +2319,7 @@ if (WS_ENABLED) {
 					if (!aborted && !timedOut) {
 						mUpgradeRejected?.inc({ reason: 'hook_error' });
 						traceUpgradeRejection(req, headers, 'hook_error');
+						if (wsDebug) debugUpgradeRefused(wsRequestId, debugClientScope(clientIp), 500, 'hook_error');
 						res.cork(() => {
 							res.writeStatus('500 Internal Server Error');
 							res.writeHeader('content-type', 'text/plain');
@@ -2259,6 +2381,8 @@ if (WS_ENABLED) {
 				userData[WS_PLATFORM] = wsPlatform;
 				delete userData[CARRY_REQUEST_ID];
 				delete userData[CARRY_TRACE_CONTEXT];
+				const upgradeDebug = wsDebug ? userData[CARRY_UPGRADE_DEBUG] : undefined;
+				if (wsDebug) delete userData[CARRY_UPGRADE_DEBUG];
 				assert(userData[CARRY_REQUEST_ID] === undefined, 'ws.request-id-leak', null);
 				// Server-trusted attribution, resolved exactly once per connection and
 				// BEFORE the app open hook, so open/message hooks and every bundled
@@ -2301,7 +2425,10 @@ if (WS_ENABLED) {
 				}
 				sendControl(ws, '{"type":"welcome","sessionId":"' + sessionId + '"}');
 				wsConnections.add(ws);
-				if (wsDebug) console.log('[ws] open connections=%d session=%s', wsConnections.size, sessionId);
+				if (wsDebug) {
+					debugUpgradeAdmitted(wsPlatform.requestId, sessionId, upgradeDebug);
+					console.log('[ws] open connections=%d session=%s', wsConnections.size, sessionId);
+				}
 			} catch (err) {
 				// Setup has no application-owned memberships yet. Release admission
 				// before diagnostics or close, and keep the app close hook paired
@@ -3391,6 +3518,7 @@ if (WS_ENABLED) {
 		if (isWebSocketUpgradeAttempt(readUwsHandshake(req))) {
 			mUpgradeRejected?.inc({ reason: 'malformed_handshake' });
 			traceUpgradeRejection(req, undefined, 'malformed_handshake');
+			if (wsDebug) debugUpgradeRefused(debugRequestId(req), debugPeerScope(res), 400, 'malformed_handshake');
 			send400(res);
 			return;
 		}
