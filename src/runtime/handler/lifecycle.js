@@ -708,6 +708,42 @@ export function forceCloseApp() {
 	}
 }
 
+// Sockets this App still holds, for a worker that must not exit around a live
+// one: its thread teardown would abort the whole process. uWS reports every
+// HTTP socket it opens and closes through `filter`; a socket upgraded to a
+// WebSocket leaves the HTTP context without a close there, so its WebSocket
+// close is what counts it out. Off unless a worker turns it on.
+let socketTracking = false;
+let liveSocketCount = 0;
+
+/** Count this App's sockets from now on. Call before it opens any. */
+export function trackAppSockets() {
+	if (socketTracking) return;
+	socketTracking = true;
+	app.filter((_res, count) => { liveSocketCount += count; });
+}
+
+/** A WebSocket closed; its HTTP socket was counted in at open and never out. */
+export function noteUpgradedSocketClosed() {
+	if (socketTracking) liveSocketCount--;
+}
+
+/** @returns {number} sockets still open in this App, when tracking is on */
+export function liveAppSockets() {
+	return liveSocketCount;
+}
+
+/**
+ * Close every socket the App holds now, again. A TLS socket still in its
+ * handshake can sit outside the App's socket list - uSockets parks handshakes
+ * beyond a per-turn budget on the loop and links a few back in each turn - so
+ * the first close misses it and a leaving worker repeats this until none are
+ * left.
+ */
+export function closeAppSocketsAgain() {
+	try { app.close(); } catch { /* nothing left to close */ }
+}
+
 /**
  * Get the app descriptor for worker thread distribution.
  * The main thread's acceptor app uses this to route connections to this worker.

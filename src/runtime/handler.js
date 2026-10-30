@@ -239,14 +239,14 @@ if (setSubscriptionAccountingHook(adjustTotalSubscriptions)) {
 import { platform } from './handler/platform.js';
 import { readBody, handleSSR, answerBody } from './handler/ssr.js';
 import { readResponseBytes, discardResponseBody } from './handler/response-body.js';
-import { requestDone, isDraining, lifecycleState } from './handler/lifecycle.js';
+import { requestDone, isDraining, lifecycleState, noteUpgradedSocketClosed } from './handler/lifecycle.js';
 // The lifecycle module's whole public surface, re-exported here because
 // handler.js is the module the built runtime imports: a caller reaching into
 // handler/lifecycle.js directly depends on the file split rather than on the
 // contract. `beginDrain`, `lifecycleState` and `tlsReloadState` were reachable
 // only that way - the boot driver dynamic-imports the submodule for the first
 // (src/runtime/index.js), which is the shape this list exists to end.
-export { drain, start, shutdown, getDescriptor, relayPublish, relayPublishBatched, forceCloseApp, reloadTls, beginDrain, lifecycleState, tlsReloadState, signalRelayGaps, RELAY_RESYNC_CAP } from './handler/lifecycle.js';
+export { drain, start, shutdown, getDescriptor, relayPublish, relayPublishBatched, forceCloseApp, trackAppSockets, liveAppSockets, closeAppSocketsAgain, reloadTls, beginDrain, lifecycleState, tlsReloadState, signalRelayGaps, RELAY_RESYNC_CAP } from './handler/lifecycle.js';
 export { setRelayRingWriter, setRelayFrameCeiling } from './handler/relay.js';
 export { collectLocalMetrics, resolveMetricsSnapshot } from './handler/metrics-snapshot.js';
 export { markRelayAttached } from './handler/state.js';
@@ -3381,6 +3381,7 @@ if (WS_ENABLED) {
 		},
 
 		close: (ws, code, message) => {
+			noteUpgradedSocketClosed();
 			deliveryAuthorization.closed(ws);
 			const userData = ws.getUserData();
 			messageAdmission.close(ws);

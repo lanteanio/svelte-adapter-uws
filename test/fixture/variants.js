@@ -104,6 +104,13 @@ export const FIXTURE_VARIANTS = {
 		readinessCheckPath: '/status:ready',
 		websocket: { allowedOrigins: '*', upgradeRateLimit: 100 }
 	},
+	// A worker that crashes during its init hook while the primary is stalled,
+	// so its detach goes unanswered until init, warmup and boot have finished.
+	bootcrash: {
+		out: 'build-boot-crash',
+		handler: './src/hooks.ws.boot-crash.js',
+		websocket: { allowedOrigins: '*', upgradeRateLimit: 100, primaryInit: './src/primary-init.stall.js' }
+	},
 	// Warms a probe route that records whether each request it answers was
 	// the boot warmup render.
 	warmupprobe: {

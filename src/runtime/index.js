@@ -8,7 +8,7 @@ import { dirname } from 'node:path';
 import { env } from 'ENV';
 import { parseTlsCipherPolicy, tlsOptions } from './utils/tls-policy.js';
 import { certExpiryAlert, createCertWatcher, createTlsDegradedLedger, readCertIdentity, reloadClusterTls } from './utils/tls-reload.js';
-import { monotonicNow, wallEpoch, randomUuid, randomBytes as runtimeRandomBytes, setTimer, setIntervalTimer, clearTimer, clearIntervalTimer } from './runtime.js';
+import { monotonicNow, wallEpoch, randomUuid, randomBytes as runtimeRandomBytes, setTimer, setIntervalTimer, clearTimer, clearIntervalTimer, setImmediateTimer } from './runtime.js';
 import { createRelayRingBuffer, RingWriter, RingReader, decodeRelayFrame } from './relay-ring.js';
 import { createRelaySpillQuarantine, attributeRelayIncident, relayEligible, relayRingEligible } from './relay-spill-policy.js';
 import { createStateHashDetector } from './state-hash-detector.js';
@@ -46,6 +46,17 @@ function sdReadyOnce() {
 
 const host = env('HOST', '0.0.0.0');
 const port_raw = env('PORT', '3000');
+
+// A worker thread holds uWS's raw libuv socket handles, so `worker.terminate()`
+// on a worker that still holds a uWS App aborts the WHOLE process
+// (`uv_loop_close() while having open handles`). Instead, the primary asks the
+// worker to close its App and exit itself (clean); if it does not (a genuine
+// deadlock - it cannot process the message), the primary SIGKILLs the whole
+// process for a clean orchestrator respawn. The grace is generous: a
+// busy-but-alive worker closes and exits in well under it, so only a real
+// wedge reaches the SIGKILL. A leaving acceptor worker waits for its detach
+// within half of it.
+const WORKER_EXIT_GRACE_MS = 5000;
 
 /**
  * The registered refusal lines keep their searchable prefix, which names the
@@ -561,20 +572,43 @@ if (is_primary) {
 		);
 	}
 
-	// A worker thread holds uWS's raw libuv socket handles, so `worker.terminate()`
-	// on a worker that still holds a uWS App aborts the WHOLE process
-	// (`uv_loop_close() while having open handles`). Instead, ask the worker to
-	// close its App and exit itself (clean); if it does not (a genuine deadlock -
-	// it cannot process the message), SIGKILL the whole process for a clean
-	// orchestrator respawn. The grace is generous: a busy-but-alive worker closes
-	// and exits in well under it, so only a real wedge reaches the SIGKILL.
-	const WORKER_EXIT_GRACE_MS = 5000;
 	/** @type {Set<import('node:worker_threads').Worker>} */
 	const exit_requested = new Set();
+	/** Workers that announced they are closing. @type {WeakSet<import('node:worker_threads').Worker>} */
+	const leaving = new WeakSet();
+	/**
+	 * Stop the acceptor handing `worker` connections. Its descriptor is dropped
+	 * the moment the worker is known to be leaving - it asked, the primary asked
+	 * it, or it is gone - because a connection handed to a loop that is being
+	 * torn down crashes the primary. Idempotent.
+	 * @param {import('node:worker_threads').Worker} worker
+	 */
+	function detachWorker(worker) {
+		const meta = workers.get(worker);
+		if (cluster_mode !== 'acceptor' || !meta?.descriptor) return;
+		try { acceptorApp.removeChildAppDescriptor(meta.descriptor); } catch { /* already removed */ }
+		meta.descriptor = null;
+		if (!shutting_down) pauseAcceptorWithoutWorkers();
+	}
+	/**
+	 * With no worker left to hand connections to, stop accepting, so a client
+	 * gets a clean connection refusal instead of an empty app. A worker that
+	 * registers resumes it.
+	 */
+	function pauseAcceptorWithoutWorkers() {
+		const has_live_worker = [...workers.values()].some(m => m.descriptor !== null);
+		if (!has_live_worker && listen_socket) {
+			uWS.us_listen_socket_close(listen_socket);
+			listen_socket = null;
+			listening = false;
+			console.log('[svelte-adapter-uws] All workers down, acceptor paused until a replacement is ready');
+		}
+	}
 	/** @param {import('node:worker_threads').Worker} worker @param {number} code */
 	function requestWorkerExit(worker, code) {
 		if (exit_requested.has(worker)) return;
 		exit_requested.add(worker);
+		detachWorker(worker);
 		try { worker.postMessage({ type: 'terminate', code }); } catch {}
 		const t = setTimer(() => {
 			if (workers.has(worker)) {
@@ -800,7 +834,18 @@ if (is_primary) {
 				if (transition === 'attached' && meta.slot) restartSupervisor.noteReady(meta.slot);
 				return;
 			}
+			if (msg.type === 'detach') {
+				// The worker is about to close its App: stop handing it
+				// connections before it does, then let it go.
+				leaving.add(worker);
+				detachWorker(worker);
+				try { worker.postMessage({ type: 'detached' }); } catch { /* already gone */ }
+				return;
+			}
 			if (msg.type === 'descriptor' && cluster_mode === 'acceptor') {
+				// A worker the primary asked to exit, or one that said it is
+				// leaving, is never handed connections, whatever its boot finished.
+				if (exit_requested.has(worker) || leaving.has(worker)) return;
 				meta.descriptor = msg.descriptor;
 				acceptorApp.addChildAppDescriptor(msg.descriptor);
 				console.log(`[svelte-adapter-uws] Worker thread ${worker.threadId} registered`);
@@ -1081,9 +1126,7 @@ if (is_primary) {
 			// (never-hit, meta is captured above before the delete below) missing-meta
 			// case in the noteExit call.
 			const role = meta?.role ?? 'io';
-			if (cluster_mode === 'acceptor' && meta?.descriptor) {
-				try { acceptorApp.removeChildAppDescriptor(meta.descriptor); } catch {}
-			}
+			detachWorker(worker);
 			// The id stamped at spawn, NOT worker.threadId: Node nulls the handle
 			// before emitting 'exit', so reading it here yields -1 and every
 			// cleanup below would address a worker that never existed.
@@ -1118,15 +1161,7 @@ if (is_primary) {
 				// clients get a clean connection-refused instead of an empty app.
 				// In reuseport mode, each worker owns its listen socket - when
 				// it dies, the kernel stops routing to it automatically.
-				if (cluster_mode === 'acceptor') {
-					const has_live_worker = [...workers.values()].some(m => m.descriptor !== null);
-					if (!has_live_worker && listen_socket) {
-						uWS.us_listen_socket_close(listen_socket);
-						listen_socket = null;
-						listening = false;
-						console.log('[svelte-adapter-uws] All workers down, acceptor paused until a replacement is ready');
-					}
-				}
+				if (cluster_mode === 'acceptor') pauseAcceptorWithoutWorkers();
 				// Charge the attempt against THIS slot only and schedule ITS own
 				// respawn after ITS own backoff. onExhausted (hard-exit) fires from
 				// inside the supervisor when the slot passes its attempt cap.
@@ -1414,7 +1449,7 @@ if (is_primary) {
 
 	EXTRA_ENTRIES;
 
-	const { start, shutdown, drain, getDescriptor, relayPublish, relayPublishBatched, forceCloseApp, reloadTls, setRelayRingWriter, setRelayFrameCeiling, markRelayAttached, collectLocalMetrics, resolveMetricsSnapshot, noteRelayFrameRefused } = await import('HANDLER');
+	const { start, shutdown, drain, getDescriptor, relayPublish, relayPublishBatched, forceCloseApp, trackAppSockets, liveAppSockets, closeAppSocketsAgain, reloadTls, setRelayRingWriter, setRelayFrameCeiling, markRelayAttached, collectLocalMetrics, resolveMetricsSnapshot, noteRelayFrameRefused } = await import('HANDLER');
 	// The readiness/drain state machine lives in the lifecycle module, imported
 	// here directly (the same instance the handler graph above loaded) because
 	// entering the draining state and closing the sockets are two separate acts
@@ -1427,6 +1462,11 @@ if (is_primary) {
 	// sockets, incl. the listen socket), let ONE real loop turn run so uv's close
 	// callbacks complete, then exit. The main thread (single-process) has no
 	// worker-teardown hazard and exits directly.
+	let workerExiting = false;
+	// An acceptor io worker is handed its connections by the primary, and only
+	// it has to be dropped from the hand-off before it closes; a reuseport
+	// worker owns its listen socket and a compute worker serves nothing.
+	const detachesBeforeExit = !isMainThread && workerData?.mode === 'acceptor' && (workerData?.role ?? 'io') === 'io';
 	function exitWorkerClean(code) {
 		// Ahead of closing the App, whose closing sockets would abort them with a
 		// bare disconnect: a request cut off here is cut off by the shutdown, and
@@ -1436,9 +1476,56 @@ if (is_primary) {
 		// down around live uWS handles takes the whole process with it.
 		try { abortInFlightRequests(); } catch { /* the exit below still stands */ }
 		if (isMainThread) { process.exit(code); return; }
-		try { forceCloseApp(); } catch { /* nothing to close */ }
-		const t = setTimer(() => process.exit(code), 0);
-		if (t && t.unref) t.unref();
+		if (workerExiting) return;
+		workerExiting = true;
+		const exitNextTurn = () => {
+			const t = setTimer(() => process.exit(code), 0);
+			if (t && t.unref) t.unref();
+		};
+		const finish = () => {
+			// Again, for a request that started while the primary was answering.
+			try { abortInFlightRequests(); } catch { /* the close below still stands */ }
+			try { forceCloseApp(); } catch { /* nothing to close */ }
+			if (!detachesBeforeExit) { exitNextTurn(); return; }
+			// Exit only once no socket is left: a TLS handshake the close missed
+			// is linked back into the App within a few turns, and closing on each
+			// turn until the count reaches zero ends it. The deadline only guards
+			// against a count that never settles.
+			const deadline = monotonicNow() + WORKER_EXIT_GRACE_MS / 2;
+			const settle = () => {
+				if (liveAppSockets() <= 0 || monotonicNow() >= deadline) { exitNextTurn(); return; }
+				closeAppSocketsAgain();
+				setImmediateTimer(settle);
+			};
+			settle();
+		};
+		if (!detachesBeforeExit) { finish(); return; }
+		// The acceptor primary hands connections to this worker's loop until it
+		// drops the worker's descriptor, and a connection handed to a loop that
+		// is being torn down takes the primary with it. Ask it to stop first, and
+		// close only once it says so; the extra turn lets a hand-off queued just
+		// before the drop land on a live loop, where the close below ends it.
+		let detached = false;
+		const proceed = () => {
+			if (detached) return;
+			detached = true;
+			clearTimer(fallback);
+			parentPort?.off('message', onDetached);
+			setTimer(finish, 0);
+		};
+		/** @param {any} msg */
+		const onDetached = (msg) => { if (msg?.type === 'detached') proceed(); };
+		// The primary answers within a turn unless its loop is stalled, which is
+		// exactly when closing early is dangerous, so wait as long as the exit
+		// grace allows while leaving the primary's own fallback - SIGKILL after
+		// WORKER_EXIT_GRACE_MS from its request - the other half.
+		const fallback = setTimer(proceed, WORKER_EXIT_GRACE_MS / 2);
+		try {
+			parentPort?.on('message', onDetached);
+			parentPort?.postMessage({ type: 'detach' });
+		} catch {
+			proceed();
+		}
 	}
 
 	if (!isMainThread) {
@@ -1768,6 +1855,7 @@ if (is_primary) {
 			}
 		}
 		parentPort.on('message', (msg) => {
+			if (msg.type === 'detached') return;
 			if (msg.type === 'drain') {
 				// Applied NOW, never buffered, even mid-boot. Buffering it would replay
 				// it after `start()` has already committed this worker to `ready` and
@@ -1847,8 +1935,12 @@ if (is_primary) {
 			// boot loudly instead of serving a half-initialized worker) and brings the
 			// acceptor path under the boot-deadline watchdog like every other role.
 			// It serves through the descriptor, so it warms before registering too.
+			// Its sockets are counted so a leaving worker can wait for the last.
+			trackAppSockets();
 			await start(host, port, { listen: false, serves: true });
-			parentPort.postMessage({ type: 'descriptor', descriptor: getDescriptor() });
+			// A worker that started leaving during boot (its warmup still ran to
+			// the end) never registers: its App is closed or closing.
+			if (!workerExiting) parentPort.postMessage({ type: 'descriptor', descriptor: getDescriptor() });
 		}
 
 		// Handler graph is live: drain any relay / control traffic that arrived

@@ -3114,7 +3114,7 @@ CLUSTER_WORKERS=4 node build
 CLUSTER_WORKERS=auto PORT=8080 ORIGIN=https://example.com node build
 ```
 
-If a worker crashes, it is automatically restarted with exponential backoff (100ms initial, doubling up to 5s, max 50 attempts before the primary exits). On `SIGTERM`/`SIGINT`, the primary tells all workers to drain in-flight requests and shut down gracefully.
+If a worker crashes, it is automatically restarted with exponential backoff (100ms initial, doubling up to 5s, max 50 attempts before the primary exits). On `SIGTERM`/`SIGINT`, the primary tells all workers to drain in-flight requests and shut down gracefully. A worker leaves through the adapter's own exit path - an uncaught exception, a failed internal check, the primary's request, shutdown - which closes the sockets it holds before the thread ends. Code running in a worker should throw, or let shutdown run, rather than call `process.exit()` or `process.abort()`: those end the thread at once around sockets uWS still holds, and Node then aborts the whole process instead of losing one worker. The adapter does not reroute them, because a replacement could not keep their promise that nothing after the call runs.
 
 The primary thread monitors worker health with a 10-second heartbeat interval. If a worker fails to acknowledge a heartbeat within 30 seconds (stuck event loop, deadlock), the primary terminates it and the restart policy kicks in.
 

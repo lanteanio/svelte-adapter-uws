@@ -70,6 +70,24 @@ describe('check-jsdoc-placement', () => {
 		expect(analyze(source)).toEqual([]);
 	});
 
+	it('reports a parameter doc pushed off its function by a commented declaration', () => {
+		const source = [
+			'export const a = 1;',
+			'/**',
+			' * Name the setting.',
+			' * @param {string} name',
+			' */',
+			'// The grace both halves read.',
+			'const GRACE = 5000;',
+			'',
+			'function hint(name) { return name; }',
+			''
+		].join('\n');
+		const problems = analyze(source, 'c.js');
+		expect(problems).toHaveLength(1);
+		expect(problems[0]).toMatch(/^c\.js:2: JSDoc block with @param or @returns is followed by a line comment/);
+	});
+
 	it('passes on the source and script trees', () => {
 		const output = execFileSync(process.execPath, ['scripts/check-jsdoc-placement.js'], { cwd: ROOT, encoding: 'utf8' });
 		expect(output).toMatch(/every JSDoc block is attached/);

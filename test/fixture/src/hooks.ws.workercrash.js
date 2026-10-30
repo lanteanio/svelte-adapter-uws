@@ -19,11 +19,20 @@ export function message(_ws, { data }) {
 	} catch {
 		return;
 	}
-	if (
-		!process.env.WORKER_CRASH_DRILL_TOKEN ||
-		message?.type !== 'worker-crash-drill' ||
-		message?.token !== process.env.WORKER_CRASH_DRILL_TOKEN
-	) return;
+	if (!process.env.WORKER_CRASH_DRILL_TOKEN || message?.token !== process.env.WORKER_CRASH_DRILL_TOKEN) return;
+	if (message?.type === 'worker-wedge-drill') {
+		// Wedge this worker's loop for `ms`, so the primary's heartbeat
+		// watchdog sees it go silent and asks it to exit while it cannot answer.
+		console.error('__WORKER_WEDGE_DRILL_ARMED__');
+		setTimeout(() => {
+			const until = Date.now() + Number(message.ms || 0);
+			let spins = 0;
+			while (Date.now() < until) spins++;
+			console.error('__WORKER_WEDGE_DRILL_DONE__ ' + spins);
+		}, 0);
+		return;
+	}
+	if (message?.type !== 'worker-crash-drill') return;
 
 	console.error('__WORKER_CRASH_DRILL_ARMED__');
 	// Throw OFF the request context, so no request-path catch can contain it:

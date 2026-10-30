@@ -51,6 +51,15 @@ export function analyze(source, file = '<source>') {
 	for (let i = 1; i < comments.length; i++) {
 		const doc = comments[i - 1];
 		const next = comments[i];
+		// A parameter doc with a line comment right under it documents whatever
+		// follows the comment, which is the shape a declaration inserted between
+		// a doc and its function leaves when the insertion opens with a comment.
+		if (doc.type === 'Block' && doc.value.startsWith('*') && next.type === 'Line' &&
+			/@(param|returns?)\b/.test(doc.value) && source.slice(doc.end, next.start).trim() === '' && doc.end > overviewEnd) {
+			const line = source.slice(0, doc.start).split('\n').length;
+			detached.push(`${file}:${line}: JSDoc block with @param or @returns is followed by a line comment, so it documents what comes after that comment`);
+			continue;
+		}
 		if (doc.type !== 'Block' || next.type !== 'Block') continue;
 		if (!doc.value.startsWith('*') || !next.value.startsWith('*')) continue;
 		if (source.slice(doc.end, next.start).trim() !== '') continue;
