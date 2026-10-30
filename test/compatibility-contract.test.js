@@ -2952,11 +2952,28 @@ describe("adapter floor columns", () => {
 			"prerelease: realtime_adapter_floor cannot be verified: svelte-realtime@" + rows[2].realtime_version + " is not on the registry",
 			"prerelease: extensions_adapter_floor cannot be verified: svelte-adapter-uws-extensions@" + rows[2].extensions_version + " is not on the registry",
 		]);
-		// ...except this release's own sibling version, which the tuple check
-		// reports pending until it is published after the adapter.
+		// ...except this release's own sibling version above every published
+		// release of its series, which the tuple check reports pending until it
+		// is published after the adapter.
 		const pendingCurrent = packuments("^0.5.11");
 		delete pendingCurrent["svelte-realtime"].versions[rows[2].realtime_version];
+		pendingCurrent["svelte-realtime"].versions["0.6.0-next.1"] = {};
+		pendingCurrent["svelte-realtime"].versions["0.7.0"] = {};
 		expect(adapterFloorRegistryErrors(rows, pkg, pendingCurrent)).toEqual([]);
+		// A version at or below the newest published one is a wrong record.
+		const behind = packuments("^0.5.11");
+		delete behind["svelte-realtime"].versions[rows[2].realtime_version];
+		behind["svelte-realtime"].versions["0.6.0-next.999"] = {};
+		expect(adapterFloorRegistryErrors(rows, pkg, behind)).toEqual([
+			"prerelease: realtime_adapter_floor cannot be verified: svelte-realtime@" + rows[2].realtime_version +
+				" is not on the registry and is not above the newest published release 0.6.0-next.999",
+		]);
+		const typo = rows.map((row) => (row.current === "true" ? { ...row, realtime_version: "0.6.0-next.2" } : row));
+		const published = packuments("^0.5.11");
+		expect(adapterFloorRegistryErrors(typo, pkg, published)).toEqual([
+			"prerelease: realtime_adapter_floor cannot be verified: svelte-realtime@0.6.0-next.2 is not on the registry and is not above the newest published release " +
+				rows[2].realtime_version,
+		]);
 		const unrecorded = { ...pkg, installTuple: { ...pkg.installTuple, published: [] } };
 		expect(adapterFloorRegistryErrors(rows, unrecorded, packuments("^0.5.11"))).toEqual([
 			"stable: no installTuple record names the siblings of adapter 0.5.12, so its adapter floors cannot be verified",

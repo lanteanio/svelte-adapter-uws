@@ -2288,9 +2288,11 @@ export function adapterFloor(manifest) {
  * The current row pairs with its recorded sibling versions; a published row
  * with the siblings of its `installTuple.published` record. A sibling the
  * registry does not list is an error, with one exception: the current row's
- * sibling version when its package is on the registry, because the tuple
- * check reports this release's not-yet-published siblings as pending and the
- * release procedure publishes them after the adapter.
+ * sibling version when it is above every published release of its series,
+ * because the tuple check reports this release's not-yet-published siblings
+ * as pending and the release procedure publishes them after the adapter. A
+ * missing version at or below the newest published one can only be a wrong
+ * record.
  *
  * @param {Array<Record<string, string>>} rows
  * @param {any} pkg
@@ -2323,7 +2325,21 @@ export function adapterFloorRegistryErrors(rows, pkg, packuments) {
 			const packument = packuments[name];
 			const manifest = packument?.versions?.[siblings[name]];
 			if (!manifest) {
-				if (row.current === "true" && packument?.versions) continue;
+				const series = row[field.slice(0, field.indexOf("_"))];
+				const published = Object.keys(packument?.versions ?? {}).filter(
+					(version) => validVersion(version) === version && matchesSeries(version, series),
+				);
+				const newest = published.reduce(
+					(highest, version) => (highest === null || !semverLte(version, highest) ? version : highest),
+					null,
+				);
+				if (
+					row.current === "true" &&
+					packument?.versions &&
+					validVersion(siblings[name]) === siblings[name] &&
+					(newest === null || !semverLte(siblings[name], newest))
+				)
+					continue;
 				errors.push(
 					row.channel +
 						": " +
@@ -2332,7 +2348,10 @@ export function adapterFloorRegistryErrors(rows, pkg, packuments) {
 						name +
 						"@" +
 						siblings[name] +
-						" is not on the registry",
+						" is not on the registry" +
+						(row.current === "true" && newest !== null
+							? " and is not above the newest published release " + newest
+							: ""),
 				);
 				continue;
 			}
