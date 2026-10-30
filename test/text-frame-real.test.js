@@ -1,10 +1,9 @@
-// Text frames that are not valid UTF-8, sent by an application's hook through
-// the raw socket, on the built production handler, createTestServer and Vite
-// dev. A peer fails the connection on such a frame (RFC 6455 8.1), so a string
-// goes out with U+FFFD for each unpaired surrogate, bytes that are not UTF-8
-// throw before reaching the socket, and a topic with an unpaired surrogate is
-// refused. What arrives is read off a raw client socket: frame type, bytes,
-// and whether the connection survived.
+// Text frames on the adapter's own paths, on the built production handler,
+// createTestServer and Vite dev, read off a raw client socket: a peer fails
+// the connection on a text frame that is not UTF-8, so every frame the adapter
+// writes is well-formed, and a topic or event name with an unpaired surrogate
+// is refused on the platform and on the wire. The raw socket a hook receives
+// stays the runtime's own and is not checked.
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { WebSocket } from 'ws';
@@ -20,7 +19,7 @@ async function waitFor(predicate, label, ms = 5000) {
 	}
 }
 
-/** The same probe the built fixture's message hook runs. */
+/** The same probes the built fixture's message hook runs. */
 const handler = {
 	message(ws, { data, platform }) {
 		const msg = JSON.parse(Buffer.from(data).toString());
@@ -34,99 +33,111 @@ const handler = {
 			});
 			return;
 		}
-		if (msg?.type !== 'text-frame-probe') return;
-		const outcome = (fn) => { try { fn(); return 'sent'; } catch (error) { return error instanceof TypeError ? 'TypeError' : String(error); } };
-		const results = {
-			lone: outcome(() => ws.send(String.fromCharCode(0x6c, 0xd800, 0x21), false)),
-			badBytes: outcome(() => ws.send(new Uint8Array([0x62, 0xff]), false)),
-			goodBytes: outcome(() => ws.send(new TextEncoder().encode('ok-é'), false)),
-			binaryAny: outcome(() => ws.send(new Uint8Array([0xff]), true)),
-			badTopic: outcome(() => ws.publish('room' + String.fromCharCode(0xdc00), 'x', false)),
-			// A native publish reaches the topic only from a subscribed socket.
-			publishLone: outcome(() => { ws.subscribe('text-frame-room'); ws.publish('text-frame-room', String.fromCharCode(0xd83d) + 'p', false); })
-		};
-		platform.send(ws, 'probe', 'text-frame', results);
+		if (msg?.type === 'text-frame-probe') ws.send(String.fromCharCode(0x6c, 0xd800, 0x21), false);
 	}
 };
 
+/** A raw client that keeps every frame's bytes, without validating text. */
 async function raw(wsUrl, wsOptions) {
-	const ws = new WebSocket(wsUrl, wsOptions);
+	const ws = new WebSocket(wsUrl, { ...wsOptions, skipUTF8Validation: true });
 	const frames = [];
 	let closed = null;
 	ws.on('message', (bytes, isBinary) => frames.push({ isBinary, bytes: Buffer.from(bytes) }));
 	ws.on('close', (code) => { closed = code; });
 	ws.on('error', () => {});
 	await new Promise((resolve, reject) => { ws.once('open', resolve); ws.once('error', reject); });
+	const messages = () => frames.filter((f) => !f.isBinary).map((f) => { try { return JSON.parse(f.bytes.toString('utf8')); } catch { return null; } });
 	return {
 		ws, frames,
 		closed: () => closed,
-		texts: () => frames.filter((f) => !f.isBinary).map((f) => f.bytes.toString('utf8')),
-		json: (event) => frames.filter((f) => !f.isBinary).map((f) => { try { return JSON.parse(f.bytes.toString('utf8')); } catch { return null; } })
-			.find((m) => m && m.topic === 'probe' && m.event === event)?.data
+		messages,
+		probe: (event) => messages().find((m) => m && m.topic === 'probe' && m.event === event)
 	};
 }
 
 const SURFACES = [
-	['the built production handler', hasUWS, async () => {
+	['the built production handler', hasUWS, true, async () => {
 		const server = await startRealRuntime();
-		return { wsUrl: server.wsUrl, stop: () => server.stop(), probes: { names: true } };
+		return { wsUrl: server.wsUrl, stop: () => server.stop() };
 	}],
-	['createTestServer', hasUWS, async () => {
+	['createTestServer', hasUWS, true, async () => {
 		const { createTestServer } = await import('../src/testing.js');
 		const test = await createTestServer({ handler });
-		return { wsUrl: test.wsUrl, stop: () => test.close(), probes: { names: true } };
+		return { wsUrl: test.wsUrl, stop: () => test.close() };
 	}],
-	['Vite dev', true, async () => {
+	// Vite dev's raw socket is the ws library's, whose encoder writes U+FFFD
+	// itself, so the pass-through is pinned on the native surfaces only.
+	['Vite dev', true, false, async () => {
 		const dev = await bootViteDev({ handler });
-		return { wsUrl: 'ws://127.0.0.1:' + dev.port + '/ws', wsOptions: { origin: 'http://127.0.0.1:' + dev.port }, stop: () => dev.close(), probes: { names: true } };
+		return { wsUrl: 'ws://127.0.0.1:' + dev.port + '/ws', wsOptions: { origin: 'http://127.0.0.1:' + dev.port }, stop: () => dev.close() };
 	}]
 ];
 
-for (const [surface, available, boot] of SURFACES) {
+for (const [surface, available, nativeSocket, boot] of SURFACES) {
 	(available ? describe : describe.skip)('text frames on ' + surface, () => {
 		let server;
 		beforeAll(async () => { server = await boot(); }, 60000);
 		afterAll(async () => { await server?.stop(); });
 
-		it('sends strings well-formed, refuses bytes that are not UTF-8, and keeps the connection', async () => {
-			const watcher = await raw(server.wsUrl, server.wsOptions);
-			const sender = await raw(server.wsUrl, server.wsOptions);
-			try {
-				watcher.ws.send(JSON.stringify({ type: 'subscribe', topic: 'text-frame-room', ref: 1 }));
-				await waitFor(() => watcher.texts().some((t) => t.includes('"subscribed"') && t.includes('text-frame-room')), 'subscribed');
-				sender.ws.send(JSON.stringify({ type: 'text-frame-probe' }));
-				await waitFor(() => sender.json('text-frame') !== undefined, 'probe answer');
-				expect(sender.json('text-frame')).toEqual({
-					lone: 'sent', badBytes: 'TypeError', goodBytes: 'sent', binaryAny: 'sent', badTopic: 'TypeError', publishLone: 'sent'
-				});
-				await waitFor(() => watcher.texts().includes('�p'), 'published text');
-				const text = sender.frames.filter((f) => !f.isBinary).map((f) => f.bytes.toString('hex'));
-				expect(text).toContain(Buffer.from('l�!').toString('hex'));
-				expect(text).toContain(Buffer.from('ok-é').toString('hex'));
-				expect(text.some((hex) => hex === '62ff' || hex.startsWith('62ff')), 'the refused bytes never reached the socket').toBe(false);
-				expect(sender.frames.filter((f) => f.isBinary).map((f) => f.bytes.toString('hex'))).toContain('ff');
-				await pause(50);
-				expect(sender.closed(), 'no 1007: every text frame was valid UTF-8').toBe(null);
-				expect(watcher.closed()).toBe(null);
-			} finally {
-				sender.ws.terminate();
-				watcher.ws.terminate();
-			}
-		}, 30000);
-
-		it('refuses a topic or event name with an unpaired surrogate on the platform', async (ctx) => {
-			if (!server.probes.names) ctx.skip();
+		it('refuses names with an unpaired surrogate and keeps every adapter frame valid UTF-8', async () => {
 			const client = await raw(server.wsUrl, server.wsOptions);
 			try {
 				client.ws.send(JSON.stringify({ type: 'name-probe' }));
-				await waitFor(() => client.json('names') !== undefined, 'names answer');
-				expect(client.json('names')).toEqual({ topic: 'Error', event: 'Error', pair: 'sent', data: 'sent' });
-				await waitFor(() => client.json('lone-data') !== undefined, 'lone data');
-				expect(client.json('lone-data'), 'JSON escapes a lone surrogate in data; the frame stays UTF-8').toBe(String.fromCharCode(0xd800));
+				await waitFor(() => client.probe('names') !== undefined && client.probe('lone-data') !== undefined, 'names answer');
+				expect(client.probe('names').data).toEqual({ topic: 'Error', event: 'Error', pair: 'sent', data: 'sent' });
+				expect(client.probe('lone-data').data, 'JSON escapes a lone surrogate in data').toBe(String.fromCharCode(0xd800));
+				// The wire lane refuses a client-named topic with one too.
+				client.ws.send('{"type":"subscribe","topic":"room\\ud800","ref":7}');
+				await waitFor(() => client.messages().some((m) => m && m.type === 'subscribe-denied' && m.ref === 7), 'denied');
+				expect(client.messages().find((m) => m && m.ref === 7).reason).toBe('INVALID_TOPIC');
+				for (const frame of client.frames.filter((f) => !f.isBinary)) {
+					expect(Buffer.from(frame.bytes.toString('utf8')).equals(frame.bytes), 'a frame that is not UTF-8').toBe(true);
+				}
 				expect(client.closed()).toBe(null);
+			} finally {
+				client.ws.terminate();
+			}
+		});
+
+		(nativeSocket ? it : it.skip)('hands the raw socket a string untouched', async () => {
+			const client = await raw(server.wsUrl, server.wsOptions);
+			try {
+				client.ws.send(JSON.stringify({ type: 'text-frame-probe' }));
+				const lone = '6ceda08021'; // 'l', U+D800 as the runtime encodes it, '!'
+				await waitFor(() => client.frames.some((f) => f.bytes.toString('hex') === lone), 'raw frame');
+				expect(client.frames.find((f) => f.bytes.toString('hex') === lone).isBinary).toBe(false);
 			} finally {
 				client.ws.terminate();
 			}
 		});
 	});
 }
+
+describe('Vite dev raw socket frame type', () => {
+	let dev;
+	const received = [];
+	beforeAll(async () => {
+		dev = await bootViteDev({
+			handler: {
+				message(ws, { data }) {
+					if (Buffer.from(data).toString() !== 'types') return;
+					ws.send(new Uint8Array([0x61]), 1);
+					ws.send(new Uint8Array([0x62]));
+					ws.send('c', true);
+				}
+			}
+		});
+	}, 60000);
+	afterAll(async () => { await dev?.close(); });
+
+	it('follows isBinary as the native socket does: any truthy value is binary', async () => {
+		const ws = new WebSocket('ws://127.0.0.1:' + dev.port + '/ws', { origin: 'http://127.0.0.1:' + dev.port });
+		ws.on('message', (bytes, isBinary) => received.push([Buffer.from(bytes).toString(), isBinary]));
+		await new Promise((resolve) => ws.once('open', resolve));
+		ws.send('types');
+		const mine = () => received.filter(([v]) => ['a', 'b', 'c'].includes(v));
+		await waitFor(() => mine().length === 3, 'frames');
+		ws.terminate();
+		expect(mine()).toEqual([['a', true], ['b', false], ['c', true]]);
+	});
+});

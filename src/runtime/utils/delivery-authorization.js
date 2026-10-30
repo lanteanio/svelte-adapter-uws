@@ -1,5 +1,4 @@
 import { setTimer, clearTimer } from '../runtime.js';
-import { sendFrame } from './text-frame.js';
 import { emitOperationalEvent, diagnosticError } from '../diagnostic.js';
 import { WS_PLATFORM } from './ws-symbols.js';
 
@@ -379,7 +378,7 @@ export function createDeliveryAuthorization(surface = {}) {
 	// the frame back, then the transport's status once it was handed over. A
 	// frame refused or dropped while held is never handed over.
 	function transmit(ws, payload, binary, compress, receipt) {
-		const status = sendFrame(ws, payload, binary, compress);
+		const status = ws.send(payload, binary, compress);
 		if (receipt !== null) { receipt.held = false; receipt.status = status; }
 		return status;
 	}
@@ -497,7 +496,7 @@ export function createDeliveryAuthorization(surface = {}) {
 		if (authorize === null || released.has(ws)) return transmit(ws, payload, binary, compress, receipt);
 		let backlog = backlogs.get(ws);
 		if (backlog === undefined) {
-			if (kind === CONTROL) return sendFrame(ws, payload, binary, compress);
+			if (kind === CONTROL) return ws.send(payload, binary, compress);
 			if (ws.getBufferedAmount() === 0) {
 				// A parse that may be held with the frame is kept for its re-decision.
 				if (cache == null && !binary && kind === APPLICATION) cache = { payload: undefined, messages: null };
@@ -676,8 +675,8 @@ export function createDeliveryAuthorization(surface = {}) {
 		 * the frame is handed over; without a policy the caller has the status.
 		 */
 		send(ws, payload, binary = false, compress = false, topic = null, cache = null, receipt = null) {
-			if (authorize === null) return sendFrame(ws, payload, binary, compress);
-			if (released.has(ws)) return sendFrame(ws, payload, binary, compress);
+			if (authorize === null) return ws.send(payload, binary, compress);
+			if (released.has(ws)) return ws.send(payload, binary, compress);
 			if (inPolicy > 0) {
 				if (receipt !== null) receipt.held = true;
 				defer(() => admit(ws, APPLICATION, payload, binary, compress, topic, cache, receipt));
@@ -694,8 +693,8 @@ export function createDeliveryAuthorization(surface = {}) {
 		 * newest value until the idle handler runs.
 		 */
 		sendReplaceable(ws, payload, compress = false) {
-			if (authorize === null) return sendFrame(ws, payload, false, compress);
-			if (released.has(ws)) return sendFrame(ws, payload, false, compress);
+			if (authorize === null) return ws.send(payload, false, compress);
+			if (released.has(ws)) return ws.send(payload, false, compress);
 			// Refused while a decision runs too, so the caller keeps only its
 			// newest value; the idle handler hands it on once the operation
 			// finished, unless frames are held by then (their drain does).
@@ -714,8 +713,8 @@ export function createDeliveryAuthorization(surface = {}) {
 		 * never checked, only ordered behind held frames.
 		 */
 		control(ws, payload, compress = false) {
-			if (authorize === null) return sendFrame(ws, payload, false, compress);
-			if (released.has(ws)) return sendFrame(ws, payload, false, compress);
+			if (authorize === null) return ws.send(payload, false, compress);
+			if (released.has(ws)) return ws.send(payload, false, compress);
 			if (inPolicy > 0) {
 				defer(() => admit(ws, CONTROL, payload, false, compress, null, null, null));
 				return 0;

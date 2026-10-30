@@ -164,21 +164,9 @@ export function message(ws, ctx) {
 		return;
 	}
 	if (msg?.type === 'text-frame-probe') {
-		// The application's raw socket calls, as a hook makes them: a string
-		// with an unpaired surrogate, bytes that are and are not UTF-8, and a
-		// publish naming a topic with an unpaired surrogate. Each outcome is
-		// reported on the probe topic; the frames themselves reach the client.
-		const outcome = (fn) => { try { fn(); return 'sent'; } catch (error) { return error instanceof TypeError ? 'TypeError' : String(error); } };
-		const results = {
-			lone: outcome(() => ws.send(String.fromCharCode(0x6c, 0xd800, 0x21), false)),
-			badBytes: outcome(() => ws.send(new Uint8Array([0x62, 0xff]), false)),
-			goodBytes: outcome(() => ws.send(new TextEncoder().encode('ok-é'), false)),
-			binaryAny: outcome(() => ws.send(new Uint8Array([0xff]), true)),
-			badTopic: outcome(() => ws.publish('room' + String.fromCharCode(0xdc00), 'x', false)),
-			// A native publish reaches the topic only from a subscribed socket.
-			publishLone: outcome(() => { ws.subscribe('text-frame-room'); ws.publish('text-frame-room', String.fromCharCode(0xd83d) + 'p', false); })
-		};
-		platform.send(ws, 'probe', 'text-frame', results);
+		// The raw socket is the runtime's own: a string with an unpaired
+		// surrogate is handed to it untouched.
+		ws.send(String.fromCharCode(0x6c, 0xd800, 0x21), false);
 		return;
 	}
 	if (msg?.type === 'liveness') {

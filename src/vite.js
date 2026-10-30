@@ -19,7 +19,6 @@ import { isAuthorizationHook, releaseDerivedSubscriptions, beginPendingSubscribe
 import { runUnsubscribeHook } from './runtime/utils/unsubscribe-hook.js';
 import { runOpenHook, runCloseHook } from './runtime/utils/hook-boundary.js';
 import { closeFrameReason } from './runtime/utils/close-frame.js';
-import { textPayload } from './runtime/utils/text-frame.js';
 import { carriesPreParsedEnvelope, deniesWireSystemTopicSubscribe, deniesWireSubscribePreHook, deniesWireSubscribeLanding, wantsRecover, recoverIsRevoked, deniesRefLessRecover, deniesRefLessRecoverBatch, recoverRequiresRefFrame, exceedsSubscriptionCap, exceedsPendingSubscribeCap, deniesUngrantedObserve } from './runtime/utils/subscribe-policy.js';
 import {
 	assertWireSubscribeAuthorization,
@@ -557,13 +556,11 @@ export default function uws(options = {}) {
 		const topics = subscriptions.get(rawWs) || new Set();
 		return {
 			send(message, isBinary = false, _compress = false) {
-				// As on the native socket: a text payload goes out well-formed or
-				// throws before anything is written, and the frame type follows
-				// isBinary rather than the payload's type.
-				const frame = isBinary ? message : textPayload(message);
 				if (rawWs.readyState !== 1) throw new Error('Cannot send on a closed WebSocket');
 				if (rawWs.bufferedAmount > DEFAULT_DELIVERY_PENDING_BYTES) return 2;
-				rawWs.send(typeof frame === 'string' ? frame : Buffer.from(frame), { binary: isBinary === true }, () => afterWriteV(rawWs));
+				// As on uWS, the frame type follows isBinary (any truthy value is
+				// binary), not the payload's type.
+				rawWs.send(typeof message === 'string' ? message : Buffer.from(message), { binary: !!isBinary }, () => afterWriteV(rawWs));
 				return rawWs.bufferedAmount > 0 ? 0 : 1;
 			},
 			// As on uWS: close() drops the connection with no close frame, so the
@@ -590,10 +587,8 @@ export default function uws(options = {}) {
 			},
 			unsubscribe(topic) { topics.delete(topic); return true; },
 			publish(topic, message, isBinary = false, _compress = false) {
-				if (typeof topic === 'string' && !topic.isWellFormed()) throw new TypeError('a topic name must not contain an unpaired surrogate');
-				const frame = isBinary ? message : textPayload(message);
-				const msg = typeof frame === 'string' ? frame : Buffer.from(frame);
-				const opts = { binary: isBinary === true };
+				const msg = typeof message === 'string' ? message : Buffer.from(message);
+				const opts = { binary: !!isBinary };
 				// A raw socket publish, like the native one, is outside the
 				// delivery policy: only adapter platform methods pass it.
 				for (const [ws, wsTopics] of subscriptions) {

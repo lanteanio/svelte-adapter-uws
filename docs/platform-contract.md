@@ -138,20 +138,25 @@ export const contract = definePlatformContract({
 
 A text frame is UTF-8 on the wire, and a peer fails the connection on one that
 is not (RFC 6455 section 8.1), so such a frame never delivers a message. Every
-adapter in the family applies the same three rules, on the production handler,
-`createTestServer` and Vite dev alike:
+adapter in the family applies the same three rules to the frames it writes -
+platform sends and publishes, control frames and the wire lanes - on the
+production handler, `createTestServer` and Vite dev alike:
 
-1. A string sent as text goes out well-formed: each unpaired surrogate becomes
-   U+FFFD before the bytes reach the socket. This covers the application's raw
-   `ws.send(string, false)` and `ws.publish(topic, string, false)`. Platform
-   envelopes are JSON, which escapes a lone surrogate in data, so they are
-   well-formed already.
-2. Bytes sent as text (`ws.send(bytes, false)`, `ws.publish(topic, bytes,
-   false)`) must be valid UTF-8; otherwise the call throws a `TypeError` and
-   nothing is sent. Binary frames carry any bytes.
-3. A topic or event name containing an unpaired surrogate is invalid: platform
-   calls refuse it like any other invalid name, a client-named topic is refused
-   as `INVALID_TOPIC`, and a raw `ws.publish` throws a `TypeError`.
+1. A string the adapter sends as text is well-formed. Envelopes are JSON, and
+   JSON escapes an unpaired surrogate in data (`"\ud800"`), so the receiving
+   `JSON.parse` returns the same string the server sent.
+2. The adapter never sends bytes as a text frame: codec output goes out as
+   binary frames.
+3. A topic or event name containing an unpaired surrogate is invalid. Platform
+   calls (`publish`, `send`, `subscribe`, `topic()` and the rest) refuse it
+   like any other invalid name, and a client-named topic on the wire is refused
+   as `INVALID_TOPIC`. The topic set the adapter's surface can name is
+   therefore the same on every runtime.
+
+The socket object a hook receives keeps the runtime's own `send`, `publish`,
+`subscribe` and fragment methods, unchecked: a text frame that is not valid
+UTF-8 never delivers a message, so an application that writes to the raw
+socket owns what it writes.
 
 Extensions and realtime consumers import the same `PlatformContract` type and
 validation function. Adapter-specific absences such as batch or request/reply

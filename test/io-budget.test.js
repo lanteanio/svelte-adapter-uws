@@ -1225,8 +1225,8 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// to f8d920f0..., not the 872a167e... above it. Measured against the
 	// 77737b7 tree, the earlier drift in this graph is utils/epoch.js and
 	// utils/pressure.js. Two changes since then move it, each measured alone
-	// on the b3b8584 tree: the epoch fallback (to f1d543d8...) and the
-	// text-frame rule (to 2b646b19...); together they give the value below.
+	// on the b3b8584 tree: the epoch fallback (to f1d543d8...) and the name
+	// rule (to 2b646b19...); together they give the value below.
 	// The epoch fallback, through utils.js -> utils/epoch.js: a dropped epoch
 	// override advances a counter in a lazily allocated 65536-entry
 	// Uint32Array, and topicEpochValue answers a topic whose bucket advanced
@@ -1234,14 +1234,10 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// (an FNV-1a pass over the topic name, only once an override was ever
 	// dropped). Subscribe acks, resume compares and override installs; never
 	// a frame path.
-	// The text-frame rule adds utils/text-frame.js to the graph through
-	// utils/delivery-authorization.js: its sends call sendFrame(ws, payload,
-	// binary, compress), which hands the same arguments to the socket's own
-	// send (the transport send past the application's guard), and esc in
-	// utils/topic.js refuses an unpaired surrogate with one comparison per
-	// character in its existing scan. The guard's isWellFormed/isUtf8 checks
-	// run only on the application's raw send and publish; no frame byte is
-	// read, allocated or copied on an adapter path.
+	// The name rule, through utils.js -> utils/topic.js: esc refuses an
+	// unpaired surrogate in a topic or event name with one range comparison
+	// per character in its existing scan and a cold throw. No frame byte is
+	// read, allocated or copied.
 	ingress: 'd310bb6734b5baa4636d986e725b478ebd70956154b4ffb868d18e9c86042e24',
 	// Re-pinned after review of the publishWireBatch stamping-loop change: the
 	// drift is three scalar locals (a running highest seq and message/byte
@@ -2390,8 +2386,8 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// 77737b7 tree, the earlier drift in this graph is handler/platform.js,
 	// handler/pressure-metrics.js, handler/state.js, utils/epoch.js and
 	// utils/pressure.js. Two changes since then move it, each measured alone
-	// on the b3b8584 tree: the epoch fallback (to ec5c1bd3...) and the
-	// text-frame rule (to 2740fdab...); together they give the value below.
+	// on the b3b8584 tree: the epoch fallback (to ec5c1bd3...) and the name
+	// rule (to aa3c805d...); together they give the value below.
 	// The epoch fallback, through utils.js -> utils/epoch.js: a dropped epoch
 	// override advances a counter in a lazily allocated 65536-entry
 	// Uint32Array, and topicEpochValue answers a topic whose bucket advanced
@@ -2399,15 +2395,11 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// (an FNV-1a pass over the topic name, only once an override was ever
 	// dropped). Subscribe acks, resume compares and override installs; never
 	// a frame path.
-	// The text-frame rule adds utils/text-frame.js to the graph through
-	// utils/delivery-authorization.js: its sends call sendFrame(ws, payload,
-	// binary, compress), which hands the same arguments to the socket's own
-	// send (the transport send past the application's guard), and esc in
-	// utils/topic.js refuses an unpaired surrogate with one comparison per
-	// character in its existing scan. The guard's isWellFormed/isUtf8 checks
-	// run only on the application's raw send and publish; no frame byte is
-	// read, allocated or copied on an adapter path.
-	platform: 'e8802dc7c748ed7a9f87a1c262151fbff0488bea2706f7f2e61dffab017f7902',
+	// The name rule, through utils.js -> utils/topic.js: esc refuses an
+	// unpaired surrogate in a topic or event name with one range comparison
+	// per character in its existing scan and a cold throw. No frame byte is
+	// read, allocated or copied.
+	platform: 'fbc6c1cf96ab78140260d3a1b5b8a08d5771e908c849678ea3176a5c20e4ddd1',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,
@@ -2881,8 +2873,8 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// 77737b7 tree, the earlier drift in this graph is handler/state.js,
 	// utils/epoch.js and utils/pressure.js. Two changes since then move it,
 	// each measured alone on the b3b8584 tree: the epoch fallback (to
-	// 11002723...) and the text-frame rule (to 6e5c61d3...); together they
-	// give the value below.
+	// 11002723...) and the name rule (to f87245ac...); together they give the
+	// value below.
 	// The epoch fallback, through utils.js -> utils/epoch.js: a dropped epoch
 	// override advances a counter in a lazily allocated 65536-entry
 	// Uint32Array, and topicEpochValue answers a topic whose bucket advanced
@@ -2890,15 +2882,11 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// (an FNV-1a pass over the topic name, only once an override was ever
 	// dropped). Subscribe acks, resume compares and override installs; never
 	// a frame path.
-	// The text-frame rule adds utils/text-frame.js to the graph through
-	// utils/delivery-authorization.js: its sends call sendFrame(ws, payload,
-	// binary, compress), which hands the same arguments to the socket's own
-	// send (the transport send past the application's guard), and esc in
-	// utils/topic.js refuses an unpaired surrogate with one comparison per
-	// character in its existing scan. The guard's isWellFormed/isUtf8 checks
-	// run only on the application's raw send and publish; no frame byte is
-	// read, allocated or copied on an adapter path.
-	'wire-fanout': '0ab1d0f79be0aa2b764d97544192fe824cec883219ea70ec06ba72044da71e52',
+	// The name rule, through utils.js -> utils/topic.js: esc refuses an
+	// unpaired surrogate in a topic or event name with one range comparison
+	// per character in its existing scan and a cold throw. No frame byte is
+	// read, allocated or copied.
+	'wire-fanout': '71308e770614b8e3c969534a85ef57917b1caefbf284d23bed015fa64ac3879e',
 	// Re-pinned for the replenish backlog report, whose drift is this graph's
 	// own root module: requestNFrame's optional `queued` serialization arm (a
 	// client-to-server control-frame builder, called on no server frame path)
@@ -2973,19 +2961,10 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// Re-pinned on a seal that was already stale at b3b8584 (every digest
 	// here is computed under this file's current rules): that tree digests
 	// to 5041f3b7..., not the db103d52... above it, and so does the 77737b7
-	// tree, so the drift predates every source change since that pin. This
-	// graph does not reach utils/epoch.js (adding the epoch fallback leaves
-	// 5041f3b7...). The one change that moves it is the text-frame rule (to
-	// the value below).
-	// The text-frame rule adds utils/text-frame.js to the graph through
-	// utils/delivery-authorization.js: its sends call sendFrame(ws, payload,
-	// binary, compress), which hands the same arguments to the socket's own
-	// send (the transport send past the application's guard), and esc in
-	// utils/topic.js refuses an unpaired surrogate with one comparison per
-	// character in its existing scan. The guard's isWellFormed/isUtf8 checks
-	// run only on the application's raw send and publish; no frame byte is
-	// read, allocated or copied on an adapter path.
-	'delivery-authorization': '276db2af3ee5bd079435e34f08ba15776e16d3cb41fb0f9f4a451789a21912a9',
+	// tree, so the drift predates every source change since that pin. No
+	// change on this branch reaches this graph; the value below is the
+	// b3b8584 tree's own.
+	'delivery-authorization': '5041f3b70a6c8ce75f0f06984849cddf3ed4e96dbc98877981b76c334d078aa9',
 });
 /**
  * Insert a mutation at its marker. A marker that no longer occurs in the source
@@ -4573,13 +4552,6 @@ const GATE_SINKS = new Map([
 	['ws', { method: 'send', functions: new Set(['admit', 'transmit', 'send', 'sendReplaceable', 'control']) }],
 	['app', { method: 'publish', functions: new Set(['publish']) }]
 ]);
-// The transport send the boundary calls as a function: `sendFrame(ws, frame,
-// ...)` from utils/text-frame.js, which hands the frame to the socket's own
-// send unchanged (the native one past the application's text-frame guard).
-// It counts as the `ws` sink above, under the same sending functions, only
-// while it is the imported binding; its body sits in this module's sealed
-// graph, so changing what it does with the frame moves the seal.
-const GATE_TRANSPORT_SEND = 'sendFrame';
 // Globals trusted as sinks, never rebound.
 const GATE_SINK_GLOBALS = new Set(['Buffer', 'JSON']);
 // Assignments that store their right side unchanged.
@@ -4989,8 +4961,6 @@ function assertDeliveryGateCopyAuthority(source, options = {}) {
 	});
 	if (parses !== 1) throw new Error('delivery boundary parses a frame more than once');
 	const { isFrame, isHolder, isParsed, functions, callables, bindings, declaringScope, external, handed, replay } = gateFlow(ast);
-	const importsTransportSend = ast.body.some((n) => n.type === 'ImportDeclaration' && n.source.value === './text-frame.js' &&
-		n.specifiers.some((sp) => sp.type === 'ImportSpecifier' && sp.imported.name === GATE_TRANSPORT_SEND && sp.local.name === GATE_TRANSPORT_SEND));
 	// `cache.payload = payload` or `cache.messages = messages` in the parse cache's owner.
 	const cacheStore = (node, stack, field) => stack.at(-1) === functions.get(GATE_PARSE_CACHE.owner) &&
 		node.left.type === 'MemberExpression' && !node.left.computed && node.left.object.type === 'Identifier' &&
@@ -5206,13 +5176,6 @@ function assertDeliveryGateCopyAuthority(source, options = {}) {
 			if (parent?.type === 'Property' && entryProperties.has(parent)) return;
 			if (parent?.type === 'CallExpression' && parent.arguments.includes(node)) {
 				const callee = parent.callee;
-				if (callee.type === 'Identifier' && callee.name === GATE_TRANSPORT_SEND &&
-					importsTransportSend && external(callee.name, stack) &&
-					parent.arguments[1] === node && parent.arguments[0]?.type === 'Identifier') {
-					const scope = declaringScope(parent.arguments[0].name, stack);
-					if ([...GATE_SINKS.get('ws').functions].some((name) => functions.get(name) === scope)) return;
-					throw new Error('delivery boundary sends a frame outside its sending functions');
-				}
 				if (callee.type === 'MemberExpression' && !callee.computed && callee.object.type === 'Identifier') {
 					const object = callee.object.name;
 					const property = callee.property.name;
@@ -5882,7 +5845,7 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 		// The frame is followed through renames, not by its name.
 		const entryLine = '\t\t\tconst entry = queue[backlog.head];\n';
 		const sendHead = 'send(ws, payload, binary = false, compress = false, topic = null, cache = null, receipt = null) {\n' +
-			'\t\t\tif (authorize === null) return sendFrame(ws, payload, binary, compress);';
+			'\t\t\tif (authorize === null) return ws.send(payload, binary, compress);';
 		expect(GATE_SOURCE).toContain(entryLine);
 		expect(GATE_SOURCE).toContain(sendHead);
 		for (const renamed of [
@@ -5947,11 +5910,6 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 			[marker, 'function forward(ws, frame) { return ws.send(frame); } forward({ send: onDrop }, payload);',
 				'outside its sending functions'],
 			[entryLine, 'ws.send(entry.payload);', 'outside its sending functions'],
-			// The transport send function obeys the same rules as ws.send.
-			[marker, 'function forward(ws, frame) { return sendFrame(ws, frame); } forward({ send: onDrop }, payload);',
-				'outside its sending functions'],
-			[entryLine, 'sendFrame(ws, entry.payload);', 'outside its sending functions'],
-			[marker, 'sendFrame(payload, ws);', 'uncounted consumer'],
 			[marker, 'policySocket = { send: onDrop };', 'foreign ws to fail'],
 			[marker, 'admit({ send: onDrop }, CONTROL, payload, false, false, null, null, null);', 'foreign ws to admit'],
 			[marker, 'admit(ws, CONTROL, payload, false, false, null, null, null);', 'foreign ws to admit'],
