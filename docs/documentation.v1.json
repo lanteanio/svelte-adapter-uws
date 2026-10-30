@@ -3,7 +3,7 @@
 	"owner": "svelte-adapter-uws",
 	"compatibilitySource": "docs/compatibility.v1.csv",
 	"entryBudgetLines": 120,
-	"readmeMaxLines": 4455,
+	"readmeMaxLines": 4472,
 	"readmeSections": [
 		{"section":"$preamble","maxLines":15},
 		{"section":"#what-you-get","maxLines":40},
@@ -22,7 +22,7 @@
 		{"section":"#svelte-4-support","maxLines":54},
 		{"section":"#websocket-handler-hooksws","maxLines":290},
 		{"section":"#authentication","maxLines":225},
-		{"section":"#platform-api-eventplatform","maxLines":803},
+		{"section":"#platform-api-eventplatform","maxLines":820},
 		{"section":"#client-store-api","maxLines":439},
 		{"section":"#seeding-initial-state","maxLines":72},
 		{"section":"#plugins","maxLines":368},
@@ -40,7 +40,8 @@
 	"readmeGrowth": [
 		{"from":6807,"to":6819},
 		{"section":"#version-compatibility","from":35,"to":47},
-		{"section":"#public-entry-points","from":62,"to":63}
+		{"section":"#public-entry-points","from":62,"to":63},
+		{"section":"#platform-api-eventplatform","from":803,"to":820}
 	],
 	"paths": [
 		{"key":"identity","type":"Identity","need":"Decide whether the adapter fits","label":"What you get","destination":"#what-you-get","owner":"README.md"},

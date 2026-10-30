@@ -1593,6 +1593,23 @@ platform.forEachSubscriber(`__cursor:${board}`, (ws) => {
 
 The walk is O(connections) and synchronous, and is paid only by the caller, so reserve it for the topics that genuinely need per-subscriber treatment; the zero-config `publish` path never calls it. Pair it with `platform.send` (closed-WS safe) and `platform.bufferedAmount` inside `fn`. In clustered mode each instance holds only its own connections, so the walk is per-instance - the same locality the Redis-backed cursor / presence variants rely on.
 
+### `platform.authorizeDelivery(authorize, options?)`
+
+Opt-in recipient policy for revoking access after a connection was admitted. Every adapter-built frame that carries application data - sends, publishes, batches (once per event), replay, resume flushes, relayed frames, requests and binary wire frames - calls `authorize(ws, { topic, event, data, binary, kind })` for each recipient, and only a literal `true` admits it. Install it once per worker during initialization: a second call throws, and deliveries made before installation were not checked.
+
+```js
+// src/hooks.ws.js
+import { canReceive } from "$lib/server/access.js";
+export function init({ platform }) {
+  platform.authorizeDelivery((ws, { topic, kind }) => {
+    if (kind === "request") return true; // addressed to this socket, topic is null
+    return canReceive(ws.getUserData().sessionId, topic); // current state, not the upgrade-time snapshot
+  });
+}
+```
+
+`kind` is `message`, `replay` (a replay-channel frame, shown under the topic it replays) or `request` (a `platform.request` frame, whose `topic` is `null`). A binary frame names its topic with a `null` event and no `data`. A synchronous answer delivers at once; a promise holds that frame, and every later frame for the socket queues behind it in order. A refusal closes the connection with `1013` (retry-class: the client reconnects and the admission hooks decide again, so unsubscribe the connection when its access changes); a throw, a non-boolean answer or a decision slower than `timeoutMs` closes it with `1011`. Options: `maxPendingBytes` bounds what a socket may hold while decisions are pending or the transport is backpressured (default `websocket.maxBackpressure`, 1 MiB), and `timeoutMs` bounds each pending decision (default `5000`). With a policy installed, `publish` walks every local connection instead of the native topic fan-out, so it costs O(connections) per publish. Raw `ws.send` / `ws.publish` calls and bytes the transport already accepted are outside the policy. See [authorization before application delivery](./docs/native-security.md#authorization-before-application-delivery) for ordering, backpressure accounting and diagnostics.
+
 ### `platform.assertions`
 
 Per-category counter of framework invariant violations. The adapter ships internal hard-asserts at ~30 invariant sites (envelope build, WebSocket lifecycle, subscription bookkeeping, cross-worker IPC payloads, server-initiated request entry shape, sendCoalesced state, a rejection that escapes an SSR, authenticate or admin request, which also closes that request's connection). When one fires, the counter for that category increments and a structured `[lantean/diagnostic source=svelte-adapter-uws component=runtime.assertion ...]` line is logged.
