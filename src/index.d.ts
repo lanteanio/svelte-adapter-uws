@@ -4579,6 +4579,15 @@ export interface Platform {
 	/**
 	 * Strictly-forward monotonic time in milliseconds, immune to wall-clock
 	 * steps. Use for measuring durations; pair two reads and subtract.
+	 *
+	 * The value is anchored to the Unix epoch: the wall-clock time when the
+	 * runtime loaded in this worker, plus the monotonic time elapsed since. It
+	 * is therefore epoch-scale, comparable in magnitude with `now()`, and
+	 * differs from it by the wall-clock drift or steps since that moment. Each
+	 * worker thread anchors when it loads, so a worker started later (a
+	 * respawn) can sit off its siblings by that drift: compare readings within
+	 * one worker only. A controlled runtime (`createTestServer` with an
+	 * injected clock, the simulator) returns its own clock's values.
 	 */
 	monotonic(): number;
 

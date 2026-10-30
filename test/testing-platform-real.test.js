@@ -68,3 +68,18 @@ it('keeps HLC state per server without consuming RNG until the clock is read', a
 		expect(server.platform.hlc()).toEqual({ ...a, logical: 1 });
 	} finally { await second.close(); }
 });
+
+it('anchors monotonic() to the Unix epoch and keeps it moving forward', async () => {
+	server = await createTestServer();
+	const first = server.platform.monotonic();
+	const wall = Date.now();
+	// Epoch-scale, not milliseconds since start: within the drift a test run can
+	// accumulate of the wall clock.
+	expect(Math.abs(first - wall)).toBeLessThan(5000);
+	const until = performance.now() + 5;
+	while (performance.now() < until) { /* let the monotonic clock advance */ }
+	const second = server.platform.monotonic();
+	expect(second).toBeGreaterThan(first);
+	expect(second - first).toBeGreaterThanOrEqual(4);
+	expect(second - first).toBeLessThan(1000);
+});
