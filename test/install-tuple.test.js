@@ -16,6 +16,8 @@ import { fetchPackuments, ownTupleRecord, qualificationDir, qualificationReportE
 
 const read = (relative) => readFileSync(new URL('../' + relative, import.meta.url), 'utf8');
 const pkg = JSON.parse(read('package.json'));
+const declaredPackages = ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies']
+	.flatMap((field) => Object.keys(pkg[field] ?? {}));
 const rows = parseCompatibility(read('docs/compatibility.v1.csv'));
 const releases = publishedAdapterReleases(read('docs/release-manifest.md'));
 const lockedKit = JSON.parse(read('package-lock.json')).packages['node_modules/@sveltejs/kit'].version;
@@ -503,7 +505,7 @@ describe('qualification install isolation', () => {
 			// Windows environment names match without regard to case.
 			const mixed = isolatedEnv({ Node_Options: '--require x', node_path: 'y', PATH: 'p' });
 			expect(mixed).toEqual({ PATH: 'p' });
-			expect(auditChildProcessClosure(script, fileURLToPath(new URL('..', import.meta.url)))).toEqual({
+			expect(auditChildProcessClosure(script, fileURLToPath(new URL('..', import.meta.url)), declaredPackages)).toEqual({
 				'scripts/qualify-install-tuple.js': { calls: 4, problems: [] },
 				'scripts/install-tuple.js': { calls: 0, problems: [] }
 			});
@@ -561,14 +563,21 @@ describe('qualification install isolation', () => {
 			writeFileSync(join(base, 'entry.js'), "import { run } from './helper.js';\nexport * from './more.js';\nrun();\n");
 			writeFileSync(join(base, 'helper.js'), "import { spawnSync } from 'node:child_process';\nimport './nested.js';\nexport function run() { spawnSync('node', []); }\n");
 			writeFileSync(join(base, 'nested.js'), "import { createRequire } from 'node:module';\n");
-			writeFileSync(join(base, 'more.js'), "import './extensionless';\n");
-			const result = auditChildProcessClosure(join(base, 'entry.js'), base);
+			writeFileSync(join(base, 'more.js'), "import './extensionless';\nimport './query.js?v=1';\nimport 'node:fs';\nimport 'fs';\nimport 'semver';\nimport '@scope/pkg/deep.js';\n" +
+				"import 'svelte-adapter-uws/vite';\nimport 'file:///tmp/helper.js';\nexport * from '/abs/helper.js';\n");
+			const result = auditChildProcessClosure(join(base, 'entry.js'), base, ['semver', '@scope/pkg']);
 			expect(Object.keys(result).sort()).toEqual(['entry.js', 'helper.js', 'more.js', 'nested.js']);
 			expect(result['entry.js']).toEqual({ calls: 0, problems: [] });
 			expect(result['helper.js'].calls).toBe(1);
 			expect(result['helper.js'].problems.join('\n')).toContain('needs exactly one env property, found 0');
 			expect(result['nested.js'].problems.join('\n')).toContain('imports createRequire');
-			expect(result['more.js'].problems).toEqual(['relative import without a .js file name: ./extensionless']);
+			expect(result['more.js'].problems).toEqual([
+				'relative import that is not a plain .js file path (an extension, query or hash): ./extensionless',
+				'relative import that is not a plain .js file path (an extension, query or hash): ./query.js?v=1',
+				'import of neither a Node builtin nor a declared dependency: svelte-adapter-uws/vite',
+				'import of neither a Node builtin nor a declared dependency: file:///tmp/helper.js',
+				'import of neither a Node builtin nor a declared dependency: /abs/helper.js'
+			]);
 		});
 	});
 

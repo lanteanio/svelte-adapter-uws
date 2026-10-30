@@ -10,10 +10,13 @@
 // may only appear as an `env` value and its name may not be bound anywhere
 // else in the file. isolatedEnv must be the file's own top-level function and
 // its only binding of that name. auditChildProcessClosure applies this to a
-// script and every file its relative static imports reach.
+// script and every file its relative static imports reach, and reports any
+// other import that is neither a Node builtin nor a declared dependency (a
+// file URL, an absolute path, a self-reference to this package).
 
 import * as acorn from 'acorn';
 import { readFileSync } from 'node:fs';
+import { builtinModules } from 'node:module';
 import path from 'node:path';
 
 const CHILD_PROCESS_MODULES = new Set(['child_process', 'node:child_process']);
@@ -63,20 +66,28 @@ export function auditChildProcesses(source) {
  *
  * @param {string} entry absolute path
  * @param {string} root
+ * @param {Iterable<string>} dependencies package names the scripts may import
  * @returns {Record<string, { calls: number, problems: string[] }>}
  */
-export function auditChildProcessClosure(entry, root) {
+export function auditChildProcessClosure(entry, root, dependencies) {
+	const declared = new Set(dependencies);
+	const builtins = new Set(builtinModules);
+	const packageOf = (specifier) => specifier.split('/').slice(0, specifier.startsWith('@') ? 2 : 1).join('/');
 	const results = {};
 	const pending = [path.resolve(entry)];
 	while (pending.length) {
 		const file = pending.shift();
 		const key = path.relative(root, file).split(path.sep).join('/');
 		if (Object.hasOwn(results, key)) continue;
-		const { calls, problems, relativeImports } = analyze(readFileSync(file, 'utf8'));
+		const { calls, problems, relativeImports, externalImports } = analyze(readFileSync(file, 'utf8'));
 		results[key] = { calls, problems };
 		for (const specifier of relativeImports) {
-			if (!/\.[cm]?js$/.test(specifier)) problems.push('relative import without a .js file name: ' + specifier);
+			if (!/\.[cm]?js$/.test(specifier)) problems.push('relative import that is not a plain .js file path (an extension, query or hash): ' + specifier);
 			else pending.push(path.resolve(path.dirname(file), specifier));
+		}
+		for (const specifier of externalImports) {
+			const builtin = specifier.startsWith('node:') ? builtins.has(specifier.slice(5)) : builtins.has(specifier);
+			if (!builtin && !declared.has(packageOf(specifier))) problems.push('import of neither a Node builtin nor a declared dependency: ' + specifier);
 		}
 	}
 	return results;
@@ -91,10 +102,11 @@ function analyze(source) {
 	const isolated = new Set();
 	const bindings = new Map();
 	const relativeImports = [];
+	const externalImports = [];
 	const declare = (names) => { for (const name of names) bindings.set(name, (bindings.get(name) ?? 0) + 1); };
 	walk(ast, (node) => {
 		if ((node.type === 'ImportDeclaration' || node.type === 'ExportNamedDeclaration' || node.type === 'ExportAllDeclaration') &&
-			node.source && /^\.\.?\//.test(node.source.value)) relativeImports.push(node.source.value);
+			node.source) (/^\.\.?\//.test(node.source.value) ? relativeImports : externalImports).push(node.source.value);
 		if (node.type === 'ImportDeclaration') {
 			const from = node.source.value;
 			declare(node.specifiers.map((specifier) => specifier.local.name));
@@ -169,5 +181,5 @@ function analyze(source) {
 			if (!declaration && !envValue) at(node, node.name + ' used other than as an env value');
 		}
 	});
-	return { calls, problems, relativeImports };
+	return { calls, problems, relativeImports, externalImports };
 }
