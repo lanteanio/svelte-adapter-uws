@@ -534,21 +534,27 @@ tarball is published:
    in that checkout. Then fix the cause outside the release (a sibling or
    registry problem) and run step 2 again, or withdraw the version (see
    [Abort](#abort)) and cut a new one.
-4. Move the channel tag only after both platforms passed:
+4. Once both platforms passed, copy their folders into one
+   `docs/qualification/<version>/` (their `tuple.json` files are identical,
+   so keep one), holding `tuple.json`, the linux-x64 reports and the
+   win32-x64 reports.
+5. In that checkout, run `node scripts/check-compatibility.js --registry`. It
+   holds the combined folder to the tuple and artifacts the registry serves,
+   and every `withdrawn.json` to a version that exists and is deprecated, so
+   a bad folder from this or an earlier release stops the tag move.
+6. Move the channel tag only after step 5 passed:
    `npm dist-tag add svelte-adapter-uws@<version> <channel>`.
-5. Copy both platforms' folders into one `docs/qualification/<version>/`
-   (their `tuple.json` files are identical, so keep one), holding
-   `tuple.json`, the linux-x64 reports and the win32-x64 reports, and commit
-   it in the next dev commit. Once the release manifest lists a published
-   version that declares `installTuple` and the checkout's version has moved
-   past it, `node scripts/check-compatibility.js` requires that folder: a
-   `tuple.json` for the version and passing reports for both linux-x64 and
-   win32-x64, for every tested SvelteKit version, each showing that exact
-   tuple installed with strict peers, a clean graph, the native addon loaded
-   and every export imported, or the `withdrawn.json` of a version that never
-   became installable (see [Abort](#abort)). Every folder under `docs/qualification/` is checked, and
-   `--registry` additionally holds each one to the tuple and artifacts the
-   registry serves. Nothing is required before such a release is published.
+7. Commit the folder in the next dev commit. Once the release manifest lists
+   a published version that declares `installTuple` and the checkout's
+   version has moved past it, `node scripts/check-compatibility.js` requires
+   that folder: a `tuple.json` for the version and passing reports for both
+   linux-x64 and win32-x64, for every tested SvelteKit version, each showing
+   that exact tuple installed with strict peers, a clean graph, the native
+   addon loaded and every export imported, or the `withdrawn.json` of a
+   version that never became installable (see [Abort](#abort)). Every folder
+   under `docs/qualification/` is checked, and `--registry` additionally
+   holds each one to the tuple and artifacts the registry serves. Nothing is
+   required before such a release is published.
 
 The requirement starts at `TUPLE_FIELD_SINCE` in `scripts/install-tuple.js`
 (0.6.0-next.97, the first release that declares `installTuple`), so it covers
@@ -564,8 +570,8 @@ before the tag moves.
 The `qualify-install-tuple` workflow does step 2 on GitHub-hosted Linux and
 Windows runners when started by hand with the version; it holds contents read
 only, publishes nothing, moves no dist-tag, and retains the reports of the
-validated version's folder as an artifact per platform to combine and commit
-as in step 5.
+validated version's folder as an artifact per platform to combine, check and
+commit as in steps 4 to 7.
 
 ### Gates and qualification
 

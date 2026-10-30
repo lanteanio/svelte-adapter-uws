@@ -3,7 +3,9 @@
 // closure both are held to, and the registry-side resolution a tool runs for
 // a dist-tag.
 
+import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { parseCompatibility, publishedAdapterReleases } from '../scripts/check-compatibility.js';
 import { fetchPackuments, ownTupleRecord, qualificationDir, qualificationReportErrors, resolveInstallTuple, trainHeadErrors, tupleGraphErrors, validateInstallTuple, validateInstallTupleAgainstRegistry } from '../scripts/install-tuple.js';
@@ -382,6 +384,15 @@ describe('install reports for releases that declare their tuple', () => {
 it('names a qualification folder only for an exact version', () => {
 	expect(qualificationDir('0.6.0-next.97')).toBe('docs/qualification/0.6.0-next.97');
 	for (const bad of ['../0.6.0', '0.6.0/../../x', 'v0.6.0', '0.6', '0.6.0\nreports=x', '', undefined]) expect(() => qualificationDir(bad)).toThrow('not an exact svelte-adapter-uws version');
+});
+
+it('refuses an output folder that would break the workflow output line', () => {
+	const script = fileURLToPath(new URL('../scripts/qualify-install-tuple.js', import.meta.url));
+	for (const out of ['docs/x\nreports=/etc', 'docs/x\rreports=/etc']) {
+		const run = spawnSync(process.execPath, [script, '--adapter', '0.6.0-next.97', '--out', out], { encoding: 'utf8', env: { ...process.env, GITHUB_OUTPUT: '' } });
+		expect(run.status).not.toBe(0);
+		expect(run.stderr).toContain('--out takes a path without line breaks');
+	}
 });
 
 it('names the repository resolver when a schemaVersion is unknown', () => {

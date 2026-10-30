@@ -135,6 +135,8 @@ async function main() {
 	const version = self ? JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).version : argument('--adapter');
 	if ([channel, version].filter((value) => value !== undefined).length !== 1) throw new Error('pass exactly one of --channel, --adapter or --self');
 	if (version !== undefined && valid(version) !== version) throw new Error('--adapter takes an exact version, not ' + JSON.stringify(version));
+	// The folder is written to GITHUB_OUTPUT as one line.
+	if (/[\r\n]/.test(argument('--out') ?? '')) throw new Error('--out takes a path without line breaks, not ' + JSON.stringify(argument('--out')));
 	const packuments = await fetchPackuments();
 	let tuple;
 	if (channel !== undefined) {
