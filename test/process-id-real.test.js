@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { WebSocket } from 'ws';
 import { buildFixtureOnce } from './helpers/fixture-build.js';
-import { EVAL_TIME_ENV, freePort, hasUWS, startRealRuntime } from './helpers/real-runtime.js';
+import { EVAL_TIME_ENV, freePort, hasUWS, startRealRuntime, REAL_BOOT_BUDGET_MS } from './helpers/real-runtime.js';
 
 const describeUWS = hasUWS ? describe : describe.skip;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -132,7 +132,7 @@ describeUWS('platform.processId without worker threads', () => {
 		const b = await whoami(runtime.wsUrl);
 		expect(a.processId).toMatch(UUID);
 		expect(b.processId).toBe(a.processId);
-	});
+	}, REAL_BOOT_BUDGET_MS);
 
 	it('gives every worker of the cluster simulator one id, respawns included', async () => {
 		const { runSim } = await import('../src/sim.js');

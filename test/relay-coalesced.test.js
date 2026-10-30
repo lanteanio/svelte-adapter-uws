@@ -10,7 +10,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { WebSocket } from 'ws';
-import { hasUWS, startRealRuntime } from './helpers/real-runtime.js';
+import { hasUWS, startRealRuntime, REAL_BOOT_BUDGET_MS } from './helpers/real-runtime.js';
 import { decodeRelayFrame, encodePublishCoalescedFrame } from '../src/runtime/relay-ring.js';
 import { createClusterBus, createClusterRelay } from '../src/runtime/sim-cluster.js';
 import { variantOut } from './fixture/variants.js';
@@ -119,7 +119,7 @@ describeUWS('platform.relayCoalesced without a sibling', () => {
 		expect(platform.relayCoalesced('room', 'e', { n: 1n })).toBe(false);
 		expect(() => platform.relayCoalesced('bad"name', 'e', 1)).toThrow(/invalid character/);
 		expect(() => platform.relayCoalesced('room', 2, 1)).toThrow(TypeError);
-	});
+	}, REAL_BOOT_BUDGET_MS);
 });
 
 describe('platform.relayCoalesced under vite dev', () => {
