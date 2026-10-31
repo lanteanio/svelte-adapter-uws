@@ -86,17 +86,17 @@ async function run(mode) {
 const probe = globalThis[${JSON.stringify(key)}];
 export function open(ws) { ws.send(JSON.stringify({ version: ${version} })); }
 export function authenticate({ cookies }) {
- ${version === 1 ? `cookies.set('retired', 'yes', { path: '/' });
- return new Response(new ReadableStream({ start(controller) {
-  let settled = false;
-  probe.finish = (reject = false) => {
-   if (settled) return;
-   settled = true;
-   if (reject) controller.error(new Error('Authentication body failed'));
-   else { controller.enqueue(new TextEncoder().encode('retired authentication body')); controller.close(); }
-  };
- }}), { headers: { 'x-handler': 'retired', 'set-cookie': 'response-cookie=retired; Path=/' } });`
- : `return Response.json({ version: ${version} });`}
+	${version === 1 ? `cookies.set('retired', 'yes', { path: '/' });
+	return new Response(new ReadableStream({ start(controller) {
+		let settled = false;
+		probe.finish = (reject = false) => {
+			if (settled) return;
+			settled = true;
+			if (reject) controller.error(new Error('Authentication body failed'));
+			else { controller.enqueue(new TextEncoder().encode('retired authentication body')); controller.close(); }
+		};
+	}}), { headers: { 'x-handler': 'retired', 'set-cookie': 'response-cookie=retired; Path=/' } });`
+	: `return Response.json({ version: ${version} });`}
 }
 `;
 	async function until(check, label) {

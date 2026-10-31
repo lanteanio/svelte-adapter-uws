@@ -49,34 +49,34 @@ const subscriptionData = { [Symbol.for('adapter-uws.ws.subscriptions')]: new Set
 const subscriptionSocket = { getUserData: () => subscriptionData, subscribe() {}, unsubscribe() {} };
 const snapshot = () => ({ state, version: ${version}, id, captured: !!captured });
 export async function init({ platform }) {
- lifecycle.events.push(['init:start', ${version}, id]);
- ${pendingInit ? 'await new Promise(resolve => { lifecycle.releaseInit = resolve; });' : ''}
- await new Promise(resolve => setTimeout(resolve, ${initDelay}));
- ${failInit ? "throw new Error('Initialization failed');" : ''}
- captured = platform;
- ${platformMarker ? `platform.initMarker = 'owner-${version}';` : ''}
- ${platformChecks ? `subscriptionData[Symbol.for('adapter-uws.ws.platform')] = platform;
- lifecycle.events.push(['platform:check', ${version}, id, await platform.checkSubscribe(subscriptionSocket, 'private')]);
- lifecycle.events.push(['platform:subscribe', ${version}, id, await platform.subscribe(subscriptionSocket, 'private')]);
- lifecycle.events.push(['platform:public', ${version}, id, await platform.subscribe(subscriptionSocket, 'public')]);` : ''}
- timer = setInterval(() => {}, 10000);
- timer.unref();
- lifecycle.active.add(id);
- lifecycle.events.push(['init:end', ${version}, id]);
+	lifecycle.events.push(['init:start', ${version}, id]);
+	${pendingInit ? 'await new Promise(resolve => { lifecycle.releaseInit = resolve; });' : ''}
+	await new Promise(resolve => setTimeout(resolve, ${initDelay}));
+	${failInit ? "throw new Error('Initialization failed');" : ''}
+	captured = platform;
+	${platformMarker ? `platform.initMarker = 'owner-${version}';` : ''}
+	${platformChecks ? `subscriptionData[Symbol.for('adapter-uws.ws.platform')] = platform;
+	lifecycle.events.push(['platform:check', ${version}, id, await platform.checkSubscribe(subscriptionSocket, 'private')]);
+	lifecycle.events.push(['platform:subscribe', ${version}, id, await platform.subscribe(subscriptionSocket, 'private')]);
+	lifecycle.events.push(['platform:public', ${version}, id, await platform.subscribe(subscriptionSocket, 'public')]);` : ''}
+	timer = setInterval(() => {}, 10000);
+	timer.unref();
+	lifecycle.active.add(id);
+	lifecycle.events.push(['init:end', ${version}, id]);
 }
 export async function shutdown({ platform }) {
- lifecycle.events.push(['shutdown:start', ${version}, id]);
- await new Promise(resolve => setTimeout(resolve, ${shutdownDelay}));
- ${platformChecks ? "platform.unsubscribe(subscriptionSocket, 'public');" : ''}
- clearInterval(timer);
- lifecycle.active.delete(id);
- lifecycle.events.push(['shutdown:end', ${version}, id]);
+	lifecycle.events.push(['shutdown:start', ${version}, id]);
+	await new Promise(resolve => setTimeout(resolve, ${shutdownDelay}));
+	${platformChecks ? "platform.unsubscribe(subscriptionSocket, 'public');" : ''}
+	clearInterval(timer);
+	lifecycle.active.delete(id);
+	lifecycle.events.push(['shutdown:end', ${version}, id]);
 }
 ${upgradeDelay ? `export async function upgrade() {
- lifecycle.events.push(['upgrade:start', ${version}, id]);
- await new Promise(resolve => setTimeout(resolve, ${upgradeDelay}));
- lifecycle.events.push(['upgrade:end', ${version}, id]);
- return {};
+	lifecycle.events.push(['upgrade:start', ${version}, id]);
+	await new Promise(resolve => setTimeout(resolve, ${upgradeDelay}));
+	lifecycle.events.push(['upgrade:end', ${version}, id]);
+	return {};
 }` : ''}
 export function open(ws) { lifecycle.events.push(['open', ${version}, id]); ws.send(JSON.stringify(snapshot())); }
 export function message() { lifecycle.events.push(['message', ${version}, id]); }
@@ -404,8 +404,8 @@ const lifecycle = globalThis[${JSON.stringify(key)}];
 lifecycle.events.push(['load', ${version}]);
 export function authenticate() { return Response.json({ version: ${version} }); }
 ${version === 1 ? `export async function upgrade() {
- await new Promise(resolve => { lifecycle.releaseUpgrade = resolve; });
- return { version: 1 };
+	await new Promise(resolve => { lifecycle.releaseUpgrade = resolve; });
+	return { version: 1 };
 }` : ''}
 export function open(ws) { ws.send(JSON.stringify({ version: ${version}, upgradeVersion: ws.getUserData().version })); }
 `;
