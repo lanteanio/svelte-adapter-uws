@@ -105,8 +105,28 @@ function registrySize(value) {
 // ids themselves and the URL of every module recorded below them. With
 // `pendingSince`, the start of that import, only the modules Vite 5 may still
 // hold as pending: one whose evaluation started and has neither finished,
-// which freezes its namespace, nor failed. A settled module is no longer
-// shared between servers.
+// which freezes its namespace, nor failed, also after an invalidation cleared
+// it mid-evaluation. A settled module is no longer shared between servers,
+// also once invalidated.
+// When a Vite 5 node was invalidated while its evaluation was still running.
+// Invalidation clears the namespace and error either way; only this tells a
+// module Vite still holds pending from one that had finished.
+const invalidatedMidEvaluation = new WeakMap();
+const watchedLegacyGraphs = new WeakSet();
+
+// Records the invalidations above for one Vite 5 module graph. Every path
+// Vite invalidates through, a file change, invalidateAll and the API, calls
+// this method of the graph.
+function watchLegacyInvalidation(graph) {
+	if (!graph || typeof graph.invalidateModule !== 'function' || watchedLegacyGraphs.has(graph)) return;
+	watchedLegacyGraphs.add(graph);
+	const invalidateModule = graph.invalidateModule;
+	graph.invalidateModule = function (node, ...rest) {
+		if (node?.ssrModule && !Object.isFrozen(node.ssrModule) && !node.ssrError) invalidatedMidEvaluation.set(node, Date.now());
+		return invalidateModule.call(this, node, ...rest);
+	};
+}
+
 function legacyGraphUrls(server, ids, pendingSince = null) {
 	const graph = server?.moduleGraph;
 	const urls = new Set(ids);
@@ -121,11 +141,9 @@ function legacyGraphUrls(server, ids, pendingSince = null) {
 		const node = queue.pop();
 		if (seen.has(node)) continue;
 		seen.add(node);
-		// An edit invalidates a node while Vite still holds its evaluation
-		// pending: it then has neither namespace nor error, and counts as
-		// pending when that happened after the import started.
-		const invalidated = !node.ssrModule && !node.ssrError &&
-			Math.max(node.lastInvalidationTimestamp || 0, node.lastHMRTimestamp || 0) >= pendingSince;
+		// A node invalidated while it was still evaluating, during this import,
+		// has neither namespace nor error and is still pending in Vite.
+		const invalidated = !node.ssrModule && !node.ssrError && invalidatedMidEvaluation.get(node) >= pendingSince;
 		const pending = (node.ssrModule && !Object.isFrozen(node.ssrModule) && !node.ssrError) || invalidated;
 		if (node.url && (pendingSince === null || pending)) urls.add(node.url);
 		for (const next of node.ssrImportedModules ?? node.importedModules ?? []) queue.push(next);
@@ -3259,6 +3277,7 @@ export default function uws(options = {}) {
 
 		// Vite 5 broadcasts from its aggregate hot channel after invalidating
 		// the legacy graph. Individual plugin WebSocket messages are separate.
+		watchLegacyInvalidation(server.moduleGraph);
 		const hot = server.hot ?? server.ws;
 		if (!hot) return;
 		const hotSend = hot.send;

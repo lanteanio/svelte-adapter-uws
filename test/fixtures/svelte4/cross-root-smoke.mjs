@@ -16,7 +16,7 @@ import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 
 const scenarioIndex = process.argv.indexOf('--cross-root-scenario');
-const scenarios = ['direct-success', 'direct-rejection', 'transitive-success', 'transitive-rejection', 'unrelated-concurrent', 'unrelated-after-hung-close', 'settled-shared-after-hung-close', 'joined-after-check', 'waited-pending', 'invalidated-pending'];
+const scenarios = ['direct-success', 'direct-rejection', 'transitive-success', 'transitive-rejection', 'unrelated-concurrent', 'unrelated-after-hung-close', 'settled-shared-after-hung-close', 'settled-shared-edited-after-hung-close', 'settled-shared-reloaded-after-hung-close', 'joined-after-check', 'waited-pending', 'invalidated-pending'];
 const fixture = fileURLToPath(new URL('.', import.meta.url));
 if (scenarioIndex < 0) {
 	const { spawnSync } = await import('node:child_process');
@@ -126,6 +126,12 @@ async function run(scenario) {
 			const end = Date.now() + 10000;
 			while (!probe.started && Date.now() < end) await delay(20);
 			assert.ok(probe.started, 'The first root must be importing its shared module');
+			// The settled module is invalidated afterwards, by an edit or a full
+			// reload; it stays settled for Vite, which no longer shares it.
+			const graph = servers[0].moduleGraph;
+			if (scenario.startsWith('settled-shared-edited')) {
+				for (const node of graph.getModulesByFile(path.join(base, 'first', 'util.js').split(path.sep).join('/')) ?? []) graph.invalidateModule(node);
+			} else if (scenario.startsWith('settled-shared-reloaded')) graph.invalidateAll();
 			// The first root's import never settles. Close its server, or keep it.
 			if (scenario.endsWith('after-hung-close')) await servers.shift().close();
 			else void first;
