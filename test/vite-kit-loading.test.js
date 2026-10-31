@@ -779,6 +779,34 @@ describe('development handler lifecycle', () => {
 		}
 	}, 20000);
 
+	it('runs no hook for frames a retiring socket sends while its close is pending', async () => {
+		const first = { init: vi.fn(), message: vi.fn(), subscribe: vi.fn(() => true), shutdown: vi.fn() };
+		const second = { init: vi.fn() };
+		const httpServer = createServer();
+		const server = viteServer(httpServer, 2, async () => first);
+		const plugin = uws({ handler: './handler.js', allowedOrigins: '*' });
+		await plugin.configureServer(server);
+		const client = new WebSocket(await listen(httpServer));
+		try {
+			await once(client, 'open');
+			await vi.waitFor(() => expect(first.init).toHaveBeenCalledOnce());
+			// Paused, the client does not answer the close, so the server waits.
+			client.pause();
+			server.ssrLoadModule.mockResolvedValue(second);
+			const reloading = hotUpdate(plugin, server);
+			await new Promise(resolve => setTimeout(resolve, 100));
+			client.send('application frame');
+			client.send(JSON.stringify({ type: 'subscribe', topic: 'late', ref: 1 }));
+			await reloading;
+			await vi.waitFor(() => expect(first.shutdown).toHaveBeenCalledOnce(), { timeout: 9000 });
+			expect(first.message).not.toHaveBeenCalled();
+			expect(first.subscribe).not.toHaveBeenCalled();
+		} finally {
+			await closeLifecycle(plugin, server);
+			await close(httpServer, [client]);
+		}
+	}, 20000);
+
 	it('decides the authentication route and the tenant resolver when the handler loads, as production does', async () => {
 		// Production registers the route only for an authenticate export present
 		// when the module evaluates, and configures egress with the resolver it

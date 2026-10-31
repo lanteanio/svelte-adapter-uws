@@ -4215,9 +4215,11 @@ export default function uws(options = {}) {
 				ws.on('message', async (raw, isBinary) => {
 					// A frame that arrives while a reload decides this socket's owner
 					// waits for it; a socket its instance retired runs no more hooks,
-					// control frames included. Settled, nothing is awaited here.
+					// control frames included. Settled, nothing is awaited here. Every
+					// retirement closes the sockets its instance accepted before another
+					// instance can accept one, so an open socket belongs to the live one.
 					if (!handlersSettled) await waitForHandlers();
-					if (ws.readyState !== 1 || state.active !== accepting || state.closed) return;
+					if (ws.readyState !== 1) return;
 					// Convert to ArrayBuffer (matching uWS interface)
 					const buf = Buffer.isBuffer(raw) ? raw : Buffer.from(/** @type {any} */ (raw));
 					const arrayBuffer = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
@@ -4864,7 +4866,7 @@ export default function uws(options = {}) {
 					// when the prefix matched + parsed to an object + no control
 					// type matched; otherwise undefined.
 					await (handlersSettled ? handlerReady : waitForHandlers());
-					if (ws.readyState !== 1 || state.active !== accepting || state.closed) return;
+					if (ws.readyState !== 1) return;
 					await runAdmittedMessageHook(messageAdmission, userHandlers.message, wrapped, { data: arrayBuffer, isBinary: !!isBinary, msg, platform: wrapped.getUserData()[WS_PLATFORM] }, rejectApplicationMessageV);
 				});
 
