@@ -152,6 +152,11 @@ jobs:
       - name: Install fixture dependencies
         working-directory: test/fixture
         run: npm ci
+      # The dev update coordinator suite also runs against the Vite this
+      # fixture installs.
+      - name: Install the SvelteKit 3 fixture
+        working-directory: test/fixtures/kit3
+        run: npm ci
 
       # The container brings its own digest-pinned Node, so the leg's major
       # changes nothing here and the Node 22 Linux leg alone runs it.

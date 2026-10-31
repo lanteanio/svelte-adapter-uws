@@ -621,8 +621,17 @@ export function authenticate() { return Response.json(state); }
 	});
 
 	// A later coordinator may hand on the update function it received, wrap
-	// it, or filter the environments it updates.
+	// it, or filter the environments it updates. One that starts a timer which
+	// reports a file event later must not have that event taken for a call
+	// back into the chain.
 	const laterCoordinators = {
+		emitting: (previous, root) => {
+			let once = true;
+			return (s, u) => {
+				if (once) { once = false; setTimeout(() => s.watcher.emit('change', path.join(root, 'shared.js')), 200); }
+				return previous(s, u);
+			};
+		},
 		chained: (previous) => (s, u) => previous(s, u),
 		wrapping: (previous) => (s, u) => previous(s, (environment) => u(environment)),
 		filtering: (previous) => (s, u) => previous(s, (environment) => environment.name === 'client' || environment.name === 'ssr' ? u(environment) : undefined)
@@ -647,7 +656,7 @@ export function authenticate() { return Response.json(state); }
 				uws({ handler: './handler.js', allowedOrigins: '*' }),
 				{ name: 'later', configureServer(vite) {
 					const previous = vite.config.server.hotUpdateEnvironments;
-					const next = later(previous);
+					const next = later(previous, root);
 					vite.config.server.hotUpdateEnvironments = (s, u) => { calls.push('later'); return next(s, u); };
 					vite.middlewares.use(async (req, res, next) => {
 						if (req.url !== '/state') return next();
@@ -676,6 +685,12 @@ export function authenticate() { return Response.json(state); }
 			await saveSource(path.join(root, 'shared.js'), 'export const state = { id: crypto.randomUUID(), edited: true };\n');
 			const after = await waitFor(async () => { const current = await both(); assert.equal(current.ws.edited, true); assert.deepEqual(current.ws, current.http); return current; }, 8000);
 			assert.notEqual(after.ws.id, first.ws.id);
+			if (kind === 'emitting') {
+				// The timer's event has gone through; a later edit still reloads.
+				await delay(400);
+				await saveSource(path.join(root, 'shared.js'), 'export const state = { id: crypto.randomUUID(), edited: 2 };\n');
+				await waitFor(async () => { const current = await both(); assert.equal(current.ws.edited, 2); assert.deepEqual(current.ws, current.http); }, 8000);
+			}
 			assert.deepEqual(calls.slice(0, 2), ['later', 'earlier'], 'Both assigned coordinators must run, the later around the earlier: ' + calls.join(','));
 		} finally {
 			for (const ws of sockets) ws.terminate();

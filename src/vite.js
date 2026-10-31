@@ -3201,12 +3201,12 @@ export default function uws(options = {}) {
 				// Called back by an assigned coordinator: continue below it.
 				const scope = coordinatorScope.getStore();
 				if (scope?.chainId === chainId) return runLevel(scope.level - 1, server, update);
-				// Each counted transaction settles once.
+				// Each update a transaction counted for this state settles once.
 				const transaction = legacyTransaction.getStore();
 				let counted;
 				if (transaction) {
-					counted = transaction.stateId === state.id && transaction.counted && !transaction.settled;
-					if (counted) transaction.settled = true;
+					counted = transaction.counts[state.id] > 0;
+					if (counted) transaction.counts[state.id]--;
 				} else {
 					counted = state.unscopedUpdates > 0;
 					if (counted) state.unscopedUpdates--;
@@ -3280,18 +3280,6 @@ export default function uws(options = {}) {
 		};
 	}
 
-	// A file event Vite answers by restarting the server: its configuration
-	// file, a file that configuration imports, or an env file.
-	function restartsServer(server, file) {
-		if (typeof file !== 'string') return false;
-		const config = server.config ?? {};
-		const candidates = [config.configFile, ...(config.configFileDependencies ?? [])].filter(Boolean);
-		if (candidates.some(candidate => samePath(file, candidate))) return true;
-		const base = path.basename(file);
-		return config.envDir !== false && (base === '.env' || base.startsWith('.env.')) &&
-			samePath(path.dirname(file), path.resolve(config.root ?? '.', config.envDir ?? '.'));
-	}
-
 	// Follows each of Vite's watcher callbacks to its end. On Vite 6+ the
 	// callback runs inside its own transaction token. On Vite 5 the event is
 	// recorded with its file, and the callback's promise ends with the hot
@@ -3312,10 +3300,13 @@ export default function uws(options = {}) {
 				const callback = once ? listener.listener : listener;
 				const scoped = function (...args) {
 					if (!state.vite5) {
-						// A config change restarts the server from this callback; the
-						// replacement must not run inside this event's token.
-						if (restartsServer(server, args[0])) return callback.apply(this, args);
-						return legacyTransaction.run({ stateId: state.id, counted: false, settled: false }, () => callback.apply(this, args));
+						// A fresh token, outside any coordinator scope: a file event can
+						// come from a timer a coordinator started, which inherits it. A
+						// token another event's work carries into this one, such as a
+						// server a config change restarted, counts per state, so it
+						// settles what it counted wherever it is read.
+						const token = { counts: Object.create(null) };
+						return coordinatorScope.run(undefined, () => legacyTransaction.run(token, () => callback.apply(this, args)));
 					}
 					const fileEvent = { file: args[0], dirty: false };
 					state.fileEvents.add(fileEvent);
@@ -5339,7 +5330,7 @@ export default function uws(options = {}) {
 				if (this.environment.name === 'client' && environmentStates.get(this.environment) === state) {
 					state.legacyUpdates++;
 					const transaction = legacyTransaction.getStore();
-					if (transaction?.stateId === state.id) transaction.counted = true;
+					if (transaction) transaction.counts[state.id] = (transaction.counts[state.id] ?? 0) + 1;
 					else state.unscopedUpdates = (state.unscopedUpdates ?? 0) + 1;
 					// The creation watchChange just discovered is already reloading.
 					const ownFile = state.createdHandler && samePath(file, state.path);
