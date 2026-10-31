@@ -82,14 +82,18 @@ globalThis.__uws_dev_platform always reaches the current instance.
 
 On Vite 5, a superseded unfinished import blocks authentication and upgrades
 with 503 until it settles. The adapter then reloads current source and discards
-the stale result. Vite 5 shares unfinished imports across every dev server in
-the process by root-relative URL, so an unfinished import of another server,
-such as the one a restart replaced or a second root with the same layout,
-blocks the same way when the two module graphs share a URL; a server whose
-graph shares none with it is not blocked. An import that never settles
-requires fixing its module-scope
-initialization and restarting the process. A missing or failed configured
-handler fails closed; creating the file allows it to load without a restart.
+the stale result. Vite 5 shares a module that is still evaluating across every
+dev server in the process, keyed by its root-relative URL, until it finishes.
+An unfinished import of another server, such as the one a restart replaced or
+a second root with the same layout, blocks the same way only while it holds
+such a module, or its handler file, under a URL this import loads; a module
+it already finished evaluating is not shared, and a server that shares no
+pending URL with it is not blocked. An import that still takes over a module
+the other server started evaluating after this check imports its own graph
+again once that settles. An import that never settles requires fixing its
+module-scope initialization and restarting the process. A missing or failed
+configured handler fails closed; creating the file allows it to load without a
+restart.
 A handler whose import failed is imported again when a file is created, so
 creating a missing import it names loads it too; a repeated identical failure
 is not reported again.

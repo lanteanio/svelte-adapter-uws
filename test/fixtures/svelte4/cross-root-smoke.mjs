@@ -4,7 +4,10 @@
 // the other root's /shared.js would resolve to that same pending module. Each
 // root's WebSocket handler must still end up with its own module. A root whose
 // graph shares no URL with the pending import must not wait for it at all, also
-// when that import never settles and its server has closed.
+// when that import never settles and its server has closed, and a module the
+// first root already finished evaluating is not shared any more. A root that
+// takes over a module the other root was still evaluating, after its own
+// check, loads its own module once that settles.
 import assert from 'node:assert/strict';
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -13,7 +16,7 @@ import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 
 const scenarioIndex = process.argv.indexOf('--cross-root-scenario');
-const scenarios = ['direct-success', 'direct-rejection', 'transitive-success', 'transitive-rejection', 'unrelated-concurrent', 'unrelated-after-hung-close'];
+const scenarios = ['direct-success', 'direct-rejection', 'transitive-success', 'transitive-rejection', 'unrelated-concurrent', 'unrelated-after-hung-close', 'settled-shared-after-hung-close', 'joined-after-check'];
 const fixture = fileURLToPath(new URL('.', import.meta.url));
 if (scenarioIndex < 0) {
 	const { spawnSync } = await import('node:child_process');
@@ -33,7 +36,10 @@ async function run(scenario) {
 	assert.match(version, /^5\./);
 	const { default: uws } = await import('svelte-adapter-uws/vite');
 	const transitive = scenario.startsWith('transitive');
-	const unrelated = scenario.startsWith('unrelated');
+	// The second root shares only a module the first root finished evaluating.
+	const settledShare = scenario.startsWith('settled-shared');
+	const unrelated = scenario.startsWith('unrelated') || settledShare;
+	const racing = scenario === 'joined-after-check';
 	const rejecting = scenario.endsWith('rejection');
 	const base = realpathSync.native(mkdtempSync(path.join(tmpdir(), 'uws-cross-root-')));
 	const probe = globalThis.__uwsCrossRoot = { started: false };
@@ -45,12 +51,15 @@ async function run(scenario) {
 	// bridge module.
 	function app(name, pending) {
 		const root = path.join(base, name);
+		const util = settledShare ? "import './util.js';\n" : '';
 		if (unrelated && !pending) {
-			// Other file names: no URL this root imports is one the first root imports.
+			// Other file names: no URL this root imports is one the first root
+			// imports, except a util.js the first root finished evaluating.
 			return { root, handler: './ws-entry.js', files: {
 				'package.json': '{"type":"module"}\n',
+				'util.js': 'export const util = 2;\n',
 				'own-value.js': `export const owner = ${JSON.stringify(name)};\n`,
-				'ws-entry.js': "import { owner } from './own-value.js';\nexport function open(ws) { ws.send(JSON.stringify({ owner })); }\n"
+				'ws-entry.js': util + "import { owner } from './own-value.js';\nexport function open(ws) { ws.send(JSON.stringify({ owner })); }\n"
 			} };
 		}
 		const wait = pending
@@ -60,7 +69,8 @@ async function run(scenario) {
 			'package.json': '{"type":"module"}\n',
 			'shared.js': wait + `export const owner = ${JSON.stringify(name)};\n`,
 			'bridge.js': "export { owner } from './shared.js';\n",
-			'handler.js': `import { owner } from './${transitive ? 'bridge' : 'shared'}.js';\n` + "export function open(ws) { ws.send(JSON.stringify({ owner })); }\nexport function authenticate() { return Response.json({ owner }); }\n"
+			'util.js': 'export const util = 1;\n',
+			'handler.js': util + `import { owner } from './${transitive ? 'bridge' : 'shared'}.js';\n` + "export function open(ws) { ws.send(JSON.stringify({ owner })); }\nexport function authenticate() { return Response.json({ owner }); }\n"
 		};
 		return { root, handler: './handler.js', files };
 	}
@@ -116,13 +126,52 @@ async function run(scenario) {
 			while (!probe.started && Date.now() < end) await delay(20);
 			assert.ok(probe.started, 'The first root must be importing its shared module');
 			// The first root's import never settles. Close its server, or keep it.
-			if (scenario === 'unrelated-after-hung-close') await servers.shift().close();
+			if (scenario.endsWith('after-hung-close')) await servers.shift().close();
 			else void first;
 			const started = Date.now();
 			const second = await start(app('second', false));
 			assert.equal(await owner(second, 'Unrelated root'), 'second');
 			assert.ok(Date.now() - started < 3000, 'An unrelated root must not wait for the import of another root');
 			assert.deepEqual(pendingErrors, [], 'An unrelated root must not report a pending import');
+			console.log('PASS Vite ' + version + ' cross-root ' + scenario);
+			return;
+		}
+		if (racing) {
+			// The second root checks for pending imports before the first one has
+			// started evaluating the shared module, then reaches that module while
+			// it is still evaluating, so Vite 5 hands it over. Gates order both.
+			// A released gate stays open, so a later import of the same module passes.
+			const gates = globalThis.__uwsCrossRootGates = { open: new Set() };
+			const release = name => { gates.open.add(name); gates[name](); };
+			const gate = name => `if (!globalThis.__uwsCrossRootGates.open.has(${JSON.stringify(name)})) await new Promise(resolve => { globalThis.__uwsCrossRootGates[${JSON.stringify(name)}] = resolve; });\n`;
+			const reached = name => until(() => typeof gates[name] === 'function', name);
+			async function until(check, label) {
+				const deadline = Date.now() + 10000;
+				while (!check()) { if (Date.now() > deadline) throw new Error(label + ' was never reached'); await delay(10); }
+			}
+			const slowRoot = { root: path.join(base, 'slow'), handler: './handler.js', files: {
+				'package.json': '{"type":"module"}\n',
+				'gate.js': gate('slowGate'),
+				'shared.js': gate('slowShared') + "export const owner = 'slow';\n",
+				'handler.js': "import './gate.js';\nimport { owner } from './shared.js';\nexport function open(ws) { ws.send(JSON.stringify({ owner })); }\n"
+			} };
+			const fastRoot = { root: path.join(base, 'fast'), handler: './ws.js', files: {
+				'package.json': '{"type":"module"}\n',
+				'before.js': gate('fastGate'),
+				'shared.js': "export const owner = 'fast';\n",
+				'ws.js': "import './before.js';\nimport { owner } from './shared.js';\nexport function open(ws) { ws.send(JSON.stringify({ owner })); }\n"
+			} };
+			await start(slowRoot);
+			await reached('slowGate');
+			const fast = await start(fastRoot);
+			await reached('fastGate');
+			release('slowGate');
+			await reached('slowShared');
+			release('fastGate');
+			await delay(200);
+			release('slowShared');
+			assert.equal(await owner(fast, 'Second root'), 'fast', 'A root must not keep a module it took over from another root mid-evaluation');
+			delete globalThis.__uwsCrossRootGates;
 			console.log('PASS Vite ' + version + ' cross-root ' + scenario);
 			return;
 		}

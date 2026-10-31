@@ -102,8 +102,11 @@ function registrySize(value) {
 }
 
 // The keys a Vite 5 import of `ids` reaches in its server's module graph: the
-// ids themselves and the URL of every module recorded below them.
-function legacyGraphUrls(server, ids) {
+// ids themselves and the URL of every module recorded below them. With
+// `pendingOnly`, only the modules Vite 5 still holds as pending: one whose
+// evaluation started and has neither finished, which freezes its namespace,
+// nor failed. A settled module is no longer shared between servers.
+function legacyGraphUrls(server, ids, pendingOnly = false) {
 	const graph = server?.moduleGraph;
 	const urls = new Set(ids);
 	const queue = [];
@@ -117,26 +120,28 @@ function legacyGraphUrls(server, ids) {
 		const node = queue.pop();
 		if (seen.has(node)) continue;
 		seen.add(node);
-		if (node.url) urls.add(node.url);
+		const pending = node.ssrModule && !Object.isFrozen(node.ssrModule) && !node.ssrError;
+		if (node.url && (!pendingOnly || pending)) urls.add(node.url);
 		for (const next of node.ssrImportedModules ?? node.importedModules ?? []) queue.push(next);
 	}
 	return urls;
 }
 
 // The same keys for a graph this server has not imported yet, read from the
-// SSR transforms without evaluating anything. A transform that fails ends its
-// branch; the import reports it.
+// SSR transforms without evaluating anything: the static imports an
+// evaluation loads first. A transform that fails ends its branch; the import
+// reports it.
 async function transformedGraphUrls(server, ids) {
 	const urls = new Set();
 	const queue = [...ids];
-	while (queue.length && urls.size < 5000) {
-		const url = queue.shift();
+	for (let index = 0; index < queue.length; index++) {
+		const url = queue[index];
 		if (urls.has(url)) continue;
 		urls.add(url);
 		let result;
 		try { result = await server.transformRequest(url, { ssr: true }); } catch { continue; }
-		for (const dep of [...(result?.deps ?? []), ...(result?.dynamicDeps ?? [])]) {
-			if (typeof dep === 'string' && dep.startsWith('/')) queue.push(dep);
+		for (const dep of result?.deps ?? []) {
+			if (typeof dep === 'string' && dep.startsWith('/') && !urls.has(dep)) queue.push(dep);
 		}
 		const node = server.moduleGraph?.urlToModuleMap?.get(url) ?? [...(server.moduleGraph?.getModulesByFile?.(url) ?? [])][0];
 		if (node?.url) urls.add(node.url);
@@ -144,26 +149,53 @@ async function transformedGraphUrls(server, ids) {
 	return urls;
 }
 
+// Whether an import of `ids` in `server` took a module another server was
+// still evaluating: Vite 5 hands the pending one over, so this server's own
+// node for that URL never evaluates. Walks the static imports the transforms
+// recorded, which an evaluation loads before its body runs.
+function joinedForeignModule(server, ids) {
+	const graph = server?.moduleGraph;
+	const queue = [];
+	for (const id of ids) {
+		for (const node of graph?.getModulesByFile?.(id) ?? []) queue.push(node);
+		const node = graph?.urlToModuleMap?.get(id);
+		if (node) queue.push(node);
+	}
+	const seen = new Set();
+	while (queue.length) {
+		const node = queue.pop();
+		if (seen.has(node)) continue;
+		seen.add(node);
+		if (!node.ssrModule && !node.ssrError) return true;
+		for (const dep of node.ssrTransformResult?.deps ?? []) {
+			if (typeof dep !== 'string' || !dep.startsWith('/')) continue;
+			const next = graph.urlToModuleMap?.get(dep);
+			if (!next) return true;
+			queue.push(next);
+		}
+	}
+	return false;
+}
+let legacyImportsAdded = 0;
+
 const sharesUrl = (a, b) => { for (const url of a) if (b.has(url)) return true; return false; };
 
 // The unfinished Vite 5 imports an import of `ids` in `server` would join:
-// its own server's, and another server's whose graph shares a URL with it.
+// its own server's, and another server's that still holds a module pending
+// under a URL this import loads. Its handler and metrics ids count as pending
+// until that import settles, also after its server closed: a replacement for
+// the same root imports the same file under the same key.
 async function collidingLegacyImports(server, ids) {
-	const entries = [...legacyImports];
-	const colliding = entries.filter(entry => entry.server === server);
-	const others = entries.filter(entry => entry.server !== server);
-	if (others.length === 0) return colliding;
+	const colliding = [...legacyImports].filter(entry => entry.server === server);
+	const collides = (own, entry) => sharesUrl(own, legacyGraphUrls(entry.server, entry.ids, true));
+	const others = () => [...legacyImports].filter(entry => entry.server !== server && !colliding.includes(entry));
+	if (others().length === 0) return colliding;
 	let own = legacyGraphUrls(server, ids);
-	const unmatched = others.filter(entry => {
-		if (!sharesUrl(own, legacyGraphUrls(entry.server, entry.ids))) return true;
-		colliding.push(entry);
-		return false;
-	});
-	if (unmatched.length === 0) return colliding;
+	for (const entry of others()) if (collides(own, entry)) colliding.push(entry);
+	if (others().length === 0) return colliding;
 	own = new Set([...own, ...await transformedGraphUrls(server, ids)]);
-	for (const entry of unmatched) {
-		if (legacyImports.has(entry) && sharesUrl(own, legacyGraphUrls(entry.server, entry.ids))) colliding.push(entry);
-	}
+	// Entries added while the transforms ran are judged too.
+	for (const entry of others()) if (collides(own, entry)) colliding.push(entry);
 	return colliding;
 }
 
@@ -2724,6 +2756,10 @@ export default function uws(options = {}) {
 				return;
 			}
 			state.importPending = false;
+			// Another server's import that overlaps this one can still hand a
+			// module over that it starts evaluating after the check above.
+			const othersBefore = state.vite5 && [...legacyImports].some(entry => entry.server !== state.server);
+			const addedBefore = legacyImportsAdded;
 			let metrics = null;
 			// Track both imports as one graph operation. An unfinished registry
 			// import can poison a later Vite 5 graph just like a handler import.
@@ -2751,10 +2787,28 @@ export default function uws(options = {}) {
 			if (state.vite5) {
 				const entry = { server: state.server, ids: legacyIds, loading };
 				legacyImports.add(entry);
+				legacyImportsAdded++;
 				void loading.catch(() => {}).finally(() => legacyImports.delete(entry));
 			}
-			const mod = await loading;
+			let mod;
+			let failure = null;
+			try { mod = await loading; } catch (error) { failure = { error }; }
 			if (!isCurrent(state, generation)) return;
+			const overlapped = othersBefore || legacyImportsAdded - addedBefore > 1;
+			if (state.vite5 && overlapped && joinedForeignModule(state.server, legacyIds)) {
+				// Wait for the other servers' imports, then import this graph again.
+				const others = [...legacyImports].filter(entry => entry.server !== state.server);
+				state.importPending = true;
+				handlerFailed = true;
+				console.error('[adapter-uws] A Vite 5 WebSocket handler import is still pending. ' + legacyImportMessage);
+				await enqueueLifecycle(state, () => retireHandlers(state));
+				void Promise.allSettled(others.map(entry => entry.loading)).then(() => {
+					state.repairLegacyGraph = true;
+					settleLegacyLoad(state, null, generation);
+				});
+				return;
+			}
+			if (failure) throw failure.error;
 			await enqueueLifecycle(state, async () => {
 				if (!isCurrent(state, generation)) return;
 				const handlers = extractHandlers(mod);
