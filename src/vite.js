@@ -49,10 +49,12 @@ import { trace } from './runtime/tracing.js';
 import { emitOperationalEvent, diagnosticError } from './runtime/diagnostic.js';
 import { ADAPTER_ERROR_IDS, REQUEST_CLOSED_DETAIL, adapterConsoleLine, adapterErrorMessage } from './runtime/error-registry.js';
 
-// Vite 5 shares unfinished SSR imports across server instances, by URL, and a
-// module under a root has a root-relative URL, so two roots share them too.
-// Keep only the outstanding work, for the whole process, so any later import
-// waits for it and can invalidate stale results once it settles.
+// Vite 5 keeps unfinished SSR imports in one process-wide map keyed by URL, and
+// a module under a root is keyed by its root-relative URL, so two servers share
+// a pending module whenever their graphs name the same URL: a replacement
+// server for the same root, or a second root with the same layout. Each entry
+// is one unfinished handler import with the server it runs in; a later import
+// waits only for the entries whose graph shares a URL with its own.
 const legacyImports = new Set();
 const lifecycleTimeout = 30000;
 // The handler files auto-discovery looks for, in precedence order.
@@ -73,6 +75,72 @@ const retiredHandlers = Object.freeze({ subscribe: () => 'INTERNAL_ERROR' });
 // Vite keys module files with forward slashes on Windows. A handler import
 // that fails to resolve keeps the spelling it was given, so pass that form.
 const viteFile = file => process.platform === 'win32' ? file.replaceAll('\\', '/') : file;
+
+// The keys a Vite 5 import of `ids` reaches in its server's module graph: the
+// ids themselves and the URL of every module recorded below them.
+function legacyGraphUrls(server, ids) {
+	const graph = server?.moduleGraph;
+	const urls = new Set(ids);
+	const queue = [];
+	for (const id of ids) {
+		for (const node of graph?.getModulesByFile?.(id) ?? []) queue.push(node);
+		const node = graph?.urlToModuleMap?.get(id);
+		if (node) queue.push(node);
+	}
+	const seen = new Set();
+	while (queue.length) {
+		const node = queue.pop();
+		if (seen.has(node)) continue;
+		seen.add(node);
+		if (node.url) urls.add(node.url);
+		for (const next of node.ssrImportedModules ?? node.importedModules ?? []) queue.push(next);
+	}
+	return urls;
+}
+
+// The same keys for a graph this server has not imported yet, read from the
+// SSR transforms without evaluating anything. A transform that fails ends its
+// branch; the import reports it.
+async function transformedGraphUrls(server, ids) {
+	const urls = new Set();
+	const queue = [...ids];
+	while (queue.length && urls.size < 5000) {
+		const url = queue.shift();
+		if (urls.has(url)) continue;
+		urls.add(url);
+		let result;
+		try { result = await server.transformRequest(url, { ssr: true }); } catch { continue; }
+		for (const dep of [...(result?.deps ?? []), ...(result?.dynamicDeps ?? [])]) {
+			if (typeof dep === 'string' && dep.startsWith('/')) queue.push(dep);
+		}
+		const node = server.moduleGraph?.urlToModuleMap?.get(url) ?? [...(server.moduleGraph?.getModulesByFile?.(url) ?? [])][0];
+		if (node?.url) urls.add(node.url);
+	}
+	return urls;
+}
+
+const sharesUrl = (a, b) => { for (const url of a) if (b.has(url)) return true; return false; };
+
+// The unfinished Vite 5 imports an import of `ids` in `server` would join:
+// its own server's, and another server's whose graph shares a URL with it.
+async function collidingLegacyImports(server, ids) {
+	const entries = [...legacyImports];
+	const colliding = entries.filter(entry => entry.server === server);
+	const others = entries.filter(entry => entry.server !== server);
+	if (others.length === 0) return colliding;
+	let own = legacyGraphUrls(server, ids);
+	const unmatched = others.filter(entry => {
+		if (!sharesUrl(own, legacyGraphUrls(entry.server, entry.ids))) return true;
+		colliding.push(entry);
+		return false;
+	});
+	if (unmatched.length === 0) return colliding;
+	own = new Set([...own, ...await transformedGraphUrls(server, ids)]);
+	for (const entry of unmatched) {
+		if (legacyImports.has(entry) && sharesUrl(own, legacyGraphUrls(entry.server, entry.ids))) colliding.push(entry);
+	}
+	return colliding;
+}
 
 // On Windows one file can be spelled with any letter case and with 8.3 short
 // directory names, and the dev root, the watcher and Vite's resolver can each
@@ -2583,13 +2651,15 @@ export default function uws(options = {}) {
 				while (Date.now() <= invalidatedAt);
 			}
 			if (!isCurrent(state, generation)) return;
-			const unfinished = state.vite5 && legacyImports;
-			if (unfinished?.size) {
+			const legacyIds = state.vite5 ? [state.metrics, state.path && handlerImport(state)].filter(Boolean).map(viteFile) : [];
+			const unfinished = state.vite5 ? await collidingLegacyImports(state.server, legacyIds) : [];
+			if (!isCurrent(state, generation)) return;
+			if (unfinished.length) {
 				state.importPending = true;
 				handlerFailed = true;
 				console.error('[adapter-uws] A Vite 5 WebSocket handler import is still pending. ' + legacyImportMessage);
 				await enqueueLifecycle(state, () => retireHandlers(state));
-				void Promise.allSettled([...unfinished]).then(() => {
+				void Promise.allSettled(unfinished.map(entry => entry.loading)).then(() => {
 					// A late rejection can cache an error after HMR invalidation,
 					// even when a newer save has already superseded this waiter.
 					state.repairLegacyGraph = true;
@@ -2623,8 +2693,9 @@ export default function uws(options = {}) {
 				);
 			}
 			if (state.vite5) {
-				legacyImports.add(loading);
-				void loading.catch(() => {}).finally(() => legacyImports.delete(loading));
+				const entry = { server: state.server, ids: legacyIds, loading };
+				legacyImports.add(entry);
+				void loading.catch(() => {}).finally(() => legacyImports.delete(entry));
 			}
 			const mod = await loading;
 			if (!isCurrent(state, generation)) return;

@@ -2,7 +2,9 @@
 // shares unfinished SSR imports process-wide by URL, and a module under a root
 // has a root-relative URL, so while one root's /shared.js is still importing,
 // the other root's /shared.js would resolve to that same pending module. Each
-// root's WebSocket handler must still end up with its own module.
+// root's WebSocket handler must still end up with its own module. A root whose
+// graph shares no URL with the pending import must not wait for it at all, also
+// when that import never settles and its server has closed.
 import assert from 'node:assert/strict';
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -11,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 
 const scenarioIndex = process.argv.indexOf('--cross-root-scenario');
-const scenarios = ['direct-success', 'direct-rejection', 'transitive-success', 'transitive-rejection'];
+const scenarios = ['direct-success', 'direct-rejection', 'transitive-success', 'transitive-rejection', 'unrelated-concurrent', 'unrelated-after-hung-close'];
 const fixture = fileURLToPath(new URL('.', import.meta.url));
 if (scenarioIndex < 0) {
 	const { spawnSync } = await import('node:child_process');
@@ -31,6 +33,7 @@ async function run(scenario) {
 	assert.match(version, /^5\./);
 	const { default: uws } = await import('svelte-adapter-uws/vite');
 	const transitive = scenario.startsWith('transitive');
+	const unrelated = scenario.startsWith('unrelated');
 	const rejecting = scenario.endsWith('rejection');
 	const base = realpathSync.native(mkdtempSync(path.join(tmpdir(), 'uws-cross-root-')));
 	const probe = globalThis.__uwsCrossRoot = { started: false };
@@ -42,6 +45,14 @@ async function run(scenario) {
 	// bridge module.
 	function app(name, pending) {
 		const root = path.join(base, name);
+		if (unrelated && !pending) {
+			// Other file names: no URL this root imports is one the first root imports.
+			return { root, handler: './ws-entry.js', files: {
+				'package.json': '{"type":"module"}\n',
+				'own-value.js': `export const owner = ${JSON.stringify(name)};\n`,
+				'ws-entry.js': "import { owner } from './own-value.js';\nexport function open(ws) { ws.send(JSON.stringify({ owner })); }\n"
+			} };
+		}
 		const wait = pending
 			? `await new Promise((resolve, reject) => { const probe = globalThis.__uwsCrossRoot; probe.started = true; probe.release = ${rejecting ? "() => reject(new Error('Earlier import failed'))" : 'resolve'}; });\n`
 			: '';
@@ -51,9 +62,9 @@ async function run(scenario) {
 			'bridge.js': "export { owner } from './shared.js';\n",
 			'handler.js': `import { owner } from './${transitive ? 'bridge' : 'shared'}.js';\n` + "export function open(ws) { ws.send(JSON.stringify({ owner })); }\nexport function authenticate() { return Response.json({ owner }); }\n"
 		};
-		return { root, files };
+		return { root, handler: './handler.js', files };
 	}
-	async function start({ root, files }) {
+	async function start({ root, files, handler }) {
 		const { mkdirSync } = await import('node:fs');
 		mkdirSync(root, { recursive: true });
 		for (const [file, source] of Object.entries(files)) writeFileSync(path.join(root, file), source);
@@ -61,7 +72,7 @@ async function run(scenario) {
 			root, configFile: false, logLevel: 'silent', cacheDir: path.join(root, '.cache'),
 			optimizeDeps: { noDiscovery: true },
 			server: { host: '127.0.0.1', port: 0 },
-			plugins: [uws({ handler: './handler.js', allowedOrigins: '*' })]
+			plugins: [uws({ handler, allowedOrigins: '*' })]
 		});
 		await server.listen();
 		servers.push(server);
@@ -92,7 +103,29 @@ async function run(scenario) {
 		}
 		throw new Error(label + ' never admitted a WebSocket: ' + JSON.stringify(last?.status ?? last?.message));
 	}
+	const pendingErrors = [];
+	const consoleError = console.error;
+	console.error = (...args) => {
+		if (String(args[0]).includes('import is still pending')) pendingErrors.push(args[0]);
+		consoleError(...args);
+	};
 	try {
+		if (unrelated) {
+			const first = await start(app('first', true));
+			const end = Date.now() + 10000;
+			while (!probe.started && Date.now() < end) await delay(20);
+			assert.ok(probe.started, 'The first root must be importing its shared module');
+			// The first root's import never settles. Close its server, or keep it.
+			if (scenario === 'unrelated-after-hung-close') await servers.shift().close();
+			else void first;
+			const started = Date.now();
+			const second = await start(app('second', false));
+			assert.equal(await owner(second, 'Unrelated root'), 'second');
+			assert.ok(Date.now() - started < 3000, 'An unrelated root must not wait for the import of another root');
+			assert.deepEqual(pendingErrors, [], 'An unrelated root must not report a pending import');
+			console.log('PASS Vite ' + version + ' cross-root ' + scenario);
+			return;
+		}
 		const first = await start(app('first', true));
 		const end = Date.now() + 10000;
 		while (!probe.started && Date.now() < end) await delay(20);
@@ -104,8 +137,9 @@ async function run(scenario) {
 		if (!rejecting) assert.equal(await owner(first, 'First root'), 'first');
 		console.log('PASS Vite ' + version + ' cross-root ' + scenario);
 	} finally {
+		console.error = consoleError;
 		for (const ws of sockets) ws.terminate();
-		probe.release?.();
+		if (!unrelated) probe.release?.();
 		for (const server of servers) await server.close().catch(() => {});
 		delete globalThis.__uwsCrossRoot;
 		rmSync(base, { recursive: true, force: true });
