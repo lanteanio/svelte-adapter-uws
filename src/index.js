@@ -21,7 +21,7 @@ import {
 import { uwsLoadErrorMessage, readAdapterPackageJson } from './uws-load-hint.js';
 import { writeAndCloseRollupBundle, extraEntryImports, discoverExtraEntries } from './build-rollup-lifecycle.js';
 import { serverBundleResolver } from './build-resolve.js';
-import { kitAliases, resolveAliasedModule } from './module-option.js';
+import { directoryOptionWarning, kitAliases, resolveAliasedModule } from './module-option.js';
 import { compileAccessibleWaitingRoomTemplate } from './runtime/utils/waiting-room-template.js';
 import { normalizeMessageAdmission } from './runtime/utils/message-admission.js';
 import { assertMountPath, assertDistinctMounts } from './runtime/utils/mount-path.js';
@@ -1017,6 +1017,8 @@ export default function (opts = {}) {
 						// Bundle through esbuild to resolve SvelteKit aliases and handle TS.
 						// This is the fallback path - the Vite plugin is preferred because
 						// it shares modules with the server bundle (no duplication).
+						const handlerWarning = directoryOptionWarning('websocket.handler', moduleOptionPath(handlerFile));
+						if (handlerWarning) builder.log.warn(handlerWarning);
 						await esbuildServerModule(moduleOptionPath(handlerFile), `${tmp}/ws-handler.js`);
 						builder.log.minor(`WebSocket handler: ${handlerFile} (esbuild fallback)`);
 						builder.log.warn(
@@ -1055,6 +1057,8 @@ export default function (opts = {}) {
 				// Not '__'-prefixed: the extra-entry discovery loop below only
 				// bundles '__' files, and this is an esbuild source, not a Rollup
 				// entry (its OUTPUT metrics-registry.js is the entry).
+				const metricsWarning = directoryOptionWarning('websocket.metrics', moduleOptionPath(metricsPath));
+				if (metricsWarning) builder.log.warn(metricsWarning);
 				const metricsEntry = `${tmp}/metrics-entry-src.js`;
 				// Pass the namespace through a function so esbuild does not statically
 				// resolve `.default`/`.metrics`/`.registry` against the user's module

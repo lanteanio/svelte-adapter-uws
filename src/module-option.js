@@ -1,4 +1,4 @@
-import { statSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 
 /**
@@ -87,4 +87,25 @@ export function kitAliases(config, flat, viteRoot) {
 		alias: config?.alias ?? null,
 		base: flat ? (viteRoot || process.cwd()) : process.cwd()
 	};
+}
+
+/**
+ * The warning for a module option the adapter's esbuild fallback bundles from
+ * a directory whose package.json has `exports` or `module`: esbuild takes
+ * the index file or `main`, while the routes, which Vite resolves, may import
+ * another file, a second instance of the handler in production. Null when the
+ * option names a file or a plain directory.
+ *
+ * @param {string} option - the option's name, for the message
+ * @param {string | null | undefined} file - the path the option resolved to
+ * @returns {string | null}
+ */
+export function directoryOptionWarning(option, file) {
+	if (!file || kind(file) !== 'directory') return null;
+	let manifest;
+	try { manifest = JSON.parse(readFileSync(path.join(file, 'package.json'), 'utf8')); } catch { return null; }
+	if (manifest?.exports === undefined && manifest?.module === undefined) return null;
+	return option + ' names the directory ' + file + ', whose package.json has "exports" or "module". ' +
+		'Without the Vite plugin it is bundled as esbuild resolves it, which can be another file than the one the routes import. ' +
+		"Add uws() from 'svelte-adapter-uws/vite' to the Vite config, or name the file.";
 }

@@ -8,7 +8,7 @@ import { readFileSync, realpathSync, mkdtempSync, mkdirSync, writeFileSync, rmSy
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
-import { resolveAliasedModule, kitAliases } from '../src/module-option.js';
+import { resolveAliasedModule, kitAliases, directoryOptionWarning } from '../src/module-option.js';
 import { buildFixtureOnce } from './helpers/fixture-build.js';
 import { hasUWS, startRealRuntime, connectRealClient, REAL_BOOT_BUDGET_MS } from './helpers/real-runtime.js';
 import { variantOut } from './fixture/variants.js';
@@ -70,6 +70,25 @@ describe('resolveAliasedModule', () => {
 			// A target written with backslashes reads as slashes before /* is stripped.
 			const written = dir.split(path.sep).join('\\') + '\\*';
 			expect(resolveAliasedModule('$w/both', { alias: { '$w/*': written } })).toBe(path.join(dir, 'both.js'));
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it('warns when the fallback bundles a directory whose package.json the routes may resolve otherwise', () => {
+		const dir = realpathSync.native(mkdtempSync(path.join(tmpdir(), 'uws-alias-warn-')));
+		try {
+			for (const [name, manifest] of [['exported', { exports: { '.': { node: './node.js', default: './index.js' } } }], ['moduled', { module: './esm.js' }], ['plain', { main: './index.js' }], ['bare', null]]) {
+				mkdirSync(path.join(dir, name));
+				if (manifest) writeFileSync(path.join(dir, name, 'package.json'), JSON.stringify(manifest));
+			}
+			writeFileSync(path.join(dir, 'file.js'), 'export {};\n');
+			expect(directoryOptionWarning('websocket.handler', path.join(dir, 'exported'))).toMatch(/^websocket\.handler names the directory .*"exports" or "module".*Add uws\(\)/);
+			expect(directoryOptionWarning('websocket.metrics', path.join(dir, 'moduled'))).toMatch(/^websocket\.metrics names the directory/);
+			expect(directoryOptionWarning('websocket.handler', path.join(dir, 'plain'))).toBeNull();
+			expect(directoryOptionWarning('websocket.handler', path.join(dir, 'bare'))).toBeNull();
+			expect(directoryOptionWarning('websocket.handler', path.join(dir, 'file.js'))).toBeNull();
+			expect(directoryOptionWarning('websocket.handler', null)).toBeNull();
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}
