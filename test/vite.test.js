@@ -259,6 +259,28 @@ describe('vite plugin', () => {
 			plugin.handleHotUpdate({ server: { ssrLoadModule: vi.fn() } });
 		});
 
+		it('reads every hook from the live module namespace', async () => {
+			// Production reads the handler namespace on every call, so a hook an
+			// export reassigns after evaluation takes effect without a reload, and
+			// an export added later is covered without a list to extend.
+			const mod = await import('../src/vite.js');
+			const plugin = mod.default({ handler: './test/vite.test.js' });
+			const namespace = { subscribe: () => 'BEFORE' };
+			await plugin.configureServer({
+				httpServer: { listening: true, on: vi.fn(), once: vi.fn() },
+				middlewares: { stack: [], use: vi.fn() },
+				ssrLoadModule: vi.fn().mockResolvedValue(namespace),
+				config: { root: process.cwd(), server: {}, logger: { warn: vi.fn() } }
+			});
+			await new Promise((resolve) => setTimeout(resolve, 20));
+			const socket = { getUserData: () => ({}) };
+			const platform = globalThis.__uws_dev_platform;
+			expect(await platform.checkSubscribe(socket, 'topic')).toBe('BEFORE');
+			namespace.subscribe = () => 'AFTER';
+			expect(await platform.checkSubscribe(socket, 'topic')).toBe('AFTER');
+			namespace.subscribeBatch = (_ws, topics) => Object.fromEntries(topics.map((topic) => [topic, 'BATCH']));
+			expect(await platform.checkSubscribe(socket, 'topic')).toBe('BATCH');
+		});
 	});
 
 	describe('SSR build (configResolved + buildStart)', () => {

@@ -2328,22 +2328,7 @@ export default function uws(options = {}) {
 				'the egressTenantOf export must be a function (topic) => tenantId | null; got ' + typeof mod.egressTenantOf
 			);
 		}
-		return {
-			init: mod.init,
-			shutdown: mod.shutdown,
-			upgrade: mod.upgrade,
-			open: mod.open,
-			message: mod.message,
-			close: mod.close,
-			drain: mod.drain,
-			subscribe: mod.subscribe,
-			subscribeBatch: mod.subscribeBatch,
-			unsubscribe: mod.unsubscribe,
-			resume: mod.resume,
-			authenticate: mod.authenticate,
-			attribution: mod.attribution,
-			egressTenantOf: mod.egressTenantOf
-		};
+		return mod;
 	}
 
 	function setHandlerReady(ready) {
@@ -2566,7 +2551,7 @@ export default function uws(options = {}) {
 				// A module that imported counts as loaded: a failure from here on,
 				// such as its init throwing, is a reload failure.
 				handlerEverLoaded = true;
-				if (state.active && metrics === state.active.epoch.metrics && Object.keys(handlers).every(key => handlers[key] === state.active.handlers[key])) {
+				if (state.active && handlers === state.active.handlers && metrics === state.active.epoch.metrics) {
 					// The loaded handler kept its sockets through a failed reload and
 					// now admits new ones again.
 					if (handlerFailed) emitOperationalDiagnostic(viteHandlerRecoveredDiagnostic({

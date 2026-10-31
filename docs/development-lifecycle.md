@@ -6,8 +6,9 @@ instance's initialization before accepting authentication or WebSocket upgrades.
 On SvelteKit 3, route and page edits can replace that shared graph too; the
 handler is imported again after the SSR runner finishes the reload, so HTTP and
 WebSocket code keep sharing one module instance. Creating or deleting the
-handler file loads or retires the handler without a restart. Hooks are read from
-the module when it loads.
+handler file loads or retires the handler without a restart. Hook exports
+remain live: reassigning an exported hook after evaluation takes effect without
+another file edit, as it does in production.
 
 Existing sockets close with code 1012. Their synchronous close callbacks run
 against the accepting handler and its platform before that instance's shutdown
