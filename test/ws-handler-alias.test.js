@@ -4,7 +4,8 @@
 // has to be resolved there, the way SvelteKit configures it for imports.
 
 import { describe, it, expect, afterEach } from 'vitest';
-import { readFileSync } from 'node:fs';
+import { readFileSync, realpathSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { resolveAliasedModule, kitAliases } from '../src/module-option.js';
@@ -50,6 +51,23 @@ describe('resolveAliasedModule', () => {
 		expect(resolveAliasedModule('wsdir', kit)).toBe(path.join(fixture, 'ws-alias'));
 		expect(resolveAliasedModule('wsbare', kit)).toBe(path.join(fixture, 'ws-alias', 'handler.js'));
 		expect(resolveAliasedModule('$lib/server/ws-alias-lib', { lib: fixture + '/lib' })).toBe(path.join(fixture, 'lib', 'server', 'ws-alias-lib.js'));
+	});
+
+	it('resolves an exact key naming a directory to its index file, in both resolve paths', () => {
+		const dir = realpathSync.native(mkdtempSync(path.join(tmpdir(), 'uws-alias-index-')));
+		try {
+			mkdirSync(path.join(dir, 'ws'));
+			writeFileSync(path.join(dir, 'ws', 'index.ts'), 'export {};\n');
+			const index = path.join(dir, 'ws', 'index.ts');
+			// Vite resolves the import to the index file; the plugin and the
+			// adapter's esbuild fallback both read the option through this.
+			expect(resolveAliasedModule('$ws', { alias: { $ws: path.join(dir, 'ws') } })).toBe(index);
+			// A target written with backslashes reads as slashes before /* is stripped.
+			const written = dir.split(path.sep).join('\\') + '\\*';
+			expect(resolveAliasedModule('$w/ws', { alias: { '$w/*': written } })).toBe(index);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 
 	it('resolves SvelteKit 3 alias targets from the Vite root and SvelteKit 2 ones from the working directory', () => {
