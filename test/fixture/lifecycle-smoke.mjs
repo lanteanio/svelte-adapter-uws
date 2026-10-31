@@ -104,8 +104,8 @@ export function open(ws) { (probe.accepted ??= new Map()).set(owner, { ws, platf
 export function message(ws) { state.count++; ws.send(JSON.stringify(snapshot())); }
 export function authenticate() { return Response.json(snapshot()); }
 ${scenario.startsWith('close-') ? "export function subscribe() { return 'OWNER-' + value; }" : ''}
-export function close() {
-	probe.events.push({ name: 'close', owner, value, resourceClosed: captured.ownedResource.closed, resourceOwner: captured.ownedResource.owner, lock: probe.lock });
+export function close(_ws, { code }) {
+	probe.events.push({ name: 'close', code, owner, value, resourceClosed: captured.ownedResource.closed, resourceOwner: captured.ownedResource.owner, lock: probe.lock });
 }
 `;
 	}
@@ -958,6 +958,7 @@ export function authenticate() { return Response.json(snapshot()); }
 			const closeIndex = probe.events.findIndex(event => event.name === 'close' && event.owner === body.owner);
 			const shutdownIndex = probe.events.findIndex(event => event.name === 'shutdown:start' && event.owner === body.owner);
 			assert.ok(closeIndex >= 0 && shutdownIndex > closeIndex, 'The old close hook must finish before its shutdown begins');
+			assert.equal(probe.events[closeIndex].code, scenario === 'close-deadline' ? 1006 : 1012, 'An unresponsive client is terminated with 1006; one that answers closes with 1012');
 			assert.equal(probe.events[closeIndex].resourceClosed, false);
 			assert.equal(probe.events[closeIndex].resourceOwner, body.owner);
 			assert.equal(probe.events[closeIndex].lock, body.owner);

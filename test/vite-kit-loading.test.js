@@ -716,6 +716,41 @@ describe('development handler lifecycle', () => {
 		}
 	});
 
+	it('terminates a retiring socket that does not answer its close within five seconds, before shutdown', async () => {
+		const events = [];
+		const version = (name) => ({
+			init: vi.fn(() => { events.push([name, 'init']); }),
+			shutdown: vi.fn(() => { events.push([name, 'shutdown']); }),
+			close: vi.fn((ws, { code }) => { events.push([name, 'close', code]); })
+		});
+		const first = version('first');
+		const second = version('second');
+		const httpServer = createServer();
+		const server = viteServer(httpServer, 2, async () => first);
+		const plugin = uws({ handler: './handler.js', allowedOrigins: '*' });
+		const client = new WebSocket(await (async () => { await plugin.configureServer(server); return listen(httpServer); })());
+		try {
+			await once(client, 'open');
+			await vi.waitFor(() => expect(first.init).toHaveBeenCalledOnce());
+			// A paused client never answers the 1012 close frame.
+			client.pause();
+			const started = performance.now();
+			server.ssrLoadModule.mockResolvedValue(second);
+			await hotUpdate(plugin, server);
+			await vi.waitFor(() => expect(second.init).toHaveBeenCalledOnce(), { timeout: 9000 });
+			const elapsed = performance.now() - started;
+			client.resume();
+			await new Promise(resolve => setTimeout(resolve, 200));
+			expect(elapsed).toBeGreaterThan(4900);
+			expect(elapsed).toBeLessThan(8000);
+			expect(first.close).toHaveBeenCalledOnce();
+			expect(events).toEqual([['first', 'init'], ['first', 'close', 1006], ['first', 'shutdown'], ['second', 'init']]);
+		} finally {
+			await closeLifecycle(plugin, server);
+			await close(httpServer, [client]);
+		}
+	}, 20000);
+
 	it('decides the authentication route and the tenant resolver when the handler loads, as production does', async () => {
 		// Production registers the route only for an authenticate export present
 		// when the module evaluates, and configures egress with the resolver it
