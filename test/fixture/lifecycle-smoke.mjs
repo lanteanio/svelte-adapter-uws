@@ -12,7 +12,7 @@ const scenarioIndex = process.argv.indexOf('--scenario');
 const scenario = scenarioIndex < 0 ? null : process.argv[scenarioIndex + 1];
 const kit3 = existsSync(resolve(fixture, 'src/socket.js'));
 const vite5 = JSON.parse(readFileSync(resolve(fixture, 'node_modules/vite/package.json'))).version.startsWith('5.');
-const scenarios = ['metrics-reload', 'close-before-shutdown', 'close-deadline', 'live-exports', 'finite-import', 'finite-import-rejection', ...(!vite5 ? ['unresolved-import'] : []), ...(!vite5 && !kit3 ? ['unresolved-dependency'] : []), 'direct-import', 'direct-import-rejection', 'dependency-import', 'dependency-import-rejection', 'pending-recreate', 'pending-restart', ...(!kit3 ? ['pending-handler-switch'] : []), 'async-restart', 'platform-subscription-owner', 'platform-reset-guard', 'platform-reset-generation', 'platform-reset-global', 'platform-cleanup', 'platform-persistent', 'platform-persistent-shutdown', 'platform-persistent-current', 'platform-persistent-fixed', 'platform-persistent-nonextensible', 'platform-constrained-delete', 'platform-constrained-readonly', 'platform-constrained-cleanup', 'platform-constrained-setter', 'platform-constrained-fixed-setter', 'platform-constrained-add-setter', 'platform-constrained-remove-setter', 'platform-constrained-sealed-noop', 'platform-proto-resource', 'platform-foreign', 'platform-foreign-active', 'platform-init-throw', 'platform-throw', 'platform-timeout', 'platform-init-timeout', 'hung-init-save', 'hung-init-close', 'hung-init-restart', 'hung-shutdown-save', 'hung-shutdown-close', 'hung-shutdown-restart', 'handler-recreated', 'handler-recreated-interleaved', 'handler-renamed', 'handler-precedence', 'configured-handler-created', 'dependency-syntax', 'dependency-created', 'dependency-transitive-created', ...(!kit3 ? ['handler-created'] : [])];
+const scenarios = ['metrics-reload', 'close-before-shutdown', 'close-deadline', 'live-exports', 'finite-import', 'finite-import-rejection', ...(!vite5 ? ['unresolved-import'] : []), ...(!vite5 && !kit3 ? ['unresolved-dependency'] : []), 'direct-import', 'direct-import-rejection', 'dependency-import', 'dependency-import-rejection', 'pending-recreate', 'pending-restart', ...(!kit3 ? ['pending-handler-switch'] : []), 'async-restart', 'platform-subscription-owner', 'platform-reset-guard', 'platform-reset-generation', 'platform-reset-global', 'platform-cleanup', 'platform-persistent', 'platform-persistent-shutdown', 'platform-persistent-current', 'platform-persistent-fixed', 'platform-persistent-nonextensible', 'platform-constrained-delete', 'platform-constrained-readonly', 'platform-constrained-cleanup', 'platform-constrained-setter', 'platform-constrained-fixed-setter', 'platform-constrained-add-setter', 'platform-constrained-remove-setter', 'platform-constrained-sealed-noop', 'platform-proto-resource', 'platform-foreign', 'platform-foreign-active', 'platform-init-throw', 'platform-throw', 'platform-timeout', 'platform-init-timeout', 'hung-init-save', 'hung-init-close', 'hung-init-restart', 'hung-shutdown-save', 'hung-shutdown-close', 'hung-shutdown-restart', 'handler-recreated', 'handler-recreated-interleaved', 'handler-renamed', 'handler-precedence', ...(!kit3 && !vite5 ? ['coordinator-replaced', 'coordinator-wrapped'] : []), 'configured-handler-created', 'dependency-syntax', 'dependency-created', 'dependency-transitive-created', ...(!kit3 ? ['handler-created'] : [])];
 if (!scenario) {
 	for (const name of scenarios) {
 		const result = spawnSync(process.execPath, [fileURLToPath(import.meta.url), '--fixture', fixture, '--scenario', name], { stdio: 'inherit', timeout: name === 'platform-reset-generation' ? 100000 : 75000 });
@@ -758,6 +758,18 @@ export function authenticate() { return Response.json(snapshot()); }
 			plugins: [{ name: 'observe-lifecycle-proof', enforce: 'post',
 				handleHotUpdate() { probe.edits++; }, hotUpdate: { order: 'post', handler() { probe.edits++; } }
 			}, {
+				// Another plugin assigning its own environment update coordinator,
+				// replacing or wrapping the adapter's.
+				name: 'composed-hmr-plugin',
+				configureServer(vite) {
+					if (!vite.environments || !scenario.startsWith('coordinator-')) return;
+					const runUpdates = (server, update) => Promise.all(Object.values(server.environments).map(environment => update(environment)));
+					const previous = vite.config.server.hotUpdateEnvironments;
+					vite.config.server.hotUpdateEnvironments = scenario === 'coordinator-replaced'
+						? runUpdates
+						: async (server, update) => { probe.wrappedCoordinator = (probe.wrappedCoordinator ?? 0) + 1; return previous ? previous(server, update) : runUpdates(server, update); };
+				}
+			}, {
 				// On Vite 5, holds the watcher event for the handler file until an
 				// unrelated update has been broadcast, which puts that broadcast
 				// between the handler's file event and Vite's own update for it.
@@ -903,6 +915,18 @@ export function authenticate() { return Response.json(snapshot()); }
 			await save(hooks, handler('first'), false);
 			await eventuallyHealthy('first');
 			assert.equal(probe.events.filter(event => event.name === 'init:end').length, 1, 'A created handler must initialize once');
+			console.log('Lifecycle recovery passed on Vite ' + version + ': ' + scenario);
+			return;
+		}
+		if (scenario.startsWith('coordinator-')) {
+			writeFileSync(hooks, handler('first'));
+			await start();
+			const first = await eventuallyHealthy('first');
+			await save(dependency, stateSource('edited'));
+			const current = await until(async () => { const body = await healthy('first'); return body.state.value === 'edited' && body; }, 'Handler following the dependency edit', 15000);
+			assert.notEqual(current.owner, first.owner);
+			assert.deepEqual([...probe.active], [current.owner]);
+			if (scenario === 'coordinator-wrapped') assert.ok(probe.wrappedCoordinator > 0, 'The wrapping coordinator must run');
 			console.log('Lifecycle recovery passed on Vite ' + version + ': ' + scenario);
 			return;
 		}

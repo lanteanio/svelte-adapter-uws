@@ -63,6 +63,9 @@ const HANDLER_CANDIDATES = ['src/hooks.ws.js', 'src/hooks.ws.ts', 'src/hooks.ws.
 // started can reach the new server's coordinator through the object restart
 // reassigns, and must not settle the new server's own updates.
 const legacyTransaction = new AsyncLocalStorage();
+// Set while the update coordinator runs, so a coordinator another plugin
+// composed around this one runs the updates once when it calls back in.
+const insideCoordinator = new AsyncLocalStorage();
 const legacyImportMessage = 'Waiting for an earlier Vite 5 WebSocket handler import to finish. If it never settles, fix its module-scope initialization and restart the dev process.';
 // Subscription checks deny once a handler file is found or configured but no
 // handler instance is live, and for everything a retired instance owned.
@@ -2993,12 +2996,19 @@ export default function uws(options = {}) {
 		if (server.environments) {
 			// Vite 6+ invalidates the SSR graph after all hotUpdate hooks. Run
 			// the import only when its environment update coordinator completes.
-			const previous = server.config.server.hotUpdateEnvironments;
+			const settings = server.config.server;
+			let previous = settings.hotUpdateEnvironments;
+			const runUpdates = (server, update) => Promise.all(Object.values(server.environments).map(environment => update(environment)));
 			async function updateEnvironments(server, update) {
-				const counted = legacyTransaction.getStore() === state;
+				// Called back by a coordinator composed around this one.
+				if (insideCoordinator.getStore()) return runUpdates(server, update);
+				// Each counted transaction settles once, also if its mark reached
+				// work that shares its async context.
+				const transaction = legacyTransaction.getStore();
+				const counted = transaction?.state === state && !transaction.settled;
+				if (counted) transaction.settled = true;
 				try {
-					if (previous) await previous(server, update);
-					else await Promise.all(Object.values(server.environments).map(environment => update(environment)));
+					await insideCoordinator.run(true, () => previous ? previous(server, update) : runUpdates(server, update));
 				} finally {
 					if (counted) state.legacyUpdates = Math.max(0, state.legacyUpdates - 1);
 				}
@@ -3007,11 +3017,26 @@ export default function uws(options = {}) {
 					void reloadHandlers(state);
 				}
 			}
-			server.config.server.hotUpdateEnvironments = updateEnvironments;
+			// A plugin that later assigns its own coordinator, replacing or wrapping
+			// this one, runs inside it rather than in its place.
+			let installed = false;
+			try {
+				Object.defineProperty(settings, 'hotUpdateEnvironments', {
+					configurable: true, enumerable: true,
+					get: () => updateEnvironments,
+					set: (value) => { previous = value === updateEnvironments ? previous : value; }
+				});
+				installed = true;
+			} catch { settings.hotUpdateEnvironments = updateEnvironments; }
 			state.disconnect = () => {
-				if (server.config.server.hotUpdateEnvironments === updateEnvironments) {
-					if (previous) server.config.server.hotUpdateEnvironments = previous;
-					else delete server.config.server.hotUpdateEnvironments;
+				if (installed) {
+					const descriptor = Object.getOwnPropertyDescriptor(settings, 'hotUpdateEnvironments');
+					if (descriptor?.get?.() !== updateEnvironments) return;
+					if (previous) Object.defineProperty(settings, 'hotUpdateEnvironments', { configurable: true, enumerable: true, writable: true, value: previous });
+					else delete settings.hotUpdateEnvironments;
+				} else if (settings.hotUpdateEnvironments === updateEnvironments) {
+					if (previous) settings.hotUpdateEnvironments = previous;
+					else delete settings.hotUpdateEnvironments;
 				}
 			};
 			return;
@@ -5022,7 +5047,7 @@ export default function uws(options = {}) {
 				// but its updates never reach this state's update coordinator.
 				if (this.environment.name === 'client' && environmentStates.get(this.environment) === state) {
 					state.legacyUpdates++;
-					legacyTransaction.enterWith(state);
+					legacyTransaction.enterWith({ state, settled: false });
 					// The creation watchChange just discovered is already reloading.
 					const ownFile = state.createdHandler && samePath(file, state.path);
 					if (ownFile) state.createdHandler = false;

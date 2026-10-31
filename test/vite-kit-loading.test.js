@@ -1993,6 +1993,36 @@ describe('development handler lifecycle', () => {
 		expect(server.config.server.hotUpdateEnvironments).toBe(coordinate);
 	});
 
+	it('lets only a transaction the adapter counted settle the update count', async () => {
+		// A transaction whose earlier client hook threw never reached this
+		// adapter's hook, yet Vite still calls the coordinator for it.
+		const httpServer = createServer();
+		const server = viteServer(httpServer, 2, async () => ({ init: vi.fn() }));
+		const plugin = uws({ handler: './handler.js' });
+		const inOwnContext = (task) => new Promise((resolve, reject) => setImmediate(() => task().then(resolve, reject)));
+		try {
+			await plugin.configureServer(server);
+			await listen(httpServer);
+			await vi.waitFor(() => expect(server.ssrLoadModule).toHaveBeenCalledOnce());
+			let release;
+			const held = new Promise(resolve => { release = resolve; });
+			const counted = inOwnContext(async () => {
+				await plugin.hotUpdate.call({ environment: server.environments.client }, { type: 'update', file: server.ssrLoadModule.mock.calls[0][0], server });
+				await held;
+				await server.config.server.hotUpdateEnvironments(server, async () => {});
+			});
+			await inOwnContext(() => server.config.server.hotUpdateEnvironments(server, async () => {}));
+			await new Promise(resolve => setTimeout(resolve, 20));
+			expect(server.ssrLoadModule).toHaveBeenCalledOnce();
+			release();
+			await counted;
+			await vi.waitFor(() => expect(server.ssrLoadModule).toHaveBeenCalledTimes(2));
+		} finally {
+			await closeLifecycle(plugin, server);
+			await close(httpServer, []);
+		}
+	});
+
 	it('waits for overlapping legacy environment updates before importing the replacement', async () => {
 		const updates = [deferred(), deferred()];
 		const httpServer = createServer();
