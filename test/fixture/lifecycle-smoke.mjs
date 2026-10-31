@@ -957,6 +957,11 @@ export function authenticate() { return Response.json(snapshot()); }
 				assert.ok(saw('shutdown:end', 'first'));
 				assert.deepEqual([...probe.active], [renamed.owner], 'Only the renamed handler may stay initialized');
 			} else if (scenario === 'handler-renamed-back') {
+				// Pins rediscovery across a rename and back: each rename switches to
+				// the file now present and retires the other instance. The stale
+				// runner module of a re-created path is pinned by
+				// handler-discovered-recreated; the saves between the renames here
+				// already reload the runner.
 				writeFileSync(discoveredJs, handler('first'));
 				await start();
 				await eventuallyHealthy('first');
