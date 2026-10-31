@@ -375,7 +375,7 @@ export default function uws(options = {}) {
 	const egressAccountV = createEgressAccount({
 		options: normalizeEgressOptions(options.egress),
 		tenantOf: (topic) => {
-			const f = userHandlers.egressTenantOf;
+			const f = loadTimeExports.get(userHandlers)?.egressTenantOf;
 			return typeof f === 'function' ? f(topic) : null;
 		},
 		clock: monotonicNow,
@@ -614,6 +614,12 @@ export default function uws(options = {}) {
 
 	/** @type {{ upgrade?: Function, open?: Function, message?: Function, close?: Function, drain?: Function, subscribe?: Function, subscribeBatch?: Function, unsubscribe?: Function, resume?: Function, authenticate?: Function, attribution?: Function, egressTenantOf?: Function }} */
 	let userHandlers = {};
+	// What production decides from the handler module once, when it evaluates
+	// and before init runs: whether the authentication route exists, and which
+	// tenant resolver the egress ceilings use. Every other hook is read live.
+	/** @type {WeakMap<object, { authenticate: boolean, egressTenantOf: Function | null }>} */
+	const loadTimeExports = new WeakMap();
+	const hasAuthRoute = (handlers) => loadTimeExports.get(handlers)?.authenticate === true;
 	const subscriptionOwners = new WeakMap();
 	const platformOwners = new WeakMap();
 	let sendToAsyncWarnedV = false;
@@ -2365,6 +2371,12 @@ export default function uws(options = {}) {
 				'the egressTenantOf export must be a function (topic) => tenantId | null; got ' + typeof mod.egressTenantOf
 			);
 		}
+		if (!loadTimeExports.has(mod)) {
+			loadTimeExports.set(mod, {
+				authenticate: typeof mod.authenticate === 'function',
+				egressTenantOf: typeof mod.egressTenantOf === 'function' ? mod.egressTenantOf : null
+			});
+		}
 		return mod;
 	}
 
@@ -3244,7 +3256,7 @@ export default function uws(options = {}) {
 						res.end('WebSocket handler reloading');
 						return;
 					}
-					if (typeof authHandlers.handlers.authenticate !== 'function') return next();
+					if (!hasAuthRoute(authHandlers.handlers)) return next();
 				}
 				res.statusCode = invalid ? 400 : 405;
 				if (!invalid) res.setHeader('allow', 'POST');
@@ -3440,7 +3452,7 @@ export default function uws(options = {}) {
 					return;
 				}
 				const userHandlers = authHandlers.handlers;
-				if (typeof userHandlers.authenticate !== 'function') { next(); return; }
+				if (!hasAuthRoute(userHandlers)) { next(); return; }
 				if (req.method !== 'POST') {
 					res.statusCode = 405;
 					res.setHeader('allow', 'POST');

@@ -707,6 +707,37 @@ describe('development handler lifecycle', () => {
 		}
 	});
 
+	it('decides the authentication route and the tenant resolver when the handler loads, as production does', async () => {
+		// Production registers the route only for an authenticate export present
+		// when the module evaluates, and configures egress with the resolver it
+		// exports then; an init that assigns either changes neither.
+		const loaded = vi.fn(() => 'loaded');
+		const assigned = vi.fn(() => 'assigned');
+		const namespace = {
+			egressTenantOf: loaded,
+			init: vi.fn(() => {
+				namespace.authenticate = () => Response.json({ late: true });
+				namespace.egressTenantOf = assigned;
+			})
+		};
+		const httpServer = createServer();
+		const server = viteServer(httpServer, 2, async () => namespace);
+		const plugin = uws({ handler: './handler.js', egress: { windowMs: 60000, tenant: { messages: 100 } } });
+		try {
+			await plugin.configureServer(server);
+			const url = (await listen(httpServer)).replace('ws:', 'http:').replace('/ws', '/__ws/auth');
+			await vi.waitFor(() => expect(namespace.init).toHaveBeenCalledOnce());
+			const response = await fetch(url, { method: 'POST', headers: { 'x-requested-with': 'XMLHttpRequest' }, signal: AbortSignal.timeout(2000) });
+			expect(response.status).toBe(404);
+			current().publish('room', 'event', 1);
+			expect(loaded).toHaveBeenCalled();
+			expect(assigned).not.toHaveBeenCalled();
+		} finally {
+			await closeLifecycle(plugin, server);
+			await close(httpServer, []);
+		}
+	});
+
 	it('judges a copied built-in method by the platform it is called on', async () => {
 		// A custom property holding a built-in method carries over to the next
 		// platform; called there, it answers for that platform's instance.

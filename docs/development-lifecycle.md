@@ -7,9 +7,13 @@ On SvelteKit 3, route and page edits can replace that shared graph too; the
 handler is imported again after the SSR runner finishes the reload, so HTTP and
 WebSocket code keep sharing one module instance. Creating or deleting the
 handler file loads or retires the handler without a restart, also when the file
-appears before Vite's watcher has finished its initial scan. Hook exports
-remain live: reassigning an exported hook after evaluation takes effect without
-another file edit, as it does in production.
+appears before Vite's watcher has finished its initial scan. Per-call hooks
+are read live, as production reads them: reassigning an exported message,
+open, close, subscribe, unsubscribe, resume, drain or upgrade hook after
+evaluation takes effect without another file edit. As in production, whether
+the authentication route exists and which egressTenantOf resolver the egress
+ceilings use are decided from the exports present when the module evaluates,
+before init runs.
 
 Existing sockets close with code 1012. Their synchronous close callbacks run
 against the accepting handler and its platform before that instance's shutdown
