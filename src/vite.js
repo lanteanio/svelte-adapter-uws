@@ -2930,6 +2930,25 @@ export default function uws(options = {}) {
 		return [];
 	}
 
+	// Vite 5 invalidates an edited module, and its importers, before the hot
+	// update hooks run, and broadcasts only the modules the hooks leave. When a
+	// later plugin filters a handler update to none, no broadcast follows and no
+	// further invalidation runs, so the handler reloads without one; routes
+	// already import the edited module afresh.
+	function reloadIfFiltered(state, context) {
+		let checks = 0;
+		const check = () => {
+			if (state.closed || lifecycleState !== state || !state.legacyDirty) return;
+			if (Array.isArray(context.modules) && context.modules.length === 0) {
+				state.legacyDirty = false;
+				void reloadHandlers(state);
+				return;
+			}
+			if (++checks < 80) setTimeout(check, 25).unref?.();
+		};
+		setTimeout(check, 25).unref?.();
+	}
+
 	// A file auto-discovery would consider, while no handler is configured.
 	function isHandlerCandidate(state, file) {
 		return state.discovery && state.candidates.some(candidate => samePath(file, candidate));
@@ -5032,10 +5051,12 @@ export default function uws(options = {}) {
 			if (handlerNodes(viteServer.moduleGraph, state).size) state.legacyFileEvent = true;
 			else void reloadHandlers(state);
 		},
-		handleHotUpdate({ file }) {
+		handleHotUpdate(context) {
 			const state = lifecycleState;
 			if (!state || state.closed || !(state.path || state.metrics) || useEnvironmentRunner) return;
-			state.legacyDirty ||= affectsLegacyHandler(viteServer, state, file);
+			const affected = affectsLegacyHandler(viteServer, state, context.file);
+			state.legacyDirty ||= affected;
+			if (affected && state.vite5) reloadIfFiltered(state, context);
 		},
 		// Synchronous on the legacy path, so the transaction mark below stays
 		// set when Vite's caller resumes and calls the update coordinator.
