@@ -5,7 +5,7 @@ import { isNativeError, isSet } from 'node:util/types';
 import { createUnaccountedSubscriptionRegistry, addLogicalSubscription, removeLogicalSubscription, accountClosedLogicalSubscriptions } from './runtime/utils/ws-symbols.js';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { existsSync, realpathSync } from 'node:fs';
+import { existsSync, realpathSync, statSync } from 'node:fs';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { validateHeaderValue } from 'node:http';
@@ -3280,6 +3280,20 @@ export default function uws(options = {}) {
 		};
 	}
 
+	// A module option that names a directory is the module Vite's resolver picks
+	// for it, a package entry or an index file, as an import of it resolves.
+	async function resolveModuleFile(server, file) {
+		if (!file || !existsSync(file) || !statSync(file).isDirectory()) return file;
+		try {
+			const container = server.environments?.ssr?.pluginContainer;
+			const resolved = container
+				? await container.resolveId(viteFile(file))
+				: await server.pluginContainer?.resolveId(viteFile(file), undefined, { ssr: true });
+			const id = typeof resolved?.id === 'string' ? resolved.id.split('?')[0] : null;
+			return id && existsSync(id) && !statSync(id).isDirectory() ? path.resolve(id) : file;
+		} catch { return file; }
+	}
+
 	// Follows each of Vite's watcher callbacks to its end. On Vite 6+ the
 	// callback runs inside its own transaction token. On Vite 5 the event is
 	// recorded with its file, and the callback's promise ends with the hot
@@ -3778,7 +3792,7 @@ export default function uws(options = {}) {
 			};
 
 			if (!useEnvironmentRunner) connectLegacyReload(server, state);
-			state.path = resolvedHandlerPath = resolvedHandler?.path ?? null;
+			state.path = resolvedHandlerPath = await resolveModuleFile(server, resolvedHandler?.path ?? null);
 			state.from = resolvedHandler?.from;
 			state.discover = () => discoverHandler(root, server.config, adapterOption, true);
 			// Without a configured handler the file is found by discovery, which
@@ -3791,7 +3805,7 @@ export default function uws(options = {}) {
 
 			if (adapterOption.metrics) {
 				const metricsPath = moduleOptionPath(adapterOption.metrics, adapterOption.kit);
-				state.metrics = metricsPath;
+				state.metrics = await resolveModuleFile(server, metricsPath);
 				state.metricsName = adapterOption.metrics;
 			}
 			if (state.path || state.metrics) reloadHandlers(state);

@@ -812,7 +812,9 @@ export default function (opts = {}) {
 	assertDistinctMounts(exactMounts, websocket !== null && adminPath !== false ? [['websocket.adminPath', adminPath]] : []);
 
 	// SvelteKit 3 resolves alias targets from the Vite root, which its builder
-	// does not expose. The plugin the adapter contributes records it.
+	// does not expose. The plugin the adapter contributes records it; one
+	// adapter instance serves one app, so the root its build resolved is the one
+	// its adapt() reads.
 	let viteRoot = null;
 
 	return {

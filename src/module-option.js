@@ -1,4 +1,4 @@
-import { readFileSync, statSync } from 'node:fs';
+import { statSync } from 'node:fs';
 import path from 'node:path';
 
 /**
@@ -16,36 +16,14 @@ const kind = (file) => {
 	try { return statSync(file).isDirectory() ? 'directory' : 'file'; } catch { return null; }
 };
 
-// The entry a directory's package.json names for a server import, as Vite
-// reads it: the "." export, then module, then main.
-function packageEntry(directory) {
-	let manifest;
-	try { manifest = JSON.parse(readFileSync(path.join(directory, 'package.json'), 'utf8')); } catch { return null; }
-	const exported = typeof manifest?.exports === 'string' ? manifest.exports
-		: typeof manifest?.exports?.['.'] === 'string' ? manifest.exports['.']
-		: manifest?.exports?.['.']?.import ?? manifest?.exports?.['.']?.default ?? manifest?.exports?.import ?? manifest?.exports?.default;
-	const entry = [exported, manifest?.module, manifest?.main].find(value => typeof value === 'string' && value);
-	return entry ? path.resolve(directory, entry) : null;
-}
-
-// The module file an aliased path names, completed in the order Vite
-// completes an import: the path itself, the path with an extension, and for a
-// directory the entry its package.json names, then its index file. A path
-// that names nothing is returned as it is.
+// The module file an aliased path names, completed as Vite completes an
+// import before it looks into a directory: the path itself, then the path
+// with an extension. A directory, or a path that names nothing, is returned
+// as it is: the resolver that imports it decides, Vite's for the plugin,
+// with package entries and index files, and esbuild's in the fallback.
 function moduleFile(file) {
-	const found = kind(file);
-	if (found === 'file') return file;
+	if (kind(file) === 'file') return file;
 	for (const extension of MODULE_EXTENSIONS) if (kind(file + extension) === 'file') return file + extension;
-	if (found !== 'directory') return file;
-	const entry = packageEntry(file);
-	if (entry && path.resolve(entry) !== path.resolve(file)) {
-		const resolved = moduleFile(entry);
-		if (kind(resolved) === 'file') return resolved;
-	}
-	for (const extension of MODULE_EXTENSIONS) {
-		const index = path.join(file, 'index' + extension);
-		if (kind(index) === 'file') return index;
-	}
 	return file;
 }
 

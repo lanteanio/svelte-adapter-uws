@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
 import { realpathSync } from 'node:fs';
-import { mkdtemp, writeFile, rename, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
 import WebSocket from 'ws';
 const { createServer } = await import(process.env.VITE_HMR_ENTRY || 'vite');
@@ -692,6 +692,50 @@ export function authenticate() { return Response.json(state); }
 				await waitFor(async () => { const current = await both(); assert.equal(current.ws.edited, 2); assert.deepEqual(current.ws, current.http); }, 8000);
 			}
 			assert.deepEqual(calls.slice(0, 2), ['later', 'earlier'], 'Both assigned coordinators must run, the later around the earlier: ' + calls.join(','));
+		} finally {
+			for (const ws of sockets) ws.terminate();
+			await server.close();
+			await rm(root, { recursive: true, force: true });
+		}
+	});
+
+	it('loads and reloads a handler option naming a directory as Vite resolves it', async () => {
+		const root = await mkdtemp(path.join(fixtureBase, 'dir-handler-'));
+		const source = (which, version) => `export function open(ws) { ws.send(JSON.stringify({ which: ${JSON.stringify(which)}, version: ${version} })); }\n`;
+		await writeFile(path.join(root, 'package.json'), '{"type":"module"}\n');
+		await mkdir(path.join(root, 'ws'));
+		await writeFile(path.join(root, 'ws', 'package.json'), JSON.stringify({ exports: { '.': { node: './node.js', import: './esm.js', default: './def.js' } } }));
+		for (const which of ['node', 'esm', 'def', 'index']) await writeFile(path.join(root, 'ws', which + '.js'), source(which, 1));
+		const server = await createServer({
+			root, configFile: false, cacheDir: path.join(root, '.cache'), logLevel: 'error',
+			optimizeDeps: { noDiscovery: true }, server: { host: '127.0.0.1', port: 0 },
+			plugins: [uws({ handler: './ws', allowedOrigins: '*' })]
+		});
+		const sockets = [];
+		try {
+			await server.listen();
+			const container = server.environments?.ssr?.pluginContainer;
+			const dir = path.join(root, 'ws').split(path.sep).join('/');
+			const resolved = container ? await container.resolveId(dir) : await server.pluginContainer.resolveId(dir, undefined, { ssr: true });
+			const expected = path.basename(resolved.id.split('?')[0], '.js');
+			const origin = `http://127.0.0.1:${server.httpServer.address().port}`;
+			const message = async () => {
+				const ws = new WebSocket(origin.replace('http:', 'ws:') + '/ws');
+				sockets.push(ws);
+				const body = await new Promise((resolve, reject) => {
+					ws.on('error', reject);
+					ws.on('message', data => { const parsed = JSON.parse(data.toString()); if (parsed.type !== 'welcome') resolve(parsed); });
+				});
+				ws.terminate();
+				return body;
+			};
+			assert.deepEqual(await waitFor(message), { which: expected, version: 1 });
+			// The handler is the file Vite resolved, so an edit to it reloads. An
+			// edit within the first moments after startup can go unreported on
+			// Windows, for any handler, so give the watcher a second.
+			await delay(1000);
+			await saveSource(path.join(root, 'ws', expected + '.js'), source(expected, 2));
+			await waitFor(async () => assert.deepEqual(await message(), { which: expected, version: 2 }), 8000);
 		} finally {
 			for (const ws of sockets) ws.terminate();
 			await server.close();

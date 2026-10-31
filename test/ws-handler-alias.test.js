@@ -53,24 +53,7 @@ describe('resolveAliasedModule', () => {
 		expect(resolveAliasedModule('$lib/server/ws-alias-lib', { lib: fixture + '/lib' })).toBe(path.join(fixture, 'lib', 'server', 'ws-alias-lib.js'));
 	});
 
-	it('resolves an exact key naming a directory to its index file, in both resolve paths', () => {
-		const dir = realpathSync.native(mkdtempSync(path.join(tmpdir(), 'uws-alias-index-')));
-		try {
-			mkdirSync(path.join(dir, 'ws'));
-			writeFileSync(path.join(dir, 'ws', 'index.ts'), 'export {};\n');
-			const index = path.join(dir, 'ws', 'index.ts');
-			// Vite resolves the import to the index file; the plugin and the
-			// adapter's esbuild fallback both read the option through this.
-			expect(resolveAliasedModule('$ws', { alias: { $ws: path.join(dir, 'ws') } })).toBe(index);
-			// A target written with backslashes reads as slashes before /* is stripped.
-			const written = dir.split(path.sep).join('\\') + '\\*';
-			expect(resolveAliasedModule('$w/ws', { alias: { '$w/*': written } })).toBe(index);
-		} finally {
-			rmSync(dir, { recursive: true, force: true });
-		}
-	});
-
-	it('completes a path in the order Vite does: extension first, then package entry, then index', () => {
+	it('completes an extension before a directory and leaves a directory to the importing resolver', () => {
 		const dir = realpathSync.native(mkdtempSync(path.join(tmpdir(), 'uws-alias-order-')));
 		try {
 			mkdirSync(path.join(dir, 'both'));
@@ -78,12 +61,15 @@ describe('resolveAliasedModule', () => {
 			writeFileSync(path.join(dir, 'both', 'index.js'), 'export {};\n');
 			mkdirSync(path.join(dir, 'pkg'));
 			writeFileSync(path.join(dir, 'pkg', 'package.json'), '{"main":"lib/entry"}\n');
-			mkdirSync(path.join(dir, 'pkg', 'lib'));
-			writeFileSync(path.join(dir, 'pkg', 'lib', 'entry.js'), 'export {};\n');
-			writeFileSync(path.join(dir, 'pkg', 'index.js'), 'export {};\n');
 			const kit = { alias: { $both: path.join(dir, 'both'), $pkg: path.join(dir, 'pkg') } };
+			// As Vite: the path with an extension wins over a directory of that name.
 			expect(resolveAliasedModule('$both', kit)).toBe(path.join(dir, 'both.js'));
-			expect(resolveAliasedModule('$pkg', kit)).toBe(path.join(dir, 'pkg', 'lib', 'entry.js'));
+			// A directory is resolved by whatever imports it: Vite with its package
+			// entry rules for the plugin, esbuild in the fallback.
+			expect(resolveAliasedModule('$pkg', kit)).toBe(path.join(dir, 'pkg'));
+			// A target written with backslashes reads as slashes before /* is stripped.
+			const written = dir.split(path.sep).join('\\') + '\\*';
+			expect(resolveAliasedModule('$w/both', { alias: { '$w/*': written } })).toBe(path.join(dir, 'both.js'));
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}
