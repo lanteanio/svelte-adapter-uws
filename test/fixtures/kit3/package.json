@@ -10,6 +10,7 @@
 		"smoke:dev:reload": "node smoke.mjs --dev-reload",
 		"smoke:dev:lifecycle": "node ../../fixture/lifecycle-smoke.mjs --fixture .",
 		"smoke:reload": "node runner-hmr.mjs",
+		"smoke:drive-case": "node drive-case.mjs",
 		"smoke:runner": "node runner-selection.mjs direct && node runner-selection.mjs wrapped && node runner-selection.mjs none",
 		"smoke:initialized": "node build-capabilities.mjs",
 		"smoke:fallback": "node build-capabilities.mjs --fallback"

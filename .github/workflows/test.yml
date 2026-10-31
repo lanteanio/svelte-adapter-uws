@@ -360,6 +360,10 @@ jobs:
       - name: Exercise the locked Vite runner across HTTP, WebSocket, and authentication reloads
         working-directory: test/fixtures/kit3
         run: npm run smoke:reload
+      - name: Share module state in a build started from a lower-case drive letter
+        if: runner.os == 'Windows'
+        working-directory: test/fixtures/kit3
+        run: npm run smoke:drive-case
       - name: Exercise SvelteKit 3 runner selection with direct, wrapped and absent adapters
         working-directory: test/fixtures/kit3
         run: npm run smoke:runner

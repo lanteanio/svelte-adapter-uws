@@ -43,6 +43,8 @@ const fetchHTTP = globalThis.fetch;
 process.env.KIT3_MODULE_TOKEN = 'fixture-secret';
 const reload = process.argv.includes('--dev-reload');
 const dev = reload || process.argv.includes('--dev');
+const outIndex = process.argv.indexOf('--out');
+const out = outIndex < 0 ? 'build' : process.argv[outIndex + 1];
 const route = new URL('./src/routes/counter/+server.js', import.meta.url);
 const routeSave = new URL('./src/routes/counter/+server.js.next', import.meta.url);
 let originalRoute;
@@ -58,7 +60,7 @@ try {
 		server = await createServer({ server: { host: '127.0.0.1', port, strictPort: true } });
 		await server.listen();
 	} else {
-		child = spawn(process.execPath, ['build/index.js'], {
+		child = spawn(process.execPath, [out + '/index.js'], {
 			env: { ...process.env, HOST: '127.0.0.1', PORT: String(port), ORIGIN: origin },
 			stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true
 		});
