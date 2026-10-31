@@ -95,7 +95,7 @@ export function authenticate({ cookies }) {
 			if (reject) controller.error(new Error('Authentication body failed'));
 			else { controller.enqueue(new TextEncoder().encode('retired authentication body')); controller.close(); }
 		};
-	}}), { headers: { 'x-handler': 'retired', 'set-cookie': 'response-cookie=retired; Path=/' } });`
+	}, cancel() { probe.cancelled = true; probe.finish = () => {}; } }), { headers: { 'x-handler': 'retired', 'set-cookie': 'response-cookie=retired; Path=/' } });`
 	: `return Response.json({ version: ${version} });`}
 }
 `;
@@ -155,6 +155,8 @@ export function authenticate({ cookies }) {
 			await until(() => probe.finish, 'Authentication response body');
 			aborted.destroy();
 			await until(() => responseClosed, 'Aborted HTTP response');
+			// The body of a response whose client left is discarded, as production does.
+			await until(() => probe.cancelled, 'Discarded authentication body');
 			probe.finish();
 			await replace(origin);
 		} else {
