@@ -205,15 +205,18 @@ export function authenticate() { return Response.json(snapshot()); }
 		};
 		// The guard lives outside the platform, so the wrapper stays on the
 		// platform it decorated. The next platform starts with fresh built-ins
-		// and copies of the custom properties, during and after its init.
+		// and without the properties the first init created, during and after
+		// its own init; a counter each init sets is its own.
+		const replacedState = value => counter === undefined ? { value } : { value, counter };
 		const checkReplaced = async value => {
 			const response = await fetch(origin + '/lifecycle-proof', { signal: AbortSignal.timeout(5000) });
 			assert.equal(response.status, 200, await response.clone().text());
-			assert.deepEqual(await response.json(), { hits: 0, marker: 'installed once', counter, current: value, reflection: null }, 'A replacement platform must have fresh built-ins and the copied custom properties');
+			const { value: current, ...rest } = replacedState(value);
+			assert.deepEqual(await response.json(), { hits: 0, ...rest, current, reflection: null }, 'A replacement platform must have fresh built-ins and none of the properties an earlier init created');
 		};
-		const checkWebSocket = async value => {
+		const checkWebSocket = async (value, first = false) => {
 			const { ws, body } = await connect();
-			assert.deepEqual(body, { value, marker: 'installed once', counter });
+			assert.deepEqual(body, first ? { value, marker: 'installed once', counter } : replacedState(value));
 			ws.terminate();
 			const auth = await fetch(origin + '/__ws/auth', {
 				method: 'POST', headers: { Origin: origin, 'x-requested-with': 'XMLHttpRequest' }, signal: AbortSignal.timeout(5000)
@@ -225,12 +228,12 @@ export function authenticate() { return Response.json(snapshot()); }
 		await start();
 		await until(() => saw('init:end', 'first'), 'Initial platform setup');
 		await checkHttp('first');
-		await checkWebSocket('first');
+		await checkWebSocket('first', true);
 		for (const value of ['second', 'third', 'fourth']) {
 			probe.releaseInit = null;
 			await save(hooks, persistentPlatformHandler(value));
 			await until(() => probe.releaseInit, 'Paused replacement initialization');
-			if (['platform-persistent-current', 'platform-persistent-fixed', 'platform-persistent-nonextensible'].includes(scenario)) counter = ['first', 'second', 'third', 'fourth'].indexOf(value) * 100;
+			counter = ['platform-persistent-current', 'platform-persistent-fixed', 'platform-persistent-nonextensible'].includes(scenario) ? ['first', 'second', 'third', 'fourth'].indexOf(value) * 100 : undefined;
 			await checkReplaced(value);
 			probe.releaseInit();
 			await until(() => saw('init:end', value), 'Replacement initialization');
@@ -340,7 +343,7 @@ export function authenticate() { return Response.json(snapshot()); }
 		const response = await fetch(origin + '/lifecycle-proof', { signal: AbortSignal.timeout(5000) });
 		assert.equal(response.status, 200, await response.clone().text());
 		assert.deepEqual(await response.json(), scenario === 'platform-constrained-fixed-setter'
-			? { threw: true, value: 1, descriptor: { value: 1, writable: true, enumerable: true, configurable: false } } : setter
+			? { threw: false, value: 1, descriptor: { value: 1, writable: true, enumerable: true, configurable: false } } : setter
 			? { before: 1, value: setterAdded ? 1 : 200, shared: 100, receiver: false, old: setterAdded ? 1 : 200, threw: setterAdded } : readonly
 			? { before: 1, value: 1, shared: 100, descriptor: 1, writable: false, noops: [1, 1] }
 			: { has: !cleanup, extraKeys: !cleanup, keys: !cleanup, own: !cleanup }, 'A retired platform must stay separate from the current platform');
@@ -396,7 +399,7 @@ export function authenticate() { return Response.json(snapshot()); }
 			assert.equal(current.http.depth, 1);
 			assert.equal(current.http.hits, 1);
 			assert.equal(probe.inherited[1].pool, undefined);
-			assert.equal(probe.inherited[1].marker, probe.resources[0].owner, 'Custom properties a failed init and its cleanup leave must carry over');
+			assert.equal(probe.inherited[1].marker, undefined, 'Properties a failed init created must not carry over');
 			assert.equal(current.http.handoff, 'first', 'Successful cleanup writes must survive failed initialization');
 			assert.ok(probe.diagnostics.some(message => message.includes('Platform initialization failed')));
 			return;
@@ -436,7 +439,7 @@ export function authenticate() { return Response.json(snapshot()); }
 				assert.equal(current.http.handoff, previous, 'Successful shutdown writes must survive retirement');
 				const inherited = probe.inherited.find(entry => entry.value === value);
 				assert.equal(inherited.pool, undefined, 'The next init must not inherit a closed pool deleted by shutdown');
-				assert.equal(inherited.marker, probe.resources.at(-2).owner, 'Custom properties that shutdown leaves must carry over');
+				assert.equal(inherited.marker, undefined, 'Properties an earlier init created must not carry over');
 				assert.equal(probe.resources.at(-2).closed, true);
 			}
 		} else {
@@ -467,7 +470,7 @@ export function authenticate() { return Response.json(snapshot()); }
 			}
 			await until(() => saw('init:end', 'second'), 'Replacement platform initialization', 38000);
 			const current = await platformState('second');
-			assert.equal(current.http.depth, foreign ? 40 : scenario === 'platform-throw' ? 2 : 1, 'Custom properties a failed cleanup leaves must carry over');
+			assert.equal(current.http.depth, foreign ? null : 1, 'Properties an earlier init created must not carry over, also when other code or a failed cleanup left them');
 			assert.equal(current.http.hits, foreign ? 0 : 1, 'Built-in methods must start fresh on the next platform');
 			if (foreign) {
 				assert.equal(current.http.foreignHits, 0, 'A built-in replaced by other code must not carry over');
@@ -475,15 +478,16 @@ export function authenticate() { return Response.json(snapshot()); }
 				assert.equal(probe.foreignPool.closed, true, 'Ordinary cleanup sees the actual shared resource');
 				assert.equal(probe.resources[0].closed, false, 'Application cleanup must retain a resource explicitly if another writer replaces it');
 				assert.ok(probe.diagnostics.some(message => message.includes('Cannot delete property')));
-				assert.equal(current.http.initOnly, 'foreign', 'Shutdown deletion must preserve a foreign descriptor');
-				assert.equal(current.http.accessor, 'foreign', 'Shutdown must preserve a foreign accessor');
-				assert.equal(current.http.handoff, 'foreign', 'A new shutdown write must not replace a foreign handoff');
-				assert.deepEqual(Object.getOwnPropertyDescriptor(globalThis.__uws_dev_platform, 'platformInitOnly'), { value: 'foreign', writable: false, enumerable: false, configurable: false });
-				assert.equal(Object.getOwnPropertyDescriptor(globalThis.__uws_dev_platform, 'platformAccessor').enumerable, false);
+				// Keys the first init created stay behind with its platform, also when
+				// other code redefined them; a key only other code created carries over.
+				assert.equal(current.http.initOnly, undefined);
+				assert.equal(current.http.accessor, undefined);
+				assert.equal(current.http.handoff, 'foreign', 'A key other code created must carry over');
+				assert.equal(Object.getOwnPropertyDescriptor(globalThis.__uws_dev_platform, 'platformInitOnly'), undefined);
+				assert.equal(Object.getOwnPropertyDescriptor(globalThis.__uws_dev_platform, 'platformAccessor'), undefined);
 			} else {
-				const failedCleanup = scenario === 'platform-throw';
-				assert.equal(probe.inherited[1].pool, failedCleanup ? probe.resources[0] : undefined, 'A failed cleanup leaves custom properties to carry over; a deadline starts a fresh platform');
-				assert.equal(probe.inherited[1].marker, failedCleanup ? probe.resources[0].owner : undefined);
+				assert.equal(probe.inherited[1].pool, undefined, 'Properties an earlier init created must not carry over, also after a failed cleanup');
+				assert.equal(probe.inherited[1].marker, undefined);
 				if (scenario === 'platform-throw') assert.equal(probe.resources[0].closed, false);
 				assert.ok(probe.diagnostics.some(message => message.includes(scenario === 'platform-timeout' ? 'WebSocket shutdown hook did not finish' : 'Platform cleanup failed')));
 			}

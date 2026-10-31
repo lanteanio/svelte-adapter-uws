@@ -2139,14 +2139,17 @@ export default function uws(options = {}) {
 
 	// Each handler instance gets its own platform object. A retired instance's
 	// platform is replaced with fresh built-ins, so wrappers installed on them
-	// at any time never stack across reloads, while custom properties carry
-	// over as shared state.
+	// at any time never stack across reloads. Custom properties carry over as
+	// shared state, except those the retiring instance's init created: the next
+	// init creates its own, so a registry an init starts and appends to holds
+	// only the live instance's entries.
 	function replacePlatform(instance) {
 		if (instance.epoch !== platformEpoch) return;
 		const epoch = createPlatformEpoch();
 		const previous = instance.epoch.platform;
 		for (const key of Reflect.ownKeys(previous)) {
-			if (!builtinKeys.has(key)) Reflect.defineProperty(epoch.platform, key, Reflect.getOwnPropertyDescriptor(previous, key));
+			if (builtinKeys.has(key) || instance.initCreated?.has(key)) continue;
+			Reflect.defineProperty(epoch.platform, key, Reflect.getOwnPropertyDescriptor(previous, key));
 		}
 		installEpoch(epoch);
 	}
@@ -2426,13 +2429,18 @@ export default function uws(options = {}) {
 
 	async function runLifecycleHook(instance, hook) {
 		if (typeof instance.handlers[hook] !== 'function') return;
-		const running = Promise.resolve().then(() => instance.handlers[hook]({ platform: instance.platform }));
+		let before;
+		const running = Promise.resolve().then(() => {
+			if (hook === 'init') before = new Set(Reflect.ownKeys(instance.platform));
+			return instance.handlers[hook]({ platform: instance.platform });
+		});
 		if (hook === 'init') {
 			instance.initializing = running;
-			void running.then(
-				() => { instance.initSettled = true; },
-				() => { instance.initSettled = true; }
-			);
+			const settle = () => {
+				instance.initSettled = true;
+				instance.initCreated = new Set(Reflect.ownKeys(instance.platform).filter(key => !before?.has(key) && !builtinKeys.has(key)));
+			};
+			void running.then(settle, settle);
 		}
 		let timer;
 		try {
@@ -2655,7 +2663,7 @@ export default function uws(options = {}) {
 				}));
 				console.error(`[adapter-uws] handler ${phase} error detail:`, error);
 				if (error instanceof TypeError && /redefine property|read[- ]only|cannot delete property|only a getter/i.test(error.message)) {
-					console.error('[adapter-uws] If this error comes from a locked platform property: custom platform properties carry over to the next development platform with their descriptors, so keep them configurable and writable, and give accessors a setter, when init sets them again. Restart the dev process to clear a locked property.');
+					console.error('[adapter-uws] If this error comes from a locked platform property: custom platform properties that code outside init sets carry over to the next development platform with their descriptors, so keep them configurable and writable, and give accessors a setter, when init sets them again. Restart the dev process to clear a locked property.');
 				}
 			});
 		});

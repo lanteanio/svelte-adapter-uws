@@ -29,15 +29,17 @@ loads. Deleting the handler file retires it: its sockets close, shutdown runs,
 and subscription checks fail closed until the file exists again.
 
 Each instance has its own platform. Built-in methods start fresh after normal
-replacement; custom own properties carry over with their descriptors. Release
-resources and delete their properties in shutdown. Properties assigned again by
-init must remain writable and configurable. The prototype is not copied. Use a
+replacement. Custom own properties that the retiring instance's init created
+stay behind with its platform, so each init builds its own, and a registry an
+init starts and appends to holds only the live instance's entries. Custom
+properties that other code created, such as route code, module scope or a
+shutdown hook, carry over with their descriptors. Release resources in
+shutdown. Carried properties assigned again by init must remain writable and
+configurable. The prototype is not copied. Use a
 WeakSet keyed by the platform to guard a wrapper installed once per instance;
 a flag in a retained module or custom property can skip the new built-ins. When
 an instance retires without a wrapper its predecessor installed, the plugin
-warns once for that method. A registry kept in a custom property carries over
-as well, so an init that appends to it, as in `(platform.handlers ??= []).push(fn)`,
-adds one entry per reload; empty it in shutdown or rebuild it in init.
+warns once for that method.
 A restarted Vite configuration creates a new plugin with no copied properties.
 
 Use the platform passed to each hook or the current request platform. Timers and

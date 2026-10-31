@@ -512,11 +512,11 @@ describe('development handler lifecycle', () => {
 		}
 	});
 
-	it('replaces the platform after a failed development init and keeps its custom properties', async () => {
+	it('replaces the platform after a failed development init and drops what the inits created', async () => {
 		const error = vi.spyOn(console, 'error').mockImplementation(() => {});
 		const hits = { first: 0, failed: 0 };
 		const wrap = (platform, name) => { const previous = platform.publish; platform.publish = (...args) => { hits[name]++; return previous(...args); }; };
-		const first = { init: vi.fn(({ platform }) => { wrap(platform, 'first'); platform.decorated = 'first'; }) };
+		const first = { init: vi.fn(({ platform }) => { wrap(platform, 'first'); platform.decorated = 'first'; platform.shared.inits++; }) };
 		const failed = { init: vi.fn(({ platform }) => { wrap(platform, 'failed'); platform.partial = true; throw new Error('second failed'); }) };
 		const third = { init: vi.fn() };
 		const httpServer = createServer();
@@ -524,6 +524,9 @@ describe('development handler lifecycle', () => {
 		const plugin = uws({ handler: './handler.js' });
 		const publishHits = () => { hits.first = hits.failed = 0; current().publish('wrapped', 'event', 1); return { ...hits }; };
 		try {
+			// Set before any init, as module or route code would: shared state.
+			const shared = { inits: 0 };
+			current().shared = shared;
 			await plugin.configureServer(server);
 			await listen(httpServer);
 			await vi.waitFor(() => expect(publishHits()).toEqual({ first: 1, failed: 0 }));
@@ -531,10 +534,11 @@ describe('development handler lifecycle', () => {
 			await hotUpdate(plugin, server);
 			await vi.waitFor(() => expect(error).toHaveBeenCalledWith(handlerErrorDetail, expect.any(Error)));
 			expect(publishHits()).toEqual({ first: 0, failed: 0 });
-			expect(current().decorated).toBe('first');
-			expect(current().partial).toBe(true);
+			expect(Object.hasOwn(current(), 'decorated')).toBe(false);
+			expect(Object.hasOwn(current(), 'partial')).toBe(false);
+			expect(current().shared).toBe(shared);
 			await reloadThrough(plugin, server, [third], () => expect(publishHits()).toEqual({ first: 0, failed: 0 }));
-			expect(current().decorated).toBe('first');
+			expect(current().shared).toEqual({ inits: 1 });
 		} finally {
 			error.mockRestore();
 			await closeLifecycle(plugin, server);
@@ -544,13 +548,15 @@ describe('development handler lifecycle', () => {
 
 	it.each([
 		['the platform object', () => { const seen = new WeakSet(); return (platform) => !seen.has(platform) && seen.add(platform); }, [1, 1, 1]],
-		['a module flag', () => { let done = false; return () => !done && (done = true); }, [1, 2, 3]]
-	])('lets the next development init use a custom decoration guarded by %s', async (_name, createGuard, starts) => {
+		['a module flag', () => { let done = false; return () => !done && (done = true); }, [1, undefined, undefined]]
+	])('gives each development init only its own custom decoration guarded by %s', async (_name, createGuard, starts) => {
 		const once = createGuard();
 		const versions = [0, 1, 2].map(() => ({
 			init: vi.fn(({ platform }) => {
 				if (once(platform)) platform.counters = { starts: 0 };
-				platform.counters.starts++;
+				if (platform.counters) platform.counters.starts++;
+				// A registry an init starts holds only the live instance's entries.
+				(platform.registry ??= []).push('entry');
 				platform.loads = (platform.loads ?? 0) + 1;
 			})
 		}));
@@ -563,8 +569,9 @@ describe('development handler lifecycle', () => {
 			await listen(httpServer);
 			await vi.waitFor(() => expect(current().counters?.starts).toBe(starts[0]));
 			await reloadThrough(plugin, server, versions.slice(1), (index) => {
-				expect(current().counters.starts).toBe(starts[index]);
-				expect(current().loads).toBe(index + 1);
+				expect(current().counters?.starts).toBe(starts[index]);
+				expect(current().registry).toEqual(['entry']);
+				expect(current().loads).toBe(1);
 			});
 			expect(error).not.toHaveBeenCalled();
 		} finally {
@@ -619,10 +626,10 @@ describe('development handler lifecycle', () => {
 		}
 	});
 
-	it('explains a platform property locked by an earlier development init', async () => {
+	it('explains a platform property locked by code outside init', async () => {
 		const httpServer = createServer();
 		const define = ({ platform }) => { Object.defineProperty(platform, 'locked', { value: {} }); };
-		const first = { init: vi.fn(define) };
+		const first = { init: vi.fn() };
 		const second = { init: vi.fn(define) };
 		const error = vi.spyOn(console, 'error').mockImplementation(() => {});
 		const server = viteServer(httpServer, 2, async () => first);
@@ -631,6 +638,8 @@ describe('development handler lifecycle', () => {
 			await plugin.configureServer(server);
 			await listen(httpServer);
 			await vi.waitFor(() => expect(first.init).toHaveBeenCalledOnce());
+			// Route code locks a property; it carries over, and the next init cannot redefine it.
+			define({ platform: current() });
 			server.ssrLoadModule.mockResolvedValue(second);
 			await hotUpdate(plugin, server);
 			await vi.waitFor(() => expect(error).toHaveBeenCalledWith(expect.stringContaining('carry over to the next development platform')));
@@ -739,9 +748,10 @@ describe('development handler lifecycle', () => {
 	});
 
 	it('judges a copied built-in method by the platform it is called on', async () => {
-		// A custom property holding a built-in method carries over to the next
-		// platform; called there, it answers for that platform's instance.
-		const first = { init: vi.fn(({ platform }) => { platform.check = platform.checkSubscribe; }), subscribe: () => 'FIRST' };
+		// A custom property holding a built-in method, set outside init, carries
+		// over to the next platform; called there, it answers for that platform's
+		// instance.
+		const first = { init: vi.fn(), subscribe: () => 'FIRST' };
 		const second = { init: vi.fn(), subscribe: () => 'SECOND' };
 		const httpServer = createServer();
 		const server = viteServer(httpServer, 2, async () => first);
@@ -751,6 +761,7 @@ describe('development handler lifecycle', () => {
 			await plugin.configureServer(server);
 			await listen(httpServer);
 			await vi.waitFor(() => expect(first.init).toHaveBeenCalledOnce());
+			current().check = current().checkSubscribe;
 			expect(await current().check(synthetic, 'room')).toBe('FIRST');
 			await reloadThrough(plugin, server, [second], async () => {
 				expect(await current().check(synthetic, 'room')).toBe('SECOND');
