@@ -3557,8 +3557,9 @@ export default function uws(options = {}) {
 				const cookies = createCookies(headers['cookie'], request.url);
 				const clientIp = req.socket?.remoteAddress || '';
 				const authRequestId = resolveRequestId(headers['x-request-id']) || randomUUID();
+				// Its prototype is the accepting instance's platform, which is how
+				// subscription checks through it find their owner.
 				const authPlatform = Object.create(authHandlers.instance?.platform ?? platform);
-				platformOwners.set(authPlatform, authHandlers.instance?.epoch ?? platformEpoch);
 				authPlatform.requestId = authRequestId;
 				const event = {
 					request,
@@ -4001,7 +4002,6 @@ export default function uws(options = {}) {
 
 			wss.on('connection', (ws, _request, accepting) => {
 				const userHandlers = accepting?.handlers ?? platformEpoch.handlers;
-				const connectionEpoch = accepting?.epoch ?? platformEpoch;
 				// `ws` emits a connection-level error before closing with 1009 when
 				// maxPayload is exceeded. Consume that expected boundary event so an
 				// oversized dev frame cannot become an uncaught process exception.
@@ -4030,8 +4030,8 @@ export default function uws(options = {}) {
 					userData[WS_SUBSCRIPTIONS] = createUnaccountedSubscriptionRegistry();
 					// Promote the upgrade-time requestId into a per-connection
 					// platform clone (parity with the production handler).
+					// The accepting instance's platform as prototype names its owner.
 					const wsPlatform = Object.create(accepting?.platform ?? platform);
-					platformOwners.set(wsPlatform, connectionEpoch);
 					wsPlatform[WS_RELEASE_MEMBERSHIP] = (_wrapped, ud, topic) => {
 						if (ws.readyState !== 1) return null;
 						subscriptions.get(ws)?.delete(topic);

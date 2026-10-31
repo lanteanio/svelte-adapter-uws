@@ -707,6 +707,30 @@ describe('development handler lifecycle', () => {
 		}
 	});
 
+	it('judges a copied built-in method by the platform it is called on', async () => {
+		// A custom property holding a built-in method carries over to the next
+		// platform; called there, it answers for that platform's instance.
+		const first = { init: vi.fn(({ platform }) => { platform.check = platform.checkSubscribe; }), subscribe: () => 'FIRST' };
+		const second = { init: vi.fn(), subscribe: () => 'SECOND' };
+		const httpServer = createServer();
+		const server = viteServer(httpServer, 2, async () => first);
+		const plugin = uws({ handler: './handler.js' });
+		const synthetic = { getUserData: () => ({}) };
+		try {
+			await plugin.configureServer(server);
+			await listen(httpServer);
+			await vi.waitFor(() => expect(first.init).toHaveBeenCalledOnce());
+			expect(await current().check(synthetic, 'room')).toBe('FIRST');
+			await reloadThrough(plugin, server, [second], async () => {
+				expect(await current().check(synthetic, 'room')).toBe('SECOND');
+				expect(await Object.create(current()).check(synthetic, 'room')).toBe('SECOND');
+			});
+		} finally {
+			await closeLifecycle(plugin, server);
+			await close(httpServer, []);
+		}
+	});
+
 	it('denies subscription checks through a platform abandoned after a development init deadline', async () => {
 		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
 		const httpServer = createServer();
