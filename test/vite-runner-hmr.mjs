@@ -282,6 +282,24 @@ describe('shared SSR runner hot reload', () => {
 		} finally { await fixture.close(); }
 	});
 
+	it('loads the handler once a runner reload that outlasted its deadline finishes', async () => {
+		const fixture = await createFixture(true, lifecycleHandler(1));
+		try {
+			const first = await fixture.connect();
+			await fixture.http();
+			// The route's top-level await holds the runner's full reload past ten seconds.
+			await fixture.writeRoute(2, 12000);
+			await waitFor(() => assert.ok(fixture.reloads > 0));
+			await delay(10500);
+			assert.match(await fixture.rejectedUpgrade(), /500/);
+			const current = await waitFor(() => fixture.connect(), 8000);
+			assert.notEqual(current.initial.id, first.initial.id);
+			assert.equal(current.initial.captured, true);
+			assert.deepEqual(current.initial.state, (await fixture.http()).state);
+			assert.deepEqual([...fixture.lifecycle.active], [current.initial.id]);
+		} finally { await fixture.close(); }
+	});
+
 	it('exposes initialized platform properties to HTTP routes', async () => {
 		const fixture = await createFixture(true, lifecycleHandler(1, { platformMarker: true }));
 		try {

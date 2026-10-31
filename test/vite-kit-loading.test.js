@@ -2056,7 +2056,7 @@ describe('development handler lifecycle', () => {
 		}
 	});
 
-	it('fails closed when a runner reload marker is lost and ignores late markers', async () => {
+	it('fails closed while a runner reload outlasts its deadline and loads the handler when it finishes', async () => {
 		const httpServer = createServer();
 		const clients = [];
 		const handler = { init: vi.fn(), shutdown: vi.fn(), open: ws => ws.send('ready') };
@@ -2081,22 +2081,31 @@ describe('development handler lifecycle', () => {
 			// A failed reload keeps the loaded handler for the sockets it accepted
 			// and refuses new upgrades until a later reload completes.
 			expect(handler.shutdown).not.toHaveBeenCalled();
-			expect(errorLog).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ message: expect.stringContaining('Restart the dev server') }));
+			expect(errorLog).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ message: expect.stringContaining('did not finish within 10 seconds') }));
 			const client = new WebSocket(url);
 			clients.push(client);
 			expect((await once(client, 'error'))[0].message).toContain('500');
+			// The runner finishes late: the handler loads without another edit.
 			module = replacement;
 			await onReload(1);
-			await new Promise(resolve => setTimeout(resolve, 20));
-			expect(replacement.init).not.toHaveBeenCalled();
-			server.environments.ssr.hot.send({ type: 'full-reload' });
-			await onReload(2);
 			await vi.waitFor(() => expect(replacement.init).toHaveBeenCalledOnce());
 			expect(handler.shutdown).toHaveBeenCalledOnce();
 			expect(handler.init).toHaveBeenCalledOnce();
 			const recovered = new WebSocket(url);
 			clients.push(recovered);
 			await vi.waitFor(() => expect(recovered.readyState).toBe(WebSocket.OPEN));
+			// A late marker a newer reload superseded changes nothing.
+			const imports = server.environments.ssr.runner.import.mock.calls.length;
+			vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+			server.environments.ssr.hot.send({ type: 'full-reload' });
+			await vi.advanceTimersByTimeAsync(10001);
+			vi.useRealTimers();
+			server.environments.ssr.hot.send({ type: 'full-reload' });
+			await onReload(2);
+			await new Promise(resolve => setTimeout(resolve, 20));
+			expect(server.environments.ssr.runner.import.mock.calls.length).toBe(imports);
+			await onReload(3);
+			await vi.waitFor(() => expect(server.environments.ssr.runner.import.mock.calls.length).toBe(imports + 1));
 		} finally {
 			vi.useRealTimers();
 			await closeLifecycle(plugin, server);

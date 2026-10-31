@@ -3041,6 +3041,13 @@ export default function uws(options = {}) {
 			if (!entry) return;
 			clearTimeout(entry.timer);
 			pending.delete(id);
+			// A reload that outlasted its deadline left the handler failed; when
+			// the runner does finish it, load the handler then, unless a newer
+			// reload already took over.
+			if (entry.late) {
+				if (id === token && !state.closed) void reloadHandlers(state);
+				return;
+			}
 			entry.resolve();
 			// User init must not block the runner from processing the next edit.
 		});
@@ -3052,13 +3059,14 @@ export default function uws(options = {}) {
 			let id;
 			if (!state.closed && (state.path || state.metrics) && (payload?.type === 'full-reload' || payload?.type === 'update')) {
 				id = ++token;
+				for (const [key, earlier] of pending) if (earlier.late) pending.delete(key);
 				entry = {};
 				const ready = new Promise((resolve, reject) => Object.assign(entry, { resolve, reject }));
 				// Reserve the new generation before the runner starts invalidating.
 				entry.work = reloadHandlers(state, ready);
 				entry.timer = setTimeout(() => {
-					pending.delete(id);
-					entry.reject(new Error('The Vite SSR reload did not finish. Restart the dev server.'));
+					entry.late = true;
+					entry.reject(new Error('The Vite SSR reload did not finish within 10 seconds; the WebSocket handler loads once it does, or restart the dev server if it never finishes.'));
 				}, 10000);
 				entry.timer.unref?.();
 				pending.set(id, entry);
