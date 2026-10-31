@@ -123,45 +123,82 @@ export function createPredictor(options) {
 	// Match the remote resume ease: a correction that would move eight times
 	// faster than recent honest motion is a placement, not latency to hide.
 	// Command motion supplies a local baseline independent of ack jitter.
+	// The window holds the last 32 measured intervals. `speedSeq` counts the
+	// intervals recorded since the window was last forgotten, and its low five
+	// bits are the ring slot the next one lands in.
 	const speeds = speedSnaps ? new Float64Array(32) : null;
-	let speedCount = 0;
-	let speedCursor = 0;
+	let speedSeq = 0;
 	const durationSquared = smoothTimeMs * smoothTimeMs;
 	// A correction is a placement when its squared distance exceeds the
 	// absolute limit (Infinity when no ceiling is configured) or, once two
 	// intervals were measured, 64 times the peak speed across smoothTimeMs.
 	const absoluteLimit = speedSnaps && absoluteSpeed > 0 ? absoluteSpeed * absoluteSpeed * durationSquared : Infinity;
-	// The peak of the window, kept as intervals are recorded. When the interval
-	// holding it is overwritten by a slower one the value is only an upper
-	// bound until the window is rescanned, and that rescan waits for a
-	// correction that needs the exact peak: decelerating motion overwrites its
-	// peak on nearly every command, and most commands are never corrected.
-	let peakSpeed = 0;
-	let peakStale = false;
+	// The peak comes from a monotonic queue: the intervals that can still
+	// become the peak of the window, oldest first and each slower than the one
+	// before it, with the sequence number each was recorded under. Recording
+	// an interval only writes the ring. The queue catches up on the intervals
+	// recorded since `peakSeen` when a correction asks for the peak, so motion
+	// that is never corrected pays nothing for it, and a judged correction
+	// pays for the intervals it has not seen yet instead of a scan of the
+	// window. The queue holds at most the 32 intervals of the window it last
+	// caught up with plus the 31 recorded since, so 64 slots never overflow.
+	const peakSpeeds = speedSnaps ? new Float64Array(64) : null;
+	const peakSeqs = speedSnaps ? new Int32Array(64) : null;
+	let peakHead = 0;
+	let peakTail = 0;
+	let peakSeen = 0;
+	// Below the small-integer range so the counter never boxes, and a
+	// multiple of 32 so the wrap keeps the ring slot.
+	const SPEED_SEQ_WRAP = 0x20000000;
 	function recordSpeed(speed) {
-		const displaced = speeds[speedCursor];
-		speeds[speedCursor] = speed;
-		speedCursor = (speedCursor + 1) & 31;
-		if (speedCount < 32) speedCount++;
-		if (speed > peakSpeed) {
-			peakSpeed = speed;
-			peakStale = false;
-		} else if (speed < peakSpeed && displaced === peakSpeed) peakStale = true;
+		speeds[speedSeq & 31] = speed;
+		// On the wrap, restart above a full window and leave `peakSeen` more
+		// than a window behind, so the next correction rebuilds the queue.
+		if (++speedSeq === SPEED_SEQ_WRAP) {
+			speedSeq = 64;
+			peakSeen = 0;
+		}
+	}
+	function catchUpPeak() {
+		let from = peakSeen;
+		if (speedSeq - from >= 32) {
+			// Every interval the queue holds has left the window.
+			peakHead = peakTail = 0;
+			from = speedSeq > 32 ? speedSeq - 32 : 0;
+		}
+		for (; from < speedSeq; from++) {
+			const speed = speeds[from & 31];
+			// A queued interval no faster than this one can never be the peak
+			// again; one at least as fast as the oldest outruns them all.
+			if (peakTail === peakHead || speed >= peakSpeeds[peakHead]) peakHead = peakTail = 0;
+			else while (peakSpeeds[(peakTail - 1) & 63] <= speed) peakTail = (peakTail - 1) & 63;
+			peakSpeeds[peakTail] = speed;
+			peakSeqs[peakTail] = from;
+			peakTail = (peakTail + 1) & 63;
+		}
+		peakSeen = speedSeq;
+		while (peakSeqs[peakHead] < speedSeq - 32) peakHead = (peakHead + 1) & 63;
+		return peakSpeeds[peakHead];
 	}
 	function isPlacement(distanceSquared) {
 		if (distanceSquared > absoluteLimit) return true;
-		if (speedCount < 2) return false;
-		if (peakStale) {
-			peakStale = false;
-			peakSpeed = 0;
-			for (let i = 0; i < speedCount; i++) if (speeds[i] > peakSpeed) peakSpeed = speeds[i];
-		}
-		return distanceSquared > 64 * peakSpeed * durationSquared;
+		if (speedSeq < 2) return false;
+		// Steady or accelerating motion corrected on every ack: the one new
+		// interval is the peak on its own. Kept apart from the catch-up so the
+		// common case does not carry its loops.
+		const last = speedSeq - 1;
+		let peak = speeds[last & 31];
+		if (peakSeen === last && peak >= peakSpeeds[peakHead]) {
+			peakSpeeds[0] = peak;
+			peakSeqs[0] = last;
+			peakHead = 0;
+			peakTail = 1;
+			peakSeen = speedSeq;
+		} else peak = catchUpPeak();
+		return distanceSquared > 64 * peak * durationSquared;
 	}
 	function forgetSpeeds() {
-		speedCount = speedCursor = 0;
-		peakSpeed = 0;
-		peakStale = false;
+		speedSeq = peakSeen = peakHead = peakTail = 0;
 	}
 
 	/** Last server-acknowledged authoritative state - the replay base. */
