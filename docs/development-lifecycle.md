@@ -48,10 +48,13 @@ drains, or a module-scope helper whose first call came from init. So every
 init builds its own, and a registry an init creates and appends to holds only
 the live instance's entries. Properties written in any other context, by a
 request, a hook, module evaluation or the shutdown hook, carry over to the
-next platform with their descriptors. A carried Array, Set, Map or plain
-object that grows again before the next init finishes keeps every earlier
-instance's entries; the plugin warns once for each such property, naming it.
-If handler code adds to it, create it in init, or empty it in shutdown.
+next platform with their descriptors. The context is tracked with
+AsyncLocalStorage, in development only. On Node 22 that keeps async hooks
+enabled for the dev process, as SvelteKit's dev server already does for
+every request it renders; on Node 24 it adds no hooks. A carried Array, Set,
+Map or plain object that grows again before the next init finishes keeps
+every earlier instance's entries; the plugin warns once for each such
+property, naming it. If handler code adds to it, create it in init, or empty it in shutdown.
 Release resources in shutdown. Carried properties assigned again by init
 must remain writable and configurable. The prototype is not copied. Use a
 WeakSet keyed by the platform to guard a wrapper installed once per instance;
