@@ -379,7 +379,7 @@ describe('shared SSR runner hot reload', () => {
 		assert.equal(fixture.lifecycle.events.filter(([event, , id]) => event === 'unsubscribe' && id === second.initial.id).length, 1);
 	});
 
-	it('rejects an old async upgrade while a replacement is still initializing', async () => {
+	it('rejects an old async upgrade once the replacement that started during it is ready', async () => {
 		const fixture = await createFixture(true, lifecycleHandler(1, { initDelay: 400, upgradeDelay: 300 }));
 		try {
 			await fixture.authenticate();
@@ -388,8 +388,9 @@ describe('shared SSR runner hot reload', () => {
 			await waitFor(() => assert.ok(fixture.lifecycle.events.some(([event]) => event === 'upgrade:start')));
 			await fixture.writeRoute(2);
 			await waitFor(() => assert.equal(fixture.lifecycle.events.filter(([event]) => event === 'init:start').length, 2));
+			// The refusal waits for the replacement, so it names a replaced handler.
 			assert.match(await upgrading, /503/);
-			assert.equal(fixture.lifecycle.events.filter(([event]) => event === 'init:end').length, 1);
+			assert.equal(fixture.lifecycle.events.filter(([event]) => event === 'init:end').length, 2);
 			assert.equal(fixture.lifecycle.events.some(([event]) => event === 'open'), false);
 			const current = await fixture.connect();
 			assert.equal(current.initial.captured, true);

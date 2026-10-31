@@ -2411,12 +2411,22 @@ export default function uws(options = {}) {
 			}
 			if (ready === handlerReady) break;
 		}
-		return { generation: lifecycleState?.generation, instance: lifecycleState?.active, handlers: userHandlers };
+		return { instance: lifecycleState?.active, handlers: userHandlers };
 	}
 
+	// Whether the instance a request started with still serves. A reload that
+	// resolves to the module already loaded keeps the instance, so a request in
+	// flight across it continues.
 	function currentHandlers(state, snapshot) {
-		return handlersSettled && isCurrent(state, snapshot.generation) &&
+		return handlersSettled && lifecycleState === state && !state.closed &&
 			state.active === snapshot.instance && userHandlers === snapshot.handlers;
+	}
+
+	// The same, for a request that already ran application code: a reload in
+	// progress is waited for, so only an instance it actually replaced refuses.
+	async function stillCurrent(state, snapshot) {
+		if (!handlersSettled) await waitForHandlers();
+		return currentHandlers(state, snapshot);
 	}
 
 	function advanceGeneration(state) {
@@ -3619,7 +3629,9 @@ export default function uws(options = {}) {
 					const settled = input === null ? false : input.answer(canClose);
 					const close = settled === false ? false : await settled;
 					if (close === null || req.aborted || res.destroyed || res.headersSent) return null;
-					if (!currentHandlers(state, authHandlers)) {
+					const current = await stillCurrent(state, authHandlers);
+					if (req.aborted || res.destroyed || res.headersSent) return null;
+					if (!current) {
 						res.statusCode = 503;
 						closeBehind(true);
 						res.end('WebSocket handler reloading');
@@ -4093,7 +4105,9 @@ export default function uws(options = {}) {
 						}
 					}
 
-					if (!currentHandlers(state, upgradeHandlers)) {
+					const current = await stillCurrent(state, upgradeHandlers);
+					if (socket.destroyed) return;
+					if (!current) {
 						socket.end('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\nWebSocket handler reloading');
 						return;
 					}

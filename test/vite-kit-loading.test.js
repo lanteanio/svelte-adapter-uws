@@ -808,6 +808,47 @@ describe('development handler lifecycle', () => {
 		}
 	});
 
+	it('admits an upgrade and an authentication in flight across a reload that yields the same module', async () => {
+		let releaseUpgrade;
+		let releaseAuth;
+		const upgradeGate = new Promise(resolve => { releaseUpgrade = resolve; });
+		const authGate = new Promise(resolve => { releaseAuth = resolve; });
+		const handler = {
+			init: vi.fn(),
+			upgrade: vi.fn(async () => { await upgradeGate; return {}; }),
+			authenticate: vi.fn(async () => { await authGate; return Response.json({ ok: true }); }),
+			open: ws => ws.send('ready')
+		};
+		const httpServer = createServer();
+		const server = viteServer(httpServer, 2, async () => handler);
+		const plugin = uws({ handler: './handler.js', allowedOrigins: '*' });
+		const clients = [];
+		try {
+			await plugin.configureServer(server);
+			const url = await listen(httpServer);
+			await vi.waitFor(() => expect(handler.init).toHaveBeenCalledOnce());
+			const client = new WebSocket(url);
+			clients.push(client);
+			const opened = once(client, 'open');
+			const auth = fetch(url.replace('ws:', 'http:').replace('/ws', '/__ws/auth'), { method: 'POST', headers: { 'x-requested-with': 'XMLHttpRequest' }, signal: AbortSignal.timeout(5000) });
+			await vi.waitFor(() => expect(handler.upgrade).toHaveBeenCalledOnce());
+			await vi.waitFor(() => expect(handler.authenticate).toHaveBeenCalledOnce());
+			// An unrelated save: the reload imports the same module again.
+			await hotUpdate(plugin, server);
+			await vi.waitFor(() => expect(server.ssrLoadModule).toHaveBeenCalledTimes(2));
+			releaseUpgrade();
+			releaseAuth();
+			await opened;
+			expect((await auth).status).toBe(200);
+			expect(handler.init).toHaveBeenCalledOnce();
+		} finally {
+			releaseUpgrade();
+			releaseAuth();
+			await closeLifecycle(plugin, server);
+			await close(httpServer, clients);
+		}
+	});
+
 	it('keeps the loaded handler and its sockets when a reload yields the same module', async () => {
 		const handler = { init: vi.fn(), shutdown: vi.fn(), open: ws => ws.send('ready') };
 		const httpServer = createServer();
