@@ -2455,8 +2455,12 @@ export default function uws(options = {}) {
 		if (state.stopping) return state.stopping;
 		state.closed = true;
 		advanceGeneration(state);
-		state.disconnect?.();
-		state.cancelListening?.();
+		// A Vite hook that fails to come off must not keep the handler from
+		// retiring, nor escape the server's close listener.
+		for (const release of [state.disconnect, state.cancelListening]) {
+			try { release?.(); }
+			catch (error) { console.error('[adapter-uws] Detaching the development reload hooks failed:', error); }
+		}
 		if (lifecycleState === state) {
 			handlerFailed = true;
 			setHandlerReady(Promise.resolve());
@@ -3126,7 +3130,9 @@ export default function uws(options = {}) {
 			}
 			handlerFailed = false;
 			setHandlerReady(Promise.resolve());
-			server.httpServer.once('close', () => { void stopLifecycle(state); });
+			server.httpServer.once('close', () => {
+				stopLifecycle(state).catch(error => console.error('[adapter-uws] Retiring the WebSocket handler on server close failed:', error));
+			});
 			const root = state.discoveryRoot = (process.platform === 'win32' && configRoot) || server.config.root;
 			const adapterOption = await adapterHandlerOption(root, server.config);
 			useAdapterPaths(adapterOption);

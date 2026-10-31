@@ -241,6 +241,51 @@ describe('vite plugin', () => {
 			expect(middlewarePaths).toContain('/api/ws-auth');
 		});
 
+		it('contains a failing hook detach on server close and still retires the handler', async () => {
+			const { EventEmitter } = await import('node:events');
+			const mod = await import('../src/vite.js');
+			const plugin = mod.default({ handler: './test/vite.test.js' });
+			const events = [];
+			const namespace = {
+				init() { events.push('init'); },
+				shutdown() { events.push('shutdown'); }
+			};
+			// A Vite 5 shaped hot channel whose send cannot be restored once armed.
+			let send = () => {};
+			let armed = false;
+			const hot = {
+				get send() { return send; },
+				set send(value) {
+					if (armed) throw new Error('hot channel is locked');
+					send = value;
+				}
+			};
+			const httpServer = Object.assign(new EventEmitter(), { listening: true });
+			const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+			const uncaught = [];
+			const onUncaught = (error) => uncaught.push(error);
+			process.on('uncaughtException', onUncaught);
+			try {
+				await plugin.configureServer({
+					httpServer,
+					ws: hot,
+					middlewares: { stack: [], use: vi.fn() },
+					ssrLoadModule: vi.fn().mockResolvedValue(namespace),
+					config: { root: process.cwd(), server: {}, logger: { warn: vi.fn() } }
+				});
+				await new Promise((resolve) => setTimeout(resolve, 20));
+				expect(events).toEqual(['init']);
+				armed = true;
+				expect(() => httpServer.emit('close')).not.toThrow();
+				await new Promise((resolve) => setTimeout(resolve, 20));
+				expect(events).toEqual(['init', 'shutdown']);
+				expect(errors.mock.calls.some(([line]) => String(line).includes('Detaching the development reload hooks failed'))).toBe(true);
+				expect(uncaught).toEqual([]);
+			} finally {
+				process.off('uncaughtException', onUncaught);
+				errors.mockRestore();
+			}
+		});
 	});
 
 	describe('applyHandlers coverage', () => {
