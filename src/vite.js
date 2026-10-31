@@ -6,6 +6,7 @@ import { createUnaccountedSubscriptionRegistry, addLogicalSubscription, removeLo
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { existsSync, realpathSync } from 'node:fs';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { validateHeaderValue } from 'node:http';
 import { authRequestBody } from './vite-request-body.js';
@@ -52,6 +53,12 @@ import { ADAPTER_ERROR_IDS, REQUEST_CLOSED_DETAIL, adapterConsoleLine, adapterEr
 // outstanding work so a replacement can invalidate stale results after it settles.
 const legacyImports = new Map();
 const lifecycleTimeout = 30000;
+// The lifecycle whose update count a Vite 6+ hot update transaction raised, set
+// from the synchronous client hook and read again in the environment update
+// coordinator the same transaction calls. A transaction the replaced server
+// started can reach the new server's coordinator through the object restart
+// reassigns, and must not settle the new server's own updates.
+const legacyTransaction = new AsyncLocalStorage();
 const legacyImportMessage = 'Waiting for an earlier Vite 5 WebSocket handler import to finish. If it never settles, fix its module-scope initialization and restart the dev process.';
 // Subscription checks deny once a handler file is found or configured but no
 // handler instance is live, and for everything a retired instance owned.
@@ -2834,6 +2841,30 @@ export default function uws(options = {}) {
 		(server.environments?.ssr?.moduleGraph ?? server.moduleGraph).invalidateAll();
 	}
 
+	// The SvelteKit 3 SSR environment's handling of a hot update.
+	async function runnerHotUpdate(environment, state, type, file) {
+		if (handlerFailed && state.path) {
+			// Failed imports can lack a propagation boundary or dependency node.
+			environment.moduleGraph.invalidateAll();
+			environment.hot.send({ type: 'full-reload' });
+			return [];
+		}
+		if (type === 'update') return;
+		const discovered = state.path || (await state.discover())?.path;
+		if (state.closed || lifecycleState !== state) return;
+		if (!discovered || !samePath(file, discovered)) return;
+		const firstHandler = !state.path;
+		state.path = resolvedHandlerPath = discovered;
+		if (firstHandler) {
+			if (!state.active) platformEpoch.handlers = retiredHandlers;
+			void reloadHandlers(state);
+			return [];
+		}
+		environment.moduleGraph.invalidateAll();
+		environment.hot.send({ type: 'full-reload' });
+		return [];
+	}
+
 	function affectsLegacyHandler(server, state, file) {
 		const changed = pathMatcher(file);
 		if ((state.path && changed(state.path)) || (state.metrics && changed(state.metrics))) return true;
@@ -2857,13 +2888,14 @@ export default function uws(options = {}) {
 			// the import only when its environment update coordinator completes.
 			const previous = server.config.server.hotUpdateEnvironments;
 			async function updateEnvironments(server, update) {
+				const counted = legacyTransaction.getStore() === state;
 				try {
 					if (previous) await previous(server, update);
 					else await Promise.all(Object.values(server.environments).map(environment => update(environment)));
 				} finally {
-					state.legacyUpdates = Math.max(0, state.legacyUpdates - 1);
+					if (counted) state.legacyUpdates = Math.max(0, state.legacyUpdates - 1);
 				}
-				if (!state.closed && state.legacyUpdates === 0 && state.legacyDirty) {
+				if (counted && !state.closed && state.legacyUpdates === 0 && state.legacyDirty) {
 					state.legacyDirty = false;
 					void reloadHandlers(state);
 				}
@@ -4856,7 +4888,9 @@ export default function uws(options = {}) {
 			if (!state || state.closed || !(state.path || state.metrics) || useEnvironmentRunner) return;
 			state.legacyDirty ||= affectsLegacyHandler(viteServer, state, file);
 		},
-		async hotUpdate({ type, file }) {
+		// Synchronous on the legacy path, so the transaction mark below stays
+		// set when Vite's caller resumes and calls the update coordinator.
+		hotUpdate({ type, file }) {
 			const state = lifecycleState;
 			if (!state || state.closed) return;
 			if (!useEnvironmentRunner) {
@@ -4864,6 +4898,7 @@ export default function uws(options = {}) {
 				// but its updates never reach this state's update coordinator.
 				if (this.environment.name === 'client' && environmentStates.get(this.environment) === state) {
 					state.legacyUpdates++;
+					legacyTransaction.enterWith(state);
 					// The creation watchChange just discovered is already reloading.
 					const ownFile = state.createdHandler && samePath(file, state.path);
 					if (ownFile) state.createdHandler = false;
@@ -4877,26 +4912,7 @@ export default function uws(options = {}) {
 				return;
 			}
 			if (this.environment.name !== 'ssr') return;
-			if (handlerFailed && state.path) {
-				// Failed imports can lack a propagation boundary or dependency node.
-				this.environment.moduleGraph.invalidateAll();
-				this.environment.hot.send({ type: 'full-reload' });
-				return [];
-			}
-			if (type === 'update') return;
-			const discovered = state.path || (await state.discover())?.path;
-			if (state.closed || lifecycleState !== state) return;
-			if (!discovered || !samePath(file, discovered)) return;
-			const firstHandler = !state.path;
-			state.path = resolvedHandlerPath = discovered;
-			if (firstHandler) {
-				if (!state.active) platformEpoch.handlers = retiredHandlers;
-				void reloadHandlers(state);
-				return [];
-			}
-			this.environment.moduleGraph.invalidateAll();
-			this.environment.hot.send({ type: 'full-reload' });
-			return [];
+			return runnerHotUpdate(this.environment, state, type, file);
 		},
 		closeBundle() {
 			if (this.environment) return stopLifecycle(environmentStates.get(this.environment));

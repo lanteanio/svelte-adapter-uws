@@ -317,6 +317,9 @@ jobs:
       - name: Exercise SvelteKit 2 pending imports and lifecycle recovery
         working-directory: test/fixture
         run: npm run smoke:dev:lifecycle
+      - name: Keep a replaced server hot update from settling the current one
+        working-directory: test/fixture
+        run: npm run smoke:dev:coordinator
       - name: Exercise SvelteKit 2 development reloads on Vite 5
         run: node test/fixture/reload-smoke.mjs --fixture test/fixtures/svelte4
       - name: Exercise Vite 5 pending imports and lifecycle recovery
