@@ -25,8 +25,14 @@ after shutdown finishes or reaches its deadline.
 
 An edit that fails to load keeps the loaded handler serving the connections it
 accepted, while authentication and new upgrades answer 500 until a later save
-loads. Deleting the handler file retires it: its sockets close, shutdown runs,
-and subscription checks fail closed until the file exists again.
+loads. Deleting the handler file retires it: its sockets close and shutdown
+runs. The server then behaves exactly as a fresh start without that file would:
+with no configured handler, discovery runs again, so a renamed handler or
+another candidate takes over, and with none left upgrades get the default
+behaviour and subscription checks allow; a configured handler fails closed
+until its file exists again. Creating a candidate with higher precedence than
+the discovered one, as `src/hooks.ws.js` has over `src/hooks.ws.ts`, switches
+to it, as the build would.
 
 Each instance has its own platform. Built-in methods start fresh after normal
 replacement. Custom own properties that the retiring instance's init created

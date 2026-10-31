@@ -12,7 +12,7 @@ const scenarioIndex = process.argv.indexOf('--scenario');
 const scenario = scenarioIndex < 0 ? null : process.argv[scenarioIndex + 1];
 const kit3 = existsSync(resolve(fixture, 'src/socket.js'));
 const vite5 = JSON.parse(readFileSync(resolve(fixture, 'node_modules/vite/package.json'))).version.startsWith('5.');
-const scenarios = ['metrics-reload', 'close-before-shutdown', 'close-deadline', 'live-exports', 'finite-import', 'finite-import-rejection', ...(!vite5 ? ['unresolved-import'] : []), ...(!vite5 && !kit3 ? ['unresolved-dependency'] : []), 'direct-import', 'direct-import-rejection', 'dependency-import', 'dependency-import-rejection', 'pending-recreate', 'pending-restart', ...(!kit3 ? ['pending-handler-switch'] : []), 'async-restart', 'platform-subscription-owner', 'platform-reset-guard', 'platform-reset-generation', 'platform-reset-global', 'platform-cleanup', 'platform-persistent', 'platform-persistent-shutdown', 'platform-persistent-current', 'platform-persistent-fixed', 'platform-persistent-nonextensible', 'platform-constrained-delete', 'platform-constrained-readonly', 'platform-constrained-cleanup', 'platform-constrained-setter', 'platform-constrained-fixed-setter', 'platform-constrained-add-setter', 'platform-constrained-remove-setter', 'platform-constrained-sealed-noop', 'platform-proto-resource', 'platform-foreign', 'platform-foreign-active', 'platform-init-throw', 'platform-throw', 'platform-timeout', 'platform-init-timeout', 'hung-init-save', 'hung-init-close', 'hung-init-restart', 'hung-shutdown-save', 'hung-shutdown-close', 'hung-shutdown-restart', 'handler-recreated', 'handler-recreated-interleaved', 'configured-handler-created', 'dependency-syntax', 'dependency-created', 'dependency-transitive-created', ...(!kit3 ? ['handler-created'] : [])];
+const scenarios = ['metrics-reload', 'close-before-shutdown', 'close-deadline', 'live-exports', 'finite-import', 'finite-import-rejection', ...(!vite5 ? ['unresolved-import'] : []), ...(!vite5 && !kit3 ? ['unresolved-dependency'] : []), 'direct-import', 'direct-import-rejection', 'dependency-import', 'dependency-import-rejection', 'pending-recreate', 'pending-restart', ...(!kit3 ? ['pending-handler-switch'] : []), 'async-restart', 'platform-subscription-owner', 'platform-reset-guard', 'platform-reset-generation', 'platform-reset-global', 'platform-cleanup', 'platform-persistent', 'platform-persistent-shutdown', 'platform-persistent-current', 'platform-persistent-fixed', 'platform-persistent-nonextensible', 'platform-constrained-delete', 'platform-constrained-readonly', 'platform-constrained-cleanup', 'platform-constrained-setter', 'platform-constrained-fixed-setter', 'platform-constrained-add-setter', 'platform-constrained-remove-setter', 'platform-constrained-sealed-noop', 'platform-proto-resource', 'platform-foreign', 'platform-foreign-active', 'platform-init-throw', 'platform-throw', 'platform-timeout', 'platform-init-timeout', 'hung-init-save', 'hung-init-close', 'hung-init-restart', 'hung-shutdown-save', 'hung-shutdown-close', 'hung-shutdown-restart', 'handler-recreated', 'handler-recreated-interleaved', 'handler-renamed', 'handler-precedence', 'configured-handler-created', 'dependency-syntax', 'dependency-created', 'dependency-transitive-created', ...(!kit3 ? ['handler-created'] : [])];
 if (!scenario) {
 	for (const name of scenarios) {
 		const result = spawnSync(process.execPath, [fileURLToPath(import.meta.url), '--fixture', fixture, '--scenario', name], { stdio: 'inherit', timeout: name === 'platform-reset-generation' ? 100000 : 75000 });
@@ -28,6 +28,11 @@ if (!scenario) {
 async function run() {
 	process.chdir(fixture);
 	if (kit3) process.env.KIT3_MODULE_TOKEN = 'fixture-secret';
+	// The discovery scenarios run without a configured handler; the Kit 3
+	// fixture names one in its config, so they use the alternative config.
+	const discoveryScenario = scenario === 'handler-renamed' || scenario === 'handler-precedence';
+	if (kit3 && discoveryScenario) process.env.DRIVE_CASE_DISCOVER = '1';
+	const configFile = kit3 && discoveryScenario ? resolve(fixture, 'vite.drive-case.config.js') : undefined;
 	if (scenario === 'metrics-reload' && !kit3 && !vite5) process.env.FIXTURE_VARIANT = 'metrics';
 	const { createServer, version } = await import(pathToFileURL(resolve(fixture, 'node_modules/vite/dist/node/index.js')));
 	const { WebSocket } = await import(pathToFileURL(resolve(fixture, 'node_modules/ws/wrapper.mjs')));
@@ -44,7 +49,9 @@ async function run() {
 	const originalMetrics = existsSync(metricsFile) ? readFileSync(metricsFile) : null;
 	const kitConfig = resolve(fixture, 'svelte.config.js');
 	const originalKitConfig = existsSync(kitConfig) ? readFileSync(kitConfig) : null;
-	const created = [dependency, missing, alternate, route, hooks + '.next', dependency + '.next', config + '.next', route + '.next'];
+	const discoveredJs = resolve(fixture, 'src/hooks.ws.js');
+	const discoveredTs = resolve(fixture, 'src/hooks.ws.ts');
+	const created = [dependency, missing, alternate, route, hooks + '.next', dependency + '.next', config + '.next', route + '.next', discoveredTs, discoveredTs + '.next', ...(kit3 ? [discoveredJs, discoveredJs + '.next'] : [])];
 	for (const file of [...created, routeDir]) assert.equal(existsSync(file), false, file + ' must not exist');
 	const key = '__uwsLifecycleProof';
 	const probe = globalThis[key] = { events: [], active: new Set(), edits: 0, releases: [], diagnostics: [], resources: [] };
@@ -746,6 +753,7 @@ export function authenticate() { return Response.json(snapshot()); }
 			await new Promise((resolve, reject) => reservation.close(error => error ? reject(error) : resolve()));
 		}
 		server = await createServer({
+			...(configFile ? { configFile } : {}),
 			server: { host: '127.0.0.1', port: listenPort, strictPort: true },
 			plugins: [{ name: 'observe-lifecycle-proof', enforce: 'post',
 				handleHotUpdate() { probe.edits++; }, hotUpdate: { order: 'post', handler() { probe.edits++; } }
@@ -753,7 +761,7 @@ export function authenticate() { return Response.json(snapshot()); }
 		});
 		await server.listen();
 		// Without a handler file yet, the watched source directory is what reports its creation.
-		const watchedHooks = existsSync(hooks) ? basename(hooks) : null;
+		const watchedHooks = existsSync(hooks) && !discoveryScenario ? basename(hooks) : null;
 		await until(() => Object.entries(server.watcher.getWatched()).some(([directory, files]) => resolve(directory) === resolve(fixture, 'src') && (!watchedHooks || files.includes(watchedHooks))), 'Handler watcher registration');
 		await delay(150);
 		origin = 'http://127.0.0.1:' + server.httpServer.address().port;
@@ -773,6 +781,16 @@ export function authenticate() { return Response.json(snapshot()); }
 				if (body.type !== 'welcome') resolveResult({ ws, body });
 			});
 		}), 'WebSocket admission', 5000).finally(() => { if (ws.readyState !== WebSocket.OPEN) ws.terminate(); });
+	}
+	// A WebSocket the server accepts, without waiting for a handler's message.
+	function admitted() {
+		const ws = new WebSocket(origin.replace('http:', 'ws:') + '/ws', { headers: { Origin: origin } });
+		sockets.add(ws);
+		ws.on('error', () => {});
+		return bounded(new Promise((resolveResult, reject) => {
+			ws.once('unexpected-response', (_request, response) => { response.resume(); reject(new Error('WebSocket admission returned ' + response.statusCode)); });
+			ws.once('open', () => { ws.terminate(); resolveResult(true); });
+		}), 'WebSocket admission', 5000);
 	}
 	async function healthy(expected) {
 		const { ws, body } = await connect();
@@ -862,7 +880,35 @@ export function authenticate() { return Response.json(snapshot()); }
 			console.log('Lifecycle recovery passed on Vite ' + version + ': ' + scenario);
 			return;
 		}
+		if (discoveryScenario) {
+			if (kitNamesHandler) writeFileSync(kitConfig, originalKitConfig.toString().replace(kitHandler, 'websocket: {}'));
+			if (scenario === 'handler-renamed') {
+				writeFileSync(discoveredJs, handler('first'));
+				await start();
+				const first = await eventuallyHealthy('first');
+				// A rename reaches the watcher as a deletion and a creation.
+				renameSync(discoveredJs, discoveredTs);
+				const renamed = await until(async () => { const body = await healthy('first'); return body.owner !== first.owner && body; }, 'Renamed handler', 15000);
+				assert.ok(saw('shutdown:end', 'first'));
+				assert.deepEqual([...probe.active], [renamed.owner], 'Only the renamed handler may stay initialized');
+			} else {
+				if (existsSync(discoveredJs)) unlinkSync(discoveredJs);
+				writeFileSync(discoveredTs, handler('first'));
+				await start();
+				await eventuallyHealthy('first');
+				// A candidate with higher precedence takes over, as it would in the build.
+				await save(discoveredJs, handler('second'), false);
+				const second = await eventuallyHealthy('second');
+				assert.ok(existsSync(discoveredTs));
+				assert.deepEqual([...probe.active], [second.owner]);
+			}
+			console.log('Lifecycle recovery passed on Vite ' + version + ': ' + scenario);
+			return;
+		}
 		if (scenario.startsWith('handler-recreated')) {
+			// A discovered handler that is deleted leaves the server as a fresh
+			// start without one; a configured one fails closed until it returns.
+			const discovered = !kit3 && !kitNamesHandler;
 			// Interleaved, an unrelated route edit lands between the handler file
 			// event and Vite's own update for it.
 			const interleaved = scenario.endsWith('-interleaved');
@@ -877,10 +923,12 @@ export function authenticate() { return Response.json(snapshot()); }
 			await until(() => probe.events.some(event => event.name === 'shutdown:end' && event.owner === first.owner), 'Deleted handler shutdown');
 			// An update processed before the deletion reaches the SSR graph can
 			// still evaluate the cached source once; the deletion then retires it.
-			if (interleaved) await until(async () => probe.active.size === 0 && await globalThis.__uws_dev_platform.checkSubscribe(synthetic, 'deleted') === 'INTERNAL_ERROR', 'Deleted handler retirement');
-			assert.equal(await globalThis.__uws_dev_platform.checkSubscribe(synthetic, 'deleted'), 'INTERNAL_ERROR', 'A deleted handler must fail closed');
+			const deletedAnswer = discovered ? null : 'INTERNAL_ERROR';
+			if (interleaved) await until(async () => probe.active.size === 0 && await globalThis.__uws_dev_platform.checkSubscribe(synthetic, 'deleted') === deletedAnswer, 'Deleted handler retirement');
+			assert.equal(await globalThis.__uws_dev_platform.checkSubscribe(synthetic, 'deleted'), deletedAnswer, discovered ? 'A deleted discovered handler must leave checks as without a handler' : 'A deleted configured handler must fail closed');
 			assert.equal(probe.active.size, 0, 'No handler instance may stay initialized after its file is deleted');
-			await assert.rejects(connect(), /returned 500/);
+			if (discovered) await admitted();
+			else await assert.rejects(connect(), /returned 500/);
 			await save(hooks, handler('second'), false);
 			if (interleaved) touchRoute('created');
 			const second = await eventuallyHealthy('second');
@@ -909,6 +957,7 @@ export function authenticate() { return Response.json(snapshot()); }
 			await eventuallyHealthy('second');
 			unlinkSync(file);
 			await until(() => saw('shutdown:end', 'second') && probe.active.size === 0, 'Deleted handler shutdown');
+			await until(() => probe.diagnostics.some(message => message.includes('Create the configured handler file')), 'Missing configured handler advice');
 			assert.equal(await globalThis.__uws_dev_platform.checkSubscribe(synthetic, 'deleted'), 'INTERNAL_ERROR', 'A deleted handler must fail closed');
 			await assert.rejects(connect(), /returned 500/);
 			await save(file, handler('third'), false);

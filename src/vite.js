@@ -55,6 +55,8 @@ import { ADAPTER_ERROR_IDS, REQUEST_CLOSED_DETAIL, adapterConsoleLine, adapterEr
 // waits for it and can invalidate stale results once it settles.
 const legacyImports = new Set();
 const lifecycleTimeout = 30000;
+// The handler files auto-discovery looks for, in precedence order.
+const HANDLER_CANDIDATES = ['src/hooks.ws.js', 'src/hooks.ws.ts', 'src/hooks.ws.mjs'];
 // The lifecycle whose update count a Vite 6+ hot update transaction raised, set
 // from the synchronous client hook and read again in the environment update
 // coordinator the same transaction calls. A transaction the replaced server
@@ -2659,10 +2661,11 @@ export default function uws(options = {}) {
 				// A failed edit leaves the loaded handler serving the connections
 				// it accepted while new upgrades are refused. A deleted handler
 				// file retires it.
-				if (!state.active || (state.fileBacked && !existsSync(state.path))) await retireHandlers(state);
+				const missing = !!state.path && !existsSync(state.path);
+				if (!state.active || (state.fileBacked && missing)) await retireHandlers(state);
 				const phase = handlerEverLoaded ? 'reload' : 'load';
 				emitOperationalDiagnostic(viteHandlerFailureDiagnostic({
-					phase, source: state.from ?? state.path, ...viteDiagnosticEndpoint(state.server), error
+					phase, source: state.from ?? state.path, ...viteDiagnosticEndpoint(state.server), error, missing
 				}));
 				console.error(`[adapter-uws] handler ${phase} error detail:`, error);
 				if (error instanceof TypeError && /redefine property|read[- ]only|cannot delete property|only a getter/i.test(error.message)) {
@@ -2814,8 +2817,7 @@ export default function uws(options = {}) {
 			return { path: adapterPath, from: adapterOption.from ?? 'websocket.handler in SvelteKit config' };
 		}
 
-		const candidates = ['src/hooks.ws.js', 'src/hooks.ws.ts', 'src/hooks.ws.mjs'];
-		for (const candidate of candidates) {
+		for (const candidate of HANDLER_CANDIDATES) {
 			const full = path.resolve(root, candidate);
 			if (existsSync(full)) return { path: full, from: `auto-discovered ${candidate}` };
 		}
@@ -2863,6 +2865,7 @@ export default function uws(options = {}) {
 
 	// The SvelteKit 3 SSR environment's handling of a hot update.
 	async function runnerHotUpdate(environment, state, type, file) {
+		if (type !== 'update' && isHandlerCandidate(state, file) && await rediscoverHandler(state, false)) return [];
 		if (handlerFailed && state.path) {
 			// Failed imports can lack a propagation boundary or dependency node.
 			environment.moduleGraph.invalidateAll();
@@ -2883,6 +2886,51 @@ export default function uws(options = {}) {
 		environment.moduleGraph.invalidateAll();
 		environment.hot.send({ type: 'full-reload' });
 		return [];
+	}
+
+	// A file auto-discovery would consider, while no handler is configured.
+	function isHandlerCandidate(state, file) {
+		return state.discovery && state.candidates.some(candidate => samePath(file, candidate));
+	}
+
+	// Discovery after a candidate file appeared or went away, with the build's
+	// precedence: a renamed handler, or a higher-precedence one created beside
+	// it, takes over, and with none left the server runs as a fresh start
+	// without a handler would. Answers whether the handler changed.
+	async function rediscoverHandler(state, created) {
+		const found = await state.discover();
+		if (state.closed || lifecycleState !== state) return false;
+		const next = found?.path ?? null;
+		if (next && state.path && samePath(next, state.path) && existsSync(state.path)) return false;
+		if (!next && !state.path) return false;
+		state.path = resolvedHandlerPath = next;
+		state.from = found?.from;
+		state.fileBacked = false;
+		if (!next) {
+			retireToNoHandler(state);
+			return true;
+		}
+		if (!state.active) platformEpoch.handlers = retiredHandlers;
+		// Vite 6+ reports a creation to the client hotUpdate next; this reload covers it.
+		state.createdHandler = created && !state.vite5 && !useEnvironmentRunner;
+		void reloadHandlers(state);
+		return true;
+	}
+
+	// The handler file is gone and discovery found no other: retire it, and
+	// serve as a fresh start without a handler does.
+	function retireToNoHandler(state) {
+		advanceGeneration(state);
+		state.importPending = false;
+		const work = enqueueLifecycle(state, async () => {
+			await retireHandlers(state);
+			if (lifecycleState !== state || state.closed || state.path) return;
+			handlerFailed = false;
+			platformEpoch.handlers = {};
+		});
+		state.ready = work;
+		if (lifecycleState === state) setHandlerReady(work);
+		return work;
 	}
 
 	function affectsLegacyHandler(server, state, file) {
@@ -3381,6 +3429,10 @@ export default function uws(options = {}) {
 			state.path = resolvedHandlerPath = resolvedHandler?.path ?? null;
 			state.from = resolvedHandler?.from;
 			state.discover = () => discoverHandler(root, server.config, adapterOption, true);
+			// Without a configured handler the file is found by discovery, which
+			// runs again whenever one of its candidates appears or goes away.
+			state.discovery = !options.handler && !adapterOption.handler;
+			state.candidates = HANDLER_CANDIDATES.map(candidate => path.resolve(root, candidate));
 			// Without a handler file or option subscription checks allow, as in
 			// production without hooks; with one they deny until its instance is live.
 			platformEpoch.handlers = state.path ? retiredHandlers : {};
@@ -4876,18 +4928,11 @@ export default function uws(options = {}) {
 			const state = lifecycleState;
 			if (!state || state.closed || useEnvironmentRunner || !viteServer) return;
 			if (change?.event !== 'create' && change?.event !== 'delete') return;
-			if (!state.path) {
-				if (change.event !== 'create') return;
-				const discovered = (await state.discover())?.path;
-				if (state.closed || lifecycleState !== state) return;
-				if (!discovered || !samePath(id, discovered)) return;
-				state.path = resolvedHandlerPath = discovered;
-				if (!state.active) platformEpoch.handlers = retiredHandlers;
-				// Vite 6+ reports this creation to hotUpdate next; this reload covers it.
-				state.createdHandler = !state.vite5;
-				void reloadHandlers(state);
+			if (isHandlerCandidate(state, id)) {
+				await rediscoverHandler(state, change.event === 'create');
 				return;
 			}
+			if (!state.path) return;
 			// A handler that failed to load retries when any file appears: the
 			// import it was missing has no graph node to report an update for.
 			// Vite 6+ runs this retry through its update coordinator instead.

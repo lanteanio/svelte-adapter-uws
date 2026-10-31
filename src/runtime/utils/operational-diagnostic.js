@@ -143,7 +143,7 @@ export function listenFailureDiagnostic(host, port, error) {
 	};
 }
 
-export function viteHandlerFailureDiagnostic({ phase, source, host, port, error }) {
+export function viteHandlerFailureDiagnostic({ phase, source, host, port, error, missing = false }) {
 	if (phase !== 'load' && phase !== 'reload') throw new TypeError('Vite handler failure phase is invalid');
 	const initial = phase === 'load';
 	const definition = adapterErrorDefinition(initial ? ADAPTER_ERROR_IDS.VITE_LOAD : ADAPTER_ERROR_IDS.VITE_RELOAD);
@@ -152,9 +152,14 @@ export function viteHandlerFailureDiagnostic({ phase, source, host, port, error 
 		event: definition.event,
 		component: definition.component,
 		problem: adapterErrorProblem(definition.id, `${source ? ` (${source})` : ''} failed.`),
-		effect: definition.consequence,
+		// A configured handler file that does not exist has nothing to fix in it.
+		effect: missing
+			? 'WebSocket upgrades and authentication return HTTP 500 and subscription checks fail closed until the configured handler file exists.'
+			: definition.consequence,
 		recovery: definition.automaticRecovery,
-		action: definition.nextAction,
+		action: missing
+			? 'Create the configured handler file, or remove the handler option to run without one; a dev-server restart is not required.'
+			: definition.nextAction,
 		willRetry: true,
 		host,
 		port,
