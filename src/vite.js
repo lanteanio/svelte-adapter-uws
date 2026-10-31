@@ -101,13 +101,6 @@ function registrySize(value) {
 	return null;
 }
 
-// The keys a Vite 5 import of `ids` reaches in its server's module graph: the
-// ids themselves and the URL of every module recorded below them. With
-// `pendingSince`, the start of that import, only the modules Vite 5 may still
-// hold as pending: one whose evaluation started and has neither finished,
-// which freezes its namespace, nor failed, also after an invalidation cleared
-// it mid-evaluation. A settled module is no longer shared between servers,
-// also once invalidated.
 // When a Vite 5 node was invalidated while its evaluation was still running.
 // Invalidation clears the namespace and error either way; only this tells a
 // module Vite still holds pending from one that had finished.
@@ -127,6 +120,13 @@ function watchLegacyInvalidation(graph) {
 	};
 }
 
+// The keys a Vite 5 import of `ids` reaches in its server's module graph: the
+// ids themselves and the URL of every module recorded below them. With
+// `pendingSince`, the start of that import, only the modules Vite 5 may still
+// hold as pending: one whose evaluation started and has neither finished,
+// which freezes its namespace, nor failed, also after an invalidation cleared
+// it mid-evaluation. A settled module is no longer shared between servers,
+// also once invalidated.
 function legacyGraphUrls(server, ids, pendingSince = null) {
 	const graph = server?.moduleGraph;
 	const urls = new Set(ids);
