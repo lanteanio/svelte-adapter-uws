@@ -63,7 +63,7 @@ creating a missing import it names loads it too.
 On Windows one directory can be spelled with different letter case or 8.3
 short names, and Vite can resolve its root to a spelling SvelteKit does not use
 for its routes. The plugin discovers and imports the handler under the root
-SvelteKit uses in development and recognizes file events for the handler and
-its imports under any spelling, so the handler shares its
+SvelteKit uses, in development and in the build, and recognizes file events for
+the handler and its imports under any spelling, so the handler shares its
 modules with the routes. A handler configured outside the root keeps its
 configured path.

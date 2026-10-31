@@ -1271,7 +1271,7 @@ describe('development handler lifecycle', () => {
 		const handler = { init: vi.fn() };
 		const httpServer = createServer();
 		// Vite 8 resolves its own root; SvelteKit keeps the configured spelling.
-		const server = viteServer(httpServer, 2, async () => handler, path.join(root, 'resolved-elsewhere'));
+		const server = viteServer(httpServer, 2, async () => handler, root.toUpperCase());
 		const plugin = uws();
 		try {
 			plugin.config({ root });
@@ -1286,7 +1286,48 @@ describe('development handler lifecycle', () => {
 		}
 	});
 
+	it.runIf(process.platform === 'win32')('keeps development discovery under the Vite root when the configured root is another directory', async () => {
+		const root = mkdtempSync(path.join(tmpdir(), 'uws-config-root-'));
+		const other = mkdtempSync(path.join(tmpdir(), 'uws-other-root-'));
+		for (const dir of [root, other]) {
+			mkdirSync(path.join(dir, 'src'));
+			writeFileSync(path.join(dir, 'src', 'hooks.ws.js'), 'export {};');
+		}
+		const handler = { init: vi.fn() };
+		const httpServer = createServer();
+		const server = viteServer(httpServer, 2, async () => handler, root);
+		const plugin = uws();
+		try {
+			plugin.config({ root: other });
+			await plugin.configureServer(server);
+			await listen(httpServer);
+			await vi.waitFor(() => expect(handler.init).toHaveBeenCalledOnce());
+			expect(server.ssrLoadModule).toHaveBeenCalledExactlyOnceWith(viteId(path.join(root, 'src', 'hooks.ws.js')));
+		} finally {
+			await closeLifecycle(plugin, server);
+			await close(httpServer, []);
+			rmSync(root, { recursive: true, force: true });
+			rmSync(other, { recursive: true, force: true });
+		}
+	});
 
+	it.runIf(process.platform === 'win32')('builds the handler under the root SvelteKit uses', async () => {
+		const root = mkdtempSync(path.join(tmpdir(), 'uws-config-root-'));
+		mkdirSync(path.join(root, 'src'));
+		const file = path.join(root, 'src', 'hooks.ws.js');
+		writeFileSync(file, 'export {};');
+		const plugin = uws();
+		try {
+			plugin.config({ root });
+			// Vite 8 realpaths its root, which can change the letter case.
+			await plugin.configResolved({ root: root.toUpperCase(), command: 'build', build: { ssr: false }, environments: { ssr: {} } });
+			const emitFile = vi.fn();
+			plugin.buildStart.call({ emitFile, environment: { name: 'ssr' } });
+			expect(emitFile).toHaveBeenCalledWith({ type: 'chunk', id: file, fileName: 'ws-handler.js' });
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
 
 	it('discards a stale Kit 2 initial import after a reload', async () => {
 		const pending = deferred();

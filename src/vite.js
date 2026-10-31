@@ -2923,6 +2923,12 @@ export default function uws(options = {}) {
 	let ssrHandler = /** @type {{ path: string, from: string } | null} */ (null);
 	let ssrRoot = '';
 	let configRoot;
+	// The root handler discovery runs under. On Windows SvelteKit spells its
+	// routes from the configured root while Vite 8 realpaths its own, which can
+	// differ in letter case or 8.3 names; a handler spelled like the routes
+	// shares their modules. A configured root naming another directory is not
+	// taken over Vite's.
+	const discoveryRootFor = viteRoot => process.platform === 'win32' && configRoot && samePath(configRoot, viteRoot) ? configRoot : viteRoot;
 	// The adapter's `websocket.metrics` module, resolved for the SSR build. Kept
 	// beside ssrHandler because the two ride the same mechanism: emitted as a
 	// chunk of the app's own Rollup pass, so modules shared with routes dedupe
@@ -2970,7 +2976,7 @@ export default function uws(options = {}) {
 			// detect the legacy SSR build or the shared server environment.
 			// Kit 3 builds both environments from one resolved config.
 			if (resolved.build?.ssr || (resolved.command === 'build' && resolved.environments?.ssr)) {
-				ssrRoot = resolved.root || process.cwd();
+				ssrRoot = discoveryRootFor(resolved.root || process.cwd());
 				const adapterOption = await adapterHandlerOption(ssrRoot, resolved);
 				useAdapterPaths(adapterOption);
 				ssrHandler = await discoverHandler(ssrRoot, resolved, adapterOption);
@@ -3140,7 +3146,7 @@ export default function uws(options = {}) {
 			server.httpServer.once('close', () => {
 				stopLifecycle(state).catch(error => console.error('[adapter-uws] Retiring the WebSocket handler on server close failed:', error));
 			});
-			const root = state.discoveryRoot = (process.platform === 'win32' && configRoot) || server.config.root;
+			const root = state.discoveryRoot = discoveryRootFor(server.config.root);
 			const adapterOption = await adapterHandlerOption(root, server.config);
 			useAdapterPaths(adapterOption);
 

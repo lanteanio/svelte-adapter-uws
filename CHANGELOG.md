@@ -176,6 +176,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Development reads WebSocket hooks from the live module namespace, as production does, so a hook an `export let` reassigns after the module evaluates, for example in `init`, takes effect without another edit.
 - A failure restoring the development reload hooks while the dev server closes is logged, and the handler still shuts down, instead of escaping the server's close listener as an uncaught exception.
 - On SvelteKit 2 development, a WebSocket handler that failed to load because an import it names was missing loads once that file, or a file it in turn imports, is created, without another edit to the handler.
+- On Windows the build discovers the WebSocket handler under the root SvelteKit spells its routes from, as development does, so a handler found by discovery or named through `uws({ handler })` shares relative imports with the routes when Vite resolves its root to another letter case. A configured root that names another directory no longer replaces Vite's root for discovery in either.
 - Hashed client assets keep immutable cache headers when `kit.paths.base` is set; other client files retain revalidation.
 - Vite enforces authentication body limits while a hook is still running, with a bounded unread queue and a ten-second pause limit matching production.
 - Vite uses the adapter's WebSocket and authentication paths, applies body limits at the configured auth path, and rejects conflicting or unreadable configuration at startup.
