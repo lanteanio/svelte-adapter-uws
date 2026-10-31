@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
 	createOperationalDiagnostic,
@@ -23,9 +24,14 @@ function recordFromCalls(spy, event) {
 	return JSON.parse(line.slice(line.indexOf('{')));
 }
 
+const handlerFile = fileURLToPath(import.meta.url);
+
+// A Vite 5 shaped server: the plugin reloads once Vite broadcasts after an
+// update that reached the handler graph.
 function viteServer(ssrLoadModule) {
 	return {
-		httpServer: { on: vi.fn(), once: vi.fn() },
+		httpServer: { listening: true, on: vi.fn(), once: vi.fn() },
+		ws: { send: vi.fn() },
 		middlewares: { stack: [], use: vi.fn() },
 		ssrLoadModule,
 		config: {
@@ -43,7 +49,13 @@ function viteServer(ssrLoadModule) {
 	};
 }
 
-const settle = () => new Promise((resolve) => setImmediate(resolve));
+function hotUpdate(plugin, server) {
+	plugin.handleHotUpdate({ file: handlerFile });
+	server.ws.send({ type: 'full-reload' });
+}
+
+// Legacy imports start on a later millisecond than the invalidation.
+const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -121,7 +133,10 @@ describe('action-oriented operational diagnostics', () => {
 		const vite = readFileSync(new URL('../src/vite.js', import.meta.url), 'utf8');
 		expect(lifecycle).toContain('emitOperationalDiagnostic(listenFailureDiagnostic(host, port))');
 		expect(runtime).toContain('emitOperationalDiagnostic(listenFailureDiagnostic(host, portNum))');
-		expect(vite.match(/viteHandlerFailureDiagnostic\(\{/g)).toHaveLength(2);
+		// One failure site reports both phases, chosen by whether a handler has
+		// ever loaded; the behavioural cases below drive each phase.
+		expect(vite.match(/viteHandlerFailureDiagnostic\(\{/g)).toHaveLength(1);
+		expect(vite).toContain("const phase = handlerEverLoaded ? 'reload' : 'load';");
 		expect(vite).toContain('viteHandlerRecoveredDiagnostic({');
 	});
 
@@ -145,7 +160,7 @@ describe('action-oriented operational diagnostics', () => {
 		});
 		expect(failed.attributes.effect).toContain('WebSocket upgrades return HTTP 500');
 
-		plugin.handleHotUpdate({ server });
+		hotUpdate(plugin, server);
 		await settle();
 		const recovered = recordFromCalls(infoLog, 'vite.handler.recovered');
 		expect(recovered).toMatchObject({
@@ -176,14 +191,14 @@ describe('action-oriented operational diagnostics', () => {
 
 		// Recovery must fire init: it never ran at configureServer time, and
 		// the recovered event claims no operator action is required.
-		plugin.handleHotUpdate({ server });
+		hotUpdate(plugin, server);
 		await settle();
 		await settle();
 		expect(init).toHaveBeenCalledTimes(1);
 		recordFromCalls(infoLog, 'vite.handler.recovered');
 
 		// A later ordinary reload must NOT re-run a completed init.
-		plugin.handleHotUpdate({ server });
+		hotUpdate(plugin, server);
 		await settle();
 		await settle();
 		expect(init).toHaveBeenCalledTimes(1);
@@ -208,7 +223,7 @@ describe('action-oriented operational diagnostics', () => {
 
 		// First recovery attempt: init throws. That must be a LOUD reload
 		// failure with the raw detail line, and no recovered event.
-		plugin.handleHotUpdate({ server });
+		hotUpdate(plugin, server);
 		await settle();
 		await settle();
 		const failed = recordFromCalls(errorLog, 'vite.handler.reload-failed');
@@ -218,7 +233,7 @@ describe('action-oriented operational diagnostics', () => {
 
 		// Second attempt: the once-latch must NOT have burned on the throw -
 		// init runs again, completes, and only now recovery is reported.
-		plugin.handleHotUpdate({ server });
+		hotUpdate(plugin, server);
 		await settle();
 		await settle();
 		expect(init).toHaveBeenCalledTimes(2);
@@ -236,7 +251,7 @@ describe('action-oriented operational diagnostics', () => {
 		await plugin.configureServer(server);
 		await settle();
 		ssrLoadModule.mockRejectedValueOnce(Object.assign(new Error('reload broke'), { code: 'ERR_RELOAD' }));
-		plugin.handleHotUpdate({ server });
+		hotUpdate(plugin, server);
 		await settle();
 		const failed = recordFromCalls(errorLog, 'vite.handler.reload-failed');
 		expect(failed).toMatchObject({
@@ -246,6 +261,30 @@ describe('action-oriented operational diagnostics', () => {
 		expect(failed.attributes.effect).toContain('keep the previous handler');
 		expect(failed.attributes.action).toContain('save the handler');
 		expect(failed.attributes.problem).not.toContain(process.cwd());
+	});
+
+	it('reports recovery when a failed reload is followed by the handler it kept', async () => {
+		const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {});
+		const infoLog = vi.spyOn(console, 'info').mockImplementation(() => {});
+		vi.spyOn(console, 'log').mockImplementation(() => {});
+		const init = vi.fn();
+		const loaded = { init, message() {} };
+		const ssrLoadModule = vi.fn().mockResolvedValue(loaded);
+		const server = viteServer(ssrLoadModule);
+		const { default: uws } = await import('../src/vite.js');
+		const plugin = uws();
+
+		await plugin.configureServer(server);
+		await settle();
+		ssrLoadModule.mockRejectedValueOnce(Object.assign(new Error('reload broke'), { code: 'ERR_RELOAD' }));
+		hotUpdate(plugin, server);
+		await settle();
+		recordFromCalls(errorLog, 'vite.handler.reload-failed');
+		// The next import yields the module the failed reload left serving.
+		hotUpdate(plugin, server);
+		await settle();
+		expect(recordFromCalls(infoLog, 'vite.handler.recovered').attributes.effect).toContain('continue without a forced reconnect');
+		expect(init).toHaveBeenCalledOnce();
 	});
 
 	it('attributes every failure to the initial load until a handler has ever loaded', async () => {
@@ -267,7 +306,7 @@ describe('action-oriented operational diagnostics', () => {
 		// initial load. reload-failed would tell the operator a previously
 		// loaded handler keeps serving existing connections - connections that
 		// cannot exist, since every upgrade has answered HTTP 500 since boot.
-		plugin.handleHotUpdate({ server });
+		hotUpdate(plugin, server);
 		await settle();
 		const loadFailures = errorLog.mock.calls.flat().filter((value) =>
 			typeof value === 'string' && value.includes(' vite.handler.load-failed:'));
@@ -277,12 +316,12 @@ describe('action-oriented operational diagnostics', () => {
 			value === '[adapter-uws] handler load error detail:')).toHaveLength(2);
 
 		// Once a handler has loaded, the same failure becomes a reload failure.
-		plugin.handleHotUpdate({ server });
+		hotUpdate(plugin, server);
 		await settle();
 		await settle();
 		recordFromCalls(infoLog, 'vite.handler.recovered');
 		ssrLoadModule.mockRejectedValueOnce(Object.assign(new Error('reload broke'), { code: 'ERR_RELOAD' }));
-		plugin.handleHotUpdate({ server });
+		hotUpdate(plugin, server);
 		await settle();
 		recordFromCalls(errorLog, 'vite.handler.reload-failed');
 	});

@@ -1,0 +1,62 @@
+# Development lifecycle
+
+The Vite plugin loads WebSocket hooks through the same server module graph as
+HTTP routes. A replacement waits for the old instance's shutdown and the new
+instance's initialization before accepting authentication or WebSocket upgrades.
+On SvelteKit 3, route and page edits can replace that shared graph too; the
+handler is imported again after the SSR runner finishes the reload, so HTTP and
+WebSocket code keep sharing one module instance. Creating or deleting the
+handler file loads or retires the handler without a restart. Hooks are read from
+the module when it loads.
+
+Existing sockets close with code 1012, and frames a retiring socket still sends
+run no hooks. The new instance initializes after the old instance's shutdown
+finishes or reaches its deadline.
+
+An edit that fails to load keeps the loaded handler serving the connections it
+accepted, while authentication and new upgrades answer 500 until a later save
+loads. Deleting the handler file retires it: its sockets close, shutdown runs,
+and subscription checks fail closed until the file exists again.
+
+Each instance has its own platform. Built-in methods start fresh after normal
+replacement; custom own properties carry over with their descriptors. Release
+resources and delete their properties in shutdown. Properties assigned again by
+init must remain writable and configurable. The prototype is not copied. Use a
+WeakSet keyed by the platform to guard a wrapper installed once per instance;
+a flag in a retained module or custom property can skip the new built-ins.
+A restarted Vite configuration creates a new plugin with no copied properties.
+
+Use the platform passed to each hook or the current request platform. Timers and
+other retained work keep their old platform reference and must stop in shutdown.
+A socket is judged by the hooks of the instance that accepted it, also after it
+closes, as a production socket is judged by the only hooks there are; a closed
+socket receives nothing whatever a check answers. A retired platform's
+subscription checks deny every socket its instance did not accept, so they
+cannot authorize a new instance's sockets. Connection and authentication
+platforms retain their accepting owner; metrics getters retain that owner's
+registry. New requests and HTTP routes see the current registry from their
+shared module graph. Delivery and wire subscription policies installed during
+init are reset for the next instance.
+
+Development init and shutdown have thirty-second deadlines. A failed init still
+receives shutdown so it can release resources acquired before the failure. After
+a deadline, the replacement starts with fresh built-ins and no copied custom
+state. A late init completion receives cleanup against its abandoned platform;
+it cannot overwrite replacement properties through that old reference. The
+adapter cannot cancel application promises or external resource operations, so
+use I/O deadlines and keep each instance's resources separate. Writing through
+globalThis.__uws_dev_platform always reaches the current instance.
+
+On Vite 5, a superseded unfinished import blocks authentication and upgrades
+with 503 until it settles. The adapter then reloads current source and discards
+the stale result. An import that never settles requires fixing its module-scope
+initialization and restarting the process. A missing or failed configured
+handler fails closed; creating the file allows it to load without a restart.
+
+On Windows one directory can be spelled with different letter case or 8.3
+short names, and Vite can resolve its root to a spelling SvelteKit does not use
+for its routes. The plugin discovers and imports the handler under the root
+SvelteKit uses in development and recognizes file events for the handler and
+its imports under any spelling, so the handler shares its
+modules with the routes. A handler configured outside the root keeps its
+configured path.

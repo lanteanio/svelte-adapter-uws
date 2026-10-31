@@ -200,7 +200,8 @@ describe('application-message admission containment', () => {
 		// while a delivery authorization decision is pending. That deferral is
 		// not a dispatch sink, so it is pinned on its own and kept out of the
 		// sink count. The production platform lives in handler/platform.js.
-		const selfDeferral = /^\t\tpublishGame\(senderWs, topic, event, data, id\) \{\n\t\t\tif \(deliveryAuthorization\.deciding\) \{\n\t\t\t\tdeliveryAuthorization\.deferOperation\(\(\) => platform\.publishGame\(senderWs, topic, event, data, id\)\);\n/gm;
+		// Any indentation: the dev platform is built per handler instance.
+		const selfDeferral = /^(\t+)publishGame\(senderWs, topic, event, data, id\) \{\n\1\tif \(deliveryAuthorization\.deciding\) \{\n\1\t\tdeliveryAuthorization\.deferOperation\(\(\) => platform\.publishGame\(senderWs, topic, event, data, id\)\);\n/gm;
 		expect(occurrences(source, selfDeferral)).toBe(selfDeferrals);
 		expect(occurrences(source, /\.publishGame\(/g) - occurrences(source, selfDeferral)).toBe(1);
 		expect(occurrences(source, /await runAdmittedMessageHook\(/g)).toBe(hookBoundaries);

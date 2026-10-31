@@ -88,7 +88,9 @@ describe('adapter configuration fallback', () => {
 		expect(await connect(port, 'https://configured.example')).toEqual({
 			status: 101, message: { handler: 'configured', metrics: 'configured registry' }
 		});
-		expect(loaded).toEqual([metrics, handler]);
+		// Vite keys module files with forward slashes on Windows.
+		const viteId = (file) => process.platform === 'win32' ? file.replaceAll('\\', '/') : file;
+		expect(loaded).toEqual([viteId(metrics), viteId(handler)]);
 	});
 
 	it.each([null, false, true, 1, [], {}, () => 'APP_'])('rejects non-string envPrefix %#', envPrefix => {

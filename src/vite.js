@@ -5,7 +5,7 @@ import { isNativeError, isSet } from 'node:util/types';
 import { createUnaccountedSubscriptionRegistry, addLogicalSubscription, removeLogicalSubscription, accountClosedLogicalSubscriptions } from './runtime/utils/ws-symbols.js';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { existsSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { validateHeaderValue } from 'node:http';
 import { authRequestBody } from './vite-request-body.js';
@@ -46,6 +46,79 @@ import { emitOperationalDiagnostic, viteHandlerFailureDiagnostic, viteHandlerRec
 import { trace } from './runtime/tracing.js';
 import { emitOperationalEvent, diagnosticError } from './runtime/diagnostic.js';
 import { ADAPTER_ERROR_IDS, REQUEST_CLOSED_DETAIL, adapterConsoleLine, adapterErrorMessage } from './runtime/error-registry.js';
+
+// Vite 5 shares unfinished SSR imports across server instances. Keep only the
+// outstanding work so a replacement can invalidate stale results after it settles.
+const legacyImports = new Map();
+const lifecycleTimeout = 30000;
+const legacyImportMessage = 'Waiting for an earlier Vite 5 WebSocket handler import to finish. If it never settles, fix its module-scope initialization and restart the dev process.';
+// Subscription checks deny once a handler file is found or configured but no
+// handler instance is live, and for everything a retired instance owned.
+const retiredHandlers = Object.freeze({ subscribe: () => 'INTERNAL_ERROR' });
+// Vite keys module files with forward slashes on Windows. A handler import
+// that fails to resolve keeps the spelling it was given, so pass that form.
+const viteFile = file => process.platform === 'win32' ? file.replaceAll('\\', '/') : file;
+
+// On Windows one file can be spelled with any letter case and with 8.3 short
+// directory names, and the dev root, the watcher and Vite's resolver can each
+// pick a different spelling. The disk's own spelling; a deleted file keeps the
+// spelling of its directory.
+function diskSpelling(file) {
+	try { return realpathSync.native(file); } catch {}
+	try { return path.join(realpathSync.native(path.dirname(file)), path.basename(file)); } catch {}
+	return file;
+}
+
+// A test for paths naming `file`. The disk spellings are read only when the
+// base names already match, and the one of `file` only once.
+function pathMatcher(file) {
+	const target = path.resolve(file);
+	const base = path.basename(target).toLowerCase();
+	let disk;
+	return candidate => {
+		const other = path.resolve(candidate);
+		if (other === target) return true;
+		if (process.platform !== 'win32' || path.basename(other).toLowerCase() !== base) return false;
+		if (other.toLowerCase() === target.toLowerCase()) return true;
+		disk ??= diskSpelling(target).toLowerCase();
+		return diskSpelling(other).toLowerCase() === disk;
+	};
+}
+
+const samePath = (a, b) => pathMatcher(b)(a);
+
+// `file` spelled as `root` plus the disk's spelling below `rootDisk`, or null
+// for a file outside that root.
+function underRoot(root, rootDisk, file) {
+	const below = path.relative(rootDisk, diskSpelling(file));
+	if (!below || path.isAbsolute(below) || below === '..' || below.startsWith('..' + path.sep)) return null;
+	return path.join(root, below);
+}
+
+// The path the handler is imported with. On Windows it is the root as SvelteKit
+// spells it plus the disk's spelling below that root, so the handler's graph
+// node is the file the watcher reports and its imports resolve like the routes'.
+// A handler outside the root keeps its configured path.
+function handlerImport(state) {
+	if (process.platform !== 'win32' || !state.discoveryRoot) return state.path;
+	state.discoveryDisk ??= diskSpelling(state.discoveryRoot);
+	return underRoot(state.discoveryRoot, state.discoveryDisk, state.path) ?? state.path;
+}
+
+// The handler's graph nodes under every spelling it may be keyed by: the
+// configured one, the disk's, the one it is imported with, and Vite's own root
+// spelling, which keeps 8.3 short names until Vite's startup path probe ends.
+function handlerNodes(graph, state) {
+	if (!state.path) return new Set();
+	const keys = [state.path];
+	if (process.platform === 'win32') {
+		state.rootDisk ??= diskSpelling(state.root);
+		keys.push(diskSpelling(state.path), handlerImport(state), underRoot(state.root, state.rootDisk, state.path) ?? state.path);
+	}
+	const nodes = new Set();
+	for (const key of new Set(keys.map(viteFile))) for (const node of graph?.getModulesByFile(key) ?? []) nodes.add(node);
+	return nodes;
+}
 
 /**
  * Options the dev plugin honors, mirroring `UWSPluginOptions` in vite.d.ts.
@@ -460,8 +533,8 @@ export default function uws(options = {}) {
 	let SUBSCRIBE_AUTHZ_STRICT_V = options.authorizeWireSubscribe === 'strict';
 	// A plugin's side-effect hook does not count as the app taking over the topic
 	// decision, matching production. See WS_HOOK_SIDE_EFFECT_ONLY.
-	const hasUserSubscribeHookV = () =>
-		isAuthorizationHook(userHandlers.subscribe) || isAuthorizationHook(userHandlers.subscribeBatch);
+	const hasUserSubscribeHookV = (handlers = userHandlers) =>
+		isAuthorizationHook(handlers.subscribe) || isAuthorizationHook(handlers.subscribeBatch);
 	// Mirror production CSRF defense for the authenticate POST endpoint.
 	// Same opt-out shape as the production handler: pass
 	// `authPathRequireOrigin: false` to the dev plugin to accept native
@@ -531,6 +604,8 @@ export default function uws(options = {}) {
 
 	/** @type {{ upgrade?: Function, open?: Function, message?: Function, close?: Function, drain?: Function, subscribe?: Function, subscribeBatch?: Function, unsubscribe?: Function, resume?: Function, authenticate?: Function, attribution?: Function, egressTenantOf?: Function }} */
 	let userHandlers = {};
+	const subscriptionOwners = new WeakMap();
+	const platformOwners = new WeakMap();
 	let sendToAsyncWarnedV = false;
 
 	// Per-topic seq counter for the client-publish (`game`) lane. Dev skips
@@ -1223,150 +1298,170 @@ export default function uws(options = {}) {
 
 	/** @type {string | null} */
 	let processIdV = null;
-	const platform = {
-		authorizeDelivery(callback, options) { deliveryAuthorization.configure(callback, options); },
-		// The observer lane's deny-unwind (authorizeDerivedSubscribe) runs the
-		// app's unsubscribe hook through this slot - the shared primitive has
-		// no reference to this server's hook container. See
-		// WS_REVOKED_UNSUBSCRIBE.
-		[WS_REVOKED_UNSUBSCRIBE](ws, topic, ud) {
-			runUnsubscribeHook(userHandlers.unsubscribe, ws, topic, { platform: ud[WS_PLATFORM] });
-		},
-		publish,
-		publishBatched,
-		// Binary wire (publishWire/sendWire) is a production transport
-		// optimization. Dev mode delegates to the JSON publish/send: a
-		// binary-capable client receives JSON text frames, which its cursor
-		// store consumes identically (the binary path is transparent and
-		// optional). This mirrors dev's existing simpler-than-prod posture
-		// (dev also skips per-topic seq stamping). The full binary `0x03` path
-		// ships and is tested in production (src/runtime/handler.js) and the test
-		// server (testing.js). Sender exclusion behaves identically in dev
-		// because these lanes hand it to the delivery seam themselves - it is a
-		// wire-lane option, and `platform.publish` does not read it here any
-		// more than production's does.
-		publishWire(topic, event, data, _wire, options) {
-			return deliver(topic, event, data, options, (options && options.excludeWs) || null);
-		},
-		sendWire(ws, topic, event, data, _wire, options) {
-			if (deliveryAuthorization.deciding) {
-				const captured = { seq: options?.seq, compress: options?.compress };
-				resolveSendSeq(captured.seq);
-				deliveryAuthorization.deferOperation(() => platform.sendWire(ws, topic, event, data, _wire, captured));
-				return 0;
-			}
-			return send(ws, topic, event, data, options);
-		},
-		// The batched wire forms delegate to N per-entry JSON deliveries - the
-		// same degradation the production walk applies to a JSON-only
-		// connection, so dev observes byte-identical envelopes. Per-entry
-		// sender exclusion flows through publishWire's options.
-		publishWireBatch(topic, event, entries, _wire, options) {
-			// Same refusal as production and the harness, checked before the
-			// entries: dev routes every entry through the delivery seam with one
-			// shared options object, so a numeric seq would stamp them all
-			// identically here as well - and an empty dev batch must refuse what
-			// a full one refuses, or dev accepts a call production rejects.
-			// Field reads rather than a spread, as production reads them: an
-			// inherited or accessor-carried numeric seq must not slip a
-			// refusal here that production applies.
-			const opts = options == null
-				? options
-				: { seq: options.seq, relay: options.relay, compress: options.compress, excludeWs: options.excludeWs, jitterMs: options.jitterMs };
-			const onCommit = readBatchCommitHook(options);
-			assertBatchSequenceAuthority(opts);
-			// Refused before the gate, in production's order: an empty batch
-			// publishes nothing, so charging it a decision would let a bytes
-			// ceiling already at its limit emit a refusal production never
-			// emits, and would seat a ledger key for a topic nothing sent on.
-			if (!Array.isArray(entries) || entries.length === 0) return false;
-			if (deliveryAuthorization.deciding) {
-				const capturedEntries = entries.map((entry, i) => {
-					const data = entry.data;
-					const excludeWs = entry.excludeWs;
-					const seq = resolveEntrySeq(entry.seq, i);
-					if (typeof seq === 'number') assertBatchEntrySequenceAuthority(opts);
-					else if (seq === true) assertClusterSequenceAuthorityValues(true, opts?.relay);
-					return { data, excludeWs, seq };
-				});
-				const deferredOpts = onCommit === undefined ? opts : { ...opts, onCommit };
-				deliveryAuthorization.deferOperation(() => platform.publishWireBatch(topic, event, capturedEntries, _wire, deferredOpts));
-				return countEgressRecipientsV(topic, opts?.excludeWs) > 0;
-			}
-			// Same one-read rule as production: the first publish runs application
-			// toJSON, and every read for a later entry happens after it. Dev that
-			// re-read them would disagree with production about what was sent.
-			// Per-entry seqs are validated with production's predicate - dev must
-			// refuse the call production refuses - and then carried through to
-			// the delivery seam, which stamps no seq in dev (the documented dev
-			// posture; the seq protocol runs against createTestServer).
-			const count = Array.isArray(entries) ? entries.length : 0;
-			const datas = new Array(count);
-			const excludes = new Array(count);
-			let entrySeqs = null;
-			let sawExplicitEntrySeq = false;
-			for (let i = 0; i < count; i++) {
-				const entry = entries[i];
-				datas[i] = entry.data;
-				excludes[i] = entry.excludeWs;
-				// One table for the entry lane on every surface
-				// (resolveEntrySeq): explicit number/bigint, counter true,
-				// no-seq false/null, inherit undefined, refuse the rest. Dev
-				// stamps no seq either way; the table exists here so dev
-				// refuses exactly the call production refuses.
-				const resolved = resolveEntrySeq(entry.seq, i);
-				if (resolved !== undefined) {
-					if (typeof resolved === 'number') {
-						if (!sawExplicitEntrySeq) {
-							assertBatchEntrySequenceAuthority(opts);
-							sawExplicitEntrySeq = true;
-						}
-					} else if (resolved === true) {
-						// An entry drawing the per-worker counter takes the cluster's
-						// counter refusal up front, whole-batch-or-nothing - the same
-						// rule the shared options' counter form takes at the call gate.
-						assertClusterSequenceAuthorityValues(true, opts != null ? opts.relay : undefined);
-					}
-					if (entrySeqs === null) entrySeqs = new Array(count);
-					entrySeqs[i] = resolved;
+	// A socket is judged by the hooks of the instance that accepted it. Other
+	// sockets go through the receiver's platform epoch, which denies once its
+	// instance retires.
+	function subscriptionOwner(ws, receiver, fallback) {
+		const owner = subscriptionOwners.get(ws);
+		if (owner) return owner;
+		// Request code often derives its own object from a platform clone.
+		for (let target = receiver; target && typeof target === 'object'; target = Object.getPrototypeOf(target)) {
+			const epoch = platformOwners.get(target);
+			if (epoch) return epoch.handlers;
+		}
+		return fallback();
+	}
+
+	function createPlatformEpoch() {
+		const epoch = { handlers: retiredHandlers, platform: null, abandoned: false, metrics: null };
+		const getHandlers = () => epoch.handlers;
+		const platform = {
+			authorizeDelivery(callback, options) {
+				if (epoch !== platformEpoch || epoch.abandoned) throw new Error('The development handler platform has retired');
+				deliveryAuthorization.configure(callback, options);
+			},
+			// The observer lane's deny-unwind (authorizeDerivedSubscribe) runs the
+			// app's unsubscribe hook through this slot - the shared primitive has
+			// no reference to this server's hook container. See
+			// WS_REVOKED_UNSUBSCRIBE.
+			[WS_REVOKED_UNSUBSCRIBE](ws, topic, ud) {
+				runUnsubscribeHook(subscriptionOwner(ws, this, getHandlers).unsubscribe, ws, topic, { platform: ud[WS_PLATFORM] });
+			},
+			publish,
+			publishBatched,
+			// Binary wire (publishWire/sendWire) is a production transport
+			// optimization. Dev mode delegates to the JSON publish/send: a
+			// binary-capable client receives JSON text frames, which its cursor
+			// store consumes identically (the binary path is transparent and
+			// optional). This mirrors dev's existing simpler-than-prod posture
+			// (dev also skips per-topic seq stamping). The full binary `0x03` path
+			// ships and is tested in production (src/runtime/handler.js) and the test
+			// server (testing.js). Sender exclusion behaves identically in dev
+			// because these lanes hand it to the delivery seam themselves - it is a
+			// wire-lane option, and `platform.publish` does not read it here any
+			// more than production's does.
+			publishWire(topic, event, data, _wire, options) {
+				return deliver(topic, event, data, options, (options && options.excludeWs) || null);
+			},
+			sendWire(ws, topic, event, data, _wire, options) {
+				if (deliveryAuthorization.deciding) {
+					const captured = { seq: options?.seq, compress: options?.compress };
+					resolveSendSeq(captured.seq);
+					deliveryAuthorization.deferOperation(() => platform.sendWire(ws, topic, event, data, _wire, captured));
+					return 0;
 				}
-			}
-			// One admission for the whole batch, as production and the harness
-			// take it: delegating straight to publish() would let every entry
-			// decide for itself and deliver a prefix under a ceiling. Each
-			// delegated entry still charges - the ledger sees one logical
-			// publish per entry either way.
-			let admitOpts = opts;
-			if (egressAccountV.enabled) {
-				// Per resolved entry, as production: the call-level exclusion is
-				// each entry's default and its own overrides it, so the
-				// admission counts what delivery will actually perform - a
-				// one-shot discount would under-estimate where an entry
-				// overrides to a socket without the topic, the direction that
-				// admits past the ceiling.
-				const shared = opts != null && opts.excludeWs !== undefined && opts.excludeWs !== null
-					? opts.excludeWs : null;
-				let deliveries = 0;
+				return send(ws, topic, event, data, options);
+			},
+			// The batched wire forms delegate to N per-entry JSON deliveries - the
+			// same degradation the production walk applies to a JSON-only
+			// connection, so dev observes byte-identical envelopes. Per-entry
+			// sender exclusion flows through publishWire's options.
+			publishWireBatch(topic, event, entries, _wire, options) {
+				// Same refusal as production and the harness, checked before the
+				// entries: dev routes every entry through the delivery seam with one
+				// shared options object, so a numeric seq would stamp them all
+				// identically here as well - and an empty dev batch must refuse what
+				// a full one refuses, or dev accepts a call production rejects.
+				// Field reads rather than a spread, as production reads them: an
+				// inherited or accessor-carried numeric seq must not slip a
+				// refusal here that production applies.
+				const opts = options == null
+					? options
+					: { seq: options.seq, relay: options.relay, compress: options.compress, excludeWs: options.excludeWs, jitterMs: options.jitterMs };
+				const onCommit = readBatchCommitHook(options);
+				assertBatchSequenceAuthority(opts);
+				// Refused before the gate, in production's order: an empty batch
+				// publishes nothing, so charging it a decision would let a bytes
+				// ceiling already at its limit emit a refusal production never
+				// emits, and would seat a ledger key for a topic nothing sent on.
+				if (!Array.isArray(entries) || entries.length === 0) return false;
+				if (deliveryAuthorization.deciding) {
+					const capturedEntries = entries.map((entry, i) => {
+						const data = entry.data;
+						const excludeWs = entry.excludeWs;
+						const seq = resolveEntrySeq(entry.seq, i);
+						if (typeof seq === 'number') assertBatchEntrySequenceAuthority(opts);
+						else if (seq === true) assertClusterSequenceAuthorityValues(true, opts?.relay);
+						return { data, excludeWs, seq };
+					});
+					const deferredOpts = onCommit === undefined ? opts : { ...opts, onCommit };
+					deliveryAuthorization.deferOperation(() => platform.publishWireBatch(topic, event, capturedEntries, _wire, deferredOpts));
+					return countEgressRecipientsV(topic, opts?.excludeWs) > 0;
+				}
+				// Same one-read rule as production: the first publish runs application
+				// toJSON, and every read for a later entry happens after it. Dev that
+				// re-read them would disagree with production about what was sent.
+				// Per-entry seqs are validated with production's predicate - dev must
+				// refuse the call production refuses - and then carried through to
+				// the delivery seam, which stamps no seq in dev (the documented dev
+				// posture; the seq protocol runs against createTestServer).
+				const count = Array.isArray(entries) ? entries.length : 0;
+				const datas = new Array(count);
+				const excludes = new Array(count);
+				let entrySeqs = null;
+				let sawExplicitEntrySeq = false;
 				for (let i = 0; i < count; i++) {
-					deliveries += countEgressRecipientsV(topic, excludes[i] != null ? excludes[i] : shared);
+					const entry = entries[i];
+					datas[i] = entry.data;
+					excludes[i] = entry.excludeWs;
+					// One table for the entry lane on every surface
+					// (resolveEntrySeq): explicit number/bigint, counter true,
+					// no-seq false/null, inherit undefined, refuse the rest. Dev
+					// stamps no seq either way; the table exists here so dev
+					// refuses exactly the call production refuses.
+					const resolved = resolveEntrySeq(entry.seq, i);
+					if (resolved !== undefined) {
+						if (typeof resolved === 'number') {
+							if (!sawExplicitEntrySeq) {
+								assertBatchEntrySequenceAuthority(opts);
+								sawExplicitEntrySeq = true;
+							}
+						} else if (resolved === true) {
+							// An entry drawing the per-worker counter takes the cluster's
+							// counter refusal up front, whole-batch-or-nothing - the same
+							// rule the shared options' counter form takes at the call gate.
+							assertClusterSequenceAuthorityValues(true, opts != null ? opts.relay : undefined);
+						}
+						if (entrySeqs === null) entrySeqs = new Array(count);
+						entrySeqs[i] = resolved;
+					}
 				}
-				if (!egressAccountV.admit(topic, egressTenantForV(topic), count, deliveries)) return false;
-				admitOpts = markAdmitted({ ...(opts || {}) });
-			}
-			// Whole batch or nothing, as production: every entry serializes before
-			// the first is sent, so a value with no JSON form refuses the call.
-			const jsons = new Array(count);
-			for (let i = 0; i < count; i++) jsons[i] = envelopeData(datas[i]);
-			let ok = false;
-			// What was delivered, reported as production reports it: inside the
-			// delivery scope, before what a policy deferred runs.
-			let committed = 0;
-			let failed = false;
-			let failure;
-			// One scope for every entry, as production.
-			const fanout = deliveryAuthorization.begin();
-			try {
+				// One admission for the whole batch, as production and the harness
+				// take it: delegating straight to publish() would let every entry
+				// decide for itself and deliver a prefix under a ceiling. Each
+				// delegated entry still charges - the ledger sees one logical
+				// publish per entry either way.
+				let admitOpts = opts;
+				if (egressAccountV.enabled) {
+					// Per resolved entry, as production: the call-level exclusion is
+					// each entry's default and its own overrides it, so the
+					// admission counts what delivery will actually perform - a
+					// one-shot discount would under-estimate where an entry
+					// overrides to a socket without the topic, the direction that
+					// admits past the ceiling.
+					const shared = opts != null && opts.excludeWs !== undefined && opts.excludeWs !== null
+						? opts.excludeWs : null;
+					let deliveries = 0;
+					for (let i = 0; i < count; i++) {
+						deliveries += countEgressRecipientsV(topic, excludes[i] != null ? excludes[i] : shared);
+					}
+					if (!egressAccountV.admit(topic, egressTenantForV(topic), count, deliveries)) return false;
+					admitOpts = markAdmitted({ ...(opts || {}) });
+				}
+				// Whole batch or nothing, as production: every entry serializes before
+				// the first is sent, so a value with no JSON form refuses the call.
+				const jsons = new Array(count);
+				for (let i = 0; i < count; i++) jsons[i] = envelopeData(datas[i]);
+				let ok = false;
+				// What was delivered, reported as production reports it: inside the
+				// delivery scope, before what a policy deferred runs.
+				let committed = 0;
+				let failed = false;
+				let failure;
+				// One scope for every entry, as production.
+				const fanout = deliveryAuthorization.begin();
 				try {
+					try {
 					for (let i = 0; i < count; i++) {
 						const entrySeq = entrySeqs === null ? undefined : entrySeqs[i];
 						let per = admitOpts;
@@ -1377,599 +1472,655 @@ export default function uws(options = {}) {
 							if (excludes[i] != null) per.excludeWs = excludes[i];
 							if (entrySeq !== undefined) per.seq = entrySeq;
 						}
-						ok = deliver(topic, event, datas[i], per, (per && per.excludeWs) || null, jsons[i]) || ok;
-						committed = i + 1;
+							ok = deliver(topic, event, datas[i], per, (per && per.excludeWs) || null, jsons[i]) || ok;
+							committed = i + 1;
+							}
+					} catch (error) {
+						failed = true;
+						failure = error;
 					}
-				} catch (error) {
-					failed = true;
-					failure = error;
+					settleBatchCommits(onCommit, committed, datas, entrySeqs, failed, failure);
+				} finally {
+					deliveryAuthorization.finish(fanout);
 				}
-				settleBatchCommits(onCommit, committed, datas, entrySeqs, failed, failure);
-			} finally {
-				deliveryAuthorization.finish(fanout);
-			}
-			return ok;
-		},
-		sendWireBatch(ws, topic, event, entries, _wire) {
-			if (deliveryAuthorization.deciding) {
-				if (!Array.isArray(entries) || entries.length === 0) return 1;
-				const captured = entries.map((entry) => ({ data: entry.data }));
-				deliveryAuthorization.deferOperation(() => platform.sendWireBatch(ws, topic, event, captured, _wire));
-				return 0;
-			}
-			const count = entries.length;
-			const datas = new Array(count);
-			for (let i = 0; i < count; i++) datas[i] = entries[i].data;
-			let result = 1;
-			// One scope for every frame this call sends, as production.
-			const fanout = deliveryAuthorization.begin();
-			try {
-				for (let i = 0; i < count; i++) {
-					result = send(ws, topic, event, datas[i]);
+				return ok;
+			},
+			sendWireBatch(ws, topic, event, entries, _wire) {
+				if (deliveryAuthorization.deciding) {
+					if (!Array.isArray(entries) || entries.length === 0) return 1;
+					const captured = entries.map((entry) => ({ data: entry.data }));
+					deliveryAuthorization.deferOperation(() => platform.sendWireBatch(ws, topic, event, captured, _wire));
+					return 0;
 				}
-			} finally {
-				deliveryAuthorization.finish(fanout);
-			}
-			return result;
-		},
-		// The wire-codec registry feeds the production cross-worker relay's binary
-		// re-encode. Dev is single-process with no relay and delegates publishWire to
-		// JSON, so registration has nothing to drive: a no-op keeps the dev/prod
-		// surface in parity (see the contract above) without dead machinery.
-		registerWireCodec(_wire) {},
-		batch(messages) {
-			// Every message's options are snapshotted and its value vetted
-			// before the first publish, as production's batch does: a bad value
-			// on message k would otherwise throw from inside publish() with
-			// 0..k-1 already delivered, and an accessor answering the check
-			// with one value and the delivery with another would do the same.
-			const snapshots = snapshotBatchOptions(messages);
-			if (deliveryAuthorization.deciding) {
-				const captured = messages.map((message, i) => ({ topic: message.topic, event: message.event, data: message.data, options: snapshots[i] }));
-				deliveryAuthorization.deferOperation(() => platform.batch(captured));
-				return captured.map((message) => countEgressRecipientsV(message.topic, null) > 0);
-			}
-			const results = [];
-			const fanout = deliveryAuthorization.begin();
-			try {
-				for (let i = 0; i < messages.length; i++) {
-					const { topic, event, data } = messages[i];
-					// Each entry carries its own options, exactly as it does through
-					// production's batch and the harness's: this method is a loop over
-					// independent publishes, so an entry's `jitterMs` is as
-					// load-bearing here as it is when the caller publishes directly.
-					// Dropping it made a dev batch quietly deliver a different frame
-					// than the same call under `npm start`. Exclusion is not among
-					// them: production's batch snapshots seq, relay, compress and
-					// jitterMs, and no exclusion, so neither does this.
-					results.push(publish(topic, event, data, snapshots[i]));
+				const count = entries.length;
+				const datas = new Array(count);
+				for (let i = 0; i < count; i++) datas[i] = entries[i].data;
+				let result = 1;
+				// One scope for every frame this call sends, as production.
+				const fanout = deliveryAuthorization.begin();
+				try {
+					for (let i = 0; i < count; i++) {
+						result = send(ws, topic, event, datas[i]);
+					}
+				} finally {
+					deliveryAuthorization.finish(fanout);
 				}
-			} finally {
-				deliveryAuthorization.finish(fanout);
-			}
-			return results;
-		},
-		send,
-		sendTo,
-		sendCoalesced(ws, { key, topic, event, data }) {
-			// The production queue, drain rules and pressure wait over the ws
-			// library transport: a send that meets the delivery policy or the
-			// transport's buffer leaves only the newest value per key queued
-			// until the frame is written or the policy hands frames on.
-			// Names are validated before queueing, as production does.
-			const prefix = '{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":';
-			let pending = coalescedV.get(ws);
-			if (pending === undefined) {
-				pending = new CoalescedQueue();
-				coalescedV.set(ws, pending);
-			}
-			if (pending.size >= MAX_COALESCED_KEYS_PER_CONNECTION && !pending.has(key)) {
-				const oldest = pending.keys().next().value;
-				pending.delete(oldest);
-			}
-			const entry = { topic, event, data, prefix };
-			pending.set(key, entry);
-			if (pending.awaitingDrain !== true) flushCoalescedV(ws, entry, key);
-		},
-		relayCoalesced(topic, event, data, coalesceKey) {
-			// The dev server is one process: there is no sibling worker to relay
-			// to, so this validates the names as production does and returns false.
-			void data;
-			esc(topic);
-			esc(event);
-			if (coalesceKey != null) void ('' + coalesceKey);
-			return false;
-		},
-		adviseReconnect(options) {
-			// Dev-mode parity with the production platform: advise connected dev
-			// clients to reconnect on a jittered schedule, then (default) close them.
-			const windowMs = options && typeof options.windowMs === 'number' && options.windowMs > 0
-				? Math.floor(options.windowMs) : 0;
-			if (windowMs <= 0) return 0;
-			const afterMs = options && typeof options.afterMs === 'number' && options.afterMs > 0
-				? Math.floor(options.afterMs) : 0;
-			const doClose = !options || options.close !== false;
-			const filter = options && typeof options.filter === 'function' ? options.filter : null;
-			const frame = afterMs > 0
-				? '{"type":"reconnect","afterMs":' + afterMs + ',"windowMs":' + windowMs + '}'
-				: '{"type":"reconnect","windowMs":' + windowMs + '}';
-			let count = 0;
-			for (const [, wrapped] of wsWrappers) {
-				if (filter) {
-					const decision = filter(wrapped.getUserData());
-					if (decision && typeof decision.then === 'function') continue;
-					if (!decision) continue;
+				return result;
+			},
+			// The wire-codec registry feeds the production cross-worker relay's binary
+			// re-encode. Dev is single-process with no relay and delegates publishWire to
+			// JSON, so registration has nothing to drive: a no-op keeps the dev/prod
+			// surface in parity (see the contract above) without dead machinery.
+			registerWireCodec(_wire) {},
+			batch(messages) {
+				// Every message's options are snapshotted and its value vetted
+				// before the first publish, as production's batch does: a bad value
+				// on message k would otherwise throw from inside publish() with
+				// 0..k-1 already delivered, and an accessor answering the check
+				// with one value and the delivery with another would do the same.
+				const snapshots = snapshotBatchOptions(messages);
+				if (deliveryAuthorization.deciding) {
+					const captured = messages.map((message, i) => ({ topic: message.topic, event: message.event, data: message.data, options: snapshots[i] }));
+					deliveryAuthorization.deferOperation(() => platform.batch(captured));
+					return captured.map((message) => countEgressRecipientsV(message.topic, null) > 0);
 				}
-				const result = controlAuthorizedV(wrapped, frame);
-				if (result !== 2) bumpOutV(wrapped.getUserData(), frame);
-				if (doClose && typeof wrapped.end === 'function') { try { deliveryAuthorization.end(wrapped, 1001, 'Server draining'); } catch { /* already closed */ } }
-				count++;
-			}
-			return count;
-		},
-		request,
-		get connections() { return connections.size; },
-		// The dev server is one process.
-		get processId() {
-			if (processIdV === null) processIdV = randomUuid();
-			return processIdV;
-		},
-		// Explicit contexts remain available even without a tracing provider.
-		get traceContext() { return trace.current(); },
-		trace,
-		/**
-		 * Dev mirror of the production divergence-diagnostic lookup. Dev runs
-		 * a single process and records no divergence diagnostics, so every id
-		 * answers `undefined`, exactly as production answers an unknown or
-		 * expired id.
-		 * @param {string} _diagnosticId
-		 */
-		diagnostic(_diagnosticId) { return undefined; },
-		get pressure() {
-			// Zero-valued snapshot rather than null so downstream code that
-			// destructures `pressure.active` / `.reason` / `.topPublishers`
-			// does not crash on field access. No sampler, so publishRateFor never
-			// has a window to answer from.
-			return Object.defineProperty({
-				// Permanently null: dev runs no pressure sampler, so these zeros are
-				// placeholders and never become readings. An ops dashboard developed
-				// against dev therefore sees the same "not sampled yet" state it must
-				// handle in production before the first tick, instead of believing
-				// this worker measured 0 MB of resident memory.
-				sampledAt: null,
-				active: false,
-				subscriberRatio: 0,
-				publishRate: 0,
-				memoryMB: 0,
-				reason: 'NONE',
-				maxBufferedBytes: 0,
-				backpressuredConnections: 0,
-				droppedFrames: 0,
-				droppedBytes: 0,
-				// Shape parity only: dev ENFORCES the egress ceilings but reports
-				// inertly (no sampler window), so these zeros are placeholders
-				// exactly like every figure above them.
-				egress: { deliveries: 0, bytes: 0, refusedTopic: 0, refusedTenant: 0 },
-				topPublishers: []
-			}, 'publishRateFor', NO_SAMPLER_PUBLISH_RATE);
-		},
-		get protection() {
-			// Dev never engages upgrade admission control, so the protection
-			// posture is always inert. A constant `'normal'` mirrors the
-			// production getter's resolved value with no work.
-			return 'normal';
-		},
-		get metrics() {
-			// The app's own registry, loaded from the adapter's
-			// `websocket.metrics` through Vite's resolver - the same module the
-			// SSR build bundles, picked by the same `default` / `metrics` /
-			// `registry` rule. Null when the option is unset, which is exactly
-			// what production answers then.
-			//
-			// It used to be null unconditionally, on the reasoning that dev has
-			// no build step and therefore no registry. The path is a build-time
-			// OPTION, not a build-time artifact: dev already resolves the
-			// handler the same way, and an app that cannot reach its registry
-			// under `vite dev` cannot develop the scrape route that reads it.
-			return devMetricsRegistry;
-		},
-		/**
-		 * Mirrors the production `metricsSnapshot()`, including its shape when
-		 * there is nothing to report.
-		 *
-		 * Null when no `websocket.metrics` module is configured - production's
-		 * answer for the same case. With one configured, a real single-worker
-		 * document, merged from the adapter's mirror exactly as the
-		 * `createTestServer` harness does it.
-		 *
-		 * The snapshot covers the ADAPTER's own metrics and never an app's, on
-		 * every surface - the documented law, and one the merge enforces
-		 * structurally: `mergeSamples` renders only names the signal manifest
-		 * declares and drops every other sample, so no wrapping choice here
-		 * could put an app series into this document. The loaded registry is
-		 * still deliberately NOT wrapped with `mirrorRegistry`: the wrap exists
-		 * to mirror the ADAPTER's own registrations for cluster collection, dev
-		 * registers none (its ceilings enforce live and report through events
-		 * instead), and wrapping would spend a mirror write per app emit buying
-		 * nothing the merge could ever render. So the dev document is the valid
-		 * single-worker frame with no adapter series in it. A scrape route can
-		 * be developed against that; a null could only be handled around. An
-		 * app's own series live on `platform.metrics`, where the documented
-		 * route reads them.
-		 *
-		 * @returns {Promise<string | null>}
-		 */
-		metricsSnapshot() {
-			if (devMetricsRegistry == null) return Promise.resolve(null);
-			return Promise.resolve(mergeSamples(
-				[{ worker: 0, samples: readMetricMirror() }],
-				{ expected: 1, degraded: false }
-			));
-		},
-		onPressure(_cb) { return () => {}; },
-		onPublishRate(_cb) { return () => {}; },
-		async subscribe(ws, topic) {
-			// Server-side subscribe with the user's `hooks.ws.subscribe`
-			// authorization hook. Same contract as production: returns null
-			// on success, denial reason string on failure. Awaits the user
-			// hook so async hooks (the idiomatic style for hooks that touch
-			// a session store or DB) gate correctly.
-			if (!isValidWireTopic(topic, true)) return 'INVALID_TOPIC';
-			const ud = ws.getUserData();
-			const subs = ud?.[WS_SUBSCRIPTIONS];
-			if (!(subs instanceof Set)) return 'INVALID_TOPIC';
-			if (subs.has(topic) && !membershipUnconfirmed(ud, topic)) return null;
-			if (exceedsSubscriptionCap({ held: subs.has(topic), size: subs.size, max: MAX_SUBSCRIPTIONS_PER_CONNECTION })) return 'RATE_LIMITED';
-			// In-flight authorization is bounded before the hook await, the same
-			// bound production applies: pending attempts are live hook work the
-			// landed cap cannot see.
-			if (exceedsPendingSubscribeCap({ pending: pendingSubscribeTotal(ud), max: MAX_PENDING_SUBSCRIBES_PER_CONNECTION })) return 'RATE_LIMITED';
-			// Enrolled, like the wire lanes and like production: a server-side
-			// kick racing a server-side join must cancel it, not install the
-			// grant a moment after `unsubscribe` answered "nothing to revoke".
-			const tokenS = beginPendingSubscribe(ud, topic, subs.has(topic));
-			const denial = await runUserSubscribeGateV(ws, topic);
-			if (denial !== null) {
-				// The hook denied, but it may have installed tracked membership
-				// (a plugin join) before deciding, and a revocation may have tombstoned
-				// this attempt mid-await. Settling blindly here left that membership
-				// standing: the held branch below defers to a sibling attempt still in
-				// flight, so when that sibling's hook denies too, every attempt leaves
-				// through this exit and nothing remains to judge the membership.
-				if (settleDeniedSubscribe(ud, topic, tokenS, subs.has(topic)) === 'deny-unwind') {
-					unwindRevokedMembership(ws, topic);
-					runUnsubscribeHook(userHandlers.unsubscribe, ws, topic, { platform: ud[WS_PLATFORM] });
+				const results = [];
+				const fanout = deliveryAuthorization.begin();
+				try {
+					for (let i = 0; i < messages.length; i++) {
+						const { topic, event, data } = messages[i];
+						// Each entry carries its own options, exactly as it does through
+						// production's batch and the harness's: this method is a loop over
+						// independent publishes, so an entry's `jitterMs` is as
+						// load-bearing here as it is when the caller publishes directly.
+						// Dropping it made a dev batch quietly deliver a different frame
+						// than the same call under `npm start`. Exclusion is not among
+						// them: production's batch snapshots seq, relay, compress and
+						// jitterMs, and no exclusion, so neither does this.
+						results.push(publish(topic, event, data, snapshots[i]));
+					}
+				} finally {
+					deliveryAuthorization.finish(fanout);
 				}
-				return denial;
-			}
-			// Post-await re-check: a concurrent subscribe may have raced
-			// through and already added the topic during the gate await.
-			if (subs.has(topic)) {
-				// Held is not enough when this attempt was revoked mid-await and
-				// its own hook installed the membership (a plugin join): read the
-				// provenance, and unwind a grant no live authority backs.
-				const heldVerdict = settleHeldSubscribe(ud, topic, tokenS);
-				if (heldVerdict === 'ack') return null;
-				if (heldVerdict === 'deny-unwind') {
-					unwindRevokedMembership(ws, topic);
-					runUnsubscribeHook(userHandlers.unsubscribe, ws, topic, { platform: ud[WS_PLATFORM] });
+				return results;
+			},
+			send,
+			sendTo,
+			sendCoalesced(ws, { key, topic, event, data }) {
+				// The production queue, drain rules and pressure wait over the ws
+				// library transport: a send that meets the delivery policy or the
+				// transport's buffer leaves only the newest value per key queued
+				// until the frame is written or the policy hands frames on.
+				// Names are validated before queueing, as production does.
+				const prefix = '{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":';
+				let pending = coalescedV.get(ws);
+				if (pending === undefined) {
+					pending = new CoalescedQueue();
+					coalescedV.set(ws, pending);
 				}
-				return 'FORBIDDEN';
-			}
-			if (exceedsSubscriptionCap({ held: subs.has(topic), size: subs.size, max: MAX_SUBSCRIPTIONS_PER_CONNECTION })) { settlePendingSubscribe(ud, topic, tokenS); return 'RATE_LIMITED'; }
-			if (!settlePendingSubscribe(ud, topic, tokenS, true)) return 'FORBIDDEN';
-			// The socket can close during the hook await. As in production, that
-			// is a counted abort with the success-shaped null, not a rejection.
-			try { ws.subscribe(topic); } catch { closedWsAbortsV++; return null; }
-			addLogicalSubscription(subs, topic);
-			return null;
-		},
-		// `opts`, not `options`: the plugin-wide `options` is in scope here, and
-		// shadowing it invites a future config read from the caller's object.
-		async checkSubscribe(ws, topic, opts) {
-			// Pure gate: consult the user's hook chain without subscribing.
-			// Same precedence as production (subscribeBatch first, falls
-			// back to subscribe). No state mutation, no cap check.
-			// Observer-mode callers carry client-named snapshot topics, so their
-			// alphabet must match this dev server's wire boundary.
-			if (!isValidWireTopic(topic, opts && opts.requireGrant ? ALLOW_NON_ASCII_TOPICS_V : true)) {
-				return 'INVALID_TOPIC';
-			}
-			// `requireGrant` is the observer-lane mode - "may this connection see
-			// what it already holds?" - and it must not be the default, because the
-			// ordinary use of this method gates BEFORE a grant exists. Same shared
-			// predicate as the production runtime: without it, dev would hand out a
-			// roster that production denies, and the developer's own manual testing
-			// would show the permissive answer.
-			const requireGrant = Boolean(opts && opts.requireGrant);
-			let observerHasUserHook = false;
-			if (requireGrant) {
-				observerHasUserHook = hasUserSubscribeHookV();
-				let granted;
-				try { const ud = ws.getUserData(); granted = membershipUnconfirmed(ud, topic) ? null : ud[WS_SUBSCRIPTIONS]; }
-				catch { return 'FORBIDDEN'; }
-				if (deniesUngrantedObserve(SUBSCRIBE_AUTHZ_V, observerHasUserHook && !SUBSCRIBE_AUTHZ_STRICT_V, granted, topic)) {
+				if (pending.size >= MAX_COALESCED_KEYS_PER_CONNECTION && !pending.has(key)) {
+					const oldest = pending.keys().next().value;
+					pending.delete(oldest);
+				}
+				const entry = { topic, event, data, prefix };
+				pending.set(key, entry);
+				if (pending.awaitingDrain !== true) flushCoalescedV(ws, entry, key);
+			},
+			relayCoalesced(topic, event, data, coalesceKey) {
+				// The dev server is one process: there is no sibling worker to relay
+				// to, so this validates the names as production does and returns false.
+				void data;
+				esc(topic);
+				esc(event);
+				if (coalesceKey != null) void ('' + coalesceKey);
+				return false;
+			},
+			adviseReconnect(options) {
+				// Dev-mode parity with the production platform: advise connected dev
+				// clients to reconnect on a jittered schedule, then (default) close them.
+				const windowMs = options && typeof options.windowMs === 'number' && options.windowMs > 0
+					? Math.floor(options.windowMs) : 0;
+				if (windowMs <= 0) return 0;
+				const afterMs = options && typeof options.afterMs === 'number' && options.afterMs > 0
+					? Math.floor(options.afterMs) : 0;
+				const doClose = !options || options.close !== false;
+				const filter = options && typeof options.filter === 'function' ? options.filter : null;
+				const frame = afterMs > 0
+					? '{"type":"reconnect","afterMs":' + afterMs + ',"windowMs":' + windowMs + '}'
+					: '{"type":"reconnect","windowMs":' + windowMs + '}';
+				let count = 0;
+				for (const [, wrapped] of wsWrappers) {
+					if (filter) {
+						const decision = filter(wrapped.getUserData());
+						if (decision && typeof decision.then === 'function') continue;
+						if (!decision) continue;
+					}
+					const result = controlAuthorizedV(wrapped, frame);
+					if (result !== 2) bumpOutV(wrapped.getUserData(), frame);
+					if (doClose && typeof wrapped.end === 'function') { try { deliveryAuthorization.end(wrapped, 1001, 'Server draining'); } catch { /* already closed */ } }
+					count++;
+				}
+				return count;
+			},
+			request,
+			get connections() { return connections.size; },
+			// The dev server is one process.
+			get processId() {
+				if (processIdV === null) processIdV = randomUuid();
+				return processIdV;
+			},
+			// Explicit contexts remain available even without a tracing provider.
+			get traceContext() { return trace.current(); },
+			trace,
+			/**
+			 * Dev mirror of the production divergence-diagnostic lookup. Dev runs
+			 * a single process and records no divergence diagnostics, so every id
+			 * answers `undefined`, exactly as production answers an unknown or
+			 * expired id.
+			 * @param {string} _diagnosticId
+			 */
+			diagnostic(_diagnosticId) { return undefined; },
+			get pressure() {
+				// Zero-valued snapshot rather than null so downstream code that
+				// destructures `pressure.active` / `.reason` / `.topPublishers`
+				// does not crash on field access. No sampler, so publishRateFor never
+				// has a window to answer from.
+				return Object.defineProperty({
+					// Permanently null: dev runs no pressure sampler, so these zeros are
+					// placeholders and never become readings. An ops dashboard developed
+					// against dev therefore sees the same "not sampled yet" state it must
+					// handle in production before the first tick, instead of believing
+					// this worker measured 0 MB of resident memory.
+					sampledAt: null,
+					active: false,
+					subscriberRatio: 0,
+					publishRate: 0,
+					memoryMB: 0,
+					reason: 'NONE',
+					maxBufferedBytes: 0,
+					backpressuredConnections: 0,
+					droppedFrames: 0,
+					droppedBytes: 0,
+					// Shape parity only: dev ENFORCES the egress ceilings but reports
+					// inertly (no sampler window), so these zeros are placeholders
+					// exactly like every figure above them.
+					egress: { deliveries: 0, bytes: 0, refusedTopic: 0, refusedTenant: 0 },
+					topPublishers: []
+				}, 'publishRateFor', NO_SAMPLER_PUBLISH_RATE);
+			},
+			get protection() {
+				// Dev never engages upgrade admission control, so the protection
+				// posture is always inert. A constant `'normal'` mirrors the
+				// production getter's resolved value with no work.
+				return 'normal';
+			},
+			get metrics() {
+				// The app's own registry, loaded from the adapter's
+				// `websocket.metrics` through Vite's resolver - the same module the
+				// SSR build bundles, picked by the same `default` / `metrics` /
+				// `registry` rule. Null when the option is unset, which is exactly
+				// what production answers then.
+				//
+				// It used to be null unconditionally, on the reasoning that dev has
+				// no build step and therefore no registry. The path is a build-time
+				// OPTION, not a build-time artifact: dev already resolves the
+				// handler the same way, and an app that cannot reach its registry
+				// under `vite dev` cannot develop the scrape route that reads it.
+				return epoch.metrics;
+			},
+			/**
+			 * Mirrors the production `metricsSnapshot()`, including its shape when
+			 * there is nothing to report.
+			 *
+			 * Null when no `websocket.metrics` module is configured - production's
+			 * answer for the same case. With one configured, a real single-worker
+			 * document, merged from the adapter's mirror exactly as the
+			 * `createTestServer` harness does it.
+			 *
+			 * The snapshot covers the ADAPTER's own metrics and never an app's, on
+			 * every surface - the documented law, and one the merge enforces
+			 * structurally: `mergeSamples` renders only names the signal manifest
+			 * declares and drops every other sample, so no wrapping choice here
+			 * could put an app series into this document. The loaded registry is
+			 * still deliberately NOT wrapped with `mirrorRegistry`: the wrap exists
+			 * to mirror the ADAPTER's own registrations for cluster collection, dev
+			 * registers none (its ceilings enforce live and report through events
+			 * instead), and wrapping would spend a mirror write per app emit buying
+			 * nothing the merge could ever render. So the dev document is the valid
+			 * single-worker frame with no adapter series in it. A scrape route can
+			 * be developed against that; a null could only be handled around. An
+			 * app's own series live on `platform.metrics`, where the documented
+			 * route reads them.
+			 *
+			 * @returns {Promise<string | null>}
+			 */
+			metricsSnapshot() {
+				if (epoch.metrics == null) return Promise.resolve(null);
+				return Promise.resolve(mergeSamples(
+					[{ worker: 0, samples: readMetricMirror() }],
+					{ expected: 1, degraded: false }
+				));
+			},
+			onPressure(_cb) { return () => {}; },
+			onPublishRate(_cb) { return () => {}; },
+			async subscribe(ws, topic) {
+				const handlers = subscriptionOwner(ws, this, getHandlers);
+				// Server-side subscribe with the user's `hooks.ws.subscribe`
+				// authorization hook. Same contract as production: returns null
+				// on success, denial reason string on failure. Awaits the user
+				// hook so async hooks (the idiomatic style for hooks that touch
+				// a session store or DB) gate correctly.
+				if (!isValidWireTopic(topic, true)) return 'INVALID_TOPIC';
+				const ud = ws.getUserData();
+				const subs = ud?.[WS_SUBSCRIPTIONS];
+				if (!(subs instanceof Set)) return 'INVALID_TOPIC';
+				if (subs.has(topic) && !membershipUnconfirmed(ud, topic)) return null;
+				if (exceedsSubscriptionCap({ held: subs.has(topic), size: subs.size, max: MAX_SUBSCRIPTIONS_PER_CONNECTION })) return 'RATE_LIMITED';
+				// In-flight authorization is bounded before the hook await, the same
+				// bound production applies: pending attempts are live hook work the
+				// landed cap cannot see.
+				if (exceedsPendingSubscribeCap({ pending: pendingSubscribeTotal(ud), max: MAX_PENDING_SUBSCRIBES_PER_CONNECTION })) return 'RATE_LIMITED';
+				// Enrolled, like the wire lanes and like production: a server-side
+				// kick racing a server-side join must cancel it, not install the
+				// grant a moment after `unsubscribe` answered "nothing to revoke".
+				const tokenS = beginPendingSubscribe(ud, topic, subs.has(topic));
+				const denial = await runUserSubscribeGateV(ws, topic, handlers);
+				if (denial !== null) {
+					// The hook denied, but it may have installed tracked membership
+					// (a plugin join) before deciding, and a revocation may have tombstoned
+					// this attempt mid-await. Settling blindly here left that membership
+					// standing: the held branch below defers to a sibling attempt still in
+					// flight, so when that sibling's hook denies too, every attempt leaves
+					// through this exit and nothing remains to judge the membership.
+					if (settleDeniedSubscribe(ud, topic, tokenS, subs.has(topic)) === 'deny-unwind') {
+						unwindRevokedMembership(ws, topic);
+						runUnsubscribeHook(subscriptionOwner(ws, this, getHandlers).unsubscribe, ws, topic, { platform: ud[WS_PLATFORM] });
+					}
+					return denial;
+				}
+				// Post-await re-check: a concurrent subscribe may have raced
+				// through and already added the topic during the gate await.
+				if (subs.has(topic)) {
+					// Held is not enough when this attempt was revoked mid-await and
+					// its own hook installed the membership (a plugin join): read the
+					// provenance, and unwind a grant no live authority backs.
+					const heldVerdict = settleHeldSubscribe(ud, topic, tokenS);
+					if (heldVerdict === 'ack') return null;
+					if (heldVerdict === 'deny-unwind') {
+						unwindRevokedMembership(ws, topic);
+						runUnsubscribeHook(subscriptionOwner(ws, this, getHandlers).unsubscribe, ws, topic, { platform: ud[WS_PLATFORM] });
+					}
 					return 'FORBIDDEN';
 				}
-			}
-			const denial = await runUserSubscribeGateV(ws, topic);
-			if (denial !== null) return denial;
-			if (requireGrant) {
-				// Re-read after the async hook: a grant revoked inside that await must
-				// not produce an allow answer after it is gone.
-				let granted;
-				try { const ud = ws.getUserData(); granted = membershipUnconfirmed(ud, topic) ? null : ud[WS_SUBSCRIPTIONS]; }
-				catch { return 'FORBIDDEN'; }
-				if (deniesUngrantedObserve(SUBSCRIBE_AUTHZ_V, observerHasUserHook && !SUBSCRIBE_AUTHZ_STRICT_V, granted, topic)) {
-					return 'FORBIDDEN';
+				if (exceedsSubscriptionCap({ held: subs.has(topic), size: subs.size, max: MAX_SUBSCRIPTIONS_PER_CONNECTION })) { settlePendingSubscribe(ud, topic, tokenS); return 'RATE_LIMITED'; }
+				if (!settlePendingSubscribe(ud, topic, tokenS, true)) return 'FORBIDDEN';
+				// The socket can close during the hook await. As in production, that
+				// is a counted abort with the success-shaped null, not a rejection.
+				try { ws.subscribe(topic); } catch { closedWsAbortsV++; return null; }
+				addLogicalSubscription(subs, topic);
+				return null;
+			},
+			// `opts`, not `options`: the plugin-wide `options` is in scope here, and
+			// shadowing it invites a future config read from the caller's object.
+			async checkSubscribe(ws, topic, opts) {
+				const handlers = subscriptionOwner(ws, this, getHandlers);
+				// Pure gate: consult the user's hook chain without subscribing.
+				// Same precedence as production (subscribeBatch first, falls
+				// back to subscribe). No state mutation, no cap check.
+				// Observer-mode callers carry client-named snapshot topics, so their
+				// alphabet must match this dev server's wire boundary.
+				if (!isValidWireTopic(topic, opts && opts.requireGrant ? ALLOW_NON_ASCII_TOPICS_V : true)) {
+					return 'INVALID_TOPIC';
 				}
-			}
-			return null;
-		},
-		authorizeWireSubscribe(mode = 'legacy') {
-			// Mirror production: arm wire-subscribe authorization at runtime.
-			if (mode !== 'legacy' && mode !== 'strict') {
-				throw new TypeError("authorizeWireSubscribe mode must be 'legacy' or 'strict'");
-			}
-			SUBSCRIBE_AUTHZ_V = true;
-			if (mode === 'strict') SUBSCRIBE_AUTHZ_STRICT_V = true;
-			return SUBSCRIBE_AUTHZ_STRICT_V ? 'strict' : 'legacy';
-		},
-		unsubscribe(ws, topic) {
-			const ud = ws.getUserData();
-			const subs = ud?.[WS_SUBSCRIPTIONS];
-			// BEFORE the membership early-return, as production
-			// (handler/platform.js) and the in-process server (testing.js) both
-			// do. Revoking a topic must release its taps and its write grant
-			// whether or not the PRIMARY membership is still present, and an
-			// observer socket holds only the derived tap: `cursor.snapshot` and
-			// `presence.sync` subscribe `__cursor:{topic}` / `__presence:{topic}`
-			// and never the base topic. Placed after the return, both statements
-			// were inert in precisely the shape they were written for - the
-			// revoke answered `false` and changed nothing.
-			//
-			// Revoking read access revokes WRITE access with it. The client-driven
-			// `game` lane carries no topic and publishes to whatever binding the
-			// connection holds, so a revoke that took the subscription away but
-			// left the binding standing meant a kicked client kept publishing into
-			// the room - silently, to everyone still in it.
-			// Cancel any subscribe still parked in its authorization hook, exactly
-			// as production and the in-process server do. Without this the revoke
-			// returned, the parked subscribe landed afterwards, and the socket was
-			// left subscribed to a topic it had just been removed from.
-			const cancelledPendingV = ud ? tombstonePendingSubscribe(ud, topic) : false;
-			if (ud && ud[WS_PUBLISH_GRANT] === topic) ud[WS_PUBLISH_GRANT] = undefined;
-			// And the observer taps: without this a revoked client kept receiving
-			// the roster and every peer's cursor position, and for cursor kept
-			// PUBLISHING, because that lane authorizes an outgoing frame by asking
-			// whether the socket still holds the tap.
-			releaseDerivedSubscriptions(ws, topic);
-			// Cancelling an in-flight subscribe IS a removal, so it answers
-			// truthfully even when no established membership was present - the
-			// same contract production reports.
-			if (!(subs instanceof Set) || !subs.has(topic)) return cancelledPendingV;
-			ws.unsubscribe(topic);
-			removeLogicalSubscription(subs, topic);
-			runUnsubscribeHook(userHandlers.unsubscribe, ws, topic, { platform: ud[WS_PLATFORM] });
-			return true;
-		},
-		// Client-publish authorization (the `game` lane), mirroring the
-		// production platform. A connection is bound to exactly one topic it may
-		// publish to via a topicless `game` frame; the wire handler derives the
-		// topic from this binding, so a client can never publish to a room it was
-		// not granted. Dev's `ws.getUserData()` never throws (Node ws, not uWS),
-		// so there is no closed-socket abort path here.
-		grantPublish(ws, topic) {
-			if (!isValidWireTopic(topic, true)) return false;
-			const ud = ws.getUserData();
-			if (!ud) return false;
-			ud[WS_PUBLISH_GRANT] = topic;
-			return true;
-		},
-		revokePublish(ws) {
-			const ud = ws.getUserData();
-			if (!ud || ud[WS_PUBLISH_GRANT] === undefined) return false;
-			ud[WS_PUBLISH_GRANT] = undefined;
-			return true;
-		},
-		publishGrant(ws) {
-			const ud = ws.getUserData();
-			return ud?.[WS_PUBLISH_GRANT] ?? null;
-		},
-		publishGame(senderWs, topic, event, data, id) {
-			if (deliveryAuthorization.deciding) {
-				deliveryAuthorization.deferOperation(() => platform.publishGame(senderWs, topic, event, data, id));
-				return { seq: null, delivered: 0 };
-			}
-			// Stamp the per-room game seq and fan the game envelope out to the
-			// topic's local subscribers EXCLUDING the sender (echo suppression),
-			// echoing the sender's client id. Sender match handles both a raw
-			// socket (the wire handler passes the connection socket) and its
-			// wrapper (server-side app code), as the wire lanes' exclusion does.
-			// Dev-live egress: the sender's frozen attribution is the tenant,
-			// as production; a refusal stamps and delivers nothing.
-			let egressRecipients = 0;
-			let egressTenant = null;
-			if (egressAccountV.enabled) {
+				// `requireGrant` is the observer-lane mode - "may this connection see
+				// what it already holds?" - and it must not be the default, because the
+				// ordinary use of this method gates BEFORE a grant exists. Same shared
+				// predicate as the production runtime: without it, dev would hand out a
+				// roster that production denies, and the developer's own manual testing
+				// would show the permissive answer.
+				const requireGrant = Boolean(opts && opts.requireGrant);
+				let observerHasUserHook = false;
+				if (requireGrant) {
+					observerHasUserHook = hasUserSubscribeHookV(handlers);
+					let granted;
+					try { const ud = ws.getUserData(); granted = membershipUnconfirmed(ud, topic) ? null : ud[WS_SUBSCRIPTIONS]; }
+					catch { return 'FORBIDDEN'; }
+					if (deniesUngrantedObserve(SUBSCRIBE_AUTHZ_V, observerHasUserHook && !SUBSCRIBE_AUTHZ_STRICT_V, granted, topic)) {
+						return 'FORBIDDEN';
+					}
+				}
+				const denial = await runUserSubscribeGateV(ws, topic, handlers);
+				if (denial !== null) return denial;
+				if (requireGrant) {
+					// Re-read after the async hook: a grant revoked inside that await must
+					// not produce an allow answer after it is gone.
+					let granted;
+					try { const ud = ws.getUserData(); granted = membershipUnconfirmed(ud, topic) ? null : ud[WS_SUBSCRIPTIONS]; }
+					catch { return 'FORBIDDEN'; }
+					if (deniesUngrantedObserve(SUBSCRIBE_AUTHZ_V, observerHasUserHook && !SUBSCRIBE_AUTHZ_STRICT_V, granted, topic)) {
+						return 'FORBIDDEN';
+					}
+				}
+				return null;
+			},
+			authorizeWireSubscribe(mode = 'legacy') {
+				if (epoch !== platformEpoch || epoch.abandoned) throw new Error('The development handler platform has retired');
+				// Mirror production: arm wire-subscribe authorization at runtime.
+				if (mode !== 'legacy' && mode !== 'strict') {
+					throw new TypeError("authorizeWireSubscribe mode must be 'legacy' or 'strict'");
+				}
+				SUBSCRIBE_AUTHZ_V = true;
+				if (mode === 'strict') SUBSCRIBE_AUTHZ_STRICT_V = true;
+				return SUBSCRIBE_AUTHZ_STRICT_V ? 'strict' : 'legacy';
+			},
+			unsubscribe(ws, topic) {
+				const ud = ws.getUserData();
+				const subs = ud?.[WS_SUBSCRIPTIONS];
+				// BEFORE the membership early-return, as production
+				// (handler/platform.js) and the in-process server (testing.js) both
+				// do. Revoking a topic must release its taps and its write grant
+				// whether or not the PRIMARY membership is still present, and an
+				// observer socket holds only the derived tap: `cursor.snapshot` and
+				// `presence.sync` subscribe `__cursor:{topic}` / `__presence:{topic}`
+				// and never the base topic. Placed after the return, both statements
+				// were inert in precisely the shape they were written for - the
+				// revoke answered `false` and changed nothing.
+				//
+				// Revoking read access revokes WRITE access with it. The client-driven
+				// `game` lane carries no topic and publishes to whatever binding the
+				// connection holds, so a revoke that took the subscription away but
+				// left the binding standing meant a kicked client kept publishing into
+				// the room - silently, to everyone still in it.
+				// Cancel any subscribe still parked in its authorization hook, exactly
+				// as production and the in-process server do. Without this the revoke
+				// returned, the parked subscribe landed afterwards, and the socket was
+				// left subscribed to a topic it had just been removed from.
+				const cancelledPendingV = ud ? tombstonePendingSubscribe(ud, topic) : false;
+				if (ud && ud[WS_PUBLISH_GRANT] === topic) ud[WS_PUBLISH_GRANT] = undefined;
+				// And the observer taps: without this a revoked client kept receiving
+				// the roster and every peer's cursor position, and for cursor kept
+				// PUBLISHING, because that lane authorizes an outgoing frame by asking
+				// whether the socket still holds the tap.
+				releaseDerivedSubscriptions(ws, topic);
+				// Cancelling an in-flight subscribe IS a removal, so it answers
+				// truthfully even when no established membership was present - the
+				// same contract production reports.
+				if (!(subs instanceof Set) || !subs.has(topic)) return cancelledPendingV;
+				ws.unsubscribe(topic);
+				removeLogicalSubscription(subs, topic);
+				runUnsubscribeHook(subscriptionOwner(ws, this, getHandlers).unsubscribe, ws, topic, { platform: ud[WS_PLATFORM] });
+				return true;
+			},
+			// Client-publish authorization (the `game` lane), mirroring the
+			// production platform. A connection is bound to exactly one topic it may
+			// publish to via a topicless `game` frame; the wire handler derives the
+			// topic from this binding, so a client can never publish to a room it was
+			// not granted. Dev's `ws.getUserData()` never throws (Node ws, not uWS),
+			// so there is no closed-socket abort path here.
+			grantPublish(ws, topic) {
+				if (!isValidWireTopic(topic, true)) return false;
+				const ud = ws.getUserData();
+				if (!ud) return false;
+				ud[WS_PUBLISH_GRANT] = topic;
+				return true;
+			},
+			revokePublish(ws) {
+				const ud = ws.getUserData();
+				if (!ud || ud[WS_PUBLISH_GRANT] === undefined) return false;
+				ud[WS_PUBLISH_GRANT] = undefined;
+				return true;
+			},
+			publishGrant(ws) {
+				const ud = ws.getUserData();
+				return ud?.[WS_PUBLISH_GRANT] ?? null;
+			},
+			publishGame(senderWs, topic, event, data, id) {
+				if (deliveryAuthorization.deciding) {
+					deliveryAuthorization.deferOperation(() => platform.publishGame(senderWs, topic, event, data, id));
+					return { seq: null, delivered: 0 };
+				}
+				// Stamp the per-room game seq and fan the game envelope out to the
+				// topic's local subscribers EXCLUDING the sender (echo suppression),
+				// echoing the sender's client id. Sender match handles both a raw
+				// socket (the wire handler passes the connection socket) and its
+				// wrapper (server-side app code), as the wire lanes' exclusion does.
+				// Dev-live egress: the sender's frozen attribution is the tenant,
+				// as production; a refusal stamps and delivers nothing.
+				let egressRecipients = 0;
+				let egressTenant = null;
+				if (egressAccountV.enabled) {
+					for (const [ws, topics] of subscriptions) {
+						if (ws === senderWs || wsWrappers.get(ws) === senderWs) continue;
+						if (topics.has(topic) && ws.readyState === 1) egressRecipients++;
+					}
+					if (egressAccountV.tenantEnabled) {
+						let att = null;
+						try { att = senderWs.getUserData()[WS_ATTRIBUTION] ?? null; } catch { att = null; }
+						egressTenant = att !== null && typeof att.tenantId === 'string' ? att.tenantId : null;
+					}
+					if (!egressAccountV.admit(topic, egressTenant, 1, egressRecipients)) return { seq: null, delivered: 0 };
+				}
+				// Serialized before the stamp: a value with no JSON form must not
+				// consume this room's seq.
+				const body = '{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":' + envelopeData(data);
+				const seq = stampSeq(undefined, gameTopicSeqs, topic);
+				const env = completeSerializedGameEnvelope(body, seq, id);
+				if (egressAccountV.enabled) {
+					egressAccountV.charge(topic, egressTenant, 1, egressRecipients, chargeableBytesV(env, egressRecipients));
+				}
+				if (resumeBuffersV.size > 0) captureResumeFrameV(topic, env);
+				let delivered = 0;
+				const fanout = deliveryAuthorization.begin();
+				try {
+					for (const [ws, topics] of subscriptions) {
+						if (ws === senderWs || wsWrappers.get(ws) === senderWs) continue;
+						if (!topics.has(topic) || ws.readyState !== 1) continue;
+						const result = sendAuthorizedV(wsWrappers.get(ws) || ws, env);
+						if (result !== 2) bumpOutV(/** @type {any} */ (ws).__userData, env);
+						delivered++;
+					}
+				} finally {
+					deliveryAuthorization.finish(fanout);
+				}
+				return { seq, delivered };
+			},
+			get assertions() {
+				// Dev never tracks invariant violations; production exposes a
+				// live shared Map of category counts. Return a fresh empty Map
+				// per read so downstream diagnostics that iterate or check size
+				// see the documented "no violations" state.
+				return new Map();
+			},
+			get closedWsAborts() {
+				return closedWsAbortsV;
+			},
+			introspect() {
+				// PII-free transport snapshot, mirroring the production platform over
+				// the dev getters (which already return zero-valued / inert shapes).
+				// topPublishers is omitted (topic names can embed ids); the dev
+				// pressure getter carries no `value`, so it reads as 0.
+				const p = platform.pressure;
+				return {
+					connections: platform.connections,
+					closedWsAborts: platform.closedWsAborts,
+					protection: platform.protection,
+					maxPayloadLength: platform.maxPayloadLength,
+					pressure: {
+						sampledAt: p.sampledAt ?? null,
+						active: p.active,
+						reason: p.reason,
+						value: p.value ?? 0,
+						subscriberRatio: p.subscriberRatio,
+						publishRate: p.publishRate,
+						memoryMB: p.memoryMB,
+						maxBufferedBytes: p.maxBufferedBytes ?? 0,
+						backpressuredConnections: p.backpressuredConnections ?? 0,
+						droppedFrames: p.droppedFrames ?? 0,
+						droppedBytes: p.droppedBytes ?? 0,
+						egress: {
+							deliveries: p.egress?.deliveries ?? 0,
+							bytes: p.egress?.bytes ?? 0,
+							refusedTopic: p.egress?.refusedTopic ?? 0,
+							refusedTenant: p.egress?.refusedTenant ?? 0
+						}
+					},
+					assertions: Object.fromEntries(platform.assertions)
+				};
+			},
+			subscribers(topic) {
+				let count = 0;
+				for (const [, topics] of subscriptions) {
+					if (topics.has(topic)) count++;
+				}
+				return count;
+			},
+			// The dev plugin runs no boot warmup (it has no readiness lifecycle), so
+			// no request is ever synthetic here; the method mirrors production so an
+			// app hook that calls it works identically in dev and prod.
+			isWarmupRequest(_request) {
+				return false;
+			},
+			// Mirror production's per-subscriber walk over the ws -> Set<topic>
+			// map that also backs subscribers(). Passes (ws, userData) so dev
+			// exercises the same culling / backpressure call shape as prod.
+			// The registry keys are raw transport sockets; hooks receive their
+			// cached adapter wrappers and the same user data they expose.
+			forEachSubscriber(topic, fn) {
 				for (const [ws, topics] of subscriptions) {
-					if (ws === senderWs || wsWrappers.get(ws) === senderWs) continue;
-					if (topics.has(topic) && ws.readyState === 1) egressRecipients++;
+					if (!topics.has(topic)) continue;
+					const wrapped = wsWrappers.get(ws);
+					if (wrapped) fn(wrapped, wrapped.getUserData());
 				}
-				if (egressAccountV.tenantEnabled) {
-					let att = null;
-					try { att = senderWs.getUserData()[WS_ATTRIBUTION] ?? null; } catch { att = null; }
-					egressTenant = att !== null && typeof att.tenantId === 'string' ? att.tenantId : null;
-				}
-				if (!egressAccountV.admit(topic, egressTenant, 1, egressRecipients)) return { seq: null, delivered: 0 };
-			}
-			// Serialized before the stamp: a value with no JSON form must not
-			// consume this room's seq.
-			const body = '{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":' + envelopeData(data);
-			const seq = stampSeq(undefined, gameTopicSeqs, topic);
-			const env = completeSerializedGameEnvelope(body, seq, id);
-			if (egressAccountV.enabled) {
-				egressAccountV.charge(topic, egressTenant, 1, egressRecipients, chargeableBytesV(env, egressRecipients));
-			}
-			if (resumeBuffersV.size > 0) captureResumeFrameV(topic, env);
-			let delivered = 0;
-			const fanout = deliveryAuthorization.begin();
-			try {
+			},
+			// Broadcast-request to every local subscriber of `topic`, mirroring
+			// production platform.requestTopic; partial success per subscriber.
+			requestTopic(topic, event, data, options) {
+				const timeoutMs = (options && options.timeoutMs) || defaultRequestTimeoutMs;
+				const targets = [];
 				for (const [ws, topics] of subscriptions) {
-					if (ws === senderWs || wsWrappers.get(ws) === senderWs) continue;
 					if (!topics.has(topic) || ws.readyState !== 1) continue;
-					const result = sendAuthorizedV(wsWrappers.get(ws) || ws, env);
-					if (result !== 2) bumpOutV(/** @type {any} */ (ws).__userData, env);
-					delivered++;
+					const wrapped = wsWrappers.get(ws);
+					if (wrapped) targets.push(wrapped);
 				}
-			} finally {
-				deliveryAuthorization.finish(fanout);
-			}
-			return { seq, delivered };
-		},
-		get assertions() {
-			// Dev never tracks invariant violations; production exposes a
-			// live shared Map of category counts. Return a fresh empty Map
-			// per read so downstream diagnostics that iterate or check size
-			// see the documented "no violations" state.
-			return new Map();
-		},
-		get closedWsAborts() {
-			return closedWsAbortsV;
-		},
-		introspect() {
-			// PII-free transport snapshot, mirroring the production platform over
-			// the dev getters (which already return zero-valued / inert shapes).
-			// topPublishers is omitted (topic names can embed ids); the dev
-			// pressure getter carries no `value`, so it reads as 0.
-			const p = platform.pressure;
-			return {
-				connections: platform.connections,
-				closedWsAborts: platform.closedWsAborts,
-				protection: platform.protection,
-				maxPayloadLength: platform.maxPayloadLength,
-				pressure: {
-					sampledAt: p.sampledAt ?? null,
-					active: p.active,
-					reason: p.reason,
-					value: p.value ?? 0,
-					subscriberRatio: p.subscriberRatio,
-					publishRate: p.publishRate,
-					memoryMB: p.memoryMB,
-					maxBufferedBytes: p.maxBufferedBytes ?? 0,
-					backpressuredConnections: p.backpressuredConnections ?? 0,
-					droppedFrames: p.droppedFrames ?? 0,
-					droppedBytes: p.droppedBytes ?? 0,
-					egress: {
-						deliveries: p.egress?.deliveries ?? 0,
-						bytes: p.egress?.bytes ?? 0,
-						refusedTopic: p.egress?.refusedTopic ?? 0,
-						refusedTenant: p.egress?.refusedTenant ?? 0
-					}
-				},
-				assertions: Object.fromEntries(platform.assertions)
-			};
-		},
-		subscribers(topic) {
-			let count = 0;
-			for (const [, topics] of subscriptions) {
-				if (topics.has(topic)) count++;
-			}
-			return count;
-		},
-		// The dev plugin runs no boot warmup (it has no readiness lifecycle), so
-		// no request is ever synthetic here; the method mirrors production so an
-		// app hook that calls it works identically in dev and prod.
-		isWarmupRequest(_request) {
-			return false;
-		},
-		// Mirror production's per-subscriber walk over the ws -> Set<topic>
-		// map that also backs subscribers(). Passes (ws, userData) so dev
-		// exercises the same culling / backpressure call shape as prod.
-		// The registry keys are raw transport sockets; hooks receive their
-		// cached adapter wrappers and the same user data they expose.
-		forEachSubscriber(topic, fn) {
-			for (const [ws, topics] of subscriptions) {
-				if (!topics.has(topic)) continue;
-				const wrapped = wsWrappers.get(ws);
-				if (wrapped) fn(wrapped, wrapped.getUserData());
-			}
-		},
-		// Broadcast-request to every local subscriber of `topic`, mirroring
-		// production platform.requestTopic; partial success per subscriber.
-		requestTopic(topic, event, data, options) {
-			const timeoutMs = (options && options.timeoutMs) || defaultRequestTimeoutMs;
-			const targets = [];
-			for (const [ws, topics] of subscriptions) {
-				if (!topics.has(topic) || ws.readyState !== 1) continue;
-				const wrapped = wsWrappers.get(ws);
-				if (wrapped) targets.push(wrapped);
-			}
-			let requests;
-			const fanout = deliveryAuthorization.begin();
-			try {
-				requests = targets.map((ws) =>
-					request(ws, event, data, { timeoutMs })
-						.then((reply) => ({ ok: true, reply }))
-						.catch((err) => ({ ok: false, error: (err && err.message) ? err.message : String(err) })));
-			} finally {
-				deliveryAuthorization.finish(fanout);
-			}
-			return Promise.all(requests);
-		},
-		// The same value is installed as WebSocketServer.maxPayload below, so
-		// application sizing logic observes the limit the dev server enforces.
-		get maxPayloadLength() { return MAX_PAYLOAD_LENGTH_V; },
-		// `ws` library exposes `bufferedAmount` as a property, not a method.
-		// Wrap so the surface matches production exactly.
-		bufferedAmount(ws) {
-			try {
-				const raw = /** @type {any} */ (ws);
-				const held = deliveryAuthorization.pendingBytes(ws);
-				if (typeof raw.getBufferedAmount === 'function') return raw.getBufferedAmount() + held;
-				return (typeof raw.bufferedAmount === 'number' ? raw.bufferedAmount : 0) + held;
-			} catch { return 0; }
-		},
-		topic(name) {
-			if (!_topicHelperCache) _topicHelperCache = createTopicHelperCache(publish);
-			return _topicHelperCache(name);
-		},
-		/**
-		 * Current generation of a topic's seq space, mirroring production.
-		 * Single dev process: every topic shares the one process generation,
-		 * so a resume hook compares this to the client's presented epoch to
-		 * gap-fill on a match or cold-rehydrate on a mismatch.
-		 * @param {string} name
-		 * @returns {number}
-		 */
-		topicEpoch(name) {
-			return topicEpochValue(name);
-		},
-		/** Mirrors production bumpTopicEpoch: mint through the one shared epoch module. */
-		bumpTopicEpoch(name) {
-			return mintTopicEpoch(name);
-		},
+				let requests;
+				const fanout = deliveryAuthorization.begin();
+				try {
+					requests = targets.map((ws) =>
+						request(ws, event, data, { timeoutMs })
+							.then((reply) => ({ ok: true, reply }))
+							.catch((err) => ({ ok: false, error: (err && err.message) ? err.message : String(err) })));
+				} finally {
+					deliveryAuthorization.finish(fanout);
+				}
+				return Promise.all(requests);
+			},
+			// The same value is installed as WebSocketServer.maxPayload below, so
+			// application sizing logic observes the limit the dev server enforces.
+			get maxPayloadLength() { return MAX_PAYLOAD_LENGTH_V; },
+			// `ws` library exposes `bufferedAmount` as a property, not a method.
+			// Wrap so the surface matches production exactly.
+			bufferedAmount(ws) {
+				try {
+					const raw = /** @type {any} */ (ws);
+					const held = deliveryAuthorization.pendingBytes(ws);
+					if (typeof raw.getBufferedAmount === 'function') return raw.getBufferedAmount() + held;
+					return (typeof raw.bufferedAmount === 'number' ? raw.bufferedAmount : 0) + held;
+				} catch { return 0; }
+			},
+			topic(name) {
+				if (!_topicHelperCache) _topicHelperCache = createTopicHelperCache(publish);
+				return _topicHelperCache(name);
+			},
+			/**
+			 * Current generation of a topic's seq space, mirroring production.
+			 * Single dev process: every topic shares the one process generation,
+			 * so a resume hook compares this to the client's presented epoch to
+			 * gap-fill on a match or cold-rehydrate on a mismatch.
+			 * @param {string} name
+			 * @returns {number}
+			 */
+			topicEpoch(name) {
+				return topicEpochValue(name);
+			},
+			/** Mirrors production bumpTopicEpoch: mint through the one shared epoch module. */
+			bumpTopicEpoch(name) {
+				return mintTopicEpoch(name);
+			},
 
-		// Clock and RNG, mirroring production. Both surfaces read through the
-		// same injectable runtime module, so dev and prod share one swappable
-		// source a controlled harness can seed.
-		now: now,
-		monotonic: monotonicNow,
-		random: {
-			float: randomFloat,
-			u32: randomU32,
-			uuid: randomUuid,
-			bytes: randomBytes
-		},
-		// Causal stamp, mirroring production. Only read when an event needs a
-		// causal stamp, so the per-publish hot path is untouched in dev too.
-		hlc: devHlc
-	};
+			// Clock and RNG, mirroring production. Both surfaces read through the
+			// same injectable runtime module, so dev and prod share one swappable
+			// source a controlled harness can seed.
+			now: now,
+			monotonic: monotonicNow,
+			random: {
+				float: randomFloat,
+				u32: randomU32,
+				uuid: randomUuid,
+				bytes: randomBytes
+			},
+			// Causal stamp, mirroring production. Only read when an event needs a
+			// causal stamp, so the per-publish hot path is untouched in dev too.
+			hlc: devHlc
+		};
+
+		epoch.platform = platform;
+		platformOwners.set(platform, epoch);
+		return epoch;
+	}
+
+	let platformEpoch = createPlatformEpoch();
+	// Deny until configureServer knows whether a handler file exists.
+	platformEpoch.handlers = retiredHandlers;
+	let platform = platformEpoch.platform;
+	const builtinKeys = new Set(Reflect.ownKeys(platform));
+
+	function installEpoch(epoch) {
+		const previous = platform;
+		epoch.handlers = retiredHandlers;
+		deliveryAuthorization.reset();
+		SUBSCRIBE_AUTHZ_V = options.authorizeWireSubscribe === true || options.authorizeWireSubscribe === 'strict';
+		SUBSCRIBE_AUTHZ_STRICT_V = options.authorizeWireSubscribe === 'strict';
+		platformEpoch = epoch;
+		platform = epoch.platform;
+		if (globalThis.__uws_dev_platform === previous) globalThis.__uws_dev_platform = platform;
+	}
+
+	function resetPlatform(instance) {
+		if (instance.epoch !== platformEpoch) return false;
+		// The abandoned platform keeps denying, also while a late shutdown runs.
+		instance.epoch.abandoned = true;
+		instance.epoch.handlers = retiredHandlers;
+		installEpoch(createPlatformEpoch());
+		return true;
+	}
+
+	// Each handler instance gets its own platform object. A retired instance's
+	// platform is replaced with fresh built-ins, so wrappers installed on them
+	// at any time never stack across reloads, while custom properties carry
+	// over as shared state.
+	function replacePlatform(instance) {
+		if (instance.epoch !== platformEpoch) return;
+		const epoch = createPlatformEpoch();
+		const previous = instance.epoch.platform;
+		for (const key of Reflect.ownKeys(previous)) {
+			if (!builtinKeys.has(key)) Reflect.defineProperty(epoch.platform, key, Reflect.getOwnPropertyDescriptor(previous, key));
+		}
+		installEpoch(epoch);
+	}
+
 
 	// Expose platform globally so hooks/load functions can access it in dev
 	globalThis.__uws_dev_platform = platform;
 
 	/** @type {Promise<void>} */
-	let handlerReady;
+	let handlerReady = Promise.resolve();
+	let handlersSettled = true;
+	const handlerWaiters = new Set();
+	let lifecycleState;
+	const environmentStates = new WeakMap();
+	let useEnvironmentRunner = false;
+	const reloadModuleId = '\0svelte-adapter-uws:reload';
+	const reloadEvent = 'svelte-adapter-uws:reload';
 
 	/** @type {import('vite').ViteDevServer | null} */
 	let viteServer = null;
@@ -1977,14 +2128,6 @@ export default function uws(options = {}) {
 
 	/** @type {string | null} Resolved absolute path of the WS handler file */
 	let resolvedHandlerPath = null;
-	/**
-	 * The registry the adapter's `websocket.metrics` module exports, loaded in
-	 * dev through the same resolver the SSR build uses so the object an app
-	 * reaches in `vite dev` is the object its build will bundle. Null when the
-	 * option is unset, which is production's answer too.
-	 * @type {any}
-	 */
-	let devMetricsRegistry = null;
 
 	/** True when a handler file was found but failed to load - reject upgrades */
 	let handlerFailed = false;
@@ -2008,10 +2151,10 @@ export default function uws(options = {}) {
 	 * @param {string} topic
 	 * @returns {Promise<string | null>}
 	 */
-	async function runSubscribeHookV(wrapped, topic) {
-		if (!userHandlers.subscribe) return null;
+	async function runSubscribeHookV(wrapped, topic, handlers = userHandlers) {
+		if (!handlers.subscribe) return null;
 		try {
-			const result = await userHandlers.subscribe(wrapped, topic, { platform: wrapped.getUserData()[WS_PLATFORM] });
+			const result = await handlers.subscribe(wrapped, topic, { platform: wrapped.getUserData()[WS_PLATFORM] });
 			if (result === false) return 'FORBIDDEN';
 			if (typeof result === 'string') return result;
 			return null;
@@ -2026,11 +2169,11 @@ export default function uws(options = {}) {
 	 * @param {string[]} topics
 	 * @returns {Promise<Record<string, string> | null>}
 	 */
-	async function runSubscribeBatchHookV(wrapped, topics) {
-		if (!userHandlers.subscribeBatch) return null;
+	async function runSubscribeBatchHookV(wrapped, topics, handlers = userHandlers) {
+		if (!handlers.subscribeBatch) return null;
 		let result;
 		try {
-			result = await userHandlers.subscribeBatch(wrapped, topics, { platform: wrapped.getUserData()[WS_PLATFORM] });
+			result = await handlers.subscribeBatch(wrapped, topics, { platform: wrapped.getUserData()[WS_PLATFORM] });
 		} catch (err) {
 			console.error('[ws] subscribeBatch hook threw:', err);
 			/** @type {Record<string, string>} */
@@ -2077,12 +2220,12 @@ export default function uws(options = {}) {
 	 * @param {string} topic
 	 * @returns {Promise<string | null>}
 	 */
-	async function runUserSubscribeGateV(wrapped, topic) {
-		const batchDenials = await runSubscribeBatchHookV(wrapped, [topic]);
+	async function runUserSubscribeGateV(wrapped, topic, handlers = userHandlers) {
+		const batchDenials = await runSubscribeBatchHookV(wrapped, [topic], handlers);
 		if (batchDenials !== null) {
 			return batchDenials[topic] ?? null;
 		}
-		return await runSubscribeHookV(wrapped, topic);
+		return await runSubscribeHookV(wrapped, topic, handlers);
 	}
 
 	/**
@@ -2175,7 +2318,7 @@ export default function uws(options = {}) {
 	 * Extract handler functions from a loaded module.
 	 * @param {Record<string, any>} mod
 	 */
-	function applyHandlers(mod) {
+	function extractHandlers(mod) {
 		// Same refusal as the production startup: a DEFINED non-function
 		// egressTenantOf must not read as "no resolver", which would stand
 		// every tenant ceiling down in silence while dev looks healthy.
@@ -2184,7 +2327,7 @@ export default function uws(options = {}) {
 				'the egressTenantOf export must be a function (topic) => tenantId | null; got ' + typeof mod.egressTenantOf
 			);
 		}
-		userHandlers = {
+		return {
 			init: mod.init,
 			shutdown: mod.shutdown,
 			upgrade: mod.upgrade,
@@ -2202,51 +2345,269 @@ export default function uws(options = {}) {
 		};
 	}
 
-	/**
-	 * Fire the user's `init` hook once the WS server is set up. Awaited
-	 * so a slow async init does not race with incoming connections (the
-	 * dev WSS is attached to vite's HTTP server, so connections are
-	 * handled in the same process; for app-level "capture platform"
-	 * patterns the await is enough to guarantee init runs first).
-	 *
-	 * Throws are re-thrown to surface boot failures loudly. Mirrors
-	 * production `handler.js` semantics.
-	 */
-	let initFired = false;
-	async function fireInitOnceV() {
-		if (initFired) return;
-		if (typeof userHandlers.init === 'function') {
-			// Latch only on COMPLETION. Latching before the await would burn
-			// the once-guard when init throws, so a later recovery would
-			// report "no operator action is required" while the user's init
-			// never ran.
-			const policyBefore = deliveryAuthorization.armed;
-			try {
-				await userHandlers.init({ platform });
-			} catch (err) {
-				// The retry runs init again: drop a delivery policy this failed
-				// attempt installed, so the retry reports init's own failure
-				// rather than a second installation.
-				if (!policyBefore) deliveryAuthorization.reset();
-				throw err;
-			}
-		}
-		initFired = true;
+	function setHandlerReady(ready) {
+		handlerReady = ready;
+		handlersSettled = false;
+		void ready.then(() => { if (ready === handlerReady) handlersSettled = true; });
+		for (const notify of handlerWaiters) notify();
+		handlerWaiters.clear();
 	}
 
-	/**
-	 * Fire the user's `shutdown` hook on dev server teardown. Throws are
-	 * logged-and-ignored (we cannot refuse to shut down).
-	 */
-	async function fireShutdownOnceV() {
-		if (typeof userHandlers.shutdown === 'function') {
+	async function waitForHandlers() {
+		while (!handlersSettled) {
+			const ready = handlerReady;
+			let notify;
+			const changed = new Promise(resolve => { notify = resolve; });
+			handlerWaiters.add(notify);
 			try {
-				await userHandlers.shutdown({ platform });
-			} catch (err) {
-				console.error(adapterConsoleLine(ADAPTER_ERROR_IDS.WS_SHUTDOWN_HOOK_THREW), err);
+				// A superseded import can stay pending forever. Wake existing requests
+				// when the generation changes instead of waiting for that import.
+				await Promise.race([ready, changed]);
+			} finally {
+				handlerWaiters.delete(notify);
 			}
+			if (ready === handlerReady) break;
 		}
+		return { generation: lifecycleState?.generation, instance: lifecycleState?.active, handlers: userHandlers };
 	}
+
+	function currentHandlers(state, snapshot) {
+		return handlersSettled && isCurrent(state, snapshot.generation) &&
+			state.active === snapshot.instance && userHandlers === snapshot.handlers;
+	}
+
+	function advanceGeneration(state) {
+		return ++state.generation;
+	}
+
+	function isCurrent(state, generation) {
+		return lifecycleState === state && !state.closed && state.generation === generation;
+	}
+
+	function enqueueLifecycle(state, operation) {
+		state.queue = state.queue.then(operation, operation);
+		return state.queue;
+	}
+
+	async function runLifecycleHook(instance, hook) {
+		if (typeof instance.handlers[hook] !== 'function') return;
+		const running = Promise.resolve().then(() => instance.handlers[hook]({ platform: instance.platform }));
+		if (hook === 'init') {
+			instance.initializing = running;
+			void running.then(
+				() => { instance.initSettled = true; },
+				() => { instance.initSettled = true; }
+			);
+		}
+		let timer;
+		try {
+			await Promise.race([running, new Promise((resolve, reject) => {
+				timer = setTimeout(() => {
+					const reset = resetPlatform(instance);
+					const error = new Error(`WebSocket ${hook} hook did not finish within 30 seconds.` + (reset ? ' Dev platform state was reset. Restart the dev process if initialization relies on state outside the platform.' : ''));
+					if (hook === 'init') {
+						console.error('[adapter-uws] ' + error.message + ' Its cleanup will run if initialization finishes later.');
+					}
+					reject(error);
+				}, lifecycleTimeout);
+				timer.unref?.();
+			})]);
+		} finally { clearTimeout(timer); }
+	}
+
+	async function shutdownInstance(instance) {
+		if (!instance || instance.stopped) return;
+		instance.stopped = true;
+		const cleanup = async () => {
+			if (!instance.epoch.abandoned) instance.epoch.handlers = instance.handlers;
+			try { await runLifecycleHook(instance, 'shutdown'); }
+			catch (error) { console.error(adapterConsoleLine(ADAPTER_ERROR_IDS.WS_SHUTDOWN_HOOK_THREW), error); }
+			finally {
+				if (instance.epoch.handlers === instance.handlers) instance.epoch.handlers = retiredHandlers;
+				replacePlatform(instance);
+			}
+		};
+		if (instance.initializing && !instance.initSettled) {
+			// A timed-out init can still acquire resources when its await ends.
+			// Clean those resources once, after that invocation settles.
+			void instance.initializing.then(cleanup, cleanup);
+			return;
+		}
+		await cleanup();
+	}
+
+	async function retireHandlers(state) {
+		const previous = state.active;
+		state.active = null;
+		if (lifecycleState === state) {
+			for (const ws of connections) ws.close(1012, 'Handler reloaded');
+			userHandlers = {};
+		}
+		await shutdownInstance(previous);
+	}
+
+	function stopLifecycle(state) {
+		if (!state) return Promise.resolve();
+		if (state.stopping) return state.stopping;
+		state.closed = true;
+		advanceGeneration(state);
+		state.disconnect?.();
+		state.cancelListening?.();
+		if (lifecycleState === state) {
+			handlerFailed = true;
+			setHandlerReady(Promise.resolve());
+		}
+		state.stopping = enqueueLifecycle(state, () => retireHandlers(state));
+		return state.stopping;
+	}
+
+	function settleLegacyLoad(state, loading, generation) {
+		if (state.currentLoad === loading) state.currentLoad = null;
+		if (state.closed) return;
+		if (!isCurrent(state, generation)) state.repairLegacyGraph = true;
+		if (!state.repairLegacyGraph || state.currentLoad || state.repairQueued) return;
+		state.repairQueued = true;
+		queueMicrotask(() => {
+			state.repairQueued = false;
+			if (state.closed || state.currentLoad || !state.repairLegacyGraph) return;
+			state.repairLegacyGraph = false;
+			// The compatibility loader can write stale exports after invalidation.
+			// Let the current import settle, then rebuild one shared graph.
+			state.server.moduleGraph.invalidateAll();
+			void reloadHandlers(state);
+		});
+	}
+
+	function reloadHandlers(state, gate = Promise.resolve()) {
+		const generation = advanceGeneration(state);
+		const work = (async () => {
+			await gate;
+			await state.listening;
+			if (!useEnvironmentRunner) {
+				// Legacy transforms started in the invalidation millisecond are not
+				// cached by Vite. Import on a later tick so HTTP reuses this graph.
+				const invalidatedAt = Date.now();
+				do { await new Promise(resolve => setTimeout(resolve, 1)); }
+				while (Date.now() <= invalidatedAt);
+			}
+			if (!isCurrent(state, generation)) return;
+			const unfinished = state.vite5 && legacyImports.get(state.root);
+			if (unfinished?.size) {
+				state.importPending = true;
+				handlerFailed = true;
+				console.error('[adapter-uws] A Vite 5 WebSocket handler import is still pending. ' + legacyImportMessage);
+				await enqueueLifecycle(state, () => retireHandlers(state));
+				void Promise.allSettled([...unfinished]).then(() => {
+					// A late rejection can cache an error after HMR invalidation,
+					// even when a newer save has already superseded this waiter.
+					state.repairLegacyGraph = true;
+					settleLegacyLoad(state, null, generation);
+				});
+				return;
+			}
+			state.importPending = false;
+			let metrics = null;
+			// Track both imports as one graph operation. An unfinished registry
+			// import can poison a later Vite 5 graph just like a handler import.
+			const loading = (async () => {
+				if (state.metrics) {
+					try {
+						const ns = await state.load(state.metrics);
+						const picked = ns.default ?? ns.metrics ?? ns.registry ?? null;
+						if (picked !== null && typeof picked !== 'object' && typeof picked !== 'function') {
+							console.error(adapterConsoleLine(ADAPTER_ERROR_IDS.METRICS_MODULE_SHAPE,
+								` got ${typeof picked} from ${JSON.stringify(state.metricsName)}`));
+						} else metrics = picked;
+					} catch (error) { console.error('[adapter-uws] metrics module load error detail:', error); }
+				}
+				if (!isCurrent(state, generation)) return {};
+				return state.path ? state.load(handlerImport(state)) : {};
+			})();
+			if (!useEnvironmentRunner) {
+				state.currentLoad = loading;
+				void loading.then(
+					() => settleLegacyLoad(state, loading, generation),
+					() => settleLegacyLoad(state, loading, generation)
+				);
+			}
+			if (state.vite5) {
+				const pending = legacyImports.get(state.root) ?? new Set();
+				legacyImports.set(state.root, pending);
+				pending.add(loading);
+				void loading.catch(() => {}).finally(() => {
+					pending.delete(loading);
+					if (pending.size === 0 && legacyImports.get(state.root) === pending) legacyImports.delete(state.root);
+				});
+			}
+			const mod = await loading;
+			if (!isCurrent(state, generation)) return;
+			await enqueueLifecycle(state, async () => {
+				if (!isCurrent(state, generation)) return;
+				const handlers = extractHandlers(mod);
+				// A module that imported counts as loaded: a failure from here on,
+				// such as its init throwing, is a reload failure.
+				handlerEverLoaded = true;
+				if (state.active && metrics === state.active.epoch.metrics && Object.keys(handlers).every(key => handlers[key] === state.active.handlers[key])) {
+					// The loaded handler kept its sockets through a failed reload and
+					// now admits new ones again.
+					if (handlerFailed) emitOperationalDiagnostic(viteHandlerRecoveredDiagnostic({
+						...viteDiagnosticEndpoint(state.server), connectionsRestarted: false
+					}));
+					handlerFailed = false;
+					return;
+				}
+				const recovered = handlerFailed;
+				const connectionsRestarted = connections.size > 0;
+				await retireHandlers(state);
+				if (!isCurrent(state, generation)) return;
+				platformEpoch.handlers = handlers;
+				platformEpoch.metrics = metrics;
+				const instance = { handlers, stopped: false, epoch: platformEpoch, platform };
+				state.active = instance;
+				try { await runLifecycleHook(instance, 'init'); }
+				catch (error) {
+					state.active = null;
+					await shutdownInstance(instance);
+					throw error;
+				}
+				if (!isCurrent(state, generation)) {
+					state.active = null;
+					await shutdownInstance(instance);
+					return;
+				}
+				userHandlers = handlers;
+				handlerFailed = false;
+				// A handler file stays file-backed after it is deleted, even when a
+				// reload processed before the deletion evaluated its cached source.
+				state.fileBacked ||= !!state.path && existsSync(state.path);
+				if (recovered) emitOperationalDiagnostic(viteHandlerRecoveredDiagnostic({
+					...viteDiagnosticEndpoint(state.server), connectionsRestarted
+				}));
+			});
+		})().catch(async (error) => {
+			if (!isCurrent(state, generation)) return;
+			await enqueueLifecycle(state, async () => {
+				if (!isCurrent(state, generation)) return;
+				handlerFailed = true;
+				// A failed edit leaves the loaded handler serving the connections
+				// it accepted while new upgrades are refused. A deleted handler
+				// file retires it.
+				if (!state.active || (state.fileBacked && !existsSync(state.path))) await retireHandlers(state);
+				const phase = handlerEverLoaded ? 'reload' : 'load';
+				emitOperationalDiagnostic(viteHandlerFailureDiagnostic({
+					phase, source: state.from ?? state.path, ...viteDiagnosticEndpoint(state.server), error
+				}));
+				console.error(`[adapter-uws] handler ${phase} error detail:`, error);
+				if (error instanceof TypeError && /redefine property|read[- ]only|cannot delete property|only a getter/i.test(error.message)) {
+					console.error('[adapter-uws] If this error comes from a locked platform property: custom platform properties carry over to the next development platform with their descriptors, so keep them configurable and writable, and give accessors a setter, when init sets them again. Restart the dev process to clear a locked property.');
+				}
+			});
+		});
+		state.ready = work;
+		if (lifecycleState === state) setHandlerReady(work);
+		return work;
+	}
+
 
 	/**
 	 * The adapter's `websocket.handler`, read from SvelteKit's resolved config.
@@ -2336,9 +2697,11 @@ export default function uws(options = {}) {
 	 *
 	 * @param {string} root
 	 * @param {{ plugins?: Array<any> } | null | undefined} resolved
+	 * @param {Awaited<ReturnType<typeof adapterHandlerOption>>} [preReadAdapterOption]
+	 * @param {boolean} [allowMissing] Development watches configured files that do not exist yet.
 	 * @returns {Promise<{ path: string, from: string } | null>}
 	 */
-	async function discoverHandler(root, resolved, preReadAdapterOption) {
+	async function discoverHandler(root, resolved, preReadAdapterOption, allowMissing = false) {
 		// `preReadAdapterOption` exists so the SSR-build path can read the adapter
 		// options ONCE and share the reading between the handler and the metrics
 		// registry: on old Kit the fallback imports the app's svelte.config, and
@@ -2367,12 +2730,12 @@ export default function uws(options = {}) {
 					'so naming it once on the adapter covers dev and the build.'
 				);
 			}
-			assertHandlerExists(pluginPath, options.handler, 'uws({ handler }) in vite.config.js');
+			if (!allowMissing) assertHandlerExists(pluginPath, options.handler, 'uws({ handler }) in vite.config.js');
 			return { path: pluginPath, from: 'uws({ handler }) in vite.config.js' };
 		}
 
 		if (fromAdapter) {
-			assertHandlerExists(adapterPath, fromAdapter, adapterOption.from ?? 'websocket.handler in SvelteKit config');
+			if (!allowMissing) assertHandlerExists(adapterPath, fromAdapter, adapterOption.from ?? 'websocket.handler in SvelteKit config');
 			return { path: adapterPath, from: adapterOption.from ?? 'websocket.handler in SvelteKit config' };
 		}
 
@@ -2416,9 +2779,135 @@ export default function uws(options = {}) {
 		);
 	}
 
+	function affectsLegacyHandler(server, state, file) {
+		const changed = pathMatcher(file);
+		if ((state.path && changed(state.path)) || (state.metrics && changed(state.metrics))) return true;
+		const graph = server.environments?.ssr?.moduleGraph ?? server.moduleGraph;
+		const pending = [...handlerNodes(graph, state)];
+		if (state.metrics) pending.push(...handlerNodes(graph, { ...state, path: state.metrics }));
+		const visited = new Set();
+		while (pending.length > 0) {
+			const mod = pending.pop();
+			if (visited.has(mod)) continue;
+			visited.add(mod);
+			if (mod.file && changed(mod.file)) return true;
+			for (const dependency of mod.ssrImportedModules ?? mod.importedModules ?? []) pending.push(dependency);
+		}
+		return false;
+	}
+
+	function connectLegacyReload(server, state) {
+		if (server.environments) {
+			// Vite 6+ invalidates the SSR graph after all hotUpdate hooks. Run
+			// the import only when its environment update coordinator completes.
+			const previous = server.config.server.hotUpdateEnvironments;
+			async function updateEnvironments(server, update) {
+				try {
+					if (previous) await previous(server, update);
+					else await Promise.all(Object.values(server.environments).map(environment => update(environment)));
+				} finally {
+					state.legacyUpdates = Math.max(0, state.legacyUpdates - 1);
+				}
+				if (!state.closed && state.legacyUpdates === 0 && state.legacyDirty) {
+					state.legacyDirty = false;
+					void reloadHandlers(state);
+				}
+			}
+			server.config.server.hotUpdateEnvironments = updateEnvironments;
+			state.disconnect = () => {
+				if (server.config.server.hotUpdateEnvironments === updateEnvironments) {
+					if (previous) server.config.server.hotUpdateEnvironments = previous;
+					else delete server.config.server.hotUpdateEnvironments;
+				}
+			};
+			return;
+		}
+
+		// Vite 5 broadcasts from its aggregate hot channel after invalidating
+		// the legacy graph. Individual plugin WebSocket messages are separate.
+		const hot = server.hot ?? server.ws;
+		if (!hot) return;
+		const hotSend = hot.send;
+		// A created or deleted handler file reloads only once Vite has invalidated
+		// its graph node: a broadcast for another file can come first, and an
+		// import then would return the cached module. Such an earlier reload
+		// leaves the file event pending.
+		const fileEventSettled = () => state.legacyFileEvent &&
+			[...handlerNodes(server.moduleGraph, state)].every(node => !node.ssrModule && !node.ssrTransformResult);
+		function sendWithReload(...args) {
+			const result = hotSend.apply(this, args);
+			if (state.closed || (args[0]?.type !== 'full-reload' && args[0]?.type !== 'update')) return result;
+			const settled = fileEventSettled();
+			if (state.legacyDirty || settled) {
+				state.legacyDirty = false;
+				if (settled) state.legacyFileEvent = false;
+				void reloadHandlers(state);
+			}
+			return result;
+		}
+		hot.send = sendWithReload;
+		state.disconnect = () => { if (hot.send === sendWithReload) hot.send = hotSend; };
+	}
+
+	async function connectRunnerReload(server, state) {
+		const environment = server.environments.ssr;
+		const hot = environment.hot;
+		if (!hot) return;
+		const { onReload } = await environment.runner.import(reloadModuleId);
+		if (state.closed) return;
+		const pending = new Map();
+		let token = 0;
+		const disconnect = onReload((id) => {
+			const entry = pending.get(id);
+			if (!entry) return;
+			clearTimeout(entry.timer);
+			pending.delete(id);
+			entry.resolve();
+			// User init must not block the runner from processing the next edit.
+		});
+		if (!disconnect) return;
+		const hotSend = hot.send;
+		function sendWithReload(...args) {
+			const payload = args[0];
+			let entry;
+			let id;
+			if (!state.closed && (state.path || state.metrics) && (payload?.type === 'full-reload' || payload?.type === 'update')) {
+				id = ++token;
+				entry = {};
+				const ready = new Promise((resolve, reject) => Object.assign(entry, { resolve, reject }));
+				// Reserve the new generation before the runner starts invalidating.
+				entry.work = reloadHandlers(state, ready);
+				entry.timer = setTimeout(() => {
+					pending.delete(id);
+					entry.reject(new Error('The Vite SSR reload did not finish. Restart the dev server.'));
+				}, 10000);
+				entry.timer.unref?.();
+				pending.set(id, entry);
+			}
+			const result = hotSend.apply(this, args);
+			if (entry) {
+				// Custom events run after the preceding reload has cleared the runner
+				// cache and reimported affected entrypoints.
+				hotSend.call(this, { type: 'custom', event: reloadEvent, data: id });
+			}
+			return result;
+		}
+		hot.send = sendWithReload;
+		state.disconnect = () => {
+			disconnect();
+			if (hot.send === sendWithReload) hot.send = hotSend;
+			for (const entry of pending.values()) {
+				clearTimeout(entry.timer);
+				entry.resolve();
+			}
+			pending.clear();
+		};
+	}
+
 	/** SSR-build state captured in `configResolved` and consumed in `buildStart`. */
 	let ssrHandler = /** @type {{ path: string, from: string } | null} */ (null);
 	let ssrRoot = '';
+	let configRoot;
 	// The adapter's `websocket.metrics` module, resolved for the SSR build. Kept
 	// beside ssrHandler because the two ride the same mechanism: emitted as a
 	// chunk of the app's own Rollup pass, so modules shared with routes dedupe
@@ -2438,7 +2927,8 @@ export default function uws(options = {}) {
 
 	return {
 		name: 'svelte-adapter-uws',
-		config() {
+		config(config = {}) {
+			configRoot = path.resolve(config.root || process.cwd());
 			return {
 				server: {
 					fs: {
@@ -2484,9 +2974,18 @@ export default function uws(options = {}) {
 			}
 		},
 		resolveId(id) {
+			if (id === reloadModuleId) return id;
 			if (id === METRICS_REGISTRY_ENTRY_ID) return id;
 		},
 		load(id) {
+			if (id === reloadModuleId) {
+				return `export function onReload(callback) {
+	const hot = import.meta.hot;
+	if (!hot) return;
+	hot.on(${JSON.stringify(reloadEvent)}, callback);
+	return () => hot.off(${JSON.stringify(reloadEvent)}, callback);
+}`;
+			}
 			if (id !== METRICS_REGISTRY_ENTRY_ID || !ssrMetrics) return;
 			// The same normalization the adapter's esbuild fallback generates:
 			// accept `default`, `metrics`, or `registry` exports. Read through a
@@ -2581,6 +3080,7 @@ export default function uws(options = {}) {
 		async configureServer(server) {
 			// In middleware mode Vite does not own the HTTP server, so WS upgrade cannot be attached.
 			if (!server.httpServer) {
+				platformEpoch.handlers = {};
 				server.config.logger.warn(
 					'[svelte-adapter-uws] WebSocket support requires Vite to own the HTTP server. ' +
 					'It is not available in middleware mode (server.httpServer is null). ' +
@@ -2594,6 +3094,7 @@ export default function uws(options = {}) {
 			try {
 				({ WebSocketServer } = await import('ws'));
 			} catch {
+				platformEpoch.handlers = {};
 				server.config.logger.warn(
 					'[svelte-adapter-uws] The "ws" package is not installed. ' +
 					'WebSocket features are disabled in dev. Install with: npm i -D ws'
@@ -2601,7 +3102,28 @@ export default function uws(options = {}) {
 				return;
 			}
 
-			const root = server.config.root;
+			await stopLifecycle(lifecycleState);
+			const state = {
+				generation: 0, active: null, queue: Promise.resolve(), closed: false,
+				legacyUpdates: 0, legacyDirty: false, vite5: !server.environments,
+				importPending: false,
+				server, root: path.resolve(server.config.root)
+			};
+			lifecycleState = state;
+			for (const environment of Object.values(server.environments ?? {})) environmentStates.set(environment, state);
+			if (!server.environments) {
+				// Inline plugins can be reused while Vite creates the replacement
+				// server. Closing the old server must retire only its own handler.
+				const close = server.close;
+				server.close = async () => {
+					try { await stopLifecycle(state); }
+					finally { await close.call(server); }
+				};
+			}
+			handlerFailed = false;
+			setHandlerReady(Promise.resolve());
+			server.httpServer.once('close', () => { void stopLifecycle(state); });
+			const root = state.discoveryRoot = (process.platform === 'win32' && configRoot) || server.config.root;
 			const adapterOption = await adapterHandlerOption(root, server.config);
 			useAdapterPaths(adapterOption);
 
@@ -2622,9 +3144,15 @@ export default function uws(options = {}) {
 				if (!invalid && req.method !== 'OPTIONS') return next();
 				if (!invalid) {
 					req.on('error', ignoreRequestError);
-					await handlerReady;
+					const authHandlers = await waitForHandlers();
 					if (req.aborted || res.destroyed) return;
-					if (typeof userHandlers.authenticate !== 'function') return next();
+					if (!currentHandlers(state, authHandlers)) {
+						res.statusCode = 503;
+						req.resume();
+						res.end('WebSocket handler reloading');
+						return;
+					}
+					if (typeof authHandlers.handlers.authenticate !== 'function') return next();
 				}
 				res.statusCode = invalid ? 400 : 405;
 				if (!invalid) res.setHeader('allow', 'POST');
@@ -2709,78 +3237,45 @@ export default function uws(options = {}) {
 				throw new Error(`Invalid ${adapterOption.envPrefix}BODY_SIZE_LIMIT: '${bodySizeSetting}'. Please provide a numeric value.`);
 			}
 			DEV_AUTH_BODY_LIMIT = requestBodyLimit(adapterOption.bodyLimits, 'POST', wsAuthPath, Math.min(bodySizeLimit, 64 * 1024));
-			const resolvedHandler = await discoverHandler(root, server.config, adapterOption);
+			const resolvedHandler = await discoverHandler(root, server.config, adapterOption, true);
 
 			// Kit 3 serves routes through the runnable SSR environment. Its legacy
 			// ssrLoadModule graph is separate, so using it would duplicate shared state.
-			const useEnvironmentRunner = (server.config.plugins ?? []).some(plugin =>
+			useEnvironmentRunner = (server.config.plugins ?? []).some(plugin =>
 				plugin?.name === 'vite-plugin-sveltekit-setup' && plugin.api?.options?.paths
 			);
-			const environmentReady = useEnvironmentRunner && !server.httpServer.listening
-				? new Promise(resolve => server.httpServer.once('listening', resolve))
-				: Promise.resolve();
-			loadDevModule = async (id) => {
-				await environmentReady;
-				return useEnvironmentRunner ? server.environments.ssr.runner.import(id) : server.ssrLoadModule(id);
+			state.listening = server.httpServer.listening ? Promise.resolve() : new Promise(resolve => {
+				const ready = () => {
+					server.httpServer.off('listening', ready);
+					state.cancelListening = null;
+					resolve();
+				};
+				state.cancelListening = ready;
+				server.httpServer.once('listening', ready);
+			});
+			let runnerReloadReady;
+			state.load = loadDevModule = async (id) => {
+				if (useEnvironmentRunner) {
+					await (runnerReloadReady ??= connectRunnerReload(server, state));
+					return server.environments.ssr.runner.import(viteFile(id));
+				}
+				return server.ssrLoadModule(viteFile(id));
 			};
 
-			handlerReady = (async () => {
-				// The metrics registry, on the same mechanism as the handler and for
-				// the same reason: an option named on the adapter must mean the same
-				// thing in dev as it does in the build. Failures here are contained -
-				// a broken metrics module must not stop a dev server from serving -
-				// and reported through the same indexed line the build path uses.
-				if (adapterOption.metrics) {
-					const metricsPath = path.resolve(adapterOption.metrics);
-					try {
-						const ns = await loadDevModule(metricsPath);
-						const picked = ns.default ?? ns.metrics ?? ns.registry ?? null;
-						if (picked !== null && typeof picked !== 'object' && typeof picked !== 'function') {
-							console.error(adapterConsoleLine(
-								ADAPTER_ERROR_IDS.METRICS_MODULE_SHAPE,
-								` got ${typeof picked} from ${JSON.stringify(adapterOption.metrics)}`
-							));
-						} else {
-							devMetricsRegistry = picked;
-						}
-					} catch (err) {
-						console.error('[adapter-uws] metrics module load error detail:', err);
-					}
-				}
+			if (!useEnvironmentRunner) connectLegacyReload(server, state);
+			state.path = resolvedHandlerPath = resolvedHandler?.path ?? null;
+			state.from = resolvedHandler?.from;
+			state.discover = () => discoverHandler(root, server.config, adapterOption, true);
+			// Without a handler file or option subscription checks allow, as in
+			// production without hooks; with one they deny until its instance is live.
+			platformEpoch.handlers = state.path ? retiredHandlers : {};
 
-				if (!resolvedHandler) return;
-				resolvedHandlerPath = resolvedHandler.path;
-				try {
-					const mod = await loadDevModule(resolvedHandler.path);
-					handlerFailed = false;
-					applyHandlers(mod);
-					handlerEverLoaded = true;
-				} catch (err) {
-					handlerFailed = true;
-					emitOperationalDiagnostic(viteHandlerFailureDiagnostic({
-						phase: 'load',
-						source: resolvedHandler.from,
-						...viteDiagnosticEndpoint(server),
-						error: err
-					}));
-					// The structured record keeps a bounded name/code/message;
-					// the raw error is what carries the stack, Vite frame, and
-					// source location a developer needs to follow the action.
-					console.error('[adapter-uws] handler load error detail:', err);
-				}
-			})();
-
-			// Fire the user's `init` hook once the handler module has loaded.
-			// Awaited so a throwing init surfaces during dev startup rather
-			// than on first connect. Skipped if the handler failed to load.
-			handlerReady = handlerReady.then(async () => {
-				if (!handlerFailed) await fireInitOnceV();
-			});
-
-			// Fire the user's `shutdown` hook when the vite dev server closes
-			// (Ctrl-C, restart, programmatic close). Awaited inside vite's
-			// own close pipeline.
-			server.httpServer?.once('close', () => { fireShutdownOnceV(); });
+			if (adapterOption.metrics) {
+				const metricsPath = path.resolve(adapterOption.metrics);
+				state.metrics = metricsPath;
+				state.metricsName = adapterOption.metrics;
+			}
+			if (state.path || state.metrics) reloadHandlers(state);
 
 			// Mirror production: an attempted upgrade that arrives as a plain
 			// request - a websocket Upgrade without `Connection: upgrade`, or a
@@ -2832,8 +3327,16 @@ export default function uws(options = {}) {
 				// and hands every other spelling to the application.
 				if (targetPath(authTarget) !== wsAuthPath) { next(); return; }
 				req.on('error', ignoreRequestError);
-				await handlerReady;
+				const authHandlers = await waitForHandlers();
 				if (req.aborted || res.destroyed) return;
+				if (!currentHandlers(state, authHandlers) || handlerFailed) {
+					res.statusCode = handlerFailed && !state.importPending ? 500 : 503;
+					closeBehindRefusal();
+					req.resume();
+					res.end(state.importPending ? legacyImportMessage : handlerFailed ? 'WebSocket handler unavailable' : 'WebSocket handler reloading');
+					return;
+				}
+				const userHandlers = authHandlers.handlers;
 				if (typeof userHandlers.authenticate !== 'function') { next(); return; }
 				if (req.method !== 'POST') {
 					res.statusCode = 405;
@@ -2927,7 +3430,14 @@ export default function uws(options = {}) {
 				const settleBody = async (canClose) => {
 					const settled = input === null ? false : input.answer(canClose);
 					const close = settled === false ? false : await settled;
-					return close === null || req.aborted || res.destroyed || res.headersSent ? null : close;
+					if (close === null || req.aborted || res.destroyed || res.headersSent) return null;
+					if (!currentHandlers(state, authHandlers)) {
+						res.statusCode = 503;
+						closeBehind(true);
+						res.end('WebSocket handler reloading');
+						return null;
+					}
+					return close;
 				};
 
 				// A host that passed the check above can still be one the URL
@@ -2973,7 +3483,8 @@ export default function uws(options = {}) {
 				const cookies = createCookies(headers['cookie'], request.url);
 				const clientIp = req.socket?.remoteAddress || '';
 				const authRequestId = resolveRequestId(headers['x-request-id']) || randomUUID();
-				const authPlatform = Object.create(platform);
+				const authPlatform = Object.create(authHandlers.instance?.platform ?? platform);
+				platformOwners.set(authPlatform, authHandlers.instance?.epoch ?? platformEpoch);
 				authPlatform.requestId = authRequestId;
 				const event = {
 					request,
@@ -2997,6 +3508,7 @@ export default function uws(options = {}) {
 					const result = await Promise.resolve(userHandlers.authenticate(event));
 					// Returned after the client left: nothing reads the body.
 					if (gone) { discardResponseBody(result); return; }
+					if (!currentHandlers(state, authHandlers)) { await settleBody(true); return; }
 
 					if (result === false) {
 						const close = await settleBody(true);
@@ -3271,7 +3783,12 @@ export default function uws(options = {}) {
 					// that window used to observe an empty userHandlers object and get 403,
 					// even though the same request is accepted once the hook has loaded (and
 					// by production, whose handler is static before it begins listening).
-					await handlerReady;
+					const upgradeHandlers = await waitForHandlers();
+					if (!currentHandlers(state, upgradeHandlers)) {
+						socket.end('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\nWebSocket handler reloading');
+						return;
+					}
+					const userHandlers = upgradeHandlers.handlers;
 					if (socket.destroyed) return;
 
 					// Mirror production: enforce allowedOrigins on the dev WSS
@@ -3309,6 +3826,10 @@ export default function uws(options = {}) {
 					// upgrade so a broken auth handler does not silently degrade
 					// to open access.
 					if (handlerFailed) {
+						if (state.importPending) {
+							socket.end('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Type: text/plain\r\n\r\n' + legacyImportMessage);
+							return;
+						}
 						socket.write(
 							'HTTP/1.1 500 Internal Server Error\r\n' +
 							'Content-Type: text/plain\r\n\r\n' +
@@ -3382,6 +3903,10 @@ export default function uws(options = {}) {
 						}
 					}
 
+					if (!currentHandlers(state, upgradeHandlers)) {
+						socket.end('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\nWebSocket handler reloading');
+						return;
+					}
 					wss.handleUpgrade(req, socket, head, (ws) => {
 						// Ensure remoteAddress is always present in userData, matching
 						// what the production handler injects. Plugins like ratelimit
@@ -3392,7 +3917,7 @@ export default function uws(options = {}) {
 						const merged = { remoteAddress, .../** @type {any} */ (userData) };
 						merged[CARRY_REQUEST_ID] = wsRequestId;
 						/** @type {any} */ (ws).__userData = merged;
-						wss.emit('connection', ws, req);
+						wss.emit('connection', ws, req, upgradeHandlers.instance);
 					});
 				} catch {
 					// No rejection may escape the HTTP server's event callback.
@@ -3400,7 +3925,9 @@ export default function uws(options = {}) {
 				}
 			});
 
-			wss.on('connection', (ws) => {
+			wss.on('connection', (ws, _request, accepting) => {
+				const userHandlers = accepting?.handlers ?? platformEpoch.handlers;
+				const connectionEpoch = accepting?.epoch ?? platformEpoch;
 				// `ws` emits a connection-level error before closing with 1009 when
 				// maxPayload is exceeded. Consume that expected boundary event so an
 				// oversized dev frame cannot become an uncaught process exception.
@@ -3429,7 +3956,8 @@ export default function uws(options = {}) {
 					userData[WS_SUBSCRIPTIONS] = createUnaccountedSubscriptionRegistry();
 					// Promote the upgrade-time requestId into a per-connection
 					// platform clone (parity with the production handler).
-					const wsPlatform = Object.create(platform);
+					const wsPlatform = Object.create(accepting?.platform ?? platform);
+					platformOwners.set(wsPlatform, connectionEpoch);
 					wsPlatform[WS_RELEASE_MEMBERSHIP] = (_wrapped, ud, topic) => {
 						if (ws.readyState !== 1) return null;
 						subscriptions.get(ws)?.delete(topic);
@@ -3472,6 +4000,7 @@ export default function uws(options = {}) {
 					};
 					wrapped = wrapWebSocket(ws, userData);
 					wsWrappers.set(ws, wrapped);
+					subscriptionOwners.set(wrapped, userHandlers);
 
 					const welcome = '{"type":"welcome","sessionId":"' + sessionId + '"}';
 					sendControlV(ws, welcome);
@@ -3496,6 +4025,11 @@ export default function uws(options = {}) {
 				if (userHandlers.open) runOpenHook(userHandlers, wrapped, { platform: userData[WS_PLATFORM] });
 
 				ws.on('message', async (raw, isBinary) => {
+					// A frame that arrives while a reload decides this socket's owner
+					// waits for it; a socket its instance retired runs no more hooks,
+					// control frames included. Settled, nothing is awaited here.
+					if (!handlersSettled) await waitForHandlers();
+					if (ws.readyState !== 1 || state.active !== accepting || state.closed) return;
 					// Convert to ArrayBuffer (matching uWS interface)
 					const buf = Buffer.isBuffer(raw) ? raw : Buffer.from(/** @type {any} */ (raw));
 					const arrayBuffer = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
@@ -3591,7 +4125,7 @@ export default function uws(options = {}) {
 								// on microtask coalescing. Paired with the landing re-check
 								// below, which is what keeps the exemption from BEING the
 								// gate here.
-								if (deniesWireSubscribePreHook({ armed: SUBSCRIBE_AUTHZ_V, hasUserHook: hasUserSubscribeHookV() && !SUBSCRIBE_AUTHZ_STRICT_V, held: !isNew && !membershipUnconfirmed(wrapped.getUserData(), msg.topic), topic: msg.topic })) {
+								if (deniesWireSubscribePreHook({ armed: SUBSCRIBE_AUTHZ_V, hasUserHook: hasUserSubscribeHookV(userHandlers) && !SUBSCRIBE_AUTHZ_STRICT_V, held: !isNew && !membershipUnconfirmed(wrapped.getUserData(), msg.topic), topic: msg.topic })) {
 									sendDenied(ws, msg.topic, ref, 'FORBIDDEN');
 									return;
 								}
@@ -3611,7 +4145,7 @@ export default function uws(options = {}) {
 									return;
 								}
 								const pendingTokenV = beginPendingSubscribe(pendingUdV, msg.topic, subs.has(msg.topic));
-								const denial = await runUserSubscribeGateV(wrapped, msg.topic);
+								const denial = await runUserSubscribeGateV(wrapped, msg.topic, userHandlers);
 								if (denial !== null) {
 									// The hook denied, but it may have installed tracked membership
 									// (a plugin join) before deciding, and a revocation may have tombstoned
@@ -3633,7 +4167,7 @@ export default function uws(options = {}) {
 								// here leaves a client that asked to recover believing
 								// itself caught up. Mirrors production.
 								const _wantsRecoverV = wantsRecover({ hasResumeHook: userHandlers.resume, recover: msg.recover });
-								if (subs.has(msg.topic) && deniesWireSubscribeLanding({ armed: SUBSCRIBE_AUTHZ_V, hasUserHook: hasUserSubscribeHookV() && !SUBSCRIBE_AUTHZ_STRICT_V, held: subs.has(msg.topic) && heldSubscribeIsAuthorized(pendingUdV, msg.topic, pendingTokenV), topic: msg.topic })) {
+								if (subs.has(msg.topic) && deniesWireSubscribeLanding({ armed: SUBSCRIBE_AUTHZ_V, hasUserHook: hasUserSubscribeHookV(userHandlers) && !SUBSCRIBE_AUTHZ_STRICT_V, held: subs.has(msg.topic) && heldSubscribeIsAuthorized(pendingUdV, msg.topic, pendingTokenV), topic: msg.topic })) {
 									if (settleDeniedSubscribe(pendingUdV, msg.topic, pendingTokenV, subs.has(msg.topic)) === 'deny-unwind') {
 										unwindRevokedMembership(wrapped, msg.topic);
 										runUnsubscribeHook(userHandlers.unsubscribe, wrapped, msg.topic, { platform: pendingUdV[WS_PLATFORM] });
@@ -3666,7 +4200,7 @@ export default function uws(options = {}) {
 								// socket, or the exemption is the entire gate. Scoped to a
 								// topic the socket does NOT already hold, so the recover
 								// fall-through above cannot be refused by it.
-								if (deniesWireSubscribeLanding({ armed: SUBSCRIBE_AUTHZ_V, hasUserHook: hasUserSubscribeHookV() && !SUBSCRIBE_AUTHZ_STRICT_V, held: subs.has(msg.topic), topic: msg.topic })) {
+								if (deniesWireSubscribeLanding({ armed: SUBSCRIBE_AUTHZ_V, hasUserHook: hasUserSubscribeHookV(userHandlers) && !SUBSCRIBE_AUTHZ_STRICT_V, held: subs.has(msg.topic), topic: msg.topic })) {
 									settlePendingSubscribe(pendingUdV, msg.topic, pendingTokenV);
 									sendDenied(ws, msg.topic, ref, 'FORBIDDEN');
 									return;
@@ -3684,7 +4218,7 @@ export default function uws(options = {}) {
 								// afterwards - by which time the messages have gone out.
 								const _recoverRevokedV = recoverIsRevoked({
 									held: subs instanceof Set && subs.has(msg.topic) && heldLandingWouldAck(pendingUdV, msg.topic, pendingTokenV),
-									wireAuthz: SUBSCRIBE_AUTHZ_V && (SUBSCRIBE_AUTHZ_STRICT_V || !hasUserSubscribeHookV()),
+									wireAuthz: SUBSCRIBE_AUTHZ_V && (SUBSCRIBE_AUTHZ_STRICT_V || !hasUserSubscribeHookV(userHandlers)),
 									cancelled: isPendingSubscribeCancelled(pendingUdV, msg.topic, pendingTokenV),
 									topic: msg.topic
 								});
@@ -3702,7 +4236,7 @@ export default function uws(options = {}) {
 									try {
 										await userHandlers.resume(wrapped, { sessionId: wrapped.getUserData()[WS_SESSION_ID], lastSeenSeqs: { [msg.topic]: msg.recover.offset }, lastSeenEpochs: _rEpochs, platform: wrapped.getUserData()[WS_PLATFORM] });
 									} catch (err) { console.error(adapterConsoleLine(ADAPTER_ERROR_IDS.RECOVER_HOOK), err); }
-									if (subs.has(msg.topic) && deniesWireSubscribeLanding({ armed: SUBSCRIBE_AUTHZ_V, hasUserHook: hasUserSubscribeHookV() && !SUBSCRIBE_AUTHZ_STRICT_V, held: subs.has(msg.topic) && heldSubscribeIsAuthorized(pendingUdV, msg.topic, pendingTokenV), topic: msg.topic })) {
+									if (subs.has(msg.topic) && deniesWireSubscribeLanding({ armed: SUBSCRIBE_AUTHZ_V, hasUserHook: hasUserSubscribeHookV(userHandlers) && !SUBSCRIBE_AUTHZ_STRICT_V, held: subs.has(msg.topic) && heldSubscribeIsAuthorized(pendingUdV, msg.topic, pendingTokenV), topic: msg.topic })) {
 										if (settleDeniedSubscribe(pendingUdV, msg.topic, pendingTokenV, subs.has(msg.topic)) === 'deny-unwind') {
 											unwindRevokedMembership(wrapped, msg.topic);
 											runUnsubscribeHook(userHandlers.unsubscribe, wrapped, msg.topic, { platform: pendingUdV[WS_PLATFORM] });
@@ -3727,7 +4261,7 @@ export default function uws(options = {}) {
 								}
 								// The resume hook can await while strict authorization arms.
 								// Re-check a fresh landing after every user await, as production does.
-								if (deniesWireSubscribeLanding({ armed: SUBSCRIBE_AUTHZ_V, hasUserHook: hasUserSubscribeHookV() && !SUBSCRIBE_AUTHZ_STRICT_V, held: subs.has(msg.topic), topic: msg.topic })) {
+								if (deniesWireSubscribeLanding({ armed: SUBSCRIBE_AUTHZ_V, hasUserHook: hasUserSubscribeHookV(userHandlers) && !SUBSCRIBE_AUTHZ_STRICT_V, held: subs.has(msg.topic), topic: msg.topic })) {
 									settlePendingSubscribe(pendingUdV, msg.topic, pendingTokenV);
 									if (_cap) discardResumeCaptureV(_cap);
 									sendDenied(ws, msg.topic, ref, 'FORBIDDEN');
@@ -3832,7 +4366,7 @@ export default function uws(options = {}) {
 								// against one reading of the app's hooks. `userHandlers` is
 								// REASSIGNED by the hook-reload path, so a per-topic read could
 								// split a single frame across two versions of the app's hooks.
-								const _hasUserHookV = hasUserSubscribeHookV();
+								const _hasUserHookV = hasUserSubscribeHookV(userHandlers);
 								const _wireAuthzV = SUBSCRIBE_AUTHZ_V && (SUBSCRIBE_AUTHZ_STRICT_V || !_hasUserHookV);
 								// Fails CLOSED when the grant set is missing. Requiring a
 								// truthy `_authzSubsV` made an absent or malformed slot
@@ -3888,11 +4422,11 @@ export default function uws(options = {}) {
 									? valid.map((t) => beginPendingSubscribe(batchUdV, t, batchUdV?.[WS_SUBSCRIPTIONS] instanceof Set && batchUdV[WS_SUBSCRIPTIONS].has(t)))
 									: null;
 								const batchDenials = hookTopics.length > 0
-									? await runSubscribeBatchHookV(wrapped, hookTopics)
+									? await runSubscribeBatchHookV(wrapped, hookTopics, userHandlers)
 									: null;
 								const perTopicDenials = batchDenials === null && userHandlers.subscribe
 									? await Promise.all(valid.map((t, i) =>
-										(authzDeniedV !== null && authzDeniedV[i]) ? null : runSubscribeHookV(wrapped, t)))
+										(authzDeniedV !== null && authzDeniedV[i]) ? null : runSubscribeHookV(wrapped, t, userHandlers)))
 									: null;
 								const udSubs = /** @type {any} */ (ws).__userData?.[WS_SUBSCRIPTIONS];
 								assert(udSubs instanceof Set, 'subs.shape-batch', null);
@@ -4055,7 +4589,7 @@ export default function uws(options = {}) {
 								// developing against a gate that is not there.
 								let resumeSeqsV = msg.lastSeenSeqs;
 								let resumeEpochsV = lastSeenEpochs;
-								if (SUBSCRIBE_AUTHZ_V && (SUBSCRIBE_AUTHZ_STRICT_V || !hasUserSubscribeHookV())) {
+								if (SUBSCRIBE_AUTHZ_V && (SUBSCRIBE_AUTHZ_STRICT_V || !hasUserSubscribeHookV(userHandlers))) {
 									const ud = wrapped.getUserData();
 									const grants = ud[WS_SUBSCRIPTIONS];
 									const filterGranted = (map) => {
@@ -4141,7 +4675,8 @@ export default function uws(options = {}) {
 					// Delegate to user handler. `msg` is the JSON-parsed envelope
 					// when the prefix matched + parsed to an object + no control
 					// type matched; otherwise undefined.
-					await handlerReady;
+					await (handlersSettled ? handlerReady : waitForHandlers());
+					if (ws.readyState !== 1 || state.active !== accepting || state.closed) return;
 					await runAdmittedMessageHook(messageAdmission, userHandlers.message, wrapped, { data: arrayBuffer, isBinary: !!isBinary, msg, platform: wrapped.getUserData()[WS_PLATFORM] }, rejectApplicationMessageV);
 				});
 
@@ -4185,6 +4720,10 @@ export default function uws(options = {}) {
 							bytesOut: stats.bytesOut
 						}
 						: { code, message: reasonAB, leave: code === LEAVE_CLOSE_CODE, platform: closePlatform, subscriptions: subs };
+					// The socket keeps the hooks that accepted it after it closes, as a
+					// production socket keeps the only hooks there are: a close hook that
+					// awaits and then checks or unsubscribes is judged the same way, and a
+					// closed socket receives nothing whatever a check answers.
 					runCloseHook(userHandlers, wrapped, ctx);
 					accountClosedLogicalSubscriptions(subs);
 					if (ud[WS_LEASE]) ud[WS_LEASE] = undefined;
@@ -4199,69 +4738,76 @@ export default function uws(options = {}) {
 				console.log(`[adapter-uws] Client must match: connect({ path: '${wsPath}' })`);
 			}
 		},
-		handleHotUpdate({ server }) {
-			if (!resolvedHandlerPath) return;
-			// Vite invalidates a module and all its importers when a file changes.
-			// Re-load the handler on every HMR update - ssrLoadModule returns the
-			// cached module instantly when nothing was invalidated, so this is cheap.
-			// We compare function references to detect actual changes.
-			handlerReady = loadDevModule(resolvedHandlerPath).then(async (mod) => {
-				const recovered = handlerFailed;
-				handlerFailed = false;
-				let connectionsRestarted = false;
-				if (mod.upgrade !== userHandlers.upgrade ||
-					mod.open !== userHandlers.open ||
-					mod.message !== userHandlers.message ||
-					mod.close !== userHandlers.close ||
-					mod.drain !== userHandlers.drain ||
-					mod.subscribe !== userHandlers.subscribe ||
-					mod.subscribeBatch !== userHandlers.subscribeBatch ||
-					mod.unsubscribe !== userHandlers.unsubscribe ||
-					mod.resume !== userHandlers.resume ||
-					// The exports applyHandlers copies must all be compared, or a
-					// module exporting ONLY one of these keeps serving the stale
-					// version after an edit: a stale attribution resolver would
-					// admit or refuse what the edited source would not.
-					mod.authenticate !== userHandlers.authenticate ||
-					mod.attribution !== userHandlers.attribution ||
-					mod.egressTenantOf !== userHandlers.egressTenantOf) {
-					applyHandlers(mod);
-					connectionsRestarted = connections.size > 0;
-					// Close existing connections so they reconnect with the new handler.
-					// 1012 = "Service Restart" - clients with auto-reconnect will reconnect.
-					for (const ws of connections) {
-						ws.close(1012, 'Handler reloaded');
-					}
-					console.log('[adapter-uws] WebSocket handler reloaded, existing connections closed');
+		async watchChange(id, change) {
+			// Kit 3 sees created and deleted handler files in its SSR hotUpdate.
+			// The legacy hooks never discover a handler created after startup,
+			// and Vite 5 runs handleHotUpdate only for edits.
+			const state = lifecycleState;
+			if (!state || state.closed || useEnvironmentRunner || !viteServer) return;
+			if (change?.event !== 'create' && change?.event !== 'delete') return;
+			if (!state.path) {
+				if (change.event !== 'create') return;
+				const discovered = (await state.discover())?.path;
+				if (state.closed || lifecycleState !== state) return;
+				if (!discovered || !samePath(id, discovered)) return;
+				state.path = resolvedHandlerPath = discovered;
+				if (!state.active) platformEpoch.handlers = retiredHandlers;
+				// Vite 6+ reports this creation to hotUpdate next; this reload covers it.
+				state.createdHandler = !state.vite5;
+				void reloadHandlers(state);
+				return;
+			}
+			if (!state.vite5 || !samePath(id, state.path)) return;
+			// Vite 5 invalidates the file's graph node after this hook and then
+			// broadcasts; reload on that broadcast. With no node there is no
+			// cached module to go stale, so reload now.
+			if (handlerNodes(viteServer.moduleGraph, state).size) state.legacyFileEvent = true;
+			else void reloadHandlers(state);
+		},
+		handleHotUpdate({ file }) {
+			const state = lifecycleState;
+			if (!state || state.closed || !(state.path || state.metrics) || useEnvironmentRunner) return;
+			state.legacyDirty ||= affectsLegacyHandler(viteServer, state, file);
+		},
+		async hotUpdate({ type, file }) {
+			const state = lifecycleState;
+			if (!state || state.closed) return;
+			if (!useEnvironmentRunner) {
+				// A server being replaced reports file events until Vite closes it,
+				// but its updates never reach this state's update coordinator.
+				if (this.environment.name === 'client' && environmentStates.get(this.environment) === state) {
+					state.legacyUpdates++;
+					// The creation watchChange just discovered is already reloading.
+					const ownFile = state.createdHandler && samePath(file, state.path);
+					if (ownFile) state.createdHandler = false;
+					if ((state.path || state.metrics) && !(ownFile && type === 'create')) state.legacyDirty ||= affectsLegacyHandler(viteServer, state, file);
 				}
-				handlerEverLoaded = true;
-				if (recovered) {
-					// Recovery from an INITIAL load failure must also run the
-					// user's init hook, or the recovered event's "no operator
-					// action is required" would be false: init never ran at
-					// configureServer time (the load failed), and nothing else
-					// ever fires it. fireInitOnceV is a no-op after a normal
-					// startup; a throwing init falls into the catch below and
-					// reports as a reload failure - loud, not silent.
-					await fireInitOnceV();
-					emitOperationalDiagnostic(viteHandlerRecoveredDiagnostic({
-						...viteDiagnosticEndpoint(server),
-						connectionsRestarted
-					}));
-				}
-			}).catch((err) => {
-				handlerFailed = true;
-				const phase = handlerEverLoaded ? 'reload' : 'load';
-				emitOperationalDiagnostic(viteHandlerFailureDiagnostic({
-					phase,
-					source: path.relative(server.config.root, resolvedHandlerPath).replaceAll(path.sep, '/') || path.basename(resolvedHandlerPath),
-					...viteDiagnosticEndpoint(server),
-					error: err
-				}));
-				// The raw error carries the stack, Vite frame, and source
-				// location the structured record deliberately bounds away.
-				console.error(`[adapter-uws] handler ${phase} error detail:`, err);
-			});
+				return;
+			}
+			if (this.environment.name !== 'ssr') return;
+			if (handlerFailed && state.path) {
+				// Failed imports can lack a propagation boundary or dependency node.
+				this.environment.moduleGraph.invalidateAll();
+				this.environment.hot.send({ type: 'full-reload' });
+				return [];
+			}
+			if (type === 'update') return;
+			const discovered = state.path || (await state.discover())?.path;
+			if (state.closed || lifecycleState !== state) return;
+			if (!discovered || !samePath(file, discovered)) return;
+			const firstHandler = !state.path;
+			state.path = resolvedHandlerPath = discovered;
+			if (firstHandler) {
+				if (!state.active) platformEpoch.handlers = retiredHandlers;
+				void reloadHandlers(state);
+				return [];
+			}
+			this.environment.moduleGraph.invalidateAll();
+			this.environment.hot.send({ type: 'full-reload' });
+			return [];
+		},
+		closeBundle() {
+			if (this.environment) return stopLifecycle(environmentStates.get(this.environment));
 		}
 	};
 }

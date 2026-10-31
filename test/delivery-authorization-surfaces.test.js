@@ -472,6 +472,7 @@ describe('authorizeDelivery through the Vite plugin', () => {
 		await new Promise((resolve) => httpServer.listen(0, '127.0.0.1', resolve));
 		const server = {
 			httpServer,
+			ws: { send() {} },
 			middlewares: { stack: [], use() {} },
 			config: { root: process.cwd(), logger: { warn() {}, info() {}, error() {} }, server: {} },
 			async ssrLoadModule() {
@@ -616,10 +617,12 @@ describe('authorizeDelivery through the Vite plugin', () => {
 		const dev = await bootDev(handlerRef);
 		handlerRef.loadError = null;
 		handlerRef.current = { ...handlerRef.current };
-		dev.plugin.handleHotUpdate({ server: dev.server });
+		dev.plugin.handleHotUpdate({ file: '/virtual-ws-handler' });
+		dev.server.ws.send({ type: 'full-reload' });
 		await until(() => events.some((e) => e.event === 'vite.handler.reload-failed'));
 		handlerRef.current = { ...handlerRef.current };
-		dev.plugin.handleHotUpdate({ server: dev.server });
+		dev.plugin.handleHotUpdate({ file: '/virtual-ws-handler' });
+		dev.server.ws.send({ type: 'full-reload' });
 		await until(() => events.filter((e) => e.event.startsWith('vite.handler.')).length >= 3);
 		const reloads = events.filter((e) => e.event === 'vite.handler.reload-failed' || e.event === 'vite.handler.recovered');
 		expect(reloads.map((e) => e.event)).toEqual(['vite.handler.reload-failed', 'vite.handler.recovered']);

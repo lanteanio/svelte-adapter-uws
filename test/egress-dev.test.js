@@ -41,6 +41,9 @@ async function bootDev(pluginOptions, handler) {
 	let currentHandler = handler;
 	const viteServer = {
 		httpServer,
+		// Vite 5's broadcast channel: the plugin reloads on the broadcast
+		// that follows an update reaching the handler graph.
+		ws: { send() {} },
 		middlewares: { stack: [], use() {} },
 		config: {
 			root: process.cwd(),
@@ -102,7 +105,8 @@ async function bootDev(pluginOptions, handler) {
 		 */
 		async hotUpdate(next) {
 			currentHandler = next;
-			plugin.handleHotUpdate({ server: viteServer });
+			plugin.handleHotUpdate({ file: '/virtual-ws-handler' });
+			viteServer.ws.send({ type: 'full-reload' });
 			await new Promise((r) => setTimeout(r, 150));
 		}
 	};

@@ -124,6 +124,23 @@ describe('delivery authorization fan-out scopes', () => {
 		}`)).toEqual([]);
 	});
 
+	it('does not count a factory that only defines a platform, and still counts one that calls into it', () => {
+		const file = 'src/fixture.js';
+		const factory = (body) => `function make() {
+			const platform = { publish(t, f) { return deliveryAuthorization.publish(null, [], t, f); } };
+			${body}
+			return platform;
+		}
+		export function twice() { make(); make(); }`;
+		expect(one(factory(''))).toEqual([]);
+		expect(one(factory("platform.publish('t', 1);"))).toEqual([file + ':twice:sequence']);
+		// The defined methods are still audited as functions of their own.
+		expect(one(`function make(sockets) {
+			const platform = { all() { for (const ws of sockets) deliveryAuthorization.send(ws, 'f'); } };
+			return platform;
+		}`)).toEqual([file + ':platform.all:loop']);
+	});
+
 	it('refuses the gate under another name and its methods read without a call', () => {
 		const file = 'src/fixture.js';
 		expect(one(`export function aliased(s) { const gate = deliveryAuthorization; for (const ws of s) gate.send(ws, 'f'); }`))

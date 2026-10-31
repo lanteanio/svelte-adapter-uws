@@ -286,13 +286,50 @@ jobs:
         working-directory: test/fixtures/svelte4
         run: npm run smoke
 
+  # The Vite plugin's handler lifecycle against real SvelteKit 2 dev servers:
+  # Vite 6 through the main fixture and Vite 5 through the locked Svelte 4
+  # application. Each scenario edits fixture sources and restores them.
+  kit2-dev:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: '.nvmrc'
+          cache: 'npm'
+      - run: npm ci
+      - name: Install the SvelteKit 2 application
+        working-directory: test/fixture
+        run: npm ci
+      - name: Install the locked Svelte 4 application
+        working-directory: test/fixtures/svelte4
+        run: npm ci --install-links
+      - name: Exercise SvelteKit 2 shared state and lifecycle during development reloads
+        working-directory: test/fixture
+        run: npm run smoke:dev:reload
+      - name: Exercise SvelteKit 2 pending imports and lifecycle recovery
+        working-directory: test/fixture
+        run: npm run smoke:dev:lifecycle
+      - name: Exercise SvelteKit 2 development reloads on Vite 5
+        run: node test/fixture/reload-smoke.mjs --fixture test/fixtures/svelte4
+      - name: Exercise Vite 5 pending imports and lifecycle recovery
+        working-directory: test/fixtures/svelte4
+        run: npm run smoke:dev:pending
+
   kit3:
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 10
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -314,6 +351,15 @@ jobs:
       - name: Exercise SvelteKit 3 development HTTP and WebSocket shared state
         working-directory: test/fixtures/kit3
         run: npm run smoke:dev
+      - name: Reinitialize the real SvelteKit 3 handler after a route edit
+        working-directory: test/fixtures/kit3
+        run: npm run smoke:dev:reload
+      - name: Exercise SvelteKit 3 pending imports and lifecycle recovery
+        working-directory: test/fixtures/kit3
+        run: npm run smoke:dev:lifecycle
+      - name: Exercise the locked Vite runner across HTTP, WebSocket, and authentication reloads
+        working-directory: test/fixtures/kit3
+        run: npm run smoke:reload
       - name: Exercise SvelteKit 3 runner selection with direct, wrapped and absent adapters
         working-directory: test/fixtures/kit3
         run: npm run smoke:runner

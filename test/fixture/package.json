@@ -5,7 +5,9 @@
   "scripts": {
     "dev": "vite dev",
     "build": "vite build",
-    "start": "node build/index.js"
+    "start": "node build/index.js",
+    "smoke:dev:reload": "node reload-smoke.mjs",
+    "smoke:dev:lifecycle": "node lifecycle-smoke.mjs"
   },
   "dependencies": {
     "@sveltejs/kit": "^2.0.0",

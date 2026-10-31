@@ -242,6 +242,22 @@ export function auditDeliveryScopes(modules) {
 
 	const allFunctions = [];
 	for (const { file, ast } of files) walk(ast, (node) => { if (isFunction(node)) allFunctions.push({ file, fn: node }); });
+	// A function that builds a named object does not run that object's methods
+	// by defining them (a factory returning a fresh platform); each method is
+	// audited as a function of its own and reached through the platform names.
+	const definedMethods = new Set();
+	for (const { ast } of files) {
+		walk(ast, (node) => {
+			if (node.type !== 'VariableDeclarator' || node.init?.type !== 'ObjectExpression') return;
+			for (const property of node.init.properties) if (property.type === 'Property' && isFunction(property.value)) definedMethods.add(property.value);
+		});
+	}
+	const walkRun = (node, visit, ancestors = []) => {
+		if (!node || typeof node.type !== 'string' || definedMethods.has(node)) return;
+		visit(node, ancestors);
+		const next = [...ancestors, node];
+		for (const child of children(node)) walkRun(child, visit, next);
+	};
 	const reaching = new Set();
 	let changed = true;
 	while (changed) {
@@ -249,7 +265,7 @@ export function auditDeliveryScopes(modules) {
 		for (const { file, fn } of allFunctions) {
 			if (reaching.has(fn)) continue;
 			let reaches = false;
-			walk(fn.body, (node, ancestors) => {
+			walkRun(fn.body, (node, ancestors) => {
 				if (reaches || node.type !== 'CallExpression') return;
 				if (isGateCall(node, DECIDING_GATE_METHODS) || targets(file, node, [fn, ...ancestors]).some((t) => reaching.has(t.fn))) reaches = true;
 			});
