@@ -156,7 +156,7 @@ jobs:
       # fixture installs.
       - name: Install the SvelteKit 3 fixture
         working-directory: test/fixtures/kit3
-        run: npm ci
+        run: npm ci --install-links
 
       # The container brings its own digest-pinned Node, so the leg's major
       # changes nothing here and the Node 22 Linux leg alone runs it.
