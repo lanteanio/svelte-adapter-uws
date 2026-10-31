@@ -2787,6 +2787,13 @@ export default function uws(options = {}) {
 		);
 	}
 
+	// Vite caches a module transformed with an import it could not resolve, so
+	// a retry would fail on the cached result. One shared graph is rebuilt, as
+	// HTTP routes import from it too.
+	function invalidateFailedGraph(server) {
+		(server.environments?.ssr?.moduleGraph ?? server.moduleGraph).invalidateAll();
+	}
+
 	function affectsLegacyHandler(server, state, file) {
 		const changed = pathMatcher(file);
 		if ((state.path && changed(state.path)) || (state.metrics && changed(state.metrics))) return true;
@@ -4772,6 +4779,14 @@ export default function uws(options = {}) {
 				void reloadHandlers(state);
 				return;
 			}
+			// A handler that failed to load retries when any file appears: the
+			// import it was missing has no graph node to report an update for.
+			// Vite 6+ runs this retry through its update coordinator instead.
+			if (state.vite5 && change.event === 'create' && handlerFailed && !state.importPending && !samePath(id, state.path)) {
+				invalidateFailedGraph(viteServer);
+				void reloadHandlers(state);
+				return;
+			}
 			if (!state.vite5 || !samePath(id, state.path)) return;
 			// Vite 5 invalidates the file's graph node after this hook and then
 			// broadcasts; reload on that broadcast. With no node there is no
@@ -4795,7 +4810,12 @@ export default function uws(options = {}) {
 					// The creation watchChange just discovered is already reloading.
 					const ownFile = state.createdHandler && samePath(file, state.path);
 					if (ownFile) state.createdHandler = false;
-					if ((state.path || state.metrics) && !(ownFile && type === 'create')) state.legacyDirty ||= affectsLegacyHandler(viteServer, state, file);
+					if ((state.path || state.metrics) && !(ownFile && type === 'create')) {
+						if (type === 'create' && handlerFailed && state.path) {
+							invalidateFailedGraph(viteServer);
+							state.legacyDirty = true;
+						} else state.legacyDirty ||= affectsLegacyHandler(viteServer, state, file);
+					}
 				}
 				return;
 			}
