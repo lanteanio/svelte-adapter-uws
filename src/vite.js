@@ -59,11 +59,13 @@ const legacyImports = new Set();
 const lifecycleTimeout = 30000;
 // The handler files auto-discovery looks for, in precedence order.
 const HANDLER_CANDIDATES = ['src/hooks.ws.js', 'src/hooks.ws.ts', 'src/hooks.ws.mjs'];
-// One Vite file event: the watcher callbacks run inside it, so the hot update
-// hooks and the update coordinator the event leads to see the same token. A
+// One Vite 6+ file event: its watcher callback runs inside it, so the hot
+// update hooks and the update coordinator the event leads to see the same
+// token. Vite calls the coordinator with nothing that names the event, and a
 // transaction the replaced server started can reach the new server's
-// coordinator through the object restart reassigns, and must not settle the
-// new server's own updates. Bounded with run(), never entered.
+// coordinator through the object restart reassigns, where it must not settle
+// the new server's own updates. Bounded with run(), never entered, and only
+// on the path that has a coordinator; Vite 5 file events carry their file.
 const legacyTransaction = new AsyncLocalStorage();
 // Marks the update function an assigned coordinator received, with its place
 // in the chain, so a coordinator that calls back into this one continues there.
@@ -3203,8 +3205,6 @@ export default function uws(options = {}) {
 		function sendWithReload(...args) {
 			const result = hotSend.apply(this, args);
 			if (state.closed || (args[0]?.type !== 'full-reload' && args[0]?.type !== 'update')) return result;
-			const transaction = legacyTransaction.getStore();
-			if (transaction) transaction.broadcast = true;
 			const settled = fileEventSettled();
 			if (state.legacyDirty || settled) {
 				state.legacyDirty = false;
@@ -3221,11 +3221,13 @@ export default function uws(options = {}) {
 		};
 	}
 
-	// Runs each of Vite's watcher callbacks inside its own transaction token.
-	// On Vite 5 the change callback's promise ends with the hot update: a
-	// handler update that hooks filtered to no modules got no broadcast, and no
-	// further invalidation, so the handler reloads then. Vite 5 invalidates the
-	// edited module and its importers before the hooks run.
+	// Follows each of Vite's watcher callbacks to its end. On Vite 6+ the
+	// callback runs inside its own transaction token. On Vite 5 the event is
+	// recorded with its file, and the callback's promise ends with the hot
+	// update: a handler update that hooks filtered to no modules got no
+	// broadcast, and no further invalidation, so the handler reloads then.
+	// Vite 5 invalidates the edited module and its importers before the hooks
+	// run.
 	function scopeWatcherEvents(server, state) {
 		const watcher = server.watcher;
 		if (!watcher || typeof watcher.rawListeners !== 'function') return () => {};
@@ -3234,31 +3236,42 @@ export default function uws(options = {}) {
 			const listeners = watcher.rawListeners(event);
 			watcher.removeAllListeners(event);
 			for (const listener of listeners) {
+				// A once listener comes back wrapped; keep it a once listener.
+				const once = typeof listener.listener === 'function';
+				const callback = once ? listener.listener : listener;
 				const scoped = function (...args) {
-					const transaction = { state, counted: false, settled: false, dirty: false, broadcast: false };
-					return legacyTransaction.run(transaction, () => {
-						const result = listener.apply(this, args);
-						if (state.vite5 && result && typeof result.then === 'function') {
-							const settle = () => {
-								if (!transaction.dirty || transaction.broadcast || state.closed || lifecycleState !== state || !state.legacyDirty) return;
-								state.legacyDirty = false;
-								void reloadHandlers(state);
-							};
-							result.then(settle, settle);
-						}
-						return result;
-					});
+					if (!state.vite5) return legacyTransaction.run({ state, counted: false, settled: false }, () => callback.apply(this, args));
+					const fileEvent = { file: args[0], dirty: false };
+					state.fileEvents.add(fileEvent);
+					const settle = () => {
+						state.fileEvents.delete(fileEvent);
+						// A broadcast already reloaded the handler and cleared the flag.
+						if (!fileEvent.dirty || state.closed || lifecycleState !== state || !state.legacyDirty) return;
+						state.legacyDirty = false;
+						void reloadHandlers(state);
+					};
+					let result;
+					try { result = callback.apply(this, args); }
+					finally { if (!result || typeof result.then !== 'function') settle(); }
+					if (result && typeof result.then === 'function') result.then(settle, settle);
+					return result;
 				};
 				originals.set(scoped, listener);
-				watcher.on(event, scoped);
+				if (once) watcher.once(event, scoped); else watcher.on(event, scoped);
 			}
 		}
 		return () => {
 			for (const event of ['change', 'add', 'unlink']) {
 				const listeners = watcher.rawListeners(event);
-				if (!listeners.some(listener => originals.has(listener))) continue;
+				if (!listeners.some(listener => originals.has(listener) || originals.has(listener.listener))) continue;
 				watcher.removeAllListeners(event);
-				for (const listener of listeners) watcher.on(event, originals.get(listener) ?? listener);
+				for (const listener of listeners) {
+					const original = originals.get(listener) ?? originals.get(listener.listener);
+					if (original) {
+						if (typeof original.listener === 'function') watcher.once(event, original.listener);
+						else watcher.on(event, original);
+					} else watcher.on(event, listener);
+				}
 			}
 		};
 	}
@@ -3539,7 +3552,7 @@ export default function uws(options = {}) {
 			const state = {
 				generation: 0, active: null, queue: Promise.resolve(), closed: false,
 				legacyUpdates: 0, legacyDirty: false, vite5: !server.environments,
-				importPending: false,
+				importPending: false, fileEvents: new Set(),
 				server, root: path.resolve(server.config.root)
 			};
 			lifecycleState = state;
@@ -5237,8 +5250,7 @@ export default function uws(options = {}) {
 			if (!state || state.closed || !(state.path || state.metrics) || useEnvironmentRunner) return;
 			const affected = affectsLegacyHandler(viteServer, state, context.file);
 			state.legacyDirty ||= affected;
-			const transaction = legacyTransaction.getStore();
-			if (affected && transaction?.state === state) transaction.dirty = true;
+			if (affected) for (const fileEvent of state.fileEvents) if (typeof fileEvent.file === 'string' && samePath(fileEvent.file, context.file)) fileEvent.dirty = true;
 		},
 		// The legacy path marks the transaction of the watcher event that led
 		// here, which the update coordinator reads again.
