@@ -620,6 +620,62 @@ export function authenticate() { return Response.json(state); }
 		} finally { await fixture.close(); }
 	});
 
+	it('runs coordinators other plugins assigned before and after the adapter on the legacy path', async () => {
+		// Without the SvelteKit 3 setup plugin the adapter uses the legacy graph
+		// and Vite's environment update coordinator.
+		const root = await mkdtemp(path.join(fixtureBase, 'legacy-'));
+		await Promise.all([
+			writeFile(path.join(root, 'package.json'), '{"type":"module"}\n'),
+			writeFile(path.join(root, 'shared.js'), 'export const state = { id: crypto.randomUUID() };\n'),
+			writeFile(path.join(root, 'route.js'), "export { state } from './shared.js';\n"),
+			writeFile(path.join(root, 'handler.js'), "import { state } from './shared.js';\nexport function open(ws) { ws.send(JSON.stringify({ state })); }\n")
+		]);
+		const calls = [];
+		const runUpdates = (server, update) => Promise.all(Object.values(server.environments).map(environment => update(environment)));
+		const server = await createServer({
+			root, configFile: false, cacheDir: path.join(root, '.cache'), logLevel: 'error',
+			optimizeDeps: { noDiscovery: true }, server: { host: '127.0.0.1', port: 0 },
+			plugins: [
+				{ name: 'earlier', enforce: 'pre', configureServer(vite) { vite.config.server.hotUpdateEnvironments = (s, u) => { calls.push('earlier'); return runUpdates(s, u); }; } },
+				uws({ handler: './handler.js', allowedOrigins: '*' }),
+				{ name: 'later', configureServer(vite) {
+					const previous = vite.config.server.hotUpdateEnvironments;
+					vite.config.server.hotUpdateEnvironments = (s, u) => { calls.push('later'); return previous(s, u); };
+					vite.middlewares.use(async (req, res, next) => {
+						if (req.url !== '/state') return next();
+						const { state } = await vite.ssrLoadModule(path.join(root, 'route.js'));
+						res.end(JSON.stringify(state));
+					});
+				} }
+			]
+		});
+		const sockets = [];
+		try {
+			await server.listen();
+			const origin = `http://127.0.0.1:${server.httpServer.address().port}`;
+			const both = async () => {
+				const ws = new WebSocket(origin.replace('http:', 'ws:') + '/ws');
+				sockets.push(ws);
+				const message = await new Promise((resolve, reject) => {
+					ws.on('error', reject);
+					ws.on('message', data => { const body = JSON.parse(data.toString()); if (body.type !== 'welcome') resolve(body); });
+				});
+				ws.terminate();
+				return { ws: message.state, http: await (await fetch(origin + '/state')).json() };
+			};
+			const first = await waitFor(both);
+			assert.deepEqual(first.ws, first.http);
+			await saveSource(path.join(root, 'shared.js'), 'export const state = { id: crypto.randomUUID(), edited: true };\n');
+			const after = await waitFor(async () => { const current = await both(); assert.equal(current.ws.edited, true); assert.deepEqual(current.ws, current.http); return current; }, 8000);
+			assert.notEqual(after.ws.id, first.ws.id);
+			assert.ok(calls.includes('earlier') && calls.includes('later'), 'Both assigned coordinators must run: ' + calls.join(','));
+		} finally {
+			for (const ws of sockets) ws.terminate();
+			await server.close();
+			await rm(root, { recursive: true, force: true });
+		}
+	});
+
 	it('serves HTTP and WebSockets when runner HMR is disabled', async () => {
 		const fixture = await createFixture(false);
 		try {

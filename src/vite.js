@@ -57,15 +57,15 @@ const legacyImports = new Set();
 const lifecycleTimeout = 30000;
 // The handler files auto-discovery looks for, in precedence order.
 const HANDLER_CANDIDATES = ['src/hooks.ws.js', 'src/hooks.ws.ts', 'src/hooks.ws.mjs'];
-// The lifecycle whose update count a Vite 6+ hot update transaction raised, set
-// from the synchronous client hook and read again in the environment update
-// coordinator the same transaction calls. A transaction the replaced server
-// started can reach the new server's coordinator through the object restart
-// reassigns, and must not settle the new server's own updates.
+// One Vite file event: the watcher callbacks run inside it, so the hot update
+// hooks and the update coordinator the event leads to see the same token. A
+// transaction the replaced server started can reach the new server's
+// coordinator through the object restart reassigns, and must not settle the
+// new server's own updates. Bounded with run(), never entered.
 const legacyTransaction = new AsyncLocalStorage();
-// Set while the update coordinator runs, so a coordinator another plugin
-// composed around this one runs the updates once when it calls back in.
-const insideCoordinator = new AsyncLocalStorage();
+// Marks the update function an assigned coordinator received, with its place
+// in the chain, so a coordinator that calls back into this one continues there.
+const COORDINATOR_LEVEL = Symbol('coordinator level');
 const legacyImportMessage = 'Waiting for an earlier Vite 5 WebSocket handler import to finish. If it never settles, fix its module-scope initialization and restart the dev process.';
 // Subscription checks deny once a handler file is found or configured but no
 // handler instance is live, and for everything a retired instance owned.
@@ -2930,25 +2930,6 @@ export default function uws(options = {}) {
 		return [];
 	}
 
-	// Vite 5 invalidates an edited module, and its importers, before the hot
-	// update hooks run, and broadcasts only the modules the hooks leave. When a
-	// later plugin filters a handler update to none, no broadcast follows and no
-	// further invalidation runs, so the handler reloads without one; routes
-	// already import the edited module afresh.
-	function reloadIfFiltered(state, context) {
-		let checks = 0;
-		const check = () => {
-			if (state.closed || lifecycleState !== state || !state.legacyDirty) return;
-			if (Array.isArray(context.modules) && context.modules.length === 0) {
-				state.legacyDirty = false;
-				void reloadHandlers(state);
-				return;
-			}
-			if (++checks < 80) setTimeout(check, 25).unref?.();
-		};
-		setTimeout(check, 25).unref?.();
-	}
-
 	// A file auto-discovery would consider, while no handler is configured.
 	function isHandlerCandidate(state, file) {
 		return state.discovery && state.candidates.some(candidate => samePath(file, candidate));
@@ -3016,18 +2997,31 @@ export default function uws(options = {}) {
 			// Vite 6+ invalidates the SSR graph after all hotUpdate hooks. Run
 			// the import only when its environment update coordinator completes.
 			const settings = server.config.server;
-			let previous = settings.hotUpdateEnvironments;
+			// Coordinators other plugins assigned, oldest first. Each runs inside
+			// the next, and the oldest around Vite's own update of every environment.
+			const chain = settings.hotUpdateEnvironments ? [settings.hotUpdateEnvironments] : [];
 			const runUpdates = (server, update) => Promise.all(Object.values(server.environments).map(environment => update(environment)));
+			const runLevel = (level, server, update) => {
+				if (level < 0) return runUpdates(server, update);
+				const marked = (environment) => update(environment);
+				marked[COORDINATOR_LEVEL] = level;
+				return chain[level](server, marked);
+			};
 			async function updateEnvironments(server, update) {
-				// Called back by a coordinator composed around this one.
-				if (insideCoordinator.getStore()) return runUpdates(server, update);
-				// Each counted transaction settles once, also if its mark reached
-				// work that shares its async context.
+				// Called back by an assigned coordinator: continue below it.
+				if (typeof update?.[COORDINATOR_LEVEL] === 'number') return runLevel(update[COORDINATOR_LEVEL] - 1, server, update);
+				// Each counted transaction settles once.
 				const transaction = legacyTransaction.getStore();
-				const counted = transaction?.state === state && !transaction.settled;
-				if (counted) transaction.settled = true;
+				let counted;
+				if (transaction) {
+					counted = transaction.state === state && transaction.counted && !transaction.settled;
+					if (counted) transaction.settled = true;
+				} else {
+					counted = state.unscopedUpdates > 0;
+					if (counted) state.unscopedUpdates--;
+				}
 				try {
-					await insideCoordinator.run(true, () => previous ? previous(server, update) : runUpdates(server, update));
+					await runLevel(chain.length - 1, server, update);
 				} finally {
 					if (counted) state.legacyUpdates = Math.max(0, state.legacyUpdates - 1);
 				}
@@ -3037,24 +3031,28 @@ export default function uws(options = {}) {
 				}
 			}
 			// A plugin that later assigns its own coordinator, replacing or wrapping
-			// this one, runs inside it rather than in its place.
+			// this one, runs inside it rather than in its place, and one assigned
+			// earlier keeps running inside that.
 			let installed = false;
 			try {
 				Object.defineProperty(settings, 'hotUpdateEnvironments', {
 					configurable: true, enumerable: true,
 					get: () => updateEnvironments,
-					set: (value) => { previous = value === updateEnvironments ? previous : value; }
+					set: (value) => { if (value !== updateEnvironments && typeof value === 'function') chain.push(value); }
 				});
 				installed = true;
 			} catch { settings.hotUpdateEnvironments = updateEnvironments; }
+			const releaseWatcher = scopeWatcherEvents(server, state);
 			state.disconnect = () => {
+				releaseWatcher();
+				const latest = chain.at(-1);
 				if (installed) {
 					const descriptor = Object.getOwnPropertyDescriptor(settings, 'hotUpdateEnvironments');
 					if (descriptor?.get?.() !== updateEnvironments) return;
-					if (previous) Object.defineProperty(settings, 'hotUpdateEnvironments', { configurable: true, enumerable: true, writable: true, value: previous });
+					if (latest) Object.defineProperty(settings, 'hotUpdateEnvironments', { configurable: true, enumerable: true, writable: true, value: latest });
 					else delete settings.hotUpdateEnvironments;
 				} else if (settings.hotUpdateEnvironments === updateEnvironments) {
-					if (previous) settings.hotUpdateEnvironments = previous;
+					if (latest) settings.hotUpdateEnvironments = latest;
 					else delete settings.hotUpdateEnvironments;
 				}
 			};
@@ -3075,6 +3073,8 @@ export default function uws(options = {}) {
 		function sendWithReload(...args) {
 			const result = hotSend.apply(this, args);
 			if (state.closed || (args[0]?.type !== 'full-reload' && args[0]?.type !== 'update')) return result;
+			const transaction = legacyTransaction.getStore();
+			if (transaction) transaction.broadcast = true;
 			const settled = fileEventSettled();
 			if (state.legacyDirty || settled) {
 				state.legacyDirty = false;
@@ -3084,7 +3084,53 @@ export default function uws(options = {}) {
 			return result;
 		}
 		hot.send = sendWithReload;
-		state.disconnect = () => { if (hot.send === sendWithReload) hot.send = hotSend; };
+		const releaseWatcher = scopeWatcherEvents(server, state);
+		state.disconnect = () => {
+			releaseWatcher();
+			if (hot.send === sendWithReload) hot.send = hotSend;
+		};
+	}
+
+	// Runs each of Vite's watcher callbacks inside its own transaction token.
+	// On Vite 5 the change callback's promise ends with the hot update: a
+	// handler update that hooks filtered to no modules got no broadcast, and no
+	// further invalidation, so the handler reloads then. Vite 5 invalidates the
+	// edited module and its importers before the hooks run.
+	function scopeWatcherEvents(server, state) {
+		const watcher = server.watcher;
+		if (!watcher || typeof watcher.rawListeners !== 'function') return () => {};
+		const originals = new Map();
+		for (const event of ['change', 'add', 'unlink']) {
+			const listeners = watcher.rawListeners(event);
+			watcher.removeAllListeners(event);
+			for (const listener of listeners) {
+				const scoped = function (...args) {
+					const transaction = { state, counted: false, settled: false, dirty: false, broadcast: false };
+					return legacyTransaction.run(transaction, () => {
+						const result = listener.apply(this, args);
+						if (state.vite5 && result && typeof result.then === 'function') {
+							const settle = () => {
+								if (!transaction.dirty || transaction.broadcast || state.closed || lifecycleState !== state || !state.legacyDirty) return;
+								state.legacyDirty = false;
+								void reloadHandlers(state);
+							};
+							result.then(settle, settle);
+						}
+						return result;
+					});
+				};
+				originals.set(scoped, listener);
+				watcher.on(event, scoped);
+			}
+		}
+		return () => {
+			for (const event of ['change', 'add', 'unlink']) {
+				const listeners = watcher.rawListeners(event);
+				if (!listeners.some(listener => originals.has(listener))) continue;
+				watcher.removeAllListeners(event);
+				for (const listener of listeners) watcher.on(event, originals.get(listener) ?? listener);
+			}
+		};
 	}
 
 	async function connectRunnerReload(server, state) {
@@ -5059,10 +5105,11 @@ export default function uws(options = {}) {
 			if (!state || state.closed || !(state.path || state.metrics) || useEnvironmentRunner) return;
 			const affected = affectsLegacyHandler(viteServer, state, context.file);
 			state.legacyDirty ||= affected;
-			if (affected && state.vite5) reloadIfFiltered(state, context);
+			const transaction = legacyTransaction.getStore();
+			if (affected && transaction?.state === state) transaction.dirty = true;
 		},
-		// Synchronous on the legacy path, so the transaction mark below stays
-		// set when Vite's caller resumes and calls the update coordinator.
+		// The legacy path marks the transaction of the watcher event that led
+		// here, which the update coordinator reads again.
 		hotUpdate({ type, file }) {
 			const state = lifecycleState;
 			if (!state || state.closed) return;
@@ -5071,7 +5118,9 @@ export default function uws(options = {}) {
 				// but its updates never reach this state's update coordinator.
 				if (this.environment.name === 'client' && environmentStates.get(this.environment) === state) {
 					state.legacyUpdates++;
-					legacyTransaction.enterWith({ state, settled: false });
+					const transaction = legacyTransaction.getStore();
+					if (transaction?.state === state) transaction.counted = true;
+					else state.unscopedUpdates = (state.unscopedUpdates ?? 0) + 1;
 					// The creation watchChange just discovered is already reloading.
 					const ownFile = state.createdHandler && samePath(file, state.path);
 					if (ownFile) state.createdHandler = false;

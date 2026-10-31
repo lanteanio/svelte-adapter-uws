@@ -2019,23 +2019,33 @@ describe('development handler lifecycle', () => {
 		const httpServer = createServer();
 		const server = viteServer(httpServer, 2, async () => ({ init: vi.fn() }));
 		const plugin = uws({ handler: './handler.js' });
-		const inOwnContext = (task) => new Promise((resolve, reject) => setImmediate(() => task().then(resolve, reject)));
+		// Vite's own watcher callbacks: each file event runs the client hooks,
+		// unless an earlier one threw, and then the update coordinator.
+		const { EventEmitter } = await import('node:events');
+		server.watcher = new EventEmitter();
+		let release;
+		const held = new Promise(resolve => { release = resolve; });
+		const transactions = [];
+		server.watcher.on('change', (file) => {
+			transactions.push((async () => {
+				if (file === 'counted') {
+					await plugin.hotUpdate.call({ environment: server.environments.client }, { type: 'update', file: server.ssrLoadModule.mock.calls[0][0], server });
+					await held;
+				}
+				await server.config.server.hotUpdateEnvironments(server, async () => {});
+			})());
+		});
 		try {
 			await plugin.configureServer(server);
 			await listen(httpServer);
 			await vi.waitFor(() => expect(server.ssrLoadModule).toHaveBeenCalledOnce());
-			let release;
-			const held = new Promise(resolve => { release = resolve; });
-			const counted = inOwnContext(async () => {
-				await plugin.hotUpdate.call({ environment: server.environments.client }, { type: 'update', file: server.ssrLoadModule.mock.calls[0][0], server });
-				await held;
-				await server.config.server.hotUpdateEnvironments(server, async () => {});
-			});
-			await inOwnContext(() => server.config.server.hotUpdateEnvironments(server, async () => {}));
+			server.watcher.emit('change', 'counted');
+			server.watcher.emit('change', 'hook threw');
+			await transactions[1];
 			await new Promise(resolve => setTimeout(resolve, 20));
 			expect(server.ssrLoadModule).toHaveBeenCalledOnce();
 			release();
-			await counted;
+			await transactions[0];
 			await vi.waitFor(() => expect(server.ssrLoadModule).toHaveBeenCalledTimes(2));
 		} finally {
 			await closeLifecycle(plugin, server);
