@@ -811,8 +811,18 @@ export default function (opts = {}) {
 	}
 	assertDistinctMounts(exactMounts, websocket !== null && adminPath !== false ? [['websocket.adminPath', adminPath]] : []);
 
+	// SvelteKit 3 resolves alias targets from the Vite root, which its builder
+	// does not expose. The plugin the adapter contributes records it.
+	let viteRoot = null;
+
 	return {
 		name: 'adapter-uws',
+
+		// SvelteKit 3 places adapter plugins in the app's Vite configuration;
+		// SvelteKit 2 ignores this.
+		vite: {
+			plugins: [{ name: 'adapter-uws:root', configResolved(config) { viteRoot = config.root; } }]
+		},
 
 		// The dev plugin reads the same environment namespace as the build.
 		envPrefix,
@@ -841,7 +851,7 @@ export default function (opts = {}) {
 			const flatConfig = !!builder.config.paths;
 			const kitConfig = flatConfig ? builder.config : builder.config.kit;
 			// Module options may name a file through the app's SvelteKit aliases.
-			const aliases = kitAliases(kitConfig, flatConfig);
+			const aliases = kitAliases(kitConfig, flatConfig, viteRoot ?? undefined);
 			const moduleOptionPath = (specifier) => resolveAliasedModule(specifier, aliases) ?? path.resolve(specifier);
 			// Verify the native addon is present before starting build work.
 			try {
@@ -915,11 +925,14 @@ export default function (opts = {}) {
 					const allEnv = loadEnv('production', process.cwd(), '');
 					const version = kitConfig.version?.name ?? '';
 					const aliasMap = { '$lib': libDir };
-					const kitAliases = kitConfig.alias;
-					if (kitAliases) {
-						for (const [key, value] of Object.entries(kitAliases)) {
-							if (!(key in aliasMap)) aliasMap[key] = path.resolve(value);
-						}
+					// Targets read as SvelteKit reads them: slashes for backslashes, a
+					// trailing /* dropped, resolved from the directory the version
+					// resolves them from. esbuild matches a key and paths below it.
+					for (const [key, value] of Object.entries(kitConfig.alias ?? {})) {
+						const name = key.endsWith('/*') ? key.slice(0, -2) : key;
+						if (typeof value !== 'string' || name in aliasMap) continue;
+						const target = value.replaceAll('\\', '/');
+						aliasMap[name] = path.resolve(aliases.base, target.endsWith('/*') ? target.slice(0, -2) : target);
 					}
 					esbuildCtx = { esbuild, aliasMap, publicPrefix, allEnv, version };
 				}

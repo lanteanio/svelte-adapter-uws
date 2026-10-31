@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { spawn, spawnSync } from 'node:child_process';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
 import { createServer as createNetServer } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { createBuilder } from 'vite';
@@ -12,8 +13,16 @@ import uws from '../../../src/vite.js';
 
 const root = fileURLToPath(new URL('.', import.meta.url));
 const script = fileURLToPath(import.meta.url);
-process.chdir(root);
+// The alias build runs from the repository root, so the Vite root is not the
+// working directory.
+const aliasRootBuild = process.argv.includes('--build-alias-root');
+if (!aliasRootBuild) process.chdir(root);
 process.env.KIT3_MODULE_TOKEN = 'fixture-secret';
+const aliasDir = path.join(root, 'src', 'ws-root-alias');
+const aliasOut = path.join(root, 'build-alias-root');
+// SvelteKit's build analysis loads the Vite configuration file again, so the
+// alias build needs one; it names its root, which is not the working directory.
+const aliasConfig = path.join(root, 'vite.alias-root.config.js');
 
 function buildChild(mode) {
 	const result = spawnSync(process.execPath, [script, mode], {
@@ -23,7 +32,12 @@ function buildChild(mode) {
 	return result;
 }
 
-if (process.argv.includes('--build') || process.argv.includes('--build-fallback')) {
+if (aliasRootBuild) {
+	// No uws(): the adapter bundles the handler itself, resolving the alias
+	// from the Vite root as SvelteKit 3 does.
+	const builder = await createBuilder({ configFile: aliasConfig });
+	await builder.buildApp();
+} else if (process.argv.includes('--build') || process.argv.includes('--build-fallback')) {
 	const fallback = process.argv.includes('--build-fallback');
 	const builder = await createBuilder({
 		configFile: false, root,
@@ -54,6 +68,32 @@ if (process.argv.includes('--build') || process.argv.includes('--build-fallback'
 		writeFileSync(handler, original);
 	}
 	console.log('Kit 3 fallback: all eight virtual import forms give actionable errors');
+	mkdirSync(aliasDir, { recursive: true });
+	writeFileSync(aliasConfig, [
+		"import { sveltekit } from '@sveltejs/kit/vite';",
+		"import adapter from '../../../src/index.js';",
+		'export default {',
+		'	root: ' + JSON.stringify(root) + ", logLevel: 'error',",
+		"	plugins: [sveltekit({ alias: { wsroot: 'src/ws-root-alias' }, adapter: adapter({ out: " + JSON.stringify(aliasOut) + ", websocket: { handler: 'wsroot/handler.js' } }) })]",
+		'};',
+		''
+	].join('\n'));
+	try {
+		writeFileSync(path.join(aliasDir, 'handler.js'), "export function open(ws) { ws.send('alias-root-marker'); }\n");
+		const result = spawnSync(process.execPath, [script, '--build-alias-root'], {
+			cwd: path.resolve(root, '../../..'), env: process.env, encoding: 'utf8', timeout: 120000, windowsHide: true
+		});
+		assert.ifError(result.error);
+		assert.equal(result.status, 0, result.stdout + result.stderr);
+		const bundled = readdirSync(aliasOut, { recursive: true }).filter(file => String(file).endsWith('.js'))
+			.some(file => readFileSync(path.join(aliasOut, String(file)), 'utf8').includes('alias-root-marker'));
+		assert.ok(bundled, 'The aliased handler must be bundled from the Vite root');
+	} finally {
+		rmSync(aliasDir, { recursive: true, force: true });
+		rmSync(aliasOut, { recursive: true, force: true });
+		rmSync(aliasConfig, { force: true });
+	}
+	console.log('Kit 3 fallback: an aliased handler resolves from the Vite root, not the working directory');
 } else {
 	const result = buildChild('--build');
 	assert.equal(result.status, 0, result.stdout + result.stderr);

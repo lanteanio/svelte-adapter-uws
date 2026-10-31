@@ -70,6 +70,25 @@ describe('resolveAliasedModule', () => {
 		}
 	});
 
+	it('completes a path in the order Vite does: extension first, then package entry, then index', () => {
+		const dir = realpathSync.native(mkdtempSync(path.join(tmpdir(), 'uws-alias-order-')));
+		try {
+			mkdirSync(path.join(dir, 'both'));
+			writeFileSync(path.join(dir, 'both.js'), 'export {};\n');
+			writeFileSync(path.join(dir, 'both', 'index.js'), 'export {};\n');
+			mkdirSync(path.join(dir, 'pkg'));
+			writeFileSync(path.join(dir, 'pkg', 'package.json'), '{"main":"lib/entry"}\n');
+			mkdirSync(path.join(dir, 'pkg', 'lib'));
+			writeFileSync(path.join(dir, 'pkg', 'lib', 'entry.js'), 'export {};\n');
+			writeFileSync(path.join(dir, 'pkg', 'index.js'), 'export {};\n');
+			const kit = { alias: { $both: path.join(dir, 'both'), $pkg: path.join(dir, 'pkg') } };
+			expect(resolveAliasedModule('$both', kit)).toBe(path.join(dir, 'both.js'));
+			expect(resolveAliasedModule('$pkg', kit)).toBe(path.join(dir, 'pkg', 'lib', 'entry.js'));
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
 	it('resolves SvelteKit 3 alias targets from the Vite root and SvelteKit 2 ones from the working directory', () => {
 		const viteRoot = path.join(ROOT, 'test', 'fixture');
 		expect(resolveAliasedModule('wsalias/handler.js', kitAliases({ alias: { wsalias: 'src/ws-alias' } }, true, viteRoot))).toBe(path.join(viteRoot, 'src', 'ws-alias', 'handler.js'));
