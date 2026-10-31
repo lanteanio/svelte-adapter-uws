@@ -1714,6 +1714,25 @@ describe('development handler lifecycle', () => {
 		}
 	});
 
+	it.runIf(process.platform === 'win32')('builds the handler under a configured root spelled with 8.3 short names', async (context) => {
+		const root = mkdtempSync(path.join(tmpdir(), 'uws-short-name-root-'));
+		const { execFileSync } = await import('node:child_process');
+		const short = execFileSync(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', `for %I in ("${root}") do @echo %~sI`], { encoding: 'utf8', windowsVerbatimArguments: true }).trim();
+		try {
+			if (short.toLowerCase() === root.toLowerCase()) context.skip('this volume keeps no 8.3 short names');
+			mkdirSync(path.join(root, 'src'));
+			writeFileSync(path.join(root, 'src', 'hooks.ws.js'), 'export {};');
+			const plugin = uws();
+			plugin.config({ root: short });
+			await plugin.configResolved({ root, command: 'build', build: { ssr: false }, environments: { ssr: {} } });
+			const emitFile = vi.fn();
+			plugin.buildStart.call({ emitFile, environment: { name: 'ssr' } });
+			expect(emitFile).toHaveBeenCalledWith({ type: 'chunk', id: path.join(short, 'src', 'hooks.ws.js'), fileName: 'ws-handler.js' });
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
 	it.runIf(process.platform === 'win32')('builds the handler under the root SvelteKit uses', async () => {
 		const root = mkdtempSync(path.join(tmpdir(), 'uws-config-root-'));
 		mkdirSync(path.join(root, 'src'));

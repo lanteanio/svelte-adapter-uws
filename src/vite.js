@@ -99,6 +99,10 @@ function pathMatcher(file) {
 
 const samePath = (a, b) => pathMatcher(b)(a);
 
+// Two spellings of one existing directory, through letter case, 8.3 short
+// names or a junction.
+const sameDirectory = (a, b) => diskSpelling(a).toLowerCase() === diskSpelling(b).toLowerCase();
+
 // `file` spelled as `root` plus the disk's spelling below `rootDisk`, or null
 // for a file outside that root.
 function underRoot(root, rootDisk, file) {
@@ -3088,7 +3092,7 @@ export default function uws(options = {}) {
 	// differ in letter case or 8.3 names; a handler spelled like the routes
 	// shares their modules. A configured root naming another directory is not
 	// taken over Vite's.
-	const discoveryRootFor = viteRoot => process.platform === 'win32' && configRoot && samePath(configRoot, viteRoot) ? configRoot : viteRoot;
+	const discoveryRootFor = viteRoot => process.platform === 'win32' && configRoot && sameDirectory(configRoot, viteRoot) ? configRoot : viteRoot;
 	// The adapter's `websocket.metrics` module, resolved for the SSR build. Kept
 	// beside ssrHandler because the two ride the same mechanism: emitted as a
 	// chunk of the app's own Rollup pass, so modules shared with routes dedupe
