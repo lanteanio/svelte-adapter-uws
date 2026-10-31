@@ -2551,6 +2551,10 @@ export default function uws(options = {}) {
 
 	function reloadHandlers(state, gate = Promise.resolve()) {
 		const generation = advanceGeneration(state);
+		// A retry a created file triggered reports a failure only when it changed.
+		const retry = state.retryOnCreate;
+		state.retryOnCreate = false;
+		let initFailed = false;
 		const work = (async () => {
 			await gate;
 			await state.listening;
@@ -2636,6 +2640,7 @@ export default function uws(options = {}) {
 				try { await runLifecycleHook(instance, 'init'); }
 				catch (error) {
 					state.active = null;
+					initFailed = true;
 					await shutdownInstance(instance);
 					throw error;
 				}
@@ -2658,12 +2663,17 @@ export default function uws(options = {}) {
 			await enqueueLifecycle(state, async () => {
 				if (!isCurrent(state, generation)) return;
 				handlerFailed = true;
+				state.failedImport = !initFailed;
 				// A failed edit leaves the loaded handler serving the connections
 				// it accepted while new upgrades are refused. A deleted handler
 				// file retires it.
 				const missing = !!state.path && !existsSync(state.path);
 				if (!state.active || (state.fileBacked && missing)) await retireHandlers(state);
 				const phase = handlerEverLoaded ? 'reload' : 'load';
+				const failure = phase + ': ' + (error?.message ?? String(error));
+				const repeated = retry && failure === state.lastFailure;
+				state.lastFailure = failure;
+				if (repeated) return;
 				emitOperationalDiagnostic(viteHandlerFailureDiagnostic({
 					phase, source: state.from ?? state.path, ...viteDiagnosticEndpoint(state.server), error, missing
 				}));
@@ -4936,8 +4946,9 @@ export default function uws(options = {}) {
 			// A handler that failed to load retries when any file appears: the
 			// import it was missing has no graph node to report an update for.
 			// Vite 6+ runs this retry through its update coordinator instead.
-			if (state.vite5 && change.event === 'create' && handlerFailed && !state.importPending && !samePath(id, state.path)) {
+			if (state.vite5 && change.event === 'create' && handlerFailed && state.failedImport && !state.importPending && !samePath(id, state.path)) {
 				invalidateFailedGraph(viteServer);
+				state.retryOnCreate = true;
 				void reloadHandlers(state);
 				return;
 			}
@@ -4968,8 +4979,9 @@ export default function uws(options = {}) {
 					const ownFile = state.createdHandler && samePath(file, state.path);
 					if (ownFile) state.createdHandler = false;
 					if ((state.path || state.metrics) && !(ownFile && type === 'create')) {
-						if (type === 'create' && handlerFailed && state.path) {
+						if (type === 'create' && handlerFailed && state.failedImport && state.path) {
 							invalidateFailedGraph(viteServer);
+							state.retryOnCreate = true;
 							state.legacyDirty = true;
 						} else state.legacyDirty ||= affectsLegacyHandler(viteServer, state, file);
 					}

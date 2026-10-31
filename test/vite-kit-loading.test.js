@@ -1240,6 +1240,60 @@ describe('development handler lifecycle', () => {
 		}
 	});
 
+	it('retries a failed Vite 5 handler import on a created file and reports an unchanged failure once', async () => {
+		const root = mkdtempSync(path.join(tmpdir(), 'uws-retry-handler-'));
+		writeFileSync(path.join(root, 'handler.js'), 'export {};');
+		const missing = new Error('Failed to resolve import ./missing.js');
+		const httpServer = createServer();
+		const server = viteServer(httpServer, 2, async () => { throw missing; }, root);
+		delete server.environments;
+		server.hot = { send: vi.fn() };
+		server.moduleGraph.getModulesByFile = vi.fn(() => undefined);
+		const plugin = uws({ handler: './handler.js' });
+		const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {});
+		const details = () => errorLog.mock.calls.filter(([line]) => line === '[adapter-uws] handler load error detail:').length;
+		try {
+			await plugin.configureServer(server);
+			await listen(httpServer);
+			await vi.waitFor(() => expect(details()).toBe(1));
+			await plugin.watchChange(path.join(root, 'unrelated.js').split(path.sep).join('/'), { event: 'create' });
+			await vi.waitFor(() => expect(server.ssrLoadModule).toHaveBeenCalledTimes(2));
+			await new Promise(resolve => setTimeout(resolve, 30));
+			expect(details()).toBe(1);
+		} finally {
+			errorLog.mockRestore();
+			await closeLifecycle(plugin, server);
+			await close(httpServer, []);
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	it('does not run a throwing Vite 5 init again for every created file', async () => {
+		const root = mkdtempSync(path.join(tmpdir(), 'uws-retry-init-'));
+		writeFileSync(path.join(root, 'handler.js'), 'export {};');
+		const handler = { init: vi.fn(() => { throw new Error('init failed'); }) };
+		const httpServer = createServer();
+		const server = viteServer(httpServer, 2, async () => handler, root);
+		delete server.environments;
+		server.hot = { send: vi.fn() };
+		const plugin = uws({ handler: './handler.js' });
+		const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {});
+		try {
+			await plugin.configureServer(server);
+			await listen(httpServer);
+			await vi.waitFor(() => expect(handler.init).toHaveBeenCalledOnce());
+			await plugin.watchChange(path.join(root, 'unrelated.js').split(path.sep).join('/'), { event: 'create' });
+			await new Promise(resolve => setTimeout(resolve, 30));
+			expect(handler.init).toHaveBeenCalledOnce();
+			expect(server.ssrLoadModule).toHaveBeenCalledOnce();
+		} finally {
+			errorLog.mockRestore();
+			await closeLifecycle(plugin, server);
+			await close(httpServer, []);
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
 	it('keeps a Vite 5 handler deletion pending through a reload for another file', async () => {
 		const first = { subscribe: () => false, init: vi.fn(), shutdown: vi.fn() };
 		const missing = new Error('Failed to load url ./handler.js');

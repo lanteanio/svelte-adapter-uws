@@ -75,8 +75,9 @@ with 503 until it settles. The adapter then reloads current source and discards
 the stale result. An import that never settles requires fixing its module-scope
 initialization and restarting the process. A missing or failed configured
 handler fails closed; creating the file allows it to load without a restart.
-A handler that failed to load is imported again whenever a file is created, so
-creating a missing import it names loads it too.
+A handler whose import failed is imported again when a file is created, so
+creating a missing import it names loads it too; a repeated identical failure
+is not reported again.
 
 On Windows one directory can be spelled with different letter case or 8.3
 short names, and Vite can resolve its root to a spelling SvelteKit does not use
