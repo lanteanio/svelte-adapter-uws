@@ -103,10 +103,11 @@ function registrySize(value) {
 
 // The keys a Vite 5 import of `ids` reaches in its server's module graph: the
 // ids themselves and the URL of every module recorded below them. With
-// `pendingOnly`, only the modules Vite 5 still holds as pending: one whose
-// evaluation started and has neither finished, which freezes its namespace,
-// nor failed. A settled module is no longer shared between servers.
-function legacyGraphUrls(server, ids, pendingOnly = false) {
+// `pendingSince`, the start of that import, only the modules Vite 5 may still
+// hold as pending: one whose evaluation started and has neither finished,
+// which freezes its namespace, nor failed. A settled module is no longer
+// shared between servers.
+function legacyGraphUrls(server, ids, pendingSince = null) {
 	const graph = server?.moduleGraph;
 	const urls = new Set(ids);
 	const queue = [];
@@ -120,8 +121,13 @@ function legacyGraphUrls(server, ids, pendingOnly = false) {
 		const node = queue.pop();
 		if (seen.has(node)) continue;
 		seen.add(node);
-		const pending = node.ssrModule && !Object.isFrozen(node.ssrModule) && !node.ssrError;
-		if (node.url && (!pendingOnly || pending)) urls.add(node.url);
+		// An edit invalidates a node while Vite still holds its evaluation
+		// pending: it then has neither namespace nor error, and counts as
+		// pending when that happened after the import started.
+		const invalidated = !node.ssrModule && !node.ssrError &&
+			Math.max(node.lastInvalidationTimestamp || 0, node.lastHMRTimestamp || 0) >= pendingSince;
+		const pending = (node.ssrModule && !Object.isFrozen(node.ssrModule) && !node.ssrError) || invalidated;
+		if (node.url && (pendingSince === null || pending)) urls.add(node.url);
 		for (const next of node.ssrImportedModules ?? node.importedModules ?? []) queue.push(next);
 	}
 	return urls;
@@ -187,7 +193,7 @@ const sharesUrl = (a, b) => { for (const url of a) if (b.has(url)) return true; 
 // the same root imports the same file under the same key.
 async function collidingLegacyImports(server, ids) {
 	const colliding = [...legacyImports].filter(entry => entry.server === server);
-	const collides = (own, entry) => sharesUrl(own, legacyGraphUrls(entry.server, entry.ids, true));
+	const collides = (own, entry) => sharesUrl(own, legacyGraphUrls(entry.server, entry.ids, entry.startedAt));
 	const others = () => [...legacyImports].filter(entry => entry.server !== server && !colliding.includes(entry));
 	if (others().length === 0) return colliding;
 	let own = legacyGraphUrls(server, ids);
@@ -2758,6 +2764,7 @@ export default function uws(options = {}) {
 			state.importPending = false;
 			// Another server's import that overlaps this one can still hand a
 			// module over that it starts evaluating after the check above.
+			const startedAt = Date.now();
 			const othersBefore = state.vite5 && [...legacyImports].some(entry => entry.server !== state.server);
 			const addedBefore = legacyImportsAdded;
 			let metrics = null;
@@ -2785,7 +2792,7 @@ export default function uws(options = {}) {
 				);
 			}
 			if (state.vite5) {
-				const entry = { server: state.server, ids: legacyIds, loading };
+				const entry = { server: state.server, ids: legacyIds, loading, startedAt };
 				legacyImports.add(entry);
 				legacyImportsAdded++;
 				void loading.catch(() => {}).finally(() => legacyImports.delete(entry));

@@ -92,10 +92,12 @@ dev server in the process, keyed by its root-relative URL, until it finishes.
 An unfinished import of another server, such as the one a restart replaced or
 a second root with the same layout, blocks the same way only while it holds
 such a module, or its handler file, under a URL this import loads; a module
-it already finished evaluating is not shared, and a server that shares no
-pending URL with it is not blocked. An import that still takes over a module
-the other server started evaluating after this check imports its own graph
-again once that settles. An import that never settles requires fixing its
+an edit invalidated since that import started counts as still evaluating. A
+module it already finished evaluating is not shared, and a server that
+shares no pending URL with it is not blocked. An import that still takes
+over a module the other server started evaluating after this check imports
+its own graph again once that settles: module-scope code of that handler
+graph runs a second time then, while init runs once. An import that never settles requires fixing its
 module-scope initialization and restarting the process. A missing or failed
 configured handler fails closed; creating the file allows it to load without a
 restart.

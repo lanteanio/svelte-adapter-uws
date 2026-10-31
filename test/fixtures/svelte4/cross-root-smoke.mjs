@@ -16,7 +16,7 @@ import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 
 const scenarioIndex = process.argv.indexOf('--cross-root-scenario');
-const scenarios = ['direct-success', 'direct-rejection', 'transitive-success', 'transitive-rejection', 'unrelated-concurrent', 'unrelated-after-hung-close', 'settled-shared-after-hung-close', 'joined-after-check'];
+const scenarios = ['direct-success', 'direct-rejection', 'transitive-success', 'transitive-rejection', 'unrelated-concurrent', 'unrelated-after-hung-close', 'settled-shared-after-hung-close', 'joined-after-check', 'waited-pending', 'invalidated-pending'];
 const fixture = fileURLToPath(new URL('.', import.meta.url));
 if (scenarioIndex < 0) {
 	const { spawnSync } = await import('node:child_process');
@@ -40,6 +40,7 @@ async function run(scenario) {
 	const settledShare = scenario.startsWith('settled-shared');
 	const unrelated = scenario.startsWith('unrelated') || settledShare;
 	const racing = scenario === 'joined-after-check';
+	const waiting = scenario === 'waited-pending' || scenario === 'invalidated-pending';
 	const rejecting = scenario.endsWith('rejection');
 	const base = realpathSync.native(mkdtempSync(path.join(tmpdir(), 'uws-cross-root-')));
 	const probe = globalThis.__uwsCrossRoot = { started: false };
@@ -133,6 +134,53 @@ async function run(scenario) {
 			assert.equal(await owner(second, 'Unrelated root'), 'second');
 			assert.ok(Date.now() - started < 3000, 'An unrelated root must not wait for the import of another root');
 			assert.deepEqual(pendingErrors, [], 'An unrelated root must not report a pending import');
+			console.log('PASS Vite ' + version + ' cross-root ' + scenario);
+			return;
+		}
+		if (waiting) {
+			// The second root, whose handler has another name, imports a module the
+			// first root is still evaluating. It waits for it, answering 503 with
+			// the pending message meanwhile, instead of taking that module over,
+			// and evaluates its own handler once, after the first root settles.
+			// Invalidated, the first root's node keeps neither namespace nor error
+			// while Vite still holds its evaluation pending.
+			const gates = globalThis.__uwsCrossRootGates = { open: new Set(), evals: [] };
+			const until = async (check, label) => {
+				const deadline = Date.now() + 10000;
+				while (!check()) { if (Date.now() > deadline) throw new Error(label + ' was never reached'); await delay(10); }
+			};
+			const slowRoot = { root: path.join(base, 'slow'), handler: './handler.js', files: {
+				'package.json': '{"type":"module"}\n',
+				'shared.js': "if (!globalThis.__uwsCrossRootGates.open.has('slowShared')) await new Promise(resolve => { globalThis.__uwsCrossRootGates.slowShared = resolve; });\nexport const owner = 'slow';\n",
+				'handler.js': "import { owner } from './shared.js';\nexport function open(ws) { ws.send(JSON.stringify({ owner })); }\n"
+			} };
+			const fastRoot = { root: path.join(base, 'fast'), handler: './ws.js', files: {
+				'package.json': '{"type":"module"}\n',
+				'shared.js': "export const owner = 'fast';\n",
+				'ws.js': "globalThis.__uwsCrossRootGates.evals.push('fast');\nimport { owner } from './shared.js';\nexport function open(ws) { ws.send(JSON.stringify({ owner })); }\n"
+			} };
+			await start(slowRoot);
+			await until(() => typeof gates.slowShared === 'function', 'The first root\'s shared module');
+			if (scenario === 'invalidated-pending') {
+				const graph = servers[0].moduleGraph;
+				for (const node of graph.getModulesByFile(path.join(slowRoot.root, 'shared.js').split(path.sep).join('/')) ?? []) graph.invalidateModule(node);
+			}
+			const fast = await start(fastRoot);
+			const started = Date.now();
+			let refused;
+			while (Date.now() - started < 3000) {
+				refused = await connect(fast).catch(error => ({ status: error.message }));
+				if (refused.status === 503) break;
+				await delay(50);
+			}
+			assert.equal(refused.status, 503, 'While the first root evaluates the shared module the second must refuse with 503');
+			assert.ok(pendingErrors.length > 0, 'The refusal must explain the pending import');
+			assert.deepEqual(gates.evals, [], 'The second root must not evaluate its handler before the first settles');
+			gates.open.add('slowShared');
+			gates.slowShared();
+			assert.equal(await owner(fast, 'Second root'), 'fast');
+			assert.deepEqual(gates.evals, ['fast'], 'The second root evaluates its handler module once');
+			delete globalThis.__uwsCrossRootGates;
 			console.log('PASS Vite ' + version + ' cross-root ' + scenario);
 			return;
 		}
