@@ -39,8 +39,27 @@ describe('resolveAliasedModule', () => {
 		expect(resolveAliasedModule('$lib/ws.js', null)).toBeNull();
 	});
 
+	it('reads alias targets written with backslashes, as SvelteKit does', () => {
+		expect(resolveAliasedModule('wild/ws.js', { alias: { 'wild/*': String.raw`src\wild\*` } })).toBe(path.resolve('src/wild/ws.js'));
+	});
+
+	it('completes an aliased path to a module file as Vite does', () => {
+		const fixture = path.join(ROOT, 'test/fixture/src');
+		const kit = { alias: { wsdir: fixture + '/ws-alias', wsbare: fixture + '/ws-alias/handler' } };
+		// A directory resolves to its index file only when it has one; this one has none.
+		expect(resolveAliasedModule('wsdir', kit)).toBe(path.join(fixture, 'ws-alias'));
+		expect(resolveAliasedModule('wsbare', kit)).toBe(path.join(fixture, 'ws-alias', 'handler.js'));
+		expect(resolveAliasedModule('$lib/server/ws-alias-lib', { lib: fixture + '/lib' })).toBe(path.join(fixture, 'lib', 'server', 'ws-alias-lib.js'));
+	});
+
+	it('resolves SvelteKit 3 alias targets from the Vite root and SvelteKit 2 ones from the working directory', () => {
+		const viteRoot = path.join(ROOT, 'test', 'fixture');
+		expect(resolveAliasedModule('wsalias/handler.js', kitAliases({ alias: { wsalias: 'src/ws-alias' } }, true, viteRoot))).toBe(path.join(viteRoot, 'src', 'ws-alias', 'handler.js'));
+		expect(resolveAliasedModule('wsalias/handler.js', kitAliases({ alias: { wsalias: 'src/ws-alias' } }, false, viteRoot))).toBe(path.resolve('src/ws-alias/handler.js'));
+	});
+
 	it('has no $lib on SvelteKit 3, whose configuration is flat', () => {
-		expect(kitAliases({ alias: { x: 'y' } }, true)).toEqual({ lib: null, alias: { x: 'y' } });
+		expect(kitAliases({ alias: { x: 'y' } }, true, '/root')).toEqual({ lib: null, alias: { x: 'y' }, base: '/root' });
 		expect(resolveAliasedModule('$lib/ws.js', kitAliases({}, true))).toBeNull();
 		expect(kitAliases({}, false).lib).toBe('src/lib');
 		expect(kitAliases({ files: { lib: 'app/lib' } }, false).lib).toBe('app/lib');

@@ -2750,7 +2750,7 @@ export default function uws(options = {}) {
 				bodyLimits: normalizeBodyLimits(adapter.bodyLimits),
 				from: 'websocket.handler in SvelteKit config',
 				configName: 'SvelteKit config',
-				kit: kitAliases(config.kit ?? config, !config.kit)
+				kit: kitAliases(config.kit ?? config, !config.kit, root)
 			};
 		}
 
@@ -2836,12 +2836,12 @@ export default function uws(options = {}) {
 				);
 			}
 			if (!allowMissing) assertHandlerExists(pluginPath, options.handler, 'uws({ handler }) in vite.config.js');
-			return { path: pluginPath, from: 'uws({ handler }) in vite.config.js' };
+			return { path: pluginPath, from: 'uws({ handler }) in vite.config.js', specifier: options.handler };
 		}
 
 		if (fromAdapter) {
 			if (!allowMissing) assertHandlerExists(adapterPath, fromAdapter, adapterOption.from ?? 'websocket.handler in SvelteKit config');
-			return { path: adapterPath, from: adapterOption.from ?? 'websocket.handler in SvelteKit config' };
+			return { path: adapterPath, from: adapterOption.from ?? 'websocket.handler in SvelteKit config', specifier: fromAdapter };
 		}
 
 		for (const candidate of HANDLER_CANDIDATES) {
@@ -3325,6 +3325,9 @@ export default function uws(options = {}) {
 					// monorepo, or an explicit Vite `root` - comparing the
 					// relative form would report a mismatch for the same file.
 					absolute: ssrHandler.path,
+					// The option as written, so the adapter can match an aliased
+					// spelling this plugin resolved from the Vite root.
+					configured: ssrHandler.specifier ?? null,
 					from: ssrHandler.from
 				}) + '\n'
 			});

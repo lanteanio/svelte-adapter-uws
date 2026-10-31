@@ -144,6 +144,26 @@ describe('Vite server module loading', () => {
 		}
 	});
 
+	it('resolves SvelteKit 3 alias targets from an explicit Vite root', async () => {
+		const httpServer = createServer();
+		const loaded = vi.fn(async () => ({}));
+		const root = path.resolve('test/fixture');
+		const server = viteServer(httpServer, 3, loaded, root);
+		Object.assign(server.config.plugins[0].api.options, {
+			adapter: { name: 'adapter-uws', websocketHandler: 'wsalias/handler.js' },
+			alias: { wsalias: 'src/ws-alias' }
+		});
+		const plugin = uws();
+		try {
+			await plugin.configureServer(server);
+			await listen(httpServer);
+			await vi.waitFor(() => expect(server.environments.ssr.runner.import).toHaveBeenCalledWith(viteId(path.join(root, 'src', 'ws-alias', 'handler.js'))));
+		} finally {
+			await closeLifecycle(plugin, server);
+			await close(httpServer, []);
+		}
+	});
+
 	it.each([2, 3])('loads Kit %i handler and metrics options written through SvelteKit aliases', async (kitVersion) => {
 		const httpServer = createServer();
 		const loaded = vi.fn(async () => ({}));

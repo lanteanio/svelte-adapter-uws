@@ -299,6 +299,7 @@ export function assertBundledHandlerMatches(handler, origin, log, aliases = null
 		return;
 	}
 
+	if (origin.configured === handler) return;
 	if (samePath(resolveAliasedModule(handler, aliases) ?? handler, origin.absolute ?? origin.source)) return;
 
 	throw new Error(
@@ -346,6 +347,7 @@ export function assertBundledMetricsMatches(metrics, origin, log, aliases = null
 		return;
 	}
 
+	if (origin.source === metrics) return;
 	if (samePath(resolveAliasedModule(metrics, aliases) ?? metrics, origin.absolute ?? origin.source)) return;
 
 	throw new Error(

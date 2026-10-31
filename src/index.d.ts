@@ -4740,6 +4740,17 @@ export declare function readHandlerOrigin(
 ): { source: string; absolute: string | null; from: string } | null;
 
 /**
+ * The SvelteKit aliases a module option may be written with, and the directory
+ * their targets resolve from.
+ * @internal
+ */
+interface KitAliases {
+	lib?: string | null;
+	alias?: Record<string, string> | null;
+	base?: string | null;
+}
+
+/**
  * Refuse when the adapter's `websocket.handler` disagrees with the module the
  * Vite plugin actually bundled, which would otherwise ship a handler the app
  * did not ask for. Warns only when an older/unrelated plugin emitted no origin
@@ -4750,7 +4761,7 @@ export declare function assertBundledHandlerMatches(
 	handler: string | null | undefined,
 	origin: { source: string; absolute?: string | null; from: string } | null,
 	log: { warn: (msg: string) => void },
-	aliases?: { lib?: string | null; alias?: Record<string, string> | null } | null
+	aliases?: KitAliases | null
 ): void;
 
 /**
@@ -4773,7 +4784,7 @@ export declare function assertBundledMetricsMatches(
 	metrics: string | null | undefined,
 	origin: { source: string; absolute?: string | null; from: string } | null,
 	log: { warn: (msg: string) => void },
-	aliases?: { lib?: string | null; alias?: Record<string, string> | null } | null
+	aliases?: KitAliases | null
 ): void;
 
 export default function adapter(options?: AdapterOptions): Adapter;
