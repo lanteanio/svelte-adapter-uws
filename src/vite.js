@@ -2991,6 +2991,12 @@ export default function uws(options = {}) {
 		return { handler: null, metrics: null, path: null, authPath: null, envPrefix: '', bodyLimits: [], from: null, configName: null, kit: null };
 	}
 
+	// An adapter module option resolves through SvelteKit's aliases, else from
+	// the working directory as the adapter's own fallback resolves it.
+	function moduleOptionPath(specifier, kit) {
+		return resolveAliasedModule(specifier, kit) ?? path.resolve(specifier);
+	}
+
 	/**
 	 * Resolve the WS handler module, for the dev server and the SSR build alike.
 	 *
@@ -3006,12 +3012,6 @@ export default function uws(options = {}) {
 	 * @param {boolean} [allowMissing] Development watches configured files that do not exist yet.
 	 * @returns {Promise<{ path: string, from: string } | null>}
 	 */
-	// An adapter module option resolves through SvelteKit's aliases, else from
-	// the working directory as the adapter's own fallback resolves it.
-	function moduleOptionPath(specifier, kit) {
-		return resolveAliasedModule(specifier, kit) ?? path.resolve(specifier);
-	}
-
 	async function discoverHandler(root, resolved, preReadAdapterOption, allowMissing = false) {
 		// `preReadAdapterOption` exists so the SSR-build path can read the adapter
 		// options ONCE and share the reading between the handler and the metrics
