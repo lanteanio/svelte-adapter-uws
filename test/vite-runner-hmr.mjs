@@ -603,6 +603,23 @@ export function authenticate() { return Response.json(state); }
 		}
 	});
 
+	it('follows a handler dependency edit when runner HMR is disabled', async () => {
+		const fixture = await createFixture(false, lifecycleHandler(1));
+		try {
+			const first = await fixture.connect();
+			assert.deepEqual(first.initial.state, (await fixture.http()).state);
+			// HTTP imports the edited module afresh; the handler must follow it.
+			await saveSource(path.join(fixture.server.config.root, 'shared.js'), 'export const state = { id: crypto.randomUUID(), count: 0, edited: true };');
+			const current = await waitFor(async () => {
+				const client = await fixture.connect();
+				assert.equal(client.initial.state.edited, true);
+				return client;
+			}, 8000);
+			assert.deepEqual(current.initial.state, (await fixture.http()).state);
+			assert.deepEqual([...fixture.lifecycle.active], [current.initial.id]);
+		} finally { await fixture.close(); }
+	});
+
 	it('serves HTTP and WebSockets when runner HMR is disabled', async () => {
 		const fixture = await createFixture(false);
 		try {

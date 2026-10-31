@@ -5,7 +5,8 @@ HTTP routes. A replacement waits for the old instance's shutdown and the new
 instance's initialization before accepting authentication or WebSocket upgrades.
 On SvelteKit 3, route and page edits can replace that shared graph too; the
 handler is imported again after the SSR runner finishes the reload, so HTTP and
-WebSocket code keep sharing one module instance. Creating or deleting the
+WebSocket code keep sharing one module instance. With `server.hmr` disabled
+the handler still follows edits to its module graph, as the routes do. Creating or deleting the
 handler file loads or retires the handler without a restart, also when the file
 appears before Vite's watcher has finished its initial scan. Per-call hooks
 are read live, as production reads them: reassigning an exported message,

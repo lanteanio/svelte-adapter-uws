@@ -2887,6 +2887,19 @@ export default function uws(options = {}) {
 		(server.environments?.ssr?.moduleGraph ?? server.moduleGraph).invalidateAll();
 	}
 
+	// With server.hmr off, SvelteKit 3 gets no SSR hot updates, yet its routes
+	// import edited modules afresh, as Vite invalidates them on every file
+	// change. Follow the same file events, so the handler keeps sharing the
+	// routes' modules. Vite invalidates right after this hook, so the import
+	// starts on a later tick.
+	async function runnerWithoutHmrChange(state, file, event) {
+		if (event !== 'update' && isHandlerCandidate(state, file) && await rediscoverHandler(state, false)) return;
+		if (!(state.path || state.metrics)) return;
+		const own = state.path && samePath(file, state.path);
+		if (!own && !(event === 'update' && affectsLegacyHandler(viteServer, state, file)) && !(event === 'create' && handlerFailed)) return;
+		setTimeout(() => { if (!state.closed && lifecycleState === state) void reloadHandlers(state); }, 1);
+	}
+
 	// The SvelteKit 3 SSR environment's handling of a hot update.
 	async function runnerHotUpdate(environment, state, type, file) {
 		if (type !== 'update' && isHandlerCandidate(state, file) && await rediscoverHandler(state, false)) return [];
@@ -4965,7 +4978,11 @@ export default function uws(options = {}) {
 			// The legacy hooks never discover a handler created after startup,
 			// and Vite 5 runs handleHotUpdate only for edits.
 			const state = lifecycleState;
-			if (!state || state.closed || useEnvironmentRunner || !viteServer) return;
+			if (!state || state.closed || !viteServer) return;
+			if (useEnvironmentRunner) {
+				if (viteServer.config.server.hmr === false) await runnerWithoutHmrChange(state, id, change?.event);
+				return;
+			}
 			if (change?.event !== 'create' && change?.event !== 'delete') return;
 			if (isHandlerCandidate(state, id)) {
 				await rediscoverHandler(state, change.event === 'create');
