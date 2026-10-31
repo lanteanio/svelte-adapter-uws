@@ -757,6 +757,32 @@ export function authenticate() { return Response.json(snapshot()); }
 			server: { host: '127.0.0.1', port: listenPort, strictPort: true },
 			plugins: [{ name: 'observe-lifecycle-proof', enforce: 'post',
 				handleHotUpdate() { probe.edits++; }, hotUpdate: { order: 'post', handler() { probe.edits++; } }
+			}, {
+				// On Vite 5, holds the watcher event for the handler file until an
+				// unrelated update has been broadcast, which puts that broadcast
+				// between the handler's file event and Vite's own update for it.
+				name: 'interleave-handler-events',
+				configureServer(vite) {
+					if (vite.environments) return;
+					const hot = vite.hot ?? vite.ws;
+					const send = hot.send;
+					hot.send = function (...args) {
+						if (args[0]?.type === 'full-reload' || args[0]?.type === 'update') probe.broadcasts = (probe.broadcasts ?? 0) + 1;
+						return send.apply(this, args);
+					};
+				},
+				async watchChange(id, change) {
+					const interleave = probe.interleave;
+					if (!interleave || resolve(id) !== resolve(hooks)) return;
+					probe.interleave = null;
+					const before = probe.broadcasts ?? 0;
+					interleave(change.event);
+					await until(() => (probe.broadcasts ?? 0) > before, 'Unrelated broadcast before the handler update');
+					// Long enough for any reload that broadcast starts to finish importing
+					// before Vite goes on to invalidate the handler file.
+					await delay(400);
+					probe.interleaved = (probe.interleaved ?? 0) + 1;
+				}
 			}]
 		});
 		await server.listen();
@@ -918,8 +944,9 @@ export function authenticate() { return Response.json(snapshot()); }
 			await start();
 			const first = await eventuallyHealthy('first');
 			const synthetic = { getUserData: () => ({}) };
+			if (interleaved && vite5) probe.interleave = touchRoute;
 			unlinkSync(hooks);
-			if (interleaved) touchRoute('deleted');
+			if (interleaved && !vite5) touchRoute('deleted');
 			await until(() => probe.events.some(event => event.name === 'shutdown:end' && event.owner === first.owner), 'Deleted handler shutdown');
 			// An update processed before the deletion reaches the SSR graph can
 			// still evaluate the cached source once; the deletion then retires it.
@@ -929,10 +956,12 @@ export function authenticate() { return Response.json(snapshot()); }
 			assert.equal(probe.active.size, 0, 'No handler instance may stay initialized after its file is deleted');
 			if (discovered) await admitted();
 			else await assert.rejects(connect(), /returned 500/);
+			if (interleaved && vite5) probe.interleave = touchRoute;
 			await save(hooks, handler('second'), false);
-			if (interleaved) touchRoute('created');
+			if (interleaved && !vite5) touchRoute('created');
 			const second = await eventuallyHealthy('second');
 			assert.notEqual(second.owner, first.owner);
+			if (interleaved && vite5) await until(() => probe.interleaved === 2, 'Both handler file events held behind an unrelated broadcast');
 			assert.equal(probe.events.filter(event => event.name === 'init:end' && event.value === 'second').length, 1, 'A recreated handler must initialize once');
 			assert.deepEqual([...probe.active], [second.owner]);
 			console.log('Lifecycle recovery passed on Vite ' + version + ': ' + scenario);
