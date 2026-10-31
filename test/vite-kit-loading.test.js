@@ -422,6 +422,7 @@ describe('development handler lifecycle', () => {
 		const server = viteServer(httpServer, 2, async () => versions[0]);
 		const plugin = uws({ handler: './handler.js' });
 		const publishHits = () => { hits = 0; current().publish('wrapped', 'event', 1); return hits; };
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
 		try {
 			await plugin.configureServer(server);
 			await listen(httpServer);
@@ -430,7 +431,12 @@ describe('development handler lifecycle', () => {
 				await new Promise(resolve => setTimeout(resolve, 20));
 				expect(publishHits()).toBe(expected[index]);
 			});
+			// Only a wrapper the later instances stopped installing is reported,
+			// once, when the first instance without it retires.
+			const dropped = warn.mock.calls.filter(([line]) => String(line).includes('was wrapped by an earlier handler instance'));
+			expect(dropped.map(([line]) => line.includes('method publish '))).toEqual(mode === 'guarded outside the platform object' ? [true] : []);
 		} finally {
+			warn.mockRestore();
 			delete globalThis[guard];
 			await closeLifecycle(plugin, server);
 			await close(httpServer, []);
@@ -648,7 +654,9 @@ describe('development handler lifecycle', () => {
 			open: (ws) => { retired.connection = ws.getUserData()[WS_PLATFORM]; retired.ws = ws; },
 			subscribe: () => true
 		};
-		const second = { init: vi.fn(), subscribe: () => true };
+		// The replacement answers differently, so a check that reaches the wrong
+		// instance's hooks shows.
+		const second = { init: vi.fn(), subscribe: () => false };
 		const server = viteServer(httpServer, 2, async () => first);
 		const plugin = uws({ handler: './handler.js', allowedOrigins: '*' });
 		const synthetic = { getUserData: () => ({}) };
@@ -667,7 +675,8 @@ describe('development handler lifecycle', () => {
 				expect(await retired.platform.checkSubscribe(synthetic, 'room')).toBe('INTERNAL_ERROR');
 				// The retired socket itself stays with the hooks of the instance that accepted it.
 				expect(await current().checkSubscribe(retired.ws, 'room')).toBeNull();
-				expect(await current().checkSubscribe(synthetic, 'room')).toBeNull();
+				expect(await retired.connection.checkSubscribe(retired.ws, 'room')).toBeNull();
+				expect(await current().checkSubscribe(synthetic, 'room')).toBe('FORBIDDEN');
 			});
 		} finally {
 			await closeLifecycle(plugin, server);

@@ -29,7 +29,11 @@ replacement; custom own properties carry over with their descriptors. Release
 resources and delete their properties in shutdown. Properties assigned again by
 init must remain writable and configurable. The prototype is not copied. Use a
 WeakSet keyed by the platform to guard a wrapper installed once per instance;
-a flag in a retained module or custom property can skip the new built-ins.
+a flag in a retained module or custom property can skip the new built-ins. When
+an instance retires without a wrapper its predecessor installed, the plugin
+warns once for that method. A registry kept in a custom property carries over
+as well, so an init that appends to it, as in `(platform.handlers ??= []).push(fn)`,
+adds one entry per reload; empty it in shutdown or rebuild it in init.
 A restarted Vite configuration creates a new plugin with no copied properties.
 
 Use the platform passed to each hook or the current request platform. Timers and

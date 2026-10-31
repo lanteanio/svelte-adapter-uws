@@ -2064,8 +2064,35 @@ export default function uws(options = {}) {
 		};
 
 		epoch.platform = platform;
+		// The built-in methods as created, to tell an application wrapper apart.
+		epoch.pristine = new Map(Object.entries(platform).filter(([, value]) => typeof value === 'function'));
 		platformOwners.set(platform, epoch);
 		return epoch;
+	}
+
+	// Built-in methods an application replaced on a platform it retired.
+	function wrappedBuiltins(epoch) {
+		const wrapped = [];
+		for (const [key, value] of epoch.pristine) {
+			const descriptor = Reflect.getOwnPropertyDescriptor(epoch.platform, key);
+			if (descriptor && 'value' in descriptor && descriptor.value !== value) wrapped.push(key);
+		}
+		return wrapped;
+	}
+
+	const warnedDroppedWrappers = new Set();
+	// A wrapper installed behind a once-only module or global flag decorates the
+	// first platform only; every later instance gets fresh built-ins. Say so
+	// once per method when an instance retires without the wrapper its
+	// predecessor carried.
+	function warnDroppedWrappers(instance) {
+		if (!instance?.wrappedBefore?.length || instance.epoch.abandoned) return;
+		const kept = new Set(wrappedBuiltins(instance.epoch));
+		for (const key of instance.wrappedBefore) {
+			if (kept.has(key) || warnedDroppedWrappers.has(key)) continue;
+			warnedDroppedWrappers.add(key);
+			console.warn('[adapter-uws] Development platform method ' + key + ' was wrapped by an earlier handler instance but not by the one that just retired. Each instance starts with fresh built-in methods; if the wrapper should still apply, install it in every init, guarded by a WeakSet keyed by the platform rather than by a module or global flag.');
+		}
 	}
 
 	let platformEpoch = createPlatformEpoch();
@@ -2566,11 +2593,15 @@ export default function uws(options = {}) {
 				}
 				const recovered = handlerFailed;
 				const connectionsRestarted = connections.size > 0;
+				const previous = state.active;
+				warnDroppedWrappers(previous);
 				await retireHandlers(state);
 				if (!isCurrent(state, generation)) return;
 				platformEpoch.handlers = handlers;
 				platformEpoch.metrics = metrics;
-				const instance = { handlers, stopped: false, epoch: platformEpoch, platform };
+				// Read after the old shutdown, which may restore what it wrapped.
+				const wrappedBefore = previous && !previous.epoch.abandoned ? wrappedBuiltins(previous.epoch) : [];
+				const instance = { handlers, stopped: false, epoch: platformEpoch, platform, wrappedBefore };
 				state.active = instance;
 				try { await runLifecycleHook(instance, 'init'); }
 				catch (error) {
