@@ -67,6 +67,11 @@ const HANDLER_CANDIDATES = ['src/hooks.ws.js', 'src/hooks.ws.ts', 'src/hooks.ws.
 // the new server's own updates. Bounded with run(), never entered, and only
 // on the path that has a coordinator; Vite 5 file events carry their file.
 const legacyTransaction = new AsyncLocalStorage();
+// The development handler instance whose init is running: init runs inside it,
+// and so does everything init starts, its timers and callbacks included, so a
+// platform write can be attributed to that init. Bounded with run(), never
+// entered.
+const initContext = new AsyncLocalStorage();
 // Marks the update function an assigned coordinator received, with its place
 // in the chain, so a coordinator that calls back into this one continues there.
 const COORDINATOR_LEVEL = Symbol('coordinator level');
@@ -2171,13 +2176,28 @@ export default function uws(options = {}) {
 			hlc: devHlc
 		};
 
-		epoch.platform = platform;
+		// The one platform object of this instance: init, the hooks' platforms
+		// and globalThis.__uws_dev_platform all reach it. It records the key of
+		// every property written while that instance's init context is current;
+		// reads and calls pass through, only a write runs the trap.
+		epoch.target = platform;
+		epoch.platform = new Proxy(platform, {
+			defineProperty(target, key, descriptor) {
+				const defined = Reflect.defineProperty(target, key, descriptor);
+				if (defined) {
+					const init = initContext.getStore();
+					if (init?.epoch === epoch) init.written.add(key);
+				}
+				return defined;
+			}
+		});
 		// The built-in methods as created, to tell an application wrapper apart.
 		// Read from descriptors, so no getter runs.
 		epoch.pristine = new Map(Object.entries(Object.getOwnPropertyDescriptors(platform))
 			.filter(([, descriptor]) => typeof descriptor.value === 'function')
 			.map(([key, descriptor]) => [key, descriptor.value]));
 		platformOwners.set(platform, epoch);
+		platformOwners.set(epoch.platform, epoch);
 		return epoch;
 	}
 
@@ -2235,9 +2255,9 @@ export default function uws(options = {}) {
 	// Each handler instance gets its own platform object. A retired instance's
 	// platform is replaced with fresh built-ins, so wrappers installed on them
 	// at any time never stack across reloads. Custom properties carry over as
-	// shared state, except those written through the platform the retiring
-	// instance's init received: the next init writes its own, so a registry an
-	// init creates and appends to holds only the live instance's entries.
+	// shared state, except those the retiring instance's init wrote, itself or
+	// through anything it started: the next init writes its own, so a registry
+	// an init creates and appends to holds only the live instance's entries.
 	function replacePlatform(instance) {
 		if (instance.epoch !== platformEpoch) return;
 		const epoch = createPlatformEpoch();
@@ -2246,44 +2266,25 @@ export default function uws(options = {}) {
 		for (const key of Reflect.ownKeys(previous)) {
 			if (builtinKeys.has(key) || instance.written?.has(key)) continue;
 			const descriptor = Reflect.getOwnPropertyDescriptor(previous, key);
-			Reflect.defineProperty(epoch.platform, key, descriptor);
+			Reflect.defineProperty(epoch.target, key, descriptor);
 			const size = 'value' in descriptor ? registrySize(descriptor.value) : null;
 			if (size !== null) epoch.carried.push({ key, value: descriptor.value, size });
 		}
 		installEpoch(epoch);
 	}
 
-	// The platform init and shutdown receive: the instance's platform behind a
-	// view that records the key of every property written through it until
-	// shutdown begins, by init or by anything init hands it to, its timers
-	// included. Reads and calls pass through to the platform; only a write runs
-	// the trap. A write the platform refuses throws the error a direct write
-	// throws, as module code, which is strict, would see.
-	function recordingPlatform(instance) {
-		if (instance.view) return instance.view;
-		const written = instance.written = new Set();
-		instance.view = new Proxy(instance.platform, {
-			defineProperty(target, key, descriptor) {
-				if (!Reflect.defineProperty(target, key, descriptor)) Object.defineProperty(target, key, descriptor);
-				if (!instance.shuttingDown) written.add(key);
-				return true;
-			}
-		});
-		// Built-in methods called through the view judge sockets by its owner.
-		platformOwners.set(instance.view, instance.epoch);
-		return instance.view;
-	}
-
 	const warnedRegistries = new Set();
-	// A registry that carried over and that the next instance's module or init
-	// added to holds an entry from every instance so far. Say so once per key.
+	// A registry that carried over and grew again before the next instance
+	// finished initializing keeps entries from every instance so far when
+	// handler code adds to it. Say so once per key; route code may be the one
+	// adding, so the advice is conditional.
 	function warnGrownRegistries(instance) {
 		for (const { key, value, size } of instance.epoch.carried ?? []) {
 			if (warnedRegistries.has(key)) continue;
 			const descriptor = Reflect.getOwnPropertyDescriptor(instance.epoch.platform, key);
 			if (!descriptor || descriptor.value !== value || !(registrySize(value) > size)) continue;
 			warnedRegistries.add(key);
-			console.warn('[adapter-uws] Development platform property ' + String(key) + ' carried over from a retired handler instance, and the next instance added to it, so it keeps entries from every instance so far. Properties written through the platform init receives stay with their instance; create this registry there, or empty it in shutdown.');
+			console.warn('[adapter-uws] Development platform property ' + String(key) + ' carried over from a retired handler instance and grew again before the next instance finished initializing. A registry kept on the platform across reloads keeps the entries of every instance; if handler code adds to it, create it in init, whose writes stay with their instance, or empty it in shutdown.');
 		}
 	}
 
@@ -2572,9 +2573,8 @@ export default function uws(options = {}) {
 
 	async function runLifecycleHook(instance, hook) {
 		if (typeof instance.handlers[hook] !== 'function') return;
-		if (hook === 'shutdown') instance.shuttingDown = true;
-		const hookPlatform = hook === 'init' ? recordingPlatform(instance) : instance.view ?? instance.platform;
-		const running = Promise.resolve().then(() => instance.handlers[hook]({ platform: hookPlatform }));
+		const call = () => Promise.resolve().then(() => instance.handlers[hook]({ platform: instance.platform }));
+		const running = hook === 'init' ? initContext.run(instance, call) : call();
 		if (hook === 'init') {
 			instance.initializing = running;
 			const settle = () => {
@@ -2774,7 +2774,7 @@ export default function uws(options = {}) {
 				platformEpoch.metrics = metrics;
 				// Read after the old shutdown, which may restore what it wrapped.
 				const wrappedBefore = previous && !previous.epoch.abandoned ? wrappedBuiltins(previous.epoch) : [];
-				const instance = { handlers, stopped: false, epoch: platformEpoch, platform, wrappedBefore };
+				const instance = { handlers, stopped: false, epoch: platformEpoch, platform, wrappedBefore, written: new Set() };
 				state.active = instance;
 				try { await runLifecycleHook(instance, 'init'); }
 				catch (error) {
@@ -2817,8 +2817,8 @@ export default function uws(options = {}) {
 					phase, source: state.from ?? state.path, ...viteDiagnosticEndpoint(state.server), error, missing
 				}));
 				console.error(`[adapter-uws] handler ${phase} error detail:`, error);
-				if (error instanceof TypeError && /redefine property|read[- ]only|cannot delete property|only a getter/i.test(error.message)) {
-					console.error('[adapter-uws] If this error comes from a locked platform property: custom platform properties that code outside init sets carry over to the next development platform with their descriptors, so keep them configurable and writable, and give accessors a setter, when init sets them again. Restart the dev process to clear a locked property.');
+				if (error instanceof TypeError && /redefine property|read[- ]only|cannot delete property|only a getter|trap returned falsish/i.test(error.message)) {
+					console.error('[adapter-uws] If this error comes from a locked platform property: custom platform properties written outside init carry over to the next development platform with their descriptors, so keep them configurable and writable, and give accessors a setter, when init sets them again. Restart the dev process to clear a locked property.');
 				}
 			});
 		});

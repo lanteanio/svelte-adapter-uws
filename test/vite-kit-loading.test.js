@@ -713,6 +713,81 @@ describe('development handler lifecycle', () => {
 		expect(live.late).toEqual([4]);
 	});
 
+	it('gives init, the hooks and the global the same platform object of each instance', async () => {
+		const guard = new WeakSet();
+		const seen = [];
+		const version = (name) => ({
+			init: vi.fn(({ platform }) => { guard.add(platform); seen.push({ name, init: platform }); }),
+			open: (ws, { platform }) => {
+				ws.send(JSON.stringify({
+					name,
+					hook: guard.has(Object.getPrototypeOf(platform)),
+					global: guard.has(globalThis.__uws_dev_platform),
+					same: Object.getPrototypeOf(platform) === globalThis.__uws_dev_platform
+				}));
+			}
+		});
+		const first = version('first');
+		const second = version('second');
+		const httpServer = createServer();
+		const server = viteServer(httpServer, 2, async () => first);
+		const plugin = uws({ handler: './handler.js', allowedOrigins: '*' });
+		const clients = [];
+		const ask = async () => {
+			const client = new WebSocket(await url);
+			clients.push(client);
+			return JSON.parse(await handlerMessage(client));
+		};
+		let url;
+		try {
+			await plugin.configureServer(server);
+			url = listen(httpServer);
+			await vi.waitFor(() => expect(first.init).toHaveBeenCalledOnce());
+			expect(await ask()).toEqual({ name: 'first', hook: true, global: true, same: true });
+			server.ssrLoadModule.mockResolvedValue(second);
+			await hotUpdate(plugin, server);
+			await vi.waitFor(() => expect(second.init).toHaveBeenCalledOnce());
+			expect(await ask()).toEqual({ name: 'second', hook: true, global: true, same: true });
+			expect(seen[1].init).toBe(current());
+			expect(seen[0].init).not.toBe(seen[1].init);
+		} finally {
+			await closeLifecycle(plugin, server);
+			await close(httpServer, clients);
+		}
+	});
+
+	it('answers false from Reflect.defineProperty on a locked platform property in init', async () => {
+		let answer;
+		const versions = [
+			{ init: vi.fn() },
+			{ init: vi.fn(({ platform }) => { answer = Reflect.defineProperty(platform, 'locked', { value: 2 }); }) }
+		];
+		const live = await platformAcrossReloads(versions, {
+			between: (index) => { if (index === 0) Object.defineProperty(current(), 'locked', { value: 1 }); }
+		});
+		expect(answer).toBe(false);
+		expect(live.locked).toBe(1);
+	});
+
+	it('carries what shutdown writes and drops what a timer of init writes during an async shutdown', async () => {
+		let release;
+		const first = {
+			init: vi.fn(({ platform }) => { platform.ticks = 0; probe.timer = setInterval(() => { platform.ticks++; platform.lastTick = Date.now(); }, 2); }),
+			shutdown: vi.fn(async ({ platform }) => {
+				await new Promise(resolve => { release = resolve; setTimeout(resolve, 30); });
+				clearInterval(probe.timer);
+				platform.handoff = 'first';
+			})
+		};
+		const probe = {};
+		const versions = [first, { init: vi.fn() }];
+		const live = await platformAcrossReloads(versions);
+		release?.();
+		expect(live.handoff).toBe('first');
+		expect(Object.hasOwn(live, 'ticks')).toBe(false);
+		expect(Object.hasOwn(live, 'lastTick')).toBe(false);
+	});
+
 	it('creates a cache an init sets with ??= afresh for every instance', async () => {
 		const versions = [0, 1, 2].map(index => ({ init: vi.fn(({ platform }) => { platform.cache ??= { createdBy: index }; }) }));
 		expect((await platformAcrossReloads(versions)).cache).toEqual({ createdBy: 2 });
