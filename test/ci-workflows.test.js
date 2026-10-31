@@ -6,13 +6,16 @@
 // changes what ran without changing this repository. None of that is visible in
 // a green check mark, which is why it is pinned here.
 //
-// Dependency-free: the assertions read the workflow text directly rather than
-// pulling a YAML parser into the tree for it, the same way the scripts/check-*
-// gates read what they check.
+// Most assertions read the workflow text directly, the same way the
+// scripts/check-* gates read what they check. The suite's Node matrix is parsed
+// with the `yaml` devDependency instead, because what a matrix runs is decided
+// by how it expands, not by which strings it contains: an `include` entry that
+// only adds a key joins an existing leg rather than creating one.
 
 import { describe, it, expect } from 'vitest';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { parse } from 'yaml';
 import { LANES } from '../scripts/verify.js';
 
 const read = (rel) => readFileSync(fileURLToPath(new URL('../' + rel, import.meta.url)), 'utf8');
@@ -22,6 +25,7 @@ const simWorkflow = read('.github/workflows/sim-swarm.yml');
 const nvmrc = read('.nvmrc').trim();
 const pkg = JSON.parse(read('package.json'));
 const svelte4Lock = JSON.parse(read('test/fixtures/svelte4/package-lock.json'));
+const acceptedNativeFiles = Object.keys(JSON.parse(read('scripts/uws-accepted.json')).files);
 
 /**
  * The quoted entries of one `paths:` list, identified by the trigger block it
@@ -49,6 +53,154 @@ function actionRefs(workflow) {
 	return [...workflow.matchAll(/uses:\s*(\S+)/g)].map((m) => m[1]);
 }
 
+/** @param {{ uses?: string }} step */
+const isSetupNode = (step) => String(step.uses ?? '').startsWith('actions/setup-node@');
+
+/**
+ * NODE_MODULE_VERSION (`process.versions.modules`) of each released Node major.
+ * The pinned addon names its binaries by this number, so this table is how the
+ * accepted native tree says which majors are supported. A binary whose ABI is
+ * missing here is reported rather than skipped: a new binary is a new supported
+ * major, and it needs a row here and a suite leg.
+ */
+const ABI_BY_MAJOR = Object.freeze({ 22: 127, 23: 131, 24: 137, 25: 141, 26: 147 });
+
+/** The native binary platform each hosted runner label loads. */
+const RUNNER_BINARY = Object.freeze({ 'ubuntu-latest': 'linux_x64', 'windows-latest': 'win32_x64' });
+
+/** The runners that must each run the `.nvmrc` baseline. */
+const BASELINE_RUNNERS = Object.freeze(['ubuntu-latest', 'windows-latest']);
+
+// The suite's setup-node inputs. Pinned verbatim: a matrix can list every
+// major while a step that ignores the label runs the baseline under each
+// major's name.
+const BASELINE_INPUT = "${{ matrix.node == '.nvmrc' && '.nvmrc' || '' }}";
+const LINE_INPUT = "${{ matrix.node != '.nvmrc' && matrix.node || '' }}";
+
+/**
+ * The legs a strategy matrix expands to, by GitHub's rules: the product of the
+ * axes, minus every `exclude` match, then each `include` entry merged into
+ * every product combination whose ORIGINAL values it does not overwrite, or
+ * appended as a leg of its own when it fits none. Values an earlier `include`
+ * added can be overwritten, and an appended leg is never a merge target.
+ *
+ * @param {Record<string, unknown>} matrix
+ * @returns {Record<string, unknown>[]}
+ */
+function expandMatrix(matrix) {
+	const { include = [], exclude = [], ...axes } = matrix;
+	for (const [key, values] of Object.entries(axes)) {
+		if (!Array.isArray(values)) throw new Error(`matrix axis ${key} is not a literal list`);
+	}
+	let legs = Object.keys(axes).length > 0 ? [{}] : [];
+	for (const [key, values] of Object.entries(axes)) {
+		legs = legs.flatMap((leg) => values.map((value) => ({ ...leg, [key]: value })));
+	}
+	legs = legs.filter((leg) => !exclude.some((entry) =>
+		Object.entries(entry).every(([key, value]) => leg[key] === value)));
+	const originals = legs.map((leg) => ({ ...leg }));
+	for (const entry of include) {
+		let merged = false;
+		originals.forEach((original, index) => {
+			const overwrites = Object.entries(entry).some(([key, value]) => key in original && original[key] !== value);
+			if (overwrites) return;
+			Object.assign(legs[index], entry);
+			merged = true;
+		});
+		if (!merged) legs.push({ ...entry });
+	}
+	return legs;
+}
+
+/**
+ * Everything wrong with the suite job's Node coverage, as one list. Empty means
+ * each runner in BASELINE_RUNNERS runs `.nvmrc`, every leg reaches setup-node
+ * with its own major, and every even major from the engines floor up to the
+ * newest one either listed on Linux or shipped as a Linux binary has a Linux
+ * leg. The shipped binaries are the bound that matters: without them, removing
+ * the newest leg would also remove the only evidence that it was required.
+ *
+ * @param {string} workflowText
+ * @param {string[]} nativeFiles file names of the accepted native tree
+ * @returns {string[]}
+ */
+function nodeMatrixProblems(workflowText, nativeFiles = acceptedNativeFiles) {
+	const suite = parse(workflowText)?.jobs?.suite;
+	const matrix = suite?.strategy?.matrix;
+	if (!matrix) return ['the suite job has no strategy matrix'];
+	let legs;
+	try {
+		legs = expandMatrix(matrix);
+	} catch (error) {
+		return [error.message];
+	}
+	const problems = [];
+
+	const setup = (suite.steps ?? []).filter(isSetupNode);
+	if (setup.length !== 1) {
+		problems.push(`the suite job has ${setup.length} setup-node steps, not one`);
+	} else if (setup[0].with?.['node-version-file'] !== BASELINE_INPUT || setup[0].with?.['node-version'] !== LINE_INPUT) {
+		problems.push("the suite job's setup-node does not take each leg's Node version from matrix.node");
+	}
+
+	const majorByAbi = new Map(Object.entries(ABI_BY_MAJOR).map(([major, abi]) => [String(abi), Number(major)]));
+	/** @type {Map<number, Set<string>>} */
+	const shipped = new Map();
+	for (const file of nativeFiles) {
+		const binary = /^uws_([a-z0-9]+_[a-z0-9]+)_(\d+)\.node$/.exec(file);
+		if (!binary) continue;
+		const major = majorByAbi.get(binary[2]);
+		if (major === undefined) {
+			problems.push(`the accepted native tree ships ${file}, whose ABI has no Node major in ABI_BY_MAJOR`);
+			continue;
+		}
+		if (!shipped.has(major)) shipped.set(major, new Set());
+		shipped.get(major).add(binary[1]);
+	}
+
+	const floor = Number(/\d+/.exec(pkg.engines.node)[0]);
+	const linuxBinary = RUNNER_BINARY['ubuntu-latest'];
+	/** @type {Set<number>} */
+	const onLinux = new Set();
+	for (const leg of legs) {
+		const label = `${leg.os} on ${leg.node}`;
+		let major;
+		if (leg.node === '.nvmrc') {
+			major = Number(nvmrc.split('.')[0]);
+		} else {
+			const line = /^(\d+)\.(?:x|\d+\.\d+)$/.exec(String(leg.node ?? ''));
+			if (!line) {
+				problems.push(`suite leg ${label} names no single major line ('<major>.x' or an exact release)`);
+				continue;
+			}
+			major = Number(line[1]);
+		}
+		if (major < floor) problems.push(`suite leg ${label} runs Node ${major}, below the engines floor ${floor}`);
+		const binary = RUNNER_BINARY[String(leg.os)];
+		if (!binary) {
+			problems.push(`suite leg ${label} runs on a runner with no entry in RUNNER_BINARY`);
+			continue;
+		}
+		if (!shipped.get(major)?.has(binary)) {
+			problems.push(`suite leg ${label} runs Node ${major}, which has no ${binary} binary in the accepted native tree`);
+		}
+		if (binary === linuxBinary) onLinux.add(major);
+	}
+
+	for (const runner of BASELINE_RUNNERS) {
+		if (!legs.some((leg) => leg.os === runner && leg.node === '.nvmrc')) {
+			problems.push(`${runner} has no suite leg on the .nvmrc baseline`);
+		}
+	}
+
+	const shippedForLinux = [...shipped].filter(([, binaries]) => binaries.has(linuxBinary)).map(([major]) => major);
+	const newest = Math.max(floor, ...[...onLinux, ...shippedForLinux].filter((major) => major % 2 === 0));
+	for (let major = floor + (floor % 2); major <= newest; major += 2) {
+		if (!onLinux.has(major)) problems.push(`Node ${major} is supported but has no Linux suite leg`);
+	}
+	return problems;
+}
+
 describe('the Node baseline is one pinned version', () => {
 	it('.nvmrc names a concrete patch release', () => {
 		expect(nvmrc).toMatch(/^\d+\.\d+\.\d+$/);
@@ -64,11 +216,111 @@ describe('the Node baseline is one pinned version', () => {
 		for (const [name, workflow] of [['test', testWorkflow], ['sim-swarm', simWorkflow]]) {
 			expect(workflow, `${name} pins a literal node-version`).not.toMatch(/node-version:\s*'/);
 			expect(workflow, `${name} does not read .nvmrc`).toContain("node-version-file: '.nvmrc'");
+			// Per step, so one job switching to a literal cannot hide behind
+			// another job that still reads the file. The suite job is the one
+			// exception: its baseline leg reads the file through the matrix,
+			// which the Node-major checks below hold it to.
+			for (const [job, { steps = [] }] of Object.entries(parse(workflow).jobs)) {
+				if (name === 'test' && job === 'suite') continue;
+				for (const step of steps.filter(isSetupNode)) {
+					expect(step.with?.['node-version-file'], `${name}: ${job}`).toBe('.nvmrc');
+					expect(step.with?.['node-version'], `${name}: ${job}`).toBeUndefined();
+				}
+			}
 		}
 	});
 
 	it('a baseline change re-runs the suite', () => {
 		expect(pathsUnder(testWorkflow, 'pull_request')).toContain('.nvmrc');
+	});
+});
+
+describe('the suite runs on every supported Node major', () => {
+	// Each supported major gets a leg: a failure only one major shows is
+	// otherwise seen only by someone developing on it, and a major nobody
+	// develops on never runs.
+	// "Supported" is the engines floor plus every major the accepted native tree
+	// ships a binary for, which is the definition the contributor guide gives.
+
+	/** Replace one exact span, failing if it is absent: a mutation that changes nothing proves nothing. */
+	const mutate = (text, from, to) => {
+		expect(text, `mutation target not found: ${from}`).toContain(from);
+		return text.replace(from, to);
+	};
+	const include24 = "          - os: ubuntu-latest\n            node: '24.x'\n";
+	const include26 = "          - os: ubuntu-latest\n            node: '26.x'\n";
+	const workflow = testWorkflow.replace(/\r\n/g, '\n');
+
+	it('expands a matrix exactly as GitHub documents it', () => {
+		// The documented worked example for include merging, with its published
+		// result: if this expansion is wrong, every check below is judging legs
+		// that do not exist.
+		const legs = expandMatrix({
+			fruit: ['apple', 'pear'],
+			animal: ['cat', 'dog'],
+			include: [
+				{ color: 'green' },
+				{ color: 'pink', animal: 'cat' },
+				{ fruit: 'apple', shape: 'circle' },
+				{ fruit: 'banana' },
+				{ fruit: 'banana', animal: 'cat' }
+			]
+		});
+		expect(legs).toEqual([
+			{ fruit: 'apple', animal: 'cat', color: 'pink', shape: 'circle' },
+			{ fruit: 'apple', animal: 'dog', color: 'green', shape: 'circle' },
+			{ fruit: 'pear', animal: 'cat', color: 'pink' },
+			{ fruit: 'pear', animal: 'dog', color: 'green' },
+			{ fruit: 'banana' },
+			{ fruit: 'banana', animal: 'cat' }
+		]);
+		expect(expandMatrix({ os: ['a', 'b'], node: ['x'], exclude: [{ os: 'b' }] })).toEqual([{ os: 'a', node: 'x' }]);
+	});
+
+	it('the checked-in matrix covers every supported major and both baseline runners', () => {
+		expect(nodeMatrixProblems(testWorkflow)).toEqual([]);
+	});
+
+	it.each([['24', include24], ['26', include26]])('fails when the Node %s leg is removed', (major, entry) => {
+		expect(nodeMatrixProblems(mutate(workflow, entry, ''))).toContain(`Node ${major} is supported but has no Linux suite leg`);
+	});
+
+	it('fails when an include entry joins an existing leg instead of adding one', () => {
+		// Without a node axis, the first include adds `node: 24.x` to the Linux
+		// baseline and the second overwrites it with 26.x: two legs, every
+		// string still present in the file.
+		const problems = nodeMatrixProblems(mutate(workflow, "        node: ['.nvmrc']\n", ''));
+		expect(problems).toContain('Node 24 is supported but has no Linux suite leg');
+		expect(problems).toContain('ubuntu-latest has no suite leg on the .nvmrc baseline');
+	});
+
+	it('fails when a baseline runner is dropped', () => {
+		const problems = nodeMatrixProblems(mutate(workflow, 'os: [ubuntu-latest, windows-latest]\n        node:', 'os: [ubuntu-latest]\n        node:'));
+		expect(problems).toContain('windows-latest has no suite leg on the .nvmrc baseline');
+	});
+
+	it('fails when setup-node ignores the leg', () => {
+		const problems = nodeMatrixProblems(mutate(workflow, LINE_INPUT, "''"));
+		expect(problems).toContain("the suite job's setup-node does not take each leg's Node version from matrix.node");
+	});
+
+	it('fails on a leg that floats across majors or has no binary', () => {
+		expect(nodeMatrixProblems(mutate(workflow, "node: '26.x'", "node: 'lts/*'")))
+			.toContain("suite leg ubuntu-latest on lts/* names no single major line ('<major>.x' or an exact release)");
+		expect(nodeMatrixProblems(mutate(workflow, "node: '26.x'", "node: '28.x'")))
+			.toContain('suite leg ubuntu-latest on 28.x runs Node 28, which has no linux_x64 binary in the accepted native tree');
+	});
+
+	it('fails when the native tree ships a major the table does not know', () => {
+		expect(nodeMatrixProblems(testWorkflow, [...acceptedNativeFiles, 'uws_linux_x64_157.node']))
+			.toContain('the accepted native tree ships uws_linux_x64_157.node, whose ABI has no Node major in ABI_BY_MAJOR');
+	});
+
+	it('takes its upper bound from the shipped binaries, not from the matrix', () => {
+		// Drop the 26 binaries along with the 26 leg and nothing is missing any
+		// more, so the leg was required by the binaries and nothing else.
+		const without26 = acceptedNativeFiles.filter((file) => !file.endsWith(`_${ABI_BY_MAJOR[26]}.node`));
+		expect(nodeMatrixProblems(mutate(workflow, include26, ''), without26)).toEqual([]);
 	});
 });
 

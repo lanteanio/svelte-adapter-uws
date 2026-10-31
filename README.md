@@ -274,7 +274,7 @@ The supported set is exactly what the pinned addon ships prebuilt binaries for -
 | darwin   | x64, arm64 |                                                   |
 | win32    | x64        | no arm64 binary is published                      |
 
-Node is `>=22.0.0`, and the same "no source build to fall back on" applies to the Node ABI: the pinned addon ships one binary per ABI it targets, currently three (Node 22, 24 and 26). `engines` does not block a Node major outside that set, but there is no binary for one. The postinstall import reports that ABI, CPU, OS, or libc mismatch during installation. A clone of this repository additionally pins 22.23.2 in `.nvmrc`, the version the hosted gate runs and the one to reproduce a native ABI question on.
+Node is `>=22.0.0`, and the same "no source build to fall back on" applies to the Node ABI: the pinned addon ships one binary per ABI it targets, currently three (Node 22, 24 and 26). `engines` does not block a Node major outside that set, but there is no binary for one. The postinstall import reports that ABI, CPU, OS, or libc mismatch during installation. A clone of this repository additionally pins 22.23.2 in `.nvmrc`, the hosted gate's baseline and the version to reproduce a native ABI question on; the gate also runs its suite on Linux under every other major in that set.
 
 For an intentional client-only installation, set
 `SVELTE_ADAPTER_UWS_SKIP_NATIVE_CHECK=1` to skip the postinstall import. A

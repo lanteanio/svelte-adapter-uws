@@ -57,12 +57,15 @@ fixture (`test/fixture/`), which is a real SvelteKit app that installs the
 working-tree adapter through `file:../..`.
 
 Node 22 or newer (`engines.node` is `>=22.0.0`). `.nvmrc` pins the exact patch
-release the hosted gate runs, and both workflows read their Node version from
-that file, so `nvm use` and CI resolve one line. That is the version a native
-ABI question should be reproduced on; a different major is allowed, and the
-doctor says so rather than blocking it. There is deliberately no second pin for
-npm: a Node release bundles one, so `.nvmrc` decides it, and two baselines that
-can disagree are worse than one.
+release the hosted gate uses as its baseline, and every workflow reads its Node
+version from that file, so `nvm use` and CI resolve one line. That is the
+version a native ABI question should be reproduced on; a different major is
+allowed, and the doctor says so rather than blocking it. The suite job also
+runs on Linux under each other supported major (listed under the native
+dependency below), named by its line (`24.x`) rather than a patch, so a failure
+only one major shows still fails the gate. There is deliberately no second pin
+for npm: a Node release bundles one, so `.nvmrc` decides it, and two baselines
+that can disagree are worse than one.
 
 ## The native dependency, and how a green run can prove nothing
 
@@ -360,9 +363,10 @@ Notes on the slow parts:
 ## What to run before you propose a change
 
 The hosted gate is six jobs. `npm run verify:suite` is the only one you can
-reproduce verbatim: it runs on Ubuntu **and** Windows as that same command, not
-a re-spelling of it, so for that lane "it passed locally" and "CI is green"
-cannot drift into meaning different things. `npm run verify:pr` adds
+reproduce verbatim: it runs on Ubuntu **and** Windows, and on Ubuntu under every
+supported Node major, as that same command, not a re-spelling of it, so for
+that lane "it passed locally" and "CI is green" cannot drift into meaning
+different things. `npm run verify:pr` adds
 `npm run verify:sim` on top of it, which makes it the strongest single local
 signal - but it is not the hosted gate, because `verify:sim` is not hosted at
 all and four of the five hosted jobs are absent from it. The full inventory is
@@ -389,8 +393,11 @@ pull request instead of treating a duration as proof.
 The test workflow runs five jobs, and only one of them has an exact local
 equivalent:
 
-- **suite** runs `npm run verify:suite`, verbatim. This is the lane you can
-  reproduce exactly.
+- **suite** runs `npm run verify:suite`, verbatim, on Ubuntu and Windows under
+  the `.nvmrc` baseline and on Ubuntu under each other supported Node major.
+  This is the lane you can reproduce exactly: the job name carries the leg
+  (`suite (ubuntu-latest, 26.x)`), and its setup-node step logs the exact Node
+  release it installed.
 - **respawner-drill** runs `npm run drill:respawner`, the external-respawner
   drill. It has a local lane, but it is not part of `verify:pr`.
 - **observability-rules** runs `promtool` over

@@ -97,11 +97,26 @@ jobs:
   suite:
     strategy:
       fail-fast: false
-      # Both, deliberately. The fixture build serializes behind an on-disk lock
-      # and several path behaviours differ, so a Linux-only gate would not have
-      # caught the Windows-specific breakages this suite has had.
+      # Both OSes, deliberately. The fixture build serializes behind an on-disk
+      # lock and several path behaviours differ, so a Linux-only gate would not
+      # have caught the Windows-specific breakages this suite has had.
+      #
+      # Every supported Node major, on Linux. Both OSes run the `.nvmrc`
+      # baseline; each other major the pinned addon ships a binary for gets a
+      # Linux leg of its own, so a failure only one major shows is not left for
+      # whoever happens to develop on that major. Those legs name their line
+      # rather than a patch: the native ABI cannot change inside a major, so a
+      # binary question stays reproducible, and the line's patch releases are
+      # what its users install. test/ci-workflows.test.js fails when a
+      # supported major has no leg here.
       matrix:
         os: [ubuntu-latest, windows-latest]
+        node: ['.nvmrc']
+        include:
+          - os: ubuntu-latest
+            node: '24.x'
+          - os: ubuntu-latest
+            node: '26.x'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -114,19 +129,27 @@ jobs:
           fetch-depth: 0
       # The runtime baseline is `.nvmrc`, so `nvm use` on a contributor's machine
       # and this job read the same file. A floating major here was the version
-      # nobody could name when a native ABI difference had to be reproduced.
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      # nobody could name when a native ABI difference had to be reproduced; the
+      # other legs fix their major and float only its patch. Exactly one input
+      # is non-empty on each leg: the baseline reads the file, every other leg
+      # names its major line.
+      - id: node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version-file: '.nvmrc'
+          node-version-file: ${{ matrix.node == '.nvmrc' && '.nvmrc' || '' }}
+          node-version: ${{ matrix.node != '.nvmrc' && matrix.node || '' }}
           cache: 'npm'
 
       # Restore the source-keyed built fixture variants. The helper validates
-      # each restored stamp against file CONTENTS before trusting it.
+      # each restored stamp against file CONTENTS before trusting it. The key
+      # carries the exact Node version because the fixture build runs the
+      # adapter's own build code: a leg restoring another major's output would
+      # run its suite without ever having built the fixture on its own runtime.
       - name: Cache built fixture variants
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: 'test/fixture/build*'
-          key: fixture-${{ runner.os }}-${{ hashFiles('src/**', 'test/fixture/src/**', 'test/fixture/static/**', 'test/fixture/variants.js', 'test/fixture/svelte.config.js', 'test/fixture/vite.config.js', 'test/fixture/package.json', 'test/fixture/package-lock.json', 'package.json') }}
+          key: fixture-${{ runner.os }}-${{ steps.node.outputs.node-version }}-${{ hashFiles('src/**', 'test/fixture/src/**', 'test/fixture/static/**', 'test/fixture/variants.js', 'test/fixture/svelte.config.js', 'test/fixture/vite.config.js', 'test/fixture/package.json', 'test/fixture/package-lock.json', 'package.json') }}
 
       - run: npm ci
 
@@ -139,6 +162,16 @@ jobs:
         working-directory: test/fixture
         run: npm ci
 
+      # The container brings its own digest-pinned Node, so the leg's major
+      # changes nothing here and the baseline leg alone runs it.
+      - name: Verify service cgroup pressure under a real CPU quota
+        if: runner.os == 'Linux' && matrix.node == '.nvmrc'
+        run: >-
+          docker run --rm --network=none --cpus=0.25 --memory=256m --pids-limit=64
+          -v "$PWD:/source:ro" -w /source
+          node@sha256:ead00acb9f552752e0fe17a428d692094ab5f9e021e7bb97202fa7b0cd702a04
+          node test/fixtures/cgroup-service.mjs
+
       # One lane, published as `npm run verify:suite`, so this job and the
       # command a contributor is told to run are the same command rather than
       # two sequences that agree today. The lane runs the doctor with
@@ -146,14 +179,6 @@ jobs:
       # real-runtime suite skip its way to green), then the static gates and the
       # product smoke over real HTTP/WebSocket, packed export/type publishing
       # checks, then the static gates and the whole test run under REQUIRE_UWS.
-      - name: Verify service cgroup pressure under a real CPU quota
-        if: runner.os == 'Linux'
-        run: >-
-          docker run --rm --network=none --cpus=0.25 --memory=256m --pids-limit=64
-          -v "$PWD:/source:ro" -w /source
-          node@sha256:ead00acb9f552752e0fe17a428d692094ab5f9e021e7bb97202fa7b0cd702a04
-          node test/fixtures/cgroup-service.mjs
-
       - name: Verify
         run: npm run verify:suite
 
