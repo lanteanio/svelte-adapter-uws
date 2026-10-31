@@ -2206,6 +2206,31 @@ describe('development handler lifecycle', () => {
 		}
 	});
 
+	it.each([2, 5])('keeps a watcher listener added with once a once listener on Vite %i', async (major) => {
+		const { EventEmitter } = await import('node:events');
+		const httpServer = createServer();
+		const server = viteServer(httpServer, 2, async () => ({ init: vi.fn() }));
+		if (major === 5) { delete server.environments; server.ws = { send() {} }; }
+		server.watcher = new EventEmitter();
+		const once = vi.fn();
+		const always = vi.fn();
+		server.watcher.once('change', once);
+		server.watcher.on('change', always);
+		const plugin = uws({ handler: './handler.js' });
+		try {
+			await plugin.configureServer(server);
+			await listen(httpServer);
+			server.watcher.emit('change', 'a.js');
+			server.watcher.emit('change', 'b.js');
+			expect(once).toHaveBeenCalledOnce();
+			expect(always).toHaveBeenCalledTimes(2);
+		} finally {
+			await closeLifecycle(plugin, server);
+			await close(httpServer, []);
+		}
+		expect(server.watcher.listenerCount('change')).toBe(1);
+	});
+
 	it('lets only a transaction the adapter counted settle the update count', async () => {
 		// A transaction whose earlier client hook threw never reached this
 		// adapter's hook, yet Vite still calls the coordinator for it.

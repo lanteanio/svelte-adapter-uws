@@ -620,7 +620,14 @@ export function authenticate() { return Response.json(state); }
 		} finally { await fixture.close(); }
 	});
 
-	it('runs coordinators other plugins assigned before and after the adapter on the legacy path', async () => {
+	// A later coordinator may hand on the update function it received, wrap
+	// it, or filter the environments it updates.
+	const laterCoordinators = {
+		chained: (previous) => (s, u) => previous(s, u),
+		wrapping: (previous) => (s, u) => previous(s, (environment) => u(environment)),
+		filtering: (previous) => (s, u) => previous(s, (environment) => environment.name === 'client' || environment.name === 'ssr' ? u(environment) : undefined)
+	};
+	for (const [kind, later] of Object.entries(laterCoordinators)) it(`runs coordinators other plugins assigned before and after the adapter on the legacy path (${kind})`, async () => {
 		// Without the SvelteKit 3 setup plugin the adapter uses the legacy graph
 		// and Vite's environment update coordinator.
 		const root = await mkdtemp(path.join(fixtureBase, 'legacy-'));
@@ -640,7 +647,8 @@ export function authenticate() { return Response.json(state); }
 				uws({ handler: './handler.js', allowedOrigins: '*' }),
 				{ name: 'later', configureServer(vite) {
 					const previous = vite.config.server.hotUpdateEnvironments;
-					vite.config.server.hotUpdateEnvironments = (s, u) => { calls.push('later'); return previous(s, u); };
+					const next = later(previous);
+					vite.config.server.hotUpdateEnvironments = (s, u) => { calls.push('later'); return next(s, u); };
 					vite.middlewares.use(async (req, res, next) => {
 						if (req.url !== '/state') return next();
 						const { state } = await vite.ssrLoadModule(path.join(root, 'route.js'));
@@ -668,7 +676,7 @@ export function authenticate() { return Response.json(state); }
 			await saveSource(path.join(root, 'shared.js'), 'export const state = { id: crypto.randomUUID(), edited: true };\n');
 			const after = await waitFor(async () => { const current = await both(); assert.equal(current.ws.edited, true); assert.deepEqual(current.ws, current.http); return current; }, 8000);
 			assert.notEqual(after.ws.id, first.ws.id);
-			assert.ok(calls.includes('earlier') && calls.includes('later'), 'Both assigned coordinators must run: ' + calls.join(','));
+			assert.deepEqual(calls.slice(0, 2), ['later', 'earlier'], 'Both assigned coordinators must run, the later around the earlier: ' + calls.join(','));
 		} finally {
 			for (const ws of sockets) ws.terminate();
 			await server.close();

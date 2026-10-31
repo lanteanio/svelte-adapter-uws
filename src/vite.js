@@ -72,9 +72,14 @@ const legacyTransaction = new AsyncLocalStorage();
 // platform write can be attributed to that init. Bounded with run(), never
 // entered.
 const initContext = new AsyncLocalStorage();
-// Marks the update function an assigned coordinator received, with its place
-// in the chain, so a coordinator that calls back into this one continues there.
-const COORDINATOR_LEVEL = Symbol('coordinator level');
+// The place in the coordinator chain an assigned coordinator runs at, so one
+// that calls back into the adapter's continues below it, also when it hands
+// on a wrapped or filtering update function. Bounded with run(), never
+// entered. Both stores hold numbers only, so a store that outlives its
+// server retains nothing of it.
+const coordinatorScope = new AsyncLocalStorage();
+let nextLegacyChain = 0;
+let nextLegacyState = 0;
 const legacyImportMessage = 'Waiting for an earlier Vite 5 WebSocket handler import to finish. If it never settles, fix its module-scope initialization and restart the dev process.';
 // Subscription checks deny once a handler file is found or configured but no
 // handler instance is live, and for everything a retired instance owned.
@@ -3132,21 +3137,21 @@ export default function uws(options = {}) {
 			// Coordinators other plugins assigned, oldest first. Each runs inside
 			// the next, and the oldest around Vite's own update of every environment.
 			const chain = settings.hotUpdateEnvironments ? [settings.hotUpdateEnvironments] : [];
+			const chainId = ++nextLegacyChain;
 			const runUpdates = (server, update) => Promise.all(Object.values(server.environments).map(environment => update(environment)));
 			const runLevel = (level, server, update) => {
 				if (level < 0) return runUpdates(server, update);
-				const marked = (environment) => update(environment);
-				marked[COORDINATOR_LEVEL] = level;
-				return chain[level](server, marked);
+				return coordinatorScope.run({ chainId, level }, () => chain[level](server, update));
 			};
 			async function updateEnvironments(server, update) {
 				// Called back by an assigned coordinator: continue below it.
-				if (typeof update?.[COORDINATOR_LEVEL] === 'number') return runLevel(update[COORDINATOR_LEVEL] - 1, server, update);
+				const scope = coordinatorScope.getStore();
+				if (scope?.chainId === chainId) return runLevel(scope.level - 1, server, update);
 				// Each counted transaction settles once.
 				const transaction = legacyTransaction.getStore();
 				let counted;
 				if (transaction) {
-					counted = transaction.state === state && transaction.counted && !transaction.settled;
+					counted = transaction.stateId === state.id && transaction.counted && !transaction.settled;
 					if (counted) transaction.settled = true;
 				} else {
 					counted = state.unscopedUpdates > 0;
@@ -3221,6 +3226,18 @@ export default function uws(options = {}) {
 		};
 	}
 
+	// A file event Vite answers by restarting the server: its configuration
+	// file, a file that configuration imports, or an env file.
+	function restartsServer(server, file) {
+		if (typeof file !== 'string') return false;
+		const config = server.config ?? {};
+		const candidates = [config.configFile, ...(config.configFileDependencies ?? [])].filter(Boolean);
+		if (candidates.some(candidate => samePath(file, candidate))) return true;
+		const base = path.basename(file);
+		return config.envDir !== false && (base === '.env' || base.startsWith('.env.')) &&
+			samePath(path.dirname(file), path.resolve(config.root ?? '.', config.envDir ?? '.'));
+	}
+
 	// Follows each of Vite's watcher callbacks to its end. On Vite 6+ the
 	// callback runs inside its own transaction token. On Vite 5 the event is
 	// recorded with its file, and the callback's promise ends with the hot
@@ -3240,7 +3257,12 @@ export default function uws(options = {}) {
 				const once = typeof listener.listener === 'function';
 				const callback = once ? listener.listener : listener;
 				const scoped = function (...args) {
-					if (!state.vite5) return legacyTransaction.run({ state, counted: false, settled: false }, () => callback.apply(this, args));
+					if (!state.vite5) {
+						// A config change restarts the server from this callback; the
+						// replacement must not run inside this event's token.
+						if (restartsServer(server, args[0])) return callback.apply(this, args);
+						return legacyTransaction.run({ stateId: state.id, counted: false, settled: false }, () => callback.apply(this, args));
+					}
 					const fileEvent = { file: args[0], dirty: false };
 					state.fileEvents.add(fileEvent);
 					const settle = () => {
@@ -3552,7 +3574,7 @@ export default function uws(options = {}) {
 			const state = {
 				generation: 0, active: null, queue: Promise.resolve(), closed: false,
 				legacyUpdates: 0, legacyDirty: false, vite5: !server.environments,
-				importPending: false, fileEvents: new Set(),
+				importPending: false, fileEvents: new Set(), id: ++nextLegacyState,
 				server, root: path.resolve(server.config.root)
 			};
 			lifecycleState = state;
@@ -5263,7 +5285,7 @@ export default function uws(options = {}) {
 				if (this.environment.name === 'client' && environmentStates.get(this.environment) === state) {
 					state.legacyUpdates++;
 					const transaction = legacyTransaction.getStore();
-					if (transaction?.state === state) transaction.counted = true;
+					if (transaction?.stateId === state.id) transaction.counted = true;
 					else state.unscopedUpdates = (state.unscopedUpdates ?? 0) + 1;
 					// The creation watchChange just discovered is already reloading.
 					const ownFile = state.createdHandler && samePath(file, state.path);
