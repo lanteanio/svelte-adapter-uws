@@ -9,9 +9,13 @@ WebSocket code keep sharing one module instance. Creating or deleting the
 handler file loads or retires the handler without a restart. Hooks are read from
 the module when it loads.
 
-Existing sockets close with code 1012, and frames a retiring socket still sends
-run no hooks. The new instance initializes after the old instance's shutdown
-finishes or reaches its deadline.
+Existing sockets close with code 1012. Their synchronous close callbacks run
+against the accepting handler and its platform before that instance's shutdown
+begins. A client that does not complete its close handshake is terminated after
+five seconds, and its close callback runs once with code 1006. A close hook's
+returned promise is not awaited; put asynchronous resource cleanup in shutdown.
+Frames a retiring socket still sends run no hooks. The new instance initializes
+after shutdown finishes or reaches its deadline.
 
 An edit that fails to load keeps the loaded handler serving the connections it
 accepted, while authentication and new upgrades answer 500 until a later save

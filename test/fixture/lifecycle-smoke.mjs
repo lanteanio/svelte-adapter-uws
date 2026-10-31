@@ -12,7 +12,7 @@ const scenarioIndex = process.argv.indexOf('--scenario');
 const scenario = scenarioIndex < 0 ? null : process.argv[scenarioIndex + 1];
 const kit3 = existsSync(resolve(fixture, 'src/socket.js'));
 const vite5 = JSON.parse(readFileSync(resolve(fixture, 'node_modules/vite/package.json'))).version.startsWith('5.');
-const scenarios = ['metrics-reload', 'finite-import', 'finite-import-rejection', ...(!vite5 ? ['unresolved-import'] : []), ...(!vite5 && !kit3 ? ['unresolved-dependency'] : []), 'direct-import', 'direct-import-rejection', 'dependency-import', 'dependency-import-rejection', 'pending-recreate', 'pending-restart', ...(!kit3 ? ['pending-handler-switch'] : []), 'async-restart', 'platform-subscription-owner', 'platform-reset-guard', 'platform-reset-generation', 'platform-reset-global', 'platform-cleanup', 'platform-persistent', 'platform-persistent-shutdown', 'platform-persistent-current', 'platform-persistent-fixed', 'platform-persistent-nonextensible', 'platform-constrained-delete', 'platform-constrained-readonly', 'platform-constrained-cleanup', 'platform-constrained-setter', 'platform-constrained-fixed-setter', 'platform-constrained-add-setter', 'platform-constrained-remove-setter', 'platform-constrained-sealed-noop', 'platform-proto-resource', 'platform-foreign', 'platform-foreign-active', 'platform-init-throw', 'platform-throw', 'platform-timeout', 'platform-init-timeout', 'hung-init-save', 'hung-init-close', 'hung-init-restart', 'hung-shutdown-save', 'hung-shutdown-close', 'hung-shutdown-restart', 'handler-recreated', 'configured-handler-created', ...(kit3 ? ['dependency-syntax', 'dependency-created', 'dependency-transitive-created'] : ['handler-created'])];
+const scenarios = ['metrics-reload', 'close-before-shutdown', 'close-deadline', 'finite-import', 'finite-import-rejection', ...(!vite5 ? ['unresolved-import'] : []), ...(!vite5 && !kit3 ? ['unresolved-dependency'] : []), 'direct-import', 'direct-import-rejection', 'dependency-import', 'dependency-import-rejection', 'pending-recreate', 'pending-restart', ...(!kit3 ? ['pending-handler-switch'] : []), 'async-restart', 'platform-subscription-owner', 'platform-reset-guard', 'platform-reset-generation', 'platform-reset-global', 'platform-cleanup', 'platform-persistent', 'platform-persistent-shutdown', 'platform-persistent-current', 'platform-persistent-fixed', 'platform-persistent-nonextensible', 'platform-constrained-delete', 'platform-constrained-readonly', 'platform-constrained-cleanup', 'platform-constrained-setter', 'platform-constrained-fixed-setter', 'platform-constrained-add-setter', 'platform-constrained-remove-setter', 'platform-constrained-sealed-noop', 'platform-proto-resource', 'platform-foreign', 'platform-foreign-active', 'platform-init-throw', 'platform-throw', 'platform-timeout', 'platform-init-timeout', 'hung-init-save', 'hung-init-close', 'hung-init-restart', 'hung-shutdown-save', 'hung-shutdown-close', 'hung-shutdown-restart', 'handler-recreated', 'configured-handler-created', ...(kit3 ? ['dependency-syntax', 'dependency-created', 'dependency-transitive-created'] : ['handler-created'])];
 if (!scenario) {
 	for (const name of scenarios) {
 		const result = spawnSync(process.execPath, [fileURLToPath(import.meta.url), '--fixture', fixture, '--scenario', name], { stdio: 'inherit', timeout: name === 'platform-reset-generation' ? 100000 : 75000 });
@@ -100,9 +100,13 @@ export async function shutdown({ platform }) {
 	probe.active.delete(owner);
 	event('shutdown:end');
 }
-export function open(ws) { ws.send(JSON.stringify(snapshot())); }
+export function open(ws) { (probe.accepted ??= new Map()).set(owner, { ws, platform: captured }); ws.send(JSON.stringify(snapshot())); }
 export function message(ws) { state.count++; ws.send(JSON.stringify(snapshot())); }
 export function authenticate() { return Response.json(snapshot()); }
+${scenario.startsWith('close-') ? "export function subscribe() { return 'OWNER-' + value; }" : ''}
+export function close() {
+	probe.events.push({ name: 'close', owner, value, resourceClosed: captured.ownedResource.closed, resourceOwner: captured.ownedResource.owner, lock: probe.lock });
+}
 `;
 	}
 	function platformHandler(value, { passive = false } = {}) {
@@ -920,6 +924,34 @@ export function authenticate() { return Response.json(snapshot()); }
 		let firstHandler = handler('first', { pendingImport, rejectImport: scenario.endsWith('-rejection'), pendingInit, pendingShutdown, shutdownDelay: scenario === 'async-restart' ? 300 : 0 });
 		writeFileSync(hooks, firstHandler);
 		await start();
+		if (scenario === 'close-before-shutdown' || scenario === 'close-deadline') {
+			const { ws, body } = await connect();
+			ws.pause();
+			await save(hooks, handler('second'));
+			await delay(150);
+			assert.equal(saw('shutdown:start', 'first'), false, 'Shutdown must wait for the retired socket close callback');
+			if (scenario === 'close-before-shutdown') ws.resume();
+			await until(() => saw('init:end', 'second'), 'Replacement after socket close', 8000);
+			const closeIndex = probe.events.findIndex(event => event.name === 'close' && event.owner === body.owner);
+			const shutdownIndex = probe.events.findIndex(event => event.name === 'shutdown:start' && event.owner === body.owner);
+			assert.ok(closeIndex >= 0 && shutdownIndex > closeIndex, 'The old close hook must finish before its shutdown begins');
+			assert.equal(probe.events[closeIndex].resourceClosed, false);
+			assert.equal(probe.events[closeIndex].resourceOwner, body.owner);
+			assert.equal(probe.events[closeIndex].lock, body.owner);
+			// A closed socket stays with the hooks that accepted it, whichever
+			// platform asks; a socket the retired instance never accepted is denied.
+			const accepted = probe.accepted.get(body.owner);
+			const synthetic = { getUserData: () => ({}) };
+			assert.equal(await accepted.platform.checkSubscribe(accepted.ws, 'old-owner'), 'OWNER-first');
+			assert.equal(await globalThis.__uws_dev_platform.checkSubscribe(accepted.ws, 'old-owner'), 'OWNER-first');
+			assert.equal(await accepted.platform.checkSubscribe(synthetic, 'retired'), 'INTERNAL_ERROR', 'A retired platform cannot authorize sockets it did not accept');
+			assert.equal(await globalThis.__uws_dev_platform.checkSubscribe(synthetic, 'current'), 'OWNER-second');
+			ws.resume();
+			await eventuallyHealthy('second');
+			assert.equal(probe.events.filter(event => event.name === 'close' && event.owner === body.owner).length, 1);
+			console.log('Socket close ownership passed on Vite ' + version + ': ' + scenario);
+			return;
+		}
 		if (['dependency-syntax', 'dependency-created', 'dependency-transitive-created'].includes(scenario)) {
 			await assert.rejects(connect());
 			await save(scenario === 'dependency-transitive-created' ? missing : dependency, stateSource('fixed'), false);

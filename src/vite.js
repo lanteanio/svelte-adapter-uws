@@ -2118,6 +2118,7 @@ export default function uws(options = {}) {
 	const handlerWaiters = new Set();
 	let lifecycleState;
 	const environmentStates = new WeakMap();
+	const connectionClosers = new WeakMap();
 	let useEnvironmentRunner = false;
 	const reloadModuleId = '\0svelte-adapter-uws:reload';
 	const reloadEvent = 'svelte-adapter-uws:reload';
@@ -2440,7 +2441,25 @@ export default function uws(options = {}) {
 		const previous = state.active;
 		state.active = null;
 		if (lifecycleState === state) {
-			for (const ws of connections) ws.close(1012, 'Handler reloaded');
+			const sockets = [...connections];
+			let timer;
+			const closed = Promise.all(sockets.map(ws => new Promise(resolve => {
+				if (ws.readyState === 3) { resolve(); return; }
+				ws.once('close', resolve);
+				ws.close(1012, 'Handler reloaded');
+			})));
+			try {
+				await Promise.race([closed, new Promise(resolve => {
+					timer = setTimeout(() => {
+						for (const ws of sockets) {
+							ws.terminate();
+							connectionClosers.get(ws)?.(1006, Buffer.alloc(0));
+						}
+						resolve();
+					}, 5000);
+					timer.unref?.();
+				})]);
+			} finally { clearTimeout(timer); }
 			userHandlers = {};
 		}
 		await shutdownInstance(previous);
@@ -4680,7 +4699,10 @@ export default function uws(options = {}) {
 					await runAdmittedMessageHook(messageAdmission, userHandlers.message, wrapped, { data: arrayBuffer, isBinary: !!isBinary, msg, platform: wrapped.getUserData()[WS_PLATFORM] }, rejectApplicationMessageV);
 				});
 
-				ws.on('close', (code, reason) => {
+				let closeHandled = false;
+				const closeConnection = (code, reason) => {
+					if (closeHandled) return;
+					closeHandled = true;
 					deliveryAuthorization.closed(wsWrappers.get(ws));
 					const reasonBuf = reason || Buffer.alloc(0);
 					const reasonAB = reasonBuf.buffer.slice(reasonBuf.byteOffset, reasonBuf.byteOffset + reasonBuf.byteLength);
@@ -4730,7 +4752,9 @@ export default function uws(options = {}) {
 					connections.delete(ws);
 					subscriptions.delete(ws);
 					wsWrappers.delete(ws);
-				});
+				};
+				connectionClosers.set(ws, closeConnection);
+				ws.on('close', closeConnection);
 			});
 
 			console.log(`[adapter-uws] Dev WebSocket endpoint at ${wsPath}`);
