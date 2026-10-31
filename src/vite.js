@@ -3694,10 +3694,11 @@ export default function uws(options = {}) {
 				// catch closes the connection instead.
 				let writing = false;
 				try {
+					// Every answer below goes through settleBody, which answers 503
+					// instead when this handler retired while the hook ran.
 					const result = await Promise.resolve(userHandlers.authenticate(event));
 					// Returned after the client left: nothing reads the body.
 					if (gone) { discardResponseBody(result); return; }
-					if (!currentHandlers(state, authHandlers)) { await settleBody(true); return; }
 
 					if (result === false) {
 						const close = await settleBody(true);

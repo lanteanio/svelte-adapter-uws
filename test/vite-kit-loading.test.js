@@ -779,6 +779,59 @@ describe('development handler lifecycle', () => {
 		}
 	}, 20000);
 
+	it('answers 503 to an authentication whose handler retired while the hook ran', async () => {
+		let release;
+		const gate = new Promise(resolve => { release = resolve; });
+		const first = { init: vi.fn(), shutdown: vi.fn(), authenticate: vi.fn(async () => { await gate; return Response.json({ handler: 'first' }); }) };
+		const second = { init: vi.fn(), authenticate: () => Response.json({ handler: 'second' }) };
+		const httpServer = createServer();
+		const server = viteServer(httpServer, 2, async () => first);
+		const plugin = uws({ handler: './handler.js' });
+		try {
+			await plugin.configureServer(server);
+			const url = (await listen(httpServer)).replace('ws:', 'http:').replace('/ws', '/__ws/auth');
+			await vi.waitFor(() => expect(first.init).toHaveBeenCalledOnce());
+			const pending = fetch(url, { method: 'POST', headers: { 'x-requested-with': 'XMLHttpRequest' }, signal: AbortSignal.timeout(5000) });
+			await vi.waitFor(() => expect(first.authenticate).toHaveBeenCalledOnce());
+			server.ssrLoadModule.mockResolvedValue(second);
+			await hotUpdate(plugin, server);
+			await vi.waitFor(() => expect(second.init).toHaveBeenCalledOnce());
+			release();
+			const response = await pending;
+			expect(response.status).toBe(503);
+			const fresh = await fetch(url, { method: 'POST', headers: { 'x-requested-with': 'XMLHttpRequest' }, signal: AbortSignal.timeout(5000) });
+			expect(await fresh.json()).toEqual({ handler: 'second' });
+		} finally {
+			release();
+			await closeLifecycle(plugin, server);
+			await close(httpServer, []);
+		}
+	});
+
+	it('keeps the loaded handler and its sockets when a reload yields the same module', async () => {
+		const handler = { init: vi.fn(), shutdown: vi.fn(), open: ws => ws.send('ready') };
+		const httpServer = createServer();
+		const server = viteServer(httpServer, 2, async () => handler);
+		const plugin = uws({ handler: './handler.js', allowedOrigins: '*' });
+		await plugin.configureServer(server);
+		const client = new WebSocket(await listen(httpServer));
+		const closed = vi.fn();
+		client.on('close', closed);
+		try {
+			await once(client, 'open');
+			await vi.waitFor(() => expect(handler.init).toHaveBeenCalledOnce());
+			await hotUpdate(plugin, server);
+			await vi.waitFor(() => expect(server.ssrLoadModule).toHaveBeenCalledTimes(2));
+			await new Promise(resolve => setTimeout(resolve, 50));
+			expect(handler.init).toHaveBeenCalledOnce();
+			expect(handler.shutdown).not.toHaveBeenCalled();
+			expect(closed).not.toHaveBeenCalled();
+		} finally {
+			await closeLifecycle(plugin, server);
+			await close(httpServer, [client]);
+		}
+	});
+
 	it('runs no hook for frames a retiring socket sends while its close is pending', async () => {
 		const first = { init: vi.fn(), message: vi.fn(), subscribe: vi.fn(() => true), shutdown: vi.fn() };
 		const second = { init: vi.fn() };
@@ -1314,6 +1367,44 @@ describe('development handler lifecycle', () => {
 			await new Promise(resolve => setTimeout(resolve, 30));
 			expect(handler.init).toHaveBeenCalledOnce();
 			expect(server.ssrLoadModule).toHaveBeenCalledOnce();
+		} finally {
+			errorLog.mockRestore();
+			await closeLifecycle(plugin, server);
+			await close(httpServer, []);
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	it('retires a deleted configured handler even after a reload evaluated its cached source', async () => {
+		// An update processed before Vite learns of the deletion can still import
+		// the deleted file once; the handler stays file-backed, so the deletion
+		// that follows retires it.
+		const root = mkdtempSync(path.join(tmpdir(), 'uws-stale-handler-'));
+		const file = path.join(root, 'handler.js');
+		writeFileSync(file, 'export {};');
+		const first = { init: vi.fn(), shutdown: vi.fn(), subscribe: () => 'FIRST' };
+		const stale = { init: vi.fn(), shutdown: vi.fn(), subscribe: () => 'STALE' };
+		const httpServer = createServer();
+		const server = viteServer(httpServer, 2, async () => first, root);
+		delete server.environments;
+		server.hot = { send: vi.fn() };
+		server.moduleGraph.getModulesByFile = vi.fn(() => undefined);
+		const plugin = uws({ handler: './handler.js' });
+		const synthetic = { getUserData: () => ({}) };
+		const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {});
+		const reload = async () => { await plugin.handleHotUpdate({ file: viteId(file), server }); server.hot.send({ type: 'full-reload' }); };
+		try {
+			await plugin.configureServer(server);
+			await listen(httpServer);
+			await vi.waitFor(() => expect(first.init).toHaveBeenCalledOnce());
+			rmSync(file);
+			server.ssrLoadModule.mockResolvedValue(stale);
+			await reload();
+			await vi.waitFor(() => expect(stale.init).toHaveBeenCalledOnce());
+			server.ssrLoadModule.mockRejectedValue(new Error('Failed to load url ./handler.js'));
+			await reload();
+			await vi.waitFor(() => expect(stale.shutdown).toHaveBeenCalledOnce());
+			expect(await current().checkSubscribe(synthetic, 'room')).toBe('INTERNAL_ERROR');
 		} finally {
 			errorLog.mockRestore();
 			await closeLifecycle(plugin, server);
