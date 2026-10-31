@@ -12,7 +12,7 @@ const scenarioIndex = process.argv.indexOf('--scenario');
 const scenario = scenarioIndex < 0 ? null : process.argv[scenarioIndex + 1];
 const kit3 = existsSync(resolve(fixture, 'src/socket.js'));
 const vite5 = JSON.parse(readFileSync(resolve(fixture, 'node_modules/vite/package.json'))).version.startsWith('5.');
-const scenarios = ['metrics-reload', 'close-before-shutdown', 'close-deadline', 'live-exports', 'finite-import', 'finite-import-rejection', ...(!vite5 ? ['unresolved-import'] : []), ...(!vite5 && !kit3 ? ['unresolved-dependency'] : []), 'direct-import', 'direct-import-rejection', 'dependency-import', 'dependency-import-rejection', 'pending-recreate', 'pending-restart', ...(!kit3 ? ['pending-handler-switch'] : []), 'async-restart', 'platform-subscription-owner', 'platform-reset-guard', 'platform-reset-generation', 'platform-reset-global', 'platform-cleanup', 'platform-persistent', 'platform-persistent-shutdown', 'platform-persistent-current', 'platform-persistent-fixed', 'platform-persistent-nonextensible', 'platform-constrained-delete', 'platform-constrained-readonly', 'platform-constrained-cleanup', 'platform-constrained-setter', 'platform-constrained-fixed-setter', 'platform-constrained-add-setter', 'platform-constrained-remove-setter', 'platform-constrained-sealed-noop', 'platform-proto-resource', 'platform-foreign', 'platform-foreign-active', 'platform-init-throw', 'platform-throw', 'platform-timeout', 'platform-init-timeout', 'hung-init-save', 'hung-init-close', 'hung-init-restart', 'hung-shutdown-save', 'hung-shutdown-close', 'hung-shutdown-restart', 'handler-recreated', 'configured-handler-created', 'dependency-syntax', 'dependency-created', 'dependency-transitive-created', ...(!kit3 ? ['handler-created'] : [])];
+const scenarios = ['metrics-reload', 'close-before-shutdown', 'close-deadline', 'live-exports', 'finite-import', 'finite-import-rejection', ...(!vite5 ? ['unresolved-import'] : []), ...(!vite5 && !kit3 ? ['unresolved-dependency'] : []), 'direct-import', 'direct-import-rejection', 'dependency-import', 'dependency-import-rejection', 'pending-recreate', 'pending-restart', ...(!kit3 ? ['pending-handler-switch'] : []), 'async-restart', 'platform-subscription-owner', 'platform-reset-guard', 'platform-reset-generation', 'platform-reset-global', 'platform-cleanup', 'platform-persistent', 'platform-persistent-shutdown', 'platform-persistent-current', 'platform-persistent-fixed', 'platform-persistent-nonextensible', 'platform-constrained-delete', 'platform-constrained-readonly', 'platform-constrained-cleanup', 'platform-constrained-setter', 'platform-constrained-fixed-setter', 'platform-constrained-add-setter', 'platform-constrained-remove-setter', 'platform-constrained-sealed-noop', 'platform-proto-resource', 'platform-foreign', 'platform-foreign-active', 'platform-init-throw', 'platform-throw', 'platform-timeout', 'platform-init-timeout', 'hung-init-save', 'hung-init-close', 'hung-init-restart', 'hung-shutdown-save', 'hung-shutdown-close', 'hung-shutdown-restart', 'handler-recreated', 'handler-recreated-interleaved', 'configured-handler-created', 'dependency-syntax', 'dependency-created', 'dependency-transitive-created', ...(!kit3 ? ['handler-created'] : [])];
 if (!scenario) {
 	for (const name of scenarios) {
 		const result = spawnSync(process.execPath, [fileURLToPath(import.meta.url), '--fixture', fixture, '--scenario', name], { stdio: 'inherit', timeout: name === 'platform-reset-generation' ? 100000 : 75000 });
@@ -858,16 +858,27 @@ export function authenticate() { return Response.json(snapshot()); }
 			console.log('Lifecycle recovery passed on Vite ' + version + ': ' + scenario);
 			return;
 		}
-		if (scenario === 'handler-recreated') {
+		if (scenario.startsWith('handler-recreated')) {
+			// Interleaved, an unrelated route edit lands between the handler file
+			// event and Vite's own update for it.
+			const interleaved = scenario.endsWith('-interleaved');
+			const routeSource = readFileSync(route, 'utf8');
+			const touchRoute = edit => { writeFileSync(route + '.next', routeSource + '// ' + edit + '\n'); renameSync(route + '.next', route); };
 			writeFileSync(hooks, handler('first'));
 			await start();
 			const first = await eventuallyHealthy('first');
 			const synthetic = { getUserData: () => ({}) };
 			unlinkSync(hooks);
+			if (interleaved) touchRoute('deleted');
 			await until(() => probe.events.some(event => event.name === 'shutdown:end' && event.owner === first.owner), 'Deleted handler shutdown');
+			// An update processed before the deletion reaches the SSR graph can
+			// still evaluate the cached source once; the deletion then retires it.
+			if (interleaved) await until(async () => probe.active.size === 0 && await globalThis.__uws_dev_platform.checkSubscribe(synthetic, 'deleted') === 'INTERNAL_ERROR', 'Deleted handler retirement');
 			assert.equal(await globalThis.__uws_dev_platform.checkSubscribe(synthetic, 'deleted'), 'INTERNAL_ERROR', 'A deleted handler must fail closed');
+			assert.equal(probe.active.size, 0, 'No handler instance may stay initialized after its file is deleted');
 			await assert.rejects(connect(), /returned 500/);
 			await save(hooks, handler('second'), false);
+			if (interleaved) touchRoute('created');
 			const second = await eventuallyHealthy('second');
 			assert.notEqual(second.owner, first.owner);
 			assert.equal(probe.events.filter(event => event.name === 'init:end' && event.value === 'second').length, 1, 'A recreated handler must initialize once');

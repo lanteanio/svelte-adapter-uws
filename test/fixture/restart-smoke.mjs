@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createServer as createNetServer } from 'node:net';
 import { resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -10,18 +10,19 @@ const fixture = fixtureIndex < 0 ? fileURLToPath(new URL('.', import.meta.url)) 
 const modeIndex = process.argv.indexOf('--mode');
 const mode = modeIndex < 0 ? null : process.argv[modeIndex + 1];
 if (!mode) {
-	for (const name of ['config', 'inline']) {
+	for (const name of ['config', 'inline', 'inline-watch']) {
 		const result = spawnSync(process.execPath, [fileURLToPath(import.meta.url), '--fixture', fixture, '--mode', name], { stdio: 'inherit', timeout: 45000 });
 		assert.equal(result.status, 0, name + ' restart failed: ' + (result.error?.message ?? ''));
 	}
 } else {
-	assert.ok(['config', 'inline'].includes(mode), 'Unknown restart mode');
+	assert.ok(['config', 'inline', 'inline-watch'].includes(mode), 'Unknown restart mode');
 	await run();
 }
 
 async function run() {
 	process.chdir(fixture);
 	if (existsSync(resolve(fixture, 'src/socket.js'))) process.env.KIT3_MODULE_TOKEN = 'fixture-secret';
+	const watching = mode === 'inline-watch';
 	const { createServer, loadConfigFromFile, version } = await import(pathToFileURL(resolve(fixture, 'node_modules/vite/dist/node/index.js')));
 	const { WebSocket } = await import(pathToFileURL(resolve(fixture, 'node_modules/ws/wrapper.mjs')));
 	const kit3 = existsSync(resolve(fixture, 'src/socket.js'));
@@ -109,7 +110,7 @@ export function authenticate() { return Response.json(snapshot()); }
 		await new Promise((resolveResult, reject) => { reservation.once('error', reject); reservation.listen(0, '127.0.0.1', resolveResult); });
 		const port = reservation.address().port;
 		await new Promise((resolveResult, reject) => reservation.close(error => error ? reject(error) : resolveResult()));
-		const loaded = mode === 'inline' ? await loadConfigFromFile({ command: 'serve', mode: 'development' }, resolve(fixture, 'vite.config.js'), fixture) : null;
+		const loaded = mode !== 'config' ? await loadConfigFromFile({ command: 'serve', mode: 'development' }, resolve(fixture, 'vite.config.js'), fixture) : null;
 		server = await createServer({
 			...(loaded ? { ...loaded.config, configFile: false } : {}),
 			plugins: [...(loaded?.config.plugins ?? []), {
@@ -130,11 +131,32 @@ export function authenticate() { return Response.json(snapshot()); }
 				}
 			}],
 			root: fixture,
-			server: { host: '127.0.0.1', port, strictPort: true, watch: { ignored: ['**/*'] } }
+			server: { host: '127.0.0.1', port, strictPort: true, ...(watching ? {} : { watch: { ignored: ['**/*'] } }) }
 		});
 		await server.listen();
 		origin = 'http://127.0.0.1:' + server.httpServer.address().port;
 		let previous = await healthy('first');
+		// A plugin reused across a restart keeps reloading on file events.
+		if (watching) {
+			await bounded(server.restart(), 'Server restart');
+			origin = 'http://127.0.0.1:' + server.httpServer.address().port;
+			const restarted = await healthy('first');
+			writeFileSync(hooks + '.next', handler('second'));
+			renameSync(hooks + '.next', hooks);
+			const deadline = Date.now() + 15000;
+			let reloaded;
+			while (!reloaded) {
+				try { reloaded = await healthy('second'); } catch (error) { if (Date.now() > deadline) throw error; await new Promise(resolve => setTimeout(resolve, 50)); }
+			}
+			assert.notEqual(reloaded.body.owner, restarted.body.owner);
+			assert.deepEqual([...probe.active], [reloaded.body.owner]);
+			for (const socket of sockets) socket.terminate();
+			await bounded(server.close(), 'Final close');
+			server = null;
+			assert.equal(probe.active.size, 0, 'Server close must await async shutdown');
+			console.log('Restart lifecycle passed on Vite ' + version + ': hot updates after a reused-plugin restart');
+			return;
+		}
 		for (const value of ['first', 'first', 'second', 'third']) {
 			if (value !== previous.body.value) writeFileSync(hooks, handler(value));
 			const closed = new Promise(resolveResult => previous.ws.once('close', code => resolveResult(code)));
@@ -162,7 +184,7 @@ export function authenticate() { return Response.json(snapshot()); }
 		try { await bounded(server?.close(), 'Cleanup close'); }
 		finally {
 			writeFileSync(hooks, originalHooks);
-			for (const file of [dependency, route]) if (existsSync(file)) unlinkSync(file);
+			for (const file of [dependency, route, hooks + '.next']) if (existsSync(file)) unlinkSync(file);
 			if (existsSync(routeDir)) rmdirSync(routeDir);
 			delete globalThis[key];
 		}
