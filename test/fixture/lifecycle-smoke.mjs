@@ -12,7 +12,7 @@ const scenarioIndex = process.argv.indexOf('--scenario');
 const scenario = scenarioIndex < 0 ? null : process.argv[scenarioIndex + 1];
 const kit3 = existsSync(resolve(fixture, 'src/socket.js'));
 const vite5 = JSON.parse(readFileSync(resolve(fixture, 'node_modules/vite/package.json'))).version.startsWith('5.');
-const scenarios = ['metrics-reload', 'close-before-shutdown', 'close-deadline', 'live-exports', 'finite-import', 'finite-import-rejection', ...(!vite5 ? ['unresolved-import'] : []), ...(!vite5 && !kit3 ? ['unresolved-dependency'] : []), 'direct-import', 'direct-import-rejection', 'dependency-import', 'dependency-import-rejection', 'pending-recreate', 'pending-restart', ...(!kit3 ? ['pending-handler-switch'] : []), 'async-restart', 'platform-subscription-owner', 'platform-reset-guard', 'platform-reset-generation', 'platform-reset-global', 'platform-cleanup', 'platform-persistent', 'platform-persistent-shutdown', 'platform-persistent-current', 'platform-persistent-fixed', 'platform-persistent-nonextensible', 'platform-constrained-delete', 'platform-constrained-readonly', 'platform-constrained-cleanup', 'platform-constrained-setter', 'platform-constrained-fixed-setter', 'platform-constrained-add-setter', 'platform-constrained-remove-setter', 'platform-constrained-sealed-noop', 'platform-proto-resource', 'platform-foreign', 'platform-foreign-active', 'platform-init-throw', 'platform-throw', 'platform-timeout', 'platform-init-timeout', 'hung-init-save', 'hung-init-close', 'hung-init-restart', 'hung-shutdown-save', 'hung-shutdown-close', 'hung-shutdown-restart', 'handler-recreated', 'handler-recreated-interleaved', 'handler-renamed', 'handler-precedence', ...(!kit3 ? ['dependency-filtered'] : []), ...(!kit3 && !vite5 ? ['coordinator-replaced', 'coordinator-wrapped', 'coordinator-chained'] : []), 'configured-handler-created', 'dependency-syntax', 'dependency-created', 'dependency-transitive-created', ...(!kit3 ? ['handler-created'] : [])];
+const scenarios = ['metrics-reload', 'close-before-shutdown', 'close-deadline', 'live-exports', 'finite-import', 'finite-import-rejection', ...(!vite5 ? ['unresolved-import'] : []), ...(!vite5 && !kit3 ? ['unresolved-dependency'] : []), 'direct-import', 'direct-import-rejection', 'dependency-import', 'dependency-import-rejection', 'pending-recreate', 'pending-restart', ...(!kit3 ? ['pending-handler-switch'] : []), 'async-restart', 'platform-subscription-owner', 'platform-reset-guard', 'platform-reset-generation', 'platform-reset-global', 'platform-cleanup', 'platform-persistent', 'platform-persistent-shutdown', 'platform-persistent-current', 'platform-persistent-fixed', 'platform-persistent-nonextensible', 'platform-constrained-delete', 'platform-constrained-readonly', 'platform-constrained-cleanup', 'platform-constrained-setter', 'platform-constrained-fixed-setter', 'platform-constrained-add-setter', 'platform-constrained-remove-setter', 'platform-constrained-sealed-noop', 'platform-proto-resource', 'platform-foreign', 'platform-foreign-active', 'platform-init-throw', 'platform-throw', 'platform-timeout', 'platform-init-timeout', 'hung-init-save', 'hung-init-close', 'hung-init-restart', 'hung-shutdown-save', 'hung-shutdown-close', 'hung-shutdown-restart', 'handler-recreated', 'handler-recreated-interleaved', 'handler-renamed', 'handler-renamed-back', 'handler-discovered-recreated', 'handler-precedence', ...(!kit3 ? ['dependency-filtered'] : []), ...(!kit3 && !vite5 ? ['coordinator-replaced', 'coordinator-wrapped', 'coordinator-chained'] : []), 'configured-handler-created', 'dependency-syntax', 'dependency-created', 'dependency-transitive-created', ...(!kit3 ? ['handler-created'] : [])];
 if (!scenario) {
 	for (const name of scenarios) {
 		const result = spawnSync(process.execPath, [fileURLToPath(import.meta.url), '--fixture', fixture, '--scenario', name], { stdio: 'inherit', timeout: name === 'platform-reset-generation' ? 100000 : 75000 });
@@ -30,7 +30,7 @@ async function run() {
 	if (kit3) process.env.KIT3_MODULE_TOKEN = 'fixture-secret';
 	// The discovery scenarios run without a configured handler; the Kit 3
 	// fixture names one in its config, so they use the alternative config.
-	const discoveryScenario = scenario === 'handler-renamed' || scenario === 'handler-precedence';
+	const discoveryScenario = ['handler-renamed', 'handler-renamed-back', 'handler-discovered-recreated', 'handler-precedence'].includes(scenario);
 	if (kit3 && discoveryScenario) process.env.DRIVE_CASE_DISCOVER = '1';
 	const configFile = kit3 && discoveryScenario ? resolve(fixture, 'vite.drive-case.config.js') : undefined;
 	if (scenario === 'metrics-reload' && !kit3 && !vite5) process.env.FIXTURE_VARIANT = 'metrics';
@@ -956,6 +956,38 @@ export function authenticate() { return Response.json(snapshot()); }
 				const renamed = await until(async () => { const body = await healthy('first'); return body.owner !== first.owner && body; }, 'Renamed handler', 15000);
 				assert.ok(saw('shutdown:end', 'first'));
 				assert.deepEqual([...probe.active], [renamed.owner], 'Only the renamed handler may stay initialized');
+			} else if (scenario === 'handler-renamed-back') {
+				writeFileSync(discoveredJs, handler('first'));
+				await start();
+				await eventuallyHealthy('first');
+				renameSync(discoveredJs, discoveredTs);
+				await until(async () => (await healthy('first')) && probe.active.size === 1 && saw('shutdown:end', 'first'), 'Renamed handler', 15000);
+				await save(discoveredTs, handler('second'), false);
+				await eventuallyHealthy('second', 15000);
+				// Back under the name it was first loaded from, with new content.
+				renameSync(discoveredTs, discoveredJs);
+				const back = await until(async () => { const body = await healthy('second'); return probe.active.has(body.owner) && probe.active.size === 1 && saw('shutdown:end', 'second') && body; }, 'Handler renamed back', 15000);
+				// The watcher folds a write that follows a rename too closely into it.
+				await delay(300);
+				await save(discoveredJs, handler('third'), false);
+				const third = await eventuallyHealthy('third', 15000);
+				assert.notEqual(third.owner, back.owner);
+				assert.deepEqual([...probe.active], [third.owner]);
+			} else if (scenario === 'handler-discovered-recreated') {
+				writeFileSync(discoveredJs, handler('first'));
+				await start();
+				const first = await eventuallyHealthy('first');
+				unlinkSync(discoveredJs);
+				await until(() => probe.events.some(event => event.name === 'shutdown:end' && event.owner === first.owner) && probe.active.size === 0, 'Deleted handler shutdown', 15000);
+				const synthetic = { getUserData: () => ({}) };
+				assert.equal(await globalThis.__uws_dev_platform.checkSubscribe(synthetic, 'deleted'), null, 'A deleted discovered handler must leave checks as without a handler');
+				await admitted();
+				// The same path again, with different code: the new code is served.
+				await save(discoveredJs, handler('second'), false);
+				const second = await eventuallyHealthy('second', 15000);
+				assert.notEqual(second.owner, first.owner);
+				assert.equal(probe.events.filter(event => event.name === 'load' && event.value === 'first').length, 1, 'The deleted code must not be evaluated again');
+				assert.deepEqual([...probe.active], [second.owner]);
 			} else {
 				if (existsSync(discoveredJs)) unlinkSync(discoveredJs);
 				writeFileSync(discoveredTs, handler('first'));

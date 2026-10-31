@@ -2955,6 +2955,16 @@ export default function uws(options = {}) {
 		if (!state.active) platformEpoch.handlers = retiredHandlers;
 		// Vite 6+ reports a creation to the client hotUpdate next; this reload covers it.
 		state.createdHandler = created && !state.vite5 && !useEnvironmentRunner;
+		if (useEnvironmentRunner) {
+			// The SvelteKit 3 runner keeps a module it evaluated, also one from a
+			// file that was deleted and created again: rebuild its graph first.
+			const environment = viteServer?.environments?.ssr;
+			environment?.moduleGraph?.invalidateAll();
+			if (state.runnerReloadConnected) {
+				environment.hot.send({ type: 'full-reload' });
+				return true;
+			}
+		}
 		void reloadHandlers(state);
 		return true;
 	}
@@ -3185,7 +3195,9 @@ export default function uws(options = {}) {
 			return result;
 		}
 		hot.send = sendWithReload;
+		state.runnerReloadConnected = true;
 		state.disconnect = () => {
+			state.runnerReloadConnected = false;
 			disconnect();
 			if (hot.send === sendWithReload) hot.send = hotSend;
 			for (const entry of pending.values()) {
