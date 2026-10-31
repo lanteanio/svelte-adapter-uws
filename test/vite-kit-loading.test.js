@@ -891,6 +891,34 @@ describe('development handler lifecycle', () => {
 		}
 	});
 
+	it.each([2, 3])('loads a Kit %i handler file written before the watcher finished its initial scan', async (kitVersion) => {
+		const { EventEmitter } = await import('node:events');
+		const root = mkdtempSync(path.join(tmpdir(), 'uws-scanned-handler-'));
+		mkdirSync(path.join(root, 'src'));
+		const file = path.join(root, 'src', 'hooks.ws.js');
+		const handler = { subscribe: () => false, init: vi.fn() };
+		const httpServer = createServer();
+		const server = viteServer(httpServer, kitVersion, async () => handler, root);
+		server.watcher = new EventEmitter();
+		if (kitVersion === 3) server.environments.ssr.hot = { send: vi.fn() };
+		server.environments.ssr.runner.import.mockImplementation(async id => id.startsWith('\0') ? { onReload: () => () => {} } : handler);
+		const plugin = uws();
+		const synthetic = { getUserData: () => ({}) };
+		try {
+			await plugin.configureServer(server);
+			await listen(httpServer);
+			expect(await current().checkSubscribe(synthetic, 'room')).toBeNull();
+			// The scan reports this file as an initial one, with no create event.
+			writeFileSync(file, 'export const created = true;');
+			server.watcher.emit('ready');
+			await vi.waitFor(() => expect(handler.init).toHaveBeenCalledOnce());
+			await vi.waitFor(async () => expect(await current().checkSubscribe(synthetic, 'room')).toBe('FORBIDDEN'));
+		} finally {
+			await closeLifecycle(plugin, server);
+			await close(httpServer, []);
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
 
 	it('loads a created Kit 2 handler once when another file updates before the creation reaches hotUpdate', async () => {
 		const root = mkdtempSync(path.join(tmpdir(), 'uws-created-handler-'));

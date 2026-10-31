@@ -3299,6 +3299,17 @@ export default function uws(options = {}) {
 				state.metricsName = adapterOption.metrics;
 			}
 			if (state.path || state.metrics) reloadHandlers(state);
+			// The watcher reports files present when its initial scan ends as
+			// initial files, never as created ones. A handler file written
+			// between the discovery above and that point is found here.
+			if (!state.path) server.watcher?.once?.('ready', async () => {
+				if (state.closed || lifecycleState !== state || state.path) return;
+				const discovered = (await state.discover())?.path;
+				if (state.closed || lifecycleState !== state || state.path || !discovered || !existsSync(discovered)) return;
+				state.path = resolvedHandlerPath = discovered;
+				if (!state.active) platformEpoch.handlers = retiredHandlers;
+				void reloadHandlers(state);
+			});
 
 			// Mirror production: an attempted upgrade that arrives as a plain
 			// request - a websocket Upgrade without `Connection: upgrade`, or a
