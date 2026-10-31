@@ -137,3 +137,41 @@ describeBuild('aliased module options in a real build', () => {
 		}
 	}, REAL_BOOT_BUDGET_MS * 4);
 });
+
+describeBuild('the esbuild fallback with a package-like directory option', () => {
+	it('warns for the handler and for the metrics option', async () => {
+		const { default: adapter } = await import('../src/index.js');
+		const dir = realpathSync.native(mkdtempSync(path.join(tmpdir(), 'uws-adapt-dir-')));
+		try {
+			for (const [name, manifest] of [['ws', { exports: { '.': { node: './node.js', default: './index.js' } } }], ['metrics', { module: './esm.js' }]]) {
+				mkdirSync(path.join(dir, name));
+				writeFileSync(path.join(dir, name, 'package.json'), JSON.stringify(manifest));
+				writeFileSync(path.join(dir, name, 'index.js'), name === 'ws' ? 'export function open() {}\n' : 'export default {};\n');
+			}
+			const warnings = [];
+			const log = { minor() {}, info() {}, success() {}, error() {}, warn: (message) => warnings.push(String(message)) };
+			const builder = {
+				config: { kit: { paths: { base: '' }, files: { lib: 'src/lib' }, alias: { $wsdir: path.join(dir, 'ws'), $metricsdir: path.join(dir, 'metrics') } } },
+				log,
+				getBuildDirectory: (name) => path.join(dir, '.svelte-kit', name),
+				rimraf: (target) => rmSync(target, { recursive: true, force: true }),
+				mkdirp: (target) => mkdirSync(target, { recursive: true }),
+				writeClient() { return []; },
+				writePrerendered() { return []; },
+				writeServer() {},
+				generateManifest: () => '{}',
+				getAppPath: () => '_app',
+				prerendered: { paths: [] },
+				routes: []
+			};
+			const instance = adapter({ out: path.join(dir, 'build'), precompress: false, websocket: { handler: '$wsdir', metrics: '$metricsdir' } });
+			// The server bundle this mock builder never wrote fails a later step;
+			// both options have been bundled, and warned about, by then.
+			await instance.adapt(builder).catch(() => {});
+			expect(warnings.filter(message => message.startsWith('websocket.handler names the directory'))).toHaveLength(1);
+			expect(warnings.filter(message => message.startsWith('websocket.metrics names the directory'))).toHaveLength(1);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	}, 60000);
+});
