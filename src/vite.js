@@ -49,9 +49,11 @@ import { trace } from './runtime/tracing.js';
 import { emitOperationalEvent, diagnosticError } from './runtime/diagnostic.js';
 import { ADAPTER_ERROR_IDS, REQUEST_CLOSED_DETAIL, adapterConsoleLine, adapterErrorMessage } from './runtime/error-registry.js';
 
-// Vite 5 shares unfinished SSR imports across server instances. Keep only the
-// outstanding work so a replacement can invalidate stale results after it settles.
-const legacyImports = new Map();
+// Vite 5 shares unfinished SSR imports across server instances, by URL, and a
+// module under a root has a root-relative URL, so two roots share them too.
+// Keep only the outstanding work, for the whole process, so any later import
+// waits for it and can invalidate stale results once it settles.
+const legacyImports = new Set();
 const lifecycleTimeout = 30000;
 // The lifecycle whose update count a Vite 6+ hot update transaction raised, set
 // from the synchronous client hook and read again in the environment update
@@ -2534,7 +2536,7 @@ export default function uws(options = {}) {
 				while (Date.now() <= invalidatedAt);
 			}
 			if (!isCurrent(state, generation)) return;
-			const unfinished = state.vite5 && legacyImports.get(state.root);
+			const unfinished = state.vite5 && legacyImports;
 			if (unfinished?.size) {
 				state.importPending = true;
 				handlerFailed = true;
@@ -2574,13 +2576,8 @@ export default function uws(options = {}) {
 				);
 			}
 			if (state.vite5) {
-				const pending = legacyImports.get(state.root) ?? new Set();
-				legacyImports.set(state.root, pending);
-				pending.add(loading);
-				void loading.catch(() => {}).finally(() => {
-					pending.delete(loading);
-					if (pending.size === 0 && legacyImports.get(state.root) === pending) legacyImports.delete(state.root);
-				});
+				legacyImports.add(loading);
+				void loading.catch(() => {}).finally(() => legacyImports.delete(loading));
 			}
 			const mod = await loading;
 			if (!isCurrent(state, generation)) return;

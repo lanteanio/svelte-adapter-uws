@@ -1,0 +1,113 @@
+// Two Vite 5 dev servers for two application roots in one process. Vite 5
+// shares unfinished SSR imports process-wide by URL, and a module under a root
+// has a root-relative URL, so while one root's /shared.js is still importing,
+// the other root's /shared.js would resolve to that same pending module. Each
+// root's WebSocket handler must still end up with its own module.
+import assert from 'node:assert/strict';
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { setTimeout as delay } from 'node:timers/promises';
+
+const scenarioIndex = process.argv.indexOf('--cross-root-scenario');
+const scenarios = ['direct-success', 'direct-rejection', 'transitive-success', 'transitive-rejection'];
+const fixture = fileURLToPath(new URL('.', import.meta.url));
+if (scenarioIndex < 0) {
+	const { spawnSync } = await import('node:child_process');
+	for (const name of scenarios) {
+		const result = spawnSync(process.execPath, [fileURLToPath(import.meta.url), '--cross-root-scenario', name], { stdio: 'inherit', timeout: 60000 });
+		assert.equal(result.status, 0, name + ' failed: ' + (result.error?.message ?? ''));
+	}
+} else {
+	await run(process.argv[scenarioIndex + 1]);
+}
+
+async function run(scenario) {
+	assert.ok(scenarios.includes(scenario), 'Unknown cross-root scenario');
+	process.chdir(fixture);
+	const { createServer, version } = await import('vite');
+	const { WebSocket } = await import('ws');
+	assert.match(version, /^5\./);
+	const { default: uws } = await import('svelte-adapter-uws/vite');
+	const transitive = scenario.startsWith('transitive');
+	const rejecting = scenario.endsWith('rejection');
+	const base = realpathSync.native(mkdtempSync(path.join(tmpdir(), 'uws-cross-root-')));
+	const probe = globalThis.__uwsCrossRoot = { started: false };
+	const servers = [];
+	const sockets = new Set();
+
+	// The same relative layout in both roots; only the first root's shared
+	// module waits on the probe. The handler imports it directly, or through a
+	// bridge module.
+	function app(name, pending) {
+		const root = path.join(base, name);
+		const wait = pending
+			? `await new Promise((resolve, reject) => { const probe = globalThis.__uwsCrossRoot; probe.started = true; probe.release = ${rejecting ? "() => reject(new Error('Earlier import failed'))" : 'resolve'}; });\n`
+			: '';
+		const files = {
+			'package.json': '{"type":"module"}\n',
+			'shared.js': wait + `export const owner = ${JSON.stringify(name)};\n`,
+			'bridge.js': "export { owner } from './shared.js';\n",
+			'handler.js': `import { owner } from './${transitive ? 'bridge' : 'shared'}.js';\n` + "export function open(ws) { ws.send(JSON.stringify({ owner })); }\nexport function authenticate() { return Response.json({ owner }); }\n"
+		};
+		return { root, files };
+	}
+	async function start({ root, files }) {
+		const { mkdirSync } = await import('node:fs');
+		mkdirSync(root, { recursive: true });
+		for (const [file, source] of Object.entries(files)) writeFileSync(path.join(root, file), source);
+		const server = await createServer({
+			root, configFile: false, logLevel: 'silent', cacheDir: path.join(root, '.cache'),
+			optimizeDeps: { noDiscovery: true },
+			server: { host: '127.0.0.1', port: 0 },
+			plugins: [uws({ handler: './handler.js', allowedOrigins: '*' })]
+		});
+		await server.listen();
+		servers.push(server);
+		return 'http://127.0.0.1:' + server.httpServer.address().port;
+	}
+	function connect(origin) {
+		return new Promise((resolve, reject) => {
+			const ws = new WebSocket(origin.replace('http:', 'ws:') + '/ws');
+			sockets.add(ws);
+			const timer = setTimeout(() => { ws.terminate(); reject(new Error('WebSocket timed out')); }, 3000);
+			ws.once('unexpected-response', (_request, response) => { clearTimeout(timer); response.resume(); resolve({ status: response.statusCode }); });
+			ws.on('error', error => { clearTimeout(timer); reject(error); });
+			ws.on('message', data => {
+				const body = JSON.parse(data.toString());
+				if (body.type === 'welcome') return;
+				clearTimeout(timer);
+				ws.terminate();
+				resolve({ status: 101, body });
+			});
+		});
+	}
+	async function owner(origin, label) {
+		const end = Date.now() + 15000;
+		let last;
+		while (Date.now() < end) {
+			try { last = await connect(origin); if (last.status === 101) return last.body.owner; } catch (error) { last = error; }
+			await delay(50);
+		}
+		throw new Error(label + ' never admitted a WebSocket: ' + JSON.stringify(last?.status ?? last?.message));
+	}
+	try {
+		const first = await start(app('first', true));
+		const end = Date.now() + 10000;
+		while (!probe.started && Date.now() < end) await delay(20);
+		assert.ok(probe.started, 'The first root must be importing its shared module');
+		const second = await start(app('second', false));
+		await delay(300);
+		probe.release();
+		assert.equal(await owner(second, 'Second root'), 'second', 'The second root must load its own module, not the first root\'s pending one');
+		if (!rejecting) assert.equal(await owner(first, 'First root'), 'first');
+		console.log('PASS Vite ' + version + ' cross-root ' + scenario);
+	} finally {
+		for (const ws of sockets) ws.terminate();
+		probe.release?.();
+		for (const server of servers) await server.close().catch(() => {});
+		delete globalThis.__uwsCrossRoot;
+		rmSync(base, { recursive: true, force: true });
+	}
+}
