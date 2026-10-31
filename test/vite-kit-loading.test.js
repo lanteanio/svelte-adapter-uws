@@ -1390,6 +1390,29 @@ describe('development handler lifecycle', () => {
 		}
 	});
 
+	it('reloads the whole SvelteKit 3 graph for every update only while the handler import fails', async () => {
+		const handler = { init: vi.fn(() => { throw new Error('init failed'); }) };
+		const httpServer = createServer();
+		const server = viteServer(httpServer, 3, async () => handler);
+		server.environments.ssr.hot = { send: vi.fn() };
+		server.environments.ssr.moduleGraph = { invalidateAll: vi.fn() };
+		server.environments.ssr.runner.import.mockImplementation(async id => id.startsWith('\0') ? { onReload: () => () => {} } : handler);
+		const plugin = uws({ handler: './handler.js' });
+		const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {});
+		try {
+			await plugin.configureServer(server);
+			await listen(httpServer);
+			await vi.waitFor(() => expect(handler.init).toHaveBeenCalledOnce());
+			await vi.waitFor(() => expect(errorLog).toHaveBeenCalledWith(handlerErrorDetail, expect.any(Error)));
+			await plugin.hotUpdate.call({ environment: server.environments.ssr }, { type: 'update', file: path.resolve('unrelated.js') });
+			expect(server.environments.ssr.moduleGraph.invalidateAll).not.toHaveBeenCalled();
+		} finally {
+			errorLog.mockRestore();
+			await closeLifecycle(plugin, server);
+			await close(httpServer, []);
+		}
+	});
+
 	it('does not run a throwing Vite 5 init again for every created file', async () => {
 		const root = mkdtempSync(path.join(tmpdir(), 'uws-retry-init-'));
 		writeFileSync(path.join(root, 'handler.js'), 'export {};');

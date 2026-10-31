@@ -2903,8 +2903,10 @@ export default function uws(options = {}) {
 	// The SvelteKit 3 SSR environment's handling of a hot update.
 	async function runnerHotUpdate(environment, state, type, file) {
 		if (type !== 'update' && isHandlerCandidate(state, file) && await rediscoverHandler(state, false)) return [];
-		if (handlerFailed && state.path) {
+		if (handlerFailed && state.failedImport && state.path) {
 			// Failed imports can lack a propagation boundary or dependency node.
+			// A throwing init is not retried this way: its module loaded, and an
+			// edit reaches it through the ordinary update.
 			environment.moduleGraph.invalidateAll();
 			environment.hot.send({ type: 'full-reload' });
 			return [];
