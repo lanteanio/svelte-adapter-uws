@@ -769,23 +769,39 @@ describe('development handler lifecycle', () => {
 		expect(live.locked).toBe(1);
 	});
 
-	it('carries what shutdown writes and drops what a timer of init writes during an async shutdown', async () => {
-		let release;
+	it('carries what shutdown writes and drops what a timer of init first writes during an async shutdown', async () => {
+		const probe = { shuttingDown: false, lateWrites: 0 };
 		const first = {
-			init: vi.fn(({ platform }) => { platform.ticks = 0; probe.timer = setInterval(() => { platform.ticks++; platform.lastTick = Date.now(); }, 2); }),
+			init: vi.fn(({ platform }) => {
+				probe.timer = setInterval(() => {
+					if (!probe.shuttingDown) return;
+					platform.writtenDuringShutdown = ++probe.lateWrites;
+				}, 2);
+			}),
 			shutdown: vi.fn(async ({ platform }) => {
-				await new Promise(resolve => { release = resolve; setTimeout(resolve, 30); });
+				probe.shuttingDown = true;
+				await vi.waitFor(() => expect(probe.lateWrites).toBeGreaterThan(0));
 				clearInterval(probe.timer);
 				platform.handoff = 'first';
 			})
 		};
-		const probe = {};
-		const versions = [first, { init: vi.fn() }];
-		const live = await platformAcrossReloads(versions);
-		release?.();
+		const live = await platformAcrossReloads([first, { init: vi.fn() }]);
 		expect(live.handoff).toBe('first');
-		expect(Object.hasOwn(live, 'ticks')).toBe(false);
-		expect(Object.hasOwn(live, 'lastTick')).toBe(false);
+		expect(Object.hasOwn(live, 'writtenDuringShutdown')).toBe(false);
+	});
+
+	it('does not count a write by init to a retired instance platform against the live one', async () => {
+		let retired;
+		const versions = [
+			{ init: vi.fn(({ platform }) => { retired = platform; }) },
+			// A module reference to an earlier platform, written from init.
+			{ init: vi.fn(() => { retired.shared = 'stale'; }) },
+			{ init: vi.fn() }
+		];
+		const live = await platformAcrossReloads(versions, {
+			between: (index) => { if (index === 1) current().shared = 'route'; }
+		});
+		expect(live.shared).toBe('route');
 	});
 
 	it('creates a cache an init sets with ??= afresh for every instance', async () => {

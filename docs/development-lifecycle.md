@@ -39,20 +39,22 @@ Each instance has its own platform. Built-in methods start fresh after normal
 replacement. Init, shutdown, the platforms hooks and requests receive, and
 `globalThis.__uws_dev_platform` all reach the same platform object of an
 instance, as in production. Whether a custom property carries over depends
-on who wrote it. A property written while that instance's init is running,
-by init itself or by anything init started, its timers, callbacks and
-promises included, belongs to the instance and stays behind with its
-platform when it retires, so every init builds its own, and a registry an
-init creates and appends to holds only the live instance's entries.
-Properties written any other way, by route code, hooks, module scope or the
-shutdown hook, carry over to the next platform with their descriptors. A
-carried Array, Set, Map or plain object that grows again before the next
-init finishes keeps every earlier instance's entries; the plugin warns once
-for each such property, naming it. If handler code adds to it, create it in
-init, or empty it in shutdown. Release resources in shutdown. Carried
-properties assigned again by init must remain writable and configurable. The
-prototype is not copied. Use a WeakSet keyed by the platform to guard a
-wrapper installed once per instance;
+on the asynchronous context the write runs in, not on the module its code
+lives in. A property written in the context of that instance's init belongs
+to the instance and stays behind with its platform when it retires: init
+itself and everything it started, its timers, callbacks and promises
+included, also when that code is a route's job queue a loop started by init
+drains, or a module-scope helper whose first call came from init. So every
+init builds its own, and a registry an init creates and appends to holds only
+the live instance's entries. Properties written in any other context, by a
+request, a hook, module evaluation or the shutdown hook, carry over to the
+next platform with their descriptors. A carried Array, Set, Map or plain
+object that grows again before the next init finishes keeps every earlier
+instance's entries; the plugin warns once for each such property, naming it.
+If handler code adds to it, create it in init, or empty it in shutdown.
+Release resources in shutdown. Carried properties assigned again by init
+must remain writable and configurable. The prototype is not copied. Use a
+WeakSet keyed by the platform to guard a wrapper installed once per instance;
 a flag in a retained module or custom property can skip the new built-ins. When
 an instance retires without a wrapper its predecessor installed, whether a
 reload, a deleted handler file or the dev server closing retires it, the
