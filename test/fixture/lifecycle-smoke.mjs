@@ -571,7 +571,8 @@ export function authenticate({ platform }) {
 		newSynthetic: await second.auth.checkSubscribe(synthetic, 'synthetic-new'),
 		httpCurrent: await platform.checkSubscribe(synthetic, 'http-current'),
 		newSocketSubscribed: second.ws.isSubscribed('denied-topic'),
-		separate: first.platform !== second.platform && Object.getPrototypeOf(platform) === second.platform
+		// Init holds a view of its platform; the methods it reads are the platform's own.
+		separate: first.platform.checkSubscribe !== second.platform.checkSubscribe && Object.getPrototypeOf(platform).checkSubscribe === second.platform.checkSubscribe
 	});
 }
 `);
@@ -709,7 +710,8 @@ export function authenticate() { return Response.json(snapshot()); }
 			await until(() => saw('init:end', 'third'), 'Ordinary replacement during old cleanup');
 			await until(() => probe.diagnostics.some(message => message.includes('WebSocket shutdown hook did not finish')), 'Late old cleanup deadline', 38000);
 			assert.notEqual(probe.records.third.platform, current, 'Each handler instance must get its own platform');
-			assert.equal(globalThis.__uws_dev_platform, probe.records.third.platform, 'A retired epoch deadline must not reset the newer epoch');
+			// Init holds a view of its platform; the methods it reads are the platform's own.
+			assert.equal(globalThis.__uws_dev_platform.checkSubscribe, probe.records.third.platform.checkSubscribe, 'A retired epoch deadline must not reset the newer epoch');
 			await check('third');
 		}
 		if (otherPlugin) assert.equal(globalThis.__uws_dev_platform, foreignPlatform, 'An older plugin deadline must not replace another plugin platform');

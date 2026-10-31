@@ -674,6 +674,102 @@ describe('development handler lifecycle', () => {
 		}
 	});
 
+	// Development keeps one platform per handler instance. Who wrote a custom
+	// property decides whether the next instance sees it: what went through the
+	// platform init received stays behind, everything else carries over.
+	async function platformAcrossReloads(versions, { load = (version) => async () => version, between } = {}) {
+		const httpServer = createServer();
+		const server = viteServer(httpServer, 2, load(versions[0]));
+		const plugin = uws({ handler: './handler.js' });
+		try {
+			await plugin.configureServer(server);
+			await listen(httpServer);
+			await vi.waitFor(() => expect(versions[0].init).toHaveBeenCalledOnce());
+			await between?.(0);
+			for (const [index, version] of versions.slice(1).entries()) {
+				server.ssrLoadModule.mockImplementation(load(version));
+				await hotUpdate(plugin, server);
+				await vi.waitFor(() => expect(version.init).toHaveBeenCalledOnce());
+				await between?.(index + 1);
+			}
+			return current();
+		} finally {
+			await closeLifecycle(plugin, server);
+			await close(httpServer, []);
+		}
+	}
+
+	it('leaves behind what an init wrote, also from a timer it started', async () => {
+		const versions = [0, 1, 2, 3, 4].map(index => ({
+			init: vi.fn(({ platform }) => {
+				(platform.registry ??= []).push(index);
+				setTimeout(() => { (platform.late ??= []).push(index); }, 5);
+			})
+		}));
+		const live = await platformAcrossReloads(versions, {
+			between: () => vi.waitFor(() => expect(current().late).toHaveLength(1))
+		});
+		expect(live.registry).toEqual([4]);
+		expect(live.late).toEqual([4]);
+	});
+
+	it('creates a cache an init sets with ??= afresh for every instance', async () => {
+		const versions = [0, 1, 2].map(index => ({ init: vi.fn(({ platform }) => { platform.cache ??= { createdBy: index }; }) }));
+		expect((await platformAcrossReloads(versions)).cache).toEqual({ createdBy: 2 });
+	});
+
+	it('carries a property route code writes while an init is pending', async () => {
+		let releaseInit;
+		const versions = [
+			{ init: vi.fn() },
+			{ init: vi.fn(() => new Promise(resolve => { releaseInit = resolve; })) },
+			{ init: vi.fn() }
+		];
+		const live = await platformAcrossReloads(versions, {
+			between: async (index) => {
+				if (index !== 1) return;
+				// Route code reaches the platform through the global, not through init's.
+				current().routeCache = 'route';
+				releaseInit();
+			}
+		});
+		expect(live.routeCache).toBe('route');
+	});
+
+	it.each([
+		['Array', () => [], (registry, index) => registry.push(index), registry => registry.length],
+		['Set', () => new Set(), (registry, index) => registry.add(index), registry => registry.size],
+		['Map', () => new Map(), (registry, index) => registry.set(index, index), registry => registry.size],
+		['plain object', () => ({}), (registry, index) => { registry[index] = index; }, registry => Object.keys(registry).length]
+	])('warns once, naming it, when reloaded handlers add to a carried %s registry', async (_kind, create, add, size) => {
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		const versions = [0, 1, 2, 3].map(index => ({ init: vi.fn(({ platform }) => { add(platform.handlers, index); }) }));
+		try {
+			// Module scope creates the registry once, through the global platform.
+			const live = await platformAcrossReloads(versions, {
+				load: (version) => async () => { globalThis.__uws_dev_platform.handlers ??= create(); return version; }
+			});
+			expect(size(live.handlers)).toBe(4);
+			const warnings = warn.mock.calls.filter(([message]) => String(message).includes('platform property handlers'));
+			expect(warnings).toHaveLength(1);
+		} finally {
+			warn.mockRestore();
+		}
+	});
+
+	it('does not warn about a carried registry that only route code adds to', async () => {
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		const versions = [0, 1, 2].map(() => ({ init: vi.fn() }));
+		try {
+			// A request on every instance, after its init: routes keep this registry.
+			const live = await platformAcrossReloads(versions, { between: () => { (current().visits ??= []).push('request'); } });
+			expect(live.visits).toHaveLength(3);
+			expect(warn.mock.calls.filter(([message]) => String(message).includes('platform property'))).toEqual([]);
+		} finally {
+			warn.mockRestore();
+		}
+	});
+
 	it('explains a platform property locked by code outside init', async () => {
 		const httpServer = createServer();
 		const define = ({ platform }) => { Object.defineProperty(platform, 'locked', { value: {} }); };
@@ -2011,6 +2107,28 @@ describe('development handler lifecycle', () => {
 			await close(httpServer, []);
 		}
 		expect(server.config.server.hotUpdateEnvironments).toBe(coordinate);
+	});
+
+	it('runs a coordinator assigned before the adapter inside one assigned after it, once each', async () => {
+		const httpServer = createServer();
+		const server = viteServer(httpServer, 2, async () => ({ init: vi.fn() }));
+		const calls = [];
+		const runUpdates = (target, update) => Promise.all(Object.values(target.environments).map(environment => update(environment)));
+		server.config.server.hotUpdateEnvironments = (target, update) => { calls.push('earlier'); return runUpdates(target, update); };
+		const plugin = uws({ handler: './handler.js' });
+		try {
+			await plugin.configureServer(server);
+			await listen(httpServer);
+			const held = server.config.server.hotUpdateEnvironments;
+			server.config.server.hotUpdateEnvironments = (target, update) => { calls.push('later'); return held(target, update); };
+			const update = vi.fn(async () => {});
+			await server.config.server.hotUpdateEnvironments(server, update);
+			expect(calls).toEqual(['later', 'earlier']);
+			expect(update.mock.calls.map(([environment]) => environment.name)).toEqual(['client', 'ssr']);
+		} finally {
+			await closeLifecycle(plugin, server);
+			await close(httpServer, []);
+		}
 	});
 
 	it('lets only a transaction the adapter counted settle the update count', async () => {

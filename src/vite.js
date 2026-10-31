@@ -76,6 +76,19 @@ const retiredHandlers = Object.freeze({ subscribe: () => 'INTERNAL_ERROR' });
 // that fails to resolve keeps the spelling it was given, so pass that form.
 const viteFile = file => process.platform === 'win32' ? file.replaceAll('\\', '/') : file;
 
+// The entry count of a value kept as a registry, or null for anything else.
+function registrySize(value) {
+	try {
+		if (Array.isArray(value)) return value.length;
+		if (value instanceof Set || value instanceof Map) return value.size;
+		if (value !== null && typeof value === 'object') {
+			const prototype = Object.getPrototypeOf(value);
+			if (prototype === Object.prototype || prototype === null) return Reflect.ownKeys(value).length;
+		}
+	} catch { /* an exotic object is not a registry */ }
+	return null;
+}
+
 // The keys a Vite 5 import of `ids` reaches in its server's module graph: the
 // ids themselves and the URL of every module recorded below them.
 function legacyGraphUrls(server, ids) {
@@ -2220,18 +2233,56 @@ export default function uws(options = {}) {
 	// Each handler instance gets its own platform object. A retired instance's
 	// platform is replaced with fresh built-ins, so wrappers installed on them
 	// at any time never stack across reloads. Custom properties carry over as
-	// shared state, except those the retiring instance's init created: the next
-	// init creates its own, so a registry an init starts and appends to holds
-	// only the live instance's entries.
+	// shared state, except those written through the platform the retiring
+	// instance's init received: the next init writes its own, so a registry an
+	// init creates and appends to holds only the live instance's entries.
 	function replacePlatform(instance) {
 		if (instance.epoch !== platformEpoch) return;
 		const epoch = createPlatformEpoch();
 		const previous = instance.epoch.platform;
+		epoch.carried = [];
 		for (const key of Reflect.ownKeys(previous)) {
-			if (builtinKeys.has(key) || instance.initCreated?.has(key)) continue;
-			Reflect.defineProperty(epoch.platform, key, Reflect.getOwnPropertyDescriptor(previous, key));
+			if (builtinKeys.has(key) || instance.written?.has(key)) continue;
+			const descriptor = Reflect.getOwnPropertyDescriptor(previous, key);
+			Reflect.defineProperty(epoch.platform, key, descriptor);
+			const size = 'value' in descriptor ? registrySize(descriptor.value) : null;
+			if (size !== null) epoch.carried.push({ key, value: descriptor.value, size });
 		}
 		installEpoch(epoch);
+	}
+
+	// The platform init and shutdown receive: the instance's platform behind a
+	// view that records the key of every property written through it until
+	// shutdown begins, by init or by anything init hands it to, its timers
+	// included. Reads and calls pass through to the platform; only a write runs
+	// the trap. A write the platform refuses throws the error a direct write
+	// throws, as module code, which is strict, would see.
+	function recordingPlatform(instance) {
+		if (instance.view) return instance.view;
+		const written = instance.written = new Set();
+		instance.view = new Proxy(instance.platform, {
+			defineProperty(target, key, descriptor) {
+				if (!Reflect.defineProperty(target, key, descriptor)) Object.defineProperty(target, key, descriptor);
+				if (!instance.shuttingDown) written.add(key);
+				return true;
+			}
+		});
+		// Built-in methods called through the view judge sockets by its owner.
+		platformOwners.set(instance.view, instance.epoch);
+		return instance.view;
+	}
+
+	const warnedRegistries = new Set();
+	// A registry that carried over and that the next instance's module or init
+	// added to holds an entry from every instance so far. Say so once per key.
+	function warnGrownRegistries(instance) {
+		for (const { key, value, size } of instance.epoch.carried ?? []) {
+			if (warnedRegistries.has(key)) continue;
+			const descriptor = Reflect.getOwnPropertyDescriptor(instance.epoch.platform, key);
+			if (!descriptor || descriptor.value !== value || !(registrySize(value) > size)) continue;
+			warnedRegistries.add(key);
+			console.warn('[adapter-uws] Development platform property ' + String(key) + ' carried over from a retired handler instance, and the next instance added to it, so it keeps entries from every instance so far. Properties written through the platform init receives stay with their instance; create this registry there, or empty it in shutdown.');
+		}
 	}
 
 
@@ -2519,16 +2570,14 @@ export default function uws(options = {}) {
 
 	async function runLifecycleHook(instance, hook) {
 		if (typeof instance.handlers[hook] !== 'function') return;
-		let before;
-		const running = Promise.resolve().then(() => {
-			if (hook === 'init') before = new Set(Reflect.ownKeys(instance.platform));
-			return instance.handlers[hook]({ platform: instance.platform });
-		});
+		if (hook === 'shutdown') instance.shuttingDown = true;
+		const hookPlatform = hook === 'init' ? recordingPlatform(instance) : instance.view ?? instance.platform;
+		const running = Promise.resolve().then(() => instance.handlers[hook]({ platform: hookPlatform }));
 		if (hook === 'init') {
 			instance.initializing = running;
 			const settle = () => {
 				instance.initSettled = true;
-				instance.initCreated = new Set(Reflect.ownKeys(instance.platform).filter(key => !before?.has(key) && !builtinKeys.has(key)));
+				warnGrownRegistries(instance);
 			};
 			void running.then(settle, settle);
 		}

@@ -36,14 +36,23 @@ the discovered one, as `src/hooks.ws.js` has over `src/hooks.ws.ts`, switches
 to it, as the build would.
 
 Each instance has its own platform. Built-in methods start fresh after normal
-replacement. Custom own properties that the retiring instance's init created
-stay behind with its platform, so each init builds its own, and a registry an
-init starts and appends to holds only the live instance's entries. Custom
-properties that other code created, such as route code, module scope or a
-shutdown hook, carry over with their descriptors. Release resources in
-shutdown. Carried properties assigned again by init must remain writable and
-configurable. The prototype is not copied. Use a
-WeakSet keyed by the platform to guard a wrapper installed once per instance;
+replacement. Whether a custom property carries over depends on who wrote it.
+Init receives its platform through a view that records every property
+written through it, by init itself or by anything init hands that platform
+to, timers and callbacks included, until its shutdown begins. Those
+properties belong to the instance and stay behind with its platform when it
+retires, so every init builds its own, and a registry an init creates and appends to holds only the live
+instance's entries. Properties written any other way, by route code, module
+scope, `globalThis.__uws_dev_platform` or the shutdown hook, carry over to the
+next platform with their descriptors. A carried Array, Set, Map or plain
+object that the next instance's module or init adds to keeps every earlier
+instance's entries too; the plugin warns once for each such property, naming
+it. Create such a registry in init, or empty it in shutdown. Release
+resources in shutdown. Carried properties assigned again by init must remain
+writable and configurable. The prototype is not copied. Shutdown receives the
+same view as init. The view reads and calls through to the platform but is a
+separate object from `globalThis.__uws_dev_platform`, so do not compare the
+two. Use a WeakSet keyed by the platform to guard a wrapper installed once per instance;
 a flag in a retained module or custom property can skip the new built-ins. When
 an instance retires without a wrapper its predecessor installed, whether a
 reload, a deleted handler file or the dev server closing retires it, the
