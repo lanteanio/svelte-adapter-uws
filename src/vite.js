@@ -2081,7 +2081,10 @@ export default function uws(options = {}) {
 
 		epoch.platform = platform;
 		// The built-in methods as created, to tell an application wrapper apart.
-		epoch.pristine = new Map(Object.entries(platform).filter(([, value]) => typeof value === 'function'));
+		// Read from descriptors, so no getter runs.
+		epoch.pristine = new Map(Object.entries(Object.getOwnPropertyDescriptors(platform))
+			.filter(([, descriptor]) => typeof descriptor.value === 'function')
+			.map(([key, descriptor]) => [key, descriptor.value]));
 		platformOwners.set(platform, epoch);
 		return epoch;
 	}
@@ -2482,6 +2485,7 @@ export default function uws(options = {}) {
 	async function retireHandlers(state) {
 		const previous = state.active;
 		state.active = null;
+		warnDroppedWrappers(previous);
 		if (lifecycleState === state) {
 			const sockets = [...connections];
 			let timer;
@@ -2619,7 +2623,6 @@ export default function uws(options = {}) {
 				const recovered = handlerFailed;
 				const connectionsRestarted = connections.size > 0;
 				const previous = state.active;
-				warnDroppedWrappers(previous);
 				await retireHandlers(state);
 				if (!isCurrent(state, generation)) return;
 				platformEpoch.handlers = handlers;

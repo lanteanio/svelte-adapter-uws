@@ -466,6 +466,34 @@ describe('development handler lifecycle', () => {
 		}
 	});
 
+	it('warns about a dropped wrapper when the instance without it retires on server close', async () => {
+		let wrapped = false;
+		const first = { init: ({ platform }) => {
+			if (wrapped) return;
+			wrapped = true;
+			const previous = platform.publish;
+			platform.publish = (...args) => previous(...args);
+		} };
+		const second = { init: vi.fn() };
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		const httpServer = createServer();
+		const server = viteServer(httpServer, 2, async () => first);
+		const plugin = uws({ handler: './handler.js' });
+		const dropped = () => warn.mock.calls.filter(([line]) => String(line).includes('was wrapped by an earlier handler instance'));
+		try {
+			await plugin.configureServer(server);
+			await listen(httpServer);
+			await vi.waitFor(() => expect(wrapped).toBe(true));
+			await reloadThrough(plugin, server, [second], () => expect(dropped()).toEqual([]));
+			await closeLifecycle(plugin, server);
+			expect(dropped()).toHaveLength(1);
+		} finally {
+			warn.mockRestore();
+			await closeLifecycle(plugin, server);
+			await close(httpServer, []);
+		}
+	});
+
 	it('wraps the next development platform once from code outside init', async () => {
 		const wrapped = new WeakSet();
 		let hits = 0;

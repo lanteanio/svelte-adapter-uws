@@ -38,8 +38,9 @@ shutdown. Carried properties assigned again by init must remain writable and
 configurable. The prototype is not copied. Use a
 WeakSet keyed by the platform to guard a wrapper installed once per instance;
 a flag in a retained module or custom property can skip the new built-ins. When
-an instance retires without a wrapper its predecessor installed, the plugin
-warns once for that method.
+an instance retires without a wrapper its predecessor installed, whether a
+reload, a deleted handler file or the dev server closing retires it, the
+plugin warns once for that method.
 A restarted Vite configuration creates a new plugin with no copied properties.
 
 Use the platform passed to each hook or the current request platform. Timers and
