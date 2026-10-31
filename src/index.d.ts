@@ -550,6 +550,9 @@ export interface WebSocketOptions {
 	 * module on the plugin (`uws({ handler })`) is a configuration error and
 	 * fails the build, rather than letting one of the two win silently.
 	 *
+	 * A path written with a SvelteKit alias (`$lib/...` on SvelteKit 2, or a
+	 * `kit.alias` entry) resolves as SvelteKit resolves that alias for imports.
+	 *
 	 * @example './src/lib/server/websocket.js'
 	 */
 	handler?: string;
@@ -4746,7 +4749,8 @@ export declare function readHandlerOrigin(
 export declare function assertBundledHandlerMatches(
 	handler: string | null | undefined,
 	origin: { source: string; absolute?: string | null; from: string } | null,
-	log: { warn: (msg: string) => void }
+	log: { warn: (msg: string) => void },
+	aliases?: { lib?: string | null; alias?: Record<string, string> | null } | null
 ): void;
 
 /**
@@ -4768,7 +4772,8 @@ export declare function readMetricsOrigin(
 export declare function assertBundledMetricsMatches(
 	metrics: string | null | undefined,
 	origin: { source: string; absolute?: string | null; from: string } | null,
-	log: { warn: (msg: string) => void }
+	log: { warn: (msg: string) => void },
+	aliases?: { lib?: string | null; alias?: Record<string, string> | null } | null
 ): void;
 
 export default function adapter(options?: AdapterOptions): Adapter;

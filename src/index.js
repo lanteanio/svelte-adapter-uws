@@ -21,6 +21,7 @@ import {
 import { uwsLoadErrorMessage, readAdapterPackageJson } from './uws-load-hint.js';
 import { writeAndCloseRollupBundle, extraEntryImports, discoverExtraEntries } from './build-rollup-lifecycle.js';
 import { serverBundleResolver } from './build-resolve.js';
+import { kitAliases, resolveAliasedModule } from './module-option.js';
 import { compileAccessibleWaitingRoomTemplate } from './runtime/utils/waiting-room-template.js';
 import { normalizeMessageAdmission } from './runtime/utils/message-admission.js';
 import { assertMountPath, assertDistinctMounts } from './runtime/utils/mount-path.js';
@@ -282,8 +283,9 @@ function samePath(a, b) {
  * @param {string | null | undefined} handler - the adapter's `websocket.handler`
  * @param {{ source: string, absolute?: string | null, from: string } | null} origin - what the plugin recorded
  * @param {{ warn: (msg: string) => void }} log - builder.log
+ * @param {import('./module-option.js').KitAliases | null} [aliases] - the app's SvelteKit aliases the option may be written with
  */
-export function assertBundledHandlerMatches(handler, origin, log) {
+export function assertBundledHandlerMatches(handler, origin, log, aliases = null) {
 	if (!handler) return;
 
 	if (!origin) {
@@ -297,7 +299,7 @@ export function assertBundledHandlerMatches(handler, origin, log) {
 		return;
 	}
 
-	if (samePath(handler, origin.absolute ?? origin.source)) return;
+	if (samePath(resolveAliasedModule(handler, aliases) ?? handler, origin.absolute ?? origin.source)) return;
 
 	throw new Error(
 		`websocket.handler names a different module than the one that was built.\n` +
@@ -328,8 +330,9 @@ export function assertBundledHandlerMatches(handler, origin, log) {
  * @param {string | null | undefined} metrics - the adapter's `websocket.metrics`
  * @param {{ source: string, absolute?: string | null, from: string } | null} origin - what the plugin recorded
  * @param {{ warn: (msg: string) => void }} log - builder.log
+ * @param {import('./module-option.js').KitAliases | null} [aliases] - the app's SvelteKit aliases the option may be written with
  */
-export function assertBundledMetricsMatches(metrics, origin, log) {
+export function assertBundledMetricsMatches(metrics, origin, log, aliases = null) {
 	if (!metrics) return;
 
 	if (!origin) {
@@ -343,7 +346,7 @@ export function assertBundledMetricsMatches(metrics, origin, log) {
 		return;
 	}
 
-	if (samePath(metrics, origin.absolute ?? origin.source)) return;
+	if (samePath(resolveAliasedModule(metrics, aliases) ?? metrics, origin.absolute ?? origin.source)) return;
 
 	throw new Error(
 		`websocket.metrics names a different module than the one that was built.\n` +
@@ -835,6 +838,9 @@ export default function (opts = {}) {
 		async adapt(builder) {
 			const flatConfig = !!builder.config.paths;
 			const kitConfig = flatConfig ? builder.config : builder.config.kit;
+			// Module options may name a file through the app's SvelteKit aliases.
+			const aliases = kitAliases(kitConfig, flatConfig);
+			const moduleOptionPath = (specifier) => resolveAliasedModule(specifier, aliases) ?? path.resolve(specifier);
 			// Verify the native addon is present before starting build work.
 			try {
 				await import('uWebSockets.js');
@@ -970,7 +976,7 @@ export default function (opts = {}) {
 					// built without saying which, which is why a substitution stayed
 					// invisible.
 					const origin = readHandlerOrigin(tmp);
-					assertBundledHandlerMatches(websocket.handler, origin, builder.log);
+					assertBundledHandlerMatches(websocket.handler, origin, builder.log, aliases);
 					builder.log.minor(
 						origin
 							? `WebSocket handler: ${origin.source} (${origin.from}, built by Vite plugin)`
@@ -994,7 +1000,7 @@ export default function (opts = {}) {
 						// Bundle through esbuild to resolve SvelteKit aliases and handle TS.
 						// This is the fallback path - the Vite plugin is preferred because
 						// it shares modules with the server bundle (no duplication).
-						await esbuildServerModule(handlerFile, `${tmp}/ws-handler.js`);
+						await esbuildServerModule(moduleOptionPath(handlerFile), `${tmp}/ws-handler.js`);
 						builder.log.minor(`WebSocket handler: ${handlerFile} (esbuild fallback)`);
 						builder.log.warn(
 							'Add the Vite plugin to share modules between hooks.ws and the server bundle:\n' +
@@ -1026,7 +1032,7 @@ export default function (opts = {}) {
 				// entry and every route that imports it - one instance, and an app
 				// scrape route that reads the module directly sees the adapter's
 				// counters. Verify it bundled the module this config names.
-				assertBundledMetricsMatches(metricsPath, readMetricsOrigin(tmp), builder.log);
+				assertBundledMetricsMatches(metricsPath, readMetricsOrigin(tmp), builder.log, aliases);
 				builder.log.minor('Metrics registry: built by Vite plugin (one instance, shared with the app graph)');
 			} else if (metricsPath) {
 				// Not '__'-prefixed: the extra-entry discovery loop below only
@@ -1038,7 +1044,7 @@ export default function (opts = {}) {
 				// and warn for whichever export form they did not use.
 				writeFileSync(
 					metricsEntry,
-					`import * as m from ${JSON.stringify(path.resolve(metricsPath))};\n` +
+					`import * as m from ${JSON.stringify(moduleOptionPath(metricsPath))};\n` +
 					'const pick = (ns) => ns.default ?? ns.metrics ?? ns.registry ?? null;\n' +
 					'export default pick(m);\n'
 				);

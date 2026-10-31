@@ -9,6 +9,7 @@ import { existsSync, realpathSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { validateHeaderValue } from 'node:http';
 import { authRequestBody } from './vite-request-body.js';
+import { kitAliases, resolveAliasedModule } from './module-option.js';
 import { normalizeBodyLimits, requestBodyLimit } from './runtime/utils/body-limits.js';
 import { assertMountPath, assertDistinctMounts } from './runtime/utils/mount-path.js';
 import { bodylessCanClose, declaresBody } from './runtime/handler/http-helpers.js';
@@ -2691,7 +2692,8 @@ export default function uws(options = {}) {
 				envPrefix: typeof adapter.envPrefix === 'string' ? adapter.envPrefix : '',
 				bodyLimits: normalizeBodyLimits(adapter.bodyLimits),
 				from: 'websocket.handler in SvelteKit config',
-				configName: 'SvelteKit config'
+				configName: 'SvelteKit config',
+				kit: kitAliases(config.kit ?? config, !config.kit)
 			};
 		}
 
@@ -2705,7 +2707,7 @@ export default function uws(options = {}) {
 				// API path above to avoid evaluating app config twice.
 				const mod = await import(pathToFileURL(full).href);
 				const adapter = mod?.default?.kit?.adapter;
-				if (!ownsConfiguration(adapter)) return { handler: null, metrics: null, path: null, authPath: null, envPrefix: '', bodyLimits: [], from: null, configName: null };
+				if (!ownsConfiguration(adapter)) return { handler: null, metrics: null, path: null, authPath: null, envPrefix: '', bodyLimits: [], from: null, configName: null, kit: null };
 				const handler = adapter.websocketHandler;
 				const metrics = adapter.websocketMetrics;
 				return {
@@ -2716,13 +2718,14 @@ export default function uws(options = {}) {
 					envPrefix: typeof adapter.envPrefix === 'string' ? adapter.envPrefix : '',
 					bodyLimits: normalizeBodyLimits(adapter.bodyLimits),
 					from: `websocket.handler in ${name}`,
-					configName: name
+					configName: name,
+					kit: kitAliases(mod.default.kit, false)
 				};
 			} catch (cause) {
 				throw new Error(`[adapter-uws] Could not read ${name} to resolve adapter WebSocket configuration.`, { cause });
 			}
 		}
-		return { handler: null, metrics: null, path: null, authPath: null, envPrefix: '', bodyLimits: [], from: null, configName: null };
+		return { handler: null, metrics: null, path: null, authPath: null, envPrefix: '', bodyLimits: [], from: null, configName: null, kit: null };
 	}
 
 	/**
@@ -2740,6 +2743,12 @@ export default function uws(options = {}) {
 	 * @param {boolean} [allowMissing] Development watches configured files that do not exist yet.
 	 * @returns {Promise<{ path: string, from: string } | null>}
 	 */
+	// An adapter module option resolves through SvelteKit's aliases, else from
+	// the working directory as the adapter's own fallback resolves it.
+	function moduleOptionPath(specifier, kit) {
+		return resolveAliasedModule(specifier, kit) ?? path.resolve(specifier);
+	}
+
 	async function discoverHandler(root, resolved, preReadAdapterOption, allowMissing = false) {
 		// `preReadAdapterOption` exists so the SSR-build path can read the adapter
 		// options ONCE and share the reading between the handler and the metrics
@@ -2752,10 +2761,10 @@ export default function uws(options = {}) {
 		// `root` is the base only for the plugin-owned `uws({ handler })` option;
 		// applying it to the adapter option makes dev/build name a different file
 		// whenever an app uses an explicit Vite root.
-		const adapterPath = fromAdapter ? path.resolve(fromAdapter) : null;
+		const adapterPath = fromAdapter ? moduleOptionPath(fromAdapter, adapterOption.kit) : null;
 
 		if (options.handler) {
-			const pluginPath = path.resolve(root, options.handler);
+			const pluginPath = resolveAliasedModule(options.handler, adapterOption.kit) ?? path.resolve(root, options.handler);
 			const pathsAgree = adapterPath === pluginPath || (
 				process.platform === 'win32' &&
 				adapterPath?.toLowerCase() === pluginPath.toLowerCase()
@@ -3018,7 +3027,7 @@ export default function uws(options = {}) {
 				// reports a mismatch for the module the plugin actually bundled.
 				ssrMetrics = adapterOption.metrics
 					? {
-						path: path.resolve(adapterOption.metrics),
+						path: moduleOptionPath(adapterOption.metrics, adapterOption.kit),
 						source: adapterOption.metrics,
 						from: `websocket.metrics in ${adapterOption.configName ?? 'SvelteKit config'}`
 					}
@@ -3325,7 +3334,7 @@ export default function uws(options = {}) {
 			platformEpoch.handlers = state.path ? retiredHandlers : {};
 
 			if (adapterOption.metrics) {
-				const metricsPath = path.resolve(adapterOption.metrics);
+				const metricsPath = moduleOptionPath(adapterOption.metrics, adapterOption.kit);
 				state.metrics = metricsPath;
 				state.metricsName = adapterOption.metrics;
 			}

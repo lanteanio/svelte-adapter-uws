@@ -33,5 +33,5 @@ const directConfig = variant.configStyle === 'consolidated'
 // plugin reads it from SvelteKit's resolved config. Handler-bearing variants
 // keep that older path live while `consolidated` proves the current path.
 export default defineConfig({
-	plugins: [sveltekit(directConfig), uws()]
+	plugins: [sveltekit(directConfig), ...(variant.vitePlugin === false ? [] : [uws()])]
 });

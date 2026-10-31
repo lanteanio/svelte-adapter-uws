@@ -25,6 +25,7 @@ const isConsolidated = variant.configStyle === 'consolidated';
 export default {
 	kit: isConsolidated ? {} : {
 		paths: { base: variant.base ?? '' },
+		alias: variant.kitAlias,
 		adapter: adapter({
 			out: variant.out,
 			healthCheckPath: variant.healthCheckPath,

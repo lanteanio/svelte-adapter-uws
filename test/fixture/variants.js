@@ -727,6 +727,36 @@ export const FIXTURE_VARIANTS = {
 		}
 	},
 
+	// Module options written through SvelteKit aliases: `$lib`, a plain
+	// alias and a `key/*` alias, through the Vite plugin and through the
+	// adapter's esbuild fallback (no plugin in the Vite config).
+	aliaslib: {
+		out: 'build-alias-lib',
+		handler: '$lib/server/ws-alias-lib.js',
+		kitAlias: { wsalias: 'src/ws-alias', 'wswild/*': 'src/ws-wild/*' },
+		websocket: { allowedOrigins: '*', metrics: 'wsalias/metrics.js' }
+	},
+	aliaswild: {
+		out: 'build-alias-wild',
+		handler: 'wswild/handler.js',
+		kitAlias: { wsalias: 'src/ws-alias', 'wswild/*': 'src/ws-wild/*' },
+		websocket: { allowedOrigins: '*', metrics: '$lib/server/metrics-alias-lib.js' }
+	},
+	aliaslibfallback: {
+		out: 'build-alias-lib-fallback',
+		vitePlugin: false,
+		handler: '$lib/server/ws-alias-lib.js',
+		kitAlias: { wsalias: 'src/ws-alias', 'wswild/*': 'src/ws-wild/*' },
+		websocket: { allowedOrigins: '*', metrics: 'wswild/metrics.js' }
+	},
+	aliasplainfallback: {
+		out: 'build-alias-plain-fallback',
+		vitePlugin: false,
+		handler: 'wsalias/handler.js',
+		kitAlias: { wsalias: 'src/ws-alias', 'wswild/*': 'src/ws-wild/*' },
+		websocket: { allowedOrigins: '*', metrics: '$lib/server/metrics-alias-lib.js' }
+	},
+
 	// Metrics registry wired, so counters that are otherwise no-ops become
 	// observable over the /metrics route. Without this, a counter-based
 	// assertion reads zero whether or not the code under test ever fired.

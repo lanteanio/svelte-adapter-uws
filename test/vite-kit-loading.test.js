@@ -144,6 +144,29 @@ describe('Vite server module loading', () => {
 		}
 	});
 
+	it.each([2, 3])('loads Kit %i handler and metrics options written through SvelteKit aliases', async (kitVersion) => {
+		const httpServer = createServer();
+		const loaded = vi.fn(async () => ({}));
+		const server = viteServer(httpServer, kitVersion, loaded);
+		const setup = server.config.plugins[0].api.options;
+		const adapter = { name: 'adapter-uws', websocketHandler: kitVersion === 2 ? '$lib/server/ws-alias-lib.js' : 'wswild/handler.js', websocketMetrics: 'wsalias/metrics.js' };
+		const alias = { wsalias: 'test/fixture/src/ws-alias', 'wswild/*': 'test/fixture/src/ws-wild/*' };
+		if (kitVersion === 2) setup.kit = { adapter, alias, files: { lib: 'test/fixture/src/lib' } };
+		else Object.assign(setup, { adapter, alias });
+		const plugin = uws();
+		try {
+			await plugin.configureServer(server);
+			await listen(httpServer);
+			const loader = kitVersion === 3 ? server.environments.ssr.runner.import : server.ssrLoadModule;
+			const handler = kitVersion === 2 ? 'test/fixture/src/lib/server/ws-alias-lib.js' : 'test/fixture/src/ws-wild/handler.js';
+			await vi.waitFor(() => expect(loader).toHaveBeenCalledWith(viteId(path.resolve(handler))));
+			expect(loader).toHaveBeenCalledWith(viteId(path.resolve('test/fixture/src/ws-alias/metrics.js')));
+		} finally {
+			await closeLifecycle(plugin, server);
+			await close(httpServer, []);
+		}
+	});
+
 	it.each([{}, { name: 'wrapped-adapter' }])('loads flat Kit 3 options with a compatibility kit property and adapter %j', async (adapter) => {
 		const httpServer = createServer();
 		const clients = [];

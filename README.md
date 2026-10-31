@@ -1124,7 +1124,7 @@ adapter({
 });
 ```
 
-Name it here and you are done: the Vite dev plugin reads the value from SvelteKit's resolved configuration (whether it came from `svelte.config.js` or the direct `sveltekit(config)` form), so the module the dev server runs is the module the build bundles. Adapter handler paths keep the adapter's project-working-directory base even when Vite has an explicit `root`. The plugin also accepts a `handler` of its own (`uws({ handler })`); naming a _different_ module on both fails the build rather than one of them quietly winning, and the build log names the module it actually bundled.
+Name it here and you are done: the Vite dev plugin reads the value from SvelteKit's resolved configuration (whether it came from `svelte.config.js` or the direct `sveltekit(config)` form), so the module the dev server runs is the module the build bundles. Adapter handler paths keep the adapter's project-working-directory base even when Vite has an explicit `root`. The path may also be written with a SvelteKit alias, `$lib/server/websocket.js` or a `kit.alias` entry (plain or `key/*`), and resolves as SvelteKit resolves that alias for imports, with the plugin and without it; the same holds for `websocket.metrics`. The plugin also accepts a `handler` of its own (`uws({ handler })`); naming a _different_ module on both fails the build rather than one of them quietly winning, and the build log names the module it actually bundled.
 
 ### What the handler gets
 
