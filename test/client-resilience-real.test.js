@@ -192,11 +192,12 @@ const IDLE_MS = 30000;
 const BUDGET_MS = 15000;
 
 (hasUWS ? describe : describe.skip)('the bundled client over a path that dies without a close', () => {
-	let server, relay, platform, connection;
+	let server, relay, platform, wsConnections, connection;
 	beforeAll(async () => {
 		expect(typeof globalThis.WebSocket).toBe('function');
 		server = await startRealRuntime();
 		({ platform } = await import('./fixture/build/handler/platform.js'));
+		({ wsConnections } = await import('./fixture/build/handler/state.js'));
 	}, 400000);
 	afterEach(async () => {
 		connection?.close();
@@ -235,6 +236,7 @@ const BUDGET_MS = 15000;
 
 	it('drops a half-open socket within one idle window plus the answer budget and resumes delivery', async () => {
 		const { states, live } = await connectThroughRelay();
+		const previous = new Set(wsConnections);
 		relay.blackhole();
 		const deadAt = performance.now();
 		await waitFor(() => states.includes('disconnected'), 'drop', 10000);
@@ -244,7 +246,9 @@ const BUDGET_MS = 15000;
 		// ...and the drop does not wait for any close handshake or idle timeout.
 		expect(detectedAfter).toBeLessThan(IDLE_MS + BUDGET_MS + 10000);
 		await waitFor(() => states.at(-1) === 'open' && relay.accepted() === 2, 'reconnect', 10000);
-		await waitFor(() => platform.subscribers('liveness-topic') >= 1, 'resubscribe');
+		// The blackholed connection can remain subscribed on the server.
+		// Wait for the replacement socket itself before publishing to it.
+		await waitFor(() => [...wsConnections].some((ws) => !previous.has(ws) && ws.isSubscribed('liveness-topic')), 'resubscribe');
 		platform.publish('liveness-topic', 'update', 'after-reconnect', { seq: false, relay: false });
 		await waitFor(() => live.includes('after-reconnect'), 'delivery on the new socket');
 	}, 30000);
