@@ -146,6 +146,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Throttle/debounce, dedup, lock, queue, session, smooth, CRDT and webhook-control factories now report unknown option keys and treat null configuration as absent. Invalid values and overflowing scheduled delays fail at construction instead of silently falling back. Smooth null initial state, channel null validators, lazy expiry durations and the CRDT infinite flush opt-out keep their meanings.
+
 - A slow reader of a large single-chunk SSR body no longer holds a native copy of the unsent part. A body over 64 KiB whose answer keeps the connection is written by `tryEnd` from the application's buffer as the socket drains, so an endpoint that streams one cached buffer to many paused clients keeps one copy, and the request counts as in flight until its body is out. An answer that closes the connection still copies, and a request pipelined behind such a body while it is still going out closes the connection and truncates the body, as for large static files. The unsent part is read from the application's buffer as the socket drains, so a producer must not reuse or change a buffer it enqueued; one it detaches before then fails the response.
 - A relayed publish whose topic, event or codec capability is longer than 65535 UTF-8 bytes is refused at the sending worker and reported as cluster-relay.frame-refused, on both relay lanes. A relay-ring frame carries those names behind 16-bit lengths, so the receiving ring decoder failed on the frame and dropped it silently, while the postMessage lane (CLUSTER_RELAY_RING_KB=0) delivered it. The refusal sink is now wired on every clustered worker, with or without a frame ceiling.
 

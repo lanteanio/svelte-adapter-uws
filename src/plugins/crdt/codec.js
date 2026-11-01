@@ -53,6 +53,10 @@ import { ByteWriter, ByteReader } from '../../runtime/wire.js';
 // that import node: builtins, which breaks the consumer's browser bundle.
 import { WS_CAPS } from '../../runtime/utils/ws-symbols.js';
 
+import { readPluginOptions, assertBooleanOption } from '../_shared/options.js';
+
+const WIRE_OPTION_KEYS = new Set(['binary']);
+
 /** Negotiated capability for the CRDT binary wire. Bumped only for an incompatible schema. */
 export const CRDT_CAPABILITY = 'crdt.protocol:1';
 
@@ -178,6 +182,10 @@ export function decodeCrdt(payload, state, schemaVersion = CRDT_SCHEMA_VERSION) 
  * @returns {{ capability: string, schemaVersion: number, encode: typeof encodeCrdt } | null}
  */
 export function createCrdtWireCodec(options = {}) {
+	options = readPluginOptions(options ?? {}, {
+		factory: 'createCrdtWireCodec', types: 'createCrdtWireCodec options', known: WIRE_OPTION_KEYS
+	});
+	assertBooleanOption('crdt: binary', options.binary);
 	if (options.binary === false) return null;
 	return {
 		capability: CRDT_CAPABILITY,

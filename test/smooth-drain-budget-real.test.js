@@ -398,9 +398,9 @@ function deliveredBefore(client, reply, from = 0) {
 		expect((await command(client, 'tick')).acks).toEqual([]);
 	});
 
-	it('preserves the default full drain', async () => {
+	it.each([{}, { maxCommandsPerTick: null }])('preserves the default full drain for %j', async options => {
 		const client = await connect();
-		await command(client, 'configure', { options: {} });
+		await command(client, 'configure', { options });
 		await command(client, 'join', { key: 'a' });
 		await command(client, 'queue', { key: 'a', commands: batch(32) });
 		const tick = await command(client, 'tick');
@@ -408,7 +408,7 @@ function deliveredBefore(client, reply, from = 0) {
 		expect(tick.events).toHaveLength(32);
 	});
 
-	it.each([0, -1, 1.5, null, '2'])('refuses an invalid configured budget %s', async maxCommandsPerTick => {
+	it.each([0, -1, 1.5, '2'])('refuses an invalid configured budget %s', async maxCommandsPerTick => {
 		const client = await connect();
 		expect((await command(client, 'configure', { options: { maxCommandsPerTick } })).error).toMatch(/maxCommandsPerTick/);
 	});

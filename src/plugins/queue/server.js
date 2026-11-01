@@ -34,6 +34,12 @@
  *
  * @module svelte-adapter-uws/plugins/queue
  */
+import { readPluginOptions } from '../_shared/options.js';
+
+const OPTION_KEYS = new Set([
+	'concurrency', 'maxSize', 'maxKeys', 'maxPendingTotal', 'maxRunningTotal', 'maxKeyLength', 'onDrop'
+]);
+
 
 /**
  * @typedef {Object} QueueOptions
@@ -288,6 +294,9 @@ function overloadError(code, key, bound, limit) {
  * ```
  */
 export function createQueue(options = {}) {
+	options = readPluginOptions(options ?? {}, {
+		factory: 'createQueue', types: 'QueueOptions in svelte-adapter-uws/plugins/queue', known: OPTION_KEYS
+	});
 	const concurrency = options.concurrency ?? 1;
 	const maxSize = options.maxSize ?? 1_000_000;
 	const maxKeys = options.maxKeys ?? 1_000_000;

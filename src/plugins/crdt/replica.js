@@ -57,6 +57,13 @@
 import * as Y from 'yjs';
 import { now, monotonicNow, randomU32, setTimer, clearTimer } from '../../runtime/runtime.js';
 
+import { readPluginOptions, assertBooleanOption, assertTimerCeiling } from '../_shared/options.js';
+
+const OPTION_KEYS = new Set([
+	'persist', 'debounceWait', 'debounceMaxWait', 'snapshotEvery', 'flushTimeout', 'persistOnEmpty', 'gc', 'onError'
+]);
+const PERSIST_OPTION_KEYS = new Set(['load', 'store']);
+
 /**
  * Transaction origin tag for updates applied from the wire, so a hook on the
  * document's own `update` event (none in this module, but a power user can
@@ -147,6 +154,7 @@ function checkTimeout(v, label) {
 	if (!(typeof v === 'number' && Number.isFinite(v) && v >= 0)) {
 		throw new Error('crdt: ' + label + ' must be a number >= 0 or Infinity');
 	}
+	assertTimerCeiling('crdt: ' + label, v);
 	return v;
 }
 
@@ -197,14 +205,20 @@ export function createCrdtAuthority(options = {}) {
 	if (options === null || typeof options !== 'object') {
 		throw new Error('crdt: options must be an object');
 	}
+
+	options = readPluginOptions(options ?? {}, {
+		factory: 'createCrdtAuthority', types: 'CrdtAuthorityOptions in svelte-adapter-uws/plugins/crdt/replica', known: OPTION_KEYS, nested: { persist: PERSIST_OPTION_KEYS }
+	});
+	assertBooleanOption('crdt: persistOnEmpty', options.persistOnEmpty);
+	assertBooleanOption('crdt: gc', options.gc);
 	const persist = options.persist;
 	if (persist !== undefined && (persist === null || typeof persist !== 'object')) {
 		throw new Error('crdt: persist must be an object with load/store hooks');
 	}
-	if (persist && persist.load !== undefined && typeof persist.load !== 'function') {
+	if (persist && persist.load != null && typeof persist.load !== 'function') {
 		throw new Error('crdt: persist.load must be a function');
 	}
-	if (persist && persist.store !== undefined && typeof persist.store !== 'function') {
+	if (persist && persist.store != null && typeof persist.store !== 'function') {
 		throw new Error('crdt: persist.store must be a function');
 	}
 	if (options.onError !== undefined && typeof options.onError !== 'function') {
@@ -212,6 +226,8 @@ export function createCrdtAuthority(options = {}) {
 	}
 	const debounceWait = checkKnob(options.debounceWait, 'debounceWait', 0) ?? 2000;
 	const debounceMaxWait = checkKnob(options.debounceMaxWait, 'debounceMaxWait', 0) ?? 10000;
+	assertTimerCeiling('crdt: debounceWait', debounceWait);
+	assertTimerCeiling('crdt: debounceMaxWait', debounceMaxWait);
 	const snapshotEvery = checkKnob(options.snapshotEvery, 'snapshotEvery', 1) ?? 200;
 	// The default budget for an explicit flush. Well inside a typical process
 	// shutdown grace period, so a wedged store surfaces as a reported timeout

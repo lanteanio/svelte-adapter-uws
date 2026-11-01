@@ -36,6 +36,10 @@
 
 import { ByteWriter, ByteReader } from '../../runtime/wire.js';
 
+import { readPluginOptions, assertBooleanOption } from '../_shared/options.js';
+
+const WIRE_OPTION_KEYS = new Set(['binary']);
+
 /**
  * Negotiated capability for the stateless cell-snapshot wire. A client advertises
  * it when the smooth client module is loaded (the same load that advertises the
@@ -189,6 +193,10 @@ export function decodeCell(payload, schemaVersion = CELL_SCHEMA_VERSION) {
  * @returns {{ capability: string, schemaVersion: number, encode: typeof encodeCell, shared: true } | null}
  */
 export function createCellWireCodec(options = {}) {
+	options = readPluginOptions(options ?? {}, {
+		factory: 'createCellWireCodec', types: 'createCellWireCodec options', known: WIRE_OPTION_KEYS
+	});
+	assertBooleanOption('smooth cells: binary', options.binary);
 	if (options.binary === false) return null;
 	return {
 		capability: CELL_CAPABILITY,

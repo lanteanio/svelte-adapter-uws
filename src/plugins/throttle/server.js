@@ -21,6 +21,10 @@
 
 import { setTimer, clearTimer } from '../../runtime/runtime.js';
 
+import { readPluginOptions, assertTimerCeiling } from '../_shared/options.js';
+
+const OPTION_KEYS = new Set(['maxTopics', 'maxTopicLength']);
+
 /**
  * Send pending data for a topic and clean up its timer.
  * @param {Map<string, any>} topics
@@ -84,6 +88,7 @@ function validateInterval(interval, name) {
 	if (typeof interval !== 'number' || interval < 0 || !Number.isFinite(interval)) {
 		throw new Error(`${name}: interval must be a non-negative finite number`);
 	}
+	assertTimerCeiling(`${name}: interval`, interval);
 }
 
 /**
@@ -214,6 +219,9 @@ function evictOldestIfAtCap(topics, maxTopics) {
  * ```
  */
 export function throttle(interval, options) {
+	options = readPluginOptions(options ?? {}, {
+		factory: 'throttle', types: 'ThrottleOptions in svelte-adapter-uws/plugins/throttle', known: OPTION_KEYS
+	});
 	validateInterval(interval, 'throttle');
 	const maxTopics = resolveMaxTopics(options, 'throttle');
 	const maxTopicLength = resolveMaxTopicLength(options, 'throttle');
@@ -297,6 +305,9 @@ export function throttle(interval, options) {
  * ```
  */
 export function debounce(interval, options) {
+	options = readPluginOptions(options ?? {}, {
+		factory: 'debounce', types: 'ThrottleOptions in svelte-adapter-uws/plugins/throttle', known: OPTION_KEYS
+	});
 	validateInterval(interval, 'debounce');
 	const maxTopics = resolveMaxTopics(options, 'debounce');
 	const maxTopicLength = resolveMaxTopicLength(options, 'debounce');

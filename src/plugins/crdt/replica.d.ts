@@ -174,16 +174,16 @@ export interface CrdtFlushResult {
 export interface CrdtAuthorityOptions {
 	/** Durable backing hooks. Omit for a purely in-memory document set. */
 	persist?: CrdtPersist;
-	/** Persist this long after the last edit (ms). Default 2000. */
+	/** Persist this long after the last edit (0..2147483647 ms). Default 2000. */
 	debounceWait?: number;
-	/** Force a persist at least this often during sustained editing (ms). Default 10000. */
+	/** Force a persist at least this often during sustained editing (0..2147483647 ms). Default 10000. */
 	debounceMaxWait?: number;
 	/** Compact (full-state store) every N updates. Default 200. */
 	snapshotEvery?: number;
 	/**
 	 * How long an explicit `persistNow()` waits for the host's stores before
 	 * reporting them as timed out and aborting their signals (ms). Default
-	 * 10000. `Infinity` waits indefinitely, which is what a flush on the
+	 * 10000. Finite delays must not exceed 2147483647. `Infinity` waits indefinitely, which is what a flush on the
 	 * shutdown path must never do unless the caller bounds it itself.
 	 */
 	flushTimeout?: number;

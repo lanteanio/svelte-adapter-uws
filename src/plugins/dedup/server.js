@@ -21,6 +21,10 @@
 
 import { now } from '../../runtime/runtime.js';
 
+import { readPluginOptions } from '../_shared/options.js';
+
+const OPTION_KEYS = new Set(['ttl', 'maxEntries', 'maxIdLength']);
+
 /**
  * @typedef {Object} DedupOptions
  * @property {number} ttl - Deduplication window in milliseconds. An id
@@ -103,6 +107,10 @@ export function createDedup(options) {
 	if (!options || typeof options !== 'object') {
 		throw new Error('dedup: options object is required');
 	}
+
+	options = readPluginOptions(options ?? {}, {
+		factory: 'createDedup', types: 'DedupOptions in svelte-adapter-uws/plugins/dedup', known: OPTION_KEYS
+	});
 	const { ttl, maxEntries = 10000, maxIdLength = 256 } = options;
 	if (typeof ttl !== 'number' || !Number.isFinite(ttl) || ttl <= 0) {
 		throw new Error('dedup: ttl must be a positive finite number');

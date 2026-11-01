@@ -15,6 +15,10 @@
 
 import { now } from '../../runtime/runtime.js';
 
+import { readPluginOptions } from '../_shared/options.js';
+
+const OPTION_KEYS = new Set(['ttl', 'maxEntries']);
+
 /**
  * @typedef {Object} SessionOptions
  * @property {number} ttl - Time to live in milliseconds. Each get/touch
@@ -82,6 +86,10 @@ export function createSession(options) {
 	if (!options || typeof options !== 'object') {
 		throw new Error('session: options object is required');
 	}
+
+	options = readPluginOptions(options ?? {}, {
+		factory: 'createSession', types: 'SessionOptions in svelte-adapter-uws/plugins/session', known: OPTION_KEYS
+	});
 	const { ttl, maxEntries = 10000 } = options;
 	if (typeof ttl !== 'number' || !Number.isFinite(ttl) || ttl <= 0) {
 		throw new Error('session: ttl must be a positive finite number');

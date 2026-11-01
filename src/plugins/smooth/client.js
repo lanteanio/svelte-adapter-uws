@@ -50,6 +50,14 @@ import { createSmoother, SAMPLE_EMPTY } from './interpolate.js';
 import { SMOOTH_CAPABILITY, SMOOTH_TOPIC_PREFIX, SmoothDecodeDict, decodeSmooth, SMOOTH_COMMAND_CAPABILITY, SMOOTH_COMMAND_SCHEMA_VERSION, encodeSmoothCommandBatch } from './codec.js';
 import { CELL_CAPABILITY, CELL_TOPIC_PREFIX, decodeCell } from './cell-codec.js';
 
+import { readPluginOptions, assertTimerCeiling } from '../_shared/options.js';
+
+const OPTION_KEYS = new Set([
+	'apply', 'initial', 'transport', 'computeError', 'errorThreshold', 'smoothTimeMs', 'windowCap', 'windowMaxAgeMs', 'interpolationMs', 'extrapolateMs', 'snapGapMs', 'snapSpeedPerSec', 'stallMs', 'resumeEaseMs', 'cmdRate', 'wire'
+]);
+const NULL_STATE_KEYS = new Set(['initial']);
+const WIRE_OPTION_KEYS = new Set(['state', 'command']);
+
 // The deterministic generator the predictor seeds per command, re-exported so
 // an app can draw the same reproducible randomness outside `apply` (world
 // generation, spawns, tests) without reaching into the plugin internals. Pure
@@ -130,13 +138,13 @@ function checkKnob(v, label, min) {
 }
 
 /**
- * Validate one wire codec pair: undefined means "off" (null), anything else
+ * Validate one wire codec pair: null or undefined means "off" (null), anything else
  * must carry pack and unpack functions.
  * @param {any} pair @param {string} label
  */
 function checkWirePair(pair, label) {
-	if (pair === undefined) return null;
-	if (pair === null || typeof pair !== 'object' || typeof pair.pack !== 'function' || typeof pair.unpack !== 'function') {
+	if (pair == null) return null;
+	if (typeof pair !== 'object' || typeof pair.pack !== 'function' || typeof pair.unpack !== 'function') {
 		throw new Error('smooth: ' + label + ' must be { pack(value), unpack(packed) }');
 	}
 	return pair;
@@ -190,6 +198,10 @@ export function createSmoothChannel(options) {
 	if (options === null || typeof options !== 'object') {
 		throw new Error('smooth: an options object with apply and initial is required');
 	}
+
+	options = readPluginOptions(options ?? {}, {
+		factory: 'createSmoothChannel', types: 'SmoothChannelOptions in svelte-adapter-uws/plugins/smooth/client', known: OPTION_KEYS, nested: { wire: WIRE_OPTION_KEYS }, preserveNull: NULL_STATE_KEYS
+	});
 	if (typeof options.apply !== 'function') {
 		throw new Error('smooth: apply must be the shared (state, command, ctx) => state function');
 	}
@@ -240,6 +252,7 @@ export function createSmoothChannel(options) {
 
 	const cmdRate = options.cmdRate === undefined ? 60 : options.cmdRate;
 	const minFlushMs = cmdRate > 0 ? 1000 / cmdRate : 0;
+	assertTimerCeiling('smooth: command flush interval (1000 / cmdRate)', minFlushMs);
 
 	// Frame-arrival stall: a remote blackout (frames stopped while the socket
 	// stayed up) is invisible today until the entities silently coast to rest.

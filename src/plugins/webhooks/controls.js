@@ -1,6 +1,8 @@
 // @ts-check
 import { monotonicNow } from '../../runtime/runtime.js';
 
+import { readPluginOptions } from '../_shared/options.js';
+
 /**
  * In-process delivery controls for the outbound-webhook plugin: a first-attempt
  * admission gate, a retry budget and an endpoint-ejection circuit breaker. All
@@ -18,6 +20,9 @@ import { monotonicNow } from '../../runtime/runtime.js';
  *
  * @module svelte-adapter-uws/plugins/webhooks/controls
  */
+
+const BUCKET_OPTION_KEYS = new Set(['capacity', 'refillPerSec', 'maxKeys']);
+const BREAKER_OPTION_KEYS = new Set(['failureThreshold', 'resetMs', 'maxKeys']);
 
 /** Default per-instance cap on how many distinct keys hold state at once. */
 const MAX_KEYS_DEFAULT = 1024;
@@ -258,6 +263,9 @@ export class WebhookAdmissionDeniedError extends Error {
  * @param {{ capacity?: number, refillPerSec?: number, maxKeys?: number }} [options]
  */
 export function createWebhookAdmission(options = {}) {
+	options = readPluginOptions(options ?? {}, {
+		factory: 'createWebhookAdmission', types: 'WebhookAdmissionOptions in svelte-adapter-uws/plugins/webhooks', known: BUCKET_OPTION_KEYS
+	});
 	return createTokenBuckets('webhook admission', options, { capacity: 100, refillPerSec: 10 });
 }
 
@@ -273,6 +281,9 @@ export function createWebhookAdmission(options = {}) {
  * @param {{ capacity?: number, refillPerSec?: number, maxKeys?: number }} [options]
  */
 export function createRetryBudget(options = {}) {
+	options = readPluginOptions(options ?? {}, {
+		factory: 'createRetryBudget', types: 'RetryBudgetOptions in svelte-adapter-uws/plugins/webhooks', known: BUCKET_OPTION_KEYS
+	});
 	return createTokenBuckets('retry budget', options, { capacity: 100, refillPerSec: 10 });
 }
 
@@ -287,6 +298,9 @@ export function createRetryBudget(options = {}) {
  * @param {{ failureThreshold?: number, resetMs?: number, maxKeys?: number }} [options]
  */
 export function createWebhookBreaker(options = {}) {
+	options = readPluginOptions(options ?? {}, {
+		factory: 'createWebhookBreaker', types: 'WebhookBreakerOptions in svelte-adapter-uws/plugins/webhooks', known: BREAKER_OPTION_KEYS
+	});
 	const failureThreshold = options.failureThreshold ?? 5;
 	const resetMs = options.resetMs ?? 30000;
 	const maxKeys = options.maxKeys ?? MAX_KEYS_DEFAULT;

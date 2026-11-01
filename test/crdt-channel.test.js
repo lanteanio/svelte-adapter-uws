@@ -772,7 +772,7 @@ describe('background reconcile (terminal drop)', () => {
 		ch.destroy();
 	});
 
-	it('invalid reconcileIntervalMs falls back to the default cadence; 0 schedules no reconcile timer', async () => {
+	it('invalid reconcileIntervalMs is refused before scheduling; 0 schedules no reconcile timer', async () => {
 		// Injected recording timers (passthrough to the real clock) make the
 		// scheduled delays observable, so "disabled" is distinguishable from
 		// "invalid value silently fell back" without waiting 30 seconds.
@@ -789,12 +789,18 @@ describe('background reconcile (terminal drop)', () => {
 			for (const bad of [-1, Number.NaN, Number.POSITIVE_INFINITY, /** @type {any} */ ('20')]) {
 				scheduled.length = 0;
 				const s = makeServer();
-				const ch = createCrdtChannel({ transport: s.transport, reconcileIntervalMs: bad });
-				expect(scheduled.some((t) => t.ms === 30000), `fallback for ${String(bad)}`).toBe(true);
-				ch.destroy();
+				expect(() => createCrdtChannel({ transport: s.transport, reconcileIntervalMs: bad })).toThrow(/reconcileIntervalMs/);
+				expect(scheduled, `no timer for ${String(bad)}`).toEqual([]);
 			}
 
-			for (const value of [2147483647, 2147483648, Number.MAX_VALUE]) {
+			for (const value of [2147483648, Number.MAX_VALUE]) {
+				scheduled.length = 0;
+				const server = makeServer();
+				expect(() => createCrdtChannel({ transport: server.transport, reconcileIntervalMs: value })).toThrow(/2147483647/);
+				expect(scheduled).toEqual([]);
+			}
+
+			for (const value of [2147483647]) {
 				scheduled.length = 0;
 				const server = makeServer();
 				const channel = createCrdtChannel({ transport: server.transport, reconcileIntervalMs: value });

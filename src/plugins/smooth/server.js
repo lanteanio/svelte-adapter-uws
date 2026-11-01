@@ -58,6 +58,11 @@ import { SMOOTH_CAPABILITY, SMOOTH_SCHEMA_VERSION, SMOOTH_TOPIC_PREFIX, SmoothEn
 import { WS_CAPS } from '../../runtime/utils.js';
 import { wallEpoch } from '../../runtime/runtime.js';
 
+import { readPluginOptions, assertBooleanOption } from '../_shared/options.js';
+
+const AUTHORITY_OPTION_KEYS = new Set(['apply', 'onMissing', 'queueCap', 'maxCommandsPerTick']);
+const WIRE_OPTION_KEYS = new Set(['binary', 'timeSource']);
+
 // Re-exported so a server-side consumer reaches the whole smooth server
 // surface through one subpath (the topic prefix names the wire topics, the
 // generator serves command-id-seeded draws outside `apply`).
@@ -112,17 +117,20 @@ const DEFAULT_QUEUE_CAP = 1024;
  *   budget must be a positive integer.
  */
 export function createSmoothAuthority(options) {
+	options = readPluginOptions(options ?? {}, {
+		factory: 'createSmoothAuthority', types: 'SmoothAuthorityOptions in svelte-adapter-uws/plugins/smooth', known: AUTHORITY_OPTION_KEYS
+	});
+	if (typeof options.apply !== 'function') throw new Error('smooth: apply must be a function');
+	if (options.onMissing !== undefined && typeof options.onMissing !== 'function') throw new Error('smooth: onMissing must be a function');
+	if (options.queueCap !== undefined && (!Number.isInteger(options.queueCap) || options.queueCap < 1)) throw new Error('smooth: queueCap must be a positive integer');
 	const configuredLimit = options.maxCommandsPerTick;
 	if (configuredLimit !== undefined && (!Number.isInteger(configuredLimit) || configuredLimit < 1)) {
-		throw new TypeError('maxCommandsPerTick must be an integer greater than or equal to 1');
+		throw new Error('maxCommandsPerTick must be an integer greater than or equal to 1');
 	}
 	const maxCommandsPerTick = configuredLimit === undefined ? Infinity : configuredLimit;
 	const apply = options.apply;
 	const onMissing = options.onMissing;
-	// Defensive clamp: the queue bound is a flood defense, so a malformed cap
-	// (NaN from a missing env var, zero, a negative) must never disable it.
-	const queueCap =
-		Number.isInteger(options.queueCap) && options.queueCap >= 1 ? options.queueCap : DEFAULT_QUEUE_CAP;
+	const queueCap = options.queueCap ?? DEFAULT_QUEUE_CAP;
 
 	/**
 	 * @type {Map<string, {
@@ -491,6 +499,11 @@ export function createSmoothAuthority(options) {
  *   quantize every client's reconstructed time axis.
  */
 export function createSmoothWireCodec(options = {}) {
+	options = readPluginOptions(options ?? {}, {
+		factory: 'createSmoothWireCodec', types: 'createSmoothWireCodec options in svelte-adapter-uws/plugins/smooth', known: WIRE_OPTION_KEYS
+	});
+	assertBooleanOption('smooth: binary', options.binary);
+	if (options.timeSource !== undefined && typeof options.timeSource !== 'function') throw new Error('smooth: timeSource must be a function');
 	if (options.binary === false) return null;
 	const timeSource = options.timeSource === undefined ? wallEpoch : options.timeSource;
 	return {

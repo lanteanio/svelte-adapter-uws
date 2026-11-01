@@ -50,6 +50,10 @@ import { on, status } from '../../client.js';
 import { randomU32, setTimer, clearTimer } from '../../client-runtime.js';
 import { onCrdtFrame, CRDT_TOPIC_PREFIX } from './client.js';
 
+import { readPluginOptions, assertBooleanOption, assertTimerCeiling } from '../_shared/options.js';
+
+const OPTION_KEYS = new Set(['transport', 'gc', 'reconcileIntervalMs']);
+
 /** Transaction origin for updates applied from the wire (never re-sent). */
 const REMOTE_ORIGIN = Object.freeze({ crdt: 'remote' });
 
@@ -152,19 +156,21 @@ export function createCrdtChannel(options) {
 	if (options === null || typeof options !== 'object') {
 		throw new Error('crdt: an options object with a transport is required');
 	}
+
+	options = readPluginOptions(options ?? {}, {
+		factory: 'createCrdtChannel', types: 'createCrdtChannel options in svelte-adapter-uws/plugins/crdt/channel', known: OPTION_KEYS
+	});
+	assertBooleanOption('crdt: gc', options.gc);
 	const transport = options.transport;
 	if (!transport || typeof transport.sendUpdate !== 'function' || typeof transport.sync !== 'function') {
 		throw new Error('crdt: transport with sendUpdate and sync is required');
 	}
-	// Background-reconcile cadence. 0 disables (power users running their own
-	// reconcile discipline); anything non-numeric or negative falls back to the
-	// default rather than silently disabling loss recovery. Large finite values
-	// are capped at the timer limit to avoid overflowing into a 1 ms loop.
-	const reconcileIntervalMs = typeof options.reconcileIntervalMs === 'number'
-		&& Number.isFinite(options.reconcileIntervalMs)
-		&& options.reconcileIntervalMs >= 0
-		? Math.min(options.reconcileIntervalMs, 2147483647)
-		: HEALTHY_RECONCILE_MS;
+	// Zero disables background reconciliation; an absent interval uses the default.
+	const reconcileIntervalMs = options.reconcileIntervalMs ?? HEALTHY_RECONCILE_MS;
+	if (typeof reconcileIntervalMs !== 'number' || !Number.isFinite(reconcileIntervalMs) || reconcileIntervalMs < 0) {
+		throw new Error('crdt: reconcileIntervalMs must be a non-negative finite number');
+	}
+	assertTimerCeiling('crdt: reconcileIntervalMs', reconcileIntervalMs);
 
 	const doc = new Y.Doc({ gc: options.gc !== false });
 	// Route the replica's actor id through the injectable RNG so a

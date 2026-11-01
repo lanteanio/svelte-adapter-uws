@@ -18,6 +18,10 @@
 
 import { setTimer, clearTimer } from '../../runtime/runtime.js';
 
+import { readPluginOptions } from '../_shared/options.js';
+
+const OPTION_KEYS = new Set(['maxKeys', 'maxKeyLength', 'maxWaitersPerKey']);
+
 /**
  * @typedef {Object} WithLockOptions
  * @property {number} [maxWaitMs] - When set, the caller is rejected with
@@ -111,6 +115,9 @@ import { setTimer, clearTimer } from '../../runtime/runtime.js';
  * ```
  */
 export function createLock(options = {}) {
+	options = readPluginOptions(options ?? {}, {
+		factory: 'createLock', types: 'LockOptions in svelte-adapter-uws/plugins/lock', known: OPTION_KEYS
+	});
 	const maxKeys = options.maxKeys ?? 1_000_000;
 	const maxKeyLength = options.maxKeyLength ?? 256;
 	const maxWaitersPerKey = options.maxWaitersPerKey ?? 1000;

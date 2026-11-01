@@ -8,7 +8,11 @@ A plugin whose own subscribe hook decides a `__name:` namespace calls `registerP
 
 ### Option rules
 
-The presence, cursor, replay, rate limit and groups factories read their options the way the adapter reads its own configuration. `null` means not set, so the default applies exactly as for an omitted key. A key the factory does not read logs one warning per distinct set of unknown keys, naming the closest documented key when one is close, and is otherwise ignored. A known key whose value cannot be honored throws a plain `Error` when the plugin is created: a flag that is not a boolean (`binary: 'false'` would leave binary on), a field list with a non-string entry, a timer interval above 2147483647 ms (Node would fire it every millisecond), or a `meta` that is not a plain object.
+The presence, cursor, replay, rate limit, groups, throttle/debounce, dedup, lock, queue, session, smooth and CRDT factories, plus the webhook admission, retry-budget and breaker factories, read their options the way the adapter reads its own configuration. `null` means not set, so the default applies exactly as for an omitted key. A key the factory does not read logs one warning per distinct set of unknown keys, naming the closest documented key when one is close, and is otherwise ignored. A known key whose value cannot be honored throws a plain `Error` when the plugin is created: a flag that is not a boolean (`binary: 'false'` would leave binary on), a field list with a non-string entry, a timer interval above 2147483647 ms (Node would fire it every millisecond), or a `meta` that is not a plain object.
+
+Required settings still have to be supplied: for example, `ttl: null` cannot configure dedup or session expiry. Smooth channel `initial: null` is application state and remains null. Channel event maps are application schemas, where a null validator deliberately accepts any payload; their event names are not option keys. Middleware takes functions rather than an options object.
+
+The timer ceiling applies to throttle/debounce intervals, CRDT debounce and finite flush delays, CRDT reconciliation, and the flush interval derived from smooth `cmdRate`. CRDT `flushTimeout: Infinity` still explicitly disables its deadline. Dedup/session TTLs and webhook breaker `resetMs` use elapsed-time comparisons rather than scheduled timers and are not restricted by that ceiling.
 
 ### Authorization model
 

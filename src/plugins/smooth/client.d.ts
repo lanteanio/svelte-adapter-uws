@@ -65,7 +65,7 @@ export interface SmoothChannelTransport<Command = any> {
 export interface SmoothChannelOptions<State = any, Command = any> {
 	/** The shared simulation step (the same module the server applies). */
 	apply: SmoothApply<State, Command>;
-	/** The local entity's starting state. */
+	/** The local entity's starting state; null is preserved as application state. */
 	initial: State;
 	/** The injected transport (generated send paths, or a harness script). */
 	transport: SmoothChannelTransport<Command>;
@@ -136,7 +136,9 @@ export interface SmoothChannelOptions<State = any, Command = any> {
 	 * always snaps regardless. Default 150.
 	 */
 	resumeEaseMs?: number;
-	/** Maximum command flushes per second (default 60 - one per frame). */
+	/** Maximum command flushes per second (default 60 - one per frame).
+	 * Zero disables pacing; a positive rate must give a flush interval
+	 * (1000 / cmdRate) no greater than 2147483647 ms. */
 	cmdRate?: number;
 	/**
 	 * The topic's wire views: app-owned codec pairs applied at the wire

@@ -3,7 +3,8 @@
  * terms the adapter reads its own configuration (src/config-guards.js):
  *
  * - `null` means "not set", exactly like `undefined`. The options handed back
- *   leave a `null` key out, so destructuring defaults, `??` and `!== undefined`
+ *   leave a `null` configuration key out (explicit application-state fields can
+ *   preserve it), so destructuring defaults, `??` and `!== undefined`
  *   checks all treat it as omitted.
  * - A key the factory does not read WARNS, once per distinct set of unknown
  *   keys, naming the closest documented key when one is close enough. It never
@@ -45,14 +46,15 @@ export function describeValue(value) {
 /**
  * Read a factory's options: warn about unknown keys (and unknown keys of the
  * named nested sections), and hand back the options with every `null` key
- * removed. Without a `null` the caller's object comes back unchanged.
+ * removed, except fields named in preserveNull whose null value is application
+ * data. Without a removed key the caller's object comes back unchanged.
  *
  * @template T
  * @param {T} bag - the options the app passed (anything; a non-object is returned as-is)
- * @param {{ factory: string, types: string, known: Set<string>, nested?: Record<string, Set<string>> }} spec
+ * @param {{ factory: string, types: string, known: Set<string>, nested?: Record<string, Set<string>>, preserveNull?: Set<string> }} spec
  * @returns {T}
  */
-export function readPluginOptions(bag, { factory, types, known, nested }) {
+export function readPluginOptions(bag, { factory, types, known, nested, preserveNull }) {
 	if (bag === null || typeof bag !== 'object') return bag;
 	const options = /** @type {Record<string, unknown>} */ (bag);
 	/** @type {string[] | null} */
@@ -60,7 +62,7 @@ export function readPluginOptions(bag, { factory, types, known, nested }) {
 	/** @type {string[] | null} */
 	let absent = null;
 	for (const key of Object.keys(options)) {
-		if (options[key] === null) (absent ??= []).push(key);
+		if (options[key] === null && !preserveNull?.has(key)) (absent ??= []).push(key);
 		if (!known.has(key)) {
 			(unknown ??= []).push(describeUnknown(key, known, ''));
 			continue;
