@@ -3545,6 +3545,37 @@ The adapter applies several allocation and caching strategies to stay off the GC
 - **Request state pooling** - SSR requests need a `{ aborted: false }` state object. Instead of allocating one per request, the adapter maintains a pool of up to 256 reusable state objects, reducing that allocation source under sustained load.
 - **Envelope prefix cache** - `platform.publish()` and `platform.send()` wrap data in a `{"topic":"...","event":"...","data":...}` envelope. The prefix up to `"data":` is cached in a 256-entry FIFO map keyed by topic+event. Repeated publishes to the same topic/event (the common case) skip 4 string concatenations and the character validation scan. The cache is trimmed every 60 seconds to reclaim stale entries from shifted traffic patterns.
 
+### Streamed response bodies
+
+HEAD cancels the response body without pulling it and preserves only a declared
+identity length. A client disconnect also cancels an unfinished body. The adapter
+cancels rather than drains HEAD bodies because an event stream may never end.
+
+A stream source must stop its timers and unsubscribe from producers in `cancel()`.
+Enqueueing after cancellation throws inside the callback; an uncaught timer error
+can terminate the server process. For example, an SSE route clears its interval:
+
+```js
+// src/routes/events/+server.js
+export function GET() {
+  const encoder = new TextEncoder();
+  let timer;
+  const body = new ReadableStream({
+    start(controller) {
+      timer = setInterval(() => {
+        controller.enqueue(encoder.encode('data: ping\n\n'));
+      }, 1000);
+    },
+    cancel() {
+      clearInterval(timer);
+    }
+  });
+  return new Response(body, {
+    headers: { 'Content-Type': 'text/event-stream' }
+  });
+}
+```
+
 ### SSR request deduplication
 
 When multiple concurrent requests arrive for the same anonymous (no cookie/auth) GET URL, only one is dispatched to SvelteKit. The others wait for the result and reconstruct their own response from the shared buffer. A response body is shared only once its source reaches EOF: a declared Content-Length does not by itself prove that a body has ended. This prevents redundant rendering work during traffic spikes, a common pattern when a post goes viral or a cron job hits a popular page at the same time as real users.
@@ -3552,7 +3583,7 @@ When multiple concurrent requests arrive for the same anonymous (no cookie/auth)
 Dedup is skipped for:
 
 - Any request with a `Cookie` or `Authorization` header (personalized responses must not be shared)
-- All methods other than GET; HEAD cancels without pulling the response body and preserves only a declared identity length, while mutations reach the handler individually. A departing client also cancels an unfinished body. Stream sources must stop timers and unsubscribe in `cancel()`: enqueueing after cancellation throws. The adapter does not drain HEAD bodies because an event stream can stay open indefinitely.
+- All methods other than GET; mutations reach the handler individually. HEAD and client disconnects follow the [stream cancellation contract](#streamed-response-bodies).
 - Responses with a `Set-Cookie` header (personalized)
 - Response bodies larger than 512 KB, decided before the body is held: a declared length past the cap streams at once, an undeclared body streams once it passes the cap. Both shared and direct responses encode string chunks as UTF-8 and preserve the exact bytes of ArrayBuffers and views; unsupported chunks cancel the source and fail the response. String bytes count toward the cap and qualify for the same compression as byte chunks. Ready finite bodies retain length framing and compression. A subsequent body read still pending after one event-loop check-phase allowance for the buffered prefix switches both shared and direct responses to streaming, sending a deferred page shell or SSE event without waiting for later data; these streams are not shared or compressed by the adapter. A body is framed by the `Content-Length` its response declares, on every lane and whether it streams or is in hand, so a download reports its size; a response without one, or with a `Transfer-Encoding` beside it, streams chunked, and a body the adapter compresses is framed by its coded length. A body that ends short of its declared length or runs past it ends the connection before that length completes, so the client sees a truncated answer and never more than the declared length less one byte, and the mismatch is reported once per SvelteKit route id (the request path when no route pattern matches) as [`ADAPTER-ERR-SSR-LENGTH`](docs/errors.md#adapter-err-ssr-length), starting over after 1024 distinct routes. A framed or large body's unsent part is read from the buffer the application enqueued as the socket drains, not copied first, so a producer must not reuse or change a buffer once it enqueued it (enqueue a fresh one, or a copy); a buffer detached before then fails the response, which closes the connection. Socket disconnects cancel the active response producer and release pending backpressure waits even after a POST body has arrived. SSR, authentication and admin relays discard upstream `Transfer-Encoding` because their writers choose the outgoing framing. When forwarding a decoded Node fetch body, use the [proxy response recipe](docs/proxy-responses.md) to remove stale encoding and length headers.
 

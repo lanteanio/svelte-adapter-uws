@@ -3,7 +3,7 @@
 	"owner": "svelte-adapter-uws",
 	"compatibilitySource": "docs/compatibility.v1.csv",
 	"entryBudgetLines": 120,
-	"readmeMaxLines": 4472,
+	"readmeMaxLines": 4503,
 	"readmeSections": [
 		{"section":"$preamble","maxLines":15},
 		{"section":"#what-you-get","maxLines":40},
@@ -29,7 +29,7 @@
 		{"section":"#deploying-with-docker","maxLines":48},
 		{"section":"#clustering","maxLines":220},
 		{"section":"#os-tuning-for-production","maxLines":110},
-		{"section":"#performance","maxLines":154},
+		{"section":"#performance","maxLines":185},
 		{"section":"#full-example-real-time-todo-list","maxLines":95},
 		{"section":"#troubleshooting","maxLines":319},
 		{"section":"#testing","maxLines":427},
@@ -41,7 +41,8 @@
 		{"from":6807,"to":6819},
 		{"section":"#version-compatibility","from":35,"to":47},
 		{"section":"#public-entry-points","from":62,"to":63},
-		{"section":"#platform-api-eventplatform","from":803,"to":820}
+		{"section":"#platform-api-eventplatform","from":803,"to":820},
+		{"section":"#performance","from":154,"to":185}
 	],
 	"paths": [
 		{"key":"identity","type":"Identity","need":"Decide whether the adapter fits","label":"What you get","destination":"#what-you-get","owner":"README.md"},
