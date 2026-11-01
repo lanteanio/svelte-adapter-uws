@@ -139,7 +139,7 @@ describe('Vite fixed-origin parity', () => {
 
 		// node's parser hands each of these on; the last one passes the
 		// grammar and is refused by the URL parser.
-		for (const host of ['a/other?', 'a#', 'a b', 'xn--zz']) {
+		for (const host of ['a/other?', 'a#', 'a b', '[1:2:3]']) {
 			expect(await post(host), JSON.stringify(host)).toBe(400);
 		}
 		expect(ran, 'the hook ran for a refused Host').toBe(0);

@@ -270,9 +270,9 @@ const stateUrl = pathToFileURL(path.join(fileURLToPath(new URL('./fixture', impo
 	// response (an exception inside the native callback) nor write into the
 	// request state handed back to the pool.
 	it.each([
-		['the SSR lane, refused by URL', 'POST /body-budget/large/x HTTP/1.1\r\nHost: xn--zz\r\nTransfer-Encoding: chunked\r\n\r\n', 400],
+		['the SSR lane, refused by URL', 'POST /body-budget/large/x HTTP/1.1\r\nHost: [1:2:3]\r\nTransfer-Encoding: chunked\r\n\r\n', 400],
 		['the SSR lane, refused by method', 'X(Y /body-budget/large/x HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: chunked\r\n\r\n', 400],
-		['the auth lane', 'POST /__ws/auth HTTP/1.1\r\nHost: xn--zz\r\nSec-Fetch-Site: same-origin\r\nTransfer-Encoding: chunked\r\n\r\n', 413],
+		['the auth lane', 'POST /__ws/auth HTTP/1.1\r\nHost: [1:2:3]\r\nSec-Fetch-Site: same-origin\r\nTransfer-Encoding: chunked\r\n\r\n', 413],
 		['the admin lane', 'X(Y /__realtime/body HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: chunked\r\n\r\n', 413]
 	])('survives a body still arriving after %s refused the request', async (_lane, head, status) => {
 		// With no later writes to reset the socket, the response must arrive.
@@ -643,7 +643,7 @@ const stateUrl = pathToFileURL(path.join(fileURLToPath(new URL('./fixture', impo
 		['the auth lane, for a request line spelling post', 'post /__ws/auth HTTP/1.1\r\nHost: 127.0.0.1\r\nSec-Fetch-Site: same-origin\r\n', 405],
 		...['POST', 'GET', 'HEAD'].flatMap(method => [
 			[`the admin lane Host check for ${method}`, `${method} /__realtime/body HTTP/1.1\r\nHost: bad host\r\n`, 400],
-			[`the admin lane URL check for ${method}`, `${method} /__realtime/body HTTP/1.1\r\nHost: xn--zz\r\n`, 400],
+			[`the admin lane URL check for ${method}`, `${method} /__realtime/body HTTP/1.1\r\nHost: [1:2:3]\r\n`, 400],
 			[`the admin lane path check for ${method}`, `${method} /__realtime/../x HTTP/1.1\r\nHost: 127.0.0.1\r\n`, 400]
 		]),
 		['the admin lane target check', 'POST /__realtime/body#x HTTP/1.1\r\nHost: 127.0.0.1\r\n', 400],
@@ -666,7 +666,7 @@ const stateUrl = pathToFileURL(path.join(fileURLToPath(new URL('./fixture', impo
 	// unfinished when a Request that cannot be built is answered at once.
 	it.each([
 		['the SSR lane', 'X(Y /body-budget/large/x HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n'],
-		['the auth lane', 'POST /__ws/auth HTTP/1.1\r\nHost: xn--zz\r\nSec-Fetch-Site: same-origin\r\n\r\n'],
+		['the auth lane', 'POST /__ws/auth HTTP/1.1\r\nHost: [1:2:3]\r\nSec-Fetch-Site: same-origin\r\n\r\n'],
 		['the admin lane', 'X(Y /__realtime/body HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n']
 	])('keeps the connection of a request without a body refused by %s', async (_lane, head) => {
 		const result = await raw(head, [], 500);

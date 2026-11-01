@@ -20,6 +20,7 @@
 
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import net from 'node:net';
+import { invalidHost } from '../src/runtime/utils/request-target.js';
 import { hasUWS, startRealRuntime } from './helpers/real-runtime.js';
 
 const describeUWS = hasUWS ? describe : describe.skip;
@@ -59,6 +60,11 @@ function get(port, target, host) {
 }
 
 describeUWS('the Host header on the built runtime', () => {
+	it('keeps the URL-refusal host past the authority grammar and outside URL parsing', () => {
+		expect(invalidHost('[1:2:3]')).toBe(false);
+		expect(() => new URL('http://[1:2:3]/')).toThrow();
+	});
+
 	/** @type {Awaited<ReturnType<typeof startRealRuntime>> | null} */
 	let server = null;
 
@@ -102,7 +108,7 @@ describeUWS('the Host header on the built runtime', () => {
 		// Each used to answer 500. The grammar refuses the first four; the last
 		// three pass it, and the URL parser refuses them. The client sent every
 		// one.
-		for (const host of ['', 'a b', 'user@a', 'a:80:80', 'a%2f__realtime', 'a:99999', 'xn--zz']) {
+		for (const host of ['', 'a b', 'user@a', 'a:80:80', 'a%2f__realtime', 'a:99999', '[1:2:3]']) {
 			const answer = await get(server.port, '/', host);
 			expect(answer.status, JSON.stringify(host)).toBe(400);
 			expect(answer.body, JSON.stringify(host)).toBe('Bad Request');
@@ -120,7 +126,7 @@ describeUWS('the Host header on the built runtime', () => {
 		// stream exists but before anything reads it. The next request on the
 		// connection must be answered as itself, not as the body's bytes.
 		const answer = await exchange(server.port,
-			'POST /ssr-echo HTTP/1.1\r\nHost: xn--zz\r\nContent-Type: application/octet-stream\r\nContent-Length: 12\r\n\r\nGET / HTTP/1' +
+			'POST /ssr-echo HTTP/1.1\r\nHost: [1:2:3]\r\nContent-Type: application/octet-stream\r\nContent-Length: 12\r\n\r\nGET / HTTP/1' +
 			'GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n');
 		// Unanchored: the 400's body carries no line break before the next status.
 		const statuses = [...(answer.head + '\r\n\r\n' + answer.body).matchAll(/HTTP\/1\.1 (\d{3})/g)].map((m) => Number(m[1]));
