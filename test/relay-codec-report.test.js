@@ -59,6 +59,48 @@ describe('relay codec failure reporting', () => {
 });
 
 describe('relay codec failure reporting on a closing server', () => {
+	it('does not schedule a summary if the first event disposes the reporter', () => {
+		const callbacks = [];
+		const events = [];
+		let cleared = 0;
+		const report = createRelayCodecReporter({
+			monotonicNow: () => 0,
+			setTimer: callback => { callbacks.push(callback); return callback; },
+			clearTimer: () => { cleared++; },
+			emit: event => { events.push(event); report.dispose(); }
+		});
+		expect(report('cap:1', 'encode-threw', 'room', () => 1)).toBe(true);
+		expect(events).toHaveLength(1);
+		expect(callbacks).toEqual([]);
+		expect(report('cap:1', 'encode-threw', 'room', () => 1)).toBe(false);
+		report.dispose();
+		expect(cleared).toBe(0);
+	});
+
+	it.each([false, true])('dispose suppresses an already queued callback (clearTimer supplied: %s)', supplied => {
+		const callbacks = [];
+		const events = [];
+		let counted = 0;
+		let cleared = 0;
+		const report = createRelayCodecReporter({
+			monotonicNow: () => 0,
+			setTimer: callback => { callbacks.push(callback); return callback; },
+			clearTimer: supplied ? () => { cleared++; } : undefined,
+			emit: event => events.push(event)
+		});
+		const count = () => { counted++; return 1; };
+		expect(report('cap:1', 'encode-threw', 'room', count)).toBe(true);
+		expect(report('cap:1', 'encode-threw', 'room', count)).toBe(false);
+		expect(callbacks).toHaveLength(1);
+		report.dispose();
+		report.dispose();
+		callbacks[0]();
+		expect(events).toEqual([{ failure: 'encode-threw', capability: 'cap:1', topic: 'room', connections: 1, repeated: 0 }]);
+		expect(report('cap:1', 'encode-threw', 'room', count)).toBe(false);
+		expect(counted).toBe(1);
+		expect(cleared).toBe(supplied ? 1 : 0);
+	});
+
 	it('dispose cancels the pending summary and stops reporting', () => {
 		const { report, events, advance } = harness();
 		report('cap:1', 'encode-threw', 'room', () => 1);

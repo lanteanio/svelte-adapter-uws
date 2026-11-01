@@ -2407,7 +2407,11 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// request-outcome.js classifies a failed send by probing transport state
 	// only after send throws. The successful path is unchanged, and the
 	// classifier reads no frame bytes and allocates or copies no buffers.
-	platform: 'f33195ed91b909cc3d4cd4f4df0f3b3b58a493cd4c0d602ac1be794bdfcfe8c7',
+	// relay-codec-report.js checks disposal after the initial event and before
+	// a queued summary can emit. Completed callbacks still release their timer
+	// handles. Only this graph changes: cold timer bookkeeping and boolean
+	// branches, with no frame byte access or copy.
+	platform: 'b261de363364faeb9a67da3fcf616646c09e0bd03f6e24a541680e6dc1dacde2',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,
@@ -2445,32 +2449,12 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// graph), and the fd advisory's subject moved ahead of its numbers. All
 	// cold, once-per-condition log paths. Nothing in this graph's own modules
 	// changed, and no copy primitive entered.
-	// Re-pinned for the diagnostic pipeline's own collapse lines. This graph
-	// reaches error-registry.js the same way it did for the console failure
-	// index, so its two new id constants and two new frozen entry objects move
-	// this digest as data literals; the registry's prose is masked, its
-	// structure is not. diagnostic.js is not in this graph. Nothing in this
-	// graph's own modules changed, and no copy primitive entered.
-	// Re-pinned with the other two seals for the diagnostic-collapse repair. The
-	// certain drift is error-registry.js structure, exactly as for the collapse
-	// lines above: one id constant removed, two added, one frozen entry object
-	// added and one replaced, with the prose masked. Whether diagnostic.js's own
-	// restructure also reaches THIS graph was not isolated - the ingress and
-	// platform assertions run first and abort before this one, so the
-	// revert-one-file check that settled it for them cannot be run here - and the
-	// note above claiming diagnostic.js is absent from this graph is exactly the
-	// kind of inherited assertion that check disproved for the other two. It does
-	// not change the verdict either way: the drift in both files is a local
-	// binding, a statement order and cold last-resort console paths, so on either
-	// reading no byte is read, allocated or copied and no copy primitive entered.
-	// Re-pinned for the sink trust boundary, and this one settles what the note
-	// above could only leave open. The single production file that changed this
-	// time is diagnostic.js, so this digest moving is the isolation that could
-	// not be run before: diagnostic.js IS in this graph too, and the older claim
-	// that it is absent from it was wrong for every graph here, not just for
-	// ingress and platform. The drift is the same one statement,
-	// `Object.freeze(record)` in emitOperationalEvent, on an object the runtime
-	// just built and off any frame path. No copy primitive entered.
+	// Diagnostic reporting reaches this graph through the utils exports.
+	// error-registry.js contributes id constants and frozen entry structure;
+	// its prose strings are masked. diagnostic.js contributes the local binding
+	// for formatted text, last-resort console paths, and Object.freeze(record)
+	// before handing the record to an external sink. These operate on diagnostic
+	// records and strings, with no frame byte read, allocation or copy.
 	// Re-pinned with the ingress and platform seals above for the close-settled
 	// subscription registry, same drift and same reason: utils/ws-symbols.js is in
 	// this graph too, and gains a module-level `new WeakSet()`, three membership

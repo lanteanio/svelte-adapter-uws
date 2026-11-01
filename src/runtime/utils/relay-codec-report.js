@@ -53,8 +53,10 @@ export function createRelayCodecReporter({ monotonicNow, setTimer, clearTimer, e
 		windows.delete(key);
 		windows.set(key, state);
 		emit({ failure, capability, topic, connections: countConnections(), repeated: 0 });
+		if (disposed) return true;
 		const timer = setTimer(() => {
 			timers.delete(timer);
+			if (disposed) return;
 			if (windows.get(key) === state) windows.delete(key);
 			if (state.repeated > 0) emit({ failure, capability, topic: null, connections: null, repeated: state.repeated });
 		}, RELAY_CODEC_REPORT_INTERVAL_MS);
