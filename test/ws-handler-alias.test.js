@@ -109,6 +109,7 @@ describe('resolveAliasedModule', () => {
 });
 
 const describeBuild = hasUWS ? describe : describe.skip;
+const ALIASED_BUILD_BUDGET_MS = REAL_BOOT_BUDGET_MS * 4;
 
 describeBuild('aliased module options in a real build', () => {
 	/** @type {Array<{ stop: () => Promise<void> }>} */
@@ -135,7 +136,7 @@ describeBuild('aliased module options in a real build', () => {
 		} finally {
 			client.close();
 		}
-	}, REAL_BOOT_BUDGET_MS * 4);
+	}, ALIASED_BUILD_BUDGET_MS);
 });
 
 describeBuild('the esbuild fallback with a package-like directory option', () => {
