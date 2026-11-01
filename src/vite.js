@@ -1,3 +1,4 @@
+import { requestSendFailureDetail } from './runtime/utils/request-outcome.js';
 import { responseConnectionHeaders, responseContentLength, isResponseHopHeader } from './runtime/utils/response-headers.js';
 import { createDeliveryAuthorization, DEFAULT_DELIVERY_PENDING_BYTES } from './runtime/utils/delivery-authorization.js';
 import { isNativeError, isSet } from 'node:util/types';
@@ -1135,7 +1136,7 @@ export default function uws(options = {}) {
 				closedWsAbortsV++;
 				clearTimeout(timer);
 				pending.delete(ref);
-				reject(new Error(adapterErrorMessage(ADAPTER_ERROR_IDS.REQUEST_CLOSED, REQUEST_CLOSED_DETAIL.SEND_FAILED)));
+				reject(new Error(adapterErrorMessage(ADAPTER_ERROR_IDS.REQUEST_CLOSED, requestSendFailureDetail(wrapped))));
 				return;
 			}
 			if (entry.status !== 2) bumpOutV(wrapped.getUserData(), payload);

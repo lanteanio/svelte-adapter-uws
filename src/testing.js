@@ -1,3 +1,4 @@
+import { requestSendFailureDetail } from './runtime/utils/request-outcome.js';
 import { responseConnectionHeaders, responseContentLength, isResponseHopHeader, responseHeaderBytes } from './runtime/utils/response-headers.js';
 import { createDeliveryAuthorization, DEFAULT_DELIVERY_PENDING_BYTES } from './runtime/utils/delivery-authorization.js';
 import { isSet, isUint8Array, isNativeError } from 'node:util/types';
@@ -2767,7 +2768,7 @@ export async function createTestServer(options = {}) {
 					pending.delete(ref);
 					reject(new Error(adapterErrorMessage(
 						ADAPTER_ERROR_IDS.REQUEST_CLOSED,
-						REQUEST_CLOSED_DETAIL.SEND_FAILED
+						requestSendFailureDetail(ws)
 					)));
 					return;
 				}

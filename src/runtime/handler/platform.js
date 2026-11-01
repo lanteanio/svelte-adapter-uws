@@ -1,5 +1,6 @@
 // Substituted by the adapter's build step; a free identifier until then.
 /* global WS_OPTIONS */
+import { requestSendFailureDetail } from '../utils/request-outcome.js';
 import { wsModule } from '../ws-handler-bridge.js';
 import { runUnsubscribeHook } from '../utils/unsubscribe-hook.js';
 import { metricsRegistry } from '../metrics-bridge.js';
@@ -2951,7 +2952,7 @@ export const platform = {
 				pending.delete(ref);
 				reject(new Error(adapterErrorMessage(
 					ADAPTER_ERROR_IDS.REQUEST_CLOSED,
-					REQUEST_CLOSED_DETAIL.SEND_FAILED
+					requestSendFailureDetail(ws)
 				)));
 				return;
 			}

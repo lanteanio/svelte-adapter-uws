@@ -2404,7 +2404,10 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// refuse: one isValidWireTopic call before the binding is written, on
 	// the grant call only, never on a frame path. No frame byte is read,
 	// allocated or copied.
-	platform: '603397bd4e66659ac86687d503218edfdc3d35b09799c588e0d59af48790a36e',
+	// request-outcome.js classifies a failed send by probing transport state
+	// only after send throws. The successful path is unchanged, and the
+	// classifier reads no frame bytes and allocates or copies no buffers.
+	platform: 'f33195ed91b909cc3d4cd4f4df0f3b3b58a493cd4c0d602ac1be794bdfcfe8c7',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,

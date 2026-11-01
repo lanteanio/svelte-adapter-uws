@@ -432,6 +432,22 @@ describeUWS('authorizeDelivery through createTestServer', () => {
 		expect(reader.closeCode).toBe(1013);
 		expect(reader.frames.some((f) => f?.type === 'request')).toBe(false);
 	});
+	it.each([false, true])('rejects an ended socket as never sent with policy=%s', async (policy) => {
+		const { createTestServer } = await import('../src/testing.js');
+		const app = application();
+		if (!policy) app.handler.init = ({ platform }) => { app.platform = platform; };
+		server = await createTestServer({ handler: app.handler });
+		const reader = await client(server.wsUrl, { 'x-id': 'reader' });
+		await subscribed(reader, 'scan', 1);
+		const ws = app.sockets.get('reader');
+		ws.end(1000);
+		const aborts = app.platform.closedWsAborts;
+		await expect(app.platform.request(ws, 'ask', 1)).rejects.toThrow('the request frame was never sent');
+		expect(app.platform.closedWsAborts).toBe(aborts + 1);
+		await until(() => reader.closeCode !== null);
+		expect(reader.frames.some((f) => f?.type === 'request')).toBe(false);
+	});
+
 });
 
 describe('authorizeDelivery through the Vite plugin', () => {
@@ -735,16 +751,20 @@ describe('authorizeDelivery through the Vite plugin', () => {
 		expect(reader.closeCode).toBe(1013);
 	});
 
-	it('rejects a dev request to a closing socket as never sent when no policy is installed', async () => {
+	it.each([false, true])('rejects a dev request to a closing socket as never sent with policy=%s', async (policy) => {
 		const app = application();
-		app.handler.init = ({ platform }) => { app.platform = platform; };
+		if (!policy) app.handler.init = ({ platform }) => { app.platform = platform; };
 		const dev = await bootDev({ current: app.handler });
 		const reader = await client(dev.url, { 'x-id': 'reader' });
 		opened.push(reader);
 		await subscribed(reader, 'scan', 1);
 		const ws = app.sockets.get('reader');
 		ws.end(1000);
+		const aborts = app.platform.closedWsAborts;
 		await expect(app.platform.request(ws, 'ask', 1)).rejects.toThrow('the request frame was never sent');
+		expect(app.platform.closedWsAborts).toBe(aborts + 1);
+		await until(() => reader.closeCode !== null);
+		expect(reader.frames.some((f) => f?.type === 'request')).toBe(false);
 	});
 
 	it('sends the dev resume truncation marker on the control lane, never to the policy', async () => {

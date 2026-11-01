@@ -129,16 +129,8 @@ describeUWS('platform.request push-with-reply', () => {
 		client.ws.close();
 		await new Promise(r => setTimeout(r, 50));
 
-		// The same registry id, but the detail names the other side of
-		// transmission: nothing was requested, so the remote outcome is
-		// KNOWN and a plain retry after reconnect is safe. Conflating this
-		// with the in-flight shape wrongly forbade that retry. This harness
-		// meets the closed socket at the send: uWS's getUserData() does not
-		// always throw on closed sockets, so the entry-time never-sent
-		// spelling stays for the freed-handle path; both spellings state
-		// the same known outcome.
 		await expect(server.platform.request(ws, 'ping', null, { timeoutMs: 1000 }))
-			.rejects.toThrow('connection closed; the request frame could not be sent');
+			.rejects.toThrow('connection closed; the request frame was never sent');
 	});
 
 	it('rejects with the error message when the client sends an error reply', async () => {
