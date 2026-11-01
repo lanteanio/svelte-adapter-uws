@@ -26,13 +26,13 @@ const discovered = path.join(root, 'src', 'hooks.ws.js');
 assert.equal(existsSync(discovered), false, discovered + ' must not exist');
 const scratch = mkdtempSync(path.join(tmpdir(), 'uws-drive-case-'));
 
-// Rollup marks each bundled module with a region comment naming its source.
+// Module source comments may be plain banners or region openers.
 function sharedCopies(dir) {
 	let copies = 0;
 	for (const entry of readdirSync(dir)) {
 		const file = path.join(dir, entry);
 		if (statSync(file).isDirectory()) copies += sharedCopies(file);
-		else if (file.endsWith('.js')) copies += readFileSync(file, 'utf8').split('//#region src/shared.js').length - 1;
+		else if (file.endsWith('.js')) copies += (readFileSync(file, 'utf8').match(/^\/\/(?:#region)? src\/shared\.js\r?$/gm) ?? []).length;
 	}
 	return copies;
 }
