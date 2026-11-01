@@ -1,21 +1,10 @@
-// The oracle that stops the socket surfaces diverging again.
+// The production, testing and dev socket surfaces share policy decisions.
 //
-// WHY A SOURCE SCAN. `src/runtime/handler.js` (production), `src/testing.js`
-// (the published `svelte-adapter-uws/testing` server) and `src/vite.js` (the
-// dev server) each own their own plumbing, so no behavioural test can cheaply
-// prove they make the SAME decision in every configuration - and behavioural
-// tests are exactly what missed this class repeatedly. Every divergence found
-// in this area was found by reading the files side by side:
-//
-//   - the plugin-owned carve-out reached the batch path on all three surfaces
-//     and the single path on one, so a documented group join worked or failed
-//     depending on microtask coalescing;
-//   - the recover guard reached two surfaces of three, so the test server
-//     served a revoked topic's replay history and denied the subscribe after;
-//   - the gap-fill fall-through reached one surface, so a regression test
-//     written against the documented harness passed against the old behaviour;
-//   - the same decision was spelled `isNew` in one file and `!subs.has(topic)`
-//     in another, which is how it drifted unnoticed in the first place.
+// Each surface owns its transport plumbing. This scan verifies that every
+// subscription lane delegates its decisions to the shared policy, including
+// plugin-owned joins, revoked-topic recovery, gap fill and subscription caps.
+// Behavioural cases exercise the outcomes; the scan checks delegation across
+// configurations and equivalent spellings of the same decision.
 //
 // WHY EVERYTHING HERE RESOLVES THROUGH THE AST AND THE IMPORT BINDING. Each
 // weaker form of this check has a cheap way to pass while a surface computes
@@ -46,10 +35,8 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'acorn';
 
-// ONE list. `SURFACES` and a separate file list used to sit side by side here,
-// and they drifted: production's `platform.js` was counted but never scanned,
-// so its `platform.subscribe` lane sat with two raw cap comparisons while the
-// same lane on the other two surfaces asked the policy.
+// Use one file list for both call counts and source scans so every surface's
+// subscription lanes receive the same checks, including platform helpers.
 const SURFACES = [
 	{
 		label: 'production',
@@ -60,12 +47,11 @@ const SURFACES = [
 	{ label: 'the dev plugin', files: ['src/vite.js'] }
 ];
 
-// Files that decide subscribes without being a surface. `ws-symbols.js` holds
-// the plugin lane (`trackedSubscribe`) and carried its own copy of the cap;
-// `state.js` and `subscribe-hooks.js` hold the two AXES every gate reads
-// (`subscribeAuth` and `hasUserSubscribeHook`), so a re-derivation hidden there
-// would be invisible while looking exactly like the shared decision; `caps.js`
-// is where the cap value itself lives.
+// Shared subscription helpers also delegate cap decisions to the policy.
+// ws-symbols.js owns trackedSubscribe; state.js and subscribe-hooks.js supply
+// subscribeAuth and hasUserSubscribeHook; caps.js defines the cap value.
+// Scanning these helpers prevents a surface from hiding a private decision
+// behind a shared import.
 const SHARED = [
 	'src/runtime/utils/ws-symbols.js',
 	'src/runtime/handler/state.js',
@@ -76,10 +62,8 @@ const SHARED = [
 const POLICY = 'src/runtime/utils/subscribe-policy.js';
 const SUBSCRIPTION_CAP = 65_536;
 const POLICY_NAMES = [
-	// Not a subscribe decision: the shape of the pre-parsed envelope the app
-	// hook is handed. Listed because it is the same class of defect - three
-	// surfaces answering one question, and production answered it differently
-	// for an array, so an app saw one shape in dev and another in production.
+	// The pre-parsed envelope shape handed to the app hook must also agree
+	// across all three surfaces, including whether arrays carry an envelope.
 	'carriesPreParsedEnvelope',
 	'deniesWireSystemTopicSubscribe',
 	'deniesWireSubscribePreHook',
@@ -1424,13 +1408,11 @@ describe('no surface re-derives a decision the policy owns', () => {
 	});
 
 	it.each(CAP_DECISION_FILES)('%s has no private ordered decision on subscription membership size', (file) => {
-		// The surface-scoped rule above cannot see a helper the surface hands
-		// its userData to: `const ud = ws.getUserData()` then
-		// `ud[WS_SUBSCRIPTIONS].size >= 500` in any src file was invisible to
-		// every rule (the repo-wide rule is value-specific to the cap constant,
-		// and the escape tracker has no CallExpression branch). This rule is
-		// threshold-agnostic and repo-wide, so a private cap of ANY value in
-		// ANY shipped module is an offense, wherever the Set came from.
+		// A surface can pass userData to a helper that compares subscription
+		// membership against a private threshold. Scan every shipped module
+		// regardless of the threshold value or where the Set comes from;
+		// surface-local tracking and comparisons to the cap constant alone
+		// cannot cover that helper.
 		const offenders = privateSubscriptionOrderOffenders(ast(file).nodes, file);
 		expect(
 			offenders,
