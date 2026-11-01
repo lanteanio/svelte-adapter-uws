@@ -101,7 +101,15 @@ describeUWS('mount path spelling against real clients and the real router', () =
 				if (admitted !== reachable) disagreements.push({ spelling, admitted, viaFetch, viaHttp });
 			}
 		});
-		expect(disagreements).toEqual([]);
+		// Node 22's URL parser predates `^` in the path percent-encode set, so
+		// its fetch and node:http send `^` raw where browsers send %5E. The rule
+		// follows the standard on every Node (pinned below), so on such a parser
+		// those two spellings, and only those, are where the two part.
+		const caretSentRaw = new URL('http://h/^').pathname === '/^';
+		expect(disagreements).toEqual(caretSentRaw ? [
+			{ spelling: '/a^b', admitted: false, viaFetch: '/a^b', viaHttp: '/a^b' },
+			{ spelling: '/a%5Eb', admitted: true, viaFetch: '/a^b', viaHttp: '/a^b' }
+		] : []);
 	}, 60000);
 
 	it('answers admitted spellings with router syntax inside a segment for the path a client writes', async () => {
@@ -156,6 +164,37 @@ describe('mount path refusals', () => {
 		['healthz', /starting with '\/'/]
 	])('refuses %j and says why', (value, why) => {
 		expect(mountPathProblem(value)).toMatch(why);
+	});
+
+	// The web-platform-tests URL vector for a special-scheme path holding the
+	// printable ASCII range: the rule is held to the URL Standard, not to the
+	// URL parser of whichever Node runs it.
+	it('spells each printable ASCII character as the URL Standard does, on every Node', () => {
+		const input = ' !"$%&' + "'" + '()*+,-./:;<=>@[' + BACKSLASH + ']^_`{|}~';
+		const output = '/%20!%22$%&' + "'" + '()*+,-./:;%3C=%3E@[/]%5E_%60%7B|%7D~';
+		const sent = new Map();
+		let at = 1;
+		for (const ch of input) {
+			const width = output[at] === '%' && ch !== '%' ? 3 : 1;
+			sent.set(ch, output.slice(at, at + width));
+			at += width;
+		}
+		expect(at).toBe(output.length);
+		expect(sent.get('^')).toBe('%5E');
+		// A literal percent, the separator and the backslash have rules of their own.
+		for (const ch of ['%', '/', BACKSLASH]) sent.delete(ch);
+		for (const [ch, spelling] of sent) {
+			const raw = '/a' + ch + 'b';
+			if (spelling === ch) {
+				expect(mountPathProblem(raw), raw).toBeNull();
+				const escaped = '/a%' + ch.charCodeAt(0).toString(16).toUpperCase() + 'b';
+				expect(mountPathProblem(escaped), escaped).toContain('escapes a character clients send as it is; write the path as ' + JSON.stringify(raw));
+			} else {
+				expect(mountPathProblem(raw), raw).toContain('which clients send percent-encoded; write the path as ' + JSON.stringify('/a' + spelling + 'b'));
+				expect(mountPathProblem(raw, { prefix: true }), raw).toContain('a prefix mount takes no escapes');
+				expect(mountPathProblem('/a' + spelling + 'b'), spelling).toBeNull();
+			}
+		}
 	});
 
 	it('admits a literal percent sign only as %25', () => {

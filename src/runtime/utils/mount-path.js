@@ -70,17 +70,33 @@ function decodePath(value) {
 }
 
 /**
- * How a client spells one character of a path: what WHATWG serialization
- * produces for it, except a literal `%`, which a client can only write as
- * `%25` (the serializer leaves a written `%` alone, as the start of an
- * escape).
+ * The printable ASCII characters in the URL Standard's path percent-encode
+ * set; every control character and every code point above `~` is in it too.
+ * Kept here rather than read from the running Node's URL parser, because that
+ * set has changed within the supported Node lines: Node 22's parser sends `^`
+ * raw, where browsers and later Node lines send `%5E`.
+ */
+const PATH_ENCODED = new Set([' ', '"', '#', '<', '>', '?', '^', '`', '{', '}']);
+const UTF8_ENCODER = new TextEncoder();
+
+/**
+ * How a client spells one character of a path: what WHATWG serialization of a
+ * special-scheme path produces for it, except a literal `%`, which a client
+ * can only write as `%25` (the serializer leaves a written `%` alone, as the
+ * start of an escape).
  * @param {string} ch
  */
 function clientChar(ch) {
 	if (ch === '%') return '%25';
-	const url = new URL('http://h/x');
-	url.pathname = '/x' + ch;
-	return url.pathname.slice(2);
+	// A backslash is a separator in a special-scheme path, and the parser
+	// drops a tab, line feed or carriage return wherever it appears.
+	if (ch === '\\') return '/';
+	if (ch === '\t' || ch === '\n' || ch === '\r') return '';
+	const code = /** @type {number} */ (ch.codePointAt(0));
+	if (code > 0x20 && code < 0x7f && !PATH_ENCODED.has(ch)) return ch;
+	let out = '';
+	for (const byte of UTF8_ENCODER.encode(ch)) out += '%' + byte.toString(16).toUpperCase().padStart(2, '0');
+	return out;
 }
 
 /**
