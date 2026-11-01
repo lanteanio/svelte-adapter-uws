@@ -610,8 +610,8 @@ describe('createPredictor - sync and reset', () => {
 			p.ack(id, { x: p.predicted.x + 3, y: 0 }, mono);
 			expect(p.correcting).toBe(true);
 		}
-		// The new interval and the queued peak it is compared with.
-		expect(counter.reads - before).toBe(2 * commands);
+		// The newest interval alone proves each correction fits the motion limit.
+		expect(counter.reads - before).toBe(commands);
 	});
 
 	it('judges every correction of decelerating motion without scanning the window', () => {

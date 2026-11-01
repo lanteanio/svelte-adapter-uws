@@ -1,5 +1,5 @@
 // The local predictor takes its motion peak from a monotonic queue that
-// catches up on new intervals only when a judged correction asks for it. Which
+// catches up only when a correction needs the full motion window. Which
 // corrections snap, and everything else it exposes, must stay exactly what the
 // whole-window scan in test/fixtures/smooth-reference/predict.js decides: this
 // drives both through the same seeded operations, edge values included, and

@@ -153,7 +153,7 @@ export function createPredictor(options) {
 	function recordSpeed(speed) {
 		speeds[speedSeq & 31] = speed;
 		// On the wrap, restart above a full window and leave `peakSeen` more
-		// than a window behind, so the next correction rebuilds the queue.
+		// than a window behind, so the next peak query rebuilds the queue.
 		if (++speedSeq === SPEED_SEQ_WRAP) {
 			speedSeq = 64;
 			peakSeen = 0;
@@ -183,6 +183,10 @@ export function createPredictor(options) {
 	function isPlacement(distanceSquared) {
 		if (distanceSquared > absoluteLimit) return true;
 		if (speedSeq < 2) return false;
+		// Any measured interval is a lower bound on the window peak. Most
+		// corrections already fit under the newest interval, so they need no
+		// queue maintenance. The full peak still decides borderline cases.
+		if (distanceSquared <= 64 * speeds[(speedSeq - 1) & 31] * durationSquared) return false;
 		// Steady or accelerating motion corrected on every ack: the one new
 		// interval is the peak on its own. Kept apart from the catch-up so the
 		// common case does not carry its loops.
@@ -219,8 +223,7 @@ export function createPredictor(options) {
 
 	// The decaying visual error offset (positional). The rendered position is
 	// `predicted` plus this offset scaled by the remaining decay fraction.
-	let errX = 0;
-	let errY = 0;
+	const errorOffset = { x: 0, y: 0 };
 	let errAtMono = -1;
 
 	// The render sweep (positional): the motion the latest command applied,
@@ -232,8 +235,7 @@ export function createPredictor(options) {
 	// across an ack). Armed only while commands arrive at a tick-like
 	// cadence; cleared by anything that moves `predicted` outside the
 	// command stream.
-	let sweepDX = 0;
-	let sweepDY = 0;
+	const sweepDelta = { x: 0, y: 0 };
 	let sweepAtMono = -1;
 	let sweepMs = 0;
 	let lastApplyMono = -1;
@@ -252,16 +254,16 @@ export function createPredictor(options) {
 		const a = (monoNow - sweepAtMono) / sweepMs;
 		if (a >= 1) {
 			sweepAtMono = -1;
-			sweepDX = 0;
-			sweepDY = 0;
+			sweepDelta.x = 0;
+			sweepDelta.y = 0;
 			return 0;
 		}
 		return a <= 0 ? 1 : 1 - a;
 	}
 
 	function clearSweep() {
-		sweepDX = 0;
-		sweepDY = 0;
+		sweepDelta.x = 0;
+		sweepDelta.y = 0;
 		sweepAtMono = -1;
 	}
 
@@ -313,8 +315,8 @@ export function createPredictor(options) {
 		const f = 1 - (monoNow - errAtMono) / smoothTimeMs;
 		if (f <= 0) {
 			errAtMono = -1;
-			errX = 0;
-			errY = 0;
+			errorOffset.x = 0;
+			errorOffset.y = 0;
 			return 0;
 		}
 		return f;
@@ -324,8 +326,8 @@ export function createPredictor(options) {
 		pending = [];
 		head = 0;
 		predicted = base;
-		errX = 0;
-		errY = 0;
+		errorOffset.x = 0;
+		errorOffset.y = 0;
 		errAtMono = -1;
 		clearSweep();
 		forgetSpeeds();
@@ -369,8 +371,8 @@ export function createPredictor(options) {
 			let fromY = 0;
 			if (prevPositional) {
 				const rem = sweepRemainder(monoNow);
-				fromX = prev.x - sweepDX * rem;
-				fromY = prev.y - sweepDY * rem;
+				fromX = prev.x - sweepDelta.x * rem;
+				fromY = prev.y - sweepDelta.y * rem;
 			}
 			const entry = { id, cmd, sentMono: monoNow };
 			pending.push(entry);
@@ -382,8 +384,10 @@ export function createPredictor(options) {
 				prevPositional && gap >= 0 && gap <= MAX_SWEEP_GAP_MS &&
 				next !== null && typeof next === 'object' && typeof next.x === 'number'
 			) {
-				if (gap >= BURST_GAP_MS) {
+				// An unchanged cadence has the same average and sweep duration.
+				if (gap >= BURST_GAP_MS && gap !== gapEma) {
 					gapEma = gapEma < 0 ? gap : gapEma + (gap - gapEma) * 0.2;
+					sweepMs = Math.min(125, Math.max(1, gapEma * 1.25));
 				}
 				// A same-instant catch-up burst is not another measured interval;
 				// it must neither establish nor evict the motion baseline.
@@ -396,10 +400,9 @@ export function createPredictor(options) {
 				const dx = next.x - fromX;
 				const dy = next.y - fromY;
 				if (gapEma >= 0 && (dx !== 0 || dy !== 0)) {
-					sweepDX = dx;
-					sweepDY = dy;
+					sweepDelta.x = dx;
+					sweepDelta.y = dy;
 					sweepAtMono = monoNow;
-					sweepMs = Math.min(125, Math.max(1, gapEma * 1.25));
 				} else {
 					clearSweep();
 				}
@@ -488,8 +491,8 @@ export function createPredictor(options) {
 					// local mirror of the remote path's snapGapMs discontinuity
 					// snap - without it a mid-length background/blackout resume
 					// (shorter than the window-age kill) rubber-bands the avatar.
-					errX = 0;
-					errY = 0;
+					errorOffset.x = 0;
+					errorOffset.y = 0;
 					errAtMono = -1;
 					// predicted just moved discontinuously to authority, so a sweep
 					// armed for the pre-gap motion would render a phantom offset
@@ -509,10 +512,10 @@ export function createPredictor(options) {
 						before !== null && typeof before === 'object' && typeof before.x === 'number' &&
 						next !== null && typeof next === 'object' && typeof next.x === 'number'
 					) {
-						errX = before.x + errX * f - next.x;
-						errY = before.y + errY * f - next.y;
-						if (speedSnaps && isPlacement(errX * errX + errY * errY)) {
-							errX = errY = 0;
+						errorOffset.x = before.x + errorOffset.x * f - next.x;
+						errorOffset.y = before.y + errorOffset.y * f - next.y;
+						if (speedSnaps && isPlacement(errorOffset.x * errorOffset.x + errorOffset.y * errorOffset.y)) {
+							errorOffset.x = errorOffset.y = 0;
 							errAtMono = -1;
 							clearSweep();
 						} else errAtMono = monoNow;
@@ -539,8 +542,8 @@ export function createPredictor(options) {
 			lastAckedId = Math.min(watermark, nextId - 1);
 			pending = [];
 			head = 0;
-			errX = 0;
-			errY = 0;
+			errorOffset.x = 0;
+			errorOffset.y = 0;
 			errAtMono = -1;
 			clearSweep();
 			lastApplyMono = -1;
@@ -602,8 +605,8 @@ export function createPredictor(options) {
 			const rem = sweepRemainder(monoNow);
 			const p = predicted;
 			if (p !== null && typeof p === 'object' && typeof p.x === 'number') {
-				out.x = p.x - sweepDX * rem + errX * f;
-				out.y = p.y - sweepDY * rem + errY * f;
+				out.x = p.x - sweepDelta.x * rem + errorOffset.x * f;
+				out.y = p.y - sweepDelta.y * rem + errorOffset.y * f;
 			} else {
 				out.x = NaN;
 				out.y = NaN;
@@ -662,8 +665,8 @@ export function createPredictor(options) {
 			lastAckedId = 0;
 			pending = [];
 			head = 0;
-			errX = 0;
-			errY = 0;
+			errorOffset.x = 0;
+			errorOffset.y = 0;
 			errAtMono = -1;
 			clearSweep();
 			lastApplyMono = -1;
