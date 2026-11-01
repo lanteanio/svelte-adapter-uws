@@ -3,7 +3,7 @@
 // the Vite plugin over a real http.Server. Both must decide, order, coalesce
 // and close exactly as the built runtime does.
 
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, beforeAll, afterEach } from 'vitest';
 import { createServer } from 'node:http';
 import { setOperationalEventSink } from '../src/runtime/diagnostic.js';
 
@@ -152,6 +152,8 @@ const NEST_EXPECTED = {
 };
 
 describeUWS('authorizeDelivery through createTestServer', () => {
+	// Load the server graph before a test's delivery deadline starts.
+	beforeAll(async () => { await import('../src/testing.js'); }, 30000);
 	let server = null;
 	let dispose = null;
 	// Servers a test closes itself, closed here only when it failed first.
