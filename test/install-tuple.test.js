@@ -5,6 +5,7 @@
 
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -585,6 +586,25 @@ describe('qualification install isolation', () => {
 				'package import with a percent-encoded character: semver/%2e%2e/%2e%2e/scripts/install-tuple.js',
 				'package import with a percent-encoded character: semver/.%2e/x.js'
 			]);
+		});
+	});
+
+	// Bound to what the running Node resolves, not to builtinModules, which
+	// omits the prefix-only builtins on Node 22 although it loads them there.
+	it('accepts exactly the node: specifiers the running Node resolves as builtins', () => {
+		const { resolve } = createRequire(import.meta.url);
+		const resolvesAsBuiltin = (specifier) => { try { return resolve(specifier) === specifier; } catch { return false; } };
+		const prefixOnly = ['node:test', 'node:test/reporters'];
+		const notBuiltins = ['node:nope', 'node:test/', 'node:internal/test/binding', 'NODE:fs'];
+		expect(prefixOnly.filter(resolvesAsBuiltin)).toEqual(prefixOnly);
+		expect(notBuiltins.filter(resolvesAsBuiltin)).toEqual([]);
+		const specifiers = [...prefixOnly, 'node:sqlite', 'node:sea', 'node:fs/promises', ...notBuiltins];
+		withTree((base) => {
+			writeFileSync(join(base, 'entry.js'), specifiers.map((specifier) => "import '" + specifier + "';\n").join(''));
+			expect(auditChildProcessClosure(join(base, 'entry.js'), base, [])['entry.js'].problems).toEqual(
+				specifiers.filter((specifier) => !resolvesAsBuiltin(specifier))
+					.map((specifier) => 'import of neither a Node builtin nor a declared dependency: ' + specifier)
+			);
 		});
 	});
 

@@ -16,7 +16,7 @@
 
 import * as acorn from 'acorn';
 import { readFileSync } from 'node:fs';
-import { builtinModules } from 'node:module';
+import { isBuiltin } from 'node:module';
 import path from 'node:path';
 
 const CHILD_PROCESS_MODULES = new Set(['child_process', 'node:child_process']);
@@ -71,7 +71,6 @@ export function auditChildProcesses(source) {
  */
 export function auditChildProcessClosure(entry, root, dependencies) {
 	const declared = new Set(dependencies);
-	const builtins = new Set(builtinModules);
 	const packageOf = (specifier) => specifier.split('/').slice(0, specifier.startsWith('@') ? 2 : 1).join('/');
 	const results = {};
 	const pending = [path.resolve(entry)];
@@ -86,8 +85,10 @@ export function auditChildProcessClosure(entry, root, dependencies) {
 			else pending.push(path.resolve(path.dirname(file), specifier));
 		}
 		for (const specifier of externalImports) {
-			// Some builtins exist only with the prefix (node:test, node:sqlite).
-			const builtin = builtins.has(specifier) || (specifier.startsWith('node:') && builtins.has(specifier.slice(5)));
+			// The loader's answer, not builtinModules: some builtins exist only with
+			// the prefix (node:test, node:sqlite), and Node 22 leaves those out of
+			// the list while still loading them.
+			const builtin = isBuiltin(specifier);
 			// A dot segment walks a package specifier out of the package, onto a
 			// local file the closure never audited; percent-encoding can spell one.
 			if (!builtin && specifier.split('/').some((segment) => segment === '.' || segment === '..')) {
