@@ -41,8 +41,10 @@ describe('doctor node verdict', () => {
 		expect(v.fix).toContain('22.23.2');
 	});
 
-	it('warns on a different major than the gate runs', () => {
-		expect(nodeVerdict('v24.13.1', '22.0.0', '22.23.2').status).toBe('warn');
+	it.each(['v24.13.1', 'v26.13.0'])('accepts supported major %s without a baseline warning', (version) => {
+		const verdict = nodeVerdict(version, '22.0.0', '22.23.4');
+		expect(verdict.status).toBe('ok');
+		expect(verdict.fix).toBeUndefined();
 	});
 
 	it('accepts the baseline major', () => {
@@ -64,8 +66,7 @@ describe('doctor npm verdict', () => {
 		expect(npmVerdict('11.8.0', 3).status).toBe('ok');
 	});
 
-	// The npm that Node 22.23.2 bundles is 10.9.8, which is what a contributor
-	// following `.nvmrc` gets. It must not produce a warning.
+	// Node 22 bundles npm 10, which can write the committed lockfile format.
 	it('does not warn on the npm the pinned Node baseline bundles', () => {
 		const v = npmVerdict('10.9.8', 3);
 		expect(v.status).toBe('ok');

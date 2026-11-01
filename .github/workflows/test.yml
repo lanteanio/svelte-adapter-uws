@@ -101,22 +101,15 @@ jobs:
       # lock and several path behaviours differ, so a Linux-only gate would not
       # have caught the Windows-specific breakages this suite has had.
       #
-      # Every supported Node major, on Linux. Both OSes run the `.nvmrc`
-      # baseline; each other major the pinned addon ships a binary for gets a
-      # Linux leg of its own, so a failure only one major shows is not left for
-      # whoever happens to develop on that major. Those legs name their line
-      # rather than a patch: the native ABI cannot change inside a major, so a
-      # binary question stays reproducible, and the line's patch releases are
-      # what its users install. test/ci-workflows.test.js fails when a
-      # supported major has no leg here.
+      # Linux tracks the latest patch of every supported Node major. Windows
+      # runs the concrete .nvmrc baseline, preserving both OS coverage and a
+      # reproducible patch. The coverage test checks the expanded matrix.
       matrix:
-        os: [ubuntu-latest, windows-latest]
-        node: ['.nvmrc']
+        os: [ubuntu-latest]
+        node: ['22.x', '24.x', '26.x']
         include:
-          - os: ubuntu-latest
-            node: '24.x'
-          - os: ubuntu-latest
-            node: '26.x'
+          - os: windows-latest
+            node: '.nvmrc'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -127,12 +120,9 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
-      # The runtime baseline is `.nvmrc`, so `nvm use` on a contributor's machine
-      # and this job read the same file. A floating major here was the version
-      # nobody could name when a native ABI difference had to be reproduced; the
-      # other legs fix their major and float only its patch. Exactly one input
-      # is non-empty on each leg: the baseline reads the file, every other leg
-      # names its major line.
+      # Exactly one input is non-empty: Windows reads the baseline file and
+      # each Linux leg names its major line. setup-node logs the exact release
+      # for reproducing a failure on a floating patch.
       - id: node
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
@@ -163,9 +153,9 @@ jobs:
         run: npm ci
 
       # The container brings its own digest-pinned Node, so the leg's major
-      # changes nothing here and the baseline leg alone runs it.
+      # changes nothing here and the Node 22 Linux leg alone runs it.
       - name: Verify service cgroup pressure under a real CPU quota
-        if: runner.os == 'Linux' && matrix.node == '.nvmrc'
+        if: runner.os == 'Linux' && matrix.node == '22.x'
         run: >-
           docker run --rm --network=none --cpus=0.25 --memory=256m --pids-limit=64
           -v "$PWD:/source:ro" -w /source

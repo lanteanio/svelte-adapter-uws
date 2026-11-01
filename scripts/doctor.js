@@ -91,9 +91,9 @@ export function compareVersions(a, b) {
 }
 
 /**
- * Node itself: below the published floor is a failure, a different major from
- * the baseline the hosted gate runs is a warning (it is the version whose native
- * ABI the addon is proven against here).
+ * Node itself: below the published floor is a failure. The baseline identifies
+ * the reproducible development version; other supported majors run in CI too.
+ * The native-load verdict separately checks the running ABI.
  *
  * @param {string} running e.g. `v22.23.2`
  * @param {string} floor the `engines.node` minimum, e.g. `22.0.0`
@@ -106,12 +106,6 @@ export function nodeVerdict(running, floor, baseline) {
 		return {
 			name: 'node', status: 'fail', detail,
 			fix: `install Node ${baseline} or newer (.nvmrc pins it; \`nvm use\` reads that file)`
-		};
-	}
-	if (versionParts(running)[0] !== versionParts(baseline)[0]) {
-		return {
-			name: 'node', status: 'warn', detail,
-			fix: `the hosted gate runs ${baseline}; a different major resolves a different native ABI, so a green run here is not the same evidence`
 		};
 	}
 	return { name: 'node', status: 'ok', detail };

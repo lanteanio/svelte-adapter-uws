@@ -274,7 +274,7 @@ The supported set is exactly what the pinned addon ships prebuilt binaries for -
 | darwin   | x64, arm64 |                                                   |
 | win32    | x64        | no arm64 binary is published                      |
 
-Node is `>=22.0.0`, and the same "no source build to fall back on" applies to the Node ABI: the pinned addon ships one binary per ABI it targets, currently three (Node 22, 24 and 26). `engines` does not block a Node major outside that set, but there is no binary for one. The postinstall import reports that ABI, CPU, OS, or libc mismatch during installation. A clone of this repository additionally pins 22.23.2 in `.nvmrc`, the hosted gate's baseline and the version to reproduce a native ABI question on; the gate also runs its suite on Linux under every other major in that set.
+Node is `>=22.0.0`, and the same "no source build to fall back on" applies to the Node ABI: the pinned addon ships one binary per ABI it targets, currently three (Node 22, 24 and 26). `engines` does not block a Node major outside that set, but there is no binary for one. The postinstall import reports that ABI, CPU, OS, or libc mismatch during installation. A clone of this repository pins 22.23.4 in `.nvmrc` for local development, the Windows suite and specialized CI jobs. The Linux suite tracks the latest patches of Node 22, 24 and 26; setup-node logs each leg's exact release for reproducing failures.
 
 For an intentional client-only installation, set
 `SVELTE_ADAPTER_UWS_SKIP_NATIVE_CHECK=1` to skip the postinstall import. A
@@ -818,7 +818,7 @@ profile. This row is generated from that fixture's package metadata:
 <!-- svelte-support:start -->
 | Profile | Svelte | SvelteKit | Vite plugin | Vite | Type checker | Node |
 |---|---|---|---|---|---|---|
-| Locked Svelte 4 | `4.2.20` | `2.70.2` | `3.1.2` | `5.4.21` | `4.7.7` | `22.23.2` |
+| Locked Svelte 4 | `4.2.20` | `2.70.2` | `3.1.2` | `5.4.21` | `4.7.7` | `22.23.4` |
 
 Reproduce the type/store, build, HTTP, and WebSocket checks from a clean tree.
 The preflight runs before the first check so an unmet Node, platform or native
@@ -4037,7 +4037,7 @@ Working in a clone of this repository, these are the commands around them:
 | `npm run bootstrap`   | Root deps if absent, the fixture's own deps, then the doctor                         |
 | `npm run doctor`      | Whether this machine can prove anything; `--require-uws` makes a missing addon fatal |
 | `npm run verify:fast` | The static gates                                                                     |
-| `npm run verify:pr`   | Exactly what the hosted gate runs                                                    |
+| `npm run verify:pr`   | Suite and simulation checks; see CONTRIBUTING.md for the additional hosted jobs       |
 | `npm run verify:full` | `verify:pr` plus the Playwright e2e run, which no workflow runs                      |
 | `npm run check:links` | Dead anchors and dead relative links in the shipped docs                             |
 

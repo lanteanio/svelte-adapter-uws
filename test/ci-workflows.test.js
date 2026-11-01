@@ -2,7 +2,7 @@
 //
 // Every claim here is one a CI file can silently stop honouring: a path filter
 // that no longer covers an artifact the workflow promises to validate skips the
-// job rather than failing it, and a floating action tag or a floating Node major
+// job rather than failing it, and a floating action tag or a Node alias across majors
 // changes what ran without changing this repository. None of that is visible in
 // a green check mark, which is why it is pinned here.
 //
@@ -69,7 +69,7 @@ const ABI_BY_MAJOR = Object.freeze({ 22: 127, 23: 131, 24: 137, 25: 141, 26: 147
 const RUNNER_BINARY = Object.freeze({ 'ubuntu-latest': 'linux_x64', 'windows-latest': 'win32_x64' });
 
 /** The runners that must each run the `.nvmrc` baseline. */
-const BASELINE_RUNNERS = Object.freeze(['ubuntu-latest', 'windows-latest']);
+const BASELINE_RUNNERS = Object.freeze(['windows-latest']);
 
 // The suite's setup-node inputs. Pinned verbatim: a matrix can list every
 // major while a step that ignores the label runs the baseline under each
@@ -117,7 +117,7 @@ function expandMatrix(matrix) {
  * each runner in BASELINE_RUNNERS runs `.nvmrc`, every leg reaches setup-node
  * with its own major, and every even major from the engines floor up to the
  * newest one either listed on Linux or shipped as a Linux binary has a Linux
- * leg. The shipped binaries are the bound that matters: without them, removing
+ * leg tracking its latest patch. The shipped binaries are the bound: removing
  * the newest leg would also remove the only evidence that it was required.
  *
  * @param {string} workflowText
@@ -135,6 +135,7 @@ function nodeMatrixProblems(workflowText, nativeFiles = acceptedNativeFiles) {
 		return [error.message];
 	}
 	const problems = [];
+	if (suite['runs-on'] !== '${{ matrix.os }}') problems.push('the suite runner does not come from matrix.os');
 
 	const setup = (suite.steps ?? []).filter(isSetupNode);
 	if (setup.length !== 1) {
@@ -184,7 +185,10 @@ function nodeMatrixProblems(workflowText, nativeFiles = acceptedNativeFiles) {
 		if (!shipped.get(major)?.has(binary)) {
 			problems.push(`suite leg ${label} runs Node ${major}, which has no ${binary} binary in the accepted native tree`);
 		}
-		if (binary === linuxBinary) onLinux.add(major);
+		if (binary === linuxBinary) {
+			onLinux.add(major);
+			if (leg.node !== major + '.x') problems.push(`Linux Node ${major} must track its latest patch with ${major}.x`);
+		}
 	}
 
 	for (const runner of BASELINE_RUNNERS) {
@@ -247,8 +251,8 @@ describe('the suite runs on every supported Node major', () => {
 		expect(text, `mutation target not found: ${from}`).toContain(from);
 		return text.replace(from, to);
 	};
-	const include24 = "          - os: ubuntu-latest\n            node: '24.x'\n";
-	const include26 = "          - os: ubuntu-latest\n            node: '26.x'\n";
+	const nodeAxis = "        node: ['22.x', '24.x', '26.x']\n";
+	const windowsLeg = "          - os: windows-latest\n            node: '.nvmrc'\n";
 	const workflow = testWorkflow.replace(/\r\n/g, '\n');
 
 	it('expands a matrix exactly as GitHub documents it', () => {
@@ -277,26 +281,55 @@ describe('the suite runs on every supported Node major', () => {
 		expect(expandMatrix({ os: ['a', 'b'], node: ['x'], exclude: [{ os: 'b' }] })).toEqual([{ os: 'a', node: 'x' }]);
 	});
 
-	it('the checked-in matrix covers every supported major and both baseline runners', () => {
+	it('the checked-in matrix covers every supported major and the Windows baseline', () => {
 		expect(nodeMatrixProblems(testWorkflow)).toEqual([]);
 	});
 
-	it.each([['24', include24], ['26', include26]])('fails when the Node %s leg is removed', (major, entry) => {
-		expect(nodeMatrixProblems(mutate(workflow, entry, ''))).toContain(`Node ${major} is supported but has no Linux suite leg`);
+	it.each(['22', '24', '26'])('fails when the Node %s leg is removed', (major) => {
+		const axis = ['22', '24', '26'].filter((value) => value !== major).map((value) => "'" + value + ".x'").join(', ');
+		expect(nodeMatrixProblems(mutate(workflow, nodeAxis, '        node: [' + axis + ']\n')))
+			.toContain(`Node ${major} is supported but has no Linux suite leg`);
 	});
 
 	it('fails when an include entry joins an existing leg instead of adding one', () => {
-		// Without a node axis, the first include adds `node: 24.x` to the Linux
-		// baseline and the second overwrites it with 26.x: two legs, every
-		// string still present in the file.
-		const problems = nodeMatrixProblems(mutate(workflow, "        node: ['.nvmrc']\n", ''));
+		// Without a node axis, these include entries successively overwrite
+		// the same original Linux leg rather than adding three Linux jobs.
+		const overwritten = mutate(workflow, nodeAxis, '').replace(windowsLeg,
+			windowsLeg + ['22', '24', '26'].map((major) => "          - os: ubuntu-latest\n            node: '" + major + ".x'\n").join(''));
+		const problems = nodeMatrixProblems(overwritten);
+		expect(problems).toContain('Node 22 is supported but has no Linux suite leg');
 		expect(problems).toContain('Node 24 is supported but has no Linux suite leg');
-		expect(problems).toContain('ubuntu-latest has no suite leg on the .nvmrc baseline');
 	});
 
 	it('fails when a baseline runner is dropped', () => {
-		const problems = nodeMatrixProblems(mutate(workflow, 'os: [ubuntu-latest, windows-latest]\n        node:', 'os: [ubuntu-latest]\n        node:'));
+		const problems = nodeMatrixProblems(mutate(workflow, "        include:\n" + windowsLeg, ''));
 		expect(problems).toContain('windows-latest has no suite leg on the .nvmrc baseline');
+	});
+
+	it.each(['22', '24', '26'])('fails when Linux Node %s stops tracking patch updates', (major) => {
+		const from = "'" + major + ".x'";
+		const pinned = "'" + major + ".0.0'";
+		expect(nodeMatrixProblems(mutate(workflow, from, pinned)))
+			.toContain(`Linux Node ${major} must track its latest patch with ${major}.x`);
+	});
+
+	it('fails when the Linux floor is replaced by the pinned baseline', () => {
+		expect(nodeMatrixProblems(mutate(workflow, "'22.x'", "'.nvmrc'")))
+			.toContain('Linux Node 22 must track its latest patch with 22.x');
+	});
+
+	it('fails when the runner ignores the matrix', () => {
+		expect(nodeMatrixProblems(mutate(workflow, 'runs-on: ${{ matrix.os }}', 'runs-on: ubuntu-latest')))
+			.toContain('the suite runner does not come from matrix.os');
+	});
+
+	it('runs the cgroup container once on Linux', () => {
+		const steps = parse(workflow).jobs.suite.steps;
+		const quota = steps.filter((step) => String(step.run ?? '').includes('test/fixtures/cgroup-service.mjs'));
+		expect(quota).toHaveLength(1);
+		expect(quota[0].if).toBe("runner.os == 'Linux' && matrix.node == '22.x'");
+		expect(expandMatrix(parse(workflow).jobs.suite.strategy.matrix)
+			.filter((leg) => leg.os === 'ubuntu-latest' && leg.node === '22.x')).toHaveLength(1);
 	});
 
 	it('fails when setup-node ignores the leg', () => {
@@ -305,9 +338,9 @@ describe('the suite runs on every supported Node major', () => {
 	});
 
 	it('fails on a leg that floats across majors or has no binary', () => {
-		expect(nodeMatrixProblems(mutate(workflow, "node: '26.x'", "node: 'lts/*'")))
+		expect(nodeMatrixProblems(mutate(workflow, "'26.x'", "'lts/*'")))
 			.toContain("suite leg ubuntu-latest on lts/* names no single major line ('<major>.x' or an exact release)");
-		expect(nodeMatrixProblems(mutate(workflow, "node: '26.x'", "node: '28.x'")))
+		expect(nodeMatrixProblems(mutate(workflow, "'26.x'", "'28.x'")))
 			.toContain('suite leg ubuntu-latest on 28.x runs Node 28, which has no linux_x64 binary in the accepted native tree');
 	});
 
@@ -320,7 +353,7 @@ describe('the suite runs on every supported Node major', () => {
 		// Drop the 26 binaries along with the 26 leg and nothing is missing any
 		// more, so the leg was required by the binaries and nothing else.
 		const without26 = acceptedNativeFiles.filter((file) => !file.endsWith(`_${ABI_BY_MAJOR[26]}.node`));
-		expect(nodeMatrixProblems(mutate(workflow, include26, ''), without26)).toEqual([]);
+		expect(nodeMatrixProblems(mutate(workflow, ", '26.x'", ''), without26)).toEqual([]);
 	});
 });
 

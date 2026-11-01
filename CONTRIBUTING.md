@@ -57,15 +57,12 @@ fixture (`test/fixture/`), which is a real SvelteKit app that installs the
 working-tree adapter through `file:../..`.
 
 Node 22 or newer (`engines.node` is `>=22.0.0`). `.nvmrc` pins the exact patch
-release the hosted gate uses as its baseline, and every workflow reads its Node
-version from that file, so `nvm use` and CI resolve one line. That is the
-version a native ABI question should be reproduced on; a different major is
-allowed, and the doctor says so rather than blocking it. The suite job also
-runs on Linux under each other supported major (listed under the native
-dependency below), named by its line (`24.x`) rather than a patch, so a failure
-only one major shows still fails the gate. There is deliberately no second pin
-for npm: a Node release bundles one, so `.nvmrc` decides it, and two baselines
-that can disagree are worse than one.
+for local development, the Windows suite and the specialized CI jobs. The Linux
+suite tracks the latest patch of every supported major: `22.x`, `24.x` and
+`26.x` (listed under the native dependency below). To reproduce a failing
+suite leg, use the exact release printed by its setup-node step. The doctor
+checks the engines floor and separately loads the addon for the running ABI.
+There is no second npm pin: each Node release bundles its package manager.
 
 ## The native dependency, and how a green run can prove nothing
 
@@ -390,11 +387,11 @@ pull request instead of treating a duration as proof.
 | `npm run test:e2e` | Minutes after browser setup | Chromium, fixture dependencies, and native uWS for production | Required for socket-reachable or browser-client behavior; not hosted, so omission must be explicit. |
 | `npm run test:coverage` | Longest local lane | Unit, browser, fixture, and native prerequisites | Coverage work only; it does not replace the change-specific real-runtime, simulation, or benchmark evidence. |
 
-The test workflow runs five jobs, and only one of them has an exact local
+The test workflow runs six jobs, and only one of them has an exact local
 equivalent:
 
-- **suite** runs `npm run verify:suite`, verbatim, on Ubuntu and Windows under
-  the `.nvmrc` baseline and on Ubuntu under each other supported Node major.
+- **suite** runs `npm run verify:suite`, verbatim, on Windows under the
+  `.nvmrc` baseline and on Ubuntu on `22.x`, `24.x` and `26.x`.
   This is the lane you can reproduce exactly: the job name carries the leg
   (`suite (ubuntu-latest, 26.x)`), and its setup-node step logs the exact Node
   release it installed.
