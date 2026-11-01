@@ -2828,7 +2828,7 @@ describe('client.js (real module)', () => {
 
 		beforeEach(() => {
 			storage = new Map();
-			globalThis.sessionStorage = /** @type {any} */ ({
+			vi.stubGlobal('sessionStorage', {
 				getItem: (k) => storage.get(k) ?? null,
 				setItem: (k, v) => storage.set(k, String(v)),
 				removeItem: (k) => storage.delete(k),
@@ -2837,7 +2837,7 @@ describe('client.js (real module)', () => {
 		});
 
 		afterEach(() => {
-			delete (/** @type {any} */ (globalThis)).sessionStorage;
+			vi.unstubAllGlobals();
 		});
 
 		it('stores sessionId from welcome envelope', async () => {
