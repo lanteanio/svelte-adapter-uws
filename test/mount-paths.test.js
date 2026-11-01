@@ -166,9 +166,8 @@ describe('mount path refusals', () => {
 		expect(mountPathProblem(value)).toMatch(why);
 	});
 
-	// The web-platform-tests URL vector for a special-scheme path holding the
-	// printable ASCII range: the rule is held to the URL Standard, not to the
-	// URL parser of whichever Node runs it.
+	// A special-scheme path's printable ASCII range has the same encoding
+	// on every supported Node, independent of the host URL parser.
 	it('spells each printable ASCII character as the URL Standard does, on every Node', () => {
 		const input = ' !"$%&' + "'" + '()*+,-./:;<=>@[' + BACKSLASH + ']^_`{|}~';
 		const output = '/%20!%22$%&' + "'" + '()*+,-./:;%3C=%3E@[/]%5E_%60%7B|%7D~';
