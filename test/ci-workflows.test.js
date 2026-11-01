@@ -144,6 +144,10 @@ function nodeMatrixProblems(workflowText, nativeFiles = acceptedNativeFiles) {
 		problems.push("the suite job's setup-node does not take each leg's Node version from matrix.node");
 	}
 
+	if (setup[0]?.with?.['check-latest'] !== true) {
+		problems.push('the suite must check for the latest patch before trusting the runner cache');
+	}
+
 	const majorByAbi = new Map(Object.entries(ABI_BY_MAJOR).map(([major, abi]) => [String(abi), Number(major)]));
 	/** @type {Map<number, Set<string>>} */
 	const shipped = new Map();
@@ -330,6 +334,13 @@ describe('the suite runs on every supported Node major', () => {
 		expect(quota[0].if).toBe("runner.os == 'Linux' && matrix.node == '22.x'");
 		expect(expandMatrix(parse(workflow).jobs.suite.strategy.matrix)
 			.filter((leg) => leg.os === 'ubuntu-latest' && leg.node === '22.x')).toHaveLength(1);
+	});
+
+	it('fails when setup-node may use an older cached patch', () => {
+		for (const replacement of ['          check-latest: false\n', '']) {
+			expect(nodeMatrixProblems(mutate(workflow, '          check-latest: true\n', replacement)))
+				.toContain('the suite must check for the latest patch before trusting the runner cache');
+		}
 	});
 
 	it('fails when setup-node ignores the leg', () => {
