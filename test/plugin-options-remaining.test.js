@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import * as client from '../src/client.js';
 import { throttle, debounce } from '../src/plugins/throttle/server.js';
 import { createDedup } from '../src/plugins/dedup/server.js';
 import { createSession } from '../src/plugins/session/server.js';
@@ -113,5 +114,30 @@ describe('application data and invalid option values', () => {
 		expect(() => createDedup({ ttl: tooLong })).not.toThrow();
 		expect(() => createSession({ ttl: tooLong })).not.toThrow();
 		expect(() => createWebhookBreaker({ resetMs: tooLong })).not.toThrow();
+	});
+});
+
+describe('smooth option validation and ingress ownership', () => {
+	it('rejects a rate-derived timer overflow before acquiring an ingress binding', () => {
+		const bind = vi.spyOn(client, 'bindIngress').mockReturnValue({ send: () => false, live: () => false, dispose() {} });
+		expect(() => createSmoothChannel({
+			apply,
+			initial: {},
+			cmdRate: 1000 / 2147483648,
+			transport: { ...smoothTransport, ingress: { topic: 'commands' } }
+		})).toThrow(/2147483647/);
+		expect(bind).not.toHaveBeenCalled();
+	});
+
+	it('acquires and releases its ingress binding for valid options', () => {
+		const dispose = vi.fn();
+		const bind = vi.spyOn(client, 'bindIngress').mockReturnValue({ send: () => false, live: () => false, dispose });
+		const channel = createSmoothChannel({ apply, initial: {}, transport: { ...smoothTransport, ingress: { topic: 'commands' } } });
+		try {
+			expect(bind).toHaveBeenCalledTimes(1);
+		} finally {
+			channel.destroy();
+		}
+		expect(dispose).toHaveBeenCalledTimes(1);
 	});
 });

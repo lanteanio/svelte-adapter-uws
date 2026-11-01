@@ -230,6 +230,9 @@ export function createSmoothChannel(options) {
 	checkKnob(options.stallMs, 'stallMs', 1);
 	checkKnob(options.resumeEaseMs, 'resumeEaseMs', 0);
 	checkKnob(options.cmdRate, 'cmdRate', 0);
+	const cmdRate = options.cmdRate === undefined ? 60 : options.cmdRate;
+	const minFlushMs = cmdRate > 0 ? 1000 / cmdRate : 0;
+	assertTimerCeiling('smooth: command flush interval (1000 / cmdRate)', minFlushMs);
 	let wireState = null;
 	let wireCommand = null;
 	if (options.wire !== undefined) {
@@ -249,10 +252,6 @@ export function createSmoothChannel(options) {
 	// so commands are always delivered and never silently lost.
 	const ingressTarget = transport.ingress && typeof transport.ingress === 'object' ? transport.ingress : null;
 	const ingressHandle = ingressTarget !== null ? bindIngress(SMOOTH_COMMAND_CAPABILITY, ingressTarget) : null;
-
-	const cmdRate = options.cmdRate === undefined ? 60 : options.cmdRate;
-	const minFlushMs = cmdRate > 0 ? 1000 / cmdRate : 0;
-	assertTimerCeiling('smooth: command flush interval (1000 / cmdRate)', minFlushMs);
 
 	// Frame-arrival stall: a remote blackout (frames stopped while the socket
 	// stayed up) is invisible today until the entities silently coast to rest.
