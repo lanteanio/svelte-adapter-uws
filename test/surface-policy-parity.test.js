@@ -1536,16 +1536,15 @@ describe('no surface re-derives a decision the policy owns', () => {
 	// THE PLUGIN CARVE-OUT. It stands the wire gate aside, and is safe only
 	// because deniesWireSubscribeLanding re-tests real membership behind it. A
 	// surface applying it builds its own exemption with nothing guaranteed to
-	// re-check - which, on the observer gate and the client-named resume filter,
-	// served a private group's buffered history to any client that named it.
+	// re-check. An observer gate or client-named resume filter with that
+	// exemption could expose a private group's history to a client naming it.
 	for (const file of SCANNED) {
 		it(`${file} does not apply the plugin-owned carve-out itself`, () => {
 			const { nodes } = ast(file);
 			const offenders = [];
 			for (const { node, ancestors } of nodes) {
-				// Same aliased-import ban the cap rule has: `import
-				// { isPluginOwnedTopic as _owned }` reintroduced the historical
-				// hole at the batch landing while every rule stayed green.
+				// An aliased import can bypass identifier-name checks, so the
+				// plugin predicate has the same alias ban as the cap predicate.
 				if (node.type === 'ImportSpecifier' && node.imported?.name === 'isPluginOwnedTopic') {
 					if (node.local?.name !== 'isPluginOwnedTopic') offenders.push(`${file}:${node.loc.start.line} (aliased import)`);
 					continue;
