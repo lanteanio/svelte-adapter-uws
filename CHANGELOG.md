@@ -146,6 +146,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Windows worker startup no longer generates an unsupported file-descriptor limit report; concurrent report generation from worker threads can abort the process when metrics are enabled.
+
 - Throttle/debounce, dedup, lock, queue, session, smooth, CRDT and webhook-control factories now report unknown option keys and treat null configuration as absent. Invalid values and overflowing scheduled delays fail at construction instead of silently falling back. Smooth null initial state, channel null validators, lazy expiry durations and the CRDT infinite flush opt-out keep their meanings.
 
 - Suppress a queued relay codec failure summary after its server is disposed, even when timer cancellation cannot remove the callback.

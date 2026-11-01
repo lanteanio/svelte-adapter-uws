@@ -1238,7 +1238,10 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// unpaired surrogate in a topic or event name with one range comparison
 	// per character in its existing scan and a cold throw. No frame byte is
 	// read, allocated or copied.
-	ingress: 'd310bb6734b5baa4636d986e725b478ebd70956154b4ffb868d18e9c86042e24',
+	// Re-pinned for readFdLimits skipping diagnostic reports on Windows.
+	// This cold-start platform check reads no frame bytes and allocates or
+	// copies no payload buffers.
+	ingress: '1d2f1a690748ae457a4017502fc78871062cfc7b29fb0272fd1801b19e2b8c87',
 	// Re-pinned after review of the publishWireBatch stamping-loop change: the
 	// drift is three scalar locals (a running highest seq and message/byte
 	// accumulators) plus the move of `maxSeenSeq.set`, `stats.m/b` and
@@ -2411,7 +2414,10 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// a queued summary can emit. Completed callbacks still release their timer
 	// handles. Only this graph changes: cold timer bookkeeping and boolean
 	// branches, with no frame byte access or copy.
-	platform: 'b261de363364faeb9a67da3fcf616646c09e0bd03f6e24a541680e6dc1dacde2',
+	// Re-pinned for readFdLimits skipping diagnostic reports on Windows.
+	// This cold-start platform check reads no frame bytes and allocates or
+	// copies no payload buffers.
+	platform: 'fb14039b50e7b57ed61c6d64a0dbd7bfae54af9779224745a74bd2fa10f03fb2',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,
@@ -2878,7 +2884,10 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// unpaired surrogate in a topic or event name with one range comparison
 	// per character in its existing scan and a cold throw. No frame byte is
 	// read, allocated or copied.
-	'wire-fanout': '71308e770614b8e3c969534a85ef57917b1caefbf284d23bed015fa64ac3879e',
+	// Re-pinned for readFdLimits skipping diagnostic reports on Windows.
+	// This cold-start platform check reads no frame bytes and allocates or
+	// copies no payload buffers.
+	'wire-fanout': '951391f6060c490a33197285a3cd7bf8b5c84891b94803abe2dae17366c73467',
 	// Re-pinned for the replenish backlog report, whose drift is this graph's
 	// own root module: requestNFrame's optional `queued` serialization arm (a
 	// client-to-server control-frame builder, called on no server frame path)

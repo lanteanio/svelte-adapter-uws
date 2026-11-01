@@ -69,6 +69,9 @@ export function readFdLimits() {
 	} catch {
 		// fall through to process.report
 	}
+	// Windows reports have no userLimits, and generating a full report can
+	// abort the process when worker threads request reports concurrently.
+	if (process.platform === 'win32') return null;
 	try {
 		const limits = process.report?.getReport?.()?.userLimits;
 		const row = limits?.open_files ?? limits?.max_open_files;
