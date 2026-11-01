@@ -101,7 +101,7 @@ export default {
 };
 `);
 		const result = await new Promise((resolve, reject) => {
-			const child = spawn(process.execPath, [path.join(vitestRoot, 'vitest.mjs'), 'run', '--config', config], { cwd: root, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+			const child = spawn(process.execPath, [path.join(vitestRoot, 'vitest.mjs'), 'run', '--config', config], { cwd: root, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, VITEST_MAX_WORKERS: '1' } });
 			let output = '';
 			const timeout = setTimeout(() => { child.kill(); reject(new Error('Client isolation child timed out: ' + output)); }, 45000);
 			child.stdout.on('data', bytes => { output += bytes; });
