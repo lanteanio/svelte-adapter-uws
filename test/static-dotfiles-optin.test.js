@@ -56,6 +56,24 @@ describeMaybe('staticDotfiles: true (real runtime)', () => {
 		const res = await fetch(`${server.httpUrl}/test.txt`);
 		expect(res.status).toBe(200);
 	});
+
+	it.each(['/test.txt', '/prerendered/caf%C3%A9'])('preserves configured header keys and values through the build for %s', async target => {
+		const get = await fetch(server.httpUrl + target);
+		expect(get.status).toBe(200);
+		const etag = get.headers.get('etag');
+		expect(etag).toBeTruthy();
+		await get.arrayBuffer();
+		const head = await fetch(server.httpUrl + target, { method: 'HEAD' });
+		expect(head.status).toBe(200);
+		expect(await head.text()).toBe('');
+		const cached = await fetch(server.httpUrl + target, { headers: { 'if-none-match': etag } });
+		expect(cached.status).toBe(304);
+		expect(await cached.text()).toBe('');
+		for (const response of [get, head, cached]) {
+			expect(response.headers.get('__proto__')).toBe('kept');
+			expect(response.headers.get('x-template-value')).toBe('*/');
+		}
+	});
 });
 
 describeMaybe('staticDotfiles: true (index-time walk)', () => {

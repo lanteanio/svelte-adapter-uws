@@ -148,6 +148,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Static response headers retain own keys such as `__proto__` and literal comment delimiters through build serialization.
+
 - Certificate directory watches observe their parent entry and retain a stable directory identity, so rapid removal, replacement, and movement close the old watch reliably.
 
 - Development imports recover when a shared dependency changes during its first transform, and file notifications from a replaced Vite server reload through the current SSR graph. HTTP and WebSocket hooks keep the same current module instance.

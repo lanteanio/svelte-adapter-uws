@@ -1379,7 +1379,7 @@ export default function (opts = {}) {
 					HEALTH_CHECK_PATH: JSON.stringify(healthCheckPath),
 					READINESS_CHECK_PATH: JSON.stringify(readinessCheckPath),
 					WARMUP_PATHS: JSON.stringify(warmupPaths),
-					STATIC_HEADERS: JSON.stringify(staticHeadersResult.headers),
+					STATIC_HEADERS: `JSON.parse(${JSON.stringify(JSON.stringify(staticHeadersResult.headers)).replace(/\//g, '\\u002f')})`,
 					STATIC_CACHE_CONTROL: JSON.stringify(staticCacheControl),
 					STATIC_DOTFILES: JSON.stringify(staticDotfiles),
 					METRICS_REGISTRY: './server/metrics-registry.js',

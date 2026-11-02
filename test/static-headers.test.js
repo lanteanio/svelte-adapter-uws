@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
+import { parseAst } from 'rollup/parseAst';
 import {
 	mergeStaticHeaders,
 	RESERVED_STATIC_HEADER_KEYS,
@@ -309,4 +310,69 @@ describe('the build serves the validated headers, not the raw option', () => {
 		expect(normalizeAt, 'normalizeStaticHeaders call moved').toBeGreaterThan(-1);
 		expect(placeholderAt).toBeGreaterThan(normalizeAt);
 	});
+});
+
+function generatedStaticHeaderRuntime(source, template, headers, override) {
+	const ast = parseAst(source);
+	let replacement;
+	function visit(node) {
+		if (!node || typeof node !== 'object') return;
+		if (node.type === 'CallExpression' && node.callee.type === 'MemberExpression' && node.callee.object.name === 'builder' && node.callee.property.name === 'copy') {
+			const options = node.arguments[2];
+			const replace = options?.properties?.find(property => property.key.name === 'replace')?.value;
+			const value = replace?.properties?.find(property => property.key.name === 'STATIC_HEADERS')?.value;
+			if (value) {
+				if (replacement) throw new Error('More than one static header replacement');
+				replacement = value;
+			}
+		}
+		for (const value of Object.values(node)) {
+			if (Array.isArray(value)) for (const child of value) visit(child);
+			else if (value && typeof value === 'object') visit(value);
+		}
+	}
+	visit(ast);
+	expect(replacement, 'The runtime copy must inject the normalized static headers').toBeTruthy();
+	const expression = override ?? source.slice(replacement.start, replacement.end);
+	const injected = new Function('staticHeadersResult', 'return (' + expression + ');')({ headers });
+	const generated = template.replace(/\bSTATIC_HEADERS\b/g, () => injected);
+	const runtime = parseAst(generated);
+	const configured = [];
+	function findCache(node) {
+		if (!node || typeof node !== 'object') return;
+		if (node.type === 'CallExpression' && node.callee.name === 'cacheDir') {
+			const value = node.arguments[3];
+			configured.push(new Function('return (' + generated.slice(value.start, value.end) + ');')());
+		}
+		for (const value of Object.values(node)) {
+			if (Array.isArray(value)) for (const child of value) findCache(child);
+			else if (value && typeof value === 'object') findCache(value);
+		}
+	}
+	findCache(runtime);
+	expect(configured, 'Both static and prerendered files must use the generated value').toHaveLength(2);
+	return configured;
+}
+
+it('preserves own header keys and comment delimiters in the complete generated handler', () => {
+	const source = readFileSync(new URL('../src/index.js', import.meta.url), 'utf8');
+	const template = readFileSync(new URL('../src/runtime/handler.js', import.meta.url), 'utf8');
+	const headers = normalizeStaticHeaders({ ['__proto__']: 'kept', constructor: 'header-value', 'x-quotes': 'a"b\\c', 'x-test': '*/' }).headers;
+	for (const configured of generatedStaticHeaderRuntime(source, template, headers)) {
+		expect(Object.keys(configured).sort()).toEqual(['__proto__', 'constructor', 'x-quotes', 'x-test']);
+		expect(Object.hasOwn(configured, '__proto__')).toBe(true);
+		expect(configured['__proto__']).toBe('kept');
+		expect(configured['x-quotes']).toBe('a"b\\c');
+		expect(configured['x-test']).toBe('*/');
+		expect(Object.getPrototypeOf(configured)).toBe(Object.prototype);
+	}
+	// Object literals parse, but their special __proto__ syntax swallows the own key.
+	const literalHeaders = normalizeStaticHeaders({ ['__proto__']: 'kept' }).headers;
+	const literal = generatedStaticHeaderRuntime(source, template, literalHeaders, 'JSON.stringify(staticHeadersResult.headers)');
+	for (const configured of literal) expect(Object.hasOwn(configured, '__proto__')).toBe(false);
+	// An unescaped slash terminates the template's global comment before JavaScript parses.
+	expect(() => generatedStaticHeaderRuntime(source, template, headers,
+		'\x60JSON.parse(\x24{JSON.stringify(JSON.stringify(staticHeadersResult.headers))})\x60'
+	)).toThrow();
+	expect(generatedStaticHeaderRuntime(source, template, null)).toEqual([null, null]);
 });

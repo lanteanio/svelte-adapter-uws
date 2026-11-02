@@ -33,6 +33,7 @@ export default {
 			envPrefix: variant.envPrefix,
 			tracing: variant.tracing,
 			staticDotfiles: variant.staticDotfiles,
+			staticHeaders: variant.staticHeaders,
 			bodyLimits: variant.bodyLimits,
 			warmup: variant.warmup,
 			websocket: variant.handler
