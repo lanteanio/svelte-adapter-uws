@@ -39,7 +39,11 @@ async function fixture({ shape = 'auto', mode = 'legacy', startup = 'change', dr
 	const handler = shape === 'custom-outside' ? path.join(root, 'src', 'custom.js') : path.join(directory, shape.startsWith('custom') ? 'custom.js' : shape === 'directory' ? 'index.js' : 'hooks.ws.js');
 	const shared = path.join(root, 'src/shared.js');
 	const metrics = path.join(root, 'src/metrics.js');
-	const racedFile = startup.endsWith('-metrics') ? metrics : handler;
+	const dependency = startup.includes('-dependency');
+	const handlerDuringMetrics = startup.includes('-metrics-handler-change');
+	const unrelated = path.join(root, 'src/unrelated.js');
+	const racedFile = dependency ? shared : startup.includes('-metrics') ? metrics : handler;
+	const sharedSource = value => 'export const state = { id: crypto.randomUUID(), count: 0, revision: ' + value + ' };\n';
 	const metricsSource = value => 'export default { version: ' + value + ', id: crypto.randomUUID() };\n';
 	const source = value => `import { state } from '${['directory', 'custom'].includes(shape) ? '../' : './'}shared.js';
 export const id = crypto.randomUUID();
@@ -53,19 +57,26 @@ export function open(ws) { state.count++; ws.send(JSON.stringify({ version, id, 
 `;
 	await writeFile(path.join(root, 'package.json'), '{"type":"module"}\n');
 	await writeFile(path.join(root, 'index.html'), '<p>watcher</p>');
-	await writeFile(shared, 'export const state = { id: crypto.randomUUID(), count: 0 };\n');
+	await writeFile(shared, sharedSource(1));
+	await writeFile(unrelated, 'export const revision = 1;\n');
 	await writeFile(handler, source(1));
 	if (racedFile === metrics) await writeFile(metrics, metricsSource(1));
 	if (shape.startsWith('custom')) await writeFile(path.join(directory, 'index.js'), source(0));
 	let configurations = 0;
 	let broadcasts = 0;
 	let preloaded;
+	let observerServer;
+	let finishTransform, notifyHeld, notifySettled;
+	const transformReleased = new Promise(resolve => { finishTransform = resolve; });
+	const held = new Promise(resolve => { notifyHeld = resolve; });
+	const transformSettled = new Promise(resolve => { notifySettled = resolve; });
 	let delayedTransform = false;
 	let finishJoinedImport;
 	const joinedImport = new Promise(resolve => { finishJoinedImport = resolve; });
 	let finishUpdate;
 	const updateFinished = new Promise(resolve => { finishUpdate = resolve; });
 	let updates = 0;
+	let backendChanges = 0;
 	const notifications = [];
 	let readyMutation;
 	let resolveMutation;
@@ -82,19 +93,37 @@ export function open(ws) { state.count++; ws.send(JSON.stringify({ version, id, 
 		async transform(code, id) {
 			if (!startup.startsWith('during-import') || delayedTransform || viteFile(id) !== viteFile(racedFile)) return;
 			delayedTransform = true;
-			writeFileSync(racedFile, racedFile === metrics ? metricsSource(2) : source(2));
+			if ((dependency || handlerDuringMetrics) && startup.endsWith('-native')) {
+				if (!observerServer.watcher._readyEmitted) await once(observerServer.watcher, 'ready');
+				// Let the initial scan finish attaching native file subscriptions.
+				await delay(50);
+			}
+			const changed = handlerDuringMetrics ? handler : startup.endsWith('-unrelated') ? unrelated : racedFile;
+			writeFileSync(changed, changed === unrelated ? 'export const revision = 2;\n' : changed === shared ? sharedSource(2) : changed === metrics ? metricsSource(2) : source(2));
+			if ((dependency || handlerDuringMetrics) && !startup.endsWith('-native')) observerServer.watcher.emit('change', viteFile(changed));
 			let timer;
 			try {
 				const released = startup.startsWith('during-import-joined') ? Promise.all([updateFinished, joinedImport]) : updateFinished;
 				await Promise.race([released, new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('The update and joined import must arrive while the first transform is held')), 5000); })]);
 			} finally { clearTimeout(timer); }
+			notifyHeld();
+			if (startup.endsWith('-close') || startup.endsWith('-restart')) await transformReleased;
+			notifySettled();
 			if (startup.endsWith('-reject')) throw new Error('invalidated transform rejection');
 		},
 		resolveId(id) { if (shape.startsWith('custom') && viteFile(id) === viteFile(directory)) return viteFile(handler); },
 		api: { options: mode === 'runner' ? { paths: {}, adapter, alias } : { kit: { adapter, alias } } },
 		async configureServer(server) {
 			configurations++;
+			observerServer = server;
 			ownedServers.add(server);
+			if (handlerDuringMetrics && startup.endsWith('-native')) {
+				const emit = server.watcher._emit;
+				server.watcher._emit = function (event, file, ...args) {
+					if (event === 'change' && typeof file === 'string' && path.resolve(file) === handler) backendChanges++;
+					return emit.call(this, event, file, ...args);
+				};
+			}
 			const hot = server.environments?.ssr?.hot;
 			if (hot) {
 				const send = hot.send;
@@ -109,11 +138,17 @@ export function open(ws) { state.count++; ws.send(JSON.stringify({ version, id, 
 				let imports = 0;
 				runner.import = function (url) {
 					const result = importModule.call(this, url);
-					if (viteFile(url) === viteFile(racedFile) && ++imports === 2) finishJoinedImport();
+					if (viteFile(url) === viteFile(dependency ? handler : racedFile) && ++imports === 2) finishJoinedImport();
 					return result;
 				};
 			}
 			await beforePreload?.(server);
+			if (startup.endsWith('-unrelated')) {
+				await load(server, unrelated);
+				// This case emits one update explicitly. Keep the native backend
+				// from duplicating it while the handler transform is held.
+				server.watcher.unwatch(unrelated);
+			}
 			if (dropBackend) {
 				// Reproduce a lost backend notification without changing the user's
 				// watch policy. The adapter still receives real parent-directory events.
@@ -183,9 +218,10 @@ export function open(ws) { state.count++; ws.send(JSON.stringify({ version, id, 
 	const clients = [];
 	const origin = () => 'http://127.0.0.1:' + server.httpServer.address().port;
 	return {
-		server, handler, life, source, mutated,
+		server, handler, life, source, mutated, held, transformSettled, releaseTransform: () => finishTransform(),
 		get preloaded() { return preloaded; },
 		get updates() { return updates; },
+		get backendChanges() { return backendChanges; },
 		notifications,
 		get broadcasts() { return broadcasts; },
 		async httpMetrics() { return (await fetch(origin() + '/metrics')).json(); },
@@ -374,6 +410,59 @@ for (const mode of modes) describe('startup file reconciliation in ' + mode, { t
 			assert.deepEqual(current.state, await f.http());
 			assert.deepEqual(f.life.events.map(([kind, value]) => [kind, value]), [['init', 2]]);
 		} finally { await f.close(); }
+	});
+
+	if (mode === 'runner') for (const startup of ['during-import-dependency', 'during-import-joined-dependency-reject', 'during-import-dependency-native']) it('keeps the shared dependency current during its first transform: ' + startup, async () => {
+		const f = await fixture({ mode, startup, dropBackend: false });
+		try {
+			const current = await f.connect();
+			assert.equal(current.state.revision, 2);
+			assert.deepEqual(current.state, await f.http(), 'HTTP and WebSocket share the dependency namespace');
+			assert.deepEqual(f.life.events.map(([kind, value]) => [kind, value]), [['init', 1]]);
+		} finally { f.releaseTransform(); await f.close(); }
+	});
+
+	if (mode === 'runner') for (const startup of ['during-import-joined-metrics-handler-change', 'during-import-joined-metrics-handler-change-native']) it('keeps unchanged pending metrics in the handler graph: ' + startup, async () => {
+		const f = await fixture({ mode, startup, dropBackend: false });
+		try {
+			const current = await f.connect();
+			assert.equal(current.version, 2);
+			assert.equal(current.metrics.version, 1, 'Saving the handler does not change metrics source');
+			assert.deepEqual(current.metrics, await f.httpMetrics(), 'An invalidated pending metrics import cannot split the graph');
+			assert.deepEqual(current.state, await f.http());
+			if (startup.endsWith('-native')) await until(() => assert.ok(f.backendChanges > 0, 'The real watcher must observe the handler save'));
+			assert.deepEqual(f.life.events.map(([kind, value]) => [kind, value]), [['init', 2]]);
+		} finally { f.releaseTransform(); await f.close(); }
+	});
+
+	if (mode === 'runner') it('does not restart a pending handler for an unrelated dependency update', async () => {
+		const f = await fixture({ mode, startup: 'during-import-dependency-unrelated', dropBackend: false });
+		try {
+			const current = await f.connect();
+			assert.equal(current.state.revision, 1);
+			assert.deepEqual(current.state, await f.http());
+			assert.equal(f.broadcasts, 1);
+			assert.deepEqual(f.life.events.map(([kind, value]) => [kind, value]), [['init', 1]]);
+		} finally { f.releaseTransform(); await f.close(); }
+	});
+
+	if (mode === 'runner') for (const action of ['close', 'restart']) it('retires a pending dependency transform on server ' + action, async () => {
+		const f = await fixture({ mode, startup: 'during-import-dependency-' + action, dropBackend: false });
+		try {
+			await f.held;
+			const closed = once(f.server.httpServer, 'close');
+			const stopping = action === 'close' ? f.server.close() : f.server.restart();
+			await closed;
+			f.releaseTransform();
+			await Promise.all([stopping, f.transformSettled]);
+			if (action === 'close') assert.deepEqual(f.life.events, []);
+			else {
+				const current = await f.connect();
+				assert.equal(current.state.revision, 2);
+				assert.deepEqual(current.state, await f.http());
+				assert.deepEqual(f.life.events.map(([kind, value]) => [kind, value]), [['init', 1]]);
+			}
+		} finally { f.releaseTransform(); await f.close(); }
 	});
 
 	if (mode === 'runner') it('rejects a stale joined registry even when the handler namespace is fresh', async () => {

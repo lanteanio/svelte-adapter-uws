@@ -3138,12 +3138,15 @@ export default function uws(options = {}) {
 			return [];
 		}
 		if (type === 'update') {
-			// An edit can arrive while the first handler transform is pending,
-			// before Vite knows its propagation boundary. The update then emits
-			// no reload, and the pending transform can cache its earlier bytes.
-			// Reserve a fresh runner generation for this initial file change.
-			if (!state.active && ((state.path && samePath(file, state.path)) || (state.metrics && samePath(file, state.metrics)))) {
-				for (const entry of state.runnerLoads ?? []) if (entry.pending) entry.invalidated = true;
+			// A dependency can change before Vite knows the runner's propagation
+			// boundary. Only a related edit reserves a new generation, but the
+			// resulting invalidation clears every pending import's cache.
+			const pending = [...(state.runnerLoads ?? [])].filter(entry => entry.pending);
+			const affected = pending.some(entry =>
+				affectsLegacyHandler(state.server, { ...state, path: entry.id, metrics: null }, file));
+			const initial = !state.active && ((state.path && samePath(file, state.path)) || (state.metrics && samePath(file, state.metrics)));
+			if (affected || initial) {
+				for (const entry of pending) entry.invalidated = true;
 				environment.moduleGraph.invalidateAll();
 				environment.hot.send({ type: 'full-reload' });
 				return [];
@@ -5469,7 +5472,7 @@ export default function uws(options = {}) {
 				}
 				return;
 			}
-			if (this.environment.name !== 'ssr') return;
+			if (this.environment.name !== 'ssr' || environmentStates.get(this.environment) !== state) return;
 			return runnerHotUpdate(this.environment, state, type, file);
 		},
 		closeBundle() {
