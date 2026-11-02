@@ -696,6 +696,53 @@ A data-event frame is the one shape that flows in both directions: a
 client-originated frame of this shape is delivered to the server's application
 message handler.
 
+### 4.1 External-source delivery gaps
+
+An event named `__realtime.gap` without `type`, `seq` or `id` is reserved for a
+server-authored notice that an external change source may have missed events
+for the envelope's exact
+application topic. Its data is `{ "source": "<non-blank identifier>",
+"reason"?: "<string>" }`. `source` identifies the bridge or source, not a user;
+`reason` is optional diagnostic context. Additional data fields are ignored by
+a receiver that does not recognize them. The topic MUST NOT begin with `__`.
+The event carries none of `type`, `seq` or `id`. Its optional `j` is a finite number
+in `[0, 60000]` milliseconds, with the section 4 dispersal meaning.
+A receiver MUST validate this complete shape before treating the envelope as
+a notice. In particular, a frame carrying `type`, `seq` or `id` is application data,
+including a `game` fan-out with the same event name, and MUST NOT trigger this
+recovery behavior. A malformed unsequenced notice MUST be ignored.
+
+A trusted source SHOULD publish this notice after delivery is re-established
+following a reconnect or leadership change that may have lost events. It MUST
+publish separately to each affected application topic; a pattern is not a
+topic. The reference spelling is
+`platform.publish(topic, '__realtime.gap', { source, reason }, { seq: false })`,
+with an optional `jitterMs` in the options. This uses ordinary topic
+subscription and recipient authorization, fan-out and relay. It allocates no
+application sequence number and claims no replay offset. A refused publish
+does not establish that subscribers were notified: the producer SHOULD retry
+within its own bounded backoff policy while the source is available.
+
+A receiver that implements this notice MUST invalidate the affected view's
+saved resume offsets and obtain a fresh authoritative snapshot instead of
+trying to replay an unknown gap. It MAY stagger the reload using `j`. Notices
+received before that snapshot request starts MAY collapse into one request;
+a notice received after it starts requires a snapshot taken after the later
+notice. The notice is advisory, requires no capability token, and does not
+itself close the connection or modify the application state. A receiver that
+does not implement it MAY ignore the event; it gains no gap-recovery guarantee.
+
+The notice is ephemeral: it neither persists a source generation nor proves
+that a disconnected receiver's later resume is complete. An application that
+needs that guarantee MUST validate source generations or reload authoritative
+state when reconnecting.
+
+A client-originated `__realtime.gap` data-event is still an application message,
+never an instruction to publish or reload another connection's state. An
+application MUST authorize any client-triggered path that can cause the server
+to publish this notice. The notice neither authenticates its `source` string
+nor grants access to the replacement snapshot.
+
 ---
 
 ## 5. Capability negotiation

@@ -1367,6 +1367,7 @@ export async function createTestServer(options = {}) {
 				deliveryAuthorization.deferOperation(() => platform.publish(topic, event, data, captured));
 				return app.numSubscribers(topic) > 0;
 			}
+			const jitterOption = options != null ? options.jitterMs : undefined;
 			const operation = deliveryAuthorization.begin();
 			try {
 				// The seq VALUE first, so a refusal does not depend on whether a
@@ -1387,7 +1388,8 @@ export async function createTestServer(options = {}) {
 				}
 				const body = envelopeBody(topic, event, data);
 				const seq = stampSeq(options, topicSeqs, topic, seqBoundT);
-				const msg = completeSerializedEnvelope(body, seq);
+				const jitterMs = (typeof jitterOption === 'number' && jitterOption > 0) ? jitterOption : null;
+				const msg = completeSerializedEnvelope(body, seq, jitterMs);
 				chargeEgressT(topic, egressTenant, 1, recipients, chargeableBytes(msg, recipients));
 				// Relay the already-built envelope to other workers (sim), mirroring
 				// handler.js's `relayed = parentPort && options.relay !== false` gate.

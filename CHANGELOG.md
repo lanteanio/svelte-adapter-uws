@@ -83,6 +83,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The reserved __realtime.gap event tells subscribers of an application topic that an external change source may have missed deliveries. It carries a source identifier and optional reason, leaves application sequences untouched, and lets capable consumers invalidate resume offsets and reload authoritative state with the existing jitter window. PROTOCOL.md and protocol.schema.json define its payload, trust boundary and recovery semantics.
+
 - platform.processId is a random UUID string shared by every worker of a clustered process, worker respawns included, and different in every other process and after a restart; the primary mints it and hands it to each worker. Single-process production mints one per process, each createTestServer has its own, the cluster simulator gives every worker of its simulated process one id derived from the seed (respawns included, without drawing from the seeded uuid stream framework code uses), and the dev server has one. It is not a secret, so an external fan-out can stamp messages with it and drop the ones its own process published, leaving sibling workers to the built-in relay. PLATFORM_MEMBERS lists the new member.
 
 - platform.relayCoalesced(topic, event, data, coalesceKey?) hands one latest-value message to every other worker of the process over the cluster relay, in order with that worker's other single-publish relays on both the ring and postMessage lanes. Each receiving worker re-coalesces it with sendCoalesced onto its own subscribers of the topic under the key `topic + '\0' + (coalesceKey ?? '')`. Nothing is delivered on the calling worker; the value is unsequenced, serialized once by the call on a clustered runtime (a value with no JSON form throws TypeError), and the relay frame ceiling measures it together with its topic, event and key; a refusal is reported as cluster-relay.frame-refused with lane coalesced, a value on relay_frame_refused_total. Single-process, vite dev and createTestServer return false and send nothing; createTestServer relays it under the cluster simulator's relay hook. PLATFORM_MEMBERS lists the new member.
@@ -145,6 +147,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The hosted suite runs on every supported Node major: the `22.x`, `24.x` and `26.x` lines on Linux, and the `.nvmrc` baseline on Windows, each building its own fixture. `test/ci-workflows.test.js` takes the supported majors from the `engines` floor up to the newest one the accepted uWebSockets.js tree ships a Linux binary for, and fails when a Linux leg is missing or stops tracking patch updates. The baseline is Node 22.23.4, and the doctor accepts supported non-baseline majors without a version warning.
 
 ### Fixed
+
+- createTestServer preserves a publish's jitterMs window in the delivered envelope, matching production and Vite so clients can stagger their reactions during tests and simulations.
 
 - Windows worker startup no longer generates an unsupported file-descriptor limit report; concurrent report generation from worker threads can abort the process when metrics are enabled.
 

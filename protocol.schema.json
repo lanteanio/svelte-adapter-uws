@@ -335,7 +335,36 @@
         "j": { "type": "number" },
         "id": { "$ref": "#/$defs/ref" }
       },
-      "required": ["topic", "event"]
+      "required": ["topic", "event"],
+      "allOf": [{
+        "if": {
+          "properties": { "event": { "const": "__realtime.gap" } },
+          "required": ["event"],
+          "not": { "anyOf": [{ "required": ["type"] }, { "required": ["seq"] }, { "required": ["id"] }] }
+        },
+        "then": { "$ref": "#/$defs/source-gap-event" }
+      }]
+    },
+    "source-gap-event": {
+      "description": "Server-authored notice of a possible external-source delivery gap on one application topic (PROTOCOL.md section 4.1). Invalidate saved resume offsets and fetch authoritative state. Uses ordinary publish authorization and relay, without a capability token or application sequence number.",
+      "type": "object",
+      "properties": {
+        "topic": { "type": "string", "minLength": 1, "pattern": "^(?!__)" },
+        "event": { "const": "__realtime.gap" },
+        "data": {
+          "type": "object",
+          "properties": {
+            "source": { "type": "string", "pattern": "\\S" },
+            "reason": { "type": "string" }
+          },
+          "required": ["source"]
+        },
+        "type": false,
+        "seq": false,
+        "id": false,
+        "j": { "type": "number", "minimum": 0, "maximum": 60000 }
+      },
+      "required": ["topic", "event", "data"]
     }
   }
 }
