@@ -16,6 +16,8 @@ export default defineConfig({
 	},
 	test: {
 		pool: 'vmForks',
+		// Recycle VM workers before host-sized defaults exceed container heaps.
+		vmMemoryLimit: '512MB',
 		// Expose `global.gc` to every worker so the real-server leak harness runs
 		// instead of gating itself off. Nothing else supplied the flag, so its
 		// `uWS && gc` condition was never satisfiable and the non-deterministic
