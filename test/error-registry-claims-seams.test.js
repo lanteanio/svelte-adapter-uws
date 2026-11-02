@@ -275,10 +275,9 @@ describe('ADAPTER-ERR-TLS-PRIMARY-WATCH', () => {
 });
 
 describe('ADAPTER-ERR-TLS-WATCH-LOST and ADAPTER-ERR-TLS-PRIMARY-WATCH-LOST', () => {
-	// Both entries name two ways a started watch dies: the platform reports it
-	// as an error, or the watcher itself finds the certificate directory gone or
-	// replaced. Each producer is driven here through the watcher's injected
-	// seams, so the cause text cannot describe a path the code does not have.
+	// Both entries name three producers: a native error event, a target
+	// identity check, and a parent notification. Each is driven through the
+	// watcher seams so the cause describes paths the code actually has.
 	function timers() {
 		const pending = [];
 		return {
@@ -288,10 +287,11 @@ describe('ADAPTER-ERR-TLS-WATCH-LOST and ADAPTER-ERR-TLS-PRIMARY-WATCH-LOST', ()
 		};
 	}
 
-	function watcher(statFs) {
+	function watcher(statFs, paired = false) {
 		const t = timers();
-		let fsCallback = null;
+		let fsCallback = null, parentCallback = null;
 		const fake = { closed: 0, listeners: new Map(), close() { this.closed++; }, on(ev, fn) { this.listeners.set(ev, fn); } };
+		const parentFake = { closed: 0, listeners: new Map(), close() { this.closed++; }, on(ev, fn) { this.listeners.set(ev, fn); } };
 		const reported = [];
 		let reloads = 0;
 		const w = createCertWatcher({
@@ -299,24 +299,22 @@ describe('ADAPTER-ERR-TLS-WATCH-LOST and ADAPTER-ERR-TLS-PRIMARY-WATCH-LOST', ()
 			onChange: () => { reloads++; },
 			onError: (err) => reported.push(err),
 			watchFs: (_dir, _opts, cb) => { fsCallback = cb; return fake; },
+			watchParentFs: paired ? (_dir, _opts, cb) => { parentCallback = cb; return parentFake; } : undefined,
 			statFs,
 			setTimer: t.setTimer, clearTimer: t.clearTimer
 		});
 		w.start();
-		return { fake, reported, event: (type, name) => fsCallback(type, name), reloads: () => reloads, fire: t.fire };
+		return { fake, parentFake, reported, event: (type, name) => fsCallback(type, name), parentEvent: (type, name) => parentCallback(type, name), reloads: () => reloads, fire: t.fire };
 	}
 
 	for (const id of [ADAPTER_ERROR_IDS.TLS_WATCH_LOST, ADAPTER_ERROR_IDS.TLS_PRIMARY_WATCH_LOST]) {
-		it(`${id}: the cause names both producers and the code has both`, () => {
+		it(`${id}: the cause names all three producers and the code has each`, () => {
 			const entry = entryFor(id);
 			expect(entry.cause).toMatch(/error event/);
 			expect(entry.cause).toMatch(/removed or replaced/);
 			expect(entry.cause).toMatch(/identity/);
-			// A move is silent on Windows, so the cause may only claim it where
-			// the platform announces it; an unqualified 'moved' is a claim no
-			// measurement supports.
-			expect(entry.cause).not.toMatch(/removed, moved or replaced/);
-			expect(entry.cause).toMatch(/Windows delivers nothing for a move/);
+			expect(entry.cause).toMatch(/target notification/);
+			expect(entry.cause).toMatch(/parent notification.*movement/);
 
 			// Producer one: the platform's own error event.
 			const byError = watcher(() => ({ dev: 1n, ino: 5n }));
@@ -335,6 +333,28 @@ describe('ADAPTER-ERR-TLS-WATCH-LOST and ADAPTER-ERR-TLS-PRIMARY-WATCH-LOST', ()
 			expect(byIdentity.reported.length).toBe(1);
 			expect(byIdentity.reported[0].code).toBe('ENOENT');
 			expect(byIdentity.fake.closed).toBe(1);
+
+			// Producer three: moving the directory makes its old path disappear,
+			// but only the parent reports it. Neither the target callback nor an
+			// error listener runs on this path.
+			let moved = false;
+			const byParent = watcher(() => {
+				if (moved) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+				return { dev: 1n, ino: 5n };
+			}, true);
+			moved = true;
+			byParent.parentEvent('rename', 'certs');
+			expect(byParent.reported.length).toBe(1);
+			expect(byParent.reported[0].code).toBe('ENOENT');
+			expect(byParent.fake.closed).toBe(1);
+			expect(byParent.parentFake.closed).toBe(1);
+			byParent.fire();
+			expect(byParent.reloads()).toBe(0);
+			byParent.parentEvent('rename', 'certs');
+			byParent.event('rename', 'certs');
+			byParent.fire();
+			expect(byParent.reported.length).toBe(1);
+			expect(byParent.reloads()).toBe(0);
 		});
 
 		it(`${id}: the consequence's one final read of a replaced directory is real, and a removed one gets none`, () => {
