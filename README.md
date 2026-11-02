@@ -415,6 +415,9 @@ adapter({
   // Precompress static assets with brotli and gzip
   precompress: true, // default: true
 
+  // Security headers for static and prerendered files
+  staticHeaders: { 'x-robots-tag': 'noindex, nofollow, noimageindex' },
+
   // Prefix for environment variables (e.g. 'MY_APP_' -> MY_APP_PORT)
   envPrefix: '', // default: ''
 
@@ -581,6 +584,36 @@ Two policy notes:
 - **`topicSeqs` is warn-only.** The seq registry cannot evict entries - the resume protocol depends on each topic's monotonic counter persisting for the process lifetime, and dropping a row would corrupt any reconnecting client trying to resume that topic. The cap fires a single structured `console.warn` with the topN recent publishers when the threshold is first crossed; ops sees the leak shape and can reduce topic cardinality (or opt out with `{ seq: false }` per publish) before OOM.
 
 ### Static file behavior
+
+#### Security headers on static assets (`staticHeaders`)
+
+**Important:** Headers set in SvelteKit's `handle` hook reach SSR responses only.
+Static assets and prerendered pages are served before `handle` runs. Configure
+`staticHeaders` to attach application headers to those responses, including
+`304 Not Modified` replies:
+
+```js
+adapter({
+  staticHeaders: {
+    'x-robots-tag': 'noindex, nofollow, noimageindex',
+    'strict-transport-security': 'max-age=63072000; includeSubDomains',
+    'content-security-policy': "default-src 'self'",
+    'x-frame-options': 'DENY',
+    'referrer-policy': 'strict-origin-when-cross-origin',
+    'permissions-policy': 'camera=(), microphone=()'
+  }
+})
+```
+
+Keys are case-insensitive and values must be strings. Invalid HTTP field names
+and values carrying control characters fail the build before output is written.
+Transfer, range and caching fields remain managed by the adapter: `content-type`,
+`content-encoding`, `content-range`, `content-length`, `date`, `etag`,
+`last-modified`, `cache-control`, `vary` and `accept-ranges` cannot be
+replaced; supplying one logs a build warning and ignores that override. Other
+headers, including the default `x-content-type-options`, may be replaced.
+Headers are merged once while indexing each file. Keep SSR response headers in
+`handle` as well when the same policy must cover every application response.
 
 All static assets (from the `client/` and `prerendered/` output directories) are loaded once at startup and served directly from RAM. Each response automatically includes:
 

@@ -1,6 +1,10 @@
 import { test, expect } from '@playwright/test';
 import http from 'node:http';
 import net from 'node:net';
+import { brotliDecompressSync, gunzipSync } from 'node:zlib';
+import { readdirSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import WebSocket from 'ws';
 import { startBrowserCoverage, stopBrowserCoverage } from './browser-coverage.js';
 import { PROD_PORT } from './ports.js';
@@ -885,5 +889,89 @@ test.describe('browser client.js (production)', () => {
 		expect(parsed.data.from).toBe('node');
 
 		sender.close();
+	});
+});
+
+
+test.describe('configured static response headers', () => {
+	const expected = {
+		['__proto__']: 'kept',
+		'x-robots-tag': 'noindex, nofollow, noimageindex',
+		'strict-transport-security': 'max-age=63072000; includeSubDomains',
+		'content-security-policy': "default-src 'self'",
+		'x-frame-options': 'DENY',
+		'referrer-policy': 'strict-origin-when-cross-origin',
+		'permissions-policy': 'camera=(), microphone=()'
+	};
+	async function check(response) {
+		const headers = await response.headersArray();
+		for (const [name, value] of Object.entries(expected)) {
+			expect(headers.filter(header => header.name.toLowerCase() === name).map(header => header.value), name).toEqual([value]);
+		}
+	}
+	for (const url of ['/header-policy.txt', '/header-policy']) {
+		test('keeps headers on GET, HEAD and revalidation for ' + url, async ({ request }) => {
+			const first = await request.get(url, { headers: { 'accept-encoding': 'identity' } });
+			expect(first.status()).toBe(200);
+			await check(first);
+			const etag = first.headers().etag;
+			expect(etag).toBeTruthy();
+			const head = await request.head(url, { headers: { 'accept-encoding': 'identity' } });
+			expect(head.status()).toBe(200);
+			await check(head);
+			expect((await head.body()).length).toBe(0);
+			const cached = await request.get(url, { headers: { 'if-none-match': etag, 'accept-encoding': 'identity' } });
+			expect(cached.status()).toBe(304);
+			await check(cached);
+			expect(cached.headers().etag).toBe(etag);
+			expect(cached.headers().vary).toBe('Accept-Encoding');
+			expect(cached.headers()['cache-control']).toBe(first.headers()['cache-control']);
+			expect(cached.headers()['content-length']).toBeUndefined();
+			expect(cached.headers()['content-encoding']).toBeUndefined();
+			expect((await cached.body()).length).toBe(0);
+		});
+	}
+	for (const coding of ['br', 'gzip']) test('keeps headers on a ' + coding + ' response', async () => {
+		const response = await new Promise((resolve, reject) => {
+			const request = http.get(BASE_URL + '/header-policy.txt', { headers: { 'accept-encoding': coding } }, res => {
+				const parts = [];
+				res.on('data', part => parts.push(part));
+				res.on('error', reject);
+				res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, raw: res.rawHeaders, body: Buffer.concat(parts) }));
+			});
+			request.setTimeout(5000, () => request.destroy(new Error('Static response deadline')));
+			request.on('error', reject);
+		});
+		expect(response.status).toBe(200);
+		expect(response.headers['content-encoding']).toBe(coding);
+		for (const [name, value] of Object.entries(expected)) {
+			const values = [];
+			for (let i = 0; i < response.raw.length; i += 2) if (response.raw[i].toLowerCase() === name) values.push(response.raw[i + 1]);
+			expect(values, name).toEqual([value]);
+		}
+		const body = coding === 'br' ? brotliDecompressSync(response.body) : gunzipSync(response.body);
+		expect(body.toString()).toBe('Static header policy fixture.\n'.repeat(256));
+	});
+	test('keeps headers on a byte range', async ({ request }) => {
+		const response = await request.get('/header-policy.txt', { headers: { range: 'bytes=0-5', 'accept-encoding': 'identity' } });
+		expect(response.status()).toBe(206);
+		await check(response);
+		expect(await response.text()).toBe('Static');
+	});
+	test('keeps headers on an immutable generated asset', async ({ request }) => {
+		const client = fileURLToPath(new URL('../fixture/build/client/', import.meta.url));
+		const find = dir => {
+			for (const entry of readdirSync(dir, { withFileTypes: true })) {
+				const file = path.join(dir, entry.name);
+				if (entry.isDirectory()) { const result = find(file); if (result) return result; }
+				else if (entry.name.endsWith('.js')) return file;
+			}
+		};
+		const file = find(path.join(client, '_app', 'immutable'));
+		expect(file).toBeTruthy();
+		const response = await request.get('/' + path.relative(client, file).replaceAll(path.sep, '/'));
+		expect(response.status()).toBe(200);
+		expect(response.headers()['cache-control']).toContain('immutable');
+		await check(response);
 	});
 });

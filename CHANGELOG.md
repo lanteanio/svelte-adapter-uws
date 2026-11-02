@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `staticHeaders` attaches application headers to static assets and prerendered pages, including conditional 304 replies. Header names and values are validated before the build writes output; reserved transfer and caching fields remain managed by the adapter.
+
 ## [0.5.12] - 2026-10-23
 
 ### Fixed

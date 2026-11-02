@@ -13,10 +13,12 @@ import { env } from 'ENV';
 import { server } from './_init.js';
 import { wsModule } from './ws-handler-bridge.js';
 import { parseCookies, createCookies } from './cookies.js';
+import { mergeStaticHeaders, revalidationHeaders } from './static-headers.js';
 import { mimeLookup, parse_as_bytes, parse_origin, writeChunkWithBackpressure, responseChunkBytes, readReady, isDedupBufferable, declaresBodyPastCap, readBodyUpTo, drainCoalesced, computePressureReason, computeTopPublishers, nextTopicSeq, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, esc, isValidWireTopic, createScopedTopic, isOriginAllowed, isAuthOriginAccepted, describeUnsafeSameOriginConfig, originFromHeaders, OriginHeaderError, refusedHeaderSetting, createUpgradeAdmission, resolveRequestId, assert, readAssertionCounts, WS_SUBSCRIPTIONS, WS_COALESCED, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_STATS, WS_PLATFORM, WS_REQUEST_ID_KEY, WS_CAPS, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, TOPIC_SEQS_WARN_THRESHOLD, PUBLISH_WARN_DEDUP_MAX, runHook, runUnsubscribeHook } from './utils.js';
 
 /* global ENV_PREFIX */
 /* global PRECOMPRESS */
+/* global STATIC_HEADERS */
 /* global WS_ENABLED */
 /* global WS_PATH */
 /* global WS_OPTIONS */
@@ -218,6 +220,7 @@ function envelopePrefix(topic, event) {
  *   contentType: string,
  *   etag: string,
  *   headers: [string, string][],
+ *   revalidationHeaders: [string, string][],
  *   brBuffer?: Buffer,
  *   gzBuffer?: Buffer
  * }} StaticEntry
@@ -280,8 +283,9 @@ function walk(dir, fn, prefix = '') {
  * @param {string} dir
  * @param {string} urlPrefix
  * @param {boolean} immutable
+ * @param {Record<string,string>|null} [staticHeaders]
  */
-function cacheDir(dir, urlPrefix, immutable) {
+function cacheDir(dir, urlPrefix, immutable, staticHeaders = null) {
 	walk(dir, (relPath, absPath) => {
 		if (relPath.endsWith('.br') || relPath.endsWith('.gz')) return;
 
@@ -313,7 +317,8 @@ function cacheDir(dir, urlPrefix, immutable) {
 		}
 
 		/** @type {StaticEntry} */
-		const entry = { buffer, contentType, etag, headers };
+		const merged = mergeStaticHeaders(headers, staticHeaders);
+		const entry = { buffer, contentType, etag, headers: merged, revalidationHeaders: revalidationHeaders(merged) };
 
 		if (PRECOMPRESS) {
 			const brPath = absPath + '.br';
@@ -368,8 +373,8 @@ const clientDir = path.join(__dirname, 'client');
 const prerenderedDir = path.join(__dirname, 'prerendered');
 
 const _t_static = performance.now();
-cacheDir(path.join(clientDir, base), base, true);
-cacheDir(path.join(prerenderedDir, base), base, false);
+cacheDir(path.join(clientDir, base), base, true, STATIC_HEADERS);
+cacheDir(path.join(prerenderedDir, base), base, false, STATIC_HEADERS);
 console.log(`Static files indexed in ${(performance.now() - _t_static).toFixed(1)}ms (${staticCache.size} entries)`);
 
 // - TLS config (must be before origin warning) ------------------------------
@@ -2033,7 +2038,12 @@ function parseRange(header, fileSize) {
 function serveStatic(res, entry, acceptEncoding, ifNoneMatch, headOnly = false, rangeHeader = '', ifRangeHeader = '') {
 	if (entry.etag && ifNoneMatch === entry.etag) {
 		res.cork(() => {
-			res.writeStatus('304 Not Modified').end();
+			res.writeStatus('304 Not Modified');
+			res.writeHeader('date', cachedDateHeader);
+			for (let i = 0; i < entry.revalidationHeaders.length; i++) {
+				res.writeHeader(entry.revalidationHeaders[i][0], entry.revalidationHeaders[i][1]);
+			}
+			res.endWithoutBody();
 		});
 		return;
 	}

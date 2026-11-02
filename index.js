@@ -2,6 +2,7 @@ import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
+import { normalizeStaticHeaders } from './files/static-headers.js';
 import { rollup } from 'rollup';
 import { nodeResolve } from '@rollup/plugin-node-resolve';
 import commonjs from '@rollup/plugin-commonjs';
@@ -57,6 +58,7 @@ function detectSetCookieOnUpgrade(source) {
 /** @type {import('./index.js').default} */
 export default function (opts = {}) {
 	const { out = 'build', precompress = true, envPrefix = '', healthCheckPath = '/healthz' } = opts;
+	const staticHeadersResult = normalizeStaticHeaders(opts.staticHeaders);
 
 	// Normalize websocket config: true -> {}, false/undefined -> null
 	const websocket =
@@ -430,6 +432,14 @@ export default function (opts = {}) {
 				}
 			}
 
+			if (staticHeadersResult.dropped.length) {
+				builder.log.warn(
+					'[adapter-uws] staticHeaders ignored: ' + staticHeadersResult.dropped.join(', ') + '. ' +
+					'These transfer/caching/range headers are managed by the static file handler and cannot be overridden. ' +
+					'Every other header is applied when its name is an RFC 9110 token and its value carries no control character.'
+				);
+			}
+
 			builder.copy(files, out, {
 				replace: {
 					ENV: './env.js',
@@ -440,6 +450,7 @@ export default function (opts = {}) {
 					WS_HANDLER: './server/ws-handler.js',
 					ENV_PREFIX: JSON.stringify(envPrefix),
 					PRECOMPRESS: JSON.stringify(precompress),
+					STATIC_HEADERS: `JSON.parse(${JSON.stringify(JSON.stringify(staticHeadersResult.headers)).replace(/\//g, '\\u002f')})`,
 					WS_ENABLED: JSON.stringify(!!websocket),
 					WS_PATH: JSON.stringify(wsPath),
 					WS_OPTIONS: JSON.stringify(wsOpts),
