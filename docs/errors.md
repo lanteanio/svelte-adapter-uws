@@ -2,9 +2,9 @@
 
 Search this page with the exact stable ID, code, event, or beginning of the message you saw.
 Every failure emitted as a diagnostic event is indexed below with its cause, what it means
-for traffic, whether anything recovers on its own, and what to do next: 49 entries
-against the 55 distinct diagnostic events emitted from the scanned sources, plus
-39 entries indexing consequential plain console lines that never enter the diagnostic
+for traffic, whether anything recovers on its own, and what to do next: 50 entries
+against the 56 distinct diagnostic events emitted from the scanned sources, plus
+38 entries indexing consequential plain console lines that never enter the diagnostic
 pipeline - each such line is printed through the registry and carries its stable ID tag, so
 the emitted text cannot drift from the prefix indexed here. The remaining emitted events are
 informational, listed under [coverage](#emitted-diagnostic-event-coverage) with no recovery guidance
@@ -98,7 +98,7 @@ generate and ship their own runtime-owned references on the same release channel
 | [ADAPTER-ERR-DRAIN-HOOK](#adapter-err-drain-hook) | `ws.drain-hook.threw` | `[ws] the drain hook threw` |
 | [ADAPTER-ERR-CLOSE-HOOK](#adapter-err-close-hook) | `ws.close-hook.threw` | `[ws] the close hook threw` |
 | [ADAPTER-ERR-COALESCED-UNSERIALIZABLE](#adapter-err-coalesced-unserializable) | `ws.send-coalesced.unserializable` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.websocket event=ws.send-coalesced.unserializable severity=error] A queued sendCoalesced value could not be sent and was dropped.` |
-| [ADAPTER-ERR-RECOVER-HOOK](#adapter-err-recover-hook) | `ws.recover-hook.threw` | `[ws] the recover-on-subscribe hook threw` |
+| [ADAPTER-ERR-RECOVER-HOOK](#adapter-err-recover-hook) | `ws.recover-hook.threw` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.resume event=ws.recover-hook.threw severity=error] The recover-on-subscribe hook threw; live subscription continues without replay.` |
 | [ADAPTER-ERR-METRICS-MODULE-SHAPE](#adapter-err-metrics-module-shape) | `ws.metrics.module-shape` | ``[ws] the metrics module must export a registry object as `default`, `metrics` or `registry`; got `` |
 | [ADAPTER-ERR-METRICS-INSTRUMENT](#adapter-err-metrics-instrument) | `ws.metrics.instrument-threw` | `[ws] a metrics instrument threw; further errors from it are suppressed` |
 | [ADAPTER-ERR-POSTURE-EXPORT-DISABLED](#adapter-err-posture-export-disabled) | `ws.posture-export.disabled` | `[ws] posture export disabled: ` |
@@ -117,8 +117,8 @@ generate and ship their own runtime-owned references on the same release channel
 ## Emitted diagnostic event coverage
 
 This inventory is derived at generation time by scanning `src/runtime/`, `src/observability.js`,
-and `src/vite.js` for emitted diagnostic events; the runtime emits 55 distinct events.
-The 49 indexed above carry stable IDs and full operator guidance; the remaining 6
+and `src/vite.js` for emitted diagnostic events; the runtime emits 56 distinct events.
+The 50 indexed above carry stable IDs and full operator guidance; the remaining 6
 are informational. That split is enforced by severity rather than by a list: an emitted event
 is exempt from the indexed reference only while every severity it is emitted at is
 informational, so promoting one to a warning or an error fails generation until it is indexed.
@@ -174,6 +174,7 @@ Indexed events:
 - `tls.watch-failed` - [ADAPTER-ERR-TLS-WATCH](#adapter-err-tls-watch)
 - `tls.watch-lost` - [ADAPTER-ERR-TLS-WATCH-LOST](#adapter-err-tls-watch-lost)
 - `ws.send-coalesced.unserializable` - [ADAPTER-ERR-COALESCED-UNSERIALIZABLE](#adapter-err-coalesced-unserializable)
+- `ws.recover-hook.threw` - [ADAPTER-ERR-RECOVER-HOOK](#adapter-err-recover-hook)
 
 Indexed console lines (no diagnostic event; the searchable key is the printed prefix and
 the stable ID tag on the line):
@@ -202,7 +203,6 @@ the stable ID tag on the line):
 - `[ws] the open hook threw` - [ADAPTER-ERR-OPEN-HOOK](#adapter-err-open-hook)
 - `[ws] the drain hook threw` - [ADAPTER-ERR-DRAIN-HOOK](#adapter-err-drain-hook)
 - `[ws] the close hook threw` - [ADAPTER-ERR-CLOSE-HOOK](#adapter-err-close-hook)
-- `[ws] the recover-on-subscribe hook threw` - [ADAPTER-ERR-RECOVER-HOOK](#adapter-err-recover-hook)
 - ``[ws] the metrics module must export a registry object as `default`, `metrics` or `registry`; got `` - [ADAPTER-ERR-METRICS-MODULE-SHAPE](#adapter-err-metrics-module-shape)
 - `[ws] a metrics instrument threw; further errors from it are suppressed` - [ADAPTER-ERR-METRICS-INSTRUMENT](#adapter-err-metrics-instrument)
 - `[ws] posture export disabled: ` - [ADAPTER-ERR-POSTURE-EXPORT-DISABLED](#adapter-err-posture-export-disabled)
@@ -1125,13 +1125,13 @@ searchable log prefix is:
 ## `ADAPTER-ERR-RECOVER-HOOK`
 
 - **Code/event:** `ws.recover-hook.threw`
-- **Message prefix:** `[ws] the recover-on-subscribe hook threw`
+- **Message prefix:** `[lantean/diagnostic source=svelte-adapter-uws component=runtime.resume event=ws.recover-hook.threw severity=error] The recover-on-subscribe hook threw; live subscription continues without replay.`
 - **Cause:** The `resume` hook threw on the RECOVER-ON-SUBSCRIBE path - a client subscribing to a topic the server was asked to backfill - so the backlog that subscription should have replayed could not be produced. The same hook failing on a client resume frame is ADAPTER-ERR-RESUME-HOOK instead.
 - **Consequence:** The subscription itself still completes: the client is subscribed and receives live frames from that moment on, but the events it missed before subscribing are not delivered and no gap is reported to it. It looks like a working subscription with a hole at the start.
 - **Automatic recovery:** None. Live delivery continues; the missed range is not retried.
-- **Next action:** Fix the hook or make it fail closed for the topics it cannot serve. A hook that throws for a topic it does not own should return an empty result for it instead.
+- **Next action:** Fix the hook or make it fail closed for the topics it cannot serve. A hook that throws for a topic it does not own should return an empty result for it instead. Register setOperationalEventSink from svelte-adapter-uws/observability to handle ws.recover-hook.threw. Attributes contain the stable errorId and a bounded error projection with name, code and message only; stack and arbitrary thrown-object properties are omitted. Error text remains application-provided and may contain private data, so redact it in the sink as required. Without a custom sink the record goes to console.
 - **Runtime help:** `docs/errors.md#adapter-err-recover-hook`
-- **Runtime sources:** [src/runtime/handler.js](../src/runtime/handler.js), [src/vite.js](../src/vite.js), [src/testing.js](../src/testing.js)
+- **Runtime sources:** [src/runtime/utils/recover-hook-diagnostic.js](../src/runtime/utils/recover-hook-diagnostic.js), [src/runtime/handler.js](../src/runtime/handler.js), [src/vite.js](../src/vite.js), [src/testing.js](../src/testing.js)
 
 <a id="adapter-err-metrics-module-shape"></a>
 ## `ADAPTER-ERR-METRICS-MODULE-SHAPE`

@@ -163,53 +163,34 @@ describeUWS('ADAPTER-ERR-UPGRADE-HOOK', () => {
 
 describeUWS('ADAPTER-ERR-RECOVER-HOOK', () => {
 	afterEach(async () => {
+		disposeSink?.(); disposeSink = null;
 		vi.restoreAllMocks();
-		await server?.close();
-		server = null;
+		await server?.close(); server = null;
 	});
 
-	it('a throwing resume hook on recover-on-subscribe still completes the subscription, reports no gap, and prints the indexed line', async () => {
+	it.each(['subscribe', 'subscribe-batch'])('%s failures reach the operational sink while live subscription continues', async type => {
 		const { createTestServer } = await import('../src/testing.js');
-		const errorLines = [];
-		vi.spyOn(console, 'error').mockImplementation((...args) => { errorLines.push(args); });
-
-		server = await createTestServer({
-			handler: {
-				resume() { throw new Error('backfill source down'); }
-			}
-		});
-
+		const events = [];
+		disposeSink = setOperationalEventSink(record => events.push(record));
+		const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+		const failure = Object.assign(new Error('backfill source down'), { stack: 'private-recover-stack', detail: 'private-recover-driver' });
+		server = await createTestServer({ handler: { resume() { throw failure; } } });
 		const client = await connectAndCapture(server.wsUrl);
-		await client.waitFor((f) => f.parsed?.type === 'welcome');
-		client.ws.send(JSON.stringify({ type: 'subscribe', topic: 'room:1', ref: 7, recover: { offset: 3 } }));
-
-		// The entry's consequence: the subscription itself still completes.
-		const ack = await client.waitFor((f) => f.parsed?.type === 'subscribed' && f.parsed?.topic === 'room:1');
-		expect(ack.parsed.ref).toBe(7);
-
-		// The console line is the registry's own composition, byte for byte,
-		// with the hook's original throw attached as the second argument.
-		const expected = adapterConsoleLine(ADAPTER_ERROR_IDS.RECOVER_HOOK);
-		const line = errorLines.find((args) => args[0] === expected);
-		expect(line, `expected console.error line ${JSON.stringify(expected)}`).toBeTruthy();
-		expect(line[1]).toBeInstanceOf(Error);
-		expect(line[1].message).toBe('backfill source down');
-
-		// Live delivery continues from the moment of subscription.
-		server.platform.publish('room:1', 'tick', { n: 1 });
-		const live = await client.waitFor((f) => f.parsed?.event === 'tick');
-		expect(live.parsed.data).toEqual({ n: 1 });
-
-		// And no gap is reported to the client: the replay channel's
-		// truncation signal is the only wire shape a gap report has, and no
-		// replay-channel frame arrived at all.
-		const replayFrames = client.frames.filter((f) =>
-			typeof f.parsed?.topic === 'string' && f.parsed.topic.startsWith('__replay:')
-		);
-		expect(replayFrames).toEqual([]);
-		expect(client.frames.some((f) => f.parsed?.event === 'truncated')).toBe(false);
-
-		client.ws.close();
+		try {
+			await client.waitFor(frame => frame.parsed?.type === 'welcome');
+			const topics = type === 'subscribe' ? ['room:1'] : ['room:1', 'room:2'];
+			client.ws.send(JSON.stringify({ type, ...(type === 'subscribe' ? { topic: topics[0] } : { topics }), ref: 7, recover: type === 'subscribe' ? { offset: 3 } : Object.fromEntries(topics.map(topic => [topic, { offset: 3 }])) }));
+			for (const topic of topics) await client.waitFor(frame => frame.parsed?.type === 'subscribed' && frame.parsed.ref === 7 && frame.parsed.topic === topic);
+			const failures = events.filter(record => record.event === 'ws.recover-hook.threw');
+			expect(failures).toHaveLength(1);
+			expect(failures[0]).toMatchObject({ component: 'runtime.resume', dataClass: 'pseudonymous', severity: 'error', attributes: { errorId: 'ADAPTER-ERR-RECOVER-HOOK', error: { name: 'Error', code: null, message: 'backfill source down' } } });
+			expect(JSON.stringify(failures)).not.toContain('private-recover');
+			expect(consoleError).not.toHaveBeenCalled();
+			server.platform.publish('room:1', 'tick', { n: 1 });
+			const live = await client.waitFor(frame => frame.parsed?.event === 'tick');
+			expect(live.parsed.data).toEqual({ n: 1 });
+			expect(client.frames.some(frame => frame.parsed?.topic?.startsWith('__replay:') || frame.parsed?.event === 'truncated')).toBe(false);
+		} finally { client.ws.terminate(); }
 	}, 30000);
 });
 

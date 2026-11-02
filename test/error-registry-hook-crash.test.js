@@ -138,6 +138,41 @@ describeUWS('the hook-failure entries against the built runtime', () => {
 		}
 	});
 
+	for (const type of ['subscribe', 'subscribe-batch']) for (const thrown of ['error', 'object', 'changing-null', 'changing-private', 'getter-throws', 'proxy-throws', 'coercion-throws']) it('RECOVER_HOOK: ' + type + ' routes a thrown ' + thrown + ' through the sink and keeps live delivery', async () => {
+		const events = [], redacted = [];
+		diagnostic.setOperationalEventSink(record => {
+			events.push(record);
+			redacted.push({ ...record, attributes: { ...record.attributes, error: { ...record.attributes.error, message: '[redacted]' } } });
+		});
+		const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+		const client = await connectRealClient(server.wsUrl);
+		const topic = 'recover-' + thrown + ':' + token;
+		const topics = type === 'subscribe' ? [topic] : [topic, 'recover-extra:' + token];
+		const recover = type === 'subscribe' ? { offset: 0 } : Object.fromEntries(topics.map(value => [value, { offset: 0 }]));
+		try {
+			client.send({ type, ...(type === 'subscribe' ? { topic } : { topics }), ref: 61, recover });
+			for (const value of topics) expect(await client.waitFor(frame => frame?.type === 'subscribed' && frame.ref === 61 && frame.topic === value, 3000)).toBeTruthy();
+			const failures = events.filter(record => record.event === 'ws.recover-hook.threw');
+			expect(failures).toHaveLength(1);
+			expect(failures[0]).toMatchObject({ source: 'svelte-adapter-uws', component: 'runtime.resume', severity: 'error', dataClass: 'pseudonymous', attributes: { errorId: 'ADAPTER-ERR-RECOVER-HOOK', error: { name: ['getter-throws', 'proxy-throws'].includes(thrown) ? 'Error' : 'RecoverFailure', code: ['getter-throws', 'proxy-throws', 'coercion-throws'].includes(thrown) ? null : 'BACKFILL_UNAVAILABLE' } } });
+			expect(Object.keys(failures[0].attributes).sort()).toEqual(['error', 'errorId']);
+			expect(Object.keys(failures[0].attributes.error).sort()).toEqual(['code', 'message', 'name']);
+			if (['getter-throws', 'proxy-throws', 'coercion-throws'].includes(thrown)) expect(failures[0].attributes.error.message).toBe('Uninspectable thrown value');
+			else expect(failures[0].attributes.error.message).toHaveLength(512);
+			expect(typeof failures[0].attributes.error.name).toBe('string');
+			expect(typeof failures[0].attributes.error.message).toBe('string');
+			expect(failures[0].attributes.error.name.length).toBeLessThanOrEqual(80);
+			expect(JSON.stringify(failures)).not.toContain('private-recover');
+			expect(JSON.stringify(failures)).not.toContain(token);
+			expect(redacted[0].attributes.error.message).toBe('[redacted]');
+			expect(consoleError).not.toHaveBeenCalled();
+			const nonce = randomUUID();
+			client.send({ type: 'recover-live', token, topic, nonce });
+			expect(await client.waitFor(frame => frame?.event === 'recover-live' && frame.data?.nonce === nonce, 3000)).toBeTruthy();
+			expect(client.frames.some(raw => { try { const frame = JSON.parse(raw); return frame.topic?.startsWith('__replay:') || frame.event === 'truncated'; } catch { return false; } })).toBe(false);
+		} finally { client.close(); }
+	});
+
 	it('SENDTO_ASYNC_FILTER: fail-closed counts and a once-per-worker warning', async () => {
 		const error = vi.spyOn(console, 'error');
 		const client = await connectRealClient(server.wsUrl);

@@ -61,6 +61,31 @@ export function close(ws, { platform }) {
 }
 
 export function resume(ws, { lastSeenSeqs, platform }) {
+	const recoverToken = process.env.HOOK_CRASH_DRILL_TOKEN;
+	const topics = Object.keys(lastSeenSeqs || {});
+	const mode = ['error', 'object', 'changing-null', 'changing-private', 'getter-throws', 'proxy-throws', 'coercion-throws'].find(value => recoverToken && topics.includes('recover-' + value + ':' + recoverToken));
+	if (mode) {
+		const failure = mode === 'error' ? new Error('recover-message-' + 'm'.repeat(600)) : { message: 'recover-message-' + 'm'.repeat(600) };
+		failure.name = 'RecoverFailure';
+		failure.code = 'BACKFILL_UNAVAILABLE';
+		failure.stack = 'private-recover-stack';
+		failure.driver = { detail: 'private-recover-driver' };
+		if (mode === 'changing-null' || mode === 'changing-private') {
+			let reads = 0;
+			Object.defineProperty(failure, 'name', { get() {
+				if (reads++ === 0) return 'RecoverFailure';
+				return mode === 'changing-null' ? null : { slice() { return { secret: 'private-recover-slice' }; } };
+			} });
+		}
+		if (mode === 'getter-throws') for (const key of ['name', 'code', 'message']) Object.defineProperty(failure, key, { get() { throw new Error('private-recover-getter'); } });
+		if (mode === 'proxy-throws') throw new Proxy(failure, { get() { throw new Error('private-recover-proxy'); } });
+		if (mode === 'coercion-throws') {
+			const hostile = { [Symbol.toPrimitive]() { throw new Error('private-recover-coercion'); } };
+			failure.code = hostile;
+			failure.message = hostile;
+		}
+		throw failure;
+	}
 	// The gap-fill request names its topics; one keyed on the drill token
 	// selects the throw, so an ordinary resume through this build replays.
 	if (
@@ -78,6 +103,10 @@ export function message(ws, { data, platform }) {
 	try {
 		msg = JSON.parse(Buffer.from(data).toString());
 	} catch {
+		return;
+	}
+	if (msg?.type === 'recover-live' && process.env.HOOK_CRASH_DRILL_TOKEN && msg.token === process.env.HOOK_CRASH_DRILL_TOKEN) {
+		platform.publish(msg.topic, 'recover-live', { nonce: msg.nonce });
 		return;
 	}
 	if (msg?.type === 'message-hook-failure' && process.env.HOOK_CRASH_DRILL_TOKEN && msg.token === process.env.HOOK_CRASH_DRILL_TOKEN) {

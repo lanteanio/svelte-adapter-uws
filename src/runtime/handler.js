@@ -1,3 +1,4 @@
+import { reportRecoverHookError } from './utils/recover-hook-diagnostic.js';
 import 'SHIMS';
 import { responseConnectionHeaders, responseContentLength, isResponseHopHeader, responseHeaderBytes } from './utils/response-headers.js';
 import { isSet } from 'node:util/types';
@@ -2713,7 +2714,7 @@ if (WS_ENABLED) {
 						_cap = beginResumeCapture([msg.topic], ws);
 						try {
 							_covered = await wsModule.resume(ws, { sessionId: ws.getUserData()[WS_SESSION_ID], lastSeenSeqs: { [msg.topic]: msg.recover.offset }, lastSeenEpochs: _rEpochs, platform: ws.getUserData()[WS_PLATFORM] });
-						} catch (err) { console.error(adapterConsoleLine(ADAPTER_ERROR_IDS.RECOVER_HOOK), err); }
+						} catch (err) { reportRecoverHookError(err); }
 						// Re-check after the await: a concurrent subscribe may have added
 						// it, so the client is already live and the buffered frames would
 						// be duplicates - discard them.
@@ -3044,7 +3045,7 @@ if (WS_ENABLED) {
 							_batchCap = beginResumeCapture(Object.keys(_recoverSeqs), ws);
 							try {
 								_batchCovered = await wsModule.resume(ws, { sessionId: ws.getUserData()[WS_SESSION_ID], lastSeenSeqs: _recoverSeqs, lastSeenEpochs: _recoverEpochs || undefined, platform: ws.getUserData()[WS_PLATFORM] });
-							} catch (err) { console.error(adapterConsoleLine(ADAPTER_ERROR_IDS.RECOVER_HOOK), err); }
+							} catch (err) { reportRecoverHookError(err); }
 						}
 					}
 					let subscribed = 0;
