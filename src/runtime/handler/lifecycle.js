@@ -3,7 +3,7 @@ import { reportShutdownHookError } from '../utils/hook-failure-diagnostic.js';
 /* global ENV_PREFIX */
 /* global WS_ENABLED */
 /* global WARMUP_PATHS */
-import uWS from 'uWebSockets.js';
+import uWS from 'svelte-adapter-uws/internal/native';
 import { workerData } from 'node:worker_threads';
 import { wsModule } from '../ws-handler-bridge.js';
 import { WS_CAPS, WS_SUBSCRIPTIONS, assert, fatal, mintTopicEpoch, wrapBatchEnvelope } from '../utils.js';

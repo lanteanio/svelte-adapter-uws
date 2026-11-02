@@ -12,9 +12,9 @@ import { fileURLToPath } from 'node:url';
 import { gt, inc, lt, prerelease, satisfies } from 'semver';
 import { describe, expect, it } from 'vitest';
 import { parseCompatibility, publishedAdapterReleases, qualificationFiles } from '../scripts/check-compatibility.js';
-import { isolatedEnv, moduleResolutionLeaks } from '../scripts/qualify-install-tuple.js';
+import { isolatedEnv, moduleResolutionLeaks, qualificationDependencies } from '../scripts/qualify-install-tuple.js';
 import { auditChildProcessClosure, auditChildProcesses } from './helpers/child-process-audit.js';
-import { TUPLE_FIELD_SINCE, fetchPackuments, ownTupleRecord, qualificationDir, qualificationReportErrors, resolveInstallTuple, trainHeadErrors, tupleGraphErrors, validateInstallTuple, validateInstallTupleAgainstRegistry } from '../scripts/install-tuple.js';
+import { TUPLE_FIELD_SINCE, bundlesNative, fetchPackuments, ownTupleRecord, qualificationDir, qualificationReportErrors, resolveInstallTuple, trainHeadErrors, tupleGraphErrors, validateInstallTuple, validateInstallTupleAgainstRegistry } from '../scripts/install-tuple.js';
 
 const read = (relative) => readFileSync(new URL('../' + relative, import.meta.url), 'utf8');
 const pkg = JSON.parse(read('package.json'));
@@ -266,6 +266,24 @@ describe('resolving the tuple for a dist-tag', () => {
 		});
 	});
 
+	it('derives bundled native transport from the selected manifest without changing its acquisition identity', () => {
+		const packuments = registry();
+		const selected = packuments['svelte-adapter-uws'].versions['1.0.0-next.2'];
+		selected.bundleDependencies = ['uWebSockets.js'];
+		const bundled = resolveInstallTuple('next', packuments);
+		expect(bundled.bundledNative).toBe(true);
+		expect(bundled.native).toBe(selected.optionalDependencies['uWebSockets.js']);
+		const tuple = { ...bundled, adapter: bundled.packages['svelte-adapter-uws'], siblings: {} };
+		expect(qualificationDependencies(tuple, '2.70.2')).not.toHaveProperty('uWebSockets.js');
+		delete selected.bundleDependencies;
+		const unbundled = resolveInstallTuple('next', packuments);
+		expect(unbundled).not.toHaveProperty('bundledNative');
+		expect(qualificationDependencies({ ...tuple, bundledNative: undefined }, '2.70.2')['uWebSockets.js']).toBe(unbundled.native);
+		for (const declaration of [true, ['uWebSockets.js']]) expect(bundlesNative({ bundleDependencies: declaration })).toBe(true);
+		expect(bundlesNative({ bundledDependencies: ['uWebSockets.js'] })).toBe(true);
+		expect(bundlesNative({ bundleDependencies: ['unrelated'] })).toBe(false);
+	});
+
 	it('walks back to the last complete tuple while a named sibling is unpublished', () => {
 		const packuments = registry();
 		delete packuments['svelte-realtime'].versions['1.0.0-next.2'];
@@ -400,6 +418,11 @@ describe('install reports for releases that declare their tuple', () => {
 		const tuple = tupleOf(version);
 		const dependencies = { ...base.dependencies, 'svelte-adapter-uws': version, ...tuple.siblings, 'uWebSockets.js': tuple.native, '@sveltejs/kit': kit };
 		const out = { ...structuredClone(base), platform, dependencies, resolved: { ...base.resolved, 'svelte-adapter-uws': version, ...tuple.siblings } };
+		if (tuple.bundledNative === true) {
+			delete dependencies['uWebSockets.js'];
+			out.nativeBundled = true; out.nativeLocation = 'node_modules/svelte-adapter-uws/node_modules/uWebSockets.js';
+			out.resolved['uWebSockets.js'] = tuple.native.match(/v(\d+\.\d+\.\d+)(?:\.tar\.gz)?$/)[1];
+		}
 		edit(out);
 		return JSON.stringify(out);
 	};
@@ -423,6 +446,17 @@ describe('install reports for releases that declare their tuple', () => {
 			readReport: (path) => (recordedVersions.includes(path.split('/')[2]) ? readReport(path) : files[path] ?? null)
 		});
 	};
+
+	it('refuses qualifications that install a separate native root dependency for a bundled release', () => {
+		const target = tupleOf(pkg.version);
+		const good = JSON.parse(report(pkg.version, 'linux-x64', pkg.installTuple.tested['@sveltejs/kit'][0]));
+		expect(target.bundledNative).toBe(true);
+		expect(qualificationReportErrors(good, target, 'report')).toEqual([]);
+		const extra = structuredClone(good); extra.dependencies['uWebSockets.js'] = target.native;
+		expect(qualificationReportErrors(extra, target, 'report')).toContain('report: bundled native must not be a root dependency');
+		const misplaced = structuredClone(good); misplaced.nativeLocation = 'node_modules/uWebSockets.js';
+		expect(qualificationReportErrors(misplaced, target, 'report')).toContain('report: native payload was not verified from the adapter bundle');
+	});
 
 	it('never require reports before a release that declares its tuple is published', () => {
 		expect(validateInstallTuple(pkg, withFolders({}, []))).toEqual([]);

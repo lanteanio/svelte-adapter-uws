@@ -3,7 +3,7 @@
 /* global WS_OPTIONS */
 /* global BODY_LIMIT_RULES */
 /* global ENV_PREFIX */
-import uWS from 'uWebSockets.js';
+import uWS from 'svelte-adapter-uws/internal/native';
 import { normalizeBodyLimits, requestBodyLimit } from '../utils/body-limits.js';
 import { X509Certificate } from 'node:crypto';
 import { readFileSync } from 'node:fs';

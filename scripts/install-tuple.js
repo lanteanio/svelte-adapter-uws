@@ -39,6 +39,12 @@ export const QUALIFIED_TUPLE_FILE = 'tuple.json';
  */
 export const WITHDRAWN_FILE = 'withdrawn.json';
 
+/** Whether the adapter manifest carries its native dependency inside its tarball. */
+export function bundlesNative(manifest) {
+	const bundled = manifest?.bundleDependencies ?? manifest?.bundledDependencies;
+	return bundled === true || (Array.isArray(bundled) && bundled.includes(NATIVE));
+}
+
 /** The repository-relative folder holding an exact version's qualification. */
 export function qualificationDir(version) {
 	if (typeof version !== 'string' || valid(version) !== version) throw new Error('not an exact ' + ADAPTER + ' version: ' + JSON.stringify(version));
@@ -337,6 +343,7 @@ export function ownTupleRecord(pkg) {
 		adapter: pkg.version,
 		siblings: pkg.installTuple?.siblings,
 		native: pkg.optionalDependencies?.[NATIVE],
+		...(bundlesNative(pkg) ? { bundledNative: true } : {}),
 		node: pkg.engines?.node,
 		requires: pkg.installTuple?.requires,
 		tested: pkg.installTuple?.tested,
@@ -365,7 +372,8 @@ function keySorted(value) {
 // Key order is not part of a tuple: the registry returns a manifest's keys in
 // another order than package.json holds them.
 function sameTuple(a, b) {
-	return QUALIFIED_TUPLE_KEYS.every((key) => JSON.stringify(keySorted(a?.[key])) === JSON.stringify(keySorted(b?.[key])));
+	return (a?.bundledNative === true) === (b?.bundledNative === true) &&
+		QUALIFIED_TUPLE_KEYS.every((key) => JSON.stringify(keySorted(a?.[key])) === JSON.stringify(keySorted(b?.[key])));
 }
 
 /**
@@ -415,7 +423,11 @@ function qualificationFolderErrors(pkg, context) {
 			continue;
 		}
 		const path = label + '/' + QUALIFIED_TUPLE_FILE;
-		if (!exactKeys(qualified, QUALIFIED_TUPLE_KEYS, path, errors)) continue;
+		if (!exactKeys(qualified, qualified?.bundledNative === undefined ? QUALIFIED_TUPLE_KEYS : [...QUALIFIED_TUPLE_KEYS, 'bundledNative'], path, errors)) continue;
+		if (qualified.bundledNative !== undefined && qualified.bundledNative !== true) {
+			errors.push(path + ': bundledNative must be true when present');
+			continue;
+		}
 		const before = errors.length;
 		validateQualifiedTuple(qualified, path, errors);
 		if (errors.length !== before) continue;
@@ -461,7 +473,8 @@ function validateQualifiedTuple(record, where, errors) {
 function validatePublishedRecord(record, index, seen, context) {
 	const errors = [];
 	const label = 'installTuple.published[' + index + ']';
-	if (!exactKeys(record, RECORD_KEYS, label, errors)) return errors;
+	if (!exactKeys(record, record?.bundledNative === undefined ? RECORD_KEYS : [...RECORD_KEYS, 'bundledNative'], label, errors)) return errors;
+	if (record.bundledNative !== undefined && record.bundledNative !== true) errors.push(label + ': bundledNative must be true when present');
 	if (!exact(record.adapter)) {
 		errors.push(label + ': adapter must be an exact version');
 		return errors;
@@ -528,7 +541,12 @@ export function qualificationReportErrors(report, record, label) {
 	for (const name of SIBLINGS) {
 		if (deps[name] !== record.siblings?.[name]) errors.push(label + ': installed ' + name + '@' + deps[name]);
 	}
-	if (deps[NATIVE] !== record.native) errors.push(label + ': installed native ' + deps[NATIVE]);
+	if (record.bundledNative === true) {
+		if (Object.hasOwn(deps, NATIVE)) errors.push(label + ': bundled native must not be a root dependency');
+		if (report.nativeBundled !== true || report.nativeLocation !== 'node_modules/' + ADAPTER + '/node_modules/' + NATIVE) errors.push(label + ': native payload was not verified from the adapter bundle');
+		const version = record.native?.match(/v(\d+\.\d+\.\d+)(?:\.tar\.gz)?$/)?.[1];
+		if (!version || report.resolved?.[NATIVE] !== version) errors.push(label + ': bundled native version differs');
+	} else if (deps[NATIVE] !== record.native) errors.push(label + ': installed native ' + deps[NATIVE]);
 	if (!PLATFORM_RE.test(report.platform ?? '')) errors.push(label + ': unknown platform');
 	if (report.strictPeerDeps !== true) errors.push(label + ': install did not use strict peers');
 	if (report.ok !== true || report.install?.status !== 0 || report.ls?.status !== 0 || (report.ls?.problems ?? []).length !== 0)
@@ -558,6 +576,7 @@ function unsupportedSchema(where, schemaVersion) {
 function tupleShapeError(tuple) {
 	const errors = [];
 	validateTupleBody(tuple, tuple.adapter, ADAPTER + '@' + tuple.adapter, errors);
+	if (tuple.bundledNative !== undefined && tuple.bundledNative !== true) errors.push('bundledNative must be true when present');
 	if (typeof tuple.native !== 'string' || !/^(?:github:uNetworking\/uWebSockets\.js#v\d+\.\d+\.\d+|https:\/\/github\.com\/uNetworking\/uWebSockets\.js\/archive\/refs\/tags\/v\d+\.\d+\.\d+\.tar\.gz)$/.test(tuple.native))
 		errors.push('no exact tagged native spec');
 	if (!range(tuple.node)) errors.push('no adapter Node engine range');
@@ -569,7 +588,7 @@ function tupleShapeError(tuple) {
  * published record for a version that predates the field. Throws for a
  * schemaVersion this resolver does not read.
  *
- * @returns {{ adapter: string, siblings: Record<string, string>, native: string, node: string, requires: Record<string, string>, tested: { '@sveltejs/kit': string[] }, preflight: string | null, source: 'release' | 'record' } | null}
+ * @returns {{ adapter: string, siblings: Record<string, string>, native: string, bundledNative?: true, node: string, requires: Record<string, string>, tested: { '@sveltejs/kit': string[] }, preflight: string | null, source: 'release' | 'record' } | null}
  */
 export function tupleForVersion(adapterPackument, version, records) {
 	const manifest = adapterPackument.versions?.[version];
@@ -581,6 +600,7 @@ export function tupleForVersion(adapterPackument, version, records) {
 			adapter: version,
 			siblings: own.siblings,
 			native: manifest.optionalDependencies?.[NATIVE],
+			...(bundlesNative(manifest) ? { bundledNative: true } : {}),
 			node: manifest.engines?.node,
 			requires: own.requires,
 			tested: own.tested,
@@ -590,7 +610,7 @@ export function tupleForVersion(adapterPackument, version, records) {
 	}
 	const record = records.get(version);
 	if (!record) return null;
-	return { adapter: version, siblings: record.siblings, native: record.native, node: record.node, requires: record.requires, tested: record.tested, preflight: record.preflight, source: 'record' };
+	return { adapter: version, siblings: record.siblings, native: record.native, ...(bundlesNative(manifest) ? { bundledNative: true } : {}), node: record.node, requires: record.requires, tested: record.tested, preflight: record.preflight, source: 'record' };
 }
 
 /** Every published record, newest declaration first wins. */
@@ -626,7 +646,7 @@ const deprecation = (manifest) => (typeof manifest?.deprecated === 'string' && m
  *
  * @param {'latest' | 'next'} channel
  * @param {Record<string, any>} packuments - registry packuments of the three packages
- * @returns {{ channel: string, packages: Record<string, string>, native: string, node: string, requires: Record<string, string>, tested: { '@sveltejs/kit': string[] }, preflight: string | null, source: 'release' | 'record', skipped: Array<{ version: string, reason: string }> }}
+ * @returns {{ channel: string, packages: Record<string, string>, native: string, bundledNative?: true, node: string, requires: Record<string, string>, tested: { '@sveltejs/kit': string[] }, preflight: string | null, source: 'release' | 'record', skipped: Array<{ version: string, reason: string }> }}
  */
 export function resolveInstallTuple(channel, packuments) {
 	if (!CHANNELS.includes(channel)) throw new TypeError('channel must be latest or next');
@@ -671,6 +691,7 @@ export function resolveInstallTuple(channel, packuments) {
 			channel,
 			packages: Object.fromEntries(members.map((member) => [member.name, member.version])),
 			native: tuple.native,
+			...(tuple.bundledNative === true ? { bundledNative: true } : {}),
 			node: tuple.node,
 			requires: tuple.requires,
 			tested: tuple.tested,
@@ -767,6 +788,7 @@ export function validateInstallTupleAgainstRegistry(pkg, packuments, readReport,
 		const where = 'installTuple.published ' + ADAPTER + '@' + record.adapter;
 		const adapterManifest = packuments[ADAPTER]?.versions?.[record.adapter];
 		if (!adapterManifest) { errors.push(where + ': not published'); continue; }
+		if (bundlesNative(adapterManifest) !== (record.bundledNative === true)) errors.push(where + ': bundledNative is not what that adapter declares');
 		if (adapterManifest.optionalDependencies?.[NATIVE] !== record.native) errors.push(where + ': native is not what that adapter declares');
 		if ((adapterManifest.engines?.node ?? '') !== record.node) errors.push(where + ': node is not that adapter\'s engines range');
 		if ((adapterManifest.bin?.[PREFLIGHT_BIN] ? PREFLIGHT_BIN : null) !== record.preflight) errors.push(where + ': preflight disagrees with the published bin');

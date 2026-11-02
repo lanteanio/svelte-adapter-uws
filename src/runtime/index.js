@@ -337,7 +337,7 @@ if (is_primary) {
 
 	let uWS, acceptorApp;
 	if (cluster_mode === 'acceptor') {
-		uWS = (await import('uWebSockets.js')).default;
+		uWS = (await import('svelte-adapter-uws/internal/native')).default;
 		acceptorApp = is_tls
 			? uWS.SSLApp(tlsOptions(ssl_cert, ssl_key, ssl_cipher_policy))
 			: uWS.App();

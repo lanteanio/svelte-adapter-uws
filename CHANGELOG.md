@@ -85,6 +85,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - **Requires:** No new dependency or option.
   - **Compatibility:** Well-formed Unicode topics up to 256 UTF-16 code units continue to work, and names prefixed by a registered derived or plugin-owned prefix (`__presence:`, `__cursor:`, `__group:`, or a prefix declared with `registerPluginOwnedPrefix`) apply the 256-code-unit cap to the base topic after the prefix; invalid names that previously joined raw transport or cohort topics now throw `TypeError` (or return `false` from `trackedSubscribe`).
   - **Detail:** [Security engineering detail](#security).
+
+- **Security: accepted native bytes reach fresh installs.** The adapter bundles its accepted JavaScript wrappers and native binaries, checks the exact publication archive, and verifies package-local files before loading them, so fresh installs use the accepted payload even when lifecycle scripts are disabled or an application installs a different addon.
+  - **Affects:** Fresh installs and generated native servers.
+  - **Action:** Reinstall the adapter package if native integrity verification refuses its payload.
+  - **Requires:** No new option or dependency.
+  - **Compatibility:** The accepted native version and binary hashes are unchanged; ABI and platform requirements still apply.
+  - **Detail:** [Security engineering detail](#security).
 <!-- consumer-release-summary:end -->
 
 ### Added
@@ -236,6 +243,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `parseCookies` in `src/runtime/cookies.js` now trims only ASCII spaces (`0x20`) and horizontal tabs (`0x09`), matching `cookie` 0.7.x and 2.x so non-ASCII whitespace such as `\u00a0` or `\u2000` cannot alias cookie names across upgrade, authenticate, and SvelteKit SSR routes (retaining RFC 6265 quote stripping matching `cookie` 0.7.2).
 
 - With `TRUSTED_PROXIES` configured, `X-Forwarded-For` chains shorter than `XFF_DEPTH` are now walked from right to left to return the first unlisted hop instead of falling back immediately to the proxy transport address; fallback to the effective transport address applies only when every entry present in a short chain is listed (or when no allowlist is configured).
+
+- **Accepted native bytes reach fresh installs.** The package bundles the accepted JavaScript wrappers and prebuilt native binaries, checks the exact publication archive against their digests, and loads only that verified package-local payload. Generated servers retain this boundary when the consumer installs another addon or disables lifecycle scripts.
 
 ## [0.6.0-next.97] - 2026-11-06
 

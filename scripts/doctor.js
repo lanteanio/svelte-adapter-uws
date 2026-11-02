@@ -39,6 +39,7 @@ import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { createServer } from 'node:net';
 import { requiredMode } from './require-uws.js';
+import { verifyNativeIntegrity } from '../src/native-integrity.js';
 import { uwsInstallSpec } from '../src/uws-load-hint.js';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -185,15 +186,17 @@ export function platformVerdict(platform, arch, libc) {
  * with zero assertions, so absence is a warning only while nobody is treating
  * the run as a gate - and a failure the moment somebody is.
  *
- * @param {{ version: string | null, error: string | null, pinned: string, required: boolean }} state
+ * @param {{ version: string | null, error: string | null, pinned: string, required: boolean, bundled?: boolean }} state
  * @returns {Verdict}
  */
-export function uwsVerdict({ version, error, pinned, required }) {
+export function uwsVerdict({ version, error, pinned, required, bundled = false }) {
 	if (version === null) {
 		return {
 			name: 'uWebSockets.js', status: required ? 'fail' : 'warn',
 			detail: `not loadable${error ? ` (${error})` : ''}`,
-			fix: `npm install ${pinned} - until then every real-runtime suite SKIPS and the run reports PASSED having proved nothing`
+			fix: bundled
+				? 'reinstall svelte-adapter-uws to restore its accepted native bundle, or run npm ci in its source checkout'
+				: `npm install ${pinned} - until then every real-runtime suite SKIPS and the run reports PASSED having proved nothing`
 		};
 	}
 	const want = (pinned.match(/v(\d+\.\d+\.\d+)(?:\.tar\.gz)?$/) || [])[1] || '';
@@ -273,13 +276,14 @@ async function main() {
 	let error = null;
 	try {
 		const req = createRequire(import.meta.url);
-		req('uWebSockets.js');
-		version = JSON.parse(readFileSync(join(dirname(req.resolve('uWebSockets.js')), 'package.json'), 'utf8')).version;
+		const verified = verifyNativeIntegrity();
+		req(verified.entry);
+		version = verified.version;
 	} catch (e) {
 		error = String(e && e.message || e).split('\n')[0];
 	}
 	const pinned = uwsInstallSpec(pkg) || '';
-	results.push(uwsVerdict({ version, error, pinned, required }));
+	results.push(uwsVerdict({ version, error, pinned, required, bundled: Array.isArray(pkg.bundleDependencies) && pkg.bundleDependencies.includes('uWebSockets.js') }));
 
 	// The fixture is a separate app with a separate lockfile. When the addon IS
 	// present the real-runtime suites will try to build it, so a missing install

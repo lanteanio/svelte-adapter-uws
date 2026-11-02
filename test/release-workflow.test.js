@@ -137,7 +137,7 @@ describe('trusted release workflow', () => {
 		// every script it runs - so a postprepublishOnly lands between the
 		// last check and the hash, and no blocklist can enumerate that name
 		// space. The scripts object is therefore a closed inventory.
-		const added = ['prepublish', 'prepack', 'prepare', 'postpack',
+		const added = ['prepublish', 'prepare', 'postpack',
 			'postprepublishOnly', 'postcheck', 'precheck', 'postverify:pr'];
 		for (const hook of added) {
 			const mutant = { ...pkg, scripts: { ...pkg.scripts, [hook]: 'node rewrite.js' } };
@@ -155,6 +155,12 @@ describe('trusted release workflow', () => {
 		const removed = { ...pkg, scripts: withoutCheck };
 		expect(validateReleaseWorkflow(workflow, removed, policy)
 			.some((e) => e.includes('missing') && e.includes('check'))).toBe(true);
+	});
+
+	it('requires the native import boundary in the exact verification script', () => {
+		expect(pkg.scripts.check).toContain('node scripts/check-native-imports.js');
+		const weakened = { ...pkg, scripts: { ...pkg.scripts, check: pkg.scripts.check.replace(' && node scripts/check-native-imports.js', '') } };
+		expect(validateReleaseWorkflow(workflow, weakened, policy).some(error => error.includes('"check"') && error.includes('pinned body'))).toBe(true);
 	});
 
 	it('rejects an edited body on an allowed script, the other half of the surface', () => {

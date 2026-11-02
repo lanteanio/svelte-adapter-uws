@@ -117,10 +117,15 @@ identity at all. It rejects any tag that is not the exact annotated
 svelte-adapter-uws@<package version> tag on its clean commit or is outside the
 required dev prerelease / main stable lineage, runs the complete pull-request
 verification contract and prepublishOnly, packs exactly one npm-pack tarball,
-and retains it as a build artifact.
+and retains it as a build artifact. The source prepack gate requires the accepted
+native payload. After packing, `node scripts/check-native-package.js <tarball>`
+verifies every bundled native file before retention and hashing; the publish job
+receives only that verified file. Manual publication runs the same archive check
+on the preflight `npm pack --json` tarball as verification evidence before
+running plain `npm publish --tag candidate` from the clean checkout.
 
-The pack itself is kept inert. npm pack runs the prepack, prepare, and
-postpack lifecycle scripts around tarball creation - after every explicit
+The pack lifecycle is closed to the pinned prepack gate. npm pack runs prepack,
+prepare, and postpack around tarball creation - after every explicit
 verification step - and npm run executes the pre/post companions of every
 script it runs, so any unexpected script name can put code between the checks
 and the bytes that are hashed, leaving the digest authenticating an artifact
@@ -184,9 +189,11 @@ their source.
    pass.
 5. Run `npm pack --json` in each clean checkout and retain the tarball, file
    list and pack output as release artifacts. Run
-   `node scripts/check-pack-line-endings.js <tarball>` on each adapter tarball,
-   which refuses one that carries a CRLF text file. Install those exact
-   tarballs into the disposable cross-repository consumer.
+   `node scripts/check-pack-line-endings.js <tarball>` and
+   `node scripts/check-native-package.js <tarball>` on each adapter tarball,
+   which refuse a tarball carrying a CRLF text file or an unverified bundled
+   native payload. Install those exact tarballs into the disposable
+   cross-repository consumer.
 6. Confirm that the target version does not exist and the target Git tag does
    not exist locally or remotely. Record the current `latest`, `next` and
    quarantine `candidate` dist-tags for rollback before moving any pointer.
@@ -217,7 +224,7 @@ Prerelease versions come from `dev` and use the `next` channel.
    `trainHeadErrors` requires for sibling packages). Never let publication move
    `next` or `latest` before verification, and never modify the tree between
    review and publish (the `npm pack --json` tarball retained in preflight
-   stays as verification and line-ending evidence).
+   stays as verification, native-payload, and line-ending evidence).
 4. Query the exact version until npm returns its actual `gitHead`,
    `dist.integrity`, `dist.shasum` and publication time. Compare those values
    with the tagged commit and retained artifact. An ambiguous publish response
@@ -509,8 +516,8 @@ reads the version the dist-tag names.
   `docs/qualification/<adapter>/`.
 
 The adapter facts are never repeated: its version, Node engine, peer ranges,
-the uWebSockets.js spec in the form it declares in `optionalDependencies` (a
-`github:` spec stays `github:`, a tag archive stays an archive), and the
+the uWebSockets.js development acquisition spec in `optionalDependencies` (a
+`github:` spec stays `github:`, a tag archive stays an archive), its native bundle declaration, and the
 `svelte-adapter-uws-preflight` binary all come from the same manifest.
 
 ### Resolving the tuple for a dist-tag
@@ -535,8 +542,12 @@ implements:
    resolves them): each member's peer on another member accepts that exact
    version, every pair of members declaring the same third-party peer leaves
    a common version, and `requires` lies inside every declaration.
-4. Install the first complete tuple exactly: the three versions, the native
-   spec verbatim, then run the preflight when the tuple names one.
+4. Install the first complete tuple exactly: the three package versions, then
+   run its preflight. The resolver returns `bundledNative: true` when the selected
+   adapter manifest bundles uWebSockets.js; retain that fact with qualified
+   tuples and published records. In that case `native` is an acquisition
+   identity, never an extra root dependency. For an unbundled historical release,
+   install its native spec verbatim as well.
 
 A dist-tag therefore never resolves to a candidate whose siblings are still
 unpublished, and it moves to a new tuple the moment that tuple is complete.

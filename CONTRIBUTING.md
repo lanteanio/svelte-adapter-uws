@@ -185,6 +185,9 @@ and has no config:
   fixture's generated `test/fixture/build*` output, which the suite's global
   setup produces in every clone, is the one untracked target a test may
   import.
+- **check-native-imports** - bare native addon imports and lookups in product
+  source and scripts are refused; native requests use the verified package-local
+  loader.
 - **check-contributor-map** - this file's three inventories are derived from
   their real sources: every gate below runs in `npm run check`, every hosted
   job is named, and every `npm run` lane it sends you to exists. It is why the

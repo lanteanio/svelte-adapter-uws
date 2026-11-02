@@ -849,7 +849,7 @@ export default function (opts = {}) {
 			const moduleOptionPath = (specifier) => resolveAliasedModule(specifier, aliases) ?? path.resolve(specifier);
 			// Verify the native addon is present before starting build work.
 			try {
-				await import('uWebSockets.js');
+				await import('./internal/native.js');
 			} catch (cause) {
 				throw new Error(uwsLoadErrorMessage(readAdapterPackageJson(), cause), { cause });
 			}
@@ -1220,7 +1220,8 @@ export default function (opts = {}) {
 					// dependencies could have deep exports, so we need a regex
 					...Object.keys(pkg.dependencies || {}).map((d) => new RegExp(`^${d}(\\/.*)?$`)),
 					// uWebSockets.js must stay external - it's a native addon
-					/^uWebSockets\.js$/
+					/^uWebSockets\.js$/,
+					/^svelte-adapter-uws\/internal\/native$/
 				],
 				plugins: [
 					serverBundleResolver(),

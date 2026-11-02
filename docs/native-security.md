@@ -1,5 +1,33 @@
 # Native transport security policies
 
+## Accepted native payload
+
+The package bundles the accepted uWebSockets.js payload. A fresh install uses those
+bytes from the adapter tarball, including its JavaScript wrappers and prebuilt
+binaries. The publication gate checks every bundled file against
+`scripts/uws-accepted.json` before the exact tarball is retained and hashed.
+
+Generated servers load `svelte-adapter-uws/internal/native`, which checks the
+package-local accepted file set before loading it. It does not resolve an addon
+provided by the consuming application. The check also runs when installation
+scripts were disabled. An absent, changed, extra or linked payload entry refuses
+the load; a client-only install bypass skips the eager platform check but does not
+disable runtime integrity verification.
+
+Install a bundled release through its adapter package; do not add the development
+acquisition URL as a separate dependency. Generated servers use the adapter
+package at runtime, so retain it in production dependencies when pruning or
+relocating a deployment. The build output uses a portable package import; no
+build-host path is embedded. Copy the production node_modules tree with the
+built server, as in the documented Docker deployment.
+
+The source dependency URL and lock remain the acquisition record for development.
+To update the payload, install the deliberate new pin, review its source and
+binary changes, and regenerate `scripts/uws-accepted.json` with
+`node scripts/check-uws-binaries.js --update`. Keep the resulting accepted record
+and native pin together. Pack with the native dependency installed, then run
+`node scripts/check-native-package.js <tarball>` on the exact publication file.
+
 ## Request body budgets
 
 The adapter bodyLimits option bounds the bytes a request body may deliver, including

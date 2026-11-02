@@ -699,7 +699,7 @@ export async function createTestServer(options = {}) {
 	let uWS = options.__uws;
 	if (!uWS) {
 		try {
-			uWS = (await import('uWebSockets.js')).default;
+			uWS = (await import('./internal/native.js')).default;
 		} catch (cause) {
 			throw new Error(
 				'createTestServer: ' + uwsLoadErrorMessage(readAdapterPackageJson(), cause),

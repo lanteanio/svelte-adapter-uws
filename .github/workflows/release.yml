@@ -87,6 +87,8 @@ jobs:
           if ($filename -cnotmatch '^[a-z0-9._-]+\.tgz\z') { throw 'npm pack returned an unsafe artifact name' }
           $tarball = 'release-artifacts/' + $filename
           if (-not (Test-Path -LiteralPath $tarball -PathType Leaf)) { throw 'retained tarball is missing' }
+          node scripts/check-native-package.js $tarball
+          if ($LASTEXITCODE -ne 0) { throw 'packed native payload was not accepted' }
           $sha256 = (Get-FileHash -LiteralPath $tarball -Algorithm SHA256).Hash.ToLowerInvariant()
           'tarball=' + $tarball >> $env:GITHUB_OUTPUT
           'filename=' + $filename >> $env:GITHUB_OUTPUT

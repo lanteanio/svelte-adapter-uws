@@ -12,9 +12,10 @@
 
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
 	compareVersions, nodeVerdict, npmVerdict, platformVerdict, uwsVerdict, exitCode
@@ -131,6 +132,13 @@ describe('doctor native runtime verdict', () => {
 		expect(v.fix).toContain('npm install ' + pinned);
 	});
 
+	it('restores the adapter bundle instead of installing a separate mutable native dependency', () => {
+		const verdict = uwsVerdict({ version: null, error: 'integrity failure', pinned, required: true, bundled: true });
+		expect(verdict.fix).toContain('reinstall svelte-adapter-uws');
+		expect(verdict.fix).not.toContain(pinned);
+		expect(verdict.fix).not.toContain('npm install https:');
+	});
+
 	it('fails when the addon is absent and the run is being treated as a gate', () => {
 		expect(uwsVerdict({ version: null, error: null, pinned, required: true }).status).toBe('fail');
 	});
@@ -167,39 +175,70 @@ describe('doctor exit code', () => {
 	}, 30000);
 });
 
-// The severity split above is decided in main(), from argv and the environment,
-// and every verdict test hands `required` in by hand - so main()'s own
-// computation could be replaced with a constant `false` and all of them would
-// still pass while the hosted gate went green having loaded no addon at all.
-//
-// These drive the REAL command line with the addon made genuinely unloadable in
-// the child process, which is what a silently skipped optional install looks
-// like from inside. A preload refuses to resolve it; nothing else is faked, and
-// the assertions are on the printed row and the exit status, which is what a
-// workflow step reads.
-describe('the doctor honours the switch on the real command line', () => {
-	const script = fileURLToPath(new URL('../scripts/doctor.js', import.meta.url));
+// These run the command line from an isolated package with the same doctor,
+// integrity verifier, metadata and local imports. A trusted JavaScript payload
+// refuses loading after verification; an absent payload refuses verification.
+// Both must preserve the warning/failure split without a native addon installed.
+for (const fixtureCase of [
+	{
+		name: 'verified JavaScript entry',
+		withPayload: true,
+		detail: 'doctor native module loading refused',
+		absent: 'failed integrity verification'
+	},
+	{
+		name: 'missing package-local payload',
+		withPayload: false,
+		detail: 'The bundled uWebSockets.js failed integrity verification: the accepted payload could not be read.',
+		absent: 'doctor native module loading refused'
+	}
+]) describe('the doctor honours the switch with ' + fixtureCase.name, () => {
 	/** @type {string} */
 	let dir;
 	/** @type {string} */
-	let preload;
+	let script;
 
 	beforeAll(() => {
 		dir = mkdtempSync(join(tmpdir(), 'doctor-no-addon-'));
-		preload = join(dir, 'no-addon.cjs');
-		writeFileSync(preload, [
-			"const Module = require('node:module');",
-			'const resolveFilename = Module._resolveFilename;',
-			'Module._resolveFilename = function (request, ...rest) {',
-			"\tif (request === 'uWebSockets.js') {",
-			'\t\tconst error = new Error("Cannot find module \'uWebSockets.js\'");',
-			"\t\terror.code = 'MODULE_NOT_FOUND';",
-			'\t\tthrow error;',
-			'\t}',
-			'\treturn resolveFilename.call(this, request, ...rest);',
-			'};',
-			''
-		].join('\n'));
+		const files = [
+			'scripts/doctor.js',
+			'scripts/require-uws.js',
+			'src/native-integrity.js',
+			'src/uws-load-hint.js',
+			'src/runtime/error-registry.js',
+			'package.json',
+			'package-lock.json',
+			'.nvmrc'
+		];
+		for (const file of files) {
+			const source = readFileSync(new URL('../' + file, import.meta.url));
+			const destination = join(dir, file);
+			mkdirSync(dirname(destination), { recursive: true });
+			writeFileSync(destination, source);
+			expect(readFileSync(destination)).toEqual(source);
+		}
+		script = join(dir, 'scripts/doctor.js');
+		// This probe checks directory presence and does not import Vitest.
+		mkdirSync(join(dir, 'node_modules/vitest'), { recursive: true });
+		const accepted = JSON.parse(readFileSync(new URL('../scripts/uws-accepted.json', import.meta.url), 'utf8'));
+		const payload = {
+			'package.json': JSON.stringify({ name: 'uWebSockets.js', version: accepted.ref.replace(/^v/, ''), type: 'commonjs' }) + '\n',
+			'uws.js': [
+				'const error = new Error("doctor native module loading refused");',
+				"error.code = 'MODULE_NOT_FOUND';",
+				'throw error;',
+				''
+			].join('\n')
+		};
+		const manifest = { files: Object.fromEntries(Object.entries(payload).map(([name, value]) => [
+			name, createHash('sha256').update(value).digest('hex')
+		])) };
+		writeFileSync(join(dir, 'scripts/uws-accepted.json'), JSON.stringify(manifest));
+		if (fixtureCase.withPayload) {
+			const directory = join(dir, 'node_modules/uWebSockets.js');
+			mkdirSync(directory);
+			for (const [name, value] of Object.entries(payload)) writeFileSync(join(directory, name), value);
+		}
 	});
 
 	afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -209,17 +248,21 @@ describe('the doctor honours the switch on the real command line', () => {
 	 * @param {Record<string, string>} env
 	 */
 	const runWithoutAddon = (args, env) => spawnSync(
-		process.execPath, ['--require', preload, script, ...args],
-		{ encoding: 'utf8', env: { ...process.env, REQUIRE_UWS: '', CI: '', ...env } }
+		process.execPath, [script, ...args],
+		{ cwd: dir, encoding: 'utf8', timeout: 30000, env: { ...process.env, REQUIRE_UWS: '', CI: '', ...env } }
 	);
 
 	it('warns and exits 0 when nothing is treating the run as a gate', () => {
 		const run = runWithoutAddon([], {});
+		expect(run.error).toBeUndefined();
+		expect(run.signal).toBeNull();
 		const output = run.stdout + run.stderr;
 		expect(output).not.toContain('native runtime required');
 		expect(output).toMatch(/^ {2}WARN uWebSockets\.js/m);
+		expect(output).toContain(fixtureCase.detail);
+		expect(output).not.toContain(fixtureCase.absent);
 		expect(run.status).toBe(0);
-	});
+	}, 30000);
 
 	it.each([
 		['the flag', ['--require-uws'], {}],
@@ -227,9 +270,13 @@ describe('the doctor honours the switch on the real command line', () => {
 		['CI', [], { CI: 'true' }]
 	])('fails when %s demands the native runtime and it will not load', (_label, args, env) => {
 		const run = runWithoutAddon(args, env);
+		expect(run.error).toBeUndefined();
+		expect(run.signal).toBeNull();
 		const output = run.stdout + run.stderr;
 		expect(output).toContain('native runtime required');
 		expect(output).toMatch(/^ {2}FAIL uWebSockets\.js/m);
+		expect(output).toContain(fixtureCase.detail);
+		expect(output).not.toContain(fixtureCase.absent);
 		expect(run.status).toBe(1);
-	});
+	}, 30000);
 });

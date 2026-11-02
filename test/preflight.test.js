@@ -61,7 +61,7 @@ describe('consumer native preflight', () => {
 		});
 		expect(result.ok).toBe(false);
 		expect(lines.some((line) => line.includes('preflight FAILED at prerequisite boundary'))).toBe(true);
-		expect(lines.some((line) => line.includes('npm install https://github.com/uNetworking'))).toBe(true);
+		expect(lines.some((line) => line.includes('reinstall svelte-adapter-uws to restore its accepted native bundle'))).toBe(true);
 		expect(lines.some((line) => line.includes('preflight OK'))).toBe(false);
 	});
 

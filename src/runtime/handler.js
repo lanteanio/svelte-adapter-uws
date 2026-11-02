@@ -8,7 +8,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { brotliCompressSync, gzipSync, constants as zlibConstants } from 'node:zlib';
 import { parentPort, threadId, workerData } from 'node:worker_threads';
-import uWS from 'uWebSockets.js';
+import uWS from 'svelte-adapter-uws/internal/native';
 import { prerendered, base } from 'MANIFEST';
 import { env } from 'ENV';
 // The bridge evaluates the user handler only after SvelteKit initialization.

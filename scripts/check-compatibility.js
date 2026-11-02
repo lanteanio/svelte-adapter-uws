@@ -18,6 +18,7 @@ import { fileURLToPath } from "node:url";
 import MarkdownIt from "markdown-it";
 import { parseFragment } from "parse5";
 import {
+	bundlesNative,
 	fetchPackuments,
 	QUALIFIED_TUPLE_FILE,
 	resolveInstallTuple,
@@ -1786,6 +1787,7 @@ export function renderCompatibility(rows, pkg) {
 					adapter: pkg.version,
 					siblings: tuple.siblings,
 					native: pkg.optionalDependencies?.["uWebSockets.js"],
+					...(bundlesNative(pkg) ? { bundledNative: true } : {}),
 					node: pkg.engines?.node,
 					requires: tuple.requires,
 					tested: tuple.tested,
@@ -1905,7 +1907,7 @@ export function renderCompatibility(rows, pkg) {
 	lines.push(
 		"",
 		tuples.length
-			? "Choose one complete tuple; do not mix rows. Install the adapter with its native addon, then only the sibling packages you use:"
+			? "Choose one complete tuple; do not mix rows. Install the adapter, then only the sibling packages you use:"
 			: "Choose one complete adapter/native-addon tuple; do not mix rows:",
 		"",
 		"```bash",
@@ -1921,8 +1923,7 @@ export function renderCompatibility(rows, pkg) {
 					: ""),
 			"npm install svelte-adapter-uws@" +
 				entry.adapter +
-				" " +
-				uwsDeclaredInstallSpec(entry.native),
+				(entry.bundledNative === true ? "" : " " + uwsDeclaredInstallSpec(entry.native)),
 			"npm install " +
 				ECOSYSTEM_PACKAGES.slice(1)
 					.map((name) => name + "@" + entry.siblings[name])
@@ -1951,8 +1952,7 @@ export function renderCompatibility(rows, pkg) {
 				row.owner +
 				"@" +
 				(staged ? row.adapter_version : row.dist_tag) +
-				" " +
-				uwsDeclaredInstallSpec(row.uwebsockets),
+				(row === current && bundlesNative(pkg) ? "" : " " + uwsDeclaredInstallSpec(row.uwebsockets)),
 		);
 		if (staged)
 			lines.push(

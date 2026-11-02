@@ -2618,7 +2618,11 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// caps originStreams/retiredStreams at 4096 entries with retired stream
 	// generations and enforces confirmed base membership on observer topics.
 	// Map bookkeeping and policy checks only; no frame byte is read or copied.
-	platform: '80b9118a48231af63ce9629e3bc8231163a1880278b5e74508e93e0471032638',
+	// Re-pinned for handler/config.js switching its native import specifier from
+	// uWebSockets.js to the verified package-local loader
+	// svelte-adapter-uws/internal/native. Import specifier only; no frame byte
+	// is read, allocated, or copied.
+	platform: '1a39a534521744fe91548eff186b0c4fa182b5b28eb94d68b6edcb2f007cfd5a',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,

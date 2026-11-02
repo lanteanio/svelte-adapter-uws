@@ -10,7 +10,7 @@ const githubSpec = (ref) => 'github:uNetworking/' + 'uWebSockets.js#' + ref;
 const archiveSpec = (ref) => 'https://github.com/uNetworking/uWebSockets.js/archive/refs/tags/' + ref + '.tar.gz';
 
 describe('uwsLoadErrorMessage', () => {
-	it('derives the install hint from the package.json optionalDependencies pin', () => {
+	it('keeps the pinned native version in bundle recovery guidance', () => {
 		const pkg = JSON.parse(
 			readFileSync(fileURLToPath(new URL('../package.json', import.meta.url)), 'utf8')
 		);
@@ -20,10 +20,11 @@ describe('uwsLoadErrorMessage', () => {
 		expect(version).toBeTruthy();
 
 		const msg = uwsLoadErrorMessage(pkg);
-		// The hint must carry the CURRENT pinned version + spec, so a pin bump
-		// can never leave this message pointing at a stale tag (the fixed bug).
+		// The bundle keeps its source identity without recommending a second
+		// unchecked install outside the accepted package-local payload.
 		expect(msg).toContain(version);
-		expect(msg).toContain(spec);
+		expect(msg).toContain('accepted native bundle');
+		expect(msg).not.toContain('npm install ' + spec);
 		// The HTTPS archive path does not require a Git client.
 		expect(msg).not.toMatch(/\bgit\b/i);
 		expect(msg).toContain('npm ls uWebSockets.js');

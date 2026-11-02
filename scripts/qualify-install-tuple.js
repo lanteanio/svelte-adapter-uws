@@ -137,6 +137,12 @@ async function resolvePeers(root, cache) {
 	return Object.fromEntries(chosen);
 }
 
+/** Root install requests for a tuple; bundled native bytes come only from the adapter. */
+export function qualificationDependencies(tuple, kit) {
+	return { [ADAPTER]: tuple.adapter, ...tuple.siblings,
+		...(tuple.bundledNative === true ? {} : { [NATIVE]: tuple.native }), '@sveltejs/kit': kit };
+}
+
 function qualifyOne(tuple, kit, dependencies, work) {
 	const dir = join(work, 'kit-' + kit);
 	mkdirSync(dir, { recursive: true });
@@ -166,13 +172,21 @@ function qualifyOne(tuple, kit, dependencies, work) {
 	try {
 		const lock = JSON.parse(readFileSync(join(dir, 'package-lock.json'), 'utf8'));
 		report.integrity = Object.fromEntries(ECOSYSTEM.map((name) => [name, lock.packages['node_modules/' + name]?.integrity ?? null]));
-		report.nativeResolved = lock.packages['node_modules/' + NATIVE]?.resolved ?? null;
+		const nativeKey = tuple.bundledNative === true ? 'node_modules/' + ADAPTER + '/node_modules/' + NATIVE : 'node_modules/' + NATIVE;
+		report.nativeResolved = lock.packages[nativeKey]?.resolved ?? null;
+		if (tuple.bundledNative === true) {
+			report.nativeBundled = true;
+			report.nativeLocation = nativeKey;
+			report.resolved[NATIVE] = JSON.parse(readFileSync(join(dir, ...nativeKey.split('/'), 'package.json'), 'utf8')).version;
+		}
 	} catch (error) { report.lockError = String(error); }
 	report.imports = {};
 	if (install.status === 0) {
 		const preflight = tuple.preflight
 			? spawnSync(process.execPath, [join(dir, 'node_modules', ADAPTER, JSON.parse(readFileSync(join(dir, 'node_modules', ADAPTER, 'package.json'), 'utf8')).bin[PREFLIGHT_BIN])], { cwd: dir, encoding: 'utf8', env })
-			: spawnSync(process.execPath, ['-e', 'require(' + JSON.stringify(NATIVE) + ')'], { cwd: dir, encoding: 'utf8', env });
+			: spawnSync(process.execPath, tuple.bundledNative === true
+				? ['--input-type=module', '-e', 'await import(' + JSON.stringify(ADAPTER + '/internal/native') + ')']
+				: ['-e', 'require(' + JSON.stringify(NATIVE) + ')'], { cwd: dir, encoding: 'utf8', env });
 		report.preflight = { kind: tuple.preflight ? 'bin' : 'native-load', status: preflight.status, stderrTail: preflight.stderr.slice(-1500) };
 		for (const name of ECOSYSTEM) {
 			const manifest = JSON.parse(readFileSync(join(dir, 'node_modules', name, 'package.json'), 'utf8'));
@@ -208,7 +222,7 @@ async function main() {
 	let tuple;
 	if (channel !== undefined) {
 		const resolved = resolveInstallTuple(channel, packuments);
-		tuple = { adapter: resolved.packages[ADAPTER], siblings: Object.fromEntries(SIBLINGS.map((name) => [name, resolved.packages[name]])), native: resolved.native, node: resolved.node, requires: resolved.requires, tested: resolved.tested, preflight: resolved.preflight };
+		tuple = { adapter: resolved.packages[ADAPTER], siblings: Object.fromEntries(SIBLINGS.map((name) => [name, resolved.packages[name]])), native: resolved.native, ...(resolved.bundledNative === true ? { bundledNative: true } : {}), node: resolved.node, requires: resolved.requires, tested: resolved.tested, preflight: resolved.preflight };
 	} else {
 		// Records in this checkout cover versions the registry metadata predates.
 		const local = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).installTuple?.published ?? [];
@@ -225,11 +239,11 @@ async function main() {
 	const cache = new Map(Object.entries(packuments));
 	mkdirSync(out, { recursive: true });
 	const { source: _source, ...qualified } = tuple;
-	writeFileSync(join(out, QUALIFIED_TUPLE_FILE), JSON.stringify({ adapter: qualified.adapter, siblings: qualified.siblings, native: qualified.native, node: qualified.node, requires: qualified.requires, tested: qualified.tested, preflight: qualified.preflight }, null, '\t') + '\n');
+	writeFileSync(join(out, QUALIFIED_TUPLE_FILE), JSON.stringify({ adapter: qualified.adapter, siblings: qualified.siblings, native: qualified.native, ...(qualified.bundledNative === true ? { bundledNative: true } : {}), node: qualified.node, requires: qualified.requires, tested: qualified.tested, preflight: qualified.preflight }, null, '\t') + '\n');
 	let failed = false;
 	try {
 		for (const kit of tuple.tested['@sveltejs/kit']) {
-			const base = { [ADAPTER]: tuple.adapter, ...tuple.siblings, [NATIVE]: tuple.native, '@sveltejs/kit': kit };
+			const base = qualificationDependencies(tuple, kit);
 			const dependencies = await resolvePeers(base, cache);
 			const report = qualifyOne(tuple, kit, dependencies, work);
 			const file = join(out, report.platform + '-kit' + kit + '.json');

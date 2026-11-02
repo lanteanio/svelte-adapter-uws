@@ -5,11 +5,12 @@
  * process can build and boot the native server.
  */
 import { createRequire } from 'node:module';
-import { readFileSync, realpathSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { realpathSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { compareVersions, platformVerdict } from './doctor.js';
 import { readAdapterPackageJson, uwsInstallSpec } from '../src/uws-load-hint.js';
+import { verifyNativeIntegrity } from '../src/native-integrity.js';
 
 const require = createRequire(import.meta.url);
 
@@ -59,17 +60,21 @@ export function evaluatePreflight({
 
 	const spec = uwsInstallSpec(pkg) || '';
 	const expected = versionFromSpec(spec);
+	const bundles = pkg.bundleDependencies === true || (Array.isArray(pkg.bundleDependencies) && pkg.bundleDependencies.includes('uWebSockets.js'));
+	const recovery = bundles
+		? 'reinstall svelte-adapter-uws to restore its accepted native bundle'
+		: 'install the matched archive and rerun: npm install ' + spec;
 	if (nativeError !== null || nativeVersion === null) {
 		results.push({
 			name: 'uWebSockets.js', status: 'fail',
 			detail: 'not loadable' + (nativeError ? ' (' + nativeError + ')' : ''),
-			fix: 'install the matched archive and rerun: npm install ' + spec
+			fix: recovery
 		});
 	} else if (expected !== null && nativeVersion !== expected) {
 		results.push({
 			name: 'uWebSockets.js', status: 'fail',
 			detail: nativeVersion + ' installed, expected ' + expected,
-			fix: 'install the matched archive and rerun: npm install ' + spec
+			fix: recovery
 		});
 	} else {
 		results.push({ name: 'uWebSockets.js', status: 'ok', detail: nativeVersion });
@@ -79,10 +84,9 @@ export function evaluatePreflight({
 
 function probeNative() {
 	try {
-		const entry = require.resolve('uWebSockets.js');
-		require('uWebSockets.js');
-		const version = JSON.parse(readFileSync(join(dirname(entry), 'package.json'), 'utf8')).version;
-		return { nativeVersion: String(version), nativeError: null };
+		const verified = verifyNativeIntegrity();
+		require(verified.entry);
+		return { nativeVersion: String(verified.version), nativeError: null };
 	} catch (error) {
 		return {
 			nativeVersion: null,

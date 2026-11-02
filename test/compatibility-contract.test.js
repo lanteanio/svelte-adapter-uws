@@ -347,7 +347,7 @@ describe("ecosystem compatibility manifest", () => {
 			readme.indexOf(COMPATIBILITY_END) + COMPATIBILITY_END.length;
 		const rendered = renderCompatibility(rows, pkg);
 		expect(readme.slice(start, end)).toBe(rendered);
-		// Each line names the spec its OWN row records, in that row's own form.
+		// Unbundled releases retain the exact source spec their own row records.
 		// The stable row records a git spec because that is what the published
 		// stable adapter declares; rewriting it to an archive URL gave npm two
 		// non-registry specs for one name, which it does not dedupe.
@@ -360,10 +360,7 @@ describe("ecosystem compatibility manifest", () => {
 				stable.uwebsockets,
 		);
 		expect(rendered).toContain(
-			"npm install svelte-adapter-uws@" +
-				prerelease.adapter_version +
-				" " +
-				prerelease.uwebsockets,
+			"npm install svelte-adapter-uws@" + prerelease.adapter_version + "\n",
 		);
 		// This release's tuple and each published record on another train
 		// render exact versions of all three packages, the SvelteKit range the
@@ -416,6 +413,15 @@ describe("ecosystem compatibility manifest", () => {
 			"`@next` tag may currently resolve an earlier published candidate",
 		);
 		expect(rendered).not.toContain("npm install svelte-adapter-uws@next ");
+	});
+
+	it("installs bundled candidates without a separate native acquisition while retaining historical commands", () => {
+		const command = (manifest) => renderCompatibility(rows, manifest).split("\n").find(line => line.startsWith("npm install svelte-adapter-uws@" + pkg.version));
+		expect(command(pkg)).toBe("npm install svelte-adapter-uws@" + pkg.version);
+		const unbundled = { ...pkg, bundleDependencies: [] };
+		expect(command(unbundled)).toBe("npm install svelte-adapter-uws@" + pkg.version + " " + pkg.optionalDependencies["uWebSockets.js"]);
+		const stable = pkg.installTuple.published.find(record => record.adapter.startsWith("0.5."));
+		expect(renderCompatibility(rows, pkg)).toContain("npm install svelte-adapter-uws@" + stable.adapter + " " + stable.native);
 	});
 
 	it("rejects package, Node, native-pin, and current-channel drift", () => {
@@ -2720,16 +2726,29 @@ describe("ecosystem compatibility manifest", () => {
 			readme.indexOf(COMPATIBILITY_END),
 		);
 
-		it("echoes each row's spec verbatim rather than rewriting its form", () => {
+		it("keeps unbundled specs verbatim and bundled rows adapter-only", () => {
 			const rows = manifest.filter((row) => row.uwebsockets);
 			expect(rows.length).toBeGreaterThanOrEqual(2);
+			let bundledRows = 0;
+			let unbundledRows = 0;
 			for (const row of rows) {
 				expect(uwsDeclaredInstallSpec(row.uwebsockets)).toBe(row.uwebsockets);
-				expect(
-					block.includes(row.uwebsockets),
-					`the ${row.channel} install line does not name ${row.uwebsockets}`,
-				).toBe(true);
+				const bundled = row.current === "true"
+					? pkg.bundleDependencies?.includes("uWebSockets.js")
+					: pkg.installTuple.published.find((entry) => entry.adapter === row.adapter_version)?.bundledNative === true;
+				const adapter = "npm install svelte-adapter-uws@" + row.adapter_version;
+				const commands = block.split("\n").filter((line) => line === adapter || line.startsWith(adapter + " "));
+				if (bundled) {
+					bundledRows++;
+					expect(commands).toEqual([adapter]);
+					expect(commands.join("\n")).not.toContain(row.uwebsockets);
+				} else {
+					unbundledRows++;
+					expect(commands).toEqual([adapter + " " + row.uwebsockets]);
+				}
 			}
+			expect(bundledRows).toBeGreaterThanOrEqual(1);
+			expect(unbundledRows).toBeGreaterThanOrEqual(1);
 		});
 
 		it("covers both spec FORMS, so a rewrite of either is caught", () => {

@@ -8,7 +8,7 @@ import { ADAPTER_ERROR_IDS, adapterErrorMessage } from './runtime/error-registry
  * can never leave an install hint pointing at a stale tag. Every user-facing
  * message that tells someone how to install the addon goes through here.
  *
- * @param {{ optionalDependencies?: Record<string, string> } | undefined} pkg
+ * @param {{ optionalDependencies?: Record<string, string>, bundleDependencies?: string[] } | undefined} pkg
  *   the adapter's parsed package.json (or undefined if it could not be read)
  * @returns {string | null} e.g. an exact GitHub HTTPS archive URL, or
  *   null when package metadata cannot supply an exact ref
@@ -31,16 +31,20 @@ export function uwsInstallSpec(pkg) {
  * Build the "uWebSockets.js failed to load" error message with the exact
  * recovery spec and the native loader's original diagnostic.
  *
- * @param {{ optionalDependencies?: Record<string, string> } | undefined} pkg
+ * @param {{ optionalDependencies?: Record<string, string>, bundleDependencies?: string[] } | undefined} pkg
  *   the adapter's parsed package.json (or undefined if it could not be read)
  * @param {unknown} [cause]
  * @returns {string}
  */
 export function uwsLoadErrorMessage(pkg, cause) {
 	const installHint = uwsInstallSpec(pkg);
-	const recovery = installHint === null
-		? '  Reinstall svelte-adapter-uws so its package metadata is available, then use the exact native-addon command from Version compatibility.\n'
-		: '  npm install ' + installHint + '\n';
+	const bundled = Array.isArray(pkg?.bundleDependencies) && pkg.bundleDependencies.includes('uWebSockets.js');
+	const ref = installHint?.match(/(v\d+\.\d+\.\d+)(?:\.tar\.gz)?$/)?.[1];
+	const recovery = bundled
+		? '  Reinstall svelte-adapter-uws to restore its accepted native bundle' + (ref ? ' (' + ref + ')' : '') + '.\n'
+		: installHint === null
+			? '  Reinstall svelte-adapter-uws so its package metadata is available, then use the exact native-addon command from Version compatibility.\n'
+			: '  npm install ' + installHint + '\n';
 	const detail = cause instanceof Error && cause.message
 		? '\nNative loader cause: ' + cause.message
 		: '';
@@ -57,7 +61,7 @@ export function uwsLoadErrorMessage(pkg, cause) {
 /**
  * Best-effort read of the adapter's own package.json, for the install hint.
  * Returns undefined if it cannot be read or parsed.
- * @returns {{ optionalDependencies?: Record<string, string> } | undefined}
+ * @returns {{ optionalDependencies?: Record<string, string>, bundleDependencies?: string[] } | undefined}
  */
 export function readAdapterPackageJson() {
 	try {

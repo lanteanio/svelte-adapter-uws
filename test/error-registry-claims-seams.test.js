@@ -782,7 +782,7 @@ describe('ADAPTER-ERR-NATIVE-LOAD', () => {
 	// Linux libc floor. The message is built from the adapter's own package
 	// metadata, bound here against package.json directly.
 
-	it('a failing native import throws the composed message with the pinned install spec', async () => {
+	it('a failing native import throws the composed message with the bundled recovery guidance', async () => {
 		const boom = new Error('Cannot find module uws_linux_x64_127.node');
 		let caught = null;
 		try {
@@ -793,12 +793,15 @@ describe('ADAPTER-ERR-NATIVE-LOAD', () => {
 		expect(caught).toBeTruthy();
 		expect(caught.message.startsWith('Could not load uWebSockets.js.')).toBe(true);
 		expect(caught.message).toContain('[ADAPTER-ERR-NATIVE-LOAD]');
-		// The pinned spec, read from package.json here so the hint can never
+		// The pinned version, read from package.json here so the hint can never
 		// drift from the actual pin without this failing.
 		const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
 		const pinned = pkg.optionalDependencies['uWebSockets.js'];
 		expect(typeof pinned).toBe('string');
-		expect(caught.message).toContain('npm install ' + pinned.replace(/^github:/, ''));
+		const versionMatch = pinned.match(/(v\d+\.\d+\.\d+)/);
+		expect(versionMatch).toBeTruthy();
+		expect(caught.message).toContain('Reinstall svelte-adapter-uws to restore its accepted native bundle (' + versionMatch[1] + ').');
+		expect(caught.message).not.toContain('npm install ' + pinned);
 		// The documented libc floor and the original loader diagnostic.
 		expect(caught.message).toMatch(/glibc >= 2\.\d+/);
 		expect(caught.message).toContain('Native loader cause: ' + boom.message);

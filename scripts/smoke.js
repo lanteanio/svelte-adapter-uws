@@ -14,12 +14,11 @@
  * @module scripts/smoke
  */
 import { readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocket } from 'ws';
+import { verifyNativeIntegrity } from '../src/native-integrity.js';
 
-const require = createRequire(import.meta.url);
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
 function readJson(path) {
@@ -28,8 +27,7 @@ function readJson(path) {
 
 function versions() {
 	const adapter = readJson(join(root, 'package.json')).version;
-	const nativeEntry = require.resolve('uWebSockets.js');
-	const native = readJson(join(dirname(nativeEntry), 'package.json')).version;
+	const native = verifyNativeIntegrity().version;
 	return { adapter, native, node: process.version };
 }
 
