@@ -1309,6 +1309,7 @@ describe('development handler lifecycle', () => {
 		const second = viteServer(secondHttp, 3, async () => handler, root);
 		for (const server of [first, second]) {
 			server.environments.ssr.hot = { send: vi.fn() };
+			server.environments.ssr.moduleGraph = { invalidateAll: vi.fn() };
 			server.environments.ssr.runner.import.mockImplementation(async id => id.startsWith('\0') ? { onReload: () => () => {} } : handler);
 		}
 		try {
@@ -1322,12 +1323,85 @@ describe('development handler lifecycle', () => {
 			await vi.waitFor(() => expect(handler.init).toHaveBeenCalledOnce());
 			expect(second.environments.ssr.runner.import).toHaveBeenCalledWith(viteId(file));
 			expect(first.environments.ssr.runner.import).not.toHaveBeenCalledWith(viteId(file));
+			expect(second.environments.ssr.moduleGraph.invalidateAll).toHaveBeenCalledOnce();
+			expect(first.environments.ssr.moduleGraph.invalidateAll).not.toHaveBeenCalled();
 		} finally {
 			await closeLifecycle(plugin, second);
 			await closeLifecycle(plugin, first);
 			await close(firstHttp, []);
 			await close(secondHttp, []);
 			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	it('routes a replaced SSR environment dependency update through the current graph', async () => {
+		const root = mkdtempSync(path.join(tmpdir(), 'uws-restart-owner-'));
+		const file = path.join(root, 'handler.js');
+		const dependency = path.join(root, 'shared.js');
+		writeFileSync(file, 'export {};');
+		writeFileSync(dependency, 'export {};');
+		const handlers = [0, 1, 2].map(() => ({ init: vi.fn(), shutdown: vi.fn() }));
+		const plugin = uws({ handler: './handler.js' });
+		const sends = new Map();
+		const first = viteServer(createServer(), 3, async () => handlers[0], root);
+		const second = viteServer(createServer(), 3, async () => handlers[1], root);
+		for (const server of [first, second]) {
+			let onReload;
+			server.environments.ssr.moduleGraph = { invalidateAll: vi.fn(), getModulesByFile: vi.fn(() => new Set([{ file, importedModules: new Set([{ file: dependency }]) }])) };
+			server.environments.ssr.hot = { send: vi.fn(payload => { if (payload.type === 'custom') queueMicrotask(() => onReload(payload.data)); }) };
+			sends.set(server, server.environments.ssr.hot.send);
+			server.environments.ssr.runner.import.mockImplementation(async id => id.startsWith('\0') ? { onReload(callback) { onReload = callback; return () => {}; } } : handlers[server === first ? 0 : 1]);
+		}
+		try {
+			await plugin.configureServer(first); await listen(first.httpServer);
+			await vi.waitFor(() => expect(handlers[0].init).toHaveBeenCalledOnce());
+			await plugin.configureServer(second); await listen(second.httpServer);
+			await vi.waitFor(() => expect(handlers[1].init).toHaveBeenCalledOnce());
+			second.environments.ssr.runner.import.mockImplementation(async () => handlers[2]);
+			await plugin.hotUpdate.call({ environment: first.environments.ssr }, { type: 'update', file: viteId(dependency), server: first });
+			await vi.waitFor(() => expect(handlers[2].init).toHaveBeenCalledOnce());
+			expect(second.environments.ssr.moduleGraph.invalidateAll).toHaveBeenCalledOnce();
+			expect(sends.get(second)).toHaveBeenCalledWith({ type: 'full-reload' });
+			expect(first.environments.ssr.moduleGraph.invalidateAll).not.toHaveBeenCalled();
+			expect(sends.get(first)).not.toHaveBeenCalled();
+			expect(first.environments.ssr.runner.import.mock.calls.filter(([id]) => !id.startsWith('\0'))).toHaveLength(1);
+			await closeLifecycle(plugin, first);
+			expect(handlers[2].shutdown).not.toHaveBeenCalled();
+		} finally {
+			await closeLifecycle(plugin, second); await closeLifecycle(plugin, first);
+			await close(first.httpServer, []); await close(second.httpServer, []);
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	it.each(['different-root', 'unknown-environment', 'client-environment', 'virtual-file', 'relative-file', 'unrelated-file'])('ignores replaced-server notifications from %s', async control => {
+		const root = mkdtempSync(path.join(tmpdir(), 'uws-restart-control-'));
+		const otherRoot = mkdtempSync(path.join(tmpdir(), 'uws-other-root-'));
+		const plugin = uws();
+		const first = viteServer(createServer(), 3, async () => ({}), control === 'different-root' ? otherRoot : root);
+		const init = vi.fn();
+		const second = viteServer(createServer(), 3, async () => ({ init }), root);
+		for (const server of [first, second]) {
+			server.environments.ssr.moduleGraph = { invalidateAll: vi.fn() };
+			server.environments.ssr.hot = { send: vi.fn() };
+			server.environments.ssr.runner.import.mockImplementation(async id => id.startsWith('\0') ? { onReload: () => () => {} } : { init });
+		}
+		try {
+			await plugin.configureServer(first); await listen(first.httpServer);
+			await plugin.configureServer(second); await listen(second.httpServer);
+			mkdirSync(path.join(root, 'src'));
+			const file = path.join(root, 'src/hooks.ws.js'); writeFileSync(file, 'export {};');
+			const environment = control === 'unknown-environment' ? { name: 'ssr' } : control === 'client-environment' ? first.environments.client : first.environments.ssr;
+			await plugin.hotUpdate.call({ environment }, { type: 'create', file: control === 'virtual-file' ? '\0virtual:handler' : control === 'relative-file' ? 'src/hooks.ws.js' : control === 'unrelated-file' ? viteId(path.join(root, 'other.js')) : viteId(file), server: first });
+			await new Promise(resolve => setTimeout(resolve, 20));
+			expect(init).not.toHaveBeenCalled();
+			expect(second.environments.ssr.runner.import).not.toHaveBeenCalled();
+			expect(second.environments.ssr.moduleGraph.invalidateAll).not.toHaveBeenCalled();
+			expect(first.environments.ssr.moduleGraph.invalidateAll).not.toHaveBeenCalled();
+		} finally {
+			await closeLifecycle(plugin, second); await closeLifecycle(plugin, first);
+			await close(first.httpServer, []); await close(second.httpServer, []);
+			rmSync(root, { recursive: true, force: true }); rmSync(otherRoot, { recursive: true, force: true });
 		}
 	});
 

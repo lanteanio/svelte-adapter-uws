@@ -3127,8 +3127,12 @@ export default function uws(options = {}) {
 	}
 
 	// The SvelteKit 3 SSR environment's handling of a hot update.
-	async function runnerHotUpdate(environment, state, type, file) {
-		if (type !== 'update' && isHandlerCandidate(state, file) && await rediscoverHandler(state, false)) return [];
+	async function runnerHotUpdate(environment, state, type, file, forwarded = false) {
+		if (type !== 'update' && isHandlerCandidate(state, file)) {
+			const changed = await rediscoverHandler(state, false);
+			if (state.closed || lifecycleState !== state) return;
+			if (changed) return [];
+		}
 		if (handlerFailed && state.failedImport && state.path) {
 			// Failed imports can lack a propagation boundary or dependency node.
 			// A throwing init is not retried this way: its module loaded, and an
@@ -3142,7 +3146,8 @@ export default function uws(options = {}) {
 			// boundary. Only a related edit reserves a new generation, but the
 			// resulting invalidation clears every pending import's cache.
 			const pending = [...(state.runnerLoads ?? [])].filter(entry => entry.pending);
-			const affected = pending.some(entry =>
+			// A replaced server's update cannot invalidate the owning graph.
+			const affected = (forwarded && affectsLegacyHandler(state.server, state, file)) || pending.some(entry =>
 				affectsLegacyHandler(state.server, { ...state, path: entry.id, metrics: null }, file));
 			const initial = !state.active && ((state.path && samePath(file, state.path)) || (state.metrics && samePath(file, state.metrics)));
 			if (affected || initial) {
@@ -5472,8 +5477,15 @@ export default function uws(options = {}) {
 				}
 				return;
 			}
-			if (this.environment.name !== 'ssr' || environmentStates.get(this.environment) !== state) return;
-			return runnerHotUpdate(this.environment, state, type, file);
+			if (this.environment.name !== 'ssr') return;
+			const origin = environmentStates.get(this.environment);
+			if (!origin) return;
+			const forwarded = origin !== state;
+			// During restart the old watcher can be the only one to report a
+			// physical file. Its notification belongs to the current root, but
+			// its retired SSR environment must never own invalidation or reload.
+			if (forwarded && (!samePath(origin.root, state.root) || typeof file !== 'string' || !path.isAbsolute(file))) return;
+			return runnerHotUpdate(state.server.environments.ssr, state, type, file, forwarded);
 		},
 		closeBundle() {
 			if (this.environment) return stopLifecycle(environmentStates.get(this.environment));

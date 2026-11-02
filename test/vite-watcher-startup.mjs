@@ -488,6 +488,32 @@ for (const mode of modes) describe('startup file reconciliation in ' + mode, { t
 		} finally { await f.close(); }
 	});
 
+	if (mode === 'runner') it('routes a replaced server file notification through the live SSR graph', async () => {
+		const plugin = uws({ allowedOrigins: '*' });
+		const f = await fixture({ mode, startup: 'unchanged', sharedPlugin: plugin });
+		try {
+			await f.connect();
+			const retired = f.server.environments.ssr;
+			await f.server.restart();
+			await f.connect();
+			assert.notEqual(f.server.environments.ssr, retired);
+			let retiredInvalidations = 0;
+			const invalidate = retired.moduleGraph.invalidateAll;
+			retired.moduleGraph.invalidateAll = function (...args) { retiredInvalidations++; return invalidate.apply(this, args); };
+			const shared = path.join(path.dirname(f.handler), 'shared.js');
+			// Only the replaced server reports this physical save. Its retired
+			// coordinator cannot invalidate the live server's SSR graph.
+			await f.server.watcher.unwatch(shared);
+			writeFileSync(shared, 'export const state = { id: crypto.randomUUID(), count: 0, revision: 2 };\n');
+			await plugin.hotUpdate.call({ environment: retired }, { type: 'update', file: viteFile(shared) });
+			await until(async () => assert.equal((await f.connect()).state.revision, 2));
+			const current = await f.connect();
+			assert.deepEqual(current.state, await f.http());
+			assert.equal(retiredInvalidations, 0);
+			assert.equal(f.life.active.size, 1);
+		} finally { await f.close(); }
+	});
+
 	it('reconciles the new server after restart and retires the old watcher', async () => {
 		const f = await fixture({ mode, startup: 'restart' });
 		try {
