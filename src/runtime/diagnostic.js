@@ -61,6 +61,8 @@ function defaultOperationalEventSink(record) {
 	}
 }
 
+const sliceDiagnosticText = Function.prototype.call.bind(String.prototype.slice);
+
 /**
  * Bounded, throw-proof projection of a caught value for diagnostic
  * attributes: name, code, and message only - never the stack, never
@@ -74,10 +76,23 @@ export function diagnosticError(error) {
 	let name = 'Error';
 	let code = null;
 	let message = 'Uninspectable thrown value';
-	try { if (typeof (/** @type {any} */ (error))?.name === 'string') name = /** @type {any} */ (error).name; } catch { /* hostile getter */ }
-	try { if ((/** @type {any} */ (error))?.code != null) code = String((/** @type {any} */ (error)).code); } catch { /* hostile getter */ }
-	try { message = String((/** @type {any} */ (error))?.message ?? error); } catch { /* hostile toString */ }
-	return { name: name.slice(0, 80), code: code === null ? null : code.slice(0, 80), message: message.slice(0, 512) };
+	try {
+		const value = (/** @type {any} */ (error))?.name;
+		if (typeof value === 'string') name = sliceDiagnosticText(value, 0, 80);
+	} catch { /* hostile getter */ }
+	try {
+		const value = (/** @type {any} */ (error))?.code;
+		if (value != null) {
+			const text = String(value);
+			if (typeof text === 'string') code = sliceDiagnosticText(text, 0, 80);
+		}
+	} catch { /* hostile getter or conversion */ }
+	try {
+		const value = (/** @type {any} */ (error))?.message;
+		const text = String(value ?? error);
+		if (typeof text === 'string') message = sliceDiagnosticText(text, 0, 512);
+	} catch { /* hostile getter or conversion */ }
+	return { name, code, message };
 }
 
 function sinkFailureFallback(record) {

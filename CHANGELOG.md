@@ -148,6 +148,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Diagnostic error fields are read once and bounded before publication, so changing getters and failed conversions cannot interrupt error reporting or retain arbitrary objects.
+
 - Static response headers retain own keys such as `__proto__` and literal comment delimiters through build serialization.
 
 - Certificate directory watches observe their parent entry and retain a stable directory identity, so rapid removal, replacement, and movement close the old watch reliably.

@@ -325,6 +325,63 @@ describe('operational event hardening', () => {
 		expect(() => diagnosticError(hostile)).not.toThrow();
 	});
 
+	it.each([null, { slice() { return { secret: 'private-diagnostic-slice' }; } }])('captures changing diagnostic fields once before bounding them: %j', laterName => {
+		const reads = { name: 0, code: 0, message: 0 };
+		const failure = {
+			get name() { return reads.name++ === 0 ? 'RecoverFailure' : laterName; },
+			get code() { return reads.code++ === 0 ? 'UNAVAILABLE' : { private: 'private-diagnostic-code' }; },
+			get message() { if (reads.message++ > 0) throw new Error('private-diagnostic-message'); return 'backfill unavailable'; },
+			stack: 'private-diagnostic-stack', detail: { secret: 'private-diagnostic-detail' }
+		};
+		const record = diagnosticError(failure);
+		expect(record).toEqual({ name: 'RecoverFailure', code: 'UNAVAILABLE', message: 'backfill unavailable' });
+		expect(reads).toEqual({ name: 1, code: 1, message: 1 });
+		expect(JSON.stringify(record)).not.toContain('private-diagnostic');
+	});
+
+	it('ignores object-valued names and contains each throwing getter independently', () => {
+		const slice = vi.fn(() => ({ secret: 'private-diagnostic-slice' }));
+		const code = { toString: () => 'UNAVAILABLE' };
+		expect(diagnosticError({ name: { slice }, code, message: 42 })).toEqual({ name: 'Error', code: 'UNAVAILABLE', message: '42' });
+		expect(slice).not.toHaveBeenCalled();
+		const reads = [];
+		const failure = {};
+		for (const key of ['name', 'code', 'message']) Object.defineProperty(failure, key, { get() { reads.push(key); throw new Error('private-diagnostic-getter'); } });
+		expect(diagnosticError(failure)).toEqual({ name: 'Error', code: null, message: 'Uninspectable thrown value' });
+		expect(reads).toEqual(['name', 'code', 'message']);
+	});
+
+	it('contains revoked proxies and changing or throwing proxy getters', () => {
+		const revoked = Proxy.revocable({}, {}); revoked.revoke();
+		expect(diagnosticError(revoked.proxy)).toEqual({ name: 'Error', code: null, message: 'Uninspectable thrown value' });
+		const reads = new Map();
+		const changing = new Proxy({}, { get(_target, key) {
+			const count = (reads.get(key) ?? 0) + 1; reads.set(key, count);
+			if (count > 1) throw new Error('private-diagnostic-second-read');
+			return { name: 'ProxyFailure', code: 17, message: 'proxy failure' }[key];
+		} });
+		expect(diagnosticError(changing)).toEqual({ name: 'ProxyFailure', code: '17', message: 'proxy failure' });
+		expect([...reads]).toEqual([['name', 1], ['code', 1], ['message', 1]]);
+	});
+
+	it('contains failed String conversions and preserves ordinary primitive formatting', () => {
+		const hostile = { [Symbol.toPrimitive]() { throw new Error('private-diagnostic-coercion'); } };
+		expect(diagnosticError({ name: 'RecoverFailure', code: hostile, message: hostile })).toEqual({ name: 'RecoverFailure', code: null, message: 'Uninspectable thrown value' });
+		for (const value of [null, undefined, true, 42, 7n, Symbol('failure')]) expect(diagnosticError(value)).toEqual({ name: 'Error', code: null, message: String(value) });
+		expect(diagnosticError({ name: 'n'.repeat(81), code: { toString: () => 'c'.repeat(81) }, message: { toString: () => 'm'.repeat(513) } })).toEqual({ name: 'n'.repeat(80), code: 'c'.repeat(80), message: 'm'.repeat(512) });
+	});
+
+	it('uses the primitive string slicer even when an error getter changes the prototype', () => {
+		const original = String.prototype.slice;
+		const privateSlice = vi.fn(() => ({ secret: 'private-diagnostic-slice' }));
+		let record;
+		try {
+			record = diagnosticError({ get name() { String.prototype.slice = privateSlice; return 'n'.repeat(81); }, code: 'c'.repeat(81), message: 'm'.repeat(513) });
+		} finally { String.prototype.slice = original; }
+		expect(record).toEqual({ name: 'n'.repeat(80), code: 'c'.repeat(80), message: 'm'.repeat(512) });
+		expect(privateSlice).not.toHaveBeenCalled();
+	});
+
 	it('the pressure listener-failure record shape is valid and pseudonymous', () => {
 		// The exact input src/runtime/handler/pressure-metrics.js emits when a
 		// user onPressure callback throws: it must produce a real record, not
