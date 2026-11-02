@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeAll } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, copyFileSync, readFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, copyFileSync, readFileSync, openSync, closeSync, fstatSync, statSync, chmodSync, renameSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseSniHosts, readCertIdentity, applyServerNames, createCertWatcher, reloadClusterTls } from '../src/runtime/utils/tls-reload.js';
@@ -366,6 +366,326 @@ describe('createCertWatcher (injected clock + fs)', () => {
 	});
 });
 
+describe('createCertWatcher directory descriptor ownership', () => {
+	const live = { dev: 7n, ino: 100n };
+	const next = { dev: 7n, ino: 101n };
+	function setup(extra = {}) {
+		const open = new Set();
+		const closed = [];
+		const handles = [];
+		const callbacks = [];
+		const pending = new Map();
+		let fd = 10;
+		let timer = 0;
+		let current = live;
+		let watcher;
+		const defaults = {
+			certPath: '/certs/live.crt', onChange() {},
+			openFs() { const value = fd++; open.add(value); return value; },
+			fstatFs() { return current; },
+			closeFs(value) { expect(open.delete(value)).toBe(true); closed.push(value); },
+			statFs() { return current; },
+			watchFs(_dir, _options, callback) {
+				callbacks.push(callback);
+				const handle = new EventEmitter();
+				handle.closed = 0;
+				handle.close = () => { handle.closed++; };
+				handles.push(handle);
+				return handle;
+			},
+			setTimer(callback) { const id = ++timer; pending.set(id, callback); return id; },
+			clearTimer(id) { pending.delete(id); }
+		};
+		watcher = createCertWatcher({ ...defaults, ...extra });
+		return { watcher, open, closed, handles, callbacks, pending, defaults, replace() { current = next; } };
+	}
+
+	it('retains one descriptor until idempotent stop', () => {
+		const s = setup(); s.watcher.start(); s.watcher.start();
+		expect([...s.open]).toEqual([10]);
+		expect(s.handles).toHaveLength(1);
+		s.watcher.stop(); s.watcher.stop();
+		expect(s.closed).toEqual([10]);
+		expect(s.handles[0].closed).toBe(1);
+	});
+
+	it('clears a previous final read before starting a new watch', () => {
+		const s = setup();
+		s.watcher.start(); s.replace(); s.callbacks[0]('rename', 'certs');
+		expect(s.pending.size).toBe(1);
+		s.watcher.start();
+		expect(s.pending.size).toBe(0);
+		expect([...s.open]).toEqual([11]);
+		s.watcher.stop();
+		expect(s.closed).toEqual([10, 11]);
+	});
+
+	it('releases the descriptor even if timer cleanup throws', () => {
+		let reloads = 0;
+		const s = setup({ onChange() { reloads++; }, clearTimer() { throw new Error('cannot clear'); } });
+		s.watcher.start(); s.callbacks[0]('change', 'live.crt');
+		expect(() => s.watcher.stop()).not.toThrow();
+		expect(s.closed).toEqual([10]);
+		for (const callback of s.pending.values()) callback();
+		expect(reloads).toBe(0);
+	});
+	it('releases the descriptor when watch establishment fails', () => {
+		const s = setup({ watchFs() { throw new Error('cannot watch'); } });
+		expect(() => s.watcher.start()).toThrow('cannot watch');
+		expect(s.closed).toEqual([10]);
+		expect(s.open.size).toBe(0);
+		s.watcher.stop();
+		expect(s.closed).toEqual([10]);
+	});
+
+	it('releases the descriptor when its identity cannot be read', () => {
+		const s = setup({ fstatFs() { throw new Error('cannot fstat'); } });
+		expect(() => s.watcher.start()).toThrow('cannot fstat');
+		expect(s.closed).toEqual([10]);
+		expect(s.handles).toHaveLength(0);
+	});
+
+	it('keeps the path-stat fallback when directory descriptors are unsupported', () => {
+		const s = setup({ openFs() { throw Object.assign(new Error('unsupported'), { code: 'EISDIR' }); } });
+		s.watcher.start();
+		expect(s.handles).toHaveLength(1);
+		s.watcher.stop();
+		expect(s.closed).toEqual([]);
+	});
+
+	it('does not hide descriptor exhaustion behind an unpinned watch', () => {
+		const s = setup({ openFs() { throw Object.assign(new Error('too many descriptors'), { code: 'EMFILE' }); } });
+		expect(() => s.watcher.start()).toThrow('too many descriptors');
+		expect(s.handles).toHaveLength(0);
+	});
+
+	it('releases the descriptor before reporting a lost watch', () => {
+		let s;
+		s = setup({ onError() { expect(s.open.size).toBe(0); } });
+		s.watcher.start();
+		s.handles[0].emit('error', new Error('lost'));
+		s.handles[0].emit('error', new Error('late'));
+		expect(s.closed).toEqual([10]);
+		expect(s.handles[0].closed).toBe(1);
+		s.watcher.stop();
+	});
+
+	it('does not schedule an old replacement read after its reporter stops and restarts', () => {
+		let s;
+		s = setup({ onError() { s.watcher.stop(); s.watcher.start(); } });
+		s.watcher.start(); s.replace();
+		s.callbacks[0]('rename', 'certs');
+		expect(s.closed).toEqual([10]);
+		expect([...s.open]).toEqual([11]);
+		expect(s.pending.size).toBe(0);
+		s.callbacks[0]('change', 'live.crt');
+		expect(s.pending.size).toBe(0);
+		s.callbacks[1]('change', 'live.crt');
+		expect(s.pending.size).toBe(1);
+		s.watcher.stop();
+		expect(s.closed).toEqual([10, 11]);
+	});
+
+	it('closes a descriptor returned after a reentrant stop without replacing the new owner', () => {
+		let s;
+		let entered = false;
+		s = setup({ openFs() {
+			const fd = s.defaults.openFs();
+			if (!entered) { entered = true; s.watcher.stop(); s.watcher.start(); }
+			return fd;
+		} });
+		s.watcher.start();
+		expect(s.closed).toEqual([10]);
+		expect([...s.open]).toEqual([11]);
+		expect(s.handles).toHaveLength(1);
+		s.watcher.stop();
+		expect(s.closed).toEqual([10, 11]);
+	});
+
+	it('closes a watcher returned after its startup was cancelled', () => {
+		let s;
+		s = setup({ watchFs(...args) { const handle = s.defaults.watchFs(...args); s.watcher.stop(); return handle; } });
+		s.watcher.start();
+		expect(s.closed).toEqual([10]);
+		expect(s.handles[0].closed).toBe(1);
+		expect(s.open.size).toBe(0);
+	});
+
+	it('contains synchronous startup events until the descriptor and watch are owned', () => {
+		let s;
+		s = setup({ watchFs(...args) { const handle = s.defaults.watchFs(...args); args[2]('change', 'live.crt'); return handle; } });
+		s.watcher.start();
+		expect(s.pending.size).toBe(1);
+		s.watcher.stop();
+		expect(s.closed).toEqual([10]);
+	});
+});
+
+describe('createCertWatcher paired directory ownership', () => {
+	const identity = { dev: 5n, ino: 40n };
+	function setup(extra = {}) {
+		const events = [], handles = [], fds = new Set(), closed = [], pending = new Map(), reports = [];
+		let current = identity, sequence = 0, watcher;
+		const make = (kind, callback) => {
+			const handle = new EventEmitter(); handle.closed = 0;
+			handle.close = () => { handle.closed++; };
+			handles.push({ kind, handle, callback });
+			return handle;
+		};
+		const defaults = {
+			certPath: '/certs/live.crt', onChange() { events.push('read'); }, onError(err) { reports.push(err); },
+			openFs() { const fd = ++sequence; fds.add(fd); return fd; },
+			fstatFs() { return current instanceof Error ? identity : current; },
+			closeFs(fd) { expect(fds.delete(fd)).toBe(true); closed.push(fd); },
+			statFs() { if (current instanceof Error) throw current; return current; },
+			watchParentFs(_dir, _opts, callback) { return make('parent', callback); },
+			watchFs(_dir, _opts, callback) { return make('target', callback); },
+			setTimer(callback) { const id = ++sequence; pending.set(id, callback); return id; },
+			clearTimer(id) { pending.delete(id); }
+		};
+		watcher = createCertWatcher({ ...defaults, ...extra });
+		return { watcher, defaults, handles, fds, closed, pending, reports, events, replace(value = { dev: 5n, ino: 41n }) { current = value; }, fire(kind, type, name) { handles.find(entry => entry.kind === kind).callback(type, name); } };
+	}
+
+	it('owns the parent before the target and closes both before releasing the pin', () => {
+		const s = setup(); s.watcher.start(); s.watcher.start();
+		expect(s.handles.map(entry => entry.kind)).toEqual(['parent', 'target']);
+		expect(s.fds.size).toBe(1); s.watcher.stop(); s.watcher.stop();
+		expect(s.handles.map(entry => entry.handle.closed)).toEqual([1, 1]);
+		expect(s.fds.size).toBe(0); expect(s.closed).toHaveLength(1);
+	});
+
+	it.each(['parent', 'target'])('closes both handles on an error from the %s watch', kind => {
+		const s = setup(); s.watcher.start();
+		s.handles.find(entry => entry.kind === kind).handle.emit('error', new Error('lost'));
+		expect(s.reports).toHaveLength(1); expect(s.fds.size).toBe(0);
+		expect(s.handles.map(entry => entry.handle.closed)).toEqual([1, 1]);
+		s.fire('parent', 'rename', 'certs'); s.fire('target', 'change', 'live.crt');
+		expect(s.reports).toHaveLength(1); expect(s.pending.size).toBe(0);
+	});
+
+	it('uses a target entry rename when a directory cannot be pinned', () => {
+		const s = setup({ openFs() { throw Object.assign(new Error('unsupported'), { code: 'EISDIR' }); } }); s.watcher.start(); s.fire('parent', 'rename', 'certs');
+		expect(s.reports).toHaveLength(1); expect(s.pending.size).toBe(1);
+		expect(s.handles.map(entry => entry.handle.closed)).toEqual([1, 1]);
+		for (const callback of s.pending.values()) callback();
+		expect(s.events).toEqual(['read']);
+	});
+
+	it('keeps a pinned directory live when parent metadata is reported as rename', () => {
+		const s = setup(); s.watcher.start(); s.fire('parent', 'rename', 'certs');
+		expect(s.reports).toEqual([]); expect(s.pending.size).toBe(1);
+		expect(s.fds.size).toBe(1); expect(s.handles.map(entry => entry.handle.closed)).toEqual([0, 0]);
+		s.watcher.stop(); expect(s.fds.size).toBe(0);
+	});
+
+	it('ignores parent siblings and preserves ordinary entry and chmod reloads', () => {
+		let stats = 0;
+		const s = setup({ statFs() { stats++; return identity; } }); s.watcher.start();
+		const initial = stats;
+		s.fire('parent', 'rename', 'other'); s.fire('parent', 'change', 'other');
+		s.fire('target', 'rename', 'live.crt');
+		expect(stats).toBe(initial); expect(s.pending.size).toBe(1);
+		s.fire('parent', 'change', 'certs');
+		expect(stats).toBe(initial + 1); expect(s.reports).toEqual([]);
+		expect(s.handles.map(entry => entry.handle.closed)).toEqual([0, 0]);
+		s.watcher.stop();
+	});
+
+	it('observes ancestor movement through a parent self event', () => {
+		const s = setup(); s.watcher.start(); s.replace(Object.assign(new Error('gone'), { code: 'ENOENT' }));
+		s.fire('parent', 'rename', null);
+		expect(s.reports[0].code).toBe('ENOENT'); expect(s.pending.size).toBe(0);
+		expect(s.fds.size).toBe(0);
+	});
+
+	it('cleans up when parent watch allocation fails', () => {
+		const s = setup({ watchParentFs() { throw new Error('cannot watch parent'); } });
+		expect(() => s.watcher.start()).toThrow('cannot watch parent');
+		expect(s.fds.size).toBe(0); expect(s.handles).toEqual([]);
+	});
+
+	it('cleans up the parent and descriptor when target watch allocation fails', () => {
+		const s = setup({ watchFs() { throw new Error('cannot watch target'); } });
+		expect(() => s.watcher.start()).toThrow('cannot watch target');
+		expect(s.fds.size).toBe(0); expect(s.handles[0].handle.closed).toBe(1);
+	});
+
+	it.each(['parent', 'target'])('rejects a directory replacement during %s allocation', kind => {
+		let s;
+		const property = kind === 'parent' ? 'watchParentFs' : 'watchFs';
+		s = setup({ [property](...args) { const handle = s.defaults[property](...args); s.replace(); return handle; } });
+		expect(() => s.watcher.start()).toThrow(/replaced/);
+		expect(s.fds.size).toBe(0); expect(s.handles.every(entry => entry.handle.closed === 1)).toBe(true);
+	});
+
+	it.each(['parent', 'target'])('closes a handle returned after reentrant stop during %s allocation', kind => {
+		let s;
+		const property = kind === 'parent' ? 'watchParentFs' : 'watchFs';
+		s = setup({ [property](...args) { const handle = s.defaults[property](...args); s.watcher.stop(); return handle; } });
+		s.watcher.start();
+		expect(s.fds.size).toBe(0); expect(s.handles.every(entry => entry.handle.closed === 1)).toBe(true);
+	});
+
+	it('queues synchronous parent notifications until both handles are owned', () => {
+		let s;
+		s = setup({ watchParentFs(...args) { const handle = s.defaults.watchParentFs(...args); args[2]('rename', 'certs'); return handle; } });
+		s.watcher.start();
+		expect(s.reports).toEqual([]); expect(s.fds.size).toBe(1); expect(s.pending.size).toBe(1);
+		expect(s.handles.map(entry => entry.handle.closed)).toEqual([0, 0]);
+		s.watcher.stop(); expect(s.handles.map(entry => entry.handle.closed)).toEqual([1, 1]);
+	});
+
+	it('does not let an old parent callback or final read reach a restarted owner', () => {
+		let s;
+		s = setup({ onError() { s.watcher.stop(); s.watcher.start(); } });
+		s.watcher.start(); const old = s.handles.slice(); s.replace();
+		s.fire('parent', 'rename', 'certs');
+		expect(s.pending.size).toBe(0); expect(s.fds.size).toBe(1);
+		old[0].callback('rename', 'certs'); old[1].callback('change', 'live.crt');
+		expect(s.pending.size).toBe(0); expect(s.fds.size).toBe(1);
+		expect(old.map(entry => entry.handle.closed)).toEqual([1, 1]);
+		s.watcher.stop(); expect(s.fds.size).toBe(0);
+	});
+});
+
+describe('createCertWatcher native directory pin', () => {
+	it.skipIf(process.platform === 'win32')('holds the removed inode until loss closes its descriptor', async () => {
+		const root = mkdtempSync(join(tmpdir(), 'tls-watch-pin-'));
+		const dir = join(root, 'certs');
+		mkdirSync(dir);
+		writeFileSync(join(dir, 'live.crt'), 'boot');
+		let fd = null;
+		const closed = [];
+		const seen = [];
+		const watcher = createCertWatcher({
+			certPath: join(dir, 'live.crt'), debounceMs: 20, onChange() {}, onError: err => seen.push(err),
+			openFs(...args) { fd = openSync(...args); return fd; },
+			closeFs(value) { closed.push(value); closeSync(value); },
+			setTimer: (callback, ms) => setTimeout(callback, ms), clearTimer: value => clearTimeout(value)
+		});
+		try {
+			watcher.start();
+			const old = fstatSync(fd, { bigint: true });
+			rmSync(dir, { recursive: true, force: true });
+			mkdirSync(dir);
+			writeFileSync(join(dir, 'live.crt'), 'renewed');
+			const replacement = statSync(dir, { bigint: true });
+			expect(replacement.dev !== old.dev || replacement.ino !== old.ino).toBe(true);
+			expect(fstatSync(fd, { bigint: true }).ino).toBe(old.ino);
+			await expect.poll(() => seen.length, { timeout: 5000 }).toBe(1);
+			expect(closed).toEqual([fd]);
+			expect(() => fstatSync(fd)).toThrow();
+			watcher.stop();
+			expect(closed).toEqual([fd]);
+		} finally {
+			watcher.stop();
+			expect(root.startsWith(join(tmpdir(), 'tls-watch-pin-'))).toBe(true);
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+});
+
 // A watched directory that is removed or replaced (or, on Linux, moved) is a
 // dead watch, and no platform reports it through `error`: inotify drops
 // the watch with the inode and says nothing more, and a Windows directory
@@ -618,6 +938,61 @@ describe('createCertWatcher against a real directory', () => {
 			w.stop();
 			rmSync(root, { recursive: true, force: true });
 		}
+	});
+});
+
+describe('createCertWatcher native parent notifications', () => {
+	function setup(empty = false) {
+		const root = mkdtempSync(join(tmpdir(), 'tls-watch-parent-'));
+		const dir = join(root, 'certs'); mkdirSync(dir);
+		if (!empty) writeFileSync(join(dir, 'live.crt'), 'boot');
+		const reports = []; let reads = 0;
+		const watcher = createCertWatcher({ certPath: join(dir, 'live.crt'), debounceMs: 20,
+			onError(err) { reports.push(err); }, onChange() { reads++; },
+			setTimer: (callback, ms) => setTimeout(callback, ms), clearTimer: value => clearTimeout(value) });
+		return { root, dir, reports, watcher, get reads() { return reads; }, close() { watcher.stop(); expect(root.startsWith(join(tmpdir(), 'tls-watch-parent-'))).toBe(true); rmSync(root, { recursive: true, force: true }); } };
+	}
+
+	it.each([true, false])('detects removal with an empty directory: %s', async empty => {
+		const s = setup(empty);
+		try {
+			s.watcher.start(); rmSync(s.dir, { recursive: true, force: true });
+			await expect.poll(() => s.reports.length, { timeout: 5000 }).toBe(1);
+			expect(s.reports[0].code).toBe('ENOENT'); expect(s.reads).toBe(0);
+		} finally { s.close(); }
+	});
+
+	it.each([true, false])('detects rapid replacement with an empty directory: %s', async empty => {
+		const s = setup(empty);
+		try {
+			s.watcher.start(); rmSync(s.dir, { recursive: true, force: true }); mkdirSync(s.dir);
+			await expect.poll(() => s.reports.length, { timeout: 5000 }).toBe(1);
+			await expect.poll(() => s.reads, { timeout: 5000 }).toBe(1);
+			writeFileSync(join(s.dir, 'live.crt'), 'replacement');
+			await new Promise(resolve => setTimeout(resolve, 60));
+			expect(s.reports).toHaveLength(1); expect(s.reads).toBe(1);
+		} finally { s.close(); }
+	});
+
+	it('detects movement of the certificate directory', async () => {
+		const s = setup();
+		try {
+			s.watcher.start(); renameSync(s.dir, join(s.root, 'moved'));
+			await expect.poll(() => s.reports.length, { timeout: 5000 }).toBe(1);
+			expect(s.reports[0].code).toBe('ENOENT'); expect(s.reads).toBe(0);
+		} finally { s.close(); }
+	});
+
+	it('retains live watches through ordinary entry and directory metadata changes', async () => {
+		const s = setup();
+		try {
+			s.watcher.start(); writeFileSync(join(s.dir, 'live.crt'), 'renewed');
+			await expect.poll(() => s.reads, { timeout: 5000 }).toBe(1);
+			chmodSync(s.dir, statSync(s.dir).mode);
+			writeFileSync(join(s.dir, 'live.crt'), 'renewed again');
+			await expect.poll(() => s.reads, { timeout: 5000 }).toBe(2);
+			expect(s.reports).toEqual([]);
+		} finally { s.close(); }
 	});
 });
 

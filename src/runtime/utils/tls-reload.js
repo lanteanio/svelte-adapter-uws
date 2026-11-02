@@ -23,8 +23,8 @@
 // seeded harness (check-determinism).
 
 import { X509Certificate, createPrivateKey } from 'node:crypto';
-import { readFileSync, statSync as fsStatSync, watch as fsWatch } from 'node:fs';
-import { basename, dirname } from 'node:path';
+import { readFileSync, statSync as fsStatSync, watch as fsWatch, openSync as fsOpenSync, fstatSync as fsFstatSync, closeSync as fsCloseSync } from 'node:fs';
+import { basename, dirname, resolve } from 'node:path';
 import { tlsOptions } from './tls-policy.js';
 import { setTimer as seamSetTimer, clearTimer as seamClearTimer } from '../runtime.js';
 
@@ -297,61 +297,111 @@ export function applyServerNames(app, source, prev) {
  *
  * `start()` throws what the platform throws when the watch cannot be
  * established at all; `onError` reports a watch that dies AFTER starting.
- * That death reaches the watcher two ways, and both end the same: the watch
- * is closed, the caller hears about it once, and nothing re-arms it.
+ * Both native watch errors and a directory that disappears close the watch,
+ * notify the caller once, and leave it stopped. Where directories can be opened,
+ * a retained descriptor prevents inode reuse from hiding replacement. A watch
+ * on the parent directory observes removal even while that descriptor remains
+ * open. Parent entry renames also detect movement on platforms whose directory
+ * descriptors are unavailable. A replaced directory gets one final debounced
+ * read; a removed one gets none. Ordinary certificate entry events still avoid
+ * a directory stat.
  *
- * The platform may report its own failure as an `error` event, which with no
- * listener is rethrown and otherwise fatal (see `start`). Or it may not: a
- * watched directory that is removed or replaced is a dead watch on every
- * platform - inotify watches the inode and drops the watch with it, and a
- * Windows directory handle keeps narrating its own deletion - and none of
- * them says so through `error`. What they do say is an event that names the
- * WATCHED DIRECTORY ITSELF rather than an entry inside it (inotify spells it
- * as the directory's basename, Windows as its full path), so that spelling is
- * the trigger for a check of the directory's identity: gone, or a different
- * inode at the same path, means the watch is dead. A replaced directory gets
- * one final debounced read, because what replaced it is very often the
- * renewal itself; a removed one gets none. Nothing else costs a stat - an
- * event naming an entry never does - and the storm a deleted Windows
- * directory produces is closed on its first event.
- *
- * @param {{ certPath: string, onChange: () => void, onError?: (err: any) => void, dir?: string, debounceMs?: number, watchFs?: typeof import('node:fs').watch, statFs?: typeof import('node:fs').statSync, setTimer?: Function, clearTimer?: Function }} config
+ * @param {{ certPath: string, onChange: () => void, onError?: (err: any) => void, dir?: string, debounceMs?: number, watchFs?: typeof import('node:fs').watch, watchParentFs?: typeof import('node:fs').watch, statFs?: typeof import('node:fs').statSync, openFs?: typeof import('node:fs').openSync, fstatFs?: typeof import('node:fs').fstatSync, closeFs?: typeof import('node:fs').closeSync, setTimer?: Function, clearTimer?: Function }} config
  * @returns {{ start: () => void, stop: () => void }}
  */
 export function createCertWatcher(config) {
 	const dir = config.dir || dirname(config.certPath);
-	const base = basename(dir);
+	const absoluteDir = resolve(dir);
+	const base = basename(absoluteDir);
+	const parent = dirname(absoluteDir);
 	const debounceMs = typeof config.debounceMs === 'number' && config.debounceMs >= 0 ? config.debounceMs : 500;
 	const watchFs = config.watchFs || fsWatch;
 	const statFs = config.statFs || fsStatSync;
+	const watchParentFs = config.watchParentFs || ((!config.watchFs && !config.statFs) ? fsWatch : null);
+	// A fake watch/stat pair owns its own filesystem. Do not open a real path
+	// behind those injected seams unless its descriptor seam is supplied too.
+	const openFs = config.openFs || ((!config.watchFs && !config.statFs) ? fsOpenSync : null);
+	const fstatFs = config.fstatFs || fsFstatSync;
+	const closeFs = config.closeFs || fsCloseSync;
 	const setTimer = config.setTimer || seamSetTimer;
 	const clearTimer = config.clearTimer || seamClearTimer;
 	let watcher = null;
 	let timer = null;
-	/** The watched directory's inode identity at start, or null when the platform reports none. */
-	let identity = null;
+	let generation = 0;
 
-	function schedule() {
-		if (timer) clearTimer(timer);
-		// Coalesce a burst of fs events (a multi-file cert+key write, an editor's
-		// write-then-rename) into a single reload after the quiet window.
-		timer = setTimer(() => { timer = null; config.onChange(); }, debounceMs);
+	function cancelTimer() {
+		const pending = timer;
+		timer = null;
+		if (pending?.handle != null) { try { clearTimer(pending.handle); } catch { /* cleanup must release the directory too */ } }
 	}
 
-	/** @returns {{ dev: bigint, ino: bigint } | null} null on a filesystem that reports no inode */
-	function identityOf() {
-		const st = statFs(dir, { bigint: true });
+	function schedule(token) {
+		if (generation !== token) return;
+		cancelTimer();
+		if (generation !== token) return;
+		const pending = { handle: null };
+		timer = pending;
+		pending.handle = setTimer(() => {
+			if (timer !== pending || generation !== token) return;
+			timer = null;
+			config.onChange();
+		}, debounceMs);
+		// An injected timer can fire synchronously and stop or replace its owner.
+		if (timer !== pending) { try { clearTimer(pending.handle); } catch { /* the callback already retired this timer */ } }
+	}
+
+	function identityFrom(st) {
 		if (typeof st.ino !== 'bigint' || st.ino === 0n) return null;
 		return { dev: st.dev, ino: st.ino };
 	}
 
-	/**
-	 * Whether an event names an entry inside the directory. A non-recursive
-	 * watch delivers a bare entry name for those; the directory's own basename,
-	 * its full path, or no name at all is the platform talking about the
-	 * watched directory itself.
-	 * @param {string | null | undefined} name
-	 */
+	function identityOf() {
+		return identityFrom(statFs(dir, { bigint: true }));
+	}
+
+	function differs(left, right) {
+		return left !== null && right !== null && (left.dev !== right.dev || left.ino !== right.ino);
+	}
+
+	function replaced() {
+		return new Error(`the watched certificate directory was replaced by a different directory at the same path, watch '${dir}'`);
+	}
+
+	function closePin(fd) {
+		try { closeFs(fd); } catch { /* already closed */ }
+	}
+
+	function closeOwned(started) {
+		const handle = started.watch;
+		const parentHandle = started.parentWatch;
+		const fd = started.fd;
+		started.watch = null;
+		started.parentWatch = null;
+		started.fd = null;
+		started.events.length = 0;
+		try { handle?.close(); } catch { /* already gone */ }
+		try { parentHandle?.close(); } catch { /* already gone */ }
+		if (fd !== null) closePin(fd);
+	}
+
+	function pinDirectory(started) {
+		if (openFs === null) return;
+		let fd;
+		try {
+			fd = openFs(dir, 'r');
+		} catch (error) {
+			// Windows does not expose a directory through openSync('r'). Keep
+			// its native watch and path-identity behavior on that platform.
+			if (error.code === 'EISDIR' || error.code === 'ENOTSUP' || error.code === 'EOPNOTSUPP' ||
+				(process.platform === 'win32' && (error.code === 'EPERM' || error.code === 'EACCES' || error.code === 'EINVAL'))) return;
+			throw error;
+		}
+		if (watcher !== started) { closePin(fd); return; }
+		started.fd = fd;
+		const stat = fstatFs(fd, { bigint: true });
+		if (watcher === started) started.identity = identityFrom(stat);
+	}
+
 	function namesAnEntry(name) {
 		if (typeof name !== 'string' || name.length === 0 || name === base) return false;
 		for (let i = 0; i < name.length; i++) {
@@ -361,76 +411,104 @@ export function createCertWatcher(config) {
 		return true;
 	}
 
-	/** The watch is dead: close it, drop what was pending, tell the caller once. */
 	function lost(started, err) {
 		if (watcher !== started) return;
 		watcher = null;
-		if (timer) { clearTimer(timer); timer = null; }
-		try { started.close(); } catch { /* already gone */ }
+		cancelTimer();
+		closeOwned(started);
 		try { config.onError?.(err); } catch { /* reporting must not kill the watch owner */ }
 	}
 
-	function onEvent(started, name) {
+	function onEvent(started, name, renamed = false) {
 		if (watcher !== started) return;
-		if (namesAnEntry(name)) { schedule(); return; }
-		// The event is about the directory itself. That is also what a chmod
-		// or a subdirectory count change on a live directory looks like, so
-		// the identity decides, not the spelling.
-		let now;
-		try {
-			now = identityOf();
-		} catch (err) {
-			lost(started, err);
+		if (!renamed && namesAnEntry(name)) { schedule(started.generation); return; }
+		let current;
+		try { current = identityOf(); }
+		catch (err) { lost(started, err); return; }
+		if (watcher !== started) return;
+		const changed = differs(started.identity, current);
+		// Parent metadata can be reported as a rename. A retained descriptor
+		// and equal known identities prove that this directory is still live.
+		const samePinnedDirectory = started.fd !== null && started.identity !== null && current !== null && !changed;
+		if (changed || (renamed && !samePinnedDirectory)) {
+			lost(started, changed ? replaced() : new Error(`the watched certificate directory entry was moved or replaced, watch '${dir}'`));
+			// A reporter may stop or replace the watch. Its decision owns any
+			// later read; only an untouched generation gets this final reload.
+			schedule(started.generation);
 			return;
 		}
-		if (identity !== null && now !== null && (now.dev !== identity.dev || now.ino !== identity.ino)) {
-			const err = new Error(`the watched certificate directory was replaced by a different directory at the same path, watch '${dir}'`);
-			lost(started, err);
-			// What replaced it is present and readable, and is very often the
-			// renewal - so it gets the read a live watch would have given it.
-			// The timer outlives the watcher; stop() still clears it.
-			schedule();
-			return;
+		schedule(started.generation);
+	}
+
+	function onParentEvent(started, type, name) {
+		if (watcher !== started) return;
+		const named = typeof name === 'string' ? name : Buffer.isBuffer(name) ? name.toString() : '';
+		const key = value => process.platform === 'win32' ? value.toLowerCase() : value;
+		const isTarget = named !== '' && key(resolve(parent, named)) === key(absoluteDir);
+		// A self event on the parent can mean that an ancestor moved. Other
+		// named siblings do not affect this certificate directory.
+		if (!isTarget && named && namesAnEntry(named) && key(named) !== key(basename(parent))) return;
+		onEvent(started, null, type === 'rename' && isTarget);
+	}
+
+	function installWatch(started, property, allocate, directory, isParent) {
+		const handle = allocate(directory, { persistent: false }, (type, name) => {
+			if (watcher !== started) return;
+			if (started.initializing) started.events.push({ isParent, type, name });
+			else if (isParent) onParentEvent(started, type, name);
+			else onEvent(started, name);
+		});
+		if (watcher !== started) {
+			try { handle?.close(); } catch { /* start was cancelled */ }
+			return false;
 		}
-		schedule();
+		started[property] = handle;
+		if (handle && typeof handle.on === 'function') handle.on('error', err => lost(started, err));
+		return watcher === started;
 	}
 
 	return {
 		start() {
 			if (watcher) return;
-			// persistent:false so the watcher never holds the event loop open.
-			const started = watchFs(dir, { persistent: false }, (_type, name) => onEvent(started, name));
+			const started = { watch: null, parentWatch: null, fd: null, identity: null, generation: ++generation, initializing: true, events: [] };
 			watcher = started;
 			try {
-				identity = identityOf();
-			} catch {
-				// The directory went away between the watch and the stat. The
-				// watch is already dead, and its first event says so.
-				identity = null;
-			}
-			// An FSWatcher reports a failure that happens AFTER it started - a
-			// permission change, the platform's watch limit - as an `error`
-			// EVENT, and an `error` event with no listener is rethrown by
-			// EventEmitter. Unhandled, that is an uncaught exception raised by a
-			// certificate watcher, which on a cluster primary takes the whole
-			// fleet with it. So the listener is attached whether or not the
-			// caller passes `onError`: not crashing is the point, and being told
-			// is the option.
-			//
-			// Nothing re-arms a watch that has died, so it is closed here rather
-			// than left to fire again, and the caller hears about it once. A
-			// late error from a watcher that `stop()` already replaced is
-			// dropped - that one is not this watch any more.
-			if (started && typeof started.on === 'function') {
-				started.on('error', (err) => lost(started, err));
+				cancelTimer();
+				if (watcher !== started) return;
+				// Holding the old directory open prevents a removed inode from
+				// being recycled for its replacement while this watch owns it.
+				pinDirectory(started);
+				if (watcher !== started) return;
+				// Establish the parent before the target watch: an empty directory
+				// can disappear without an entry event on its own pinned inode.
+				if (watchParentFs && parent !== absoluteDir && !installWatch(started, 'parentWatch', watchParentFs, parent, true)) return;
+				if (!installWatch(started, 'watch', watchFs, dir, false)) return;
+				let observed = null;
+				try { observed = identityOf(); } catch (error) {
+					if (started.fd !== null || started.parentWatch !== null) throw error;
+				}
+				if (watcher !== started) return;
+				if (differs(started.identity, observed)) throw replaced();
+				started.identity ??= observed;
+				started.initializing = false;
+				for (const event of started.events) {
+					if (event.isParent) onParentEvent(started, event.type, event.name);
+					else onEvent(started, event.name);
+				}
+				started.events.length = 0;
+			} catch (error) {
+				const cancelled = watcher !== started;
+				if (!cancelled) { watcher = null; cancelTimer(); }
+				closeOwned(started);
+				if (!cancelled) throw error;
 			}
 		},
 		stop() {
-			if (timer) { clearTimer(timer); timer = null; }
-			if (watcher) {
-				try { watcher.close(); } catch { /* already closed */ }
-				watcher = null;
-			}
+			const started = watcher;
+			watcher = null;
+			generation++;
+			cancelTimer();
+			if (started) closeOwned(started);
 		}
 	};
 }
