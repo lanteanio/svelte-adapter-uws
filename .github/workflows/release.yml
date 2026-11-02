@@ -61,6 +61,11 @@ jobs:
       - name: Install locked fixture dependencies
         run: npm ci --prefix test/fixture
 
+      - name: Install locked Vite compatibility fixtures
+        run: |
+          npm ci --install-links --prefix test/fixtures/kit3
+          npm ci --install-links --prefix test/fixtures/svelte4
+
       - name: Run the complete pull-request verification contract
         run: npm run verify:pr
 

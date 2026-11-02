@@ -158,6 +158,10 @@ jobs:
         working-directory: test/fixtures/kit3
         run: npm ci --install-links
 
+      - name: Install the legacy Vite fixture
+        working-directory: test/fixtures/svelte4
+        run: npm ci --install-links
+
       # The container brings its own digest-pinned Node, so the leg's major
       # changes nothing here and the Node 22 Linux leg alone runs it.
       - name: Verify service cgroup pressure under a real CPU quota

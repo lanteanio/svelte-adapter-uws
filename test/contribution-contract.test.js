@@ -147,7 +147,7 @@ describe('public contribution contract', () => {
 	it('binds the clone journey to its first rendered shell fence', () => {
 		const contributing = read('CONTRIBUTING.md');
 		const corrupted = contributing
-			.replace('npm run bootstrap   # root deps, the fixture\'s own deps, then the doctor', 'npm run not-bootstrap')
+			.replace('npm run bootstrap   # root deps, locked test fixtures, then the doctor', 'npm run not-bootstrap')
 			.replace('npm run smoke       # real HTTP health + WebSocket subscribe/publish checkpoint', 'npm run not-smoke')
 			.replace('npm run verify:fast # seconds - the static gates', 'npm run not-fast')
 			.replace('npm run verify:pr   # the strongest local signal, but not the whole hosted gate', 'npm run not-pr');

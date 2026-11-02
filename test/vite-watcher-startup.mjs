@@ -1,0 +1,462 @@
+import { after, describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { readFileSync, realpathSync, statSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import WebSocket from 'ws';
+import uws from '../src/vite.js';
+import { snapshotHandlerFiles, watchHandlerFiles } from '../src/vite-handler-watch.js';
+const { createServer, version } = await import(process.env.VITE_WATCHER_ENTRY || 'vite');
+const base = realpathSync.native(await mkdtemp(path.join(tmpdir(), 'uws-startup-watch-')));
+const ownedServers = new Set();
+after(async () => {
+	await Promise.all([...ownedServers].map(server => server.close()));
+	assert.ok(path.basename(base).startsWith('uws-startup-watch-'));
+	await rm(base, { recursive: true, force: true });
+});
+const vite5 = Number(version.split('.')[0]) === 5;
+const viteFile = file => file.replaceAll('\\', '/');
+
+async function until(check) {
+	const deadline = Date.now() + 7000;
+	for (;;) {
+		try { return await check(); } catch (error) {
+			if (Date.now() >= deadline) throw error;
+			await delay(15);
+		}
+	}
+}
+
+async function fixture({ shape = 'auto', mode = 'legacy', startup = 'change', dropBackend = true, sharedPlugin, beforePreload, observerPost = false } = {}) {
+	const root = await mkdtemp(path.join(base, 'app-'));
+	const key = 'watcher-lifecycle:' + root;
+	const life = globalThis[key] = { events: [], active: new Set(), failures: 0, failureVersions: [], error: new Error('shared startup failure') };
+	const directory = path.join(root, 'src', ['directory', 'custom', 'custom-outside'].includes(shape) ? 'handler' : '');
+	await mkdir(directory, { recursive: true });
+	const handler = shape === 'custom-outside' ? path.join(root, 'src', 'custom.js') : path.join(directory, shape.startsWith('custom') ? 'custom.js' : shape === 'directory' ? 'index.js' : 'hooks.ws.js');
+	const shared = path.join(root, 'src/shared.js');
+	const metrics = path.join(root, 'src/metrics.js');
+	const racedFile = startup.endsWith('-metrics') ? metrics : handler;
+	const metricsSource = value => 'export default { version: ' + value + ', id: crypto.randomUUID() };\n';
+	const source = value => `import { state } from '${['directory', 'custom'].includes(shape) ? '../' : './'}shared.js';
+export const id = crypto.randomUUID();
+const life = globalThis[${JSON.stringify(key)}];
+export const version = ${value};
+${startup.endsWith('-shared-error') ? 'life.failures++; life.failureVersions.push(version); throw life.error;' : ''}
+let registry;
+export function init({ platform }) { registry = platform.metrics; life.events.push(['init', version, id]); life.active.add(id); }
+export function shutdown() { life.events.push(['shutdown', version, id]); life.active.delete(id); }
+export function open(ws) { state.count++; ws.send(JSON.stringify({ version, id, state, metrics: registry, events: life.events, active: [...life.active] })); }
+`;
+	await writeFile(path.join(root, 'package.json'), '{"type":"module"}\n');
+	await writeFile(path.join(root, 'index.html'), '<p>watcher</p>');
+	await writeFile(shared, 'export const state = { id: crypto.randomUUID(), count: 0 };\n');
+	await writeFile(handler, source(1));
+	if (racedFile === metrics) await writeFile(metrics, metricsSource(1));
+	if (shape.startsWith('custom')) await writeFile(path.join(directory, 'index.js'), source(0));
+	let configurations = 0;
+	let broadcasts = 0;
+	let preloaded;
+	let delayedTransform = false;
+	let finishJoinedImport;
+	const joinedImport = new Promise(resolve => { finishJoinedImport = resolve; });
+	let finishUpdate;
+	const updateFinished = new Promise(resolve => { finishUpdate = resolve; });
+	let updates = 0;
+	const notifications = [];
+	let readyMutation;
+	let resolveMutation;
+	const mutated = new Promise(resolve => { resolveMutation = resolve; });
+	const load = (server, file) => mode === 'runner'
+		? server.environments.ssr.runner.import(viteFile(file))
+		: server.ssrLoadModule(viteFile(file));
+	const adapter = { name: 'adapter-uws', ...(racedFile === metrics ? { websocketMetrics: metrics } : {}) };
+	const alias = { 'watcher-handler': handler };
+	const options = shape === 'auto' ? {} : { handler: shape === 'alias' ? 'watcher-handler' : ['directory', 'custom', 'custom-outside'].includes(shape) ? './src/handler' : './src/hooks.ws.js' };
+	const plugins = [{
+		name: 'vite-plugin-sveltekit-setup',
+		enforce: 'pre',
+		async transform(code, id) {
+			if (!startup.startsWith('during-import') || delayedTransform || viteFile(id) !== viteFile(racedFile)) return;
+			delayedTransform = true;
+			writeFileSync(racedFile, racedFile === metrics ? metricsSource(2) : source(2));
+			let timer;
+			try {
+				const released = startup.startsWith('during-import-joined') ? Promise.all([updateFinished, joinedImport]) : updateFinished;
+				await Promise.race([released, new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('The update and joined import must arrive while the first transform is held')), 5000); })]);
+			} finally { clearTimeout(timer); }
+			if (startup.endsWith('-reject')) throw new Error('invalidated transform rejection');
+		},
+		resolveId(id) { if (shape.startsWith('custom') && viteFile(id) === viteFile(directory)) return viteFile(handler); },
+		api: { options: mode === 'runner' ? { paths: {}, adapter, alias } : { kit: { adapter, alias } } },
+		async configureServer(server) {
+			configurations++;
+			ownedServers.add(server);
+			const hot = server.environments?.ssr?.hot;
+			if (hot) {
+				const send = hot.send;
+				hot.send = function (payload, ...args) {
+					if (payload?.type === 'full-reload') broadcasts++;
+					return send.call(this, payload, ...args);
+				};
+			}
+			if (startup.startsWith('during-import-joined')) {
+				const runner = server.environments.ssr.runner;
+				const importModule = runner.import;
+				let imports = 0;
+				runner.import = function (url) {
+					const result = importModule.call(this, url);
+					if (viteFile(url) === viteFile(racedFile) && ++imports === 2) finishJoinedImport();
+					return result;
+				};
+			}
+			await beforePreload?.(server);
+			if (dropBackend) {
+				// Reproduce a lost backend notification without changing the user's
+				// watch policy. The adapter still receives real parent-directory events.
+				const emit = server.watcher._emit;
+				server.watcher._emit = function (event, file, ...args) {
+					if (typeof file === 'string' && (path.resolve(file) === handler || path.resolve(file) === metrics)) return this;
+					return emit.call(this, event, file, ...args);
+				};
+			}
+			if (startup === 'ready-change' || startup === 'ready-unlink') {
+				server.watcher.once('ready', () => {
+					readyMutation = setTimeout(() => {
+						if (startup === 'ready-unlink') unlinkSync(handler); else writeFileSync(handler, source(2));
+						resolveMutation();
+					}, 0);
+				});
+			}
+
+			server.middlewares.use(async (req, res, next) => {
+				if (req.url === '/metrics') {
+					const registry = await load(server, metrics);
+					res.end(JSON.stringify(registry.default));
+					return;
+				}
+				if (req.url !== '/state') return next();
+				try {
+					const { state } = await load(server, shared);
+					res.setHeader('content-type', 'application/json');
+					res.end(JSON.stringify(state));
+				} catch (error) { res.statusCode = 500; res.end(String(error)); }
+			});
+			const preload = async () => {
+			// A prior plugin can populate the same SSR cache before this plugin
+			// has installed its development lifecycle.
+			if (!startup.startsWith('ready-') && !startup.startsWith('during-import')) preloaded = await load(server, handler);
+			if (startup === 'change' || startup === 'restart' && configurations === 2) writeFileSync(handler, source(2));
+			if (startup === 'unlink') unlinkSync(handler);
+			};
+			// Vite 5 initializes its SSR resolver in its own configure hooks.
+			// Its post hook is the earliest point that can preload imports.
+			if (Number(version.split('.')[0]) === 5) return preload;
+			await preload();
+		},
+		watchChange() { updates++; }
+	}, sharedPlugin ?? uws({ ...options, allowedOrigins: '*' }), {
+		name: 'late-handler-observer',
+		configureServer(server) {
+			const observe = () => {
+				server.watcher.on('change', file => { if (path.resolve(file) === handler) notifications.push('change'); });
+				server.watcher.on('all', (event, file) => { if (event === 'change' && path.resolve(file) === handler) notifications.push('all:change'); });
+			};
+			if (observerPost) return observe;
+			observe();
+		}
+	}];
+	const server = await createServer({
+		root, configFile: false, logLevel: 'silent', plugins,
+		optimizeDeps: { noDiscovery: true },
+		server: { host: '127.0.0.1', port: 0,
+			hotUpdateEnvironments: async (server, update) => {
+				await Promise.all(Object.values(server.environments).map(environment => update(environment)));
+				finishUpdate();
+			}
+		}
+	});
+	await server.listen();
+	const clients = [];
+	const origin = () => 'http://127.0.0.1:' + server.httpServer.address().port;
+	return {
+		server, handler, life, source, mutated,
+		get preloaded() { return preloaded; },
+		get updates() { return updates; },
+		notifications,
+		get broadcasts() { return broadcasts; },
+		async httpMetrics() { return (await fetch(origin() + '/metrics')).json(); },
+		async http() {
+			const response = await fetch(origin() + '/state', { signal: AbortSignal.timeout(3000) });
+			assert.equal(response.status, 200);
+			return response.json();
+		},
+		async connect(application = true) {
+			const ws = new WebSocket(origin().replace('http:', 'ws:') + '/ws');
+			clients.push(ws);
+			const frames = [];
+			let error;
+			ws.on('error', value => { error = value; });
+			ws.on('message', value => frames.push(JSON.parse(value.toString())));
+			await once(ws, 'open', { signal: AbortSignal.timeout(5000) });
+			return until(() => {
+				if (error) throw error;
+				const frame = frames.find(frame => application ? typeof frame.version === 'number' : frame.type === 'welcome');
+				assert.ok(frame, 'The requested handler state must arrive');
+				return frame;
+			});
+		},
+		async close() {
+			clearTimeout(readyMutation);
+			for (const ws of clients) ws.terminate();
+			await server.close();
+			ownedServers.delete(server);
+			assert.equal(life.active.size, 0, 'Server close releases every handler instance');
+			for (const [, , id] of life.events.filter(([kind]) => kind === 'init')) {
+				assert.equal(life.events.filter(([kind, , other]) => kind === 'shutdown' && other === id).length, 1);
+			}
+			delete globalThis[key];
+		}
+	};
+}
+
+const modes = Number(version.split('.')[0]) >= 6 ? ['legacy', 'runner'] : ['legacy'];
+for (const mode of modes) describe('startup file reconciliation in ' + mode, { timeout: 60_000 }, () => {
+	for (const shape of ['auto', 'file', 'directory', 'alias', 'custom', 'custom-outside']) it('loads a missed preloaded edit for ' + shape, async () => {
+		const f = await fixture({ mode, shape });
+		try {
+			if (vite5) await until(() => assert.equal(f.life.events.filter(([kind, value]) => kind === 'init' && value === 2).length, 1));
+			const first = await f.connect();
+			assert.equal(first.version, 2);
+			assert.notEqual(first.id, f.preloaded.id, 'A changed handler retires its stale preloaded namespace');
+			assert.deepEqual(first.state, await f.http(), 'HTTP and WebSocket share the same module graph');
+			const initial = f.life.events.map(([kind, value]) => [kind, value]);
+			if (vite5 && initial.length === 3) assert.deepEqual(initial, [['init', 1], ['shutdown', 1], ['init', 2]]);
+			else assert.deepEqual(initial, [['init', 2]]);
+			const updates = f.updates;
+			f.server.watcher.emit('change', viteFile(f.handler));
+			await new Promise(resolve => setImmediate(resolve));
+			assert.equal(f.updates, updates, 'The delayed notification cannot invalidate the repaired graph twice');
+			assert.equal(f.life.events.length, initial.length);
+			assert.deepEqual(first.state, await f.http());
+			// The bytes are identical, but this later save is a different file
+			// revision and still requests a real reload.
+			const stat = statSync(f.handler);
+			writeFileSync(f.handler, readFileSync(f.handler));
+			utimesSync(f.handler, stat.atime, new Date(stat.mtimeMs + 1000));
+			f.server.watcher.emit('change', viteFile(f.handler));
+			await until(() => assert.equal(f.life.events.filter(([kind, value]) => kind === 'init' && value === 2).length, 2));
+			const next = await f.connect();
+			assert.notEqual(next.id, first.id);
+			assert.deepEqual(next.state, await f.http());
+			assert.deepEqual(f.life.events.map(([kind, value]) => [kind, value]), [...initial, ['shutdown', 2], ['init', 2]]);
+		} finally { await f.close(); }
+	});
+
+	for (const shape of ['custom', 'custom-outside']) it('keeps an unchanged preloaded namespace for ' + shape, async () => {
+		const f = await fixture({ mode, shape, startup: 'unchanged' });
+		try {
+			const first = await f.connect();
+			assert.equal(first.version, 1);
+			assert.equal(first.id, f.preloaded.id, 'An unchanged preloaded namespace remains the handler instance');
+			assert.deepEqual(first.state, await f.http());
+			assert.deepEqual(f.life.events.map(([kind, value]) => [kind, value]), [['init', 1]]);
+		} finally { await f.close(); }
+	});
+
+	for (const changed of ['first', 'second']) it('owns interleaved reused-plugin snapshots when ' + changed + ' changes', async () => {
+		const plugin = uws({ handler: './src/handler', allowedOrigins: '*' });
+		let releaseFirst, releaseSecond, firstEntered, secondEntered;
+		const firstGate = new Promise(resolve => { releaseFirst = resolve; });
+		const secondGate = new Promise(resolve => { releaseSecond = resolve; });
+		const firstWaiting = new Promise(resolve => { firstEntered = resolve; });
+		const secondWaiting = new Promise(resolve => { secondEntered = resolve; });
+		const firstPromise = fixture({ mode, shape: 'custom-outside', startup: changed === 'first' ? 'change' : 'unchanged', sharedPlugin: plugin,
+			beforePreload: async () => { firstEntered(); await firstGate; } });
+		await firstWaiting;
+		const secondPromise = fixture({ mode, shape: 'custom-outside', startup: changed === 'second' ? 'change' : 'unchanged', sharedPlugin: plugin,
+			beforePreload: async () => { secondEntered(); await secondGate; } });
+		await secondWaiting;
+		let first, second;
+		try {
+			releaseFirst();
+			first = await firstPromise;
+			if (vite5 && changed === 'first') await until(() => assert.ok(first.life.events.some(([kind, value]) => kind === 'init' && value === 2)));
+			const a = await first.connect();
+			assert.equal(a.version, changed === 'first' ? 2 : 1);
+			if (changed !== 'first') assert.equal(a.id, first.preloaded.id);
+			assert.deepEqual(a.state, await first.http());
+			// The other server is still inside its earlier configureServer hook.
+			await first.close(); first = null;
+			releaseSecond();
+			second = await secondPromise;
+			if (vite5 && changed === 'second') await until(() => assert.ok(second.life.events.some(([kind, value]) => kind === 'init' && value === 2)));
+			const b = await second.connect();
+			assert.equal(b.version, changed === 'second' ? 2 : 1);
+			if (changed !== 'second') assert.equal(b.id, second.preloaded.id);
+			assert.deepEqual(b.state, await second.http());
+			assert.equal(second.life.active.size, 1);
+		} finally {
+			releaseFirst(); releaseSecond();
+			first ??= await firstPromise;
+			second ??= await secondPromise;
+			// close is idempotent; both watcher owners must be released.
+			await first.close(); await second.close();
+		}
+	});
+
+	it('treats a missed discovered-handler deletion as a fresh start without a handler', async () => {
+		const f = await fixture({ mode, startup: 'unlink' });
+		try {
+			if (vite5) await until(() => { assert.ok(f.updates > 0); assert.equal(f.life.active.size, 0); });
+			await f.connect(false);
+			if (vite5 && f.life.events.length) assert.deepEqual(f.life.events.map(([kind, value]) => [kind, value]), [['init', 1], ['shutdown', 1]]);
+			else assert.deepEqual(f.life.events, []);
+			assert.equal(typeof (await f.http()).id, 'string');
+		} finally { await f.close(); }
+	});
+
+	for (const observerPost of [false, true]) it('delivers preloaded startup edits to a later ' + (observerPost ? 'post hook' : 'configure hook'), async () => {
+		const f = await fixture({ mode, startup: 'change', observerPost });
+		try {
+			await until(() => assert.deepEqual(f.notifications, ['change', 'all:change']));
+			const current = await f.connect();
+			assert.equal(current.version, 2);
+			assert.notEqual(current.id, f.preloaded.id);
+			assert.deepEqual(current.state, await f.http());
+			const events = f.life.events.slice();
+			f.server.watcher.emit('change', viteFile(f.handler));
+			f.server.watcher.emit('all', 'change', viteFile(f.handler));
+			await new Promise(resolve => setImmediate(resolve));
+			assert.deepEqual(f.notifications, ['change', 'all:change']);
+			assert.deepEqual(f.life.events, events);
+		} finally { await f.close(); }
+	});
+
+	it('deduplicates delayed backend notifications for plugins registered after the adapter', async () => {
+		const f = await fixture({ mode, startup: 'ready-change' });
+		try {
+			await f.mutated;
+			await until(async () => assert.equal((await f.connect()).version, 2));
+			await until(() => assert.deepEqual(f.notifications, ['change', 'all:change']));
+			f.server.watcher.emit('change', viteFile(f.handler));
+			f.server.watcher.emit('all', 'change', viteFile(f.handler));
+			await new Promise(resolve => setImmediate(resolve));
+			assert.deepEqual(f.notifications, ['change', 'all:change']);
+		} finally { await f.close(); }
+	});
+
+	for (const startup of ['ready-change', 'ready-unlink']) it('handles ' + startup + ' at the first timer turn after ready', async () => {
+		for (let attempt = 0; attempt < 3; attempt++) {
+			const f = await fixture({ mode, startup, dropBackend: false });
+			try {
+				await f.mutated;
+				if (startup === 'ready-change') {
+					await until(async () => assert.equal((await f.connect()).version, 2));
+					const current = await f.connect();
+					assert.deepEqual(current.state, await f.http());
+				} else {
+					await until(() => { assert.ok(f.updates > 0); assert.equal(f.life.active.size, 0); });
+					await f.connect(false);
+				}
+			} finally { await f.close(); }
+		}
+	});
+
+	if (mode === 'runner') for (const startup of ['during-import', 'during-import-joined', 'during-import-joined-reject']) it('reconciles a save while the first handler transform is held: ' + startup, async () => {
+		const f = await fixture({ mode, startup });
+		try {
+			await until(async () => assert.equal((await f.connect()).version, 2));
+			const current = await f.connect();
+			assert.deepEqual(current.state, await f.http());
+			assert.deepEqual(f.life.events.map(([kind, value]) => [kind, value]), [['init', 2]]);
+		} finally { await f.close(); }
+	});
+
+	if (mode === 'runner') it('rejects a stale joined registry even when the handler namespace is fresh', async () => {
+		const f = await fixture({ mode, startup: 'during-import-joined-metrics' });
+		try {
+			await until(async () => assert.equal((await f.connect()).metrics.version, 2));
+			const current = await f.connect();
+			assert.deepEqual(current.state, await f.http());
+			assert.deepEqual(current.metrics, await f.httpMetrics());
+			assert.deepEqual(f.life.events.map(([kind, value]) => [kind, value]), [['init', 1]]);
+		} finally { await f.close(); }
+	});
+
+	if (mode === 'runner') it('consumes stale rejection evidence once when fresh code throws the same Error object', async () => {
+		const f = await fixture({ mode, startup: 'during-import-joined-shared-error' });
+		try {
+			await assert.rejects(f.connect(), /Unexpected server response: 500/);
+			assert.equal(f.broadcasts, 2, 'One initial reservation and one consumed-identity repair, without a reload loop');
+			assert.equal(f.life.failureVersions[0], 1);
+			assert.ok(f.life.failureVersions.length >= 2);
+			assert.ok(f.life.failureVersions.slice(1).every(version => version === 2), 'Every subsequent evaluation uses fresh source');
+			assert.deepEqual(f.life.events, []);
+		} finally { await f.close(); }
+	});
+
+	it('reconciles the new server after restart and retires the old watcher', async () => {
+		const f = await fixture({ mode, startup: 'restart' });
+		try {
+			const first = await f.connect();
+			assert.equal(first.version, 1);
+			await f.server.restart();
+			if (vite5) await until(() => assert.equal(f.life.events.filter(([kind, value]) => kind === 'init' && value === 2).length, 1));
+			const next = await f.connect();
+			assert.equal(next.version, 2);
+			assert.deepEqual(next.state, await f.http());
+			const history = f.life.events.map(([kind, value]) => [kind, value]);
+			if (vite5 && history.length === 5) assert.deepEqual(history, [['init', 1], ['shutdown', 1], ['init', 1], ['shutdown', 1], ['init', 2]]);
+			else assert.deepEqual(history, [['init', 1], ['shutdown', 1], ['init', 2]]);
+		} finally { await f.close(); }
+	});
+});
+
+// Use Vite's own Chokidar instance as the event-path oracle.
+it('matches native Vite cwd paths and deduplicates the delayed native change', async () => {
+	const root = await mkdtemp(path.join(base, 'cwd-'));
+	const file = path.join(root, 'entry.js');
+	await writeFile(file, 'export const version = 1;\n');
+	const server = await createServer({ root, configFile: false, logLevel: 'silent', optimizeDeps: { noDiscovery: true }, server: { hmr: false, watch: { cwd: root }, host: '127.0.0.1', port: 0 } });
+	ownedServers.add(server);
+	let watch;
+	try {
+		await server.listen();
+		if (!server.watcher._readyEmitted) await once(server.watcher, 'ready', { signal: AbortSignal.timeout(5000) });
+		await delay(150);
+		const nativeChange = once(server.watcher, 'change', { signal: AbortSignal.timeout(5000) });
+		writeFileSync(file, 'export const version = 2;\n');
+		const [nativePath] = await nativeChange;
+		assert.equal(nativePath, path.relative(root, file));
+		await delay(60);
+		const paths = [];
+		const all = [];
+		server.watcher.on('change', file => paths.push(file));
+		server.watcher.on('all', (event, file) => { if (event === 'change') all.push(file); });
+		let finishBackend;
+		const backend = new Promise(resolve => { finishBackend = resolve; });
+		const emit = server.watcher._emit;
+		server.watcher._emit = function (event, changed, ...args) {
+			const result = emit.call(this, event, changed, ...args);
+			if (event === 'change' && path.resolve(root, changed) === file) Promise.resolve(result).then(finishBackend);
+			return result;
+		};
+		watch = watchHandlerFiles(server.watcher, snapshotHandlerFiles([file]));
+		writeFileSync(file, 'export const version = 3;\n');
+		watch.activate();
+		let timeout;
+		try {
+			await Promise.race([backend, new Promise((_, reject) => { timeout = setTimeout(() => reject(new Error('Native cwd change was not observed')), 5000); })]);
+		} finally { clearTimeout(timeout); }
+		assert.deepEqual(paths, [nativePath]);
+		assert.deepEqual(all, paths);
+	} finally {
+		watch?.close();
+		await server.close();
+		ownedServers.delete(server);
+	}
+});

@@ -35,17 +35,17 @@ this documents how to change it.
 git clone https://github.com/lanteanio/svelte-adapter-uws.git
 cd svelte-adapter-uws
 
-npm run bootstrap   # root deps, the fixture's own deps, then the doctor
+npm run bootstrap   # root deps, locked test fixtures, then the doctor
 npm run smoke       # real HTTP health + WebSocket subscribe/publish checkpoint
 npm run verify:fast # seconds - the static gates
 npm run verify:pr   # the strongest local signal, but not the whole hosted gate
 ```
 
-`npm run bootstrap` exists because a root install is not enough: the e2e
-fixture (`test/fixture/`) is a separate SvelteKit app with its own lockfile and
-its own `node_modules`, several suites build it, and without it they used to
-fail minutes later inside a `vite build` whose output never named the missing
-install. Doing it by hand is still `npm ci` here and `npm ci` in `test/fixture`.
+`npm run bootstrap` installs the runtime fixture (`test/fixture/`) and the
+Vite compatibility fixtures (`test/fixtures/kit3` and `test/fixtures/svelte4`),
+each with its own lockfile and dependency tree. By hand, run `npm ci` at the
+root and in `test/fixture`, then `npm ci --install-links` in each compatibility
+fixture. These installs let the full suite exercise Vite 5, 6, 7 and 8.
 
 `npm install` works too; `npm ci` is what CI runs and is reproducible.
 
@@ -122,7 +122,7 @@ client-only case. You cannot verify a runtime behaviour claim.
 
 | Command | What it actually does |
 |---|---|
-| `npm run bootstrap` | Root dependencies, the fixture's own dependencies, then the doctor. What a fresh clone needs. |
+| `npm run bootstrap` | Root dependencies, the runtime and Vite compatibility fixtures, then the doctor. What a fresh clone needs. |
 | `npm run doctor` | Whether this machine can prove anything. `-- --require-uws` makes a missing native addon fatal. |
 | `npm run smoke` | Starts a real uWS loopback server, checks `/healthz`, completes a WebSocket subscribe/publish exchange, prints resolved adapter/native/Node versions, and tears down. The hosted suite runs this same command. |
 | `npm run check:publish` | Packs the package through `publint` and `attw --profile esm-only` so export-map and type-resolution failures are caught before release. The hosted suite runs this command. |

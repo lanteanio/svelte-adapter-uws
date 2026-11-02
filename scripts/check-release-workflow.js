@@ -89,6 +89,7 @@ const VERIFY_STEPS = [
 	{ name: 'Verify tag, package, and source identity', run: 'node scripts/prepare-release.js' },
 	{ name: 'Check the install tuple against the npm registry', run: 'node scripts/check-compatibility.js --registry' },
 	{ name: 'Install locked fixture dependencies', run: 'npm ci --prefix test/fixture' },
+	{ name: 'Install locked Vite compatibility fixtures', run: 'npm ci --install-links --prefix test/fixtures/kit3\nnpm ci --install-links --prefix test/fixtures/svelte4' },
 	{ name: 'Run the complete pull-request verification contract', run: 'npm run verify:pr' },
 	{ name: 'Run the publication lifecycle gate', run: 'npm run prepublishOnly' },
 	{ name: 'Pack retained artifact', id: 'pack', shell: 'pwsh', run: PACK_RUN },

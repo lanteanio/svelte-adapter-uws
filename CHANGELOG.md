@@ -148,6 +148,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Development handler saves and deletions during Vite watcher startup are reconciled before stale cached hooks can remain active. A matching later watcher notification reaches each listener once, including listeners registered by later plugins; later saves still reload, and HTTP and WebSocket hooks retain the same SSR module graph.
+
 - createTestServer preserves a publish's jitterMs window in the delivered envelope, matching production and Vite so clients can stagger their reactions during tests and simulations.
 
 - Windows worker startup no longer generates an unsupported file-descriptor limit report; concurrent report generation from worker threads can abort the process when metrics are enabled.

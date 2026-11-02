@@ -2,11 +2,9 @@
 /**
  * `npm run bootstrap` - clone to a tree that can actually run the suite.
  *
- * A root install is not enough and nothing says so at the moment it matters:
- * test/fixture is a separate SvelteKit app with its own lockfile, its
- * node_modules is gitignored, and several suites build it to boot the REAL
- * runtime. Without that install they fail inside `vite build`, minutes in, with
- * output that never mentions the missing install.
+ * The runtime fixture and Vite compatibility fixtures have separate lockfiles
+ * and dependency trees. The suite uses them to verify native serving and
+ * development reloads across supported Vite generations.
  *
  * Root dependencies are installed only when node_modules is absent - the fresh
  * clone. Reinstalling them from here would have npm delete the tree underneath
@@ -32,13 +30,14 @@ const fixture = join(root, 'test', 'fixture');
  * when it runs a script, so the same npm is used rather than whatever the PATH
  * resolves - and driving it through node avoids the .cmd/shell-quoting split.
  * @param {string} cwd
+ * @param {string[]} [args]
  */
-function npmCi(cwd) {
+function npmCi(cwd, args = []) {
 	const exec = process.env.npm_execpath;
 	const useExec = typeof exec === 'string' && exec.endsWith('.js') && existsSync(exec);
 	const result = useExec
-		? spawnSync(process.execPath, [exec, 'ci'], { cwd, stdio: 'inherit' })
-		: spawnSync(process.platform === 'win32' ? 'npm.cmd' : 'npm', ['ci'], { cwd, stdio: 'inherit', shell: process.platform === 'win32' });
+		? spawnSync(process.execPath, [exec, 'ci', ...args], { cwd, stdio: 'inherit' })
+		: spawnSync(process.platform === 'win32' ? 'npm.cmd' : 'npm', ['ci', ...args], { cwd, stdio: 'inherit', shell: process.platform === 'win32' });
 	if (result.error) {
 		console.error(`bootstrap FAILED: could not run npm in ${cwd}: ${result.error.message}`);
 		process.exit(1);
@@ -60,6 +59,10 @@ if (existsSync(join(root, 'node_modules'))) {
 
 console.log('  test/fixture: npm ci');
 npmCi(fixture);
+for (const name of ['kit3', 'svelte4']) {
+	console.log('  test/fixtures/' + name + ': npm ci --install-links');
+	npmCi(join(root, 'test', 'fixtures', name), ['--install-links']);
+}
 
 console.log('  doctor:');
 const doctor = spawnSync(process.execPath, [join(root, 'scripts', 'doctor.js'), ...process.argv.slice(2)], {

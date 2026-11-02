@@ -4,6 +4,7 @@ import { createDeliveryAuthorization, DEFAULT_DELIVERY_PENDING_BYTES } from './r
 import { isNativeError, isSet } from 'node:util/types';
 import { createUnaccountedSubscriptionRegistry, addLogicalSubscription, removeLogicalSubscription, accountClosedLogicalSubscriptions } from './runtime/utils/ws-symbols.js';
 import path from 'node:path';
+import { snapshotHandlerFiles, snapshotHandlerEntry, watchHandlerFiles } from './vite-handler-watch.js';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { existsSync, realpathSync, statSync } from 'node:fs';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -2714,10 +2715,11 @@ export default function uws(options = {}) {
 		if (!state) return Promise.resolve();
 		if (state.stopping) return state.stopping;
 		state.closed = true;
+		state.runnerLoads?.clear();
 		advanceGeneration(state);
 		// A Vite hook that fails to come off must not keep the handler from
 		// retiring, nor escape the server's close listener.
-		for (const release of [state.disconnect, state.cancelListening]) {
+		for (const release of [state.disconnect, state.closeHandlerWatch, state.cancelListening]) {
 			try { release?.(); }
 			catch (error) { console.error('[adapter-uws] Detaching the development reload hooks failed:', error); }
 		}
@@ -2786,12 +2788,13 @@ export default function uws(options = {}) {
 			const othersBefore = state.vite5 && [...legacyImports].some(entry => entry.server !== state.server);
 			const addedBefore = legacyImportsAdded;
 			let metrics = null;
+			const runnerResults = useEnvironmentRunner ? [] : null;
 			// Track both imports as one graph operation. An unfinished registry
 			// import can poison a later Vite 5 graph just like a handler import.
 			const loading = (async () => {
 				if (state.metrics) {
 					try {
-						const ns = await state.load(state.metrics);
+						const ns = await state.load(state.metrics, runnerResults);
 						const picked = ns.default ?? ns.metrics ?? ns.registry ?? null;
 						if (picked !== null && typeof picked !== 'object' && typeof picked !== 'function') {
 							console.error(adapterConsoleLine(ADAPTER_ERROR_IDS.METRICS_MODULE_SHAPE,
@@ -2800,7 +2803,7 @@ export default function uws(options = {}) {
 					} catch (error) { console.error('[adapter-uws] metrics module load error detail:', error); }
 				}
 				if (!isCurrent(state, generation)) return {};
-				return state.path ? state.load(handlerImport(state)) : {};
+				return state.path ? state.load(handlerImport(state), runnerResults) : {};
 			})();
 			if (!useEnvironmentRunner) {
 				state.currentLoad = loading;
@@ -2819,6 +2822,19 @@ export default function uws(options = {}) {
 			let failure = null;
 			try { mod = await loading; } catch (error) { failure = { error }; }
 			if (!isCurrent(state, generation)) return;
+			const stale = runnerResults && [...(state.runnerLoads ?? [])].filter(entry => entry.invalidated && !entry.pending && runnerResults.some(result => samePath(result.id, entry.id) && result.failed === entry.failed && result.value === entry.value));
+			if (stale?.length) {
+				// Consume this evidence once: a fresh import can legitimately throw
+				// the same user-owned Error object again and must then fail normally.
+				for (const entry of stale) state.runnerLoads.delete(entry);
+				// A reload can join the runner's still-pending first fetch. Its
+				// namespace (or rejection) is the exact invalidated result; now
+				// that fetch has settled, a fresh reload cannot join it again.
+				const environment = state.server.environments.ssr;
+				environment.moduleGraph.invalidateAll();
+				environment.hot.send({ type: 'full-reload' });
+				return;
+			}
 			const overlapped = othersBefore || legacyImportsAdded - addedBefore > 1;
 			if (state.vite5 && overlapped && joinedForeignModule(state.server, legacyIds)) {
 				// Wait for the other servers' imports, then import this graph again.
@@ -2872,6 +2888,7 @@ export default function uws(options = {}) {
 					await shutdownInstance(instance);
 					return;
 				}
+				for (const entry of state.runnerLoads ?? []) if (!entry.pending) state.runnerLoads.delete(entry);
 				userHandlers = handlers;
 				handlerFailed = false;
 				// A handler file stays file-backed after it is deleted, even when a
@@ -3120,7 +3137,19 @@ export default function uws(options = {}) {
 			environment.hot.send({ type: 'full-reload' });
 			return [];
 		}
-		if (type === 'update') return;
+		if (type === 'update') {
+			// An edit can arrive while the first handler transform is pending,
+			// before Vite knows its propagation boundary. The update then emits
+			// no reload, and the pending transform can cache its earlier bytes.
+			// Reserve a fresh runner generation for this initial file change.
+			if (!state.active && ((state.path && samePath(file, state.path)) || (state.metrics && samePath(file, state.metrics)))) {
+				for (const entry of state.runnerLoads ?? []) if (entry.pending) entry.invalidated = true;
+				environment.moduleGraph.invalidateAll();
+				environment.hot.send({ type: 'full-reload' });
+				return [];
+			}
+			return;
+		}
 		const discovered = state.path || (await state.discover())?.path;
 		if (state.closed || lifecycleState !== state) return;
 		if (!discovered || !samePath(file, discovered)) return;
@@ -3475,6 +3504,7 @@ export default function uws(options = {}) {
 	// import that Rollup can dedupe with the routes.
 	const METRICS_REGISTRY_ENTRY_ID = '\0adapter-uws:metrics-registry-entry';
 
+	const devSnapshots = new WeakMap();
 	return {
 		name: 'svelte-adapter-uws',
 		config(config = {}) {
@@ -3498,6 +3528,21 @@ export default function uws(options = {}) {
 			};
 		},
 		async configResolved(resolved) {
+			if (resolved.command === 'serve' && resolved.server?.watch !== null) {
+				const root = discoveryRootFor(resolved.root || process.cwd());
+				const adapterOption = await adapterHandlerOption(root, resolved);
+				const found = await discoverHandler(root, resolved, adapterOption, true);
+				const directories = [];
+				const files = [...HANDLER_CANDIDATES.map(candidate => path.resolve(root, candidate)), found?.path];
+				if (adapterOption.metrics) files.push(moduleOptionPath(adapterOption.metrics, adapterOption.kit));
+				// Physical directory entries are captured with the full plugin
+				// resolver in load(), before an earlier plugin can cache them.
+				for (const file of files) {
+					if (file && existsSync(file) && statSync(file).isDirectory()) directories.push(file);
+				}
+				const snapshots = snapshotHandlerFiles(files);
+				devSnapshots.set(resolved, { snapshots, directories });
+			}
 			// Capture the handler path once the resolved Vite config is
 			// available. SvelteKit runs Vite 7's environment API with
 			// separate `client` and `ssr` environments; `env.isSsrBuild`
@@ -3528,6 +3573,20 @@ export default function uws(options = {}) {
 			if (id === METRICS_REGISTRY_ENTRY_ID) return id;
 		},
 		load(id) {
+			const config = this.environment?.getTopLevelConfig?.();
+			const pending = config && devSnapshots.get(config);
+			if (pending?.directories.length && path.isAbsolute(id)) {
+				// This is the first hook with Vite's full plugin resolver available,
+				// before a prior configureServer plugin can cache a physical entry.
+				// Resolve once, including entries outside the configured directory.
+				pending.entries ??= Promise.resolve().then(() => Promise.all([...new Set(pending.directories)].map(async directory => {
+					try {
+						const entry = await this.resolve(viteFile(directory), undefined, { ssr: true });
+						if (devSnapshots.get(config) === pending) snapshotHandlerEntry(pending.snapshots, entry?.id);
+					} catch {}
+				})));
+				return pending.entries.then(() => undefined);
+			}
 			if (id === reloadModuleId) {
 				return `export function onReload(callback) {
 	const hot = import.meta.hot;
@@ -3631,6 +3690,8 @@ export default function uws(options = {}) {
 			});
 		},
 		async configureServer(server) {
+			const pendingSnapshot = devSnapshots.get(server.config);
+			devSnapshots.delete(server.config);
 			// In middleware mode Vite does not own the HTTP server, so WS upgrade cannot be attached.
 			if (!server.httpServer) {
 				platformEpoch.handlers = {};
@@ -3663,6 +3724,9 @@ export default function uws(options = {}) {
 				server, root: path.resolve(server.config.root)
 			};
 			lifecycleState = state;
+			const initialFiles = pendingSnapshot?.snapshots ?? snapshotHandlerFiles(HANDLER_CANDIDATES.map(candidate => path.resolve(state.root, candidate)));
+			const handlerWatch = server.config.server?.watch === null ? null : watchHandlerFiles(server.watcher, initialFiles);
+			state.closeHandlerWatch = () => handlerWatch?.close();
 			for (const environment of Object.values(server.environments ?? {})) environmentStates.set(environment, state);
 			if (!server.environments) {
 				// Inline plugins can be reused while Vite creates the replacement
@@ -3809,10 +3873,23 @@ export default function uws(options = {}) {
 				server.httpServer.once('listening', ready);
 			});
 			let runnerReloadReady;
-			state.load = loadDevModule = async (id) => {
+			state.load = loadDevModule = async (id, results) => {
 				if (useEnvironmentRunner) {
 					await (runnerReloadReady ??= connectRunnerReload(server, state));
-					return server.environments.ssr.runner.import(viteFile(id));
+					const loads = state.runnerLoads ??= new Set();
+					const entry = { id, pending: true, invalidated: false, failed: false };
+					loads.add(entry);
+					results?.push(entry);
+					try {
+						return entry.value = await server.environments.ssr.runner.import(viteFile(id));
+					} catch (error) {
+						entry.failed = true;
+						entry.value = error;
+						throw error;
+					} finally {
+						entry.pending = false;
+						if (!entry.invalidated || state.closed) loads.delete(entry);
+					}
 				}
 				return server.ssrLoadModule(viteFile(id));
 			};
@@ -3834,6 +3911,8 @@ export default function uws(options = {}) {
 				state.metrics = await resolveModuleFile(server, metricsPath);
 				state.metricsName = adapterOption.metrics;
 			}
+			handlerWatch?.add(state.path);
+			handlerWatch?.add(state.metrics);
 			if (state.path || state.metrics) reloadHandlers(state);
 			// The watcher reports files present when its initial scan ends as
 			// initial files, never as created ones. A handler file written
@@ -5319,6 +5398,11 @@ export default function uws(options = {}) {
 			if (wsPath !== '/ws') {
 				console.log(`[adapter-uws] Client must match: connect({ path: '${wsPath}' })`);
 			}
+			// All configureServer hooks must register their watcher listeners before
+			// a repaired startup event can suppress its delayed backend notification.
+			return () => queueMicrotask(() => {
+				if (!state.closed && lifecycleState === state) handlerWatch?.activate();
+			});
 		},
 		async watchChange(id, change) {
 			// Kit 3 sees created and deleted handler files in its SSR hotUpdate.
