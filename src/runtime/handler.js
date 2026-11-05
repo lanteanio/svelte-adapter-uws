@@ -33,7 +33,7 @@ import { DIVERGENCE_TOPIC_LIMIT, summarizeTopicSequences } from './divergence-di
 import { createConsistencyAuditor } from './auditor.js';
 import { buildConnectionAuditSnapshot } from './audit-snapshot.js';
 import { structuralResourceProbes, createResourceGrowthAuditor } from './leak-probes.js';
-import { METHODS, send400, send413, send500, endText, endBodyless, bodylessCanClose, sendHandshakeRefusal, assertResponseStatus, declaresBody, requestDeclaresBody, sendFramingRefusal, settleEscapedRequest } from './handler/http-helpers.js';
+import { METHODS, send400, send413, send500, endText, endBodyless, bodylessCanClose, sendHandshakeRefusal, assertResponseStatus, declaresBody, refuseRequest, refuseHeaders, sendFramingRefusal, settleEscapedRequest } from './handler/http-helpers.js';
 import { webSocketHandshakeRefusal, isWebSocketUpgradeAttempt, readUwsHandshake } from './utils/ws-handshake.js';
 import { invalidRequestTarget } from './utils/request-target.js';
 import { acquireState, releaseState, openRequestSignal, closeRequestSignal } from './handler/state-pool.js';
@@ -306,7 +306,8 @@ const guardFraming = (handler, checkTarget) => (res, req) => {
 	// does not allow. The catch-all asks the same question itself, where it
 	// reads the path anyway.
 	if (checkTarget && invalidRequestTarget(req.getUrl(), req.getQuery())) {
-		send400(res, req.getMethod() === 'head', requestDeclaresBody(req));
+		const headOnly = req.getMethod() === 'head';
+		refuseRequest(res, req, (close) => send400(res, headOnly, close));
 		return;
 	}
 	handler(res, req);
@@ -1476,7 +1477,7 @@ if (WS_ENABLED) {
 			const ambiguousAuthHeader = collectRequestHeaders(req, authHeaders);
 			if (ambiguousAuthHeader !== null) {
 				if (isFramingHeader(ambiguousAuthHeader)) sendFramingRefusal(res);
-				else send400(res, false, requestDeclaresBody(req));
+				else refuseRequest(res, req, (close) => send400(res, false, close));
 				return;
 			}
 			const method = 'POST';
@@ -1484,9 +1485,8 @@ if (WS_ENABLED) {
 			const authAddr = resolveTransportAddress(res);
 			const clientIp = resolveClientIp(authAddr.effective, authHeaders, authAddr.direct);
 
-			// A refusal before the body is read closes a connection that still
-			// has one coming, so uWS does not read and discard it first.
-			const carriesBody = declaresBody(authHeaders);
+			// A refusal before the body is read is written once a body still
+			// coming has been read and discarded, within the drain limit.
 			if (AUTH_PATH_REQUIRE_ORIGIN && !isAuthOriginAccepted(authHeaders, {
 				allowedOrigins,
 				hostHeader: host_header,
@@ -1497,11 +1497,11 @@ if (WS_ENABLED) {
 				isTls: is_tls,
 				hasUpgradeHook: false
 			})) {
-				res.cork(() => {
+				refuseHeaders(res, authHeaders, (close) => res.cork(() => {
 					res.writeStatus('403 Forbidden');
 					res.writeHeader('content-type', 'text/plain');
-					res.end('Origin not allowed', carriesBody);
-				});
+					res.end('Origin not allowed', close);
+				}));
 				return;
 			}
 
@@ -1514,12 +1514,12 @@ if (WS_ENABLED) {
 				// About one limiter window, jittered so the clients behind one
 				// address do not all come back in the same second.
 				const retryAfter = jitterRetryAfter(Math.ceil(wsOptions.authPathRateLimitWindow ?? 10), 0.5);
-				res.cork(() => {
+				refuseHeaders(res, authHeaders, (close) => res.cork(() => {
 					res.writeStatus('429 Too Many Requests');
 					res.writeHeader('retry-after', String(retryAfter));
 					res.writeHeader('content-type', 'text/plain');
-					res.end('Too many authentication requests', carriesBody);
-				});
+					res.end('Too many authentication requests', close);
+				}));
 				return;
 			}
 
@@ -1541,14 +1541,14 @@ if (WS_ENABLED) {
 			try {
 				base_origin = origin || get_origin(authHeaders);
 			} catch {
-				send400(res, false, carriesBody);
+				refuseHeaders(res, authHeaders, (close) => send400(res, false, close));
 				return;
 			}
 
 			const authBodyLimit = bodyLimitFor(method, url, AUTH_BODY_LIMIT);
 			const contentLength = parseInt(authHeaders['content-length'], 10);
 			if (!isNaN(contentLength) && contentLength > authBodyLimit) {
-				send413(res, true);
+				refuseHeaders(res, authHeaders, (close) => send413(res, close), authBodyLimit);
 				return;
 			}
 
@@ -1566,7 +1566,7 @@ if (WS_ENABLED) {
 				controller.abort();
 			});
 
-			const body = carriesBody ? readBody(res, authBodyLimit, state, contentLength) : undefined;
+			const body = declaresBody(authHeaders) ? readBody(res, authBodyLimit, state, contentLength) : undefined;
 
 			// A base origin that satisfied the protocol and port checks can still
 			// build a URL the WHATWG parser refuses, and a header value the
@@ -1722,17 +1722,16 @@ if (WS_ENABLED) {
 		// to the SSR catch-all (which would try to render a SvelteKit route).
 		// HEAD lands here too, and takes the headers without the payload. uWS
 		// routes the request line as sent, so a `post` in lower case is one of
-		// these. Nothing reads a body sent along, so the connection closes behind
-		// one.
+		// these. Nothing reads a body sent along; the refusal waits for it to be
+		// discarded, within the drain limit.
 		route('any', authPath, (res, req) => {
 			const headOnly = req.getMethod() === 'head';
-			const closing = requestDeclaresBody(req);
-			res.cork(() => {
+			refuseRequest(res, req, (close) => res.cork(() => {
 				res.writeStatus('405 Method Not Allowed');
 				res.writeHeader('allow', 'POST');
 				res.writeHeader('content-type', 'text/plain');
-				endText(res, 'Method Not Allowed', headOnly, closing);
-			});
+				endText(res, 'Method Not Allowed', headOnly, close);
+			}));
 		});
 
 		console.log(`[svelte-adapter-uws] WebSocket auth endpoint registered at ${authPath}`);

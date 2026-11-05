@@ -1,6 +1,6 @@
 import { responseConnectionHeaders, responseContentLength, isResponseHopHeader, responseHeaderBytes } from '../utils/response-headers.js';
 import { origin, get_origin, bodyLimitFor, ADMIN_PATH } from './config.js';
-import { METHODS, FORBIDDEN_METHODS, send405, endBodyless, bodylessCanClose, assertResponseStatus, declaresBody, requestDeclaresBody, deferFramingRefusal, settleEscapedRequest } from './http-helpers.js';
+import { METHODS, FORBIDDEN_METHODS, send405, endBodyless, bodylessCanClose, assertResponseStatus, declaresBody, refuseRequest, refuseHeaders, deferFramingRefusal, settleEscapedRequest } from './http-helpers.js';
 import { readBody, answerBody } from './ssr.js';
 import { openRequestSignal, closeRequestSignal } from './state-pool.js';
 import { collectRequestHeaders, isFramingHeader } from '../utils/request-headers.js';
@@ -190,8 +190,9 @@ export function handleAdminRequest(res, req) {
 	// Same refusal as the main request edge: this route builds a Request too, so
 	// a forbidden method would throw here for the same reason.
 	const mapped = METHODS[method];
-	// A body sent along is never read, so the connection closes behind it.
-	if (mapped === undefined && FORBIDDEN_METHODS.has(method)) return send405(res, false, requestDeclaresBody(req));
+	// A body sent along is never read: the refusal waits for it to be
+	// discarded, within the drain limit.
+	if (mapped === undefined && FORBIDDEN_METHODS.has(method)) return refuseRequest(res, req, (close) => send405(res, false, close));
 	const METHOD = mapped || method.toUpperCase();
 	// uWS routes HEAD to this `any` mount like every other method; every write
 	// below takes this so the payload stays off the wire for it.
@@ -206,7 +207,7 @@ export function handleAdminRequest(res, req) {
 	const ambiguousHeader = collectRequestHeaders(req, headers);
 	if (ambiguousHeader !== null) {
 		if (isFramingHeader(ambiguousHeader)) deferFramingRefusal(res, () => sendAdminError(res, 400, 'bad request', headOnly, true));
-		else sendAdminError(res, 400, 'bad request', headOnly, requestDeclaresBody(req));
+		else refuseRequest(res, req, (close) => sendAdminError(res, 400, 'bad request', headOnly, close));
 		return;
 	}
 
@@ -232,15 +233,17 @@ export function handleAdminRequest(res, req) {
 	// trigger, so it MUST be guarded: an unguarded throw here escapes the uWS
 	// callback as an unhandled synchronous exception (the request would hang).
 	// A usable origin is the client's responsibility, so this is a 400.
-	// A refusal before the body is read closes a connection that still has
-	// one coming, so uWS does not read and discard it first.
-	const declaredBody = declaresBody(headers);
-	const carriesBody = !headOnly && METHOD !== 'GET' && declaredBody;
+	// A refusal before the body is read is written once a body still coming
+	// has been read and discarded, within the drain limit. It takes the abort
+	// callback: nothing below has started by then.
+	const carriesBody = !headOnly && METHOD !== 'GET' && declaresBody(headers);
+	/** @param {boolean} close */
+	const badRequest = (close) => sendAdminError(res, 400, 'bad request', headOnly, close);
 	let base_origin;
 	try {
 		base_origin = origin || get_origin(headers);
 	} catch {
-		if (!state.aborted) sendAdminError(res, 400, 'bad request', headOnly, declaredBody);
+		refuseHeaders(res, headers, badRequest);
 		return;
 	}
 	const url = query ? `${pathname}?${query}` : pathname;
@@ -264,13 +267,13 @@ export function handleAdminRequest(res, req) {
 	try {
 		parsed = new URL(base_origin + url);
 	} catch {
-		if (!state.aborted) sendAdminError(res, 400, 'bad request', headOnly, declaredBody);
+		refuseHeaders(res, headers, badRequest);
 		return;
 	}
 	if (ADMIN_PATH !== false &&
 		parsed.pathname !== ADMIN_PATH &&
 		!parsed.pathname.startsWith(ADMIN_PATH + '/')) {
-		if (!state.aborted) sendAdminError(res, 400, 'bad request', headOnly, declaredBody);
+		refuseHeaders(res, headers, badRequest);
 		return;
 	}
 
@@ -286,7 +289,7 @@ export function handleAdminRequest(res, req) {
 		const cl = parseInt(headers['content-length'], 10);
 		if (!isNaN(cl)) {
 			if (cl > bodyLimit) {
-				if (!state.aborted) sendAdminError(res, 413, 'payload too large', false, true);
+				refuseHeaders(res, headers, (close) => sendAdminError(res, 413, 'payload too large', false, close), bodyLimit);
 				return;
 			}
 			contentLengthHint = cl;

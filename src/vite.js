@@ -11,7 +11,7 @@ import { existsSync, realpathSync, statSync } from 'node:fs';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { validateHeaderValue } from 'node:http';
-import { authRequestBody } from './vite-request-body.js';
+import { authRequestBody, refuseUnreadBody } from './vite-request-body.js';
 import { kitAliases, resolveAliasedModule } from './module-option.js';
 import { normalizeBodyLimits, requestBodyLimit } from './runtime/utils/body-limits.js';
 import { assertMountPath, assertDistinctMounts } from './runtime/utils/mount-path.js';
@@ -3757,8 +3757,8 @@ export default function uws(options = {}) {
 			// be approved by the application's broader CORS policy. A target on
 			// the auth path with a fragment is refused here too, as production
 			// refuses it, ahead of Vite's own bare 400 for one. Other paths and
-			// methods keep the existing middleware order. Either refusal closes
-			// the connection when a body is coming, as production's does. The
+			// methods keep the existing middleware order. Either refusal waits
+			// for a body still coming, as production's does. The
 			// preflight is refused only while the handler exports an `authenticate`
 			// function: production has no auth route without one, and the app
 			// answers it.
@@ -3779,12 +3779,13 @@ export default function uws(options = {}) {
 					}
 					if (!hasAuthRoute(authHandlers.handlers)) return next();
 				}
-				res.statusCode = invalid ? 400 : 405;
-				if (!invalid) res.setHeader('allow', 'POST');
-				res.setHeader('content-type', 'text/plain');
-				if (req.httpVersionMajor < 2 && declaresBody(/** @type {Record<string, string>} */ (req.headers))) res.setHeader('connection', 'close');
-				req.resume();
-				res.end(invalid ? 'Bad Request' : 'Method Not Allowed');
+				refuseUnreadBody(req, res, (close) => {
+					res.statusCode = invalid ? 400 : 405;
+					if (!invalid) res.setHeader('allow', 'POST');
+					res.setHeader('content-type', 'text/plain');
+					if (close) res.setHeader('connection', 'close');
+					res.end(invalid ? 'Bad Request' : 'Method Not Allowed');
+				});
 			};
 			server.middlewares.stack.unshift({ route: '', handle: refuseAuthPreflight });
 
@@ -3961,19 +3962,23 @@ export default function uws(options = {}) {
 				// in front of what remains after it strips the mount, so the URL
 				// built below would read that scheme into its host
 				// (`https://pinned.examplehttp//host`).
-				// A refusal before the body is read closes a connection that still
-				// has one coming, as production's does, so node does not read and
-				// discard that body to reach a next request. Over HTTP/2 the
-				// answer ends the stream.
-				const closeBehindRefusal = () => {
-					if (req.httpVersionMajor < 2 && declaresBody(/** @type {Record<string, string>} */ (req.headers))) res.setHeader('connection', 'close');
-				};
+				// A refusal before the body is read is written once a body still
+				// coming has been read and discarded, as production's is (see
+				// refuseUnreadBody).
+				/**
+				 * @param {number} status
+				 * @param {string} text
+				 * @param {Record<string, string>} fields
+				 */
+				const refuseBeforeBody = (status, text, fields) => refuseUnreadBody(req, res, (close) => {
+					res.statusCode = status;
+					for (const name in fields) res.setHeader(name, fields[name]);
+					if (close) res.setHeader('connection', 'close');
+					res.end(text);
+				});
 				const authTarget = req.originalUrl || req.url || '';
 				if (invalidRequestTarget(authTarget, undefined) || authTarget[0] !== '/') {
-					res.statusCode = 400;
-					res.setHeader('content-type', 'text/plain');
-					closeBehindRefusal();
-					res.end('Bad Request');
+					refuseBeforeBody(400, 'Bad Request', { 'content-type': 'text/plain' });
 					return;
 				}
 				// Connect matches a mount without regard to case and with anything
@@ -3985,20 +3990,14 @@ export default function uws(options = {}) {
 				const authHandlers = await waitForHandlers();
 				if (req.aborted || res.destroyed) return;
 				if (!currentHandlers(state, authHandlers) || handlerFailed) {
-					res.statusCode = handlerFailed && !state.importPending ? 500 : 503;
-					closeBehindRefusal();
-					req.resume();
-					res.end(state.importPending ? legacyImportMessage : handlerFailed ? 'WebSocket handler unavailable' : 'WebSocket handler reloading');
+					refuseBeforeBody(handlerFailed && !state.importPending ? 500 : 503,
+						state.importPending ? legacyImportMessage : handlerFailed ? 'WebSocket handler unavailable' : 'WebSocket handler reloading', {});
 					return;
 				}
 				const userHandlers = authHandlers.handlers;
 				if (!hasAuthRoute(userHandlers)) { next(); return; }
 				if (req.method !== 'POST') {
-					res.statusCode = 405;
-					res.setHeader('allow', 'POST');
-					res.setHeader('content-type', 'text/plain');
-					closeBehindRefusal();
-					res.end('Method Not Allowed');
+					refuseBeforeBody(405, 'Method Not Allowed', { allow: 'POST', 'content-type': 'text/plain' });
 					return;
 				}
 
@@ -4018,10 +4017,7 @@ export default function uws(options = {}) {
 					isTls: !!req.socket?.encrypted,
 					hasUpgradeHook: false
 				})) {
-					res.statusCode = 403;
-					res.setHeader('content-type', 'text/plain');
-					closeBehindRefusal();
-					res.end('Origin not allowed');
+					refuseBeforeBody(403, 'Origin not allowed', { 'content-type': 'text/plain' });
 					return;
 				}
 
@@ -4031,10 +4027,7 @@ export default function uws(options = {}) {
 				// the body, and with ORIGIN set builds the URL on that and reads no
 				// Host at all; node's parser hands such a value on.
 				if (!PINNED_ORIGIN_V && invalidHost(headers['host'])) {
-					res.statusCode = 400;
-					res.setHeader('content-type', 'text/plain');
-					closeBehindRefusal();
-					res.end('Bad Request');
+					refuseBeforeBody(400, 'Bad Request', { 'content-type': 'text/plain' });
 					return;
 				}
 
@@ -4046,19 +4039,20 @@ export default function uws(options = {}) {
 				const closeBehind = (close) => {
 					if (close && !overHttp2) res.setHeader('connection', 'close');
 				};
-				// A refused body closes the connection behind its answer, so
-				// node does not read and discard the rest to reach a next request.
-				const answerOversized = () => {
+				// The 413 for a body past the cap waits for the rest, read and
+				// discarded, within the drain limit; past it, it closes the
+				// connection, as production's does.
+				/** @param {boolean} close */
+				const answerOversized = (close) => {
 					res.statusCode = 413;
 					if (!overHttp2) res.statusMessage = 'Content Too Large';
 					res.setHeader('content-type', 'text/plain');
-					closeBehind(true);
+					closeBehind(close);
 					res.end('Content Too Large');
 				};
 				const declaredLength = parseInt(headers['content-length'], 10);
 				if (declaredLength > AUTH_BODY_LIMIT) {
-					answerOversized();
-					req.resume();
+					refuseUnreadBody(req, res, answerOversized, AUTH_BODY_LIMIT);
 					return;
 				}
 				// As production, a request that frames no body gets no reader.
@@ -4067,11 +4061,10 @@ export default function uws(options = {}) {
 					: declaresBody(headers);
 				const input = carriesBody
 					? authRequestBody(req, AUTH_BODY_LIMIT, {
-						declared: declaredLength >= 0,
 						// The budget is the transport's, as in production: the 413
 						// goes out whatever the hook is doing, unless an answer
 						// already has.
-						refuse: () => { if (!res.headersSent && !res.destroyed) answerOversized(); },
+						refuse: (close) => { if (!res.headersSent && !res.destroyed) answerOversized(close); },
 						close: () => { res.destroy(); }
 					})
 					: null;

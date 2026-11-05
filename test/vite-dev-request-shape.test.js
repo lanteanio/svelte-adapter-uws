@@ -420,33 +420,46 @@ const REFUSALS = [
 ];
 
 /**
- * A refusal answered before the body is read: with a body still coming,
- * declared or chunked, it closes the connection; without one it keeps it.
+ * A refusal decided before the body is read: with a body still coming,
+ * declared or chunked, it waits for the rest, read and discarded, and keeps
+ * the connection; without one it goes out at once. A declared length past the
+ * 8 MiB drain allowance is not read: the refusal goes out at once and closes
+ * the connection.
  *
  * @param {number} port
  * @param {string} line
  * @param {Record<string, string>} extra
  * @param {number} status
  */
-async function expectRefusalCloses(port, line, extra, status) {
-	for (const framing of ['content-length: 5', 'transfer-encoding: chunked', null]) {
+async function expectRefusalWaits(port, line, extra, status) {
+	for (const framing of ['content-length: 5', 'transfer-encoding: chunked', null, `content-length: ${8 * 1024 * 1024 + 1}`]) {
 		const conn = await wire(port);
 		try {
 			const fields = { host: `127.0.0.1:${port}`, ...extra };
 			const head = line + ' HTTP/1.1\r\n' + Object.entries(fields).map(([k, v]) => k + ': ' + v + '\r\n').join('') +
 				(framing === null ? '' : framing + '\r\n') + '\r\n';
-			// A body still on its way: only part of it is sent.
-			conn.socket.write(head + (framing === null ? '' : framing.startsWith('content') ? 'ab' : '2\r\nab\r\n'));
+			const past = framing !== null && framing.endsWith(String(8 * 1024 * 1024 + 1));
+			if (framing !== null && !past) {
+				// A body still on its way: only part of it is sent, and nothing
+				// is answered until the rest has come.
+				const chunked = framing.startsWith('transfer');
+				conn.socket.write(head + (chunked ? '2\r\nab\r\n' : 'ab'));
+				await new Promise((resolve) => setTimeout(resolve, 100));
+				expect(conn.text, String(framing)).toBe('');
+				conn.socket.write(chunked ? '1\r\nc\r\n0\r\n\r\n' : 'cde');
+			} else {
+				conn.socket.write(head);
+			}
 			await until(() => conn.text.includes('\r\n\r\n'));
 			expect(conn.text.slice(0, 12), String(framing)).toBe('HTTP/1.1 ' + status);
 			const connection = headerBlock(conn.text).match(/^connection:.*$/gim)?.map((h) => h.toLowerCase());
-			if (framing === null) {
-				expect(connection ?? ['connection: keep-alive'], 'no body').toEqual(['connection: keep-alive']);
-				await settleTurn();
-				expect(conn.closed, 'no body').toBe(false);
-			} else {
+			if (past) {
 				expect(connection, String(framing)).toEqual(['connection: close']);
 				await until(() => conn.closed);
+			} else {
+				expect(connection ?? ['connection: keep-alive'], String(framing)).toEqual(['connection: keep-alive']);
+				await settleTurn();
+				expect(conn.closed, String(framing)).toBe(false);
 			}
 		} finally { conn.socket.destroy(); }
 	}
@@ -475,9 +488,9 @@ for (const surface of SAME_ORIGIN_SURFACES) {
 		beforeAll(async () => { server = await surface.boot(); }, 400_000);
 		afterAll(async () => { await server?.close(); });
 
-		it('closes the connection behind a refused origin only while a body is coming', async () => {
+		it('answers a refused origin once a body still coming has arrived', async () => {
 			for (const extra of [{ origin: 'https://other.example' }, {}, { 'sec-fetch-site': 'cross-site' }]) {
-				await expectRefusalCloses(server.port, 'POST /__ws/auth', extra, 403);
+				await expectRefusalWaits(server.port, 'POST /__ws/auth', extra, 403);
 			}
 		});
 	});
@@ -550,7 +563,8 @@ for (const surface of SURFACES) {
 			expect(over.statusMessage).toBe('Content Too Large');
 			expect(over.headers['content-type']).toBe('text/plain');
 			expect(over.body).toBe('Content Too Large');
-			expect(over.headers.connection).toBe('close');
+			// Sent in full, so read and discarded, and the connection kept.
+			expect(over.headers.connection).not.toBe('close');
 			expect((await postBody(server.port, 64 * 1024)).status).toBe(204);
 		});
 
@@ -568,7 +582,7 @@ for (const surface of SURFACES) {
 			const res = await postChunked(server.port, 70 * 1024, false);
 			expect(res.status).toBe(413);
 			expect(res.body).toBe('Content Too Large');
-			expect(res.headers.connection).toBe('close');
+			expect(res.headers.connection).not.toBe('close');
 		});
 
 		// The held answer arms its wait, so the case knows the answer is held
@@ -591,19 +605,23 @@ for (const surface of SURFACES) {
 			});
 		});
 
-		it('closes the connection behind an answer to an ignored undeclared body still coming', async () => {
+		it('holds the answer to an ignored undeclared body until the rest of it arrives', async () => {
 			const conn = await wire(server.port);
 			try {
 				conn.socket.write(`POST /__ws/auth HTTP/1.1\r\nHost: 127.0.0.1:${server.port}\r\nX-Requested-With: XMLHttpRequest\r\nX-Auth-Response: date\r\nTransfer-Encoding: chunked\r\n\r\n` + chunk(512));
+				await new Promise((resolve) => setTimeout(resolve, 100));
+				expect(conn.text).toBe('');
+				conn.socket.write('0\r\n\r\n');
 				await until(() => conn.text.includes('dated'));
 				expect(conn.text.slice(0, 12)).toBe('HTTP/1.1 200');
-				expect(headerBlock(conn.text).match(/^connection:.*$/gim)?.map((h) => h.toLowerCase())).toEqual(['connection: close']);
-				await until(() => conn.closed);
+				expect(headerBlock(conn.text).match(/^connection:.*$/gim)?.map((h) => h.toLowerCase()) ?? []).not.toContain('connection: close');
+				await settleTurn();
+				expect(conn.closed).toBe(false);
 			} finally { conn.socket.destroy(); }
 		});
 
-		it.each(REFUSALS)('closes the connection behind a refusal of %s only while a body is coming', async (_case, line, extra, status) => {
-			await expectRefusalCloses(server.port, line, extra, status);
+		it.each(REFUSALS)('answers a refusal of %s once a body still coming has arrived', async (_case, line, extra, status) => {
+			await expectRefusalWaits(server.port, line, extra, status);
 		});
 
 		it('drops the implicit 204, with its connection, once the rest of an ignored body stops coming', async () => {
@@ -656,12 +674,14 @@ for (const surface of SURFACES) {
 			expect(res.headers['x-body-length']).toBe(String(64 * 1024));
 		});
 
-		it('answers a declared length past 64 KiB before the body arrives, after the Host check', async () => {
-			const res = await postBody(server.port, 64 * 1024 + 1, 10);
+		// Past the 8 MiB drain allowance nothing of the body is read.
+		it('answers a declared length past 64 KiB and the drain allowance before the body arrives, after the Host check', async () => {
+			const res = await postBody(server.port, 64 * 1024 + 8 * 1024 * 1024 + 1, 10);
 			expect(res.status).toBe(413);
+			expect(res.headers.connection).toBe('close');
 			// A Host that is not an authority is refused first, as production
 			// refuses it before it looks at the length.
-			const badHost = await postBody(server.port, 1024 * 1024, 10, { 'x-requested-with': 'XMLHttpRequest', host: 'a/other?' });
+			const badHost = await postBody(server.port, 9 * 1024 * 1024, 10, { 'x-requested-with': 'XMLHttpRequest', host: 'a/other?' });
 			expect(badHost.status).toBe(400);
 		});
 
@@ -763,7 +783,7 @@ for (const narrowed of NARROWED) {
 			it('answers a declared length past the cap with 413, and takes one at it', async () => {
 				const over = await postBody(server.port, narrowed.cap + 1);
 				expect(over.status).toBe(413);
-				expect(over.headers.connection).toBe('close');
+				expect(over.headers.connection).not.toBe('close');
 				const at = await postBody(server.port, narrowed.cap, undefined, {
 					'x-requested-with': 'XMLHttpRequest', 'x-auth-read-body': '1'
 				});
@@ -908,8 +928,9 @@ describe('the dev plugin over plain HTTP/1.1', () => {
 		}
 	});
 
+	// Declared past the 8 MiB drain allowance, so the refusal goes out at once.
 	it('refuses a cross-origin POST before it looks at the declared length', async () => {
-		const res = await postBody(server.port, 1024 * 1024, 10, { origin: 'http://elsewhere.example' });
+		const res = await postBody(server.port, 9 * 1024 * 1024, 10, { origin: 'http://elsewhere.example' });
 		expect(res.status).toBe(403);
 	});
 
@@ -1312,7 +1333,7 @@ describe('the dev auth body\'s held answer', () => {
 		await withHeldTimers(runtimeUrl, WAIT_LIMIT_MS, async (waits) => {
 			const req = fakeRequest();
 			let closed = 0;
-			const input = authRequestBody(/** @type {any} */ (req), 1024 * 1024, { declared: false, refuse: () => {}, close: () => { closed++; } });
+			const input = authRequestBody(/** @type {any} */ (req), 1024 * 1024, { refuse: () => {}, close: () => { closed++; } });
 			const answer = /** @type {Promise<boolean | null>} */ (input.answer(false));
 			expect(waits.size).toBe(1);
 			const first = [...waits][0];
@@ -1334,7 +1355,7 @@ describe('the dev auth body\'s held answer', () => {
 	it('fails the body for a reader that stops taking chunks, and waits for the rest instead', async () => {
 		await withHeldTimers(runtimeUrl, WAIT_LIMIT_MS, async () => {
 			const req = fakeRequest();
-			const input = authRequestBody(/** @type {any} */ (req), 64 * 1024, { declared: true, refuse: () => {}, close: () => {} });
+			const input = authRequestBody(/** @type {any} */ (req), 64 * 1024, { refuse: () => {}, close: () => {} });
 			const reader = input.body.getReader();
 			/** @type {boolean | null | undefined} */
 			let decided;
@@ -1351,7 +1372,7 @@ describe('the dev auth body\'s held answer', () => {
 	it('hands every chunk to a reader that keeps up while the answer waits', async () => {
 		await withHeldTimers(runtimeUrl, WAIT_LIMIT_MS, async () => {
 			const req = fakeRequest();
-			const input = authRequestBody(/** @type {any} */ (req), 64 * 1024, { declared: true, refuse: () => {}, close: () => {} });
+			const input = authRequestBody(/** @type {any} */ (req), 64 * 1024, { refuse: () => {}, close: () => {} });
 			const reader = input.body.getReader();
 			/** @type {number[]} */
 			const got = [];
@@ -1374,13 +1395,20 @@ describe('the dev auth body\'s held answer', () => {
 		});
 	});
 
-	it('closes behind an answer that can carry it once the read in progress is over, for a body of undeclared length', async () => {
+	it('waits for the rest of a body of undeclared length behind an answer that can carry the close', async () => {
 		await withHeldTimers(runtimeUrl, WAIT_LIMIT_MS, async (waits) => {
 			const req = fakeRequest();
 			let closed = 0;
-			const input = authRequestBody(/** @type {any} */ (req), 64 * 1024, { declared: false, refuse: () => {}, close: () => { closed++; } });
+			const input = authRequestBody(/** @type {any} */ (req), 64 * 1024, { refuse: () => {}, close: () => { closed++; } });
 			req.emit('data', Buffer.alloc(10));
-			expect(await input.answer(true)).toBe(true);
+			/** @type {boolean | null | undefined} */
+			let decided;
+			const answer = /** @type {Promise<boolean | null>} */ (input.answer(true)).then((close) => (decided = close));
+			await settleTurn();
+			expect(decided).toBeUndefined();
+			req.emit('data', Buffer.alloc(10));
+			req.emit('end');
+			expect(await answer).toBe(false);
 			// The wait was cleared, never fired.
 			expect(waits.size).toBe(0);
 			expect(closed).toBe(0);
@@ -1390,7 +1418,7 @@ describe('the dev auth body\'s held answer', () => {
 	it('waits for the rest of a declared body behind an answer that can carry the close', async () => {
 		await withHeldTimers(runtimeUrl, WAIT_LIMIT_MS, async () => {
 			const req = fakeRequest();
-			const input = authRequestBody(/** @type {any} */ (req), 64 * 1024, { declared: true, refuse: () => {}, close: () => {} });
+			const input = authRequestBody(/** @type {any} */ (req), 64 * 1024, { refuse: () => {}, close: () => {} });
 			/** @type {boolean | null | undefined} */
 			let decided;
 			const answer = /** @type {Promise<boolean | null>} */ (input.answer(true)).then((close) => (decided = close));
@@ -1401,10 +1429,10 @@ describe('the dev auth body\'s held answer', () => {
 		});
 	});
 
-	it('closes behind the answer once a reader holding an undeclared body cancels it', async () => {
+	it('waits for the rest once a reader holding an undeclared body cancels it', async () => {
 		await withHeldTimers(runtimeUrl, WAIT_LIMIT_MS, async (waits) => {
 			const req = fakeRequest();
-			const input = authRequestBody(/** @type {any} */ (req), 64 * 1024, { declared: false, refuse: () => {}, close: () => {} });
+			const input = authRequestBody(/** @type {any} */ (req), 64 * 1024, { refuse: () => {}, close: () => {} });
 			const reader = input.body.getReader();
 			/** @type {boolean | null | undefined} */
 			let decided;
@@ -1412,21 +1440,76 @@ describe('the dev auth body\'s held answer', () => {
 			await settleTurn();
 			expect(decided).toBeUndefined();
 			await reader.cancel();
-			expect(await answer).toBe(true);
+			await settleTurn();
+			expect(decided).toBeUndefined();
+			req.emit('end');
+			expect(await answer).toBe(false);
 			expect(waits.size).toBe(0);
+		});
+	});
+
+	// Past the cap the answer the hook holds is dropped, and the 413 waits for
+	// the rest, read and discarded, as production's does.
+	it('writes the 413 of a body past the cap once the rest has arrived', async () => {
+		await withHeldTimers(runtimeUrl, WAIT_LIMIT_MS, async (waits) => {
+			const req = fakeRequest();
+			/** @type {boolean[]} */
+			const refused = [];
+			const input = authRequestBody(/** @type {any} */ (req), 64 * 1024, { refuse: (close) => { refused.push(close); }, close: () => {} });
+			const answer = input.answer(true);
+			req.emit('data', Buffer.alloc(64 * 1024 + 1));
+			expect(await answer).toBe(null);
+			expect(input.refused).toBe(true);
+			req.emit('data', Buffer.alloc(1024 * 1024));
+			expect(refused).toEqual([]);
+			req.emit('end');
+			expect(refused).toEqual([false]);
+			expect(waits.size).toBe(0);
+		});
+	});
+
+	it('writes the 413 with the close once the rest runs past the drain allowance', async () => {
+		await withHeldTimers(runtimeUrl, WAIT_LIMIT_MS, async () => {
+			const req = fakeRequest();
+			/** @type {boolean[]} */
+			const refused = [];
+			authRequestBody(/** @type {any} */ (req), 64 * 1024, { refuse: (close) => { refused.push(close); }, close: () => {} });
+			req.emit('data', Buffer.alloc(64 * 1024 + 1));
+			req.emit('data', Buffer.alloc(8 * 1024 * 1024 - 1));
+			expect(refused).toEqual([]);
+			req.emit('data', Buffer.alloc(1));
+			expect(refused).toEqual([true]);
+			req.emit('end');
+			expect(refused).toEqual([true]);
+		});
+	});
+
+	it('drops the connection without the 413 once the rest of a refused body stops coming', async () => {
+		await withHeldTimers(runtimeUrl, WAIT_LIMIT_MS, async (waits) => {
+			const req = fakeRequest();
+			/** @type {boolean[]} */
+			const refused = [];
+			let closed = 0;
+			authRequestBody(/** @type {any} */ (req), 64 * 1024, { refuse: (close) => { refused.push(close); }, close: () => { closed++; } });
+			req.emit('data', Buffer.alloc(64 * 1024 + 1));
+			expect(waits.size).toBe(1);
+			[...waits][0].fire();
+			expect(closed).toBe(1);
+			req.emit('end');
+			expect(refused).toEqual([]);
 		});
 	});
 
 	it('gives the same decision when asked again, and none for a second answer behind a held one', async () => {
 		await withHeldTimers(runtimeUrl, WAIT_LIMIT_MS, async () => {
 			const complete = fakeRequest();
-			const done = authRequestBody(/** @type {any} */ (complete), 64 * 1024, { declared: true, refuse: () => {}, close: () => {} });
+			const done = authRequestBody(/** @type {any} */ (complete), 64 * 1024, { refuse: () => {}, close: () => {} });
 			complete.emit('end');
 			expect(done.answer(true)).toBe(false);
 			expect(done.answer(true)).toBe(false);
 
 			const req = fakeRequest();
-			const input = authRequestBody(/** @type {any} */ (req), 64 * 1024, { declared: true, refuse: () => {}, close: () => {} });
+			const input = authRequestBody(/** @type {any} */ (req), 64 * 1024, { refuse: () => {}, close: () => {} });
 			const held = input.answer(false);
 			expect(await input.answer(true)).toBe(null);
 			req.emit('end');
@@ -1439,7 +1522,7 @@ describe('the dev auth body\'s held answer', () => {
 		await withHeldTimers(runtimeUrl, WAIT_LIMIT_MS, async (waits) => {
 			const req = fakeRequest();
 			let closed = 0;
-			const input = authRequestBody(/** @type {any} */ (req), 64 * 1024, { declared: true, refuse: () => {}, close: () => { closed++; } });
+			const input = authRequestBody(/** @type {any} */ (req), 64 * 1024, { refuse: () => {}, close: () => { closed++; } });
 			const answer = /** @type {Promise<boolean | null>} */ (input.answer(true));
 			req.emit('data', Buffer.alloc(10));
 			expect(waits.size).toBe(1);

@@ -105,24 +105,31 @@ describeUWS('canonical hosts on the built HTTP runtime', () => {
 		});
 	}
 
-	// Nothing reads a body behind these answers, so a connection that still has
-	// one coming is closed rather than read through to a next request.
+	// Nothing reads a body behind these answers: one still coming is read and
+	// discarded first, within the drain limit, and the connection kept. Past
+	// that limit the answer goes out at once and closes the connection.
 	it.each([
 		['the alias redirect', 'POST /form HTTP/1.1\r\nHost: www.example.com\r\n', 308],
 		['the alias method refusal', 'TRACE / HTTP/1.1\r\nHost: www.example.com\r\n', 405],
 		['the Host refusal', 'POST / HTTP/1.1\r\nHost: www.example.com/path\r\n', 400],
 		['the port refusal', 'POST / HTTP/1.1\r\nHost: www.example.com:99999\r\n', 400],
 		['the repeated header refusal', 'POST / HTTP/1.1\r\nHost: www.example.com\r\nOrigin: http://a.test\r\nOrigin: http://b.test\r\n', 400]
-	])('closes behind %s only when a body is coming', async (_case, head, status) => {
-		for (const [framing, body] of [['Transfer-Encoding: chunked\r\n', '5\r\nhello\r\n'], ['Content-Length: 5\r\n', 'hello']]) {
-			const withBody = await exchange(head + framing + '\r\n', body);
+	])('answers %s once a body still coming has arrived', async (_case, head, status) => {
+		for (const [framing, body, rest] of [['Transfer-Encoding: chunked\r\n', '5\r\nhello\r\n', '0\r\n\r\n'], ['Content-Length: 10\r\n', 'hello', 'world']]) {
+			const partial = await exchange(head + framing + '\r\n', body);
+			expect(partial.status, framing).toBe(null);
+			const withBody = await exchange(head + framing + '\r\n', body + rest);
 			expect(withBody.status, framing).toBe(status);
-			expect(withBody.closed, framing).toBe(true);
+			expect(withBody.text, framing).not.toMatch(/\r\nconnection: close\r\n/i);
+			expect(withBody.closed, framing).toBe(false);
 		}
 		const without = await exchange(head + '\r\n');
 		expect(without.status).toBe(status);
 		expect(without.text).not.toMatch(/\r\nconnection: close\r\n/i);
 		expect(without.closed).toBe(false);
+		const past = await exchange(head + `Content-Length: ${8 * 1024 * 1024 + 1}\r\n\r\n`);
+		expect(past.status).toBe(status);
+		expect(past.closed).toBe(true);
 	});
 
 	// A refusal for ambiguous framing waits for the check phase, so a request

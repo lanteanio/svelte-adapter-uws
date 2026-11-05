@@ -10,7 +10,7 @@ import { server } from '../_init.js';
 import { emitOperationalEvent, diagnosticError } from '../diagnostic.js';
 import { resolveRequestId, writeChunkWithBackpressure } from '../utils.js';
 import { randomUuid, setTimer, clearTimer, setImmediateTimer, clearImmediateTimer } from '../runtime.js';
-import { PayloadTooLargeError, send400, send413, send500, endText, endBodyless, bodylessCanClose, assertResponseStatus, declaresBody } from './http-helpers.js';
+import { PayloadTooLargeError, send400, send413, send500, endText, endBodyless, bodylessCanClose, assertResponseStatus, declaresBody, refuseHeaders, drainLimit } from './http-helpers.js';
 import { origin, address_header, xff_depth, bodyLimitFor, get_origin, WS_COMPRESSION_ON, trusted_proxies, warnUntrustedClaim } from './config.js';
 import { platform } from './platform.js';
 import { base as basePath, routePatterns } from '../manifest-bridge.js';
@@ -110,12 +110,13 @@ const unref = (timer) => {
  * connection after it, and it would give the connection no idle timeout once a
  * body arriving later completed. So no answer leaves a connection open behind a
  * body that has not arrived in full. A body something still holds is read on
- * until it has, under the same backpressure, and its answer waits for that;
- * the connection closes instead once the reader stops taking chunks or the
- * client stops sending. A body nothing will read closes the connection behind
- * its answer, after the read in progress, which can complete it; a small
- * declared one, and any answer that cannot carry the close, wait for the rest
- * to arrive and be discarded. Every answer resumes a paused socket first - uWS
+ * until it has, under the same backpressure, and its answer waits for that.
+ * The rest of a body nothing reads, or whose reader stopped taking chunks, is
+ * read and discarded, and its answer waits for it too, so a client that sends
+ * its whole body before it reads still reads the answer; the 413 for a body
+ * past its budget waits the same way. The connection closes behind the answer
+ * once the client stops sending, or once the request passes its drain limit
+ * (see DRAIN_ALLOWANCE). Every answer resumes a paused socket first - uWS
  * cannot drain a response while paused - and ends pausing for the request.
  */
 class RequestBody {
@@ -132,11 +133,14 @@ class RequestBody {
 		this.buf = contentLength >= 0 && contentLength <= SMALL_BODY_THRESHOLD && contentLength <= limit
 			? Buffer.alloc(contentLength)
 			: null;
+		this.declared = contentLength;   // NaN without a Content-Length
 		this.controller = null;
 		this.size = 0;
 		this.complete = false;   // the last chunk arrived
 		this.settled = false;    // the stream takes no more bytes
 		this.refused = false;    // the budget was exceeded
+		this.draining = false;   // its 413 waits for the rest of the body
+		this.drained = 0;        // bytes read past the budget
 		this.live = true;        // `res` may be called: not ended, aborted or released
 		this.pausable = true;
 		this.responding = false;
@@ -177,9 +181,17 @@ class RequestBody {
 		// Discard, not retain, what still arrives. Never touch the stream
 		// controller after it was closed.
 		this.settle();
-		// A held answer no longer has a reader to wait for. Small declared
-		// bodies and answers that cannot close still wait for their rest.
-		if (this.waiting !== null && this.canClose && this.buf === null) this.closeAfterRead();
+		// A held answer no longer has a reader to wait for, and waits for the
+		// rest to be discarded instead, within the drain limit.
+		if (this.waiting !== null && this.canClose && !this.fitsDrain()) this.closeAfterRead();
+	}
+
+	// Whether the rest of a body nobody reads may still be read and discarded
+	// for its answer. Always, under a finite budget: the body is refused once
+	// it passes that.
+	fitsDrain() {
+		const end = drainLimit(this.limit);
+		return this.size <= end && !(this.declared > end);
 	}
 
 	closeAfterRead() {
@@ -191,13 +203,17 @@ class RequestBody {
 	}
 
 	onData(chunk, isLast) {
-		if (this.refused) return;
 		const length = chunk.byteLength;
+		if (this.refused) {
+			if (this.draining) this.drain(length, isLast);
+			return;
+		}
 		const buf = this.buf;
 		// Bytes discarded after a cancel still count, so cancelling never lifts
 		// the budget.
 		if (length > this.limit - this.size || (buf !== null && length > buf.byteLength - this.size)) {
 			this.refuse();
+			if (this.draining) this.drain(length, isLast);
 			return;
 		}
 		this.size += length;
@@ -207,7 +223,12 @@ class RequestBody {
 		} else if (this.waitTimer !== null && (this.waitBytes += length) >= BODY_WAIT_BYTES) {
 			this.armWait();
 		}
-		if (this.settled) return;
+		if (this.settled) {
+			// Only a budget without a limit lets a discarded rest run past the
+			// drain limit.
+			if (this.waiting !== null && this.size > drainLimit(this.limit)) this.stopWaiting();
+			return;
+		}
 		if (buf !== null) buf.set(new Uint8Array(chunk), this.size - length);
 		else if (length !== 0) this.controller.enqueue(Buffer.from(new Uint8Array(chunk)));
 		if (isLast) {
@@ -249,10 +270,11 @@ class RequestBody {
 	onPauseLimit() {
 		this.pauseTimer = null;
 		// An answer is held for a reader that took nothing in a whole limit: it
-		// has stopped, and nothing will read the rest.
+		// has stopped. Its read fails, and the answer waits for the rest to be
+		// discarded instead, within the drain limit.
 		if (this.waiting !== null && this.size + this.controller.desiredSize === this.pausedAt) {
 			this.settle(new Error('Request body not read'));
-			if (this.canClose) this.endWait(true);
+			if (!this.fitsDrain()) this.stopWaiting();
 			return;
 		}
 		this.polled = true;
@@ -306,15 +328,35 @@ class RequestBody {
 		this.settle(new PayloadTooLargeError());
 		if (!this.live) return;
 		// SvelteKit or user code can catch a failed body read. The transport
-		// still owns its limit and answers independently: 413 before any
-		// response byte, an abrupt close once a response is under way. A live
-		// body is never released yet, so the state is still this request's.
+		// still owns its limit and answers independently: an abrupt close once
+		// a response is under way, otherwise a 413 once the rest has been
+		// discarded (see drain). A live body is never released yet, so the
+		// state is still this request's. The 413 needs neither the state nor
+		// the lane, which hands the state back without waiting for it, so the
+		// abort callback becomes this body's own.
 		this.live = false;
 		this.state.aborted = true;
 		if (this.responding) this.res.cork(() => this.res.close());
-		else send413(this.res, true);
+		else {
+			this.draining = true;
+			this.res.onAborted(() => { this.draining = false; });
+		}
 		if (this.waiting !== null) this.endWait(null);
 		else this.finish(null);
+	}
+
+	// The rest of a refused body is read and discarded, and its 413 written
+	// once the last of it has arrived; past the drain limit the 413 closes the
+	// connection at once. Nothing is written to the response until then, so
+	// the native receive timeout bounds a client that stops sending.
+	drain(length, isLast) {
+		if (isLast) this.endDrain(false);
+		else if (this.size + (this.drained += length) > drainLimit(this.limit)) this.endDrain(true);
+	}
+
+	endDrain(close) {
+		this.draining = false;
+		send413(this.res, close);
 	}
 
 	fail() {
@@ -326,7 +368,7 @@ class RequestBody {
 
 	// The answer is decided: whether it closes the connection, or null when it
 	// must not be written. The socket is read again for it, and nothing calls
-	// `res` for the body after this.
+	// `res` for the body after this but the 413 of a refused one (see drain).
 	finish(close) {
 		this.pausable = false;
 		this.resume();
@@ -356,13 +398,18 @@ class RequestBody {
 	onWaitLimit() {
 		this.waitTimer = null;
 		if (this.waiting === null) return;
+		if (this.canClose && !this.settled) this.settle(new Error('Request body not read'));
+		this.stopWaiting();
+	}
+
+	// A held answer stops waiting for the rest: it closes the connection, or
+	// goes with it when it cannot carry the close, and then the abort callback
+	// this fires ends the wait.
+	stopWaiting() {
 		if (this.canClose) {
-			if (!this.settled) this.settle(new Error('Request body not read'));
 			this.endWait(true);
 			return;
 		}
-		// An answer that cannot close goes with its connection; the abort
-		// callback this fires ends the wait.
 		if (this.live) this.res.cork(() => this.res.close());
 		if (this.waiting !== null) this.endWait(null);
 	}
@@ -390,9 +437,10 @@ class RequestBody {
 		if (this.waiting !== null) return Promise.resolve(null);
 		if (this.complete) return this.finish(false);
 		// A body something holds is read on and its answer waits for the rest.
-		// Nothing will ask for the rest of any other; bytes that arrived with the
-		// request are handed over only after the callback in progress returns,
-		// so a decision to close waits for this read pass to end.
+		// The rest of any other is discarded, and its answer waits for that,
+		// within the drain limit. Past it, bytes that arrived with the request
+		// are handed over only after the callback in progress returns, so a
+		// decision to close waits for this read pass to end.
 		const locked = !this.settled && this.stream.locked;
 		if (!locked) this.settle(new Error('Request completed'));
 		return new Promise((resolve) => {
@@ -401,7 +449,7 @@ class RequestBody {
 			if (!this.paused) this.armWait();
 			if (locked) {
 				if (!this.pausable && this.buf === null && this.controller.desiredSize <= 0) this.checkKeepsUp();
-			} else if (canClose && this.buf === null) {
+			} else if (canClose && !this.fitsDrain()) {
 				this.closeAfterRead();
 			}
 		});
@@ -469,13 +517,14 @@ async function handleSSRTraced(res, method, url, headers, remoteAddress, state, 
 		// A request whose Host (or configured proxy header) cannot be part of an
 		// origin is the client's fault, and refused before any body is read, as
 		// the admin and auth lanes refuse it. A refusal before the body is read
-		// closes a connection that still has one coming, so uWS does not read
-		// and discard it to reach the next request.
+		// is written once a body still coming has been read and discarded,
+		// within the drain limit. It takes the abort callback, which only a
+		// body reader needs, so the lane can hand its state back at once.
 		let base_origin;
 		try {
 			base_origin = origin || get_origin(headers);
 		} catch {
-			send400(res, headOnly, declaresBody(headers));
+			refuseHeaders(res, headers, (close) => send400(res, headOnly, close));
 			return;
 		}
 
@@ -492,7 +541,7 @@ async function handleSSRTraced(res, method, url, headers, remoteAddress, state, 
 			const cl = parseInt(headers['content-length'], 10);
 			if (!isNaN(cl)) {
 				if (cl > bodyLimit) {
-					send413(res, true);
+					refuseHeaders(res, headers, (close) => send413(res, close), bodyLimit);
 					return;
 				}
 				contentLengthHint = cl;

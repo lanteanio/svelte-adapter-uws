@@ -18,7 +18,9 @@ function response() {
 	return {
 		calls,
 		data: null,
+		aborted: null,
 		onData(handler) { this.data = handler; },
+		onAborted(handler) { this.aborted = handler; },
 		pause() { calls.push('pause'); },
 		resume() { calls.push('resume'); },
 		close() { calls.push('close'); },
@@ -29,6 +31,9 @@ function response() {
 	};
 }
 const bytes = n => new Uint8Array(n).buffer;
+const MiB = 1024 * 1024;
+// DRAIN_ALLOWANCE in handler/http-helpers.js.
+const DRAIN_ALLOWANCE = 8 * MiB;
 const turn = () => new Promise(resolve => setImmediate(resolve));
 
 (hasUWS ? describe : describe.skip)('answering a request body', () => {
@@ -41,11 +46,27 @@ const turn = () => new Promise(resolve => setImmediate(resolve));
 		runtime = await import(pathToFileURL(path.join(out, 'runtime.js')).href);
 	}, 400000);
 
-	function bridge(contentLength = NaN) {
+	function bridge(contentLength = NaN, limit = MiB) {
 		const res = response();
 		const state = { aborted: false, bodyReceived: false, body: null };
-		const stream = readBody(res, 1024 * 1024, state, contentLength);
+		const stream = readBody(res, limit, state, contentLength);
 		return { res, state, stream };
+	}
+
+	// Holds back the body timers of 10 s, the wait of a held answer among
+	// them, for the case to fire.
+	async function withHeldWaits(run) {
+		const held = new Set();
+		runtime.setRuntimeEnv({ timers: {
+			set: (callback, delay, ...args) => {
+				if (delay !== 10000) return setTimeout(callback, delay, ...args);
+				const timer = { fire: () => { held.delete(timer); callback(...args); } };
+				held.add(timer);
+				return timer;
+			},
+			clear: (timer) => { if (!held.delete(timer)) clearTimeout(timer); }
+		} });
+		try { await run(held); } finally { runtime.resetRuntimeEnv(); }
 	}
 
 	it('never writes a second answer while one is held', async () => {
@@ -60,10 +81,15 @@ const turn = () => new Promise(resolve => setImmediate(resolve));
 	});
 
 	it('answers again with the decision it made, so a failed write cannot keep the connection', async () => {
-		const unread = bridge();
-		unread.res.data(bytes(100), false);
-		expect(await answerBody(unread.state)).toBe(true);
-		expect(await answerBody(unread.state)).toBe(true);
+		await withHeldWaits(async (held) => {
+			const unread = bridge();
+			unread.res.data(bytes(100), false);
+			const answer = answerBody(unread.state);
+			await turn();
+			[...held][0].fire();
+			expect(await answer).toBe(true);
+			expect(await answerBody(unread.state)).toBe(true);
+		});
 		const complete = bridge(3);
 		complete.res.data(bytes(3), true);
 		expect(answerBody(complete.state)).toBe(false);
@@ -71,29 +97,42 @@ const turn = () => new Promise(resolve => setImmediate(resolve));
 	});
 
 	it('leaves an answered response alone when the body then passes its budget', async () => {
-		const { res, state } = bridge();
-		res.data(bytes(100), false);
-		expect(await answerBody(state)).toBe(true);
-		const before = res.calls.length;
-		res.data(bytes(2 * 1024 * 1024), false);
-		expect(res.calls.slice(before)).toEqual([]);
-		expect(state.aborted).toBe(false);
+		await withHeldWaits(async (held) => {
+			const { res, state } = bridge();
+			res.data(bytes(100), false);
+			const answer = answerBody(state);
+			await turn();
+			[...held][0].fire();
+			expect(await answer).toBe(true);
+			const before = res.calls.length;
+			res.data(bytes(2 * MiB), false);
+			res.data(bytes(0), true);
+			expect(res.calls.slice(before)).toEqual([]);
+			expect(state.aborted).toBe(false);
+		});
 	});
 
-	it('resumes and closes a held answer after its paused reader cancels', async () => {
+	it('resumes a held answer after its paused reader cancels, and keeps it for the rest', async () => {
 		const { res, state, stream } = bridge();
 		const reader = stream.getReader();
 		res.data(bytes(128 * 1024), false);
 		await turn();
 		expect(res.calls).toEqual(['pause']);
 		const held = answerBody(state);
+		let decided = false;
+		held.then(() => { decided = true; });
 		await reader.cancel();
-		expect(await held).toBe(true);
+		await turn();
+		expect(decided).toBe(false);
 		expect(res.calls).toEqual(['pause', 'resume']);
+		res.data(bytes(0), true);
+		expect(await held).toBe(false);
 	});
 
 	it.each([
 		['a small declared body', 200, true],
+		['a large declared body', 512 * 1024, true],
+		['a body of undeclared length', NaN, true],
 		['an answer that cannot close', NaN, false]
 	])('keeps waiting for %s after its held reader cancels', async (_case, length, canClose) => {
 		const { res, state, stream } = bridge(length);
@@ -161,7 +200,7 @@ const turn = () => new Promise(resolve => setImmediate(resolve));
 		} finally { runtime.resetRuntimeEnv(); }
 	});
 
-	it('holds an answer for a reader that keeps taking chunks, and gives it up once a pause passes with none taken', async () => {
+	it('holds an answer for a reader that keeps taking chunks, and fails the reader once a pause passes with none taken', async () => {
 		const held = new Set();
 		runtime.setRuntimeEnv({ timers: {
 			set: (callback, delay, ...args) => {
@@ -204,9 +243,17 @@ const turn = () => new Promise(resolve => setImmediate(resolve));
 			expect(held.size).toBe(1);
 			const limit = [...held][0];
 			limit.fire();
-			expect(await answer).toBe(true);
+			// The reader has stopped: its read fails, and the answer waits for
+			// the rest to be discarded, under a wait of its own.
 			expect(await reader.read().then(() => 'read', error => error.message)).toBe('Request body not read');
 			expect(res.calls).toEqual(['pause', 'resume', 'pause', 'resume']);
+			await turn();
+			expect(decided).toBe(null);
+			expect([...held].map(timer => timer.delay)).toEqual([10000]);
+			res.data(bytes(64 * 1024), false);
+			res.data(bytes(0), true);
+			expect(await answer).toBe(false);
+			expect(held.size).toBe(0);
 		} finally { runtime.resetRuntimeEnv(); }
 	});
 
@@ -277,5 +324,73 @@ const turn = () => new Promise(resolve => setImmediate(resolve));
 			expect(await answer).toBe(true);
 			expect(res.calls).not.toContain('close');
 		} finally { runtime.resetRuntimeEnv(); }
+	});
+
+	// A body past its budget is refused at once: the lane sees the request
+	// aborted, and the 413 waits for the rest, read and discarded.
+	it('writes the 413 of a body that passes its budget once the rest has arrived', async () => {
+		const { res, state } = bridge();
+		res.data(bytes(MiB - 10), false);
+		res.data(bytes(100), false);
+		expect(state.aborted).toBe(true);
+		expect(await answerBody(state)).toBe(null);
+		res.data(bytes(4 * MiB), false);
+		expect(res.calls).toEqual([]);
+		res.data(bytes(100), true);
+		expect(res.calls).toEqual(['status 413 Content Too Large', 'end false']);
+		res.data(bytes(0), true);
+		expect(res.calls).toEqual(['status 413 Content Too Large', 'end false']);
+	});
+
+	it('writes the 413 with the close once the rest runs past the drain allowance', async () => {
+		const { res } = bridge();
+		res.data(bytes(MiB), false);
+		res.data(bytes(DRAIN_ALLOWANCE - 1), false);
+		expect(res.calls).toEqual([]);
+		res.data(bytes(2), false);
+		expect(res.calls).toEqual(['status 413 Content Too Large', 'end true']);
+		res.data(bytes(100), true);
+		expect(res.calls).toEqual(['status 413 Content Too Large', 'end true']);
+	});
+
+	it('writes no 413 once the client is gone', async () => {
+		const { res, state } = bridge();
+		res.data(bytes(2 * MiB), false);
+		expect(state.aborted).toBe(true);
+		// The abort callback is the refusal's own from here on.
+		res.aborted();
+		res.data(bytes(0), true);
+		expect(res.calls).toEqual([]);
+	});
+
+	it('writes the 413 of the chunk that passes the budget and ends the body', async () => {
+		const { res } = bridge();
+		res.data(bytes(2 * MiB), true);
+		expect(res.calls).toEqual(['status 413 Content Too Large', 'end false']);
+	});
+
+	// A budget without a limit leaves only the allowance: an unread body
+	// declared past it closes behind its answer, and one of undeclared length
+	// once it runs past it.
+	it.each([
+		['declared past the allowance', DRAIN_ALLOWANCE + 1, (res) => {}],
+		['of undeclared length that runs past the allowance', NaN, (res) => { res.data(bytes(DRAIN_ALLOWANCE), false); }]
+	])('closes behind the answer to an unread body %s under an unlimited budget', async (_case, length, more) => {
+		const { res, state } = bridge(length, Infinity);
+		res.data(bytes(100), false);
+		const answer = answerBody(state);
+		more(res);
+		expect(await answer).toBe(true);
+		expect(res.calls).toEqual([]);
+	});
+
+	it('keeps the connection of an unread body within the allowance under an unlimited budget', async () => {
+		const { res, state } = bridge(NaN, Infinity);
+		res.data(bytes(100), false);
+		const answer = answerBody(state);
+		res.data(bytes(DRAIN_ALLOWANCE - 200), false);
+		await turn();
+		res.data(bytes(0), true);
+		expect(await answer).toBe(false);
 	});
 });

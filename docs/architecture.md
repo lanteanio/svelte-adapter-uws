@@ -429,10 +429,11 @@ the refused request disagree, and an earlier answer lost with the connection is
 one a pipelining client has to retry anyway, as described above for
 pipelining. `test/request-framing-real.test.js` and
 `test/canonical-host-real.test.js` pin every door that refuses for framing
-with a pipelined follower that must never reach application code. Refusals
-that close only to skip a body nobody will read keep their inline answer:
-their framing is unambiguous, so a request the parser dispatches after that
-body starts where the sender said it does.
+with a pipelined follower that must never reach application code. Other
+refusals are written once their body has been read and discarded, and one that
+closes only because its body runs past the drain limit keeps its inline
+answer: their framing is unambiguous, so a request the parser dispatches after
+that body starts where the sender said it does.
 
 A native cork spans every request callback of one read, and a `res.close()`
 inside that read discards what the cork holds, complete answers to earlier

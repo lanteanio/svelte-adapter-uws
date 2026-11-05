@@ -142,8 +142,8 @@ export function sendHandshakeRefusal(res, status) {
  * No HEAD flag: a 413 answers a request body, which a HEAD never carries.
  *
  * @param {import('uWebSockets.js').HttpResponse} res
- * @param {boolean} [closeConnection] close once written, so uWS does not
- *   read and discard the refused remainder to reach a next request
+ * @param {boolean} [closeConnection] close once written, for a body the
+ *   server will not read to its end
  */
 export function send413(res, closeConnection = false) {
 	res.cork(() => {
@@ -151,6 +151,32 @@ export function send413(res, closeConnection = false) {
 		res.writeHeader('content-type', 'text/plain');
 		res.end('Content Too Large', closeConnection);
 	});
+}
+
+// How far past its budget the server reads a request body it will not use.
+// An answer decided while such a body is still arriving is written once the
+// rest has been read and discarded, so a client that sends its whole body
+// before it reads the response still reads that answer. Closing earlier makes
+// the kernel reset the connection under bytes still in flight, and the reset
+// can reach the client before the answer does.
+//
+// 8 MiB lets a photo or a document sent to a form behind the default 512 KiB
+// budget, or a body a few MiB over any larger budget, finish and read its 413.
+// Past it the answer closes the connection at once. Discarding costs one
+// native read buffer at a time and no copy, and the rest must arrive at the
+// pace uWebSockets demands of every body, 16 KiB/s over each ten seconds, or
+// the connection times out.
+export const DRAIN_ALLOWANCE = 8 * 1024 * 1024;
+
+/**
+ * The most a request whose body goes unused makes the server read in all: its
+ * budget when that is finite, and the allowance past it.
+ *
+ * @param {number} budget
+ * @returns {number}
+ */
+export function drainLimit(budget) {
+	return (Number.isFinite(budget) ? budget : 0) + DRAIN_ALLOWANCE;
 }
 
 /**
@@ -166,17 +192,75 @@ export function declaresBody(headers) {
 }
 
 /**
- * The same question asked of the native request, for a refusal written before
- * the headers are collected: it closes the connection when a body is coming,
- * so uWS does not read and discard that body to reach a next request. uWS
- * frames a request as chunked for any nonempty Transfer-Encoding, and only
- * refusals read these two headers.
+ * Write a refusal decided before any body reader exists. A request that frames
+ * no body gets it at once. One whose body fits the drain limit gets it once
+ * the body has arrived, read and discarded, and keeps its connection: the
+ * framing is intact, so a next request starts where the body ends. A declared
+ * length past the limit gets the refusal at once, and a chunked body once it
+ * runs past it; both close the connection.
  *
- * @param {import('uWebSockets.js').HttpRequest} req
- * @returns {boolean}
+ * The wait is bounded the way uWS bounds every body still arriving: a pending
+ * response whose request has a data handler times out when the body arrives
+ * below 16 KiB/s over ten seconds, and the refusal goes with the connection.
+ * So this must run inside the route handler, before it returns: uWS arms that
+ * timeout only for a data handler installed by then, and discards body bytes
+ * that arrive before one exists. It takes the response's abort callback.
+ *
+ * @param {import('uWebSockets.js').HttpResponse} res
+ * @param {boolean} chunked
+ * @param {number} length the declared Content-Length, NaN without one
+ * @param {number} budget what the request may have read: the route's budget
+ *   for a 413, zero for a refusal of anything else
+ * @param {(close: boolean) => void} write ends the response, closing the
+ *   connection with it when `close` is set
  */
-export function requestDeclaresBody(req) {
-	return req.getHeader('transfer-encoding') !== '' || parseInt(req.getHeader('content-length'), 10) > 0;
+function refuseUnread(res, chunked, length, budget, write) {
+	if (!chunked && !(length > 0)) {
+		write(false);
+		return;
+	}
+	const limit = drainLimit(budget);
+	if (!chunked && length > limit) {
+		write(true);
+		return;
+	}
+	let pending = true;
+	let read = 0;
+	res.onAborted(() => { pending = false; });
+	res.onData((chunk, isLast) => {
+		if (!pending) return;
+		if (isLast) {
+			pending = false;
+			write(false);
+		} else if ((read += chunk.byteLength) > limit) {
+			pending = false;
+			write(true);
+		}
+	});
+}
+
+/**
+ * `refuseUnread` for a refusal written before the headers are collected. uWS
+ * frames a request as chunked for any nonempty Transfer-Encoding.
+ *
+ * @param {import('uWebSockets.js').HttpResponse} res
+ * @param {import('uWebSockets.js').HttpRequest} req
+ * @param {(close: boolean) => void} write
+ */
+export function refuseRequest(res, req, write) {
+	refuseUnread(res, req.getHeader('transfer-encoding') !== '', parseInt(req.getHeader('content-length'), 10), 0, write);
+}
+
+/**
+ * `refuseUnread` for a refusal of a request whose headers were collected.
+ *
+ * @param {import('uWebSockets.js').HttpResponse} res
+ * @param {Record<string, string>} headers
+ * @param {(close: boolean) => void} write
+ * @param {number} [budget]
+ */
+export function refuseHeaders(res, headers, write, budget = 0) {
+	refuseUnread(res, headers['transfer-encoding'] !== undefined, parseInt(headers['content-length'], 10), budget, write);
 }
 
 /**

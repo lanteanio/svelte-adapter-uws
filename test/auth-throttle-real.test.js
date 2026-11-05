@@ -31,12 +31,14 @@ describeUWS('auth preflight rate limit on the built runtime', () => {
 		expect(retryAfter).toBeLessThan(10 + 6);
 	});
 
-	// A refusal answered before any body is read closes only a connection with
-	// a body coming.
+	// A refusal decided before any body is read waits for a body still coming,
+	// read and discarded, and keeps the connection. One declared past the drain
+	// limit is not read: the refusal closes the connection.
 	it.each([
-		['with a chunked body', 'Transfer-Encoding: chunked\r\n\r\n4000\r\n' + 'a'.repeat(0x4000) + '\r\n', true],
-		['without a body', '\r\n', false]
-	])('closes behind a refusal %s only when a body is coming', async (_case, rest, closes) => {
+		['with a chunked body', 'Transfer-Encoding: chunked\r\n\r\n4000\r\n' + 'a'.repeat(0x4000) + '\r\n0\r\n\r\n', false],
+		['without a body', '\r\n', false],
+		['with a body past the drain limit', `Content-Length: ${8 * 1024 * 1024 + 1}\r\n\r\n`, true]
+	])('answers a refusal %s, closing only past the drain limit', async (_case, rest, closes) => {
 		// Run alone too: spend the budget first.
 		for (let i = 0; i < 40; i++) {
 			if ((await fetch(`${server.httpUrl}/__ws/auth`, { method: 'POST' })).status === 429) break;

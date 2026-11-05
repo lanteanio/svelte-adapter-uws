@@ -1,4 +1,4 @@
-import { PayloadTooLargeError } from './runtime/handler/http-helpers.js';
+import { PayloadTooLargeError, drainLimit } from './runtime/handler/http-helpers.js';
 import { setTimer, clearTimer, setImmediateTimer, clearImmediateTimer } from './runtime/runtime.js';
 
 // An answer held for the rest of its body is bounded as production bounds it:
@@ -23,26 +23,24 @@ const unref = (timer) => {
  * directly. The stream queues up to 64 KiB before pausing after the current
  * read pass. Each pause lasts at most ten seconds, so an ignoring hook cannot
  * indefinitely defer counting bytes behind the queue. Every byte counts toward
- * the budget, including the ones discarded once nothing reads the body, and
- * the first byte past it calls `refuse`, which answers 413 and closes the
- * connection.
+ * the budget, including the ones discarded once nothing reads the body. Past
+ * it the 413 waits for the rest, read and discarded, and `refuse` writes it
+ * (see drainRest).
  *
  * `answer(canClose)` settles the body for the answer about to be written. A
  * complete body answers at once and keeps the connection. Otherwise the
  * answer waits for the rest to arrive and be discarded (or read, by a reader
- * that keeps up), bounded by the pace above; a body of undeclared length that
- * nothing reads closes the connection behind an answer that can carry the
- * close instead, after the read in progress, which can complete it. An answer
- * that cannot carry the close (the implicit 204) always waits, and a rest that
- * stalls closes the connection without it.
+ * that keeps up), bounded by the pace above, and keeps the connection too. An
+ * answer whose rest stalls closes the connection, without the answer when it
+ * cannot carry the close (the implicit 204).
  *
  * @param {import('node:http').IncomingMessage | import('node:http2').Http2ServerRequest} req
  * @param {number} limit
- * @param {{ declared: boolean, refuse: () => void, close: () => void }} hooks -
- *   `declared`: the request states its length; `refuse`: answer the budget
- *   overrun; `close`: drop the connection with no answer
+ * @param {{ refuse: (close: boolean) => void, close: () => void }} hooks -
+ *   `refuse`: answer the budget overrun, closing the connection with it when
+ *   `close` is set; `close`: drop the connection with no answer
  */
-export function authRequestBody(req, limit, { declared, refuse, close }) {
+export function authRequestBody(req, limit, { refuse, close }) {
 	/** @type {ReadableStreamDefaultController<Uint8Array>} */
 	let controller;
 	let total = 0;
@@ -59,8 +57,6 @@ export function authRequestBody(req, limit, { declared, refuse, close }) {
 	/** @type {any} */
 	let waitTimer = null;
 	let waitBytes = 0;
-	/** @type {any} */
-	let passCheck = null;
 	/** @type {any} */
 	let keepUpCheck = null;
 	/** @type {Buffer | null} */
@@ -110,7 +106,6 @@ export function authRequestBody(req, limit, { declared, refuse, close }) {
 	const endWait = (decision) => {
 		const resolve = /** @type {(close: boolean | null) => void} */ (waiting);
 		waiting = null;
-		if (passCheck !== null) { clearImmediateTimer(passCheck); passCheck = null; }
 		if (waitTimer !== null) { clearTimer(waitTimer); waitTimer = null; }
 		finish(decision);
 		resolve(decision);
@@ -131,13 +126,6 @@ export function authRequestBody(req, limit, { declared, refuse, close }) {
 		detach();
 		endWait(null);
 		close();
-	};
-	const closeAfterRead = () => {
-		if (passCheck !== null) return;
-		passCheck = unref(setImmediateTimer(() => {
-			passCheck = null;
-			if (waiting !== null) endWait(true);
-		}));
 	};
 	// A reader holding the body while its answer waits has to keep up: a queue
 	// still unread once this read pass is over fails the body, and the answer
@@ -178,7 +166,9 @@ export function authRequestBody(req, limit, { declared, refuse, close }) {
 			settle(new PayloadTooLargeError());
 			if (waiting !== null) endWait(null);
 			else finish(null);
-			refuse();
+			if (req.httpVersionMajor >= 2) refuse(false);
+			else if (total > drainLimit(limit)) refuse(true);
+			else drainRest(req, total, drainLimit(limit), (decision) => { if (decision === null) close(); else refuse(decision); });
 			return;
 		}
 		if (waitTimer !== null && (waitBytes += chunk.byteLength) >= BODY_WAIT_BYTES) armWait();
@@ -246,7 +236,6 @@ export function authRequestBody(req, limit, { declared, refuse, close }) {
 			pulling = false;
 			stopPause();
 			req.resume();
-			if (waiting !== null && canCloseHeld && !declared) closeAfterRead();
 		}
 	}, { highWaterMark: 0 });
 
@@ -284,7 +273,6 @@ export function authRequestBody(req, limit, { declared, refuse, close }) {
 				waiting = resolve;
 				canCloseHeld = canClose;
 				armWait();
-				if (!locked && canClose && !declared) closeAfterRead();
 			});
 		},
 		/** Stop counting once the answer is written; what still arrives is drained. */
@@ -296,4 +284,88 @@ export function authRequestBody(req, limit, { declared, refuse, close }) {
 			req.resume();
 		}
 	};
+}
+
+/**
+ * Read and discard the rest of a body an answer waits for, as production
+ * drains one. `decide(false)` once the rest has arrived, so the answer keeps
+ * the connection; `decide(true)` once the request runs past `limit` bytes in
+ * all, so the answer closes it; `decide(null)` when the rest stops coming at
+ * the pace production holds every body to, so the connection goes without
+ * the answer. Nothing is decided once the client is gone.
+ *
+ * @param {import('node:http').IncomingMessage | import('node:http2').Http2ServerRequest} req
+ * @param {number} read bytes of the body already read
+ * @param {number} limit
+ * @param {(decision: boolean | null) => void} decide
+ */
+function drainRest(req, read, limit, decide) {
+	/** @type {any} */
+	let timer = null;
+	let waitBytes = 0;
+	const stop = () => {
+		req.off('data', onData);
+		req.off('end', onEnd);
+		req.off('close', stop);
+		if (timer !== null) { clearTimer(timer); timer = null; }
+	};
+	/** @param {boolean | null} decision */
+	const finish = (decision) => {
+		stop();
+		decide(decision);
+	};
+	const arm = () => {
+		if (timer !== null) clearTimer(timer);
+		waitBytes = 0;
+		timer = unref(setTimer(() => { timer = null; finish(null); }, BODY_WAIT_LIMIT_MS));
+	};
+	/** @param {Buffer} chunk */
+	const onData = (chunk) => {
+		if ((read += chunk.byteLength) > limit) finish(true);
+		else if ((waitBytes += chunk.byteLength) >= BODY_WAIT_BYTES) arm();
+	};
+	const onEnd = () => finish(false);
+	req.on('data', onData);
+	req.once('end', onEnd);
+	req.once('close', stop);
+	arm();
+	req.resume();
+}
+
+/**
+ * Write an auth endpoint refusal decided before the body is read, as
+ * production writes one. A request that frames no body gets it at once. One
+ * whose body fits the drain limit gets it once that body has arrived, read and
+ * discarded, and keeps its connection; a declared length past the limit gets
+ * it at once, and a chunked body once it runs past it, and both close the
+ * connection. Over HTTP/2 the refusal ends the stream at once, and node drains
+ * the rest.
+ *
+ * @param {import('node:http').IncomingMessage | import('node:http2').Http2ServerRequest} req
+ * @param {import('node:http').ServerResponse | import('node:http2').Http2ServerResponse} res
+ * @param {(close: boolean) => void} write ends the response, closing the
+ *   connection with it when `close` is set
+ * @param {number} [budget] what the request may have read: the endpoint's cap
+ *   for a 413, zero for a refusal of anything else
+ */
+export function refuseUnreadBody(req, res, write, budget = 0) {
+	const headers = /** @type {Record<string, string | undefined>} */ (req.headers);
+	const chunked = headers['transfer-encoding'] !== undefined;
+	const length = parseInt(headers['content-length'] ?? '', 10);
+	if (req.httpVersionMajor >= 2 || req.readableEnded || (!chunked && !(length > 0))) {
+		req.resume();
+		write(false);
+		return;
+	}
+	const limit = drainLimit(budget);
+	if (!chunked && length > limit) {
+		req.resume();
+		write(true);
+		return;
+	}
+	drainRest(req, 0, limit, (decision) => {
+		if (res.destroyed || res.headersSent) return;
+		if (decision === null) res.destroy();
+		else write(decision);
+	});
 }

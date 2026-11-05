@@ -3,11 +3,15 @@
 ## Request body budgets
 
 The adapter bodyLimits option bounds the bytes a request body may deliver, including
-chunked uploads without Content-Length. A declared length over the budget is answered
-413 before any byte is read; a chunked body is counted as it arrives and answered 413
-the moment it passes the budget. Both close the connection, so the refused remainder
-is never read. If response bytes are already on the wire, passing the budget closes
-the connection instead. Every matching limit is combined with BODY_SIZE_LIMIT by
+chunked uploads without Content-Length. A declared length over the budget is refused
+before the application sees any of the body; a chunked body is counted as it arrives
+and refused the moment it passes the budget. The 413 waits for the rest of the body,
+which is read and discarded, so a client that sends its whole body before it reads
+the response still receives it, and the connection is kept. The server reads at most
+8 MiB past the budget that way: a declared length beyond that is answered at once, and
+a chunked body as soon as it runs past it, and both close the connection, so a client
+still sending can see a reset before it reads the 413. If response bytes are already
+on the wire, passing the budget closes the connection instead. Every matching limit is combined with BODY_SIZE_LIMIT by
 taking the minimum; multipart framing counts too. A request with neither
 Content-Length nor Transfer-Encoding has no body, and has all of it: a disconnect
 leaves its request.signal alone. GET and HEAD bodies are never read or budgeted;
@@ -57,27 +61,36 @@ still holds, or handed on without reading, is read on under the same backpressur
 and the answer waits until the body has arrived: an application can return its
 response first and finish reading, and the client receives that response once its
 upload is complete. A reader that takes nothing during a whole ten-second pause has
-stopped; its read fails and the answer closes the connection. Under a response
+stopped; its read fails, and the answer waits for the rest to be discarded. Under a response
 already under way nothing can pause, so there a read pass that leaves the reader's
 64 KiB queue full fails the read, and the end of the response waits for the rest to
 be discarded.
 
-A body nothing reads is never drained into a kept connection. Its answer waits for
-the read already in progress, which can complete the body, and then closes the
-connection; a declared body of at most 64 KiB waits for its declared rest instead and
-keeps the connection. A 204, a 304 without a length and the end of a streamed
-response cannot carry the close, so they wait for the rest to arrive and be
-discarded. Every such wait has a bound of its own, since uWebSockets stops timing a
-response that has met backpressure: while the socket is read, the rest has to arrive
-at 16 KiB/s or more over each ten-second period. A wait that falls short closes the
-connection, with the answer when it can carry the close and without it otherwise, so
-a client that waits for an early response before sending the rest of its body
-receives that response with Connection: close, and the application's read fails. A refusal
-answered before any body reader exists - an invalid target, a forbidden method, an
-adapter mount reached through another spelling, an ambiguous header, a bad Host, a
-canonical-host redirect or refusal, the auth and admin method refusals - closes the
-connection when the request declares a body, and keeps it otherwise. A client that keeps sending
-after a closing answer can see a reset before it reads that answer.
+The rest of a body nothing reads is read and discarded before its answer goes out,
+and the connection is kept, so a client that writes its whole request before it
+reads still receives the answer. Closing earlier would let the kernel reset the
+connection under bytes still in flight, and that reset can reach the client before
+the answer does. The budget bounds this: a body that runs past it is refused with a
+413, as above. Under a budget without a limit, a request whose body goes unused is
+read to 8 MiB in all; past that the answer closes the connection, or, when it cannot
+carry the close, goes with it. A 204, a 304 without a length and the end of a streamed
+response cannot carry the close. Every such wait has a bound of its own, since
+uWebSockets stops timing a response that has met backpressure: while the socket is
+read, the rest has to arrive at 16 KiB/s or more over each ten-second period. A wait
+that falls short closes the connection, with the answer when it can carry the close
+and without it otherwise, so a client that waits for an early response before sending
+the rest of its body receives that response with Connection: close, and the
+application's read fails. A refusal decided before any body reader exists - an
+invalid target, a forbidden method, an adapter mount reached through another
+spelling, a repeated header, a bad Host, a canonical-host redirect or refusal, the
+auth endpoint's origin, rate-limit and method refusals, the admin lane's refusals - is
+written the same way once a body still coming has arrived, up to 8 MiB of it; a
+body declared longer gets the refusal at once, which closes the connection, and so
+does a chunked body once it runs past 8 MiB. uWebSockets times such a wait out like
+any body still arriving, when it comes in below 16 KiB/s over ten seconds, and the
+refusal goes with the connection. A request without a body is answered at once and
+keeps its connection. Ambiguous framing is the exception: its refusal always closes
+the connection, since nothing can tell where that body ends.
 
 ## Authorization before application delivery
 

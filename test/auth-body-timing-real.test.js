@@ -136,7 +136,13 @@ for (const surface of surfaces) describe(`authentication body arrival on ${surfa
 		await heldHook(async (exchange, hook, timers) => {
 			exchange.input.write(Buffer.alloc(64 * 1024));
 			await until(() => timers.size === 1);
+			const limit = [...timers][0];
 			hook.release();
+			await until(() => !timers.has(limit));
+			// The answer waits for the rest of the body, read and discarded.
+			await pause(20);
+			expect(exchange.status).toBe(null);
+			exchange.input.end();
 			await until(() => exchange.status !== null);
 			expect(exchange.status).toBe(200);
 			expect(timers.size).toBe(0);
@@ -191,8 +197,7 @@ describe('auth body retention after its answer is decided', () => {
 	it('lets a real HTTP writer drain a complete body before release', async () => {
 		const server = createServer(async (req, res) => {
 			const input = authRequestBody(req, 64 * 1024, {
-				declared: false,
-				refuse() { res.writeHead(413, { connection: 'close' }); res.end(); },
+				refuse(close) { res.writeHead(413, close ? { connection: 'close' } : {}); res.end(); },
 				close() { res.destroy(); }
 			});
 			const reader = input.body.getReader();
