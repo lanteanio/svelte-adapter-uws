@@ -73,7 +73,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - **Compatibility:** Only refused calls change; every delivered frame keeps its seq, and a batch with one refused value delivers and stamps none of its entries.
   - **Detail:** [Fixed engineering detail](#fixed).
 
-- **Fixed: smaller browser client bundles.** The browser client no longer brings the server's observability manifest into application bundles, so an application using the connection now ships about 9.2 KB of client after brotli instead of 12.5 KB, and one importing every client export 10.8 KB instead of 14 KB.
+- **Fixed: browser bundles keep only the client code they use.** An application reading only the connection status now ships 6.2 KB of client after brotli instead of 12.5 KB, one using `connect` or topic stores, as svelte-realtime does, 9.5 KB instead of 12.5 KB, and the whole client 11 KB instead of 14 KB.
   - **Affects:** Browser bundles that import svelte-adapter-uws/client, directly or through svelte-realtime and the plugin clients.
   - **Action:** None; rebuild the application.
   - **Requires:** A bundler that tree-shakes ES modules, as Vite, Rollup, esbuild and webpack do in production builds.
@@ -155,11 +155,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Browser bundles of the client no longer carry server code, and a helper that needs no connection no longer pulls the connection in. Bundled the way an application's production build sees it (esbuild 0.28.1, minified ESM for the browser, `svelte` external, brotli at Node's default quality) and compared with 0.6.0-next.96: `import { status }` 12,484 -> 9,213 bytes, `connect` 12,420 -> 9,186, `on` 12,497 -> 9,221, `crud` 12,989 -> 9,727, a namespace import reading `connect` and `status` 12,601 -> 9,337, and every export together 14,041 -> 10,767. A bare `import 'svelte-adapter-uws/client'` adds nothing. `test/client-bundles.test.js` bundles these entries and fails when one grows more than 200 bytes past its recorded size.
+- The browser client no longer carries code an application does not import. Bundled the way an application's production build sees it (esbuild 0.28.1, minified ESM for the browser, `svelte` external, brotli at Node's default quality) and compared with 0.6.0-next.96: `import { status }` 12,484 -> 6,232 bytes, `connect` 12,420 -> 9,447, `on` 12,497 -> 9,507, `crud` 12,989 -> 10,025, a namespace import reading `connect` and `status` 12,601 -> 9,618, and every export together 14,041 -> 11,026. A bare `import 'svelte-adapter-uws/client'` adds nothing. `test/client-bundles.test.js` bundles these entries and fails when one grows more than 200 bytes past its recorded size.
 
 - `src/client.js` assigned the plugin connection accessor when the module loaded, so every bundle kept the whole connection whatever it imported, and the client's diagnostic lines went through the server formatter, which brought the observability manifest, about 17 KB minified, into every browser bundle. The connection and its accessor now live in `src/client-connection.js` with nothing running at load, and `src/client-diagnostic.js` writes the client's fixed diagnostic lines; `test/client-diagnostic.test.js` holds them byte-identical to the server formatter for every call site.
 
-- `package.json` declares `sideEffects`, listing every module except the four browser client modules. The bundle test checks that each module left out has no top-level code a bundler would keep, and that a plugin client that registers its codec on import stays in a bundle importing it only for that.
+- The per-topic stores, subscriptions, reconnect recovery, flow-control window and binary frame decoding live in `src/client-topics.js`, linked only by the exports that use them: `connect`, `on`, `onDerived`, `crud`, `lookup`, `latest`, `count`, `once` and `registerWireCodec`. `status`, `ready`, `failure`, `denials`, `overloads`, `revoked`, `onRequest` and `bindIngress` work without it, send the same `hello` and drop data frames they have no store for. When it is linked it attaches as each connection is created and sees every frame from the first, as before.
+
+- `package.json` declares `sideEffects`, listing every module except the five browser client modules. The bundle test checks that each module left out has no top-level code a bundler would keep, and that a plugin client that registers its codec on import stays in a bundle importing it only for that.
 
 - Recover-on-subscribe hook failures use the operational event sink on production, development and test servers, with bounded error details and no raw exception logging.
 

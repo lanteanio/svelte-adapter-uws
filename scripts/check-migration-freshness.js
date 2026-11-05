@@ -12,6 +12,7 @@ const fixedSurfaceFiles = [
 	'protocol.schema.json',
 	'src/client.js',
 	'src/client-connection.js',
+	'src/client-topics.js',
 	'src/index.js',
 	'src/runtime/handler/wire-fanout.js',
 	'src/runtime/observability-manifest.js',

@@ -11,7 +11,7 @@ import { describe, expect, it } from 'vitest';
 import { formatDiagnostic as formatClientDiagnostic } from '../src/client-diagnostic.js';
 import { formatDiagnostic, normalizeDiagnosticMessage } from '../src/runtime/diagnostic-format.js';
 
-const CLIENT_MODULES = ['src/client.js', 'src/client-connection.js'];
+const CLIENT_MODULES = ['src/client.js', 'src/client-connection.js', 'src/client-topics.js'];
 const FIXED_FIELDS = ['source', 'component', 'event', 'severity', 'message'];
 
 /** @param {any} node @param {(node: any) => void} visit */
@@ -65,7 +65,7 @@ const ATTRIBUTES = [
 describe('client diagnostic lines', () => {
 	it('finds the call sites it checks', () => {
 		expect(sites.length).toBeGreaterThanOrEqual(8);
-		for (const file of ['src/client-connection.js']) {
+		for (const file of ['src/client-connection.js', 'src/client-topics.js']) {
 			expect(sites.some((site) => site.where.startsWith(file + ':')), file).toBe(true);
 		}
 	});

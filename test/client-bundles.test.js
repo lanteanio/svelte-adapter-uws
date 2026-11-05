@@ -6,8 +6,9 @@
 //
 //   1. the brotli size of each entry an application typically writes, against
 //      a recorded budget;
-//   2. that an entry which never opens a connection carries none of it, and
-//      no bundle carries the server's observability manifest;
+//   2. that an entry which never opens a connection carries none of it, one
+//      which never touches a topic carries none of the topic plane, and no
+//      bundle carries the server's observability manifest;
 //   3. that every trimmed bundle still works: run as a program, each one
 //      opens its connection, speaks the same hello, and delivers what its
 //      imports promise - including a sink codec that is the only thing an
@@ -80,12 +81,12 @@ const ENTRIES = {
 // to take on purpose, by raising the recorded figure in the same change.
 const HEADROOM_BYTES = 200;
 const RECORDED = {
-	status: 9213,
-	connect: 9186,
-	on: 9221,
-	crud: 9727,
-	'namespace connect + status': 9337,
-	full: 10767
+	status: 6232,
+	connect: 9447,
+	on: 9507,
+	crud: 10025,
+	'namespace connect + status': 9618,
+	full: 11026
 };
 
 describe('browser client bundle size', () => {
@@ -110,6 +111,25 @@ describe('browser client bundle size', () => {
 		expect(bundle.text).not.toContain('WebSocket');
 		expect(bundle.text).not.toContain('hello');
 		expect(bundle.brotli).toBeLessThan(1024);
+	});
+
+	it('carries no topic plane in an entry that never touches a topic', async () => {
+		for (const contents of [
+			ENTRIES.status,
+			"import { ready, failure, denials, overloads, revoked, onRequest, bindIngress } from 'svelte-adapter-uws/client'; globalThis.keep = [ready, failure, denials, overloads, revoked, onRequest, bindIngress];"
+		]) {
+			const bundle = await bundleForBrowser(contents);
+			expect(Object.keys(bundle.modules)).toContain('src/client-connection.js');
+			expect(Object.keys(bundle.modules)).not.toContain('src/client-topics.js');
+			expect(bundle.text).not.toContain('subscribe-batch');
+		}
+	});
+
+	it('links the topic plane through every export that needs it', async () => {
+		for (const name of ['connect', 'on', 'crud', 'lookup', 'latest', 'count', 'once', 'onDerived', 'registerWireCodec']) {
+			const bundle = await bundleForBrowser(`import { ${name} } from 'svelte-adapter-uws/client'; globalThis.keep = [${name}];`);
+			expect(Object.keys(bundle.modules), name).toContain('src/client-topics.js');
+		}
 	});
 
 	it('adds nothing to a bundle that imports the client only for its side effects', async () => {
@@ -143,6 +163,7 @@ describe('the sideEffects declaration', () => {
 			'src/client-connection.js',
 			'src/client-diagnostic.js',
 			'src/client-runtime.js',
+			'src/client-topics.js',
 			'src/client.js'
 		]);
 	});
@@ -228,13 +249,13 @@ describe('trimmed bundles run', () => {
 	const CAPS = ['batch', 'lease', 'wire.ingress:1', 'game.fanout:1', 'relay.resync:1', 'liveness:1'];
 
 	it('reports status from a bundle that imports only status, with the full hello', async () => {
-		const { report } = await run('status', `
+		const { report, text } = await run('status', `
 			import { status } from 'svelte-adapter-uws/client';
 			const seen = [];
 			status.subscribe((value) => seen.push(value));
 			const sock = sockets[0];
 			open(sock);
-			// Frames for topics nobody subscribed to change nothing.
+			// Frames for the topic plane arrive and are dropped without error.
 			frame(sock, { topic: 'room', event: 'message', data: 1, seq: 1 });
 			frame(sock, { type: 'batch', events: [{ topic: 'room', event: 'message', data: 2 }] });
 			frame(sock, { type: 'lease-ok' });
@@ -245,6 +266,7 @@ describe('trimmed bundles run', () => {
 			sock.onclose({ code: 4401, reason: 'denied' });
 			report({ seen, caps: hello(sock), url: sock.url });
 		`);
+		expect(text).not.toContain('subscribe-batch');
 		expect(report.caps).toEqual(CAPS);
 		expect(report.url).toBe('ws://app.test/ws');
 		expect(report.seen).toEqual(['connecting', 'open', 'failed']);

@@ -1,6 +1,7 @@
 import { writable, derived } from 'svelte/store';
 import { now, setTimer, setIntervalTimer, clearTimer, clearIntervalTimer, microtask, nextReconnectDelay } from './client-runtime.js';
-import { singleton, singletonCreatedBy, singletonClosed, connectionFollowers, wireCodecs, managedTopics, ensureConnection, followStore, makeScan, classifyCloseCode } from './client-connection.js';
+import { singleton, singletonCreatedBy, singletonClosed, connectionFollowers, wireCodecs, ensureConnection, followStore, classifyCloseCode } from './client-connection.js';
+import { managedTopics, makeScan, withTopics } from './client-topics.js';
 
 /**
  * Mark `topic` as server-managed (see {@link managedTopics}). A framework that
@@ -46,7 +47,10 @@ export function setTopicManaged(topic) {
  */
 export function registerWireCodec(prefix, codec) {
 	wireCodecs.set(prefix, codec);
-	if (singleton && typeof singleton._resendHello === 'function') singleton._resendHello();
+	// The topic plane decodes the frames a codec is registered for, so going
+	// through withTopics keeps the plane in every bundle that registers one -
+	// a sink codec reached only through this call still gets its frames.
+	if (singleton) withTopics(singleton)._resendHello();
 }
 
 /**
@@ -108,7 +112,7 @@ export function connect(options = {}) {
 			'  See: https://svti.me/client-connect'
 		);
 	}
-	return ensureConnection(options, true);
+	return withTopics(ensureConnection(options, true));
 }
 
 /**
@@ -131,7 +135,7 @@ export function connect(options = {}) {
  * @param {string} [event]
  */
 export function on(topic, event) {
-	const store = followStore(conn => event !== undefined ? conn._onEvent(topic, event) : conn.on(topic));
+	const store = followStore(conn => event !== undefined ? withTopics(conn)._onEvent(topic, event) : withTopics(conn).on(topic));
 	return { subscribe: store.subscribe, scan: makeScan(store) };
 }
 
@@ -662,7 +666,7 @@ export function once(topic, event, options) {
 	const timeout = options?.timeout;
 
 	return new Promise((resolve, reject) => {
-		const store = followStore(conn => event !== undefined ? conn._onEvent(topic, event) : conn.on(topic));
+		const store = followStore(conn => event !== undefined ? withTopics(conn)._onEvent(topic, event) : withTopics(conn).on(topic));
 		let settled = false;
 		let first = true;
 		let timer;

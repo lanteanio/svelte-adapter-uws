@@ -33,7 +33,8 @@ section 14 as frozen, section 15 at its own wire status (see Meta) - and that
 does not create a JavaScript server or client deliverable.
 
 The reference implementation is [src/client.js](./src/client.js) with
-[src/client-connection.js](./src/client-connection.js) (client) and
+[src/client-connection.js](./src/client-connection.js) and
+[src/client-topics.js](./src/client-topics.js) (client) and
 [src/runtime/wire.js](./src/runtime/wire.js) plus
 [src/runtime/handler.js](./src/runtime/handler.js) (server);
 [src/vite.js](./src/vite.js) (dev) and [src/testing.js](./src/testing.js) (test)
