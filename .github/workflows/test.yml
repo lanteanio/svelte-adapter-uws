@@ -98,8 +98,8 @@ jobs:
     strategy:
       fail-fast: false
       # Both OSes, deliberately. The fixture build serializes behind an on-disk
-      # lock and several path behaviours differ, so a Linux-only gate would not
-      # have caught the Windows-specific breakages this suite has had.
+      # lock and several path behaviours differ, so a Linux-only gate misses
+      # Windows-specific breakage.
       #
       # Linux tracks the latest patch of every supported Node major. Windows
       # runs the concrete .nvmrc baseline, preserving both OS coverage and a

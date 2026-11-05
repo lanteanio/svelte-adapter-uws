@@ -453,7 +453,7 @@ const EXTERNAL_THUNK_CLONE_TAG = 'function hiddenThunkCloneTag(_strings, thunk) 
 // frame bytes. The semantic checks below explain known copy paths and keep safe
 // near-misses usable, while this closed boundary makes every new syntax form a
 // deliberate budget review instead of an unmodeled parser escape.
-// Re-pinned after review of the diagnostics/tracing wiring that moved them:
+// Re-pinned for the diagnostics/tracing wiring that moved them:
 // the drift is added imports, an `activeTraceContext()` getter, cluster
 // sequence-authority assertions, and promise handling around the ingress
 // route call. No copy primitive entered either body - the only byte
@@ -1242,7 +1242,7 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// This cold-start platform check reads no frame bytes and allocates or
 	// copies no payload buffers.
 	ingress: '1d2f1a690748ae457a4017502fc78871062cfc7b29fb0272fd1801b19e2b8c87',
-	// Re-pinned after review of the publishWireBatch stamping-loop change: the
+	// Re-pinned for the publishWireBatch stamping-loop change: the
 	// drift is three scalar locals (a running highest seq and message/byte
 	// accumulators) plus the move of `maxSeenSeq.set`, `stats.m/b` and
 	// `counters.publishCountWindow` to AFTER the loop, so a batch that aborts

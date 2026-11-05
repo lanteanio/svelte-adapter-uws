@@ -1708,11 +1708,11 @@ export default function uws(options = {}) {
 						// Each entry carries its own options, exactly as it does through
 						// production's batch and the harness's: this method is a loop over
 						// independent publishes, so an entry's `jitterMs` is as
-						// load-bearing here as it is when the caller publishes directly.
-						// Dropping it made a dev batch quietly deliver a different frame
-						// than the same call under `npm start`. Exclusion is not among
-						// them: production's batch snapshots seq, relay, compress and
-						// jitterMs, and no exclusion, so neither does this.
+						// load-bearing here as it is when the caller publishes directly,
+						// and a dev batch delivers the same frame as the same call under
+						// `npm start`. Exclusion is not among them: production's batch
+						// snapshots seq, relay, compress and jitterMs, and no exclusion,
+						// so neither does this.
 						results.push(publish(topic, event, data, snapshots[i]));
 					}
 				} finally {
@@ -1837,11 +1837,10 @@ export default function uws(options = {}) {
 				// `registry` rule. Null when the option is unset, which is exactly
 				// what production answers then.
 				//
-				// It used to be null unconditionally, on the reasoning that dev has
-				// no build step and therefore no registry. The path is a build-time
-				// OPTION, not a build-time artifact: dev already resolves the
-				// handler the same way, and an app that cannot reach its registry
-				// under `vite dev` cannot develop the scrape route that reads it.
+				// Dev has no build step, but the path is a build-time OPTION, not a
+				// build-time artifact: dev resolves the handler the same way, and an
+				// app that cannot reach its registry under `vite dev` cannot develop
+				// the scrape route that reads it.
 				return epoch.metrics;
 			},
 			/**
@@ -1998,25 +1997,23 @@ export default function uws(options = {}) {
 				// whether or not the PRIMARY membership is still present, and an
 				// observer socket holds only the derived tap: `cursor.snapshot` and
 				// `presence.sync` subscribe `__cursor:{topic}` / `__presence:{topic}`
-				// and never the base topic. Placed after the return, both statements
-				// were inert in precisely the shape they were written for - the
-				// revoke answered `false` and changed nothing.
+				// and never the base topic, so an observer's revoke takes the early
+				// return and both statements have to run before it.
 				//
 				// Revoking read access revokes WRITE access with it. The client-driven
 				// `game` lane carries no topic and publishes to whatever binding the
-				// connection holds, so a revoke that took the subscription away but
-				// left the binding standing meant a kicked client kept publishing into
-				// the room - silently, to everyone still in it.
+				// connection holds, so the revoke clears that binding and a kicked
+				// client cannot keep publishing into the room.
 				// Cancel any subscribe still parked in its authorization hook, exactly
-				// as production and the in-process server do. Without this the revoke
-				// returned, the parked subscribe landed afterwards, and the socket was
-				// left subscribed to a topic it had just been removed from.
+				// as production and the in-process server do, so a parked subscribe
+				// cannot land after the revoke and leave the socket subscribed to a
+				// topic it was just removed from.
 				const cancelledPendingV = ud ? tombstonePendingSubscribe(ud, topic) : false;
 				if (ud && ud[WS_PUBLISH_GRANT] === topic) ud[WS_PUBLISH_GRANT] = undefined;
-				// And the observer taps: without this a revoked client kept receiving
-				// the roster and every peer's cursor position, and for cursor kept
-				// PUBLISHING, because that lane authorizes an outgoing frame by asking
-				// whether the socket still holds the tap.
+				// And the observer taps, so a revoked client stops receiving the
+				// roster and every peer's cursor position, and stops PUBLISHING
+				// cursor frames, because that lane authorizes an outgoing frame by
+				// asking whether the socket still holds the tap.
 				releaseDerivedSubscriptions(ws, topic);
 				// Cancelling an in-flight subscribe IS a removal, so it answers
 				// truthfully even when no established membership was present - the
