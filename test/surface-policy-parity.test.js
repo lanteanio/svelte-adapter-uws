@@ -404,22 +404,37 @@ function objectField(node, name) {
 	return fields.length === 1 ? fields[0].value : null;
 }
 
-/** Nearest same-function initializer visible before one identifier use. */
-function bindingInitializer(nodes, name, owner, before) {
-	let found = null;
-	for (const entry of nodes) {
-		const { node, ancestors } = entry;
-		if (node.end > before || nearestFunction(ancestors) !== owner) continue;
-		let value = null;
-		if (node.type === 'VariableDeclarator' && node.id?.type === 'Identifier' && node.id.name === name) {
-			value = node.init;
-		} else if (node.type === 'AssignmentExpression' && node.left?.type === 'Identifier' && node.left.name === name) {
-			value = node.right;
+/**
+ * Every initializer and assignment of each name, in source order, with the
+ * function that owns it. Compound assignments such as `r += 3` are included,
+ * and the resolvers follow their right-hand side whatever the operator. Built
+ * once per parsed file, because the alias resolvers ask for one name per
+ * identifier they follow, and a scan of every node per question makes the
+ * whole-file oracles quadratic in module size.
+ */
+const bindingInitializerCache = new WeakMap();
+function bindingInitializers(nodes) {
+	let byName = bindingInitializerCache.get(nodes);
+	if (byName !== undefined) return byName;
+	byName = new Map();
+	const add = (name, node, ancestors, value) => {
+		if (!byName.has(name)) byName.set(name, []);
+		byName.get(name).push({ node, value, owner: nearestFunction(ancestors) });
+	};
+	for (const { node, ancestors } of nodes) {
+		if (node.type === 'VariableDeclarator' && node.id?.type === 'Identifier') {
+			if (node.init !== null) add(node.id.name, node, ancestors, node.init);
+		} else if (node.type === 'AssignmentExpression' && node.left?.type === 'Identifier') {
+			add(node.left.name, node, ancestors, node.right);
 		} else if (node.type === 'VariableDeclarator' && node.id?.type === 'ObjectPattern' && node.init !== null) {
-			const property = node.id.properties.find((candidate) =>
-				candidate.type === 'Property' && candidate.value?.type === 'Identifier' && candidate.value.name === name);
-			if (property !== undefined) {
-				value = {
+			// Only the first property that binds a name is indexed, so a repeated
+			// name resolves to its first match. JavaScript itself lets the last
+			// one win (`var { z, w: z } = o` leaves z as o.w).
+			const bound = new Set();
+			for (const property of node.id.properties) {
+				if (property.type !== 'Property' || property.value?.type !== 'Identifier' || bound.has(property.value.name)) continue;
+				bound.add(property.value.name);
+				add(property.value.name, node, ancestors, {
 					type: 'MemberExpression',
 					object: node.init,
 					property: property.key,
@@ -428,10 +443,20 @@ function bindingInitializer(nodes, name, owner, before) {
 					start: node.init.start,
 					end: node.end,
 					loc: node.loc
-				};
+				});
 			}
 		}
-		if (value !== null && (found === null || node.start > found.node.start)) found = { node, value };
+	}
+	bindingInitializerCache.set(nodes, byName);
+	return byName;
+}
+
+/** Nearest same-function initializer visible before one identifier use. */
+function bindingInitializer(nodes, name, owner, before) {
+	let found = null;
+	for (const entry of bindingInitializers(nodes).get(name) ?? []) {
+		if (entry.node.end > before || entry.owner !== owner) continue;
+		if (found === null || entry.node.start > found.node.start) found = entry;
 	}
 	return found?.value ?? null;
 }
