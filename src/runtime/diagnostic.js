@@ -61,7 +61,19 @@ function defaultOperationalEventSink(record) {
 	}
 }
 
-const sliceDiagnosticText = Function.prototype.call.bind(String.prototype.slice);
+// Captured at module evaluation, so a getter on the value being described
+// cannot replace the slicer that bounds its own fields.
+const stringSlice = String.prototype.slice;
+const applyIntrinsic = Reflect.apply;
+
+/**
+ * @param {string} text
+ * @param {number} limit
+ * @returns {string}
+ */
+function sliceDiagnosticText(text, limit) {
+	return applyIntrinsic(stringSlice, text, [0, limit]);
+}
 
 /**
  * Bounded, throw-proof projection of a caught value for diagnostic
@@ -78,19 +90,19 @@ export function diagnosticError(error) {
 	let message = 'Uninspectable thrown value';
 	try {
 		const value = (/** @type {any} */ (error))?.name;
-		if (typeof value === 'string') name = sliceDiagnosticText(value, 0, 80);
+		if (typeof value === 'string') name = sliceDiagnosticText(value, 80);
 	} catch { /* hostile getter */ }
 	try {
 		const value = (/** @type {any} */ (error))?.code;
 		if (value != null) {
 			const text = String(value);
-			if (typeof text === 'string') code = sliceDiagnosticText(text, 0, 80);
+			if (typeof text === 'string') code = sliceDiagnosticText(text, 80);
 		}
 	} catch { /* hostile getter or conversion */ }
 	try {
 		const value = (/** @type {any} */ (error))?.message;
 		const text = String(value ?? error);
-		if (typeof text === 'string') message = sliceDiagnosticText(text, 0, 512);
+		if (typeof text === 'string') message = sliceDiagnosticText(text, 512);
 	} catch { /* hostile getter or conversion */ }
 	return { name, code, message };
 }

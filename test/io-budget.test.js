@@ -1241,7 +1241,18 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// Re-pinned for readFdLimits skipping diagnostic reports on Windows.
 	// This cold-start platform check reads no frame bytes and allocates or
 	// copies no payload buffers.
-	ingress: '1d2f1a690748ae457a4017502fc78871062cfc7b29fb0272fd1801b19e2b8c87',
+	//
+	// Re-pinned for two shared diagnostic modules. Digest moves per module:
+	// - diagnostic.js: diagnosticError reads name, code and message once each
+	//   into a local and bounds the text with String.prototype.slice through
+	//   Reflect.apply, both captured at module evaluation.
+	// - error-registry.js: the ADAPTER-ERR-RECOVER-HOOK entry is a direct
+	//   emission with a component, a problem prefix, a message prefix built by
+	//   direct() and one more sources element. Its structure is sealed and its
+	//   prose masked.
+	// Error reporting only; no frame byte is read, allocated or copied, and no
+	// copy primitive entered.
+	ingress: '9e3cad60ad84c74f262a426988f613d74abe70b70061c74dbba9bdff58708d1b',
 	// Re-pinned for the publishWireBatch stamping-loop change: the
 	// drift is three scalar locals (a running highest seq and message/byte
 	// accumulators) plus the move of `maxSeenSeq.set`, `stats.m/b` and
@@ -2417,7 +2428,11 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// Re-pinned for readFdLimits skipping diagnostic reports on Windows.
 	// This cold-start platform check reads no frame bytes and allocates or
 	// copies no payload buffers.
-	platform: 'fb14039b50e7b57ed61c6d64a0dbd7bfae54af9779224745a74bd2fa10f03fb2',
+	// Re-pinned with the ingress seal above for diagnosticError's one-read
+	// projection in diagnostic.js and the direct ADAPTER-ERR-RECOVER-HOOK entry
+	// in error-registry.js, same drift and same reason: error reporting only,
+	// no frame byte is read, allocated or copied, and no copy primitive entered.
+	platform: '1f1f29890f3bb1056019885bd36518679e36854e8ab9b1799ff66ff0b009e277',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,
@@ -2887,7 +2902,11 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// Re-pinned for readFdLimits skipping diagnostic reports on Windows.
 	// This cold-start platform check reads no frame bytes and allocates or
 	// copies no payload buffers.
-	'wire-fanout': '951391f6060c490a33197285a3cd7bf8b5c84891b94803abe2dae17366c73467',
+	// Re-pinned with the ingress seal above for diagnosticError's one-read
+	// projection in diagnostic.js and the direct ADAPTER-ERR-RECOVER-HOOK entry
+	// in error-registry.js, same drift and same reason: error reporting only,
+	// no frame byte is read, allocated or copied, and no copy primitive entered.
+	'wire-fanout': '867f3e80e8fe0e039a86e98023efa3ce954e2620ddff0b67c6fe8ae96bc7491e',
 	// Re-pinned for the replenish backlog report, whose drift is this graph's
 	// own root module: requestNFrame's optional `queued` serialization arm (a
 	// client-to-server control-frame builder, called on no server frame path)
@@ -2962,10 +2981,14 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// Re-pinned on a seal that was already stale at b3b8584 (every digest
 	// here is computed under this file's current rules): that tree digests
 	// to 5041f3b7..., not the db103d52... above it, and so does the 77737b7
-	// tree, so the drift predates every source change since that pin. No
-	// change on this branch reaches this graph; the value below is the
-	// b3b8584 tree's own.
-	'delivery-authorization': '5041f3b70a6c8ce75f0f06984849cddf3ed4e96dbc98877981b76c334d078aa9',
+	// tree, so the drift predates every source change since that pin.
+	// 5041f3b7... is the b3b8584 tree's own digest.
+	//
+	// Re-pinned with the ingress seal above for diagnosticError's one-read
+	// projection in diagnostic.js and the direct ADAPTER-ERR-RECOVER-HOOK entry
+	// in error-registry.js, same drift and same reason: error reporting only,
+	// no frame byte is read, allocated or copied, and no copy primitive entered.
+	'delivery-authorization': '59c83bd3a9f84d77bf782c53f4739a49519c2b09344752e0045609fe284d1266',
 });
 /**
  * Insert a mutation at its marker. A marker that no longer occurs in the source

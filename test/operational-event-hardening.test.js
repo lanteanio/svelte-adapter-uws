@@ -382,6 +382,17 @@ describe('operational event hardening', () => {
 		expect(privateSlice).not.toHaveBeenCalled();
 	});
 
+	it('uses the captured apply even when an error getter replaces Reflect.apply', () => {
+		const original = Reflect.apply;
+		const privateApply = vi.fn(() => ({ secret: 'private-diagnostic-apply' }));
+		let record;
+		try {
+			record = diagnosticError({ get name() { Reflect.apply = privateApply; return 'n'.repeat(81); }, code: 'c'.repeat(81), message: 'm'.repeat(513) });
+		} finally { Reflect.apply = original; }
+		expect(record).toEqual({ name: 'n'.repeat(80), code: 'c'.repeat(80), message: 'm'.repeat(512) });
+		expect(privateApply).not.toHaveBeenCalled();
+	});
+
 	it('the pressure listener-failure record shape is valid and pseudonymous', () => {
 		// The exact input src/runtime/handler/pressure-metrics.js emits when a
 		// user onPressure callback throws: it must produce a real record, not
