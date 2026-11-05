@@ -10,12 +10,6 @@
 // monotonic duration math when present; a fake-timer Date mock therefore
 // propagates straight into now() with no extra bridge.
 
-const _hasPerf = typeof globalThis.performance !== 'undefined' && typeof globalThis.performance.now === 'function';
-// Snapshot at load: the wall time at performance.now() === 0. Adding
-// performance.now() yields a monotonic ms-since-epoch value immune to clock steps.
-const _processStartEpoch = _hasPerf ? Date.now() - globalThis.performance.now() : 0;
-const _webcrypto = (typeof globalThis.crypto !== 'undefined') ? globalThis.crypto : undefined;
-
 // v4-shaped fallback when Web Crypto randomUUID is unavailable (non-secure
 // context / old browser). Uses the env RNG so a seeded run still reproduces it.
 function _uuidFallback(rngFloat) {
@@ -29,39 +23,52 @@ function _uuidFallback(rngFloat) {
 	return out;
 }
 
+// Probing the globals happens inside this function, called once at load, so a
+// bundler can drop the whole environment from a bundle that never reads a
+// clock, a random source or a timer. A top-level probe would be kept as a
+// possible side effect.
+function createDefaultEnv() {
+	const hasPerf = typeof globalThis.performance !== 'undefined' && typeof globalThis.performance.now === 'function';
+	// Snapshot at load: the wall time at performance.now() === 0. Adding
+	// performance.now() yields a monotonic ms-since-epoch value immune to clock steps.
+	const processStartEpoch = hasPerf ? Date.now() - globalThis.performance.now() : 0;
+	const webcrypto = (typeof globalThis.crypto !== 'undefined') ? globalThis.crypto : undefined;
+	return Object.freeze({
+		clock: Object.freeze({
+			now: () => Date.now(),                                          // exact wall clock; direct read
+			monotonic: hasPerf ? () => processStartEpoch + globalThis.performance.now() : () => Date.now(), // duration math
+			wallEpoch: () => Date.now()                                     // exact wall clock; process-identity baseline
+		}),
+		rng: Object.freeze({
+			float: () => Math.random(),
+			u32: () => (Math.random() * 0x100000000) >>> 0,
+			uuid: (webcrypto && typeof webcrypto.randomUUID === 'function')
+				? () => webcrypto.randomUUID()
+				: () => _uuidFallback(() => Math.random()),
+			bytes: (webcrypto && typeof webcrypto.getRandomValues === 'function')
+				? (n) => webcrypto.getRandomValues(new Uint8Array(n))
+				: (n) => { const a = new Uint8Array(n); for (let i = 0; i < n; i++) a[i] = (Math.random() * 256) | 0; return a; }
+		}),
+		timers: Object.freeze({
+			set: (cb, ms, ...a) => setTimeout(cb, ms, ...a),
+			setInterval: (cb, ms, ...a) => setInterval(cb, ms, ...a),
+			// No setImmediate in the browser: a zero-delay macrotask is the closest.
+			setImmediate: (cb, ...a) => setTimeout(cb, 0, ...a),
+			clear: (h) => clearTimeout(h),
+			clearInterval: (h) => clearInterval(h),
+			queueMicrotask: (typeof globalThis.queueMicrotask === 'function')
+				? (cb) => globalThis.queueMicrotask(cb)
+				: (cb) => Promise.resolve().then(cb)
+		}),
+		tz: undefined // effective timezone for cron evaluation; undefined = real local TZ
+	});
+}
+
 // One frozen environment object, one stable hidden class. In a real browser
 // `current === defaultEnv` for the whole page lifetime (no override ever
 // installs), so V8 sees a monomorphic shape and inlines the helpers to the
 // native primitives - zero measurable overhead on the hot path.
-const defaultEnv = Object.freeze({
-	clock: Object.freeze({
-		now: () => Date.now(),                                          // exact wall clock; direct read
-		monotonic: _hasPerf ? () => _processStartEpoch + globalThis.performance.now() : () => Date.now(), // duration math
-		wallEpoch: () => Date.now()                                     // exact wall clock; process-identity baseline
-	}),
-	rng: Object.freeze({
-		float: () => Math.random(),
-		u32: () => (Math.random() * 0x100000000) >>> 0,
-		uuid: (_webcrypto && typeof _webcrypto.randomUUID === 'function')
-			? () => _webcrypto.randomUUID()
-			: () => _uuidFallback(() => Math.random()),
-		bytes: (_webcrypto && typeof _webcrypto.getRandomValues === 'function')
-			? (n) => _webcrypto.getRandomValues(new Uint8Array(n))
-			: (n) => { const a = new Uint8Array(n); for (let i = 0; i < n; i++) a[i] = (Math.random() * 256) | 0; return a; }
-	}),
-	timers: Object.freeze({
-		set: (cb, ms, ...a) => setTimeout(cb, ms, ...a),
-		setInterval: (cb, ms, ...a) => setInterval(cb, ms, ...a),
-		// No setImmediate in the browser: a zero-delay macrotask is the closest.
-		setImmediate: (cb, ...a) => setTimeout(cb, 0, ...a),
-		clear: (h) => clearTimeout(h),
-		clearInterval: (h) => clearInterval(h),
-		queueMicrotask: (typeof globalThis.queueMicrotask === 'function')
-			? (cb) => globalThis.queueMicrotask(cb)
-			: (cb) => Promise.resolve().then(cb)
-	}),
-	tz: undefined // effective timezone for cron evaluation; undefined = real local TZ
-});
+const defaultEnv = /* @__PURE__ */ createDefaultEnv();
 
 let current = defaultEnv;
 

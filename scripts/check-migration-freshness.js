@@ -11,6 +11,7 @@ const fixedSurfaceFiles = [
 	'docs/compatibility.v1.csv',
 	'protocol.schema.json',
 	'src/client.js',
+	'src/client-connection.js',
 	'src/index.js',
 	'src/runtime/handler/wire-fanout.js',
 	'src/runtime/observability-manifest.js',

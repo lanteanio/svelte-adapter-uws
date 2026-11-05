@@ -86,7 +86,7 @@ overwrite cannot support a promised deletion time.
 
 **Transfer/recipient posture:** No third-party transfer by the storage primitive; network resume sends the identifier to the configured deployment.
 
-**Implementation evidence:** `svelte-adapter-uws:src/client.js#L1014`.
+**Implementation evidence:** `svelte-adapter-uws:src/client-connection.js#L630`.
 
 ### adapter-in-process-replay
 

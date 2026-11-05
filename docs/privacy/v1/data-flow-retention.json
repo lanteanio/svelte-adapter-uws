@@ -78,7 +78,7 @@
       "hostActions": ["Disclose browser storage where required.", "Provide a sign-out/site-data path if the identifier is linked to an account."],
       "transfer": "No third-party transfer by the storage primitive; network resume sends the identifier to the configured deployment.",
       "sources": [
-        {"repository": "svelte-adapter-uws", "path": "src/client.js#L1014"}
+        {"repository": "svelte-adapter-uws", "path": "src/client-connection.js#L630"}
       ]
     },
     {

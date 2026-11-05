@@ -73,6 +73,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - **Compatibility:** Only refused calls change; every delivered frame keeps its seq, and a batch with one refused value delivers and stamps none of its entries.
   - **Detail:** [Fixed engineering detail](#fixed).
 
+- **Fixed: smaller browser client bundles.** The browser client no longer brings the server's observability manifest into application bundles, so an application using the connection now ships about 9.2 KB of client after brotli instead of 12.5 KB, and one importing every client export 10.8 KB instead of 14 KB.
+  - **Affects:** Browser bundles that import svelte-adapter-uws/client, directly or through svelte-realtime and the plugin clients.
+  - **Action:** None; rebuild the application.
+  - **Requires:** A bundler that tree-shakes ES modules, as Vite, Rollup, esbuild and webpack do in production builds.
+  - **Compatibility:** Exports, the wire and connection behaviour are unchanged; package.json now declares sideEffects, leaving only the browser client modules out of the list.
+  - **Detail:** [Fixed engineering detail](#fixed).
+
 - **Security: installs without deepmerge.** Installing the adapter no longer pulls in deepmerge, whose prototype-poisoning advisory has no patched release, because the production build now resolves bundled modules with its own resolver while export maps, entry fields, sideEffects declarations and the bundled server output stay exactly as they were.
   - **Affects:** Applications that audit the dependencies the adapter installs.
   - **Action:** None; reinstall to drop @rollup/plugin-node-resolve and the adapter's route to deepmerge from the lockfile.
@@ -147,6 +154,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The hosted suite runs on every supported Node major: the `22.x`, `24.x` and `26.x` lines on Linux, and the `.nvmrc` baseline on Windows, each building its own fixture. `test/ci-workflows.test.js` takes the supported majors from the `engines` floor up to the newest one the accepted uWebSockets.js tree ships a Linux binary for, and fails when a Linux leg is missing or stops tracking patch updates. The baseline is Node 22.23.4, and the doctor accepts supported non-baseline majors without a version warning.
 
 ### Fixed
+
+- Browser bundles of the client no longer carry server code, and a helper that needs no connection no longer pulls the connection in. Bundled the way an application's production build sees it (esbuild 0.28.1, minified ESM for the browser, `svelte` external, brotli at Node's default quality) and compared with 0.6.0-next.96: `import { status }` 12,484 -> 9,213 bytes, `connect` 12,420 -> 9,186, `on` 12,497 -> 9,221, `crud` 12,989 -> 9,727, a namespace import reading `connect` and `status` 12,601 -> 9,337, and every export together 14,041 -> 10,767. A bare `import 'svelte-adapter-uws/client'` adds nothing. `test/client-bundles.test.js` bundles these entries and fails when one grows more than 200 bytes past its recorded size.
+
+- `src/client.js` assigned the plugin connection accessor when the module loaded, so every bundle kept the whole connection whatever it imported, and the client's diagnostic lines went through the server formatter, which brought the observability manifest, about 17 KB minified, into every browser bundle. The connection and its accessor now live in `src/client-connection.js` with nothing running at load, and `src/client-diagnostic.js` writes the client's fixed diagnostic lines; `test/client-diagnostic.test.js` holds them byte-identical to the server formatter for every call site.
+
+- `package.json` declares `sideEffects`, listing every module except the four browser client modules. The bundle test checks that each module left out has no top-level code a bundler would keep, and that a plugin client that registers its codec on import stays in a bundle importing it only for that.
 
 - Recover-on-subscribe hook failures use the operational event sink on production, development and test servers, with bounded error details and no raw exception logging.
 

@@ -453,7 +453,7 @@ replays that exact interleaving bit-for-bit.
 | `src/vite.js` | The dev-server surface. Speaks the same wire over the `ws` library. |
 | `src/testing.js` | The published in-process test server (`svelte-adapter-uws/testing`). |
 | `src/sim.js` | The deterministic simulator (`svelte-adapter-uws/sim`) and the leak harness. |
-| `src/client.js`, `src/client-runtime.js` | The browser client and its own injectable runtime seam. |
+| `src/client.js`, `src/client-*.js` | The browser client: the public surface (`client.js`), the connection with its stores, subscriptions, recovery and binary decoding (`client-connection.js`), the console diagnostic line (`client-diagnostic.js`) and the injectable runtime seam (`client-runtime.js`). None of them runs code at module load beyond declarations, so a bundle keeps only what the application reaches; `test/client-bundles.test.js` holds that and the size budgets. |
 | `src/plugins/<name>/` | One opt-in plugin: `server.js` plus, where it has a browser half, `client.js`, each with its `.d.ts`. `_shared/` holds what more than one plugin needs. |
 | `test/` | Unit and integration suites, one file per subject. |
 | `test/helpers/real-runtime.js` | Boots the REAL built runtime out of the fixture and drives it over real sockets. Anything asserting a runtime security decision belongs here. |

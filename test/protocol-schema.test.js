@@ -2189,7 +2189,7 @@ describe('revocation reason registry', () => {
 			expect(row, token).toContain('`' + token + '`');
 		}
 		// The client tells a token from free text with the schema's own pattern.
-		const client = readFileSync(new URL('../src/client.js', import.meta.url), 'utf8');
+		const client = readFileSync(new URL('../src/client-connection.js', import.meta.url), 'utf8');
 		expect(client).toContain('const REVOCATION_TOKEN = /' + declared.pattern + '/;');
 		// The server's development warning knows the same list.
 		const { REVOCATION_REASONS } = await import('../src/runtime/utils/revocation-reason.js');

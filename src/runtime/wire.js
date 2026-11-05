@@ -28,9 +28,9 @@
 /** Leading byte of a binary topic-PAYLOAD frame. */
 export const WIRE_BINARY_TAG = 0x03;
 
-const ENC = new TextEncoder();
-const DEC = new TextDecoder();
-const FRAME_IO = Object.freeze({
+const ENC = /* @__PURE__ */ new TextEncoder();
+const DEC = /* @__PURE__ */ new TextDecoder();
+const FRAME_IO = /* @__PURE__ */ Object.freeze({
 	allocate: (length) => new Uint8Array(length),
 	copy: (target, source, offset) => target.set(source, offset)
 });
