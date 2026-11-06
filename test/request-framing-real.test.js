@@ -368,10 +368,13 @@ describeUWS('ambiguous request framing at the built runtime', () => {
 		// A malformed handshake is refused before the header set is collected,
 		// and that refusal keeps its connection. Its header lines are walked on
 		// the way out, so a framing with two readings gets the closing framing
-		// refusal, and the request left behind the body is never served.
+		// refusal, and the request left behind the body is never served. uWS
+		// hands a key that is not 24 characters long to the GET on the same
+		// path instead of the upgrade callback, and that refusal walks too.
 		it.each([
 			['426, for a version it does not speak', [...HANDSHAKE.slice(0, 4), 'Sec-WebSocket-Version: 99'], '426'],
-			['400, for a repeated Upgrade', [...HANDSHAKE, 'Upgrade: websocket'], '400']
+			['400, for a repeated Upgrade', [...HANDSHAKE, 'Upgrade: websocket'], '400'],
+			['400, for a key too short for the upgrade route', [...HANDSHAKE.slice(0, 3), 'Sec-WebSocket-Key: abc', HANDSHAKE[4]], '400']
 		])('closes behind a handshake refused %s when its framing has two readings', async (_case, lines, status) => {
 			const plain = await probe(port, lines, '');
 			expect(plain.statuses[0]).toBe(status);
@@ -399,46 +402,90 @@ describeUWS('ambiguous request framing at the built runtime', () => {
 	}, 30000);
 });
 
-describeUWS('the built runtime, with its connection gate full', () => {
-	// The production ordering, on a build whose gate can actually be filled.
-	// `waitingdefault` sets maxConnections to 2, so two held sockets shut the
-	// gate for real, and the refusal that answers a third handshake writes a
-	// 503 and KEEPS its connection. That is what the framing answer has to come
-	// before: delete the lookup at the top of the upgrade callback and this
-	// case reads 503 on an open connection instead of 400 on a closed one.
+describeUWS('the built runtime, with an admission ceiling', () => {
+	// `waitingdefault` sets maxConnections to 2. With the gate open, a
+	// navigation to the WebSocket path is answered 426 before the header set
+	// is collected, and that refusal keeps its connection.
 	let server;
 	let port;
-	const held = [];
 
 	beforeAll(async () => {
 		server = await startRealRuntime({ variant: 'waitingdefault' });
 		port = Number(new URL(server.httpUrl).port);
-		held.push(await connectRealClient(server.wsUrl));
-		held.push(await connectRealClient(server.wsUrl));
 	}, 400000);
 
-	afterAll(async () => {
-		for (const client of held) await client.close();
-		await server?.stop();
-	});
+	afterAll(async () => { await server?.stop(); });
 
-	it('answers the framing question before the capacity one', async () => {
-		const plain = await probe(port, HANDSHAKE, '');
-		expect(plain.statuses[0], 'two held sockets shut the gate').toBe('503');
-		expect(plain.closedByServer, 'and that refusal keeps its connection').toBe(false);
-
-		const framed = await probe(port, [...HANDSHAKE, 'Transfer-Encoding: xchunked'], CHUNKED_AA);
-		expect(framed.statuses[0], 'framing is answered ahead of capacity').toBe('400');
-		expect(framed.closedByServer, 'and it hangs up').toBe(true);
-	}, 30000);
-
-	it('answers a framing only a walk can see ahead of the capacity refusal', async () => {
+	it('closes behind a navigation refused 426 when its framing has two readings', async () => {
+		const plain = await probe(port, ['GET /ws HTTP/1.1'], '');
+		expect(plain.statuses[0], 'the gate is open').toBe('426');
+		expect(plain.closedByServer, 'the refusal alone keeps its connection').toBe(false);
 		for (const [name, framing] of HIDDEN_FRAMING) {
-			const result = await probe(port, [...HANDSHAKE, ...framing], 'hello' + LEFT_BEHIND, VICTIM);
+			const result = await probe(port, ['GET /ws HTTP/1.1', ...framing], 'hello' + LEFT_BEHIND, VICTIM);
 			expect(result.statuses, name).toEqual(['400']);
 			expect(result.closedByServer, name).toBe(true);
 		}
 	}, 30000);
+
+	describe('with its connection gate full', () => {
+		// The production ordering, on a build whose gate can actually be filled.
+		// Two held sockets shut the gate for real, and the refusal that answers a
+		// third handshake writes a 503 and KEEPS its connection. That is what the
+		// framing answer has to come before: delete the lookup at the top of the
+		// upgrade callback and this case reads 503 on an open connection instead
+		// of 400 on a closed one.
+		const held = [];
+
+		beforeAll(async () => {
+			held.push(await connectRealClient(server.wsUrl));
+			held.push(await connectRealClient(server.wsUrl));
+		}, 30000);
+
+		afterAll(async () => {
+			for (const client of held) await client.close();
+		});
+
+		it('answers the framing question before the capacity one', async () => {
+			const plain = await probe(port, HANDSHAKE, '');
+			expect(plain.statuses[0], 'two held sockets shut the gate').toBe('503');
+			expect(plain.closedByServer, 'and that refusal keeps its connection').toBe(false);
+
+			const framed = await probe(port, [...HANDSHAKE, 'Transfer-Encoding: xchunked'], CHUNKED_AA);
+			expect(framed.statuses[0], 'framing is answered ahead of capacity').toBe('400');
+			expect(framed.closedByServer, 'and it hangs up').toBe(true);
+		}, 30000);
+
+		it('answers a framing only a walk can see ahead of the capacity refusal', async () => {
+			for (const [name, framing] of HIDDEN_FRAMING) {
+				const result = await probe(port, [...HANDSHAKE, ...framing], 'hello' + LEFT_BEHIND, VICTIM);
+				expect(result.statuses, name).toEqual(['400']);
+				expect(result.closedByServer, name).toBe(true);
+			}
+		}, 30000);
+
+		it('closes behind a navigation refused 503 when its framing has two readings', async () => {
+			const plain = await probe(port, ['GET /ws HTTP/1.1'], '');
+			expect(plain.statuses[0], 'a navigation that takes no page is refused').toBe('503');
+			expect(plain.closedByServer, 'the refusal alone keeps its connection').toBe(false);
+			for (const [name, framing] of HIDDEN_FRAMING) {
+				const result = await probe(port, ['GET /ws HTTP/1.1', ...framing], 'hello' + LEFT_BEHIND, VICTIM);
+				expect(result.statuses, name).toEqual(['400']);
+				expect(result.closedByServer, name).toBe(true);
+			}
+		}, 30000);
+
+		it('serves the holding page without walking the header lines', async () => {
+			// The line this package draws for an answer that is not a refusal,
+			// pinned so it cannot move unnoticed: the holding page is what a full
+			// gate serves to every waiting navigation, and it leaves the framing
+			// to the parser as the waiting room's own page does. A repeated
+			// Content-Length is read by its first value.
+			const page = await probe(port, ['GET /ws HTTP/1.1', 'Accept: text/html'], '');
+			expect(page.statuses[0], 'the gate is full and a page is wanted').toBe('200');
+			const repeated = await probe(port, ['GET /ws HTTP/1.1', 'Accept: text/html', 'Content-Length: 2', 'Content-Length: 3'], 'AA');
+			expect(repeated.statuses[0], 'a repeated Content-Length on the holding page').toBe('200');
+		}, 30000);
+	});
 });
 
 describeUWS('the admin lane, on a build that mounts a handler', () => {

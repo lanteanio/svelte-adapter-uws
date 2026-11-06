@@ -1802,12 +1802,22 @@ if (WS_ENABLED) {
 		});
 	}
 
-	// The upgrade callback answers a malformed handshake and every capacity
-	// refusal before the header set is collected, and those answers keep the
-	// connection. Each walks the header lines first, and a framing with two
-	// readings gets the closing framing refusal instead: the bytes behind such a
-	// request are the ones its readers disagree about. Only a refusal pays the
-	// walk; an accepted handshake is read once, by the collection further down.
+	// The upgrade callback below and the GET on the same path answer a
+	// malformed handshake, a navigation and every capacity refusal before the
+	// header set is collected, and those answers keep the connection. Each
+	// refusal walks the header lines first, and a framing with two readings
+	// gets the closing framing refusal instead: the bytes behind such a request
+	// are the ones its readers disagree about. Only a refusal pays the walk; an
+	// accepted handshake is read once, by the collection further down, and the
+	// GET's yield and holding page read none.
+	//
+	// A handshake refused this way is counted and traced as a rejected upgrade.
+	// A navigation is no upgrade, so its refusal is not.
+	const navigationRefusedForFraming = (res, req) => {
+		if (scanFraming(req) === null) return false;
+		sendFramingRefusal(res);
+		return true;
+	};
 	const refusedForFraming = (res, req) => {
 		if (scanFraming(req) === null) return false;
 		mUpgradeRejected?.inc({ reason: 'ambiguous_framing' });
@@ -3551,6 +3561,11 @@ if (WS_ENABLED) {
 	// otherwise, since serveUpgradeRefusal never sees it. Without one it, and an
 	// upgrade to another protocol, yields on to the application exactly as
 	// before this route existed.
+	//
+	// Every refusal here keeps its connection, so each one walks the header
+	// lines for a framing with two readings first (see refusedForFraming). The
+	// holding page is an answer, not a refusal, and leaves framing to the
+	// parser as the waiting room's own routes do.
 	const admissionCeiling = admission.maxConcurrent > 0 || admission.maxConnections > 0 || ADMISSION_PER_TICK_BUDGET > 0;
 	// The navigation refusal backs off exactly like the upgrade refusal:
 	// same posture-widened jittered Retry-After, room-configured base
@@ -3565,6 +3580,7 @@ if (WS_ENABLED) {
 	};
 	route('get', WS_PATH, (res, req) => {
 		if (isWebSocketUpgradeAttempt(readUwsHandshake(req))) {
+			if (refusedForFraming(res, req)) return;
 			mUpgradeRejected?.inc({ reason: 'malformed_handshake' });
 			traceUpgradeRejection(req, undefined, 'malformed_handshake');
 			if (wsDebug) debugUpgradeRefused(debugRequestId(req), debugPeerScope(res), 400, 'malformed_handshake');
@@ -3575,9 +3591,11 @@ if (WS_ENABLED) {
 			req.setYield(true);
 			return;
 		}
+		// A framing refusal below installs its own abort callback over this one.
 		res.onAborted(() => {});
 		const atCapacity = postureLevel() === 'siege' || !admission.hasCapacity();
 		if (!atCapacity) {
+			if (navigationRefusedForFraming(res, req)) return;
 			res.cork(() => {
 				res.writeStatus('426 Upgrade Required');
 				res.writeHeader('upgrade', 'websocket');
@@ -3587,16 +3605,19 @@ if (WS_ENABLED) {
 			});
 			return;
 		}
-		if (negotiateRejection(req.getHeader('accept'), req.getHeader('upgrade')) === 'html') {
-			if (WAITING_ROOM !== null) {
-				// Same page the refusal path serves: no seeded count, the
-				// first poll fills it in.
-				sendWaitingRoomPage(res, WAITING_ROOM.renderResponse(
-					undefined,
-					createWaitingRoomRequest(req)
-				));
-				return;
-			}
+		const html = negotiateRejection(req.getHeader('accept'), req.getHeader('upgrade')) === 'html';
+		if (html && WAITING_ROOM !== null) {
+			// Same page the refusal path serves: no seeded count, the first
+			// poll fills it in.
+			sendWaitingRoomPage(res, WAITING_ROOM.renderResponse(
+				undefined,
+				createWaitingRoomRequest(req)
+			));
+			return;
+		}
+		// Both capacity refusals below, the accessible page and the plain one.
+		if (navigationRefusedForFraming(res, req)) return;
+		if (html) {
 			sendWaitingRoomPage(res, {
 				body: buildAccessibleCapacityRefusalPage(),
 				lang: 'en',
