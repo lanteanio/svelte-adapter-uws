@@ -76,10 +76,12 @@ const ENTRIES = {
 	full: "export * from 'svelte-adapter-uws/client';"
 };
 
-// Brotli bytes recorded when each budget was set (esbuild 0.28.1). A bundle may
-// grow by HEADROOM_BYTES before the test fails; growing past that is a decision
-// to take on purpose, by raising the recorded figure in the same change.
-const HEADROOM_BYTES = 200;
+// Brotli bytes recorded for each entry (esbuild 0.28.1, pinned by the
+// lockfile, so the figures are deterministic). A bundle must stay within
+// HEADROOM_BYTES of its record in either direction: growing past it is a
+// decision to take on purpose, and shrinking past it means the record is
+// stale - lower it in the same change so the saving cannot quietly erode later.
+const HEADROOM_BYTES = 100;
 const RECORDED = {
 	status: 6232,
 	connect: 9447,
@@ -91,9 +93,11 @@ const RECORDED = {
 
 describe('browser client bundle size', () => {
 	for (const [name, contents] of Object.entries(ENTRIES)) {
-		it(`keeps "${name}" within ${RECORDED[name]} + ${HEADROOM_BYTES} brotli bytes`, async () => {
+		it(`keeps "${name}" within ${HEADROOM_BYTES} brotli bytes of ${RECORDED[name]}`, async () => {
 			const bundle = await bundleForBrowser(contents);
-			expect(bundle.brotli, `${name}: ${bundle.raw} raw / ${bundle.brotli} brotli`).toBeLessThanOrEqual(RECORDED[name] + HEADROOM_BYTES);
+			const measured = `${name}: ${bundle.raw} raw / ${bundle.brotli} brotli, recorded ${RECORDED[name]}`;
+			expect(bundle.brotli, `${measured}; over budget`).toBeLessThanOrEqual(RECORDED[name] + HEADROOM_BYTES);
+			expect(bundle.brotli, `${measured}; smaller than recorded, update the record`).toBeGreaterThanOrEqual(RECORDED[name] - HEADROOM_BYTES);
 		});
 	}
 
@@ -128,7 +132,9 @@ describe('browser client bundle size', () => {
 	it('links the topic plane through every export that needs it', async () => {
 		for (const name of ['connect', 'on', 'crud', 'lookup', 'latest', 'count', 'once', 'onDerived', 'registerWireCodec']) {
 			const bundle = await bundleForBrowser(`import { ${name} } from 'svelte-adapter-uws/client'; globalThis.keep = [${name}];`);
-			expect(Object.keys(bundle.modules), name).toContain('src/client-topics.js');
+			// Only the plane itself sends a subscribe-batch; client-topics.js can
+			// be present for makeScan or managedTopics without the plane.
+			expect(bundle.text, name).toContain('subscribe-batch');
 		}
 	});
 

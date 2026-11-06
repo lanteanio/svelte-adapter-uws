@@ -298,6 +298,7 @@
 		"ajv-formats": "^3.0.1",
 		"autocannon": "^8.0.0",
 		"c8": "^11.0.0",
+		"esbuild": "0.28.1",
 		"markdown-it": "^15.0.0",
 		"polka": "^0.5.2",
 		"publint": "^0.3.22",

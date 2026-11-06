@@ -5,7 +5,7 @@
 // Runs both test suites and reports coverage from each:
 // - Vitest: captures unit test coverage via built-in v8 provider
 // - Playwright: captures server-side V8 coverage (vite.js, handler.js) and
-//   browser-side V8 coverage (client.js, plugin clients) via CDP
+//   browser-side V8 coverage (client*.js, plugin clients) via CDP
 
 import { execSync } from 'node:child_process';
 import { rmSync } from 'node:fs';
@@ -38,7 +38,7 @@ run(
 	` --temp-directory "${e2eTmpDir}"` +
 	` --reporter=text` +
 	` --src .` +
-	` --include="src/client.js"` +
+	` --include="src/client*.js"` +
 	` --include="src/vite.js"` +
 	` --include="src/runtime/**"` +
 	` --include="src/plugins/**"`

@@ -27,7 +27,7 @@ export async function startBrowserCoverage(page) {
 
 /**
  * Stop collecting and write V8 coverage to the shared coverage directory.
- * Filters to only include files from our source (client.js, plugins/).
+ * Filters to only include files from our source (client*.js, plugins/).
  * @param {import('playwright-core/lib/client/cdpSession').CDPSession} client
  */
 export async function stopBrowserCoverage(client) {
