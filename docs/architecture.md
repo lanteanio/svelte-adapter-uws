@@ -430,7 +430,8 @@ one a pipelining client has to retry anyway, as described above for
 pipelining. `test/request-framing-real.test.js` and
 `test/canonical-host-real.test.js` pin every door that refuses for framing
 with a pipelined follower that must never reach application code, and
-`test/request-body-budget-real.test.js` pins the refusals that check the
+`test/request-body-budget-real.test.js` and `test/request-framing-real.test.js`
+pin the refusals, WebSocket handshake refusals among them, that check the
 framing by walking the header lines before the header set is collected. Other
 refusals are written once their body has been read and discarded: their framing
 has been checked, so a request the parser dispatches after that body starts

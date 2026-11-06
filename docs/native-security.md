@@ -100,11 +100,19 @@ then, so uWebSockets closes the connection rather than serve a request pipelined
 behind that body. A request without a body is answered at once and keeps its
 connection.
 
-Ambiguous framing always closes the connection, since nothing can tell where that
-body ends: a Transfer-Encoding naming anything but chunked, both framing headers at
-once, and a Content-Length or Transfer-Encoding sent twice or sent empty. A lane that
-reads the whole header set sees all of these, and a refusal decided before the header
-set is read walks the header lines for them first.
+A framing with two readings - a Transfer-Encoding naming anything but chunked, both
+framing headers at once, or a Content-Length or Transfer-Encoding sent twice or sent
+empty - is refused with a 400 that closes the connection, since nothing can tell
+where that body ends, by every lane that reads the whole header set: the SSR,
+authentication and admin lanes and an accepted WebSocket handshake. A refusal
+decided before the header set is read, the WebSocket handshake's refusals
+included, walks the header lines for it first and answers the same way. Every
+route refuses a Transfer-Encoding that is not chunked. Beyond that, the
+built-asset, prerendered-page and probe answers to GET and HEAD do not inspect the
+framing headers of each request: they leave the framing to the HTTP parser, which
+reads the first of two Content-Length values. A deployment behind a proxy that can
+forward conflicting or empty Content-Length or Transfer-Encoding headers should have
+that proxy normalize or reject them.
 
 ## Authorization before application delivery
 

@@ -121,6 +121,29 @@ const HANDSHAKE = Object.freeze([
 /** One chunked-encoded body carrying `AA`, the shape a smuggler hides behind. */
 const CHUNKED_AA = '2\r\nAA\r\n0\r\n\r\n';
 
+/**
+ * A request left behind a five-byte body by a reader that takes the first
+ * framing, completed by whatever arrives next on the connection.
+ */
+const LEFT_BEHIND = 'GET /healthz HTTP/1.1\r\nX-Left-Behind: ';
+/** What arrives next: another client's request on a shared upstream connection. */
+const VICTIM = 'GET /victim HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n';
+
+/**
+ * Framing header lines with two readings that a lookup of the first value
+ * cannot see, each followed by a body of `hello` and the left-behind request.
+ *
+ * @type {Array<[string, string[]]>}
+ */
+const HIDDEN_FRAMING = [
+	['a repeated Content-Length', ['Content-Length: 5', `Content-Length: ${5 + LEFT_BEHIND.length}`]],
+	['a repeat padded with whitespace', ['Content-Length:  5 ', `Content-Length: ${5 + LEFT_BEHIND.length}`]],
+	['a repeat in another letter case', ['Content-Length: 5', `content-length: ${5 + LEFT_BEHIND.length}`]],
+	['an empty Content-Length before another', ['Content-Length:', `Content-Length: ${5 + LEFT_BEHIND.length}`]],
+	['an empty Transfer-Encoding beside a length', ['Transfer-Encoding:', 'Content-Length: 5']],
+	['an empty Transfer-Encoding before chunked, beside a length', ['Transfer-Encoding:', 'Transfer-Encoding: chunked', 'Content-Length: 5']]
+];
+
 describeUWS('ambiguous request framing at the built runtime', () => {
 	let server;
 	let port;
@@ -341,6 +364,24 @@ describeUWS('ambiguous request framing at the built runtime', () => {
 			// the same question itself.
 			await expectRefusedAndClosed([...HANDSHAKE, 'Transfer-Encoding: xchunked']);
 		}, 30000);
+
+		// A malformed handshake is refused before the header set is collected,
+		// and that refusal keeps its connection. Its header lines are walked on
+		// the way out, so a framing with two readings gets the closing framing
+		// refusal, and the request left behind the body is never served.
+		it.each([
+			['426, for a version it does not speak', [...HANDSHAKE.slice(0, 4), 'Sec-WebSocket-Version: 99'], '426'],
+			['400, for a repeated Upgrade', [...HANDSHAKE, 'Upgrade: websocket'], '400']
+		])('closes behind a handshake refused %s when its framing has two readings', async (_case, lines, status) => {
+			const plain = await probe(port, lines, '');
+			expect(plain.statuses[0]).toBe(status);
+			expect(plain.closedByServer, 'the refusal alone keeps its connection').toBe(false);
+			for (const [name, framing] of HIDDEN_FRAMING) {
+				const result = await probe(port, [...lines, ...framing], 'hello' + LEFT_BEHIND, VICTIM);
+				expect(result.statuses, name).toEqual(['400']);
+				expect(result.closedByServer, name).toBe(true);
+			}
+		}, 30000);
 	});
 
 	it('keeps the connection open for a refusal that is not about framing', async () => {
@@ -389,6 +430,14 @@ describeUWS('the built runtime, with its connection gate full', () => {
 		const framed = await probe(port, [...HANDSHAKE, 'Transfer-Encoding: xchunked'], CHUNKED_AA);
 		expect(framed.statuses[0], 'framing is answered ahead of capacity').toBe('400');
 		expect(framed.closedByServer, 'and it hangs up').toBe(true);
+	}, 30000);
+
+	it('answers a framing only a walk can see ahead of the capacity refusal', async () => {
+		for (const [name, framing] of HIDDEN_FRAMING) {
+			const result = await probe(port, [...HANDSHAKE, ...framing], 'hello' + LEFT_BEHIND, VICTIM);
+			expect(result.statuses, name).toEqual(['400']);
+			expect(result.closedByServer, name).toBe(true);
+		}
 	}, 30000);
 });
 

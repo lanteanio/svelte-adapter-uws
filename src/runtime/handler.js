@@ -33,7 +33,7 @@ import { DIVERGENCE_TOPIC_LIMIT, summarizeTopicSequences } from './divergence-di
 import { createConsistencyAuditor } from './auditor.js';
 import { buildConnectionAuditSnapshot } from './audit-snapshot.js';
 import { structuralResourceProbes, createResourceGrowthAuditor } from './leak-probes.js';
-import { METHODS, send400, send413, send500, endText, endBodyless, bodylessCanClose, sendHandshakeRefusal, assertResponseStatus, declaresBody, refuseRequest, refuseHeaders, sendFramingRefusal, settleEscapedRequest } from './handler/http-helpers.js';
+import { METHODS, send400, send413, send500, endText, endBodyless, bodylessCanClose, sendHandshakeRefusal, assertResponseStatus, declaresBody, refuseRequest, refuseHeaders, scanFraming, sendFramingRefusal, settleEscapedRequest } from './handler/http-helpers.js';
 import { webSocketHandshakeRefusal, isWebSocketUpgradeAttempt, readUwsHandshake } from './utils/ws-handshake.js';
 import { invalidRequestTarget } from './utils/request-target.js';
 import { acquireState, releaseState, openRequestSignal, closeRequestSignal } from './handler/state-pool.js';
@@ -1802,6 +1802,21 @@ if (WS_ENABLED) {
 		});
 	}
 
+	// The upgrade callback answers a malformed handshake and every capacity
+	// refusal before the header set is collected, and those answers keep the
+	// connection. Each walks the header lines first, and a framing with two
+	// readings gets the closing framing refusal instead: the bytes behind such a
+	// request are the ones its readers disagree about. Only a refusal pays the
+	// walk; an accepted handshake is read once, by the collection further down.
+	const refusedForFraming = (res, req) => {
+		if (scanFraming(req) === null) return false;
+		mUpgradeRejected?.inc({ reason: 'ambiguous_framing' });
+		traceUpgradeRejection(req, undefined, 'ambiguous_framing');
+		if (wsDebug) debugUpgradeRefused(debugRequestId(req), debugPeerScope(res), 400, 'ambiguous_framing');
+		sendFramingRefusal(res);
+		return true;
+	};
+
 	route('ws', WS_PATH, {
 		// Handle HTTP -> WebSocket upgrade with user-provided auth
 		upgrade: (res, req, context) => {
@@ -1813,7 +1828,8 @@ if (WS_ENABLED) {
 			// on a connection whose remaining bytes are the ones in dispute.
 			//
 			// One lookup, the same one every route pays; the whole rule is
-			// asked further down, where the header set is built.
+			// asked further down, where the header set is built, and by every
+			// refusal on the way there (refusedForFraming).
 			if (framingRefusal(req.getHeader('transfer-encoding') || undefined, undefined) !== null) {
 				mUpgradeRejected?.inc({ reason: 'ambiguous_framing' });
 				traceUpgradeRejection(req, undefined, 'ambiguous_framing');
@@ -1835,6 +1851,7 @@ if (WS_ENABLED) {
 				? 400
 				: webSocketHandshakeRefusal(readUwsHandshake(req));
 			if (handshakeRefusal !== null) {
+				if (refusedForFraming(res, req)) return;
 				mUpgradeRejected?.inc({ reason: 'malformed_handshake' });
 				traceUpgradeRejection(req, undefined, 'malformed_handshake');
 				if (wsDebug) debugUpgradeRefused(debugRequestId(req), debugPeerScope(res), handshakeRefusal, 'malformed_handshake');
@@ -1875,6 +1892,7 @@ if (WS_ENABLED) {
 			// existing connection is never touched. Counted as an
 			// over-capacity reject so an auto posture stays escalated.
 			if (postureLevel() === 'siege') {
+				if (refusedForFraming(res, req)) return;
 				if (counters.activePosture !== null) counters.activePosture.recordCapacityReject();
 				mUpgradeRejected?.inc({ reason: 'siege' });
 				traceUpgradeRejection(req, undefined, 'siege');
@@ -1892,6 +1910,7 @@ if (WS_ENABLED) {
 			// capacity pressure, so it counts as an over-capacity reject too.
 			const handshakeAcquired = isCursor ? admission.tryAcquireCursor() : admission.tryAcquire();
 			if (!handshakeAcquired) {
+				if (refusedForFraming(res, req)) return;
 				// Count the over-capacity reject (and only this one) so the
 				// posture's rolling reject rate reflects true gate pressure.
 				if (counters.activePosture !== null) counters.activePosture.recordCapacityReject();
@@ -1929,6 +1948,10 @@ if (WS_ENABLED) {
 			}
 
 			if (!admission.tryAcquireConnection()) {
+				if (refusedForFraming(res, req)) {
+					releaseInFlight();
+					return;
+				}
 				if (counters.activePosture !== null) counters.activePosture.recordCapacityReject();
 				mUpgradeRejected?.inc({ reason: 'connection_capacity' });
 				traceUpgradeRejection(req, undefined, 'connection_capacity');

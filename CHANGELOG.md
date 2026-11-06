@@ -167,7 +167,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - An answer to a body the application never reads, cancels or stops reading waits for the rest, read and discarded, up to 8 MiB past what had arrived by then, and keeps the connection. A rest declared longer closes the connection behind the answer once the read in progress is over, and one of undeclared length as soon as it runs past that. A held answer whose rest stops coming goes out with Connection: close, or with the connection when it cannot carry the close.
 
-- A refusal made before the header set is read checks the framing first: a framing header sent twice or sent empty answers 400 and closes the connection, so a refusal never leaves a body two readers would end in different places behind as a request.
+- A refusal made before the header set is read, a WebSocket handshake refused as malformed or for capacity included, checks the framing first: a Content-Length or Transfer-Encoding sent twice or sent empty answers 400 and closes the connection, so the refusal leaves no body two readers would end in different places behind as a request. The built-asset, prerendered and probe answers to GET and HEAD leave framing to the HTTP parser; a proxy in front that can forward conflicting or empty framing headers should normalize or reject them.
 
 - Recover-on-subscribe hook failures use the operational event sink on production, development and test servers, with bounded error details and no raw exception logging.
 
