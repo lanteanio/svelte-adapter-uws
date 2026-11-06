@@ -5,7 +5,7 @@ All notable changes to `svelte-adapter-uws` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.6.0-next.97] - 2026-10-15
+## [0.6.0-next.97] - 2026-11-06
 
 <!-- consumer-release-summary:start -->
 ### Consumer summary
@@ -73,7 +73,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - **Compatibility:** Only refused calls change; every delivered frame keeps its seq, and a batch with one refused value delivers and stamps none of its entries.
   - **Detail:** [Fixed engineering detail](#fixed).
 
-- **Fixed: browser bundles keep only the client code they use.** An application reading only the connection status now ships 6.1 KB of client after brotli instead of 12.5 KB, one using `connect` or topic stores, as svelte-realtime does, 9.8 KB instead of 12.5 KB, and the whole client 11.3 KB instead of 14 KB.
+- **Fixed: browser bundles keep only the client code they use.** An application reading only the connection status now ships 6.1 KB of client after brotli instead of 12.5 KB, one using `connect` or topic stores, as svelte-realtime does, 9.8 KB instead of 12.6 KB, and the whole client 11.3 KB instead of 14 KB.
   - **Affects:** Browser bundles that import svelte-adapter-uws/client, directly or through svelte-realtime and the plugin clients.
   - **Action:** None; rebuild the application.
   - **Requires:** A bundler that tree-shakes ES modules, as Vite, Rollup, esbuild and webpack do in production builds.
@@ -183,7 +183,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - createTestServer preserves a publish's jitterMs window in the delivered envelope, matching production and Vite so clients can stagger their reactions during tests and simulations.
 
-- Windows worker startup no longer generates an unsupported file-descriptor limit report; concurrent report generation from worker threads can abort the process when metrics are enabled.
+- Windows worker startup no longer generates an unsupported file-descriptor limit report, since concurrent report generation from worker threads could abort the process when metrics were enabled.
 
 - Throttle/debounce, dedup, lock, queue, session, smooth, CRDT and webhook-control factories now report unknown option keys and treat null configuration as absent. Invalid values and overflowing scheduled delays fail at construction instead of silently falling back. Smooth null initial state, channel null validators, lazy expiry durations and the CRDT infinite flush opt-out keep their meanings.
 

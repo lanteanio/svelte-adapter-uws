@@ -316,8 +316,8 @@
 	"installTuple": {
 		"schemaVersion": 1,
 		"siblings": {
-			"svelte-realtime": "0.6.0-next.91",
-			"svelte-adapter-uws-extensions": "0.6.0-next.64"
+			"svelte-realtime": "0.6.0-next.92",
+			"svelte-adapter-uws-extensions": "0.6.0-next.65"
 		},
 		"requires": {
 			"node": ">=22.0.0",

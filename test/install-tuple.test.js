@@ -51,7 +51,7 @@ describe('this release declares its tuple', () => {
 
 	it('refuses siblings that disagree with the train, cross trains or stability, or are ranges', () => {
 		expect(validateInstallTuple(withTuple((t) => { t.siblings['svelte-realtime'] = '0.6.0-next.90'; }), context()))
-			.toContain('installTuple svelte-adapter-uws@' + pkg.version + ' svelte-realtime: 0.6.0-next.90 disagrees with the current train row 0.6.0-next.91');
+			.toContain('installTuple svelte-adapter-uws@' + pkg.version + ' svelte-realtime: 0.6.0-next.90 disagrees with the current train row 0.6.0-next.92');
 		const noRow = context({ currentRow: undefined });
 		expect(validateInstallTuple(withTuple((t) => { t.siblings['svelte-realtime'] = '0.5.16'; }), noRow).join('\n'))
 			.toMatch(/mixes release trains[\s\S]*crosses stable and prerelease/);
@@ -255,11 +255,13 @@ describe('resolving the tuple for a dist-tag', () => {
 			} },
 			'svelte-realtime': { versions: {
 				'0.5.16': { name: 'svelte-realtime', version: '0.5.16', engines: { node: '>=22.0.0' }, peerDependencies: { '@sveltejs/kit': '^2.0.0 || ^3.0.0', svelte: '^4.0.0 || ^5.0.0', 'svelte-adapter-uws': '^0.5.11' } },
-				'0.6.0-next.91': { name: 'svelte-realtime', version: '0.6.0-next.91', engines: { node: '>=22.0.0' }, peerDependencies: { '@sveltejs/kit': '^2.0.0', svelte: '^4.0.0 || ^5.0.0', 'svelte-adapter-uws': '^0.6.0-next.96' } }
+				'0.6.0-next.91': { name: 'svelte-realtime', version: '0.6.0-next.91', engines: { node: '>=22.0.0' }, peerDependencies: { '@sveltejs/kit': '^2.0.0', svelte: '^4.0.0 || ^5.0.0', 'svelte-adapter-uws': '^0.6.0-next.96' } },
+				'0.6.0-next.92': { name: 'svelte-realtime', version: '0.6.0-next.92', engines: { node: '>=22.0.0' }, peerDependencies: { '@sveltejs/kit': '^2.0.0', svelte: '^4.0.0 || ^5.0.0', 'svelte-adapter-uws': '^0.6.0-next.97' } }
 			} },
 			'svelte-adapter-uws-extensions': { versions: {
 				'0.5.11': { name: 'svelte-adapter-uws-extensions', version: '0.5.11', engines: { node: '>=22.0.0' }, peerDependencies: { 'svelte-adapter-uws': '^0.5.8' } },
-				'0.6.0-next.64': { name: 'svelte-adapter-uws-extensions', version: '0.6.0-next.64', engines: { node: '>=22.0.0' }, peerDependencies: { 'svelte-adapter-uws': '>=0.6.0-next.96' } }
+				'0.6.0-next.64': { name: 'svelte-adapter-uws-extensions', version: '0.6.0-next.64', engines: { node: '>=22.0.0' }, peerDependencies: { 'svelte-adapter-uws': '>=0.6.0-next.96' } },
+				'0.6.0-next.65': { name: 'svelte-adapter-uws-extensions', version: '0.6.0-next.65', engines: { node: '>=22.0.0' }, peerDependencies: { 'svelte-adapter-uws': '>=0.6.0-next.97' } }
 			} }
 		};
 		expect(resolveInstallTuple('latest', packuments).packages).toEqual({ 'svelte-adapter-uws': '0.5.12', 'svelte-realtime': '0.5.16', 'svelte-adapter-uws-extensions': '0.5.11' });

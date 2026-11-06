@@ -157,10 +157,10 @@ describe("ecosystem compatibility manifest", () => {
 		expect(validateCompatibility(rows, pkg, trainFacts)).toEqual([]);
 		expect(rows.find((row) => row.current === "true")).toMatchObject({
 			train: "0.6",
-			realtime_version: "0.6.0-next.91",
-			extensions_version: "0.6.0-next.64",
-			realtime_head: "54c8c55e2df0c0807650d20a72375d42591baec3",
-			extensions_head: "bab9b7b944eb73bea93637fd4686881ff5fffe8b",
+			realtime_version: "0.6.0-next.92",
+			extensions_version: "0.6.0-next.65",
+			realtime_head: "fa96215152ac9cb184cc8f33a342303b4e039b80",
+			extensions_head: "b0d0c6b4f350742d3ec7a4a8e1eb6532f29aa48e",
 			wire_protocol: "1",
 			procedure:
 				"docs/releasing.md#prerelease-publication docs/releasing.md#abort",
@@ -2846,7 +2846,7 @@ describe("adapter floor columns", () => {
 		).toEqual([
 			["legacy", "", ""],
 			["stable", "0.5.11", "0.5.8"],
-			["prerelease", "0.6.0-next.96", "0.6.0-next.96"],
+			["prerelease", "0.6.0-next.97", "0.6.0-next.97"],
 		]);
 		expect(validateCompatibility(rows, pkg, trainFacts)).toEqual([]);
 		expect(() =>
@@ -2891,21 +2891,21 @@ describe("adapter floor columns", () => {
 
 	it("binds the current row's floors to a workspace sibling at the recorded version", () => {
 		const declared = {
-			"svelte-realtime": "^0.6.0-next.96",
-			"svelte-adapter-uws-extensions": ">=0.6.0-next.96",
+			"svelte-realtime": "^0.6.0-next.97",
+			"svelte-adapter-uws-extensions": ">=0.6.0-next.97",
 		};
 		expect(validateWorkspaceSiblings(rows, workspace(declared))).toEqual([]);
 		expect(
-			validateWorkspaceSiblings(rows, workspace({ ...declared, "svelte-realtime": "^0.6.0-next.97" })),
+			validateWorkspaceSiblings(rows, workspace({ ...declared, "svelte-realtime": "^0.6.0-next.96" })),
 		).toEqual([
-			"prerelease: realtime_adapter_floor 0.6.0-next.96 disagrees with workspace sibling svelte-realtime@" +
+			"prerelease: realtime_adapter_floor 0.6.0-next.97 disagrees with workspace sibling svelte-realtime@" +
 				rows[2].realtime_version +
-				", whose svelte-adapter-uws peer range starts at 0.6.0-next.97",
+				", whose svelte-adapter-uws peer range starts at 0.6.0-next.96",
 		]);
 		expect(
 			validateWorkspaceSiblings(rows, workspace({ ...declared, "svelte-adapter-uws-extensions": undefined })),
 		).toEqual([
-			"prerelease: extensions_adapter_floor 0.6.0-next.96 disagrees with workspace sibling svelte-adapter-uws-extensions@" +
+			"prerelease: extensions_adapter_floor 0.6.0-next.97 disagrees with workspace sibling svelte-adapter-uws-extensions@" +
 				rows[2].extensions_version +
 				", whose svelte-adapter-uws peer range is missing or invalid",
 		]);
@@ -2923,13 +2923,13 @@ describe("adapter floor columns", () => {
 			"svelte-realtime": {
 				versions: {
 					[record.siblings["svelte-realtime"]]: { peerDependencies: { "svelte-adapter-uws": stableRealtimePeer } },
-					[rows[2].realtime_version]: { peerDependencies: { "svelte-adapter-uws": "^0.6.0-next.96" } },
+					[rows[2].realtime_version]: { peerDependencies: { "svelte-adapter-uws": "^0.6.0-next.97" } },
 				},
 			},
 			"svelte-adapter-uws-extensions": {
 				versions: {
 					[record.siblings["svelte-adapter-uws-extensions"]]: { peerDependencies: { "svelte-adapter-uws": "^0.5.8" } },
-					[rows[2].extensions_version]: { peerDependencies: { "svelte-adapter-uws": ">=0.6.0-next.96" } },
+					[rows[2].extensions_version]: { peerDependencies: { "svelte-adapter-uws": ">=0.6.0-next.97" } },
 				},
 			},
 		});

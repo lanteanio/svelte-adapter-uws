@@ -203,13 +203,13 @@ The three ecosystem packages move together. Bump them as a group:
 |---|---|---|---|---|---|---|
 | legacy | `0.4.x` | `0.4.x` | `0.4.x` | n/a | n/a | n/a |
 | stable | `0.5.12` | `0.5.x` | `0.5.x` | n/a | `@latest` | Node `>=22.0.0`; uWS `v20.69.0` |
-| prerelease | `0.6.0-next.97` | `0.6.0-next.91` | `0.6.0-next.64` | `2.70.2`, `3.0.1` | `@next` after publish; may currently be older | Node `>=22.0.0`; uWS `v20.69.0` |
+| prerelease | `0.6.0-next.97` | `0.6.0-next.92` | `0.6.0-next.65` | `2.70.2`, `3.0.1` | `@next` after publish; may currently be older | Node `>=22.0.0`; uWS `v20.69.0` |
 
 Installable tuples (machine-readable as `installTuple` in `svelte-adapter-uws/package.json`; tools resolve the current one per dist-tag from registry metadata, see [releasing](./docs/releasing.md#install-tuples)):
 
 | Tuple | `svelte-adapter-uws` | `svelte-realtime` | `svelte-adapter-uws-extensions` | SvelteKit range (tested) | Runtime |
 |---|---|---|---|---|---|
-| this release | `0.6.0-next.97` | `0.6.0-next.91` | `0.6.0-next.64` | `^2.0.0` (`2.70.2`) | Node `>=22.0.0`; uWS `v20.69.0` |
+| this release | `0.6.0-next.97` | `0.6.0-next.92` | `0.6.0-next.65` | `^2.0.0` (`2.70.2`) | Node `>=22.0.0`; uWS `v20.69.0` |
 | published | `0.5.12` | `0.5.16` | `0.5.11` | `^2.0.0 \|\| ^3.0.0` (`2.70.2`, `3.0.1`) | Node `>=22.0.0`; uWS `v20.69.0` |
 
 Choose one complete tuple; do not mix rows. Install the adapter with its native addon, then only the sibling packages you use:
@@ -217,7 +217,7 @@ Choose one complete tuple; do not mix rows. Install the adapter with its native 
 ```bash
 # this release: svelte-adapter-uws 0.6.0-next.97 (run only after coordinated publication)
 npm install svelte-adapter-uws@0.6.0-next.97 https://github.com/uNetworking/uWebSockets.js/archive/refs/tags/v20.69.0.tar.gz
-npm install svelte-realtime@0.6.0-next.91 svelte-adapter-uws-extensions@0.6.0-next.64
+npm install svelte-realtime@0.6.0-next.92 svelte-adapter-uws-extensions@0.6.0-next.65
 npm exec -- svelte-adapter-uws-preflight
 # published: svelte-adapter-uws 0.5.12
 npm install svelte-adapter-uws@0.5.12 github:uNetworking/uWebSockets.js#v20.69.0
