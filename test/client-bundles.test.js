@@ -83,12 +83,12 @@ const ENTRIES = {
 // stale - lower it in the same change so the saving cannot quietly erode later.
 const HEADROOM_BYTES = 100;
 const RECORDED = {
-	status: 6282,
-	connect: 9804,
-	on: 9846,
-	crud: 10389,
-	'namespace connect + status': 9962,
-	full: 11404
+	status: 6115,
+	connect: 9640,
+	on: 9684,
+	crud: 10192,
+	'namespace connect + status': 9798,
+	full: 11272
 };
 
 describe('browser client bundle size', () => {
