@@ -103,12 +103,37 @@ const stateUrl = pathToFileURL(path.join(fileURLToPath(new URL('./fixture', impo
 	async function write(request, chunk) {
 		await new Promise((resolve, reject) => request.write(chunk, error => error ? reject(error) : resolve()));
 	}
+	// Whether `bytes` hold one whole final response: its header block, and the
+	// body its Content-Length or chunked framing says it has. A 100 Continue in
+	// front is skipped, and an answer to HEAD, a 204 and a 304 end with their
+	// header block whatever length they name.
+	function completeResponse(bytes, headOnly) {
+		const text = bytes.toString('latin1');
+		let start = 0;
+		for (;;) {
+			const end = text.indexOf('\r\n\r\n', start);
+			if (end < 0) return false;
+			const block = text.slice(start, end);
+			if (/^HTTP\/1\.1 1\d\d(?: |\r|$)/.test(block)) { start = end + 4; continue; }
+			if (headOnly || /^HTTP\/1\.1 (?:204|304)(?: |\r|$)/.test(block)) return true;
+			const length = /\r\ncontent-length: *(\d+)/i.exec(block);
+			if (length) return text.length - (end + 4) >= Number(length[1]);
+			if (/\r\ntransfer-encoding: *chunked/i.test(block)) return text.endsWith('0\r\n\r\n');
+			return false;
+		}
+	}
 	// A raw exchange for request lines and headers no HTTP client sends: the
-	// status line, whether the server closed the connection, and the bytes.
-	function raw(head, chunks = [], ms = 3000) {
+	// status line, whether the server closed the connection, and the bytes. It
+	// settles once the server closes, or once a whole response has arrived and
+	// a short grace has shown whether the server closes behind it, or after
+	// `ms` at the latest, which is only reached by a case that expects no
+	// answer.
+	function raw(head, chunks = [], ms = 10000) {
+		const headOnly = String(head).startsWith('HEAD ');
 		return new Promise((resolve) => {
 			let received = Buffer.alloc(0);
 			let settled = false;
+			let grace = null;
 			const socket = net.connect(server.port, '127.0.0.1', async () => {
 				socket.write(head);
 				for (const chunk of chunks) {
@@ -121,11 +146,15 @@ const stateUrl = pathToFileURL(path.join(fileURLToPath(new URL('./fixture', impo
 				if (settled) return;
 				settled = true;
 				clearTimeout(timer);
+				clearTimeout(grace);
 				socket.destroy();
 				const text = received.toString('latin1');
 				resolve({ status: Number(text.slice(9, 12)) || null, closed, text });
 			};
-			socket.on('data', data => { received = Buffer.concat([received, data]); });
+			socket.on('data', data => {
+				received = Buffer.concat([received, data]);
+				if (grace === null && completeResponse(received, headOnly)) grace = setTimeout(() => finish(false), 150);
+			});
 			socket.on('error', () => {});
 			socket.on('close', () => finish(true));
 			const timer = setTimeout(() => finish(false), ms);
@@ -214,9 +243,9 @@ const stateUrl = pathToFileURL(path.join(fileURLToPath(new URL('./fixture', impo
 		});
 
 	it('carries a rule path containing a comment terminator through the build', async () => {
-		const result = await raw('POST /body-budget/star*/path HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 6\r\n\r\n123456', [], 1000);
+		const result = await raw('POST /body-budget/star*/path HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 6\r\n\r\n123456');
 		expect(result.status).toBe(413);
-		const fits = await raw('POST /body-budget/star*/path?x HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 5\r\n\r\n12345', [], 1000);
+		const fits = await raw('POST /body-budget/star*/path?x HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 5\r\n\r\n12345');
 		expect(fits.status).toBe(200);
 		expect(fits.text.endsWith('\r\n\r\n5')).toBe(true);
 		// A body read in full keeps its connection.
@@ -227,28 +256,28 @@ const stateUrl = pathToFileURL(path.join(fileURLToPath(new URL('./fixture', impo
 		// The fixture's reroute hook renders /body-budget/rerouted as
 		// /body-budget/small, whose 3 MiB budget this body exceeds.
 		const head = path => `POST ${path} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: ${4 * MiB}\r\n\r\n`;
-		const rerouted = await raw(head('/body-budget/rerouted'), [Buffer.alloc(4 * MiB, 75)], 2000);
+		const rerouted = await raw(head('/body-budget/rerouted'), [Buffer.alloc(4 * MiB, 75)]);
 		expect(rerouted.status).toBe(200);
 		expect(rerouted.text.endsWith('\r\n\r\n' + 4 * MiB)).toBe(true);
-		expect((await raw(head('/body-budget/small'), [Buffer.alloc(4 * MiB, 75)], 2000)).status).toBe(413);
+		expect((await raw(head('/body-budget/small'), [Buffer.alloc(4 * MiB, 75)])).status).toBe(413);
 	}, 15000);
 
 	it.each([
 		['the SSR lane', 'post /body-budget/small HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 4194304\r\n\r\n', 4 * MiB],
 		['the admin lane', 'post /__realtime/body HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 2000\r\n\r\n', 2000]
 	])('applies the POST budget of %s to a request line spelling post', async (_lane, head, length) => {
-		const result = await raw(head, [Buffer.alloc(length)], 1000);
+		const result = await raw(head, [Buffer.alloc(length)]);
 		expect(result.status).toBe(413);
 		expect(result.closed).toBe(false);
 	});
 
 	it('never budgets a GET body, even under a zero-byte rule', async () => {
-		const get = await raw('GET /body-budget/zero HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 5\r\n\r\nhello', [], 500);
+		const get = await raw('GET /body-budget/zero HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 5\r\n\r\nhello');
 		expect(get.status).toBe(200);
 		expect(get.text.endsWith('\r\n\r\ngot')).toBe(true);
 		// uWebSockets reads the body and discards it; the connection is kept.
 		expect(get.closed).toBe(false);
-		const post = await raw('POST /body-budget/zero HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 5\r\n\r\nhello', [], 500);
+		const post = await raw('POST /body-budget/zero HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 5\r\n\r\nhello');
 		expect(post.status).toBe(413);
 		expect(post.closed).toBe(false);
 	});
@@ -551,11 +580,7 @@ const stateUrl = pathToFileURL(path.join(fileURLToPath(new URL('./fixture', impo
 	// before any route runs, so no lane holds an answer for one and none
 	// drains its body.
 	it('leaves an HTTP/1.0 request to the 505 the parser answers', async () => {
-		const result = await raw(`POST /body-budget/small HTTP/1.0
-Host: 127.0.0.1
-Content-Length: ${SMALL + 1}
-
-`, [], 3000);
+		const result = await raw(`POST /body-budget/small HTTP/1.0\r\nHost: 127.0.0.1\r\nContent-Length: ${SMALL + 1}\r\n\r\n`, [], 3000);
 		expect(result.status).toBe(505);
 		expect(result.closed).toBe(true);
 	});
@@ -595,7 +620,7 @@ Content-Length: ${SMALL + 1}
 	])('survives a body still arriving after %s refused the request', async (_lane, head, status) => {
 		// These bytes cross the 1 KiB budget of the auth and admin lanes. The
 		// answer waits for the rest of the body, read and discarded.
-		const bounded = await raw(Buffer.concat([Buffer.from(head), chunked(Buffer.alloc(2048, 65)), Buffer.from('0\r\n\r\n')]), [], 1000);
+		const bounded = await raw(Buffer.concat([Buffer.from(head), chunked(Buffer.alloc(2048, 65)), Buffer.from('0\r\n\r\n')]));
 		expect(bounded.status).toBe(status);
 		expect(bounded.closed).toBe(false);
 		// Three pooled request states to hand out, so a state never handed
@@ -612,7 +637,7 @@ Content-Length: ${SMALL + 1}
 		const pooled = shared.statePool.length;
 		expect(pooled).toBeGreaterThanOrEqual(3);
 		const chunk = chunked(Buffer.alloc(40000, 65));
-		const results = await Promise.all([1, 2, 3].map(() => raw(head, [chunk, chunk, chunk, '0\r\n\r\n'], 1000)));
+		const results = await Promise.all([1, 2, 3].map(() => raw(head, [chunk, chunk, chunk, '0\r\n\r\n'])));
 		for (const result of results) {
 			expect(result.status).toBe(status);
 			expect(result.closed).toBe(false);
@@ -994,13 +1019,13 @@ Content-Length: ${SMALL + 1}
 				expect(conn.closed, framing).toBe(false);
 			} finally { conn.socket.destroy(); }
 		}
-		const without = await raw(head + '\r\n', [], 500);
+		const without = await raw(head + '\r\n');
 		expect(without.status).toBe(status);
 		expect(without.text).not.toMatch(/\r\nconnection: close\r\n/i);
 		expect(without.closed).toBe(false);
 		// A declared body past the drain limit is not read: the refusal goes
 		// out at once and closes the connection.
-		const past = await raw(head + `Content-Length: ${DRAIN_ALLOWANCE + 1}\r\n\r\n`, [], 3000);
+		const past = await raw(head + `Content-Length: ${DRAIN_ALLOWANCE + 1}\r\n\r\n`);
 		expect(past.status).toBe(status);
 		expect(past.text).toMatch(/\r\nconnection: close\r\n/i);
 		expect(past.closed).toBe(true);
@@ -1013,7 +1038,7 @@ Content-Length: ${SMALL + 1}
 		['the auth lane', 'POST /__ws/auth HTTP/1.1\r\nHost: [1:2:3]\r\nSec-Fetch-Site: same-origin\r\n\r\n'],
 		['the admin lane', 'X(Y /__realtime/body HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n']
 	])('keeps the connection of a request without a body refused by %s', async (_lane, head) => {
-		const result = await raw(head, [], 500);
+		const result = await raw(head);
 		expect(result.status).toBe(400);
 		expect(result.text).not.toMatch(/\r\nconnection: close\r\n/i);
 		expect(result.closed).toBe(false);
@@ -1035,7 +1060,7 @@ Content-Length: ${SMALL + 1}
 			['', '', 'false'],
 			['Content-Length: 3\r\n', 'abc', 'true']
 		]) {
-			const result = await raw(`${method} ${target} HTTP/1.1\r\nHost: 127.0.0.1\r\n${extra}${framing}\r\n${payload}`, [], 500);
+			const result = await raw(`${method} ${target} HTTP/1.1\r\nHost: 127.0.0.1\r\n${extra}${framing}\r\n${payload}`);
 			expect(result.status, framing).toBe(200);
 			expect(result.text.endsWith('\r\n\r\n' + expected), framing).toBe(true);
 			expect(result.closed, framing).toBe(false);
@@ -1518,7 +1543,7 @@ Content-Length: ${SMALL + 1}
 	it('discards the rest of a body its reader cancelled and keeps the connection', async () => {
 		const id = randomUUID();
 		const head = `POST /body-budget/large/x?lockcancel=1&id=${id} HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: chunked\r\n\r\n`;
-		const result = await raw(head, [chunked(Buffer.alloc(16 * KiB)), '0\r\n\r\n'], 1000);
+		const result = await raw(head, [chunked(Buffer.alloc(16 * KiB)), '0\r\n\r\n']);
 		expect(result.status).toBe(200);
 		expect(result.closed).toBe(false);
 	});
@@ -1606,11 +1631,11 @@ Content-Length: ${SMALL + 1}
 			await settle();
 			expect(conn.closed).toBe(false);
 		} finally { conn.socket.destroy(); }
-		const arrived = await raw(head + 'Content-Length: 5\r\n\r\n12345', [], 500);
+		const arrived = await raw(head + 'Content-Length: 5\r\n\r\n12345');
 		expect(arrived.status).toBe(status);
 		expect(arrived.text).not.toMatch(/\r\nconnection: close\r\n/i);
 		expect(arrived.closed).toBe(false);
-		const chunkedArrived = await raw(head + 'Transfer-Encoding: chunked\r\n\r\n5\r\n12345\r\n0\r\n\r\n', [], 500);
+		const chunkedArrived = await raw(head + 'Transfer-Encoding: chunked\r\n\r\n5\r\n12345\r\n0\r\n\r\n');
 		expect(chunkedArrived.status).toBe(status);
 		expect(chunkedArrived.text).not.toMatch(/\r\nconnection: close\r\n/i);
 		expect(chunkedArrived.closed).toBe(false);
@@ -1621,12 +1646,12 @@ Content-Length: ${SMALL + 1}
 		['the admin lane', 'POST /__realtime/body']
 	])('refuses a declared body over the budget of %s once it has arrived, and closes past the drain limit', async (_case, line) => {
 		const head = `${line} HTTP/1.1\r\nHost: 127.0.0.1\r\nSec-Fetch-Site: same-origin\r\n`;
-		const drained = await raw(head + 'Content-Length: 2000\r\n\r\n', [Buffer.alloc(2000)], 1000);
+		const drained = await raw(head + 'Content-Length: 2000\r\n\r\n', [Buffer.alloc(2000)]);
 		expect(drained.status).toBe(413);
 		expect(drained.text).not.toMatch(/\r\nconnection: close\r\n/i);
 		expect(drained.closed).toBe(false);
 		// 1 KiB budget: past it and the allowance, nothing is read.
-		const past = await raw(head + `Content-Length: ${KiB + DRAIN_ALLOWANCE + 1}\r\n\r\n`, [], 3000);
+		const past = await raw(head + `Content-Length: ${KiB + DRAIN_ALLOWANCE + 1}\r\n\r\n`);
 		expect(past.status).toBe(413);
 		expect(past.closed).toBe(true);
 	});
