@@ -1318,8 +1318,13 @@ describe('the dev auth lane\'s body read', () => {
 describe('the dev auth body\'s held answer', () => {
 	const runtimeUrl = new URL('../src/runtime/runtime.js', import.meta.url).href;
 
-	/** A request that delivers what a case emits on it. */
-	const fakeRequest = () => Object.assign(new EventEmitter(), {
+	/**
+	 * A request that delivers what a case emits on it.
+	 *
+	 * @param {Record<string, string>} [headers]
+	 */
+	const fakeRequest = (headers = {}) => Object.assign(new EventEmitter(), {
+		headers,
 		aborted: false,
 		readableEnded: false,
 		pause() {},
@@ -1445,6 +1450,44 @@ describe('the dev auth body\'s held answer', () => {
 			req.emit('end');
 			expect(await answer).toBe(false);
 			expect(waits.size).toBe(0);
+		});
+	});
+
+	// The rest of a body nothing uses any more is discarded up to the drain
+	// allowance past what had arrived when its answer was decided, as
+	// production discards it. The endpoint's own cap is far below that, so a
+	// larger budget drives it here.
+	it.each([
+		['declared past the allowance', { 'content-length': String(20 * 1024 * 1024) }, () => {}],
+		['of undeclared length that runs past it', {}, (/** @type {any} */ req) => { req.emit('data', Buffer.alloc(8 * 1024 * 1024 + 1)); }]
+	])('closes behind the answer to an ignored body %s, after the read in progress', async (_case, headers, more) => {
+		await withHeldTimers(runtimeUrl, WAIT_LIMIT_MS, async () => {
+			const req = fakeRequest(headers);
+			const input = authRequestBody(/** @type {any} */ (req), 64 * 1024 * 1024, { refuse: () => {}, close: () => {} });
+			req.emit('data', Buffer.alloc(10));
+			/** @type {boolean | null | undefined} */
+			let decided;
+			const answer = /** @type {Promise<boolean | null>} */ (input.answer(true)).then((close) => (decided = close));
+			more(req);
+			await Promise.resolve();
+			expect(decided).toBeUndefined();
+			expect(await answer).toBe(true);
+		});
+	});
+
+	it('waits for an ignored body declared within the allowance past what has arrived', async () => {
+		await withHeldTimers(runtimeUrl, WAIT_LIMIT_MS, async () => {
+			const req = fakeRequest({ 'content-length': String(4 * 1024 * 1024 + 8 * 1024 * 1024) });
+			const input = authRequestBody(/** @type {any} */ (req), 64 * 1024 * 1024, { refuse: () => {}, close: () => {} });
+			req.emit('data', Buffer.alloc(4 * 1024 * 1024));
+			/** @type {boolean | null | undefined} */
+			let decided;
+			const answer = /** @type {Promise<boolean | null>} */ (input.answer(true)).then((close) => (decided = close));
+			req.emit('data', Buffer.alloc(8 * 1024 * 1024));
+			await settleTurn();
+			expect(decided).toBeUndefined();
+			req.emit('end');
+			expect(await answer).toBe(false);
 		});
 	});
 

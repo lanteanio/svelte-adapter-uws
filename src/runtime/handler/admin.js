@@ -191,8 +191,12 @@ export function handleAdminRequest(res, req) {
 	// a forbidden method would throw here for the same reason.
 	const mapped = METHODS[method];
 	// A body sent along is never read: the refusal waits for it to be
-	// discarded, within the drain limit.
-	if (mapped === undefined && FORBIDDEN_METHODS.has(method)) return refuseRequest(res, req, (close) => send405(res, false, close));
+	// discarded, within the drain limit. Framing with two readings gets this
+	// lane's 400 instead, which closes the connection.
+	if (mapped === undefined && FORBIDDEN_METHODS.has(method)) {
+		return refuseRequest(res, req, (close) => send405(res, false, close),
+			() => deferFramingRefusal(res, () => sendAdminError(res, 400, 'bad request', false, true)));
+	}
 	const METHOD = mapped || method.toUpperCase();
 	// uWS routes HEAD to this `any` mount like every other method; every write
 	// below takes this so the payload stays off the wire for it.

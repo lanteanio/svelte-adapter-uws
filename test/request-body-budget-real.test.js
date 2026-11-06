@@ -154,6 +154,8 @@ const stateUrl = pathToFileURL(path.join(fileURLToPath(new URL('./fixture', impo
 		await new Promise(resolve => conn.socket.write(body, () => resolve()));
 		conn.socket.resume();
 	}
+	// Resolves once the socket has handed every byte to the kernel.
+	const writeAll = (conn, data) => new Promise(resolve => conn.socket.write(data, () => resolve()));
 	// A request on a connection the case expects to have been kept.
 	async function nextOnSameConnection(conn) {
 		const before = statuses(conn.text).length;
@@ -385,6 +387,178 @@ const stateUrl = pathToFileURL(path.join(fileURLToPath(new URL('./fixture', impo
 		} finally { for (const conn of conns) conn.socket.destroy(); }
 		await stillServing();
 	}, 30000);
+
+	// The rest of a body nothing uses any more is discarded up to the drain
+	// allowance past what had arrived when its answer was decided, whatever
+	// the budget allows.
+	it('closes behind an ignored body declared more than the allowance past what has arrived, once the read pass is over', async () => {
+		const id = randomUUID();
+		const conn = await wire();
+		try {
+			conn.socket.write(`POST /body-budget/large/x?ignore=1&id=${id} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: ${12 * MiB}\r\n\r\n`);
+			await writeAll(conn, Buffer.alloc(64 * KiB));
+			await until(() => conn.closed);
+			expect(statuses(conn.text)).toEqual([200]);
+			expect(conn.text).toMatch(/\r\nconnection: close\r\n/i);
+			expect(conn.text.endsWith('ignored')).toBe(true);
+		} finally { conn.socket.destroy(); }
+	});
+
+	it('drains an ignored body declared within the allowance past what has arrived, and keeps the connection', async () => {
+		const id = randomUUID();
+		const conn = await wire();
+		try {
+			const length = 6 * MiB;
+			await sendWhole(conn, `POST /body-budget/large/x?ignore=1&id=${id} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: ${length}\r\n\r\n`, Buffer.alloc(length));
+			await until(() => conn.closed || conn.text.endsWith('ignored'), 10000);
+			expect(statuses(conn.text)).toEqual([200]);
+			expect(conn.text).not.toMatch(/\r\nconnection: close\r\n/i);
+			await nextOnSameConnection(conn);
+		} finally { conn.socket.destroy(); }
+	});
+
+	it('closes behind an ignored chunked body once it runs past the allowance', async () => {
+		const id = randomUUID();
+		const conn = await wire();
+		try {
+			conn.socket.write(`POST /body-budget/large/x?ignore=1&id=${id} HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: chunked\r\n\r\n`);
+			await until(() => entry(id)?.answered);
+			for (let sent = 0; sent < DRAIN_ALLOWANCE - 256 * KiB; sent += 256 * KiB) await writeAll(conn, chunked(Buffer.alloc(256 * KiB)));
+			await settle();
+			expect(conn.text).toBe('');
+			await writeAll(conn, chunked(Buffer.alloc(512 * KiB)));
+			await until(() => conn.closed);
+			expect(statuses(conn.text)).toEqual([200]);
+			expect(conn.text).toMatch(/\r\nconnection: close\r\n/i);
+		} finally { conn.socket.destroy(); }
+	}, 15000);
+
+	// A method token the Request constructor refuses is answered after the
+	// body reader exists, so the answer drains like an application's.
+	it('closes behind a refused method token whose declared body runs past the allowance', async () => {
+		const conn = await wire();
+		try {
+			conn.socket.write(`X(Y /body-budget/x HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: ${100 * MiB}\r\n\r\n`);
+			await writeAll(conn, Buffer.alloc(64 * KiB));
+			await until(() => conn.closed);
+			expect(statuses(conn.text)).toEqual([400]);
+			expect(conn.text).toMatch(/\r\nconnection: close\r\n/i);
+		} finally { conn.socket.destroy(); }
+	});
+
+	// A refusal that closes because its chunked body ran past the drain limit
+	// is written at the check phase, with the response pending until then, so
+	// uWS closes the connection on a request pipelined behind the body in the
+	// same read rather than serve it.
+	it.each([
+		['a refusal decided before the body is read', 'POST /body-budget/a#b HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: chunked\r\n\r\n', DRAIN_ALLOWANCE],
+		['the 413 of a chunked body past its budget', 'POST /body-budget/small HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: chunked\r\n\r\n', SMALL + DRAIN_ALLOWANCE]
+	])('serves no request pipelined behind %s once it runs past the drain limit', async (_case, head, limit) => {
+		for (let i = 0; i < 3; i++) {
+			const conn = await wire();
+			try {
+				await writeAll(conn, head);
+				const before = limit - 64 * KiB;
+				for (let sent = 0; sent < before; sent += MiB) await writeAll(conn, chunked(Buffer.alloc(Math.min(MiB, before - sent), 65)));
+				await settle();
+				expect(conn.text).toBe('');
+				// Past the limit, the end of the body and a request behind it, in one write.
+				await writeAll(conn, Buffer.concat([chunked(Buffer.alloc(128 * KiB, 66)), Buffer.from('0\r\n\r\nGET /healthz HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n')]));
+				await until(() => conn.closed);
+				expect(statuses(conn.text)).not.toContain(200);
+				if (conn.text !== '') expect(conn.text).toMatch(/\r\nconnection: close\r\n/i);
+			} finally { conn.socket.destroy(); }
+		}
+	}, 60000);
+
+	// A lane that answers before it collects the header set reads the framing
+	// headers by lookup, which sees neither a repeat nor an empty value. A
+	// refusal walks the header lines first: framing with two readings closes
+	// the connection, so whatever a sender in front put behind the body is
+	// never read as a request.
+	const leftBehind = 'GET /healthz HTTP/1.1\r\nX-Left-Behind: ';
+	it.each([
+		['the forbidden method check', 'TRACE / HTTP/1.1'],
+		['the request target check', 'POST /x#y HTTP/1.1'],
+		['the exact mount check', 'POST /healthz/__data.json HTTP/1.1'],
+		['the auth endpoint method check', 'PUT /__ws/auth HTTP/1.1'],
+		['the admin lane method check', 'TRACE /__realtime/body HTTP/1.1']
+	])('closes behind %s when a framing header is sent twice or empty', async (_door, line) => {
+		const framings = [
+			[`Content-Length: 5\r\nContent-Length: ${5 + leftBehind.length}`, 'hello' + leftBehind],
+			['Transfer-Encoding: chunked\r\nTransfer-Encoding: chunked', '5\r\nhello\r\n0\r\n\r\n' + leftBehind],
+			['Transfer-Encoding: \r\nContent-Length: 5', 'hello' + leftBehind],
+			[`Content-Length: \r\nContent-Length: ${5 + leftBehind.length}`, 'hello' + leftBehind]
+		];
+		for (const [framing, body] of framings) {
+			const conn = await wire();
+			try {
+				conn.socket.write(`${line}\r\nHost: 127.0.0.1\r\n${framing}\r\n\r\n${body}`);
+				await until(() => conn.closed, 3000);
+				expect(statuses(conn.text), framing).toEqual([400]);
+				expect(conn.text, framing).toMatch(/\r\nconnection: close\r\n/i);
+			} finally { conn.socket.destroy(); }
+		}
+	});
+
+	// uWS checks its receive timeout every 4 s, so the 10 s it arms fires 8 to
+	// 12 s later: a body still arriving is sure to be read on while 160 KiB of
+	// it come within every 8 s, 20 KiB/s. These clients keep 24 KiB/s for
+	// longer than two such periods, and every one gets its answer.
+	it('drains for a client that keeps the pace, before and after a body reader exists', async () => {
+		const total = 600 * KiB;
+		const step = 12 * KiB;
+		const heads = [
+			`POST /body-budget/star*/path HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: ${total}\r\n\r\n`,
+			`POST /body-budget/a#b HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: ${total}\r\n\r\n`,
+			`POST /body-budget/large/x?ignore=1 HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: ${total}\r\n\r\n`
+		];
+		const conns = [];
+		try {
+			for (const head of heads) {
+				const conn = await wire();
+				conn.socket.write(head);
+				conns.push(conn);
+			}
+			for (let sent = 0; sent < total; sent += step) {
+				for (const conn of conns) conn.socket.write(Buffer.alloc(step));
+				await pause(500);
+			}
+			await until(() => conns.every(conn => statuses(conn.text).length === 1), 5000);
+			expect(conns.map(conn => statuses(conn.text)[0])).toEqual([413, 400, 200]);
+			for (const conn of conns) {
+				expect(conn.text).not.toMatch(/\r\nconnection: close\r\n/i);
+				expect(conn.closed).toBe(false);
+			}
+		} finally { for (const conn of conns) conn.socket.destroy(); }
+	}, 45000);
+
+	it('answers a refused body sent after 100 Continue, and keeps the connection', async () => {
+		const conn = await wire();
+		try {
+			conn.socket.write('POST /body-budget/star*/path HTTP/1.1\r\nHost: 127.0.0.1\r\nExpect: 100-continue\r\nContent-Length: 100\r\n\r\n');
+			await until(() => conn.text.includes('100 Continue'));
+			await settle();
+			expect(statuses(conn.text)).toEqual([100]);
+			conn.socket.write('a'.repeat(100));
+			await until(() => conn.text.endsWith('Content Too Large'));
+			expect(statuses(conn.text)).toEqual([100, 413]);
+			await nextOnSameConnection(conn);
+		} finally { conn.socket.destroy(); }
+	});
+
+	// The pinned uWebSockets answers an HTTP/1.0 request 505 in its parser,
+	// before any route runs, so no lane holds an answer for one and none
+	// drains its body.
+	it('leaves an HTTP/1.0 request to the 505 the parser answers', async () => {
+		const result = await raw(`POST /body-budget/small HTTP/1.0
+Host: 127.0.0.1
+Content-Length: ${SMALL + 1}
+
+`, [], 3000);
+		expect(result.status).toBe(505);
+		expect(result.closed).toBe(true);
+	});
 
 	it('accepts small multipart and a larger chunked upload on its own route', async () => {
 		const data = new FormData(); data.append('file', new Blob(['small']), 'small.bin');

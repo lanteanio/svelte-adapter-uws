@@ -70,27 +70,41 @@ The rest of a body nothing reads is read and discarded before its answer goes ou
 and the connection is kept, so a client that writes its whole request before it
 reads still receives the answer. Closing earlier would let the kernel reset the
 connection under bytes still in flight, and that reset can reach the client before
-the answer does. The budget bounds this: a body that runs past it is refused with a
-413, as above. Under a budget without a limit, a request whose body goes unused is
-read to 8 MiB in all; past that the answer closes the connection, or, when it cannot
-carry the close, goes with it. A 204, a 304 without a length and the end of a streamed
-response cannot carry the close. Every such wait has a bound of its own, since
-uWebSockets stops timing a response that has met backpressure: while the socket is
-read, the rest has to arrive at 16 KiB/s or more over each ten-second period. A wait
-that falls short closes the connection, with the answer when it can carry the close
-and without it otherwise, so a client that waits for an early response before sending
-the rest of its body receives that response with Connection: close, and the
-application's read fails. A refusal decided before any body reader exists - an
-invalid target, a forbidden method, an adapter mount reached through another
-spelling, a repeated header, a bad Host, a canonical-host redirect or refusal, the
-auth endpoint's origin, rate-limit and method refusals, the admin lane's refusals - is
-written the same way once a body still coming has arrived, up to 8 MiB of it; a
-body declared longer gets the refusal at once, which closes the connection, and so
-does a chunked body once it runs past 8 MiB. uWebSockets times such a wait out like
-any body still arriving, when it comes in below 16 KiB/s over ten seconds, and the
-refusal goes with the connection. A request without a body is answered at once and
-keeps its connection. Ambiguous framing is the exception: its refusal always closes
-the connection, since nothing can tell where that body ends.
+the answer does. The rest is discarded up to 8 MiB past what had arrived when
+nothing used the body any more - the application answered without reading it,
+cancelled its read, or stopped reading - and never past the budget, which refuses
+it with a 413 as above. A rest declared longer closes the connection behind the
+answer once the read in progress is over, and one of undeclared length as soon as it
+runs past that, or, for an answer that cannot carry the close, goes with the
+connection. A 204, a 304 without a length and the end of a streamed response cannot
+carry the close. Every such wait has a bound of its own, since uWebSockets stops
+timing a response that has met backpressure: while the socket is read, the rest has
+to arrive at 16 KiB/s or more over each ten-second period. A wait that falls short
+closes the connection, with the answer when it can carry the close and without it
+otherwise, so a client that waits for an early response before sending the rest of
+its body receives that response with Connection: close, and the application's read
+fails. The receive timeout uWebSockets arms for a body still arriving runs beside
+that bound: it is checked every four seconds, so a body has to deliver 160 KiB
+within every eight seconds to be sure of outlasting it.
+
+A refusal decided before any body reader exists - an invalid target, a forbidden
+method, an adapter mount reached through another spelling, a repeated header, a bad
+Host, a canonical-host redirect or refusal, the auth endpoint's origin, rate-limit
+and method refusals, the admin lane's refusals - is written the same way once a body
+still coming has arrived, up to 8 MiB of it; a body declared longer gets the refusal
+at once, which closes the connection, and so does a chunked body once it runs past
+8 MiB. Only the receive timeout bounds such a wait, and the refusal goes with the
+connection when it fires. A refusal that closes because its body ran past a drain
+limit is written when the read in progress is over, with the response pending until
+then, so uWebSockets closes the connection rather than serve a request pipelined
+behind that body. A request without a body is answered at once and keeps its
+connection.
+
+Ambiguous framing always closes the connection, since nothing can tell where that
+body ends: a Transfer-Encoding naming anything but chunked, both framing headers at
+once, and a Content-Length or Transfer-Encoding sent twice or sent empty. A lane that
+reads the whole header set sees all of these, and a refusal decided before the header
+set is read walks the header lines for them first.
 
 ## Authorization before application delivery
 

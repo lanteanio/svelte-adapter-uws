@@ -331,8 +331,10 @@ export interface AdapterOptions {
 	 * Narrow the native HTTP body ceiling per route, before buffering or parsing.
 	 * Every matching rule applies: the effective budget is the minimum of the
 	 * rules and BODY_SIZE_LIMIT. Declared and chunked bodies share this budget;
-	 * a body over it is answered 413 and its connection closed, or its response
-	 * cut short once under way. A GET or HEAD body is never read or budgeted.
+	 * a body over it is answered 413 once the rest has been read and discarded,
+	 * keeping the connection, up to 8 MiB past the budget; past that the 413
+	 * closes the connection, and a response already under way is cut short.
+	 * A GET or HEAD body is never read or budgeted.
 	 * Paths include SvelteKit's base; queries are ignored and trailing slashes
 	 * are equivalent. Prefix matching respects segment boundaries.
 	 *

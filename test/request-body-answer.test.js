@@ -342,15 +342,29 @@ const turn = () => new Promise(resolve => setImmediate(resolve));
 		expect(res.calls).toEqual(['status 413 Content Too Large', 'end false']);
 	});
 
-	it('writes the 413 with the close once the rest runs past the drain allowance', async () => {
+	// Past the allowance the 413 closes the connection. It is written at the
+	// check phase, so a request pipelined behind the body in the same read
+	// finds it pending, and uWS closes rather than serve that request.
+	it('writes the 413 with the close at the check phase once the rest runs past the drain allowance', async () => {
 		const { res } = bridge();
 		res.data(bytes(MiB), false);
 		res.data(bytes(DRAIN_ALLOWANCE - 1), false);
 		expect(res.calls).toEqual([]);
 		res.data(bytes(2), false);
-		expect(res.calls).toEqual(['status 413 Content Too Large', 'end true']);
 		res.data(bytes(100), true);
+		expect(res.calls).toEqual([]);
+		await turn();
 		expect(res.calls).toEqual(['status 413 Content Too Large', 'end true']);
+		await turn();
+		expect(res.calls).toEqual(['status 413 Content Too Large', 'end true']);
+	});
+
+	it('writes no closing 413 for a client gone before the check phase', async () => {
+		const { res } = bridge();
+		res.data(bytes(MiB + DRAIN_ALLOWANCE + 1), false);
+		res.aborted();
+		await turn();
+		expect(res.calls).toEqual([]);
 	});
 
 	it('writes no 413 once the client is gone', async () => {
@@ -369,28 +383,51 @@ const turn = () => new Promise(resolve => setImmediate(resolve));
 		expect(res.calls).toEqual(['status 413 Content Too Large', 'end false']);
 	});
 
-	// A budget without a limit leaves only the allowance: an unread body
-	// declared past it closes behind its answer, and one of undeclared length
-	// once it runs past it.
+	// The rest of a body nothing uses is discarded up to the allowance past
+	// what had arrived by then, under any budget. A declared rest past that
+	// closes behind the answer once the read pass is over, and one of
+	// undeclared length once it runs past it, still at the end of its read
+	// pass, so the answer is pending while uWS parses what follows.
 	it.each([
-		['declared past the allowance', DRAIN_ALLOWANCE + 1, (res) => {}],
-		['of undeclared length that runs past the allowance', NaN, (res) => { res.data(bytes(DRAIN_ALLOWANCE), false); }]
-	])('closes behind the answer to an unread body %s under an unlimited budget', async (_case, length, more) => {
-		const { res, state } = bridge(length, Infinity);
+		['declared past the allowance', 64 * MiB, DRAIN_ALLOWANCE + 101, () => {}],
+		['of undeclared length that runs past the allowance', 64 * MiB, NaN, (res) => { res.data(bytes(DRAIN_ALLOWANCE + 1), false); }],
+		['declared past the allowance under a budget without a limit', Infinity, DRAIN_ALLOWANCE + 101, () => {}],
+		['of undeclared length past the allowance under a budget without a limit', Infinity, NaN, (res) => { res.data(bytes(DRAIN_ALLOWANCE + 1), false); }]
+	])('closes behind the answer to an unread body %s', async (_case, limit, length, more) => {
+		const { res, state } = bridge(length, limit);
 		res.data(bytes(100), false);
 		const answer = answerBody(state);
+		let decided;
+		answer.then((close) => { decided = close; });
 		more(res);
+		await Promise.resolve();
+		expect(decided).toBeUndefined();
 		expect(await answer).toBe(true);
 		expect(res.calls).toEqual([]);
 	});
 
-	it('keeps the connection of an unread body within the allowance under an unlimited budget', async () => {
-		const { res, state } = bridge(NaN, Infinity);
-		res.data(bytes(100), false);
+	it.each([
+		['declared', 64 * MiB, 4 * MiB + DRAIN_ALLOWANCE],
+		['of undeclared length', 64 * MiB, NaN],
+		['under a budget without a limit', Infinity, NaN]
+	])('keeps the connection of an unread body %s within the allowance past what had arrived', async (_case, limit, length) => {
+		const { res, state } = bridge(length, limit);
+		res.data(bytes(4 * MiB), false);
 		const answer = answerBody(state);
-		res.data(bytes(DRAIN_ALLOWANCE - 200), false);
+		res.data(bytes(DRAIN_ALLOWANCE), false);
 		await turn();
 		res.data(bytes(0), true);
 		expect(await answer).toBe(false);
+	});
+
+	it('counts the allowance from what had arrived when the reader cancelled', async () => {
+		const { res, state, stream } = bridge(NaN, 64 * MiB);
+		const reader = stream.getReader();
+		res.data(bytes(1024), false);
+		await reader.cancel();
+		res.data(bytes(DRAIN_ALLOWANCE), false);
+		const answer = answerBody(state);
+		res.data(bytes(1), false);
+		expect(await answer).toBe(true);
 	});
 });

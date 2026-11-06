@@ -2,6 +2,7 @@ import { WEBSOCKET_VERSION } from '../utils/ws-handshake.js';
 import { setImmediateTimer } from '../runtime.js';
 import { diagnosticError } from '../diagnostic.js';
 import { assert } from '../utils/assertions.js';
+import { framingRefusal } from '../utils/request-headers.js';
 
 // What a body read rejects with once the body passes its budget. The transport
 // has answered 413, or cut the response short, by then.
@@ -153,19 +154,21 @@ export function send413(res, closeConnection = false) {
 	});
 }
 
-// How far past its budget the server reads a request body it will not use.
-// An answer decided while such a body is still arriving is written once the
-// rest has been read and discarded, so a client that sends its whole body
-// before it reads the response still reads that answer. Closing earlier makes
-// the kernel reset the connection under bytes still in flight, and the reset
-// can reach the client before the answer does.
+// How much of a request body it will not use the server reads and discards:
+// past its budget for a 413, and past what had arrived when nothing used the
+// body any more for every other answer. An answer decided while such a body
+// is still arriving is written once the rest has been read and discarded, so
+// a client that sends its whole body before it reads the response still reads
+// that answer. Closing earlier makes the kernel reset the connection under
+// bytes still in flight, and the reset can reach the client before the answer
+// does.
 //
 // 8 MiB lets a photo or a document sent to a form behind the default 512 KiB
 // budget, or a body a few MiB over any larger budget, finish and read its 413.
-// Past it the answer closes the connection at once. Discarding costs one
-// native read buffer at a time and no copy, and the rest must arrive at the
-// pace uWebSockets demands of every body, 16 KiB/s over each ten seconds, or
-// the connection times out.
+// Past it the answer closes the connection. Discarding costs one native read
+// buffer at a time and no copy, and the rest must keep up with the receive
+// timeout uWebSockets arms for every body still arriving, 160 KiB within each
+// 8 to 12 seconds, or the connection times out.
 export const DRAIN_ALLOWANCE = 8 * 1024 * 1024;
 
 /**
@@ -177,6 +180,36 @@ export const DRAIN_ALLOWANCE = 8 * 1024 * 1024;
  */
 export function drainLimit(budget) {
 	return (Number.isFinite(budget) ? budget : 0) + DRAIN_ALLOWANCE;
+}
+
+/**
+ * The framing question asked of a request whose header set was not collected,
+ * by walking its header lines: a lookup cannot tell a header sent twice or sent
+ * empty from one sent once or not at all. Answers as `framingRefusal` does for
+ * the first value of each, and names a framing header that arrived more than
+ * once after that, as `collectRequestHeaders` does. A walk costs more than a
+ * lookup, so only a refusal asks it.
+ *
+ * @param {{ forEach(callback: (key: string, value: string) => void): void }} req
+ * @returns {'transfer-encoding' | 'content-length' | null}
+ */
+export function scanFraming(req) {
+	/** @type {string | undefined} */
+	let transferEncoding;
+	/** @type {string | undefined} */
+	let contentLength;
+	/** @type {'transfer-encoding' | 'content-length' | null} */
+	let repeated = null;
+	req.forEach((key, value) => {
+		if (key === 'transfer-encoding') {
+			if (transferEncoding === undefined) transferEncoding = value;
+			else if (repeated === null) repeated = 'transfer-encoding';
+		} else if (key === 'content-length') {
+			if (contentLength === undefined) contentLength = value;
+			else if (repeated === null) repeated = 'content-length';
+		}
+	});
+	return framingRefusal(transferEncoding, contentLength) ?? repeated;
 }
 
 /**
@@ -192,19 +225,24 @@ export function declaresBody(headers) {
 }
 
 /**
- * Write a refusal decided before any body reader exists. A request that frames
- * no body gets it at once. One whose body fits the drain limit gets it once
- * the body has arrived, read and discarded, and keeps its connection: the
- * framing is intact, so a next request starts where the body ends. A declared
- * length past the limit gets the refusal at once, and a chunked body once it
- * runs past it; both close the connection.
+ * Write a refusal decided before any body reader exists, for a request whose
+ * framing has one reading. A request that frames no body gets it at once. One
+ * whose body fits the drain limit gets it once the body has arrived, read and
+ * discarded, and keeps its connection: a next request starts where the body
+ * ends. A declared length past the limit gets the refusal at once, which
+ * closes the connection. A chunked body that runs past it gets it at the check
+ * phase, with the response pending until then, as a framing refusal does (see
+ * deferFramingRefusal): a refusal ended inside this read would have its close
+ * flag reset by a request pipelined behind the body, and that request would be
+ * served.
  *
  * The wait is bounded the way uWS bounds every body still arriving: a pending
- * response whose request has a data handler times out when the body arrives
- * below 16 KiB/s over ten seconds, and the refusal goes with the connection.
- * So this must run inside the route handler, before it returns: uWS arms that
- * timeout only for a data handler installed by then, and discards body bytes
- * that arrive before one exists. It takes the response's abort callback.
+ * response whose request has a data handler times out when less than 160 KiB
+ * of the body arrives within one native timeout, 8 to 12 seconds, and the
+ * refusal goes with the connection. So this must run inside the route handler,
+ * before it returns: uWS arms that timeout only for a data handler installed
+ * by then, and discards body bytes that arrive before one exists. It takes the
+ * response's abort callback.
  *
  * @param {import('uWebSockets.js').HttpResponse} res
  * @param {boolean} chunked
@@ -224,30 +262,42 @@ function refuseUnread(res, chunked, length, budget, write) {
 		write(true);
 		return;
 	}
-	let pending = true;
+	let reading = true;
+	let gone = false;
 	let read = 0;
-	res.onAborted(() => { pending = false; });
+	res.onAborted(() => { gone = true; });
 	res.onData((chunk, isLast) => {
-		if (!pending) return;
+		if (!reading) return;
 		if (isLast) {
-			pending = false;
+			reading = false;
 			write(false);
 		} else if ((read += chunk.byteLength) > limit) {
-			pending = false;
-			write(true);
+			reading = false;
+			setImmediateTimer(() => { if (!gone) write(true); });
 		}
 	});
 }
 
 /**
- * `refuseUnread` for a refusal written before the headers are collected. uWS
- * frames a request as chunked for any nonempty Transfer-Encoding.
+ * `refuseUnread` for a refusal written before the headers are collected, so
+ * before anything has asked whether the framing has one reading. The header
+ * lines are walked for that first: a Content-Length or Transfer-Encoding sent
+ * twice or sent empty leaves the server and a sender in front disagreeing
+ * about where the body ends, and the refusal closes the connection at the
+ * check phase instead (`framing`, by default the plain-text framing refusal).
+ * uWS frames a request as chunked for any nonempty Transfer-Encoding.
  *
  * @param {import('uWebSockets.js').HttpResponse} res
  * @param {import('uWebSockets.js').HttpRequest} req
  * @param {(close: boolean) => void} write
+ * @param {() => void} [framing] answers a framing that has two readings
  */
-export function refuseRequest(res, req, write) {
+export function refuseRequest(res, req, write, framing) {
+	if (scanFraming(req) !== null) {
+		if (framing) framing();
+		else sendFramingRefusal(res, req.getMethod() === 'head');
+		return;
+	}
 	refuseUnread(res, req.getHeader('transfer-encoding') !== '', parseInt(req.getHeader('content-length'), 10), 0, write);
 }
 

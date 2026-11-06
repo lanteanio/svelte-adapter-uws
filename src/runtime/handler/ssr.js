@@ -10,7 +10,7 @@ import { server } from '../_init.js';
 import { emitOperationalEvent, diagnosticError } from '../diagnostic.js';
 import { resolveRequestId, writeChunkWithBackpressure } from '../utils.js';
 import { randomUuid, setTimer, clearTimer, setImmediateTimer, clearImmediateTimer } from '../runtime.js';
-import { PayloadTooLargeError, send400, send413, send500, endText, endBodyless, bodylessCanClose, assertResponseStatus, declaresBody, refuseHeaders, drainLimit } from './http-helpers.js';
+import { PayloadTooLargeError, send400, send413, send500, endText, endBodyless, bodylessCanClose, assertResponseStatus, declaresBody, refuseHeaders, drainLimit, DRAIN_ALLOWANCE } from './http-helpers.js';
 import { origin, address_header, xff_depth, bodyLimitFor, get_origin, WS_COMPRESSION_ON, trusted_proxies, warnUntrustedClaim } from './config.js';
 import { platform } from './platform.js';
 import { base as basePath, routePatterns } from '../manifest-bridge.js';
@@ -115,9 +115,10 @@ const unref = (timer) => {
  * read and discarded, and its answer waits for it too, so a client that sends
  * its whole body before it reads still reads the answer; the 413 for a body
  * past its budget waits the same way. The connection closes behind the answer
- * once the client stops sending, or once the request passes its drain limit
- * (see DRAIN_ALLOWANCE). Every answer resumes a paused socket first - uWS
- * cannot drain a response while paused - and ends pausing for the request.
+ * once the client stops sending, or once the discarded rest runs past its
+ * drain allowance (see DRAIN_ALLOWANCE and unused). Every answer resumes a
+ * paused socket first - uWS cannot drain a response while paused - and ends
+ * pausing for the request.
  */
 class RequestBody {
 	/**
@@ -134,12 +135,13 @@ class RequestBody {
 			? Buffer.alloc(contentLength)
 			: null;
 		this.declared = contentLength;   // NaN without a Content-Length
+		this.drainEnd = Infinity;        // once unused: where the discarded rest may end
 		this.controller = null;
 		this.size = 0;
 		this.complete = false;   // the last chunk arrived
 		this.settled = false;    // the stream takes no more bytes
 		this.refused = false;    // the budget was exceeded
-		this.draining = false;   // its 413 waits for the rest of the body
+		this.refusal = 0;        // its 413: 1 reading the rest, 2 closing, 3 written or gone
 		this.drained = 0;        // bytes read past the budget
 		this.live = true;        // `res` may be called: not ended, aborted or released
 		this.pausable = true;
@@ -182,16 +184,19 @@ class RequestBody {
 		// controller after it was closed.
 		this.settle();
 		// A held answer no longer has a reader to wait for, and waits for the
-		// rest to be discarded instead, within the drain limit.
-		if (this.waiting !== null && this.canClose && !this.fitsDrain()) this.closeAfterRead();
+		// rest to be discarded instead, within the drain allowance.
+		const fits = this.unused();
+		if (this.waiting !== null && this.canClose && !fits) this.closeAfterRead();
 	}
 
-	// Whether the rest of a body nobody reads may still be read and discarded
-	// for its answer. Always, under a finite budget: the body is refused once
-	// it passes that.
-	fitsDrain() {
-		const end = drainLimit(this.limit);
-		return this.size <= end && !(this.declared > end);
+	// Nothing uses the body any more: its rest is read and discarded for the
+	// answer, up to the drain allowance past what had arrived by now, and never
+	// past the budget, which refuses it. The end is fixed the first time. Says
+	// whether a declared rest fits; one of undeclared length is stopped at the
+	// end as it arrives (see onData).
+	unused() {
+		if (this.drainEnd === Infinity) this.drainEnd = Math.min(this.limit, this.size + DRAIN_ALLOWANCE);
+		return !(this.declared > this.drainEnd);
 	}
 
 	closeAfterRead() {
@@ -205,7 +210,7 @@ class RequestBody {
 	onData(chunk, isLast) {
 		const length = chunk.byteLength;
 		if (this.refused) {
-			if (this.draining) this.drain(length, isLast);
+			if (this.refusal === 1) this.drain(length, isLast);
 			return;
 		}
 		const buf = this.buf;
@@ -213,7 +218,7 @@ class RequestBody {
 		// the budget.
 		if (length > this.limit - this.size || (buf !== null && length > buf.byteLength - this.size)) {
 			this.refuse();
-			if (this.draining) this.drain(length, isLast);
+			if (this.refusal === 1) this.drain(length, isLast);
 			return;
 		}
 		this.size += length;
@@ -224,9 +229,13 @@ class RequestBody {
 			this.armWait();
 		}
 		if (this.settled) {
-			// Only a budget without a limit lets a discarded rest run past the
-			// drain limit.
-			if (this.waiting !== null && this.size > drainLimit(this.limit)) this.stopWaiting();
+			// A discarded rest past its end. A close waits for this read pass
+			// to end with the answer still pending, so uWS closes before it
+			// dispatches a request behind the body rather than serve it.
+			if (this.waiting !== null && this.size > this.drainEnd) {
+				if (this.canClose) this.closeAfterRead();
+				else this.stopWaiting();
+			}
 			return;
 		}
 		if (buf !== null) buf.set(new Uint8Array(chunk), this.size - length);
@@ -271,10 +280,10 @@ class RequestBody {
 		this.pauseTimer = null;
 		// An answer is held for a reader that took nothing in a whole limit: it
 		// has stopped. Its read fails, and the answer waits for the rest to be
-		// discarded instead, within the drain limit.
+		// discarded instead, within the drain allowance.
 		if (this.waiting !== null && this.size + this.controller.desiredSize === this.pausedAt) {
 			this.settle(new Error('Request body not read'));
-			if (!this.fitsDrain()) this.stopWaiting();
+			if (!this.unused()) this.stopWaiting();
 			return;
 		}
 		this.polled = true;
@@ -312,6 +321,7 @@ class RequestBody {
 			this.keepUpCheck = null;
 			if (this.waiting === null || this.settled || this.controller.desiredSize > 0) return;
 			this.settle(new Error('Request body not read'));
+			if (!this.unused()) this.stopWaiting();
 		});
 	}
 
@@ -338,25 +348,33 @@ class RequestBody {
 		this.state.aborted = true;
 		if (this.responding) this.res.cork(() => this.res.close());
 		else {
-			this.draining = true;
-			this.res.onAborted(() => { this.draining = false; });
+			this.refusal = 1;
+			this.res.onAborted(() => { this.refusal = 3; });
 		}
 		if (this.waiting !== null) this.endWait(null);
 		else this.finish(null);
 	}
 
 	// The rest of a refused body is read and discarded, and its 413 written
-	// once the last of it has arrived; past the drain limit the 413 closes the
-	// connection at once. Nothing is written to the response until then, so
-	// the native receive timeout bounds a client that stops sending.
+	// once the last of it has arrived. Past the drain limit the 413 closes the
+	// connection, written at the check phase with the response pending until
+	// then, as a framing refusal is (see deferFramingRefusal): a 413 ended
+	// inside this read would have its close flag reset by a request pipelined
+	// behind the body, and that request would be served. Nothing is written to
+	// the response before either, so the native receive timeout bounds a
+	// client that stops sending.
 	drain(length, isLast) {
-		if (isLast) this.endDrain(false);
-		else if (this.size + (this.drained += length) > drainLimit(this.limit)) this.endDrain(true);
-	}
-
-	endDrain(close) {
-		this.draining = false;
-		send413(this.res, close);
+		if (isLast) {
+			this.refusal = 3;
+			send413(this.res, false);
+		} else if (this.size + (this.drained += length) > drainLimit(this.limit)) {
+			this.refusal = 2;
+			setImmediateTimer(() => {
+				if (this.refusal !== 2) return;
+				this.refusal = 3;
+				send413(this.res, true);
+			});
+		}
 	}
 
 	fail() {
@@ -438,18 +456,20 @@ class RequestBody {
 		if (this.complete) return this.finish(false);
 		// A body something holds is read on and its answer waits for the rest.
 		// The rest of any other is discarded, and its answer waits for that,
-		// within the drain limit. Past it, bytes that arrived with the request
-		// are handed over only after the callback in progress returns, so a
-		// decision to close waits for this read pass to end.
+		// within the drain allowance. A declared rest past it closes instead:
+		// bytes that arrived with the request are handed over only after the
+		// callback in progress returns, so that decision waits for this read
+		// pass to end.
 		const locked = !this.settled && this.stream.locked;
 		if (!locked) this.settle(new Error('Request completed'));
+		const fits = locked || this.unused();
 		return new Promise((resolve) => {
 			this.waiting = resolve;
 			this.canClose = canClose;
 			if (!this.paused) this.armWait();
 			if (locked) {
 				if (!this.pausable && this.buf === null && this.controller.desiredSize <= 0) this.checkKeepsUp();
-			} else if (canClose && !this.fitsDrain()) {
+			} else if (canClose && !fits) {
 				this.closeAfterRead();
 			}
 		});

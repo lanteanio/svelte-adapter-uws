@@ -1,4 +1,4 @@
-import { PayloadTooLargeError, drainLimit } from './runtime/handler/http-helpers.js';
+import { PayloadTooLargeError, drainLimit, DRAIN_ALLOWANCE } from './runtime/handler/http-helpers.js';
 import { setTimer, clearTimer, setImmediateTimer, clearImmediateTimer } from './runtime/runtime.js';
 
 // An answer held for the rest of its body is bounded as production bounds it:
@@ -30,8 +30,10 @@ const unref = (timer) => {
  * `answer(canClose)` settles the body for the answer about to be written. A
  * complete body answers at once and keeps the connection. Otherwise the
  * answer waits for the rest to arrive and be discarded (or read, by a reader
- * that keeps up), bounded by the pace above, and keeps the connection too. An
- * answer whose rest stalls closes the connection, without the answer when it
+ * that keeps up), bounded by the pace above, and keeps the connection too.
+ * The rest of a body nothing uses any more is discarded up to the drain
+ * allowance past what had arrived by then (see unused); past it, and when the
+ * rest stalls, the answer closes the connection, or goes without it when it
  * cannot carry the close (the implicit 204).
  *
  * @param {import('node:http').IncomingMessage | import('node:http2').Http2ServerRequest} req
@@ -58,7 +60,12 @@ export function authRequestBody(req, limit, { refuse, close }) {
 	let waitTimer = null;
 	let waitBytes = 0;
 	/** @type {any} */
+	let passCheck = null;
+	/** @type {any} */
 	let keepUpCheck = null;
+	// Once nothing uses the body: where its discarded rest may end.
+	let drainEnd = Infinity;
+	const declared = parseInt(/** @type {any} */ (req.headers)['content-length'] ?? '', 10);
 	/** @type {Buffer | null} */
 	let queuedFirst = null;
 	/** @type {Array<Buffer | undefined> | null} */
@@ -106,6 +113,7 @@ export function authRequestBody(req, limit, { refuse, close }) {
 	const endWait = (decision) => {
 		const resolve = /** @type {(close: boolean | null) => void} */ (waiting);
 		waiting = null;
+		if (passCheck !== null) { clearImmediateTimer(passCheck); passCheck = null; }
 		if (waitTimer !== null) { clearTimer(waitTimer); waitTimer = null; }
 		finish(decision);
 		resolve(decision);
@@ -119,6 +127,11 @@ export function authRequestBody(req, limit, { refuse, close }) {
 		waitTimer = null;
 		if (waiting === null) return;
 		settle(new Error('Request body not read'));
+		stopWaiting();
+	};
+	// A held answer stops waiting for the rest: it closes the connection, or
+	// goes with it when it cannot carry the close.
+	const stopWaiting = () => {
 		if (canCloseHeld) {
 			endWait(true);
 			return;
@@ -127,6 +140,23 @@ export function authRequestBody(req, limit, { refuse, close }) {
 		endWait(null);
 		close();
 	};
+	// A decision to close waits for the read in progress, which can complete
+	// the body.
+	const closeAfterRead = () => {
+		if (passCheck !== null) return;
+		passCheck = unref(setImmediateTimer(() => {
+			passCheck = null;
+			if (waiting !== null) endWait(true);
+		}));
+	};
+	// Nothing uses the body any more: its rest is discarded for the answer, up
+	// to the drain allowance past what had arrived by now, and never past the
+	// budget, which refuses it. The end is fixed the first time. Says whether a
+	// declared rest fits.
+	const unused = () => {
+		if (drainEnd === Infinity) drainEnd = Math.min(limit, total + DRAIN_ALLOWANCE);
+		return !(declared > drainEnd);
+	};
 	// A reader holding the body while its answer waits has to keep up: a queue
 	// still unread once this read pass is over fails the body, and the answer
 	// waits for the rest to be discarded instead.
@@ -134,7 +164,9 @@ export function authRequestBody(req, limit, { refuse, close }) {
 		if (keepUpCheck !== null) return;
 		keepUpCheck = setImmediateTimer(() => {
 			keepUpCheck = null;
-			if (!settled && !complete && queuedBytes > 0) settle(new Error('Request body not read'));
+			if (settled || complete || queuedBytes === 0) return;
+			settle(new Error('Request body not read'));
+			if (waiting !== null && !unused()) stopWaiting();
 		});
 	};
 	const onEnd = () => {
@@ -172,7 +204,13 @@ export function authRequestBody(req, limit, { refuse, close }) {
 			return;
 		}
 		if (waitTimer !== null && (waitBytes += chunk.byteLength) >= BODY_WAIT_BYTES) armWait();
-		if (settled) return;
+		if (settled) {
+			if (waiting !== null && total > drainEnd) {
+				if (canCloseHeld) closeAfterRead();
+				else stopWaiting();
+			}
+			return;
+		}
 		if (pulling) {
 			pulling = false;
 			controller.enqueue(chunk);
@@ -236,6 +274,8 @@ export function authRequestBody(req, limit, { refuse, close }) {
 			pulling = false;
 			stopPause();
 			req.resume();
+			const fits = unused();
+			if (waiting !== null && canCloseHeld && !fits) closeAfterRead();
 		}
 	}, { highWaterMark: 0 });
 
@@ -269,10 +309,12 @@ export function authRequestBody(req, limit, { refuse, close }) {
 			} else {
 				settle(new Error('Request completed'));
 			}
+			const fits = locked || unused();
 			return new Promise((resolve) => {
 				waiting = resolve;
 				canCloseHeld = canClose;
 				armWait();
+				if (canClose && !fits) closeAfterRead();
 			});
 		},
 		/** Stop counting once the answer is written; what still arrives is drained. */
