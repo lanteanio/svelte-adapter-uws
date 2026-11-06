@@ -7,7 +7,8 @@
 // Nothing here runs at module evaluation beyond declarations, so a bundler
 // keeps only what the importing code reaches.
 import { writable } from 'svelte/store';
-import { buildBinaryFrame } from './runtime/wire.js';
+import { parseBinaryFrame, buildBinaryFrame } from './runtime/wire.js';
+import { decodeValue } from './runtime/wire-value.js';
 import { now, monotonicNow, randomFloat, setTimer, setIntervalTimer, clearTimer, clearIntervalTimer, nextReconnectDelay, dispersedReconnectDelay } from './client-runtime.js';
 import { formatDiagnostic } from './client-diagnostic.js';
 
@@ -87,6 +88,24 @@ function buildHelloCaps() {
 }
 
 /**
+ * Resolve a topic name to its registered wire codec (and its prefix, for
+ * per-connection state keying) by longest matching prefix.
+ * @param {string} topic
+ * @returns {{ prefix: string, codec: { capability: string, capabilities?: string[], sink?: boolean, state?: { onAttach?: () => any, onDetach?: (state: any) => void }, decode: (payload: Uint8Array, state?: any, schemaVersion?: number, seq?: number, topic?: string) => ({ event: string, data: any } | null | void) } } | null}
+ */
+function wireCodecForTopic(topic) {
+	let best = null;
+	let bestLen = -1;
+	for (const [prefix, codec] of wireCodecs) {
+		if (topic.startsWith(prefix) && prefix.length > bestLen) {
+			best = { prefix, codec };
+			bestLen = prefix.length;
+		}
+	}
+	return best;
+}
+
+/**
  * Ensure the singleton connection exists.
  * @param {import('./client.js').ConnectOptions} [options]
  * @param {boolean} [explicit]
@@ -108,19 +127,186 @@ export function ensureConnection(options, explicit = false) {
 
 /** @type {((connection: any, link: any) => any) | null} */
 let topicPlaneFactory = null;
+/** @type {((debug: boolean) => ReturnType<typeof createFrameState>) | null} */
+let frameStateFactory = null;
 
 /**
- * Provide the topic plane factory (client-topics.js). Every connection
- * created from now on attaches it at creation, and the current singleton, if
- * there is one, attaches it here. Returns the accessor that guarantees a
- * connection carries the plane.
- * @param {(connection: any, link: any) => any} factory
- * @returns {(connection: any) => any}
+ * Build the provider client-topics.js registers its plane with. This runs when
+ * this module loads, in every bundle that links a topic plane, and from then on
+ * every connection keeps frame state (see createFrameState) - so one created
+ * before client-topics.js loads still records what its plane will need.
+ * Annotated pure so a bundle with no topic plane drops the provider, the frame
+ * state and everything only they reach.
  */
-export function provideTopicPlane(factory) {
-	topicPlaneFactory = factory;
-	singleton?._plane(factory);
-	return (connection) => connection._plane(factory);
+function createTopicPlaneProvider() {
+	frameStateFactory = createFrameState;
+	/**
+	 * Provide the topic plane factory. Every connection created from now on
+	 * attaches it at creation, and the current singleton, if there is one,
+	 * attaches it here, starting from the frame state it recorded. Returns the
+	 * accessor that guarantees a connection carries the plane.
+	 * @param {(connection: any, link: any) => any} factory
+	 * @returns {(connection: any) => any}
+	 */
+	return function provideTopicPlane(factory) {
+		topicPlaneFactory = factory;
+		singleton?._plane(factory);
+		return (connection) => connection._plane(factory);
+	};
+}
+
+export const provideTopicPlane = /* @__PURE__ */ createTopicPlaneProvider();
+
+/**
+ * Read an inbound `0x03` frame: resolve its numeric topic-id to the topic
+ * name, hand a frame for a topic with a registered codec to `codecFrame`, and
+ * turn a game-lane frame into the event its JSON envelope would carry for
+ * `deliver`. Shared by the topic plane and the frame state, so both read a
+ * binary frame the same way.
+ * @param {Map<number, string>} wireIds
+ * @param {ArrayBuffer} data
+ * @param {boolean} debug
+ * @param {(event: any) => void} deliver
+ * @param {(match: { prefix: string, codec: any }, parsed: { schemaVersion: number, topicId: number, seq: number, payload: Uint8Array }, topic: string) => void} codecFrame
+ */
+export function readBinaryFrame(wireIds, data, debug, deliver, codecFrame) {
+	const parsed = parseBinaryFrame(new Uint8Array(data));
+	if (!parsed) return;
+	const topic = wireIds.get(parsed.topicId);
+	if (topic === undefined) {
+		if (debug) console.warn('[ws] 0x03 frame for unknown topicId', parsed.topicId);
+		return;
+	}
+	const match = wireCodecForTopic(topic);
+	if (match) {
+		codecFrame(match, parsed, topic);
+		return;
+	}
+	// Compact game fan-out (PROTOCOL.md 6.7): a 0x03 frame for a
+	// known topic with NO prefix codec is the game lane's egress
+	// twin - the client advertised game.fanout:1 and the server
+	// sends binary only for negotiated caps, so by elimination
+	// this is a value-codec [event, data, id?] relay. Decode it
+	// and dispatch exactly as the JSON game envelope would (the
+	// JSON path drops id at the store, so this one does too - the
+	// two paths stay byte-identical).
+	let value;
+	try { value = decodeValue(parsed.payload); } catch { value = null; }
+	if (Array.isArray(value) && typeof value[0] === 'string') {
+		const out = { topic, event: value[0], data: value[1] };
+		if (parsed.seq > 0) out.seq = parsed.seq;
+		deliver(out);
+	}
+}
+
+/**
+ * Record a binary topic-id the server assigned. It arrives before the first
+ * binary frame for the topic (same socket, ordered), so a later `0x03` frame's
+ * numeric id resolves to this topic name.
+ * @param {Map<number, string>} wireIds
+ * @param {{ topic: string, id: number }} msg
+ * @param {boolean} debug
+ */
+function recordWireId(wireIds, msg, debug) {
+	wireIds.set(msg.id, msg.topic);
+	if (debug) console.log(formatDiagnostic({
+		source: 'svelte-adapter-uws',
+		component: 'client.wire',
+		event: 'client.wire-id.assigned',
+		severity: 'debug',
+		message: 'The server assigned a binary topic identifier.',
+		attributes: { topic: msg.topic, id: msg.id }
+	}));
+}
+
+/**
+ * The frame state of one connection: what its frames establish for the topic
+ * plane, kept from the first frame on - the binary topic-ids of the current
+ * socket, the highest seq and the epoch per topic, the flow-control window and
+ * the latest event. The plane reads and keeps it once attached. Until then
+ * the core hands frames to `event`, `binary` and `control` here, so a plane
+ * that attaches to an open connection starts where one attached at creation
+ * would be. Subscription acknowledgements answer subscribe frames, which only
+ * a plane sends, so none arrive before one attaches.
+ * @param {boolean} debug
+ */
+function createFrameState(debug) {
+	const frames = {
+		/** @type {Map<number, string>} */
+		wireIds: new Map(),
+		/** @type {Map<string, number>} */
+		seqs: new Map(),
+		/** @type {Map<string, number>} */
+		epochs: new Map(),
+		leaseActive: false,
+		/** @type {{ count: number, expiresAt: number } | null} */
+		lease: null,
+		/** @type {import('./client.js').WSEvent | null} */
+		latest: null,
+		/**
+		 * Keep what one data event establishes: its topic's highest seq - or,
+		 * for a lost replay window, the dropped offset and an announced epoch -
+		 * and the event itself as the latest one. The rules are the topic
+		 * plane's dispatchEvent (client-topics.js), which runs them inline on
+		 * the hot path; no recovery is pending before a plane subscribes
+		 * anything. test/client-late-plane.test.js holds the two to the same
+		 * result for every branch.
+		 * @param {any} msg
+		 */
+		event(msg) {
+			/** @type {import('./client.js').WSEvent} */
+			const wsEvent = { topic: msg.topic, event: msg.event, data: msg.data };
+			if (typeof msg.t === 'number') wsEvent.t = msg.t;
+			if (typeof msg.seq === 'number') wsEvent.seq = msg.seq;
+			if (typeof msg.j === 'number') wsEvent.j = msg.j;
+			if (debug) console.log('[ws] <-', msg.topic, msg.event, msg.data);
+			if (typeof msg.seq === 'number') {
+				const prev = frames.seqs.get(msg.topic);
+				if (prev === undefined || msg.seq > prev) frames.seqs.set(msg.topic, msg.seq);
+			} else if ((msg.event === 'truncated' || msg.event === 'rehydrate' || msg.event === 'gap' ||
+				msg.event === 'denied' || (msg.event === 'end' && msg.data?.truncated === true)) &&
+				typeof msg.topic === 'string' && msg.topic.startsWith('__replay:')) {
+				const baseTopic = msg.topic.slice('__replay:'.length);
+				frames.seqs.delete(baseTopic);
+				if (msg.event === 'rehydrate' && typeof msg.data?.epoch === 'number') {
+					frames.epochs.set(baseTopic, msg.data.epoch);
+				}
+			}
+			frames.latest = wsEvent;
+		},
+		/** @param {ArrayBuffer} data */
+		binary(data) {
+			// No codec is registered before a plane attaches: registering one
+			// attaches it.
+			readBinaryFrame(frames.wireIds, data, debug, frames.event, () => {});
+		},
+		/**
+		 * Record a flow-control or topic-id frame; the plane hands these here
+		 * too once attached. Absorbed: they never reach the app surface.
+		 * @param {any} msg
+		 * @returns {boolean} whether the frame was one of these
+		 */
+		control(msg) {
+			if (msg.type === 'lease-ok') {
+				// The server honours internal flow control: the window is on,
+				// and the first window frame follows.
+				frames.leaseActive = true;
+				return true;
+			}
+			if (msg.type === 'lease' && typeof msg.count === 'number' && typeof msg.ttlMs === 'number') {
+				// A fresh window from the server, with an absolute deadline.
+				frames.leaseActive = true;
+				frames.lease = { count: msg.count, expiresAt: now() + msg.ttlMs };
+				return true;
+			}
+			if (msg.type === 'wire-id' && typeof msg.topic === 'string' && typeof msg.id === 'number') {
+				recordWireId(frames.wireIds, msg, debug);
+				return true;
+			}
+			return false;
+		}
+	};
+	return frames;
 }
 
 /**
@@ -542,15 +728,22 @@ function createConnection(options) {
 	// The topic plane (client-topics.js), when this bundle links it: the
 	// per-topic stores and subscriptions, recovery, flow control and binary
 	// decoding. Without it the connection still opens, reconnects and reports
-	// status; data frames simply have nowhere to go. `link` is the narrow
-	// view of this connection the plane works through.
+	// status; data frames simply have nowhere to go. `frames` is the frame
+	// state the plane starts from (see createFrameState), and `receiver` is
+	// whichever of the two takes inbound frames: the frame state until a plane
+	// attaches, the plane from then on. `link` is the narrow view of this
+	// connection the plane works through.
 	/** @type {null | { attempt: () => void, reset: () => void, open: () => void, clear: () => void, event: (msg: any) => void, binary: (data: ArrayBuffer) => void, control: (msg: any) => boolean }} */
 	let plane = null;
+	const frames = frameStateFactory === null ? null : frameStateFactory(debug);
+	/** @type {null | { event: (msg: any) => void, binary: (data: ArrayBuffer) => void, control: (msg: any) => boolean }} */
+	let receiver = frames;
 	const link = {
 		debug,
 		socket: () => ws,
 		generation: () => connectionGeneration,
-		denials: denialsStore
+		denials: denialsStore,
+		frames
 	};
 
 	// Cause of the most recent non-open status transition. Set on
@@ -831,6 +1024,7 @@ function createConnection(options) {
 		// The stateful codec dictionaries reset in lock-step: the server starts a
 		// fresh encoder dictionary on the new connection, so a stale client
 		// dictionary would resolve ids to the wrong keys.
+		frames?.wireIds.clear();
 		plane?.reset();
 		// Ingress ids are stable per binding, but the server reset its binding
 		// map with this fresh connection - clear support/bound so every binding
@@ -897,7 +1091,7 @@ function createConnection(options) {
 						if (debug) console.warn('[ws] binary frame too large, dropped:', rawEvent.data.byteLength, 'bytes');
 						return;
 					}
-					plane?.binary(rawEvent.data);
+					receiver?.binary(rawEvent.data);
 					return;
 				}
 				// Reject oversized messages to prevent main-thread blocking. The cap
@@ -928,7 +1122,7 @@ function createConnection(options) {
 				}
 				const msg = JSON.parse(rawEvent.data);
 				if (msg.topic && msg.event !== undefined) {
-					plane?.event(msg);
+					receiver?.event(msg);
 					return;
 				}
 				if (msg.type === 'batch' && Array.isArray(msg.events)) {
@@ -938,8 +1132,8 @@ function createConnection(options) {
 					// take. Order matches the server's submitted order.
 					for (let i = 0; i < msg.events.length; i++) {
 						const e = msg.events[i];
-						if (plane !== null && e && typeof e.topic === 'string' && e.event !== undefined) {
-							plane.event(e);
+						if (receiver !== null && e && typeof e.topic === 'string' && e.event !== undefined) {
+							receiver.event(e);
 						}
 					}
 					return;
@@ -953,7 +1147,7 @@ function createConnection(options) {
 					if (debug) console.log('[ws] resumed');
 					return;
 				}
-				if (plane?.control(msg)) return;
+				if (receiver?.control(msg)) return;
 				if (msg.type === 'ingress-ok') {
 					// Server speaks binary ingress. Announce every bound
 					// destination now; each is confirmed by an `ingress-bound`.
@@ -1688,7 +1882,7 @@ function createConnection(options) {
 	 * @param {(connection: any, link: any) => any} factory
 	 */
 	function attachPlane(factory) {
-		if (plane === null) plane = factory(connection, link);
+		if (plane === null) receiver = plane = factory(connection, link);
 		return connection;
 	}
 

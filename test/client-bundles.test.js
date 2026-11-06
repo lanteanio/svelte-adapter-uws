@@ -83,12 +83,12 @@ const ENTRIES = {
 // stale - lower it in the same change so the saving cannot quietly erode later.
 const HEADROOM_BYTES = 100;
 const RECORDED = {
-	status: 6232,
-	connect: 9447,
-	on: 9507,
-	crud: 10025,
-	'namespace connect + status': 9618,
-	full: 11026
+	status: 6282,
+	connect: 9804,
+	on: 9846,
+	crud: 10389,
+	'namespace connect + status': 9962,
+	full: 11404
 };
 
 describe('browser client bundle size', () => {
@@ -126,6 +126,8 @@ describe('browser client bundle size', () => {
 			expect(Object.keys(bundle.modules)).toContain('src/client-connection.js');
 			expect(Object.keys(bundle.modules)).not.toContain('src/client-topics.js');
 			expect(bundle.text).not.toContain('subscribe-batch');
+			// Nor the frame state a plane would start from.
+			expect(bundle.text).not.toContain('wire-id');
 		}
 	});
 

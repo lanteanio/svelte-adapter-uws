@@ -8,11 +8,10 @@
 // `status` store, `ready()`, `failure` - carries none of it. The
 // `withTopics` declaration at the bottom is what links it in.
 import { writable } from 'svelte/store';
-import { parseBinaryFrame, requestNFrame } from './runtime/wire.js';
-import { decodeValue } from './runtime/wire-value.js';
+import { requestNFrame } from './runtime/wire.js';
 import { now, setTimer, clearTimer, microtask, dispersedReconnectDelay } from './client-runtime.js';
 import { formatDiagnostic } from './client-diagnostic.js';
-import { singleton, wireCodecs, provideTopicPlane } from './client-connection.js';
+import { singleton, wireCodecs, provideTopicPlane, readBinaryFrame } from './client-connection.js';
 
 /**
  * Topics a framework has marked SERVER-MANAGED: the server subscribes the
@@ -30,24 +29,6 @@ import { singleton, wireCodecs, provideTopicPlane } from './client-connection.js
  * @type {Set<string>}
  */
 export const managedTopics = new Set();
-
-/**
- * Resolve a topic name to its registered wire codec (and its prefix, for
- * per-connection state keying) by longest matching prefix.
- * @param {string} topic
- * @returns {{ prefix: string, codec: { capability: string, capabilities?: string[], sink?: boolean, state?: { onAttach?: () => any, onDetach?: (state: any) => void }, decode: (payload: Uint8Array, state?: any, schemaVersion?: number, seq?: number, topic?: string) => ({ event: string, data: any } | null | void) } } | null}
- */
-function wireCodecForTopic(topic) {
-	let best = null;
-	let bestLen = -1;
-	for (const [prefix, codec] of wireCodecs) {
-		if (topic.startsWith(prefix) && prefix.length > bestLen) {
-			best = { prefix, codec };
-			bestLen = prefix.length;
-		}
-	}
-	return best;
-}
 
 /**
  * Create a .scan() method bound to a source store.
@@ -99,10 +80,10 @@ export function makeScan(source) {
  * connection object and return the hooks the core calls.
  *
  * @param {any} connection
- * @param {{ debug: boolean, socket: () => WebSocket | null, generation: () => number, denials: import('svelte/store').Writable<{ topic: string, reason: string, ref: number | string } | null> }} link
+ * @param {{ debug: boolean, socket: () => WebSocket | null, generation: () => number, denials: import('svelte/store').Writable<{ topic: string, reason: string, ref: number | string } | null>, frames: any }} link
  */
 function createTopicPlane(connection, link) {
-	const { debug, socket, generation: connectionGeneration } = link;
+	const { debug, socket, generation: connectionGeneration, frames } = link;
 
 	/** @type {Set<string>} */
 	const subscribedTopics = new Set();
@@ -110,18 +91,15 @@ function createTopicPlane(connection, link) {
 	/** @type {Map<string, number>} */
 	const topicRefCounts = new Map();
 
-	// Inverse of the server's per-connection topic-id map: numeric wireId ->
-	// topic name. Populated from `{type:'wire-id'}` control frames; an inbound
-	// `0x03` binary frame carries only the numeric id, resolved here back to the
-	// topic name the store ladder is keyed on. Per-connection: cleared on each
-	// (re)connect since the server reassigns ids fresh on a new connection.
-	/** @type {Map<number, string>} */
-	const wireIdMap = new Map();
+	// The binary topic-ids, per-topic seqs and epochs, the flow-control window
+	// and the latest event live in the connection's frame state, which the core
+	// keeps from its first frame: a plane attached to a connection that is
+	// already open starts from everything that connection has seen.
 
 	// Per-connection decoder state for stateful wire codecs (e.g. the cursor
 	// short-id dictionary), keyed by codec prefix. Created lazily on the first
 	// `0x03` frame for a prefix via the codec's `state.onAttach()`, and cleared
-	// (with `state.onDetach()`) on each (re)connect alongside `wireIdMap` since
+	// (with `state.onDetach()`) on each (re)connect alongside the topic-ids since
 	// the server resets its matching encoder state on a fresh connection.
 	/** @type {Map<string, any>} */
 	const wireDecoderStates = new Map();
@@ -157,7 +135,7 @@ function createTopicPlane(connection, link) {
 	// stamping with seq end up here; opted-out topics ({ seq: false }) are
 	// skipped.
 	/** @type {Map<string, number>} */
-	const lastSeenSeqs = new Map();
+	const lastSeenSeqs = frames.seqs;
 
 	// Live frames can overtake an outstanding gap-fill. Keep their watermark
 	// separate until the matching topic acknowledgement completes recovery.
@@ -173,10 +151,13 @@ function createTopicPlane(connection, link) {
 	// the server treats absence as a match - the gap-fill path stays
 	// byte-identical for an unchanged deployment.
 	/** @type {Map<string, number>} */
-	const lastSeenEpochs = new Map();
+	const lastSeenEpochs = frames.epochs;
 
+	// Starts from the latest event the connection saw before this plane
+	// attached, if any; the plane keeps the store from here on.
 	/** @type {import('svelte/store').Writable<import('./client.js').WSEvent | null>} */
-	const eventsStore = writable(null);
+	const eventsStore = writable(frames.latest);
+	frames.latest = null;
 
 	/** @type {Map<string, import('svelte/store').Writable<import('./client.js').WSEvent | null>>} */
 	const topicStores = new Map();
@@ -200,9 +181,10 @@ function createTopicPlane(connection, link) {
 	// to the realtime layer. The window is replenished by asking the server
 	// for more at a low-water mark. The deadline is absolute (set when the
 	// window arrives) and compared against the wall clock; never decremented.
-	let _flowActive = false;
-	let _flowAvail = 0;
-	let _flowExpiresAt = 0;
+	// A window granted before this plane attached carries over unspent.
+	let _flowActive = frames.leaseActive;
+	let _flowAvail = frames.lease?.count ?? 0;
+	let _flowExpiresAt = frames.lease?.expiresAt ?? 0;
 	const _FLOW_LOW_WATER = 64;
 	const _FLOW_REQUEST_N = 256;
 	const _FLOW_MAX_QUEUE = 256;
@@ -285,10 +267,11 @@ function createTopicPlane(connection, link) {
 		return false;
 	}
 	// Apply a fresh window and drain the queue in FIFO order.
-	function _applyFlowWindow(count, ttlMs) {
+	/** @param {{ count: number, expiresAt: number }} window */
+	function _applyFlowWindow(window) {
 		_flowActive = true;
-		_flowExpiresAt = now() + ttlMs;
-		_flowAvail = count;
+		_flowExpiresAt = window.expiresAt;
+		_flowAvail = window.count;
 		// A fresh window clears the replenish latch so the next low-water
 		// crossing can ask for more again.
 		_flowReplenishSent = false;
@@ -759,6 +742,9 @@ function createTopicPlane(connection, link) {
 	// events:[...]}) can drive each contained event through the same
 	// path - indistinguishable from N individual frames except for
 	// the latency drop and the lower onmessage bill.
+	//
+	// The frame state in client-connection.js keeps the same sequence rules
+	// for the frames before a plane attaches.
 	function dispatchEvent(msg) {
 		/** @type {import('./client.js').WSEvent} */
 		const wsEvent = { topic: msg.topic, event: msg.event, data: msg.data };
@@ -805,6 +791,35 @@ function createTopicPlane(connection, link) {
 		if (eStore) eStore.set({ data: msg.data });
 	}
 
+	/**
+	 * Decode a `0x03` frame on a topic with a registered codec.
+	 * @param {{ prefix: string, codec: any }} match
+	 * @param {{ schemaVersion: number, seq: number, payload: Uint8Array }} parsed
+	 * @param {string} topic
+	 */
+	function codecFrame(match, parsed, topic) {
+		// The resolved topic name rides as the fifth decode argument so a
+		// sink codec that serves several documents on one prefix can route
+		// the frame to the right replica; per-PREFIX decoder state cannot
+		// carry that. Non-sink codecs ignore it.
+		const decoded = match.codec.decode(parsed.payload, ensureDecoderState(match.prefix, match.codec), parsed.schemaVersion, parsed.seq, topic);
+		// A sink codec applies the frame in place inside decode (e.g.
+		// into a local document replica) and drives its own reactive
+		// surface, so there is no store event to dispatch even when
+		// decode returns a value. A normal codec returns { event, data }
+		// for the shared store ladder; a null return from a normal codec
+		// is a decode miss (unknown opcode/version) and the frame drops.
+		if (decoded && !match.codec.sink) {
+			const out = { topic, event: decoded.event, data: decoded.data };
+			if (parsed.seq > 0) out.seq = parsed.seq;
+			// Additive codec metadata (e.g. the cursor wire's server
+			// stamp): rides the dispatched event for consumers that
+			// want it; the store merge ignores it.
+			if (decoded.t !== undefined) out.t = decoded.t;
+			dispatchEvent(out);
+		}
+	}
+
 	Object.assign(connection, {
 		events: { subscribe: eventsStore.subscribe },
 		on: onTopic,
@@ -830,9 +845,9 @@ function createTopicPlane(connection, link) {
 			pendingRecoveries.clear();
 			pendingRetryRefs.clear();
 		},
-		// A new socket: the server reassigns topic ids and resets codec state.
+		// A new socket: the server resets its codec state (the core drops the
+		// topic-ids it reassigns).
 		reset() {
-			wireIdMap.clear();
 			resetWireDecoderStates();
 		},
 		open() {
@@ -861,68 +876,16 @@ function createTopicPlane(connection, link) {
 		event: dispatchEvent,
 		/** @param {ArrayBuffer} data */
 		binary(data) {
-			const parsed = parseBinaryFrame(new Uint8Array(data));
-			if (parsed) {
-				const topic = wireIdMap.get(parsed.topicId);
-				if (topic !== undefined) {
-					const match = wireCodecForTopic(topic);
-					// The resolved topic name rides as the fifth decode argument so a
-					// sink codec that serves several documents on one prefix can route
-					// the frame to the right replica; per-PREFIX decoder state cannot
-					// carry that. Non-sink codecs ignore it.
-					const decoded = match
-						? match.codec.decode(parsed.payload, ensureDecoderState(match.prefix, match.codec), parsed.schemaVersion, parsed.seq, topic)
-						: null;
-					// A sink codec applies the frame in place inside decode (e.g.
-					// into a local document replica) and drives its own reactive
-					// surface, so there is no store event to dispatch even when
-					// decode returns a value. A normal codec returns { event, data }
-					// for the shared store ladder; a null return from a normal codec
-					// is a decode miss (unknown opcode/version) and the frame drops.
-					if (decoded && !match.codec.sink) {
-						const out = { topic, event: decoded.event, data: decoded.data };
-						if (parsed.seq > 0) out.seq = parsed.seq;
-						// Additive codec metadata (e.g. the cursor wire's server
-						// stamp): rides the dispatched event for consumers that
-						// want it; the store merge ignores it.
-						if (decoded.t !== undefined) out.t = decoded.t;
-						dispatchEvent(out);
-					} else if (!match) {
-						// Compact game fan-out (PROTOCOL.md 6.7): a 0x03 frame for a
-						// known topic with NO prefix codec is the game lane's egress
-						// twin - the client advertised game.fanout:1 and the server
-						// sends binary only for negotiated caps, so by elimination
-						// this is a value-codec [event, data, id?] relay. Decode it
-						// and dispatch exactly as the JSON game envelope would (the
-						// JSON path drops id at the store, so this one does too - the
-						// two paths stay byte-identical).
-						let value;
-						try { value = decodeValue(parsed.payload); } catch { value = null; }
-						if (Array.isArray(value) && typeof value[0] === 'string') {
-							const out = { topic, event: value[0], data: value[1] };
-							if (parsed.seq > 0) out.seq = parsed.seq;
-							dispatchEvent(out);
-						}
-					}
-				} else if (debug) {
-					console.warn('[ws] 0x03 frame for unknown topicId', parsed.topicId);
-				}
-			}
+			readBinaryFrame(frames.wireIds, data, debug, dispatchEvent, codecFrame);
 		},
 		/** @returns {boolean} whether the frame was one of the plane's own */
 		control(msg) {
-			if (msg.type === 'lease-ok') {
-				// Server honours internal flow control. Turn the client
-				// window on; the first window frame follows. Absorbed here
-				// so it never reaches the app surface.
-				_flowActive = true;
-				return true;
-			}
-			if (msg.type === 'lease' && typeof msg.count === 'number' && typeof msg.ttlMs === 'number') {
-				// Fresh window from the server. Apply it and drain any
-				// queued flow-controlled sends. Absorbed here; never
-				// reaches the app surface.
-				_applyFlowWindow(msg.count, msg.ttlMs);
+			// Flow-control and topic-id frames go to the frame state, which
+			// records them; a fresh window is then applied here and drains any
+			// queued flow-controlled sends.
+			if (frames.control(msg)) {
+				_flowActive = frames.leaseActive;
+				if (msg.type === 'lease') _applyFlowWindow(frames.lease);
 				return true;
 			}
 			if (msg.type === 'subscribed' && typeof msg.topic === 'string') {
@@ -941,22 +904,6 @@ function createTopicPlane(connection, link) {
 					severity: 'debug',
 					message: 'The server accepted a topic subscription.',
 					attributes: { topic: msg.topic, ref: msg.ref, epoch: msg.epoch }
-				}));
-				return true;
-			}
-			if (msg.type === 'wire-id' && typeof msg.topic === 'string' && typeof msg.id === 'number') {
-				// Server announced a binary topic-id assignment. Record the
-				// inverse mapping so a subsequent 0x03 frame's numeric id
-				// resolves to this topic name. Arrives before the first
-				// binary frame for the topic (same socket, ordered).
-				wireIdMap.set(msg.id, msg.topic);
-				if (debug) console.log(formatDiagnostic({
-					source: 'svelte-adapter-uws',
-					component: 'client.wire',
-					event: 'client.wire-id.assigned',
-					severity: 'debug',
-					message: 'The server assigned a binary topic identifier.',
-					attributes: { topic: msg.topic, id: msg.id }
 				}));
 				return true;
 			}
@@ -993,9 +940,11 @@ function createTopicPlane(connection, link) {
  * returns the connection.
  *
  * The call below runs once, when this module loads, and from then on the core
- * attaches the plane to every connection it creates - including one that
- * already exists - so the plane sees every frame from the first. It is
- * annotated pure on purpose: a bundler keeps it only while something reads
- * `withTopics`, so a bundle that never uses a topic drops this module whole.
+ * attaches the plane to every connection it creates. A connection that already
+ * exists attaches it here, and the plane starts from the frame state that
+ * connection kept since its first frame - the same state a plane attached at
+ * creation would have built. It is annotated pure on purpose: a bundler keeps
+ * it only while something reads `withTopics`, so a bundle that never uses a
+ * topic drops this module whole.
  */
 export const withTopics = /* @__PURE__ */ provideTopicPlane(createTopicPlane);
