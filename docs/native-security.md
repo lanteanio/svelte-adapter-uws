@@ -61,10 +61,14 @@ still holds, or handed on without reading, is read on under the same backpressur
 and the answer waits until the body has arrived: an application can return its
 response first and finish reading, and the client receives that response once its
 upload is complete. A reader that takes nothing during a whole ten-second pause has
-stopped; its read fails, and the answer waits for the rest to be discarded. Under a response
-already under way nothing can pause, so there a read pass that leaves the reader's
-64 KiB queue full fails the read, and the end of the response waits for the rest to
-be discarded.
+stopped; its read fails, and the answer waits for the rest to be discarded. Under a
+response already under way nothing can pause, so a body nothing reads, whether the
+application holds it or never touched it, is queued in memory as it arrives, up to
+its budget, until the end of the response waits for it, and so is what a slower
+reader has yet to take; a cancelled body is discarded as it arrives. From then, a
+read pass that leaves the reader's 64 KiB queue full fails the read of a body the
+application holds, and the end of the response waits for the rest to be discarded
+instead, as it does for a body nothing holds.
 
 The rest of a body nothing reads is read and discarded before its answer goes out,
 and the connection is kept, so a client that writes its whole request before it
@@ -104,15 +108,22 @@ A framing with two readings - a Transfer-Encoding naming anything but chunked, b
 framing headers at once, or a Content-Length or Transfer-Encoding sent twice or sent
 empty - is refused with a 400 that closes the connection, since nothing can tell
 where that body ends, by every lane that reads the whole header set: the SSR,
-authentication and admin lanes and an accepted WebSocket handshake. A refusal
-decided before the header set is read, the WebSocket handshake's refusals
-included, walks the header lines for it first and answers the same way. Every
-route refuses a Transfer-Encoding that is not chunked. Beyond that, the
-built-asset, prerendered-page and probe answers to GET and HEAD do not inspect the
-framing headers of each request: they leave the framing to the HTTP parser, which
-reads the first of two Content-Length values. A deployment behind a proxy that can
-forward conflicting or empty Content-Length or Transfer-Encoding headers should have
-that proxy normalize or reject them.
+authentication and admin lanes, the canonical-host check and an accepted WebSocket
+handshake. Every refusal decided before the header set is read walks the header
+lines for it first and answers the same way: among them the WebSocket handshake's
+refusals, and the 400, 426 and 503 a GET to the WebSocket path is refused with, for a
+handshake whose key is not 24 characters long or, under an admission ceiling, for a
+navigation. Every route refuses a Transfer-Encoding that is not chunked. Beyond
+that, the answers that are not refusals and read no header set leave the framing to
+the HTTP parser, which reads the first of two Content-Length values: the built-asset
+and prerendered-page answers to GET and HEAD, conditional and range answers
+included, the liveness and readiness probes, and the waiting room's holding page and
+admission poll, the holding page served on the WebSocket path included. With
+CANONICAL_HOST_ALIASES set, the canonical-host check reads the header set of every
+request ahead of the built-asset and prerendered-page answers, and refuses these
+framings before either answers. A deployment behind a proxy that can forward
+conflicting or empty Content-Length or Transfer-Encoding headers should have that
+proxy normalize or reject them.
 
 ## Authorization before application delivery
 

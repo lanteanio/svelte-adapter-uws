@@ -431,8 +431,9 @@ pipelining. `test/request-framing-real.test.js` and
 `test/canonical-host-real.test.js` pin every door that refuses for framing
 with a pipelined follower that must never reach application code, and
 `test/request-body-budget-real.test.js` and `test/request-framing-real.test.js`
-pin the refusals, WebSocket handshake refusals among them, that check the
-framing by walking the header lines before the header set is collected. Other
+pin the refusals, those of the WebSocket handshake and of a GET to its path
+among them, that check the framing by walking the header lines before the
+header set is collected. Other
 refusals are written once their body has been read and discarded: their framing
 has been checked, so a request the parser dispatches after that body starts
 where the sender said it does. One that closes because its body runs past the
