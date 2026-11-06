@@ -1,6 +1,8 @@
 {
+	"src/client-connection.js": ["failureStore.set","frames.epochs.set","frames.seqs.set","ingressBindings.set","overloadsStore.set","permaClosedStore.set","revokedStore.set","statusStore.set","wireIds.set"],
 	"src/client-runtime.js": ["current.timers.set"],
-	"src/client.js": ["accumulated.set","denialsStore.set","eStore.set","eventStores.set","eventsStore.set","failureStore.set","ingressBindings.set","lastSeenEpochs.set","lastSeenSeqs.set","output.set","overloadsStore.set","pendingRecoveries.set","pendingRetryRefs.set","permaClosedStore.set","rateLimitedTopics.set","revokedStore.set","statusStore.set","tStore.set","timestamps.set","topicRefCounts.set","topicStores.set","wireCodecs.set","wireDecoderStates.set","wireIdMap.set"],
+	"src/client-topics.js": ["accumulated.set","eStore.set","eventStores.set","eventsStore.set","lastSeenEpochs.set","lastSeenSeqs.set","link.denials.set","pendingRecoveries.set","pendingRetryRefs.set","rateLimitedTopics.set","tStore.set","topicRefCounts.set","topicStores.set","wireDecoderStates.set"],
+	"src/client.js": ["output.set","timestamps.set","wireCodecs.set"],
 	"src/dev-dashboard.js": ["registry.set"],
 	"src/sim.js": ["actual.set","byWorker.set","minted.set","originators.set","workers.set"],
 	"src/trace-context.js": ["carrier.set"],
