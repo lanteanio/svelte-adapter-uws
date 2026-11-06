@@ -103,29 +103,48 @@ const stateUrl = pathToFileURL(path.join(fileURLToPath(new URL('./fixture', impo
 	async function write(request, chunk) {
 		await new Promise((resolve, reject) => request.write(chunk, error => error ? reject(error) : resolve()));
 	}
-	// Whether `bytes` hold one whole final response: its header block, and the
-	// body its Content-Length or chunked framing says it has. A 100 Continue in
-	// front is skipped, and an answer to HEAD, a 204 and a 304 end with their
-	// header block whatever length they name.
-	function completeResponse(bytes, headOnly) {
-		const text = bytes.toString('latin1');
+	// Where the first whole final response in `text` ends: past its header
+	// block and the body its Content-Length or chunked framing says it has, or
+	// -1 before all of it has arrived. A 100 Continue in front is skipped, and
+	// an answer to HEAD, a 204 and a 304 end with their header block whatever
+	// length they name.
+	function responseEnd(text, headOnly) {
 		let start = 0;
 		for (;;) {
 			const end = text.indexOf('\r\n\r\n', start);
-			if (end < 0) return false;
+			if (end < 0) return -1;
 			const block = text.slice(start, end);
 			if (/^HTTP\/1\.1 1\d\d(?: |\r|$)/.test(block)) { start = end + 4; continue; }
-			if (headOnly || /^HTTP\/1\.1 (?:204|304)(?: |\r|$)/.test(block)) return true;
+			if (headOnly || /^HTTP\/1\.1 (?:204|304)(?: |\r|$)/.test(block)) return end + 4;
 			const length = /\r\ncontent-length: *(\d+)/i.exec(block);
-			if (length) return text.length - (end + 4) >= Number(length[1]);
-			if (/\r\ntransfer-encoding: *chunked/i.test(block)) return text.endsWith('0\r\n\r\n');
-			return false;
+			if (length) return text.length >= end + 4 + Number(length[1]) ? end + 4 + Number(length[1]) : -1;
+			if (!/\r\ntransfer-encoding: *chunked/i.test(block)) return -1;
+			let at = end + 4;
+			for (;;) {
+				const line = text.indexOf('\r\n', at);
+				if (line < 0) return -1;
+				const size = parseInt(text.slice(at, line), 16);
+				if (!(size >= 0)) return -1;
+				at = line + 2;
+				if (size === 0) {
+					if (text.startsWith('\r\n', at)) return at + 2;
+					const trailers = text.indexOf('\r\n\r\n', at);
+					return trailers < 0 ? -1 : trailers + 4;
+				}
+				if (text.length < at + size + 2) return -1;
+				at += size + 2;
+			}
 		}
 	}
+	// How long the exchange waits behind a whole response before it counts the
+	// connection as kept: long enough for a close, a second response or stray
+	// bytes behind the first to show.
+	const IDLE_GRACE_MS = 500;
 	// A raw exchange for request lines and headers no HTTP client sends: the
-	// status line, whether the server closed the connection, and the bytes. It
-	// settles once the server closes, or once a whole response has arrived and
-	// a short grace has shown whether the server closes behind it, or after
+	// status line, whether the server closed the connection, the bytes, and
+	// `after`, the bytes that arrived behind the first whole response (null
+	// when none arrived whole). It settles once the server closes, or once a
+	// whole response has arrived and the grace behind it has run out, or after
 	// `ms` at the latest, which is only reached by a case that expects no
 	// answer.
 	function raw(head, chunks = [], ms = 10000) {
@@ -149,11 +168,12 @@ const stateUrl = pathToFileURL(path.join(fileURLToPath(new URL('./fixture', impo
 				clearTimeout(grace);
 				socket.destroy();
 				const text = received.toString('latin1');
-				resolve({ status: Number(text.slice(9, 12)) || null, closed, text });
+				const end = responseEnd(text, headOnly);
+				resolve({ status: Number(text.slice(9, 12)) || null, closed, text, after: end < 0 ? null : text.slice(end) });
 			};
 			socket.on('data', data => {
 				received = Buffer.concat([received, data]);
-				if (grace === null && completeResponse(received, headOnly)) grace = setTimeout(() => finish(false), 150);
+				if (grace === null && responseEnd(received.toString('latin1'), headOnly) >= 0) grace = setTimeout(() => finish(false), IDLE_GRACE_MS);
 			});
 			socket.on('error', () => {});
 			socket.on('close', () => finish(true));
@@ -250,6 +270,7 @@ const stateUrl = pathToFileURL(path.join(fileURLToPath(new URL('./fixture', impo
 		expect(fits.text.endsWith('\r\n\r\n5')).toBe(true);
 		// A body read in full keeps its connection.
 		expect(fits.closed).toBe(false);
+		expect(fits.after).toBe('');
 	});
 
 	it('selects the budget from the requested path, before the reroute hook', async () => {
@@ -269,6 +290,7 @@ const stateUrl = pathToFileURL(path.join(fileURLToPath(new URL('./fixture', impo
 		const result = await raw(head, [Buffer.alloc(length)]);
 		expect(result.status).toBe(413);
 		expect(result.closed).toBe(false);
+		expect(result.after).toBe('');
 	});
 
 	it('never budgets a GET body, even under a zero-byte rule', async () => {
@@ -277,9 +299,11 @@ const stateUrl = pathToFileURL(path.join(fileURLToPath(new URL('./fixture', impo
 		expect(get.text.endsWith('\r\n\r\ngot')).toBe(true);
 		// uWebSockets reads the body and discards it; the connection is kept.
 		expect(get.closed).toBe(false);
+		expect(get.after).toBe('');
 		const post = await raw('POST /body-budget/zero HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 5\r\n\r\nhello');
 		expect(post.status).toBe(413);
 		expect(post.closed).toBe(false);
+		expect(post.after).toBe('');
 	});
 
 	it('refuses chunked multipart overflow even when the app catches the parser failure', async () => {
@@ -623,6 +647,7 @@ const stateUrl = pathToFileURL(path.join(fileURLToPath(new URL('./fixture', impo
 		const bounded = await raw(Buffer.concat([Buffer.from(head), chunked(Buffer.alloc(2048, 65)), Buffer.from('0\r\n\r\n')]));
 		expect(bounded.status).toBe(status);
 		expect(bounded.closed).toBe(false);
+		expect(bounded.after).toBe('');
 		// Three pooled request states to hand out, so a state never handed
 		// back shows as a shorter pool: three requests held at once.
 		const warm = [1, 2, 3].map(() => {
@@ -641,6 +666,7 @@ const stateUrl = pathToFileURL(path.join(fileURLToPath(new URL('./fixture', impo
 		for (const result of results) {
 			expect(result.status).toBe(status);
 			expect(result.closed).toBe(false);
+			expect(result.after).toBe('');
 		}
 		await pause(50);
 		expect(shared.statePool.length).toBeGreaterThanOrEqual(pooled);
@@ -1023,6 +1049,7 @@ const stateUrl = pathToFileURL(path.join(fileURLToPath(new URL('./fixture', impo
 		expect(without.status).toBe(status);
 		expect(without.text).not.toMatch(/\r\nconnection: close\r\n/i);
 		expect(without.closed).toBe(false);
+		expect(without.after).toBe('');
 		// A declared body past the drain limit is not read: the refusal goes
 		// out at once and closes the connection.
 		const past = await raw(head + `Content-Length: ${DRAIN_ALLOWANCE + 1}\r\n\r\n`);
@@ -1042,6 +1069,7 @@ const stateUrl = pathToFileURL(path.join(fileURLToPath(new URL('./fixture', impo
 		expect(result.status).toBe(400);
 		expect(result.text).not.toMatch(/\r\nconnection: close\r\n/i);
 		expect(result.closed).toBe(false);
+		expect(result.after).toBe('');
 	});
 
 	// SvelteKit's Node adapter gives a request without a length or chunked
@@ -1064,6 +1092,7 @@ const stateUrl = pathToFileURL(path.join(fileURLToPath(new URL('./fixture', impo
 			expect(result.status, framing).toBe(200);
 			expect(result.text.endsWith('\r\n\r\n' + expected), framing).toBe(true);
 			expect(result.closed, framing).toBe(false);
+			expect(result.after, framing).toBe('');
 		}
 	});
 
@@ -1546,6 +1575,7 @@ const stateUrl = pathToFileURL(path.join(fileURLToPath(new URL('./fixture', impo
 		const result = await raw(head, [chunked(Buffer.alloc(16 * KiB)), '0\r\n\r\n']);
 		expect(result.status).toBe(200);
 		expect(result.closed).toBe(false);
+		expect(result.after).toBe('');
 	});
 
 	it.each([
@@ -1635,10 +1665,12 @@ const stateUrl = pathToFileURL(path.join(fileURLToPath(new URL('./fixture', impo
 		expect(arrived.status).toBe(status);
 		expect(arrived.text).not.toMatch(/\r\nconnection: close\r\n/i);
 		expect(arrived.closed).toBe(false);
+		expect(arrived.after).toBe('');
 		const chunkedArrived = await raw(head + 'Transfer-Encoding: chunked\r\n\r\n5\r\n12345\r\n0\r\n\r\n');
 		expect(chunkedArrived.status).toBe(status);
 		expect(chunkedArrived.text).not.toMatch(/\r\nconnection: close\r\n/i);
 		expect(chunkedArrived.closed).toBe(false);
+		expect(chunkedArrived.after).toBe('');
 	});
 
 	it.each([
@@ -1650,6 +1682,7 @@ const stateUrl = pathToFileURL(path.join(fileURLToPath(new URL('./fixture', impo
 		expect(drained.status).toBe(413);
 		expect(drained.text).not.toMatch(/\r\nconnection: close\r\n/i);
 		expect(drained.closed).toBe(false);
+		expect(drained.after).toBe('');
 		// 1 KiB budget: past it and the allowance, nothing is read.
 		const past = await raw(head + `Content-Length: ${KiB + DRAIN_ALLOWANCE + 1}\r\n\r\n`);
 		expect(past.status).toBe(413);
