@@ -159,8 +159,8 @@ describe("ecosystem compatibility manifest", () => {
 			train: "0.6",
 			realtime_version: "0.6.0-next.92",
 			extensions_version: "0.6.0-next.65",
-			realtime_head: "fa96215152ac9cb184cc8f33a342303b4e039b80",
-			extensions_head: "b0d0c6b4f350742d3ec7a4a8e1eb6532f29aa48e",
+			realtime_head: "e25a843d5fd3a1a2d642219ecd60b504db5f63bf",
+			extensions_head: "1e31abf39edd2d1b2e29191a7efb602e705dc420",
 			wire_protocol: "1",
 			procedure:
 				"docs/releasing.md#prerelease-publication docs/releasing.md#abort",
