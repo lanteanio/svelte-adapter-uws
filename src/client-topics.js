@@ -744,7 +744,8 @@ function createTopicPlane(connection, link) {
 	// the latency drop and the lower onmessage bill.
 	//
 	// The frame state in client-connection.js keeps the same sequence rules
-	// for the frames before a plane attaches.
+	// for the frames before a plane attaches; test/client-late-plane.test.js
+	// compares the two copies, so change both together.
 	function dispatchEvent(msg) {
 		/** @type {import('./client.js').WSEvent} */
 		const wsEvent = { topic: msg.topic, event: msg.event, data: msg.data };

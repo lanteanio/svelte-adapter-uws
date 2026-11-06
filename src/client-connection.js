@@ -249,8 +249,8 @@ function createFrameState(debug) {
 		 * and the event itself as the latest one. The rules are the topic
 		 * plane's dispatchEvent (client-topics.js), which runs them inline on
 		 * the hot path; no recovery is pending before a plane subscribes
-		 * anything. test/client-late-plane.test.js holds the two to the same
-		 * result for every branch.
+		 * anything. test/client-late-plane.test.js runs both on every branch
+		 * and compares the two copies' source.
 		 * @param {any} msg
 		 */
 		event(msg) {

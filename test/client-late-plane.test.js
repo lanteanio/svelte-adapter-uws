@@ -9,9 +9,16 @@
 // Each order runs in a fresh process, so module state starts clean, and both
 // drive the same frames through a fake socket. The late order must report
 // exactly what the early order reports.
+//
+// The sequence rules exist twice: the plane runs them inline on its hot path
+// and the frame state keeps its own copy for the frames before a plane
+// attaches. A shared function costs a call on every dispatched event, so the
+// second half of this file compares the two copies' source instead.
 
 import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { parse } from 'acorn';
 import { describe, expect, it } from 'vitest';
 
 const src = fileURLToPath(new URL('../src/', import.meta.url));
@@ -86,7 +93,15 @@ connection.resumeOnline();
 const next = sockets[1];
 open(next);
 const resubscribe = sent(next).filter((m) => m.type === 'subscribe-batch');
-console.log(JSON.stringify({ latest, events, subscribes, degraded, resubscribe }));
+
+// Topic-ids belong to one socket: an id announced only on the previous one
+// resolves nothing here until the server announces it again.
+const beforeIds = events.length;
+binary(next, 4, 10, ['message', 'stale-id']);
+frame(next, { type: 'wire-id', topic: 'room', id: 4 });
+binary(next, 4, 11, ['message', 'fresh-id']);
+const afterReconnect = events.slice(beforeIds);
+console.log(JSON.stringify({ latest, events: events.slice(0, beforeIds), subscribes, degraded, resubscribe, afterReconnect }));
 process.exit(0);
 `;
 
@@ -125,5 +140,114 @@ describe('a topic plane that attaches to an open connection', () => {
 			recover: { room: { offset: 4 }, other: { offset: 5, epoch: 9 }, e: { offset: 6 } }
 		}]);
 		expect(late.latest).toEqual({ topic: 'other', event: 'item', data: 1, seq: 5, t: 1234, j: 50 });
+	});
+
+	it('drops a binary frame whose topic-id only the previous socket announced', () => {
+		for (const result of [early, late]) expect(result.afterReconnect).toEqual(['fresh-id']);
+	});
+});
+
+/** @param {any} node @param {(node: any) => boolean} match @returns {any} */
+function find(node, match) {
+	if (!node || typeof node !== 'object') return null;
+	if (typeof node.type === 'string' && match(node)) return node;
+	for (const value of Object.values(node)) {
+		const children = Array.isArray(value) ? value : [value];
+		for (const child of children) {
+			const hit = child && typeof child === 'object' ? find(child, match) : null;
+			if (hit) return hit;
+		}
+	}
+	return null;
+}
+
+// Statements about pending recoveries exist only in the plane: a recovery is
+// pending only once a plane has subscribed something. Exactly these are set
+// aside, as normalised source; anything else that mentions a pending recovery
+// stays in and fails the comparison.
+const PENDING_ONLY = new Set([
+	'constpending=pendingRecoveries.size===0?undefined:pendingRecoveries.get(msg.topic);',
+	'constpending=pendingRecoveries.get(baseTopic);',
+	'if(pending)pending.highest=undefined;'
+]);
+// The plane's seq rule splits on a pending recovery; its `else` is the rule
+// the frame state keeps, and its `if` may do exactly this.
+const PENDING_SEQ = '{if(pending.highest===undefined||msg.seq>pending.highest)pending.highest=msg.seq;}';
+
+/**
+ * One copy of the sequence rules, as normalised source: the statements that
+ * build the envelope, the seq rule, the replay rule and whatever else-branch
+ * follows it, and the statements after the rule. Map names are normalised,
+ * the plane's two-character prefilter on the topic is dropped (a fast path for
+ * the startsWith both copies keep), and so are exactly the plane's
+ * pending-recovery statements.
+ * @param {string} file
+ * @param {(ast: any) => any} locate - returns the function holding the rules
+ */
+function sequenceRules(file, locate) {
+	const text = readFileSync(new URL(file, new URL('../', import.meta.url)), 'utf8');
+	const ast = parse(text, { ecmaVersion: 'latest', sourceType: 'module' });
+	const fn = locate(ast);
+	expect(fn?.body?.body, file).toBeTruthy();
+	const body = fn.body.body;
+	const source = (node) => text.slice(node.start, node.end)
+		.replace(/frames\.seqs|lastSeenSeqs/g, 'SEQS')
+		.replace(/frames\.epochs|lastSeenEpochs/g, 'EPOCHS')
+		.replace(/\s+/g, '');
+	const tracking = body.findIndex((node) => node.type === 'IfStatement' &&
+		source(node.test) === "typeofmsg.seq==='number'" && node.alternate?.type === 'IfStatement');
+	expect(tracking, file + ': the seq / replay rule').toBeGreaterThan(0);
+	const rule = body[tracking];
+	const seq = [];
+	for (const node of rule.consequent.body) {
+		if (PENDING_ONLY.has(source(node))) continue;
+		if (node.type === 'IfStatement' && source(node.test) === 'pending' &&
+			source(node.consequent) === PENDING_SEQ && node.alternate?.type === 'BlockStatement') {
+			seq.push(...node.alternate.body.map(source));
+			continue;
+		}
+		seq.push(source(node));
+	}
+	return {
+		envelope: body.slice(0, tracking).map(source),
+		seq,
+		replayCondition: source(rule.alternate.test).replace('msg.topic.charCodeAt(0)===95&&msg.topic.charCodeAt(1)===95&&', ''),
+		replay: rule.alternate.consequent.body.map(source).filter((statement) => !PENDING_ONLY.has(statement)),
+		afterReplay: rule.alternate.alternate === null ? null : source(rule.alternate.alternate),
+		tail: body.slice(tracking + 1).map(source)
+	};
+}
+
+describe('the two copies of the sequence rules', () => {
+	const named = (name) => (node) => node.type === 'FunctionDeclaration' && node.id?.name === name;
+	const plane = () => sequenceRules('src/client-topics.js', (ast) => find(ast, named('dispatchEvent')));
+	const frameState = () => sequenceRules('src/client-connection.js', (ast) =>
+		find(find(ast, named('createFrameState')), (node) => node.type === 'Property' && node.key?.name === 'event')?.value);
+
+	it('finds both copies', () => {
+		const rules = plane();
+		expect(rules.envelope.length).toBeGreaterThanOrEqual(5);
+		expect(rules.replay.length).toBeGreaterThanOrEqual(3);
+		expect(rules.replayCondition).toContain("'__replay:'");
+	});
+
+	it('build the same envelope, keep the same seq, and drop the same offsets', () => {
+		const { tail: planeTail, ...planeRules } = plane();
+		const { tail: frameTail, ...frameRules } = frameState();
+		expect(frameRules).toEqual(planeRules);
+	});
+
+	it('end in their own sinks and nothing else', () => {
+		// After the rule the copies differ only in where the event goes: the
+		// plane's stores, the frame state's latest event. Anything more - a
+		// late envelope field, another sequence rule - belongs above, in both.
+		expect(plane().tail).toEqual([
+			'eventsStore.set(wsEvent);',
+			'consttStore=topicStores.get(msg.topic);',
+			'if(tStore)tStore.set(wsEvent);',
+			'consteStore=eventStores.get(`${msg.topic}\\0${msg.event}`);',
+			'if(eStore)eStore.set({data:msg.data});'
+		]);
+		expect(frameState().tail).toEqual(['frames.latest=wsEvent;']);
 	});
 });

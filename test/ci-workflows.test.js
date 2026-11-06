@@ -501,6 +501,13 @@ describe('the locked tree is checked for advisories', () => {
 
 describe('the declared support floor is executed, not just declared', () => {
 	const filters = (pkg.scripts['test:floor'] || '').replace(/^vitest run\s*/, '').split(/\s+/).filter(Boolean);
+	// Every suite's source, read once when the file is collected so the timed
+	// test body below only matches. Reading several hundred files inside it ran
+	// into the per-test timeout on a loaded machine.
+	const testDir = new URL('./', import.meta.url);
+	const suiteSources = readdirSync(testDir)
+		.filter((f) => f.endsWith('.test.js'))
+		.map((f) => [f, readFileSync(new URL(f, testDir), 'utf8')]);
 
 	it('installs the exact floor of every peer range it can run', () => {
 		expect(testWorkflow).toMatch(/npm install --no-save svelte@4\.0\.0 ws@8\.0\.0/);
@@ -534,15 +541,10 @@ describe('the declared support floor is executed, not just declared', () => {
 	});
 
 	it('covers every suite that loads the browser client', () => {
-		const testDir = new URL('./', import.meta.url);
-		const loadsClient = readdirSync(testDir)
-			.filter((f) => f.endsWith('.test.js'))
-			.filter((f) => {
-				const source = readFileSync(new URL(f, testDir), 'utf8');
-				return /import\(\s*'\.\.\/src\/(client\.js|plugins\/[a-z]+\/client\.js)'/.test(source)
-					|| /^import .*from 'svelte\/store'/m.test(source);
-			})
-			.map((f) => 'test/' + f);
+		const loadsClient = suiteSources
+			.filter(([, source]) => /import\(\s*'\.\.\/src\/(client\.js|plugins\/[a-z]+\/client\.js)'/.test(source)
+				|| /^import .*from 'svelte\/store'/m.test(source))
+			.map(([f]) => 'test/' + f);
 
 		expect(loadsClient.length).toBeGreaterThan(0);
 		for (const file of loadsClient) {

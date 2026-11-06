@@ -658,10 +658,12 @@ plan, or a release in one - a future reader has neither.
 
 **Nondeterminism goes through the seam.** No `Date.now`, `Math.random`,
 `setTimeout` or `randomUUID` directly in `src/**`. Import from
-`src/runtime/runtime.js` (or `src/client-runtime.js` on the browser side) so a
-seeded harness can replay behaviour exactly. `check-determinism` enforces it. A
-genuinely cosmetic call can opt out with a trailing
-`// determinism-allow: <reason>` comment.
+`src/runtime/runtime.js` so a seeded harness can replay behaviour exactly. On
+the browser side the seam is `src/client-runtime.js`, which carries only what
+the browser modules use - the clocks, random floats and integers, and timers;
+a browser module that needs another primitive, such as a UUID, adds it there
+first. `check-determinism` enforces it. A genuinely cosmetic call can opt out
+with a trailing `// determinism-allow: <reason>` comment.
 
 **Build-time placeholder identifiers are reserved.** The adapter's `builder.copy`
 step does a plain string replacement of `ENV`, `HANDLER`, `MANIFEST`, `SERVER`,
