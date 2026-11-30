@@ -1262,8 +1262,8 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// numeric option and appends the capped number to the existing JSON string.
 	// It does not read or copy any inbound frame bytes.
 	// The ingress closure also reaches the logical subscription-removal observer.
-	// The subscription module now settles asynchronous plugin authorization and revocation without copying payload bytes.
-	ingress: '958f4b4ffcbd33b077212c3305857eafb0279fca2e2269fc618db0876963a0f9',
+	// The subscription module settles plugin authorization and retains the withdrawal state of the original attempt.
+	ingress: 'c98cc4c6951cf8e6804aec0eaefc42036acbbcb8b3a7f85b457e5918cf6e5e7a',
 	// Re-pinned for the publishWireBatch stamping-loop change: the
 	// drift is three scalar locals (a running highest seq and message/byte
 	// accumulators) plus the move of `maxSeenSeq.set`, `stats.m/b` and
@@ -2472,8 +2472,8 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// The delivery gate carries a recovery flag through deferred close dispatch.
 	// This dependency changes no frame source, copy, or fan-out call.
 	// The platform closure includes observed subscription teardown and native close tracking.
-	// The subscription module now settles asynchronous plugin authorization and revocation without copying payload bytes.
-	platform: 'e44a6db4b0383f5f289f91633f4c6e9b62a32d242bbad3193f2689146e9dc4a2',
+	// The subscription module settles plugin authorization and retains the withdrawal state of the original attempt.
+	platform: '1e0e5b77537fed03a62101a1b94cb6ef6b83b294c7d05a48d36c86380173122c',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,
@@ -2958,8 +2958,8 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// The delivery gate dependency records recovery only during ws.end.
 	// The binary send and its backing-buffer references are unchanged.
 	// Fanout reaches the shared subscription-removal and socket lifecycle code.
-	// The subscription module now settles asynchronous plugin authorization and revocation without copying payload bytes.
-	'wire-fanout': '01c1b2957bb2f3fe8901006b2423511e05fde45b2347afd8916bd95693071815',
+	// The subscription module settles plugin authorization and retains the withdrawal state of the original attempt.
+	'wire-fanout': 'b3f8694c7e0ac5aba2897b7613d156e67ddce27dd7409999d9c00015c937c182',
 	// Re-pinned for the replenish backlog report, whose drift is this graph's
 	// own root module: requestNFrame's optional `queued` serialization arm (a
 	// client-to-server control-frame builder, called on no server frame path)
@@ -3050,8 +3050,8 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// Native recovery provenance is one flag on the existing pending close,
 	// scoped to ws.end dispatch. All authorized payload references are unchanged.
 	// Logical subscription removals notify roster cleanup through the subscription set.
-	// The subscription module now settles asynchronous plugin authorization and revocation without copying payload bytes.
-	'delivery-authorization': '3a5d66601d880981e7de429cb44635118260cb2ae94ca0fdc4fba861f78c76ad',
+	// The subscription module settles plugin authorization and retains the withdrawal state of the original attempt.
+	'delivery-authorization': 'b16a113a89f88e25bc1bd01ce81fe83d1c87a0e444519c0c1f5c197fadd92627',
 });
 /**
  * Insert a mutation at its marker. A marker that no longer occurs in the source
