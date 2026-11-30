@@ -347,12 +347,18 @@ describe('shared SSR runner hot reload', () => {
 			const missingImport = missing === 'computed dependency'
 				? "const name = './missing-dependency.js'; await import(/* @vite-ignore */ name);\n"
 				: "import './missing-dependency';\n";
-			const fixture = await createFixture(true, missingImport + recoveredHandler(1), options, [], incremental(1));
+			// Chokidar delivers the extensionless repair relative to watch.cwd,
+			// a parent of the Vite root and different from process.cwd().
+			const relative = missing === 'extensionless dependency';
+			const plugins = relative ? [{ name: 'parent-watch-cwd', config: () => ({ server: { watch: { cwd: fixtureBase } } }) }] : [];
+			const fixture = await createFixture(true, missingImport + recoveredHandler(1), options, plugins, incremental(1));
 			try {
 				await fixture.authenticate(500);
 				const before = await fixture.http();
 				const beforeAdapterReloads = fixture.adapterReloads;
 				const { root } = fixture.server.config;
+				const added = [];
+				if (relative) fixture.server.watcher.on('add', file => added.push(file));
 				const graph = fixture.server.environments.ssr.moduleGraph;
 				const invalidate = graph.invalidateAll;
 				let resets = 0;
@@ -371,6 +377,7 @@ describe('shared SSR runner hot reload', () => {
 					await writeFile(path.join(root, target), missing === 'configured handler' ? recoveredHandler(2) : 'export {};');
 					await waitFor(async () => assert.equal((await fixture.authenticate()).ready, true));
 					const peer = await fixture.connect();
+					if (relative) assert.ok(added.some(file => !path.isAbsolute(file) && path.resolve(fixtureBase, file) === path.join(root, target)), 'the repaired file arrived as a relative watcher event');
 					assert.equal(peer.initial.handler, missing === 'configured handler' ? 2 : 1);
 				} finally { graph.invalidateAll = invalidate; }
 			} finally { await fixture.close(); }
