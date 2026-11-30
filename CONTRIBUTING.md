@@ -362,12 +362,10 @@ Notes on the slow parts:
 
 ## What to run before you propose a change
 
-The `test` workflow has seven jobs. `npm run verify:suite` is the only one you can
-reproduce verbatim: it runs on Ubuntu **and** Windows, and on Ubuntu under every
-supported Node major, as that same command, not a re-spelling of it, so for
-that lane "it passed locally" and "CI is green" cannot drift into meaning
-different things. `npm run verify:pr` adds `verify:sim`, which also runs in the
-separate `sim-swarm` workflow. The inventory below describes the six additional
+The `test` workflow has seven jobs. Its suite job runs `npm run verify:suite`
+on Ubuntu and Windows, with every supported Node major covered on Ubuntu.
+`npm run verify:pr` adds `verify:sim`, which also runs in the separate
+`sim-swarm` workflow. The inventory below describes the six additional
 jobs in `test`.
 
 ### Lane duration and exception map
@@ -387,8 +385,7 @@ pull request instead of treating a duration as proof.
 | `npm run test:e2e` | Minutes after browser setup | Chromium, fixture dependencies, and native uWS for production | Required for socket-reachable or browser-client behavior; not hosted, so omission must be explicit. |
 | `npm run test:coverage` | Longest local lane | Unit, browser, fixture, and native prerequisites | Coverage work only; it does not replace the change-specific real-runtime, simulation, or benchmark evidence. |
 
-The test workflow runs seven jobs, and only one of them has an exact local
-equivalent:
+The seven jobs in the test workflow cover these checks:
 
 - **suite** runs `npm run verify:suite`, verbatim, on Windows under the
   `.nvmrc` baseline and on Ubuntu on `22.x`, `24.x` and `26.x`.
