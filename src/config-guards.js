@@ -698,3 +698,14 @@ export function describeUnknownOptionKeys(bag, known, fallbackSuggestion) {
 		return suggestion === null ? key : `${key} (did you mean '${suggestion}'?)`;
 	});
 }
+
+/** Validate the seconds accepted by native WebSocket route registration.
+ * @param {number | null | undefined} value
+ * @param {string} surface
+ */
+export function assertIdleTimeout(value, surface) {
+	if (value == null || value === 0) return;
+	if (!Number.isInteger(value) || value < 8 || value > 960) {
+		throw new RangeError(surface + ' must be a number: 0 to disable the idle timeout, or whole seconds from 8 through 960 inclusive.');
+	}
+}

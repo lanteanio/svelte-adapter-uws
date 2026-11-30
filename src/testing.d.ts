@@ -163,12 +163,10 @@ export interface TestServerOptions<UserData = unknown> {
 	 */
 	maxPayloadLength?: number;
 	/**
-	 * Idle timeout in seconds applied by the harness's real uWS socket,
-	 * mirroring the production `websocket.idleTimeout` option with the same
-	 * guard and the same pass-through: values reach uWS unclamped, and uWS
-	 * applies its own coarse (roughly 4-second) timeout grid and refuses very
-	 * low nonzero values at socket setup. `0` disables the idle reaper
-	 * entirely. A test that wants to observe an idle close should use `8`.
+	 * Seconds of inactivity before the test socket closes, with the same range as
+	 * `websocket.idleTimeout`. Use whole seconds from 8 through 960 inclusive,
+	 * or `0` to disable the idle reaper and automatic ping. uWS checks for
+	 * inactivity on a coarse (roughly four-second) timer.
 	 *
 	 * @default 120
 	 */

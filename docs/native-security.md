@@ -246,6 +246,17 @@ ws.publish calls are outside the policy, and bytes already accepted by native or
 kernel buffers cannot be recalled. Without this option every send and publish is
 the native call.
 
+## PROXY protocol v2 and the transport address
+
+The published uWebSockets.js v20.69.0 binaries include `UWS_WITH_PROXY` and
+`UWS_REMOTE_ADDRESS_USERSPACE`. uWS can parse a PROXY protocol v2 preamble, and
+the adapter uses the direct socket peer as the transport address by default.
+Set `PROXY_PROTOCOL=1` to use the address supplied by the proxy. With
+`TRUSTED_PROXIES` configured, the direct peer must match that allowlist before
+the adapter uses its claim. Without a preamble the direct peer stays in use.
+The installed package records its build source in `source_commit`.
+[Upstream build flags](https://github.com/uNetworking/uWebSockets.js/blob/faf115275bb9c55edf739a06406849e42e89ec04/build.c#L134-L157).
+
 ## Native TLS cipher policy
 
 SSL_CIPHER_POLICY=aead is the default. TLS 1.2 accepts only ECDHE with AES-GCM or

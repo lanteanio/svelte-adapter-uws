@@ -3440,7 +3440,7 @@ uWebSockets.js manages connection lifecycle at the C++ level. These are its buil
 
 **Slow-loris protection:** uWS requires at least 16 KB/second of throughput from each HTTP client. Connections that send data slower than this (a common DoS technique) are dropped by the C++ layer before they reach your application code.
 
-**WebSocket ping/pong:** Set `idleTimeout` in the adapter's `websocket` option (in seconds) to have uWS send automatic WebSocket ping frames and close connections that don't respond. The default is 120 seconds. The client store handles pong automatically. That check is the server's view of a dead peer; the client's view is its `liveness:1` probe (see [automatic connection behaviors](#automatic-connection-behaviors)), which works whatever `idleTimeout` is. Setting it to `0` disables the idle timeout, which also disables that liveness check: a connection whose peer has silently gone away is never reaped and keeps its slot.
+**WebSocket ping/pong:** Set `idleTimeout` in the adapter's `websocket` option (in seconds) to have uWS send automatic WebSocket ping frames and close connections that don't respond. Use whole seconds from 8 through 960 inclusive, or `0` to disable it. The default is 120 seconds. The client store handles pong automatically. That check is the server's view of a dead peer; the client's view is its `liveness:1` probe (see [automatic connection behaviors](#automatic-connection-behaviors)), which works whatever `idleTimeout` is. Setting it to `0` disables the idle timeout, which also disables that liveness check: a connection whose peer has silently gone away is never reaped and keeps its slot.
 
 ```js
 // vite.config.ts - inside sveltekit({ adapter: ... })

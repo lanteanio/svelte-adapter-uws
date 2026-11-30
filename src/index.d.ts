@@ -666,7 +666,8 @@ export interface WebSocketOptions {
 	maxTopicSeqEntries?: number;
 
 	/**
-	 * Seconds of inactivity before the connection is closed.
+	 * Seconds of inactivity before the connection is closed. Accepts whole seconds
+	 * from 8 through 960 inclusive, or `0`.
 	 * Set to `0` to disable the idle timeout and uWS's automatic ping. A peer
 	 * that disappears silently is then never reaped and keeps its connection
 	 * slot until the socket is closed by some other means.

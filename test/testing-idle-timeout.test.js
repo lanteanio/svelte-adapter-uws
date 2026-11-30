@@ -24,6 +24,12 @@ describeUWS('createTestServer honours idleTimeout', () => {
 		await expect(createTestServer({ idleTimeout: '30' })).rejects.toThrow(/must be a number/);
 	});
 
+	it.each([0, 960])('registers the native route with idleTimeout %s', async (idleTimeout) => {
+		const { createTestServer } = await import('../src/testing.js');
+		server = await createTestServer({ idleTimeout });
+		expect(server.wsUrl).toBeTruthy();
+	});
+
 	it('reaps a silent client at the configured timeout, not at the 120s default', async () => {
 		const { createTestServer } = await import('../src/testing.js');
 		// 8 seconds is the smallest value uWS considers sane. The client refuses

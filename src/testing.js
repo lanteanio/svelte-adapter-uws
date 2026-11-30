@@ -39,6 +39,7 @@ import { normalizeEgressOptions, createEgressAccount, excludedRecipient, binaryF
 import { privateValueMetadata } from './runtime/utils/observability-privacy.js';
 import {
 	assertWireSubscribeAuthorization,
+	assertIdleTimeout,
 	assertProtectiveNumber,
 	assertSharedOptionValues,
 	DEFAULT_MAX_PAYLOAD_LENGTH
@@ -278,14 +279,9 @@ export async function createTestServer(options = {}) {
 			'the receiver reads a zero maximum payload as a refusal of all traffic, not as a ' +
 			'disabled limit. Raise the limit instead.'
 	});
-	// Resolved from the caller exactly like maxPayloadLength above; the harness
-	// once passed a bare literal to the socket, so `createTestServer({
-	// idleTimeout })` was silently ignored and idle behaviour could only be
-	// observed by waiting out the 120-second default. Zero stays legal - it
-	// genuinely disables the idle reaper rather than inverting the option - so
-	// the guard matches the production adapter's: refuse misshaped values only.
+	// Validate the configured seconds before registering the native route.
 	const idleTimeout = options.idleTimeout ?? 120;
-	assertProtectiveNumber(options, 'idleTimeout', 'the createTestServer option idleTimeout');
+	assertIdleTimeout(idleTimeout, 'the createTestServer option idleTimeout');
 	// Mirrors websocket.maxTopicSeqEntries: the ceiling on this harness's
 	// per-topic seq registry, defaulting to the same cardinality warn
 	// threshold as production. Zero stays legal - it genuinely disables the

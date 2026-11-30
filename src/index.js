@@ -10,6 +10,7 @@ import { listExcludedDotPaths } from './static-scan.js';
 import { normalizeBodyLimits } from './runtime/utils/body-limits.js';
 import {
 	assertWireSubscribeAuthorization,
+	assertIdleTimeout,
 	assertProtectiveNumber,
 	assertSharedOptionValues,
 	describeUnknownOptionKeys,
@@ -446,12 +447,8 @@ export function serializeWsOptions(websocket, adminPath) {
 			'against the real binary, a slow client buffered 99.75 MB at 0 against 1.00 MB at ' +
 			'the default. One slow reader would grow the worker without bound.'
 	});
-	// These two genuinely do disable in uWS - unlike the pair above, where 0
-	// inverts the option - so 0 stays legal for both. Both now say so in the
-	// README, including what disabling costs: `idleTimeout: 0` also stands down
-	// the automatic ping, so a peer that vanished silently is never reaped.
-	// Documenting it is the fix; a guard would refuse a legitimate setting.
-	assertProtectiveNumber(websocket, 'idleTimeout');
+	const idleTimeout = websocket?.idleTimeout ?? 120;
+	assertIdleTimeout(idleTimeout, 'websocket.idleTimeout');
 	assertProtectiveNumber(websocket, 'upgradeTimeout');
 	// 0 genuinely disables here (an unbounded registry is the pre-existing
 	// behavior an operator may deliberately keep), so 0 stays legal.
@@ -486,7 +483,7 @@ export function serializeWsOptions(websocket, adminPath) {
 		// threshold); 0 deliberately disables the bound - the pre-existing
 		// unbounded behavior.
 		maxTopicSeqEntries: websocket?.maxTopicSeqEntries,
-		idleTimeout: websocket?.idleTimeout ?? 120,
+		idleTimeout,
 		maxBackpressure: websocket?.maxBackpressure ?? 1024 * 1024,
 		// When true, uWS closes a connection that stays pinned over
 		// maxBackpressure instead of perpetually shedding its frames -

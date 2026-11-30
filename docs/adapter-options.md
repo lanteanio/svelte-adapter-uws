@@ -97,7 +97,7 @@ adapter({
 
 ### Backpressure and connection limits
 
-These options control how the server handles misbehaving or slow clients at the WebSocket level:
+These options control how the server handles misbehaving or slow WebSocket clients. `websocket.idleTimeout` accepts whole seconds from 8 through 960 inclusive, or `0` to disable the idle timeout and automatic ping. Its default is 120 seconds.
 
 **`maxPayloadLength`** (default: 1 MB) - the maximum size of a single incoming WebSocket message. If a client sends a message larger than this, uWS closes the connection immediately (not just the message - the entire connection is dropped). Set this based on the largest message your application expects to receive. uWS's own default is 16 KB, which the adapter previously matched; the 1 MB default ships now to handle typical app payloads in a single frame without forcing chunked-upload frameworks into ~12 KB chunks (which the previous 16 KB cap did). For a stricter cap, pin an explicit value (e.g. `16 * 1024` for the uWS-matching 16 KB).
 

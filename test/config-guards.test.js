@@ -467,6 +467,24 @@ describe('an option that sizes a rate limit refuses a misshaped value', () => {
 	}
 });
 
+describe('native WebSocket idle timeout', () => {
+	it.each([0, 8, 960])('serializes the supported boundary %s', (idleTimeout) => {
+		expect(serializeWsOptions({ idleTimeout }, false).idleTimeout).toBe(idleTimeout);
+	});
+
+	it.each([undefined, null])('defaults %s to 120 seconds', (idleTimeout) => {
+		expect(serializeWsOptions({ idleTimeout }, false).idleTimeout).toBe(120);
+	});
+
+	it.each([1, 7, 8.5, 960.5, 961])('refuses %s before the native route is registered', async (idleTimeout) => {
+		const range = /idleTimeout.*0.*8 through 960/;
+		expect(() => serializeWsOptions({ idleTimeout }, false)).toThrow(range);
+		// The later invalid registry option also prevents native registration
+		// if the harness ever loses its idle-timeout guard.
+		await expect(createTestServer({ idleTimeout, maxTopicSeqEntries: -1 })).rejects.toThrow(range);
+	});
+});
+
 // The third shape: a key that is spelled wrong one level DOWN. The top-level
 // walk could not see it, and for upgradeAdmission that is not cosmetic - every
 // gate reads `maxConcurrent > 0`, so one transposed letter leaves the

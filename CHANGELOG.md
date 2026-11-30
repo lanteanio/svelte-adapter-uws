@@ -81,6 +81,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `websocket.idleTimeout` and `createTestServer({ idleTimeout })` accept `0` to disable the idle timeout, or whole seconds from 8 through 960 inclusive (default 120). The adapter rejects other values before registering the native WebSocket route.
+- Correction to 0.6.0-next.88: the published uWebSockets.js v20.69.0 binaries enable `UWS_WITH_PROXY` and `UWS_REMOTE_ADDRESS_USERSPACE`. The adapter uses a PROXY v2 address only with `PROXY_PROTOCOL=1`. [Native transport address policy](docs/native-security.md#proxy-protocol-v2-and-the-transport-address).
+
 - Plugin option and rate-limit key errors describe the kind of value supplied. They omit the supplied contents.
 
 - Runtime substitutions preserve comment endings in options such as a waiting-room template, and the esbuild fallback skips reserved names when generating static environment exports.
@@ -7219,6 +7222,7 @@ maxKeys = 1024 })` ships as the in-process default, reading time only through th
     for the connection. Any IP-level blocking or rate limiting built on that value was
     spoofable. Fixed upstream. This affects only builds compiled with `UWS_WITH_PROXY`; the
     published prebuilt binaries the adapter installs are not compiled with it.
+    **Erratum (0.6.0-next.98).** The published v20.69.0 binaries enable both `UWS_WITH_PROXY` and `UWS_REMOTE_ADDRESS_USERSPACE`. [Native transport address policy](docs/native-security.md#proxy-protocol-v2-and-the-transport-address).
     `beginWrite()` is also new upstream, for establishing the chunked write path before the
     first chunk is known; the adapter does not use it yet. The full suite passes across the
     bump with no adapter change, and `npm run check` now fails if any tracked file names a
