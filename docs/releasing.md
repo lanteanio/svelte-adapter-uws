@@ -487,13 +487,8 @@ reads the version the dist-tag names.
 
 - `requires` - the Node, SvelteKit and Svelte ranges the whole tuple accepts.
   Each is declared by at least one member and lies inside every member's
-  declaration of it. Each is as wide as the adapter's own declaration (its
-  peer range, or its Node engine) unless `narrowed` says why it is not.
-
-- `narrowed` - optional, present only while `requires` advertises less than
-  the adapter declares: a map from that prerequisite (`node`, `@sveltejs/kit`
-  or `svelte`) to a one-line reason, such as the package in the tuple whose
-  own range is smaller.
+  declaration of it. Each is the adapter's own declaration (its peer range,
+  or its Node engine), with whitespace and the order of alternatives ignored.
 
 - `tested` - the exact SvelteKit versions the release gate builds against
   that lie inside `requires`: every one of them, and no others.
@@ -548,9 +543,9 @@ release cut from a line without the field gets a record first.
 retyped or given a new meaning. A resolver also fails, naming the package,
 when a packument is missing or a registry fetch exceeds its timeout.
 
-Tools can resolve only once the first release that carries `installTuple`
-(0.6.0-next.97 on `next`, carrying the records for 0.5.12 and
-0.6.0-next.96) is published; until then no registry metadata holds a tuple.
+Tools can resolve from 0.6.0-next.97 on: it is the first release that carries
+`installTuple`, published on `next` with the records for 0.5.12 and
+0.6.0-next.96. No registry metadata before it holds a tuple.
 
 ### Publishing a tuple
 
@@ -640,10 +635,11 @@ commit as in steps 4 to 7.
 `node scripts/check-compatibility.js` (part of `npm run check`) refuses a
 tuple whose siblings disagree with the train row, cross trains or stability,
 or are not exact; a range where an exact version belongs; a `requires` range
-narrower than the adapter's own declaration without a `narrowed` reason, or a
-reason for a range that is not narrower; `tested` versions outside `requires`
-or outside what the gate builds, or a built version inside `requires` left
-out of `tested`; a peer graph that does
+that is not the adapter's own declaration, spelled the same way apart from
+spacing and the order of `||` alternatives; a prerequisite the adapter
+declares no valid range for; `tested`
+versions outside `requires` or outside what the gate builds, or a built
+version inside `requires` left out of `tested`; a peer graph that does
 not close against workspace siblings at those exact versions; a record without
 a published adapter identity in the release manifest, dated in the future or
 before that publication, or whose reports do not show the record's exact tuple

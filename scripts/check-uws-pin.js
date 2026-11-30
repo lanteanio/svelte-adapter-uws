@@ -37,7 +37,10 @@
  *     own authority: the manifest itself, the README span generated from it,
  *     and the migration baseline whose recorded era-tag must be the
  *     manifest's validated ref FOR THE ADAPTER VERSION THE BASELINE ITSELF
- *     RECORDS - any other era's tag fails like a stale spec.
+ *     RECORDS - any other era's tag fails like a stale spec. Validated install
+ *     records and qualification folders can also identify an older native.
+ *     For a qualified tuple.json only its own native ref is historical.
+ *     Its checked install reports may also contain the commit npm resolved.
  *
  * The expected tag comes from the same derivation the runtime install hints use
  * (src/uws-load-hint.js), so the guard and the messages it protects can never
@@ -63,7 +66,7 @@ import {
 	uwsRefFromSpec,
 	validateCompatibility
 } from './check-compatibility.js';
-import { validateInstallTuple } from './install-tuple.js';
+import { QUALIFIED_TUPLE_FILE, qualificationDir, validateInstallTuple } from './install-tuple.js';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -338,14 +341,14 @@ function isMarkdownNavigationTarget(text, ref) {
 }
 
 /** Tracked files only: generated output and installed dependencies are hands-off. */
-function trackedFiles() {
+function trackedFiles(base) {
 	// Tracked files PLUS untracked ones git would add, minus anything ignored. A
 	// new file is untracked right up until the commit that ships it, so scanning
 	// only the tracked set waves every new stale spec through on its way in - which
 	// is exactly how a synthetic tag in a new test file first reached this guard
 	// one commit too late.
 	return execFileSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], {
-		cwd: root,
+		cwd: base,
 		encoding: 'utf8'
 	})
 		.split('\0')
@@ -388,20 +391,43 @@ export function authenticatedReadmeSpan(text, rows, pkg) {
 	return { start: offset, end: offset + rendered.length };
 }
 
-function main() {
-	const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+/**
+ * A github: install records the native tag's resolved commit in nativeResolved.
+ * Limit the commit exception to that JSON value in the report. Other fields,
+ * including install output, still pass through the ordinary pin scan.
+ */
+function resolvedNativeSpan(text, nativeRef) {
+	const report = JSON.parse(text);
+	if (report.resolved?.['uWebSockets.js'] !== nativeRef.slice(1)) return null;
+	const resolved = report.nativeResolved;
+	if (typeof resolved !== 'string') return null;
+	const match = /^git\+ssh:\/\/git@github\.com\/uNetworking\/uWebSockets\.js\.git#([\da-f]{40})$/.exec(resolved);
+	if (!match) return null;
+	const token = JSON.stringify(resolved);
+	// Match whole JSON strings so a key-like fragment in a log message cannot
+	// become a field. In valid JSON only a property name is followed by ':'.
+	const fields = [...text.matchAll(/("(?:[^"\\]|\\.)*")(\s*:\s*)?/g)]
+		.filter(field => field[2] && JSON.parse(field[1]) === 'nativeResolved');
+	if (fields.length !== 1 || fields[0][1] !== '"nativeResolved"') return null;
+	const start = fields[0].index + fields[0][0].length;
+	if (!text.startsWith(token, start)) return null;
+	return { ref: match[1], start, end: start + token.length };
+}
+
+/**
+ * Scan one tree for install specs that name another ref than its pin.
+ *
+ * @param {string} [base] - the tree's root
+ * @param {(base: string) => string[]} [listFiles] - the repository-relative paths to scan
+ * @returns {{ pkg: any, pinned: string | null, files: number, total: number, allowed: number, stale: Array<{ rel: string, line: number, ref: string | null }>, lockfiles: Array<{ rel: string, line: number, ref: string | null }> }}
+ */
+export function scanTree(base = root, listFiles = trackedFiles) {
+	const pkg = JSON.parse(readFileSync(join(base, 'package.json'), 'utf8'));
 	const pinned = pinnedRef(pkg);
+	if (pinned === null) return { pkg, pinned, files: 0, total: 0, allowed: 0, stale: [], lockfiles: [] };
 
-	console.log(`check-uws-pin: ${pkg.name}@${pkg.version}`);
-	if (pinned === null) {
-		console.error(`\ncheck-uws-pin FAILED: package.json optionalDependencies names no pinned`);
-		console.error(`  uWebSockets.js ref. Pin it to a tag so every install site has one truth.`);
-		process.exit(1);
-	}
-	console.log(`  pin: ${pinned} (package.json optionalDependencies).`);
-
-	const files = trackedFiles().filter((rel) => !SKIP_FILES.has(rel));
-	const compatibilityRows = parseCompatibility(readFileSync(join(root, 'docs', 'compatibility.v1.csv'), 'utf8'));
+	const files = listFiles(base).filter((rel) => !SKIP_FILES.has(rel));
+	const compatibilityRows = parseCompatibility(readFileSync(join(base, 'docs', 'compatibility.v1.csv'), 'utf8'));
 	const authenticatedCompatibility = validateCompatibility(compatibilityRows, pkg).length === 0;
 	const historicalCompatibilityRefs = new Set(
 		compatibilityRows
@@ -413,24 +439,55 @@ function main() {
 	// adapter declared, which can trail the worktree pin. Those refs ride the
 	// tuple's own validation, like the published manifest rows.
 	let installTupleRecords = [];
+	// The qualified tuple and the reports of a release that declares its own
+	// tuple: the same kind of evidence, kept in that release's folder. They name
+	// the native spec that release was installed with, whatever the pin is now.
+	let qualifiedNativeRefs = new Map();
+	let gitReportRefs = new Map();
 	try {
-		const releases = publishedAdapterReleases(readFileSync(join(root, 'docs', 'release-manifest.md'), 'utf8'));
+		const releases = publishedAdapterReleases(readFileSync(join(base, 'docs', 'release-manifest.md'), 'utf8'));
+		const evidence = qualificationFiles(base);
 		const errors = validateInstallTuple(pkg, {
 			currentRow: undefined,
 			sveltekit: undefined,
 			siblingManifest: () => null,
 			releases,
-			...qualificationFiles(root),
+			...evidence,
 			today: new Date().toISOString().slice(0, 10)
 		});
-		if (errors.length === 0) installTupleRecords = pkg.installTuple.published;
+		if (errors.length === 0) {
+			const records = pkg.installTuple.published;
+			const recorded = new Set(records.map((record) => record.adapter));
+			const nativeRefs = new Map();
+			const gitReports = new Map();
+			function addReports(paths, native) {
+				const ref = uwsRefFromSpec(native);
+				if (!ref) return;
+				for (const path of paths) {
+					nativeRefs.set(path, ref);
+					if (native.startsWith('github:')) gitReports.set(path, ref);
+				}
+			}
+			for (const record of records) addReports(record.qualification.reports, record.native);
+			for (const version of evidence.qualifiedVersions()) {
+				if (recorded.has(version)) continue;
+				const path = qualificationDir(version) + '/' + QUALIFIED_TUPLE_FILE;
+				const text = evidence.readReport(path);
+				if (text === null) continue; // a withdrawn release has no tuple or reports
+				const native = JSON.parse(text).native;
+				const nativeRef = uwsRefFromSpec(native);
+				if (nativeRef) nativeRefs.set(path, nativeRef);
+				addReports(evidence.listReports(version), native);
+			}
+			// Publish the exceptions together, after every evidence file was read.
+			installTupleRecords = records;
+			qualifiedNativeRefs = nativeRefs;
+			gitReportRefs = gitReports;
+		}
 	} catch {
 		// check-compatibility reports a malformed tuple; this scanner grants it no exception.
 	}
 	const installTupleRefs = new Set(installTupleRecords.map((record) => uwsRefFromSpec(record.native)).filter(Boolean));
-	// A record's committed install reports quote what npm resolved, which for a
-	// github: spec is the tag's commit; they are evidence, not install guidance.
-	const installTupleReports = new Set(installTupleRecords.flatMap((record) => record.qualification.reports));
 	const historicalRefByAdapterVersion = new Map(
 		compatibilityRows
 			.filter((row) => row.provenance.startsWith('npm:'))
@@ -443,11 +500,11 @@ function main() {
 	// exception stopped covering the very span it was written for - reporting the
 	// stable row's own historical tag as a stale pin. Line NUMBERS are unaffected
 	// by the normalisation, so the reported location stays correct.
-	const readme = readFileSync(join(root, 'README.md'), 'utf8').replace(/\r\n/g, '\n');
+	const readme = readFileSync(join(base, 'README.md'), 'utf8').replace(/\r\n/g, '\n');
 	const readmeCompatibilitySpan = authenticatedCompatibility ? authenticatedReadmeSpan(readme, compatibilityRows, pkg) : null;
 	let authenticatedBinaryPackage = null;
 	try {
-		const accepted = JSON.parse(readFileSync(join(root, 'scripts', 'uws-accepted.json'), 'utf8'));
+		const accepted = JSON.parse(readFileSync(join(base, 'scripts', 'uws-accepted.json'), 'utf8'));
 		const acceptedSpec = accepted.package.endsWith('/')
 			? accepted.package + accepted.ref + '.tar.gz'
 			: accepted.package + '#' + accepted.ref;
@@ -465,10 +522,12 @@ function main() {
 	for (const rel of files) {
 		let text;
 		try {
-			text = readFileSync(join(root, rel), 'utf8').replace(/\r\n/g, '\n');
+			text = readFileSync(join(base, rel), 'utf8').replace(/\r\n/g, '\n');
 		} catch {
 			continue; // a tracked path missing from the working tree is not this guard's case
 		}
+		const gitReport = gitReportRefs.get(rel);
+		const resolved = gitReport ? resolvedNativeSpan(text, gitReport) : null;
 		const isLockfile = LOCKFILES.has(rel.split('/').pop());
 		for (const ref of scanTextWithOffsets(text, pinned)) {
 			total++;
@@ -480,7 +539,9 @@ function main() {
 			const generatedReadmeFact = rel === 'README.md' && readmeCompatibilitySpan !== null &&
 				ref.start >= readmeCompatibilitySpan.start && ref.end <= readmeCompatibilitySpan.end &&
 				(historicalCompatibilityRefs.has(ref.ref) || installTupleRefs.has(ref.ref));
-			const installTupleFact = (rel === 'package.json' && installTupleRefs.has(ref.ref)) || installTupleReports.has(rel);
+			const installTupleFact = (rel === 'package.json' && installTupleRefs.has(ref.ref)) ||
+				qualifiedNativeRefs.get(rel) === ref.ref ||
+				(resolved !== null && resolved.ref === ref.ref && ref.start >= resolved.start && ref.end <= resolved.end);
 			const authenticatedBinaryRecord = rel === 'scripts/uws-accepted.json' &&
 				authenticatedBinaryPackage !== null && ref.ref === null &&
 				text.includes('"package": "' + authenticatedBinaryPackage + '"');
@@ -501,9 +562,22 @@ function main() {
 			(isLockfile ? lockfiles : stale).push({ rel, ...ref });
 		}
 	}
+	return { pkg, pinned, files: files.length, total, allowed, stale, lockfiles };
+}
+
+function main() {
+	const { pkg, pinned, files, total, allowed, stale, lockfiles } = scanTree();
+
+	console.log(`check-uws-pin: ${pkg.name}@${pkg.version}`);
+	if (pinned === null) {
+		console.error(`\ncheck-uws-pin FAILED: package.json optionalDependencies names no pinned`);
+		console.error(`  uWebSockets.js ref. Pin it to a tag so every install site has one truth.`);
+		process.exit(1);
+	}
+	console.log(`  pin: ${pinned} (package.json optionalDependencies).`);
 
 	console.log(
-		`  ${files.length} tracked file(s) scanned, ${total} install-spec reference(s)` +
+		`  ${files} tracked file(s) scanned, ${total} install-spec reference(s)` +
 		`, ${stale.length} stale, ${allowed} authenticated exception(s).`
 	);
 

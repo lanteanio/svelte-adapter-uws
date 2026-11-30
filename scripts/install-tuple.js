@@ -46,9 +46,9 @@ export function qualificationDir(version) {
 }
 
 const TUPLE_KEYS = ['schemaVersion', 'siblings', 'requires', 'tested', 'published'];
-// Present only while a prerequisite is advertised narrower than the adapter declares it.
-const TUPLE_OPTIONAL_KEYS = ['narrowed'];
-const RECORD_KEYS = ['adapter', 'siblings', 'native', 'node', 'requires', 'tested', 'preflight', 'qualification'];
+// What a qualification folder's tuple file holds: the tuple in record form.
+const QUALIFIED_TUPLE_KEYS = ['adapter', 'siblings', 'native', 'node', 'requires', 'tested', 'preflight'];
+const RECORD_KEYS = [...QUALIFIED_TUPLE_KEYS, 'qualification'];
 const CALENDAR_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const PLATFORM_RE = /^(?:linux|darwin|win32)-(?:x64|arm64)$/;
 const REPORT_PATH_RE = /^docs\/qualification\/[a-z0-9.+-]+\/[a-z0-9.+-]+\.json$/;
@@ -61,21 +61,24 @@ const NPM_RANGE = { loose: true };
 const plain = (value) => Object.prototype.toString.call(value) === '[object Object]';
 const exact = (value) => typeof value === 'string' && valid(value) === value;
 const range = (value) => typeof value === 'string' && value.trim() === value && value !== '' && !/[\r\n]/.test(value) && validRange(value, NPM_RANGE) !== null;
-const oneLine = (value) => typeof value === 'string' && value.trim() === value && value !== '' && !/[\r\n]/.test(value);
+// One spelling per range: single spaces, `||` alternatives in a fixed order.
+const requirementRange = (value) => typeof value === 'string' && range(value.trim().replace(/\s+/g, ' '));
+const spelling = (value) => value.split('||').map((part) => part.trim().replace(/\s+/g, ' ')).sort().join(' || ');
+// What a member declares for a prerequisite: its peer range, or its Node engine.
+const declaration = (member, name) => (name === 'node' ? member.node : member.peerDependencies?.[name]);
 const train = (version) => major(version) + '.' + minor(version);
 const isPrerelease = (version) => prerelease(version) !== null;
 
-function exactKeys(value, keys, label, errors, optional = []) {
+function exactKeys(value, keys, label, errors) {
 	if (!plain(value)) {
 		errors.push(label + ' must be an object');
 		return false;
 	}
 	const actual = Object.keys(value);
 	const missing = keys.filter((key) => !actual.includes(key));
-	const extra = actual.filter((key) => !keys.includes(key) && !optional.includes(key));
+	const extra = actual.filter((key) => !keys.includes(key));
 	if (missing.length || extra.length) {
 		errors.push(label + ' must have exactly the keys ' + keys.join(', ') +
-			(optional.length ? ' (and optionally ' + optional.join(', ') + ')' : '') +
 			(missing.length ? '; missing ' + missing.join(', ') : '') +
 			(extra.length ? '; unexpected ' + extra.join(', ') : ''));
 		return false;
@@ -88,7 +91,7 @@ function exactKeys(value, keys, label, errors, optional = []) {
  * exact sibling versions in the adapter's train and stability class, the
  * prerequisite ranges, and the exact tested SvelteKit versions inside them.
  */
-function validateTupleBody(body, adapterVersion, label, errors) {
+function validateTupleBody(body, adapterVersion, label, errors, validRequirement = range) {
 	if (exactKeys(body.siblings, SIBLINGS, label + ' siblings', errors)) {
 		for (const name of SIBLINGS) {
 			const version = body.siblings[name];
@@ -105,7 +108,7 @@ function validateTupleBody(body, adapterVersion, label, errors) {
 	let requiresValid = exactKeys(body.requires, REQUIREMENTS, label + ' requires', errors);
 	if (requiresValid) {
 		for (const name of REQUIREMENTS) {
-			if (!range(body.requires[name])) {
+			if (!validRequirement(body.requires[name])) {
 				errors.push(label + ' requires ' + name + ': not a valid range');
 				requiresValid = false;
 			}
@@ -127,38 +130,36 @@ function validateTupleBody(body, adapterVersion, label, errors) {
 }
 
 /**
- * `requires` advertises what the adapter itself declares - its peer ranges and
- * its Node engine - unless `installTuple.narrowed` records, per prerequisite,
- * why the tuple accepts less (another package it names declares a smaller
- * range). A narrower range without a reason under-states what the release
- * supports. A reason on a range that is not narrower is refused as well, so
- * one left behind cannot excuse a later narrowing.
+ * `requires` is the adapter's own declaration of each prerequisite - its peer
+ * range, or its Node engine - spelled as the adapter spells it (spacing and
+ * the order of `||` alternatives aside). The tuple states the release's own
+ * facts, so it advertises exactly what the release accepts: never less, never
+ * more, and nothing at all where the adapter's own declaration is missing or
+ * not a valid range.
  */
-function narrowedRequirementErrors(pkg, label, requiresValid) {
+function ownRequirementErrors(pkg, label, requiresValid) {
 	const errors = [];
-	const tuple = pkg.installTuple;
-	const recorded = tuple.narrowed;
-	if (recorded !== undefined) {
-		const names = plain(recorded) ? Object.keys(recorded) : [];
-		if (names.length === 0 || !names.every((name) => REQUIREMENTS.includes(name) && oneLine(recorded[name])))
-			errors.push('installTuple narrowed must map one or more of ' + REQUIREMENTS.join(', ') + ' to a one-line reason');
-	}
-	if (!requiresValid) return errors;
-	const own = adapterMember(pkg);
-	const declared = { ...own.peerDependencies, node: own.node };
+	const adapter = adapterMember(pkg);
 	for (const name of REQUIREMENTS) {
-		const advertised = tuple.requires[name];
-		const known = range(declared[name]);
-		const narrower = known && subset(advertised, declared[name], NPM_RANGE) && !subset(declared[name], advertised, NPM_RANGE);
-		const reasoned = plain(recorded) && Object.hasOwn(recorded, name);
-		if (narrower && !reasoned)
-			errors.push(label + ': requires ' + name + ' ' + advertised + ' is narrower than ' + ADAPTER + ' declares (' + declared[name] +
-				'); widen it, or record why under installTuple.narrowed');
-		if (!narrower && reasoned)
-			errors.push(label + ': narrowed records a reason for ' + name + ', but requires ' + advertised + ' is not narrower than ' + ADAPTER + ' declares' +
-				(known ? ' (' + declared[name] + ')' : '') + '; remove it');
+		const own = declaration(adapter, name);
+		if (!requirementRange(own)) {
+			errors.push(label + ': ' + ADAPTER + ' declares no valid range for ' + name + ' (its ' + (name === 'node' ? 'engines.node' : 'peer range') + ' is ' +
+				(own === undefined ? 'missing' : JSON.stringify(own)) + '), so requires ' + name + ' has nothing to match');
+			continue;
+		}
+		if (!requiresValid) continue;
+		const advertised = pkg.installTuple.requires[name];
+		if (spelling(advertised) !== spelling(own))
+			errors.push(label + ': requires ' + name + ' ' + advertised + ' is not what ' + ADAPTER + ' declares (' + own + '); spell it as the adapter declares it');
 	}
 	return errors;
+}
+
+/** Whether the adapter's own declarations and the tuple's requires are all valid ranges, so the peer graph can be compared. */
+function graphComparable(pkg) {
+	const adapter = adapterMember(pkg);
+	return plain(pkg.installTuple?.requires) &&
+		REQUIREMENTS.every((name) => requirementRange(pkg.installTuple.requires[name]) && requirementRange(declaration(adapter, name)));
 }
 
 /**
@@ -192,9 +193,14 @@ export function tupleGraphErrors(members, requires, label) {
 	const declared = new Map();
 	for (const member of members) {
 		const entries = [...Object.entries(member.peerDependencies ?? {})];
-		if (typeof member.node === 'string') entries.push(['node', member.node]);
+		if (member.node !== undefined) entries.push(['node', member.node]);
 		for (const [peer, wanted] of entries) {
 			if (byName.has(peer)) continue;
+			// A range npm cannot read is refused here rather than thrown on below.
+			if (typeof wanted !== 'string' || validRange(wanted, NPM_RANGE) === null) {
+				errors.push(label + ': ' + member.name + '@' + member.version + ' declares ' + peer + ' ' + JSON.stringify(wanted) + ', which is not a valid range');
+				continue;
+			}
 			if (!declared.has(peer)) declared.set(peer, []);
 			declared.get(peer).push({ member, wanted });
 		}
@@ -211,8 +217,12 @@ export function tupleGraphErrors(members, requires, label) {
 	// The advertised prerequisites: each must be something a member declares,
 	// and inside every member's declaration of it.
 	for (const name of REQUIREMENTS) {
-		const wanted = requires[name];
+		const wanted = requires?.[name];
 		const claims = declared.get(name) ?? [];
+		if (!requirementRange(wanted)) {
+			errors.push(label + ': requires ' + name + ' ' + JSON.stringify(wanted) + ' is not a valid range');
+			continue;
+		}
 		if (claims.length === 0) {
 			errors.push(label + ': requires ' + name + ' names a prerequisite no member declares');
 			continue;
@@ -265,18 +275,18 @@ export function siblingMember(manifest) {
 export function validateInstallTuple(pkg, context) {
 	const errors = [];
 	const tuple = pkg.installTuple;
-	if (!exactKeys(tuple, TUPLE_KEYS, 'installTuple', errors, TUPLE_OPTIONAL_KEYS)) return errors;
+	if (!exactKeys(tuple, TUPLE_KEYS, 'installTuple', errors)) return errors;
 	if (tuple.schemaVersion !== 1) errors.push('installTuple: unsupported schemaVersion');
 	const label = 'installTuple ' + ADAPTER + '@' + pkg.version;
-	const requiresValid = validateTupleBody(tuple, pkg.version, label, errors);
-	errors.push(...narrowedRequirementErrors(pkg, label, requiresValid));
+	const requiresValid = validateTupleBody(tuple, pkg.version, label, errors, requirementRange);
+	errors.push(...ownRequirementErrors(pkg, label, requiresValid));
 	const row = context.currentRow;
 	if (row) {
 		for (const [field, name] of [['realtime_version', 'svelte-realtime'], ['extensions_version', 'svelte-adapter-uws-extensions']]) {
 			if (row[field] && tuple.siblings?.[name] !== row[field])
 				errors.push(label + ' ' + name + ': ' + tuple.siblings?.[name] + ' disagrees with the current train row ' + row[field]);
 		}
-		if (row.node && tuple.requires?.node && !subset(tuple.requires.node, row.node, NPM_RANGE))
+		if (requiresValid && row.node && !subset(tuple.requires.node, row.node, NPM_RANGE))
 			errors.push(label + ': requires node is wider than the train row ' + row.node);
 	}
 	if (context.sveltekit && Array.isArray(tuple.tested?.['@sveltejs/kit'])) {
@@ -291,7 +301,9 @@ export function validateInstallTuple(pkg, context) {
 				errors.push(label + ': tested @sveltejs/kit omits ' + version + ', which requires accepts and the release gate builds against');
 		}
 	}
-	if (requiresValid && plain(tuple.siblings)) {
+	// A prerequisite the adapter declares no valid range for is refused above;
+	// the graph has nothing to compare it with.
+	if (requiresValid && graphComparable(pkg) && plain(tuple.siblings)) {
 		const members = [adapterMember(pkg)];
 		const pending = [];
 		for (const name of SIBLINGS) {
@@ -343,9 +355,17 @@ function coverageErrors(covered, tested, label) {
 	return errors;
 }
 
+// The same value with every object's keys in one order; arrays keep theirs.
+function keySorted(value) {
+	if (Array.isArray(value)) return value.map(keySorted);
+	if (!plain(value)) return value;
+	return Object.fromEntries(Object.keys(value).sort().map((key) => [key, keySorted(value[key])]));
+}
+
+// Key order is not part of a tuple: the registry returns a manifest's keys in
+// another order than package.json holds them.
 function sameTuple(a, b) {
-	const keys = ['adapter', 'siblings', 'native', 'node', 'requires', 'tested', 'preflight'];
-	return JSON.stringify(keys.map((key) => a?.[key])) === JSON.stringify(keys.map((key) => b?.[key]));
+	return QUALIFIED_TUPLE_KEYS.every((key) => JSON.stringify(keySorted(a?.[key])) === JSON.stringify(keySorted(b?.[key])));
 }
 
 /**
@@ -372,6 +392,16 @@ function qualificationFolderErrors(pkg, context) {
 	for (const version of folders) {
 		if (recorded.has(version)) continue;
 		const label = 'docs/qualification/' + version;
+		// A folder is the evidence of one release: a published one the release
+		// manifest lists, or this release's own, which must match it exactly.
+		if (!exact(version)) {
+			errors.push(label + ': not an exact ' + ADAPTER + ' version');
+			continue;
+		}
+		if (!context.releases.has(version) && version !== pkg.version) {
+			errors.push(label + ': ' + ADAPTER + '@' + version + ' is neither a published release in docs/release-manifest.md nor this release');
+			continue;
+		}
 		const withdrawnText = context.readReport(label + '/' + WITHDRAWN_FILE);
 		if (withdrawnText !== null) {
 			errors.push(...withdrawnErrors(withdrawnText, version, label, pkg, context));
@@ -384,6 +414,11 @@ function qualificationFolderErrors(pkg, context) {
 			errors.push(label + ': ' + QUALIFIED_TUPLE_FILE + ' must name the qualified tuple of ' + ADAPTER + '@' + version);
 			continue;
 		}
+		const path = label + '/' + QUALIFIED_TUPLE_FILE;
+		if (!exactKeys(qualified, QUALIFIED_TUPLE_KEYS, path, errors)) continue;
+		const before = errors.length;
+		validateQualifiedTuple(qualified, path, errors);
+		if (errors.length !== before) continue;
 		if (version === pkg.version && !sameTuple(qualified, ownTupleRecord(pkg))) errors.push(label + ': ' + QUALIFIED_TUPLE_FILE + ' is not this release\'s tuple');
 		const covered = new Map();
 		for (const path of context.listReports ? context.listReports(version) : []) {
@@ -415,6 +450,14 @@ function withdrawnErrors(text, version, label, pkg, context) {
 	return errors;
 }
 
+function validateQualifiedTuple(record, where, errors) {
+	validateTupleBody(record, record.adapter, where, errors);
+	if (typeof record.native !== 'string' || !/^(?:github:uNetworking\/uWebSockets\.js#v\d+\.\d+\.\d+|https:\/\/github\.com\/uNetworking\/uWebSockets\.js\/archive\/refs\/tags\/v\d+\.\d+\.\d+\.tar\.gz)$/.test(record.native))
+		errors.push(where + ': native must be the exact tagged uWebSockets.js spec that adapter declares');
+	if (!range(record.node)) errors.push(where + ': node must be the adapter engines range');
+	if (record.preflight !== null && record.preflight !== PREFLIGHT_BIN) errors.push(where + ': preflight must be null or ' + PREFLIGHT_BIN);
+}
+
 function validatePublishedRecord(record, index, seen, context) {
 	const errors = [];
 	const label = 'installTuple.published[' + index + ']';
@@ -428,11 +471,7 @@ function validatePublishedRecord(record, index, seen, context) {
 	seen.add(record.adapter);
 	const published = context.releases.get(record.adapter);
 	if (!published) errors.push(where + ': has no published release identity');
-	validateTupleBody(record, record.adapter, where, errors);
-	if (typeof record.native !== 'string' || !/^(?:github:uNetworking\/uWebSockets\.js#v\d+\.\d+\.\d+|https:\/\/github\.com\/uNetworking\/uWebSockets\.js\/archive\/refs\/tags\/v\d+\.\d+\.\d+\.tar\.gz)$/.test(record.native))
-		errors.push(where + ': native must be the exact tagged uWebSockets.js spec that adapter declares');
-	if (!range(record.node)) errors.push(where + ': node must be the adapter engines range');
-	if (record.preflight !== null && record.preflight !== PREFLIGHT_BIN) errors.push(where + ': preflight must be null or ' + PREFLIGHT_BIN);
+	validateQualifiedTuple(record, where, errors);
 	const q = record.qualification;
 	if (!exactKeys(q, ['verifiedAt', 'reports'], where + ' qualification', errors)) return errors;
 	if (!CALENDAR_DATE_RE.test(q.verifiedAt) || Number.isNaN(Date.parse(q.verifiedAt + 'T00:00:00Z'))) {
@@ -697,13 +736,19 @@ export function validateInstallTupleAgainstRegistry(pkg, packuments, readReport,
 		else if (!deprecation(manifest)) errors.push(where + ' is not deprecated on the registry, so a dist-tag can still resolve it');
 	}
 	const tuple = pkg.installTuple;
+	const label = 'installTuple ' + ADAPTER + '@' + pkg.version;
 	const members = [adapterMember(pkg)];
 	for (const name of SIBLINGS) {
-		const manifest = packuments[name]?.versions?.[tuple.siblings[name]];
+		const manifest = packuments[name]?.versions?.[tuple?.siblings?.[name]];
 		if (manifest) members.push(siblingMember(manifest));
-		else pending.push(name + '@' + tuple.siblings[name]);
+		else pending.push(name + '@' + tuple?.siblings?.[name]);
 	}
-	if (pending.length === 0) errors.push(...tupleGraphErrors(members, tuple.requires, 'installTuple ' + ADAPTER + '@' + pkg.version));
+	// Fail closed, as the offline check does: without valid ranges of its own
+	// there is no graph to close, and the refusal says why instead of throwing.
+	const currentRequiresValid = REQUIREMENTS.every((name) => requirementRange(tuple?.requires?.[name]));
+	errors.push(...ownRequirementErrors(pkg, label, currentRequiresValid));
+	if (!currentRequiresValid) errors.push(label + ': requires and the adapter\'s own declarations must all be valid ranges before the registry graph can be checked');
+	else if (graphComparable(pkg) && pending.length === 0) errors.push(...tupleGraphErrors(members, tuple.requires, label));
 	for (const [version, paths] of Object.entries(ownReports)) {
 		const where = 'docs/qualification/' + version;
 		const qualifiedText = readReport(where + '/' + QUALIFIED_TUPLE_FILE);

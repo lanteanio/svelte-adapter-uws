@@ -1,8 +1,10 @@
 import { describe, it, expect } from 'vitest';
-import { readFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { uwsInstallSpec, uwsLoadErrorMessage, readAdapterPackageJson } from '../src/uws-load-hint.js';
-import { pinnedRef, scanText } from '../scripts/check-uws-pin.js';
+import { pinnedRef, scanText, scanTree } from '../scripts/check-uws-pin.js';
 
 const githubSpec = (ref) => 'github:uNetworking/' + 'uWebSockets.js#' + ref;
 const archiveSpec = (ref) => 'https://github.com/uNetworking/uWebSockets.js/archive/refs/tags/' + ref + '.tar.gz';
@@ -181,4 +183,103 @@ describe('check-uws-pin', () => {
 		expect(pinnedRef(undefined)).toBe(null);
 		expect(pinnedRef({ optionalDependencies: { 'uWebSockets.js': 'uNetworking/uWebSockets.' + 'js' } })).toBe(null);
 	});
+});
+
+describe('check-uws-pin over a tree', () => {
+	const repo = fileURLToPath(new URL('..', import.meta.url));
+	const install = (ref) => 'npm install svelte-adapter-uws ' + archiveSpec(ref) + '\n';
+	const evidence = 'docs/qualification/0.6.0-next.97/';
+
+	// The files the scan reads, copied beside a README of its own, with the
+	// native pin at `ref` in the manifest and the current compatibility row.
+	const scanCopy = (ref, extra = {}) => {
+		const base = mkdtempSync(join(tmpdir(), 'uws-pin-tree-'));
+		try {
+			const pkg = readAdapterPackageJson();
+			const pinned = pkg.optionalDependencies['uWebSockets.js'];
+			pkg.optionalDependencies['uWebSockets.js'] = archiveSpec(ref);
+			mkdirSync(join(base, 'docs'));
+			cpSync(join(repo, 'docs', 'qualification'), join(base, 'docs', 'qualification'), { recursive: true });
+			cpSync(join(repo, 'docs', 'release-manifest.md'), join(base, 'docs', 'release-manifest.md'));
+			const rows = readFileSync(join(repo, 'docs', 'compatibility.v1.csv'), 'utf8').split(/\r?\n/);
+			const current = rows.findIndex((row) => row.split(',')[2] === 'true');
+			writeFileSync(join(base, 'docs', 'compatibility.v1.csv'), rows.map((row, index) => (index === current ? row.replace(pinned, archiveSpec(ref)) : row)).join('\n'));
+			writeFileSync(join(base, 'package.json'), JSON.stringify(pkg, null, '\t') + '\n');
+			const files = { 'README.md': install('v20.69.0'), ...extra };
+			for (const [rel, text] of Object.entries(files)) {
+				mkdirSync(dirname(join(base, rel)), { recursive: true });
+				writeFileSync(join(base, rel), text);
+			}
+			const listed = ['package.json', 'docs/compatibility.v1.csv', 'docs/release-manifest.md', ...Object.keys(files),
+				...readdirSync(join(base, 'docs', 'qualification'), { recursive: true }).map((rel) => 'docs/qualification/' + String(rel).split(sep).join('/')).filter((rel) => rel.endsWith('.json'))];
+			const result = scanTree(base, () => [...new Set(listed)]);
+			return { pinned: result.pinned, listed, stale: result.stale.map((entry) => entry.rel + ':' + entry.ref).sort() };
+		} finally {
+			if (dirname(base) !== tmpdir()) throw new Error('Unexpected fixture directory');
+			rmSync(base, { recursive: true, force: true });
+		}
+	};
+
+	it('accepts the committed install evidence at the pin, which takes the folders the tuple check reads', () => {
+		const { pinned, listed, stale } = scanCopy('v20.69.0');
+		expect(pinned).toBe('v20.69.0');
+		// The published records' reports quote the commit npm resolved, not the tag.
+		expect(listed).toContain('docs/qualification/0.5.12/linux-x64-kit2.70.2.json');
+		expect(listed).toContain(evidence + 'tuple.json');
+		expect(stale).toEqual([]);
+	});
+
+	it('keeps a qualified release\'s tuple and reports out of a pin move, and nothing beside them', () => {
+		const moved = 'v20.' + '70.0';
+		const { pinned, stale } = scanCopy(moved, { [evidence + 'notes.md']: install('v20.69.0') });
+		expect(pinned).toBe(moved);
+		// The live install line and a file that is no evidence still name the old tag.
+		expect(stale).toEqual(['README.md:v20.69.0', evidence + 'notes.md:v20.69.0']);
+	});
+
+	it('refuses stale refs in an unlisted qualification folder or an unexpected tuple field', () => {
+		const staleRef = 'v20.' + '60.0';
+		const tuplePath = evidence + 'tuple.json';
+		const qualified = JSON.parse(readFileSync(join(repo, tuplePath), 'utf8'));
+		for (const [path, tuple] of [
+			['docs/qualification/9.9.9/tuple.json', { ...qualified, adapter: '9.9.9', native: archiveSpec(staleRef) }],
+			[tuplePath, { ...qualified, extra: install(staleRef) }]
+		]) {
+			const { stale } = scanCopy('v20.69.0', { [path]: JSON.stringify(tuple) });
+			expect(stale).toContain(path + ':' + staleRef);
+		}
+	});
+	it('only exempts the ref of the parsed native field in a qualified tuple', () => {
+		const path = evidence + 'tuple.json';
+		const qualified = readFileSync(join(repo, path), 'utf8');
+		const old = 'v20.' + '60.0';
+		const duplicate = qualified.replace('{', '{"native":' + JSON.stringify(archiveSpec(old)) + ',');
+		const { stale } = scanCopy('v20.69.0', { [path]: duplicate });
+		expect(stale).toEqual([path + ':' + old]);
+	});
+
+	it('refuses unrelated native refs in both kinds of qualification report', () => {
+		const old = 'v20.' + '60.0';
+		for (const path of [evidence + 'linux-x64-kit2.70.2.json', 'docs/qualification/0.5.12/linux-x64-kit2.70.2.json']) {
+			const report = JSON.parse(readFileSync(join(repo, path), 'utf8'));
+			report.note = install(old);
+			const { stale } = scanCopy('v20.69.0', { [path]: JSON.stringify(report) });
+			expect(stale).toEqual([path + ':' + old]);
+		}
+	});
+
+	it('binds a resolved commit to its unique nativeResolved field', () => {
+		const path = 'docs/qualification/0.5.12/linux-x64-kit2.70.2.json';
+		const report = JSON.parse(readFileSync(join(repo, path), 'utf8'));
+		const quoted = JSON.stringify(report.nativeResolved);
+		const ref = report.nativeResolved.split('#')[1];
+		const encoded = quoted.replace('uWebSockets', 'uWebSock\\u0065ts');
+		const elsewhere = JSON.stringify({ ...report, note: report.nativeResolved }, null, '\t')
+			.replace('"nativeResolved": ' + quoted, '"nativeResolved": ' + encoded);
+		const duplicateKey = JSON.stringify(report, null, '\t').replace('{', '{"nativeResolv\\u0065d":null,');
+		for (const text of [elsewhere, duplicateKey]) {
+			expect(scanCopy('v20.69.0', { [path]: text }).stale).toEqual([path + ':' + ref]);
+		}
+	});
+
 });
