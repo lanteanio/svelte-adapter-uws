@@ -92,6 +92,7 @@ command; if you change them, the changed command is the profile identity.
 | Smooth ingest record decision | `node bench/36-smooth-ingest-record-ab.mjs` | JS | Median ns/command and encoded bytes for current objects, a fixed accessor, and flat integers through the current codec; the printed 70% gap-closure decision applies only to the synthetic command corpus. |
 | Upgrade admission overhead | `node bench/admission-upgrade-overhead.mjs` | native | live upgrade/open/close rates for accept paths; `CYCLES` and `LANES` alter the profile. |
 | Wire encode crossover | `node bench/encode-crossover.mjs` | JS | CPU ratios and frame sizes by subscriber count; synthetic stable dictionary state. |
+| Duplex request body | `node bench/streamed-request-body.mjs` | Native | Median milliseconds for a 64 KiB upload echoed in two chunks over one keep-alive connection. The second chunk is sent after the first response bytes arrive. |
 | Fatal-guard success path | `node bench/micro-assert-fatal-hotpath.mjs` | JS | alternating median/stddev and slowdown; success branch only. |
 | Subscribe-batch landing policy | `node bench/micro-batch-landing-policy-ab.mjs` | JS | ns/frame for inline versus routed checks; armed/no-denial path only. |
 | CRDT apply/diff/compaction | `node bench/micro-crdt-apply.mjs` | JS | ns/op, bytes, and gates; synthetic Yjs corpus. |
