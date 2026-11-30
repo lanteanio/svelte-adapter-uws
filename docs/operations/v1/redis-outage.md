@@ -82,10 +82,12 @@ coverage remains unknown.
 
 The 0.6 bus trusts each service credential allowed to publish to its Redis
 transport. A well-formed `degraded` or `recovered` notice delivered on the
-system topic (default `__realtime`) carries that authority. Extensions checks
-the event and its payload before local delivery. The realtime client consumes
-the notice from its established WebSocket. The envelope's instance ID handles
-echo suppression. The protocol provides no per-message signature.
+system topic carries that authority. Extensions checks the event and its payload
+before local delivery. The stock realtime client listens on `__realtime` over
+its established WebSocket. The sharded bus uses this topic. If a classic bus
+sets a custom `systemChannel`, the application must subscribe to that topic.
+The envelope's instance ID handles echo suppression. The protocol provides
+no per-message signature.
 
 Give bus instances a private Redis channel and dedicated credentials. For
 classic Pub/Sub, configure `channel` (default `uws:pubsub`). For sharded
