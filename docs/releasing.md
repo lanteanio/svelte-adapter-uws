@@ -235,6 +235,8 @@ Prerelease versions come from `dev` and use the `next` channel.
 
 For a coordinated ecosystem prerelease, publish immutable versions in dependency
 order: adapter, extensions, then realtime. Keep the prior `next` map recorded.
+Once both siblings publish, record their exact registry Git heads on dev and run
+the registry check in [Publishing a tuple](#publishing-a-tuple).
 Do not move any package's `next` pointer until all candidate versions exist and
 the exact-version consumer passes.
 
@@ -444,7 +446,10 @@ wire-protocol revision (parsed from `protocol.schema.json`, never duplicated
 by hand), the procedure anchors into this document, and the exact SvelteKit
 versions the release gate builds against (the root lockfile and the kit3
 fixture pin). A new train row is filled in when the cross-repo gate's pins
-move.
+move. On a coordinated prerelease, the frozen row can name qualification commits
+that predate the siblings' final adapter pins. After both siblings publish,
+record their published Git heads on the dev branch as described in
+[Publishing a tuple](#publishing-a-tuple), before verifying or moving the channel.
 
 The `realtime_adapter_floor` and `extensions_adapter_floor` columns record the
 lowest exact `svelte-adapter-uws` release each sibling train accepts: the
@@ -585,13 +590,23 @@ tarball is published:
    `docs/qualification/<version>/` (their `tuple.json` files are identical,
    so keep one), holding `tuple.json`, the linux-x64 reports and the
    win32-x64 reports.
-5. In that checkout, run `node scripts/check-compatibility.js --registry`. It
+5. On the dev branch, read the full Git head of each **exact** published
+   sibling version from the current row in `docs/compatibility.v1.csv` with
+   `npm view svelte-realtime@<realtime_version> gitHead` and
+   `npm view svelte-adapter-uws-extensions@<extensions_version> gitHead`.
+   If either head is missing, wait for the corresponding published metadata.
+   Set the row's `realtime_head` and `extensions_head` to those values, update
+   `REALTIME_REF` and `EXTENSIONS_REF` in
+   `.github/workflows/cross-repo-heads.yml`, and update the matching literals
+   in `test/compatibility-contract.test.js`. Commit any changes together on
+   dev. The release tag and published tarball keep their frozen contents.
+6. In that checkout, run `node scripts/check-compatibility.js --registry`. It
    holds the combined folder to the tuple and artifacts the registry serves,
    and every `withdrawn.json` to a version that exists and is deprecated, so
    a bad folder from this or an earlier release stops the tag move.
-6. Move the channel tag only after step 5 passed:
+7. Move the channel tag only after step 6 passed:
    `npm dist-tag add svelte-adapter-uws@<version> <channel>`.
-7. Commit the folder in the next dev commit. Once the release manifest lists
+8. Commit the folder in the next dev commit. Once the release manifest lists
    a published version that declares `installTuple` and the checkout's
    version has moved past it, `node scripts/check-compatibility.js` requires
    that folder: a `tuple.json` for the version and passing reports for both
