@@ -62,6 +62,13 @@ describe('the close contract values', () => {
 		expect(connection.mayHoldAfterClose({ code: 1006, leave: true })).toBe(false);
 	});
 
+	it('holds a 1013 only for a server-marked recovery without leave intent', () => {
+		expect(connection.mayHoldAfterClose({ code: 1013, recovery: true })).toBe(true);
+		expect(connection.mayHoldAfterClose({ code: 1013, recovery: true, leave: true })).toBe(false);
+		expect(connection.mayHoldAfterClose({ code: 1013, recovery: false })).toBe(false);
+		expect(connection.mayHoldAfterClose({ code: 4403, recovery: true })).toBe(false);
+	});
+
 	it('ends the state for a context that carries no code, or no context at all', () => {
 		for (const close of [undefined, null, {}, { leave: false }, 1006, '1006', [1006]]) {
 			expect(connection.mayHoldAfterClose(/** @type {any} */ (close)), JSON.stringify(close) ?? String(close)).toBe(false);

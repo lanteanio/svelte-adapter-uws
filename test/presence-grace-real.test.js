@@ -15,6 +15,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { hasUWS, startRealRuntime, connectRealClient } from './helpers/real-runtime.js';
 import { bootViteDev } from './helpers/vite-dev.js';
 import * as client from '../src/client.js';
+import { variantOut } from './fixture/variants.js';
 import * as fixtureHandler from './fixture/src/hooks.ws.presence-grace.js';
 
 const GRACE_MS = fixtureHandler.GRACE_MS;
@@ -25,8 +26,7 @@ const surfaces = [
 		name: 'built runtime',
 		enabled: hasUWS,
 		async start() {
-			const server = await startRealRuntime({ variant: 'presencegrace' });
-			return { wsUrl: server.wsUrl, stop: () => server.stop() };
+			return startRealRuntime({ variant: 'presencegrace' });
 		}
 	},
 	{
@@ -73,9 +73,10 @@ for (const surface of surfaces) {
 			for (const c of connections.splice(0)) { try { c.close(); } catch { /* closed */ } }
 		});
 
-		async function peer(token, topics) {
+		async function peer(token, topics, caps = null) {
 			const p = await connectRealClient(server.wsUrl + '?token=' + token);
 			peers.push(p);
+			if (caps) p.send({ type: 'hello', caps });
 			for (const topic of topics) {
 				p.send({ type: 'subscribe', topic, ref: topic });
 				expect(await p.waitFor((f) => f?.type === 'subscribed' && f.topic === topic, 3000), token + ' subscribed ' + topic).not.toBeNull();
@@ -149,6 +150,74 @@ for (const surface of surfaces) {
 			const snapshot = await newcomer.waitFor(f => f?.topic === tap && f.event === 'state');
 			expect(snapshot?.parsed.data).toEqual({ 'release-observer': { id: 'release-observer' }, 'snapshot-observer': { id: 'snapshot-observer' } });
 		}, 30_000);
+
+		it('ignores recovery text on deliberate application and peer closes', async () => {
+			const watcher = await peer('watcher-1013', ['room', 'audit']);
+			for (const token of ['peer-1013', 'app-1013']) {
+				const member = await peer(token, ['room']);
+				await expect.poll(() => joinsOf(watcher, token)).toBe(1);
+				if (token === 'peer-1013') member.ws.close(1013, 'Resync required');
+				else member.send({ type: 'kick', code: 1013, reason: 'Resume incomplete' });
+				// uWS reports a peer-initiated 1013 as an abnormal close. Vite's
+				// ws transport reports the wire code. Neither carries server intent.
+				const code = token === 'peer-1013' && surface.name !== 'vite dev' ? 1006 : 1013;
+				expect((await audit(watcher, token))?.parsed.data).toMatchObject({ code, recovery: false });
+				if (code === 1013) {
+					await expect.poll(() => leavesOf(watcher, token), { timeout: GRACE_MS / 2 }).toBe(1);
+				} else {
+					await peer(token, ['room']);
+					expect(joinsOf(watcher, token)).toBe(1);
+					expect(leavesOf(watcher, token)).toBe(0);
+				}
+			}
+		});
+
+		if (surface.name === 'built runtime') {
+			it.each(['resume', 'resync'])('holds the member across a native %s recovery close', async (kind) => {
+				const token = 'member-' + kind;
+				const watcher = await peer('watcher-' + kind, ['room', 'audit']);
+				await peer(token, ['room'], ['relay.resync:1']);
+				await expect.poll(() => joinsOf(watcher, token)).toBe(1);
+				const built = new URL('./fixture/' + variantOut('presencegrace') + '/handler/', import.meta.url);
+				const { wsConnections } = await import(new URL('state.js', built).href);
+				const target = [...wsConnections].find(ws => ws.getUserData().token === token);
+				expect(target).toBeDefined();
+				const topic = kind === 'resume' ? 'grace-flush' : 'room';
+				const frame = JSON.stringify({ topic, event: 'tick', data: null, seq: 1 });
+				const publish = () => server.handler.relayPublish(topic, frame, false, 1);
+				// Refuse just the named data/control frame on this live socket.
+				// Both recovery decisions and the close callback run in the built handler.
+				const send = target.send;
+				const refused = [];
+				target.send = function (payload, ...args) {
+					const env = typeof payload === 'string' ? JSON.parse(payload) : null;
+					if (env?.topic === '__replay:' + topic || (kind === 'resume' && env?.topic === topic && env.event === 'tick')) {
+						refused.push(env.event);
+						return 2;
+					}
+					return send.call(this, payload, ...args);
+				};
+				if (kind === 'resume') {
+					const { beginResumeCapture, flushResumeTopic } = await import(new URL('resume-buffer.js', built).href);
+					const capture = beginResumeCapture([topic], target);
+					publish();
+					expect(flushResumeTopic(capture, topic, 0)).toBe(true);
+					expect(refused).toEqual(['tick', 'truncated']);
+				} else {
+					publish();
+					const outcomes = server.handler.signalRelayGaps([{ topic, origin: 1, from: 2, to: 2, count: 1 }]);
+					expect(outcomes.get(topic)).toMatchObject({ closed: 1, signalled: 0 });
+					expect(refused).toEqual(['gap']);
+				}
+				expect((await audit(watcher, token))?.parsed.data).toMatchObject({ code: 1013, recovery: true });
+				const back = await peer(token, ['room']);
+				await pause(GRACE_MS + 100);
+				expect(joinsOf(watcher, token)).toBe(1);
+				expect(leavesOf(watcher, token)).toBe(0);
+				back.ws.close(4410);
+				await expect.poll(() => leavesOf(watcher, token), { timeout: GRACE_MS / 2 }).toBe(1);
+			});
+		}
 
 		it('sends the leave once the window runs out without a reconnect', async () => {
 			const watcher = await peer('watcher-c', ['room']);

@@ -184,6 +184,7 @@ export function createDeliveryAuthorization(surface = {}) {
 	let policySocket = null;
 	let queued = null;
 	let endings = 0;
+	let recoverySocket = null;
 	let endWaiters = [];
 
 	function enter() {
@@ -419,7 +420,7 @@ export function createDeliveryAuthorization(surface = {}) {
 		const ending = backlog.ending;
 		release(backlog);
 		if (ending !== null) {
-			try { ws.end(ending.code, ending.reason); } catch {}
+			try { dispatchEnd(ws, ending.code, ending.reason, ending.recovery); } catch {}
 		} else if (onIdle !== null) {
 			// The surface's own flush reports its failures; none may escape into
 			// the transport callback that drained this socket.
@@ -559,19 +560,40 @@ export function createDeliveryAuthorization(surface = {}) {
 		return accepted;
 	}
 
-	function endNow(ws, code, reason) {
+	function dispatchEnd(ws, code, reason, recovery) {
+		if (!recovery) return ws.end(code, reason);
+		// uWS calls close synchronously inside end(). Scope this fact to the
+		// actual native dispatch. A queued end can lose to a peer or policy.
+		const previous = recoverySocket;
+		recoverySocket = ws;
+		try { return ws.end(code, reason); }
+		finally { recoverySocket = previous; }
+	}
+
+	function endNow(ws, code, reason, recovery) {
 		const backlog = backlogs.get(ws);
-		if (backlog === undefined) return ws.end(code, reason);
+		if (backlog === undefined) return dispatchEnd(ws, code, reason, recovery);
 		if (backlog.closed || backlog.ending !== null) return;
-		backlog.ending = { code, reason };
+		backlog.ending = { code, reason, recovery };
 		endings++;
 		backlog.endTimer = setTimer(() => {
 			backlog.endTimer = null;
 			const ending = backlog.ending;
 			forget(ws, backlog);
 			release(backlog);
-			try { ws.end(ending.code, ending.reason); } catch {}
+			try { dispatchEnd(ws, ending.code, ending.reason, ending.recovery); } catch {}
 		}, timeoutMs);
+	}
+
+	function endConnection(ws, code, reason, recovery) {
+		if (authorize === null || released.has(ws)) return dispatchEnd(ws, code, reason, recovery);
+		if (inPolicy > 0) {
+			defer(() => endNow(ws, code, reason, recovery));
+			return;
+		}
+		enter();
+		try { endNow(ws, code, reason, recovery); }
+		finally { leave(); }
 	}
 
 	return Object.freeze({
@@ -748,14 +770,15 @@ export function createDeliveryAuthorization(surface = {}) {
 		 * bound. Without held frames this is `ws.end(code, reason)`.
 		 */
 		end(ws, code, reason) {
-			if (authorize === null || released.has(ws)) return ws.end(code, reason);
-			if (inPolicy > 0) {
-				defer(() => endNow(ws, code, reason));
-				return;
-			}
-			enter();
-			try { endNow(ws, code, reason); }
-			finally { leave(); }
+			return endConnection(ws, code, reason, false);
+		},
+
+		endForRecovery(ws, reason) {
+			return endConnection(ws, 1013, reason, true);
+		},
+
+		isRecoveryClose(ws) {
+			return recoverySocket === ws;
 		},
 
 		/**

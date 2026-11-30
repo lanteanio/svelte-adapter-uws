@@ -2085,6 +2085,8 @@ export interface CloseContext {
 	 * `svelte-adapter-uws/connection`, which reads `code` and `leave` together.
 	 */
 	leave: boolean;
+	/** Present only when the native runtime issued this 1013 to recover a resume or relay gap. */
+	recovery?: true;
 	/** The platform API - publish, send, topic helpers, etc. */
 	platform: Platform;
 	/**

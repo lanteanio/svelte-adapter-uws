@@ -508,9 +508,12 @@ user's presence entry across a reconnect only after a close that says nothing
 about the user, the kind a reload, a navigation, a network drop, a server
 fault or a server restart produces: the WebSocket close codes named normal
 closure, going away, no status received, abnormal closure, internal error,
-service restart and bad gateway, and never after the client's `4410`. Every
+service restart and bad gateway, and never after the client's `4410`. The native
+runtime also holds the entry when it sends try again later to recover an
+incomplete resume or an unreported relay gap. Its close hook marks that case
+with `recovery: true`. A close reason from the peer carries no such authority. Every
 other close ends the entry at once: a leave, a refusal or a revocation
-(`1008`, `4401`, `4403`), throttling (`4429`), try again later, and any other
+(`1008`, `4401`, `4403`), throttling (`4429`), other try again later closes, and any other
 code a server or an application chose. Of the closes a server sends, only a
 refusal or a revocation is terminal for the client, so a server that removes a
 user on purpose closes with one of them; a normal closure, or a close with no

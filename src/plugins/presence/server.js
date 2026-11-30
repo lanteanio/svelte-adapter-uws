@@ -112,7 +112,7 @@ const PRESENCE_OPTION_KEYS = new Set([
  *   joins the topic under the same presence key inside that window takes the
  *   entry back with no leave or join diff, so a network blip does not flap the
  *   roster. Applies only through `hooks.close`, and only for a close code a
- *   drop, a navigation, a server fault or a server restart produces
+ *   drop, a navigation, a server fault, a server restart or native recovery produces
  *   (`mayHoldAfterClose` from `svelte-adapter-uws/connection` decides); the
  *   client's 4410 leave, a refusal or revocation code, an explicit `leave()`,
  *   an unsubscribe and a connection without its own key field leave at once.

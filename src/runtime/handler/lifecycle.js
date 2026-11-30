@@ -1077,7 +1077,7 @@ export function signalRelayGaps(gaps) {
 			try { result = deliveryAuthorization.control(ws, entry.marker); }
 			catch { counters.closedWsAborts++; gone = true; continue; }
 			if (result === 2) {
-				try { deliveryAuthorization.end(ws, 1013, 'Resync required'); entry.closed++; }
+				try { deliveryAuthorization.endForRecovery(ws, 'Resync required'); entry.closed++; }
 				catch { counters.closedWsAborts++; }
 				gone = true;
 				continue;

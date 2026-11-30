@@ -153,7 +153,7 @@ export function flushResumeTopic(handle, topic, coveredSeq) {
 				// resume starts from the last seq the client actually received - so
 				// the missed tail is re-delivered rather than lost. 1013 is a RETRY
 				// class code for the client, not a terminal one.
-				try { deliveryAuthorization.end(ws, 1013, 'Resume incomplete'); closed = true; }
+				try { deliveryAuthorization.endForRecovery(ws, 'Resume incomplete'); closed = true; }
 				catch { counters.closedWsAborts++; gone = true; }
 			}
 		}

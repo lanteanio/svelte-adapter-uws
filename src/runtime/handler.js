@@ -3495,6 +3495,7 @@ if (WS_ENABLED) {
 					bytesOut: stats.bytesOut
 				}
 				: { code, message, leave: code === LEAVE_CLOSE_CODE, platform: closePlatform, subscriptions };
+			if (deliveryAuthorization.isRecoveryClose(ws)) ctx.recovery = true;
 			try {
 				// The app close hook mirrors the app open hook: a connection
 				// refused at open (a failed attribution) never ran open, so

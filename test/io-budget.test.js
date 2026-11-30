@@ -1261,7 +1261,8 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// The ingress graph imports the envelope module. Its jitter change compares a
 	// numeric option and appends the capped number to the existing JSON string.
 	// It does not read or copy any inbound frame bytes.
-	ingress: '33a7f692dfd1a483bdef35d73cad9e26e92e976968380d0781be5fa494aa1875',
+	// The ingress closure also reaches the logical subscription-removal observer.
+	ingress: '17aa96477ad2108df405ee01729cb25d80203723cb97ddc157692479c81e94ea',
 	// Re-pinned for the publishWireBatch stamping-loop change: the
 	// drift is three scalar locals (a running highest seq and message/byte
 	// accumulators) plus the move of `maxSeenSeq.set`, `stats.m/b` and
@@ -2467,7 +2468,10 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// allocated or copied, and no copy primitive entered.
 	// Publish jitter adds one bounded numeric field to the existing envelope.
 	// The send path passes the same serialized payload through fan-out.
-	platform: 'e57011ca81821f6fbad87259649ea75ffce7df1ad680d4af8a6a296840049489',
+	// The delivery gate carries a recovery flag through deferred close dispatch.
+	// This dependency changes no frame source, copy, or fan-out call.
+	// The platform closure includes observed subscription teardown and native close tracking.
+	platform: '7dcef834417746744984d347768d78e60db96c6050dfceec7f8041f9cf45492c',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,
@@ -2949,7 +2953,10 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// primitive entered.
 	// The fan-out graph reaches the same shared envelope formatter. Only the
 	// scalar JSON jitter field changed; binary payloads still use the same path.
-	'wire-fanout': '7376f8f54a79bd010d5876b97dbe589e392488f8496dac218b9d07148a5ba571',
+	// The delivery gate dependency records recovery only during ws.end.
+	// The binary send and its backing-buffer references are unchanged.
+	// Fanout reaches the shared subscription-removal and socket lifecycle code.
+	'wire-fanout': 'd443aaf506ff8a4ce583cd6fb5ad41fe19204b4bc9e98ce0a5dd95bf8901a46f',
 	// Re-pinned for the replenish backlog report, whose drift is this graph's
 	// own root module: requestNFrame's optional `queued` serialization arm (a
 	// client-to-server control-frame builder, called on no server frame path)
@@ -3037,7 +3044,10 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// and one more CONNECTION_SLOTS element. Error reporting and per-connection
 	// bookkeeping only; no frame byte is read, allocated or copied, and no copy
 	// primitive entered.
-	'delivery-authorization': '10bd42b5bd1e118ce04a912a240e10c1ae5ab6852cbb26fdbf9f22c0bdeb14fe',
+	// Native recovery provenance is one flag on the existing pending close,
+	// scoped to ws.end dispatch. All authorized payload references are unchanged.
+	// Logical subscription removals notify roster cleanup through the subscription set.
+	'delivery-authorization': '7bda0d3785d831dd6fc5a01353327657ce07aafdb903ead8f7a447c4947b602c',
 });
 /**
  * Insert a mutation at its marker. A marker that no longer occurs in the source

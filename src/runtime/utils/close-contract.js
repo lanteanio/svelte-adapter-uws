@@ -33,11 +33,12 @@ export const REVOCATION_REASONS = /* @__PURE__ */ Object.freeze(['session_revoke
  * a server restart produces may be held: 1000 normal and page-cache close,
  * 1001 going away, 1005 no code, 1006 no close frame, 1011 a server fault the
  * client reconnects after, 1012 service restart, 1014 bad gateway - and then
- * only when the client did not say it left. Every other close ends the state at
- * once: the leave code, a refusal or revocation (1008, 4401, 4403), 1013,
+ * only when the client did not say it left. The native runtime also holds a
+ * 1013 that it issued to recover a resume or relay gap. Every other close ends the state at
+ * once: the leave code, a refusal or revocation (1008, 4401, 4403), any other 1013,
  * 4429, any other application code, and a close context that carries no code.
  *
- * @param {{ code?: unknown, leave?: unknown } | null | undefined} close the close hook's context, or any object with its `code` and `leave`
+ * @param {{ code?: unknown, leave?: unknown, recovery?: unknown } | null | undefined} close the close hook's context, or any object with its `code` and `leave`
  * @returns {boolean}
  */
 export function mayHoldAfterClose(close) {
@@ -51,6 +52,8 @@ export function mayHoldAfterClose(close) {
 		case 1012:
 		case 1014:
 			return true;
+		case 1013:
+			return close.recovery === true;
 		default:
 			return false;
 	}

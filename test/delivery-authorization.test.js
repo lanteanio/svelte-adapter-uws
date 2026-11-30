@@ -512,6 +512,35 @@ describe('recipient delivery authorization', () => {
 		expect(stuck.ws.sent).toEqual([]);
 	});
 
+	it.each(['drain', 'timeout', 'peer', 'refusal'])('marks only recovery ends actually dispatched after a held send (%s)', async (mode) => {
+		const timers = virtualTimers();
+		const { gate, ws } = setup(() => mode !== 'refusal', { timeoutMs: 20 });
+		const observed = [];
+		ws.onClose = () => {
+			gate.closed(ws);
+			observed.push(gate.isRecoveryClose(ws));
+		};
+		ws.buffer(10);
+		gate.send(ws, envelope('held'));
+		gate.endForRecovery(ws, 'Resume incomplete');
+		expect(gate.isRecoveryClose(ws)).toBe(false);
+		const ended = gate.ended();
+		expect(ended).toBeInstanceOf(Promise);
+		if (mode === 'drain' || mode === 'refusal') {
+			ws.buffer(0);
+			gate.drain(ws);
+		} else if (mode === 'timeout') {
+			timers.fireAll();
+		} else {
+			ws.end(1013, 'Resume incomplete');
+		}
+		await ended;
+		expect(ws.ended.code).toBe(1013);
+		expect(observed).toEqual([mode === 'drain' || mode === 'timeout']);
+		expect(gate.isRecoveryClose(ws)).toBe(false);
+		expect(timers.pending.size).toBe(0);
+	});
+
 	it('ends once when two closes are asked for, and leaves no end timer behind', async () => {
 		const timers = virtualTimers();
 		const { gate, ws } = setup(() => true, { timeoutMs: 20 });
