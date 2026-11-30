@@ -78,16 +78,16 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "could not resolve $name HEAD" }
           }
           [ordered]@{
-            repository = '${{ github.repository }}'
-            event = '${{ github.event_name }}'
-            workflow_sha = '${{ github.sha }}'
-            run_id = '${{ github.run_id }}'
-            run_attempt = '${{ github.run_attempt }}'
-            runner = '${{ runner.os }}'
+            repository = $env:GITHUB_REPOSITORY
+            event = $env:GITHUB_EVENT_NAME
+            workflow_sha = $env:GITHUB_SHA
+            run_id = $env:GITHUB_RUN_ID
+            run_attempt = $env:GITHUB_RUN_ATTEMPT
+            runner = $env:RUNNER_OS
             node = (node --version)
             npm = (npm --version)
             refs = $refs
-          } | ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8NoBOM "provenance/${{ runner.os }}.json"
+          } | ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8NoBOM "provenance/$($env:RUNNER_OS).json"
 
       # This blocking rung proves that all three publish-shaped tarballs install
       # into an empty consumer and resolve one coherent peer graph.
@@ -101,7 +101,7 @@ jobs:
             --rungs peers `
             --work-dir cross-repo-gate `
             --require-clean --strict --clean 2>&1 |
-            Tee-Object -FilePath "logs/${{ runner.os }}-pack-install-peers.log"
+            Tee-Object -FilePath "logs/$($env:RUNNER_OS)-pack-install-peers.log"
           exit $LASTEXITCODE
 
       - name: Verify related-project cards against exact heads
@@ -126,7 +126,7 @@ jobs:
             --rungs types `
             --work-dir cross-repo-gate `
             --require-clean --strict --clean 2>&1 |
-            Tee-Object -FilePath "logs/${{ runner.os }}-strict-types.log"
+            Tee-Object -FilePath "logs/$($env:RUNNER_OS)-strict-types.log"
           exit $LASTEXITCODE
 
       - name: Classify strict type result
@@ -136,8 +136,8 @@ jobs:
           TYPE_STEP_OUTCOME: ${{ steps.strict-types.outcome }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $logPath = "logs/${{ runner.os }}-strict-types.log"
-          $evidencePath = "logs/${{ runner.os }}-direct-types.log"
+          $logPath = "logs/$($env:RUNNER_OS)-strict-types.log"
+          $evidencePath = "logs/$($env:RUNNER_OS)-direct-types.log"
           if ($env:TYPE_STEP_OUTCOME -notin @('success', 'failure') -or -not (Test-Path $logPath)) {
             throw "strict type step ended as '$env:TYPE_STEP_OUTCOME' without a classifiable log"
           }
@@ -153,14 +153,14 @@ jobs:
           }
           $classification = $classificationLines[0]
           if ($env:TYPE_STEP_OUTCOME -eq 'success' -and $classification -eq 'strict-type-proof: clean') {
-            "### ${{ runner.os }} strict packed-head types: PASS`n`nThe tracked declaration debt may now be ready to resolve." >> $env:GITHUB_STEP_SUMMARY
+            "### $($env:RUNNER_OS) strict packed-head types: PASS`n`nThe tracked declaration debt may now be ready to resolve." >> $env:GITHUB_STEP_SUMMARY
             Write-Output '::notice title=Strict packed-head types pass::The tracked declaration debt may now be ready to resolve.'
             exit 0
           }
           if ($env:TYPE_STEP_OUTCOME -ne 'failure' -or $classification -ne 'strict-type-proof: known') {
             throw "strict type classifier returned an inconsistent result: $classification"
           }
-          "### ${{ runner.os }} strict packed-head types: KNOWN FAILURE`n`nThe tracked declaration debt remains open. Pack and install passed; only its exact strict-type fingerprint is intentionally non-blocking." >> $env:GITHUB_STEP_SUMMARY
+          "### $($env:RUNNER_OS) strict packed-head types: KNOWN FAILURE`n`nThe tracked declaration debt remains open. Pack and install passed; only its exact strict-type fingerprint is intentionally non-blocking." >> $env:GITHUB_STEP_SUMMARY
           "`nHarness tail:`n" >> $env:GITHUB_STEP_SUMMARY
           $log = Get-Content -LiteralPath $logPath -Raw
           ($log -split '\r?\n' | Select-Object -Last 22 | ForEach-Object { "    $_" }) >> $env:GITHUB_STEP_SUMMARY

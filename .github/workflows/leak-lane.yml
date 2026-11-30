@@ -61,7 +61,10 @@ jobs:
       # so it is better to learn that here than from a green window.
       - run: npx vitest run test/leak-lane-rules.test.js
       - name: Drive the lane
-        run: npm run test:leak -- --minutes ${{ inputs.minutes || '3' }} --scenario ${{ inputs.scenario || 'all' }} --out "$RUNNER_TEMP/leak-lane"
+        env:
+          LEAK_MINUTES: ${{ inputs.minutes || '3' }}
+          LEAK_SCENARIO: ${{ inputs.scenario || 'all' }}
+        run: npm run test:leak -- --minutes "$LEAK_MINUTES" --scenario "$LEAK_SCENARIO" --out "$RUNNER_TEMP/leak-lane"
       # Uploaded whether the lane passed or failed: the sample series is the
       # evidence either way, and a failing run is exactly when someone wants it.
       - if: always()

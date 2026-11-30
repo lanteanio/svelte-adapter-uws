@@ -141,6 +141,16 @@ publishes that exact file to the quarantine candidate dist-tag. Trusted
 publishing supplies short-lived OIDC authentication and automatic provenance;
 never add NODE_AUTH_TOKEN or a long-lived npm secret as fallback.
 
+The verify job's outputs - the artifact name and its digest - reach the
+publish job only through the environment of the steps that read them, and
+each script checks them there as data before using them. They are never
+written into a script as `${{ }}` expression text: the runner pastes such text
+into the script before the shell reads it, and the verify job runs
+third-party install scripts that can write any text as an output, so a pasted
+output would run as code under the publication identity.
+check-release-workflow pins the two env blocks exactly and refuses expression
+text in any script of any workflow in this repository.
+
 The npm trusted publisher and protected environment are external controls. Set
 them before the first tag; without them the job must fail closed. Once the OIDC
 path is proven, revoke legacy automation tokens and disable token publication

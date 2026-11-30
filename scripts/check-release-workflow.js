@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
@@ -58,17 +58,27 @@ const PACK_RUN = [
 // mismatch as a warning and lets the job continue, so only an explicit
 // comparison can stop a publication. Whole-body equality again: an added line
 // here could overwrite the tarball after the comparison and before the publish.
+// The verify job's outputs arrive through the step environment and are checked
+// as data: the verify job runs third-party install scripts, so text it wrote
+// as an output must never become part of a script the publish job runs.
 const DIGEST_RUN = [
 	"$ErrorActionPreference = 'Stop'",
-	"$expected = '${{ needs.verify.outputs.sha256 }}'",
-	"if ($expected -notmatch '^[0-9a-f]{64}$') { throw 'the verify job produced no usable digest' }",
-	"$filename = '${{ needs.verify.outputs.filename }}'",
-	"if ($filename -notmatch '^[a-z0-9._-]+\\.tgz$') { throw 'refusing an unsafe artifact name' }",
+	'$expected = [string]$env:EXPECTED_SHA256',
+	"if ($expected -cnotmatch '^[0-9a-f]{64}\\z') { throw 'the verify job produced no usable digest' }",
+	'$filename = [string]$env:ARTIFACT_FILE',
+	"if ($filename -cnotmatch '^[a-z0-9._-]+\\.tgz\\z') { throw 'refusing an unsafe artifact name' }",
 	"$tarball = 'release-artifacts/' + $filename",
 	"if (-not (Test-Path -LiteralPath $tarball -PathType Leaf)) { throw 'downloaded tarball is missing' }",
 	'$actual = (Get-FileHash -LiteralPath $tarball -Algorithm SHA256).Hash.ToLowerInvariant()',
 	"if ($actual -ne $expected) { throw 'downloaded tarball is not the verified artifact' }",
 	"'verified digest ' + $actual"
+].join('\n');
+
+// The publish command reads the artifact name from the environment too, and
+// checks it again where it is used.
+const PUBLISH_RUN = [
+	"[[ \"$ARTIFACT_FILE\" =~ ^[a-z0-9._-]+\\.tgz$ ]] || { echo 'refusing an unsafe artifact name' >&2; exit 1; }",
+	'npm publish "release-artifacts/$ARTIFACT_FILE" --tag candidate'
 ].join('\n');
 
 // Each entry is the COMPLETE step: its key inventory is closed to exactly the
@@ -78,7 +88,10 @@ const DIGEST_RUN = [
 // interpreter with an arbitrary command template - none of which touch a name,
 // an order, or a body. Only `Pack retained artifact` may carry `id`/`shell`,
 // and only `Refuse to publish anything but the verified bytes` may carry
-// `shell` - both need pwsh, and neither may acquire anything else.
+// `shell` - both need pwsh, and neither may acquire anything else. The two
+// publish steps that read the verify job's outputs carry an `env:` pinned to
+// exactly those outputs, so no other variable can ride in beside them.
+
 const VERIFY_STEPS = [
 	{ name: 'Check out immutable tag', uses: CHECKOUT, with: { ref: '${{ github.sha }}', 'fetch-depth': 0, 'persist-credentials': false } },
 	{ name: 'Set up pinned Node and npm registry', uses: SETUP_NODE, with: { 'node-version-file': '.nvmrc', 'registry-url': 'https://registry.npmjs.org' } },
@@ -105,8 +118,17 @@ const PUBLISH_STEPS = [
 	{ name: 'Set up pinned Node and npm registry', uses: SETUP_NODE, with: { 'node-version-file': '.nvmrc', 'registry-url': 'https://registry.npmjs.org' } },
 	{ name: 'Install OIDC-capable npm', run: 'npm install --global npm@11.5.1' },
 	{ name: 'Download the retained publication artifact', uses: DOWNLOAD_ARTIFACT, with: { name: ARTIFACT_NAME, path: 'release-artifacts' } },
-	{ name: 'Refuse to publish anything but the verified bytes', shell: 'pwsh', run: DIGEST_RUN },
-	{ name: 'Publish exact tarball to quarantine with trusted OIDC', run: 'npm publish "release-artifacts/${{ needs.verify.outputs.filename }}" --tag candidate' }
+	{
+		name: 'Refuse to publish anything but the verified bytes',
+		shell: 'pwsh',
+		env: { EXPECTED_SHA256: '${{ needs.verify.outputs.sha256 }}', ARTIFACT_FILE: '${{ needs.verify.outputs.filename }}' },
+		run: DIGEST_RUN
+	},
+	{
+		name: 'Publish exact tarball to quarantine with trusted OIDC',
+		env: { ARTIFACT_FILE: '${{ needs.verify.outputs.filename }}' },
+		run: PUBLISH_RUN
+	}
 ];
 
 const QUALIFY_STEPS = [
@@ -175,6 +197,56 @@ const EXPECTED_SCRIPTS = {
 	'verify:full': 'npm run verify:pr && npm run test:e2e'
 };
 
+/**
+ * Refuse expression text inside a step's script. The runner substitutes
+ * `${{ }}` into the script source before the shell parses it, so whatever
+ * produced the value - a job output written by code an earlier job installed,
+ * a dispatch input, an event field - runs as code with the job's permissions.
+ * A value reaches a script through `env:` and is read there as a variable.
+ * @param {any} workflow parsed workflow
+ * @param {string} label
+ * @returns {string[]}
+ */
+export function validateRunBodies(workflow, label) {
+	const errors = [];
+	for (const [jobName, job] of Object.entries(workflow?.jobs ?? {})) {
+		const steps = Array.isArray(job?.steps) ? job.steps : [];
+		for (const [index, step] of steps.entries()) {
+			for (const key of ['run', 'shell']) {
+				if (typeof step?.[key] === 'string' && step[key].includes('${{')) {
+					errors.push(
+						label + ' job ' + jobName + ' step "' + (step.name ?? '#' + (index + 1)) + '" puts an expression in its ' + key +
+						': pass the value through env: and read it as a variable'
+					);
+				}
+			}
+		}
+	}
+	return errors;
+}
+
+/**
+ * The run-body rule for every workflow in the repository, not only the
+ * release path: a script in any workflow that pastes expression text is the
+ * same injection with a different identity behind it.
+ * @param {string} dir
+ * @returns {string[]}
+ */
+export function validateWorkflowDirectory(dir) {
+	const errors = [];
+	for (const file of readdirSync(dir).filter((name) => /\.ya?ml$/.test(name)).sort()) {
+		let workflow;
+		try {
+			workflow = parse(readFileSync(resolve(dir, file), 'utf8'));
+		} catch (error) {
+			errors.push(file + ' is not valid YAML: ' + error.message);
+			continue;
+		}
+		errors.push(...validateRunBodies(workflow, file));
+	}
+	return errors;
+}
+
 function checkSteps(errors, jobName, job, expected) {
 	const steps = Array.isArray(job.steps) ? job.steps : [];
 	const actualNames = steps.map((step) => step?.name);
@@ -233,6 +305,9 @@ export function validateReleaseWorkflow(source, pkg, policy) {
 	if (!same(Object.keys(workflow.jobs || {}), ['verify', 'publish'])) {
 		errors.push('release workflow must have exactly the verify and publish jobs, in that order');
 	}
+	// Ahead of the body pins, and independent of them: a pin moved to a new
+	// body must not be able to carry expression text back into a script.
+	errors.push(...validateRunBodies(workflow, 'release.yml'));
 
 	// `id-token: write` is a JOB-scoped grant. Splitting the workflow is what
 	// keeps the publication identity away from `npm ci` and the suite, where
@@ -355,6 +430,7 @@ export function validateQualifyWorkflow(source) {
 	}
 	if (!same(workflow.permissions, { contents: 'read' })) errors.push('qualify workflow default permission must be contents read');
 	if (!same(Object.keys(workflow.jobs || {}), ['qualify'])) errors.push('qualify workflow must have exactly the qualify job');
+	errors.push(...validateRunBodies(workflow, 'qualify-install-tuple.yml'));
 	const qualify = workflow.jobs?.qualify;
 	if (!qualify) return errors;
 	if (!sameKeys(qualify, ['name', 'runs-on', 'timeout-minutes', 'permissions', 'strategy', 'steps'])) {
@@ -377,9 +453,15 @@ function main() {
 	const source = readFileSync(workflowPath, 'utf8');
 	const pkg = JSON.parse(readFileSync(packagePath, 'utf8'));
 	const policy = readFileSync(policyPath, 'utf8');
-	const errors = [...validateReleaseWorkflow(source, pkg, policy), ...validateQualifyWorkflow(readFileSync(qualifyWorkflowPath, 'utf8'))];
+	// The directory scan sees release.yml and the qualify workflow again; the
+	// same refusal reads the same, so a Set keeps it to one line.
+	const errors = [...new Set([
+		...validateReleaseWorkflow(source, pkg, policy),
+		...validateQualifyWorkflow(readFileSync(qualifyWorkflowPath, 'utf8')),
+		...validateWorkflowDirectory(resolve(root, '.github', 'workflows'))
+	])];
 	if (errors.length > 0) throw new Error(errors.join('\n- '));
-	console.log('check-release-workflow: tag-only trusted OIDC publication path is structurally closed');
+	console.log('check-release-workflow: tag-only trusted OIDC publication path is structurally closed; no workflow script embeds an expression');
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

@@ -44,6 +44,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - **Requires:** No new dependency or option.
   - **Compatibility:** Only positions expire now; a user's metadata stays until the server reports the user gone or the next snapshot replaces it, and draws nothing meanwhile.
   - **Detail:** [Fixed engineering detail](#fixed).
+
+- **Security: the release workflow hands job outputs to the publish job as data.** The publish job pasted the verify job's artifact name and digest into its scripts, so code that ran during verification could have turned an output into a command run with the publication identity; both now arrive through the environment and are checked before use.
+  - **Affects:** Anyone who relies on the provenance of a tarball published by `.github/workflows/release.yml`.
+  - **Action:** None.
+  - **Requires:** No new dependency or option.
+  - **Compatibility:** Workflow-only; the published package is unchanged.
+  - **Detail:** [Security engineering detail](#security).
 <!-- consumer-release-summary:end -->
 
 ### Added
@@ -63,6 +70,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `scripts/check-uws-pin.js` reads the committed install qualification folders through the same accessors as `scripts/check-compatibility.js`. It used to validate the tuple without them, so once the tree moved past a published release that declares its own tuple it could not see that release's folder, stopped trusting the published records and reported the resolved native commit in the 0.5.12 reports as a stale install spec.
 
 - A remote cursor that `maxAge` expired stayed hidden while its user kept moving, until the page reconnected: the sweep in `plugins/cursor/decode.js` removed the user's roster entry together with the stale position, and the server sends `join` only once per connection. The sweep now removes only the stale position and its timestamp, so the cursor shows again with its user's next position; only `catalog`, `join` and `remove` change the roster. This covers the plain `cursor()` store and the canvas worker, and `test/cursor-max-age-real.test.js` drives both over real sockets.
+
+### Security
+
+- `.github/workflows/release.yml` pasted the verify job's `sha256` and `filename` outputs into the publish job's PowerShell and bash scripts as `${{ }}` expression text. The verify job installs and runs third-party code, which can write any text as a step output, and the runner substitutes that text into a script before the shell parses it, so a crafted output would have run as a command under the publish job's `id-token: write` identity. Both publish steps now receive the outputs through `env:` and check them as data before use (a 64-character lowercase hex digest; an artifact name of `[a-z0-9._-]` ending in `.tgz`). `scripts/check-release-workflow.js` pins both `env:` blocks exactly and refuses `${{ }}` in the `run:` or `shell:` of any step of any workflow in the repository, so `leak-lane.yml` now reads its dispatch inputs, and `cross-repo-heads.yml` its runner values, from the environment as well. `test/release-workflow.test.js` runs both publish scripts with hostile outputs and checks that nothing in them executes.
 
 ## [0.6.0-next.97] - 2026-11-06
 
