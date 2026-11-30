@@ -2879,13 +2879,13 @@ if (WS_ENABLED) {
 					// never come, with no signal which topics were never subscribed.
 					const topics = msg.topics.slice(0, 256);
 					const ref = hasRef(msg.ref) ? msg.ref : null;
+					// Every topic this frame names takes what a resume frame deferred to it,
+					// whatever the frame does with that topic; see the single lane.
+					const _keptAll = takeDeferredRecovers(ws.getUserData(), msg.topics);
 					// One ref covers the whole batch, so a missing one orphans
 					// every history request the frame's recover map names -
 					// refused whole, before any entry is inspected, like the
 					// batch's other contract refusals.
-					// Every topic this frame names takes what a resume frame deferred to it,
-					// whatever the frame does with that topic; see the single lane.
-					const _keptAll = takeDeferredRecovers(ws.getUserData(), msg.topics);
 					if (deniesRefLessRecoverBatch({ hasResumeHook: wsModule.resume, recover: msg.recover, ref })) {
 						sendControl(ws, recoverRequiresRefFrame(null));
 						return;
@@ -3325,8 +3325,8 @@ if (WS_ENABLED) {
 						}
 					}
 					// No recovery barrier here: this frame installs no live membership (it
-					// never calls ws.subscribe). A key deferred above is recovered by the
-					// topic's next subscribe, which runs the barrier. A key served here is
+					// never calls ws.subscribe). A key kept above is recovered, if at all, by the
+					// next subscribe frame naming the topic, which runs the barrier. A key served here is
 					// one the connection already receives live, or any topic on an open
 					// server, so its gap-fill can interleave with live frames; the client
 					// orders them by seq. Recovering with `recover` on the subscribe avoids

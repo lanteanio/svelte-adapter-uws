@@ -77,10 +77,11 @@ export const WS_PENDING_SUBSCRIBES_TOTAL = Symbol.for('adapter-uws.ws.pending-su
 /**
  * Per-connection recoveries a whole-session `resume` frame named for topics the
  * connection did not hold yet, while an authorization was in force: topic ->
- * `{ offset, epoch }`. The topic's next subscribe consumes its entry as the
- * `recover` it did not carry, so the history is served by the lane that
- * authorizes and installs the membership. Replaced by each resume frame and
- * bounded by its key cap; absent until a resume defers something.
+ * `{ offset, epoch }`. The next subscribe frame naming the topic takes its entry
+ * whatever its outcome, and uses it as the `recover` it did not carry only when
+ * it has a ref and no `recover` of its own, so the history is served by the lane
+ * that authorizes and installs the membership. Replaced by each resume frame,
+ * whose 8 KiB ceiling bounds it; absent until a resume keeps something.
  */
 export const WS_RESUME_OFFSETS = Symbol.for('adapter-uws.ws.resume-offsets');
 

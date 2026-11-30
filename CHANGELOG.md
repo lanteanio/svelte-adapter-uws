@@ -45,11 +45,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - **Compatibility:** Only positions expire now; a user's metadata stays until the server reports the user gone or the next snapshot replaces it, and draws nothing meanwhile.
   - **Detail:** [Fixed engineering detail](#fixed).
 
-- **Fixed: a whole-session `resume` frame no longer hands over topics the connection may not read.** Under an app subscribe hook or `authorizeWireSubscribe`, the `resume` hook now receives only topics the connection holds, and any other topic is recovered by its next authorized subscribe, so naming a private topic no longer replays its history.
+- **Fixed: a whole-session `resume` frame no longer hands over topics the connection may not read.** Under an app subscribe hook or `authorizeWireSubscribe`, the `resume` hook now receives only topics the connection holds, and any other topic is recovered only through the subscribe that next names it, so naming a private topic no longer replays its history.
   - **Affects:** Apps that export a `resume` hook and serve clients that send the whole-session `resume` frame, such as the 0.5 bundled client; the 0.6 bundled client recovers with `recover` on its resubscribe.
-  - **Action:** None. A client that sends `resume` and then resubscribes keeps its gap-fill, delivered by the resubscribe.
+  - **Action:** None for a client that resubscribes with a `ref`, as both bundled clients do: its gap-fill arrives with the resubscribe. A client that resubscribes without a `ref` or with a `recover` of its own gets no gap-fill from the `resume` frame.
   - **Requires:** No new dependency or option.
-  - **Compatibility:** Malformed keys, and `__`-prefixed keys other than registered plugin channels, that the connection does not hold are refused with `__replay:{topic}` `denied`. Plugin channels the connection is not in are kept for their subscribe in every posture, and epochs without a seq are dropped. The app's subscribe hook is not run for the resume frame.
+  - **Compatibility:** Malformed keys, and `__`-prefixed keys other than registered plugin channels without `allowSystemTopicSubscribe`, that the connection does not hold are refused with `__replay:{topic}` `denied`. Plugin channels the connection is not in are kept for their subscribe in every posture, and epochs without a seq are dropped. The app's subscribe hook is not run for the resume frame.
   - **Detail:** [Fixed engineering detail](#fixed).
 - **Fixed: a game frame with an invalid event name no longer ends the server.** A granted client's `game` frame whose `event` is empty, longer than 256 UTF-16 code units, or contains a quote, backslash, control character or unpaired surrogate is now answered `game-denied` `INVALID` on both frame forms and every surface.
   - **Affects:** Apps that let clients publish `game` frames through `platform.grantPublish`.

@@ -14,9 +14,10 @@
 // - while any authorization is in force - wire-subscribe authorization armed,
 //   or any exported `subscribe` / `subscribeBatch` hook, a plugin's own
 //   included because such a hook may still refuse - and always for a
-//   plugin-owned namespace, the key is DEFERRED: its offset is kept for the
-//   topic's next subscribe, which recovers it through the lane that authorizes
-//   the topic, holds live frames back and installs the membership;
+//   plugin-owned namespace, the key is KEPT: the next subscribe frame naming
+//   the topic takes it whatever its outcome, and recovers it through the lane
+//   that authorizes the topic, holds live frames back and installs the
+//   membership when that frame has a ref and no `recover` of its own;
 // - otherwise (open access) the key is served.
 //
 // Deferring rather than asking the app's subscribe hook here: nothing is
@@ -84,8 +85,14 @@ export function authorizeResumeTopics({ ud, seqs, epochs, allowNonAscii, allowSy
 			continue;
 		}
 		if (authorizationInForce || isPluginOwnedTopic(topic)) {
-			if (deferred === undefined) deferred = new Map();
-			deferred.set(topic, { offset: seqs[topic], epoch: epochs !== undefined && Object.hasOwn(epochs, topic) ? epochs[topic] : undefined });
+			// Only an offset the recover lane can use is kept, as numbers: nothing
+			// else the client sent stays on the connection.
+			const offset = seqs[topic];
+			if (Number.isInteger(offset) && offset >= 0) {
+				const epoch = epochs !== undefined && Object.hasOwn(epochs, topic) && Number.isInteger(epochs[topic]) ? epochs[topic] : undefined;
+				if (deferred === undefined) deferred = new Map();
+				deferred.set(topic, { offset, epoch });
+			}
 			continue;
 		}
 		served.push(topic);
@@ -141,16 +148,6 @@ export function takeDeferredRecovers(ud, topics) {
 		taken.set(topic, recover);
 	}
 	return taken;
-}
-
-/**
- * Whether a resume frame deferred anything for this connection's subscribes.
- *
- * @param {any} ud - the connection's userData
- * @returns {boolean}
- */
-export function hasDeferredRecover(ud) {
-	return ud[WS_RESUME_OFFSETS] !== undefined;
 }
 
 /**

@@ -235,15 +235,14 @@ describeUWS('standalone resume authorization (createTestServer)', () => {
 		c.send({ type: 'resume', sessionId: 's', lastSeenSeqs: { room: 3 } });
 		expect(await c.waitFor(() => c.resumed() === 1)).toBe(true);
 		c.send({ type: 'subscribe', topic: 'room' });
-		await new Promise((r) => setTimeout(r, 50));
-		expect(server.platform.subscribers('room')).toBe(1);
+		expect(await c.waitFor(() => server.platform.subscribers('room') === 1), 'the ref-less subscribe lands').toBe(true);
 		c.send({ type: 'unsubscribe', topic: 'room' });
 		c.send({ type: 'subscribe', topic: 'room', ref: 1 });
 		expect(await c.waitFor(() => c.subscribed() === 1)).toBe(true);
 		expect(seen).toEqual([{}]);
 	});
 
-	it('refuses a kept key under the strict gate when its subscribe has no grant', async () => {
+	it('recovers nothing for a kept key whose subscribe the strict gate refuses', async () => {
 		const seen = [];
 		const c = await boot({
 			subscribe() { return undefined; },
@@ -271,7 +270,10 @@ describeUWS('standalone resume authorization (createTestServer)', () => {
 		c.send({ type: 'subscribe', topic: 'room', ref: 1 });
 		expect(await c.waitFor(() => c.frames.some((f) => f?.event === 'parked'))).toBe(true);
 		c.send({ type: 'unsubscribe', topic: 'room' });
-		await new Promise((r) => setTimeout(r, 20));
+		// Frames are handled in order: once a later subscribe is acked, the
+		// unsubscribe has landed.
+		c.send({ type: 'subscribe', topic: 'probe', ref: 9 });
+		expect(await c.waitFor(() => c.subscribed() === 1)).toBe(true);
 		release(undefined);
 		expect(await c.waitFor(() => c.frames.some((f) => f?.type === 'subscribe-denied' && f.ref === 1))).toBe(true);
 		expect(seen).toEqual([{}]);
