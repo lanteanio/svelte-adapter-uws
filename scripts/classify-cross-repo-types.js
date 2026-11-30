@@ -7,13 +7,6 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { gunzipSync, inflateRawSync } from 'node:zlib';
 
-const DIAGNOSTIC_PATH = String.raw`(?:(?:[A-Za-z]:)?\/(?:[A-Za-z0-9._-]+\/)*consumer\/)?node_modules`;
-const KNOWN_HARNESS_DIAGNOSTIC = new RegExp(
-	`^${DIAGNOSTIC_PATH}/svelte-adapter-uws-extensions/src/redis/session\\.d\\.ts\\(71\\): TS2304 Cannot find name 'T'\\.$`
-);
-const KNOWN_DIRECT_DIAGNOSTIC = new RegExp(
-	`^${DIAGNOSTIC_PATH}/svelte-adapter-uws-extensions/src/redis/session\\.d\\.ts\\(71,24\\): error TS2304: Cannot find name 'T'\\.$`
-);
 const EVIDENCE_HEADER = 'cross-repo direct tsc evidence v1';
 const STDOUT_BEGIN = '----- compiler stdout begin -----';
 const STDOUT_END = '----- compiler stdout end -----';
@@ -107,8 +100,8 @@ function classifyHarness(source) {
 	const lines = log.split('\n');
 	const terminal = lines.at(-1);
 	const gateTerminals = matchingLines(lines, /^cross-repo gate: (?:FAILED|PASSED|INCOMPLETE|passed what it ran)/);
-	if (gateTerminals.length !== 1 || !['cross-repo gate: FAILED', 'cross-repo gate: PASSED'].includes(terminal)) {
-		return { status: null, reason: 'the harness has no single closed terminal result' };
+	if (gateTerminals.length !== 1 || terminal !== 'cross-repo gate: PASSED') {
+		return { status: null, reason: 'the harness did not finish with a single passing result' };
 	}
 	if (oneLine(lines, /^summary$/, 'the harness summary is missing or duplicated')) {
 		return { status: null, reason: 'the harness summary is missing or duplicated' };
@@ -129,12 +122,9 @@ function classifyHarness(source) {
 		return { status: null, reason: 'the harness transcript contains fatal producer output' };
 	}
 
-	const known = terminal === 'cross-repo gate: FAILED';
 	const expectedPack = `  [ok  ] pack: ${HEADS.map((name) => `${name}@${header.versions[name]}`).join(', ')}`;
 	const expectedInstall = '  [ok  ] install: 3 packed heads + peers installed clean into consumer';
-	const expectedRecords = known
-		? [/^  \[ok  \] pack:/, /^  \[ok  \] install:/, /^  \[FAIL\] types:/]
-		: [/^  \[ok  \] pack:/, /^  \[ok  \] install:/, /^  \[ok  \] types:/];
+	const expectedRecords = [/^  \[ok  \] pack:/, /^  \[ok  \] install:/, /^  \[ok  \] types:/];
 	for (const pattern of expectedRecords) {
 		if (matchingLines(lines, pattern).length !== 1) {
 			return { status: null, reason: 'the harness rung records are missing, duplicated, or inconsistent' };
@@ -145,36 +135,6 @@ function classifyHarness(source) {
 	}
 
 	const foundDiagnostics = diagnostics(log);
-	if (known) {
-		if (lines.slice(summary).join('\n') !== [
-			'summary',
-			'  passed:  pack, install',
-			'  FAILED:  types',
-			'',
-			'cross-repo gate: FAILED'
-		].join('\n')) {
-			return { status: null, reason: 'the failure summary is not the closed terminal suffix' };
-		}
-		const typeRecord = /^  \[FAIL\] types: 1 type error\(s\) in the shipped surface of the heads \((\d+) subpaths imported\)$/.exec(lines[rungs + 3] || '');
-		if (summary - rungs !== 6 ||
-			lines[rungs] !== 'rungs:' ||
-			lines[rungs + 1] !== expectedPack ||
-			lines[rungs + 2] !== expectedInstall ||
-			!typeRecord || lines[rungs + 5] !== '' ||
-			matchingLines(lines, /^  passed:\s+pack, install\s*$/).length !== 1 ||
-			matchingLines(lines, /^  FAILED:\s+types\s*$/).length !== 1) {
-			return { status: null, reason: 'the failure summary is not the exact types-only result' };
-		}
-		const diagnostic = (lines[rungs + 4] || '').trim().replace(/\\/g, '/');
-		if (foundDiagnostics.length !== 1 || !KNOWN_HARNESS_DIAGNOSTIC.test(diagnostic)) {
-			return { status: null, reason: `the harness exposed ${foundDiagnostics.length} non-canonical diagnostic(s)` };
-		}
-		return {
-			status: 'known',
-			subpaths: Number(typeRecord[1]),
-			reason: 'closed harness transcript contains only the pinned defect'
-		};
-	}
 
 	if (lines.slice(summary).join('\n') !== [
 		'summary',
@@ -265,39 +225,26 @@ function extractDirectEvidence(source) {
 	if (stderr.trim()) return { status: null, reason: 'the direct compiler wrote to stderr' };
 
 	const foundDiagnostics = diagnostics(stdout);
-	const stdoutLines = stdout.split('\n').map((line) => line.replace(/\\/g, '/'));
 	const exitCode = Number(exit[1]);
-	if (exitCode === 0 && !stdout.trim() && foundDiagnostics.length === 0) {
+	if (exitCode === 0 && !stdout.trim()) {
 		return { status: 'clean', subpaths: Number(subpaths[1]), imports: Number(imports[1]), reason: 'direct tsc passed' };
-	}
-	if (exitCode === 2 && stdoutLines.length === 1 && KNOWN_DIRECT_DIAGNOSTIC.test(stdoutLines[0])) {
-		return { status: 'known', subpaths: Number(subpaths[1]), imports: Number(imports[1]), reason: 'direct tsc reproduced only the pinned defect' };
 	}
 	return {
 		status: null,
-		reason: `direct tsc exited ${exitCode} with ${foundDiagnostics.length} non-canonical diagnostic(s)`
+		reason: `direct tsc exited ${exitCode} with ${foundDiagnostics.length} diagnostic(s)`
 	};
 }
 
-/** @returns {{ status: 'clean' | 'known' | null, reason: string }} */
+/** @returns {{ status: 'clean' | null, reason: string }} */
 export function classifyTypeProof(harnessSource, directEvidence) {
 	const harness = classifyHarness(harnessSource);
 	if (!harness.status) return harness;
 	const direct = extractDirectEvidence(directEvidence);
 	if (!direct.status) return direct;
-	if (harness.status !== direct.status) {
-		return { status: null, reason: `harness reported ${harness.status} but direct tsc reported ${direct.status}` };
-	}
 	if (harness.subpaths !== direct.subpaths) {
 		return { status: null, reason: `harness reported ${harness.subpaths} subpaths but direct attestation found ${direct.subpaths}` };
 	}
 	return { status: harness.status, reason: `${harness.reason}; ${direct.reason}` };
-}
-
-/** Backward-shaped helper used by focused adversarial tests. */
-export function classifyKnownTypeDebt(harnessSource, directEvidence) {
-	const result = classifyTypeProof(harnessSource, directEvidence);
-	return { known: result.status === 'known', reason: result.reason };
 }
 
 /** PowerShell 5 writes Tee-Object output as UTF-16LE; pwsh writes UTF-8. */
@@ -843,9 +790,8 @@ function main() {
 	const harness = decodeHarnessLog(readFileSync(harnessPath));
 	const evidence = captureDirectCompiler(consumerDirectory, evidencePath);
 	const result = classifyTypeProof(harness, evidence);
-	const expectedStatus = expectedOutcome === 'success' ? 'clean' : 'known';
-	if (result.status !== expectedStatus) {
-		console.error(`unclassified strict type result: ${result.reason}`);
+	if (expectedOutcome !== 'success' || result.status !== 'clean') {
+		console.error(`strict type proof failed (harness outcome ${expectedOutcome}): ${result.reason}`);
 		process.exit(1);
 	}
 	console.log(`strict-type-proof: ${result.status}`);

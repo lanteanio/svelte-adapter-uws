@@ -111,12 +111,8 @@ jobs:
           --extensions-package heads/svelte-adapter-uws-extensions/package.json
           --realtime-package heads/svelte-realtime/package.json
 
-      # Keep the one pinned declaration defect visible without making that
-      # exact debt a release gate. The classifier below checks its full
-      # diagnostic fingerprint; any other type or harness failure blocks CI.
       - name: Exercise strict packed-head type parity
         id: strict-types
-        continue-on-error: true
         shell: pwsh
         run: |
           & node heads/svelte-adapter-uws-extensions/scripts/cross-repo-gate.js `
@@ -151,20 +147,10 @@ jobs:
           if ($classificationLines.Count -ne 1) {
             throw 'strict type classifier did not emit exactly one canonical result line'
           }
-          $classification = $classificationLines[0]
-          if ($env:TYPE_STEP_OUTCOME -eq 'success' -and $classification -eq 'strict-type-proof: clean') {
-            "### $($env:RUNNER_OS) strict packed-head types: PASS`n`nThe tracked declaration debt may now be ready to resolve." >> $env:GITHUB_STEP_SUMMARY
-            Write-Output '::notice title=Strict packed-head types pass::The tracked declaration debt may now be ready to resolve.'
-            exit 0
+          if ($env:TYPE_STEP_OUTCOME -ne 'success' -or $classificationLines[0] -ne 'strict-type-proof: clean') {
+            throw "strict type classifier returned an inconsistent result: $classificationLines"
           }
-          if ($env:TYPE_STEP_OUTCOME -ne 'failure' -or $classification -ne 'strict-type-proof: known') {
-            throw "strict type classifier returned an inconsistent result: $classification"
-          }
-          "### $($env:RUNNER_OS) strict packed-head types: KNOWN FAILURE`n`nThe tracked declaration debt remains open. Pack and install passed; only its exact strict-type fingerprint is intentionally non-blocking." >> $env:GITHUB_STEP_SUMMARY
-          "`nHarness tail:`n" >> $env:GITHUB_STEP_SUMMARY
-          $log = Get-Content -LiteralPath $logPath -Raw
-          ($log -split '\r?\n' | Select-Object -Last 22 | ForEach-Object { "    $_" }) >> $env:GITHUB_STEP_SUMMARY
-          Write-Output '::warning title=Tracked strict type parity debt::Packed heads install, but their strict public type surface still has the exact known declaration defect. See the log artifact.'
+          "### $($env:RUNNER_OS) strict packed-head types: PASS" >> $env:GITHUB_STEP_SUMMARY
 
       - name: Upload packed-head evidence
         if: always()

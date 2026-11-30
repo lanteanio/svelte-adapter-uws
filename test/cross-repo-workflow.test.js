@@ -21,7 +21,6 @@ import { fileURLToPath } from 'node:url';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import {
 	attestPackedArtifact,
-	classifyKnownTypeDebt,
 	classifyTypeProof,
 	decodeHarnessLog,
 	reconcileDirectCompilerResults,
@@ -69,7 +68,7 @@ function packedFixture(files) {
 
 const actionRefs = [...workflow.matchAll(/uses:\s*(\S+)/g)].map((m) => m[1]);
 
-const knownHarnessDiagnostic = "C:\\work\\consumer\\node_modules\\svelte-adapter-uws-extensions\\src\\redis\\session.d.ts(71): TS2304 Cannot find name 'T'.";
+const formerHarnessDiagnostic = "C:\\work\\consumer\\node_modules\\svelte-adapter-uws-extensions\\src\\redis\\session.d.ts(71): TS2304 Cannot find name 'T'.";
 const harnessHeader = [
 	'cross-repo gate: adapter + extensions + realtime, packed and installed as one set',
 	'',
@@ -81,13 +80,13 @@ const harnessHeader = [
 	'  note: gating WORKING TREES, not committed SHAs: svelte-adapter-uws (67 uncommitted file(s))',
 	''
 ];
-const knownHarness = [
+const formerHarness = [
 	...harnessHeader,
 	'rungs:',
 	'  [ok  ] pack: svelte-adapter-uws@0.6.0-next.91, svelte-adapter-uws-extensions@0.6.0-next.63, svelte-realtime@0.6.0-next.90',
 	'  [ok  ] install: 3 packed heads + peers installed clean into consumer',
 	'  [FAIL] types: 1 type error(s) in the shipped surface of the heads (92 subpaths imported)',
-	`        ${knownHarnessDiagnostic}`,
+	`        ${formerHarnessDiagnostic}`,
 	'',
 	'summary',
 	'  passed:  pack, install',
@@ -96,15 +95,38 @@ const knownHarness = [
 	'cross-repo gate: FAILED'
 ].join('\n');
 
-const knownDirectDiagnostic = "node_modules/svelte-adapter-uws-extensions/src/redis/session.d.ts(71,24): error TS2304: Cannot find name 'T'.";
-const knownDirectEvidence = serializeDirectCompilerEvidence({
+const formerDirectDiagnostic = "node_modules/svelte-adapter-uws-extensions/src/redis/session.d.ts(71,24): error TS2304: Cannot find name 'T'.";
+const formerDirectEvidence = serializeDirectCompilerEvidence({
 	status: 2,
 	signal: null,
 	error: null,
 	subpaths: 92,
 	imports: 92,
 	modes: 'bundler,node-esm,node-cjs',
-	stdout: `${knownDirectDiagnostic}\n`,
+	stdout: `${formerDirectDiagnostic}\n`,
+	stderr: ''
+});
+
+const cleanHarness = [
+	...harnessHeader,
+	'rungs:',
+	'  [ok  ] pack: svelte-adapter-uws@0.6.0-next.91, svelte-adapter-uws-extensions@0.6.0-next.63, svelte-realtime@0.6.0-next.90',
+	'  [ok  ] install: 3 packed heads + peers installed clean into consumer',
+	'  [ok  ] types: 92 public subpaths typecheck strict from the packed tarballs (svelte-adapter-uws 33, svelte-adapter-uws-extensions 46, svelte-realtime 13)',
+	'',
+	'summary',
+	'  passed:  pack, install, types',
+	'',
+	'cross-repo gate: PASSED'
+].join('\n');
+const cleanEvidence = serializeDirectCompilerEvidence({
+	status: 0,
+	signal: null,
+	error: null,
+	subpaths: 92,
+	imports: 92,
+	modes: 'bundler,node-esm,node-cjs',
+	stdout: '',
 	stderr: ''
 });
 
@@ -151,21 +173,16 @@ describe('cross-repo heads workflow', () => {
 		expect(workflow).toContain('cross-repo-gate/consumer/package-lock.json');
 	});
 
-	it('tolerates only the exact pinned declaration diagnostic', () => {
-		expect(workflow).toMatch(/id: strict-types\s+continue-on-error: true/);
-		expect(workflow).toContain('$logPath cross-repo-gate/consumer $evidencePath $env:TYPE_STEP_OUTCOME');
-		expect(workflow).toContain('strict-type-proof: known');
-		expect(workflow).toContain('independent direct tsc');
-
-		for (const bytes of encodedLogs(knownHarness)) {
-			expect(classifyKnownTypeDebt(decodeHarnessLog(bytes), knownDirectEvidence)).toMatchObject({ known: true });
+	it('requires the strict packed-head rung to pass and rejects the former Redis declaration failure', () => {
+		const strictStep = workflow.slice(workflow.indexOf('      - name: Exercise strict packed-head'), workflow.indexOf('      - name: Upload packed-head evidence'));
+		expect(strictStep).not.toContain('continue-on-error');
+		expect(strictStep).toContain('if: always()');
+		expect(strictStep).toContain('$logPath cross-repo-gate/consumer $evidencePath $env:TYPE_STEP_OUTCOME');
+		expect(strictStep).toContain("$classificationLines[0] -ne 'strict-type-proof: clean'");
+		for (const bytes of encodedLogs(formerHarness)) {
+			expect(classifyTypeProof(decodeHarnessLog(bytes), formerDirectEvidence)).toMatchObject({ status: null });
+			expect(classifyTypeProof(decodeHarnessLog(bytes), cleanEvidence)).toMatchObject({ status: null });
 		}
-
-		const unrelated = knownHarness.replace(
-			"svelte-adapter-uws-extensions\\src\\redis\\session.d.ts(71): TS2304 Cannot find name 'T'.",
-			"svelte-adapter-uws\\index.d.ts(4,2): TS2322 Type 'string' is not assignable to type 'number'."
-		);
-		expect(classifyKnownTypeDebt(unrelated, knownDirectEvidence)).toMatchObject({ known: false });
 	});
 
 	it('rejects hidden global compiler failures in UTF-8 and UTF-16 runs', () => {
@@ -182,20 +199,21 @@ describe('cross-repo heads workflow', () => {
 			].join('\n'),
 			stderr: ''
 		});
-		for (const bytes of encodedLogs(knownHarness)) {
-			expect(classifyKnownTypeDebt(decodeHarnessLog(bytes), directWithGlobalFailure)).toMatchObject({ known: false });
+		for (const bytes of encodedLogs(cleanHarness)) {
+			expect(classifyTypeProof(decodeHarnessLog(bytes), directWithGlobalFailure)).toMatchObject({ status: null });
 		}
 	});
 
 	it('rejects suffix laundering and any extra direct compiler stdout', () => {
 		const directMutations = [
-			`compiler transport lost one record\n${knownDirectDiagnostic}`,
-			`${knownDirectDiagnostic}\ncompiler transport lost one record`,
-			`error TS18003: hidden global failure /${knownDirectDiagnostic}`
+			'compiler emitted unexpected text',
+			`compiler transport lost one record\n${formerDirectDiagnostic}`,
+			`${formerDirectDiagnostic}\ncompiler transport lost one record`,
+			`error TS18003: hidden global failure /${formerDirectDiagnostic}`
 		];
 		for (const stdout of directMutations) {
 			const evidence = serializeDirectCompilerEvidence({
-				status: 2,
+				status: 0,
 				signal: null,
 				error: null,
 				subpaths: 92,
@@ -204,45 +222,45 @@ describe('cross-repo heads workflow', () => {
 				stdout,
 				stderr: ''
 			});
-			for (const bytes of encodedLogs(knownHarness)) {
-				expect(classifyKnownTypeDebt(decodeHarnessLog(bytes), evidence)).toMatchObject({ known: false });
+			for (const bytes of encodedLogs(cleanHarness)) {
+				expect(classifyTypeProof(decodeHarnessLog(bytes), evidence)).toMatchObject({ status: null });
 			}
 		}
 
-		const fusedHarness = knownHarness.replace(
-			knownHarnessDiagnostic,
-			"error TS18003: hidden global failure /node_modules/svelte-adapter-uws-extensions/src/redis/session.d.ts(71): TS2304 Cannot find name 'T'."
+		const fusedHarness = cleanHarness.replace(
+			'\nsummary',
+			"\nerror TS18003: hidden global failure /node_modules/svelte-adapter-uws-extensions/src/redis/session.d.ts(71): TS2304 Cannot find name 'T'.\nsummary"
 		);
 		for (const bytes of encodedLogs(fusedHarness)) {
-			expect(classifyKnownTypeDebt(decodeHarnessLog(bytes), knownDirectEvidence)).toMatchObject({ known: false });
+			expect(classifyTypeProof(decodeHarnessLog(bytes), cleanEvidence)).toMatchObject({ status: null });
 		}
 	});
 
 	it('requires the complete harness provenance header and exact direct evidence adjacency', () => {
-		const truncated = knownHarness.slice(knownHarness.indexOf('rungs:'));
-		expect(classifyKnownTypeDebt(truncated, knownDirectEvidence)).toMatchObject({ known: false });
+		const truncated = cleanHarness.slice(cleanHarness.indexOf('rungs:'));
+		expect(classifyTypeProof(truncated, cleanEvidence)).toMatchObject({ status: null });
 
 		for (const evidence of [
-			knownDirectEvidence.replace(
+			cleanEvidence.replace(
 				'cross-repo direct tsc evidence v1\n',
 				'cross-repo direct tsc evidence v1\nTypeError: compiler transport crashed\n'
 			),
-			knownDirectEvidence.replace(
+			cleanEvidence.replace(
 				'----- compiler stdout end -----\n----- compiler stderr begin -----',
 				'----- compiler stdout end -----\nerror TS18003: hidden outside bounded streams\n----- compiler stderr begin -----'
 			)
 		]) {
-			expect(classifyKnownTypeDebt(knownHarness, evidence)).toMatchObject({ known: false });
+			expect(classifyTypeProof(cleanHarness, evidence)).toMatchObject({ status: null });
 		}
 	});
 
 	it('requires exact successful pack and install rung records', () => {
 		for (const mutation of [
-			knownHarness.replace('@0.6.0-next.90', '@0.6.0-next.90 status: 137'),
-			knownHarness.replace('installed clean into consumer', 'installed clean into consumer killed by SIGKILL'),
-			knownHarness.replace('installed clean into consumer', 'installed clean into consumer ELIFECYCLE')
+			cleanHarness.replace('@0.6.0-next.90', '@0.6.0-next.90 status: 137'),
+			cleanHarness.replace('installed clean into consumer', 'installed clean into consumer killed by SIGKILL'),
+			cleanHarness.replace('installed clean into consumer', 'installed clean into consumer ELIFECYCLE')
 		]) {
-			expect(classifyKnownTypeDebt(mutation, knownDirectEvidence)).toMatchObject({ known: false });
+			expect(classifyTypeProof(mutation, cleanEvidence)).toMatchObject({ status: null });
 		}
 	});
 
@@ -262,31 +280,31 @@ describe('cross-repo heads workflow', () => {
 			'EACCES while loading compiler',
 			'spawn-error: ENOENT'
 		]) {
-			const mutation = knownHarness.replace('\nsummary', `\n${failure}\nsummary`);
+			const mutation = cleanHarness.replace('\nsummary', `\n${failure}\nsummary`);
 			for (const bytes of encodedLogs(mutation)) {
-				expect(classifyKnownTypeDebt(decodeHarnessLog(bytes), knownDirectEvidence)).toMatchObject({ known: false });
+				expect(classifyTypeProof(decodeHarnessLog(bytes), cleanEvidence)).toMatchObject({ status: null });
 			}
 		}
 	});
 
 	it('rejects diagnostic-path laundering and coordinated subpath-count tampering', () => {
-		const laundered = knownHarness.replace(
-			knownHarnessDiagnostic,
-			"C:\\error TS18003 hidden\\consumer\\node_modules\\svelte-adapter-uws-extensions\\src\\redis\\session.d.ts(71): TS2304 Cannot find name 'T'."
+		const laundered = cleanHarness.replace(
+			'\nsummary',
+			"\nC:\\error TS18003 hidden\\consumer\\node_modules\\svelte-adapter-uws-extensions\\src\\redis\\session.d.ts(71): TS2304 Cannot find name 'T'.\nsummary"
 		);
-		expect(classifyKnownTypeDebt(laundered, knownDirectEvidence)).toMatchObject({ known: false });
+		expect(classifyTypeProof(laundered, cleanEvidence)).toMatchObject({ status: null });
 
 		const reducedDirectEvidence = serializeDirectCompilerEvidence({
-			status: 2,
+			status: 0,
 			signal: null,
 			error: null,
 			subpaths: 90,
 			imports: 90,
 			modes: 'bundler,node-esm,node-cjs',
-			stdout: `${knownDirectDiagnostic}\n`,
+			stdout: '',
 			stderr: ''
 		});
-		expect(classifyKnownTypeDebt(knownHarness, reducedDirectEvidence)).toMatchObject({ known: false });
+		expect(classifyTypeProof(cleanHarness, reducedDirectEvidence)).toMatchObject({ status: null });
 	});
 
 	it('binds the installed head bytes to the integrity-locked packed artifact', () => {
@@ -451,7 +469,7 @@ describe('cross-repo heads workflow', () => {
 	it('rejects odd-byte UTF-16 transcripts before decoding', () => {
 		const malformed = Buffer.concat([
 			Buffer.from([0xff, 0xfe]),
-			Buffer.from(knownHarness, 'utf16le'),
+			Buffer.from(cleanHarness, 'utf16le'),
 			Buffer.from([0x41])
 		]);
 		expect(() => decodeHarnessLog(malformed)).toThrow(/UTF-16LE harness log has an odd byte length/);
@@ -466,10 +484,10 @@ describe('cross-repo heads workflow', () => {
 		try {
 			mkdirSync(compilerDirectory, { recursive: true });
 			writeFileSync(join(root, 'consumer', 'tsconfig.json'), '{}\n');
-			writeFileSync(harnessPath, knownHarness);
+			writeFileSync(harnessPath, cleanHarness);
 			writeFileSync(join(compilerDirectory, 'tsc'), [
 				"require('node:fs').writeFileSync('fake-compiler-executed', 'yes');",
-				`console.log(${JSON.stringify(knownDirectDiagnostic)});`,
+				`console.log(${JSON.stringify(formerDirectDiagnostic)});`,
 				'process.exit(2);',
 				''
 			].join('\n'));
@@ -478,10 +496,10 @@ describe('cross-repo heads workflow', () => {
 				harnessPath,
 				join(root, 'consumer'),
 				evidencePath,
-				'failure'
+				'success'
 			], { encoding: 'utf8', windowsHide: true });
 			expect(result.status).toBe(1);
-			expect(result.stdout).not.toContain('strict-type-proof: known');
+			expect(result.stdout).not.toContain('strict-type-proof: clean');
 			expect(readFileSync(evidencePath, 'utf8')).toContain(
 				'spawn-error: consumer-attestation: consumer tsconfig does not match the strict proof contract'
 			);
@@ -493,46 +511,26 @@ describe('cross-repo heads workflow', () => {
 
 	it('rejects truncated, replaced, duplicated, and trailing terminal records in both encodings', () => {
 		const mutations = [
-			knownHarness.replace(/\ncross-repo gate: FAILED$/, ''),
-			knownHarness.replace('cross-repo gate: FAILED', 'fatal: compiler producer crashed'),
-			knownHarness.replace('\nsummary', '\nfatal: compiler producer crashed\nsummary'),
-			`${knownHarness}\nfatal: output after terminal`,
-			`${knownHarness}\ncross-repo gate: FAILED`
+			cleanHarness.replace(/\ncross-repo gate: PASSED$/, ''),
+			cleanHarness.replace('cross-repo gate: PASSED', 'fatal: compiler producer crashed'),
+			cleanHarness.replace('\nsummary', '\nfatal: compiler producer crashed\nsummary'),
+			`${cleanHarness}\nfatal: output after terminal`,
+			`${cleanHarness}\ncross-repo gate: PASSED`
 		];
 		for (const mutation of mutations) {
 			for (const bytes of encodedLogs(mutation)) {
-				expect(classifyKnownTypeDebt(decodeHarnessLog(bytes), knownDirectEvidence)).toMatchObject({ known: false });
+				expect(classifyTypeProof(decodeHarnessLog(bytes), cleanEvidence)).toMatchObject({ status: null });
 			}
 		}
-		expect(classifyKnownTypeDebt(knownHarness, `${knownDirectEvidence.trimEnd()}\nfatal: trailing producer output`))
-			.toMatchObject({ known: false });
+		expect(classifyTypeProof(cleanHarness, `${cleanEvidence.trimEnd()}\nfatal: trailing producer output`))
+			.toMatchObject({ status: null });
 	});
 
 	it('requires a direct clean replay when the harness reports success', () => {
-		const cleanHarness = [
-			...harnessHeader,
-			'rungs:',
-			'  [ok  ] pack: svelte-adapter-uws@0.6.0-next.91, svelte-adapter-uws-extensions@0.6.0-next.63, svelte-realtime@0.6.0-next.90',
-			'  [ok  ] install: 3 packed heads + peers installed clean into consumer',
-			'  [ok  ] types: 92 public subpaths typecheck strict from the packed tarballs (svelte-adapter-uws 33, svelte-adapter-uws-extensions 46, svelte-realtime 13)',
-			'',
-			'summary',
-			'  passed:  pack, install, types',
-			'',
-			'cross-repo gate: PASSED'
-		].join('\n');
-		const cleanEvidence = serializeDirectCompilerEvidence({
-			status: 0,
-			signal: null,
-			error: null,
-			subpaths: 92,
-			imports: 92,
-			modes: 'bundler,node-esm,node-cjs',
-			stdout: '',
-			stderr: ''
-		});
-		expect(classifyTypeProof(cleanHarness, cleanEvidence)).toMatchObject({ status: 'clean' });
-		expect(classifyTypeProof(cleanHarness, knownDirectEvidence)).toMatchObject({ status: null });
+		for (const bytes of encodedLogs(cleanHarness)) {
+			expect(classifyTypeProof(decodeHarnessLog(bytes), cleanEvidence)).toMatchObject({ status: 'clean' });
+		}
+		expect(classifyTypeProof(cleanHarness, formerDirectEvidence)).toMatchObject({ status: null });
 	});
 
 	it('installs the packed dependency graph before source-tree suites', () => {
