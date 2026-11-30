@@ -7,16 +7,17 @@
  * points at an internal address - the cloud instance-metadata endpoint
  * (`169.254.169.254`, which hands out IAM credentials), a loopback admin
  * panel, or an RFC1918 service - and the server fetches it from inside the
- * trust boundary. `isSafeUrl` answers the question "is it safe to fetch
- * this URL" with a single boolean.
+ * trust boundary. `isSafeUrl` returns whether the literal URL passes the
+ * configured policy; it does not establish a connection or its destination.
  *
  * The validator is pure logic with no `node:dns` import: the synchronous
  * `isSafeUrl` / `checkUrl` classify the URL's *literal* host. A host that is
  * a numeric IP (in any encoding) is normalised and matched against the
  * blocked ranges; a host that is a DNS name is classified on its literal
- * text only. To close the DNS-rebinding gap - a public-looking name that
- * resolves to a private address - the caller passes a resolver to the async
- * `checkUrlResolved`, which resolves the name and re-checks the address.
+ * text only. The async `checkUrlResolved` also classifies the addresses from
+ * a caller-supplied resolver. This checks one DNS snapshot; it does not pin
+ * the destination of a later request. The transport must use those same
+ * checked addresses, preserve hostname/TLS identity, and validate each redirect.
  * Keeping the resolver an argument (rather than importing `node:dns`) keeps
  * the module isomorphic and trivially testable.
  *
@@ -621,8 +622,8 @@ function nat64InPrefix(g, prefix, len) {
  * A bracketed value (`[::1]`) is treated as IPv6; a value that parses as a
  * numeric IPv4 in any encoding is classified as IPv4; the `localhost` and
  * `metadata.google.internal` hostnames are matched by name. Anything else
- * is a DNS name and returns `null` (the rebinding gap the async resolver
- * closes).
+ * is a DNS name and returns `null`; `checkUrlResolved` can classify a
+ * caller-supplied address snapshot separately.
  *
  * @param {string} hostname
  * @returns {{ reason: string } | { dnsName: string } | null}
@@ -653,7 +654,7 @@ function classifyHost(hostname, nat64) {
 		return reason ? { reason } : null;
 	}
 
-	// A DNS name. Not a private literal; the rebinding gap.
+	// A DNS name. Address classification requires a resolver snapshot.
 	return { dnsName: host };
 }
 
@@ -673,7 +674,8 @@ function classifyHost(hostname, nat64) {
  *   stripped). The SSRF ranges are still enforced, so allowlisting a private
  *   host does not re-open it.
  * @property {(hostname: string) => Promise<string | string[]>} [resolve] -
- *   Resolver used only by `checkUrlResolved` to close the DNS-rebinding gap.
+ *   Resolver used only by `checkUrlResolved` to classify one DNS snapshot.
+ *   It does not bind the destination of a later connection.
  * @property {string} [nat64Prefix] - The deployment's own NAT64 prefix, in
  *   `<address>/<length>` form (`'64:ff9b::/96'`, `'64:ff9b:1:a::/96'`,
  *   `'2001:db8:1::/96'`). Optional, and only relevant on a NAT64 network. For
@@ -725,8 +727,8 @@ function classifyHost(hostname, nat64) {
 /**
  * Validate a URL against the SSRF blocked ranges, returning the reason it
  * was rejected (or `{ safe: true }`). Pure and synchronous: classifies the
- * literal host. See module JSDoc for the blocked classes; pass a resolver to
- * `checkUrlResolved` to also defend against DNS rebinding.
+ * literal host. See module JSDoc for the blocked classes. `checkUrlResolved`
+ * also classifies a DNS snapshot; the transport must bind the checked addresses.
  *
  * @param {string} url
  * @param {SafeUrlOptions} [options]
@@ -860,7 +862,8 @@ export function isAddressSafe(ip, options) {
 }
 
 /**
- * DNS-rebinding closer. Runs the synchronous literal check first; if that
+ * Classify the literal URL and a caller-supplied DNS snapshot. Runs the
+ * synchronous literal check first; if that
  * blocks, returns immediately. Otherwise, when the host is a DNS name (not
  * an IP literal) and a `resolve` function is supplied, resolves the name and
  * re-checks every resolved address against the SSRF ranges, so a
@@ -869,8 +872,12 @@ export function isAddressSafe(ip, options) {
  * `{ safe: false, reason: 'unresolved-host' }`.
  *
  * Without a resolver this is identical to `checkUrl`: a public DNS name
- * passes the literal check, and the residual rebinding gap is the caller's
- * to close by supplying `resolve`. In `off` mode the resolver path is skipped
+ * passes the literal check. Supplying `resolve` classifies its returned
+ * addresses but does not connect or return/bind them for a later request.
+ * The transport must use that same checked snapshot, preserve the original
+ * hostname for HTTP Host and TLS certificate verification, and revalidate
+ * every redirect destination. A later independent DNS lookup can return a
+ * different address. In `off` mode the resolver path is skipped
  * entirely (the literal result is returned as-is), so `off` uniformly bypasses
  * the range checks for both IP literals and DNS names.
  *
@@ -908,8 +915,8 @@ export async function checkUrlResolved(url, options) {
 		return { safe: false, reason: 'unresolved-host' };
 	}
 
-	// An empty result must fail closed. The loop below is the entire rebinding
-	// defence, and with zero addresses it simply does not run - so a custom
+	// An empty result must fail closed. The address classification loop does
+	// not run with zero addresses, so a custom
 	// `resolve` returning [] on NODATA (a documented extension point) would
 	// silently mark every host safe.
 	if (addresses.length === 0) return { safe: false, reason: 'unresolved-host' };

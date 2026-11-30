@@ -61,6 +61,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- When using `checkUrlResolved` before an outbound request, bind the transport to the checked addresses, preserve hostname verification, and validate every redirect.
+
 - `onReplay()` drops live events from subscribe until its replay ends, because the replay carries them, and it dropped an external-source gap notice in that window too, although no replay buffer holds one, so the notice never reached the store. It now holds the latest such notice, including one already in the topic's store when it subscribed, and delivers it right after the replayed messages, so the reload the notice asks for supersedes them. `test/source-gap-client.test.js` pins the order.
 
 - The development warning for `ws.end(4403, reason)` with a reason that is not a registered token said clients read the close as a plain refusal, while the bundled client reports any token-shaped reason through `revoked` as sent. It now says what the client does. The in-memory simulator's socket `end()` did not give the warning at all; it now does, like the built runtime, `createTestServer` and `vite dev`, while a close the simulated client starts stays silent, as it does on a real server.

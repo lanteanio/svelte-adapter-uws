@@ -653,7 +653,7 @@ Defense-in-depth opt-ins layered on top of `allowedOrigins`. All default to safe
 
 ### Outbound SSRF gate (`svelte-adapter-uws/safe-url`)
 
-Server-side code that fetches a user-supplied URL - an outbound webhook, a link preview, an avatar import - is a classic SSRF target. `isSafeUrl` answers "is it safe to fetch this" with one boolean, and never throws:
+Server-side code that fetches a user-supplied URL - an outbound webhook, a link preview, an avatar import - is a classic SSRF target. `isSafeUrl` returns whether the literal URL passes the configured policy, and never throws. It does not establish the destination of a later connection:
 
 ```js
 import {
@@ -668,7 +668,7 @@ checkUrl("http://169.254.169.254/"); // { safe: false, reason: 'metadata' }
 classifyAddress("8.8.8.8"); // null, i.e. a real public address
 ```
 
-It is pure and synchronous, classifying the URL's _literal_ host: loopback, link-local, RFC1918, CGNAT, cloud metadata (v4, v6 and by hostname), and the IPv4-embedding IPv6 forms - IPv4-mapped, NAT64, 6to4, ISATAP - are unwrapped to the embedded IPv4 and re-checked, so `http://[64:ff9b::a9fe:a9fe]/` cannot smuggle the metadata IP past an IPv4-only check. Non-http(s) schemes are refused in every mode. To also close DNS rebinding, pass a resolver to the async `checkUrlResolved`.
+It is pure and synchronous, classifying the URL's _literal_ host: loopback, link-local, RFC1918, CGNAT, cloud metadata (v4, v6 and by hostname), and the IPv4-embedding IPv6 forms - IPv4-mapped, NAT64, 6to4, ISATAP - are unwrapped to the embedded IPv4 and re-checked, so `http://[64:ff9b::a9fe:a9fe]/` cannot smuggle the metadata IP past an IPv4-only check. Non-http(s) schemes are refused in every mode. The async `checkUrlResolved` also classifies the address snapshot returned by a caller-supplied resolver. It does not connect to a destination or pin a later request.
 
 **On a NAT64 network, declare your prefix.** The default classifier recognises NAT64 embeddings across `64:ff9b::/32`; if your translator uses a Network-Specific Prefix elsewhere, `nat64Prefix` is required for SSRF protection because that range otherwise looks like ordinary public IPv6. Inside the recognised range, an IPv6 address still does not record which of the six RFC 6052 prefix lengths produced it, so without a declaration the embedded IPv4 is read at all of them and the URL refused if _any_ reading looks private. That is fail-closed but costs real destinations - the readings that do not match your prefix decode prefix bits into a phantom address, which refuses roughly a quarter of public destinations at `/48` and a third at `/32` and `/40`. For a `/96` inside `64:ff9b:1::/48` the subnet id becomes the phantom's leading octets, so about a quarter of subnet ids refuse _everything_.
 
@@ -684,13 +684,25 @@ The dead-subnet problem is not confined to `/96` either: a `/56` on an unlucky s
 
 Note `allow` (in `allowlist` mode) narrows the permitted set - it never widens it. The range checks run first, so allowlisting a private host does not re-open it, and `allow` is not an escape from the over-block above.
 
-**Guarantee:** Literal private, local, metadata, disallowed-scheme, and supported
-IPv4-embedding forms fail closed; resolved addresses receive the same range
-classification.
+**Guarantee:** In `strict` and `allowlist` modes, literal private, local,
+metadata and supported IPv4-embedding forms fail closed; resolved addresses
+receive the same range classification. `off` bypasses address range checks and
+skips the resolver. Every mode retains the http(s) scheme gate.
 
-**Requires:** Use `checkUrlResolved` with a trustworthy resolver to cover DNS
-rebinding, and declare the exact translator prefix on a NAT64 network whose
-prefix is not safely inferable.
+**Requires:** A resolved check validates one DNS snapshot. Retain that snapshot
+and bind the actual transport to its checked addresses; calling ordinary
+`fetch(url)` afterward may resolve the hostname again. Preserve the original
+hostname for HTTP Host, TLS SNI and certificate verification. Disable automatic
+redirect following and validate and pin each redirect destination before
+connecting. A proxy or connection pool must preserve that destination policy.
+Declare the exact translator prefix on a NAT64 network whose prefix is not
+safely inferable.
+
+A safe connection sequence is: resolve and retain the addresses, pass that
+snapshot to `checkUrlResolved` through `resolve`, then connect only to an address
+from that same snapshot using the transport's address/lookup binding. The result
+is only `{ safe: true }` or a refusal; it does not carry a transport capability.
+The adapter's webhook delivery transport performs its own pinned lookup.
 
 **Verified:** The executable address, DNS, allowlist, NAT64, 6to4, ISATAP, and
 metadata corpus is in [`test/safe-url.test.js`](https://github.com/lanteanio/svelte-adapter-uws/blob/dev/test/safe-url.test.js).

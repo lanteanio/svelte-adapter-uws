@@ -4,14 +4,15 @@
  * are a server-side request forgery target: an attacker submits a URL
  * pointing at the cloud instance-metadata endpoint (`169.254.169.254`), a
  * loopback admin panel, or an RFC1918 service, and the server fetches it
- * from inside the trust boundary. `isSafeUrl` answers "is it safe to fetch
- * this URL" with a single boolean.
+ * from inside the trust boundary. `isSafeUrl` reports whether the literal
+ * URL passes the configured policy; it does not connect to the destination.
  *
  * Pure logic, no `node:dns` import: the synchronous `isSafeUrl` / `checkUrl`
  * classify the literal host (numeric IPs in any encoding are normalised and
  * range-checked; DNS names are classified on their literal text only). The
- * async `checkUrlResolved` takes a caller-supplied resolver to close the
- * DNS-rebinding gap.
+ * async `checkUrlResolved` classifies a caller-supplied DNS snapshot. A later
+ * connection must use those checked addresses, preserve hostname/TLS identity
+ * and validate each redirect; an independent lookup can return other addresses.
  *
  * Blocked: loopback (`127.0.0.0/8`, `::1`, `localhost`), link-local IPv4
  * (`169.254.0.0/16`), cloud metadata (`169.254.169.254`, `fd00:ec2::254`,
@@ -63,8 +64,8 @@ export interface SafeUrlOptions {
 	 */
 	allow?: string[];
 	/**
-	 * Resolver used only by `checkUrlResolved` to close the DNS-rebinding
-	 * gap. Receives the hostname and returns one address or an array of
+	 * Resolver used only by `checkUrlResolved` to classify one DNS snapshot.
+	 * It does not bind a later connection. Returns one address or an array of
 	 * addresses (e.g. a thin wrapper over `dns.promises.resolve`).
 	 */
 	resolve?: (hostname: string) => Promise<string | string[]>;
@@ -155,8 +156,8 @@ export function isSafeUrl(url: string, options?: SafeUrlOptions): boolean;
 /**
  * Validate a URL against the SSRF blocked ranges, returning the reason it
  * was rejected (or `{ safe: true }`). Pure and synchronous: classifies the
- * literal host. Pass a resolver to `checkUrlResolved` to also defend against
- * DNS rebinding.
+ * literal host. `checkUrlResolved` also classifies a DNS snapshot; the
+ * transport must bind the checked addresses.
  */
 export function checkUrl(url: string, options?: SafeUrlOptions): CheckUrlResult;
 
@@ -197,12 +198,17 @@ export function classifyAddress(ip: string, options?: SafeUrlOptions): SafeUrlRe
 export function isAddressSafe(ip: string, options?: SafeUrlOptions): boolean;
 
 /**
- * DNS-rebinding closer. Runs the synchronous literal check first; if that
+ * Classify the literal URL and a caller-supplied DNS snapshot. Runs the
+ * synchronous literal check first; if that
  * blocks, returns immediately. Otherwise, when the host is a DNS name and a
  * `resolve` function is supplied, resolves the name and re-checks every
  * resolved address against the SSRF ranges. A resolver that throws yields
  * `{ safe: false, reason: 'unresolved-host' }`. Without a resolver this is
  * identical to `checkUrl`. In `off` mode the resolver path is skipped, so the
  * range checks are bypassed for both IP literals and DNS names.
+ *
+ * This does not connect or return/bind the checked addresses. The transport
+ * must use the same snapshot, preserve HTTP Host and TLS hostname verification,
+ * and revalidate redirects. A later independent lookup can return other addresses.
  */
 export function checkUrlResolved(url: string, options?: SafeUrlOptions): Promise<CheckUrlResult>;
