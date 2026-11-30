@@ -2483,7 +2483,8 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// Platform and ingress share the bounded bind-target checks and the reason-aware pressure counters.
 	// Relay frame size admission now precedes ordinal allocation and the ring/postMessage split.
 	// The platform pressure helper counts genuine refusals and leaves metric emission at its registered site.
-	platform: '4fee9c926581f47631c192ae40852c9651b67c7677314fbcba9ea346c90ef78c',
+	// Shared cohort admission at capacity checks one idle topic and can reuse the logical JSON envelope.
+	platform: 'f66d1462b5cc8d6357a670bbac27d1a3ec6285c914a2a0d7f45a2f5f03b063de',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,
