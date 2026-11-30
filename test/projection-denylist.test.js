@@ -458,18 +458,37 @@ describe('cursor bounds client data by depth as well as size', () => {
 		// Nesting costs about two bytes a level, so 8 KB of client JSON reaches
 		// thousands of levels while structuredClone - the cluster relay's
 		// serializer - overflows around 1834 and takes the worker with it.
-		let deep = [];
-		for (let i = 0; i < 4000; i++) deep = [deep];
-		expect(Buffer.byteLength(JSON.stringify(deep))).toBeLessThan(8192);
+		// Built from its text, the way a frame arrives: the parser does not
+		// recurse, and serializing these 4001 levels overflows the stack on
+		// some runtimes, which the plugin has to survive and this test must
+		// not need. The value is measured as text and never handed to an
+		// assertion.
+		const text = '['.repeat(4001) + ']'.repeat(4001);
+		expect(Buffer.byteLength(text)).toBeLessThan(8192);
+		const deep = JSON.parse(text);
 		expect(exceedsDepth(deep, MAX_PROJECTION_DEPTH)).toBe(true);
 
 		const platform = mockPlatform();
 		const cursors = createCursor({ throttle: 0 });
 		const ws = mockWs({ id: 'u1' });
-		cursors.update(ws, 'board', deep, platform);
+		expect(() => cursors.update(ws, 'board', deep, platform)).not.toThrow();
 
 		const stored = JSON.stringify(cursors.list('board'));
 		expect(stored).not.toContain('[[[[');
+	});
+
+	it('rejects nesting one level past the limit, where only the depth check can refuse it', () => {
+		// Shallow enough to serialize on every runtime and far under the byte
+		// cap, so neither of those refuses it: this is the depth check alone.
+		const nest = (levels) => JSON.parse('['.repeat(levels) + ']'.repeat(levels));
+		const platform = mockPlatform();
+		const cursors = createCursor({ throttle: 0 });
+
+		cursors.update(mockWs({ id: 'u1' }), 'board', nest(MAX_PROJECTION_DEPTH + 1), platform);
+		expect(cursors.list('board').length).toBe(0);
+
+		cursors.update(mockWs({ id: 'u2' }), 'board', nest(MAX_PROJECTION_DEPTH), platform);
+		expect(cursors.list('board').length).toBe(1);
 	});
 
 	it('still accepts an ordinary cursor payload', () => {
