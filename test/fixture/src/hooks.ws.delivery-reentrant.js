@@ -1,5 +1,8 @@
+import { checkPolicyPublication } from './lib/server/policy-publication-check.js';
+
 // Policy-issued operations must retain the enclosing call's delivery order.
 let armed = null;
+let checkPolicyValue = null;
 let held = null;
 const sockets = new Map();
 const encode = (event, data, state) => new TextEncoder().encode(JSON.stringify({
@@ -21,7 +24,12 @@ export function init({ platform }) {
 	const capturedPublish = platform.publish;
 	const capturedTopic = platform.topic('cached-helper');
 	for (const codec of [stateless, shared, stateful]) platform.registerWireCodec(codec);
-	platform.authorizeDelivery((ws) => {
+	platform.authorizeDelivery((ws, delivery) => {
+		if (delivery.event === 'trigger' && checkPolicyValue !== null) {
+			const check = checkPolicyValue;
+			checkPolicyValue = null;
+			check();
+		}
 		if (armed !== null && ws.getUserData().id === armed.id) {
 			const next = armed;
 			armed = null;
@@ -45,6 +53,19 @@ export function init({ platform }) {
 
 export function message(ws, { data, platform }) {
 	const msg = JSON.parse(Buffer.from(data).toString());
+	if (msg.type === 'check-policy-value') {
+		let report;
+		const check = () => { report = checkPolicyPublication(ws, platform, msg, stateless); };
+		if (msg.deferred) {
+			checkPolicyValue = check;
+			try { platform.publish(msg.topic, 'trigger', null, { seq: false }); }
+			finally { checkPolicyValue = null; }
+		} else check();
+		if (msg.lane === 'publishGame') platform.publishGame(null, msg.topic, 'next', null);
+		else platform.publish(msg.topic, 'next', null, { seq: true });
+		platform.send(ws, 'control', 'checked', { topic: msg.topic, ...report() });
+		return;
+	}
 	if (msg.type === 'release-held') {
 		const pending = held;
 		held = null;
