@@ -25,6 +25,7 @@
 	"src/runtime/state-hash-detector.js": ["bucket.hashes.set","byHash.set","map.set"],
 	"src/runtime/steadystate.js": ["lastSeq.set","receivedTopics.set"],
 	"src/runtime/wire.js": ["buf.set","counts.set","slot.byName.set","target.set","this._buf.set"],
+	"src/plugins/revocation/server.js": ["indexedIdentity.set","recent.set","revokedSockets.set","socketsByIdentity.set"],
 	"src/plugins/channels/server.js": ["validators.set"],
 	"src/plugins/crdt/channel.js": ["facetKinds.set","out.set","t.set","type.observe"],
 	"src/plugins/crdt/replica.js": ["outcomes.set","pending.set","topics.set"],

@@ -82,6 +82,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Added the opt-in [identity revocation registry](./docs/plugins.md#identity-revocation) to close an account's local sockets, refuse late arrivals and release existing presence holds.
+
 - Use `pendingSubscribe` from the subscriptions entry to cancel a plugin join when the connection leaves its topic during asynchronous setup.
 
 - `presence.releaseHeld(topic, key)` lets trusted server code end one local grace-held membership after its last socket has gone. It frees the held capacity and attempts to publish the leave before returning.

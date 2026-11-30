@@ -289,6 +289,12 @@ export const FIXTURE_VARIANTS = {
 		websocket: { allowedOrigins: '*', upgradeRateLimit: 2000 }
 	},
 
+	identityrevocation: {
+		out: 'build-identityrevocation',
+		handler: './src/hooks.ws.identity-revocation.js',
+		websocket: { allowedOrigins: '*', upgradeRateLimit: 2000 }
+	},
+
 	// Two cursor trackers with a small per-tick mover bound, for the maxMovers
 	// suite on the built runtime.
 	cursormovers: {

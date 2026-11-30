@@ -73,6 +73,10 @@
 			"types": "./src/plugins/replay/client.d.ts",
 			"default": "./src/plugins/replay/client.js"
 		},
+		"./plugins/revocation": {
+			"types": "./src/plugins/revocation/server.d.ts",
+			"default": "./src/plugins/revocation/server.js"
+		},
 		"./plugins/presence": {
 			"types": "./src/plugins/presence/server.d.ts",
 			"default": "./src/plugins/presence/server.js"

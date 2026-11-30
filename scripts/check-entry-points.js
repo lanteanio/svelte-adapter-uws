@@ -40,6 +40,7 @@ export const ENTRY_POINTS = Object.freeze({
 	'./observability': p('Signal manifest, diagnostic formatter/parser, and schema validator', 'Universal', '[Package-attributed diagnostics](#package-attributed-diagnostics)', 'supported'),
 	'./plugins/replay': p('Server replay buffer', 'Node runtime', '[Replay](#replay-ssr-gap)', 'supported'),
 	'./plugins/replay/client': p('Browser replay client', 'Browser', '[Replay](#replay-ssr-gap)', 'supported'),
+	'./plugins/revocation': p('Local identity revocation', 'Node runtime', '[Identity revocation](./docs/plugins.md#identity-revocation)', 'supported'),
 	'./plugins/presence': p('Server presence registry', 'Node runtime', '[Presence](#presence)', 'supported'),
 	'./plugins/presence/client': p('Reactive presence client', 'Browser', '[Presence](#presence)', 'supported'),
 	'./plugins/channels': p('Typed server topics', 'Node runtime', '[Typed channels](#typed-channels)', 'supported'),

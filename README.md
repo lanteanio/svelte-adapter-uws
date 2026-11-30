@@ -73,6 +73,7 @@ Each exported entry declares its role, execution environment, stability, owned g
 | `svelte-adapter-uws/observability` | Signal manifest, diagnostic formatter/parser, and schema validator | Universal | supported | [Package-attributed diagnostics](#package-attributed-diagnostics) | none |
 | `svelte-adapter-uws/plugins/replay` | Server replay buffer | Node runtime | supported | [Replay](#replay-ssr-gap) | none |
 | `svelte-adapter-uws/plugins/replay/client` | Browser replay client | Browser | supported | [Replay](#replay-ssr-gap) | none |
+| `svelte-adapter-uws/plugins/revocation` | Local identity revocation | Node runtime | supported | [Identity revocation](./docs/plugins.md#identity-revocation) | none |
 | `svelte-adapter-uws/plugins/presence` | Server presence registry | Node runtime | supported | [Presence](#presence) | none |
 | `svelte-adapter-uws/plugins/presence/client` | Reactive presence client | Browser | supported | [Presence](#presence) | none |
 | `svelte-adapter-uws/plugins/channels` | Typed server topics | Node runtime | supported | [Typed channels](#typed-channels) | none |
@@ -100,7 +101,6 @@ Each exported entry declares its role, execution environment, stability, owned g
 <!-- public-entry-points:end -->
 
 ---
-
 <!-- documentation-paths:start -->
 **Choose a documentation path (`documentation-paths-v1`):**
 
@@ -2786,7 +2786,7 @@ See [Limitations](./docs/plugins.md#limitations-2).
 
 ### Presence
 
-`svelte-adapter-uws/plugins/presence`, `svelte-adapter-uws/plugins/presence/client`: see [Presence](./docs/plugins.md#presence).
+`svelte-adapter-uws/plugins/presence`, `svelte-adapter-uws/plugins/presence/client`: see [Presence](./docs/plugins.md#presence). To revoke all local sockets for an application identity and release held presence, use [createRevocation](./docs/plugins.md#identity-revocation).
 
 #### Setup
 
