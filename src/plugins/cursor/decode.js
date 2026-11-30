@@ -143,6 +143,15 @@ export function sweepRoster(state, now = runtimeNow()) {
 		state.positionMap.delete(key);
 		changed = true;
 	}
+	// A join and its remove can both be lost before the first confirmation.
+	// Position timestamps already exist, including when maxAge is disabled.
+	for (const [key, seen] of state.timestamps) {
+		if (seen < cutoff && !state.userMap.has(key)) {
+			state.timestamps.delete(key);
+			state.positionMap.delete(key);
+			changed = true;
+		}
+	}
 	return changed;
 }
 

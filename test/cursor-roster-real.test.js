@@ -65,7 +65,7 @@ async function waitFor(test, label) {
 		if (missed) {
 			const wire = server.platform.publishWire.bind(server.platform);
 			server.platform.publishWire = (topic, event, ...args) => {
-				if (event === missed) { lost++; return false; }
+				if ([].concat(missed).includes(event)) { lost++; return false; }
 				return wire(topic, event, ...args);
 			};
 		}
@@ -141,6 +141,44 @@ async function waitFor(test, label) {
 		expect(worker._state.timestamps.size).toBe(0);
 		expect(worker._state.rosterSeen.size).toBe(0);
 		expect(opens).toBe(2);
+	});
+
+	it('restores a live member after a full renewal outage and renders its next move', async () => {
+		const missed = ['roster'];
+		await start({}, missed, true);
+		const mover = await peer();
+		await move(mover, 'board', 5);
+		await waitFor(() => latest.size === 1 && worker._state.positionMap.size === 1, 'worker received position');
+		for (let i = 0; i < 4; i++) {
+			clock += ROSTER_INTERVAL;
+			renew();
+		}
+		expect(lost).toBe(4);
+		sweep();
+		expect(latest.size).toBe(0);
+		expect(worker._state.positionMap.size).toBe(0);
+		missed.length = 0;
+		renew();
+		await waitFor(() => latest.size === 1, 'confirmation restored worker and main-thread membership');
+		expect(worker._state.positionMap.size).toBe(0);
+		await move(mover, 'board', 6);
+		await waitFor(() => [...worker._state.positionMap.values()][0]?.x === 6, 'next move restored position');
+		expect(opens).toBe(2);
+	});
+
+	it('reclaims a position when both membership frames are lost before the first renewal', async () => {
+		await start({}, ['join', 'remove'], true);
+		const mover = await peer();
+		await move(mover, 'board', 5);
+		await waitFor(() => worker._state.positionMap.size === 1, 'position arrived without its join');
+		expect(worker._state.userMap.size).toBe(0);
+		mover.close();
+		await waitFor(() => lost === 2, 'the removal was also lost');
+		clock += ROSTER_INTERVAL * 4;
+		sweep();
+		expect(worker._state.positionMap.size).toBe(0);
+		expect(worker._state.timestamps.size).toBe(0);
+		expect(latest.size).toBe(0);
 	});
 
 	it('removes an evicted connection and assigns it a new key if it moves again', async () => {
