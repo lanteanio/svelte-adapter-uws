@@ -152,8 +152,10 @@ check-release-workflow pins the two env blocks exactly and refuses expression
 text in the run or shell of any step, and in a run default, of every workflow
 in this repository. The publish command names the tarball as
 ./release-artifacts/<name>: npm reads a bare release-artifacts/<name> as a
-GitHub repository before it looks for a file, and would publish that
-repository instead of the verified bytes.
+GitHub repository by its shape alone, without checking for a file, and would
+clone that repository, run its install scripts inside the publish job and
+publish it instead of the verified bytes. A pull request that changes any
+workflow runs the test workflow, so the check sees every change to one.
 
 The npm trusted publisher and protected environment are external controls. Set
 them before the first tag; without them the job must fail closed. Once the OIDC

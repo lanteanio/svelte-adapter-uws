@@ -466,9 +466,9 @@ describe('trusted release workflow', () => {
 		}
 	}, 120_000);
 
-	// npm reads a bare `dir/name.tgz` as a GitHub owner/repo shorthand before it
-	// looks for a file, so the target must spell a path. Parsed with the
-	// npm-package-arg the npm on this machine uses.
+	// npm reads a bare `dir/name.tgz` as a GitHub owner/repo shorthand by its
+	// shape alone, without checking for a file, so the target must spell a
+	// path. Parsed with the npm-package-arg the npm on this machine uses.
 	it('names the tarball so npm reads it as a file, not a repository', () => {
 		const step = parse(workflow).jobs.publish.steps
 			.find((entry) => entry.name === 'Publish exact tarball to quarantine with trusted OIDC');

@@ -76,8 +76,8 @@ const DIGEST_RUN = [
 
 // The publish command reads the artifact name from the environment too, and
 // checks it again where it is used. The path starts with ./ because npm reads
-// a bare `dir/name.tgz` as a GitHub repository (owner/repo shorthand) before
-// it ever looks for a file of that name.
+// a bare `dir/name.tgz` as a GitHub repository (owner/repo shorthand) by its
+// shape alone; it never checks for a file of that name.
 const PUBLISH_RUN = [
 	"[[ \"$ARTIFACT_FILE\" =~ ^[a-z0-9._-]+\\.tgz$ ]] || { echo 'refusing an unsafe artifact name' >&2; exit 1; }",
 	'npm publish "./release-artifacts/$ARTIFACT_FILE" --tag candidate'

@@ -445,8 +445,44 @@ describe('the workflows cannot be bypassed by editing what they validate', () =>
 	});
 
 	it('re-runs each workflow when that workflow itself changes', () => {
-		expect(testPaths).toContain('.github/workflows/test.yml');
+		expect(testPaths).toContain('.github/workflows/**');
 		expect(simPaths).toContain('.github/workflows/sim-swarm.yml');
+	});
+
+	it('runs the check on a change to any workflow, since it reads every workflow script', () => {
+		// check-release-workflow refuses an expression in any workflow's scripts,
+		// so a pull request that touches only one workflow must run it. Read as
+		// parsed YAML, and pinned to exactly a path list: anything beside it (a
+		// negated entry, a paths-ignore, a branch or event-type filter) could
+		// skip the run without removing the glob. Pushes to main and dev run
+		// unfiltered.
+		const workflow = parse(testWorkflow);
+		const pullRequest = workflow.on?.pull_request ?? {};
+		expect(Object.keys(pullRequest)).toEqual(['paths']);
+		expect(pullRequest.paths.filter((p) => p.startsWith('!'))).toEqual([]);
+		expect(workflow.on?.push ?? {}).toEqual({ branches: ['main', 'dev'] });
+		// The part of GitHub's filter syntax the list uses: `**/` also matches
+		// no directory at all, `**` crosses directories and `*` stays inside one.
+		const globToRegExp = (glob) => new RegExp('^' + glob.split(/(\*\*\/|\*\*|\*)/).map((part) =>
+			part === '**/' ? '(?:.*/)?' : part === '**' ? '.*' : part === '*' ? '[^/]*' : part.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('') + '$');
+		const patterns = pullRequest.paths.map(globToRegExp);
+		expect(patterns.some((re) => re.test('README.md')), '**/*.md matches a root file').toBe(true);
+		const workflows = readdirSync(fileURLToPath(new URL('../.github/workflows/', import.meta.url))).filter((f) => /\.ya?ml$/.test(f));
+		expect(workflows.length).toBeGreaterThan(1);
+		const untriggered = workflows.map((f) => '.github/workflows/' + f).filter((rel) => !patterns.some((re) => re.test(rel)));
+		expect(untriggered).toEqual([]);
+		// And the run it starts executes the check: the suite job, whose lane
+		// runs npm run check, carries no condition and cannot pass on a failure.
+		const suite = workflow.jobs.suite;
+		expect(suite.if).toBeUndefined();
+		expect(suite['continue-on-error']).toBeUndefined();
+		const verify = suite.steps.filter((step) => step.run === 'npm run verify:suite');
+		expect(verify.length).toBe(1);
+		expect(verify[0].if).toBeUndefined();
+		expect(verify[0]['continue-on-error']).toBeUndefined();
+		expect(LANES.suite.some((step) => step.script === 'test')).toBe(true);
+		expect(pkg.scripts.pretest).toBe('npm run check');
+		expect(pkg.scripts.check).toContain('node scripts/check-release-workflow.js');
 	});
 });
 
