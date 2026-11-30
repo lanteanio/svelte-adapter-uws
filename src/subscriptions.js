@@ -21,6 +21,7 @@
 export {
 	trackedSubscribe,
 	trackedUnsubscribe,
+	pendingSubscribe,
 	releaseSubscription,
 	registerPluginOwnedPrefix,
 	markSideEffectHooks

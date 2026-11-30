@@ -56,7 +56,7 @@ import { types as utilTypes } from 'node:util';
 import { assertSafeTopic } from '../_shared/topic.js';
 import { cellSpan, packCell } from './viewport-grid.js';
 import { encodeCursor, CURSOR_CAPABILITY, CURSOR_SCHEMA_VERSION, CURSOR_CAPABILITY_DICT, CURSOR_CAPABILITY_TIME, CURSOR_CAPABILITY_STREAM, CursorEncodeDict, CursorTimeEncodeDict, CursorStreamEncodeDict } from './codec.js';
-import { WS_CAPS, WS_SUBSCRIPTIONS, isSettledSubscriptionRegistry, observeSubscriptionRemovals, trackedSubscribe, trackedUnsubscribe, registerDerivedTopicPrefix, authorizeDerivedSubscribe, beginPendingSubscribe, settlePendingSubscribe, markSideEffectHooks } from '../../runtime/utils.js';
+import { WS_CAPS, WS_SUBSCRIPTIONS, isSettledSubscriptionRegistry, observeSubscriptionRemovals, trackedUnsubscribe, registerDerivedTopicPrefix, authorizeDerivedSubscribe, pendingSubscribe, markSideEffectHooks } from '../../runtime/utils.js';
 import { MAX_PROJECTION_DEPTH, exceedsDepth } from '../_shared/sensitive.js';
 import { monotonicNow, wallEpoch, setTimer, clearTimer } from '../../runtime/runtime.js';
 import { readPluginOptions, assertBooleanOption, assertTimerCeiling } from '../_shared/options.js';
@@ -1255,26 +1255,37 @@ export function createCursor(options = {}) {
 	async function admitTap(ws, topic, platform, check) {
 		if (!platform || typeof platform.checkSubscribe !== 'function') return 'FORBIDDEN';
 		const tap = TOPIC_PREFIX + topic;
-		let ud;
-		try { ud = ws.getUserData(); } catch { return 'WS_CLOSED'; }
-		const subs = ud[WS_SUBSCRIPTIONS];
-		const tapToken = beginPendingSubscribe(ud, tap, subs instanceof Set && subs.has(tap));
+		try { ws.getUserData(); } catch { return 'WS_CLOSED'; }
 		let reason = null;
-		const allowed = await authorizeDerivedSubscribe(ws, topic, async () =>
-			(reason = await platform.checkSubscribe(ws, topic, check))
-		);
-		const live = settlePendingSubscribe(ud, tap, tapToken, allowed);
-		if (!allowed) return typeof reason === 'string' ? reason : 'FORBIDDEN';
-		if (!live) return 'FORBIDDEN';
-		// Tracked: the native subscribe alone would deliver JSON publishes
-		// (uWS fans those out itself) but silently miss every binary
-		// publishWire frame, whose per-subscriber walk reads the
-		// connection's subscription registry rather than asking uWS.
-		if (trackedSubscribe(ws, tap)) return null;
-		// A refused tracked subscribe is a closed socket or the cap. Every
-		// surface's socket throws from getBufferedAmount once it has closed.
-		try { ws.getBufferedAmount(); } catch { return 'WS_CLOSED'; }
-		return 'RATE_LIMITED';
+		let refusedInstall = false;
+		// The tap's own pending lane, with the install inside it: a detach
+		// (trackedUnsubscribe of the tap) or a revocation of the base topic at
+		// any point before the lane closes cancels the attach, and the lane
+		// releases a tap it already installed.
+		const { allowed, live } = await pendingSubscribe(ws, tap, async ({ cancelled, install }) => {
+			const authorized = await authorizeDerivedSubscribe(ws, topic, async () =>
+				(reason = await platform.checkSubscribe(ws, topic, check))
+			);
+			// A detach, or a revocation of the base topic, since the lane
+			// opened: nothing is installed.
+			if (!authorized || cancelled()) return false;
+			// Tracked: the native subscribe alone would deliver JSON publishes
+			// (uWS fans those out itself) but silently miss every binary
+			// publishWire frame, whose per-subscriber walk reads the
+			// connection's subscription registry rather than asking uWS.
+			if (install()) return true;
+			refusedInstall = true;
+			return false;
+		});
+		if (allowed && live) return null;
+		const closed = () => {
+			if (typeof ws.getBufferedAmount !== 'function') return false;
+			try { ws.getBufferedAmount(); return false; } catch { return true; }
+		};
+		// A refused tracked subscribe is a closed socket or the cap.
+		if (refusedInstall) return closed() ? 'WS_CLOSED' : 'RATE_LIMITED';
+		if (!allowed && typeof reason === 'string') return reason;
+		return closed() ? 'WS_CLOSED' : 'FORBIDDEN';
 	}
 
 	/**
