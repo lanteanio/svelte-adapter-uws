@@ -646,7 +646,11 @@ export function completeEnvelope(prefix, data, seq, jitterMs) {
  * @returns {string}
  */
 export function completeSerializedEnvelope(body, seq, jitterMs) {
-	const tail = jitterMs == null ? '}' : ',"j":' + jitterMs + '}';
+	// The wire window is bounded in milliseconds. Non-positive and nonnumeric
+	// inputs keep the immediate default. Positive infinity saturates at the ceiling.
+	const tail = typeof jitterMs === 'number' && jitterMs > 0
+		? ',"j":' + Math.min(jitterMs, 60000) + '}'
+		: '}';
 	return seq == null ? body + tail : body + ',"seq":' + seq + tail;
 }
 

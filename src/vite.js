@@ -36,7 +36,7 @@ import {
 	DEFAULT_MAX_PAYLOAD_LENGTH
 } from './config-guards.js';
 import { assertBatchSequenceAuthority, assertBatchEntrySequenceAuthority, assertClusterSequenceAuthorityValues } from './runtime/handler/cluster-sequence-policy.js';
-import { assertStampableSeq, completeSerializedGameEnvelope, envelopeData } from './runtime/utils/epoch.js';
+import { assertStampableSeq, completeSerializedEnvelope, completeSerializedGameEnvelope, envelopeData } from './runtime/utils/epoch.js';
 import { createMessageAdmission, messageOverloadedFrame, runAdmittedMessageHook, runAdmittedMessageWork } from './runtime/utils/message-admission.js';
 import { createByteBudget, controlFrameBytes, MAX_CONTROL_EGRESS_BYTES, CONTROL_EGRESS_WINDOW_MS, CONTROL_FLOOD_CLOSE_CODE } from './runtime/utils/byte-budget.js';
 import { normalizeEgressOptions, createEgressAccount, envelopeWireBytes, markAdmitted, admittedByBatch } from './runtime/utils/egress-account.js';
@@ -954,8 +954,8 @@ export default function uws(options = {}) {
 			assertStampableSeq(options != null ? options.seq : undefined);
 			// Mirror the production `{ jitterMs }` de-herd window stamp (platform.publish):
 			// carry the window so each client rolls its own dispatch delay.
-			const jitterMs = (options && typeof options.jitterMs === 'number' && options.jitterMs > 0) ? options.jitterMs : null;
-			const envelope = '{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":' + (dataJson !== undefined ? dataJson : envelopeData(data)) + (jitterMs == null ? '}' : ',"j":' + jitterMs + '}');
+			const body = '{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":' + (dataJson !== undefined ? dataJson : envelopeData(data));
+			const envelope = completeSerializedEnvelope(body, null, options?.jitterMs);
 			// Dev-live egress enforcement, one charge point (the wire and batch
 			// mirrors delegate here). Recipients are counted before the first
 			// frame so the refusal is pre-hoc; dev stamps no seq, so building the
@@ -1123,7 +1123,7 @@ export default function uws(options = {}) {
 				const m = messages[i];
 				events[i] = {
 					topic: m.topic,
-					env: '{"topic":' + esc(m.topic) + ',"event":' + esc(m.event) + ',"data":' + envelopeData(m.data) + '}'
+					env: completeSerializedEnvelope('{"topic":' + esc(m.topic) + ',"event":' + esc(m.event) + ',"data":' + envelopeData(m.data), null, snapshots[i]?.jitterMs)
 				};
 			}
 			// Dev-live egress enforcement for the fast path (the slow path above

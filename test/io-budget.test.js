@@ -1258,7 +1258,10 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// and one more CONNECTION_SLOTS element. Error reporting and per-connection
 	// bookkeeping only; no frame byte is read, allocated or copied, and no copy
 	// primitive entered.
-	ingress: '11166e956989cfdf63dd9a1f55596fd8bcdff26d043dc7e60cab72a807da6f37',
+	// The ingress graph imports the envelope module. Its jitter change compares a
+	// numeric option and appends the capped number to the existing JSON string.
+	// It does not read or copy any inbound frame bytes.
+	ingress: '33a7f692dfd1a483bdef35d73cad9e26e92e976968380d0781be5fa494aa1875',
 	// Re-pinned for the publishWireBatch stamping-loop change: the
 	// drift is three scalar locals (a running highest seq and message/byte
 	// accumulators) plus the move of `maxSeenSeq.set`, `stats.m/b` and
@@ -2462,7 +2465,9 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	//   up, is removed.
 	// Diagnostic text and a removed build helper; no frame byte is read,
 	// allocated or copied, and no copy primitive entered.
-	platform: '071bbadb4ac1c7b22b496d759e9e7b690c0b6b9fcd3ee0249689516d2078f9ee',
+	// Publish jitter adds one bounded numeric field to the existing envelope.
+	// The send path passes the same serialized payload through fan-out.
+	platform: 'e57011ca81821f6fbad87259649ea75ffce7df1ad680d4af8a6a296840049489',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,
@@ -2942,7 +2947,9 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// and one more CONNECTION_SLOTS element. Error reporting and per-connection
 	// bookkeeping only; no frame byte is read, allocated or copied, and no copy
 	// primitive entered.
-	'wire-fanout': '45dce5bce53d5f1d7a5fd63475a632bfecf6c9c792e33b31e6a7b595c4c94193',
+	// The fan-out graph reaches the same shared envelope formatter. Only the
+	// scalar JSON jitter field changed; binary payloads still use the same path.
+	'wire-fanout': '7376f8f54a79bd010d5876b97dbe589e392488f8496dac218b9d07148a5ba571',
 	// Re-pinned for the replenish backlog report, whose drift is this graph's
 	// own root module: requestNFrame's optional `queued` serialization arm (a
 	// client-to-server control-frame builder, called on no server frame path)

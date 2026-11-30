@@ -390,7 +390,7 @@ export function esc(s: string): string;
  * `{topic, event, data, seq?}`. When `seq` is `null` / `undefined` the
  * field is omitted entirely so the envelope matches the legacy
  * `{topic,event,data}` shape verbatim. An optional `jitterMs` stamps a `j`
- * de-herd window the client uses to roll its own dispatch delay. Pure.
+ * de-herd window up to 60000 ms. Non-positive values and NaN omit the field. Pure.
  */
 export function completeEnvelope(prefix: string, data: unknown, seq?: number | null, jitterMs?: number | null): string;
 

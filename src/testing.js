@@ -1384,8 +1384,7 @@ export async function createTestServer(options = {}) {
 				}
 				const body = envelopeBody(topic, event, data);
 				const seq = stampSeq(options, topicSeqs, topic, seqBoundT);
-				const jitterMs = (typeof jitterOption === 'number' && jitterOption > 0) ? jitterOption : null;
-				const msg = completeSerializedEnvelope(body, seq, jitterMs);
+				const msg = completeSerializedEnvelope(body, seq, jitterOption);
 				chargeEgressT(topic, egressTenant, 1, recipients, chargeableBytes(msg, recipients));
 				// Relay the already-built envelope to other workers (sim), mirroring
 				// handler.js's `relayed = parentPort && options.relay !== false` gate.
@@ -2666,7 +2665,7 @@ export async function createTestServer(options = {}) {
 				for (let i = 0; i < events.length; i++) {
 					const entry = events[i];
 					const seq = stampSeq(messages[i].options, topicSeqs, entry.topic);
-					const env = completeSerializedEnvelope(entry.env, seq);
+					const env = completeSerializedEnvelope(entry.env, seq, messages[i].options?.jitterMs);
 					entry.env = env;
 					// One charge per logical publish, envelope-priced with the batch
 					// wrapper uncharged - as production.

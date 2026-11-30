@@ -3037,7 +3037,8 @@ export interface Platform {
 	 *     frame to its subscribers, so a single broadcast that makes N clients all
 	 *     act (retry, refetch, re-render) ramps across the window instead of
 	 *     spiking at t+0. The outbound fan-out stays one native publish; only the
-	 *     clients' local dispatch is staggered. Omit / `0` = immediate (default).
+	 *     clients' local dispatch is staggered. The window is clamped to 60000 ms.
+	 *     Omitted, non-positive, nonnumeric or NaN values deliver immediately.
 	 *
 	 * @example
 	 * ```js
@@ -3445,7 +3446,7 @@ export interface Platform {
 		 */
 		coalesceKey?: string;
 		/** Per-message `seq`: `false`/`null` omits it, a positive safe-integer `number` or `bigint` stamps that exact authoritative seq, omitted/`true` uses the in-memory counter, anything else throws - as does an integer past the safe-integer range, which the double seq space cannot carry unchanged. Multi-worker runtimes require `false` or an authoritative number with `relay:false`. */
-		options?: { relay?: boolean; seq?: boolean | number | bigint | null };
+		options?: { relay?: boolean; seq?: boolean | number | bigint | null; jitterMs?: number };
 	}>, options?: {
 		/**
 		 * Compress the batch frame when `websocket.compression` is configured.

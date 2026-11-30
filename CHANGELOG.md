@@ -90,6 +90,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Publish jitter windows now clamp at 60000 ms on the native, Vite, and testing platforms, including per-event windows in a wire batch.
+
 - `websocket.idleTimeout` and `createTestServer({ idleTimeout })` accept `0` to disable the idle timeout, or whole seconds from 8 through 960 inclusive (default 120). The adapter rejects other values before registering the native WebSocket route.
 - Correction to 0.6.0-next.88: the published uWebSockets.js v20.69.0 binaries enable `UWS_WITH_PROXY` and `UWS_REMOTE_ADDRESS_USERSPACE`. The adapter uses a PROXY v2 address only with `PROXY_PROTOCOL=1`. [Native transport address policy](docs/native-security.md#proxy-protocol-v2-and-the-transport-address).
 

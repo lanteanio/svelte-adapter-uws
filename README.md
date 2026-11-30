@@ -1416,7 +1416,7 @@ the second suite boots real one-worker and two-worker runtimes.
 platform.publish(`cursor:${userId}`, "move", pos, { seq: false });
 ```
 
-Pass `{ jitterMs }` to de-herd a thundering-herd broadcast: the frame carries a de-herd WINDOW, and each receiving client rolls its own random delay in `[0, jitterMs)` before dispatching, so a broadcast that makes N clients all react ramps across the window instead of spiking at t+0. The outbound fan-out stays a single native publish - the window is carried verbatim, never a server-rolled offset (which would defer every subscriber identically). Omit / `0` = immediate; a frame without jitter carries no `j` field. `svelte-realtime`'s `ctx.publish(..., { jitterMs })` validates the window to a 60s ceiling and the client clamps it again. See [external-source delivery gaps](docs/source-gaps.md) for authoritative reloads after missed changes. An ordinary de-herd broadcast looks like this:
+Pass `{ jitterMs }` to de-herd a thundering-herd broadcast: the frame carries a de-herd WINDOW, and each receiving client rolls its own random delay in `[0, jitterMs)` before dispatching, so a broadcast that makes N clients all react ramps across the window instead of spiking at t+0. The outbound fan-out stays a single native publish - the server stamps the window in milliseconds. The wire range is 0 through 60000. Positive values above 60000, including `Infinity`, clamp to 60000. Omitted, nonnumeric, `NaN`, and non-positive values use immediate delivery and omit `j`. See [external-source delivery gaps](docs/source-gaps.md) for authoritative reloads after missed changes. An ordinary de-herd broadcast looks like this:
 
 ```js
 // One reroute event; 50k clients ramp their re-fetch across 5s instead of at once

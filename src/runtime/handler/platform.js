@@ -317,8 +317,7 @@ export const platform = {
 			// own delay before dispatching (spreads N receivers' follow-up actions across
 			// the window). The window is carried verbatim - NOT a server-rolled offset,
 			// which would defer every subscriber of this one frame identically.
-			const jitterMs = (typeof jitterOption === 'number' && jitterOption > 0) ? jitterOption : null;
-			const envelope = completeSerializedEnvelope(body, seq, jitterMs);
+			const envelope = completeSerializedEnvelope(body, seq, jitterOption);
 			// A zero-length frame at a send site would broadcast garbage to every
 			// subscriber - unrecoverable framing corruption. One length guard, identical
 			// in cost to the assert it replaces.
@@ -2822,7 +2821,7 @@ export const platform = {
 					if (typeof msgSeqs[i] === 'number' || typeof msgSeqs[i] === 'bigint') recordSeen(maxSeenSeq, entry.topic, seq, seqBound);
 					else recordStampedSeen(maxSeenSeq, entry.topic, seq, seqBound);
 				}
-				const env = completeSerializedEnvelope(entry.env, seq);
+				const env = completeSerializedEnvelope(entry.env, seq, msgJitters[i]);
 				entry.env = env;
 				entry.seq = seq;
 				// One egress charge per logical publish: each batched event is one,
