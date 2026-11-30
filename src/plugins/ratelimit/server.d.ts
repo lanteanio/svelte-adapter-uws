@@ -33,22 +33,22 @@ export interface RateLimitOptions<UserData = unknown> {
 	 * - `'ip'` (default): reads `userData.remoteAddress`, `.ip`, or `.address`
 	 * - `'connection'`: each WebSocket object gets its own independent bucket
 	 * - `function`: custom extractor, receives the ws and returns a string key.
-	 *   A number is keyed by its string form (`42` and `'42'` share a bucket),
-	 *   and `undefined` or `null` puts the call in one shared no-key bucket;
-	 *   an object or function is refused when `consume()` calls it, because
-	 *   neither its identity nor its string form names one caller.
+	 *   A number, bigint or boolean is keyed by its string form (`42` and `'42'`
+	 *   share a bucket), and `undefined` or `null` puts the call in one shared
+	 *   no-key bucket; an object, function or symbol is refused when `consume()`
+	 *   calls it, because neither its identity nor its string form names one caller.
 	 *
 	 * @default 'ip'
 	 */
-	keyBy?: 'ip' | 'connection' | ((ws: import('uWebSockets.js').WebSocket<UserData>) => string | number | null | undefined);
+	keyBy?: 'ip' | 'connection' | ((ws: import('uWebSockets.js').WebSocket<UserData>) => RateLimitKey);
 
 	/**
 	 * Optional per-connection tenant resolver. When set, the bucket key is scoped by the
-	 * returned tenant id (joined to the key with a NUL, so it stays unambiguous even for
-	 * IPv6 keys), so two tenants sharing an IP / connection / custom key get independent
+	 * returned tenant id (the bucket name puts the id between NULs ahead of the key, so it
+	 * stays unambiguous whatever the key is), so two tenants sharing an IP / connection / custom key get independent
 	 * buckets and a tenant's `reset` / `ban` / `unban` / `clear` touch only that tenant.
-	 * Mirrors the `redis/ratelimit` extension. Return null/undefined for an unscoped
-	 * connection.
+	 * Return null/undefined (or an empty string) for an unscoped connection; any
+	 * other answer must be a string without NUL, or `consume` throws.
 	 *
 	 * When OMITTED, the limiter reads the tenant id from the connection's frozen
 	 * attribution slot - the answer the adapter settled at open from the handler
@@ -128,9 +128,13 @@ export interface RateLimitOptions<UserData = unknown> {
 	evictionSample?: number;
 
 	/**
-	 * Called once per eviction with the bucket key that was dropped
-	 * (tenant-scoped, so it is `tenantId + '\0' + key` when a `tenant`
-	 * resolver is set).
+	 * Called once per eviction with the name of the bucket that was dropped:
+	 * the key itself, or `'\0' + tenantId + '\0' + key` for a tenant-scoped
+	 * one (the tenant id alone under `budget: 'tenant'`). A key that starts
+	 * with a NUL appears with two more NULs in front, the bucket callers
+	 * without a key share as a lone `'\0'`, and a `keyBy: 'connection'`
+	 * bucket as `'\0\0conn:<n>'`, so no two buckets ever share a name
+	 * whatever the keys are.
 	 *
 	 * `banned` is true when every sampled candidate was still serving a ban
 	 * and enforcement state had to be dropped anyway - the case worth
@@ -146,7 +150,7 @@ export interface RateLimitOptions<UserData = unknown> {
 	 * createRateLimit({
 	 *   points: 10,
 	 *   interval: 1000,
-	 *   onEvict: ({ key, banned }) => { if (banned) log.warn('ban lost', key); }
+	 *   onEvict: ({ banned }) => { if (banned) metrics.bansLost++; }
 	 * })
 	 * ```
 	 */
@@ -162,6 +166,19 @@ export interface ConsumeResult {
 	resetMs: number;
 }
 
+/**
+ * What a `keyBy` function may return. `null` and `undefined` both put the
+ * call in the bucket every caller without a key shares.
+ */
+export type RateLimitKey = string | number | bigint | boolean | null | undefined;
+
+/**
+ * The key an admin call addresses. `null` names the bucket every caller
+ * without a key shares; `undefined` is refused, since it is usually a missing
+ * field. Pass `keyBy(ws) ?? null` to act on a keyBy result.
+ */
+export type RateLimitAdminKey = string | number | bigint | boolean | null;
+
 export interface RateLimiter {
 	/**
 	 * Attempt to consume `cost` from this connection's allowance for the current window.
@@ -175,8 +192,22 @@ export interface RateLimiter {
 	 */
 	consume(ws: import('uWebSockets.js').WebSocket<any>, cost?: number): ConsumeResult;
 
-	/** Clear the bucket for a key (optionally scoped to a tenant), allowing fresh requests. */
-	reset(key: string, tenant?: string | null): void;
+	/**
+	 * Clear the bucket for a key (optionally scoped to a tenant), allowing fresh requests.
+	 *
+	 * The key names a bucket exactly as `consume` names a `keyBy` result, so a
+	 * `keyBy` result (`keyBy(ws) ?? null`) addresses that connection's bucket: a number is its
+	 * string form, and `null` is the bucket every caller without a key shares, so
+	 * `reset(null)` resets every caller without a key at once. Outside
+	 * `budget: 'tenant'`, where the key is not read, `undefined` (given or
+	 * omitted) throws, and so does an object, function or symbol. A tenant id
+	 * scopes the call as `consume` scoped the connection: pass the id the
+	 * `tenant` resolver or the adapter's attribution gave it, or none (`null`,
+	 * `undefined` or an empty string) for an unscoped one; any other id must be
+	 * a string without NUL. Under `budget: 'tenant'` the tenant id is required
+	 * and names the bucket, and the key is not read.
+	 */
+	reset(key: RateLimitAdminKey, tenant?: string | null): void;
 
 	/**
 	 * Manually ban a key (optionally scoped to a tenant). Uses `duration`, or falls back
@@ -186,13 +217,22 @@ export interface RateLimiter {
 	 * evicts another key's bucket to make room. An app that bans ids supplied by the
 	 * traffic it is defending against therefore hands the attacker one eviction of
 	 * somebody else's rate-limit state per ban.
+	 *
+	 * The key and tenant id follow the same rules as `reset`, so banning a
+	 * connection's `keyBy(ws) ?? null` with the tenant id `consume` used for it bans
+	 * exactly the bucket that connection is charged to, keyless ones included -
+	 * and `ban(null)` bans every caller without a key at once.
 	 */
-	ban(key: string, duration?: number, tenant?: string | null): void;
+	ban(key: RateLimitAdminKey, duration?: number, tenant?: string | null): void;
 
-	/** Remove a ban (optionally scoped to a tenant). The bucket stays with its current token count. */
-	unban(key: string, tenant?: string | null): void;
+	/** Remove a ban (optionally scoped to a tenant). The bucket stays with its current token count. The key follows the same rules as `reset`. */
+	unban(key: RateLimitAdminKey, tenant?: string | null): void;
 
-	/** Reset all state (buckets, bans, counters), or only one tenant's buckets when a tenant id is given. */
+	/**
+	 * Reset all state (buckets, bans) when called with no tenant or `null`, or
+	 * only one tenant's buckets when a tenant id is given. An empty string or
+	 * any other value throws instead of clearing everything.
+	 */
 	clear(tenant?: string | null): void;
 }
 

@@ -37,7 +37,7 @@
 
 import { now, wallEpoch } from '../../runtime/runtime.js';
 import { WS_ATTRIBUTION } from '../../runtime/utils/ws-symbols.js';
-import { readPluginOptions, describeValue } from '../_shared/options.js';
+import { readPluginOptions } from '../_shared/options.js';
 
 /**
  * How close to its end a ban must be, by the cached clock, before a call
@@ -51,31 +51,87 @@ const RATELIMIT_OPTION_KEYS = new Set([
 	'maxBuckets', 'evictionSample', 'onEvict'
 ]);
 
-/**
- * The one bucket every `undefined` or `null` keyBy result shares - a caller
- * with no key, such as an anonymous user keyed by user id. Kept apart from the
- * strings `'undefined'` and `'null'`, which are ordinary keys.
+/*
+ * Bucket names. Every bucket is a string key in one Map, and the encoding keeps
+ * the kinds that share it apart whatever a key function returns, while reading
+ * only the first character of a key on the hot path:
+ * - a raw key that does not start with NUL is its own name;
+ * - a raw key that starts with NUL gets two more in front, so its name starts
+ *   with three NULs;
+ * - a lone NUL is the bucket every caller without a key shares, and two NULs
+ *   then 'conn:N' is connection N's;
+ * - a tenant-scoped name is a NUL, the tenant id (non-empty, without NUL),
+ *   a NUL, and one of the above. Its second character is the id's first, so
+ *   it is never NUL, while every other name that starts with NUL has a NUL
+ *   or nothing second. A raw key with a NUL inside it therefore stays in
+ *   its own namespace.
  */
-const NO_KEY_BUCKET = '\u0000no-key';
+
+/** The bucket every `undefined` or `null` keyBy result shares - a caller with no key, such as an anonymous user keyed by user id. Admin calls address it with `null`. */
+const NO_KEY_BUCKET = '\u0000';
+
+/** Prefix of the bucket a `keyBy: 'connection'` limiter gives each connection. */
+const CONNECTION_BUCKET = '\u0000\u0000conn:';
 
 /**
- * The bucket key for a custom keyBy result that is not a string (callers test
- * for the string case inline). A number, bigint or boolean is keyed by its
- * string form, so `42` and `'42'` share a bucket, as they do in the Redis
- * limiter; `undefined` and `null` share one bucket of their own. An object, a
- * function or a symbol is refused: keyed by identity, an object built per call
- * (`{ user, ip }`) would get a fresh, never-exhausted bucket on every call,
- * and its string form would put every such caller in one shared bucket.
- * @param {unknown} key
+ * The name of a raw string key: itself, or with two NULs in front when it
+ * starts with one, so it can never meet a tenant-scoped name or a name the
+ * limiter mints.
+ * @param {string} raw
  * @returns {string}
  */
-function customKeyString(key) {
+function escapeKey(raw) {
+	return raw.charCodeAt(0) === 0 ? '\u0000\u0000' + raw : raw;
+}
+
+/**
+ * The bucket key for a key that is not a string (callers test for the string
+ * case inline). A number, bigint or boolean is keyed by its string form, so
+ * `42` and `'42'` share a bucket, as they do in the Redis limiter;
+ * `undefined` and `null` share one bucket of their own, apart from the strings
+ * `'undefined'` and `'null'`. An object, a function or a symbol is refused:
+ * keyed by identity, an object built per call (`{ user, ip }`) would get a
+ * fresh, never-exhausted bucket on every call, and its string form would put
+ * every such caller in one shared bucket.
+ * @param {unknown} key
+ * @param {string} [source] who supplied the key, for the refusal
+ * @returns {string}
+ */
+function customKeyString(key, source = 'keyBy must return') {
 	if (key === undefined || key === null) return NO_KEY_BUCKET;
 	if (typeof key !== 'object' && typeof key !== 'function' && typeof key !== 'symbol') return String(key);
 	throw new Error(
-		`ratelimit: keyBy must return a string (or a number) - got ${describeValue(key)} (${typeof key}). ` +
+		`ratelimit: ${source} a string (or a number) - got a value of type ${typeof key}. ` +
 		'Join the parts into one string yourself, e.g. `${user}:${ip}`.'
 	);
+}
+
+/**
+ * Whether a tenant id names a namespace. `null`, `undefined` and the empty
+ * string (what a resolver answers for an unscoped connection) do not; anything
+ * else does and must pass {@link assertTenantId}.
+ * @param {unknown} tenantId
+ * @returns {boolean}
+ */
+function tenantScoped(tenantId) {
+	return tenantId != null && tenantId !== '';
+}
+
+/**
+ * Refuse a set tenant id that cannot name a namespace: anything but a string
+ * without NUL. NUL ends the id inside a bucket name, so an id holding one would
+ * read as another tenant's. Only the value's type reaches the message, since a
+ * resolver's answer can carry user data.
+ * @param {string} source where the id came from, for the refusal
+ * @param {unknown} tenantId
+ */
+function assertTenantId(source, tenantId) {
+	if (typeof tenantId !== 'string') {
+		throw new TypeError(`ratelimit: the tenant id ${source} must be a string without NUL, or none - got a value of type ${typeof tenantId}`);
+	}
+	if (tenantId.indexOf('\0') !== -1) {
+		throw new Error('ratelimit: tenant id must not contain a NUL byte (it is the bucket-key delimiter)');
+	}
 }
 
 /**
@@ -85,7 +141,7 @@ function customKeyString(key) {
  * @property {number} [blockDuration=0] - If > 0, automatically ban the key for this many
  *   milliseconds when the allowance is exhausted. Subsequent `consume()` calls return
  *   `{ allowed: false }` until the ban expires.
- * @property {'ip' | 'connection' | ((ws: any) => string | number)} [keyBy='ip'] - How to derive the
+ * @property {'ip' | 'connection' | ((ws: any) => string | number | bigint | boolean | null | undefined)} [keyBy='ip'] - How to derive the
  *   rate-limit key from a WebSocket connection.
  *   - `'ip'` (default): uses `userData.remoteAddress`, `userData.ip`, or `'unknown'`
  *   - `'connection'`: each WebSocket object gets its own independent bucket
@@ -93,9 +149,11 @@ function customKeyString(key) {
  * @property {(ws: any) => (string | null | undefined)} [tenant] - Optional per-connection
  *   tenant resolver. When set, the bucket key is scoped by the returned tenant id so two
  *   tenants sharing an IP / connection / custom key get independent buckets and a tenant's
- *   `reset` / `ban` / `unban` / `clear` touch only that tenant. Mirrors the `redis/ratelimit`
- *   extension. Return null/undefined for an unscoped connection. The id is joined to the key
- *   with a NUL, so it stays unambiguous even when the key is an IPv6 address.
+ *   `reset` / `ban` / `unban` / `clear` touch only that tenant. Return null/undefined (or an
+ *   empty string) for an unscoped connection; any other answer must be a string without NUL,
+ *   or `consume` throws. The
+ *   bucket name puts the id between NULs ahead of the key, so it stays unambiguous whatever
+ *   the key is.
  *
  *   When OMITTED, the limiter reads the tenant id from the connection's frozen
  *   attribution slot - the answer the adapter settled at open from the handler module's
@@ -128,8 +186,8 @@ function customKeyString(key) {
  *   better and cost more; the whole map is inspected when it holds fewer entries
  *   than this.
  * @property {(evicted: { key: string, banned: boolean }) => void} [onEvict] - Called
- *   once per eviction with the bucket key that was dropped (tenant-scoped, so it is
- *   `tenantId + '\0' + key` when a `tenant` resolver is set). `banned` is true when
+ *   once per eviction with the name of the bucket that was dropped (see the bucket
+ *   names note above `NO_KEY_BUCKET`). `banned` is true when
  *   every sampled candidate was still serving a ban and enforcement state had to be
  *   dropped anyway - the case worth alerting on. Called after the call that triggered
  *   the eviction has finished deciding, so a listener that throws cannot change what
@@ -161,13 +219,14 @@ function customKeyString(key) {
  * @typedef {Object} RateLimiter
  * @property {(ws: any, cost?: number) => ConsumeResult} consume -
  *   Attempt to consume from the current window's allowance. Returns the result synchronously.
- * @property {(key: string, tenant?: string | null) => void} reset - Clear the bucket for a key.
- * @property {(key: string, duration?: number, tenant?: string | null) => void} ban -
+ * @property {(key: unknown, tenant?: string | null) => void} reset - Clear the bucket for a key,
+ *   named as `consume` names a keyBy result.
+ * @property {(key: unknown, duration?: number, tenant?: string | null) => void} ban -
  *   Manually ban a key. Uses `duration` or `blockDuration` or 60 000 ms. Banning a key
  *   the limiter has not seen is an insert, so at `maxBuckets` it evicts another key's
  *   bucket to make room - an app that bans attacker-supplied ids therefore lets the
  *   attacker force one eviction of somebody else's state per ban.
- * @property {(key: string, tenant?: string | null) => void} unban - Remove a ban (the window counter is untouched).
+ * @property {(key: unknown, tenant?: string | null) => void} unban - Remove a ban (the window counter is untouched).
  * @property {(tenant?: string | null) => void} clear - Reset all state, or only one tenant's buckets when a tenant id is given.
  */
 
@@ -322,7 +381,7 @@ export function createRateLimit(options) {
 		if (keyBy === 'connection') {
 			let k = wsKeys.get(ws);
 			if (k === undefined) {
-				k = bucketKey('__conn:' + (++connCounter), attributionTenantId(ws));
+				k = bucketKey(CONNECTION_BUCKET + (++connCounter), attributionTenantId(ws));
 				wsKeys.set(ws, k);
 			}
 			return k;
@@ -332,7 +391,7 @@ export function createRateLimit(options) {
 			// only the tenant half is cacheable; it is read through the
 			// per-connection cache below.
 			const k = keyBy(ws);
-			return bucketKey(typeof k === 'string' ? k : customKeyString(k), attributionTenantId(ws));
+			return bucketKey(typeof k === 'string' ? escapeKey(k) : customKeyString(k), attributionTenantId(ws));
 		}
 		// 'ip': the userData object is already in hand for the address read,
 		// so the attribution slot costs one property read on it - no second
@@ -341,7 +400,7 @@ export function createRateLimit(options) {
 		if (ud) {
 			const attr = ud[WS_ATTRIBUTION];
 			return bucketKey(
-				String(ud.remoteAddress || ud.ip || ud.address || 'unknown'),
+				escapeKey(String(ud.remoteAddress || ud.ip || ud.address || 'unknown')),
 				attr && typeof attr.tenantId === 'string' ? attr.tenantId : null
 			);
 		}
@@ -357,12 +416,12 @@ export function createRateLimit(options) {
 	function resolveRawKey(ws) {
 		if (typeof keyBy === 'function') {
 			const k = keyBy(ws);
-			return typeof k === 'string' ? k : customKeyString(k);
+			return typeof k === 'string' ? escapeKey(k) : customKeyString(k);
 		}
 		if (keyBy === 'connection') {
 			let k = wsKeys.get(ws);
 			if (!k) {
-				k = '__conn:' + (++connCounter);
+				k = CONNECTION_BUCKET + (++connCounter);
 				wsKeys.set(ws, k);
 			}
 			return k;
@@ -370,14 +429,14 @@ export function createRateLimit(options) {
 		// 'ip' - try common userData fields
 		const ud = typeof ws.getUserData === 'function' ? ws.getUserData() : null;
 		if (ud) {
-			return String(ud.remoteAddress || ud.ip || ud.address || 'unknown');
+			return escapeKey(String(ud.remoteAddress || ud.ip || ud.address || 'unknown'));
 		}
 		return 'unknown';
 	}
 
-	// Scope the bucket key by the connection's tenant (when one resolves),
-	// FIRST and NUL-delimited so it stays unambiguous even for IPv6 keys. Null -> raw key
-	// (byte-identical single-tenant key space). Mirrors redis/ratelimit's bucketKey. The id
+	// Scope the bucket key by the connection's tenant (when one resolves): a NUL,
+	// the id, a NUL, then the name (see the bucket names note at the top). An
+	// unscoped connection keeps the plain name. The id
 	// is rejected if it contains the NUL delimiter (the one char that would let two distinct
 	// tenants collide on one bucket); the check short-circuits on the null (default) path.
 	//
@@ -387,11 +446,10 @@ export function createRateLimit(options) {
 	// bucket, which is neither the per-principal nor the per-tenant meaning, and a
 	// silent fallback to per-key buckets would quietly be budget:'principal'.
 	function bucketKey(rawKey, tenantId) {
-		if (tenantId && tenantId.indexOf('\0') !== -1) {
-			throw new Error('ratelimit: tenant id must not contain a NUL byte (it is the bucket-key delimiter)');
-		}
+		const scoped = tenantScoped(tenantId);
+		if (scoped) assertTenantId('from the `tenant` option or the attribution', tenantId);
 		if (budget === 'tenant') {
-			if (!tenantId) {
+			if (!scoped) {
 				throw new Error(
 					"ratelimit: budget 'tenant' needs a tenant id for every connection, and this one has none. " +
 					'Set the `tenant` option, or export `attribution(user)` (returning a tenantId) from the ' +
@@ -401,7 +459,7 @@ export function createRateLimit(options) {
 			}
 			return tenantId;
 		}
-		return tenantId ? tenantId + '\0' + rawKey : rawKey;
+		return scoped ? '\0' + tenantId + '\0' + rawKey : rawKey;
 	}
 
 	// Admin ops (reset/ban/unban) address one bucket directly, with no
@@ -410,9 +468,11 @@ export function createRateLimit(options) {
 	// argument selects the bucket and the key argument is not read; calling
 	// one without a tenant id in that mode is refused with wording for the
 	// admin caller, not the consume path's connection wording.
-	function adminBucketKey(key, tenantId) {
+	function adminBucketKey(key, tenantId, op) {
+		const scoped = tenantScoped(tenantId);
+		if (scoped) assertTenantId('passed to ' + op, tenantId);
 		if (budget === 'tenant') {
-			if (!tenantId) {
+			if (!scoped) {
 				throw new Error(
 					"ratelimit: budget 'tenant' keeps one bucket per tenant, so reset/ban/unban " +
 					'address it by the tenantId argument (the key argument is not read in this mode). ' +
@@ -421,7 +481,25 @@ export function createRateLimit(options) {
 			}
 			return bucketKey('', tenantId);
 		}
-		return bucketKey(key, tenantId);
+		// Named exactly as consume names a keyBy result, so ban(keyBy(ws) ?? null)
+		// addresses the bucket that connection is charged to - null included,
+		// the bucket callers without a key share (an undefined key was refused).
+		return bucketKey(typeof key === 'string' ? escapeKey(key) : customKeyString(key, op + ' takes a key that is'), tenantId);
+	}
+
+	/**
+	 * Refuse an admin call without a key. `undefined`, given or omitted, is
+	 * almost always a field that was not there, and reading it as the bucket
+	 * every caller without a key shares would let one malformed request ban
+	 * all of them; that bucket is addressed by an explicit `null` instead.
+	 * Under budget:'tenant' the key is not read.
+	 * @param {string} op
+	 * @param {unknown} key
+	 */
+	function assertKeyGiven(op, key) {
+		if (key === undefined && budget !== 'tenant') {
+			throw new TypeError(`ratelimit: ${op} got no key (undefined), which is usually a missing field. Pass null to address the bucket every caller without a key shares; to act on a keyBy result, pass keyBy(ws) ?? null.`);
+		}
 	}
 
 	// The adapter-resolved attribution, consulted only when no explicit
@@ -718,13 +796,15 @@ export function createRateLimit(options) {
 		},
 
 		reset(key, tenantId) {
-			if (buckets.delete(adminBucketKey(key, tenantId))) evictCursor = null;
+			assertKeyGiven('reset', key);
+			if (buckets.delete(adminBucketKey(key, tenantId, 'reset'))) evictCursor = null;
 		},
 
 		ban(key, duration, tenantId) {
+			assertKeyGiven('ban', key);
 			const dur = duration ?? (blockDuration || 60000);
 			const t = now();
-			const bk = adminBucketKey(key, tenantId);
+			const bk = adminBucketKey(key, tenantId, 'ban');
 			let bucket = buckets.get(bk);
 			/** @type {{ key: string, banned: boolean } | null} */
 			let evicted = null;
@@ -744,12 +824,20 @@ export function createRateLimit(options) {
 		},
 
 		unban(key, tenantId) {
-			const bucket = buckets.get(adminBucketKey(key, tenantId));
+			assertKeyGiven('unban', key);
+			const bucket = buckets.get(adminBucketKey(key, tenantId, 'unban'));
 			if (bucket) bucket.bannedUntil = 0;
 		},
 
 		// No tenant -> resets all state. Pass a tenant id to drop only that tenant's buckets.
 		clear(tenantId) {
+			// Only an absent id clears everything. An empty or other falsy id is
+			// refused here: as a mistyped tenant it must never lift every
+			// tenant's bans.
+			if (tenantId != null) {
+				if (tenantId === '') throw new TypeError('ratelimit: clear needs a non-empty tenant id, or none to clear everything');
+				assertTenantId('passed to clear', tenantId);
+			}
 			evictCursor = null;
 			if (tenantId) {
 				// The bare-id delete is gated on the mode: budget:'tenant'
@@ -759,14 +847,15 @@ export function createRateLimit(options) {
 				// and deleting it here would lift that unrelated connection's
 				// ban - amnesty across the namespace boundary.
 				if (budget === 'tenant') buckets.delete(tenantId);
-				const prefix = tenantId + '\0';
+				const prefix = '\0' + tenantId + '\0';
 				for (const k of buckets.keys()) {
 					if (k.startsWith(prefix)) buckets.delete(k);
 				}
 				return;
 			}
+			// The connection counter keeps counting: open connections keep the
+			// names they were minted, and a new one must not be handed one.
 			buckets.clear();
-			connCounter = 0;
 		}
 	};
 }
