@@ -78,3 +78,34 @@ affected primitives, exact degraded interval, whether local-only delivery
 continued, which streams were fully rehydrated, and any interval whose delivery
 coverage remains unknown.
 
+## Who may announce recovery
+
+The 0.6 bus trusts each service credential allowed to publish to its Redis
+transport. A well-formed `degraded` or `recovered` notice delivered on the
+system topic (default `__realtime`) carries that authority. Extensions checks
+the event and its payload before local delivery. The realtime client consumes
+the notice from its established WebSocket. The envelope's instance ID handles
+echo suppression. The protocol provides no per-message signature.
+
+Give bus instances a private Redis channel and dedicated credentials. For
+classic Pub/Sub, configure `channel` (default `uws:pubsub`). For sharded
+Pub/Sub, reserve the full `channelPrefix` (default `uws:sharded:`), including
+every channel produced by your `shardKey`. Scope the bus publisher's channel
+ACL to that channel or prefix. Give other producers separate credentials and
+ingress channels. A trusted bridge can accept application events from those
+channels after checking the sender and allowlisting the destination and event.
+Reserve the system topic on any application endpoint that accepts a client's
+choice of publish topic.
+
+For example, on a private transport named `train06:bus`, provision the bus
+publisher with `resetchannels &train06:bus` and the input producer with
+`resetchannels &train06:input`. Grant each only its required commands. Check
+the effective permissions, including selectors, with Redis 7's `ACL DRYRUN`.
+A publish by the bus identity to its transport should pass. A publish by the
+input identity should pass on its own channel and fail on the private one.
+Use `SPUBLISH` with the actual shard channel when checking a sharded deployment.
+Rotate service credentials through the normal Redis deployment process.
+
+[Redis channel permissions](https://redis.io/docs/latest/operate/rc/security/access-control/data-access-control/configure-acls/)
+and [ACL DRYRUN](https://redis.io/docs/latest/commands/acl-dryrun/) describe
+the server-side checks.
