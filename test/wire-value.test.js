@@ -18,6 +18,38 @@ function jsonRoundTrip(v) {
 	return JSON.parse(JSON.stringify(v));
 }
 
+describe('compact value decode limits', () => {
+	it('checks container counts against their minimum encoded size', () => {
+		for (const tag of [6, 7]) {
+			// A count of two cannot fit one remaining byte, even with empty keys.
+			expect(() => decodeValue(Uint8Array.of(tag, 2, 0))).toThrow('container count exceeds remaining input');
+		}
+	});
+
+	it('accepts 64 nested containers and rejects the next level', () => {
+		let value = null;
+		for (let i = 0; i < 64; i++) value = [value];
+		expect(roundTrip(value)).toEqual(value);
+		expect(() => roundTrip([value])).toThrow('nesting limit exceeded');
+	});
+
+	it('shares the node allowance across top-level values read from the same frame', () => {
+		const writer = new ByteWriter(16);
+		writeValue(writer, new Array(65534).fill(null));
+		writeValue(writer, false);
+		writeValue(writer, true);
+		const reader = new ByteReader(writer.take());
+		expect(readValue(reader)).toHaveLength(65534);
+		expect(readValue(reader)).toBe(false);
+		expect(() => readValue(reader)).toThrow('node limit exceeded');
+	});
+
+	it('reserves sibling slots before allocating nested containers', () => {
+		const value = [new Array(32767).fill(null), new Array(32767).fill(null)];
+		expect(() => roundTrip(value)).toThrow('node limit exceeded');
+	});
+});
+
 describe('wire-value round trips', () => {
 	it('round-trips the JSON scalar space', () => {
 		for (const v of [null, true, false, 0, 1, -1, 42, -42, 1000000, -1000000, 3.14, -2.5, 'hi', '']) {

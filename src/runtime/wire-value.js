@@ -54,6 +54,27 @@ const TAG_STRING = 5;
 const TAG_ARRAY = 6;
 const TAG_OBJECT = 7;
 
+const MAX_VALUE_DEPTH = 64;
+const MAX_VALUE_NODES = 65536;
+
+/**
+ * Reserve every direct child before allocating a container. Nested
+ * containers then share the remaining node budget with all of their siblings.
+ * @param {ByteReader} r
+ * @param {number} depth
+ * @param {number} minimumBytes - one tag per value, plus a key length for objects
+ */
+function readCount(r, depth, minimumBytes) {
+	if (depth >= MAX_VALUE_DEPTH) throw new RangeError('wire-value: nesting limit exceeded');
+	const count = r.varint();
+	if (!Number.isSafeInteger(count) || count > r.remaining / minimumBytes) {
+		throw new RangeError('wire-value: container count exceeds remaining input');
+	}
+	if (count > MAX_VALUE_NODES - r.valueNodes) throw new RangeError('wire-value: node limit exceeded');
+	r.valueNodes += count;
+	return count;
+}
+
 // Integers within this magnitude survive the zigzag varint exactly: zigzag
 // doubles the magnitude and the varint carries values below 2^53, so the input
 // must stay within +/- 2^52. Larger integers ride the f64 path (still exact for
@@ -125,6 +146,18 @@ export function writeValue(w, v) {
  * @returns {any}
  */
 export function readValue(r) {
+	if (r.valueNodes >= MAX_VALUE_NODES) throw new RangeError('wire-value: node limit exceeded');
+	r.valueNodes++;
+	return readNode(r, 0);
+}
+
+/**
+ * Read a value for which the parent or top-level caller reserved one slot.
+ * @param {ByteReader} r
+ * @param {number} depth
+ * @returns {any}
+ */
+function readNode(r, depth) {
 	const tag = r.u8();
 	switch (tag) {
 		case TAG_NULL: return null;
@@ -138,18 +171,18 @@ export function readValue(r) {
 		case TAG_FLOAT: return r.f64();
 		case TAG_STRING: return r.str();
 		case TAG_ARRAY: {
-			const n = r.varint();
+			const n = readCount(r, depth, 1);
 			const out = new Array(n);
-			for (let i = 0; i < n; i++) out[i] = readValue(r);
+			for (let i = 0; i < n; i++) out[i] = readNode(r, depth + 1);
 			return out;
 		}
 		case TAG_OBJECT: {
-			const n = r.varint();
+			const n = readCount(r, depth, 2);
 			/** @type {Record<string, any>} */
 			const out = {};
 			for (let i = 0; i < n; i++) {
 				const key = r.str();
-				const val = readValue(r);
+				const val = readNode(r, depth + 1);
 				// '__proto__' is defined as an OWN DATA property, exactly as
 				// JSON.parse defines it: plain assignment would invoke the
 				// inherited setter and replace the object's prototype with

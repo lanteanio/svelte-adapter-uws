@@ -983,7 +983,11 @@ flush batch of `{id, cmd}` commands encodes as `[count:varint]` then, per comman
 codec (a tagged encoding of the JSON value space - null, boolean, integer as a
 zigzag varint, other numbers as f64, string, array, object - matching a
 `JSON.stringify`/`JSON.parse` round trip exactly). The decoded batch is identical
-to what the JSON path delivers.
+to what the JSON path delivers. The adapter accepts up to 64 nested containers
+and 65,536 compact values per frame, counting roots, containers and their
+values. Object keys are length-prefixed strings outside the node count.
+Declared child counts must fit the remaining bytes before a container is
+allocated. These decode limits also apply to the game and smooth-state lanes.
 
 ### 6.6 Client-driven relay binary twin (the `game` lane)
 

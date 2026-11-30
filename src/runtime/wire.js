@@ -150,6 +150,12 @@ export class ByteReader {
 		this._buf = buf;
 		this._view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
 		this.pos = 0;
+		// Slots reserved by the compact JSON-value decoder across this frame.
+		this.valueNodes = 0;
+	}
+
+	get remaining() {
+		return this._buf.byteLength - this.pos;
 	}
 
 	get done() {
@@ -199,7 +205,7 @@ export class ByteReader {
 	/** @returns {string} length-prefixed UTF-8 string */
 	str() {
 		const len = this.varint();
-		if (this.pos + len > this._buf.length) throw new RangeError('wire: read past end');
+		if (!Number.isSafeInteger(len) || len > this.remaining) throw new RangeError('wire: read past end');
 		const s = DEC.decode(this._buf.subarray(this.pos, this.pos + len));
 		this.pos += len;
 		return s;

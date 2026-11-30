@@ -185,7 +185,7 @@ export function decodeSmoothCommandBatch(payload, schemaVersion = SMOOTH_COMMAND
 	try {
 		const r = new ByteReader(payload);
 		const count = r.varint();
-		if (count > SMOOTH_COMMAND_MAX) return null;
+		if (!Number.isSafeInteger(count) || count > SMOOTH_COMMAND_MAX || count > r.remaining / 2) return null;
 		const out = new Array(count);
 		let n = 0;
 		let prev = 0;
