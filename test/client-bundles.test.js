@@ -84,11 +84,11 @@ const ENTRIES = {
 const HEADROOM_BYTES = 100;
 const RECORDED = {
 	status: 6115,
-	connect: 9640,
-	on: 9684,
-	crud: 10192,
-	'namespace connect + status': 9798,
-	full: 11272
+	connect: 9787,
+	on: 9845,
+	crud: 10383,
+	'namespace connect + status': 9967,
+	full: 11392
 };
 
 describe('browser client bundle size', () => {
@@ -126,8 +126,10 @@ describe('browser client bundle size', () => {
 			expect(Object.keys(bundle.modules)).toContain('src/client-connection.js');
 			expect(Object.keys(bundle.modules)).not.toContain('src/client-topics.js');
 			expect(bundle.text).not.toContain('subscribe-batch');
-			// Nor the frame state a plane would start from.
+			// Nor the frame state a plane would start from, nor the source-gap
+			// notice check only a receiver runs.
 			expect(bundle.text).not.toContain('wire-id');
+			expect(bundle.text).not.toContain('__realtime.gap');
 		}
 	});
 

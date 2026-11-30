@@ -39,8 +39,11 @@ export interface TruncatedEvent {
  *
  * Works exactly like `on(topic)` from `svelte-adapter-uws/client` but also
  * requests a replay of messages the client missed between SSR and WebSocket
- * connect. During the replay window, live messages are held back. Once the
- * server signals replay is done, the store switches to live mode with no gaps.
+ * connect. Until the server signals the replay is done, live messages are
+ * dropped, since the replay carries them; an external-source gap notice
+ * (`sourceGap: true`) is held instead, the latest one, and delivered right
+ * after the replayed messages. Then the store switches to live mode with no
+ * gaps.
  *
  * **Buffer overflow:** If the ring buffer was overwritten before the client
  * connected, or the topic's sequence restarted since `since` was read (with

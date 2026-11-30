@@ -12,7 +12,9 @@
  * 4. During replay, live messages on the real topic are dropped (the replay
  *    covers them - the replay function on the server is synchronous, so no
  *    messages can be published between the last replayed message and the end
- *    marker)
+ *    marker). An external-source gap notice is the exception: no replay
+ *    buffer holds one, so the latest is held and delivered right after the
+ *    replayed messages.
  * 5. After the end marker, the store switches to live mode
  *
  * @module svelte-adapter-uws/plugins/replay/client
@@ -37,9 +39,11 @@ let _reqIdCounter = 0;
  * sequence. After close(), only an explicit connect() starts a new connection.
  *
  * Works exactly like `on(topic)` but also requests a replay of messages
- * the client missed between SSR and WebSocket connect. During the replay
- * window, live messages are held back. Once the server signals replay is
- * done, the store switches to live mode with no gaps.
+ * the client missed between SSR and WebSocket connect. Until the server
+ * signals the replay is done, live messages are dropped, since the replay
+ * carries them; an external-source gap notice (`sourceGap: true`) is held
+ * instead, the latest one, and delivered right after the replayed messages.
+ * Then the store switches to live mode with no gaps.
  *
  * @param {string} topic - Topic to subscribe to
  * @param {{ since: number, epoch?: number }} options - `since` is the sequence number from your
@@ -119,9 +123,22 @@ export function onReplay(topic, options) {
 		const liveStore = on(topic);
 		const replayStore = on(TOPIC_PREFIX + topic);
 
-		// Subscribe to the live topic - messages are dropped until replay ends
+		// Subscribe to the live topic. Messages are dropped until replay ends,
+		// because the replay carries them. An external-source gap notice is in
+		// no replay buffer, so the latest one is held and delivered right after
+		// the replayed messages: the reload it asks for then supersedes them,
+		// instead of replayed history landing on top of the fresh state. That
+		// includes a notice that is the store's value when this subscribes:
+		// whether it came before or after this view's snapshot cannot be told,
+		// and an extra reload is the safe side of that.
+		/** @type {import('../../client.js').WSEvent | null} */
+		let heldNotice = null;
 		storeUnsub = liveStore.subscribe((event) => {
-			if (event === null || !replayDone) return;
+			if (event === null) return;
+			if (!replayDone) {
+				if (event.sourceGap === true) heldNotice = event;
+				return;
+			}
 			output.set(event);
 		});
 
@@ -153,11 +170,20 @@ export function onReplay(topic, options) {
 				if (generation !== ownGeneration) return;
 				replayDone = true;
 				// Clean up the replay subscription - no longer needed
+				// Only while it is still the live subscription: a stop in between
+				// (a consumer unsubscribing from inside the delivery below) already
+				// ended it.
 				const cleanup = replayUnsub;
 				if (cleanup) microtask(() => {
+					if (replayUnsub !== cleanup) return;
 					cleanup();
-					if (replayUnsub === cleanup) replayUnsub = null;
+					replayUnsub = null;
 				});
+				if (heldNotice !== null) {
+					const notice = heldNotice;
+					heldNotice = null;
+					output.set(notice);
+				}
 				return;
 			}
 

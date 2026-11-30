@@ -246,7 +246,7 @@ describe('the two copies of the sequence rules', () => {
 			'consttStore=topicStores.get(msg.topic);',
 			'if(tStore)tStore.set(wsEvent);',
 			'consteStore=eventStores.get(`${msg.topic}\\0${msg.event}`);',
-			'if(eStore)eStore.set({data:msg.data});'
+			'if(eStore)eStore.set(wsEvent.sourceGap===true?{data:msg.data,sourceGap:true}:{data:msg.data});'
 		]);
 		expect(frameState().tail).toEqual(['frames.latest=wsEvent;']);
 	});

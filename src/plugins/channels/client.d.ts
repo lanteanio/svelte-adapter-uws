@@ -22,7 +22,7 @@ export interface ClientChannel<T = unknown> {
 	 * Throws if the event name was not in the `events` array
 	 * passed to `channel()`.
 	 */
-	on<E extends string>(event: E): TopicStore<{ data: T }>;
+	on<E extends string>(event: E): TopicStore<{ data: T; sourceGap?: true }>;
 }
 
 /**

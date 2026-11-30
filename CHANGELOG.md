@@ -10,6 +10,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 <!-- consumer-release-summary:start -->
 ### Consumer summary
 
+- **Added: the browser client marks source-gap notices.** An event that is a complete external-source gap notice now carries `sourceGap: true`, checked on the frame as it arrived, so a consumer can reload its view on a notice without mistaking a same-name application or `game` event for one.
+  - **Affects:** Applications and libraries that react to `__realtime.gap` notices in the browser, and `onReplay()` stores, which now deliver a notice from the replay window after the replayed messages.
+  - **Action:** Check `event.sourceGap` instead of the event name.
+  - **Requires:** No new dependency or option.
+  - **Compatibility:** Additive; events that are not notices are unchanged, and the `{ data }` value of `on(topic, event)`, `once(topic, event)` and `channel().on(event)` gains the field only for a notice.
+  - **Detail:** [Added engineering detail](#added).
+
 - **Fixed: the install tuple declares SvelteKit 3.** The `installTuple` in the package manifest now advertises the SvelteKit range the adapter's peer dependency accepts and lists both SvelteKit versions the release is built against, so a tool that resolves the tuple for a dist-tag from registry metadata no longer reads SvelteKit 3 as unsupported.
   - **Affects:** Tools and scripts that read `installTuple` from `svelte-adapter-uws/package.json` or from registry metadata.
   - **Action:** None; the peer range already accepted SvelteKit 3, so installs are unaffected.
@@ -25,7 +32,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - **Detail:** [Fixed engineering detail](#fixed).
 <!-- consumer-release-summary:end -->
 
+### Added
+
+- The browser client marks a complete external-source gap notice (PROTOCOL.md section 4.1) with `sourceGap: true`: on the event that `on(topic)` and the `events` store deliver, and on the `{ data }` value of `on(topic, event)`, `once(topic, event)` and `channel().on(event)`. The dispatched event keeps only numeric `seq` and `j` and drops `type` and `id`, so a consumer could not tell a notice from a same-name frame that carried `type`, `id`, or a `seq` or `j` that is not a number. The client now checks each JSON frame against the whole notice shape as it arrives, before that projection; binary frames are never marked. `WSEvent.sourceGap` and the `{ data, sourceGap? }` value types are declared in `client.d.ts` and the channels plugin types. `test/source-gap-client.test.js` drives the real client over real sockets, with the protocol schema deciding each hand-written frame, and covers frames that arrive before the topic plane attaches through a fake socket.
+
 ### Fixed
+
+- `onReplay()` drops live events from subscribe until its replay ends, because the replay carries them, and it dropped an external-source gap notice in that window too, although no replay buffer holds one, so the notice never reached the store. It now holds the latest such notice, including one already in the topic's store when it subscribed, and delivers it right after the replayed messages, so the reload the notice asks for supersedes them. `test/source-gap-client.test.js` pins the order.
 
 - `installTuple` in `package.json` declared `requires["@sveltejs/kit"]` as `^2.0.0` and `tested` as `2.70.2`, while the adapter's own peer range accepts `^2.0.0 || ^3.0.0` and the tree builds its fixtures against SvelteKit `2.70.2` and `3.0.1`. The tuple now declares `^2.0.0 || ^3.0.0` and both versions, and the README tuple row, which is generated from it, says the same. `scripts/check-compatibility.js`, part of `npm run check`, refuses a `requires` range narrower than what the adapter itself declares, for Node, SvelteKit and Svelte alike, unless the new optional `installTuple.narrowed` map records a one-line reason for that prerequisite, such as another package in the tuple accepting less; a reason left on a range that is not narrower is refused too. It also refuses a `tested` list that leaves out a SvelteKit version inside `requires` that the tree builds against. `test/install-tuple.test.js` covers each refusal.
 

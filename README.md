@@ -2226,7 +2226,7 @@ The main function most users need. Returns a Svelte readable store that updates 
 
 ### `on(topic, event)` - subscribe to a specific event
 
-Filters to a single event name and wraps the payload in `{ data }`:
+Filters to a single event name and wraps the payload in `{ data }` (plus `sourceGap: true` on a complete [external-source gap notice](docs/source-gaps.md), as on the event `on(topic)` delivers):
 
 ```svelte
 <script>

@@ -158,6 +158,26 @@ function createTopicPlaneProvider() {
 export const provideTopicPlane = /* @__PURE__ */ createTopicPlaneProvider();
 
 /**
+ * Whether a JSON data-event frame named `__realtime.gap` is a complete
+ * external-source gap notice (PROTOCOL.md section 4.1), judged on the frame as
+ * it arrived: the dispatched event keeps only numeric `seq` and `j` and drops
+ * `type` and `id`, so their presence cannot be read back from it. Any `type`,
+ * `seq` or `id`, even null, makes the frame application data, and so does a `j`
+ * outside [0, 60000]. The receivers ask only for a frame the connection read as
+ * JSON text; a binary frame is never a notice.
+ * @param {any} msg
+ * @returns {boolean}
+ */
+export function isSourceGapFrame(msg) {
+	if ('type' in msg || 'seq' in msg || 'id' in msg) return false;
+	const { topic, data, j } = msg;
+	return (j === undefined || (typeof j === 'number' && j >= 0 && j <= 60000)) &&
+		typeof topic === 'string' && topic !== '' && !topic.startsWith('__') &&
+		typeof data === 'object' && data !== null && typeof data.source === 'string' && /\S/.test(data.source) &&
+		(data.reason === undefined || typeof data.reason === 'string');
+}
+
+/**
  * Read an inbound `0x03` frame: resolve its numeric topic-id to the topic
  * name, hand a frame for a topic with a registered codec to `codecFrame`, and
  * turn a game-lane frame into the event its JSON envelope would carry for
@@ -252,13 +272,16 @@ function createFrameState(debug) {
 		 * anything. test/client-late-plane.test.js runs both on every branch
 		 * and compares the two copies' source.
 		 * @param {any} msg
+		 * @param {boolean} [json] - the frame arrived as JSON text, so it can be
+		 *   an external-source gap notice; binary frames pass nothing
 		 */
-		event(msg) {
+		event(msg, json) {
 			/** @type {import('./client.js').WSEvent} */
 			const wsEvent = { topic: msg.topic, event: msg.event, data: msg.data };
 			if (typeof msg.t === 'number') wsEvent.t = msg.t;
 			if (typeof msg.seq === 'number') wsEvent.seq = msg.seq;
 			if (typeof msg.j === 'number') wsEvent.j = msg.j;
+			if (json === true && msg.event === '__realtime.gap' && isSourceGapFrame(msg)) wsEvent.sourceGap = true;
 			if (debug) console.log('[ws] <-', msg.topic, msg.event, msg.data);
 			if (typeof msg.seq === 'number') {
 				const prev = frames.seqs.get(msg.topic);
@@ -733,10 +756,10 @@ function createConnection(options) {
 	// whichever of the two takes inbound frames: the frame state until a plane
 	// attaches, the plane from then on. `link` is the narrow view of this
 	// connection the plane works through.
-	/** @type {null | { attempt: () => void, reset: () => void, open: () => void, clear: () => void, event: (msg: any) => void, binary: (data: ArrayBuffer) => void, control: (msg: any) => boolean }} */
+	/** @type {null | { attempt: () => void, reset: () => void, open: () => void, clear: () => void, event: (msg: any, json?: boolean) => void, binary: (data: ArrayBuffer) => void, control: (msg: any) => boolean }} */
 	let plane = null;
 	const frames = frameStateFactory === null ? null : frameStateFactory(debug);
-	/** @type {null | { event: (msg: any) => void, binary: (data: ArrayBuffer) => void, control: (msg: any) => boolean }} */
+	/** @type {null | { event: (msg: any, json?: boolean) => void, binary: (data: ArrayBuffer) => void, control: (msg: any) => boolean }} */
 	let receiver = frames;
 	const link = {
 		debug,
@@ -1122,7 +1145,7 @@ function createConnection(options) {
 				}
 				const msg = JSON.parse(rawEvent.data);
 				if (msg.topic && msg.event !== undefined) {
-					receiver?.event(msg);
+					receiver?.event(msg, true);
 					return;
 				}
 				if (msg.type === 'batch' && Array.isArray(msg.events)) {
@@ -1133,7 +1156,7 @@ function createConnection(options) {
 					for (let i = 0; i < msg.events.length; i++) {
 						const e = msg.events[i];
 						if (receiver !== null && e && typeof e.topic === 'string' && e.event !== undefined) {
-							receiver.event(e);
+							receiver.event(e, true);
 						}
 					}
 					return;

@@ -123,6 +123,16 @@ export interface WSEvent<T = unknown> {
 	 * local random delay in `[0, j)`; absent on normal publishes.
 	 */
 	j?: number;
+	/**
+	 * `true` only on a complete external-source gap notice (PROTOCOL.md
+	 * section 4.1): a JSON frame named `__realtime.gap` that carried no `type`,
+	 * `seq` or `id`, on an application topic, with a non-blank string
+	 * `data.source`, a string `data.reason` when present and a `j` in
+	 * `[0, 60000]` when present. The client checks the frame as it arrives and
+	 * never copies this field from the wire. Absent on every other event,
+	 * including `game` fan-out and application events that reuse the name.
+	 */
+	sourceGap?: true;
 }
 
 // - Scannable store ----------------------------------------------------------
@@ -205,7 +215,7 @@ export interface TopicStore<T> extends Readable<T | null> {
  * ```
  */
 export function on<T = unknown>(topic: string): TopicStore<WSEvent<T>>;
-export function on<T = unknown>(topic: string, event: string): TopicStore<{ data: T }>;
+export function on<T = unknown>(topic: string, event: string): TopicStore<{ data: T; sourceGap?: true }>;
 
 /**
  * Readable store - connection status. Auto-connects on first access and follows
@@ -549,7 +559,7 @@ export function count(topic: string, initial?: number): Readable<number>;
  * ```
  */
 export function once<T = unknown>(topic: string, options?: { timeout?: number }): Promise<WSEvent<T>>;
-export function once<T = unknown>(topic: string, event: string, options?: { timeout?: number }): Promise<{ data: T }>;
+export function once<T = unknown>(topic: string, event: string, options?: { timeout?: number }): Promise<{ data: T; sourceGap?: true }>;
 
 /**
  * Create a store that subscribes to a topic derived from a reactive value.

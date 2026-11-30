@@ -11,7 +11,7 @@ import { writable } from 'svelte/store';
 import { requestNFrame } from './runtime/wire.js';
 import { now, setTimer, clearTimer, microtask, dispersedReconnectDelay } from './client-runtime.js';
 import { formatDiagnostic } from './client-diagnostic.js';
-import { singleton, wireCodecs, provideTopicPlane, readBinaryFrame } from './client-connection.js';
+import { singleton, wireCodecs, provideTopicPlane, readBinaryFrame, isSourceGapFrame } from './client-connection.js';
 
 /**
  * Topics a framework has marked SERVER-MANAGED: the server subscribes the
@@ -746,7 +746,15 @@ function createTopicPlane(connection, link) {
 	// The frame state in client-connection.js keeps the same sequence rules
 	// for the frames before a plane attaches; test/client-late-plane.test.js
 	// compares the two copies, so change both together.
-	function dispatchEvent(msg) {
+	//
+	// `json` says the frame arrived as JSON text, the only carriage of an
+	// external-source gap notice (PROTOCOL.md section 4.1). Binary frames pass
+	// nothing, so they are never marked.
+	/**
+	 * @param {any} msg
+	 * @param {boolean} [json]
+	 */
+	function dispatchEvent(msg, json) {
 		/** @type {import('./client.js').WSEvent} */
 		const wsEvent = { topic: msg.topic, event: msg.event, data: msg.data };
 		// Additive frame metadata rides the dispatched envelope: `t` is a
@@ -760,6 +768,7 @@ function createTopicPlane(connection, link) {
 		// delay. Without this the `j` stamped by `publish({ jitterMs })` is
 		// dropped here and the client never staggers.
 		if (typeof msg.j === 'number') wsEvent.j = msg.j;
+		if (json === true && msg.event === '__realtime.gap' && isSourceGapFrame(msg)) wsEvent.sourceGap = true;
 		if (debug) console.log('[ws] <-', msg.topic, msg.event, msg.data);
 		if (typeof msg.seq === 'number') {
 			const pending = pendingRecoveries.size === 0 ? undefined : pendingRecoveries.get(msg.topic);
@@ -789,7 +798,7 @@ function createTopicPlane(connection, link) {
 		const tStore = topicStores.get(msg.topic);
 		if (tStore) tStore.set(wsEvent);
 		const eStore = eventStores.get(`${msg.topic}\0${msg.event}`);
-		if (eStore) eStore.set({ data: msg.data });
+		if (eStore) eStore.set(wsEvent.sourceGap === true ? { data: msg.data, sourceGap: true } : { data: msg.data });
 	}
 
 	/**

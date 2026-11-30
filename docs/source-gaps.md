@@ -30,6 +30,27 @@ jitter shape, and only when `type`, `seq` and `id` are all absent. A `game` fan-
 with the same event name carries `seq` and remains application data; it must
 not trigger a reload. Ignore malformed unsequenced notices.
 
+The browser client does this check on each JSON frame as it arrives, before
+the event reaches a store, and marks a complete notice `sourceGap: true`. Read
+that mark rather than the event name: the dispatched event drops `type` and
+`id` and keeps `seq` and `j` only when they are numbers, so a same-name frame
+that carried `type`, `id`, or a `seq` or `j` that is not a number looks like a
+notice once dispatched. Binary frames are never marked. Until its replay ends,
+`onReplay()` holds the latest notice, including one already in the topic's
+store when it subscribed, and delivers it right after the replayed messages,
+so the reload it triggers supersedes them.
+
+```js
+import { on } from 'svelte-adapter-uws/client';
+
+on('todos').subscribe((event) => {
+  if (event?.sourceGap) reloadTodos(event.j);
+});
+```
+
+`on(topic, '__realtime.gap')` delivers `{ data, sourceGap: true }` for a notice
+and `{ data }` for any other event of that name.
+
 This is an ephemeral notice, not a durable source generation. To make a later
 resume safe for a receiver that was disconnected during the gap, validate the
 source generation or reload authoritative state when reconnecting.
