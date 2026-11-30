@@ -86,6 +86,7 @@ describe('ingress constants + control frames', () => {
 	});
 	it('builds the ack frames', () => {
 		expect(ingressOkFrame()).toBe('{"type":"ingress-ok"}');
+		expect(JSON.parse(ingressBoundFrame(2 ** 32 + 3)).id).toBe(2 ** 32 + 3);
 		expect(ingressBoundFrame(7)).toBe('{"type":"ingress-bound","id":7}');
 		expect(JSON.parse(ingressBoundFrame(42))).toEqual({ type: 'ingress-bound', id: 42 });
 	});
@@ -410,9 +411,13 @@ describeUWS('binary ingress over the wire', () => {
 			decode: () => 1, route() {}
 		});
 		server = await createTestServer({ handler: {} });
-		const a = await connectClient(server.wsUrl, ['wire.ingress:1']);
+		const a = await connectClient(server.wsUrl);
 		try {
+			a.send({ type: 'ingress-bind', id: 1, kind: 'lobby:1', target: { room: 'lobby' } });
+			a.send({ type: 'hello', caps: ['wire.ingress:1'] });
 			await a.waitFor(f => f.parsed?.type === 'ingress-ok');
+			expect(platformId).toBeUndefined();
+			expect(a.frames.some(f => f.parsed?.type === 'ingress-bound')).toBe(false);
 			a.send({ type: 'ingress-bind', id: 2, kind: 'lobby:1', target: { room: 'closed' } });
 			await a.waitFor(f => f.parsed?.type === 'ingress-refused' && f.parsed.id === 2);
 			a.send({ type: 'ingress-bind', id: 2, kind: 'lobby:1', target: { room: 'lobby' } });

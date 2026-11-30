@@ -3385,6 +3385,7 @@ if (WS_ENABLED) {
 					// client keeps that destination on its JSON fallback, never a
 					// silent drop.
 					const ud = ws.getUserData();
+					if (!ud?.[WS_CAPS]?.has(WIRE_INGRESS_CAP)) return;
 					const bound = bindIngress(ud, ws, msg.id, msg.kind, msg.target);
 					if (bound === true) {
 						sendControl(ws, ingressBoundFrame(msg.id));

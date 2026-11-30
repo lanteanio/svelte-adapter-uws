@@ -5349,7 +5349,8 @@ export default function uws(options = {}) {
 								// decode+route destination (mirror of the production
 								// handler). Unknown kind -> no bind, no ack, JSON fallback.
 								const bindUd = /** @type {any} */ (ws).__userData;
-								const bound = bindUd && bindIngress(bindUd, wrapped, msg.id, msg.kind, msg.target);
+								if (!bindUd?.[WS_CAPS]?.has(WIRE_INGRESS_CAP)) return;
+								const bound = bindIngress(bindUd, wrapped, msg.id, msg.kind, msg.target);
 								if (bound === true) {
 									sendControlV(ws, ingressBoundFrame(msg.id));
 								} else if (bound === null) {

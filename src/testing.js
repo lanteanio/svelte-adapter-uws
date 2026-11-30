@@ -4052,6 +4052,7 @@ export async function createTestServer(options = {}) {
 							// decode+route destination (mirror of the production
 							// handler). Unknown kind -> no bind, no ack, JSON fallback.
 							const bindUd = ws.getUserData();
+							if (!bindUd?.[WS_CAPS]?.has(WIRE_INGRESS_CAP)) return;
 							const bound = bindIngress(bindUd, ws, msg.id, msg.kind, msg.target);
 							if (bound === true) {
 								sendControlT(ws, ingressBoundFrame(msg.id));

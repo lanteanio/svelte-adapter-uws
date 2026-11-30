@@ -130,6 +130,7 @@ export function _resetIngressRegistry() {
  * @returns {boolean | null} null when the registered owner refuses the binding
  */
 export function bindIngress(ud, ws, id, kind, target) {
+	if (!Number.isSafeInteger(id) || id < 0) return false;
 	const handler = getIngress(kind);
 	if (!handler) return false;
 	let map = ud[WS_INGRESS_BINDINGS];
@@ -151,20 +152,22 @@ export function bindIngress(ud, ws, id, kind, target) {
 		} catch { return false; }
 		if (size > MAX_INGRESS_TARGET_BYTES) return false;
 	}
-	if (handler.bind !== undefined) {
-		let allowed = false;
-		try {
+	let allowed = false;
+	try {
+		const decide = handler.bind;
+		if (decide === undefined) allowed = true;
+		else {
 			// Give the policy a detached view. The bounded destination that the
 			// route will use remains independent of mutations by the callback.
 			const view = serialized === undefined ? undefined : JSON.parse(serialized);
-			const verdict = handler.bind(ws, view, ud[WS_PLATFORM]);
+			const verdict = decide.call(handler, ws, view, ud[WS_PLATFORM]);
 			allowed = verdict === true;
 			if (verdict && typeof verdict.then === 'function') Promise.resolve(verdict).catch(() => {});
-		} catch { /* a failed owner decision refuses this binding */ }
-		if (!allowed) {
-			map?.delete(id);
-			return null;
 		}
+	} catch { /* a failed owner decision refuses this binding */ }
+	if (!allowed) {
+		map?.delete(id);
+		return null;
 	}
 	if (!map) {
 		map = new Map();
@@ -238,7 +241,7 @@ export function ingressOkFrame() {
  * @returns {string}
  */
 export function ingressBoundFrame(id) {
-	return '{"type":"ingress-bound","id":' + (id | 0) + '}';
+	return '{"type":"ingress-bound","id":' + id + '}';
 }
 
 /** An owner declined a binding. The destination remains on the client's JSON transport. */
