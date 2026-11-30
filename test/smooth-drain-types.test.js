@@ -12,6 +12,11 @@ const result: SmoothDrainResult<State> = authority.drain();
 const error = new SmoothDrainError<State>(undefined, result);
 const x: number = error.partial.updates[0].state.x;
 const code: 'SMOOTH_DRAIN_FAILED' = error.code;
+const key: string | null = error.key;
+const commandId: number | null = error.commandId;
+const failureKey: string = error.failures[0].key;
+const failureCause: unknown = error.failures[0].cause;
+createSmoothAuthority<State, number>({ apply: state => state, validateCommand: (value: unknown) => typeof value === 'number' });
 // @ts-expect-error State remains typed through the error result.
 const wrong: string = error.partial.acks[0].state.x;
 try { authority.drain(); } catch (caught) {

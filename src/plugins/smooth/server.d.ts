@@ -72,6 +72,11 @@ export interface SmoothAuthorityOptions<State = any, Command = any> {
 	 * costing ticks until it is next woken. Omitted = hold position.
 	 */
 	onMissing?: (state: State, lastCommand: Command | undefined) => State | undefined;
+	/** Accept a client command payload before enqueue. Only literal true accepts;
+	 * false or a thrown validation error skips this entry without evicting queued
+	 * commands. Trusted inject() commands bypass this check.
+	 */
+	validateCommand?: (command: unknown) => boolean;
 	/** Per-entity queue bound; oldest commands drop beyond it (default 1024). */
 	queueCap?: number;
 	/**
@@ -83,12 +88,20 @@ export interface SmoothAuthorityOptions<State = any, Command = any> {
 	maxCommandsPerTick?: number;
 }
 
-/** Committed output from one authoritative tick or its successful prefix. */
+/** Committed output from one authoritative tick, including entities after a failed callback. */
 export interface SmoothDrainResult<State = any> {
 	updates: Array<{ key: string; state: State; ws: any; commanded: boolean }>;
 	acks: Array<{ key: string; ws: any; id: number; state: State }>;
 	events: Array<{ type: string; key: string; data: any; id: number; opts: any; ws: any; commanded: boolean }>;
 	idle: boolean;
+}
+
+/** The first failed callback for an entity during this drain. */
+export interface SmoothDrainFailure {
+	readonly key: string;
+	/** Owner command id, negative server injection id, or null for onMissing. */
+	readonly commandId: number | null;
+	readonly cause: unknown;
 }
 
 /**
@@ -98,9 +111,14 @@ export interface SmoothDrainResult<State = any> {
  * original thrown value is preserved as cause; it is never inspected or changed.
  */
 export class SmoothDrainError<State = any> extends Error {
-	constructor(cause: unknown, partial: SmoothDrainResult<State>);
+	constructor(cause: unknown, partial: SmoothDrainResult<State>, failures?: SmoothDrainFailure[]);
 	readonly code: 'SMOOTH_DRAIN_FAILED';
 	readonly cause: unknown;
+	/** First failing entity, or null for a manually constructed error without details. */
+	readonly key: string | null;
+	readonly commandId: number | null;
+	/** One non-enumerable list in entity processing order. */
+	readonly failures: readonly SmoothDrainFailure[];
 	/** Non-enumerable because results carry live sockets and application state. */
 	readonly partial: SmoothDrainResult<State>;
 }

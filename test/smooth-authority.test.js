@@ -498,3 +498,83 @@ describe('createSmoothAuthority - server entities (ensure active + set)', () => 
 		expect(tick.acks[0]).toMatchObject({ id: 8, state: { x: 51, y: 0 } }); // applies on the SET state
 	});
 });
+
+describe('Smooth drain failure policy', () => {
+	it.each([{}, { maxCommandsPerTick: 2 }])('delivers later entities and attributes each failure with %j', options => {
+		const ownerFailure = { kind: 'owner' };
+		const missingFailure = undefined;
+		const authority = createSmoothAuthority({
+			...options,
+			apply(state, cmd, ctx) {
+				ctx.emitEvent('sample', cmd);
+				if (cmd === 'bad') throw ownerFailure;
+				return state + cmd;
+			},
+			onMissing(state) { if (state === -1) throw missingFailure; return state; }
+		});
+		authority.ensure('owner', {}, 0);
+		authority.ensure('missing', {}, -1, { active: true });
+		authority.ensure('injected', {}, 0);
+		authority.ensure('healthy', {}, 0);
+		authority.enqueue('owner', [{ id: 4, cmd: 1 }, { id: 7, cmd: 'bad' }]);
+		authority.enqueue('injected', [{ id: 8, cmd: 3 }]);
+		authority.inject('injected', 'bad');
+		authority.enqueue('healthy', [{ id: 9, cmd: 2 }]);
+
+		let error;
+		try { authority.drain(); } catch (caught) { error = caught; }
+		expect(error).toBeInstanceOf(SmoothDrainError);
+		expect(error.key).toBe('owner');
+		expect(error.commandId).toBe(7);
+		expect(error.cause).toBe(ownerFailure);
+		expect(error.failures).toEqual([
+			{ key: 'owner', commandId: 7, cause: ownerFailure },
+			{ key: 'missing', commandId: null, cause: missingFailure },
+			{ key: 'injected', commandId: -1, cause: ownerFailure }
+		]);
+		expect(error.partial.acks.map(a => [a.key, a.id, a.state])).toEqual([['injected', 8, 3], ['healthy', 9, 2]]);
+		expect(error.partial.updates.map(u => u.key)).toEqual(['injected', 'healthy']);
+		expect(error.partial.events.map(e => e.id)).toEqual([8, 9]);
+		expect(error.partial.idle).toBe(false);
+		expect(JSON.parse(JSON.stringify(error))).toEqual({ name: 'SmoothDrainError', code: 'SMOOTH_DRAIN_FAILED' });
+		for (const { key } of error.failures) expect(authority.remove(key)).toBe(true);
+		expect(authority.drain()).toEqual({ acks: [], events: [], updates: [], idle: true });
+	});
+
+	it('refuses promised validation results and observes their rejection', async () => {
+		const seen = [];
+		const a = createSmoothAuthority({
+			apply: (s, n) => s + n,
+			validateCommand(value) {
+				seen.push(value);
+				return value === 1 ? Promise.reject(new Error('async validation')) : Promise.resolve(true);
+			}
+		});
+		a.ensure('a', {}, 0);
+		expect(a.enqueue('a', [{ id: 1, cmd: 1 }, { id: 2, cmd: 2 }])).toBe(false);
+		await new Promise(resolve => setImmediate(resolve));
+		expect(seen).toEqual([1, 2]);
+		expect(a.drain().acks).toEqual([]);
+	});
+
+	it('validates each eligible client payload once before evicting valid work', () => {
+		const seen = [];
+		const a = createSmoothAuthority({
+			queueCap: 2,
+			validateCommand(cmd) {
+				seen.push(cmd);
+				if (cmd === null) throw new TypeError('missing');
+				return typeof cmd === 'number';
+			},
+			apply: (s, n) => s + n
+		});
+		a.ensure('a', {}, 0);
+		expect(a.enqueue('a', [{ id: 1, cmd: 1 }])).toBe(true);
+		expect(a.enqueue('a', [{ id: 2, cmd: null }, { id: 3, cmd: 'bad' }])).toBe(false);
+		expect(a.enqueue('a', [{ id: 4, cmd: 'discarded prefix' }, { id: -1, cmd: 'bad id' }, { id: 5, cmd: 5 }])).toBe(true);
+		a.inject('a', 2);
+		expect(a.drain().acks[0]).toMatchObject({ id: 5, state: 8 });
+		expect(seen).toEqual([1, null, 'bad', 5]);
+		expect(() => createSmoothAuthority({ apply: s => s, validateCommand: 1 })).toThrow(/validateCommand/);
+	});
+});

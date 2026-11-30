@@ -45,9 +45,9 @@
  * drain result. That is also the ordering contract the broadcast needs:
  * `apply` is pure state -> state, so nothing can publish mid-drain, and the
  * caller publishes updates, acknowledgements and events after the drain
- * returns. A callback failure throws SmoothDrainError with the committed
- * prefix in `partial`; the caller delivers that result before handling the
- * original `cause`. Failed batch output is excluded; committed output is
+ * returns. After all entities have been processed, callback failures throw
+ * SmoothDrainError with the committed output in `partial`. The caller delivers
+ * that result before handling the failed entities. Failed batch output is excluded; committed output is
  * not retained for later drains.
  *
  * @module svelte-adapter-uws/plugins/smooth/server
@@ -60,7 +60,7 @@ import { wallEpoch } from '../../runtime/runtime.js';
 
 import { readPluginOptions, assertBooleanOption } from '../_shared/options.js';
 
-const AUTHORITY_OPTION_KEYS = new Set(['apply', 'onMissing', 'queueCap', 'maxCommandsPerTick']);
+const AUTHORITY_OPTION_KEYS = new Set(['apply', 'onMissing', 'queueCap', 'maxCommandsPerTick', 'validateCommand']);
 const WIRE_OPTION_KEYS = new Set(['binary', 'timeSource']);
 
 // Re-exported so a server-side consumer reaches the whole smooth server
@@ -89,14 +89,20 @@ export class SmoothDrainError extends Error {
 	/**
 	 * @param {unknown} cause
 	 * @param {ReturnType<ReturnType<typeof createSmoothAuthority>['drain']>} partial
+	 * @param {Array<{ key: string, commandId: number | null, cause: unknown }>} [failures]
 	 */
-	constructor(cause, partial) {
+	constructor(cause, partial, failures = []) {
 		super('An application callback failed during smooth drain.', { cause });
 		this.name = 'SmoothDrainError';
 		this.code = 'SMOOTH_DRAIN_FAILED';
 		// Results carry live sockets and application state, so generic error
 		// serialization must not copy them into a log or response.
-		Object.defineProperty(this, 'partial', { value: partial });
+		Object.defineProperties(this, {
+			partial: { value: partial },
+			key: { value: failures[0]?.key ?? null },
+			commandId: { value: failures[0]?.commandId ?? null },
+			failures: { value: failures }
+		});
 	}
 }
 
@@ -112,6 +118,7 @@ const DEFAULT_QUEUE_CAP = 1024;
  *   apply: (state: any, command: any, ctx: { firstTime: boolean, rng: any, key: string | null }) => any,
  *   onMissing?: (state: any, lastCommand: any) => any,
  *   queueCap?: number,
+ *   validateCommand?: (command: unknown) => boolean,
  *   maxCommandsPerTick?: number
  * }} options caller-resolved hooks and queue bound; an explicit command
  *   budget must be a positive integer.
@@ -123,6 +130,8 @@ export function createSmoothAuthority(options) {
 	if (typeof options.apply !== 'function') throw new Error('smooth: apply must be a function');
 	if (options.onMissing !== undefined && typeof options.onMissing !== 'function') throw new Error('smooth: onMissing must be a function');
 	if (options.queueCap !== undefined && (!Number.isInteger(options.queueCap) || options.queueCap < 1)) throw new Error('smooth: queueCap must be a positive integer');
+	const validateCommand = options.validateCommand;
+	if (validateCommand !== undefined && typeof validateCommand !== 'function') throw new Error('smooth: validateCommand must be a function');
 	const configuredLimit = options.maxCommandsPerTick;
 	if (configuredLimit !== undefined && (!Number.isInteger(configuredLimit) || configuredLimit < 1)) {
 		throw new Error('maxCommandsPerTick must be an integer greater than or equal to 1');
@@ -219,23 +228,37 @@ export function createSmoothAuthority(options) {
 			// is bounded by the cap, never by the (client-controlled) batch
 			// length times the cap.
 			const start = commands.length > queueCap ? commands.length - queueCap : 0;
-			let queued = false;
+			const accepted = validateCommand === undefined ? null : [];
 			let incoming = 0;
 			for (let i = start; i < commands.length; i++) {
 				const c = commands[i];
 				if (!c || typeof c.id !== 'number' || !Number.isInteger(c.id) || c.id < 0) continue;
+				if (accepted !== null) {
+					try {
+						const verdict = validateCommand(c.cmd);
+						if (verdict !== true) {
+							// Validation is synchronous. Observe a returned promise's
+							// rejection even though its command cannot be admitted.
+							if (verdict && typeof verdict.then === 'function') Promise.resolve(verdict).catch(() => {});
+							continue;
+						}
+					} catch { continue; }
+					accepted.push(c);
+				}
 				incoming++;
 			}
 			if (incoming === 0) return false;
 			const overflow = e.queue.length + incoming - queueCap;
 			if (overflow > 0) e.queue.splice(0, overflow);
-			for (let i = start; i < commands.length; i++) {
-				const c = commands[i];
-				if (!c || typeof c.id !== 'number' || !Number.isInteger(c.id) || c.id < 0) continue;
-				e.queue.push(c);
-				queued = true;
+			if (accepted !== null) {
+				for (const c of accepted) e.queue.push(c);
+			} else {
+				for (let i = start; i < commands.length; i++) {
+					const c = commands[i];
+					if (c && typeof c.id === 'number' && Number.isInteger(c.id) && c.id >= 0) e.queue.push(c);
+				}
 			}
-			return queued;
+			return true;
 		},
 
 		/**
@@ -322,12 +345,14 @@ export function createSmoothAuthority(options) {
 			const acks = [];
 			const events = [];
 			let idle = true;
+			let failures;
 			for (const [key, e] of entities) {
 				// Attribution for this entity's applications (client-commanded and
 				// server-injected alike): `apply` reads it as `ctx.key`.
 				ctx.key = key;
 				const before = e.state;
 				let commanded = false;
+				let commandId = null;
 				if (e.queue.length > 0) {
 					let s = e.state;
 					let lastAckedId, lastCommand;
@@ -339,6 +364,7 @@ export function createSmoothAuthority(options) {
 					try {
 						for (let i = 0; i < queue.length; i++) {
 							const c = queue[i];
+							commandId = c.id;
 							rng.reseed(c.id);
 							currentId = c.id;
 							eventOrdinal = 0;
@@ -364,7 +390,8 @@ export function createSmoothAuthority(options) {
 							const overflow = e.queue.length - queueCap;
 							if (overflow > 0) e.queue.splice(0, overflow);
 						}
-						throw new SmoothDrainError(error, { updates, acks, events, idle: false });
+						(failures ??= []).push({ key, commandId, cause: error });
+						continue;
 					}
 					if (queue === e.queue) e.queue.length = 0;
 					e.state = s;
@@ -377,7 +404,8 @@ export function createSmoothAuthority(options) {
 					try { s = onMissing(e.state, e.lastCommand); }
 					catch (error) {
 						eventSink.length = 0;
-						throw new SmoothDrainError(error, { updates, acks, events, idle: false });
+						(failures ??= []).push({ key, commandId, cause: error });
+						continue;
 					}
 					if (s === undefined || s === e.state) {
 						e.active = false;
@@ -399,6 +427,7 @@ export function createSmoothAuthority(options) {
 					try {
 						for (let i = 0; i < e.serverQueue.length; i++) {
 							const c = e.serverQueue[i];
+							commandId = c.id;
 							rng.reseed(c.id);
 							currentId = c.id;
 							eventOrdinal = 0;
@@ -417,7 +446,8 @@ export function createSmoothAuthority(options) {
 						// result before stopping, without replaying it on the retry.
 						if (commanded) acks.push({ key, ws: e.ws, id: e.lastAckedId, state: e.state });
 						if (e.state !== before) updates.push({ key, state: e.state, ws: e.ws, commanded });
-						throw new SmoothDrainError(error, { updates, acks, events, idle: false });
+						(failures ??= []).push({ key, commandId, cause: error });
+						continue;
 					}
 					e.serverQueue.length = 0;
 					e.state = s;
@@ -431,6 +461,7 @@ export function createSmoothAuthority(options) {
 				if (e.state !== before) updates.push({ key, state: e.state, ws: e.ws, commanded: commanded && !injected });
 				if (e.active || e.queue.length > 0 || injected) idle = false;
 			}
+			if (failures) throw new SmoothDrainError(failures[0].cause, { updates, acks, events, idle: false }, failures);
 			return { updates, acks, events, idle };
 		},
 
