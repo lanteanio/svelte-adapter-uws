@@ -236,6 +236,39 @@ function diskSpelling(file) {
 	return file;
 }
 
+function watcherFile(server, file) {
+	const cwd = server.watcher?.options?.cwd;
+	return cwd && typeof file === 'string' && !path.isAbsolute(file) ? viteFile(path.resolve(cwd, file)) : file;
+}
+
+// Chokidar keeps watcher events relative to watch.cwd. Vite indexes physical
+// files by absolute path in each graph, including every query variant of a
+// file. Translate only the lookup so all watcher listeners keep their paths.
+function connectWatcherGraphs(server) {
+	if (!server.watcher?.options?.cwd) return;
+	const graphs = server.environments
+		? Object.values(server.environments).map(environment => environment.moduleGraph)
+		: [server.moduleGraph];
+	const restore = [];
+	const root = server.config.root;
+	const diskRoot = process.platform === 'win32' ? diskSpelling(root) : null;
+	for (const graph of new Set(graphs)) {
+		const lookup = graph.getModulesByFile;
+		function getModulesByFile(file) {
+			const absolute = watcherFile(server, file);
+			const nodes = lookup.call(this, absolute);
+			if (nodes || absolute === file || !diskRoot) return nodes;
+			// The watcher cwd may spell the Windows root with another case or
+			// 8.3 name. Try the spelling Vite imported, then the disk's own.
+			const rooted = underRoot(root, diskRoot, absolute);
+			return (rooted && lookup.call(this, viteFile(rooted))) || lookup.call(this, viteFile(diskSpelling(absolute)));
+		}
+		graph.getModulesByFile = getModulesByFile;
+		restore.push(() => { if (graph.getModulesByFile === getModulesByFile) graph.getModulesByFile = lookup; });
+	}
+	return () => { for (const disconnect of restore) disconnect(); };
+}
+
 // A test for paths naming `file`. The disk spellings are read only when the
 // base names already match, and the one of `file` only once.
 function pathMatcher(file) {
@@ -2716,7 +2749,7 @@ export default function uws(options = {}) {
 		advanceGeneration(state);
 		// A Vite hook that fails to come off must not keep the handler from
 		// retiring, nor escape the server's close listener.
-		for (const release of [state.disconnect, state.closeHandlerWatch, state.cancelListening]) {
+		for (const release of [state.disconnect, state.closeWatcherGraphs, state.closeHandlerWatch, state.cancelListening]) {
 			try { release?.(); }
 			catch (error) { console.error('[adapter-uws] Detaching the development reload hooks failed:', error); }
 		}
@@ -3223,7 +3256,7 @@ export default function uws(options = {}) {
 	}
 
 	function affectsLegacyHandler(server, state, file) {
-		const changed = pathMatcher(file);
+		const changed = pathMatcher(watcherFile(server, file));
 		if ((state.path && changed(state.path)) || (state.metrics && changed(state.metrics))) return true;
 		const graph = server.environments?.ssr?.moduleGraph ?? server.moduleGraph;
 		const pending = [...handlerNodes(graph, state)];
@@ -3379,7 +3412,7 @@ export default function uws(options = {}) {
 						const token = { counts: Object.create(null) };
 						return coordinatorScope.run(undefined, () => legacyTransaction.run(token, () => callback.apply(this, args)));
 					}
-					const fileEvent = { file: args[0], dirty: false };
+					const fileEvent = { file: watcherFile(server, args[0]), dirty: false };
 					state.fileEvents.add(fileEvent);
 					const settle = () => {
 						state.fileEvents.delete(fileEvent);
@@ -3739,6 +3772,7 @@ export default function uws(options = {}) {
 			await stopLifecycle(lifecycleState);
 			const state = {
 				generation: 0, active: null, queue: Promise.resolve(), closed: false,
+				closeWatcherGraphs: connectWatcherGraphs(server),
 				legacyUpdates: 0, legacyDirty: false, vite5: !server.environments,
 				importPending: false, fileEvents: new Set(), id: ++nextLegacyState,
 				server, root: path.resolve(server.config.root)
@@ -5450,6 +5484,7 @@ export default function uws(options = {}) {
 			// and Vite 5 runs handleHotUpdate only for edits.
 			const state = lifecycleState;
 			if (!state || state.closed || !viteServer) return;
+			id = watcherFile(viteServer, id);
 			if (useEnvironmentRunner) {
 				if (viteServer.config.server.hmr === false) await runnerWithoutHmrChange(state, id, change?.event);
 				return;
@@ -5479,15 +5514,18 @@ export default function uws(options = {}) {
 		handleHotUpdate(context) {
 			const state = lifecycleState;
 			if (!state || state.closed || !(state.path || state.metrics) || useEnvironmentRunner) return;
-			const affected = affectsLegacyHandler(viteServer, state, context.file);
+			const file = watcherFile(viteServer, context.file);
+			const affected = affectsLegacyHandler(viteServer, state, file);
 			state.legacyDirty ||= affected;
-			if (affected) for (const fileEvent of state.fileEvents) if (typeof fileEvent.file === 'string' && samePath(fileEvent.file, context.file)) fileEvent.dirty = true;
+			if (affected) for (const fileEvent of state.fileEvents) if (typeof fileEvent.file === 'string' && samePath(fileEvent.file, file)) fileEvent.dirty = true;
 		},
 		// The legacy path marks the transaction of the watcher event that led
 		// here, which the update coordinator reads again.
 		hotUpdate({ type, file }) {
 			const state = lifecycleState;
 			if (!state || state.closed) return;
+			const origin = environmentStates.get(this.environment);
+			if (origin) file = watcherFile(origin.server, file);
 			if (!useEnvironmentRunner) {
 				// A server being replaced reports file events until Vite closes it,
 				// but its updates never reach this state's update coordinator.
@@ -5510,7 +5548,6 @@ export default function uws(options = {}) {
 				return;
 			}
 			if (this.environment.name !== 'ssr') return;
-			const origin = environmentStates.get(this.environment);
 			if (!origin) return;
 			const forwarded = origin !== state;
 			// During restart the old watcher can be the only one to report a

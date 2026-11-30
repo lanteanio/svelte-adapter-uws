@@ -30,14 +30,14 @@ async function until(check) {
 	}
 }
 
-async function fixture({ shape = 'auto', mode = 'legacy', startup = 'change', dropBackend = true, sharedPlugin, beforePreload, observerPost = false } = {}) {
+async function fixture({ shape = 'auto', mode = 'legacy', startup = 'change', dropBackend = true, sharedPlugin, beforePreload, observerPost = false, watchCwd = false } = {}) {
 	const root = await mkdtemp(path.join(base, 'app-'));
 	const key = 'watcher-lifecycle:' + root;
 	const life = globalThis[key] = { events: [], active: new Set(), failures: 0, failureVersions: [], error: new Error('shared startup failure') };
 	const directory = path.join(root, 'src', ['directory', 'custom', 'custom-outside'].includes(shape) ? 'handler' : '');
 	await mkdir(directory, { recursive: true });
 	const handler = shape === 'custom-outside' ? path.join(root, 'src', 'custom.js') : path.join(directory, shape.startsWith('custom') ? 'custom.js' : shape === 'directory' ? 'index.js' : 'hooks.ws.js');
-	const shared = path.join(root, 'src/shared.js');
+	const shared = path.join(root, watchCwd ? 'src/SharedCase.js' : 'src/shared.js');
 	const metrics = path.join(root, 'src/metrics.js');
 	const dependency = startup.includes('-dependency');
 	const handlerDuringMetrics = startup.includes('-metrics-handler-change');
@@ -45,7 +45,7 @@ async function fixture({ shape = 'auto', mode = 'legacy', startup = 'change', dr
 	const racedFile = dependency ? shared : startup.includes('-metrics') ? metrics : handler;
 	const sharedSource = value => 'export const state = { id: crypto.randomUUID(), count: 0, revision: ' + value + ' };\n';
 	const metricsSource = value => 'export default { version: ' + value + ', id: crypto.randomUUID() };\n';
-	const source = value => `import { state } from '${['directory', 'custom'].includes(shape) ? '../' : './'}shared.js';
+	const source = value => `import { state } from '${['directory', 'custom'].includes(shape) ? '../' : './'}${path.basename(shared)}${watchCwd ? '?room' : ''}';
 export const id = crypto.randomUUID();
 const life = globalThis[${JSON.stringify(key)}];
 export const version = ${value};
@@ -175,7 +175,7 @@ export function open(ws) { state.count++; ws.send(JSON.stringify({ version, id, 
 				}
 				if (req.url !== '/state') return next();
 				try {
-					const { state } = await load(server, shared);
+					const { state } = await load(server, watchCwd ? shared + '?room' : shared);
 					res.setHeader('content-type', 'application/json');
 					res.end(JSON.stringify(state));
 				} catch (error) { res.statusCode = 500; res.end(String(error)); }
@@ -207,7 +207,7 @@ export function open(ws) { state.count++; ws.send(JSON.stringify({ version, id, 
 	const server = await createServer({
 		root, configFile: false, logLevel: 'silent', plugins,
 		optimizeDeps: { noDiscovery: true },
-		server: { host: '127.0.0.1', port: 0,
+		server: { host: '127.0.0.1', port: 0, watch: watchCwd ? { cwd: process.platform === 'win32' ? root.toUpperCase() : root } : undefined,
 			hotUpdateEnvironments: async (server, update) => {
 				await Promise.all(Object.values(server.environments).map(environment => update(environment)));
 				finishUpdate();
@@ -261,6 +261,41 @@ export function open(ws) { state.count++; ws.send(JSON.stringify({ version, id, 
 
 const modes = Number(version.split('.')[0]) >= 6 ? ['legacy', 'runner'] : ['legacy'];
 for (const mode of modes) describe('startup file reconciliation in ' + mode, { timeout: 60_000 }, () => {
+	it('shares a dependency after a native watch.cwd change', async () => {
+		let graph, lookup;
+		const f = await fixture({
+			mode, shape: 'directory', startup: 'unchanged', dropBackend: false, watchCwd: true,
+			beforePreload(server) {
+				graph = server.environments?.ssr?.moduleGraph ?? server.moduleGraph;
+				lookup = graph.getModulesByFile;
+			}
+		});
+		try {
+			const watcher = f.server.watcher;
+			if (!watcher._readyEmitted) await once(watcher, 'ready', { signal: AbortSignal.timeout(5000) });
+			const first = await f.connect();
+			assert.deepEqual(first.state, await f.http());
+			await delay(150); // The ready event can precede native subscription attachment.
+			const relative = path.join('src', 'SharedCase.js');
+			const absolute = path.join(f.server.config.root, relative);
+			assert.equal(graph.getModulesByFile(viteFile(relative)), graph.getModulesByFile(viteFile(absolute)));
+			const unrelated = path.join('src', 'unrelated.js');
+			assert.equal(graph.getModulesByFile(viteFile(unrelated)), undefined);
+			const untouched = once(watcher, 'change', { signal: AbortSignal.timeout(5000) });
+			writeFileSync(path.join(f.server.config.root, unrelated), 'export const revision = 2;');
+			assert.equal((await untouched)[0], unrelated);
+			assert.equal((await f.connect()).id, first.id);
+			const native = once(watcher, 'change', { signal: AbortSignal.timeout(5000) });
+			writeFileSync(absolute, 'export const state = { id: crypto.randomUUID(), count: 0, revision: 2 };');
+			assert.equal((await native)[0], relative);
+			await until(() => assert.ok(f.life.events.some(([kind, , id]) => kind === 'init' && id !== first.id)));
+			const fresh = await f.connect();
+			assert.equal(fresh.state.revision, 2);
+			assert.notEqual(fresh.state.id, first.state.id);
+			assert.deepEqual(fresh.state, await f.http());
+		} finally { await f.close(); }
+		assert.equal(graph.getModulesByFile, lookup);
+	});
 	for (const shape of ['auto', 'file', 'directory', 'alias', 'custom', 'custom-outside']) it('loads a missed preloaded edit for ' + shape, async () => {
 		const f = await fixture({ mode, shape });
 		try {
