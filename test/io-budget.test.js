@@ -1265,7 +1265,8 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// The subscription module settles plugin authorization and retains the withdrawal state of the original attempt.
 	// The ingress codec checks compact value budgets in its shared wire helpers.
 	// The ingress graph reaches compact-value checks and the filtered upgrade-data copier.
-	ingress: '0ba6110ecb196de6fec5e9261cd3f4d0b5948eec1f6e72cd61c53cf5ff6def09',
+	// The optional ingress bind decision receives a bounded target copy before the binding is retained.
+	ingress: '98e6cf1a62d1dc973c0147081a0f6590104495b8593720c8f56582eb1a6190c8',
 	// Re-pinned for the publishWireBatch stamping-loop change: the
 	// drift is three scalar locals (a running highest seq and message/byte
 	// accumulators) plus the move of `maxSeenSeq.set`, `stats.m/b` and
@@ -2477,7 +2478,8 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// The subscription module settles plugin authorization and retains the withdrawal state of the original attempt.
 	// Game fanout chooses its existing JSON envelope when compact encoding exceeds its budget.
 	// Platform reaches verified forwarding hops, game fallback, and the upgrade-data filter.
-	platform: '4ef6ea82128024eeb90d9014a5121e1c3df23e824819a7f43a54291cfa5fe46c',
+	// Platform and ingress share the bounded bind-target checks and the reason-aware pressure counters.
+	platform: '3f847c5eaf5952978c37cd9d57f214b96095f02592488a87349d71287327be38',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,
@@ -2965,7 +2967,8 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// The subscription module settles plugin authorization and retains the withdrawal state of the original attempt.
 	// Fanout reaches the shared writer and reader that count compact value nodes.
 	// Fanout reaches the shared wire counters and the filtered upgrade-data module.
-	'wire-fanout': 'c3de59ebf89a3cafe7ba8c56ed1bbdebbbf953de1fb690eb88d06d75c5a4ee8b',
+	// The wire fanout graph reaches the updated platform and its bounded ingress admission helpers.
+	'wire-fanout': 'e1718d93b6004bb4266abfe47adbb4776f8d2d67a57c4941fd0b147b44225afe',
 	// Re-pinned for the replenish backlog report, whose drift is this graph's
 	// own root module: requestNFrame's optional `queued` serialization arm (a
 	// client-to-server control-frame builder, called on no server frame path)
