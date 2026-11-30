@@ -11,7 +11,7 @@ import { describe, expect, it } from 'vitest';
 import { formatDiagnostic as formatClientDiagnostic } from '../src/client-diagnostic.js';
 import { formatDiagnostic, normalizeDiagnosticMessage } from '../src/runtime/diagnostic-format.js';
 
-const CLIENT_MODULES = ['src/client.js', 'src/client-connection.js', 'src/client-topics.js', 'src/client-store.js'];
+const CLIENT_MODULES = ['src/client.js', 'src/client-connection.js', 'src/client-topics.js', 'src/client-diagnostic.js'];
 const FIXED_FIELDS = ['source', 'component', 'event', 'severity', 'message'];
 
 /** @param {any} node @param {(node: any) => void} visit */

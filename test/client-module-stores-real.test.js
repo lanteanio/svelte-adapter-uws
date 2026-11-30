@@ -73,6 +73,29 @@ describe('module stores across explicit connection replacement', () => {
 		expect(statuses.at(-1)).toBe('open');
 	});
 
+	it('keeps derived subscribers and the source store live through callback failures', async () => {
+		const topic = writable('first');
+		const messages = client.onDerived(name => {
+			if (name === 'pause') throw Error('topic selection fixture');
+			return name;
+		}, topic);
+		const invalidations = [];
+		stops.push(messages.subscribe(() => { throw Error('display fixture'); }, (...args) => {
+			invalidations.push(args);
+			throw Error('invalidate fixture');
+		}));
+		const values = observe(messages);
+		send({ topic: 'first', event: 'update', data: 1 });
+		await waitFor(() => values.at(-1)?.data === 1);
+		topic.set('pause');
+		expect(values.at(-1)).toBeNull();
+		topic.set('next');
+		send({ topic: 'next', event: 'update', data: 2 });
+		await waitFor(() => values.at(-1)?.data === 2);
+		expect(invalidations.length).toBeGreaterThan(0);
+		expect(invalidations.every(args => args.length === 0)).toBe(true);
+	});
+
 	it('moves active global diagnostics, topic stores and accumulated helpers to the new socket', async () => {
 		const statuses = observe(client.status), failures = observe(client.failure);
 		const denials = observe(client.denials), overloads = observe(client.overloads);

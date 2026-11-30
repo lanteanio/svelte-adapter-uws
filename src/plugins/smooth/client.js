@@ -43,7 +43,8 @@
  * @module svelte-adapter-uws/plugins/smooth/client
  */
 
-import { containSubscriber, reportStoreFailure } from '../../client-store.js';
+import { containSubscriber } from '../../client-store.js';
+import { reportStoreFailure } from '../../client-diagnostic.js';
 import { on, status, registerWireCodec, bindIngress } from '../../client.js';
 import { monotonicNow, now, setTimer, clearTimer } from '../../client-runtime.js';
 import { createPredictor } from './predict.js';
@@ -401,7 +402,13 @@ export function createSmoothChannel(options) {
 			}
 			let res;
 			try { res = predictor.ack(d.id, ackState, recvMono); }
-			catch { reportStoreFailure(); return; }
+			catch {
+				reportStoreFailure();
+				predictor.sync(ackState, d.id);
+				dirty = true;
+				resync();
+				return;
+			}
 			if (res !== null) {
 				if (typeof d.t === 'number' && Number.isFinite(d.t)) {
 					if (typeof res.sentMono === 'number') smoother.clock.seed(d.t, res.sentMono, recvMono);
@@ -862,7 +869,7 @@ export function createSmoothChannel(options) {
 		 * @param {(overflowed: boolean) => void} cb
 		 */
 		onOverflow(cb) {
-			overflowCb = cb;
+			overflowCb = cb ? containSubscriber(cb) : null;
 		},
 
 		/**

@@ -67,6 +67,7 @@
  * @module svelte-adapter-uws/plugins/smooth/predict
  */
 
+import { reportStoreFailure } from '../../client-diagnostic.js';
 import { createSharedRandom } from './random.js';
 
 /**
@@ -375,8 +376,15 @@ export function createPredictor(options) {
 				fromY = prev.y - sweepDelta.y * rem;
 			}
 			const entry = { id, cmd, sentMono: monoNow };
+			const emittedBefore = eventSink.length;
+			try { predicted = runApply(predicted, entry, true); }
+			catch {
+				eventSink.length = emittedBefore;
+				killPrediction();
+				reportStoreFailure();
+				return id;
+			}
 			pending.push(entry);
-			predicted = runApply(predicted, entry, true);
 			const next = predicted;
 			const gap = lastApplyMono >= 0 ? monoNow - lastApplyMono : -1;
 			lastApplyMono = monoNow;

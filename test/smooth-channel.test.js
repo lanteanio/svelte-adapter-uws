@@ -444,6 +444,51 @@ describe('commands', () => {
 		ch.destroy();
 	});
 
+	it('sends a command whose local apply fails and discards its optimistic event', async () => {
+		const t = makeTransport();
+		const ch = makeChannel(t, { apply(state, cmd, ctx) {
+			if (cmd.fire) {
+				ctx.emitEvent('shot', {});
+				throw Error('local apply fixture');
+			}
+			return applyMove(state, cmd);
+		} });
+		const events = [];
+		try {
+			await flush();
+			ch.onEvent(event => events.push(event));
+			ch.onOverflow(() => { throw Error('overflow observer fixture'); });
+			expect(ch.command({ fire: true })).toBe(1);
+			expect(ch.windowSize).toBe(0);
+			expect(ch.predicted).toEqual({ x: 0, y: 0 });
+			expect(events).toEqual([]);
+			await flush(40);
+			expect(t.sent.flat()).toEqual([{ id: 1, cmd: { fire: true } }]);
+			expect(ch.command({ dx: 2 })).toBe(2);
+			expect(ch.predicted).toEqual({ x: 2, y: 0 });
+		} finally { ch.destroy(); }
+	});
+
+	it('restores authoritative state when replay throws and processes the next command', async () => {
+		const t = makeTransport();
+		const ch = makeChannel(t, { apply(state, cmd, ctx) {
+			if (!ctx.firstTime) throw Error('replay fixture');
+			return applyMove(state, cmd);
+		} });
+		try {
+			await flush();
+			ch.command({ dx: 1 });
+			ch.command({ dx: 2 });
+			MockWebSocket._last.emit({ topic: wire(t), event: 'ack', data: { id: 1, state: { x: 8, y: 0 } } });
+			expect(ch.predicted).toEqual({ x: 8, y: 0 });
+			expect(ch.windowSize).toBe(0);
+			await flush();
+			expect(t.syncs).toBeGreaterThan(1);
+			expect(ch.command({ dx: 3 })).toBe(3);
+			expect(ch.predicted).toEqual({ x: 3, y: 0 });
+		} finally { ch.destroy(); }
+	});
+
 	it('flushes without a frame consumer (headless commanding)', async () => {
 		const t = makeTransport();
 		const ch = makeChannel(t);

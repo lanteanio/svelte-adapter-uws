@@ -1,5 +1,6 @@
 import { derived } from 'svelte/store';
-import { clientWritable as writable, reportStoreFailure, reportInvalidKey } from './client-store.js';
+import { clientWritable as writable, subscribeContained } from './client-store.js';
+import { reportStoreFailure, reportInvalidKey } from './client-diagnostic.js';
 import { now, setTimer, setIntervalTimer, clearTimer, clearIntervalTimer, microtask, nextReconnectDelay } from './client-runtime.js';
 import { singleton, singletonCreatedBy, singletonClosed, connectionFollowers, wireCodecs, ensureConnection, followStore, classifyCloseCode } from './client-connection.js';
 import { managedTopics, makeScan, withTopics } from './client-topics.js';
@@ -183,7 +184,7 @@ export function on(topic, event) {
  * ```
  */
 export function onDerived(topicFn, store) {
-	return derived(store, ($value, set) => {
+	const selected = derived(store, ($value, set) => {
 		if ($value == null) {
 			set(null);
 			return;
@@ -195,6 +196,7 @@ export function onDerived(topicFn, store) {
 		try { return on(topicFn($value)).subscribe(set); }
 		catch { reportStoreFailure(); set(null); }
 	}, null);
+	return { subscribe: (run, invalidate) => subscribeContained(selected, run, invalidate) };
 }
 
 /**

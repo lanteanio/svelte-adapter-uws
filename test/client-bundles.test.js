@@ -82,13 +82,14 @@ const ENTRIES = {
 // decision to take on purpose, and shrinking past it means the record is
 // stale - lower it in the same change so the saving cannot quietly erode later.
 const HEADROOM_BYTES = 100;
+// Includes per-subscriber failure containment and bounded collection-key diagnostics.
 const RECORDED = {
-	status: 6115,
-	connect: 9787,
-	on: 9845,
-	crud: 10383,
-	'namespace connect + status': 9967,
-	full: 11392
+	status: 6238,
+	connect: 9910,
+	on: 9977,
+	crud: 10573,
+	'namespace connect + status': 10056,
+	full: 11703
 };
 
 describe('browser client bundle size', () => {
@@ -175,6 +176,7 @@ describe('the sideEffects declaration', () => {
 			'src/client-connection.js',
 			'src/client-diagnostic.js',
 			'src/client-runtime.js',
+			'src/client-store.js',
 			'src/client-topics.js',
 			'src/client.js'
 		]);

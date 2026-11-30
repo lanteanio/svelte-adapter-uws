@@ -42,3 +42,30 @@ export function formatDiagnostic(input) {
 	const suffix = JSON.stringify(record).replace(NON_ASCII, unicodeEscape);
 	return `[${PREFIX} source=${record.source} component=${record.component} event=${record.event} severity=${record.severity}] ${record.message} ${suffix}`;
 }
+
+// A throw inside a Svelte subscriber interrupts its process-wide notification
+// queue. Isolate each callback where the library subscribes it to that queue.
+let reportedFailure = false;
+let reportedKey = false;
+
+export function reportStoreFailure() {
+	if (reportedFailure) return;
+	reportedFailure = true;
+	try {
+		console.warn(formatDiagnostic({
+			source: 'svelte-adapter-uws', component: 'client.store', event: 'client.store.subscriber.failed',
+			severity: 'warn', message: 'A client store callback failed. Other subscribers will continue receiving updates.'
+		}));
+	} catch { /* an overridden console must not interrupt the notification queue */ }
+}
+
+export function reportInvalidKey() {
+	if (reportedKey) return;
+	reportedKey = true;
+	try {
+		console.debug(formatDiagnostic({
+			source: 'svelte-adapter-uws', component: 'client.store', event: 'client.store.key.invalid',
+			severity: 'debug', message: 'A live collection item was dropped because its key was neither a number nor a string.'
+		}));
+	} catch { /* diagnostics are best effort */ }
+}
