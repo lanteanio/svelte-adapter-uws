@@ -1143,14 +1143,31 @@ const stateUrl = pathToFileURL(path.join(fileURLToPath(new URL('./fixture', impo
 		}
 	}, 45000);
 
-	it('never pauses a request whose response is already under way', async () => {
+	it('keeps the signal live if the client disconnects after completing a discarded upload', async () => {
+		const conn = await wire();
+		const id = randomUUID();
+		const body = Buffer.alloc(96 * KiB);
+		try {
+			conn.socket.write(`POST /body-budget/large/first?respondFirst=1&id=${id} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: ${body.length}\r\n\r\n`);
+			await until(() => conn.text.includes('started:'));
+			await writeAll(conn, body);
+			conn.socket.destroy();
+			await until(() => entry(id)?.cancelled);
+			expect(entry(id).aborted).toBe(false);
+		} finally {
+			entry(id)?.release?.();
+			conn.socket.destroy();
+		}
+	});
+
+	it.each([false, true])('respects request reader ownership while streaming the response (locked %s)', async (locked) => {
 		const id = randomUUID();
 		const agent = keepAlive();
-		const size = 12 * MiB;
+		const size = 256 * KiB;
 		let request;
 		try {
 			const outcome = await new Promise((resolve, reject) => {
-				request = http.request(server.httpUrl + '/body-budget/large/first?respondFirst=1&id=' + id,
+				request = http.request(server.httpUrl + '/body-budget/large/first?respondFirst=1&id=' + id + (locked ? '&lockFirst=1' : ''),
 					{ method: 'POST', headers: { origin: server.httpUrl, 'transfer-encoding': 'chunked' }, agent }, result => {
 						let text = '';
 						let sending = null;
@@ -1177,11 +1194,9 @@ const stateUrl = pathToFileURL(path.join(fileURLToPath(new URL('./fixture', impo
 				request.on('error', reject);
 				request.flushHeaders();
 			});
-			// Unpaused, the server took the whole body into the stream queue
-			// while the application held it; paused, it would hold a small part.
-			expect(entry(id).queued).toBeGreaterThan(size - MiB);
 			expect(outcome.elapsed).toBeLessThan(5000);
-			expect(outcome.text).toBe('started:' + size);
+			expect(outcome.text).toBe(locked ? 'started:' + size : 'started:error:Request body not read');
+			if (locked) expect(entry(id).queued).toBe(size);
 		} finally {
 			entry(id)?.release?.();
 			request?.destroy();

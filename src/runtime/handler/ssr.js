@@ -278,6 +278,9 @@ class RequestBody {
 		this.size += length;
 		if (isLast) {
 			this.complete = true;
+			// Request.signal follows receipt on the wire, including a body the
+			// app did not consume. Released requests no longer own their state.
+			if (this.live) this.state.bodyReceived = true;
 			if (this.waiting !== null) this.endWait(false);
 		} else if (this.waitTimer !== null && (this.waitBytes += length) >= BODY_WAIT_BYTES) {
 			this.armWait();
@@ -292,10 +295,17 @@ class RequestBody {
 			}
 			return;
 		}
+		// Once response writes need the socket, an unclaimed body cannot apply
+		// native backpressure. Refuse the late read before copying a chunk that
+		// would exceed the queue. A reader already held by the app can finish.
+		if (this.responding && buf === null && length > this.controller.desiredSize && !this.stream.locked) {
+			this.settle(new Error('Request body not read'));
+			this.unused();
+			return;
+		}
 		if (buf !== null) buf.set(new Uint8Array(chunk), this.size - length);
 		else if (length !== 0) this.controller.enqueue(Buffer.from(new Uint8Array(chunk)));
 		if (isLast) {
-			this.state.bodyReceived = true;
 			if (buf !== null) this.controller.enqueue(buf.subarray(0, this.size));
 			this.controller.close();
 			this.settle();
@@ -492,6 +502,10 @@ class RequestBody {
 		this.pausable = false;
 		this.resume();
 		this.responding = true;
+		if (!this.settled && this.buf === null && this.controller.desiredSize <= 0 && !this.stream.locked) {
+			this.settle(new Error('Request body not read'));
+			this.unused();
+		}
 	}
 
 	/**

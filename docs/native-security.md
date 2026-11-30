@@ -41,7 +41,10 @@ These are native production HTTP rules; Vite owns its own HTTP transport, and un
 vite dev only the auth endpoint's cap follows them. The request
 stream queues 64 KiB, then pauses native input until the application reads again.
 uWebSockets pauses reading and writing together and stops the socket timeout, so
-pausing ends for a request once its response starts. A single pause also lasts at
+pausing ends for a request once its response starts. If no reader owns the body,
+an incoming chunk that would overfill the queue fails a later read and the
+adapter discards subsequent bytes. A complete body that fits remains readable.
+An application that already holds the reader can finish reading its body. A single pause also lasts at
 most ten seconds: the socket is then read again, a peer that closed or reset the
 connection shows and aborts request.signal, and the next read pauses it again while
 the queue is full. A peer that vanished without either is noticed by the receive

@@ -69,6 +69,26 @@ const turn = () => new Promise(resolve => setImmediate(resolve));
 		try { await run(held); } finally { runtime.resetRuntimeEnv(); }
 	}
 
+	it.each([false, true])('records final-byte receipt when the unclaimed response-side queue overflows (final chunk %s)', async (finalChunk) => {
+		const { res, state, stream } = bridge();
+		state.body.streamStarts();
+		res.data(bytes(64 * 1024 + 1), finalChunk);
+		if (!finalChunk) {
+			expect(state.bodyReceived).toBe(false);
+			res.data(bytes(1), true);
+		}
+		expect(state.bodyReceived).toBe(true);
+		await expect(stream.getReader().read()).rejects.toThrow('Request body not read');
+	});
+
+	it('preserves a completed unclaimed upload that fits exactly', async () => {
+		const { res, state, stream } = bridge();
+		state.body.streamStarts();
+		res.data(bytes(64 * 1024), true);
+		expect(state.bodyReceived).toBe(true);
+		expect((await stream.getReader().read()).value).toHaveLength(64 * 1024);
+	});
+
 	it('never writes a second answer while one is held', async () => {
 		const { res, state } = bridge();
 		res.data(bytes(100), false);

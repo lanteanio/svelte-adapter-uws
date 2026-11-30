@@ -138,23 +138,43 @@ export async function POST({ request, url }) {
 		return new Response('cancelled');
 	}
 	if (url.searchParams.has('respondFirst')) {
-		// The response is under way before the body is read at all.
+		// The response is under way before the body is read at all. With
+		// `lockFirst` the body is locked before the response starts and read
+		// later; without it nothing holds the body until released. A failed
+		// read is reported in the response, which then completes.
+		const early = url.searchParams.has('lockFirst') ? request.body.getReader() : null;
 		return new Response(new ReadableStream({
 			start(controller) { controller.enqueue(new TextEncoder().encode('started:')); },
 			async pull(controller) {
 				await new Promise(resolve => { state.release = resolve; });
-				const reader = request.body.getReader();
-				const { queued, read } = await drainQueued(reader);
-				state.queued = queued;
-				state.bytes = queued;
-				for (let next = read; next; next = reader.read()) {
-					const { done, value } = await next;
-					if (done) break;
-					state.bytes += value.byteLength;
+				if (state.cancelled) return;
+				try {
+					const reader = early ?? request.body.getReader();
+					const { queued, read } = await drainQueued(reader);
+					state.queued = queued;
+					state.bytes = queued;
+					for (let next = read; next; next = reader.read()) {
+						const { done, value } = await next;
+						if (done) break;
+						state.bytes += value.byteLength;
+					}
+				} catch (error) {
+					state.error = error.message;
+					controller.enqueue(new TextEncoder().encode('error:' + error.message));
+					controller.close();
+					return;
+				} finally {
+					state.finished = true;
 				}
-				state.finished = true;
 				controller.enqueue(new TextEncoder().encode(String(state.bytes)));
 				controller.close();
+			},
+			cancel() {
+				queueMicrotask(() => {
+					state.aborted = request.signal.aborted;
+					state.cancelled = true;
+					state.release?.();
+				});
 			}
 		}));
 	}

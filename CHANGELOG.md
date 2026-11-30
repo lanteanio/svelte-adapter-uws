@@ -94,6 +94,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Bound unread request bodies while a streamed response is in progress. A late read fails once the unclaimed queue fills, while a reader already held by the application can finish.
+
 - Serve standalone gzip and Brotli downloads, preserve literal client files when a prerendered clean path matches, and keep encoded slashes inside their original path segment.
 
 - Bound cursor viewport index walks by the number of movers. Viewports outside the safe grid range receive the whole flush.
