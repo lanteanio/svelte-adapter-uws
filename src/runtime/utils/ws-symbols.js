@@ -1356,7 +1356,8 @@ const connectionSlotSet = new Set(CONNECTION_SLOTS);
 export function copyUpgradeUserData(source) {
 	const copy = {};
 	for (const key of Reflect.ownKeys(source ?? {})) {
-		if (connectionSlotSet.has(key) || !Object.prototype.propertyIsEnumerable.call(source, key)) continue;
+		// uWS assigns each top-level key to the native WebSocket.
+		if (key === '__proto__' || connectionSlotSet.has(key) || !Object.prototype.propertyIsEnumerable.call(source, key)) continue;
 		defineSlot(copy, key, source[key]);
 	}
 	return copy;

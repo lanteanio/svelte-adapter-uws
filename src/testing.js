@@ -331,6 +331,26 @@ export async function createTestServer(options = {}) {
 	const admission = createUpgradeAdmission(upgradeAdmission);
 	const connectionPermitCarrier = createConnectionPermitCarrier();
 	const failedOpenConnections = new WeakSet();
+	// A native open with admission enabled already owns its upgrade permit.
+	// Early setup may fail before its private marker can be read or restored.
+	function failOpen(ws, err, requestId) {
+		failedOpenConnections.add(ws);
+		wsConnections.delete(ws);
+		if (admission.maxConnections > 0) {
+			admission.releaseConnection();
+			gConnectionHeadroomT?.set(admission.connectionHeadroom);
+		}
+		emitOperationalEvent({
+			source: 'svelte-adapter-uws',
+			component: 'runtime.websocket-open',
+			event: 'runtime.websocket-open.failed',
+			severity: 'error',
+			dataClass: 'pseudonymous',
+			message: 'Connection setup failed after the upgrade completed.',
+			attributes: { requestId, error: diagnosticError(err) }
+		});
+		try { ws.end(1011, 'Connection setup failed'); } catch { /* native side already gone */ }
+	}
 	const ADMISSION_PER_TICK_BUDGET = upgradeAdmission?.perTickBudget || 0;
 	const messageAdmission = createMessageAdmission(messageAdmissionOptions);
 	// Publish-egress ledger and ceilings, mirroring the production wiring: the
@@ -3343,14 +3363,15 @@ export async function createTestServer(options = {}) {
 		},
 
 		open(ws) {
-			// The same close rule as production, installed before anything can
-			// close this socket.
-			guardCloseFrames(ws);
-			const userData = ws.getUserData();
-			// Same reason as the production handler: claim the slots as own
-			// properties before anything writes one, so an accessor on the
-			// prototype chain cannot swallow the write.
-			declareConnectionSlots(userData);
+			let userData;
+			try {
+				guardCloseFrames(ws);
+				userData = ws.getUserData();
+				declareConnectionSlots(userData);
+			} catch (err) {
+				failOpen(ws, err, undefined);
+				return;
+			}
 			if (admission.maxConnections > 0) {
 				const permitRestored = connectionPermitCarrier.restore(userData);
 				fatal(permitRestored, 'ws.connection-permit-carrier', null);
@@ -3403,23 +3424,8 @@ export async function createTestServer(options = {}) {
 				sendControlT(ws, welcome);
 				wsConnections.add(ws);
 			} catch (err) {
-				failedOpenConnections.add(ws);
-				wsConnections.delete(ws);
-				if (userData[WS_CONNECTION_PERMIT]) {
-					userData[WS_CONNECTION_PERMIT] = undefined;
-					admission.releaseConnection();
-					gConnectionHeadroomT?.set(admission.connectionHeadroom);
-				}
-				emitOperationalEvent({
-					source: 'svelte-adapter-uws',
-					component: 'runtime.websocket-open',
-					event: 'runtime.websocket-open.failed',
-					severity: 'error',
-					dataClass: 'pseudonymous',
-					message: 'Connection setup failed after the upgrade completed.',
-					attributes: { requestId: userData[WS_PLATFORM]?.requestId ?? carriedRequestId, error: diagnosticError(err) }
-				});
-				try { ws.end(1011, 'Connection setup failed'); } catch { /* native side already gone */ }
+				if (userData[WS_CONNECTION_PERMIT]) userData[WS_CONNECTION_PERMIT] = undefined;
+				failOpen(ws, err, userData[WS_PLATFORM]?.requestId ?? carriedRequestId);
 				return;
 			}
 			if (handler.open) runOpenHook(handler, ws, { platform: userData[WS_PLATFORM] });
@@ -4105,9 +4111,9 @@ export async function createTestServer(options = {}) {
 
 		close(ws, code, message) {
 			deliveryAuthorization.closed(ws);
-			const ud = ws.getUserData() || {};
 			messageAdmission.close(ws);
 			if (failedOpenConnections.delete(ws)) return;
+			const ud = ws.getUserData() || {};
 			const subscriptionSlot = ud[WS_SUBSCRIPTIONS];
 			const subs = isSet(subscriptionSlot) ? subscriptionSlot : new Set();
 			const pending = ud[WS_PENDING_REQUESTS];

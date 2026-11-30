@@ -25,6 +25,7 @@ try {
 	assert.deepEqual(answer.parsed.data, {
 		first: false, application: 'kept', symbol: 'symbol-kept',
 		...(mode === 'spread' ? { additional: 'kept' } : {}),
+		...(mode === 'reserved' ? { ownReserved: false, nested: 'ordinary nested value', send: 'function' } : {}),
 		freshPlatform: true, freshSession: true, staleMembership: false, staleCaps: false, originalMembership: true
 	});
 	console.log('USER_DATA_COPY_OK');

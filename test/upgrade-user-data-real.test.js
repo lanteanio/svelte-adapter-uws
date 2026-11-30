@@ -6,7 +6,7 @@ import { buildFixtureOnce } from './helpers/fixture-build.js';
 beforeAll(() => { expect(buildFixtureOnce('reusedata')).toBe(true); }, 400000);
 for (const surface of ['production', 'testing', 'vite']) {
 	describe(`reused upgrade data on ${surface}`, () => {
-		it.each(['direct', 'spread'])('opens fresh connection state from a %s return without killing the worker', mode => {
+		it.each(['direct', 'spread', 'reserved'])('opens fresh connection state from a %s return without killing the worker', mode => {
 			const env = { ...process.env };
 			delete env.VITEST; delete env.VITEST_WORKER_ID; delete env.VITEST_POOL_ID;
 			if (env.NODE_ENV === 'test') delete env.NODE_ENV;

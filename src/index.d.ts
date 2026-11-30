@@ -2444,7 +2444,7 @@ export interface WebSocketHandler<UserData = unknown> {
 	/**
 	 * Called during the HTTP upgrade handshake.
 	 *
-	 * - Return an object to accept - it becomes `ws.getUserData()`.
+	 * - Return an object to accept - it becomes `ws.getUserData()`. A top-level `__proto__` key is dropped.
 	 * - Return `false` to reject with 401.
 	 * - Omit this export to accept all connections with `{}` as user data.
 	 *

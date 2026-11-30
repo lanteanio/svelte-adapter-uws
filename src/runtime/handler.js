@@ -704,6 +704,26 @@ if (WS_ENABLED) {
 	const admission = createUpgradeAdmission(wsOptions.upgradeAdmission);
 	const connectionPermitCarrier = createConnectionPermitCarrier();
 	const failedOpenConnections = new WeakSet();
+	// A native open with admission enabled already owns its upgrade permit.
+	// Early setup may fail before its private marker can be read or restored.
+	function failOpen(ws, err, requestId) {
+		failedOpenConnections.add(ws);
+		wsConnections.delete(ws);
+		if (admission.maxConnections > 0) {
+			admission.releaseConnection();
+			gConnectionHeadroom?.set(admission.connectionHeadroom);
+		}
+		emitOperationalEvent({
+			source: 'svelte-adapter-uws',
+			component: 'runtime.websocket-open',
+			event: 'runtime.websocket-open.failed',
+			severity: 'error',
+			dataClass: 'pseudonymous',
+			message: 'Connection setup failed after the upgrade completed.',
+			attributes: { requestId, error: diagnosticError(err) }
+		});
+		try { ws.end(1011, 'Connection setup failed'); } catch { /* native side already gone */ }
+	}
 	const ADMISSION_PER_TICK_BUDGET = wsOptions.upgradeAdmission?.perTickBudget ?? 0;
 	const messageAdmission = createMessageAdmission(wsOptions.messageAdmission);
 	// Publish-egress ledger and ceilings: the account is configured from the
@@ -2382,21 +2402,15 @@ if (WS_ENABLED) {
 		},
 
 		open: (ws) => {
-			// Before anything can close this socket: every end() on it, the
-			// application's included, goes through the close rule.
-			guardCloseFrames(ws);
-			// Track which topics this connection is subscribed to.
-			// Used to populate CloseContext.subscriptions for the user's close handler,
-			// enabling deterministic cleanup of per-subscription server state.
-			const userData = ws.getUserData();
-			// Claim the adapter's slots as own properties before anything writes
-			// one. uWS hands back an object inheriting from uWS.WebSocket, whose
-			// chain reaches Object.prototype, and a plain assignment there is a
-			// [[Set]] that an accessor on the key can swallow whole - leaving the
-			// slot unwritten while every falsy guard downstream keeps re-running
-			// its initialization. Declared once here, the later assignments find
-			// an own property and never look at the chain again.
-			declareConnectionSlots(userData);
+			let userData;
+			try {
+				guardCloseFrames(ws);
+				userData = ws.getUserData();
+				declareConnectionSlots(userData);
+			} catch (err) {
+				failOpen(ws, err, undefined);
+				return;
+			}
 			if (admission.maxConnections > 0) {
 				const permitRestored = connectionPermitCarrier.restore(userData);
 				fatal(permitRestored, 'ws.connection-permit-carrier', null);
@@ -2479,23 +2493,8 @@ if (WS_ENABLED) {
 				// Setup has no application-owned memberships yet. Release admission
 				// before diagnostics or close, and keep the app close hook paired
 				// only with connections whose app open hook could run.
-				failedOpenConnections.add(ws);
-				wsConnections.delete(ws);
-				if (userData[WS_CONNECTION_PERMIT]) {
-					userData[WS_CONNECTION_PERMIT] = undefined;
-					admission.releaseConnection();
-					gConnectionHeadroom?.set(admission.connectionHeadroom);
-				}
-				emitOperationalEvent({
-					source: 'svelte-adapter-uws',
-					component: 'runtime.websocket-open',
-					event: 'runtime.websocket-open.failed',
-					severity: 'error',
-					dataClass: 'pseudonymous',
-					message: 'Connection setup failed after the upgrade completed.',
-					attributes: { requestId: userData[WS_PLATFORM]?.requestId ?? carriedRequestId, error: diagnosticError(err) }
-				});
-				try { ws.end(1011, 'Connection setup failed'); } catch { /* native side already gone */ }
+				if (userData[WS_CONNECTION_PERMIT]) userData[WS_CONNECTION_PERMIT] = undefined;
+				failOpen(ws, err, userData[WS_PLATFORM]?.requestId ?? carriedRequestId);
 				return;
 			}
 			if (wsModule.open) runOpenHook(wsModule, ws, { platform: userData[WS_PLATFORM] });
@@ -3450,9 +3449,9 @@ if (WS_ENABLED) {
 		close: (ws, code, message) => {
 			noteUpgradedSocketClosed();
 			deliveryAuthorization.closed(ws);
-			const userData = ws.getUserData();
 			messageAdmission.close(ws);
 			if (failedOpenConnections.delete(ws)) return;
+			const userData = ws.getUserData();
 			assert(userData[WS_PLATFORM], 'ws.platform-missing-in-close', null);
 			const subscriptionSlot = userData[WS_SUBSCRIPTIONS];
 			const subscriptions = isSet(subscriptionSlot) ? subscriptionSlot : new Set();
