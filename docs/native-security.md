@@ -256,7 +256,9 @@ The published uWebSockets.js v20.69.0 binaries include `UWS_WITH_PROXY` and
 the adapter uses the direct socket peer as the transport address by default.
 Set `PROXY_PROTOCOL=1` to use the address supplied by the proxy. With
 `TRUSTED_PROXIES` configured, the direct peer must match that allowlist before
-the adapter uses its claim. Without a preamble the direct peer stays in use.
+the adapter uses its claim. To also accept `ADDRESS_HEADER`, the source named
+in the preamble must be a listed HTTP proxy. Otherwise the adapter uses that
+source as the client address. Without a preamble the direct peer stays in use.
 The installed package records its build source in `source_commit`.
 [Upstream build flags](https://github.com/uNetworking/uWebSockets.js/blob/faf115275bb9c55edf739a06406849e42e89ec04/build.c#L134-L157).
 

@@ -11,7 +11,8 @@ import { emitOperationalEvent, diagnosticError } from '../diagnostic.js';
 import { resolveRequestId, writeChunkWithBackpressure } from '../utils.js';
 import { randomUuid, setTimer, clearTimer, setImmediateTimer, clearImmediateTimer } from '../runtime.js';
 import { PayloadTooLargeError, send400, send413, send500, endText, endBodyless, bodylessCanClose, assertResponseStatus, declaresBody, refuseHeaders, drainLimit, DRAIN_ALLOWANCE } from './http-helpers.js';
-import { origin, address_header, xff_depth, bodyLimitFor, get_origin, WS_COMPRESSION_ON, trusted_proxies, warnUntrustedClaim } from './config.js';
+import { untrustedHop } from '../utils/trusted-proxies.js';
+import { origin, address_header, bodyLimitFor, get_origin, WS_COMPRESSION_ON, trusted_proxies, resolveClientIp } from './config.js';
 import { platform } from './platform.js';
 import { base as basePath, routePatterns } from '../manifest-bridge.js';
 import { declaresBodyPastCap, isDedupBufferable, readBodyUpTo, requestMayShare, responseMayBeShared, streamOwnedBytes, PublicKeys } from './ssr-dedup.js';
@@ -582,7 +583,7 @@ export function readBody(res, limit, state, contentLength) {
  * @param {Record<string, string>} headers
  * @param {string} remoteAddress - Effective client IP (after any PROXY-protocol substitution)
  * @param {{ aborted: boolean }} state
- * @param {string} [directAddress] - Direct socket peer; decides ADDRESS_HEADER trust
+ * @param {string} [directAddress] - Direct socket peer, checked alongside the effective address for ADDRESS_HEADER
  */
 export function handleSSR(res, method, url, headers, remoteAddress, state, directAddress = remoteAddress) {
 	if (!tracingEnabled) {
@@ -673,37 +674,12 @@ async function handleSSRTraced(res, method, url, headers, remoteAddress, state, 
 		// the closure captures the full set of proxy variables.
 		const getClientAddress = address_header
 			? () => {
-				// Trusted-proxy gate: a header claim from a peer outside
-				// TRUSTED_PROXIES is ignored, not an error - the request is a
-				// direct client, and its socket address IS its address.
-				if (trusted_proxies && !trusted_proxies.match(directAddress)) {
-					warnUntrustedClaim(directAddress, `${address_header} header`);
-					return remoteAddress;
-				}
-				if (!(address_header in headers)) {
+				if (!(address_header in headers) && untrustedHop(trusted_proxies, remoteAddress, directAddress) === null) {
 					throw new Error(
 						`Address header was specified with ${ENV_PREFIX + 'ADDRESS_HEADER'}=${address_header} but is absent from request`
 					);
 				}
-
-				const value = headers[address_header] || '';
-
-				if (address_header === 'x-forwarded-for') {
-					// Reject absurdly long XFF headers (max ~8KB)
-					if (value.length > 8192) {
-						throw new Error('X-Forwarded-For header too large');
-					}
-					const addresses = value.split(',');
-
-					if (xff_depth > addresses.length) {
-						throw new Error(
-							`${ENV_PREFIX + 'XFF_DEPTH'} is ${xff_depth}, but only found ${addresses.length} addresses`
-						);
-					}
-					return addresses[addresses.length - xff_depth].trim();
-				}
-
-				return value;
+				return resolveClientIp(remoteAddress, headers, directAddress);
 			}
 			: () => remoteAddress;
 

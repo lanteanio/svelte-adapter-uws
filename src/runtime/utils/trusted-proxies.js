@@ -1,14 +1,10 @@
 /**
  * Trusted-proxy allowlist matching and proxy-aware client-IP resolution.
  *
- * `ADDRESS_HEADER` (and the PROXY-protocol address) name the *claimed* client
- * address; whether that claim is believable depends on who the direct socket
- * peer is. `TRUSTED_PROXIES` is the opt-in allowlist of peers (IPs or CIDRs)
- * whose claims are honored. When it is unset, header trust is unconditional
- * (the historical behavior); when set, a claim arriving from a peer outside
- * the list is ignored and the socket address is used instead, so a client
- * that can reach the listener directly cannot spoof its rate-limit identity
- * or `getClientAddress()`.
+ * A listed socket peer may supply the PROXY-protocol source address. The
+ * source must also be listed before accepting its address header. For XFF,
+ * each intermediate proxy must be listed up to the configured depth.
+ * An unset allowlist uses the configured header position directly.
  *
  * This module is pure (no env, no uWS import) so it is unit-testable;
  * `runtime/handler/config.js` wires the env knobs into it.
@@ -56,9 +52,9 @@ function detachFromHeader(value) {
 }
 
 /**
- * Normalize a socket-layer or config IP literal for comparison: lowercase,
- * strip brackets and an IPv6 zone id, and unwrap an IPv4-mapped IPv6 address
- * to its dotted-quad form so `::ffff:10.0.0.1` and `10.0.0.1` agree.
+ * Remove an address's brackets and IPv6 zone ID before parsing it. A
+ * dual-stack uWS listener prints IPv4 clients as eight IPv6 hex groups.
+ * The matcher recognizes mapped addresses by their parsed 96-bit prefix.
  * @param {string} ip
  * @returns {string}
  */
@@ -67,9 +63,11 @@ function normalizeIp(ip) {
 	if (host.startsWith('[') && host.endsWith(']')) host = host.slice(1, -1);
 	const pct = host.indexOf('%');
 	if (pct !== -1) host = host.slice(0, pct);
-	if (host.startsWith('::ffff:') && host.indexOf('.') !== -1) host = host.slice(7);
 	return host;
 }
+
+// The upper 96 bits of an IPv4-mapped IPv6 address.
+const MAPPED_PREFIX = 0xffffn;
 
 /**
  * Parse an IPv4 dotted quad to its 32-bit value, or null if not IPv4.
@@ -138,60 +136,91 @@ function v6ToBigInt(host) {
  * @returns {{ match(ip: string): boolean } | null}
  */
 export function createTrustedProxyMatcher(spec, setting = 'TRUSTED_PROXIES') {
-	const entries = String(spec || '').split(',').map((s) => s.trim()).filter(Boolean);
-	if (entries.length === 0) return null;
-
-	/** @type {{ v4: boolean, net: number | bigint, bits: number }[]} */
-	const rules = [];
-	for (const entry of entries) {
-		const slash = entry.indexOf('/');
-		const hostRaw = slash === -1 ? entry : entry.slice(0, slash);
-		const host = normalizeIp(hostRaw);
-		const v4 = v4ToInt(host);
-		const isV4 = v4 !== null;
-		const v6 = isV4 ? null : v6ToBigInt(host);
-		if (!isV4 && v6 === null) {
-			throw new Error(`${setting} entry "${entry}" is not a valid IP address or CIDR range`);
-		}
-		const maxBits = isV4 ? 32 : 128;
-		let bits = maxBits;
-		if (slash !== -1) {
-			bits = Number(entry.slice(slash + 1));
-			if (!Number.isInteger(bits) || bits < 0 || bits > maxBits) {
-				throw new Error(`${setting} entry "${entry}" has an invalid prefix length (0-${maxBits})`);
-			}
-		}
-		if (isV4) {
-			const mask = bits === 0 ? 0 : (~0 << (32 - bits)) >>> 0;
-			rules.push({ v4: true, net: (v4 & mask) >>> 0, bits });
-		} else {
-			const shift = BigInt(128 - bits);
-			rules.push({ v4: false, net: /** @type {bigint} */ (v6) >> shift << shift, bits });
-		}
+	const raw = String(spec || '');
+	if (raw === '') return null;
+	const entries = raw.split(',').map((s) => s.trim()).filter(Boolean);
+	// Set to nothing but separators or blanks: the operator meant to restrict
+	// trust, and reading it as unset would trust every peer instead.
+	if (entries.length === 0) {
+		throw new Error(`${setting} is set but names no address or range; list the proxies to trust, or leave it unset`);
 	}
 
+	/** @type {Array<{ net: number, mask: number }>} */
+	const ipv4 = [];
+	/** @type {Array<{ net: bigint, shift: bigint }>} */
+	const ipv6 = [];
+	for (const entry of entries) {
+		const slash = entry.indexOf('/');
+		const host = normalizeIp(slash === -1 ? entry : entry.slice(0, slash));
+		let v4 = v4ToInt(host);
+		const v6 = v4 === null ? v6ToBigInt(host) : null;
+		if (v4 === null && v6 === null) {
+			throw new Error(`${setting} entry "${entry}" is not a valid IP address or CIDR range`);
+		}
+		const maxBits = v4 === null ? 128 : 32;
+		const prefix = slash === -1 ? null : entry.slice(slash + 1);
+		let bits = prefix === null ? maxBits : Number(prefix);
+		if ((prefix !== null && !/^\d+$/.test(prefix)) || bits > maxBits) {
+			throw new Error(`${setting} entry "${entry}" has an invalid prefix length (0-${maxBits})`);
+		}
+		if (v6 !== null && (v6 >> 32n) === MAPPED_PREFIX) {
+			// A mapped /104 and an IPv4 /8 name the same network. Also accept
+			// the historical dotted spelling ::ffff:10.0.0.0/8.
+			const dotted = host.startsWith('::ffff:') && host.includes('.');
+			if (dotted && bits > 32 && bits < 96) {
+				throw new Error(`${setting} entry "${entry}" has an invalid mapped prefix length (0-32 or 96-128)`);
+			}
+			const legacyDotted = dotted && bits <= 32;
+			if (bits >= 96 || legacyDotted) {
+				v4 = Number(v6 & 0xffffffffn);
+				if (!legacyDotted) bits -= 96;
+			}
+		}
+		if (v4 !== null) {
+			const mask = bits === 0 ? 0 : (~0 << (32 - bits)) >>> 0;
+			ipv4.push({ mask, net: (v4 & mask) >>> 0 });
+		} else {
+			const shift = BigInt(128 - bits);
+			ipv6.push({ shift, net: /** @type {bigint} */ (v6) >> shift });
+		}
+	}
 	return {
 		match(ip) {
 			const host = normalizeIp(ip);
-			const v4 = v4ToInt(host);
-			if (v4 !== null) {
-				for (const r of rules) {
-					if (!r.v4) continue;
-					const mask = r.bits === 0 ? 0 : (~0 << (32 - r.bits)) >>> 0;
-					if (((v4 & mask) >>> 0) === r.net) return true;
+			let v4 = v4ToInt(host);
+			if (v4 === null) {
+				const v6 = v6ToBigInt(host);
+				if (v6 === null) return false;
+				if ((v6 >> 32n) !== MAPPED_PREFIX) {
+					for (const rule of ipv6) if ((v6 >> rule.shift) === rule.net) return true;
+					return false;
 				}
-				return false;
+				v4 = Number(v6 & 0xffffffffn);
 			}
-			const v6 = v6ToBigInt(host);
-			if (v6 === null) return false;
-			for (const r of rules) {
-				if (r.v4) continue;
-				const shift = BigInt(128 - r.bits);
-				if ((v6 >> shift << shift) === r.net) return true;
-			}
+			for (const rule of ipv4) if (((v4 & rule.mask) >>> 0) === rule.net) return true;
 			return false;
 		}
 	};
+}
+
+/**
+ * The hop whose address claim may not be believed, or null when every hop
+ * that handed the request on is listed (or no list is configured). The
+ * socket peer must be listed; and when a PROXY-protocol preamble replaced it
+ * as the effective address (`rawIp` differs from `directIp`), so must that
+ * source, because the balancer that writes the preamble writes no HTTP
+ * header: the header was written further out, by whoever connected to it.
+ *
+ * @param {{ match(ip: string): boolean } | null} matcher
+ * @param {string} rawIp - the effective transport address
+ * @param {string} directIp - the socket peer
+ * @returns {string | null}
+ */
+export function untrustedHop(matcher, rawIp, directIp) {
+	if (!matcher) return null;
+	if (!matcher.match(directIp)) return directIp;
+	if (rawIp !== directIp && !matcher.match(rawIp)) return rawIp;
+	return null;
 }
 
 /**
@@ -202,14 +231,15 @@ export function createTrustedProxyMatcher(spec, setting = 'TRUSTED_PROXIES') {
  * address string on ANY input so rate limiting and userData injection never
  * receive undefined. `rawIp` is the effective transport address (the
  * PROXY-protocol address when that is configured and trusted, else the
- * socket peer); `directIp` is always the socket peer - header trust is
- * decided on who actually connected, never on a forwarded claim.
+ * socket peer); `directIp` is always the socket peer. Header trust is
+ * decided on who handed the request on (see untrustedHop), never on a
+ * forwarded claim, and an untrusted header answers `rawIp`.
  *
  * @param {{
  *   addressHeader: string,
  *   xffDepth: number,
  *   matcher: { match(ip: string): boolean } | null,
- *   onUntrusted?: (directIp: string) => void
+ *   onUntrusted?: (refusedIp: string, hop: string) => void
  * }} opts
  * @returns {(rawIp: string, headers: Record<string, string>, directIp?: string) => string}
  */
@@ -218,8 +248,9 @@ export function createClientIpResolver({ addressHeader, xffDepth, matcher, onUnt
 		if (!addressHeader) return rawIp;
 		const value = headers[addressHeader];
 		if (!value) return rawIp;
-		if (matcher && !matcher.match(directIp)) {
-			onUntrusted?.(directIp);
+		const refused = untrustedHop(matcher, rawIp, directIp);
+		if (refused !== null) {
+			onUntrusted?.(refused, refused === directIp ? 'socket peer' : 'PROXY-protocol source');
 			return rawIp;
 		}
 		if (addressHeader === 'x-forwarded-for') {
@@ -244,28 +275,18 @@ export function createClientIpResolver({ addressHeader, xffDepth, matcher, onUnt
 			// Slicing mid-address leaves a partial first element. It is not an
 			// address, so it must not be counted when the depth is applied.
 			if (bounded.length !== value.length) addresses.shift();
-			// A DEPTH OVERFLOW still answers the socket peer, and that is not the
-			// merge the paragraph above removes.
-			//
-			// The route into this branch that ordinary infrastructure could take is
-			// gone. A proxy emitting one X-Forwarded-For LINE per hop used to arrive
-			// with a single address, because header collection kept the last line
-			// and dropped the rest, so a correctly configured two-hop deployment
-			// landed here and merged. Collection joins repeated lines now, and the
-			// depth finds the hops it was configured for.
-			//
-			// What is left is a chain SHORTER than the configured hop count, which a
-			// client cannot manufacture - every hop only appends. Either the request
-			// did not traverse the configured chain (it reached the origin directly,
-			// or through a hop that does not append), in which case the socket peer
-			// IS the client and nothing is merged; or the configured depth names
-			// more hops than exist. The only alternative for that second case is the
-			// leftmost surviving address, and that one is client-authored by
-			// construction - the first hop appends to whatever the client sent - so
-			// it would let any client choose its own rate-limit identity, a victim's
-			// included. An accidental merge under a misconfiguration is the smaller
-			// harm than a targeted one available on demand.
+			// A shorter chain has no entry at the configured position. The
+			// effective transport address remains the bounded fallback.
 			if (xffDepth > addresses.length) return rawIp;
+			// Work inwards from the trusted header writer. Only a listed proxy
+			// can vouch for the next address. Stop at the first unlisted hop.
+			if (matcher) {
+				for (let i = 1; i < xffDepth; i++) {
+					const hop = addresses[addresses.length - i].trim();
+					if (!hop) return rawIp;
+					if (!matcher.match(hop)) return detachFromHeader(hop);
+				}
+			}
 			return detachFromHeader(addresses[addresses.length - xffDepth].trim());
 		}
 		// THIS BRANCH REQUIRES A SINGLE HEADER LINE, and gets one. Every

@@ -7,8 +7,25 @@ import { createTrustedProxyMatcher, createClientIpResolver } from '../src/runtim
 describe('createTrustedProxyMatcher', () => {
 	it('returns null for an empty spec', () => {
 		expect(createTrustedProxyMatcher('')).toBeNull();
-		expect(createTrustedProxyMatcher('  ,  ')).toBeNull();
 		expect(createTrustedProxyMatcher(undefined)).toBeNull();
+	});
+
+	it.each([' ', '\t', ',', ' , , '])('refuses a configured list without entries (%j)', (spec) => {
+		expect(() => createTrustedProxyMatcher(spec, 'APP_TRUSTED_PROXIES')).toThrow(/APP_TRUSTED_PROXIES.*names no address/);
+	});
+
+	it('matches a mapped IPv4 address or range in either notation', () => {
+		const addresses = ['10.1.2.3', '::ffff:10.1.2.3', '0000:0000:0000:0000:0000:ffff:0a01:0203'];
+		for (const rule of ['10.0.0.0/8', '::ffff:10.0.0.0/8', '::ffff:10.0.0.0/104', '::ffff:a00:0/104', ...addresses]) {
+			const matcher = createTrustedProxyMatcher(rule);
+			for (const ip of addresses) expect(matcher.match(ip), rule + ' matches ' + ip).toBe(true);
+			expect(matcher.match('11.1.2.3')).toBe(false);
+			expect(matcher.match('2001:db8::a01:203')).toBe(false);
+		}
+		const ipv6 = createTrustedProxyMatcher('::/0');
+		expect(ipv6.match('2001:db8::1')).toBe(true);
+		for (const ip of addresses) expect(ipv6.match(ip)).toBe(false);
+		expect(() => createTrustedProxyMatcher('::ffff:10.0.0.0/33')).toThrow(/prefix length/);
 	});
 
 	it('matches an exact IPv4 address', () => {
@@ -77,6 +94,12 @@ describe('createTrustedProxyMatcher', () => {
 		expect(() => createTrustedProxyMatcher('10.0.0.0/x')).toThrow(/prefix length/);
 	});
 
+	it.each(['10.0.0.0/', '10.0.0.0/  ', '10.0.0.0/+8', '::/0x10', '::/1e1'])(
+		'requires decimal digits for a configured CIDR prefix (%j)', (spec) => {
+			expect(() => createTrustedProxyMatcher(spec, 'APP_TRUSTED_PROXIES')).toThrow(/APP_TRUSTED_PROXIES.*invalid prefix length/);
+		}
+	);
+
 	it('never matches garbage input', () => {
 		const m = createTrustedProxyMatcher('10.0.0.0/8');
 		expect(m.match('')).toBe(false);
@@ -108,16 +131,39 @@ describe('createClientIpResolver with TRUSTED_PROXIES', () => {
 		const onUntrusted = vi.fn();
 		const resolve = createClientIpResolver({ addressHeader: 'x-forwarded-for', xffDepth: 2, matcher, onUntrusted });
 		expect(resolve('198.51.100.7', HEADERS, '198.51.100.7')).toBe('198.51.100.7');
-		expect(onUntrusted).toHaveBeenCalledWith('198.51.100.7');
+		expect(onUntrusted).toHaveBeenCalledWith('198.51.100.7', 'socket peer');
 	});
 
-	it('decides trust on the DIRECT peer, not the effective address', () => {
-		const matcher = createTrustedProxyMatcher('10.0.0.0/8');
-		const resolve = createClientIpResolver({ addressHeader: 'x-real-ip', xffDepth: 1, matcher });
-		// effective (PP2-substituted) address is public, but the socket peer is trusted
-		expect(resolve('203.0.113.9', { 'x-real-ip': '198.51.100.1' }, '10.0.0.1')).toBe('198.51.100.1');
-		// socket peer untrusted: the claim is ignored even though effective looks internal
-		expect(resolve('10.0.0.9', { 'x-real-ip': '198.51.100.1' }, '203.0.113.9')).toBe('10.0.0.9');
+	it('checks the forwarding HTTP proxy as well as the connected L4 balancer', () => {
+		const gateway = '10.0.0.1';
+		const httpProxy = '192.0.2.9';
+		const header = { 'x-real-ip': '198.51.100.1' };
+		const onUntrusted = vi.fn();
+		const resolver = (spec) => createClientIpResolver({
+			addressHeader: 'x-real-ip', xffDepth: 1, matcher: createTrustedProxyMatcher(spec), onUntrusted
+		});
+		expect(resolver(gateway + ',' + httpProxy)(httpProxy, header, gateway)).toBe(header['x-real-ip']);
+		expect(onUntrusted).not.toHaveBeenCalled();
+		expect(resolver(gateway)(httpProxy, header, gateway)).toBe(httpProxy);
+		expect(onUntrusted).toHaveBeenLastCalledWith(httpProxy, 'PROXY-protocol source');
+		expect(resolver(httpProxy)(httpProxy, header, gateway)).toBe(httpProxy);
+		expect(onUntrusted).toHaveBeenLastCalledWith(gateway, 'socket peer');
+	});
+
+	it('walks an ordinary XFF chain only as far as the configured trusted intermediaries', () => {
+		const headers = { 'x-forwarded-for': '203.0.113.1, 198.51.100.2, 192.0.2.3' };
+		const gateway = '10.0.0.1';
+		const address = (spec, depth) => createClientIpResolver({
+			addressHeader: 'x-forwarded-for', xffDepth: depth, matcher: createTrustedProxyMatcher(spec)
+		})(gateway, headers);
+		expect(address(gateway, 3)).toBe('192.0.2.3');
+		expect(address(gateway + ',192.0.2.3', 3)).toBe('198.51.100.2');
+		expect(address(gateway + ',192.0.2.3,198.51.100.2', 3)).toBe('203.0.113.1');
+		expect(address(gateway + ',192.0.2.3,198.51.100.2', 2)).toBe('198.51.100.2');
+		expect(address(gateway, 4)).toBe(gateway);
+		expect(address('', 3)).toBe('203.0.113.1');
+		headers['x-forwarded-for'] = '203.0.113.1, , 192.0.2.3';
+		expect(address(gateway + ',192.0.2.3', 3)).toBe(gateway);
 	});
 
 	// A non-XFF address header had no length bound at all, so a client could
@@ -305,6 +351,27 @@ describe('createClientIpResolver with TRUSTED_PROXIES', () => {
 // address), and returns an empty string when no preamble was sent.
 
 describe('uWS PROXY protocol v2 parsing (live)', () => {
+	it('matches an actual IPv4 loopback peer on a dual-stack listener', async () => {
+		const uWS = (await import('uWebSockets.js')).default;
+		let peer;
+		const app = uWS.App().get('/', (res) => {
+			peer = new TextDecoder().decode(res.getRemoteAddressAsText());
+			res.end('ok', true);
+		});
+		const token = await new Promise((resolve) => app.listen('::', 0, resolve));
+		expect(token).toBeTruthy();
+		try {
+			const response = await fetch('http://127.0.0.1:' + uWS.us_socket_local_port(token));
+			expect(await response.text()).toBe('ok');
+			expect(peer).toContain(':');
+			expect(createTrustedProxyMatcher('127.0.0.1').match(peer)).toBe(true);
+			expect(createTrustedProxyMatcher('127.0.0.0/8').match(peer)).toBe(true);
+			expect(createTrustedProxyMatcher('192.0.2.0/24').match(peer)).toBe(false);
+		} finally {
+			uWS.us_listen_socket_close(token);
+		}
+	});
+
 	it('reports the PP2 source address, and empty without a preamble', async () => {
 		const uWS = (await import('uWebSockets.js')).default;
 		const net = await import('node:net');

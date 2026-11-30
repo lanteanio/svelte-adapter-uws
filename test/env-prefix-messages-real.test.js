@@ -100,6 +100,8 @@ describeUWS('runtime messages under envPrefix TEST_PROXY_', () => {
 		['an incomplete TLS pair', { SSL_CERT: 'cert.pem' }, 'both TEST_PROXY_SSL_CERT and TEST_PROXY_SSL_KEY must be set.'],
 		['the TLS half that is set', { SSL_CERT: 'cert.pem' }, '  TEST_PROXY_SSL_CERT: set'],
 		['the TLS half that is missing', { SSL_CERT: 'cert.pem' }, '  TEST_PROXY_SSL_KEY: missing'],
+		['an empty CIDR prefix', { TRUSTED_PROXIES: '10.0.0.0/' }, 'TEST_PROXY_TRUSTED_PROXIES entry "10.0.0.0/" has an invalid prefix length'],
+		['a separator-only TRUSTED_PROXIES', { TRUSTED_PROXIES: ' , ' }, 'TEST_PROXY_TRUSTED_PROXIES is set but names no address or range'],
 		['an invalid XFF_DEPTH', { XFF_DEPTH: '0' }, "Invalid TEST_PROXY_XFF_DEPTH: '0'"],
 		['an invalid BODY_SIZE_LIMIT', { BODY_SIZE_LIMIT: 'lots' }, "Invalid TEST_PROXY_BODY_SIZE_LIMIT: 'lots'"],
 		['an invalid ORIGIN', { ORIGIN: 'ftp://example.com' }, "Invalid TEST_PROXY_ORIGIN: 'ftp://example.com'"],

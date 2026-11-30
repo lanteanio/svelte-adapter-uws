@@ -64,10 +64,9 @@ export const bodyLimitFor = (method, url, ceiling = body_size_limit) => requestB
 
 /**
  * Trusted-proxy allowlist (comma-separated IPs / CIDR ranges, IPv4 + IPv6).
- * When set, ADDRESS_HEADER and the PROXY-protocol address are honored ONLY
- * when the direct socket peer is in this set; a claim from any other peer is
- * ignored (the socket address is used) with a one-shot warning. Unset keeps
- * the historical trust-verbatim behavior byte-identical.
+ * A listed socket peer may provide a PROXY-protocol source. A forwarded
+ * HTTP address is accepted only from a listed header writer, including
+ * a substituted PROXY-protocol source.
  */
 export const trusted_proxies = createTrustedProxyMatcher(env('TRUSTED_PROXIES', ''), ENV_PREFIX + 'TRUSTED_PROXIES');
 
@@ -83,13 +82,13 @@ export const proxy_protocol = env('PROXY_PROTOCOL', '') === '1';
 
 let warnedUntrustedClaim = false;
 /** One-shot warning for an address claim arriving from an untrusted peer. */
-export function warnUntrustedClaim(directIp, kind) {
+function warnUntrustedClaim(hop, kind) {
 	if (warnedUntrustedClaim) return;
 	warnedUntrustedClaim = true;
 	console.warn(
-		`[svelte-adapter-uws] Ignored a ${kind} client-address claim from untrusted peer ${directIp}: ` +
-		`the peer is not in ${ENV_PREFIX}TRUSTED_PROXIES, so the socket address was used instead. ` +
-		`If this peer is a legitimate proxy, add its address (or CIDR range) to ${ENV_PREFIX}TRUSTED_PROXIES.`
+		`[svelte-adapter-uws] Ignored the ${kind} client-address claim from an untrusted peer. ` +
+		`The ${hop} is not in ${ENV_PREFIX}TRUSTED_PROXIES. ` +
+		`If this hop is an authorized proxy, add its address or CIDR range to ${ENV_PREFIX}TRUSTED_PROXIES.`
 	);
 }
 
@@ -111,15 +110,15 @@ export const reconnect_dispersal_ms = Number.isFinite(_reconnect_dispersal_raw) 
  * configured proxy header when present - gated on TRUSTED_PROXIES when that
  * is set. Returns the raw IP on any error so rate limiting and userData
  * injection always get a usable string. The optional third argument is the
- * DIRECT socket peer (defaults to rawIp): header trust is decided on who
- * actually connected, never on a forwarded claim.
+ * direct socket peer (defaults to rawIp). Both it and the effective transport
+ * peer must be trusted before accepting an HTTP header.
  * @type {(rawIp: string, headers: Record<string, string>, directIp?: string) => string}
  */
 export const resolveClientIp = createClientIpResolver({
 	addressHeader: address_header,
 	xffDepth: xff_depth,
 	matcher: trusted_proxies,
-	onUntrusted: (directIp) => warnUntrustedClaim(directIp, `${address_header} header`)
+	onUntrusted: (_address, hop) => warnUntrustedClaim(hop, `${address_header} header`)
 });
 
 /**
@@ -139,7 +138,7 @@ export function resolveTransportAddress(res) {
 		// Only warn when a preamble was actually present - an untrusted peer
 		// without one is just a normal direct client.
 		const claimed = textDecoder.decode(res.getProxiedRemoteAddressAsText());
-		if (claimed) warnUntrustedClaim(direct, 'PROXY-protocol');
+		if (claimed) warnUntrustedClaim('socket peer', 'PROXY-protocol');
 		return { direct, effective: direct };
 	}
 	const proxied = textDecoder.decode(res.getProxiedRemoteAddressAsText());
