@@ -645,7 +645,7 @@ function decodePath(pathname) {
 	if (result !== undefined) return result;
 	try {
 		// A quoted slash must remain inside its segment. Other quoted
-		// characters belong to the decoded prerendered filename.
+		// characters belong to the decoded filename.
 		result = decodeURIComponent(pathname.replace(/%(2f)/gi, '%25$1'));
 	} catch {
 		result = null;
@@ -729,19 +729,13 @@ export function tryPrerendered(res, pathname, search, acceptEncoding, ifNoneMatc
  * target as sent against the file's own name, which the encoded spelling
  * never is, and the raw bytes of a non-ASCII name are refused as a target.
  *
- * Decoded with `decodeURI`, as SvelteKit's Node adapter decodes before its own
- * file lookup, so an encoded `/` does not reach into a directory the path did
- * not name.
+ * Use the same single decode as prerendered pages. A quoted slash stays
+ * inside its original segment.
  *
  * @param {string} pathname  a target carrying a `%`
  * @returns {NegotiatedStaticEntry | undefined}
  */
 export function encodedStaticEntry(pathname) {
-	let name;
-	try {
-		name = decodeURI(pathname);
-	} catch {
-		return undefined;
-	}
-	return name === pathname ? undefined : staticCache.get(name);
+	const name = decodePath(pathname);
+	return name === null || name === pathname ? undefined : staticCache.get(name);
 }

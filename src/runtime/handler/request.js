@@ -202,14 +202,10 @@ export function handleRequest(res, req) {
 		if (entersExactMount(resolved, pathname, query)) return refuseRequest(res, req, (close) => send400(res, METHOD === 'HEAD', close));
 		if (guardsPrefix && resolved.startsWith(ADMIN_PREFIX)) return refuseRequest(res, req, (close) => send400(res, METHOD === 'HEAD', close));
 		if (resolved.includes('%')) {
-			// Decoded the STRONGER way, `%2F` included, rather than the router's
-			// gentler decode, because the two lanes below disagree: the
-			// prerendered lookup decodes `%2F`, while SvelteKit's router leaves it
-			// encoded. Decoding the stronger way covers both - anything the router
-			// would place inside the prefix lands there under this reading too -
-			// and what it refuses beyond the router's reading is exactly a target
-			// spelling the reserved prefix with an encoded separator, which no app
-			// path needs. An escape nothing can decode stays as it is, so a
+			// Mount guards also recognize an encoded slash. This reserves each
+			// adapter namespace even when a target spells its separators with
+			// escapes. Ordinary file and prerender lookups preserve those
+			// separators inside their original segment. An escape nothing can decode stays as it is, so a
 			// target ending in one is still judged by the rest of its spelling:
 			// SvelteKit answers such a path 400 itself, but only after the app's
 			// `handle` hook has run on it.

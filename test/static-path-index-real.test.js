@@ -74,6 +74,15 @@ describeUWS('encoded static and prerendered names on the built runtime', () => {
 		}
 	});
 
+	it('decodes an ordinary file name once before choosing a literal percent spelling', async () => {
+		index('/quoted-assets', { 'price+tax.txt': 'plus', 'price%2Btax.txt': 'percent' });
+		for (const [target, body] of [['price%2Btax.txt', 'plus'], ['price%252Btax.txt', 'percent']]) {
+			const response = await request(server.port, '/quoted-assets/' + target);
+			expect(response.status).toBe(200);
+			expect(response.body).toBe(body);
+		}
+	});
+
 	it('preserves a literal file when a prerendered clean path has the same spelling', async () => {
 		for (const directory of [false, true]) {
 			for (const pageFirst of [true, false]) {
