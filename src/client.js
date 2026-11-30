@@ -1,4 +1,5 @@
-import { writable, derived } from 'svelte/store';
+import { derived } from 'svelte/store';
+import { clientWritable as writable, reportStoreFailure, reportInvalidKey } from './client-store.js';
 import { now, setTimer, setIntervalTimer, clearTimer, clearIntervalTimer, microtask, nextReconnectDelay } from './client-runtime.js';
 import { singleton, singletonCreatedBy, singletonClosed, connectionFollowers, wireCodecs, ensureConnection, followStore, classifyCloseCode } from './client-connection.js';
 import { managedTopics, makeScan, withTopics } from './client-topics.js';
@@ -191,7 +192,8 @@ export function onDerived(topicFn, store) {
 		// the ref count and releases the server subscription when it hits zero.
 		// derived() calls this cleanup whenever the source store produces a new
 		// value or when all subscribers of the derived store are gone.
-		return on(topicFn($value)).subscribe(set);
+		try { return on(topicFn($value)).subscribe(set); }
+		catch { reportStoreFailure(); set(null); }
 	}, null);
 }
 
@@ -382,16 +384,25 @@ const arrayCrudStorage = {
 	}
 };
 
+function collectionId(item, key) {
+	const value = item?.[key];
+	if (typeof value === 'string' || typeof value === 'number') return String(value);
+	reportInvalidKey();
+	return undefined;
+}
+
 const recordCrudStorage = {
 	create(map, item, { keyOf }) {
-		return { ...map, [keyOf(item)]: item };
+		const id = keyOf(item);
+		return id === undefined ? map : { ...map, [id]: item };
 	},
 	update(map, item, { keyOf }) {
-		return { ...map, [keyOf(item)]: item };
+		const id = keyOf(item);
+		return id === undefined ? map : { ...map, [id]: item };
 	},
 	delete(map, item, { keyOf }) {
 		const id = keyOf(item);
-		if (!(id in map)) return map;
+		if (id === undefined || !Object.hasOwn(map, id)) return map;
 		const { [id]: _, ...rest } = map;
 		return rest;
 	}
@@ -445,16 +456,17 @@ export function crud(topic, initial = [], options = {}) {
 
 	// maxAge mode: track timestamps per key, sweep on interval
 	const source = on(topic);
-	const keyOf = (/** @type {any} */ x) => String(x[key]);
+	const keyOf = (/** @type {any} */ x) => collectionId(x, key);
 	const reducerOpts = { keyOf, prepend };
 
 	/** @type {any[]} */
-	let list = [...initial];
+	let list = initial.filter(item => keyOf(item) !== undefined);
 	/** @type {Map<string, number>} */
 	const timestamps = new Map();
 	const seededAt = now();
 	for (const item of initial) {
-		timestamps.set(keyOf(item), seededAt);
+		const id = keyOf(item);
+		if (id !== undefined) timestamps.set(id, seededAt);
 	}
 
 	const output = writable(list);
@@ -485,6 +497,7 @@ export function crud(topic, initial = [], options = {}) {
 			if (evt !== 'created' && evt !== 'updated' && evt !== 'deleted') return;
 			if (data == null || typeof data !== 'object') return;
 			const id = keyOf(data);
+			if (id === undefined) return;
 			if (evt === 'deleted') timestamps.delete(id);
 			else timestamps.set(id, now());
 			list = applyCrudReducer(list, evt, data, arrayCrudStorage, reducerOpts);
@@ -496,11 +509,12 @@ export function crud(topic, initial = [], options = {}) {
 	function stop() {
 		if (sourceUnsub) { sourceUnsub(); sourceUnsub = null; }
 		if (sweepTimer) { clearIntervalTimer(sweepTimer); sweepTimer = null; }
-		list = [...initial];
+		list = initial.filter(item => keyOf(item) !== undefined);
 		const seededAt = now();
 		timestamps.clear();
 		for (const item of initial) {
-			timestamps.set(keyOf(item), seededAt);
+			const id = keyOf(item);
+			if (id !== undefined) timestamps.set(id, seededAt);
 		}
 		output.set(list);
 	}
@@ -537,11 +551,12 @@ export function lookup(topic, initial = [], options = {}) {
 	/** @type {Record<string, any>} */
 	const initialMap = {};
 	for (const item of initial) {
-		initialMap[/** @type {any} */ (item)[key]] = item;
+		const id = collectionId(item, key);
+		if (id !== undefined) Object.defineProperty(initialMap, id, { value: item, enumerable: true, writable: true, configurable: true });
 	}
 
 	if (maxAge == null || maxAge <= 0) {
-		const opts = { keyOf: (/** @type {any} */ x) => x[key] };
+		const opts = { keyOf: (/** @type {any} */ x) => collectionId(x, key) };
 		return on(topic).scan(initialMap, (map, { event, data }) =>
 			applyCrudReducer(map, event, data, recordCrudStorage, opts)
 		);
@@ -549,7 +564,7 @@ export function lookup(topic, initial = [], options = {}) {
 
 	// maxAge mode: track timestamps per key, sweep on interval
 	const source = on(topic);
-	const keyOf = (/** @type {any} */ x) => x[key];
+	const keyOf = (/** @type {any} */ x) => collectionId(x, key);
 	const reducerOpts = { keyOf };
 
 	/** @type {Record<string, any>} */
@@ -591,6 +606,7 @@ export function lookup(topic, initial = [], options = {}) {
 			if (evt !== 'created' && evt !== 'updated' && evt !== 'deleted') return;
 			if (data == null || typeof data !== 'object') return;
 			const id = keyOf(data);
+			if (id === undefined) return;
 			if (evt === 'deleted') timestamps.delete(id);
 			else timestamps.set(id, now());
 			const next = applyCrudReducer(map, evt, data, recordCrudStorage, reducerOpts);

@@ -25,7 +25,7 @@ const TOPIC_PREFIX = '__presence:';
 import { on, status, registerWireCodec } from '../../client.js';
 import { clientConnection } from '../../client-connection.js';
 import { now, setIntervalTimer, clearIntervalTimer, microtask } from '../../client-runtime.js';
-import { writable } from 'svelte/store';
+import { clientWritable as writable } from '../../client-store.js';
 import { decodePresence, PRESENCE_CAPABILITY } from './codec.js';
 
 // Opt this connection into binary presence frames: advertise `presence.protocol:1`

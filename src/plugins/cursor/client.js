@@ -42,7 +42,7 @@ import { on, status, registerWireCodec } from '../../client.js';
 import { clientConnection } from '../../client-connection.js';
 import { monotonicNow, setTimer, setIntervalTimer, clearTimer, clearIntervalTimer, microtask } from '../../client-runtime.js';
 import { describeKind } from '../_shared/value-kind.js';
-import { writable } from 'svelte/store';
+import { clientWritable as writable } from '../../client-store.js';
 import { decodeCursor, CURSOR_CAPABILITY, CURSOR_CAPABILITY_DICT, CURSOR_CAPABILITY_TIME, CURSOR_CAPABILITY_STREAM, CursorDecodeDict } from './codec.js';
 import { ROSTER_INTERVAL } from './roster.js';
 import { applyEvent, mergeOutput, sweepExpired, sweepRoster } from './decode.js';

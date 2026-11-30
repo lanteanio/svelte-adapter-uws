@@ -515,6 +515,18 @@ describe('inbound ingest', () => {
 });
 
 describe('discrete events (onEvent)', () => {
+	it('continues commanding after an optimistic event callback throws', async () => {
+		const channel = makeChannel(makeTransport(), { apply: fireApply });
+		await flush();
+		try {
+			channel.onEvent(() => { throw Error('display fixture'); });
+			expect(channel.command({ fire: true, dir: 'N', dx: 1 })).toBe(1);
+			const ids = [];
+			channel.onEvent(event => ids.push(event.id));
+			expect(channel.command({ fire: true, dir: 'E', dx: 1 })).toBe(2);
+			expect(ids).toEqual([2]);
+		} finally { channel.destroy(); }
+	});
 	it('delivers an apply event optimistically when the command is issued (origin local)', async () => {
 		const t = makeTransport();
 		const ch = makeChannel(t, { apply: fireApply });

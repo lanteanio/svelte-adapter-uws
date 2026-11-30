@@ -7,7 +7,7 @@
 // It is its own module so a bundle that only reads connection state - the
 // `status` store, `ready()`, `failure` - carries none of it. The
 // `withTopics` declaration at the bottom is what links it in.
-import { writable } from 'svelte/store';
+import { clientWritable as writable } from './client-store.js';
 import { requestNFrame } from './runtime/wire.js';
 import { now, setTimer, clearTimer, microtask, dispersedReconnectDelay } from './client-runtime.js';
 import { formatDiagnostic } from './client-diagnostic.js';

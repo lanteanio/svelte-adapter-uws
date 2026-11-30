@@ -48,6 +48,31 @@ describe('module stores across explicit connection replacement', () => {
 		await client.ready();
 		await waitFor(() => peers.length === 2);
 	}
+	it('drops object keys and continues processing after an application reducer throws', async () => {
+		const items = observe(client.crud('catalog', [], { maxAge: 10000 }));
+		const lookup = observe(client.lookup('catalog'));
+		const aged = observe(client.lookup('catalog', [], { maxAge: 10000 }));
+		const statuses = observe(client.status);
+		const independent = writable(0);
+		const visits = observe(independent);
+		const counts = observe(client.on('catalog').scan(0, (total, message) => {
+			if (message.event === 'ignored') throw Error('subscriber fixture');
+			return total + 1;
+		}));
+		send({ topic: 'catalog', event: 'created', data: { id: { category: 'book' } } });
+		send({ topic: 'catalog', event: 'ignored', data: {} });
+		send({ topic: 'catalog', event: 'created', data: { id: 8 } });
+		await waitFor(() => counts.at(-1) === 2);
+		expect(items.at(-1)).toEqual([{ id: 8 }]);
+		expect(lookup.at(-1)).toEqual({ 8: { id: 8 } });
+		expect(aged.at(-1)).toEqual(lookup.at(-1));
+		expect(warnings.mock.calls.some(([line]) => String(line).includes('client.store.subscriber.failed'))).toBe(true);
+		independent.set(1);
+		expect(visits).toEqual([0, 1]);
+		await replace();
+		expect(statuses.at(-1)).toBe('open');
+	});
+
 	it('moves active global diagnostics, topic stores and accumulated helpers to the new socket', async () => {
 		const statuses = observe(client.status), failures = observe(client.failure);
 		const denials = observe(client.denials), overloads = observe(client.overloads);

@@ -12,7 +12,7 @@
 
 import { on } from '../../client.js';
 import { microtask } from '../../client-runtime.js';
-import { writable } from 'svelte/store';
+import { clientWritable as writable } from '../../client-store.js';
 
 const TOPIC_PREFIX = '__group:';
 
