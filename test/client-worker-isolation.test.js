@@ -17,7 +17,9 @@ it('isolates client modules and application registries between files in one VM w
 	const symbols = specifier(path.join(root, 'src/runtime/utils/ws-symbols.js'));
 	const vitestRoot = path.dirname(require.resolve('vitest/package.json'));
 	const vitest = specifier(path.join(vitestRoot, 'dist/index.js'));
-	const ws = specifier(path.join(path.dirname(require.resolve('ws/package.json')), 'wrapper.mjs'));
+	// Resolved through the package entry: ws 8.0.0, the floor of the declared
+	// peer range, does not export its manifest.
+	const ws = specifier(path.join(path.dirname(require.resolve('ws')), 'wrapper.mjs'));
 	try {
 		writeFileSync(path.join(directory, '01-mock.test.js'), `
 import { expect, it } from ${vitest};

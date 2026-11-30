@@ -406,7 +406,9 @@ The seven jobs in the test workflow cover these checks:
   suites that load the browser client. It then installs the locked Svelte 4
   application under `test/fixtures/svelte4` with `npm ci --install-links` and
   runs its preflight, `check`, `build` and `smoke`, so a break in the oldest
-  supported profile or in the published bin surfaces here.
+  supported profile or in the published bin surfaces here. Last it installs
+  the lowest SvelteKit, Svelte, Vite, Svelte plugin and `ws` the published
+  ranges admit together over that application and builds and smokes it again.
 
 - **kit2-dev** installs `test/fixture` and the locked Svelte 4 application and
   runs their development reload and handler lifecycle smokes, on Vite 6 and

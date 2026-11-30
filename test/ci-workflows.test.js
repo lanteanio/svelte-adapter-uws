@@ -16,6 +16,7 @@ import { describe, it, expect } from 'vitest';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
+import { minVersion } from 'semver';
 import { LANES } from '../scripts/verify.js';
 import { checkAudit } from '../scripts/check-dependency-audits.js';
 
@@ -569,9 +570,42 @@ describe('the declared support floor is executed, not just declared', () => {
 		.filter((f) => f.endsWith('.test.js'))
 		.map((f) => [f, readFileSync(new URL(f, testDir), 'utf8')]);
 
-	it('installs the exact floor of every peer range it can run', () => {
-		expect(testWorkflow).toMatch(/npm install --no-save svelte@4\.0\.0 ws@8\.0\.0/);
-		expect(testWorkflow).toMatch(/run: npm run test:floor/);
+	const steps = parse(testWorkflow).jobs.floor.steps;
+	const minimum = (name) => minVersion(pkg.peerDependencies[name]).version;
+
+	it('installs and verifies the minimum client peers before testing them', () => {
+		const peers = ['svelte', 'ws'];
+		const specs = peers.map(name => name + '@' + minimum(name)).join(' ');
+		const install = steps.findIndex(step => step.run === 'npm install --no-save --legacy-peer-deps --save-dev ' + specs);
+		expect(install).toBeGreaterThan(-1);
+		expect(Object.keys(steps[install]).sort()).toEqual(['name', 'run']);
+		const command = 'node -e "const assert = require(\'node:assert/strict\'); ' + peers.map(name =>
+			"assert.equal(require('./node_modules/" + name + "/package.json').version, '" + minimum(name) + "');"
+		).join(' ') + '"';
+		const check = steps.findIndex(step => step.run === command);
+		expect(check).toBeGreaterThan(install);
+		expect(Object.keys(steps[check]).sort()).toEqual(['name', 'run']);
+		expect(steps.findIndex(step => step.run === 'npm run test:floor')).toBeGreaterThan(check);
+	});
+
+	it('builds and smokes the full minimum peer set after the locked application smoke', () => {
+		const cwd = 'test/fixtures/svelte4';
+		const smoke = steps.findIndex(step => step['working-directory'] === cwd && step.run === 'npm run smoke');
+		expect(smoke, 'the locked fixture must run its smoke').toBeGreaterThan(-1);
+		expect(Object.keys(steps[smoke]).sort()).toEqual(['name', 'run', 'working-directory']);
+		const at = steps.findIndex(step => step['working-directory'] === cwd && step.run?.startsWith('npm install '));
+		expect(at).toBeGreaterThan(smoke);
+		const specs = [
+			'@sveltejs/kit@' + minimum('@sveltejs/kit'), 'svelte@' + minimum('svelte'),
+			'vite@5.0.3', '@sveltejs/vite-plugin-svelte@3.0.0', 'ws@' + minimum('ws')
+		];
+		// Exact commands keep overrides such as --force and --legacy-peer-deps
+		// out of the full tuple. Extra step keys could skip or ignore a failure.
+		expect(steps[at]).toEqual({
+			name: expect.any(String),
+			'working-directory': cwd,
+			run: ['npm install --no-save --install-links ' + specs.join(' '), 'npm run build', 'npm run smoke'].join('\n') + '\n'
+		});
 	});
 
 	it('runs the public prerequisite preflight from the freshly installed minimum-profile app', () => {
