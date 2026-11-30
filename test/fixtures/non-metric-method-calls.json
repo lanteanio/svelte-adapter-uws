@@ -73,7 +73,7 @@
 	"src/runtime/handler/wire-state.js": ["m.set"],
 	"src/runtime/utils/backpressure.js": ["lastByKey.set","selfReplacements.set"],
 	"src/runtime/utils/delivery-authorization.js": ["backlogs.set"],
-	"src/runtime/utils/egress-account.js": ["map.set","memo.set"],
+	"src/runtime/utils/egress-account.js": ["map.set","memo.set","preparedBatchBodies.set"],
 	"src/runtime/utils/epoch.js": ["_topicEpochs.set","seqMap.set"],
 	"src/runtime/utils/memory-wall.js": ["lastRead.set"],
 	"src/runtime/utils/message-admission.js": ["connections.set"],
