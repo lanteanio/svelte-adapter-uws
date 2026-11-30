@@ -354,6 +354,24 @@ describe('replay.publish with a caller seq', () => {
 		expect(nesting.epochBumps).toBe(1);
 	});
 
+	it('gives a publish nested in platform.publish on an existing topic the next seq', () => {
+		const nesting = recordingPlatform();
+		const publish = nesting.publish;
+		nesting.publish = (...args) => {
+			if (args[1] === 'outer' && args[0] === 'chat') replay.publish(nesting, 'chat', 'inner', 'i');
+			if (args[1] === 'outer' && args[0] === 'feed') replay.publish(nesting, 'feed', 'inner', 'i', { seq: 9 });
+			return publish(...args);
+		};
+		replay.publish(nesting, 'chat', 'e', 'a');
+		replay.publish(nesting, 'feed', 'e', 'a', { seq: 5 });
+		replay.publish(nesting, 'chat', 'outer', 'o');
+		replay.publish(nesting, 'feed', 'outer', 'o', { seq: 7 });
+		expect(replay.since('chat', 0).map((m) => [m.event, m.seq])).toEqual([['e', 1], ['outer', 2], ['inner', 3]]);
+		expect(replay.since('feed', 0).map((m) => [m.event, m.seq])).toEqual([['e', 5], ['outer', 7], ['inner', 9]]);
+		expect(replay.seq('chat')).toBe(3);
+		expect(replay.seq('feed')).toBe(9);
+	});
+
 	it('never evicts a topic whose first publish is still running, nor for it', () => {
 		const small = createReplay({ size: 4, maxTopics: 2 });
 		const nesting = recordingPlatform();

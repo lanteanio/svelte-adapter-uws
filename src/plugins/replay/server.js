@@ -364,26 +364,6 @@ export function createReplay(options = {}) {
 	}
 
 	/**
-	 * Push a message into the ring buffer. Overwriting the oldest message
-	 * raises the floor to its seq: a cursor below it can no longer be
-	 * continued from this buffer.
-	 * @param {TopicState} state
-	 * @param {BufferedMessage} msg
-	 */
-	function pushMessage(state, msg) {
-		const idx = (state.start + state.len) % maxSize;
-		if (state.len < maxSize) {
-			state.len++;
-		} else {
-			// Buffer full - overwrite oldest, advance start. Seqs only grow
-			// within a generation, so the overwritten one is the new floor.
-			state.floor = state.buf[idx].seq;
-			state.start = (state.start + 1) % maxSize;
-		}
-		state.buf[idx] = msg;
-	}
-
-	/**
 	 * Read the caller seq from publish options: a plain object whose only own key
 	 * is `seq`, holding a positive safe integer, number or bigint, with the
 	 * platform's explicit-seq refusal for a magnitude the wire cannot carry.
@@ -473,13 +453,43 @@ export function createReplay(options = {}) {
 		return result;
 	}
 
+	/**
+	 * The platform call for a topic the publish just created: the topic is
+	 * marked in flight, removed again when the platform throws and nothing
+	 * else published to it meanwhile, and room is made for it once the call
+	 * has ended (also when a publish nested in a failed call kept it).
+	 * @param {import('../../index.js').Platform} platform
+	 * @param {string} topic
+	 * @param {string} event
+	 * @param {unknown} data
+	 * @param {TopicState} state
+	 * @param {BufferedMessage} msg
+	 * @returns {boolean}
+	 */
+	function publishNew(platform, topic, event, data, state, msg) {
+		const marked = !pending.has(topic);
+		if (marked) pending.add(topic);
+		try {
+			return platform.publish(topic, event, data, { seq: msg.seq });
+		} catch (err) {
+			if (topics.get(topic) === state && state.seq === msg.seq) {
+				topics.delete(topic);
+				topicOrder.delete(topic);
+			}
+			throw err;
+		} finally {
+			if (marked) pending.delete(topic);
+			evictOverflow(platform, topic);
+		}
+	}
+
 	return {
 		publish(platform, topic, event, data, options) {
 			// The buffer's own refusals and the copy of the data come first and
 			// change nothing. The copy runs before the topic is read, because it
 			// can run application code (a getter, a toJSON) that publishes to
 			// this buffer itself.
-			const seq = options === undefined || options === null ? undefined : publishSeq(options);
+			const seq = options == null ? undefined : publishSeq(options);
 			let snapshot = data;
 			if (data != null && typeof data === 'object') {
 				try { snapshot = structuredClone(data); } catch { snapshot = JSON.parse(JSON.stringify(data)); }
@@ -499,7 +509,7 @@ export function createReplay(options = {}) {
 			// restores exactly what this call changed. The eviction that makes
 			// room for a new topic waits until the platform call has ended, and
 			// does not happen when the undo removed the topic again.
-			if (platform != null && typeof platform.publish === 'function') lastPlatform = platform;
+			if (platform !== lastPlatform && platform != null && typeof platform.publish === 'function') lastPlatform = platform;
 			const created = state === undefined;
 			if (created) {
 				state = createTopic(topic);
@@ -514,16 +524,26 @@ export function createReplay(options = {}) {
 				topicOrder.delete(topic);
 				topicOrder.set(topic, null);
 			}
+			// Push into the ring. start + len stays below twice the size, so one
+			// subtraction replaces the division a modulo would cost on every
+			// publish. Overwriting the oldest message raises the floor to its
+			// seq: seqs only grow within a generation, and a cursor below it can
+			// no longer be continued from this buffer.
 			const prevSeq = state.seq, prevFloor = state.floor, prevStart = state.start, prevLen = state.len;
-			const slot = (state.start + state.len) % maxSize;
+			let slot = prevStart + prevLen;
+			if (slot >= maxSize) slot -= maxSize;
 			const overwritten = state.buf[slot];
 			/** @type {BufferedMessage} */
-			const msg = { seq: seq !== undefined ? seq : state.seq + 1, topic, event, data: snapshot };
+			const msg = { seq: seq !== undefined ? seq : prevSeq + 1, topic, event, data: snapshot };
 			state.seq = msg.seq;
-			pushMessage(state, msg);
-			let result;
-			const marked = created && !pending.has(topic);
-			if (marked) pending.add(topic);
+			if (prevLen < maxSize) {
+				state.len = prevLen + 1;
+			} else {
+				state.floor = overwritten.seq;
+				state.start = prevStart + 1 === maxSize ? 0 : prevStart + 1;
+			}
+			state.buf[slot] = msg;
+			if (created) return publishNew(platform, topic, event, data, state, msg);
 			try {
 				// Stamp the buffer's own authoritative seq onto the broadcast frame
 				// instead of letting platform.publish allocate an independent
@@ -532,28 +552,17 @@ export function createReplay(options = {}) {
 				// instances once a shared backend is the authority), so a resuming
 				// client gap-fills its live _lastSeq against the wrong offsets and
 				// duplicates or drops events.
-				result = platform.publish(topic, event, data, { seq: msg.seq });
+				return platform.publish(topic, event, data, { seq: msg.seq });
 			} catch (err) {
 				if (topics.get(topic) === state && state.seq === msg.seq) {
-					if (created) {
-						topics.delete(topic);
-						topicOrder.delete(topic);
-					} else {
-						state.buf[slot] = overwritten;
-						state.seq = prevSeq;
-						state.floor = prevFloor;
-						state.start = prevStart;
-						state.len = prevLen;
-					}
+					state.buf[slot] = overwritten;
+					state.seq = prevSeq;
+					state.floor = prevFloor;
+					state.start = prevStart;
+					state.len = prevLen;
 				}
 				throw err;
-			} finally {
-				// Make room for a topic this call created, also when a publish
-				// nested in a failed call kept it.
-				if (marked) pending.delete(topic);
-				if (created) evictOverflow(platform, topic);
 			}
-			return result;
 		},
 
 		seq(topic) {
