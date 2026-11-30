@@ -22,8 +22,8 @@
 //    cap and streams on from there. The observable: the first bytes of a
 //    body past the cap arrive BEFORE the route has finished producing it.
 
-import { request as httpRequest } from 'node:http';
-import { request as httpsRequest } from 'node:https';
+import { Agent as HttpAgent, request as httpRequest } from 'node:http';
+import { Agent as HttpsAgent, request as httpsRequest } from 'node:https';
 import { execFileSync, spawn } from 'node:child_process';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -35,21 +35,38 @@ import { buildFixtureOnce } from './helpers/fixture-build.js';
 
 const describeUWS = hasUWS ? describe : describe.skip;
 
+// Every connection this suite opens comes from these two agents, so it can
+// close them itself before the server they point at stops or is killed. Left
+// in the process-wide pools they outlive the file, and whatever the server
+// does to them later arrives while some other suite is running.
+const agents = { http: new HttpAgent({ keepAlive: true }), https: new HttpsAgent({ keepAlive: true }) };
+const closeConnections = () => {
+	agents.http.destroy();
+	agents.https.destroy();
+};
+
+/** Sockets that already carry the listener below. */
+const watched = new WeakSet();
+
 /**
  * GET `url`, reading the body with a pause after every data event so the
  * server's socket buffer fills, and report what arrived.
  * @param {string} url
- * @param {{ pauseMs?: number, headers?: Record<string, string>, firstByteAt?: (ms: number) => void }} [opts]
+ * @param {{ pauseMs?: number, headers?: Record<string, string>, firstByteAt?: (ms: number) => void, text?: boolean }} [opts]
  */
-function slowGet(url, { pauseMs = 0, headers = {}, firstByteAt } = {}) {
+function slowGet(url, { pauseMs = 0, headers = {}, firstByteAt, text = false } = {}) {
 	return new Promise((resolve, reject) => {
 		const started = Date.now();
-		const req = (url.startsWith('https:') ? httpsRequest : httpRequest)(url, { headers, rejectUnauthorized: false }, (res) => {
+		const secure = url.startsWith('https:');
+		const req = (secure ? httpsRequest : httpRequest)(url, { headers, rejectUnauthorized: false, agent: secure ? agents.https : agents.http }, (res) => {
 			let bytes = 0;
 			let first = true;
+			/** @type {Buffer[]} */
+			const chunks = [];
 			res.on('data', (chunk) => {
 				if (first) { first = false; firstByteAt?.(Date.now() - started); }
 				bytes += chunk.length;
+				if (text) chunks.push(chunk);
 				if (pauseMs > 0) {
 					res.pause();
 					setTimeout(() => res.resume(), pauseMs);
@@ -57,11 +74,21 @@ function slowGet(url, { pauseMs = 0, headers = {}, firstByteAt } = {}) {
 			});
 			// 'end' fires only once node's parser has seen the terminating chunk
 			// (or the declared length); a socket cut mid-body is 'aborted'.
-			res.on('end', () => resolve({ status: res.statusCode, bytes, complete: res.complete, headers: res.headers }));
+			res.on('end', () => resolve({ status: res.statusCode, bytes, complete: res.complete, headers: res.headers, text: text ? Buffer.concat(chunks).toString() : undefined }));
 			res.on('aborted', () => resolve({ status: res.statusCode, bytes, complete: false, headers: res.headers }));
 			res.on('error', (err) => resolve({ status: res.statusCode, bytes, complete: false, error: err.code, headers: res.headers }));
 		});
 		req.on('error', reject);
+		// A kept-alive connection can be reset between two requests, when
+		// neither a request nor a response is listening on it. A reset there
+		// says nothing about a body that already arrived whole, so it is taken
+		// here and dropped; one that lands mid-body still fails the request
+		// through the handlers above.
+		req.on('socket', (socket) => {
+			if (watched.has(socket)) return;
+			watched.add(socket);
+			socket.on('error', () => {});
+		});
 		req.end();
 	});
 }
@@ -69,7 +96,7 @@ function slowGet(url, { pauseMs = 0, headers = {}, firstByteAt } = {}) {
 describeUWS('a streamed body reaches the client whole through backpressure', () => {
 	let server;
 	beforeAll(async () => { server = await startRealRuntime(); }, 400000);
-	afterAll(async () => { await server?.stop(); });
+	afterAll(async () => { closeConnections(); await server?.stop(); });
 
 	it('delivers every byte and the terminating chunk through sustained backpressure', async () => {
 		// 16 MiB in 64 KiB chunks, read with a pause after every data event: on
@@ -142,6 +169,7 @@ describeTls('a streamed body reaches the client whole through backpressure over 
 	}, 400000);
 
 	afterAll(async () => {
+		closeConnections();
 		if (child && child.exitCode === null) {
 			child.kill();
 			await new Promise((resolve) => child.once('exit', resolve));
@@ -159,9 +187,9 @@ describeTls('a streamed body reaches the client whole through backpressure over 
 describeUWS('the request-dedup leader decides sharing before it holds the body', () => {
 	let server;
 	beforeAll(async () => { server = await startRealRuntime(); }, 400000);
-	afterAll(async () => { await server?.stop(); });
+	afterAll(async () => { closeConnections(); await server?.stop(); });
 
-	const renders = async () => Number(await (await fetch(`${server.httpUrl}/big-shared?renders=1`)).text());
+	const renders = async () => Number((await slowGet(`${server.httpUrl}/big-shared?renders=1`, { text: true })).text);
 
 	it('streams an undeclared body once it passes the cap: bytes arrive before the route has produced the rest', async () => {
 		// The route emits ten 64 KiB chunks at once (640 KiB, past the 512 KiB
