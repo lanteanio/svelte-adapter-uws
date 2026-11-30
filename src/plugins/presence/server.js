@@ -905,9 +905,9 @@ export function createPresence(options = {}) {
 
 	/**
 	 * Resolve the dedup key from selected data.
-	 * Falls back to a unique connection ID if the key field is missing.
+	 * Return null when the membership needs a generated key.
 	 * @param {Record<string, any>} data
-	 * @returns {string}
+	 * @returns {string | null}
 	 */
 	function resolveKey(data) {
 		if (data && Object.prototype.hasOwnProperty.call(data, keyField) && data[keyField] != null) {
@@ -923,11 +923,13 @@ export function createPresence(options = {}) {
 			// roster, just not deduped with its other tabs (same as a missing
 			// key field).
 			if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
-				return '__conn:' + (++connCounter);
+				return null;
 			}
-			return key;
+			// Generated keys use __conn:<number>. Escape this prefix on all
+			// selected keys, including ones already starting with __conn:user:.
+			return key.startsWith('__conn:') ? '__conn:user:' + key : key;
 		}
-		return '__conn:' + (++connCounter);
+		return null;
 	}
 
 	/**
@@ -1185,9 +1187,9 @@ export function createPresence(options = {}) {
 					`presence select() must return a plain object, got ${data === null ? 'null' : typeof data}`
 				);
 			}
-			const key = resolveKey(data);
-			const matchable = Object.prototype.hasOwnProperty.call(data, keyField) &&
-				data[keyField] != null && String(data[keyField]) === key;
+			const selectedKey = resolveKey(data);
+			const matchable = selectedKey !== null;
+			const key = selectedKey ?? '__conn:' + (++connCounter);
 
 			// Track per-connection
 			if (!connTopics) {
@@ -1433,7 +1435,6 @@ export function createPresence(options = {}) {
 				clearTimer(diffFlushTimer);
 				diffFlushTimer = null;
 			}
-			connCounter = 0;
 		},
 
 		/**

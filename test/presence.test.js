@@ -866,6 +866,41 @@ describe('presence plugin - server', () => {
 			expect(p.count('room')).toBe(2);
 		});
 
+		it('keeps new anonymous roster keys distinct from those sent before clear', () => {
+			const tracker = createPresence({ heartbeat: 0 });
+			const first = mockWs({});
+			const second = mockWs({});
+			tracker.join(first, 'room', platform);
+			const before = Object.keys(platform.sent.at(-1).data)[0];
+			tracker.clear();
+			tracker.join(second, 'room', platform);
+			expect(Object.keys(platform.sent.at(-1).data)).not.toContain(before);
+			tracker.join(first, 'room', platform);
+			expect(tracker.count('room')).toBe(2);
+			tracker.leave(first, 'room', platform);
+			expect(tracker.count('room')).toBe(1);
+			tracker.clear();
+		});
+
+		it('keeps anonymous and explicitly named members distinct and deduplicates named tabs', () => {
+			const tracker = createPresence({ heartbeat: 0 });
+			const anon = mockWs({});
+			const named = mockWs({ id: '__conn:1' });
+			const otherTab = mockWs({ id: '__conn:1' });
+			const nested = mockWs({ id: '__conn:user:__conn:1' });
+			for (const ws of [anon, named, otherTab, nested]) tracker.join(ws, 'room', platform);
+			const roster = platform.sent.at(-1).data;
+			expect(roster['__conn:1']).toEqual({});
+			expect(roster['__conn:user:__conn:1']).toEqual({ id: '__conn:1' });
+			expect(roster['__conn:user:__conn:user:__conn:1']).toEqual({ id: '__conn:user:__conn:1' });
+			expect(tracker.count('room')).toBe(3);
+			tracker.leave(named, 'room', platform);
+			expect(tracker.count('room')).toBe(3);
+			tracker.leave(otherTab, 'room', platform);
+			expect(tracker.count('room')).toBe(2);
+			tracker.clear();
+		});
+
 		it('no auth (empty userData) still works', () => {
 			const p = createPresence();
 			const ws1 = mockWs({});

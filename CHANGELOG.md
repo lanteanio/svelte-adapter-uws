@@ -74,6 +74,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Presence keeps anonymous keys distinct across `clear()` and escapes the generated-key prefix on caller-selected identities.
+
 - Attribution validation errors now identify the field, type and length of a refused string without logging identity data.
 - Subscription debug lines and unsubscribe hook failures identify a topic by its worker-local keyed reference.
 

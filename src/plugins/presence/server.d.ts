@@ -9,6 +9,9 @@ export interface PresenceOptions<UserData = unknown, Selected extends Record<str
 	 * instead of adding a duplicate.
 	 *
 	 * If the field is missing from the data, each connection is tracked separately.
+	 * Generated roster keys use `__conn:<number>`. A selected id beginning with
+	 * `__conn:` is prefixed with `__conn:user:` in roster keys. The selected data
+	 * keeps the original id.
 	 *
 	 * The default update guard reserves aliases after lowercasing and removing
 	 * everything except ASCII letters and digits. If that leaves an empty name
