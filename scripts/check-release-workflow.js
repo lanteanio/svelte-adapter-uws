@@ -44,7 +44,7 @@ const PACK_RUN = [
 	'$records = @($packJson | ConvertFrom-Json)',
 	"if ($records.Count -ne 1) { throw 'npm pack did not return exactly one artifact' }",
 	'$filename = [IO.Path]::GetFileName([string]$records[0].filename)',
-	"if ($filename -notmatch '^[a-z0-9._-]+\\.tgz$') { throw 'npm pack returned an unsafe artifact name' }",
+	"if ($filename -cnotmatch '^[a-z0-9._-]+\\.tgz\\z') { throw 'npm pack returned an unsafe artifact name' }",
 	"$tarball = 'release-artifacts/' + $filename",
 	"if (-not (Test-Path -LiteralPath $tarball -PathType Leaf)) { throw 'retained tarball is missing' }",
 	'$sha256 = (Get-FileHash -LiteralPath $tarball -Algorithm SHA256).Hash.ToLowerInvariant()',
@@ -75,10 +75,12 @@ const DIGEST_RUN = [
 ].join('\n');
 
 // The publish command reads the artifact name from the environment too, and
-// checks it again where it is used.
+// checks it again where it is used. The path starts with ./ because npm reads
+// a bare `dir/name.tgz` as a GitHub repository (owner/repo shorthand) before
+// it ever looks for a file of that name.
 const PUBLISH_RUN = [
 	"[[ \"$ARTIFACT_FILE\" =~ ^[a-z0-9._-]+\\.tgz$ ]] || { echo 'refusing an unsafe artifact name' >&2; exit 1; }",
-	'npm publish "release-artifacts/$ARTIFACT_FILE" --tag candidate'
+	'npm publish "./release-artifacts/$ARTIFACT_FILE" --tag candidate'
 ].join('\n');
 
 // Each entry is the COMPLETE step: its key inventory is closed to exactly the
@@ -91,7 +93,6 @@ const PUBLISH_RUN = [
 // `shell` - both need pwsh, and neither may acquire anything else. The two
 // publish steps that read the verify job's outputs carry an `env:` pinned to
 // exactly those outputs, so no other variable can ride in beside them.
-
 const VERIFY_STEPS = [
 	{ name: 'Check out immutable tag', uses: CHECKOUT, with: { ref: '${{ github.sha }}', 'fetch-depth': 0, 'persist-credentials': false } },
 	{ name: 'Set up pinned Node and npm registry', uses: SETUP_NODE, with: { 'node-version-file': '.nvmrc', 'registry-url': 'https://registry.npmjs.org' } },
@@ -209,15 +210,22 @@ const EXPECTED_SCRIPTS = {
  */
 export function validateRunBodies(workflow, label) {
 	const errors = [];
+	const refuse = (where, key) => errors.push(
+		label + ' ' + where + ' puts an expression in its ' + key + ': pass the value through env: and read it as a variable'
+	);
+	// A run default wraps every step script of the workflow or job it sits on.
+	const defaultShell = (owner, where) => {
+		const shell = owner?.defaults?.run?.shell;
+		if (typeof shell === 'string' && shell.includes('${{')) refuse(where, 'default run shell');
+	};
+	defaultShell(workflow, 'workflow');
 	for (const [jobName, job] of Object.entries(workflow?.jobs ?? {})) {
+		defaultShell(job, 'job ' + jobName);
 		const steps = Array.isArray(job?.steps) ? job.steps : [];
 		for (const [index, step] of steps.entries()) {
 			for (const key of ['run', 'shell']) {
 				if (typeof step?.[key] === 'string' && step[key].includes('${{')) {
-					errors.push(
-						label + ' job ' + jobName + ' step "' + (step.name ?? '#' + (index + 1)) + '" puts an expression in its ' + key +
-						': pass the value through env: and read it as a variable'
-					);
+					refuse('job ' + jobName + ' step ' + (index + 1) + (typeof step.name === 'string' ? ' "' + step.name + '"' : ''), key);
 				}
 			}
 		}
@@ -230,11 +238,12 @@ export function validateRunBodies(workflow, label) {
  * release path: a script in any workflow that pastes expression text is the
  * same injection with a different identity behind it.
  * @param {string} dir
+ * @param {string[]} [exclude] file names a dedicated validator already reads
  * @returns {string[]}
  */
-export function validateWorkflowDirectory(dir) {
+export function validateWorkflowDirectory(dir, exclude = []) {
 	const errors = [];
-	for (const file of readdirSync(dir).filter((name) => /\.ya?ml$/.test(name)).sort()) {
+	for (const file of readdirSync(dir).filter((name) => /\.ya?ml$/.test(name) && !exclude.includes(name)).sort()) {
 		let workflow;
 		try {
 			workflow = parse(readFileSync(resolve(dir, file), 'utf8'));
@@ -453,13 +462,13 @@ function main() {
 	const source = readFileSync(workflowPath, 'utf8');
 	const pkg = JSON.parse(readFileSync(packagePath, 'utf8'));
 	const policy = readFileSync(policyPath, 'utf8');
-	// The directory scan sees release.yml and the qualify workflow again; the
-	// same refusal reads the same, so a Set keeps it to one line.
-	const errors = [...new Set([
+	// Both release-path workflows apply the run-body rule inside their own
+	// validators; the directory scan covers every other workflow once.
+	const errors = [
 		...validateReleaseWorkflow(source, pkg, policy),
 		...validateQualifyWorkflow(readFileSync(qualifyWorkflowPath, 'utf8')),
-		...validateWorkflowDirectory(resolve(root, '.github', 'workflows'))
-	])];
+		...validateWorkflowDirectory(resolve(root, '.github', 'workflows'), ['release.yml', 'qualify-install-tuple.yml'])
+	];
 	if (errors.length > 0) throw new Error(errors.join('\n- '));
 	console.log('check-release-workflow: tag-only trusted OIDC publication path is structurally closed; no workflow script embeds an expression');
 }

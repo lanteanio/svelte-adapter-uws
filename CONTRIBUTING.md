@@ -208,7 +208,10 @@ and has no config:
   unmarked.
 - **check-release-workflow** - the tag-only trusted-publishing path is
   structurally closed: closed key inventories at workflow, job and step level,
-  full-commit action pins, and exact command bodies.
+  full-commit action pins, and exact command bodies. It also refuses a
+  `${{ }}` expression in the `run:` or `shell:` of any step, or in a run
+  default, of every workflow in `.github/workflows`: pass the value through
+  `env:` and read it as a variable.
 - **check-doc-code** - every README fence is classified, and every fence
   claiming to be runnable is executed against the packed tarball.
 - **check-documentation-contract** - reader paths, ownership and the README

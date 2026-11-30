@@ -83,7 +83,7 @@ jobs:
           $records = @($packJson | ConvertFrom-Json)
           if ($records.Count -ne 1) { throw 'npm pack did not return exactly one artifact' }
           $filename = [IO.Path]::GetFileName([string]$records[0].filename)
-          if ($filename -notmatch '^[a-z0-9._-]+\.tgz$') { throw 'npm pack returned an unsafe artifact name' }
+          if ($filename -cnotmatch '^[a-z0-9._-]+\.tgz\z') { throw 'npm pack returned an unsafe artifact name' }
           $tarball = 'release-artifacts/' + $filename
           if (-not (Test-Path -LiteralPath $tarball -PathType Leaf)) { throw 'retained tarball is missing' }
           $sha256 = (Get-FileHash -LiteralPath $tarball -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -158,4 +158,4 @@ jobs:
           ARTIFACT_FILE: ${{ needs.verify.outputs.filename }}
         run: |
           [[ "$ARTIFACT_FILE" =~ ^[a-z0-9._-]+\.tgz$ ]] || { echo 'refusing an unsafe artifact name' >&2; exit 1; }
-          npm publish "release-artifacts/$ARTIFACT_FILE" --tag candidate
+          npm publish "./release-artifacts/$ARTIFACT_FILE" --tag candidate

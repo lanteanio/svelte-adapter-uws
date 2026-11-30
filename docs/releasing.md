@@ -149,7 +149,11 @@ into the script before the shell reads it, and the verify job runs
 third-party install scripts that can write any text as an output, so a pasted
 output would run as code under the publication identity.
 check-release-workflow pins the two env blocks exactly and refuses expression
-text in any script of any workflow in this repository.
+text in the run or shell of any step, and in a run default, of every workflow
+in this repository. The publish command names the tarball as
+./release-artifacts/<name>: npm reads a bare release-artifacts/<name> as a
+GitHub repository before it looks for a file, and would publish that
+repository instead of the verified bytes.
 
 The npm trusted publisher and protected environment are external controls. Set
 them before the first tag; without them the job must fail closed. Once the OIDC

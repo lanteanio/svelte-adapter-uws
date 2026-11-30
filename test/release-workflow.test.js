@@ -3,6 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { parse, stringify } from 'yaml';
 import { describe, expect, it } from 'vitest';
@@ -10,6 +11,48 @@ import { validateQualifyWorkflow, validateReleaseWorkflow, validateRunBodies, va
 import { validateReleaseContext } from '../scripts/prepare-release.js';
 
 const read = (path) => readFileSync(fileURLToPath(new URL('../' + path, import.meta.url)), 'utf8');
+
+/**
+ * The first interpreter that starts, or undefined. A GitHub-hosted runner has
+ * every interpreter these probes use, so there a missing one fails the test
+ * rather than letting it pass without running.
+ * @param {string[]} candidates @param {string[]} args @param {string} what
+ */
+function interpreter(candidates, args, what) {
+	const found = candidates.find((bin) => {
+		try {
+			return spawnSync(bin, args, { stdio: 'ignore', windowsHide: true }).status === 0;
+		} catch { return false; }
+	});
+	if (!found && process.env.GITHUB_ACTIONS === 'true') throw new Error('no ' + what + ' on a GitHub runner, which always has one');
+	if (!found) console.warn('[release-workflow] no ' + what + '; this probe did not run here');
+	return found;
+}
+
+/** Bash to run a workflow's bash step with: on Windows, Git's own, never the WSL launcher. */
+function bashCandidates() {
+	if (process.platform !== 'win32') return ['bash'];
+	const execPath = spawnSync('git', ['--exec-path'], { encoding: 'utf8', windowsHide: true }).stdout?.trim();
+	// git --exec-path is <git root>/mingw64/libexec/git-core.
+	return [execPath && join(execPath, '..', '..', '..', 'bin', 'bash.exe'), 'C:/Program Files/Git/bin/bash.exe']
+		.filter((candidate) => candidate && existsSync(candidate));
+}
+
+/** The npm-package-arg of the npm on this machine, which decides what `npm publish <spec>` reads. */
+function npmPackageArg() {
+	const roots = [
+		process.env.npm_execpath && join(dirname(process.env.npm_execpath), '..'),
+		join(dirname(process.execPath), 'node_modules', 'npm'),
+		join(dirname(process.execPath), '..', 'lib', 'node_modules', 'npm')
+	].filter(Boolean);
+	for (const root of roots) {
+		const entry = join(root, 'node_modules', 'npm-package-arg');
+		if (existsSync(join(entry, 'package.json'))) return createRequire(import.meta.url)(entry);
+	}
+	if (process.env.GITHUB_ACTIONS === 'true') throw new Error('npm-package-arg not found beside the npm on a GitHub runner');
+	console.warn('[release-workflow] npm-package-arg not found; the publish target was not parsed here');
+	return null;
+}
 const workflow = read('.github/workflows/release.yml');
 const pkg = JSON.parse(read('package.json'));
 const policy = read('docs/releasing.md');
@@ -351,25 +394,15 @@ describe('trusted release workflow', () => {
 	// workflow rather than retyped, so the two cannot drift - against real files.
 	// A comparison that is present but wrong satisfies every structural check.
 	//
-	// Skipped only where no PowerShell exists. GitHub's Ubuntu and Windows
-	// runners both ship one, so the hosted gate always executes this.
+	// Skipped only where no PowerShell exists, and never on a GitHub runner:
+	// the Ubuntu and Windows images both ship one, so there a missing
+	// interpreter fails the test instead of passing it.
 	it('refuses, as a real process, any bytes that are not the verified ones', async () => {
-		const { spawnSync } = await import('node:child_process');
-		const { mkdtempSync, mkdirSync, writeFileSync } = await import('node:fs');
-		const { tmpdir } = await import('node:os');
-		const { join } = await import('node:path');
+		const { mkdirSync } = await import('node:fs');
 		const { createHash } = await import('node:crypto');
-		const { parse } = await import('yaml');
 
-		const shell = ['pwsh', 'powershell'].find((bin) => {
-			try {
-				return spawnSync(bin, ['-NoProfile', '-Command', 'exit 0'], { stdio: 'ignore' }).status === 0;
-			} catch { return false; }
-		});
-		if (!shell) {
-			console.warn('[release-workflow] no PowerShell interpreter; digest execution not verified here');
-			return;
-		}
+		const shell = interpreter(['pwsh', 'powershell'], ['-NoProfile', '-Command', 'exit 0'], 'PowerShell');
+		if (!shell) return;
 
 		const step = parse(workflow).jobs.publish.steps
 			.find((entry) => entry.name === 'Refuse to publish anything but the verified bytes');
@@ -387,16 +420,20 @@ describe('trusted release workflow', () => {
 		// Windows blocks script FILES under the default execution policy, which
 		// would have made every case below exit non-zero and turned the tamper
 		// assertions green for a reason that has nothing to do with the digest.
-		const gate = (bytes, expectedDigest, artifactFile = filename) => {
+		const gate = (bytes, expectedDigest, artifactFile = filename, storedAs = filename) => {
 			const dir = mkdtempSync(join(tmpdir(), 'adapter-uws-digest-'));
-			mkdirSync(join(dir, 'release-artifacts'), { recursive: true });
-			writeFileSync(join(dir, 'release-artifacts', filename), bytes);
-			const result = spawnSync(shell, ['-NoProfile', '-Command', step.run], {
-				cwd: dir,
-				encoding: 'utf8',
-				env: { ...process.env, EXPECTED_SHA256: expectedDigest, ARTIFACT_FILE: artifactFile }
-			});
-			return { status: result.status, planted: existsSync(join(dir, 'planted')) };
+			try {
+				mkdirSync(join(dir, 'release-artifacts'), { recursive: true });
+				writeFileSync(join(dir, 'release-artifacts', storedAs), bytes);
+				const result = spawnSync(shell, ['-NoProfile', '-Command', step.run], {
+					cwd: dir,
+					encoding: 'utf8',
+					env: { ...process.env, EXPECTED_SHA256: expectedDigest, ARTIFACT_FILE: artifactFile }
+				});
+				return { status: result.status, planted: existsSync(join(dir, 'planted')) };
+			} finally {
+				rmSync(dir, { recursive: true, force: true });
+			}
 		};
 
 		const verified = Buffer.from('the bytes the verify job packed');
@@ -422,44 +459,64 @@ describe('trusted release workflow', () => {
 			expect(probe.planted, 'a hostile ' + label + ' ran as code').toBe(false);
 			expect(probe.status, 'a hostile ' + label + ' was accepted').not.toBe(0);
 		}
-	}, 60_000);
+		// The name rule itself: the file is there under exactly that name and
+		// holds the verified bytes, so only the name check can refuse it.
+		for (const name of ['Svelte-adapter-uws-0.0.0-probe.tgz', 'has space.tgz', 'svelte-adapter-uws-0.0.0-probe.TGZ']) {
+			expect(gate(verified, digest, name, name).status, JSON.stringify(name)).not.toBe(0);
+		}
+	}, 120_000);
+
+	// npm reads a bare `dir/name.tgz` as a GitHub owner/repo shorthand before it
+	// looks for a file, so the target must spell a path. Parsed with the
+	// npm-package-arg the npm on this machine uses.
+	it('names the tarball so npm reads it as a file, not a repository', () => {
+		const step = parse(workflow).jobs.publish.steps
+			.find((entry) => entry.name === 'Publish exact tarball to quarantine with trusted OIDC');
+		const target = /npm publish "([^"]+)"/.exec(step?.run ?? '')?.[1];
+		expect(target, 'the publish target').toBe('./release-artifacts/$ARTIFACT_FILE');
+		const npa = npmPackageArg();
+		if (!npa) return;
+		const spec = target.replace('$ARTIFACT_FILE', 'svelte-adapter-uws-0.6.0-next.98.tgz');
+		expect(npa(spec).type, spec).toBe('file');
+		// The spelling this replaces, so the parser is shown to make the difference.
+		expect(npa(spec.slice(2)).type).toBe('git');
+	});
 
 	// The publish command reads the artifact name from the environment as well.
 	// Run its own script text with npm replaced by a recorder.
 	it('publishes only the checked artifact name, and never runs one as code', () => {
-		const shell = ['bash'].find((bin) => {
-			try {
-				return spawnSync(bin, ['-c', 'exit 0'], { stdio: 'ignore' }).status === 0;
-			} catch { return false; }
-		});
-		if (!shell) {
-			console.warn('[release-workflow] no bash; publish step execution not verified here');
-			return;
-		}
+		// Git's own bash on Windows: a bare `bash` there can be the WSL launcher,
+		// which neither shares this environment nor this working directory.
+		const shell = interpreter(bashCandidates(), ['-c', 'exit 0'], 'bash');
+		if (!shell) return;
 		const step = parse(workflow).jobs.publish.steps
 			.find((entry) => entry.name === 'Publish exact tarball to quarantine with trusted OIDC');
 		expect(step?.env).toEqual({ ARTIFACT_FILE: '${{ needs.verify.outputs.filename }}' });
 		const run = (artifactFile) => {
 			const dir = mkdtempSync(join(tmpdir(), 'adapter-uws-publish-'));
-			const recorder = 'npm() { printf "%s\\n" "$@" > npm-args; }\n';
-			const result = spawnSync(shell, ['-e', '-c', recorder + step.run], {
-				cwd: dir,
-				encoding: 'utf8',
-				env: { ...process.env, ARTIFACT_FILE: artifactFile }
-			});
-			const args = existsSync(join(dir, 'npm-args')) ? readFileSync(join(dir, 'npm-args'), 'utf8').trim().split('\n') : null;
-			return { status: result.status, args, planted: existsSync(join(dir, 'planted')) };
+			try {
+				const recorder = 'npm() { printf "%s\\n" "$@" > npm-args; }\n';
+				const result = spawnSync(shell, ['-e', '-c', recorder + step.run], {
+					cwd: dir,
+					encoding: 'utf8',
+					env: { ...process.env, ARTIFACT_FILE: artifactFile }
+				});
+				const args = existsSync(join(dir, 'npm-args')) ? readFileSync(join(dir, 'npm-args'), 'utf8').trim().split('\n') : null;
+				return { status: result.status, args, planted: existsSync(join(dir, 'planted')) };
+			} finally {
+				rmSync(dir, { recursive: true, force: true });
+			}
 		};
 		const good = run('svelte-adapter-uws-0.0.0-probe.tgz');
 		expect(good.status).toBe(0);
-		expect(good.args).toEqual(['publish', 'release-artifacts/svelte-adapter-uws-0.0.0-probe.tgz', '--tag', 'candidate']);
+		expect(good.args).toEqual(['publish', './release-artifacts/svelte-adapter-uws-0.0.0-probe.tgz', '--tag', 'candidate']);
 		for (const hostile of ['x.tgz" --tag latest "', '$(touch planted).tgz', 'x.tgz; touch planted', '../x.tgz', '', 'x.tgz\n']) {
 			const probe = run(hostile);
 			expect(probe.planted, JSON.stringify(hostile)).toBe(false);
 			expect(probe.args, JSON.stringify(hostile) + ' reached npm').toBeNull();
 			expect(probe.status, JSON.stringify(hostile)).not.toBe(0);
 		}
-	}, 60_000);
+	}, 120_000);
 
 	it('cannot lose the digest boundary between the two jobs', () => {
 		// The two-job split keeps the publication identity away from npm ci and
@@ -492,7 +549,7 @@ describe('trusted release workflow', () => {
 				'      - name: Refuse to publish anything but the verified bytes',
 				'      - name: Publish exact tarball to quarantine with trusted OIDC\n' +
 				'        env:\n          ARTIFACT_FILE: ${{ needs.verify.outputs.filename }}\n' +
-				'        run: npm publish "release-artifacts/$ARTIFACT_FILE" --tag candidate\n\n' +
+				'        run: npm publish "./release-artifacts/$ARTIFACT_FILE" --tag candidate\n\n' +
 				'      - name: Refuse to publish anything but the verified bytes'
 			)
 		];
@@ -514,7 +571,9 @@ describe('trusted release workflow', () => {
 		// The output pasted back into each script, however it is spelled.
 		refused(workflow.replace('$expected = [string]$env:EXPECTED_SHA256', "$expected = '${{ needs.verify.outputs.sha256 }}'"), expression);
 		refused(workflow.replace('$filename = [string]$env:ARTIFACT_FILE', "$filename = '${{needs.verify.outputs.filename}}'"), expression);
-		refused(workflow.replace('npm publish "release-artifacts/$ARTIFACT_FILE"', 'npm publish "release-artifacts/${{ needs.verify.outputs.filename }}"'), expression);
+		refused(workflow.replace('npm publish "./release-artifacts/$ARTIFACT_FILE"', 'npm publish "./release-artifacts/${{ needs.verify.outputs.filename }}"'), expression);
+		// The target spelled as npm reads a GitHub repository.
+		refused(workflow.replace('npm publish "./release-artifacts/$ARTIFACT_FILE"', 'npm publish "release-artifacts/$ARTIFACT_FILE"'), 'has a non-exact run');
 		// Even an expression with nothing hostile behind it: the rule is
 		// structural, so it cannot be argued step by step.
 		refused(workflow.replace("$ErrorActionPreference = 'Stop'\n          $expected", "$ErrorActionPreference = 'Stop'\n          '${{ github.sha }}'\n          $expected"), expression);
@@ -532,14 +591,28 @@ describe('trusted release workflow', () => {
 		const leak = read('.github/workflows/leak-lane.yml');
 		const pasted = leak.replace('--minutes "$LEAK_MINUTES"', '--minutes ${{ inputs.minutes }}');
 		expect(pasted).not.toBe(leak);
-		expect(validateRunBodies(parse(pasted), 'leak-lane.yml').join('\n')).toContain('leak-lane.yml job lane step "Drive the lane" puts an expression in its run');
+		expect(validateRunBodies(parse(pasted), 'leak-lane.yml').join('\n')).toMatch(/leak-lane\.yml job lane step \d+ "Drive the lane" puts an expression in its run/);
 		const scratch = mkdtempSync(join(tmpdir(), 'adapter-uws-workflows-'));
-		writeFileSync(join(scratch, 'leak-lane.yml'), pasted);
-		writeFileSync(join(scratch, 'custom.yaml'), 'on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - shell: bash -c "${{ github.event.head_commit.message }}; {0}"\n        run: echo hi\n');
-		const found = validateWorkflowDirectory(scratch).join('\n');
-		rmSync(scratch, { recursive: true, force: true });
-		expect(found).toContain('leak-lane.yml job lane');
-		expect(found).toContain('custom.yaml job a step "#1" puts an expression in its shell');
+		let found;
+		try {
+			writeFileSync(join(scratch, 'leak-lane.yml'), pasted);
+			// A step shell, and run defaults at job and workflow level: each one
+			// wraps the step scripts it applies to.
+			writeFileSync(join(scratch, 'custom.yaml'), 'on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - shell: bash -c "${{ github.event.head_commit.message }}; {0}"\n        run: echo hi\n');
+			writeFileSync(join(scratch, 'job-default.yml'), 'on: push\njobs:\n  b:\n    runs-on: ubuntu-latest\n    defaults:\n      run:\n        shell: bash -c "${{ github.event.pull_request.title }}; {0}"\n    steps:\n      - run: echo hi\n');
+			writeFileSync(join(scratch, 'workflow-default.yml'), 'on: push\ndefaults:\n  run:\n    shell: bash -c "${{ inputs.x }}; {0}"\njobs:\n  c:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n');
+			writeFileSync(join(scratch, 'release.yml'), pasted);
+			found = validateWorkflowDirectory(scratch, ['release.yml']);
+		} finally {
+			rmSync(scratch, { recursive: true, force: true });
+		}
+		expect(found.filter((line) => line.startsWith('leak-lane.yml job lane step '))).toHaveLength(1);
+		expect(found).toContain('custom.yaml job a step 1 puts an expression in its shell: pass the value through env: and read it as a variable');
+		expect(found).toContain('job-default.yml job b puts an expression in its default run shell: pass the value through env: and read it as a variable');
+		expect(found).toContain('workflow-default.yml workflow puts an expression in its default run shell: pass the value through env: and read it as a variable');
+		// A file a dedicated validator reads is left to it.
+		expect(found.some((line) => line.startsWith('release.yml'))).toBe(false);
+		expect(found).toHaveLength(4);
 	});
 });
 
