@@ -1285,6 +1285,40 @@ describe('cursor plugin - server', () => {
 			expect(c.list('c').length).toBe(1);
 		});
 
+		it.each(['remove', 'clear'])('finishes %s across rooms when the first removal publication throws', (action) => {
+			vi.useFakeTimers();
+			try {
+				const c = createCursor({ throttle: 100, topicThrottle: 0, select: ud => ({ id: ud.id }) });
+				const p = mockPlatform();
+				const a = mockWs({ id: 'a' }), b = mockWs({ id: 'b' });
+				for (const topic of ['one', 'two']) {
+					for (const mover of [a, b]) {
+						c.update(mover, topic, { x: 1 }, p);
+						c.update(mover, topic, { x: 2 }, p);
+					}
+				}
+				const oldKey = c.list('one').find(entry => entry.user.id === 'a').key;
+				const publish = p.publish.bind(p);
+				let removals = 0;
+				p.publish = (topic, event, ...args) => {
+					if (event === 'remove' && ++removals === 1) throw new Error('transport closed');
+					return publish(topic, event, ...args);
+				};
+				if (action === 'clear') c.clear();
+				else c.remove(a, p);
+				const expected = action === 'clear' ? [] : ['b'];
+				for (const topic of ['one', 'two']) expect(c.list(topic).map(entry => entry.user.id)).toEqual(expected);
+				expect(removals).toBe(action === 'clear' ? 4 : 2);
+				const before = positionEvents(p).length;
+				vi.advanceTimersByTime(200);
+				expect(positionEvents(p)).toHaveLength(before + expected.length * 2);
+				c.update(a, 'one', { x: 3 }, p);
+				expect(c.list('one').find(entry => entry.user.id === 'a').key).not.toBe(oldKey);
+				c.clear();
+				expect(vi.getTimerCount()).toBe(0);
+			} finally { vi.useRealTimers(); }
+		});
+
 		it('rejects invalid maxTopicLength / maxDataBytes at construction', () => {
 			expect(() => createCursor({ maxTopicLength: 0 })).toThrow('maxTopicLength must be a positive integer');
 			expect(() => createCursor({ maxTopicLength: -1 })).toThrow('maxTopicLength must be a positive integer');

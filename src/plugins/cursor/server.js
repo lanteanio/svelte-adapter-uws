@@ -1332,6 +1332,13 @@ export function createCursor(options = {}) {
 		}
 	}
 
+	// Removals are best effort. A closing or wrapped transport can throw;
+	// every local timer, membership and registry entry must still be freed.
+	function publishRemoval(topic, key, platform) {
+		try { emit(TOPIC_PREFIX + topic, EVENTS.REMOVE, { key }, platform); }
+		catch { /* Observers reclaim this key when its confirmations expire. */ }
+	}
+
 	function removeRoom(topic) {
 		const entries = topics.get(topic);
 		const platform = roomPlatforms.get(topic);
@@ -1340,7 +1347,7 @@ export function createCursor(options = {}) {
 			if (entry.timer) clearTimer(entry.timer);
 			if (entry.settleTimer) clearTimer(entry.settleTimer);
 			entry.memberships.delete(topic);
-			emit(TOPIC_PREFIX + topic, EVENTS.REMOVE, { key }, platform);
+			publishRemoval(topic, key, platform);
 		}
 	}
 
@@ -1396,7 +1403,7 @@ export function createCursor(options = {}) {
 					const flushState = topicFlush.get(topic);
 					if (flushState) flushState.dirty.delete(state.key);
 				}
-				emit(TOPIC_PREFIX + topic, EVENTS.REMOVE, { key: state.key }, publisher);
+				publishRemoval(topic, state.key, publisher);
 			}
 		}
 
