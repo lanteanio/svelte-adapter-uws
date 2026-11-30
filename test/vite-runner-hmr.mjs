@@ -94,7 +94,7 @@ async function saveSource(file, source) {
 	await rename(file + '.next', file);
 }
 
-async function createFixture(hmr = true, handler = handlerSource(1), options = { allowedOrigins: '*' }, plugins = []) {
+async function createFixture(hmr = true, handler = handlerSource(1), options = { allowedOrigins: '*' }, plugins = [], initialRoute = routeSource(1)) {
 	const root = await mkdtemp(path.join(fixtureBase, 'app-'));
 	const lifecycleKey = `uws-lifecycle:${root}`;
 	const lifecycle = globalThis[lifecycleKey] = { events: [], active: new Set() };
@@ -102,10 +102,11 @@ async function createFixture(hmr = true, handler = handlerSource(1), options = {
 		writeFile(path.join(root, 'package.json'), '{"type":"module"}\n'),
 		writeFile(path.join(root, 'shared.js'), 'export const state = { id: crypto.randomUUID(), count: 0 };\n'),
 		writeFile(path.join(root, 'handler.js'), typeof handler === 'function' ? handler(lifecycleKey) : handler),
-		writeFile(path.join(root, 'route.js'), routeSource(1))
+		writeFile(path.join(root, 'route.js'), initialRoute)
 	]);
 	let originalSend;
 	let reloads = 0;
+	let adapterReloads = 0;
 	const clients = [];
 	const requests = [];
 	const server = await createServer({
@@ -123,6 +124,7 @@ async function createFixture(hmr = true, handler = handlerSource(1), options = {
 				const send = hot.send;
 				hot.send = function (...args) {
 					if (args[0]?.type === 'full-reload' || args[0]?.type === 'update') reloads++;
+					if (args[0]?.event === 'svelte-adapter-uws:reload') adapterReloads++;
 					return send.apply(this, args);
 				};
 				originalSend = hot.send;
@@ -148,6 +150,7 @@ async function createFixture(hmr = true, handler = handlerSource(1), options = {
 		writeHandlerSource: (source) => saveSource(path.join(root, 'handler.js'), typeof source === 'function' ? source(lifecycleKey) : source),
 		removeHandler: () => rm(path.join(root, 'handler.js')),
 		get reloads() { return reloads; },
+		get adapterReloads() { return adapterReloads; },
 		get originalSend() { return originalSend; },
 		writeRoute: (version, delay) => saveSource(path.join(root, 'route.js'), routeSource(version, delay)),
 		writeHandler: (version) => saveSource(path.join(root, 'handler.js'), handlerSource(version)),
@@ -334,6 +337,45 @@ describe('shared SSR runner hot reload', () => {
 		} finally { await fixture.close(); }
 		assert.equal(fixture.lifecycle.active.size, 0);
 	});
+
+	for (const missing of ['configured handler', 'extensionless dependency', 'computed dependency']) {
+		it('keeps an unrelated SSR route incremental while missing its ' + missing, async () => {
+			const recoveredHandler = version => handlerSource(version) + 'export function authenticate() { return Response.json({ ready: true }); }';
+			const incremental = version => routeSource(version) + 'if (import.meta.hot) import.meta.hot.accept();\n';
+			const target = missing === 'configured handler' ? 'missing-handler.js' : 'missing-dependency.js';
+			const options = { allowedOrigins: '*', handler: missing === 'configured handler' ? './' + target : './handler.js' };
+			const missingImport = missing === 'computed dependency'
+				? "const name = './missing-dependency.js'; await import(/* @vite-ignore */ name);\n"
+				: "import './missing-dependency';\n";
+			const fixture = await createFixture(true, missingImport + recoveredHandler(1), options, [], incremental(1));
+			try {
+				await fixture.authenticate(500);
+				const before = await fixture.http();
+				const beforeAdapterReloads = fixture.adapterReloads;
+				const { root } = fixture.server.config;
+				const graph = fixture.server.environments.ssr.moduleGraph;
+				const invalidate = graph.invalidateAll;
+				let resets = 0;
+				graph.invalidateAll = function (...args) { resets++; return invalidate.apply(this, args); };
+				try {
+					await saveSource(path.join(root, 'route.js'), incremental(2));
+					const updated = await waitFor(async () => {
+						const route = await fixture.http();
+						assert.equal(route.version, 2);
+						return route;
+					});
+					assert.equal(updated.state.id, before.state.id, 'the unaffected shared SSR module keeps its identity');
+					assert.equal(resets, 0, 'the adapter did not reset the shared SSR graph');
+					assert.equal(fixture.adapterReloads, beforeAdapterReloads, 'no handler retry was scheduled');
+					await fixture.authenticate(500);
+					await writeFile(path.join(root, target), missing === 'configured handler' ? recoveredHandler(2) : 'export {};');
+					await waitFor(async () => assert.equal((await fixture.authenticate()).ready, true));
+					const peer = await fixture.connect();
+					assert.equal(peer.initial.handler, missing === 'configured handler' ? 2 : 1);
+				} finally { graph.invalidateAll = invalidate; }
+			} finally { await fixture.close(); }
+		});
+	}
 
 	it('recovers after deleting and recreating the handler', async () => {
 		const fixture = await createFixture(true, lifecycleHandler(1));

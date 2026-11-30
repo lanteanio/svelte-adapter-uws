@@ -2906,6 +2906,7 @@ export default function uws(options = {}) {
 				if (!isCurrent(state, generation)) return;
 				handlerFailed = true;
 				state.failedImport = !initFailed;
+				if (useEnvironmentRunner) state.failedRunnerFile = initFailed ? null : failedRunnerFile(error);
 				// A failed edit leaves the loaded handler serving the connections
 				// it accepted while new upgrades are refused. A deleted handler
 				// file retires it.
@@ -3125,6 +3126,17 @@ export default function uws(options = {}) {
 		setTimeout(() => { if (!state.closed && lifecycleState === state) void reloadHandlers(state); }, 1);
 	}
 
+	// Vite exposes a transform failure's id directly. A computed import can
+	// have no graph edge; for an ERR_LOAD_URL the runner reports the resolved
+	// id in its error instead. Accept only an absolute file spelling.
+	function failedRunnerFile(error) {
+		let id = error?.id;
+		if (typeof id !== 'string' && error?.code === 'ERR_LOAD_URL' && typeof error.message === 'string') {
+			id = /\(resolved id: (.+?)\)(?: in .+)?\. /.exec(error.message)?.[1];
+		}
+		return typeof id === 'string' && path.isAbsolute(id) ? id : null;
+	}
+
 	// The SvelteKit 3 SSR environment's handling of a hot update.
 	async function runnerHotUpdate(environment, state, type, file, forwarded = false) {
 		if (type !== 'update' && isHandlerCandidate(state, file)) {
@@ -3133,9 +3145,28 @@ export default function uws(options = {}) {
 			if (changed) return [];
 		}
 		if (handlerFailed && state.failedImport && state.path) {
-			// Failed imports can lack a propagation boundary or dependency node.
-			// A throwing init is not retried this way: its module loaded, and an
-			// edit reaches it through the ordinary update.
+			// A failed transform has no HMR boundary. Retry only its own graph;
+			// an unrelated route still follows Vite's normal incremental update.
+			const generation = state.generation;
+			const unresolved = [];
+			if (state.failedRunnerFile) unresolved.push({ id: state.failedRunnerFile, importer: undefined });
+			if (!affectsLegacyHandler(state.server, state, file, unresolved)) {
+				const changed = pathMatcher(file);
+				let relevant = false;
+				for (const { id, importer } of unresolved) {
+					// Before a missing file is created Vite can store its raw
+					// specifier as the node ID. Resolve it from the real importer,
+					// including extensionless requests and directory entries.
+					let resolved;
+					try { resolved = await environment.pluginContainer.resolveId(id, importer); } catch { continue; }
+					const resolvedFile = resolved?.id?.split('?')[0];
+					if (resolvedFile && path.isAbsolute(resolvedFile) && changed(resolvedFile)) {
+						relevant = true;
+						break;
+					}
+				}
+				if (!relevant || !isCurrent(state, generation)) return;
+			}
 			environment.moduleGraph.invalidateAll();
 			environment.hot.send({ type: 'full-reload' });
 			return [];
@@ -3227,7 +3258,7 @@ export default function uws(options = {}) {
 		return work;
 	}
 
-	function affectsLegacyHandler(server, state, file) {
+	function affectsLegacyHandler(server, state, file, unresolved) {
 		const changed = pathMatcher(watcherFile(server, file));
 		if ((state.path && changed(state.path)) || (state.metrics && changed(state.metrics))) return true;
 		const graph = server.environments?.ssr?.moduleGraph ?? server.moduleGraph;
@@ -3238,8 +3269,13 @@ export default function uws(options = {}) {
 			const mod = pending.pop();
 			if (visited.has(mod)) continue;
 			visited.add(mod);
-			if (mod.file && changed(mod.file)) return true;
-			for (const dependency of mod.ssrImportedModules ?? mod.importedModules ?? []) pending.push(dependency);
+			if (mod.file && (!unresolved || path.isAbsolute(mod.file)) && changed(mod.file)) return true;
+			for (const dependency of mod.ssrImportedModules ?? mod.importedModules ?? []) {
+				if (unresolved && mod.id && dependency.id && dependency.file && !path.isAbsolute(dependency.file)) {
+					unresolved.push({ id: dependency.id, importer: mod.id });
+				}
+				pending.push(dependency);
+			}
 		}
 		return false;
 	}
@@ -3469,7 +3505,10 @@ export default function uws(options = {}) {
 			const payload = args[0];
 			let entry;
 			let id;
-			if (!state.closed && (state.path || state.metrics) && (payload?.type === 'full-reload' || payload?.type === 'update')) {
+			// runnerHotUpdate promotes an edit concerning a failed import to
+			// a full reload. Leave unrelated incremental broadcasts to Vite.
+			const incremental = payload?.type === 'update' && !(handlerFailed && state.failedImport && state.path);
+			if (!state.closed && (state.path || state.metrics) && (payload?.type === 'full-reload' || incremental)) {
 				id = ++token;
 				for (const [key, earlier] of pending) if (earlier.late) pending.delete(key);
 				entry = {};
