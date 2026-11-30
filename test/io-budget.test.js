@@ -614,7 +614,7 @@ const COPY_AUTHORITY_SYNTAX = Object.freeze({
 	// Saturated cohort admission reuses the already serialized JSON envelope.
 	publishWire: '9f99041b9c8648457be29f9b57b82a2774bb3ba07cdfe851ccc5110848c539a1',
 	deliverStatelessWireFanout: '98c4246e4bea446d1647f6bf0b13fb0e0cde521ac27dfe899eff42b884113afa',
-	dispatchIngressFrame: '31eb28387d69104c3c46a19a5b5ab934f678730e4d143121e62030d6704ddb19',
+	dispatchIngressFrame: '8d59de14ecf13343b9f1c168a5987c0646478f7c0acb8c5cc8dffaa3d763144e',
 	// Re-pinned for recipient delivery authorization: the default sender is the
 	// imported delivery boundary's send, and both senders receive io.topic and a
 	// parse cache (io.cache unless the caller passes one) so a binary frame names
@@ -639,6 +639,14 @@ const COPY_AUTHORITY_SYNTAX = Object.freeze({
 // Comments, locations, and inert unreferenced function bodies remain free to
 // change; executable module edits require a deliberate copy-budget review.
 const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
+	// Game admission now returns the exact core route's result to its caller.
+	// The ingress frame and payload still reach the decoder by view. The
+	// platform prepares game wire forms before stamping and keeps validated
+	// slow-batch JSON in private per-entry options. No incoming buffers or
+	// full wire frames are copied by either change. The shared epoch helper
+	// also changes the graph reached from wire fanout. The publishWire body,
+	// wire framing and delivery-authorization digests remain the same.
+
 	// Re-pinned for the relay frame-ceiling counters. The drift is in
 	// observability-manifest.js, which both this graph and the platform graph
 	// reach through utils.js -> utils/metrics.js: two added signal

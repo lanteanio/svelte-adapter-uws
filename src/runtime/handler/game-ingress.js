@@ -21,10 +21,11 @@
  * @module svelte-adapter-uws/src/runtime/handler/game-ingress
  */
 
-import { registerIngress } from './ingress.js';
+import { registerCoreGameIngress } from './ingress.js';
 import { CompactValueLimitError, decodeValue, encodeValue } from '../wire-value.js';
-import { WS_PUBLISH_GRANT } from '../utils.js';
+import { WS_PUBLISH_GRANT, WS_SUBSCRIPTIONS, WS_CAPS } from '../utils.js';
 import { isValidWireTopic } from '../utils/topic.js';
+import { envelopeData } from '../utils/epoch.js';
 import { workerData } from 'node:worker_threads';
 
 /** The ingress kind a client binds to publish `game` frames as `0x03`. */
@@ -141,12 +142,45 @@ export function routeGameFrame(ws, _target, value, platform, _seq, sendControl, 
 	let ud;
 	try { ud = ws.getUserData(); } catch { return; }
 	const grantTopic = ud[WS_PUBLISH_GRANT];
-	const denied = gameDenial(gameLaneClusterSafe(clusterData), grantTopic, value.event, value.id);
-	if (denied !== null) {
-		sendControl(ws, denied);
-		return;
+	return relayClientGame(ws, platform, gameLaneClusterSafe(clusterData), grantTopic, value, sendControl);
+}
+
+// A worker-wide capability count rejects the common case without a roster
+// walk. A compact client in a different room must not run this encoder.
+export function hasGameFanoutRecipient(sockets, sender, topic, poisoned) {
+	for (const ws of sockets) {
+		if (ws === sender) continue;
+		let ud;
+		try { ud = ws.getUserData(); } catch { continue; }
+		if (ud[WS_SUBSCRIPTIONS]?.has(topic) && ud[WS_CAPS]?.has(GAME_FANOUT_CAP) && !poisoned(ud, GAME_FANOUT_CAP)) return true;
 	}
-	platform.publishGame(ws, grantTopic, value.event, value.data, value.id);
+	return false;
+}
+
+// A direct platform publish reports serialization errors to the application.
+// Only failures from this pre-stamp step become INVALID on the incoming lane.
+class GameSerializationError extends TypeError {}
+
+export function prepareGamePublish(prefix, event, data, id, compact) {
+	try {
+		const body = prefix + envelopeData(data);
+		const idTail = id == null ? '' : ',"id":' + envelopeData(id);
+		const payload = compact ? encodeGameFanoutPayload(event, data, id) : null;
+		return { body, idTail, payload };
+	} catch (cause) {
+		throw new GameSerializationError('game data or id has no wire representation', { cause });
+	}
+}
+
+export function relayClientGame(ws, platform, clusterSafe, grantTopic, value, sendControl) {
+	const denied = gameDenial(clusterSafe, grantTopic, value.event, value.id);
+	if (denied !== null) return sendControl(ws, denied);
+	try {
+		return platform.publishGame(ws, grantTopic, value.event, value.data, value.id);
+	} catch (error) {
+		if (!(error instanceof GameSerializationError)) throw error;
+		return sendControl(ws, JSON.stringify({ type: 'game-denied', reason: 'INVALID', id: value.id }));
+	}
 }
 
 /**
@@ -159,7 +193,8 @@ export function routeGameFrame(ws, _target, value, platform, _seq, sendControl, 
  * by existing clients, which already stop sending until they re-join.
  * `INVALID`: the event is not a string, or is not a name the envelope writer
  * can carry - empty, longer than 256 UTF-16 code units, or holding a quote,
- * backslash, control character or unpaired surrogate. The event is chosen by
+ * backslash, code unit below U+0020 or unpaired surrogate. A present id must
+ * be a finite number or a string; an invalid id is omitted. The event is chosen by
  * the client, so it is refused here rather than reaching the publish, where the
  * envelope writer throws on it.
  *
@@ -170,6 +205,7 @@ export function routeGameFrame(ws, _target, value, platform, _seq, sendControl, 
  * @returns {string | null}
  */
 export function gameDenial(clusterSafe, grantTopic, event, id) {
+	if (id !== undefined && typeof id !== 'string' && !Number.isFinite(id)) return '{"type":"game-denied","reason":"INVALID"}';
 	let reason;
 	if (!clusterSafe || !grantTopic) reason = 'FORBIDDEN';
 	else if (typeof event !== 'string' || !isValidWireTopic(event, true)) reason = 'INVALID';
@@ -186,5 +222,5 @@ export function gameDenial(clusterSafe, grantTopic, event, id) {
  * game frames as `0x03`. Cost is zero for a connection that never binds it.
  */
 export function registerGameIngress() {
-	registerIngress(GAME_INGRESS_KIND, { decode: (payload) => decodeGameFrame(payload), route: routeGameFrame });
+	registerCoreGameIngress({ decode: (payload) => decodeGameFrame(payload), route: routeGameFrame });
 }

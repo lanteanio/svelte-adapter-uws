@@ -21,6 +21,24 @@
       "silent": ["B"]
     },
     {
+      "step": "granted with an empty event -> INVALID with the scalar id",
+      "in": { "conn": "A", "frame": { "type": "game", "event": "", "data": null, "id": "turn-3" } },
+      "out": [ { "conn": "A", "frame": { "type": "game-denied", "reason": "INVALID", "id": "turn-3" } } ],
+      "silent": ["B"]
+    },
+    {
+      "step": "granted with a structured id -> INVALID without an id",
+      "in": { "conn": "A", "frame": { "type": "game", "event": "move", "data": null, "id": { "label": "draft" } } },
+      "out": [ { "conn": "A", "frame": { "type": "game-denied", "reason": "INVALID" } } ],
+      "silent": ["B"]
+    },
+    {
+      "step": "the next accepted move receives seq 3 following the denials",
+      "in": { "conn": "A", "frame": { "type": "game", "event": "move", "data": { "dx": 2 }, "id": 2.5 } },
+      "out": [ { "conn": "B", "frame": { "topic": "arena:1", "event": "move", "data": { "dx": 2 }, "seq": 3, "id": 2.5 } } ],
+      "silent": ["A"]
+    },
+    {
       "step": "never granted -> game-denied FORBIDDEN to the sender only",
       "in": { "conn": "D", "frame": { "type": "game", "event": "move", "data": null } },
       "out": [ { "conn": "D", "frame": { "type": "game-denied", "reason": "FORBIDDEN" } } ],

@@ -97,6 +97,13 @@ function recordViolation(category, severity) {
 	}
 }
 
+const testInvariantFailures = new WeakSet();
+
+/** Test-mode invariants must still fail their runner across admitted-work boundaries. */
+export function isTestInvariantFailure(error) {
+	return testInvariantFailures.has(error);
+}
+
 /**
  * Always-on framework invariant assertion. On violation: increments
  * `assertionCounts.get(category)`, logs a structured `console.error`,
@@ -115,6 +122,7 @@ export function assert(cond, category, context) {
 		const err = new Error('adapter-uws assert: ' + category);
 		// @ts-ignore augment with context for test diagnostics
 		err.context = context ?? null;
+		testInvariantFailures.add(err);
 		throw err;
 	}
 	console.error(assertionDiagnostic('warn', category, context));
@@ -145,6 +153,7 @@ export function fatal(cond, category, context) {
 		const err = new Error('adapter-uws fatal: ' + category);
 		// @ts-ignore augment with context for test diagnostics
 		err.context = context ?? null;
+		testInvariantFailures.add(err);
 		throw err;
 	}
 	// Production: defer the termination so the current callback frame completes

@@ -6,7 +6,7 @@ import { isSet, isUint8Array, isNativeError } from 'node:util/types';
 import { activeTraceContext, trace } from './runtime/tracing.js';
 import { createUnaccountedSubscriptionRegistry, addLogicalSubscription, removeLogicalSubscription, accountClosedLogicalSubscriptions } from './runtime/utils/ws-symbols.js';
 import { snapshotBatchOptions } from './runtime/utils/publish-options.js';
-import { completeSerializedEnvelope, completeSerializedGameEnvelope, envelopeData, createHlc } from './runtime/utils/epoch.js';
+import { prepareBatchPublications, completeSerializedEnvelope, finishGameEnvelope, envelopeData, createHlc } from './runtime/utils/epoch.js';
 import { now, monotonicNow, wallEpoch, setTimer, clearTimer, setImmediateTimer, microtask, randomFloat, randomU32, randomUuid, randomBytes } from './runtime/runtime.js';
 import { assertMountPath, assertDistinctMounts } from './runtime/utils/mount-path.js';
 import { parseCookies } from './runtime/cookies.js';
@@ -27,7 +27,7 @@ import { carriesPreParsedEnvelope, deniesWireSystemTopicSubscribe, deniesWireSub
 import { beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, releaseDerivedSubscriptions, isAuthorizationHook, WS_REVOKED_UNSUBSCRIBE, WS_COHORT_JOIN, WS_COHORT_LEAVE, WS_RELEASE_MEMBERSHIP } from './runtime/utils/ws-symbols.js';
 import { dispatchIngressFrame, bindIngress, ingressOkFrame, ingressBoundFrame, ingressRefusedFrame, WIRE_INGRESS_CAP } from './runtime/handler/ingress.js';
 import { LIVENESS_CAP, LIVENESS_FRAME, isLivenessProbe } from './runtime/handler/liveness.js';
-import { registerGameIngress, gameDenial, GAME_FANOUT_CAP, GAME_FANOUT_SCHEMA_VERSION, encodeGameFanoutPayload } from './runtime/handler/game-ingress.js';
+import { registerGameIngress, relayClientGame, GAME_FANOUT_CAP, GAME_FANOUT_SCHEMA_VERSION, hasGameFanoutRecipient, prepareGamePublish } from './runtime/handler/game-ingress.js';
 import { createMessageAdmission, messageOverloadedFrame, runAdmittedMessageHook, runAdmittedMessageWork } from './runtime/utils/message-admission.js';
 import { runUnsubscribeHook } from './runtime/utils/unsubscribe-hook.js';
 import { authorizeResumeTopics, replayDeniedFrame, takeDeferredRecover, takeDeferredRecovers, returnDeferredRecover } from './runtime/utils/resume-authorization.js';
@@ -36,7 +36,7 @@ import { guardCloseFrames, closeFrameReason } from './runtime/utils/close-frame.
 import { LEAVE_CLOSE_CODE } from './runtime/utils/close-contract.js';
 import { createConnectionPermitCarrier } from './runtime/utils/connection-permit.js';
 import { installAttribution } from './runtime/utils/attribution.js';
-import { normalizeEgressOptions, createEgressAccount, excludedRecipient, binaryFrameChargeBytes, envelopeWireBytes, markAdmitted, admittedByBatch } from './runtime/utils/egress-account.js';
+import { normalizeEgressOptions, createEgressAccount, excludedRecipient, binaryFrameChargeBytes, envelopeWireBytes, markAdmitted, preparedBatchBody, admittedByBatch } from './runtime/utils/egress-account.js';
 import { privateValueMetadata } from './runtime/utils/observability-privacy.js';
 import {
 	assertWireSubscribeAuthorization,
@@ -515,12 +515,7 @@ export async function createTestServer(options = {}) {
 		const gud = ws.getUserData();
 		const grantTopic = gud[WS_PUBLISH_GRANT];
 		// The test server is one process, so the lane is always cluster-safe here.
-		const denied = gameDenial(true, grantTopic, msg.event, msg.id);
-		if (denied !== null) {
-			sendControlT(ws, denied);
-			return;
-		}
-		context.platform.publishGame(ws, grantTopic, msg.event, msg.data, msg.id);
+		return relayClientGame(ws, context.platform, true, grantTopic, msg, sendControlT);
 	};
 
 	// Content-negotiated rejection for over-capacity upgrades. Mirrors the
@@ -1383,7 +1378,7 @@ export async function createTestServer(options = {}) {
 			if (deliveryAuthorization.deciding) {
 				const captured = options == null ? options : { seq: options.seq, relay: options.relay, compress: options.compress, jitterMs: options.jitterMs };
 				assertStampableSeq(captured?.seq);
-				if (admittedByBatch(options)) markAdmitted(captured);
+				if (admittedByBatch(options)) markAdmitted(captured, preparedBatchBody(options));
 				deliveryAuthorization.deferOperation(() => platform.publish(topic, event, data, captured));
 				return app.numSubscribers(topic) > 0;
 			}
@@ -1406,7 +1401,7 @@ export async function createTestServer(options = {}) {
 					if (!admittedByBatch(options) &&
 						!egressAccountT.admit(topic, egressTenant, 1, recipients)) return false;
 				}
-				const body = envelopeBody(topic, event, data);
+				const body = preparedBatchBody(options) ?? envelopeBody(topic, event, data);
 				const seq = stampSeq(options, topicSeqs, topic, seqBoundT);
 				const msg = completeSerializedEnvelope(body, seq, jitterOption);
 				chargeEgressT(topic, egressTenant, 1, recipients, chargeableBytes(msg, recipients));
@@ -2513,22 +2508,22 @@ export async function createTestServer(options = {}) {
 				}
 				if (!egressAccountT.admit(topic, egressTenant, 1, recipients)) return { seq: null, delivered: 0 };
 			}
-			const body = envelopeBody(topic, event, data);
+			const wantBinary = capCountsT.has(GAME_FANOUT_CAP) && hasGameFanoutRecipient(wsConnections, senderWs, topic, wireStatePoisonedT);
+			const prepared = prepareGamePublish('{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":', event, data, id, wantBinary);
 			const seq = stampSeq(undefined, topicSeqs, topic);
-			const env = completeSerializedGameEnvelope(body, seq, id);
+			const env = finishGameEnvelope(prepared.body, seq, prepared.idTail);
 			chargeEgressT(topic, egressTenant, 1, recipients, chargeableBytes(env, recipients));
 			// Compact fan-out (PROTOCOL.md 6.7): mirror of the production
 			// publishGame - a game.fanout:1 subscriber receives the value-codec
 			// 0x03 frame (encoded once, framed per connection by its wire-id),
 			// everyone else the JSON envelope; the sender is excluded either way.
 			if (resumeBuffersT.size > 0) captureResumeFrameT(topic, seq, env);
-			const wantBinary = capCountsT.has(GAME_FANOUT_CAP);
+
 			const seqOnWire = seq == null ? 0 : seq;
 			/** @type {Uint8Array | null} */
-			let sharedPayload = null;
-			let sharedEncoded = false;
+			const sharedPayload = prepared.payload;
 			/** @type {Map<number, Uint8Array> | null} */
-			let sharedFrameById = null;
+			const sharedFrameById = sharedPayload === null ? null : new Map();
 			let delivered = 0;
 			const envCache = deliveryAuthorization.cache();
 			const fanout = deliveryAuthorization.begin();
@@ -2541,11 +2536,6 @@ export async function createTestServer(options = {}) {
 					if (!subs || !subs.has(topic)) continue;
 					const caps = wantBinary ? ud[WS_CAPS] : null;
 					const compact = caps && caps.has(GAME_FANOUT_CAP) && !wireStatePoisonedT(ud, GAME_FANOUT_CAP);
-					if (compact && !sharedEncoded) {
-						sharedPayload = encodeGameFanoutPayload(event, data, id);
-						sharedEncoded = true;
-						if (sharedPayload !== null) sharedFrameById = new Map();
-					}
 					if (compact && sharedPayload !== null) {
 						const wid = ensureWireIdT(ws, ud, topic);
 						if (wid === -1) {
@@ -2634,11 +2624,10 @@ export async function createTestServer(options = {}) {
 					// atomic here too - admitting per event would deliver a prefix
 					// and refuse the tail. Each event still charges itself.
 					if (egressAccountT.enabled && !admitBatchEgressT(messages, null)) return;
-					for (let i = 0; i < messages.length; i++) {
-						const m = messages[i];
-						const per = egressAccountT.enabled
-							? markAdmitted(snapshots[i] ?? {})
-							: snapshots[i];
+					const prepared = prepareBatchPublications(messages, envelopeBody);
+					for (let i = 0; i < prepared.length; i++) {
+						const m = prepared[i];
+						const per = markAdmitted(snapshots[i] ?? {}, m.body);
 						platform.publish(m.topic, m.event, m.data, per);
 					}
 

@@ -8,6 +8,11 @@
 // work, and through createTestServer, where a game frame's publish is made to
 // throw and the client must see a 1011 close while the server keeps serving.
 
+import { bindIngress, dispatchIngressFrame, registerIngress } from '../src/runtime/handler/ingress.js';
+import { registerGameIngress } from '../src/runtime/handler/game-ingress.js';
+import { buildBinaryFrame } from '../src/runtime/wire.js';
+import { encodeValue } from '../src/runtime/wire-value.js';
+import { assert, WS_PUBLISH_GRANT } from '../src/runtime/utils.js';
 import { describe, it, expect, afterEach } from 'vitest';
 import { createMessageAdmission, runAdmittedMessageWork } from '../src/runtime/utils/message-admission.js';
 import { setOperationalEventSink } from '../src/runtime/diagnostic.js';
@@ -69,6 +74,50 @@ describe('admitted message work is contained', () => {
 			expect(events.filter((e) => e.event === 'ws.message-work.failed')).toEqual([]);
 		});
 	}
+});
+
+it('holds the binary game permit through a bounded asynchronous route rejection', async () => {
+	const events = captureEvents();
+	const ws = fakeSocket();
+	const ud = { [WS_PUBLISH_GRANT]: 'arena' };
+	ws.getUserData = () => ud;
+	registerGameIngress();
+	expect(bindIngress(ud, ws, 1, 'game:1')).toBe(true);
+	const admission = createMessageAdmission({ perConnectionConcurrent: 1, maxQueue: 1 });
+	const frame = buildBinaryFrame(1, 1, 1, encodeValue(['move', { x: 1 }, 5]));
+	let rejectDelivery;
+	const delivery = new Promise((_, reject) => { rejectDelivery = reject; });
+	const work = runAdmittedMessageWork(admission, ws, { data: frame },
+		() => dispatchIngressFrame(ws, ud, frame, { publishGame: () => delivery }, () => {}), () => {});
+	let nextStarted = false;
+	const next = runAdmittedMessageWork(admission, ws, { data: new ArrayBuffer(1) }, () => { nextStarted = true; }, () => {});
+	await Promise.resolve();
+	expect(nextStarted).toBe(false);
+	rejectDelivery(new Error('application delivery unavailable'));
+	await Promise.all([work, next]);
+	expect(nextStarted).toBe(true);
+	expect(ws.closes.map(([code]) => code)).toEqual([1011]);
+	expect(events.filter(e => e.event === 'ws.message-work.failed')).toHaveLength(1);
+});
+
+it('keeps a replacement ingress failure local to its registered route', async () => {
+	const ws = fakeSocket(), ud = {};
+	try {
+		registerIngress('game:1', { decode: () => 1, route: async () => { throw new Error('route unavailable'); } });
+		expect(bindIngress(ud, ws, 1, 'game:1')).toBe(true);
+		await dispatchIngressFrame(ws, ud, buildBinaryFrame(1, 1, 1, new Uint8Array(0)), {}, () => {});
+		expect(ws.closes).toEqual([]);
+	} finally { registerGameIngress(); }
+});
+
+it('preserves test-mode framework invariant failures and contains an unavailable socket close', async () => {
+	const gate = createMessageAdmission(undefined);
+	const events = captureEvents();
+	const ws = fakeSocket();
+	await expect(runAdmittedMessageWork(gate, ws, {}, () => assert(false, 'test.game.work'), () => {})).rejects.toThrow('test.game.work');
+	ws.end = () => { throw new Error('closed'); };
+	await expect(runAdmittedMessageWork(gate, ws, {}, () => { throw new Error('work unavailable'); }, () => {})).resolves.toBeUndefined();
+	expect(events.filter(e => e.event === 'ws.message-work.failed')).toHaveLength(1);
 });
 
 let uWS = null;

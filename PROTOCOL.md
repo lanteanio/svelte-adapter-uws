@@ -603,8 +603,8 @@ simulation) rather than one server-side author.
 
 | Frame | Dir | Shape |
 |---|---|---|
-| `game` | c->s | `{"type":"game","event":"<string>","data":<any>,"id"?:<int\|string>}` |
-| `game-denied` | s->c | `{"type":"game-denied","reason":"<string>","id"?:<int\|string>}` |
+| `game` | c->s | `{"type":"game","event":"<string>","data":<any>,"id"?:<number\|string>}` |
+| `game-denied` | s->c | `{"type":"game-denied","reason":"<string>","id"?:<number\|string>}` |
 
 - The `game` frame carries **no topic**. The server derives the destination from
   the connection's *publish grant* - a single topic bound server-side (typically
@@ -613,7 +613,7 @@ simulation) rather than one server-side author.
   connection holds at most one grant (one room per socket); binding a second topic
   replaces the first.
 - `event` is a string; `data` is any JSON value (or `null`); `id` is an OPTIONAL
-  client-chosen input id (a number or string) the client attaches to correlate
+  client-chosen input id (a finite number or string) the client attaches to correlate
   the server's fan-out back to its own local prediction.
 - On a valid granted frame the server stamps a monotonic per-room `seq` (the
   session-home sequencer, section 7) and fans the frame out to the room's other
@@ -630,9 +630,9 @@ simulation) rather than one server-side author.
   | Reason | When |
   |---|---|
   | `FORBIDDEN` | The connection holds no publish grant (never granted, or revoked). |
-  | `INVALID` | The connection is granted but the frame was malformed: `event` is not a string, or not a valid name (empty, longer than 256 UTF-16 code units, or containing `"`, `\`, a control character or an unpaired surrogate). |
+  | `INVALID` | A supplied `id` is neither a finite number nor a string, the granted event name is empty, exceeds 256 UTF-16 code units, or contains a quote, backslash, code unit below U+0020 or unpaired surrogate, or the granted payload cannot be serialized. A non-string event also receives this denial. |
 
-  The frame's `id` is echoed on `game-denied` when present, so a client can tie
+  A valid `id` is echoed on `game-denied`. An invalid id is omitted. A client can tie
   the rejection to the input it sent. A well-behaved client stops sending `game`
   frames after a `FORBIDDEN` until it re-joins.
 - The lane is additive and unknown-type-safe (sections 1.4, 10): a server that

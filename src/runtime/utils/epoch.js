@@ -671,6 +671,14 @@ export function envelopeData(data) {
 }
 
 /**
+ * Capture every event and its complete envelope body before a per-event
+ * fallback can publish the first one. A serializer runs once per entry.
+ */
+export function prepareBatchPublications(messages, serializeBody) {
+	return messages.map(({ topic, event, data }) => ({ topic, event, data, body: serializeBody(topic, event, data) }));
+}
+
+/**
  * Complete a client-relay (`game` lane) envelope: the standard
  * `{topic, event, data, seq}` shape with the sender's client `id` echoed to the
  * other receivers when present, for input ordering / prediction-reconcile. `id`
@@ -698,8 +706,12 @@ export function completeGameEnvelope(prefix, data, seq, id) {
  * @returns {string}
  */
 export function completeSerializedGameEnvelope(body, seq, id) {
+	return finishGameEnvelope(body, seq, id == null ? '' : ',"id":' + JSON.stringify(id));
+}
+
+/** Append the stamped seq and an id tail serialized before the stamp. */
+export function finishGameEnvelope(body, seq, idTail) {
 	const seqTail = seq == null ? '' : ',"seq":' + seq;
-	const idTail = id == null ? '' : ',"id":' + JSON.stringify(id);
 	return body + seqTail + idTail + '}';
 }
 

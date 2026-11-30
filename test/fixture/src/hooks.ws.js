@@ -1,3 +1,4 @@
+import { checkGameSerialization } from './lib/server/game-serialization-check.js';
 import { isMainThread, parentPort, threadId, workerData as threadWorkerData } from 'node:worker_threads';
 import { createCursor } from 'svelte-adapter-uws/plugins/cursor';
 import { trackedSubscribe, trackedUnsubscribe } from 'svelte-adapter-uws/subscriptions';
@@ -151,6 +152,10 @@ export function message(ws, ctx) {
 	if (cursors.hooks.message(ws, ctx)) return;
 	const { data, platform } = ctx;
 	const msg = JSON.parse(Buffer.from(data).toString());
+	if (msg?.type === 'game-serialization-check') {
+		checkGameSerialization(ws, platform, msg.topic);
+		return;
+	}
 	if (msg?.type === 'game-grant') {
 		// Bind this connection's game-frame publish grant to a room.
 		platform.grantPublish(ws, msg.topic);

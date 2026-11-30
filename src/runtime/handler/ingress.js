@@ -89,6 +89,15 @@ export function registerIngress(kind, handler) {
 	}
 }
 
+// A replacement registration owns its own error policy. Only the exact
+// adapter game route delegates failures to the admitted-work boundary.
+const coreGameRoute = Symbol.for('svelte-adapter-uws.ingress-core-game-route');
+
+export function registerCoreGameIngress(handler) {
+	/** @type {any} */ (registry())[coreGameRoute] = handler.route;
+	return registerIngress('game:1', handler);
+}
+
 /**
  * Look up the handler for an ingress kind, or null.
  * @param {string} kind
@@ -177,7 +186,9 @@ export function bindIngress(ud, ws, id, kind, target) {
 	if (handler.state && typeof handler.state.onAttach === 'function') {
 		try { state = handler.state.onAttach(ws); } catch { state = null; }
 	}
-	map.set(id, { kind, target: retained, decode: handler.decode, route: handler.route, state });
+	const route = handler.route;
+	const admittedRoute = route === /** @type {any} */ (registry())[coreGameRoute];
+	map.set(id, { kind, target: retained, decode: handler.decode, route, state, admittedRoute });
 	return true;
 }
 
@@ -213,6 +224,10 @@ export function dispatchIngressFrame(ws, ud, message, platform, sendControl) {
 		return;
 	}
 	if (value === null || value === undefined) return;
+	// The core game route reports internal delivery failures through the
+	// socket's admitted-work boundary. Third-party ingress kinds retain
+	// their per-frame error containment.
+	if (binding.admittedRoute) return binding.route(ws, binding.target, value, platform, parsed.seq, sendControl);
 	try {
 		const routed = binding.route(ws, binding.target, value, platform, parsed.seq, sendControl);
 		if (routed && typeof routed.then === 'function') {

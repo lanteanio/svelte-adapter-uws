@@ -11,11 +11,11 @@ import { isUint8Array } from 'node:util/types';
 import { deliveryAuthorization } from './delivery-authorization.js';
 import { exceedsSubscriptionCap, exceedsPendingSubscribeCap, deniesUngrantedObserve } from '../utils/subscribe-policy.js';
 import { MAX_COALESCED_KEYS_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_SUBSCRIPTIONS_PER_CONNECTION, WS_ATTRIBUTION, WS_CAPS, WS_COALESCED, WS_PENDING_REQUESTS, WS_PLATFORM, WS_PUBLISH_GRANT, WS_REVOKED_UNSUBSCRIBE, WS_COHORT_JOIN, WS_COHORT_LEAVE, WS_RELEASE_MEMBERSHIP, WS_SUBSCRIPTIONS, assert, fatal, beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, settleDeniedSubscribe, unwindRevokedMembership, collapseByCoalesceKey, CoalescedQueue, completeEnvelope, envelopeData, createScopedTopic, createTopicHelperCache, isValidWireTopic, mintTopicEpoch, topicEpochValue, readAssertionCounts, resolveEntrySeq, readBatchCommitHook, reportBatchCommits, settleBatchCommits, resolveSendSeq, stampSeqValue, assertStampableSeq, throwInvalidSeq, tombstonePendingSubscribe, releaseDerivedSubscriptions, addLogicalSubscription, removeLogicalSubscription, wrapBatchEnvelope } from '../utils.js';
-import { egressGate, resolvePublishTenant, admitPublishEgress, admitTopicEgress, admitTenantEgress, chargePublishEgress, chargeDirectEgress, excludedRecipient, binaryFrameChargeBytes, envelopeWireBytes, markAdmitted, admittedByBatch } from './egress-budget.js';
+import { egressGate, resolvePublishTenant, admitPublishEgress, admitTopicEgress, admitTenantEgress, chargePublishEgress, chargeDirectEgress, excludedRecipient, binaryFrameChargeBytes, envelopeWireBytes, markAdmitted, preparedBatchBody, admittedByBatch } from './egress-budget.js';
 import { buildBinaryFrame } from '../wire.js';
 import { now, monotonicNow, clearTimer, setTimer, randomBytes, randomFloat, randomU32, randomUuid } from '../runtime.js';
 import { capCounts, captureResumeFrame, counters, maxSeenSeq, divergenceDiagnostics, pressureListeners, pressureSnapshot, publishRateListeners, recordSeen, recordStampedSeen, resumeBuffers, sharedTopics, subscribeAuth, topicSeqs, topicSubscriberCounts, wsConnections } from './state.js';
-import { completeSerializedEnvelope, completeSerializedGameEnvelope } from '../utils/epoch.js';
+import { prepareBatchPublications, completeSerializedEnvelope, finishGameEnvelope } from '../utils/epoch.js';
 import { app, wsDebug, WS_COMPRESSION_ON, ALLOW_NON_ASCII_TOPICS } from './config.js';
 import { envelopePrefix } from './envelope-cache.js';
 import { batchRelay, batchRelayCoalesced, relayBatched } from './relay.js';
@@ -23,7 +23,7 @@ import { readHlc } from './hlc.js';
 import { BATCH_FRAME_WARN_BYTES, bumpOut, warnLargeBatchFrame } from './pressure-metrics.js';
 import { flushCoalescedFor, runUserSubscribeGate, hasUserSubscribeHook } from './subscribe-hooks.js';
 import { ensureWireId, ensureWireState, poisonWireState, wireStatePoisoned } from './wire-state.js';
-import { GAME_FANOUT_CAP, GAME_FANOUT_SCHEMA_VERSION, encodeGameFanoutPayload, assertGameLaneClusterSafe } from './game-ingress.js';
+import { GAME_FANOUT_CAP, GAME_FANOUT_SCHEMA_VERSION, hasGameFanoutRecipient, prepareGamePublish, assertGameLaneClusterSafe } from './game-ingress.js';
 import { assertClusterSequenceAuthority, assertClusterSequenceAuthorityValues, assertBatchSequenceAuthority, assertBatchEntrySequenceAuthority } from './cluster-sequence-policy.js';
 
 // The relay receive half's token, passed as an argument to publishWire and
@@ -274,7 +274,7 @@ export const platform = {
 		assertStampableSeq(seqOption);
 		if (deliveryAuthorization.deciding) {
 			const captured = { seq: seqOption, relay: relayOption, compress: compressOption, jitterMs: jitterOption };
-			if (admittedByBatch(options)) markAdmitted(captured);
+			if (admittedByBatch(options)) markAdmitted(captured, preparedBatchBody(options));
 			deliveryAuthorization.deferOperation(() => platform.publish(topic, event, data, captured));
 			return app.numSubscribers(topic) > 0 || !!(parentPort && relayOption !== false);
 		}
@@ -297,7 +297,7 @@ export const platform = {
 			}
 			// Serialize before stamping: a refused value must not consume a sequence
 			// number or raise the recovery watermark for a frame that never existed.
-			const body = envelopePrefix(topic, event) + envelopeData(data);
+			const body = preparedBatchBody(options) ?? (envelopePrefix(topic, event) + envelopeData(data));
 			counters.publishCountWindow++;
 			const seq = stampSeqValue(seqOption, topicSeqs, topic, seqBound);
 			// Record the highest seq this worker has observed for the topic. An
@@ -2432,16 +2432,16 @@ export const platform = {
 		}
 		// Serialized before the stamp: a value with no JSON form must not
 		// consume this room's seq.
-		const body = envelopePrefix(topic, event) + envelopeData(data);
+		const wantBinary = capCounts.has(GAME_FANOUT_CAP) && hasGameFanoutRecipient(wsConnections, senderWs, topic, wireStatePoisoned);
+		const prepared = prepareGamePublish(envelopePrefix(topic, event), event, data, id, wantBinary);
 		counters.publishCountWindow++;
 		const seq = stampSeqValue(undefined, topicSeqs, topic, seqBound);
 		if (seq !== null) recordStampedSeen(maxSeenSeq, topic, seq, seqBound);
-		const envelope = completeSerializedGameEnvelope(body, seq, id);
+		const envelope = finishGameEnvelope(prepared.body, seq, prepared.idTail);
 		fatal(envelope.length > 0, 'envelope.empty', null);
 		// The one egress charge for this logical publish. Compact-binary
 		// recipients are charged the envelope size too: the 0x03 form is
-		// per-capability and encoded lazily inside the walk, and forcing the
-		// encode on every publish just to price it would tax the 60 Hz lane.
+		// per-capability and assembled before the stamp only when a peer negotiated it.
 		chargePublishEgress(topic, egressTenant, 1, recipients, envelope.length, chargeableBytes(envelope, recipients));
 		// Fan out to the topic's LOCAL subscribers, skipping the sender. The single
 		// C++ app.publish fan-out cannot skip a socket, so the exclusion forces the
@@ -2459,13 +2459,12 @@ export const platform = {
 		// subscriber would receive (compact-binary subscribers recover via their own
 		// wire-id announce on join, not this buffer). One guarded size check.
 		if (resumeBuffers.size > 0) captureResumeFrame(topic, seq, envelope, false);
-		const wantBinary = capCounts.has(GAME_FANOUT_CAP);
+
 		const seqOnWire = seq == null ? 0 : seq;
 		/** @type {Uint8Array | null} */
-		let sharedPayload = null;
-		let sharedEncoded = false;
+		const sharedPayload = prepared.payload;
 		/** @type {Map<number, Uint8Array> | null} */
-		let sharedFrameById = null;
+		const sharedFrameById = sharedPayload === null ? null : new Map();
 		let delivered = 0;
 		const envelopeCache = deliveryAuthorization.cache();
 		const fanout = deliveryAuthorization.begin();
@@ -2478,11 +2477,6 @@ export const platform = {
 				if (!subs || !subs.has(topic)) continue;
 				const caps = wantBinary ? ud[WS_CAPS] : null;
 				const compact = caps && caps.has(GAME_FANOUT_CAP) && !wireStatePoisoned(ud, GAME_FANOUT_CAP);
-				if (compact && !sharedEncoded) {
-					sharedPayload = encodeGameFanoutPayload(event, data, id);
-					sharedEncoded = true;
-					if (sharedPayload !== null) sharedFrameById = new Map();
-				}
 				if (compact && sharedPayload !== null) {
 					const wid = ensureWireId(ws, ud, topic);
 					if (wid === -1) {
@@ -2769,8 +2763,9 @@ export const platform = {
 				// recipient count here (the paths differ only in dispatch), and a
 				// tenant decides once on everything it owns in the batch.
 				if (egressGate.armed && !admitBatchEgress(messages, null)) return;
-				for (let i = 0; i < messages.length; i++) {
-					const m = messages[i];
+				const prepared = prepareBatchPublications(messages, (topic, event, data) => envelopePrefix(topic, event) + envelopeData(data));
+				for (let i = 0; i < prepared.length; i++) {
+					const m = prepared[i];
 					// The snapshot, not a spread of the live object: publish() consumes
 					// exactly these fields, and the values it stamps must be the ones
 					// the atomic pre-pass above already judged.
@@ -2779,7 +2774,7 @@ export const platform = {
 						relay: msgRelays[i],
 						jitterMs: msgJitters[i],
 						compress: compressOptIn
-					}));
+					}, m.body));
 				}
 
 				return;

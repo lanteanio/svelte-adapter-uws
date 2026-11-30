@@ -37,10 +37,10 @@ import {
 } from './config-guards.js';
 import { assertBatchSequenceAuthority, assertBatchEntrySequenceAuthority, assertClusterSequenceAuthorityValues } from './runtime/handler/cluster-sequence-policy.js';
 import { snapshotBatchOptions } from './runtime/utils/publish-options.js';
-import { assertStampableSeq, completeSerializedEnvelope, completeSerializedGameEnvelope, envelopeData } from './runtime/utils/epoch.js';
+import { assertStampableSeq, prepareBatchPublications, completeSerializedEnvelope, finishGameEnvelope, envelopeData } from './runtime/utils/epoch.js';
 import { createMessageAdmission, messageOverloadedFrame, runAdmittedMessageHook, runAdmittedMessageWork } from './runtime/utils/message-admission.js';
 import { createByteBudget, controlFrameBytes, MAX_CONTROL_EGRESS_BYTES, CONTROL_EGRESS_WINDOW_MS, CONTROL_FLOOD_CLOSE_CODE } from './runtime/utils/byte-budget.js';
-import { normalizeEgressOptions, createEgressAccount, envelopeWireBytes, markAdmitted, admittedByBatch } from './runtime/utils/egress-account.js';
+import { normalizeEgressOptions, createEgressAccount, envelopeWireBytes, markAdmitted, preparedBatchBody, admittedByBatch } from './runtime/utils/egress-account.js';
 import { readMetricMirror } from './runtime/utils/metrics.js';
 import { mergeSamples } from './runtime/utils/metrics-merge.js';
 import { privateValueMetadata } from './runtime/utils/observability-privacy.js';
@@ -426,7 +426,7 @@ function ignoreRequestError() {}
 import { dispatchIngressFrame, bindIngress, ingressOkFrame, ingressBoundFrame, ingressRefusedFrame, WIRE_INGRESS_CAP } from './runtime/handler/ingress.js';
 import { LIVENESS_CAP, LIVENESS_FRAME, isLivenessProbe } from './runtime/handler/liveness.js';
 import { renderAppShell, createDashboardSnapshots, checkDashboardAccess } from './dev-dashboard.js';
-import { registerGameIngress, gameDenial } from './runtime/handler/game-ingress.js';
+import { registerGameIngress, relayClientGame, prepareGamePublish } from './runtime/handler/game-ingress.js';
 import { now, monotonicNow, randomFloat, randomU32, randomUuid, randomBytes } from './runtime/runtime.js';
 
 /**
@@ -713,14 +713,7 @@ export default function uws(options = {}) {
 		const gud = wrapped.getUserData();
 		const grantTopic = gud?.[WS_PUBLISH_GRANT];
 		// The dev server is one process, so the lane is always cluster-safe here.
-		const denied = gameDenial(true, grantTopic, msg.event, msg.id);
-		if (denied !== null) {
-			// A denial the client's frame bought: charged to the control budget
-			// through the wrapper-aware sender, as on the binary lane.
-			sendControlWrappedV(wrapped, denied);
-			return;
-		}
-		context.platform.publishGame(wrapped, grantTopic, msg.event, msg.data, msg.id);
+		return relayClientGame(wrapped, context.platform, true, grantTopic, msg, sendControlWrappedV);
 	};
 	// Mirror production: block client-initiated subscribes to `__`-prefixed
 	// system topics by default. A registered plugin namespace may reach its hook,
@@ -941,7 +934,7 @@ export default function uws(options = {}) {
 		if (deliveryAuthorization.deciding) {
 			const captured = options == null ? options : { seq: options.seq, relay: options.relay, compress: options.compress, jitterMs: options.jitterMs };
 			assertStampableSeq(captured?.seq);
-			if (admittedByBatch(options)) markAdmitted(captured);
+			if (admittedByBatch(options)) markAdmitted(captured, preparedBatchBody(options));
 			deliveryAuthorization.deferOperation(() => deliver(topic, event, data, captured, excludeWs, dataJson));
 			return countEgressRecipientsV(topic, excludeWs) > 0;
 		}
@@ -956,7 +949,7 @@ export default function uws(options = {}) {
 			// Mirror the production `{ jitterMs }` de-herd window stamp (platform.publish):
 			// carry the window so each client rolls its own dispatch delay.
 			const jitterMs = options?.jitterMs;
-			const body = '{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":' + (dataJson !== undefined ? dataJson : envelopeData(data));
+			const body = preparedBatchBody(options) ?? ('{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":' + (dataJson !== undefined ? dataJson : envelopeData(data)));
 			const envelope = completeSerializedEnvelope(body, null, jitterMs);
 			// Dev-live egress enforcement, one charge point (the wire and batch
 			// mirrors delegate here). Recipients are counted before the first
@@ -1083,12 +1076,13 @@ export default function uws(options = {}) {
 				// admitting per event would deliver a prefix and refuse the
 				// tail, and dev is where an operator validates the budget.
 				if (egressAccountV.enabled && !admitBatchEgressV(messages, null)) return;
-				for (let i = 0; i < messages.length; i++) {
-					const m = messages[i];
+				const prepared = prepareBatchPublications(messages, (topic, event, data) => '{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":' + envelopeData(data));
+				for (let i = 0; i < prepared.length; i++) {
+					const m = prepared[i];
 					// The snapshot, never the caller's object: the value vetted
 					// above is the value delivered, whatever an accessor answers now.
 					const per = snapshots[i] ?? {};
-					if (egressAccountV.enabled) markAdmitted(per);
+					markAdmitted(per, m.body);
 					publish(m.topic, m.event, m.data, per);
 				}
 
@@ -2084,9 +2078,9 @@ export default function uws(options = {}) {
 				}
 				// Serialized before the stamp: a value with no JSON form must not
 				// consume this room's seq.
-				const body = '{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":' + envelopeData(data);
+				const prepared = prepareGamePublish('{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":', event, data, id, false);
 				const seq = stampSeq(undefined, gameTopicSeqs, topic);
-				const env = completeSerializedGameEnvelope(body, seq, id);
+				const env = finishGameEnvelope(prepared.body, seq, prepared.idTail);
 				if (egressAccountV.enabled) {
 					egressAccountV.charge(topic, egressTenant, 1, egressRecipients, chargeableBytesV(env, egressRecipients));
 				}

@@ -80,6 +80,14 @@ const EGRESS_ADMITTED = Symbol('adapter-uws.egress-admitted');
  */
 const ADMIT_TOKEN = Symbol('adapter-uws.egress-admit-token');
 
+// A caller-supplied options object cannot supply or impersonate a prepared
+// envelope. Its lifetime follows the internal options for this batch entry.
+const preparedBatchBodies = new WeakMap();
+
+export function preparedBatchBody(options) {
+	return preparedBatchBodies.get(options);
+}
+
 /**
  * Mark an options object this runtime built as already admitted.
  *
@@ -108,9 +116,11 @@ const ADMIT_TOKEN = Symbol('adapter-uws.egress-admit-token');
  *
  * @template {object} T
  * @param {T} options
+ * @param {string} [body] the serialized envelope body for this entry
  * @returns {T}
  */
-export function markAdmitted(options) {
+export function markAdmitted(options, body = undefined) {
+	if (body !== undefined) preparedBatchBodies.set(options, body);
 	Object.defineProperty(options, EGRESS_ADMITTED, {
 		value: ADMIT_TOKEN,
 		writable: true,

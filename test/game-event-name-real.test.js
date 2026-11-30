@@ -5,6 +5,9 @@
 // `game-denied` INVALID before it gets that far: the sender stays connected,
 // nothing reaches the room, and the room's next frame still takes seq 1.
 
+import { checkGameSerialization } from './fixture/src/lib/server/game-serialization-check.js';
+import { buildBinaryFrame } from '../src/runtime/wire.js';
+import { encodeValue } from '../src/runtime/wire-value.js';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { WebSocket } from 'ws';
 import { hasUWS, startRealRuntime } from './helpers/real-runtime.js';
@@ -14,6 +17,10 @@ import { bootViteDev } from './helpers/vite-dev.js';
 const handler = {
 	message(ws, { data, platform }) {
 		const msg = JSON.parse(Buffer.from(data).toString());
+		if (msg?.type === 'game-serialization-check') {
+			checkGameSerialization(ws, platform, msg.topic);
+			return;
+		}
 		if (msg?.type === 'game-grant') {
 			platform.grantPublish(ws, msg.topic);
 			platform.send(ws, 'probe', 'game-granted', { topic: msg.topic });
@@ -67,6 +74,50 @@ for (const [surface, available, boot] of SURFACES) {
 		let server;
 		beforeAll(async () => { server = await boot(); }, 400000);
 		afterAll(async () => { await server?.stop(); });
+
+		it('keeps bounded scalar ids across JSON and negotiated binary game inputs', async () => {
+			const topic = 'arena:input-id:' + (++room);
+			const sender = await connect(server.wsUrl, server.wsOptions);
+			const peer = await connect(server.wsUrl, server.wsOptions);
+			try {
+				peer.send({ type: 'subscribe', topic, ref: 1 });
+				await peer.until(() => peer.messages.some(m => m.type === 'subscribed' && m.ref === 1), 'subscribe');
+				sender.send({ type: 'game-grant', topic });
+				await sender.until(() => sender.messages.some(m => m.event === 'game-granted'), 'grant');
+				sender.send({ type: 'hello', caps: ['wire.ingress:1'] });
+				await sender.until(() => sender.messages.some(m => m.type === 'ingress-ok'), 'ingress hello');
+				sender.send({ type: 'ingress-bind', id: 3, kind: 'game:1' });
+				await sender.until(() => sender.messages.some(m => m.type === 'ingress-bound' && m.id === 3), 'bind');
+				sender.send({ type: 'game', event: 'move', data: 0, id: { label: 'draft' } });
+				sender.ws.send(buildBinaryFrame(1, 3, 1, encodeValue(['move', 0, false])));
+				await sender.until(() => sender.messages.filter(m => m.type === 'game-denied').length === 2, 'id refusals');
+				expect(sender.messages.filter(m => m.type === 'game-denied')).toEqual(Array(2).fill({ type: 'game-denied', reason: 'INVALID' }));
+				sender.send({ type: 'game', event: 'move', data: 1, id: 2.5 });
+				sender.ws.send(buildBinaryFrame(1, 3, 2, encodeValue(['move', 2, 'input-2'])));
+				await peer.until(() => peer.messages.filter(m => m.topic === topic && m.event === 'move').length === 2, 'two moves');
+				expect(peer.messages.filter(m => m.event === 'move').map(m => [m.seq, m.id, m.data])).toEqual([[1, 2.5, 1], [2, 'input-2', 2]]);
+			} finally { sender.ws.terminate(); peer.ws.terminate(); }
+		});
+
+		it('preserves subsequent application publication after a bounded serializer refusal', async () => {
+			const topic = 'arena:app-serialization:' + (++room);
+			const sender = await connect(server.wsUrl, server.wsOptions);
+			const peer = await connect(server.wsUrl, server.wsOptions);
+			const other = await connect(server.wsUrl, server.wsOptions);
+			try {
+				other.send({ type: 'hello', caps: ['game.fanout:1'] });
+				other.send({ type: 'subscribe', topic: topic + ':lobby', ref: 7 });
+				await other.until(() => other.messages.some(m => m.type === 'subscribed' && m.ref === 7), 'other room');
+				peer.send({ type: 'subscribe', topic, ref: 1 });
+				peer.send({ type: 'subscribe', topic: topic + ':batch', ref: 2 });
+				await peer.until(() => peer.messages.filter(m => m.type === 'subscribed').length === 2, 'subscriptions');
+				sender.send({ type: 'game-serialization-check', topic });
+				await sender.until(() => sender.messages.some(m => m.event === 'application-serialization-checked'), 'application result');
+				await peer.until(() => peer.messages.some(m => m.event === 'accepted-game'), 'subsequent game');
+				expect(sender.messages.find(m => m.event === 'application-serialization-checked').data).toEqual({ gameRejected: true, batchRejected: true, calls: 1, compactReads: 0, seq: 1 });
+				expect(peer.messages.filter(m => m.event).map(m => [m.event, m.data])).toEqual([['accepted-batch', 1], ['accepted-game', { x: 1 }]]);
+			} finally { sender.ws.terminate(); peer.ws.terminate(); other.ws.terminate(); }
+		});
 
 		it.each([
 			['a quote', '{"type":"game","event":"a\\"b","data":null,"id":8}'],

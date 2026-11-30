@@ -1,3 +1,4 @@
+import { isTestInvariantFailure } from './assertions.js';
 import { monotonicNow } from '../runtime.js';
 import { runMessageHook } from './hook-boundary.js';
 import { emitOperationalEvent, diagnosticError } from '../diagnostic.js';
@@ -345,17 +346,15 @@ export async function runAdmittedMessageWork(admission, ws, context, work, onOve
  * @returns {unknown}
  */
 function runContainedWork(ws, context, work) {
-	let result;
 	try {
-		result = work(ws, context);
-	} catch (err) {
-		containMessageWorkFailure(ws, err);
-		return undefined;
+		const result = work(ws, context);
+		if (result !== null && (typeof result === 'object' || typeof result === 'function') && typeof (/** @type {any} */ (result)).then === 'function') {
+			return Promise.resolve(result).catch(error => { containMessageWorkFailure(ws, error); });
+		}
+		return result;
+	} catch (error) {
+		containMessageWorkFailure(ws, error);
 	}
-	if (result !== null && typeof result === 'object' && typeof (/** @type {any} */ (result)).then === 'function') {
-		return (/** @type {Promise<unknown>} */ (result)).then(undefined, (err) => { containMessageWorkFailure(ws, err); });
-	}
-	return result;
 }
 
 /**
@@ -367,6 +366,7 @@ function runContainedWork(ws, context, work) {
  * @param {unknown} err
  */
 function containMessageWorkFailure(ws, err) {
+	if (isTestInvariantFailure(err)) throw err;
 	try {
 		let requestId = null;
 		try { requestId = ws.getUserData()?.[WS_PLATFORM]?.requestId ?? null; } catch { /* already closed */ }

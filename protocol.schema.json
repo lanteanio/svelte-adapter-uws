@@ -286,23 +286,23 @@
       "required": ["type", "id"]
     },
     "game": {
-      "description": "Client -> server client-driven relay publish (the `game` lane, PROTOCOL.md section 3.10). Carries NO topic: the server derives it from the connection's publish grant. `event` is a string; `data` is any JSON value; `id` is an optional client-chosen input id echoed on the fan-out.",
+      "description": "Client -> server client-driven relay publish (the `game` lane, PROTOCOL.md section 3.10). Carries NO topic: the server derives it from the connection's publish grant. `event` is a string; `data` is any JSON value; `id` is an optional finite number or string chosen by the client, echoed on the fan-out.",
       "type": "object",
       "properties": {
         "type": { "const": "game" },
         "event": { "type": "string" },
         "data": {},
-        "id": { "$ref": "#/$defs/ref" }
+        "id": { "type": ["number", "string"] }
       },
       "required": ["type", "event"]
     },
     "game-denied": {
-      "description": "Server -> the sender of a rejected `game` frame (PROTOCOL.md section 3.10). `FORBIDDEN`: no publish grant. `INVALID`: granted but a malformed frame (an event that is not a string or not a valid name). `id` is echoed when the rejected frame carried one.",
+      "description": "Server -> the sender of a rejected `game` frame (PROTOCOL.md section 3.10). `FORBIDDEN`: no publish grant. `INVALID`: a malformed id, or a granted frame with an invalid event or unserializable payload. Only valid ids are echoed.",
       "type": "object",
       "properties": {
         "type": { "const": "game-denied" },
         "reason": { "enum": ["FORBIDDEN", "INVALID"] },
-        "id": { "$ref": "#/$defs/ref" }
+        "id": { "type": ["number", "string"] }
       },
       "required": ["type", "reason"]
     },
