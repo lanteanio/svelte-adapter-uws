@@ -91,6 +91,7 @@ export const ADAPTER_ERROR_IDS = Object.freeze({
 	WS_SHUTDOWN_HOOK_THREW: 'ADAPTER-ERR-WS-SHUTDOWN-HOOK-THREW',
 	WS_SHUTDOWN_HOOK_UNSETTLED: 'ADAPTER-ERR-WS-SHUTDOWN-HOOK-UNSETTLED',
 	MESSAGE_HOOK: 'ADAPTER-ERR-MESSAGE-HOOK',
+	MESSAGE_WORK: 'ADAPTER-ERR-MESSAGE-WORK',
 	OPEN_HOOK: 'ADAPTER-ERR-OPEN-HOOK',
 	DRAIN_HOOK: 'ADAPTER-ERR-DRAIN-HOOK',
 	CLOSE_HOOK: 'ADAPTER-ERR-CLOSE-HOOK',
@@ -1302,6 +1303,23 @@ export const ADAPTER_ERROR_REGISTRY = Object.freeze([
 		sources: Object.freeze(['src/runtime/utils/hook-boundary.js']),
 		anchor: 'adapter-err-message-hook',
 		help: 'docs/errors.md#adapter-err-message-hook'
+	}),
+	Object.freeze({
+		id: ADAPTER_ERROR_IDS.MESSAGE_WORK,
+		code: null,
+		event: 'ws.message-work.failed',
+		component: 'runtime.websocket',
+		severity: 'error',
+		emission: 'direct',
+		problemPrefix: 'Handling a client frame failed inside the adapter; the connection was closed.',
+		messagePrefix: direct('runtime.websocket', 'ws.message-work.failed', 'error', 'Handling a client frame failed inside the adapter; the connection was closed.'),
+		cause: 'Work the adapter itself runs for a client frame threw or rejected: the relay publish behind a JSON `game` frame. Frames the adapter can refuse with a typed answer, such as a `game` frame whose event is not a valid name, are refused before this point, so this reports a defect rather than a bad frame.',
+		consequence: "That client's connection is closed with code 1011 and the reason `Message handling error`; the cause stays server-side and is not sent to the client. Other connections and the worker are unaffected.",
+		automaticRecovery: 'None for the frame. The client sees a close, and reconnection is the client library\'s own resume path.',
+		nextAction: 'Register setOperationalEventSink from svelte-adapter-uws/observability to handle ws.message-work.failed. Attributes contain the stable errorId, the connection requestId and a bounded error projection whose text can carry values from the frame. If a frame a client can send reproduces it, report it with that error: the frame should have been refused with a typed answer.',
+		sources: Object.freeze(['src/runtime/utils/message-admission.js']),
+		anchor: 'adapter-err-message-work',
+		help: 'docs/errors.md#adapter-err-message-work'
 	}),
 	Object.freeze({
 		id: ADAPTER_ERROR_IDS.OPEN_HOOK,

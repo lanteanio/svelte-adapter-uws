@@ -392,7 +392,7 @@ function ignoreRequestError() {}
 import { dispatchIngressFrame, bindIngress, ingressOkFrame, ingressBoundFrame, WIRE_INGRESS_CAP } from './runtime/handler/ingress.js';
 import { LIVENESS_CAP, LIVENESS_FRAME, isLivenessProbe } from './runtime/handler/liveness.js';
 import { renderAppShell, createDashboardSnapshots, checkDashboardAccess } from './dev-dashboard.js';
-import { registerGameIngress } from './runtime/handler/game-ingress.js';
+import { registerGameIngress, gameDenial } from './runtime/handler/game-ingress.js';
 import { now, monotonicNow, randomFloat, randomU32, randomUuid, randomBytes } from './runtime/runtime.js';
 
 /**
@@ -678,11 +678,9 @@ export default function uws(options = {}) {
 		const msg = context.msg;
 		const gud = wrapped.getUserData();
 		const grantTopic = gud?.[WS_PUBLISH_GRANT];
-		if (!grantTopic || typeof msg.event !== 'string') {
-			const reason = grantTopic ? 'INVALID' : 'FORBIDDEN';
-			const denied = msg.id === undefined
-				? JSON.stringify({ type: 'game-denied', reason })
-				: JSON.stringify({ type: 'game-denied', reason, id: msg.id });
+		// The dev server is one process, so the lane is always cluster-safe here.
+		const denied = gameDenial(true, grantTopic, msg.event, msg.id);
+		if (denied !== null) {
 			// A denial the client's frame bought: charged to the control budget
 			// through the wrapper-aware sender, as on the binary lane.
 			sendControlWrappedV(wrapped, denied);
@@ -5317,7 +5315,7 @@ export default function uws(options = {}) {
 							if (msg.type === 'game') {
 								// Client-driven relay publish (the game lane). The topic
 								// is the connection's publish grant, never client-supplied.
-								// Ungranted or a non-string event -> game-denied; granted
+								// Ungranted or an invalid event name -> game-denied; granted
 								// -> stamp seq, fan out to the room excluding this sender.
 								// `data` carries the raw frame so the byte-rate
 								// buckets charge this lane like every other

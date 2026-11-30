@@ -26,7 +26,7 @@ import { carriesPreParsedEnvelope, deniesWireSystemTopicSubscribe, deniesWireSub
 import { beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, releaseDerivedSubscriptions, isAuthorizationHook, WS_REVOKED_UNSUBSCRIBE, WS_COHORT_JOIN, WS_COHORT_LEAVE, WS_RELEASE_MEMBERSHIP } from './runtime/utils/ws-symbols.js';
 import { dispatchIngressFrame, bindIngress, ingressOkFrame, ingressBoundFrame, WIRE_INGRESS_CAP } from './runtime/handler/ingress.js';
 import { LIVENESS_CAP, LIVENESS_FRAME, isLivenessProbe } from './runtime/handler/liveness.js';
-import { registerGameIngress, GAME_FANOUT_CAP, GAME_FANOUT_SCHEMA_VERSION, encodeGameFanoutPayload } from './runtime/handler/game-ingress.js';
+import { registerGameIngress, gameDenial, GAME_FANOUT_CAP, GAME_FANOUT_SCHEMA_VERSION, encodeGameFanoutPayload } from './runtime/handler/game-ingress.js';
 import { createMessageAdmission, messageOverloadedFrame, runAdmittedMessageHook, runAdmittedMessageWork } from './runtime/utils/message-admission.js';
 import { runUnsubscribeHook } from './runtime/utils/unsubscribe-hook.js';
 import { authorizeResumeTopics, replayDeniedFrame } from './runtime/utils/resume-authorization.js';
@@ -494,11 +494,9 @@ export async function createTestServer(options = {}) {
 		const msg = context.msg;
 		const gud = ws.getUserData();
 		const grantTopic = gud[WS_PUBLISH_GRANT];
-		if (!grantTopic || typeof msg.event !== 'string') {
-			const reason = grantTopic ? 'INVALID' : 'FORBIDDEN';
-			const denied = msg.id === undefined
-				? JSON.stringify({ type: 'game-denied', reason })
-				: JSON.stringify({ type: 'game-denied', reason, id: msg.id });
+		// The test server is one process, so the lane is always cluster-safe here.
+		const denied = gameDenial(true, grantTopic, msg.event, msg.id);
+		if (denied !== null) {
 			sendControlT(ws, denied);
 			return;
 		}
@@ -4053,7 +4051,7 @@ export async function createTestServer(options = {}) {
 						if (msg.type === 'game') {
 							// Client-driven relay publish (the game lane). The topic is
 							// the connection's publish grant, never client-supplied.
-							// Ungranted or a non-string event -> game-denied; granted ->
+							// Ungranted or an invalid event name -> game-denied; granted ->
 							// stamp seq, fan out to the room excluding this sender, echo id.
 							// `data` carries the raw frame so the byte-rate buckets
 							// charge this lane like every other application-work

@@ -2,8 +2,8 @@
 
 Search this page with the exact stable ID, code, event, or beginning of the message you saw.
 Every failure emitted as a diagnostic event is indexed below with its cause, what it means
-for traffic, whether anything recovers on its own, and what to do next: 50 entries
-against the 56 distinct diagnostic events emitted from the scanned sources, plus
+for traffic, whether anything recovers on its own, and what to do next: 51 entries
+against the 57 distinct diagnostic events emitted from the scanned sources, plus
 38 entries indexing consequential plain console lines that never enter the diagnostic
 pipeline - each such line is printed through the registry and carries its stable ID tag, so
 the emitted text cannot drift from the prefix indexed here. The remaining emitted events are
@@ -94,6 +94,7 @@ generate and ship their own runtime-owned references on the same release channel
 | [ADAPTER-ERR-WS-SHUTDOWN-HOOK-THREW](#adapter-err-ws-shutdown-hook-threw) | `ws.shutdown-hook.threw` | `[ws] the WebSocket shutdown hook threw` |
 | [ADAPTER-ERR-WS-SHUTDOWN-HOOK-UNSETTLED](#adapter-err-ws-shutdown-hook-unsettled) | `ws.shutdown-hook.unsettled` | `[ws] the WebSocket shutdown hook has not settled after ` |
 | [ADAPTER-ERR-MESSAGE-HOOK](#adapter-err-message-hook) | `ws.message-hook.threw` | `[ws] the message hook threw` |
+| [ADAPTER-ERR-MESSAGE-WORK](#adapter-err-message-work) | `ws.message-work.failed` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.websocket event=ws.message-work.failed severity=error] Handling a client frame failed inside the adapter; the connection was closed.` |
 | [ADAPTER-ERR-OPEN-HOOK](#adapter-err-open-hook) | `ws.open-hook.threw` | `[ws] the open hook threw` |
 | [ADAPTER-ERR-DRAIN-HOOK](#adapter-err-drain-hook) | `ws.drain-hook.threw` | `[ws] the drain hook threw` |
 | [ADAPTER-ERR-CLOSE-HOOK](#adapter-err-close-hook) | `ws.close-hook.threw` | `[ws] the close hook threw` |
@@ -117,8 +118,8 @@ generate and ship their own runtime-owned references on the same release channel
 ## Emitted diagnostic event coverage
 
 This inventory is derived at generation time by scanning `src/runtime/`, `src/observability.js`,
-and `src/vite.js` for emitted diagnostic events; the runtime emits 56 distinct events.
-The 50 indexed above carry stable IDs and full operator guidance; the remaining 6
+and `src/vite.js` for emitted diagnostic events; the runtime emits 57 distinct events.
+The 51 indexed above carry stable IDs and full operator guidance; the remaining 6
 are informational. That split is enforced by severity rather than by a list: an emitted event
 is exempt from the indexed reference only while every severity it is emitted at is
 informational, so promoting one to a warning or an error fails generation until it is indexed.
@@ -173,6 +174,7 @@ Indexed events:
 - `tls.swap-failed` - [ADAPTER-ERR-TLS-SWAP](#adapter-err-tls-swap)
 - `tls.watch-failed` - [ADAPTER-ERR-TLS-WATCH](#adapter-err-tls-watch)
 - `tls.watch-lost` - [ADAPTER-ERR-TLS-WATCH-LOST](#adapter-err-tls-watch-lost)
+- `ws.message-work.failed` - [ADAPTER-ERR-MESSAGE-WORK](#adapter-err-message-work)
 - `ws.send-coalesced.unserializable` - [ADAPTER-ERR-COALESCED-UNSERIALIZABLE](#adapter-err-coalesced-unserializable)
 - `ws.recover-hook.threw` - [ADAPTER-ERR-RECOVER-HOOK](#adapter-err-recover-hook)
 
@@ -1072,6 +1074,18 @@ searchable log prefix is:
 - **Next action:** Fix the hook, or catch inside it and answer the client deliberately. The error printed with this line is the original throw.
 - **Runtime help:** `docs/errors.md#adapter-err-message-hook`
 - **Runtime sources:** [src/runtime/utils/hook-boundary.js](../src/runtime/utils/hook-boundary.js)
+
+<a id="adapter-err-message-work"></a>
+## `ADAPTER-ERR-MESSAGE-WORK`
+
+- **Code/event:** `ws.message-work.failed`
+- **Message prefix:** `[lantean/diagnostic source=svelte-adapter-uws component=runtime.websocket event=ws.message-work.failed severity=error] Handling a client frame failed inside the adapter; the connection was closed.`
+- **Cause:** Work the adapter itself runs for a client frame threw or rejected: the relay publish behind a JSON `game` frame. Frames the adapter can refuse with a typed answer, such as a `game` frame whose event is not a valid name, are refused before this point, so this reports a defect rather than a bad frame.
+- **Consequence:** That client's connection is closed with code 1011 and the reason `Message handling error`; the cause stays server-side and is not sent to the client. Other connections and the worker are unaffected.
+- **Automatic recovery:** None for the frame. The client sees a close, and reconnection is the client library's own resume path.
+- **Next action:** Register setOperationalEventSink from svelte-adapter-uws/observability to handle ws.message-work.failed. Attributes contain the stable errorId, the connection requestId and a bounded error projection whose text can carry values from the frame. If a frame a client can send reproduces it, report it with that error: the frame should have been refused with a typed answer.
+- **Runtime help:** `docs/errors.md#adapter-err-message-work`
+- **Runtime sources:** [src/runtime/utils/message-admission.js](../src/runtime/utils/message-admission.js)
 
 <a id="adapter-err-open-hook"></a>
 ## `ADAPTER-ERR-OPEN-HOOK`

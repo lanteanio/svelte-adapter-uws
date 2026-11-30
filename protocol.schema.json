@@ -297,7 +297,7 @@
       "required": ["type", "event"]
     },
     "game-denied": {
-      "description": "Server -> the sender of a rejected `game` frame (PROTOCOL.md section 3.10). `FORBIDDEN`: no publish grant. `INVALID`: granted but a malformed frame (non-string event). `id` is echoed when the rejected frame carried one.",
+      "description": "Server -> the sender of a rejected `game` frame (PROTOCOL.md section 3.10). `FORBIDDEN`: no publish grant. `INVALID`: granted but a malformed frame (an event that is not a string or not a valid name). `id` is echoed when the rejected frame carried one.",
       "type": "object",
       "properties": {
         "type": { "const": "game-denied" },

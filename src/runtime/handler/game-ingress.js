@@ -24,6 +24,7 @@
 import { registerIngress } from './ingress.js';
 import { decodeValue, encodeValue } from '../wire-value.js';
 import { WS_PUBLISH_GRANT } from '../utils.js';
+import { isValidWireTopic } from '../utils/topic.js';
 import { workerData } from 'node:worker_threads';
 
 /** The ingress kind a client binds to publish `game` frames as `0x03`. */
@@ -113,8 +114,8 @@ export function decodeGameFrame(payload) {
 /**
  * Route a decoded `game:1` frame: gate on the connection's publish grant and
  * relay via `platform.publishGame` (byte-identical fan-out to the JSON lane), or
- * answer the sender `game-denied` (`FORBIDDEN` no grant / `INVALID` non-string
- * event). The frame's ingress `seq` is ignored - `publishGame` stamps the
+ * answer the sender `game-denied` (`FORBIDDEN` no grant / `INVALID` event that
+ * is not a valid name, see {@link gameDenial}). The frame's ingress `seq` is ignored - `publishGame` stamps the
  * authoritative room seq. `ws` is the platform's connection handle (the uWS
  * socket in production/test, the wrapper in dev).
  *
@@ -136,19 +137,42 @@ export function routeGameFrame(ws, _target, value, platform, _seq, sendControl, 
 	let ud;
 	try { ud = ws.getUserData(); } catch { return; }
 	const grantTopic = ud[WS_PUBLISH_GRANT];
-	const clusterSafe = gameLaneClusterSafe(clusterData);
-	if (!clusterSafe || !grantTopic || typeof value.event !== 'string') {
-		// Keep the frozen denial vocabulary. An unsafe clustered topology has no
-		// valid grant: treating it as FORBIDDEN is both accurate and understood by
-		// existing clients, which already stop sending until they re-join.
-		const reason = clusterSafe && grantTopic ? 'INVALID' : 'FORBIDDEN';
-		const denied = value.id === undefined
-			? JSON.stringify({ type: 'game-denied', reason })
-			: JSON.stringify({ type: 'game-denied', reason, id: value.id });
+	const denied = gameDenial(gameLaneClusterSafe(clusterData), grantTopic, value.event, value.id);
+	if (denied !== null) {
 		sendControl(ws, denied);
 		return;
 	}
 	platform.publishGame(ws, grantTopic, value.event, value.data, value.id);
+}
+
+/**
+ * The `game-denied` frame a client game frame earns, or null when it may be
+ * relayed. Shared by both game twins (the JSON `game` frame and the binary
+ * `game:1` route) on every surface, so they answer identically.
+ *
+ * Keeps the frozen denial vocabulary. `FORBIDDEN`: no publish grant, or an
+ * unsafe clustered topology, which has no valid grant either and is understood
+ * by existing clients, which already stop sending until they re-join.
+ * `INVALID`: the event is not a string, or is not a name the envelope writer
+ * can carry - empty, longer than 256 UTF-16 code units, or holding a quote,
+ * backslash, control character or unpaired surrogate. The event is chosen by
+ * the client, so it is refused here rather than reaching the publish, where the
+ * envelope writer throws on it.
+ *
+ * @param {boolean} clusterSafe - the game lane is cluster-safe in this topology
+ * @param {unknown} grantTopic - the connection's publish grant
+ * @param {unknown} event - the frame's event name
+ * @param {unknown} id - the frame's id, echoed on the denial when present
+ * @returns {string | null}
+ */
+export function gameDenial(clusterSafe, grantTopic, event, id) {
+	let reason;
+	if (!clusterSafe || !grantTopic) reason = 'FORBIDDEN';
+	else if (typeof event !== 'string' || !isValidWireTopic(event, true)) reason = 'INVALID';
+	else return null;
+	return id === undefined
+		? JSON.stringify({ type: 'game-denied', reason })
+		: JSON.stringify({ type: 'game-denied', reason, id });
 }
 
 /**

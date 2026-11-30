@@ -2190,8 +2190,10 @@ export interface GameFrame {
  *
  * - `'FORBIDDEN'` - the connection holds no publish grant (never granted, or
  *   revoked). Grant one with `platform.grantPublish(ws, topic)`.
- * - `'INVALID'` - the connection is granted but the frame was malformed
- *   (a non-string `event`).
+ * - `'INVALID'` - the connection is granted but the frame was malformed: its
+ *   `event` is not a string, or is not a valid name (empty, longer than 256
+ *   UTF-16 code units, or holding a quote, backslash, control character or
+ *   unpaired surrogate). Nothing is relayed and no room seq is consumed.
  */
 export type GameDenialReason = 'FORBIDDEN' | 'INVALID';
 

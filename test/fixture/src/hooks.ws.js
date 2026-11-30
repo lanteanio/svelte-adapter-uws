@@ -151,6 +151,12 @@ export function message(ws, ctx) {
 	if (cursors.hooks.message(ws, ctx)) return;
 	const { data, platform } = ctx;
 	const msg = JSON.parse(Buffer.from(data).toString());
+	if (msg?.type === 'game-grant') {
+		// Bind this connection's game-frame publish grant to a room.
+		platform.grantPublish(ws, msg.topic);
+		platform.send(ws, 'probe', 'game-granted', { topic: msg.topic });
+		return;
+	}
 	if (msg?.type === 'name-probe') {
 		// Topic and event names with an unpaired surrogate are refused; one in
 		// data is escaped by JSON and stays a valid text frame.

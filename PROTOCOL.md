@@ -604,7 +604,7 @@ simulation) rather than one server-side author.
   | Reason | When |
   |---|---|
   | `FORBIDDEN` | The connection holds no publish grant (never granted, or revoked). |
-  | `INVALID` | The connection is granted but the frame was malformed (a non-string `event`). |
+  | `INVALID` | The connection is granted but the frame was malformed: `event` is not a string, or not a valid name (empty, longer than 256 UTF-16 code units, or containing `"`, `\`, a control character or an unpaired surrogate). |
 
   The frame's `id` is echoed on `game-denied` when present, so a client can tie
   the rejection to the input it sent. A well-behaved client stops sending `game`
@@ -997,8 +997,8 @@ and no new framing:
   (`platform.publishGame(ws, grant, event, data, id)`), so the fan-out is
   byte-identical to the JSON lane's fan-out: the JSON lane is the conformance
   ORACLE and the binary twin produces the identical room delivery.
-- A grantless connection, or a non-string `event`, is answered `game-denied`
-  (`FORBIDDEN` / `INVALID`) exactly as the JSON lane (the gate is on the grant, not
+- A grantless connection, or an `event` that is not a valid name, is answered
+  `game-denied` (`FORBIDDEN` / `INVALID`) exactly as the JSON lane (the gate is on the grant, not
   the transport). A client uses the JSON `game` frame whenever it has not
   negotiated binary ingress; the two are interchangeable on the same grant.
 

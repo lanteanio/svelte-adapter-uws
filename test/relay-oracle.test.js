@@ -221,6 +221,38 @@ describe('the game relay lane (conformance oracle)', () => {
 		expect(dataEvents(B)).toEqual([want]);
 	});
 
+	it('a granted frame whose event is not a valid name is answered INVALID on both twins, relaying nothing and consuming no seq', async () => {
+		server = await createTestServer({ handler: relayHandler() });
+		const A = await connectClient(server.wsUrl);
+		const B = await connectClient(server.wsUrl);
+		clients = [A, B];
+		send(A, { type: 'hello', caps: ['wire.ingress:1'] });
+		send(A, { type: 'subscribe', topic: TOPIC, ref: 1 });
+		send(B, { type: 'subscribe', topic: TOPIC, ref: 1 });
+		send(A, { type: 'arm', room: TOPIC });
+		await tick();
+		send(A, { type: 'ingress-bind', id: 1, kind: 'game:1' });
+		await tick();
+		// Names the envelope writer refuses, plus the empty name and one past the
+		// 256-unit cap. The binary codec carries strings as UTF-8, so a lone
+		// surrogate can only arrive on the JSON twin.
+		const binaryBad = ['a"b', 'a\\b', '\n', '', 'x'.repeat(257)];
+		const jsonBad = [...binaryBad, String.fromCharCode(0xd800)];
+		const expected = [];
+		let id = 100;
+		for (const event of jsonBad) { send(A, { type: 'game', event, data: null, id }); expected.push(id++); }
+		let ingressSeq = 1;
+		for (const event of binaryBad) { sendBinaryGame(A, 1, ingressSeq++, event, null, id); expected.push(id++); }
+		await tick();
+		expect(denials(A).map((d) => d.id).sort((x, y) => x - y)).toEqual(expected);
+		expect(denials(A).every((d) => d.reason === 'INVALID')).toBe(true);
+		expect(dataEvents(B)).toEqual([]);
+		// The connection and the room still work, and nothing above took a seq.
+		send(A, { type: 'game', event: 'move', data: null, id: 200 });
+		await tick();
+		expect(dataEvents(B)).toEqual([{ topic: TOPIC, event: 'move', data: null, seq: 1, id: 200 }]);
+	});
+
 	it('the 0x03 binary twin (ingress kind game:1) produces the identical fan-out and denial as the JSON lane', async () => {
 		expect(GAME_INGRESS_KIND).toBe('game:1');
 		// The committed binary A/B vector is self-consistent: rebuilding the frame

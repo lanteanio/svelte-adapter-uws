@@ -1,5 +1,8 @@
 import { monotonicNow } from '../runtime.js';
 import { runMessageHook } from './hook-boundary.js';
+import { emitOperationalEvent, diagnosticError } from '../diagnostic.js';
+import { ADAPTER_ERROR_IDS } from '../error-registry.js';
+import { WS_PLATFORM } from './ws-symbols.js';
 
 const DEFAULT_WINDOW_MS = 1000;
 const MESSAGE_ADMISSION_KEYS = new Set([
@@ -310,7 +313,7 @@ function retainedContext(context) {
  * @param {(ws: object, rejection: { reason: string, scope: string, retryAfterMs?: number }) => void} onOverload
  */
 export async function runAdmittedMessageWork(admission, ws, context, work, onOverload) {
-	if (!admission.enabled) return work(ws, context);
+	if (!admission.enabled) return runContainedWork(ws, context, work);
 	const decision = admission.enter(ws, contextBytes(context));
 	const queuedContext = decision.ok === null ? retainedContext(context) : context;
 	const result = decision.ok === null ? await decision.wait : decision;
@@ -322,8 +325,66 @@ export async function runAdmittedMessageWork(admission, ws, context, work, onOve
 	}
 	try {
 		return await work(ws, queuedContext);
+	} catch (err) {
+		containMessageWorkFailure(ws, err);
 	} finally {
 		result.release();
+	}
+}
+
+/**
+ * Run admitted work so that a throw or a rejection closes this connection
+ * instead of escaping. The socket hosts do not await a message callback, so an
+ * escape becomes an unhandled rejection, and under Node's default policy that
+ * ends the worker and every connection on it. A synchronous result is handed
+ * back as is, without an await, so the common path adds no microtask.
+ *
+ * @param {object} ws
+ * @param {any} context
+ * @param {(ws: object, context: any) => unknown} work
+ * @returns {unknown}
+ */
+function runContainedWork(ws, context, work) {
+	let result;
+	try {
+		result = work(ws, context);
+	} catch (err) {
+		containMessageWorkFailure(ws, err);
+		return undefined;
+	}
+	if (result !== null && typeof result === 'object' && typeof (/** @type {any} */ (result)).then === 'function') {
+		return (/** @type {Promise<unknown>} */ (result)).then(undefined, (err) => { containMessageWorkFailure(ws, err); });
+	}
+	return result;
+}
+
+/**
+ * Report a failure of the adapter's own work for one client frame and close
+ * that connection with 1011, as a throwing message hook is closed. The cause
+ * is reported server-side only; the client sees the close.
+ *
+ * @param {any} ws
+ * @param {unknown} err
+ */
+function containMessageWorkFailure(ws, err) {
+	try {
+		let requestId = null;
+		try { requestId = ws.getUserData()?.[WS_PLATFORM]?.requestId ?? null; } catch { /* already closed */ }
+		emitOperationalEvent({
+			source: 'svelte-adapter-uws',
+			component: 'runtime.websocket',
+			event: 'ws.message-work.failed',
+			severity: 'error',
+			dataClass: 'pseudonymous',
+			message: 'Handling a client frame failed inside the adapter; the connection was closed.',
+			attributes: { errorId: ADAPTER_ERROR_IDS.MESSAGE_WORK, requestId, error: diagnosticError(err) }
+		});
+	} catch { /* reporting must not prevent the close */ }
+	try {
+		if (typeof ws.end === 'function') ws.end(1011, 'Message handling error');
+		else if (typeof ws.close === 'function') ws.close(1011, 'Message handling error');
+	} catch {
+		// The socket closed while the work was running; nothing is left to close.
 	}
 }
 
