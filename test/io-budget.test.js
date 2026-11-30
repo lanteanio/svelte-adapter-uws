@@ -1276,7 +1276,8 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// The ingress graph reaches compact-value checks and the filtered upgrade-data copier.
 	// The optional ingress bind decision receives a bounded target copy before the binding is retained.
 	// Ingress reaches the capacity helper that returns a bounded refusal reason to the registered instrument.
-	ingress: 'b66b44a7e0e1684c9de6b56543a44f69595a45120d870f45449bed6b50e3b978',
+	// The built-in game route now shares the typed refusal and application exception boundary.
+	ingress: '74838f7fcb6831733af98c4a19db3ac9c2853e05947f6e1e90ac5ba110f24f8e',
 	// Re-pinned for the publishWireBatch stamping-loop change: the
 	// drift is three scalar locals (a running highest seq and message/byte
 	// accumulators) plus the move of `maxSeenSeq.set`, `stats.m/b` and
@@ -2492,7 +2493,8 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// Relay frame size admission now precedes ordinal allocation and the ring/postMessage split.
 	// The platform pressure helper counts genuine refusals and leaves metric emission at its registered site.
 	// Shared cohort admission at capacity checks one idle topic and can reuse the logical JSON envelope.
-	platform: 'f66d1462b5cc8d6357a670bbac27d1a3ec6285c914a2a0d7f45a2f5f03b063de',
+	// Game delivery prepares the room envelope and negotiated payload before sequencing.
+	platform: '7ef8d9bb25cc50728ed1b5a6a3dacdbb72dd9d31279cdbe4cf34ca7bda4db6c5',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,
@@ -2982,7 +2984,8 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// Fanout reaches the shared wire counters and the filtered upgrade-data module.
 	// The wire fanout graph reaches the updated platform and its bounded ingress admission helpers.
 	// The wire fanout graph includes the revised pressure helper used by its platform dependency.
-	'wire-fanout': '99a906eeed7738f95aaac03d0c28ff0a47a4a24825fe4d4002bde3b01fa2d00b',
+	// The fanout closure includes game preparation and the first-party ingress boundary.
+	'wire-fanout': '47ba692aaf7f87882e3e764dca02580523724d1d318c30f1ef780abffe197c17',
 	// Re-pinned for the replenish backlog report, whose drift is this graph's
 	// own root module: requestNFrame's optional `queued` serialization arm (a
 	// client-to-server control-frame builder, called on no server frame path)
