@@ -1,4 +1,5 @@
 import { emitOperationalEvent, diagnosticError } from '../diagnostic.js';
+import { privateValueMetadata } from './observability-privacy.js';
 import { WS_PLATFORM } from './ws-symbols.js';
 
 /**
@@ -14,7 +15,7 @@ import { WS_PLATFORM } from './ws-symbols.js';
  *
  * Both are contained here: a throw is caught, a returned thenable gets a
  * rejection handler, and either failure is reported once through the
- * diagnostics channel with the topic and the connection's request id. The
+ * diagnostics channel with a keyed topic reference and the connection's request id. The
  * contract does not change - the promise is still not awaited, so no
  * in-flight set and no bound appear - and the socket keeps going.
  *
@@ -47,7 +48,7 @@ export function runUnsubscribeHook(hook, ws, topic, ctx) {
  */
 function reportUnsubscribeHookFailure(err, ws, topic, ctx) {
 	/** @type {Record<string, unknown>} */
-	const attributes = { topic, error: diagnosticError(err) };
+	const attributes = { topic: privateValueMetadata(topic, 'topic'), error: diagnosticError(err) };
 	// The connection's request id, from the platform the hook was handed or the
 	// one the connection holds. The socket may already be closed by the time a
 	// rejection lands: the id is a courtesy of the report, not a condition.

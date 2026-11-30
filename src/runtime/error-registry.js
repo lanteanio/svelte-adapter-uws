@@ -802,7 +802,7 @@ export const ADAPTER_ERROR_REGISTRY = Object.freeze([
 		cause: 'The handler module\'s `attribution` export threw, returned a promise, returned a misshaped result, or returned an id outside the allowed form (a string of [a-zA-Z0-9_-], at most 64 characters).',
 		consequence: 'That connection is closed with code 1008 before the application open hook runs. Attribution is fail-closed: a connection that cannot be attributed is refused rather than admitted unattributed, because an unattributed admission would silently stand down every tenant-scoped limit that reads the attribution.',
 		automaticRecovery: 'None for that connection. The client may reconnect, which runs the resolver again against a fresh userData.',
-		nextAction: 'Read the attached error and fix the `attribution` export: return { tenantId?, principalId?, entitlement? } synchronously - each present value a string of [a-zA-Z0-9_-] with 1-64 characters - or null/undefined for an unattributed connection. Resolve identity itself in the upgrade hook; attribution only derives from the userData that hook produced.',
+		nextAction: 'Read the attached error and fix the `attribution` export: return { tenantId?, principalId?, entitlement? } synchronously - each present value a string of [a-zA-Z0-9_-] with 1-64 characters - or null/undefined for an unattributed connection. For a rejected resolver value, the diagnostic describes the field, its type, string length and failed rule without copying the value. Resolve identity itself in the upgrade hook; attribution only derives from the userData that hook produced.',
 		sources: Object.freeze(['src/runtime/handler.js', 'src/vite.js', 'src/testing.js']),
 		anchor: 'adapter-err-attribution',
 		help: 'docs/errors.md#adapter-err-attribution'
@@ -868,7 +868,7 @@ export const ADAPTER_ERROR_REGISTRY = Object.freeze([
 		problemPrefix: 'The unsubscribe hook threw or rejected; the connection and its remaining subscriptions are unaffected.',
 		messagePrefix: direct('runtime.subscribe', 'unsubscribe.hook-failed', 'error', 'The unsubscribe hook threw or rejected; the connection and its remaining subscriptions are unaffected.'),
 		cause: 'The application `unsubscribe` hook threw, or returned a promise that rejected. The hook is fire-and-forget: the adapter never awaits it, so a rejection has no other owner.',
-		consequence: 'Nothing on the wire. The unsubscribe itself had already completed - the membership is gone and the client was told so before the hook ran - and the connection keeps every other subscription. Whatever per-topic cleanup the hook was doing did not finish. The record carries the topic, the connection\'s request id and the attached error.',
+		consequence: 'Nothing on the wire. The unsubscribe itself had already completed - the membership is gone and the client was told so before the hook ran - and the connection keeps every other subscription. Whatever per-topic cleanup the hook was doing did not finish. The record carries a worker-local keyed topic reference and its length, the connection\'s request id and the attached error.',
 		automaticRecovery: 'None. The hook runs again on the next unsubscribe of that topic on any connection.',
 		nextAction: 'Read the attached error and fix the hook. If the hook is async, keep the contract in mind: the adapter does not wait for it, so a cleanup that must finish before the socket is reused needs its own owner (a queue, a store, an awaited platform call inside the hook).',
 		sources: Object.freeze(['src/runtime/utils/unsubscribe-hook.js']),

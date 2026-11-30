@@ -138,6 +138,8 @@ describe('attribution on the dev plugin (src/vite.js)', () => {
 		const hit = events.find((e) => e.event === 'runtime.websocket-attribution.failed');
 		expect(hit, 'the refusal must be reported').toBeTruthy();
 		expect(hit.attributes.error.message).toContain('attribution.tenantId');
+		expect(hit.attributes.error.message).toContain('14 UTF-16 code units with a disallowed character at index 3');
+		expect(JSON.stringify(hit)).not.toContain('not a valid id');
 	});
 
 	it('closes 1008 on a throwing resolver', async () => {

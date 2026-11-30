@@ -74,6 +74,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Attribution validation errors now identify the field, type and length of a refused string without logging identity data.
+- Subscription debug lines and unsubscribe hook failures identify a topic by its worker-local keyed reference.
+
 - WebSocket upgrade and authenticate hooks now read the first value of a repeated cookie name, as SvelteKit routes do.
 
 - TypeScript callers can now call `cursors.detach(ws, topic)` to leave a cursor room. Calls that pass a platform as a third argument still compile.

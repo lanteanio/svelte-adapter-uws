@@ -67,10 +67,12 @@ describe('resolveAttribution', () => {
 	});
 
 	it('refuses a misshaped result: non-object, array, unknown field, thenable', () => {
-		expect(() => resolveAttribution(() => 'acme', {})).toThrow(/must return/);
+		expect(() => resolveAttribution(() => 'acme', {})).toThrow(
+			/^attribution must return .* or null; got a string of 4 UTF-16 code units$/
+		);
 		expect(() => resolveAttribution(() => ['acme'], {})).toThrow(/must return/);
 		expect(() => resolveAttribution(() => ({ tenantid: 'acme' }), {}))
-			.toThrow(/unknown field "tenantid"/);
+			.toThrow(/unknown field \(a string of 8 UTF-16 code units\)/);
 		expect(() => resolveAttribution(() => Promise.resolve({ tenantId: 'acme' }), {}))
 			.toThrow(/synchronous/);
 	});
@@ -86,7 +88,8 @@ describe('resolveAttribution', () => {
 		} catch (err) {
 			message = /** @type {Error} */ (err).message;
 		}
-		expect(message).toContain('10000 chars');
+		expect(message).toContain('10000 UTF-16 code units');
+		expect(message).not.toContain('zz');
 		expect(message.length).toBeLessThan(300);
 	});
 });

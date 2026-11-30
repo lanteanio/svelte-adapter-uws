@@ -719,7 +719,7 @@ searchable log prefix is:
 - **Cause:** The handler module's `attribution` export threw, returned a promise, returned a misshaped result, or returned an id outside the allowed form (a string of [a-zA-Z0-9_-], at most 64 characters).
 - **Consequence:** That connection is closed with code 1008 before the application open hook runs. Attribution is fail-closed: a connection that cannot be attributed is refused rather than admitted unattributed, because an unattributed admission would silently stand down every tenant-scoped limit that reads the attribution.
 - **Automatic recovery:** None for that connection. The client may reconnect, which runs the resolver again against a fresh userData.
-- **Next action:** Read the attached error and fix the `attribution` export: return { tenantId?, principalId?, entitlement? } synchronously - each present value a string of [a-zA-Z0-9_-] with 1-64 characters - or null/undefined for an unattributed connection. Resolve identity itself in the upgrade hook; attribution only derives from the userData that hook produced.
+- **Next action:** Read the attached error and fix the `attribution` export: return { tenantId?, principalId?, entitlement? } synchronously - each present value a string of [a-zA-Z0-9_-] with 1-64 characters - or null/undefined for an unattributed connection. For a rejected resolver value, the diagnostic describes the field, its type, string length and failed rule without copying the value. Resolve identity itself in the upgrade hook; attribution only derives from the userData that hook produced.
 - **Runtime help:** `docs/errors.md#adapter-err-attribution`
 - **Runtime sources:** [src/runtime/handler.js](../src/runtime/handler.js), [src/vite.js](../src/vite.js), [src/testing.js](../src/testing.js)
 
@@ -765,7 +765,7 @@ searchable log prefix is:
 - **Code/event:** `unsubscribe.hook-failed`
 - **Message prefix:** `[lantean/diagnostic source=svelte-adapter-uws component=runtime.subscribe event=unsubscribe.hook-failed severity=error] The unsubscribe hook threw or rejected; the connection and its remaining subscriptions are unaffected.`
 - **Cause:** The application `unsubscribe` hook threw, or returned a promise that rejected. The hook is fire-and-forget: the adapter never awaits it, so a rejection has no other owner.
-- **Consequence:** Nothing on the wire. The unsubscribe itself had already completed - the membership is gone and the client was told so before the hook ran - and the connection keeps every other subscription. Whatever per-topic cleanup the hook was doing did not finish. The record carries the topic, the connection's request id and the attached error.
+- **Consequence:** Nothing on the wire. The unsubscribe itself had already completed - the membership is gone and the client was told so before the hook ran - and the connection keeps every other subscription. Whatever per-topic cleanup the hook was doing did not finish. The record carries a worker-local keyed topic reference and its length, the connection's request id and the attached error.
 - **Automatic recovery:** None. The hook runs again on the next unsubscribe of that topic on any connection.
 - **Next action:** Read the attached error and fix the hook. If the hook is async, keep the contract in mind: the adapter does not wait for it, so a cleanup that must finish before the socket is reused needs its own owner (a queue, a store, an awaited platform call inside the hook).
 - **Runtime help:** `docs/errors.md#adapter-err-unsubscribe-hook`

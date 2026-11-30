@@ -16,8 +16,10 @@
 // real socket with the fixture's hook selecting the failure by topic name.
 
 import { describe, it, expect, beforeAll, afterAll, afterEach } from 'vitest';
+import { bootViteDev } from './helpers/vite-dev.js';
 import { hasUWS, startRealRuntime, connectRealClient } from './helpers/real-runtime.js';
 import { ADAPTER_ERROR_IDS, ADAPTER_ERROR_REGISTRY } from '../src/runtime/error-registry.js';
+import { privateValueMetadata } from '../src/runtime/utils/observability-privacy.js';
 import { setOperationalEventSink } from '../src/runtime/diagnostic.js';
 import { runUnsubscribeHook } from '../src/runtime/utils/unsubscribe-hook.js';
 
@@ -52,7 +54,8 @@ describe('runUnsubscribeHook', () => {
 		expect(record.message).toBe(entry.problemPrefix);
 		expect(record.component).toBe('runtime.subscribe');
 		expect(record.severity).toBe('error');
-		expect(record.attributes.topic).toBe('room:1');
+		expect(record.attributes.topic).toEqual(privateValueMetadata('room:1', 'topic'));
+		expect(JSON.stringify(record)).not.toContain('room:1');
 		expect(record.attributes.requestId).toBe('req-42');
 		expect(record.attributes.error.message).toBe('sync boom');
 	});
@@ -63,7 +66,8 @@ describe('runUnsubscribeHook', () => {
 		await tick();
 		const mine = events.filter((r) => r.event === EVENT);
 		expect(mine).toHaveLength(1);
-		expect(mine[0].attributes.topic).toBe('room:2');
+		expect(mine[0].attributes.topic).toEqual(privateValueMetadata('room:2', 'topic'));
+		expect(JSON.stringify(mine[0])).not.toContain('room:2');
 		expect(mine[0].attributes.error.message).toBe('async boom');
 	});
 
@@ -113,7 +117,8 @@ describe('runUnsubscribeHook', () => {
 		runUnsubscribeHook(() => { throw new Error('late'); }, closed, 'room:4', { platform: null });
 		expect(events).toHaveLength(1);
 		expect(events[0].attributes.requestId).toBeUndefined();
-		expect(events[0].attributes.topic).toBe('room:4');
+		expect(events[0].attributes.topic).toEqual(privateValueMetadata('room:4', 'topic'));
+		expect(JSON.stringify(events[0])).not.toContain('room:4');
 	});
 
 	it('passes the hook exactly the production arguments', () => {
@@ -209,7 +214,11 @@ describeUWS('ADAPTER-ERR-UNSUBSCRIBE-HOOK on the test server', () => {
 		await tick();
 		expect(hookCalls - callsBefore).toBe(2);
 		const mine = events.slice(before).filter((r) => r.event === EVENT);
-		expect(mine.map((r) => r.attributes.topic).sort()).toEqual(['unsub-reject:b', 'unsub-throw:a']);
+		expect(mine.map(r => r.attributes.topic.ref).sort()).toEqual(
+			['unsub-reject:b', 'unsub-throw:a'].map(topic => privateValueMetadata(topic, 'topic').ref).sort()
+		);
+		expect(JSON.stringify(mine)).not.toContain('unsub-throw:a');
+		expect(JSON.stringify(mine)).not.toContain('unsub-reject:b');
 		expect(mine.every((r) => r.message === entry.problemPrefix)).toBe(true);
 		// The record names the connection the way the hook's own ctx does.
 		expect(mine.every((r) => r.attributes.requestId === ctxRequestId)).toBe(true);
@@ -268,7 +277,12 @@ describeUWS('ADAPTER-ERR-UNSUBSCRIBE-HOOK on the built runtime', () => {
 		expect(count.parsed.data.count).toBe(0);
 		await tick();
 		const mine = events.slice(before).filter((r) => r.event === EVENT);
-		expect(mine.map((r) => r.attributes.topic).sort()).toEqual(['unsub-reject:b', 'unsub-throw:a']);
+		// The built runtime has its own module instance and reference key.
+		expect(mine.map(r => r.attributes.topic.chars).sort((a, b) => a - b)).toEqual([13, 14]);
+		expect(new Set(mine.map(r => r.attributes.topic.ref)).size).toBe(2);
+		for (const r of mine) expect(r.attributes.topic.ref).toMatch(/^topic:[A-Za-z0-9_-]{16}$/);
+		expect(JSON.stringify(mine)).not.toContain('unsub-throw:a');
+		expect(JSON.stringify(mine)).not.toContain('unsub-reject:b');
 		for (const record of mine) {
 			expect(record.message).toBe(entry.problemPrefix);
 			expect(record.component).toBe('runtime.subscribe');
@@ -295,4 +309,32 @@ describeUWS('ADAPTER-ERR-UNSUBSCRIBE-HOOK on the built runtime', () => {
 		client.send({ type: 'subscribe', topic: 'after:server', ref: 15 });
 		expect(await client.waitFor((f) => f?.type === 'subscribed' && f.ref === 15)).not.toBeNull();
 	});
+});
+
+it('redacts the topic on a Vite unsubscribe failure over a real socket', async () => {
+	const topic = 'private-dev-room';
+	const dev = await bootViteDev({
+		handler: { subscribe: () => true, unsubscribe() { throw new Error('dev hook failure'); } },
+		pluginOptions: { allowedOrigins: '*' }
+	});
+	const records = [];
+	const dispose = setOperationalEventSink(record => { if (record.event === EVENT) records.push(record); });
+	let client;
+	try {
+		client = await connectRealClient('ws://127.0.0.1:' + dev.port + '/ws', {
+			headers: { origin: 'http://127.0.0.1:' + dev.port }
+		});
+		client.send({ type: 'subscribe', topic, ref: 1 });
+		expect(await client.waitFor(f => f?.type === 'subscribed' && f.ref === 1)).toBeTruthy();
+		client.send({ type: 'unsubscribe', topic });
+		client.send({ type: 'subscribe', topic: 'after', ref: 2 });
+		expect(await client.waitFor(f => f?.type === 'subscribed' && f.ref === 2)).toBeTruthy();
+		expect(records).toHaveLength(1);
+		expect(records[0].attributes.topic).toEqual(privateValueMetadata(topic, 'topic'));
+		expect(JSON.stringify(records)).not.toContain(topic);
+	} finally {
+		client?.close();
+		dispose();
+		await dev.close();
+	}
 });

@@ -2828,7 +2828,7 @@ if (WS_ENABLED) {
 						event: 'runtime.subscription.accepted',
 						severity: 'debug',
 						message: 'A client topic subscription was installed.',
-						attributes: { topic: msg.topic }
+						attributes: { topicRef: privateValueMetadata(msg.topic, 'topic').ref }
 					}));
 					sendSubscribed(ws, msg.topic, ref);
 					return;
@@ -2870,7 +2870,7 @@ if (WS_ENABLED) {
 						event: 'runtime.subscription.removed',
 						severity: 'debug',
 						message: 'A client topic subscription was removed.',
-						attributes: { topic: msg.topic }
+						attributes: { topicRef: privateValueMetadata(msg.topic, 'topic').ref }
 					}));
 					runUnsubscribeHook(wsModule.unsubscribe, ws, msg.topic, { platform: ws.getUserData()[WS_PLATFORM] });
 					return;

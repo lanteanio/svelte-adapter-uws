@@ -41,17 +41,14 @@ const ATTRIBUTION_FIELDS = Object.freeze(['tenantId', 'principalId', 'entitlemen
 const FIELD_SET = new Set(ATTRIBUTION_FIELDS);
 
 /**
- * A loggable preview of a refused value. Strings are quoted and truncated so
- * an oversized or binary-ish value cannot flood the log line; everything else
- * is described by type only, since a non-string carries no id to show.
+ * Describe the shape of a refused value without copying identity data into diagnostics.
  *
  * @param {unknown} value
  * @returns {string}
  */
 function describeValue(value) {
 	if (typeof value === 'string') {
-		const shown = value.length > 64 ? value.slice(0, 64) + '...' : value;
-		return JSON.stringify(shown) + (value.length > 64 ? ` (${value.length} chars)` : '');
+		return `a string of ${value.length} UTF-16 code units`;
 	}
 	if (value === null) return 'null';
 	const type = typeof value;
@@ -107,7 +104,7 @@ export function resolveAttribution(hook, user) {
 	for (const key of Object.keys(result)) {
 		if (!FIELD_SET.has(key)) {
 			throw new TypeError(
-				`attribution returned unknown field "${key}"; the contract is { tenantId?, principalId?, entitlement? }`
+				`attribution returned an unknown field (${describeValue(key)}); the contract is { tenantId?, principalId?, entitlement? }`
 			);
 		}
 	}
@@ -117,9 +114,13 @@ export function resolveAttribution(hook, user) {
 	for (const field of ATTRIBUTION_FIELDS) {
 		const value = /** @type {any} */ (result)[field];
 		if (value === undefined || value === null) continue;
-		if (typeof value !== 'string' || !VALID_ID.test(value)) {
+		if (!isValidAttributionId(value)) {
+			let detail = describeValue(value);
+			if (typeof value === 'string' && value.length > 0 && value.length <= 64) {
+				detail += ` with a disallowed character at index ${value.search(/[^a-zA-Z0-9_-]/)}`;
+			}
 			throw new TypeError(
-				`attribution.${field} must be a string of [a-zA-Z0-9_-], 1-64 chars; got ${describeValue(value)}`
+				`attribution.${field} must be a string of [a-zA-Z0-9_-], 1-64 chars; got ${detail}`
 			);
 		}
 		out[field] = value;

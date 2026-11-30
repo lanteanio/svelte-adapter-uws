@@ -132,6 +132,8 @@ describeUWS('attribution against the built runtime', () => {
 			const hit = events.find((e) => e.event === 'runtime.websocket-attribution.failed');
 			expect(hit, 'the entry event must be emitted').toBeTruthy();
 			expect(hit.attributes.error.message).toContain('attribution.tenantId');
+			expect(hit.attributes.error.message).toContain('14 UTF-16 code units with a disallowed character at index 3');
+			expect(JSON.stringify(hit)).not.toContain('not a valid id');
 		} finally {
 			client.close();
 		}
