@@ -480,19 +480,20 @@ presence entry at once on `4410` instead of holding it for a reconnect.
 `4410` is the client's statement, not an authenticated fact, so a server MUST
 NOT grant anything on it.
 
-The reference server holds per-user state across a reconnect - a presence
-entry, a room seat, an owner role - only after a close that says nothing
-about the user, the kind a reload, a navigation, a network drop or a server
-restart produces: the WebSocket close codes named normal closure, going away,
-no status received, abnormal closure, internal error, service restart and bad
-gateway, and never after the client's `4410`. Every other close ends that
-state at once: a leave, a refusal or a revocation (`1008`, `4401`, `4403`),
-throttling (`4429`), try again later, and any other code a server or an
-application chose. A server that removes a user on purpose therefore closes
-with one of those codes; a normal closure, or a close with no close frame,
-reads as a navigation or a drop and is held. A revoked user's state ends with
-the `4403` that revokes it, since the client does not reconnect to reclaim
-it.
+The reference server's presence plugin, when given a grace window, holds a
+user's presence entry across a reconnect only after a close that says nothing
+about the user, the kind a reload, a navigation, a network drop, a server
+fault or a server restart produces: the WebSocket close codes named normal
+closure, going away, no status received, abnormal closure, internal error,
+service restart and bad gateway, and never after the client's `4410`. Every
+other close ends the entry at once: a leave, a refusal or a revocation
+(`1008`, `4401`, `4403`), throttling (`4429`), try again later, and any other
+code a server or an application chose. Of the closes a server sends, only a
+refusal or a revocation is terminal for the client, so a server that removes a
+user on purpose closes with one of them; a normal closure, or a close with no
+close frame, reads as a navigation or a drop and is held. A revoked user's
+entry ends with the `4403` that revokes it, since the client does not
+reconnect to reclaim it.
 
 These close codes are registered in appendix C.7, which section 10 makes
 additive.

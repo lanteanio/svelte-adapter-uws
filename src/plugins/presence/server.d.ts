@@ -175,14 +175,15 @@ export interface PresenceOptions<UserData = unknown, Selected extends Record<str
 	 *
 	 * Grace applies only to a close that reaches `hooks.close` and that
 	 * `mayHoldAfterClose(ctx)` from `svelte-adapter-uws/connection` accepts: a
-	 * code a reload, a navigation, a network drop or a server restart produces: 1000,
-	 * 1001, 1005 (no code), 1006 (no close frame), 1011 (a server fault such
-	 * as a throwing hook), 1012 or 1014. Any other code
-	 * leaves at once - the client's 4410 (`close({ leave: true })`), a policy or
-	 * auth refusal such as 1008, 4401 or 4403, and every other code the server
-	 * or the app chose - so a user the server closes with such a code does not
-	 * linger; `ws.end(1000)` and `ws.close()` (1006) read as a navigation and a
-	 * drop and are held. An explicit
+	 * code a reload, a navigation, a network drop, a server fault or a server
+	 * restart produces: 1000, 1001, 1005 (no code), 1006 (no close frame), 1011
+	 * (a server fault such as a throwing hook), 1012 or 1014. Any other code
+	 * leaves at once - the client's 4410 (`close({ leave: true })`), a policy
+	 * or auth refusal or a revocation (1008, 4401, 4403), and every other code
+	 * the server or the app chose. Of the closes a server sends, only 1008,
+	 * 4401 and 4403 keep the client away; after 1013, 4429 or an application
+	 * code it reconnects and joins again. `ws.end(1000)` and `ws.close()`
+	 * (1006) read as a navigation and a drop and are held. An explicit
 	 * `leave()`, an unsubscribe, a context without a `code` and a connection
 	 * whose selected data has no key field also leave at once. Held members
 	 * count against `maxConnections` together with live connections; at the cap

@@ -112,8 +112,8 @@ const PRESENCE_OPTION_KEYS = new Set([
  *   joins the topic under the same presence key inside that window takes the
  *   entry back with no leave or join diff, so a network blip does not flap the
  *   roster. Applies only through `hooks.close`, and only for a close code a
- *   drop, a navigation or a server restart produces (`mayHoldAfterClose` from
- *   `svelte-adapter-uws/connection` decides); the
+ *   drop, a navigation, a server fault or a server restart produces
+ *   (`mayHoldAfterClose` from `svelte-adapter-uws/connection` decides); the
  *   client's 4410 leave, a refusal or revocation code, an explicit `leave()`,
  *   an unsubscribe and a connection without its own key field leave at once.
  *   Held members count against `maxConnections`. 0 (default) leaves at once.
@@ -1519,9 +1519,10 @@ export function createPresence(options = {}) {
 				// Only a close that can be an unplanned or navigational drop gets
 				// the grace window. A client that said it left (4410), and every
 				// close the server chose for a reason - a policy or auth refusal,
-				// a revocation, an app-range code - leaves at once, so a removed
-				// user does not linger in the roster. The rule is the exported
-				// one, so a backend that imports it holds and ends alike.
+				// a revocation, an app-range code - leaves at once. Of the closes
+				// a server sends, only a refusal or revocation also keeps the
+				// client away. The rule is the exported one, so a backend that
+				// imports it holds and ends alike.
 				leaveAll(ws, ctx.platform, mayHoldAfterClose(ctx));
 			}
 		}, ['subscribe'])

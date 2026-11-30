@@ -83,11 +83,11 @@ export type RevocationReason = (typeof REVOCATION_REASONS)[number];
  * `code` the server observed and whether the client said it left (`leave`).
  *
  * True only when `leave` is not `true` and the code is one a reload, a
- * navigation, a network drop or a server restart produces: 1000, 1001, 1005,
- * 1006, 1011, 1012 or 1014. Every other close ends the state at once: the
- * leave code, a refusal or revocation (1008, 4401, 4403), 1013, 4429, any
- * other application code, and a context without a code. The bundled presence
- * plugin's `grace` window follows exactly this rule.
+ * navigation, a network drop, a server fault or a server restart produces:
+ * 1000, 1001, 1005, 1006, 1011, 1012 or 1014. Every other close ends the
+ * state at once: the leave code, a refusal or revocation (1008, 4401, 4403),
+ * 1013, 4429, any other application code, and a context without a code. The
+ * bundled presence plugin's `grace` window follows exactly this rule.
  *
  * ```js
  * import { mayHoldAfterClose } from 'svelte-adapter-uws/connection';
