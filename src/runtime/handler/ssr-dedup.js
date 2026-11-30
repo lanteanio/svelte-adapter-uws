@@ -302,6 +302,23 @@ export function declaresBodyPastCap(response, cap) {
 }
 
 /**
+ * Open an independent reader over the completed bytes owned by readBodyUpTo.
+ * Response copies a BufferSource. A default stream passes its chunk by
+ * reference; a byte stream would transfer and detach the shared buffer.
+ * Each writer only reads the chunk, including during compression and drain.
+ * @param {Uint8Array} bytes
+ * @returns {ReadableStream<Uint8Array>}
+ */
+export function streamOwnedBytes(bytes) {
+	return new ReadableStream({
+		start(controller) {
+			controller.enqueue(bytes);
+			controller.close();
+		}
+	});
+}
+
+/**
  * Read a body until it ends, passes `cap`, or a subsequent read needs I/O.
  *
  * The cap is a ceiling on what is HELD, not a check made after the whole

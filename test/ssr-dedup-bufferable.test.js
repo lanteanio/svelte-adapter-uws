@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { declaresBodyPastCap, isDedupBufferable, PublicKeys, readBodyUpTo, requestMayShare, responseMayBeShared } from '../src/runtime/handler/ssr-dedup.js';
+import { declaresBodyPastCap, isDedupBufferable, PublicKeys, readBodyUpTo, requestMayShare, responseMayBeShared, streamOwnedBytes } from '../src/runtime/handler/ssr-dedup.js';
 
 const resp = (headers) => ({ headers: new Headers(headers) });
 
@@ -215,6 +215,25 @@ describe('declaresBodyPastCap', () => {
 });
 
 describe('readBodyUpTo', () => {
+	it('owns a completed body shared by independent read-only response writers', async () => {
+		const source = new Uint8Array([37, 41]);
+		const result = await readBodyUpTo(new Response(streamOwnedBytes(source)).body, 16);
+		expect(result.complete).toBe(true);
+		expect(result.bytes.buffer).not.toBe(source.buffer);
+		source.fill(0);
+		const first = new Response(streamOwnedBytes(result.bytes));
+		const gone = new Response(streamOwnedBytes(result.bytes));
+		const last = new Response(streamOwnedBytes(result.bytes));
+		await gone.body.cancel();
+		for (const response of [first, last]) {
+			const reader = response.body.getReader();
+			const { value } = await reader.read();
+			expect(value).toBe(result.bytes);
+			expect([...value]).toEqual([37, 41]);
+			expect((await reader.read()).done).toBe(true);
+		}
+	});
+
 	const stream = (chunks, onCancel) => new ReadableStream({
 		pull(controller) {
 			const next = chunks.shift();

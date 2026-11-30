@@ -5,7 +5,11 @@
 // rendered at the same time. Each case uses its own target so no case inherits
 // another's sharing state; `warm` first renders the target once with a plain
 // request, which is what lets a public target be shared.
+import { execFile } from 'node:child_process';
 import { request } from 'node:http';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { brotliDecompressSync, gunzipSync } from 'node:zlib';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { hasUWS, startRealRuntime } from './helpers/real-runtime.js';
 
@@ -17,13 +21,13 @@ import { hasUWS, startRealRuntime } from './helpers/real-runtime.js';
 	let target = 0;
 	const fresh = (query) => `/ssr-share?case=${++target}&${query}`;
 
-	/** @returns {Promise<{ status: number, headers: any, body: string }>} */
-	function get(path, headers = {}, onRequest) {
+	/** @returns {Promise<{ status: number, headers: any, body: any }>} */
+	function get(path, headers = {}, onRequest, raw = false) {
 		return new Promise((resolve, reject) => {
 			const req = request(server.httpUrl + path, { headers }, (res) => {
 				const chunks = [];
 				res.on('data', (chunk) => chunks.push(chunk));
-				res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks).toString() }));
+				res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: raw ? Buffer.concat(chunks) : Buffer.concat(chunks).toString() }));
 				res.on('error', reject);
 			});
 			req.setTimeout(10000, () => req.destroy(new Error('response deadline')));
@@ -86,6 +90,46 @@ import { hasUWS, startRealRuntime } from './helpers/real-runtime.js';
 		expect(r.a.body).toBe('context=a accept=-');
 		expect(r.b.body).toBe('context=a accept=-');
 		expect(r.renders).toBe(1);
+	});
+
+	it('retains one complete buffer across 65 blocked identity writers until they drain', async () => {
+		const fixture = fileURLToPath(new URL('../bench/ssr-waiter-memory.mjs', import.meta.url));
+		const { stdout } = await promisify(execFile)(process.execPath, ['--expose-gc', fixture], { timeout: 30000 });
+		const sample = JSON.parse(stdout.split('\n').find(line => line.startsWith('{"waiters":')));
+		expect(sample).toMatchObject({ waiters: 64, pending: 65, unique: 1, verified: 64, bytes: 524288 });
+		// Allow runner and GC variation, while keeping the bound independent
+		// of a 512 KiB allocation for every blocked waiter.
+		expect(sample.arrayBufferDelta).toBeLessThan(4 * sample.bytes);
+	}, 35000);
+
+	it('serves the same bytes with independently negotiated framing when another waiter disconnects', async () => {
+		const path = fresh('cc=public&full=1');
+		await warm(path);
+		const before = await stats();
+		const requests = [get(path, A, undefined, true)];
+		await rendering(before.renders + 1);
+		let abort;
+		const abandoned = get(path, B, req => { abort = () => req.destroy(); }).catch(() => null);
+		for (const coding of ['gzip', 'br', 'identity']) {
+			requests.push(get(path, { ...B, 'accept-encoding': coding }, undefined, true));
+		}
+		await new Promise(resolve => setTimeout(resolve, 50));
+		abort();
+		expect(await abandoned).toBeNull();
+		const expected = Buffer.from('context=a accept=-'.padEnd(512 * 1024, '.'));
+		const results = await Promise.all(requests);
+		for (let i = 0; i < results.length; i++) {
+			const { status, headers, body } = results[i];
+			const encoding = [undefined, 'gzip', 'br', undefined][i];
+			expect(status).toBe(200);
+			expect(headers['cache-control']).toBe('public');
+			expect(headers['content-encoding']).toBe(encoding);
+			expect(headers['content-length']).toBe(String(body.length));
+			expect(headers['transfer-encoding']).toBeUndefined();
+			const plain = encoding === 'gzip' ? gunzipSync(body) : encoding === 'br' ? brotliDecompressSync(body) : body;
+			expect(plain.equals(expected)).toBe(true);
+		}
+		expect((await stats()).renders - before.renders).toBe(1);
 	});
 
 	it('makes nobody wait on a target no render has answered publicly yet', async () => {

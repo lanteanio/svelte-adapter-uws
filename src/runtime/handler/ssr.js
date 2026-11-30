@@ -14,7 +14,7 @@ import { PayloadTooLargeError, send400, send413, send500, endText, endBodyless, 
 import { origin, address_header, xff_depth, bodyLimitFor, get_origin, WS_COMPRESSION_ON, trusted_proxies, warnUntrustedClaim } from './config.js';
 import { platform } from './platform.js';
 import { base as basePath, routePatterns } from '../manifest-bridge.js';
-import { declaresBodyPastCap, isDedupBufferable, readBodyUpTo, requestMayShare, responseMayBeShared, PublicKeys } from './ssr-dedup.js';
+import { declaresBodyPastCap, isDedupBufferable, readBodyUpTo, requestMayShare, responseMayBeShared, streamOwnedBytes, PublicKeys } from './ssr-dedup.js';
 import { extractTraceContext, traceOperation, tracingEnabled } from '../tracing.js';
 
 // Maximum number of requests, across all keys, that render as leaders or
@@ -750,10 +750,10 @@ async function handleSSRTraced(res, method, url, headers, remoteAddress, state, 
 				const shared = await existing.shared;
 				if (state.aborted) return;
 				if (shared) {
-					// Copy the completed shared bytes into this request's Response.
+					// Each request gets an independent body reader over the owned bytes.
 					await writeResponse(
 						res,
-						new Response(shared.body, {
+						new Response(streamOwnedBytes(shared.body), {
 							status: shared.status,
 							statusText: shared.statusText,
 							headers: shared.headers
@@ -863,7 +863,7 @@ async function handleSSRTraced(res, method, url, headers, remoteAddress, state, 
 				const init = { status: response.status, statusText: response.statusText, headers: response.headers };
 				let own;
 				try {
-					own = new Response(read.complete ? read.bytes : read.stream, init);
+					own = new Response(read.complete ? streamOwnedBytes(read.bytes) : read.stream, init);
 				} catch (err) {
 					if (!read.complete) read.stream.cancel().catch(() => {});
 					throw err;

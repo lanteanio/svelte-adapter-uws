@@ -19,6 +19,7 @@
 //             the like, which the Response constructor refuses with a body)
 //   ?guard=1  answers 401 unless the request carries `x-scrape-token: open`,
 //             the shape of a route that authorizes on a header of its own
+//   ?full=1   pads a ready body to the 512 KiB sharing limit
 //   ?stats=1  answers { renders, active, peak, guards } for this worker;
 //             with ?reset=1 the peak starts over from the renders active now
 //
@@ -58,7 +59,8 @@ export async function GET({ url, request }) {
 		if (request.headers.get('x-scrape-token') !== 'open') return new Response('denied', { status: 401, headers });
 		return new Response('guarded', { headers });
 	}
-	const body = 'context=' + (request.headers.get('x-context') ?? '-') + ' accept=' + (request.headers.get('accept') ?? '-');
+	let body = 'context=' + (request.headers.get('x-context') ?? '-') + ' accept=' + (request.headers.get('accept') ?? '-');
+	if (url.searchParams.has('full')) body = body.padEnd(512 * 1024, '.');
 	if (status === 206) headers['content-range'] = `bytes 0-${body.length - 1}/${body.length}`;
 	if (choice('encoding') === 'gzip') {
 		headers['content-encoding'] = 'gzip';
