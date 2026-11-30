@@ -45,6 +45,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - **Compatibility:** Only positions expire now; a user's metadata stays until the server reports the user gone or the next snapshot replaces it, and draws nothing meanwhile.
   - **Detail:** [Fixed engineering detail](#fixed).
 
+- **Fixed: a whole-session `resume` frame no longer hands over topics the connection may not read.** With an app subscribe hook or `authorizeWireSubscribe` in force, the `resume` hook now receives only topics the connection already holds, so naming a private topic in `lastSeenSeqs` no longer replays its history, and each refused topic is answered with `__replay:{topic}` `denied`.
+  - **Affects:** Apps that export a `resume` hook and serve clients that send the whole-session `resume` frame; the bundled client recovers with `recover` on its resubscribe instead.
+  - **Action:** None for the bundled client. A client that sends `resume` before subscribing should recover with `recover` on its subscribe, or subscribe first.
+  - **Requires:** No new dependency or option.
+  - **Compatibility:** Malformed and `__`-prefixed keys, plugin channels the connection is not in, and epochs without a seq are dropped in every posture. The app's subscribe hook is not run for resume keys.
+  - **Detail:** [Fixed engineering detail](#fixed).
+
 - **Security: the release workflow hands job outputs to the publish job as data.** The publish job no longer pastes the verify job's artifact name and digest into its scripts, where code run during verification could turn them into commands under the publication identity, and no longer names the tarball in a form npm reads as a GitHub repository.
   - **Affects:** Anyone who relies on the provenance of a tarball published by `.github/workflows/release.yml`.
   - **Action:** None.
@@ -76,6 +83,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `scripts/check-uws-pin.js` reads the committed install qualification folders through the same accessors as `scripts/check-compatibility.js`. It used to validate the tuple without them, so once the tree moved past a published release that declares its own tuple it could not see that release's folder, stopped trusting the published records and reported the resolved native commit in the 0.5.12 reports as a stale install spec.
 
 - A remote cursor that `maxAge` expired stayed hidden while its user kept moving, until the page reconnected: the sweep in `plugins/cursor/decode.js` removed the user's roster entry together with the stale position, and the server sends `join` only once per connection. The sweep now removes only the stale position and its timestamp, so the cursor shows again with its user's next position; only `catalog`, `join` and `remove` change the roster. This covers the plain `cursor()` store and the canvas worker, and `test/cursor-max-age-real.test.js` drives both over real sockets.
+
+- The whole-session `resume` frame handed its `lastSeenSeqs` keys to the `resume` hook unfiltered unless `authorizeWireSubscribe` was armed with no app subscribe hook, so a connection could pull any topic's buffered history by naming it. The frame subscribes nothing, so while an app authorization hook is exported or the gate is armed the hook now receives only topics the connection holds with confirmed membership, and the app's subscribe hook is not consulted for the rest: running it would leave its side effects, such as a presence join, standing with no membership. In every posture a key must pass the wire topic rules and the `__` guard, and a plugin-owned channel must be held. Refused keys are dropped from `lastSeenSeqs` and `lastSeenEpochs`, an epoch with no seq is dropped, and each refused key is answered with `{"topic":"__replay:<topic>","event":"denied","data":{"code":<reason>}}` as a control frame before `resumed`. The decision is synchronous and shared by the production handler, `vite dev` and `createTestServer` (`src/runtime/utils/resume-authorization.js`); `test/resume-authorization-real.test.js` and `test/resume-authorization-open-real.test.js` drive it on all three surfaces.
 
 ### Security
 

@@ -22,6 +22,7 @@ import { parse_as_bytes, parse_origin, esc, isValidWireTopic, createScopedTopic,
 import { createLeaseState, leaseGrantFrame, leaseReportedSaturation, controlFrameTooLargeFrame, DEFAULT_GRANT } from './runtime/wire.js';
 import { isAuthorizationHook, releaseDerivedSubscriptions, beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, WS_REVOKED_UNSUBSCRIBE, WS_RELEASE_MEMBERSHIP } from './runtime/utils/ws-symbols.js';
 import { runUnsubscribeHook } from './runtime/utils/unsubscribe-hook.js';
+import { authorizeResumeTopics, replayDeniedFrame } from './runtime/utils/resume-authorization.js';
 import { runOpenHook, runCloseHook } from './runtime/utils/hook-boundary.js';
 import { closeFrameReason } from './runtime/utils/close-frame.js';
 import { noteRevocationReason } from './runtime/utils/revocation-reason.js';
@@ -5244,37 +5245,33 @@ export default function uws(options = {}) {
 							if (msg.type === 'resume' && typeof msg.sessionId === 'string' &&
 								msg.lastSeenSeqs && typeof msg.lastSeenSeqs === 'object') {
 								// Mirror production: forward the per-topic epochs the
-								// client presented (raw, parallel to lastSeenSeqs) so
+								// client presented (parallel to lastSeenSeqs) so
 								// the hook can compare each to platform.topicEpoch and
 								// choose gap-fill or cold-rehydrate. Absent for an old
 								// client; the hook then treats every topic as a match.
 								const lastSeenEpochs = (msg.lastSeenEpochs && typeof msg.lastSeenEpochs === 'object')
 									? msg.lastSeenEpochs
 									: undefined;
-								// Mirror production's grant filter: `resume` is
-								// client-named and yields a topic's replay history,
-								// so under the pure-grant model ungranted topics are
-								// dropped before the hook sees them. Dev running a
-								// looser rule than production is how an app ends up
-								// developing against a gate that is not there.
-								let resumeSeqsV = msg.lastSeenSeqs;
-								let resumeEpochsV = lastSeenEpochs;
-								if (SUBSCRIBE_AUTHZ_V && (SUBSCRIBE_AUTHZ_STRICT_V || !hasUserSubscribeHookV(userHandlers))) {
-									const ud = wrapped.getUserData();
-									const grants = ud[WS_SUBSCRIPTIONS];
-									const filterGranted = (map) => {
-										const allowed = Object.create(null);
-										let dropped = false;
-										for (const t of Object.keys(map)) {
-											if (deniesUngrantedObserve(true, false, membershipUnconfirmed(ud, t) ? null : grants, t)) { dropped = true; continue; }
-											allowed[t] = map[t];
-										}
-										return dropped ? allowed : map;
-									};
-									resumeSeqsV = filterGranted(resumeSeqsV);
-									if (resumeEpochsV) resumeEpochsV = filterGranted(resumeEpochsV);
-								}
+								// Mirror production: the keys are authorized synchronously
+								// before the hook sees them, and each refused key is told.
+								// Dev running a looser rule than production is how an app
+								// ends up developing against a gate that is not there.
 								if (userHandlers.resume) {
+									const resumeUdV = wrapped.getUserData();
+									const resumePlatformV = resumeUdV[WS_PLATFORM];
+									const authorizedV = authorizeResumeTopics({
+										ud: resumeUdV,
+										seqs: msg.lastSeenSeqs,
+										epochs: lastSeenEpochs,
+										allowNonAscii: ALLOW_NON_ASCII_TOPICS_V,
+										allowSystem: ALLOW_SYSTEM_TOPIC_SUBSCRIBE_V,
+										authorizationInForce: SUBSCRIBE_AUTHZ_V || hasUserSubscribeHookV(userHandlers)
+									});
+									for (let i = 0; i < authorizedV.refused.length; i++) {
+										sendControlV(ws, replayDeniedFrame(authorizedV.refused[i][0], authorizedV.refused[i][1]));
+										// Cut for blowing its control budget: nobody is left to answer.
+										if (ws.readyState !== 1) return;
+									}
 									try {
 										// Mirror production: await the user hook so
 										// per-topic replay completes before the
@@ -5282,9 +5279,9 @@ export default function uws(options = {}) {
 										// to live mode.
 										await userHandlers.resume(wrapped, {
 											sessionId: msg.sessionId,
-											lastSeenSeqs: resumeSeqsV,
-											lastSeenEpochs: resumeEpochsV,
-											platform: wrapped.getUserData()[WS_PLATFORM]
+											lastSeenSeqs: authorizedV.seqs,
+											lastSeenEpochs: authorizedV.epochs,
+											platform: resumePlatformV
 										});
 									} catch (err) {
 										console.error('[adapter-uws] resume hook threw:', err);

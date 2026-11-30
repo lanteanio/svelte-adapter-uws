@@ -49,7 +49,8 @@ import { runUnsubscribeHook } from './utils/unsubscribe-hook.js';
 import { runOpenHook, runDrainHook, runCloseHook } from './utils/hook-boundary.js';
 import { guardCloseFrames } from './utils/close-frame.js';
 import { LEAVE_CLOSE_CODE } from './utils/close-contract.js';
-import { sendControl, CONTROL_REFUSED } from './handler/control-egress.js';
+import { sendControl, CONTROL_REFUSED, CONTROL_GONE } from './handler/control-egress.js';
+import { authorizeResumeTopics, replayDeniedFrame } from './utils/resume-authorization.js';
 import { LIVENESS_CAP, LIVENESS_FRAME, isLivenessProbe } from './handler/liveness.js';
 import { ensureWireId, ensureWireState, wireStatePoisoned, poisonWireState, detachWireStates } from './handler/wire-state.js';
 import { joinSharedCohort, leaveSharedCohort } from './handler/cohort.js';
@@ -3259,68 +3260,49 @@ if (WS_ENABLED) {
 					// Per-topic generation the client last saw, parallel to
 					// lastSeenSeqs and keyed the same. Additive: an old client
 					// omits it, and the hook then treats every topic as a match
-					// (gap-fill as before). Forwarded raw so the hook compares
-					// each topic's presented epoch to the live one
+					// (gap-fill as before). Forwarded for the authorized topics so
+					// the hook compares each topic's presented epoch to the live one
 					// (`platform.topicEpoch(topic)`) and chooses gap-fill on a
 					// match or cold-rehydrate on a mismatch - never serving a
 					// seq space that has since reset as if it were contiguous.
 					const lastSeenEpochs = (msg.lastSeenEpochs && typeof msg.lastSeenEpochs === 'object')
 						? msg.lastSeenEpochs
 						: undefined;
-					// The resume lane is CLIENT-NAMED: the frame carries the topics,
-					// and the app's hook typically answers each one with its replay
-					// buffer. Under the pure-grant model that is the largest of the
-					// observer lanes - it yields a topic's message history, not just
-					// a roster - so an ungranted topic is dropped here before the
-					// hook sees it, exactly as the wire subscribe and the plugin
-					// observer lanes are gated. Filtered rather than refused whole:
-					// a resume names many topics at once and a client legitimately
-					// holds some of them, so dropping only the ungranted ones keeps
-					// a reconnect working while serving nothing it was not granted.
-					// Untouched when the gate is off or an app hook owns the topic
-					// decision, which is the same condition the other lanes use.
-					let resumeSeqs = msg.lastSeenSeqs;
-					let resumeEpochs = lastSeenEpochs;
-					if (subscribeAuth.enabled && (subscribeAuth.strict || !hasUserSubscribeHook())) {
-						const _grants = ws.getUserData()[WS_SUBSCRIPTIONS];
-						/**
-						 * Both client-named maps on this frame take the same filter.
-						 * They arrive keyed the same way, by the same client, in the
-						 * same frame, and the hook reads them together - an app
-						 * checking for an epoch mismatch iterates the epoch map, so a
-						 * topic dropped from the seqs and left in the epochs is a
-						 * topic the gate refused arriving by the other hand.
-						 * @param {Record<string, unknown>} map
-						 * @returns {Record<string, unknown>}
-						 */
-						const _filterGranted = (map) => {
-							/** @type {Record<string, unknown>} */
-							const _allowed = Object.create(null);
-							let _dropped = 0;
-							for (const _t of Object.keys(map)) {
-								if (deniesUngrantedObserve(true, false, membershipUnconfirmed(ws.getUserData(), _t) ? null : _grants, _t)) { _dropped++; continue; }
-								_allowed[_t] = map[_t];
-							}
-							return _dropped > 0 ? _allowed : map;
-						};
-						resumeSeqs = _filterGranted(resumeSeqs);
-						if (resumeEpochs) resumeEpochs = _filterGranted(resumeEpochs);
-					}
 					if (wsModule.resume) {
+						// The resume lane is CLIENT-NAMED and serves message history,
+						// so its keys are authorized before the hook sees them
+						// (utils/resume-authorization.js). Synchronous, with nothing
+						// awaited before the hook runs, so the membership it reads is
+						// the membership the hook is called under. Refused keys are
+						// dropped rather than the frame refused whole: a reconnect names
+						// every topic the client held, and it legitimately holds some of
+						// them. Each refused key is told, so the client re-snapshots it
+						// instead of trusting the ack.
+						const resumeUd = ws.getUserData();
+						const resumePlatform = resumeUd[WS_PLATFORM];
+						const authorized = authorizeResumeTopics({
+							ud: resumeUd,
+							seqs: msg.lastSeenSeqs,
+							epochs: lastSeenEpochs,
+							allowNonAscii: ALLOW_NON_ASCII_TOPICS,
+							allowSystem: ALLOW_SYSTEM_TOPIC_SUBSCRIBE,
+							authorizationInForce: subscribeAuth.enabled || hasUserSubscribeHook()
+						});
+						for (let i = 0; i < authorized.refused.length; i++) {
+							if (sendControl(ws, replayDeniedFrame(authorized.refused[i][0], authorized.refused[i][1])) === CONTROL_GONE) return;
+						}
 						try {
 							// Await the hook so per-topic replay flushes
 							// __replay frames before the `resumed` ack
 							// tells the client to switch to live mode -
 							// otherwise live publishes can arrive ahead of
 							// gap-fill frames and produce out-of-order
-							// events. Replay backends emit `denied` on
-							// `__replay:{topic}` for denied subscribes;
-							// the client store handles it like `truncated`.
+							// events.
 							await wsModule.resume(ws, {
 								sessionId: msg.sessionId,
-								lastSeenSeqs: resumeSeqs,
-								lastSeenEpochs: resumeEpochs,
-								platform: ws.getUserData()[WS_PLATFORM]
+								lastSeenSeqs: authorized.seqs,
+								lastSeenEpochs: authorized.epochs,
+								platform: resumePlatform
 							});
 						} catch (err) {
 							emitOperationalEvent({

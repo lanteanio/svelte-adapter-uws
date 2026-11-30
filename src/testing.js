@@ -29,6 +29,7 @@ import { LIVENESS_CAP, LIVENESS_FRAME, isLivenessProbe } from './runtime/handler
 import { registerGameIngress, GAME_FANOUT_CAP, GAME_FANOUT_SCHEMA_VERSION, encodeGameFanoutPayload } from './runtime/handler/game-ingress.js';
 import { createMessageAdmission, messageOverloadedFrame, runAdmittedMessageHook, runAdmittedMessageWork } from './runtime/utils/message-admission.js';
 import { runUnsubscribeHook } from './runtime/utils/unsubscribe-hook.js';
+import { authorizeResumeTopics, replayDeniedFrame } from './runtime/utils/resume-authorization.js';
 import { runOpenHook, runDrainHook, runCloseHook } from './runtime/utils/hook-boundary.js';
 import { guardCloseFrames, closeFrameReason } from './runtime/utils/close-frame.js';
 import { LEAVE_CLOSE_CODE } from './runtime/utils/close-contract.js';
@@ -3980,39 +3981,34 @@ export async function createTestServer(options = {}) {
 						if (msg.type === 'resume' && typeof msg.sessionId === 'string' &&
 							msg.lastSeenSeqs && typeof msg.lastSeenSeqs === 'object') {
 							// Mirror production: forward the per-topic epochs the
-							// client presented (raw, parallel to lastSeenSeqs) so
+							// client presented (parallel to lastSeenSeqs) so
 							// the hook can compare each to platform.topicEpoch and
 							// choose gap-fill or cold-rehydrate. Absent for an old
 							// client; the hook then treats every topic as a match.
 							const lastSeenEpochs = (msg.lastSeenEpochs && typeof msg.lastSeenEpochs === 'object')
 								? msg.lastSeenEpochs
 								: undefined;
-							// Mirror production's grant filter. `resume` is
-							// client-named and yields a topic's replay history -
-							// the largest thing any client-named lane serves - so
-							// under the pure-grant model topics the connection was
-							// never granted are dropped before the hook sees them.
-							// This is a published test double, and a double that
-							// hands the app's replay backend topics production
-							// refuses passes exactly the case it exists to catch.
-							let resumeSeqsT = msg.lastSeenSeqs;
-							let resumeEpochsT = lastSeenEpochs;
-							if (SUBSCRIBE_AUTHZ_T && (SUBSCRIBE_AUTHZ_STRICT_T || !hasUserSubscribeHookT())) {
-								const ud = ws.getUserData();
-								const grants = ud[WS_SUBSCRIPTIONS];
-								const filterGranted = (map) => {
-									const allowed = Object.create(null);
-									let dropped = false;
-									for (const t of Object.keys(map)) {
-										if (deniesUngrantedObserve(true, false, membershipUnconfirmed(ud, t) ? null : grants, t)) { dropped = true; continue; }
-										allowed[t] = map[t];
-									}
-									return dropped ? allowed : map;
-								};
-								resumeSeqsT = filterGranted(resumeSeqsT);
-								if (resumeEpochsT) resumeEpochsT = filterGranted(resumeEpochsT);
-							}
+							// Mirror production: the keys are authorized synchronously
+							// before the hook sees them, and each refused key is told.
+							// This is a published test double, and a double that hands
+							// the app's replay backend topics production refuses passes
+							// exactly the case it exists to catch.
 							if (handler.resume) {
+								const resumeUdT = ws.getUserData();
+								const resumePlatformT = resumeUdT[WS_PLATFORM];
+								const authorizedT = authorizeResumeTopics({
+									ud: resumeUdT,
+									seqs: msg.lastSeenSeqs,
+									epochs: lastSeenEpochs,
+									allowNonAscii: ALLOW_NON_ASCII_TOPICS_T,
+									allowSystem: ALLOW_SYSTEM_TOPIC_SUBSCRIBE_T,
+									authorizationInForce: SUBSCRIBE_AUTHZ_T || hasUserSubscribeHookT()
+								});
+								for (let i = 0; i < authorizedT.refused.length; i++) {
+									sendControlT(ws, replayDeniedFrame(authorizedT.refused[i][0], authorizedT.refused[i][1]));
+									// Cut for blowing its control budget: nobody is left to answer.
+									if (resumeUdT[WS_CONTROL_BUDGET] === null) return;
+								}
 								try {
 									// Mirror production: await the user hook so
 									// per-topic replay completes before the
@@ -4020,9 +4016,9 @@ export async function createTestServer(options = {}) {
 									// to live mode.
 									await handler.resume(ws, {
 										sessionId: msg.sessionId,
-										lastSeenSeqs: resumeSeqsT,
-										lastSeenEpochs: resumeEpochsT,
-										platform: ws.getUserData()[WS_PLATFORM]
+										lastSeenSeqs: authorizedT.seqs,
+										lastSeenEpochs: authorizedT.epochs,
+										platform: resumePlatformT
 									});
 								} catch (err) {
 									console.error('[adapter-uws/testing] resume hook threw:', err);

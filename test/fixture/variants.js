@@ -605,6 +605,29 @@ export const FIXTURE_VARIANTS = {
 		}
 	},
 
+	// An app-owned `subscribe` hook plus an echoing `resume` hook, with the
+	// wire-subscribe gate at its default, so the standalone resume frame's
+	// topic decision is observable in the posture most apps run.
+	resumeauthz: {
+		out: 'build-resume-authz',
+		handler: './src/hooks.ws.resume-authz.js',
+		websocket: {
+			allowedOrigins: '*',
+			upgradeRateLimit: 100
+		}
+	},
+
+	// No subscribe hook and the gate off: the open posture, where any valid topic
+	// may be resumed, with the groups plugin's namespace registered.
+	resumeopen: {
+		out: 'build-resume-open',
+		handler: './src/hooks.ws.resume-open.js',
+		websocket: {
+			allowedOrigins: '*',
+			upgradeRateLimit: 100
+		}
+	},
+
 	// A replaying `resume` hook and a recorded close code, for the back/forward
 	// cache suite: what a page restored from the cache is gap-filled with, and
 	// how its pagehide close reads on the server. Its own output directory

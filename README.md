@@ -968,11 +968,11 @@ export function drain(ws, { platform }) {
   // You can resume sending large messages here
 }
 
-// Called when a reconnecting client presents the previous session id
-// plus the per-topic seq numbers it last saw. Use this to fill the
-// disconnect gap, typically by replaying buffered events. Optional -
-// without this hook, reconnects still work; the client just falls
-// through to live mode without a gap fill.
+// Called when a reconnecting client asks for what it missed, with the
+// per-topic seq numbers it last saw, for topics it may read (see Session
+// resume). Use this to fill the disconnect gap, typically by replaying
+// buffered events. Optional - without this hook, reconnects
+// still work; the client just falls through to live mode.
 export function resume(ws, { sessionId, lastSeenSeqs, platform }) {
   for (const [topic, sinceSeq] of Object.entries(lastSeenSeqs)) {
     replay.replay(ws, topic, sinceSeq, platform);
@@ -997,7 +997,7 @@ The session id is client-visible resume
 metadata, changes with the transport session, and must not be treated as an
 application authentication identity. The subpath loads one import-free module beyond itself, the close contract it also exports: the leave and revocation codes and `mayHoldAfterClose(ctx)` ([held state](./docs/plugins.md#leave-revocation-and-held-state)).
 
-When the connection drops and the client reconnects, it presents the previous session id plus the per-topic last-seen seqs in a `{"type":"resume", sessionId, lastSeenSeqs}` frame, sent before `subscribe-batch`. If you export a `resume` hook, you receive `(ws, { sessionId, lastSeenSeqs, platform })` and can replay any events the client missed during the disconnect window. The server acks with `{"type":"resumed"}` once your hook returns; the client then resubscribes and live messages resume.
+When the connection drops and the client reconnects, the bundled client resubscribes with the last seq it saw per topic attached (`recover`), and the server runs your `resume` hook for those topics before each one goes live. Older and third-party clients can instead send one whole-session `{"type":"resume", sessionId, lastSeenSeqs, lastSeenEpochs?}` frame, which the server acks with `{"type":"resumed"}` once your hook returns. Either way, if you export a `resume` hook you receive `(ws, { sessionId, lastSeenSeqs, lastSeenEpochs, platform })` and can replay any events the client missed during the disconnect window. The topics in `lastSeenSeqs` are named by the client. On a `recover` resubscribe each one has passed that subscribe's own authorization. The whole-session frame subscribes nothing, so while any authorization is in force (an exported `subscribe` or `subscribeBatch` hook other than a plugin's own, or `authorizeWireSubscribe` armed) the server hands your hook only topics the connection already holds, and does not run your subscribe hook for the others: a client recovers a topic it does not hold yet by subscribing with `recover`. With neither in force any topic passes. In every case a malformed name or a `__`-prefixed one (unless `allowSystemTopicSubscribe` is on) is refused, and a plugin channel such as `__group:*` passes only when the connection holds it. A refused topic is left out of `lastSeenSeqs` and `lastSeenEpochs`, and the client receives a `__replay:{topic}` `denied` event carrying the reason, so it re-snapshots that topic instead of trusting the ack. `lastSeenEpochs` carries only topics that are also in `lastSeenSeqs`. `sessionId` is the id the client presents from its previous connection's welcome on the whole-session frame, and the current connection's own id on a `recover` resubscribe. Nothing verifies a presented id, so use it to correlate sessions, never as an identity.
 
 Without a `resume` hook the protocol is still safe: the server acks the resume frame, the client falls through to live mode, and your app behaves the same as a cold connect.
 
@@ -1084,7 +1084,7 @@ If you only export `subscribe`, the framework still loops it per topic for batch
 
 ### Message protocol
 
-The adapter uses a JSON envelope format for all pub/sub messages: `{ topic, event, data, seq? }`. Control messages from the client store (`subscribe`, `unsubscribe`, `subscribe-batch`, `resume`) use `{ type, topic, ref? }`, `{ type, topics, ref? }`, or `{ type, sessionId, lastSeenSeqs }`. The server emits `{"type":"welcome","sessionId":"..."}` on open, `{"type":"resumed"}` after a resume frame, and `{"type":"subscribed",...}` / `{"type":"subscribe-denied",...}` per topic when the client supplied a `ref`.
+The adapter uses a JSON envelope format for all pub/sub messages: `{ topic, event, data, seq? }`. Control messages from a client (`subscribe`, `unsubscribe`, `subscribe-batch`, and the whole-session `resume` older clients send) use `{ type, topic, ref? }`, `{ type, topics, ref? }`, or `{ type, sessionId, lastSeenSeqs }`. The server emits `{"type":"welcome","sessionId":"..."}` on open, `{"type":"resumed"}` after a resume frame, and `{"type":"subscribed",...}` / `{"type":"subscribe-denied",...}` per topic when the client supplied a `ref`.
 
 To avoid JSON-parsing every incoming message, the handler uses a byte-prefix discriminator: control messages start with `{"type"` (byte 3 is `y`), while user envelopes start with `{"topic"` (byte 3 is `o`). A single byte comparison skips `JSON.parse` entirely for user messages. Messages over 8 KB are also skipped (generous ceiling for `subscribe-batch` with many topics, well above any realistic control message).
 

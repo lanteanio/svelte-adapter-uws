@@ -394,6 +394,16 @@ the frame under section 3.7, it MUST answer every recognized `resume` with
 The schema describes the canonical topic map clients send; array recognition
 is permissive input handling only.
 
+Each `lastSeenSeqs` key names a topic the client asks to recover. The frame
+subscribes nothing, so a server that authorizes subscribes serves history only
+for topics the connection already holds; a client recovers a topic it does not
+hold yet with `recover` on its subscribe (section 3.2). For each key it refuses
+the server sends the
+`__replay:{topic}` `denied` event (section 8.1) with the refusal reason as
+`code`, ahead of `resumed`, so the client drops that topic's offset instead of
+reading the ack as covering it. `lastSeenEpochs` entries are read only for
+topics that are also `lastSeenSeqs` keys.
+
 ### 3.6 Flow control (optional)
 
 | Frame | Dir | Shape |
