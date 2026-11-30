@@ -43,6 +43,18 @@ describe('pendingSubscribe', () => {
 		expect(ud[SUBSCRIPTIONS].has('room')).toBe(true);
 	});
 
+	it('keeps the result of a withdrawn join distinct from a later successful join', async () => {
+		const { ws, ud } = socket();
+		let finish;
+		const first = pendingSubscribe(ws, 'room', () => new Promise(resolve => { finish = resolve; }));
+		trackedUnsubscribe(ws, 'room');
+		expect(await pendingSubscribe(ws, 'room', lane => lane.install())).toEqual({ allowed: true, live: true });
+		finish(true);
+		expect(await first).toEqual({ allowed: true, live: false });
+		expect(ud[SUBSCRIPTIONS].has('room')).toBe(true);
+		expect(pendingSubscribeTotal(ud)).toBe(0);
+	});
+
 	it('holds the entry open while land runs', async () => {
 		const { ws, ud } = socket();
 		let seen;

@@ -902,9 +902,12 @@ export async function pendingSubscribe(ws, topic, land) {
 		closeEnrolment(ws, ud, topic, token, false, false);
 		throw err;
 	}
+	// A new admission can already own this topic. Settle its membership using
+	// the shared provenance, but report whether this specific attempt survived.
+	const revoked = isPendingSubscribeCancelled(ud, topic, token);
 	open = false;
-	let live = closeEnrolment(ws, ud, topic, token, answer, true);
-	if (live && (isSettledSubscriptionRegistry(subs) || reportsClosed(ws))) live = false;
+	const held = closeEnrolment(ws, ud, topic, token, answer, true);
+	const live = held && !revoked && !isSettledSubscriptionRegistry(subs) && !reportsClosed(ws);
 	return { allowed: answer, live };
 }
 
