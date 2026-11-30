@@ -466,15 +466,32 @@ letters, digits and underscores, starting with a letter. The reason carries
 nothing else: no free text and nothing about the user, because a close reason
 is logged and cannot be withdrawn; an application that wants to tell the user
 more serves it over HTTP after the close. A `4403` without a token stays a
-plain refusal.
+plain refusal. Applications revoke with a registered token. A token-shaped
+reason that is not registered is still delivered and surfaced as it arrived,
+but no other peer knows what it means; a new reason becomes a row in appendix
+C.7 and in the schema's `x-close-reasons`, which section 10 makes additive
+within the revision.
 
 A client whose user ended the session on purpose SHOULD close with `4410`
 (leave; added in 0.6.0-next.97). Every other client close, including the
 normal close of a page entering the back/forward cache and a close with no
-code, says nothing about intent. A server MAY end per-user state such as a
-presence entry at once on `4410` instead of holding it for a reconnect.
-`4410` is the client's statement, not an authenticated fact, so a server MUST
-NOT grant anything on it.
+code, says nothing about intent. `4410` is the client's statement, not an
+authenticated fact, so a server MUST NOT grant anything on it; it only ever
+makes a departure take effect sooner.
+
+A server may hold per-user state across a reconnect - a presence entry, a
+room seat, an owner role - so that a reload or a network drop does not end
+it. Such state SHOULD be held only after a close that says nothing about the
+user, the kind a reload, a navigation, a network drop or a server restart
+produces: the WebSocket close codes named normal closure, going away, no
+status received, abnormal closure, internal error, service restart and bad
+gateway - and never after the client's `4410`. Every other close SHOULD end
+the state at once: a leave, a refusal or a revocation (`1008`, `4401`,
+`4403`), throttling (`4429`), try again later, any other code a server or an
+application chose, and a close whose code the server never learned. A revoked
+user's state therefore ends with the `4403` that revokes it: the client does
+not reconnect to reclaim it, and a removed user must not linger for others to
+see.
 
 These close codes are registered in appendix C.7, which section 10 makes
 additive.

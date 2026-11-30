@@ -31,7 +31,7 @@ import { createMessageAdmission, messageOverloadedFrame, runAdmittedMessageHook,
 import { runUnsubscribeHook } from './runtime/utils/unsubscribe-hook.js';
 import { runOpenHook, runDrainHook, runCloseHook } from './runtime/utils/hook-boundary.js';
 import { guardCloseFrames, closeFrameReason } from './runtime/utils/close-frame.js';
-import { LEAVE_CLOSE_CODE } from './runtime/utils/leave-close.js';
+import { LEAVE_CLOSE_CODE } from './runtime/utils/close-contract.js';
 import { createConnectionPermitCarrier } from './runtime/utils/connection-permit.js';
 import { installAttribution } from './runtime/utils/attribution.js';
 import { normalizeEgressOptions, createEgressAccount, excludedRecipient, binaryFrameChargeBytes, envelopeWireBytes, markAdmitted, admittedByBatch } from './runtime/utils/egress-account.js';

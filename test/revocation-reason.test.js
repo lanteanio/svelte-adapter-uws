@@ -31,6 +31,38 @@ describe('revocation reason warning', () => {
 		expect(String(warn.mock.calls[0][0])).not.toContain('jane');
 	});
 
+	it('says what the bundled client does with an unregistered reason', { timeout: 30_000 }, async () => {
+		const { noteRevocationReason } = await fresh();
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		noteRevocationReason(4403, 'device_lost');
+		expect(warn).toHaveBeenCalledTimes(1);
+		const text = String(warn.mock.calls[0][0]);
+		// A token-shaped reason reaches `revoked` as sent; only other text is a
+		// plain refusal. The warning must not claim the opposite.
+		expect(text).toContain('through `revoked` exactly as sent');
+		expect(text).toContain('reads any other text as a plain refusal');
+		expect(text).not.toContain('clients read the close as a plain refusal');
+		expect(text).not.toContain('device_lost');
+		for (const token of ['session_revoked', 'user_banned', 'tenant_suspended', 'replaced', 'policy']) expect(text).toContain(token);
+	});
+
+	it('is reached through the simulator socket end()', { timeout: 30_000 }, async () => {
+		vi.resetModules();
+		const { runSim } = await import('../src/sim.js');
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		const result = await runSim({
+			handler: { open(ws) { ws.end(4403, 'device_lost'); } },
+			async scenario(api) {
+				api.connect();
+				await api.advance();
+			}
+		});
+		expect(result.schedulerUncaught).toEqual([]);
+		const advised = warn.mock.calls.filter((call) => String(call[0]).includes(ADVISORY));
+		expect(advised).toHaveLength(1);
+		expect(String(advised[0][0])).not.toContain('device_lost');
+	});
+
 	it('reads a reason given as bytes', { timeout: 30_000 }, async () => {
 		const { noteRevocationReason } = await fresh();
 		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});

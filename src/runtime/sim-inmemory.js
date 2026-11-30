@@ -8,6 +8,7 @@
 // time- or randomness-dependent.
 
 import { closeFrameReason } from './utils/close-frame.js';
+import { noteRevocationReason } from './utils/revocation-reason.js';
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -130,8 +131,9 @@ export function createInMemoryApp(opts) {
 			end(code, reason) {
 				// The close rule the real transport is guarded with, checked before
 				// the closed test as it is there, so a simulated app cannot close in
-				// a way production refuses.
+				// a way production refuses, and the same revocation-reason advisory.
 				const sent = closeFrameReason(code, reason);
+				noteRevocationReason(code, sent);
 				if (closed) return;
 				const text = sent === undefined ? '' : typeof sent === 'string' ? sent : dec.decode(sent);
 				// What uWS reports for a close frame it sent: the server's own close

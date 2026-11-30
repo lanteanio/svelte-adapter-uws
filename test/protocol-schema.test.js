@@ -2175,7 +2175,7 @@ describeUWS('reference server frames conform to the schema', () => {
 });
 
 describe('revocation reason registry', () => {
-	it('names the same 4403 reason tokens in the schema, section 3.7, appendix C.7, the client, its types and the server warning', async () => {
+	it('names the same 4403 reason tokens in the schema, section 3.7, appendix C.7, the client, the exported list and its types', async () => {
 		const declared = root['x-close-reasons']['4403'];
 		const tokens = declared.enum;
 		expect(tokens).toEqual(['session_revoked', 'user_banned', 'tenant_suspended', 'replaced', 'policy']);
@@ -2191,14 +2191,18 @@ describe('revocation reason registry', () => {
 		// The client tells a token from free text with the schema's own pattern.
 		const client = readFileSync(new URL('../src/client-connection.js', import.meta.url), 'utf8');
 		expect(client).toContain('const REVOCATION_TOKEN = /' + declared.pattern + '/;');
-		// The server's development warning knows the same list.
-		const { REVOCATION_REASONS } = await import('../src/runtime/utils/revocation-reason.js');
+		// The exported list, which the server's development warning reads too.
+		const { REVOCATION_REASONS } = await import('../src/connection.js');
 		expect([...REVOCATION_REASONS]).toEqual(tokens);
-		// And the client's typed union.
-		const types = readFileSync(new URL('../src/client.d.ts', import.meta.url), 'utf8');
-		const union = /export type ConnectionRevocationReason = ([^;]+);/.exec(types);
-		expect(union, 'the ConnectionRevocationReason union').not.toBeNull();
-		expect([...union[1].matchAll(/'([a-z0-9_]+)'/g)].map((m) => m[1])).toEqual(tokens);
+		// Its declared tuple, which the server and client types both derive from.
+		const types = readFileSync(new URL('../src/connection.d.ts', import.meta.url), 'utf8');
+		const tuple = /export declare const REVOCATION_REASONS: readonly \[([^\]]+)\];/.exec(types);
+		expect(tuple, 'the REVOCATION_REASONS tuple').not.toBeNull();
+		expect([...tuple[1].matchAll(/'([a-z0-9_]+)'/g)].map((m) => m[1])).toEqual(tokens);
+		expect(types).toContain('export type RevocationReason = (typeof REVOCATION_REASONS)[number];');
+		const clientTypes = readFileSync(new URL('../src/client.d.ts', import.meta.url), 'utf8');
+		expect(clientTypes).toContain('export type ConnectionRevocationReason = RevocationReason;');
+		expect(clientTypes).toContain("import type { RevocationReason } from './connection.js';");
 	});
 });
 

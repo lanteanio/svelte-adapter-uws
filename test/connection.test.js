@@ -16,7 +16,7 @@ describe('production connection context', () => {
 		expect(connectionSessionId({ getUserData() { throw new Error('closed'); } })).toBeUndefined();
 	});
 
-	it('ships as a tiny production-only subpath with no import graph', async () => {
+	it('ships as a tiny subpath whose only module is the import-free close contract', async () => {
 		const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
 		expect(pkg.exports['./connection']).toEqual({
 			types: './src/connection.d.ts',
@@ -25,6 +25,12 @@ describe('production connection context', () => {
 		const source = readFileSync(new URL('../src/connection.js', import.meta.url), 'utf8');
 		expect(source).not.toMatch(/^\s*import\s/m);
 		expect(source).not.toContain('./testing.js');
-		expect(Object.keys(await import('../src/connection.js'))).toEqual(['connectionSessionId', 'attribution']);
+		// Every module reference in the file, whatever the statement form.
+		expect([...source.matchAll(/\bfrom\s+'([^']+)'/g)].map((m) => m[1])).toEqual(['./runtime/utils/close-contract.js']);
+		const contract = readFileSync(new URL('../src/runtime/utils/close-contract.js', import.meta.url), 'utf8');
+		expect(contract).not.toMatch(/^\s*(import|export\s[^;]*\sfrom)\s/m);
+		expect(Object.keys(await import('../src/connection.js')).sort()).toEqual([
+			'LEAVE_CLOSE_CODE', 'REVOCATION_CLOSE_CODE', 'REVOCATION_REASONS', 'attribution', 'connectionSessionId', 'mayHoldAfterClose'
+		]);
 	});
 });

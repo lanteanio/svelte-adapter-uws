@@ -2078,7 +2078,9 @@ export interface CloseContext {
 	 * sends for `close({ leave: true })`: the user left on purpose, as opposed
 	 * to a dropped network path or a page entering the back/forward cache
 	 * (1000). It is the client's statement, so use it only to make a departure
-	 * take effect sooner, never to grant anything.
+	 * take effect sooner, never to grant anything. Whether per-user state may
+	 * outlive this close is `mayHoldAfterClose(ctx)` from
+	 * `svelte-adapter-uws/connection`, which reads `code` and `leave` together.
 	 */
 	leave: boolean;
 	/** The platform API - publish, send, topic helpers, etc. */

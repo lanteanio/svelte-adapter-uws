@@ -43,17 +43,7 @@ import { setTimer, clearTimer, setIntervalTimer, clearIntervalTimer } from '../.
 import { trackedSubscribe, trackedUnsubscribe, registerDerivedTopicPrefix, markSideEffectHooks, authorizeDerivedSubscribe } from '../../runtime/utils.js';
 import { isSensitiveFieldName, isStructurallyUnsafeFieldName, MAX_PROJECTION_DEPTH, exceedsDepth, isUnsafeProjectionFieldName } from '../_shared/sensitive.js';
 import { readPluginOptions, assertBooleanOption, assertStringArrayOption, assertTimerCeiling } from '../_shared/options.js';
-
-/**
- * Close codes after which a member may be held for its `grace` window: the
- * ones a reload, a navigation, a network drop or a server restart produce, as
- * opposed to a close someone decided on. 1000 normal and page-cache close,
- * 1001 going away, 1005 no code (a plain client close), 1006 abnormal (no
- * close frame), 1011 internal error (a fault such as a throwing message hook
- * or a failed connection setup, after which the client reconnects at once),
- * 1012 service restart, 1014 bad gateway.
- */
-const GRACE_CLOSE_CODES = new Set([1000, 1001, 1005, 1006, 1011, 1012, 1014]);
+import { mayHoldAfterClose } from '../../runtime/utils/close-contract.js';
 
 /** The keys createPresence reads; anything else draws one unknown-key warning. */
 const PRESENCE_OPTION_KEYS = new Set([
@@ -122,7 +112,8 @@ const PRESENCE_OPTION_KEYS = new Set([
  *   joins the topic under the same presence key inside that window takes the
  *   entry back with no leave or join diff, so a network blip does not flap the
  *   roster. Applies only through `hooks.close`, and only for a close code a
- *   drop, a navigation or a server restart produces (GRACE_CLOSE_CODES); the
+ *   drop, a navigation or a server restart produces (`mayHoldAfterClose` from
+ *   `svelte-adapter-uws/connection` decides); the
  *   client's 4410 leave, a refusal or revocation code, an explicit `leave()`,
  *   an unsubscribe and a connection without its own key field leave at once.
  *   Held members count against `maxConnections`. 0 (default) leaves at once.
@@ -1524,13 +1515,14 @@ export function createPresence(options = {}) {
 					return true;
 				}
 			},
-			close(ws, { platform, code, leave }) {
+			close(ws, ctx) {
 				// Only a close that can be an unplanned or navigational drop gets
 				// the grace window. A client that said it left (4410), and every
 				// close the server chose for a reason - a policy or auth refusal,
 				// a revocation, an app-range code - leaves at once, so a removed
-				// user does not linger in the roster.
-				leaveAll(ws, platform, leave !== true && GRACE_CLOSE_CODES.has(code));
+				// user does not linger in the roster. The rule is the family's
+				// one definition, so every presence backend holds and ends alike.
+				leaveAll(ws, ctx.platform, mayHoldAfterClose(ctx));
 			}
 		}, ['subscribe'])
 	};

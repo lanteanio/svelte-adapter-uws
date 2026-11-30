@@ -1,14 +1,13 @@
-// The registered reasons of a 4403 revocation close (PROTOCOL.md section 3.7,
-// `x-close-reasons` in protocol.schema.json), and a development-time warning
-// for a 4403 whose reason is something else.
+// A development-time warning for a 4403 close whose reason is not one of the
+// registered revocation tokens (PROTOCOL.md section 3.7, `x-close-reasons` in
+// protocol.schema.json; the list itself is in close-contract.js).
 //
 // A close reason is logged by browsers, proxies and the server alike and
 // cannot be withdrawn, which is why a revocation carries one token and nothing
 // about the user. The rule lives in the protocol text; this makes it visible
 // where the application writes the close.
 
-/** The registered revocation tokens. The registry is additive. */
-export const REVOCATION_REASONS = Object.freeze(['session_revoked', 'user_banned', 'tenant_suspended', 'replaced', 'policy']);
+import { REVOCATION_CLOSE_CODE, REVOCATION_REASONS } from './close-contract.js';
 
 const REGISTERED = new Set(REVOCATION_REASONS);
 let warned = false;
@@ -25,7 +24,7 @@ let warned = false;
  * @param {string | Uint8Array | undefined} reason
  */
 export function noteRevocationReason(code, reason) {
-	if (code !== 4403 || warned || reason === undefined || reason === null) return;
+	if (code !== REVOCATION_CLOSE_CODE || warned || reason === undefined || reason === null) return;
 	if (process.env.NODE_ENV === 'production') return;
 	let text;
 	if (typeof reason === 'string') text = reason;
@@ -34,8 +33,10 @@ export function noteRevocationReason(code, reason) {
 	if (text === '' || REGISTERED.has(text)) return;
 	warned = true;
 	console.warn(
-		'[svelte-adapter-uws] ws.end(4403, reason): the reason is not a registered revocation token, so clients ' +
-		'read the close as a plain refusal and the text travels in a close frame that browsers and proxies log. ' +
-		'Close with one of ' + REVOCATION_REASONS.join(', ') + ' and serve any detail for the user over HTTP.'
+		'[svelte-adapter-uws] ws.end(4403, reason): the reason is not a registered revocation token. The bundled ' +
+		'client still reports a token-shaped reason (a lowercase letter, then lowercase letters, digits or ' +
+		'underscores, 64 characters at most) through `revoked` exactly as sent, and reads any other text as a plain ' +
+		'refusal; either way the reason travels in a close frame that browsers and proxies log. Close with one of ' +
+		REVOCATION_REASONS.join(', ') + ' and serve any detail for the user over HTTP.'
 	);
 }

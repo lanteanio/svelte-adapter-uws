@@ -48,6 +48,34 @@ Higher-level frameworks built on this adapter (e.g. [`svelte-realtime`](https://
 
 The same pattern applies to every plugin in this section: read identity, decide, then invoke. A plugin that "looks like an auth gate" by virtue of taking a userId-shaped key (e.g. `presence.subscribe(`user:${userId}`)`) is just substituting whatever string the caller hands it - if your handler interpolates `payload.targetUserId` from the wire without checking that the caller owns it, the plugin will happily address a user the caller has no business touching.
 
+### Leave, revocation and held state
+
+The close codes a connection can end with, and the rule for per-user state that outlives a connection (a presence entry, a room seat, an owner role), are exported once from `svelte-adapter-uws/connection`. The bundled plugins read them from there, and so should a plugin or package of your own:
+
+```js
+import {
+  LEAVE_CLOSE_CODE, // 4410, what the client's close({ leave: true }) sends
+  REVOCATION_CLOSE_CODE, // 4403
+  REVOCATION_REASONS, // session_revoked, user_banned, tenant_suspended, replaced, policy
+  mayHoldAfterClose,
+} from "svelte-adapter-uws/connection";
+
+// Revoke a connection the server had admitted: one registered token, nothing else.
+export function message(ws, { data, platform }) {
+  if (sessionWasRevoked(ws)) ws.end(REVOCATION_CLOSE_CODE, "session_revoked");
+}
+
+// Keep a seat across a reload or a network drop, never after a leave or a refusal.
+export function close(ws, ctx) {
+  if (mayHoldAfterClose(ctx)) holdSeat(ws);
+  else releaseSeat(ws);
+}
+```
+
+`mayHoldAfterClose(ctx)` is true only when `ctx.leave` is not `true` and the code is one a reload, a navigation, a network drop or a server restart produces: 1000, 1001, 1005, 1006, 1011, 1012 or 1014. Every other close ends held state at once: the client's leave (4410, `ctx.leave`), a refusal or revocation (1008, 4401, 4403), 1013, 4429, any other application code, and a context without a code, so a revoked or kicked user never lingers. The [presence](#presence) plugin's `grace` window follows exactly this rule, which [PROTOCOL.md section 3.7](../PROTOCOL.md#37-errors) states for every server.
+
+`REVOCATION_REASONS` is frozen, and `RevocationReason` is its type. A token-shaped reason that is not registered still reaches the client's `revoked` store as sent, and outside production the server warns once without printing it; revoke with a registered token and serve any detail for the user over HTTP. On the client, `connect()` after a revocation or any other refusal returns that same failed connection; once the user has signed in again, `close()` then `connect()` creates a fresh one, whose `revoked` reads `null`.
+
 ### Middleware
 
 Composable message processing pipeline. Chain functions that run on inbound messages before your handler logic. Each middleware receives a context and a `next` function - call `next()` to continue, skip it to stop the chain.
@@ -422,7 +450,7 @@ Return the plugin hook's result. When system topics are wire-subscribable (`allo
 
 The snapshot `message` path does gate the requested topic through `platform.checkSubscribe` before it subscribes the socket to `__presence:<topic>` or emits a roster. With `authorizeWireSubscribe` armed and no application authorization hook, the connection must already hold a server grant from `platform.subscribe`; otherwise the request is dropped. Under `authorizeWireSubscribe: 'strict'` the server grant is required even when an application authorization hook exists - strict means both authorities, so a permissive hook alone can no longer admit an observer. With the policy unarmed, the normal subscribe-hook decision applies. A missing `checkSubscribe` method fails closed. This is a transport/topic gate, not a role policy: keep application-specific checks in your subscribe hook, and grant protected rooms server-side before the client asks for its observer snapshot.
 
-`grace` (default 0) holds a member whose last connection dropped for that many milliseconds before its `leave` goes out. A connection that joins the topic under the same presence key inside the window takes the member back with no leave and no join diff, so a reload or a network blip does not flap everyone's roster. The key is the `key` field of what your `select` returns from the server-side `userData`, so only a connection your `upgrade` hook authenticated as that user can take the member back; no token travels on the wire. Grace applies through `presence.hooks.close` (pass it the whole close context), and only to a close whose code a reload, a navigation, a network drop or a server restart produces: 1000, 1001, 1005 (no code), 1006 (no close frame), 1011 (a server fault such as a throwing hook), 1012 or 1014. Every other close leaves at once: the client's `close({ leave: true })` (4410, `ctx.leave`), a refusal or revocation such as 1008, 4401 or 4403, and any other code the server or the app chose, so a kicked user never lingers. An explicit `presence.leave()`, an unsubscribe and a connection whose selected data has no key field leave at once too. Held members count against `maxConnections` together with live connections; at the cap the oldest hold sends its leave early. While held, the member still shows in snapshots, heartbeats, `list()` and `count()`, and its transient fields stay as last sent. The window is per process: a reconnect that lands on another worker is a fresh join there.
+`grace` (default 0) holds a member whose last connection dropped for that many milliseconds before its `leave` goes out. A connection that joins the topic under the same presence key inside the window takes the member back with no leave and no join diff, so a reload or a network blip does not flap everyone's roster. The key is the `key` field of what your `select` returns from the server-side `userData`, so only a connection your `upgrade` hook authenticated as that user can take the member back; no token travels on the wire. Grace applies through `presence.hooks.close` (pass it the whole close context), and only to a close whose code a reload, a navigation, a network drop or a server restart produces: 1000, 1001, 1005 (no code), 1006 (no close frame), 1011 (a server fault such as a throwing hook), 1012 or 1014. Every other close leaves at once: the client's `close({ leave: true })` (4410, `ctx.leave`), a refusal or revocation such as 1008, 4401 or 4403, and any other code the server or the app chose, so a kicked user never lingers. That decision is `mayHoldAfterClose(ctx)` from `svelte-adapter-uws/connection`, the rule PROTOCOL.md section 3.7 states for every piece of per-user state held across a reconnect; a plugin of your own that holds such state calls it the same way. An explicit `presence.leave()`, an unsubscribe and a connection whose selected data has no key field leave at once too. Held members count against `maxConnections` together with live connections; at the cap the oldest hold sends its leave early. While held, the member still shows in snapshots, heartbeats, `list()` and `count()`, and its transient fields stay as last sent. The window is per process: a reconnect that lands on another worker is a fresh join there.
 
 Presence options follow the [option rules](#option-rules): `binary` must be a boolean, `transient` and `clientUpdateFields` must be arrays of strings, `select` must be a function when given, and `heartbeat`, `topicThrottle` and `grace` stop at the 2147483647 ms timer ceiling.
 

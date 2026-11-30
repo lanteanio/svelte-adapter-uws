@@ -1,3 +1,11 @@
+// The close contract: the leave and revocation codes, the registered
+// revocation reasons and the hold-or-leave rule. Its one definition lives with
+// the runtime, which the build ships as loose files, and is re-exported here
+// for applications and for the packages built on the adapter. It is the only
+// module this subpath loads, and it imports nothing itself (the contract test
+// pins both).
+export { LEAVE_CLOSE_CODE, REVOCATION_CLOSE_CODE, REVOCATION_REASONS, mayHoldAfterClose } from './runtime/utils/close-contract.js';
+
 // The transport session slot is deliberately contained behind this accessor.
 // Downstream production integrations must not import the broad testing surface
 // or couple themselves to adapter-owned userData symbols just to read it.
@@ -5,8 +13,8 @@ const SESSION_ID = Symbol.for('adapter-uws.ws.session-id');
 
 // The attribution slot is contained the same way. Both slots resolve through
 // `Symbol.for` here rather than an import, because this subpath deliberately
-// ships with NO import graph (its contract test pins that): a production
-// integration reads per-connection facts without pulling any runtime module.
+// pulls in no runtime module beyond the close contract: a production
+// integration reads per-connection facts without loading the runtime.
 // The global symbol registry guarantees this is the same slot the runtime's
 // open callback stamped, however the runtime was bundled.
 const ATTRIBUTION = Symbol.for('adapter-uws.ws.attribution');

@@ -1,4 +1,5 @@
 import type { Readable } from 'svelte/store';
+import type { RevocationReason } from './connection.js';
 
 export interface ConnectOptions {
 	/**
@@ -317,11 +318,12 @@ export interface MessageOverload {
 export const overloads: Readable<MessageOverload | null>;
 
 /**
- * Registered reasons a server gives when it revokes a connection. The
+ * Registered reasons a server gives when it revokes a connection: the same
+ * union as `RevocationReason` from `svelte-adapter-uws/connection`. The
  * registry is additive (PROTOCOL.md section 3.7), so a client may also see a
  * token it does not know; it arrives as the plain string.
  */
-export type ConnectionRevocationReason = 'session_revoked' | 'user_banned' | 'tenant_suspended' | 'replaced' | 'policy';
+export type ConnectionRevocationReason = RevocationReason;
 
 /**
  * A server-initiated revocation: the server closed the connection with 4403

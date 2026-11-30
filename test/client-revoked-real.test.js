@@ -130,6 +130,16 @@ for (const surface of surfaces) {
 			first.send({ type: 'revoke', code: 4403, reason: 'replaced' });
 			await until(client.revoked, (value) => value !== null);
 			expect(latest).toEqual({ code: 4403, reason: 'replaced' });
+			// connect() on a terminal connection hands back that same connection:
+			// components reach the singleton through it, and replacing a refused
+			// one there would turn the refusal into a reconnect loop.
+			expect(client.connect({ url: server.wsUrl, reconnectInterval: 50 }), 'connect() after a terminal close').toBe(first);
+			await pause(200);
+			let status;
+			first.status.subscribe((value) => { status = value; })();
+			expect(status).toBe('failed');
+			expect(latest, 'still revoked').toEqual({ code: 4403, reason: 'replaced' });
+			// close() then connect() is the way to a fresh connection.
 			first.close();
 			const second = client.connect({ url: server.wsUrl, reconnectInterval: 50 });
 			await until(second.status, (s) => s === 'open');

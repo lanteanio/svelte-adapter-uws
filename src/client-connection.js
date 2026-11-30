@@ -11,6 +11,7 @@ import { parseBinaryFrame, buildBinaryFrame } from './runtime/wire.js';
 import { decodeValue } from './runtime/wire-value.js';
 import { now, monotonicNow, randomFloat, setTimer, setIntervalTimer, clearTimer, clearIntervalTimer, nextReconnectDelay, dispersedReconnectDelay } from './client-runtime.js';
 import { formatDiagnostic } from './client-diagnostic.js';
+import { LEAVE_CLOSE_CODE, REVOCATION_CLOSE_CODE } from './runtime/utils/close-contract.js';
 
 /** @type {ReturnType<typeof createConnection> | null} */
 export let singleton = null;
@@ -403,7 +404,7 @@ function failureDiagnosticText(diagnosticReason) {
 const TERMINAL_CLOSE_CODES = new Set([
 	1008, // Policy Violation
 	4401, // Unauthorized (custom)
-	4403, // Forbidden (custom)
+	REVOCATION_CLOSE_CODE, // 4403 Forbidden (custom); a revocation when its reason is a token
 ]);
 
 /**
@@ -430,17 +431,14 @@ function retryAfterMs(value) {
  */
 const ATTEMPT_TIMEOUT_MS = 15_000;
 
-// The close code close({ leave: true }) sends: the user left on purpose, which
-// the server's close hook reports as ctx.leave so presence can drop the member
-// at once instead of holding it for a reconnect (PROTOCOL.md section 3.7).
-const LEAVE_CLOSE_CODE = 4410;
-
-// A revocation is a 4403 close whose reason is exactly one token from the
-// registry in PROTOCOL.md section 3.7 (session_revoked, user_banned,
-// tenant_suspended, replaced, policy). The registry is additive, so any
-// token-shaped reason counts and an unknown one is surfaced as it came; a 4403
-// with other text, or none, is a plain refusal.
-const REVOCATION_CLOSE_CODE = 4403;
+// close({ leave: true }) sends LEAVE_CLOSE_CODE: the user left on purpose,
+// which the server's close hook reports as ctx.leave so presence can drop the
+// member at once instead of holding it for a reconnect (PROTOCOL.md section
+// 3.7). A revocation is a REVOCATION_CLOSE_CODE close whose reason is exactly
+// one token from the registry in the same section. The registry is additive,
+// so any token-shaped reason counts and an unknown one is surfaced as it came;
+// a 4403 with other text, or none, is a plain refusal. Both codes come from the
+// close contract the server reads too.
 const REVOCATION_TOKEN = /^[a-z][a-z0-9_]{0,63}$/;
 
 // Close codes indicating server-side throttling. Reconnect is still attempted
