@@ -30,14 +30,18 @@ describe('compact value decode limits', () => {
 		let value = null;
 		for (let i = 0; i < 64; i++) value = [value];
 		expect(roundTrip(value)).toEqual(value);
-		expect(() => roundTrip([value])).toThrow('nesting limit exceeded');
+		expect(() => encodeValue([value])).toThrow('nesting limit exceeded');
+		const legal = encodeValue(value);
+		const wrapped = Uint8Array.of(6, 1, ...legal);
+		expect(() => decodeValue(wrapped)).toThrow('nesting limit exceeded');
 	});
 
 	it('shares the node allowance across top-level values read from the same frame', () => {
 		const writer = new ByteWriter(16);
 		writeValue(writer, new Array(65534).fill(null));
 		writeValue(writer, false);
-		writeValue(writer, true);
+		expect(() => writeValue(writer, true)).toThrow('node limit exceeded');
+		writer.u8(2); // An additional scalar on an already full input frame.
 		const reader = new ByteReader(writer.take());
 		expect(readValue(reader)).toHaveLength(65534);
 		expect(readValue(reader)).toBe(false);

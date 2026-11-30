@@ -22,7 +22,7 @@
  */
 
 import { registerIngress } from './ingress.js';
-import { decodeValue, encodeValue } from '../wire-value.js';
+import { CompactValueLimitError, decodeValue, encodeValue } from '../wire-value.js';
 import { WS_PUBLISH_GRANT } from '../utils.js';
 import { isValidWireTopic } from '../utils/topic.js';
 import { workerData } from 'node:worker_threads';
@@ -88,10 +88,14 @@ export function assertGameLaneClusterSafe(data = workerData) {
  * @param {string} event
  * @param {unknown} data
  * @param {number | string | undefined} id
- * @returns {Uint8Array}
+ * @returns {Uint8Array | null} null selects the existing JSON envelope
  */
 export function encodeGameFanoutPayload(event, data, id) {
-	return encodeValue(id === undefined ? [event, data] : [event, data, id]);
+	try { return encodeValue(id === undefined ? [event, data] : [event, data, id]); }
+	catch (error) {
+		if (error instanceof CompactValueLimitError) return null;
+		throw error;
+	}
 }
 
 /**

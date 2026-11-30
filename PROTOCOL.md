@@ -987,7 +987,9 @@ to what the JSON path delivers. The adapter accepts up to 64 nested containers
 and 65,536 compact values per frame, counting roots, containers and their
 values. Object keys are length-prefixed strings outside the node count.
 Declared child counts must fit the remaining bytes before a container is
-allocated. These decode limits also apply to the game and smooth-state lanes.
+allocated. These limits also apply to game payloads and to compact literals
+in smooth-state deltas. Senders fall back to JSON when a compact value would
+exceed them. Smooth full-state and JSON acknowledgment payloads carry JSON text.
 
 ### 6.6 Client-driven relay binary twin (the `game` lane)
 

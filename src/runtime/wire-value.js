@@ -57,6 +57,9 @@ const TAG_OBJECT = 7;
 const MAX_VALUE_DEPTH = 64;
 const MAX_VALUE_NODES = 65536;
 
+// Callers can decline compact encoding while letting unrelated application errors propagate.
+export class CompactValueLimitError extends RangeError {}
+
 /**
  * Reserve every direct child before allocating a container. Nested
  * containers then share the remaining node budget with all of their siblings.
@@ -87,6 +90,13 @@ const INT_LIMIT = 0x10000000000000; // 2^52
  * @param {any} v
  */
 export function writeValue(w, v) {
+	if (w.valueNodes >= MAX_VALUE_NODES) throw new CompactValueLimitError('wire-value: node limit exceeded');
+	w.valueNodes++;
+	writeNode(w, v, 0);
+}
+
+/** @param {ByteWriter} w @param {any} v @param {number} depth */
+function writeNode(w, v, depth) {
 	// null / undefined and anything JSON drops-to-null at a value position.
 	if (v === null || v === undefined) { w.u8(TAG_NULL); return; }
 	const t = typeof v;
@@ -105,9 +115,10 @@ export function writeValue(w, v) {
 	}
 	if (t === 'string') { w.u8(TAG_STRING); w.str(v); return; }
 	if (Array.isArray(v)) {
+		reserveChildren(w, v.length, depth);
 		w.u8(TAG_ARRAY);
 		w.varint(v.length);
-		for (let i = 0; i < v.length; i++) writeValue(w, v[i]);
+		for (let i = 0; i < v.length; i++) writeNode(w, v[i], depth + 1);
 		return;
 	}
 	if (t === 'object') {
@@ -122,6 +133,7 @@ export function writeValue(w, v) {
 			const vt = typeof val;
 			if (val !== undefined && vt !== 'function' && vt !== 'symbol') kept++;
 		}
+		reserveChildren(w, kept, depth);
 		w.u8(TAG_OBJECT);
 		w.varint(kept);
 		for (let i = 0; i < keys.length; i++) {
@@ -130,7 +142,7 @@ export function writeValue(w, v) {
 			const vt = typeof val;
 			if (val === undefined || vt === 'function' || vt === 'symbol') continue;
 			w.str(key);
-			writeValue(w, val);
+			writeNode(w, val, depth + 1);
 		}
 		return;
 	}
@@ -138,6 +150,12 @@ export function writeValue(w, v) {
 	// throwing, but here (like an array element) it degrades to null rather than
 	// failing the whole frame.
 	w.u8(TAG_NULL);
+}
+
+function reserveChildren(w, count, depth) {
+	if (depth >= MAX_VALUE_DEPTH) throw new CompactValueLimitError('wire-value: nesting limit exceeded');
+	if (count > MAX_VALUE_NODES - w.valueNodes) throw new CompactValueLimitError('wire-value: node limit exceeded');
+	w.valueNodes += count;
 }
 
 /**

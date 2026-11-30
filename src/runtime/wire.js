@@ -70,6 +70,7 @@ export class ByteWriter {
 		this._buf = new Uint8Array(this._ab);
 		this._view = new DataView(this._ab);
 		this.len = 0;
+		this.valueNodes = 0;
 	}
 
 	/** @param {number} need - additional bytes required */

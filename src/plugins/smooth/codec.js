@@ -78,7 +78,7 @@
  */
 
 import { ByteWriter, ByteReader } from '../../runtime/wire.js';
-import { writeValue, readValue } from '../../runtime/wire-value.js';
+import { CompactValueLimitError, writeValue, readValue } from '../../runtime/wire-value.js';
 import { BitWriter, BitReader } from '../../runtime/wire-bits.js';
 import { createStreamSlot, writeStreamValue, readStreamValue } from '../../runtime/wire-stream.js';
 import {
@@ -158,6 +158,7 @@ export function encodeSmoothCommandBatch(batch) {
 		kept.push(c);
 		last = c.id;
 	}
+	if (kept.length > SMOOTH_COMMAND_MAX) throw new CompactValueLimitError('smooth: command count exceeded');
 	const w = new ByteWriter(16 + kept.length * 8);
 	w.varint(kept.length);
 	let prev = 0;
@@ -340,8 +341,9 @@ function sameFieldList(a, b) {
  * @param {SmoothEncodeDict} dict
  * @param {string} key
  * @param {Record<string, any>} s
+ * @param {number} [valueNodes] compact values planned for earlier entries in this frame
  */
-function planDelta(dict, key, s) {
+function planDelta(dict, key, s, valueNodes = 0) {
 	const prev = dict.baseline.get(key);
 	const keys = Object.keys(s);
 	const numChanged = [];
@@ -371,6 +373,7 @@ function planDelta(dict, key, s) {
 	let litOffsets = null;
 	if (litChanged.length > 0) {
 		const lw = new ByteWriter(16);
+		lw.valueNodes = valueNodes;
 		litOffsets = new Array(litChanged.length + 1);
 		litOffsets[0] = 0;
 		for (let i = 0; i < litChanged.length; i++) {
@@ -378,10 +381,11 @@ function planDelta(dict, key, s) {
 			litOffsets[i + 1] = lw.len;
 		}
 		litBytes = lw.take();
+		valueNodes = lw.valueNodes;
 	}
 	const same = prev !== undefined && litChanged.length === 0 && removed.length === 0 &&
 		numChanged.length > 0 && sameFieldList(numChanged, dict.lastNum.get(key));
-	return { numChanged, litChanged, removed, litBytes, litOffsets, same };
+	return { numChanged, litChanged, removed, litBytes, litOffsets, same, valueNodes };
 }
 
 /**
@@ -526,6 +530,7 @@ export function encodeSmooth(event, data, state) {
 				const u = data && Array.isArray(data.updates) ? data.updates : null;
 				if (u === null || u.length === 0 || u.length > UPDATE_BATCH_MAX) return null;
 				const plans = new Array(u.length);
+				let valueNodes = 0;
 				const seen = new Set();
 				for (let i = 0; i < u.length; i++) {
 					const e = u[i];
@@ -539,7 +544,8 @@ export function encodeSmooth(event, data, state) {
 					}
 					if (s === undefined) return null;
 					if (s !== null && typeof s === 'object' && !Array.isArray(s)) {
-						const plan = planDelta(dict, e.key, s);
+						const plan = planDelta(dict, e.key, s, valueNodes);
+						valueNodes = plan.valueNodes;
 						plans[i] = { sub: plan.same ? OP_STATE_DELTA_SAME : OP_STATE_DELTA, plan };
 						continue;
 					}

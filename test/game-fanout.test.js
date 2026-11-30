@@ -72,6 +72,26 @@ async function closeAll() {
 afterEach(closeAll);
 
 describe('compact game fan-out (game.fanout:1)', () => {
+	it('delivers an application value outside the compact depth budget as JSON to a negotiated subscriber', async () => {
+		server = await createTestServer({ handler: relayHandler() });
+		const sender = await connectClient(server.wsUrl);
+		const receiver = await connectClient(server.wsUrl);
+		clients = [sender, receiver];
+		send(receiver, { type: 'hello', caps: ['game.fanout:1'] });
+		send(receiver, { type: 'subscribe', topic: TOPIC, ref: 1 });
+		send(sender, { type: 'arm', room: TOPIC });
+		await tick();
+		let data = 'leaf';
+		for (let i = 0; i < 64; i++) data = [data];
+		send(sender, { type: 'game', event: 'state', data });
+		await tick();
+		expect(dataEvents(receiver).map(message => message.data)).toEqual([data]);
+		expect(fanoutFrames(receiver)).toHaveLength(0);
+		send(sender, { type: 'game', event: 'state', data: 'next' });
+		await tick();
+		expect(fanoutFrames(receiver).map(frame => frame.value)).toEqual([['state', 'next']]);
+	});
+
 	it('a game.fanout subscriber decodes to the identical event the JSON subscriber receives, sender excluded', async () => {
 		server = await createTestServer({ handler: relayHandler() });
 

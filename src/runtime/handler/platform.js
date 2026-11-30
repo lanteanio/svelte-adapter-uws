@@ -2472,12 +2472,13 @@ export const platform = {
 				const subs = ud[WS_SUBSCRIPTIONS];
 				if (!subs || !subs.has(topic)) continue;
 				const caps = wantBinary ? ud[WS_CAPS] : null;
-				if (caps && caps.has(GAME_FANOUT_CAP) && !wireStatePoisoned(ud, GAME_FANOUT_CAP)) {
-					if (!sharedEncoded) {
-						sharedPayload = encodeGameFanoutPayload(event, data, id);
-						sharedEncoded = true;
-						sharedFrameById = new Map();
-					}
+				const compact = caps && caps.has(GAME_FANOUT_CAP) && !wireStatePoisoned(ud, GAME_FANOUT_CAP);
+				if (compact && !sharedEncoded) {
+					sharedPayload = encodeGameFanoutPayload(event, data, id);
+					sharedEncoded = true;
+					if (sharedPayload !== null) sharedFrameById = new Map();
+				}
+				if (compact && sharedPayload !== null) {
 					const wid = ensureWireId(ws, ud, topic);
 					if (wid === -1) {
 						// Dropped wire-id announce: the client can never resolve this

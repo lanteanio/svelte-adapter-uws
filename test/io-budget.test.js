@@ -1263,7 +1263,8 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// It does not read or copy any inbound frame bytes.
 	// The ingress closure also reaches the logical subscription-removal observer.
 	// The subscription module settles plugin authorization and retains the withdrawal state of the original attempt.
-	ingress: 'c98cc4c6951cf8e6804aec0eaefc42036acbbcb8b3a7f85b457e5918cf6e5e7a',
+	// The ingress codec checks compact value budgets in its shared wire helpers.
+	ingress: '97d2242e4e0302ce60bf966287c51db111724298bd5567d6889845dc81ffe85c',
 	// Re-pinned for the publishWireBatch stamping-loop change: the
 	// drift is three scalar locals (a running highest seq and message/byte
 	// accumulators) plus the move of `maxSeenSeq.set`, `stats.m/b` and
@@ -2473,7 +2474,8 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// This dependency changes no frame source, copy, or fan-out call.
 	// The platform closure includes observed subscription teardown and native close tracking.
 	// The subscription module settles plugin authorization and retains the withdrawal state of the original attempt.
-	platform: '1e0e5b77537fed03a62101a1b94cb6ef6b83b294c7d05a48d36c86380173122c',
+	// Game fanout chooses its existing JSON envelope when compact encoding exceeds its budget.
+	platform: 'b230e927357e525644ac7e4cfbfad9d34b579a6ec1948ff8e057fe0a679877dd',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,
@@ -2959,7 +2961,8 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// The binary send and its backing-buffer references are unchanged.
 	// Fanout reaches the shared subscription-removal and socket lifecycle code.
 	// The subscription module settles plugin authorization and retains the withdrawal state of the original attempt.
-	'wire-fanout': 'b3f8694c7e0ac5aba2897b7613d156e67ddce27dd7409999d9c00015c937c182',
+	// Fanout reaches the shared writer and reader that count compact value nodes.
+	'wire-fanout': 'ed4c2566ea4d9662da33063d63b90c1bfd9f08e4a03acda8a8f9cdbf613d61e7',
 	// Re-pinned for the replenish backlog report, whose drift is this graph's
 	// own root module: requestNFrame's optional `queued` serialization arm (a
 	// client-to-server control-frame builder, called on no server frame path)
@@ -2976,7 +2979,8 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// deletes one topic from the per-connection id Map after a refused announce
 	// and never reuses the id. One cold Map delete; no byte is read, allocated
 	// or copied, and the frame builder and parser are unchanged.
-	wire: 'fd6db273734ca3ceef9fe18d5e2d5c945d41dd78cbabcde0a32b7e85db338405',
+	// ByteReader exposes its remaining bytes; reader and writer track compact node counts.
+	wire: 'ebb87778182b689566bd57de5ceb9abdc8fea9a5caa9877af172318b3f0b999b',
 	// The recipient delivery boundary. It retains every frame a fan-out path
 	// hands it while a policy decides, so its whole module is sealed here and
 	// assertDeliveryGateCopyAuthority holds it to reference retention: no copy

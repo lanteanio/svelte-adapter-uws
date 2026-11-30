@@ -27,6 +27,17 @@ describe('smooth wire constants', () => {
 });
 
 describe('encodeSmooth / decodeSmooth round trips', () => {
+	it('falls back before advancing any dictionary when a batch exceeds the compact value budget', () => {
+		const enc = new SmoothEncodeDict(scriptedTime([5000]));
+		const dec = new SmoothDecodeDict();
+		const data = { values: Array(32768).fill(null) };
+		const updates = [{ key: 'a', data }, { key: 'b', data }];
+		expect(encodeSmooth('update-batch', { updates }, enc)).toBeNull();
+		expect(enc.baseline.size).toBe(0);
+		const ordinary = { key: 'a', data: { values: ['ok'] } };
+		expect(decodeSmooth(encodeSmooth('update', ordinary, enc), dec).data).toEqual(ordinary);
+	});
+
 	it('round-trips coordinate updates with delta-coded stamps', () => {
 		const enc = new SmoothEncodeDict(scriptedTime([5000, 5016, 5016, 5010]));
 		const dec = new SmoothDecodeDict();

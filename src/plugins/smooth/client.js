@@ -47,6 +47,7 @@ import { on, status, registerWireCodec, bindIngress } from '../../client.js';
 import { monotonicNow, now, setTimer, clearTimer } from '../../client-runtime.js';
 import { createPredictor } from './predict.js';
 import { createSmoother, SAMPLE_EMPTY } from './interpolate.js';
+import { CompactValueLimitError } from '../../runtime/wire-value.js';
 import { SMOOTH_CAPABILITY, SMOOTH_TOPIC_PREFIX, SmoothDecodeDict, decodeSmooth, SMOOTH_COMMAND_CAPABILITY, SMOOTH_COMMAND_SCHEMA_VERSION, encodeSmoothCommandBatch } from './codec.js';
 import { CELL_CAPABILITY, CELL_TOPIC_PREFIX, decodeCell } from './cell-codec.js';
 
@@ -636,8 +637,12 @@ export function createSmoothChannel(options) {
 		// Binary ingress when the binding is live: encode only then (no wasted
 		// work on the JSON path), and a race to not-live falls back cleanly.
 		if (ingressHandle !== null && ingressHandle.live()) {
-			const payload = encodeSmoothCommandBatch(batch);
-			if (ingressHandle.send(SMOOTH_COMMAND_SCHEMA_VERSION, payload)) return;
+			let payload;
+			try { payload = encodeSmoothCommandBatch(batch); }
+			catch (error) {
+				if (!(error instanceof CompactValueLimitError)) throw error;
+			}
+			if (payload && ingressHandle.send(SMOOTH_COMMAND_SCHEMA_VERSION, payload)) return;
 		}
 		transport.sendCommand(batch);
 	}
