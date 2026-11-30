@@ -240,6 +240,9 @@ export function decodeSmoothCommandBatch(
 	schemaVersion?: number
 ): Array<{ id: number; cmd: unknown }> | null;
 
+/** Detect bind-time ingress policies through a namespace import. */
+export const features: Readonly<{ ingressBind: true }>;
+
 /**
  * Register the server-side handler for a binary ingress `kind` (the core
  * client->server `0x03` transport seam, re-exported here for consumers that
@@ -256,6 +259,8 @@ export function decodeSmoothCommandBatch(
 export function registerIngress(
 	kind: string,
 	handler: {
+		/** Accept the bounded destination synchronously before storing it. */
+		bind?: (ws: unknown, target: unknown, platform: unknown) => boolean;
 		decode: (payload: Uint8Array, schemaVersion: number, seq: number, state: unknown) => unknown;
 		route: (
 			ws: unknown,

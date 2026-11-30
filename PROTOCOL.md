@@ -536,6 +536,7 @@ the ignore rule is what makes adding one safe.
 | `ingress-ok` | s->c | `{"type":"ingress-ok"}` |
 | `ingress-bind` | c->s | `{"type":"ingress-bind","id":<int>,"kind":"<string>","target":<any>}` |
 | `ingress-bound` | s->c | `{"type":"ingress-bound","id":<int>}` |
+| `ingress-refused` | s->c | `{"type":"ingress-refused","id":<int>}` |
 
 Negotiation for client-to-server binary payload frames (section 6.5), active only
 when the client advertised the `wire.ingress:1` capability. `ingress-ok` confirms
@@ -544,6 +545,15 @@ client-allocated numeric `id` to a decode-and-route destination: `kind` selects 
 server-registered ingress handler, `target` is opaque data that handler
 interprets. The server acks a successful bind with `ingress-bound`; the client
 MUST NOT send `0x03` ingress frames for an `id` before its `ingress-bound` ack.
+
+A registered owner can supply a synchronous `bind(ws, target, platform)`
+policy. A strict `true` admits the destination. A refusal, exception or
+asynchronous verdict clears that ID and answers `ingress-refused`; the
+client continues over JSON. A later successful bind may use the ID again.
+Detect this hook via `features?.ingressBind` on the smooth server module.
+A connection may retain 32 bindings and 1,024 UTF-8 bytes of serialized
+target per binding. The game kind derives its room from its grant and
+retains no target.
 
 A server that does not know the `kind` sends no ack (and no rejection), and the
 client keeps that destination on its JSON path - a message is never silently
@@ -2268,7 +2278,7 @@ Framework-defined `type` values. An unrecognized `type` is passed through
 `welcome`, `hello`, `lease-ok`, `subscribe`, `subscribe-batch`, `unsubscribe`,
 `subscribed`, `subscribe-denied`, `batch`, `request`, `reply`, `wire-id`,
 `resume`, `resumed`, `lease`, `request-n`, `error`, `ingress-ok`,
-`ingress-bind`, `ingress-bound`, `reconnect`, `game`, `game-denied`,
+`ingress-bind`, `ingress-bound`, `ingress-refused`, `reconnect`, `game`, `game-denied`,
 `message-overloaded`, `liveness`, and the
 plugin frames of section 8 (`cursor`,
 `cursor-snapshot`, `cursor-viewport`, `presence-update`, `presence-snapshot`,
@@ -2503,6 +2513,7 @@ These non-choices are deliberate and are recorded so they are not relitigated:
 | `ingress-ok` | s->c | 3.8 |
 | `ingress-bind` | c->s | 3.8 |
 | `ingress-bound` | s->c | 3.8 |
+| `ingress-refused` | s->c | 3.8 |
 | `reconnect` | s->c | 3.9 |
 | `game` | c->s | 3.10 |
 | `game-denied` | s->c | 3.10 |

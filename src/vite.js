@@ -423,7 +423,7 @@ function targetPath(target) {
 }
 
 function ignoreRequestError() {}
-import { dispatchIngressFrame, bindIngress, ingressOkFrame, ingressBoundFrame, WIRE_INGRESS_CAP } from './runtime/handler/ingress.js';
+import { dispatchIngressFrame, bindIngress, ingressOkFrame, ingressBoundFrame, ingressRefusedFrame, WIRE_INGRESS_CAP } from './runtime/handler/ingress.js';
 import { LIVENESS_CAP, LIVENESS_FRAME, isLivenessProbe } from './runtime/handler/liveness.js';
 import { renderAppShell, createDashboardSnapshots, checkDashboardAccess } from './dev-dashboard.js';
 import { registerGameIngress, gameDenial } from './runtime/handler/game-ingress.js';
@@ -5349,8 +5349,11 @@ export default function uws(options = {}) {
 								// decode+route destination (mirror of the production
 								// handler). Unknown kind -> no bind, no ack, JSON fallback.
 								const bindUd = /** @type {any} */ (ws).__userData;
-								if (bindUd && bindIngress(bindUd, wrapped, msg.id, msg.kind, msg.target)) {
+								const bound = bindUd && bindIngress(bindUd, wrapped, msg.id, msg.kind, msg.target);
+								if (bound === true) {
 									sendControlV(ws, ingressBoundFrame(msg.id));
+								} else if (bound === null) {
+									sendControlV(ws, ingressRefusedFrame(msg.id));
 								}
 								return;
 							}

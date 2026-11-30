@@ -74,6 +74,9 @@ export { SMOOTH_CAPABILITY, SMOOTH_SCHEMA_VERSION, SMOOTH_TOPIC_PREFIX } from '.
 // already loads this server plugin dynamically.
 export { decodeSmoothCommandBatch, SMOOTH_COMMAND_CAPABILITY, SMOOTH_COMMAND_SCHEMA_VERSION } from './codec.js';
 export { registerIngress } from '../../runtime/handler/ingress.js';
+
+/** Synchronous bind-time policy support for registered ingress kinds. */
+export const features = /* @__PURE__ */ Object.freeze({ ingressBind: true });
 // Stateless cell-snapshot wire (spatial cell-topic interest). The stateless twin
 // of the smooth codec: `shared: true`, so a cell topic fans out natively to its
 // subscribers. Consumed by the realtime smooth server (per-cell publish) and the

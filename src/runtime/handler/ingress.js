@@ -31,6 +31,7 @@
 import { parseBinaryFrame } from '../wire.js';
 import {
 	WS_INGRESS_BINDINGS,
+	WS_PLATFORM,
 	MAX_INGRESS_BINDINGS_PER_CONNECTION,
 	MAX_INGRESS_TARGET_BYTES,
 	defineSlot
@@ -49,7 +50,7 @@ const TARGETLESS_INGRESS_KINDS = new Set(['game:1']);
 // Process-global kind registry. See the module doc for why this is not a plain
 // module-level Map.
 const REGISTRY_KEY = Symbol.for('svelte-adapter-uws.ingress-registry');
-/** @returns {Map<string, { decode: Function, route: Function, state?: { onAttach?: (ws: any) => any } }>} */
+/** @returns {Map<string, { decode: Function, route: Function, bind?: Function, state?: { onAttach?: (ws: any) => any } }>} */
 function registry() {
 	let m = /** @type {any} */ (globalThis)[REGISTRY_KEY];
 	if (m === undefined) {
@@ -71,6 +72,7 @@ function registry() {
  * @param {{
  *   decode: (payload: Uint8Array, schemaVersion: number, seq: number, state: any) => any,
  *   route: (ws: any, target: any, value: any, platform: any, seq: number, sendControl: (ws: any, payload: string) => unknown) => unknown | Promise<unknown>,
+ *   bind?: (ws: any, target: any, platform: any) => boolean,
  *   state?: { onAttach?: (ws: any) => any }
  * }} handler
  *   `decode` turns a frame payload into the routed value (return null/undefined
@@ -90,7 +92,7 @@ export function registerIngress(kind, handler) {
 /**
  * Look up the handler for an ingress kind, or null.
  * @param {string} kind
- * @returns {{ decode: Function, route: Function, state?: { onAttach?: (ws: any) => any } } | null}
+ * @returns {{ decode: Function, route: Function, bind?: Function, state?: { onAttach?: (ws: any) => any } } | null}
  */
 export function getIngress(kind) {
 	return (typeof kind === 'string' && registry().get(kind)) || null;
@@ -125,7 +127,7 @@ export function _resetIngressRegistry() {
  * @param {number} id - the client-allocated ingress id
  * @param {string} kind
  * @param {any} target - opaque destination the handler interprets
- * @returns {boolean}
+ * @returns {boolean | null} null when the registered owner refuses the binding
  */
 export function bindIngress(ud, ws, id, kind, target) {
 	const handler = getIngress(kind);
@@ -133,6 +135,7 @@ export function bindIngress(ud, ws, id, kind, target) {
 	let map = ud[WS_INGRESS_BINDINGS];
 	if (map && !map.has(id) && map.size >= MAX_INGRESS_BINDINGS_PER_CONNECTION) return false;
 	let retained = target;
+	let serialized;
 	if (TARGETLESS_INGRESS_KINDS.has(kind)) {
 		retained = undefined;
 	} else if (target !== undefined) {
@@ -143,10 +146,25 @@ export function bindIngress(ud, ws, id, kind, target) {
 		// JSON demux; possible from a direct caller) is refused outright.
 		let size = 0;
 		try {
-			const json = JSON.stringify(target);
-			size = json === undefined ? 0 : Buffer.byteLength(json);
+			serialized = JSON.stringify(target);
+			size = serialized === undefined ? 0 : Buffer.byteLength(serialized);
 		} catch { return false; }
 		if (size > MAX_INGRESS_TARGET_BYTES) return false;
+	}
+	if (handler.bind !== undefined) {
+		let allowed = false;
+		try {
+			// Give the policy a detached view. The bounded destination that the
+			// route will use remains independent of mutations by the callback.
+			const view = serialized === undefined ? undefined : JSON.parse(serialized);
+			const verdict = handler.bind(ws, view, ud[WS_PLATFORM]);
+			allowed = verdict === true;
+			if (verdict && typeof verdict.then === 'function') Promise.resolve(verdict).catch(() => {});
+		} catch { /* a failed owner decision refuses this binding */ }
+		if (!allowed) {
+			map?.delete(id);
+			return null;
+		}
 	}
 	if (!map) {
 		map = new Map();
@@ -221,4 +239,9 @@ export function ingressOkFrame() {
  */
 export function ingressBoundFrame(id) {
 	return '{"type":"ingress-bound","id":' + (id | 0) + '}';
+}
+
+/** An owner declined a binding. The destination remains on the client's JSON transport. */
+export function ingressRefusedFrame(id) {
+	return JSON.stringify({ type: 'ingress-refused', id });
 }

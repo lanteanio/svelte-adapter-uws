@@ -114,6 +114,27 @@ describe('ingress kind registry', () => {
 });
 
 describe('bindIngress', () => {
+	it('runs owner policy before attaching state, drops a refused rebind, and isolates the policy view', () => {
+		const ud = {};
+		const ws = mockWs(ud);
+		let attached = 0;
+		const handler = { decode: () => 1, route() {}, state: { onAttach() { attached++; } } };
+		registerIngress('policy:1', { ...handler, bind(socket, target) {
+			expect(socket).toBe(ws);
+			const allowed = target.room === 'lobby';
+			target.room = 'overwritten';
+			return allowed;
+		} });
+		expect(bindIngress(ud, ws, 1, 'policy:1', { room: 'lobby' })).toBe(true);
+		expect(ud[WS_INGRESS_BINDINGS].get(1).target).toEqual({ room: 'lobby' });
+		expect(bindIngress(ud, ws, 1, 'policy:1', { room: 'closed' })).toBeNull();
+		expect(ud[WS_INGRESS_BINDINGS].has(1)).toBe(false);
+		for (const bind of [() => { throw Error('unavailable'); }, async () => { throw Error('unavailable'); }]) {
+			registerIngress('policy:1', { ...handler, bind });
+			expect(bindIngress(ud, ws, 2, 'policy:1', {})).toBeNull();
+		}
+		expect(attached).toBe(1);
+	});
 	it('stores a binding for a known kind and returns true', () => {
 		registerIngress('k:1', { decode: (p) => p, route: () => {} });
 		const ud = {};
@@ -380,6 +401,24 @@ describeUWS('binary ingress over the wire', () => {
 		routed.length = 0;
 		await server?.close();
 		server = null;
+	});
+
+	it('reports the owner decision over a real connection and permits a later approved bind', async () => {
+		let platformId;
+		registerIngress('lobby:1', {
+			bind(ws, target, platform) { platformId = platform.requestId; return target.room === 'lobby'; },
+			decode: () => 1, route() {}
+		});
+		server = await createTestServer({ handler: {} });
+		const a = await connectClient(server.wsUrl, ['wire.ingress:1']);
+		try {
+			await a.waitFor(f => f.parsed?.type === 'ingress-ok');
+			a.send({ type: 'ingress-bind', id: 2, kind: 'lobby:1', target: { room: 'closed' } });
+			await a.waitFor(f => f.parsed?.type === 'ingress-refused' && f.parsed.id === 2);
+			a.send({ type: 'ingress-bind', id: 2, kind: 'lobby:1', target: { room: 'lobby' } });
+			await a.waitFor(f => f.parsed?.type === 'ingress-bound' && f.parsed.id === 2);
+			expect(typeof platformId).toBe('string');
+		} finally { a.ws.close(); }
 	});
 
 	it('negotiates ingress and routes a 0x03 command frame to the registered kind', async () => {

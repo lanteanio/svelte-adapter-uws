@@ -1184,6 +1184,11 @@ function createConnection(options) {
 					}));
 					return;
 				}
+				if (msg.type === 'ingress-refused' && typeof msg.id === 'number') {
+					const binding = ingressBindings.get(msg.id);
+					if (binding) binding.bound = false;
+					return;
+				}
 				if (msg.type === 'ingress-bound' && typeof msg.id === 'number') {
 					// Server armed one ingress binding: promote it to binary so
 					// the consumer's next send goes as a 0x03 frame. Absorbed here.
