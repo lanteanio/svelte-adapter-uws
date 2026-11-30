@@ -36,6 +36,7 @@ import {
 	DEFAULT_MAX_PAYLOAD_LENGTH
 } from './config-guards.js';
 import { assertBatchSequenceAuthority, assertBatchEntrySequenceAuthority, assertClusterSequenceAuthorityValues } from './runtime/handler/cluster-sequence-policy.js';
+import { snapshotBatchOptions } from './runtime/utils/publish-options.js';
 import { assertStampableSeq, completeSerializedEnvelope, completeSerializedGameEnvelope, envelopeData } from './runtime/utils/epoch.js';
 import { createMessageAdmission, messageOverloadedFrame, runAdmittedMessageHook, runAdmittedMessageWork } from './runtime/utils/message-admission.js';
 import { createByteBudget, controlFrameBytes, MAX_CONTROL_EGRESS_BYTES, CONTROL_EGRESS_WINDOW_MS, CONTROL_FLOOD_CLOSE_CODE } from './runtime/utils/byte-budget.js';
@@ -954,8 +955,9 @@ export default function uws(options = {}) {
 			assertStampableSeq(options != null ? options.seq : undefined);
 			// Mirror the production `{ jitterMs }` de-herd window stamp (platform.publish):
 			// carry the window so each client rolls its own dispatch delay.
+			const jitterMs = options?.jitterMs;
 			const body = '{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":' + (dataJson !== undefined ? dataJson : envelopeData(data));
-			const envelope = completeSerializedEnvelope(body, null, options?.jitterMs);
+			const envelope = completeSerializedEnvelope(body, null, jitterMs);
 			// Dev-live egress enforcement, one charge point (the wire and batch
 			// mirrors delegate here). Recipients are counted before the first
 			// frame so the refusal is pre-hoc; dev stamps no seq, so building the
@@ -997,31 +999,6 @@ export default function uws(options = {}) {
 		}
 	}
 
-	/**
-	 * Snapshot every message's options and refuse each seq value before a
-	 * batch lane delivers any of them - the same all-or-nothing production's
-	 * `batch` and `publishBatched` keep. The lanes publish from the snapshots,
-	 * not from the caller's objects: an accessor that answers the check with
-	 * one value and a later read with another would otherwise throw from
-	 * inside the delivery for message k with 0..k-1 already out, and a
-	 * snapshot reads inherited fields the spread it replaces did not. Dev
-	 * stamps none of these values; it refuses what production refuses.
-	 *
-	 * @param {Array<{ options?: { seq?: unknown, relay?: boolean, compress?: boolean, jitterMs?: number } }>} messages
-	 * @returns {Array<{ seq: any, relay: boolean | undefined, compress: boolean | undefined, jitterMs: number | undefined } | null | undefined>}
-	 */
-	function snapshotBatchOptions(messages) {
-		const snapshots = new Array(messages.length);
-		for (let i = 0; i < messages.length; i++) {
-			const o = messages[i].options;
-			const snap = o == null
-				? o
-				: { seq: o.seq, relay: o.relay, compress: o.compress, jitterMs: o.jitterMs };
-			assertStampableSeq(/** @type {any} */ (snap != null ? snap.seq : undefined));
-			snapshots[i] = snap;
-		}
-		return snapshots;
-	}
 
 	/**
 	 * Publish to all subscribers of a topic - `platform.publish`.

@@ -5,6 +5,7 @@ import { createDeliveryAuthorization, DEFAULT_DELIVERY_PENDING_BYTES } from './r
 import { isSet, isUint8Array, isNativeError } from 'node:util/types';
 import { activeTraceContext, trace } from './runtime/tracing.js';
 import { createUnaccountedSubscriptionRegistry, addLogicalSubscription, removeLogicalSubscription, accountClosedLogicalSubscriptions } from './runtime/utils/ws-symbols.js';
+import { snapshotBatchOptions } from './runtime/utils/publish-options.js';
 import { completeSerializedEnvelope, completeSerializedGameEnvelope, envelopeData, createHlc } from './runtime/utils/epoch.js';
 import { now, monotonicNow, wallEpoch, setTimer, clearTimer, setImmediateTimer, microtask, randomFloat, randomU32, randomUuid, randomBytes } from './runtime/runtime.js';
 import { assertMountPath, assertDistinctMounts } from './runtime/utils/mount-path.js';
@@ -2546,58 +2547,32 @@ export async function createTestServer(options = {}) {
 			return { seq, delivered };
 		},
 		batch(messages) {
+			const snapshots = snapshotBatchOptions(messages);
 			if (deliveryAuthorization.deciding) {
-
-				const captured = messages.map((message) => {
-					const given = message.options;
-					const snapshot = given == null ? given : { seq: given.seq, relay: given.relay, compress: given.compress, jitterMs: given.jitterMs };
-					assertStampableSeq(snapshot?.seq);
-					return { topic: message.topic, event: message.event, data: message.data, options: snapshot };
-				});
+				const captured = messages.map((message, i) => ({ topic: message.topic, event: message.event, data: message.data, options: snapshots[i] }));
 				deliveryAuthorization.deferOperation(() => platform.batch(captured));
 				return captured.map((message) => app.numSubscribers(message.topic) > 0);
 			}
-			// Whole-batch-or-nothing, as production: every message's seq value is
-			// vetted before the first publish, or a bad value on message k throws
-			// with 0..k-1 already delivered. An app certifying against this
-			// harness has to see the same atomicity it will get in production.
-			for (let i = 0; i < messages.length; i++) {
-				const o = messages[i].options;
-				assertStampableSeq(o == null ? undefined : o.seq);
-			}
 			const fanout = deliveryAuthorization.begin();
 			try {
-				return messages.map(({ topic, event, data, options }) => platform.publish(topic, event, data, options));
+				return messages.map(({ topic, event, data }, i) => platform.publish(topic, event, data, snapshots[i]));
 			} finally {
 				deliveryAuthorization.finish(fanout);
 			}
 		},
 		publishBatched(messages, options) {
+			if (!Array.isArray(messages) || messages.length === 0) return;
+			messages = collapseByCoalesceKey(messages);
+			if (messages.length === 0) return;
+			const snapshots = snapshotBatchOptions(messages);
 			if (deliveryAuthorization.deciding) {
-				if (!Array.isArray(messages) || messages.length === 0) return;
-				messages = collapseByCoalesceKey(messages);
-				const captured = messages.map((message) => {
-					const given = message.options;
-					const snapshot = given == null ? given : { seq: given.seq, relay: given.relay, compress: given.compress, jitterMs: given.jitterMs };
-					assertStampableSeq(snapshot?.seq);
-					return { topic: message.topic, event: message.event, data: message.data, options: snapshot };
-				});
+				const captured = messages.map((message, i) => ({ topic: message.topic, event: message.event, data: message.data, options: snapshots[i] }));
 				deliveryAuthorization.deferOperation(() => platform.publishBatched(captured, options));
-				return ;
+				return;
 			}
 			const operation = deliveryAuthorization.begin();
 			try {
-				void options; // Platform-shape parity; the test server configures no compressor.
-				if (!Array.isArray(messages) || messages.length === 0) return;
-				messages = collapseByCoalesceKey(messages);
-				if (messages.length === 0) return;
-				// Before the stamping loop below moves any topic counter - a refused
-				// batch that already consumed a sequence number leaves the counter
-				// skipping a value no client ever saw.
-				for (let i = 0; i < messages.length; i++) {
-					const o = messages[i].options;
-					assertStampableSeq(o == null ? undefined : o.seq);
-				}
+				void options; // The test server configures no compressor.
 				const firstTopic = messages[0].topic;
 				let allSameTopic = true;
 				for (let i = 1; i < messages.length; i++) {
@@ -2637,8 +2612,8 @@ export async function createTestServer(options = {}) {
 					for (let i = 0; i < messages.length; i++) {
 						const m = messages[i];
 						const per = egressAccountT.enabled
-							? markAdmitted({ ...(m.options || {}) })
-							: m.options;
+							? markAdmitted(snapshots[i] ?? {})
+							: snapshots[i];
 						platform.publish(m.topic, m.event, m.data, per);
 					}
 
@@ -2664,8 +2639,8 @@ export async function createTestServer(options = {}) {
 				}
 				for (let i = 0; i < events.length; i++) {
 					const entry = events[i];
-					const seq = stampSeq(messages[i].options, topicSeqs, entry.topic);
-					const env = completeSerializedEnvelope(entry.env, seq, messages[i].options?.jitterMs);
+					const seq = stampSeq(snapshots[i], topicSeqs, entry.topic);
+					const env = completeSerializedEnvelope(entry.env, seq, snapshots[i]?.jitterMs);
 					entry.env = env;
 					// One charge per logical publish, envelope-priced with the batch
 					// wrapper uncharged - as production.
@@ -2683,7 +2658,7 @@ export async function createTestServer(options = {}) {
 				if (onPublishT) {
 					const relayed = [];
 					for (let i = 0; i < events.length; i++) {
-						const o = messages[i].options;
+						const o = snapshots[i];
 						if (!o || o.relay !== false) relayed.push({ topic: events[i].topic, env: events[i].env });
 					}
 					if (relayed.length > 0) onPublishT({ kind: 'publishBatched', events: relayed, compress: false });
