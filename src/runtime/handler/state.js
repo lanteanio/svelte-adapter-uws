@@ -738,7 +738,8 @@ export function captureResumeFrame(topic, seq, envelope, compress) {
 
 /**
  * Topics that have been published through a `shared: true` wire codec, mapped to the
- * codec's capability. A topic enters on its FIRST shared publish (which also
+ * codec's capability. The registry admits at most MAX_SHARED_TOPICS entries.
+ * A topic enters on its first admitted shared publish (which also
  * migrates the topic's current subscribers into cohorts); the subscribe path reads
  * this so a LATER joiner of an already-shared topic is dual-subscribed into the right
  * cohort at subscribe time, and the close path reads it to release each shared

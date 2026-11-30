@@ -63,6 +63,30 @@ export function createSharedWireIdTable() {
 	};
 }
 
+// At most this many logical topics per worker remember their cohort capability.
+export const MAX_SHARED_TOPICS = 4096;
+
+/**
+ * Check one candidate per new topic at saturation. Move a live candidate to
+ * the back so later publishes eventually reach an idle entry. An occupied
+ * slot keeps its capability and its current binary ID.
+ * @param {Map<string, string>} topics
+ * @param {string} topic
+ * @param {{numSubscribers(topic: string): number}} app
+ * @param {(topic: string) => number} refs
+ */
+export function sharedTopicAvailable(topics, topic, app, refs) {
+	if (topics.size < MAX_SHARED_TOPICS || topics.has(topic)) return true;
+	const first = topics.entries().next().value;
+	if (!first) return true;
+	const [oldTopic, capability] = first;
+	const occupied = app.numSubscribers(oldTopic) > 0 || refs(oldTopic) > 0;
+	topics.delete(oldTopic);
+	if (!occupied) return true;
+	topics.set(oldTopic, capability);
+	return false;
+}
+
 // Process/worker-global default table for the real handler (one server per worker).
 const _default = createSharedWireIdTable();
 

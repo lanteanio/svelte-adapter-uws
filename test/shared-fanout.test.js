@@ -11,7 +11,8 @@
 // subscribe via the real `{type:'subscribe'}` wire message so the cohort-join path
 // runs at subscribe time.
 
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
+import * as sharedIds from '../src/runtime/handler/shared-wire-id.js';
 import { parseBinaryFrame } from '../src/runtime/wire.js';
 import { SHARED_WIRE_ID_BASE } from '../src/runtime/handler/shared-wire-id.js';
 import { trackedSubscribe, trackedUnsubscribe, WS_CAPS, WS_COHORT_JOIN, WS_COHORT_LEAVE, WS_PLATFORM, WS_SHARED_COHORTS, WS_SUBSCRIPTIONS } from '../src/runtime/utils.js';
@@ -91,6 +92,57 @@ describeUWS('shared binary fan-out via cohort topics', () => {
 		server = null;
 		await serverB?.close();
 		serverB = null;
+	});
+
+	it('bounds idle promotions, protects active cohorts and announces a fresh ID on re-promotion', async () => {
+		server = await createTestServer({});
+		const peer = await connectClient(server.wsUrl, [CAP]);
+		const codec = sharedCodec();
+		const publish = topic => server.platform.publishWire(topic, 'snapshot', 1, codec, { seq: false, relay: false });
+		// Observe this test server's own registry on its first normal publish.
+		const available = sharedIds.sharedTopicAvailable;
+		let registry;
+		const observe = vi.spyOn(sharedIds, 'sharedTopicAvailable').mockImplementationOnce((topics, ...args) => {
+			registry = topics;
+			return available(topics, ...args);
+		});
+		try { publish(TOPIC); } finally { observe.mockRestore(); }
+		await until(() => peer.frames.binary.length === 1);
+		const originalId = peer.frames.wireIds[0].id;
+		const cap = sharedIds.MAX_SHARED_TOPICS;
+		for (let i = 1; i < cap; i++) publish('idle:' + i);
+		expect(registry.size).toBe(cap);
+
+		const subscribe = async (topic, ref) => {
+			peer.ws.send(JSON.stringify({ type: 'subscribe', topic, ref }));
+			await until(() => peer.frames.acks.some(ack => ack.type === 'subscribed' && ack.ref === ref));
+		};
+		await subscribe('at-cap', 2);
+		publish('at-cap'); // The candidate at the front still has a subscriber.
+		await until(() => peer.frames.json.some(frame => frame.topic === 'at-cap'));
+		expect(registry.has('at-cap')).toBe(false);
+		publish(TOPIC);
+		await until(() => peer.frames.binary.length === 2);
+		expect(parseBinaryFrame(peer.frames.binary[1]).topicId).toBe(originalId);
+
+		peer.ws.send(JSON.stringify({ type: 'unsubscribe', topic: TOPIC }));
+		await subscribe('barrier', 3);
+		// This closed input domain has only one more name than the registry.
+		// Each admission must preserve the bound before issuing the next one.
+		for (let i = 0; i < 50_000; i++) {
+			publish('idle:' + (i % (cap + 1)));
+			if (registry.size > cap) throw Error('shared topic registry exceeded its capacity');
+		}
+		expect(registry.has(TOPIC)).toBe(false);
+		await subscribe(TOPIC, 4);
+		publish(TOPIC);
+		await until(() => peer.frames.binary.length === 3);
+		const freshId = peer.frames.wireIds.at(-1).id;
+		expect(freshId).toBeGreaterThan(originalId);
+		expect(parseBinaryFrame(peer.frames.binary[2]).topicId).toBe(freshId);
+		const later = await connectClient(server.wsUrl, [CAP]);
+		await until(() => later.frames.wireIds.length > 0);
+		expect(later.frames.wireIds.at(-1).id).toBe(freshId);
 	});
 
 	it('fans a shared publish out as the 0x03 frame to the binary cohort and the envelope to the JSON cohort, with a server-wide id', async () => {

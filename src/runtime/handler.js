@@ -1276,7 +1276,7 @@ if (WS_ENABLED) {
 			// grow with topic cardinality BY DESIGN, so probing them here would
 			// self-fire a false leak: topicSeqs is held to its configured ceiling by
 			// the seq bound (handler/seq-bound.js), which can only evict a topic no
-			// client is on, and sharedTopics has no such bound at all.
+			// client is on. The shared cohort registry has its own hard entry cap.
 			probes: structuralResourceProbes({
 				wsConnections,
 				topicPublishStats,

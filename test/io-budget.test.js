@@ -611,7 +611,8 @@ const COPY_AUTHORITY_SYNTAX = Object.freeze({
 	// the walk, so no frame byte is read, allocated or copied, and no copy
 	// primitive entered. The two copy-authority mutation markers name the moved
 	// statement.
-	publishWire: '969cb0df95aaf54b4e8a733aa58927f83a25e81f3ba27b8fa7713d91c6786ad7',
+	// Saturated cohort admission reuses the already serialized JSON envelope.
+	publishWire: '9f99041b9c8648457be29f9b57b82a2774bb3ba07cdfe851ccc5110848c539a1',
 	deliverStatelessWireFanout: '98c4246e4bea446d1647f6bf0b13fb0e0cde521ac27dfe899eff42b884113afa',
 	dispatchIngressFrame: '31eb28387d69104c3c46a19a5b5ab934f678730e4d143121e62030d6704ddb19',
 	// Re-pinned for recipient delivery authorization: the default sender is the

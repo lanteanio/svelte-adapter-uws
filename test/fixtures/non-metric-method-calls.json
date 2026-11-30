@@ -63,7 +63,7 @@
 	"src/runtime/handler/relay.js": ["relayStreams.set"],
 	"src/runtime/handler/resume-buffer.js": ["resumeBuffers.set"],
 	"src/runtime/handler/route-registry.js": ["escapedMounts.set","recordedByApp.set"],
-	"src/runtime/handler/shared-wire-id.js": ["byTopic.set"],
+	"src/runtime/handler/shared-wire-id.js": ["byTopic.set","topics.set"],
 	"src/runtime/handler/ssr-dedup.js": ["bytes.set","this.entries.set"],
 	"src/runtime/handler/ssr.js": ["buf.set","ssrInflight.set"],
 	"src/runtime/handler/state.js": ["byOrigin.set","seenMap.set","streams.set"],

@@ -16,7 +16,7 @@ import { createSeqBound } from './runtime/utils/seq-bound.js';
 import { createByteBudget, controlFrameBytes, MAX_CONTROL_EGRESS_BYTES, CONTROL_EGRESS_WINDOW_MS, CONTROL_FLOOD_CLOSE_CODE } from './runtime/utils/byte-budget.js';
 import { mergeSamples } from './runtime/utils/metrics-merge.js';
 import { buildBinaryFrame, allocWireId, retireWireId, wireIdAnnounce, createCapCounts, createLeaseState, leaseGrantFrame, leaseReportedSaturation, controlFrameTooLargeFrame, DEFAULT_GRANT } from './runtime/wire.js';
-import { createSharedWireIdTable } from './runtime/handler/shared-wire-id.js';
+import { createSharedWireIdTable, sharedTopicAvailable } from './runtime/handler/shared-wire-id.js';
 import { FORBIDDEN_METHODS, send400, send405, endText, endBodyless, sendHandshakeRefusal, assertResponseStatus, sendFramingRefusal } from './runtime/handler/http-helpers.js';
 import { readResponseBytes, discardResponseBody } from './runtime/handler/response-body.js';
 import { webSocketHandshakeRefusal, isWebSocketUpgradeAttempt, readUwsHandshake } from './runtime/utils/ws-handshake.js';
@@ -1618,8 +1618,9 @@ export async function createTestServer(options = {}) {
 					return delivered;
 				}
 				// Stateless codec: encoded once above, sent many.
-				if (payload == null) {
-					// Declined frame: every recipient gets the JSON envelope.
+				const shared = wire.shared && excludeWs === null;
+				if (payload == null || (shared && !sharedTopicAvailable(sharedTopicsT, topic, app, sharedWireIds.refs))) {
+					// A declined encoding or a full cohort registry sends JSON to every recipient.
 					if (!isRelay) chargeEgressT(topic, egressTenant, 1, recipients, chargeableBytes(env, recipients));
 					if (excludeWs === null) {
 						if (chaos.scenario === null) return deliveryAuthorization.publish(app, wsConnections, topic, env, false, false);
@@ -1645,8 +1646,9 @@ export async function createTestServer(options = {}) {
 				// migrates current subscribers into cohorts, then the publish is two native
 				// app.publish calls - the 0x03 frame to `topic\0bin`, the envelope to
 				// `topic\0json`. excludeWs falls through to the per-subscriber walk below.
-				if (wire.shared && excludeWs === null) {
+				if (shared) {
 					if (!sharedTopicsT.has(topic)) {
+						sharedTopicsT.set(topic, wire.capability);
 						for (const ws of wsConnections) {
 							let ud;
 							try { ud = ws.getUserData(); } catch { continue; }
@@ -1654,7 +1656,6 @@ export async function createTestServer(options = {}) {
 							if (!subs || !subs.has(topic)) continue;
 							joinCohortT(ws, ud, topic, wire.capability);
 						}
-						sharedTopicsT.set(topic, wire.capability);
 					}
 					const { bin, json } = cohortTopicsT(topic);
 					// Cohort split charge, as production: the binary cohort pays its

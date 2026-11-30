@@ -979,3 +979,13 @@ answers `200` in both where this adapter answers `404`. Fetching a dotfile
 before building proves nothing - verify against the production build.
 
 ---
+
+## Shared wire topic capacity
+
+Shared binary fan-out keeps up to **4,096 topic-capability entries per worker**.
+On a new topic at capacity the adapter checks the oldest entry. An idle topic
+gives up its slot. A topic with subscribers or a live binary ID keeps its slot
+and moves to the back, and this publish delivers the ordinary JSON envelope.
+A later publish can promote a topic again. Current binary subscribers receive a
+fresh shared wire-ID announcement before its first binary frame. Later joiners
+receive that same ID while the cohort remains active.

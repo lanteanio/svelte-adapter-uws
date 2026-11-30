@@ -43,7 +43,7 @@ const RELAY_RECEIVE = Symbol('adapter-uws.relay-receive');
 const BATCH_PREPARED = Symbol('adapter-uws.batch-prepared');
 import { registerWireCodec as _registerWireCodec, getWireCodec } from './codec-registry.js';
 import { cohortTopics, joinSharedCohort, leaveSharedCohort } from './cohort.js';
-import { getSharedWireId, sharedWireIdRefs } from './shared-wire-id.js';
+import { getSharedWireId, sharedWireIdRefs, sharedTopicAvailable } from './shared-wire-id.js';
 import { deliverStatefulWireBatch, deliverStatelessWireFanout, encodeStatelessWirePayload } from './wire-fanout.js';
 import { runtimeVersionInfo } from '../version-info.js';
 import { ADAPTER_ERROR_IDS, REQUEST_CLOSED_DETAIL, adapterConsoleLine, adapterErrorMessage } from '../error-registry.js';
@@ -710,14 +710,19 @@ export const platform = {
 			// the tiny per-connection frame header (topic-id + seq) differs,
 			// memoized per distinct id so the common all-same-id case builds one
 			// frame and reuses it for every binary send.
-			if (payload == null) {
-				// The codec declined this frame: every recipient gets the JSON
+			const shared = wire.shared && excludeWs === null;
+			if (payload == null || (shared && !sharedTopicAvailable(sharedTopics, topic, app, sharedWireIdRefs))) {
+				// A declined encoding or a full shared-topic registry uses the JSON
 				// envelope, on the single fan-out or the excluding walk alike.
 				if (!isRelay) chargePublishEgress(topic, egressTenant, 1, recipients, envelope.length, chargeableBytes(envelope, recipients));
 				if (excludeWs === null) {
 					const result = deliveryAuthorization.publish(app, wsConnections, topic, envelope, false, compress);
 					counters.publishOutcomeHook?.(result);
-					if (relayed) batchRelay(topic, envelope, compressIntent, seq);
+					if (relayed) {
+						// A sibling can have a free slot even when this worker uses JSON.
+						if (payload != null) batchRelay(topic, envelope, compressIntent, seq, relayCap, relayEvent, relayData);
+						else batchRelay(topic, envelope, compressIntent, seq);
+					}
 					return result || relayed;
 				}
 				// Declined frame with sender exclusion: the same JSON envelope the
@@ -742,11 +747,12 @@ export const platform = {
 			// to the walk below). The frame is identical for every binary subscriber
 			// because the topic-id is the server-wide shared id, announced when a
 			// connection joined the binary cohort.
-			if (wire.shared && excludeWs === null) {
+			if (shared) {
 				// Lazy migration: the FIRST shared publish to a topic cohorts its current
 				// subscribers (a one-time walk, paid once per topic), then marks the topic
 				// shared so a later joiner is cohorted at subscribe time instead.
 				if (!sharedTopics.has(topic)) {
+					sharedTopics.set(topic, wire.capability);
 					for (const ws of wsConnections) {
 						let ud;
 						try { ud = ws.getUserData(); } catch { continue; }
@@ -754,7 +760,6 @@ export const platform = {
 						if (!subs || !subs.has(topic)) continue;
 						joinSharedCohort(ws, ud, topic, wire.capability);
 					}
-					sharedTopics.set(topic, wire.capability);
 				}
 				const { bin, json } = cohortTopics(topic);
 				// The one egress charge for this logical publish, split by cohort:
