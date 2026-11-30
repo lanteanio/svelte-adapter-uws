@@ -92,7 +92,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- The in-memory cursor tracker removes evicted cursors from live subscribers and confirms membership every 30 seconds. A dropped join recovers while the socket stays open, and clients release stale metadata after a missed removal. Position updates and their expiry keep their own cadence.
+- The in-memory cursor tracker removes evicted cursors from live subscribers and confirms membership every 30 seconds. A dropped join recovers while the socket stays open, and clients release stale metadata after a missed removal. Position updates and their expiry keep their own cadence. Withdrawing a cursor subscription releases its viewport immediately. Each subscriber retains at most `maxTopics` rectangles.
 
 - Publish jitter windows now clamp at 60000 ms on the native, Vite, and testing platforms, including per-event windows in a wire batch.
 

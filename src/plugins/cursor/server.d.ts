@@ -66,7 +66,8 @@ export interface CursorOptions<UserData = unknown, UserInfo = unknown> {
 	 * Hard cap on the active topic registry. When the cap is reached,
 	 * the oldest insertion-order topic is dropped on the next `update()`
 	 * for a new topic; any pending throttle and coalesce timers on the
-	 * dropped topic are cleared first.
+	 * dropped topic are cleared first. Each subscriber also keeps at most this
+	 * many viewport rectangles, replacing the oldest on a new report at capacity.
 	 *
 	 * @default 1_000_000
 	 */

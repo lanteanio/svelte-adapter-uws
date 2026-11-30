@@ -55,7 +55,7 @@ import { ROSTER_INTERVAL } from './roster.js';
 import { types as utilTypes } from 'node:util';
 import { assertSafeTopic } from '../_shared/topic.js';
 import { encodeCursor, CURSOR_CAPABILITY, CURSOR_SCHEMA_VERSION, CURSOR_CAPABILITY_DICT, CURSOR_CAPABILITY_TIME, CURSOR_CAPABILITY_STREAM, CursorEncodeDict, CursorTimeEncodeDict, CursorStreamEncodeDict } from './codec.js';
-import { WS_CAPS, WS_SUBSCRIPTIONS, trackedSubscribe, trackedUnsubscribe, registerDerivedTopicPrefix, authorizeDerivedSubscribe, beginPendingSubscribe, settlePendingSubscribe, markSideEffectHooks } from '../../runtime/utils.js';
+import { WS_CAPS, WS_SUBSCRIPTIONS, isSettledSubscriptionRegistry, observeSubscriptionRemovals, trackedSubscribe, trackedUnsubscribe, registerDerivedTopicPrefix, authorizeDerivedSubscribe, beginPendingSubscribe, settlePendingSubscribe, markSideEffectHooks } from '../../runtime/utils.js';
 import { MAX_PROJECTION_DEPTH, exceedsDepth } from '../_shared/sensitive.js';
 import { monotonicNow, wallEpoch, setTimer, clearTimer } from '../../runtime/runtime.js';
 import { readPluginOptions, assertBooleanOption, assertTimerCeiling } from '../_shared/options.js';
@@ -635,6 +635,23 @@ export function createCursor(options = {}) {
 		if (n <= 1) topicReporters.delete(topic);
 		else topicReporters.set(topic, n - 1);
 	}
+	// Registry removal also runs when a base-topic withdrawal removes only its
+	// derived tap, before the application unsubscribe hook would run.
+	function releaseViewport(state, topic) {
+		const byTopic = subViewport.get(state?.key);
+		if (!byTopic) return;
+		if (topic === null) {
+			for (const held of byTopic.keys()) dropReporter(held);
+		} else {
+			if (!byTopic.delete(topic)) return;
+			dropReporter(topic);
+			if (byTopic.size) return;
+		}
+		subViewport.delete(state.key);
+		state.stopViewportWatch?.();
+		state.stopViewportWatch = undefined;
+	}
+
 	/**
 	 * Whether a flush for `topic` must take the per-subscriber walk: always when
 	 * backpressure is on (it needs per-socket queue checks), and when culling is
@@ -1407,9 +1424,7 @@ export function createCursor(options = {}) {
 			}
 		}
 
-		const byTopic = subViewport.get(state.key);
-		if (byTopic) for (const t of byTopic.keys()) dropReporter(t);
-		subViewport.delete(state.key);
+		releaseViewport(state, null);
 		wsState.delete(ws);
 	}
 
@@ -1609,6 +1624,7 @@ export function createCursor(options = {}) {
 			// still parked in authorization lands refused (see admitTap). Ends
 			// the frame gate's membership.
 			trackedUnsubscribe(ws, TOPIC_PREFIX + topic);
+			releaseViewport(wsState.get(ws), topic);
 		},
 
 		/**
@@ -1634,12 +1650,29 @@ export function createCursor(options = {}) {
 			// a rect culling would later resolve to an empty slice. x/y may be
 			// negative (board coordinates).
 			if (w <= 0 || h <= 0 || zoom <= 0) return;
+			let subscriptions;
+			try { subscriptions = ws.getUserData?.()?.[WS_SUBSCRIPTIONS]; } catch { return; }
+			if (isSettledSubscriptionRegistry(subscriptions)) return;
 			const state = getWsState(ws);
 			let byTopic = subViewport.get(state.key);
-			if (!byTopic) { byTopic = new Map(); subViewport.set(state.key, byTopic); }
-			// First rect this subscriber reports for the topic flips it onto the
-			// per-subscriber walk; a re-report of an existing topic does not.
-			if (!byTopic.has(topic)) addReporter(topic);
+			if (!byTopic) {
+				byTopic = new Map();
+				subViewport.set(state.key, byTopic);
+				state.stopViewportWatch = observeSubscriptionRemovals(subscriptions, removed => {
+					if (removed === null) releaseViewport(state, null);
+					else releaseViewport(state, removed.startsWith(TOPIC_PREFIX) ? removed.slice(TOPIC_PREFIX.length) : removed);
+				});
+			}
+			if (!byTopic.has(topic)) {
+				// Direct server-side reports can precede a subscription. Bound
+				// these rectangles even when the caller never withdraws the topic.
+				if (byTopic.size >= maxTopics) {
+					const oldest = byTopic.keys().next().value;
+					byTopic.delete(oldest);
+					dropReporter(oldest);
+				}
+				addReporter(topic);
+			}
 			byTopic.set(topic, { x, y, w, h, zoom });
 		},
 
@@ -1662,6 +1695,7 @@ export function createCursor(options = {}) {
 			dirtyTopics.clear();
 			topics.clear();
 			topicFlush.clear();
+			for (const state of wsState.values()) state.stopViewportWatch?.();
 			subViewport.clear();
 			topicReporters.clear();
 			wsState.clear();

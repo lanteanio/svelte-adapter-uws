@@ -635,6 +635,27 @@ function subscriptionRegistryStates() {
 	return states;
 }
 
+// The runtime and bundled plugins can load distinct copies of this module.
+// Store listeners on the shared connection registry itself.
+const REMOVAL_LISTENERS = Symbol.for('adapter-uws.subscription-removal-listeners');
+
+/**
+ * Observe actual removals from one connection. A null topic releases the whole
+ * registry on close. A tracker unregisters when it drops its last viewport.
+ * @param {Set<string> | undefined} subscriptions
+ * @param {(topic: string | null) => void} listener
+ */
+export function observeSubscriptionRemovals(subscriptions, listener) {
+	if (!(subscriptions instanceof Set)) return;
+	let listeners = subscriptions[REMOVAL_LISTENERS];
+	if (!listeners) defineSlot(subscriptions, REMOVAL_LISTENERS, listeners = new Set());
+	listeners.add(listener);
+	return () => {
+		listeners.delete(listener);
+		if (!listeners.size) delete subscriptions[REMOVAL_LISTENERS];
+	};
+}
+
 /**
  * Add one logical topic exactly once and charge accounting only on growth.
  * A registry the close path already settled still grows, but is not charged -
@@ -662,6 +683,7 @@ export function addLogicalSubscription(subscriptions, topic) {
 export function removeLogicalSubscription(subscriptions, topic) {
 	if (!subscriptions.delete(topic)) return false;
 	if (subscriptionRegistryStates().get(subscriptions) === undefined) accountSubscriptionDelta(-1, topic);
+	subscriptions[REMOVAL_LISTENERS]?.forEach(listener => listener(topic));
 	return true;
 }
 
@@ -708,6 +730,7 @@ export function accountClosedLogicalSubscriptions(subscriptions) {
 	if (state === REGISTRY_SETTLED) return 0;
 	const count = subscriptions.size;
 	states.set(subscriptions, REGISTRY_SETTLED);
+	subscriptions[REMOVAL_LISTENERS]?.forEach(listener => listener(null));
 	// Released per topic rather than as one summed delta, so the sink's
 	// per-topic subscriber counts settle with the total. One cold call per
 	// held membership, on the close path only.

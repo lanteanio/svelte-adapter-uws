@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { createCursor } from '../src/plugins/cursor/server.js';
 import { createPresence } from '../src/plugins/presence/server.js';
 import { mockWs, mockPlatform, mockWalkPlatform, installFakeRuntimeClock, releaseRuntimeClock } from './_helpers.js';
-import { WS_SUBSCRIPTIONS, MAX_SUBSCRIPTIONS_PER_CONNECTION } from '../src/runtime/utils.js';
+import { WS_SUBSCRIPTIONS, MAX_SUBSCRIPTIONS_PER_CONNECTION, createUnaccountedSubscriptionRegistry, addLogicalSubscription, removeLogicalSubscription, accountClosedLogicalSubscriptions } from '../src/runtime/utils.js';
 
 // Helpers to filter the new split-wire-format publish stream. The plugin
 // emits `join` (with user metadata) then `update` / `bulk` (positions
@@ -1420,6 +1420,36 @@ describe('cursor plugin - viewport ingress', () => {
 	it('exposes viewport / viewportFor on the tracker', () => {
 		expect(typeof cursors.viewport).toBe('function');
 		expect(typeof cursors.viewportFor).toBe('function');
+	});
+
+	it('withdraws a base-only report and refuses a late report after registry close', () => {
+		const subscriptions = createUnaccountedSubscriptionRegistry();
+		const ws = mockWs({ [WS_SUBSCRIPTIONS]: subscriptions });
+		const rect = { x: 2, y: 3, w: 50, h: 40 };
+		addLogicalSubscription(subscriptions, 'base');
+		cursors.viewport(ws, 'base', rect);
+		removeLogicalSubscription(subscriptions, 'base');
+		expect(cursors.viewportFor(ws, 'base')).toBeNull();
+		cursors.viewport(ws, 'open', rect);
+		accountClosedLogicalSubscriptions(subscriptions);
+		expect(cursors.stats().viewportsReported).toBe(0);
+		cursors.viewport(ws, 'late', rect);
+		expect(cursors.viewportFor(ws, 'late')).toBeNull();
+	});
+
+	it('bounds direct reports and keeps other trackers independent across withdrawals', () => {
+		const limited = createCursor({ maxTopics: 1 });
+		const data = { [WS_SUBSCRIPTIONS]: new Set() };
+		const ws = mockWs(data);
+		const rect = { x: 2, y: 3, w: 50, h: 40 };
+		limited.viewport(ws, 'a', rect);
+		limited.viewport(ws, 'b', rect);
+		expect(limited.viewportFor(ws, 'a')).toBeNull();
+		cursors.viewport(ws, 'c', rect);
+		limited.clear();
+		expect(cursors.viewportFor(ws, 'c')).toMatchObject(rect);
+		cursors.detach(ws, 'c');
+		expect(cursors.stats().viewportsReported).toBe(0);
 	});
 
 	it('records a reported viewport rect and reads it back via viewportFor', () => {

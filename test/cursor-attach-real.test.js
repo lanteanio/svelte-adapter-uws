@@ -11,8 +11,8 @@ import { bootViteDev } from './helpers/vite-dev.js';
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-function cursorHandler({ wrap = true } = {}) {
-	const cursor = createCursor({ throttle: 0, topicThrottle: 0, select: (userData) => ({ id: userData.id }) });
+function cursorHandler({ wrap = true, maxTopics } = {}) {
+	const cursor = createCursor({ throttle: 0, topicThrottle: 0, maxTopics, select: (userData) => ({ id: userData.id }) });
 	let next = 0;
 	// Every attach outcome, for a socket that cannot read its own reply.
 	const outcomes = [];
@@ -39,6 +39,18 @@ function cursorHandler({ wrap = true } = {}) {
 					(value) => outcomes.push({ topic: request.topic, resolved: value }),
 					(error) => outcomes.push({ topic: request.topic, rejected: error.message })
 				);
+				return;
+			}
+			if (request.type === 'withdraw') {
+				ctx.platform.unsubscribe(ws, request.topic);
+				ctx.platform.send(ws, 'rpc', 'withdrawn', { nonce: request.nonce });
+				return;
+			}
+			if (request.type === 'inspect-viewport') {
+				ctx.platform.send(ws, 'rpc', 'viewport', {
+					nonce: request.nonce, rect: cursor.viewportFor(ws, request.topic),
+					reporters: cursor.stats().viewportsReported, held: ws.isSubscribed('__cursor:' + request.topic)
+				});
 				return;
 			}
 			if (request.type === 'leave') {
@@ -111,6 +123,20 @@ for (const surface of surfaces) {
 		}
 		const tapFrames = (client, topic) => client.frames.filter(raw => raw.includes('"__cursor:' + topic + '"') && !raw.includes('subscribe'));
 		const moved = (client, topic, x, ms = 3000) => client.waitFor(frame => frame?.topic === '__cursor:' + topic && JSON.stringify(frame.data ?? null).includes('"x":' + x), ms);
+
+		it('releases each spectator viewport as its tap is withdrawn on the same connection', async () => {
+			server = await surface.start(cursorHandler({ maxTopics: 1 }));
+			const client = await connect();
+			const rect = { x: 1, y: 2, w: 3, h: 4, zoom: 1 };
+			for (const [topic, action] of [['one', 'leave'], ['two', 'withdraw'], ['three', 'wire']]) {
+				expect((await rpc(client, 'join', topic)).event).toBe('attached');
+				client.send({ type: 'cursor-viewport', topic, rect });
+				expect((await rpc(client, 'inspect-viewport', topic)).data).toMatchObject({ rect, reporters: 1, held: true });
+				if (action === 'wire') client.send({ type: 'unsubscribe', topic: '__cursor:' + topic });
+				else await rpc(client, action, topic);
+				expect((await rpc(client, 'inspect-viewport', topic)).data).toMatchObject({ rect: null, reporters: 0, held: false });
+			}
+		});
 
 		it('attaches an authorized room, delivers its snapshot and peers, and detach ends both', async () => {
 			server = await surface.start(cursorHandler());
