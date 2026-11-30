@@ -67,15 +67,18 @@ export const features = /* @__PURE__ */ Object.freeze({ callerSeq: true });
  */
 
 /**
- * @typedef {Object} TopicState
+ * @typedef {Object} ReplayRing
  * @property {number} seq - The topic's current sequence number
  * @property {number} epoch - The generation of that sequence
  * @property {BufferedMessage[]} buf - Ring buffer storage
  * @property {number} start - Index of the oldest message
  * @property {number} len - Messages held
- * @property {boolean} caller - Numbered by the caller's seq (true) or by the counter (false)
- * @property {number} floor - Highest seq the buffer cannot vouch for (caller-numbered topics)
  */
+
+// Counter topics retain the original ring layout. Only a caller-numbered
+// generation owns this floor, including when its value is zero.
+const CALLER_FLOOR = Symbol('replay.caller-floor');
+/** @typedef {ReplayRing & { [CALLER_FLOOR]?: number }} TopicState */
 
 /**
  * @typedef {Object} ReplayRead
@@ -236,12 +239,11 @@ export function createReplay(options = {}) {
 
 	/**
 	 * Per-topic state: sequence counter + ring buffer + the generation of
-	 * that sequence. `caller` is how the generation's first publish numbered
-	 * the topic: by the caller's own seq (true) or by this counter (false).
-	 * `floor` is the highest seq the buffer cannot vouch for: on a
+	 * that sequence. A caller-numbered generation keeps a private floor.
+	 * That floor is the highest seq the buffer cannot vouch for: on a
 	 * caller-numbered topic, the seq before the generation's first message,
-	 * raised to every seq the ring overwrites. A counter-numbered topic keeps
-	 * it at 0 and never reads it.
+	 * raised to every seq the ring overwrites. Counter-numbered topics keep
+	 * only the ring itself.
 	 * @type {Map<string, TopicState>}
 	 */
 	const topics = new Map();
@@ -331,7 +333,7 @@ export function createReplay(options = {}) {
 	 */
 	function createTopic(topic) {
 		/** @type {TopicState} */
-		const state = { seq: 0, epoch: vacantEpoch, buf: new Array(maxSize), start: 0, len: 0, caller: false, floor: 0 };
+		const state = { seq: 0, epoch: vacantEpoch, buf: new Array(maxSize), start: 0, len: 0 };
 		topics.set(topic, state);
 		topicOrder.set(topic, null);
 		return state;
@@ -412,7 +414,7 @@ export function createReplay(options = {}) {
 	 * @param {number | undefined} given
 	 */
 	function modeRefusal(state, given) {
-		const err = new Error(state.caller
+		const err = new Error(state[CALLER_FLOOR] !== undefined
 			? `replay: this topic is numbered by the caller (current seq ${state.seq}), so a publish without a seq is refused; ` +
 				`pass a { seq } above ${state.seq}, or publish counter-numbered events under another topic name`
 			: `replay: this topic is numbered by the buffer's counter (current seq ${state.seq}), so caller seq ${given} is refused; ` +
@@ -497,7 +499,7 @@ export function createReplay(options = {}) {
 			}
 			let state = topics.get(topic);
 			if (state !== undefined) {
-				if (state.caller !== (seq !== undefined)) throw modeRefusal(state, seq);
+				if ((state[CALLER_FLOOR] !== undefined) !== (seq !== undefined)) throw modeRefusal(state, seq);
 				if (seq !== undefined && seq <= state.seq) throw notIncreasing(state, seq);
 			}
 			// Commit before calling the platform: a delivery policy can publish to
@@ -517,8 +519,7 @@ export function createReplay(options = {}) {
 				if (seq !== undefined) {
 					// The generation's first publish decides the numbering; nothing
 					// before it is in this buffer.
-					state.caller = true;
-					state.floor = seq - 1;
+					state[CALLER_FLOOR] = seq - 1;
 				}
 			} else {
 				// Move to most-recently-used end so this topic is evicted last
@@ -532,7 +533,7 @@ export function createReplay(options = {}) {
 			// and a cursor below it can no longer be continued from this buffer.
 			// A counter-numbered topic keeps no floor, and does not read the
 			// overwritten message, whose memory is usually cold by then.
-			const prevSeq = state.seq, prevFloor = state.floor, prevStart = state.start, prevLen = state.len;
+			const prevSeq = state.seq, prevFloor = state[CALLER_FLOOR], prevStart = state.start, prevLen = state.len;
 			let slot = prevStart + prevLen;
 			if (slot >= maxSize) slot -= maxSize;
 			const overwritten = state.buf[slot];
@@ -542,7 +543,7 @@ export function createReplay(options = {}) {
 			if (prevLen < maxSize) {
 				state.len = prevLen + 1;
 			} else {
-				if (state.caller) state.floor = overwritten.seq;
+				if (seq !== undefined) state[CALLER_FLOOR] = overwritten.seq;
 				state.start = prevStart + 1 === maxSize ? 0 : prevStart + 1;
 			}
 			state.buf[slot] = msg;
@@ -560,7 +561,7 @@ export function createReplay(options = {}) {
 				if (topics.get(topic) === state && state.seq === msg.seq) {
 					state.buf[slot] = overwritten;
 					state.seq = prevSeq;
-					state.floor = prevFloor;
+					if (prevFloor !== undefined) state[CALLER_FLOOR] = prevFloor;
 					state.start = prevStart;
 					state.len = prevLen;
 				}
@@ -621,8 +622,8 @@ export function createReplay(options = {}) {
 			// stays meaningful across buffer generations and the epoch is not
 			// consulted: the run is complete when the buffer has lost nothing
 			// above the cursor. Holes in the numbering are not losses.
-			if (state !== undefined && state.caller) {
-				return { events: readSince(state, sinceSeq), seq, epoch: current, complete: sinceSeq >= state.floor };
+			if (state !== undefined && state[CALLER_FLOOR] !== undefined) {
+				return { events: readSince(state, sinceSeq), seq, epoch: current, complete: sinceSeq >= state[CALLER_FLOOR] };
 			}
 			if (epoch !== undefined && epoch !== null && epoch !== current) return { events: [], seq, epoch: current, complete: false };
 			const events = state ? readSince(state, sinceSeq) : [];
@@ -674,8 +675,8 @@ export function createReplay(options = {}) {
 			// rather than the oldest seq being the next one, and a cursor past
 			// the topic's seq is one this buffer cannot continue, as read() says.
 			const oldestSeq = state.len > 0 ? state.buf[state.start].seq : null;
-			const truncated = state.caller
-				? sinceSeq < state.floor || sinceSeq > state.seq
+			const truncated = state[CALLER_FLOOR] !== undefined
+				? sinceSeq < state[CALLER_FLOOR] || sinceSeq > state.seq
 				: oldestSeq !== null && oldestSeq > sinceSeq + 1;
 			if (reqId != null) {
 				platform.send(ws, replayTopic, 'end', truncated ? { reqId, truncated: true } : { reqId });
