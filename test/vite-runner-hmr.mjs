@@ -93,7 +93,7 @@ async function saveSource(file, source) {
 	await rename(file + '.next', file);
 }
 
-async function createFixture(hmr = true, handler = handlerSource(1), options = { allowedOrigins: '*' }) {
+async function createFixture(hmr = true, handler = handlerSource(1), options = { allowedOrigins: '*' }, plugins = []) {
 	const root = await mkdtemp(path.join(fixtureBase, 'app-'));
 	const lifecycleKey = `uws-lifecycle:${root}`;
 	const lifecycle = globalThis[lifecycleKey] = { events: [], active: new Set() };
@@ -138,7 +138,7 @@ async function createFixture(hmr = true, handler = handlerSource(1), options = {
 					}
 				});
 			}
-		}, uws({ handler: './handler.js', ...options })]
+		}, uws({ handler: './handler.js', ...options }), ...plugins]
 	});
 	await server.listen();
 	const origin = () => `http://127.0.0.1:${server.httpServer.address().port}`;
@@ -604,7 +604,13 @@ export function authenticate() { return Response.json(state); }
 	});
 
 	it('follows a handler dependency edit when runner HMR is disabled', async () => {
-		const fixture = await createFixture(false, lifecycleHandler(1));
+		const fixture = await createFixture(false, lifecycleHandler(1), undefined, [{
+			name: 'delayed-watch-change',
+			async watchChange(file, { event }) {
+				// Vite waits for every plugin before it invalidates a changed file.
+				if (event === 'update' && path.basename(file) === 'shared.js') await delay(100);
+			}
+		}]);
 		try {
 			const first = await fixture.connect();
 			assert.deepEqual(first.initial.state, (await fixture.http()).state);

@@ -3111,16 +3111,13 @@ export default function uws(options = {}) {
 		(server.environments?.ssr?.moduleGraph ?? server.moduleGraph).invalidateAll();
 	}
 
-	// With server.hmr off, SvelteKit 3 gets no SSR hot updates, yet its routes
-	// import edited modules afresh, as Vite invalidates them on every file
-	// change. Follow the same file events, so the handler keeps sharing the
-	// routes' modules. Vite invalidates right after this hook, so the import
-	// starts on a later tick.
+	// File creation and deletion can change which handler discovery selects.
 	async function runnerWithoutHmrChange(state, file, event) {
-		if (event !== 'update' && isHandlerCandidate(state, file) && await rediscoverHandler(state, false)) return;
+		if (event === 'update') return;
+		if (isHandlerCandidate(state, file) && await rediscoverHandler(state, false)) return;
 		if (!(state.path || state.metrics)) return;
 		const own = state.path && samePath(file, state.path);
-		if (!own && !(event === 'update' && affectsLegacyHandler(viteServer, state, file)) && !(event === 'create' && handlerFailed)) return;
+		if (!own && !(event === 'create' && handlerFailed)) return;
 		setTimeout(() => { if (!state.closed && lifecycleState === state) void reloadHandlers(state); }, 1);
 	}
 
@@ -3420,6 +3417,24 @@ export default function uws(options = {}) {
 
 	async function connectRunnerReload(server, state) {
 		const environment = server.environments.ssr;
+		if (server.config.server.hmr === false) {
+			// With HMR off, Vite still invalidates the SSR graph after every
+			// plugin's watchChange has settled. Import the handler from that
+			// same graph once its dependency edit is visible to HTTP routes.
+			const graph = environment.moduleGraph;
+			const onFileChange = graph.onFileChange;
+			function changed(file) {
+				const affected = !state.closed && lifecycleState === state && affectsLegacyHandler(server, state, file);
+				const result = onFileChange.call(this, file);
+				if (affected) void reloadHandlers(state);
+				return result;
+			}
+			graph.onFileChange = changed;
+			state.disconnect = () => {
+				if (graph.onFileChange === changed) graph.onFileChange = onFileChange;
+			};
+			return;
+		}
 		const hot = environment.hot;
 		if (!hot) return;
 		const { onReload } = await environment.runner.import(reloadModuleId);
