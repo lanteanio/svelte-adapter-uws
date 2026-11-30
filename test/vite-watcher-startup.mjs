@@ -46,7 +46,9 @@ async function fixture({ shape = 'auto', mode = 'legacy', startup = 'change', dr
 	const handler = shape === 'custom-outside' ? path.join(root, 'src', 'custom.js') : path.join(directory, shape.startsWith('custom') ? 'custom.js' : shape === 'directory' ? 'index.js' : 'hooks.ws.js');
 	const handlerId = handler + handlerQuery;
 	const shared = path.join(root, watchCwd ? 'src/SharedCase.js' : 'src/shared.js');
-	const metrics = path.join(root, 'src/metrics.js');
+	const sharedEntries = startup === 'query-siblings';
+	const metrics = path.join(root, sharedEntries ? 'src/registry-entry' : 'src/metrics.js');
+	if (sharedEntries) await mkdir(metrics);
 	const dependency = startup.includes('-dependency');
 	const handlerDuringMetrics = startup.includes('-metrics-handler-change');
 	const unrelated = path.join(root, 'src/unrelated.js');
@@ -57,6 +59,7 @@ async function fixture({ shape = 'auto', mode = 'legacy', startup = 'change', dr
 export const id = crypto.randomUUID();
 const life = globalThis[${JSON.stringify(key)}];
 export const version = ${value};
+${sharedEntries ? 'export default { version, id };' : ''}
 ${startup.endsWith('-shared-error') ? 'life.failures++; life.failureVersions.push(version); throw life.error;' : ''}
 let registry;
 export function init({ platform }) { registry = platform.metrics; life.events.push(['init', version, id]); life.active.add(id); }
@@ -100,7 +103,7 @@ export function open(ws) { state.count++; ws.send(JSON.stringify({ version, id, 
 	const load = (server, file) => mode === 'runner'
 		? server.environments.ssr.runner.import(viteFile(file))
 		: server.ssrLoadModule(viteFile(file));
-	const adapter = { name: 'adapter-uws', ...(racedFile === metrics ? { websocketMetrics: metrics } : {}) };
+	const adapter = { name: 'adapter-uws', ...(racedFile === metrics || sharedEntries ? { websocketMetrics: metrics } : {}) };
 	const alias = { 'watcher-handler': handler };
 	const options = shape === 'auto' ? {} : { handler: shape === 'alias' ? 'watcher-handler' : ['directory', 'custom', 'custom-outside'].includes(shape) ? './src/handler' : './src/hooks.ws.js' };
 	const plugins = [{
@@ -142,6 +145,7 @@ export function open(ws) { state.count++; ws.send(JSON.stringify({ version, id, 
 			if (startup.endsWith('-reject')) throw new Error('invalidated transform rejection');
 		},
 		resolveId(id) {
+			if (sharedEntries && viteFile(id) === viteFile(metrics)) return viteFile(handler) + '?registry';
 			if (!shape.startsWith('custom') || viteFile(id) !== viteFile(directory)) return;
 			if (startup === 'held-selected-resolution') { notifyResolver(); return resolverReleased.then(() => viteFile(handlerId)); }
 			return viteFile(handlerId);
@@ -226,7 +230,9 @@ export function open(ws) { state.count++; ws.send(JSON.stringify({ version, id, 
 			const preload = async () => {
 			// A prior plugin can populate the same SSR cache before this plugin
 			// has installed its development lifecycle.
-			if (loaderCase) {
+			if (sharedEntries) {
+				[preloaded] = await Promise.all([load(server, directory), load(server, metrics)]);
+			} else if (loaderCase) {
 				if (externalWrite) {
 					server.watcher.add(handler);
 					if (!server.watcher._readyEmitted) await boundedPreload(once(server.watcher, 'ready'), 'The watcher must become ready');
@@ -255,7 +261,7 @@ export function open(ws) { state.count++; ws.send(JSON.stringify({ version, id, 
 			};
 			// Vite 5 initializes its SSR resolver in its own configure hooks.
 			// Its post hook is the earliest point that can preload imports.
-			if (vite5 || loaderCase === 'post') return preload;
+			if (vite5 || loaderCase === 'post' || sharedEntries) return preload;
 			await preload();
 		},
 		watchChange() { updates++; }
@@ -699,6 +705,20 @@ for (const mode of vite5 ? [] : ['legacy', 'runner']) it('keeps an unrelated pre
 		assert.equal(current.version, 1);
 		assert.equal(current.id, f.preloaded.id, 'The unchanged preloaded handler keeps its namespace');
 		assert.deepEqual(current.state, await f.http());
+		assert.deepEqual(f.life.events.map(([kind, version]) => [kind, version]), [['init', 1]]);
+	} finally { await f.close(); }
+});
+
+for (const mode of vite5 ? [] : modes) it('keeps the query namespaces of two selected directories sharing a file: ' + mode, async () => {
+	const f = await fixture({ shape: 'custom-outside', mode, startup: 'query-siblings', handlerQuery: '?handler' });
+	try {
+		const current = await f.connect();
+		assert.equal(current.id, f.preloaded.id);
+		assert.equal(current.version, 1);
+		const registry = await f.httpMetrics();
+		assert.deepEqual(current.metrics, registry);
+		assert.equal(registry.version, 1);
+		assert.notEqual(registry.id, current.id);
 		assert.deepEqual(f.life.events.map(([kind, version]) => [kind, version]), [['init', 1]]);
 	} finally { await f.close(); }
 });
