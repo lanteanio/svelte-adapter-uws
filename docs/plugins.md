@@ -247,6 +247,7 @@ const replay = createReplay({
 });
 
 replay.publish(platform, topic, event, data); // publish + buffer
+replay.publish(platform, topic, event, data, { seq }); // the same, numbered by your own seq
 replay.seq(topic); // current sequence number
 replay.currentEpoch(topic); // generation of the topic's sequence
 replay.cachedEpoch(topic); // the same, synchronous on every backend
@@ -271,6 +272,28 @@ A caller that gap-fills its own protocol should use `read(topic, seq, epoch)` in
 A restart also mints the topic a fresh `platform.topicEpoch(topic)`, so a `resume` hook that compares the client's `lastSeenEpochs` (see [Detecting a reset seq space](../README.md#detecting-a-reset-seq-space-per-topic-epoch)) cold-rehydrates that topic instead of gap-filling from the new sequence. That answer does not lapse: however many topics restart later, a restarted topic never reports the generation its pre-restart subscribers were acknowledged with. That safety has a price under an unbounded key space: each worker keeps the last 4096 minted epochs exactly and folds older ones into a 65536-bucket table, so once more topics restart than the 4096 table holds, each further restart sends about 1/65536 of all other topics' next resume (this buffer's topics included) to a cold rehydrate - about 1.5% after 1000 such restarts, 14% after 10000. Every such mismatch fails safe: a resync, never a foreign history. A bounded set of topics never reaches it; size `maxTopics` above the working set so evictions stay rare.
 
 A topic that holds no messages reports the generation its first publish inherits, so a cursor read at seq 0 stays valid across that publish. Any eviction or clear of another topic moves that shared generation for every empty topic: a seq-0 cursor read before it reloads instead of replaying. Generations are a counter passed through a permutation keyed per buffer instance: none repeats within a process, two of them do not reveal how many topics restarted in between, and a restarted process matches a cursor from the previous one only by a 2^-32 chance.
+
+#### Topics you number yourself
+
+When the events already carry a sequence from your own source (a database change log, a stream offset), pass it: `replay.publish(platform, topic, event, data, { seq })` stores and stamps that seq instead of the buffer's counter, so a client cursor means the same thing to the buffer and to your source, and a resume can fall back from the buffer to your source without translating offsets.
+
+- The seq is a positive safe integer (a bigint in that range is accepted) and must increase strictly per topic; gaps are fine. On a topic you number, a seq at or below its current one throws a `RangeError` with `code: 'REPLAY_SEQ_NOT_INCREASING'`; a value that is not a positive safe integer, and options other than a plain object with no own key but `seq`, throw a `TypeError`. Omitted options, `null`, `{}` and `{ seq: undefined }` number the topic from the counter. A `TypeError` comes before the mode check below, and the mode check before the increase check. The error classes and codes are the contract; messages name seqs, never the topic or a refused string. Cursors passed to `read()`, `since()` and `replay()` stay numbers, as every seq the buffer reports is.
+- When `publish()` throws, whether the buffer refused the call, the data could not be copied, or `platform.publish()` threw, no seq is used up, nothing is stored or sent, and no other topic is evicted, so a retry may use the same seq. (If code the platform ran while serializing the data, such as a `toJSON`, published to the same topic before the throw, the undo is skipped: that publish keeps its message, and this one's message is not removed although it was never sent, with the topic kept as after a successful publish, so neither seq is reused.)
+- Your numbering is the persistent order of the topic name, like a change-log offset: every seq is above every seq already issued for that name, including after `clearTopic()`, `clear()`, an eviction or a process restart. The buffer starts each generation empty and cannot tell a restarted numbering from a continued one, so a cursor from an old numbering would read as complete against a new one. To start a numbering over, publish under a new topic name; `clearTopic()` only drops what the buffer holds.
+- The first publish of a topic's generation decides how it is numbered. Publishing without `{ seq }` to a topic you numbered, or with one to a topic the counter numbers, throws an `Error` with `code: 'REPLAY_SEQ_MODE'`. The buffer forgets that decision when the generation ends, so keep each topic name on one numbering for good: a name the counter numbered earlier, numbered by you now (or the reverse), would hand an old cursor a different history with matching numbers.
+- `read(topic, seq, epoch)` on such a topic ignores `epoch`, because the numbers are yours and stay meaningful across buffer generations. `complete` is true when the buffer has lost nothing above the cursor: the cursor is not past `seq`, and is at or above the floor, which is one below the seq of the generation's first message, raised to each seq the ring overwrites after that. A topic with no messages has no numbering yet and answers like any other: incomplete for a cursor without an epoch.
+- `replay.replay()` and `since()` keep honouring an epoch you pass, so a client that sends a stale one cold-rehydrates after a generation change, as above. Otherwise `replay.replay()` on a topic that holds messages marks its end `truncated` for a cursor below the floor or past `seq`, so gaps in your numbering are never reported as lost messages. A topic that holds none (after a clear, an eviction or a restart) cannot tell and sends a plain end marker, as before, so pass the epoch to have a restart reported.
+- Generations and the transport epoch work exactly as above: an eviction, a clear or a process restart still starts a new generation and mints a fresh `platform.topicEpoch(topic)`, so a plain `onReplay()` client that kept an older cursor cold-rehydrates.
+
+A library that publishes through a buffer from `createReplay` can check for this before relying on it: an older adapter ignores the fifth argument and numbers the topic from its counter. Read the frozen `features` record through a namespace import, which an older adapter leaves undefined instead of failing to link:
+
+```js
+import * as replayModule from "svelte-adapter-uws/plugins/replay";
+
+const callerSeq = replayModule.features?.callerSeq === true;
+```
+
+`features` is frozen; a flag is added with the behaviour it names and is never removed or set false within a major version. It describes the buffers this module creates; a replay buffer from another package declares its own capabilities.
 
 #### Client API
 
