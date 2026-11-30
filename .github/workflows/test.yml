@@ -13,8 +13,7 @@ name: test
 # zero assertions - which as a gate result is worse than a failure, because it
 # looks like proof.
 #
-# Three jobs, because they fail for three different reasons: the suite, the
-# advisory state of the locked dependencies, and the declared support floor.
+# The job inventory and local verification commands are in CONTRIBUTING.md.
 
 on:
   pull_request:
