@@ -29,6 +29,13 @@ export function message(ws, ctx) {
 	if (presence.hooks.message(ws, ctx)) return;
 	let env = ctx.msg;
 	if (!env) { try { env = JSON.parse(Buffer.from(ctx.data).toString()); } catch { return; } }
+	if (env?.type === 'release-fixture-hold' && ws.getUserData().token === 'release-observer') {
+		const released = presence.releaseHeld('release-room', 'release-target');
+		ctx.platform.send(ws, 'audit', 'released', {
+			released, members: presence.list('release-room'), count: presence.count('release-room')
+		});
+		return;
+	}
 	if (env && env.type === 'kick' && Number.isInteger(env.code)) ws.end(env.code, 'kicked');
 }
 

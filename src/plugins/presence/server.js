@@ -153,6 +153,8 @@ const PRESENCE_OPTION_KEYS = new Set([
  *   Automatically ignores `__`-prefixed internal topics. Idempotent.
  * @property {(ws: any, platform: import('../../index.js').Platform) => void} leave -
  *   Remove a connection from all topics. Call this from your `close` hook.
+ * @property {(topic: string, key: string) => boolean} releaseHeld -
+ *   Release one grace-held roster key and attempt to publish its leave at once.
  * @property {(ws: any, topic: string, platform: import('../../index.js').Platform) => void} sync -
  *   Send the current presence list to a single connection without joining.
  *   Use this for admin dashboards or observers who want to see presence
@@ -1010,29 +1012,45 @@ export function createPresence(options = {}) {
 	}
 
 	/**
-	 * Drop a member from a topic's roster and queue its leave diff.
+	 * Drop a member from a topic's roster and publish or queue its leave diff.
 	 * @param {string} topic
 	 * @param {Map<string, any>} users
 	 * @param {string} key
 	 * @param {{ data: Record<string, any>, fields: Record<string, any> | null }} existing
 	 * @param {import('../../index.js').Platform} platform
+	 * @param {boolean} [immediate] - publish this key before returning
 	 */
-	function removeMember(topic, users, key, existing, platform) {
+	function removeMember(topic, users, key, existing, platform, immediate = false) {
 		const data = publicData(existing);
 		users.delete(key);
 		if (users.size === 0) topicPresence.delete(topic);
-		bufferDiff(topic, 'leave', key, data, platform);
+		if (!immediate) {
+			bufferDiff(topic, 'leave', key, data, platform);
+			return;
+		}
+		// The immediate leave supersedes any buffered join/update for this
+		// member. Other people's changes keep their normal batching window.
+		const pending = pendingDiffs.get(topic);
+		if (pending?.delete(key) && pending.size === 0) pendingDiffs.delete(topic);
+		if (pendingDiffs.size === 0 && diffFlushTimer !== null) {
+			clearTimer(diffFlushTimer);
+			diffFlushTimer = null;
+		}
+		const leaves = Object.create(null);
+		leaves[key] = data;
+		try {
+			emit(TOPIC_PREFIX + topic, 'diff', { joins: Object.create(null), leaves }, platform);
+		} catch { /* A later heartbeat repairs a missed diff, as for batched leaves. */ }
 	}
 
 	/**
 	 * Stop holding a member: cancel its timer and drop it from the held set.
 	 * @param {{ held?: any }} existing
 	 */
-	function releaseHeld(existing) {
-		if (!existing.held) return;
+	function cancelHold(existing) {
+		if (!heldMembers.delete(existing)) return;
 		clearTimer(existing.held);
 		existing.held = null;
-		heldMembers.delete(existing);
 	}
 
 	/**
@@ -1042,7 +1060,7 @@ export function createPresence(options = {}) {
 		const first = heldMembers.entries().next().value;
 		if (!first) return;
 		const [existing, { topic, key, platform }] = first;
-		releaseHeld(existing);
+		cancelHold(existing);
 		const users = topicPresence.get(topic);
 		if (users && users.get(key) === existing && existing.count <= 0) {
 			removeMember(topic, users, key, existing, platform);
@@ -1223,7 +1241,7 @@ export function createPresence(options = {}) {
 				if (topicPresence.size >= maxTopics) {
 					const oldest = topicPresence.keys().next().value;
 					if (oldest !== undefined) {
-						for (const member of topicPresence.get(oldest).values()) releaseHeld(member);
+						for (const member of topicPresence.get(oldest).values()) cancelHold(member);
 						topicPresence.delete(oldest);
 					}
 				}
@@ -1240,7 +1258,7 @@ export function createPresence(options = {}) {
 				// the existing key with the new data.
 				// A member held after a dropped connection is taken back here,
 				// silently: peers never saw it leave.
-				releaseHeld(existing);
+				cancelHold(existing);
 				existing.count++;
 				if (!deepEqual(existing.data, data)) {
 					existing.data = data;
@@ -1279,6 +1297,16 @@ export function createPresence(options = {}) {
 
 		leave(ws, platform) {
 			leaveAll(ws, platform, false);
+		},
+
+		releaseHeld(topic, key) {
+			const users = topicPresence.get(topic);
+			const existing = users?.get(key);
+			const hold = heldMembers.get(existing);
+			if (!hold) return false;
+			cancelHold(existing);
+			removeMember(topic, users, key, existing, hold.platform, true);
+			return true;
 		},
 
 		async sync(ws, topic, platform) {
@@ -1427,7 +1455,7 @@ export function createPresence(options = {}) {
 				heartbeatTimer = null;
 			}
 			_platform = null;
-			for (const existing of [...heldMembers.keys()]) releaseHeld(existing);
+			for (const existing of [...heldMembers.keys()]) cancelHold(existing);
 			wsTopics.clear();
 			topicPresence.clear();
 			pendingDiffs.clear();

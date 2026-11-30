@@ -134,6 +134,22 @@ for (const surface of surfaces) {
 			}
 		}, 30_000);
 
+		it('releases a held presence key before its window expires', async () => {
+			const observer = await peer('release-observer', ['audit', 'release-room']);
+			const target = await peer('release-target', ['release-room']);
+			const tap = '__presence:release-room';
+			expect(await observer.waitFor(f => f?.topic === tap && f.event === 'diff' && f.data.joins?.['release-target'])).not.toBeNull();
+			target.close();
+			expect(await audit(observer, 'release-target')).not.toBeNull();
+			observer.send({ type: 'release-fixture-hold' });
+			const result = await observer.waitFor(f => f?.topic === 'audit' && f.event === 'released');
+			expect(result?.parsed.data).toEqual({ released: true, members: [{ id: 'release-observer' }], count: 1 });
+			expect(await observer.waitFor(f => f?.topic === tap && f.event === 'diff' && f.data.leaves?.['release-target'])).not.toBeNull();
+			const newcomer = await peer('snapshot-observer', ['release-room']);
+			const snapshot = await newcomer.waitFor(f => f?.topic === tap && f.event === 'state');
+			expect(snapshot?.parsed.data).toEqual({ 'release-observer': { id: 'release-observer' }, 'snapshot-observer': { id: 'snapshot-observer' } });
+		}, 30_000);
+
 		it('sends the leave once the window runs out without a reconnect', async () => {
 			const watcher = await peer('watcher-c', ['room']);
 			const bob = await peer('bob', ['room']);

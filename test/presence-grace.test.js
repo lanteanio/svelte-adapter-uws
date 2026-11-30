@@ -54,6 +54,56 @@ describe('presence grace window', () => {
 		expect(presence.count('room')).toBe(0);
 	});
 
+	it('releases only the named hold and immediately frees its capacity', () => {
+		const { presence, platform, join, drop } = setup({ maxConnections: 3 });
+		const oldest = join('oldest');
+		const target = join('target');
+		const live = join('live');
+		vi.advanceTimersByTime(20);
+		drop(oldest);
+		drop(target);
+		expect(presence.releaseHeld('room', 'live')).toBe(false);
+		expect(presence.releaseHeld('other', 'target')).toBe(false);
+		expect(presence.releaseHeld('room', 'target')).toBe(true);
+		expect(leavesOf(platform, 'target')).toBe(1);
+		expect(presence.releaseHeld('room', 'target')).toBe(false);
+		join('new');
+		expect(presence.list('room').map(member => member.id).sort()).toEqual(['live', 'new', 'oldest']);
+		expect(presence.count('room')).toBe(3);
+		expect(leavesOf(platform, 'oldest')).toBe(0);
+		vi.advanceTimersByTime(GRACE * 2);
+		expect(leavesOf(platform, 'target')).toBe(1);
+		drop(live);
+		join('live');
+		expect(presence.releaseHeld('room', 'live')).toBe(false);
+	});
+
+	it('supersedes only the buffered diff for this key and preserves the same key in another room', () => {
+		const { presence, platform, join, drop } = setup();
+		const target = join('target');
+		presence.join(target, 'other', platform);
+		join('pending');
+		drop(target);
+		expect(presence.releaseHeld('room', 'target')).toBe(true);
+		expect(diffs(platform)).toEqual([{ joins: {}, leaves: { target: { id: 'target', name: 'n' } } }]);
+		expect(presence.count('other')).toBe(1);
+		vi.advanceTimersByTime(20);
+		expect(joinsOf(platform, 'pending')).toBe(1);
+		expect(platform.published.filter(frame => frame.topic === '__presence:room' && frame.data.joins?.target)).toHaveLength(0);
+	});
+
+	it('reports the local release even if publication fails', () => {
+		const { presence, platform, join, drop } = setup();
+		drop(join('target'));
+		const publish = vi.spyOn(platform, 'publish').mockImplementation(() => { throw new Error('transport unavailable'); });
+		expect(presence.releaseHeld('room', 'target')).toBe(true);
+		expect(publish).toHaveBeenCalledTimes(1);
+		expect(presence.count('room')).toBe(0);
+		expect(presence.releaseHeld('room', 'target')).toBe(false);
+		vi.advanceTimersByTime(GRACE * 2);
+		expect(publish).toHaveBeenCalledTimes(1);
+	});
+
 	it('gives a held member back silently to the same key', () => {
 		const { platform, join, drop } = setup();
 		const a = join('u1');

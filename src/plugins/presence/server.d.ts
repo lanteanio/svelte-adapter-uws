@@ -302,6 +302,15 @@ export interface PresenceTracker<Selected extends Record<string, any> = Record<s
 	leave(ws: WebSocket<any>, platform: Platform): void;
 
 	/**
+	 * Release the local grace hold for one topic and string roster key. Returns
+	 * true when it removed the hold locally. It attempts to publish the leave
+	 * diff before returning. A member
+	 * that has a live connection on this topic, or an absent key, returns false.
+	 * The freed hold no longer counts against `maxConnections`.
+	 */
+	releaseHeld(topic: string, key: string): boolean;
+
+	/**
 	 * Send the current presence snapshot (`state`) to a connection without joining.
 	 *
 	 * Use this for observers (admin dashboards, spectators) who want to
