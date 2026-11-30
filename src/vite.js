@@ -5,7 +5,7 @@ import { createDeliveryAuthorization, DEFAULT_DELIVERY_PENDING_BYTES } from './r
 import { isNativeError, isSet } from 'node:util/types';
 import { createUnaccountedSubscriptionRegistry, addLogicalSubscription, removeLogicalSubscription, accountClosedLogicalSubscriptions } from './runtime/utils/ws-symbols.js';
 import path from 'node:path';
-import { snapshotHandlerFiles, snapshotHandlerEntry, watchHandlerFiles } from './vite-handler-watch.js';
+import { snapshotHandlerFiles, changedStartupSource, observeStartupChanges, observeStartupFile, startupFileKey, startupRevision, watchHandlerFiles } from './vite-handler-watch.js';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { existsSync, realpathSync, statSync } from 'node:fs';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -2772,7 +2772,8 @@ export default function uws(options = {}) {
 				while (Date.now() <= invalidatedAt);
 			}
 			if (!isCurrent(state, generation)) return;
-			const legacyIds = state.vite5 ? [state.metrics, state.path && handlerImport(state)].filter(Boolean).map(viteFile) : [];
+			const handlerId = state.path && handlerImport(state) + state.handlerQuery;
+			const legacyIds = state.vite5 ? [state.metricsId, handlerId].filter(Boolean).map(viteFile) : [];
 			const unfinished = state.vite5 ? await collidingLegacyImports(state.server, legacyIds) : [];
 			if (!isCurrent(state, generation)) return;
 			if (unfinished.length) {
@@ -2801,7 +2802,7 @@ export default function uws(options = {}) {
 			const loading = (async () => {
 				if (state.metrics) {
 					try {
-						const ns = await state.load(state.metrics, runnerResults);
+						const ns = await state.load(state.metricsId, runnerResults);
 						const picked = ns.default ?? ns.metrics ?? ns.registry ?? null;
 						if (picked !== null && typeof picked !== 'object' && typeof picked !== 'function') {
 							console.error(adapterConsoleLine(ADAPTER_ERROR_IDS.METRICS_MODULE_SHAPE,
@@ -2810,7 +2811,7 @@ export default function uws(options = {}) {
 					} catch (error) { console.error('[adapter-uws] metrics module load error detail:', error); }
 				}
 				if (!isCurrent(state, generation)) return {};
-				return state.path ? state.load(handlerImport(state), runnerResults) : {};
+				return handlerId ? state.load(state.handlerRequest || handlerId, runnerResults) : {};
 			})();
 			if (!useEnvironmentRunner) {
 				state.currentLoad = loading;
@@ -3350,15 +3351,18 @@ export default function uws(options = {}) {
 	// A module option that names a directory is the module Vite's resolver picks
 	// for it, a package entry or an index file, as an import of it resolves.
 	async function resolveModuleFile(server, file) {
-		if (!file || !existsSync(file) || !statSync(file).isDirectory()) return file;
+		const original = { file, query: '' };
+		if (!file || !existsSync(file) || !statSync(file).isDirectory()) return original;
 		try {
 			const container = server.environments?.ssr?.pluginContainer;
 			const resolved = container
 				? await container.resolveId(viteFile(file))
 				: await server.pluginContainer?.resolveId(viteFile(file), undefined, { ssr: true });
 			const id = typeof resolved?.id === 'string' ? resolved.id.split('?')[0] : null;
-			return id && existsSync(id) && !statSync(id).isDirectory() ? path.resolve(id) : file;
-		} catch { return file; }
+			return id && existsSync(id) && !statSync(id).isDirectory()
+				? { file: path.resolve(id), query: resolved.id.slice(id.length) }
+				: original;
+		} catch { return original; }
 	}
 
 	// Follows each of Vite's watcher callbacks to its end. On Vite 6+ the
@@ -3535,6 +3539,32 @@ export default function uws(options = {}) {
 	const METRICS_REGISTRY_ENTRY_ID = '\0adapter-uws:metrics-registry-entry';
 
 	const devSnapshots = new WeakMap();
+	function observe(context, id, code) {
+		const environment = context.environment;
+		if (environment?.name !== 'ssr') return;
+		const pending = devSnapshots.get(environment.getTopLevelConfig?.());
+		if (!pending?.revisions) return;
+		const selected = pending.selected;
+		const key = selected && startupFileKey(id);
+		const entry = selected?.get(key);
+		if (selected && (!entry || entry.checking)) return;
+		observeStartupFile(pending.revisions, pending.native, id, code);
+		if (entry && code !== undefined) {
+			entry.checking = true;
+			return entry.finish();
+		}
+	}
+	const startupObserver = {
+		name: 'svelte-adapter-uws:startup-files',
+		configureServer: { order: 'pre', handler(server) {
+			const pending = devSnapshots.get(server.config);
+			if (pending?.native && server.environments && server.httpServer) {
+				pending.disconnect = observeStartupChanges(server.watcher, pending.native);
+			}
+		} },
+		load: { order: 'pre', handler(id) { observe(this, id); } },
+		transform: { order: 'pre', handler(code, id) { return observe(this, id, code); } }
+	};
 	return {
 		name: 'svelte-adapter-uws',
 		config(config = {}) {
@@ -3562,16 +3592,14 @@ export default function uws(options = {}) {
 				const root = discoveryRootFor(resolved.root || process.cwd());
 				const adapterOption = await adapterHandlerOption(root, resolved);
 				const found = await discoverHandler(root, resolved, adapterOption, true);
-				const directories = [];
 				const files = [...HANDLER_CANDIDATES.map(candidate => path.resolve(root, candidate)), found?.path];
 				if (adapterOption.metrics) files.push(moduleOptionPath(adapterOption.metrics, adapterOption.kit));
-				// Physical directory entries are captured with the full plugin
-				// resolver in load(), before an earlier plugin can cache them.
-				for (const file of files) {
-					if (file && existsSync(file) && statSync(file).isDirectory()) directories.push(file);
-				}
+				const hasDirectory = files.some(file => file && existsSync(file) && statSync(file).isDirectory());
 				const snapshots = snapshotHandlerFiles(files);
-				devSnapshots.set(resolved, { snapshots, directories });
+				devSnapshots.set(resolved, { snapshots, revisions: hasDirectory ? new Map() : null, native: hasDirectory ? new Map() : null });
+				if (hasDirectory && Array.isArray(resolved.plugins) && !resolved.plugins.includes(startupObserver)) {
+					resolved.plugins.unshift(startupObserver);
+				}
 			}
 			// Capture the handler path once the resolved Vite config is
 			// available. SvelteKit runs Vite 7's environment API with
@@ -3603,20 +3631,6 @@ export default function uws(options = {}) {
 			if (id === METRICS_REGISTRY_ENTRY_ID) return id;
 		},
 		load(id) {
-			const config = this.environment?.getTopLevelConfig?.();
-			const pending = config && devSnapshots.get(config);
-			if (pending?.directories.length && path.isAbsolute(id)) {
-				// This is the first hook with Vite's full plugin resolver available,
-				// before a prior configureServer plugin can cache a physical entry.
-				// Resolve once, including entries outside the configured directory.
-				pending.entries ??= Promise.resolve().then(() => Promise.all([...new Set(pending.directories)].map(async directory => {
-					try {
-						const entry = await this.resolve(viteFile(directory), undefined, { ssr: true });
-						if (devSnapshots.get(config) === pending) snapshotHandlerEntry(pending.snapshots, entry?.id);
-					} catch {}
-				})));
-				return pending.entries.then(() => undefined);
-			}
 			if (id === reloadModuleId) {
 				return `export function onReload(callback) {
 	const hot = import.meta.hot;
@@ -3721,7 +3735,13 @@ export default function uws(options = {}) {
 		},
 		async configureServer(server) {
 			const pendingSnapshot = devSnapshots.get(server.config);
-			devSnapshots.delete(server.config);
+			function releaseSnapshot() {
+				if (devSnapshots.get(server.config) === pendingSnapshot) devSnapshots.delete(server.config);
+				pendingSnapshot?.disconnect?.();
+				pendingSnapshot?.native?.clear();
+				pendingSnapshot?.revisions?.clear();
+			}
+			if (!pendingSnapshot?.revisions || !server.environments || !server.httpServer) releaseSnapshot();
 			// In middleware mode Vite does not own the HTTP server, so WS upgrade cannot be attached.
 			if (!server.httpServer) {
 				platformEpoch.handlers = {};
@@ -3738,6 +3758,7 @@ export default function uws(options = {}) {
 			try {
 				({ WebSocketServer } = await import('ws'));
 			} catch {
+				releaseSnapshot();
 				platformEpoch.handlers = {};
 				server.config.logger.warn(
 					'[svelte-adapter-uws] The "ws" package is not installed. ' +
@@ -3756,8 +3777,16 @@ export default function uws(options = {}) {
 			};
 			lifecycleState = state;
 			const initialFiles = pendingSnapshot?.snapshots ?? snapshotHandlerFiles(HANDLER_CANDIDATES.map(candidate => path.resolve(state.root, candidate)));
-			const handlerWatch = server.config.server?.watch === null ? null : watchHandlerFiles(server.watcher, initialFiles);
-			state.closeHandlerWatch = () => handlerWatch?.close();
+			const waiting = new Set();
+			const handlerWatch = server.config.server?.watch === null ? null : watchHandlerFiles(server.watcher, initialFiles,
+				file => waiting.size > 0 && waiting.has(startupFileKey(file)));
+			function retireStartup() {
+				releaseSnapshot();
+				pendingSnapshot?.selected?.clear();
+				waiting.clear();
+				state.endStartup = undefined;
+			}
+			state.closeHandlerWatch = () => { retireStartup(); handlerWatch?.close(); };
 			for (const environment of Object.values(server.environments ?? {})) environmentStates.set(environment, state);
 			if (!server.environments) {
 				// Inline plugins can be reused while Vite creates the replacement
@@ -3920,14 +3949,20 @@ export default function uws(options = {}) {
 						throw error;
 					} finally {
 						entry.pending = false;
+						state.endStartup?.(id);
 						if (!entry.invalidated || state.closed) loads.delete(entry);
 					}
 				}
-				return server.ssrLoadModule(viteFile(id));
+				if (!state.endStartup) return server.ssrLoadModule(viteFile(id));
+				try { return await server.ssrLoadModule(viteFile(id)); }
+				finally { state.endStartup?.(id); }
 			};
 
 			if (!useEnvironmentRunner) connectLegacyReload(server, state);
-			state.path = resolvedHandlerPath = await resolveModuleFile(server, resolvedHandler?.path ?? null);
+			const handlerEntry = await resolveModuleFile(server, resolvedHandler?.path ?? null);
+			state.path = resolvedHandlerPath = handlerEntry.file;
+			state.handlerQuery = handlerEntry.query;
+			state.handlerRequest = handlerEntry.query ? resolvedHandler.path : null;
 			state.from = resolvedHandler?.from;
 			state.discover = () => discoverHandler(root, server.config, adapterOption, true);
 			// Without a configured handler the file is found by discovery, which
@@ -3940,11 +3975,56 @@ export default function uws(options = {}) {
 
 			if (adapterOption.metrics) {
 				const metricsPath = moduleOptionPath(adapterOption.metrics, adapterOption.kit);
-				state.metrics = await resolveModuleFile(server, metricsPath);
+				const metricsEntry = await resolveModuleFile(server, metricsPath);
+				state.metrics = metricsEntry.file;
+				state.metricsId = metricsEntry.file + metricsEntry.query;
 				state.metricsName = adapterOption.metrics;
 			}
-			handlerWatch?.add(state.path);
-			handlerWatch?.add(state.metrics);
+			const revisions = pendingSnapshot?.revisions;
+			const currentSource = id => server.environments.ssr.pluginContainer.load(viteFile(id));
+			const handlerId = state.path && handlerImport(state) + state.handlerQuery;
+			const selected = new Map();
+			const observations = new Map();
+			function observeSelection(fileKey, observed) {
+				if (observed && observations.get(fileKey) !== changedStartupSource) observations.set(fileKey, observed);
+				return observations.get(fileKey);
+			}
+			function finishEntry(entry, observed) {
+				if (selected.get(entry.key) !== entry) return;
+				selected.delete(entry.key);
+				const fileKey = startupFileKey(entry.file);
+				const revision = observeSelection(fileKey, observed);
+				if (![...selected.values()].some(other => startupFileKey(other.file) === fileKey)) {
+					waiting.delete(fileKey);
+					handlerWatch?.resume?.(entry.file, revision);
+				}
+				if (!selected.size) retireStartup();
+			}
+			for (const [file, id] of [[state.path, handlerId], [state.metrics, state.metricsId]]) {
+				if (!file) continue;
+				const key = startupFileKey(id);
+				const seen = revisions?.get(key);
+				const observed = await startupRevision(revisions, pendingSnapshot?.native, id, currentSource);
+				handlerWatch?.add(file, observeSelection(startupFileKey(file), observed));
+				if (!revisions || !server.environments || seen?.after) continue;
+				// A configure post hook can start this import before its first
+				// transform. Leave genuine watcher notifications untouched while
+				// deferring synthetic reconciliation for this physical file.
+				const entry = { key, file, checking: false, finish: async () => {
+					const observed = await startupRevision(revisions, pendingSnapshot?.native, id, currentSource);
+					finishEntry(entry, observed);
+				} };
+				selected.set(key, entry);
+				waiting.add(startupFileKey(file));
+			}
+			if (selected.size) {
+				pendingSnapshot.selected = selected;
+				for (const key of revisions.keys()) if (!selected.has(key)) revisions.delete(key);
+				state.endStartup = id => {
+					const entry = selected.get(startupFileKey(id === state.handlerRequest ? handlerId : id));
+					if (entry && !entry.checking) finishEntry(entry);
+				};
+			} else retireStartup();
 			if (state.path || state.metrics) reloadHandlers(state);
 			// The watcher reports files present when its initial scan ends as
 			// initial files, never as created ones. A handler file written

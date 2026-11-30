@@ -31,13 +31,20 @@ async function until(check) {
 	}
 }
 
-async function fixture({ shape = 'auto', mode = 'legacy', startup = 'change', dropBackend = true, sharedPlugin, beforePreload, observerPost = false, watchCwd = false } = {}) {
+async function boundedPreload(promise, label) {
+	let timer;
+	try { return await Promise.race([promise, new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(label)), 5000); })]); }
+	finally { clearTimeout(timer); }
+}
+
+async function fixture({ shape = 'auto', mode = 'legacy', startup = 'change', dropBackend = true, sharedPlugin, beforePreload, observerPost = false, watchCwd = false, handlerQuery = '', loaderCase } = {}) {
 	const root = await mkdtemp(path.join(base, 'app-'));
 	const key = 'watcher-lifecycle:' + root;
 	const life = globalThis[key] = { events: [], active: new Set(), failures: 0, failureVersions: [], error: new Error('shared startup failure') };
 	const directory = path.join(root, 'src', ['directory', 'custom', 'custom-outside'].includes(shape) ? 'handler' : '');
 	await mkdir(directory, { recursive: true });
 	const handler = shape === 'custom-outside' ? path.join(root, 'src', 'custom.js') : path.join(directory, shape.startsWith('custom') ? 'custom.js' : shape === 'directory' ? 'index.js' : 'hooks.ws.js');
+	const handlerId = handler + handlerQuery;
 	const shared = path.join(root, watchCwd ? 'src/SharedCase.js' : 'src/shared.js');
 	const metrics = path.join(root, 'src/metrics.js');
 	const dependency = startup.includes('-dependency');
@@ -63,6 +70,13 @@ export function open(ws) { state.count++; ws.send(JSON.stringify({ version, id, 
 	await writeFile(handler, source(1));
 	if (racedFile === metrics) await writeFile(metrics, metricsSource(1));
 	if (shape.startsWith('custom')) await writeFile(path.join(directory, 'index.js'), source(0));
+	let releaseResolver, notifyResolver;
+	const resolverReleased = new Promise(resolve => { releaseResolver = resolve; });
+	const resolverStarted = new Promise(resolve => { notifyResolver = resolve; });
+	let releaseSource, notifyRead;
+	const sourceRead = new Promise(resolve => { notifyRead = resolve; });
+	const sourceReleased = new Promise(resolve => { releaseSource = resolve; });
+	let firstSource = true;
 	let configurations = 0;
 	let broadcasts = 0;
 	let preloaded;
@@ -82,6 +96,7 @@ export function open(ws) { state.count++; ws.send(JSON.stringify({ version, id, 
 	let readyMutation;
 	let resolveMutation;
 	const mutated = new Promise(resolve => { resolveMutation = resolve; });
+	const externalWrite = loaderCase?.startsWith('external');
 	const load = (server, file) => mode === 'runner'
 		? server.environments.ssr.runner.import(viteFile(file))
 		: server.ssrLoadModule(viteFile(file));
@@ -91,6 +106,20 @@ export function open(ws) { state.count++; ws.send(JSON.stringify({ version, id, 
 	const plugins = [{
 		name: 'vite-plugin-sveltekit-setup',
 		enforce: 'pre',
+		load: { order: 'pre', async handler(id) {
+			if (!loaderCase || viteFile(id) !== viteFile(handlerId)) return;
+			const before = readFileSync(handler, 'utf8');
+			if (!firstSource) return (loaderCase === 'post' || loaderCase === 'external-once') ? undefined : '// compiled input\n' + before;
+			firstSource = false;
+			if (externalWrite) {
+				notifyRead();
+				await sourceReleased;
+				return '// compiled input\n' + before;
+			}
+			await Promise.resolve();
+			writeFileSync(handler, source(2));
+			return '// compiled input\n' + readFileSync(handler, 'utf8');
+		} },
 		async transform(code, id) {
 			if (!startup.startsWith('during-import') || delayedTransform || viteFile(id) !== viteFile(racedFile)) return;
 			delayedTransform = true;
@@ -112,7 +141,11 @@ export function open(ws) { state.count++; ws.send(JSON.stringify({ version, id, 
 			notifySettled();
 			if (startup.endsWith('-reject')) throw new Error('invalidated transform rejection');
 		},
-		resolveId(id) { if (shape.startsWith('custom') && viteFile(id) === viteFile(directory)) return viteFile(handler); },
+		resolveId(id) {
+			if (!shape.startsWith('custom') || viteFile(id) !== viteFile(directory)) return;
+			if (startup === 'held-selected-resolution') { notifyResolver(); return resolverReleased.then(() => viteFile(handlerId)); }
+			return viteFile(handlerId);
+		},
 		api: { options: mode === 'runner' ? { paths: {}, adapter, alias } : { kit: { adapter, alias } } },
 		async configureServer(server) {
 			configurations++;
@@ -144,6 +177,15 @@ export function open(ws) { state.count++; ws.send(JSON.stringify({ version, id, 
 				};
 			}
 			await beforePreload?.(server);
+			if (startup === 'held-selected-resolution') {
+				const selected = load(server, directory);
+				void selected.catch(() => {});
+				try {
+					await boundedPreload(resolverStarted, 'The selected handler resolver must be pending');
+					const route = await boundedPreload(load(server, unrelated), 'An unrelated preload must finish while the selected handler resolver is held');
+					assert.equal(route.revision, 1);
+				} finally { releaseResolver(); await selected.catch(() => {}); }
+			}
 			if (startup.endsWith('-unrelated')) {
 				await load(server, unrelated);
 				// This case emits one update explicitly. Keep the native backend
@@ -184,13 +226,36 @@ export function open(ws) { state.count++; ws.send(JSON.stringify({ version, id, 
 			const preload = async () => {
 			// A prior plugin can populate the same SSR cache before this plugin
 			// has installed its development lifecycle.
-			if (!startup.startsWith('ready-') && !startup.startsWith('during-import')) preloaded = await load(server, handler);
+			if (loaderCase) {
+				if (externalWrite) {
+					server.watcher.add(handler);
+					if (!server.watcher._readyEmitted) await boundedPreload(once(server.watcher, 'ready'), 'The watcher must become ready');
+					await delay(100);
+				}
+				const loading = load(server, directory);
+				if (externalWrite) {
+					try {
+						await boundedPreload(sourceRead, 'The selected loader must read the old file');
+						const physicalChange = new Promise(resolve => {
+							const raw = (_event, file) => {
+								if (path.basename(String(file)) !== path.basename(handler)) return;
+								server.watcher.off('raw', raw);
+								resolve();
+							};
+							server.watcher.on('raw', raw);
+						});
+						writeFileSync(handler, source(2));
+						await boundedPreload(physicalChange, 'The file subscription must observe the external save');
+					} finally { releaseSource(); }
+				}
+				preloaded = await loading;
+			} else if (!startup.startsWith('ready-') && !startup.startsWith('during-import')) preloaded = await load(server, handlerId);
 			if (startup === 'change' || startup === 'restart' && configurations === 2) writeFileSync(handler, source(2));
 			if (startup === 'unlink') unlinkSync(handler);
 			};
 			// Vite 5 initializes its SSR resolver in its own configure hooks.
 			// Its post hook is the earliest point that can preload imports.
-			if (Number(version.split('.')[0]) === 5) return preload;
+			if (vite5 || loaderCase === 'post') return preload;
 			await preload();
 		},
 		watchChange() { updates++; }
@@ -610,4 +675,30 @@ it('matches native Vite cwd paths and deduplicates the delayed native change', a
 		await server.close();
 		ownedServers.delete(server);
 	}
+});
+
+for (const mode of vite5 ? [] : modes) for (const loaderCase of ['external', 'external-once', 'fresh', 'post']) {
+	it('recovers the selected compiled input and preserves its current instance: ' + mode + '/' + loaderCase, async () => {
+		const f = await fixture({ shape: 'custom-outside', mode, startup: 'unchanged', handlerQuery: '?selected', loaderCase });
+		try {
+			const current = await f.connect();
+			assert.equal(current.version, 2);
+			assert.equal(f.preloaded.version, loaderCase.startsWith('external') ? 1 : 2);
+			if (loaderCase.startsWith('external')) assert.notEqual(current.id, f.preloaded.id);
+			else assert.equal(current.id, f.preloaded.id);
+			assert.deepEqual(current.state, await f.http());
+			assert.deepEqual(f.life.events.map(([kind, version]) => [kind, version]), [['init', 2]]);
+		} finally { await f.close(); }
+	});
+}
+
+for (const mode of vite5 ? [] : ['legacy', 'runner']) it('keeps an unrelated preload independent of a held selected handler resolver: ' + mode, async () => {
+	const f = await fixture({ shape: 'custom-outside', mode, startup: 'held-selected-resolution', handlerQuery: '?selected' });
+	try {
+		const current = await f.connect();
+		assert.equal(current.version, 1);
+		assert.equal(current.id, f.preloaded.id, 'The unchanged preloaded handler keeps its namespace');
+		assert.deepEqual(current.state, await f.http());
+		assert.deepEqual(f.life.events.map(([kind, version]) => [kind, version]), [['init', 1]]);
+	} finally { await f.close(); }
 });
