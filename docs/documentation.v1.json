@@ -3,7 +3,7 @@
 	"owner": "svelte-adapter-uws",
 	"compatibilitySource": "docs/compatibility.v1.csv",
 	"entryBudgetLines": 120,
-	"readmeMaxLines": 4503,
+	"readmeMaxLines": 4496,
 	"readmeSections": [
 		{"section":"$preamble","maxLines":15},
 		{"section":"#what-you-get","maxLines":40},
@@ -29,7 +29,7 @@
 		{"section":"#deploying-with-docker","maxLines":48},
 		{"section":"#clustering","maxLines":220},
 		{"section":"#os-tuning-for-production","maxLines":110},
-		{"section":"#performance","maxLines":185},
+		{"section":"#performance","maxLines":178},
 		{"section":"#full-example-real-time-todo-list","maxLines":95},
 		{"section":"#troubleshooting","maxLines":319},
 		{"section":"#testing","maxLines":427},
