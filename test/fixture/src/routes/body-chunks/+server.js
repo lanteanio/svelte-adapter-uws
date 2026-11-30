@@ -1,12 +1,12 @@
 let cancelled = 0;
-let finished = false;
 let renders = 0;
 const text = 'Grüße '.repeat(400);
+const textBytes = new TextEncoder().encode(text).byteLength;
 const bytes = Uint8Array.of(17, 34, 51, 68, 85, 102, 119, 136);
 
-export async function GET({ url }) {
+async function render(url) {
 	const shape = url.searchParams.get('shape') || 'bytes';
-	if (shape === 'stats') return Response.json({ cancelled, finished, renders });
+	if (shape === 'stats') return Response.json({ cancelled, renders });
 	renders++;
 	if (url.searchParams.has('defer')) await new Promise(resolve => setTimeout(resolve, 30));
 	if (shape === 'invalid-metadata') {
@@ -25,15 +25,13 @@ export async function GET({ url }) {
 		} }), { headers: { 'content-type': 'application/octet-stream', 'content-length': String(bytes.byteLength) } });
 	}
 	if (shape === 'large') {
-		finished = false;
+		// Every chunk is ready, so only the sharing cap stops the read that
+		// holds an uncredentialed GET's body back.
 		let sent = 0;
 		return new Response(new ReadableStream({
-			async pull(controller) {
-				if (sent === 34) {
-					await new Promise(resolve => setTimeout(resolve, 400));
-				}
+			pull(controller) {
 				if (sent++ < 40) controller.enqueue('ü'.repeat(8192));
-				else { finished = true; controller.close(); }
+				else controller.close();
 			}
 		}), { headers: { 'content-type': 'text/plain' } });
 	}
@@ -69,14 +67,26 @@ export async function GET({ url }) {
 		}), { headers: { 'content-type': 'text/plain' } });
 	}
 	const values = shape === 'string' ? [text]
+		: shape === 'pieces' ? [text.slice(0, 600), text.slice(600, 1200), text.slice(1200, 1800), text.slice(1800)]
 		: shape === 'buffer' ? [bytes.buffer]
 			: shape === 'views' ? [new DataView(bytes.buffer, 1, 3), new Uint16Array(bytes.buffer, 4, 2)]
 				: [bytes];
+	const headers = { 'content-type': shape === 'string' || shape === 'pieces' ? 'text/plain; charset=utf-8' : 'application/octet-stream' };
+	// `?partial=1` answers the whole text as a 206 with its Content-Range.
+	const partial = url.searchParams.has('partial');
+	if (partial) headers['content-range'] = `bytes 0-${textBytes - 1}/${textBytes}`;
 	return new Response(new ReadableStream({
 		start(controller) {
 			for (const value of values) controller.enqueue(value);
 			controller.close();
 		}
-	}), { headers: { 'content-type': shape === 'string' ? 'text/plain; charset=utf-8' : 'application/octet-stream' } });
+	}), { status: partial ? 206 : 200, headers });
+}
+// `?public=1` marks any shape public, so concurrent anonymous requests for it
+// may share one render.
+export async function GET({ url }) {
+	const response = await render(url);
+	if (url.searchParams.has('public')) response.headers.set('cache-control', 'public');
+	return response;
 }
 export const POST = GET;

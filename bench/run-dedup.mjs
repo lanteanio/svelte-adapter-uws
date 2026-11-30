@@ -3,6 +3,8 @@
 // Both servers use a 5ms artificial render delay. We send exactly BURST requests
 // to the same URL concurrently, then read each server's render call counter to see
 // how many actual renders fired. With dedup: ~1 render per burst. Without: ~BURST renders.
+// One request renders the page before each burst, as a page someone visited within the
+// last 30 s has been: the runtime makes requests wait for a render in flight only then.
 //
 // Run: node bench/run-dedup.mjs
 import { spawn } from 'node:child_process';
@@ -80,6 +82,7 @@ for (const { file, label } of servers) {
 
 		let totalRendersPerBurst = 0;
 		for (let round = 0; round < ROUNDS; round++) {
+			await httpGet('/page');
 			await httpGet('/reset');
 			await sendBurst(BURST);
 			const stats = JSON.parse(await httpGet('/stats'));
@@ -108,7 +111,7 @@ if (rows.some((r) => r.failed)) {
 	const reduction = (rows[0].avgRenders / rows[1].avgRenders).toFixed(1);
 	console.log(`  Render call reduction: ${reduction}x fewer renders with dedup`);
 	console.log(`  (${rows[0].avgRenders.toFixed(1)} renders without dedup vs ${rows[1].avgRenders.toFixed(1)} with dedup, per ${BURST}-request burst)`);
-	console.log(`\n  Dedup coalesces concurrent anonymous GET/HEAD requests to the same URL`);
+	console.log(`\n  Dedup coalesces concurrent uncredentialed GET requests for a public page`);
 	console.log(`  into one render call. The saved renders are pure CPU + memory savings.`);
 }
 console.log(`${'='.repeat(72)}\n`);

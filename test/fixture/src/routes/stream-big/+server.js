@@ -1,8 +1,8 @@
 // A large streamed body in 64 KiB chunks: `?mb=N` megabytes of one repeated
 // byte. Big enough that a client reading slowly builds real backpressure on
 // the server's socket, which is the only way the chunk writer's drain path
-// runs at all. Vary on a request header other than Accept-Encoding so the
-// request-dedup leader streams it rather than buffering it; this route is
+// runs at all. Its declared length is past the request-sharing cap, so even
+// an uncredentialed GET streams it rather than buffering it; this route is
 // about the streaming write, not about sharing.
 const CHUNK = new Uint8Array(64 * 1024).fill(0x62);
 
@@ -24,8 +24,7 @@ export function GET({ url }) {
 		headers: {
 			'content-type': 'application/octet-stream',
 			'content-length': String(chunks * CHUNK.byteLength),
-			'cache-control': 'no-store',
-			'vary': 'accept-language'
+			'cache-control': 'no-store'
 		}
 	});
 }

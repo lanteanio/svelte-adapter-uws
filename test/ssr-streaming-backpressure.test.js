@@ -190,6 +190,12 @@ describeUWS('the request-dedup leader decides sharing before it holds the body',
 	afterAll(async () => { closeConnections(); await server?.stop(); });
 
 	const renders = async () => Number((await slowGet(`${server.httpUrl}/big-shared?renders=1`, { text: true })).text);
+	// /big-shared is public, and a request leads a render others may wait for
+	// only once a render of its target gave a complete public answer within
+	// the cap. Each case primes its target with one ready 64 KiB chunk (the
+	// headers override the query's size and pause), so the request it
+	// measures leads with the body the query asks for.
+	const prime = (url) => slowGet(url, { headers: { 'x-kb': '64', 'x-after': '100' } });
 
 	it('streams an undeclared body once it passes the cap: bytes arrive before the route has produced the rest', async () => {
 		// The route emits ten 64 KiB chunks at once (640 KiB, past the 512 KiB
@@ -198,8 +204,10 @@ describeUWS('the request-dedup leader decides sharing before it holds the body',
 		// leader that held the whole body would write nothing until the pause
 		// was over. The write path corks the first two chunks together, so
 		// "before the pause" is the earliest any byte can leave.
+		const url = `${server.httpUrl}/big-shared?kb=1024&after=10&delay=1500`;
+		await prime(url);
 		let firstByte = Infinity;
-		const r = await slowGet(`${server.httpUrl}/big-shared?kb=1024&after=10&delay=1500`, { firstByteAt: (ms) => { firstByte = ms; } });
+		const r = await slowGet(url, { firstByteAt: (ms) => { firstByte = ms; } });
 		expect(r.status).toBe(200);
 		expect(r.complete).toBe(true);
 		expect(r.bytes).toBe(1024 * 1024);
@@ -219,11 +227,12 @@ describeUWS('the request-dedup leader decides sharing before it holds the body',
 	}, 60000);
 
 	it('does not share a body past the cap: a concurrent anonymous request renders for itself and both complete', async () => {
+		// Every chunk is ready, so only the cap stops the leader's read; the
+		// response is built after `delay`, so the second request waits for it.
+		const url = `${server.httpUrl}/big-shared?kb=1024&after=100&delay=300&ready=1`;
+		await prime(url);
 		const before = await renders();
-		const [a, b] = await Promise.all([
-			slowGet(`${server.httpUrl}/big-shared?kb=1024&delay=300`),
-			slowGet(`${server.httpUrl}/big-shared?kb=1024&delay=300`)
-		]);
+		const [a, b] = await Promise.all([slowGet(url), slowGet(url)]);
 		expect(a.complete && b.complete).toBe(true);
 		expect(a.bytes).toBe(1024 * 1024);
 		expect(b.bytes).toBe(1024 * 1024);
@@ -231,11 +240,10 @@ describeUWS('the request-dedup leader decides sharing before it holds the body',
 	}, 60000);
 
 	it('does not share a deferred body within the cap', async () => {
+		const url = `${server.httpUrl}/big-shared?kb=256&after=1&delay=300&ready=1`;
+		await prime(url);
 		const before = await renders();
-		const [a, b] = await Promise.all([
-			slowGet(`${server.httpUrl}/big-shared?kb=256&after=1&delay=300`),
-			slowGet(`${server.httpUrl}/big-shared?kb=256&after=1&delay=300`)
-		]);
+		const [a, b] = await Promise.all([slowGet(url), slowGet(url)]);
 		expect(a.complete && b.complete).toBe(true);
 		expect(a.bytes).toBe(256 * 1024);
 		expect(b.bytes).toBe(256 * 1024);
@@ -243,11 +251,10 @@ describeUWS('the request-dedup leader decides sharing before it holds the body',
 	}, 60000);
 
 	it('shares a ready body within the cap while response construction is pending', async () => {
+		const url = `${server.httpUrl}/big-shared?kb=256&after=10&delay=300&ready=1`;
+		await prime(url);
 		const before = await renders();
-		const [a, b] = await Promise.all([
-			slowGet(`${server.httpUrl}/big-shared?kb=256&after=10&delay=300&ready=1`),
-			slowGet(`${server.httpUrl}/big-shared?kb=256&after=10&delay=300&ready=1`)
-		]);
+		const [a, b] = await Promise.all([slowGet(url), slowGet(url)]);
 		expect(a.complete && b.complete).toBe(true);
 		expect(a.bytes).toBe(256 * 1024);
 		expect(b.bytes).toBe(256 * 1024);

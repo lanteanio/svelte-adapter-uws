@@ -16,22 +16,18 @@ export function GET() {
 			}
 			// The delay keeps the failure mid-stream under any pumping
 			// strategy: an eager pipe that drains the source ahead of the
-			// client-facing writes would otherwise surface the error before
-			// the first chunk leaves, turning this into a pre-body failure.
+			// client-facing writes, or the read that holds an uncredentialed
+			// GET's body back while its reads are ready, would otherwise
+			// surface the error before the first chunk leaves, turning this
+			// into a pre-body failure (ssr-first-chunk-fail covers that half).
 			await new Promise((resolve) => setTimeout(resolve, 150));
 			controller.error(new Error('ssr mid-stream probe fault'));
 		}
 	});
-	// Vary on a request header other than Accept-Encoding: the response is
-	// personalized, so the request-dedup leader must not buffer it - buffering
-	// would await the source's failure and answer 500 before any byte moved,
-	// which is the OTHER half of the failure story. This route exists for the
-	// streaming half.
 	return new Response(body, {
 		headers: {
 			'content-type': 'text/plain',
-			'cache-control': 'no-store',
-			'vary': 'accept-language'
+			'cache-control': 'no-store'
 		}
 	});
 }

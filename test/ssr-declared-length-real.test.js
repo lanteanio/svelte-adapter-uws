@@ -1,6 +1,7 @@
 // An SSR body whose Response declares its Content-Length goes out framed by
 // it, on the built runtime and on every lane: streamed or in hand, credentialed,
-// POST or anonymous (where the dedup leader buffers it). The client sees the
+// POST, anonymous, or shared (a public target, whose dedup leader buffers
+// it). The client sees the
 // size up front and the connection stays usable after the body. A body that
 // ends short of its declared length or runs past it ends the connection before
 // the length completes, leaving the same bytes on the wire whatever the lane
@@ -27,7 +28,10 @@ function expectedBody(chunks, size = CHUNK) {
 const lanes = {
 	credentialed: { method: 'GET', headers: 'Cookie: session=test\r\n' },
 	post: { method: 'POST', headers: 'Content-Length: 0\r\n' },
-	anonymous: { method: 'GET', headers: '' }
+	anonymous: { method: 'GET', headers: '' },
+	// A public target, primed by one render first so the measured request
+	// leads a render that is buffered for waiters (see laneExchange).
+	shared: { method: 'GET', headers: '', query: '&public=1' }
 };
 
 /**
@@ -112,8 +116,8 @@ function truncated(rest) {
 }
 
 // Body shapes that reach different writers: a stream, several ready chunks
-// (streamed on the credentialed and POST lanes, buffered whole by the
-// anonymous one), one large ready chunk, one small ready chunk.
+// (streamed on the credentialed, POST and anonymous lanes, buffered whole by
+// the shared one), one large ready chunk, one small ready chunk.
 const shapes = [
 	{ name: 'streamed', query: 'chunks=3', chunks: 3, size: CHUNK },
 	{ name: 'ready', query: 'chunks=3&ready=1', chunks: 3, size: CHUNK },
@@ -132,12 +136,20 @@ describeUWS('SSR bodies framed by their declared length', () => {
 	}, 400000);
 	afterAll(async () => { dispose?.(); await server?.stop(); });
 
+	/** `exchange` on a lane; the shared lane primes its target with one render first. */
+	async function laneExchange(name, target, options) {
+		const lane = lanes[name];
+		if (!lane.query) return exchange(server.port, lane, target, options);
+		await exchange(server.port, lane, target + lane.query);
+		return exchange(server.port, lane, target + lane.query, options);
+	}
+
 	for (const shape of shapes) {
 		const total = shape.chunks * shape.size;
 		const body = expectedBody(shape.chunks, shape.size);
 
 		it.each(Object.keys(lanes))(`frames a %s ${shape.name} body by its length and keeps the connection`, async (name) => {
-			const { answers, closed } = await exchange(server.port, lanes[name], `/declared-stream?${shape.query}`, { count: 2 });
+			const { answers, closed } = await laneExchange(name, `/declared-stream?${shape.query}`, { count: 2 });
 			expect(closed, 'the connection serves the next request').toBe(false);
 			expect(answers).toHaveLength(2);
 			for (const answer of answers) {
@@ -149,7 +161,7 @@ describeUWS('SSR bodies framed by their declared length', () => {
 		});
 
 		it.each(Object.keys(lanes))(`truncates a %s ${shape.name} body that ends short of its declared length`, async (name) => {
-			const { answers, rest, closed } = await exchange(server.port, lanes[name], `/declared-stream?${shape.query}&length=${total + 100}`);
+			const { answers, rest, closed } = await laneExchange(name, `/declared-stream?${shape.query}&length=${total + 100}`);
 			expect(answers, 'no answer completes').toHaveLength(0);
 			expect(closed).toBe(true);
 			const cut = truncated(rest);
@@ -159,7 +171,7 @@ describeUWS('SSR bodies framed by their declared length', () => {
 
 		it.each(Object.keys(lanes))(`cuts a %s ${shape.name} body that runs past its declared length before the length completes`, async (name) => {
 			const declared = total - 100;
-			const { answers, rest, closed } = await exchange(server.port, lanes[name], `/declared-stream?${shape.query}&length=${declared}`);
+			const { answers, rest, closed } = await laneExchange(name, `/declared-stream?${shape.query}&length=${declared}`);
 			expect(answers, 'no answer completes').toHaveLength(0);
 			expect(closed).toBe(true);
 			const cut = truncated(rest);
@@ -201,7 +213,7 @@ describeUWS('SSR bodies framed by their declared length', () => {
 	});
 
 	it.each(Object.keys(lanes))('streams a %s body chunked when its Response carries Transfer-Encoding beside the length', async (name) => {
-		const { answers, closed } = await exchange(server.port, lanes[name], '/declared-stream?chunks=3&declare=2&te=1');
+		const { answers, closed } = await laneExchange(name, '/declared-stream?chunks=3&declare=2&te=1');
 		expect(closed).toBe(false);
 		expect(answers).toHaveLength(1);
 		expect(answers[0].head).toMatch(/\r\ntransfer-encoding: chunked/i);

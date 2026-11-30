@@ -1,5 +1,265 @@
 import { responseChunkBytes } from './response-body.js';
 import { readReady, releaseReadAllowance } from './response-read.js';
+import { monotonicNow } from '../runtime.js';
+
+// The list members the sharing decision reads, one bit each. Any other
+// member reads as OTHER.
+const PUBLIC = 1;
+const S_MAXAGE = 2;
+const PRIVATE = 4;
+const NO_STORE = 8;
+const NO_CACHE = 16;
+const ACCEPT = 32;
+const ACCEPT_ENCODING = 64;
+const OTHER = 128;
+const MEMBERS = ['public', 's-maxage', 'private', 'no-store', 'no-cache', 'accept', 'accept-encoding'];
+const MEMBER_FLAGS = [PUBLIC, S_MAXAGE, PRIVATE, NO_STORE, NO_CACHE, ACCEPT, ACCEPT_ENCODING];
+
+/**
+ * The flag of the list member `value[start, end)`, compared without regard
+ * to the case of its letters.
+ *
+ * @param {string} value
+ * @param {number} start
+ * @param {number} end
+ */
+function memberFlag(value, start, end) {
+	const length = end - start;
+	for (let m = 0; m < MEMBERS.length; m++) {
+		const name = MEMBERS[m];
+		if (name.length !== length) continue;
+		let i = 0;
+		for (; i < length; i++) {
+			const c = value.charCodeAt(start + i);
+			const l = name.charCodeAt(i);
+			if (c !== l && !(l >= 97 && l <= 122 && c === l - 32)) break;
+		}
+		if (i === length) return MEMBER_FLAGS[m];
+	}
+	return OTHER;
+}
+
+/**
+ * The flags of the members of a comma-separated header list (Cache-Control,
+ * Pragma, Vary), without allocating. A member's argument is skipped, a quoted
+ * one whole, so a comma inside it (`private="set-cookie, x-user"`) never
+ * starts a member of its own.
+ *
+ * @param {string} value
+ * @returns {number}
+ */
+function listFlags(value) {
+	let flags = 0;
+	const n = value.length;
+	let i = 0;
+	while (i < n) {
+		let c = value.charCodeAt(i);
+		while (i < n && (c === 32 || c === 9)) c = value.charCodeAt(++i);
+		const start = i;
+		while (i < n && c !== 44 && c !== 61) c = value.charCodeAt(++i);
+		let end = i;
+		while (end > start) {
+			const t = value.charCodeAt(end - 1);
+			if (t !== 32 && t !== 9) break;
+			end--;
+		}
+		if (end > start) flags |= memberFlag(value, start, end);
+		if (c === 61) {
+			c = value.charCodeAt(++i);
+			while (i < n && (c === 32 || c === 9)) c = value.charCodeAt(++i);
+			if (c === 34) {
+				for (c = value.charCodeAt(++i); i < n && c !== 34; c = value.charCodeAt(++i)) {
+					if (c === 92) i++;
+				}
+			}
+			while (i < n && c !== 44) c = value.charCodeAt(++i);
+		}
+		i++;
+	}
+	return flags;
+}
+
+/**
+ * Whether a request may take part in sharing one render with concurrent
+ * requests for the same key, as the render's leader or as a waiter.
+ *
+ * Credentials (`Cookie`, `Authorization`) are checked by the caller, which
+ * needs that answer for compression as well. Beyond them a request renders on
+ * its own when it presents `Proxy-Authorization`; when it asks for an answer
+ * no cache has held (`Cache-Control: no-cache` / `no-store`, `Pragma:
+ * no-cache`); when its answer depends on what the client already holds (a
+ * range or a precondition); when it is a SvelteKit remote-function call,
+ * whose answer depends on the page named in `x-sveltekit-pathname` and
+ * `x-sveltekit-search`; or when it carries `x-sveltekit-error`, which makes
+ * SvelteKit answer an error with its static fallback page.
+ *
+ * @param {Record<string, string>} headers - request headers, lowercase names
+ * @returns {boolean}
+ */
+export function requestMayShare(headers) {
+	if (
+		headers['proxy-authorization'] !== undefined ||
+		headers.range !== undefined ||
+		headers['if-none-match'] !== undefined ||
+		headers['if-modified-since'] !== undefined ||
+		headers['if-range'] !== undefined ||
+		headers['if-match'] !== undefined ||
+		headers['if-unmodified-since'] !== undefined ||
+		headers['x-sveltekit-pathname'] !== undefined ||
+		headers['x-sveltekit-search'] !== undefined ||
+		headers['x-sveltekit-error'] !== undefined
+	) return false;
+	const cacheControl = headers['cache-control'];
+	if (cacheControl !== undefined && (listFlags(cacheControl) & (NO_CACHE | NO_STORE)) !== 0) return false;
+	const pragma = headers.pragma;
+	return pragma === undefined || (listFlags(pragma) & NO_CACHE) === 0;
+}
+
+/**
+ * Whether a response may be handed to the other requests that waited for its
+ * render. Absence of credentials on a request says nothing about whether its
+ * answer is public: authorization can ride on any header, on the client
+ * address, or on server state. So sharing needs the response to say, in the
+ * language shared caches already obey, that any client may have it:
+ * `Cache-Control` carrying `public` or `s-maxage`, and none of `private`,
+ * `no-store` or `no-cache`. A response is never shared when it has no body, is
+ * a partial answer (206), sets a cookie, carries a `Content-Encoding` the
+ * application chose for its own request, or varies on a request header other
+ * than `Accept-Encoding` or `Accept` (the adapter encodes each waiter's copy
+ * itself, and a waiter joins only a render for the Accept it sent).
+ *
+ * @param {Response} response
+ * @returns {boolean}
+ */
+export function responseMayBeShared(response) {
+	if (response.status === 206 || !response.body) return false;
+	const headers = response.headers;
+	const cacheControl = headers.get('cache-control');
+	if (cacheControl === null) return false;
+	const directives = listFlags(cacheControl);
+	if ((directives & (PUBLIC | S_MAXAGE)) === 0 || (directives & (PRIVATE | NO_STORE | NO_CACHE)) !== 0) return false;
+	if (headers.has('set-cookie') || headers.has('content-encoding')) return false;
+	const vary = headers.get('vary');
+	return vary === null || (listFlags(vary) & ~(ACCEPT | ACCEPT_ENCODING)) === 0;
+}
+
+/**
+ * @typedef {{ accepts: (string | undefined)[], until: number[], used: number[] }} PublicEntry
+ */
+
+/**
+ * The keys whose recent complete renders answered publicly, each with the
+ * Accept values those renders were for, every one held for `ttl` ms after
+ * its latest public answer. Only a request for one of them, with one of
+ * those Accept values, leads a render others may wait for: a key no render
+ * has answered publicly lately makes nobody wait, so a route that does not
+ * answer publicly, or whose body streams or runs past the cap, holds no
+ * request back for an answer it could not use.
+ *
+ * An Accept value leaves its key when a render for it answers otherwise or
+ * its time runs out. A render for one Accept leaves the values of the others
+ * alone, so browsers that send different Accept headers for one page each
+ * keep sharing, and the next public answer puts a value back, so a request
+ * keeps others from sharing for one render at most. Past `accepts` values a
+ * key drops the one used least recently, and past `keys` keys the map drops
+ * the key used least recently, where a public answer and a request that
+ * leads on it both count as use: values and keys that requests keep leading
+ * on outlast a stream of new ones. A key longer than `keyLength`, or an
+ * Accept longer than `acceptLength`, is never held, which bounds the memory
+ * the map holds whatever requests arrive.
+ */
+export class PublicKeys {
+	/**
+	 * @param {{ keys: number, accepts: number, ttl: number, keyLength: number, acceptLength: number, now?: () => number }} options
+	 *   keys and accepts: held at most, per map and per key; ttl in ms; the
+	 *   lengths in UTF-16 code units; now: a monotonic clock in ms
+	 */
+	constructor({ keys, accepts, ttl, keyLength, acceptLength, now = monotonicNow }) {
+		this.keys = keys;
+		this.accepts = accepts;
+		this.ttl = ttl;
+		this.keyLength = keyLength;
+		this.acceptLength = acceptLength;
+		this.now = now;
+		/**
+		 * Per key, its Accept values with their deadlines and last use; a
+		 * key's place in the map is its last use, least recent first.
+		 * @type {Map<string, PublicEntry>}
+		 */
+		this.entries = new Map();
+	}
+
+	/**
+	 * Whether a request for `key` with `accept` may lead a render others
+	 * wait for. A yes counts as use of the value and its key.
+	 *
+	 * @param {string} key
+	 * @param {string | undefined} accept
+	 */
+	has(key, accept) {
+		const entry = this.entries.get(key);
+		if (entry === undefined) return false;
+		const i = entry.accepts.indexOf(accept);
+		if (i === -1) return false;
+		const now = this.now();
+		if (now >= entry.until[i]) {
+			this.drop(key, entry, i);
+			return false;
+		}
+		entry.used[i] = now;
+		this.entries.delete(key);
+		this.entries.set(key, entry);
+		return true;
+	}
+
+	/**
+	 * @param {string} key
+	 * @param {string | undefined} accept
+	 * @param {boolean} answeredPublicly - a complete body under a public response
+	 */
+	note(key, accept, answeredPublicly) {
+		let entry = this.entries.get(key);
+		const i = entry === undefined ? -1 : entry.accepts.indexOf(accept);
+		if (!answeredPublicly) {
+			if (entry !== undefined && i !== -1) this.drop(key, entry, i);
+			return;
+		}
+		if (key.length > this.keyLength || (accept !== undefined && accept.length > this.acceptLength)) return;
+		const now = this.now();
+		if (entry === undefined) {
+			if (this.entries.size >= this.keys) {
+				this.entries.delete(/** @type {string} */ (this.entries.keys().next().value));
+			}
+			entry = { accepts: [accept], until: [now + this.ttl], used: [now] };
+		} else {
+			this.entries.delete(key);
+			let at = i;
+			if (at === -1 && entry.accepts.length < this.accepts) at = entry.accepts.length;
+			else if (at === -1) {
+				at = 0;
+				for (let j = 1; j < entry.used.length; j++) if (entry.used[j] < entry.used[at]) at = j;
+			}
+			entry.accepts[at] = accept;
+			entry.until[at] = now + this.ttl;
+			entry.used[at] = now;
+		}
+		this.entries.set(key, entry);
+	}
+
+	/**
+	 * @param {string} key
+	 * @param {PublicEntry} entry
+	 * @param {number} i
+	 */
+	drop(key, entry, i) {
+		entry.accepts.splice(i, 1);
+		entry.until.splice(i, 1);
+		entry.used.splice(i, 1);
+		if (entry.accepts.length === 0) this.entries.delete(key);
+	}
+
+	get size() { return this.entries.size; }
+}
 
 /**
  * Whether an SSR response may be buffered whole for cross-waiter dedup.

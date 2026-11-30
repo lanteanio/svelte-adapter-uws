@@ -66,7 +66,7 @@ uWS.App().any('/*', (res, req) => {
 			}
 		}
 	})();
-}).listen('0.0.0.0', PORT, (sock) => {
+}).listen('127.0.0.1', PORT, (sock) => {
 	if (sock) console.log(`[ssr-nodedup] listening on :${PORT}`);
 	else { console.error('failed'); process.exit(1); }
 });

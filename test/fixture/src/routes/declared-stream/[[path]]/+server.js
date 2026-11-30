@@ -5,7 +5,7 @@
 // worth, so a declaration above or below `chunks` gives a body that ends short
 // of its length or runs past it; `?length=N` declares N bytes. `?ready=1` enqueues every chunk at once, so
 // the body is in hand before the head is written (one chunk, or several the
-// anonymous lane buffers whole). `?te=1` adds a Transfer-Encoding beside the
+// leader of a public target buffers whole). `?public=1` marks it public. `?te=1` adds a Transfer-Encoding beside the
 // length. `?detach=1` transfers each chunk's buffer away 100 ms after it was
 // enqueued, the way a producer that recycles buffers would. Any path under
 // /declared-stream serves the same body, so a case can use a route path of its
@@ -22,6 +22,7 @@ export function GET({ url }) {
 	};
 	const headers = { 'content-type': 'application/octet-stream', 'content-length': String(declared) };
 	if (url.searchParams.has('te')) headers['transfer-encoding'] = 'chunked';
+	if (url.searchParams.has('public')) headers['cache-control'] = 'public';
 	if (url.searchParams.has('ready')) {
 		return new Response(new ReadableStream({
 			start(controller) {

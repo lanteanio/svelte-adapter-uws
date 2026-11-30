@@ -7,14 +7,13 @@ export function GET() {
 			controller.error(new Error('ssr pre-body probe fault'));
 		}
 	});
-	// Vary keeps the request-dedup leader from buffering this response, so the
-	// failure is met inside the write path's own pre-streaming read rather
-	// than in the dedup buffer - the site the error entry documents.
+	// An uncredentialed GET meets the failure in the read that holds its body
+	// back, a credentialed one in the write path's own first read; both are
+	// before any byte moved, so both are answered with the error response.
 	return new Response(body, {
 		headers: {
 			'content-type': 'text/plain',
-			'cache-control': 'no-store',
-			'vary': 'accept-language'
+			'cache-control': 'no-store'
 		}
 	});
 }

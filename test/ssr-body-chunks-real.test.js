@@ -3,11 +3,11 @@ import { gunzipSync } from 'node:zlib';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { hasUWS, startRealRuntime } from './helpers/real-runtime.js';
 
-function read(url, options = {}, onFirst) {
+function read(url, options = {}) {
 	return new Promise((resolve, reject) => {
 		const req = request(url, options, res => {
 			const chunks = [];
-			res.on('data', chunk => { if (!chunks.length) onFirst?.(); chunks.push(chunk); });
+			res.on('data', chunk => { chunks.push(chunk); });
 			res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks) }));
 			res.on('error', reject);
 		});
@@ -21,73 +21,165 @@ function read(url, options = {}, onFirst) {
 	beforeAll(async () => { server = await startRealRuntime({ variant: 'ssrbody' }); }, 400000);
 	afterAll(async () => { await server?.stop(); });
 	const bytes = [17, 34, 51, 68, 85, 102, 119, 136];
-	it.each(['204', '205', '304', '600', '200&statusText=bad%0D%0Avalue'])('refuses invalid shared response metadata: %s', async status => {
-		const response = await read(server.httpUrl + '/body-chunks?shape=invalid-metadata&status=' + status);
+	// A public target is shared once a render of it has answered publicly, so
+	// the request a case measures on the shared lane follows one that primes it.
+	const prime = (path) => read(server.httpUrl + path).catch(() => {});
+	// A public answer with metadata no Response can carry fails before it is
+	// noted, so its target is never shared and each request is refused alone;
+	// test/ssr-sharing-real.test.js covers a waiter of such a leader.
+	it.each(['204', '205', '304', '600', '200&statusText=bad%0D%0Avalue'])('refuses invalid metadata on a public answer: %s', async status => {
+		const path = '/body-chunks?shape=invalid-metadata&public=1&status=' + status;
+		await prime(path);
+		const response = await read(server.httpUrl + path);
 		expect(response.status).toBe(500);
 		expect(response.headers['x-invalid-metadata']).toBeUndefined();
 	});
-	for (const lane of ['anonymous', 'credentialed', 'post']) {
+	// A response rendered for one caller is written as it is, so only what the
+	// wire cannot carry is refused: a body after a status that ends the message.
+	for (const lane of ['anonymous', 'credentialed']) {
+		const headers = lane === 'credentialed' ? { cookie: 'session=test' } : {};
+		it.each(['204', '205', '304'])(lane + ' refuses a body on status %s and keeps the connection usable', async status => {
+			const agent = new Agent({ keepAlive: true, maxSockets: 1 });
+			try {
+				const response = await read(server.httpUrl + '/body-chunks?shape=invalid-metadata&status=' + status, { headers, agent });
+				expect(response.status).toBe(500);
+				expect(response.headers['x-invalid-metadata']).toBeUndefined();
+				const next = await read(server.httpUrl + '/body-chunks?shape=bytes', { headers, agent });
+				expect([...next.body]).toEqual(bytes);
+			} finally { agent.destroy(); }
+		});
+	}
+	// A HEAD writes no body, so its answer keeps the status it was given.
+	it.each(['204', '205', '304'])('HEAD answers status %s with its headers alone and keeps the connection usable', async status => {
+		const agent = new Agent({ keepAlive: true, maxSockets: 1 });
+		try {
+			const response = await read(server.httpUrl + '/body-chunks?shape=invalid-metadata&status=' + status, { method: 'HEAD', agent });
+			expect(response.status).toBe(Number(status));
+			expect(response.body.length).toBe(0);
+			const next = await read(server.httpUrl + '/body-chunks?shape=bytes', { agent });
+			expect([...next.body]).toEqual(bytes);
+		} finally { agent.destroy(); }
+	});
+	for (const lane of ['anonymous', 'shared', 'credentialed', 'post']) {
 		const options = lane === 'post' ? { method: 'POST' } : lane === 'credentialed' ? { headers: { cookie: 'session=test' } } : {};
+		// The shared lane is a primed public target, so for a shape whose
+		// answer completes its request leads a render that is buffered for
+		// waiters before it is written; a shape that fails never marks its
+		// target, and its request is read the same way without leading.
+		const shared = lane === 'shared';
+		const target = (shape) => '/body-chunks?shape=' + shape + (shared ? '&public=1' : '');
+		const ready = (shape) => (shared ? prime(target(shape)) : Promise.resolve());
 		// The declared length frames the body on every lane, the one the dedup
 		// leader buffers whole included, and a body that runs past it is cut
 		// before it completes.
 		it(`${lane} truncates a body that runs past an inaccurate declared length`, async () => {
-			await expect(read(server.httpUrl + '/body-chunks?shape=declared-prefix', options)).rejects.toThrow();
+			await ready('declared-prefix');
+			await expect(read(server.httpUrl + target('declared-prefix'), options)).rejects.toThrow();
 		});
 		it.each([
 			['bytes', bytes], ['buffer', bytes], ['views', [34, 51, 68, 85, 102, 119, 136]],
 			['string', [...Buffer.from('Grüße '.repeat(400))]]
 		])(`${lane} preserves %s chunks`, async (shape, expected) => {
-			const response = await read(server.httpUrl + '/body-chunks?shape=' + shape, options);
+			await ready(shape);
+			const response = await read(server.httpUrl + target(shape), options);
 			expect(response.status).toBe(200);
-			expect([...response.body]).toEqual(expected);
+			expect(response.body.length).toBe(expected.length);
+			expect(response.body.equals(Buffer.from(expected)), 'the bytes, one for one').toBe(true);
 		});
 		it.each(['number', 'object'])(`${lane} rejects a %s chunk and cancels its producer`, async shape => {
+			await ready(shape);
 			const before = await (await fetch(server.httpUrl + '/body-chunks?shape=stats')).json();
-			const response = await read(server.httpUrl + '/body-chunks?shape=' + shape, options);
+			const response = await read(server.httpUrl + target(shape), options);
 			expect(response.status).toBe(500);
 			const after = await (await fetch(server.httpUrl + '/body-chunks?shape=stats')).json();
 			expect(after.cancelled).toBe(before.cancelled + 1);
 		});
 		it.each(['number-only', 'null-only'])(`${lane} answers a complete 500 when the only chunk (%s) is refused`, async shape => {
+			await ready(shape);
 			const agent = new Agent({ keepAlive: true, maxSockets: 1 });
 			try {
-				const response = await read(server.httpUrl + '/body-chunks?shape=' + shape, { ...options, agent });
+				const response = await read(server.httpUrl + target(shape), { ...options, agent });
 				expect(response.status).toBe(500);
 				expect(response.body.length).toBe(Number(response.headers['content-length']));
-				const next = await read(server.httpUrl + '/body-chunks?shape=bytes', { ...options, agent });
+				const next = await read(server.httpUrl + target('bytes'), { ...options, agent });
 				expect(next.status).toBe(200);
 				expect([...next.body]).toEqual(bytes);
 			} finally { agent.destroy(); }
 		});
 	}
-	it('shares exact offset-view bytes with concurrent anonymous waiters', async () => {
+	it('shares exact offset-view bytes of a public response with concurrent anonymous waiters', async () => {
+		const path = '/body-chunks?shape=views&defer=1&public=1';
+		await prime(path);
 		const before = await (await fetch(server.httpUrl + '/body-chunks?shape=stats')).json();
-		const responses = await Promise.all([read(server.httpUrl + '/body-chunks?shape=views&defer=1'), read(server.httpUrl + '/body-chunks?shape=views&defer=1')]);
+		const responses = await Promise.all([read(server.httpUrl + path), read(server.httpUrl + path)]);
 		for (const response of responses) expect([...response.body]).toEqual([34, 51, 68, 85, 102, 119, 136]);
 		const after = await (await fetch(server.httpUrl + '/body-chunks?shape=stats')).json();
 		expect(after.renders).toBe(before.renders + 1);
 	});
-	it.each(['GET', 'POST'])('compresses a single string chunk on %s like its UTF-8 byte equivalent', async method => {
-		const response = await read(server.httpUrl + '/body-chunks?shape=string', { method, headers: { 'accept-encoding': 'gzip' } });
+	it.each([['GET', ''], ['POST', ''], ['GET', '&public=1']])('compresses a single string chunk on %s%s like its UTF-8 byte equivalent', async (method, query) => {
+		const path = '/body-chunks?shape=string' + query;
+		if (query) await prime(path);
+		const response = await read(server.httpUrl + path, { method, headers: { 'accept-encoding': 'gzip' } });
 		expect(response.headers['content-encoding']).toBe('gzip');
 		expect(gunzipSync(response.body).toString()).toBe('Grüße '.repeat(400));
+	});
+	it('leaves a partial answer of several chunks uncompressed', async () => {
+		const response = await read(server.httpUrl + '/body-chunks?shape=pieces&partial=1', { headers: { 'accept-encoding': 'gzip', range: 'bytes=0-' } });
+		expect(response.status).toBe(206);
+		expect(response.headers['content-encoding']).toBeUndefined();
+		expect(response.body.toString()).toBe('Grüße '.repeat(400));
+	});
+	it('compresses the shared copy of each waiter as the leader compresses its own', async () => {
+		const path = '/body-chunks?shape=string&defer=1&public=1';
+		await prime(path);
+		const before = await (await fetch(server.httpUrl + '/body-chunks?shape=stats')).json();
+		const gzip = { headers: { 'accept-encoding': 'gzip' } };
+		const responses = await Promise.all([read(server.httpUrl + path, gzip), read(server.httpUrl + path, gzip)]);
+		for (const response of responses) {
+			expect(response.headers['content-encoding']).toBe('gzip');
+			expect(gunzipSync(response.body).toString()).toBe('Grüße '.repeat(400));
+		}
+		const after = await (await fetch(server.httpUrl + '/body-chunks?shape=stats')).json();
+		expect(after.renders).toBe(before.renders + 1);
 	});
 	it('retains credentialed compression protection for string chunks', async () => {
 		const response = await read(server.httpUrl + '/body-chunks?shape=string', { headers: { cookie: 'session=test', 'accept-encoding': 'gzip' } });
 		expect(response.headers['content-encoding']).toBeUndefined();
 		expect(response.body.toString()).toBe('Grüße '.repeat(400));
 	});
-	it('counts UTF-8 string bytes toward the sharing cap and streams the full body', async () => {
-		let observed;
-		const response = await read(server.httpUrl + '/body-chunks?shape=large', {}, () => {
-			observed = fetch(server.httpUrl + '/body-chunks?shape=stats').then(response => response.json());
-		});
-		const firstState = await observed;
-		expect(response.status).toBe(200);
-		expect(firstState.finished).toBe(false);
-		expect(response.body.equals(Buffer.from('ü'.repeat(8192 * 40)))).toBe(true);
-		const finalState = await (await fetch(server.httpUrl + '/body-chunks?shape=stats')).json();
-		expect(finalState.finished).toBe(true);
+	it.each([
+		['an answer that is not public', '', 'gzip', {}],
+		['an answer that is not public, without Accept-Encoding', '', undefined, {}],
+		['a hard reload, which may not share', '', 'gzip', { 'cache-control': 'no-cache', pragma: 'no-cache' }],
+		['a shared public answer', '&public=1', 'gzip', {}]
+	])('frames a ready body of several chunks by its length and compresses it as one: %s', async (_name, query, coding, extra) => {
+		// Every uncredentialed GET is read whole before it is written, whether
+		// it may share or not, so its framing never depends on sharing.
+		const path = '/body-chunks?shape=pieces' + query;
+		if (query) await prime(path);
+		const response = await read(server.httpUrl + path, { headers: { ...(coding ? { 'accept-encoding': coding } : {}), ...extra } });
+		expect(response.headers['transfer-encoding']).toBeUndefined();
+		expect(Number(response.headers['content-length'])).toBe(response.body.length);
+		expect(response.headers['content-encoding']).toBe(coding);
+		const body = coding ? gunzipSync(response.body) : response.body;
+		expect(body.toString()).toBe('Grüße '.repeat(400));
+	});
+	it('counts UTF-8 string bytes toward the sharing cap', async () => {
+		// 40 ready chunks of 8192 characters are 640 KiB as UTF-8 but 320 K
+		// characters: counted in bytes the body passes the 512 KiB cap, is
+		// never a complete public answer, and two concurrent requests render
+		// twice; counted in characters the first would be shared.
+		const path = '/body-chunks?shape=large&defer=1&public=1';
+		await prime(path);
+		const before = await (await fetch(server.httpUrl + '/body-chunks?shape=stats')).json();
+		const responses = await Promise.all([read(server.httpUrl + path), read(server.httpUrl + path)]);
+		const expected = Buffer.from('ü'.repeat(8192 * 40));
+		for (const response of responses) {
+			expect(response.status).toBe(200);
+			expect(response.body.length).toBe(expected.length);
+			expect(response.body.equals(expected), 'the full body, byte for byte').toBe(true);
+		}
+		const after = await (await fetch(server.httpUrl + '/body-chunks?shape=stats')).json();
+		expect(after.renders).toBe(before.renders + 2);
 	});
 });
