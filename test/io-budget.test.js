@@ -2479,7 +2479,8 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// Game fanout chooses its existing JSON envelope when compact encoding exceeds its budget.
 	// Platform reaches verified forwarding hops, game fallback, and the upgrade-data filter.
 	// Platform and ingress share the bounded bind-target checks and the reason-aware pressure counters.
-	platform: '3f847c5eaf5952978c37cd9d57f214b96095f02592488a87349d71287327be38',
+	// Relay frame size admission now precedes ordinal allocation and the ring/postMessage split.
+	platform: '33015efc1df7cab4e70e662cbec0eebb07ecf65dfe25a8bf6f65ae2d1dbe3b5d',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,
