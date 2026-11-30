@@ -60,9 +60,17 @@ function detachFromHeader(value) {
  */
 function normalizeIp(ip) {
 	let host = String(ip || '').trim().toLowerCase();
-	if (host.startsWith('[') && host.endsWith(']')) host = host.slice(1, -1);
+	if (host.startsWith('[') && host.endsWith(']')) {
+		host = host.slice(1, -1);
+		if (!host.includes(':')) return '';
+	}
 	const pct = host.indexOf('%');
-	if (pct !== -1) host = host.slice(0, pct);
+	if (pct !== -1) {
+		const zone = host.slice(pct + 1);
+		host = host.slice(0, pct);
+		const v6 = v6ToBigInt(host);
+		if (v6 === null || (v6 >> 32n) === MAPPED_PREFIX || !/^[0-9a-z_.~-]+$/.test(zone)) return '';
+	}
 	return host;
 }
 
@@ -110,7 +118,7 @@ function v6ToBigInt(host) {
 	const left = parts[0] ? parts[0].split(':') : [];
 	const right = parts.length === 2 && parts[1] ? parts[1].split(':') : [];
 	const missing = 8 - left.length - right.length;
-	if (parts.length === 2 ? missing < 0 : missing !== 0) return null;
+	if (parts.length === 2 ? missing <= 0 : missing !== 0) return null;
 	const groups = [...left, ...Array(parts.length === 2 ? missing : 0).fill('0'), ...right];
 	if (groups.length !== 8) return null;
 	if (tailGroups.length) {

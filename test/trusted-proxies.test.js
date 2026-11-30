@@ -75,6 +75,17 @@ describe('createTrustedProxyMatcher', () => {
 		const m = createTrustedProxyMatcher('fe80::/10');
 		expect(m.match('fe80::1%eth0')).toBe(true);
 		expect(m.match('[fe80::1]')).toBe(true);
+		expect(m.match('[fe80::1%12]')).toBe(true);
+		for (const ip of ['fe80::1%', 'fe80::1%eth0%2', 'fe80:0:0:0::0:0:0:1']) expect(m.match(ip)).toBe(false);
+	});
+
+	it.each(['192.0.2.3%eth0', '[192.0.2.3]', '::ffff:192.0.2.3%eth0'])('keeps IPv6 scope and bracket syntax out of IPv4 rules (%s)', ip => {
+		expect(() => createTrustedProxyMatcher(ip)).toThrow(/not a valid IP/);
+		expect(createTrustedProxyMatcher('192.0.2.0/24').match(ip)).toBe(false);
+		const resolve = createClientIpResolver({
+			addressHeader: 'x-forwarded-for', xffDepth: 2, matcher: createTrustedProxyMatcher('127.0.0.1,192.0.2.0/24')
+		});
+		expect(resolve('127.0.0.1', { 'x-forwarded-for': '203.0.113.1, ' + ip })).toBe(ip);
 	});
 
 	it('accepts a comma-separated mixed list', () => {
