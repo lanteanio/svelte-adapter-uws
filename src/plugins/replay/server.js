@@ -240,7 +240,8 @@ export function createReplay(options = {}) {
 	 * the topic: by the caller's own seq (true) or by this counter (false).
 	 * `floor` is the highest seq the buffer cannot vouch for: on a
 	 * caller-numbered topic, the seq before the generation's first message,
-	 * raised to every seq the ring overwrites.
+	 * raised to every seq the ring overwrites. A counter-numbered topic keeps
+	 * it at 0 and never reads it.
 	 * @type {Map<string, TopicState>}
 	 */
 	const topics = new Map();
@@ -526,9 +527,11 @@ export function createReplay(options = {}) {
 			}
 			// Push into the ring. start + len stays below twice the size, so one
 			// subtraction replaces the division a modulo would cost on every
-			// publish. Overwriting the oldest message raises the floor to its
-			// seq: seqs only grow within a generation, and a cursor below it can
-			// no longer be continued from this buffer.
+			// publish. On a caller-numbered topic, overwriting the oldest message
+			// raises the floor to its seq: seqs only grow within a generation,
+			// and a cursor below it can no longer be continued from this buffer.
+			// A counter-numbered topic keeps no floor, and does not read the
+			// overwritten message, whose memory is usually cold by then.
 			const prevSeq = state.seq, prevFloor = state.floor, prevStart = state.start, prevLen = state.len;
 			let slot = prevStart + prevLen;
 			if (slot >= maxSize) slot -= maxSize;
@@ -539,7 +542,7 @@ export function createReplay(options = {}) {
 			if (prevLen < maxSize) {
 				state.len = prevLen + 1;
 			} else {
-				state.floor = overwritten.seq;
+				if (state.caller) state.floor = overwritten.seq;
 				state.start = prevStart + 1 === maxSize ? 0 : prevStart + 1;
 			}
 			state.buf[slot] = msg;
