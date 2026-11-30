@@ -127,11 +127,11 @@ describeUWS('shared binary fan-out via cohort topics', () => {
 
 		peer.ws.send(JSON.stringify({ type: 'unsubscribe', topic: TOPIC }));
 		await subscribe('barrier', 3);
-		// This closed input domain has only one more name than the registry.
-		// Each admission must preserve the bound before issuing the next one.
+		// Assert each fixture-only admission before issuing the next one.
 		for (let i = 0; i < 50_000; i++) {
-			publish('idle:' + (i % (cap + 1)));
-			if (registry.size > cap) throw Error('shared topic registry exceeded its capacity');
+			const topic = 'idle-generation:' + i;
+			publish(topic);
+			if (registry.size > cap || !registry.has(topic)) throw Error('shared topic admission failed its bound');
 		}
 		expect(registry.has(TOPIC)).toBe(false);
 		await subscribe(TOPIC, 4);
