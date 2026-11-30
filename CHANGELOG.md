@@ -61,6 +61,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- WebSocket upgrade and authenticate hooks now read the first value of a repeated cookie name, as SvelteKit routes do.
+
 - TypeScript callers can now call `cursors.detach(ws, topic)` to leave a cursor room. Calls that pass a platform as a third argument still compile.
 
 - When using `checkUrlResolved` before an outbound request, bind the transport to the checked addresses, preserve hostname verification, and validate every redirect.

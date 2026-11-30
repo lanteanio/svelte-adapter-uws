@@ -1,7 +1,7 @@
 import { isDate } from 'node:util/types';
 
 /**
- * Parse cookies from a Cookie header string.
+ * Parse cookies from a Cookie header string. As in SvelteKit, the first value for each name wins.
  *
  * Backed by `Object.create(null)` so the returned bag has no
  * `Object.prototype` chain. A request with a `__proto__=evil` cookie
@@ -20,14 +20,16 @@ export function parseCookies(cookieHeader) {
 	for (const pair of cookieHeader.split(';')) {
 		const eq = pair.indexOf('=');
 		if (eq !== -1) {
+			const name = pair.substring(0, eq).trim();
+			if (Object.hasOwn(cookies, name)) continue;
 			const value = pair.substring(eq + 1).trim();
 			// Strip RFC 6265 optional quotes
 			const unquoted = value.length >= 2 && value[0] === '"' && value[value.length - 1] === '"'
 				? value.slice(1, -1) : value;
 			try {
-				cookies[pair.substring(0, eq).trim()] = decodeURIComponent(unquoted);
+				cookies[name] = decodeURIComponent(unquoted);
 			} catch {
-				cookies[pair.substring(0, eq).trim()] = unquoted;
+				cookies[name] = unquoted;
 			}
 		}
 	}

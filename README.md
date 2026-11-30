@@ -1154,7 +1154,7 @@ The `ws` object in `open`, `message`, `close`, and `drain` is a [uWebSockets.js 
 
 ## Authentication
 
-WebSocket authentication uses the exact same cookies as your SvelteKit app. When the browser opens a WebSocket connection, it sends all cookies for the domain - including session cookies set by SvelteKit's `cookies.set()`. No tokens, no query parameters, no extra client-side code.
+WebSocket authentication uses the exact same cookies as your SvelteKit app. When the browser opens a WebSocket connection, it sends all cookies for the domain - including session cookies set by SvelteKit's `cookies.set()`. No tokens, no query parameters, no extra client-side code. When a name occurs twice, both paths read its first value. Use a `__Host-` prefixed session cookie with `Secure`, `Path=/` and no `Domain` attribute to prevent sibling subdomains from setting that session cookie.
 
 Here's the full flow from login to authenticated WebSocket:
 

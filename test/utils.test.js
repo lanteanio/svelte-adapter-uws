@@ -144,6 +144,10 @@ describe('parseCookies', () => {
 		expect(parseCookies('a=1; b=hello')).toEqual({ a: '1', b: 'hello' });
 	});
 
+	it('keeps the first value for each repeated name, including an empty value', () => {
+		expect(parseCookies('a=1; a=2; blank=; blank=later')).toEqual({ a: '1', blank: '' });
+	});
+
 	it('handles URL-encoded values', () => {
 		expect(parseCookies('name=hello%20world')).toEqual({ name: 'hello world' });
 	});
