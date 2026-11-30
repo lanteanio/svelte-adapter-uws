@@ -84,6 +84,8 @@ command; if you change them, the changed command is the profile identity.
 | Publish-batched fan-out shapes | `node bench/27-publish-batched-ab.mjs` | native | Delivered messages/s for large-same, medium-over, and small-disjoint; local testing surface and synthetic subscribers. |
 | Per-key throttle fairness | `node bench/28-throttle-per-key-ab.mjs` | JS | Fast/slow-user delivery percentages; deterministic algorithm model, not scheduler or network timing. |
 | Cursor coalescing | `node bench/29-cursor-coalesce-ab.mjs` | JS | ns/update plus publish/byte reductions; timing is local, counts are the stronger evidence. |
+| Cursor position processing and roster renewal | `node bench/micro-cursor-roster.mjs <base-commit>` | JS | Compares the working tree with the specified Git baseline on the same cores. A second baseline run measures timing variance. |
+| SSR response bytes retained by slow waiters | `node --expose-gc bench/ssr-waiter-memory.mjs` | native | Measures ArrayBuffer memory while the built fixture holds writes for one leader and 64 waiters, then checks the response bytes. |
 | Cursor viewport culling | `node bench/30-cursor-viewport-cull-ab.mjs` | JS | entry/byte reductions, scan/index crossover, lazy-gate frames; seeded synthetic board. |
 | Non-advertising publish path | `node bench/31-gateless-publish-ab.mjs` | native | median/stddev publishes/s for all built-in shapes; compare against a matched baseline build. |
 | Cursor renderer | `node bench/33-cursor-render-browser.mjs` | browser | Canvas/WebGL ms/frame and 1K-cursor bars; headless software/GPU selection is not headed production GPU behavior. Use `--headed` as a separately recorded profile. |
