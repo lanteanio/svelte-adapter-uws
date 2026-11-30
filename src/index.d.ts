@@ -1098,8 +1098,10 @@ export interface WebSocketOptions {
 	 * - `'auto'`: the adapter escalates under sustained pressure and relaxes on
 	 *   recovery (escalate fast, relax slow). `normal -> elevated` on sustained
 	 *   `pressure.active`; `elevated -> siege` when over-capacity upgrade
-	 *   rejects run at twice the gate's admit rate; downward needs a longer
-	 *   quiet dwell.
+	 *   rejects run at twice the gate's admit rate. Siege steps down after ten
+	 *   consecutive samples with no base pressure and a rolling admission
+	 *   rejection rate below that threshold. Refusals solely due to siege
+	 *   contribute only to the refusal metric.
 	 * - `'elevated'` / `'siege'`: pin a level for incident response or testing.
 	 *
 	 * At `'elevated'` every refusal widens its `Retry-After` jitter. At

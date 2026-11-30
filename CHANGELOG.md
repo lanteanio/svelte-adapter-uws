@@ -94,6 +94,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Automatic protection returns from siege to elevated after ten recovered pressure samples even while clients honor `Retry-After`. Siege refusals remain visible under their own metric reason.
+
 - IPv4 proxy entries and IPv4-mapped CIDRs now match IPv4 peers on dual-stack uWS listeners. A nonempty `TRUSTED_PROXIES` setting made of commas or whitespace, or a CIDR prefix without decimal digits, reports a startup error. SSR and the upgrade path use the same bounded forwarding-header parser and return the effective transport address for a short chain.
 
 - Smooth authority drains continue past a failed entity. `SmoothDrainError` identifies each failed command and carries all committed output. Use `validateCommand` to reject malformed client commands before enqueue.

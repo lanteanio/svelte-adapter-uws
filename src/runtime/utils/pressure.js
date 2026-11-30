@@ -88,6 +88,18 @@ export function applyCapacityReason(reason, protection) {
 }
 
 /**
+ * Count a refusal at the gate that made the decision. Siege sheds before
+ * checking any gate, so its refusals contribute only to the reason metric.
+ * @param {{ recordCapacityReject(): void } | null} posture
+ * @param {{ inc(labels: { reason: string }): void } | null | undefined} metric
+ * @param {'siege' | 'over_capacity' | 'cursor_lane' | 'connection_capacity' | 'deferred_overflow'} reason
+ */
+export function recordAdmissionRefusal(posture, metric, reason) {
+	if (reason !== 'siege') posture?.recordCapacityReject();
+	metric?.inc({ reason });
+}
+
+/**
  * Graduated protection posture over the 1 Hz pressure signal. Three working
  * levels (`normal | elevated | siege`); an explicit `pin` freezes the level for
  * incident response or testing, otherwise the level resolves from the live
@@ -224,11 +236,12 @@ export function createPosture(cfg) {
 			// twice the admit rate per sample. The longer siege dwell - not a
 			// rolling decay tail - is what keeps a single momentary spike from
 			// climbing to siege.
-			const overCapacity = freshRejects >= siegeRejectRate();
-			// Relaxation tracks FRESH activity: once new pressure and new
-			// over-capacity rejects both stop, the quiet dwell begins counting
-			// immediately rather than waiting out the reject-rate decay tail.
-			const calm = !active && freshRejects === 0;
+			const siegeThreshold = siegeRejectRate();
+			const overCapacity = freshRejects >= siegeThreshold;
+			// While siege is shedding upgrades, wait for the real gate's rolling
+			// rate to fall below its entry threshold and base pressure to clear.
+			// Elevated still needs a quiet window before returning to normal.
+			const calm = !active && (level === 'siege' ? rejectedPerSecond < siegeThreshold : freshRejects === 0);
 
 			activeRun = active ? activeRun + 1 : 0;
 			overCapRun = overCapacity ? overCapRun + 1 : 0;

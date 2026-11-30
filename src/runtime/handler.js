@@ -21,7 +21,7 @@ import { emitOperationalEvent, formatDiagnostic, diagnosticError } from './diagn
 import { privateValueMetadata } from './utils/observability-privacy.js';
 import { probeOsPressureSources, emitPressureMetricTelemetry } from './utils/os-pressure.js';
 import { parseCookies, createCookies } from './cookies.js';
-import { mimeLookup, parse_as_bytes, parse_origin, writeChunkWithBackpressure, drainCoalesced, computePressureReason, computeTopPublishers, nextTopicSeq, createHlc, processEpoch, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, esc, isValidWireTopic, createScopedTopic, isOriginAllowed, isAuthOriginAccepted, describeUnsafeSameOriginConfig, addressScope, createUpgradeAdmission, negotiateRejection, buildAccessibleCapacityRefusalPage, isCursorLaneUpgrade, resolveWaitingRoom, createWaitingRoomRequest, sendWaitingRoomPage, jitterRetryAfter, REFUSAL_RETRY_AFTER_SECONDS, createPollCounter, containMetricInstrument, mirrorRegistry, readFdLimits, countOpenFds, applyCapacityReason, createPosture, resolveRequestId, assert, fatal, readAssertionCounts, wireAssertionMetrics, beginPendingSubscribe, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, releaseDerivedSubscriptions, pendingSubscribeTotal, setSubscriptionAccountingHook, addLogicalSubscription, removeLogicalSubscription, accountClosedLogicalSubscriptions, isSettledSubscriptionRegistry, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_COALESCED, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_STATS, WS_PLATFORM, CARRY_REQUEST_ID, CARRY_TRACE_CONTEXT, WS_CONNECTION_PERMIT, WS_CAPS, WS_TOPIC_IDS, WS_WIRE_STATE, WS_LEASE, WS_SHARED_COHORTS, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, TOPIC_SEQS_WARN_THRESHOLD, PUBLISH_WARN_DEDUP_MAX } from './utils.js';
+import { mimeLookup, parse_as_bytes, parse_origin, writeChunkWithBackpressure, drainCoalesced, computePressureReason, computeTopPublishers, nextTopicSeq, createHlc, processEpoch, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, esc, isValidWireTopic, createScopedTopic, isOriginAllowed, isAuthOriginAccepted, describeUnsafeSameOriginConfig, addressScope, createUpgradeAdmission, negotiateRejection, buildAccessibleCapacityRefusalPage, isCursorLaneUpgrade, resolveWaitingRoom, createWaitingRoomRequest, sendWaitingRoomPage, jitterRetryAfter, REFUSAL_RETRY_AFTER_SECONDS, createPollCounter, containMetricInstrument, mirrorRegistry, readFdLimits, countOpenFds, applyCapacityReason, createPosture, recordAdmissionRefusal, resolveRequestId, assert, fatal, readAssertionCounts, wireAssertionMetrics, beginPendingSubscribe, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, releaseDerivedSubscriptions, pendingSubscribeTotal, setSubscriptionAccountingHook, addLogicalSubscription, removeLogicalSubscription, accountClosedLogicalSubscriptions, isSettledSubscriptionRegistry, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_COALESCED, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_STATS, WS_PLATFORM, CARRY_REQUEST_ID, CARRY_TRACE_CONTEXT, WS_CONNECTION_PERMIT, WS_CAPS, WS_TOPIC_IDS, WS_WIRE_STATE, WS_LEASE, WS_SHARED_COHORTS, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, TOPIC_SEQS_WARN_THRESHOLD, PUBLISH_WARN_DEDUP_MAX } from './utils.js';
 import { buildBinaryFrame, allocWireId, wireIdAnnounce, createCapCounts, createLeaseState, leasePressureValue, leaseGrantSize, leaseReportedSaturation, samplePressureValue, leaseGrantFrame, controlFrameTooLargeFrame, DEFAULT_GRANT } from './wire.js';
 import { dispatchIngressFrame, bindIngress, ingressOkFrame, ingressBoundFrame, WIRE_INGRESS_CAP } from './handler/ingress.js';
 import { registerGameIngress, gameLaneClusterSafe, gameDenial } from './handler/game-ingress.js';
@@ -1921,12 +1921,10 @@ if (WS_ENABLED) {
 
 			// Siege refuses every NEW upgrade at static-serve cost, even
 			// while the gate has free slots - no slot is acquired, so an
-			// existing connection is never touched. Counted as an
-			// over-capacity reject so an auto posture stays escalated.
+			// existing connection is never touched.
 			if (postureLevel() === 'siege') {
 				if (refusedForFraming(res, req)) return;
-				if (counters.activePosture !== null) counters.activePosture.recordCapacityReject();
-				mUpgradeRejected?.inc({ reason: 'siege' });
+				recordAdmissionRefusal(counters.activePosture, mUpgradeRejected, 'siege');
 				traceUpgradeRejection(req, undefined, 'siege');
 				if (wsDebug) debugUpgradeRefused(debugRequestId(req), debugPeerScope(res), 503, 'siege');
 				serveUpgradeRefusal();
@@ -1945,8 +1943,7 @@ if (WS_ENABLED) {
 				if (refusedForFraming(res, req)) return;
 				// Count the over-capacity reject (and only this one) so the
 				// posture's rolling reject rate reflects true gate pressure.
-				if (counters.activePosture !== null) counters.activePosture.recordCapacityReject();
-				mUpgradeRejected?.inc({ reason: isCursor ? 'cursor_lane' : 'over_capacity' });
+				recordAdmissionRefusal(counters.activePosture, mUpgradeRejected, isCursor ? 'cursor_lane' : 'over_capacity');
 				traceUpgradeRejection(req, undefined, isCursor ? 'cursor_lane' : 'over_capacity');
 				if (wsDebug) debugUpgradeRefused(debugRequestId(req), debugPeerScope(res), 503, isCursor ? 'cursor_lane' : 'over_capacity');
 				serveUpgradeRefusal();
@@ -1970,8 +1967,7 @@ if (WS_ENABLED) {
 				releaseConnectionPermit();
 			}
 			function rejectDeferredOverflow(headers, requestId, clientIp) {
-				if (counters.activePosture !== null) counters.activePosture.recordCapacityReject();
-				mUpgradeRejected?.inc({ reason: 'deferred_overflow' });
+				recordAdmissionRefusal(counters.activePosture, mUpgradeRejected, 'deferred_overflow');
 				mUpgradeDeferredRejected?.inc();
 				traceUpgradeRejection(null, headers, 'deferred_overflow');
 				if (wsDebug) debugUpgradeRefused(requestId, debugClientScope(clientIp), 503, 'deferred_overflow');
@@ -1984,8 +1980,7 @@ if (WS_ENABLED) {
 					releaseInFlight();
 					return;
 				}
-				if (counters.activePosture !== null) counters.activePosture.recordCapacityReject();
-				mUpgradeRejected?.inc({ reason: 'connection_capacity' });
+				recordAdmissionRefusal(counters.activePosture, mUpgradeRejected, 'connection_capacity');
 				traceUpgradeRejection(req, undefined, 'connection_capacity');
 				if (wsDebug) debugUpgradeRefused(debugRequestId(req), debugPeerScope(res), 503, 'connection_capacity');
 				releaseInFlight();

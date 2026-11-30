@@ -222,7 +222,7 @@ The three admission controls are independent: each works without the others and 
 **`protection`** (default: `'normal'`) - a graduated admission posture layered over `upgradeAdmission`. `'auto'` escalates under sustained pressure and relaxes on recovery, with hysteresis so it cannot flap (escalate fast, relax slow); `'normal'` / `'elevated'` / `'siege'` pin a level for incident response.
 
 - `elevated` widens the refusal `Retry-After` jitter (and tightens any loaded per-IP / capability-cookie extensions).
-- `siege` refuses every new upgrade (the waiting-room holding page or a `503`) and makes `/__admit-check` always poll-again. Existing connections are never touched at any level.
+- `siege` refuses every new upgrade (the waiting-room holding page or a `503`) and makes `/__admit-check` always poll-again. Existing connections are never touched at any level. In automatic mode, siege steps down to elevated after ten consecutive samples (normally about ten seconds) with no base pressure and the rolling admission-capacity rejection rate below the siege threshold. A retry refused solely by siege increments the `siege` refusal metric and allows the recovery dwell to continue.
 
 `platform.protection` reads the live level. While a posture is engaged, `platform.pressure.reason` can surface `CAPACITY` (precedence `MEMORY > CAPACITY > CPU_QUOTA > PSI > PUBLISH_RATE > SUBSCRIBERS`). Default `'normal'` is a true no-op - the reject path and pressure are byte-identical to before.
 
