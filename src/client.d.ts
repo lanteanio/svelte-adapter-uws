@@ -1,5 +1,5 @@
 import type { Readable } from 'svelte/store';
-import type { RevocationReason } from './connection.js';
+import type { REVOCATION_CLOSE_CODE, RevocationReason } from './connection.js';
 
 export interface ConnectOptions {
 	/**
@@ -331,7 +331,7 @@ export type ConnectionRevocationReason = RevocationReason;
  * the user over HTTP after the close.
  */
 export interface ConnectionRevocation {
-	code: 4403;
+	code: typeof REVOCATION_CLOSE_CODE;
 	reason: ConnectionRevocationReason | (string & {});
 }
 

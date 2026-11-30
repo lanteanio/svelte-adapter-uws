@@ -2202,7 +2202,10 @@ describe('revocation reason registry', () => {
 		expect(types).toContain('export type RevocationReason = (typeof REVOCATION_REASONS)[number];');
 		const clientTypes = readFileSync(new URL('../src/client.d.ts', import.meta.url), 'utf8');
 		expect(clientTypes).toContain('export type ConnectionRevocationReason = RevocationReason;');
-		expect(clientTypes).toContain("import type { RevocationReason } from './connection.js';");
+		expect(clientTypes).toContain("import type { REVOCATION_CLOSE_CODE, RevocationReason } from './connection.js';");
+		// The client's types read the contract from a declaration file that imports
+		// nothing, so a browser build never resolves the server's type graph.
+		expect(types).not.toMatch(/^\s*(import|export\s[^;]*\sfrom)\s/m);
 	});
 });
 

@@ -1,4 +1,25 @@
-import type { Attribution } from './index.js';
+// These declarations import nothing: the browser client's types read the
+// close contract from this file, and must not pull the server's type graph
+// (SvelteKit, uWebSockets.js) in with it.
+
+/**
+ * A connection's server-resolved attribution: who traffic on this connection
+ * is accounted to. Resolved exactly once per connection at open from the
+ * handler module's `attribution(user)` export, validated, frozen, and read
+ * back via `attribution(ws)`.
+ *
+ * Every present field is a string of `[a-zA-Z0-9_-]` with 1-64 characters -
+ * the same rule svelte-realtime applies to tenant ids, which also excludes
+ * the NUL byte every downstream key delimiter relies on.
+ */
+export interface Attribution {
+	/** The tenant (organization, workspace) this connection belongs to. */
+	readonly tenantId?: string;
+	/** The principal (user, service identity) inside that tenant. */
+	readonly principalId?: string;
+	/** An application-defined entitlement label (a billing or quota class). */
+	readonly entitlement?: string;
+}
 
 /** Minimal structural connection shape accepted by {@link connectionSessionId}. */
 export interface ConnectionSessionSource {

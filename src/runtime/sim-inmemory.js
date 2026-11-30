@@ -13,6 +13,9 @@ import { noteRevocationReason } from './utils/revocation-reason.js';
 const enc = new TextEncoder();
 const dec = new TextDecoder();
 
+/** The simulated client's own close, beside the application's `end()`. */
+const PEER_CLOSE = Symbol('sim.peer-close');
+
 // A conforming RFC 6455 handshake. The key is the RFC's own sample nonce: fixed,
 // so a run stays a function of its seed.
 const SIM_HANDSHAKE = Object.freeze({
@@ -134,15 +137,24 @@ export function createInMemoryApp(opts) {
 				// a way production refuses, and the same revocation-reason advisory.
 				const sent = closeFrameReason(code, reason);
 				noteRevocationReason(code, sent);
-				if (closed) return;
-				const text = sent === undefined ? '' : typeof sent === 'string' ? sent : dec.decode(sent);
-				// What uWS reports for a close frame it sent: the server's own close
-				// handler reads 0 when no code was given, and the peer reads 1005.
-				finishClose(code ?? 0, code ?? 1005, text);
+				closeWith(code, sent);
 			},
 			// uWS close(): no close frame, so both sides read 1006.
 			close() { if (!closed) finishClose(1006, 1006, ''); }
 		};
+		// A close the simulated client starts. The server application wrote
+		// nothing, so the advisory about what it closes with stays out of it.
+		Object.defineProperty(ws, PEER_CLOSE, {
+			value: (/** @type {unknown} */ code, /** @type {unknown} */ reason) => closeWith(code, closeFrameReason(code, reason))
+		});
+		/** @param {unknown} code @param {string | Uint8Array | undefined} sent */
+		function closeWith(code, sent) {
+			if (closed) return;
+			const text = sent === undefined ? '' : typeof sent === 'string' ? sent : dec.decode(sent);
+			// What uWS reports for a close frame it sent: the server's own close
+			// handler reads 0 when no code was given, and the peer reads 1005.
+			finishClose(/** @type {number} */ (code ?? 0), /** @type {number} */ (code ?? 1005), text);
+		}
 		/** @param {number} serverCode @param {number} peerCode @param {string} text */
 		function finishClose(serverCode, peerCode, text) {
 			closed = true;
@@ -287,7 +299,7 @@ export function createInMemoryApp(opts) {
 			},
 			/** Client-initiated close: fire the server close handler. */
 			close(code = 1000, reason = '') {
-				if (serverWs && openState === 'open') serverWs.end(code, reason);
+				if (serverWs && openState === 'open') serverWs[PEER_CLOSE](code, reason);
 				openState = 'closed';
 			},
 			get serverWs() { return serverWs; }

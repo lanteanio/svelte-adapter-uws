@@ -69,6 +69,41 @@ describe('the close contract values', () => {
 	});
 });
 
+describe('PROTOCOL.md section 3.7 states the same rule', () => {
+	// The WebSocket close codes by their registered names (RFC 6455 section
+	// 7.4.1 and the IANA registry). Section 3.7 names the held ones this way,
+	// because its frozen text gives a wire meaning only to codes a peer can
+	// send, and 1005 and 1006 are reported locally.
+	const NAMED = {
+		'normal closure': 1000, 'going away': 1001, 'protocol error': 1002, 'unsupported data': 1003,
+		'no status received': 1005, 'abnormal closure': 1006, 'invalid frame payload data': 1007,
+		'policy violation': 1008, 'message too big': 1009, 'mandatory extension': 1010, 'internal error': 1011,
+		'service restart': 1012, 'try again later': 1013, 'bad gateway': 1014, 'tls handshake': 1015
+	};
+
+	it('names exactly the held codes, and every code it says ends the state does', () => {
+		const protocol = readFileSync(path.join(root, 'PROTOCOL.md'), 'utf8').replace(/\r\n/g, '\n');
+		const section = protocol.slice(protocol.indexOf('### 3.7 '), protocol.indexOf('### 3.8 '));
+		const paragraph = section.split('\n\n').find((p) => p.startsWith('The reference server holds per-user state'));
+		expect(paragraph, 'the held-state paragraph of section 3.7').toBeTruthy();
+		const flat = paragraph.replace(/\s+/g, ' ');
+		const list = /the WebSocket close codes named (.+?), and never after the client's `4410`/.exec(flat);
+		expect(list, 'the list of held close codes').not.toBeNull();
+		const names = list[1].split(/, (?:and )?| and /);
+		const codes = names.map((name) => NAMED[name]);
+		expect(codes.includes(undefined), 'an unknown close code name in: ' + names.join(' | ')).toBe(false);
+		expect([...codes].sort((a, b) => a - b)).toEqual(HELD);
+		for (const [name, code] of Object.entries(NAMED)) {
+			expect(connection.mayHoldAfterClose({ code }), name).toBe(codes.includes(code));
+		}
+		const ending = flat.slice(flat.indexOf('Every other close ends that state at once'));
+		expect(ending).toContain('try again later');
+		const numbered = [...ending.matchAll(/`(\d{4})`/g)].map((m) => Number(m[1]));
+		expect(numbered).toEqual([1008, 4401, 4403, 4429, 4403]);
+		for (const code of numbered) expect(connection.mayHoldAfterClose({ code }), String(code)).toBe(false);
+	});
+});
+
 describe('the presence plugin decides grace by the exported rule', () => {
 	beforeEach(() => {
 		vi.useFakeTimers();
@@ -148,19 +183,29 @@ describe('one definition for every surface', () => {
 		expect(offenders).toEqual([]);
 	});
 
-	it('keeps no grace table outside the definition', () => {
-		// A table of held codes is how a surface would decide hold-or-leave on
-		// its own; going-away (1001) beside no-close-frame (1006) is its mark.
-		const offenders = [];
+	it('decides by a held close code nowhere but the definition', () => {
+		// A table, a switch or a comparison on a code the rule holds is how a
+		// surface would decide hold-or-leave on its own. A file that reads such
+		// a code for another purpose is named here with that purpose.
+		const OTHER_PURPOSE = {
+			'src/runtime/transport-metrics.js': 'labels the connection-duration metric clean or abnormal; holds no per-user state'
+		};
+		const isHeld = (node) => node?.type === 'Literal' && HELD.includes(node.value);
+		const hits = new Map();
 		for (const rel of files) {
 			if (rel === DEFINITION) continue;
 			walk(ast(rel), (node) => {
-				if (node.type !== 'ArrayExpression') return;
-				const numbers = node.elements.filter((e) => e?.type === 'Literal').map((e) => e.value);
-				if (numbers.includes(1001) && numbers.includes(1006)) offenders.push(rel + ':' + node.start);
+				const found =
+					(node.type === 'ArrayExpression' && node.elements.some(isHeld)) ||
+					(node.type === 'SwitchStatement' && node.cases.some((c) => isHeld(c.test))) ||
+					(node.type === 'BinaryExpression' && /^[!=]==?$/.test(node.operator) && (isHeld(node.left) || isHeld(node.right)));
+				if (found) hits.set(rel, [...(hits.get(rel) ?? []), node.type + '@' + node.start]);
 			});
 		}
+		const offenders = [...hits].filter(([rel]) => !Object.hasOwn(OTHER_PURPOSE, rel)).map(([rel, at]) => rel + ' ' + at.join(','));
 		expect(offenders).toEqual([]);
+		// An exemption for a file that no longer reads a held code is dropped.
+		for (const rel of Object.keys(OTHER_PURPOSE)) expect(hits.has(rel), rel).toBe(true);
 	});
 
 	it('has the runtime, createTestServer and the Vite dev plugin report leave from the shared code', () => {

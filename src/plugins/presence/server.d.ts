@@ -180,7 +180,9 @@ export interface PresenceOptions<UserData = unknown, Selected extends Record<str
 	 * as a throwing hook), 1012 or 1014. Any other code
 	 * leaves at once - the client's 4410 (`close({ leave: true })`), a policy or
 	 * auth refusal such as 1008, 4401 or 4403, and every other code the server
-	 * or the app chose - so a revoked or kicked user does not linger. An explicit
+	 * or the app chose - so a user the server closes with such a code does not
+	 * linger; `ws.end(1000)` and `ws.close()` (1006) read as a navigation and a
+	 * drop and are held. An explicit
 	 * `leave()`, an unsubscribe, a context without a `code` and a connection
 	 * whose selected data has no key field also leave at once. Held members
 	 * count against `maxConnections` together with live connections; at the cap

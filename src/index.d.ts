@@ -5,6 +5,7 @@ import type { TraceContext, TraceOperationOptions, TraceSpan } from './observabi
 // so runtime code can import it without pulling in this build-time module. Its type is imported
 // here only for the internal ReturnType<> reference in WebSocketHandler below; it is NOT re-exported.
 import type { upgradeResponse } from './upgrade-response.js';
+import type { Attribution } from './connection.js';
 export type { WebSocket } from 'uWebSockets.js';
 
 /**
@@ -2233,23 +2234,11 @@ export interface ResumeContext {
 }
 
 /**
- * A connection's server-resolved attribution: who traffic on this connection
- * is accounted to. Resolved exactly once per connection at open from the
- * handler module's `attribution(user)` export, validated, frozen, and read
- * back via `attribution(ws)` from `svelte-adapter-uws/connection`.
- *
- * Every present field is a string of `[a-zA-Z0-9_-]` with 1-64 characters -
- * the same rule svelte-realtime applies to tenant ids, which also excludes
- * the NUL byte every downstream key delimiter relies on.
+ * A connection's server-resolved attribution (declared with its reader in
+ * `svelte-adapter-uws/connection`, whose types import nothing, so the
+ * browser client's types can share the close contract declared there).
  */
-export interface Attribution {
-	/** The tenant (organization, workspace) this connection belongs to. */
-	readonly tenantId?: string;
-	/** The principal (user, service identity) inside that tenant. */
-	readonly principalId?: string;
-	/** An application-defined entitlement label (a billing or quota class). */
-	readonly entitlement?: string;
-}
+export type { Attribution } from './connection.js';
 
 /**
  * Shape of the user's WebSocket handler module.

@@ -1520,8 +1520,8 @@ export function createPresence(options = {}) {
 				// the grace window. A client that said it left (4410), and every
 				// close the server chose for a reason - a policy or auth refusal,
 				// a revocation, an app-range code - leaves at once, so a removed
-				// user does not linger in the roster. The rule is the family's
-				// one definition, so every presence backend holds and ends alike.
+				// user does not linger in the roster. The rule is the exported
+				// one, so a backend that imports it holds and ends alike.
 				leaveAll(ws, ctx.platform, mayHoldAfterClose(ctx));
 			}
 		}, ['subscribe'])

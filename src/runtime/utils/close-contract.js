@@ -1,4 +1,4 @@
-// The close contract every surface and every package of the family reads:
+// The close contract every surface, and every package built on the adapter, reads:
 // the leave code, the revocation code and its registered reasons, and the
 // rule that decides whether per-user state outlives a close (PROTOCOL.md
 // section 3.7, appendix C.7). Published through `svelte-adapter-uws/connection`.

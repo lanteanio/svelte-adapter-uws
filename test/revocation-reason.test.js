@@ -63,6 +63,37 @@ describe('revocation reason warning', () => {
 		expect(String(advised[0][0])).not.toContain('device_lost');
 	});
 
+	it('leaves a close the simulated client starts alone', { timeout: 30_000 }, async () => {
+		vi.resetModules();
+		const { runSim } = await import('../src/sim.js');
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		const advised = () => warn.mock.calls.filter((call) => String(call[0]).includes(ADVISORY)).length;
+		const codes = [];
+		let afterClientClose = -1;
+		await runSim({
+			handler: {
+				close(ws, { code }) { codes.push(code); },
+				message(ws) { ws.end(4403, 'device_lost'); }
+			},
+			async scenario(api) {
+				// The client's own 4403 is not the application revoking anyone.
+				const first = api.connect();
+				await api.advance();
+				first.close(4403, 'device_lost');
+				await api.advance();
+				afterClientClose = advised();
+				// And the once-per-process advisory is still there for the server's.
+				const second = api.connect();
+				await api.advance();
+				second.send({ type: 'go' });
+				await api.advance();
+			}
+		});
+		expect(codes).toEqual([4403, 4403]);
+		expect(afterClientClose, 'advisories after the client closed').toBe(0);
+		expect(advised()).toBe(1);
+	});
+
 	it('reads a reason given as bytes', { timeout: 30_000 }, async () => {
 		const { noteRevocationReason } = await fresh();
 		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});

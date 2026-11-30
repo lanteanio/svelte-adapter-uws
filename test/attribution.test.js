@@ -113,8 +113,9 @@ describe('installAttribution and the public accessor', () => {
 	});
 
 	it('the svelte-adapter-uws/connection accessor reads the exact object the runtime installed', () => {
-		// The connection subpath deliberately carries no import graph, so its
-		// accessor is a second implementation over the same `Symbol.for` slot.
+		// The connection subpath deliberately loads no runtime module beyond the
+		// import-free close contract, so its accessor is a second implementation
+		// over the same `Symbol.for` slot.
 		// Identity of the READ object is the contract that must hold: what the
 		// runtime installed is what the production subpath returns.
 		const userData = {};
