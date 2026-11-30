@@ -22,7 +22,7 @@ describe('locked Svelte 4 support profile', () => {
 	it('renders the setup commands and rejects a floating claimed corner', () => {
 		const profile = loadSvelte4Profile();
 		const rendered = renderSvelte4Support(profile);
-		expect(rendered).toContain('| Locked Svelte 4 | `4.2.20` | `2.70.2` |');
+		expect(rendered).toContain('| Locked Svelte 4 | `4.2.20` | `2.70.4` |');
 		expect(rendered).toContain('npm ci --install-links');
 		const floating = {
 			...profile,
