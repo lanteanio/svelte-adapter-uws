@@ -24,7 +24,7 @@
 
 import { createServer } from 'vite';
 import { createServer as createH2Server } from 'node:http2';
-import { builtinModules } from 'node:module';
+import { builtinModules, isBuiltin } from 'node:module';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -33,7 +33,11 @@ import uws from '../../src/vite.js';
 // Rolldown's native resolver does not recognize a RegExp from Vitest's
 // vmForks realm. Give the fixture the string names this Node release lists,
 // including node: imports of modules that also have a bare name.
-const nodeBuiltins = builtinModules.flatMap(id => id.startsWith('node:') ? [id] : [id, 'node:' + id]);
+// Node 22 omits prefix-only built-ins from builtinModules.
+export const nodeBuiltins = [...new Set([
+	...builtinModules.flatMap(id => id.startsWith('node:') ? [id] : [id, 'node:' + id]),
+	...['node:test', 'node:test/reporters', 'node:sqlite', 'node:sea'].filter(isBuiltin)
+])];
 
 /** A status nothing in the plugin answers. */
 export const APP_STATUS = 299;

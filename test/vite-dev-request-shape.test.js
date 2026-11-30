@@ -10,6 +10,7 @@
 // answers with the event it was handed, and each is held to the same literal
 // expectations, so the production arm is what shows those are production's.
 
+import { isBuiltin } from 'node:module';
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
@@ -24,7 +25,7 @@ import { WebSocket } from 'ws';
 import { variantOut } from './fixture/variants.js';
 import { authRequestBody } from '../src/vite-request-body.js';
 import { hasUWS, startRealRuntime } from './helpers/real-runtime.js';
-import { bootViteDev, APP_STATUS } from './helpers/vite-dev.js';
+import { nodeBuiltins, bootViteDev, APP_STATUS } from './helpers/vite-dev.js';
 import { findOpenssl, loopbackCertificate } from './helpers/openssl.js';
 import { authenticate } from './fixture/src/hooks.ws.js';
 import { authenticate as budgetAuthenticate } from './fixture/src/hooks.ws.body-budget.js';
@@ -55,6 +56,13 @@ const DECLARED_LENGTHS = [
 	['304', 304, '42'],
 	['304-loose', 304, '42']
 ];
+
+it('uses string names for Node built-ins, including the prefix-only modules omitted by Node 22', () => {
+	for (const name of ['fs', 'node:fs', 'node:test', 'node:test/reporters', 'node:sqlite', 'node:sea', 'sqlite', 'sea']) {
+		expect(nodeBuiltins.includes(name), name).toBe(isBuiltin(name));
+	}
+	expect(nodeBuiltins.every(name => typeof name === 'string')).toBe(true);
+});
 
 /**
  * The start of the cookie the fixture's non-ASCII lane sets, and on its
