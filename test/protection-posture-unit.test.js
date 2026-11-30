@@ -207,14 +207,13 @@ describe('createPosture escalation and relaxation', () => {
 	it('recovers in ten calm samples while a client checks again every three samples', () => {
 		const posture = createPosture({ admission: makeGate(), getThresholds });
 		const reasons = [];
-		const metric = { inc: ({ reason }) => reasons.push(reason) };
 		tickActive(posture, 5, true);
 		tickWithCapacityRejects(posture, 10, 4);
 		expect(posture.level).toBe('siege');
 		for (let sample = 1; sample <= 10; sample++) {
 			if (sample % 3 === 0) {
 				const before = posture.rejectedPerSecond;
-				recordAdmissionRefusal(posture, metric, 'siege');
+				reasons.push(recordAdmissionRefusal(posture, 'siege'));
 				expect(posture.rejectedPerSecond).toBe(before);
 			}
 			posture.tick(snapshot(false));
@@ -230,7 +229,7 @@ describe('createPosture escalation and relaxation', () => {
 		tickActive(posture, 5, true);
 		tickWithCapacityRejects(posture, 10, 4);
 		for (const reason of ['over_capacity', 'cursor_lane', 'deferred_overflow', 'connection_capacity']) {
-			recordAdmissionRefusal(posture, undefined, reason);
+			recordAdmissionRefusal(posture, reason);
 		}
 		posture.tick(snapshot(false));
 		expect(posture.rejectedPerSecond).toBeGreaterThanOrEqual(4);

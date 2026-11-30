@@ -3124,7 +3124,8 @@ export async function createTestServer(options = {}) {
 			// gate has free slots - no slot is acquired, so an existing connection
 			// is never touched.
 			if (postureLevelT() === 'siege') {
-				recordAdmissionRefusal(activePostureT, mUpgradeRejectedT, 'siege');
+				const reason = recordAdmissionRefusal(activePostureT, 'siege');
+				mUpgradeRejectedT?.inc({ reason });
 				serveUpgradeRefusal();
 				return;
 			}
@@ -3137,7 +3138,8 @@ export async function createTestServer(options = {}) {
 			// over-capacity reject.
 			const handshakeAcquired = isCursor ? admission.tryAcquireCursor() : admission.tryAcquire();
 			if (!handshakeAcquired) {
-				recordAdmissionRefusal(activePostureT, mUpgradeRejectedT, isCursor ? 'cursor_lane' : 'over_capacity');
+				const reason = recordAdmissionRefusal(activePostureT, isCursor ? 'cursor_lane' : 'over_capacity');
+				mUpgradeRejectedT?.inc({ reason });
 				serveUpgradeRefusal();
 				return;
 			}
@@ -3159,14 +3161,16 @@ export async function createTestServer(options = {}) {
 				releaseConnectionPermit();
 			}
 			function rejectDeferredOverflow() {
-				recordAdmissionRefusal(activePostureT, mUpgradeRejectedT, 'deferred_overflow');
+				const reason = recordAdmissionRefusal(activePostureT, 'deferred_overflow');
+				mUpgradeRejectedT?.inc({ reason });
 				mUpgradeDeferredRejectedT?.inc();
 				releaseInFlight();
 				serveUpgradeRefusal();
 			}
 
 			if (!admission.tryAcquireConnection()) {
-				recordAdmissionRefusal(activePostureT, mUpgradeRejectedT, 'connection_capacity');
+				const reason = recordAdmissionRefusal(activePostureT, 'connection_capacity');
+				mUpgradeRejectedT?.inc({ reason });
 				releaseInFlight();
 				serveUpgradeRefusal();
 				return;

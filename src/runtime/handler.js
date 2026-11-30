@@ -1924,7 +1924,8 @@ if (WS_ENABLED) {
 			// existing connection is never touched.
 			if (postureLevel() === 'siege') {
 				if (refusedForFraming(res, req)) return;
-				recordAdmissionRefusal(counters.activePosture, mUpgradeRejected, 'siege');
+				const reason = recordAdmissionRefusal(counters.activePosture, 'siege');
+				mUpgradeRejected?.inc({ reason });
 				traceUpgradeRejection(req, undefined, 'siege');
 				if (wsDebug) debugUpgradeRefused(debugRequestId(req), debugPeerScope(res), 503, 'siege');
 				serveUpgradeRefusal();
@@ -1943,7 +1944,8 @@ if (WS_ENABLED) {
 				if (refusedForFraming(res, req)) return;
 				// Count the over-capacity reject (and only this one) so the
 				// posture's rolling reject rate reflects true gate pressure.
-				recordAdmissionRefusal(counters.activePosture, mUpgradeRejected, isCursor ? 'cursor_lane' : 'over_capacity');
+				const reason = recordAdmissionRefusal(counters.activePosture, isCursor ? 'cursor_lane' : 'over_capacity');
+				mUpgradeRejected?.inc({ reason });
 				traceUpgradeRejection(req, undefined, isCursor ? 'cursor_lane' : 'over_capacity');
 				if (wsDebug) debugUpgradeRefused(debugRequestId(req), debugPeerScope(res), 503, isCursor ? 'cursor_lane' : 'over_capacity');
 				serveUpgradeRefusal();
@@ -1967,7 +1969,8 @@ if (WS_ENABLED) {
 				releaseConnectionPermit();
 			}
 			function rejectDeferredOverflow(headers, requestId, clientIp) {
-				recordAdmissionRefusal(counters.activePosture, mUpgradeRejected, 'deferred_overflow');
+				const reason = recordAdmissionRefusal(counters.activePosture, 'deferred_overflow');
+				mUpgradeRejected?.inc({ reason });
 				mUpgradeDeferredRejected?.inc();
 				traceUpgradeRejection(null, headers, 'deferred_overflow');
 				if (wsDebug) debugUpgradeRefused(requestId, debugClientScope(clientIp), 503, 'deferred_overflow');
@@ -1980,7 +1983,8 @@ if (WS_ENABLED) {
 					releaseInFlight();
 					return;
 				}
-				recordAdmissionRefusal(counters.activePosture, mUpgradeRejected, 'connection_capacity');
+				const reason = recordAdmissionRefusal(counters.activePosture, 'connection_capacity');
+				mUpgradeRejected?.inc({ reason });
 				traceUpgradeRejection(req, undefined, 'connection_capacity');
 				if (wsDebug) debugUpgradeRefused(debugRequestId(req), debugPeerScope(res), 503, 'connection_capacity');
 				releaseInFlight();

@@ -91,12 +91,11 @@ export function applyCapacityReason(reason, protection) {
  * Count a refusal at the gate that made the decision. Siege sheds before
  * checking any gate, so its refusals contribute only to the reason metric.
  * @param {{ recordCapacityReject(): void } | null} posture
- * @param {{ inc(labels: { reason: string }): void } | null | undefined} metric
  * @param {'siege' | 'over_capacity' | 'cursor_lane' | 'connection_capacity' | 'deferred_overflow'} reason
  */
-export function recordAdmissionRefusal(posture, metric, reason) {
+export function recordAdmissionRefusal(posture, reason) {
 	if (reason !== 'siege') posture?.recordCapacityReject();
-	metric?.inc({ reason });
+	return reason;
 }
 
 /**
