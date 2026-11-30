@@ -941,6 +941,21 @@ export const FIXTURE_VARIANTS = {
 		}
 	},
 
+	// Exercise static env exports and template substitution in one real fallback build.
+	staticenvtemplate: {
+		out: 'build-static-env-template',
+		vitePlugin: false,
+		handler: './src/hooks.ws.static-env-template.js',
+		buildEnv: { class: 'reserved-fixture', EXAMPLE_BUILD_LABEL: 'fallback-ok' },
+		websocket: {
+			allowedOrigins: '*',
+			upgradeAdmission: {
+				maxConcurrent: 4,
+				waitingRoom: { template: '<!doctype html><html lang="en" dir="ltr"><head><meta charset="utf-8"><title>Please wait</title><style>/* capacity */</style></head><body><main><h1>Please wait</h1><p role="status" aria-live="polite" aria-atomic="true">Waiting</p><form method="get"><button type="submit">Try again</button></form></main></body></html>' }
+			}
+		}
+	},
+
 	// A configured waitingRoom.renderer module path drives the whole
 	// production pipeline: build-side validation, the isolated esbuild
 	// renderer entry, the pick(default/renderWaitingRoom) selection, and the

@@ -19,7 +19,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
-import { variantOut } from '../fixture/variants.js';
+import { FIXTURE_VARIANTS, variantOut } from '../fixture/variants.js';
 
 const fixtureDir = fileURLToPath(new URL('../fixture', import.meta.url));
 const srcDir = fileURLToPath(new URL('../../src', import.meta.url));
@@ -221,7 +221,7 @@ export function buildFixtureOnce(variant = 'default') {
 				cwd: fixtureDir,
 				stdio: 'pipe',
 				timeout: 180000,
-				env: { ...process.env, FIXTURE_VARIANT: variant }
+				env: { ...process.env, ...FIXTURE_VARIANTS[variant].buildEnv, FIXTURE_VARIANT: variant }
 			});
 			// Exit code 0 is not the contract - a runnable handler is. Requiring
 			// one here is what turns a no-output build into a failure instead of

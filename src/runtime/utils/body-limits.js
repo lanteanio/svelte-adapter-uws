@@ -40,16 +40,6 @@ export function normalizeBodyLimits(value) {
 	});
 }
 
-/**
- * The normalized rules as the source text the build substitutes. The build
- * replaces the placeholder everywhere in the runtime file, its `global`
- * comment included, so a `*` and `/` adjacent in a path would end that
- * comment early; `\/` is the same character inside a JSON or JS string.
- */
-export function serializeBodyLimits(rules) {
-	return JSON.stringify(rules).replaceAll('*/', '*\\/');
-}
-
 /** Every matching rule narrows the ceiling; a large-upload rule never raises it. */
 export function requestBodyLimit(rules, method, target, ceiling) {
 	if (rules.length === 0) return ceiling;

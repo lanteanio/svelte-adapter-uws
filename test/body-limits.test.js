@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import adapter from '../src/index.js';
-import { normalizeBodyLimits, requestBodyLimit, serializeBodyLimits } from '../src/runtime/utils/body-limits.js';
+import { serializeRuntimeLiteral } from '../src/build-config.js';
+import { normalizeBodyLimits, requestBodyLimit } from '../src/runtime/utils/body-limits.js';
 
 const rules = normalizeBodyLimits([
 	{ path: '/base/avatar', bytes: 30 },
@@ -19,7 +20,7 @@ describe('transport body budget rules', () => {
 		});
 	it('serializes rules so the build can place them inside a block comment', () => {
 		const odd = normalizeBodyLimits([{ path: '/a*/b', bytes: 1 }, { path: '/c/*/d', prefix: true, bytes: 2 }]);
-		const text = serializeBodyLimits(odd);
+		const text = serializeRuntimeLiteral(odd);
 		// The substitution reaches the placeholder in the comment as well.
 		expect(new Function(`/* global ${text} */ return ${text};`)()).toEqual(odd);
 	});

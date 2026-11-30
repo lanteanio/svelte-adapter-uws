@@ -12,6 +12,35 @@ import { RESERVED_STATIC_HEADER_KEYS } from './runtime/utils/static-headers.js';
 // which a Node-based proxy throws on when it re-emits the header.
 import { UPGRADE_HEADER_NAME_RE, UPGRADE_HEADER_VALUE_RE } from './runtime/utils/upgrade-headers.js';
 
+// An ES module cannot bind these names in an export const declaration.
+const RESERVED_BINDINGS = new Set([
+	'arguments', 'await', 'break', 'case', 'catch', 'class', 'const', 'continue',
+	'debugger', 'default', 'delete', 'do', 'else', 'enum', 'eval', 'export', 'extends',
+	'false', 'finally', 'for', 'function', 'if', 'implements', 'import', 'in',
+	'instanceof', 'interface', 'let', 'new', 'null', 'package', 'private', 'protected',
+	'public', 'return', 'static', 'super', 'switch', 'this', 'throw', 'true', 'try',
+	'typeof', 'var', 'void', 'while', 'with', 'yield'
+]);
+
+/** Render the esbuild fallback for a static environment module. */
+export function renderStaticEnv(env, publicPrefix, isPublic, warn) {
+	const declarations = [];
+	for (const [name, value] of Object.entries(env)) {
+		if (name.startsWith(publicPrefix) !== isPublic || !/^[a-zA-Z_$][a-zA-Z0-9_$]*$/.test(name)) continue;
+		if (RESERVED_BINDINGS.has(name)) {
+			warn(`[adapter-uws] Skipping reserved environment key "${name}" in $env/static/${isPublic ? 'public' : 'private'}.`);
+			continue;
+		}
+		declarations.push(`export const ${name} = ${JSON.stringify(value)};`);
+	}
+	return declarations.join('\n') || 'export {};';
+}
+
+/** The builder replaces globals in comments as well as in executable code. */
+export function serializeRuntimeLiteral(value) {
+	return JSON.stringify(value).replaceAll('*/', '*\\/');
+}
+
 /**
  * @typedef {Object} NormalizedStaticHeaders
  * @property {Record<string, string> | null} headers - lowercased, reserved keys

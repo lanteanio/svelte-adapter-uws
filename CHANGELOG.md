@@ -74,6 +74,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Runtime substitutions preserve comment endings in options such as a waiting-room template, and the esbuild fallback skips reserved names when generating static environment exports.
+
 - Rate-limit administration now addresses the shared no-key bucket with `null`. Scoped principals, caller-supplied keys and generated connection keys have distinct bucket names across refill modes.
 
 - Presence keeps anonymous keys distinct across `clear()` and escapes the generated-key prefix on caller-selected identities.
