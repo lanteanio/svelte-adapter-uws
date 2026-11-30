@@ -15,9 +15,11 @@
 //   or any exported `subscribe` / `subscribeBatch` hook, a plugin's own
 //   included because such a hook may still refuse - and always for a
 //   plugin-owned namespace, the key is KEPT: the next subscribe frame naming
-//   the topic takes it whatever its outcome, and recovers it through the lane
-//   that authorizes the topic, holds live frames back and installs the
-//   membership when that frame has a ref and no `recover` of its own;
+//   the topic takes it, and recovers it through the lane that authorizes the
+//   topic, holds live frames back and installs the membership when that frame
+//   has a ref and no `recover` field. A refusal that asks for the subscribe
+//   again (RATE_LIMITED, BATCH_OVERFLOW) hands it back for the retry; any other
+//   outcome uses it up;
 // - otherwise (open access) the key is served.
 //
 // Deferring rather than asking the app's subscribe hook here: nothing is
@@ -25,7 +27,8 @@
 // besides deciding (a presence join) standing with no membership behind it.
 // And deferring rather than refusing: a client that sends this frame before
 // its resubscribe - the order older bundled clients use - still gets its gap
-// filled, authorized and in order, by that resubscribe.
+// filled, authorized and in order, by that resubscribe, or by the retry of a
+// resubscribe the server asked it to send again.
 //
 // Synchronous on purpose: the surfaces call it immediately before the resume
 // hook, so the membership it reads is the membership the hook is called under.
@@ -35,6 +38,15 @@
 import { isValidWireTopic } from './topic.js';
 import { deniesWireSystemTopicSubscribe } from './subscribe-policy.js';
 import { WS_SUBSCRIPTIONS, WS_RESUME_OFFSETS, isPluginOwnedTopic, membershipUnconfirmed } from './ws-symbols.js';
+
+/**
+ * The map each kept entry was recorded in. A refusal hands an entry back to
+ * that map, so one that lands after a later resume frame replaced it changes
+ * nothing on the connection.
+ *
+ * @type {WeakMap<object, Map<string, { offset: number, epoch: number | undefined }>>}
+ */
+const KEPT_IN = new WeakMap();
 
 /**
  * @typedef {object} ResumeAuthorizationInput
@@ -91,7 +103,9 @@ export function authorizeResumeTopics({ ud, seqs, epochs, allowNonAscii, allowSy
 			if (Number.isInteger(offset) && offset >= 0) {
 				const epoch = epochs !== undefined && Object.hasOwn(epochs, topic) && Number.isInteger(epochs[topic]) ? epochs[topic] : undefined;
 				if (deferred === undefined) deferred = new Map();
-				deferred.set(topic, { offset, epoch });
+				const entry = { offset, epoch };
+				KEPT_IN.set(entry, deferred);
+				deferred.set(topic, entry);
 			}
 			continue;
 		}
@@ -110,8 +124,10 @@ export function authorizeResumeTopics({ ud, seqs, epochs, allowNonAscii, allowSy
 
 /**
  * Take the recovery a resume frame deferred to this topic. The next subscribe
- * frame naming the topic takes it, whatever that frame's outcome, so a refused
- * subscribe leaves nothing behind for a later one to recover from. Taken once.
+ * frame naming the topic takes it, so a refused subscribe leaves nothing behind
+ * for a later one to recover from, unless the refusal hands it back with
+ * {@link returnDeferredRecover}. The map stays on the connection once it is
+ * empty, so a hand-back still reaches it until a later resume frame replaces it.
  *
  * @param {any} ud - the connection's userData
  * @param {string} topic
@@ -123,7 +139,6 @@ export function takeDeferredRecover(ud, topic) {
 	const recover = deferred.get(topic);
 	if (recover === undefined) return undefined;
 	deferred.delete(topic);
-	if (deferred.size === 0) ud[WS_RESUME_OFFSETS] = undefined;
 	return recover;
 }
 
@@ -136,7 +151,8 @@ export function takeDeferredRecover(ud, topic) {
  * @returns {Map<string, { offset: unknown, epoch: unknown }> | null}
  */
 export function takeDeferredRecovers(ud, topics) {
-	if (ud?.[WS_RESUME_OFFSETS] === undefined) return null;
+	const deferred = ud?.[WS_RESUME_OFFSETS];
+	if (deferred === undefined || deferred.size === 0) return null;
 	/** @type {Map<string, { offset: unknown, epoch: unknown }> | null} */
 	let taken = null;
 	for (let i = 0; i < topics.length; i++) {
@@ -148,6 +164,25 @@ export function takeDeferredRecovers(ud, topics) {
 		taken.set(topic, recover);
 	}
 	return taken;
+}
+
+/**
+ * Hand a taken recovery back when its subscribe was refused with a reason that
+ * asks the client to send the subscribe again: `RATE_LIMITED` (a per-connection
+ * bound, or an app hook throttling) or `BATCH_OVERFLOW`. The retry then
+ * recovers from it. Any other reason leaves it taken. It goes back into the
+ * map it was taken from, so when a resume frame arrived meanwhile, that newer
+ * statement stands.
+ *
+ * @param {string} topic
+ * @param {{ offset: unknown, epoch: unknown } | undefined} recover - what the frame took for the topic
+ * @param {unknown} reason - the refusal reason sent for the topic
+ */
+export function returnDeferredRecover(topic, recover, reason) {
+	if (recover === undefined || (reason !== 'RATE_LIMITED' && reason !== 'BATCH_OVERFLOW')) return;
+	const kept = KEPT_IN.get(recover);
+	if (kept === undefined || kept.has(topic)) return;
+	kept.set(topic, /** @type {{ offset: number, epoch: number | undefined }} */ (recover));
 }
 
 /**

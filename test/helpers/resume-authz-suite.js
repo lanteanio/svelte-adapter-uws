@@ -6,7 +6,10 @@
 // authorization in force only topics the connection already holds are served
 // at once, the others are kept for their next subscribe, and the app's subscribe
 // hook is never consulted for the frame; with open access any valid topic is
-// served. A held topic skips the name rules; any other key must pass them, and a
+// served. The next subscribe or subscribe-batch frame naming a kept topic takes
+// its offset, and recovers from it only when that frame carries a ref and no
+// recover field; a RATE_LIMITED or BATCH_OVERFLOW refusal leaves it kept for
+// the retry, and any other outcome uses it up. A held topic skips the name rules; any other key must pass them, and a
 // plugin channel needs membership. The fixtures' resume hooks echo what they
 // were handed; every assertion reads that echo or the frames the client got.
 //
@@ -115,6 +118,248 @@ export function resumeAuthorizationSuites({ posture, handler, startBuilt }) {
 					expect(joined?.parsed.data.denial, 'the server-side join must install the membership').toBeNull();
 					await calls(c);
 				}
+
+				/** Let the app hook allow a `gate:*` topic for this connection from now on. */
+				async function allow(c, topic) {
+					c.send({ type: 'allow', topic });
+					expect(await c.waitFor((f) => f?.event === 'allowed' && f.data?.topic === topic, 2000), 'the allow probe must answer').not.toBeNull();
+				}
+
+				/**
+				 * Wait until the connection holds `topic`. For a subscribe without a ref,
+				 * which is never acked: anything the server sent while handling it was
+				 * sent before the membership landed, so it has arrived once this returns.
+				 */
+				async function landed(c, topic) {
+					const deadline = Date.now() + 3000;
+					for (;;) {
+						const n = ++nonce;
+						c.send({ type: 'count', topic, nonce: n });
+						const reply = await c.waitFor((f) => f?.event === 'count' && f.data?.nonce === n, 2000);
+						expect(reply, 'the count probe must answer').not.toBeNull();
+						if (reply.parsed.data.count === 1) return;
+						expect(Date.now(), 'the subscribe without a ref must land').toBeLessThan(deadline);
+						await new Promise((r) => setTimeout(r, 20));
+					}
+				}
+
+				/** Every offset the resume hook was handed for `topic`, in order. */
+				function recoveredFor(c, topic) {
+					const out = [];
+					for (const raw of c.frames) {
+						let f = null;
+						try { f = JSON.parse(raw); } catch { continue; }
+						if (f?.event === 'resume-topics' && f.data?.seqs && Object.hasOwn(f.data.seqs, topic)) out.push(f.data.seqs[topic]);
+					}
+					return out;
+				}
+
+				function acked(c, ref) {
+					return c.waitFor((f) => (f?.type === 'subscribed' || f?.type === 'subscribe-denied') && f.ref === ref, 3000);
+				}
+
+				// Each test resumes once, so each kept map holds exactly the topics it
+				// names, and every later subscribe is checked after its own ack: a
+				// gap-fill goes out before the ack of the subscribe it belongs to.
+
+				it('lets a refused subscribe take the kept offset, so the next allowed one recovers nothing', async () => {
+					const c = await client();
+					const single = 'gate:single-' + (++nonce);
+					const batch = 'gate:batch-' + nonce;
+					await resume(c, { [single]: 4, [batch]: 5 });
+					c.send({ type: 'subscribe', topic: single, ref: 1 });
+					c.send({ type: 'subscribe-batch', topics: [batch], ref: 2 });
+					expect((await acked(c, 1))?.parsed).toMatchObject({ type: 'subscribe-denied', reason: 'FORBIDDEN' });
+					expect((await acked(c, 2))?.parsed).toMatchObject({ type: 'subscribe-denied', reason: 'FORBIDDEN' });
+					await allow(c, single);
+					await allow(c, batch);
+					c.send({ type: 'subscribe', topic: single, ref: 3 });
+					c.send({ type: 'subscribe-batch', topics: [batch], ref: 4 });
+					expect((await acked(c, 3))?.parsed.type).toBe('subscribed');
+					expect((await acked(c, 4))?.parsed.type).toBe('subscribed');
+					expect(recoveredFor(c, single), 'the single subscribe the hook refused took the offset').toEqual([]);
+					expect(recoveredFor(c, batch), 'the batch the hook refused took the offset').toEqual([]);
+				});
+
+				it('lets a subscribe with its own recover take the kept offset and recover from its own', async () => {
+					const c = await client();
+					const single = 'open:own-single-' + (++nonce);
+					const batch = 'open:own-batch-' + nonce;
+					await resume(c, { [single]: 0, [batch]: 0 });
+					c.send({ type: 'subscribe', topic: single, ref: 1, recover: { offset: 7 } });
+					c.send({ type: 'subscribe-batch', topics: [batch], ref: 2, recover: { [batch]: { offset: 8 } } });
+					expect((await acked(c, 1))?.parsed.type).toBe('subscribed');
+					expect((await acked(c, 2))?.parsed.type).toBe('subscribed');
+					expect(recoveredFor(c, single)).toEqual([7]);
+					expect(recoveredFor(c, batch)).toEqual([8]);
+					// The kept offsets went with those frames: resubscribing recovers nothing more.
+					c.send({ type: 'unsubscribe', topic: single });
+					c.send({ type: 'unsubscribe', topic: batch });
+					c.send({ type: 'subscribe', topic: single, ref: 3 });
+					c.send({ type: 'subscribe-batch', topics: [batch], ref: 4 });
+					expect((await acked(c, 3))?.parsed.type).toBe('subscribed');
+					expect((await acked(c, 4))?.parsed.type).toBe('subscribed');
+					expect(recoveredFor(c, single)).toEqual([7]);
+					expect(recoveredFor(c, batch)).toEqual([8]);
+				});
+
+				it('hands the kept offset to the retry after a RATE_LIMITED from the hook or a BATCH_OVERFLOW', async () => {
+					const c = await client();
+					const n = ++nonce;
+					// One kept key per resume frame, so each take empties the kept set:
+					// the offset must come back to it all the same.
+					const single = 'slow:single-' + n;
+					await resume(c, { [single]: 4 });
+					c.send({ type: 'subscribe', topic: single, ref: 1 });
+					expect((await acked(c, 1))?.parsed).toMatchObject({ type: 'subscribe-denied', reason: 'RATE_LIMITED' });
+					await allow(c, single);
+					c.send({ type: 'subscribe', topic: single, ref: 2 });
+					expect((await acked(c, 2))?.parsed.type).toBe('subscribed');
+					expect(recoveredFor(c, single), 'the single retry recovers from the kept offset').toEqual([4]);
+
+					const batch = 'slow:batch-' + n;
+					await resume(c, { [batch]: 5 });
+					c.send({ type: 'subscribe-batch', topics: [batch], ref: 3 });
+					expect((await acked(c, 3))?.parsed).toMatchObject({ type: 'subscribe-denied', reason: 'RATE_LIMITED' });
+					await allow(c, batch);
+					c.send({ type: 'subscribe-batch', topics: [batch], ref: 4 });
+					expect((await acked(c, 4))?.parsed.type).toBe('subscribed');
+					expect(recoveredFor(c, batch), 'the subscribe-batch retry recovers from the kept offset').toEqual([5]);
+
+					const over = 'open:over-' + n;
+					await resume(c, { [over]: 6 });
+					const filler = [];
+					for (let i = 0; i < 256; i++) filler.push('open:fill-' + n + '-' + i);
+					c.send({ type: 'subscribe-batch', topics: [...filler, over], ref: 5 });
+					const overflow = await c.waitFor((f) => f?.type === 'subscribe-denied' && f.ref === 5 && f.topic === over, 3000);
+					expect(overflow?.parsed.reason).toBe('BATCH_OVERFLOW');
+					c.send({ type: 'subscribe', topic: over, ref: 6 });
+					expect((await acked(c, 6))?.parsed.type).toBe('subscribed');
+					expect(recoveredFor(c, over), 'the topic past the cap recovers on its retry').toEqual([6]);
+				});
+
+				it('hands the kept offset to the retry after the in-flight budget refuses its subscribe', async () => {
+					const c = await client();
+					const n = ++nonce;
+					const single = 'open:budget-single-' + n;
+					const batch = 'open:budget-batch-' + n;
+					await resume(c, { [single]: 2, [batch]: 3 });
+					// Subscribes parked in the hook fill the connection's in-flight budget.
+					for (let b = 0; b < 16; b++) {
+						const topics = [];
+						for (let i = 0; i < 256; i++) topics.push('park:' + n + '-' + (b * 256 + i));
+						c.send({ type: 'subscribe-batch', topics });
+					}
+					const deadline = Date.now() + 10000;
+					for (;;) {
+						const p = ++nonce;
+						c.send({ type: 'parked', nonce: p });
+						const reply = await c.waitFor((f) => f?.event === 'parked' && f.data?.nonce === p, 3000);
+						expect(reply, 'the parked probe must answer').not.toBeNull();
+						if (reply.parsed.data.count === 4096) break;
+						expect(Date.now(), 'every parked subscribe must reach the hook').toBeLessThan(deadline);
+						await new Promise((r) => setTimeout(r, 20));
+					}
+					c.send({ type: 'subscribe', topic: single, ref: 1 });
+					c.send({ type: 'subscribe-batch', topics: [batch], ref: 2 });
+					expect((await acked(c, 1))?.parsed).toMatchObject({ type: 'subscribe-denied', reason: 'RATE_LIMITED' });
+					expect((await acked(c, 2))?.parsed).toMatchObject({ type: 'subscribe-denied', reason: 'RATE_LIMITED' });
+					const r = ++nonce;
+					c.send({ type: 'release', nonce: r });
+					expect(await c.waitFor((f) => f?.event === 'released' && f.data?.nonce === r, 3000), 'the release probe must answer').not.toBeNull();
+					await landed(c, 'park:' + n + '-4095');
+					c.send({ type: 'subscribe', topic: single, ref: 3 });
+					c.send({ type: 'subscribe-batch', topics: [batch], ref: 4 });
+					expect((await acked(c, 3))?.parsed.type).toBe('subscribed');
+					expect((await acked(c, 4))?.parsed.type).toBe('subscribed');
+					expect(recoveredFor(c, single)).toEqual([2]);
+					expect(recoveredFor(c, batch)).toEqual([3]);
+				}, 60000);
+
+				it('hands a BATCH_OVERFLOW offset back at once, while the rest of its frame still waits', async () => {
+					const c = await client();
+					const n = ++nonce;
+					const late = 'open:late-' + n;
+					await resume(c, { [late]: 8 });
+					// Entry 0 waits in the hook, so the frame is still open when the
+					// client retries the topic it was told to send again.
+					const topics = ['park:late-' + n];
+					for (let i = 1; i < 256; i++) topics.push('open:lf-' + n + '-' + i);
+					topics.push(late);
+					c.send({ type: 'subscribe-batch', topics, ref: 1 });
+					const overflow = await c.waitFor((f) => f?.type === 'subscribe-denied' && f.ref === 1 && f.topic === late, 3000);
+					expect(overflow?.parsed.reason).toBe('BATCH_OVERFLOW');
+					c.send({ type: 'subscribe', topic: late, ref: 2 });
+					expect((await acked(c, 2))?.parsed.type).toBe('subscribed');
+					expect(recoveredFor(c, late), 'the retry recovers before the frame it came from is done').toEqual([8]);
+					expect(c.frames.some((raw) => raw.includes('"subscribed"') && raw.includes('park:late-' + n)), 'entry 0 is still waiting in the hook').toBe(false);
+					const r = ++nonce;
+					c.send({ type: 'release', nonce: r });
+					expect(await c.waitFor((f) => f?.event === 'released' && f.data?.nonce === r, 3000)).not.toBeNull();
+				});
+
+				it('hands nothing back for a topic the same subscribe-batch frame recovered through its other entry', async () => {
+					const c = await client();
+					const n = ++nonce;
+					const dup = 'open:dup-' + n;
+					await resume(c, { [dup]: 7 });
+					const filler = [];
+					for (let i = 0; i < 255; i++) filler.push('open:dup-fill-' + n + '-' + i);
+					// Entry 0 recovers and lands; the copy past the 256-topic cap is
+					// refused BATCH_OVERFLOW.
+					c.send({ type: 'subscribe-batch', topics: [dup, ...filler, dup], ref: 1 });
+					const overflow = await c.waitFor((f) => f?.type === 'subscribe-denied' && f.ref === 1 && f.topic === dup, 3000);
+					expect(overflow?.parsed.reason).toBe('BATCH_OVERFLOW');
+					expect(await c.waitFor((f) => f?.type === 'subscribed' && f.ref === 1 && f.topic === dup, 3000)).not.toBeNull();
+					expect(recoveredFor(c, dup)).toEqual([7]);
+					// The retry of the refused copy finds the topic live and nothing kept.
+					c.send({ type: 'subscribe', topic: dup, ref: 2 });
+					expect((await acked(c, 2))?.parsed.type).toBe('subscribed');
+					expect(recoveredFor(c, dup), 'the history is not replayed a second time').toEqual([7]);
+				});
+
+				it('lets a frame with a recover field that names nothing usable use the kept offset up', async () => {
+					const c = await client();
+					const n = ++nonce;
+					const malformed = 'open:malformed-' + n;
+					const nulled = 'open:nulled-' + n;
+					const elsewhere = 'open:elsewhere-' + n;
+					await resume(c, { [malformed]: 2, [nulled]: 3, [elsewhere]: 4 });
+					c.send({ type: 'subscribe', topic: malformed, ref: 1, recover: 5 });
+					c.send({ type: 'subscribe-batch', topics: [nulled], ref: 2, recover: null });
+					// The map carries a recover field, but none for this topic.
+					c.send({ type: 'subscribe-batch', topics: [elsewhere], ref: 3, recover: { 'open:other': { offset: 1 } } });
+					for (const ref of [1, 2, 3]) expect((await acked(c, ref))?.parsed.type).toBe('subscribed');
+					for (const topic of [malformed, nulled, elsewhere]) c.send({ type: 'unsubscribe', topic });
+					c.send({ type: 'subscribe', topic: malformed, ref: 4 });
+					c.send({ type: 'subscribe', topic: nulled, ref: 5 });
+					c.send({ type: 'subscribe', topic: elsewhere, ref: 6 });
+					for (const ref of [4, 5, 6]) expect((await acked(c, ref))?.parsed.type).toBe('subscribed');
+					expect(recoveredFor(c, malformed)).toEqual([]);
+					expect(recoveredFor(c, nulled)).toEqual([]);
+					expect(recoveredFor(c, elsewhere)).toEqual([]);
+				});
+
+				it('lets a subscribe without a ref take the kept offset without recovering it', async () => {
+					const c = await client();
+					const single = 'open:refless-single-' + (++nonce);
+					const batch = 'open:refless-batch-' + nonce;
+					await resume(c, { [single]: 3, [batch]: 3 });
+					c.send({ type: 'subscribe', topic: single });
+					c.send({ type: 'subscribe-batch', topics: [batch] });
+					await landed(c, single);
+					await landed(c, batch);
+					expect(recoveredFor(c, single), 'nobody could hear the outcome of that gap-fill').toEqual([]);
+					expect(recoveredFor(c, batch)).toEqual([]);
+					c.send({ type: 'unsubscribe', topic: single });
+					c.send({ type: 'unsubscribe', topic: batch });
+					c.send({ type: 'subscribe', topic: single, ref: 5 });
+					c.send({ type: 'subscribe-batch', topics: [batch], ref: 6 });
+					expect((await acked(c, 5))?.parsed.type).toBe('subscribed');
+					expect((await acked(c, 6))?.parsed.type).toBe('subscribed');
+					expect(recoveredFor(c, single), 'the subscribe without a ref took the offset').toEqual([]);
+					expect(recoveredFor(c, batch)).toEqual([]);
+				});
 
 				it('defers a topic the connection does not hold to its subscribe, which authorizes and recovers it', async () => {
 					const c = await client();

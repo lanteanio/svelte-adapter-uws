@@ -50,7 +50,7 @@ import { runOpenHook, runDrainHook, runCloseHook } from './utils/hook-boundary.j
 import { guardCloseFrames } from './utils/close-frame.js';
 import { LEAVE_CLOSE_CODE } from './utils/close-contract.js';
 import { sendControl, CONTROL_REFUSED, CONTROL_GONE } from './handler/control-egress.js';
-import { authorizeResumeTopics, replayDeniedFrame, takeDeferredRecover, takeDeferredRecovers } from './utils/resume-authorization.js';
+import { authorizeResumeTopics, replayDeniedFrame, takeDeferredRecover, takeDeferredRecovers, returnDeferredRecover } from './utils/resume-authorization.js';
 import { LIVENESS_CAP, LIVENESS_FRAME, isLivenessProbe } from './handler/liveness.js';
 import { ensureWireId, ensureWireState, wireStatePoisoned, poisonWireState, detachWireStates } from './handler/wire-state.js';
 import { joinSharedCohort, leaveSharedCohort } from './handler/cohort.js';
@@ -2577,9 +2577,10 @@ if (WS_ENABLED) {
 				if (msg.type === 'subscribe' && typeof msg.topic === 'string') {
 					const ref = hasRef(msg.ref) ? msg.ref : null;
 					// A recovery a whole-session resume frame deferred to this topic is taken
-					// by this frame whatever its outcome, so a refused subscribe leaves nothing
-					// behind. It rides as the `recover` the frame did not carry only when the
-					// frame has a ref to hear the answer and no `recover` of its own.
+					// by this frame, so a refused subscribe leaves nothing behind, except that a
+					// refusal asking for a retry hands it back below (returnDeferredRecover). It
+					// rides as the `recover` the frame did not carry only when the frame has a
+					// ref to hear the answer and no `recover` field.
 					const _kept = takeDeferredRecover(ws.getUserData(), msg.topic);
 					const _recover = msg.recover !== undefined ? msg.recover : (ref !== null ? _kept : undefined);
 					// History asked for with no way to answer: EVERY gate and
@@ -2608,6 +2609,7 @@ if (WS_ENABLED) {
 					fatal(subs instanceof Set, 'subs.shape', null);
 					const isNew = !subs.has(msg.topic);
 					if (exceedsSubscriptionCap({ held: !isNew, size: subs.size, max: MAX_SUBSCRIPTIONS_PER_CONNECTION })) {
+						returnDeferredRecover(msg.topic, _kept, 'RATE_LIMITED');
 						sendSubscribeDenied(ws, msg.topic, ref, 'RATE_LIMITED');
 						return;
 					}
@@ -2631,6 +2633,7 @@ if (WS_ENABLED) {
 					// INVALID_TOPIC / FORBIDDEN answers for frames that cost no
 					// hook work.
 					if (exceedsPendingSubscribeCap({ pending: pendingSubscribeTotal(pendingUd), max: MAX_PENDING_SUBSCRIBES_PER_CONNECTION })) {
+						returnDeferredRecover(msg.topic, _kept, 'RATE_LIMITED');
 						sendSubscribeDenied(ws, msg.topic, ref, 'RATE_LIMITED');
 						return;
 					}
@@ -2654,6 +2657,7 @@ if (WS_ENABLED) {
 							unwindRevokedMembership(ws, msg.topic);
 							runUnsubscribeHook(wsModule.unsubscribe, ws, msg.topic, { platform: pendingUd[WS_PLATFORM] });
 						}
+						returnDeferredRecover(msg.topic, _kept, denial);
 						sendSubscribeDenied(ws, msg.topic, ref, denial);
 						return;
 					}
@@ -2702,6 +2706,7 @@ if (WS_ENABLED) {
 					// RATE_LIMITED to a connection that is not growing at all.
 					if (exceedsSubscriptionCap({ held: subs.has(msg.topic), size: subs.size, max: MAX_SUBSCRIPTIONS_PER_CONNECTION })) {
 						settlePendingSubscribe(pendingUd, msg.topic, pendingToken);
+						returnDeferredRecover(msg.topic, _kept, 'RATE_LIMITED');
 						sendSubscribeDenied(ws, msg.topic, ref, 'RATE_LIMITED');
 						return;
 					}
@@ -2880,8 +2885,11 @@ if (WS_ENABLED) {
 					const topics = msg.topics.slice(0, 256);
 					const ref = hasRef(msg.ref) ? msg.ref : null;
 					// Every topic this frame names takes what a resume frame deferred to it,
-					// whatever the frame does with that topic; see the single lane.
+					// handed back only by a refusal asking for a retry; see the single lane.
 					const _keptAll = takeDeferredRecovers(ws.getUserData(), msg.topics);
+					// Refusals whose hand-back waits for the end of the frame.
+					/** @type {Array<[string, unknown]>} */
+					const _handBack = [];
 					// One ref covers the whole batch, so a missing one orphans
 					// every history request the frame's recover map names -
 					// refused whole, before any entry is inspected, like the
@@ -2892,6 +2900,7 @@ if (WS_ENABLED) {
 					}
 					for (let i = 256; i < msg.topics.length; i++) {
 						if (typeof msg.topics[i] === 'string') {
+							if (_keptAll !== null) { if (msg.topics.indexOf(msg.topics[i]) < 256) _handBack.push([msg.topics[i], 'BATCH_OVERFLOW']); else returnDeferredRecover(msg.topics[i], _keptAll.get(msg.topics[i]), 'BATCH_OVERFLOW'); }
 							sendSubscribeDenied(ws, msg.topics[i], ref, 'BATCH_OVERFLOW');
 						}
 					}
@@ -2947,6 +2956,7 @@ if (WS_ENABLED) {
 						const _headroom = MAX_PENDING_SUBSCRIBES_PER_CONNECTION - pendingSubscribeTotal(userData);
 						if (_headroom < valid.length) {
 							for (let i = Math.max(_headroom, 0); i < valid.length; i++) {
+								if (_keptAll !== null) { if (valid.indexOf(valid[i]) < Math.max(_headroom, 0)) _handBack.push([valid[i], authzDenied?.[i] ? 'FORBIDDEN' : 'RATE_LIMITED']); else returnDeferredRecover(valid[i], _keptAll.get(valid[i]), authzDenied?.[i] ? 'FORBIDDEN' : 'RATE_LIMITED'); }
 								sendSubscribeDenied(ws, valid[i], ref, authzDenied?.[i] ? 'FORBIDDEN' : 'RATE_LIMITED');
 							}
 							valid.length = Math.max(_headroom, 0);
@@ -3126,6 +3136,7 @@ if (WS_ENABLED) {
 									unwindRevokedMembership(ws, topic);
 									runUnsubscribeHook(wsModule.unsubscribe, ws, topic, { platform: batchUd[WS_PLATFORM] });
 								}
+								if (_keptAll !== null) _handBack.push([topic, denial]);
 								sendSubscribeDenied(ws, topic, ref, denial);
 								continue;
 							}
@@ -3149,6 +3160,7 @@ if (WS_ENABLED) {
 							}
 							if (exceedsSubscriptionCap({ held, size: subs.size, max: MAX_SUBSCRIPTIONS_PER_CONNECTION })) {
 								settlePendingSubscribe(batchUd, topic, batchTokens[i]);
+								if (_keptAll !== null) _handBack.push([topic, 'RATE_LIMITED']);
 								sendSubscribeDenied(ws, topic, ref, 'RATE_LIMITED');
 								continue;
 							}
@@ -3185,6 +3197,14 @@ if (WS_ENABLED) {
 					// denied, rate-limited, raced, or failed to subscribe) so none stays
 					// registered capturing frames.
 					if (_batchCap) discardResumeCapture(_batchCap);
+					// The refusals collected above hand their offsets back now that the frame
+					// is done, except for a topic this frame recovered through another entry
+					// and now holds: its history went out, and the retry would replay it again.
+					for (let h = 0; h < _handBack.length; h++) {
+						const _hb = _handBack[h][0];
+						if (_recoverSeqs !== null && Object.hasOwn(_recoverSeqs, _hb) && ws.getUserData()[WS_SUBSCRIPTIONS]?.has(_hb)) continue;
+						returnDeferredRecover(_hb, _keptAll.get(_hb), _handBack[h][1]);
+					}
 					if (wsDebug) console.log('[ws] subscribe-batch count=%d', subscribed);
 					return;
 				}

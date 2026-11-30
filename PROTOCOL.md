@@ -300,13 +300,16 @@ advertising a token the server does not know is harmless.
   ceiling. For each recover-tagged topic the server gap-fills the missed tail
   ahead of the first live frame, exactly as the `resume` frame does, and omits
   it for a topic the auth gate denied. A client that omits `recover` (or a
-  server that does not implement it) is byte-identical to a plain subscribe. A
+  server that does not implement it) is byte-identical to a plain subscribe,
+  unless an earlier `resume` frame left an offset for the topic (section 3.5). A
   `recover` outside that shape - not an object, or an `offset` that is not a
   non-negative integer - is treated as absent: the server performs the request
-  as a plain subscribe, sends no history and acks it as one, and a server MUST
-  NOT gap-fill for a `subscribe` or `subscribe-batch` that asks in any other way
-  than the shape above; a client that wants its offset honoured sends that
-  shape, with a number or string `ref`.
+  as a plain subscribe, sends no history and acks it as one, not even from an
+  offset a `resume` frame left (the field is present, so section 3.5 does not
+  apply), and a server MUST NOT gap-fill for a `subscribe` or `subscribe-batch`
+  that asks in any other way than the shape above or section 3.5's kept offset;
+  a client that wants its offset honoured sends that shape, with a number or
+  string `ref`.
 
 #### 3.2.1 Topic names (normative)
 
@@ -398,10 +401,17 @@ Each `lastSeenSeqs` key names a topic the client asks to recover. The frame
 subscribes nothing, so a server that authorizes subscribes serves history at once
 only for topics the connection already holds. It may keep the offset and epoch
 of any other key. The next `subscribe` or `subscribe-batch` frame naming that
-topic on the connection takes them whatever its outcome; one that carries a
-`ref` and no `recover` of its own recovers the topic as if it carried `recover`
-(section 3.2), authorized and ordered by that subscribe. A later `resume` frame
-replaces what was kept. For each key it refuses outright the server sends the
+topic on the connection takes them; one that carries a `ref` and no `recover`
+field at all (a `subscribe-batch` whose `recover` map leaves the topic out
+carries one) recovers the topic as if it carried `recover` (section 3.2),
+authorized and ordered by that subscribe. Whatever that frame does with the
+topic uses them up, unless it refuses the topic with a reason that asks the
+client to send the subscribe again: after `RATE_LIMITED` or `BATCH_OVERFLOW`
+they stay kept for the retry, unless the same frame recovered the topic through
+another entry and the connection holds it; for a topic one frame names twice
+the offset comes back once that frame has answered every entry. A later
+`resume` frame replaces what was kept.
+For each key it refuses outright the server sends the
 `__replay:{topic}` `denied` event (section 8.1) with the refusal reason as
 `code`, ahead of `resumed`, so the client drops that topic's offset instead of
 reading the ack as covering it. `lastSeenEpochs` entries are read only for

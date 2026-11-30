@@ -2234,9 +2234,9 @@ export interface ResumeContext {
 	 * off), any well-formed topic other than a plugin channel such as
 	 * `__group:*` it does not hold. Under an authorization the other topics
 	 * are kept: the next subscribe frame naming one takes it, and recovers it
-	 * only when that frame carries a `ref` and no `recover` of its own and is
-	 * allowed; your subscribe hook is not run
-	 * for the frame. A refused topic is absent here and the client was told
+	 * only when that frame carries a `ref` and no `recover` field and is
+	 * allowed (a `RATE_LIMITED` or `BATCH_OVERFLOW` refusal leaves it kept for
+	 * the retry); your subscribe hook is not run for the frame. A refused topic is absent here and the client was told
 	 * (`__replay:{topic}` `denied` on the whole-session frame,
 	 * `subscribe-denied` on a resubscribe).
 	 */

@@ -210,6 +210,65 @@ describeUWS('standalone resume authorization (createTestServer)', () => {
 		expect(seen).toEqual([{}]);
 	});
 
+	it('keeps an offset handed back after a newer resume frame out of that frame\'s set', async () => {
+		// The hook holds the first subscribe for `room` and then throttles it;
+		// a second resume frame arrives while it waits.
+		let release = () => {};
+		let held = false;
+		const seen = [];
+		const c = await boot({
+			subscribe(_ws, topic, { platform }) {
+				if (topic !== 'room' || held) return undefined;
+				held = true;
+				return new Promise((resolve) => { release = () => resolve('RATE_LIMITED'); platform.send(_ws, 'probe', 'parked', null); });
+			},
+			resume(_ws, ctx) { seen.push({ ...ctx.lastSeenSeqs }); }
+		});
+		c.send({ type: 'resume', sessionId: 's', lastSeenSeqs: { room: 5 } });
+		expect(await c.waitFor(() => c.resumed() === 1)).toBe(true);
+		c.send({ type: 'subscribe', topic: 'room', ref: 1 });
+		expect(await c.waitFor(() => c.frames.some((f) => f?.event === 'parked'))).toBe(true);
+		c.send({ type: 'resume', sessionId: 's', lastSeenSeqs: { other: 1 } });
+		expect(await c.waitFor(() => c.resumed() === 2)).toBe(true);
+		release();
+		expect(await c.waitFor(() => c.frames.some((f) => f?.type === 'subscribe-denied' && f.ref === 1 && f.reason === 'RATE_LIMITED'))).toBe(true);
+		c.send({ type: 'subscribe', topic: 'room', ref: 2 });
+		c.send({ type: 'subscribe', topic: 'other', ref: 3 });
+		expect(await c.waitFor(() => c.subscribed() === 2)).toBe(true);
+		// The newer frame named only `other`: `room` is not recovered from the
+		// offset its throttled subscribe handed back.
+		expect(seen).toEqual([{}, {}, { other: 1 }]);
+	});
+
+	it('hands the offset back for a topic that went live without its history while its throttled subscribe waited', async () => {
+		// The first subscribe for `room` takes the kept offset and waits in the
+		// hook; a second one lands meanwhile; the first is then throttled.
+		let release = () => {};
+		let calls = 0;
+		const seen = [];
+		const c = await boot({
+			subscribe(_ws, topic, { platform }) {
+				if (topic !== 'room' || calls++ > 0) return undefined;
+				return new Promise((resolve) => { release = () => resolve('RATE_LIMITED'); platform.send(_ws, 'probe', 'parked', null); });
+			},
+			resume(_ws, ctx) { seen.push({ ...ctx.lastSeenSeqs }); }
+		});
+		c.send({ type: 'resume', sessionId: 's', lastSeenSeqs: { room: 5 } });
+		expect(await c.waitFor(() => c.resumed() === 1)).toBe(true);
+		c.send({ type: 'subscribe', topic: 'room', ref: 1 });
+		expect(await c.waitFor(() => c.frames.some((f) => f?.event === 'parked'))).toBe(true);
+		c.send({ type: 'subscribe', topic: 'room', ref: 2 });
+		expect(await c.waitFor(() => c.frames.some((f) => f?.type === 'subscribed' && f.ref === 2))).toBe(true);
+		release();
+		expect(await c.waitFor(() => c.frames.some((f) => f?.type === 'subscribe-denied' && f.ref === 1 && f.reason === 'RATE_LIMITED'))).toBe(true);
+		c.send({ type: 'subscribe', topic: 'room', ref: 3 });
+		expect(await c.waitFor(() => c.frames.some((f) => f?.type === 'subscribed' && f.ref === 3))).toBe(true);
+		// The second subscribe took nothing and landed plain, so the topic is live
+		// without the history the throttled one took: its offset came back, and
+		// the next subscribe fills the gap.
+		expect(seen).toEqual([{}, { room: 5 }]);
+	});
+
 	it('lets a subscribe with its own recover take the kept key without using it', async () => {
 		const seen = [];
 		const c = await boot({

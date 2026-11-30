@@ -7,6 +7,11 @@
 // - `private:*` is allowed only while the server is making this connection a
 //   member of that exact topic (the `join` message below), so a test can hold a
 //   topic the hook refuses to everyone, the holder included, from then on;
+// - `gate:*` is refused until the connection sends `allow` for that topic, so a
+//   test can have one subscribe refused and the next one allowed;
+// - `slow:*` is answered `RATE_LIMITED` the same way, as an app throttling;
+// - `park:*` waits in the hook until the connection sends `release`, so a test
+//   can fill the connection's in-flight subscribe budget;
 // - anything else is allowed.
 //
 // Every call is recorded, so a suite can tell whether the resume frame consulted
@@ -15,11 +20,16 @@
 
 const CALLS = '__resumeAuthzCalls';
 const MEMBER = '__resumeAuthzMember';
+const ALLOWED = '__resumeAuthzAllowed';
+const PARKED = '__resumeAuthzParked';
 
 export function subscribe(ws, topic) {
 	const ud = ws.getUserData();
 	(ud[CALLS] || (ud[CALLS] = [])).push(topic);
 	if (topic.startsWith('private:')) return ud[MEMBER] === topic ? undefined : false;
+	if (topic.startsWith('gate:')) return ud[ALLOWED]?.has(topic) ? undefined : false;
+	if (topic.startsWith('slow:')) return ud[ALLOWED]?.has(topic) ? undefined : 'RATE_LIMITED';
+	if (topic.startsWith('park:')) return new Promise((resolve) => { (ud[PARKED] || (ud[PARKED] = [])).push(resolve); });
 	return undefined;
 }
 
@@ -47,6 +57,27 @@ export async function message(ws, { data, platform }) {
 		let denial;
 		try { denial = await platform.subscribe(ws, msg.topic); } finally { ud[MEMBER] = undefined; }
 		platform.send(ws, 'probe', 'joined', { topic: msg.topic, denial: denial ?? null });
+	}
+
+	// Let the hook allow one `gate:*` topic for this connection from now on.
+	if (msg.type === 'allow') {
+		(ud[ALLOWED] || (ud[ALLOWED] = new Set())).add(msg.topic);
+		platform.send(ws, 'probe', 'allowed', { topic: msg.topic });
+	}
+
+	// How many subscribes wait in the hook, and letting them all through.
+	if (msg.type === 'parked') {
+		platform.send(ws, 'probe', 'parked', { nonce: msg.nonce, count: ud[PARKED]?.length ?? 0 });
+	}
+	if (msg.type === 'release') {
+		for (const resolve of (ud[PARKED] || []).splice(0)) resolve(undefined);
+		platform.send(ws, 'probe', 'released', { nonce: msg.nonce });
+	}
+
+	// How many connections hold the topic, so a suite can tell when a subscribe
+	// that carries no ref has landed.
+	if (msg.type === 'count') {
+		platform.send(ws, 'probe', 'count', { nonce: msg.nonce, count: platform.subscribers(msg.topic) });
 	}
 
 	// How many times the resume hook ran for session ids with this prefix.
