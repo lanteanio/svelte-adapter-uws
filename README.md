@@ -872,13 +872,13 @@ With `websocket: true`, a built-in handler accepts all connections and handles s
 
 ### Auto-discovered handler
 
-Create `src/hooks.ws.js` (or `.ts`, `.mjs`) and it will be automatically discovered - no config needed:
+Create `src/hooks.ws.js` (or `.ts`, `.mjs`) and it will be automatically discovered - no config needed: Upgrade data drops the top-level `__proto__` key.
 
 **src/hooks.ws.js**
 
 ```js
 // Called during the HTTP -> WebSocket upgrade handshake.
-// Return an object to accept (becomes ws.getUserData()). Its top-level __proto__ key is dropped.
+// Return an object to accept (becomes ws.getUserData()).
 // Return false to reject with 401.
 // Omit this export to accept all connections.
 export async function upgrade({ headers, cookies, url, remoteAddress }) {
