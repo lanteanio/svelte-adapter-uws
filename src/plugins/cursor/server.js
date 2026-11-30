@@ -50,7 +50,6 @@
  * @module svelte-adapter-uws/plugins/cursor
  */
 
-import { threadId } from 'node:worker_threads';
 import { ROSTER_INTERVAL } from './roster.js';
 import { types as utilTypes } from 'node:util';
 import { assertSafeTopic } from '../_shared/topic.js';
@@ -58,7 +57,7 @@ import { cellSpan, packCell } from './viewport-grid.js';
 import { encodeCursor, CURSOR_CAPABILITY, CURSOR_SCHEMA_VERSION, CURSOR_CAPABILITY_DICT, CURSOR_CAPABILITY_TIME, CURSOR_CAPABILITY_STREAM, CursorEncodeDict, CursorTimeEncodeDict, CursorStreamEncodeDict } from './codec.js';
 import { WS_CAPS, WS_SUBSCRIPTIONS, isSettledSubscriptionRegistry, observeSubscriptionRemovals, trackedUnsubscribe, registerDerivedTopicPrefix, authorizeDerivedSubscribe, pendingSubscribe, markSideEffectHooks } from '../../runtime/utils.js';
 import { MAX_PROJECTION_DEPTH, exceedsDepth } from '../_shared/sensitive.js';
-import { monotonicNow, wallEpoch, setTimer, clearTimer } from '../../runtime/runtime.js';
+import { monotonicNow, wallEpoch, randomBytes as runtimeRandomBytes, setTimer, clearTimer } from '../../runtime/runtime.js';
 import { readPluginOptions, assertBooleanOption, assertTimerCeiling } from '../_shared/options.js';
 
 /** The keys createCursor reads; anything else draws one unknown-key warning. */
@@ -83,12 +82,6 @@ const CURSOR_NESTED_OPTION_KEYS = {
 };
 
 const TOPIC_PREFIX = '__cursor:';
-// Multiple tracker instances and module copies share a counter in each worker.
-// Thread ids disambiguate workers in the native relay. The main thread keeps
-// the same short decimal keys on JSON and full-string binary position frames.
-const sequenceSlot = Symbol.for('lantean.cursor.connection-sequence.v1');
-const connectionSequence = globalThis[sequenceSlot] ??= { next: 0 };
-const keyPrefix = threadId === 0 ? '' : threadId.toString(36) + '.';
 // One decoder for the process, like every other decode site in the runtime
 // (handler/config.js, wire.js, relay-ring.js). Only the fallback path below
 // uses it; the pre-parsed envelope needs no decode at all.
@@ -558,6 +551,9 @@ export function createCursor(options = {}) {
 	 * @type {Map<any, { key: string, user: any, topics: Set<string> }>}
 	 */
 	const wsState = new Map();
+	// Capacity eviction releases all roster data. Keep only the correlation
+	// key while the socket itself remains live and can rejoin this tracker.
+	const socketKeys = new WeakMap();
 
 	/**
 	 * Per-topic local cursor state. Drives the per-(ws, topic) throttle
@@ -756,8 +752,13 @@ export function createCursor(options = {}) {
 				// than crashing the worker.
 				try { userData = ws.getUserData(); } catch { userData = {}; }
 			}
+			let key = socketKeys.get(ws);
+			if (key === undefined) {
+				key = Buffer.from(runtimeRandomBytes(12)).toString('base64url');
+				socketKeys.set(ws, key);
+			}
 			state = {
-				key: keyPrefix + ++connectionSequence.next,
+				key,
 				user: select(userData),
 				topics: new Set()
 			};

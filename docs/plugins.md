@@ -1354,7 +1354,7 @@ Latency cost vs. the alternate "fire-the-first-mover-synchronously" design: the 
 
 #### Limitations
 
-- **In-memory.** Cursor positions live in the process. In cluster mode, each worker tracks its own connections. For cross-instance cursor sharing use the Redis-backed variant from the [extensions](https://github.com/lanteanio/svelte-adapter-uws-extensions) package.
+- **In-memory.** Cursor positions live in the process. In a native cluster, each worker tracks its own connections and live room updates travel across the relay. Each tracked connection gets a fresh 16-character base64url roster key drawn from 96 random bits, including after a worker restarts. Two independently drawn keys match with probability 2^-96. A live socket keeps its key if a capacity eviction makes it rejoin the tracker. Compare keys as opaque strings. The server authorizes subscriptions separately. The negotiated dictionary sends the string once and uses a short integer on subsequent moves. The older full-string encoding includes all 16 characters on each move. For cross-instance cursor sharing use the Redis-backed variant from the [extensions](https://github.com/lanteanio/svelte-adapter-uws-extensions) package.
 - **No persistence.** Positions are lost on restart. This is intentional - cursors are ephemeral.
 
 ### Smooth (prediction and reconciliation)

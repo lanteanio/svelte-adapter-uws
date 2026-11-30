@@ -100,6 +100,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Smooth authority drains continue past a failed entity. `SmoothDrainError` identifies each failed command and carries all committed output. Use `validateCommand` to reject malformed client commands before enqueue.
 
+- Cursor roster keys use 96 random bits per tracked connection. An observer can follow two movers on different native I/O workers and remove either one independently.
+
 - Bound unread request bodies while a streamed response is in progress. A late read fails once the unclaimed queue fills, while a reader already held by the application can finish.
 
 - Serve standalone gzip and Brotli downloads, preserve literal client files when a prerendered clean path matches, and keep encoded slashes inside their original path segment.

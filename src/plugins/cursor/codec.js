@@ -293,7 +293,8 @@ export function encodeCursor(event, data, state) {
 		switch (event) {
 			case 'update': {
 				if (!data || typeof data.key !== 'string' || !isXY(data.data)) return null;
-				const w = new ByteWriter(24);
+				// A legacy update carries the full 16-byte roster key and two floats.
+				const w = new ByteWriter(dict ? 24 : 26);
 				w.u8(OP_UPDATE);
 				if (stamped) writeStamp(w, dict);
 				writeKeyRef(w, data.key, dict);
@@ -319,7 +320,7 @@ export function encodeCursor(event, data, state) {
 					const e = data[i];
 					if (!e || typeof e.key !== 'string' || !isXY(e.data)) return null;
 				}
-				const w = new ByteWriter(16 + data.length * 16);
+				const w = new ByteWriter(16 + data.length * (dict ? 16 : 25));
 				w.u8(OP_BULK);
 				if (stamped) writeStamp(w, dict);
 				w.varint(data.length);
@@ -347,7 +348,7 @@ export function encodeCursor(event, data, state) {
 			}
 			case 'remove': {
 				if (!data || typeof data.key !== 'string') return null;
-				const w = new ByteWriter(16);
+				const w = new ByteWriter(dict ? 16 : 18);
 				w.u8(OP_REMOVE);
 				writeKeyRef(w, data.key, dict);
 				// A departed cursor leaves the value-stream chain: a re-appearing
