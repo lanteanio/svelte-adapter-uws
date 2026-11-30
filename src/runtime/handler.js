@@ -706,10 +706,10 @@ if (WS_ENABLED) {
 	const failedOpenConnections = new WeakSet();
 	// A native open with admission enabled already owns its upgrade permit.
 	// Early setup may fail before its private marker can be read or restored.
-	function failOpen(ws, err, requestId) {
+	function failOpen(ws, err, requestId, releasePermit) {
 		failedOpenConnections.add(ws);
 		wsConnections.delete(ws);
-		if (admission.maxConnections > 0) {
+		if (releasePermit) {
 			admission.releaseConnection();
 			gConnectionHeadroom?.set(admission.connectionHeadroom);
 		}
@@ -722,7 +722,10 @@ if (WS_ENABLED) {
 			message: 'Connection setup failed after the upgrade completed.',
 			attributes: { requestId, error: diagnosticError(err) }
 		});
-		try { ws.end(1011, 'Connection setup failed'); } catch { /* native side already gone */ }
+		// The instance also carries application data. Use the transport method
+		// even if a field on the instance shadows it.
+		try { Object.getPrototypeOf(ws).end.call(ws, 1011, 'Connection setup failed'); }
+		catch { try { Object.getPrototypeOf(ws).close.call(ws); } catch { /* transport already closed */ } }
 	}
 	const ADMISSION_PER_TICK_BUDGET = wsOptions.upgradeAdmission?.perTickBudget ?? 0;
 	const messageAdmission = createMessageAdmission(wsOptions.messageAdmission);
@@ -2408,7 +2411,7 @@ if (WS_ENABLED) {
 				userData = ws.getUserData();
 				declareConnectionSlots(userData);
 			} catch (err) {
-				failOpen(ws, err, undefined);
+				failOpen(ws, err, undefined, admission.maxConnections > 0);
 				return;
 			}
 			if (admission.maxConnections > 0) {
@@ -2493,8 +2496,9 @@ if (WS_ENABLED) {
 				// Setup has no application-owned memberships yet. Release admission
 				// before diagnostics or close, and keep the app close hook paired
 				// only with connections whose app open hook could run.
-				if (userData[WS_CONNECTION_PERMIT]) userData[WS_CONNECTION_PERMIT] = undefined;
-				failOpen(ws, err, userData[WS_PLATFORM]?.requestId ?? carriedRequestId);
+				const releasePermit = userData[WS_CONNECTION_PERMIT] === true;
+				if (releasePermit) userData[WS_CONNECTION_PERMIT] = undefined;
+				failOpen(ws, err, userData[WS_PLATFORM]?.requestId ?? carriedRequestId, releasePermit);
 				return;
 			}
 			if (wsModule.open) runOpenHook(wsModule, ws, { platform: userData[WS_PLATFORM] });
