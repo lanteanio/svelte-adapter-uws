@@ -48,7 +48,7 @@
  *
  * @module scripts/check-uws-pin
  */
-import { existsSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { dirname, resolve, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
@@ -58,6 +58,7 @@ import {
 	COMPATIBILITY_START,
 	parseCompatibility,
 	publishedAdapterReleases,
+	qualificationFiles,
 	renderCompatibility,
 	uwsRefFromSpec,
 	validateCompatibility
@@ -419,10 +420,7 @@ function main() {
 			sveltekit: undefined,
 			siblingManifest: () => null,
 			releases,
-			readReport: (path) => {
-				const file = join(root, ...path.split('/'));
-				return existsSync(file) ? readFileSync(file, 'utf8') : null;
-			},
+			...qualificationFiles(root),
 			today: new Date().toISOString().slice(0, 10)
 		});
 		if (errors.length === 0) installTupleRecords = pkg.installTuple.published;

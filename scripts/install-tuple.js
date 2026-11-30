@@ -46,6 +46,8 @@ export function qualificationDir(version) {
 }
 
 const TUPLE_KEYS = ['schemaVersion', 'siblings', 'requires', 'tested', 'published'];
+// Present only while a prerequisite is advertised narrower than the adapter declares it.
+const TUPLE_OPTIONAL_KEYS = ['narrowed'];
 const RECORD_KEYS = ['adapter', 'siblings', 'native', 'node', 'requires', 'tested', 'preflight', 'qualification'];
 const CALENDAR_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const PLATFORM_RE = /^(?:linux|darwin|win32)-(?:x64|arm64)$/;
@@ -59,19 +61,21 @@ const NPM_RANGE = { loose: true };
 const plain = (value) => Object.prototype.toString.call(value) === '[object Object]';
 const exact = (value) => typeof value === 'string' && valid(value) === value;
 const range = (value) => typeof value === 'string' && value.trim() === value && value !== '' && !/[\r\n]/.test(value) && validRange(value, NPM_RANGE) !== null;
+const oneLine = (value) => typeof value === 'string' && value.trim() === value && value !== '' && !/[\r\n]/.test(value);
 const train = (version) => major(version) + '.' + minor(version);
 const isPrerelease = (version) => prerelease(version) !== null;
 
-function exactKeys(value, keys, label, errors) {
+function exactKeys(value, keys, label, errors, optional = []) {
 	if (!plain(value)) {
 		errors.push(label + ' must be an object');
 		return false;
 	}
 	const actual = Object.keys(value);
 	const missing = keys.filter((key) => !actual.includes(key));
-	const extra = actual.filter((key) => !keys.includes(key));
+	const extra = actual.filter((key) => !keys.includes(key) && !optional.includes(key));
 	if (missing.length || extra.length) {
 		errors.push(label + ' must have exactly the keys ' + keys.join(', ') +
+			(optional.length ? ' (and optionally ' + optional.join(', ') + ')' : '') +
 			(missing.length ? '; missing ' + missing.join(', ') : '') +
 			(extra.length ? '; unexpected ' + extra.join(', ') : ''));
 		return false;
@@ -120,6 +124,41 @@ function validateTupleBody(body, adapterVersion, label, errors) {
 		}
 	}
 	return requiresValid;
+}
+
+/**
+ * `requires` advertises what the adapter itself declares - its peer ranges and
+ * its Node engine - unless `installTuple.narrowed` records, per prerequisite,
+ * why the tuple accepts less (another package it names declares a smaller
+ * range). A narrower range without a reason under-states what the release
+ * supports. A reason on a range that is not narrower is refused as well, so
+ * one left behind cannot excuse a later narrowing.
+ */
+function narrowedRequirementErrors(pkg, label, requiresValid) {
+	const errors = [];
+	const tuple = pkg.installTuple;
+	const recorded = tuple.narrowed;
+	if (recorded !== undefined) {
+		const names = plain(recorded) ? Object.keys(recorded) : [];
+		if (names.length === 0 || !names.every((name) => REQUIREMENTS.includes(name) && oneLine(recorded[name])))
+			errors.push('installTuple narrowed must map one or more of ' + REQUIREMENTS.join(', ') + ' to a one-line reason');
+	}
+	if (!requiresValid) return errors;
+	const own = adapterMember(pkg);
+	const declared = { ...own.peerDependencies, node: own.node };
+	for (const name of REQUIREMENTS) {
+		const advertised = tuple.requires[name];
+		const known = range(declared[name]);
+		const narrower = known && subset(advertised, declared[name], NPM_RANGE) && !subset(declared[name], advertised, NPM_RANGE);
+		const reasoned = plain(recorded) && Object.hasOwn(recorded, name);
+		if (narrower && !reasoned)
+			errors.push(label + ': requires ' + name + ' ' + advertised + ' is narrower than ' + ADAPTER + ' declares (' + declared[name] +
+				'); widen it, or record why under installTuple.narrowed');
+		if (!narrower && reasoned)
+			errors.push(label + ': narrowed records a reason for ' + name + ', but requires ' + advertised + ' is not narrower than ' + ADAPTER + ' declares' +
+				(known ? ' (' + declared[name] + ')' : '') + '; remove it');
+	}
+	return errors;
 }
 
 /**
@@ -219,17 +258,18 @@ export function siblingMember(manifest) {
  * @param {Map<string, { publishedAt: string }>} context.releases - the adapter's published identities
  * @param {(path: string) => string | null} context.readReport - committed qualification report text
  * @param {(version: string) => string[]} [context.listReports] - committed report paths under docs/qualification/<version>/ (the qualified tuple and withdrawn files excluded)
- * @param {() => string[]} [context.qualifiedVersions] - every folder name under docs/qualification/
+ * @param {() => string[]} [context.qualifiedVersions] - every folder name under docs/qualification/; without it no folder is seen, so a published release this checkout moved past reads as unqualified
  * @param {string} context.today - YYYY-MM-DD, UTC
  * @returns {string[]}
  */
 export function validateInstallTuple(pkg, context) {
 	const errors = [];
 	const tuple = pkg.installTuple;
-	if (!exactKeys(tuple, TUPLE_KEYS, 'installTuple', errors)) return errors;
+	if (!exactKeys(tuple, TUPLE_KEYS, 'installTuple', errors, TUPLE_OPTIONAL_KEYS)) return errors;
 	if (tuple.schemaVersion !== 1) errors.push('installTuple: unsupported schemaVersion');
 	const label = 'installTuple ' + ADAPTER + '@' + pkg.version;
 	const requiresValid = validateTupleBody(tuple, pkg.version, label, errors);
+	errors.push(...narrowedRequirementErrors(pkg, label, requiresValid));
 	const row = context.currentRow;
 	if (row) {
 		for (const [field, name] of [['realtime_version', 'svelte-realtime'], ['extensions_version', 'svelte-adapter-uws-extensions']]) {
@@ -243,6 +283,12 @@ export function validateInstallTuple(pkg, context) {
 		for (const version of tuple.tested['@sveltejs/kit']) {
 			if (!context.sveltekit.includes(version))
 				errors.push(label + ': tested @sveltejs/kit ' + version + ' is not a version the release gate builds against (' + context.sveltekit.join(', ') + ')');
+		}
+		// And the other way round: a version the gate builds inside requires
+		// is tested, so the list cannot fall behind what the tree exercises.
+		for (const version of requiresValid ? context.sveltekit : []) {
+			if (exact(version) && satisfies(version, tuple.requires['@sveltejs/kit'], NPM_RANGE) && !tuple.tested['@sveltejs/kit'].includes(version))
+				errors.push(label + ': tested @sveltejs/kit omits ' + version + ', which requires accepts and the release gate builds against');
 		}
 	}
 	if (requiresValid && plain(tuple.siblings)) {

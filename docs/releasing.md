@@ -466,10 +466,16 @@ reads the version the dist-tag names.
 
 - `requires` - the Node, SvelteKit and Svelte ranges the whole tuple accepts.
   Each is declared by at least one member and lies inside every member's
-  declaration of it.
+  declaration of it. Each is as wide as the adapter's own declaration (its
+  peer range, or its Node engine) unless `narrowed` says why it is not.
 
-- `tested` - the exact SvelteKit versions, inside `requires`, that the
-  release gate builds against.
+- `narrowed` - optional, present only while `requires` advertises less than
+  the adapter declares: a map from that prerequisite (`node`, `@sveltejs/kit`
+  or `svelte`) to a one-line reason, such as the package in the tuple whose
+  own range is smaller.
+
+- `tested` - the exact SvelteKit versions the release gate builds against
+  that lie inside `requires`: every one of them, and no others.
 
 - `published` - immutable records for adapter versions published before
   their manifest carried the field. A record names `adapter`, `siblings`, the
@@ -602,8 +608,11 @@ commit as in steps 4 to 7.
 
 `node scripts/check-compatibility.js` (part of `npm run check`) refuses a
 tuple whose siblings disagree with the train row, cross trains or stability,
-or are not exact; a range where an exact version belongs; `tested` versions
-outside `requires` or outside what the gate builds; a peer graph that does
+or are not exact; a range where an exact version belongs; a `requires` range
+narrower than the adapter's own declaration without a `narrowed` reason, or a
+reason for a range that is not narrower; `tested` versions outside `requires`
+or outside what the gate builds, or a built version inside `requires` left
+out of `tested`; a peer graph that does
 not close against workspace siblings at those exact versions; a record without
 a published adapter identity in the release manifest, dated in the future or
 before that publication, or whose reports do not show the record's exact tuple

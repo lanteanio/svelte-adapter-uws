@@ -855,6 +855,37 @@ export function publishedAdapterReleases(manifest) {
 	return releases;
 }
 
+/**
+ * The committed install reports as validateInstallTuple reads them: one folder
+ * per qualified adapter version under docs/qualification/. Every caller of
+ * validateInstallTuple on a real tree passes all three, because a checkout
+ * that moved past a published release is held to that release's folder.
+ *
+ * @param {string} [base] - repository or package root
+ * @returns {{ readReport: (path: string) => string | null, qualifiedVersions: () => string[], listReports: (version: string) => string[] }}
+ */
+export function qualificationFiles(base = root) {
+	const qualificationRoot = join(base, "docs", "qualification");
+	return {
+		readReport: (path) => {
+			const file = join(base, ...path.split("/"));
+			return existsSync(file) ? readFileSync(file, "utf8") : null;
+		},
+		qualifiedVersions: () =>
+			existsSync(qualificationRoot)
+				? readdirSync(qualificationRoot).filter((name) => statSync(join(qualificationRoot, name)).isDirectory())
+				: [],
+		listReports: (version) => {
+			const dir = join(qualificationRoot, version);
+			if (!existsSync(dir)) return [];
+			return readdirSync(dir)
+				.filter((name) => name.endsWith(".json") && name !== QUALIFIED_TUPLE_FILE && name !== WITHDRAWN_FILE)
+				.sort()
+				.map((name) => "docs/qualification/" + version + "/" + name);
+		},
+	};
+}
+
 function boundedBlockBounds(source, startMarker, endMarker, label) {
 	const starts = source.split(startMarker).length - 1;
 	const ends = source.split(endMarker).length - 1;
@@ -2490,27 +2521,10 @@ async function main() {
 	const releases = publishedAdapterReleases(
 		readFileSync(releaseManifestPath, "utf8"),
 	);
-	const readReport = (path) => {
-		const file = join(root, ...path.split("/"));
-		return existsSync(file) ? readFileSync(file, "utf8") : null;
-	};
-	// Committed install reports, one folder per qualified adapter version.
-	const qualificationRoot = join(root, "docs", "qualification");
-	const qualifiedVersions = () =>
-		existsSync(qualificationRoot)
-			? readdirSync(qualificationRoot).filter((name) => statSync(join(qualificationRoot, name)).isDirectory())
-			: [];
-	const listReports = (version) => {
-		const dir = join(qualificationRoot, version);
-		if (!existsSync(dir)) return [];
-		return readdirSync(dir)
-			.filter((name) => name.endsWith(".json") && name !== QUALIFIED_TUPLE_FILE && name !== WITHDRAWN_FILE)
-			.sort()
-			.map((name) => "docs/qualification/" + version + "/" + name);
-	};
+	const { readReport, qualifiedVersions, listReports } = qualificationFiles();
 	const recordedVersions = new Set(pkg.installTuple?.published?.map((record) => record.adapter) ?? []);
 	const withdrawnVersions = qualifiedVersions().filter(
-		(version) => !recordedVersions.has(version) && existsSync(join(qualificationRoot, version, WITHDRAWN_FILE)),
+		(version) => !recordedVersions.has(version) && readReport("docs/qualification/" + version + "/" + WITHDRAWN_FILE) !== null,
 	);
 	const ownReports = Object.fromEntries(
 		qualifiedVersions()

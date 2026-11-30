@@ -2877,8 +2877,8 @@ describe("adapter floor columns", () => {
 		expect(validateCompatibility(at("legacy", { realtime_adapter_floor: "0.4.0" }), pkg)).toContain(
 			"legacy: untagged legacy channel must not claim release or runtime facts",
 		);
-		expect(validateCompatibility(at("prerelease", { extensions_adapter_floor: "0.6.0-next.98" }), pkg)).toContain(
-			"prerelease: extensions_adapter_floor 0.6.0-next.98 is above the row's adapter release 0.6.0-next.97",
+		expect(validateCompatibility(at("prerelease", { extensions_adapter_floor: "0.6.0-next.99" }), pkg)).toContain(
+			"prerelease: extensions_adapter_floor 0.6.0-next.99 is above the row's adapter release 0.6.0-next.98",
 		);
 		expect(validateCompatibility(at("stable", { realtime_adapter_floor: "0.5.13" }), pkg)).toContain(
 			"stable: realtime_adapter_floor 0.5.13 is above the row's adapter release 0.5.12",

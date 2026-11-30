@@ -1,0 +1,20 @@
+{
+	"adapter": "0.6.0-next.97",
+	"siblings": {
+		"svelte-realtime": "0.6.0-next.92",
+		"svelte-adapter-uws-extensions": "0.6.0-next.65"
+	},
+	"native": "https://github.com/uNetworking/uWebSockets.js/archive/refs/tags/v20.69.0.tar.gz",
+	"node": ">=22.0.0",
+	"requires": {
+		"node": ">=22.0.0",
+		"svelte": "^4.0.0 || ^5.0.0",
+		"@sveltejs/kit": "^2.0.0"
+	},
+	"tested": {
+		"@sveltejs/kit": [
+			"2.70.2"
+		]
+	},
+	"preflight": "svelte-adapter-uws-preflight"
+}

@@ -5,6 +5,25 @@ All notable changes to `svelte-adapter-uws` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.0-next.98] - 2026-11-30
+
+<!-- consumer-release-summary:start -->
+### Consumer summary
+
+- **Fixed: the install tuple declares SvelteKit 3.** The `installTuple` in the package manifest now advertises the SvelteKit range the adapter's peer dependency accepts and lists both SvelteKit versions the release is built against, so a tool that resolves the tuple for a dist-tag from registry metadata no longer reads SvelteKit 3 as unsupported.
+  - **Affects:** Tools and scripts that read `installTuple` from `svelte-adapter-uws/package.json` or from registry metadata.
+  - **Action:** None; the peer range already accepted SvelteKit 3, so installs are unaffected.
+  - **Requires:** No new dependency or option.
+  - **Compatibility:** The tuple's SvelteKit range widens from `^2.0.0` to `^2.0.0 || ^3.0.0` and its tested versions gain `3.0.1`; nothing else in the tuple moves.
+  - **Detail:** [Fixed engineering detail](#fixed).
+<!-- consumer-release-summary:end -->
+
+### Fixed
+
+- `installTuple` in `package.json` declared `requires["@sveltejs/kit"]` as `^2.0.0` and `tested` as `2.70.2`, while the adapter's own peer range accepts `^2.0.0 || ^3.0.0` and the tree builds its fixtures against SvelteKit `2.70.2` and `3.0.1`. The tuple now declares `^2.0.0 || ^3.0.0` and both versions, and the README tuple row, which is generated from it, says the same. `scripts/check-compatibility.js`, part of `npm run check`, refuses a `requires` range narrower than what the adapter itself declares, for Node, SvelteKit and Svelte alike, unless the new optional `installTuple.narrowed` map records a one-line reason for that prerequisite, such as another package in the tuple accepting less; a reason left on a range that is not narrower is refused too. It also refuses a `tested` list that leaves out a SvelteKit version inside `requires` that the tree builds against. `test/install-tuple.test.js` covers each refusal.
+
+- `scripts/check-uws-pin.js` reads the committed install qualification folders through the same accessors as `scripts/check-compatibility.js`. It used to validate the tuple without them, so once the tree moved past a published release that declares its own tuple it could not see that release's folder, stopped trusting the published records and reported the resolved native commit in the 0.5.12 reports as a stale install spec.
+
 ## [0.6.0-next.97] - 2026-11-06
 
 <!-- consumer-release-summary:start -->
