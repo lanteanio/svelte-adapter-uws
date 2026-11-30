@@ -16,6 +16,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - **Requires:** No new dependency or option.
   - **Compatibility:** The tuple's SvelteKit range widens from `^2.0.0` to `^2.0.0 || ^3.0.0` and its tested versions gain `3.0.1`; nothing else in the tuple moves.
   - **Detail:** [Fixed engineering detail](#fixed).
+
+- **Fixed: a cursor that `maxAge` expired comes back when its user moves.** A remote cursor that held still past `maxAge` used to stay hidden until the page reconnected, however much its user moved afterwards; it now shows again with the next position, in the plain `cursor()` store and on a canvas.
+  - **Affects:** Applications that pass `maxAge` to `cursor()`.
+  - **Action:** None; upgrade to get the fix.
+  - **Requires:** No new dependency or option.
+  - **Compatibility:** Only positions expire now; a user's metadata stays until the server reports the user gone or the next snapshot replaces it, and draws nothing meanwhile.
+  - **Detail:** [Fixed engineering detail](#fixed).
 <!-- consumer-release-summary:end -->
 
 ### Fixed
@@ -23,6 +30,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `installTuple` in `package.json` declared `requires["@sveltejs/kit"]` as `^2.0.0` and `tested` as `2.70.2`, while the adapter's own peer range accepts `^2.0.0 || ^3.0.0` and the tree builds its fixtures against SvelteKit `2.70.2` and `3.0.1`. The tuple now declares `^2.0.0 || ^3.0.0` and both versions, and the README tuple row, which is generated from it, says the same. `scripts/check-compatibility.js`, part of `npm run check`, refuses a `requires` range narrower than what the adapter itself declares, for Node, SvelteKit and Svelte alike, unless the new optional `installTuple.narrowed` map records a one-line reason for that prerequisite, such as another package in the tuple accepting less; a reason left on a range that is not narrower is refused too. It also refuses a `tested` list that leaves out a SvelteKit version inside `requires` that the tree builds against. `test/install-tuple.test.js` covers each refusal.
 
 - `scripts/check-uws-pin.js` reads the committed install qualification folders through the same accessors as `scripts/check-compatibility.js`. It used to validate the tuple without them, so once the tree moved past a published release that declares its own tuple it could not see that release's folder, stopped trusting the published records and reported the resolved native commit in the 0.5.12 reports as a stale install spec.
+
+- A remote cursor that `maxAge` expired stayed hidden while its user kept moving, until the page reconnected: the sweep in `plugins/cursor/decode.js` removed the user's roster entry together with the stale position, and the server sends `join` only once per connection. The sweep now removes only the stale position and its timestamp, so the cursor shows again with its user's next position; only `catalog`, `join` and `remove` change the roster. This covers the plain `cursor()` store and the canvas worker, and `test/cursor-max-age-real.test.js` drives both over real sockets.
 
 ## [0.6.0-next.97] - 2026-11-06
 

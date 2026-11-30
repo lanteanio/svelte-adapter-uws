@@ -1,10 +1,8 @@
-// Characterization tests for the cursor-store merge extracted into
-// plugins/cursor/decode.js. They pin the catalog / join / update / bulk /
-// remove semantics, the user/position output join, and the maxAge sweep so a
-// future refactor of either the store or the merge cannot drift the two apart.
-// These assert the exact state the inline merge in plugins/cursor/client.js
-// produced before extraction (positionMap / userMap / output Map), so a
-// regression in either side surfaces here.
+// The cursor-store merge in plugins/cursor/decode.js, which the plain store and
+// the canvas worker share: the catalog / join / update / bulk / remove
+// semantics, the user/position output join, and the maxAge sweep. The tests
+// assert the exact positionMap / userMap / timestamps state and output Map
+// each event leaves behind.
 
 import { describe, it, expect } from 'vitest';
 import { applyEvent, mergeOutput, sweepExpired } from '../src/plugins/cursor/decode.js';
@@ -98,7 +96,7 @@ describe('cursor decode applyEvent', () => {
 });
 
 describe('cursor decode sweepExpired', () => {
-	it('drops entries older than maxAge and reports a position was removed', () => {
+	it('drops positions older than maxAge, keeps the roster, and reports a position was removed', () => {
 		const state = newState();
 		applyEvent(state, { event: 'catalog', data: [{ key: 'a', user: 1 }] }, 1000);
 		applyEvent(state, { event: 'update', data: { key: 'a', data: { x: 1, y: 1 } } }, 1000);
@@ -109,8 +107,43 @@ describe('cursor decode sweepExpired', () => {
 		const changed = sweepExpired(state, 1000, 5500);
 		expect(changed).toBe(true);
 		expect([...state.positionMap]).toEqual([['b', { x: 2, y: 2 }]]);
-		expect([...state.userMap]).toEqual([['b', 2]]);
 		expect([...state.timestamps]).toEqual([['b', 5000]]);
+		// a is still connected: only catalog, join and remove change the roster.
+		expect([...state.userMap]).toEqual([['a', 1], ['b', 2]]);
+		expect([...mergeOutput(state).keys()]).toEqual(['b']);
+	});
+
+	it('shows a swept cursor again as soon as its user moves', () => {
+		const state = newState();
+		applyEvent(state, { event: 'catalog', data: [{ key: 'b', user: { id: 'B' } }] }, 0);
+		applyEvent(state, { event: 'bulk', data: [{ key: 'b', data: { x: 1, y: 1 } }] }, 0);
+		expect([...mergeOutput(state).keys()]).toEqual(['b']);
+
+		// b holds still past maxAge: the ghost goes.
+		expect(sweepExpired(state, 10_000, 15_000)).toBe(true);
+		expect(mergeOutput(state).size).toBe(0);
+
+		// b moves again, through either position event, and keeps moving.
+		applyEvent(state, { event: 'bulk', data: [{ key: 'b', data: { x: 50, y: 50 } }] }, 16_000);
+		expect(mergeOutput(state)).toEqual(new Map([['b', { user: { id: 'B' }, data: { x: 50, y: 50 } }]]));
+		for (let t = 17_000; t <= 116_000; t += 1000) {
+			applyEvent(state, { event: 'update', data: { key: 'b', data: { x: t, y: 0 } } }, t);
+			sweepExpired(state, 10_000, t);
+			expect(mergeOutput(state).get('b')?.data, 't=' + t).toEqual({ x: t, y: 0 });
+		}
+	});
+
+	it('leaves roster removal to remove and catalog', () => {
+		const state = newState();
+		applyEvent(state, { event: 'catalog', data: [{ key: 'a', user: 1 }, { key: 'b', user: 2 }] }, 0);
+		applyEvent(state, { event: 'bulk', data: [{ key: 'a', data: {} }, { key: 'b', data: {} }] }, 0);
+		sweepExpired(state, 1000, 5000);
+		applyEvent(state, { event: 'remove', data: { key: 'a' } }, 5000);
+		expect([...state.userMap.keys()]).toEqual(['b']);
+		applyEvent(state, { event: 'catalog', data: [] }, 5000);
+		expect(state.userMap.size).toBe(0);
+		applyEvent(state, { event: 'update', data: { key: 'b', data: {} } }, 6000);
+		expect(mergeOutput(state).size).toBe(0);
 	});
 
 	it('is a no-op for a non-positive maxAge', () => {

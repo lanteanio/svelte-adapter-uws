@@ -18,7 +18,7 @@ export interface CursorState {
  *
  * @param state the store's `{ positionMap, userMap, timestamps }`
  * @param event a decoded cursor frame, or `null` for a no-op
- * @param now timestamp stamped onto positions; defaults to `Date.now()`
+ * @param now timestamp stamped onto positions; defaults to the client runtime clock (`Date.now()` unless a harness injects one)
  */
 export function applyEvent(
 	state: CursorState,
@@ -35,12 +35,14 @@ export function mergeOutput(
 ): Map<string, { user: unknown; data: unknown }>;
 
 /**
- * Drop entries whose last position is older than `maxAge` ms, mutating
- * `state`'s Maps in place. Returns `true` when a position was removed. A
- * non-positive `maxAge` is a no-op.
+ * Drop positions older than `maxAge` ms, with their timestamps, mutating
+ * `state`'s Maps in place. The roster (`userMap`) is left to `catalog`, `join`
+ * and `remove`, so a swept cursor shows again with its user's next position.
+ * Returns `true` when a position was removed. A non-positive `maxAge` is a
+ * no-op.
  *
  * @param state the store's `{ positionMap, userMap, timestamps }`
  * @param maxAge expiry window in ms
- * @param now current time; defaults to `Date.now()`
+ * @param now current time; defaults to the client runtime clock (`Date.now()` unless a harness injects one)
  */
 export function sweepExpired(state: CursorState, maxAge: number, now?: number): boolean;

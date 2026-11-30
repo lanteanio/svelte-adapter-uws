@@ -598,50 +598,6 @@ describe('client store patterns', () => {
 		});
 	});
 
-	describe('cursor maxAge pattern', () => {
-		it('sweeps stale cursor entries', () => {
-			vi.useFakeTimers();
-			const maxAge = 3000;
-
-			/** @type {Map<string, { user: any, data: any }>} */
-			const cursorMap = new Map();
-			/** @type {Map<string, number>} */
-			const timestamps = new Map();
-
-			function update(key, user, data) {
-				cursorMap.set(key, { user, data });
-				timestamps.set(key, Date.now());
-			}
-
-			function sweep() {
-				const cutoff = Date.now() - maxAge;
-				let changed = false;
-				for (const [key, ts] of timestamps) {
-					if (ts < cutoff) {
-						timestamps.delete(key);
-						if (cursorMap.delete(key)) changed = true;
-					}
-				}
-				return changed;
-			}
-
-			update('c1', { name: 'Alice' }, { x: 10, y: 20 });
-			update('c2', { name: 'Bob' }, { x: 50, y: 60 });
-
-			vi.advanceTimersByTime(2000);
-			// Bob moves
-			update('c2', { name: 'Bob' }, { x: 55, y: 65 });
-
-			vi.advanceTimersByTime(1100);
-			sweep();
-			expect(cursorMap.size).toBe(1);
-			expect(cursorMap.has('c1')).toBe(false);
-			expect(cursorMap.get('c2').data).toEqual({ x: 55, y: 65 });
-
-			vi.useRealTimers();
-		});
-	});
-
 	describe('queue management', () => {
 		it('drops oldest when full', () => {
 			const MAX_QUEUE_SIZE = 5;

@@ -29,7 +29,9 @@
  * When `maxAge` is set, cursor entries that haven't received a position
  * update within that window are automatically removed. This makes
  * clients self-healing when the server fails to broadcast a `remove`
- * event (e.g. mass disconnects overwhelming Redis cleanup).
+ * event (e.g. mass disconnects overwhelming Redis cleanup). An expired
+ * cursor reappears with its user's next position: the sweep removes stale
+ * positions only, never the user metadata they are shown with.
  *
  * @module svelte-adapter-uws/plugins/cursor/client
  */

@@ -108,7 +108,7 @@ export interface CursorHandle<UserInfo = unknown> {
 
 /** Options shared by both `cursor()` forms. */
 export interface CursorStoreOptions {
-	/** Drop a cursor that has not updated within this many ms. */
+	/** Drop a cursor that has not updated within this many ms. It shows again with its next position. */
 	maxAge?: number;
 	/**
 	 * Opt into server-side viewport culling. While subscribed/mounted, the

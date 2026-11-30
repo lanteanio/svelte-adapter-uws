@@ -129,11 +129,19 @@ export function mergeOutput(state) {
 }
 
 /**
- * Drop entries whose last position is older than `maxAge` ms, mutating
+ * Drop positions older than `maxAge` ms, with their timestamps, mutating
  * `state`'s Maps in place. Returns `true` when a position was actually removed
- * (so the caller should re-emit), matching the inline sweep's "changed" signal
- * exactly: a user-only entry whose timestamp expired clears its user metadata
- * but does not on its own request a re-emit (it was never in the output).
+ * (so the caller should re-emit).
+ *
+ * The roster is left alone. A user who holds still past `maxAge` is still
+ * connected, and the server sends no second `join` for them, so dropping their
+ * roster entry here would hide every later position until the next `catalog`.
+ * Only the server knows who is connected, so membership changes only through
+ * `catalog`, `join` and `remove`. When a `remove` never arrives (a frame shed
+ * past the backpressure limit, a server that dropped the user without sending
+ * one), the sweep still clears the stale position, which is all that was on
+ * screen; the user's metadata stays until the next `catalog` replaces the
+ * roster, and draws nothing meanwhile.
  *
  * A non-positive `maxAge` disables the sweep and is a no-op.
  *
@@ -144,14 +152,13 @@ export function mergeOutput(state) {
  */
 export function sweepExpired(state, maxAge, now = runtimeNow()) {
 	if (!maxAge || maxAge <= 0) return false;
-	const { positionMap, userMap, timestamps } = state;
+	const { positionMap, timestamps } = state;
 	const cutoff = now - maxAge;
 	let changed = false;
 	for (const [key, ts] of timestamps) {
 		if (ts < cutoff) {
 			timestamps.delete(key);
 			if (positionMap.delete(key)) changed = true;
-			userMap.delete(key);
 		}
 	}
 	return changed;
