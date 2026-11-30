@@ -350,9 +350,15 @@ describe('createClientIpResolver with TRUSTED_PROXIES', () => {
 		// the property that makes this matter.
 		const matcher = createTrustedProxyMatcher('10.0.0.0/8');
 		const resolve = createClientIpResolver({ addressHeader: 'x-forwarded-for', xffDepth: 5, matcher });
-		const long = '1.2.3.4, '.repeat(1000);
-		expect(long.length).toBeGreaterThan(8192);
-		expect(resolve('10.0.0.1', { 'x-forwarded-for': long }, '10.0.0.1')).toBe('1.2.3.4');
+		const history = '192.0.2.1, '.repeat(800);
+		const tail = ', 10.0.0.2, 10.0.0.3, 10.0.0.4, 10.0.0.5';
+		const long = history + '203.0.113.1' + tail;
+		expect(history.length).toBeGreaterThan(8192);
+		expect(resolve('10.0.0.1', { 'x-forwarded-for': long })).toBe('203.0.113.1');
+		const lastHop = createClientIpResolver({ addressHeader: 'x-forwarded-for', xffDepth: 1, matcher });
+		expect(lastHop('10.0.0.1', { 'x-forwarded-for': long })).toBe('10.0.0.5');
+		const unlisted = history + '203.0.113.1, 10.0.0.2, 198.51.100.3, 10.0.0.4, 10.0.0.5';
+		expect(resolve('10.0.0.1', { 'x-forwarded-for': unlisted })).toBe('198.51.100.3');
 	});
 });
 
