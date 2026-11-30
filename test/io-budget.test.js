@@ -2444,7 +2444,25 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// and one more CONNECTION_SLOTS element. Error reporting and per-connection
 	// bookkeeping only; no frame byte is read, allocated or copied, and no copy
 	// primitive entered.
-	platform: '303defc0c7a7c5eb22eb778afd7d985617e08609286412214c4edeefb2fa485f',
+	// Re-pinned for three modules of this graph, each of which moves the digest
+	// on its own and which together account for all of the drift:
+	// - utils/attribution.js: the refusal messages describe a rejected id, and
+	//   an unknown field name, by type and length (plus, for an id, the index
+	//   of its first disallowed character: one String#search) instead of
+	//   quoting a truncated copy, and the per-field check calls the existing
+	//   isValidAttributionId, the same test the inline expression made. The
+	//   check runs at open for each field the attribution hook returns; the
+	//   message building runs only when a field is refused.
+	// - utils/unsubscribe-hook.js: the failure report carries
+	//   privateValueMetadata(topic, 'topic') from observability-privacy.js,
+	//   already in this graph through platform.js, instead of the raw topic.
+	//   Runs only when the app's unsubscribe hook throws or rejects.
+	// - utils/body-limits.js: the exported serializeBodyLimits, the build-time
+	//   JSON string helper whose comment-terminator escape is recorded further
+	//   up, is removed.
+	// Diagnostic text and a removed build helper; no frame byte is read,
+	// allocated or copied, and no copy primitive entered.
+	platform: '071bbadb4ac1c7b22b496d759e9e7b690c0b6b9fcd3ee0249689516d2078f9ee',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,
