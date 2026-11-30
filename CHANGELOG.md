@@ -94,6 +94,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A sender-side relay frame refusal leaves the ordinal stream contiguous. Sibling workers now retain their topic epochs when a publish exceeds the configured frame limit.
+
 - A configured Vite handler directory no longer delays unrelated SSR preloads. An early save preserves the selected module's query-qualified identity across HTTP and WebSocket startup.
 
 - Automatic protection returns from siege to elevated after ten recovered pressure samples even while clients honor `Retry-After`. Siege refusals remain visible under their own metric reason.

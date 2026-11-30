@@ -216,23 +216,11 @@ function flushRelayBatch() {
 	const batch = relayBatch;
 	relayBatch = null;
 	if (!batch) return;
-	// Number the frames at the wire, in the order they go out. Done for the
-	// whole batch up front so both send paths below number identically.
-	for (const m of batch) {
-		if (m.coalesced === true) continue;
-		const stream = nextRelayOrdinal(m.topic);
-		if (stream !== null) {
-			m.origin = threadId;
-			m.ord = stream.ord;
-			m.birth = stream.birth;
-		}
-	}
 	// Frame admission, decided once for the whole relay and ABOVE the lane
 	// split so both lanes inherit it. A refused message still reached this
-	// worker's own subscribers; only the cross-worker copy is dropped, and
-	// the ordinal it already took leaves a hole its receivers can see. A few
-	// length comparisons per message, allocating nothing; a message inside a
-	// fast path's undecidable band additionally pays one string walk.
+	// worker's own subscribers. Only admitted frames enter an outbound
+	// ordinal stream. The fast path checks lengths without allocating. Only
+	// a message in the undecidable band needs a byte count.
 	let admitted = batch;
 	const ceiling = maxRelayEnvelopeBytes !== Infinity;
 	let anyRefused = false;
@@ -256,6 +244,17 @@ function flushRelayBatch() {
 			admitted.push(m);
 		}
 		if (admitted.length === 0) return;
+	}
+	// Number admitted entries in wire order, after every refusal callback
+	// has returned and before the ring/postMessage split.
+	for (const m of admitted) {
+		if (m.coalesced === true) continue;
+		const stream = nextRelayOrdinal(m.topic);
+		if (stream !== null) {
+			m.origin = threadId;
+			m.ord = stream.ord;
+			m.birth = stream.birth;
+		}
 	}
 	if (ringWriter !== null) {
 		// Ring path: each message is encoded to bytes ONCE here; the
@@ -349,19 +348,12 @@ export function batchRelayCoalesced(topic, event, key, json) {
  *
  * This path writes SYNCHRONOUSLY while batchRelay defers a tick, which is exactly
  * why both number their frames as they reach the wire: a batch published after a
- * single publish on the same topic overtakes it, and must carry the higher
+ * single publish on the same topic overtakes it, and must carry the earlier
  * ordinal to match.
  * @param {Array<RelayBatchedEntry>} events
  * @param {boolean} compress
  */
 export function relayBatched(events, compress) {
-	for (let i = 0; i < events.length; i++) {
-		const stream = nextRelayOrdinal(events[i].topic);
-		if (stream === null) break;
-		events[i].origin = threadId;
-		events[i].ord = stream.ord;
-		events[i].birth = stream.birth;
-	}
 	// The whole array travels as ONE frame, so the ceiling is measured over the
 	// whole array and the refusal is wholesale - a batch cannot be half-relayed
 	// without changing what a receiver dispatches. Above the lane split, for the
@@ -379,6 +371,13 @@ export function relayBatched(events, compress) {
 				return;
 			}
 		}
+	}
+	for (let i = 0; i < events.length; i++) {
+		const stream = nextRelayOrdinal(events[i].topic);
+		if (stream === null) break;
+		events[i].origin = threadId;
+		events[i].ord = stream.ord;
+		events[i].birth = stream.birth;
 	}
 	if (ringWriter !== null) {
 		let frame;

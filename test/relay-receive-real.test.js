@@ -48,6 +48,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { WebSocket } from 'ws';
+import { decodeRelayFrame } from '../src/runtime/relay-ring.js';
 import { hasUWS, startRealRuntime } from './helpers/real-runtime.js';
 import { variantOut } from './fixture/variants.js';
 
@@ -229,6 +230,57 @@ describeUWS('relay receive paths record every frame (built runtime)', () => {
 
 		expect(state.originStreams.has(topic), 'the stream must be tracked for the silence to mean anything').toBe(true);
 		expect(gapsFor(topic), 'a contiguous stream must report no gap').toEqual([]);
+	});
+
+	it('keeps the receiver epoch and relay ordinals contiguous across sender refusals', async () => {
+		const built = path.join(fixtureDir, variantOut('default'));
+		const relay = await import(pathToFileURL(path.join(built, 'handler', 'relay.js')).href);
+		const epoch = await import(pathToFileURL(path.join(built, 'utils', 'epoch.js')).href);
+		const topic = 'relay-recv-frame-limit';
+		const sibling = 'relay-recv-frame-limit-batch';
+		const conn = await subscriberSocket(topic, ['relay.resync:1']);
+		const initialEpoch = conn.frames.find(f => f.type === 'subscribed' && f.topic === topic).epoch;
+		state.streamTracking.enabled = true;
+		const frames = [];
+		const refusals = [];
+		const entry = (topic, seq, data = 'ok') => ({ topic, seq, env: JSON.stringify({ topic, event: 'sample', data, seq }) });
+		const queue = (seq, data, event) => {
+			const m = entry(topic, seq, data);
+			relay.batchRelay(m.topic, m.env, false, m.seq, undefined, event);
+		};
+		try {
+			relay.setRelayFrameCeiling(192, (lane, _topic, _bytes, limit) => refusals.push([lane, limit]));
+			relay.setRelayRingWriter({ write: bytes => frames.push(decodeRelayFrame(bytes)), notify() {} });
+			// The batched refusal applies to both topics. The next accepted batch
+			// is the first frame handed to the receiver, ahead of the deferred singles.
+			queue(10, 'first');
+			relay.relayBatched([entry(topic, 20, 'a'.repeat(193)), entry(sibling, 21)], false);
+			relay.relayBatched([entry(topic, 30), entry(sibling, 31)], false);
+			queue(40, 'b'.repeat(193));
+			queue(50, 'ok', 'e'.repeat(relay.MAX_RELAY_NAME_BYTES + 1));
+			queue(60, 'last');
+			await expect.poll(() => frames.length).toBe(3);
+			expect(refusals).toEqual([['batched', 192], ['publish', 192], ['publish', relay.MAX_RELAY_NAME_BYTES]]);
+			expect(frames.map(f => f.type)).toEqual(['publish-batched', 'publish', 'publish']);
+			expect(frames[0].events.map(e => [e.topic, e.ord])).toEqual([[topic, 1], [sibling, 1]]);
+			expect(frames.slice(1).map(f => f.ord)).toEqual([2, 3]);
+			for (const f of frames) {
+				if (f.type === 'publish-batched') server.handler.relayPublishBatched(f.events, f.compress);
+				else server.handler.relayPublish(f.topic, f.envelope, f.compress, f.seq, f.capability, f.event, f.data, f.origin, f.ord, f.birth);
+			}
+			expect(state.originStreams.has(topic) && state.originStreams.has(sibling)).toBe(true);
+			const gaps = state.takeConfirmedGaps(state.originStreams, Number.MAX_SAFE_INTEGER, state.GAP_CONFIRM_MS)
+				.filter(g => g.topic === topic || g.topic === sibling);
+			expect(gaps).toEqual([]);
+			expect(server.handler.signalRelayGaps(gaps).has(topic)).toBe(false);
+			expect(epoch.topicEpochValue(topic)).toBe(initialEpoch);
+			await expect.poll(() => conn.frames.some(f => f.topic === topic && f.seq === 60)).toBe(true);
+			expect(conn.frames.some(f => f.topic === '__replay:' + topic && f.event === 'gap')).toBe(false);
+		} finally {
+			relay.setRelayRingWriter(null);
+			relay.setRelayFrameCeiling(0, null);
+			conn.ws.close();
+		}
 	});
 
 	it('tracks the ordinal even when the frame carries no publish sequence', () => {
