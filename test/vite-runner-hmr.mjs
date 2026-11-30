@@ -6,8 +6,9 @@ import { realpathSync } from 'node:fs';
 import { mkdtemp, mkdir, writeFile, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
 import WebSocket from 'ws';
-const { createServer } = await import(process.env.VITE_HMR_ENTRY || 'vite');
+const { createServer, version } = await import(process.env.VITE_HMR_ENTRY || 'vite');
 import uws from '../src/vite.js';
+if (process.env.EXPECTED_VITE_MAJOR) assert.equal(version.split('.')[0], process.env.EXPECTED_VITE_MAJOR);
 
 // Windows temp directories can carry 8.3 short names. Vite spells such a path
 // in its long form only after a startup probe, so the same file could get two

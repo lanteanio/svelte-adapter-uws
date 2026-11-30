@@ -42,7 +42,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - **Affects:** Tools and scripts that read `installTuple` from `svelte-adapter-uws/package.json` or from registry metadata.
   - **Action:** None; the peer range already accepted SvelteKit 3, so installs are unaffected.
   - **Requires:** No new dependency or option.
-  - **Compatibility:** The tuple's SvelteKit range widens from `^2.0.0` to `^2.0.0 || ^3.0.0` and its tested versions gain `3.0.1`; the release gate checks those ranges against the adapter manifest and the tested versions against its fixtures.
+  - **Compatibility:** The tuple's SvelteKit range widens from `^2.0.0` to `^2.0.0 || ^3.0.0` and its tested versions are `2.70.4` and `3.4.1`. The release gate checks those ranges against the adapter manifest and the tested versions against its fixtures.
   - **Detail:** [Fixed engineering detail](#fixed).
 
 - **Fixed: a cursor that `maxAge` expired comes back when its user moves.** A remote cursor that held still past `maxAge` used to stay hidden until the page reconnected, however much its user moved afterwards; it now shows again with the next position, in the plain `cursor()` store and on a canvas.
@@ -136,7 +136,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The development warning for `ws.end(4403, reason)` with a reason that is not a registered token said clients read the close as a plain refusal, while the bundled client reports any token-shaped reason through `revoked` as sent. It now says what the client does. The in-memory simulator's socket `end()` did not give the warning at all; it now does, like the built runtime, `createTestServer` and `vite dev`, while a close the simulated client starts stays silent, as it does on a real server.
 
-- `installTuple` in `package.json` declared `requires["@sveltejs/kit"]` as `^2.0.0` and `tested` as `2.70.2`, while the adapter's own peer range accepts `^2.0.0 || ^3.0.0` and the tree builds its fixtures against SvelteKit `2.70.2` and `3.0.1`. The tuple now declares `^2.0.0 || ^3.0.0` and both versions, and the README tuple row, which is generated from it, says the same. The compatibility check requires Node, SvelteKit and Svelte prerequisites to match the adapter's own valid declarations, ignoring whitespace and the order of alternatives. It also checks that the tested list includes every SvelteKit version the release gate builds within that range.
+- `installTuple` in `package.json` declared `requires["@sveltejs/kit"]` as `^2.0.0` and `tested` as `2.70.2`, while the adapter's own peer range accepts `^2.0.0 || ^3.0.0` and the tree now builds its fixtures against SvelteKit `2.70.4` and `3.4.1`. The tuple now declares `^2.0.0 || ^3.0.0` and both versions, and the README tuple row, which is generated from it, says the same. The compatibility check requires Node, SvelteKit and Svelte prerequisites to match the adapter's own valid declarations, ignoring whitespace and the order of alternatives. It also checks that the tested list includes every SvelteKit version the release gate builds within that range.
 
 - `scripts/check-uws-pin.js` reads the committed install qualification folders through the same accessors as `scripts/check-compatibility.js`. It used to validate the tuple without them, so once the tree moved past a published release that declares its own tuple it could not see that release's folder, stopped trusting the published records and reported the resolved native commit in the 0.5.12 reports as a stale install spec.
 

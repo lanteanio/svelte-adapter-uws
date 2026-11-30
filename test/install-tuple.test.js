@@ -22,7 +22,7 @@ const declaredPackages = ['dependencies', 'devDependencies', 'optionalDependenci
 	.flatMap((field) => Object.keys(pkg[field] ?? {}));
 const rows = parseCompatibility(read('docs/compatibility.v1.csv'));
 const releases = publishedAdapterReleases(read('docs/release-manifest.md'));
-const lockedKit = JSON.parse(read('package-lock.json')).packages['node_modules/@sveltejs/kit'].version;
+const lockedKit = JSON.parse(read('test/fixture/package-lock.json')).packages['node_modules/@sveltejs/kit'].version;
 const kit3Pin = JSON.parse(read('test/fixtures/kit3/package.json')).dependencies['@sveltejs/kit'];
 const readReport = (path) => {
 	const url = new URL('../' + path, import.meta.url);

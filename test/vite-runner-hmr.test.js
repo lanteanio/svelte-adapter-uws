@@ -22,13 +22,13 @@ async function run(args, env = {}) {
 	}
 }
 
-it('keeps the real SSR runner shared across HTTP and WebSocket reloads', () => run([]), 125_000);
+it('keeps the real SSR runner shared across HTTP and WebSocket reloads on Vite 7', () => run([], { VITE_HMR_ENTRY: 'vite7', EXPECTED_VITE_MAJOR: '7' }), 125_000);
 
 // The update coordinator chain against the Vite majors the fixtures install,
-// next to the root's own.
+// alongside the full Vite 7 runner suite.
 const fixtureVites = [['6', 'fixture'], ['8', 'fixtures/kit3']].map(([major, dir]) =>
 	[major, fileURLToPath(new URL(`./${dir}/node_modules/vite/dist/node/index.js`, import.meta.url))]);
-it.each(fixtureVites)('chains assigned update coordinators on Vite %s', (_major, entry) => {
+it.each(fixtureVites)('chains assigned update coordinators on Vite %s', (major, entry) => {
 	if (!existsSync(entry)) throw new Error('The fixture install is missing: ' + entry);
-	return run(['--test-name-pattern=coordinators other plugins'], { VITE_HMR_ENTRY: pathToFileURL(entry).href });
+	return run(['--test-name-pattern=coordinators other plugins'], { VITE_HMR_ENTRY: pathToFileURL(entry).href, EXPECTED_VITE_MAJOR: major });
 }, 125_000);

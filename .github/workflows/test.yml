@@ -182,24 +182,8 @@ jobs:
       - name: Verify
         run: npm run verify:suite
 
-  # Advisories against the LOCKED tree, which is the tree every contributor and
-  # this gate actually install. It was clean when the locks were last swept, and
-  # nothing kept it that way: an advisory published after that sweep reaches the
-  # tree through a plain `npm ci`, silently, and the suite has no opinion about
-  # it. Reading the lock is enough, so this needs no install and no addon.
-  #
-  # SCOPE IS THE WHOLE DESIGN HERE, and the level is the smaller half of it.
-  # Only the first step fails the workflow, and it reads the SHIPPED tree
-  # (`--omit=dev`), because that is the tree a consumer of this package installs
-  # and the only one where an advisory describes exposure somebody else has.
-  #
-  # The development tree is reported and does not block. An advisory against a
-  # transitive dependency of a benchmarking or browser-automation tool that
-  # ships to nobody would otherwise turn every unrelated pull request red, with
-  # no in-repo remedy and on a schedule set outside this repository - and a gate
-  # that goes red for reasons the maintainer cannot act on is a gate that gets
-  # ignored and then deleted. Reported, it is still visible in the run, and
-  # promoting a step back to blocking is deleting one line.
+  # Audit all four independent locks. Only the exact reviewed legacy fixture
+  # advisories have exceptions, recorded individually in check-dependency-audits.js.
   audit:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -212,16 +196,8 @@ jobs:
           node-version-file: '.nvmrc'
       - name: Audit the shipped dependency tree
         run: npm audit --audit-level=high --package-lock-only --omit=dev
-      - name: Report advisories in the development tree
-        continue-on-error: true
-        run: npm audit --audit-level=high --package-lock-only
-      # The fixture resolves its own tree. Nothing in it is published - it is a
-      # SvelteKit app the suites build and boot - so it is reported on the same
-      # terms as the development tree above.
-      - name: Report advisories in the fixture tree
-        continue-on-error: true
-        working-directory: test/fixture
-        run: npm audit --audit-level=high --package-lock-only
+      - name: Audit the root and all fixture lockfiles
+        run: npm run audit:locks
 
   # The DECLARED support floor, installed and run. `peerDependencies` publishes
   # `svelte ^4.0.0`, and every other lane installs whatever the lockfile
@@ -379,8 +355,11 @@ jobs:
       - name: Exercise SvelteKit 3 runner selection with direct, wrapped and absent adapters
         working-directory: test/fixtures/kit3
         run: npm run smoke:runner
+      - name: Install the locked SvelteKit 2 application
+        working-directory: test/fixture
+        run: npm ci
       - name: Exercise independent SvelteKit 2 builder capabilities and worker instrumentation
-        run: node test/fixtures/kit2-capabilities/smoke.mjs
+        run: node test/fixture/kit2-capabilities/smoke.mjs
       - name: Exercise initialized SvelteKit 3 entries and worker instrumentation
         working-directory: test/fixtures/kit3
         run: npm run smoke:initialized

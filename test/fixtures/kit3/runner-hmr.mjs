@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 const result = spawnSync(process.execPath, [
 	'--test', fileURLToPath(new URL('../../vite-runner-hmr.mjs', import.meta.url))
 ], {
-	env: { ...process.env, VITE_HMR_ENTRY: import.meta.resolve('vite') },
+	env: { ...process.env, VITE_HMR_ENTRY: import.meta.resolve('vite'), EXPECTED_VITE_MAJOR: '8' },
 	stdio: 'inherit', timeout: 120000, windowsHide: true
 });
 assert.ifError(result.error);

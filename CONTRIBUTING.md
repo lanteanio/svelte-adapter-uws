@@ -398,8 +398,9 @@ The seven jobs in the test workflow cover these checks:
   `examples/observability/rule-tests.v1.yml` inside a digest-pinned container.
   It has no local lane because it asks a question about the alert rules, not
   about your machine, and it needs Docker rather than your source tree.
-- **audit** reads both lockfiles and fails on a high advisory in the SHIPPED
-  dependency tree, while reporting the development tree without blocking.
+- **audit** checks the shipped dependency tree and runs `npm run audit:locks` on
+  the root and all three fixture lockfiles. New findings fail CI. The checker
+  prints the reason for each permitted advisory on an exact legacy fixture version.
 - **floor** installs `svelte@4.0.0` and `ws@8.0.0` exactly - the floor of the
   published peer range, which every other lane resolves past - and runs the
   suites that load the browser client. It then installs the locked Svelte 4

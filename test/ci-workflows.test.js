@@ -17,6 +17,7 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
 import { LANES } from '../scripts/verify.js';
+import { checkAudit } from '../scripts/check-dependency-audits.js';
 
 const read = (rel) => readFileSync(fileURLToPath(new URL('../' + rel, import.meta.url)), 'utf8');
 
@@ -529,9 +530,32 @@ describe('the protocol-conformance promise is what CI actually runs', () => {
 describe('the locked tree is checked for advisories', () => {
 	// The locks were swept clean once and nothing keeps them that way; an
 	// advisory published afterwards arrives through a plain `npm ci`.
-	it('audits both lockfiles at a level that fails the job', () => {
-		expect(testWorkflow).toMatch(/npm audit --audit-level=high --package-lock-only/);
-		expect(testWorkflow).toMatch(/working-directory: test\/fixture/);
+	it('blocks shipped findings and audits all four independent locks', () => {
+		const audit = testWorkflow.slice(testWorkflow.indexOf('  audit:'), testWorkflow.indexOf('  floor:'));
+		expect(audit).toContain('npm audit --audit-level=high --package-lock-only --omit=dev');
+		expect(audit).toContain('npm run audit:locks');
+		expect(audit).not.toContain('continue-on-error');
+		expect(pkg.scripts['audit:locks']).toBe('node scripts/check-dependency-audits.js');
+	});
+	it('restricts a legacy exception to its reviewed advisory, fixture and locked package version', () => {
+		const directory = 'test/fixture';
+		const node = 'node_modules/@sveltejs/kit';
+		const lock = { packages: { [node]: { version: '2.70.4' } } };
+		const finding = {
+			nodes: [node], via: [{ name: '@sveltejs/kit', url: 'https://github.com/advisories/GHSA-pfhg-q3qv-9q6r' }]
+		};
+		const report = (findings) => ({
+			auditReportVersion: 2, vulnerabilities: findings,
+			metadata: { vulnerabilities: { total: Object.keys(findings).length } }
+		});
+		const legitimate = report({ '@sveltejs/kit': finding, dependant: { via: ['@sveltejs/kit'] } });
+		expect(checkAudit(directory, lock, legitimate).errors).toEqual([]);
+		expect(checkAudit('.', lock, legitimate).errors).not.toEqual([]);
+		expect(checkAudit(directory, { packages: { [node]: { version: '2.70.3' } } }, legitimate).errors).not.toEqual([]);
+		const additional = { ...finding, via: [...finding.via, { name: '@sveltejs/kit', url: 'https://github.com/advisories/GHSA-new-advisory' }] };
+		expect(checkAudit(directory, lock, report({ '@sveltejs/kit': additional })).errors).not.toEqual([]);
+		expect(checkAudit(directory, lock, report({ a: { via: ['b'] }, b: { via: ['a'] } })).errors).not.toEqual([]);
+		expect(() => checkAudit(directory, lock, { error: { code: 'network' } })).toThrow();
 	});
 });
 

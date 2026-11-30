@@ -3,10 +3,13 @@ import { once } from 'node:events';
 import { spawn, spawnSync } from 'node:child_process';
 import { createServer as createNetServer } from 'node:net';
 import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
 import { WebSocket } from 'ws';
 
 const root = fileURLToPath(new URL('.', import.meta.url));
-const result = spawnSync(process.execPath, [fileURLToPath(new URL('../../../node_modules/vite/bin/vite.js', import.meta.url)), 'build'], {
+const require = createRequire(import.meta.url);
+assert.match(require('@sveltejs/kit/package.json').version, /^2\./, 'Fixture must use SvelteKit 2');
+const result = spawnSync(process.execPath, [fileURLToPath(new URL('../node_modules/vite/bin/vite.js', import.meta.url)), 'build'], {
 	cwd: root, env: { ...process.env, FIXTURE_MODULE_TOKEN: 'kit2-secret' },
 	encoding: 'utf8', timeout: 120000, windowsHide: true
 });

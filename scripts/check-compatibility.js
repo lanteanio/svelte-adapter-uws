@@ -2505,17 +2505,12 @@ async function main() {
 			return text === undefined ? undefined : JSON.parse(text);
 		})(),
 		sveltekit: (() => {
-			// The release gate builds the root fixture against the locked
-			// SvelteKit 2 and the kit3 fixture against its exact pin.
-			const lock = optionalText(join(root, "package-lock.json"));
-			const kit3 = optionalText(
-				join(root, "test", "fixtures", "kit3", "package.json"),
-			);
-			if (lock === undefined || kit3 === undefined) return undefined;
-			return [
-				JSON.parse(lock).packages?.["node_modules/@sveltejs/kit"]?.version,
-				JSON.parse(kit3).dependencies?.["@sveltejs/kit"],
-			].sort((a, b) => (semverLte(a, b) ? -1 : 1));
+			// The gate installs and exercises the root tooling and three applications.
+			const locks = [".", "test/fixture", "test/fixtures/svelte4", "test/fixtures/kit3"]
+				.map((directory) => optionalText(join(root, directory, "package-lock.json")));
+			if (locks.some((lock) => lock === undefined)) return undefined;
+			const versions = locks.map((lock) => JSON.parse(lock).packages["node_modules/@sveltejs/kit"].version);
+			return [...new Set(versions)].sort((a, b) => (semverLte(a, b) ? -1 : 1));
 		})(),
 	};
 	const releases = publishedAdapterReleases(

@@ -10,6 +10,7 @@ import WebSocket from 'ws';
 import uws from '../src/vite.js';
 import { snapshotHandlerFiles, watchHandlerFiles } from '../src/vite-handler-watch.js';
 const { createServer, version } = await import(process.env.VITE_WATCHER_ENTRY || 'vite');
+if (process.env.EXPECTED_VITE_MAJOR) assert.equal(version.split('.')[0], process.env.EXPECTED_VITE_MAJOR);
 const base = realpathSync.native(await mkdtemp(path.join(tmpdir(), 'uws-startup-watch-')));
 const ownedServers = new Set();
 after(async () => {

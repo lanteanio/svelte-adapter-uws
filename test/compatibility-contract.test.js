@@ -57,7 +57,7 @@ const releasePolicy = read("docs/releasing.md");
 const crossRepoWorkflow = read(".github/workflows/cross-repo-heads.yml");
 const protocolSchema = JSON.parse(read("protocol.schema.json"));
 const lockedKit =
-	JSON.parse(read("package-lock.json")).packages["node_modules/@sveltejs/kit"]
+	JSON.parse(read("test/fixture/package-lock.json")).packages["node_modules/@sveltejs/kit"]
 		.version;
 const kit3Pin = JSON.parse(read("test/fixtures/kit3/package.json"))
 	.dependencies["@sveltejs/kit"];

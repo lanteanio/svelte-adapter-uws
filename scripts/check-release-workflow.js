@@ -165,6 +165,7 @@ const EXPECTED_SCRIPTS = {
 	'pretest': 'npm run check',
 	'postinstall': 'node scripts/check-native-install.js',
 	'prepublishOnly': 'npm run check',
+	'audit:locks': 'node scripts/check-dependency-audits.js',
 	'check:publish': 'publint && attw --pack . --profile esm-only',
 	'check:links': 'node scripts/check-links.js',
 	'check:entry-points': 'node scripts/check-entry-points.js',
