@@ -11,11 +11,11 @@ import { isUint8Array } from 'node:util/types';
 import { deliveryAuthorization } from './delivery-authorization.js';
 import { exceedsSubscriptionCap, exceedsPendingSubscribeCap, deniesUngrantedObserve } from '../utils/subscribe-policy.js';
 import { MAX_COALESCED_KEYS_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_SUBSCRIPTIONS_PER_CONNECTION, WS_ATTRIBUTION, WS_CAPS, WS_COALESCED, WS_PENDING_REQUESTS, WS_PLATFORM, WS_PUBLISH_GRANT, WS_REVOKED_UNSUBSCRIBE, WS_COHORT_JOIN, WS_COHORT_LEAVE, WS_RELEASE_MEMBERSHIP, WS_SUBSCRIPTIONS, assert, fatal, beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, settleDeniedSubscribe, unwindRevokedMembership, collapseByCoalesceKey, CoalescedQueue, completeEnvelope, envelopeData, createScopedTopic, createTopicHelperCache, isValidWireTopic, mintTopicEpoch, topicEpochValue, readAssertionCounts, resolveEntrySeq, readBatchCommitHook, reportBatchCommits, settleBatchCommits, resolveSendSeq, stampSeqValue, assertStampableSeq, throwInvalidSeq, tombstonePendingSubscribe, releaseDerivedSubscriptions, addLogicalSubscription, removeLogicalSubscription, wrapBatchEnvelope } from '../utils.js';
-import { egressGate, resolvePublishTenant, admitPublishEgress, admitTopicEgress, admitTenantEgress, chargePublishEgress, chargeDirectEgress, excludedRecipient, binaryFrameChargeBytes, envelopeWireBytes, markAdmitted, preparedBatchBody, admittedByBatch } from './egress-budget.js';
+import { egressGate, resolvePublishTenant, admitPublishEgress, admitTopicEgress, admitTenantEgress, chargePublishEgress, chargeDirectEgress, excludedRecipient, binaryFrameChargeBytes, envelopeWireBytes, markAdmitted, rememberPreparedBody, preparedBatchBody, admittedByBatch } from './egress-budget.js';
 import { buildBinaryFrame } from '../wire.js';
 import { now, monotonicNow, clearTimer, setTimer, randomBytes, randomFloat, randomU32, randomUuid } from '../runtime.js';
 import { capCounts, captureResumeFrame, counters, maxSeenSeq, divergenceDiagnostics, pressureListeners, pressureSnapshot, publishRateListeners, recordSeen, recordStampedSeen, resumeBuffers, sharedTopics, subscribeAuth, topicSeqs, topicSubscriberCounts, wsConnections } from './state.js';
-import { prepareBatchPublications, completeSerializedEnvelope, finishGameEnvelope } from '../utils/epoch.js';
+import { captureDeferredBodies, deferredBodies, prepareBatchPublications, completeSerializedEnvelope, finishGameEnvelope } from '../utils/epoch.js';
 import { app, wsDebug, WS_COMPRESSION_ON, ALLOW_NON_ASCII_TOPICS } from './config.js';
 import { envelopePrefix } from './envelope-cache.js';
 import { batchRelay, batchRelayCoalesced, relayBatched } from './relay.js';
@@ -210,6 +210,104 @@ function admitBatchEgress(messages, sharedRecipients) {
 	return true;
 }
 
+// A queued game drains here after its public call captured the bytes.
+function publishGameToRoom(senderWs, topic, event, data, id, captured) {
+	// Egress: the sender is subscribed to its own room in the ordinary case
+	// and is excluded from the walk, so it is not a recipient. The game lane
+	// is the one publish with a socket in hand - its tenant is the SENDER's
+	// frozen attribution, never the topic resolver: the client relaying
+	// through this lane is the party whose budget the fan-out spends.
+	let recipients = topicSubscriberCounts.get(topic) || 0;
+	if (excludedRecipient(senderWs, topic)) recipients--;
+	let egressTenant = null;
+	if (egressGate.armed) {
+		if (egressGate.account !== null && egressGate.account.tenantEnabled) {
+			let att = null;
+			try { att = senderWs.getUserData()[WS_ATTRIBUTION] ?? null; } catch { att = null; }
+			egressTenant = att !== null && typeof att.tenantId === 'string' ? att.tenantId : null;
+		}
+		// A refusal delivers nothing and stamps nothing; { seq: null,
+		// delivered: 0 } is this lane's refusal shape.
+		if (!admitPublishEgress(topic, egressTenant, 1, recipients)) return { seq: null, delivered: 0 };
+	}
+	// Serialized before the stamp: a value with no JSON form must not
+	// consume this room's seq.
+	const wantBinary = capCounts.has(GAME_FANOUT_CAP) && hasGameFanoutRecipient(wsConnections, senderWs, topic, wireStatePoisoned);
+	const prepared = captured ?? prepareGamePublish(envelopePrefix(topic, event), event, data, id, wantBinary);
+	counters.publishCountWindow++;
+	const seq = stampSeqValue(undefined, topicSeqs, topic, seqBound);
+	if (seq !== null) recordStampedSeen(maxSeenSeq, topic, seq, seqBound);
+	const envelope = finishGameEnvelope(prepared.body, seq, prepared.idTail);
+	fatal(envelope.length > 0, 'envelope.empty', null);
+	// The one egress charge for this logical publish. Compact-binary
+	// recipients are charged the envelope size too: the 0x03 form is
+	// per-capability and assembled before the stamp only when a peer negotiated it.
+	chargePublishEgress(topic, egressTenant, 1, recipients, envelope.length, chargeableBytes(envelope, recipients));
+	// Fan out to the topic's LOCAL subscribers, skipping the sender. The single
+	// C++ app.publish fan-out cannot skip a socket, so the exclusion forces the
+	// per-subscriber walk (the same shape publishWire uses for excludeWs).
+	//
+	// Compact fan-out (PROTOCOL.md 6.7): a subscriber that negotiated
+	// `game.fanout:1` receives the value-codec `0x03` frame; everyone else
+	// gets the JSON envelope, byte-identical to before. The compact payload is
+	// stateless (sender-independent), so it is encoded ONCE and framed per
+	// connection by its wire-id - exactly the stateless publishWire path. The
+	// walk is mandatory here regardless of that, because the sender must be
+	// excluded. capCounts short-circuits the whole binary path to zero cost
+	// when no connected client advertised the capability.
+	// Resume cutover in flight: hold the JSON game envelope a caps-less resuming
+	// subscriber would receive (compact-binary subscribers recover via their own
+	// wire-id announce on join, not this buffer). One guarded size check.
+	if (resumeBuffers.size > 0) captureResumeFrame(topic, seq, envelope, false);
+
+	const seqOnWire = seq == null ? 0 : seq;
+	/** @type {Uint8Array | null} */
+	const sharedPayload = prepared.payload;
+	/** @type {Map<number, Uint8Array> | null} */
+	const sharedFrameById = sharedPayload === null ? null : new Map();
+	let delivered = 0;
+	const envelopeCache = deliveryAuthorization.cache();
+	const fanout = deliveryAuthorization.begin();
+	try {
+		for (const ws of wsConnections) {
+			if (ws === senderWs) continue;
+			let ud;
+			try { ud = ws.getUserData(); } catch { continue; }
+			const subs = ud[WS_SUBSCRIPTIONS];
+			if (!subs || !subs.has(topic)) continue;
+			const caps = wantBinary ? ud[WS_CAPS] : null;
+			const compact = caps && caps.has(GAME_FANOUT_CAP) && !wireStatePoisoned(ud, GAME_FANOUT_CAP);
+			if (compact && sharedPayload !== null) {
+				const wid = ensureWireId(ws, ud, topic);
+				if (wid === -1) {
+					// Dropped wire-id announce: the client can never resolve this
+					// topic's numeric id, so binary is undecodable here from now on.
+					// JSON for this frame + poison to JSON until reconnect.
+					poisonWireState(ws, ud, GAME_FANOUT_CAP);
+					try { const result = deliveryAuthorization.send(ws, envelope, false, false, null, envelopeCache); if (result !== 2) bumpOut(ws, envelope); delivered++; }
+					catch { counters.closedWsAborts++; }
+					continue;
+				}
+				let frame = sharedFrameById.get(wid);
+				if (!frame) {
+					frame = buildBinaryFrame(GAME_FANOUT_SCHEMA_VERSION, wid, seqOnWire, /** @type {Uint8Array} */ (sharedPayload));
+					sharedFrameById.set(wid, frame);
+				}
+				// A dropped shared frame needs no poisoning: the payload carries no
+				// per-connection state, so the client decoder stays in sync.
+				try { const result = deliveryAuthorization.send(ws, frame, true, false, topic); if (result !== 2) bumpOut(ws, frame); delivered++; }
+				catch { counters.closedWsAborts++; }
+				continue;
+			}
+			try { const result = deliveryAuthorization.send(ws, envelope, false, false, null, envelopeCache); if (result !== 2) bumpOut(ws, envelope); delivered++; }
+			catch { counters.closedWsAborts++; }
+		}
+	} finally {
+		deliveryAuthorization.finish(fanout);
+	}
+	return { seq, delivered };
+}
+
 /** @type {import('../../index.js').Platform} */
 export const platform = {
 	authorizeDelivery(callback, options) { deliveryAuthorization.configure(callback, options); },
@@ -274,7 +372,8 @@ export const platform = {
 		assertStampableSeq(seqOption);
 		if (deliveryAuthorization.deciding) {
 			const captured = { seq: seqOption, relay: relayOption, compress: compressOption, jitterMs: jitterOption };
-			if (admittedByBatch(options)) markAdmitted(captured, preparedBatchBody(options));
+			rememberPreparedBody(captured, preparedBatchBody(options) ?? (envelopePrefix(topic, event) + envelopeData(data)));
+			if (admittedByBatch(options)) markAdmitted(captured);
 			deliveryAuthorization.deferOperation(() => platform.publish(topic, event, data, captured));
 			return app.numSubscribers(topic) > 0 || !!(parentPort && relayOption !== false);
 		}
@@ -476,6 +575,7 @@ export const platform = {
 		if (!isRelay) assertStampableSeq(seqOption);
 		if (deliveryAuthorization.deciding) {
 			const captured = { seq: seqOption, relay: relayOption, compress: compressOption, excludeWs: excludeOption };
+			rememberPreparedBody(captured, preparedBatchBody(options) ?? (prepared?.body ?? envelopePrefix(topic, event) + envelopeData(data)));
 			if (admittedByBatch(options)) markAdmitted(captured);
 			deliveryAuthorization.deferOperation(() => platform.publishWire(topic, event, data, wire, captured, relayToken, relaySeq));
 			return app.numSubscribers(topic) > 0 || !!(parentPort && relayOption !== false && !isRelay);
@@ -506,7 +606,7 @@ export const platform = {
 			// Serialize before stamping, as publish() does: a value with no JSON
 			// form must not consume a seq, raise the recovery watermark or count
 			// as a publish.
-			const body = prepared !== null ? prepared.body : envelopePrefix(topic, event) + envelopeData(data);
+			const body = prepared !== null ? prepared.body : preparedBatchBody(options) ?? (envelopePrefix(topic, event) + envelopeData(data));
 			// Sender exclusion: when set, this one local socket must never receive
 			// the frame. The single C++ app.publish fan-out cannot skip a socket,
 			// so an excluding publish always takes the per-subscriber walk (the
@@ -928,10 +1028,12 @@ export const platform = {
 				else if (seq === true) assertClusterSequenceAuthorityValues(true, opts?.relay);
 				return { data, excludeWs, seq };
 			});
+			captureDeferredBodies(capturedEntries, (entry) => envelopeData(entry.data));
 			const deferredOpts = onCommit === undefined ? opts : { ...opts, onCommit };
 			deliveryAuthorization.deferOperation(() => platform.publishWireBatch(topic, event, capturedEntries, wire, deferredOpts));
 			return app.numSubscribers(topic) > 0 || !!(parentPort && opts?.relay !== false);
 		}
+		const wireJson = deferredBodies(entries);
 		const operation = deliveryAuthorization.begin();
 		try {
 			// What this call pins, before any application code inside it can run:
@@ -1035,7 +1137,7 @@ export const platform = {
 				for (let i = 0; i < count; i++) {
 					const encodes = capable || excludes[i] != null || sharedPreparedExclude !== null;
 					prepared[i] = {
-						body: preparedPrefix + envelopeData(datas[i]),
+						body: preparedPrefix + (wireJson ? wireJson[i] : envelopeData(datas[i])),
 						encoded: encodes,
 						payload: encodes ? encodeStatelessWirePayload(wire, event, datas[i]) : undefined
 					};
@@ -1196,7 +1298,7 @@ export const platform = {
 			// Serialization reads the snapshot, never the caller: application code
 			// has already run by the second iteration.
 			const prefix = envelopePrefix(topic, event);
-			for (let i = 0; i < count; i++) envs[i] = prefix + envelopeData(datas[i]);
+			for (let i = 0; i < count; i++) envs[i] = prefix + (wireJson ? wireJson[i] : envelopeData(datas[i]));
 			for (let i = 0; i < count; i++) {
 				// A resolved entry seq overrides the shared options for this entry:
 				// an explicit value (already validated in the snapshot pass) is
@@ -1393,6 +1495,11 @@ export const platform = {
 		const seq = resolveSendSeq(options != null ? options.seq : undefined);
 		if (deliveryAuthorization.deciding) {
 			const captured = { seq: seq === null ? false : seq, compress: options?.compress };
+			let ud;
+			try { ud = ws.getUserData(); } catch { counters.closedWsAborts++; return 2; }
+			if (!ud[WS_CAPS]?.has(wire.capability) || wireStatePoisoned(ud, wire.capability)) {
+				rememberPreparedBody(captured, envelopePrefix(topic, event) + envelopeData(data));
+			}
 			deliveryAuthorization.deferOperation(() => platform.sendWire(ws, topic, event, data, wire, captured));
 			return 0;
 		}
@@ -1422,7 +1529,7 @@ export const platform = {
 				}
 			}
 			if (payload == null) {
-				const json = completeEnvelope(envelopePrefix(topic, event), data, seq);
+				const json = completeSerializedEnvelope(preparedBatchBody(options) ?? (envelopePrefix(topic, event) + envelopeData(data)), seq);
 				let result;
 				try { result = deliveryAuthorization.send(ws, json, false, compress); } catch { counters.closedWsAborts++; return 2; }
 				if (result !== 2) bumpOut(ws, json);
@@ -1435,7 +1542,7 @@ export const platform = {
 				// topic's numeric id, so binary for this capability is permanently
 				// undecodable here. JSON for this frame + poison.
 				poisonWireState(ws, ud, wire.capability);
-				const json = completeEnvelope(envelopePrefix(topic, event), data, seq);
+				const json = completeSerializedEnvelope(preparedBatchBody(options) ?? (envelopePrefix(topic, event) + envelopeData(data)), seq);
 				let result;
 				try { result = deliveryAuthorization.send(ws, json, false, compress); } catch { counters.closedWsAborts++; return 2; }
 				if (result !== 2) bumpOut(ws, json);
@@ -1485,6 +1592,11 @@ export const platform = {
 		if (deliveryAuthorization.deciding) {
 			const captured = entries.map((entry) => ({ data: entry.data }));
 			const capturedOptions = { compress: options?.compress };
+			let ud;
+			try { ud = ws.getUserData(); } catch { counters.closedWsAborts++; return 2; }
+			if (!wire.state || !ud[WS_CAPS]?.has(wire.capability) || wireStatePoisoned(ud, wire.capability)) {
+				captureDeferredBodies(captured, ({ data }) => envelopePrefix(topic, event) + envelopeData(data));
+			}
 			deliveryAuthorization.deferOperation(() => platform.sendWireBatch(ws, topic, event, captured, wire, capturedOptions));
 			return 0;
 		}
@@ -1496,6 +1608,7 @@ export const platform = {
 			try { ud = ws.getUserData(); } catch { counters.closedWsAborts++; return 2; }
 			const caps = ud[WS_CAPS];
 			const compress = WS_COMPRESSION_ON && !!(options && options.compress === true);
+			const bodies = deferredBodies(entries);
 			const count = entries.length;
 			// `source` is the pinned payload array once one exists, and null while it
 			// does not - this walk then reads the caller's entry as it reaches it.
@@ -1511,7 +1624,7 @@ export const platform = {
 				let result = prior;
 				for (; i < count; i++) {
 					const d = source === null ? entries[i].data : source[i];
-					const json = envelopePrefix(topic, event) + envelopeData(d) + '}';
+					const json = (bodies ? bodies[i] : envelopePrefix(topic, event) + envelopeData(d)) + '}';
 					try { result = deliveryAuthorization.send(ws, json, false, compress); } catch { counters.closedWsAborts++; return 2; }
 					if (result !== 2) bumpOut(ws, json);
 				}
@@ -1538,7 +1651,7 @@ export const platform = {
 				for (let i = 0; i < count; i++) {
 					const p = wire.encode(event, datas[i], state);
 					if (p == null) {
-						const json = envelopePrefix(topic, event) + envelopeData(datas[i]) + '}';
+						const json = (bodies ? bodies[i] : envelopePrefix(topic, event) + envelopeData(datas[i])) + '}';
 						try { result = deliveryAuthorization.send(ws, json, false, compress); } catch { counters.closedWsAborts++; return 2; }
 						if (result !== 2) bumpOut(ws, json);
 						continue;
@@ -2409,103 +2522,12 @@ export const platform = {
 		// is safe; more than one socket-owning worker needs an external authority.
 		assertGameLaneClusterSafe();
 		if (deliveryAuthorization.deciding) {
-			deliveryAuthorization.deferOperation(() => platform.publishGame(senderWs, topic, event, data, id));
+			const compact = capCounts.has(GAME_FANOUT_CAP) && hasGameFanoutRecipient(wsConnections, senderWs, topic, wireStatePoisoned);
+			const captured = prepareGamePublish(envelopePrefix(topic, event), event, data, id, compact);
+			deliveryAuthorization.deferOperation(() => publishGameToRoom(senderWs, topic, event, data, id, captured));
 			return { seq: null, delivered: 0 };
 		}
-		// Egress: the sender is subscribed to its own room in the ordinary case
-		// and is excluded from the walk, so it is not a recipient. The game lane
-		// is the one publish with a socket in hand - its tenant is the SENDER's
-		// frozen attribution, never the topic resolver: the client relaying
-		// through this lane is the party whose budget the fan-out spends.
-		let recipients = topicSubscriberCounts.get(topic) || 0;
-		if (excludedRecipient(senderWs, topic)) recipients--;
-		let egressTenant = null;
-		if (egressGate.armed) {
-			if (egressGate.account !== null && egressGate.account.tenantEnabled) {
-				let att = null;
-				try { att = senderWs.getUserData()[WS_ATTRIBUTION] ?? null; } catch { att = null; }
-				egressTenant = att !== null && typeof att.tenantId === 'string' ? att.tenantId : null;
-			}
-			// A refusal delivers nothing and stamps nothing; { seq: null,
-			// delivered: 0 } is this lane's refusal shape.
-			if (!admitPublishEgress(topic, egressTenant, 1, recipients)) return { seq: null, delivered: 0 };
-		}
-		// Serialized before the stamp: a value with no JSON form must not
-		// consume this room's seq.
-		const wantBinary = capCounts.has(GAME_FANOUT_CAP) && hasGameFanoutRecipient(wsConnections, senderWs, topic, wireStatePoisoned);
-		const prepared = prepareGamePublish(envelopePrefix(topic, event), event, data, id, wantBinary);
-		counters.publishCountWindow++;
-		const seq = stampSeqValue(undefined, topicSeqs, topic, seqBound);
-		if (seq !== null) recordStampedSeen(maxSeenSeq, topic, seq, seqBound);
-		const envelope = finishGameEnvelope(prepared.body, seq, prepared.idTail);
-		fatal(envelope.length > 0, 'envelope.empty', null);
-		// The one egress charge for this logical publish. Compact-binary
-		// recipients are charged the envelope size too: the 0x03 form is
-		// per-capability and assembled before the stamp only when a peer negotiated it.
-		chargePublishEgress(topic, egressTenant, 1, recipients, envelope.length, chargeableBytes(envelope, recipients));
-		// Fan out to the topic's LOCAL subscribers, skipping the sender. The single
-		// C++ app.publish fan-out cannot skip a socket, so the exclusion forces the
-		// per-subscriber walk (the same shape publishWire uses for excludeWs).
-		//
-		// Compact fan-out (PROTOCOL.md 6.7): a subscriber that negotiated
-		// `game.fanout:1` receives the value-codec `0x03` frame; everyone else
-		// gets the JSON envelope, byte-identical to before. The compact payload is
-		// stateless (sender-independent), so it is encoded ONCE and framed per
-		// connection by its wire-id - exactly the stateless publishWire path. The
-		// walk is mandatory here regardless of that, because the sender must be
-		// excluded. capCounts short-circuits the whole binary path to zero cost
-		// when no connected client advertised the capability.
-		// Resume cutover in flight: hold the JSON game envelope a caps-less resuming
-		// subscriber would receive (compact-binary subscribers recover via their own
-		// wire-id announce on join, not this buffer). One guarded size check.
-		if (resumeBuffers.size > 0) captureResumeFrame(topic, seq, envelope, false);
-
-		const seqOnWire = seq == null ? 0 : seq;
-		/** @type {Uint8Array | null} */
-		const sharedPayload = prepared.payload;
-		/** @type {Map<number, Uint8Array> | null} */
-		const sharedFrameById = sharedPayload === null ? null : new Map();
-		let delivered = 0;
-		const envelopeCache = deliveryAuthorization.cache();
-		const fanout = deliveryAuthorization.begin();
-		try {
-			for (const ws of wsConnections) {
-				if (ws === senderWs) continue;
-				let ud;
-				try { ud = ws.getUserData(); } catch { continue; }
-				const subs = ud[WS_SUBSCRIPTIONS];
-				if (!subs || !subs.has(topic)) continue;
-				const caps = wantBinary ? ud[WS_CAPS] : null;
-				const compact = caps && caps.has(GAME_FANOUT_CAP) && !wireStatePoisoned(ud, GAME_FANOUT_CAP);
-				if (compact && sharedPayload !== null) {
-					const wid = ensureWireId(ws, ud, topic);
-					if (wid === -1) {
-						// Dropped wire-id announce: the client can never resolve this
-						// topic's numeric id, so binary is undecodable here from now on.
-						// JSON for this frame + poison to JSON until reconnect.
-						poisonWireState(ws, ud, GAME_FANOUT_CAP);
-						try { const result = deliveryAuthorization.send(ws, envelope, false, false, null, envelopeCache); if (result !== 2) bumpOut(ws, envelope); delivered++; }
-						catch { counters.closedWsAborts++; }
-						continue;
-					}
-					let frame = sharedFrameById.get(wid);
-					if (!frame) {
-						frame = buildBinaryFrame(GAME_FANOUT_SCHEMA_VERSION, wid, seqOnWire, /** @type {Uint8Array} */ (sharedPayload));
-						sharedFrameById.set(wid, frame);
-					}
-					// A dropped shared frame needs no poisoning: the payload carries no
-					// per-connection state, so the client decoder stays in sync.
-					try { const result = deliveryAuthorization.send(ws, frame, true, false, topic); if (result !== 2) bumpOut(ws, frame); delivered++; }
-					catch { counters.closedWsAborts++; }
-					continue;
-				}
-				try { const result = deliveryAuthorization.send(ws, envelope, false, false, null, envelopeCache); if (result !== 2) bumpOut(ws, envelope); delivered++; }
-				catch { counters.closedWsAborts++; }
-			}
-		} finally {
-			deliveryAuthorization.finish(fanout);
-		}
-		return { seq, delivered };
+		return publishGameToRoom(senderWs, topic, event, data, id, null);
 	},
 
 	/**
@@ -2621,8 +2643,13 @@ export const platform = {
 		const results = [];
 		if (deliveryAuthorization.deciding) {
 			const captured = messages.map((message, i) => ({ topic: message.topic, event: message.event, data: message.data, options: snapshots[i] }));
+			captureDeferredBodies(captured, ({ topic, event, data }) => envelopePrefix(topic, event) + envelopeData(data));
 			deliveryAuthorization.deferOperation(() => platform.batch(captured));
 			return captured.map((message) => app.numSubscribers(message.topic) > 0 || !!(parentPort && message.options?.relay !== false));
+		}
+		const bodies = deferredBodies(messages);
+		if (bodies) {
+			for (let i = 0; i < messages.length; i++) rememberPreparedBody(snapshots[i] ??= {}, bodies[i]);
 		}
 		const fanout = deliveryAuthorization.begin();
 		try {
@@ -2693,6 +2720,7 @@ export const platform = {
 		if (deliveryAuthorization.deciding) {
 			const captured = messages.map((message, i) => ({ topic: message.topic, event: message.event, data: message.data,
 				options: { seq: msgSeqs[i], relay: msgRelays[i], jitterMs: msgJitters[i] } }));
+			captureDeferredBodies(captured, ({ topic, event, data }) => envelopePrefix(topic, event) + envelopeData(data));
 			deliveryAuthorization.deferOperation(() => platform.publishBatched(captured, { compress: compressOptIn }));
 			return;
 		}
@@ -2802,6 +2830,7 @@ export const platform = {
 			// fanout to uWS's C++ TopicTree via app.publish. In all-see-all
 			// every interested subscriber is subscribed to every batch
 			// topic, so dispatching on any one of them reaches them all.
+			const batchBodies = deferredBodies(messages);
 			/** @type {Array<{ topic: string, env: string, seq: number | null }>} */
 			const events = new Array(messages.length);
 			// A later serialization failure refuses the whole shared frame. Prepare
@@ -2809,7 +2838,7 @@ export const platform = {
 			for (let i = 0; i < messages.length; i++) {
 				const m = messages[i];
 				const topic = m.topic;
-				events[i] = { topic, env: envelopePrefix(topic, m.event) + envelopeData(m.data), seq: null };
+				events[i] = { topic, env: batchBodies ? batchBodies[i] : envelopePrefix(topic, m.event) + envelopeData(m.data), seq: null };
 			}
 			for (let i = 0; i < events.length; i++) {
 				const entry = events[i];

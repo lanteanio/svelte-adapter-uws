@@ -96,6 +96,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Publishes inside an `authorizeDelivery` callback now serialize their JSON data during the call. Applications can catch serialization errors there. Queued deliveries reuse those bytes and preserve sequence continuity.
+
 - SvelteKit 3 development keeps an unrelated route's incremental SSR update and shared module state when the WebSocket handler cannot import. Creating or repairing a module in the handler graph retries the handler.
 
 - A refused game id or payload leaves the room sequence available for the next accepted frame. Game clients receive `INVALID` and an omitted invalid id. A `publishBatched` call with an unserializable entry delivers none of its entries, including to subscribers using per-event delivery.

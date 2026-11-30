@@ -84,6 +84,13 @@ const ADMIT_TOKEN = Symbol('adapter-uws.egress-admit-token');
 // envelope. Its lifetime follows the internal options for this batch entry.
 const preparedBatchBodies = new WeakMap();
 
+// Preparing a body preserves its bytes across a delivery decision. Only
+// markAdmitted can also grant the already-admitted batch capability.
+export function rememberPreparedBody(options, body) {
+	preparedBatchBodies.set(options, body);
+	return options;
+}
+
 export function preparedBatchBody(options) {
 	return preparedBatchBodies.get(options);
 }

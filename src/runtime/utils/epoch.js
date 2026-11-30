@@ -670,12 +670,25 @@ export function envelopeData(data) {
 	return json;
 }
 
+// Only arrays created inside a deferred publish carry serialized bytes.
+// Keep caller data separately so wire codecs still receive the original type.
+const deferredPublicationBodies = new WeakMap();
+
+export function captureDeferredBodies(entries, serialize) {
+	deferredPublicationBodies.set(entries, entries.map(serialize));
+}
+
+export function deferredBodies(entries) {
+	return deferredPublicationBodies.get(entries);
+}
+
 /**
  * Capture every event and its complete envelope body before a per-event
  * fallback can publish the first one. A serializer runs once per entry.
  */
 export function prepareBatchPublications(messages, serializeBody) {
-	return messages.map(({ topic, event, data }) => ({ topic, event, data, body: serializeBody(topic, event, data) }));
+	const bodies = deferredBodies(messages);
+	return messages.map(({ topic, event, data }, i) => ({ topic, event, data, body: bodies ? bodies[i] : serializeBody(topic, event, data) }));
 }
 
 /**

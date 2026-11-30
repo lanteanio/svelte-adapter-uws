@@ -74,7 +74,7 @@
 	"src/runtime/utils/backpressure.js": ["lastByKey.set","selfReplacements.set"],
 	"src/runtime/utils/delivery-authorization.js": ["backlogs.set"],
 	"src/runtime/utils/egress-account.js": ["map.set","memo.set","preparedBatchBodies.set"],
-	"src/runtime/utils/epoch.js": ["_topicEpochs.set","seqMap.set"],
+	"src/runtime/utils/epoch.js": ["_topicEpochs.set","deferredPublicationBodies.set","seqMap.set"],
 	"src/runtime/utils/memory-wall.js": ["lastRead.set"],
 	"src/runtime/utils/message-admission.js": ["connections.set"],
 	"src/runtime/utils/metrics-merge.js": ["collected.set","histogramCollected.set","series.set"],

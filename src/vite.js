@@ -37,10 +37,10 @@ import {
 } from './config-guards.js';
 import { assertBatchSequenceAuthority, assertBatchEntrySequenceAuthority, assertClusterSequenceAuthorityValues } from './runtime/handler/cluster-sequence-policy.js';
 import { snapshotBatchOptions } from './runtime/utils/publish-options.js';
-import { assertStampableSeq, prepareBatchPublications, completeSerializedEnvelope, finishGameEnvelope, envelopeData } from './runtime/utils/epoch.js';
+import { assertStampableSeq, captureDeferredBodies, deferredBodies, prepareBatchPublications, completeSerializedEnvelope, finishGameEnvelope, envelopeData } from './runtime/utils/epoch.js';
 import { createMessageAdmission, messageOverloadedFrame, runAdmittedMessageHook, runAdmittedMessageWork } from './runtime/utils/message-admission.js';
 import { createByteBudget, controlFrameBytes, MAX_CONTROL_EGRESS_BYTES, CONTROL_EGRESS_WINDOW_MS, CONTROL_FLOOD_CLOSE_CODE } from './runtime/utils/byte-budget.js';
-import { normalizeEgressOptions, createEgressAccount, envelopeWireBytes, markAdmitted, preparedBatchBody, admittedByBatch } from './runtime/utils/egress-account.js';
+import { normalizeEgressOptions, createEgressAccount, envelopeWireBytes, markAdmitted, rememberPreparedBody, preparedBatchBody, admittedByBatch } from './runtime/utils/egress-account.js';
 import { readMetricMirror } from './runtime/utils/metrics.js';
 import { mergeSamples } from './runtime/utils/metrics-merge.js';
 import { privateValueMetadata } from './runtime/utils/observability-privacy.js';
@@ -932,9 +932,10 @@ export default function uws(options = {}) {
 	function deliver(topic, event, data, options, excludeWs = null, dataJson = undefined) {
 		if (typeof topic !== 'string' || typeof event !== 'string') throw new TypeError('Topic/event names must be strings.');
 		if (deliveryAuthorization.deciding) {
-			const captured = options == null ? options : { seq: options.seq, relay: options.relay, compress: options.compress, jitterMs: options.jitterMs };
+			const captured = options == null ? {} : { seq: options.seq, relay: options.relay, compress: options.compress, jitterMs: options.jitterMs };
 			assertStampableSeq(captured?.seq);
-			if (admittedByBatch(options)) markAdmitted(captured, preparedBatchBody(options));
+			rememberPreparedBody(captured, preparedBatchBody(options) ?? ('{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":' + (dataJson ?? envelopeData(data))));
+			if (admittedByBatch(options)) markAdmitted(captured);
 			deliveryAuthorization.deferOperation(() => deliver(topic, event, data, captured, excludeWs, dataJson));
 			return countEgressRecipientsV(topic, excludeWs) > 0;
 		}
@@ -1042,6 +1043,7 @@ export default function uws(options = {}) {
 		const snapshots = snapshotBatchOptions(messages);
 		if (deliveryAuthorization.deciding) {
 			const captured = messages.map((message, i) => ({ topic: message.topic, event: message.event, data: message.data, options: snapshots[i] }));
+			captureDeferredBodies(captured, ({ topic, event, data }) => '{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":' + envelopeData(data));
 			deliveryAuthorization.deferOperation(() => publishBatched(captured));
 			return;
 		}
@@ -1089,12 +1091,13 @@ export default function uws(options = {}) {
 				return;
 			}
 			// Fast path: build envelopes and a shared batch frame.
+			const batchBodies = deferredBodies(messages);
 			const events = new Array(messages.length);
 			for (let i = 0; i < messages.length; i++) {
 				const m = messages[i];
 				events[i] = {
 					topic: m.topic,
-					env: completeSerializedEnvelope('{"topic":' + esc(m.topic) + ',"event":' + esc(m.event) + ',"data":' + envelopeData(m.data), null, snapshots[i]?.jitterMs)
+					env: completeSerializedEnvelope(batchBodies ? batchBodies[i] : '{"topic":' + esc(m.topic) + ',"event":' + esc(m.event) + ',"data":' + envelopeData(m.data), null, snapshots[i]?.jitterMs)
 				};
 			}
 			// Dev-live egress enforcement for the fast path (the slow path above
@@ -1160,7 +1163,7 @@ export default function uws(options = {}) {
 		// carries it - a resume flow exercised against dev must deliver the
 		// per-frame seqs the client keys its watermark off.
 		const seq = resolveSendSeq(options != null ? options.seq : undefined);
-		const payload = '{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":' + envelopeData(data)
+		const payload = (preparedBatchBody(options) ?? ('{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":' + envelopeData(data)))
 			+ (seq === null ? '' : ',"seq":' + seq) + '}';
 		const result = sendAuthorizedV(wsWrappers.get(ws) || ws, payload, false, false) ?? 1;
 		if (result !== 2) bumpOutV(ws.getUserData(), payload);
@@ -1494,6 +1497,54 @@ export default function uws(options = {}) {
 	function createPlatformEpoch() {
 		const epoch = { handlers: retiredHandlers, platform: null, abandoned: false, metrics: null };
 		const getHandlers = () => epoch.handlers;
+		// A queued game drains here after its public call captured the bytes.
+		function publishGameToRoom(senderWs, topic, event, data, id, captured) {
+			// Stamp the per-room game seq and fan the game envelope out to the
+			// topic's local subscribers EXCLUDING the sender (echo suppression),
+			// echoing the sender's client id. Sender match handles both a raw
+			// socket (the wire handler passes the connection socket) and its
+			// wrapper (server-side app code), as the wire lanes' exclusion does.
+			// Dev-live egress: the sender's frozen attribution is the tenant,
+			// as production; a refusal stamps and delivers nothing.
+			let egressRecipients = 0;
+			let egressTenant = null;
+			if (egressAccountV.enabled) {
+				for (const [ws, topics] of subscriptions) {
+					if (ws === senderWs || wsWrappers.get(ws) === senderWs) continue;
+					if (topics.has(topic) && ws.readyState === 1) egressRecipients++;
+				}
+				if (egressAccountV.tenantEnabled) {
+					let att = null;
+					try { att = senderWs.getUserData()[WS_ATTRIBUTION] ?? null; } catch { att = null; }
+					egressTenant = att !== null && typeof att.tenantId === 'string' ? att.tenantId : null;
+				}
+				if (!egressAccountV.admit(topic, egressTenant, 1, egressRecipients)) return { seq: null, delivered: 0 };
+			}
+			// Serialized before the stamp: a value with no JSON form must not
+			// consume this room's seq.
+			const prepared = captured ?? prepareGamePublish('{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":', event, data, id, false);
+			const seq = stampSeq(undefined, gameTopicSeqs, topic);
+			const env = finishGameEnvelope(prepared.body, seq, prepared.idTail);
+			if (egressAccountV.enabled) {
+				egressAccountV.charge(topic, egressTenant, 1, egressRecipients, chargeableBytesV(env, egressRecipients));
+			}
+			if (resumeBuffersV.size > 0) captureResumeFrameV(topic, env);
+			let delivered = 0;
+			const fanout = deliveryAuthorization.begin();
+			try {
+				for (const [ws, topics] of subscriptions) {
+					if (ws === senderWs || wsWrappers.get(ws) === senderWs) continue;
+					if (!topics.has(topic) || ws.readyState !== 1) continue;
+					const result = sendAuthorizedV(wsWrappers.get(ws) || ws, env);
+					if (result !== 2) bumpOutV(/** @type {any} */ (ws).__userData, env);
+					delivered++;
+				}
+			} finally {
+				deliveryAuthorization.finish(fanout);
+			}
+			return { seq, delivered };
+		}
+
 		const platform = {
 			authorizeDelivery(callback, options) {
 				if (epoch !== platformEpoch || epoch.abandoned) throw new Error('The development handler platform has retired');
@@ -1526,6 +1577,7 @@ export default function uws(options = {}) {
 				if (deliveryAuthorization.deciding) {
 					const captured = { seq: options?.seq, compress: options?.compress };
 					resolveSendSeq(captured.seq);
+					rememberPreparedBody(captured, '{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":' + envelopeData(data));
 					deliveryAuthorization.deferOperation(() => platform.sendWire(ws, topic, event, data, _wire, captured));
 					return 0;
 				}
@@ -1563,10 +1615,12 @@ export default function uws(options = {}) {
 						else if (seq === true) assertClusterSequenceAuthorityValues(true, opts?.relay);
 						return { data, excludeWs, seq };
 					});
+					captureDeferredBodies(capturedEntries, (entry) => envelopeData(entry.data));
 					const deferredOpts = onCommit === undefined ? opts : { ...opts, onCommit };
 					deliveryAuthorization.deferOperation(() => platform.publishWireBatch(topic, event, capturedEntries, _wire, deferredOpts));
 					return countEgressRecipientsV(topic, opts?.excludeWs) > 0;
 				}
+				const wireJson = deferredBodies(entries);
 				// Same one-read rule as production: the first publish runs application
 				// toJSON, and every read for a later entry happens after it. Dev that
 				// re-read them would disagree with production about what was sent.
@@ -1630,7 +1684,7 @@ export default function uws(options = {}) {
 				// Whole batch or nothing, as production: every entry serializes before
 				// the first is sent, so a value with no JSON form refuses the call.
 				const jsons = new Array(count);
-				for (let i = 0; i < count; i++) jsons[i] = envelopeData(datas[i]);
+				for (let i = 0; i < count; i++) jsons[i] = wireJson ? wireJson[i] : envelopeData(datas[i]);
 				let ok = false;
 				// What was delivered, reported as production reports it: inside the
 				// delivery scope, before what a policy deferred runs.
@@ -1668,9 +1722,11 @@ export default function uws(options = {}) {
 				if (deliveryAuthorization.deciding) {
 					if (!Array.isArray(entries) || entries.length === 0) return 1;
 					const captured = entries.map((entry) => ({ data: entry.data }));
+					captureDeferredBodies(captured, ({ data }) => '{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":' + envelopeData(data));
 					deliveryAuthorization.deferOperation(() => platform.sendWireBatch(ws, topic, event, captured, _wire));
 					return 0;
 				}
+				const bodies = deferredBodies(entries);
 				const count = entries.length;
 				const datas = new Array(count);
 				for (let i = 0; i < count; i++) datas[i] = entries[i].data;
@@ -1679,7 +1735,7 @@ export default function uws(options = {}) {
 				const fanout = deliveryAuthorization.begin();
 				try {
 					for (let i = 0; i < count; i++) {
-						result = send(ws, topic, event, datas[i]);
+						result = send(ws, topic, event, datas[i], bodies ? rememberPreparedBody({}, bodies[i]) : undefined);
 					}
 				} finally {
 					deliveryAuthorization.finish(fanout);
@@ -1700,10 +1756,15 @@ export default function uws(options = {}) {
 				const snapshots = snapshotBatchOptions(messages);
 				if (deliveryAuthorization.deciding) {
 					const captured = messages.map((message, i) => ({ topic: message.topic, event: message.event, data: message.data, options: snapshots[i] }));
+					captureDeferredBodies(captured, ({ topic, event, data }) => '{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":' + envelopeData(data));
 					deliveryAuthorization.deferOperation(() => platform.batch(captured));
 					return captured.map((message) => countEgressRecipientsV(message.topic, null) > 0);
 				}
 				const results = [];
+				const bodies = deferredBodies(messages);
+				if (bodies) {
+					for (let i = 0; i < messages.length; i++) rememberPreparedBody(snapshots[i] ??= {}, bodies[i]);
+				}
 				const fanout = deliveryAuthorization.begin();
 				try {
 					for (let i = 0; i < messages.length; i++) {
@@ -2052,53 +2113,11 @@ export default function uws(options = {}) {
 			},
 			publishGame(senderWs, topic, event, data, id) {
 				if (deliveryAuthorization.deciding) {
-					deliveryAuthorization.deferOperation(() => platform.publishGame(senderWs, topic, event, data, id));
+					const captured = prepareGamePublish('{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":', event, data, id, false);
+					deliveryAuthorization.deferOperation(() => publishGameToRoom(senderWs, topic, event, data, id, captured));
 					return { seq: null, delivered: 0 };
 				}
-				// Stamp the per-room game seq and fan the game envelope out to the
-				// topic's local subscribers EXCLUDING the sender (echo suppression),
-				// echoing the sender's client id. Sender match handles both a raw
-				// socket (the wire handler passes the connection socket) and its
-				// wrapper (server-side app code), as the wire lanes' exclusion does.
-				// Dev-live egress: the sender's frozen attribution is the tenant,
-				// as production; a refusal stamps and delivers nothing.
-				let egressRecipients = 0;
-				let egressTenant = null;
-				if (egressAccountV.enabled) {
-					for (const [ws, topics] of subscriptions) {
-						if (ws === senderWs || wsWrappers.get(ws) === senderWs) continue;
-						if (topics.has(topic) && ws.readyState === 1) egressRecipients++;
-					}
-					if (egressAccountV.tenantEnabled) {
-						let att = null;
-						try { att = senderWs.getUserData()[WS_ATTRIBUTION] ?? null; } catch { att = null; }
-						egressTenant = att !== null && typeof att.tenantId === 'string' ? att.tenantId : null;
-					}
-					if (!egressAccountV.admit(topic, egressTenant, 1, egressRecipients)) return { seq: null, delivered: 0 };
-				}
-				// Serialized before the stamp: a value with no JSON form must not
-				// consume this room's seq.
-				const prepared = prepareGamePublish('{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":', event, data, id, false);
-				const seq = stampSeq(undefined, gameTopicSeqs, topic);
-				const env = finishGameEnvelope(prepared.body, seq, prepared.idTail);
-				if (egressAccountV.enabled) {
-					egressAccountV.charge(topic, egressTenant, 1, egressRecipients, chargeableBytesV(env, egressRecipients));
-				}
-				if (resumeBuffersV.size > 0) captureResumeFrameV(topic, env);
-				let delivered = 0;
-				const fanout = deliveryAuthorization.begin();
-				try {
-					for (const [ws, topics] of subscriptions) {
-						if (ws === senderWs || wsWrappers.get(ws) === senderWs) continue;
-						if (!topics.has(topic) || ws.readyState !== 1) continue;
-						const result = sendAuthorizedV(wsWrappers.get(ws) || ws, env);
-						if (result !== 2) bumpOutV(/** @type {any} */ (ws).__userData, env);
-						delivered++;
-					}
-				} finally {
-					deliveryAuthorization.finish(fanout);
-				}
-				return { seq, delivered };
+				return publishGameToRoom(senderWs, topic, event, data, id, null);
 			},
 			get assertions() {
 				// Dev never tracks invariant violations; production exposes a
