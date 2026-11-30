@@ -628,7 +628,7 @@ export function serveStatic(res, entry, acceptEncoding, ifNoneMatch, headOnly = 
 	});
 }
 
-// Bounded cache for decoded URI pathnames. Avoids repeated decodeURI
+// Bounded cache for decoded URI pathnames. Avoids repeated decoding
 // calls for the same encoded path. Evicts the oldest insertion (FIFO); a cache hit does not refresh it.
 export const DECODE_CACHE_MAX = 256;
 
@@ -643,7 +643,9 @@ function decodePath(pathname) {
 	let result = decodeCache.get(pathname);
 	if (result !== undefined) return result;
 	try {
-		result = decodeURI(pathname);
+		// A quoted slash must remain inside its segment. Other quoted
+		// characters belong to the decoded prerendered filename.
+		result = decodeURIComponent(pathname.replace(/%(2f)/gi, '%25$1'));
 	} catch {
 		result = null;
 	}

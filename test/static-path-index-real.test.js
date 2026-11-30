@@ -90,6 +90,21 @@ describeUWS('encoded static and prerendered names on the built runtime', () => {
 		}
 	});
 
+	it('decodes reserved characters inside a prerendered segment exactly once', async () => {
+		index('/quoted-prices', { 'price+tax.html': 'plus', 'price%2Btax.html': 'percent' });
+		for (const [encoded, stored, body] of [
+			['price%2Btax', 'price+tax', 'plus'], ['price%252Btax', 'price%2Btax', 'percent']
+		]) {
+			prerendered.add('/quoted-prices/' + stored);
+			const response = await request(server.port, '/quoted-prices/' + encoded);
+			expect(response.status).toBe(200);
+			expect(response.body).toBe(body);
+			const alternate = await request(server.port, '/quoted-prices/' + encoded + '/');
+			expect(alternate.status).toBe(308);
+			expect(alternate.headers.location).toBe('/quoted-prices/' + encodeURI(stored));
+		}
+	});
+
 	it('keeps an encoded slash in one prerendered path segment', async () => {
 		index('/prerender-segments', { 'a/b.html': 'nested prerender' });
 		prerendered.add('/prerender-segments/a/b');
