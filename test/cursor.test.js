@@ -73,7 +73,7 @@ describe('cursor plugin - server', () => {
 			expect(platform.published[0].event).toBe('join');
 			expect(platform.published[0].topic).toBe('__cursor:canvas');
 			expect(platform.published[0].data).toEqual({
-				key: expect.any(String),
+				key: expect.any(String), renew: true,
 				user: { id: '1', name: 'Alice' }
 			});
 			expect(platform.published[1].event).toBe('update');
@@ -210,7 +210,7 @@ describe('cursor plugin - server', () => {
 			await c.snapshot(reader, 'room', platform);
 
 			const catalog = platform.sent.find((s) => s.event === 'catalog');
-			expect(catalog.data).toEqual([{ key: expect.any(String), user: { id: '1' } }]);
+			expect(catalog.data).toEqual([{ key: expect.any(String), user: { id: '1' }, renew: true }]);
 		});
 
 		it('does not retain flat contact identifiers in joins, list(), or the snapshot catalog', async () => {
@@ -232,7 +232,7 @@ describe('cursor plugin - server', () => {
 
 			await c.snapshot(mockWs({ id: '2' }), 'room', platform);
 			const catalog = platform.sent.find((s) => s.event === 'catalog');
-			expect(catalog.data).toEqual([{ key: expect.any(String), user: { id: '1' } }]);
+			expect(catalog.data).toEqual([{ key: expect.any(String), user: { id: '1' }, renew: true }]);
 		});
 
 		it('default select does not inspect nested or __-prefixed profile data', () => {
@@ -846,7 +846,7 @@ describe('cursor plugin - server', () => {
 			expect(Array.isArray(p.sent[2].data)).toBe(true);
 			expect(p.sent[2].data).toHaveLength(2);
 			for (const entry of p.sent[2].data) {
-				expect(entry).toEqual({ key: expect.any(String), user: expect.any(Object) });
+				expect(entry).toEqual({ key: expect.any(String), user: expect.any(Object), renew: true });
 				expect(entry).not.toHaveProperty('data');
 			}
 
@@ -1268,12 +1268,8 @@ describe('cursor plugin - server', () => {
 			const wsC = mockWs({ id: 'C' });
 			c.update(wsA, 'topic', { x: 1 }, p);
 			c.update(wsB, 'topic', { x: 2 }, p);
-			// Adding wsC at cap evicts wsA's state. wsA's data on 'topic'
-			// remains in the topic map (eviction is connection-scoped, not
-			// topic-scoped), but its wsState entry is gone so a new
-			// `update(wsA, ...)` will get a fresh connection key.
 			c.update(wsC, 'topic', { x: 3 }, p);
-			expect(c.list('topic').length).toBe(3);
+			expect(c.list('topic').map(entry => entry.user.id)).toEqual(['B', 'C']);
 		});
 
 		it('evicts oldest topic when at maxTopics', () => {

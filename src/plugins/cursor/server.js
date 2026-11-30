@@ -32,6 +32,8 @@
  *                                      `topicThrottle` is enabled and >1
  *                                      mover is pending in the window.
  *   - `remove`   {key}               - user is gone from the topic.
+ *   - `roster`   [{key, user}, ...]  - periodic membership renewals for
+ *                                      this tracker's live cursors.
  *
  * User metadata (the `select()`ed userData) lives on the catalog channel
  * (catalog + join), not on every position frame. This matches the
@@ -48,6 +50,8 @@
  * @module svelte-adapter-uws/plugins/cursor
  */
 
+import { threadId } from 'node:worker_threads';
+import { ROSTER_INTERVAL } from './roster.js';
 import { types as utilTypes } from 'node:util';
 import { assertSafeTopic } from '../_shared/topic.js';
 import { encodeCursor, CURSOR_CAPABILITY, CURSOR_SCHEMA_VERSION, CURSOR_CAPABILITY_DICT, CURSOR_CAPABILITY_TIME, CURSOR_CAPABILITY_STREAM, CursorEncodeDict, CursorTimeEncodeDict, CursorStreamEncodeDict } from './codec.js';
@@ -78,6 +82,12 @@ const CURSOR_NESTED_OPTION_KEYS = {
 };
 
 const TOPIC_PREFIX = '__cursor:';
+// Multiple tracker instances and module copies share a counter in each worker.
+// Thread ids disambiguate workers in the native relay. The main thread keeps
+// the same short decimal keys on JSON and full-string binary position frames.
+const sequenceSlot = Symbol.for('lantean.cursor.connection-sequence.v1');
+const connectionSequence = globalThis[sequenceSlot] ??= { next: 0 };
+const keyPrefix = threadId === 0 ? '' : threadId.toString(36) + '.';
 // One decoder for the process, like every other decode site in the runtime
 // (handler/config.js, wire.js, relay-ring.js). Only the fallback path below
 // uses it; the pre-parsed envelope needs no decode at all.
@@ -544,8 +554,10 @@ export function createCursor(options = {}) {
 		throw new Error('cursor: viewport.cell must be a positive number');
 	}
 
-	/** Auto-incrementing connection key. */
-	let connCounter = 0;
+	// Keep the publishing platform with its room. clear() and viewport-induced
+	// connection eviction have no caller platform to publish removals through.
+	const roomPlatforms = new Map();
+	let rosterTimer = null;
 
 	/**
 	 * Per-ws state: connection key, selected user data, and which topics
@@ -563,7 +575,7 @@ export function createCursor(options = {}) {
 	 * and the post-disconnect cleanup. Capped at `maxTopics` - oldest
 	 * insertion-order topic evicted on new insert at cap. Each evicted
 	 * topic's pending throttle and coalesce timers are cleared first.
-	 * @type {Map<string, Map<string, { user: any, data: any, lastBroadcast: number, timer: any, lastSentPos?: { x: number, y: number }, settleTimer?: any }>>}
+	 * @type {Map<string, Map<string, { user: any, data: any, lastBroadcast: number, timer: any, memberships: Set<string>, lastSentPos?: { x: number, y: number }, settleTimer?: any }>>}
 	 */
 	const topics = new Map();
 
@@ -728,17 +740,7 @@ export function createCursor(options = {}) {
 		if (!state) {
 			if (wsState.size >= maxConnections) {
 				const oldest = wsState.keys().next().value;
-				if (oldest !== undefined) {
-					// Tear down the evicted connection's viewport too, keyed by
-					// its state key, so subViewport can never outgrow wsState.
-					const evicted = wsState.get(oldest);
-					if (evicted) {
-						const byTopic = subViewport.get(evicted.key);
-						if (byTopic) for (const t of byTopic.keys()) dropReporter(t);
-						subViewport.delete(evicted.key);
-					}
-					wsState.delete(oldest);
-				}
+				if (oldest !== undefined) removeConnection(oldest);
 			}
 			let userData = {};
 			if (typeof ws.getUserData === 'function') {
@@ -749,7 +751,7 @@ export function createCursor(options = {}) {
 				try { userData = ws.getUserData(); } catch { userData = {}; }
 			}
 			state = {
-				key: String(++connCounter),
+				key: keyPrefix + ++connectionSequence.next,
 				user: select(userData),
 				topics: new Set()
 			};
@@ -820,7 +822,7 @@ export function createCursor(options = {}) {
 	 * pick up the new user before any position frames arrive.
 	 */
 	function emitJoin(topic, key, user, platform) {
-		emit(TOPIC_PREFIX + topic, EVENTS.JOIN, { key, user }, platform);
+		emit(TOPIC_PREFIX + topic, EVENTS.JOIN, { key, user, renew: true }, platform);
 	}
 
 	/**
@@ -1294,7 +1296,7 @@ export function createCursor(options = {}) {
 		const positions = [];
 		if (topicMap) {
 			for (const [key, entry] of topicMap) {
-				catalog.push({ key, user: entry.user });
+				catalog.push({ key, user: entry.user, renew: true });
 				positions.push({ key, data: entry.data });
 			}
 		}
@@ -1318,6 +1320,90 @@ export function createCursor(options = {}) {
 		if (refused !== null) return refused === 'WS_CLOSED' ? 'FORBIDDEN' : refused;
 		sendSnapshot(ws, room, platform);
 		return null;
+	}
+
+	function forgetRoom(topic) {
+		topics.delete(topic);
+		roomPlatforms.delete(topic);
+		clearTopicFlush(topic);
+		if (!topics.size && rosterTimer !== null) {
+			clearTimer(rosterTimer);
+			rosterTimer = null;
+		}
+	}
+
+	function removeRoom(topic) {
+		const entries = topics.get(topic);
+		const platform = roomPlatforms.get(topic);
+		forgetRoom(topic);
+		for (const [key, entry] of entries) {
+			if (entry.timer) clearTimer(entry.timer);
+			if (entry.settleTimer) clearTimer(entry.settleTimer);
+			entry.memberships.delete(topic);
+			emit(TOPIC_PREFIX + topic, EVENTS.REMOVE, { key }, platform);
+		}
+	}
+
+	function scheduleRoster() {
+		if (rosterTimer !== null) return;
+		rosterTimer = setTimer(renewRoster, ROSTER_INTERVAL);
+		rosterTimer?.unref?.();
+	}
+
+	function renewRoster() {
+		rosterTimer = null;
+		for (const [topic, entries] of topics) {
+			try {
+				const platform = roomPlatforms.get(topic);
+				let users = [];
+				let bytes = 0;
+				for (const [key, entry] of entries) {
+					const member = { key, user: entry.user };
+					let size;
+					try { size = Buffer.byteLength(JSON.stringify(member)) + 1; }
+					catch { continue; }
+					if (users.length && (users.length === 64 || bytes + size > 16_384)) {
+						emit(TOPIC_PREFIX + topic, 'roster', users, platform);
+						users = [];
+						bytes = 0;
+					}
+					users.push(member);
+					bytes += size;
+				}
+				if (users.length) emit(TOPIC_PREFIX + topic, 'roster', users, platform);
+			} catch { /* Retry this room on the next renewal. */ }
+		}
+		if (topics.size) scheduleRoster();
+	}
+
+	function removeConnection(ws, platform = undefined) {
+		const state = wsState.get(ws);
+		if (!state) return;
+
+		for (const topic of state.topics) {
+			const topicMap = topics.get(topic);
+			if (!topicMap) continue;
+			const publisher = platform ?? roomPlatforms.get(topic);
+
+			const entry = topicMap.get(state.key);
+			if (entry) {
+				if (entry.timer) clearTimer(entry.timer);
+				if (entry.settleTimer) clearTimer(entry.settleTimer);
+				topicMap.delete(state.key);
+				if (topicMap.size === 0) {
+					forgetRoom(topic);
+				} else {
+					const flushState = topicFlush.get(topic);
+					if (flushState) flushState.dirty.delete(state.key);
+				}
+				emit(TOPIC_PREFIX + topic, EVENTS.REMOVE, { key: state.key }, publisher);
+			}
+		}
+
+		const byTopic = subViewport.get(state.key);
+		if (byTopic) for (const t of byTopic.keys()) dropReporter(t);
+		subViewport.delete(state.key);
+		wsState.delete(ws);
 	}
 
 	/** @type {CursorTracker} */
@@ -1352,32 +1438,28 @@ export function createCursor(options = {}) {
 				if (exceedsDepth(data, MAX_PROJECTION_DEPTH)) return;
 			}
 			// Existing topic state proves the name was checked on its first update.
+			let state = wsState.get(ws);
+			if (!state) {
+				assertSafeTopic(topic);
+				state = getWsState(ws);
+			}
 			let topicMap = topics.get(topic);
 			if (!topicMap) assertSafeTopic(topic);
-			const state = getWsState(ws);
-			const isFirstOnTopic = !state.topics.has(topic);
-			state.topics.add(topic);
 
 			if (!topicMap) {
 				if (topics.size >= maxTopics) {
 					const oldest = topics.keys().next().value;
-					if (oldest !== undefined) {
-						const oldMap = topics.get(oldest);
-						if (oldMap) {
-							for (const e of oldMap.values()) {
-								if (e.timer) clearTimer(e.timer);
-								if (e.settleTimer) clearTimer(e.settleTimer);
-							}
-						}
-						topics.delete(oldest);
-						clearTopicFlush(oldest);
-					}
+					if (oldest !== undefined) removeRoom(oldest);
 				}
 				topicMap = new Map();
 				topics.set(topic, topicMap);
+				roomPlatforms.set(topic, platform);
+				scheduleRoster();
 			}
 
-			if (isFirstOnTopic) {
+			let entry = topicMap.get(state.key);
+			if (!entry) {
+				state.topics.add(topic);
 				// Tell the mover which roster key is its own BEFORE the join
 				// broadcast announces that key to everyone (the mover included),
 				// so the client can attribute the join - and every later frame -
@@ -1388,15 +1470,12 @@ export function createCursor(options = {}) {
 				// topic) gate, the same one that gates the join itself.
 				emitTo(ws, TOPIC_PREFIX + topic, EVENTS.YOU, { key: state.key }, platform);
 				emitJoin(topic, state.key, state.user, platform);
-			}
 
-			let entry = topicMap.get(state.key);
-			const now = monotonicNow();
 
-			if (!entry) {
-				entry = { user: state.user, data, lastBroadcast: 0, timer: null };
+				entry = { user: state.user, data, lastBroadcast: 0, timer: null, memberships: state.topics };
 				topicMap.set(state.key, entry);
 			}
+			const now = monotonicNow();
 
 			// Jitter filter: drop a sub-threshold wobble before it reaches the
 			// flush. Measured against the last BROADCAST position (`lastSentPos`,
@@ -1478,35 +1557,7 @@ export function createCursor(options = {}) {
 			}
 		},
 
-		remove(ws, platform) {
-			const state = wsState.get(ws);
-			if (!state) return;
-
-			for (const topic of state.topics) {
-				const topicMap = topics.get(topic);
-				if (!topicMap) continue;
-
-				const entry = topicMap.get(state.key);
-				if (entry) {
-					if (entry.timer) clearTimer(entry.timer);
-					if (entry.settleTimer) clearTimer(entry.settleTimer);
-					topicMap.delete(state.key);
-					if (topicMap.size === 0) {
-						topics.delete(topic);
-						clearTopicFlush(topic);
-					} else {
-						const flushState = topicFlush.get(topic);
-						if (flushState) flushState.dirty.delete(state.key);
-					}
-					emit(TOPIC_PREFIX + topic, EVENTS.REMOVE, { key: state.key }, platform);
-				}
-			}
-
-			const byTopic = subViewport.get(state.key);
-			if (byTopic) for (const t of byTopic.keys()) dropReporter(t);
-			subViewport.delete(state.key);
-			wsState.delete(ws);
-		},
+		remove: removeConnection,
 
 		list(topic) {
 			const topicMap = topics.get(topic);
@@ -1599,12 +1650,7 @@ export function createCursor(options = {}) {
 		},
 
 		clear() {
-			for (const [, topicMap] of topics) {
-				for (const [, entry] of topicMap) {
-					if (entry.timer) clearTimer(entry.timer);
-					if (entry.settleTimer) clearTimer(entry.settleTimer);
-				}
-			}
+			for (const topic of topics.keys()) removeRoom(topic);
 			if (tickTimer !== null) { clearTimer(tickTimer); tickTimer = null; }
 			dirtyTopics.clear();
 			topics.clear();
@@ -1612,7 +1658,6 @@ export function createCursor(options = {}) {
 			subViewport.clear();
 			topicReporters.clear();
 			wsState.clear();
-			connCounter = 0;
 			// Release per-flush scratch so a reset reclaims the last flush's
 			// references (the lifetime stats counters are intentionally left
 			// alone, matching `flushCount`).

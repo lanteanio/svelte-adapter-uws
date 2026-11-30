@@ -5,7 +5,7 @@
 // each event leaves behind.
 
 import { describe, it, expect } from 'vitest';
-import { applyEvent, mergeOutput, sweepExpired } from '../src/plugins/cursor/decode.js';
+import { applyEvent, mergeOutput, sweepExpired, sweepRoster } from '../src/plugins/cursor/decode.js';
 
 function newState() {
 	return { positionMap: new Map(), userMap: new Map(), timestamps: new Map() };
@@ -161,5 +161,20 @@ describe('cursor decode sweepExpired', () => {
 		applyEvent(state, { event: 'join', data: { key: 'a', user: 1 } }, 1000);
 		expect(sweepExpired(state, 1000, 5000)).toBe(false);
 		expect(state.userMap.has('a')).toBe(true);
+	});
+});
+
+describe('cursor membership renewals', () => {
+	it('preserves independent trackers and leaves older backends in control of their keys', () => {
+		const state = { ...newState(), rosterSeen: new Map() };
+		applyEvent(state, { event: 'catalog', data: [
+			{ key: 'old', user: 'legacy' }, { key: 'here', user: 'local', renew: true }
+		] }, 0);
+		applyEvent(state, { event: 'roster', data: [{ key: 'there', user: 'remote' }] }, 0);
+		applyEvent(state, { event: 'update', data: { key: 'old', data: {} } }, 1);
+		applyEvent(state, { event: 'roster', data: [{ key: 'there', user: 'remote' }] }, 85_000);
+		expect(sweepRoster(state, 100_000)).toBe(true);
+		expect([...state.userMap.keys()]).toEqual(['old', 'there']);
+		expect([...mergeOutput(state).keys()]).toEqual(['old']);
 	});
 });

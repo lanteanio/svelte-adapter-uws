@@ -8,6 +8,8 @@ export interface CursorState {
 	userMap: Map<string, unknown>;
 	/** key -> last-position timestamp in ms (for the maxAge sweep). */
 	timestamps: Map<string, number>;
+	/** Last confirmation from a tracker that renews its roster. */
+	rosterSeen?: Map<string, number>;
 }
 
 /**
@@ -36,8 +38,7 @@ export function mergeOutput(
 
 /**
  * Drop positions older than `maxAge` ms, with their timestamps, mutating
- * `state`'s Maps in place. The roster (`userMap`) is left to `catalog`, `join`
- * and `remove`, so a swept cursor shows again with its user's next position.
+ * `state`'s Maps in place. Independent membership confirmations let a swept cursor show again with its user's next position.
  * Returns `true` when a position was removed. A non-positive `maxAge` is a
  * no-op.
  *
@@ -46,3 +47,6 @@ export function mergeOutput(
  * @param now current time; defaults to the client runtime clock (`Date.now()` unless a harness injects one)
  */
 export function sweepExpired(state: CursorState, maxAge: number, now?: number): boolean;
+
+/** Release members whose tracker has missed three successive renewals. */
+export function sweepRoster(state: CursorState, now?: number): boolean;

@@ -31,7 +31,7 @@
  * clients self-healing when the server fails to broadcast a `remove`
  * event (e.g. mass disconnects overwhelming Redis cleanup). An expired
  * cursor reappears with its user's next position: the sweep removes stale
- * positions only, never the user metadata they are shown with.
+ * positions independently of the server's membership confirmations.
  *
  * @module svelte-adapter-uws/plugins/cursor/client
  */
@@ -44,7 +44,8 @@ import { monotonicNow, setTimer, setIntervalTimer, clearTimer, clearIntervalTime
 import { describeKind } from '../_shared/value-kind.js';
 import { writable } from 'svelte/store';
 import { decodeCursor, CURSOR_CAPABILITY, CURSOR_CAPABILITY_DICT, CURSOR_CAPABILITY_TIME, CURSOR_CAPABILITY_STREAM, CursorDecodeDict } from './codec.js';
-import { applyEvent, mergeOutput, sweepExpired } from './decode.js';
+import { ROSTER_INTERVAL } from './roster.js';
+import { applyEvent, mergeOutput, sweepExpired, sweepRoster } from './decode.js';
 import { createSmoother, SAMPLE_EMPTY } from '../smooth/interpolate.js';
 import { selectRenderer, hashColor } from './render/index.js';
 
@@ -288,13 +289,14 @@ export function cursor(topic, options) {
 	// `state` object across a (re)subscribe cycle (clearing in place rather than
 	// reassigning) keeps every closure below pointing at the live Maps.
 	/** @type {import('./decode.js').CursorState} */
-	const state = { positionMap: new Map(), userMap: new Map(), timestamps: new Map() };
+	const state = { positionMap: new Map(), userMap: new Map(), timestamps: new Map(), rosterSeen: new Map() };
 	const output = writable(/** @type {Map<string, any>} */ (new Map()));
 
 	let sourceUnsub = /** @type {(() => void) | null} */ (null);
 	let statusUnsub = /** @type {(() => void) | null} */ (null);
 	/** @type {ReturnType<typeof setIntervalTimer> | null} */
 	let sweepTimer = null;
+	let rosterTimer = null;
 	let refCount = 0;
 	let cancelled = false;
 
@@ -355,6 +357,9 @@ export function cursor(topic, options) {
 			if (applyEvent(state, event)) emitOutput();
 		});
 
+		rosterTimer = setIntervalTimer(() => {
+			if (sweepRoster(state)) emitOutput();
+		}, ROSTER_INTERVAL);
 		if (maxAge > 0) {
 			sweepTimer = setIntervalTimer(sweep, Math.max(maxAge / 2, 1000));
 		}
@@ -389,7 +394,10 @@ export function cursor(topic, options) {
 			clearIntervalTimer(sweepTimer);
 			sweepTimer = null;
 		}
+		clearIntervalTimer(rosterTimer);
+		rosterTimer = null;
 		stopViewportPoll();
+		state.rosterSeen.clear();
 		state.positionMap.clear();
 		state.userMap.clear();
 		state.timestamps.clear();

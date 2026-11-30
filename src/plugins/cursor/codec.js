@@ -356,6 +356,8 @@ export function encodeCursor(event, data, state) {
 				return w.take();
 			}
 			case 'join': {
+				// Roster leases are additive JSON fields outside the binary schema.
+				if (data?.renew === true) return null;
 				if (!data || typeof data.key !== 'string') return null;
 				// Serialize before interning the key so a non-serializable `user`
 				// returns null without having mutated the dict.
@@ -367,6 +369,7 @@ export function encodeCursor(event, data, state) {
 				return w.take();
 			}
 			case 'catalog': {
+				if (Array.isArray(data) && data.some(entry => entry?.renew === true)) return null;
 				if (!Array.isArray(data)) return null;
 				// Validate + pre-serialize every entry before interning any key,
 				// for the same dict-stays-untouched-on-fallback reason as bulk.

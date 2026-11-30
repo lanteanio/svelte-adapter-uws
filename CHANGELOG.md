@@ -92,6 +92,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The in-memory cursor tracker removes evicted cursors from live subscribers and confirms membership every 30 seconds. A dropped join recovers while the socket stays open, and clients release stale metadata after a missed removal. Position updates and their expiry keep their own cadence.
+
 - Publish jitter windows now clamp at 60000 ms on the native, Vite, and testing platforms, including per-event windows in a wire batch.
 
 - `websocket.idleTimeout` and `createTestServer({ idleTimeout })` accept `0` to disable the idle timeout, or whole seconds from 8 through 960 inclusive (default 120). The adapter rejects other values before registering the native WebSocket route.

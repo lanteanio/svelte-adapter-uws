@@ -56,7 +56,8 @@
 import { now, monotonicNow, setTimer, clearTimer, setIntervalTimer, clearIntervalTimer, nextReconnectDelay } from '../../client-runtime.js';
 import { parseBinaryFrame } from '../../runtime/wire.js';
 import { decodeCursor, CURSOR_CAPABILITY, CURSOR_CAPABILITY_DICT, CURSOR_CAPABILITY_TIME, CURSOR_CAPABILITY_STREAM, CursorDecodeDict } from './codec.js';
-import { applyEvent, sweepExpired } from './decode.js';
+import { ROSTER_INTERVAL } from './roster.js';
+import { applyEvent, sweepExpired, sweepRoster } from './decode.js';
 import { createSmoother, SAMPLE_EMPTY } from '../smooth/interpolate.js';
 import { selectRenderer, hashColor } from './render/index.js';
 
@@ -98,7 +99,7 @@ function cancelFrame(handle) {
  */
 export function attachCursorWorker(scope) {
 	/** @type {import('./decode.js').CursorState} */
-	const state = { positionMap: new Map(), userMap: new Map(), timestamps: new Map() };
+	const state = { positionMap: new Map(), userMap: new Map(), timestamps: new Map(), rosterSeen: new Map() };
 
 	/** @type {'idle' | 'running' | 'paused' | 'destroyed'} */
 	let phase = 'idle';
@@ -152,6 +153,7 @@ export function attachCursorWorker(scope) {
 	let reconnectTimer = null;
 	let zombieTimer = null;
 	let sweepTimer = null;
+	let rosterTimer = null;
 	let feedTimer = null;
 	let lastServerMessage = 0;
 	/** @type {Map<number, string>} per-connection topic-id assignments */
@@ -173,12 +175,13 @@ export function attachCursorWorker(scope) {
 			// ingest that appends ring samples and clock samples.
 			smoother.ingest(decoded, monotonicNow(), decoded.event === 'time' && snapshotSentMono >= 0 ? snapshotSentMono : undefined);
 		}
-		if (applyEvent(state, decoded)) markDirty();
+		const changed = applyEvent(state, decoded);
+		if (changed) markDirty();
 		// Roster deltas always flow to the main thread: they are low-rate
 		// (catalog on snapshot, join/remove per user) and the main thread
 		// needs user metadata both for the optional feed join and to resolve
 		// display-config callbacks against real users.
-		if (decoded.event === 'catalog' || decoded.event === 'join' || decoded.event === 'remove') {
+		if (decoded.event === 'catalog' || decoded.event === 'join' || decoded.event === 'remove' || (changed && decoded.event === 'roster')) {
 			postRoster();
 		}
 	}
@@ -420,6 +423,7 @@ export function attachCursorWorker(scope) {
 	function stopRuntime() {
 		clearReconnect();
 		if (zombieTimer !== null) { clearIntervalTimer(zombieTimer); zombieTimer = null; }
+		if (rosterTimer !== null) { clearIntervalTimer(rosterTimer); rosterTimer = null; }
 		if (sweepTimer !== null) { clearIntervalTimer(sweepTimer); sweepTimer = null; }
 		if (feedTimer !== null) { clearIntervalTimer(feedTimer); feedTimer = null; }
 		if (viewportWireTimer !== null) { clearTimer(viewportWireTimer); viewportWireTimer = null; }
@@ -431,6 +435,7 @@ export function attachCursorWorker(scope) {
 		viewportWireAt = 0;
 		wireIdMap.clear();
 		decodeDict = null;
+		state.rosterSeen.clear();
 		state.positionMap.clear();
 		state.userMap.clear();
 		state.timestamps.clear();
@@ -456,6 +461,13 @@ export function attachCursorWorker(scope) {
 				try { ws.close(); } catch { /* already closing */ }
 			}
 		}, ZOMBIE_CHECK_MS);
+		rosterTimer = setIntervalTimer(() => {
+			if (sweepRoster(state)) {
+				if (smoother) smoother.compact(state.positionMap);
+				markDirty();
+				postRoster();
+			}
+		}, ROSTER_INTERVAL);
 		if (maxAge > 0) {
 			sweepTimer = setIntervalTimer(() => {
 				if (sweepExpired(state, maxAge)) {

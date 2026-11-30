@@ -994,7 +994,7 @@ The two fan-out reducers (culling and backpressure) use a per-subscriber walk (`
 
 #### Wire shape
 
-Positions live on the `update` / `bulk` channel; user metadata lives on the `catalog` / `join` channel. The split keeps repeated position frames free of the user object (name, color, avatar, etc.), which flows only when a user first appears.
+Position frames carry the key and coordinates. Membership frames carry the user's metadata. The in-memory tracker confirms its live members every 30 seconds, including users who are holding still. A confirmation repairs a missed join without changing the last position or its age. If a removal goes missing, the client releases the unconfirmed membership after 90 seconds, on its next 30-second sweep.
 
 | Event     | Payload              | Sent by                                                  |
 | --------- | -------------------- | -------------------------------------------------------- |
@@ -1002,13 +1002,14 @@ Positions live on the `update` / `bulk` channel; user metadata lives on the `cat
 | `join`    | `{key, user}`        | first `update()` on a (ws, topic) pair                   |
 | `update`  | `{key, data}`        | single-mover position frame                              |
 | `bulk`    | `[{key, data}, ...]` | multi-mover coalesced position frame                     |
-| `remove`  | `{key}`              | `remove()` or `hooks.close`                              |
+| `remove`  | `{key}`              | Close, explicit removal, capacity eviction or tracker reset |
+| `roster`  | `[{key, user}, ...]` | Periodic confirmation of local tracker members           |
 
-The cluster-aware [extensions](https://github.com/lanteanio/svelte-adapter-uws-extensions) Redis-backed cursor speaks the same wire format, so the same client bundle works against either backend.
+The in-memory tracker marks its own join and catalog entries with `renew: true`. These membership frames and the periodic confirmations use JSON. Each tracker confirms only its own keys. A backend using the original join and catalog entries continues to control their lifetime with remove and snapshot events. The cluster-aware [extensions](https://github.com/lanteanio/svelte-adapter-uws-extensions) Redis-backed cursor speaks the same wire format, so the same client bundle works against either backend.
 
 #### Binary wire mode
 
-Cursor frames ride a compact **binary wire** by default. The events above are the same; on the wire they are encoded as a binary `0x03` frame instead of a JSON envelope whenever the client supports it. This is fully transparent: `cursor()` / `move()` are unchanged, the store still yields `Map<key, { user, data }>`, and the decode happens in the framework before your code sees the event.
+Cursor positions ride a compact **binary wire** by default. An event supported by the negotiated codec is encoded as a binary `0x03` frame. Other events use JSON. This is fully transparent: `cursor()` / `move()` are unchanged, the store still yields `Map<key, { user, data }>`, and the decode happens in the framework before your code sees the event.
 
 The binary wire forms, negotiated per connection by capability:
 
@@ -1140,7 +1141,7 @@ Note the `move()` data is in **board coordinates** (`clientX + scrollLeft`), mat
 
 Reporting is **per-subscriber and opt-in**: a subscriber that never reports a viewport is treated as whole-board and is never culled, so this can never blank a board by accident. The server records the latest rect per `(subscriber, topic)`; turn on [viewport culling](#cutting-cursor-volume-opt-in-reducers) (`viewport: true`) so the server sends each reporter only the cursors inside its rect. On the server, `cursors.hooks.message` handles the `cursor-viewport` frame automatically alongside `cursor` and `cursor-snapshot`; `cursors.viewportFor(ws, topic)` reads the recorded rect (or `null` if the subscriber never reported one).
 
-The client store is a `Readable<Map<string, { user, data }>>`. The Map updates when cursors move, join, or disconnect. Internally the store merges the `catalog`/`join` stream (user metadata) with the `update`/`bulk` stream (positions); positions whose user has not yet been seen are withheld until the matching join arrives - they appear on the next render once the catalog catches up.
+The client store is a `Readable<Map<string, { user, data }>>`. The Map updates when cursors move, join, or disconnect. Internally the store merges the `catalog`/`join` stream (user metadata) with the `update`/`bulk` stream (positions); positions whose user has not yet been seen are withheld until a join, catalog or roster confirmation supplies their metadata.
 
 **Which entry is mine?** The store's `self` readable carries this connection's own roster key (`null` until the server assigns one): the server sends it single-target as a `you` event in every snapshot reply and once before the connection's first `join` broadcast on the topic, so it is known as soon as the store syncs - or, for a connection that never snapshots, as soon as it first `move()`s. Compare it against the Map's keys to badge or skip the local user's own cursor:
 
@@ -1159,7 +1160,7 @@ The client store is a `Readable<Map<string, { user, data }>>`. The Map updates w
 
 **Initial sync and reconnect.** The `cursor(topic)` store sends a `{ type: 'cursor-snapshot', topic }` message every time the WebSocket connection opens - both on first connect and on every reconnect. The server calls `cursors.snapshot(ws, topic, platform)` in its `message` handler, which sends a `catalog` event (roster) followed by a `bulk` event (positions) back to the requesting client. Late joiners see existing cursors immediately. Wire `cursors.snapshot()` in your message handler as shown in the server example above.
 
-The `cursor()` function accepts an optional second argument with a `maxAge` option (in milliseconds). When set, cursor entries that haven't received a position update within that window are automatically removed. This makes clients self-healing when the server fails to broadcast `remove` events under load. An expired cursor reappears with its user's next position: the sweep removes stale positions only, and keeps the user metadata each cursor is shown with until the server reports that user gone or the next snapshot replaces it:
+The `cursor()` function accepts an optional second argument with a `maxAge` option (in milliseconds). When set, cursor entries that haven't received a position update within that window are automatically removed. This makes clients self-healing when the server fails to broadcast `remove` events under load. An expired cursor reappears with its user's next position: the sweep removes stale positions only, and keeps the user metadata each cursor is shown with until removal, a new snapshot or expiry of the server's membership confirmation:
 
 ```js
 const positions = cursor("canvas", { maxAge: 30_000 });

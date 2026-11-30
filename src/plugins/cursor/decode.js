@@ -26,6 +26,7 @@
 // runtime module imports node builtins that break a production vite build).
 // Under node (tests, SSR passes that never call the merge) the same seam
 // binds to the identical primitives.
+import { ROSTER_INTERVAL } from './roster.js';
 import { now as runtimeNow } from '../../client-runtime.js';
 
 /**
@@ -33,6 +34,7 @@ import { now as runtimeNow } from '../../client-runtime.js';
  * @property {Map<string, any>} positionMap key -> latest position data.
  * @property {Map<string, any>} userMap     key -> user metadata.
  * @property {Map<string, number>} timestamps key -> last-position timestamp (ms).
+ * @property {Map<string, number>} [rosterSeen] key -> last membership confirmation.
  */
 
 /**
@@ -60,9 +62,11 @@ export function applyEvent(state, event, now = runtimeNow()) {
 
 	if (event.event === 'catalog' && Array.isArray(event.data)) {
 		userMap.clear();
+		state.rosterSeen?.clear();
 		for (const entry of event.data) {
 			if (entry && typeof entry.key === 'string') {
 				userMap.set(entry.key, entry.user);
+				if (entry.renew === true) state.rosterSeen?.set(entry.key, now);
 			}
 		}
 		return true;
@@ -72,6 +76,7 @@ export function applyEvent(state, event, now = runtimeNow()) {
 		const { key, user } = event.data;
 		if (typeof key === 'string') {
 			userMap.set(key, user);
+			if (event.data.renew === true) state.rosterSeen?.set(key, now);
 			return true;
 		}
 		return false;
@@ -101,12 +106,44 @@ export function applyEvent(state, event, now = runtimeNow()) {
 		const { key } = event.data;
 		if (typeof key !== 'string') return false;
 		timestamps.delete(key);
+		state.rosterSeen?.delete(key);
 		const hadPosition = positionMap.delete(key);
 		const hadUser = userMap.delete(key);
 		return hadPosition || hadUser;
 	}
 
+	// Each tracker confirms only its own members. A batch or a worker cannot
+	// replace the whole room. Membership updates never refresh a position.
+	if (event.event === 'roster' && Array.isArray(event.data)) {
+		let changed = false;
+		for (const entry of event.data) {
+			if (!entry || typeof entry.key !== 'string') continue;
+			state.rosterSeen?.set(entry.key, now);
+			if (!userMap.has(entry.key)) {
+				userMap.set(entry.key, entry.user);
+				changed = true;
+			}
+		}
+		return changed;
+	}
+
 	return false;
+}
+
+/** Release members whose tracker has missed three successive renewals. */
+export function sweepRoster(state, now = runtimeNow()) {
+	if (!state.rosterSeen) return false;
+	const cutoff = now - ROSTER_INTERVAL * 3;
+	let changed = false;
+	for (const [key, seen] of state.rosterSeen) {
+		if (seen >= cutoff) continue;
+		state.rosterSeen.delete(key);
+		state.userMap.delete(key);
+		state.timestamps.delete(key);
+		state.positionMap.delete(key);
+		changed = true;
+	}
+	return changed;
 }
 
 /**
@@ -133,15 +170,9 @@ export function mergeOutput(state) {
  * `state`'s Maps in place. Returns `true` when a position was actually removed
  * (so the caller should re-emit).
  *
- * The roster is left alone. A user who holds still past `maxAge` is still
- * connected, and the server sends no second `join` for them, so dropping their
- * roster entry here would hide every later position until the next `catalog`.
- * Only the server knows who is connected, so membership changes only through
- * `catalog`, `join` and `remove`. When a `remove` never arrives (a frame shed
- * past the backpressure limit, a server that dropped the user without sending
- * one), the sweep still clears the stale position, which is all that was on
- * screen; the user's metadata stays until the next `catalog` replaces the
- * roster, and draws nothing meanwhile.
+ * A user can stay connected without sending positions. Roster renewals and
+ * position expiry run independently so a renewed user stays off screen until
+ * their next position.
  *
  * A non-positive `maxAge` disables the sweep and is a no-op.
  *
