@@ -1264,7 +1264,8 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// The ingress closure also reaches the logical subscription-removal observer.
 	// The subscription module settles plugin authorization and retains the withdrawal state of the original attempt.
 	// The ingress codec checks compact value budgets in its shared wire helpers.
-	ingress: '97d2242e4e0302ce60bf966287c51db111724298bd5567d6889845dc81ffe85c',
+	// The ingress graph reaches compact-value checks and the filtered upgrade-data copier.
+	ingress: '0ba6110ecb196de6fec5e9261cd3f4d0b5948eec1f6e72cd61c53cf5ff6def09',
 	// Re-pinned for the publishWireBatch stamping-loop change: the
 	// drift is three scalar locals (a running highest seq and message/byte
 	// accumulators) plus the move of `maxSeenSeq.set`, `stats.m/b` and
@@ -2475,7 +2476,8 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// The platform closure includes observed subscription teardown and native close tracking.
 	// The subscription module settles plugin authorization and retains the withdrawal state of the original attempt.
 	// Game fanout chooses its existing JSON envelope when compact encoding exceeds its budget.
-	platform: 'b230e927357e525644ac7e4cfbfad9d34b579a6ec1948ff8e057fe0a679877dd',
+	// Platform reaches verified forwarding hops, game fallback, and the upgrade-data filter.
+	platform: '4ef6ea82128024eeb90d9014a5121e1c3df23e824819a7f43a54291cfa5fe46c',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,
@@ -2962,7 +2964,8 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// Fanout reaches the shared subscription-removal and socket lifecycle code.
 	// The subscription module settles plugin authorization and retains the withdrawal state of the original attempt.
 	// Fanout reaches the shared writer and reader that count compact value nodes.
-	'wire-fanout': 'ed4c2566ea4d9662da33063d63b90c1bfd9f08e4a03acda8a8f9cdbf613d61e7',
+	// Fanout reaches the shared wire counters and the filtered upgrade-data module.
+	'wire-fanout': 'c3de59ebf89a3cafe7ba8c56ed1bbdebbbf953de1fb690eb88d06d75c5a4ee8b',
 	// Re-pinned for the replenish backlog report, whose drift is this graph's
 	// own root module: requestNFrame's optional `queued` serialization arm (a
 	// client-to-server control-frame builder, called on no server frame path)
@@ -3055,7 +3058,8 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// scoped to ws.end dispatch. All authorized payload references are unchanged.
 	// Logical subscription removals notify roster cleanup through the subscription set.
 	// The subscription module settles plugin authorization and retains the withdrawal state of the original attempt.
-	'delivery-authorization': 'b16a113a89f88e25bc1bd01ce81fe83d1c87a0e444519c0c1f5c197fadd92627',
+	// The delivery graph imports the shared module that filters upgrade user data.
+	'delivery-authorization': '4b9ffdc2bf45413466dcef76043aef54b9ecaef540c518ae73c49a98e6d7cf3d',
 });
 /**
  * Insert a mutation at its marker. A marker that no longer occurs in the source
