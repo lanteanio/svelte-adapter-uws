@@ -392,7 +392,7 @@ export interface CursorTracker<UserInfo = unknown> {
 	 * a closed connection; the socket's close releases taps by itself. The
 	 * connection's own cursor stays in the roster until `remove` or close.
 	 */
-	detach(ws: WebSocket<any>, topic: string, platform: Platform): void;
+	detach(ws: WebSocket<any>, topic: string, platform?: Platform): void;
 
 	/**
 	 * Record a subscriber's viewport rect for a topic, from the inbound

@@ -61,6 +61,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- TypeScript callers can now call `cursors.detach(ws, topic)` to leave a cursor room. Calls that pass a platform as a third argument still compile.
+
 - When using `checkUrlResolved` before an outbound request, bind the transport to the checked addresses, preserve hostname verification, and validate every redirect.
 
 - `onReplay()` drops live events from subscribe until its replay ends, because the replay carries them, and it dropped an external-source gap notice in that window too, although no replay buffer holds one, so the notice never reached the store. It now holds the latest such notice, including one already in the topic's store when it subscribed, and delivers it right after the replayed messages, so the reload the notice asks for supersedes them. `test/source-gap-client.test.js` pins the order.

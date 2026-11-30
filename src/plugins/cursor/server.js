@@ -262,7 +262,7 @@ function packCell(cx, cy) {
  *   Server-side join: authorize the topic, subscribe the connection to its
  *   tap and send the snapshot. Throws TypeError for an invalid name,
  *   SubscribeDeniedError on refusal, WsClosedError on a closed socket.
- * @property {(ws: any, topic: string, platform: import('../../index.js').Platform) => void} detach -
+ * @property {(ws: any, topic: string, platform?: import('../../index.js').Platform) => void} detach -
  *   Stop receiving the topic's tap and end the connection's frame membership.
  * @property {() => void} clear -
  *   Clear all cursor tracking state and pending timers.
