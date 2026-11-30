@@ -2199,7 +2199,7 @@ For visibility into whether subscribers are actually being skipped at scale, wat
 
 ## Client store API
 
-Import from `svelte-adapter-uws/client`. Everything auto-connects - you don't need to call `connect()` first.
+Import from `svelte-adapter-uws/client`. Everything auto-connects - you don't need to call `connect()` first. A library that must detect a client capability reads the frozen `features` record through a namespace import, so an older client reads as undefined instead of failing to link: `import * as adapterClient from 'svelte-adapter-uws/client'` and then `adapterClient.features?.sourceGap === true`. Flags are only added, with the behaviour they name, and never removed or set false within a major version.
 
 ### `on(topic)` - subscribe to a topic
 

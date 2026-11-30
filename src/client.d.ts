@@ -135,6 +135,26 @@ export interface WSEvent<T = unknown> {
 	sourceGap?: true;
 }
 
+/**
+ * Capabilities a consumer may need to detect in this client, one `true` flag
+ * each, frozen. A flag is added with the behaviour it names and is never
+ * removed or set false within a major version. Read it through a namespace
+ * import, so an older client without the export reads as undefined instead of
+ * failing to link.
+ *
+ * @example
+ * ```js
+ * import * as adapterClient from 'svelte-adapter-uws/client';
+ * if (adapterClient.features?.sourceGap === true) {
+ *   // events carry `sourceGap: true` on a complete external-source gap notice
+ * }
+ * ```
+ */
+export const features: Readonly<{
+	/** Events carry `sourceGap: true` on a complete external-source gap notice. */
+	sourceGap: true;
+}>;
+
 // - Scannable store ----------------------------------------------------------
 
 /**

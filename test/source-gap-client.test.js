@@ -140,6 +140,8 @@ const FRAMES = [
 	}
 
 	it('marks exactly the frames the schema calls a notice, and still delivers the rest', async () => {
+		// The capability flag a library detects this behaviour by.
+		expect(client.features.sourceGap).toBe(true);
 		const got = await received(() => { for (const [, text] of FRAMES) clientSocket.send(text, false); });
 		expect(got).toHaveLength(FRAMES.length);
 		FRAMES.forEach(([label, text, expected], i) => {

@@ -4,6 +4,18 @@ import { singleton, singletonCreatedBy, singletonClosed, connectionFollowers, wi
 import { managedTopics, makeScan, withTopics } from './client-topics.js';
 
 /**
+ * Capabilities a consumer may need to detect in this client, one `true` flag
+ * each. A flag is added with the behaviour it names and is never removed or
+ * set false within a major version. Read it through a namespace import, so an
+ * older client without the export reads as undefined instead of failing to
+ * link: `adapterClient.features?.sourceGap === true`.
+ *
+ * - `sourceGap`: events carry `sourceGap: true` on a complete external-source
+ *   gap notice (see `WSEvent.sourceGap`).
+ */
+export const features = /* @__PURE__ */ Object.freeze({ sourceGap: true });
+
+/**
  * Mark `topic` as server-managed (see {@link managedTopics}). A framework that
  * subscribes the socket server-side calls this before attaching the client-side
  * store, so the store attach does not also send a client subscribe frame. Safe

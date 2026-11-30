@@ -51,6 +51,21 @@ on('todos').subscribe((event) => {
 `on(topic, '__realtime.gap')` delivers `{ data, sourceGap: true }` for a notice
 and `{ data }` for any other event of that name.
 
+A missing mark cannot tell "not a notice" from "a client that predates the
+mark". A library that supports both reads the client's `features` record
+through a namespace import, which an older client leaves undefined instead of
+failing to link (a bundler may warn that the import is undefined), and falls
+back to its own handling when the flag is absent:
+
+```js
+import * as adapterClient from 'svelte-adapter-uws/client';
+
+const marksNotices = adapterClient.features?.sourceGap === true;
+```
+
+`features` is frozen; a flag is added with the behaviour it names and is never
+removed or set false within a major version.
+
 This is an ephemeral notice, not a durable source generation. To make a later
 resume safe for a receiver that was disconnected during the gap, validate the
 source generation or reload authoritative state when reconnecting.

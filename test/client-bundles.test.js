@@ -130,6 +130,8 @@ describe('browser client bundle size', () => {
 			// notice check only a receiver runs.
 			expect(bundle.text).not.toContain('wire-id');
 			expect(bundle.text).not.toContain('__realtime.gap');
+			// Nor the `features` record, which only an entry that reads it keeps.
+			expect(bundle.text).not.toContain('sourceGap');
 		}
 	});
 
