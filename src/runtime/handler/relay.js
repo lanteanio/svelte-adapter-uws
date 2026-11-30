@@ -34,9 +34,9 @@ const relayStreams = new Map();
  *
  * MUST be called at the moment the frame is handed to the wire, never when it is
  * queued. The two senders here reach the wire on different schedules - batchRelay
- * defers a tick, relayBatched goes out synchronously - so allocating at queue
- * time would let a batch published AFTER a single publish carry LOWER ordinals
- * and arrive first, which reads to the receiver as a hole that never fills.
+ * defers a tick, relayBatched goes out synchronously. With queue-time numbers
+ * a later batch could deliver higher ordinals before the queued single arrives,
+ * temporarily leaving a hole in the receiver's view.
  * Allocating at the wire makes ordinal order and arrival order the same order by
  * construction, for every sender and every schedule.
  *
