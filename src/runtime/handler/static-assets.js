@@ -21,7 +21,7 @@ import { staticLastModifiedTime } from './static-last-modified.js';
 // Content-Disposition: attachment prompts a download dialog instead of
 // showing a blank or error page.
 const DOWNLOAD_EXTENSIONS = new Set([
-	'.zip', '.tar', '.tgz', '.bz2', '.xz', '.7z', '.rar',
+	'.zip', '.tar', '.tgz', '.gz', '.br', '.bz2', '.xz', '.7z', '.rar',
 	'.exe', '.msi', '.dmg', '.pkg', '.deb', '.rpm', '.apk', '.ipa',
 	'.iso', '.img', '.bin'
 ]);
@@ -162,7 +162,10 @@ function removeCleanAlias(name) {
  */
 function cacheCleanPath(name, entry, directory) {
 	removeCleanAlias(name);
+	// A literal file from the client directory owns its path in either indexing order.
+	if (staticCache.has(name) || staticCache.has(name + '/')) return;
 	staticCache.set(directory ? name + '/' : name, entry);
+	cleanAliases.set(name, { entry, directory });
 	if (directory) prerenderedDirStyle.add(name);
 
 	const composed = name.normalize('NFC');
@@ -190,7 +193,8 @@ export function cacheDir(dir, urlPrefix, immutable, staticHeaders = null, static
 	// The directory walker starts below base; appPath still includes it.
 	const immutablePrefix = `${appPath.slice(base.length)}/immutable/`;
 	walk(dir, (relPath, absPath) => {
-		if (relPath.endsWith('.br') || relPath.endsWith('.gz')) return;
+		if (PRECOMPRESS && (relPath.endsWith('.br') || relPath.endsWith('.gz')) &&
+			fs.statSync(absPath.slice(0, -3), { throwIfNoEntry: false })?.isFile()) return;
 
 		const urlPath = `${urlPrefix}/${relPath}`;
 		const contentType = mimeLookup(relPath);
@@ -236,11 +240,11 @@ export function cacheDir(dir, urlPrefix, immutable, staticHeaders = null, static
 		if (PRECOMPRESS) {
 			const brPath = absPath + '.br';
 			const gzPath = absPath + '.gz';
-			if (fs.existsSync(brPath)) {
+			if (fs.statSync(brPath, { throwIfNoEntry: false })?.isFile()) {
 				const brBuf = fs.readFileSync(brPath);
 				if (brBuf.byteLength < buffer.byteLength) entry.brBuffer = brBuf;
 			}
-			if (fs.existsSync(gzPath)) {
+			if (fs.statSync(gzPath, { throwIfNoEntry: false })?.isFile()) {
 				const gzBuf = fs.readFileSync(gzPath);
 				if (gzBuf.byteLength < buffer.byteLength) entry.gzBuffer = gzBuf;
 			}
@@ -624,7 +628,7 @@ export function serveStatic(res, entry, acceptEncoding, ifNoneMatch, headOnly = 
 	});
 }
 
-// Bounded cache for decoded URI pathnames. Avoids repeated decodeURIComponent
+// Bounded cache for decoded URI pathnames. Avoids repeated decodeURI
 // calls for the same encoded path. Evicts the oldest insertion (FIFO); a cache hit does not refresh it.
 export const DECODE_CACHE_MAX = 256;
 
@@ -639,7 +643,7 @@ function decodePath(pathname) {
 	let result = decodeCache.get(pathname);
 	if (result !== undefined) return result;
 	try {
-		result = decodeURIComponent(pathname);
+		result = decodeURI(pathname);
 	} catch {
 		result = null;
 	}

@@ -63,6 +63,44 @@ describeUWS('encoded static and prerendered names on the built runtime', () => {
 		if (tmp) fs.rmSync(tmp, { recursive: true, force: true });
 	});
 
+	it('serves a standalone compressed archive with an attachment name', async () => {
+		index('/archives', { 'release.tar.gz': 'archive bytes', 'notes.br': 'standalone bytes' });
+		for (const [file, body] of [['release.tar.gz', 'archive bytes'], ['notes.br', 'standalone bytes']]) {
+			const response = await request(server.port, '/archives/' + file);
+			expect(response.status).toBe(200);
+			expect(response.headers['content-disposition']).toContain(file);
+			expect(response.headers['content-encoding']).toBeUndefined();
+			expect(response.body).toBe(body);
+		}
+	});
+
+	it('preserves a literal file when a prerendered clean path has the same spelling', async () => {
+		for (const directory of [false, true]) {
+			for (const pageFirst of [true, false]) {
+				const prefix = '/literal-clean-' + Number(directory) + Number(pageFirst);
+				const file = { about: 'client file' };
+				const page = { [directory ? 'about/index.html' : 'about.html']: 'prerendered page' };
+				for (const files of pageFirst ? [page, file] : [file, page]) index(prefix, files);
+				prerendered.add(prefix + '/about');
+				const response = await request(server.port, prefix + '/about');
+				expect(response.status).toBe(200);
+				expect(response.body).toBe('client file');
+				expect(state.prerenderedDirStyle.has(prefix + '/about')).toBe(false);
+			}
+		}
+	});
+
+	it('keeps an encoded slash in one prerendered path segment', async () => {
+		index('/prerender-segments', { 'a/b.html': 'nested prerender' });
+		prerendered.add('/prerender-segments/a/b');
+		expect((await request(server.port, '/prerender-segments/a/b')).body).toBe('nested prerender');
+		for (const separator of ['%2F', '%2f']) {
+			const response = await request(server.port, '/prerender-segments/a' + separator + 'b');
+			expect([400, 404]).toContain(response.status);
+			expect(response.body).not.toContain('nested prerender');
+		}
+	});
+
 	it('leaves host canonicalization off by default', async () => {
 		const response = await request(server.port, '/test.txt', 'GET', 'www.example.com');
 		expect(response.status).toBe(200);

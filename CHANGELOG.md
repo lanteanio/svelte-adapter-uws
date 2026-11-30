@@ -94,6 +94,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Serve standalone gzip and Brotli downloads, preserve literal client files when a prerendered clean path matches, and keep encoded slashes inside their original path segment.
+
 - Bound cursor viewport index walks by the number of movers. Viewports outside the safe grid range receive the whole flush.
 
 - Concurrent public SSR responses share the completed body buffer across slow clients. Each response still negotiates compression and releases its own writer on disconnect.
