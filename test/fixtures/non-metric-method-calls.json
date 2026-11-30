@@ -32,7 +32,7 @@
 	"src/plugins/cursor/codec.js": ["dict.slots.set"],
 	"src/plugins/cursor/cursor-worker.js": ["configColors.set","wireIdMap.set"],
 	"src/plugins/cursor/decode.js": ["merged.set","positionMap.set","state.rosterSeen.set","timestamps.set","userMap.set"],
-	"src/plugins/cursor/server.js": ["byTopic.set","flushCells.set","immediateOne.set","moverBatch.set","roomPlatforms.set","socketKeys.set","state.dirty.set","subViewport.set","topicFlush.set","topicMap.set","topicReporters.set","topics.set","wsState.set"],
+	"src/plugins/cursor/server.js": ["byTopic.set","flushCells.set","immediateOne.set","moverBatch.set","roomPlatforms.set","state.dirty.set","subViewport.set","topicFlush.set","topicMap.set","topicReporters.set","topics.set","wsState.set"],
 	"src/plugins/dedup/server.js": ["seen.set"],
 	"src/plugins/groups/client.js": ["groupStores.set","membersStore.set","messagesStore.set"],
 	"src/plugins/groups/server.js": ["members.set"],

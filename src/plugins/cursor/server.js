@@ -551,9 +551,6 @@ export function createCursor(options = {}) {
 	 * @type {Map<any, { key: string, user: any, topics: Set<string> }>}
 	 */
 	const wsState = new Map();
-	// Capacity eviction releases all roster data. Keep only the correlation
-	// key while the socket itself remains live and can rejoin this tracker.
-	const socketKeys = new WeakMap();
 
 	/**
 	 * Per-topic local cursor state. Drives the per-(ws, topic) throttle
@@ -752,13 +749,10 @@ export function createCursor(options = {}) {
 				// than crashing the worker.
 				try { userData = ws.getUserData(); } catch { userData = {}; }
 			}
-			let key = socketKeys.get(ws);
-			if (key === undefined) {
-				key = Buffer.from(runtimeRandomBytes(12)).toString('base64url');
-				socketKeys.set(ws, key);
-			}
 			state = {
-				key,
+				// Draw once when tracking starts or restarts after eviction. Moves and
+				// the negotiated cursor dictionary reuse this opaque 96-bit key.
+				key: Buffer.from(runtimeRandomBytes(12)).toString('base64url'),
 				user: select(userData),
 				topics: new Set()
 			};

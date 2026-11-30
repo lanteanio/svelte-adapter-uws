@@ -140,20 +140,6 @@ describe('cursor plugin - self identity (server)', () => {
 		} finally { c.clear(); }
 	});
 
-	it('retains the live socket key when bounded tracking evicts and readmits it', () => {
-		const c = createCursor({ maxConnections: 1, throttle: 0, topicThrottle: 0 });
-		const p = mockPlatform();
-		const a = mockWs(), b = mockWs();
-		try {
-			c.update(a, 'board', { x: 1, y: 1 }, p);
-			const key = c.list('board')[0].key;
-			c.update(b, 'board', { x: 2, y: 2 }, p);
-			expect(c.list('board')[0].key).not.toBe(key);
-			c.update(a, 'board', { x: 3, y: 3 }, p);
-			expect(c.list('board').map(entry => entry.key)).toEqual([key]);
-		} finally { c.clear(); }
-	});
-
 	it('distinct connections receive distinct keys', async () => {
 		const c = tracker();
 		const p = mockPlatform();
