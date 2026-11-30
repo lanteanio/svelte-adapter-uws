@@ -40,6 +40,7 @@ const NON_ASCII = /[^\x00-\x7f]/;
  * those headers a 304 repeats, all resolved at index time so the request path
  * only has to pick one of them.
  * @typedef {StaticEntry & {
+ *   hasPercentInName?: boolean,
  *   lastModifiedMs?: number,
  *   lastModified?: string,
  *   revalidationHeaders: [string, string][],
@@ -235,7 +236,7 @@ export function cacheDir(dir, urlPrefix, immutable, staticHeaders = null, static
 
 		const merged = mergeStaticHeaders(headers, staticHeaders);
 		/** @type {NegotiatedStaticEntry} */
-		const entry = { buffer, contentType, etag, lastModifiedMs, lastModified, headers: merged, revalidationHeaders: revalidationHeaders(merged) };
+		const entry = { buffer, contentType, etag, hasPercentInName: urlPath.includes('%'), lastModifiedMs, lastModified, headers: merged, revalidationHeaders: revalidationHeaders(merged) };
 
 		if (PRECOMPRESS) {
 			const brPath = absPath + '.br';

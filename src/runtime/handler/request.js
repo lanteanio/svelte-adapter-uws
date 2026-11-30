@@ -98,7 +98,9 @@ export function handleRequest(res, req) {
 	// and date validators, range). No header collection, no query string
 	// handling, no remoteAddress decode.
 	const staticFile = staticCache.get(pathname);
-	if (staticFile && (method === 'get' || method === 'head')) {
+	// A literal percent in a filename can also spell an encoded character in
+	// a different route. Resolve those targets once on the decoded path below.
+	if (staticFile && !staticFile.hasPercentInName && (method === 'get' || method === 'head')) {
 		if (!tracingEnabled) {
 			return serveStatic(
 				res, staticFile,
@@ -252,7 +254,7 @@ export function handleRequest(res, req) {
 		// A static file whose name a browser percent-encodes, asked for that way:
 		// the fast path above matched the target as sent. Traced as the static
 		// answer it is, and only when there is a file to serve.
-		const encodedFile = reservedFile ?? (pathname.includes('%') ? encodedStaticEntry(pathname) : undefined);
+		const encodedFile = reservedFile ?? (pathname.includes('%') ? encodedStaticEntry(pathname) ?? staticFile : undefined);
 		if (encodedFile !== undefined) {
 			if (!tracingEnabled) {
 				return serveStatic(
