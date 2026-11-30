@@ -23,7 +23,12 @@ export function subscribe(ws, topic) {
 	return undefined;
 }
 
+// Resume hook calls per session id, kept by the module so a suite can ask from
+// another connection after the one that resumed was closed.
+const resumeCalls = new Map();
+
 export function resume(ws, { sessionId, lastSeenSeqs, lastSeenEpochs, platform }) {
+	resumeCalls.set(sessionId, (resumeCalls.get(sessionId) ?? 0) + 1);
 	platform.send(ws, 'probe', 'resume-topics', {
 		sessionId,
 		seqs: { ...lastSeenSeqs },
@@ -42,6 +47,13 @@ export async function message(ws, { data, platform }) {
 		let denial;
 		try { denial = await platform.subscribe(ws, msg.topic); } finally { ud[MEMBER] = undefined; }
 		platform.send(ws, 'probe', 'joined', { topic: msg.topic, denial: denial ?? null });
+	}
+
+	// How many times the resume hook ran for session ids with this prefix.
+	if (msg.type === 'resume-count') {
+		let count = 0;
+		for (const [sessionId, n] of resumeCalls) if (sessionId.startsWith(msg.prefix)) count += n;
+		platform.send(ws, 'probe', 'resume-count', { prefix: msg.prefix, count });
 	}
 
 	// What the app's hook was asked since the last probe, then forget it.

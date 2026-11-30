@@ -3,34 +3,37 @@
 // The frame is CLIENT-NAMED: the client supplies every topic in
 // `lastSeenSeqs`, and the app's resume hook typically answers each one with
 // that topic's replay history, which is the most any client-named lane serves.
-// It installs no membership, so the decision here is the whole gate:
+// The frame installs no membership. Each key is decided once, in frame order:
 //
-// - every posture: the wire name rules (the topic alphabet and the `__`
-//   system-topic guard), and a plugin-owned namespace only when the connection
-//   already holds it;
-// - whenever any authorization is in force - the app exports a subscribe
-//   authorization hook, or wire-subscribe authorization is armed in either
-//   mode - only a topic the connection already holds with confirmed membership,
-//   that is one a completed authorization installed;
-// - open access (no authorization hook, gate off): any topic that passes the
-//   name rules, since a subscribe to it would be admitted as well.
+// - a topic the connection already holds with confirmed membership is served:
+//   a completed authorization installed it, and the connection already
+//   receives it live. Checked before the name rules, because server code may
+//   subscribe a connection to a name the client alphabet refuses;
+// - a malformed name, or a `__` one under the system-topic guard (which
+//   leaves registered plugin channels to the rule below), is refused;
+// - while any authorization is in force - wire-subscribe authorization armed,
+//   or any exported `subscribe` / `subscribeBatch` hook, a plugin's own
+//   included because such a hook may still refuse - and always for a
+//   plugin-owned namespace, the key is DEFERRED: its offset is kept for the
+//   topic's next subscribe, which recovers it through the lane that authorizes
+//   the topic, holds live frames back and installs the membership;
+// - otherwise (open access) the key is served.
 //
-// The app's subscribe hook is deliberately NOT consulted for a topic the
-// connection does not hold. Nothing is subscribed on this path, so whatever the
-// hook does besides deciding (a presence join, a counter) would stand with no
-// membership and no unsubscribe to undo it, and every await before the resume
-// hook opens a window in which a revocation goes unseen. A client recovers a
-// topic it does not hold yet by subscribing with `recover`, which authorizes
-// and subscribes in one step.
+// Deferring rather than asking the app's subscribe hook here: nothing is
+// subscribed on this path, so a hook run here would leave whatever it does
+// besides deciding (a presence join) standing with no membership behind it.
+// And deferring rather than refusing: a client that sends this frame before
+// its resubscribe - the order older bundled clients use - still gets its gap
+// filled, authorized and in order, by that resubscribe.
 //
 // Synchronous on purpose: the surfaces call it immediately before the resume
 // hook, so the membership it reads is the membership the hook is called under.
 // One function for all three surfaces, so the dev server and the test server
-// cannot drift looser than production.
+// cannot drift from production.
 
 import { isValidWireTopic } from './topic.js';
 import { deniesWireSystemTopicSubscribe } from './subscribe-policy.js';
-import { WS_SUBSCRIPTIONS, isPluginOwnedTopic, membershipUnconfirmed } from './ws-symbols.js';
+import { WS_SUBSCRIPTIONS, WS_RESUME_OFFSETS, isPluginOwnedTopic, membershipUnconfirmed } from './ws-symbols.js';
 
 /**
  * @typedef {object} ResumeAuthorizationInput
@@ -39,23 +42,22 @@ import { WS_SUBSCRIPTIONS, isPluginOwnedTopic, membershipUnconfirmed } from './w
  * @property {Record<string, unknown> | undefined} epochs - the frame's `lastSeenEpochs`
  * @property {boolean} allowNonAscii - the surface's `allowNonAsciiTopics`
  * @property {boolean} allowSystem - the surface's `allowSystemTopicSubscribe`
- * @property {boolean} authorizationInForce - the app exports a subscribe
- *   authorization hook, or wire-subscribe authorization is armed; a plugin's
- *   side-effect hook does not count
+ * @property {boolean} authorizationInForce - wire-subscribe authorization is
+ *   armed, or the app exports any `subscribe` / `subscribeBatch` hook
  */
 
 /**
  * @typedef {object} ResumeAuthorization
- * @property {Record<string, unknown>} seqs - the authorized subset of `lastSeenSeqs`
- *   (the frame's own object when nothing was dropped)
- * @property {Record<string, unknown> | undefined} epochs - the authorized subset
- *   of `lastSeenEpochs`, keyed only by topics that survived in `seqs`
+ * @property {Record<string, unknown>} seqs - the served subset of `lastSeenSeqs`, a fresh plain object
+ * @property {Record<string, unknown> | undefined} epochs - the served subset of
+ *   `lastSeenEpochs`, keyed only by served topics
  * @property {Array<[string, string]>} refused - `[topic, reason]` for each
- *   refused `lastSeenSeqs` key, in frame order, so the surface can tell the client
+ *   refused key, in frame order, so the surface can tell the client
  */
 
 /**
- * Authorize the topics a standalone `resume` frame names.
+ * Decide the keys of a standalone `resume` frame. Served keys are returned;
+ * deferred keys are recorded on the connection for its next subscribes.
  *
  * @param {ResumeAuthorizationInput} input
  * @returns {ResumeAuthorization}
@@ -63,56 +65,109 @@ import { WS_SUBSCRIPTIONS, isPluginOwnedTopic, membershipUnconfirmed } from './w
 export function authorizeResumeTopics({ ud, seqs, epochs, allowNonAscii, allowSystem, authorizationInForce }) {
 	const subs = ud[WS_SUBSCRIPTIONS];
 	const keys = Object.keys(seqs);
-	/** @type {Set<string>} */
-	const kept = new Set();
+	/** @type {string[]} */
+	const served = [];
 	/** @type {Array<[string, string]>} */
 	const refused = [];
+	/** @type {Map<string, { offset: unknown, epoch: unknown }> | undefined} */
+	let deferred;
 	for (let i = 0; i < keys.length; i++) {
 		const topic = keys[i];
+		// Membership an in-flight hook installed is not authority until that
+		// attempt completes.
+		if (subs instanceof Set && subs.has(topic) && !membershipUnconfirmed(ud, topic)) {
+			served.push(topic);
+			continue;
+		}
 		if (!isValidWireTopic(topic, allowNonAscii) || deniesWireSystemTopicSubscribe({ allowSystem, topic })) {
 			refused.push([topic, 'INVALID_TOPIC']);
 			continue;
 		}
-		// Membership an in-flight hook installed is not authority until that
-		// attempt completes.
-		if (subs instanceof Set && subs.has(topic) && !membershipUnconfirmed(ud, topic)) {
-			kept.add(topic);
-			continue;
-		}
 		if (authorizationInForce || isPluginOwnedTopic(topic)) {
-			refused.push([topic, 'FORBIDDEN']);
+			if (deferred === undefined) deferred = new Map();
+			deferred.set(topic, { offset: seqs[topic], epoch: epochs !== undefined && Object.hasOwn(epochs, topic) ? epochs[topic] : undefined });
 			continue;
 		}
-		kept.add(topic);
+		served.push(topic);
 	}
+	// Each frame replaces what the previous one deferred: it is the client's
+	// current statement of what it last saw. The 8 KiB control-frame ceiling
+	// bounds how many keys one frame can name, and so the size of this map.
+	ud[WS_RESUME_OFFSETS] = deferred;
 	return {
-		seqs: keepOnly(seqs, keys, kept),
-		epochs: epochs === undefined ? undefined : keepOnly(epochs, Object.keys(epochs), kept),
+		seqs: pick(seqs, served),
+		epochs: epochs === undefined ? undefined : pick(epochs, served.filter((topic) => Object.hasOwn(epochs, topic))),
 		refused
 	};
 }
 
 /**
- * The entries of `map` whose key is in `kept`, in their original order. The
- * frame's own object when every key survives, so an unrefused resume hands the
- * hook exactly what the client sent; otherwise a null-prototype copy, because
- * the keys are client-supplied and `__proto__` must stay an ordinary key.
+ * Take the recovery a resume frame deferred to this topic. The next subscribe
+ * frame naming the topic takes it, whatever that frame's outcome, so a refused
+ * subscribe leaves nothing behind for a later one to recover from. Taken once.
+ *
+ * @param {any} ud - the connection's userData
+ * @param {string} topic
+ * @returns {{ offset: unknown, epoch: unknown } | undefined}
+ */
+export function takeDeferredRecover(ud, topic) {
+	const deferred = ud?.[WS_RESUME_OFFSETS];
+	if (deferred === undefined) return undefined;
+	const recover = deferred.get(topic);
+	if (recover === undefined) return undefined;
+	deferred.delete(topic);
+	if (deferred.size === 0) ud[WS_RESUME_OFFSETS] = undefined;
+	return recover;
+}
+
+/**
+ * Take the deferred recoveries for every topic a subscribe-batch frame names,
+ * under the same rule as {@link takeDeferredRecover}.
+ *
+ * @param {any} ud - the connection's userData
+ * @param {unknown[]} topics - the frame's topics, as sent
+ * @returns {Map<string, { offset: unknown, epoch: unknown }> | null}
+ */
+export function takeDeferredRecovers(ud, topics) {
+	if (ud?.[WS_RESUME_OFFSETS] === undefined) return null;
+	/** @type {Map<string, { offset: unknown, epoch: unknown }> | null} */
+	let taken = null;
+	for (let i = 0; i < topics.length; i++) {
+		const topic = topics[i];
+		if (typeof topic !== 'string') continue;
+		const recover = takeDeferredRecover(ud, topic);
+		if (recover === undefined) continue;
+		if (taken === null) taken = new Map();
+		taken.set(topic, recover);
+	}
+	return taken;
+}
+
+/**
+ * Whether a resume frame deferred anything for this connection's subscribes.
+ *
+ * @param {any} ud - the connection's userData
+ * @returns {boolean}
+ */
+export function hasDeferredRecover(ud) {
+	return ud[WS_RESUME_OFFSETS] !== undefined;
+}
+
+/**
+ * A fresh plain object holding `keys` of `map`, in that order. Fresh, so the hook
+ * always gets the same shape whatever was refused; plain, so `hasOwnProperty`
+ * works on it; written with defineProperty, so a client-supplied `__proto__`
+ * stays an ordinary key.
  *
  * @param {Record<string, unknown>} map
- * @param {string[]} mapKeys
- * @param {Set<string>} kept
+ * @param {string[]} keys
  * @returns {Record<string, unknown>}
  */
-function keepOnly(map, mapKeys, kept) {
-	let whole = true;
-	for (let i = 0; i < mapKeys.length; i++) {
-		if (!kept.has(mapKeys[i])) { whole = false; break; }
-	}
-	if (whole) return map;
+function pick(map, keys) {
 	/** @type {Record<string, unknown>} */
-	const out = Object.create(null);
-	for (let i = 0; i < mapKeys.length; i++) {
-		if (kept.has(mapKeys[i])) out[mapKeys[i]] = map[mapKeys[i]];
+	const out = {};
+	for (let i = 0; i < keys.length; i++) {
+		Object.defineProperty(out, keys[i], { value: map[keys[i]], enumerable: true, writable: true, configurable: true });
 	}
 	return out;
 }
@@ -121,7 +176,7 @@ function keepOnly(map, mapKeys, kept) {
  * The `__replay:{topic}` `denied` event for a resume key the server refused.
  * The protocol's terminal answer for a recovery the server will not serve: the
  * client drops that topic's resume offset and re-snapshots it instead of
- * believing the `resumed` ack covered it. Rides the budgeted control lane on
+ * believing the `resumed` ack covered it. Rides the budgeted control channel on
  * every surface, like every other answer the client asked for.
  *
  * @param {string} topic

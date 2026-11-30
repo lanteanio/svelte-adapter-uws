@@ -295,12 +295,12 @@ export function exceedsPendingSubscribeCap({ pending, max }) {
 export function deniesUngrantedObserve(armed, hasUserHook, grants, topic) {
 	if (!armed || hasUserHook) return false;
 	// NO plugin-owned exemption here, deliberately. This predicate answers for
-	// two lanes that have no second line of defence: the observer gate and the
-	// client-named RESUME filter, where the filter IS the gate. Exempting a
-	// plugin-owned prefix here therefore served `__group:private-lobby`'s
-	// buffered history to any client that simply named it in a resume frame -
-	// refused on the live-subscribe path and served on the message-history path,
-	// same server, same connection, same topic.
+	// the observer gate, a lane with no second line of defence: exempting a
+	// plugin-owned prefix here would hand `__group:private-lobby`'s roster to any
+	// client that named it, refused on the live-subscribe path and served on the
+	// observer path, same server, same connection, same topic. The client-named
+	// resume frame holds plugin-owned topics to membership the same way
+	// (utils/resume-authorization.js).
 	//
 	// The wire-subscribe pre-gate keeps its carve-out because it is the only
 	// lane with a landing re-check behind it: it exempts the topic just long

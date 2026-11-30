@@ -50,14 +50,14 @@ import { runOpenHook, runDrainHook, runCloseHook } from './utils/hook-boundary.j
 import { guardCloseFrames } from './utils/close-frame.js';
 import { LEAVE_CLOSE_CODE } from './utils/close-contract.js';
 import { sendControl, CONTROL_REFUSED, CONTROL_GONE } from './handler/control-egress.js';
-import { authorizeResumeTopics, replayDeniedFrame } from './utils/resume-authorization.js';
+import { authorizeResumeTopics, replayDeniedFrame, takeDeferredRecover, takeDeferredRecovers } from './utils/resume-authorization.js';
 import { LIVENESS_CAP, LIVENESS_FRAME, isLivenessProbe } from './handler/liveness.js';
 import { ensureWireId, ensureWireState, wireStatePoisoned, poisonWireState, detachWireStates } from './handler/wire-state.js';
 import { joinSharedCohort, leaveSharedCohort } from './handler/cohort.js';
 import { beginResumeCapture, discardResumeCapture, flushResumeTopic, coveredSeqFor } from './handler/resume-buffer.js';
 import { signalRelayGaps } from './handler/lifecycle.js';
 import { releaseSharedWireId } from './handler/shared-wire-id.js';
-import { carriesPreParsedEnvelope, deniesWireSystemTopicSubscribe, deniesWireSubscribePreHook, deniesWireSubscribeLanding, wantsRecover, recoverIsRevoked, deniesRefLessRecover, deniesRefLessRecoverBatch, recoverRequiresRefFrame, exceedsSubscriptionCap, exceedsPendingSubscribeCap, deniesUngrantedObserve } from './utils/subscribe-policy.js';
+import { carriesPreParsedEnvelope, deniesWireSystemTopicSubscribe, deniesWireSubscribePreHook, deniesWireSubscribeLanding, wantsRecover, recoverIsRevoked, deniesRefLessRecover, deniesRefLessRecoverBatch, recoverRequiresRefFrame, exceedsSubscriptionCap, exceedsPendingSubscribeCap } from './utils/subscribe-policy.js';
 import { startPostureExport } from './utils/posture-export.js';
 import { hasMultipleWorkers } from './handler/cluster-sequence-policy.js';
 import { snapshotUpgradeHeaders, warnSetCookieOnUpgradeOnce } from './utils/upgrade-headers.js';
@@ -2576,6 +2576,12 @@ if (WS_ENABLED) {
 				msg = parsed;
 				if (msg.type === 'subscribe' && typeof msg.topic === 'string') {
 					const ref = hasRef(msg.ref) ? msg.ref : null;
+					// A recovery a whole-session resume frame deferred to this topic is taken
+					// by this frame whatever its outcome, so a refused subscribe leaves nothing
+					// behind. It rides as the `recover` the frame did not carry only when the
+					// frame has a ref to hear the answer and no `recover` of its own.
+					const _kept = takeDeferredRecover(ws.getUserData(), msg.topic);
+					const _recover = msg.recover !== undefined ? msg.recover : (ref !== null ? _kept : undefined);
 					// History asked for with no way to answer: EVERY gate and
 					// denial on this path - the topic checks included - is silent
 					// without a ref, so a recover subscribe that carries none
@@ -2662,7 +2668,7 @@ if (WS_ENABLED) {
 					// between its last-seen seq and now silently missing. Fall through to
 					// the recover lane instead; it acks through its own
 					// already-subscribed branch once the gap is filled.
-					const _wantsRecover = wantsRecover({ hasResumeHook: wsModule.resume, recover: msg.recover });
+					const _wantsRecover = wantsRecover({ hasResumeHook: wsModule.resume, recover: _recover });
 					if (subs.has(msg.topic) && deniesWireSubscribeLanding({ armed: subscribeAuth.enabled, hasUserHook: hasUserSubscribeHook() && !subscribeAuth.strict, held: subs.has(msg.topic) && heldSubscribeIsAuthorized(pendingUd, msg.topic, pendingToken), topic: msg.topic })) {
 						if (settleDeniedSubscribe(pendingUd, msg.topic, pendingToken, subs.has(msg.topic)) === 'deny-unwind') {
 							unwindRevokedMembership(ws, msg.topic);
@@ -2740,10 +2746,10 @@ if (WS_ENABLED) {
 						return;
 					}
 					if (!_recoverRevoked && _wantsRecover) {
-						const _rEpochs = Number.isInteger(msg.recover.epoch) ? { [msg.topic]: msg.recover.epoch } : undefined;
+						const _rEpochs = Number.isInteger(_recover.epoch) ? { [msg.topic]: _recover.epoch } : undefined;
 						_cap = beginResumeCapture([msg.topic], ws);
 						try {
-							_covered = await wsModule.resume(ws, { sessionId: ws.getUserData()[WS_SESSION_ID], lastSeenSeqs: { [msg.topic]: msg.recover.offset }, lastSeenEpochs: _rEpochs, platform: ws.getUserData()[WS_PLATFORM] });
+							_covered = await wsModule.resume(ws, { sessionId: ws.getUserData()[WS_SESSION_ID], lastSeenSeqs: { [msg.topic]: _recover.offset }, lastSeenEpochs: _rEpochs, platform: ws.getUserData()[WS_PLATFORM] });
 						} catch (err) { reportRecoverHookError(err); }
 						// Re-check after the await: a concurrent subscribe may have added
 						// it, so the client is already live and the buffered frames would
@@ -2877,6 +2883,9 @@ if (WS_ENABLED) {
 					// every history request the frame's recover map names -
 					// refused whole, before any entry is inspected, like the
 					// batch's other contract refusals.
+					// Every topic this frame names takes what a resume frame deferred to it,
+					// whatever the frame does with that topic; see the single lane.
+					const _keptAll = takeDeferredRecovers(ws.getUserData(), msg.topics);
 					if (deniesRefLessRecoverBatch({ hasResumeHook: wsModule.resume, recover: msg.recover, ref })) {
 						sendControl(ws, recoverRequiresRefFrame(null));
 						return;
@@ -3001,7 +3010,9 @@ if (WS_ENABLED) {
 					// path). Empty behind a synchronous resume.
 					let _batchCap = null;
 					let _batchCovered;
-					if (msg.recover && typeof msg.recover === 'object') {
+					const _explicitRecover = msg.recover && typeof msg.recover === 'object' ? msg.recover : null;
+					const _kept = _explicitRecover === null && msg.recover === undefined && ref !== null ? _keptAll : null;
+					if (_explicitRecover !== null || _kept !== null) {
 						for (let i = 0; i < valid.length; i++) {
 							const _t = valid[i];
 							// This lane sits BETWEEN the hook awaits and the landing, so
@@ -3064,7 +3075,7 @@ if (WS_ENABLED) {
 								?? (_revoked ? 'FORBIDDEN' : null)
 								?? (batchDenials !== null ? (batchDenials[_t] ?? null) : (perTopicDenials !== null ? perTopicDenials[i] : null));
 							if (_denial !== null) continue;
-							const _rec = msg.recover[_t];
+							const _rec = _explicitRecover !== null ? _explicitRecover[_t] : _kept.get(_t);
 							if (wantsRecover({ hasResumeHook: wsModule.resume, recover: _rec })) {
 								if (_recoverSeqs === null) _recoverSeqs = {};
 								_recoverSeqs[_t] = _rec.offset;
@@ -3267,14 +3278,14 @@ if (WS_ENABLED) {
 						: undefined;
 					if (wsModule.resume) {
 						// The resume lane is CLIENT-NAMED and serves message history,
-						// so its keys are authorized before the hook sees them
-						// (utils/resume-authorization.js). Synchronous, with nothing
-						// awaited before the hook runs, so the membership it reads is
-						// the membership the hook is called under. Refused keys are
-						// dropped rather than the frame refused whole: a reconnect names
-						// every topic the client held, and it legitimately holds some of
-						// them. Each refused key is told, so the client re-snapshots it
-						// instead of trusting the ack.
+						// so each key is decided before the hook sees it
+						// (utils/resume-authorization.js): served when the connection
+						// holds it or no authorization is in force, deferred to the
+						// topic's next subscribe otherwise, refused when its name is not
+						// one. Synchronous, with nothing awaited before the hook runs,
+						// so the membership it reads is the membership the hook is
+						// called under. Each refused key is told, so the client
+						// re-snapshots it instead of trusting the ack.
 						const resumeUd = ws.getUserData();
 						const resumePlatform = resumeUd[WS_PLATFORM];
 						const authorized = authorizeResumeTopics({
@@ -3283,7 +3294,7 @@ if (WS_ENABLED) {
 							epochs: lastSeenEpochs,
 							allowNonAscii: ALLOW_NON_ASCII_TOPICS,
 							allowSystem: ALLOW_SYSTEM_TOPIC_SUBSCRIBE,
-							authorizationInForce: subscribeAuth.enabled || hasUserSubscribeHook()
+							authorizationInForce: subscribeAuth.enabled || typeof wsModule.subscribe === 'function' || typeof wsModule.subscribeBatch === 'function'
 						});
 						for (let i = 0; i < authorized.refused.length; i++) {
 							if (sendControl(ws, replayDeniedFrame(authorized.refused[i][0], authorized.refused[i][1])) === CONTROL_GONE) return;
@@ -3314,13 +3325,12 @@ if (WS_ENABLED) {
 						}
 					}
 					// No recovery barrier here: this frame installs no live membership (it
-					// never calls ws.subscribe), so there is no atomic cutover window in THIS
-					// branch to bridge. A client makes topics live through separate subscribe
-					// frames; when those carry a recover offset the barrier runs there. A
-					// legacy client that follows a standalone resume with plain (no-recover)
-					// subscribes has an unprotected window, but a buffer here cannot close it
-					// (it would have to span the client's separate round-trip), so that
-					// residual gap is a limitation of the standalone frame, not fixable here.
+					// never calls ws.subscribe). A key deferred above is recovered by the
+					// topic's next subscribe, which runs the barrier. A key served here is
+					// one the connection already receives live, or any topic on an open
+					// server, so its gap-fill can interleave with live frames; the client
+					// orders them by seq. Recovering with `recover` on the subscribe avoids
+					// that, which is why the bundled client does.
 					sendControl(ws, '{"type":"resumed"}');
 					if (wsDebug) console.log('[ws] resume sessionId=%s', msg.sessionId);
 					return;

@@ -62,38 +62,41 @@ async function boot(handler, options = {}) {
 }
 
 describeUWS('standalone resume authorization (createTestServer)', () => {
-	it('never runs a plugin side-effect subscribe hook for a resume key', async () => {
-		// A plugin's subscribe hook joins a roster and never decides. It is not an
-		// authorization in force, so this is open access: the topic passes, and
-		// the roster join must not happen for a connection that never subscribed.
+	it('defers a key when a plugin side-effect hook is exported, and runs that hook only for the subscribe', async () => {
+		// A plugin's own subscribe hook may still refuse a topic, so exporting one
+		// counts as an authorization in force: the key waits for its subscribe,
+		// where the hook runs once, with the membership it belongs to.
 		const joined = [];
 		function subscribe(_ws, topic) { joined.push(topic); }
 		subscribe[WS_HOOK_SIDE_EFFECT_ONLY] = true;
-		let seen = null;
-		const c = await boot({ subscribe, resume(_ws, ctx) { seen = ctx.lastSeenSeqs; } });
+		const seen = [];
+		const c = await boot({ subscribe, resume(_ws, ctx) { seen.push(ctx.lastSeenSeqs); } });
 		c.send({ type: 'resume', sessionId: 's', lastSeenSeqs: { room: 1 } });
 		expect(await c.waitFor(() => c.resumed() === 1)).toBe(true);
+		expect(seen[0]).toEqual({});
 		expect(joined).toEqual([]);
-		expect(seen).toEqual({ room: 1 });
+		expect(c.denied()).toEqual({});
+		c.send({ type: 'subscribe', topic: 'room', ref: 1 });
+		expect(await c.waitFor(() => c.subscribed() === 1)).toBe(true);
+		expect(joined).toEqual(['room']);
+		expect(seen[1]).toEqual({ room: 1 });
 	});
 
-	it('hands over the frame\'s own map when no key is refused, and a filtered one when one is', async () => {
+	it('hands the hook a fresh plain object, with refused keys left out', async () => {
 		const seen = [];
 		const c = await boot({ resume(_ws, ctx) { seen.push(ctx.lastSeenSeqs); } });
 		c.send({ type: 'resume', sessionId: 's', lastSeenSeqs: { a: 1, b: 2 } });
 		expect(await c.waitFor(() => c.resumed() === 1)).toBe(true);
 		expect(seen[0]).toEqual({ a: 1, b: 2 });
-		expect(Object.getPrototypeOf(seen[0])).toBe(Object.prototype);
 		// `__proto__` is sent as raw text: a JS literal would set a prototype.
 		c.send('{"type":"resume","sessionId":"s","lastSeenSeqs":{"__proto__":1,"__x":1,"a":3}}');
 		expect(await c.waitFor(() => c.resumed() === 2)).toBe(true);
 		expect(Object.keys(seen[1])).toEqual(['a']);
+		expect(Object.getPrototypeOf(seen[1])).toBe(Object.prototype);
 		expect(c.denied()).toEqual(Object.fromEntries([['__proto__', 'INVALID_TOPIC'], ['__x', 'INVALID_TOPIC']]));
 	});
 
-	it('requires membership under the legacy grant gate with an app hook, without asking the hook', async () => {
-		// The legacy gate lets the app hook decide WIRE subscribes; a resume
-		// subscribes nothing, so membership is still what it is served on.
+	it('serves held topics and defers the rest under the legacy grant gate with an app hook, without asking the hook', async () => {
 		const asked = [];
 		let seen = null;
 		const c = await boot({
@@ -106,40 +109,74 @@ describeUWS('standalone resume authorization (createTestServer)', () => {
 		c.send({ type: 'resume', sessionId: 's', lastSeenSeqs: { held: 1, other: 2 } });
 		expect(await c.waitFor(() => c.resumed() === 1)).toBe(true);
 		expect(seen).toEqual({ held: 1 });
-		expect(c.denied()).toEqual({ other: 'FORBIDDEN' });
+		expect(c.denied()).toEqual({});
 		expect(asked).toEqual([]);
+		c.send({ type: 'subscribe', topic: 'other', ref: 2 });
+		expect(await c.waitFor(() => c.subscribed() === 2)).toBe(true);
+		expect(seen).toEqual({ other: 2 });
+		expect(asked).toEqual(['other']);
 	});
 
 	it('does not count membership an unfinished subscribe installed', async () => {
 		// The hook installs the membership and then waits. Until that attempt
-		// completes the membership is not a server decision, so a resume naming
-		// the topic in that window is refused.
+		// completes the membership is not a server decision, so the resume
+		// defers the topic instead of serving it.
 		let release = () => {};
-		let seen = null;
+		const seen = [];
 		const c = await boot({
 			subscribe(ws, topic) {
 				if (topic !== 'slow') return undefined;
 				trackedSubscribe(ws, topic);
 				return new Promise((resolve) => { release = resolve; });
 			},
-			resume(_ws, ctx) { seen = ctx.lastSeenSeqs; }
+			resume(_ws, ctx) { seen.push(ctx.lastSeenSeqs); }
 		});
 		c.send({ type: 'subscribe', topic: 'slow', ref: 1 });
 		await new Promise((r) => setTimeout(r, 50));
 		expect(server.platform.subscribers('slow'), 'the hook installed the membership').toBe(1);
 		c.send({ type: 'resume', sessionId: 's', lastSeenSeqs: { slow: 3 } });
 		expect(await c.waitFor(() => c.resumed() === 1)).toBe(true);
-		expect(seen).toEqual({});
-		expect(c.denied()).toEqual({ slow: 'FORBIDDEN' });
+		expect(seen[0]).toEqual({});
 		release(undefined);
 		expect(await c.waitFor(() => c.subscribed() === 1)).toBe(true);
 		// Once the subscribe completed, the same topic is served.
 		c.send({ type: 'resume', sessionId: 's', lastSeenSeqs: { slow: 3 } });
 		expect(await c.waitFor(() => c.resumed() === 2)).toBe(true);
-		expect(seen).toEqual({ slow: 3 });
+		expect(seen[seen.length - 1]).toEqual({ slow: 3 });
 	});
 
-	it('refuses the index keys of an array-shaped map without running any hook', async () => {
+	it('recovers a deferred key once, through the topic\'s next subscribe', async () => {
+		const seen = [];
+		const c = await boot({
+			subscribe() { return undefined; },
+			resume(_ws, ctx) { seen.push({ seqs: { ...ctx.lastSeenSeqs }, epochs: ctx.lastSeenEpochs ? { ...ctx.lastSeenEpochs } : null }); }
+		});
+		c.send({ type: 'resume', sessionId: 's', lastSeenSeqs: { room: 4 }, lastSeenEpochs: { room: 9 } });
+		expect(await c.waitFor(() => c.resumed() === 1)).toBe(true);
+		c.send({ type: 'subscribe', topic: 'room', ref: 1 });
+		expect(await c.waitFor(() => c.subscribed() === 1)).toBe(true);
+		expect(seen[1]).toEqual({ seqs: { room: 4 }, epochs: { room: 9 } });
+		c.send({ type: 'unsubscribe', topic: 'room' });
+		c.send({ type: 'subscribe', topic: 'room', ref: 2 });
+		expect(await c.waitFor(() => c.subscribed() === 2)).toBe(true);
+		expect(seen).toHaveLength(2);
+	});
+
+	it('lets each resume frame replace what the previous one deferred', async () => {
+		const seen = [];
+		const c = await boot({
+			subscribe() { return undefined; },
+			resume(_ws, ctx) { seen.push({ ...ctx.lastSeenSeqs }); }
+		});
+		c.send({ type: 'resume', sessionId: 's', lastSeenSeqs: { a: 1 } });
+		c.send({ type: 'resume', sessionId: 's', lastSeenSeqs: { b: 2 } });
+		expect(await c.waitFor(() => c.resumed() === 2)).toBe(true);
+		c.send({ type: 'subscribe-batch', topics: ['a', 'b'], ref: 1 });
+		expect(await c.waitFor(() => c.subscribed() === 2)).toBe(true);
+		expect(seen.slice(2)).toEqual([{ b: 2 }]);
+	});
+
+	it('defers the index keys of an array-shaped map without running any hook', async () => {
 		const asked = [];
 		let seen = null;
 		const c = await boot({
@@ -148,8 +185,95 @@ describeUWS('standalone resume authorization (createTestServer)', () => {
 		});
 		c.send({ type: 'resume', sessionId: 's', lastSeenSeqs: [5, 7] });
 		expect(await c.waitFor(() => c.resumed() === 1)).toBe(true);
-		expect({ ...seen }).toEqual({});
-		expect(c.denied()).toEqual({ 0: 'FORBIDDEN', 1: 'FORBIDDEN' });
+		expect(seen).toEqual({});
+		expect(c.denied()).toEqual({});
 		expect(asked).toEqual([]);
+		c.send({ type: 'subscribe', topic: '0', ref: 1 });
+		expect(await c.waitFor(() => c.subscribed() === 1)).toBe(true);
+		expect(seen).toEqual({ 0: 5 });
+	});
+
+	it('lets a refused subscribe take the kept key, so a later allowed one recovers nothing', async () => {
+		let allow = false;
+		const seen = [];
+		const c = await boot({
+			subscribeBatch(_ws, topics) { return Object.fromEntries(topics.map((t) => [t, allow ? true : false])); },
+			resume(_ws, ctx) { seen.push({ ...ctx.lastSeenSeqs }); }
+		});
+		c.send({ type: 'resume', sessionId: 's', lastSeenSeqs: { room: 5 } });
+		expect(await c.waitFor(() => c.resumed() === 1)).toBe(true);
+		c.send({ type: 'subscribe-batch', topics: ['room'], ref: 1 });
+		expect(await c.waitFor(() => c.frames.some((f) => f?.type === 'subscribe-denied' && f.ref === 1))).toBe(true);
+		allow = true;
+		c.send({ type: 'subscribe', topic: 'room', ref: 2 });
+		expect(await c.waitFor(() => c.subscribed() === 1)).toBe(true);
+		expect(seen).toEqual([{}]);
+	});
+
+	it('lets a subscribe with its own recover take the kept key without using it', async () => {
+		const seen = [];
+		const c = await boot({
+			subscribe() { return undefined; },
+			resume(_ws, ctx) { seen.push({ ...ctx.lastSeenSeqs }); }
+		});
+		c.send({ type: 'resume', sessionId: 's', lastSeenSeqs: { room: 0 } });
+		expect(await c.waitFor(() => c.resumed() === 1)).toBe(true);
+		c.send({ type: 'subscribe', topic: 'room', ref: 1, recover: { offset: 7 } });
+		expect(await c.waitFor(() => c.subscribed() === 1)).toBe(true);
+		c.send({ type: 'unsubscribe', topic: 'room' });
+		c.send({ type: 'subscribe', topic: 'room', ref: 2 });
+		expect(await c.waitFor(() => c.subscribed() === 2)).toBe(true);
+		expect(seen).toEqual([{}, { room: 7 }]);
+	});
+
+	it('lets a ref-less subscribe take the kept key without recovering it', async () => {
+		const seen = [];
+		const c = await boot({
+			subscribe() { return undefined; },
+			resume(_ws, ctx) { seen.push({ ...ctx.lastSeenSeqs }); }
+		});
+		c.send({ type: 'resume', sessionId: 's', lastSeenSeqs: { room: 3 } });
+		expect(await c.waitFor(() => c.resumed() === 1)).toBe(true);
+		c.send({ type: 'subscribe', topic: 'room' });
+		await new Promise((r) => setTimeout(r, 50));
+		expect(server.platform.subscribers('room')).toBe(1);
+		c.send({ type: 'unsubscribe', topic: 'room' });
+		c.send({ type: 'subscribe', topic: 'room', ref: 1 });
+		expect(await c.waitFor(() => c.subscribed() === 1)).toBe(true);
+		expect(seen).toEqual([{}]);
+	});
+
+	it('refuses a kept key under the strict gate when its subscribe has no grant', async () => {
+		const seen = [];
+		const c = await boot({
+			subscribe() { return undefined; },
+			resume(_ws, ctx) { seen.push({ ...ctx.lastSeenSeqs }); }
+		}, { authorizeWireSubscribe: 'strict' });
+		c.send({ type: 'resume', sessionId: 's', lastSeenSeqs: { room: 3 } });
+		expect(await c.waitFor(() => c.resumed() === 1)).toBe(true);
+		c.send({ type: 'subscribe', topic: 'room', ref: 1 });
+		expect(await c.waitFor(() => c.frames.some((f) => f?.type === 'subscribe-denied' && f.ref === 1))).toBe(true);
+		expect(seen).toEqual([{}]);
+	});
+
+	it('serves nothing for a kept key whose subscribe is withdrawn while its hook is parked', async () => {
+		let release = () => {};
+		const seen = [];
+		const c = await boot({
+			subscribe(_ws, topic, { platform }) {
+				if (topic !== 'room') return undefined;
+				return new Promise((resolve) => { release = resolve; platform.send(_ws, 'probe', 'parked', null); });
+			},
+			resume(_ws, ctx) { seen.push({ ...ctx.lastSeenSeqs }); }
+		});
+		c.send({ type: 'resume', sessionId: 's', lastSeenSeqs: { room: 3 } });
+		expect(await c.waitFor(() => c.resumed() === 1)).toBe(true);
+		c.send({ type: 'subscribe', topic: 'room', ref: 1 });
+		expect(await c.waitFor(() => c.frames.some((f) => f?.event === 'parked'))).toBe(true);
+		c.send({ type: 'unsubscribe', topic: 'room' });
+		await new Promise((r) => setTimeout(r, 20));
+		release(undefined);
+		expect(await c.waitFor(() => c.frames.some((f) => f?.type === 'subscribe-denied' && f.ref === 1))).toBe(true);
+		expect(seen).toEqual([{}]);
 	});
 });

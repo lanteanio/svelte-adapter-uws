@@ -2226,16 +2226,18 @@ export interface ResumeContext {
 	 * `(topic, sinceSeq)` to your replay buffer.
 	 *
 	 * The topics are named by the client. On a resubscribe carrying
-	 * `recover`, each has passed that subscribe's authorization. On the
-	 * whole-session `resume` frame, which subscribes nothing, each passed the
-	 * topic name rules and, while any authorization is in force (an exported
-	 * `subscribe` / `subscribeBatch` hook other than a plugin's own, or
-	 * `authorizeWireSubscribe` armed), is a topic the connection already
-	 * holds; your subscribe hook is not run for it. A plugin channel such as
-	 * `__group:*` is present only when the connection holds it. A refused
-	 * topic is absent here and the client was told (`__replay:{topic}`
-	 * `denied` on the whole-session frame, `subscribe-denied` on a
-	 * resubscribe).
+	 * `recover`, each has passed that subscribe's authorization; that includes
+	 * a subscribe recovering a topic a whole-session frame deferred to it. On
+	 * the whole-session `resume` frame, which subscribes nothing, each is a
+	 * topic the connection already holds or, with no authorization in force
+	 * (no `subscribe` / `subscribeBatch` export and `authorizeWireSubscribe`
+	 * off), any well-formed topic other than a plugin channel such as
+	 * `__group:*` it does not hold. Under an authorization the other topics
+	 * are recovered by the next subscribe frame naming them that carries a
+	 * `ref` and no `recover` of its own, and your subscribe hook is not run
+	 * for the frame. A refused topic is absent here and the client was told
+	 * (`__replay:{topic}` `denied` on the whole-session frame,
+	 * `subscribe-denied` on a resubscribe).
 	 */
 	lastSeenSeqs: Record<string, number>;
 	/**
@@ -2656,9 +2658,11 @@ export interface WebSocketHandler<UserData = unknown> {
 	 * connection may read before calling this hook (see
 	 * `ResumeContext.lastSeenSeqs`).
 	 *
-	 * The hook may be async. While it runs, the server buffers any live frame
-	 * published to a recovering topic and flushes it once the connection goes
-	 * live, so a message that lands mid-resume is never lost. Return the highest
+	 * The hook may be async. On a resubscribe carrying `recover`, while it runs
+	 * the server buffers any live frame published to a recovering topic and
+	 * flushes it once the connection goes live, so a message that lands
+	 * mid-resume is never lost. On the whole-session frame a topic may already
+	 * be live and nothing is held back, so the client orders by `seq`. Return the highest
 	 * `seq` you delivered per topic - a `{ [topic]: seq }` map, or a bare number
 	 * for a single-topic resume - and the server de-duplicates those buffered
 	 * frames against it exactly. Return nothing and they are still delivered, but

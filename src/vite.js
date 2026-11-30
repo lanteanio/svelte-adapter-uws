@@ -22,7 +22,7 @@ import { parse_as_bytes, parse_origin, esc, isValidWireTopic, createScopedTopic,
 import { createLeaseState, leaseGrantFrame, leaseReportedSaturation, controlFrameTooLargeFrame, DEFAULT_GRANT } from './runtime/wire.js';
 import { isAuthorizationHook, releaseDerivedSubscriptions, beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, WS_REVOKED_UNSUBSCRIBE, WS_RELEASE_MEMBERSHIP } from './runtime/utils/ws-symbols.js';
 import { runUnsubscribeHook } from './runtime/utils/unsubscribe-hook.js';
-import { authorizeResumeTopics, replayDeniedFrame } from './runtime/utils/resume-authorization.js';
+import { authorizeResumeTopics, replayDeniedFrame, takeDeferredRecover, takeDeferredRecovers } from './runtime/utils/resume-authorization.js';
 import { runOpenHook, runCloseHook } from './runtime/utils/hook-boundary.js';
 import { closeFrameReason } from './runtime/utils/close-frame.js';
 import { noteRevocationReason } from './runtime/utils/revocation-reason.js';
@@ -4752,6 +4752,12 @@ export default function uws(options = {}) {
 							if (!carriesPreParsedEnvelope(msg)) throw 0;
 							if (msg.type === 'subscribe' && typeof msg.topic === 'string') {
 								const ref = hasRefValue(msg.ref) ? msg.ref : null;
+								// A recovery a whole-session resume frame deferred to this topic is taken
+								// by this frame whatever its outcome, so a refused subscribe leaves nothing
+								// behind. It rides as the `recover` the frame did not carry only when the
+								// frame has a ref to hear the answer and no `recover` of its own.
+								const _kept = takeDeferredRecover(wrapped.getUserData(), msg.topic);
+								const _recover = msg.recover !== undefined ? msg.recover : (ref !== null ? _kept : undefined);
 								// A recover subscribe without a ref is refused loudly and
 								// FIRST, as production refuses it: every denial on this
 								// path, the topic checks included, is silent without a
@@ -4835,7 +4841,7 @@ export default function uws(options = {}) {
 								// arriving during the await carries no HISTORY, so acking
 								// here leaves a client that asked to recover believing
 								// itself caught up. Mirrors production.
-								const _wantsRecoverV = wantsRecover({ hasResumeHook: userHandlers.resume, recover: msg.recover });
+								const _wantsRecoverV = wantsRecover({ hasResumeHook: userHandlers.resume, recover: _recover });
 								if (subs.has(msg.topic) && deniesWireSubscribeLanding({ armed: SUBSCRIBE_AUTHZ_V, hasUserHook: hasUserSubscribeHookV(userHandlers) && !SUBSCRIBE_AUTHZ_STRICT_V, held: subs.has(msg.topic) && heldSubscribeIsAuthorized(pendingUdV, msg.topic, pendingTokenV), topic: msg.topic })) {
 									if (settleDeniedSubscribe(pendingUdV, msg.topic, pendingTokenV, subs.has(msg.topic)) === 'deny-unwind') {
 										unwindRevokedMembership(wrapped, msg.topic);
@@ -4900,10 +4906,10 @@ export default function uws(options = {}) {
 									return;
 								}
 								if (!_recoverRevokedV && _wantsRecoverV) {
-									const _rEpochs = Number.isInteger(msg.recover.epoch) ? { [msg.topic]: msg.recover.epoch } : undefined;
+									const _rEpochs = Number.isInteger(_recover.epoch) ? { [msg.topic]: _recover.epoch } : undefined;
 									_cap = beginResumeCaptureV([msg.topic], ws);
 									try {
-										await userHandlers.resume(wrapped, { sessionId: wrapped.getUserData()[WS_SESSION_ID], lastSeenSeqs: { [msg.topic]: msg.recover.offset }, lastSeenEpochs: _rEpochs, platform: wrapped.getUserData()[WS_PLATFORM] });
+										await userHandlers.resume(wrapped, { sessionId: wrapped.getUserData()[WS_SESSION_ID], lastSeenSeqs: { [msg.topic]: _recover.offset }, lastSeenEpochs: _rEpochs, platform: wrapped.getUserData()[WS_PLATFORM] });
 									} catch (err) { reportRecoverHookError(err); }
 									if (subs.has(msg.topic) && deniesWireSubscribeLanding({ armed: SUBSCRIBE_AUTHZ_V, hasUserHook: hasUserSubscribeHookV(userHandlers) && !SUBSCRIBE_AUTHZ_STRICT_V, held: subs.has(msg.topic) && heldSubscribeIsAuthorized(pendingUdV, msg.topic, pendingTokenV), topic: msg.topic })) {
 										if (settleDeniedSubscribe(pendingUdV, msg.topic, pendingTokenV, subs.has(msg.topic)) === 'deny-unwind') {
@@ -5007,6 +5013,9 @@ export default function uws(options = {}) {
 								const subs = subscriptions.get(ws);
 								const topics = msg.topics.slice(0, 256);
 								const ref = hasRefValue(msg.ref) ? msg.ref : null;
+								// Every topic this frame names takes what a resume frame deferred to it,
+								// whatever the frame does with that topic; see the single lane.
+								const _keptAll = takeDeferredRecovers(wrapped.getUserData(), msg.topics);
 								if (deniesRefLessRecoverBatch({ hasResumeHook: userHandlers.resume, recover: msg.recover, ref })) {
 									sendControlV(ws, recoverRequiresRefFrame(null));
 									return;
@@ -5104,7 +5113,9 @@ export default function uws(options = {}) {
 								let _recoverSeqs = null;
 								let _recoverEpochs = null;
 								let _batchCap = null;
-								if (msg.recover && typeof msg.recover === 'object') {
+								const _explicitRecover = msg.recover && typeof msg.recover === 'object' ? msg.recover : null;
+								const _kept = _explicitRecover === null && msg.recover === undefined && ref !== null ? _keptAll : null;
+								if (_explicitRecover !== null || _kept !== null) {
 									for (let i = 0; i < valid.length; i++) {
 										const _t = valid[i];
 										// Between the hook awaits and the landing, and it serves
@@ -5124,7 +5135,7 @@ export default function uws(options = {}) {
 											?? (recoverIsRevoked({ held: _heldV && (!SUBSCRIBE_AUTHZ_V || (_hasUserHookV && !SUBSCRIBE_AUTHZ_STRICT_V) || heldSubscribeIsAuthorized(batchUdV, _t, batchTokensV?.[i])) && (batchTokensV === null || heldLandingWouldAck(batchUdV, _t, batchTokensV[i])), wireAuthz: SUBSCRIBE_AUTHZ_V && (SUBSCRIBE_AUTHZ_STRICT_V || !_hasUserHookV), cancelled: batchTokensV === null || isPendingSubscribeCancelled(batchUdV, _t, batchTokensV[i]), topic: _t }) ? 'FORBIDDEN' : null)
 											?? (batchDenials !== null ? (batchDenials[_t] ?? null) : (perTopicDenials !== null ? perTopicDenials[i] : null));
 										if (_denial !== null) continue;
-										const _rec = msg.recover[_t];
+										const _rec = _explicitRecover !== null ? _explicitRecover[_t] : _kept.get(_t);
 										if (wantsRecover({ hasResumeHook: userHandlers.resume, recover: _rec })) {
 											if (_recoverSeqs === null) _recoverSeqs = {};
 											_recoverSeqs[_t] = _rec.offset;
@@ -5263,7 +5274,7 @@ export default function uws(options = {}) {
 										epochs: lastSeenEpochs,
 										allowNonAscii: ALLOW_NON_ASCII_TOPICS_V,
 										allowSystem: ALLOW_SYSTEM_TOPIC_SUBSCRIBE_V,
-										authorizationInForce: SUBSCRIBE_AUTHZ_V || hasUserSubscribeHookV(userHandlers)
+										authorizationInForce: SUBSCRIBE_AUTHZ_V || typeof userHandlers.subscribe === 'function' || typeof userHandlers.subscribeBatch === 'function'
 									});
 									for (let i = 0; i < authorizedV.refused.length; i++) {
 										sendControlV(ws, replayDeniedFrame(authorizedV.refused[i][0], authorizedV.refused[i][1]));

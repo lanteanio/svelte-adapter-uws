@@ -1252,7 +1252,13 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	//   prose masked.
 	// Error reporting only; no frame byte is read, allocated or copied, and no
 	// copy primitive entered.
-	ingress: '9e3cad60ad84c74f262a426988f613d74abe70b70061c74dbba9bdff58708d1b',
+	// Re-pinned for the direct ADAPTER-ERR-MESSAGE-WORK entry in
+	// error-registry.js and the WS_RESUME_OFFSETS connection slot in
+	// utils/ws-symbols.js: one frozen registry record, one symbol declaration
+	// and one more CONNECTION_SLOTS element. Error reporting and per-connection
+	// bookkeeping only; no frame byte is read, allocated or copied, and no copy
+	// primitive entered.
+	ingress: '11166e956989cfdf63dd9a1f55596fd8bcdff26d043dc7e60cab72a807da6f37',
 	// Re-pinned for the publishWireBatch stamping-loop change: the
 	// drift is three scalar locals (a running highest seq and message/byte
 	// accumulators) plus the move of `maxSeenSeq.set`, `stats.m/b` and
@@ -2432,7 +2438,13 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// projection in diagnostic.js and the direct ADAPTER-ERR-RECOVER-HOOK entry
 	// in error-registry.js, same drift and same reason: error reporting only,
 	// no frame byte is read, allocated or copied, and no copy primitive entered.
-	platform: '1f1f29890f3bb1056019885bd36518679e36854e8ab9b1799ff66ff0b009e277',
+	// Re-pinned for the direct ADAPTER-ERR-MESSAGE-WORK entry in
+	// error-registry.js and the WS_RESUME_OFFSETS connection slot in
+	// utils/ws-symbols.js: one frozen registry record, one symbol declaration
+	// and one more CONNECTION_SLOTS element. Error reporting and per-connection
+	// bookkeeping only; no frame byte is read, allocated or copied, and no copy
+	// primitive entered.
+	platform: '303defc0c7a7c5eb22eb778afd7d985617e08609286412214c4edeefb2fa485f',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,
@@ -2906,7 +2918,13 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// projection in diagnostic.js and the direct ADAPTER-ERR-RECOVER-HOOK entry
 	// in error-registry.js, same drift and same reason: error reporting only,
 	// no frame byte is read, allocated or copied, and no copy primitive entered.
-	'wire-fanout': '867f3e80e8fe0e039a86e98023efa3ce954e2620ddff0b67c6fe8ae96bc7491e',
+	// Re-pinned for the direct ADAPTER-ERR-MESSAGE-WORK entry in
+	// error-registry.js and the WS_RESUME_OFFSETS connection slot in
+	// utils/ws-symbols.js: one frozen registry record, one symbol declaration
+	// and one more CONNECTION_SLOTS element. Error reporting and per-connection
+	// bookkeeping only; no frame byte is read, allocated or copied, and no copy
+	// primitive entered.
+	'wire-fanout': '45dce5bce53d5f1d7a5fd63475a632bfecf6c9c792e33b31e6a7b595c4c94193',
 	// Re-pinned for the replenish backlog report, whose drift is this graph's
 	// own root module: requestNFrame's optional `queued` serialization arm (a
 	// client-to-server control-frame builder, called on no server frame path)
@@ -2988,7 +3006,13 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// projection in diagnostic.js and the direct ADAPTER-ERR-RECOVER-HOOK entry
 	// in error-registry.js, same drift and same reason: error reporting only,
 	// no frame byte is read, allocated or copied, and no copy primitive entered.
-	'delivery-authorization': '59c83bd3a9f84d77bf782c53f4739a49519c2b09344752e0045609fe284d1266',
+	// Re-pinned for the direct ADAPTER-ERR-MESSAGE-WORK entry in
+	// error-registry.js and the WS_RESUME_OFFSETS connection slot in
+	// utils/ws-symbols.js: one frozen registry record, one symbol declaration
+	// and one more CONNECTION_SLOTS element. Error reporting and per-connection
+	// bookkeeping only; no frame byte is read, allocated or copied, and no copy
+	// primitive entered.
+	'delivery-authorization': '10bd42b5bd1e118ce04a912a240e10c1ae5ab6852cbb26fdbf9f22c0bdeb14fe',
 });
 /**
  * Insert a mutation at its marker. A marker that no longer occurs in the source
