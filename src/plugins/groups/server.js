@@ -24,7 +24,8 @@
  */
 
 import { trackedSubscribe, trackedUnsubscribe, markSideEffectHooks, registerPluginOwnedPrefix } from '../../runtime/utils.js';
-import { readPluginOptions, describeValue } from '../_shared/options.js';
+import { describeKind } from '../_shared/value-kind.js';
+import { readPluginOptions } from '../_shared/options.js';
 
 /** The keys createGroup reads; anything else draws one unknown-key warning. */
 const GROUP_OPTION_KEYS = new Set(['maxMembers', 'meta', 'onJoin', 'onLeave', 'onFull', 'onClose']);
@@ -167,7 +168,7 @@ export function createGroup(name, options = {}) {
 	const meta = options.meta;
 	const metaProto = meta !== null && typeof meta === 'object' ? Object.getPrototypeOf(meta) : undefined;
 	if (meta !== undefined && metaProto !== Object.prototype && metaProto !== null) {
-		throw new Error(`group: meta must be a plain object - got ${describeValue(meta)} (${typeof meta})`);
+		throw new Error(`group: meta must be a plain object - got ${describeKind(meta)}`);
 	}
 
 	const VALID_ROLES = new Set(['member', 'admin', 'viewer']);

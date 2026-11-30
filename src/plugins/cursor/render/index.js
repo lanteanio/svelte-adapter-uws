@@ -29,6 +29,7 @@
  * @module svelte-adapter-uws/plugins/cursor/render
  */
 
+import { describeKind } from '../../_shared/value-kind.js';
 import { Canvas2DRenderer } from './canvas2d.js';
 import { WebGL2Renderer } from './webgl2.js';
 import { WebGPURenderer } from './webgpu.js';
@@ -165,7 +166,7 @@ export function selectRenderer(canvas, opts, current) {
 	const base = { devicePixelRatio: o.devicePixelRatio || 1, radius: o.radius };
 
 	if (gpu !== 'auto' && gpu !== 'canvas2d' && gpu !== 'webgl2' && gpu !== 'webgpu') {
-		throw new Error('cursor renderer: unknown gpu mode ' + JSON.stringify(gpu));
+		throw new Error('cursor renderer: unknown gpu mode - got ' + describeKind(gpu));
 	}
 
 	// Forced backends: construct once, then always return the existing one.

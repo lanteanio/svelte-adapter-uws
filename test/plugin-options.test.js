@@ -21,6 +21,25 @@ function warnings(fn) {
 	return lines;
 }
 
+describe('refused option and identity values', () => {
+	it('keeps the option name and value kind without formatting the value', () => {
+		const privateValue = 'private-example@example.test';
+		const opaque = { toJSON: () => { throw new Error(privateValue); }, toString: () => { throw new Error(privateValue); } };
+		for (const [factory, kind] of [
+			[() => createPresence({ binary: privateValue }), 'a string'],
+			[() => createPresence({ transient: [opaque] }), 'an object'],
+			[() => createGroup('test', { meta: new URL('https://example.test/' + privateValue) }), 'an object'],
+			[() => createReplay({ size: privateValue }), 'a string'],
+			[() => createRateLimit({ points: 2, interval: 1000, keyBy: () => opaque }).consume(mockWs({})), 'an object']
+		]) {
+			expect(factory).toThrow('got ' + kind);
+			expect(factory).not.toThrow(privateValue);
+		}
+		expect(() => createPresence({ heartbeat: 2147484660 })).toThrow(/no greater than 2147483647.*got a number/);
+		expect(() => createPresence({ heartbeat: 2147484660 })).not.toThrow('2147484660');
+	});
+});
+
 describe('plugin options: unknown keys', () => {
 	it('warns once per factory with the closest documented key', () => {
 		const lines = warnings(() => createPresence({ heartbaet: 1000, topicthrottle: 5 }));

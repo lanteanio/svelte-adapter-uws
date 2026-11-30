@@ -41,6 +41,7 @@ const TOPIC_PREFIX = '__cursor:';
 import { on, status, registerWireCodec } from '../../client.js';
 import { clientConnection } from '../../client-connection.js';
 import { monotonicNow, setTimer, setIntervalTimer, clearTimer, clearIntervalTimer, microtask } from '../../client-runtime.js';
+import { describeKind } from '../_shared/value-kind.js';
 import { writable } from 'svelte/store';
 import { decodeCursor, CURSOR_CAPABILITY, CURSOR_CAPABILITY_DICT, CURSOR_CAPABILITY_TIME, CURSOR_CAPABILITY_STREAM, CursorDecodeDict } from './codec.js';
 import { applyEvent, mergeOutput, sweepExpired } from './decode.js';
@@ -117,7 +118,7 @@ function resolveSmoothOptions(raw) {
 	if (raw === undefined || raw === null || raw === false) return null;
 	if (raw === true) return { delayMs: 'auto', extrapolateMs: 250, snapGapMs: 500, snapSpeedPerSec: 'auto' };
 	if (typeof raw !== 'object') {
-		throw new Error('cursor: smooth must be true or an options object, got ' + JSON.stringify(raw));
+		throw new Error('cursor: smooth must be true or an options object, got ' + describeKind(raw));
 	}
 	const delayMs = raw.interpolationMs === undefined ? 'auto' : raw.interpolationMs;
 	if (delayMs !== 'auto' && !(typeof delayMs === 'number' && Number.isFinite(delayMs) && delayMs >= 0)) {
@@ -686,20 +687,20 @@ function cursorOnCanvas(topic, options) {
 	const canvas = options.canvas;
 	const rendering = options.rendering === undefined ? 'auto' : options.rendering;
 	if (rendering !== 'auto' && rendering !== 'main' && rendering !== 'worker') {
-		throw new Error('cursor: unknown rendering mode ' + JSON.stringify(rendering));
+		throw new Error('cursor: unknown rendering mode - got ' + describeKind(rendering));
 	}
 	const gpu = options.gpu === undefined ? 'auto' : options.gpu;
 	if (gpu !== 'auto' && gpu !== 'canvas2d' && gpu !== 'webgl2' && gpu !== 'webgpu') {
 		// Fail here on the main thread; deferring to the worker's first frame
 		// would surface as an opaque worker error event.
-		throw new Error('cursor: unknown gpu mode ' + JSON.stringify(gpu));
+		throw new Error('cursor: unknown gpu mode - got ' + describeKind(gpu));
 	}
 	const gpuThreshold = options.gpuThreshold === undefined ? 500 : options.gpuThreshold;
 	const hideSelf = options.hideSelf === undefined ? false : options.hideSelf;
 	if (typeof hideSelf !== 'boolean') {
 		// Fail on the main thread like the gpu mode; deferring to the worker
 		// would surface as an opaque worker error.
-		throw new Error('cursor: hideSelf must be a boolean, got ' + JSON.stringify(options.hideSelf));
+		throw new Error('cursor: hideSelf must be a boolean, got ' + describeKind(options.hideSelf));
 	}
 	const maxAge = typeof options.maxAge === 'number' ? options.maxAge : 0;
 	const feedRate = options.mainThreadFeed === true ? 10

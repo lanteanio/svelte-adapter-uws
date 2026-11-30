@@ -27,6 +27,7 @@
 
 import { workerData } from 'node:worker_threads';
 import { randomU32 } from '../../runtime/runtime.js';
+import { describeKind } from '../_shared/value-kind.js';
 import { readPluginOptions } from '../_shared/options.js';
 
 /** The keys createReplay reads; anything else draws one unknown-key warning. */
@@ -174,12 +175,12 @@ export function createReplay(options = {}) {
 	}
 	if (options.size !== undefined) {
 		if (typeof options.size !== 'number' || options.size < 1 || !Number.isInteger(options.size)) {
-			throw new Error(`replay: size must be a positive integer, got ${options.size}`);
+			throw new Error(`replay: size must be a positive integer, got ${describeKind(options.size)}`);
 		}
 	}
 	if (options.maxTopics !== undefined) {
 		if (typeof options.maxTopics !== 'number' || options.maxTopics < 1 || !Number.isInteger(options.maxTopics)) {
-			throw new Error(`replay: maxTopics must be a positive integer, got ${options.maxTopics}`);
+			throw new Error(`replay: maxTopics must be a positive integer, got ${describeKind(options.maxTopics)}`);
 		}
 	}
 

@@ -17,7 +17,8 @@
  * Internal - not a package export.
  */
 
-import { suggestOptionKey, assertIntervalMs } from '../../config-guards.js';
+import { describeKind } from './value-kind.js';
+import { suggestOptionKey, MAX_TIMER_INTERVAL_MS } from '../../config-guards.js';
 
 /**
  * Distinct unknown-key sets already reported. A per-room factory is built many
@@ -26,22 +27,6 @@ import { suggestOptionKey, assertIntervalMs } from '../../config-guards.js';
  */
 const warnedUnknownKeySets = new Set();
 const MAX_WARNED_UNKNOWN_KEY_SETS = 256;
-
-/**
- * Render a refused value for a message without throwing on a BigInt, a
- * function, a symbol or a cycle.
- * @param {unknown} value
- * @returns {string}
- */
-export function describeValue(value) {
-	if (typeof value === 'bigint') return `${value}n`;
-	try {
-		const json = JSON.stringify(value);
-		return json === undefined ? String(value) : json;
-	} catch {
-		return String(value);
-	}
-}
 
 /**
  * Read a factory's options: warn about unknown keys (and unknown keys of the
@@ -118,7 +103,7 @@ function warnUnknown(factory, types, described) {
 export function assertBooleanOption(surface, value) {
 	if (value === undefined || value === null || typeof value === 'boolean') return;
 	throw new Error(
-		`${surface} must be true or false - got ${describeValue(value)} (${typeof value}). ` +
+		`${surface} must be true or false - got ${describeKind(value)}. ` +
 		'Only false turns it off, so any other value would silently leave it on. If the value ' +
 		"comes from the environment, convert it explicitly (e.g. process.env.X !== 'false')."
 	);
@@ -137,18 +122,18 @@ export function assertStringArrayOption(surface, value) {
 		for (const entry of value) {
 			if (typeof entry === 'string') continue;
 			throw new Error(
-				`${surface} entries must be field-name strings - got ${describeValue(entry)} (${typeof entry}). ` +
+				`${surface} entries must be field-name strings - got ${describeKind(entry)}. ` +
 				'An entry is matched against field names, so any other type would never match.'
 			);
 		}
 		return;
 	}
-	throw new Error(`${surface} must be an array of field names - got ${describeValue(value)} (${typeof value}).`);
+	throw new Error(`${surface} must be an array of field names - got ${describeKind(value)}.`);
 }
 
 /**
- * Refuse a timer delay past the 32-bit ceiling Node stores it in, with the
- * adapter's own timer guard. A larger delay passes every `>= 0` check and then
+ * Refuse a timer delay past the 32-bit ceiling Node stores it in, using the
+ * same ceiling as the adapter. A larger delay passes every `>= 0` check and then
  * fires every millisecond. Call it after the factory's own check has accepted
  * the value as a non-negative number, so that check keeps its message for
  * every other mistake.
@@ -156,5 +141,11 @@ export function assertStringArrayOption(surface, value) {
  * @param {number} value
  */
 export function assertTimerCeiling(surface, value) {
-	assertIntervalMs({ value }, 'value', surface);
+	if (value == null) return;
+	if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+		throw new Error(`${surface} must be a non-negative finite number - got ${describeKind(value)}.`);
+	}
+	if (value > MAX_TIMER_INTERVAL_MS) {
+		throw new Error(`${surface} must be no greater than ${MAX_TIMER_INTERVAL_MS} milliseconds because larger delays overflow a Node timer - got a number.`);
+	}
 }

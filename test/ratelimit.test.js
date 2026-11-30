@@ -1437,7 +1437,7 @@ describe('ratelimit plugin', () => {
 			const keyed = createRateLimit({ points: 1, interval: 60_000, keyBy: () => /** @type {any} */ ({ email: 'secret@example.com' }) });
 			let message = '';
 			try { keyed.consume(mockWs()); } catch (err) { message = err.message; }
-			expect(message).toMatch(/got a value of type object/);
+			expect(message).toMatch(/got an object/);
 			expect(message).not.toContain('secret');
 		});
 

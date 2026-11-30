@@ -37,6 +37,7 @@
 
 import { now, wallEpoch } from '../../runtime/runtime.js';
 import { WS_ATTRIBUTION } from '../../runtime/utils/ws-symbols.js';
+import { describeKind } from '../_shared/value-kind.js';
 import { readPluginOptions } from '../_shared/options.js';
 
 /**
@@ -101,7 +102,7 @@ function customKeyString(key, source = 'keyBy must return') {
 	if (key === undefined || key === null) return NO_KEY_BUCKET;
 	if (typeof key !== 'object' && typeof key !== 'function' && typeof key !== 'symbol') return String(key);
 	throw new Error(
-		`ratelimit: ${source} a string (or a number) - got a value of type ${typeof key}. ` +
+		`ratelimit: ${source} a string (or a number) - got ${describeKind(key)}. ` +
 		'Join the parts into one string yourself, e.g. `${user}:${ip}`.'
 	);
 }
