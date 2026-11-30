@@ -368,7 +368,7 @@ HOST=0.0.0.0 PORT=8080 node build
 Native HTTPS requires both `SSL_CERT` and `SSL_KEY`; with them set,
 uWebSockets.js terminates TLS directly and a reverse proxy is optional.
 
-The default `SSL_CIPHER_POLICY=aead` requires forward-secret TLS 1.2 AEAD suites.
+The default `SSL_CIPHER_POLICY=aead` requires forward-secret TLS 1.2 AEAD suites. The native prebuilt rejects TLS 1.2 client-initiated renegotiation and honors the client's order among eligible suites.
 See [native security policies](./docs/native-security.md) for compatibility mode,
 route body budgets and delivery authorization. Use the HTTP configuration above.
 

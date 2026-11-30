@@ -276,3 +276,14 @@ value stops startup, even without TLS configured; a cluster primary refuses it w
 ADAPTER-ERR-TLS-CIPHER-POLICY before its primary init hook runs, and again after the
 hook, which is handed the environment its workers inherit. A terminating proxy owns
 its external TLS policy independently.
+
+The published uWebSockets.js v20.69.0 binary links BoringSSL. Its TLS 1.2
+server rejects client-initiated renegotiation. When several offered suites
+meet the cipher policy and match the certificate, the client's order decides.
+Both `aead` and `compatibility` use these rules. The JavaScript binding exposes
+the TLS 1.2 cipher list through `ssl_ciphers` and provides no option for
+renegotiation or server cipher preference.
+[Pinned addon build](https://github.com/uNetworking/uWebSockets.js/blob/faf115275bb9c55edf739a06406849e42e89ec04/build.c#L130-L162),
+[uSockets context](https://github.com/uNetworking/uSockets/blob/86097c490263ab662d62e8e7b541390bdec7d149/src/crypto/openssl.c#L436-L531),
+[BoringSSL server renegotiation policy](https://github.com/google/boringssl/blob/617634bc015344093f5ea0b0a5b653c924cfa20d/include/openssl/ssl.h#L4929-L4931),
+and [TLS 1.2 cipher selection](https://github.com/google/boringssl/blob/617634bc015344093f5ea0b0a5b653c924cfa20d/ssl/handshake_server.cc#L173-L198).

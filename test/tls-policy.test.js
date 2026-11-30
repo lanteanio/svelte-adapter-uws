@@ -87,6 +87,11 @@ it.each(['aead', 'compatibility'])('accepts supported cipher policy %s', (policy
 			const result = await handshake(runtime.port, 'TLSv1.2', cipher, servername);
 			expect(result, `${type} ${servername ?? 'default'} ${cipher}`).toMatchObject({ accepted: true, protocol: 'TLSv1.2', cipher });
 		}
+		const [aes128, aes256] = suites[type];
+		for (const offer of [[aes128, aes256], [aes256, aes128]]) {
+			const result = await handshake(runtime.port, 'TLSv1.2', offer.join(':'), servername);
+			expect(result).toMatchObject({ accepted: true, protocol: 'TLSv1.2', cipher: offer[0] });
+		}
 		for (const cipher of tls13) {
 			expect(await handshake(runtime.port, 'TLSv1.3', cipher, servername)).toMatchObject({ accepted: true, protocol: 'TLSv1.3', cipher });
 		}
