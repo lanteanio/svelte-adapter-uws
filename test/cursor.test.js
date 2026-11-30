@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { createCursor } from '../src/plugins/cursor/server.js';
+import { cellSpan } from '../src/plugins/cursor/viewport-grid.js';
 import { createPresence } from '../src/plugins/presence/server.js';
 import { mockWs, mockPlatform, mockWalkPlatform, installFakeRuntimeClock, releaseRuntimeClock } from './_helpers.js';
 import { WS_SUBSCRIPTIONS, MAX_SUBSCRIPTIONS_PER_CONNECTION, createUnaccountedSubscriptionRegistry, addLogicalSubscription, removeLogicalSubscription, accountClosedLogicalSubscriptions } from '../src/runtime/utils.js';
@@ -1938,6 +1939,19 @@ describe('cursor plugin - viewport culling', () => {
 		vi.advanceTimersByTime(16);
 		expect(deliveredPositions(p, viewer)).toEqual(expected);
 		vi.useRealTimers();
+	});
+
+	it('bounds an index axis before walking any cells', () => {
+		const edge = Number.MAX_SAFE_INTEGER;
+		expect(cellSpan(edge - 1, edge)).toBe(2);
+		expect(cellSpan(-edge, -edge + 1)).toBe(2);
+		expect(cellSpan(-32768, 32767)).toBe(65536);
+		for (const [first, last] of [
+			[-32768, 32768], [edge + 1, edge + 1], [-Infinity, 0],
+			[0, Infinity], [NaN, NaN], [1, 0]
+		]) {
+			expect(cellSpan(first, last)).toBe(0);
+		}
 	});
 
 	it('indexed path (above crossover) matches the same brute-force bounds test', () => {

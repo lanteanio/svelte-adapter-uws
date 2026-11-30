@@ -54,6 +54,7 @@ import { threadId } from 'node:worker_threads';
 import { ROSTER_INTERVAL } from './roster.js';
 import { types as utilTypes } from 'node:util';
 import { assertSafeTopic } from '../_shared/topic.js';
+import { cellSpan, packCell } from './viewport-grid.js';
 import { encodeCursor, CURSOR_CAPABILITY, CURSOR_SCHEMA_VERSION, CURSOR_CAPABILITY_DICT, CURSOR_CAPABILITY_TIME, CURSOR_CAPABILITY_STREAM, CursorEncodeDict, CursorTimeEncodeDict, CursorStreamEncodeDict } from './codec.js';
 import { WS_CAPS, WS_SUBSCRIPTIONS, isSettledSubscriptionRegistry, observeSubscriptionRemovals, trackedSubscribe, trackedUnsubscribe, registerDerivedTopicPrefix, authorizeDerivedSubscribe, beginPendingSubscribe, settlePendingSubscribe, markSideEffectHooks } from '../../runtime/utils.js';
 import { MAX_PROJECTION_DEPTH, exceedsDepth } from '../_shared/sensitive.js';
@@ -195,18 +196,6 @@ const EVENTS = Object.freeze({
  * cursors, so the index only engages where an app raised that bound past this.
  */
 const INDEX_CROSSOVER = 512;
-
-/**
- * Pack a grid cell coordinate pair into one numeric key. Covers +-32k cells per
- * axis (at the default 256-unit cell, +-8.3M board units); a board beyond that
- * range sets a larger `cell`. A key collision can only over-deliver - every
- * pulled entry is re-tested against the exact bounds - never blank a region.
- * @param {number} cx
- * @param {number} cy
- */
-function packCell(cx, cy) {
-	return ((cx & 0xffff) << 16) | (cy & 0xffff);
-}
 
 /**
  * @typedef {Object} CursorOptions
@@ -1057,12 +1046,14 @@ export function createCursor(options = {}) {
 		const cy0 = Math.floor(b.minY / viewportCell);
 		const cx1 = Math.floor(b.maxX / viewportCell);
 		const cy1 = Math.floor(b.maxY / viewportCell);
-		if ((cx1 - cx0 + 1) * (cy1 - cy0 + 1) > flushItems.length) return flushItems;
+		const columns = cellSpan(cx0, cx1);
+		const rows = cellSpan(cy0, cy1);
+		if (!columns || !rows || columns * rows > flushItems.length) return flushItems;
 		cullOut.length = 0;
 		for (let a = 0; a < alwaysVisible.length; a++) cullOut.push(flushItems[alwaysVisible[a]]);
-		for (let cy = cy0; cy <= cy1; cy++) {
-			for (let cx = cx0; cx <= cx1; cx++) {
-				const bucket = flushCells.get(packCell(cx, cy));
+		for (let row = 0; row < rows; row++) {
+			for (let column = 0; column < columns; column++) {
+				const bucket = flushCells.get(packCell(cx0 + column, cy0 + row));
 				if (!bucket) continue;
 				for (let bi = 0; bi < bucket.length; bi++) {
 					const i = bucket[bi];

@@ -92,6 +92,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Bound cursor viewport index walks by the number of movers. Viewports outside the safe grid range receive the whole flush.
+
 - Concurrent public SSR responses share the completed body buffer across slow clients. Each response still negotiates compression and releases its own writer on disconnect.
 
 - Presence grace now keeps a member through the native runtime's recovery reconnect after an incomplete resume or an undeliverable relay gap notice. Application and policy closes with code 1013 still release the member immediately.
