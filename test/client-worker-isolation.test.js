@@ -90,7 +90,12 @@ export default {
 		...base.test,
 		projects: undefined,
 		globalSetup: [],
-		include: [${JSON.stringify(path.join(directory, '*.test.js').replaceAll('\\', '/'))}],
+		// The two files are found from their own directory. An absolute
+		// include is matched from the root instead, and when the temp
+		// directory is on another drive than the checkout the match comes
+		// back as a root-relative path that names no file.
+		dir: ${JSON.stringify(directory)},
+		include: ['*.test.js'],
 		exclude: [],
 		pool: base.test.pool,
 		maxWorkers: 1,
