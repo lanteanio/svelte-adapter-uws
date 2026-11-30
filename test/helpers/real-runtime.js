@@ -365,20 +365,24 @@ export async function startRealRuntime({ variant = 'default', env = {} } = {}) {
 		const port = await freePort();
 		await handler.start('127.0.0.1', port);
 
+		/** @type {Promise<void> | undefined} */
+		let stopping;
 		const runtime = {
 			port,
 			wsUrl: `ws://127.0.0.1:${port}/ws`,
 			httpUrl: `http://127.0.0.1:${port}`,
 			handler,
-			async stop() {
-				forgetRuntime(runtime);
-				try { await handler.shutdown(); } catch { /* already down */ }
-				try { handler.forceCloseApp(); } catch { /* already closed */ }
-				// RESTORE, rather than delete what this call set. Deleting only the
-				// caller's keys left the other scrubbed variables gone for the rest of
-				// the process, so the helper's cleanup was itself a source of
-				// cross-suite env drift - the thing the scrub exists to prevent.
-				restoreEnv();
+			stop() {
+				// A repeated stop on this handle may arrive after the next test
+				// has started the same cached native app.
+				return stopping ??= Promise.resolve().then(async () => {
+					try { await handler.shutdown(); } catch { /* already down */ }
+					// Production exits its worker after the first shutdown. Tests
+					// reuse the app, so close the sockets of this boot every time.
+					handler.closeAppSocketsAgain();
+					forgetRuntime(runtime);
+					restoreEnv();
+				});
 			}
 		};
 

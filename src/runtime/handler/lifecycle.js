@@ -697,7 +697,9 @@ let appClosed = false;
  *
  * This is FORCEFUL (drops send buffers) - the graceful path (`shutdown()` above)
  * still runs first and sends every client a clean 1001; this only mops up
- * stragglers after the drain race, immediately before the worker exits.
+ * stragglers after the drain race, immediately before the worker exits. Production
+ * starts one handler per worker. A test harness reusing the module across
+ * boots uses closeAppSocketsAgain() for each boot.
  */
 export function forceCloseApp() {
 	if (appClosed) return;
