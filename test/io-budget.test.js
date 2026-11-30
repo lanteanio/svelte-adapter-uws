@@ -1266,7 +1266,8 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// The ingress codec checks compact value budgets in its shared wire helpers.
 	// The ingress graph reaches compact-value checks and the filtered upgrade-data copier.
 	// The optional ingress bind decision receives a bounded target copy before the binding is retained.
-	ingress: '98e6cf1a62d1dc973c0147081a0f6590104495b8593720c8f56582eb1a6190c8',
+	// Ingress reaches the capacity helper that returns a bounded refusal reason to the registered instrument.
+	ingress: 'b66b44a7e0e1684c9de6b56543a44f69595a45120d870f45449bed6b50e3b978',
 	// Re-pinned for the publishWireBatch stamping-loop change: the
 	// drift is three scalar locals (a running highest seq and message/byte
 	// accumulators) plus the move of `maxSeenSeq.set`, `stats.m/b` and
@@ -2480,7 +2481,8 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// Platform reaches verified forwarding hops, game fallback, and the upgrade-data filter.
 	// Platform and ingress share the bounded bind-target checks and the reason-aware pressure counters.
 	// Relay frame size admission now precedes ordinal allocation and the ring/postMessage split.
-	platform: '33015efc1df7cab4e70e662cbec0eebb07ecf65dfe25a8bf6f65ae2d1dbe3b5d',
+	// The platform pressure helper counts genuine refusals and leaves metric emission at its registered site.
+	platform: '4fee9c926581f47631c192ae40852c9651b67c7677314fbcba9ea346c90ef78c',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,
@@ -2969,7 +2971,8 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// Fanout reaches the shared writer and reader that count compact value nodes.
 	// Fanout reaches the shared wire counters and the filtered upgrade-data module.
 	// The wire fanout graph reaches the updated platform and its bounded ingress admission helpers.
-	'wire-fanout': 'e1718d93b6004bb4266abfe47adbb4776f8d2d67a57c4941fd0b147b44225afe',
+	// The wire fanout graph includes the revised pressure helper used by its platform dependency.
+	'wire-fanout': '99a906eeed7738f95aaac03d0c28ff0a47a4a24825fe4d4002bde3b01fa2d00b',
 	// Re-pinned for the replenish backlog report, whose drift is this graph's
 	// own root module: requestNFrame's optional `queued` serialization arm (a
 	// client-to-server control-frame builder, called on no server frame path)
