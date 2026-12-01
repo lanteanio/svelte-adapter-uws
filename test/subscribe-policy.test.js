@@ -265,4 +265,18 @@ describe('exceedsSubscriptionCap', () => {
 		// Still never applies to a topic the connection already holds, even then.
 		expect(exceedsSubscriptionCap({ held: true, size: 5, max: undefined })).toBe(false);
 	});
+
+	it('accounts for additional planned topics in a batch and fails closed on invalid size or adding', () => {
+		expect(exceedsSubscriptionCap({ held: false, size: 9, max: 10, adding: 0 })).toBe(false);
+		expect(exceedsSubscriptionCap({ held: false, size: 9, max: 10, adding: 1 })).toBe(true);
+		expect(exceedsSubscriptionCap({ held: false, size: 7, max: 10, adding: 2 })).toBe(false);
+		expect(exceedsSubscriptionCap({ held: false, size: 7, max: 10, adding: 3 })).toBe(true);
+		expect(exceedsSubscriptionCap({ held: true, size: 10, max: 10, adding: 5 })).toBe(false);
+		for (const bad of [-1, NaN, Infinity, -Infinity, '1', null, {}]) {
+			expect(exceedsSubscriptionCap({ held: false, size: 0, max: 10, adding: bad }), `adding=${String(bad)}`).toBe(true);
+		}
+		for (const badSize of [undefined, null, NaN, '0', {}]) {
+			expect(exceedsSubscriptionCap({ held: false, size: badSize, max: 10 }), `size=${String(badSize)}`).toBe(true);
+		}
+	});
 });

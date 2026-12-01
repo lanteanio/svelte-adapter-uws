@@ -58,19 +58,18 @@ describeUWS('the resume lane honours the grant model (built runtime)', () => {
 	});
 
 	it('never hands an ungranted topic to the resume hook', async () => {
-		// Asserted on what the HOOK RECEIVED, not on the absence of replay
-		// traffic: a server with no resume hook at all produces no traffic
-		// either, so an absence assertion would pass against a runtime that
-		// filters nothing.
+		// Asserted on what the HOOK RECEIVED (and skipped when nothing survives);
+		// the granted-topic controls below prove the hook IS wired and runs when
+		// a topic is granted.
 		const bob = await client();
 		bob.send({ type: 'resume', sessionId: 'sess-2', lastSeenSeqs: { 'tenant-b:secret': 0 } });
 
-		const echoed = await bob.waitFor((f) => f?.event === 'resume-topics');
-		expect(echoed, 'the resume hook must have run').not.toBeNull();
+		const acked = await bob.waitFor((f) => f?.type === 'resumed', 2000);
+		expect(acked, 'the resume must still be acked').not.toBeNull();
 		expect(
-			echoed.parsed.data.topics,
+			bob.frames.some((raw) => raw.includes('"resume-topics"')),
 			'an ungranted topic must never reach the resume hook'
-		).toEqual([]);
+		).toBe(false);
 	});
 
 	it('applies the same filter to the epoch map', async () => {

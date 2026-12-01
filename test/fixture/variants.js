@@ -643,6 +643,18 @@ export const FIXTURE_VARIANTS = {
 		}
 	},
 
+	// A truthy non-function `subscribe` export with an echoing `resume` hook:
+	// the standalone resume lane must treat any truthy `subscribe` export as
+	// authorization in force rather than falling back to open access.
+	resumebadsub: {
+		out: 'build-resume-bad-sub',
+		handler: './src/hooks.ws.resume-bad-subscribe.js',
+		websocket: {
+			allowedOrigins: '*',
+			upgradeRateLimit: 100
+		}
+	},
+
 	// A replaying `resume` hook and a recorded close code, for the back/forward
 	// cache suite: what a page restored from the cache is gap-filled with, and
 	// how its pagehide close reads on the server. Its own output directory

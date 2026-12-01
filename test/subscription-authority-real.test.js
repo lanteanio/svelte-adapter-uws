@@ -165,8 +165,8 @@ for (const surface of ['built', 'testing', 'vite']) {
 			expect(batch?.parsed).toMatchObject({ type: 'subscribe-denied', reason: 'FORBIDDEN' });
 			expect((await command(client, 'observe', 'observed')).denial).toBe('FORBIDDEN');
 			client.send({ type: 'resume', sessionId: 'previous-session', lastSeenSeqs: { [topic]: 0 }, lastSeenEpochs: { [topic]: 1 } });
-			const history = await client.waitFor((value) => value?.event === 'history');
-			expect(history?.parsed.data).toMatchObject({ topics: [], epochTopics: [] });
+			expect(await client.waitFor((value) => value?.type === 'resumed')).not.toBeNull();
+			expect(client.frames.map((frame) => JSON.parse(frame)).some((frame) => frame?.event === 'history')).toBe(false);
 			expect(await finish(client, 0)).toMatchObject({ type: 'subscribe-denied', reason: 'FORBIDDEN' });
 			expect((await command(client, 'probe', 'state')).held).toBe(false);
 			const published = await command(client, 'publish', 'published');

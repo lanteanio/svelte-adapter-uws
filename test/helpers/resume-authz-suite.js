@@ -23,8 +23,8 @@ import { bootViteDev } from './vite-dev.js';
 
 /**
  * @param {{
- *   posture: 'hook' | 'open',
- *   handler: Record<string, Function>,
+ *   posture: 'hook' | 'open' | 'bad-subscribe',
+ *   handler: Record<string, any>,
  *   startBuilt: () => Promise<{ wsUrl: string, stop: () => Promise<void> }>
  * }} options
  */
@@ -71,7 +71,7 @@ export function resumeAuthorizationSuites({ posture, handler, startBuilt }) {
 			/** @type {WeakMap<object, number>} */
 			const resumesSent = new WeakMap();
 
-			/** Send a resume, wait for its ack, and read back what the hook was handed. */
+			/** Send a resume, wait for its ack, and read back what the hook was handed (or null if skipped). */
 			async function resume(c, lastSeenSeqs, lastSeenEpochs) {
 				const sent = (resumesSent.get(c) ?? 0) + 1;
 				resumesSent.set(c, sent);
@@ -79,13 +79,16 @@ export function resumeAuthorizationSuites({ posture, handler, startBuilt }) {
 				c.send(lastSeenEpochs === undefined
 					? { type: 'resume', sessionId, lastSeenSeqs }
 					: { type: 'resume', sessionId, lastSeenSeqs, lastSeenEpochs });
-				const echo = await c.waitFor((f) => f?.event === 'resume-topics' && f.data?.sessionId === sessionId, 3000);
-				expect(echo, 'the resume hook must run').not.toBeNull();
 				const acks = () => c.frames.filter((raw) => { try { return JSON.parse(raw)?.type === 'resumed'; } catch { return false; } }).length;
 				const deadline = Date.now() + 3000;
 				while (acks() < sent && Date.now() < deadline) await new Promise((r) => setTimeout(r, 10));
 				expect(acks(), 'every recognized resume is answered').toBe(sent);
-				return echo.parsed.data;
+				for (const raw of c.frames) {
+					let f = null;
+					try { f = JSON.parse(raw); } catch { continue; }
+					if (f?.event === 'resume-topics' && f.data?.sessionId === sessionId) return f.data;
+				}
+				return null;
 			}
 
 			function deniedMarkers(c) {
@@ -119,10 +122,19 @@ export function resumeAuthorizationSuites({ posture, handler, startBuilt }) {
 					await calls(c);
 				}
 
-				/** Let the app hook allow a `gate:*` topic for this connection from now on. */
+				/** Let the app hook allow a `gate:*`, `slow:*`, or `park:*` topic for this connection from now on. */
 				async function allow(c, topic) {
 					c.send({ type: 'allow', topic });
 					expect(await c.waitFor((f) => f?.event === 'allowed' && f.data?.topic === topic, 2000), 'the allow probe must answer').not.toBeNull();
+				}
+
+				/** Shift the connection's live subscription size by `floor` (or `null` to restore). */
+				async function capFloor(c, floor) {
+					const n = ++nonce;
+					c.send({ type: 'cap-floor', floor, nonce: n });
+					const reply = await c.waitFor((f) => f?.event === 'cap-floor' && f.data?.nonce === n, 2000);
+					expect(reply, 'the cap-floor probe must answer').not.toBeNull();
+					return reply.parsed.data.size;
 				}
 
 				/**
@@ -366,10 +378,10 @@ export function resumeAuthorizationSuites({ posture, handler, startBuilt }) {
 					const echo = await resume(c,
 						{ 'private:room-42': 0, 'open:lobby': 5, 'open:single': 6 },
 						{ 'private:room-42': 1, 'open:lobby': 2 });
-					// Nothing is served or refused yet, and the app hook is not asked:
-					// nothing is subscribed on this path.
-					expect(echo.seqs).toEqual({});
-					expect(echo.epochs).toEqual({});
+					// Nothing is served or refused yet, so the resume hook is skipped
+					// and the app subscribe hook is not asked: nothing is subscribed on
+					// this path.
+					expect(echo, 'no topics served means the resume hook is skipped').toBeNull();
 					expect(deniedMarkers(c)).toEqual({});
 					expect(await calls(c), 'a resume frame must not run the app subscribe hook').toEqual([]);
 					// The older bundled client's order: the resubscribe follows, with no
@@ -400,11 +412,225 @@ export function resumeAuthorizationSuites({ posture, handler, startBuilt }) {
 					const echo = await resume(c,
 						{ 'private:room-7': 3, [CAFE]: 2, 'private:room-8': 4 },
 						{ 'private:room-7': 9, 'private:room-8': 9 });
+					expect(echo, 'the resume hook must run for held topics').not.toBeNull();
 					expect(echo.seqs).toEqual({ 'private:room-7': 3, [CAFE]: 2 });
 					expect(echo.epochs).toEqual({ 'private:room-7': 9 });
 					expect(echo.sessionId, 'the presented session id still reaches the hook').toMatch(/^session-/);
 					expect(deniedMarkers(c)).toEqual({});
 					expect(await calls(c)).toEqual([]);
+				});
+
+				it('filters invalid values out of served and kept resume keys, and skips the hook when none survive', async () => {
+					const c = await client();
+					const n = ++nonce;
+					const validOk = 'open:val-ok-' + n;
+					const validZero = 'open:val-zero-' + n;
+					const validMax = 'open:val-max-' + n;
+					const badStr = 'open:val-str-' + n;
+					const badObj = 'open:val-obj-' + n;
+					const badFloat = 'open:val-float-' + n;
+					const badNeg = 'open:val-neg-' + n;
+					const badNull = 'open:val-null-' + n;
+					const badUnsafe = 'open:val-unsafe-' + n;
+					for (const topic of [validOk, validZero, validMax, badStr, badObj, badFloat, badNeg, badNull, badUnsafe]) {
+						await join(c, topic);
+					}
+					const mixed = await resume(
+						c,
+						{
+							[validOk]: 4,
+							[validZero]: 0,
+							[validMax]: Number.MAX_SAFE_INTEGER,
+							[badStr]: '1',
+							[badObj]: {},
+							[badFloat]: 1.5,
+							[badNeg]: -1,
+							[badNull]: null,
+							[badUnsafe]: Number.MAX_SAFE_INTEGER + 1
+						},
+						{ [validOk]: 9, [badStr]: 9, [badUnsafe]: 9 }
+					);
+					expect(mixed, 'valid held offsets must still reach the hook').not.toBeNull();
+					expect(mixed.seqs).toEqual({
+						[validOk]: 4,
+						[validZero]: 0,
+						[validMax]: Number.MAX_SAFE_INTEGER
+					});
+					expect(mixed.epochs).toEqual({ [validOk]: 9 });
+					expect(deniedMarkers(c)).toEqual({});
+
+					// When every presented value is invalid, or the map is empty,
+					// the resume hook is not called (the ack still arrives).
+					expect(await resume(c, {
+						[badStr]: '1',
+						[badObj]: {},
+						[badFloat]: 1.5,
+						[badNeg]: -1,
+						[badNull]: null,
+						[badUnsafe]: Number.MAX_SAFE_INTEGER + 1
+					})).toBeNull();
+					expect(await resume(c, {})).toBeNull();
+
+					// Kept offsets for unheld topics apply the same non-negative safe
+					// integer check, rejecting Number.MAX_SAFE_INTEGER + 1 and strings.
+					const keptUnsafe = 'open:kept-unsafe-' + n;
+					const keptStr = 'open:kept-str-' + n;
+					const keptGood = 'open:kept-good-' + n;
+					expect(await resume(c, {
+						[keptUnsafe]: Number.MAX_SAFE_INTEGER + 1,
+						[keptStr]: '2',
+						[keptGood]: 6
+					})).toBeNull();
+					c.send({ type: 'subscribe-batch', topics: [keptUnsafe, keptStr, keptGood], ref: 1 });
+					for (const topic of [keptUnsafe, keptStr, keptGood]) {
+						expect(await c.waitFor((f) => f?.type === 'subscribed' && f.ref === 1 && f.topic === topic, 3000)).not.toBeNull();
+					}
+					expect(recoveredFor(c, keptUnsafe)).toEqual([]);
+					expect(recoveredFor(c, keptStr)).toEqual([]);
+					expect(recoveredFor(c, keptGood)).toEqual([6]);
+				});
+
+				it('hands the kept offset back when the landed subscription cap refuses single or batch subscribe', async () => {
+					const c = await client();
+					const n = ++nonce;
+					const slot = 'open:cap-slot-' + n;
+					const single = 'open:cap-single-' + n;
+					const batch = 'open:cap-batch-' + n;
+					const postSingle = 'park:cap-post-' + n;
+					const fillSlot = 'open:cap-fill-' + n;
+
+					c.send({ type: 'subscribe', topic: slot, ref: 1 });
+					expect((await acked(c, 1))?.parsed.type).toBe('subscribed');
+
+					try {
+						expect(await capFloor(c, 65_535)).toBe(65_536);
+						expect(await resume(c, { [single]: 4, [batch]: 5 })).toBeNull();
+
+						// Pre-await single subscribe and subscribe-batch both hit the
+						// landed subscription cap (65536) and must hand their kept
+						// offsets back without running recovery for the refused topics.
+						c.send({ type: 'subscribe', topic: single, ref: 2 });
+						c.send({ type: 'subscribe-batch', topics: [batch], ref: 3 });
+						expect((await acked(c, 2))?.parsed).toMatchObject({ type: 'subscribe-denied', reason: 'RATE_LIMITED' });
+						expect((await acked(c, 3))?.parsed).toMatchObject({ type: 'subscribe-denied', reason: 'RATE_LIMITED' });
+						expect(recoveredFor(c, single)).toEqual([]);
+						expect(recoveredFor(c, batch)).toEqual([]);
+
+						// Unsubscribing a held topic frees one real slot (65536 -> 65535),
+						// so the retried single subscribe lands and recovers from 4.
+						c.send({ type: 'unsubscribe', topic: slot });
+						c.send({ type: 'subscribe', topic: single, ref: 4 });
+						expect((await acked(c, 4))?.parsed.type).toBe('subscribed');
+						expect(recoveredFor(c, single)).toEqual([4]);
+
+						// Free the slot again and retry subscribe-batch: recovers from 5.
+						c.send({ type: 'unsubscribe', topic: single });
+						c.send({ type: 'subscribe-batch', topics: [batch], ref: 5 });
+						expect((await acked(c, 5))?.parsed.type).toBe('subscribed');
+						expect(recoveredFor(c, batch)).toEqual([5]);
+
+						// Post-await single-subscribe landed cap: enter the hook at 65535,
+						// fill the last slot while parked, release to hit the post-await
+						// cap, then unsubscribe to free the slot and recover on retry.
+						c.send({ type: 'unsubscribe', topic: batch });
+						expect(await resume(c, { [postSingle]: 9 })).toBeNull();
+						c.send({ type: 'subscribe', topic: postSingle, ref: 6 });
+						const parkDeadline = Date.now() + 3000;
+						for (;;) {
+							const p = ++nonce;
+							c.send({ type: 'parked', nonce: p });
+							const reply = await c.waitFor((f) => f?.event === 'parked' && f.data?.nonce === p, 2000);
+							expect(reply, 'the parked probe must answer').not.toBeNull();
+							if (reply.parsed.data.count === 1) break;
+							expect(Date.now(), 'the post-cap subscribe must park in the hook').toBeLessThan(parkDeadline);
+							await new Promise((r) => setTimeout(r, 10));
+						}
+						c.send({ type: 'subscribe', topic: fillSlot, ref: 7 });
+						expect((await acked(c, 7))?.parsed.type).toBe('subscribed');
+						const r = ++nonce;
+						c.send({ type: 'release', nonce: r });
+						expect(await c.waitFor((f) => f?.event === 'released' && f.data?.nonce === r, 2000)).not.toBeNull();
+						expect((await acked(c, 6))?.parsed).toMatchObject({ type: 'subscribe-denied', reason: 'RATE_LIMITED' });
+						expect(recoveredFor(c, postSingle)).toEqual([]);
+
+						c.send({ type: 'unsubscribe', topic: fillSlot });
+						await allow(c, postSingle);
+						c.send({ type: 'subscribe', topic: postSingle, ref: 8 });
+						expect((await acked(c, 8))?.parsed.type).toBe('subscribed');
+						expect(recoveredFor(c, postSingle)).toEqual([9]);
+					} finally {
+						if (c.ws.readyState === 1) await capFloor(c, null);
+					}
+				});
+
+				it('accounts for mid-batch cap crossing and held+new batches without early or duplicate replay', async () => {
+					const c = await client();
+					const n = ++nonce;
+					const midA = 'open:mid-a-' + n;
+					const midB = 'open:mid-b-' + n;
+					const heldNew = 'open:held-new-' + n;
+					const capExplicit = 'open:cap-explicit-' + n;
+
+					try {
+						// Start at 65535 (1 slot free): a 2-topic batch crosses the cap
+						// mid-batch. The first topic lands and recovers once; the second
+						// is refused RATE_LIMITED without early replay and recovers once
+						// after a slot is freed.
+						expect(await capFloor(c, 65_535)).toBe(65_535);
+						expect(await resume(c, { [midA]: 4, [midB]: 5 })).toBeNull();
+
+						c.send({ type: 'subscribe-batch', topics: [midA, midB], ref: 1 });
+						expect(await c.waitFor((f) => f?.type === 'subscribed' && f.ref === 1 && f.topic === midA, 3000)).not.toBeNull();
+						expect((await c.waitFor((f) => f?.type === 'subscribe-denied' && f.ref === 1 && f.topic === midB, 3000))?.parsed.reason).toBe('RATE_LIMITED');
+						expect(recoveredFor(c, midA)).toEqual([4]);
+						expect(recoveredFor(c, midB)).toEqual([]);
+
+						c.send({ type: 'unsubscribe', topic: midA });
+						c.send({ type: 'subscribe-batch', topics: [midB], ref: 2 });
+						expect((await acked(c, 2))?.parsed.type).toBe('subscribed');
+						expect(recoveredFor(c, midB)).toEqual([5]);
+
+						// Connection is now at 65536 holding `midB`. A batch mixing a
+						// held topic and a new topic admits the held topic while denying
+						// the new topic RATE_LIMITED without early replay, handing back
+						// its kept offset for retry.
+						const mixedResume = await resume(c, { [midB]: 6, [heldNew]: 7 });
+						expect(mixedResume?.seqs).toEqual({ [midB]: 6 });
+						c.send({ type: 'subscribe-batch', topics: [midB, heldNew], ref: 3 });
+						expect(await c.waitFor((f) => f?.type === 'subscribed' && f.ref === 3 && f.topic === midB, 3000)).not.toBeNull();
+						expect((await c.waitFor((f) => f?.type === 'subscribe-denied' && f.ref === 3 && f.topic === heldNew, 3000))?.parsed.reason).toBe('RATE_LIMITED');
+						expect(recoveredFor(c, heldNew)).toEqual([]);
+
+						c.send({ type: 'unsubscribe', topic: midB });
+						c.send({ type: 'subscribe', topic: heldNew, ref: 4 });
+						expect((await acked(c, 4))?.parsed.type).toBe('subscribed');
+						expect(recoveredFor(c, heldNew)).toEqual([7]);
+
+						// Same held+new split at 65536 with explicit `recover` on both:
+						// the held topic recovers and acks while the new topic is denied
+						// RATE_LIMITED without early replay.
+						c.send({
+							type: 'subscribe-batch',
+							topics: [heldNew, capExplicit],
+							ref: 5,
+							recover: { [heldNew]: { offset: 8 }, [capExplicit]: { offset: 9 } }
+						});
+						expect(await c.waitFor((f) => f?.type === 'subscribed' && f.ref === 5 && f.topic === heldNew, 3000)).not.toBeNull();
+						expect((await c.waitFor((f) => f?.type === 'subscribe-denied' && f.ref === 5 && f.topic === capExplicit, 3000))?.parsed.reason).toBe('RATE_LIMITED');
+						expect(recoveredFor(c, heldNew)).toEqual([7, 8]);
+						expect(recoveredFor(c, capExplicit)).toEqual([]);
+					} finally {
+						if (c.ws.readyState === 1) await capFloor(c, null);
+					}
+				});
+
+				it('emits refusal markers and resumed while skipping the hook when every key is refused', async () => {
+					const c = await client();
+					expect(await resume(c, { '__x': 1, 'bad"name': 1 })).toBeNull();
+					expect(deniedMarkers(c)).toEqual({ __x: 'INVALID_TOPIC', 'bad"name': 'INVALID_TOPIC' });
+					const order = c.frames.map((raw) => JSON.parse(raw));
+					const lastDenied = order.map((f) => f?.event === 'denied').lastIndexOf(true);
+					expect(lastDenied).toBeLessThan(order.findIndex((f) => f?.type === 'resumed'));
 				});
 
 				it('refuses system-topic and malformed names it does not hold, and drops epochs without a seq', async () => {
@@ -413,6 +639,7 @@ export function resumeAuthorizationSuites({ posture, handler, startBuilt }) {
 					const echo = await resume(c,
 						{ '__presence:room': 1, 'bad"name': 1, 'open:a': 1 },
 						{ '__presence:room': 1, 'bad"name': 1, 'open:a': 6, 'open:epoch-only': 4 });
+					expect(echo, 'the resume hook must run for the held topic').not.toBeNull();
 					expect(echo.seqs).toEqual({ 'open:a': 1 });
 					expect(echo.epochs).toEqual({ 'open:a': 6 });
 					expect(deniedMarkers(c)).toEqual({ '__presence:room': 'INVALID_TOPIC', 'bad"name': 'INVALID_TOPIC' });
@@ -423,11 +650,12 @@ export function resumeAuthorizationSuites({ posture, handler, startBuilt }) {
 
 				it('stops answering a frame whose refusals cut the connection, without calling the hook for it', async () => {
 					const c = await client();
+					await join(c, 'open:cut-anchor');
 					// The in-process surfaces share one fixture module, so the prefix names the surface.
 					const prefix = 'cut-' + surface + '-' + String(++nonce).padStart(4, '0') + '-';
-					const seqs = {};
-					// System-topic keys only: every key refused, in a frame under the 8 KiB
-					// control ceiling. Fixed-width session ids keep every frame the same size.
+					// One held topic so every acked frame runs the hook, plus 600 refused
+					// system-topic keys under the 8 KiB control ceiling to trip the budget.
+					const seqs = { 'open:cut-anchor': 0 };
 					for (let i = 0; i < 600; i++) seqs['__c' + i] = 0;
 					let sent = 0;
 					let closedCode = null;
@@ -447,22 +675,55 @@ export function resumeAuthorizationSuites({ posture, handler, startBuilt }) {
 					const counted = await probe.waitFor((f) => f?.event === 'resume-count' && f.data?.prefix === prefix, 3000);
 					// Every frame the client saw answered ran the hook once; the frame
 					// that tripped the cut did not run it.
+					expect(acks(), 'at least one frame must complete before the cut').toBeGreaterThan(0);
 					expect(counted?.parsed.data.count).toBe(acks());
 					expect(acks()).toBeLessThan(sent);
 				}, 60000);
-			} else {
+			} else if (posture === 'open') {
 				it('serves any valid topic, held or not, when no authorization is in force', async () => {
 					const c = await client();
 					const echo = await resume(c, { room: 2, 'room:b': 0 }, { room: 7 });
+					expect(echo, 'the resume hook must run for valid open topics').not.toBeNull();
 					expect(echo.seqs).toEqual({ room: 2, 'room:b': 0 });
 					expect(echo.epochs).toEqual({ room: 7 });
 					expect(deniedMarkers(c)).toEqual({});
 				});
 
+				it('filters invalid values out of served resume keys and skips the hook when none survive', async () => {
+					const c = await client();
+					const mixed = await resume(
+						c,
+						{
+							ok: 3,
+							str: '1',
+							obj: {},
+							flt: 1.5,
+							neg: -1,
+							nil: null,
+							unsafe: Number.MAX_SAFE_INTEGER + 1
+						},
+						{ ok: 5, str: 5, unsafe: 5 }
+					);
+					expect(mixed, 'valid open offsets must reach the hook').not.toBeNull();
+					expect(mixed.seqs).toEqual({ ok: 3 });
+					expect(mixed.epochs).toEqual({ ok: 5 });
+					expect(deniedMarkers(c)).toEqual({});
+
+					expect(await resume(c, {
+						str: '1',
+						obj: {},
+						flt: 1.5,
+						neg: -1,
+						nil: null,
+						unsafe: Number.MAX_SAFE_INTEGER + 1
+					})).toBeNull();
+					expect(await resume(c, {})).toBeNull();
+				});
+
 				it('serves a plugin channel only to a connection in it, deferring it otherwise', async () => {
 					const c = await client();
 					const before = await resume(c, { '__group:lobby': 4 });
-					expect(before.seqs).toEqual({});
+					expect(before, 'deferred plugin channel must not invoke the resume hook').toBeNull();
 					// Kept for its subscribe, whose landing requires the membership: a
 					// subscribe without it is refused and recovers nothing.
 					expect(deniedMarkers(c)).toEqual({});
@@ -473,14 +734,46 @@ export function resumeAuthorizationSuites({ posture, handler, startBuilt }) {
 					const joined = await c.waitFor((f) => f?.event === 'group-joined', 2000);
 					expect(joined?.parsed.data.ok, 'the group join must succeed').toBe(true);
 					const after = await resume(c, { '__group:lobby': 4 });
+					expect(after, 'the resume hook must run once in the group').not.toBeNull();
 					expect(after.seqs).toEqual({ '__group:lobby': 4 });
 				});
 
 				it('drops system-topic and malformed names', async () => {
 					const c = await client();
 					const echo = await resume(c, { '__x': 1, 'bad"n': 1, ok: 1 });
+					expect(echo, 'the resume hook must run for the valid topic').not.toBeNull();
 					expect(echo.seqs).toEqual({ ok: 1 });
 					expect(deniedMarkers(c)).toEqual({ __x: 'INVALID_TOPIC', 'bad"n': 'INVALID_TOPIC' });
+				});
+
+				it('emits refusal markers and resumed while skipping the hook when every key is refused', async () => {
+					const c = await client();
+					expect(await resume(c, { '__x': 1, 'bad"name': 1 })).toBeNull();
+					expect(deniedMarkers(c)).toEqual({ __x: 'INVALID_TOPIC', 'bad"name': 'INVALID_TOPIC' });
+				});
+			} else {
+				it('treats a truthy non-function subscribe export as authorization in force and fails closed', async () => {
+					const c = await client();
+					expect(await resume(c, { 'secret:room': 3, 'other:room': 5 })).toBeNull();
+					expect(deniedMarkers(c)).toEqual({});
+
+					// Subscribe lanes also fail closed on the non-function export and
+					// never recover the kept offsets.
+					c.send({ type: 'subscribe', topic: 'secret:room', ref: 1 });
+					c.send({ type: 'subscribe-batch', topics: ['other:room'], ref: 2 });
+					expect((await c.waitFor((f) => f?.type === 'subscribe-denied' && f.ref === 1, 3000))?.parsed.reason).toBe('INTERNAL_ERROR');
+					expect((await c.waitFor((f) => f?.type === 'subscribe-denied' && f.ref === 2, 3000))?.parsed.reason).toBe('INTERNAL_ERROR');
+					expect(c.frames.some((raw) => raw.includes('"resume-topics"')), 'unheld keys must never reach the resume hook').toBe(false);
+
+					// Positive control: the resume hook IS wired and serves a topic
+					// whose membership the server confirmed, while still withholding
+					// unheld client-named keys.
+					c.send({ type: 'track', topic: 'held:room' });
+					const tracked = await c.waitFor((f) => f?.event === 'tracked' && f.data?.topic === 'held:room', 2000);
+					expect(tracked?.parsed.data.ok, 'server-side trackedSubscribe must install membership').toBe(true);
+					const after = await resume(c, { 'held:room': 4, 'secret:after': 8 });
+					expect(after, 'the resume hook must run for the confirmed held topic').not.toBeNull();
+					expect(after.seqs).toEqual({ 'held:room': 4 });
 				});
 			}
 		});

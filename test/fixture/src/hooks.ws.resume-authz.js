@@ -22,6 +22,8 @@ const CALLS = '__resumeAuthzCalls';
 const MEMBER = '__resumeAuthzMember';
 const ALLOWED = '__resumeAuthzAllowed';
 const PARKED = '__resumeAuthzParked';
+const SUBSCRIPTIONS_SLOT = Symbol.for('adapter-uws.ws.subscriptions');
+const realSetSize = Object.getOwnPropertyDescriptor(Set.prototype, 'size').get;
 
 export function subscribe(ws, topic) {
 	const ud = ws.getUserData();
@@ -29,7 +31,7 @@ export function subscribe(ws, topic) {
 	if (topic.startsWith('private:')) return ud[MEMBER] === topic ? undefined : false;
 	if (topic.startsWith('gate:')) return ud[ALLOWED]?.has(topic) ? undefined : false;
 	if (topic.startsWith('slow:')) return ud[ALLOWED]?.has(topic) ? undefined : 'RATE_LIMITED';
-	if (topic.startsWith('park:')) return new Promise((resolve) => { (ud[PARKED] || (ud[PARKED] = [])).push(resolve); });
+	if (topic.startsWith('park:')) return ud[ALLOWED]?.has(topic) ? undefined : new Promise((resolve) => { (ud[PARKED] || (ud[PARKED] = [])).push(resolve); });
 	return undefined;
 }
 
@@ -90,5 +92,23 @@ export async function message(ws, { data, platform }) {
 	// What the app's hook was asked since the last probe, then forget it.
 	if (msg.type === 'calls') {
 		platform.send(ws, 'probe', 'calls', { nonce: msg.nonce, topics: (ud[CALLS] || []).splice(0) });
+	}
+
+	// Shift the connection's live subscription count up by a fixed floor so a
+	// suite can drive the landed-subscription cap (65536) and genuinely free a
+	// slot with a real client `unsubscribe` frame without allocating 65535 topics.
+	if (msg.type === 'cap-floor') {
+		const subs = ud[SUBSCRIPTIONS_SLOT];
+		if (!(subs instanceof Set)) throw new Error('cap-floor requires subscription Set');
+		if (msg.floor === null) {
+			delete subs.size;
+		} else {
+			const floor = msg.floor;
+			Object.defineProperty(subs, 'size', {
+				configurable: true,
+				get() { return floor + realSetSize.call(this); }
+			});
+		}
+		platform.send(ws, 'probe', 'cap-floor', { nonce: msg.nonce, size: subs.size });
 	}
 }

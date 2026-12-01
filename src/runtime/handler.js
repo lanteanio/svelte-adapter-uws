@@ -3014,6 +3014,7 @@ if (WS_ENABLED) {
 					// (so __replay frames precede the first live frame for each recovered topic).
 					let _recoverSeqs = null;
 					let _recoverEpochs = null;
+					let _capDenied = null;
 					// Recovery barrier for the batch cutover: one live-frame buffer per
 					// recovered topic, opened before the shared resume await and flushed
 					// per topic after that topic subscribes (see the single-subscribe
@@ -3023,6 +3024,8 @@ if (WS_ENABLED) {
 					const _explicitRecover = msg.recover && typeof msg.recover === 'object' ? msg.recover : null;
 					const _kept = _explicitRecover === null && msg.recover === undefined && ref !== null ? _keptAll : null;
 					if (_explicitRecover !== null || _kept !== null) {
+						/** @type {Set<string> | null} */
+						let _plannedNew = null;
 						for (let i = 0; i < valid.length; i++) {
 							const _t = valid[i];
 							// This lane sits BETWEEN the hook awaits and the landing, so
@@ -3055,8 +3058,9 @@ if (WS_ENABLED) {
 							// keep control. Under the grant model this still reduces to the
 							// grant-set test it replaces.
 							const _batchSubs = userData[WS_SUBSCRIPTIONS];
+							const _batchHeld = _batchSubs instanceof Set && _batchSubs.has(_t);
 							const _revoked = recoverIsRevoked({
-								held: _batchSubs instanceof Set && _batchSubs.has(_t) && heldLandingWouldAck(batchUd, _t, batchTokens[i]) && (!subscribeAuth.enabled || (_hasUserHook && !subscribeAuth.strict) || heldSubscribeIsAuthorized(batchUd, _t, batchTokens[i])),
+								held: _batchHeld && heldLandingWouldAck(batchUd, _t, batchTokens[i]) && (!subscribeAuth.enabled || (_hasUserHook && !subscribeAuth.strict) || heldSubscribeIsAuthorized(batchUd, _t, batchTokens[i])),
 								// Read FRESH, not from the pre-await `_wireAuthz` snapshot.
 								// `subscribeAuth.enabled` is runtime-mutable via
 								// platform.authorizeWireSubscribe() and latches false->true, so a
@@ -3085,6 +3089,18 @@ if (WS_ENABLED) {
 								?? (_revoked ? 'FORBIDDEN' : null)
 								?? (batchDenials !== null ? (batchDenials[_t] ?? null) : (perTopicDenials !== null ? perTopicDenials[i] : null));
 							if (_denial !== null) continue;
+							const _alreadyPlanned = !_batchHeld && _plannedNew !== null && _plannedNew.has(_t);
+							if (!_alreadyPlanned) {
+								if (exceedsSubscriptionCap({ held: _batchHeld, size: _batchSubs.size, max: MAX_SUBSCRIPTIONS_PER_CONNECTION, adding: _plannedNew !== null ? _plannedNew.size : 0 })) {
+									if (_capDenied === null) _capDenied = Object.create(null);
+									_capDenied[_t] = 'RATE_LIMITED';
+									continue;
+								}
+								if (!_batchHeld) {
+									if (_plannedNew === null) _plannedNew = new Set();
+									_plannedNew.add(_t);
+								}
+							}
 							const _rec = _explicitRecover !== null ? _explicitRecover[_t] : _kept.get(_t);
 							if (wantsRecover({ hasResumeHook: wsModule.resume, recover: _rec })) {
 								if (_recoverSeqs === null) _recoverSeqs = {};
@@ -3124,7 +3140,8 @@ if (WS_ENABLED) {
 								?? (deniesWireSubscribeLanding({ armed: subscribeAuth.enabled, hasUserHook: _hasUserHook && !subscribeAuth.strict, held: held && heldSubscribeIsAuthorized(batchUd, topic, batchTokens[i]), topic }) ? 'FORBIDDEN' : null)
 								?? (batchDenials !== null
 									? (batchDenials[topic] ?? null)
-									: (perTopicDenials !== null ? perTopicDenials[i] : null));
+									: (perTopicDenials !== null ? perTopicDenials[i] : null))
+								?? (_recoverSeqs !== null && _capDenied !== null ? (_capDenied[topic] ?? null) : null);
 							if (denial !== null) {
 								// The hook denied, but it may have installed tracked membership
 								// (a plugin join) before deciding, and a revocation may have tombstoned
@@ -3314,34 +3331,36 @@ if (WS_ENABLED) {
 							epochs: lastSeenEpochs,
 							allowNonAscii: ALLOW_NON_ASCII_TOPICS,
 							allowSystem: ALLOW_SYSTEM_TOPIC_SUBSCRIBE,
-							authorizationInForce: subscribeAuth.enabled || typeof wsModule.subscribe === 'function' || typeof wsModule.subscribeBatch === 'function'
+							authorizationInForce: subscribeAuth.enabled || Boolean(wsModule.subscribe) || Boolean(wsModule.subscribeBatch)
 						});
 						for (let i = 0; i < authorized.refused.length; i++) {
 							if (sendControl(ws, replayDeniedFrame(authorized.refused[i][0], authorized.refused[i][1])) === CONTROL_GONE) return;
 						}
-						try {
-							// Await the hook so per-topic replay flushes
-							// __replay frames before the `resumed` ack
-							// tells the client to switch to live mode -
-							// otherwise live publishes can arrive ahead of
-							// gap-fill frames and produce out-of-order
-							// events.
-							await wsModule.resume(ws, {
-								sessionId: msg.sessionId,
-								lastSeenSeqs: authorized.seqs,
-								lastSeenEpochs: authorized.epochs,
-								platform: resumePlatform
-							});
-						} catch (err) {
-							emitOperationalEvent({
-								source: 'svelte-adapter-uws',
-								component: 'runtime.resume',
-								event: 'resume.hook-failed',
-								severity: 'error',
-								dataClass: 'pseudonymous',
-								message: 'The resume hook threw; the client falls back to a fresh subscribe.',
-								attributes: { error: diagnosticError(err) }
-							});
+						if (Object.keys(authorized.seqs).length > 0) {
+							try {
+								// Await the hook so per-topic replay flushes
+								// __replay frames before the `resumed` ack
+								// tells the client to switch to live mode -
+								// otherwise live publishes can arrive ahead of
+								// gap-fill frames and produce out-of-order
+								// events.
+								await wsModule.resume(ws, {
+									sessionId: msg.sessionId,
+									lastSeenSeqs: authorized.seqs,
+									lastSeenEpochs: authorized.epochs,
+									platform: resumePlatform
+								});
+							} catch (err) {
+								emitOperationalEvent({
+									source: 'svelte-adapter-uws',
+									component: 'runtime.resume',
+									event: 'resume.hook-failed',
+									severity: 'error',
+									dataClass: 'pseudonymous',
+									message: 'The resume hook threw; the client falls back to a fresh subscribe.',
+									attributes: { error: diagnosticError(err) }
+								});
+							}
 						}
 					}
 					// No recovery barrier here: this frame installs no live membership (it

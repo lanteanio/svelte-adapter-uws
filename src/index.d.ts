@@ -2227,24 +2227,30 @@ export interface ResumeContext {
 	 */
 	sessionId: string;
 	/**
-	 * Highest seq the client saw per topic before disconnecting. Topics
-	 * the client never received a message for are absent. Pass each
+	 * Highest seq the client saw per topic before disconnecting. Topics the
+	 * client never received a message for are absent. Pass each
 	 * `(topic, sinceSeq)` to your replay buffer.
 	 *
-	 * The topics are named by the client. On a resubscribe carrying
-	 * `recover`, each has passed that subscribe's authorization; that includes
-	 * a subscribe recovering a topic a whole-session frame deferred to it. On
-	 * the whole-session `resume` frame, which subscribes nothing, each is a
-	 * topic the connection already holds or, with no authorization in force
-	 * (no `subscribe` / `subscribeBatch` export and `authorizeWireSubscribe`
-	 * off), any well-formed topic other than a plugin channel such as
-	 * `__group:*` it does not hold. Under an authorization the other topics
-	 * are kept: the next subscribe frame naming one takes it, and recovers it
-	 * only when that frame carries a `ref` and no `recover` field and is
-	 * allowed (a `RATE_LIMITED` or `BATCH_OVERFLOW` refusal leaves it kept for
-	 * the retry); your subscribe hook is not run for the frame. A refused topic is absent here and the client was told
+	 * The topics are named by the client. On a resubscribe carrying an
+	 * explicit `recover`, each topic has passed that subscribe's authorization
+	 * and carries a non-negative integer offset. On the whole-session `resume`
+	 * frame, which subscribes nothing, every served value and every deferred
+	 * offset kept for a later subscribe is validated as a non-negative safe
+	 * integer (entries with strings, floats, negative numbers, objects,
+	 * `null`, or unsafe integers are filtered out before the hook runs); each
+	 * served key is a topic the connection already holds or, with no
+	 * authorization in force (no truthy `subscribe` / `subscribeBatch` export
+	 * and `authorizeWireSubscribe` off), any well-formed topic other than a
+	 * plugin channel such as `__group:*` it does not hold. Under an
+	 * authorization the other topics are kept: the next subscribe frame naming
+	 * one takes it, and recovers it only when that frame carries a `ref` and
+	 * no `recover` field and is allowed (a `RATE_LIMITED` or `BATCH_OVERFLOW`
+	 * refusal leaves it kept for the retry); your subscribe hook is not run
+	 * for the frame. A refused topic is absent here and the client was told
 	 * (`__replay:{topic}` `denied` on the whole-session frame,
-	 * `subscribe-denied` on a resubscribe).
+	 * `subscribe-denied` on a resubscribe). If no topics remain in
+	 * `lastSeenSeqs` on a whole-session `resume` frame, the `resume` hook is
+	 * not called and the server still answers with `resumed`.
 	 */
 	lastSeenSeqs: Record<string, number>;
 	/**
@@ -2658,12 +2664,15 @@ export interface WebSocketHandler<UserData = unknown> {
 	 * connect). Wire it up only when your app needs in-flight events that
 	 * landed during a brief network blip.
 	 *
-	 * The `lastSeenSeqs` object keys are topic names, values are the
-	 * highest `seq` the client received before disconnect. Topics the
-	 * client never received a message for are absent. The client names
-	 * these topics, and the server has already decided which of them this
-	 * connection may read before calling this hook (see
-	 * `ResumeContext.lastSeenSeqs`).
+	 * The `lastSeenSeqs` object keys are topic names, values are the highest
+	 * `seq` the client received before disconnect. On a whole-session `resume`
+	 * frame, only non-negative safe integers are served or kept (other values
+	 * are filtered out, and the hook is skipped when no topics remain, while
+	 * still emitting `resumed`); on an explicit per-subscribe `recover`,
+	 * offsets are validated as non-negative integers. Topics the client never
+	 * received a message for are absent. The client names these topics, and
+	 * the server has already decided which of them this connection may read
+	 * before calling this hook (see `ResumeContext.lastSeenSeqs`).
 	 *
 	 * The hook may be async. On a resubscribe carrying `recover`, while it runs
 	 * the server buffers any live frame published to a recovering topic and

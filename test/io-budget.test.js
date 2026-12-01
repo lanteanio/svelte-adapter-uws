@@ -1290,7 +1290,10 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// removal-listener callbacks, and observeSubscriptionRemovals /
 	// isSubscriptionSettled expose the per-socket observer without touching frame
 	// bytes or adding any copy primitive.
-	ingress: '8fd4fdafd7ad01a7a1959dc9543b19d1e0b16a1b6fbce6b2369ebea9b3c05d93',
+	// Re-pinned for utils/subscribe-policy.js: exceedsSubscriptionCap gains an
+	// optional adding count with finite non-negative validation for mid-batch
+	// cap checks. Scalar arithmetic only; no frame byte is read or copied.
+	ingress: '6a67f7efa2d4e652fb2d7c4425bcae24b75cdaaaa707dd08a15ac1e61631ae28',
 	// Re-pinned for the publishWireBatch stamping-loop change: the
 	// drift is three scalar locals (a running highest seq and message/byte
 	// accumulators) plus the move of `maxSeenSeq.set`, `stats.m/b` and
@@ -2514,7 +2517,10 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// removal-listener callbacks, and observeSubscriptionRemovals /
 	// isSubscriptionSettled expose the per-socket observer without touching frame
 	// bytes or adding any copy primitive.
-	platform: '523399350ea37378abe25379872fe670cbd039e1931c4acf6472afd7932983e3',
+	// Re-pinned for utils/subscribe-policy.js: exceedsSubscriptionCap gains an
+	// optional adding count with finite non-negative validation for mid-batch
+	// cap checks. Scalar arithmetic only; no frame byte is read or copied.
+	platform: '9b1c462dc9cd8cf4e879c25763345f39f7977b17d1e9a8a575339fff094f2c0a',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,
@@ -3012,7 +3018,10 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// removal-listener callbacks, and observeSubscriptionRemovals /
 	// isSubscriptionSettled expose the per-socket observer without touching frame
 	// bytes or adding any copy primitive.
-	'wire-fanout': '19ff53a9d4f217c3e99cd95e3b87f056e63f58f05d94d8789042cdfddeb2de0b',
+	// Re-pinned for utils/subscribe-policy.js: exceedsSubscriptionCap gains an
+	// optional adding count with finite non-negative validation for mid-batch
+	// cap checks. Scalar arithmetic only; no frame byte is read or copied.
+	'wire-fanout': '4e5844aff5ae6a444348b22b56bd371d212b2fc36e9b17a4a3375cb9d9b51c00',
 	// Re-pinned for the replenish backlog report, whose drift is this graph's
 	// own root module: requestNFrame's optional `queued` serialization arm (a
 	// client-to-server control-frame builder, called on no server frame path)
@@ -3112,7 +3121,10 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// removal-listener callbacks, and observeSubscriptionRemovals /
 	// isSubscriptionSettled expose the per-socket observer without touching frame
 	// bytes or adding any copy primitive.
-	'delivery-authorization': 'a18449772b0a59b881dddf01163ec2971817c7b9d9eb8c2ac03caffc63d37b8a',
+	// Re-pinned for utils/subscribe-policy.js: exceedsSubscriptionCap gains an
+	// optional adding count with finite non-negative validation for mid-batch
+	// cap checks. Scalar arithmetic only; no frame byte is read or copied.
+	'delivery-authorization': 'ad2503c04d67a88e9de1f677657e1fc0dfd977aee8011a9ae35c07a6e4bacccf',
 });
 /**
  * Insert a mutation at its marker. A marker that no longer occurs in the source

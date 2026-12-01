@@ -5268,10 +5268,13 @@ export default function uws(options = {}) {
 								// that passed the auth gate in one resume-hook call, before the subscribe loop.
 								let _recoverSeqs = null;
 								let _recoverEpochs = null;
+								let _capDenied = null;
 								let _batchCap = null;
 								const _explicitRecover = msg.recover && typeof msg.recover === 'object' ? msg.recover : null;
 								const _kept = _explicitRecover === null && msg.recover === undefined && ref !== null ? _keptAll : null;
 								if (_explicitRecover !== null || _kept !== null) {
+									/** @type {Set<string> | null} */
+									let _plannedNew = null;
 									for (let i = 0; i < valid.length; i++) {
 										const _t = valid[i];
 										// Between the hook awaits and the landing, and it serves
@@ -5291,6 +5294,18 @@ export default function uws(options = {}) {
 											?? (recoverIsRevoked({ held: _heldV && (!SUBSCRIBE_AUTHZ_V || (_hasUserHookV && !SUBSCRIBE_AUTHZ_STRICT_V) || heldSubscribeIsAuthorized(batchUdV, _t, batchTokensV?.[i])) && (batchTokensV === null || heldLandingWouldAck(batchUdV, _t, batchTokensV[i])), wireAuthz: SUBSCRIBE_AUTHZ_V && (SUBSCRIBE_AUTHZ_STRICT_V || !_hasUserHookV), cancelled: batchTokensV === null || isPendingSubscribeCancelled(batchUdV, _t, batchTokensV[i]), topic: _t }) ? 'FORBIDDEN' : null)
 											?? (batchDenials !== null ? (batchDenials[_t] ?? null) : (perTopicDenials !== null ? perTopicDenials[i] : null));
 										if (_denial !== null) continue;
+										const _alreadyPlanned = !_heldV && _plannedNew !== null && _plannedNew.has(_t);
+										if (!_alreadyPlanned) {
+											if (exceedsSubscriptionCap({ held: _heldV, size: udSubs.size, max: MAX_SUBSCRIPTIONS_PER_CONNECTION, adding: _plannedNew !== null ? _plannedNew.size : 0 })) {
+												if (_capDenied === null) _capDenied = Object.create(null);
+												_capDenied[_t] = 'RATE_LIMITED';
+												continue;
+											}
+											if (!_heldV) {
+												if (_plannedNew === null) _plannedNew = new Set();
+												_plannedNew.add(_t);
+											}
+										}
 										const _rec = _explicitRecover !== null ? _explicitRecover[_t] : _kept.get(_t);
 										if (wantsRecover({ hasResumeHook: userHandlers.resume, recover: _rec })) {
 											if (_recoverSeqs === null) _recoverSeqs = {};
@@ -5341,7 +5356,8 @@ export default function uws(options = {}) {
 											?? (deniesWireSubscribeLanding({ armed: SUBSCRIBE_AUTHZ_V, hasUserHook: _hasUserHookV && !SUBSCRIBE_AUTHZ_STRICT_V, held: held && heldSubscribeIsAuthorized(batchUdV, topic, batchTokensV?.[i]), topic }) ? 'FORBIDDEN' : null)
 											?? (batchDenials !== null
 												? (batchDenials[topic] ?? null)
-												: (perTopicDenials !== null ? perTopicDenials[i] : null));
+												: (perTopicDenials !== null ? perTopicDenials[i] : null))
+											?? (_recoverSeqs !== null && _capDenied !== null ? (_capDenied[topic] ?? null) : null);
 										if (denial !== null) {
 											// The hook denied, but it may have installed tracked membership
 											// (a plugin join) before deciding, and a revocation may have tombstoned
@@ -5440,26 +5456,28 @@ export default function uws(options = {}) {
 										epochs: lastSeenEpochs,
 										allowNonAscii: ALLOW_NON_ASCII_TOPICS_V,
 										allowSystem: ALLOW_SYSTEM_TOPIC_SUBSCRIBE_V,
-										authorizationInForce: SUBSCRIBE_AUTHZ_V || typeof userHandlers.subscribe === 'function' || typeof userHandlers.subscribeBatch === 'function'
+										authorizationInForce: SUBSCRIBE_AUTHZ_V || Boolean(userHandlers.subscribe) || Boolean(userHandlers.subscribeBatch)
 									});
 									for (let i = 0; i < authorizedV.refused.length; i++) {
 										sendControlV(ws, replayDeniedFrame(authorizedV.refused[i][0], authorizedV.refused[i][1]));
 										// Cut for blowing its control budget: nobody is left to answer.
 										if (ws.readyState !== 1) return;
 									}
-									try {
-										// Mirror production: await the user hook so
-										// per-topic replay completes before the
-										// `resumed` ack tells the client to switch
-										// to live mode.
-										await userHandlers.resume(wrapped, {
-											sessionId: msg.sessionId,
-											lastSeenSeqs: authorizedV.seqs,
-											lastSeenEpochs: authorizedV.epochs,
-											platform: resumePlatformV
-										});
-									} catch (err) {
-										console.error('[adapter-uws] resume hook threw:', err);
+									if (Object.keys(authorizedV.seqs).length > 0) {
+										try {
+											// Mirror production: await the user hook so
+											// per-topic replay completes before the
+											// `resumed` ack tells the client to switch
+											// to live mode.
+											await userHandlers.resume(wrapped, {
+												sessionId: msg.sessionId,
+												lastSeenSeqs: authorizedV.seqs,
+												lastSeenEpochs: authorizedV.epochs,
+												platform: resumePlatformV
+											});
+										} catch (err) {
+											console.error('[adapter-uws] resume hook threw:', err);
+										}
 									}
 								}
 								sendControlV(ws, '{"type":"resumed"}');

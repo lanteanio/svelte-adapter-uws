@@ -234,9 +234,10 @@ export function recoverIsRevoked({ held, wireAuthz, cancelled, topic }) {
  * @param {boolean} input.held
  * @param {number} input.size - current subscription count
  * @param {number} input.max
+ * @param {number} [input.adding] - additional unheld topics already planned by the same batch
  * @returns {boolean}
  */
-export function exceedsSubscriptionCap({ held, size, max }) {
+export function exceedsSubscriptionCap({ held, size, max, adding = 0 }) {
 	if (held) return false;
 	// A missing or non-numeric cap REFUSES. Every comparison against `undefined`
 	// is false, so the bare `size >= max` this replaces answered "not at the
@@ -244,7 +245,10 @@ export function exceedsSubscriptionCap({ held, size, max }) {
 	// per-connection subscription limit rather than failing. Refusing is loud
 	// and survivable; admitting without a bound is neither.
 	if (typeof max !== 'number' || Number.isNaN(max)) return true;
-	return size >= max;
+	if (typeof size !== 'number' || Number.isNaN(size)) return true;
+	if (typeof adding !== 'number' || !Number.isFinite(adding) || adding < 0) return true;
+	if (adding === 0) return size >= max;
+	return size + adding >= max;
 }
 
 /**
