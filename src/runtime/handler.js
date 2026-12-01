@@ -65,7 +65,7 @@ import { hasMultipleWorkers } from './handler/cluster-sequence-policy.js';
 import { snapshotUpgradeHeaders, warnSetCookieOnUpgradeOnce } from './utils/upgrade-headers.js';
 import { collectRequestHeaders, declareSingleValuedProxyHeaders, framingRefusal, isFramingHeader } from './utils/request-headers.js';
 import { createSlidingWindowLimiter } from './utils/rate-limiter.js';
-import { createMessageAdmission, messageOverloadedFrame, runAdmittedMessageHook, runAdmittedMessageWork } from './utils/message-admission.js';
+import { containMessageWorkFailure, createMessageAdmission, messageOverloadedFrame, runAdmittedMessageHook, runAdmittedMessageWork } from './utils/message-admission.js';
 import { createConnectionPermitCarrier } from './utils/connection-permit.js';
 import { installAttribution, createAttributionFailureReporter } from './utils/attribution.js';
 import { configureEgress } from './handler/egress-budget.js';
@@ -2495,940 +2495,944 @@ if (WS_ENABLED) {
 		},
 
 		message: async (ws, message, isBinary) => {
-			// A message on a connection with no platform slot means open never ran or
-			// the slot was clobbered - unrecoverable. One truthiness check (the property
-			// read happens regardless), so the hot path is unchanged.
-			fatal(ws.getUserData()[WS_PLATFORM], 'ws.platform-missing-in-message', null);
-			bumpIn(ws, message);
-			// Binary ingress (client->server 0x03): a connection that advertised
-			// `wire.ingress:1` sends id-addressed binary frames the demux decodes
-			// and routes here, ahead of the JSON control block and the app hook.
-			// Only an actual 0x03 frame pays the capability lookup; every other
-			// binary frame (realtime's outbound-only 0x01/0x02 and the 0x00 binary
-			// RPC) reads one leading byte and falls through unchanged.
-			if (isBinary && new Uint8Array(message)[0] === 0x03 /* WIRE_BINARY_TAG, ingress direction */) {
-				const iud = ws.getUserData();
-				const icaps = iud[WS_CAPS];
-				if (icaps !== undefined && icaps.has(WIRE_INGRESS_CAP)) {
-					await runAdmittedMessageWork(messageAdmission, ws, { data: message, platform: iud[WS_PLATFORM] }, runIngressApplicationWork, rejectApplicationMessage);
+			try {
+				// A message on a connection with no platform slot means open never ran or
+				// the slot was clobbered - unrecoverable. One truthiness check (the property
+				// read happens regardless), so the hot path is unchanged.
+				fatal(ws.getUserData()[WS_PLATFORM], 'ws.platform-missing-in-message', null);
+				bumpIn(ws, message);
+				// Binary ingress (client->server 0x03): a connection that advertised
+				// `wire.ingress:1` sends id-addressed binary frames the demux decodes
+				// and routes here, ahead of the JSON control block and the app hook.
+				// Only an actual 0x03 frame pays the capability lookup; every other
+				// binary frame (realtime's outbound-only 0x01/0x02 and the 0x00 binary
+				// RPC) reads one leading byte and falls through unchanged.
+				if (isBinary && new Uint8Array(message)[0] === 0x03 /* WIRE_BINARY_TAG, ingress direction */) {
+					const iud = ws.getUserData();
+					const icaps = iud[WS_CAPS];
+					if (icaps !== undefined && icaps.has(WIRE_INGRESS_CAP)) {
+						await runAdmittedMessageWork(messageAdmission, ws, { data: message, platform: iud[WS_PLATFORM] }, runIngressApplicationWork, rejectApplicationMessage);
+						return;
+					}
+				}
+				// Oversized control-shaped frame: a text frame beginning {"type"
+				// (byte[3]='y') at or above the 8192-byte control ceiling never
+				// reaches the control demux below, so it would otherwise fall
+				// through to the app hook with msg undefined - a control frame
+				// lost with no signal. Reject it explicitly (without parsing the
+				// oversized payload) so the client learns its frame overflowed.
+				// Data envelopes ({"topic", byte[3]='o') and other large text
+				// frames are not control-shaped and fall through unchanged.
+				if (!isBinary && message.byteLength >= 8192 &&
+					(new Uint8Array(message))[3] === 0x79 /* 'y' in {"type" */) {
+					// Charged and counted like every other control-demux send
+					// (welcome, lease-ok, resumed, ingress-ok, subscribe-denied). An
+					// error frame is outbound traffic like any other: a close hook's
+					// byte accounting must not silently drop it, and a client that
+					// provokes refusals is spending the same channel as one that
+					// provokes acks.
+					sendControl(ws, controlFrameTooLargeFrame(message.byteLength));
 					return;
 				}
-			}
-			// Oversized control-shaped frame: a text frame beginning {"type"
-			// (byte[3]='y') at or above the 8192-byte control ceiling never
-			// reaches the control demux below, so it would otherwise fall
-			// through to the app hook with msg undefined - a control frame
-			// lost with no signal. Reject it explicitly (without parsing the
-			// oversized payload) so the client learns its frame overflowed.
-			// Data envelopes ({"topic", byte[3]='o') and other large text
-			// frames are not control-shaped and fall through unchanged.
-			if (!isBinary && message.byteLength >= 8192 &&
-				(new Uint8Array(message))[3] === 0x79 /* 'y' in {"type" */) {
-				// Charged and counted like every other control-demux send
-				// (welcome, lease-ok, resumed, ingress-ok, subscribe-denied). An
-				// error frame is outbound traffic like any other: a close hook's
-				// byte accounting must not silently drop it, and a client that
-				// provokes refusals is spending the same channel as one that
-				// provokes acks.
-				sendControl(ws, controlFrameTooLargeFrame(message.byteLength));
-				return;
-			}
-			// Built-in: handle subscribe/unsubscribe from the client store.
-			// Control messages are JSON text: {"type":"subscribe","topic":"..."}
-			// Byte-prefix check: {"type" has byte[3]='y' (0x79), while user
-			// envelopes {"topic" have byte[3]='o' (0x6F). Only JSON.parse when
-			// the prefix matches - skips parsing for 99%+ of messages.
-			// The 8192-byte ceiling is generous enough for subscribe-batch with
-			// many topics (N * 256-char names) while keeping the JSON.parse
-			// guard against truly large user messages.
-			// `msg` is hoisted to outer scope so it can be forwarded to the user
-			// handler in the fall-through delegation below. When the prefix
-			// matched and JSON.parse produced an object that did NOT match any
-			// known control type, the parsed value reaches plugin-layer
-			// dispatchers (e.g. svelte-realtime's `onJsonMessage`) directly, so
-			// they don't re-run TextDecoder + JSON.parse on every frame.
-			/** @type {any} */
-			let msg;
-			if (!isBinary && message.byteLength < 8192 &&
-				(new Uint8Array(message))[3] === 0x79 /* 'y' in {"type" */) {
+				// Built-in: handle subscribe/unsubscribe from the client store.
+				// Control messages are JSON text: {"type":"subscribe","topic":"..."}
+				// Byte-prefix check: {"type" has byte[3]='y' (0x79), while user
+				// envelopes {"topic" have byte[3]='o' (0x6F). Only JSON.parse when
+				// the prefix matches - skips parsing for 99%+ of messages.
+				// The 8192-byte ceiling is generous enough for subscribe-batch with
+				// many topics (N * 256-char names) while keeping the JSON.parse
+				// guard against truly large user messages.
+				// `msg` is hoisted to outer scope so it can be forwarded to the user
+				// handler in the fall-through delegation below. When the prefix
+				// matched and JSON.parse produced an object that did NOT match any
+				// known control type, the parsed value reaches plugin-layer
+				// dispatchers (e.g. svelte-realtime's `onJsonMessage`) directly, so
+				// they don't re-run TextDecoder + JSON.parse on every frame.
 				/** @type {any} */
-				let parsed;
-				try {
-					parsed = JSON.parse(textDecoder.decode(message));
-				} catch {
-					parsed = undefined;
-				}
-				if (!carriesPreParsedEnvelope(parsed)) {
-					// Not the declared envelope (the parse failed, or produced
-					// null, a primitive or an array). Forward raw bytes only.
-					// The shape question is the shared policy's, not this
-					// surface's, because all three surfaces have to answer it
-					// the same way and this one used to answer it differently.
-					await runAdmittedMessageHook(messageAdmission, wsModule.message, ws, { data: message, isBinary, msg, platform: ws.getUserData()[WS_PLATFORM] }, rejectApplicationMessage);
-					return;
-				}
-				msg = parsed;
-				if (msg.type === 'subscribe' && typeof msg.topic === 'string') {
-					const ref = hasRef(msg.ref) ? msg.ref : null;
-					// A recovery a whole-session resume frame deferred to this topic is taken
-					// by this frame, so a refused subscribe leaves nothing behind, except that a
-					// refusal asking for a retry hands it back below (returnDeferredRecover). It
-					// rides as the `recover` the frame did not carry only when the frame has a
-					// ref to hear the answer and no `recover` field.
-					const _kept = takeDeferredRecover(ws.getUserData(), msg.topic);
-					const _recover = msg.recover !== undefined ? msg.recover : (ref !== null ? _kept : undefined);
-					// History asked for with no way to answer: EVERY gate and
-					// denial on this path - the topic checks included - is silent
-					// without a ref, so a recover subscribe that carries none
-					// would install nothing and say nothing whatever refused it,
-					// and the client replays its offset into a silent gap.
-					// Refused first, before anything can swallow it, with the
-					// uncorrelatable-error shape.
-					if (deniesRefLessRecover({ hasResumeHook: wsModule.resume, recover: msg.recover, ref })) {
-						sendControl(ws, recoverRequiresRefFrame(msg.topic));
+				let msg;
+				if (!isBinary && message.byteLength < 8192 &&
+					(new Uint8Array(message))[3] === 0x79 /* 'y' in {"type" */) {
+					/** @type {any} */
+					let parsed;
+					try {
+						parsed = JSON.parse(textDecoder.decode(message));
+					} catch {
+						parsed = undefined;
+					}
+					if (!carriesPreParsedEnvelope(parsed)) {
+						// Not the declared envelope (the parse failed, or produced
+						// null, a primitive or an array). Forward raw bytes only.
+						// The shape question is the shared policy's, not this
+						// surface's, because all three surfaces have to answer it
+						// the same way and this one used to answer it differently.
+						await runAdmittedMessageHook(messageAdmission, wsModule.message, ws, { data: message, isBinary, msg, platform: ws.getUserData()[WS_PLATFORM] }, rejectApplicationMessage);
 						return;
 					}
-					if (!isValidWireTopic(msg.topic, ALLOW_NON_ASCII_TOPICS)) {
-						sendSubscribeDenied(ws, msg.topic, ref, 'INVALID_TOPIC');
-						return;
-					}
-					if (deniesWireSystemTopicSubscribe({ allowSystem: ALLOW_SYSTEM_TOPIC_SUBSCRIBE, topic: msg.topic })) {
-						sendSubscribeDenied(ws, msg.topic, ref, 'INVALID_TOPIC');
-						return;
-					}
-					const subs = ws.getUserData()[WS_SUBSCRIPTIONS];
-					// The subscription slot is assigned a Set once at open and never
-					// reassigned; a non-Set here is unrecoverable heap/dispatch corruption.
-					// One instanceof guard, identical in cost to the assert it replaces.
-					fatal(subs instanceof Set, 'subs.shape', null);
-					const isNew = !subs.has(msg.topic);
-					if (exceedsSubscriptionCap({ held: !isNew, size: subs.size, max: MAX_SUBSCRIPTIONS_PER_CONNECTION })) {
-						returnDeferredRecover(msg.topic, _kept, 'RATE_LIMITED');
-						sendSubscribeDenied(ws, msg.topic, ref, 'RATE_LIMITED');
-						return;
-					}
-					// Wire-subscribe authorization: a client may (re)subscribe only to a
-					// topic the server already authorized for this connection (already in
-					// `subs` via a prior `platform.subscribe`). A topic the server never
-					// granted is hard-denied here UNLESS the app ships its own subscribe
-					// hook, which then decides via `runUserSubscribeGate` below. `isNew`
-					// is exactly "not already server-authorized on this connection".
-					if (deniesWireSubscribePreHook({ armed: subscribeAuth.enabled, hasUserHook: hasUserSubscribeHook() && !subscribeAuth.strict, held: !isNew && !membershipUnconfirmed(ws.getUserData(), msg.topic), topic: msg.topic })) {
-						sendSubscribeDenied(ws, msg.topic, ref, 'FORBIDDEN');
-						return;
-					}
-					const pendingUd = ws.getUserData();
-					// In-flight authorization is bounded BEFORE it begins: every
-					// pending attempt is a live hook invocation (typically a DB or
-					// session-store query), and the landed cap above cannot see
-					// attempts that never land - repeated frames stack that work
-					// whether their topics are distinct or not. Checked after the
-					// cheap denials so a capped connection still gets its
-					// INVALID_TOPIC / FORBIDDEN answers for frames that cost no
-					// hook work.
-					if (exceedsPendingSubscribeCap({ pending: pendingSubscribeTotal(pendingUd), max: MAX_PENDING_SUBSCRIBES_PER_CONNECTION })) {
-						returnDeferredRecover(msg.topic, _kept, 'RATE_LIMITED');
-						sendSubscribeDenied(ws, msg.topic, ref, 'RATE_LIMITED');
-						return;
-					}
-					// Track the in-flight subscribe: a revocation
-					// (platform.unsubscribe) landing during the hook await
-					// cannot remove a subscription that does not exist yet,
-					// so it tombstones this topic in the connection's
-					// pending-subscribe set; the landing below checks the
-					// tombstone and discards the grant (revocation TOCTOU).
-					const pendingToken = beginPendingSubscribe(pendingUd, msg.topic, subs.has(msg.topic));
-					const denial = await runUserSubscribeGate(ws, msg.topic);
-					if (denial !== null) {
-						// The hook denied, but it may have installed tracked membership
-						// (a plugin join) before deciding, and a revocation may have
-						// tombstoned this attempt mid-await. Settling blindly here left
-						// that membership standing: the held branch below defers to a
-						// sibling attempt still in flight, so when that sibling's hook
-						// denies too, every attempt leaves through this exit and nothing
-						// remains to judge the membership.
-						if (settleDeniedSubscribe(pendingUd, msg.topic, pendingToken, subs.has(msg.topic)) === 'deny-unwind') {
-							unwindRevokedMembership(ws, msg.topic);
-							runUnsubscribeHook(wsModule.unsubscribe, ws, msg.topic, { platform: pendingUd[WS_PLATFORM] });
-						}
-						returnDeferredRecover(msg.topic, _kept, denial);
-						sendSubscribeDenied(ws, msg.topic, ref, denial);
-						return;
-					}
-					// Post-await re-check: a concurrent subscribe (single or batch)
-					// may have raced through and already added the topic while
-					// the user hook awaited. Idempotent ack and skip the
-					// logical accounting add to avoid double-counting.
-					// NOT when a gap-fill was requested. Live membership arriving during
-					// the await - a re-grant, a concurrent subscribe - carries no
-					// HISTORY, so acking here left a client that asked to recover from
-					// an offset subscribed and believing itself caught up, with the tail
-					// between its last-seen seq and now silently missing. Fall through to
-					// the recover lane instead; it acks through its own
-					// already-subscribed branch once the gap is filled.
-					const _wantsRecover = wantsRecover({ hasResumeHook: wsModule.resume, recover: _recover });
-					if (subs.has(msg.topic) && deniesWireSubscribeLanding({ armed: subscribeAuth.enabled, hasUserHook: hasUserSubscribeHook() && !subscribeAuth.strict, held: subs.has(msg.topic) && heldSubscribeIsAuthorized(pendingUd, msg.topic, pendingToken), topic: msg.topic })) {
-						if (settleDeniedSubscribe(pendingUd, msg.topic, pendingToken, subs.has(msg.topic)) === 'deny-unwind') {
-							unwindRevokedMembership(ws, msg.topic);
-							runUnsubscribeHook(wsModule.unsubscribe, ws, msg.topic, { platform: pendingUd[WS_PLATFORM] });
-						}
-						sendSubscribeDenied(ws, msg.topic, ref, 'FORBIDDEN');
-						return;
-					}
-					if (subs.has(msg.topic) && !_wantsRecover) {
-						// Held is not enough: the membership may have been installed
-						// mid-await by THIS attempt's own hook after a revocation
-						// tombstoned it. settleHeldSubscribe reads the provenance -
-						// ack a surviving attempt or a fresh post-revoke grant, deny
-						// a revoked one, unwinding hook-installed membership when no
-						// live authority backs it.
-						const heldVerdict = settleHeldSubscribe(pendingUd, msg.topic, pendingToken);
-						if (heldVerdict === 'ack') {
-							sendSubscribed(ws, msg.topic, ref);
+					msg = parsed;
+					if (msg.type === 'subscribe' && typeof msg.topic === 'string') {
+						const ref = hasRef(msg.ref) ? msg.ref : null;
+						// A recovery a whole-session resume frame deferred to this topic is taken
+						// by this frame, so a refused subscribe leaves nothing behind, except that a
+						// refusal asking for a retry hands it back below (returnDeferredRecover). It
+						// rides as the `recover` the frame did not carry only when the frame has a
+						// ref to hear the answer and no `recover` field.
+						const _kept = takeDeferredRecover(ws.getUserData(), msg.topic);
+						const _recover = msg.recover !== undefined ? msg.recover : (ref !== null ? _kept : undefined);
+						// History asked for with no way to answer: EVERY gate and
+						// denial on this path - the topic checks included - is silent
+						// without a ref, so a recover subscribe that carries none
+						// would install nothing and say nothing whatever refused it,
+						// and the client replays its offset into a silent gap.
+						// Refused first, before anything can swallow it, with the
+						// uncorrelatable-error shape.
+						if (deniesRefLessRecover({ hasResumeHook: wsModule.resume, recover: msg.recover, ref })) {
+							sendControl(ws, recoverRequiresRefFrame(msg.topic));
 							return;
 						}
-						if (heldVerdict === 'deny-unwind') {
-							unwindRevokedMembership(ws, msg.topic);
-							runUnsubscribeHook(wsModule.unsubscribe, ws, msg.topic, { platform: pendingUd[WS_PLATFORM] });
+						if (!isValidWireTopic(msg.topic, ALLOW_NON_ASCII_TOPICS)) {
+							sendSubscribeDenied(ws, msg.topic, ref, 'INVALID_TOPIC');
+							return;
 						}
-						sendSubscribeDenied(ws, msg.topic, ref, 'FORBIDDEN');
-						return;
-					}
-					// Scoped to a topic the socket does NOT already hold. The recover
-					// fall-through above can now reach this line with the topic
-					// already a membership, and refusing that would answer
-					// RATE_LIMITED to a connection that is not growing at all.
-					if (exceedsSubscriptionCap({ held: subs.has(msg.topic), size: subs.size, max: MAX_SUBSCRIPTIONS_PER_CONNECTION })) {
-						settlePendingSubscribe(pendingUd, msg.topic, pendingToken);
-						returnDeferredRecover(msg.topic, _kept, 'RATE_LIMITED');
-						sendSubscribeDenied(ws, msg.topic, ref, 'RATE_LIMITED');
-						return;
-					}
-					// Resume-on-subscribe: when the client attached a recovery offset,
-					// gap-fill the missed tail (epoch-checked) through the same resume hook
-					// the `resume` frame uses, BEFORE subscribing to live - so the __replay
-					// frames precede the first live frame. No-ops when no replay backend is
-					// mounted (like `resume`).
-					// A recovery barrier spans the resume await: a live-frame buffer for
-					// this topic opens BEFORE the hook runs, every fan-out site holds
-					// frames in it during the await, and the held frames flush in order
-					// once live membership is installed - so a publish landing inside an
-					// async resume window (past the backend read, before ws.subscribe) is
-					// delivered rather than silently lost. A synchronous in-memory resume
-					// never yields, so the buffer stays empty and this is a no-op.
-					let _cap = null;
-					let _covered;
-					// A revocation can land while the authorization hook is parked, and
-					// this call serves the topic's REPLAY HISTORY. The tombstone below
-					// refuses the subscription, but it runs afterwards - by then the
-					// history has gone out. Checked here for the same reason the batch
-					// lane is. Under the grant model the current grant set is
-					// authoritative (a revoke followed by a re-grant is a topic the
-					// connection legitimately holds again); with the gate off the
-					// revocation epoch is the only signal there is.
-					// MEMBERSHIP FIRST - see the batch lane for why. The epoch is
-					// consulted only when the socket does not hold the topic, so a
-					// revoke followed by a re-grant inside one await window is served
-					// rather than acked-and-silently-dropped.
-					const _recoverRevoked = recoverIsRevoked({
-						held: subs instanceof Set && subs.has(msg.topic) && heldLandingWouldAck(pendingUd, msg.topic, pendingToken),
-						wireAuthz: subscribeAuth.enabled && (subscribeAuth.strict || !hasUserSubscribeHook()),
-						cancelled: isPendingSubscribeCancelled(pendingUd, msg.topic, pendingToken),
-						topic: msg.topic
-					});
-					if (_recoverRevoked && _wantsRecover) {
-						if (settleDeniedSubscribe(pendingUd, msg.topic, pendingToken, subs.has(msg.topic)) === 'deny-unwind') {
-							unwindRevokedMembership(ws, msg.topic);
-							runUnsubscribeHook(wsModule.unsubscribe, ws, msg.topic, { platform: pendingUd[WS_PLATFORM] });
+						if (deniesWireSystemTopicSubscribe({ allowSystem: ALLOW_SYSTEM_TOPIC_SUBSCRIBE, topic: msg.topic })) {
+							sendSubscribeDenied(ws, msg.topic, ref, 'INVALID_TOPIC');
+							return;
 						}
-						sendSubscribeDenied(ws, msg.topic, ref, 'FORBIDDEN');
-						return;
-					}
-					if (!_recoverRevoked && _wantsRecover) {
-						const _rEpochs = Number.isInteger(_recover.epoch) ? { [msg.topic]: _recover.epoch } : undefined;
-						_cap = beginResumeCapture([msg.topic], ws);
-						try {
-							_covered = await wsModule.resume(ws, { sessionId: ws.getUserData()[WS_SESSION_ID], lastSeenSeqs: { [msg.topic]: _recover.offset }, lastSeenEpochs: _rEpochs, platform: ws.getUserData()[WS_PLATFORM] });
-						} catch (err) { reportRecoverHookError(err); }
-						// Re-check after the await: a concurrent subscribe may have added
-						// it, so the client is already live and the buffered frames would
-						// be duplicates - discard them.
+						const subs = ws.getUserData()[WS_SUBSCRIPTIONS];
+						// The subscription slot is assigned a Set once at open and never
+						// reassigned; a non-Set here is unrecoverable heap/dispatch corruption.
+						// One instanceof guard, identical in cost to the assert it replaces.
+						fatal(subs instanceof Set, 'subs.shape', null);
+						const isNew = !subs.has(msg.topic);
+						if (exceedsSubscriptionCap({ held: !isNew, size: subs.size, max: MAX_SUBSCRIPTIONS_PER_CONNECTION })) {
+							returnDeferredRecover(msg.topic, _kept, 'RATE_LIMITED');
+							sendSubscribeDenied(ws, msg.topic, ref, 'RATE_LIMITED');
+							return;
+						}
+						// Wire-subscribe authorization: a client may (re)subscribe only to a
+						// topic the server already authorized for this connection (already in
+						// `subs` via a prior `platform.subscribe`). A topic the server never
+						// granted is hard-denied here UNLESS the app ships its own subscribe
+						// hook, which then decides via `runUserSubscribeGate` below. `isNew`
+						// is exactly "not already server-authorized on this connection".
+						if (deniesWireSubscribePreHook({ armed: subscribeAuth.enabled, hasUserHook: hasUserSubscribeHook() && !subscribeAuth.strict, held: !isNew && !membershipUnconfirmed(ws.getUserData(), msg.topic), topic: msg.topic })) {
+							sendSubscribeDenied(ws, msg.topic, ref, 'FORBIDDEN');
+							return;
+						}
+						const pendingUd = ws.getUserData();
+						// In-flight authorization is bounded BEFORE it begins: every
+						// pending attempt is a live hook invocation (typically a DB or
+						// session-store query), and the landed cap above cannot see
+						// attempts that never land - repeated frames stack that work
+						// whether their topics are distinct or not. Checked after the
+						// cheap denials so a capped connection still gets its
+						// INVALID_TOPIC / FORBIDDEN answers for frames that cost no
+						// hook work.
+						if (exceedsPendingSubscribeCap({ pending: pendingSubscribeTotal(pendingUd), max: MAX_PENDING_SUBSCRIBES_PER_CONNECTION })) {
+							returnDeferredRecover(msg.topic, _kept, 'RATE_LIMITED');
+							sendSubscribeDenied(ws, msg.topic, ref, 'RATE_LIMITED');
+							return;
+						}
+						// Track the in-flight subscribe: a revocation
+						// (platform.unsubscribe) landing during the hook await
+						// cannot remove a subscription that does not exist yet,
+						// so it tombstones this topic in the connection's
+						// pending-subscribe set; the landing below checks the
+						// tombstone and discards the grant (revocation TOCTOU).
+						const pendingToken = beginPendingSubscribe(pendingUd, msg.topic, subs.has(msg.topic));
+						const denial = await runUserSubscribeGate(ws, msg.topic);
+						if (denial !== null) {
+							// The hook denied, but it may have installed tracked membership
+							// (a plugin join) before deciding, and a revocation may have
+							// tombstoned this attempt mid-await. Settling blindly here left
+							// that membership standing: the held branch below defers to a
+							// sibling attempt still in flight, so when that sibling's hook
+							// denies too, every attempt leaves through this exit and nothing
+							// remains to judge the membership.
+							if (settleDeniedSubscribe(pendingUd, msg.topic, pendingToken, subs.has(msg.topic)) === 'deny-unwind') {
+								unwindRevokedMembership(ws, msg.topic);
+								runUnsubscribeHook(wsModule.unsubscribe, ws, msg.topic, { platform: pendingUd[WS_PLATFORM] });
+							}
+							returnDeferredRecover(msg.topic, _kept, denial);
+							sendSubscribeDenied(ws, msg.topic, ref, denial);
+							return;
+						}
+						// Post-await re-check: a concurrent subscribe (single or batch)
+						// may have raced through and already added the topic while
+						// the user hook awaited. Idempotent ack and skip the
+						// logical accounting add to avoid double-counting.
+						// NOT when a gap-fill was requested. Live membership arriving during
+						// the await - a re-grant, a concurrent subscribe - carries no
+						// HISTORY, so acking here left a client that asked to recover from
+						// an offset subscribed and believing itself caught up, with the tail
+						// between its last-seen seq and now silently missing. Fall through to
+						// the recover lane instead; it acks through its own
+						// already-subscribed branch once the gap is filled.
+						const _wantsRecover = wantsRecover({ hasResumeHook: wsModule.resume, recover: _recover });
 						if (subs.has(msg.topic) && deniesWireSubscribeLanding({ armed: subscribeAuth.enabled, hasUserHook: hasUserSubscribeHook() && !subscribeAuth.strict, held: subs.has(msg.topic) && heldSubscribeIsAuthorized(pendingUd, msg.topic, pendingToken), topic: msg.topic })) {
 							if (settleDeniedSubscribe(pendingUd, msg.topic, pendingToken, subs.has(msg.topic)) === 'deny-unwind') {
 								unwindRevokedMembership(ws, msg.topic);
 								runUnsubscribeHook(wsModule.unsubscribe, ws, msg.topic, { platform: pendingUd[WS_PLATFORM] });
 							}
-							discardResumeCapture(_cap);
 							sendSubscribeDenied(ws, msg.topic, ref, 'FORBIDDEN');
 							return;
 						}
-						if (subs.has(msg.topic)) {
-							const heldVerdictR = settleHeldSubscribe(pendingUd, msg.topic, pendingToken);
-							if (heldVerdictR === 'ack') { discardResumeCapture(_cap); sendSubscribed(ws, msg.topic, ref); return; }
-							// Revoked mid-await; the replay went out, but a grant
-							// installed by the revoked attempt's own hook must not stand.
-							if (heldVerdictR === 'deny-unwind') {
+						if (subs.has(msg.topic) && !_wantsRecover) {
+							// Held is not enough: the membership may have been installed
+							// mid-await by THIS attempt's own hook after a revocation
+							// tombstoned it. settleHeldSubscribe reads the provenance -
+							// ack a surviving attempt or a fresh post-revoke grant, deny
+							// a revoked one, unwinding hook-installed membership when no
+							// live authority backs it.
+							const heldVerdict = settleHeldSubscribe(pendingUd, msg.topic, pendingToken);
+							if (heldVerdict === 'ack') {
+								sendSubscribed(ws, msg.topic, ref);
+								return;
+							}
+							if (heldVerdict === 'deny-unwind') {
 								unwindRevokedMembership(ws, msg.topic);
 								runUnsubscribeHook(wsModule.unsubscribe, ws, msg.topic, { platform: pendingUd[WS_PLATFORM] });
 							}
-							discardResumeCapture(_cap);
 							sendSubscribeDenied(ws, msg.topic, ref, 'FORBIDDEN');
 							return;
 						}
-					}
-					// Revocation tombstone: a platform.unsubscribe that landed
-					// during the gate / resume awaits cancelled this pending
-					// subscribe - discard the grant instead of subscribing, and
-					// answer the client's ref'd frame with a denial (not the ack)
-					// so its awaited subscribe resolves truthfully.
-					// Gate re-check BEFORE the grant is marked: stamping this attempt as
-					// post-revocation authority and then refusing the install left a
-					// revoked sibling's landing reading that mark as current. The batch
-					// and dev lanes already check first; this makes the single lane agree.
-					if (deniesWireSubscribeLanding({ armed: subscribeAuth.enabled, hasUserHook: hasUserSubscribeHook() && !subscribeAuth.strict, held: subs.has(msg.topic), topic: msg.topic })) {
-						settlePendingSubscribe(pendingUd, msg.topic, pendingToken);
-						if (_cap) discardResumeCapture(_cap);
-						sendSubscribeDenied(ws, msg.topic, ref, 'FORBIDDEN');
-						return;
-					}
-					if (!settlePendingSubscribe(pendingUd, msg.topic, pendingToken, true)) {
-						if (_cap) discardResumeCapture(_cap);
-						sendSubscribeDenied(ws, msg.topic, ref, 'FORBIDDEN');
-						return;
-					}
-					try { ws.subscribe(msg.topic); }
-					catch { if (_cap) discardResumeCapture(_cap); counters.closedWsAborts++; return; }
-					addLogicalSubscription(subs, msg.topic);
-					// Live membership is installed: flush any frames held during the resume
-					// window to this connection, in order, skipping what the resume already
-					// covered, before the ack.
-					// A flush that could not tell the client its window is incomplete
-					// closes the connection, and uWS runs the close handler inside that
-					// call - so everything below is bookkeeping for a connection that is
-					// already gone. The cohort join would take a shared wire-id reference
-					// and hand it straight back when its announce throws, and the ack
-					// would charge a closed-socket abort for a client that is not waiting
-					// for one. Both are individually guarded, so this is not a crash;
-					// stopping here is simply the honest answer, and it keeps the
-					// closed-socket counter reading real closes rather than our own.
-					if (_cap && flushResumeTopic(_cap, msg.topic, coveredSeqFor(_covered, msg.topic))) return;
-					// A topic already promoted to shared fan-out cohorts this new joiner
-					// into the right cohort (announcing the server-wide id now) so the
-					// next cohort-split publish reaches it. No-op for an ordinary topic.
-					if (sharedTopics.has(msg.topic)) joinSharedCohort(ws, ws.getUserData(), msg.topic, sharedTopics.get(msg.topic));
-					if (wsDebug) console.log(formatDiagnostic({
-						source: 'svelte-adapter-uws',
-						component: 'runtime.subscription',
-						event: 'runtime.subscription.accepted',
-						severity: 'debug',
-						message: 'A client topic subscription was installed.',
-						attributes: { topicRef: privateValueMetadata(msg.topic, 'topic').ref }
-					}));
-					sendSubscribed(ws, msg.topic, ref);
-					return;
-				}
-				if (msg.type === 'unsubscribe' && typeof msg.topic === 'string') {
-					// A client unsubscribing while its OWN subscribe for the same topic is
-					// still parked in an async authorization hook is the same TOCTOU
-					// platform.unsubscribe has: the membership does not exist yet, so
-					// removing it is a no-op and the parked subscribe installs it after the
-					// app's unsubscribe hook has already run. Tombstone it so the landing
-					// discards the grant.
-					tombstonePendingSubscribe(ws.getUserData(), msg.topic);
-					// The observer taps are authority derived from the base topic. A
-					// client-driven revocation must release them just like
-					// platform.unsubscribe does; otherwise leaving `room` removes the
-					// base membership while `__cursor:room` / `__presence:room` keeps
-					// delivering private fan-out (and cursor keeps accepting writes).
-					releaseDerivedSubscriptions(ws, msg.topic);
-					ws.unsubscribe(msg.topic);
-					const udSubs = ws.getUserData()[WS_SUBSCRIPTIONS];
-					assert(udSubs instanceof Set, 'subs.shape-unsubscribe', null);
-					removeLogicalSubscription(udSubs, msg.topic);
-					// Read and write are granted together and are dropped together,
-					// on this path as on platform.unsubscribe and the plugin evict
-					// primitive. The client-driven `game` lane carries no topic, so
-					// a binding left behind here keeps publishing into a room the
-					// sender just left.
-					{
-						const _ud = ws.getUserData();
-						if (_ud[WS_PUBLISH_GRANT] === msg.topic) _ud[WS_PUBLISH_GRANT] = undefined;
-					}
-					// Drop the cohort memberships + release the shared wire-id ref for a
-					// shared topic, so an unsubscribed client stops receiving its
-					// cohort-split publishes. No-op for an ordinary topic.
-					if (sharedTopics.has(msg.topic)) leaveSharedCohort(ws, ws.getUserData(), msg.topic);
-					if (wsDebug) console.log(formatDiagnostic({
-						source: 'svelte-adapter-uws',
-						component: 'runtime.subscription',
-						event: 'runtime.subscription.removed',
-						severity: 'debug',
-						message: 'A client topic subscription was removed.',
-						attributes: { topicRef: privateValueMetadata(msg.topic, 'topic').ref }
-					}));
-					runUnsubscribeHook(wsModule.unsubscribe, ws, msg.topic, { platform: ws.getUserData()[WS_PLATFORM] });
-					return;
-				}
-				if (msg.type === 'subscribe-batch' && Array.isArray(msg.topics)) {
-					// Sent by the client store on reconnect to resubscribe all topics
-					// in a single message instead of N individual subscribe messages.
-					// Cap at 256 topics. Topics past the cap are denied LOUDLY
-					// (BATCH_OVERFLOW), never silently dropped: without the denial a
-					// client that overflowed the cap would wait forever on acks that
-					// never come, with no signal which topics were never subscribed.
-					const topics = msg.topics.slice(0, 256);
-					const ref = hasRef(msg.ref) ? msg.ref : null;
-					// Every topic this frame names takes what a resume frame deferred to it,
-					// handed back only by a refusal asking for a retry; see the single lane.
-					const _keptAll = takeDeferredRecovers(ws.getUserData(), msg.topics);
-					// Refusals whose hand-back waits for the end of the frame.
-					/** @type {Array<[string, unknown]>} */
-					const _handBack = [];
-					// One ref covers the whole batch, so a missing one orphans
-					// every history request the frame's recover map names -
-					// refused whole, before any entry is inspected, like the
-					// batch's other contract refusals.
-					if (deniesRefLessRecoverBatch({ hasResumeHook: wsModule.resume, recover: msg.recover, ref })) {
-						sendControl(ws, recoverRequiresRefFrame(null));
-						return;
-					}
-					for (let i = 256; i < msg.topics.length; i++) {
-						if (typeof msg.topics[i] === 'string') {
-							if (_keptAll !== null) { if (msg.topics.indexOf(msg.topics[i]) < 256) _handBack.push([msg.topics[i], 'BATCH_OVERFLOW']); else returnDeferredRecover(msg.topics[i], _keptAll.get(msg.topics[i]), 'BATCH_OVERFLOW'); }
-							sendSubscribeDenied(ws, msg.topics[i], ref, 'BATCH_OVERFLOW');
+						// Scoped to a topic the socket does NOT already hold. The recover
+						// fall-through above can now reach this line with the topic
+						// already a membership, and refusing that would answer
+						// RATE_LIMITED to a connection that is not growing at all.
+						if (exceedsSubscriptionCap({ held: subs.has(msg.topic), size: subs.size, max: MAX_SUBSCRIPTIONS_PER_CONNECTION })) {
+							settlePendingSubscribe(pendingUd, msg.topic, pendingToken);
+							returnDeferredRecover(msg.topic, _kept, 'RATE_LIMITED');
+							sendSubscribeDenied(ws, msg.topic, ref, 'RATE_LIMITED');
+							return;
 						}
-					}
-					const userData = ws.getUserData();
-					assert(userData[WS_SUBSCRIPTIONS] instanceof Set, 'subs.shape-batch', null);
-
-					// Pass 1: validate topics. INVALID_TOPIC denials emit immediately;
-					// the batch hook (if any) only sees validated topics.
-					const valid = [];
-					for (const topic of topics) {
-						if (!isValidWireTopic(topic, ALLOW_NON_ASCII_TOPICS)) {
-							sendSubscribeDenied(ws, topic, ref, 'INVALID_TOPIC');
-							continue;
-						}
-						if (deniesWireSystemTopicSubscribe({ allowSystem: ALLOW_SYSTEM_TOPIC_SUBSCRIBE, topic })) {
-							sendSubscribeDenied(ws, topic, ref, 'INVALID_TOPIC');
-							continue;
-						}
-						valid.push(topic);
-					}
-
-					// Wire-subscribe authorization (batch): when on and no app hook is
-					// exported, every valid topic the server has NOT already authorized
-					// for this connection is denied FORBIDDEN before the hook pass. With
-					// an app hook present, authorization is deferred to it (below), same
-					// as the single-subscribe path. `authzDenied` short-circuits the
-					// hook calls for the pre-denied topics.
-					// Hoisted once per frame rather than read per topic, so every topic
-					// in one frame is judged against one reading of the app's hooks.
-					// NOT hoisted: the ARM flag. `subscribeAuth.enabled` is
-					// runtime-mutable and is read fresh at each decision below.
-					const _hasUserHook = hasUserSubscribeHook();
-					const _wireAuthz = subscribeAuth.enabled && (subscribeAuth.strict || !_hasUserHook);
-					const authzDenied = _wireAuthz
-						? valid.map((t) => deniesWireSubscribePreHook({ armed: subscribeAuth.enabled, hasUserHook: _hasUserHook && !subscribeAuth.strict, held: userData[WS_SUBSCRIPTIONS].has(t) && !membershipUnconfirmed(ws.getUserData(), t), topic: t }))
-						: null;
-
-					// In-flight authorization capacity: topics beyond the connection's
-					// pending-attempt budget take no further part in the frame - they
-					// never enrol, never reach a hook, and never appear in the landing
-					// loop. The budget counts what is in flight NOW plus what this frame
-					// admits ahead of them, so one oversized frame cannot vault it, and
-					// truncating `valid` in place keeps every downstream pass over this
-					// frame index-aligned.
-					//
-					// A topic the grant gate already refused is answered FORBIDDEN even
-					// here, because that verdict is about the topic and costs no hook
-					// work, while RATE_LIMITED says "ask again". The client retries
-					// RATE_LIMITED and only RATE_LIMITED, so handing it that reason for
-					// a topic it will never be allowed would arm an endless retry - the
-					// same reason the single lane answers its cheap denials first.
-					{
-						const _headroom = MAX_PENDING_SUBSCRIBES_PER_CONNECTION - pendingSubscribeTotal(userData);
-						if (_headroom < valid.length) {
-							for (let i = Math.max(_headroom, 0); i < valid.length; i++) {
-								if (_keptAll !== null) { if (valid.indexOf(valid[i]) < Math.max(_headroom, 0)) _handBack.push([valid[i], authzDenied?.[i] ? 'FORBIDDEN' : 'RATE_LIMITED']); else returnDeferredRecover(valid[i], _keptAll.get(valid[i]), authzDenied?.[i] ? 'FORBIDDEN' : 'RATE_LIMITED'); }
-								sendSubscribeDenied(ws, valid[i], ref, authzDenied?.[i] ? 'FORBIDDEN' : 'RATE_LIMITED');
-							}
-							valid.length = Math.max(_headroom, 0);
-						}
-					}
-
-					// Pass 2: gather denial decisions. If a batch hook is exported,
-					// call it once (typically backed by a single DB auth query) and
-					// use its decisions. Otherwise fall back to the per-topic
-					// `subscribe` hook for parity with single-subscribe behaviour.
-					// Both paths are awaited so async hooks (the idiomatic style for
-					// hooks that touch a session store or DB) gate correctly.
-					// Track every topic in this batch as in-flight, exactly as the
-					// single-subscribe path does: platform.unsubscribe cannot remove a
-					// membership that does not exist yet, so it tombstones the topic and
-					// the landing below discards the grant. Without it a revocation
-					// arriving during the hook await is lost for batch frames, and once
-					// only the single path tracked, a client with the same topic in
-					// flight on BOTH made platform.unsubscribe answer `true` while this
-					// path installed the membership anyway.
-					const batchUd = ws.getUserData();
-					const batchTokens = valid.map((t) => beginPendingSubscribe(batchUd, t, batchUd[WS_SUBSCRIPTIONS].has(t)));
-					// A topic the grant gate already denied must not reach the hook at
-					// all. The single-subscribe path denies before its hook runs; this
-					// path used to compute `authzDenied` and then call the hooks over
-					// every valid topic anyway, consulting the decision only at the
-					// landing. Hooks are not pure - a plugin's subscribe hook joins a
-					// roster and establishes its observer tap - so for a denied topic
-					// those side effects had already happened by the time the client
-					// was told FORBIDDEN: the caller was added to a private topic's
-					// roster, broadcast to its real members, handed the full roster,
-					// and left holding a live tap. The single-frame asymmetry between
-					// the two paths was the whole bug.
-					const hookTopics = authzDenied === null
-						// Never hand the hook the landing queue itself. Hooks receive
-						// ordinary mutable arrays; an in-place filter/sort must not
-						// remove or reorder topics after their pending tokens have
-						// already been enrolled, otherwise refs go unanswered and the
-						// pending entries never settle. The filtered branch already
-						// returns a fresh array; copy the all-authorized branch too.
-						? valid.slice()
-						: valid.filter((_t, i) => !authzDenied[i]);
-					const batchDenials = hookTopics.length > 0
-						? await runSubscribeBatchHook(ws, hookTopics)
-						: null;
-					// When falling back to per-topic, run the hooks in parallel so
-					// a slow async hook on N topics is one round-trip not N.
-					const perTopicDenials = batchDenials === null && wsModule.subscribe
-						? await Promise.all(valid.map((t, i) =>
-							(authzDenied !== null && authzDenied[i]) ? null : runSubscribeHook(ws, t)))
-						: null;
-
-					// Resume-on-subscribe (batch): gap-fill every recover-tagged topic that
-					// passed the auth gate in one resume-hook call, before the subscribe loop
-					// (so __replay frames precede the first live frame for each recovered topic).
-					let _recoverSeqs = null;
-					let _recoverEpochs = null;
-					let _capDenied = null;
-					// Recovery barrier for the batch cutover: one live-frame buffer per
-					// recovered topic, opened before the shared resume await and flushed
-					// per topic after that topic subscribes (see the single-subscribe
-					// path). Empty behind a synchronous resume.
-					let _batchCap = null;
-					let _batchCovered;
-					const _explicitRecover = msg.recover && typeof msg.recover === 'object' ? msg.recover : null;
-					const _kept = _explicitRecover === null && msg.recover === undefined && ref !== null ? _keptAll : null;
-					if (_explicitRecover !== null || _kept !== null) {
-						/** @type {Set<string> | null} */
-						let _plannedNew = null;
-						for (let i = 0; i < valid.length; i++) {
-							const _t = valid[i];
-							// This lane sits BETWEEN the hook awaits and the landing, so
-							// neither the landing's re-check nor its tombstone covers it -
-							// and it is the largest client-named lane there is, handing the
-							// app's resume hook a topic's replay history rather than a
-							// roster. It therefore re-reads the CURRENT grant set and the
-							// revocation instead of trusting the `authzDenied` snapshot
-							// taken before the awaits: a revocation that landed while a
-							// hook was parked would otherwise still get the history
-							// flushed, and the landing would deny the subscription only
-							// afterwards - refusing the membership having already served
-							// the messages.
-							//
-							// Under the grant model the CURRENT grant set is the
-							// authority, and the revocation epoch is deliberately NOT
-							// consulted as well: the epoch only ever rises, so a revoke
-							// followed by a re-grant inside the same await window could
-							// never clear it, and the gap-fill was refused forever while
-							// the landing below acked the subscription - a positive ack
-							// and a silently dropped replay. With the gate off there is
-							// no grant set to read, so there the epoch is the only signal.
-							// MEMBERSHIP FIRST, in every configuration. Reading the epoch
-							// only when the socket does NOT hold the topic is what makes a
-							// re-grant visible: a re-grant is exactly what puts the topic
-							// back in the registry. Restricting that correction to the
-							// grant model left the same defect in the two mainstream
-							// configurations, since `authorizeWireSubscribe` defaults to
-							// false and exporting a subscribe hook is the documented way to
-							// keep control. Under the grant model this still reduces to the
-							// grant-set test it replaces.
-							const _batchSubs = userData[WS_SUBSCRIPTIONS];
-							const _batchHeld = _batchSubs instanceof Set && _batchSubs.has(_t);
-							const _revoked = recoverIsRevoked({
-								held: _batchHeld && heldLandingWouldAck(batchUd, _t, batchTokens[i]) && (!subscribeAuth.enabled || (_hasUserHook && !subscribeAuth.strict) || heldSubscribeIsAuthorized(batchUd, _t, batchTokens[i])),
-								// Read FRESH, not from the pre-await `_wireAuthz` snapshot.
-								// `subscribeAuth.enabled` is runtime-mutable via
-								// platform.authorizeWireSubscribe() and latches false->true, so a
-								// gate armed while this batch was parked in its hook left the
-								// snapshot reading "off" - and this call serves REPLAY HISTORY.
-								// The landing 40 lines below already reads it fresh, so the stale
-								// snapshot disclosed a topic's history and then denied the
-								// subscription in the same frame.
-								// BOTH halves must read the way the LANDING reads them, or the two
-								// sites disagree inside one frame - which is how the first version
-								// of this repair still served history and then denied. `armed` is
-								// fresh at both; `hasUserHook` is the frame's single reading at
-								// both, because an app hook appearing or vanishing mid-await must
-								// not split one batch across two authorization models.
-								wireAuthz: subscribeAuth.enabled && (subscribeAuth.strict || !_hasUserHook),
-								cancelled: isPendingSubscribeCancelled(batchUd, _t, batchTokens[i]),
-								topic: _t
-							});
-							// The pre-hook decision comes FIRST, as it did before this lane was
-							// rewritten. A topic denied there is filtered out of `hookTopics`, so
-							// `batchDenials[_t]` is undefined for it and nothing downstream would
-							// catch it: dropping this clause let a pre-denied topic reach the
-							// resume hook and have its history served, before the landing denied
-							// the subscription it never got.
-							const _denial = (authzDenied !== null && authzDenied[i] ? 'FORBIDDEN' : null)
-								?? (_revoked ? 'FORBIDDEN' : null)
-								?? (batchDenials !== null ? (batchDenials[_t] ?? null) : (perTopicDenials !== null ? perTopicDenials[i] : null));
-							if (_denial !== null) continue;
-							const _alreadyPlanned = !_batchHeld && _plannedNew !== null && _plannedNew.has(_t);
-							if (!_alreadyPlanned) {
-								if (exceedsSubscriptionCap({ held: _batchHeld, size: _batchSubs.size, max: MAX_SUBSCRIPTIONS_PER_CONNECTION, adding: _plannedNew !== null ? _plannedNew.size : 0 })) {
-									if (_capDenied === null) _capDenied = Object.create(null);
-									_capDenied[_t] = 'RATE_LIMITED';
-									continue;
-								}
-								if (!_batchHeld) {
-									if (_plannedNew === null) _plannedNew = new Set();
-									_plannedNew.add(_t);
-								}
-							}
-							const _rec = _explicitRecover !== null ? _explicitRecover[_t] : _kept.get(_t);
-							if (wantsRecover({ hasResumeHook: wsModule.resume, recover: _rec })) {
-								if (_recoverSeqs === null) _recoverSeqs = {};
-								_recoverSeqs[_t] = _rec.offset;
-								if (Number.isInteger(_rec.epoch)) { if (_recoverEpochs === null) _recoverEpochs = {}; _recoverEpochs[_t] = _rec.epoch; }
-							}
-						}
-						if (_recoverSeqs !== null && wsModule.resume) {
-							_batchCap = beginResumeCapture(Object.keys(_recoverSeqs), ws);
-							try {
-								_batchCovered = await wsModule.resume(ws, { sessionId: ws.getUserData()[WS_SESSION_ID], lastSeenSeqs: _recoverSeqs, lastSeenEpochs: _recoverEpochs || undefined, platform: ws.getUserData()[WS_PLATFORM] });
-							} catch (err) { reportRecoverHookError(err); }
-						}
-					}
-					let subscribed = 0;
-					// One scope for every topic's resume flush in this batch.
-					const fanout = deliveryAuthorization.begin();
-					try {
-						for (let i = 0; i < valid.length; i++) {
-							const topic = valid[i];
-							const subs = userData[WS_SUBSCRIPTIONS];
-							// The server-grant gate is re-evaluated HERE, against the current
-							// grant set, rather than trusting the `authzDenied` reading taken
-							// before the awaits. The tombstone below only fires for revocation
-							// paths that bump the epoch, so a revocation that merely drops the
-							// membership would otherwise let a decision made before the await
-							// install a grant the server no longer authorizes. Under the pure
-							// grant model this can only deny a topic whose grant disappeared
-							// mid-await: an unauthorized one is already false here and reaches
-							// the same denial, and an authorized one takes the idempotent-ack
-							// branch below.
-							// Read once and handed to both decisions below. Nothing between
-							// here and the subscribe mutates `subs` for this topic, and the
-							// inline spelling this replaces asked the same Set twice.
-							const held = subs.has(topic);
-							const denial = (authzDenied?.[i] ? 'FORBIDDEN' : null)
-								?? (deniesWireSubscribeLanding({ armed: subscribeAuth.enabled, hasUserHook: _hasUserHook && !subscribeAuth.strict, held: held && heldSubscribeIsAuthorized(batchUd, topic, batchTokens[i]), topic }) ? 'FORBIDDEN' : null)
-								?? (batchDenials !== null
-									? (batchDenials[topic] ?? null)
-									: (perTopicDenials !== null ? perTopicDenials[i] : null))
-								?? (_recoverSeqs !== null && _capDenied !== null ? (_capDenied[topic] ?? null) : null);
-							if (denial !== null) {
-								// The hook denied, but it may have installed tracked membership
-								// (a plugin join) before deciding, and a revocation may have tombstoned
-								// this attempt mid-await. Settling blindly here left that membership
-								// standing: the held branch below defers to a sibling attempt still in
-								// flight, so when that sibling's hook denies too, every attempt leaves
-								// through this exit and nothing remains to judge the membership.
-								if (settleDeniedSubscribe(batchUd, topic, batchTokens[i], held) === 'deny-unwind') {
-									unwindRevokedMembership(ws, topic);
-									runUnsubscribeHook(wsModule.unsubscribe, ws, topic, { platform: batchUd[WS_PLATFORM] });
-								}
-								if (_keptAll !== null) _handBack.push([topic, denial]);
-								sendSubscribeDenied(ws, topic, ref, denial);
-								continue;
-							}
-							// Post-await re-check: idempotent ack on race with another
-							// concurrent subscribe.
-							if (held) {
-								// Same provenance read as the single lane: a revoked
-								// attempt whose own hook installed the membership must
-								// not ack it.
-								const heldVerdict = settleHeldSubscribe(batchUd, topic, batchTokens[i]);
-								if (heldVerdict === 'ack') {
-									sendSubscribed(ws, topic, ref);
-									continue;
-								}
-								if (heldVerdict === 'deny-unwind') {
-									unwindRevokedMembership(ws, topic);
-									runUnsubscribeHook(wsModule.unsubscribe, ws, topic, { platform: batchUd[WS_PLATFORM] });
-								}
-								sendSubscribeDenied(ws, topic, ref, 'FORBIDDEN');
-								continue;
-							}
-							if (exceedsSubscriptionCap({ held, size: subs.size, max: MAX_SUBSCRIPTIONS_PER_CONNECTION })) {
-								settlePendingSubscribe(batchUd, topic, batchTokens[i]);
-								if (_keptAll !== null) _handBack.push([topic, 'RATE_LIMITED']);
-								sendSubscribeDenied(ws, topic, ref, 'RATE_LIMITED');
-								continue;
-							}
-							// Revocation tombstone: a platform.unsubscribe that landed during
-							// the hook or resume awaits cancelled this topic - discard the
-							// grant and answer the client truthfully rather than acking it.
-							if (!settlePendingSubscribe(batchUd, topic, batchTokens[i], true)) {
-								sendSubscribeDenied(ws, topic, ref, 'FORBIDDEN');
-								continue;
-							}
-							try { ws.subscribe(topic); }
-							catch { counters.closedWsAborts++; continue; }
-							addLogicalSubscription(subs, topic);
-							subscribed++;
-							// Flush frames held for this topic during the resume window, in
-							// order, before it starts receiving live frames.
-							if (_batchCap) {
-								// Batch: honor only a per-topic map watermark; a bare number is ambiguous
-								// across topics (it would apply one floor to all and could wrongly skip a
-								// lagging topic), so ignore it here - the pre-window floor covers that topic.
-								const _cov = (_batchCovered !== null && typeof _batchCovered === 'object') ? coveredSeqFor(_batchCovered, topic) : undefined;
-								// A close here ends the connection, so the topics after this one
-								// have nobody to ack and nothing to flush to. Stop the loop; the
-								// sweep below still closes their buffers, and it reads no socket.
-								if (flushResumeTopic(_batchCap, topic, _cov)) break;
-							}
-							if (sharedTopics.has(topic)) joinSharedCohort(ws, userData, topic, sharedTopics.get(topic));
-							sendSubscribed(ws, topic, ref);
-						}
-					} finally {
-						deliveryAuthorization.finish(fanout);
-					}
-					// Close any buffers not flushed above (a recovered topic that was
-					// denied, rate-limited, raced, or failed to subscribe) so none stays
-					// registered capturing frames.
-					if (_batchCap) discardResumeCapture(_batchCap);
-					// The refusals collected above hand their offsets back now that the frame
-					// is done, except for a topic this frame recovered through another entry
-					// and now holds: its history went out, and the retry would replay it again.
-					for (let h = 0; h < _handBack.length; h++) {
-						const _hb = _handBack[h][0];
-						if (_recoverSeqs !== null && Object.hasOwn(_recoverSeqs, _hb) && ws.getUserData()[WS_SUBSCRIPTIONS]?.has(_hb)) continue;
-						returnDeferredRecover(_hb, _keptAll.get(_hb), _handBack[h][1]);
-					}
-					if (wsDebug) console.log('[ws] subscribe-batch count=%d', subscribed);
-					return;
-				}
-				if (msg.type === 'reply' && hasRef(msg.ref)) {
-					// Reply to a server-initiated request. Look up the pending
-					// promise on this connection's userData, clear its timeout,
-					// and resolve / reject accordingly. Refs scoped per-WS so a
-					// stray reply from one connection cannot affect another.
-					const pending = ws.getUserData()[WS_PENDING_REQUESTS];
-					const entry = pending?.get(msg.ref);
-					if (entry) {
-						assert(typeof entry.resolve === 'function', 'request.entry-resolve-shape', { ref: msg.ref });
-						assert(typeof entry.reject === 'function', 'request.entry-reject-shape', { ref: msg.ref });
-						pending.delete(msg.ref);
-						clearTimer(entry.timer);
-						if (typeof msg.error === 'string') entry.reject(new Error(msg.error));
-						else entry.resolve(msg.data);
-					}
-					return;
-				}
-				if (msg.type === 'hello' && Array.isArray(msg.caps)) {
-					// Capability negotiation. Old clients never send 'hello',
-					// so the absence of the WS_CAPS slot is the safe-default
-					// "no opt-in features" signal that publishBatched relies
-					// on to fall back to N individual frames per connection.
-					const caps = new Set();
-					for (let i = 0; i < msg.caps.length; i++) {
-						if (typeof msg.caps[i] === 'string') caps.add(msg.caps[i]);
-					}
-					const ud = ws.getUserData();
-					// Maintain the live per-capability connection counts so the
-					// binary publish fast path knows whether any client wants
-					// binary. A re-sent hello replaces the prior set; diff it.
-					capCounts.adjust(ud[WS_CAPS], caps);
-					if (caps.has(GAME_FANOUT_CAP)) gameFanoutSockets.add(ws);
-					else gameFanoutSockets.delete(ws);
-					ud[WS_CAPS] = caps;
-					// Opt-in arm for internal flow control. Presence of the cap
-					// turns the connection window-managed; absence keeps the
-					// immediate send path byte-identical. Only the first hello
-					// allocates the slot and emits the first window so a
-					// re-sent hello (lazy-plugin re-advertise) does not reset it.
-					if (caps.has('lease') && !ud[WS_LEASE]) {
-						// The server is grant-and-observe, not enforcing: it sizes
-						// and hands out windows the client paces itself against. It
-						// never consumes a permit (no tryAcquire here) - the same
-						// state machine's acquire/enqueue surface is the CLIENT's,
-						// where the flood risk lives and the pacing is enforced.
-						// The worker saturation scalar therefore comes from the
-						// client's reported backlog on request-n, not this mirror.
-						const g = grantSizeFor();
-						const window = createLeaseState({ requestCount: g.count, ttlMs: g.ttlMs });
-						window.grant();
-						const slot = { gate: window, saturation: 0, regrant: false };
-						ud[WS_LEASE] = slot;
-						// Echo that the capability is honoured, then hand out
-						// the first window. Additive: old clients never sent the
-						// cap so never receive these.
-						sendControl(ws, '{"type":"lease-ok"}');
-						sendLeaseGrant(ws, slot, g);
-					}
-					// Opt-in confirm for binary ingress. When the client advertised
-					// the ingress cap, echo `ingress-ok` (mirror of lease-ok) so it
-					// knows this server understands ingress and may announce
-					// bindings. Old clients never send the cap, so never receive it.
-					if (caps.has(WIRE_INGRESS_CAP)) {
-						sendControl(ws, ingressOkFrame());
-					}
-					// Liveness confirm: the echo tells the client this server answers
-					// its probes. Old clients never send the token, so never receive it.
-					if (caps.has(LIVENESS_CAP)) sendControl(ws, LIVENESS_FRAME);
-					if (wsDebug) console.log('[ws] hello caps=%o', [...caps]);
-					return;
-				}
-				if (msg.type === 'resume' && typeof msg.sessionId === 'string' &&
-					msg.lastSeenSeqs && typeof msg.lastSeenSeqs === 'object') {
-					// Client presents the previous session id plus per-topic
-					// lastSeenSeqs so the user's resume hook can fill the gap
-					// (typically by calling replay.replay(ws, topic, sinceSeq, platform)
-					// for each topic). The hook is optional - if unset, we still
-					// ack so the client can switch to live mode.
-					assert(ws.getUserData()[WS_PLATFORM], 'ws.platform-missing-in-resume', null);
-					// Per-topic generation the client last saw, parallel to
-					// lastSeenSeqs and keyed the same. Additive: an old client
-					// omits it, and the hook then treats every topic as a match
-					// (gap-fill as before). Forwarded for the authorized topics so
-					// the hook compares each topic's presented epoch to the live one
-					// (`platform.topicEpoch(topic)`) and chooses gap-fill on a
-					// match or cold-rehydrate on a mismatch - never serving a
-					// seq space that has since reset as if it were contiguous.
-					const lastSeenEpochs = (msg.lastSeenEpochs && typeof msg.lastSeenEpochs === 'object')
-						? msg.lastSeenEpochs
-						: undefined;
-					if (wsModule.resume) {
-						// The resume lane is CLIENT-NAMED and serves message history,
-						// so each key is decided before the hook sees it
-						// (utils/resume-authorization.js): served when the connection
-						// holds it or no authorization is in force, deferred to the
-						// topic's next subscribe otherwise, refused when its name is not
-						// one. Synchronous, with nothing awaited before the hook runs,
-						// so the membership it reads is the membership the hook is
-						// called under. Each refused key is told, so the client
-						// re-snapshots it instead of trusting the ack.
-						const resumeUd = ws.getUserData();
-						const resumePlatform = resumeUd[WS_PLATFORM];
-						const authorized = authorizeResumeTopics({
-							ud: resumeUd,
-							seqs: msg.lastSeenSeqs,
-							epochs: lastSeenEpochs,
-							allowNonAscii: ALLOW_NON_ASCII_TOPICS,
-							allowSystem: ALLOW_SYSTEM_TOPIC_SUBSCRIBE,
-							authorizationInForce: subscribeAuth.enabled || Boolean(wsModule.subscribe) || Boolean(wsModule.subscribeBatch)
+						// Resume-on-subscribe: when the client attached a recovery offset,
+						// gap-fill the missed tail (epoch-checked) through the same resume hook
+						// the `resume` frame uses, BEFORE subscribing to live - so the __replay
+						// frames precede the first live frame. No-ops when no replay backend is
+						// mounted (like `resume`).
+						// A recovery barrier spans the resume await: a live-frame buffer for
+						// this topic opens BEFORE the hook runs, every fan-out site holds
+						// frames in it during the await, and the held frames flush in order
+						// once live membership is installed - so a publish landing inside an
+						// async resume window (past the backend read, before ws.subscribe) is
+						// delivered rather than silently lost. A synchronous in-memory resume
+						// never yields, so the buffer stays empty and this is a no-op.
+						let _cap = null;
+						let _covered;
+						// A revocation can land while the authorization hook is parked, and
+						// this call serves the topic's REPLAY HISTORY. The tombstone below
+						// refuses the subscription, but it runs afterwards - by then the
+						// history has gone out. Checked here for the same reason the batch
+						// lane is. Under the grant model the current grant set is
+						// authoritative (a revoke followed by a re-grant is a topic the
+						// connection legitimately holds again); with the gate off the
+						// revocation epoch is the only signal there is.
+						// MEMBERSHIP FIRST - see the batch lane for why. The epoch is
+						// consulted only when the socket does not hold the topic, so a
+						// revoke followed by a re-grant inside one await window is served
+						// rather than acked-and-silently-dropped.
+						const _recoverRevoked = recoverIsRevoked({
+							held: subs instanceof Set && subs.has(msg.topic) && heldLandingWouldAck(pendingUd, msg.topic, pendingToken),
+							wireAuthz: subscribeAuth.enabled && (subscribeAuth.strict || !hasUserSubscribeHook()),
+							cancelled: isPendingSubscribeCancelled(pendingUd, msg.topic, pendingToken),
+							topic: msg.topic
 						});
-						for (let i = 0; i < authorized.refused.length; i++) {
-							if (sendControl(ws, replayDeniedFrame(authorized.refused[i][0], authorized.refused[i][1])) === CONTROL_GONE) return;
+						if (_recoverRevoked && _wantsRecover) {
+							if (settleDeniedSubscribe(pendingUd, msg.topic, pendingToken, subs.has(msg.topic)) === 'deny-unwind') {
+								unwindRevokedMembership(ws, msg.topic);
+								runUnsubscribeHook(wsModule.unsubscribe, ws, msg.topic, { platform: pendingUd[WS_PLATFORM] });
+							}
+							sendSubscribeDenied(ws, msg.topic, ref, 'FORBIDDEN');
+							return;
 						}
-						if (Object.keys(authorized.seqs).length > 0) {
+						if (!_recoverRevoked && _wantsRecover) {
+							const _rEpochs = Number.isInteger(_recover.epoch) ? { [msg.topic]: _recover.epoch } : undefined;
+							_cap = beginResumeCapture([msg.topic], ws);
 							try {
-								// Await the hook so per-topic replay flushes
-								// __replay frames before the `resumed` ack
-								// tells the client to switch to live mode -
-								// otherwise live publishes can arrive ahead of
-								// gap-fill frames and produce out-of-order
-								// events.
-								await wsModule.resume(ws, {
-									sessionId: msg.sessionId,
-									lastSeenSeqs: authorized.seqs,
-									lastSeenEpochs: authorized.epochs,
-									platform: resumePlatform
-								});
-							} catch (err) {
-								reportResumeHookError(err);
+								_covered = await wsModule.resume(ws, { sessionId: ws.getUserData()[WS_SESSION_ID], lastSeenSeqs: { [msg.topic]: _recover.offset }, lastSeenEpochs: _rEpochs, platform: ws.getUserData()[WS_PLATFORM] });
+							} catch (err) { reportRecoverHookError(err); }
+							// Re-check after the await: a concurrent subscribe may have added
+							// it, so the client is already live and the buffered frames would
+							// be duplicates - discard them.
+							if (subs.has(msg.topic) && deniesWireSubscribeLanding({ armed: subscribeAuth.enabled, hasUserHook: hasUserSubscribeHook() && !subscribeAuth.strict, held: subs.has(msg.topic) && heldSubscribeIsAuthorized(pendingUd, msg.topic, pendingToken), topic: msg.topic })) {
+								if (settleDeniedSubscribe(pendingUd, msg.topic, pendingToken, subs.has(msg.topic)) === 'deny-unwind') {
+									unwindRevokedMembership(ws, msg.topic);
+									runUnsubscribeHook(wsModule.unsubscribe, ws, msg.topic, { platform: pendingUd[WS_PLATFORM] });
+								}
+								discardResumeCapture(_cap);
+								sendSubscribeDenied(ws, msg.topic, ref, 'FORBIDDEN');
+								return;
+							}
+							if (subs.has(msg.topic)) {
+								const heldVerdictR = settleHeldSubscribe(pendingUd, msg.topic, pendingToken);
+								if (heldVerdictR === 'ack') { discardResumeCapture(_cap); sendSubscribed(ws, msg.topic, ref); return; }
+								// Revoked mid-await; the replay went out, but a grant
+								// installed by the revoked attempt's own hook must not stand.
+								if (heldVerdictR === 'deny-unwind') {
+									unwindRevokedMembership(ws, msg.topic);
+									runUnsubscribeHook(wsModule.unsubscribe, ws, msg.topic, { platform: pendingUd[WS_PLATFORM] });
+								}
+								discardResumeCapture(_cap);
+								sendSubscribeDenied(ws, msg.topic, ref, 'FORBIDDEN');
+								return;
 							}
 						}
+						// Revocation tombstone: a platform.unsubscribe that landed
+						// during the gate / resume awaits cancelled this pending
+						// subscribe - discard the grant instead of subscribing, and
+						// answer the client's ref'd frame with a denial (not the ack)
+						// so its awaited subscribe resolves truthfully.
+						// Gate re-check BEFORE the grant is marked: stamping this attempt as
+						// post-revocation authority and then refusing the install left a
+						// revoked sibling's landing reading that mark as current. The batch
+						// and dev lanes already check first; this makes the single lane agree.
+						if (deniesWireSubscribeLanding({ armed: subscribeAuth.enabled, hasUserHook: hasUserSubscribeHook() && !subscribeAuth.strict, held: subs.has(msg.topic), topic: msg.topic })) {
+							settlePendingSubscribe(pendingUd, msg.topic, pendingToken);
+							if (_cap) discardResumeCapture(_cap);
+							sendSubscribeDenied(ws, msg.topic, ref, 'FORBIDDEN');
+							return;
+						}
+						if (!settlePendingSubscribe(pendingUd, msg.topic, pendingToken, true)) {
+							if (_cap) discardResumeCapture(_cap);
+							sendSubscribeDenied(ws, msg.topic, ref, 'FORBIDDEN');
+							return;
+						}
+						try { ws.subscribe(msg.topic); }
+						catch { if (_cap) discardResumeCapture(_cap); counters.closedWsAborts++; return; }
+						addLogicalSubscription(subs, msg.topic);
+						// Live membership is installed: flush any frames held during the resume
+						// window to this connection, in order, skipping what the resume already
+						// covered, before the ack.
+						// A flush that could not tell the client its window is incomplete
+						// closes the connection, and uWS runs the close handler inside that
+						// call - so everything below is bookkeeping for a connection that is
+						// already gone. The cohort join would take a shared wire-id reference
+						// and hand it straight back when its announce throws, and the ack
+						// would charge a closed-socket abort for a client that is not waiting
+						// for one. Both are individually guarded, so this is not a crash;
+						// stopping here is simply the honest answer, and it keeps the
+						// closed-socket counter reading real closes rather than our own.
+						if (_cap && flushResumeTopic(_cap, msg.topic, coveredSeqFor(_covered, msg.topic))) return;
+						// A topic already promoted to shared fan-out cohorts this new joiner
+						// into the right cohort (announcing the server-wide id now) so the
+						// next cohort-split publish reaches it. No-op for an ordinary topic.
+						if (sharedTopics.has(msg.topic)) joinSharedCohort(ws, ws.getUserData(), msg.topic, sharedTopics.get(msg.topic));
+						if (wsDebug) console.log(formatDiagnostic({
+							source: 'svelte-adapter-uws',
+							component: 'runtime.subscription',
+							event: 'runtime.subscription.accepted',
+							severity: 'debug',
+							message: 'A client topic subscription was installed.',
+							attributes: { topicRef: privateValueMetadata(msg.topic, 'topic').ref }
+						}));
+						sendSubscribed(ws, msg.topic, ref);
+						return;
 					}
-					// No recovery barrier here: this frame installs no live membership (it
-					// never calls ws.subscribe). A key kept above is recovered, if at all, by the
-					// next subscribe frame naming the topic, which runs the barrier. A key served here is
-					// one the connection already receives live, or any topic on an open
-					// server, so its gap-fill can interleave with live frames; the client
-					// orders them by seq. Recovering with `recover` on the subscribe avoids
-					// that, which is why the bundled client does.
-					sendControl(ws, '{"type":"resumed"}');
-					if (wsDebug) console.log('[ws] resume sessionId=%s', msg.sessionId);
-					return;
-				}
-				if (msg.type === 'request-n') {
-					// Window-replenish request from an opted-in connection.
-					// Re-grant from the current worker posture and hand the
-					// client a fresh window. Connections that never opted in
-					// have no slot; the request is a no-op for them.
-					const slot = ws.getUserData()[WS_LEASE];
-					if (slot) {
-						// Saturation comes from the frame's reported backlog, not from
-						// this mirror gate: the server never consumes a permit, so the
-						// mirror reads 0 while unexpired and 1 once the TTL lapses -
-						// which marks an idle client resuming, the opposite of
-						// saturation. The client reports how many sends its spent
-						// window left waiting; a healthy low-water replenish reports
-						// none and keeps the peak untouched.
-						slot.saturation = leaseReportedSaturation(msg.queued);
-						if (slot.saturation > counters.leaseSaturationPeak) counters.leaseSaturationPeak = slot.saturation;
-						const g = grantSizeFor();
-						slot.gate.requestN(g.count, g.ttlMs);
-						sendLeaseGrant(ws, slot, g);
+					if (msg.type === 'unsubscribe' && typeof msg.topic === 'string') {
+						// A client unsubscribing while its OWN subscribe for the same topic is
+						// still parked in an async authorization hook is the same TOCTOU
+						// platform.unsubscribe has: the membership does not exist yet, so
+						// removing it is a no-op and the parked subscribe installs it after the
+						// app's unsubscribe hook has already run. Tombstone it so the landing
+						// discards the grant.
+						tombstonePendingSubscribe(ws.getUserData(), msg.topic);
+						// The observer taps are authority derived from the base topic. A
+						// client-driven revocation must release them just like
+						// platform.unsubscribe does; otherwise leaving `room` removes the
+						// base membership while `__cursor:room` / `__presence:room` keeps
+						// delivering private fan-out (and cursor keeps accepting writes).
+						releaseDerivedSubscriptions(ws, msg.topic);
+						ws.unsubscribe(msg.topic);
+						const udSubs = ws.getUserData()[WS_SUBSCRIPTIONS];
+						assert(udSubs instanceof Set, 'subs.shape-unsubscribe', null);
+						removeLogicalSubscription(udSubs, msg.topic);
+						// Read and write are granted together and are dropped together,
+						// on this path as on platform.unsubscribe and the plugin evict
+						// primitive. The client-driven `game` lane carries no topic, so
+						// a binding left behind here keeps publishing into a room the
+						// sender just left.
+						{
+							const _ud = ws.getUserData();
+							if (_ud[WS_PUBLISH_GRANT] === msg.topic) _ud[WS_PUBLISH_GRANT] = undefined;
+						}
+						// Drop the cohort memberships + release the shared wire-id ref for a
+						// shared topic, so an unsubscribed client stops receiving its
+						// cohort-split publishes. No-op for an ordinary topic.
+						if (sharedTopics.has(msg.topic)) leaveSharedCohort(ws, ws.getUserData(), msg.topic);
+						if (wsDebug) console.log(formatDiagnostic({
+							source: 'svelte-adapter-uws',
+							component: 'runtime.subscription',
+							event: 'runtime.subscription.removed',
+							severity: 'debug',
+							message: 'A client topic subscription was removed.',
+							attributes: { topicRef: privateValueMetadata(msg.topic, 'topic').ref }
+						}));
+						runUnsubscribeHook(wsModule.unsubscribe, ws, msg.topic, { platform: ws.getUserData()[WS_PLATFORM] });
+						return;
 					}
-					return;
-				}
-				if (msg.type === 'ingress-bind' && typeof msg.id === 'number' && typeof msg.kind === 'string') {
-					// Client binds a client-allocated ingress id to a decode+route
-					// destination (mirror of the server's `wire-id` announce, reversed).
-					// Resolve the kind to a registered handler; on success store the
-					// binding and ack with `ingress-bound` so the client promotes this
-					// id to binary. An unknown kind gets no binding and no ack - the
-					// client keeps that destination on its JSON fallback, never a
-					// silent drop.
-					const ud = ws.getUserData();
-					if (!ud?.[WS_CAPS]?.has(WIRE_INGRESS_CAP)) return;
-					const bound = bindIngress(ud, ws, msg.id, msg.kind, msg.target);
-					if (bound === true) {
-						sendControl(ws, ingressBoundFrame(msg.id));
-					} else if (bound === null) {
-						sendControl(ws, ingressRefusedFrame(msg.id));
-					} else if (wsDebug) {
-						console.log('[ws] ingress-bind for unregistered kind=%s (kept on JSON fallback)', msg.kind);
+					if (msg.type === 'subscribe-batch' && Array.isArray(msg.topics)) {
+						// Sent by the client store on reconnect to resubscribe all topics
+						// in a single message instead of N individual subscribe messages.
+						// Cap at 256 topics. Topics past the cap are denied LOUDLY
+						// (BATCH_OVERFLOW), never silently dropped: without the denial a
+						// client that overflowed the cap would wait forever on acks that
+						// never come, with no signal which topics were never subscribed.
+						const topics = msg.topics.slice(0, 256);
+						const ref = hasRef(msg.ref) ? msg.ref : null;
+						// Every topic this frame names takes what a resume frame deferred to it,
+						// handed back only by a refusal asking for a retry; see the single lane.
+						const _keptAll = takeDeferredRecovers(ws.getUserData(), msg.topics);
+						// Refusals whose hand-back waits for the end of the frame.
+						/** @type {Array<[string, unknown]>} */
+						const _handBack = [];
+						// One ref covers the whole batch, so a missing one orphans
+						// every history request the frame's recover map names -
+						// refused whole, before any entry is inspected, like the
+						// batch's other contract refusals.
+						if (deniesRefLessRecoverBatch({ hasResumeHook: wsModule.resume, recover: msg.recover, ref })) {
+							sendControl(ws, recoverRequiresRefFrame(null));
+							return;
+						}
+						for (let i = 256; i < msg.topics.length; i++) {
+							if (typeof msg.topics[i] === 'string') {
+								if (_keptAll !== null) { if (msg.topics.indexOf(msg.topics[i]) < 256) _handBack.push([msg.topics[i], 'BATCH_OVERFLOW']); else returnDeferredRecover(msg.topics[i], _keptAll.get(msg.topics[i]), 'BATCH_OVERFLOW'); }
+								sendSubscribeDenied(ws, msg.topics[i], ref, 'BATCH_OVERFLOW');
+							}
+						}
+						const userData = ws.getUserData();
+						assert(userData[WS_SUBSCRIPTIONS] instanceof Set, 'subs.shape-batch', null);
+
+						// Pass 1: validate topics. INVALID_TOPIC denials emit immediately;
+						// the batch hook (if any) only sees validated topics.
+						const valid = [];
+						for (const topic of topics) {
+							if (!isValidWireTopic(topic, ALLOW_NON_ASCII_TOPICS)) {
+								sendSubscribeDenied(ws, typeof topic === 'string' ? topic : '', ref, 'INVALID_TOPIC');
+								continue;
+							}
+							if (deniesWireSystemTopicSubscribe({ allowSystem: ALLOW_SYSTEM_TOPIC_SUBSCRIBE, topic })) {
+								sendSubscribeDenied(ws, topic, ref, 'INVALID_TOPIC');
+								continue;
+							}
+							valid.push(topic);
+						}
+
+						// Wire-subscribe authorization (batch): when on and no app hook is
+						// exported, every valid topic the server has NOT already authorized
+						// for this connection is denied FORBIDDEN before the hook pass. With
+						// an app hook present, authorization is deferred to it (below), same
+						// as the single-subscribe path. `authzDenied` short-circuits the
+						// hook calls for the pre-denied topics.
+						// Hoisted once per frame rather than read per topic, so every topic
+						// in one frame is judged against one reading of the app's hooks.
+						// NOT hoisted: the ARM flag. `subscribeAuth.enabled` is
+						// runtime-mutable and is read fresh at each decision below.
+						const _hasUserHook = hasUserSubscribeHook();
+						const _wireAuthz = subscribeAuth.enabled && (subscribeAuth.strict || !_hasUserHook);
+						const authzDenied = _wireAuthz
+							? valid.map((t) => deniesWireSubscribePreHook({ armed: subscribeAuth.enabled, hasUserHook: _hasUserHook && !subscribeAuth.strict, held: userData[WS_SUBSCRIPTIONS].has(t) && !membershipUnconfirmed(ws.getUserData(), t), topic: t }))
+							: null;
+
+						// In-flight authorization capacity: topics beyond the connection's
+						// pending-attempt budget take no further part in the frame - they
+						// never enrol, never reach a hook, and never appear in the landing
+						// loop. The budget counts what is in flight NOW plus what this frame
+						// admits ahead of them, so one oversized frame cannot vault it, and
+						// truncating `valid` in place keeps every downstream pass over this
+						// frame index-aligned.
+						//
+						// A topic the grant gate already refused is answered FORBIDDEN even
+						// here, because that verdict is about the topic and costs no hook
+						// work, while RATE_LIMITED says "ask again". The client retries
+						// RATE_LIMITED and only RATE_LIMITED, so handing it that reason for
+						// a topic it will never be allowed would arm an endless retry - the
+						// same reason the single lane answers its cheap denials first.
+						{
+							const _headroom = MAX_PENDING_SUBSCRIBES_PER_CONNECTION - pendingSubscribeTotal(userData);
+							if (_headroom < valid.length) {
+								for (let i = Math.max(_headroom, 0); i < valid.length; i++) {
+									if (_keptAll !== null) { if (valid.indexOf(valid[i]) < Math.max(_headroom, 0)) _handBack.push([valid[i], authzDenied?.[i] ? 'FORBIDDEN' : 'RATE_LIMITED']); else returnDeferredRecover(valid[i], _keptAll.get(valid[i]), authzDenied?.[i] ? 'FORBIDDEN' : 'RATE_LIMITED'); }
+									sendSubscribeDenied(ws, valid[i], ref, authzDenied?.[i] ? 'FORBIDDEN' : 'RATE_LIMITED');
+								}
+								valid.length = Math.max(_headroom, 0);
+							}
+						}
+
+						// Pass 2: gather denial decisions. If a batch hook is exported,
+						// call it once (typically backed by a single DB auth query) and
+						// use its decisions. Otherwise fall back to the per-topic
+						// `subscribe` hook for parity with single-subscribe behaviour.
+						// Both paths are awaited so async hooks (the idiomatic style for
+						// hooks that touch a session store or DB) gate correctly.
+						// Track every topic in this batch as in-flight, exactly as the
+						// single-subscribe path does: platform.unsubscribe cannot remove a
+						// membership that does not exist yet, so it tombstones the topic and
+						// the landing below discards the grant. Without it a revocation
+						// arriving during the hook await is lost for batch frames, and once
+						// only the single path tracked, a client with the same topic in
+						// flight on BOTH made platform.unsubscribe answer `true` while this
+						// path installed the membership anyway.
+						const batchUd = ws.getUserData();
+						const batchTokens = valid.map((t) => beginPendingSubscribe(batchUd, t, batchUd[WS_SUBSCRIPTIONS].has(t)));
+						// A topic the grant gate already denied must not reach the hook at
+						// all. The single-subscribe path denies before its hook runs; this
+						// path used to compute `authzDenied` and then call the hooks over
+						// every valid topic anyway, consulting the decision only at the
+						// landing. Hooks are not pure - a plugin's subscribe hook joins a
+						// roster and establishes its observer tap - so for a denied topic
+						// those side effects had already happened by the time the client
+						// was told FORBIDDEN: the caller was added to a private topic's
+						// roster, broadcast to its real members, handed the full roster,
+						// and left holding a live tap. The single-frame asymmetry between
+						// the two paths was the whole bug.
+						const hookTopics = authzDenied === null
+							// Never hand the hook the landing queue itself. Hooks receive
+							// ordinary mutable arrays; an in-place filter/sort must not
+							// remove or reorder topics after their pending tokens have
+							// already been enrolled, otherwise refs go unanswered and the
+							// pending entries never settle. The filtered branch already
+							// returns a fresh array; copy the all-authorized branch too.
+							? valid.slice()
+							: valid.filter((_t, i) => !authzDenied[i]);
+						const batchDenials = hookTopics.length > 0
+							? await runSubscribeBatchHook(ws, hookTopics)
+							: null;
+						// When falling back to per-topic, run the hooks in parallel so
+						// a slow async hook on N topics is one round-trip not N.
+						const perTopicDenials = batchDenials === null && wsModule.subscribe
+							? await Promise.all(valid.map((t, i) =>
+								(authzDenied !== null && authzDenied[i]) ? null : runSubscribeHook(ws, t)))
+							: null;
+
+						// Resume-on-subscribe (batch): gap-fill every recover-tagged topic that
+						// passed the auth gate in one resume-hook call, before the subscribe loop
+						// (so __replay frames precede the first live frame for each recovered topic).
+						let _recoverSeqs = null;
+						let _recoverEpochs = null;
+						let _capDenied = null;
+						// Recovery barrier for the batch cutover: one live-frame buffer per
+						// recovered topic, opened before the shared resume await and flushed
+						// per topic after that topic subscribes (see the single-subscribe
+						// path). Empty behind a synchronous resume.
+						let _batchCap = null;
+						let _batchCovered;
+						const _explicitRecover = msg.recover && typeof msg.recover === 'object' ? msg.recover : null;
+						const _kept = _explicitRecover === null && msg.recover === undefined && ref !== null ? _keptAll : null;
+						if (_explicitRecover !== null || _kept !== null) {
+							/** @type {Set<string> | null} */
+							let _plannedNew = null;
+							for (let i = 0; i < valid.length; i++) {
+								const _t = valid[i];
+								// This lane sits BETWEEN the hook awaits and the landing, so
+								// neither the landing's re-check nor its tombstone covers it -
+								// and it is the largest client-named lane there is, handing the
+								// app's resume hook a topic's replay history rather than a
+								// roster. It therefore re-reads the CURRENT grant set and the
+								// revocation instead of trusting the `authzDenied` snapshot
+								// taken before the awaits: a revocation that landed while a
+								// hook was parked would otherwise still get the history
+								// flushed, and the landing would deny the subscription only
+								// afterwards - refusing the membership having already served
+								// the messages.
+								//
+								// Under the grant model the CURRENT grant set is the
+								// authority, and the revocation epoch is deliberately NOT
+								// consulted as well: the epoch only ever rises, so a revoke
+								// followed by a re-grant inside the same await window could
+								// never clear it, and the gap-fill was refused forever while
+								// the landing below acked the subscription - a positive ack
+								// and a silently dropped replay. With the gate off there is
+								// no grant set to read, so there the epoch is the only signal.
+								// MEMBERSHIP FIRST, in every configuration. Reading the epoch
+								// only when the socket does NOT hold the topic is what makes a
+								// re-grant visible: a re-grant is exactly what puts the topic
+								// back in the registry. Restricting that correction to the
+								// grant model left the same defect in the two mainstream
+								// configurations, since `authorizeWireSubscribe` defaults to
+								// false and exporting a subscribe hook is the documented way to
+								// keep control. Under the grant model this still reduces to the
+								// grant-set test it replaces.
+								const _batchSubs = userData[WS_SUBSCRIPTIONS];
+								const _batchHeld = _batchSubs instanceof Set && _batchSubs.has(_t);
+								const _revoked = recoverIsRevoked({
+									held: _batchHeld && heldLandingWouldAck(batchUd, _t, batchTokens[i]) && (!subscribeAuth.enabled || (_hasUserHook && !subscribeAuth.strict) || heldSubscribeIsAuthorized(batchUd, _t, batchTokens[i])),
+									// Read FRESH, not from the pre-await `_wireAuthz` snapshot.
+									// `subscribeAuth.enabled` is runtime-mutable via
+									// platform.authorizeWireSubscribe() and latches false->true, so a
+									// gate armed while this batch was parked in its hook left the
+									// snapshot reading "off" - and this call serves REPLAY HISTORY.
+									// The landing 40 lines below already reads it fresh, so the stale
+									// snapshot disclosed a topic's history and then denied the
+									// subscription in the same frame.
+									// BOTH halves must read the way the LANDING reads them, or the two
+									// sites disagree inside one frame - which is how the first version
+									// of this repair still served history and then denied. `armed` is
+									// fresh at both; `hasUserHook` is the frame's single reading at
+									// both, because an app hook appearing or vanishing mid-await must
+									// not split one batch across two authorization models.
+									wireAuthz: subscribeAuth.enabled && (subscribeAuth.strict || !_hasUserHook),
+									cancelled: isPendingSubscribeCancelled(batchUd, _t, batchTokens[i]),
+									topic: _t
+								});
+								// The pre-hook decision comes FIRST, as it did before this lane was
+								// rewritten. A topic denied there is filtered out of `hookTopics`, so
+								// `batchDenials[_t]` is undefined for it and nothing downstream would
+								// catch it: dropping this clause let a pre-denied topic reach the
+								// resume hook and have its history served, before the landing denied
+								// the subscription it never got.
+								const _denial = (authzDenied !== null && authzDenied[i] ? 'FORBIDDEN' : null)
+									?? (_revoked ? 'FORBIDDEN' : null)
+									?? (batchDenials !== null ? (batchDenials[_t] ?? null) : (perTopicDenials !== null ? perTopicDenials[i] : null));
+								if (_denial !== null) continue;
+								const _alreadyPlanned = !_batchHeld && _plannedNew !== null && _plannedNew.has(_t);
+								if (!_alreadyPlanned) {
+									if (exceedsSubscriptionCap({ held: _batchHeld, size: _batchSubs.size, max: MAX_SUBSCRIPTIONS_PER_CONNECTION, adding: _plannedNew !== null ? _plannedNew.size : 0 })) {
+										if (_capDenied === null) _capDenied = Object.create(null);
+										_capDenied[_t] = 'RATE_LIMITED';
+										continue;
+									}
+									if (!_batchHeld) {
+										if (_plannedNew === null) _plannedNew = new Set();
+										_plannedNew.add(_t);
+									}
+								}
+								const _rec = _explicitRecover !== null ? _explicitRecover[_t] : _kept.get(_t);
+								if (wantsRecover({ hasResumeHook: wsModule.resume, recover: _rec })) {
+									if (_recoverSeqs === null) _recoverSeqs = {};
+									_recoverSeqs[_t] = _rec.offset;
+									if (Number.isInteger(_rec.epoch)) { if (_recoverEpochs === null) _recoverEpochs = {}; _recoverEpochs[_t] = _rec.epoch; }
+								}
+							}
+							if (_recoverSeqs !== null && wsModule.resume) {
+								_batchCap = beginResumeCapture(Object.keys(_recoverSeqs), ws);
+								try {
+									_batchCovered = await wsModule.resume(ws, { sessionId: ws.getUserData()[WS_SESSION_ID], lastSeenSeqs: _recoverSeqs, lastSeenEpochs: _recoverEpochs || undefined, platform: ws.getUserData()[WS_PLATFORM] });
+								} catch (err) { reportRecoverHookError(err); }
+							}
+						}
+						let subscribed = 0;
+						// One scope for every topic's resume flush in this batch.
+						const fanout = deliveryAuthorization.begin();
+						try {
+							for (let i = 0; i < valid.length; i++) {
+								const topic = valid[i];
+								const subs = userData[WS_SUBSCRIPTIONS];
+								// The server-grant gate is re-evaluated HERE, against the current
+								// grant set, rather than trusting the `authzDenied` reading taken
+								// before the awaits. The tombstone below only fires for revocation
+								// paths that bump the epoch, so a revocation that merely drops the
+								// membership would otherwise let a decision made before the await
+								// install a grant the server no longer authorizes. Under the pure
+								// grant model this can only deny a topic whose grant disappeared
+								// mid-await: an unauthorized one is already false here and reaches
+								// the same denial, and an authorized one takes the idempotent-ack
+								// branch below.
+								// Read once and handed to both decisions below. Nothing between
+								// here and the subscribe mutates `subs` for this topic, and the
+								// inline spelling this replaces asked the same Set twice.
+								const held = subs.has(topic);
+								const denial = (authzDenied?.[i] ? 'FORBIDDEN' : null)
+									?? (deniesWireSubscribeLanding({ armed: subscribeAuth.enabled, hasUserHook: _hasUserHook && !subscribeAuth.strict, held: held && heldSubscribeIsAuthorized(batchUd, topic, batchTokens[i]), topic }) ? 'FORBIDDEN' : null)
+									?? (batchDenials !== null
+										? (batchDenials[topic] ?? null)
+										: (perTopicDenials !== null ? perTopicDenials[i] : null))
+									?? (_recoverSeqs !== null && _capDenied !== null ? (_capDenied[topic] ?? null) : null);
+								if (denial !== null) {
+									// The hook denied, but it may have installed tracked membership
+									// (a plugin join) before deciding, and a revocation may have tombstoned
+									// this attempt mid-await. Settling blindly here left that membership
+									// standing: the held branch below defers to a sibling attempt still in
+									// flight, so when that sibling's hook denies too, every attempt leaves
+									// through this exit and nothing remains to judge the membership.
+									if (settleDeniedSubscribe(batchUd, topic, batchTokens[i], held) === 'deny-unwind') {
+										unwindRevokedMembership(ws, topic);
+										runUnsubscribeHook(wsModule.unsubscribe, ws, topic, { platform: batchUd[WS_PLATFORM] });
+									}
+									if (_keptAll !== null) _handBack.push([topic, denial]);
+									sendSubscribeDenied(ws, topic, ref, denial);
+									continue;
+								}
+								// Post-await re-check: idempotent ack on race with another
+								// concurrent subscribe.
+								if (held) {
+									// Same provenance read as the single lane: a revoked
+									// attempt whose own hook installed the membership must
+									// not ack it.
+									const heldVerdict = settleHeldSubscribe(batchUd, topic, batchTokens[i]);
+									if (heldVerdict === 'ack') {
+										sendSubscribed(ws, topic, ref);
+										continue;
+									}
+									if (heldVerdict === 'deny-unwind') {
+										unwindRevokedMembership(ws, topic);
+										runUnsubscribeHook(wsModule.unsubscribe, ws, topic, { platform: batchUd[WS_PLATFORM] });
+									}
+									sendSubscribeDenied(ws, topic, ref, 'FORBIDDEN');
+									continue;
+								}
+								if (exceedsSubscriptionCap({ held, size: subs.size, max: MAX_SUBSCRIPTIONS_PER_CONNECTION })) {
+									settlePendingSubscribe(batchUd, topic, batchTokens[i]);
+									if (_keptAll !== null) _handBack.push([topic, 'RATE_LIMITED']);
+									sendSubscribeDenied(ws, topic, ref, 'RATE_LIMITED');
+									continue;
+								}
+								// Revocation tombstone: a platform.unsubscribe that landed during
+								// the hook or resume awaits cancelled this topic - discard the
+								// grant and answer the client truthfully rather than acking it.
+								if (!settlePendingSubscribe(batchUd, topic, batchTokens[i], true)) {
+									sendSubscribeDenied(ws, topic, ref, 'FORBIDDEN');
+									continue;
+								}
+								try { ws.subscribe(topic); }
+								catch { counters.closedWsAborts++; continue; }
+								addLogicalSubscription(subs, topic);
+								subscribed++;
+								// Flush frames held for this topic during the resume window, in
+								// order, before it starts receiving live frames.
+								if (_batchCap) {
+									// Batch: honor only a per-topic map watermark; a bare number is ambiguous
+									// across topics (it would apply one floor to all and could wrongly skip a
+									// lagging topic), so ignore it here - the pre-window floor covers that topic.
+									const _cov = (_batchCovered !== null && typeof _batchCovered === 'object') ? coveredSeqFor(_batchCovered, topic) : undefined;
+									// A close here ends the connection, so the topics after this one
+									// have nobody to ack and nothing to flush to. Stop the loop; the
+									// sweep below still closes their buffers, and it reads no socket.
+									if (flushResumeTopic(_batchCap, topic, _cov)) break;
+								}
+								if (sharedTopics.has(topic)) joinSharedCohort(ws, userData, topic, sharedTopics.get(topic));
+								sendSubscribed(ws, topic, ref);
+							}
+						} finally {
+							deliveryAuthorization.finish(fanout);
+						}
+						// Close any buffers not flushed above (a recovered topic that was
+						// denied, rate-limited, raced, or failed to subscribe) so none stays
+						// registered capturing frames.
+						if (_batchCap) discardResumeCapture(_batchCap);
+						// The refusals collected above hand their offsets back now that the frame
+						// is done, except for a topic this frame recovered through another entry
+						// and now holds: its history went out, and the retry would replay it again.
+						for (let h = 0; h < _handBack.length; h++) {
+							const _hb = _handBack[h][0];
+							if (_recoverSeqs !== null && Object.hasOwn(_recoverSeqs, _hb) && ws.getUserData()[WS_SUBSCRIPTIONS]?.has(_hb)) continue;
+							returnDeferredRecover(_hb, _keptAll.get(_hb), _handBack[h][1]);
+						}
+						if (wsDebug) console.log('[ws] subscribe-batch count=%d', subscribed);
+						return;
 					}
-					return;
+					if (msg.type === 'reply' && hasRef(msg.ref)) {
+						// Reply to a server-initiated request. Look up the pending
+						// promise on this connection's userData, clear its timeout,
+						// and resolve / reject accordingly. Refs scoped per-WS so a
+						// stray reply from one connection cannot affect another.
+						const pending = ws.getUserData()[WS_PENDING_REQUESTS];
+						const entry = pending?.get(msg.ref);
+						if (entry) {
+							assert(typeof entry.resolve === 'function', 'request.entry-resolve-shape', { ref: msg.ref });
+							assert(typeof entry.reject === 'function', 'request.entry-reject-shape', { ref: msg.ref });
+							pending.delete(msg.ref);
+							clearTimer(entry.timer);
+							if (typeof msg.error === 'string') entry.reject(new Error(msg.error));
+							else entry.resolve(msg.data);
+						}
+						return;
+					}
+					if (msg.type === 'hello' && Array.isArray(msg.caps)) {
+						// Capability negotiation. Old clients never send 'hello',
+						// so the absence of the WS_CAPS slot is the safe-default
+						// "no opt-in features" signal that publishBatched relies
+						// on to fall back to N individual frames per connection.
+						const caps = new Set();
+						for (let i = 0; i < msg.caps.length; i++) {
+							if (typeof msg.caps[i] === 'string') caps.add(msg.caps[i]);
+						}
+						const ud = ws.getUserData();
+						// Maintain the live per-capability connection counts so the
+						// binary publish fast path knows whether any client wants
+						// binary. A re-sent hello replaces the prior set; diff it.
+						capCounts.adjust(ud[WS_CAPS], caps);
+						if (caps.has(GAME_FANOUT_CAP)) gameFanoutSockets.add(ws);
+						else gameFanoutSockets.delete(ws);
+						ud[WS_CAPS] = caps;
+						// Opt-in arm for internal flow control. Presence of the cap
+						// turns the connection window-managed; absence keeps the
+						// immediate send path byte-identical. Only the first hello
+						// allocates the slot and emits the first window so a
+						// re-sent hello (lazy-plugin re-advertise) does not reset it.
+						if (caps.has('lease') && !ud[WS_LEASE]) {
+							// The server is grant-and-observe, not enforcing: it sizes
+							// and hands out windows the client paces itself against. It
+							// never consumes a permit (no tryAcquire here) - the same
+							// state machine's acquire/enqueue surface is the CLIENT's,
+							// where the flood risk lives and the pacing is enforced.
+							// The worker saturation scalar therefore comes from the
+							// client's reported backlog on request-n, not this mirror.
+							const g = grantSizeFor();
+							const window = createLeaseState({ requestCount: g.count, ttlMs: g.ttlMs });
+							window.grant();
+							const slot = { gate: window, saturation: 0, regrant: false };
+							ud[WS_LEASE] = slot;
+							// Echo that the capability is honoured, then hand out
+							// the first window. Additive: old clients never sent the
+							// cap so never receive these.
+							sendControl(ws, '{"type":"lease-ok"}');
+							sendLeaseGrant(ws, slot, g);
+						}
+						// Opt-in confirm for binary ingress. When the client advertised
+						// the ingress cap, echo `ingress-ok` (mirror of lease-ok) so it
+						// knows this server understands ingress and may announce
+						// bindings. Old clients never send the cap, so never receive it.
+						if (caps.has(WIRE_INGRESS_CAP)) {
+							sendControl(ws, ingressOkFrame());
+						}
+						// Liveness confirm: the echo tells the client this server answers
+						// its probes. Old clients never send the token, so never receive it.
+						if (caps.has(LIVENESS_CAP)) sendControl(ws, LIVENESS_FRAME);
+						if (wsDebug) console.log('[ws] hello caps=%o', [...caps]);
+						return;
+					}
+					if (msg.type === 'resume' && typeof msg.sessionId === 'string' &&
+						msg.lastSeenSeqs && typeof msg.lastSeenSeqs === 'object') {
+						// Client presents the previous session id plus per-topic
+						// lastSeenSeqs so the user's resume hook can fill the gap
+						// (typically by calling replay.replay(ws, topic, sinceSeq, platform)
+						// for each topic). The hook is optional - if unset, we still
+						// ack so the client can switch to live mode.
+						assert(ws.getUserData()[WS_PLATFORM], 'ws.platform-missing-in-resume', null);
+						// Per-topic generation the client last saw, parallel to
+						// lastSeenSeqs and keyed the same. Additive: an old client
+						// omits it, and the hook then treats every topic as a match
+						// (gap-fill as before). Forwarded for the authorized topics so
+						// the hook compares each topic's presented epoch to the live one
+						// (`platform.topicEpoch(topic)`) and chooses gap-fill on a
+						// match or cold-rehydrate on a mismatch - never serving a
+						// seq space that has since reset as if it were contiguous.
+						const lastSeenEpochs = (msg.lastSeenEpochs && typeof msg.lastSeenEpochs === 'object')
+							? msg.lastSeenEpochs
+							: undefined;
+						if (wsModule.resume) {
+							// The resume lane is CLIENT-NAMED and serves message history,
+							// so each key is decided before the hook sees it
+							// (utils/resume-authorization.js): served when the connection
+							// holds it or no authorization is in force, deferred to the
+							// topic's next subscribe otherwise, refused when its name is not
+							// one. Synchronous, with nothing awaited before the hook runs,
+							// so the membership it reads is the membership the hook is
+							// called under. Each refused key is told, so the client
+							// re-snapshots it instead of trusting the ack.
+							const resumeUd = ws.getUserData();
+							const resumePlatform = resumeUd[WS_PLATFORM];
+							const authorized = authorizeResumeTopics({
+								ud: resumeUd,
+								seqs: msg.lastSeenSeqs,
+								epochs: lastSeenEpochs,
+								allowNonAscii: ALLOW_NON_ASCII_TOPICS,
+								allowSystem: ALLOW_SYSTEM_TOPIC_SUBSCRIBE,
+								authorizationInForce: subscribeAuth.enabled || Boolean(wsModule.subscribe) || Boolean(wsModule.subscribeBatch)
+							});
+							for (let i = 0; i < authorized.refused.length; i++) {
+								if (sendControl(ws, replayDeniedFrame(authorized.refused[i][0], authorized.refused[i][1])) === CONTROL_GONE) return;
+							}
+							if (Object.keys(authorized.seqs).length > 0) {
+								try {
+									// Await the hook so per-topic replay flushes
+									// __replay frames before the `resumed` ack
+									// tells the client to switch to live mode -
+									// otherwise live publishes can arrive ahead of
+									// gap-fill frames and produce out-of-order
+									// events.
+									await wsModule.resume(ws, {
+										sessionId: msg.sessionId,
+										lastSeenSeqs: authorized.seqs,
+										lastSeenEpochs: authorized.epochs,
+										platform: resumePlatform
+									});
+								} catch (err) {
+									reportResumeHookError(err);
+								}
+							}
+						}
+						// No recovery barrier here: this frame installs no live membership (it
+						// never calls ws.subscribe). A key kept above is recovered, if at all, by the
+						// next subscribe frame naming the topic, which runs the barrier. A key served here is
+						// one the connection already receives live, or any topic on an open
+						// server, so its gap-fill can interleave with live frames; the client
+						// orders them by seq. Recovering with `recover` on the subscribe avoids
+						// that, which is why the bundled client does.
+						sendControl(ws, '{"type":"resumed"}');
+						if (wsDebug) console.log('[ws] resume sessionId=%s', msg.sessionId);
+						return;
+					}
+					if (msg.type === 'request-n') {
+						// Window-replenish request from an opted-in connection.
+						// Re-grant from the current worker posture and hand the
+						// client a fresh window. Connections that never opted in
+						// have no slot; the request is a no-op for them.
+						const slot = ws.getUserData()[WS_LEASE];
+						if (slot) {
+							// Saturation comes from the frame's reported backlog, not from
+							// this mirror gate: the server never consumes a permit, so the
+							// mirror reads 0 while unexpired and 1 once the TTL lapses -
+							// which marks an idle client resuming, the opposite of
+							// saturation. The client reports how many sends its spent
+							// window left waiting; a healthy low-water replenish reports
+							// none and keeps the peak untouched.
+							slot.saturation = leaseReportedSaturation(msg.queued);
+							if (slot.saturation > counters.leaseSaturationPeak) counters.leaseSaturationPeak = slot.saturation;
+							const g = grantSizeFor();
+							slot.gate.requestN(g.count, g.ttlMs);
+							sendLeaseGrant(ws, slot, g);
+						}
+						return;
+					}
+					if (msg.type === 'ingress-bind' && typeof msg.id === 'number' && typeof msg.kind === 'string') {
+						// Client binds a client-allocated ingress id to a decode+route
+						// destination (mirror of the server's `wire-id` announce, reversed).
+						// Resolve the kind to a registered handler; on success store the
+						// binding and ack with `ingress-bound` so the client promotes this
+						// id to binary. An unknown kind gets no binding and no ack - the
+						// client keeps that destination on its JSON fallback, never a
+						// silent drop.
+						const ud = ws.getUserData();
+						if (!ud?.[WS_CAPS]?.has(WIRE_INGRESS_CAP)) return;
+						const bound = bindIngress(ud, ws, msg.id, msg.kind, msg.target);
+						if (bound === true) {
+							sendControl(ws, ingressBoundFrame(msg.id));
+						} else if (bound === null) {
+							sendControl(ws, ingressRefusedFrame(msg.id));
+						} else if (wsDebug) {
+							console.log('[ws] ingress-bind for unregistered kind=%s (kept on JSON fallback)', msg.kind);
+						}
+						return;
+					}
+					if (msg.type === 'game') {
+						// Client-driven relay publish (the game lane). The connection must
+						// hold a publish grant (bound server-side via platform.grantPublish);
+						// the topic IS that grant, never client-supplied, so a client can
+						// never publish to a room it did not join. Ungranted (or a malformed
+						// event) -> game-denied. Granted -> stamp the per-room seq, fan out to
+						// the room excluding this sender, and echo the client id.
+						// `data` carries the raw frame so the byte-rate buckets charge
+						// this lane like every other application-work lane; the game
+						// work itself reads only `msg`.
+						await runAdmittedMessageWork(messageAdmission, ws, { msg, platform, data: message }, runGameApplicationWork, rejectApplicationMessage);
+						return;
+					}
+					if (msg.type === 'liveness' && isLivenessProbe(message, ws.getUserData()[WS_CAPS])) {
+						// Answer a liveness probe in kind, last in the chain so no other
+						// control frame pays for the check. Without the negotiated token
+						// the frame is application data and falls through to the message hook.
+						sendControl(ws, LIVENESS_FRAME);
+						return;
+					}
 				}
-				if (msg.type === 'game') {
-					// Client-driven relay publish (the game lane). The connection must
-					// hold a publish grant (bound server-side via platform.grantPublish);
-					// the topic IS that grant, never client-supplied, so a client can
-					// never publish to a room it did not join. Ungranted (or a malformed
-					// event) -> game-denied. Granted -> stamp the per-room seq, fan out to
-					// the room excluding this sender, and echo the client id.
-					// `data` carries the raw frame so the byte-rate buckets charge
-					// this lane like every other application-work lane; the game
-					// work itself reads only `msg`.
-					await runAdmittedMessageWork(messageAdmission, ws, { msg, platform, data: message }, runGameApplicationWork, rejectApplicationMessage);
-					return;
-				}
-				if (msg.type === 'liveness' && isLivenessProbe(message, ws.getUserData()[WS_CAPS])) {
-					// Answer a liveness probe in kind, last in the chain so no other
-					// control frame pays for the check. Without the negotiated token
-					// the frame is application data and falls through to the message hook.
-					sendControl(ws, LIVENESS_FRAME);
-					return;
-				}
+				// Delegate everything else to the user's handler (if provided).
+				// `msg` is the JSON-parsed envelope when the prefix matched + parsed
+				// to an object + no control type matched; otherwise undefined.
+				await runAdmittedMessageHook(messageAdmission, wsModule.message, ws, { data: message, isBinary, msg, platform: ws.getUserData()[WS_PLATFORM] }, rejectApplicationMessage);
+			} catch (error) {
+				containMessageWorkFailure(ws, error);
 			}
-			// Delegate everything else to the user's handler (if provided).
-			// `msg` is the JSON-parsed envelope when the prefix matched + parsed
-			// to an object + no control type matched; otherwise undefined.
-			await runAdmittedMessageHook(messageAdmission, wsModule.message, ws, { data: message, isBinary, msg, platform: ws.getUserData()[WS_PLATFORM] }, rejectApplicationMessage);
 		},
 
 		dropped: (_ws, message) => {

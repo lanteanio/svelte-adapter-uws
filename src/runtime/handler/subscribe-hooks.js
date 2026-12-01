@@ -195,15 +195,18 @@ export function sendSubscribed(ws, topic, ref) {
 /**
  * Send a `subscribe-denied` ack frame. Same back-compat rule as
  * `sendSubscribed` - silent when the client did not supply a `ref`.
+ * Non-string topics normalize to the empty string so untrusted nested
+ * values never reach JSON serialization.
  *
  * @param {import('uWebSockets.js').WebSocket<any>} ws
- * @param {string} topic
+ * @param {unknown} topic
  * @param {number | string | null} ref
  * @param {string} reason
  */
 export function sendSubscribeDenied(ws, topic, ref, reason) {
 	if (ref === null) return;
-	sendControl(ws, JSON.stringify({ type: 'subscribe-denied', topic, ref, reason }));
+	const wireTopic = typeof topic === 'string' ? topic : '';
+	sendControl(ws, JSON.stringify({ type: 'subscribe-denied', topic: wireTopic, ref, reason }));
 }
 
 const coalescedContinuations = new WeakSet();

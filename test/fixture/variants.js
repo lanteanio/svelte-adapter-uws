@@ -26,6 +26,7 @@ export const POSTURE_EXPORT_PATH = process.platform === 'win32'
 	: join(tmpdir(), 'svelte-adapter-uws-fixture-posture.sock');
 
 export const FIXTURE_VARIANTS = {
+	controlboundary: { out: 'build-control-boundary', handler: './src/hooks.ws.control-boundary.js', websocket: { allowedOrigins: '*' } },
 	publishjitter: { out: 'build-publish-jitter', handler: './src/hooks.ws.publish-jitter.js', websocket: { allowedOrigins: '*' } },
 	cachebase: { out: 'build-cache-base', handler: null, base: '/foo' },
 	resumewire: { out: 'build-resume-wire', handler: './src/hooks.ws.resume-wire.js', websocket: { allowedOrigins: '*', upgradeRateLimit: 100 } },

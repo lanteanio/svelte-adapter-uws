@@ -365,7 +365,7 @@ function runContainedWork(ws, context, work) {
  * @param {any} ws
  * @param {unknown} err
  */
-function containMessageWorkFailure(ws, err) {
+export function containMessageWorkFailure(ws, err) {
 	if (isTestInvariantFailure(err)) throw err;
 	try {
 		let requestId = null;
