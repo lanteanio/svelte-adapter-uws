@@ -1420,6 +1420,313 @@ describe('presence plugin - server', () => {
 			expect(p.count('b')).toBe(1);
 			expect(p.count('c')).toBe(1);
 		});
+
+		it('cleans up wsTopics, cancels holds, emits immediate leave diffs, and unsubscribes non-observers on maxTopics eviction', async () => {
+			vi.useFakeTimers();
+			try {
+				const p = createPresence({
+					key: 'id',
+					select: (ud) => ({ id: ud.id, name: ud.name }),
+					heartbeat: 0,
+					grace: 60_000,
+					maxTopics: 2
+				});
+				const plat = mockPlatform();
+				const alice1 = mockWs({ id: 'alice', name: 'Alice' });
+				const alice2 = mockWs({ id: 'alice', name: 'Alice' });
+				const dual = mockWs({ id: 'dual', name: 'Dual' });
+				const carol = mockWs({ id: 'carol', name: 'Carol' });
+				const observer = mockWs({ id: 'obs', name: 'Obs' });
+
+				p.join(alice1, 't1', plat);
+				p.join(alice2, 't1', plat);
+				p.join(dual, 't1', plat);
+				await p.sync(dual, 't1', plat);
+				await p.sync(observer, 't1', plat);
+				p.join(carol, 't1', plat);
+				p.flushDiffs();
+				// Hold carol in the grace window (socket closed, still visible in roster).
+				p.hooks.close(carol, { platform: plat, code: 1006, leave: false });
+				plat.reset();
+
+				p.join(mockWs({ id: 'b', name: 'B' }), 't2', plat);
+				p.join(mockWs({ id: 'c', name: 'C' }), 't3', plat);
+
+				// Immediate coalesced leave diff for every visible member (live, multi-tab deduped, and held).
+				const evictDiffs = plat.published.filter((m) => m.topic === '__presence:t1' && m.event === 'diff');
+				expect(evictDiffs).toHaveLength(1);
+				expect(evictDiffs[0].data).toEqual({
+					joins: {},
+					leaves: {
+						alice: { id: 'alice', name: 'Alice' },
+						dual: { id: 'dual', name: 'Dual' },
+						carol: { id: 'carol', name: 'Carol' }
+					}
+				});
+
+				// Non-observer participants were unsubscribed; sync-observers (including dual-role) stay subscribed.
+				expect(alice1.isSubscribed('__presence:t1')).toBe(false);
+				expect(alice2.isSubscribed('__presence:t1')).toBe(false);
+				expect(dual.isSubscribed('__presence:t1')).toBe(true);
+				expect(observer.isSubscribed('__presence:t1')).toBe(true);
+
+				// Carol's held timer was cancelled and does not fire later.
+				expect(p.releaseHeld('t1', 'carol')).toBe(false);
+				plat.reset();
+				vi.advanceTimersByTime(120_000);
+				expect(plat.published.filter((m) => m.topic === '__presence:t1')).toHaveLength(0);
+				p.clear();
+			} finally {
+				vi.useRealTimers();
+			}
+		});
+
+		it('allows evicted members to rejoin and ignores stale leaves and updates from evicted sockets', () => {
+			const p = createPresence({
+				key: 'id',
+				select: (ud) => ({ id: ud.id, name: ud.name }),
+				heartbeat: 0,
+				maxTopics: 2
+			});
+			const plat = mockPlatform();
+			const alice1 = mockWs({ id: 'alice', name: 'Alice-1' });
+			p.join(alice1, 't1', plat);
+			p.flushDiffs();
+
+			// Evict t1 by adding t2 and t3.
+			p.join(mockWs({ id: 'b', name: 'B' }), 't2', plat);
+			p.join(mockWs({ id: 'c', name: 'C' }), 't3', plat);
+			p.flushDiffs();
+			plat.reset();
+
+			// A fresh connection joins t1 under the same key 'alice'.
+			const alice2 = mockWs({ id: 'alice', name: 'Alice-2' });
+			p.join(alice2, 't1', plat);
+			p.flushDiffs();
+			plat.reset();
+
+			// Stale update, unsubscribe, and close from evicted alice1 must all be no-ops on fresh t1.
+			p.update(alice1, 't1', { status: 'stale' }, plat);
+			p.hooks.unsubscribe(alice1, 't1', { platform: plat });
+			p.leave(alice1, plat);
+			p.flushDiffs();
+
+			expect(p.count('t1')).toBe(1);
+			expect(p.list('t1')).toEqual([{ id: 'alice', name: 'Alice-2' }]);
+			expect(plat.published).toHaveLength(0);
+
+			// Evicted alice1 can also rejoin t1 cleanly without being blocked by stale wsTopics.
+			p.join(alice1, 't1', plat);
+			p.leave(alice2, plat);
+			p.flushDiffs();
+			expect(p.count('t1')).toBe(1);
+			p.clear();
+		});
+
+		it('discards buffered diffs for an evicted topic and frees connection and per-connection topic capacity', () => {
+			const p = createPresence({
+				key: 'id',
+				select: (ud) => ({ id: ud.id }),
+				heartbeat: 0,
+				maxConnections: 3,
+				maxTopics: 2,
+				maxTopicsPerConnection: 2
+			});
+			const plat = mockPlatform();
+			const ws1 = mockWs({ id: 'u1' });
+			const ws2 = mockWs({ id: 'u2' });
+			const ws3 = mockWs({ id: 'u3' });
+			const ws4 = mockWs({ id: 'u4' });
+
+			// Same-tick joins (not flushed yet) on t1 and t2, then t3 evicts t1.
+			p.join(ws1, 't1', plat);
+			p.update(ws1, 't1', { mood: 'pending' }, plat);
+			p.join(ws2, 't2', plat);
+			p.join(ws3, 't3', plat);
+
+			// Eviction emitted the immediate leave diff for t1 and discarded t1's buffered join/update.
+			expect(plat.published.filter((m) => m.topic === '__presence:t1')).toHaveLength(1);
+			expect(plat.published.find((m) => m.topic === '__presence:t1').data.leaves.u1).toEqual({ id: 'u1', mood: 'pending' });
+			plat.reset();
+
+			// Flushing remaining buffered diffs touches only t2 and t3, never evicted t1.
+			p.flushDiffs();
+			expect(plat.published.map((m) => m.topic).sort()).toEqual(['__presence:t2', '__presence:t3']);
+
+			// ws1 was removed from wsTopics on eviction, so ws4 fits inside maxConnections: 3
+			// without evicting ws2 or ws3.
+			p.join(ws4, 't2', plat);
+			expect(p.count('t2')).toBe(2);
+			expect(p.count('t3')).toBe(1);
+
+			// A socket whose oldest topic was evicted also recovers its maxTopicsPerConnection slot.
+			p.clear();
+			const multi = mockWs({ id: 'm1' });
+			p.join(multi, 'r1', plat);
+			p.join(multi, 'r2', plat);
+			// r1 is evicted by another socket joining r3, freeing one slot on `multi`.
+			p.join(mockWs({ id: 'm2' }), 'r3', plat);
+			p.join(multi, 'r3', plat);
+			expect(p.count('r3')).toBe(2);
+			p.clear();
+		});
+
+		it('folds buffered leaves into the immediate eviction diff when a member left before diffFlushTimer fired', () => {
+			vi.useFakeTimers();
+			try {
+				const p = createPresence({
+					key: 'id',
+					select: (ud) => ({ id: ud.id, name: ud.name }),
+					heartbeat: 0,
+					topicThrottle: 16,
+					maxTopics: 2
+				});
+				const plat = mockPlatform();
+				const alice = mockWs({ id: 'alice', name: 'Alice' });
+				const bob = mockWs({ id: 'bob', name: 'Bob' });
+				p.join(alice, 't1', plat);
+				p.join(bob, 't1', plat);
+				p.join(mockWs({ id: 'c', name: 'Carol' }), 't2', plat);
+				vi.advanceTimersByTime(16);
+				plat.reset();
+
+				// bob leaves t1 (buffered under topicThrottle: 16) while alice stays.
+				p.leave(bob, plat);
+				expect(plat.published).toHaveLength(0);
+
+				// Before the 16 ms flush fires, t3 evicts t1: both bob and alice must appear in leaves.
+				p.join(mockWs({ id: 'd', name: 'Dave' }), 't3', plat);
+				const t1Diffs = plat.published.filter((m) => m.topic === '__presence:t1' && m.event === 'diff');
+				expect(t1Diffs).toHaveLength(1);
+				expect(t1Diffs[0].data).toEqual({
+					joins: {},
+					leaves: {
+						bob: { id: 'bob', name: 'Bob' },
+						alice: { id: 'alice', name: 'Alice' }
+					}
+				});
+
+				// Advancing past topicThrottle must not emit a duplicate diff for t1.
+				plat.reset();
+				vi.advanceTimersByTime(32);
+				expect(plat.published.filter((m) => m.topic === '__presence:t1')).toHaveLength(0);
+				p.clear();
+			} finally {
+				vi.useRealTimers();
+			}
+		});
+
+		it('aborts join without leaking a ghost member when eviction emit triggers leaveAll or closes the joining socket', () => {
+			const p = createPresence({
+				key: 'id',
+				select: (ud) => ({ id: ud.id }),
+				heartbeat: 0,
+				maxTopics: 2
+			});
+			const base = mockPlatform();
+			let onEvict = null;
+			const plat = {
+				...base,
+				publish(topic, event, data, options) {
+					base.publish(topic, event, data, options);
+					if (topic === '__presence:t1' && event === 'diff' && data.leaves && Object.keys(data.leaves).length > 0 && onEvict) {
+						const fn = onEvict;
+						onEvict = null;
+						fn();
+					}
+					return true;
+				}
+			};
+
+			// Case 1: reentrant leaveAll(ws) during eviction emit.
+			p.join(mockWs({ id: 'a' }), 't1', plat);
+			p.join(mockWs({ id: 'b' }), 't2', plat);
+			p.flushDiffs();
+			const joining1 = mockWs({ id: 'c' });
+			onEvict = () => p.leave(joining1, plat);
+			p.join(joining1, 't3', plat);
+			expect(p.count('t3')).toBe(0);
+			expect(joining1.isSubscribed('__presence:t3')).toBe(false);
+			p.clear();
+
+			// Case 2: socket closes natively (getBufferedAmount throws) during eviction emit.
+			p.join(mockWs({ id: 'a' }), 't1', plat);
+			p.join(mockWs({ id: 'b' }), 't2', plat);
+			p.flushDiffs();
+			let closed = false;
+			const joining2 = {
+				...mockWs({ id: 'd' }),
+				getBufferedAmount() {
+					if (closed) throw new Error('closed');
+					return 0;
+				}
+			};
+			onEvict = () => { closed = true; };
+			p.join(joining2, 't3', plat);
+			expect(p.count('t3')).toBe(0);
+			expect(joining2.isSubscribed('__presence:t3')).toBe(false);
+			p.clear();
+		});
+
+		it('handles reentrant join on the same new topic, another new topic, and clear() during eviction emit', () => {
+			const p = createPresence({
+				key: 'id',
+				select: (ud) => ({ id: ud.id }),
+				heartbeat: 0,
+				maxTopics: 2
+			});
+			const base = mockPlatform();
+			let onEvict = null;
+			const plat = {
+				...base,
+				publish(topic, event, data, options) {
+					base.publish(topic, event, data, options);
+					if (event === 'diff' && data.leaves && Object.keys(data.leaves).length > 0 && onEvict) {
+						const fn = onEvict;
+						onEvict = null;
+						fn();
+					}
+					return true;
+				}
+			};
+
+			// Case 1: reentrant join(otherWs, newTopic) must not be wiped out by the outer join.
+			p.join(mockWs({ id: 'a' }), 't1', plat);
+			p.join(mockWs({ id: 'b' }), 't2', plat);
+			p.flushDiffs();
+			const reentrantSame = mockWs({ id: 'other' });
+			onEvict = () => p.join(reentrantSame, 't3', plat);
+			p.join(mockWs({ id: 'outer' }), 't3', plat);
+			expect(p.count('t1')).toBe(0);
+			expect(p.count('t2')).toBe(1);
+			expect(p.count('t3')).toBe(2);
+			expect(p.list('t3').map((m) => m.id).sort()).toEqual(['other', 'outer']);
+			p.clear();
+
+			// Case 2: reentrant join(otherWs, otherNewTopic) keeps active topics bounded by maxTopics.
+			p.join(mockWs({ id: 'a' }), 't1', plat);
+			p.join(mockWs({ id: 'b' }), 't2', plat);
+			p.flushDiffs();
+			onEvict = () => p.join(mockWs({ id: 'other' }), 't4', plat);
+			p.join(mockWs({ id: 'outer' }), 't3', plat);
+			expect(p.count('t1')).toBe(0);
+			expect(p.count('t2')).toBe(0);
+			expect(p.count('t4')).toBe(1);
+			expect(p.count('t3')).toBe(1);
+			p.clear();
+
+			// Case 3: reentrant clear() during eviction emit leaves no orphaned entry.
+			p.join(mockWs({ id: 'a' }), 't1', plat);
+			p.join(mockWs({ id: 'b' }), 't2', plat);
+			p.flushDiffs();
+			onEvict = () => p.clear();
+			const afterClearWs = mockWs({ id: 'outer' });
+			p.join(afterClearWs, 't3', plat);
+			expect(p.count('t1')).toBe(0);
+			expect(p.count('t2')).toBe(0);
+			expect(p.count('t3')).toBe(0);
+			expect(afterClearWs.isSubscribed('__presence:t3')).toBe(false);
+		});
 	});
 });
 
@@ -1434,7 +1741,7 @@ function binaryMockPlatform() {
 		sent: [],
 		publishedWire: [],
 		sentWire: [],
-		publish(topic, event, data) { p.published.push({ topic, event, data }); return true; },
+		publish(topic, event, data, options) { p.published.push({ topic, event, data, options }); return true; },
 		send(ws, topic, event, data) { p.sent.push({ ws, topic, event, data }); return 1; },
 		checkSubscribe: async () => null,
 		publishWire(topic, event, data, codec, options) { p.publishedWire.push({ topic, event, data, codec, options }); return true; },
@@ -1523,6 +1830,40 @@ describe('presence plugin - binary wire', () => {
 
 		expect(platform.sentWire.every((m) => m.options && m.options.compress === true)).toBe(true);
 		expect(platform.publishedWire.every((m) => m.options && m.options.compress === true)).toBe(true);
+	});
+
+	it('passes relay: false and seq: false on every publishWire and publish call (diffs, heartbeats, immediate leaves)', () => {
+		vi.useFakeTimers();
+		try {
+			const wirePresence = createPresence({ key: 'id', select: (ud) => ({ id: ud.id }), heartbeat: 1000, grace: 5000 });
+			const wirePlatform = binaryMockPlatform();
+			const ws1 = mockWs({ id: '1' });
+			wirePresence.join(ws1, 'room', wirePlatform);
+			wirePresence.flushDiffs();
+			vi.advanceTimersByTime(1000);
+			wirePresence.hooks.close(ws1, { platform: wirePlatform, code: 1006, leave: false });
+			wirePresence.releaseHeld('room', '1');
+
+			expect(wirePlatform.publishedWire.map((m) => m.event)).toEqual(['diff', 'heartbeat', 'diff']);
+			expect(wirePlatform.publishedWire.every((m) => m.options?.seq === false && m.options?.relay === false)).toBe(true);
+			wirePresence.clear();
+
+			const jsonPresence = createPresence({ key: 'id', select: (ud) => ({ id: ud.id }), binary: false, heartbeat: 1000, grace: 5000 });
+			const jsonPlatform = binaryMockPlatform();
+			const ws2 = mockWs({ id: '2' });
+			jsonPresence.join(ws2, 'room', jsonPlatform);
+			jsonPresence.flushDiffs();
+			vi.advanceTimersByTime(1000);
+			jsonPresence.hooks.close(ws2, { platform: jsonPlatform, code: 1006, leave: false });
+			jsonPresence.releaseHeld('room', '2');
+
+			expect(jsonPlatform.publishedWire).toHaveLength(0);
+			expect(jsonPlatform.published.map((m) => m.event)).toEqual(['diff', 'heartbeat', 'diff']);
+			expect(jsonPlatform.published.every((m) => m.options?.seq === false && m.options?.relay === false)).toBe(true);
+			jsonPresence.clear();
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	it('the binary state path carries only the default identity field', () => {

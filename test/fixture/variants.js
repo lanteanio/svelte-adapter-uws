@@ -314,6 +314,14 @@ export const FIXTURE_VARIANTS = {
 		websocket: { allowedOrigins: '*', upgradeRateLimit: 2000 }
 	},
 
+	// Presence with a short heartbeat and worker-thread probe, for the
+	// two-worker cluster relay isolation suite.
+	presencecluster: {
+		out: 'build-presence-cluster',
+		handler: './src/hooks.ws.presence-cluster.js',
+		websocket: { allowedOrigins: '*', upgradeRateLimit: 2000 }
+	},
+
 	// Wire-subscribe authorization ARMED.
 	//
 	// Pointed at a handler whose `subscribe` export wraps a real groups-plugin

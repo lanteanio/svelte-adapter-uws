@@ -605,10 +605,8 @@ export function createPresence(options = {}) {
 
 	// The platform reaches this plugin only per call (emit/emitTo receive it), never
 	// at construction, so the codec is registered with the platform's wire-codec
-	// registry lazily on first wire use. That lets the cross-worker relay re-derive
-	// the codec and re-encode presence binary for subscribers on other workers,
-	// instead of degrading them to JSON. One registration per platform; a no-op on a
-	// platform without the registry (the unit-test mock) or when binary is off.
+	// registry lazily on first wire use. One registration per platform; a no-op on
+	// a platform without the registry (the unit-test mock) or when binary is off.
 	let wireCodecRegistered = false;
 	function registerWireCodecOnce(platform) {
 		if (wireCodecRegistered || !wireCodec) return;
@@ -674,15 +672,22 @@ export function createPresence(options = {}) {
 		// whose consistency is re-established by the state snapshot on join,
 		// so they make no monotonic promise and must not consume per-worker
 		// topic counters that would fork across a multi-worker relay.
+		//
+		// `relay: false` keeps in-memory presence strictly local to the worker
+		// that owns those connections: each worker maintains its own roster
+		// map and per-connection `__conn:N` counter, so relaying diffs or
+		// heartbeats across workers would overwrite or remove another worker's
+		// anonymous or multi-tab members. Cluster-wide presence uses the
+		// Redis-backed variant in `svelte-adapter-uws-extensions`.
 		if (wireCodec && typeof platform.publishWire === 'function') {
 			registerWireCodecOnce(platform);
 			// Presence frames are low-frequency (a diff on join/leave; one heartbeat
 			// per interval), so opting into permessage-deflate is a cheap bandwidth
 			// win - the opposite of the 60 Hz cursor hot path, which stays
 			// uncompressed. No-op unless a compressor is configured.
-			platform.publishWire(fullTopic, event, data, wireCodec, { compress: true, seq: false });
+			platform.publishWire(fullTopic, event, data, wireCodec, { compress: true, seq: false, relay: false });
 		} else {
-			platform.publish(fullTopic, event, data, { seq: false });
+			platform.publish(fullTopic, event, data, { seq: false, relay: false });
 		}
 	}
 
@@ -705,6 +710,19 @@ export function createPresence(options = {}) {
 
 	// Auto-generated ID counter for connections without a key field
 	let connCounter = 0;
+
+	// Monotonic generation bumped by clear() so an in-flight join() whose
+	// maxTopics eviction reentrantly called clear() aborts cleanly instead of
+	// writing an orphaned entry into the cleared tracker.
+	let clearEpoch = 0;
+
+	/**
+	 * Active join() calls currently inside the maxTopics eviction loop. Checked
+	 * by leaveAll() so a reentrant close/leave of the joining socket during
+	 * eviction's synchronous emit() aborts the outer join cleanly.
+	 * @type {Array<{ ws: any, left: boolean }>}
+	 */
+	const evictingJoins = [];
 
 	/**
 	 * Platform reference, captured on first use of join/leave/sync.
@@ -739,6 +757,15 @@ export function createPresence(options = {}) {
 	 * @type {Map<string, Map<string, { data: Record<string, any>, fields: Record<string, any> | null, fieldsBytes: number, count: number, held?: any }>>}
 	 */
 	const topicPresence = new Map();
+
+	/**
+	 * Reverse index from topic to the live connections that currently hold a
+	 * participant entry for it in `wsTopics`. Kept in lockstep with `wsTopics`
+	 * so `maxTopics` eviction cleans up only the evicted topic's connections
+	 * without scanning every connection on the server.
+	 * @type {Map<string, Set<any>>}
+	 */
+	const topicSockets = new Map();
 
 	/**
 	 * Members held by the grace window, oldest hold first. A held member has no
@@ -979,6 +1006,11 @@ export function createPresence(options = {}) {
 		if (!entry) return;
 		connTopics.delete(topic);
 		if (connTopics.size === 0) wsTopics.delete(ws);
+		const sockets = topicSockets.get(topic);
+		if (sockets) {
+			sockets.delete(ws);
+			if (sockets.size === 0) topicSockets.delete(topic);
+		}
 
 		const users = topicPresence.get(topic);
 		if (!users) return;
@@ -1095,6 +1127,95 @@ export function createPresence(options = {}) {
 	}
 
 	/**
+	 * True when `ws` still answers as a live socket. uWS throws from
+	 * `getUserData()` once closed; Vite and `createTestServer` throw from
+	 * `getBufferedAmount()` while `getUserData()` keeps returning cached data.
+	 * @param {any} ws
+	 * @returns {boolean}
+	 */
+	function isSocketOpen(ws) {
+		try {
+			ws.getUserData();
+			if (typeof ws.getBufferedAmount === 'function') ws.getBufferedAmount();
+			return true;
+		} catch {
+			return false;
+		}
+	}
+
+	/**
+	 * Evict one topic when `maxTopics` is reached. Removes every participant's
+	 * `wsTopics` entry for the topic, cancels held grace timers, folds any
+	 * buffered leaves for the topic into one immediate leave diff covering
+	 * every visible member (live or held) while discarding superseded buffered
+	 * joins and updates, and releases non-observer wire subscriptions.
+	 * @param {string} topic
+	 * @param {import('../../index.js').Platform} platform
+	 */
+	function evictTopic(topic, platform) {
+		const evictedUsers = topicPresence.get(topic);
+		const sockets = topicSockets.get(topic);
+		const pending = pendingDiffs.get(topic);
+		topicPresence.delete(topic);
+		topicSockets.delete(topic);
+
+		if (sockets) {
+			for (const ws of sockets) {
+				const connTopics = wsTopics.get(ws);
+				if (!connTopics) continue;
+				connTopics.delete(topic);
+				if (connTopics.size === 0) wsTopics.delete(ws);
+			}
+		}
+
+		// Discard buffered diffs for the evicted topic: buffered `leave` entries
+		// are folded into the immediate leave diff below, while buffered `join`
+		// and `update` entries are superseded by `evictedUsers` and must not
+		// flush on the next tick to race a later join on the same topic name.
+		if (pendingDiffs.delete(topic) && pendingDiffs.size === 0 && diffFlushTimer !== null) {
+			clearTimer(diffFlushTimer);
+			diffFlushTimer = null;
+		}
+
+		// Cancel held timers and publish one coalesced leave diff for every
+		// member still visible in the roster (live or grace-held) plus any
+		// already-departed member whose leave was still buffered, BEFORE
+		// releasing participant subscriptions so observers and evicted
+		// participants alike see the departures immediately.
+		/** @type {Record<string, Record<string, any>>} */
+		const leaves = Object.create(null);
+		let hasLeaves = false;
+		if (pending) {
+			for (const [key, e] of pending) {
+				if (e.op === 'leave') {
+					leaves[key] = /** @type {Record<string, any>} */ (e.data);
+					hasLeaves = true;
+				}
+			}
+		}
+		if (evictedUsers) {
+			for (const [key, member] of evictedUsers) {
+				cancelHold(member);
+				leaves[key] = publicData(member);
+				hasLeaves = true;
+			}
+		}
+		if (hasLeaves) {
+			try {
+				emit(TOPIC_PREFIX + topic, 'diff', { joins: Object.create(null), leaves }, platform);
+			} catch { /* A later heartbeat or snapshot repairs a missed diff. */ }
+		}
+
+		if (sockets) {
+			for (const ws of sockets) {
+				if (!wsTopics.get(ws)?.has(topic) && !syncObservers.get(ws)?.has(topic)) {
+					trackedUnsubscribe(ws, TOPIC_PREFIX + topic);
+				}
+			}
+		}
+	}
+
+	/**
 	 * Leave every topic a connection joined, and release its observer taps.
 	 * @param {any} ws
 	 * @param {import('../../index.js').Platform} platform
@@ -1102,6 +1223,11 @@ export function createPresence(options = {}) {
 	 */
 	function leaveAll(ws, platform, graceful) {
 		capturePlatform(platform);
+		if (evictingJoins.length > 0) {
+			for (let i = 0; i < evictingJoins.length; i++) {
+				if (evictingJoins[i].ws === ws) evictingJoins[i].left = true;
+			}
+		}
 		const connTopics = wsTopics.get(ws);
 		if (connTopics) {
 			for (const [topic] of connTopics) {
@@ -1198,7 +1324,10 @@ export function createPresence(options = {}) {
 			// closed mid-await `getUserData()` throws; presence is a
 			// best-effort layer, so silently no-op rather than crash.
 			let userData;
-			try { userData = ws.getUserData(); } catch { return; }
+			try {
+				userData = ws.getUserData();
+				if (typeof ws.getBufferedAmount === 'function') ws.getBufferedAmount();
+			} catch { return; }
 			const data = select(userData);
 			if (!data || typeof data !== 'object') {
 				throw new TypeError(
@@ -1207,6 +1336,33 @@ export function createPresence(options = {}) {
 			}
 			const selectedKey = resolveKey(data);
 			const matchable = selectedKey !== null;
+
+			// Run maxTopics eviction BEFORE mutating wsTopics, topicSockets,
+			// topicPresence, or maxConnections. Eviction emits synchronously and
+			// can trigger reentrant hooks (authorizeDelivery closing this socket,
+			// joining this or another topic, or calling clear()), so loop until
+			// capacity holds and re-verify socket and membership state before
+			// committing the new membership atomically.
+			if (!topicPresence.has(topic) && topicPresence.size >= maxTopics) {
+				const epoch = clearEpoch;
+				const joinFrame = { ws, left: false };
+				evictingJoins.push(joinFrame);
+				try {
+					while (!topicPresence.has(topic) && topicPresence.size >= maxTopics) {
+						const oldest = topicPresence.keys().next().value;
+						if (oldest === undefined || oldest === topic) break;
+						evictTopic(oldest, platform);
+					}
+				} finally {
+					const idx = evictingJoins.lastIndexOf(joinFrame);
+					if (idx !== -1) evictingJoins.splice(idx, 1);
+				}
+				if (clearEpoch !== epoch || joinFrame.left || !isSocketOpen(ws)) return;
+				connTopics = wsTopics.get(ws);
+				if (connTopics && connTopics.has(topic)) return;
+				if (connTopics && connTopics.size >= maxTopicsPerConnection) return;
+			}
+
 			const key = selectedKey ?? '__conn:' + (++connCounter);
 
 			// Track per-connection
@@ -1234,17 +1390,16 @@ export function createPresence(options = {}) {
 				wsTopics.set(ws, connTopics);
 			}
 			connTopics.set(topic, { key, data, matchable });
+			let sockets = topicSockets.get(topic);
+			if (!sockets) {
+				sockets = new Set();
+				topicSockets.set(topic, sockets);
+			}
+			sockets.add(ws);
 
-			// Track per-topic
+			// Track per-topic (re-read in case a reentrant join created it)
 			let users = topicPresence.get(topic);
 			if (!users) {
-				if (topicPresence.size >= maxTopics) {
-					const oldest = topicPresence.keys().next().value;
-					if (oldest !== undefined) {
-						for (const member of topicPresence.get(oldest).values()) cancelHold(member);
-						topicPresence.delete(oldest);
-					}
-				}
 				users = new Map();
 				topicPresence.set(topic, users);
 			}
@@ -1450,6 +1605,7 @@ export function createPresence(options = {}) {
 		},
 
 		clear() {
+			clearEpoch++;
 			if (heartbeatTimer) {
 				clearIntervalTimer(heartbeatTimer);
 				heartbeatTimer = null;
@@ -1457,6 +1613,7 @@ export function createPresence(options = {}) {
 			_platform = null;
 			for (const existing of [...heldMembers.keys()]) cancelHold(existing);
 			wsTopics.clear();
+			topicSockets.clear();
 			topicPresence.clear();
 			pendingDiffs.clear();
 			if (diffFlushTimer !== null) {
@@ -1470,7 +1627,7 @@ export function createPresence(options = {}) {
 		 * to assert on the wire output without awaiting the next-tick
 		 * setTimeout flush. Production code generally does not need to call
 		 * it - the tick flush happens automatically. Useful when a caller
-		 * needs presence state visible to other workers before its own
+		 * needs presence state visible to subscribers before its own
 		 * synchronous block returns (e.g. before responding to an HTTP
 		 * request that just triggered a leave).
 		 */

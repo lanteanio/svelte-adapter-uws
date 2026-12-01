@@ -653,7 +653,7 @@ The wire stays additive: a deployment that never calls `update()` sends the exac
 #### Limitations
 
 - **In-memory only.** Same as replay - server restart clears presence. On restart, clients reconnect and re-subscribe, so the list rebuilds within seconds.
-- **Single-worker only.** Each worker tracks its own presence. In clustered mode, the list reflects only the local worker's connections.
+- **Single-worker only.** Each worker tracks its own presence and publishes presence diffs and heartbeats locally (`relay: false`), never relaying them across workers. In clustered mode, each client sees only the members connected to its own worker, and one worker's heartbeats or leaves do not overwrite or remove members on another worker. Use Redis-backed presence in `svelte-adapter-uws-extensions` for cluster-wide presence.
 - **Requires subscription.** The client must subscribe to the topic (via `on()`, `crud()`, etc.) for the server's `subscribe` hook to fire. `presence('room')` alone shows you the list but doesn't register you as present unless you're also subscribed to `room`.
 
 ### Typed channels

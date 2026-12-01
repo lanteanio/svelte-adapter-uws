@@ -40,7 +40,7 @@
 	"src/plugins/groups/server.js": ["members.set"],
 	"src/plugins/lock/server.js": ["states.set"],
 	"src/plugins/presence/client.js": ["output.set","presenceStores.set","timestamps.set","userMap.set"],
-	"src/plugins/presence/server.js": ["connTopics.set","entries.set","heldMembers.set","pendingDiffs.set","seen.set","syncObservers.set","topicPresence.set","users.set","wsTopics.set"],
+	"src/plugins/presence/server.js": ["connTopics.set","entries.set","heldMembers.set","pendingDiffs.set","seen.set","syncObservers.set","topicPresence.set","topicSockets.set","users.set","wsTopics.set"],
 	"src/plugins/queue/server.js": ["queues.set"],
 	"src/plugins/ratelimit/server.js": ["buckets.set","tenantIds.set","wsKeys.set"],
 	"src/plugins/replay/client.js": ["accumulated.set","output.set"],
