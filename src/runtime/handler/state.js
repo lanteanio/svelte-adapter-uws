@@ -7,6 +7,7 @@
 
 import { createCapCounts } from '../wire.js';
 import { processMonotonicNow } from '../runtime.js';
+import { MAX_RELAY_STREAMS } from '../utils/relay-streams.js';
 import { createDivergenceDiagnosticStore } from '../divergence-diagnostics.js';
 import { assertPublishRateTopic } from '../utils/pressure.js';
 
@@ -202,6 +203,8 @@ export function recordStampedSeen(seenMap, topic, seq, bound) {
 	if (bound !== undefined && seenMap.size !== before) bound.onSeenInsert(topic);
 }
 
+const originStreamBounds = new WeakMap();
+
 /**
  * Per-(topic, origin) contiguity tracking for streams received over the
  * cross-worker relay - the state behind the interior-gap half of the
@@ -237,9 +240,22 @@ export function recordStampedSeen(seenMap, topic, seq, bound) {
  * `above` is allocated lazily (null while the stream is contiguous, the common
  * case) and `holeSince` is 0 when there is no open hole, so a healthy stream
  * costs one small object per (topic, origin).
- * @type {Map<string, Map<number, { w: number, hi: number, above: Set<number> | null, aboveMax: number, aboveRanges: Array<[number, number]>, saturated: boolean, forgottenFloor: number, holeSince: number }>>}
+ * @type {Map<string, Map<number, { generation: number | undefined, birth: number, provenAfter: number, w: number, hi: number, above: Set<number> | null, aboveMax: number, aboveRanges: Array<[number, number]>, saturated: boolean, forgottenFloor: number, holeSince: number }>>}
  */
-export const originStreams = new Map();
+export const originStreams = createOriginStreamRegistry();
+
+/**
+ * Bound total (topic, origin) records, including many origins on one topic.
+ * Only resident records retain names. Fixed scalar history identifies an ambiguous return and the highest ordinal
+ * it might already have delivered; format flags cover mixed identity metadata.
+ * @param {number} [capacity]
+ */
+export function createOriginStreamRegistry(capacity = MAX_RELAY_STREAMS) {
+	if (!Number.isSafeInteger(capacity) || capacity < 1) throw new RangeError('Relay stream capacity must be a positive safe integer');
+	const streams = new Map();
+	originStreamBounds.set(streams, { capacity, order: new Map(), newestBirth: -Infinity, newestGeneration: 0, highestOrdinal: 0, forgottenLegacy: false, forgottenVersioned: false });
+	return streams;
+}
 
 /**
  * Whether the relay-contiguity tracker is running. Off unless the cross-worker
@@ -373,6 +389,64 @@ function aboveRangesContain(ranges, ord) {
 	return false;
 }
 
+function rememberOriginStream(bound, stream) {
+	if (stream.generation === undefined) bound.forgottenLegacy = true;
+	else bound.forgottenVersioned = true;
+	bound.newestBirth = Math.max(bound.newestBirth, stream.birth);
+	if (stream.generation !== undefined) bound.newestGeneration = Math.max(bound.newestGeneration, stream.generation);
+	bound.highestOrdinal = Math.max(bound.highestOrdinal, stream.hi);
+}
+
+function openOriginStream(streams, topic, origin, ord, birth, attachedAt, nowFn, onResync, generation, st) {
+	let bound = originStreamBounds.get(streams);
+	if (bound === undefined) {
+		// Plain caller-owned Maps need the same scalar history even though
+		// their membership is not capped by this factory.
+		bound = { capacity: Infinity, order: null, newestBirth: -Infinity, newestGeneration: 0, highestOrdinal: 0, forgottenLegacy: false, forgottenVersioned: false };
+		originStreamBounds.set(streams, bound);
+	}
+	let provenAfter = 0;
+	let resync = st !== undefined;
+	let evictedTopic;
+	if (bound !== undefined) {
+		if (st !== undefined) {
+			// Replacement forgets history just as eviction does, including when
+			// an old generation is restored after its newer one was evicted.
+			rememberOriginStream(bound, st);
+			bound.order?.delete(st);
+		} else if (bound.order !== null && bound.order.size >= bound.capacity) {
+			const [victim, owner] = bound.order.entries().next().value;
+			bound.order.delete(victim);
+			const origins = streams.get(owner.topic);
+			origins.delete(owner.origin);
+			if (origins.size === 0) streams.delete(owner.topic);
+			rememberOriginStream(bound, victim);
+			evictedTopic = owner.topic;
+		}
+		// A generation counter cannot identify prior unversioned arrivals, and
+		// a birth cannot identify prior versioned arrivals after a format switch.
+		// Opposite-format history therefore keeps its delivered bound regardless
+		// of the new counter or physical birth.
+		if ((generation === undefined ? bound.forgottenVersioned : bound.forgottenLegacy) ||
+			(birth <= bound.newestBirth && (generation === undefined || generation <= bound.newestGeneration))) {
+			provenAfter = bound.highestOrdinal;
+			resync = true;
+		}
+	}
+	let byOrigin = streams.get(topic);
+	if (byOrigin === undefined) { byOrigin = new Map(); streams.set(topic, byOrigin); }
+	const floor = Math.min(provenAfter, ord);
+	if (ord > floor + 1 && birth > attachedAt) {
+		st = { generation, birth, provenAfter, w: floor, hi: ord, above: new Set([ord]), aboveMax: ord, aboveRanges: [], saturated: false, forgottenFloor: Infinity, holeSince: nowFn() };
+	} else {
+		st = { generation, birth, provenAfter, w: ord, hi: ord, above: null, aboveMax: -Infinity, aboveRanges: [], saturated: false, forgottenFloor: Infinity, holeSince: 0 };
+	}
+	byOrigin.set(origin, st);
+	bound.order?.set(st, { topic, origin });
+	if (evictedTopic !== undefined) onResync?.(evictedTopic);
+	if (resync && topic !== evictedTopic) onResync?.(topic);
+}
+
 /**
  * Fold one relayed frame's ordinal into the (topic, origin) stream tracker.
  *
@@ -391,37 +465,48 @@ function aboveRangesContain(ranges, ord) {
  * Pure with respect to inputs other than the supplied map, and `nowFn` is called ONLY when a hole opens - never on the
  * contiguous path - so a healthy relay pays no clock read per frame.
  *
- * @param {Map<string, Map<number, { w: number, hi: number, above: Set<number> | null, aboveMax: number, aboveRanges: Array<[number, number]>, saturated: boolean, forgottenFloor: number, holeSince: number }>>} streams
+ * @param {Map<string, Map<number, { generation: number | undefined, birth: number, provenAfter: number, w: number, hi: number, above: Set<number> | null, aboveMax: number, aboveRanges: Array<[number, number]>, saturated: boolean, forgottenFloor: number, holeSince: number }>>} streams
  * @param {string} topic
  * @param {number} origin - the publishing worker's thread id
  * @param {number} ord - the origin's per-topic relay ordinal for this frame
  * @param {number} birth - origin's process-monotonic instant of this stream's ordinal 1
  * @param {number} attachedAt - our process-monotonic relay-attach instant
  * @param {() => number} nowFn - process-monotonic clock, read lazily
+ * @param {(topic: string) => void} [onResync] invalidate ambiguous continuity
+ * @param {number} [generation] sender identity, separate from physical birth
  * @returns {void}
  */
-export function recordOriginStream(streams, topic, origin, ord, birth, attachedAt, nowFn) {
-	if (typeof ord !== 'number' || typeof origin !== 'number' || typeof birth !== 'number') return;
-	let byOrigin = streams.get(topic);
-	if (byOrigin === undefined) {
-		byOrigin = new Map();
-		streams.set(topic, byOrigin);
-	}
-	const st = byOrigin.get(origin);
-	if (st === undefined) {
-		if (ord > 1 && birth > attachedAt) {
-			// We were already attached when this stream started, so ordinal 1 was
-			// owed to us and never came: the prefix below `ord` is missing.
-			byOrigin.set(origin, { w: 0, hi: ord, above: new Set([ord]), aboveMax: ord, aboveRanges: [], saturated: false, forgottenFloor: Infinity, holeSince: nowFn() });
-		} else {
-			// The stream predates our attach (or this IS its head): whatever came
-			// before was never ours to receive. Baseline here and track from now on.
-			byOrigin.set(origin, { w: ord, hi: ord, above: null, aboveMax: -Infinity, aboveRanges: [], saturated: false, forgottenFloor: Infinity, holeSince: 0 });
-		}
+export function recordOriginStream(streams, topic, origin, ord, birth, attachedAt, nowFn, onResync, generation) {
+	if (typeof ord !== 'number' || typeof birth !== 'number') return;
+	const byOrigin = streams.get(topic);
+	const st = byOrigin === undefined ? undefined : byOrigin.get(origin);
+	if (st !== undefined && generation === st.generation && (generation !== undefined || birth === st.birth)) {
+		if (ord > st.hi) st.hi = ord;
+		if (ord <= st.w) return;
+		if (ord === st.w + 1 && st.above === null) { st.w = ord; return; }
+		recordPendingOriginStream(st, ord, nowFn);
 		return;
 	}
-	if (ord > st.hi) st.hi = ord;
-	if (ord <= st.w) return; // already covered: a duplicate or a late reorder below the watermark
+	recordOpeningOriginStream(streams, topic, origin, ord, birth, attachedAt, nowFn, onResync, generation, st);
+}
+
+/** Admit identity changes separately so contiguous arrivals do not carry the admission path. */
+function recordOpeningOriginStream(streams, topic, origin, ord, birth, attachedAt, nowFn, onResync, generation, st) {
+	if (typeof origin !== 'number' || !Number.isFinite(birth) || (generation !== undefined && (!Number.isSafeInteger(generation) || generation < 1))) return;
+	if (st !== undefined) {
+		if ((st.generation !== undefined && generation !== undefined && generation < st.generation) ||
+			(st.generation === undefined && generation === undefined && birth < st.birth)) {
+			// Delivered old metadata must remain part of the forgotten-history floor.
+			const bound = originStreamBounds.get(streams);
+			if (bound !== undefined) rememberOriginStream(bound, { birth, generation, hi: ord });
+			return;
+		}
+	}
+	openOriginStream(streams, topic, origin, ord, birth, attachedAt, nowFn, onResync, generation, st);
+}
+
+/** Handle a pending hole or a noncontiguous arrival after the identity and high-water checks. */
+function recordPendingOriginStream(st, ord, nowFn) {
 	if (ord === st.w + 1) {
 		st.w = ord;
 		if (st.above !== null) {
@@ -514,6 +599,7 @@ export function recordOriginStream(streams, topic, origin, ord, birth, attachedA
 	}
 }
 
+
 /**
  * Take every hole that has now outlived the grace, reporting each exactly once.
  *
@@ -548,14 +634,16 @@ export function recordOriginStream(streams, topic, origin, ord, birth, attachedA
  * a restarted worker's empty map are all simply absent from the report rather
  * than a disagreement to resolve.
  *
- * @param {Map<string, Map<number, { w: number, hi: number, above: Set<number> | null, aboveMax: number, aboveRanges: Array<[number, number]>, saturated: boolean, forgottenFloor: number, holeSince: number }>>} streams
+ * @param {Map<string, Map<number, { generation: number | undefined, birth: number, provenAfter: number, w: number, hi: number, above: Set<number> | null, aboveMax: number, aboveRanges: Array<[number, number]>, saturated: boolean, forgottenFloor: number, holeSince: number }>>} streams
  * @param {number} nowMs - process-monotonic reading
  * @param {number} graceMs - see GAP_CONFIRM_MS
+ * @param {(topic: string) => void} [onResync] reset ambiguous history after the drain, once per topic
  * @returns {{ topic: string, origin: number, from: number, to: number, count: number }[]}
  */
-export function takeConfirmedGaps(streams, nowMs, graceMs) {
+export function takeConfirmedGaps(streams, nowMs, graceMs, onResync) {
 	/** @type {{ topic: string, origin: number, from: number, to: number, count: number }[]} */
 	const gaps = [];
+	let resyncTopics;
 	for (const [topic, byOrigin] of streams) {
 		for (const [origin, st] of byOrigin) {
 			if (st.holeSince === 0 || nowMs - st.holeSince < graceMs) continue;
@@ -570,7 +658,7 @@ export function takeConfirmedGaps(streams, nowMs, graceMs) {
 				// a report can restart a worker under RESTART_ON_STATE_DIVERGENCE.
 				let lowestAbove = Infinity;
 				for (const s of st.above) if (s < lowestAbove) lowestAbove = s;
-				const from = st.w + 1;
+				const from = Math.max(st.w + 1, st.provenAfter + 1);
 				const lowestRanged = st.aboveRanges.length === 0 ? Infinity : st.aboveRanges[0][0];
 				// The boundary is the lowest ARRIVAL above the hole - exact-buffer
 				// minimum or first compact range - further clamped by the lowest
@@ -582,6 +670,7 @@ export function takeConfirmedGaps(streams, nowMs, graceMs) {
 				// never be emitted: consumers read `count` into
 				// relay_gap_frames_total and a `[from, to]` span into an
 				// operator-facing log line.
+				if (st.w + 1 <= Math.min(to, st.provenAfter) && onResync !== undefined) (resyncTopics ??= new Set()).add(topic);
 				if (to >= from) gaps.push({ topic, origin, from, to, count: to - from + 1 });
 				// The window above the report is unknowable; re-baseline at the
 				// highest arrival, exactly the documented lower-bound trade.
@@ -640,7 +729,10 @@ export function takeConfirmedGaps(streams, nowMs, graceMs) {
 				}
 				// The blocking hole is [w+1, runStart-1]; a hole is open, so the
 				// lowest arrival sits at least two above the watermark.
-				gaps.push({ topic, origin, from: st.w + 1, to: runStart - 1, count: runStart - 1 - st.w });
+				const from = Math.max(st.w + 1, st.provenAfter + 1);
+				const to = runStart - 1;
+				if (st.w + 1 <= Math.min(to, st.provenAfter) && onResync !== undefined) (resyncTopics ??= new Set()).add(topic);
+				if (to >= from) gaps.push({ topic, origin, from, to, count: to - from + 1 });
 				// Consume the reported hole and its bounding run; keep everything
 				// above for its own drain.
 				st.w = runEnd;
@@ -664,6 +756,9 @@ export function takeConfirmedGaps(streams, nowMs, graceMs) {
 			}
 		}
 	}
+	// Observers may publish or alter the registry. Finish the walk before
+	// calling them, and invalidate each affected topic once per drain.
+	if (resyncTopics !== undefined) for (const topic of resyncTopics) onResync(topic);
 	return gaps;
 }
 

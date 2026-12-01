@@ -57,7 +57,7 @@ import { LIVENESS_CAP, LIVENESS_FRAME, isLivenessProbe } from './handler/livenes
 import { ensureWireId, ensureWireState, wireStatePoisoned, poisonWireState, detachWireStates } from './handler/wire-state.js';
 import { joinSharedCohort, leaveSharedCohort } from './handler/cohort.js';
 import { beginResumeCapture, discardResumeCapture, flushResumeTopic, coveredSeqFor } from './handler/resume-buffer.js';
-import { signalRelayGaps } from './handler/lifecycle.js';
+import { signalRelayGaps, signalRelayStreamReset } from './handler/lifecycle.js';
 import { releaseSharedWireId } from './handler/shared-wire-id.js';
 import { carriesPreParsedEnvelope, deniesWireSystemTopicSubscribe, deniesWireSubscribePreHook, deniesWireSubscribeLanding, wantsRecover, recoverIsRevoked, deniesRefLessRecover, deniesRefLessRecoverBatch, recoverRequiresRefFrame, exceedsSubscriptionCap, exceedsPendingSubscribeCap } from './utils/subscribe-policy.js';
 import { startPostureExport } from './utils/posture-export.js';
@@ -1119,7 +1119,7 @@ if (WS_ENABLED) {
 			// apart - the registry is the one place the component, event,
 			// severity, and problem sentence are stated.
 			const RELAY_GAP = adapterErrorDefinition(ADAPTER_ERROR_IDS.RELAY_GAP);
-			const confirmedGaps = takeConfirmedGaps(originStreams, processMonotonicNow(), GAP_CONFIRM_MS);
+			const confirmedGaps = takeConfirmedGaps(originStreams, processMonotonicNow(), GAP_CONFIRM_MS, signalRelayStreamReset);
 			// The operator hears below; this is the affected CLIENTS hearing.
 			// Opted-in subscribers of each gapped sequence-lane topic get the
 			// `gap` marker so they can drop the resume offset that has already

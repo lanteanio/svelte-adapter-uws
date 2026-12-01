@@ -779,14 +779,16 @@ export function getDescriptor() {
  *   `capability` regardless.
  * @param {number} [origin] - The sending worker's thread id.
  * @param {number} [ord] - That worker's per-topic relay ordinal for this frame.
+ * @param {number} [generation] - Unique per-worker stream identity, independent of clock precision.
  * @param {number} [birth] - When that worker opened this topic's relay stream.
- *   The three travel together and identify the frame's place in a dense
+ *   Origin, ordinal and physical birth travel together. Generation identifies
+ *   reopened streams without changing physical time. Their place is in a dense
  *   per-origin stream, which is what makes a DROPPED frame observable: `seq`
  *   alone only reveals a lost tail, since a lost interior frame leaves the max
  *   untouched. Absent from a frame relayed by a worker predating this carry, in
  *   which case the topic is simply not contiguity-checked.
  */
-export function relayPublish(topic, envelope, compress, seq, capability, event, data, origin, ord, birth) {
+export function relayPublish(topic, envelope, compress, seq, capability, event, data, origin, ord, birth, generation) {
 	// Hard tier: a non-string topic or an empty/non-string envelope arriving
 	// from a sibling worker (trusted, same codebase) means our own cross-worker
 	// relay serialization is structurally broken - publishing it would misroute
@@ -800,7 +802,7 @@ export function relayPublish(topic, envelope, compress, seq, capability, event, 
 	});
 	recordSeen(maxSeenSeq, topic, seq, seqBound);
 	if (streamTracking.enabled) {
-		recordOriginStream(originStreams, topic, origin, ord, birth, relayAttach.at, processMonotonicNow);
+		recordOriginStream(originStreams, topic, origin, ord, birth, relayAttach.at, processMonotonicNow, signalRelayStreamReset, generation);
 	}
 	// Codec-aware relay: when the origin worker carried a registered wire codec's
 	// capability alongside the JSON envelope, re-encode binary locally for this
@@ -870,7 +872,7 @@ export function relayPublishBatched(events, compress) {
 		recordSeen(maxSeenSeq, events[i].topic, events[i].seq, seqBound);
 		if (streamTracking.enabled) {
 			recordOriginStream(originStreams, events[i].topic, events[i].origin, events[i].ord, events[i].birth,
-				relayAttach.at, processMonotonicNow);
+				relayAttach.at, processMonotonicNow, signalRelayStreamReset, events[i].generation);
 		}
 	}
 
@@ -982,6 +984,15 @@ export function relayPublishCoalesced(topic, event, key, json) {
  */
 export const RELAY_RESYNC_CAP = 'relay.resync:1';
 
+/** Invalidate forgotten continuity without claiming proven loss. @param {string} topic */
+export function signalRelayStreamReset(topic) {
+	if ((topic.charCodeAt(0) === 95 && topic.charCodeAt(1) === 95) || !maxSeenSeq.has(topic)) return;
+	// Idle topics need no connection walk, but an old offset must still fail.
+	if ((topicSubscriberCounts.get(topic) ?? 0) === 0) { overrideTopicEpoch(topic, randomU32()); return; }
+	signalRelayGaps([{ topic, count: 0 }], true);
+}
+
+
 /**
  * Tell the affected subscribers that this worker lost relayed frames.
  *
@@ -1031,14 +1042,15 @@ export const RELAY_RESYNC_CAP = 'relay.resync:1';
  * resumes without presenting epochs is treated as a match by contract; the
  * bundled client always presents them.)
  *
- * @param {{ topic: string, origin: number, from: number, to: number, count: number }[]} gaps
+ * @param {{ topic: string, origin?: number, from?: number, to?: number, count: number }[]} gaps
  *   One drain's confirmed gaps, exactly as `takeConfirmedGaps` returned them.
+ * @param {boolean} [rehydrate] send an uncertainty reset instead of a proven-gap marker
  * @returns {Map<string, { signalled: number, closed: number, epoch: number }>}
  *   per-topic outcome, keyed by the gapped topic, for the drain's
  *   diagnostics: marker delivery counts plus the topic's minted epoch.
  *   Topics outside the scope above are absent.
  */
-export function signalRelayGaps(gaps) {
+export function signalRelayGaps(gaps, rehydrate = false) {
 	/** @type {Map<string, { lost: number, marker: string, signalled: number, closed: number, epoch: number }>} */
 	const byTopic = new Map();
 	for (const gap of gaps) {
@@ -1052,7 +1064,8 @@ export function signalRelayGaps(gaps) {
 	for (const [topic, entry] of byTopic) {
 		const jitterMs = Math.min(2000, topicSubscriberCounts.get(topic) ?? 0);
 		entry.marker =
-			'{"topic":' + JSON.stringify('__replay:' + topic) + ',"event":"gap","data":{"lost":' + entry.lost + '}' +
+			'{"topic":' + JSON.stringify('__replay:' + topic) +
+			(rehydrate ? ',"event":"rehydrate","data":{}' : ',"event":"gap","data":{"lost":' + entry.lost + '}') +
 			(jitterMs > 0 ? ',"j":' + jitterMs : '') + '}';
 		// The durable half: mint the topic's new generation and install it on
 		// THIS worker - the only worker whose current answer a pre-loss offset

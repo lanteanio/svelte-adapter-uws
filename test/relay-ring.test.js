@@ -82,6 +82,20 @@ describe('a length prefix with bit 31 set', () => {
 });
 
 describe('relay frame codec', () => {
+	it('round-trips generation identity separately from an unchanged physical birth', () => {
+		for (const generation of [1, 2, Number.MAX_SAFE_INTEGER]) {
+			const frame = encodePublishFrame('room', '{}', false, 7, undefined, undefined, undefined, 3, 5, 100, generation);
+			const decoded = decodeRelayFrame(frame);
+			expect(decoded.birth).toBe(100);
+			expect(decoded.generation).toBe(generation);
+			expect(decoded.ord).toBe(5);
+		}
+		expect(decodeRelayFrame(encodePublishFrame('room', '{}', false, null)).generation).toBeUndefined();
+		for (const generation of [0, -1, 1.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
+			expect(() => encodePublishFrame('room', '{}', false, 7, undefined, undefined, undefined, 3, 5, 100, generation)).toThrow(RangeError);
+		}
+	});
+
 	it('round-trips a full publish frame', () => {
 		const frame = encodePublishFrame('room:1', '{"e":"moved"}', true, 42, 'smooth.protocol:1', 'update', { key: 'p1', x: 1.5 });
 		const msg = decodeRelayFrame(frame);
@@ -126,6 +140,93 @@ describe('relay frame codec', () => {
 		];
 		const msg = decodeRelayFrame(encodePublishBatchedFrame(events, true));
 		expect(msg).toEqual({ type: 'publish-batched', events, compress: true });
+	});
+
+	it('preserves exact UTF-8 batched bytes and stream metadata for multibyte and lone-surrogate text', () => {
+		const events = [{ topic: 'room:\u00e9\u6f22\ud83d\ude00\ud800', env: JSON.stringify({ text: '\u00e9\u6f22\ud83d\ude00\udfff' }), seq: null, origin: 7, ord: 9, birth: 100.25, generation: Number.MAX_SAFE_INTEGER }];
+		const expected = Buffer.from(JSON.stringify(events), 'utf8');
+		const frame = encodePublishBatchedFrame(events, true);
+		const view = new DataView(frame.buffer, frame.byteOffset, frame.byteLength);
+		expect(frame.constructor).toBe(Uint8Array);
+		expect(frame.byteLength).toBe(10 + expected.byteLength);
+		expect(view.getUint32(0, true)).toBe(frame.byteLength - 4);
+		expect(view.getUint32(6, true)).toBe(expected.byteLength);
+		expect(frame.subarray(10)).toEqual(new Uint8Array(expected));
+		expect(decodeRelayFrame(frame)).toEqual({ type: 'publish-batched', events, compress: true });
+	});
+
+	it('serializes a batched value once and retains JSON serialization refusals', () => {
+		let calls = 0;
+		const value = { topic: 'room', env: '{}', seq: null, generation: 2 };
+		const frame = encodePublishBatchedFrame([{ toJSON() { calls++; return value; } }], false);
+		expect(calls).toBe(1);
+		expect(decodeRelayFrame(frame).events).toEqual([value]);
+		const circular = [];
+		circular.push(circular);
+		expect(() => encodePublishBatchedFrame(circular, false)).toThrow(TypeError);
+		expect(() => encodePublishBatchedFrame([{ data: 1n }], false)).toThrow(TypeError);
+	});
+
+	it('keeps the publish frame wire bytes and Uint8Array prototype for every optional field', () => {
+		const frame = encodePublishFrame('\u00e9\ud800', '{"v":"\ud83d\ude00"}', true, 42, '', 'evt', { value: '\u6f22' }, 7, 9, 100.25, Number.MAX_SAFE_INTEGER);
+		expect(Buffer.from(frame).toString('hex')).toBe('57000000017f0500c3a9efbfbd0c0000007b2276223a22f09f9880227d0000000000004540000003006576740f0000007b2276616c7565223a22e6bca2227d0700000000000000000022400000000000105940ffffffffffff3f43');
+		expect(Object.getPrototypeOf(frame)).toBe(Uint8Array.prototype);
+		expect(Buffer.isBuffer(frame)).toBe(false);
+		expect(decodeRelayFrame(frame)).toEqual({ type: 'publish', topic: '\u00e9\ufffd', envelope: '{"v":"\ud83d\ude00"}', compress: true, seq: 42, capability: '', event: 'evt', data: { value: '\u6f22' }, origin: 7, ord: 9, birth: 100.25, generation: Number.MAX_SAFE_INTEGER });
+	});
+
+	it('returns plain frame views with exact independent backing stores', () => {
+		for (const make of [
+			() => encodePublishFrame('', '', false, null, '', '', undefined),
+			() => encodePublishFrame('room:\u00e9', '{"v":"\ud83d\ude00"}', true, 42, '', 'evt', { value: '\u6f22' }, 7, 9, 100.25, Number.MAX_SAFE_INTEGER),
+			() => encodePublishBatchedFrame(undefined, false),
+			() => encodePublishBatchedFrame([{ topic: '\u00e9', env: '{}', origin: 7, ord: 9, birth: 100.25, generation: 2 }], true)
+		]) {
+			const first = make();
+			const second = make();
+			expect(Object.getPrototypeOf(first)).toBe(Uint8Array.prototype);
+			expect(Buffer.isBuffer(first)).toBe(false);
+			expect(first.byteOffset).toBe(0);
+			expect(first.buffer.byteLength).toBe(first.byteLength);
+			expect(first.buffer).not.toBe(second.buffer);
+			const retained = Array.from(second);
+			first.fill(0xa5);
+			expect(Array.from(second)).toEqual(retained);
+			const transferred = structuredClone(second, { transfer: [second.buffer] });
+			expect(second.byteLength).toBe(0);
+			expect(second.buffer.byteLength).toBe(0);
+			expect(Array.from(transferred)).toEqual(retained);
+			expect(transferred.byteOffset).toBe(0);
+			expect(transferred.buffer.byteLength).toBe(transferred.byteLength);
+		}
+	});
+
+	it('retains TextEncoder coercion order and JSON errors before generation validation', () => {
+		const trace = [];
+		const name = (label) => ({ [Symbol.toPrimitive](hint) { trace.push(label + ':' + hint); return label; } });
+		const failure = new URIError('JSON conversion refused');
+		let actual;
+		try { encodePublishFrame(name('topic'), name('envelope'), false, null, name('capability'), name('event'), { toJSON() { trace.push('json'); throw failure; } }, 7, 1, 100, 0); } catch (error) { actual = error; }
+		expect(actual).toBe(failure);
+		expect(trace).toEqual(['topic:string', 'envelope:string', 'capability:string', 'event:string', 'json']);
+		expect(() => encodePublishFrame('t', '{}', false, null, undefined, undefined, 1n, 7, 1, 100, 0)).toThrow(TypeError);
+	});
+
+	it('preserves undefined, Symbol name refusals and defined data with no JSON bytes', () => {
+		const absent = decodeRelayFrame(encodePublishFrame(undefined, null, false, null));
+		expect(absent.topic).toBe('');
+		expect(absent.envelope).toBe('null');
+		for (const refuse of [() => encodePublishFrame(Symbol('topic'), '{}', false, null), () => encodePublishFrame('t', '{}', false, null, Symbol('capability'))]) {
+			let failure;
+			try { refuse(); } catch (error) { failure = error; }
+			expect(failure).toMatchObject({ name: 'TypeError', message: 'Cannot convert a Symbol value to a string' });
+		}
+		for (const data of [Symbol('data'), () => {}, { toJSON() { return undefined; } }]) {
+			const frame = encodePublishFrame('t', '{}', false, null, undefined, undefined, data);
+			expect(frame[5] & 16).toBe(16);
+			expect(new DataView(frame.buffer).getUint32(frame.byteLength - 4, true)).toBe(0);
+			expect(() => decodeRelayFrame(frame)).toThrow(SyntaxError);
+		}
 	});
 
 	it('returns null for an unknown frame kind', () => {

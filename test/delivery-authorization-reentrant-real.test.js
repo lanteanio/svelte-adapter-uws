@@ -13,7 +13,7 @@ const runtime = await startRealRuntime({ variant: 'deliveryreentrant' });
 const lifecycle = await import(${JSON.stringify(lifecycleUrl)});
 parentPort.on('message', async (msg) => {
 	if (msg.type === 'relay-forward') {
-		for (const m of msg.messages) lifecycle.relayPublish(m.topic, m.envelope, m.compress, m.seq, m.capability, m.event, m.data, m.origin, m.ord, m.birth);
+		for (const m of msg.messages) lifecycle.relayPublish(m.topic, m.envelope, m.compress, m.seq, m.capability, m.event, m.data, m.origin, m.ord, m.birth, m.generation);
 	}
 	if (msg.type === 'relay-forward-batch') lifecycle.relayPublishBatched(msg.events, msg.compress);
 	if (msg.type === 'runtime-stop') {

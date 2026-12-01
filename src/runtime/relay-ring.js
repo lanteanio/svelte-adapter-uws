@@ -485,10 +485,10 @@ export class RingReader {
 //                          [u32le envelopeLen][envelope]
 //                          [f64le seq]?[u16le capLen][capability]?
 //                          [u16le eventLen][event]?[u32le dataLen][dataJson]?
-//                          [u32le origin][f64le ord][f64le birth]?
+//                          [u32le origin][f64le ord][f64le birth]?[f64le generation]?
 //   flags: bit0 compress, bit1 has seq, bit2 has capability, bit3 has event,
 //          bit4 has data, bit5 has origin+ord+birth (one flag: the three are
-//          stamped together by the sending worker or not at all).
+//          stamped together by the sending worker or not at all), bit6 has generation.
 //   ord/birth are f64 rather than u32: a long-lived high-rate topic can relay
 //   past 2^32 frames, and birth is a fractional-ms clock reading.
 // kind 2 (publish-batched): [u8 flags(bit0 compress)][u32le len][eventsJson]
@@ -503,6 +503,16 @@ const KIND_PUBLISH = 1;
 const KIND_PUBLISH_BATCHED = 2;
 const KIND_PUBLISH_COALESCED = 3;
 
+/** Keep non-string TextEncoder coercion at its original position. @param {any} value @returns {string | Uint8Array} */
+function prepareRelayText(value) { return typeof value === 'string' ? value : textEncoder.encode(value); }
+/** @param {string | Uint8Array} value */
+function relayTextBytes(value) { return typeof value === 'string' ? Buffer.byteLength(value) : value.length; }
+/** @param {Uint8Array} out @param {Buffer} view @param {number} offset @param {string | Uint8Array} value @param {number} bytes */
+function writeRelayText(out, view, offset, value, bytes) {
+	if (typeof value === 'string') view.write(value, offset, bytes, 'utf8');
+	else out.set(value, offset);
+}
+
 /**
  * Encode one relayed publish. Field semantics identical to the postMessage
  * form batchRelay ships. `data` must be JSON-serializable (it is by
@@ -510,21 +520,29 @@ const KIND_PUBLISH_COALESCED = 3;
  * string); a value that cannot stringify makes this THROW, and the caller
  * falls back to the structured-clone path for that message.
  */
-export function encodePublishFrame(topic, envelope, compress, seq, capability, event, data, origin, ord, birth) {
-	const topicB = textEncoder.encode(topic);
-	const envB = textEncoder.encode(envelope);
+export function encodePublishFrame(topic, envelope, compress, seq, capability, event, data, origin, ord, birth, generation) {
+	const topicB = prepareRelayText(topic), topicBytes = relayTextBytes(topicB);
+	const envB = prepareRelayText(envelope), envBytes = relayTextBytes(envB);
 	const hasSeq = typeof seq === 'number';
-	const capB = capability !== undefined ? textEncoder.encode(capability) : null;
-	const eventB = event !== undefined ? textEncoder.encode(event) : null;
-	const dataB = data !== undefined ? textEncoder.encode(JSON.stringify(data)) : null;
+	const capB = capability !== undefined ? prepareRelayText(capability) : null;
+	const capBytes = capB === null ? 0 : relayTextBytes(capB);
+	const eventB = event !== undefined ? prepareRelayText(event) : null;
+	const eventBytes = eventB === null ? 0 : relayTextBytes(eventB);
+	const dataB = data !== undefined ? prepareRelayText(JSON.stringify(data)) : null;
+	const dataBytes = dataB === null ? 0 : relayTextBytes(dataB);
 	const hasOrigin = typeof origin === 'number' && typeof ord === 'number' && typeof birth === 'number';
-	let len = 1 + 1 + 2 + topicB.length + 4 + envB.length;
+	const hasGeneration = hasOrigin && Number.isSafeInteger(generation) && generation > 0;
+	if (generation !== undefined && !hasGeneration) throw new RangeError('Relay stream generation must be a positive safe integer with origin metadata');
+	let len = 1 + 1 + 2 + topicBytes + 4 + envBytes;
 	if (hasSeq) len += 8;
-	if (capB !== null) len += 2 + capB.length;
-	if (eventB !== null) len += 2 + eventB.length;
-	if (dataB !== null) len += 4 + dataB.length;
+	if (capB !== null) len += 2 + capBytes;
+	if (eventB !== null) len += 2 + eventBytes;
+	if (dataB !== null) len += 4 + dataBytes;
 	if (hasOrigin) len += 4 + 8 + 8;
-	const out = new Uint8Array(4 + len);
+	if (hasGeneration) len += 8;
+	// A dedicated allocation owns exactly this frame; every byte is written below.
+	const view = Buffer.allocUnsafeSlow(4 + len);
+	const out = new Uint8Array(view.buffer);
 	const dv = new DataView(out.buffer);
 	dv.setUint32(0, len, true);
 	out[4] = KIND_PUBLISH;
@@ -534,21 +552,23 @@ export function encodePublishFrame(topic, envelope, compress, seq, capability, e
 		(capB !== null ? 4 : 0) |
 		(eventB !== null ? 8 : 0) |
 		(dataB !== null ? 16 : 0) |
-		(hasOrigin ? 32 : 0);
+		(hasOrigin ? 32 : 0) |
+		(hasGeneration ? 64 : 0);
 	let o = 6;
-	dv.setUint16(o, topicB.length, true); o += 2;
-	out.set(topicB, o); o += topicB.length;
-	dv.setUint32(o, envB.length, true); o += 4;
-	out.set(envB, o); o += envB.length;
+	dv.setUint16(o, topicBytes, true); o += 2;
+	writeRelayText(out, view, o, topicB, topicBytes); o += topicBytes;
+	dv.setUint32(o, envBytes, true); o += 4;
+	writeRelayText(out, view, o, envB, envBytes); o += envBytes;
 	if (hasSeq) { dv.setFloat64(o, /** @type {number} */ (seq), true); o += 8; }
-	if (capB !== null) { dv.setUint16(o, capB.length, true); o += 2; out.set(capB, o); o += capB.length; }
-	if (eventB !== null) { dv.setUint16(o, eventB.length, true); o += 2; out.set(eventB, o); o += eventB.length; }
-	if (dataB !== null) { dv.setUint32(o, dataB.length, true); o += 4; out.set(dataB, o); o += dataB.length; }
+	if (capB !== null) { dv.setUint16(o, capBytes, true); o += 2; writeRelayText(out, view, o, capB, capBytes); o += capBytes; }
+	if (eventB !== null) { dv.setUint16(o, eventBytes, true); o += 2; writeRelayText(out, view, o, eventB, eventBytes); o += eventBytes; }
+	if (dataB !== null) { dv.setUint32(o, dataBytes, true); o += 4; writeRelayText(out, view, o, dataB, dataBytes); o += dataBytes; }
 	if (hasOrigin) {
 		dv.setUint32(o, /** @type {number} */ (origin), true); o += 4;
 		dv.setFloat64(o, /** @type {number} */ (ord), true); o += 8;
 		dv.setFloat64(o, /** @type {number} */ (birth), true); o += 8;
 	}
+	if (hasGeneration) { dv.setFloat64(o, generation, true); o += 8; }
 	return out;
 }
 
@@ -557,15 +577,18 @@ export function encodePublishFrame(topic, envelope, compress, seq, capability, e
  * `events` cannot stringify; the caller falls back to structured clone.
  */
 export function encodePublishBatchedFrame(events, compress) {
-	const eventsB = textEncoder.encode(JSON.stringify(events));
-	const len = 1 + 1 + 4 + eventsB.length;
-	const out = new Uint8Array(4 + len);
+	const eventsJson = JSON.stringify(events) ?? '';
+	const eventsBytes = Buffer.byteLength(eventsJson);
+	const len = 1 + 1 + 4 + eventsBytes;
+	// Keep the writer's dedicated allocation and expose a plain frame view.
+	const view = Buffer.allocUnsafeSlow(4 + len);
+	const out = new Uint8Array(view.buffer);
 	const dv = new DataView(out.buffer);
 	dv.setUint32(0, len, true);
 	out[4] = KIND_PUBLISH_BATCHED;
 	out[5] = compress ? 1 : 0;
-	dv.setUint32(6, eventsB.length, true);
-	out.set(eventsB, 10);
+	dv.setUint32(6, eventsBytes, true);
+	view.write(eventsJson, 10, eventsBytes, 'utf8');
 	return out;
 }
 
@@ -640,6 +663,8 @@ export function decodeRelayFrame(frame) {
 			ord = dv.getFloat64(o, true); o += 8;
 			birth = dv.getFloat64(o, true); o += 8;
 		}
+		let generation;
+		if (flags & 64) { generation = dv.getFloat64(o, true); o += 8; }
 		return {
 			type: 'publish',
 			topic,
@@ -651,7 +676,8 @@ export function decodeRelayFrame(frame) {
 			data,
 			origin,
 			ord,
-			birth
+			birth,
+			generation
 		};
 	}
 	if (kind === KIND_PUBLISH_BATCHED) {

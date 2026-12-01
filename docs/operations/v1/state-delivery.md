@@ -21,6 +21,28 @@ partial or truncated. A `tail-sequence-gap` is a lower bound, not proof of the
 root cause. Replay covers only the retained generation/window; `truncated` or
 epoch mismatch requires full rehydration.
 
+## Diagnostic retention
+
+Relay-contiguity metadata has independent FIFO ceilings per worker: 4096
+outbound topic streams and 4096 total inbound (topic, origin-worker) streams.
+These include topics without sequence numbers and remain fixed when
+`maxTopicSeqEntries` is disabled or its entries are protected.
+`stateHashIntervalMs` enables tracking and sets reporting cadence, not capacity.
+
+Reopening an evicted outbound stream starts a new generation, separate from its
+physical birth reading. Receiver eviction, a changed generation, or ambiguous
+continuity sends opted-in sequence subscribers a `rehydrate` marker and changes
+the topic epoch. Disconnected clients presenting the prior epoch rehydrate on
+resume; epoch-less resumes keep the protocol's accepted-match behavior.
+These transitions claim no lost-frame count and do not request worker restart.
+Mixed versioned and unversioned metadata also requires rehydration. Previously
+delivered ordinals retained only by the scalar high water cannot prove loss;
+gaps beyond that bound keep the ordinary proof and grace rules.
+
+The retention, mixed-format and receiver behavior is exercised by
+`test/relay-stream-retention.test.js`, `test/relay-receive-real.test.js` and
+`test/relay-generation-receive-real.test.js`.
+
 ## Abort criteria
 
 - Do not expose raw topics or payloads to logs while correlating a pseudonymous

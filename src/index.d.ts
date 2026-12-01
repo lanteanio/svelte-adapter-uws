@@ -1433,6 +1433,12 @@ export interface WebSocketOptions {
 	 * hash and the worker's thread id cross the thread boundary: no topic
 	 * strings, no payloads, no client identity.
 	 *
+	 * Relay-contiguity metadata is independently capped at 4096 outbound topics
+	 * and 4096 inbound (topic, origin) streams per worker. Sequence topics
+	 * rehydrate under a new topic epoch when continuity is retired, without
+	 * claiming proven frame loss.
+	 * This budget does not grow with this interval or maxTopicSeqEntries.
+	 *
 	 * Off by default (`0`): no reporter timer is scheduled and the path costs
 	 * nothing. In single-process mode the reporter never runs regardless of
 	 * this value (there are no other workers to compare against). The detection

@@ -1,5 +1,6 @@
 import { parentPort, threadId } from 'node:worker_threads';
-import { processMonotonicNow, setTimer } from '../runtime.js';
+import { setTimer } from '../runtime.js';
+import { createRelayOrdinalStreams } from '../utils/relay-streams.js';
 import { streamTracking } from './state.js';
 import { encodePublishFrame, encodePublishBatchedFrame, encodePublishCoalescedFrame } from '../relay-ring.js';
 
@@ -7,7 +8,8 @@ import { encodePublishFrame, encodePublishBatchedFrame, encodePublishCoalescedFr
  * Per-topic outbound relay streams: what this worker has handed to the relay.
  *
  * `ord` counts the frames sent for a topic and `birth` is when the first one was
- * sent. Together with this worker's thread id they let a RECEIVER check the
+ * sent. A separate generation identifies reopenings even at the same physical
+ * instant. Together with this worker's thread id they let a RECEIVER check the
  * stream for holes (see handler/state.js `recordOriginStream`) - the frames it
  * should have received from us, numbered densely, plus the instant the stream
  * began so it can tell "I lost the prefix" from "this was already running before
@@ -22,11 +24,10 @@ import { encodePublishFrame, encodePublishBatchedFrame, encodePublishCoalescedFr
  * meaning - frames we relayed for this topic - so a hole in it is a lost frame
  * and never anything else.
  *
- * One entry per relayed topic, and `birth` is read once when the entry is
- * created, so the steady-state cost is a single map lookup per relayed publish.
- * @type {Map<string, { ord: number, birth: number }>}
+ * At most 4096 topics. Returning after eviction opens a new generation, which
+ * invalidates the receiver's previous continuity instead of reusing ordinals.
  */
-const relayStreams = new Map();
+const relayStreams = createRelayOrdinalStreams();
 
 /**
  * Allocate this worker's next relay ordinal for `topic`, opening the stream (and
@@ -42,26 +43,20 @@ const relayStreams = new Map();
  *
  * Returns null when nothing will read the numbering (every worker in a cluster
  * runs one config, so a receiver would discard it), which keeps both the map and
- * the 20 bytes per frame out of the default deployment entirely.
+ * the 28 bytes per frame out of the default deployment entirely.
  * @param {string} topic
- * @returns {{ ord: number, birth: number } | null}
+ * @returns {{ ord: number, birth: number, generation: number } | null}
  */
 function nextRelayOrdinal(topic) {
 	if (!streamTracking.enabled) return null;
-	let st = relayStreams.get(topic);
-	if (st === undefined) {
-		st = { ord: 0, birth: processMonotonicNow() };
-		relayStreams.set(topic, st);
-	}
-	st.ord++;
-	return st;
+	return relayStreams.next(topic);
 }
 
 /**
  * One queued relay message. A coalesced entry (`coalesced: true`) carries the
  * caller's key and the value's JSON instead of an envelope; the primary
  * forwards it as `publish-coalesced` and it takes no stream ordinal.
- * @typedef {{topic: string, envelope?: string, compress?: boolean, seq?: number | null, capability?: string, event?: string, data?: any, origin?: number, ord?: number, birth?: number, coalesced?: true, key?: string, json?: string}} RelayQueued
+ * @typedef {{topic: string, envelope?: string, compress?: boolean, seq?: number | null, capability?: string, event?: string, data?: any, origin?: number, ord?: number, birth?: number, generation?: number, coalesced?: true, key?: string, json?: string}} RelayQueued
  */
 
 /** @type {Array<RelayQueued> | null} */
@@ -254,6 +249,7 @@ function flushRelayBatch() {
 			m.origin = threadId;
 			m.ord = stream.ord;
 			m.birth = stream.birth;
+			m.generation = stream.generation;
 		}
 	}
 	if (ringWriter !== null) {
@@ -267,7 +263,7 @@ function flushRelayBatch() {
 			try {
 				frame = m.coalesced === true
 					? encodePublishCoalescedFrame(m.topic, /** @type {string} */ (m.event), /** @type {string} */ (m.key), /** @type {string} */ (m.json))
-					: encodePublishFrame(m.topic, m.envelope, m.compress, m.seq, m.capability, m.event, m.data, m.origin, m.ord, m.birth);
+					: encodePublishFrame(m.topic, m.envelope, m.compress, m.seq, m.capability, m.event, m.data, m.origin, m.ord, m.birth, m.generation);
 			} catch {
 				// Unreachable by construction (`data` produced the JSON
 				// envelope, so it stringifies) - but a defensive fallback
@@ -331,7 +327,7 @@ export function batchRelayCoalesced(topic, event, key, json) {
  * (handler/lifecycle.js `relayPublishBatched`) asserts `env` on entry, and the
  * ceiling below reading the wrong lane's field once broke every clustered
  * publishBatched.
- * @typedef {{ topic: string, env: string, seq: number | null, origin?: number, ord?: number, birth?: number }} RelayBatchedEntry
+ * @typedef {{ topic: string, env: string, seq: number | null, origin?: number, ord?: number, birth?: number, generation?: number }} RelayBatchedEntry
  */
 
 /**
@@ -373,11 +369,12 @@ export function relayBatched(events, compress) {
 		}
 	}
 	for (let i = 0; i < events.length; i++) {
-		const stream = nextRelayOrdinal(events[i].topic);
-		if (stream === null) break;
+		if (!streamTracking.enabled) break;
+		const stream = relayStreams.next(events[i].topic);
 		events[i].origin = threadId;
 		events[i].ord = stream.ord;
 		events[i].birth = stream.birth;
+		events[i].generation = stream.generation;
 	}
 	if (ringWriter !== null) {
 		let frame;

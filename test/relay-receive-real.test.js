@@ -115,7 +115,7 @@ describeUWS('relay receive paths record every frame (built runtime)', () => {
 	 * One relayed frame arriving from a sibling worker, through the real
 	 * single-publish receive path.
 	 * @param {string} topic @param {number} ord @param {number} origin
-	 * @param {{ seq?: number | null, birth?: number }} [opts]
+	 * @param {{ seq?: number | null, birth?: number, generation?: number }} [opts]
 	 */
 	function relayOne(topic, ord, origin, opts = {}) {
 		const seq = opts.seq === undefined ? seqFor(ord) : opts.seq;
@@ -134,7 +134,8 @@ describeUWS('relay receive paths record every frame (built runtime)', () => {
 			undefined,
 			origin,
 			ord,
-			birth
+			birth,
+			opts.generation
 		);
 	}
 
@@ -143,7 +144,7 @@ describeUWS('relay receive paths record every frame (built runtime)', () => {
 	 * path. Events are `{ topic, ord }` pairs; each gets its own distinct seq.
 	 * @param {{ topic: string, ord: number }[]} events
 	 * @param {number} origin
-	 * @param {{ birth?: number }} [opts]
+	 * @param {{ birth?: number, generation?: number }} [opts]
 	 */
 	function relayBatch(events, origin, opts = {}) {
 		const birth = opts.birth === undefined ? bornAfterAttach() : opts.birth;
@@ -154,7 +155,8 @@ describeUWS('relay receive paths record every frame (built runtime)', () => {
 				seq: seqFor(e.ord),
 				origin,
 				ord: e.ord,
-				birth
+				birth,
+				generation: opts.generation
 			})),
 			false
 		);
@@ -264,9 +266,12 @@ describeUWS('relay receive paths record every frame (built runtime)', () => {
 			expect(frames.map(f => f.type)).toEqual(['publish-batched', 'publish', 'publish']);
 			expect(frames[0].events.map(e => [e.topic, e.ord])).toEqual([[topic, 1], [sibling, 1]]);
 			expect(frames.slice(1).map(f => f.ord)).toEqual([2, 3]);
+			const generation = frames[0].events[0].generation;
+			expect(generation).toBeGreaterThan(0);
+			expect(frames.slice(1).map(f => f.generation)).toEqual([generation, generation]);
 			for (const f of frames) {
 				if (f.type === 'publish-batched') server.handler.relayPublishBatched(f.events, f.compress);
-				else server.handler.relayPublish(f.topic, f.envelope, f.compress, f.seq, f.capability, f.event, f.data, f.origin, f.ord, f.birth);
+				else server.handler.relayPublish(f.topic, f.envelope, f.compress, f.seq, f.capability, f.event, f.data, f.origin, f.ord, f.birth, f.generation);
 			}
 			expect(state.originStreams.has(topic) && state.originStreams.has(sibling)).toBe(true);
 			const gaps = state.takeConfirmedGaps(state.originStreams, Number.MAX_SAFE_INTEGER, state.GAP_CONFIRM_MS)
@@ -551,4 +556,43 @@ describeUWS('relay receive paths record every frame (built runtime)', () => {
 
 		expect(state.originStreams.has(topic), 'tracking is off: nothing may be recorded').toBe(false);
 	});
+	it('rehydrates a subscribed topic when its diagnostic stream is evicted', async () => {
+		state.streamTracking.enabled = true;
+		const topic = 'relay-recv-retention';
+		const subscriber = await subscriberSocket(topic, ['relay.resync:1']);
+		const before = subscriber.frames.find(frame => frame.type === 'subscribed' && frame.topic === topic).epoch;
+		relayOne(topic, 1, 71);
+		relayOne(topic, 3, 71);
+		for (let i = 0; i < 4097; i++) relayOne('relay-retention-churn:' + i, 1, 72, { seq: null });
+		await new Promise(resolve => setTimeout(resolve, 100));
+		expect(subscriber.frames.some(frame => frame.topic === '__replay:' + topic && frame.event === 'rehydrate')).toBe(true);
+		expect(subscriber.frames.some(frame => frame.topic === '__replay:' + topic && frame.event === 'gap')).toBe(false);
+		const later = await subscriberSocket(topic, null);
+		const after = later.frames.find(frame => frame.type === 'subscribed' && frame.topic === topic).epoch;
+		expect(after).not.toBe(before);
+		expect([...state.originStreams.values()].reduce((sum, origins) => sum + origins.size, 0)).toBeLessThanOrEqual(4096);
+		subscriber.ws.close(); later.ws.close();
+	}, 30000);
+
+
+	for (const reverse of [false, true]) it.each(['single', 'batch'])('resynchronizes mixed metadata through the real %s receive path: reverse ' + reverse, async lane => {
+		state.streamTracking.enabled = true;
+		const topic = 'relay-recv-mixed:' + lane + ':' + reverse;
+		const subscriber = await subscriberSocket(topic, ['relay.resync:1']);
+		const current = reverse ? undefined : 1000 + (lane === 'single' ? 0 : 1);
+		const prior = reverse ? 1000 + (lane === 'single' ? 2 : 3) : undefined;
+		const deliver = (ord, generation) => lane === 'single'
+			? relayOne(topic, ord, 91, { generation })
+			: relayBatch([{ topic, ord }], 91, { generation });
+		try {
+			for (let ord = 1; ord <= 100; ord++) deliver(ord, prior);
+			await expect.poll(() => subscriber.frames.filter(frame => frame.topic === topic && frame.event === 'tick').length).toBe(100);
+			const markerCount = subscriber.frames.filter(frame => frame.topic === '__replay:' + topic && frame.event === 'rehydrate').length;
+			deliver(50, current);
+			expect(gapsFor(topic)).toEqual([]);
+			expect(state.originStreams.get(topic).get(91).generation).toBe(current);
+			await expect.poll(() => subscriber.frames.filter(frame => frame.topic === '__replay:' + topic && frame.event === 'rehydrate').length).toBeGreaterThan(markerCount);
+		} finally { subscriber.ws.terminate(); }
+	}, 30000);
+
 });
