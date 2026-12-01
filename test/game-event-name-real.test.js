@@ -5,6 +5,9 @@
 // `game-denied` INVALID before it gets that far: the sender stays connected,
 // nothing reaches the room, and the room's next frame still takes seq 1.
 
+import { execFile } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { checkGameSerialization } from './fixture/src/lib/server/game-serialization-check.js';
 import { buildBinaryFrame } from '../src/runtime/wire.js';
 import { encodeValue } from '../src/runtime/wire-value.js';
@@ -149,3 +152,16 @@ for (const [surface, available, boot] of SURFACES) {
 		});
 	});
 }
+
+const execFileAsync = promisify(execFile);
+
+(hasUWS ? describe : describe.skip)('deeply nested JSON game frames on a reduced-stack built worker', () => {
+	it('refuses frames that overflow JSON.stringify without exiting the worker or consuming seq', async () => {
+		const helper = fileURLToPath(new URL('./helpers/game-depth-child.mjs', import.meta.url));
+		const { stdout } = await execFileAsync(process.execPath, ['--stack-size=256', helper], {
+			timeout: 120000,
+			maxBuffer: 4 * 1024 * 1024
+		});
+		expect(stdout).toMatch(/GAME_DEPTH_OK \d+/);
+	}, 120000);
+});
