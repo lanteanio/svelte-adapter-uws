@@ -1,3 +1,4 @@
+import { reportShutdownHookError } from '../utils/hook-failure-diagnostic.js';
 // Substituted by the adapter's build step; a free identifier until then.
 /* global ENV_PREFIX */
 /* global WS_ENABLED */
@@ -620,7 +621,7 @@ export async function shutdown(ctx) {
 			// would surface as an unhandled rejection in the middle of the exit.
 			const hook = Promise.resolve(wsModule.shutdown(hookContext)).then(
 				() => true,
-				(err) => { console.error(adapterConsoleLine(ADAPTER_ERROR_IDS.WS_SHUTDOWN_HOOK_THREW), err); return true; }
+				(err) => { reportShutdownHookError(err); return true; }
 			);
 			// The hook keeps running after the budget expires - user code cannot be
 			// interrupted - but it no longer holds the close path. Its `signal` is
@@ -636,7 +637,7 @@ export async function shutdown(ctx) {
 		} catch (err) {
 			// A hook that throws synchronously, before it ever returned a promise.
 			// Log-and-continue: shutdown is best-effort, we cannot refuse.
-			console.error(adapterConsoleLine(ADAPTER_ERROR_IDS.WS_SHUTDOWN_HOOK_THREW), err);
+			reportShutdownHookError(err);
 		}
 	}
 	if (listenSocket) {

@@ -1,3 +1,4 @@
+import { reportShutdownHookError } from './runtime/utils/hook-failure-diagnostic.js';
 import { reportRecoverHookError } from './runtime/utils/recover-hook-diagnostic.js';
 import { requestSendFailureDetail } from './runtime/utils/request-outcome.js';
 import { responseConnectionHeaders, responseContentLength, isResponseHopHeader, responseHeaderBytes } from './runtime/utils/response-headers.js';
@@ -4592,7 +4593,7 @@ export async function createTestServer(options = {}) {
 							// the middle of teardown.
 							const hook = Promise.resolve(
 								handler.shutdown({ platform, reason: 'shutdown', signal, deadline })
-							).then(() => true, (err) => { console.error(adapterConsoleLine(ADAPTER_ERROR_IDS.WS_SHUTDOWN_HOOK_THREW), err); return true; });
+							).then(() => true, (err) => { reportShutdownHookError(err); return true; });
 							// The hook keeps running after the budget expires - user
 							// code cannot be interrupted - but it no longer holds the
 							// close path.
@@ -4607,7 +4608,7 @@ export async function createTestServer(options = {}) {
 						} catch (err) {
 							// A hook that threw synchronously, before it ever returned a
 							// promise. Log-and-continue: shutdown is best-effort.
-							console.error(adapterConsoleLine(ADAPTER_ERROR_IDS.WS_SHUTDOWN_HOOK_THREW), err);
+							reportShutdownHookError(err);
 						} finally {
 							if (budgetTimer !== null) clearTimer(budgetTimer);
 						}

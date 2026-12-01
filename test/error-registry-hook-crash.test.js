@@ -7,7 +7,7 @@
 // handler runs inside this test process, so a throw that escaped a uWS
 // callback would surface here as an unhandled error; what each case requires
 // of a contained failure is the 1011 close the client reads, the indexed line
-// with the original error, and a bystander and a new connection still served.
+// without application error text, and a bystander and a new connection still served.
 //
 // AUTHENTICATE promises an ordinary 500 on the auth POST with upgrades and
 // established connections untouched. RESUME-HOOK promises the harder half:
@@ -19,6 +19,7 @@
 
 import { describe, it, expect, vi, beforeAll, afterAll, afterEach } from 'vitest';
 import { randomUUID } from 'node:crypto';
+import { parseDiagnostic } from '../src/runtime/diagnostic.js';
 import { hasUWS, startRealRuntime, connectRealClient } from './helpers/real-runtime.js';
 
 const describeUWS = hasUWS ? describe : describe.skip;
@@ -232,11 +233,20 @@ describeUWS('the hook-failure entries against the built runtime', () => {
 		return Promise.race([closed, new Promise((resolve) => setTimeout(() => resolve(null), ms))]);
 	}
 
+	function expectSafeHookLine(line, id) {
+		expect(line).toHaveLength(1);
+		const parsed = parseDiagnostic(line[0]);
+		expect(parsed?.format).toBe('canonical');
+		expect(parsed.record.attributes).toEqual({ errorId: id });
+		expect(line[0]).not.toMatch(/__(?:OPEN|DRAIN|CLOSE|MESSAGE)|private-hook-property|private-hook-stack/);
+		return parsed.record;
+	}
+
 	/** @param {import('vitest').MockInstance} spy @param {string} id */
 	async function consoleLine(spy, id, ms = 3000) {
 		const deadline = Date.now() + ms;
 		for (;;) {
-			const hit = spy.mock.calls.find((c) => String(c[0]).includes('[' + id + ']'));
+			const hit = spy.mock.calls.find((c) => parseDiagnostic(c[0])?.record.attributes?.errorId === id);
 			if (hit || Date.now() >= deadline) return hit ?? null;
 			await new Promise((r) => setTimeout(r, 10));
 		}
@@ -267,7 +277,7 @@ describeUWS('the hook-failure entries against the built runtime', () => {
 				offender.send({ type: 'message-hook-failure', token, mode });
 				expect(await within(closed, 3000)).toEqual({ code: 1011, reason: 'Message handler error' });
 				const line = await consoleLine(error, 'ADAPTER-ERR-MESSAGE-HOOK');
-				expect(line?.[1]?.message).toBe('__MESSAGE_HOOK_' + mode.toUpperCase() + '__');
+				expectSafeHookLine(line, 'ADAPTER-ERR-MESSAGE-HOOK');
 				await workerStillServes(bystander, 14);
 			} finally {
 				offender.close();
@@ -294,8 +304,8 @@ describeUWS('the hook-failure entries against the built runtime', () => {
 				expect(closed.reason).toBe('Open handler error');
 				const line = await consoleLine(error, 'ADAPTER-ERR-OPEN-HOOK');
 				expect(line, 'the indexed line is printed').toBeTruthy();
-				expect(String(line[0]).startsWith('[ws] the open hook threw')).toBe(true);
-				expect(line[1]?.message, 'printed with the original throw').toBe(cause);
+				expectSafeHookLine(line, 'ADAPTER-ERR-OPEN-HOOK');
+				expect(line[0]).not.toContain(cause);
 				expect(closedLanes, 'the close hook ran for the failed connection').toEqual([lane]);
 				await workerStillServes(bystander, 11);
 			} finally {
@@ -319,7 +329,7 @@ describeUWS('the hook-failure entries against the built runtime', () => {
 			expect(closed.received).toBeGreaterThanOrEqual(1024 * 1024);
 			const line = await consoleLine(error, 'ADAPTER-ERR-DRAIN-HOOK');
 			expect(line, 'the indexed line is printed').toBeTruthy();
-			expect(line[1]?.message).toBe('__DRAIN_HOOK_CRASH__');
+			expectSafeHookLine(line, 'ADAPTER-ERR-DRAIN-HOOK');
 			await workerStillServes(bystander, 12);
 		} finally {
 			bystander.close();
@@ -336,8 +346,8 @@ describeUWS('the hook-failure entries against the built runtime', () => {
 				expect(await within(client.closed, 3000)).toBeTruthy();
 				const line = await consoleLine(error, 'ADAPTER-ERR-CLOSE-HOOK');
 				expect(line, 'the indexed line is printed').toBeTruthy();
-				expect(String(line[0]).startsWith('[ws] the close hook threw')).toBe(true);
-				expect(line[1]?.message, 'printed with the original throw').toBe(cause);
+				expectSafeHookLine(line, 'ADAPTER-ERR-CLOSE-HOOK');
+				expect(line[0]).not.toContain(cause);
 				await workerStillServes(bystander, 13);
 			} finally {
 				bystander.close();
@@ -355,7 +365,51 @@ describeUWS('the hook-failure entries against the built runtime', () => {
 		client.ws.close(1000);
 		expect(await within(closed, 3000)).not.toBeNull();
 		await new Promise((r) => setTimeout(r, 100));
-		const lines = error.mock.calls.filter((c) => /\[ADAPTER-ERR-(OPEN|DRAIN|CLOSE)-HOOK\]/.test(String(c[0])));
+		const lines = error.mock.calls.filter((c) => /^ws\.(open|drain|close)-hook\.threw$/.test(parseDiagnostic(c[0])?.record.event ?? ''));
 		expect(lines).toHaveLength(0);
 	});
+	for (const [name, lane, cause] of [
+		['message', null, '__MESSAGE_HOOK_THROWS__'],
+		['open', 'open-throws', '__OPEN_HOOK_CRASH__'],
+		['drain', 'drain-throws', '__DRAIN_HOOK_CRASH__'],
+		['close', 'close-throws', '__CLOSE_HOOK_CRASH__']
+	]) {
+		it(name + ' failure reaches the configured operational sink once without raw properties', async () => {
+			const events = [];
+			diagnostic.setOperationalEventSink(record => { events.push(record); });
+			const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+			const bystander = await connectRealClient(server.wsUrl);
+			let offender, laneSocket;
+			try {
+				if (name === 'message') {
+					offender = await connectRealClient(server.wsUrl);
+					const closed = new Promise(resolve => offender.ws.once('close', (code, reason) => resolve({ code, reason: reason.toString() })));
+					offender.send({ type: 'message-hook-failure', token, mode: 'throws' });
+					expect(await within(closed, 3000)).toEqual({ code: 1011, reason: 'Message handler error' });
+				} else {
+					const client = await laneClient(lane, name === 'drain' ? { stall: true } : {});
+					laneSocket = client.ws;
+					if (name === 'close') client.ws.close(1000, 'bye');
+					const closed = await within(client.closed, name === 'drain' ? 10000 : 3000);
+					expect(closed).toBeTruthy();
+					if (name !== 'close') expect(closed.code).toBe(1011);
+					if (name === 'drain') expect(closed.received).toBeGreaterThanOrEqual(1024 * 1024);
+				}
+				// A close callback can run after the client's close event resolves.
+				const deadline = Date.now() + 3000;
+				while (!events.some(record => record.event === 'ws.' + name + '-hook.threw') && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 10));
+				const hits = events.filter(record => record.event === 'ws.' + name + '-hook.threw');
+				expect(hits).toHaveLength(1);
+				expect(hits[0].attributes).toEqual({ errorId: 'ADAPTER-ERR-' + name.toUpperCase() + '-HOOK', error: { name: 'Error', code: null, message: cause } });
+				expect(JSON.stringify(hits[0])).not.toMatch(/private-hook-property|private-hook-stack/);
+				expect(error.mock.calls.filter(call => parseDiagnostic(call[0])?.record.event === hits[0].event)).toHaveLength(0);
+				await workerStillServes(bystander, 15);
+			} finally {
+				offender?.close();
+				laneSocket?.terminate();
+				bystander.close();
+			}
+		}, 30000);
+	}
+
 });

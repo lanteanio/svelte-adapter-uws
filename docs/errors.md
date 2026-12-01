@@ -2,9 +2,9 @@
 
 Search this page with the exact stable ID, code, event, or beginning of the message you saw.
 Every failure emitted as a diagnostic event is indexed below with its cause, what it means
-for traffic, whether anything recovers on its own, and what to do next: 51 entries
-against the 57 distinct diagnostic events emitted from the scanned sources, plus
-38 entries indexing consequential plain console lines that never enter the diagnostic
+for traffic, whether anything recovers on its own, and what to do next: 59 entries
+against the 65 distinct diagnostic events emitted from the scanned sources, plus
+30 entries indexing consequential plain console lines that never enter the diagnostic
 pipeline - each such line is printed through the registry and carries its stable ID tag, so
 the emitted text cannot drift from the prefix indexed here. The remaining emitted events are
 informational, listed under [coverage](#emitted-diagnostic-event-coverage) with no recovery guidance
@@ -91,21 +91,21 @@ generate and ship their own runtime-owned references on the same release channel
 | [ADAPTER-ERR-WORKER-RESTART-LIMIT](#adapter-err-worker-restart-limit) | `cluster.worker.restart-limit` | `[svelte-adapter-uws] Worker restart limit reached for ` |
 | [ADAPTER-ERR-TLS-DEGRADED-EXPIRY](#adapter-err-tls-degraded-expiry) | `tls.degraded-expiry-alert` | `[svelte-adapter-uws] [tls] certificate hot-reload is DEGRADED (` |
 | [ADAPTER-ERR-SENDTO-ASYNC-FILTER](#adapter-err-sendto-async-filter) | `ws.sendto.async-filter-refused` | `[ws] platform.sendTo filter returned a Promise; treating as fail-closed.` |
-| [ADAPTER-ERR-WS-SHUTDOWN-HOOK-THREW](#adapter-err-ws-shutdown-hook-threw) | `ws.shutdown-hook.threw` | `[ws] the WebSocket shutdown hook threw` |
+| [ADAPTER-ERR-WS-SHUTDOWN-HOOK-THREW](#adapter-err-ws-shutdown-hook-threw) | `ws.shutdown-hook.threw` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.websocket event=ws.shutdown-hook.threw severity=error] The WebSocket shutdown hook threw or rejected; teardown continues.` |
 | [ADAPTER-ERR-WS-SHUTDOWN-HOOK-UNSETTLED](#adapter-err-ws-shutdown-hook-unsettled) | `ws.shutdown-hook.unsettled` | `[ws] the WebSocket shutdown hook has not settled after ` |
-| [ADAPTER-ERR-MESSAGE-HOOK](#adapter-err-message-hook) | `ws.message-hook.threw` | `[ws] the message hook threw` |
+| [ADAPTER-ERR-MESSAGE-HOOK](#adapter-err-message-hook) | `ws.message-hook.threw` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.websocket event=ws.message-hook.threw severity=error] The message hook threw or rejected; the connection is closing with code 1011.` |
 | [ADAPTER-ERR-MESSAGE-WORK](#adapter-err-message-work) | `ws.message-work.failed` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.websocket event=ws.message-work.failed severity=error] Handling a client frame failed inside the adapter; the connection was closed.` |
-| [ADAPTER-ERR-OPEN-HOOK](#adapter-err-open-hook) | `ws.open-hook.threw` | `[ws] the open hook threw` |
-| [ADAPTER-ERR-DRAIN-HOOK](#adapter-err-drain-hook) | `ws.drain-hook.threw` | `[ws] the drain hook threw` |
-| [ADAPTER-ERR-CLOSE-HOOK](#adapter-err-close-hook) | `ws.close-hook.threw` | `[ws] the close hook threw` |
+| [ADAPTER-ERR-OPEN-HOOK](#adapter-err-open-hook) | `ws.open-hook.threw` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.websocket event=ws.open-hook.threw severity=error] The open hook threw or rejected; the connection is closing with code 1011.` |
+| [ADAPTER-ERR-DRAIN-HOOK](#adapter-err-drain-hook) | `ws.drain-hook.threw` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.websocket event=ws.drain-hook.threw severity=error] The drain hook threw or rejected; the connection is closing with code 1011.` |
+| [ADAPTER-ERR-CLOSE-HOOK](#adapter-err-close-hook) | `ws.close-hook.threw` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.websocket event=ws.close-hook.threw severity=error] The close hook threw or rejected; connection cleanup continues.` |
 | [ADAPTER-ERR-COALESCED-UNSERIALIZABLE](#adapter-err-coalesced-unserializable) | `ws.send-coalesced.unserializable` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.websocket event=ws.send-coalesced.unserializable severity=error] A queued sendCoalesced value could not be sent and was dropped.` |
 | [ADAPTER-ERR-RECOVER-HOOK](#adapter-err-recover-hook) | `ws.recover-hook.threw` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.resume event=ws.recover-hook.threw severity=error] The recover-on-subscribe hook threw; live subscription continues without replay.` |
 | [ADAPTER-ERR-METRICS-MODULE-SHAPE](#adapter-err-metrics-module-shape) | `ws.metrics.module-shape` | ``[ws] the metrics module must export a registry object as `default`, `metrics` or `registry`; got `` |
 | [ADAPTER-ERR-METRICS-INSTRUMENT](#adapter-err-metrics-instrument) | `ws.metrics.instrument-threw` | `[ws] a metrics instrument threw; further errors from it are suppressed` |
 | [ADAPTER-ERR-POSTURE-EXPORT-DISABLED](#adapter-err-posture-export-disabled) | `ws.posture-export.disabled` | `[ws] posture export disabled: ` |
-| [ADAPTER-ERR-POSTURE-OBSERVER](#adapter-err-posture-observer) | `ws.posture-observer.threw` | `[ws] a posture transition handler threw` |
-| [ADAPTER-ERR-UPGRADE-DEFERRED](#adapter-err-upgrade-deferred) | `ws.upgrade.deferred-failed` | `[ws] a deferred upgrade failed` |
-| [ADAPTER-ERR-WAITING-ROOM-FALLBACK](#adapter-err-waiting-room-fallback) | `ws.waiting-room.renderer-failed` | `[svelte-adapter-uws] the waiting-room renderer failed; serving the built-in English page instead` |
+| [ADAPTER-ERR-POSTURE-OBSERVER](#adapter-err-posture-observer) | `ws.posture-observer.threw` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.websocket event=ws.posture-observer.threw severity=error] A posture transition observer threw after the posture changed.` |
+| [ADAPTER-ERR-UPGRADE-DEFERRED](#adapter-err-upgrade-deferred) | `ws.upgrade.deferred-failed` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.websocket event=ws.upgrade.deferred-failed severity=error] A deferred upgrade failed; the admission queue continues.` |
+| [ADAPTER-ERR-WAITING-ROOM-FALLBACK](#adapter-err-waiting-room-fallback) | `ws.waiting-room.renderer-failed` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.websocket event=ws.waiting-room.renderer-failed severity=error] The waiting-room renderer failed and the adapter served its built-in page.` |
 | [ADAPTER-ERR-DIAGNOSTIC-RECORD-SHAPE](#adapter-err-diagnostic-record-shape) | `ws.diagnostic.record-shape` | `[ws] operational event dropped, invalid record shape` |
 | [ADAPTER-ERR-DIAGNOSTIC-RENDER-COLLAPSE](#adapter-err-diagnostic-render-collapse) | `ws.diagnostic.render-collapse` | `[ws] diagnostic render failed: ` |
 | [ADAPTER-ERR-DIAGNOSTIC-CONSOLE-WRITE](#adapter-err-diagnostic-console-write) | `ws.diagnostic.console-write` | `[ws] diagnostic rendered but the console refused it: ` |
@@ -118,8 +118,8 @@ generate and ship their own runtime-owned references on the same release channel
 ## Emitted diagnostic event coverage
 
 This inventory is derived at generation time by scanning `src/runtime/`, `src/observability.js`,
-and `src/vite.js` for emitted diagnostic events; the runtime emits 57 distinct events.
-The 51 indexed above carry stable IDs and full operator guidance; the remaining 6
+and `src/vite.js` for emitted diagnostic events; the runtime emits 65 distinct events.
+The 59 indexed above carry stable IDs and full operator guidance; the remaining 6
 are informational. That split is enforced by severity rather than by a list: an emitted event
 is exempt from the indexed reference only while every severity it is emitted at is
 informational, so promoting one to a warning or an error fails generation until it is indexed.
@@ -174,9 +174,17 @@ Indexed events:
 - `tls.swap-failed` - [ADAPTER-ERR-TLS-SWAP](#adapter-err-tls-swap)
 - `tls.watch-failed` - [ADAPTER-ERR-TLS-WATCH](#adapter-err-tls-watch)
 - `tls.watch-lost` - [ADAPTER-ERR-TLS-WATCH-LOST](#adapter-err-tls-watch-lost)
+- `ws.shutdown-hook.threw` - [ADAPTER-ERR-WS-SHUTDOWN-HOOK-THREW](#adapter-err-ws-shutdown-hook-threw)
+- `ws.message-hook.threw` - [ADAPTER-ERR-MESSAGE-HOOK](#adapter-err-message-hook)
 - `ws.message-work.failed` - [ADAPTER-ERR-MESSAGE-WORK](#adapter-err-message-work)
+- `ws.open-hook.threw` - [ADAPTER-ERR-OPEN-HOOK](#adapter-err-open-hook)
+- `ws.drain-hook.threw` - [ADAPTER-ERR-DRAIN-HOOK](#adapter-err-drain-hook)
+- `ws.close-hook.threw` - [ADAPTER-ERR-CLOSE-HOOK](#adapter-err-close-hook)
 - `ws.send-coalesced.unserializable` - [ADAPTER-ERR-COALESCED-UNSERIALIZABLE](#adapter-err-coalesced-unserializable)
 - `ws.recover-hook.threw` - [ADAPTER-ERR-RECOVER-HOOK](#adapter-err-recover-hook)
+- `ws.posture-observer.threw` - [ADAPTER-ERR-POSTURE-OBSERVER](#adapter-err-posture-observer)
+- `ws.upgrade.deferred-failed` - [ADAPTER-ERR-UPGRADE-DEFERRED](#adapter-err-upgrade-deferred)
+- `ws.waiting-room.renderer-failed` - [ADAPTER-ERR-WAITING-ROOM-FALLBACK](#adapter-err-waiting-room-fallback)
 
 Indexed console lines (no diagnostic event; the searchable key is the printed prefix and
 the stable ID tag on the line):
@@ -199,18 +207,10 @@ the stable ID tag on the line):
 - `[svelte-adapter-uws] Worker restart limit reached for ` - [ADAPTER-ERR-WORKER-RESTART-LIMIT](#adapter-err-worker-restart-limit)
 - `[svelte-adapter-uws] [tls] certificate hot-reload is DEGRADED (` - [ADAPTER-ERR-TLS-DEGRADED-EXPIRY](#adapter-err-tls-degraded-expiry)
 - `[ws] platform.sendTo filter returned a Promise; treating as fail-closed.` - [ADAPTER-ERR-SENDTO-ASYNC-FILTER](#adapter-err-sendto-async-filter)
-- `[ws] the WebSocket shutdown hook threw` - [ADAPTER-ERR-WS-SHUTDOWN-HOOK-THREW](#adapter-err-ws-shutdown-hook-threw)
 - `[ws] the WebSocket shutdown hook has not settled after ` - [ADAPTER-ERR-WS-SHUTDOWN-HOOK-UNSETTLED](#adapter-err-ws-shutdown-hook-unsettled)
-- `[ws] the message hook threw` - [ADAPTER-ERR-MESSAGE-HOOK](#adapter-err-message-hook)
-- `[ws] the open hook threw` - [ADAPTER-ERR-OPEN-HOOK](#adapter-err-open-hook)
-- `[ws] the drain hook threw` - [ADAPTER-ERR-DRAIN-HOOK](#adapter-err-drain-hook)
-- `[ws] the close hook threw` - [ADAPTER-ERR-CLOSE-HOOK](#adapter-err-close-hook)
 - ``[ws] the metrics module must export a registry object as `default`, `metrics` or `registry`; got `` - [ADAPTER-ERR-METRICS-MODULE-SHAPE](#adapter-err-metrics-module-shape)
 - `[ws] a metrics instrument threw; further errors from it are suppressed` - [ADAPTER-ERR-METRICS-INSTRUMENT](#adapter-err-metrics-instrument)
 - `[ws] posture export disabled: ` - [ADAPTER-ERR-POSTURE-EXPORT-DISABLED](#adapter-err-posture-export-disabled)
-- `[ws] a posture transition handler threw` - [ADAPTER-ERR-POSTURE-OBSERVER](#adapter-err-posture-observer)
-- `[ws] a deferred upgrade failed` - [ADAPTER-ERR-UPGRADE-DEFERRED](#adapter-err-upgrade-deferred)
-- `[svelte-adapter-uws] the waiting-room renderer failed; serving the built-in English page instead` - [ADAPTER-ERR-WAITING-ROOM-FALLBACK](#adapter-err-waiting-room-fallback)
 - `[ws] operational event dropped, invalid record shape` - [ADAPTER-ERR-DIAGNOSTIC-RECORD-SHAPE](#adapter-err-diagnostic-record-shape)
 - `[ws] diagnostic render failed: ` - [ADAPTER-ERR-DIAGNOSTIC-RENDER-COLLAPSE](#adapter-err-diagnostic-render-collapse)
 - `[ws] diagnostic rendered but the console refused it: ` - [ADAPTER-ERR-DIAGNOSTIC-CONSOLE-WRITE](#adapter-err-diagnostic-console-write)
@@ -1043,13 +1043,13 @@ searchable log prefix is:
 ## `ADAPTER-ERR-WS-SHUTDOWN-HOOK-THREW`
 
 - **Code/event:** `ws.shutdown-hook.threw`
-- **Message prefix:** `[ws] the WebSocket shutdown hook threw`
+- **Message prefix:** `[lantean/diagnostic source=svelte-adapter-uws component=runtime.websocket event=ws.shutdown-hook.threw severity=error] The WebSocket shutdown hook threw or rejected; teardown continues.`
 - **Cause:** The `shutdown` export of the WebSocket handler threw synchronously or rejected while the server was closing.
-- **Consequence:** Whatever that hook was flushing did not finish - final writes, external deregistration, or draining a queue. The throw is contained and the teardown carries on regardless, so the loss is silent unless this line is read. The same line prints for the same hook on all three surfaces: under the production runtime and createTestServer the listen socket closes after the hook, and on the dev server the hook runs from the server's own close event, so the socket is already gone by then.
+- **Consequence:** Whatever that hook was flushing did not finish - final writes, external deregistration, or draining a queue. The throw is contained and the teardown carries on regardless, so the failure is reported through the operational sink. The same event is emitted for the same hook on all three surfaces: under the production runtime and createTestServer the listen socket closes after the hook, and on the dev server the hook runs from the server's own close event, so the socket is already gone by then.
 - **Automatic recovery:** None. Shutdown is best-effort and proceeds without the hook.
-- **Next action:** Fix the hook, then check whatever it was flushing for state left behind. Under the production runtime and createTestServer the hook is handed a `signal` it can watch to give up cleanly instead of throwing - but only when a shutdown budget is configured, and it is null without one. The dev server passes no such field at all, so a hook that reads it must tolerate undefined.
+- **Next action:** Fix the hook, then check whatever it was flushing for state left behind. Under the production runtime and createTestServer the hook is handed a `signal` it can watch to give up cleanly instead of throwing - but only when a shutdown budget is configured, and it is null without one. The dev server passes no such field at all, so a hook that reads it must tolerate undefined. Register setOperationalEventSink from svelte-adapter-uws/observability to receive this event with its stable errorId and bounded name, code and message projection. Stack and arbitrary error properties are omitted. The default console and a failed sink's console fallback omit all application error fields; a configured sink receives application-provided text and must redact it as required.
 - **Runtime help:** `docs/errors.md#adapter-err-ws-shutdown-hook-threw`
-- **Runtime sources:** [src/runtime/handler/lifecycle.js](../src/runtime/handler/lifecycle.js), [src/vite.js](../src/vite.js), [src/testing.js](../src/testing.js)
+- **Runtime sources:** [src/runtime/utils/hook-failure-diagnostic.js](../src/runtime/utils/hook-failure-diagnostic.js), [src/runtime/handler/lifecycle.js](../src/runtime/handler/lifecycle.js), [src/vite.js](../src/vite.js), [src/testing.js](../src/testing.js)
 
 <a id="adapter-err-ws-shutdown-hook-unsettled"></a>
 ## `ADAPTER-ERR-WS-SHUTDOWN-HOOK-UNSETTLED`
@@ -1067,11 +1067,11 @@ searchable log prefix is:
 ## `ADAPTER-ERR-MESSAGE-HOOK`
 
 - **Code/event:** `ws.message-hook.threw`
-- **Message prefix:** `[ws] the message hook threw`
+- **Message prefix:** `[lantean/diagnostic source=svelte-adapter-uws component=runtime.websocket event=ws.message-hook.threw severity=error] The message hook threw or rejected; the connection is closing with code 1011.`
 - **Cause:** The application or plugin `message` hook threw or rejected while handling a client frame.
 - **Consequence:** That client's connection is closed with code 1011 and the reason `Message handler error`; the cause stays server-side and is not sent to the client. Other connections are unaffected. A client that reconnects and replays the same frame is closed again.
 - **Automatic recovery:** None for the frame. The client sees a close, and reconnection is the client library's own resume path.
-- **Next action:** Fix the hook, or catch inside it and answer the client deliberately. The error printed with this line is the original throw.
+- **Next action:** Fix the message hook. Register setOperationalEventSink from svelte-adapter-uws/observability to receive ws.message-hook.threw with its stable errorId and bounded name, code and message projection. Stack and arbitrary error properties are omitted. The default console and a failed sink's console fallback omit all application error fields; a configured sink receives application-provided text and must redact it as required.
 - **Runtime help:** `docs/errors.md#adapter-err-message-hook`
 - **Runtime sources:** [src/runtime/utils/hook-boundary.js](../src/runtime/utils/hook-boundary.js)
 
@@ -1091,11 +1091,11 @@ searchable log prefix is:
 ## `ADAPTER-ERR-OPEN-HOOK`
 
 - **Code/event:** `ws.open-hook.threw`
-- **Message prefix:** `[ws] the open hook threw`
+- **Message prefix:** `[lantean/diagnostic source=svelte-adapter-uws component=runtime.websocket event=ws.open-hook.threw severity=error] The open hook threw or rejected; the connection is closing with code 1011.`
 - **Cause:** The application `open` hook threw, or the promise it returned rejected.
 - **Consequence:** That connection is closed with code 1011 and the reason `Open handler error`, and the `close` hook runs for it as for any other close. The cause stays server-side and is not sent to the client. Other connections are unaffected.
 - **Automatic recovery:** None for the connection. The client sees a close, and reconnecting runs `open` again.
-- **Next action:** Fix the hook, or catch inside it and close the connection deliberately with `ws.end(code, reason)`. The error printed with this line is the original throw.
+- **Next action:** Fix the open hook. Register setOperationalEventSink from svelte-adapter-uws/observability to receive ws.open-hook.threw with its stable errorId and bounded name, code and message projection. Stack and arbitrary error properties are omitted. The default console and a failed sink's console fallback omit all application error fields; a configured sink receives application-provided text and must redact it as required.
 - **Runtime help:** `docs/errors.md#adapter-err-open-hook`
 - **Runtime sources:** [src/runtime/utils/hook-boundary.js](../src/runtime/utils/hook-boundary.js)
 
@@ -1103,11 +1103,11 @@ searchable log prefix is:
 ## `ADAPTER-ERR-DRAIN-HOOK`
 
 - **Code/event:** `ws.drain-hook.threw`
-- **Message prefix:** `[ws] the drain hook threw`
+- **Message prefix:** `[lantean/diagnostic source=svelte-adapter-uws component=runtime.websocket event=ws.drain-hook.threw severity=error] The drain hook threw or rejected; the connection is closing with code 1011.`
 - **Cause:** The application `drain` hook threw, or the promise it returned rejected, when uWS reported the connection's send buffer draining.
 - **Consequence:** That connection is closed with code 1011 and the reason `Drain handler error`. The cause stays server-side and is not sent to the client. Other connections are unaffected.
 - **Automatic recovery:** None for the connection. The client sees a close and reconnects.
-- **Next action:** Fix the hook, or catch inside it. The error printed with this line is the original throw.
+- **Next action:** Fix the drain hook. Register setOperationalEventSink from svelte-adapter-uws/observability to receive ws.drain-hook.threw with its stable errorId and bounded name, code and message projection. Stack and arbitrary error properties are omitted. The default console and a failed sink's console fallback omit all application error fields; a configured sink receives application-provided text and must redact it as required.
 - **Runtime help:** `docs/errors.md#adapter-err-drain-hook`
 - **Runtime sources:** [src/runtime/utils/hook-boundary.js](../src/runtime/utils/hook-boundary.js)
 
@@ -1115,11 +1115,11 @@ searchable log prefix is:
 ## `ADAPTER-ERR-CLOSE-HOOK`
 
 - **Code/event:** `ws.close-hook.threw`
-- **Message prefix:** `[ws] the close hook threw`
+- **Message prefix:** `[lantean/diagnostic source=svelte-adapter-uws component=runtime.websocket event=ws.close-hook.threw severity=error] The close hook threw or rejected; connection cleanup continues.`
 - **Cause:** The application `close` hook threw, or the promise it returned rejected.
-- **Consequence:** Only the log line. The connection was already closed, and the runtime's own teardown for it (subscriptions, counters, the live connection set) still runs.
+- **Consequence:** The failure is reported. The connection was already closed, and the runtime's own teardown for it (subscriptions, counters, the live connection set) still runs.
 - **Automatic recovery:** Not needed; nothing is left half-closed.
-- **Next action:** Fix the hook. Whatever it was cleaning up after the throw was skipped, so check the state it owns. The error printed with this line is the original throw.
+- **Next action:** Fix the close hook. Register setOperationalEventSink from svelte-adapter-uws/observability to receive ws.close-hook.threw with its stable errorId and bounded name, code and message projection. Stack and arbitrary error properties are omitted. The default console and a failed sink's console fallback omit all application error fields; a configured sink receives application-provided text and must redact it as required.
 - **Runtime help:** `docs/errors.md#adapter-err-close-hook`
 - **Runtime sources:** [src/runtime/utils/hook-boundary.js](../src/runtime/utils/hook-boundary.js)
 
@@ -1187,37 +1187,37 @@ searchable log prefix is:
 ## `ADAPTER-ERR-POSTURE-OBSERVER`
 
 - **Code/event:** `ws.posture-observer.threw`
-- **Message prefix:** `[ws] a posture transition handler threw`
+- **Message prefix:** `[lantean/diagnostic source=svelte-adapter-uws component=runtime.websocket event=ws.posture-observer.threw severity=error] A posture transition observer threw after the posture changed.`
 - **Cause:** The adapter's own protection-posture transition handler threw. It records the transition metric, prints the posture line, then pushes the new posture to the export socket. The metric is contained and the export push contains its own failures, so what remains is the console write.
 - **Consequence:** The posture CHANGED and the runtime is shedding or recovering as configured, but the record of it did not finish. What went missing is the posture log line, and with it the IMMEDIATE export push that follows it - a defense daemon reacting to the change does not get it at the instant of transition. The staleness that leaves is shorter than a sample, not longer: the posture advances from inside the 1 Hz pressure sampler, and that same sampler run pushes the ordinary posture heartbeat a few statements later, so an export reader carries the true posture before the tick that raised it has finished.
 - **Automatic recovery:** The heartbeat later in the SAME sampler run carries the new posture, so no export reader waits for another transition or another second; the next transition runs the handler again, since a throw does not unregister it. Only the incident-timeline console line for this transition is gone for good.
-- **Next action:** This is an adapter-internal failure - report it with the error printed beside it. The console write is the candidate to look at first: the transition metric is recorded before it and is contained, and the export push after it contains its own failures (a non-serializable snapshot and a slow client are both handled inside it). A configured metrics registry is NOT a candidate - an instrument that throws is contained and prints ADAPTER-ERR-METRICS-INSTRUMENT instead of reaching this handler.
+- **Next action:** Check the transition observer and its logger. A configured operational sink receives bounded exception details. The default console records the stable error ID.
 - **Runtime help:** `docs/errors.md#adapter-err-posture-observer`
-- **Runtime sources:** [src/runtime/utils/pressure.js](../src/runtime/utils/pressure.js)
+- **Runtime sources:** [src/runtime/utils/hook-failure-diagnostic.js](../src/runtime/utils/hook-failure-diagnostic.js)
 
 <a id="adapter-err-upgrade-deferred"></a>
 ## `ADAPTER-ERR-UPGRADE-DEFERRED`
 
 - **Code/event:** `ws.upgrade.deferred-failed`
-- **Message prefix:** `[ws] a deferred upgrade failed`
+- **Message prefix:** `[lantean/diagnostic source=svelte-adapter-uws component=runtime.websocket event=ws.upgrade.deferred-failed severity=error] A deferred upgrade failed; the admission queue continues.`
 - **Cause:** A WebSocket upgrade held back by the admission queue threw when it was finally completed, after the client had already passed admission.
 - **Consequence:** That one client never connects. Its response is left unfinished rather than refused, so it typically waits out its own timeout instead of seeing an error, and it retries as if the server were briefly unavailable. The admission slot it held is released, and the other upgrades in the same drain still run.
 - **Automatic recovery:** None for that connection; the client reconnects on its own schedule.
-- **Next action:** Read the error printed with this line. Its source cannot be your upgrade hook - the hook had already resolved before the completion was deferred; what runs here is the socket write, the native upgrade, the permit bookkeeping, and, on the fast path, the tracing hook. A repeated throw usually means sockets are dying in the queue before their turn comes - the admission backlog is holding upgrades longer than clients wait.
+- **Next action:** Inspect the bounded error attached to this event in your configured operational sink. Its source cannot be your upgrade hook - the hook had already resolved before the completion was deferred; what runs here is the socket write, the native upgrade, the permit bookkeeping, and, on the fast path, the tracing hook. A repeated throw usually means sockets are dying in the queue before their turn comes - the admission backlog is holding upgrades longer than clients wait. Register setOperationalEventSink from svelte-adapter-uws/observability to receive this event with its stable errorId and bounded name, code and message projection. Stack and arbitrary error properties are omitted. The default console and a failed sink's console fallback omit all application error fields; a configured sink receives application-provided text and must redact it as required.
 - **Runtime help:** `docs/errors.md#adapter-err-upgrade-deferred`
-- **Runtime sources:** [src/runtime/utils/upgrade-admission.js](../src/runtime/utils/upgrade-admission.js)
+- **Runtime sources:** [src/runtime/utils/hook-failure-diagnostic.js](../src/runtime/utils/hook-failure-diagnostic.js), [src/runtime/utils/upgrade-admission.js](../src/runtime/utils/upgrade-admission.js)
 
 <a id="adapter-err-waiting-room-fallback"></a>
 ## `ADAPTER-ERR-WAITING-ROOM-FALLBACK`
 
 - **Code/event:** `ws.waiting-room.renderer-failed`
-- **Message prefix:** `[svelte-adapter-uws] the waiting-room renderer failed; serving the built-in English page instead`
+- **Message prefix:** `[lantean/diagnostic source=svelte-adapter-uws component=runtime.websocket event=ws.waiting-room.renderer-failed severity=error] The waiting-room renderer failed and the adapter served its built-in page.`
 - **Cause:** The module named by `waitingRoom.renderer` threw, or returned a result the runtime could not accept, while rendering the over-capacity page.
 - **Consequence:** The visitor turned away by that request receives the built-in English page instead of the rendered one, so localization, branding and any per-request content are lost for it. The capacity decision itself is unaffected. The line prints once per worker, so a renderer that keeps failing reports only the first one.
 - **Automatic recovery:** The renderer is called again on the next request, so a failure that depends on the request self-heals; a renderer that always throws serves the built-in page every time.
-- **Next action:** Fix the renderer and redeploy. A renderer must return a complete document meeting the accessible baseline, which is validated on the first successful render rather than at build time; when the baseline is what failed the error printed with this line names the requirement, and for any other throw it is the renderer's own error.
+- **Next action:** Fix the renderer and redeploy. Use a configured operational sink to inspect the bounded exception details. Check that the first successful result meets the accessible document requirements.
 - **Runtime help:** `docs/errors.md#adapter-err-waiting-room-fallback`
-- **Runtime sources:** [src/runtime/utils/upgrade-admission.js](../src/runtime/utils/upgrade-admission.js)
+- **Runtime sources:** [src/runtime/utils/hook-failure-diagnostic.js](../src/runtime/utils/hook-failure-diagnostic.js)
 
 <a id="adapter-err-diagnostic-record-shape"></a>
 ## `ADAPTER-ERR-DIAGNOSTIC-RECORD-SHAPE`

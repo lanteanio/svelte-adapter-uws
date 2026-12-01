@@ -325,8 +325,9 @@ describe('generated operational error reference', () => {
 		// from that same binding - not a value echo, which would be circular.
 		const derivedBlockFor = (source, entry) => {
 			const src = read(source);
-			const bind = /\b(?:const|let)\s+([A-Za-z_$][\w$]*)\s*=\s*adapterErrorDefinition\(ADAPTER_ERROR_IDS\.([A-Z0-9_]+)\)/.exec(src);
-			if (!bind || ADAPTER_ERROR_IDS[bind[2]] !== entry.id) return null;
+			const bindings = src.matchAll(/\b(?:const|let)\s+([A-Za-z_$][\w$]*)\s*=\s*adapterErrorDefinition\(ADAPTER_ERROR_IDS\.([A-Z0-9_]+)\)/g);
+			const bind = Array.from(bindings).find((candidate) => ADAPTER_ERROR_IDS[candidate[2]] === entry.id);
+			if (!bind) return null;
 			const x = bind[1];
 			const lines = src.split(/\r?\n/);
 			const at = lines.findIndex((line) => line.includes('event: ' + x + '.event'));
@@ -460,10 +461,10 @@ describe('generated operational error reference', () => {
 		});
 
 		it('accepts a line printed through the registry, and one recorded with a reason', () => {
-			const indexedSource = "console.error(adapterConsoleLine(ADAPTER_ERROR_IDS.MESSAGE_HOOK), err);\n";
+			const indexedSource = "console.error(adapterConsoleLine(ADAPTER_ERROR_IDS.DIAGNOSTIC_RENDER_COLLAPSE, event));\n";
 			// At the file the entry declares as a source - the gate refuses the
 			// same call anywhere the entry does not name.
-			const result = auditConsoleFailures(indexedSource, 'runtime/utils/hook-boundary.js', new Map());
+			const result = auditConsoleFailures(indexedSource, 'runtime/diagnostic.js', new Map());
 			expect(result.failures).toEqual([]);
 			expect(result.indexed).toBe(1);
 

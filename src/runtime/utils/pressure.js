@@ -1,4 +1,4 @@
-import { ADAPTER_ERROR_IDS, adapterConsoleLine } from '../error-registry.js';
+import { reportPostureObserverError } from './hook-failure-diagnostic.js';
 
 /**
  * Resolve which pressure signal (if any) is firing for a given sample.
@@ -277,7 +277,7 @@ export function createPosture(cfg) {
 				try {
 					onTransition(prev, level);
 				} catch (err) {
-					console.error(adapterConsoleLine(ADAPTER_ERROR_IDS.POSTURE_OBSERVER), err);
+					reportPostureObserverError(err);
 				}
 			}
 		}

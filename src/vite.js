@@ -1,3 +1,4 @@
+import { reportShutdownHookError } from './runtime/utils/hook-failure-diagnostic.js';
 import { reportRecoverHookError } from './runtime/utils/recover-hook-diagnostic.js';
 import { requestSendFailureDetail } from './runtime/utils/request-outcome.js';
 import { responseConnectionHeaders, responseContentLength, isResponseHopHeader } from './runtime/utils/response-headers.js';
@@ -2687,7 +2688,7 @@ export default function uws(options = {}) {
 		const cleanup = async () => {
 			if (!instance.epoch.abandoned) instance.epoch.handlers = instance.handlers;
 			try { await runLifecycleHook(instance, 'shutdown'); }
-			catch (error) { console.error(adapterConsoleLine(ADAPTER_ERROR_IDS.WS_SHUTDOWN_HOOK_THREW), error); }
+			catch (error) { reportShutdownHookError(error); }
 			finally {
 				if (instance.epoch.handlers === instance.handlers) instance.epoch.handlers = retiredHandlers;
 				replacePlatform(instance);

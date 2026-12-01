@@ -10,6 +10,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { createServer } from 'node:http';
 import { WebSocket } from 'ws';
+import { parseDiagnostic } from '../src/runtime/diagnostic.js';
 import { hasUWS } from './helpers/real-runtime.js';
 
 /** Teardown registered by whichever surface a case booted. */
@@ -99,11 +100,20 @@ function within(p, ms) {
 	return Promise.race([p, new Promise((resolve) => setTimeout(() => resolve(null), ms))]);
 }
 
+function expectSafeHookLine(line, id) {
+	expect(line).toHaveLength(1);
+	const parsed = parseDiagnostic(line[0]);
+	expect(parsed?.format).toBe('canonical');
+	expect(parsed.record.attributes).toEqual({ errorId: id });
+	expect(line[0]).not.toMatch(/__(?:OPEN|DRAIN|CLOSE|MESSAGE)|private-hook-property|private-hook-stack/);
+	return parsed.record;
+}
+
 /** @param {import('vitest').MockInstance} spy @param {string} id */
 async function consoleLine(spy, id, ms = 2000) {
 	const deadline = Date.now() + ms;
 	for (;;) {
-		const hit = spy.mock.calls.find((c) => String(c[0]).includes('[' + id + ']'));
+		const hit = spy.mock.calls.find((c) => parseDiagnostic(c[0])?.record.attributes?.errorId === id);
 		if (hit || Date.now() >= deadline) return hit ?? null;
 		await new Promise((r) => setTimeout(r, 10));
 	}
@@ -143,7 +153,8 @@ describe.each(SURFACES)('lifecycle hook boundary on $label', ({ boot }) => {
 			expect(closed.reason).toBe('Open handler error');
 			const line = await consoleLine(error, 'ADAPTER-ERR-OPEN-HOOK');
 			expect(line, 'the indexed line is printed').toBeTruthy();
-			expect(line[1]?.message).toBe(lane === 'throws' ? '__OPEN_THROWS__' : '__OPEN_REJECTS__');
+			expectSafeHookLine(line, 'ADAPTER-ERR-OPEN-HOOK');
+			expect(line[0]).not.toMatch(/__OPEN_(?:THROWS|REJECTS)__/);
 			expect(await until(() => seen.closes === 1), 'the close hook ran for the failed connection').toBe(true);
 			await servesNewConnection(url, mode);
 		});
@@ -158,7 +169,8 @@ describe.each(SURFACES)('lifecycle hook boundary on $label', ({ boot }) => {
 			leaving.ws.close(1000);
 			const line = await consoleLine(error, 'ADAPTER-ERR-CLOSE-HOOK');
 			expect(line, 'the indexed line is printed').toBeTruthy();
-			expect(line[1]?.message).toBe(lane === 'throws' ? '__CLOSE_THROWS__' : '__CLOSE_REJECTS__');
+			expectSafeHookLine(line, 'ADAPTER-ERR-CLOSE-HOOK');
+			expect(line[0]).not.toMatch(/__CLOSE_(?:THROWS|REJECTS)__/);
 			// The surface's own teardown after the hook still ran: the closed
 			// connection left the live set.
 			expect(await until(() => seen.platform.connections === 0), 'the connection is released').toBe(true);
@@ -175,7 +187,7 @@ describe.each(SURFACES)('lifecycle hook boundary on $label', ({ boot }) => {
 		c.ws.close(1000);
 		expect(await within(c.closed, 2000)).toBeTruthy();
 		await new Promise((r) => setTimeout(r, 50));
-		const lines = error.mock.calls.filter((c) => /\[ADAPTER-ERR-(OPEN|CLOSE)-HOOK\]/.test(String(c[0])));
+		const lines = error.mock.calls.filter((c) => /^ws\.(open|close)-hook\.threw$/.test(parseDiagnostic(c[0])?.record.event ?? ''));
 		expect(lines).toHaveLength(0);
 	});
 });

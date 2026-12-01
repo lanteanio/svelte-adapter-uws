@@ -25,6 +25,7 @@
 // code either way, and on POSIX the real signal is used.
 
 import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from 'vitest';
+import { parseDiagnostic, setOperationalEventSink } from '../src/runtime/diagnostic.js';
 import { spawn, execFileSync } from 'node:child_process';
 import { cpSync, existsSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -403,14 +404,51 @@ describeUWS('the app shutdown hook under the shutdown budget', () => {
 		// to its end - the throw is contained, not allowed to refuse the shutdown.
 		expect(globalThis[probe].ctx.reason).toBe('SIGTERM');
 		expect(lifecycle.lifecycleState()).toBe('closed');
-		// The loss is silent unless this line is read, so the line is what these
-		// assertions bind: the documented prefix, the stable ID tag, and the
-		// hook's own error attached so the log says what the flush died of.
+		// Default output identifies the failure without disclosing application text.
 		const text = errors.join('\n');
-		expect(text).toContain('the WebSocket shutdown hook threw');
-		expect(text).toContain('[ADAPTER-ERR-WS-SHUTDOWN-HOOK-THREW]');
-		expect(text).toContain('flush failed on purpose');
+		expect(text).toContain('ws.shutdown-hook.threw');
+		expect(text).toContain('ADAPTER-ERR-WS-SHUTDOWN-HOOK-THREW');
+		expect(text).not.toContain('flush failed on purpose');
 	}, 120000);
+
+	for (const destination of ['sink', 'throwing-sink', 'throwing-console']) {
+		it('contains a rejecting shutdown hook with ' + destination + ' and finishes teardown', async () => {
+			const probe = '__wsHookRejected' + destination;
+			const lifecycle = await runtimeWithWsHook('rejected-' + destination, probe, [
+				'export async function shutdown(ctx) {',
+				' globalThis[PROBE_KEY] = { ctx };',
+				" throw Object.assign(new Error('private shutdown message'), { privateMarker: 'private shutdown property', stack: 'private shutdown stack' });",
+				'}'
+			].join('\n'));
+			const events = [], calls = [];
+			const error = vi.spyOn(console, 'error').mockImplementation((...args) => {
+				calls.push(args);
+				if (destination === 'throwing-console') throw new Error('logger unavailable');
+			});
+			const dispose = destination === 'throwing-console' ? () => {} : setOperationalEventSink(record => {
+				events.push(record);
+				if (destination === 'throwing-sink') throw new Error('private sink failure');
+			});
+			try {
+				await lifecycle.shutdown({ reason: 'SIGTERM' });
+				expect(lifecycle.lifecycleState()).toBe('closed');
+				expect(globalThis[probe].ctx.reason).toBe('SIGTERM');
+				if (destination !== 'throwing-console') {
+					expect(events).toHaveLength(1);
+					expect(events[0].event).toBe('ws.shutdown-hook.threw');
+					expect(events[0].attributes.error).toEqual({ name: 'Error', code: null, message: 'private shutdown message' });
+					expect(JSON.stringify(events[0])).not.toMatch(/private shutdown (property|stack)/);
+				}
+				if (destination === 'sink') expect(calls).toHaveLength(0);
+				else {
+					const records = calls.map(call => parseDiagnostic(call[0])?.record).filter(record => record?.event === 'ws.shutdown-hook.threw');
+					expect(records).toHaveLength(1);
+					expect(records[0].attributes).toEqual({ errorId: 'ADAPTER-ERR-WS-SHUTDOWN-HOOK-THREW' });
+					expect(JSON.stringify(calls)).not.toContain('private');
+				}
+			} finally { dispose(); error.mockRestore(); }
+		}, 120000);
+	}
 
 	it('awaits the hook with no deadline at all when no budget is configured', async () => {
 		const probe = '__wsHookUnbounded';

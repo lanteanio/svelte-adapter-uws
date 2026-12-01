@@ -5,12 +5,13 @@
 // socket file is removed automatically before every listen, so the listen
 // shape means a permission problem, a missing parent directory, or a taken
 // Windows pipe - and the absorbed stale-file case must come up with no line
-// at all. The upgrade entry's next action says the printed error cannot be
+// at all. The upgrade entry's next action says the reported error cannot be
 // the upgrade hook, because the hook resolved before the completion was
 // deferred; the case drives a deferred completion that throws and holds the
 // line to one emission with the queue draining on.
 
 import { describe, it, expect, vi, afterEach } from 'vitest';
+import { parseDiagnostic, setOperationalEventSink } from '../src/runtime/diagnostic.js';
 import { createServer } from 'node:net';
 import { mkdtempSync, rmSync, closeSync, openSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -19,6 +20,7 @@ import { startPostureExport } from '../src/runtime/utils/posture-export.js';
 import { createUpgradeAdmission } from '../src/runtime/utils/upgrade-admission.js';
 
 afterEach(() => {
+	setOperationalEventSink(null);
 	vi.restoreAllMocks();
 });
 
@@ -98,20 +100,36 @@ describeWin('ADAPTER-ERR-POSTURE-EXPORT-DISABLED: a taken pipe', () => {
 });
 
 describe('ADAPTER-ERR-UPGRADE-DEFERRED', () => {
-	it('a deferred completion that throws prints once and the queue drains on', async () => {
-		const error = vi.spyOn(console, 'error').mockImplementation(() => {});
-		const admission = createUpgradeAdmission({ maxConcurrent: 8, perTickBudget: 1 });
-		const ran = [];
-		// First admit consumes this tick's budget; the next two defer.
-		expect(admission.admit(() => ran.push('first'))).toBe(true);
-		expect(admission.admit(() => { throw new Error('completion refused'); })).toBe(false);
-		expect(admission.admit(() => ran.push('after'))).toBe(false);
-		await flushTicks();
-		const indexed = error.mock.calls.map((c) => String(c[0]))
-			.filter((l) => l.includes('[ADAPTER-ERR-UPGRADE-DEFERRED]'));
-		expect(indexed, 'exactly one indexed line for the one throwing completion').toHaveLength(1);
-		// The other upgrades in the same drain still ran - the throw cost only
-		// its own client.
-		expect(ran).toEqual(['first', 'after']);
-	});
+	for (const destination of ['console', 'sink', 'throwing-sink', 'throwing-console']) {
+		it('reports one deferred failure through ' + destination + ' and continues draining', async () => {
+			const events = [];
+			const error = vi.spyOn(console, 'error').mockImplementation(() => { if (destination === 'throwing-console') throw new Error('logger unavailable'); });
+			if (destination === 'sink' || destination === 'throwing-sink') setOperationalEventSink(record => {
+				events.push(record);
+				if (destination === 'throwing-sink') throw new Error('private logger failure');
+			});
+			const admission = createUpgradeAdmission({ maxConcurrent: 8, perTickBudget: 1 });
+			const ran = [];
+			expect(admission.admit(() => ran.push('first'))).toBe(true);
+			expect(admission.admit(() => { throw Object.assign(new Error('private completion refused'), { privateMarker: 'private payload', stack: 'private stack' }); })).toBe(false);
+			expect(admission.admit(() => ran.push('after'))).toBe(false);
+			await flushTicks();
+			expect(ran).toEqual(['first', 'after']);
+			expect(admission.deferredDepth).toBe(0);
+			if (destination === 'sink' || destination === 'throwing-sink') {
+				expect(events).toHaveLength(1);
+				expect(events[0].event).toBe('ws.upgrade.deferred-failed');
+				expect(events[0].attributes.error).toEqual({ name: 'Error', code: null, message: 'private completion refused' });
+				expect(JSON.stringify(events[0])).not.toContain('private payload');
+				expect(JSON.stringify(events[0])).not.toContain('private stack');
+			}
+			if (destination === 'sink') expect(error).not.toHaveBeenCalled();
+			else {
+				const records = error.mock.calls.map(call => parseDiagnostic(call[0])?.record).filter(record => record?.event === 'ws.upgrade.deferred-failed');
+				expect(records).toHaveLength(1);
+				expect(records[0].attributes).toEqual({ errorId: 'ADAPTER-ERR-UPGRADE-DEFERRED' });
+				expect(JSON.stringify(error.mock.calls)).not.toContain('private');
+			}
+		});
+	}
 });

@@ -3083,7 +3083,8 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// Logical subscription removals notify roster cleanup through the subscription set.
 	// The subscription module settles plugin authorization and retains the withdrawal state of the original attempt.
 	// The delivery graph imports the shared module that filters upgrade user data.
-	'delivery-authorization': '4b9ffdc2bf45413466dcef76043aef54b9ecaef540c518ae73c49a98e6d7cf3d',
+	// Delivery reaches the bounded diagnostic reporters for socket and pressure hooks.
+	'delivery-authorization': '904b11b7ba7c53146a2526ab1b521b3ae5aa6a4e5399cb29624d8545957788af',
 });
 /**
  * Insert a mutation at its marker. A marker that no longer occurs in the source

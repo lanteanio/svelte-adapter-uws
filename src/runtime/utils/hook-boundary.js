@@ -1,13 +1,19 @@
 import { traceOperation, tracingEnabled } from '../tracing.js';
-import { ADAPTER_ERROR_IDS, adapterConsoleLine } from '../error-registry.js';
+import { emitOperationalEvent, diagnosticError } from '../diagnostic.js';
+import { ADAPTER_ERROR_IDS, adapterErrorDefinition } from '../error-registry.js';
+
+const MESSAGE_HOOK = adapterErrorDefinition(ADAPTER_ERROR_IDS.MESSAGE_HOOK);
+const OPEN_HOOK = adapterErrorDefinition(ADAPTER_ERROR_IDS.OPEN_HOOK);
+const DRAIN_HOOK = adapterErrorDefinition(ADAPTER_ERROR_IDS.DRAIN_HOOK);
+const CLOSE_HOOK = adapterErrorDefinition(ADAPTER_ERROR_IDS.CLOSE_HOOK);
 
 async function invokeMessageHook(hook, ws, context, span) {
 	try {
 		await hook(ws, context);
 	} catch (err) {
 		try { span?.recordException?.(err); } catch {}
-		// Logging must not prevent the close when a host replaces console.error.
-		try { console.error(adapterConsoleLine(ADAPTER_ERROR_IDS.MESSAGE_HOOK), err); }
+		// Reporting must not prevent the close when a host replaces its logger.
+		try { reportMessageHook(err); }
 		catch { /* logger unavailable */ }
 		try {
 			if (typeof ws.end === 'function') ws.end(1011, 'Message handler error');
@@ -45,16 +51,52 @@ export async function runMessageHook(hook, ws, context) {
 	});
 }
 
+function reportMessageHook(err) {
+	emitOperationalEvent({
+		source: 'svelte-adapter-uws',
+		component: MESSAGE_HOOK.component,
+		event: MESSAGE_HOOK.event,
+		severity: MESSAGE_HOOK.severity,
+		dataClass: 'pseudonymous',
+		message: MESSAGE_HOOK.problemPrefix,
+		attributes: { errorId: MESSAGE_HOOK.id, error: diagnosticError(err) }
+	});
+}
+
 function reportOpenHook(err) {
-	console.error(adapterConsoleLine(ADAPTER_ERROR_IDS.OPEN_HOOK), err);
+	emitOperationalEvent({
+		source: 'svelte-adapter-uws',
+		component: OPEN_HOOK.component,
+		event: OPEN_HOOK.event,
+		severity: OPEN_HOOK.severity,
+		dataClass: 'pseudonymous',
+		message: OPEN_HOOK.problemPrefix,
+		attributes: { errorId: OPEN_HOOK.id, error: diagnosticError(err) }
+	});
 }
 
 function reportDrainHook(err) {
-	console.error(adapterConsoleLine(ADAPTER_ERROR_IDS.DRAIN_HOOK), err);
+	emitOperationalEvent({
+		source: 'svelte-adapter-uws',
+		component: DRAIN_HOOK.component,
+		event: DRAIN_HOOK.event,
+		severity: DRAIN_HOOK.severity,
+		dataClass: 'pseudonymous',
+		message: DRAIN_HOOK.problemPrefix,
+		attributes: { errorId: DRAIN_HOOK.id, error: diagnosticError(err) }
+	});
 }
 
 function reportCloseHook(err) {
-	console.error(adapterConsoleLine(ADAPTER_ERROR_IDS.CLOSE_HOOK), err);
+	emitOperationalEvent({
+		source: 'svelte-adapter-uws',
+		component: CLOSE_HOOK.component,
+		event: CLOSE_HOOK.event,
+		severity: CLOSE_HOOK.severity,
+		dataClass: 'pseudonymous',
+		message: CLOSE_HOOK.problemPrefix,
+		attributes: { errorId: CLOSE_HOOK.id, error: diagnosticError(err) }
+	});
 }
 
 function lifecycleHookFailed(ws, report, closeReason, err) {

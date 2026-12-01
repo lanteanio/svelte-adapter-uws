@@ -31,10 +31,14 @@ function lifecycleLane(platform) {
 	return id.slice('lifecycle-'.length, id.length - suffix.length);
 }
 
+function hookFailure(message) {
+	return Object.assign(new Error(message), { privateMarker: 'private-hook-property', stack: 'private-hook-stack' });
+}
+
 export function open(ws, { platform }) {
 	const lane = lifecycleLane(platform);
-	if (lane === 'open-throws') throw new Error('__OPEN_HOOK_CRASH__');
-	if (lane === 'open-rejects') return Promise.reject(new Error('__OPEN_HOOK_REJECT__'));
+	if (lane === 'open-throws') throw hookFailure('__OPEN_HOOK_CRASH__');
+	if (lane === 'open-rejects') return Promise.reject(hookFailure('__OPEN_HOOK_REJECT__'));
 	// Send until uWS holds bytes the socket would not take. The client pauses
 	// its socket for this lane, so that happens within a chunk or two, and uWS
 	// fires drain once the client reads again. A loopback socket that is being
@@ -48,15 +52,15 @@ export function open(ws, { platform }) {
 }
 
 export function drain(ws, { platform }) {
-	if (lifecycleLane(platform) === 'drain-throws') throw new Error('__DRAIN_HOOK_CRASH__');
+	if (lifecycleLane(platform) === 'drain-throws') throw hookFailure('__DRAIN_HOOK_CRASH__');
 }
 
 export function close(ws, { platform }) {
 	const lane = lifecycleLane(platform);
 	// Heard by the suite, which loads the built server into the test process.
 	if (lane !== null) process.emit('hookcrash:lifecycle-close', lane);
-	if (lane === 'close-throws') throw new Error('__CLOSE_HOOK_CRASH__');
-	if (lane === 'close-rejects') return Promise.reject(new Error('__CLOSE_HOOK_REJECT__'));
+	if (lane === 'close-throws') throw hookFailure('__CLOSE_HOOK_CRASH__');
+	if (lane === 'close-rejects') return Promise.reject(hookFailure('__CLOSE_HOOK_REJECT__'));
 	return undefined;
 }
 
@@ -110,8 +114,8 @@ export function message(ws, { data, platform }) {
 		return;
 	}
 	if (msg?.type === 'message-hook-failure' && process.env.HOOK_CRASH_DRILL_TOKEN && msg.token === process.env.HOOK_CRASH_DRILL_TOKEN) {
-		if (msg.mode === 'throws') throw new Error('__MESSAGE_HOOK_THROWS__');
-		if (msg.mode === 'rejects') return Promise.reject(new Error('__MESSAGE_HOOK_REJECTS__'));
+		if (msg.mode === 'throws') throw hookFailure('__MESSAGE_HOOK_THROWS__');
+		if (msg.mode === 'rejects') return Promise.reject(hookFailure('__MESSAGE_HOOK_REJECTS__'));
 	}
 	if (
 		msg?.type !== 'sendto-async-drill' ||

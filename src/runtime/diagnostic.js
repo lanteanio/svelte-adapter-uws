@@ -22,6 +22,26 @@ export { DIAGNOSTIC_PREFIX, DIAGNOSTIC_SCHEMA_VERSION, createDiagnostic, formatD
 const OPERATIONAL_EVENT_SINK = Symbol.for('lantean.operational-event-sink.v1');
 const OPERATIONAL_EVENT_SINK_REGISTRY = Symbol.for('lantean.operational-event-sink-registry.v1');
 
+// Hook failures retain application error text for an explicitly configured sink.
+// The default console and sink-failure fallback print only the stable identity.
+function consoleSafeHookDiagnostic(record) {
+	if (record.source !== 'svelte-adapter-uws' || record.component !== 'runtime.websocket') return record;
+	let errorId;
+	switch (record.event) {
+		case 'ws.message-hook.threw': errorId = ADAPTER_ERROR_IDS.MESSAGE_HOOK; break;
+		case 'ws.open-hook.threw': errorId = ADAPTER_ERROR_IDS.OPEN_HOOK; break;
+		case 'ws.drain-hook.threw': errorId = ADAPTER_ERROR_IDS.DRAIN_HOOK; break;
+		case 'ws.close-hook.threw': errorId = ADAPTER_ERROR_IDS.CLOSE_HOOK; break;
+		case 'ws.shutdown-hook.threw': errorId = ADAPTER_ERROR_IDS.WS_SHUTDOWN_HOOK_THREW; break;
+		case 'ws.upgrade.deferred-failed': errorId = ADAPTER_ERROR_IDS.UPGRADE_DEFERRED; break;
+		case 'ws.posture-observer.threw': errorId = ADAPTER_ERROR_IDS.POSTURE_OBSERVER; break;
+		case 'ws.waiting-room.renderer-failed': errorId = ADAPTER_ERROR_IDS.WAITING_ROOM_FALLBACK; break;
+		default: return record;
+	}
+	// Use the registry-owned id even if a failing sink changed the attributes.
+	return { ...record, attributes: { errorId } };
+}
+
 function defaultOperationalEventSink(record) {
 	const method = record.severity === 'debug' ? 'debug'
 		: record.severity === 'info' ? 'info'
@@ -36,7 +56,7 @@ function defaultOperationalEventSink(record) {
 	// that actually produced it.
 	let line;
 	try {
-		line = formatDiagnostic(record);
+		line = formatDiagnostic(consoleSafeHookDiagnostic(record));
 	} catch {
 		// An unserializable attribute (BigInt, circular reference) must not
 		// erase the event: drop the attributes, keep the envelope.

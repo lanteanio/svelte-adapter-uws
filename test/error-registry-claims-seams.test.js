@@ -32,7 +32,7 @@ import {
 	setFatalSink,
 	_resetAssertionCountsForTest
 } from '../src/runtime/utils/assertions.js';
-import { emitOperationalEvent, setOperationalEventSink } from '../src/runtime/diagnostic.js';
+import { emitOperationalEvent, setOperationalEventSink, parseDiagnostic } from '../src/runtime/diagnostic.js';
 import { SIGNALS } from '../src/runtime/observability-manifest.js';
 
 /** @param {string} id */
@@ -50,6 +50,7 @@ function stub(method) {
 const scratch = mkdtempSync(join(tmpdir(), 'err-claims-seams-'));
 
 afterEach(() => {
+	setOperationalEventSink(null);
 	vi.restoreAllMocks();
 });
 
@@ -623,45 +624,33 @@ describe('ADAPTER-ERR-RELAY-GAP', () => {
 	});
 });
 
+// Failure records carry only registry-owned identity on the default console.
+function expectHookFailure(spy, id, privateText) {
+	expect(spy).toHaveBeenCalledTimes(1);
+	const call = spy.mock.calls[0];
+	expect(call).toHaveLength(1);
+	const parsed = parseDiagnostic(call[0]);
+	expect(parsed?.format).toBe('canonical');
+	expect(parsed.record.attributes).toEqual({ errorId: id });
+	expect(parsed.record.event).toBe(entryFor(id).event);
+	expect(call[0]).not.toContain(privateText);
+}
+
 describe('ADAPTER-ERR-MESSAGE-HOOK', () => {
-	// The entry promises per-connection containment: the failing client's
-	// connection closes with 1011 and the reason `Message handler error`, the
-	// cause stays server-side, and the error printed with the line is the
-	// original throw.
-
-	it('a throwing hook closes only that connection and prints the original throw', async () => {
-		const errSpy = stub('error');
-		const boom = new Error('hook exploded');
-		const ws = { end: vi.fn() };
-		// The boundary resolving (instead of rejecting) is the load-bearing
-		// half of "other connections are unaffected": the hosts do not await
-		// this promise, so a rejection here would become an unhandled
-		// rejection and take the worker down, not one connection.
-		await expect(runMessageHook(() => { throw boom; }, ws, {})).resolves.toBeUndefined();
-		expect(ws.end).toHaveBeenCalledTimes(1);
-		expect(ws.end).toHaveBeenCalledWith(1011, 'Message handler error');
-		expect(errSpy).toHaveBeenCalledTimes(1);
-		expect(errSpy.mock.calls[0][0]).toBe(adapterConsoleLine(ADAPTER_ERROR_IDS.MESSAGE_HOOK));
-		expect(errSpy.mock.calls[0][0].startsWith('[ws] the message hook threw')).toBe(true);
-		// nextAction: "The error printed with this line is the original
-		// throw" - identity, not a copy or a wrapper.
-		expect(errSpy.mock.calls[0][1]).toBe(boom);
-	});
-
-	it('a rejecting hook takes the same boundary', async () => {
-		// The cause covers "threw or rejected"; the async form must land in
-		// the same containment.
-		const errSpy = stub('error');
-		const boom = new Error('hook rejected');
-		const ws = { end: vi.fn() };
-		await expect(runMessageHook(async () => { throw boom; }, ws, {})).resolves.toBeUndefined();
-		expect(ws.end).toHaveBeenCalledWith(1011, 'Message handler error');
-		expect(errSpy.mock.calls[0][1]).toBe(boom);
-	});
+	for (const asyncHook of [false, true]) {
+		it('contains a ' + (asyncHook ? 'rejecting' : 'throwing') + ' hook and omits its private error from default output', async () => {
+			const errSpy = stub('error');
+			const boom = new Error('private message hook failure');
+			const ws = { end: vi.fn() };
+			const hook = asyncHook ? async () => { throw boom; } : () => { throw boom; };
+			await expect(runMessageHook(hook, ws, {})).resolves.toBeUndefined();
+			expect(ws.end).toHaveBeenCalledTimes(1);
+			expect(ws.end).toHaveBeenCalledWith(1011, 'Message handler error');
+			expectHookFailure(errSpy, ADAPTER_ERROR_IDS.MESSAGE_HOOK, boom.message);
+		});
+	}
 
 	it('a hook that completes leaves the connection open and the console silent', async () => {
-		// The control that makes the cases above meaningful: the close and
-		// the line are driven by the failure, not by every frame.
 		const errSpy = stub('error');
 		const ws = { end: vi.fn() };
 		await runMessageHook(async () => {}, ws, {});
@@ -670,92 +659,71 @@ describe('ADAPTER-ERR-MESSAGE-HOOK', () => {
 	});
 });
 
-// The lifecycle entries share one boundary and differ in what it does to the
-// connection: open and drain close it 1011 with their own reason, close
-// cannot (the connection is already gone). The hosts call these from a
-// transport callback and never await them, so the load-bearing claim is that
-// neither a throw nor a rejection leaves the call: the real-transport half of
-// that is test/error-registry-hook-crash.test.js.
-for (const { id, name, run, prefix, reason } of [
-	{ id: ADAPTER_ERROR_IDS.OPEN_HOOK, name: 'open', run: runOpenHook, prefix: '[ws] the open hook threw', reason: 'Open handler error' },
-	{ id: ADAPTER_ERROR_IDS.DRAIN_HOOK, name: 'drain', run: runDrainHook, prefix: '[ws] the drain hook threw', reason: 'Drain handler error' },
-	{ id: ADAPTER_ERROR_IDS.CLOSE_HOOK, name: 'close', run: runCloseHook, prefix: '[ws] the close hook threw', reason: null }
+for (const { id, name, run, reason } of [
+	{ id: ADAPTER_ERROR_IDS.OPEN_HOOK, name: 'open', run: runOpenHook, reason: 'Open handler error' },
+	{ id: ADAPTER_ERROR_IDS.DRAIN_HOOK, name: 'drain', run: runDrainHook, reason: 'Drain handler error' },
+	{ id: ADAPTER_ERROR_IDS.CLOSE_HOOK, name: 'close', run: runCloseHook, reason: null }
 ]) {
-	/** The app's hook object, holding `hook` under this entry's name. */
 	const handlersWith = (hook) => ({ [name]: hook });
-
 	describe(id, () => {
-		it('a synchronous throw stays inside the call and prints the original throw', () => {
-			const errSpy = stub('error');
-			const boom = new Error('hook exploded');
-			const ws = { end: vi.fn() };
-			expect(() => run(handlersWith(() => { throw boom; }), ws, {})).not.toThrow();
-			if (reason === null) expect(ws.end).not.toHaveBeenCalled();
-			else expect(ws.end).toHaveBeenCalledWith(1011, reason);
-			expect(errSpy).toHaveBeenCalledTimes(1);
-			expect(errSpy.mock.calls[0][0]).toBe(adapterConsoleLine(id));
-			expect(errSpy.mock.calls[0][0].startsWith(prefix)).toBe(true);
-			expect(errSpy.mock.calls[0][1]).toBe(boom);
-		});
+		for (const asyncHook of [false, true]) {
+			it('contains a ' + (asyncHook ? 'rejecting' : 'throwing') + ' hook without exposing its error', async () => {
+				const errSpy = stub('error');
+				const boom = new Error('private lifecycle hook failure');
+				const ws = { end: vi.fn() };
+				const hook = asyncHook ? async () => { throw boom; } : () => { throw boom; };
+				expect(() => run(handlersWith(hook), ws, {})).not.toThrow();
+				await Promise.resolve();
+				if (reason === null) expect(ws.end).not.toHaveBeenCalled();
+				else expect(ws.end).toHaveBeenCalledWith(1011, reason);
+				expectHookFailure(errSpy, id, boom.message);
+			});
+		}
 
-		it('a rejection lands in the same boundary', async () => {
+		it('contains a returned value whose then getter throws', () => {
 			const errSpy = stub('error');
-			const boom = new Error('hook rejected');
+			const boom = new Error('private then getter');
 			const ws = { end: vi.fn() };
-			run(handlersWith(async () => { throw boom; }), ws, {});
-			await new Promise((r) => setTimeout(r, 0));
-			if (reason === null) expect(ws.end).not.toHaveBeenCalled();
-			else expect(ws.end).toHaveBeenCalledWith(1011, reason);
-			expect(errSpy.mock.calls[0][1]).toBe(boom);
-		});
-
-		it('a returned value whose then getter throws stays inside the call', () => {
-			const errSpy = stub('error');
-			const boom = new Error('then getter');
-			const ws = { end: vi.fn() };
-			const hostile = { get then() { throw boom; } };
-			expect(() => run(handlersWith(() => hostile), ws, {})).not.toThrow();
-			expect(errSpy.mock.calls[0][1]).toBe(boom);
+			expect(() => run(handlersWith(() => ({ get then() { throw boom; } })), ws, {})).not.toThrow();
+			expectHookFailure(errSpy, id, boom.message);
 		});
 
 		if (reason !== null) {
-			it('a connection already gone does not turn the failure into a throw', () => {
+			it('contains a connection already gone', () => {
 				const errSpy = stub('error');
-				const ws = { end: vi.fn(() => { throw new Error('Invalid access of closed uWS.WebSocket'); }) };
+				const ws = { end: vi.fn(() => { throw new Error('closed uWS.WebSocket'); }) };
 				expect(() => run(handlersWith(() => { throw new Error('late'); }), ws, {})).not.toThrow();
 				expect(ws.end).toHaveBeenCalledTimes(1);
 				expect(errSpy).toHaveBeenCalledTimes(1);
 			});
 		}
 
-		it('reports an export that is present but not a function instead of skipping it', () => {
-			const errSpy = stub('error');
+		it('reports a non-function export to the configured sink', () => {
+			const events = [];
+			setOperationalEventSink(record => { events.push(record); });
 			const ws = { end: vi.fn() };
 			expect(() => run(handlersWith('not a function'), ws, {})).not.toThrow();
-			expect(errSpy).toHaveBeenCalledTimes(1);
-			expect(errSpy.mock.calls[0][1]).toBeInstanceOf(TypeError);
+			expect(events).toHaveLength(1);
+			expect(events[0].event).toBe(entryFor(id).event);
+			expect(events[0].attributes.error.name).toBe('TypeError');
 			if (reason === null) expect(ws.end).not.toHaveBeenCalled();
 			else expect(ws.end).toHaveBeenCalledWith(1011, reason);
 		});
 
-		it('calls the hook as a method of the object that holds it, with the host arguments', () => {
-			const handlers = {
-				seen: null,
-				[name](ws, ctx) { this.seen = { self: this, ws, ctx }; }
-			};
-			const ws = { end: vi.fn() };
-			const ctx = { platform: {} };
+		it('preserves the hook receiver and host arguments', () => {
+			const handlers = { seen: null, [name](ws, ctx) { this.seen = { self: this, ws, ctx }; } };
+			const ws = { end: vi.fn() }, ctx = { platform: {} };
 			run(handlers, ws, ctx);
 			expect(handlers.seen).toEqual({ self: handlers, ws, ctx });
 		});
 
-		it('a hook that completes leaves the connection open and the console silent', async () => {
+		it('leaves healthy and missing hooks silent and open', async () => {
 			const errSpy = stub('error');
 			const ws = { end: vi.fn() };
 			run(handlersWith(() => undefined), ws, {});
 			run(handlersWith(async () => {}), ws, {});
 			run({}, ws, {});
-			await new Promise((r) => setTimeout(r, 0));
+			await Promise.resolve();
 			expect(ws.end).not.toHaveBeenCalled();
 			expect(errSpy).not.toHaveBeenCalled();
 		});
@@ -988,10 +956,7 @@ describe('ADAPTER-ERR-POSTURE-OBSERVER', () => {
 		// recovering as configured while only the record is lost.
 		expect(posture.level).toBe('elevated');
 		expect(fired).toBe(1);
-		expect(errSpy).toHaveBeenCalledTimes(1);
-		expect(errSpy.mock.calls[0][0]).toBe(adapterConsoleLine(ADAPTER_ERROR_IDS.POSTURE_OBSERVER));
-		expect(errSpy.mock.calls[0][0].startsWith('[ws] a posture transition handler threw')).toBe(true);
-		expect(errSpy.mock.calls[0][1]).toBe(boom);
+		expectHookFailure(errSpy, ADAPTER_ERROR_IDS.POSTURE_OBSERVER, boom.message);
 
 		// The handler stays registered: the relaxation transition runs it
 		// again rather than finding it unregistered. Would fail if the catch
@@ -1101,9 +1066,7 @@ describe('ADAPTER-ERR-WAITING-ROOM-FALLBACK', () => {
 		// consequence's "localization ... lost for it", not an outage.
 		expect(first.lang).toBe('en');
 		expect(first.body).toContain('<html');
-		expect(errSpy).toHaveBeenCalledTimes(1);
-		expect(errSpy.mock.calls[0][0]).toBe(adapterConsoleLine(ADAPTER_ERROR_IDS.WAITING_ROOM_FALLBACK));
-		expect(errSpy.mock.calls[0][1]).toBe(boom);
+		expectHookFailure(errSpy, ADAPTER_ERROR_IDS.WAITING_ROOM_FALLBACK, boom.message);
 		// "The line prints once per worker": the second failing render serves
 		// the same fallback silently.
 		const second = room.renderResponse(0);
@@ -1112,7 +1075,8 @@ describe('ADAPTER-ERR-WAITING-ROOM-FALLBACK', () => {
 	});
 
 	it('a result missing the accessible baseline falls back, and the error names the requirement', () => {
-		const errSpy = stub('error');
+		const events = [];
+		setOperationalEventSink((record) => events.push(record));
 		const room = resolveWaitingRoom({ maxConcurrent: 8 }, () => ({
 			body: '<!doctype html><html><head></head><body>' +
 				'<main><p role="status" aria-live="polite">The service is at capacity.</p>' +
@@ -1122,10 +1086,9 @@ describe('ADAPTER-ERR-WAITING-ROOM-FALLBACK', () => {
 		}));
 		const res = room.renderResponse(0);
 		expect(res.lang).toBe('en');
-		expect(errSpy).toHaveBeenCalledTimes(1);
-		// nextAction: "when the baseline is what failed the error printed
-		// with this line names the requirement".
-		expect(errSpy.mock.calls[0][1].message).toContain('a non-empty <title>');
+		expect(events).toHaveLength(1);
+		expect(events[0].attributes.errorId).toBe(ADAPTER_ERROR_IDS.WAITING_ROOM_FALLBACK);
+		expect(events[0].attributes.error.message).toContain('a non-empty <title>');
 	});
 
 	it('a failure that depends on the request self-heals on the next one', () => {
