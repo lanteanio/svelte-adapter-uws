@@ -43,10 +43,11 @@ export function fnv32(str) {
  *   floorCap: number,
  *   isProtected: (topic: string) => boolean,
  *   onOverCap: (size: number) => void,
+ *   onSeenEvict?: (topic: string) => void,
  *   scanLimit?: number
  * }} config
  */
-export function createSeqBound({ seqMap, seenMap, capacity, floorCap, isProtected, onOverCap, scanLimit = SCAN_LIMIT }) {
+export function createSeqBound({ seqMap, seenMap, capacity, floorCap, isProtected, onOverCap, onSeenEvict, scanLimit = SCAN_LIMIT }) {
 	/** @type {Map<number, number>} fnv32(topic) -> highest evicted counter */
 	const floors = new Map();
 	// Installed by the cross-worker reporter when it runs; see the quiet-lane
@@ -110,7 +111,7 @@ export function createSeqBound({ seqMap, seenMap, capacity, floorCap, isProtecte
 		}
 		// A topic present only in the observed map has no counter of this
 		// worker's to protect at all, so it records no floor.
-		seenMap.delete(topic);
+		if (seenMap.delete(topic)) onSeenEvict?.(topic);
 	}
 
 	/**

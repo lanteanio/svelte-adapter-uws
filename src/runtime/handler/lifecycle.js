@@ -6,9 +6,9 @@ import { reportShutdownHookError } from '../utils/hook-failure-diagnostic.js';
 import uWS from 'uWebSockets.js';
 import { workerData } from 'node:worker_threads';
 import { wsModule } from '../ws-handler-bridge.js';
-import { WS_CAPS, WS_SUBSCRIPTIONS, assert, fatal, overrideTopicEpoch, wrapBatchEnvelope } from '../utils.js';
-import { monotonicNow, processMonotonicNow, randomU32, wallEpoch, setTimer, setIntervalTimer, clearTimer, clearIntervalTimer } from '../runtime.js';
-import { captureResumeFrame, counters, maxSeenSeq, originStreams, recordOriginStream, recordSeen, relayAttach, requestSignals, resumeBuffers, streamTracking, topicSubscriberCounts, wsConnections } from './state.js';
+import { WS_CAPS, WS_SUBSCRIPTIONS, assert, fatal, mintTopicEpoch, wrapBatchEnvelope } from '../utils.js';
+import { monotonicNow, processMonotonicNow, wallEpoch, setTimer, setIntervalTimer, clearTimer, clearIntervalTimer } from '../runtime.js';
+import { captureResumeFrame, counters, hasRetiredRelaySequence, maxSeenSeq, originStreams, recordOriginStream, recordSeen, relayAttach, requestSignals, resumeBuffers, streamTracking, topicSubscriberCounts, wsConnections } from './state.js';
 import { app, is_tls, _t_app, WS_COMPRESSION_ON, reconnect_dispersal_ms, ssl_cert, ssl_key, ssl_cipher_policy, ssl_watch, ssl_reload_debounce_ms, ssl_sni_hosts, boot_cert_fingerprint } from './config.js';
 import { platform, relayPublishWire } from './platform.js';
 import { deliveryAuthorization } from './delivery-authorization.js';
@@ -984,12 +984,15 @@ export function relayPublishCoalesced(topic, event, key, json) {
  */
 export const RELAY_RESYNC_CAP = 'relay.resync:1';
 
-/** Invalidate forgotten continuity without claiming proven loss. @param {string} topic */
-export function signalRelayStreamReset(topic) {
-	if ((topic.charCodeAt(0) === 95 && topic.charCodeAt(1) === 95) || !maxSeenSeq.has(topic)) return;
+/** Invalidate forgotten continuity without claiming proven loss.
+ * @param {string} topic @param {boolean} [previouslySequenced]
+ */
+export function signalRelayStreamReset(topic, previouslySequenced = false) {
+	if (topic.charCodeAt(0) === 95 && topic.charCodeAt(1) === 95) return;
+	if (!previouslySequenced && !maxSeenSeq.has(topic) && !hasRetiredRelaySequence(topic)) return;
 	// Idle topics need no connection walk, but an old offset must still fail.
-	if ((topicSubscriberCounts.get(topic) ?? 0) === 0) { overrideTopicEpoch(topic, randomU32()); return; }
-	signalRelayGaps([{ topic, count: 0 }], true);
+	if ((topicSubscriberCounts.get(topic) ?? 0) === 0) { mintTopicEpoch(topic); return; }
+	signalRelayGaps([{ topic, count: 0, previouslySequenced }], true);
 }
 
 
@@ -1042,7 +1045,7 @@ export function signalRelayStreamReset(topic) {
  * resumes without presenting epochs is treated as a match by contract; the
  * bundled client always presents them.)
  *
- * @param {{ topic: string, origin?: number, from?: number, to?: number, count: number }[]} gaps
+ * @param {{ topic: string, origin?: number, from?: number, to?: number, count: number, previouslySequenced?: boolean }[]} gaps
  *   One drain's confirmed gaps, exactly as `takeConfirmedGaps` returned them.
  * @param {boolean} [rehydrate] send an uncertainty reset instead of a proven-gap marker
  * @returns {Map<string, { signalled: number, closed: number, epoch: number }>}
@@ -1055,7 +1058,7 @@ export function signalRelayGaps(gaps, rehydrate = false) {
 	const byTopic = new Map();
 	for (const gap of gaps) {
 		if (gap.topic.charCodeAt(0) === 95 && gap.topic.charCodeAt(1) === 95) continue;
-		if (!maxSeenSeq.has(gap.topic)) continue;
+		if (!gap.previouslySequenced && !maxSeenSeq.has(gap.topic) && !hasRetiredRelaySequence(gap.topic)) continue;
 		const entry = byTopic.get(gap.topic);
 		if (entry === undefined) byTopic.set(gap.topic, { lost: gap.count, marker: '', signalled: 0, closed: 0, epoch: 0 });
 		else entry.lost += gap.count;
@@ -1071,11 +1074,8 @@ export function signalRelayGaps(gaps, rehydrate = false) {
 		// THIS worker - the only worker whose current answer a pre-loss offset
 		// can still match. The mint precedes the walk so a subscriber
 		// signalled below and one that resumes a moment later read one
-		// consistent epoch. A 2^-32 collision with the value a client still
-		// holds degrades to one missed heal, the same class as the boot
-		// collision the process generation documents.
-		entry.epoch = randomU32();
-		overrideTopicEpoch(topic, entry.epoch);
+		// consistent epoch distinct from the one it replaced.
+		entry.epoch = mintTopicEpoch(topic);
 	}
 	for (const ws of wsConnections) {
 		const ud = ws.getUserData();

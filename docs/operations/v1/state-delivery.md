@@ -32,7 +32,9 @@ These include topics without sequence numbers and remain fixed when
 Reopening an evicted outbound stream starts a new generation, separate from its
 physical birth reading. Receiver eviction, a changed generation, or ambiguous
 continuity sends opted-in sequence subscribers a `rehydrate` marker and changes
-the topic epoch. Disconnected clients presenting the prior epoch rehydrate on
+the topic epoch. A resident relay stream retains this protection if the independent
+sequence registry evicts the topic first, including topics that mix sequenced
+and unsequenced messages. Disconnected clients presenting the prior epoch rehydrate on
 resume; epoch-less resumes keep the protocol's accepted-match behavior.
 These transitions claim no lost-frame count and do not request worker restart.
 Mixed versioned and unversioned metadata also requires rehydration. Previously

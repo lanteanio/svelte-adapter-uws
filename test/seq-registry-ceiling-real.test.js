@@ -137,6 +137,50 @@ describeUWS('per-topic sequence registries at a configured ceiling', () => {
 		expectBothBounded('sustained mixed arrival');
 	});
 
+	it.each([false, true])('retires a mixed relay stream after its sequence was evicted (online %s)', async online => {
+		const topic = 'ceiling:mixed-relay:' + online;
+		const tracking = state.streamTracking.enabled;
+		state.streamTracking.enabled = true;
+		let client;
+		const subscribe = async () => {
+			client = await connectRealClient(server.wsUrl);
+			client.send({ type: 'hello', caps: ['relay.resync:1'] });
+			client.send({ type: 'subscribe', topic, ref: 1 });
+			const ack = await client.waitFor(f => f?.type === 'subscribed' && f.topic === topic, 4000);
+			return ack.parsed.epoch;
+		};
+		const deliver = (ord, generation, seq) => {
+			const envelope = JSON.stringify({ topic, event: 'sample', data: ord, ...(seq === null ? {} : { seq }) });
+			server.handler.relayPublish(topic, envelope, false, seq, undefined, undefined, undefined, 81, ord, 100, generation);
+		};
+		try {
+			const prior = await subscribe();
+			deliver(1, 1, null);
+			deliver(2, 1, 31);
+			deliver(3, 1, null);
+			expect(state.maxSeenSeq.get(topic)).toBe(31);
+			client.close();
+			client = undefined;
+			await expect.poll(() => state.topicSubscriberCounts.has(topic)).toBe(false);
+			for (let i = 0; i <= CAP; i++) platform.publish(topic + ':other:' + i, 'sample', i);
+			expect(state.maxSeenSeq.has(topic)).toBe(false);
+			expect(state.originStreams.has(topic)).toBe(true);
+			expect(platform.topicEpoch(topic)).toBe(prior);
+			if (online) expect(await subscribe()).toBe(prior);
+			deliver(1, 2, null);
+			expect(platform.topicEpoch(topic)).not.toBe(prior);
+			if (online) {
+				const marker = await client.waitFor(f => f?.topic === '__replay:' + topic && f.event === 'rehydrate', 4000);
+				expect(marker?.parsed.data).toEqual({});
+			} else {
+				expect(await subscribe()).toBe(platform.topicEpoch(topic));
+			}
+		} finally {
+			client?.close();
+			state.streamTracking.enabled = tracking;
+		}
+	});
+
 	// The ceiling is not bought by breaking the guarantee it protects: a topic
 	// evicted and later republished must resume ABOVE the number a client
 	// already holds, never repeat it. Asserted on the frame a real socket

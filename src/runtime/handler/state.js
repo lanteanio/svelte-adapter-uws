@@ -204,6 +204,22 @@ export function recordStampedSeen(seenMap, topic, seq, bound) {
 }
 
 const originStreamBounds = new WeakMap();
+// A topic can lose its observed sequence before its diagnostic streams retire.
+// The weak marker shares the lifetime of those resident origins. Only sequence
+// eviction writes it, so normal contiguous arrivals require no additional work.
+const sequenceEvicted = new WeakSet();
+
+/** @param {Map} streams @param {string} topic */
+export function rememberEvictedRelaySequence(streams, topic) {
+	const origins = streams.get(topic);
+	if (origins !== undefined) sequenceEvicted.add(origins);
+}
+
+/** @param {string} topic */
+export function hasRetiredRelaySequence(topic) {
+	return sequenceEvicted.has(originStreams.get(topic));
+}
+
 
 /**
  * Per-(topic, origin) contiguity tracking for streams received over the
@@ -408,6 +424,7 @@ function openOriginStream(streams, topic, origin, ord, birth, attachedAt, nowFn,
 	let provenAfter = 0;
 	let resync = st !== undefined;
 	let evictedTopic;
+	let evictedWasSequenced = false;
 	if (bound !== undefined) {
 		if (st !== undefined) {
 			// Replacement forgets history just as eviction does, including when
@@ -418,6 +435,7 @@ function openOriginStream(streams, topic, origin, ord, birth, attachedAt, nowFn,
 			const [victim, owner] = bound.order.entries().next().value;
 			bound.order.delete(victim);
 			const origins = streams.get(owner.topic);
+			evictedWasSequenced = sequenceEvicted.has(origins);
 			origins.delete(owner.origin);
 			if (origins.size === 0) streams.delete(owner.topic);
 			rememberOriginStream(bound, victim);
@@ -435,6 +453,7 @@ function openOriginStream(streams, topic, origin, ord, birth, attachedAt, nowFn,
 	}
 	let byOrigin = streams.get(topic);
 	if (byOrigin === undefined) { byOrigin = new Map(); streams.set(topic, byOrigin); }
+	if (topic === evictedTopic && evictedWasSequenced) sequenceEvicted.add(byOrigin);
 	const floor = Math.min(provenAfter, ord);
 	if (ord > floor + 1 && birth > attachedAt) {
 		st = { generation, birth, provenAfter, w: floor, hi: ord, above: new Set([ord]), aboveMax: ord, aboveRanges: [], saturated: false, forgottenFloor: Infinity, holeSince: nowFn() };
@@ -443,8 +462,8 @@ function openOriginStream(streams, topic, origin, ord, birth, attachedAt, nowFn,
 	}
 	byOrigin.set(origin, st);
 	bound.order?.set(st, { topic, origin });
-	if (evictedTopic !== undefined) onResync?.(evictedTopic);
-	if (resync && topic !== evictedTopic) onResync?.(topic);
+	if (evictedTopic !== undefined) onResync?.(evictedTopic, evictedWasSequenced);
+	if (resync && topic !== evictedTopic) onResync?.(topic, sequenceEvicted.has(byOrigin));
 }
 
 /**
@@ -472,7 +491,7 @@ function openOriginStream(streams, topic, origin, ord, birth, attachedAt, nowFn,
  * @param {number} birth - origin's process-monotonic instant of this stream's ordinal 1
  * @param {number} attachedAt - our process-monotonic relay-attach instant
  * @param {() => number} nowFn - process-monotonic clock, read lazily
- * @param {(topic: string) => void} [onResync] invalidate ambiguous continuity
+ * @param {(topic: string, previouslySequenced?: boolean) => void} [onResync] invalidate ambiguous continuity
  * @param {number} [generation] sender identity, separate from physical birth
  * @returns {void}
  */
@@ -637,7 +656,7 @@ function recordPendingOriginStream(st, ord, nowFn) {
  * @param {Map<string, Map<number, { generation: number | undefined, birth: number, provenAfter: number, w: number, hi: number, above: Set<number> | null, aboveMax: number, aboveRanges: Array<[number, number]>, saturated: boolean, forgottenFloor: number, holeSince: number }>>} streams
  * @param {number} nowMs - process-monotonic reading
  * @param {number} graceMs - see GAP_CONFIRM_MS
- * @param {(topic: string) => void} [onResync] reset ambiguous history after the drain, once per topic
+ * @param {(topic: string, previouslySequenced?: boolean) => void} [onResync] reset ambiguous history after the drain, once per topic
  * @returns {{ topic: string, origin: number, from: number, to: number, count: number }[]}
  */
 export function takeConfirmedGaps(streams, nowMs, graceMs, onResync) {
@@ -758,7 +777,7 @@ export function takeConfirmedGaps(streams, nowMs, graceMs, onResync) {
 	}
 	// Observers may publish or alter the registry. Finish the walk before
 	// calling them, and invalidate each affected topic once per drain.
-	if (resyncTopics !== undefined) for (const topic of resyncTopics) onResync(topic);
+	if (resyncTopics !== undefined) for (const topic of resyncTopics) onResync(topic, sequenceEvicted.has(streams.get(topic)));
 	return gaps;
 }
 

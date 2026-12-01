@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { Worker } from 'node:worker_threads';
 import { once } from 'node:events';
 import { createRelayOrdinalStreams, MAX_RELAY_STREAMS } from '../src/runtime/utils/relay-streams.js';
-import { createOriginStreamRegistry, recordOriginStream, takeConfirmedGaps, GAP_CONFIRM_MS } from '../src/runtime/handler/state.js';
+import { createOriginStreamRegistry, rememberEvictedRelaySequence, recordOriginStream, takeConfirmedGaps, GAP_CONFIRM_MS } from '../src/runtime/handler/state.js';
 
 const count = streams => [...streams.values()].reduce((sum, origins) => sum + origins.size, 0);
 const clock = () => 1000;
@@ -48,6 +48,20 @@ describe('bounded relay diagnostic streams', () => {
 		for (let i = 0; i < 100; i++) record(streams, 'topic:' + i, i, 1);
 		expect(streams.size).toBe(1);
 		expect(count(streams)).toBe(1);
+	});
+
+	it('keeps retired sequence evidence only on its resident topic group, across origins', () => {
+		const streams = createOriginStreamRegistry(2);
+		const resets = [];
+		const reset = (topic, previouslySequenced) => resets.push([topic, previouslySequenced]);
+		record(streams, 'room', 1, 1, 300, reset);
+		record(streams, 'room', 2, 1, 301, reset);
+		rememberEvictedRelaySequence(streams, 'room');
+		record(streams, 'plain', 3, 1, 302, reset);
+		record(streams, 'later', 4, 1, 303, reset);
+		record(streams, 'last', 5, 1, 304, reset);
+		expect(resets).toEqual([['room', true], ['room', true], ['plain', false]]);
+		expect(streams.has('room')).toBe(false);
 	});
 
 	it('resynchronizes an evicted hole instead of consuming its evidence silently', () => {
