@@ -13,6 +13,7 @@ import { existsSync, realpathSync, statSync } from 'node:fs';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { validateHeaderValue } from 'node:http';
+import { devHostPolicy } from './vite-dev-host.js';
 import { authRequestBody, refuseUnreadBody } from './vite-request-body.js';
 import { kitAliases, resolveAliasedModule } from './module-option.js';
 import { normalizeBodyLimits, requestBodyLimit } from './runtime/utils/body-limits.js';
@@ -3989,6 +3990,7 @@ export default function uws(options = {}) {
 			// and aborts dev startup, which is the point: it is the same error the
 			// build raises, surfaced at the earliest moment an app can see it.
 			PINNED_ORIGIN_V = parse_origin(process.env[adapterOption.envPrefix + 'ORIGIN'] || undefined, adapterOption.envPrefix + 'ORIGIN');
+			const checkDevHost = !PINNED_ORIGIN_V && ALLOWED_ORIGINS_V === 'same-origin' ? devHostPolicy(server.config) : null;
 			// The auth endpoint's body cap, as production derives it: 64 KiB, or less
 			// under BODY_SIZE_LIMIT or a bodyLimits rule matching the path. Only that
 			// exact path reaches the hook, so the cap is fixed for the server.
@@ -4214,6 +4216,11 @@ export default function uws(options = {}) {
 				// Host at all; node's parser hands such a value on.
 				if (!PINNED_ORIGIN_V && invalidHost(headers['host'])) {
 					refuseBeforeBody(400, 'Bad Request', { 'content-type': 'text/plain' });
+					return;
+				}
+
+				if (checkDevHost && !checkDevHost(headers['host'])) {
+					refuseBeforeBody(403, 'Host not allowed', { 'content-type': 'text/plain' });
 					return;
 				}
 
@@ -4607,12 +4614,20 @@ export default function uws(options = {}) {
 						} catch { /* an unparseable target receives the same 400 */ }
 						refusedTarget = true;
 					}
+					if (!refusedTarget && req.method !== 'GET') {
+						socket.end('HTTP/1.1 405 Method Not Allowed\r\nAllow: GET\r\nConnection: close\r\n\r\n');
+						return;
+					}
 					const handshakeRefusal = refusedTarget ? 400 : webSocketHandshakeRefusal(readRawHandshake(req.rawHeaders));
 					if (handshakeRefusal !== null) {
 						socket.end(handshakeRefusal === 400
 							? 'HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain\r\nContent-Length: 11\r\nConnection: close\r\n\r\nBad Request'
 							: 'HTTP/1.1 426 Upgrade Required\r\nUpgrade: websocket\r\nSec-WebSocket-Version: ' + WEBSOCKET_VERSION +
 								'\r\nContent-Type: text/plain\r\nContent-Length: 16\r\nConnection: Upgrade, close\r\n\r\nUpgrade Required');
+						return;
+					}
+					if (!options.devSkipOriginCheck && checkDevHost && !checkDevHost(req.headers.host)) {
+						socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\nHost not allowed');
 						return;
 					}
 					// The missing-Origin branch delegates trust to an app upgrade hook.

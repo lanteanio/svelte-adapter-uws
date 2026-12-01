@@ -567,7 +567,7 @@ Inbound message size does match production: both default to 1 MiB. The Vite plug
 
 When your `hooks.ws` file changes, the plugin reloads the handler and closes existing connections so they reconnect with the new code, avoiding a manual dev-server restart.
 
-**Note:** The dev plugin enforces `allowedOrigins` on WebSocket upgrades the same way the production handler does. For local dev scenarios that need to accept arbitrary origins (e.g. WSS from a staging client during integration), pass `devSkipOriginCheck: true` to the plugin: `uws({ devSkipOriginCheck: true })`.
+In development, unpinned `allowedOrigins: 'same-origin'` admits authentication and WebSocket requests for localhost, its subdomains, IP literals, and hosts allowed by Vite. Add a custom development hostname to `server.allowedHosts`, or set `ORIGIN` to pin the canonical origin. `devSkipOriginCheck: true` disables the development WebSocket origin check.
 
 The dev server also serves a built-in, loopback-only diagnostics dashboard at `/__uws/dashboard` - live connections, topics, presence, pressure, and versions over Server-Sent Events, with a downloadable static report for bug reports. See [docs/dev-dashboard.md](docs/dev-dashboard.md) for the access-control design, the `dashboard` plugin option, and the extension-section registry.
 
