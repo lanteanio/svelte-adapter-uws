@@ -797,15 +797,36 @@ export function createRateLimit(options) {
 		},
 
 		reset(key, tenantId) {
+			if (arguments.length > 2) {
+				throw new TypeError('ratelimit: reset takes at most 2 arguments (key, tenantId)');
+			}
 			assertKeyGiven('reset', key);
 			if (buckets.delete(adminBucketKey(key, tenantId, 'reset'))) evictCursor = null;
 		},
 
 		ban(key, duration, tenantId) {
+			if (arguments.length > 3) {
+				throw new TypeError('ratelimit: ban takes at most 3 arguments (key, duration, tenantId)');
+			}
 			assertKeyGiven('ban', key);
-			const dur = duration ?? (blockDuration || 60000);
-			const t = now();
+			if (duration !== undefined) {
+				if (typeof duration !== 'number') {
+					throw new TypeError(`ratelimit: ban duration must be a positive finite number (pass undefined before tenantId to use the default) - got ${describeKind(duration)}`);
+				}
+				if (!Number.isFinite(duration) || duration <= 0) {
+					throw new RangeError('ratelimit: ban duration must be a positive finite number');
+				}
+				if (duration > Number.MAX_SAFE_INTEGER) {
+					throw new RangeError('ratelimit: ban duration exceeds the safe timestamp range');
+				}
+			}
+			const dur = duration === undefined ? (blockDuration || 60000) : duration;
 			const bk = adminBucketKey(key, tenantId, 'ban');
+			const epoch = wallEpoch();
+			if (!Number.isFinite(epoch + dur) || epoch + dur > Number.MAX_SAFE_INTEGER) {
+				throw new RangeError('ratelimit: ban duration exceeds the safe timestamp range');
+			}
+			const t = now();
 			let bucket = buckets.get(bk);
 			/** @type {{ key: string, banned: boolean } | null} */
 			let evicted = null;
@@ -817,7 +838,7 @@ export function createRateLimit(options) {
 				bucket = { points: 0, resetAt: t + interval, bannedUntil: 0, prev: 0, banSeq: 0 };
 				buckets.set(bk, bucket);
 			}
-			bucket.bannedUntil = wallEpoch() + dur;
+			bucket.bannedUntil = epoch + dur;
 			bucket.banSeq = ++banSeq;
 			// Reported only once this ban is recorded, so a throwing listener cannot
 			// leave the key inserted but unbanned.
@@ -825,6 +846,9 @@ export function createRateLimit(options) {
 		},
 
 		unban(key, tenantId) {
+			if (arguments.length > 2) {
+				throw new TypeError('ratelimit: unban takes at most 2 arguments (key, tenantId)');
+			}
 			assertKeyGiven('unban', key);
 			const bucket = buckets.get(adminBucketKey(key, tenantId, 'unban'));
 			if (bucket) bucket.bannedUntil = 0;
@@ -832,6 +856,9 @@ export function createRateLimit(options) {
 
 		// No tenant -> resets all state. Pass a tenant id to drop only that tenant's buckets.
 		clear(tenantId) {
+			if (arguments.length > 1) {
+				throw new TypeError('ratelimit: clear takes at most 1 argument (tenantId)');
+			}
 			// Only an absent id clears everything. An empty or other falsy id is
 			// refused here: as a mistyped tenant it must never lift every
 			// tenant's bans.

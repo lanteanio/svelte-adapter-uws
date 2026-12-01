@@ -190,4 +190,94 @@ describe('compact game fan-out (game.fanout:1)', () => {
 		expect(dataEvents(B)).toEqual([{ topic: TOPIC, event: 'move', data: { dx: 1, dy: 0 }, seq: 1, id: 7 }]);
 		expect(B.binary.length).toBe(0);                    // byte-identical to today: JSON only
 	});
+
+	it('walks connections once per publishGame even when another room holds game.fanout:1', async () => {
+		const sockets = [];
+		server = await createTestServer({
+			handler: {
+				open(ws) { sockets.push(ws); }
+			}
+		});
+		const peer = await connectClient(server.wsUrl);
+		send(peer, { type: 'subscribe', topic: TOPIC, ref: 2 });
+		await tick();
+		const bystander = await connectClient(server.wsUrl);
+		clients = [peer, bystander];
+		send(bystander, { type: 'hello', caps: ['game.fanout:1'] });
+		send(bystander, { type: 'subscribe', topic: 'other:room', ref: 1 });
+		await tick();
+
+		const peerWs = sockets[0];
+		const origPeerGetUserData = peerWs.getUserData;
+		let peerReads = 0;
+		peerWs.getUserData = function () {
+			peerReads++;
+			return origPeerGetUserData.call(this);
+		};
+		let compactReads = 0;
+		const payload = { get internal() { return ++compactReads; }, toJSON() { return { dx: 1 }; } };
+		try {
+			const res = server.platform.publishGame(null, TOPIC, 'move', payload, 3);
+			expect(res).toEqual({ seq: 1, delivered: 1 });
+		} finally {
+			peerWs.getUserData = origPeerGetUserData;
+		}
+		await tick();
+		expect(peerReads).toBe(1);
+		expect(compactReads).toBe(0);
+		expect(dataEvents(peer)).toEqual([{ topic: TOPIC, event: 'move', data: { dx: 1 }, seq: 1, id: 3 }]);
+
+		// When more than half of all sockets hold game.fanout:1 (in another room),
+		// publishGameToRoom falls back to a single connection walk across all sockets.
+		const bystander2 = await connectClient(server.wsUrl);
+		clients.push(bystander2);
+		send(bystander2, { type: 'hello', caps: ['game.fanout:1'] });
+		send(bystander2, { type: 'subscribe', topic: 'other:room', ref: 3 });
+		await tick();
+		const bystanderWs = sockets[1];
+		const origBystanderGetUserData = bystanderWs.getUserData;
+		let bystanderReads = 0;
+		peerReads = 0;
+		peerWs.getUserData = function () {
+			peerReads++;
+			return origPeerGetUserData.call(this);
+		};
+		bystanderWs.getUserData = function () {
+			bystanderReads++;
+			return origBystanderGetUserData.call(this);
+		};
+		try {
+			const res2 = server.platform.publishGame(null, TOPIC, 'move', payload, 4);
+			expect(res2).toEqual({ seq: 2, delivered: 1 });
+		} finally {
+			peerWs.getUserData = origPeerGetUserData;
+			bystanderWs.getUserData = origBystanderGetUserData;
+		}
+		await tick();
+		expect(peerReads).toBe(1);
+		expect(bystanderReads).toBe(1);
+		expect(compactReads).toBe(0);
+	});
+
+	it('preserves room seq and delivers nothing when compact encoding throws after JSON succeeds', async () => {
+		server = await createTestServer({ handler: relayHandler() });
+		const jsonPeer = await connectClient(server.wsUrl);
+		const compactPeer = await connectClient(server.wsUrl);
+		clients = [jsonPeer, compactPeer];
+		send(jsonPeer, { type: 'subscribe', topic: TOPIC, ref: 1 });
+		send(compactPeer, { type: 'hello', caps: ['game.fanout:1'] });
+		send(compactPeer, { type: 'subscribe', topic: TOPIC, ref: 2 });
+		await tick();
+
+		const bad = {
+			toJSON() { return { ok: true }; },
+			get boom() { throw new Error('getter failed'); }
+		};
+		expect(() => server.platform.publishGame(null, TOPIC, 'move', bad, 1)).toThrow(TypeError);
+		const next = server.platform.publishGame(null, TOPIC, 'move', { ok: true }, 2);
+		expect(next).toEqual({ seq: 1, delivered: 2 });
+		await tick();
+		expect(dataEvents(jsonPeer)).toEqual([{ topic: TOPIC, event: 'move', data: { ok: true }, seq: 1, id: 2 }]);
+		expect(fanoutFrames(compactPeer).map((f) => [f.seq, f.value])).toEqual([[1, ['move', { ok: true }, 2]]]);
+	});
 });

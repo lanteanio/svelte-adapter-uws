@@ -6,6 +6,16 @@
 
 import { describe, it, expect } from 'vitest';
 import { applyEvent, mergeOutput, sweepExpired, sweepRoster } from '../src/plugins/cursor/decode.js';
+import {
+	decodeCursor,
+	encodeCursor,
+	CursorDecodeDict,
+	CursorStreamEncodeDict,
+	CURSOR_SCHEMA_VERSION,
+	CURSOR_SCHEMA_VERSION_DICT,
+	CURSOR_SCHEMA_VERSION_TIME,
+	CURSOR_SCHEMA_VERSION_STREAM
+} from '../src/plugins/cursor/codec.js';
 
 function newState() {
 	return { positionMap: new Map(), userMap: new Map(), timestamps: new Map() };
@@ -176,5 +186,67 @@ describe('cursor membership renewals', () => {
 		expect(sweepRoster(state, 100_000)).toBe(true);
 		expect([...state.userMap.keys()]).toEqual(['old', 'there']);
 		expect([...mergeOutput(state).keys()]).toEqual(['old']);
+	});
+});
+
+describe('decodeCursor count bounds', () => {
+	it('rejects truncated frames with huge varint counts before allocating arrays', () => {
+		const OriginalArray = globalThis.Array;
+		const allocated = [];
+		globalThis.Array = new Proxy(OriginalArray, {
+			construct(target, args, newTarget) {
+				if (args.length === 1 && typeof args[0] === 'number') allocated.push(args[0]);
+				return Reflect.construct(target, args, newTarget);
+			},
+			apply(target, thisArg, args) {
+				if (args.length === 1 && typeof args[0] === 'number') allocated.push(args[0]);
+				return Reflect.apply(target, thisArg, args);
+			}
+		});
+		try {
+			// 100000 encoded as LEB128 varint is [0xa0, 0x8d, 0x06]: 4 bytes total with op.
+			const bulkHuge = new Uint8Array([2, 0xa0, 0x8d, 0x06]);
+			const catalogHuge = new Uint8Array([5, 0xa0, 0x8d, 0x06]);
+			// Stamped bulk: [op=2][t=0][count=100000] (5 bytes total, 0 entry bytes remaining).
+			const stampedHuge = new Uint8Array([2, 0, 0xa0, 0x8d, 0x06]);
+			// Non-safe-integer overflow varint (> 2^53).
+			const overflowCount = new Uint8Array([2, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f]);
+			// Streamed bulk claiming 2 entries with only 2 trailing bytes (minimum is 3: 2 keyrefs + 8 bits).
+			const streamShort = new Uint8Array([2, 0, 2, 2, 2]);
+
+			expect(decodeCursor(bulkHuge, undefined, CURSOR_SCHEMA_VERSION)).toBeNull();
+			expect(decodeCursor(bulkHuge, new CursorDecodeDict(), CURSOR_SCHEMA_VERSION_DICT)).toBeNull();
+			expect(decodeCursor(stampedHuge, new CursorDecodeDict(), CURSOR_SCHEMA_VERSION_TIME)).toBeNull();
+			expect(decodeCursor(stampedHuge, new CursorDecodeDict(), CURSOR_SCHEMA_VERSION_STREAM)).toBeNull();
+			expect(decodeCursor(catalogHuge, undefined, CURSOR_SCHEMA_VERSION)).toBeNull();
+			expect(decodeCursor(catalogHuge, new CursorDecodeDict(), CURSOR_SCHEMA_VERSION_DICT)).toBeNull();
+			expect(decodeCursor(overflowCount, undefined, CURSOR_SCHEMA_VERSION)).toBeNull();
+			expect(decodeCursor(streamShort, new CursorDecodeDict(), CURSOR_SCHEMA_VERSION_STREAM)).toBeNull();
+			expect(allocated).toEqual([]);
+		} finally {
+			globalThis.Array = OriginalArray;
+		}
+	});
+
+	it('still decodes valid empty and minimum-sized bulk and catalog payloads', () => {
+		expect(decodeCursor(encodeCursor('bulk', []), undefined, CURSOR_SCHEMA_VERSION)).toEqual({ event: 'bulk', data: [] });
+		expect(decodeCursor(encodeCursor('catalog', []), undefined, CURSOR_SCHEMA_VERSION)).toEqual({ event: 'catalog', data: [] });
+		// Minimum-sized catalog entry: empty key (1 byte) + "0" JSON string (2 bytes) = 3 bytes.
+		expect(decodeCursor(encodeCursor('catalog', [{ key: '', user: 0 }]), undefined, CURSOR_SCHEMA_VERSION))
+			.toEqual({ event: 'catalog', data: [{ key: '', user: 0 }] });
+
+		// Minimum-sized streamed bulk: stationary repeated cursors take 1 byte keyref + 4 bits each.
+		let t = 1000;
+		const enc = new CursorStreamEncodeDict(() => (t += 16));
+		const dec = new CursorDecodeDict();
+		const entries = [
+			{ key: 'a', data: { x: 10, y: 20 } },
+			{ key: 'b', data: { x: 30, y: 40 } },
+			{ key: 'c', data: { x: 50, y: 60 } }
+		];
+		expect(decodeCursor(encodeCursor('bulk', entries, enc), dec, CURSOR_SCHEMA_VERSION_STREAM)?.data).toEqual(entries);
+		// Second identical frame encodes every position in 4 bits (dod === 0 for x and y).
+		const minimalStream = encodeCursor('bulk', entries, enc);
+		expect(decodeCursor(minimalStream, dec, CURSOR_SCHEMA_VERSION_STREAM)?.data).toEqual(entries);
 	});
 });

@@ -135,7 +135,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Serve standalone gzip and Brotli downloads, preserve literal client files when a prerendered clean path matches, and keep encoded slashes inside their original path segment.
 
-- Bound cursor viewport index walks by the number of movers. Viewports outside the safe grid range receive the whole flush.
+- Bound cursor viewport index walks by the number of movers. Viewports outside the safe grid range receive the whole flush on the indexed path (512 or more movers), while smaller flushes stay on the direct path and still cull them by exact bounds.
 
 - Concurrent public SSR responses share the completed body buffer across slow clients. Each response still negotiates compression and releases its own writer on disconnect.
 
@@ -153,6 +153,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Runtime substitutions preserve comment endings in options such as a waiting-room template, and the esbuild fallback skips reserved names when generating static environment exports.
 
 - Rate-limit administration now addresses the shared no-key bucket with `null`. Scoped principals, caller-supplied keys and generated connection keys have distinct bucket names across refill modes.
+
+- `limiter.ban(key, duration?, tenantId?)` now rejects any supplied `duration` that is not a positive finite number within the safe timestamp range (`TypeError` for non-numbers including `null` and strings without echoing the value; `RangeError` for non-positive, non-finite, or overflowing values) instead of silently corrupting or clearing bans. `ban`, `reset`, `unban`, and `clear` also reject extra trailing arguments.
 
 - Presence keeps anonymous keys distinct across `clear()` and escapes the generated-key prefix on caller-selected identities.
 

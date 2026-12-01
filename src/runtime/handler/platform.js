@@ -14,7 +14,7 @@ import { MAX_COALESCED_KEYS_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION,
 import { egressGate, resolvePublishTenant, admitPublishEgress, admitTopicEgress, admitTenantEgress, chargePublishEgress, chargeDirectEgress, excludedRecipient, binaryFrameChargeBytes, envelopeWireBytes, markAdmitted, rememberPreparedBody, preparedBatchBody, admittedByBatch } from './egress-budget.js';
 import { buildBinaryFrame } from '../wire.js';
 import { now, monotonicNow, clearTimer, setTimer, randomBytes, randomFloat, randomU32, randomUuid } from '../runtime.js';
-import { capCounts, captureResumeFrame, counters, maxSeenSeq, divergenceDiagnostics, pressureListeners, pressureSnapshot, publishRateListeners, recordSeen, recordStampedSeen, resumeBuffers, sharedTopics, subscribeAuth, topicSeqs, topicSubscriberCounts, wsConnections } from './state.js';
+import { capCounts, gameFanoutSockets, captureResumeFrame, counters, maxSeenSeq, divergenceDiagnostics, pressureListeners, pressureSnapshot, publishRateListeners, recordSeen, recordStampedSeen, resumeBuffers, sharedTopics, subscribeAuth, topicSeqs, topicSubscriberCounts, wsConnections } from './state.js';
 import { captureDeferredBodies, deferredBodies, prepareBatchPublications, completeSerializedEnvelope, finishGameEnvelope } from '../utils/epoch.js';
 import { app, wsDebug, WS_COMPRESSION_ON, ALLOW_NON_ASCII_TOPICS } from './config.js';
 import { envelopePrefix } from './envelope-cache.js';
@@ -23,7 +23,7 @@ import { readHlc } from './hlc.js';
 import { BATCH_FRAME_WARN_BYTES, bumpOut, warnLargeBatchFrame } from './pressure-metrics.js';
 import { flushCoalescedFor, runUserSubscribeGate, hasUserSubscribeHook } from './subscribe-hooks.js';
 import { ensureWireId, ensureWireState, poisonWireState, wireStatePoisoned } from './wire-state.js';
-import { GAME_FANOUT_CAP, GAME_FANOUT_SCHEMA_VERSION, gameRoomUsesJson, markGameRoomJson, gameDeliveryReceipt, hasGameFanoutRecipient, prepareGamePublish, assertGameLaneClusterSafe } from './game-ingress.js';
+import { GAME_FANOUT_CAP, GAME_FANOUT_SCHEMA_VERSION, gameRoomUsesJson, markGameRoomJson, gameDeliveryReceipt, hasGameFanoutRecipient, encodeGameCompact, prepareGamePublish, assertGameLaneClusterSafe } from './game-ingress.js';
 import { assertClusterSequenceAuthority, assertClusterSequenceAuthorityValues, assertBatchSequenceAuthority, assertBatchEntrySequenceAuthority } from './cluster-sequence-policy.js';
 
 // The relay receive half's token, passed as an argument to publishWire and
@@ -210,6 +210,12 @@ function admitBatchEgress(messages, sharedRecipients) {
 	return true;
 }
 
+/** @type {any[]} */
+const gameJsonTargets = [];
+/** @type {any[]} */
+const gameJsonSubs = [];
+let gameWalkBusy = false;
+
 // A queued game drains here after its public call captured the bytes.
 function publishGameToRoom(senderWs, topic, event, data, id, captured) {
 	// Egress: the sender is subscribed to its own room in the ordinary case
@@ -231,100 +237,182 @@ function publishGameToRoom(senderWs, topic, event, data, id, captured) {
 		if (!admitPublishEgress(topic, egressTenant, 1, recipients)) return { seq: null, delivered: 0 };
 	}
 	// Serialized before the stamp: a value with no JSON form must not
-	// consume this room's seq.
-	const wantBinary = capCounts.has(GAME_FANOUT_CAP) && hasGameFanoutRecipient(wsConnections, senderWs, topic, wireStatePoisoned);
-	const prepared = captured ?? prepareGamePublish(envelopePrefix(topic, event), event, data, id, wantBinary);
-	counters.publishCountWindow++;
-	const seq = stampSeqValue(undefined, topicSeqs, topic, seqBound);
-	if (seq !== null) recordStampedSeen(maxSeenSeq, topic, seq, seqBound);
-	const envelope = finishGameEnvelope(prepared.body, seq, prepared.idTail);
-	fatal(envelope.length > 0, 'envelope.empty', null);
-	// The one egress charge for this logical publish. Compact-binary
-	// recipients are charged the envelope size too: the 0x03 form is
-	// per-capability and assembled before the stamp only when a peer negotiated it.
-	chargePublishEgress(topic, egressTenant, 1, recipients, envelope.length, chargeableBytes(envelope, recipients));
-	// Fan out to the topic's LOCAL subscribers, skipping the sender. The single
-	// C++ app.publish fan-out cannot skip a socket, so the exclusion forces the
-	// per-subscriber walk (the same shape publishWire uses for excludeWs).
-	//
-	// Compact fan-out (PROTOCOL.md 6.7): a subscriber that negotiated
-	// `game.fanout:1` receives the value-codec `0x03` frame; everyone else
-	// gets the JSON envelope, byte-identical to before. The compact payload is
-	// stateless (sender-independent), so it is encoded ONCE and framed per
-	// connection by its wire-id - exactly the stateless publishWire path. The
-	// walk is mandatory here regardless of that, because the sender must be
-	// excluded. capCounts short-circuits the whole binary path to zero cost
-	// when no connected client advertised the capability.
-	// Resume cutover in flight: hold the JSON game envelope a caps-less resuming
-	// subscriber would receive (compact-binary subscribers recover via their own
-	// wire-id announce on join, not this buffer). One guarded size check.
-	if (resumeBuffers.size > 0) captureResumeFrame(topic, seq, envelope, false);
-
-	const seqOnWire = seq == null ? 0 : seq;
+	// consume this room's seq. When any socket on this worker negotiated
+	// `game.fanout:1`, one pass checks whether this room needs compact encoding
+	// before the stamp: if a compact recipient exists, stop early, encode once,
+	// and deliver in a direct live walk; if none exists, reuse the collected
+	// JSON targets so a JSON-only room never walks `wsConnections` twice.
+	const prepared = captured ?? prepareGamePublish(envelopePrefix(topic, event), event, data, id, false);
 	/** @type {Uint8Array | null} */
-	const sharedPayload = prepared.payload;
-	/** @type {Map<number, Uint8Array> | null} */
-	let sharedFrameById = null;
-	let firstFrameId = -1;
-	let firstFrame = null;
-	let delivered = 0;
-	const envelopeCache = deliveryAuthorization.cache();
-	const fanout = deliveryAuthorization.begin();
+	let sharedPayload = prepared.payload;
+	/** @type {any[] | null} */
+	let jsonTargets = null;
+	/** @type {any[] | null} */
+	let jsonSubs = null;
+	let jsonTargetCount = 0;
+	let usedScratch = false;
 	try {
-		for (const ws of wsConnections) {
-			if (ws === senderWs) continue;
-			let ud;
-			try { ud = ws.getUserData(); } catch { continue; }
-			const subs = ud[WS_SUBSCRIPTIONS];
-			if (!subs || !subs.has(topic)) continue;
-			const caps = wantBinary ? ud[WS_CAPS] : null;
-			const compact = caps && caps.has(GAME_FANOUT_CAP) && !wireStatePoisoned(ud, GAME_FANOUT_CAP) && !gameRoomUsesJson(ud, topic);
-			if (compact && sharedPayload !== null) {
-				const wid = ensureWireId(ws, ud, topic, true);
-				if (wid === -1) {
-					// Dropped wire-id announce: the client can never resolve this
-					// topic's numeric id, so binary is undecodable here from now on.
-					// JSON for this frame + poison to JSON until reconnect.
-					markGameRoomJson(ud, topic, seqOnWire);
+		if (captured === null && capCounts.has(GAME_FANOUT_CAP)) {
+			if (gameFanoutSockets.size > 0 && gameFanoutSockets.size <= (wsConnections.size >> 1)) {
+				if (hasGameFanoutRecipient(gameFanoutSockets, senderWs, topic, wireStatePoisoned)) {
+					sharedPayload = encodeGameCompact(event, data, id);
+				}
+			} else {
+				let hasCompact = false;
+				const useScratch = !gameWalkBusy && !deliveryAuthorization.armed;
+				const targets = useScratch ? gameJsonTargets : [];
+				const targetSubs = useScratch ? gameJsonSubs : [];
+				if (useScratch) {
+					gameWalkBusy = true;
+					usedScratch = true;
+				}
+				for (const ws of wsConnections) {
+					if (ws === senderWs) continue;
+					let ud;
+					try { ud = ws.getUserData(); } catch { continue; }
+					const subs = ud[WS_SUBSCRIPTIONS];
+					if (!subs || !subs.has(topic)) continue;
+					const caps = ud[WS_CAPS];
+					if (caps && caps.has(GAME_FANOUT_CAP) && !wireStatePoisoned(ud, GAME_FANOUT_CAP) && !gameRoomUsesJson(ud, topic)) {
+						hasCompact = true;
+						break;
+					}
+					targets[jsonTargetCount] = ws;
+					targetSubs[jsonTargetCount] = subs;
+					jsonTargetCount++;
+				}
+				if (hasCompact) {
+					for (let i = 0; i < jsonTargetCount; i++) { targets[i] = null; targetSubs[i] = null; }
+					if (usedScratch) {
+						if (gameJsonTargets.length > 4096) { gameJsonTargets.length = 0; gameJsonSubs.length = 0; }
+						gameWalkBusy = false;
+						usedScratch = false;
+					}
+					jsonTargetCount = 0;
+					sharedPayload = encodeGameCompact(event, data, id);
+				} else {
+					jsonTargets = targets;
+					jsonSubs = targetSubs;
+				}
+			}
+		}
+		counters.publishCountWindow++;
+		const seq = stampSeqValue(undefined, topicSeqs, topic, seqBound);
+		if (seq !== null) recordStampedSeen(maxSeenSeq, topic, seq, seqBound);
+		const envelope = finishGameEnvelope(prepared.body, seq, prepared.idTail);
+		fatal(envelope.length > 0, 'envelope.empty', null);
+		// The one egress charge for this logical publish. Compact-binary
+		// recipients are charged the envelope size too: the 0x03 form is
+		// per-capability and assembled before the stamp only when a peer negotiated it.
+		chargePublishEgress(topic, egressTenant, 1, recipients, envelope.length, chargeableBytes(envelope, recipients));
+		// Fan out to the topic's LOCAL subscribers, skipping the sender. The single
+		// C++ app.publish fan-out cannot skip a socket, so the exclusion forces the
+		// per-subscriber walk (the same shape publishWire uses for excludeWs).
+		//
+		// Compact fan-out (PROTOCOL.md 6.7): a subscriber that negotiated
+		// `game.fanout:1` receives the value-codec `0x03` frame; everyone else
+		// gets the JSON envelope, byte-identical to before. The compact payload is
+		// stateless (sender-independent), so it is encoded ONCE and framed per
+		// connection by its wire-id - exactly the stateless publishWire path. The
+		// walk is mandatory here regardless of that, because the sender must be
+		// excluded. capCounts short-circuits the whole binary path to zero cost
+		// when no connected client advertised the capability.
+		// Resume cutover in flight: hold the JSON game envelope a caps-less resuming
+		// subscriber would receive (compact-binary subscribers recover via their own
+		// wire-id announce on join, not this buffer). One guarded size check.
+		if (resumeBuffers.size > 0) captureResumeFrame(topic, seq, envelope, false);
+
+		const seqOnWire = seq == null ? 0 : seq;
+		/** @type {Map<number, Uint8Array> | null} */
+		let sharedFrameById = null;
+		let firstFrameId = -1;
+		let firstFrame = null;
+		let delivered = 0;
+		const envelopeCache = deliveryAuthorization.cache();
+		const fanout = deliveryAuthorization.begin();
+		try {
+			if (jsonTargets !== null) {
+				for (let i = 0; i < jsonTargetCount; i++) {
+					const ws = jsonTargets[i];
+					const subs = jsonSubs[i];
+					jsonTargets[i] = null;
+					jsonSubs[i] = null;
+					if (!wsConnections.has(ws) || !subs.has(topic)) continue;
 					try { const result = deliveryAuthorization.send(ws, envelope, false, false, null, envelopeCache); if (result !== 2) bumpOut(ws, envelope); delivered++; }
 					catch { counters.closedWsAborts++; }
-					continue;
 				}
-				// Most connections bind their first room to the same ID.
-				// Allocate a lookup table only when a second ID is actually used.
-				let frame;
-				if (firstFrame === null) {
-					firstFrameId = wid;
-					firstFrame = buildBinaryFrame(GAME_FANOUT_SCHEMA_VERSION, wid, seqOnWire, sharedPayload);
-					frame = firstFrame;
-				} else if (wid === firstFrameId) frame = firstFrame;
-				else {
-					sharedFrameById ??= new Map();
-					frame = sharedFrameById.get(wid);
-					if (!frame) {
-						frame = buildBinaryFrame(GAME_FANOUT_SCHEMA_VERSION, wid, seqOnWire, sharedPayload);
-						sharedFrameById.set(wid, frame);
+			} else if (sharedPayload === null) {
+				for (const ws of wsConnections) {
+					if (ws === senderWs) continue;
+					let ud;
+					try { ud = ws.getUserData(); } catch { continue; }
+					const subs = ud[WS_SUBSCRIPTIONS];
+					if (!subs || !subs.has(topic)) continue;
+					try { const result = deliveryAuthorization.send(ws, envelope, false, false, null, envelopeCache); if (result !== 2) bumpOut(ws, envelope); delivered++; }
+					catch { counters.closedWsAborts++; }
+				}
+			} else {
+				for (const ws of wsConnections) {
+					if (ws === senderWs) continue;
+					let ud;
+					try { ud = ws.getUserData(); } catch { continue; }
+					const subs = ud[WS_SUBSCRIPTIONS];
+					if (!subs || !subs.has(topic)) continue;
+					const caps = ud[WS_CAPS];
+					if (caps && caps.has(GAME_FANOUT_CAP) && !wireStatePoisoned(ud, GAME_FANOUT_CAP) && !gameRoomUsesJson(ud, topic)) {
+						const wid = ensureWireId(ws, ud, topic, true);
+						if (wid === -1) {
+							// Dropped wire-id announce: the client can never resolve this
+							// topic's numeric id, so binary is undecodable here from now on.
+							// JSON for this frame + poison to JSON until reconnect.
+							markGameRoomJson(ud, topic, seqOnWire);
+							try { const result = deliveryAuthorization.send(ws, envelope, false, false, null, envelopeCache); if (result !== 2) bumpOut(ws, envelope); delivered++; }
+							catch { counters.closedWsAborts++; }
+							continue;
+						}
+						// Most connections bind their first room to the same ID.
+						// Allocate a lookup table only when a second ID is actually used.
+						let frame;
+						if (firstFrame === null) {
+							firstFrameId = wid;
+							firstFrame = buildBinaryFrame(GAME_FANOUT_SCHEMA_VERSION, wid, seqOnWire, sharedPayload);
+							frame = firstFrame;
+						} else if (wid === firstFrameId) frame = firstFrame;
+						else {
+							sharedFrameById ??= new Map();
+							frame = sharedFrameById.get(wid);
+							if (!frame) {
+								frame = buildBinaryFrame(GAME_FANOUT_SCHEMA_VERSION, wid, seqOnWire, sharedPayload);
+								sharedFrameById.set(wid, frame);
+							}
+						}
+						// Native 0 queues in order. A policy hold may reach the native
+						// transport later, so observe that send's status as well.
+						const receipt = deliveryAuthorization.armed ? gameDeliveryReceipt(ud, topic, seqOnWire, envelope) : null;
+						try {
+							const result = deliveryAuthorization.send(ws, frame, true, false, topic, null, receipt);
+							if (result === 2) markGameRoomJson(ud, topic, seqOnWire);
+							else bumpOut(ws, frame);
+							delivered++;
+						}
+						catch { counters.closedWsAborts++; }
+						continue;
 					}
+					try { const result = deliveryAuthorization.send(ws, envelope, false, false, null, envelopeCache); if (result !== 2) bumpOut(ws, envelope); delivered++; }
+					catch { counters.closedWsAborts++; }
 				}
-				// Native 0 queues in order. A policy hold may reach the native
-				// transport later, so observe that send's status as well.
-				const receipt = deliveryAuthorization.armed ? gameDeliveryReceipt(ud, topic, seqOnWire, envelope) : null;
-				try {
-					const result = deliveryAuthorization.send(ws, frame, true, false, topic, null, receipt);
-					if (result === 2) markGameRoomJson(ud, topic, seqOnWire);
-					else bumpOut(ws, frame);
-					delivered++;
-				}
-				catch { counters.closedWsAborts++; }
-				continue;
 			}
-			try { const result = deliveryAuthorization.send(ws, envelope, false, false, null, envelopeCache); if (result !== 2) bumpOut(ws, envelope); delivered++; }
-			catch { counters.closedWsAborts++; }
+		} finally {
+			deliveryAuthorization.finish(fanout);
 		}
+		return { seq, delivered };
 	} finally {
-		deliveryAuthorization.finish(fanout);
+		if (usedScratch) {
+			for (let i = 0; i < jsonTargetCount; i++) { gameJsonTargets[i] = null; gameJsonSubs[i] = null; }
+			if (gameJsonTargets.length > 4096) { gameJsonTargets.length = 0; gameJsonSubs.length = 0; }
+			gameWalkBusy = false;
+		}
 	}
-	return { seq, delivered };
 }
 
 /** @type {import('../../index.js').Platform} */
@@ -431,10 +519,10 @@ export const platform = {
 				if (typeof seqOption === 'number' || typeof seqOption === 'bigint') recordSeen(maxSeenSeq, topic, seq, seqBound);
 				else recordStampedSeen(maxSeenSeq, topic, seq, seqBound);
 			}
-			// `{ jitterMs }` de-herd window: stamp it on the frame so each client rolls its
-			// own delay before dispatching (spreads N receivers' follow-up actions across
-			// the window). The window is carried verbatim - NOT a server-rolled offset,
-			// which would defer every subscriber of this one frame identically.
+			// `{ jitterMs }` de-herd window: stamp it on the frame (clamped to 60000 ms) so
+			// each client rolls its own delay before dispatching (spreads N receivers'
+			// follow-up actions across the window). The server stamps the window, not a
+			// server-rolled offset, which would defer every subscriber identically.
 			const envelope = completeSerializedEnvelope(body, seq, jitterOption);
 			// A zero-length frame at a send site would broadcast garbage to every
 			// subscriber - unrecoverable framing corruption. One length guard, identical
@@ -2541,7 +2629,7 @@ export const platform = {
 		// is safe; more than one socket-owning worker needs an external authority.
 		assertGameLaneClusterSafe();
 		if (deliveryAuthorization.deciding) {
-			const compact = capCounts.has(GAME_FANOUT_CAP) && hasGameFanoutRecipient(wsConnections, senderWs, topic, wireStatePoisoned);
+			const compact = capCounts.has(GAME_FANOUT_CAP) && hasGameFanoutRecipient(gameFanoutSockets.size > 0 ? gameFanoutSockets : wsConnections, senderWs, topic, wireStatePoisoned);
 			const captured = prepareGamePublish(envelopePrefix(topic, event), event, data, id, compact);
 			deliveryAuthorization.deferOperation(() => publishGameToRoom(senderWs, topic, event, data, id, captured));
 			return { seq: null, delivered: 0 };

@@ -838,6 +838,9 @@ export const lastPublishWarnAt = new Map();
 /** Binary-wire (0x03) capability accounting + topic-id space, shared with the test/dev platforms via wire.js. */
 export const capCounts = createCapCounts();
 
+/** Sockets currently advertising `game.fanout:1`, maintained beside `capCounts` so room checks scan only compact peers. @type {Set<any>} */
+export const gameFanoutSockets = new Set();
+
 /** Bounded FIFO cache for decoded URI pathnames (null = decode error). @type {Map<string, string | null>} */
 export const decodeCache = new Map();
 

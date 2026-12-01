@@ -2058,6 +2058,55 @@ describe('cursor plugin - viewport culling', () => {
 		vi.useRealTimers();
 	});
 
+	it('delivers the whole flush on the indexed path when either axis exceeds the safe grid range, while the direct path still culls', () => {
+		vi.useFakeTimers();
+		try {
+			const c = createCursor({ throttle: 0, topicThrottle: 16, viewport: { enabled: true }, maxMovers: Infinity, select: (ud) => ({ id: ud.id }) });
+			const p = mockWalkPlatform();
+			const wideViewer = mockWs({ id: 'W' });
+			const tallViewer = mockWs({ id: 'T' });
+			p.addSubscriber(wideViewer, CURSOR);
+			p.addSubscriber(tallViewer, CURSOR);
+			// w = 2 ** 25 spans > 65536 cells on X so cellSpan returns 0 while rows = 3 (columns * rows === 0 <= 600).
+			c.viewport(wideViewer, 'board', { x: 0, y: 0, w: 2 ** 25, h: 100, zoom: 1 });
+			// Symmetric Y-axis overflow: cellSpan returns 0 on Y while columns = 3.
+			c.viewport(tallViewer, 'board', { x: 0, y: 0, w: 100, h: 2 ** 25, zoom: 1 });
+
+			const COUNT = 600; // >= 512 -> indexed path
+			for (let i = 0; i < COUNT; i++) {
+				// Place half the movers far outside the narrow axis so exact culling would drop them.
+				const x = i % 2 === 0 ? i : 50_000 + i;
+				const y = i % 2 === 0 ? 50_000 + i : i;
+				c.update(mockWs({ id: 'm' + i }), 'board', { x, y }, p);
+			}
+			vi.advanceTimersByTime(16);
+
+			const wideBulks = p.sentTo(wideViewer).filter((e) => e.event === 'bulk');
+			const tallBulks = p.sentTo(tallViewer).filter((e) => e.event === 'bulk');
+			expect(wideBulks).toHaveLength(1);
+			expect(wideBulks[0].data).toHaveLength(COUNT);
+			expect(tallBulks).toHaveLength(1);
+			expect(tallBulks[0].data).toHaveLength(COUNT);
+			expect(c.stats().culledEntriesDropped).toBe(0);
+
+			// Below 512 movers, the direct path still culls oversized viewports by exact bounds.
+			const cSmall = createCursor({ throttle: 0, topicThrottle: 16, viewport: { enabled: true }, select: (ud) => ({ id: ud.id }) });
+			const pSmall = mockWalkPlatform();
+			const smallViewer = mockWs({ id: 'SW' });
+			pSmall.addSubscriber(smallViewer, CURSOR);
+			cSmall.viewport(smallViewer, 'board', { x: 0, y: 0, w: 2 ** 25, h: 100, zoom: 1 });
+			for (let i = 0; i < 10; i++) {
+				cSmall.update(mockWs({ id: 's' + i }), 'board', { x: i * 100, y: i < 4 ? 50 : 50_000 }, pSmall);
+			}
+			vi.advanceTimersByTime(16);
+			const smallBulks = pSmall.sentTo(smallViewer).filter((e) => e.event === 'bulk');
+			expect(smallBulks).toHaveLength(1);
+			expect(smallBulks[0].data).toHaveLength(4);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it('coalesces cross-task-boundary movers into one culled bulk', async () => {
 		vi.useFakeTimers();
 		const c = createCursor({ throttle: 0, topicThrottle: 16, viewport: { enabled: true }, select: (ud) => ({ id: ud.id }) });

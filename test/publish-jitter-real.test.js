@@ -36,11 +36,115 @@ for (const [name, enabled, start] of surfaces) {
 							const delivered = frames.flatMap(f => f.type === 'batch' ? f.events : [f]).filter(f => f.topic === 'windows' && f.event?.startsWith(lane));
 							expect(delivered.map(f => f.data)).toEqual([0, 1, 2, 3, 4, 5, 6]);
 							expect(delivered.map(f => f.j)).toEqual([60000, 60000, 60000, 12.5, undefined, undefined, undefined]);
+							expect(delivered.map(f => f.seq)).toEqual([undefined, undefined, undefined, undefined, undefined, undefined, undefined]);
 							if (lane === 'combined') expect(frames.some(f => f.type === 'batch' && f.events[0]?.event === first)).toBe(caps.includes('batch'));
 						}
+						peer.send({ type: 'wire-windows' });
+						expect(await peer.waitFor(f => f?.event === 'wire3' && f?.data === 5, 3000)).toBeTruthy();
+						const wireDelivered = peer.frames
+							.map(raw => JSON.parse(raw))
+							.filter(f => f.topic === 'windows' && f.event?.startsWith('wire'));
+						expect(wireDelivered.map(f => [f.event, f.data, f.j])).toEqual([
+							['wire0', 0, undefined],
+							['wire1', 1, undefined],
+							['wire2', 2, undefined],
+							['wire2', 3, undefined],
+							['wire3', 4, undefined],
+							['wire3', 5, undefined]
+						]);
 					} finally { peer.close(); }
 				}
 			} finally { await server.stop(); }
 		}, 120000);
 	});
 }
+
+(hasUWS ? describe : describe.skip)('createTestServer publish option snapshotting', () => {
+	it('snapshots seq, relay, compress, jitterMs, and excludeWs once before payload serialization', async () => {
+		const { createTestServer } = await import('../src/testing.js');
+		const relayed = [];
+		const sockets = [];
+		const server = await createTestServer({
+			__onPublish(frame) { relayed.push(frame); },
+			handler: { open(ws) { sockets.push(ws); } }
+		});
+		const peer = await connectRealClient(server.wsUrl);
+		let other = null;
+		try {
+			peer.send({ type: 'subscribe', topic: 'snap', ref: 'snap' });
+			expect(await peer.waitFor(f => f?.type === 'subscribed' && f.topic === 'snap', 3000)).toBeTruthy();
+			const peerWs = sockets[0];
+			other = await connectRealClient(server.wsUrl);
+			other.send({ type: 'subscribe', topic: 'snap', ref: 'snap' });
+			expect(await other.waitFor(f => f?.type === 'subscribed' && f.topic === 'snap', 3000)).toBeTruthy();
+
+			// Mutating options inside toJSON() must not change seq, relay, compress, or jitterMs.
+			const directOpts = { seq: 10, relay: true, compress: true, jitterMs: 5000 };
+			server.platform.publish('snap', 'direct', {
+				toJSON() {
+					directOpts.seq = 999;
+					directOpts.relay = false;
+					directOpts.compress = false;
+					directOpts.jitterMs = 1;
+					return 'direct-body';
+				}
+			}, directOpts);
+
+			// Stateful getters on options must each be read once.
+			let reads = { seq: 0, relay: 0, compress: 0, jitterMs: 0 };
+			const getterOpts = {
+				get seq() { return reads.seq++ === 0 ? 11 : 'invalid'; },
+				get relay() { return reads.relay++ === 0 ? false : true; },
+				get compress() { return reads.compress++ === 0 ? true : false; },
+				get jitterMs() { return reads.jitterMs++ === 0 ? 2500 : 1; }
+			};
+			server.platform.publish('snap', 'getter', 'getter-body', getterOpts);
+			expect(reads).toEqual({ seq: 1, relay: 1, compress: 1, jitterMs: 1 });
+
+			// publishWire must snapshot seq, relay, compress, excludeWs once and ignore jitterMs.
+			const wire = { capability: 'snap.wire:1', schemaVersion: 1, encode: () => null };
+			let wireJitterReads = 0;
+			const wireOpts = {
+				seq: 12,
+				relay: true,
+				compress: true,
+				excludeWs: peerWs,
+				get jitterMs() { wireJitterReads++; return 5000; }
+			};
+			server.platform.publishWire('snap', 'wire-snap', {
+				toJSON() {
+					wireOpts.seq = 888;
+					wireOpts.relay = false;
+					wireOpts.compress = false;
+					wireOpts.excludeWs = null;
+					return 'wire-body';
+				}
+			}, wire, wireOpts);
+			expect(wireJitterReads).toBe(0);
+
+			server.platform.publish('snap', 'drain', 'done', { seq: false, relay: false });
+			expect(await other.waitFor(f => f?.event === 'drain', 3000)).toBeTruthy();
+			expect(await peer.waitFor(f => f?.event === 'drain', 3000)).toBeTruthy();
+			const otherEvents = other.frames.map(raw => JSON.parse(raw)).filter(f => f.topic === 'snap' && f.event && f.event !== 'drain');
+			expect(otherEvents).toEqual([
+				{ topic: 'snap', event: 'direct', data: 'direct-body', seq: 10, j: 5000 },
+				{ topic: 'snap', event: 'getter', data: 'getter-body', seq: 11, j: 2500 },
+				{ topic: 'snap', event: 'wire-snap', data: 'wire-body', seq: 12 }
+			]);
+
+			// peerWs was excluded by wireOpts.excludeWs before toJSON() cleared it.
+			const peerEvents = peer.frames.map(raw => JSON.parse(raw)).filter(f => f.topic === 'snap' && f.event && f.event !== 'drain');
+			expect(peerEvents.map(f => f.event)).toEqual(['direct', 'getter']);
+
+			// onPublish saw direct (relay: true, compress: true, seq: 10) and wire-snap (relay: true, seq: 12), not getter (relay: false).
+			expect(relayed.map(r => ({ kind: r.kind, seq: r.seq, compress: r.compress, event: JSON.parse(r.envelope).event }))).toEqual([
+				{ kind: 'publish', seq: 10, compress: true, event: 'direct' },
+				{ kind: 'publish', seq: 12, compress: false, event: 'wire-snap' }
+			]);
+		} finally {
+			peer.close();
+			other?.close();
+			await server.close();
+		}
+	});
+});

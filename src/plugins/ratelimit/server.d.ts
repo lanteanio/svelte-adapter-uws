@@ -210,8 +210,17 @@ export interface RateLimiter {
 	reset(key: RateLimitAdminKey, tenant?: string | null): void;
 
 	/**
-	 * Manually ban a key (optionally scoped to a tenant). Uses `duration`, or falls back
-	 * to `blockDuration`, or defaults to 60 000 ms.
+	 * Manually ban a key (optionally scoped to a tenant). Uses `duration` in ms, or falls
+	 * back to `blockDuration`, or defaults to 60 000 ms when `duration` is omitted or
+	 * `undefined` (pass `undefined` before `tenant` to use the default duration for a
+	 * tenant-scoped ban).
+	 *
+	 * When provided, `duration` must be a positive finite number whose expiry stays within
+	 * `Number.MAX_SAFE_INTEGER`. Non-numbers (including `null` and strings such as a
+	 * misordered tenant id) throw a `TypeError` naming the kind of value received without
+	 * echoing the value; `0`, negative numbers, `NaN`, `Infinity`, and durations that
+	 * overflow the safe timestamp range throw a `RangeError`. Extra arguments beyond
+	 * `(key, duration, tenant)` throw a `TypeError`.
 	 *
 	 * Banning a key the limiter has not seen inserts a bucket, so at `maxBuckets` it
 	 * evicts another key's bucket to make room. An app that bans ids supplied by the
@@ -225,7 +234,7 @@ export interface RateLimiter {
 	 */
 	ban(key: RateLimitAdminKey, duration?: number, tenant?: string | null): void;
 
-	/** Remove a ban (optionally scoped to a tenant). The bucket stays with its current token count. The key follows the same rules as `reset`. */
+	/** Remove a ban (optionally scoped to a tenant). The bucket stays with its current token count. Takes `(key, tenant?)`; extra arguments throw a `TypeError`. The key follows the same rules as `reset`. */
 	unban(key: RateLimitAdminKey, tenant?: string | null): void;
 
 	/**

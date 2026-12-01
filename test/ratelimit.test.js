@@ -1499,5 +1499,100 @@ describe('ratelimit plugin', () => {
 			rl.clear(null);
 			expect(rl.consume(mockWs({ tenant: 'acme', remoteAddress: '1.1.1.1' })).allowed).toBe(true);
 		});
+
+		it('validates ban() duration without mutating state or echoing rejected values', () => {
+			const evicted = [];
+			const rl = createRateLimit({
+				points: 5,
+				interval: 60_000,
+				blockDuration: 2_500,
+				maxBuckets: 2,
+				tenant: (ws) => ws.getUserData().tenant ?? null,
+				onEvict: (e) => evicted.push(e)
+			});
+			const t0 = 10_000;
+			vi.spyOn(Date, 'now').mockReturnValue(t0);
+
+			// Valid positive finite numbers (fractional and integer) and undefined default.
+			rl.ban('1.1.1.1', 0.5);
+			expect(rl.consume(mockWs({ remoteAddress: '1.1.1.1' })).allowed).toBe(false);
+			rl.ban('1.1.1.1', undefined);
+			expect(rl.consume(mockWs({ remoteAddress: '1.1.1.1' })).resetMs).toBe(2_500);
+			rl.ban('2.2.2.2', undefined, 'acme');
+			expect(rl.consume(mockWs({ remoteAddress: '2.2.2.2', tenant: 'acme' })).resetMs).toBe(2_500);
+			expect(evicted).toEqual([]);
+
+			// Non-positive, non-finite, and timestamp-overflowing numbers throw RangeError.
+			for (const bad of [0, -0, -1, -60_000, NaN, Infinity, -Infinity, Number.MAX_VALUE, Number.MAX_SAFE_INTEGER]) {
+				expect(() => rl.ban('3.3.3.3', bad), String(bad)).toThrow(RangeError);
+				expect(() => rl.ban('1.1.1.1', bad), 'existing ban ' + String(bad)).toThrow(RangeError);
+				expect(() => rl.ban('2.2.2.2', bad, 'acme'), 'tenant ' + String(bad)).toThrow(RangeError);
+			}
+
+			// Non-numbers (including null, numeric strings, misordered tenant ids, objects) throw TypeError without leaking the value.
+			const nonNumbers = [
+				['60000', 'a string'],
+				['secret-tenant-id', 'a string'],
+				[null, 'null'],
+				[{ secret: 'value' }, 'an object'],
+				[['secret'], 'an object'],
+				[true, 'a boolean'],
+				[false, 'a boolean'],
+				[60000n, 'a bigint'],
+				[Symbol('secret-sym'), 'a symbol']
+			];
+			for (const [bad, kind] of nonNumbers) {
+				let err;
+				try { rl.ban('3.3.3.3', /** @type {any} */ (bad)); } catch (e) { err = e; }
+				expect(err, String(bad)).toBeInstanceOf(TypeError);
+				expect(err.message).toContain('ban duration');
+				expect(err.message).toContain(kind);
+				expect(err.message).not.toContain('secret');
+				expect(err.message).not.toContain('60000');
+			}
+
+			// Failed bans neither evicted at maxBuckets nor cleared the existing bans.
+			expect(evicted).toEqual([]);
+			expect(rl.consume(mockWs({ remoteAddress: '1.1.1.1' })).allowed).toBe(false);
+			expect(rl.consume(mockWs({ remoteAddress: '2.2.2.2', tenant: 'acme' })).allowed).toBe(false);
+
+			// Valid positive finite duration on a tenant-scoped bucket still applies.
+			rl.ban('2.2.2.2', 12_000, 'acme');
+			expect(rl.consume(mockWs({ remoteAddress: '2.2.2.2', tenant: 'acme' })).resetMs).toBe(12_000);
+		});
+
+		it('supports default and explicit ban() durations under budget:tenant and rejects misordered args across admin methods', () => {
+			const tenantLim = createRateLimit({
+				points: 2,
+				interval: 60_000,
+				blockDuration: 4_000,
+				budget: 'tenant',
+				tenant: (ws) => ws.getUserData().tenant
+			});
+			const t0 = 20_000;
+			vi.spyOn(Date, 'now').mockReturnValue(t0);
+
+			// Passing tenant id in the duration slot throws TypeError instead of silently failing.
+			expect(() => tenantLim.ban(null, /** @type {any} */ ('acme'))).toThrow(TypeError);
+			expect(tenantLim.consume(mockWs({ tenant: 'acme' })).allowed).toBe(true);
+
+			// Passing undefined duration before tenantId uses blockDuration.
+			tenantLim.ban(null, undefined, 'acme');
+			const banned = tenantLim.consume(mockWs({ tenant: 'acme' }));
+			expect(banned.allowed).toBe(false);
+			expect(banned.resetMs).toBe(4_000);
+
+			// Extra arguments on reset/unban/ban/clear are refused before mutating state.
+			const rl = createRateLimit({ points: 2, interval: 60_000, tenant: (ws) => ws.getUserData().tenant ?? null });
+			rl.ban('1.2.3.4', 30_000);
+			rl.ban('1.2.3.4', 30_000, 'acme');
+			expect(() => /** @type {any} */ (rl.reset)('1.2.3.4', undefined, 'acme')).toThrow(TypeError);
+			expect(() => /** @type {any} */ (rl.unban)('1.2.3.4', null, 'acme')).toThrow(TypeError);
+			expect(() => /** @type {any} */ (rl.ban)('1.2.3.4', 5_000, 'acme', 'extra')).toThrow(TypeError);
+			expect(() => /** @type {any} */ (rl.clear)('acme', 'extra')).toThrow(TypeError);
+			// Both buckets remain banned after the refused calls.
+			expect(rl.consume(mockWs({ remoteAddress: '1.2.3.4' })).allowed).toBe(false);
+			expect(rl.consume(mockWs({ remoteAddress: '1.2.3.4', tenant: 'acme' })).allowed).toBe(false);
+		});
 	});
 });

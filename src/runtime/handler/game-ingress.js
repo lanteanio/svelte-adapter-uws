@@ -199,6 +199,14 @@ export function hasGameFanoutRecipient(sockets, sender, topic, poisoned) {
 // Only failures from this pre-stamp step become INVALID on the incoming lane.
 class GameSerializationError extends TypeError {}
 
+export function encodeGameCompact(event, data, id) {
+	try {
+		return encodeGameFanoutPayload(event, data, id);
+	} catch (cause) {
+		throw new GameSerializationError('game data or id has no wire representation', { cause });
+	}
+}
+
 export function prepareGamePublish(prefix, event, data, id, compact) {
 	try {
 		const body = prefix + envelopeData(data);

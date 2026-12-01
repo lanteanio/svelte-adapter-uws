@@ -3117,7 +3117,9 @@ export interface Platform {
 	 *   it off, presence opts in) and `excludeWs` (sender exclusion for echo
 	 *   suppression: the frame is never delivered to that socket on any path -
 	 *   binary, JSON fallback, or JSON fast path; the cross-instance relay
-	 *   still fires, since the excluded socket only exists locally).
+	 *   still fires, since the excluded socket only exists locally). `jitterMs`
+	 *   is not supported on wire publishes and is ignored across all surfaces;
+	 *   use `publish()`, `batch()`, or `publishBatched()` for de-herd windows.
 	 */
 	publishWire(
 		topic: string,
@@ -3249,6 +3251,10 @@ export interface Platform {
 	 * reaches every subscriber, because each path holds the same object rather
 	 * than a copy of it. Do not mutate a payload from inside one that has been
 	 * handed to a publish.
+	 *
+	 * `jitterMs` is not supported on `publishWireBatch()` and is ignored across
+	 * all surfaces; use `publish()`, `batch()`, or `publishBatched()` for
+	 * de-herd windows.
 	 */
 	publishWireBatch(
 		topic: string,

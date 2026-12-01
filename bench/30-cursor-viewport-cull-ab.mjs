@@ -27,6 +27,7 @@
 
 import { performance } from 'node:perf_hooks';
 import { createCursor } from '../src/plugins/cursor/server.js';
+import { createViewportCuller, INDEX_CROSSOVER } from '../src/plugins/cursor/viewport-grid.js';
 
 const CURSOR = '__cursor:board';
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -138,101 +139,99 @@ async function runReductionScenario() {
 }
 
 // ----------------------------------------------------------------------
-// Scenario 2: INDEX_CROSSOVER sweep (direct vs indexed)
+// Scenario 2: INDEX_CROSSOVER sweep (shipped direct vs indexed + control)
 // ----------------------------------------------------------------------
-
-const CELL = 256;
-const PAD = 256;
-const packCell = (cx, cy) => ((cx & 0xffff) << 16) | (cy & 0xffff);
-
-function cullDirect(items, b) {
-	const out = [];
-	for (let i = 0; i < items.length; i++) {
-		const it = items[i];
-		if (it.x >= b.minX && it.x <= b.maxX && it.y >= b.minY && it.y <= b.maxY) out.push(it);
-	}
-	return out;
-}
-
-function buildIndex(items) {
-	const cells = new Map();
-	for (let i = 0; i < items.length; i++) {
-		const it = items[i];
-		const ck = packCell(Math.floor(it.x / CELL), Math.floor(it.y / CELL));
-		let bucket = cells.get(ck);
-		if (!bucket) { bucket = []; cells.set(ck, bucket); }
-		bucket.push(it);
-	}
-	return cells;
-}
-
-function cullIndexedQuery(cells, M, b, out) {
-	out.length = 0;
-	const cx0 = Math.floor(b.minX / CELL), cy0 = Math.floor(b.minY / CELL);
-	const cx1 = Math.floor(b.maxX / CELL), cy1 = Math.floor(b.maxY / CELL);
-	if ((cx1 - cx0 + 1) * (cy1 - cy0 + 1) > M) return out;
-	for (let cy = cy0; cy <= cy1; cy++) {
-		for (let cx = cx0; cx <= cx1; cx++) {
-			const bucket = cells.get(packCell(cx, cy));
-			if (!bucket) continue;
-			for (const it of bucket) {
-				if (it.x >= b.minX && it.x <= b.maxX && it.y >= b.minY && it.y <= b.maxY) out.push(it);
-			}
-		}
-	}
-	return out;
-}
 
 function runCrossoverSweep() {
 	// The index is built ONCE per flush and queried by every reporting
 	// subscriber, so the meaningful comparison is the whole-flush cost at a
-	// realistic subscriber count: direct = N flat scans; indexed = one build
-	// plus N cell-walk queries. Board scaled with mover count so a viewport
-	// holds ~100 movers throughout, isolating the build-vs-scan trade-off.
+	// realistic subscriber count: direct = N flat scans; indexed = one build,
+	// N cell-walk queries, and pool release; control = identical direct arm so
+	// run-to-run noise is visible beside the indexed delta.
 	const VW = 1920, VH = 1080;
 	const N = 100; // reporting subscribers per flush
 	const BOARD = 8000; // fixed, so the viewport always fits and density grows with M
 	const Ms = [16, 32, 48, 64, 96, 128, 192, 256, 512, 1000];
 	const ROUNDS = 200;
-	const out = [];
+	const culler = createViewportCuller(256, 256);
+	let sink = 0;
 
-	console.log('\nScenario 2: per-flush cull cost at N=' + N + ' subscribers on an ' + BOARD + 'x' + BOARD + ' board, ns/flush (median of ' + ROUNDS + ')');
-	console.log('  movers     direct   indexed   winner');
+	console.log('\nScenario 2: shipped culler per-flush cost at N=' + N + ' subscribers on an ' + BOARD + 'x' + BOARD + ' board, ns/flush (median of ' + ROUNDS + ')');
+	console.log('  movers     direct   control (noise)    indexed (vs direct)   winner');
 	let crossover = null;
 	for (const M of Ms) {
 		const rand = rng(7 + M);
-		const items = [];
-		const bounds = [];
-		for (let i = 0; i < M; i++) items.push({ key: 'm' + i, data: 0, x: rand() * BOARD, y: rand() * BOARD });
+		culler.flushItems.length = 0;
+		culler.flushPos.length = 0;
+		culler.alwaysVisible.length = 0;
+		const rects = [];
+		for (let i = 0; i < M; i++) {
+			const pos = { x: rand() * BOARD, y: rand() * BOARD };
+			culler.flushItems.push({ key: 'm' + i, data: pos });
+			culler.flushPos.push(pos);
+		}
 		for (let s = 0; s < N; s++) {
-			const x = rand() * (BOARD - VW), y = rand() * (BOARD - VH);
-			bounds.push({ minX: x - PAD, minY: y - PAD, maxX: x + VW + PAD, maxY: y + VH + PAD });
+			rects.push({ x: rand() * (BOARD - VW), y: rand() * (BOARD - VH), w: VW, h: VH, zoom: 1 });
 		}
 
-		const dT = [], iT = [];
+		const runDirect = () => {
+			for (let k = 0; k < N; k++) sink += culler.cullDirect(rects[k]).length;
+		};
+		const runControl = () => {
+			for (let k = 0; k < N; k++) sink += culler.cullDirect(rects[k]).length;
+		};
+		const runIndexed = () => {
+			culler.buildFlushCells(M);
+			for (let k = 0; k < N; k++) sink += culler.cullIndexed(rects[k]).length;
+			culler.releaseFlushCells();
+		};
+		const arms = [
+			['direct', runDirect],
+			['control', runControl],
+			['indexed', runIndexed]
+		];
+
+		// Warm up all three arms before recording rounds.
+		for (let w = 0; w < 10; w++) {
+			runDirect();
+			runControl();
+			runIndexed();
+		}
+
+		const samples = { direct: [], control: [], indexed: [] };
 		for (let r = 0; r < ROUNDS; r++) {
-			let s = performance.now();
-			for (let k = 0; k < N; k++) cullDirect(items, bounds[k]);
-			dT.push(performance.now() - s);
-
-			s = performance.now();
-			const cells = buildIndex(items);
-			for (let k = 0; k < N; k++) cullIndexedQuery(cells, M, bounds[k], out);
-			iT.push(performance.now() - s);
+			for (let a = 0; a < arms.length; a++) {
+				const [name, fn] = arms[(a + r) % arms.length];
+				const s = performance.now();
+				fn();
+				samples[name].push(performance.now() - s);
+			}
 		}
-		const d = median(dT) * 1e6, i = median(iT) * 1e6;
+		const d = median(samples.direct) * 1e6;
+		const c = median(samples.control) * 1e6;
+		const i = median(samples.indexed) * 1e6;
+		const noisePct = ((c - d) / Math.max(1, d)) * 100;
+		const deltaPct = ((i - d) / Math.max(1, d)) * 100;
+		const fmtPct = (p) => (p >= 0 ? '+' : '') + p.toFixed(1) + '%';
 		const winner = i < d ? 'indexed' : 'direct';
 		// Only count the genuine cell-walk region (M past a viewport's cell span,
 		// where the deliver-all clamp no longer short-circuits) as a crossover.
 		if (crossover === null && i < d && M >= 96) crossover = M;
-		console.log('  ' + String(M).padStart(5) + '   ' + d.toFixed(0).padStart(8) + '   ' + i.toFixed(0).padStart(7) + '   ' + winner);
+		console.log(
+			'  ' + String(M).padStart(5)
+			+ '   ' + d.toFixed(0).padStart(8)
+			+ '   ' + c.toFixed(0).padStart(7) + ' (' + fmtPct(noisePct).padStart(6) + ')'
+			+ '   ' + i.toFixed(0).padStart(8) + ' (' + fmtPct(deltaPct).padStart(6) + ')'
+			+ '   ' + winner
+		);
 	}
+	if (sink < 0) console.log(sink);
 	// Note: the apparent "indexed wins" below ~70 movers is the deliver-all
 	// clamp short-circuiting (the viewport spans more cells than there are
 	// movers), not the cell walk. In the genuine walk region the direct scan
 	// wins until the per-subscriber mover count is large, because a cell probe
 	// is a Map lookup costing several inline bounds compares.
-	console.log('  real crossover (cell-walk indexed beats direct) ~' + (crossover ?? '>1000') + ' movers -> INDEX_CROSSOVER (currently 512)');
+	console.log('  real crossover (cell-walk indexed beats direct) ~' + (crossover ?? '>1000') + ' movers -> INDEX_CROSSOVER (currently ' + INDEX_CROSSOVER + ')');
 }
 
 // ----------------------------------------------------------------------

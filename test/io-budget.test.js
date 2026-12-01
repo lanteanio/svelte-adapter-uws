@@ -2549,7 +2549,15 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// .bind, and parse_as_bytes rejects empty/bare-suffix inputs. Control-path
 	// JSON copy and cold-start string parsing only; no frame byte is read or
 	// copied.
-	platform: '91458ff7ebeb1ff19f24c09d3f0ccb2dbba934a1ce3105669e150e1b4877e8ee',
+	// Re-pinned for handler/state.js, handler/platform.js, and
+	// handler/game-ingress.js: gameFanoutSockets tracks sockets holding
+	// game.fanout:1 so publishGameToRoom scans only compact peers when they are
+	// at most half of wsConnections and falls back to a single-walk JSON target
+	// scratch (re-checking live wsConnections/subscriptions on delivery)
+	// otherwise, deferring compact encoding until a room recipient needs it
+	// (before seq stamping). Socket/Set references only; no frame byte copy
+	// primitive entered.
+	platform: 'b158a21641c087d3ae28085ea77fedbff28d378f45920b368a06ff01428e3f97',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,
@@ -3062,7 +3070,11 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// Re-pinned for utils/parse.js (handler/ingress.js is outside this graph):
 	// parse_as_bytes rejects empty and bare-suffix byte strings. Cold-start
 	// string parsing only; no frame byte is read or copied.
-	'wire-fanout': 'ad31172219d200f418160be048803890bfaea3a4845e0f1c5a74d8b53bf9c2f3',
+	// Re-pinned for handler/state.js: adds gameFanoutSockets Set tracking
+	// sockets that negotiated game.fanout:1 (handler/platform.js and
+	// handler/game-ingress.js are outside this graph). Socket references only;
+	// no frame byte is read, allocated, or copied.
+	'wire-fanout': 'd9787a0f083e52569695f37d81fc8d7ba3ea6e7a3870c159ae25ca4194609235',
 	// Re-pinned for the replenish backlog report, whose drift is this graph's
 	// own root module: requestNFrame's optional `queued` serialization arm (a
 	// client-to-server control-frame builder, called on no server frame path)

@@ -1574,7 +1574,13 @@ export default function uws(options = {}) {
 			// wire-lane option, and `platform.publish` does not read it here any
 			// more than production's does.
 			publishWire(topic, event, data, _wire, options) {
-				return deliver(topic, event, data, options, (options && options.excludeWs) || null);
+				// Wire publishes do not apply `jitterMs` on any surface (production and
+				// createTestServer ignore it); snapshot only the wire publish options.
+				const wireOpts = options == null
+					? options
+					: { seq: options.seq, relay: options.relay, compress: options.compress };
+				const excludeWs = (options != null && options.excludeWs) || null;
+				return deliver(topic, event, data, wireOpts, excludeWs);
 			},
 			sendWire(ws, topic, event, data, _wire, options) {
 				if (deliveryAuthorization.deciding) {
@@ -1601,7 +1607,7 @@ export default function uws(options = {}) {
 				// refusal here that production applies.
 				const opts = options == null
 					? options
-					: { seq: options.seq, relay: options.relay, compress: options.compress, excludeWs: options.excludeWs, jitterMs: options.jitterMs };
+					: { seq: options.seq, relay: options.relay, compress: options.compress, excludeWs: options.excludeWs };
 				const onCommit = readBatchCommitHook(options);
 				assertBatchSequenceAuthority(opts);
 				// Refused before the gate, in production's order: an empty batch
