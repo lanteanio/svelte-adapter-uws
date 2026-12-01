@@ -307,8 +307,8 @@ export function createReplay(options = {}) {
 		}
 	}
 
-	/** @type {Map<string, null>} - LRU order (first key = least recently used, last = most recently used) */
-	const topicOrder = new Map();
+	/** @type {Set<string>} - LRU order (first key = least recently used, last = most recently used) */
+	const topicOrder = new Set();
 
 	/**
 	 * Touch a topic in the LRU order without creating it. Call this from read
@@ -319,7 +319,7 @@ export function createReplay(options = {}) {
 	function touchTopic(topic) {
 		if (!topics.has(topic)) return;
 		topicOrder.delete(topic);
-		topicOrder.set(topic, null);
+		topicOrder.add(topic);
 	}
 
 	/**
@@ -335,7 +335,7 @@ export function createReplay(options = {}) {
 		/** @type {TopicState} */
 		const state = { seq: 0, epoch: vacantEpoch, buf: new Array(maxSize), start: 0, len: 0 };
 		topics.set(topic, state);
-		topicOrder.set(topic, null);
+		topicOrder.add(topic);
 		return state;
 	}
 
@@ -357,7 +357,7 @@ export function createReplay(options = {}) {
 		let excess = topics.size - maxTopics;
 		if (pending.size > 0) for (const name of pending) if (topics.has(name)) excess--;
 		if (excess <= 0) return;
-		for (const lru of topicOrder.keys()) {
+		for (const lru of topicOrder) {
 			if (excess <= 0) return;
 			if (lru === self || pending.has(lru)) continue;
 			topicOrder.delete(lru);
@@ -541,7 +541,7 @@ export function createReplay(options = {}) {
 			} else if (topicOrder.size > 1) {
 				// A lone topic is already last. Reorder only when another topic can precede it.
 				topicOrder.delete(topic);
-				topicOrder.set(topic, null);
+				topicOrder.add(topic);
 			}
 			// Push into the ring. start + len stays below twice the size, so one
 			// subtraction replaces the division a modulo would cost on every

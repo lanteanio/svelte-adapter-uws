@@ -45,7 +45,7 @@
 	"src/plugins/queue/server.js": ["queues.set"],
 	"src/plugins/ratelimit/server.js": ["buckets.set","tenantIds.set","wsKeys.set"],
 	"src/plugins/replay/client.js": ["accumulated.set","output.set"],
-	"src/plugins/replay/server.js": ["topicOrder.set","topics.set"],
+	"src/plugins/replay/server.js": ["topics.set"],
 	"src/plugins/session/server.js": ["entries.set"],
 	"src/plugins/smooth/client.js": ["_cellChannels.set","cellOf.set","merged.set","remote.set"],
 	"src/plugins/smooth/codec.js": ["dict.baseline.set","dict.lastNum.set","dict.slots.set","keySlots.set"],
