@@ -450,22 +450,31 @@ describe('smooth command payload codec', () => {
 		expect(decodeSmoothCommandBatch(clean)).toEqual([{ id: 5, cmd: 'a' }, { id: 6, cmd: 'b' }]);
 	});
 
-	it('drops a duplicate spelled with a NONZERO delta at the float precision boundary', () => {
-		// Past 2^53, `prev + delta` collapses: a first id of 2^53 followed by
-		// delta 1 computes the SAME id again, so a zero-delta check alone
-		// misses this spelling. The frame is hand-built: count 2, an 8-byte
-		// varint for 2^53, the value bytes of a legal single-entry encode,
-		// then a legal delta-1 entry.
+	it('rejects command id deltas that cross the safe integer boundary or overflow varint', () => {
+		// Past 2^53 - 1, integer precision is lost so `prev + delta` can collapse
+		// onto the previous id or produce NaN / Infinity. Reject any frame whose
+		// delta or accumulated id leaves the safe integer range.
 		const single = (batch) => encodeSmoothCommandBatch(batch);
 		const valueBytes = single([{ id: 0, cmd: 'a' }]).subarray(2);
 		const tail = single([{ id: 1, cmd: 'c' }]).subarray(1);
 		const crafted = new Uint8Array(1 + 8 + valueBytes.length + tail.length);
 		crafted[0] = 2;
-		crafted.set([0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x10], 1);
+		crafted.set([0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x10], 1); // 2^53
 		crafted.set(valueBytes, 9);
 		crafted.set(tail, 9 + valueBytes.length);
-		const decoded = decodeSmoothCommandBatch(crafted);
-		expect(decoded).toEqual([{ id: 2 ** 53, cmd: 'a' }]);
+		expect(decodeSmoothCommandBatch(crafted)).toBe(null);
+
+		// Safe first id (MAX_SAFE_INTEGER) + delta 1 overflows MAX_SAFE_INTEGER.
+		const atMax = new Uint8Array(1 + 8 + valueBytes.length + tail.length);
+		atMax[0] = 2;
+		atMax.set([0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x0f], 1); // 2^53 - 1
+		atMax.set(valueBytes, 9);
+		atMax.set(tail, 9 + valueBytes.length);
+		expect(decodeSmoothCommandBatch(atMax)).toBe(null);
+
+		// Overflowing varints that previously decoded to NaN or Infinity.
+		expect(decodeSmoothCommandBatch(Uint8Array.of(1, ...Array(200).fill(0x80), 1, 0))).toBe(null);
+		expect(decodeSmoothCommandBatch(Uint8Array.of(1, ...Array(160).fill(0xff), 1, 0))).toBe(null);
 	});
 
 	it('rejects an unknown schema version', () => {

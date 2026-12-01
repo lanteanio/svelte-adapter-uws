@@ -10,13 +10,14 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { createServer } from 'node:http';
 import { WebSocket } from 'ws';
-import { parseDiagnostic } from '../src/runtime/diagnostic.js';
+import { parseDiagnostic, setOperationalEventSink } from '../src/runtime/diagnostic.js';
 import { hasUWS } from './helpers/real-runtime.js';
 
 /** Teardown registered by whichever surface a case booted. */
 let teardown = [];
 
 afterEach(async () => {
+	setOperationalEventSink(null);
 	for (const fn of teardown.reverse()) {
 		try { await fn(); } catch { /* already down */ }
 	}
@@ -189,5 +190,117 @@ describe.each(SURFACES)('lifecycle hook boundary on $label', ({ boot }) => {
 		await new Promise((r) => setTimeout(r, 50));
 		const lines = error.mock.calls.filter((c) => /^ws\.(open|close)-hook\.threw$/.test(parseDiagnostic(c[0])?.record.event ?? ''));
 		expect(lines).toHaveLength(0);
+	});
+
+	it('reports throwing subscribe and resume hooks through the same bounded diagnostic path', async () => {
+		const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+		const url = await boot({
+			subscribe(_ws, topic) {
+				if (topic === 'fail:sub') {
+					throw Object.assign(new Error('__SUBSCRIBE_PRIVATE__'), { code: 'E_SUB', privateMarker: 'secret-sub-prop' });
+				}
+				return true;
+			},
+			resume() {
+				throw Object.assign(new Error('__RESUME_PRIVATE__'), { code: 'E_RES', privateMarker: 'secret-res-prop' });
+			}
+		});
+		const c = await client(url);
+		expect(await until(() => c.frames.some((f) => f.includes('"welcome"')))).toBe(true);
+
+		// Default console omits raw error text for subscribe and resume hooks.
+		c.ws.send(JSON.stringify({ type: 'subscribe', topic: 'fail:sub', ref: 1 }));
+		expect(await until(() => c.frames.some((f) => f.includes('"INTERNAL_ERROR"') && f.includes('"ref":1')))).toBe(true);
+		const subLine = await consoleLine(error, 'ADAPTER-ERR-SUBSCRIBE-HOOK');
+		expect(subLine).toBeTruthy();
+		expectSafeHookLine(subLine, 'ADAPTER-ERR-SUBSCRIBE-HOOK');
+		expect(subLine[0]).not.toMatch(/__SUBSCRIBE_PRIVATE__|secret-sub-prop/);
+
+		c.ws.send(JSON.stringify({ type: 'subscribe', topic: 'ok:room', ref: 2 }));
+		expect(await until(() => c.frames.some((f) => f.includes('"subscribed"') && f.includes('"ref":2')))).toBe(true);
+		c.ws.send(JSON.stringify({ type: 'resume', sessionId: 's1', lastSeenSeqs: { 'ok:room': 1 } }));
+		expect(await until(() => c.frames.some((f) => f.includes('"resumed"')))).toBe(true);
+		const resLine = await consoleLine(error, 'ADAPTER-ERR-RESUME-HOOK');
+		expect(resLine).toBeTruthy();
+		expectSafeHookLine(resLine, 'ADAPTER-ERR-RESUME-HOOK');
+		expect(resLine[0]).not.toMatch(/__RESUME_PRIVATE__|secret-res-prop/);
+
+		// Configured sink receives bounded error projections without arbitrary properties.
+		const sinkEvents = [];
+		setOperationalEventSink((record) => { sinkEvents.push(record); });
+		c.ws.send(JSON.stringify({ type: 'subscribe', topic: 'fail:sub', ref: 3 }));
+		expect(await until(() => sinkEvents.some((r) => r.event === 'subscribe.hook-failed'))).toBe(true);
+		const subEvent = sinkEvents.find((r) => r.event === 'subscribe.hook-failed');
+		expect(subEvent.attributes).toEqual({
+			errorId: 'ADAPTER-ERR-SUBSCRIBE-HOOK',
+			error: { name: 'Error', code: 'E_SUB', message: '__SUBSCRIBE_PRIVATE__' }
+		});
+		expect(JSON.stringify(subEvent)).not.toContain('secret-sub-prop');
+
+		c.ws.send(JSON.stringify({ type: 'resume', sessionId: 's1', lastSeenSeqs: { 'ok:room': 1 } }));
+		expect(await until(() => sinkEvents.some((r) => r.event === 'resume.hook-failed'))).toBe(true);
+		const resEvent = sinkEvents.find((r) => r.event === 'resume.hook-failed');
+		expect(resEvent.attributes).toEqual({
+			errorId: 'ADAPTER-ERR-RESUME-HOOK',
+			error: { name: 'Error', code: 'E_RES', message: '__RESUME_PRIVATE__' }
+		});
+		expect(JSON.stringify(resEvent)).not.toContain('secret-res-prop');
+	});
+
+	it('reports subscribeBatch throw and result-read failures through the same bounded diagnostic path', async () => {
+		const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+		const url = await boot({
+			subscribeBatch(_ws, topics) {
+				if (topics.includes('fail:throw')) {
+					throw Object.assign(new Error('__SUB_BATCH_PRIVATE__'), { code: 'E_SB', privateMarker: 'secret-sb-prop' });
+				}
+				if (topics.includes('fail:getter')) {
+					return {
+						get 'fail:getter'() {
+							throw Object.assign(new Error('__SUB_RESULT_PRIVATE__'), { code: 'E_SR', privateMarker: 'secret-sr-prop' });
+						}
+					};
+				}
+				return {};
+			}
+		});
+		const c = await client(url);
+		expect(await until(() => c.frames.some((f) => f.includes('"welcome"')))).toBe(true);
+
+		// Default console prints only the stable errorId for both failure paths.
+		c.ws.send(JSON.stringify({ type: 'subscribe-batch', topics: ['fail:throw'], ref: 10 }));
+		expect(await until(() => c.frames.some((f) => f.includes('"INTERNAL_ERROR"') && f.includes('"ref":10')))).toBe(true);
+		const hookLine = await consoleLine(error, 'ADAPTER-ERR-SUBSCRIBE-BATCH-HOOK');
+		expect(hookLine).toBeTruthy();
+		expectSafeHookLine(hookLine, 'ADAPTER-ERR-SUBSCRIBE-BATCH-HOOK');
+		expect(hookLine[0]).not.toMatch(/__SUB_BATCH_PRIVATE__|secret-sb-prop/);
+
+		c.ws.send(JSON.stringify({ type: 'subscribe-batch', topics: ['fail:getter'], ref: 11 }));
+		expect(await until(() => c.frames.some((f) => f.includes('"INTERNAL_ERROR"') && f.includes('"ref":11')))).toBe(true);
+		const resultLine = await consoleLine(error, 'ADAPTER-ERR-SUBSCRIBE-BATCH-RESULT');
+		expect(resultLine).toBeTruthy();
+		expectSafeHookLine(resultLine, 'ADAPTER-ERR-SUBSCRIBE-BATCH-RESULT');
+		expect(resultLine[0]).not.toMatch(/__SUB_RESULT_PRIVATE__|secret-sr-prop/);
+
+		// Configured sink receives bounded error details without arbitrary properties.
+		const sinkEvents = [];
+		setOperationalEventSink((record) => { sinkEvents.push(record); });
+		c.ws.send(JSON.stringify({ type: 'subscribe-batch', topics: ['fail:throw'], ref: 12 }));
+		expect(await until(() => sinkEvents.some((r) => r.event === 'subscribe.batch-hook-failed'))).toBe(true);
+		const hookEvent = sinkEvents.find((r) => r.event === 'subscribe.batch-hook-failed');
+		expect(hookEvent.attributes).toEqual({
+			errorId: 'ADAPTER-ERR-SUBSCRIBE-BATCH-HOOK',
+			error: { name: 'Error', code: 'E_SB', message: '__SUB_BATCH_PRIVATE__' }
+		});
+		expect(JSON.stringify(hookEvent)).not.toContain('secret-sb-prop');
+
+		c.ws.send(JSON.stringify({ type: 'subscribe-batch', topics: ['fail:getter'], ref: 13 }));
+		expect(await until(() => sinkEvents.some((r) => r.event === 'subscribe.batch-result-read-failed'))).toBe(true);
+		const resultEvent = sinkEvents.find((r) => r.event === 'subscribe.batch-result-read-failed');
+		expect(resultEvent.attributes).toEqual({
+			errorId: 'ADAPTER-ERR-SUBSCRIBE-BATCH-RESULT',
+			error: { name: 'Error', code: 'E_SR', message: '__SUB_RESULT_PRIVATE__' }
+		});
+		expect(JSON.stringify(resultEvent)).not.toContain('secret-sr-prop');
 	});
 });

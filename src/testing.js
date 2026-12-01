@@ -1,4 +1,4 @@
-import { reportShutdownHookError } from './runtime/utils/hook-failure-diagnostic.js';
+import { reportShutdownHookError, reportSubscribeHookError, reportSubscribeBatchHookError, reportSubscribeBatchResultError, reportResumeHookError, reportResumeHookReadError } from './runtime/utils/hook-failure-diagnostic.js';
 import { reportRecoverHookError } from './runtime/utils/recover-hook-diagnostic.js';
 import { requestSendFailureDetail } from './runtime/utils/request-outcome.js';
 import { responseConnectionHeaders, responseContentLength, isResponseHopHeader, responseHeaderBytes } from './runtime/utils/response-headers.js';
@@ -615,7 +615,7 @@ export async function createTestServer(options = {}) {
 			if (typeof result === 'string') return result;
 			return null;
 		} catch (err) {
-			console.error('[ws] subscribe hook threw:', err);
+			reportSubscribeHookError(err);
 			return 'INTERNAL_ERROR';
 		}
 	}
@@ -626,7 +626,7 @@ export async function createTestServer(options = {}) {
 		try {
 			result = await handler.subscribeBatch(ws, topics, { platform: ws.getUserData()[WS_PLATFORM] });
 		} catch (err) {
-			console.error('[ws] subscribeBatch hook threw:', err);
+			reportSubscribeBatchHookError(err);
 			/** @type {Record<string, string>} */
 			const failed = Object.create(null);
 			for (let i = 0; i < topics.length; i++) failed[topics[i]] = 'INTERNAL_ERROR';
@@ -650,7 +650,7 @@ export async function createTestServer(options = {}) {
 				else if (typeof val === 'string') denials[topic] = val;
 			}
 		} catch (err) {
-			console.error('[ws] subscribeBatch result read threw:', err);
+			reportSubscribeBatchResultError(err);
 			/** @type {Record<string, string>} */
 			const broken = Object.create(null);
 			for (let i = 0; i < topics.length; i++) broken[topics[i]] = 'INTERNAL_ERROR';
@@ -1335,7 +1335,7 @@ export async function createTestServer(options = {}) {
 				const v = covered[topic];
 				return typeof v === 'number' ? v : undefined;
 			} catch (err) {
-				console.error('[ws] resume hook result read threw for topic', topic, err);
+				reportResumeHookReadError(privateValueMetadata(topic, 'topic'), err);
 				return undefined;
 			}
 		}
@@ -3022,6 +3022,20 @@ export async function createTestServer(options = {}) {
 				: null;
 		},
 		/**
+		 * Test-only seam: advance the automatic protection posture by one
+		 * pressure sample so live integration tests can drive escalation and
+		 * recovery deterministically without a wall-clock sampler timer.
+		 *
+		 * @param {{ active?: boolean }} [snapshot]
+		 * @returns {{ level: 'normal' | 'elevated' | 'siege', rejectedPerSecond: number }}
+		 */
+		__tickProtection(snapshot = { active: false }) {
+			activePostureT?.tick({ active: snapshot?.active === true });
+			return activePostureT !== null
+				? { level: activePostureT.level, rejectedPerSecond: activePostureT.rejectedPerSecond }
+				: { level: 'normal', rejectedPerSecond: 0 };
+		},
+		/**
 		 * Test-only seam: move the lifecycle state the readiness route reports on,
 		 * without tearing the server down (the returned `close()` also moves it).
 		 *
@@ -4175,7 +4189,7 @@ export async function createTestServer(options = {}) {
 											platform: resumePlatformT
 										});
 									} catch (err) {
-										console.error('[adapter-uws/testing] resume hook threw:', err);
+										reportResumeHookError(err);
 									}
 								}
 							}

@@ -1096,12 +1096,18 @@ export interface WebSocketOptions {
 	 * - `'normal'` (default): today's behaviour. The posture machine is inert
 	 *   and adds no work to the hot path.
 	 * - `'auto'`: the adapter escalates under sustained pressure and relaxes on
-	 *   recovery (escalate fast, relax slow). `normal -> elevated` on sustained
+	 *   recovery with asymmetric dwell hysteresis (escalate fast, relax slow)
+	 *   to damp brief spikes. `normal -> elevated` on sustained
 	 *   `pressure.active`; `elevated -> siege` when over-capacity upgrade
-	 *   rejects run at twice the gate's admit rate. Siege steps down after ten
-	 *   consecutive samples with no base pressure and a rolling admission
-	 *   rejection rate below that threshold. Refusals solely due to siege
-	 *   contribute only to the refusal metric.
+	 *   rejects run at twice the ceiling's admit rate. Siege steps down to
+	 *   `elevated` after ten consecutive samples with no base pressure and a
+	 *   rolling admission-capacity rejection rate below that threshold.
+	 *   Refusals made solely by siege contribute only to the `siege` refusal
+	 *   metric without counting as fresh admission-capacity rejects, so under a
+	 *   continuing upgrade flood with quiet base pressure, `'auto'` probes
+	 *   `elevated` after each recovery dwell (where configured admission
+	 *   ceilings still enforce bounds) and re-escalates to `siege` if the flood
+	 *   continues.
 	 * - `'elevated'` / `'siege'`: pin a level for incident response or testing.
 	 *
 	 * At `'elevated'` every refusal widens its `Retry-After` jitter. At

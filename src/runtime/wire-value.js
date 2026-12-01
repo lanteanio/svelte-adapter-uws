@@ -19,7 +19,7 @@
  *   0 NULL     -                          null / undefined / non-finite number
  *   1 FALSE    -                          false
  *   2 TRUE     -                          true
- *   3 INT      [zigzag varint]            integer in +/- 2^52
+ *   3 INT      [zigzag varint]            integer in [-2^52, 2^52 - 1]
  *   4 FLOAT    [f64 big-endian]           any other finite number
  *   5 STRING   [varint len][utf8]         string
  *   6 ARRAY    [varint count][value...]   array (element gaps -> null)
@@ -32,7 +32,7 @@
  *   - non-finite numbers (NaN, +/-Infinity): encoded as null, as JSON does.
  *   - a `__proto__` object key decodes to an own data property (never a
  *     prototype swap), exactly as `JSON.parse` defines it.
- *   - integers within +/- 2^52 use the zigzag varint (compact, exact); every
+ *   - integers within [-2^52, 2^52 - 1] use the zigzag varint (compact, exact); every
  *     other finite number uses f64 (full double precision - command payloads
  *     are arbitrary app data, not screen coordinates, so f32 would lose bits).
  *
@@ -78,10 +78,10 @@ function readCount(r, depth, minimumBytes) {
 	return count;
 }
 
-// Integers within this magnitude survive the zigzag varint exactly: zigzag
-// doubles the magnitude and the varint carries values below 2^53, so the input
-// must stay within +/- 2^52. Larger integers ride the f64 path (still exact for
-// safe integers up to 2^53, and precision-preserving beyond).
+// Integers in [-2^52, 2^52 - 1] survive the zigzag varint inside the safe
+// integer range (< 2^53): -2^52 maps to 2^53 - 1 and 2^52 - 1 maps to 2^53 - 2.
+// Larger integers ride the f64 path (still exact for safe integers up to 2^53,
+// and precision-preserving beyond).
 const INT_LIMIT = 0x10000000000000; // 2^52
 
 /**
@@ -103,7 +103,7 @@ function writeNode(w, v, depth) {
 	if (t === 'boolean') { w.u8(v ? TAG_TRUE : TAG_FALSE); return; }
 	if (t === 'number') {
 		if (!Number.isFinite(v)) { w.u8(TAG_NULL); return; }
-		if (Number.isInteger(v) && v >= -INT_LIMIT && v <= INT_LIMIT) {
+		if (Number.isInteger(v) && v >= -INT_LIMIT && v < INT_LIMIT) {
 			w.u8(TAG_INT);
 			// zigzag: map signed -> unsigned so small-magnitude negatives stay short.
 			w.varint(v >= 0 ? v * 2 : v * -2 - 1);
@@ -183,6 +183,7 @@ function readNode(r, depth) {
 		case TAG_TRUE: return true;
 		case TAG_INT: {
 			const u = r.varint();
+			if (!Number.isSafeInteger(u)) throw new RangeError('wire-value: integer varint overflow');
 			// un-zigzag: even -> +u/2, odd -> -(u+1)/2. Integer math throughout.
 			return (u % 2 === 0) ? u / 2 : -(u + 1) / 2;
 		}

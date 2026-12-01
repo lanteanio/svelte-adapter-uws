@@ -446,4 +446,77 @@ describeUWS('protection posture coupling on createTestServer', () => {
 			first.ws.close();
 		});
 	});
+
+	describe('auto siege relaxation under live siege refusals', () => {
+		it('relaxes from auto siege to elevated even while new upgrades keep getting refused by siege', async () => {
+			const { createTestServer } = await import('../src/testing.js');
+			const counts = new Map();
+			const metrics = {
+				counter(name) {
+					return {
+						inc(labels = {}, delta = 1) {
+							const key = name + ':' + (labels?.reason ?? '');
+							counts.set(key, (counts.get(key) ?? 0) + delta);
+						}
+					};
+				},
+				gauge() { return { set() {} }; },
+				histogram() { return { observe() {} }; }
+			};
+			const held = makeHeldGate();
+			server = await createTestServer({
+				upgradeAdmission: { maxConcurrent: 1, waitingRoom: false },
+				protection: 'auto',
+				metrics,
+				handler: held.hook
+			});
+
+			// Escalate normal -> elevated over 5 active pressure samples.
+			for (let i = 0; i < 5; i++) server.platform.__tickProtection({ active: true });
+			expect(server.platform.protection).toBe('elevated');
+
+			// Hold the single handshake slot open, then drive real over_capacity
+			// refusals (>= 2 per sample for maxConcurrent: 1) across 10 samples.
+			const holder = attemptUpgrade(server.wsUrl, { accept: LIB_ACCEPT }, 5000);
+			const deadline = Date.now() + 2000;
+			while (held.inFlight < 1 && Date.now() < deadline) {
+				await new Promise((r) => setTimeout(r, 10));
+			}
+			expect(held.inFlight).toBe(1);
+
+			for (let sample = 0; sample < 10; sample++) {
+				const refused = await burst(server.wsUrl, 3, { accept: LIB_ACCEPT });
+				expect(refused.every((r) => r.status === 503)).toBe(true);
+				closeAll(refused);
+				server.platform.__tickProtection({ active: true });
+			}
+			expect(server.platform.protection).toBe('siege');
+
+			held.release();
+			const holderOutcome = await holder;
+			closeAll([holderOutcome]);
+
+			// Now in siege: drive real upgrade bursts on every quiet sample.
+			// Each refusal must count under reason=siege without feeding capacity
+			// rejections, so the rolling rate decays and siege steps down to elevated.
+			const siegeBefore = counts.get('upgrade_rejected_total:siege') ?? 0;
+			let relaxed = false;
+			let prevRate = Infinity;
+			for (let sample = 0; sample < 16; sample++) {
+				const refused = await burst(server.wsUrl, 4, { accept: LIB_ACCEPT });
+				expect(refused.every((r) => r.status === 503)).toBe(true);
+				closeAll(refused);
+				const state = server.platform.__tickProtection({ active: false });
+				expect(state.rejectedPerSecond).toBeLessThanOrEqual(prevRate);
+				prevRate = state.rejectedPerSecond;
+				if (state.level === 'elevated') {
+					relaxed = true;
+					break;
+				}
+			}
+			expect(relaxed).toBe(true);
+			expect(server.platform.protection).toBe('elevated');
+			expect((counts.get('upgrade_rejected_total:siege') ?? 0) - siegeBefore).toBeGreaterThanOrEqual(40);
+		});
+	});
 });

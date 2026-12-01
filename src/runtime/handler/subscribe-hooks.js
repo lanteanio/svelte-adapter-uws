@@ -9,6 +9,7 @@ import { sendControl } from './control-egress.js';
 import { emitOperationalEvent, diagnosticError } from '../diagnostic.js';
 import { ADAPTER_ERROR_IDS } from '../error-registry.js';
 import { privateValueMetadata } from '../utils/observability-privacy.js';
+import { reportSubscribeHookError, reportSubscribeBatchHookError, reportSubscribeBatchResultError } from '../utils/hook-failure-diagnostic.js';
 
 /**
  * True when `ref` is a usable handle for subscribe acks. Numeric refs
@@ -47,17 +48,8 @@ export async function runSubscribeHook(ws, topic) {
 		// Fail closed: a hook that throws (or rejects) denies access
 		// rather than falling through to allow. Surfaces as a canonical
 		// 'INTERNAL_ERROR' reason on the wire so the client can distinguish
-		// it from 'FORBIDDEN' / 'UNAUTHENTICATED' / etc. Logging the actual
-		// error keeps the cause visible without blowing up the message handler.
-		emitOperationalEvent({
-			source: 'svelte-adapter-uws',
-			component: 'runtime.subscribe',
-			event: 'subscribe.hook-failed',
-			severity: 'error',
-			dataClass: 'pseudonymous',
-			message: 'The subscribe hook threw; the subscribe was denied INTERNAL_ERROR.',
-			attributes: { error: diagnosticError(err) }
-		});
+		// it from 'FORBIDDEN' / 'UNAUTHENTICATED' / etc.
+		reportSubscribeHookError(err);
 		return 'INTERNAL_ERROR';
 	}
 }
@@ -85,18 +77,10 @@ export async function runSubscribeBatchHook(ws, topics) {
 	try {
 		result = await wsModule.subscribeBatch(ws, topics, { platform: ws.getUserData()[WS_PLATFORM] });
 	} catch (err) {
-		// Fail closed: deny every topic in the batch with 'INTERNAL_ERROR'
+		// Fail closed: deny every topic in the group with 'INTERNAL_ERROR'
 		// so a throwing (or rejecting) hook cannot let unauthorized
 		// subscribes through.
-		emitOperationalEvent({
-			source: 'svelte-adapter-uws',
-			component: 'runtime.subscribe',
-			event: 'subscribe.batch-hook-failed',
-			severity: 'error',
-			dataClass: 'pseudonymous',
-			message: 'The subscribeBatch hook threw; every topic in the batch was denied INTERNAL_ERROR.',
-			attributes: { error: diagnosticError(err) }
-		});
+		reportSubscribeBatchHookError(err);
 		// Null-prototype: the keys are client-supplied topic names, and
 		// `failed['__proto__'] = '...'` on a normal object hits the inherited
 		// setter and stores nothing. The lookup then reads Object.prototype
@@ -123,15 +107,7 @@ export async function runSubscribeBatchHook(ws, topics) {
 			// truthy / true / undefined -> allow (skip)
 		}
 	} catch (err) {
-		emitOperationalEvent({
-			source: 'svelte-adapter-uws',
-			component: 'runtime.subscribe',
-			event: 'subscribe.batch-result-read-failed',
-			severity: 'error',
-			dataClass: 'pseudonymous',
-			message: 'Reading the subscribeBatch result threw; every topic in the batch was denied INTERNAL_ERROR.',
-			attributes: { error: diagnosticError(err) }
-		});
+		reportSubscribeBatchResultError(err);
 		/** @type {Record<string, string>} */
 		const broken = Object.create(null);
 		for (let i = 0; i < topics.length; i++) broken[topics[i]] = 'INTERNAL_ERROR';

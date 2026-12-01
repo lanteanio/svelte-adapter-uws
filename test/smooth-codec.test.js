@@ -2,6 +2,8 @@ import { describe, it, expect } from 'vitest';
 import {
 	encodeSmooth,
 	decodeSmooth,
+	encodeSmoothCommandBatch,
+	decodeSmoothCommandBatch,
 	SmoothEncodeDict,
 	SmoothDecodeDict,
 	SMOOTH_CAPABILITY,
@@ -241,6 +243,40 @@ describe('decodeSmooth malformed input', () => {
 		// Same desync on a remove frame.
 		const removeFrame = encodeSmooth('remove', { key: 'a' }, enc);
 		expect(decodeSmooth(removeFrame, new SmoothDecodeDict())).toBe(null);
+	});
+
+	it('drops overflowing varints in command ids, acks, stamps, and delta counts', () => {
+		const nanVarint = [...Array(200).fill(0x80), 1];
+		const infVarint = [...Array(160).fill(0xff), 1];
+
+		// Command id deltas overflowing to NaN or Infinity must return null, never NaN ids.
+		expect(decodeSmoothCommandBatch(Uint8Array.of(1, ...nanVarint, 0))).toBe(null);
+		expect(decodeSmoothCommandBatch(Uint8Array.of(1, ...infVarint, 0))).toBe(null);
+		// A valid command payload carrying an overflowing wire-value integer also returns null.
+		expect(decodeSmoothCommandBatch(Uint8Array.of(1, 1, 3, ...nanVarint))).toBe(null);
+		expect(decodeSmoothCommandBatch(Uint8Array.of(1, 1, 3, ...infVarint))).toBe(null);
+		// Encoder drops non-safe command ids rather than emitting unsafe varints.
+		expect(decodeSmoothCommandBatch(encodeSmoothCommandBatch([
+			{ id: 1, cmd: 'ok' },
+			{ id: 2 ** 53, cmd: 'unsafe' }
+		]))).toEqual([{ id: 1, cmd: 'ok' }]);
+
+		// OP_ACK (3): overflowing id or timestamp drops cleanly.
+		expect(decodeSmooth(Uint8Array.of(3, ...nanVarint, 0, 1, 4, 110, 117, 108, 108), new SmoothDecodeDict())).toBe(null);
+		expect(decodeSmooth(Uint8Array.of(3, 1, ...infVarint, 1, 4, 110, 117, 108, 108), new SmoothDecodeDict())).toBe(null);
+
+		// Delta stamp overflow drops cleanly without poisoning dict.lastT.
+		const dec = new SmoothDecodeDict();
+		const enc = new SmoothEncodeDict(scriptedTime([5000]));
+		expect(decodeSmooth(encodeSmooth('update', { key: 'a', data: { x: 1, y: 2 } }, enc), dec).t).toBe(5000);
+		expect(decodeSmooth(Uint8Array.of(2, ...nanVarint, 2, 0, 0, 0, 0, 0, 0, 0, 0), dec)).toBe(null);
+		expect(decodeSmooth(Uint8Array.of(2, ...infVarint, 2, 0, 0, 0, 0, 0, 0, 0, 0), dec)).toBe(null);
+		expect(dec.lastT).toBe(5000);
+
+		// OP_STATE_DELTA (5) overflowing field count drops cleanly.
+		expect(decodeSmooth(Uint8Array.of(5, 0, 2, ...nanVarint, 0, 0), dec)).toBe(null);
+		// OP_UPDATE_BATCH (7) overflowing count drops cleanly.
+		expect(decodeSmooth(Uint8Array.of(7, 0, ...nanVarint), dec)).toBe(null);
 	});
 });
 

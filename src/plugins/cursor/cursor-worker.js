@@ -184,6 +184,18 @@ export function attachCursorWorker(scope) {
 		if (decoded.event === 'catalog' || decoded.event === 'join' || decoded.event === 'remove' || (changed && decoded.event === 'roster')) {
 			postRoster();
 		}
+		if (decoded.event === 'catalog') {
+			// The server sends `catalog` only after subscribe admission
+			// installs the `__cursor:` tap; any earlier `cursor-viewport`
+			// frame was dropped, so re-establish the current viewport now.
+			if (viewportWireTimer !== null) {
+				clearTimer(viewportWireTimer);
+				viewportWireTimer = null;
+			}
+			viewportWireSig = '';
+			viewportWireAt = 0;
+			sendViewportWire();
+		}
 	}
 
 	function postRoster() {

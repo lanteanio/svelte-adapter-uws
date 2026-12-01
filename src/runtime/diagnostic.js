@@ -25,18 +25,35 @@ const OPERATIONAL_EVENT_SINK_REGISTRY = Symbol.for('lantean.operational-event-si
 // Hook failures retain application error text for an explicitly configured sink.
 // The default console and sink-failure fallback print only the stable identity.
 function consoleSafeHookDiagnostic(record) {
-	if (record.source !== 'svelte-adapter-uws' || record.component !== 'runtime.websocket') return record;
+	if (record.source !== 'svelte-adapter-uws') return record;
 	let errorId;
-	switch (record.event) {
-		case 'ws.message-hook.threw': errorId = ADAPTER_ERROR_IDS.MESSAGE_HOOK; break;
-		case 'ws.open-hook.threw': errorId = ADAPTER_ERROR_IDS.OPEN_HOOK; break;
-		case 'ws.drain-hook.threw': errorId = ADAPTER_ERROR_IDS.DRAIN_HOOK; break;
-		case 'ws.close-hook.threw': errorId = ADAPTER_ERROR_IDS.CLOSE_HOOK; break;
-		case 'ws.shutdown-hook.threw': errorId = ADAPTER_ERROR_IDS.WS_SHUTDOWN_HOOK_THREW; break;
-		case 'ws.upgrade.deferred-failed': errorId = ADAPTER_ERROR_IDS.UPGRADE_DEFERRED; break;
-		case 'ws.posture-observer.threw': errorId = ADAPTER_ERROR_IDS.POSTURE_OBSERVER; break;
-		case 'ws.waiting-room.renderer-failed': errorId = ADAPTER_ERROR_IDS.WAITING_ROOM_FALLBACK; break;
-		default: return record;
+	if (record.component === 'runtime.websocket') {
+		switch (record.event) {
+			case 'ws.message-hook.threw': errorId = ADAPTER_ERROR_IDS.MESSAGE_HOOK; break;
+			case 'ws.open-hook.threw': errorId = ADAPTER_ERROR_IDS.OPEN_HOOK; break;
+			case 'ws.drain-hook.threw': errorId = ADAPTER_ERROR_IDS.DRAIN_HOOK; break;
+			case 'ws.close-hook.threw': errorId = ADAPTER_ERROR_IDS.CLOSE_HOOK; break;
+			case 'ws.shutdown-hook.threw': errorId = ADAPTER_ERROR_IDS.WS_SHUTDOWN_HOOK_THREW; break;
+			case 'ws.upgrade.deferred-failed': errorId = ADAPTER_ERROR_IDS.UPGRADE_DEFERRED; break;
+			case 'ws.posture-observer.threw': errorId = ADAPTER_ERROR_IDS.POSTURE_OBSERVER; break;
+			case 'ws.waiting-room.renderer-failed': errorId = ADAPTER_ERROR_IDS.WAITING_ROOM_FALLBACK; break;
+			default: return record;
+		}
+	} else if (record.component === 'runtime.subscribe') {
+		switch (record.event) {
+			case 'subscribe.hook-failed': errorId = ADAPTER_ERROR_IDS.SUBSCRIBE_HOOK; break;
+			case 'subscribe.batch-hook-failed': errorId = ADAPTER_ERROR_IDS.SUBSCRIBE_BATCH_HOOK; break;
+			case 'subscribe.batch-result-read-failed': errorId = ADAPTER_ERROR_IDS.SUBSCRIBE_BATCH_RESULT; break;
+			default: return record;
+		}
+	} else if (record.component === 'runtime.resume') {
+		switch (record.event) {
+			case 'resume.hook-failed': errorId = ADAPTER_ERROR_IDS.RESUME_HOOK; break;
+			case 'resume.hook-read-failed': errorId = ADAPTER_ERROR_IDS.RESUME_HOOK_READ; break;
+			default: return record;
+		}
+	} else {
+		return record;
 	}
 	// Use the registry-owned id even if a failing sink changed the attributes.
 	return { ...record, attributes: { errorId } };

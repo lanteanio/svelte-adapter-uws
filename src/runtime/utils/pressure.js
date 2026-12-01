@@ -105,8 +105,11 @@ export function recordAdmissionRefusal(posture, reason) {
  * signal. It owns no timer: `.tick` is driven by the existing pressure sampler,
  * once per sample.
  *
- * Escalation is fast, relaxation is slow (asymmetric dwell), so the level
- * cannot flap around a threshold.
+ * Escalation is fast, relaxation is slow (asymmetric dwell), damping brief
+ * spikes around a threshold. Under a continuing upgrade flood with quiet base
+ * pressure, siege short-circuit refusals do not feed fresh capacity rejects,
+ * so the rolling reject rate decays into an elevated probe while configured
+ * admission ceilings stay enforced, then re-escalates if the flood persists.
  *
  * The reject accounting is deliberately minimal: a single decayed integer that
  * counts only real admission-capacity rejects (`maxConcurrent`, cursor lane,

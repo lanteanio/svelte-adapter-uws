@@ -1,19 +1,35 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { runMessageHook, runOpenHook, runDrainHook, runCloseHook } from '../src/runtime/utils/hook-boundary.js';
-import { reportShutdownHookError, reportDeferredUpgradeError } from '../src/runtime/utils/hook-failure-diagnostic.js';
+import {
+	reportShutdownHookError,
+	reportDeferredUpgradeError,
+	reportSubscribeHookError,
+	reportSubscribeBatchHookError,
+	reportSubscribeBatchResultError,
+	reportResumeHookError,
+	reportResumeHookReadError
+} from '../src/runtime/utils/hook-failure-diagnostic.js';
+import { privateValueMetadata } from '../src/runtime/utils/observability-privacy.js';
 import { emitOperationalEvent, parseDiagnostic, setOperationalEventSink } from '../src/runtime/diagnostic.js';
 import { ADAPTER_ERROR_IDS } from '../src/runtime/error-registry.js';
 
+const TOPIC_META = privateValueMetadata('room:diagnostic', 'topic');
+
 const HOOKS = [
-	{ name: 'message', id: ADAPTER_ERROR_IDS.MESSAGE_HOOK, event: 'ws.message-hook.threw', run: runMessageHook, reason: 'Message handler error' },
-	{ name: 'open', id: ADAPTER_ERROR_IDS.OPEN_HOOK, event: 'ws.open-hook.threw', run: runOpenHook, reason: 'Open handler error' },
-	{ name: 'drain', id: ADAPTER_ERROR_IDS.DRAIN_HOOK, event: 'ws.drain-hook.threw', run: runDrainHook, reason: 'Drain handler error' },
-	{ name: 'close', id: ADAPTER_ERROR_IDS.CLOSE_HOOK, event: 'ws.close-hook.threw', run: runCloseHook, reason: null }
+	{ name: 'message', id: ADAPTER_ERROR_IDS.MESSAGE_HOOK, event: 'ws.message-hook.threw', component: 'runtime.websocket', run: runMessageHook, reason: 'Message handler error' },
+	{ name: 'open', id: ADAPTER_ERROR_IDS.OPEN_HOOK, event: 'ws.open-hook.threw', component: 'runtime.websocket', run: runOpenHook, reason: 'Open handler error' },
+	{ name: 'drain', id: ADAPTER_ERROR_IDS.DRAIN_HOOK, event: 'ws.drain-hook.threw', component: 'runtime.websocket', run: runDrainHook, reason: 'Drain handler error' },
+	{ name: 'close', id: ADAPTER_ERROR_IDS.CLOSE_HOOK, event: 'ws.close-hook.threw', component: 'runtime.websocket', run: runCloseHook, reason: null }
 ];
 const REPORTERS = [
 	...HOOKS,
-	{ name: 'shutdown', id: ADAPTER_ERROR_IDS.WS_SHUTDOWN_HOOK_THREW, event: 'ws.shutdown-hook.threw', report: reportShutdownHookError },
-	{ name: 'deferred', id: ADAPTER_ERROR_IDS.UPGRADE_DEFERRED, event: 'ws.upgrade.deferred-failed', report: reportDeferredUpgradeError }
+	{ name: 'shutdown', id: ADAPTER_ERROR_IDS.WS_SHUTDOWN_HOOK_THREW, event: 'ws.shutdown-hook.threw', component: 'runtime.websocket', report: reportShutdownHookError },
+	{ name: 'deferred', id: ADAPTER_ERROR_IDS.UPGRADE_DEFERRED, event: 'ws.upgrade.deferred-failed', component: 'runtime.websocket', report: reportDeferredUpgradeError },
+	{ name: 'subscribe', id: ADAPTER_ERROR_IDS.SUBSCRIBE_HOOK, event: 'subscribe.hook-failed', component: 'runtime.subscribe', report: reportSubscribeHookError },
+	{ name: 'subscribeBatch', id: ADAPTER_ERROR_IDS.SUBSCRIBE_BATCH_HOOK, event: 'subscribe.batch-hook-failed', component: 'runtime.subscribe', report: reportSubscribeBatchHookError },
+	{ name: 'subscribeBatchResult', id: ADAPTER_ERROR_IDS.SUBSCRIBE_BATCH_RESULT, event: 'subscribe.batch-result-read-failed', component: 'runtime.subscribe', report: reportSubscribeBatchResultError },
+	{ name: 'resume', id: ADAPTER_ERROR_IDS.RESUME_HOOK, event: 'resume.hook-failed', component: 'runtime.resume', report: reportResumeHookError },
+	{ name: 'resumeRead', id: ADAPTER_ERROR_IDS.RESUME_HOOK_READ, event: 'resume.hook-read-failed', component: 'runtime.resume', report: (err) => reportResumeHookReadError(TOPIC_META, err), extraAttributes: { topic: TOPIC_META } }
 ];
 
 afterEach(() => {
@@ -58,8 +74,8 @@ for (const entry of REPORTERS) {
 			const original = privateError();
 			await fail(entry, original);
 			expect(events).toHaveLength(1);
-			expect(events[0]).toMatchObject({ source: 'svelte-adapter-uws', component: 'runtime.websocket', event: entry.event, severity: 'error', dataClass: 'pseudonymous' });
-			expect(events[0].attributes).toEqual({ errorId: entry.id, error: { name: original.name, code: original.code, message: original.message } });
+			expect(events[0]).toMatchObject({ source: 'svelte-adapter-uws', component: entry.component, event: entry.event, severity: 'error', dataClass: 'pseudonymous' });
+			expect(events[0].attributes).toEqual({ ...(entry.extraAttributes ?? {}), errorId: entry.id, error: { name: original.name, code: original.code, message: original.message } });
 			expect(events[0].attributes.error).not.toBe(original);
 			expect(JSON.stringify(events[0])).not.toMatch(/private-property-marker|private-stack-marker/);
 			expect(error).not.toHaveBeenCalled();

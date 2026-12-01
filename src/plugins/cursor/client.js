@@ -304,28 +304,39 @@ export function cursor(topic, options) {
 	let cancelled = false;
 
 	// Optional viewport auto-reporting. When a `viewport` source is given, the
-	// store polls it on each animation frame while subscribed and calls
-	// `reportViewport` only when the resolved rect actually changes - so scroll /
-	// resize / zoom / late mount are all covered with no per-app wiring and no
+	// store polls it on each animation frame while subscribed and sends
+	// `cursor-viewport` when the resolved rect changes or when a snapshot
+	// `catalog` lands (after server subscribe admission installs the tap and
+	// after reconnects) - so scroll / resize / zoom / late mount / slow
+	// subscribe / reconnect are all covered with no per-app wiring and no
 	// redundant sends. Plain `cursor(topic)` usage never starts the poll.
 	let viewportSource = options?.viewport ?? null;
 	/** @type {ReturnType<typeof scheduleFrame> | null} */
 	let viewportRaf = null;
 	let viewportLastSig = '';
 
+	function sendViewportIfChanged() {
+		if (typeof window === 'undefined' || !viewportSource) return;
+		const rect = resolveViewportRect(viewportSource);
+		if (!rect) return;
+		const sig = rect.x + ',' + rect.y + ',' + rect.w + ',' + rect.h + ',' + rect.zoom;
+		if (sig === viewportLastSig) return;
+		// The poll IS the rAF cadence, so send the frame directly rather
+		// than routing through reportViewport's own rAF-coalesce hop.
+		// Record the signature only when the open socket accepted the frame;
+		// if the socket is still connecting, the next tick or snapshot
+		// catalog retries automatically.
+		try {
+			if (clientConnection.get().send({ type: 'cursor-viewport', topic, rect })) {
+				viewportLastSig = sig;
+			}
+		} catch { /* not connected yet */ }
+	}
+
 	function startViewportPoll() {
 		if (typeof window === 'undefined' || !viewportSource || viewportRaf !== null) return;
 		const tick = () => {
-			const rect = resolveViewportRect(viewportSource);
-			if (rect) {
-				const sig = rect.x + ',' + rect.y + ',' + rect.w + ',' + rect.h + ',' + rect.zoom;
-				if (sig !== viewportLastSig) {
-					viewportLastSig = sig;
-					// The poll IS the rAF cadence, so send the frame directly rather
-					// than routing through reportViewport's own rAF-coalesce hop.
-					try { clientConnection.get().send({ type: 'cursor-viewport', topic, rect }); } catch { /* not connected yet */ }
-				}
-			}
+			sendViewportIfChanged();
 			// Keep polling even when unresolved (a getter whose element is not yet
 			// bound) so a late mount starts reporting automatically.
 			viewportRaf = scheduleFrame(tick);
@@ -356,9 +367,29 @@ export function cursor(topic, options) {
 		// otherwise miss the one reply).
 		acquireSelf(topic);
 		const source = on(cursorTopic);
+		let subscribing = true;
 		sourceUnsub = source.subscribe((event) => {
 			if (applyEvent(state, event)) emitOutput();
+			if (!subscribing && !cancelled && event && event.event === 'catalog') {
+				// The server sends `catalog` only after subscribe admission
+				// installs the `__cursor:` tap; any viewport frame sent
+				// earlier (or before a reconnect) was dropped, so re-send
+				// the current viewport now.
+				viewportLastSig = '';
+				if (viewportSource) {
+					sendViewportIfChanged();
+				} else {
+					try {
+						const conn = clientConnection.get();
+						const remembered = getReportedViewport(conn, topic);
+						if (remembered && conn.send({ type: 'cursor-viewport', topic, rect: remembered })) {
+							viewportPending.delete(topic);
+						}
+					} catch { /* not connected yet */ }
+				}
+			}
 		});
+		subscribing = false;
 
 		rosterTimer = setIntervalTimer(() => {
 			if (sweepRoster(state)) emitOutput();
@@ -400,6 +431,10 @@ export function cursor(topic, options) {
 		clearIntervalTimer(rosterTimer);
 		rosterTimer = null;
 		stopViewportPoll();
+		if (!hasOtherStoreForTopic(topic, cacheKey)) {
+			viewportPending.delete(topic);
+			try { forgetReportedViewport(clientConnection.get(), topic); } catch { /* not connected */ }
+		}
 		state.rosterSeen.clear();
 		state.positionMap.clear();
 		state.userMap.clear();
@@ -528,12 +563,57 @@ export function move(topic, data) {
 }
 
 /**
- * Internal coalesce buffer for `reportViewport()`. One rect per topic;
- * latest-wins inside a single animation frame.
- * @type {Map<string, { x: number, y: number, w: number, h: number, zoom: number }>}
+ * Internal coalesce buffer for `reportViewport()`. One entry per topic;
+ * latest-wins inside a single animation frame, bound to the connection that
+ * queued it so closing and replacing the connection drops stale frames.
+ * @type {Map<string, { conn: object | null, rect: { x: number, y: number, w: number, h: number, zoom: number } }>}
  */
 const viewportPending = new Map();
 let viewportScheduled = false;
+
+/**
+ * Last resolved viewport reported via standalone `reportViewport()`, keyed
+ * per connection and topic (bounded per connection) so snapshot completion
+ * (`catalog`) and reconnects re-establish it once the server installs the
+ * `__cursor:` tap. Keying on the connection object isolates recreated
+ * connections while surviving socket reconnects on the same connection.
+ * @type {WeakMap<object, Map<string, { x: number, y: number, w: number, h: number, zoom: number }>>}
+ */
+const reportedViewports = new WeakMap();
+const MAX_REPORTED_VIEWPORTS = 256;
+
+function rememberReportedViewport(conn, topic, rect) {
+	let byTopic = reportedViewports.get(conn);
+	if (!byTopic) {
+		byTopic = new Map();
+		reportedViewports.set(conn, byTopic);
+	}
+	if (byTopic.has(topic)) byTopic.delete(topic);
+	else if (byTopic.size >= MAX_REPORTED_VIEWPORTS) {
+		const oldest = byTopic.keys().next().value;
+		if (oldest !== undefined) byTopic.delete(oldest);
+	}
+	byTopic.set(topic, rect);
+}
+
+function getReportedViewport(conn, topic) {
+	return reportedViewports.get(conn)?.get(topic) ?? null;
+}
+
+function forgetReportedViewport(conn, topic) {
+	const byTopic = reportedViewports.get(conn);
+	if (!byTopic) return;
+	byTopic.delete(topic);
+	if (byTopic.size === 0) reportedViewports.delete(conn);
+}
+
+function hasOtherStoreForTopic(topic, selfKey) {
+	const prefix = topic + '\0';
+	for (const k of cursorStores.keys()) {
+		if (k !== selfKey && (k === topic || k.startsWith(prefix))) return true;
+	}
+	return false;
+}
 
 /**
  * Resolve a viewport source to a `{ x, y, w, h, zoom }` rect in the board's
@@ -600,14 +680,24 @@ export function reportViewport(topic, source) {
 	if (typeof window === 'undefined') return;
 	const rect = resolveViewportRect(source);
 	if (!rect) return;
-	viewportPending.set(topic, rect);
+	let queuedConn = null;
+	try {
+		queuedConn = clientConnection.get();
+		if (queuedConn) rememberReportedViewport(queuedConn, topic, rect);
+	} catch { /* not connected yet */ }
+	viewportPending.set(topic, { conn: queuedConn, rect });
 	if (viewportScheduled) return;
 	viewportScheduled = true;
 	scheduleFrame(() => {
 		viewportScheduled = false;
-		const conn = clientConnection.get();
-		for (const [t, r] of viewportPending) {
-			conn.send({ type: 'cursor-viewport', topic: t, rect: r });
+		let conn = null;
+		try { conn = clientConnection.get(); } catch { /* not connected */ }
+		if (conn) {
+			for (const [t, entry] of viewportPending) {
+				if (entry.conn !== conn) continue;
+				rememberReportedViewport(conn, t, entry.rect);
+				conn.send({ type: 'cursor-viewport', topic: t, rect: entry.rect });
+			}
 		}
 		viewportPending.clear();
 	});

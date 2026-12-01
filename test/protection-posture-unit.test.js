@@ -15,6 +15,8 @@
 //     elevated/siege, and the MEMORY precedence.
 
 import { describe, it, expect, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { parse } from 'acorn';
 import {
 	createPosture,
 	recordAdmissionRefusal,
@@ -240,6 +242,139 @@ describe('createPosture escalation and relaxation', () => {
 		expect(posture.level).toBe('siege');
 		posture.tick(snapshot(false));
 		expect(posture.level).toBe('elevated');
+	});
+
+	it('holds siege across the EWMA decay tail before counting the ten calm recovery samples', () => {
+		// Differentiates `rejectedPerSecond < siegeThreshold` from `freshRejects === 0`:
+		// at maxConcurrent 2 (threshold 4), 10 samples of 400 rejects/sample leave
+		// rejectedPerSecond at 799. Integer halving takes 7 quiet samples to decay
+		// from 799 down to 6 (>= 4), then sample 8 hits 3 (< 4) and begins the 10-sample
+		// calm dwell, relaxing on sample 17 (not sample 10).
+		const posture = createPosture({ admission: makeGate(), getThresholds });
+		tickActive(posture, 5, true);
+		tickWithCapacityRejects(posture, 10, 400);
+		expect(posture.level).toBe('siege');
+		expect(posture.rejectedPerSecond).toBe(799);
+
+		tickActive(posture, 10, false);
+		expect(posture.level).toBe('siege');
+		tickActive(posture, 6, false);
+		expect(posture.level).toBe('siege');
+		posture.tick(snapshot(false));
+		expect(posture.level).toBe('elevated');
+	});
+
+	it('relaxes from siege when a sub-threshold capacity trickle stays below the siege rate', () => {
+		// Opposite divergence from `freshRejects === 0`: with threshold 4, a single
+		// fresh capacity reject per sample keeps the rolling rate at 2 (< 4), so
+		// siege still steps down to elevated after the ten-sample recovery dwell.
+		const posture = createPosture({ admission: makeGate(), getThresholds });
+		tickActive(posture, 5, true);
+		tickWithCapacityRejects(posture, 10, 4);
+		expect(posture.level).toBe('siege');
+		// Clear the entry tail (7 -> 3) first so the rolling rate starts below 4.
+		posture.tick(snapshot(false));
+		expect(posture.rejectedPerSecond).toBeLessThan(4);
+		for (let i = 0; i < 9; i++) {
+			posture.recordCapacityReject();
+			posture.tick(snapshot(false));
+		}
+		expect(posture.level).toBe('elevated');
+	});
+
+	it('probes elevated after recovery dwell under a continuing flood and re-escalates to siege', () => {
+		const transitions = [];
+		const posture = createPosture({
+			admission: makeGate(),
+			getThresholds,
+			onTransition: (from, to) => transitions.push([from, to])
+		});
+		tickActive(posture, 5, true);
+		tickWithCapacityRejects(posture, 10, 4);
+		expect(posture.level).toBe('siege');
+
+		// While siege short-circuits upgrades without counting fresh capacity rejects
+		// and base pressure stays quiet, the rolling rate decays and probes elevated.
+		for (let i = 0; i < 10; i++) {
+			for (let j = 0; j < 20; j++) recordAdmissionRefusal(posture, 'siege');
+			posture.tick(snapshot(false));
+		}
+		expect(posture.level).toBe('elevated');
+
+		// Continuing flood hits the real admission ceiling again and re-escalates.
+		for (let i = 0; i < 10; i++) {
+			for (let j = 0; j < 4; j++) recordAdmissionRefusal(posture, 'over_capacity');
+			posture.tick(snapshot(false));
+		}
+		expect(posture.level).toBe('siege');
+		expect(transitions).toEqual([
+			['normal', 'elevated'],
+			['elevated', 'siege'],
+			['siege', 'elevated'],
+			['elevated', 'siege']
+		]);
+	});
+
+	it('wires siege short-circuit refusals without incrementing capacity rejections in handler and test server', () => {
+		const spy = { recordCapacityReject: vi.fn() };
+		expect(recordAdmissionRefusal(spy, 'siege')).toBe('siege');
+		expect(spy.recordCapacityReject).not.toHaveBeenCalled();
+
+		for (const reason of ['over_capacity', 'cursor_lane', 'connection_capacity', 'deferred_overflow']) {
+			spy.recordCapacityReject.mockClear();
+			expect(recordAdmissionRefusal(spy, reason)).toBe(reason);
+			expect(spy.recordCapacityReject).toHaveBeenCalledTimes(1);
+		}
+
+		// Verify both server surfaces route siege refusals exclusively through
+		// recordAdmissionRefusal(..., 'siege') and never invoke recordCapacityReject
+		// directly inside the siege short-circuit branch.
+		for (const rel of ['src/runtime/handler.js', 'src/testing.js']) {
+			const src = readFileSync(new URL('../' + rel, import.meta.url), 'utf8');
+			const ast = parse(src, { ecmaVersion: 'latest', sourceType: 'module' });
+			const siegeBranches = [];
+			const walk = (node) => {
+				if (!node || typeof node !== 'object') return;
+				if (node.type === 'IfStatement' &&
+					node.test?.type === 'BinaryExpression' &&
+					node.test.operator === '===' &&
+					node.test.right?.type === 'Literal' &&
+					node.test.right.value === 'siege' &&
+					node.test.left?.type === 'CallExpression' &&
+					(node.test.left.callee?.name === 'postureLevel' || node.test.left.callee?.name === 'postureLevelT')) {
+					siegeBranches.push(node.consequent);
+				}
+				for (const value of Object.values(node)) {
+					if (Array.isArray(value)) for (const child of value) walk(child);
+					else if (value && typeof value === 'object' && typeof value.type === 'string') walk(value);
+				}
+			};
+			walk(ast);
+			expect(siegeBranches.length, rel + ' siege branch count').toBe(1);
+			let directCapacityCalls = 0;
+			let siegeHelperCalls = 0;
+			const inspect = (node) => {
+				if (!node || typeof node !== 'object') return;
+				if (node.type === 'CallExpression') {
+					if (node.callee?.type === 'MemberExpression' && node.callee.property?.name === 'recordCapacityReject') {
+						directCapacityCalls++;
+					}
+					if (node.callee?.type === 'Identifier' &&
+						node.callee.name === 'recordAdmissionRefusal' &&
+						node.arguments[1]?.type === 'Literal' &&
+						node.arguments[1].value === 'siege') {
+						siegeHelperCalls++;
+					}
+				}
+				for (const value of Object.values(node)) {
+					if (Array.isArray(value)) for (const child of value) inspect(child);
+					else if (value && typeof value === 'object' && typeof value.type === 'string') inspect(value);
+				}
+			};
+			inspect(siegeBranches[0]);
+			expect(directCapacityCalls, rel + ' must not call recordCapacityReject in siege branch').toBe(0);
+			expect(siegeHelperCalls, rel + ' must record siege refusal via recordAdmissionRefusal').toBe(1);
+		}
 	});
 
 	it('climbs faster than it relaxes (asymmetric hysteresis)', () => {

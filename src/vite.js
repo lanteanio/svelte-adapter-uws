@@ -1,4 +1,4 @@
-import { reportShutdownHookError } from './runtime/utils/hook-failure-diagnostic.js';
+import { reportShutdownHookError, reportSubscribeHookError, reportSubscribeBatchHookError, reportSubscribeBatchResultError, reportResumeHookError } from './runtime/utils/hook-failure-diagnostic.js';
 import { reportRecoverHookError } from './runtime/utils/recover-hook-diagnostic.js';
 import { requestSendFailureDetail } from './runtime/utils/request-outcome.js';
 import { responseConnectionHeaders, responseContentLength, isResponseHopHeader } from './runtime/utils/response-headers.js';
@@ -2431,7 +2431,7 @@ export default function uws(options = {}) {
 			if (typeof result === 'string') return result;
 			return null;
 		} catch (err) {
-			console.error('[ws] subscribe hook threw:', err);
+			reportSubscribeHookError(err);
 			return 'INTERNAL_ERROR';
 		}
 	}
@@ -2447,7 +2447,7 @@ export default function uws(options = {}) {
 		try {
 			result = await handlers.subscribeBatch(wrapped, topics, { platform: wrapped.getUserData()[WS_PLATFORM] });
 		} catch (err) {
-			console.error('[ws] subscribeBatch hook threw:', err);
+			reportSubscribeBatchHookError(err);
 			/** @type {Record<string, string>} */
 			const failed = Object.create(null);
 			for (let i = 0; i < topics.length; i++) failed[topics[i]] = 'INTERNAL_ERROR';
@@ -2473,7 +2473,7 @@ export default function uws(options = {}) {
 				else if (typeof val === 'string') denials[topic] = val;
 			}
 		} catch (err) {
-			console.error('[ws] subscribeBatch result read threw:', err);
+			reportSubscribeBatchResultError(err);
 			/** @type {Record<string, string>} */
 			const broken = Object.create(null);
 			for (let i = 0; i < topics.length; i++) broken[topics[i]] = 'INTERNAL_ERROR';
@@ -2690,7 +2690,7 @@ export default function uws(options = {}) {
 		} finally { clearTimeout(timer); }
 	}
 
-	async function shutdownInstance(instance) {
+	async function shutdownInstance(instance, state) {
 		if (!instance || instance.stopped) return;
 		instance.stopped = true;
 		const cleanup = async () => {
@@ -2704,8 +2704,13 @@ export default function uws(options = {}) {
 		};
 		if (instance.initializing && !instance.initSettled) {
 			// A timed-out init can still acquire resources when its await ends.
-			// Clean those resources once, after that invocation settles.
-			void instance.initializing.then(cleanup, cleanup);
+			// Queue cleanup on the lifecycle queue once that invocation settles so
+			// it does not overlap another hook and a later reload waits for it.
+			const runLate = () => {
+				const pending = state ? enqueueLifecycle(state, cleanup) : cleanup();
+				void pending.catch(() => {});
+			};
+			void instance.initializing.then(runLate, runLate);
 			return;
 		}
 		await cleanup();
@@ -2737,7 +2742,7 @@ export default function uws(options = {}) {
 			} finally { clearTimeout(timer); }
 			userHandlers = {};
 		}
-		await shutdownInstance(previous);
+		await shutdownInstance(previous, state);
 	}
 
 	function stopLifecycle(state) {
@@ -2910,12 +2915,12 @@ export default function uws(options = {}) {
 				catch (error) {
 					state.active = null;
 					initFailed = true;
-					await shutdownInstance(instance);
+					await shutdownInstance(instance, state);
 					throw error;
 				}
 				if (!isCurrent(state, generation)) {
 					state.active = null;
-					await shutdownInstance(instance);
+					await shutdownInstance(instance, state);
 					return;
 				}
 				for (const entry of state.runnerLoads ?? []) if (!entry.pending) state.runnerLoads.delete(entry);
@@ -5482,7 +5487,7 @@ export default function uws(options = {}) {
 												platform: resumePlatformV
 											});
 										} catch (err) {
-											console.error('[adapter-uws] resume hook threw:', err);
+											reportResumeHookError(err);
 										}
 									}
 								}

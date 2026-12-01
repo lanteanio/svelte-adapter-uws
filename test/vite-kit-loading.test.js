@@ -1206,6 +1206,56 @@ describe('development handler lifecycle', () => {
 		}
 	});
 
+	it('serializes late init cleanup on the lifecycle queue before the next reload initializes', async () => {
+		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+		const httpServer = createServer();
+		const initDone = deferred();
+		const shutdownDone = deferred();
+		const order = [];
+		const first = {
+			init: vi.fn(() => { order.push('first:init:start'); return initDone.promise; }),
+			shutdown: vi.fn(async () => {
+				order.push('first:shutdown:start');
+				await shutdownDone.promise;
+				order.push('first:shutdown:end');
+			})
+		};
+		const second = {
+			init: vi.fn(() => { order.push('second:init'); }),
+			shutdown: vi.fn()
+		};
+		const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+		const server = viteServer(httpServer, 2, async () => first);
+		const plugin = uws({ handler: './handler.js' });
+		try {
+			await plugin.configureServer(server);
+			await listen(httpServer);
+			await vi.waitFor(() => expect(first.init).toHaveBeenCalledOnce());
+			await vi.advanceTimersByTimeAsync(30000);
+			await vi.waitFor(() => expect(error).toHaveBeenCalledWith(expect.stringContaining('init hook did not finish')));
+			// Late settlement queues first.shutdown on the lifecycle queue.
+			initDone.resolve();
+			await vi.waitFor(() => expect(first.shutdown).toHaveBeenCalledOnce());
+			// Trigger a reload while late cleanup is still running: second.init must wait.
+			server.ssrLoadModule.mockResolvedValue(second);
+			const reloading = hotUpdate(plugin, server);
+			await vi.advanceTimersByTimeAsync(20);
+			await vi.waitFor(() => expect(server.ssrLoadModule).toHaveBeenCalledTimes(2));
+			expect(second.init).not.toHaveBeenCalled();
+			shutdownDone.resolve();
+			await reloading;
+			await vi.waitFor(() => expect(second.init).toHaveBeenCalledOnce());
+			expect(order).toEqual(['first:init:start', 'first:shutdown:start', 'first:shutdown:end', 'second:init']);
+		} finally {
+			initDone.resolve();
+			shutdownDone.resolve();
+			vi.useRealTimers();
+			error.mockRestore();
+			await closeLifecycle(plugin, server);
+			await close(httpServer, []);
+		}
+	});
+
 	it('keeps a retiring development instance on its own hooks while another reload starts', async () => {
 		const release = deferred();
 		const results = [];

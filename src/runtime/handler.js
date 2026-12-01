@@ -1,4 +1,5 @@
 import { reportRecoverHookError } from './utils/recover-hook-diagnostic.js';
+import { reportResumeHookError } from './utils/hook-failure-diagnostic.js';
 import 'SHIMS';
 import { responseConnectionHeaders, responseContentLength, isResponseHopHeader, responseHeaderBytes } from './utils/response-headers.js';
 import { isSet } from 'node:util/types';
@@ -3353,15 +3354,7 @@ if (WS_ENABLED) {
 									platform: resumePlatform
 								});
 							} catch (err) {
-								emitOperationalEvent({
-									source: 'svelte-adapter-uws',
-									component: 'runtime.resume',
-									event: 'resume.hook-failed',
-									severity: 'error',
-									dataClass: 'pseudonymous',
-									message: 'The resume hook threw; the client falls back to a fresh subscribe.',
-									attributes: { error: diagnosticError(err) }
-								});
+								reportResumeHookError(err);
 							}
 						}
 					}

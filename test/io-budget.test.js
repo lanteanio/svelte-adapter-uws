@@ -1311,7 +1311,12 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// with private lookup Set skips __proto__ and native WebSocket method names
 	// in copyUpgradeUserData. Key lookup only; no frame byte is read, allocated,
 	// or copied.
-	ingress: 'a343b5d8fb989d1d403ce16ec9ab0904239c33663c98204192b2ad4923827844',
+	// Re-pinned for diagnostic.js, error-registry.js, and
+	// utils/hook-failure-diagnostic.js (reached via utils.js): extends
+	// consoleSafeHookDiagnostic and bounded hook-failure reporters to
+	// subscribe/resume failure events and updates registry source entries.
+	// Diagnostic formatting only; no frame byte is read, allocated, or copied.
+	ingress: 'ed62f4c74545f7721a22228197426d31663be727c59032b1e1a7e8adba972a13',
 	// Re-pinned for the publishWireBatch stamping-loop change: the
 	// drift is three scalar locals (a running highest seq and message/byte
 	// accumulators) plus the move of `maxSeenSeq.set`, `stats.m/b` and
@@ -2567,7 +2572,14 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// normalizeXffEntry strips valid :port/brackets while short XFF chains walk
 	// right-to-left under TRUSTED_PROXIES. Upgrade keys and header strings only;
 	// no frame byte is read, allocated, or copied.
-	platform: '173a5ed9faf6952c0f517ada333c63bfbe70e7261f135ed1497337cf148b8b75',
+	// Re-pinned for wire-value.js, diagnostic.js, error-registry.js,
+	// utils/hook-failure-diagnostic.js, and handler/subscribe-hooks.js
+	// (handler/resume-buffer.js is outside this graph): guards TAG_INT
+	// safe-integer overflow on encode/decode and routes subscribe/resume hook
+	// failures through the bounded operational diagnostic projection. Scalar
+	// checks and diagnostic text only; no frame byte is read, allocated, or
+	// copied.
+	platform: '4407fe0d9a04e9354714bfa554cc06d60b2b561de0050fa869c7a00b4449c0ca',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,
@@ -3088,7 +3100,13 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// with private lookup Set skips __proto__ and native WebSocket method names
 	// in copyUpgradeUserData (utils/trusted-proxies.js is outside this graph).
 	// Key lookup only; no frame byte is read, allocated, or copied.
-	'wire-fanout': 'b9ab7f1f445bba746e3b6dc894c3a1e1e78b9c40f30a0cb9d6914aaf061cfec4',
+	// Re-pinned for diagnostic.js, error-registry.js, and
+	// utils/hook-failure-diagnostic.js (reached via utils.js; wire-value.js is
+	// outside this graph): extends consoleSafeHookDiagnostic and bounded
+	// hook-failure reporters to subscribe/resume failure events and updates
+	// registry source entries. Diagnostic formatting only; no frame byte is
+	// read, allocated, or copied.
+	'wire-fanout': '3501e4af4c2a2b14e851f1ac36da6bb95da86936f130a89da87866a73e4f3b34',
 	// Re-pinned for the replenish backlog report, whose drift is this graph's
 	// own root module: requestNFrame's optional `queued` serialization arm (a
 	// client-to-server control-frame builder, called on no server frame path)
@@ -3204,7 +3222,11 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// with private lookup Set skips __proto__ and native WebSocket method names
 	// in copyUpgradeUserData. Key lookup only; no frame byte is read, allocated,
 	// or copied.
-	'delivery-authorization': '255c73846da527f7d5cdb410724ea1daa0a549ac648720828bb3fe9ebab80c25',
+	// Re-pinned for diagnostic.js and error-registry.js: extends
+	// consoleSafeHookDiagnostic to subscribe/resume hook failure events and
+	// updates registry source entries. Diagnostic formatting only; no frame
+	// byte is read, allocated, or copied.
+	'delivery-authorization': '5c03ac8a644aba3d3e2a0ed673d26f1854acf87441218c6fffa50940da738b1f',
 });
 /**
  * Insert a mutation at its marker. A marker that no longer occurs in the source

@@ -589,9 +589,9 @@ searchable log prefix is:
 - **Cause:** The application resume hook threw while answering a client GAP-FILL request, so some or all of the replay frames it owed were never sent. The same hook failing on the subscribe-time backfill is ADAPTER-ERR-RECOVER-HOOK instead.
 - **Consequence:** The client is still sent `resumed`, because that ack is not conditional on the hook. It therefore believes its gap was handled and reports nothing. Whether the history is actually recovered depends on whether the subscribe frames it sends next carry recover offsets; if they do not, the gap is permanent and silent on both sides.
 - **Automatic recovery:** None for the gap. Despite the message text, no fallback subscribe is triggered by this failure - the client simply continues its normal sequence.
-- **Next action:** Fix the hook if resume coverage matters for these topics, and do not read a `resumed` ack as evidence a gap was filled. Clients that subscribe with recover offsets recover anyway; clients that do not are missing history without any signal.
+- **Next action:** Fix the hook if resume coverage matters for these topics, and do not read a `resumed` ack as evidence a gap was filled. Clients that subscribe with recover offsets recover anyway; clients that do not are missing history without any signal. Register setOperationalEventSink from svelte-adapter-uws/observability to receive resume.hook-failed with its stable errorId and bounded name, code and message projection (or log inside the hook when debugging full stack traces). The default console and a failed sink's console fallback omit all application error fields; a configured sink receives application-provided text and must redact it as required.
 - **Runtime help:** `docs/errors.md#adapter-err-resume-hook`
-- **Runtime sources:** [src/runtime/handler.js](../src/runtime/handler.js)
+- **Runtime sources:** [src/runtime/utils/hook-failure-diagnostic.js](../src/runtime/utils/hook-failure-diagnostic.js), [src/runtime/handler.js](../src/runtime/handler.js), [src/vite.js](../src/vite.js), [src/testing.js](../src/testing.js)
 
 <a id="adapter-err-resume-hook-read"></a>
 ## `ADAPTER-ERR-RESUME-HOOK-READ`
@@ -601,9 +601,9 @@ searchable log prefix is:
 - **Cause:** The resume hook returned a value whose properties threw while being read, typically a getter or a proxy.
 - **Consequence:** That topic loses only the hook's watermark report, not its replay: the hook has already run to completion, so whatever it replayed is on the wire, and the held-frame flush falls back to the pre-window floor and delivers the whole captured window. The client can therefore see duplicates inside that window rather than a gap. Other topics in the same batch are unaffected: the read is guarded here precisely so one unreadable topic cannot abort the loop and leak the rest as permanently in-flight.
 - **Automatic recovery:** The subscribe completes on the ordinary no-watermark path, the same answer a hook returning a non-number gives. Possible re-delivery inside the captured window is the cost; nothing is silently lost, because an overflowed or refused flush still escalates to the truncation signal like any other.
-- **Next action:** Return a plain object from the resume hook. Values whose property reads have side effects cannot be read safely on this path.
+- **Next action:** Return a plain object from the resume hook. Values whose property reads have side effects cannot be read safely on this path. Register setOperationalEventSink from svelte-adapter-uws/observability to receive resume.hook-read-failed with its stable errorId, keyed topic reference and bounded name, code and message projection (or log inside the hook when debugging full stack traces). The default console and a failed sink's console fallback omit application error fields; a configured sink receives application-provided text and must redact it as required.
 - **Runtime help:** `docs/errors.md#adapter-err-resume-hook-read`
-- **Runtime sources:** [src/runtime/handler/resume-buffer.js](../src/runtime/handler/resume-buffer.js)
+- **Runtime sources:** [src/runtime/utils/hook-failure-diagnostic.js](../src/runtime/utils/hook-failure-diagnostic.js), [src/runtime/handler/resume-buffer.js](../src/runtime/handler/resume-buffer.js), [src/testing.js](../src/testing.js)
 
 <a id="adapter-err-authenticate"></a>
 ## `ADAPTER-ERR-AUTHENTICATE`
@@ -745,9 +745,9 @@ searchable log prefix is:
 - **Cause:** The application subscribeBatch authorization hook threw.
 - **Consequence:** Every topic in that batch is denied with INTERNAL_ERROR. Authorization is fail-closed, so a throwing hook denies rather than admits.
 - **Automatic recovery:** None. The client may retry the subscribe, which runs the hook again.
-- **Next action:** Fix the hook. Because one throw denies the whole batch, a fault touching a single topic presents as a client that can subscribe to nothing.
+- **Next action:** Fix the hook. Because one throw denies every requested topic, a fault touching a single topic presents as a client that can subscribe to nothing. Register setOperationalEventSink from svelte-adapter-uws/observability to receive subscribe.batch-hook-failed with its stable errorId and bounded name, code and message projection (or log inside the hook when debugging full stack traces). The default console and a failed sink's console fallback omit all application error fields; a configured sink receives application-provided text and must redact it as required.
 - **Runtime help:** `docs/errors.md#adapter-err-subscribe-batch-hook`
-- **Runtime sources:** [src/runtime/handler/subscribe-hooks.js](../src/runtime/handler/subscribe-hooks.js)
+- **Runtime sources:** [src/runtime/utils/hook-failure-diagnostic.js](../src/runtime/utils/hook-failure-diagnostic.js), [src/runtime/handler/subscribe-hooks.js](../src/runtime/handler/subscribe-hooks.js), [src/vite.js](../src/vite.js), [src/testing.js](../src/testing.js)
 
 <a id="adapter-err-subscribe-batch-result"></a>
 ## `ADAPTER-ERR-SUBSCRIBE-BATCH-RESULT`
@@ -757,9 +757,9 @@ searchable log prefix is:
 - **Cause:** The subscribeBatch hook returned a value whose properties threw while being read, typically a getter or a proxy.
 - **Consequence:** Every topic in that batch is denied with INTERNAL_ERROR, exactly as though the hook itself had thrown.
 - **Automatic recovery:** None. The client may retry the subscribe.
-- **Next action:** Return a plain object keyed by topic from the hook, and keep property reads on it free of side effects. An array is not that shape: its entries are read back under index keys, so its denials name topics like 0 and 1 and every real topic in the batch is silently allowed.
+- **Next action:** Return a plain object keyed by topic from the hook, and keep property reads on it free of side effects. An array is not that shape: its entries are read back under index keys, so its denials name topics like 0 and 1 and every real topic requested is silently allowed. Register setOperationalEventSink from svelte-adapter-uws/observability to receive subscribe.batch-result-read-failed with its stable errorId and bounded name, code and message projection (or log inside the hook when debugging full stack traces). The default console and a failed sink's console fallback omit all application error fields; a configured sink receives application-provided text and must redact it as required.
 - **Runtime help:** `docs/errors.md#adapter-err-subscribe-batch-result`
-- **Runtime sources:** [src/runtime/handler/subscribe-hooks.js](../src/runtime/handler/subscribe-hooks.js)
+- **Runtime sources:** [src/runtime/utils/hook-failure-diagnostic.js](../src/runtime/utils/hook-failure-diagnostic.js), [src/runtime/handler/subscribe-hooks.js](../src/runtime/handler/subscribe-hooks.js), [src/vite.js](../src/vite.js), [src/testing.js](../src/testing.js)
 
 <a id="adapter-err-subscribe-hook"></a>
 ## `ADAPTER-ERR-SUBSCRIBE-HOOK`
@@ -769,9 +769,9 @@ searchable log prefix is:
 - **Cause:** The application subscribe authorization hook threw for a single topic.
 - **Consequence:** That subscribe is denied with INTERNAL_ERROR. Authorization is fail-closed, and the reason is deliberately distinct: returning false denies with FORBIDDEN, so a throw is reported as a fault rather than as a refusal.
 - **Automatic recovery:** None. The client may retry the subscribe, which runs the hook again.
-- **Next action:** Read the attached error and fix the hook. A client seeing INTERNAL_ERROR rather than FORBIDDEN or UNAUTHENTICATED is being told this is a defect, not a permissions decision, so treat it as one and do not go looking at authorization rules first.
+- **Next action:** Read the attached error and fix the hook. A client seeing INTERNAL_ERROR rather than FORBIDDEN or UNAUTHENTICATED is being told this is a defect, not a permissions decision, so treat it as one and do not go looking at authorization rules first. Register setOperationalEventSink from svelte-adapter-uws/observability to receive subscribe.hook-failed with its stable errorId and bounded name, code and message projection (or log inside the hook when debugging full stack traces). The default console and a failed sink's console fallback omit all application error fields; a configured sink receives application-provided text and must redact it as required.
 - **Runtime help:** `docs/errors.md#adapter-err-subscribe-hook`
-- **Runtime sources:** [src/runtime/handler/subscribe-hooks.js](../src/runtime/handler/subscribe-hooks.js)
+- **Runtime sources:** [src/runtime/utils/hook-failure-diagnostic.js](../src/runtime/utils/hook-failure-diagnostic.js), [src/runtime/handler/subscribe-hooks.js](../src/runtime/handler/subscribe-hooks.js), [src/vite.js](../src/vite.js), [src/testing.js](../src/testing.js)
 
 <a id="adapter-err-unsubscribe-hook"></a>
 ## `ADAPTER-ERR-UNSUBSCRIBE-HOOK`
@@ -1312,7 +1312,7 @@ searchable log prefix is:
 - **Message prefix:** `[ws] protection posture `
 - **Cause:** The worker moved between protection postures - normal, elevated and siege. Normal to elevated is decided by sampled pressure holding over a configured threshold (memory, CPU quota, kernel stall time, publish rate or subscriber ratio). Elevated to siege is decided instead by the rate of capacity rejections crossing the siege rate, independently of those signals. Both directions relax after a run of quiet samples, and siege steps down to elevated rather than straight to normal. The line names the posture it left, the posture it entered, the rejection rate at that moment and the highest pressure signal.
 - **Consequence:** What the posture changes depends on which one it entered. At ELEVATED nothing is refused - the admission effect is only a wider Retry-After jitter on capacity responses that were already going out - so this line is a warning rather than an outage. It does change what the worker REPORTS, though: from here a sample reads its pressure state as active, and its reason as CAPACITY unless the underlying signal is MEMORY, which is preserved and reported as itself - so `platform.pressure`, the pressure gauge, the posture export and any onPressure listener follow the posture rather than the underlying signal, except for the one signal you would least want masked. At SIEGE the worker additionally refuses EVERY new upgrade at static-serve cost, and clients see a capacity refusal rather than an error. A worker that settles at either is running at its ceiling.
-- **Automatic recovery:** Yes, and a de-escalation prints this same line: the posture steps back down after a run of quiet samples, and both directions are dwell-gated so it cannot flap.
+- **Automatic recovery:** Yes, and a de-escalation prints this same line: the posture steps back down after a run of quiet samples, with asymmetric dwells damping brief spikes. Because siege short-circuit refusals are not counted as fresh admission-capacity rejects, a continuing upgrade flood with quiet base pressure causes siege to decay below threshold after the dwell window, probe elevated (where configured admission ceilings still enforce bounds), and re-escalate to siege if the flood persists.
 - **Next action:** Read the two numbers together, because which one decided depends on the edge. Entering elevated is decided by the pressure signal named on the line. Entering siege is decided by rejected/s crossing the siege rate and can print pressure=NONE - that is a capacity-reject storm rather than a resource problem, so read rejected/s there. A relaxation always prints pressure=NONE, because a run of quiet samples is what causes it. A posture that returns to normal on its own needs nothing; one that stays raised means the worker is undersized for the load or something is not shedding - the resource-growth line and the per-topic pressure entries cover that side.
 - **Runtime help:** `docs/errors.md#adapter-err-posture-transition`
 - **Runtime sources:** [src/runtime/handler.js](../src/runtime/handler.js)

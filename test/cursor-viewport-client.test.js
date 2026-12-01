@@ -190,4 +190,102 @@ describe('cursor client reportViewport', () => {
 
 		unsub();
 	});
+
+	it('resends an unchanged auto-polled viewport once when snapshot catalog arrives', async () => {
+		clientModule.connect({ path: '/ws' });
+		await flush();
+		const mock = MockWebSocket._last;
+		const before = mock._sent.length;
+
+		const rect = { x: 12, y: 34, w: 500, h: 400, zoom: 1 };
+		const unsub = cursorClient.cursor('slowboard', { viewport: () => rect }).subscribe(() => {});
+		await flush();
+
+		// Early rAF sent the viewport before the server finished subscribe.
+		expect(viewportFrames(mock, before).filter((f) => f.topic === 'slowboard')).toHaveLength(1);
+
+		// Snapshot catalog arrives after server tap install -> resends once.
+		const afterInitial = mock._sent.length;
+		mock.onmessage?.({ data: JSON.stringify({ topic: '__cursor:slowboard', event: 'catalog', data: [] }) });
+		const onCatalog = viewportFrames(mock, afterInitial).filter((f) => f.topic === 'slowboard');
+		expect(onCatalog).toHaveLength(1);
+		expect(onCatalog[0].rect).toEqual(rect);
+
+		// Subsequent rAF ticks do not resend the unchanged rect.
+		const afterCatalog = mock._sent.length;
+		await flush();
+		await flush();
+		expect(viewportFrames(mock, afterCatalog).filter((f) => f.topic === 'slowboard')).toHaveLength(0);
+
+		unsub();
+	});
+
+	it('resends a standalone reportViewport rect when snapshot catalog arrives and forgets it on unsubscribe', async () => {
+		clientModule.connect({ path: '/ws' });
+		await flush();
+		const mock = MockWebSocket._last;
+
+		const rect = { x: 5, y: 15, w: 300, h: 200, zoom: 2 };
+		const unsub = cursorClient.cursor('manualboard').subscribe(() => {});
+		cursorClient.reportViewport('manualboard', rect);
+		await flush();
+
+		const afterInitial = mock._sent.length;
+		mock.onmessage?.({ data: JSON.stringify({ topic: '__cursor:manualboard', event: 'catalog', data: [] }) });
+		const onCatalog = viewportFrames(mock, afterInitial).filter((f) => f.topic === 'manualboard');
+		expect(onCatalog).toHaveLength(1);
+		expect(onCatalog[0].rect).toEqual(rect);
+
+		// Unsubscribing clears the remembered standalone viewport for this topic.
+		unsub();
+		const unsub2 = cursorClient.cursor('manualboard').subscribe(() => {});
+		const afterResub = mock._sent.length;
+		mock.onmessage?.({ data: JSON.stringify({ topic: '__cursor:manualboard', event: 'catalog', data: [] }) });
+		expect(viewportFrames(mock, afterResub).filter((f) => f.topic === 'manualboard')).toHaveLength(0);
+		unsub2();
+	});
+
+	it('cancels a pending reportViewport frame on last-store unsubscribe so it cannot resurrect', async () => {
+		clientModule.connect({ path: '/ws' });
+		await flush();
+		const mock = MockWebSocket._last;
+
+		const rect = { x: 7, y: 9, w: 200, h: 150, zoom: 1 };
+		const unsub = cursorClient.cursor('unmountboard').subscribe(() => {});
+		const before = mock._sent.length;
+		cursorClient.reportViewport('unmountboard', rect);
+		// Unsubscribe before the rAF callback flushes the queued viewport.
+		unsub();
+		await flush();
+		expect(viewportFrames(mock, before).filter((f) => f.topic === 'unmountboard')).toHaveLength(0);
+
+		// A fresh subscriber on the same topic must not receive the dropped rect on catalog.
+		const unsub2 = cursorClient.cursor('unmountboard').subscribe(() => {});
+		const afterResub = mock._sent.length;
+		mock.onmessage?.({ data: JSON.stringify({ topic: '__cursor:unmountboard', event: 'catalog', data: [] }) });
+		expect(viewportFrames(mock, afterResub).filter((f) => f.topic === 'unmountboard')).toHaveLength(0);
+		unsub2();
+	});
+
+	it('drops a pending reportViewport frame when the connection is closed and replaced before rAF fires', async () => {
+		const conn1 = clientModule.connect({ path: '/ws' });
+		await flush();
+
+		const rect = { x: 30, y: 40, w: 400, h: 300, zoom: 1 };
+		cursorClient.reportViewport('swapboard', rect);
+		// Close conn1 and open a replacement connection before the queued rAF runs.
+		conn1.close();
+		const conn2 = clientModule.connect({ path: '/ws' });
+		await flush();
+		const mock2 = MockWebSocket._last;
+		expect(viewportFrames(mock2, 0).filter((f) => f.topic === 'swapboard')).toHaveLength(0);
+
+		// Receiving catalog on conn2 must not replay conn1's viewport either.
+		const unsub = cursorClient.cursor('swapboard').subscribe(() => {});
+		const afterSub = mock2._sent.length;
+		mock2.onmessage?.({ data: JSON.stringify({ topic: '__cursor:swapboard', event: 'catalog', data: [] }) });
+		expect(viewportFrames(mock2, afterSub).filter((f) => f.topic === 'swapboard')).toHaveLength(0);
+		unsub();
+		conn2.close();
+	});
 });

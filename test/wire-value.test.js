@@ -62,7 +62,7 @@ describe('wire-value round trips', () => {
 	});
 
 	it('round-trips integers past 2^31 exactly (division-based varint)', () => {
-		for (const v of [2 ** 31, 2 ** 32, -(2 ** 32), 2 ** 45, -(2 ** 45), Number.MAX_SAFE_INTEGER, -Number.MAX_SAFE_INTEGER]) {
+		for (const v of [2 ** 31, 2 ** 32, -(2 ** 32), 2 ** 45, -(2 ** 45), -(2 ** 52), 2 ** 52 - 1, 2 ** 52, Number.MAX_SAFE_INTEGER, -Number.MAX_SAFE_INTEGER]) {
 			expect(roundTrip(v)).toBe(v);
 		}
 	});
@@ -140,6 +140,16 @@ describe('wire-value robustness', () => {
 
 	it('throws on an unknown tag byte', () => {
 		expect(() => decodeValue(new Uint8Array([99]))).toThrow(RangeError);
+	});
+
+	it('rejects overflowing integer varints instead of decoding NaN or -Infinity', () => {
+		const nanOverflow = Uint8Array.of(3, ...Array(200).fill(0x80), 1);
+		const infOverflow = Uint8Array.of(3, ...Array(160).fill(0xff), 1);
+		// 2^53 is the first unsigned integer outside Number.isSafeInteger.
+		const pastSafeInt = Uint8Array.of(3, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x10);
+		expect(() => decodeValue(nanOverflow)).toThrow(RangeError);
+		expect(() => decodeValue(infOverflow)).toThrow(RangeError);
+		expect(() => decodeValue(pastSafeInt)).toThrow(RangeError);
 	});
 
 	it('encodes to an exact-length buffer', () => {

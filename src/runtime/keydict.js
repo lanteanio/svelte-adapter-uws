@@ -138,8 +138,10 @@ export class KeyDecodeDict {
 	 */
 	readKey(r) {
 		const v = r.varint();
+		if (!Number.isSafeInteger(v)) throw new RangeError('wire: keyref varint overflow');
 		if (v === 0) {
 			const id = r.varint();
+			if (!Number.isSafeInteger(id)) throw new RangeError('wire: key id varint overflow');
 			const key = r.str();
 			this.byId.set(id, key);
 			return key;
@@ -180,10 +182,13 @@ export function writeDeltaStamp(w, dict) {
  */
 export function readDeltaStamp(r, dict) {
 	const v = r.varint();
+	if (!Number.isSafeInteger(v)) throw new RangeError('wire: stamp varint overflow');
 	if (dict.lastT < 0) {
 		dict.lastT = v;
 		return v;
 	}
-	dict.lastT += v;
-	return dict.lastT;
+	const next = dict.lastT + v;
+	if (!Number.isSafeInteger(next)) throw new RangeError('wire: stamp overflow');
+	dict.lastT = next;
+	return next;
 }

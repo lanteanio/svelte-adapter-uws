@@ -79,11 +79,17 @@ init are reset for the next instance.
 Development init and shutdown have thirty-second deadlines. A failed init still
 receives shutdown so it can release resources acquired before the failure. After
 a deadline, the replacement starts with fresh built-ins and no copied custom
-state. A late init completion receives cleanup against its abandoned platform;
-it cannot overwrite replacement properties through that old reference. The
-adapter cannot cancel application promises or external resource operations, so
-use I/O deadlines and keep each instance's resources separate. Writing through
-globalThis.__uws_dev_platform always reaches the current instance.
+state. When a timed-out init settles later, its shutdown cleanup is serialized
+on the development lifecycle queue against its abandoned platform: it cannot
+overwrite replacement properties through that old reference, does not overlap
+another instance's init or shutdown, and a reload that enters the lifecycle
+queue after that settlement waits for the late cleanup to finish (or reach its
+thirty-second deadline) before initializing the replacement. A replacement
+started while the timed-out init is still unsettled still initializes first,
+because the adapter cannot cancel application promises or external resource
+operations; use I/O deadlines and keep each instance's resources separate.
+Writing through globalThis.__uws_dev_platform always reaches the current
+instance.
 
 On Vite 5, a superseded unfinished import blocks authentication and upgrades
 with 503 until it settles. The adapter then reloads current source and discards

@@ -213,6 +213,37 @@ describe('viewport wire', () => {
 		ctrl.handleMessage({ type: 'viewport', rect: { x: 'a', y: 0, w: 5, h: 10 } });
 		expect(ctrl._rect).toBe(null);
 	});
+
+	it('resends the current viewport when catalog lands after slow subscribe admission and after reconnect', () => {
+		const { ctrl, sock } = boot();
+		const rect = { x: 15, y: 25, w: 300, h: 200, zoom: 1 };
+		ctrl.handleMessage({ type: 'viewport', rect });
+		sock().open();
+		let vp = sentJson(sock()).filter((f) => f && f.type === 'cursor-viewport');
+		expect(vp).toHaveLength(1);
+
+		// Catalog lands within the 100 ms throttle window: worker must still
+		// resend immediately because the earlier frame may have preceded tap install.
+		sock().message(JSON.stringify({ topic: '__cursor:t', event: 'catalog', data: [] }));
+		vp = sentJson(sock()).filter((f) => f && f.type === 'cursor-viewport');
+		expect(vp).toHaveLength(2);
+		expect(vp[1].rect).toEqual(rect);
+
+		// Ordinary updates do not trigger duplicate viewport frames.
+		sock().message(JSON.stringify({ topic: '__cursor:t', event: 'update', data: { key: 'a', data: { x: 1, y: 2 } } }));
+		vp = sentJson(sock()).filter((f) => f && f.type === 'cursor-viewport');
+		expect(vp).toHaveLength(2);
+
+		// Reconnect sends on open and again when the new socket's catalog arrives.
+		sock().close();
+		vi.advanceTimersByTime(4000);
+		sock().open();
+		expect(sentJson(sock()).filter((f) => f && f.type === 'cursor-viewport')).toHaveLength(1);
+		sock().message(JSON.stringify({ topic: '__cursor:t', event: 'catalog', data: [] }));
+		vp = sentJson(sock()).filter((f) => f && f.type === 'cursor-viewport');
+		expect(vp).toHaveLength(2);
+		expect(vp[1].rect).toEqual(rect);
+	});
 });
 
 describe('roster and feed bridges', () => {
