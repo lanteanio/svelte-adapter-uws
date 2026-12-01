@@ -35,8 +35,7 @@ import { MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_SUBSCRIPTIONS_PER_CONNECTION
 // eval, only inside function bodies, so the live bindings are resolved by the
 // time either can run. The alternative is the plugin subscribe lane keeping its
 // own copy of the cap decision, which is the divergence this seam exists to end.
-import { LogicalSubscriptionSet } from './subscription-topics.js';
-import { isValidWireTopic } from './topic.js';
+import { LogicalSubscriptionSet, isValidSubscriptionTopic } from './subscription-topics.js';
 import { exceedsSubscriptionCap, exceedsPendingSubscribeCap } from './subscribe-policy.js';
 
 export const WS_SUBSCRIPTIONS = Symbol.for('adapter-uws.ws.subscriptions');
@@ -840,22 +839,24 @@ export function accountClosedLogicalSubscriptions(subscriptions) {
  * server-side membership (a snapshot handshake, a presence join) must use
  * this instead of raw `ws.subscribe`.
  *
- * Returns false when the socket is already closed (uWS throws on access),
- * or when the connection's subscription registry is already at
+ * Returns false when the socket is already closed (uWS throws on access) or
+ * settled, when the connection's subscription registry is already at
  * `MAX_SUBSCRIPTIONS_PER_CONNECTION` for a new topic - the same cap the
  * wire-level and `platform.subscribe` paths enforce, so a plugin lane
  * (a snapshot handshake, a presence join) cannot grow a connection past
- * it. An already-present topic stays idempotent: no growth, no refusal.
+ * it - or when the topic name is refused by the server topic validator.
+ * An already-present valid topic stays idempotent: no growth, no refusal.
  *
  * @param {any} ws
  * @param {string} topic
  * @returns {boolean}
  */
 export function trackedSubscribe(ws, topic) {
-	if (!isValidWireTopic(topic, true)) return false;
+	if (!isValidSubscriptionTopic(topic)) return false;
 	let ud;
 	try { ud = ws.getUserData(); } catch { return false; }
 	const subs = ud[WS_SUBSCRIPTIONS];
+	if (isSettledSubscriptionRegistry(subs)) return false;
 	if (subs instanceof Set && exceedsSubscriptionCap({ held: subs.has(topic), size: subs.size, max: MAX_SUBSCRIPTIONS_PER_CONNECTION })) return false;
 	try { ws.subscribe(topic); } catch { return false; }
 	try {
@@ -930,8 +931,10 @@ function reportsClosed(ws) {
  * {@link trackedUnsubscribe}, a `platform.unsubscribe` or a client unsubscribe
  * for the same topic has landed since the lane opened, and `install()`, which
  * subscribes the socket through {@link trackedSubscribe} only while the attempt
- * is not cancelled, in one synchronous step - so a cancelled attempt never
- * installs, and a cancellation after the install removes the membership
+ * is not cancelled, in one synchronous step - returning false when cancelled,
+ * when the socket is closed or settled, at the subscription cap, or when the
+ * topic name is refused by the server topic validator - so a cancelled attempt
+ * never installs, and a cancellation after the install removes the membership
  * itself. `live` comes back false for a cancelled attempt, or when the
  * socket's surface reports it closed.
  *

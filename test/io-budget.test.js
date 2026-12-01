@@ -1293,7 +1293,13 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// Re-pinned for utils/subscribe-policy.js: exceedsSubscriptionCap gains an
 	// optional adding count with finite non-negative validation for mid-batch
 	// cap checks. Scalar arithmetic only; no frame byte is read or copied.
-	ingress: '6a67f7efa2d4e652fb2d7c4425bcae24b75cdaaaa707dd08a15ac1e61631ae28',
+	// Re-pinned for utils/subscription-topics.js and utils/ws-symbols.js:
+	// isValidSubscriptionTopic exempts registered plugin prefixes from the
+	// 256-unit whole-string cap (applying it to the non-nested base topic),
+	// guardSocketSubscribe wraps own-method sockets once via WeakSet, and
+	// trackedSubscribe rejects settled registries. String validation and
+	// method capture only; no frame byte is read or copied.
+	ingress: 'e45d0f0a511635f7239e037679cfde36b584d318df84e5cad8fe741a076e7643',
 	// Re-pinned for the publishWireBatch stamping-loop change: the
 	// drift is three scalar locals (a running highest seq and message/byte
 	// accumulators) plus the move of `maxSeenSeq.set`, `stats.m/b` and
@@ -2520,7 +2526,13 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// Re-pinned for utils/subscribe-policy.js: exceedsSubscriptionCap gains an
 	// optional adding count with finite non-negative validation for mid-batch
 	// cap checks. Scalar arithmetic only; no frame byte is read or copied.
-	platform: '9b1c462dc9cd8cf4e879c25763345f39f7977b17d1e9a8a575339fff094f2c0a',
+	// Re-pinned for utils/subscription-topics.js and utils/ws-symbols.js:
+	// isValidSubscriptionTopic exempts registered plugin prefixes from the
+	// 256-unit whole-string cap (applying it to the non-nested base topic),
+	// guardSocketSubscribe wraps own-method sockets once via WeakSet, and
+	// trackedSubscribe rejects settled registries. String validation and
+	// method capture only; no frame byte is read or copied.
+	platform: 'bc911a9b7f0d34ffd3fb67091a9fc23606b8b982c0b86cfbe06fbdee207f718a',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,
@@ -3021,7 +3033,13 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// Re-pinned for utils/subscribe-policy.js: exceedsSubscriptionCap gains an
 	// optional adding count with finite non-negative validation for mid-batch
 	// cap checks. Scalar arithmetic only; no frame byte is read or copied.
-	'wire-fanout': '4e5844aff5ae6a444348b22b56bd371d212b2fc36e9b17a4a3375cb9d9b51c00',
+	// Re-pinned for utils/subscription-topics.js and utils/ws-symbols.js:
+	// isValidSubscriptionTopic exempts registered plugin prefixes from the
+	// 256-unit whole-string cap (applying it to the non-nested base topic),
+	// guardSocketSubscribe wraps own-method sockets once via WeakSet, and
+	// trackedSubscribe rejects settled registries. String validation and
+	// method capture only; no frame byte is read or copied.
+	'wire-fanout': '05f5eea7aa4d56d87b3898243eface9f708492ff85e266e988864d2bc6dc138c',
 	// Re-pinned for the replenish backlog report, whose drift is this graph's
 	// own root module: requestNFrame's optional `queued` serialization arm (a
 	// client-to-server control-frame builder, called on no server frame path)
@@ -3124,7 +3142,13 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// Re-pinned for utils/subscribe-policy.js: exceedsSubscriptionCap gains an
 	// optional adding count with finite non-negative validation for mid-batch
 	// cap checks. Scalar arithmetic only; no frame byte is read or copied.
-	'delivery-authorization': 'ad2503c04d67a88e9de1f677657e1fc0dfd977aee8011a9ae35c07a6e4bacccf',
+	// Re-pinned for utils/subscription-topics.js and utils/ws-symbols.js:
+	// isValidSubscriptionTopic exempts registered plugin prefixes from the
+	// 256-unit whole-string cap (applying it to the non-nested base topic),
+	// guardSocketSubscribe wraps own-method sockets once via WeakSet, and
+	// trackedSubscribe rejects settled registries. String validation and
+	// method capture only; no frame byte is read or copied.
+	'delivery-authorization': 'a96fd3a4a0d1534883fada7709373785ca906c16a301515fbe23a4eebf23b417',
 });
 /**
  * Insert a mutation at its marker. A marker that no longer occurs in the source

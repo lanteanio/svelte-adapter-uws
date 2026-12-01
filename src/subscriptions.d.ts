@@ -23,8 +23,10 @@ export interface SubscribableConnection {
  * server grant must survive that denial, `await platform.subscribe(ws, topic)`:
  * once the application hook allows it, the grant it records survives.
  *
- * @returns false when the socket is already closed, or when the connection is
- *   at the per-connection subscription cap for a new topic; true otherwise.
+ * @returns false when the socket is already closed or settled, when the
+ *   connection is at the per-connection subscription cap for a new topic, or
+ *   when the topic name is refused by the server topic validator; true
+ *   otherwise.
  */
 export function trackedSubscribe(ws: SubscribableConnection, topic: string): boolean;
 
@@ -43,8 +45,9 @@ export interface PendingSubscribeLane {
 	cancelled(): boolean;
 	/**
 	 * Subscribe the socket (`trackedSubscribe`) unless the attempt is
-	 * cancelled, in one synchronous step. False when cancelled, at the
-	 * subscription cap, or on a closed socket.
+	 * cancelled, in one synchronous step. False when cancelled, on a closed or
+	 * settled socket, at the subscription cap, or when the topic name is
+	 * refused by the server topic validator.
 	 */
 	install(): boolean;
 }

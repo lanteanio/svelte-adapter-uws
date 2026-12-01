@@ -1,8 +1,65 @@
 import { isValidWireTopic } from './topic.js';
 
+const DERIVED_PREFIXES_KEY = Symbol.for('adapter-uws.derived-topic-prefixes');
+const OWNED_PREFIXES_KEY = Symbol.for('adapter-uws.plugin-owned-topic-prefixes');
+
+/**
+ * Whether `value` starts with any registered prefix in `prefixes`.
+ * @param {string} value
+ * @param {unknown} prefixes
+ * @returns {boolean}
+ */
+function startsWithAnyPrefix(value, prefixes) {
+	if (!(prefixes instanceof Set) || prefixes.size === 0) return false;
+	for (const prefix of prefixes) {
+		if (typeof prefix === 'string' && prefix.length > 0 && value.startsWith(prefix)) return true;
+	}
+	return false;
+}
+
+/**
+ * Whether `topic` carries a single registered plugin prefix followed by a valid
+ * non-prefixed base topic.
+ * @param {string} topic
+ * @param {unknown} prefixes
+ * @param {unknown} derivedPrefixes
+ * @param {unknown} ownedPrefixes
+ * @param {boolean} allowNonAscii
+ * @returns {boolean}
+ */
+function hasValidRegisteredPrefix(topic, prefixes, derivedPrefixes, ownedPrefixes, allowNonAscii) {
+	if (!(prefixes instanceof Set) || prefixes.size === 0) return false;
+	for (const prefix of prefixes) {
+		if (typeof prefix !== 'string' || prefix.length === 0 || !topic.startsWith(prefix)) continue;
+		const base = topic.slice(prefix.length);
+		if (startsWithAnyPrefix(base, derivedPrefixes) || startsWithAnyPrefix(base, ownedPrefixes)) continue;
+		if (isValidWireTopic(prefix, allowNonAscii) && isValidWireTopic(base, allowNonAscii)) return true;
+	}
+	return false;
+}
+
+/**
+ * Validate a server-named subscription topic. Ordinary names follow the
+ * 256-code-unit wire cap; names prefixed by a registered derived or
+ * plugin-owned prefix apply that cap to the non-empty base topic after the
+ * prefix while still validating the prefix itself.
+ * @param {unknown} topic
+ * @param {boolean} [allowNonAscii=true]
+ * @returns {boolean}
+ */
+export function isValidSubscriptionTopic(topic, allowNonAscii = true) {
+	if (isValidWireTopic(topic, allowNonAscii)) return true;
+	if (typeof topic !== 'string' || topic.length === 0) return false;
+	const globals = /** @type {any} */ (globalThis);
+	const derivedPrefixes = globals[DERIVED_PREFIXES_KEY];
+	const ownedPrefixes = globals[OWNED_PREFIXES_KEY];
+	return hasValidRegisteredPrefix(topic, derivedPrefixes, derivedPrefixes, ownedPrefixes, allowNonAscii) ||
+		hasValidRegisteredPrefix(topic, ownedPrefixes, derivedPrefixes, ownedPrefixes, allowNonAscii);
+}
+
 /** Trusted server code may use well-formed Unicode topic names. @param {unknown} topic */
 export function assertSubscriptionTopic(topic) {
-	if (!isValidWireTopic(topic, true)) throw new TypeError('Invalid WebSocket subscription topic');
+	if (!isValidSubscriptionTopic(topic, true)) throw new TypeError('Invalid WebSocket subscription topic');
 }
 
 /** Logical memberships exposed to hooks and plugins retain ordinary Set behavior. */
@@ -13,27 +70,49 @@ export class LogicalSubscriptionSet extends Set {
 	}
 }
 
-// Capture each native prototype's method once. Application instrumentation may
-// replace the socket's public method without changing transport enrollment.
+// Capture each transport's raw subscribe method once (on the native prototype
+// or on an own-method socket such as the in-memory simulator). Application
+// instrumentation may replace the socket's public method without changing
+// transport enrollment.
 const transportSubscribe = new WeakMap();
+const guardedSockets = new WeakSet();
+
+/** @param {any} ws */
+function rawSubscribeFor(ws) {
+	const own = transportSubscribe.get(ws);
+	if (own !== undefined) return own;
+	const proto = Object.getPrototypeOf(ws);
+	return proto !== null ? transportSubscribe.get(proto) : undefined;
+}
 
 function guardedSubscribe(topic) {
 	assertSubscriptionTopic(topic);
-	return transportSubscribe.get(Object.getPrototypeOf(this)).call(this, topic);
+	return rawSubscribeFor(this).call(this, topic);
 }
 
 const SUBSCRIBE = Object.freeze({ value: guardedSubscribe, writable: true, configurable: true, enumerable: false });
 
-/** Install the logical topic rule on the native socket exposed to hooks. @param {any} ws */
+/** Install the logical topic rule on a socket exposed to hooks. @param {any} ws */
 export function guardSocketSubscribe(ws) {
+	if (!ws || (typeof ws !== 'object' && typeof ws !== 'function')) return;
+	if (guardedSockets.has(ws)) return;
+	if (Object.hasOwn(ws, 'subscribe')) {
+		const own = ws.subscribe;
+		if (own === guardedSubscribe || typeof own !== 'function') return;
+		if (!transportSubscribe.has(ws)) transportSubscribe.set(ws, own);
+		Object.defineProperty(ws, 'subscribe', SUBSCRIBE);
+		guardedSockets.add(ws);
+		return;
+	}
 	const proto = Object.getPrototypeOf(ws);
 	if (typeof proto?.subscribe !== 'function') return;
 	if (!transportSubscribe.has(proto)) transportSubscribe.set(proto, proto.subscribe);
 	Object.defineProperty(ws, 'subscribe', SUBSCRIBE);
+	guardedSockets.add(ws);
 }
 
 /** The transport alone subscribes to private cohort names. @param {any} ws @param {string} topic */
 export function subscribeToCohort(ws, topic) {
-	const subscribe = transportSubscribe.get(Object.getPrototypeOf(ws)) ?? ws.subscribe;
+	const subscribe = rawSubscribeFor(ws) ?? ws.subscribe;
 	return subscribe.call(ws, topic);
 }

@@ -18,7 +18,14 @@ import { hasUWS, connectRealClient } from './helpers/real-runtime.js';
 import { bootViteDev } from './helpers/vite-dev.js';
 
 const src = fileURLToPath(new URL('../src/', import.meta.url));
-const MODULE_GRAPH = ['subscriptions.js', 'runtime/utils/ws-symbols.js', 'runtime/utils/caps.js', 'runtime/utils/subscribe-policy.js'];
+const MODULE_GRAPH = [
+	'subscriptions.js',
+	'runtime/utils/ws-symbols.js',
+	'runtime/utils/caps.js',
+	'runtime/utils/subscribe-policy.js',
+	'runtime/utils/subscription-topics.js',
+	'runtime/utils/topic.js'
+];
 
 async function loadPluginCopy() {
 	const dir = mkdtempSync(path.join(tmpdir(), 'adapter-uws-plugin-copy-'));

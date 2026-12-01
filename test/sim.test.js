@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { runSim, runSimMany, replaySim, FIXED_EPOCH } from '../src/sim.js';
+import { subscribeToCohort } from '../src/runtime/utils/subscription-topics.js';
 
 describe('runSim - smoke (zero config)', () => {
 	it('delivers published events to subscribed clients with no invariant violations', async () => {
@@ -186,5 +187,40 @@ describe('runSim - the socket double closes as uWS does', () => {
 		expect(seen.serverCodes).toEqual([0, 1006]);
 		expect(refused).toBeInstanceOf(TypeError);
 		expect(seen.kept).toBeNull();
+	});
+});
+
+describe('runSim - server-named subscription topic guard', () => {
+	it('refuses invalid own-method ws.subscribe topics without joining internal cohorts', async () => {
+		let refusedInOpen = null;
+		let refusedDirect = null;
+		let joinedAfterBad = null;
+		let cohortJoined = null;
+		const r = await runSim({
+			seed: 'sim-sub-guard',
+			clients: 0,
+			handler: {
+				open(ws) {
+					try { ws.subscribe('room\u0000json'); } catch (err) { refusedInOpen = err; }
+				}
+			},
+			scenario: async (api) => {
+				const c = api.connect({});
+				await api.advance();
+				try { c.serverWs.subscribe('room\u0000json'); } catch (err) { refusedDirect = err; }
+				joinedAfterBad = c.serverWs.isSubscribed('room\u0000json') || c.serverWs._topics.has('room\u0000json');
+				// Internal transport enrollment still reaches the preserved own method.
+				subscribeToCohort(c.serverWs, 'room\u0000json');
+				cohortJoined = c.serverWs._topics.has('room\u0000json');
+				c.subscribe('room');
+				await api.advance();
+			}
+		});
+		expect(refusedInOpen).toBeInstanceOf(TypeError);
+		expect(refusedDirect).toBeInstanceOf(TypeError);
+		expect(joinedAfterBad).toBe(false);
+		expect(cohortJoined).toBe(true);
+		expect(r.invariantViolations).toEqual([]);
+		expect(r.finalState.topicCounts).toEqual({ room: 1 });
 	});
 });
