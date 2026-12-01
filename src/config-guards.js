@@ -252,12 +252,12 @@ export function assertAllowedOrigins(bag, key, surface = `websocket.${key}`) {
 export function assertCompression(bag, key, surface = `websocket.${key}`) {
 	const value = bag?.[key];
 	if (value === undefined || value === null || typeof value === 'boolean') return;
-	if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) return;
+	if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= 0x7fffffff) return;
 	throw new Error(
-		`${surface} must be a boolean or a uWS compression constant (a non-negative integer such as ` +
+		`${surface} must be a boolean or a uWS compression constant (a non-negative integer no greater than ${0x7fffffff}, such as ` +
 		`uWS.SHARED_COMPRESSOR or uWS.DEDICATED_COMPRESSOR_4KB) - got ${describeValue(value)} (${typeof value}). ` +
 		`Any other truthy value would silently enable SHARED_COMPRESSOR - including '0' or 'false' ` +
-		`from an environment variable, which would turn compression ON.`
+		`from an environment variable, which would turn compression ON - and values above 32 bits wrap in native uWS.`
 	);
 }
 
@@ -575,6 +575,18 @@ export function assertSharedOptionValues(bag, surfaceFor) {
 	assertProtectionPosture(bag, 'protection', surfaceFor('protection'));
 	assertAllowedOrigins(bag, 'allowedOrigins', surfaceFor('allowedOrigins'));
 	assertCompression(bag, 'compression', surfaceFor('compression'));
+	// uWS stores maxBackpressure in a fixed-width 32-bit integer and reads 0 as
+	// unlimited buffering, so 2**32 would silently wrap to unlimited and 2**32 + 1
+	// to a 1-byte cap.
+	assertProtectiveNumber(bag, 'maxBackpressure', surfaceFor('maxBackpressure'), {
+		allowZero: false,
+		ceiling: 0x7fffffff,
+		zeroMeans:
+			'uWS reads 0 as UNLIMITED buffering, the opposite of what it looks like: measured ' +
+			'against the real binary, a slow client buffered 99.75 MB at 0 against 1.00 MB at ' +
+			'the default. One slow reader would grow the worker without bound.'
+	});
+	assertIdleTimeout(bag?.idleTimeout, surfaceFor('idleTimeout'));
 	// The observability timers are read as `value > 0` at runtime, and every
 	// comparison against a non-number is false - so a misshaped interval does
 	// not fall back to its default, it silently disables the auditor or

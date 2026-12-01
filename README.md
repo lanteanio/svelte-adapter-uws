@@ -1387,12 +1387,12 @@ Send a message to all WebSocket clients subscribed to a topic.
 
 Topic and event names must be primitive strings: other values throw `TypeError` without coercion, including when an equivalent string is already cached. Quotes, backslashes, control characters and unpaired surrogates throw `Error` before an envelope is written. This prevents JSON injection, and frames that are not UTF-8, when names are built from dynamic values like user IDs (`platform.publish(\`user:\${id}\`, ...)`). See [text frames](docs/platform-contract.md#text-frames) for what the raw socket a hook receives does.
 
-In cluster mode, the message is automatically relayed to all other workers. Pass `{ relay: false }` to skip the relay when the message originates from an external pub/sub source (Redis, Postgres LISTEN/NOTIFY, etc.) that already delivers to every process:
+In cluster mode, the message is automatically relayed to all other workers. Pass `{ seq: false, relay: false }` for volatile events (or an externally allocated `{ seq, relay: false }` for ordered streams) to skip the relay when an external pub/sub source (Redis, Postgres LISTEN/NOTIFY, etc.) already delivers to every worker:
 
 ```js
 // Redis subscriber running on every worker - relay would cause duplicates
 sub.on("message", (channel, payload) => {
-  platform.publish(channel, "update", JSON.parse(payload), { relay: false });
+  platform.publish(channel, "update", JSON.parse(payload), { seq: false, relay: false });
 });
 ```
 
@@ -4136,7 +4136,7 @@ The test server starts on a random port (typically in ~2ms), uses the same subsc
 ```js
 server = await createTestServer({
   handler: myHandler,
-  // Mirror of the production wsOptions; pass either to test the same
+  // Mirrors websocket.upgradeAdmission; pass it to test the same
   // behaviour your production app gets.
   upgradeAdmission: {
     maxConcurrent: 100,
@@ -4144,10 +4144,10 @@ server = await createTestServer({
     perTickBudget: 16,
     maxDeferred: 256,
   },
-  // Other production-equivalents available:
-  // wsOptions: { maxBackpressure, idleTimeout, maxPayloadLength, ... },
-  // origin: '*' | 'same-origin' | string[],
-  // env: { ... }   // ENV_PREFIX-aware env shim for the SvelteKit `platform.env`
+  // Other top-level production-equivalents available:
+  // maxPayloadLength, idleTimeout, maxTopicSeqEntries,
+  // authorizeWireSubscribe, allowSystemTopicSubscribe, allowNonAsciiTopics,
+  // messageAdmission, egress, protection, metrics, reconnectDispersalMs
 });
 ```
 

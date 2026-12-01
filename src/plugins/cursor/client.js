@@ -17,14 +17,17 @@
  *   - `catalog`  [{key, user}]  - roster sent on snapshot to a fresh
  *                                  subscriber. Replaces local user map.
  *   - `join`     {key, user}    - new user announced on the topic.
+ *   - `roster`   [{key, user}]  - periodic membership confirmation (every 30 s).
+ *                                  Adds missing entries and renews confirmed
+ *                                  members; unconfirmed entries lapse after 90 s.
  *   - `update`   {key, data}    - single-mover position frame.
  *   - `bulk`     [{key, data}]  - multi-mover coalesced position frame.
  *   - `remove`   {key}          - user gone (catalog + positions cleared).
  *
- * User metadata lives on the catalog channel (catalog + join), positions
+ * User metadata lives on the catalog channel (catalog + join + roster), positions
  * live on the update/bulk channel. The merge happens here: the public
  * Readable yields `Map<key, {user, data}>`, skipping any position whose
- * user has not yet been seen via catalog/join.
+ * user has not yet been seen via catalog/join/roster.
  *
  * When `maxAge` is set, cursor entries that haven't received a position
  * update within that window are automatically removed. This makes

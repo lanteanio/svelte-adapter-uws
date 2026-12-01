@@ -87,7 +87,11 @@ before local delivery. The stock realtime client listens on `__realtime` over
 its established WebSocket. The sharded bus uses this topic. If a classic bus
 sets a custom `systemChannel`, the application must subscribe to that topic.
 The envelope's instance ID handles echo suppression. The protocol provides
-no per-message signature.
+no per-message signature. On the classic bus, `degraded` delivers the
+mitigation block, retry delay, and up to 2048 bytes of banner text, while
+`recovered` can end degradation early or request refetch and cache clearing;
+on the sharded bus with default settings, only refetch takes effect because
+`__`-prefixed topics are dropped on delivery.
 
 Give bus instances a private Redis channel and dedicated credentials. For
 classic Pub/Sub, configure `channel` (default `uws:pubsub`). For sharded
@@ -99,9 +103,9 @@ channels after checking the sender and allowlisting the destination and event.
 Reserve the system topic on any application endpoint that accepts a client's
 choice of publish topic.
 
-For example, on a private transport named `train06:bus`, provision the bus
-publisher with `resetchannels &train06:bus` and the input producer with
-`resetchannels &train06:input`. Grant each only its required commands. Check
+For example, on a private transport named `app:bus`, provision the bus
+publisher with `resetchannels &app:bus` and the input producer with
+`resetchannels &app:input`. Grant each only its required commands. Check
 the effective permissions, including selectors, with Redis 7's `ACL DRYRUN`.
 A publish by the bus identity to its transport should pass. A publish by the
 input identity should pass on its own channel and fail on the private one.

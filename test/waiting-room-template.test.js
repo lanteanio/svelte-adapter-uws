@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
-import adapter from '../src/index.js';
+import adapter, { serializeWsOptions } from '../src/index.js';
+import { serializeRuntimeLiteral } from '../src/build-config.js';
 import {
 	assertAccessibleWaitingDocument,
 	buildAccessibleCapacityRefusalPage,
@@ -880,5 +881,27 @@ describe('the holding page script', () => {
 		env.els.p.click();
 		expect(env.status).toContain('Live updates paused.');
 		expect(env.status).not.toContain('That slot was taken');
+	});
+});
+
+describe('build literal serialization of waitingRoom.template', () => {
+	it('escapes U+2028, U+2029, and comment closers for both block and line comment carriers', () => {
+		const template = accessibleDocument('Line\u2028break\u2029and /* css */ comment.');
+		const websocket = {
+			upgradeAdmission: {
+				maxConcurrent: 1,
+				waitingRoom: { template }
+			}
+		};
+		expect(() => adapter({ websocket })).not.toThrow();
+		const wsOpts = serializeWsOptions(websocket, false);
+		const literal = serializeRuntimeLiteral(wsOpts);
+		expect(literal).not.toMatch(/[\u2028\u2029]/);
+		expect(literal).toContain('\\u2028');
+		expect(literal).toContain('\\u2029');
+		const viaBlockComment = new Function(`/* global ${literal} */\nreturn ${literal};`)();
+		const viaLineComment = new Function(`// global ${literal}\nreturn ${literal};`)();
+		expect(viaBlockComment.upgradeAdmission.waitingRoom.template).toBe(template);
+		expect(viaLineComment.upgradeAdmission.waitingRoom.template).toBe(template);
 	});
 });

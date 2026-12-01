@@ -136,6 +136,124 @@ describe('bindIngress', () => {
 		}
 		expect(attached).toBe(1);
 	});
+	it('stores the JSON-reparsed target so bind() and route() see identical normalized values and isolated copies', () => {
+		const ud = {};
+		const ws = mockWs(ud);
+		const seenByBind = [];
+		const seenByRoute = [];
+		registerIngress('norm:1', {
+			decode: (p) => p,
+			bind(_ws, target) {
+				seenByBind.push(structuredClone(target));
+				if (target && typeof target === 'object') {
+					target.limit = 123;
+					if (target.nested) target.nested.tag = 'mutated-in-bind';
+				}
+				return true;
+			},
+			route(_ws, target) {
+				seenByRoute.push(target);
+			}
+		});
+		const overflowTarget = { limit: 1e999, nested: { tag: 'orig' } };
+		expect(bindIngress(ud, ws, 1, 'norm:1', overflowTarget)).toBe(true);
+		overflowTarget.nested.tag = 'mutated-by-caller';
+		dispatchIngressFrame(ws, ud, buildBinaryFrame(1, 1, 1, new Uint8Array([1])), null);
+		expect(seenByBind[0]).toEqual({ limit: null, nested: { tag: 'orig' } });
+		expect(seenByRoute[0]).toEqual({ limit: null, nested: { tag: 'orig' } });
+
+		expect(bindIngress(ud, ws, 2, 'norm:1', -0)).toBe(true);
+		dispatchIngressFrame(ws, ud, buildBinaryFrame(1, 2, 2, new Uint8Array([1])), null);
+		expect(Object.is(seenByBind[1], 0)).toBe(true);
+		expect(Object.is(seenByRoute[1], 0)).toBe(true);
+
+		expect(bindIngress(ud, ws, 3, 'norm:1', { offset: -0 })).toBe(true);
+		dispatchIngressFrame(ws, ud, buildBinaryFrame(1, 3, 3, new Uint8Array([1])), null);
+		expect(Object.is(seenByBind[2].offset, 0)).toBe(true);
+		expect(Object.is(seenByRoute[2].offset, 0)).toBe(true);
+	});
+	it('ignores native callable bind while keeping own, prototype, and inherited static bind policies', () => {
+		const ud = {};
+		const ws = mockWs(ud);
+		const routed = [];
+		function fnHandler() {}
+		fnHandler.decode = (p) => p;
+		fnHandler.route = (_ws, target) => routed.push(target);
+		registerIngress('fn:1', fnHandler);
+		expect(bindIngress(ud, ws, 1, 'fn:1', { room: 'a' })).toBe(true);
+		dispatchIngressFrame(ws, ud, buildBinaryFrame(1, 1, 1, new Uint8Array([1])), null);
+		expect(routed).toEqual([{ room: 'a' }]);
+
+		async function asyncFnHandler() {}
+		asyncFnHandler.decode = (p) => p;
+		asyncFnHandler.route = (_ws, target) => routed.push(target);
+		registerIngress('asyncfn:1', asyncFnHandler);
+		expect(bindIngress(ud, ws, 2, 'asyncfn:1', { room: 'b' })).toBe(true);
+		dispatchIngressFrame(ws, ud, buildBinaryFrame(1, 2, 2, new Uint8Array([1])), null);
+		expect(routed[1]).toEqual({ room: 'b' });
+
+		class PolicyHandler {
+			decode(p) { return p; }
+			route(_ws, target) { routed.push(target); }
+			bind(_ws, target) { return target?.room === 'allowed'; }
+		}
+		registerIngress('cls:1', new PolicyHandler());
+		expect(bindIngress(ud, ws, 3, 'cls:1', { room: 'denied' })).toBeNull();
+		expect(bindIngress(ud, ws, 3, 'cls:1', { room: 'allowed' })).toBe(true);
+
+		class BaseStaticHandler {
+			static decode(p) { return p; }
+			static route(_ws, target) { routed.push(target); }
+			static bind(_ws, target) { return target?.ok === true; }
+		}
+		class SubStaticHandler extends BaseStaticHandler {}
+		registerIngress('static-base:1', BaseStaticHandler);
+		expect(bindIngress(ud, ws, 4, 'static-base:1', { ok: false })).toBeNull();
+		expect(bindIngress(ud, ws, 4, 'static-base:1', { ok: true })).toBe(true);
+
+		registerIngress('static-sub:1', SubStaticHandler);
+		expect(bindIngress(ud, ws, 5, 'static-sub:1', { ok: false })).toBeNull();
+		expect(bindIngress(ud, ws, 5, 'static-sub:1', { ok: true })).toBe(true);
+	});
+	it('passes undefined consistently to bind() and route() for omitted, targetless, and JSON-undefined targets', () => {
+		const ud = {};
+		const ws = mockWs(ud);
+		const seenByBind = [];
+		const seenByRoute = [];
+		registerIngress('undef:1', {
+			decode: (p) => p,
+			bind(_ws, target) { seenByBind.push(target); return true; },
+			route(_ws, target) { seenByRoute.push(target); }
+		});
+		expect(bindIngress(ud, ws, 1, 'undef:1', undefined)).toBe(true);
+		dispatchIngressFrame(ws, ud, buildBinaryFrame(1, 1, 1, new Uint8Array([1])), null);
+		expect(seenByBind[0]).toBeUndefined();
+		expect(seenByRoute[0]).toBeUndefined();
+
+		expect(bindIngress(ud, ws, 2, 'undef:1', Symbol('x'))).toBe(true);
+		dispatchIngressFrame(ws, ud, buildBinaryFrame(1, 2, 2, new Uint8Array([1])), null);
+		expect(seenByBind[1]).toBeUndefined();
+		expect(seenByRoute[1]).toBeUndefined();
+
+		expect(bindIngress(ud, ws, 3, 'undef:1', () => {})).toBe(true);
+		dispatchIngressFrame(ws, ud, buildBinaryFrame(1, 3, 3, new Uint8Array([1])), null);
+		expect(seenByBind[2]).toBeUndefined();
+		expect(seenByRoute[2]).toBeUndefined();
+
+		let gameBindTarget = 'unset';
+		let allowGame = false;
+		registerIngress(GAME_INGRESS_KIND, {
+			decode: (p) => p,
+			bind(_ws, target) { gameBindTarget = target; return allowGame; },
+			route(_ws, target) { seenByRoute.push(target); }
+		});
+		expect(bindIngress(ud, ws, 4, GAME_INGRESS_KIND, { blob: 'x'.repeat(6000) })).toBeNull();
+		expect(gameBindTarget).toBeUndefined();
+		allowGame = true;
+		expect(bindIngress(ud, ws, 4, GAME_INGRESS_KIND, { blob: 'x'.repeat(6000) })).toBe(true);
+		expect(gameBindTarget).toBeUndefined();
+		expect(ud[WS_INGRESS_BINDINGS].get(4).target).toBeUndefined();
+	});
 	it('stores a binding for a known kind and returns true', () => {
 		registerIngress('k:1', { decode: (p) => p, route: () => {} });
 		const ud = {};

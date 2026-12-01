@@ -42,7 +42,6 @@ import { normalizeEgressOptions, createEgressAccount, excludedRecipient, binaryF
 import { privateValueMetadata } from './runtime/utils/observability-privacy.js';
 import {
 	assertWireSubscribeAuthorization,
-	assertIdleTimeout,
 	assertProtectiveNumber,
 	assertSharedOptionValues,
 	DEFAULT_MAX_PAYLOAD_LENGTH
@@ -282,9 +281,8 @@ export async function createTestServer(options = {}) {
 			'the receiver reads a zero maximum payload as a refusal of all traffic, not as a ' +
 			'disabled limit. Raise the limit instead.'
 	});
-	// Validate the configured seconds before registering the native route.
+	// Validated via assertSharedOptionValues above before native route registration.
 	const idleTimeout = options.idleTimeout ?? 120;
-	assertIdleTimeout(idleTimeout, 'the createTestServer option idleTimeout');
 	// Mirrors websocket.maxTopicSeqEntries: the ceiling on this harness's
 	// per-topic seq registry, defaulting to the same cardinality warn
 	// threshold as production. Zero stays legal - it genuinely disables the

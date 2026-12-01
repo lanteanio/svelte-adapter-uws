@@ -12,7 +12,9 @@ export function parse_as_bytes(value) {
 	const suffix = normalized[normalized.length - 1]?.toUpperCase();
 	const multiplier =
 		{ K: 1024, M: 1024 * 1024, G: 1024 * 1024 * 1024 }[suffix] ?? 1;
-	const result = Number(multiplier !== 1 ? normalized.slice(0, -1) : normalized) * multiplier;
+	const digits = (multiplier !== 1 ? normalized.slice(0, -1) : normalized).trim();
+	if (digits.length === 0) return NaN;
+	const result = Number(digits) * multiplier;
 	// NaN already throws via downstream callers; reject negative and
 	// non-finite values too so a stray '-100' or 'Infinity' in env can
 	// never silently disable a size cap or wrap to a giant positive

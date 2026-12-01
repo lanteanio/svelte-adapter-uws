@@ -108,7 +108,7 @@ describe('cursor decode sweepExpired', () => {
 		expect(changed).toBe(true);
 		expect([...state.positionMap]).toEqual([['b', { x: 2, y: 2 }]]);
 		expect([...state.timestamps]).toEqual([['b', 5000]]);
-		// a is still connected: only catalog, join and remove change the roster.
+		// a is still connected: maxAge never drops the roster (only catalog, join, periodic roster confirmation, remove, and 90 s lapse change it).
 		expect([...state.userMap]).toEqual([['a', 1], ['b', 2]]);
 		expect([...mergeOutput(state).keys()]).toEqual(['b']);
 	});

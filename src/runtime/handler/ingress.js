@@ -112,6 +112,21 @@ export function _resetIngressRegistry() {
 	registry().clear();
 }
 
+const NATIVE_FUNCTION_BIND = (() => {}).bind;
+
+/**
+ * Resolve an ingress handler's optional `bind` policy without mistaking the
+ * native bind method on callable handlers for a user policy, while preserving
+ * own methods, prototype/class methods, and inherited static `bind()` methods.
+ *
+ * @param {any} handler
+ * @returns {any}
+ */
+function ingressBindPolicy(handler) {
+	const decide = handler.bind;
+	return decide === NATIVE_FUNCTION_BIND ? undefined : decide;
+}
+
 /**
  * Bind a client-allocated ingress id to a destination for one connection, in
  * response to an `{type:'ingress-bind'}` control frame. Resolves the kind to a
@@ -144,11 +159,8 @@ export function bindIngress(ud, ws, id, kind, target) {
 	if (!handler) return false;
 	let map = ud[WS_INGRESS_BINDINGS];
 	if (map && !map.has(id) && map.size >= MAX_INGRESS_BINDINGS_PER_CONNECTION) return false;
-	let retained = target;
 	let serialized;
-	if (TARGETLESS_INGRESS_KINDS.has(kind)) {
-		retained = undefined;
-	} else if (target !== undefined) {
+	if (!TARGETLESS_INGRESS_KINDS.has(kind) && target !== undefined) {
 		// `target` arrives JSON-parsed, so re-serializing measures exactly what
 		// the binding would retain. Measured in BYTES (not String.length,
 		// which counts UTF-16 code units and would let a multi-byte target
@@ -163,11 +175,12 @@ export function bindIngress(ud, ws, id, kind, target) {
 	}
 	let allowed = false;
 	try {
-		const decide = handler.bind;
+		const decide = ingressBindPolicy(handler);
 		if (decide === undefined) allowed = true;
 		else {
-			// Give the policy a detached view. The bounded destination that the
-			// route will use remains independent of mutations by the callback.
+			// Give the policy its own reparsed copy so mutations inside the
+			// callback cannot alter the stored target and both bind() and
+			// route() observe identical JSON-normalized values.
 			const view = serialized === undefined ? undefined : JSON.parse(serialized);
 			const verdict = decide.call(handler, ws, view, ud[WS_PLATFORM]);
 			allowed = verdict === true;
@@ -186,6 +199,7 @@ export function bindIngress(ud, ws, id, kind, target) {
 	if (handler.state && typeof handler.state.onAttach === 'function') {
 		try { state = handler.state.onAttach(ws); } catch { state = null; }
 	}
+	const retained = serialized === undefined ? undefined : JSON.parse(serialized);
 	const route = handler.route;
 	const admittedRoute = route === /** @type {any} */ (registry())[coreGameRoute];
 	map.set(id, { kind, target: retained, decode: handler.decode, route, state, admittedRoute });

@@ -948,7 +948,7 @@ export const cursors = createCursor({
     color: userData.color,
   }),
   // maxConnections: 1_000_000 (default) - hard cap on tracked connections
-  // maxTopics:      1_000_000 (default) - hard cap on active topic registry
+  // maxTopics:      1_000_000 (default) - hard cap on active topics and per-subscriber viewports
   // maxMovers:      64 (default) - most cursors one topic delivers per tick
 });
 ```
@@ -959,7 +959,7 @@ omitted. Add an explicit selector for the public display fields your cursor UI
 needs. As with presence, an explicit selector is the application's policy
 override and its result is not redacted.
 
-Both `throttle` and `topicThrottle` default to 16 ms (~60 Hz). For a 120 Hz demo, halve them to 8. To disable per-topic coalescing entirely (every broadcast goes straight out), pass `topicThrottle: 0`. The two cap options bound internal Maps that grow with client behaviour. Eviction at cap drops the oldest insertion-order entry; for `maxTopics` the dropped topic's pending timers (per-cursor and topic-coalesce) are cleared first.
+Both `throttle` and `topicThrottle` default to 16 ms (~60 Hz). For a 120 Hz demo, halve them to 8. To disable per-topic coalescing entirely (every broadcast goes straight out), pass `topicThrottle: 0`. The two cap options bound internal Maps that grow with client behaviour; each subscriber also retains at most `maxTopics` viewport rectangles, replacing the oldest on a new report at capacity. Eviction at cap drops the oldest insertion-order entry; for `maxTopics` the dropped topic's pending timers (per-cursor and topic-coalesce) are cleared first.
 
 `topicThrottle` is the bandwidth lever for crowded rooms: rather than fan out one frame per cursor per tick, the server emits one `bulk` array per topic per window carrying every cursor that moved in that window. Bandwidth per peer scales with active-mover count, not with mover-count times per-mover rate.
 
@@ -1326,11 +1326,13 @@ cursor("board:42", {
 | Method                                      | Description                                                                                                                                                                                  |
 | ------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `cursors.update(ws, topic, data, platform)` | Broadcast position (per-cursor + per-topic throttled). The first call per (ws, topic) sends the mover its own roster key (single-target `you`), then broadcasts `join`.                      |
-| `cursors.remove(ws, platform)`              | Remove from all topics, broadcast `remove` per topic                                                                                                                                         |
-| `cursors.snapshot(ws, topic, platform)`     | Send current positions to one connection as `time` + `you` + `catalog` + `bulk` (initial sync; `time` seeds the smoothing clock, `you` is the requester's own roster key)                    |
+| `cursors.remove(ws, platform?)`             | Remove from all topics, broadcast `remove` per topic                                                                                                                                         |
+| `cursors.snapshot(ws, topic, platform)`     | Authorize and send current positions to one connection as `time` + `you` + `catalog` + `bulk` (`Promise<void>`; `time` seeds the smoothing clock, `you` is the requester's own roster key)   |
+| `cursors.attach(ws, topic, platform)`       | Authorize `topic`, subscribe the connection to `__cursor:{topic}`, and send the initial snapshot (`Promise<void>`)                                                                           |
+| `cursors.detach(ws, topic, platform?)`      | Unsubscribe from `__cursor:{topic}`, end frame membership, cancel any pending `attach`/`snapshot`, and release that topic's viewport rect                                                    |
 | `cursors.list(topic)`                       | Current positions (for SSR)                                                                                                                                                                  |
 | `cursors.viewport(ws, topic, rect)`         | Record a subscriber's viewport rect (called for you by `hooks.message` on a `cursor-viewport` frame)                                                                                         |
-| `cursors.viewportFor(ws, topic)`            | The subscriber's last reported rect, or `null` if it never reported one                                                                                                                      |
+| `cursors.viewportFor(ws, topic)`            | The subscriber's last reported rect, or `null` when never reported or after rectangle release (unsubscribe of tap or base topic, `detach()`, eviction, `remove()`, `clear()`, or close)      |
 | `cursors.stats()`                           | Scheduler + fan-out health: `flushes`, `driftMeanMs`/`driftMaxMs`, `dirtyTopicsCurrent`, `activeTopicsTotal`, `viewportsReported`, `perSubscriberFlushes`, `bpSkips`, `culledEntriesDropped` |
 | `cursors.clear()`                           | Reset all state and timers                                                                                                                                                                   |
 

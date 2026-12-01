@@ -588,8 +588,9 @@ export function createCursor(options = {}) {
 	 * `cursor-viewport` frame. Outer key is the subscriber's `wsState` key;
 	 * inner key is the topic. Read by per-subscriber viewport culling, which
 	 * never culls a subscriber that has not reported a rect (a non-reporter is
-	 * treated as whole-board). Torn down with the subscriber in `remove()` /
-	 * `clear()`, exactly like the other per-subscriber state.
+	 * treated as whole-board). Released per topic on tap or base unsubscribe,
+	 * `detach()`, or per-subscriber `maxTopics` eviction, and cleared in full
+	 * on `remove()`, connection eviction, socket close, or `clear()`.
 	 * @type {Map<string, Map<string, { x: number, y: number, w: number, h: number, zoom: number }>>}
 	 */
 	const subViewport = new Map();
@@ -601,7 +602,9 @@ export function createCursor(options = {}) {
 	 * same bytes - so enabling culling globally costs nothing on topics whose
 	 * clients have not (or never) reported. Maintained alongside `subViewport`:
 	 * incremented when a `(subscriber, topic)` rect is first recorded, decremented
-	 * when the subscriber is removed or evicted, cleared in `clear()`.
+	 * when that rectangle is released (tap or base unsubscribe, `detach()`,
+	 * per-subscriber `maxTopics` or connection eviction, `remove()`, or socket
+	 * close), and cleared in `clear()`.
 	 * @type {Map<string, number>}
 	 */
 	const topicReporters = new Map();
@@ -1277,7 +1280,7 @@ export function createCursor(options = {}) {
 			if (typeof ws.getBufferedAmount !== 'function') return false;
 			try { ws.getBufferedAmount(); return false; } catch { return true; }
 		};
-		// A refused tracked subscribe is a closed socket or the cap.
+		// A refused tracked subscribe is a closed socket, a refused topic name, or the cap.
 		if (refusedInstall) return closed() ? 'WS_CLOSED' : 'RATE_LIMITED';
 		if (!allowed && typeof reason === 'string') return reason;
 		return closed() ? 'WS_CLOSED' : 'FORBIDDEN';
@@ -1673,9 +1676,11 @@ export function createCursor(options = {}) {
 
 		/**
 		 * The last viewport rect this subscriber reported for a topic, or `null`
-		 * if it never reported one. The `null` return is the per-subscriber
-		 * opt-in that makes culling safe by construction. Read by viewport
-		 * culling; does not create `wsState`.
+		 * when never reported or after rectangle release (unsubscribe of the tap
+		 * or base topic, `detach()`, per-subscriber `maxTopics` or connection
+		 * eviction, `remove()`, `clear()`, or socket close). The `null` return is
+		 * the per-subscriber opt-in that makes culling safe by construction. Read
+		 * by viewport culling; does not create `wsState`.
 		 * @param {any} ws
 		 * @param {string} topic
 		 * @returns {{ x: number, y: number, w: number, h: number, zoom: number } | null}

@@ -248,7 +248,7 @@ describe('the origin policy refuses a shape the runtime check cannot match', () 
 describe('compression refuses a value the runtime would coerce to ON', () => {
 	const REFUSAL = /must be a boolean or a uWS compression constant/;
 
-	for (const bad of ['0', 'false', 'shared', 1.5, -1, NaN]) {
+	for (const bad of ['0', 'false', 'shared', 1.5, -1, NaN, 2 ** 31, 2 ** 32, 2 ** 32 + 1]) {
 		it(`refuses compression = ${JSON.stringify(bad) ?? String(bad)}`, () => {
 			expect(() => serializeWsOptions({ compression: bad }, false)).toThrow(REFUSAL);
 		});
@@ -260,6 +260,8 @@ describe('compression refuses a value the runtime would coerce to ON', () => {
 		// uWS constants are non-negative integer bit sets; 0 is DISABLED.
 		expect(serializeWsOptions({ compression: 0 }, false).compression).toBe(0);
 		expect(serializeWsOptions({ compression: 2 }, false).compression).toBe(2);
+		expect(serializeWsOptions({ compression: 0xfff }, false).compression).toBe(0xfff);
+		expect(serializeWsOptions({ compression: 0x7fffffff }, false).compression).toBe(0x7fffffff);
 		expect(serializeWsOptions({}, false).compression).toBe(false);
 	});
 
@@ -268,19 +270,23 @@ describe('compression refuses a value the runtime would coerce to ON', () => {
 		// key, but the value must not ride through `vite dev` and fail the
 		// first production build.
 		expect(() => uws({ compression: '0' })).toThrow(REFUSAL);
+		expect(() => uws({ compression: 2 ** 32 })).toThrow(REFUSAL);
+		expect(() => uws({ compression: 2 ** 32 + 1 })).toThrow(REFUSAL);
 	});
 
 	it('createTestServer refuses the same inverted value through the shared guard', async () => {
-		let server;
-		let thrown = null;
-		try {
-			server = await createTestServer(/** @type {any} */ ({ compression: '0' }));
-		} catch (error) {
-			thrown = error;
-		} finally {
-			await server?.close();
+		for (const bad of ['0', 2 ** 32, 2 ** 32 + 1]) {
+			let server;
+			let thrown = null;
+			try {
+				server = await createTestServer(/** @type {any} */ ({ compression: bad }));
+			} catch (error) {
+				thrown = error;
+			} finally {
+				await server?.close();
+			}
+			expect(String(thrown)).toMatch(REFUSAL);
 		}
-		expect(String(thrown)).toMatch(REFUSAL);
 	});
 });
 
@@ -428,24 +434,22 @@ describe('an option that sizes a rate limit refuses a misshaped value', () => {
 			it(`${key} accepts a positive number`, () => {
 				expect(() => serializeWsOptions({ [key]: 4096 }, false)).not.toThrow();
 			});
-			if (key === 'maxPayloadLength') {
-				// The receiver stores this bound in a fixed-width integer, so a
-				// larger or fractional value is truncated there while the
-				// configured figure is what gets reported - a ~4-million-fold
-				// lie in the measured 2**32 case, the report-versus-enforce
-				// split in the opposite direction.
-				it(`${key} refuses a value above the 32-bit ceiling`, () => {
-					expect(() => serializeWsOptions({ [key]: 2 ** 32 + 1024 }, false))
+			// Both bounds are stored by native uWS in a fixed-width 32-bit
+			// integer, so 2**32 wraps to 0 (unlimited backpressure or refusing
+			// all frames) and 2**32 + 1 wraps to 1 byte.
+			it(`${key} refuses values above the 32-bit ceiling`, () => {
+				for (const bad of [2 ** 31, 2 ** 32, 2 ** 32 + 1, 2 ** 32 + 1024]) {
+					expect(() => serializeWsOptions({ [key]: bad }, false))
 						.toThrow(/integer no greater than 2147483647/);
-				});
-				it(`${key} refuses a fractional value`, () => {
-					expect(() => serializeWsOptions({ [key]: 1024.5 }, false))
-						.toThrow(/integer no greater than 2147483647/);
-				});
-				it(`${key} accepts the exact ceiling`, () => {
-					expect(() => serializeWsOptions({ [key]: 0x7fffffff }, false)).not.toThrow();
-				});
-			}
+				}
+			});
+			it(`${key} refuses a fractional value`, () => {
+				expect(() => serializeWsOptions({ [key]: 1024.5 }, false))
+					.toThrow(/integer no greater than 2147483647/);
+			});
+			it(`${key} accepts the exact ceiling`, () => {
+				expect(() => serializeWsOptions({ [key]: 0x7fffffff }, false)).not.toThrow();
+			});
 		} else if (key.endsWith('Window')) {
 			it(`${key} refuses 0, which breaks the limiter rather than disabling it`, () => {
 				// A zero window makes every request look like a fresh window, so
@@ -476,9 +480,10 @@ describe('native WebSocket idle timeout', () => {
 		expect(serializeWsOptions({ idleTimeout }, false).idleTimeout).toBe(120);
 	});
 
-	it.each([1, 7, 8.5, 960.5, 961])('refuses %s before the native route is registered', async (idleTimeout) => {
+	it.each([1, 7, 8.5, 960.5, 961, 2 ** 32, 2 ** 32 + 1])('refuses %s before the native route is registered', async (idleTimeout) => {
 		const range = /idleTimeout.*0.*8 through 960/;
 		expect(() => serializeWsOptions({ idleTimeout }, false)).toThrow(range);
+		expect(() => uws(/** @type {any} */ ({ idleTimeout }))).toThrow(range);
 		// The later invalid registry option also prevents native registration
 		// if the harness ever loses its idle-timeout guard.
 		await expect(createTestServer({ idleTimeout, maxTopicSeqEntries: -1 })).rejects.toThrow(range);
@@ -673,17 +678,23 @@ describe('the payload ceiling is one guard, not three copies of it', () => {
 	// shared guard can still refuse, but not in these words.
 	const SHARED_REFUSAL = /must be an integer no greater than 2147483647, because the receiver stores this bound in a fixed-width integer/;
 
-	for (const value of [2 ** 32 + 1024, 1024.5]) {
-		it(`production refuses ${value} through the shared guard`, () => {
+	for (const value of [2 ** 32, 2 ** 32 + 1, 2 ** 32 + 1024, 1024.5]) {
+		it(`production refuses maxPayloadLength = ${value} through the shared guard`, () => {
 			expect(() => serializeWsOptions({ maxPayloadLength: value }, false)).toThrow(SHARED_REFUSAL);
 		});
 
-		it(`the dev plugin refuses ${value} through the shared guard`, () => {
+		it(`the dev plugin refuses maxPayloadLength = ${value} through the shared guard`, () => {
 			expect(() => uws({ maxPayloadLength: value })).toThrow(SHARED_REFUSAL);
 		});
 
-		it(`createTestServer refuses ${value} through the shared guard`, async () => {
+		it(`createTestServer refuses maxPayloadLength = ${value} through the shared guard`, async () => {
 			await expect(createTestServer({ maxPayloadLength: value })).rejects.toThrow(SHARED_REFUSAL);
+		});
+
+		it(`every surface refuses maxBackpressure = ${value} through the shared guard`, async () => {
+			expect(() => serializeWsOptions({ maxBackpressure: value }, false)).toThrow(SHARED_REFUSAL);
+			expect(() => uws(/** @type {any} */ ({ maxBackpressure: value }))).toThrow(SHARED_REFUSAL);
+			await expect(createTestServer(/** @type {any} */ ({ maxBackpressure: value }))).rejects.toThrow(SHARED_REFUSAL);
 		});
 	}
 
@@ -692,7 +703,12 @@ describe('the payload ceiling is one guard, not three copies of it', () => {
 	it('every surface admits the exact ceiling', async () => {
 		expect(() => serializeWsOptions({ maxPayloadLength: 0x7fffffff }, false)).not.toThrow();
 		expect(() => uws({ maxPayloadLength: 0x7fffffff })).not.toThrow();
-		const server = await createTestServer({ maxPayloadLength: 0x7fffffff });
+		expect(() => serializeWsOptions({ maxBackpressure: 0x7fffffff }, false)).not.toThrow();
+		expect(() => uws(/** @type {any} */ ({ maxBackpressure: 0x7fffffff }))).not.toThrow();
+		const server = await createTestServer(/** @type {any} */ ({
+			maxPayloadLength: 0x7fffffff,
+			maxBackpressure: 0x7fffffff
+		}));
 		try {
 			expect(server.platform.maxPayloadLength).toBe(0x7fffffff);
 		} finally {

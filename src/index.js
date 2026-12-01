@@ -10,7 +10,6 @@ import { listExcludedDotPaths } from './static-scan.js';
 import { normalizeBodyLimits } from './runtime/utils/body-limits.js';
 import {
 	assertWireSubscribeAuthorization,
-	assertIdleTimeout,
 	assertProtectiveNumber,
 	assertSharedOptionValues,
 	describeUnknownOptionKeys,
@@ -440,15 +439,11 @@ export function serializeWsOptions(websocket, adminPath) {
 			'uWS closes the connection on any message when the maximum payload is 0, so it does ' +
 			'not disable the limit - it refuses all traffic. Raise the limit instead.'
 	});
-	assertProtectiveNumber(websocket, 'maxBackpressure', 'websocket.maxBackpressure', {
-		allowZero: false,
-		zeroMeans:
-			'uWS reads 0 as UNLIMITED buffering, the opposite of what it looks like: measured ' +
-			'against the real binary, a slow client buffered 99.75 MB at 0 against 1.00 MB at ' +
-			'the default. One slow reader would grow the worker without bound.'
-	});
+	// maxBackpressure (allowZero: false, ceiling: 0x7fffffff), idleTimeout
+	// (0 or whole seconds 8..960), and compression (ceiling: 0x7fffffff) are
+	// validated via assertSharedOptionValues below so every surface shares the
+	// same native uWS bounds.
 	const idleTimeout = websocket?.idleTimeout ?? 120;
-	assertIdleTimeout(idleTimeout, 'websocket.idleTimeout');
 	assertProtectiveNumber(websocket, 'upgradeTimeout');
 	// 0 genuinely disables here (an unbounded registry is the pre-existing
 	// behavior an operator may deliberately keep), so 0 stays legal.

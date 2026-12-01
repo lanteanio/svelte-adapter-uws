@@ -38,7 +38,10 @@ export function renderStaticEnv(env, publicPrefix, isPublic, warn) {
 
 /** The builder replaces globals in comments as well as in executable code. */
 export function serializeRuntimeLiteral(value) {
-	return JSON.stringify(value).replaceAll('*/', '*\\/');
+	return JSON.stringify(value)
+		.replaceAll('*/', '*\\/')
+		.replace(/\u2028/g, '\\u2028')
+		.replace(/\u2029/g, '\\u2029');
 }
 
 /**

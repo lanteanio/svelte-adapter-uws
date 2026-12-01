@@ -321,7 +321,7 @@ export interface CursorTracker<UserInfo = unknown> {
 	 *
 	 * Call this from your `close` hook.
 	 */
-	remove(ws: WebSocket<any>, platform: Platform): void;
+	remove(ws: WebSocket<any>, platform?: Platform): void;
 
 	/**
 	 * Get current cursor positions for a topic.
@@ -348,11 +348,11 @@ export interface CursorTracker<UserInfo = unknown> {
 	 * @example
 	 * ```js
 	 * if (msg.type === 'cursor-snapshot') {
-	 *   cursors.snapshot(ws, msg.topic, platform);
+	 *   await cursors.snapshot(ws, msg.topic, platform);
 	 * }
 	 * ```
 	 */
-	snapshot(ws: WebSocket<any>, topic: string, platform: Platform): void;
+	snapshot(ws: WebSocket<any>, topic: string, platform: Platform): Promise<void>;
 
 	/**
 	 * Server-side join: authorize `topic`, subscribe the connection to its
@@ -411,8 +411,11 @@ export interface CursorTracker<UserInfo = unknown> {
 
 	/**
 	 * The last viewport rect this subscriber reported for a topic, or `null`
-	 * if it never reported one. The `null` return is the per-subscriber opt-in
-	 * that makes culling safe by construction. Read by viewport culling.
+	 * when never reported or after rectangle release (unsubscribe of the tap
+	 * or base topic, `detach()`, per-subscriber `maxTopics` or connection
+	 * eviction, `remove()`, `clear()`, or socket close). The `null` return is
+	 * the per-subscriber opt-in that makes culling safe by construction. Read
+	 * by viewport culling.
 	 */
 	viewportFor(
 		ws: WebSocket<any>,

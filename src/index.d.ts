@@ -3782,13 +3782,20 @@ export interface Platform {
 	 * drop incoming ones that carry this process's id, which the relay already
 	 * delivered.
 	 *
+	 * In a multi-worker runtime, only `{ seq: false }` (or `null`) publishes can
+	 * use the built-in cluster relay with `platform.processId` filtering, so pass
+	 * `{ seq: false, relay: false }` when delivering remote bus messages locally.
+	 * Ordered streams with an externally allocated numeric `seq` must instead fan
+	 * out through the external source and publish with `{ seq, relay: false }` on
+	 * every worker, without the built-in relay.
+	 *
 	 * @example
 	 * ```js
 	 * bus.publish(channel, JSON.stringify({ origin: platform.processId, topic, event, data }));
 	 * bus.on('message', (raw) => {
 	 *   const msg = JSON.parse(raw);
 	 *   if (msg.origin === platform.processId) return; // already relayed here
-	 *   platform.publish(msg.topic, msg.event, msg.data, { relay: false });
+	 *   platform.publish(msg.topic, msg.event, msg.data, { seq: false, relay: false });
 	 * });
 	 * ```
 	 */

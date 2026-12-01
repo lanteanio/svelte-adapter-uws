@@ -1302,7 +1302,12 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// Re-pinned for error-registry.js: adds ADAPTER-ERR-PRESSURE-SAMPLE
 	// (handler/pressure-metrics.js is outside this graph). Registry entry
 	// structure only; no frame byte is read, allocated, or copied.
-	ingress: '0e333c6e4f75234ade4484e67c4dc5b607ec62ce39926f6e4bec42160d2a6489',
+	// Re-pinned for handler/ingress.js and utils/parse.js: bindIngress stores
+	// the JSON-reparsed target approved by bind() and ignores native callable
+	// .bind, and parse_as_bytes rejects empty/bare-suffix inputs. Control-path
+	// JSON copy and cold-start string parsing only; no frame byte is read or
+	// copied.
+	ingress: '7d216c17d00ced3f853656d8d1e37e71a21ae41e63e33b815d0746d95eac7f17',
 	// Re-pinned for the publishWireBatch stamping-loop change: the
 	// drift is three scalar locals (a running highest seq and message/byte
 	// accumulators) plus the move of `maxSeenSeq.set`, `stats.m/b` and
@@ -2539,7 +2544,12 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// ADAPTER-ERR-PRESSURE-SAMPLE and guards process.memoryUsage() / tick
 	// failures with v8.getHeapStatistics() scalar fallback and rate-limited
 	// diagnostics. No frame byte is read, allocated, or copied.
-	platform: 'efc5cc1c89bebdf9620bcd9c4d8c1858713ff6c7ee8a569dc3d2d07bc34c7b5d',
+	// Re-pinned for handler/ingress.js and utils/parse.js: bindIngress stores
+	// the JSON-reparsed target approved by bind() and ignores native callable
+	// .bind, and parse_as_bytes rejects empty/bare-suffix inputs. Control-path
+	// JSON copy and cold-start string parsing only; no frame byte is read or
+	// copied.
+	platform: '91458ff7ebeb1ff19f24c09d3f0ccb2dbba934a1ce3105669e150e1b4877e8ee',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,
@@ -3049,7 +3059,10 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// Re-pinned for error-registry.js: adds ADAPTER-ERR-PRESSURE-SAMPLE
 	// (handler/pressure-metrics.js is outside this graph). Registry entry
 	// structure only; no frame byte is read, allocated, or copied.
-	'wire-fanout': '2d3df8e83e064852a60fa439c555a05121f0c408ce904fbdc3b94b008c145bf4',
+	// Re-pinned for utils/parse.js (handler/ingress.js is outside this graph):
+	// parse_as_bytes rejects empty and bare-suffix byte strings. Cold-start
+	// string parsing only; no frame byte is read or copied.
+	'wire-fanout': 'ad31172219d200f418160be048803890bfaea3a4845e0f1c5a74d8b53bf9c2f3',
 	// Re-pinned for the replenish backlog report, whose drift is this graph's
 	// own root module: requestNFrame's optional `queued` serialization arm (a
 	// client-to-server control-frame builder, called on no server frame path)

@@ -68,11 +68,11 @@
  * are legible):
  *
  *   - The key is a UTF-8 string (full at v1 / on first use at v2), NOT 16 raw
- *     UUID bytes. Cursor keys are server-assigned connection ids - `"42"`
- *     in-process, `"<instanceId>:42"` in the Redis-backed variant - never
- *     UUIDs, and the same client decoder serves both backends. A string is
- *     correct for any key shape; the short id then collapses it to 1-2 bytes
- *     for every frame after the first.
+ *     UUID bytes. Cursor keys are server-assigned connection ids - 16-character
+ *     base64url strings (96 random bits) in-memory, `"<instanceId>:<id>"` in
+ *     the Redis-backed variant - never UUIDs, and the same client decoder
+ *     serves both backends. A string is correct for any key shape; the short id
+ *     then collapses it to 1-2 bytes for every frame after the first.
  *   - Positions are big-endian float32, NOT i16. Real cursor positions are
  *     fractional doubles (e.g. `clientX - getBoundingClientRect().left`), so an
  *     integer-only schema would fall back to JSON for essentially every frame.

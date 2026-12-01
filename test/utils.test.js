@@ -44,10 +44,14 @@ import { envelopePrefix, ENVELOPE_CACHE_MAX } from '../src/runtime/handler/envel
 // - parse_as_bytes ---------------------------------------------------------
 
 describe('parse_as_bytes', () => {
-	it('parses plain numbers', () => {
+	it('parses plain numbers and valid numeric literals', () => {
 		expect(parse_as_bytes('512')).toBe(512);
 		expect(parse_as_bytes('0')).toBe(0);
+		expect(parse_as_bytes('0B')).toBe(0);
+		expect(parse_as_bytes('0KB')).toBe(0);
 		expect(parse_as_bytes('1')).toBe(1);
+		expect(parse_as_bytes('0x200')).toBe(512);
+		expect(parse_as_bytes('1e3')).toBe(1000);
 	});
 
 	it('parses K suffix', () => {
@@ -84,8 +88,10 @@ describe('parse_as_bytes', () => {
 		expect(parse_as_bytes('abc')).toBeNaN();
 	});
 
-	it('returns 0 for empty string', () => {
-		expect(parse_as_bytes('')).toBe(0);
+	it('returns NaN for empty, whitespace-only, and bare-suffix inputs', () => {
+		for (const input of ['', '   ', '\t\n', 'B', 'b', 'K', 'k', 'M', 'm', 'G', 'g', 'KB', 'kb', 'MB', 'mb', 'GB', 'gb', '  B  ', '  KB  ']) {
+			expect(parse_as_bytes(input), JSON.stringify(input)).toBeNaN();
+		}
 	});
 
 	it('returns NaN for negative values (callers throw on NaN)', () => {
