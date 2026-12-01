@@ -312,7 +312,7 @@ describe('every surface hands its control sender to the shared routes', () => {
 		// an announce sent through the plain outbound helper there is the
 		// ~1.8x under-charge the production sites no longer have.
 		const testing = read('../src/testing.js');
-		expectStatement(testing, 'const result = sendControlT(ws, wireIdAnnounce(topic, id));', 'testing.js ensureWireIdT');
+		expectStatement(testing, 'const result = sendControlT(ws, wireIdAnnounce(topic, id), game ? gameAnnouncementReceipt(ud, topic, id) : null);', 'testing.js ensureWireIdT');
 		expectStatement(testing, 'if (sendControlT(ws, wireIdAnnounce(topic, id)) === 2) {', 'testing.js joinCohortT');
 		expect(testing).not.toMatch(/sendOutboundT\(ws, wireIdAnnounce/);
 	});
