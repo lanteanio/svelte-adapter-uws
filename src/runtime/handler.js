@@ -47,6 +47,7 @@ import { hasRef, runSubscribeHook, runSubscribeBatchHook, runUserSubscribeGate, 
 import { deliveryAuthorization } from './handler/delivery-authorization.js';
 import { runUnsubscribeHook } from './utils/unsubscribe-hook.js';
 import { runOpenHook, runDrainHook, runCloseHook } from './utils/hook-boundary.js';
+import { guardSocketSubscribe, LogicalSubscriptionSet } from './utils/subscription-topics.js';
 import { guardCloseFrames } from './utils/close-frame.js';
 import { LEAVE_CLOSE_CODE } from './utils/close-contract.js';
 import { sendControl, CONTROL_REFUSED, CONTROL_GONE } from './handler/control-egress.js';
@@ -2402,6 +2403,7 @@ if (WS_ENABLED) {
 			let userData;
 			try {
 				guardCloseFrames(ws);
+				guardSocketSubscribe(ws);
 				userData = ws.getUserData();
 				declareConnectionSlots(userData);
 			} catch (err) {
@@ -2423,7 +2425,7 @@ if (WS_ENABLED) {
 			// below, so a violation is not reported as a setup failure.
 			assert(typeof carriedRequestId === 'string', 'ws.request-id-carry', null);
 			try {
-				userData[WS_SUBSCRIPTIONS] = new Set();
+				userData[WS_SUBSCRIPTIONS] = new LogicalSubscriptionSet();
 				// Promote the upgrade-time requestId and trace context (carried across
 				// the upgrade on keys only this module can name - see CARRY_REQUEST_ID)
 				// into a per-connection platform clone, then drop the carry slots so

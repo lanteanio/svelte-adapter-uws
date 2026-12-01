@@ -29,6 +29,11 @@ for (const surface of ['built', 'testing', 'vite']) {
 			observer = await connectRealClient(server.wsUrl);
 		}, 400000);
 		afterAll(async () => { observer?.close(); await server?.stop(); });
+		it('enforces server topic names on the raw socket and plugin Set', async () => {
+			observer.send({ type: 'probe-topic-boundary' });
+			const result = await observer.waitFor((frame) => frame?.event === 'topic-boundary');
+			expect(result?.parsed.data).toEqual({ rawRefused: true, logicalRefused: true, valid: true, retained: false });
+		});
 		it.each([
 			['array', ['untrusted']], ['object', { size: 4 }], ['string', 'untrusted'],
 			['number', 7], ['null', null], ['missing', undefined], ['valid', null],

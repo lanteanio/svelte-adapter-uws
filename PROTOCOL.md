@@ -331,6 +331,13 @@ that MUST NOT be client-subscribable by default. Both options are
 deployment-dependent: a third-party client MUST NOT assume either is enabled and
 SHOULD treat an `INVALID_TOPIC` on a `__`-prefixed or non-ASCII topic as expected.
 
+A server hook's raw `ws.subscribe(topic)` and the logical subscription Set
+exposed to plugins accept server-named topics under the same character and
+length rules as `platform.subscribe` without a grant. Well-formed Unicode
+names are permitted. An invalid name throws before joining or recording
+membership. The NUL separator used by native fan-out cohorts is reserved for
+the transport.
+
 #### 3.2.2 Denial reasons
 
 `reason` on `subscribe-denied` is an open-ended string, but the FRAMEWORK itself

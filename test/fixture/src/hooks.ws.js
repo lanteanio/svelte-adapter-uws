@@ -230,6 +230,10 @@ export function message(ws, ctx) {
 		// by writing the registry directly, so a suite can compare the worker's
 		// subscription counter with what the registries hold.
 		const subs = ws.getUserData()[Symbol.for('adapter-uws.ws.subscriptions')];
+		if (msg.instrumentSubscribe) {
+			const original = ws.subscribe;
+			ws.subscribe = function (name) { return original.call(this, name); };
+		}
 		if (msg.mode === 'tracked') trackedSubscribe(ws, msg.topic);
 		else if (msg.mode === 'tracked-leave') trackedUnsubscribe(ws, msg.topic);
 		else if (msg.mode === 'raw') { ws.subscribe(msg.topic); subs.add(msg.topic); }

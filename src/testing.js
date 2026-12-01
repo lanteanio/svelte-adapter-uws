@@ -33,6 +33,7 @@ import { createMessageAdmission, messageOverloadedFrame, runAdmittedMessageHook,
 import { runUnsubscribeHook } from './runtime/utils/unsubscribe-hook.js';
 import { authorizeResumeTopics, replayDeniedFrame, takeDeferredRecover, takeDeferredRecovers, returnDeferredRecover } from './runtime/utils/resume-authorization.js';
 import { runOpenHook, runDrainHook, runCloseHook } from './runtime/utils/hook-boundary.js';
+import { guardSocketSubscribe, subscribeToCohort } from './runtime/utils/subscription-topics.js';
 import { guardCloseFrames, closeFrameReason } from './runtime/utils/close-frame.js';
 import { LEAVE_CLOSE_CODE } from './runtime/utils/close-contract.js';
 import { createConnectionPermitCarrier } from './runtime/utils/connection-permit.js';
@@ -1213,7 +1214,7 @@ export async function createTestServer(options = {}) {
 			if (sendControlT(ws, wireIdAnnounce(topic, id)) === 2) {
 				sharedWireIds.release(topic);
 				if (ud[WS_CONTROL_BUDGET] !== null) {
-					try { ws.subscribe(json); } catch { closedWsAbortsT++; }
+					try { subscribeToCohort(ws, json); } catch { closedWsAbortsT++; }
 				}
 				return;
 			}
@@ -1225,7 +1226,7 @@ export async function createTestServer(options = {}) {
 			// JSON cohort, and a later successful join must move it rather than
 			// add to it, or it receives every shared publish twice.
 			try { ws.unsubscribe(json); } catch { closedWsAbortsT++; }
-			try { ws.subscribe(bin); } catch { closedWsAbortsT++; }
+			try { subscribeToCohort(ws, bin); } catch { closedWsAbortsT++; }
 		} else {
 			// And the move in the other direction, as production: a connection
 			// whose capability went away or whose wire state was poisoned
@@ -1235,7 +1236,7 @@ export async function createTestServer(options = {}) {
 				sharedWireIds.release(topic);
 				try { ws.unsubscribe(bin); } catch { closedWsAbortsT++; }
 			}
-			try { ws.subscribe(json); } catch { closedWsAbortsT++; }
+			try { subscribeToCohort(ws, json); } catch { closedWsAbortsT++; }
 		}
 	}
 	function leaveCohortT(ws, ud, topic) {
@@ -3405,6 +3406,7 @@ export async function createTestServer(options = {}) {
 			let userData;
 			try {
 				guardCloseFrames(ws);
+				guardSocketSubscribe(ws);
 				userData = ws.getUserData();
 				declareConnectionSlots(userData);
 			} catch (err) {

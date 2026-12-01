@@ -4,6 +4,7 @@ import { requestSendFailureDetail } from './runtime/utils/request-outcome.js';
 import { responseConnectionHeaders, responseContentLength, isResponseHopHeader } from './runtime/utils/response-headers.js';
 import { createDeliveryAuthorization, DEFAULT_DELIVERY_PENDING_BYTES } from './runtime/utils/delivery-authorization.js';
 import { isNativeError, isSet } from 'node:util/types';
+import { assertSubscriptionTopic } from './runtime/utils/subscription-topics.js';
 import { createUnaccountedSubscriptionRegistry, addLogicalSubscription, removeLogicalSubscription, accountClosedLogicalSubscriptions } from './runtime/utils/ws-symbols.js';
 import path from 'node:path';
 import { snapshotHandlerFiles, changedStartupSource, observeStartupChanges, observeStartupFile, startupFileKey, startupRevision, watchHandlerFiles } from './vite-handler-watch.js';
@@ -863,6 +864,7 @@ export default function uws(options = {}) {
 			// As on a closed native socket, subscribing a closing or closed
 			// connection throws instead of recording a topic nothing will read.
 			subscribe(topic) {
+				assertSubscriptionTopic(topic);
 				if (rawWs.readyState > 1) throw new Error('Cannot subscribe a closed WebSocket');
 				topics.add(topic);
 				return true;

@@ -86,7 +86,7 @@ describeUWS('accounted membership through svelte-adapter-uws/subscriptions', () 
 			// Shared before anyone holds it: this connection is capable, so the
 			// publish takes the cohort split and registers the topic.
 			send({ type: 'shared-publish', topic, n: 1 });
-			send({ type: 'membership-probe', mode: 'tracked', topic, nonce: 10 });
+			send({ type: 'membership-probe', mode: 'tracked', instrumentSubscribe: true, topic, nonce: 10 });
 			await until(() => frames.probes.some((p) => p.event === 'membership-done' && p.data?.nonce === 10), 'the tracked join');
 			await until(() => frames.wireIds.length >= 1, 'the shared id announce');
 			send({ type: 'shared-publish', topic, n: 2 });

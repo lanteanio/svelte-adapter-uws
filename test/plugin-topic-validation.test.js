@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { guardSocketSubscribe, LogicalSubscriptionSet } from '../src/runtime/utils/subscription-topics.js';
+import { trackedSubscribe } from '../src/runtime/utils/ws-symbols.js';
 import { createPresence } from '../src/plugins/presence/server.js';
 import { createCursor } from '../src/plugins/cursor/server.js';
 import { mockWs, mockPlatform, installFakeRuntimeClock, releaseRuntimeClock } from './_helpers.js';
@@ -99,5 +101,25 @@ describe('plugin periodic publication isolation', () => {
 		c.update(healthy, 'healthy', { x: 2, y: 3 }, platform);
 		expect(() => vi.advanceTimersByTime(10)).not.toThrow();
 		expect(platform.published.filter((e) => e.event === 'update' && e.topic === '__cursor:healthy').map((e) => e.data.data)).toEqual([{ x: 1, y: 2 }, { x: 2, y: 3 }]);
+	});
+});
+
+describe('server-named subscription topics', () => {
+	it('refuses invalid names before native or logical membership changes', () => {
+		const transport = { subscribe: vi.fn(() => true) };
+		const socket = Object.create(transport);
+		guardSocketSubscribe(socket);
+		const memberships = new LogicalSubscriptionSet();
+		for (const name of ['', ...unsafeTopics, 'x'.repeat(257), 'invalid\ud800']) {
+			expect(() => socket.subscribe(name)).toThrow(TypeError);
+			expect(() => memberships.add(name)).toThrow(TypeError);
+			expect(trackedSubscribe(socket, name)).toBe(false);
+		}
+		expect(transport.subscribe).not.toHaveBeenCalled();
+		expect(memberships.size).toBe(0);
+		expect(socket.subscribe('røom')).toBe(true);
+		expect(transport.subscribe).toHaveBeenCalledExactlyOnceWith('røom');
+		expect(memberships.add('røom').add('røom')).toBe(memberships);
+		expect([...memberships]).toEqual(['røom']);
 	});
 });
