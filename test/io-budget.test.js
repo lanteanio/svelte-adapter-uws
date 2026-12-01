@@ -1285,7 +1285,8 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// The built-in game route now shares the typed refusal and application exception boundary.
 	// The game boundary reaches the publication helpers for captured JSON and queued batches.
 	// The application ingress error path reaches the registry diagnostic reporter.
-	ingress: '577563f86d845b79992aa650021c769a00a3a9a23de6b699355d43f54ec95e55',
+	// The ingress topic grant uses the same validated logical membership.
+	ingress: '8ff8705700862de1e1b2160812e646a5e3084af3fc5ed0323765da10b8d8081a',
 	// Re-pinned for the publishWireBatch stamping-loop change: the
 	// drift is three scalar locals (a running highest seq and message/byte
 	// accumulators) plus the move of `maxSeenSeq.set`, `stats.m/b` and
@@ -2504,7 +2505,8 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// Game delivery prepares the room envelope and negotiated payload before sequencing.
 	// Policy-deferred publications retain serialized bytes separately from codec input and egress admission.
 	// The platform closure includes bounded reporting for socket and pressure errors.
-	platform: '7a073f0f521ba92fec40f4556a611a3bacd0b787655a586220e6d9278aa4584b',
+	// The integrated platform includes per-room fallback and the validated native subscribe facade.
+	platform: '795f3bd8599bd961ea8d1ff6ddd40a13daf1619c11cfef56ee600a2b82390f7c',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,
@@ -2997,7 +2999,8 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// The fanout closure includes game preparation and the first-party ingress boundary.
 	// Queued wire deliveries preserve the original encoder input and the prepared JSON representation.
 	// Fanout shares the application hook failure projection.
-	'wire-fanout': 'a8228a0573cf9ae81c1e2405e702b804e8e7fde454b09dcc4c35186a9d32c09f',
+	// Native cohort enrollment reaches the captured transport subscribe method.
+	'wire-fanout': '3f50029fe20ec3dfc7c1f93997aea7678e0c5453942108b7da516bd5b6615287',
 	// Re-pinned for the replenish backlog report, whose drift is this graph's
 	// own root module: requestNFrame's optional `queued` serialization arm (a
 	// client-to-server control-frame builder, called on no server frame path)
@@ -3092,7 +3095,8 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// The subscription module settles plugin authorization and retains the withdrawal state of the original attempt.
 	// The delivery graph imports the shared module that filters upgrade user data.
 	// Delivery reaches the bounded diagnostic reporters for socket and pressure hooks.
-	'delivery-authorization': 'caa9632c64338d2a75ffeb2f9ea41ddc6b0d70d0a51f54fd5509ce88aa880c71',
+	// The delivery queue reaches validated logical membership and socket cleanup.
+	'delivery-authorization': '39e85fcedeee88ec944dfdbf23284665891debdbf3301080985419c23778069f',
 });
 /**
  * Insert a mutation at its marker. A marker that no longer occurs in the source
