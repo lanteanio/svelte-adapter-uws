@@ -1464,7 +1464,21 @@ async function writeResponse(res, response, state, acceptEncoding, headOnly = fa
 					if (close === null || state.aborted) return;
 				}
 				state.responseStarted = true;
-				res.cork(() => { writeHeaders(res, response); res.end(undefined, close); });
+				res.cork(() => {
+					const length = writeHeaders(res, response);
+					if (length !== null) {
+						const declared = framedLength(response.status, length);
+						if (declared !== null && declared !== 0) {
+							framed = new FramedBody(res, declared, state, target, requestId);
+							return;
+						}
+					}
+					res.end(undefined, close);
+				});
+				if (framed !== null) {
+					streaming = true;
+					streamDone = true;
+				}
 			}
 			return;
 		}

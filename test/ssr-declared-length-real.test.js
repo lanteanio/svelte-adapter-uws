@@ -180,6 +180,26 @@ describeUWS('SSR bodies framed by their declared length', () => {
 		});
 	}
 
+	it.each(Object.keys(lanes))('closes a %s empty streamed body that declares a nonzero Content-Length', async (name) => {
+		const { answers, rest, closed } = await laneExchange(name, '/declared-stream/empty-short?chunks=0&length=10');
+		expect(answers, 'no answer completes').toHaveLength(0);
+		expect(closed).toBe(true);
+		expect(rest.includes('\r\n\r\n'), 'incomplete head never terminates as a complete empty response').toBe(false);
+		expect(rest.toString('latin1')).not.toMatch(/content-length/i);
+	});
+
+	it.each(Object.keys(lanes))('completes a %s empty streamed body that declares Content-Length 0', async (name) => {
+		const { answers, closed } = await laneExchange(name, '/declared-stream?chunks=0&length=0', { count: 2 });
+		expect(closed).toBe(false);
+		expect(answers).toHaveLength(2);
+		for (const answer of answers) {
+			expect(answer.head).toMatch(/^HTTP\/1\.1 200/);
+			expect(answer.head).toMatch(lengthHeader(0));
+			expect(answer.head).not.toMatch(/transfer-encoding/i);
+			expect(answer.body.length).toBe(0);
+		}
+	});
+
 	// One case, because the record of reported routes is process-wide: it fills
 	// the record first, so what follows starts from a known state.
 	it('reports a mismatch once per route id, and keeps reporting once the record of routes fills', async () => {
@@ -210,6 +230,15 @@ describeUWS('SSR bodies framed by their declared length', () => {
 		expect(long).toHaveLength(1);
 		expect(long[0].attributes).toMatchObject({ declaredLength: 8, direction: 'long' });
 		expect(long[0].attributes.observedLength).toBeGreaterThan(8);
+
+		// Reset the per-route report set past its bound and verify an empty
+		// streamed body declaring a nonzero length reports observedLength 0.
+		for (let i = 0; i < LENGTH_REPORTED_LIMIT; i++) reportLengthMismatch(`/zz-reset/${i}`, 'rst-' + i, 10, 0, 'short');
+		before = events.length;
+		await exchange(server.port, lanes.credentialed, '/declared-stream/empty-report?chunks=0&length=10');
+		const emptyShort = reports(before);
+		expect(emptyShort).toHaveLength(1);
+		expect(emptyShort[0].attributes).toMatchObject({ declaredLength: 10, observedLength: 0, direction: 'short' });
 	});
 
 	it.each(Object.keys(lanes))('streams a %s body chunked when its Response carries Transfer-Encoding beside the length', async (name) => {
