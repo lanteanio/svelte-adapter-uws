@@ -1074,12 +1074,12 @@ searchable log prefix is:
 
 - **Code/event:** `ws.shutdown-hook.unsettled`
 - **Message prefix:** `[ws] the WebSocket shutdown hook has not settled after `
-- **Cause:** The `shutdown` export of the WebSocket handler was still running when the shutdown budget expired.
-- **Consequence:** The close path stops waiting and the listen socket closes anyway. The hook keeps running - user code cannot be interrupted - but nothing awaits it any more, so whether it finishes is now a race against whatever ends the process next. It may well complete: under `createTestServer` the process often continues afterwards and the flush lands. What is gone is the guarantee, so a hook that prints this is one deploy timing away from losing whatever it was flushing. createTestServer prints the same line for the same hook.
+- **Cause:** The `shutdown` export of the WebSocket handler was still running when the shutdown budget or the 30-second development lifecycle deadline expired.
+- **Consequence:** The close path stops waiting and the listen socket closes anyway. The hook keeps running - user code cannot be interrupted - but nothing awaits it any more, so whether it finishes is now a race against whatever ends the process next. It may well complete: under `createTestServer` the process often continues afterwards and the flush lands. What is gone is the guarantee, so a hook that prints this is one deploy timing away from losing whatever it was flushing. createTestServer prints the same line for the same hook. The development server continues the handler replacement. If the retiring instance still owns the current platform, its deadline resets that platform.
 - **Automatic recovery:** None by design: the budget exists so a wedged hook cannot hold the process open.
-- **Next action:** Make the hook finish inside the budget, or raise SHUTDOWN_TIMEOUT. The hook receives a `signal` that aborts when the budget expires - honoring it turns this into a clean early return.
+- **Next action:** Make the hook finish inside its budget. Production and createTestServer can raise SHUTDOWN_TIMEOUT and pass the hook a `signal` that aborts at expiry. In development, restart the process after a platform reset if initialization relies on external state.
 - **Runtime help:** `docs/errors.md#adapter-err-ws-shutdown-hook-unsettled`
-- **Runtime sources:** [src/runtime/handler/lifecycle.js](../src/runtime/handler/lifecycle.js), [src/testing.js](../src/testing.js)
+- **Runtime sources:** [src/runtime/handler/lifecycle.js](../src/runtime/handler/lifecycle.js), [src/testing.js](../src/testing.js), [src/vite.js](../src/vite.js)
 
 <a id="adapter-err-message-hook"></a>
 ## `ADAPTER-ERR-MESSAGE-HOOK`

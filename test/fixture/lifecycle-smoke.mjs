@@ -10,6 +10,8 @@ const fixtureIndex = process.argv.indexOf('--fixture');
 const fixture = fixtureIndex < 0 ? fileURLToPath(new URL('.', import.meta.url)) : resolve(process.argv[fixtureIndex + 1]);
 const scenarioIndex = process.argv.indexOf('--scenario');
 const scenario = scenarioIndex < 0 ? null : process.argv[scenarioIndex + 1];
+const shutdownDeadlineId = 'ADAPTER-ERR-WS-SHUTDOWN-HOOK-UNSETTLED';
+const shutdownFailureId = 'ADAPTER-ERR-WS-SHUTDOWN-HOOK-THREW';
 const kit3 = existsSync(resolve(fixture, 'src/socket.js'));
 const vite5 = JSON.parse(readFileSync(resolve(fixture, 'node_modules/vite/package.json'))).version.startsWith('5.');
 const scenarios = ['metrics-reload', 'close-before-shutdown', 'close-deadline', 'live-exports', 'finite-import', 'finite-import-rejection', ...(!vite5 ? ['unresolved-import'] : []), ...(!vite5 && !kit3 ? ['unresolved-dependency'] : []), 'direct-import', 'direct-import-rejection', 'dependency-import', 'dependency-import-rejection', 'pending-recreate', 'pending-restart', ...(!kit3 ? ['pending-handler-switch'] : []), 'async-restart', 'platform-subscription-owner', 'platform-reset-guard', 'platform-reset-generation', 'platform-reset-global', 'platform-cleanup', 'platform-persistent', 'platform-persistent-shutdown', 'platform-persistent-current', 'platform-persistent-fixed', 'platform-persistent-nonextensible', 'platform-constrained-delete', 'platform-constrained-readonly', 'platform-constrained-cleanup', 'platform-constrained-setter', 'platform-constrained-fixed-setter', 'platform-constrained-add-setter', 'platform-constrained-remove-setter', 'platform-constrained-sealed-noop', 'platform-proto-resource', 'platform-foreign', 'platform-foreign-active', 'platform-init-throw', 'platform-throw', 'platform-timeout', 'platform-init-timeout', 'hung-init-save', 'hung-init-close', 'hung-init-restart', 'hung-shutdown-save', 'hung-shutdown-close', 'hung-shutdown-restart', 'handler-recreated', 'handler-recreated-interleaved', 'handler-renamed', 'handler-renamed-back', 'handler-discovered-recreated', 'handler-precedence', ...(!kit3 ? ['dependency-filtered'] : []), ...(!kit3 && !vite5 ? ['coordinator-replaced', 'coordinator-wrapped', 'coordinator-chained'] : []), 'configured-handler-created', 'dependency-syntax', 'dependency-created', 'dependency-transitive-created', ...(!kit3 ? ['handler-created'] : [])];
@@ -496,7 +498,9 @@ export function authenticate() { return Response.json(snapshot()); }
 				assert.equal(probe.inherited[1].pool, undefined, 'Properties an earlier init created must not carry over, also after a failed cleanup');
 				assert.equal(probe.inherited[1].marker, undefined);
 				if (scenario === 'platform-throw') assert.equal(probe.resources[0].closed, false);
-				assert.ok(probe.diagnostics.some(message => message.includes(scenario === 'platform-timeout' ? 'WebSocket shutdown hook did not finish' : 'Platform cleanup failed')));
+				const id = scenario === 'platform-timeout' ? shutdownDeadlineId : shutdownFailureId;
+				assert.equal(probe.diagnostics.filter(message => message.includes(id)).length, 1);
+				assert.ok(!probe.diagnostics.some(message => message.includes('Platform cleanup failed')));
 			}
 			if (scenario === 'platform-timeout') {
 				probe.releaseShutdown();
@@ -707,7 +711,7 @@ export function authenticate() { return Response.json(snapshot()); }
 			await until(() => probe.releaseShutdown, 'Late init cleanup started');
 			await save(hooks, source('third'));
 			await until(() => saw('init:end', 'third'), 'Ordinary replacement during old cleanup');
-			await until(() => probe.diagnostics.some(message => message.includes('WebSocket shutdown hook did not finish')), 'Late old cleanup deadline', 38000);
+			await until(() => probe.diagnostics.some(message => message.includes(shutdownDeadlineId)), 'Late old cleanup deadline', 38000);
 			assert.notEqual(probe.records.third.platform, current, 'Each handler instance must get its own platform');
 			assert.equal(globalThis.__uws_dev_platform, probe.records.third.platform, 'A retired epoch deadline must not reset the newer epoch');
 			await check('third');
@@ -1262,8 +1266,8 @@ export function authenticate() { return Response.json(snapshot()); }
 			}
 		}
 		if (scenario.startsWith('hung-')) {
-			const hook = pendingInit ? 'init' : 'shutdown';
-			assert.ok(probe.diagnostics.some(message => message.includes('WebSocket ' + hook + ' hook did not finish')), 'An abandoned hook must have an actionable diagnostic');
+			const diagnostic = pendingInit ? 'WebSocket init hook did not finish' : shutdownDeadlineId;
+			assert.ok(probe.diagnostics.some(message => message.includes(diagnostic)), 'An abandoned hook must have an actionable diagnostic');
 		}
 		console.log('Lifecycle recovery passed on Vite ' + version + ': ' + scenario);
 	} catch (error) {

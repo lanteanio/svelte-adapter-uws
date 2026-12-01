@@ -2680,10 +2680,19 @@ export default function uws(options = {}) {
 			await Promise.race([running, new Promise((resolve, reject) => {
 				timer = setTimeout(() => {
 					const reset = resetPlatform(instance);
-					const error = new Error(`WebSocket ${hook} hook did not finish within 30 seconds.` + (reset ? ' Dev platform state was reset. Restart the dev process if initialization relies on state outside the platform.' : ''));
-					if (hook === 'init') {
-						console.error('[adapter-uws] ' + error.message + ' Its cleanup will run if initialization finishes later.');
+					const advice = reset ? ' Dev platform state was reset. Restart the dev process if initialization relies on state outside the platform.' : '';
+					if (hook === 'shutdown') {
+						// The adapter deadline ends the wait. Only a rejection from the
+						// application hook belongs to the shutdown-failure reporter.
+						try {
+							console.error(adapterConsoleLine(ADAPTER_ERROR_IDS.WS_SHUTDOWN_HOOK_UNSETTLED,
+								'30 seconds in the development server.' + advice));
+						} catch { /* a console failure cannot keep the retired instance alive */ }
+						resolve();
+						return;
 					}
+					const error = new Error('WebSocket init hook did not finish within 30 seconds.' + advice);
+					console.error('[adapter-uws] ' + error.message + ' Its cleanup will run if initialization finishes later.');
 					reject(error);
 				}, lifecycleTimeout);
 				timer.unref?.();

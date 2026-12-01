@@ -650,6 +650,8 @@ const COPY_AUTHORITY_SYNTAX = Object.freeze({
 // the existing JSON envelope when a lower queued sequence drops. The queue
 // charges its UTF-8 bytes with Buffer.byteLength. No frame buffer is copied.
 // Wire, ingress, platform and wire-fanout include the allocator transitively.
+// The ingress, platform, wire-fanout and delivery-authorization graphs reach
+// the diagnostic registry. Its shutdown deadline lists the Vite emitter too.
 const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// Game admission now returns the exact core route's result to its caller.
 	// The ingress frame and payload still reach the decoder by view. The
