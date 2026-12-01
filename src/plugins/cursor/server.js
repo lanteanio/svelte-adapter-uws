@@ -126,7 +126,7 @@ function brandedInstance(self, base, brand, value) {
 export class WsClosedError extends Error {
 	/** @param {string} operation @param {string} topic */
 	constructor(operation, topic) {
-		super(operation + ': websocket closed before the subscription landed (topic="' + topic + '")');
+		super(operation + ': websocket closed before the subscription landed');
 		this.name = 'WsClosedError';
 		this.code = 'WS_CLOSED';
 		this.operation = operation;
@@ -148,7 +148,7 @@ export class WsClosedError extends Error {
 export class SubscribeDeniedError extends Error {
 	/** @param {string} operation @param {string} topic @param {string} reason */
 	constructor(operation, topic, reason) {
-		super(operation + ': subscribe denied for topic="' + topic + '" (' + reason + ')');
+		super(operation + ': subscribe denied (' + reason + ')');
 		this.name = 'SubscribeDeniedError';
 		this.code = 'SUBSCRIBE_DENIED';
 		this.operation = operation;
@@ -526,7 +526,14 @@ export function createCursor(options = {}) {
 	// Keep the publishing platform with its room. clear() and viewport-induced
 	// connection eviction have no caller platform to publish removals through.
 	const roomPlatforms = new Map();
+	const ROSTER_SLICE_ROOMS = 256;
+	const ROSTER_SLICE_MIN_MS = 10;
 	let rosterTimer = null;
+	/** @type {string[] | null} */
+	let rosterQueue = null;
+	let rosterIndex = 0;
+	let rosterSliceBudget = ROSTER_SLICE_ROOMS;
+	let rosterSliceDelay = ROSTER_INTERVAL;
 
 	/**
 	 * Per-ws state: connection key, selected user data, and which topics
@@ -1210,9 +1217,13 @@ export function createCursor(options = {}) {
 		topics.delete(topic);
 		roomPlatforms.delete(topic);
 		clearTopicFlush(topic);
-		if (!topics.size && rosterTimer !== null) {
-			clearTimer(rosterTimer);
-			rosterTimer = null;
+		if (!topics.size) {
+			if (rosterTimer !== null) {
+				clearTimer(rosterTimer);
+				rosterTimer = null;
+			}
+			rosterQueue = null;
+			rosterIndex = 0;
 		}
 	}
 
@@ -1235,36 +1246,68 @@ export function createCursor(options = {}) {
 		}
 	}
 
-	function scheduleRoster() {
+	function scheduleRoster(delay = ROSTER_INTERVAL) {
 		if (rosterTimer !== null) return;
-		rosterTimer = setTimer(renewRoster, ROSTER_INTERVAL);
+		rosterTimer = setTimer(renewRoster, delay);
 		rosterTimer?.unref?.();
+	}
+
+	function renewRoom(topic) {
+		const entries = topics.get(topic);
+		if (!entries) return;
+		try {
+			const platform = roomPlatforms.get(topic);
+			let users = [];
+			let bytes = 0;
+			for (const [key, entry] of entries) {
+				const member = { key, user: entry.user };
+				let size;
+				try { size = Buffer.byteLength(JSON.stringify(member)) + 1; }
+				catch { continue; }
+				if (users.length && (users.length === 64 || bytes + size > 16_384)) {
+					emit(TOPIC_PREFIX + topic, 'roster', users, platform);
+					users = [];
+					bytes = 0;
+				}
+				users.push(member);
+				bytes += size;
+			}
+			if (users.length) emit(TOPIC_PREFIX + topic, 'roster', users, platform);
+		} catch { /* Retry this room on the next renewal. */ }
 	}
 
 	function renewRoster() {
 		rosterTimer = null;
-		for (const [topic, entries] of topics) {
-			try {
-				const platform = roomPlatforms.get(topic);
-				let users = [];
-				let bytes = 0;
-				for (const [key, entry] of entries) {
-					const member = { key, user: entry.user };
-					let size;
-					try { size = Buffer.byteLength(JSON.stringify(member)) + 1; }
-					catch { continue; }
-					if (users.length && (users.length === 64 || bytes + size > 16_384)) {
-						emit(TOPIC_PREFIX + topic, 'roster', users, platform);
-						users = [];
-						bytes = 0;
-					}
-					users.push(member);
-					bytes += size;
-				}
-				if (users.length) emit(TOPIC_PREFIX + topic, 'roster', users, platform);
-			} catch { /* Retry this room on the next renewal. */ }
+		if (rosterQueue === null) {
+			if (!topics.size) return;
+			// Small room counts renew in one tick so the full ROSTER_INTERVAL cadence stays exact.
+			if (topics.size <= ROSTER_SLICE_ROOMS) {
+				for (const topic of topics.keys()) renewRoom(topic);
+				if (topics.size) scheduleRoster(ROSTER_INTERVAL);
+				return;
+			}
+			// Large room counts spread confirmations across sub-ticks within ROSTER_INTERVAL
+			// so thousands of idle rooms do not stall a single event-loop turn.
+			rosterQueue = [...topics.keys()];
+			rosterIndex = 0;
+			const maxSlices = Math.max(1, Math.floor(ROSTER_INTERVAL / ROSTER_SLICE_MIN_MS));
+			rosterSliceBudget = Math.max(ROSTER_SLICE_ROOMS, Math.ceil(rosterQueue.length / maxSlices));
+			const slices = Math.ceil(rosterQueue.length / rosterSliceBudget);
+			rosterSliceDelay = Math.max(ROSTER_SLICE_MIN_MS, Math.floor(ROSTER_INTERVAL / slices));
 		}
-		if (topics.size) scheduleRoster();
+		const queue = rosterQueue;
+		const end = Math.min(rosterIndex + rosterSliceBudget, queue.length);
+		for (; rosterIndex < end; rosterIndex++) {
+			renewRoom(queue[rosterIndex]);
+			if (rosterQueue !== queue) return;
+		}
+		if (rosterIndex < queue.length) {
+			if (topics.size) scheduleRoster(rosterSliceDelay);
+			return;
+		}
+		rosterQueue = null;
+		rosterIndex = 0;
+		if (topics.size) scheduleRoster(rosterSliceDelay);
 	}
 
 	function removeConnection(ws, platform = undefined) {
@@ -1558,6 +1601,9 @@ export function createCursor(options = {}) {
 
 		clear() {
 			for (const topic of topics.keys()) removeRoom(topic);
+			if (rosterTimer !== null) { clearTimer(rosterTimer); rosterTimer = null; }
+			rosterQueue = null;
+			rosterIndex = 0;
 			if (tickTimer !== null) { clearTimer(tickTimer); tickTimer = null; }
 			dirtyTopics.clear();
 			topics.clear();

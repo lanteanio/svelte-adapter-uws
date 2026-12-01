@@ -1,5 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { createGroup } from '../src/plugins/groups/server.js';
+import { setOperationalEventSink } from '../src/runtime/diagnostic.js';
+import { ADAPTER_ERROR_IDS } from '../src/runtime/error-registry.js';
 import { isAuthorizationHook, isPluginOwnedTopic, registerPluginOwnedPrefix } from '../src/runtime/utils/ws-symbols.js';
 import { deniesUngrantedObserve } from '../src/runtime/utils/subscribe-policy.js';
 import { mockWs, mockPlatform } from './_helpers.js';
@@ -124,9 +126,14 @@ describe('groups plugin - server', () => {
 			expect(roles).toContain('viewer');
 		});
 
-		it('throws on invalid role', () => {
+		it('throws on invalid role without interpolating the raw role value', () => {
 			const ws = mockWs();
-			expect(() => group.join(ws, platform, 'superuser')).toThrow('invalid role');
+			let caught = null;
+			try { group.join(ws, platform, 'secret-superuser-token'); }
+			catch (err) { caught = err; }
+			expect(caught).toBeInstanceOf(Error);
+			expect(caught.message).toContain('invalid role');
+			expect(caught.message).not.toContain('secret-superuser-token');
 		});
 
 		it('is idempotent - joining twice returns true, no extra broadcast', () => {
@@ -197,10 +204,15 @@ describe('groups plugin - server', () => {
 			expect(platform.sent).toHaveLength(0);
 		});
 
-		it('rejects an invalid role returned by onJoin before side effects', () => {
-			const g = createGroup('test', { onJoin: () => /** @type {any} */ ('owner') });
+		it('rejects an invalid role returned by onJoin before side effects without interpolating raw value', () => {
+			const g = createGroup('test', { onJoin: () => /** @type {any} */ ('secret-owner-claim') });
 			const ws = mockWs();
-			expect(() => g.join(ws, platform)).toThrow('onJoin returned invalid role');
+			let caught = null;
+			try { g.join(ws, platform); }
+			catch (err) { caught = err; }
+			expect(caught).toBeInstanceOf(Error);
+			expect(caught.message).toContain('onJoin returned invalid role');
+			expect(caught.message).not.toContain('secret-owner-claim');
 			expect(g.count()).toBe(0);
 			expect(ws.isSubscribed('__group:test')).toBe(false);
 			expect(platform.published).toHaveLength(0);
@@ -217,22 +229,51 @@ describe('groups plugin - server', () => {
 			expect(platform.sent).toHaveLength(0);
 		});
 
-		it('contains a later async onJoin rejection after refusing the join', async () => {
+		it('contains a later async onJoin rejection through operational diagnostics with redacted group and bounded error', async () => {
 			const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+			const events = [];
+			setOperationalEventSink((record) => events.push(record));
 			try {
-				const g = createGroup('test', {
-					onJoin: /** @type {any} */ (async () => { throw new Error('late denial'); })
+				const rawErr = Object.assign(new Error('late denial'), {
+					code: 'E_LATE',
+					secretProp: 'must-not-leak',
+					stack: 'private-stack-frame'
+				});
+				const g = createGroup('tenant-secret-group', {
+					onJoin: /** @type {any} */ (async () => { throw rawErr; })
 				});
 				const ws = mockWs();
 				expect(() => g.join(ws, platform)).toThrow('onJoin must be synchronous');
 				await new Promise((resolve) => setTimeout(resolve, 0));
-				expect(logged).toHaveBeenCalledWith(
-					'[group test] async onJoin rejected after being refused:',
-					expect.objectContaining({ message: 'late denial' })
-				);
+				expect(logged).not.toHaveBeenCalled();
+				expect(events).toHaveLength(1);
+				expect(events[0]).toMatchObject({
+					source: 'svelte-adapter-uws',
+					component: 'plugins.groups',
+					event: 'group.async-on-join.rejected',
+					severity: 'error',
+					dataClass: 'application',
+					attributes: {
+						errorId: ADAPTER_ERROR_IDS.GROUP_ASYNC_ON_JOIN,
+						group: {
+							dataClass: 'pseudonymous',
+							kind: 'group',
+							valueType: 'string',
+							chars: 'tenant-secret-group'.length,
+							bytes: Buffer.byteLength('tenant-secret-group', 'utf8')
+						},
+						error: { name: 'Error', code: 'E_LATE', message: 'late denial' }
+					}
+				});
+				expect(events[0].attributes.group.ref).toMatch(/^group:[A-Za-z0-9_-]{16}$/);
+				const serialized = JSON.stringify(events[0]);
+				expect(serialized).not.toContain('tenant-secret-group');
+				expect(serialized).not.toContain('must-not-leak');
+				expect(serialized).not.toContain('private-stack-frame');
 				expect(g.count()).toBe(0);
-				expect(ws.isSubscribed('__group:test')).toBe(false);
+				expect(ws.isSubscribed('__group:tenant-secret-group')).toBe(false);
 			} finally {
+				setOperationalEventSink(null);
 				logged.mockRestore();
 			}
 		});

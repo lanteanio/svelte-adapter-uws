@@ -5,6 +5,7 @@ import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { connect } from '../src/client.js';
 import { cursor } from '../src/plugins/cursor/client.js';
+import { applyEvent, mergeOutput } from '../src/plugins/cursor/decode.js';
 import { buildFixtureOnce } from './helpers/fixture-build.js';
 import { connectRealClient, EVAL_TIME_ENV, freePort, hasUWS } from './helpers/real-runtime.js';
 
@@ -91,5 +92,115 @@ import { connectRealClient, EVAL_TIME_ENV, freePort, hasUWS } from './helpers/re
 		await vi.waitFor(() => expect(latest.has(first.key)).toBe(false), { timeout: 4000 });
 		expect(latest.size).toBe(1);
 		expect(latest.get(second.key)).toMatchObject({ user: { name: 'bravo' }, data: { x: 22, y: 2 } });
+	}, 60000);
+
+	it('delivers a remote mover to a late observer on another worker via the 30 s roster confirmation and movement', async () => {
+		const url = await boot();
+		const lateTopic = 'cross-worker-late-board';
+		const cursorTopic = '__cursor:' + lateTopic;
+
+		// Connect mover on worker A and move BEFORE the observer subscribes, so its
+		// initial `join` already fired and it sits only in worker A's local roster.
+		const moverPeer = await connectRealClient(url, { headers: { cookie: 'token=alpha' } });
+		peers.push(moverPeer);
+		moverPeer.send({ type: 'whoami', nonce: 1 });
+		const moverWho = await moverPeer.waitFor(frame => frame?.event === 'whoami' && frame.data.nonce === 1, 4000);
+		expect(moverWho).not.toBeNull();
+		const moverThread = moverWho.parsed.data.threadId;
+
+		moverPeer.send({ type: 'cursor-snapshot', topic: lateTopic });
+		const moverYou = await moverPeer.waitFor(frame => frame?.topic === cursorTopic && frame.event === 'you', 4000);
+		expect(moverYou).not.toBeNull();
+		const moverKey = moverYou.parsed.data.key;
+
+		moverPeer.send({ type: 'cursor', topic: lateTopic, data: { x: 11, y: 1 } });
+		const moverJoined = await moverPeer.waitFor(
+			frame => frame?.topic === cursorTopic && frame.event === 'join' && frame.data?.key === moverKey,
+			4000
+		);
+		expect(moverJoined).not.toBeNull();
+		const moverFirstMove = await moverPeer.waitFor(frame => {
+			if (frame?.topic !== cursorTopic) return false;
+			if (frame.event === 'update') return frame.data?.key === moverKey && frame.data?.data?.x === 11;
+			if (frame.event === 'bulk' && Array.isArray(frame.data)) {
+				return frame.data.some(entry => entry.key === moverKey && entry.data?.x === 11);
+			}
+			return false;
+		}, 4000);
+		expect(moverFirstMove).not.toBeNull();
+
+		// Now open a late observer specifically on worker B (the other I/O worker).
+		let lateObserver = null;
+		for (let attempt = 0; attempt < 16; attempt++) {
+			const candidate = await connectRealClient(url, { headers: { cookie: 'token=observer' } });
+			peers.push(candidate);
+			candidate.send({ type: 'whoami', nonce: 2 });
+			const who = await candidate.waitFor(frame => frame?.event === 'whoami' && frame.data.nonce === 2, 4000);
+			if (who && who.parsed.data.threadId !== moverThread) {
+				lateObserver = candidate;
+				break;
+			}
+		}
+		expect(lateObserver).not.toBeNull();
+
+		const state = { positionMap: new Map(), userMap: new Map(), timestamps: new Map(), rosterSeen: new Map() };
+		let appliedCount = 0;
+		const drainObserverFrames = () => {
+			for (; appliedCount < lateObserver.frames.length; appliedCount++) {
+				let parsed;
+				try { parsed = JSON.parse(lateObserver.frames[appliedCount]); } catch { continue; }
+				if (parsed && parsed.topic === cursorTopic && typeof parsed.event === 'string') {
+					applyEvent(state, { event: parsed.event, data: parsed.data });
+				}
+			}
+		};
+
+		// Worker B's initial snapshot catalog contains only worker B's local movers,
+		// so the remote mover on worker A is absent initially.
+		lateObserver.send({ type: 'cursor-snapshot', topic: lateTopic });
+		const catalogFrame = await lateObserver.waitFor(frame => frame?.topic === cursorTopic && frame.event === 'catalog', 4000);
+		expect(catalogFrame).not.toBeNull();
+		expect(catalogFrame.parsed.data.some(entry => entry.key === moverKey)).toBe(false);
+		drainObserverFrames();
+		expect(mergeOutput(state).has(moverKey)).toBe(false);
+
+		// A subsequent movement from worker A relays to worker B (still withheld until
+		// metadata arrives via worker A's periodic roster confirmation).
+		moverPeer.send({ type: 'cursor', topic: lateTopic, data: { x: 22, y: 2 } });
+		const moveFrame = await lateObserver.waitFor(frame => {
+			if (frame?.topic !== cursorTopic) return false;
+			if (frame.event === 'update') return frame.data?.key === moverKey && frame.data?.data?.x === 22;
+			if (frame.event === 'bulk' && Array.isArray(frame.data)) {
+				return frame.data.some(entry => entry.key === moverKey && entry.data?.x === 22);
+			}
+			return false;
+		}, 4000);
+		expect(moveFrame).not.toBeNull();
+		drainObserverFrames();
+		expect(state.positionMap.get(moverKey)).toEqual({ x: 22, y: 2 });
+		expect(mergeOutput(state).has(moverKey)).toBe(false);
+
+		// Worker A's next 30 s roster confirmation supplies the remote mover's metadata.
+		const rosterFrame = await lateObserver.waitFor(
+			frame => frame?.topic === cursorTopic && frame.event === 'roster' && Array.isArray(frame.data) && frame.data.some(entry => entry.key === moverKey),
+			40000
+		);
+		expect(rosterFrame).not.toBeNull();
+		drainObserverFrames();
+		expect(mergeOutput(state).get(moverKey)).toEqual({ user: { name: 'alpha' }, data: { x: 22, y: 2 } });
+
+		// Further movement updates the now-confirmed remote mover immediately.
+		moverPeer.send({ type: 'cursor', topic: lateTopic, data: { x: 33, y: 3 } });
+		const nextMove = await lateObserver.waitFor(frame => {
+			if (frame?.topic !== cursorTopic) return false;
+			if (frame.event === 'update') return frame.data?.key === moverKey && frame.data?.data?.x === 33;
+			if (frame.event === 'bulk' && Array.isArray(frame.data)) {
+				return frame.data.some(entry => entry.key === moverKey && entry.data?.x === 33);
+			}
+			return false;
+		}, 4000);
+		expect(nextMove).not.toBeNull();
+		drainObserverFrames();
+		expect(mergeOutput(state).get(moverKey)).toEqual({ user: { name: 'alpha' }, data: { x: 33, y: 3 } });
 	}, 60000);
 });

@@ -10,7 +10,7 @@ export function reportRecoverHookError(error) {
 		component: RECOVER_HOOK.component,
 		event: RECOVER_HOOK.event,
 		severity: RECOVER_HOOK.severity,
-		dataClass: 'pseudonymous',
+		dataClass: 'application',
 		message: RECOVER_HOOK.problemPrefix,
 		attributes: { errorId: RECOVER_HOOK.id, error: diagnosticError(error) }
 	});

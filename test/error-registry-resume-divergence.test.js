@@ -15,12 +15,14 @@
 // exit. What makes that attribution possible is the detector naming the
 // minority after a persisted disagreement - the pure seam driven here.
 
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { join } from 'node:path';
+import { once } from 'node:events';
 import { hasUWS, EVAL_TIME_ENV } from './helpers/real-runtime.js';
 import { buildFixtureOnce } from './helpers/fixture-build.js';
 import { createStateHashDetector } from '../src/runtime/state-hash-detector.js';
+import { setOperationalEventSink } from '../src/runtime/diagnostic.js';
 
 const describeUWS = hasUWS ? describe : describe.skip;
 const fixtureDir = fileURLToPath(new URL('./fixture', import.meta.url));
@@ -63,11 +65,85 @@ describeUWS('ADAPTER-ERR-RESUME-HOOK-READ', () => {
 			expect(resumeBuffer.coveredSeqFor(covered, 'room')).toBeUndefined();
 			const hit = events.find((e) => e.event === 'resume.hook-read-failed');
 			expect(hit, 'the entry event must be emitted').toBeTruthy();
+			expect(hit.dataClass).toBe('application');
 			expect(hit.attributes.error).toBeTruthy();
 		} finally {
 			diagnostic.setOperationalEventSink(null);
 		}
 	});
+
+	it('createTestServer emits a redacted resume.hook-read-failed diagnostic instead of raw console.error', async () => {
+		const { createTestServer } = await import('../src/testing.js');
+		const { WebSocket } = await import('ws');
+		const events = [];
+		setOperationalEventSink((record) => events.push(record));
+		const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+		const secretTopic = 'tenant-secret:resume-room';
+		const server = await createTestServer({
+			handler: {
+				resume() {
+					const covered = {};
+					Object.defineProperty(covered, secretTopic, {
+						enumerable: true,
+						get() {
+							throw Object.assign(new Error('getter boom'), {
+								code: 'E_GETTER',
+								secretField: 'hidden-secret-prop',
+								stack: 'hidden-stack'
+							});
+						}
+					});
+					return covered;
+				}
+			}
+		});
+		const ws = new WebSocket(server.wsUrl);
+		const frames = [];
+		ws.on('message', (data) => {
+			try { frames.push(JSON.parse(data.toString())); } catch { /* ignore */ }
+		});
+		try {
+			await once(ws, 'open');
+			ws.send(JSON.stringify({
+				type: 'subscribe',
+				topic: secretTopic,
+				ref: 9,
+				recover: { offset: 0 }
+			}));
+			await vi.waitFor(() => {
+				expect(frames.some((f) => f.type === 'subscribed' && f.ref === 9 && f.topic === secretTopic)).toBe(true);
+			}, { timeout: 5000 });
+			expect(consoleError).not.toHaveBeenCalled();
+			const hit = events.find((e) => e.event === 'resume.hook-read-failed');
+			expect(hit).toBeTruthy();
+			expect(hit).toMatchObject({
+				source: 'svelte-adapter-uws',
+				component: 'runtime.resume',
+				severity: 'error',
+				dataClass: 'application',
+				attributes: {
+					topic: {
+						dataClass: 'pseudonymous',
+						kind: 'topic',
+						valueType: 'string',
+						chars: secretTopic.length,
+						bytes: Buffer.byteLength(secretTopic, 'utf8')
+					},
+					error: { name: 'Error', code: 'E_GETTER', message: 'getter boom' }
+				}
+			});
+			expect(hit.attributes.topic.ref).toMatch(/^topic:[A-Za-z0-9_-]{16}$/);
+			const serialized = JSON.stringify(hit);
+			expect(serialized).not.toContain(secretTopic);
+			expect(serialized).not.toContain('hidden-secret-prop');
+			expect(serialized).not.toContain('hidden-stack');
+		} finally {
+			setOperationalEventSink(null);
+			consoleError.mockRestore();
+			ws.terminate();
+			await server.close();
+		}
+	}, 20_000);
 
 	it('the flush falls back to the pre-window floor and delivers the whole captured window', () => {
 		const sent = [];

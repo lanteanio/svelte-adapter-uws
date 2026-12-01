@@ -2,8 +2,8 @@
 
 Search this page with the exact stable ID, code, event, or beginning of the message you saw.
 Every failure emitted as a diagnostic event is indexed below with its cause, what it means
-for traffic, whether anything recovers on its own, and what to do next: 60 entries
-against the 66 distinct diagnostic events emitted from the scanned sources, plus
+for traffic, whether anything recovers on its own, and what to do next: 62 entries
+against the 68 distinct diagnostic events emitted from the scanned sources, plus
 30 entries indexing consequential plain console lines that never enter the diagnostic
 pipeline - each such line is printed through the registry and carries its stable ID tag, so
 the emitted text cannot drift from the prefix indexed here. The remaining emitted events are
@@ -115,12 +115,14 @@ generate and ship their own runtime-owned references on the same release channel
 | [ADAPTER-ERR-RELAY-SPILL-QUARANTINE](#adapter-err-relay-spill-quarantine) | `cluster-relay.spill-quarantine` | `[primary] relay spill quarantining ` |
 | [ADAPTER-ERR-POSTURE-TRANSITION](#adapter-err-posture-transition) | `ws.protection-posture.transition` | `[ws] protection posture ` |
 | [ADAPTER-ERR-WORKER-EXIT-SIGKILL](#adapter-err-worker-exit-sigkill) | `cluster.worker-exit-sigkill` | `[primary] worker ` |
+| [ADAPTER-ERR-SHARED-TOPICS-FULL](#adapter-err-shared-topics-full) | `wire.shared-topics.full` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.wire event=wire.shared-topics.full severity=warn] Shared binary topic registry is full; additional subscribed shared topics fall back to JSON.` |
+| [ADAPTER-ERR-GROUP-ASYNC-ON-JOIN](#adapter-err-group-async-on-join) | `group.async-on-join.rejected` | `[lantean/diagnostic source=svelte-adapter-uws component=plugins.groups event=group.async-on-join.rejected severity=error] An async group onJoin hook rejected after the join was refused.` |
 
 ## Emitted diagnostic event coverage
 
 This inventory is derived at generation time by scanning `src/runtime/`, `src/observability.js`,
-and `src/vite.js` for emitted diagnostic events; the runtime emits 66 distinct events.
-The 60 indexed above carry stable IDs and full operator guidance; the remaining 6
+and `src/vite.js` for emitted diagnostic events; the runtime emits 68 distinct events.
+The 62 indexed above carry stable IDs and full operator guidance; the remaining 6
 are informational. That split is enforced by severity rather than by a list: an emitted event
 is exempt from the indexed reference only while every severity it is emitted at is
 informational, so promoting one to a warning or an error fails generation until it is indexed.
@@ -187,6 +189,8 @@ Indexed events:
 - `ws.posture-observer.threw` - [ADAPTER-ERR-POSTURE-OBSERVER](#adapter-err-posture-observer)
 - `ws.upgrade.deferred-failed` - [ADAPTER-ERR-UPGRADE-DEFERRED](#adapter-err-upgrade-deferred)
 - `ws.waiting-room.renderer-failed` - [ADAPTER-ERR-WAITING-ROOM-FALLBACK](#adapter-err-waiting-room-fallback)
+- `wire.shared-topics.full` - [ADAPTER-ERR-SHARED-TOPICS-FULL](#adapter-err-shared-topics-full)
+- `group.async-on-join.rejected` - [ADAPTER-ERR-GROUP-ASYNC-ON-JOIN](#adapter-err-group-async-on-join)
 
 Indexed console lines (no diagnostic event; the searchable key is the printed prefix and
 the stable ID tag on the line):
@@ -730,12 +734,12 @@ searchable log prefix is:
 
 - **Code/event:** `runtime.websocket-attribution.failed`
 - **Message prefix:** `[lantean/diagnostic source=svelte-adapter-uws component=runtime.websocket-attribution event=runtime.websocket-attribution.failed severity=error] The WebSocket attribution hook failed; the connection was refused at open.`
-- **Cause:** The handler module's `attribution` export threw, returned a promise, returned a misshaped result, or returned an id outside the allowed form (a string of [a-zA-Z0-9_-], at most 64 characters).
+- **Cause:** The handler module's `attribution` export threw, returned a promise, returned a misshaped result, or returned an id outside the allowed form (a string of [a-zA-Z0-9_-], at most 64 characters). Diagnostics are throttled per failure kind to at most one emission per 60 seconds, with a suppressed count on the next window.
 - **Consequence:** That connection is closed with code 1008 before the application open hook runs. Attribution is fail-closed: a connection that cannot be attributed is refused rather than admitted unattributed, because an unattributed admission would silently stand down every tenant-scoped limit that reads the attribution.
 - **Automatic recovery:** None for that connection. The client may reconnect, which runs the resolver again against a fresh userData.
 - **Next action:** Read the attached error and fix the `attribution` export: return { tenantId?, principalId?, entitlement? } synchronously - each present value a string of [a-zA-Z0-9_-] with 1-64 characters - or null/undefined for an unattributed connection. For a rejected resolver value, the diagnostic describes the field, its type, string length and failed rule without copying the value. Resolve identity itself in the upgrade hook; attribution only derives from the userData that hook produced.
 - **Runtime help:** `docs/errors.md#adapter-err-attribution`
-- **Runtime sources:** [src/runtime/handler.js](../src/runtime/handler.js), [src/vite.js](../src/vite.js), [src/testing.js](../src/testing.js)
+- **Runtime sources:** [src/runtime/utils/attribution.js](../src/runtime/utils/attribution.js), [src/runtime/handler.js](../src/runtime/handler.js), [src/vite.js](../src/vite.js), [src/testing.js](../src/testing.js)
 
 <a id="adapter-err-subscribe-batch-hook"></a>
 ## `ADAPTER-ERR-SUBSCRIBE-BATCH-HOOK`
@@ -1181,7 +1185,7 @@ searchable log prefix is:
 - **Cause:** Recording a value threw. The containment wraps the adapter's own mirror of the instrument, so the throw is usually from the registry module the `websocket.metrics` option names, but adapter code runs first on that path and a failure there surfaces the same way.
 - **Consequence:** Where the value ends up depends on which side threw. The adapter records into its own mirror BEFORE delegating, so a throw from the configured registry loses the value only from that registry's scrape - `metricsSnapshot()` still has it. Every later call is attempted again, the containment being per call, so an instrument that throws for one label set or one transient keeps recording the rest; but the failures are printed once and then suppressed, so nothing tells you whether it kept failing. A series that stops moving reads as an idle server rather than a broken instrument.
 - **Automatic recovery:** The throw is contained per call, so the request or frame that triggered it completes normally, and a transient failure self-heals on the next call.
-- **Next action:** Read the error printed with this line - it is the original throw, and its stack says which side failed. Label cardinality and type mismatches in the registry module are the usual causes.
+- **Next action:** Read the bounded error detail printed with this line (name, optional code, and bounded message; stack traces and extra properties are omitted). Label cardinality and type mismatches in the registry module are the usual causes.
 - **Runtime help:** `docs/errors.md#adapter-err-metrics-instrument`
 - **Runtime sources:** [src/runtime/utils/metrics.js](../src/runtime/utils/metrics.js)
 
@@ -1328,3 +1332,27 @@ searchable log prefix is:
 - **Next action:** Find why the worker would not exit. A blocked event loop is the usual cause - a synchronous hook, an unbounded loop, or a native call that does not return - and it will happen again at the next exit request. Most exit requests print their reason above this line; the one that does not is the shutdown budget expiring, where the request went to every worker at once and this one did not go.
 - **Runtime help:** `docs/errors.md#adapter-err-worker-exit-sigkill`
 - **Runtime sources:** [src/runtime/index.js](../src/runtime/index.js)
+
+<a id="adapter-err-shared-topics-full"></a>
+## `ADAPTER-ERR-SHARED-TOPICS-FULL`
+
+- **Code/event:** `wire.shared-topics.full`
+- **Message prefix:** `[lantean/diagnostic source=svelte-adapter-uws component=runtime.wire event=wire.shared-topics.full severity=warn] Shared binary topic registry is full; additional subscribed shared topics fall back to JSON.`
+- **Cause:** More than 4096 simultaneously subscribed topics on this worker used a shared stateless binary codec, so no idle slot could be reclaimed from the bounded shared-topic registry.
+- **Consequence:** Existing active shared binary cohorts keep their server-wide wire IDs and binary delivery. Additional subscribed shared topics on this worker deliver their JSON fallback envelope instead, while still carrying binary codec metadata over the cluster relay so sibling workers with free slots can still deliver binary. Emitted at most once per 60 seconds using the monotonic clock, with a suppressed counter on subsequent windows.
+- **Automatic recovery:** When subscribers leave an active shared topic, its idle slot is reclaimed on a later shared publish to a subscribed topic, allowing that topic to upgrade to binary cohort delivery.
+- **Next action:** Check whether shared binary fan-out is being used on high-cardinality per-user or short-lived topics instead of shared room topics, or reduce concurrent subscribed shared topics per worker below 4096.
+- **Runtime help:** `docs/errors.md#adapter-err-shared-topics-full`
+- **Runtime sources:** [src/runtime/handler/shared-wire-id.js](../src/runtime/handler/shared-wire-id.js), [src/runtime/handler/platform.js](../src/runtime/handler/platform.js), [src/testing.js](../src/testing.js)
+
+<a id="adapter-err-group-async-on-join"></a>
+## `ADAPTER-ERR-GROUP-ASYNC-ON-JOIN`
+
+- **Code/event:** `group.async-on-join.rejected`
+- **Message prefix:** `[lantean/diagnostic source=svelte-adapter-uws component=plugins.groups event=group.async-on-join.rejected severity=error] An async group onJoin hook rejected after the join was refused.`
+- **Cause:** A group onJoin hook returned a Promise (or thenable) instead of a synchronous verdict, so group.join() threw synchronously and refused membership; the returned Promise later rejected.
+- **Consequence:** Membership was never installed and the late rejection was contained so it could not become an unhandled rejection that terminates the worker. Only a redacted group reference and bounded error projection are emitted.
+- **Automatic recovery:** None; the join was already refused synchronously.
+- **Next action:** Make onJoin synchronous: complete any async authorization or database checks before calling group.join() (or inside an async subscribe hook before delegating to group.join()).
+- **Runtime help:** `docs/errors.md#adapter-err-group-async-on-join`
+- **Runtime sources:** [src/plugins/groups/server.js](../src/plugins/groups/server.js)

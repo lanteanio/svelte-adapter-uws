@@ -7,6 +7,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ADAPTER_ERROR_IDS, ADAPTER_ERROR_REGISTRY } from '../src/runtime/error-registry.js';
 import { setOperationalEventSink } from '../src/runtime/diagnostic.js';
+import { setRuntimeEnv, resetRuntimeEnv } from '../src/runtime/runtime.js';
+import { ATTRIBUTION_FAILURE_REPORT_INTERVAL_MS } from '../src/runtime/utils/attribution.js';
 import { attribution } from '../src/connection.js';
 
 let uWS;
@@ -57,6 +59,7 @@ async function connect(url) {
 
 afterEach(async () => {
 	setOperationalEventSink(null);
+	resetRuntimeEnv();
 	vi.restoreAllMocks();
 	try { client?.ws.terminate(); } catch { /* already gone */ }
 	client = null;
@@ -209,5 +212,76 @@ describeUWS('attribution on createTestServer', () => {
 		await client.closedPromise;
 		await new Promise((resolve) => setTimeout(resolve, 50));
 		expect(ran).toEqual(['open', 'close']);
+	});
+
+	it('throttles repeated refusals over 60 s monotonic windows with suppressed count and application dataClass', async () => {
+		let mono = 10_000;
+		setRuntimeEnv({ clock: { monotonic: () => mono } });
+		const { createTestServer } = await import('../src/testing.js');
+		const events = [];
+		setOperationalEventSink((record) => { events.push(record); });
+		server = await createTestServer({
+			handler: {
+				attribution: () => ({ tenantId: 'not a valid id' })
+			}
+		});
+		for (let i = 0; i < 3; i++) {
+			const c = await connect(server.wsUrl);
+			expect((await c.closedPromise).code).toBe(1008);
+			c.ws.terminate();
+		}
+		const firstWindow = events.filter((e) => e.event === 'runtime.websocket-attribution.failed');
+		expect(firstWindow).toHaveLength(1);
+		expect(firstWindow[0].dataClass).toBe('application');
+		expect(firstWindow[0].attributes.suppressed).toBeUndefined();
+
+		mono += ATTRIBUTION_FAILURE_REPORT_INTERVAL_MS;
+		client = await connect(server.wsUrl);
+		expect((await client.closedPromise).code).toBe(1008);
+		const all = events.filter((e) => e.event === 'runtime.websocket-attribution.failed');
+		expect(all).toHaveLength(2);
+		expect(all[1].dataClass).toBe('application');
+		expect(all[1].attributes.suppressed).toBe(2);
+	});
+
+	it('closes 1008 and emits bounded diagnostics when attribution throws a revoked or trapping Proxy', async () => {
+		let mono = 20_000;
+		setRuntimeEnv({ clock: { monotonic: () => mono } });
+		const { createTestServer } = await import('../src/testing.js');
+		const events = [];
+		setOperationalEventSink((record) => { events.push(record); });
+		let mode = 'revoked';
+		server = await createTestServer({
+			handler: {
+				attribution() {
+					if (mode === 'revoked') {
+						const { proxy, revoke } = Proxy.revocable({}, {});
+						revoke();
+						throw proxy;
+					}
+					throw new Proxy({}, { get() { throw new Error('trap boom'); } });
+				}
+			}
+		});
+
+		const first = await connect(server.wsUrl);
+		expect((await first.closedPromise).code).toBe(1008);
+		first.ws.terminate();
+
+		mode = 'trap';
+		const second = await connect(server.wsUrl);
+		expect((await second.closedPromise).code).toBe(1008);
+		second.ws.terminate();
+
+		expect(events.filter((e) => e.event === 'runtime.websocket-attribution.failed')).toHaveLength(1);
+
+		mono += ATTRIBUTION_FAILURE_REPORT_INTERVAL_MS;
+		client = await connect(server.wsUrl);
+		expect((await client.closedPromise).code).toBe(1008);
+		const all = events.filter((e) => e.event === 'runtime.websocket-attribution.failed');
+		expect(all).toHaveLength(2);
+		expect(all[1].dataClass).toBe('application');
+		expect(all[1].attributes.suppressed).toBe(1);
+		expect(all[1].attributes.error.message).toBe('Uninspectable thrown value');
 	});
 });

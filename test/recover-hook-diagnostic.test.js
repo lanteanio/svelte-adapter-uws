@@ -43,7 +43,7 @@ describe('recover-hook operational diagnostics', () => {
 		const failure = { name: 'n'.repeat(100), code: 'c'.repeat(100), message: 'm'.repeat(600), stack: 'private-recover-stack', driver: { details: 'private-recover-driver' } };
 		reportRecoverHookError(failure);
 		expect(delivered).toHaveLength(1);
-		expect(delivered[0]).toMatchObject({ source: 'svelte-adapter-uws', component: 'runtime.resume', event: 'ws.recover-hook.threw', severity: 'error', dataClass: 'pseudonymous', attributes: { errorId: 'ADAPTER-ERR-RECOVER-HOOK' } });
+		expect(delivered[0]).toMatchObject({ source: 'svelte-adapter-uws', component: 'runtime.resume', event: 'ws.recover-hook.threw', severity: 'error', dataClass: 'application', attributes: { errorId: 'ADAPTER-ERR-RECOVER-HOOK' } });
 		expect(delivered[0].attributes.error).toEqual({ name: 'n'.repeat(80), code: 'c'.repeat(80), message: 'm'.repeat(512) });
 		expect(JSON.stringify(delivered)).not.toContain('private-recover');
 		expect(redacted[0].attributes.error.message).toBe('[redacted]');
@@ -85,7 +85,7 @@ describe('recover-hook operational diagnostics', () => {
 			await expect.poll(() => frames.filter(frame => frame.type === 'subscribed' && frame.ref === 17).map(frame => frame.topic).sort()).toEqual(topics.sort());
 			const failures = events.filter(record => record.event === 'ws.recover-hook.threw');
 			expect(failures).toHaveLength(1);
-			expect(failures[0]).toMatchObject({ dataClass: 'pseudonymous', attributes: { errorId: 'ADAPTER-ERR-RECOVER-HOOK', error: expectedFailure(mode) } });
+			expect(failures[0]).toMatchObject({ dataClass: 'application', attributes: { errorId: 'ADAPTER-ERR-RECOVER-HOOK', error: expectedFailure(mode) } });
 			expect(JSON.stringify(failures)).not.toContain('private-recover');
 			expect(consoleError).not.toHaveBeenCalled();
 			ws.send('{"type":"publish-live"}');

@@ -295,4 +295,18 @@ describe('cursor attach error classes', () => {
 		expect(new Narrower('op', 't', 'R')).toBeInstanceOf(Narrower);
 		expect(new Narrower('op', 't', 'R')).toBeInstanceOf(SubscribeDeniedError);
 	});
+
+	it('omits raw topic strings from error messages while preserving the topic property', () => {
+		const secretTopic = 'tenant:acme:user-secret-room';
+		const closed = new WsClosedError('cursor.attach', secretTopic);
+		expect(closed.topic).toBe(secretTopic);
+		expect(closed.message).not.toContain(secretTopic);
+		expect(closed.message).toContain('cursor.attach');
+
+		const denied = new SubscribeDeniedError('cursor.attach', secretTopic, 'FORBIDDEN');
+		expect(denied.topic).toBe(secretTopic);
+		expect(denied.reason).toBe('FORBIDDEN');
+		expect(denied.message).not.toContain(secretTopic);
+		expect(denied.message).toContain('FORBIDDEN');
+	});
 });

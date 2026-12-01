@@ -92,7 +92,7 @@ export async function warmSSR(paths, platform) {
 				component: 'runtime.warmup',
 				event: 'runtime.warmup.render-failed',
 				severity: 'warn',
-				dataClass: 'pseudonymous',
+				dataClass: 'application',
 				message: 'A boot warmup render failed; readiness proceeds without it.',
 				attributes: { path: p, error: diagnosticError(err) }
 			});

@@ -73,6 +73,7 @@
 	"src/runtime/handler/static-assets.js": ["cleanAliases.set","decodeCache.set","staticCache.set"],
 	"src/runtime/handler/wire-fanout.js": ["frames.set"],
 	"src/runtime/handler/wire-state.js": ["m.set"],
+	"src/runtime/utils/attribution.js": ["ATTRIBUTION_FAILURE_KINDS.set","byKind.set"],
 	"src/runtime/utils/backpressure.js": ["lastByKey.set","selfReplacements.set"],
 	"src/runtime/utils/delivery-authorization.js": ["backlogs.set"],
 	"src/runtime/utils/egress-account.js": ["map.set","memo.set","preparedBatchBodies.set"],

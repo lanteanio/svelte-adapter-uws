@@ -886,9 +886,13 @@ describe('ADAPTER-ERR-METRICS-INSTRUMENT', () => {
 		resetMetricMirror();
 	});
 
-	it('prints once with the original throw, and every later call is still attempted', () => {
+	it('prints once with a bounded error projection, and every later call is still attempted', () => {
 		const errSpy = stub('error');
-		const boom = new Error('label cardinality exceeded');
+		const boom = Object.assign(new Error('label cardinality exceeded'), {
+			code: 'E_CARDINALITY',
+			secretLabel: 'private-label-value',
+			stack: 'private-metrics-stack'
+		});
 		let calls = 0;
 		const contained = containMetricInstrument({
 			inc() {
@@ -902,8 +906,14 @@ describe('ADAPTER-ERR-METRICS-INSTRUMENT', () => {
 		expect(() => contained.inc({ route: 'a' })).not.toThrow();
 		expect(errSpy).toHaveBeenCalledTimes(1);
 		expect(errSpy.mock.calls[0][0]).toBe(adapterConsoleLine(ADAPTER_ERROR_IDS.METRICS_INSTRUMENT));
-		// nextAction: the printed error is the original throw.
-		expect(errSpy.mock.calls[0][1]).toBe(boom);
+		// nextAction: the printed error is a bounded projection without stack or extra properties.
+		expect(errSpy.mock.calls[0][1]).not.toBe(boom);
+		expect(errSpy.mock.calls[0][1]).toEqual({
+			name: 'Error',
+			code: 'E_CARDINALITY',
+			message: 'label cardinality exceeded'
+		});
+		expect(JSON.stringify(errSpy.mock.calls[0][1])).not.toMatch(/private-label-value|private-metrics-stack/);
 		// The next call is attempted again - a transient self-heals - while
 		// nothing further prints, which is exactly the suppression the
 		// consequence warns makes a still-broken instrument look idle.

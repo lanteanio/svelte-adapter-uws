@@ -56,7 +56,7 @@ function consoleSafeHookDiagnostic(record) {
 		return record;
 	}
 	// Use the registry-owned id even if a failing sink changed the attributes.
-	return { ...record, attributes: { errorId } };
+	return { ...record, dataClass: 'operational', attributes: { errorId } };
 }
 
 function defaultOperationalEventSink(record) {

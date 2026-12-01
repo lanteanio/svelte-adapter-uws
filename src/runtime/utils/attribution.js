@@ -21,8 +21,28 @@
 // degradation the config guards refuse everywhere else.
 
 import { WS_ATTRIBUTION } from './ws-symbols.js';
+import { monotonicNow } from '../runtime.js';
+import { emitOperationalEvent, diagnosticError } from '../diagnostic.js';
 
 const VALID_ID = /^[a-zA-Z0-9_-]{1,64}$/;
+/** @type {WeakMap<object, string>} */
+const ATTRIBUTION_FAILURE_KINDS = new WeakMap();
+
+/** Minimum monotonic window between attribution refusal diagnostics of the same failure kind. */
+export const ATTRIBUTION_FAILURE_REPORT_INTERVAL_MS = 60_000;
+
+/**
+ * Tag contract TypeErrors with a finite failure-kind enum in a private WeakMap
+ * so runtime refusal diagnostics throttle per kind without unbounded key growth
+ * or touching properties on thrown user objects.
+ * @param {string} kind
+ * @param {string} message
+ */
+function attributionTypeError(kind, message) {
+	const err = new TypeError(message);
+	ATTRIBUTION_FAILURE_KINDS.set(err, kind);
+	return err;
+}
 
 /**
  * The one shared attribution id rule: `[a-zA-Z0-9_-]`, 1..64 chars. Exported
@@ -81,19 +101,22 @@ export function resolveAttribution(hook, user) {
 	// connection silently unattributed and stand down every tenant-scoped
 	// limit downstream without a word.
 	if (typeof hook !== 'function') {
-		throw new TypeError(
+		throw attributionTypeError(
+			'non-function',
 			`the attribution export must be a function (user) => { tenantId?, principalId?, entitlement? }; got ${describeValue(hook)}`
 		);
 	}
 	const result = hook(user);
 	if (result === null || result === undefined) return null;
 	if (typeof result !== 'object' || Array.isArray(result)) {
-		throw new TypeError(
+		throw attributionTypeError(
+			'invalid-result',
 			`attribution must return { tenantId?, principalId?, entitlement? } or null; got ${describeValue(result)}`
 		);
 	}
 	if (typeof (/** @type {any} */ (result).then) === 'function') {
-		throw new TypeError(
+		throw attributionTypeError(
+			'async-result',
 			'attribution must be synchronous: it is resolved inside the open callback, ' +
 			'before the open hook and every limiter can read it. Resolve identity in the ' +
 			'(async-capable) upgrade hook and derive the attribution from userData here.'
@@ -103,7 +126,8 @@ export function resolveAttribution(hook, user) {
 	// meaning "unattributed" is the degradation this contract exists to end.
 	for (const key of Object.keys(result)) {
 		if (!FIELD_SET.has(key)) {
-			throw new TypeError(
+			throw attributionTypeError(
+				'unknown-field',
 				`attribution returned an unknown field (${describeValue(key)}); the contract is { tenantId?, principalId?, entitlement? }`
 			);
 		}
@@ -119,7 +143,8 @@ export function resolveAttribution(hook, user) {
 			if (typeof value === 'string' && value.length > 0 && value.length <= 64) {
 				detail += ` with a disallowed character at index ${value.search(/[^a-zA-Z0-9_-]/)}`;
 			}
-			throw new TypeError(
+			throw attributionTypeError(
+				'invalid-' + field,
 				`attribution.${field} must be a string of [a-zA-Z0-9_-], 1-64 chars; got ${detail}`
 			);
 		}
@@ -128,6 +153,57 @@ export function resolveAttribution(hook, user) {
 	}
 	if (!present) return null;
 	return Object.freeze(out);
+}
+
+/**
+ * Create a bounded per-failure-kind diagnostic reporter for attribution refusals.
+ * Keys belong to a finite 8-value enum (non-function, invalid-result, async-result,
+ * unknown-field, invalid-tenantId, invalid-principalId, invalid-entitlement,
+ * resolver-threw) and each kind emits at most once per 60 seconds using a
+ * monotonic clock, reporting any suppressed repeats on the next window.
+ * @param {{ monotonicNow?: () => number, emit?: (record: any) => void }} [options]
+ */
+export function createAttributionFailureReporter({ monotonicNow: clock = monotonicNow, emit = emitOperationalEvent } = {}) {
+	/** @type {Map<string, { lastEmittedAt: number, suppressed: number }>} */
+	const byKind = new Map();
+	const report = (requestId, err) => {
+		try {
+			const kind = (err !== null && (typeof err === 'object' || typeof err === 'function')
+				? ATTRIBUTION_FAILURE_KINDS.get(err)
+				: undefined) ?? 'resolver-threw';
+			const at = clock();
+			let entry = byKind.get(kind);
+			if (entry === undefined) {
+				entry = { lastEmittedAt: -Infinity, suppressed: 0 };
+				byKind.set(kind, entry);
+			}
+			if (at >= entry.lastEmittedAt && at - entry.lastEmittedAt < ATTRIBUTION_FAILURE_REPORT_INTERVAL_MS) {
+				entry.suppressed++;
+				return false;
+			}
+			const skipped = entry.suppressed;
+			entry.lastEmittedAt = at;
+			entry.suppressed = 0;
+			/** @type {Record<string, unknown>} */
+			const attributes = { requestId, error: diagnosticError(err) };
+			if (skipped > 0) attributes.suppressed = skipped;
+			emit({
+				source: 'svelte-adapter-uws',
+				component: 'runtime.websocket-attribution',
+				event: 'runtime.websocket-attribution.failed',
+				severity: 'error',
+				dataClass: 'application',
+				message: 'The WebSocket attribution hook failed; the connection was refused at open.',
+				attributes
+			});
+			return true;
+		} catch {
+			/* reporting must not bypass the 1008 close */
+			return false;
+		}
+	};
+	report.reset = () => byKind.clear();
+	return report;
 }
 
 /**

@@ -4,8 +4,10 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import {
 	acquireSharedWireId, releaseSharedWireId, getSharedWireId, _resetSharedWireIds,
-	SHARED_WIRE_ID_BASE
+	SHARED_WIRE_ID_BASE, MAX_SHARED_TOPICS, SHARED_TOPIC_RECLAIM_SCAN,
+	SHARED_TOPICS_FULL_REPORT_INTERVAL_MS, sharedTopicAvailable, createSharedTopicsFullReporter
 } from '../src/runtime/handler/shared-wire-id.js';
+import { ADAPTER_ERROR_IDS } from '../src/runtime/error-registry.js';
 import { MAX_SUBSCRIPTIONS_PER_CONNECTION } from '../src/runtime/utils/caps.js';
 
 describe('shared wire-id table', () => {
@@ -54,5 +56,84 @@ describe('shared wire-id table', () => {
 	it('release is a safe no-op for an unknown topic', () => {
 		expect(() => releaseSharedWireId('ghost')).not.toThrow();
 		expect(getSharedWireId('ghost')).toBeUndefined();
+	});
+
+	it('reclaims an idle slot behind busy head entries within its bounded scan window', () => {
+		const topics = new Map();
+		const active = new Set();
+		for (let i = 0; i < MAX_SHARED_TOPICS; i++) {
+			const name = 't:' + i;
+			topics.set(name, 'cap:1');
+			if (i !== SHARED_TOPIC_RECLAIM_SCAN - 1) active.add(name);
+		}
+		const app = { numSubscribers: (t) => (active.has(t) ? 1 : 0) };
+		const refs = (t) => (active.has(t) ? 1 : 0);
+
+		expect(sharedTopicAvailable(topics, 'incoming', app, refs)).toBe(true);
+		expect(topics.size).toBe(MAX_SHARED_TOPICS - 1);
+		expect(topics.has('t:' + (SHARED_TOPIC_RECLAIM_SCAN - 1))).toBe(false);
+		expect(topics.has('t:0')).toBe(true);
+	});
+
+	it('returns false without evicting when all scanned candidates are occupied', () => {
+		const topics = new Map();
+		for (let i = 0; i < MAX_SHARED_TOPICS; i++) topics.set('busy:' + i, 'cap:1');
+		let nativeCalls = 0;
+		const app = { numSubscribers: () => { nativeCalls++; return 1; } };
+		const refs = () => 1;
+
+		expect(sharedTopicAvailable(topics, 'overflow', app, refs)).toBe(false);
+		expect(topics.size).toBe(MAX_SHARED_TOPICS);
+		// Occupied binary cohort refs short-circuit in JS without crossing into app.numSubscribers.
+		expect(nativeCalls).toBe(0);
+	});
+
+	it('throttles full-registry diagnostics once per monotonic window and reports suppressed repeats', () => {
+		let clock = 0;
+		const seen = [];
+		const report = createSharedTopicsFullReporter({
+			monotonicNow: () => clock,
+			emit: (record) => seen.push(record)
+		});
+
+		expect(report(MAX_SHARED_TOPICS)).toBe(true);
+		expect(seen).toHaveLength(1);
+		expect(seen[0]).toMatchObject({
+			source: 'svelte-adapter-uws',
+			component: 'runtime.wire',
+			event: 'wire.shared-topics.full',
+			severity: 'warn',
+			dataClass: 'operational',
+			attributes: {
+				errorId: ADAPTER_ERROR_IDS.SHARED_TOPICS_FULL,
+				limit: MAX_SHARED_TOPICS,
+				active: MAX_SHARED_TOPICS,
+				suppressed: 0
+			}
+		});
+
+		clock = SHARED_TOPICS_FULL_REPORT_INTERVAL_MS - 1;
+		expect(report(MAX_SHARED_TOPICS)).toBe(false);
+		expect(report(MAX_SHARED_TOPICS)).toBe(false);
+		expect(seen).toHaveLength(1);
+
+		clock = SHARED_TOPICS_FULL_REPORT_INTERVAL_MS;
+		expect(report(MAX_SHARED_TOPICS)).toBe(true);
+		expect(seen).toHaveLength(2);
+		expect(seen[1].attributes.suppressed).toBe(2);
+	});
+
+	it('contains clock and emit throws inside createSharedTopicsFullReporter', () => {
+		const throwingClock = createSharedTopicsFullReporter({
+			monotonicNow: () => { throw new Error('clock boom'); },
+			emit: () => {}
+		});
+		expect(throwingClock(MAX_SHARED_TOPICS)).toBe(false);
+
+		const throwingEmit = createSharedTopicsFullReporter({
+			monotonicNow: () => 1000,
+			emit: () => { throw new Error('emit boom'); }
+		});
+		expect(throwingEmit(MAX_SHARED_TOPICS)).toBe(false);
 	});
 });

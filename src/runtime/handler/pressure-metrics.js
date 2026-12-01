@@ -478,7 +478,7 @@ function samplePressure(thresholds) {
 					component: 'runtime.pressure',
 					event: 'pressure.listener-failed',
 					severity: 'error',
-					dataClass: 'pseudonymous',
+					dataClass: 'application',
 					message: 'A pressure listener failed.',
 					attributes: { error: diagnosticError(err) }
 				});
@@ -498,7 +498,7 @@ function samplePressure(thresholds) {
 						component: 'runtime.pressure',
 						event: 'pressure.publish-rate-listener-failed',
 						severity: 'error',
-						dataClass: 'pseudonymous',
+						dataClass: 'application',
 						message: 'A publish-rate listener failed.',
 						attributes: { error: diagnosticError(err) }
 					});

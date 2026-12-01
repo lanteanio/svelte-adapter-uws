@@ -375,7 +375,7 @@ function containMessageWorkFailure(ws, err) {
 			component: 'runtime.websocket',
 			event: 'ws.message-work.failed',
 			severity: 'error',
-			dataClass: 'pseudonymous',
+			dataClass: 'application',
 			message: 'Handling a client frame failed inside the adapter; the connection was closed.',
 			attributes: { errorId: ADAPTER_ERROR_IDS.MESSAGE_WORK, requestId, error: diagnosticError(err) }
 		});

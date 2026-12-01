@@ -21,7 +21,7 @@ async function waitFor(test, label) {
 
 (hasUWS ? describe : describe.skip)('cursor membership on a live socket', () => {
 	let server, tracker, connection, stop, renew, sweep, worker;
-	let clock, lost, opens, latest;
+	let clock, lost, opens, latest, pendingRenew, rosterRegistrations, rosterClears;
 	const peers = [];
 
 	afterEach(async () => {
@@ -33,7 +33,7 @@ async function waitFor(test, label) {
 		await server?.close();
 		serverRuntime.resetRuntimeEnv();
 		browserRuntime.resetRuntimeEnv();
-		stop = connection = worker = null;
+		stop = connection = worker = pendingRenew = null;
 	});
 
 	async function start(options = {}, missed = null, useWorker = false) {
@@ -41,14 +41,34 @@ async function waitFor(test, label) {
 		lost = 0;
 		opens = 0;
 		latest = new Map();
+		pendingRenew = null;
+		rosterRegistrations = 0;
+		rosterClears = 0;
+		renew = () => {
+			if (pendingRenew === null) throw new Error('no ROSTER_INTERVAL timer is currently scheduled');
+			const scheduled = pendingRenew;
+			pendingRenew = null;
+			clearTimeout(scheduled.timer);
+			scheduled.cb();
+		};
 		serverRuntime.setRuntimeEnv({ timers: {
 			set(cb, ms, ...args) {
 				const timer = setTimeout(cb, ms, ...args);
-				if (ms === ROSTER_INTERVAL) renew = () => { clearTimeout(timer); cb(); };
+				if (ms === ROSTER_INTERVAL) {
+					rosterRegistrations++;
+					pendingRenew = { timer, cb: () => cb(...args) };
+				}
 				return timer;
+			},
+			clear(timer) {
+				if (pendingRenew !== null && pendingRenew.timer === timer) {
+					rosterClears++;
+					pendingRenew = null;
+				}
+				return clearTimeout(timer);
 			}
 		} });
-		browserRuntime.setRuntimeEnv({ clock: { now: () => clock }, timers: {
+		browserRuntime.setRuntimeEnv({ clock: { now: () => clock, monotonic: () => clock }, timers: {
 			setInterval(cb, ms, ...args) {
 				if (ms === ROSTER_INTERVAL) sweep = cb;
 				return setInterval(cb, ms, ...args);
@@ -221,5 +241,34 @@ async function waitFor(test, label) {
 		expect(await visible(2)).not.toBe(oldKey);
 		expect([...latest.values()][0].user.name).toBe('member-3');
 		expect(latest.size).toBe(1);
+	});
+
+	it('re-arms ROSTER_INTERVAL across repeated renewals and stops scheduling once the last member leaves', async () => {
+		await start({}, null, true);
+		expect(rosterRegistrations).toBe(0);
+		expect(() => renew()).toThrow(/ROSTER_INTERVAL/);
+
+		const mover = await peer();
+		await move(mover, 'board', 1);
+		await waitFor(() => latest.size === 1 && worker._state.positionMap.size === 1, 'initial move visible');
+		expect(rosterRegistrations).toBe(1);
+		expect(pendingRenew).not.toBeNull();
+
+		// 1st, 2nd, and 3rd renewals must each consume the armed timer and register a fresh one.
+		for (let round = 1; round <= 3; round++) {
+			clock += ROSTER_INTERVAL;
+			renew();
+			expect(rosterRegistrations).toBe(round + 1);
+			expect(pendingRenew).not.toBeNull();
+			await waitFor(() => worker._state.rosterSeen.values().next().value === clock, 'renewal ' + round + ' landed');
+		}
+
+		// Once the last member departs, the armed renewal timer is cleared and none is re-armed.
+		mover.close();
+		await waitFor(() => tracker.list('board').length === 0, 'last member left');
+		expect(pendingRenew).toBeNull();
+		expect(rosterClears).toBe(1);
+		expect(rosterRegistrations).toBe(4);
+		expect(() => renew()).toThrow(/ROSTER_INTERVAL/);
 	});
 });

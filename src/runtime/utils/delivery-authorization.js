@@ -95,7 +95,7 @@ function reportFailed(ws, reason, error, closeCode) {
 		component: 'runtime.delivery-authorization',
 		event: 'delivery-authorization.failed',
 		severity: 'error',
-		dataClass: 'pseudonymous',
+		dataClass: reason === 'error' ? 'application' : 'pseudonymous',
 		message: 'The delivery policy could not decide a frame and its connection is closed; closeCode is 1011, or null when it was already closed.',
 		attributes: {
 			requestId: requestIdOf(ws),

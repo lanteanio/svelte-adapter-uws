@@ -17,7 +17,7 @@ import { createSeqBound } from './runtime/utils/seq-bound.js';
 import { createByteBudget, controlFrameBytes, MAX_CONTROL_EGRESS_BYTES, CONTROL_EGRESS_WINDOW_MS, CONTROL_FLOOD_CLOSE_CODE } from './runtime/utils/byte-budget.js';
 import { mergeSamples } from './runtime/utils/metrics-merge.js';
 import { buildBinaryFrame, allocWireId, retireWireId, wireIdAnnounce, createCapCounts, createLeaseState, leaseGrantFrame, leaseReportedSaturation, controlFrameTooLargeFrame, DEFAULT_GRANT } from './runtime/wire.js';
-import { createSharedWireIdTable, sharedTopicAvailable } from './runtime/handler/shared-wire-id.js';
+import { MAX_SHARED_TOPICS, createSharedWireIdTable, createSharedTopicsFullReporter, sharedTopicAvailable } from './runtime/handler/shared-wire-id.js';
 import { FORBIDDEN_METHODS, send400, send405, endText, endBodyless, sendHandshakeRefusal, assertResponseStatus, scanFraming, sendFramingRefusal } from './runtime/handler/http-helpers.js';
 import { readResponseBytes, discardResponseBody } from './runtime/handler/response-body.js';
 import { webSocketHandshakeRefusal, isWebSocketUpgradeAttempt, readUwsHandshake } from './runtime/utils/ws-handshake.js';
@@ -37,7 +37,7 @@ import { guardSocketSubscribe, subscribeToCohort } from './runtime/utils/subscri
 import { guardCloseFrames, closeFrameReason } from './runtime/utils/close-frame.js';
 import { LEAVE_CLOSE_CODE } from './runtime/utils/close-contract.js';
 import { createConnectionPermitCarrier } from './runtime/utils/connection-permit.js';
-import { installAttribution } from './runtime/utils/attribution.js';
+import { installAttribution, createAttributionFailureReporter } from './runtime/utils/attribution.js';
 import { normalizeEgressOptions, createEgressAccount, excludedRecipient, binaryFrameChargeBytes, envelopeWireBytes, markAdmitted, rememberPreparedBody, preparedBatchBody, admittedByBatch } from './runtime/utils/egress-account.js';
 import { privateValueMetadata } from './runtime/utils/observability-privacy.js';
 import {
@@ -331,6 +331,7 @@ export async function createTestServer(options = {}) {
 	const admission = createUpgradeAdmission(upgradeAdmission);
 	const connectionPermitCarrier = createConnectionPermitCarrier();
 	const failedOpenConnections = new WeakSet();
+	const reportAttributionFailureT = createAttributionFailureReporter({ monotonicNow });
 	// A native open with admission enabled already owns its upgrade permit.
 	// Early setup may fail before its private marker can be read or restored.
 	function failOpen(ws, err, requestId, releasePermit) {
@@ -345,7 +346,7 @@ export async function createTestServer(options = {}) {
 			component: 'runtime.websocket-open',
 			event: 'runtime.websocket-open.failed',
 			severity: 'error',
-			dataClass: 'pseudonymous',
+			dataClass: 'application',
 			message: 'Connection setup failed after the upgrade completed.',
 			attributes: { requestId, error: diagnosticError(err) }
 		});
@@ -791,7 +792,7 @@ export async function createTestServer(options = {}) {
 				component: 'runtime.websocket',
 				event: 'ws.send-coalesced.unserializable',
 				severity: 'error',
-				dataClass: 'pseudonymous',
+				dataClass: 'application',
 				message: 'A queued sendCoalesced value could not be sent and was dropped.',
 				attributes: {
 					errorId: ADAPTER_ERROR_IDS.COALESCED_UNSERIALIZABLE,
@@ -1136,8 +1137,9 @@ export async function createTestServer(options = {}) {
 	}
 
 	// Per-server shared-fan-out topic registry (mirror of handler/state.js
-	// sharedTopics): a topic enters on its first shared publish.
+	// sharedTopics): a topic enters on its first shared publish with subscribers.
 	const sharedTopicsT = new Map();
+	const reportSharedTopicsFullT = createSharedTopicsFullReporter({ monotonicNow });
 
 	// Relay-receive codec containment, mirroring handler/platform.js: a codec
 	// that throws or returns a non-Uint8Array while re-encoding a relayed frame
@@ -1779,8 +1781,26 @@ export async function createTestServer(options = {}) {
 				}
 				// Stateless codec: encoded once above, sent many.
 				const shared = wire.shared && excludeWs === null;
-				if (payload == null || (shared && !sharedTopicAvailable(sharedTopicsT, topic, app, sharedWireIds.refs))) {
-					// A declined encoding or a full cohort registry sends JSON to every recipient.
+				let existingSharedCap;
+				let sharedAdmitted = false;
+				if (shared && payload != null) {
+					existingSharedCap = sharedTopicsT.get(topic);
+					if (existingSharedCap !== undefined) {
+						sharedAdmitted = true;
+						if (sharedTopicsT.size >= MAX_SHARED_TOPICS && (sharedWireIds.refs(topic) > 0 || app.numSubscribers(topic) > 0)) {
+							sharedTopicsT.delete(topic);
+							sharedTopicsT.set(topic, existingSharedCap);
+						}
+					} else if (app.numSubscribers(topic) > 0) {
+						if (sharedTopicAvailable(sharedTopicsT, topic, app, sharedWireIds.refs)) {
+							sharedAdmitted = true;
+						} else {
+							reportSharedTopicsFullT(sharedTopicsT.size);
+						}
+					}
+				}
+				if (payload == null || (shared && !sharedAdmitted)) {
+					// A declined encoding, unsubscribed shared topic, or full cohort registry sends JSON.
 					if (!isRelay) chargeEgressT(topic, egressTenant, 1, recipients, chargeableBytes(env, recipients));
 					if (excludeWs === null) {
 						if (chaos.scenario === null) return deliveryAuthorization.publish(app, wsConnections, topic, env, false, false);
@@ -1802,12 +1822,12 @@ export async function createTestServer(options = {}) {
 					});
 
 				}
-				// Shared binary fan-out (mirror of handler.js): the first shared publish
-				// migrates current subscribers into cohorts, then the publish is two native
+				// Shared binary fan-out (mirror of handler.js): admitting a subscribed topic
+				// migrates current subscribers into cohorts, then each publish is two native
 				// app.publish calls - the 0x03 frame to `topic\0bin`, the envelope to
 				// `topic\0json`. excludeWs falls through to the per-subscriber walk below.
 				if (shared) {
-					if (!sharedTopicsT.has(topic)) {
+					if (existingSharedCap === undefined) {
 						sharedTopicsT.set(topic, wire.capability);
 						for (const ws of wsConnections) {
 							let ud;
@@ -3484,7 +3504,7 @@ export async function createTestServer(options = {}) {
 						component: 'runtime.websocket-upgrade',
 						event: 'runtime.websocket-upgrade.failed',
 						severity: 'error',
-						dataClass: 'pseudonymous',
+						dataClass: 'application',
 						message: 'The WebSocket upgrade hook failed.',
 						attributes: { requestId: wsRequestId, error: diagnosticError(err) }
 					});
@@ -3538,15 +3558,7 @@ export async function createTestServer(options = {}) {
 				try {
 					installAttribution(handler.attribution, userData);
 				} catch (err) {
-					emitOperationalEvent({
-						source: 'svelte-adapter-uws',
-						component: 'runtime.websocket-attribution',
-						event: 'runtime.websocket-attribution.failed',
-						severity: 'error',
-						dataClass: 'pseudonymous',
-						message: 'The WebSocket attribution hook failed; the connection was refused at open.',
-						attributes: { requestId: wsPlatform.requestId, error: diagnosticError(err) }
-					});
+					reportAttributionFailureT(wsPlatform.requestId, err);
 					try { ws.end(1008, 'Attribution failed'); } catch { /* native side already gone */ }
 					return;
 				}

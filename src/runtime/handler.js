@@ -67,7 +67,7 @@ import { collectRequestHeaders, declareSingleValuedProxyHeaders, framingRefusal,
 import { createSlidingWindowLimiter } from './utils/rate-limiter.js';
 import { createMessageAdmission, messageOverloadedFrame, runAdmittedMessageHook, runAdmittedMessageWork } from './utils/message-admission.js';
 import { createConnectionPermitCarrier } from './utils/connection-permit.js';
-import { installAttribution } from './utils/attribution.js';
+import { installAttribution, createAttributionFailureReporter } from './utils/attribution.js';
 import { configureEgress } from './handler/egress-budget.js';
 import { recordBackpressureDrop } from './utils/backpressure.js';
 import {
@@ -706,6 +706,7 @@ if (WS_ENABLED) {
 	const admission = createUpgradeAdmission(wsOptions.upgradeAdmission);
 	const connectionPermitCarrier = createConnectionPermitCarrier();
 	const failedOpenConnections = new WeakSet();
+	const reportAttributionFailure = createAttributionFailureReporter();
 	// A native open with admission enabled already owns its upgrade permit.
 	// Early setup may fail before its private marker can be read or restored.
 	function failOpen(ws, err, requestId, releasePermit) {
@@ -720,7 +721,7 @@ if (WS_ENABLED) {
 			component: 'runtime.websocket-open',
 			event: 'runtime.websocket-open.failed',
 			severity: 'error',
-			dataClass: 'pseudonymous',
+			dataClass: 'application',
 			message: 'Connection setup failed after the upgrade completed.',
 			attributes: { requestId, error: diagnosticError(err) }
 		});
@@ -1712,7 +1713,7 @@ if (WS_ENABLED) {
 						component: 'runtime.authenticate',
 						event: 'runtime.authenticate.failed',
 						severity: 'error',
-						dataClass: 'pseudonymous',
+						dataClass: 'application',
 						message: 'The WebSocket authentication endpoint failed.',
 						attributes: { requestId: authRequestId, error: diagnosticError(err) }
 					});
@@ -2377,7 +2378,7 @@ if (WS_ENABLED) {
 						component: 'runtime.websocket-upgrade',
 						event: 'runtime.websocket-upgrade.failed',
 						severity: 'error',
-						dataClass: 'pseudonymous',
+						dataClass: 'application',
 						message: 'The WebSocket upgrade hook failed.',
 						attributes: { requestId: wsRequestId, error: diagnosticError(err) }
 					});
@@ -2454,15 +2455,7 @@ if (WS_ENABLED) {
 				try {
 					installAttribution(wsModule.attribution, userData);
 				} catch (err) {
-					emitOperationalEvent({
-						source: 'svelte-adapter-uws',
-						component: 'runtime.websocket-attribution',
-						event: 'runtime.websocket-attribution.failed',
-						severity: 'error',
-						dataClass: 'pseudonymous',
-						message: 'The WebSocket attribution hook failed; the connection was refused at open.',
-						attributes: { requestId: wsPlatform.requestId, error: diagnosticError(err) }
-					});
+					reportAttributionFailure(wsPlatform.requestId, err);
 					try { ws.end(1008, 'Attribution failed'); } catch { /* native side already gone */ }
 					return;
 				}

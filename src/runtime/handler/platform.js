@@ -43,7 +43,7 @@ const RELAY_RECEIVE = Symbol('adapter-uws.relay-receive');
 const BATCH_PREPARED = Symbol('adapter-uws.batch-prepared');
 import { registerWireCodec as _registerWireCodec, getWireCodec } from './codec-registry.js';
 import { cohortTopics, joinSharedCohort, leaveSharedCohort } from './cohort.js';
-import { getSharedWireId, sharedWireIdRefs, sharedTopicAvailable } from './shared-wire-id.js';
+import { MAX_SHARED_TOPICS, getSharedWireId, sharedWireIdRefs, sharedTopicAvailable, reportSharedTopicsFull } from './shared-wire-id.js';
 import { deliverStatefulWireBatch, deliverStatelessWireFanout, encodeStatelessWirePayload } from './wire-fanout.js';
 import { runtimeVersionInfo } from '../version-info.js';
 import { ADAPTER_ERROR_IDS, REQUEST_CLOSED_DETAIL, adapterConsoleLine, adapterErrorMessage } from '../error-registry.js';
@@ -918,15 +918,35 @@ export const platform = {
 			// memoized per distinct id so the common all-same-id case builds one
 			// frame and reuses it for every binary send.
 			const shared = wire.shared && excludeWs === null;
-			if (payload == null || (shared && !sharedTopicAvailable(sharedTopics, topic, app, sharedWireIdRefs))) {
-				// A declined encoding or a full shared-topic registry uses the JSON
-				// envelope, on the single fan-out or the excluding walk alike.
+			let existingSharedCap;
+			let sharedAdmitted = false;
+			if (shared && payload != null) {
+				existingSharedCap = sharedTopics.get(topic);
+				if (existingSharedCap !== undefined) {
+					sharedAdmitted = true;
+					// Refresh active topics at saturation so hot entries move to the tail
+					// while idle entries remain near the head for reclamation.
+					if (sharedTopics.size >= MAX_SHARED_TOPICS && (sharedWireIdRefs(topic) > 0 || app.numSubscribers(topic) > 0)) {
+						sharedTopics.delete(topic);
+						sharedTopics.set(topic, existingSharedCap);
+					}
+				} else if (app.numSubscribers(topic) > 0) {
+					if (sharedTopicAvailable(sharedTopics, topic, app, sharedWireIdRefs)) {
+						sharedAdmitted = true;
+					} else {
+						reportSharedTopicsFull(sharedTopics.size);
+					}
+				}
+			}
+			if (payload == null || (shared && !sharedAdmitted)) {
+				// A declined encoding, an unsubscribed shared topic, or a full shared-topic
+				// registry uses the JSON envelope, on the single fan-out or excluding walk alike.
 				if (!isRelay) chargePublishEgress(topic, egressTenant, 1, recipients, envelope.length, chargeableBytes(envelope, recipients));
 				if (excludeWs === null) {
 					const result = deliveryAuthorization.publish(app, wsConnections, topic, envelope, false, compress);
 					counters.publishOutcomeHook?.(result);
 					if (relayed) {
-						// A sibling can have a free slot even when this worker uses JSON.
+						// A sibling can have subscribers or a free slot even when this worker uses JSON.
 						if (payload != null) batchRelay(topic, envelope, compressIntent, seq, relayCap, relayEvent, relayData);
 						else batchRelay(topic, envelope, compressIntent, seq);
 					}
@@ -955,10 +975,11 @@ export const platform = {
 			// because the topic-id is the server-wide shared id, announced when a
 			// connection joined the binary cohort.
 			if (shared) {
-				// Lazy migration: the FIRST shared publish to a topic cohorts its current
-				// subscribers (a one-time walk, paid once per topic), then marks the topic
-				// shared so a later joiner is cohorted at subscribe time instead.
-				if (!sharedTopics.has(topic)) {
+				// Enrollment walk runs only when a topic with local subscribers is admitted
+				// to sharedTopics (never for unsubscribed topics, and again only if an idle
+				// entry is later evicted and re-admitted with subscribers). Later joiners
+				// enter their cohort at subscribe time while the entry stays registered.
+				if (existingSharedCap === undefined) {
 					sharedTopics.set(topic, wire.capability);
 					for (const ws of wsConnections) {
 						let ud;

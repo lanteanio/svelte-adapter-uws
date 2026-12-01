@@ -216,7 +216,7 @@ function reportCoalescedFailure(userData, msg, key, err) {
 			component: 'runtime.websocket',
 			event: 'ws.send-coalesced.unserializable',
 			severity: 'error',
-			dataClass: 'pseudonymous',
+			dataClass: 'application',
 			message: 'A queued sendCoalesced value could not be sent and was dropped.',
 			attributes: {
 				errorId: ADAPTER_ERROR_IDS.COALESCED_UNSERIALIZABLE,

@@ -111,7 +111,9 @@ export const ADAPTER_ERROR_IDS = Object.freeze({
 	RESOURCE_GROWTH: 'ADAPTER-ERR-RESOURCE-GROWTH',
 	RELAY_SPILL_QUARANTINE: 'ADAPTER-ERR-RELAY-SPILL-QUARANTINE',
 	POSTURE_TRANSITION: 'ADAPTER-ERR-POSTURE-TRANSITION',
-	WORKER_EXIT_SIGKILL: 'ADAPTER-ERR-WORKER-EXIT-SIGKILL'
+	WORKER_EXIT_SIGKILL: 'ADAPTER-ERR-WORKER-EXIT-SIGKILL',
+	SHARED_TOPICS_FULL: 'ADAPTER-ERR-SHARED-TOPICS-FULL',
+	GROUP_ASYNC_ON_JOIN: 'ADAPTER-ERR-GROUP-ASYNC-ON-JOIN'
 });
 
 const HEAD = '[lantean/diagnostic source=svelte-adapter-uws component=';
@@ -817,11 +819,11 @@ export const ADAPTER_ERROR_REGISTRY = Object.freeze([
 		emission: 'direct',
 		problemPrefix: 'The WebSocket attribution hook failed; the connection was refused at open.',
 		messagePrefix: direct('runtime.websocket-attribution', 'runtime.websocket-attribution.failed', 'error', 'The WebSocket attribution hook failed; the connection was refused at open.'),
-		cause: 'The handler module\'s `attribution` export threw, returned a promise, returned a misshaped result, or returned an id outside the allowed form (a string of [a-zA-Z0-9_-], at most 64 characters).',
+		cause: 'The handler module\'s `attribution` export threw, returned a promise, returned a misshaped result, or returned an id outside the allowed form (a string of [a-zA-Z0-9_-], at most 64 characters). Diagnostics are throttled per failure kind to at most one emission per 60 seconds, with a suppressed count on the next window.',
 		consequence: 'That connection is closed with code 1008 before the application open hook runs. Attribution is fail-closed: a connection that cannot be attributed is refused rather than admitted unattributed, because an unattributed admission would silently stand down every tenant-scoped limit that reads the attribution.',
 		automaticRecovery: 'None for that connection. The client may reconnect, which runs the resolver again against a fresh userData.',
 		nextAction: 'Read the attached error and fix the `attribution` export: return { tenantId?, principalId?, entitlement? } synchronously - each present value a string of [a-zA-Z0-9_-] with 1-64 characters - or null/undefined for an unattributed connection. For a rejected resolver value, the diagnostic describes the field, its type, string length and failed rule without copying the value. Resolve identity itself in the upgrade hook; attribution only derives from the userData that hook produced.',
-		sources: Object.freeze(['src/runtime/handler.js', 'src/vite.js', 'src/testing.js']),
+		sources: Object.freeze(['src/runtime/utils/attribution.js', 'src/runtime/handler.js', 'src/vite.js', 'src/testing.js']),
 		anchor: 'adapter-err-attribution',
 		help: 'docs/errors.md#adapter-err-attribution'
 	}),
@@ -1453,7 +1455,7 @@ export const ADAPTER_ERROR_REGISTRY = Object.freeze([
 		cause: "Recording a value threw. The containment wraps the adapter's own mirror of the instrument, so the throw is usually from the registry module the `websocket.metrics` option names, but adapter code runs first on that path and a failure there surfaces the same way.",
 		consequence: "Where the value ends up depends on which side threw. The adapter records into its own mirror BEFORE delegating, so a throw from the configured registry loses the value only from that registry's scrape - `metricsSnapshot()` still has it. Every later call is attempted again, the containment being per call, so an instrument that throws for one label set or one transient keeps recording the rest; but the failures are printed once and then suppressed, so nothing tells you whether it kept failing. A series that stops moving reads as an idle server rather than a broken instrument.",
 		automaticRecovery: 'The throw is contained per call, so the request or frame that triggered it completes normally, and a transient failure self-heals on the next call.',
-		nextAction: 'Read the error printed with this line - it is the original throw, and its stack says which side failed. Label cardinality and type mismatches in the registry module are the usual causes.',
+		nextAction: 'Read the bounded error detail printed with this line (name, optional code, and bounded message; stack traces and extra properties are omitted). Label cardinality and type mismatches in the registry module are the usual causes.',
 		sources: Object.freeze(['src/runtime/utils/metrics.js']),
 		anchor: 'adapter-err-metrics-instrument',
 		help: 'docs/errors.md#adapter-err-metrics-instrument'
@@ -1661,6 +1663,40 @@ export const ADAPTER_ERROR_REGISTRY = Object.freeze([
 		sources: Object.freeze(['src/runtime/index.js']),
 		anchor: 'adapter-err-worker-exit-sigkill',
 		help: 'docs/errors.md#adapter-err-worker-exit-sigkill'
+	}),
+	Object.freeze({
+		id: ADAPTER_ERROR_IDS.SHARED_TOPICS_FULL,
+		code: null,
+		event: 'wire.shared-topics.full',
+		component: 'runtime.wire',
+		severity: 'warn',
+		emission: 'direct',
+		problemPrefix: 'Shared binary topic registry is full; additional subscribed shared topics fall back to JSON.',
+		messagePrefix: direct('runtime.wire', 'wire.shared-topics.full', 'warn', 'Shared binary topic registry is full; additional subscribed shared topics fall back to JSON.'),
+		cause: 'More than 4096 simultaneously subscribed topics on this worker used a shared stateless binary codec, so no idle slot could be reclaimed from the bounded shared-topic registry.',
+		consequence: 'Existing active shared binary cohorts keep their server-wide wire IDs and binary delivery. Additional subscribed shared topics on this worker deliver their JSON fallback envelope instead, while still carrying binary codec metadata over the cluster relay so sibling workers with free slots can still deliver binary. Emitted at most once per 60 seconds using the monotonic clock, with a suppressed counter on subsequent windows.',
+		automaticRecovery: 'When subscribers leave an active shared topic, its idle slot is reclaimed on a later shared publish to a subscribed topic, allowing that topic to upgrade to binary cohort delivery.',
+		nextAction: 'Check whether shared binary fan-out is being used on high-cardinality per-user or short-lived topics instead of shared room topics, or reduce concurrent subscribed shared topics per worker below 4096.',
+		sources: Object.freeze(['src/runtime/handler/shared-wire-id.js', 'src/runtime/handler/platform.js', 'src/testing.js']),
+		anchor: 'adapter-err-shared-topics-full',
+		help: 'docs/errors.md#adapter-err-shared-topics-full'
+	}),
+	Object.freeze({
+		id: ADAPTER_ERROR_IDS.GROUP_ASYNC_ON_JOIN,
+		code: null,
+		event: 'group.async-on-join.rejected',
+		component: 'plugins.groups',
+		severity: 'error',
+		emission: 'direct',
+		problemPrefix: 'An async group onJoin hook rejected after the join was refused.',
+		messagePrefix: direct('plugins.groups', 'group.async-on-join.rejected', 'error', 'An async group onJoin hook rejected after the join was refused.'),
+		cause: 'A group onJoin hook returned a Promise (or thenable) instead of a synchronous verdict, so group.join() threw synchronously and refused membership; the returned Promise later rejected.',
+		consequence: 'Membership was never installed and the late rejection was contained so it could not become an unhandled rejection that terminates the worker. Only a redacted group reference and bounded error projection are emitted.',
+		automaticRecovery: 'None; the join was already refused synchronously.',
+		nextAction: 'Make onJoin synchronous: complete any async authorization or database checks before calling group.join() (or inside an async subscribe hook before delegating to group.join()).',
+		sources: Object.freeze(['src/plugins/groups/server.js']),
+		anchor: 'adapter-err-group-async-on-join',
+		help: 'docs/errors.md#adapter-err-group-async-on-join'
 	})
 ]);
 

@@ -63,7 +63,7 @@ function reportUnsubscribeHookFailure(err, ws, topic, ctx) {
 		component: 'runtime.subscribe',
 		event: 'unsubscribe.hook-failed',
 		severity: 'error',
-		dataClass: 'pseudonymous',
+		dataClass: 'application',
 		message: 'The unsubscribe hook threw or rejected; the connection and its remaining subscriptions are unaffected.',
 		attributes
 	});

@@ -1,5 +1,6 @@
-// node bench/micro-cursor-roster.mjs <base-commit>
-// Compare working-tree and baseline position paths on the same cores. A
+// node bench/micro-cursor-roster.mjs <base-commit> [shape]
+// node bench/micro-cursor-roster.mjs --renew-10k
+// Compare working-tree and baseline position/renewal paths on the same cores. A
 // second load of the baseline measures the noise floor for every shape.
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -8,8 +9,64 @@ import { pathToFileURL } from 'node:url';
 import { performance } from 'node:perf_hooks';
 
 const ref = process.argv[2];
-if (!ref || !/^[0-9a-f]{7,40}$/.test(ref)) throw new Error('pass the baseline commit SHA');
-const shapes = ['dict-1', 'dict-64', 'full-string-1', 'json-64', 'client-1', 'client-64'];
+const shapes = ['dict-1', 'dict-64', 'full-string-1', 'json-64', 'client-1', 'client-64', 'renew-10k'];
+
+function measureRenewIdleRooms(lib, runtimeMod, roomCount = 10_000) {
+	let nextId = 1;
+	const scheduled = new Map();
+	runtimeMod.setRuntimeEnv({
+		timers: {
+			set(cb, ms, ...args) {
+				const id = nextId++;
+				scheduled.set(id, { cb: () => cb(...args), ms });
+				return id;
+			},
+			clear(id) { scheduled.delete(id); }
+		}
+	});
+	const tracker = lib.createCursor({ throttle: 0, topicThrottle: 0, binary: false });
+	let roomsRenewed = 0;
+	const platform = {
+		send() {},
+		publish(_topic, event) {
+			if (event === 'roster') roomsRenewed++;
+		}
+	};
+	for (let i = 0; i < roomCount; i++) {
+		tracker.update({ getUserData: () => ({ id: String(i) }) }, 'room:' + i, { x: 1, y: 2 }, platform);
+	}
+	let ticks = 0;
+	let maxTickMs = 0;
+	let totalMs = 0;
+	try {
+		while (roomsRenewed < roomCount && scheduled.size > 0 && ticks < roomCount) {
+			const [id, entry] = scheduled.entries().next().value;
+			scheduled.delete(id);
+			const start = performance.now();
+			entry.cb();
+			const elapsed = performance.now() - start;
+			ticks++;
+			totalMs += elapsed;
+			if (elapsed > maxTickMs) maxTickMs = elapsed;
+		}
+		if (roomsRenewed < roomCount) throw new Error('incomplete roster renewal: ' + roomsRenewed);
+		return { rooms: roomCount, ticks, maxTickMs: +maxTickMs.toFixed(3), totalMs: +totalMs.toFixed(3), roomsRenewed };
+	} finally {
+		tracker.clear();
+		runtimeMod.resetRuntimeEnv();
+	}
+}
+
+if (ref === '--renew-10k') {
+	const [server, runtimeMod] = await Promise.all([
+		import(pathToFileURL(resolve('.', 'src/plugins/cursor/server.js')).href),
+		import(pathToFileURL(resolve('.', 'src/runtime/runtime.js')).href)
+	]);
+	console.log(JSON.stringify({ name: 'renew-10k', result: measureRenewIdleRooms(server, runtimeMod, 10_000) }));
+	process.exit(0);
+}
+
+if (!ref || !/^[0-9a-f]{7,40}$/.test(ref)) throw new Error('pass the baseline commit SHA or --renew-10k');
 if (!process.argv[3]) {
 	for (const shape of shapes) {
 		execFileSync(process.execPath, [process.argv[1], ref, shape], { stdio: 'inherit' });
@@ -20,8 +77,12 @@ const tmp = mkdtempSync(resolve('.cursor-bench-'));
 const quantile = (values, p) => [...values].sort((a, b) => a - b)[Math.floor((values.length - 1) * p)];
 const loads = async (dir, arm) => {
 	const load = name => import(pathToFileURL(resolve(dir, 'src/plugins/cursor/' + name + '.js')).href + '?arm=' + arm);
-	const [server, decode] = await Promise.all([load('server'), load('decode')]);
-	return { ...server, ...decode, codec: await load('codec') };
+	const [server, decode, runtimeMod] = await Promise.all([
+		load('server'),
+		load('decode'),
+		import(pathToFileURL(resolve(dir, 'src/runtime/runtime.js')).href)
+	]);
+	return { ...server, ...decode, codec: await load('codec'), runtimeMod };
 };
 
 function serverPath(lib, count, transport) {
@@ -84,6 +145,13 @@ try {
 	const tar = execFileSync('git', ['archive', ref, 'src'], { maxBuffer: 64 * 1024 * 1024 });
 	execFileSync('tar', ['-xf', '-', '-C', tmp], { input: tar });
 	const arms = await Promise.all([loads(tmp, 'base'), loads(tmp, 'control'), loads('.', 'candidate')]);
+	if (process.argv[3] === 'renew-10k') {
+		const results = arms.map((arm, i) => ({
+			arm: ['base', 'control', 'candidate'][i],
+			...measureRenewIdleRooms(arm, arm.runtimeMod, 10_000)
+		}));
+		console.log(JSON.stringify({ name: 'renew-10k', results }));
+	}
 	for (const [name, create] of [
 		['dict-1', lib => serverPath(lib, 1, 'dictionary')],
 		['dict-64', lib => serverPath(lib, 64, 'dictionary')],

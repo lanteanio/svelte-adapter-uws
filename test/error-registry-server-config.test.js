@@ -183,7 +183,7 @@ describeUWS('ADAPTER-ERR-RECOVER-HOOK', () => {
 			for (const topic of topics) await client.waitFor(frame => frame.parsed?.type === 'subscribed' && frame.parsed.ref === 7 && frame.parsed.topic === topic);
 			const failures = events.filter(record => record.event === 'ws.recover-hook.threw');
 			expect(failures).toHaveLength(1);
-			expect(failures[0]).toMatchObject({ component: 'runtime.resume', dataClass: 'pseudonymous', severity: 'error', attributes: { errorId: 'ADAPTER-ERR-RECOVER-HOOK', error: { name: 'Error', code: null, message: 'backfill source down' } } });
+			expect(failures[0]).toMatchObject({ component: 'runtime.resume', dataClass: 'application', severity: 'error', attributes: { errorId: 'ADAPTER-ERR-RECOVER-HOOK', error: { name: 'Error', code: null, message: 'backfill source down' } } });
 			expect(JSON.stringify(failures)).not.toContain('private-recover');
 			expect(consoleError).not.toHaveBeenCalled();
 			server.platform.publish('room:1', 'tick', { n: 1 });

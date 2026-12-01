@@ -27,7 +27,7 @@
 // Under node (tests, SSR passes that never call the merge) the same seam
 // binds to the identical primitives.
 import { ROSTER_INTERVAL } from './roster.js';
-import { now as runtimeNow } from '../../client-runtime.js';
+import { monotonicNow as runtimeMonotonicNow } from '../../client-runtime.js';
 
 /**
  * @typedef {object} CursorState
@@ -51,12 +51,12 @@ import { now as runtimeNow } from '../../client-runtime.js';
  *
  * @param {CursorState} state
  * @param {{ event: string, data: any } | null} event decoded frame
- * @param {number} [now] timestamp stamped onto positions; defaults to the
- *   injectable runtime clock so production behavior matches the inline merge
- *   and a seeded harness can pin time for a deterministic characterization.
+ * @param {number} [now] monotonic timestamp stamped onto positions and roster
+ *   confirmations; defaults to the injectable runtime monotonic clock so wall-clock
+ *   steps cannot prematurely expire leases while harnesses can still pin time.
  * @returns {boolean} whether the caller should re-emit the merged output
  */
-export function applyEvent(state, event, now = runtimeNow()) {
+export function applyEvent(state, event, now = runtimeMonotonicNow()) {
 	if (event === null) return false;
 	const { positionMap, userMap, timestamps } = state;
 
@@ -131,7 +131,7 @@ export function applyEvent(state, event, now = runtimeNow()) {
 }
 
 /** Release members whose tracker has missed three successive renewals. */
-export function sweepRoster(state, now = runtimeNow()) {
+export function sweepRoster(state, now = runtimeMonotonicNow()) {
 	if (!state.rosterSeen) return false;
 	const cutoff = now - ROSTER_INTERVAL * 3;
 	let changed = false;
@@ -187,10 +187,10 @@ export function mergeOutput(state) {
  *
  * @param {CursorState} state
  * @param {number} maxAge expiry window in ms
- * @param {number} [now] current time; defaults to the injectable runtime clock.
+ * @param {number} [now] current monotonic time; defaults to the injectable runtime monotonic clock.
  * @returns {boolean} whether a position was removed
  */
-export function sweepExpired(state, maxAge, now = runtimeNow()) {
+export function sweepExpired(state, maxAge, now = runtimeMonotonicNow()) {
 	if (!maxAge || maxAge <= 0) return false;
 	const { positionMap, timestamps } = state;
 	const cutoff = now - maxAge;

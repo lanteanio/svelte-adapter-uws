@@ -613,7 +613,13 @@ const COPY_AUTHORITY_SYNTAX = Object.freeze({
 	// statement.
 	// Saturated cohort admission reuses the already serialized JSON envelope.
 	// Deferred wire publications retain the JSON body without copying a binary payload.
-	publishWire: '45b0f54daffdb36d4a26010311c1f5979516823a7f1cbe95caaaa34ef06d7ef4',
+	// Re-pinned for shared binary topic cap and idle skip: publishWire checks
+	// sharedTopics once, skips enrollment and wsConnections walks for
+	// unsubscribed shared topics, refreshes occupied entries at capacity, and
+	// emits a throttled diagnostic when saturated while keeping binary codec
+	// metadata on relay calls. No frame byte is read, allocated, or copied, and
+	// no copy primitive entered.
+	publishWire: '3dee45c30199e76c61277de9055f58938899e71fd6d52ce3fe502e43bbcfbbdb',
 	deliverStatelessWireFanout: '98c4246e4bea446d1647f6bf0b13fb0e0cde521ac27dfe899eff42b884113afa',
 	dispatchIngressFrame: '8d59de14ecf13343b9f1c168a5987c0646478f7c0acb8c5cc8dffaa3d763144e',
 	// Re-pinned for recipient delivery authorization: the default sender is the
@@ -1316,7 +1322,13 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// consoleSafeHookDiagnostic and bounded hook-failure reporters to
 	// subscribe/resume failure events and updates registry source entries.
 	// Diagnostic formatting only; no frame byte is read, allocated, or copied.
-	ingress: 'ed62f4c74545f7721a22228197426d31663be727c59032b1e1a7e8adba972a13',
+	// Re-pinned for shared diagnostics reached via utils.js: error-registry.js
+	// adds ADAPTER-ERR-SHARED-TOPICS-FULL and ADAPTER-ERR-GROUP-ASYNC-ON-JOIN
+	// and updates sources lists, diagnostic.js sets dataClass on the stripped
+	// console copy, utils/metrics.js projects console errors via
+	// diagnosticError, and utils/hook-failure-diagnostic.js marks application
+	// error records. Cold diagnostics only; no frame byte is read or copied.
+	ingress: '1fb41b249656255fcb6771aaee66eb868ead0c7cb4013e42bb9a631349756a9a',
 	// Re-pinned for the publishWireBatch stamping-loop change: the
 	// drift is three scalar locals (a running highest seq and message/byte
 	// accumulators) plus the move of `maxSeenSeq.set`, `stats.m/b` and
@@ -2579,7 +2591,20 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// failures through the bounded operational diagnostic projection. Scalar
 	// checks and diagnostic text only; no frame byte is read, allocated, or
 	// copied.
-	platform: '4407fe0d9a04e9354714bfa554cc06d60b2b561de0050fa869c7a00b4449c0ca',
+	// Re-pinned for shared binary topic cap, bounded idle-slot reclamation, and
+	// diagnostic privacy updates: handler/platform.js skips unsubscribed shared
+	// topics and refreshes occupied entries at capacity,
+	// handler/shared-wire-id.js adds bounded 16-slot JS-first reclamation and a
+	// contained 60 s full-registry reporter, error-registry.js adds
+	// ADAPTER-ERR-SHARED-TOPICS-FULL and ADAPTER-ERR-GROUP-ASYNC-ON-JOIN and
+	// updated sources, diagnostic.js sets dataClass on stripped console copies,
+	// utils/metrics.js projects console errors, utils/attribution.js adds
+	// WeakMap-tagged per-kind 60 s throttling, and utils/unsubscribe-hook.js,
+	// utils/delivery-authorization.js, utils/hook-failure-diagnostic.js,
+	// handler/pressure-metrics.js, and handler/subscribe-hooks.js mark
+	// application error records. Bookkeeping and cold diagnostics only; no
+	// frame byte is read, allocated, or copied.
+	platform: 'e823885d29f3f32eca2253e28d1b4fac3829b5b411db4b204371c2253659237c',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,
@@ -3106,7 +3131,12 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// hook-failure reporters to subscribe/resume failure events and updates
 	// registry source entries. Diagnostic formatting only; no frame byte is
 	// read, allocated, or copied.
-	'wire-fanout': '3501e4af4c2a2b14e851f1ac36da6bb95da86936f130a89da87866a73e4f3b34',
+	// Re-pinned for diagnostic classification and shared registry updates
+	// reached via utils.js and delivery-authorization.js:
+	// utils/delivery-authorization.js, utils/metrics.js,
+	// utils/hook-failure-diagnostic.js, diagnostic.js, and error-registry.js.
+	// Cold diagnostics only; no frame byte is read, allocated, or copied.
+	'wire-fanout': '192b8ec53eae35d1ce91b2b8e299224c03400ce87ee5e304d4df0361e2138296',
 	// Re-pinned for the replenish backlog report, whose drift is this graph's
 	// own root module: requestNFrame's optional `queued` serialization arm (a
 	// client-to-server control-frame builder, called on no server frame path)
@@ -3226,7 +3256,13 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// consoleSafeHookDiagnostic to subscribe/resume hook failure events and
 	// updates registry source entries. Diagnostic formatting only; no frame
 	// byte is read, allocated, or copied.
-	'delivery-authorization': '5c03ac8a644aba3d3e2a0ed673d26f1854acf87441218c6fffa50940da738b1f',
+	// Re-pinned for diagnostic classification and shared registry updates:
+	// utils/delivery-authorization.js classifies hook-error reports as
+	// application dataClass, diagnostic.js sets dataClass on stripped console
+	// copies, and error-registry.js adds ADAPTER-ERR-SHARED-TOPICS-FULL and
+	// ADAPTER-ERR-GROUP-ASYNC-ON-JOIN and updated sources. Cold diagnostics
+	// only; held payload references and copy boundaries are unchanged.
+	'delivery-authorization': 'c34ab2c61c0a57ec6973acaaa4ae856ded31d39d8075d46c5100e1d880babe54',
 });
 /**
  * Insert a mutation at its marker. A marker that no longer occurs in the source

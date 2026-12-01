@@ -4,7 +4,7 @@
 // assert the exact positionMap / userMap / timestamps state and output Map
 // each event leaves behind.
 
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { applyEvent, mergeOutput, sweepExpired, sweepRoster } from '../src/plugins/cursor/decode.js';
 import {
 	decodeCursor,
@@ -16,6 +16,7 @@ import {
 	CURSOR_SCHEMA_VERSION_TIME,
 	CURSOR_SCHEMA_VERSION_STREAM
 } from '../src/plugins/cursor/codec.js';
+import { setRuntimeEnv, resetRuntimeEnv } from '../src/client-runtime.js';
 
 function newState() {
 	return { positionMap: new Map(), userMap: new Map(), timestamps: new Map() };
@@ -186,6 +187,43 @@ describe('cursor membership renewals', () => {
 		expect(sweepRoster(state, 100_000)).toBe(true);
 		expect([...state.userMap.keys()]).toEqual(['old', 'there']);
 		expect([...mergeOutput(state).keys()]).toEqual(['old']);
+	});
+
+	it('uses monotonic time by default so a forward Date.now jump does not expire confirmed members', () => {
+		const state = { ...newState(), rosterSeen: new Map() };
+		const baseWall = Date.now();
+		const wallSpy = vi.spyOn(Date, 'now').mockReturnValue(baseWall);
+		try {
+			applyEvent(state, { event: 'catalog', data: [{ key: 'a', user: { name: 'Ann' }, renew: true }] });
+			applyEvent(state, { event: 'update', data: { key: 'a', data: { x: 1, y: 2 } } });
+			// Step wall clock forward past the 90 s roster lease while monotonic time does not advance.
+			wallSpy.mockReturnValue(baseWall + 120_000);
+			expect(sweepRoster(state)).toBe(false);
+			expect(state.userMap.has('a')).toBe(true);
+			expect(mergeOutput(state).has('a')).toBe(true);
+		} finally {
+			wallSpy.mockRestore();
+		}
+	});
+
+	it('expires confirmed members when monotonic time advances past 90 seconds even if Date.now is frozen', () => {
+		const state = { ...newState(), rosterSeen: new Map() };
+		let mono = 10_000;
+		const frozenWall = 1_700_000_000_000;
+		setRuntimeEnv({ clock: { now: () => frozenWall, monotonic: () => mono } });
+		try {
+			applyEvent(state, { event: 'catalog', data: [{ key: 'a', user: { name: 'Ann' }, renew: true }] });
+			applyEvent(state, { event: 'update', data: { key: 'a', data: { x: 1, y: 2 } } });
+			mono += 89_000;
+			expect(sweepRoster(state)).toBe(false);
+			expect(state.userMap.has('a')).toBe(true);
+			mono += 2_000;
+			expect(sweepRoster(state)).toBe(true);
+			expect(state.userMap.has('a')).toBe(false);
+			expect(mergeOutput(state).has('a')).toBe(false);
+		} finally {
+			resetRuntimeEnv();
+		}
 	});
 });
 

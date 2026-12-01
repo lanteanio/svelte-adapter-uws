@@ -74,7 +74,7 @@ for (const entry of REPORTERS) {
 			const original = privateError();
 			await fail(entry, original);
 			expect(events).toHaveLength(1);
-			expect(events[0]).toMatchObject({ source: 'svelte-adapter-uws', component: entry.component, event: entry.event, severity: 'error', dataClass: 'pseudonymous' });
+			expect(events[0]).toMatchObject({ source: 'svelte-adapter-uws', component: entry.component, event: entry.event, severity: 'error', dataClass: 'application' });
 			expect(events[0].attributes).toEqual({ ...(entry.extraAttributes ?? {}), errorId: entry.id, error: { name: original.name, code: original.code, message: original.message } });
 			expect(events[0].attributes.error).not.toBe(original);
 			expect(JSON.stringify(events[0])).not.toMatch(/private-property-marker|private-stack-marker/);
@@ -87,6 +87,7 @@ for (const entry of REPORTERS) {
 			const records = consoleRecords(error);
 			expect(records).toHaveLength(1);
 			expect(records[0].event).toBe(entry.event);
+			expect(records[0].dataClass).toBe('operational');
 			expect(records[0].attributes).toEqual({ errorId: entry.id });
 			expect(JSON.stringify(error.mock.calls)).not.toContain('private-');
 		});

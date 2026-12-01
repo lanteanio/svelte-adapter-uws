@@ -46,7 +46,7 @@ import { normalizeEgressOptions, createEgressAccount, envelopeWireBytes, markAdm
 import { readMetricMirror } from './runtime/utils/metrics.js';
 import { mergeSamples } from './runtime/utils/metrics-merge.js';
 import { privateValueMetadata } from './runtime/utils/observability-privacy.js';
-import { installAttribution } from './runtime/utils/attribution.js';
+import { installAttribution, createAttributionFailureReporter } from './runtime/utils/attribution.js';
 import { snapshotUpgradeHeaders, warnSetCookieOnUpgradeOnce } from './runtime/utils/upgrade-headers.js';
 import { webSocketHandshakeRefusal, isWebSocketUpgradeAttempt, readRawHandshake, WEBSOCKET_VERSION } from './runtime/utils/ws-handshake.js';
 import { invalidRequestTarget, invalidHost } from './runtime/utils/request-target.js';
@@ -770,6 +770,7 @@ export default function uws(options = {}) {
 
 	/** @type {Set<import('ws').WebSocket>} */
 	const connections = new Set();
+	const reportAttributionFailureV = createAttributionFailureReporter();
 
 	/** @type {Map<import('ws').WebSocket, object>} */
 	const wsWrappers = new Map();
@@ -1191,7 +1192,7 @@ export default function uws(options = {}) {
 				component: 'runtime.websocket',
 				event: 'ws.send-coalesced.unserializable',
 				severity: 'error',
-				dataClass: 'pseudonymous',
+				dataClass: 'application',
 				message: COALESCED_DROPPED_MESSAGE,
 				attributes: {
 					errorId: ADAPTER_ERROR_IDS.COALESCED_UNSERIALIZABLE,
@@ -2741,6 +2742,7 @@ export default function uws(options = {}) {
 				})]);
 			} finally { clearTimeout(timer); }
 			userHandlers = {};
+			reportAttributionFailureV.reset();
 		}
 		await shutdownInstance(previous, state);
 	}
@@ -2925,6 +2927,7 @@ export default function uws(options = {}) {
 				}
 				for (const entry of state.runnerLoads ?? []) if (!entry.pending) state.runnerLoads.delete(entry);
 				userHandlers = handlers;
+				reportAttributionFailureV.reset();
 				handlerFailed = false;
 				// A handler file stays file-backed after it is deleted, even when a
 				// reload processed before the deletion evaluated its cached source.
@@ -4418,7 +4421,7 @@ export default function uws(options = {}) {
 						component: 'runtime.authenticate',
 						event: 'runtime.authenticate.failed',
 						severity: 'error',
-						dataClass: 'pseudonymous',
+						dataClass: 'application',
 						message: 'The WebSocket authentication endpoint failed.',
 						attributes: { requestId: authRequestId, error: diagnosticError(err) }
 					});
@@ -4712,7 +4715,7 @@ export default function uws(options = {}) {
 								component: 'runtime.websocket-upgrade',
 								event: 'runtime.websocket-upgrade.failed',
 								severity: 'error',
-								dataClass: 'pseudonymous',
+								dataClass: 'application',
 								message: 'The WebSocket upgrade hook failed.',
 								attributes: { requestId: wsRequestId, error: diagnosticError(err) }
 							});
@@ -4796,15 +4799,7 @@ export default function uws(options = {}) {
 					try {
 						installAttribution(userHandlers.attribution, userData);
 					} catch (err) {
-						emitOperationalEvent({
-							source: 'svelte-adapter-uws',
-							component: 'runtime.websocket-attribution',
-							event: 'runtime.websocket-attribution.failed',
-							severity: 'error',
-							dataClass: 'pseudonymous',
-							message: 'The WebSocket attribution hook failed; the connection was refused at open.',
-							attributes: { requestId: wsPlatform.requestId, error: diagnosticError(err) }
-						});
+						reportAttributionFailureV(wsPlatform.requestId, err);
 						// The dev close listener is registered further down, so this early
 						// exit must undo the connection-tracking inserts itself; the app
 						// close hook stays silent, matching an open hook that never ran.
@@ -4837,7 +4832,7 @@ export default function uws(options = {}) {
 						component: 'runtime.websocket-open',
 						event: 'runtime.websocket-open.failed',
 						severity: 'error',
-						dataClass: 'pseudonymous',
+						dataClass: 'application',
 						message: 'Connection setup failed after the upgrade completed.',
 						attributes: { requestId: userData[WS_PLATFORM]?.requestId ?? carriedRequestId, error: diagnosticError(err) }
 					});

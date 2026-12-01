@@ -6,72 +6,48 @@
 
 import { describe, it, expect, afterEach } from 'vitest';
 import { createServer } from 'node:http';
+import path from 'node:path';
 import { setOperationalEventSink } from '../src/runtime/diagnostic.js';
+import { setRuntimeEnv, resetRuntimeEnv } from '../src/runtime/runtime.js';
+import { ATTRIBUTION_FAILURE_REPORT_INTERVAL_MS } from '../src/runtime/utils/attribution.js';
 import { attribution } from '../src/connection.js';
 
 /** @type {any} */
 let httpServer = null;
-/** @type {any} */
-let client = null;
+/** @type {any[]} */
+const clients = [];
 
-/**
- * Boot the Vite plugin against a real HTTP server and connect a real client.
- * Shaped after test/dev-batch-landing-order.test.js: the dev runtime is built
- * inside the plugin's `configureServer` closure, so the only way to reach it
- * is to boot the plugin.
- *
- * @param {any} handler - the ws handler module the plugin will load
- */
-async function bootDev(handler) {
-	const mod = await import('../src/vite.js');
-	const plugin = mod.default({ allowedOrigins: '*', handler: '/virtual-ws-handler' });
-
-	httpServer = createServer();
-	await new Promise((resolve) => httpServer.listen(0, '127.0.0.1', resolve));
-	const port = httpServer.address().port;
-
-	const server = {
-		httpServer,
-		middlewares: { stack: [], use() {} },
-		config: {
-			root: process.cwd(),
-			logger: { warn() {}, info() {}, error() {} },
-			server: {}
-		},
-		async ssrLoadModule() {
-			return { default: handler, ...handler };
-		}
-	};
-	await plugin.configureServer(server);
-
+async function connectClient(port) {
 	const wsMod = await import('ws');
 	const WebSocket = wsMod.WebSocket ?? wsMod.default;
-	client = new WebSocket('ws://127.0.0.1:' + port + '/ws');
+	const ws = new WebSocket('ws://127.0.0.1:' + port + '/ws');
+	clients.push(ws);
 	/** @type {any[]} */
 	const frames = [];
 	/** @type {{ code: number, reason: string } | null} */
 	let closed = null;
 	const closedPromise = new Promise((resolve) => {
-		client.on('close', (code, reason) => {
+		ws.on('close', (code, reason) => {
 			closed = { code, reason: reason.toString() };
 			resolve(closed);
 		});
 	});
-	client.on('message', (raw) => {
+	ws.on('message', (raw) => {
 		try { frames.push(JSON.parse(raw.toString())); } catch { /* non-JSON frame */ }
 	});
 	await new Promise((resolve, reject) => {
-		client.on('open', resolve);
-		client.on('error', reject);
+		ws.on('open', resolve);
+		ws.on('error', reject);
 	});
 	await new Promise((r) => setTimeout(r, 60));
 
 	return {
+		ws,
 		frames,
 		get closed() { return closed; },
 		closedPromise,
 		/** @param {any} obj */
-		send: (obj) => client.send(JSON.stringify(obj)),
+		send: (obj) => ws.send(JSON.stringify(obj)),
 		/**
 		 * @param {(f: any) => boolean} predicate
 		 * @param {number} [ms]
@@ -88,11 +64,84 @@ async function bootDev(handler) {
 	};
 }
 
+/**
+ * Boot the Vite plugin against a real HTTP server and connect a real client.
+ * Shaped after test/dev-batch-landing-order.test.js: the dev runtime is built
+ * inside the plugin's `configureServer` closure, so the only way to reach it
+ * is to boot the plugin.
+ *
+ * @param {any} handler - the ws handler module (or getter) the plugin will load
+ */
+async function bootDev(handler) {
+	const mod = await import('../src/vite.js');
+	const plugin = mod.default({ allowedOrigins: '*', handler: '/virtual-ws-handler' });
+
+	httpServer = createServer();
+	await new Promise((resolve) => httpServer.listen(0, '127.0.0.1', resolve));
+	const port = httpServer.address().port;
+
+	let activeHandler = typeof handler === 'function' ? handler() : handler;
+	const hot = { send() {} };
+	const server = {
+		httpServer,
+		hot,
+		moduleGraph: {
+			getModulesByFile: () => new Set(),
+			urlToModuleMap: new Map(),
+			invalidateModule() {},
+			invalidateAll() {}
+		},
+		middlewares: { stack: [], use() {} },
+		config: {
+			root: process.cwd(),
+			logger: { warn() {}, info() {}, error() {} },
+			server: {}
+		},
+		async ssrLoadModule() {
+			const current = typeof handler === 'function' ? handler() : activeHandler;
+			return { default: current, ...current };
+		}
+	};
+	await plugin.configureServer(server);
+
+	const first = await connectClient(port);
+
+	return {
+		ws: first.ws,
+		frames: first.frames,
+		get closed() { return first.closed; },
+		closedPromise: first.closedPromise,
+		send: first.send,
+		waitFor: first.waitFor,
+		port,
+		connectMore: () => connectClient(port),
+		async reload(nextHandler) {
+			let resolveInit;
+			const initDone = new Promise((resolve) => { resolveInit = resolve; });
+			const origInit = nextHandler.init;
+			activeHandler = {
+				...nextHandler,
+				async init(ctx) {
+					await origInit?.(ctx);
+					resolveInit();
+				}
+			};
+			plugin.handleHotUpdate({ file: path.resolve(process.cwd(), '/virtual-ws-handler') });
+			server.hot.send({ type: 'full-reload' });
+			await initDone;
+			// Allow reloadHandlers() to commit userHandlers and reset the reporter after init().
+			await new Promise((r) => setTimeout(r, 20));
+		}
+	};
+}
+
 describe('attribution on the dev plugin (src/vite.js)', () => {
 	afterEach(async () => {
 		setOperationalEventSink(null);
-		try { client?.terminate(); } catch { /* already gone */ }
-		client = null;
+		resetRuntimeEnv();
+		for (const ws of clients.splice(0)) {
+			try { ws.terminate(); } catch { /* already gone */ }
+		}
 		await new Promise((resolve) => {
 			if (!httpServer) return resolve(undefined);
 			httpServer.close(() => resolve(undefined));
@@ -152,5 +201,92 @@ describe('attribution on the dev plugin (src/vite.js)', () => {
 		expect(closed.code).toBe(1008);
 		const hit = events.find((e) => e.event === 'runtime.websocket-attribution.failed');
 		expect(hit.attributes.error.message).toContain('__DEV_RESOLVER_BOOM__');
+	});
+
+	it('throttles repeated refusals over 60 s monotonic windows and reports suppressed repeats', async () => {
+		let mono = 10_000;
+		setRuntimeEnv({ clock: { monotonic: () => mono } });
+		const events = [];
+		setOperationalEventSink((record) => { events.push(record); });
+		const dev = await bootDev({
+			attribution: () => ({ tenantId: 'not a valid id' })
+		});
+		expect((await dev.closedPromise).code).toBe(1008);
+		for (let i = 0; i < 2; i++) {
+			const next = await dev.connectMore();
+			expect((await next.closedPromise).code).toBe(1008);
+		}
+		const firstWindow = events.filter((e) => e.event === 'runtime.websocket-attribution.failed');
+		expect(firstWindow).toHaveLength(1);
+		expect(firstWindow[0].dataClass).toBe('application');
+		expect(firstWindow[0].attributes.suppressed).toBeUndefined();
+
+		mono += ATTRIBUTION_FAILURE_REPORT_INTERVAL_MS;
+		const afterWindow = await dev.connectMore();
+		expect((await afterWindow.closedPromise).code).toBe(1008);
+		const all = events.filter((e) => e.event === 'runtime.websocket-attribution.failed');
+		expect(all).toHaveLength(2);
+		expect(all[1].dataClass).toBe('application');
+		expect(all[1].attributes.suppressed).toBe(2);
+	});
+
+	it('closes 1008 and emits bounded diagnostics on hostile Proxy throws', async () => {
+		let mono = 20_000;
+		setRuntimeEnv({ clock: { monotonic: () => mono } });
+		const events = [];
+		setOperationalEventSink((record) => { events.push(record); });
+		let mode = 'revoked';
+		const dev = await bootDev({
+			attribution() {
+				if (mode === 'revoked') {
+					const { proxy, revoke } = Proxy.revocable({}, {});
+					revoke();
+					throw proxy;
+				}
+				throw new Proxy({}, { get() { throw new Error('trap boom'); } });
+			}
+		});
+		expect((await dev.closedPromise).code).toBe(1008);
+
+		mode = 'trap';
+		const second = await dev.connectMore();
+		expect((await second.closedPromise).code).toBe(1008);
+		expect(events.filter((e) => e.event === 'runtime.websocket-attribution.failed')).toHaveLength(1);
+
+		mono += ATTRIBUTION_FAILURE_REPORT_INTERVAL_MS;
+		const third = await dev.connectMore();
+		expect((await third.closedPromise).code).toBe(1008);
+		const all = events.filter((e) => e.event === 'runtime.websocket-attribution.failed');
+		expect(all).toHaveLength(2);
+		expect(all[1].dataClass).toBe('application');
+		expect(all[1].attributes.suppressed).toBe(1);
+		expect(all[1].attributes.error.message).toBe('Uninspectable thrown value');
+	});
+
+	it('resets the attribution failure throttle window across handler HMR reloads', async () => {
+		let mono = 30_000;
+		setRuntimeEnv({ clock: { monotonic: () => mono } });
+		const events = [];
+		setOperationalEventSink((record) => { events.push(record); });
+
+		const dev = await bootDev({
+			attribution: () => ({ tenantId: 'bad v1' })
+		});
+		expect((await dev.closedPromise).code).toBe(1008);
+		// Second refusal inside the same 60 s window is suppressed before reload.
+		const suppressed = await dev.connectMore();
+		expect((await suppressed.closedPromise).code).toBe(1008);
+		expect(events.filter((e) => e.event === 'runtime.websocket-attribution.failed')).toHaveLength(1);
+
+		// Reload the handler without advancing the monotonic clock: throttle state resets.
+		await dev.reload({
+			attribution: () => ({ tenantId: 'bad v2' })
+		});
+		const afterReload = await dev.connectMore();
+		expect((await afterReload.closedPromise).code).toBe(1008);
+		const all = events.filter((e) => e.event === 'runtime.websocket-attribution.failed');
+		expect(all).toHaveLength(2);
+		expect(all[1].dataClass).toBe('application');
+		expect(all[1].attributes.suppressed).toBeUndefined();
 	});
 });

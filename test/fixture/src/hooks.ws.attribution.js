@@ -26,8 +26,19 @@ export function attribution(user) {
 		case 'invalid':
 			// A raw space fails the [a-zA-Z0-9_-] rule.
 			return { tenantId: 'not a valid id' };
+		case 'unknown-field':
+			return { tenantid: 'acme' };
 		case 'throw':
 			throw new Error('__ATTRIBUTION_RESOLVER_CRASH__');
+		case 'revoked-proxy': {
+			const { proxy, revoke } = Proxy.revocable({}, {});
+			revoke();
+			throw proxy;
+		}
+		case 'proxy-trap':
+			throw new Proxy({}, {
+				get() { throw new Error('hostile proxy trap'); }
+			});
 		default:
 			return null;
 	}

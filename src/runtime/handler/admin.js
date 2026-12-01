@@ -35,7 +35,7 @@ function runAdminHandler(request, res, state, span, headOnly) {
 				component: 'runtime.admin',
 				event: 'admin.handler-failed',
 				severity: 'error',
-				dataClass: 'pseudonymous',
+				dataClass: 'application',
 				message: 'The admin handler failed; the request was answered 500.',
 				attributes: { error: diagnosticError(err) }
 			});

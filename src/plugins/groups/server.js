@@ -24,6 +24,9 @@
  */
 
 import { trackedSubscribe, trackedUnsubscribe, markSideEffectHooks, registerPluginOwnedPrefix } from '../../runtime/utils.js';
+import { emitOperationalEvent, diagnosticError } from '../../runtime/diagnostic.js';
+import { ADAPTER_ERROR_IDS } from '../../runtime/error-registry.js';
+import { privateValueMetadata } from '../../runtime/utils/observability-privacy.js';
 import { describeKind } from '../_shared/value-kind.js';
 import { readPluginOptions } from '../_shared/options.js';
 
@@ -203,7 +206,7 @@ export function createGroup(name, options = {}) {
 			if (members.has(ws)) return true; // idempotent
 
 			if (!VALID_ROLES.has(role)) {
-				throw new Error(`group "${name}": invalid role "${role}"`);
+				throw new Error(`group "${name}": invalid role (${describeKind(role)})`);
 			}
 
 			if (members.size >= maxMembers) {
@@ -227,7 +230,7 @@ export function createGroup(name, options = {}) {
 				} else if (typeof decision === 'string') {
 					// Strings are unambiguously attempts to select a role, so a typo
 					// must be loud rather than silently granting the requested role.
-					throw new Error(`group ${name}: onJoin returned invalid role ${decision}`);
+					throw new Error(`group ${name}: onJoin returned invalid role (${describeKind(decision)})`);
 				} else if (decision && typeof decision.then === 'function') {
 					// join() is synchronous. Treating a Promise as an incidental return
 					// would install membership before async authorization resolved. The
@@ -235,7 +238,21 @@ export function createGroup(name, options = {}) {
 					// rather than turning this fail-closed configuration error into an
 					// unhandled rejection that can terminate the worker.
 					void Promise.resolve(decision).catch((err) => {
-						console.error(`[group ${name}] async onJoin rejected after being refused:`, err);
+						try {
+							emitOperationalEvent({
+								source: 'svelte-adapter-uws',
+								component: 'plugins.groups',
+								event: 'group.async-on-join.rejected',
+								severity: 'error',
+								dataClass: 'application',
+								message: 'An async group onJoin hook rejected after the join was refused.',
+								attributes: {
+									errorId: ADAPTER_ERROR_IDS.GROUP_ASYNC_ON_JOIN,
+									group: privateValueMetadata(name, 'group'),
+									error: diagnosticError(err)
+								}
+							});
+						} catch { /* reporting must not turn a contained rejection unhandled */ }
 					});
 					throw new Error(`group ${name}: onJoin must be synchronous`);
 				}

@@ -21,6 +21,10 @@
 // counter to the concurrent-subscription cap and make the partition provable rather
 // than heap-bounded; it touches the hot per-connection wire path and is deferred.
 
+import { monotonicNow } from '../runtime.js';
+import { emitOperationalEvent } from '../diagnostic.js';
+import { ADAPTER_ERROR_IDS } from '../error-registry.js';
+
 // First global id. Far above any per-connection id could reach before the worker
 // heap is exhausted (the per-connection allocator is monotonic + unreclaimed); also
 // well above MAX_SUBSCRIPTIONS_PER_CONNECTION, the concurrent-subscription cap.
@@ -66,10 +70,18 @@ export function createSharedWireIdTable() {
 // At most this many logical topics per worker remember their cohort capability.
 export const MAX_SHARED_TOPICS = 4096;
 
+// Bounded scan window at saturation so a handful of busy topics at the head of
+// the map cannot mask idle slots right behind them while keeping admission O(1).
+export const SHARED_TOPIC_RECLAIM_SCAN = 16;
+
+// Minimum monotonic interval between full-registry operational warnings.
+export const SHARED_TOPICS_FULL_REPORT_INTERVAL_MS = 60_000;
+
 /**
- * Check one candidate per new topic at saturation. Move a live candidate to
- * the back so later publishes eventually reach an idle entry. An occupied
- * slot keeps its capability and its current binary ID.
+ * Check up to SHARED_TOPIC_RECLAIM_SCAN oldest entries per new subscribed topic
+ * at saturation. Rotate occupied entries to the back and reclaim the first idle
+ * entry (no native subscribers and no live binary cohort refs). An occupied slot
+ * keeps its capability and current binary wire-id.
  * @param {Map<string, string>} topics
  * @param {string} topic
  * @param {{numSubscribers(topic: string): number}} app
@@ -77,14 +89,76 @@ export const MAX_SHARED_TOPICS = 4096;
  */
 export function sharedTopicAvailable(topics, topic, app, refs) {
 	if (topics.size < MAX_SHARED_TOPICS || topics.has(topic)) return true;
-	const first = topics.entries().next().value;
-	if (!first) return true;
-	const [oldTopic, capability] = first;
-	const occupied = app.numSubscribers(oldTopic) > 0 || refs(oldTopic) > 0;
-	topics.delete(oldTopic);
-	if (!occupied) return true;
-	topics.set(oldTopic, capability);
+	let scanned = 0;
+	for (const [oldTopic, capability] of topics) {
+		if (scanned++ >= SHARED_TOPIC_RECLAIM_SCAN) break;
+		const occupied = refs(oldTopic) > 0 || app.numSubscribers(oldTopic) > 0;
+		topics.delete(oldTopic);
+		if (!occupied) return true;
+		topics.set(oldTopic, capability);
+	}
 	return false;
+}
+
+/**
+ * Create a bounded once-per-window reporter for shared-topic registry saturation.
+ * Uses a monotonic clock so wall-clock jumps cannot silence or flood the warning.
+ * @param {{ monotonicNow?: () => number, emit?: (record: any) => void }} [options]
+ */
+export function createSharedTopicsFullReporter({ monotonicNow: clock = monotonicNow, emit = emitOperationalEvent } = {}) {
+	let lastEmittedAt = -Infinity;
+	let suppressed = 0;
+	const report = (active) => {
+		try {
+			const at = clock();
+			if (at >= lastEmittedAt && at - lastEmittedAt < SHARED_TOPICS_FULL_REPORT_INTERVAL_MS) {
+				suppressed++;
+				return false;
+			}
+			const skipped = suppressed;
+			lastEmittedAt = at;
+			suppressed = 0;
+			emit({
+				source: 'svelte-adapter-uws',
+				component: 'runtime.wire',
+				event: 'wire.shared-topics.full',
+				severity: 'warn',
+				dataClass: 'operational',
+				message: 'Shared binary topic registry is full; additional subscribed shared topics fall back to JSON.',
+				attributes: {
+					errorId: ADAPTER_ERROR_IDS.SHARED_TOPICS_FULL,
+					limit: MAX_SHARED_TOPICS,
+					active,
+					suppressed: skipped
+				}
+			});
+			return true;
+		} catch {
+			/* reporting must not escape the publish path */
+			return false;
+		}
+	};
+	report.reset = () => {
+		lastEmittedAt = -Infinity;
+		suppressed = 0;
+	};
+	return report;
+}
+
+const _defaultFullReporter = createSharedTopicsFullReporter();
+
+/**
+ * Emit the bounded full-registry operational warning for the worker singleton.
+ * @param {number} active
+ * @returns {boolean}
+ */
+export function reportSharedTopicsFull(active) {
+	return _defaultFullReporter(active);
+}
+
+/** Test seam: reset the default full-registry throttle window. @internal */
+export function _resetSharedTopicsFullReport() {
+	_defaultFullReporter.reset();
 }
 
 // Process/worker-global default table for the real handler (one server per worker).

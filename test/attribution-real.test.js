@@ -15,6 +15,7 @@
 import { describe, it, expect, beforeAll, afterAll, afterEach } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { hasUWS, startRealRuntime } from './helpers/real-runtime.js';
+import { ATTRIBUTION_FAILURE_REPORT_INTERVAL_MS } from '../src/runtime/utils/attribution.js';
 
 const describeUWS = hasUWS ? describe : describe.skip;
 
@@ -73,11 +74,13 @@ describeUWS('attribution against the built runtime', () => {
 	/** @type {Awaited<ReturnType<typeof startRealRuntime>> | null} */
 	let server = null;
 	let diagnostic = null;
+	let runtime = null;
 
 	beforeAll(async () => {
 		server = await startRealRuntime({ variant: 'attribution' });
-		// The sink must be the module instance the BUILT runtime emits through.
+		// The sink and clock seam must be the module instances the BUILT runtime uses.
 		diagnostic = await import('./fixture/build-attribution/diagnostic.js');
+		runtime = await import('./fixture/build-attribution/runtime.js');
 	}, 400000);
 
 	afterAll(async () => {
@@ -86,6 +89,7 @@ describeUWS('attribution against the built runtime', () => {
 
 	afterEach(() => {
 		if (diagnostic) diagnostic.setOperationalEventSink(null);
+		if (runtime) runtime.resetRuntimeEnv();
 	});
 
 	it('the healthy path: one frozen result, readable through the public accessor', async () => {
@@ -201,5 +205,79 @@ describeUWS('attribution against the built runtime', () => {
 		} finally {
 			observer.close();
 		}
+	});
+
+	it('throttles repeated refusals over 60 s monotonic windows with suppressed count and application dataClass', async () => {
+		let mono = runtime.monotonicNow() + ATTRIBUTION_FAILURE_REPORT_INTERVAL_MS * 2;
+		runtime.setRuntimeEnv({ clock: { monotonic: () => mono } });
+		const events = [];
+		diagnostic.setOperationalEventSink((record) => { events.push(record); });
+
+		for (let i = 0; i < 3; i++) {
+			const c = await connectRecordingClose(server.wsUrl, { 'x-attr-mode': 'unknown-field' });
+			try {
+				expect((await c.closedPromise).code).toBe(1008);
+				expect(c.frames.find((f) => f.type === 'welcome')).toBeUndefined();
+			} finally {
+				c.close();
+			}
+		}
+		const firstWindow = events.filter((e) => e.event === 'runtime.websocket-attribution.failed');
+		expect(firstWindow).toHaveLength(1);
+		expect(firstWindow[0].dataClass).toBe('application');
+		expect(firstWindow[0].attributes.suppressed).toBeUndefined();
+
+		mono += ATTRIBUTION_FAILURE_REPORT_INTERVAL_MS;
+		const afterWindow = await connectRecordingClose(server.wsUrl, { 'x-attr-mode': 'unknown-field' });
+		try {
+			expect((await afterWindow.closedPromise).code).toBe(1008);
+		} finally {
+			afterWindow.close();
+		}
+		const all = events.filter((e) => e.event === 'runtime.websocket-attribution.failed');
+		expect(all).toHaveLength(2);
+		expect(all[1].dataClass).toBe('application');
+		expect(all[1].attributes.suppressed).toBe(2);
+	});
+
+	it('closes 1008 and emits bounded diagnostics when the resolver throws a revoked or trapping Proxy', async () => {
+		let mono = runtime.monotonicNow() + ATTRIBUTION_FAILURE_REPORT_INTERVAL_MS * 4;
+		runtime.setRuntimeEnv({ clock: { monotonic: () => mono } });
+		const events = [];
+		diagnostic.setOperationalEventSink((record) => { events.push(record); });
+
+		const revoked = await connectRecordingClose(server.wsUrl, { 'x-attr-mode': 'revoked-proxy' });
+		try {
+			expect((await revoked.closedPromise).code).toBe(1008);
+			expect(revoked.frames.find((f) => f.type === 'welcome')).toBeUndefined();
+		} finally {
+			revoked.close();
+		}
+
+		// Second hostile proxy throw within 60 s still closes 1008 and shares the bounded resolver-threw bucket.
+		const trapped = await connectRecordingClose(server.wsUrl, { 'x-attr-mode': 'proxy-trap' });
+		try {
+			expect((await trapped.closedPromise).code).toBe(1008);
+			expect(trapped.frames.find((f) => f.type === 'welcome')).toBeUndefined();
+		} finally {
+			trapped.close();
+		}
+
+		const first = events.filter((e) => e.event === 'runtime.websocket-attribution.failed');
+		expect(first).toHaveLength(1);
+		expect(first[0].dataClass).toBe('application');
+		expect(first[0].attributes.error.message).toBe('Uninspectable thrown value');
+
+		mono += ATTRIBUTION_FAILURE_REPORT_INTERVAL_MS;
+		const trappedNext = await connectRecordingClose(server.wsUrl, { 'x-attr-mode': 'proxy-trap' });
+		try {
+			expect((await trappedNext.closedPromise).code).toBe(1008);
+		} finally {
+			trappedNext.close();
+		}
+		const all = events.filter((e) => e.event === 'runtime.websocket-attribution.failed');
+		expect(all).toHaveLength(2);
+		expect(all[1].attributes.suppressed).toBe(1);
+		expect(all[1].attributes.error.message).toBe('Uninspectable thrown value');
 	});
 });

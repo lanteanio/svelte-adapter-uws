@@ -39,7 +39,7 @@ async function waitFor(predicate, label, ms = 5000) {
 		server = await createTestServer({
 			handler: { ...cursors.hooks, upgrade: () => ({ id: 'user-' + ++next }) }
 		});
-		setRuntimeEnv({ clock: { now: () => clock } });
+		setRuntimeEnv({ clock: { now: () => clock, monotonic: () => clock } });
 	});
 	afterEach(() => {
 		for (const socket of sockets.splice(0)) socket.terminate();

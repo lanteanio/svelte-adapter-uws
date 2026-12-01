@@ -6,7 +6,9 @@
 
 import { describe, expect, it } from 'vitest';
 import {
+	ATTRIBUTION_FAILURE_REPORT_INTERVAL_MS,
 	attribution,
+	createAttributionFailureReporter,
 	installAttribution,
 	resolveAttribution
 } from '../src/runtime/utils/attribution.js';
@@ -127,5 +129,114 @@ describe('installAttribution and the public accessor', () => {
 		expect(connectionAttribution(ws)).toBe(installed);
 		expect(connectionAttribution(mockWs({}))).toBeNull();
 		expect(connectionAttribution({ getUserData() { throw new Error('closed'); } })).toBeNull();
+	});
+});
+
+describe('createAttributionFailureReporter', () => {
+	function capture(fn) {
+		try { fn(); }
+		catch (err) { return err; }
+		throw new Error('expected throw');
+	}
+
+	it('throttles per finite failure kind over a 60 s monotonic window and reports suppressed repeats', () => {
+		let mono = 0;
+		const seen = [];
+		const report = createAttributionFailureReporter({
+			monotonicNow: () => mono,
+			emit: (record) => seen.push(record)
+		});
+
+		const invalidTenant = capture(() => resolveAttribution(() => ({ tenantId: 'bad tenant' }), {}));
+		const invalidPrincipal = capture(() => resolveAttribution(() => ({ principalId: 'bad principal' }), {}));
+		const resolverCrash = new Error('upstream resolver crash');
+
+		// First failure of each distinct kind emits immediately with dataClass 'application'.
+		expect(report('req-1', invalidTenant)).toBe(true);
+		expect(seen).toHaveLength(1);
+		expect(seen[0]).toMatchObject({
+			component: 'runtime.websocket-attribution',
+			event: 'runtime.websocket-attribution.failed',
+			severity: 'error',
+			dataClass: 'application',
+			attributes: { requestId: 'req-1' }
+		});
+		expect(seen[0].attributes.suppressed).toBeUndefined();
+
+		// Repeat of the same kind within 60 s is suppressed.
+		mono = ATTRIBUTION_FAILURE_REPORT_INTERVAL_MS - 1;
+		expect(report('req-2', invalidTenant)).toBe(false);
+		expect(report('req-3', invalidTenant)).toBe(false);
+		expect(seen).toHaveLength(1);
+
+		// Different failure kinds in the finite enum still emit independently.
+		expect(report('req-4', invalidPrincipal)).toBe(true);
+		expect(report('req-5', resolverCrash)).toBe(true);
+		expect(seen).toHaveLength(3);
+
+		// Once 60 s elapses on the monotonic clock, the throttled kind re-emits with its suppressed count.
+		mono = ATTRIBUTION_FAILURE_REPORT_INTERVAL_MS;
+		expect(report('req-6', invalidTenant)).toBe(true);
+		expect(seen).toHaveLength(4);
+		expect(seen[3].attributes.suppressed).toBe(2);
+	});
+
+	it('classifies hostile Proxy throws safely without invoking traps and bounds failure kinds', () => {
+		let mono = 1000;
+		const seen = [];
+		const report = createAttributionFailureReporter({
+			monotonicNow: () => mono,
+			emit: (record) => seen.push(record)
+		});
+
+		const { proxy: revokedProxy, revoke } = Proxy.revocable({}, {});
+		revoke();
+		let trapCalls = 0;
+		const throwingTrapProxy = new Proxy({}, {
+			get(_target, prop) {
+				// WeakMap lookup must never invoke get traps; only diagnosticError inspects name/code/message.
+				if (typeof prop === 'symbol') trapCalls++;
+				throw new Error('hostile getter');
+			}
+		});
+
+		// First hostile throw emits under resolver-threw with dataClass 'application'.
+		expect(report('req-revoked', revokedProxy)).toBe(true);
+		expect(seen).toHaveLength(1);
+		expect(seen[0]).toMatchObject({
+			event: 'runtime.websocket-attribution.failed',
+			dataClass: 'application',
+			attributes: {
+				requestId: 'req-revoked',
+				error: { name: 'Error', code: null, message: 'Uninspectable thrown value' }
+			}
+		});
+
+		// Second hostile throw within 60 s shares the same resolver-threw bucket and is suppressed.
+		expect(report('req-trap', throwingTrapProxy)).toBe(false);
+		expect(trapCalls).toBe(0);
+		expect(seen).toHaveLength(1);
+
+		// After 60 s, the throwing-trap proxy emits with suppressed: 1 and never accesses symbol keys.
+		mono += ATTRIBUTION_FAILURE_REPORT_INTERVAL_MS;
+		expect(report('req-trap-2', throwingTrapProxy)).toBe(true);
+		expect(trapCalls).toBe(0);
+		expect(seen).toHaveLength(2);
+		expect(seen[1].attributes.suppressed).toBe(1);
+		expect(seen[1].attributes.error.message).toBe('Uninspectable thrown value');
+	});
+
+	it('contains clock and emit throws inside createAttributionFailureReporter', () => {
+		const brokenClock = createAttributionFailureReporter({
+			monotonicNow: () => { throw new Error('clock boom'); },
+			emit: () => {}
+		});
+		expect(brokenClock('req-clock', new Error('boom'))).toBe(false);
+
+		const brokenEmit = createAttributionFailureReporter({
+			monotonicNow: () => 500,
+			emit: () => { throw new Error('emit boom'); }
+		});
+		expect(brokenEmit('req-emit', new Error('boom'))).toBe(false);
 	});
 });

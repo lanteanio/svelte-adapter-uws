@@ -14,7 +14,10 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import * as sharedIds from '../src/runtime/handler/shared-wire-id.js';
 import { parseBinaryFrame } from '../src/runtime/wire.js';
-import { SHARED_WIRE_ID_BASE } from '../src/runtime/handler/shared-wire-id.js';
+import { SHARED_WIRE_ID_BASE, SHARED_TOPICS_FULL_REPORT_INTERVAL_MS } from '../src/runtime/handler/shared-wire-id.js';
+import { setOperationalEventSink } from '../src/runtime/diagnostic.js';
+import { ADAPTER_ERROR_IDS } from '../src/runtime/error-registry.js';
+import { setRuntimeEnv, resetRuntimeEnv } from '../src/runtime/runtime.js';
 import { trackedSubscribe, trackedUnsubscribe, WS_CAPS, WS_COHORT_JOIN, WS_COHORT_LEAVE, WS_PLATFORM, WS_SHARED_COHORTS, WS_SUBSCRIPTIONS } from '../src/runtime/utils.js';
 
 let uWS;
@@ -86,6 +89,8 @@ async function connectClient(url, caps) {
 describeUWS('shared binary fan-out via cohort topics', () => {
 	clients = [];
 	afterEach(async () => {
+		setOperationalEventSink(null);
+		resetRuntimeEnv();
 		for (const ws of clients) { try { ws.close(); } catch { /* already closed */ } }
 		clients = [];
 		await server?.close();
@@ -94,12 +99,18 @@ describeUWS('shared binary fan-out via cohort topics', () => {
 		serverB = null;
 	});
 
-	it('bounds idle promotions, protects active cohorts and announces a fresh ID on re-promotion', async () => {
+	it('skips unsubscribed shared topics, protects active cohorts at cap, warns once per window, and announces a fresh ID on re-promotion', async () => {
+		let mono = 1000;
+		setRuntimeEnv({ clock: { monotonic: () => mono } });
+		const events = [];
+		setOperationalEventSink((record) => events.push(record));
+
 		server = await createTestServer({});
 		const peer = await connectClient(server.wsUrl, [CAP]);
 		const codec = sharedCodec();
 		const publish = topic => server.platform.publishWire(topic, 'snapshot', 1, codec, { seq: false, relay: false });
-		// Observe this test server's own registry on its first normal publish.
+
+		// Capture this server's registry on the first subscribed shared publish.
 		const available = sharedIds.sharedTopicAvailable;
 		let registry;
 		const observe = vi.spyOn(sharedIds, 'sharedTopicAvailable').mockImplementationOnce((topics, ...args) => {
@@ -110,40 +121,103 @@ describeUWS('shared binary fan-out via cohort topics', () => {
 		await until(() => peer.frames.binary.length === 1);
 		const originalId = peer.frames.wireIds[0].id;
 		const cap = sharedIds.MAX_SHARED_TOPICS;
-		for (let i = 1; i < cap; i++) publish('idle:' + i);
-		expect(registry.size).toBe(cap);
 
-		const subscribe = async (topic, ref) => {
+		// Unsubscribed shared topics must never enter sharedTopics or walk wsConnections.
+		let walks = 0;
+		const rawIterator = server.wsConnections[Symbol.iterator].bind(server.wsConnections);
+		const walkSpy = vi.spyOn(server.wsConnections, Symbol.iterator).mockImplementation(() => {
+			walks++;
+			return rawIterator();
+		});
+		try {
+			for (let i = 0; i < 5_000; i++) publish('idle:' + i);
+		} finally {
+			walkSpy.mockRestore();
+		}
+		expect(registry.size).toBe(1);
+		expect(walks).toBe(0);
+		expect(events.filter((e) => e.event === 'wire.shared-topics.full')).toHaveLength(0);
+
+		const subscribeChunk = async (topics, ref) => {
+			const before = peer.frames.acks.length;
+			peer.ws.send(JSON.stringify({ type: 'subscribe-batch', topics, ref }));
+			await until(() => peer.frames.acks.length >= before + topics.length, 10_000);
+		};
+		const subscribeOne = async (topic, ref) => {
 			peer.ws.send(JSON.stringify({ type: 'subscribe', topic, ref }));
 			await until(() => peer.frames.acks.some(ack => ack.type === 'subscribed' && ack.ref === ref));
 		};
-		await subscribe('at-cap', 2);
-		publish('at-cap'); // The candidate at the front still has a subscriber.
+
+		// Fill sharedTopics to capacity with active subscribed topics.
+		let nextRef = 10;
+		const activeNames = [];
+		for (let i = 1; i < cap; i++) activeNames.push('active:' + i);
+		for (let i = 0; i < activeNames.length; i += 256) {
+			await subscribeChunk(activeNames.slice(i, i + 256), nextRef++);
+		}
+		for (const name of activeNames) publish(name);
+		expect(registry.size).toBe(cap);
+
+		// A 4097th subscribed topic falls back to JSON, emits one throttled warning,
+		// and preserves active cohorts.
+		await subscribeOne('at-cap', nextRef++);
+		publish('at-cap');
 		await until(() => peer.frames.json.some(frame => frame.topic === 'at-cap'));
 		expect(registry.has('at-cap')).toBe(false);
-		publish(TOPIC);
-		await until(() => peer.frames.binary.length === 2);
-		expect(parseBinaryFrame(peer.frames.binary[1]).topicId).toBe(originalId);
+		expect(registry.size).toBe(cap);
 
+		// Repeated saturation within the 60 s window suppresses duplicate warnings.
+		publish('at-cap');
+		const fullEvents = events.filter((e) => e.event === 'wire.shared-topics.full');
+		expect(fullEvents).toHaveLength(1);
+		expect(fullEvents[0]).toMatchObject({
+			component: 'runtime.wire',
+			severity: 'warn',
+			dataClass: 'operational',
+			attributes: {
+				errorId: ADAPTER_ERROR_IDS.SHARED_TOPICS_FULL,
+				limit: cap,
+				active: cap,
+				suppressed: 0
+			}
+		});
+
+		mono += SHARED_TOPICS_FULL_REPORT_INTERVAL_MS;
+		publish('at-cap');
+		const afterWindow = events.filter((e) => e.event === 'wire.shared-topics.full');
+		expect(afterWindow).toHaveLength(2);
+		expect(afterWindow[1].attributes.suppressed).toBe(1);
+
+		const binBeforeTopic = peer.frames.binary.length;
+		publish(TOPIC);
+		await until(() => peer.frames.binary.length === binBeforeTopic + 1);
+		expect(parseBinaryFrame(peer.frames.binary.at(-1)).topicId).toBe(originalId);
+
+		// Unsubscribing TOPIC leaves an idle slot that a new subscribed topic reclaims.
 		peer.ws.send(JSON.stringify({ type: 'unsubscribe', topic: TOPIC }));
-		await subscribe('barrier', 3);
-		// Assert each fixture-only admission before issuing the next one.
-		for (let i = 0; i < 50_000; i++) {
-			const topic = 'idle-generation:' + i;
-			publish(topic);
-			if (registry.size > cap || !registry.has(topic)) throw Error('shared topic admission failed its bound');
+		await subscribeOne('barrier', nextRef++);
+		// Drive reclamation until TOPIC's now-idle slot is evicted.
+		for (let i = 0; i < cap && registry.has(TOPIC); i++) {
+			publish('barrier');
 		}
 		expect(registry.has(TOPIC)).toBe(false);
-		await subscribe(TOPIC, 4);
-		publish(TOPIC);
-		await until(() => peer.frames.binary.length === 3);
-		const freshId = peer.frames.wireIds.at(-1).id;
+		expect(registry.has('barrier')).toBe(true);
+
+		// Re-subscribing and publishing TOPIC after another slot opens draws a fresh higher ID.
+		peer.ws.send(JSON.stringify({ type: 'unsubscribe', topic: 'barrier' }));
+		await subscribeOne(TOPIC, nextRef++);
+		for (let i = 0; i < cap && !registry.has(TOPIC); i++) {
+			publish(TOPIC);
+		}
+		expect(registry.has(TOPIC)).toBe(true);
+		await until(() => peer.frames.wireIds.some((w) => w.topic === TOPIC && w.id > originalId));
+		const freshId = peer.frames.wireIds.filter((w) => w.topic === TOPIC).at(-1).id;
 		expect(freshId).toBeGreaterThan(originalId);
-		expect(parseBinaryFrame(peer.frames.binary[2]).topicId).toBe(freshId);
+		await until(() => peer.frames.binary.some((frame) => parseBinaryFrame(frame).topicId === freshId));
 		const later = await connectClient(server.wsUrl, [CAP]);
 		await until(() => later.frames.wireIds.length > 0);
 		expect(later.frames.wireIds.at(-1).id).toBe(freshId);
-	});
+	}, 20_000);
 
 	it('fans a shared publish out as the 0x03 frame to the binary cohort and the envelope to the JSON cohort, with a server-wide id', async () => {
 		server = await createTestServer({});
@@ -404,11 +478,11 @@ describeUWS('a tracked join on createTestServer joins that server\'s cohort', ()
 	it('announces the shared id once and delivers one binary frame per publish, and a second tracked join adds nothing', async () => {
 		clients = [];
 		server = await pluginServer();
-		// The topic becomes shared on its first shared publish, which takes the
-		// cohort split only once a capable client is connected. It is made
-		// shared before anyone holds it, so the tracked join below is the one
-		// that must enter it.
+		// A topic becomes shared on its first shared publish while at least one
+		// local subscriber holds it. Seed TOPIC with an existing subscriber so
+		// it is promoted before `c` joins through trackedSubscribe.
 		const c = await bareClient(server.wsUrl);
+		await connectClient(server.wsUrl, [CAP]);
 		await capable(server);
 		server.platform.publishWire(TOPIC, 'snapshot', { tick: 0 }, sharedCodec());
 		await c.op('plugin-join');
@@ -443,6 +517,7 @@ describeUWS('a tracked join on createTestServer joins that server\'s cohort', ()
 		// topic is not shared, and stay a plain subscriber.
 		const a = await bareClient(server.wsUrl);
 		const b = await bareClient(serverB.wsUrl);
+		await connectClient(serverB.wsUrl, [CAP]);
 		await capable(server);
 		await capable(serverB);
 		serverB.platform.publishWire(TOPIC, 'snapshot', { tick: 0 }, sharedCodec());

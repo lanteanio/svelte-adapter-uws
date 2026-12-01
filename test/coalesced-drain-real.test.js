@@ -200,7 +200,7 @@ describeUWS.each(SURFACES)('sendCoalesced on $label', ({ boot }) => {
 		expect(await until(() => records.length > 0), 'the app operational sink receives the deferred failure').toBe(true);
 		expect(records).toHaveLength(1);
 		const record = records[0];
-		expect(record).toMatchObject({ source: 'svelte-adapter-uws', component: 'runtime.websocket', severity: 'error', dataClass: 'pseudonymous' });
+		expect(record).toMatchObject({ source: 'svelte-adapter-uws', component: 'runtime.websocket', severity: 'error', dataClass: 'application' });
 		expect(record.attributes).toMatchObject({ errorId: 'ADAPTER-ERR-COALESCED-UNSERIALIZABLE', error: { name: 'TypeError' } });
 		expect(record.attributes.requestId).toBe(requestId);
 		for (const [field, kind] of [['key', 'coalesced-key'], ['topic', 'topic'], ['event', 'event']]) {

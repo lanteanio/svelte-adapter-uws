@@ -20,7 +20,7 @@ export function reportShutdownHookError(error) {
 			component: SHUTDOWN_HOOK.component,
 			event: SHUTDOWN_HOOK.event,
 			severity: SHUTDOWN_HOOK.severity,
-			dataClass: 'pseudonymous',
+			dataClass: 'application',
 			message: SHUTDOWN_HOOK.problemPrefix,
 			attributes: { errorId: SHUTDOWN_HOOK.id, error: diagnosticError(error) }
 		});
@@ -35,7 +35,7 @@ export function reportDeferredUpgradeError(error) {
 			component: DEFERRED_UPGRADE.component,
 			event: DEFERRED_UPGRADE.event,
 			severity: DEFERRED_UPGRADE.severity,
-			dataClass: 'pseudonymous',
+			dataClass: 'application',
 			message: DEFERRED_UPGRADE.problemPrefix,
 			attributes: { errorId: DEFERRED_UPGRADE.id, error: diagnosticError(error) }
 		});
@@ -50,7 +50,7 @@ export function reportPostureObserverError(error) {
 			component: POSTURE_OBSERVER.component,
 			event: POSTURE_OBSERVER.event,
 			severity: POSTURE_OBSERVER.severity,
-			dataClass: 'pseudonymous',
+			dataClass: 'application',
 			message: POSTURE_OBSERVER.problemPrefix,
 			attributes: { errorId: POSTURE_OBSERVER.id, error: diagnosticError(error) }
 		});
@@ -65,7 +65,7 @@ export function reportWaitingRoomRendererError(error) {
 			component: WAITING_ROOM_FALLBACK.component,
 			event: WAITING_ROOM_FALLBACK.event,
 			severity: WAITING_ROOM_FALLBACK.severity,
-			dataClass: 'pseudonymous',
+			dataClass: 'application',
 			message: WAITING_ROOM_FALLBACK.problemPrefix,
 			attributes: { errorId: WAITING_ROOM_FALLBACK.id, error: diagnosticError(error) }
 		});
@@ -80,7 +80,7 @@ export function reportSubscribeHookError(error) {
 			component: SUBSCRIBE_HOOK.component,
 			event: SUBSCRIBE_HOOK.event,
 			severity: SUBSCRIBE_HOOK.severity,
-			dataClass: 'pseudonymous',
+			dataClass: 'application',
 			message: SUBSCRIBE_HOOK.problemPrefix,
 			attributes: { errorId: SUBSCRIBE_HOOK.id, error: diagnosticError(error) }
 		});
@@ -95,7 +95,7 @@ export function reportSubscribeBatchHookError(error) {
 			component: SUBSCRIBE_BATCH_HOOK.component,
 			event: SUBSCRIBE_BATCH_HOOK.event,
 			severity: SUBSCRIBE_BATCH_HOOK.severity,
-			dataClass: 'pseudonymous',
+			dataClass: 'application',
 			message: SUBSCRIBE_BATCH_HOOK.problemPrefix,
 			attributes: { errorId: SUBSCRIBE_BATCH_HOOK.id, error: diagnosticError(error) }
 		});
@@ -110,7 +110,7 @@ export function reportSubscribeBatchResultError(error) {
 			component: SUBSCRIBE_BATCH_RESULT.component,
 			event: SUBSCRIBE_BATCH_RESULT.event,
 			severity: SUBSCRIBE_BATCH_RESULT.severity,
-			dataClass: 'pseudonymous',
+			dataClass: 'application',
 			message: SUBSCRIBE_BATCH_RESULT.problemPrefix,
 			attributes: { errorId: SUBSCRIBE_BATCH_RESULT.id, error: diagnosticError(error) }
 		});
@@ -125,7 +125,7 @@ export function reportResumeHookError(error) {
 			component: RESUME_HOOK.component,
 			event: RESUME_HOOK.event,
 			severity: RESUME_HOOK.severity,
-			dataClass: 'pseudonymous',
+			dataClass: 'application',
 			message: RESUME_HOOK.problemPrefix,
 			attributes: { errorId: RESUME_HOOK.id, error: diagnosticError(error) }
 		});
@@ -143,7 +143,7 @@ export function reportResumeHookReadError(topicMeta, error) {
 			component: RESUME_HOOK_READ.component,
 			event: RESUME_HOOK_READ.event,
 			severity: RESUME_HOOK_READ.severity,
-			dataClass: 'pseudonymous',
+			dataClass: 'application',
 			message: RESUME_HOOK_READ.problemPrefix,
 			attributes: { errorId: RESUME_HOOK_READ.id, topic: topicMeta, error: diagnosticError(error) }
 		});

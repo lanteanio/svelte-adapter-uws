@@ -155,7 +155,7 @@ describeUWS('the hook-failure entries against the built runtime', () => {
 			for (const value of topics) expect(await client.waitFor(frame => frame?.type === 'subscribed' && frame.ref === 61 && frame.topic === value, 3000)).toBeTruthy();
 			const failures = events.filter(record => record.event === 'ws.recover-hook.threw');
 			expect(failures).toHaveLength(1);
-			expect(failures[0]).toMatchObject({ source: 'svelte-adapter-uws', component: 'runtime.resume', severity: 'error', dataClass: 'pseudonymous', attributes: { errorId: 'ADAPTER-ERR-RECOVER-HOOK', error: { name: ['getter-throws', 'proxy-throws'].includes(thrown) ? 'Error' : 'RecoverFailure', code: ['getter-throws', 'proxy-throws', 'coercion-throws'].includes(thrown) ? null : 'BACKFILL_UNAVAILABLE' } } });
+			expect(failures[0]).toMatchObject({ source: 'svelte-adapter-uws', component: 'runtime.resume', severity: 'error', dataClass: 'application', attributes: { errorId: 'ADAPTER-ERR-RECOVER-HOOK', error: { name: ['getter-throws', 'proxy-throws'].includes(thrown) ? 'Error' : 'RecoverFailure', code: ['getter-throws', 'proxy-throws', 'coercion-throws'].includes(thrown) ? null : 'BACKFILL_UNAVAILABLE' } } });
 			expect(Object.keys(failures[0].attributes).sort()).toEqual(['error', 'errorId']);
 			expect(Object.keys(failures[0].attributes.error).sort()).toEqual(['code', 'message', 'name']);
 			if (['getter-throws', 'proxy-throws', 'coercion-throws'].includes(thrown)) expect(failures[0].attributes.error.message).toBe('Uninspectable thrown value');

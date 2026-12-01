@@ -967,7 +967,7 @@ async function handleSSRTraced(res, method, url, headers, remoteAddress, state, 
 			component: 'runtime.ssr',
 			event: 'runtime.ssr.failed',
 			severity: 'error',
-			dataClass: 'pseudonymous',
+			dataClass: 'application',
 			message: 'SvelteKit request handling failed.',
 			attributes: { requestId, error: diagnosticError(err) }
 		});
