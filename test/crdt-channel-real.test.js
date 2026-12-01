@@ -1,0 +1,401 @@
+// Real-socket tests for CRDT channel mount teardown against a live uWS server
+// enforcing the 128-mount-per-document cap and both async-guard race orderings
+// (close arriving after the server claims the pending mount vs close arriving
+// before the server claims it while an async guard is still awaiting).
+
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import * as Y from 'yjs';
+import { hasUWS } from './helpers/real-runtime.js';
+import * as client from '../src/client.js';
+import { createCrdtChannel } from '../src/plugins/crdt/channel.js';
+import { createCrdtAuthority } from '../src/plugins/crdt/replica.js';
+import { createCrdtWireCodec, CRDT_TOPIC_PREFIX } from '../src/plugins/crdt/server.js';
+
+const MAX_DOC_MOUNTS = 128;
+const DOC = 'shared-doc';
+
+(hasUWS ? describe : describe.skip)('CRDT channel mid-sync destroy over a live socket', () => {
+	let test, connection, clientSocket, eventsUnsub;
+	const opened = [];
+	const authority = createCrdtAuthority();
+	const codec = createCrdtWireCodec();
+
+	/** @type {WeakMap<any, Map<string, Set<number>>>} */
+	const wsDocs = new WeakMap();
+	/** @type {WeakMap<any, Map<string, Map<number, { count: number, current: number, version: number }>>>} */
+	const pendingSyncs = new WeakMap();
+	/** @type {Map<number, number>} */
+	const closeCountsByMount = new Map();
+	/** @type {Map<number, { resolve: (value: any) => void, reject: (err: Error) => void }>} */
+	const pendingRpcs = new Map();
+
+	let nextRpcId = 0;
+	let syncReceived = 0;
+	let closeReceived = 0;
+	/** @type {{ id: number, mountId: number, stage: 'before-claim' | 'after-claim', release: () => void } | null} */
+	let activeGate = null;
+
+	const signalWaiters = new Set();
+	function notify() {
+		for (const wake of [...signalWaiters]) wake();
+	}
+	function waitUntil(predicate, label, timeoutMs = 5000) {
+		if (predicate()) return Promise.resolve();
+		return new Promise((resolve, reject) => {
+			const timer = setTimeout(() => {
+				signalWaiters.delete(check);
+				reject(new Error(label + ' deadline'));
+			}, timeoutMs);
+			function check() {
+				if (!predicate()) return;
+				clearTimeout(timer);
+				signalWaiters.delete(check);
+				resolve();
+			}
+			signalWaiters.add(check);
+		});
+	}
+
+	function activeMountCount(ws, docName) {
+		return wsDocs.get(ws)?.get(docName)?.size ?? 0;
+	}
+
+	function pendingMountCount(ws, docName) {
+		return pendingSyncs.get(ws)?.get(docName)?.size ?? 0;
+	}
+
+	function hasMountRoom(ws, docName, mountId) {
+		const held = wsDocs.get(ws)?.get(docName);
+		const waiting = pendingSyncs.get(ws)?.get(docName);
+		if (held?.has(mountId) || waiting?.has(mountId)) return true;
+		let perDocument = held ? held.size : 0;
+		if (waiting) {
+			for (const id of waiting.keys()) {
+				if (!held?.has(id)) perDocument++;
+			}
+		}
+		return perDocument < MAX_DOC_MOUNTS;
+	}
+
+	function claimSync(ws, docName, mountId) {
+		let docs = pendingSyncs.get(ws);
+		if (!docs) { docs = new Map(); pendingSyncs.set(ws, docs); }
+		let mounts = docs.get(docName);
+		if (!mounts) { mounts = new Map(); docs.set(docName, mounts); }
+		let entry = mounts.get(mountId);
+		if (!entry) { entry = { count: 0, current: 0, version: 0 }; mounts.set(mountId, entry); }
+		entry.count++;
+		entry.current++;
+		const version = entry.version;
+		let released = false;
+		return {
+			valid() {
+				return !released && mounts.get(mountId) === entry && entry.version === version;
+			},
+			release() {
+				if (released) return;
+				released = true;
+				entry.count--;
+				if (entry.version === version) entry.current--;
+				if (entry.count === 0 && mounts.get(mountId) === entry) mounts.delete(mountId);
+				if (mounts.size === 0 && docs.get(docName) === mounts) docs.delete(docName);
+				if (docs.size === 0 && pendingSyncs.get(ws) === docs) pendingSyncs.delete(ws);
+			}
+		};
+	}
+
+	function hasPendingOwner(ws, docName) {
+		const mounts = pendingSyncs.get(ws)?.get(docName);
+		if (!mounts) return false;
+		for (const entry of mounts.values()) {
+			if (entry.current > 0) return true;
+		}
+		return false;
+	}
+
+	async function handleSync(ws, frame, platform) {
+		syncReceived++;
+		const docName = frame.doc;
+		const mountId = typeof frame.mountId === 'number' && Number.isFinite(frame.mountId) ? frame.mountId : 0;
+		if (frame.mode === 'before-claim') {
+			await new Promise((resolve) => {
+				activeGate = { id: frame.id, mountId, stage: 'before-claim', release: resolve };
+				notify();
+			});
+		}
+		if (!hasMountRoom(ws, docName, mountId)) {
+			platform.send(ws, 'crdt-rpc', 'reply', { id: frame.id, ok: false, error: 'RATE_LIMITED' });
+			notify();
+			return;
+		}
+		const heldAtStart = wsDocs.get(ws)?.get(docName);
+		const alreadyHeld = Boolean(heldAtStart && heldAtStart.size > 0);
+		const claim = claimSync(ws, docName, mountId);
+		let acquired = false;
+		try {
+			if (!alreadyHeld) {
+				await authority.acquire(docName);
+				acquired = true;
+			}
+			if (frame.mode === 'after-claim') {
+				await new Promise((resolve) => {
+					activeGate = { id: frame.id, mountId, stage: 'after-claim', release: resolve };
+					notify();
+				});
+			}
+			if (!claim.valid()) throw new Error('UNAVAILABLE');
+			const denial = await platform.subscribe(ws, CRDT_TOPIC_PREFIX + docName);
+			if (denial) throw new Error('FORBIDDEN:' + denial);
+			if (!claim.valid()) throw new Error('UNAVAILABLE');
+			let docs = wsDocs.get(ws);
+			if (!docs) { docs = new Map(); wsDocs.set(ws, docs); }
+			const held = docs.get(docName);
+			if (held) {
+				if (acquired) { acquired = false; authority.release(docName); }
+				held.add(mountId);
+			} else {
+				docs.set(docName, new Set([mountId]));
+				acquired = false;
+			}
+			const diff = authority.diff(docName, Array.isArray(frame.sv) ? frame.sv : null);
+			const sv = authority.stateVector(docName);
+			platform.send(ws, 'crdt-rpc', 'reply', {
+				id: frame.id,
+				ok: true,
+				result: {
+					topic: docName,
+					access: { read: true, write: true, comment: false },
+					diff: diff === null ? [] : Array.from(diff),
+					sv: sv === null ? [] : Array.from(sv)
+				}
+			});
+		} catch (error) {
+			platform.send(ws, 'crdt-rpc', 'reply', {
+				id: frame.id,
+				ok: false,
+				error: error instanceof Error ? error.message : String(error)
+			});
+		} finally {
+			if (acquired) { acquired = false; authority.release(docName); }
+			claim.release();
+			if (!wsDocs.get(ws)?.has(docName) && !hasPendingOwner(ws, docName)) {
+				platform.unsubscribe(ws, CRDT_TOPIC_PREFIX + docName);
+			}
+			notify();
+		}
+	}
+
+	function handleClose(ws, docName, rawMountId, platform) {
+		closeReceived++;
+		const mountId = typeof rawMountId === 'number' && Number.isFinite(rawMountId) ? rawMountId : 0;
+		closeCountsByMount.set(mountId, (closeCountsByMount.get(mountId) || 0) + 1);
+		const pending = pendingSyncs.get(ws)?.get(docName)?.get(mountId);
+		if (pending) { pending.version++; pending.current = 0; }
+		const docs = wsDocs.get(ws);
+		const held = docs?.get(docName);
+		if (!held) {
+			if (pending && !hasPendingOwner(ws, docName)) platform.unsubscribe(ws, CRDT_TOPIC_PREFIX + docName);
+			notify();
+			return;
+		}
+		held.delete(mountId);
+		if (held.size > 0) {
+			notify();
+			return;
+		}
+		docs.delete(docName);
+		authority.release(docName);
+		if (!hasPendingOwner(ws, docName)) platform.unsubscribe(ws, CRDT_TOPIC_PREFIX + docName);
+		notify();
+	}
+
+	function handleUpdate(ws, docName, bytes, platform) {
+		if (!Array.isArray(bytes) || bytes.length === 0) return;
+		if (!wsDocs.get(ws)?.has(docName)) return;
+		const out = authority.applyUpdate(docName, bytes);
+		if (out !== null) {
+			platform.publishWire(CRDT_TOPIC_PREFIX + docName, 'crdt', { op: 'update', bytes: Array.from(out) }, codec, { excludeWs: ws, seq: false });
+		}
+		notify();
+	}
+
+	function drainWs(ws) {
+		pendingSyncs.delete(ws);
+		const docs = wsDocs.get(ws);
+		if (!docs) return;
+		for (const docName of docs.keys()) authority.release(docName);
+		docs.clear();
+		notify();
+	}
+
+	function makeTransport(mode = 'normal') {
+		return {
+			sendUpdate(bytes) {
+				connection.send({ type: 'crdt-update', doc: DOC, bytes });
+			},
+			sync(sv, mountId) {
+				const id = ++nextRpcId;
+				return new Promise((resolve, reject) => {
+					pendingRpcs.set(id, { resolve, reject });
+					connection.send({ type: 'crdt-sync', id, doc: DOC, sv, mountId, mode });
+				});
+			},
+			close(mountId) {
+				connection.send({ type: 'crdt-close', doc: DOC, mountId });
+			}
+		};
+	}
+
+	beforeAll(async () => {
+		const { createTestServer } = await import('../src/testing.js');
+		test = await createTestServer({
+			handler: {
+				open(ws) {
+					opened.push(ws);
+					notify();
+				},
+				async message(ws, { data, isBinary, msg, platform }) {
+					if (isBinary) return;
+					let frame = msg;
+					if (frame === undefined) {
+						try { frame = JSON.parse(Buffer.from(data).toString()); } catch { return; }
+					}
+					if (!frame || typeof frame !== 'object') return;
+					if (frame.type === 'crdt-sync') {
+						await handleSync(ws, frame, platform);
+						return;
+					}
+					if (frame.type === 'crdt-close') {
+						handleClose(ws, frame.doc, frame.mountId, platform);
+						return;
+					}
+					if (frame.type === 'crdt-update') {
+						handleUpdate(ws, frame.doc, frame.bytes, platform);
+						return;
+					}
+					if (frame.type === 'crdt-barrier') {
+						platform.send(ws, 'crdt-rpc', 'reply', { id: frame.id, ok: true, result: null });
+					}
+				},
+				close(ws) {
+					drainWs(ws);
+				}
+			}
+		});
+		client.setTopicManaged(CRDT_TOPIC_PREFIX + DOC);
+		connection = client.connect({ url: test.wsUrl, maxReconnectAttempts: 0 });
+		eventsUnsub = connection.events.subscribe((ev) => {
+			if (!ev || ev.topic !== 'crdt-rpc' || ev.event !== 'reply') return;
+			const d = ev.data;
+			const waiter = pendingRpcs.get(d?.id);
+			if (!waiter) return;
+			pendingRpcs.delete(d.id);
+			if (d.ok) waiter.resolve(d.result);
+			else waiter.reject(new Error(d.error || 'sync failed'));
+			notify();
+		});
+		await client.ready();
+		await waitUntil(() => opened.length === 1, 'server socket opened');
+		clientSocket = opened[0];
+	});
+
+	afterAll(async () => {
+		activeGate?.release();
+		activeGate = null;
+		eventsUnsub?.();
+		for (const waiter of pendingRpcs.values()) waiter.reject(new Error('closed'));
+		pendingRpcs.clear();
+		connection?.close();
+		authority.destroy();
+		await test?.close();
+	});
+
+	it('sends neither sync nor close when destroyed before sync dispatches', async () => {
+		const syncBefore = syncReceived;
+		const closeBefore = closeReceived;
+		const ch = createCrdtChannel({ transport: makeTransport('normal'), reconcileIntervalMs: 0 });
+		ch.destroy();
+		await Promise.resolve();
+		await Promise.resolve();
+		const barrierId = ++nextRpcId;
+		await new Promise((resolve, reject) => {
+			pendingRpcs.set(barrierId, { resolve, reject });
+			connection.send({ type: 'crdt-barrier', id: barrierId });
+		});
+		expect(syncReceived).toBe(syncBefore);
+		expect(closeReceived).toBe(closeBefore);
+		expect(activeMountCount(clientSocket, DOC)).toBe(0);
+	});
+
+	it('releases server mounts across more than 128 mid-sync destroys in both close-after-claim and close-before-claim orderings on one socket', async () => {
+		const PER_ORDER = 135;
+
+		// Order A: close arrives after server claimed the pending sync.
+		for (let i = 0; i < PER_ORDER; i++) {
+			const ch = createCrdtChannel({ transport: makeTransport('after-claim'), reconcileIntervalMs: 0 });
+			await waitUntil(() => activeGate !== null && activeGate.stage === 'after-claim', 'after-claim gate ' + i);
+			const { mountId, release } = activeGate;
+			activeGate = null;
+			const closesBefore = closeCountsByMount.get(mountId) || 0;
+			ch.destroy();
+			await waitUntil(() => (closeCountsByMount.get(mountId) || 0) >= closesBefore + 1, 'after-claim close ' + i);
+			release();
+			await waitUntil(
+				() => activeMountCount(clientSocket, DOC) === 0 && pendingMountCount(clientSocket, DOC) === 0 && pendingRpcs.size === 0,
+				'after-claim settle ' + i
+			);
+		}
+		expect(activeMountCount(clientSocket, DOC)).toBe(0);
+		expect(pendingMountCount(clientSocket, DOC)).toBe(0);
+		expect(authority.refs(DOC)).toBe(0);
+
+		// Order B: close arrives before server runs claimSync (async guard pending).
+		for (let i = 0; i < PER_ORDER; i++) {
+			const ch = createCrdtChannel({ transport: makeTransport('before-claim'), reconcileIntervalMs: 0 });
+			await waitUntil(() => activeGate !== null && activeGate.stage === 'before-claim', 'before-claim gate ' + i);
+			const { mountId, release } = activeGate;
+			activeGate = null;
+			const closesBefore = closeCountsByMount.get(mountId) || 0;
+			ch.destroy();
+			await waitUntil(() => (closeCountsByMount.get(mountId) || 0) >= closesBefore + 1, 'before-claim early close ' + i);
+			release();
+			await waitUntil(
+				() => (closeCountsByMount.get(mountId) || 0) >= closesBefore + 2
+					&& activeMountCount(clientSocket, DOC) === 0
+					&& pendingMountCount(clientSocket, DOC) === 0
+					&& pendingRpcs.size === 0,
+				'before-claim follow-up close ' + i
+			);
+		}
+		expect(activeMountCount(clientSocket, DOC)).toBe(0);
+		expect(pendingMountCount(clientSocket, DOC)).toBe(0);
+		expect(authority.refs(DOC)).toBe(0);
+		expect(opened).toHaveLength(1);
+
+		// Normal mount on the same live socket must still succeed (not RATE_LIMITED)
+		// and release back to 0 active mounts on destroy.
+		const ch = createCrdtChannel({ transport: makeTransport('normal'), reconcileIntervalMs: 0 });
+		ch.onState(() => notify());
+		await waitUntil(() => ch.synced, 'normal mount synced');
+		expect(activeMountCount(clientSocket, DOC)).toBe(1);
+		expect(authority.refs(DOC)).toBe(1);
+		expect(test.platform.subscribers(CRDT_TOPIC_PREFIX + DOC)).toBe(1);
+
+		ch.map().set('status', 'ok');
+		await waitUntil(() => {
+			const full = authority.diff(DOC);
+			if (!full) return false;
+			const probe = new Y.Doc();
+			Y.applyUpdate(probe, full);
+			return probe.getMap('root').get('status') === 'ok';
+		}, 'normal mount write reached server');
+
+		ch.destroy();
+		await waitUntil(
+			() => activeMountCount(clientSocket, DOC) === 0 && pendingMountCount(clientSocket, DOC) === 0,
+			'normal mount closed'
+		);
+		expect(authority.refs(DOC)).toBe(0);
+		expect(test.platform.subscribers(CRDT_TOPIC_PREFIX + DOC)).toBe(0);
+	}, 15000);
+});

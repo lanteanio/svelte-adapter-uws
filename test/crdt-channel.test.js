@@ -71,15 +71,16 @@ function makeServer(overrides = {}) {
 		uploads: [],
 		syncs: [],
 		closed: 0,
+		closedMountIds: [],
 		access: { read: true, write: true, comment: false },
 		transport: {
 			sendUpdate(bytes) {
 				s.uploads.push(bytes);
 				Y.applyUpdate(doc, new Uint8Array(bytes));
 			},
-			sync(sv) {
+			sync(sv, mountId) {
 				s.syncs.push(sv);
-				if (overrides.sync) return overrides.sync(sv);
+				if (overrides.sync) return overrides.sync(sv, mountId);
 				return Promise.resolve({
 					topic: name,
 					access: s.access,
@@ -87,8 +88,9 @@ function makeServer(overrides = {}) {
 					sv: Array.from(Y.encodeStateVector(doc))
 				});
 			},
-			close() {
+			close(mountId) {
 				s.closed++;
+				s.closedMountIds.push(mountId);
 			}
 		}
 	};
@@ -615,6 +617,243 @@ describe('teardown', () => {
 		await flush();
 		ch.destroy();
 		expect(s.closed).toBe(0);
+	});
+
+	it('does not call sync or close when destroyed before sync is dispatched', async () => {
+		const s = makeServer();
+		const ch = createCrdtChannel({ transport: s.transport });
+		ch.destroy();
+		ch.resync();
+		await flush();
+		expect(s.syncs.length).toBe(0);
+		expect(s.closed).toBe(0);
+		// A later reconnect on the singleton socket must not start a sync either.
+		clientModule.connect().close();
+		await flush(2);
+		clientModule.connect();
+		await flush();
+		expect(s.syncs.length).toBe(0);
+		expect(s.closed).toBe(0);
+	});
+
+	it('calls close immediately when destroyed mid-sync and does not re-close on rejection', async () => {
+		let rejectSync;
+		let syncedMountId;
+		const s = makeServer({
+			sync(_sv, mountId) {
+				syncedMountId = mountId;
+				return new Promise((_resolve, reject) => { rejectSync = reject; });
+			}
+		});
+		const ch = createCrdtChannel({ transport: s.transport });
+		await flush(5);
+		expect(s.syncs.length).toBe(1);
+		ch.destroy();
+		expect(s.closed).toBe(1);
+		expect(s.closedMountIds).toEqual([syncedMountId]);
+		rejectSync(new Error('UNAVAILABLE'));
+		await flush(5);
+		expect(s.closed).toBe(1);
+		expect(s.syncs.length).toBe(1);
+	});
+
+	it('sends a follow-up close when an in-flight sync resolves after destroy', async () => {
+		let resolveSync;
+		let syncedMountId;
+		const s = makeServer({
+			sync(_sv, mountId) {
+				syncedMountId = mountId;
+				return new Promise((resolve) => { resolveSync = resolve; });
+			}
+		});
+		const ch = createCrdtChannel({ transport: s.transport });
+		ch.map().set('local', 1);
+		await flush(5);
+		expect(s.syncs.length).toBe(1);
+		ch.destroy();
+		expect(s.closed).toBe(1);
+		expect(s.closedMountIds).toEqual([syncedMountId]);
+		resolveSync({
+			topic: s.name,
+			access: s.access,
+			diff: [],
+			sv: Array.from(Y.encodeStateVector(s.doc))
+		});
+		await flush(5);
+		expect(s.closed).toBe(2);
+		expect(s.closedMountIds).toEqual([syncedMountId, syncedMountId]);
+		expect(s.uploads.length).toBe(0);
+		expect(ch.synced).toBe(false);
+	});
+
+	it('sends a follow-up close when an already-synced channel is destroyed mid-reconcile', async () => {
+		let hang = false;
+		let resolveReconcile;
+		let syncedMountId;
+		const s = makeServer({
+			sync(sv, mountId) {
+				syncedMountId = mountId;
+				if (hang) return new Promise((resolve) => { resolveReconcile = resolve; });
+				return Promise.resolve({
+					topic: s.name,
+					access: s.access,
+					diff: Array.from(Y.encodeStateAsUpdate(s.doc, new Uint8Array(sv))),
+					sv: Array.from(Y.encodeStateVector(s.doc))
+				});
+			}
+		});
+		const ch = createCrdtChannel({ transport: s.transport, reconcileIntervalMs: 0 });
+		await flush();
+		expect(ch.synced).toBe(true);
+		hang = true;
+		ch.resync();
+		await flush(5);
+		expect(s.syncs.length).toBe(2);
+		ch.destroy();
+		expect(s.closed).toBe(1);
+		resolveReconcile({ topic: s.name, access: s.access, diff: [], sv: [] });
+		await flush(5);
+		expect(s.closed).toBe(2);
+		expect(s.closedMountIds).toEqual([syncedMountId, syncedMountId]);
+	});
+
+	it('swallows transport.close errors on both destroy and late sync settlement', async () => {
+		let resolveSync;
+		let closeCalls = 0;
+		const s = makeServer({
+			sync() {
+				return new Promise((resolve) => { resolveSync = resolve; });
+			}
+		});
+		s.transport.close = () => {
+			closeCalls++;
+			throw new Error('socket already closed');
+		};
+		const ch = createCrdtChannel({ transport: s.transport });
+		await flush(5);
+		expect(() => ch.destroy()).not.toThrow();
+		expect(closeCalls).toBe(1);
+		resolveSync({ topic: s.name, access: s.access, diff: [], sv: [] });
+		await flush(5);
+		expect(closeCalls).toBe(2);
+	});
+
+	it('closes mount and stops further sync work on re-entrant destroy from initial-sync onChange', async () => {
+		let resolveSync;
+		let syncedMountId;
+		const s = makeServer({
+			sync(_sv, mountId) {
+				syncedMountId = mountId;
+				return new Promise((resolve) => { resolveSync = resolve; });
+			}
+		});
+		s.doc.getMap('root').set('from-server', 1);
+		const ch = createCrdtChannel({ transport: s.transport, reconcileIntervalMs: 0 });
+		// Local edit that would otherwise be uploaded via sendUpdate after diff apply.
+		ch.map().set('local-offline', 1);
+		const observedKeys = [];
+		ch.map().onChange((keys) => {
+			observedKeys.push(...keys);
+			if (keys.has('from-server')) ch.destroy();
+		});
+		await flush(5);
+		// Buffer a presync binary frame while the initial sync is in flight.
+		MockWebSocket._last.emit({ type: 'wire-id', topic: wire(s), id: 17 });
+		const peer = new Y.Doc();
+		const bufferedUpdate = captureUpdate(peer, () => peer.getMap('root').set('buffered-key', 2));
+		MockWebSocket._last.emitBinary(crdtFrame(17, bufferedUpdate));
+
+		resolveSync({
+			topic: s.name,
+			access: s.access,
+			diff: Array.from(Y.encodeStateAsUpdate(s.doc)),
+			sv: Array.from(Y.encodeStateVector(s.doc))
+		});
+		await flush(5);
+		expect(s.closed).toBe(1);
+		expect(s.closedMountIds).toEqual([syncedMountId]);
+		expect(ch.synced).toBe(false);
+		expect(s.uploads.length).toBe(0);
+		expect(observedKeys).toEqual(['from-server']);
+	});
+
+	it('closes mount on destroy after an open -> suspended stale-epoch reply on the same live socket', async () => {
+		const listeners = new Map();
+		const fakeDocument = {
+			hidden: false,
+			addEventListener(type, fn) { listeners.set(type, fn); },
+			removeEventListener(type, fn) { if (listeners.get(type) === fn) listeners.delete(type); }
+		};
+		const prevDoc = globalThis.document;
+		globalThis.document = /** @type {any} */ (fakeDocument);
+		try {
+			clientModule.connect().close();
+			await flush(2);
+			clientModule.connect();
+			await flush(5);
+			const liveWs = MockWebSocket._last;
+
+			let resolveSync;
+			let syncedMountId;
+			const s = makeServer({
+				sync(_sv, mountId) {
+					syncedMountId = mountId;
+					return new Promise((resolve) => { resolveSync = resolve; });
+				}
+			});
+			const ch = createCrdtChannel({ transport: s.transport, reconcileIntervalMs: 0 });
+			await flush(5);
+			expect(s.syncs.length).toBe(1);
+
+			let currentStatus = '';
+			const stopStatus = clientModule.status.subscribe((value) => { currentStatus = value; });
+			fakeDocument.hidden = true;
+			listeners.get('visibilitychange')?.();
+			stopStatus();
+			expect(currentStatus).toBe('suspended');
+			expect(MockWebSocket._last).toBe(liveWs);
+			expect(liveWs.readyState).toBe(MockWebSocket.OPEN);
+
+			resolveSync({ topic: s.name, access: s.access, diff: [], sv: [] });
+			await flush(5);
+			expect(ch.synced).toBe(false);
+			expect(s.closed).toBe(0);
+
+			ch.destroy();
+			expect(s.closed).toBe(1);
+			expect(s.closedMountIds).toEqual([syncedMountId]);
+		} finally {
+			clientModule.connect().close();
+			if (prevDoc === undefined) delete globalThis.document;
+			else globalThis.document = prevDoc;
+		}
+	});
+
+	it('unsubscribes the JSON tap when synchronous initial store delivery calls destroy', async () => {
+		const s = makeServer();
+		const topic = wire(s);
+		const preUnsub = clientModule.on(topic).subscribe(() => {});
+		await flush(2);
+		const peer = new Y.Doc();
+		const u = captureUpdate(peer, () => peer.getMap('root').set('from-tap', 1));
+		MockWebSocket._last.emit({ topic, event: 'crdt', data: { op: 'update', bytes: Array.from(u) } });
+
+		const ch = createCrdtChannel({ transport: s.transport, reconcileIntervalMs: 0 });
+		ch.map().onChange(() => { ch.destroy(); });
+		await flush(5);
+		expect(s.closed).toBe(1);
+		expect(ch.synced).toBe(false);
+
+		// Dropping our pre-existing subscriber must bring the local topic
+		// refcount back to 0 and tear down the topic store - proving bindTap()
+		// released its subscription instead of leaking it. Re-subscribing to a
+		// fresh store then receives null rather than the cached 'from-tap' frame.
+		preUnsub();
+		await flush(5);
+		let cachedAfterRelease = /** @type {any} */ ('unset');
+		const checkUnsub = clientModule.on(topic).subscribe((v) => { cachedAfterRelease = v; });
+		checkUnsub();
+		expect(cachedAfterRelease).toBeNull();
 	});
 });
 

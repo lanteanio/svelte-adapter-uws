@@ -98,6 +98,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Destroying a CRDT client channel while a sync request is in flight now sends `transport.close(mountId)` immediately, and sends a follow-up close if that in-flight sync still resolves with a server reply after `destroy()`. Server mounts release cleanly under both close-after-claim and close-before-claim guard orderings without consuming the per-document mount limit.
+
 - WebSocket hook and deferred-upgrade failures reach the operational sink with bounded details. Default console output identifies the failure without exposing application error text.
 
 - Publishes inside an `authorizeDelivery` callback now serialize their JSON data during the call. Applications can catch serialization errors there. Queued deliveries reuse those bytes and preserve sequence continuity.
