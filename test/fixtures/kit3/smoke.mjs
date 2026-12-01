@@ -47,7 +47,10 @@ const outIndex = process.argv.indexOf('--out');
 const out = outIndex < 0 ? 'build' : process.argv[outIndex + 1];
 const route = new URL('./src/routes/counter/+server.js', import.meta.url);
 const routeSave = new URL('./src/routes/counter/+server.js.next', import.meta.url);
+const shared = new URL('./src/shared.js', import.meta.url);
+const sharedSave = new URL('./src/shared.js.next', import.meta.url);
 let originalRoute;
+let originalShared;
 const port = await freePort();
 const origin = 'http://127.0.0.1:' + port;
 let output = '';
@@ -93,20 +96,40 @@ try {
 	assert.deepEqual((await delivered).data, { value: 42 });
 	assert.deepEqual(await (await fetchHTTP(origin + '/counter')).json(), { messages: 1 }, 'HTTP and WebSocket share one server module instance');
 	if (reload) {
-		// A route-only edit replaces the SSR module graph. The handler must be
-		// imported again from that graph after the runner reloads, shut down
-		// before its replacement initializes, and share state with HTTP again.
-		const closed = once(socket, 'close', { signal: AbortSignal.timeout(10000) });
+		// Editing only the route leaves its shared state and the healthy handler
+		// in place on the locked runner. Wait until HTTP serves the new endpoint.
 		originalRoute = await readFile(route, 'utf8');
-		await writeFile(routeSave, originalRoute + '\n// Reload the route module.\n');
+		await writeFile(routeSave, originalRoute + "\nexport function OPTIONS() { return new Response(null, { headers: { 'x-fixture-edit': 'route' } }); }\n");
 		await rename(routeSave, route);
-		assert.equal((await closed)[0], 1012, 'A route-only SSR edit restarts the WebSocket handler');
+		const editDeadline = Date.now() + 10000;
+		for (;;) {
+			const answer = await fetchHTTP(origin + '/counter', { method: 'OPTIONS' });
+			if (answer.headers.get('x-fixture-edit') === 'route') break;
+			assert.ok(Date.now() < editDeadline, 'HTTP did not serve the edited route');
+			await new Promise(resolve => setTimeout(resolve, 50));
+		}
+		const retained = frame(socket, value => value.type === 'fixture-lifecycle');
+		socket.send(JSON.stringify({ type: 'fixture-lifecycle' }));
+		assert.deepEqual(await retained, before, 'The same handler still serves the active connection');
+		const onRetained = frame(socket, value => value.topic === 'kit3' && value.event === 'roundtrip');
+		socket.send(JSON.stringify({ type: 'fixture-publish', initialized: true, payload: { value: 44 } }));
+		assert.deepEqual((await onRetained).data, { value: 44 });
+		assert.deepEqual(await (await fetchHTTP(origin + '/counter')).json(), { messages: 2 },
+			'The edited route still observes the active handler');
+
+		// Replacing a dependency of both owner modules creates a new handler
+		// instance. The old one must shut down before the new one can serve.
+		originalShared = await readFile(shared, 'utf8');
+		const closed = once(socket, 'close', { signal: AbortSignal.timeout(10000) });
+		await writeFile(sharedSave, originalShared + '\nstate.messages = 10;\n');
+		await rename(sharedSave, shared);
+		assert.equal((await closed)[0], 1012, 'A shared dependency edit restarts the WebSocket handler');
 		socket = new WebSocket('ws://127.0.0.1:' + port + '/ws', { headers: { Origin: origin } });
 		await once(socket, 'open', { signal: AbortSignal.timeout(10000) });
 		const lifecycleAfter = frame(socket, value => value.type === 'fixture-lifecycle');
 		socket.send(JSON.stringify({ type: 'fixture-lifecycle' }));
 		const after = await lifecycleAfter;
-		assert.notEqual(after.instance, before.instance, 'The route edit created a fresh handler module');
+		assert.notEqual(after.instance, before.instance, 'The shared edit created a fresh handler module');
 		assert.equal(after.initialized, true, 'The reloaded handler captured its platform before accepting messages');
 		assert.deepEqual(after.active, [after.instance], 'The old handler finished shutdown before the replacement became ready');
 		assert.deepEqual(after.events, [
@@ -120,7 +143,7 @@ try {
 		const redelivered = frame(socket, value => value.topic === 'kit3' && value.event === 'roundtrip');
 		socket.send(JSON.stringify({ type: 'fixture-publish', initialized: true, payload: { value: 43 } }));
 		assert.deepEqual((await redelivered).data, { value: 43 }, 'The replacement uses its initialized platform');
-		assert.deepEqual(await (await fetchHTTP(origin + '/counter')).json(), { messages: 1 },
+		assert.deepEqual(await (await fetchHTTP(origin + '/counter')).json(), { messages: 11 },
 			'HTTP and the reloaded WebSocket handler share one fresh server module instance');
 	}
 	console.log('Kit 3 ' + (reload ? 'dev reload' : dev ? 'dev' : 'production') + ' smoke passed: HTTP and WebSocket roundtrip');
@@ -130,6 +153,8 @@ try {
 		await server?.close();
 	} finally {
 		if (originalRoute !== undefined) await writeFile(route, originalRoute);
+		if (originalShared !== undefined) await writeFile(shared, originalShared);
+		await unlink(sharedSave).catch(error => { if (error.code !== 'ENOENT') throw error; });
 		await unlink(routeSave).catch(error => { if (error.code !== 'ENOENT') throw error; });
 	}
 	if (child && child.exitCode === null) {

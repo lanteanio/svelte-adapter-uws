@@ -345,7 +345,7 @@ jobs:
       - name: Exercise SvelteKit 3 development HTTP and WebSocket shared state
         working-directory: test/fixtures/kit3
         run: npm run smoke:dev
-      - name: Reinitialize the real SvelteKit 3 handler after a route edit
+      - name: Verify SvelteKit 3 route edits and shared-dependency reloads
         working-directory: test/fixtures/kit3
         run: npm run smoke:dev:reload
       - name: Exercise SvelteKit 3 pending imports and lifecycle recovery
