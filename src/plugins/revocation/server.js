@@ -1,6 +1,9 @@
 import { monotonicNow } from '../../runtime/runtime.js';
 import { REVOCATION_CLOSE_CODE, REVOCATION_REASONS, mayHoldAfterClose } from '../../runtime/utils/close-contract.js';
 
+const DEFAULT_REASON = REVOCATION_REASONS[0];
+const POLICY_REASON = REVOCATION_REASONS[4];
+
 export const features = /* @__PURE__ */ Object.freeze({ identityRevocation: true });
 
 /** A failure with a bounded code and no caller-supplied values. */
@@ -99,14 +102,14 @@ export function createRevocation(options) {
 		try {
 			identity = key(ws.getUserData());
 			if (identity == null) return true;
-			if (isAsync(identity) || !validIdentity(identity)) refusal = 'policy';
+			if (isAsync(identity) || !validIdentity(identity)) refusal = POLICY_REASON;
 		} catch {
-			refusal = 'policy';
+			refusal = POLICY_REASON;
 		}
 		if (!refusal) {
 			const now = monotonicNow();
 			expire(now);
-			refusal = recent.get(identity)?.reason ?? (now < refuseUnknownUntil ? 'policy' : undefined);
+			refusal = recent.get(identity)?.reason ?? (now < refuseUnknownUntil ? POLICY_REASON : undefined);
 		}
 		if (refusal) {
 			ws.end(REVOCATION_CLOSE_CODE, refusal);
@@ -119,7 +122,7 @@ export function createRevocation(options) {
 
 	return {
 		hooks: { open, close },
-		revoke(identity, { reason = 'session_revoked', keep } = {}) {
+		revoke(identity, { reason = DEFAULT_REASON, keep } = {}) {
 			if (!validIdentity(identity)) throw new RevocationError('invalid_identity');
 			if (!REVOCATION_REASONS.includes(reason)) throw new RevocationError('invalid_reason');
 			const now = monotonicNow();

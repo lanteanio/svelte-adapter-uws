@@ -455,7 +455,10 @@ export function onRequest(
  *
  * @param topic - Topic to subscribe to
  * @param initial - Starting data (e.g. from a load function)
- * @param options - Options (default key: `'id'`)
+ * @param options - Options (default key: `'id'`). When `maxAge` is set, items
+ *   whose `key` field is missing or not a string or number (including `initial`
+ *   items) are skipped and emit a one-time `client.store.key.invalid` debug
+ *   diagnostic.
  *
  * @example
  * ```svelte
@@ -480,7 +483,12 @@ export function onRequest(
 export function crud<T extends Record<string, any>>(
 	topic: string,
 	initial?: T[],
-	options?: { key?: keyof T & string; prepend?: boolean; maxAge?: number }
+	options?: {
+		/** Property to match items by (default: `'id'`). When `maxAge` is set, values must be strings or numbers; other items (including `initial` items) are skipped. */
+		key?: keyof T & string;
+		prepend?: boolean;
+		maxAge?: number;
+	}
 ): Readable<T[]>;
 
 /**
@@ -489,7 +497,9 @@ export function crud<T extends Record<string, any>>(
  *
  * @param topic - Topic to subscribe to
  * @param initial - Starting data (e.g. from a load function)
- * @param options - Options (default key: `'id'`)
+ * @param options - Options (default key: `'id'`). Items whose `key` field is
+ *   missing or not a string or number (including `initial` items) are skipped
+ *   and emit a one-time `client.store.key.invalid` debug diagnostic.
  *
  * @example
  * ```svelte
@@ -508,7 +518,11 @@ export function crud<T extends Record<string, any>>(
 export function lookup<T extends Record<string, any>>(
 	topic: string,
 	initial?: T[],
-	options?: { key?: keyof T & string; maxAge?: number }
+	options?: {
+		/** Property to match items by (default: `'id'`). Values must be strings or numbers; items with missing or non-string/non-number keys (including `initial` items) are skipped. */
+		key?: keyof T & string;
+		maxAge?: number;
+	}
 ): Readable<Record<string, T>>;
 
 /**

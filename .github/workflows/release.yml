@@ -1,9 +1,10 @@
 name: release
 
-# This workflow is the only supported publisher for this package. The matching
-# npm trusted-publisher identity and protected GitHub environment are external
-# prerequisites documented in releasing.md. Without either, publication fails
-# closed; there is deliberately no token fallback or manual dispatch path.
+# This workflow is an optional trusted-publishing alternative to the primary
+# by-hand npm publish from a clean checkout. The matching npm trusted-publisher
+# identity and protected GitHub environment are external prerequisites
+# documented in releasing.md. Without either, publication fails closed; there
+# is deliberately no token fallback or manual dispatch path.
 #
 # The verify/publish split exists for one reason: `id-token: write` is a JOB-scoped grant,
 # so any job that can mint an OIDC token grants it to everything that runs

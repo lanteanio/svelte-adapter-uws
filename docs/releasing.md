@@ -96,13 +96,15 @@ tag after the fact and imply that it existed at publication.
 
 ## Trusted publication workflow
 
-The adapter publishes only through .github/workflows/release.yml. Configure the
-package on npm with an npm trusted publisher for repository
-lanteanio/svelte-adapter-uws, workflow filename release.yml, environment
-npm-release, and permission to run npm publish. Configure the matching GitHub
-npm-release environment with required reviewers and a deployment rule limited
-to tags matching svelte-adapter-uws@*. Protect the same tag pattern against
-unreviewed creation.
+The primary publication path is by hand with a plain `npm publish` from a clean
+checkout at the frozen commit (`main` for stable releases, `dev` for
+prereleases). `.github/workflows/release.yml` is an optional trusted-publishing
+alternative that requires external setup before use: configure the package on
+npm with an npm trusted publisher for repository lanteanio/svelte-adapter-uws,
+workflow filename release.yml, environment npm-release, and permission to run
+npm publish. Configure the matching GitHub npm-release environment with
+required reviewers and a deployment rule limited to tags matching
+svelte-adapter-uws@*. Protect the same tag pattern against unreviewed creation.
 
 The workflow has no manual or branch trigger and no token fallback. It runs as
 separate verify and publish jobs on GitHub-hosted runners, because id-token:
@@ -137,9 +139,11 @@ nothing and executes nothing.
 The publish job receives contents: read and id-token: write. It never installs
 a dependency tree and never executes repository code: it installs the pinned
 OIDC-capable npm CLI, downloads the artifact the verify job retained, and
-publishes that exact file to the quarantine candidate dist-tag. Trusted
-publishing supplies short-lived OIDC authentication and automatic provenance;
-never add NODE_AUTH_TOKEN or a long-lived npm secret as fallback.
+publishes that exact file to the quarantine candidate dist-tag. Because this
+optional workflow publishes a prebuilt tarball rather than from a Git checkout,
+it does not populate `gitHead` in npm registry metadata. Trusted publishing
+supplies short-lived OIDC authentication and automatic provenance; never add
+NODE_AUTH_TOKEN or a long-lived npm secret as fallback.
 
 The verify job's outputs - the artifact name and its digest - reach the
 publish job only through the environment of the steps that read them, and
@@ -205,11 +209,15 @@ Prerelease versions come from `dev` and use the `next` channel.
 2. Append a `tagged` candidate event after the remote tag is visible. The tag
    remains on the reviewed frozen source commit; the later event does not retarget
    it.
-3. Publish the exact retained tarball under the quarantine `candidate` dist-tag
-   with provenance when the trusted publication workflow supports it. Use the
-   equivalent of `npm publish <tarball> --tag candidate`; never let publication
-   move `next` or `latest` before verification, and never rebuild between
-   review and publish.
+3. From a clean checkout at the frozen tagged commit, publish under the
+   quarantine `candidate` dist-tag with a plain `npm publish --tag candidate`.
+   Publish from the clean Git checkout rather than a prepacked tarball file:
+   publishing a tarball omits `gitHead` from npm registry metadata (which
+   step 4 requires for every release, and `check-compatibility --registry` via
+   `trainHeadErrors` requires for sibling packages). Never let publication move
+   `next` or `latest` before verification, and never modify the tree between
+   review and publish (the `npm pack --json` tarball retained in preflight
+   stays as verification and line-ending evidence).
 4. Query the exact version until npm returns its actual `gitHead`,
    `dist.integrity`, `dist.shasum` and publication time. Compare those values
    with the tagged commit and retained artifact. An ambiguous publish response
@@ -550,11 +558,17 @@ Tools can resolve from 0.6.0-next.97 on: it is the first release that carries
 ### Publishing a tuple
 
 A release's own tuple is qualified against the artifacts the registry serves,
-after the tarball is published under the quarantine `candidate` tag and
-before the channel tag moves. The primary path is by hand, the same way the
-tarball is published:
+after the release is published under the quarantine `candidate` tag and before
+the channel tag moves. The primary path is by hand, the same way the release is
+published:
 
-1. Publish the verified tarball: `npm publish <tarball> --tag candidate`.
+1. From a clean checkout at the frozen commit, publish under the quarantine
+   tag: `npm publish --tag candidate`. Publish from the clean Git checkout
+   rather than a prepacked tarball file so npm records `gitHead` in registry
+   metadata: tarball publication omits `gitHead`, which the release manifest
+   (`Prerelease publication` step 4) and rollback verification require for the
+   release (and `check-compatibility --registry` via `trainHeadErrors` requires
+   for the sibling packages).
 2. On Linux and on Windows, in a checkout with `npm ci` run (the script needs
    the repository's own dependencies): `node scripts/qualify-install-tuple.js
    --adapter <version>`. Either the release tag or the current dev head
@@ -589,16 +603,22 @@ tarball is published:
    sibling version from the current row in `docs/compatibility.v1.csv` with
    `npm view svelte-realtime@<realtime_version> gitHead` and
    `npm view svelte-adapter-uws-extensions@<extensions_version> gitHead`.
-   If either head is missing, wait for the corresponding published metadata.
-   Set the row's `realtime_head` and `extensions_head` to those values, update
-   `REALTIME_REF` and `EXTENSIONS_REF` in
+   Registry `gitHead` exists only when the sibling was published from its clean
+   Git checkout rather than from a prepacked tarball file; if a newly published
+   sibling's metadata has not appeared yet, wait for it to propagate, and if it
+   was published from a tarball, publish a replacement version from its clean
+   Git checkout. Set the row's `realtime_head` and `extensions_head` to those
+   values, update `REALTIME_REF` and `EXTENSIONS_REF` in
    `.github/workflows/cross-repo-heads.yml`, and update the matching literals
    in `test/compatibility-contract.test.js`. Commit any changes together on
-   dev. The release tag and published tarball keep their frozen contents.
-6. In that checkout, run `node scripts/check-compatibility.js --registry`. It
-   holds the combined folder to the tuple and artifacts the registry serves,
-   and every `withdrawn.json` to a version that exists and is deprecated, so
-   a bad folder from this or an earlier release stops the tag move.
+   dev. The release tag and published package keep their frozen contents.
+6. In the `dev` checkout holding the combined `docs/qualification/<version>/`
+   folder from step 4 (after committing step 5), run
+   `node scripts/check-compatibility.js --registry`. It holds the combined
+   folder to the tuple and artifacts the registry serves, verifies sibling
+   `gitHead` entries via `trainHeadErrors`, and holds every `withdrawn.json`
+   to a version that exists and is deprecated, so a bad folder or mismatched
+   head from this or an earlier release stops the tag move.
 7. Move the channel tag only after step 6 passed:
    `npm dist-tag add svelte-adapter-uws@<version> <channel>`.
 8. Commit the folder in the next dev commit. Once the release manifest lists
@@ -628,7 +648,7 @@ The `qualify-install-tuple` workflow does step 2 on GitHub-hosted Linux and
 Windows runners when started by hand with the version; it holds contents read
 only, publishes nothing, moves no dist-tag, and retains the reports of the
 validated version's folder as an artifact per platform to combine, check and
-commit as in steps 4 to 7.
+commit as in steps 4 to 8.
 
 ### Gates and qualification
 

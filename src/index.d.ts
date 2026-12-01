@@ -3001,13 +3001,21 @@ export interface Platform {
 	 * The message is automatically wrapped in a `{ topic, event, data }` envelope
 	 * that the client store (`svelte-adapter-uws/client`) understands.
 	 *
-	 * Every published frame is automatically stamped with a monotonic
-	 * per-topic `seq` field in the envelope. The first publish to a topic
-	 * sends `seq: 1`, the next `seq: 2`, and so on; each topic has an
-	 * independent counter. Reconnecting clients can use the seq to detect
-	 * gaps and resume from where they left off. Pass `{ seq: false }` to
-	 * skip stamping for high-cardinality or perf-sensitive topics where
-	 * the counter map would grow unbounded.
+	 * In a single-worker built server and `createTestServer`, every published
+	 * frame is automatically stamped with a monotonic per-topic `seq` field in
+	 * the envelope. The first publish to a topic sends `seq: 1`, the next
+	 * `seq: 2`, and so on; each topic has an independent counter. Reconnecting
+	 * clients can use the seq to detect gaps and resume from where they left
+	 * off. Pass `{ seq: false }` to skip stamping for high-cardinality or
+	 * perf-sensitive topics where the counter map would grow unbounded.
+	 *
+	 * Under `vite dev`, all publish envelopes are left unsequenced (default,
+	 * `seq: true`, and explicit numeric/bigint `seq` alike, though invalid
+	 * `seq` values still throw): the dev server holds no cross-reload sequence
+	 * counters so HMR reloads would otherwise reset sequences. Exercise resume
+	 * offsets against the built server or `createTestServer`, and pass
+	 * `{ seq: false }` when emitting external-source gap notices
+	 * (`__realtime.gap`) so all three surfaces agree.
 	 *
 	 * A multi-worker runtime refuses that worker-local default because it
 	 * cannot preserve one monotonic sequence across multiple origins. Use
@@ -3037,6 +3045,10 @@ export interface Platform {
 	 *     in-memory counter, and any other value - a string from a JSON
 	 *     column, an object - throws naming the legal forms rather than
 	 *     silently drawing the counter.
+	 *     Under `vite dev`, valid `seq` options are accepted for parity
+	 *     (invalid values still throw) and all publish envelopes stay
+	 *     unsequenced because the dev server holds no cross-reload sequence
+	 *     counters.
 	 *     In a multi-worker runtime, an omitted/`true` seq throws because each
 	 *     worker owns a different counter. Use `{ seq: false }`, or supply a
 	 *     positive externally-authoritative number together with `relay: false`

@@ -15,7 +15,7 @@ platform.publish('todos', '__realtime.gap', {
 Use identifiers that describe the source rather than a user. The topic is an
 exact application topic, not a pattern or a `__` system topic. Omit `reason`
 when the source identifier is sufficient. The event allocates no application
-sequence number and is not an entry in an external source's replay history. Pass `{ seq: false }` explicitly on every notice. The Vite development plugin omits sequence numbers on application publishes. On a single-worker built server and `createTestServer`, omitting the option produces a sequenced application event. A multi-worker built server refuses a publish with no sequence choice.
+sequence number and is not an entry in an external source's replay history. Pass `{ seq: false }` explicitly on every notice. The Vite development plugin omits sequence numbers on all application publishes (default, `seq: true`, and explicit numeric/bigint `seq` alike, because the dev server holds no cross-reload sequence counters so HMR reloads would otherwise reset sequences). On a single-worker built server and `createTestServer`, omitting the option produces a sequenced application event. A multi-worker built server refuses a publish with no sequence choice.
 
 Receivers that implement the signal discard the affected view's saved resume
 offsets and load fresh authoritative state. The optional `jitterMs` window

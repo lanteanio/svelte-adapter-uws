@@ -7,7 +7,7 @@ export const features: Readonly<{ identityRevocation: true }>;
 export interface RevocationOptions<UserData> {
 	/** Synchronous selector over authenticated upgrade data. Null or undefined opts out. */
 	key: (userData: UserData) => string | null | undefined;
-	/** Monotonic refusal window in milliseconds, 1..2147483647. Default 60000. */
+	/** Monotonic refusal window in milliseconds, 1..2147483647. Default 60000. Keep at least as long as upgradeTimeout to close the upgrade-to-open race. */
 	windowMs?: number;
 	/** Positive safe integer bounding distinct cached identities. Default 10000. */
 	maxRecent?: number;
@@ -28,8 +28,23 @@ export interface RevocationRegistry<UserData> {
 		/** Call once after presence close to release any hold created by a recoverable disconnect. */
 		close(ws: WebSocket<UserData>, ctx: CloseContext): void;
 	};
-	/** Return the number of local sockets whose close was requested. A previously held identity can return zero. */
+	/**
+	 * Request close code 4403 on matching sockets indexed in this worker's registry,
+	 * fence late opens on this worker for `windowMs`, and release local presence holds.
+	 *
+	 * Single-worker scope: under `CLUSTER_WORKERS > 1`, each worker evaluates its own
+	 * registry, so `revoke()` closes and counts only the calling worker's sockets and
+	 * fences late opens on that worker alone while other workers keep their sockets open.
+	 * A previously held identity with no live sockets on this worker can return zero.
+	 */
 	revoke(identity: string, options?: { reason?: RevocationReason; keep?: WebSocket<UserData> }): number;
 }
 
+/**
+ * Create a worker-local identity revocation registry.
+ *
+ * Under `CLUSTER_WORKERS > 1`, each worker thread evaluates its own registry:
+ * `revoke()` closes and counts only the calling worker's sockets and fences late
+ * opens on that worker alone while other workers keep their sockets open.
+ */
 export function createRevocation<UserData = unknown>(options: RevocationOptions<UserData>): RevocationRegistry<UserData>;
