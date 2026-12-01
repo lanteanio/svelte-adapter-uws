@@ -9,6 +9,7 @@
 // with a real topic, and the cohort subscriptions are deliberately kept out of
 // WS_SUBSCRIPTIONS - they are a transport detail, not logical membership.
 
+import { subscribeToCohort } from '../utils/subscription-topics.js';
 import { WS_CAPS, WS_SHARED_COHORTS } from '../utils.js';
 import { wireIdAnnounce } from '../wire.js';
 import { counters } from './state.js';
@@ -62,7 +63,7 @@ export function joinSharedCohort(ws, ud, topic, capability) {
 			// JSON; gone or just cut, there is nothing left to subscribe.
 			releaseSharedWireId(topic);
 			if (sent === CONTROL_REFUSED) {
-				try { ws.subscribe(json); } catch { counters.closedWsAborts++; }
+				try { subscribeToCohort(ws, json); } catch { counters.closedWsAborts++; }
 			}
 			return;
 		}
@@ -77,7 +78,7 @@ export function joinSharedCohort(ws, ud, topic, capability) {
 		// every shared publish twice, as the 0x03 frame and as the envelope.
 		// Unsubscribing a cohort the connection is not on is a no-op.
 		try { ws.unsubscribe(json); } catch { counters.closedWsAborts++; }
-		try { ws.subscribe(bin); } catch { counters.closedWsAborts++; }
+		try { subscribeToCohort(ws, bin); } catch { counters.closedWsAborts++; }
 	} else {
 		// The move in the other direction, and the same reason. A connection
 		// can be in the binary cohort when it arrives here: a re-sent hello
@@ -92,7 +93,7 @@ export function joinSharedCohort(ws, ud, topic, capability) {
 			releaseSharedWireId(topic);
 			try { ws.unsubscribe(bin); } catch { counters.closedWsAborts++; }
 		}
-		try { ws.subscribe(json); } catch { counters.closedWsAborts++; }
+		try { subscribeToCohort(ws, json); } catch { counters.closedWsAborts++; }
 	}
 }
 

@@ -331,6 +331,13 @@ that MUST NOT be client-subscribable by default. Both options are
 deployment-dependent: a third-party client MUST NOT assume either is enabled and
 SHOULD treat an `INVALID_TOPIC` on a `__`-prefixed or non-ASCII topic as expected.
 
+A server hook's raw `ws.subscribe(topic)` and the logical subscription Set
+exposed to plugins accept server-named topics under the same character and
+length rules as `platform.subscribe` without a grant. Well-formed Unicode
+names are permitted. An invalid name throws before joining or recording
+membership. The NUL separator used by native fan-out cohorts is reserved for
+the transport.
+
 #### 3.2.2 Denial reasons
 
 `reason` on `subscribe-denied` is an open-ended string, but the FRAMEWORK itself
@@ -520,6 +527,11 @@ user on purpose closes with one of them; a normal closure, or a close with no
 close frame, reads as a navigation or a drop and is held. A revoked user's
 entry ends with the `4403` that revokes it, since the client does not
 reconnect to reclaim it.
+
+On the native reference server with uWebSockets.js 20.69.0, a peer that
+sends `1013` reaches the close hook as `1006`. Presence therefore applies
+its abnormal-close grace window. A server-initiated `1013` retains its code.
+Peer-sent `1008` and `4410` reach the hook unchanged.
 
 These close codes are registered in appendix C.7, which section 10 makes
 additive.

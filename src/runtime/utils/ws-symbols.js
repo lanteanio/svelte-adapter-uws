@@ -35,6 +35,8 @@ import { MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_SUBSCRIPTIONS_PER_CONNECTION
 // eval, only inside function bodies, so the live bindings are resolved by the
 // time either can run. The alternative is the plugin subscribe lane keeping its
 // own copy of the cap decision, which is the divergence this seam exists to end.
+import { LogicalSubscriptionSet } from './subscription-topics.js';
+import { isValidWireTopic } from './topic.js';
 import { exceedsSubscriptionCap, exceedsPendingSubscribeCap } from './subscribe-policy.js';
 
 export const WS_SUBSCRIPTIONS = Symbol.for('adapter-uws.ws.subscriptions');
@@ -568,7 +570,7 @@ const SUBSCRIPTION_ACCOUNTING_HOOK = Symbol.for('adapter-uws.subscription-accoun
  * @returns {Set<string>}
  */
 export function createUnaccountedSubscriptionRegistry() {
-	const subscriptions = new Set();
+	const subscriptions = new LogicalSubscriptionSet();
 	subscriptionRegistryStates().set(subscriptions, REGISTRY_UNACCOUNTED);
 	return subscriptions;
 }
@@ -787,6 +789,7 @@ export function accountClosedLogicalSubscriptions(subscriptions) {
  * @returns {boolean}
  */
 export function trackedSubscribe(ws, topic) {
+	if (!isValidWireTopic(topic, true)) return false;
 	let ud;
 	try { ud = ws.getUserData(); } catch { return false; }
 	const subs = ud[WS_SUBSCRIPTIONS];
