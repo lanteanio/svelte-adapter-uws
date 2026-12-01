@@ -4,6 +4,129 @@ import { connectRealClient, hasUWS, startRealRuntime } from './helpers/real-runt
 import { bootViteDev } from './helpers/vite-dev.js';
 import * as handler from './fixture/src/hooks.ws.cookie-safety.js';
 
+function decodeChunkedBody(raw) {
+	let out = '';
+	let pos = 0;
+	while (pos < raw.length) {
+		const nl = raw.indexOf('\r\n', pos);
+		if (nl === -1) break;
+		const size = parseInt(raw.slice(pos, nl).split(';')[0], 16);
+		if (!Number.isFinite(size) || size === 0) break;
+		const start = nl + 2;
+		out += raw.slice(start, start + size);
+		pos = start + size + 2;
+	}
+	return out;
+}
+
+function rawHttp(port, method, path, extraHeaders, encoding = 'utf8') {
+	return new Promise((resolve, reject) => {
+		let bytes = Buffer.alloc(0);
+		let settled = false;
+		const lines = [
+			method + ' ' + path + ' HTTP/1.1',
+			'Host: 127.0.0.1:' + port,
+			'Connection: close',
+			...(method === 'POST' ? ['Content-Length: 0'] : []),
+			...extraHeaders,
+			'', ''
+		];
+		const socket = net.connect(port, '127.0.0.1', () => {
+			socket.write(Buffer.from(lines.join('\r\n'), encoding));
+		});
+		socket.on('data', chunk => { bytes = Buffer.concat([bytes, chunk]); });
+		socket.on('end', () => {
+			if (settled) return;
+			settled = true;
+			const end = bytes.indexOf('\r\n\r\n');
+			if (end === -1) { reject(new Error('response ended before headers')); return; }
+			const head = bytes.subarray(0, end).toString('latin1');
+			const status = Number(head.match(/^HTTP\/1\.1 (\d+)/)?.[1]);
+			let body = bytes.subarray(end + 4).toString('utf8');
+			if (/\r\ntransfer-encoding:\s*chunked/i.test(head)) body = decodeChunkedBody(body);
+			resolve({ status, head, body });
+		});
+		socket.on('error', error => { if (!settled) { settled = true; reject(error); } });
+		socket.setTimeout(5000, () => {
+			socket.destroy();
+			if (!settled) { settled = true; reject(new Error('raw HTTP response deadline')); }
+		});
+	});
+}
+
+function decodeUnmaskedTextFrames(buf) {
+	const frames = [];
+	let offset = 0;
+	while (offset + 2 <= buf.length) {
+		const opcode = buf[offset] & 0x0f;
+		const masked = (buf[offset + 1] & 0x80) !== 0;
+		let len = buf[offset + 1] & 0x7f;
+		let head = 2;
+		if (len === 126) {
+			if (offset + 4 > buf.length) break;
+			len = buf.readUInt16BE(offset + 2);
+			head = 4;
+		} else if (len === 127) {
+			if (offset + 10 > buf.length) break;
+			len = Number(buf.readBigUInt64BE(offset + 2));
+			head = 10;
+		}
+		if (masked) head += 4;
+		if (offset + head + len > buf.length) break;
+		if (opcode === 0x01) {
+			frames.push(buf.subarray(offset + head, offset + head + len).toString('utf8'));
+		}
+		offset += head + len;
+	}
+	return frames;
+}
+
+function rawUpgradeChoice(port, cookieHeader, cookieName, encoding = 'utf8') {
+	return new Promise((resolve, reject) => {
+		let bytes = Buffer.alloc(0);
+		let settled = false;
+		const lines = [
+			'GET /ws HTTP/1.1',
+			'Host: 127.0.0.1:' + port,
+			'Origin: http://127.0.0.1:' + port,
+			'Upgrade: websocket',
+			'Connection: Upgrade',
+			'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==',
+			'Sec-WebSocket-Version: 13',
+			'Cookie: ' + cookieHeader,
+			'X-Cookie-Name: ' + cookieName,
+			'', ''
+		];
+		const socket = net.connect(port, '127.0.0.1', () => {
+			socket.write(Buffer.from(lines.join('\r\n'), encoding));
+		});
+		const finish = (err, value) => {
+			if (settled) return;
+			settled = true;
+			socket.destroy();
+			if (err) reject(err);
+			else resolve(value);
+		};
+		socket.on('data', chunk => {
+			bytes = Buffer.concat([bytes, chunk]);
+			const end = bytes.indexOf('\r\n\r\n');
+			if (end === -1) return;
+			const head = bytes.subarray(0, end).toString('latin1');
+			const status = Number(head.match(/^HTTP\/1\.1 (\d+)/)?.[1]);
+			if (status !== 101) { finish(new Error('unexpected upgrade status ' + status)); return; }
+			const payload = bytes.subarray(end + 4);
+			for (const text of decodeUnmaskedTextFrames(payload)) {
+				let parsed;
+				try { parsed = JSON.parse(text); } catch { continue; }
+				if (parsed?.event === 'choice') { finish(null, parsed.data); return; }
+			}
+		});
+		socket.on('error', err => finish(err));
+		socket.on('end', () => finish(new Error('upgrade ended before choice frame')));
+		socket.setTimeout(5000, () => finish(new Error('upgrade choice deadline')));
+	});
+}
+
 function request(port, mode) {
 	return new Promise((resolve, reject) => {
 		let bytes = Buffer.alloc(0), settled = false;
@@ -61,6 +184,67 @@ for (const surface of ['built', 'vite']) {
 				client.close();
 			}
 		});
+		it('does not alias non-ASCII whitespace cookie prefixes onto __Host-sid', async () => {
+			// uWS decodes HTTP header bytes as UTF-8 and trims leading high bytes at
+			// the start of a header value, while Node http (vite) decodes as latin1.
+			// Place the non-ASCII whitespace after a semicolon so the bytes reach
+			// both SvelteKit's cookie parser and parseCookies verbatim.
+			const encoding = surface === 'built' ? 'utf8' : 'latin1';
+			const nbspCookie = 'other=1; \u00a0__Host-sid=evil; __Host-sid=real';
+			if (surface === 'built') {
+				const route = await rawHttp(
+					server.port,
+					'GET',
+					'/cookie-choice?name=__Host-sid',
+					['Cookie: ' + nbspCookie],
+					encoding
+				);
+				expect(route.status).toBe(200);
+				expect(route.body).toBe('real');
+			}
+			const auth = await rawHttp(
+				server.port,
+				'POST',
+				'/__ws/auth',
+				[
+					'X-Requested-With: XMLHttpRequest',
+					'X-Cookie-Case: read',
+					'X-Cookie-Name: __Host-sid',
+					'Cookie: ' + nbspCookie
+				],
+				encoding
+			);
+			expect(auth.status).toBe(200);
+			expect(auth.body).toBe('real');
+			expect(await rawUpgradeChoice(server.port, nbspCookie, '__Host-sid', encoding)).toBe('real');
+
+			if (surface === 'built') {
+				const enQuadCookie = 'other=1; \u2000__Host-sid=evil; __Host-sid=real';
+				expect(await rawUpgradeChoice(server.port, enQuadCookie, '__Host-sid', 'utf8')).toBe('real');
+				// Fetch Request/Headers rejects >0xFF code points with 400 on SSR and authenticate.
+				const routeEnQuad = await rawHttp(
+					server.port,
+					'GET',
+					'/cookie-choice?name=__Host-sid',
+					['Cookie: ' + enQuadCookie],
+					'utf8'
+				);
+				expect(routeEnQuad.status).toBe(400);
+				const authEnQuad = await rawHttp(
+					server.port,
+					'POST',
+					'/__ws/auth',
+					[
+						'X-Requested-With: XMLHttpRequest',
+						'X-Cookie-Case: read',
+						'X-Cookie-Name: __Host-sid',
+						'Cookie: ' + enQuadCookie
+					],
+					'utf8'
+				);
+				expect(authEnQuad.status).toBe(400);
+			}
+		});
 		it.each(invalid)('refuses %s before it reaches response headers', async mode => {
 			const answer = await request(server.port, mode);
 			expect(answer.status).toBe(500);
@@ -87,3 +271,17 @@ for (const surface of ['built', 'vite']) {
 		});
 	});
 }
+
+(hasUWS ? describe : describe.skip)('cookie parsing over real createTestServer sockets', () => {
+	let testServer;
+	beforeAll(async () => {
+		const { createTestServer } = await import('../src/testing.js');
+		testServer = await createTestServer({ handler });
+	});
+	afterAll(async () => { await testServer?.close(); });
+
+	it('does not alias U+00A0 or U+2000 prefixed cookie names onto __Host-sid during upgrade', async () => {
+		expect(await rawUpgradeChoice(testServer.port, 'other=1; \u00a0__Host-sid=evil; __Host-sid=real', '__Host-sid', 'utf8')).toBe('real');
+		expect(await rawUpgradeChoice(testServer.port, 'other=1; \u2000__Host-sid=evil; __Host-sid=real', '__Host-sid', 'utf8')).toBe('real');
+	});
+});

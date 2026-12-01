@@ -33,8 +33,9 @@ try {
 	assert.equal(event.component, 'runtime.websocket-open');
 	assert.equal(event.severity, 'error');
 	assert.equal(event.message, 'Connection setup failed after the upgrade completed.');
-	assert.equal(event.attributes.requestId, 'setup-probe');
-	assert.match(event.attributes.error.message, /fixture (platform allocation|connection registration) failed/);
+	if (mode === 'early' && surface !== 'vite') assert.equal(event.attributes.requestId, undefined);
+	else assert.equal(event.attributes.requestId, 'setup-probe');
+	assert.match(event.attributes.error.message, /fixture (early setup|platform allocation|connection registration) failed/);
 	const entry = ADAPTER_ERROR_REGISTRY.find(item => item.id === 'ADAPTER-ERR-CONNECTION-SETUP');
 	assert.ok(entry, 'shared setup identity exists');
 	assert.ok(formatDiagnostic(event).startsWith(entry.messagePrefix));

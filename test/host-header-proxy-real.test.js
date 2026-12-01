@@ -126,10 +126,16 @@ describeUWS('the configured proxy headers on the built runtime', () => {
 		expect((await missing.json()).error).toContain('TEST_PROXY_ADDRESS_HEADER=x-forwarded-for');
 		const shallow = await fetch(server.httpUrl + '/client-address', { headers: { 'x-forwarded-for': '192.0.2.1' } });
 		expect(shallow.status).toBe(200);
-		expect((await shallow.json()).address).toBe('127.0.0.1');
+		expect((await shallow.json()).address).toBe('192.0.2.1');
+		const shallowListed = await fetch(server.httpUrl + '/client-address', { headers: { 'x-forwarded-for': '192.0.2.2' } });
+		expect(shallowListed.status).toBe(200);
+		expect((await shallowListed.json()).address).toBe('127.0.0.1');
 		const valid = await fetch(server.httpUrl + '/client-address', { headers: { 'x-forwarded-for': '192.0.2.1, 192.0.2.2' } });
 		expect(valid.status).toBe(200);
 		expect((await valid.json()).address).toBe('192.0.2.1');
+		const withPorts = await fetch(server.httpUrl + '/client-address', { headers: { 'x-forwarded-for': '192.0.2.1:54321, 192.0.2.2:443' } });
+		expect(withPorts.status).toBe(200);
+		expect((await withPorts.json()).address).toBe('192.0.2.1');
 	});
 
 	it('uses the same address for SSR and the configured client-IP resolver after PROXY protocol', async () => {
@@ -140,9 +146,13 @@ describeUWS('the configured proxy headers on the built runtime', () => {
 		const longChain = ('2001:db8:1::1, ').repeat(600) + '203.0.113.1, 192.0.2.2';
 		for (const [source, chain, expected] of [
 			['192.0.2.2', '203.0.113.1, 192.0.2.2', '203.0.113.1'],
+			['192.0.2.2', '203.0.113.1:54321, 192.0.2.2:443', '203.0.113.1'],
+			['192.0.2.2', '[2001:db8::1]:12345, [::ffff:192.0.2.2]:443', '2001:db8::1'],
 			['192.0.2.2', '203.0.113.1, 198.51.100.3', '198.51.100.3'],
+			['192.0.2.2', '203.0.113.1, unknown', 'unknown'],
 			['192.0.2.2', longChain, '203.0.113.1'],
-			['192.0.2.2', '203.0.113.1', '192.0.2.2'],
+			['192.0.2.2', '203.0.113.1', '203.0.113.1'],
+			['192.0.2.2', '192.0.2.2', '192.0.2.2'],
 			['198.51.100.3', '203.0.113.1, 192.0.2.2', '198.51.100.3']
 		]) {
 			const peer = resolveTransportAddress({

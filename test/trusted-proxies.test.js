@@ -171,10 +171,122 @@ describe('createClientIpResolver with TRUSTED_PROXIES', () => {
 		expect(address(gateway + ',192.0.2.3', 3)).toBe('198.51.100.2');
 		expect(address(gateway + ',192.0.2.3,198.51.100.2', 3)).toBe('203.0.113.1');
 		expect(address(gateway + ',192.0.2.3,198.51.100.2', 2)).toBe('198.51.100.2');
-		expect(address(gateway, 4)).toBe(gateway);
+		expect(address(gateway, 4)).toBe('192.0.2.3');
+		expect(address(gateway + ',192.0.2.3,198.51.100.2,203.0.113.1', 4)).toBe(gateway);
+		expect(address('', 4)).toBe(gateway);
 		expect(address('', 3)).toBe('203.0.113.1');
 		headers['x-forwarded-for'] = '203.0.113.1, , 192.0.2.3';
 		expect(address(gateway + ',192.0.2.3', 3)).toBe(gateway);
+	});
+
+	it('walks short XFF chains right to left when TRUSTED_PROXIES is set', () => {
+		const singleProxy = createClientIpResolver({
+			addressHeader: 'x-forwarded-for',
+			xffDepth: 2,
+			matcher: createTrustedProxyMatcher('10.0.0.5')
+		});
+		// Unlisted client directly behind a single listed proxy with XFF_DEPTH=2.
+		expect(singleProxy('10.0.0.5', { 'x-forwarded-for': '198.51.100.7' })).toBe('198.51.100.7');
+		// Short chain whose only present entry is listed falls back to rawIp.
+		expect(singleProxy('10.0.0.5', { 'x-forwarded-for': '10.0.0.5' })).toBe('10.0.0.5');
+
+		const deeper = createClientIpResolver({
+			addressHeader: 'x-forwarded-for',
+			xffDepth: 4,
+			matcher: createTrustedProxyMatcher('10.0.0.0/8')
+		});
+		expect(deeper('10.0.0.1', { 'x-forwarded-for': '198.51.100.7, 10.0.0.2' })).toBe('198.51.100.7');
+		expect(deeper('10.0.0.1', { 'x-forwarded-for': '10.0.0.3, 10.0.0.2' })).toBe('10.0.0.1');
+
+		// Without a matcher, a short chain keeps the positional fallback to rawIp.
+		const unguarded = createClientIpResolver({
+			addressHeader: 'x-forwarded-for',
+			xffDepth: 2,
+			matcher: null
+		});
+		expect(unguarded('10.0.0.5', { 'x-forwarded-for': '198.51.100.7' })).toBe('10.0.0.5');
+	});
+
+	it('normalizes address:port and bracketed IPv6 XFF entries before matching and returning', () => {
+		const matcher = createTrustedProxyMatcher('10.0.0.5, 2001:db8:cafe::/48');
+		const resolve = createClientIpResolver({
+			addressHeader: 'x-forwarded-for',
+			xffDepth: 2,
+			matcher
+		});
+		// IPv4:port client behind an IPv4:port listed proxy.
+		expect(resolve('10.0.0.5', { 'x-forwarded-for': '198.51.100.7:54321, 10.0.0.5:443' })).toBe('198.51.100.7');
+		// Short chain with IPv4:port client.
+		expect(resolve('10.0.0.5', { 'x-forwarded-for': '198.51.100.7:54321' })).toBe('198.51.100.7');
+		// Short chain with listed IPv4:port intermediary falls back to transport address.
+		expect(resolve('10.0.0.5', { 'x-forwarded-for': '10.0.0.5:443' })).toBe('10.0.0.5');
+		// Bracketed IPv6 with port, bracketed IPv6 without port, and IPv4-mapped [::ffff:ip]:port.
+		expect(resolve('10.0.0.5', { 'x-forwarded-for': '[2001:db8::1]:12345, [::ffff:10.0.0.5]:443' })).toBe('2001:db8::1');
+		expect(resolve('10.0.0.5', { 'x-forwarded-for': '[2001:db8::1], [2001:db8:cafe::2]:8443' })).toBe('2001:db8::1');
+		expect(resolve('10.0.0.5', { 'x-forwarded-for': '[::ffff:198.51.100.7]:443, 10.0.0.5:443' })).toBe('::ffff:198.51.100.7');
+		// Bare IPv6 is never corrupted by IPv4:port splitting.
+		expect(resolve('10.0.0.5', { 'x-forwarded-for': '2001:db8::1, 2001:db8:cafe::2' })).toBe('2001:db8::1');
+		expect(resolve('10.0.0.5', { 'x-forwarded-for': '2001:db8::1' })).toBe('2001:db8::1');
+		// Non-IPv4 host with a valid port is returned verbatim and not stripped.
+		for (const token of ['999.0.0.1:80', 'unknown:80', 'foo:443']) {
+			expect(resolve('10.0.0.5', { 'x-forwarded-for': '198.51.100.7, ' + token }), token).toBe(token);
+			expect(resolve('10.0.0.5', { 'x-forwarded-for': token + ', 10.0.0.5:443' }), token).toBe(token);
+		}
+		// Valid port boundaries (0 and 65535) strip cleanly; negative, empty, and >65535 stay verbatim.
+		expect(resolve('10.0.0.5', { 'x-forwarded-for': '198.51.100.7:0, 10.0.0.5:65535' })).toBe('198.51.100.7');
+		expect(resolve('10.0.0.5', { 'x-forwarded-for': '198.51.100.7:65535' })).toBe('198.51.100.7');
+		expect(resolve('10.0.0.5', { 'x-forwarded-for': '198.51.100.7:-1, 10.0.0.5:443' })).toBe('198.51.100.7:-1');
+		expect(resolve('10.0.0.5', { 'x-forwarded-for': '198.51.100.7:, 10.0.0.5:443' })).toBe('198.51.100.7:');
+		expect(resolve('10.0.0.5', { 'x-forwarded-for': '198.51.100.7, 10.0.0.5:65536' })).toBe('10.0.0.5:65536');
+		expect(resolve('10.0.0.5', { 'x-forwarded-for': '198.51.100.7, 10.0.0.5:abc' })).toBe('10.0.0.5:abc');
+		expect(resolve('10.0.0.5', { 'x-forwarded-for': '198.51.100.7, [2001:db8:cafe::2]:99999' })).toBe('[2001:db8:cafe::2]:99999');
+		// Valid bracketed IPv6 loopback and zone-scoped literals strip brackets and port.
+		expect(resolve('10.0.0.5', { 'x-forwarded-for': '[::1]:80, 10.0.0.5:443' })).toBe('::1');
+		expect(resolve('10.0.0.5', { 'x-forwarded-for': '[fe80::1%eth0]:443, 10.0.0.5:443' })).toBe('fe80::1%eth0');
+		const zoneResolve = createClientIpResolver({
+			addressHeader: 'x-forwarded-for',
+			xffDepth: 2,
+			matcher: createTrustedProxyMatcher('10.0.0.5, fe80::/10')
+		});
+		expect(zoneResolve('10.0.0.5', { 'x-forwarded-for': '198.51.100.7, [fe80::1%eth0]:443' })).toBe('198.51.100.7');
+		// Malformed bracketed IPv6 literals or trailing junk stay verbatim and never match trusted proxies.
+		const wideMatcher = createTrustedProxyMatcher('10.0.0.5, 2001:db8::/32');
+		const wideResolve = createClientIpResolver({ addressHeader: 'x-forwarded-for', xffDepth: 2, matcher: wideMatcher });
+		for (const bad of [
+			'[not-v6]:80',
+			'[not:v6]:80',
+			'[2001:db8::g]:80',
+			'[::ffff:10.0.0.5%eth0]:443',
+			'[2001:db8::1]garbage',
+			'[2001:db8::1]:'
+		]) {
+			expect(wideResolve('10.0.0.5', { 'x-forwarded-for': '198.51.100.7, ' + bad }), bad).toBe(bad);
+		}
+		// Non-address tokens such as "unknown" or obfuscated ids are trimmed verbatim
+		// and stop the walk as unlisted rather than letting a proxy skip past them.
+		expect(resolve('10.0.0.5', { 'x-forwarded-for': '198.51.100.7, unknown' })).toBe('unknown');
+		expect(resolve('10.0.0.5', { 'x-forwarded-for': '198.51.100.7, _hidden' })).toBe('_hidden');
+		expect(resolve('10.0.0.5', { 'x-forwarded-for': 'unknown, 10.0.0.5:443' })).toBe('unknown');
+		// Positional mode (no matcher) also normalizes port-bearing addresses and preserves non-IPv4 tokens.
+		const positional = createClientIpResolver({ addressHeader: 'x-forwarded-for', xffDepth: 1, matcher: null });
+		expect(positional('10.0.0.5', { 'x-forwarded-for': '198.51.100.7:54321' })).toBe('198.51.100.7');
+		expect(positional('10.0.0.5', { 'x-forwarded-for': '[2001:db8::1]:12345' })).toBe('2001:db8::1');
+		expect(positional('10.0.0.5', { 'x-forwarded-for': '999.0.0.1:80' })).toBe('999.0.0.1:80');
+		expect(positional('10.0.0.5', { 'x-forwarded-for': 'unknown:80' })).toBe('unknown:80');
+		expect(positional('10.0.0.5', { 'x-forwarded-for': 'foo:443' })).toBe('foo:443');
+		// Non-positive depth and blank target entries fall back safely to rawIp.
+		const zeroWithMatcher = createClientIpResolver({ addressHeader: 'x-forwarded-for', xffDepth: 0, matcher });
+		const zeroNoMatcher = createClientIpResolver({ addressHeader: 'x-forwarded-for', xffDepth: 0, matcher: null });
+		expect(zeroWithMatcher('10.0.0.5', { 'x-forwarded-for': '198.51.100.7' })).toBe('10.0.0.5');
+		expect(zeroNoMatcher('10.0.0.5', { 'x-forwarded-for': '198.51.100.7' })).toBe('10.0.0.5');
+		const depthOne = createClientIpResolver({ addressHeader: 'x-forwarded-for', xffDepth: 1, matcher });
+		expect(depthOne('10.0.0.5', { 'x-forwarded-for': '   ' })).toBe('10.0.0.5');
+		expect(resolve('10.0.0.5', { 'x-forwarded-for': '   ' })).toBe('10.0.0.5');
+		expect(resolve('10.0.0.5', { 'x-forwarded-for': ', ,' })).toBe('10.0.0.5');
+		expect(resolve('10.0.0.5', { 'x-forwarded-for': ', 10.0.0.5' })).toBe('10.0.0.5');
+		expect(positional('10.0.0.5', { 'x-forwarded-for': '   ' })).toBe('10.0.0.5');
+		const positionalDepthTwo = createClientIpResolver({ addressHeader: 'x-forwarded-for', xffDepth: 2, matcher: null });
+		expect(positionalDepthTwo('10.0.0.5', { 'x-forwarded-for': ', 10.0.0.5' })).toBe('10.0.0.5');
 	});
 
 	// A non-XFF address header had no length bound at all, so a client could
@@ -267,15 +379,25 @@ describe('createClientIpResolver with TRUSTED_PROXIES', () => {
 		// and dropping it changes nothing the sweep can see. The guard decides
 		// exactly one shape - a depth reaching PAST the complete addresses onto the
 		// fragment - and without this case nothing covers it.
-		it('refuses the socket peer rather than counting the fragment as an address', () => {
+		it('refuses to count the fragment as an address', () => {
 			const deep = createClientIpResolver({ addressHeader: 'x-forwarded-for', xffDepth: 2, matcher });
-			// Exactly one complete address survives the cut, so depth 2 reaches the
-			// fragment. Counted, it would answer a client-controlled run of nines as
-			// a rate-limit identity.
-			const header = `${'9'.repeat(9000)}, 198.51.100.42`;
-			const got = deep('10.0.0.9', { 'x-forwarded-for': header }, '10.0.0.1');
-			expect(got).toBe('10.0.0.9');
-			expect(got).not.toMatch(/^9+$/);
+			// Exactly one complete LISTED address survives the cut, so depth 2 would
+			// reach the fragment if it were not dropped. Counted, it would answer a
+			// client-controlled run of nines as a rate-limit identity.
+			const listedTail = `${'9'.repeat(9000)}, 10.9.9.9`;
+			const gotListed = deep('10.0.0.9', { 'x-forwarded-for': listedTail }, '10.0.0.1');
+			expect(gotListed).toBe('10.0.0.9');
+			expect(gotListed).not.toMatch(/^9+$/);
+			// An UNLISTED surviving address stops the right-to-left walk on its own
+			// without touching the dropped fragment.
+			const unlistedTail = `${'9'.repeat(9000)}, 198.51.100.42`;
+			const gotUnlisted = deep('10.0.0.9', { 'x-forwarded-for': unlistedTail }, '10.0.0.1');
+			expect(gotUnlisted).toBe('198.51.100.42');
+			expect(gotUnlisted).not.toMatch(/^9+$/);
+			// Without a matcher, depth 2 falls back to the transport address instead
+			// of counting the fragment.
+			const deepNoMatcher = createClientIpResolver({ addressHeader: 'x-forwarded-for', xffDepth: 2, matcher: null });
+			expect(deepNoMatcher('10.0.0.9', { 'x-forwarded-for': unlistedTail }, '10.0.0.1')).toBe('10.0.0.9');
 		});
 	});
 
@@ -334,13 +456,13 @@ describe('createClientIpResolver with TRUSTED_PROXIES', () => {
 		expect(onUntrusted).not.toHaveBeenCalled();
 	});
 
-	it('keeps the XFF depth guard after the trust gate', () => {
+	it('walks short chains to the first unlisted hop and falls back when every entry is listed', () => {
 		const matcher = createTrustedProxyMatcher('10.0.0.0/8');
 		const resolve = createClientIpResolver({ addressHeader: 'x-forwarded-for', xffDepth: 5, matcher });
-		// Fewer hops than the configured depth is a deployment mismatch, and the
-		// socket peer is the only defensible answer: there is no address at that
-		// position to read.
-		expect(resolve('10.0.0.1', { 'x-forwarded-for': '1.1.1.1' }, '10.0.0.1')).toBe('10.0.0.1');
+		expect(resolve('10.0.0.1', { 'x-forwarded-for': '1.1.1.1' }, '10.0.0.1')).toBe('1.1.1.1');
+		expect(resolve('10.0.0.1', { 'x-forwarded-for': '10.0.0.2, 10.0.0.3' }, '10.0.0.1')).toBe('10.0.0.1');
+		const unguarded = createClientIpResolver({ addressHeader: 'x-forwarded-for', xffDepth: 5, matcher: null });
+		expect(unguarded('10.0.0.1', { 'x-forwarded-for': '1.1.1.1' }, '10.0.0.1')).toBe('10.0.0.1');
 	});
 
 	it('no longer falls back to the socket peer on a long header', () => {

@@ -1421,19 +1421,61 @@ export const CONNECTION_SLOTS = Object.freeze([
 const connectionSlotSet = new Set(CONNECTION_SLOTS);
 
 /**
+ * Top-level upgrade data keys dropped before reading their values so
+ * application or client-influenced upgrade objects cannot alter the socket
+ * prototype or shadow native uWebSockets.js `WebSocket` methods when uWS
+ * copies top-level keys onto the socket instance.
+ */
+export const RESERVED_UPGRADE_DATA_KEYS = Object.freeze([
+	'__proto__',
+	'send',
+	'getBufferedAmount',
+	'end',
+	'close',
+	'ping',
+	'subscribe',
+	'unsubscribe',
+	'isSubscribed',
+	'getTopics',
+	'publish',
+	'cork',
+	'getRemoteAddress',
+	'getRemoteAddressAsText',
+	'getRemotePort',
+	'getUserData',
+	'sendFirstFragment',
+	'sendFragment',
+	'sendLastFragment',
+	'getProxiedRemoteAddress',
+	'getProxiedRemoteAddressAsText',
+	'getProxiedRemotePort',
+	'pause',
+	'resume',
+	'isPaused'
+]);
+
+const reservedUpgradeDataKeySet = new Set(RESERVED_UPGRADE_DATA_KEYS);
+
+/**
  * Copy application-owned upgrade data without carrying another connection's
- * adapter state. Skip reserved keys before reading their values, and leave the
- * source object untouched. Application string and Symbol keys remain enumerable.
+ * adapter state or shadowing native socket methods. Skip reserved keys before
+ * reading their values, and leave the source object untouched. Application
+ * string and Symbol keys remain enumerable.
  *
  * @param {object | null | undefined} source
  * @returns {Record<string | symbol, any>}
  */
 export function copyUpgradeUserData(source) {
 	const copy = {};
-	for (const key of Reflect.ownKeys(source ?? {})) {
-		// uWS assigns each top-level key to the native WebSocket.
-		if (key === '__proto__' || connectionSlotSet.has(key) || !Object.prototype.propertyIsEnumerable.call(source, key)) continue;
-		defineSlot(copy, key, source[key]);
+	const obj = source ?? {};
+	for (const key of Reflect.ownKeys(obj)) {
+		// uWS assigns each top-level key onto the native WebSocket instance.
+		if (
+			reservedUpgradeDataKeySet.has(key) ||
+			connectionSlotSet.has(key) ||
+			!Object.prototype.propertyIsEnumerable.call(obj, key)
+		) continue;
+		defineSlot(copy, key, obj[key]);
 	}
 	return copy;
 }

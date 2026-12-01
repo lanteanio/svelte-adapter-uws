@@ -646,4 +646,143 @@ describeUWS('the test server mirrors the framing refusal', () => {
 		expect(metrics.reason('upgrade_rejected_total', 'ambiguous_framing')).toBe(1);
 		expect(metrics.reason('upgrade_rejected_total', 'duplicate_header')).toBe(0);
 	}, 30000);
+
+	it.each([
+		['426 for an unsupported version', [...HANDSHAKE.slice(0, 4), 'Sec-WebSocket-Version: 99'], '426'],
+		['400 for a repeated Upgrade', [...HANDSHAKE, 'Upgrade: websocket'], '400'],
+		['400 for a short Sec-WebSocket-Key on GET', [...HANDSHAKE.slice(0, 3), 'Sec-WebSocket-Key: abc', HANDSHAKE[4]], '400']
+	])('closes behind a handshake refused %s when framing has two readings', async (_label, lines, status) => {
+		const { createTestServer } = await import('../src/testing.js');
+		const metrics = recordingRegistry();
+		mirror = await createTestServer({ metrics, handler: { upgrade: () => ({}) } });
+
+		const plain = await probe(mirror.port, lines, '');
+		expect(plain.statuses[0]).toBe(status);
+		expect(plain.closedByServer).toBe(false);
+		for (const [name, framing] of HIDDEN_FRAMING) {
+			const result = await probe(mirror.port, [...lines, ...framing], 'hello' + LEFT_BEHIND, VICTIM);
+			expect(result.statuses, name).toEqual(['400']);
+			expect(result.closedByServer, name).toBe(true);
+		}
+		expect(metrics.reason('upgrade_rejected_total', 'ambiguous_framing')).toBe(HIDDEN_FRAMING.length);
+		expect(metrics.reason('upgrade_rejected_total', 'malformed_handshake')).toBe(1);
+	}, 30000);
+
+	it('scans hidden framing before the siege 503 refusal', async () => {
+		const { createTestServer } = await import('../src/testing.js');
+		const metrics = recordingRegistry();
+		mirror = await createTestServer({
+			metrics,
+			protection: 'siege',
+			upgradeAdmission: { maxConcurrent: 50 },
+			handler: { upgrade: () => ({}) }
+		});
+
+		const plain = await probe(mirror.port, HANDSHAKE, '');
+		expect(plain.statuses[0]).toBe('503');
+		expect(plain.closedByServer).toBe(false);
+		for (const [name, framing] of HIDDEN_FRAMING) {
+			const result = await probe(mirror.port, [...HANDSHAKE, ...framing], 'hello' + LEFT_BEHIND, VICTIM);
+			expect(result.statuses, name).toEqual(['400']);
+			expect(result.closedByServer, name).toBe(true);
+		}
+		expect(metrics.reason('upgrade_rejected_total', 'ambiguous_framing')).toBe(HIDDEN_FRAMING.length);
+		expect(metrics.reason('upgrade_rejected_total', 'siege')).toBe(1);
+	}, 30000);
+
+	it('scans hidden framing before the in-flight over-capacity 503 refusal', async () => {
+		const { createTestServer } = await import('../src/testing.js');
+		const metrics = recordingRegistry();
+		let startedResolve;
+		const started = new Promise((resolve) => { startedResolve = resolve; });
+		let releaseHold;
+		const hold = new Promise((resolve) => { releaseHold = resolve; });
+		mirror = await createTestServer({
+			metrics,
+			upgradeAdmission: { maxConcurrent: 1 },
+			handler: {
+				async upgrade() {
+					startedResolve();
+					await hold;
+					return {};
+				}
+			}
+		});
+		const parked = connectRealClient(mirror.wsUrl);
+		try {
+			await started;
+			const plain = await probe(mirror.port, HANDSHAKE, '');
+			expect(plain.statuses[0]).toBe('503');
+			expect(plain.closedByServer).toBe(false);
+			for (const [name, framing] of HIDDEN_FRAMING) {
+				const result = await probe(mirror.port, [...HANDSHAKE, ...framing], 'hello' + LEFT_BEHIND, VICTIM);
+				expect(result.statuses, name).toEqual(['400']);
+				expect(result.closedByServer, name).toBe(true);
+			}
+			expect(metrics.reason('upgrade_rejected_total', 'ambiguous_framing')).toBe(HIDDEN_FRAMING.length);
+			expect(metrics.reason('upgrade_rejected_total', 'over_capacity')).toBe(1);
+		} finally {
+			releaseHold();
+			const client = await parked.catch(() => null);
+			client?.close();
+		}
+	}, 30000);
+
+	it('scans hidden framing before the connection-capacity 503 refusal', async () => {
+		const { createTestServer } = await import('../src/testing.js');
+		const metrics = recordingRegistry();
+		mirror = await createTestServer({
+			metrics,
+			upgradeAdmission: { maxConnections: 1 },
+			handler: { upgrade: () => ({}) }
+		});
+		const held = await connectRealClient(mirror.wsUrl);
+		try {
+			const plain = await probe(mirror.port, HANDSHAKE, '');
+			expect(plain.statuses[0]).toBe('503');
+			expect(plain.closedByServer).toBe(false);
+			for (const [name, framing] of HIDDEN_FRAMING) {
+				const result = await probe(mirror.port, [...HANDSHAKE, ...framing], 'hello' + LEFT_BEHIND, VICTIM);
+				expect(result.statuses, name).toEqual(['400']);
+				expect(result.closedByServer, name).toBe(true);
+			}
+			expect(metrics.reason('upgrade_rejected_total', 'ambiguous_framing')).toBe(HIDDEN_FRAMING.length);
+			expect(metrics.reason('upgrade_rejected_total', 'connection_capacity')).toBe(1);
+		} finally {
+			held.close();
+		}
+	}, 30000);
+
+	it('scans hidden framing before navigation 426 and 503 refusals on the WebSocket path', async () => {
+		const { createTestServer } = await import('../src/testing.js');
+		mirror = await createTestServer({
+			upgradeAdmission: { maxConnections: 1 },
+			handler: { upgrade: () => ({}) }
+		});
+
+		// With open capacity, a plain GET on the WebSocket path answers 426.
+		const plain426 = await probe(mirror.port, ['GET /ws HTTP/1.1'], '');
+		expect(plain426.statuses[0]).toBe('426');
+		expect(plain426.closedByServer).toBe(false);
+		for (const [name, framing] of HIDDEN_FRAMING) {
+			const result = await probe(mirror.port, ['GET /ws HTTP/1.1', ...framing], 'hello' + LEFT_BEHIND, VICTIM);
+			expect(result.statuses, '426: ' + name).toEqual(['400']);
+			expect(result.closedByServer, '426: ' + name).toBe(true);
+		}
+
+		// With full capacity, a non-HTML GET on the WebSocket path answers 503.
+		const held = await connectRealClient(mirror.wsUrl);
+		try {
+			const plain503 = await probe(mirror.port, ['GET /ws HTTP/1.1'], '');
+			expect(plain503.statuses[0]).toBe('503');
+			expect(plain503.closedByServer).toBe(false);
+			for (const [name, framing] of HIDDEN_FRAMING) {
+				const result = await probe(mirror.port, ['GET /ws HTTP/1.1', ...framing], 'hello' + LEFT_BEHIND, VICTIM);
+				expect(result.statuses, '503: ' + name).toEqual(['400']);
+				expect(result.closedByServer, '503: ' + name).toBe(true);
+			}
+		} finally {
+			held.close();
+		}
+	}, 30000);
 });

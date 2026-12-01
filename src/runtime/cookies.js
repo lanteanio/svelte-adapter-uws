@@ -1,7 +1,40 @@
 import { isDate } from 'node:util/types';
 
 /**
- * Parse cookies from a Cookie header string. As in SvelteKit, the first value for each name wins.
+ * Trim leading and trailing ASCII spaces (0x20) and horizontal tabs (0x09)
+ * only, matching `cookie` (`cookie.parse` in both 0.7.x and 2.x). JavaScript
+ * `String.prototype.trim()` also strips non-ASCII whitespace such as U+00A0
+ * (NBSP) or U+2000, which would alias `\u00a0__Host-sid` onto `__Host-sid`
+ * while SvelteKit's `cookie` parser treats them as distinct names.
+ *
+ * @param {string} str
+ * @returns {string}
+ */
+function trimAsciiWs(str) {
+	let start = 0;
+	let end = str.length;
+	while (start < end) {
+		const code = str.charCodeAt(start);
+		if (code !== 0x20 && code !== 0x09) break;
+		start++;
+	}
+	while (end > start) {
+		const code = str.charCodeAt(end - 1);
+		if (code !== 0x20 && code !== 0x09) break;
+		end--;
+	}
+	return start === 0 && end === str.length ? str : str.slice(start, end);
+}
+
+/**
+ * Parse cookies from a Cookie header string. As in SvelteKit, the first value
+ * for each name wins, and leading/trailing whitespace trimming strips ASCII
+ * space (0x20) and horizontal tab (0x09) only, matching `cookie` 0.7.x and 2.x.
+ *
+ * Surrounding RFC 6265 double quotes on values are stripped to match `cookie`
+ * 0.7.2 (used by SvelteKit 2 and pinned in this package's overrides). Note
+ * that `cookie` 2.x (used by SvelteKit 3 without an override) keeps literal
+ * surrounding double quotes rather than unquoting them.
  *
  * Backed by `Object.create(null)` so the returned bag has no
  * `Object.prototype` chain. A request with a `__proto__=evil` cookie
@@ -20,10 +53,10 @@ export function parseCookies(cookieHeader) {
 	for (const pair of cookieHeader.split(';')) {
 		const eq = pair.indexOf('=');
 		if (eq !== -1) {
-			const name = pair.substring(0, eq).trim();
+			const name = trimAsciiWs(pair.substring(0, eq));
 			if (Object.hasOwn(cookies, name)) continue;
-			const value = pair.substring(eq + 1).trim();
-			// Strip RFC 6265 optional quotes
+			const value = trimAsciiWs(pair.substring(eq + 1));
+			// Strip RFC 6265 optional quotes (matches `cookie` 0.7.2)
 			const unquoted = value.length >= 2 && value[0] === '"' && value[value.length - 1] === '"'
 				? value.slice(1, -1) : value;
 			try {

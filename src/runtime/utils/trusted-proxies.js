@@ -134,6 +134,72 @@ function v6ToBigInt(host) {
 }
 
 /**
+ * Return true when `port` is a decimal TCP/UDP port number (0-65535).
+ * @param {string} port
+ * @returns {boolean}
+ */
+function isValidPort(port) {
+	if (!/^\d{1,5}$/.test(port)) return false;
+	return Number(port) <= 65535;
+}
+
+/**
+ * Return true when `value` is a valid IPv6 literal, optionally carrying a
+ * valid zone ID on a non-mapped address.
+ * @param {string} value
+ * @returns {boolean}
+ */
+function isValidV6Literal(value) {
+	const lower = value.toLowerCase();
+	const pct = lower.indexOf('%');
+	if (pct === -1) return v6ToBigInt(lower) !== null;
+	const host = lower.slice(0, pct);
+	const zone = lower.slice(pct + 1);
+	const v6 = v6ToBigInt(host);
+	return v6 !== null && (v6 >> 32n) !== MAPPED_PREFIX && /^[0-9a-z_.~-]+$/.test(zone);
+}
+
+/**
+ * Normalize one `X-Forwarded-For` hop before allowlist matching and return.
+ *
+ * - IPv4 with trailing decimal port (`a.b.c.d:port`, 0-65535) strips `:port`
+ *   only when the host parses as IPv4 (bare IPv6 contains multiple colons and
+ *   is never split here).
+ * - Bracketed IPv6 with or without trailing port (`[2001:db8::1]:port`,
+ *   `[2001:db8::1]`, `[::ffff:10.0.0.1]:port`) strips brackets and optional
+ *   `:port` when the bracketed host parses as IPv6.
+ * - Bare IPv4, bare IPv6, and non-address tokens (such as `"unknown"` or
+ *   obfuscated identifiers) are returned trimmed verbatim. Non-address tokens
+ *   do not match `TRUSTED_PROXIES` and stop the walk as unlisted so an
+ *   upstream hop never skips past an unverified `"unknown"` entry.
+ *
+ * @param {string} raw
+ * @returns {string}
+ */
+function normalizeXffEntry(raw) {
+	const entry = raw.trim();
+	if (!entry) return '';
+	if (entry.startsWith('[')) {
+		const close = entry.indexOf(']');
+		if (close !== -1) {
+			const rest = entry.slice(close + 1);
+			if (rest === '' || (rest.startsWith(':') && isValidPort(rest.slice(1)))) {
+				const inner = entry.slice(1, close);
+				if (isValidV6Literal(inner)) return inner;
+			}
+		}
+		return entry;
+	}
+	const colon = entry.indexOf(':');
+	if (colon !== -1 && entry.indexOf(':', colon + 1) === -1) {
+		const host = entry.slice(0, colon);
+		const port = entry.slice(colon + 1);
+		if (v4ToInt(host) !== null && isValidPort(port)) return host;
+	}
+	return entry;
+}
+
+/**
  * Compile a comma-separated allowlist of IPs / CIDR ranges into a matcher.
  * Returns null when the spec is empty. Throws on a malformed entry - the
  * spec comes from boot-time configuration, and a typo that silently drops
@@ -262,6 +328,7 @@ export function createClientIpResolver({ addressHeader, xffDepth, matcher, onUnt
 			return rawIp;
 		}
 		if (addressHeader === 'x-forwarded-for') {
+			if (!(xffDepth >= 1)) return rawIp;
 			// TRUNCATE FROM THE HEAD, do not fall back to the socket address.
 			//
 			// This branch used to answer `rawIp` for anything over the bound, which
@@ -283,19 +350,29 @@ export function createClientIpResolver({ addressHeader, xffDepth, matcher, onUnt
 			// Slicing mid-address leaves a partial first element. It is not an
 			// address, so it must not be counted when the depth is applied.
 			if (bounded.length !== value.length) addresses.shift();
-			// A shorter chain has no entry at the configured position. The
-			// effective transport address remains the bounded fallback.
-			if (xffDepth > addresses.length) return rawIp;
-			// Work inwards from the trusted header writer. Only a listed proxy
-			// can vouch for the next address. Stop at the first unlisted hop.
+			const available = addresses.length;
+			// Work inwards from the trusted header writer. Normalize each hop
+			// (stripping IPv4 :port and IPv6 brackets/optional :port) before
+			// matching and before returning. Only a listed proxy can vouch for
+			// the next address; stop at the first unlisted hop, even on a chain
+			// shorter than `xffDepth`. Fall back to `rawIp` only when every
+			// present entry in a short chain is listed (or an entry is blank).
 			if (matcher) {
-				for (let i = 1; i < xffDepth; i++) {
-					const hop = addresses[addresses.length - i].trim();
+				const walk = Math.min(xffDepth - 1, available);
+				for (let i = 1; i <= walk; i++) {
+					const hop = normalizeXffEntry(addresses[available - i]);
 					if (!hop) return rawIp;
 					if (!matcher.match(hop)) return detachFromHeader(hop);
 				}
+				if (xffDepth > available) return rawIp;
+				const target = normalizeXffEntry(addresses[available - xffDepth]);
+				return target ? detachFromHeader(target) : rawIp;
 			}
-			return detachFromHeader(addresses[addresses.length - xffDepth].trim());
+			// Without an allowlist, keep positional selection and fall back to
+			// the effective transport address when the chain is too short.
+			if (xffDepth > available) return rawIp;
+			const target = normalizeXffEntry(addresses[available - xffDepth]);
+			return target ? detachFromHeader(target) : rawIp;
 		}
 		// THIS BRANCH REQUIRES A SINGLE HEADER LINE, and gets one. Every
 		// configured address header EXCEPT the literal `x-forwarded-for` reaches

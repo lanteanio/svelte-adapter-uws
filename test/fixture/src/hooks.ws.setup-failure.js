@@ -3,7 +3,17 @@ let opens = 0;
 let closes = 0;
 export function upgrade({ headers }) {
 	const failure = headers['x-setup-failure'];
-	if (failure === 'platform') {
+	if (failure === 'early') {
+		const targetKey = Symbol.for('adapter-uws.ws.subscriptions');
+		const original = Object.defineProperty;
+		Object.defineProperty = function (target, key, descriptor) {
+			if (key === targetKey) {
+				Object.defineProperty = original;
+				throw new Error('fixture early setup failed');
+			}
+			return original(target, key, descriptor);
+		};
+	} else if (failure === 'platform') {
 		const original = Object.create;
 		Object.create = function (prototype, properties) {
 			if (prototype === basePlatform) {

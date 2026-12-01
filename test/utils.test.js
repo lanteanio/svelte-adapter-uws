@@ -37,7 +37,9 @@ import {
 	assert,
 	devAssert,
 	readAssertionCounts,
-	_resetAssertionCountsForTest
+	_resetAssertionCountsForTest,
+	copyUpgradeUserData,
+	RESERVED_UPGRADE_DATA_KEYS
 } from '../src/runtime/utils.js';
 import { envelopePrefix, ENVELOPE_CACHE_MAX } from '../src/runtime/handler/envelope-cache.js';
 
@@ -196,6 +198,75 @@ describe('parseCookies', () => {
 	it('returns a null-proto bag even on empty input', () => {
 		expect(Object.getPrototypeOf(parseCookies())).toBe(null);
 		expect(Object.getPrototypeOf(parseCookies(''))).toBe(null);
+	});
+
+	it('trims only ASCII space and horizontal tab on names and values', () => {
+		expect(parseCookies(' \t a \t = \t 1 \t ; \t b = 2 ')).toEqual({ a: '1', b: '2' });
+
+		const nbsp = parseCookies('\u00a0__Host-sid=evil; __Host-sid=real');
+		expect(nbsp['__Host-sid']).toBe('real');
+		expect(nbsp['\u00a0__Host-sid']).toBe('evil');
+
+		const enQuad = parseCookies('\u2000__Host-sid=evil; __Host-sid=real');
+		expect(enQuad['__Host-sid']).toBe('real');
+		expect(enQuad['\u2000__Host-sid']).toBe('evil');
+
+		const trailingNbsp = parseCookies('__Host-sid\u00a0=evil; __Host-sid=real');
+		expect(trailingNbsp['__Host-sid']).toBe('real');
+		expect(trailingNbsp['__Host-sid\u00a0']).toBe('evil');
+
+		for (const ws of ['\u000b', '\u000c', '\ufeff']) {
+			const parsed = parseCookies(`${ws}__Host-sid=evil; __Host-sid=real`);
+			expect(parsed['__Host-sid']).toBe('real');
+			expect(parsed[`${ws}__Host-sid`]).toBe('evil');
+		}
+
+		const nonAsciiVal = parseCookies('sid=\u00a0val\u2000');
+		expect(nonAsciiVal.sid).toBe('\u00a0val\u2000');
+	});
+});
+
+// - copyUpgradeUserData -----------------------------------------------------
+
+describe('copyUpgradeUserData', () => {
+	it('drops __proto__ and every native WebSocket method key without reading their values', () => {
+		const source = { userId: 'u', nested: { unsubscribe: 0, ['__proto__']: 'nested-ok' } };
+		const appSym = Symbol('app-meta');
+		source[appSym] = 'kept';
+		const read = [];
+		for (const key of RESERVED_UPGRADE_DATA_KEYS) {
+			Object.defineProperty(source, key, {
+				enumerable: true,
+				configurable: true,
+				get() {
+					read.push(key);
+					throw new Error('reserved key read: ' + key);
+				}
+			});
+		}
+
+		const copied = copyUpgradeUserData(source);
+		expect(read).toEqual([]);
+		expect(copied.userId).toBe('u');
+		expect(copied[appSym]).toBe('kept');
+		expect(copied.nested).toEqual({ unsubscribe: 0, ['__proto__']: 'nested-ok' });
+		for (const key of RESERVED_UPGRADE_DATA_KEYS) {
+			expect(Object.hasOwn(copied, key), key).toBe(false);
+		}
+		expect(Array.isArray(RESERVED_UPGRADE_DATA_KEYS)).toBe(true);
+		expect(Object.isFrozen(RESERVED_UPGRADE_DATA_KEYS)).toBe(true);
+		expect(() => { /** @type {any} */ (RESERVED_UPGRADE_DATA_KEYS).push('extra'); }).toThrow(TypeError);
+		expect(() => { /** @type {any} */ (RESERVED_UPGRADE_DATA_KEYS)[0] = 'changed'; }).toThrow(TypeError);
+		for (const expected of [
+			'__proto__', 'send', 'getBufferedAmount', 'end', 'close', 'ping',
+			'subscribe', 'unsubscribe', 'isSubscribed', 'getTopics', 'publish',
+			'cork', 'getRemoteAddress', 'getRemoteAddressAsText', 'getRemotePort',
+			'getUserData', 'sendFirstFragment', 'sendFragment', 'sendLastFragment',
+			'getProxiedRemoteAddress', 'getProxiedRemoteAddressAsText',
+			'getProxiedRemotePort', 'pause', 'resume', 'isPaused'
+		]) {
+			expect(RESERVED_UPGRADE_DATA_KEYS.includes(expected), expected).toBe(true);
+		}
 	});
 });
 

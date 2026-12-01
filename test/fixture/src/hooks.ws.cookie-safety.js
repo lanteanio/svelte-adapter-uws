@@ -1,6 +1,6 @@
 export function authenticate({ headers, cookies }) {
 	const mode = headers['x-cookie-case'] || 'valid';
-	if (mode === 'read') return new Response(cookies.get('sample_choice'));
+	if (mode === 'read') return new Response(cookies.get(headers['x-cookie-name'] || 'sample_choice'));
 	const surrogate = mode.endsWith('low') ? '\udc00' : '\ud800';
 	let name = 'safe', value = 'ok';
 	const options = { path: '/' };
@@ -24,8 +24,9 @@ export function authenticate({ headers, cookies }) {
 	return new Response('cookie');
 }
 
-export function upgrade({ cookies }) {
-	return { choice: cookies.sample_choice };
+export function upgrade({ headers, cookies }) {
+	const name = headers['x-cookie-name'] || 'sample_choice';
+	return { choice: cookies[name] };
 }
 
 export function open(ws, { platform }) {

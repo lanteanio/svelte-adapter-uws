@@ -9,7 +9,7 @@ import { hasUWS } from './helpers/real-runtime.js';
 for (const surface of ['built', 'testing', 'vite']) {
 	(hasUWS || surface === 'vite' ? describe : describe.skip)('connection setup failure on ' + surface, () => {
 		if (surface === 'built') beforeAll(() => { expect(buildFixtureOnce('setupfailure')).toBe(true); }, 400000);
-		it.each(['platform', 'registration'])('contains an internal %s failure after the upgrade', mode => {
+		it.each(['early', 'platform', 'registration'])('contains an internal %s failure after the upgrade', mode => {
 			const env = { ...process.env };
 			delete env.VITEST; delete env.VITEST_WORKER_ID; delete env.VITEST_POOL_ID;
 			if (env.NODE_ENV === 'test') delete env.NODE_ENV;

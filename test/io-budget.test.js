@@ -1307,7 +1307,11 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// .bind, and parse_as_bytes rejects empty/bare-suffix inputs. Control-path
 	// JSON copy and cold-start string parsing only; no frame byte is read or
 	// copied.
-	ingress: '7d216c17d00ced3f853656d8d1e37e71a21ae41e63e33b815d0746d95eac7f17',
+	// Re-pinned for utils/ws-symbols.js: RESERVED_UPGRADE_DATA_KEYS frozen array
+	// with private lookup Set skips __proto__ and native WebSocket method names
+	// in copyUpgradeUserData. Key lookup only; no frame byte is read, allocated,
+	// or copied.
+	ingress: 'a343b5d8fb989d1d403ce16ec9ab0904239c33663c98204192b2ad4923827844',
 	// Re-pinned for the publishWireBatch stamping-loop change: the
 	// drift is three scalar locals (a running highest seq and message/byte
 	// accumulators) plus the move of `maxSeenSeq.set`, `stats.m/b` and
@@ -2557,7 +2561,13 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// otherwise, deferring compact encoding until a room recipient needs it
 	// (before seq stamping). Socket/Set references only; no frame byte copy
 	// primitive entered.
-	platform: 'b158a21641c087d3ae28085ea77fedbff28d378f45920b368a06ff01428e3f97',
+	// Re-pinned for utils/ws-symbols.js and utils/trusted-proxies.js:
+	// RESERVED_UPGRADE_DATA_KEYS frozen array with private lookup Set skips
+	// native WebSocket method names in copyUpgradeUserData, and
+	// normalizeXffEntry strips valid :port/brackets while short XFF chains walk
+	// right-to-left under TRUSTED_PROXIES. Upgrade keys and header strings only;
+	// no frame byte is read, allocated, or copied.
+	platform: '173a5ed9faf6952c0f517ada333c63bfbe70e7261f135ed1497337cf148b8b75',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,
@@ -3074,7 +3084,11 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// sockets that negotiated game.fanout:1 (handler/platform.js and
 	// handler/game-ingress.js are outside this graph). Socket references only;
 	// no frame byte is read, allocated, or copied.
-	'wire-fanout': 'd9787a0f083e52569695f37d81fc8d7ba3ea6e7a3870c159ae25ca4194609235',
+	// Re-pinned for utils/ws-symbols.js: RESERVED_UPGRADE_DATA_KEYS frozen array
+	// with private lookup Set skips __proto__ and native WebSocket method names
+	// in copyUpgradeUserData (utils/trusted-proxies.js is outside this graph).
+	// Key lookup only; no frame byte is read, allocated, or copied.
+	'wire-fanout': 'b9ab7f1f445bba746e3b6dc894c3a1e1e78b9c40f30a0cb9d6914aaf061cfec4',
 	// Re-pinned for the replenish backlog report, whose drift is this graph's
 	// own root module: requestNFrame's optional `queued` serialization arm (a
 	// client-to-server control-frame builder, called on no server frame path)
@@ -3186,7 +3200,11 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// Re-pinned for error-registry.js: adds ADAPTER-ERR-PRESSURE-SAMPLE
 	// (handler/pressure-metrics.js is outside this graph). Registry entry
 	// structure only; no frame byte is read, allocated, or copied.
-	'delivery-authorization': 'b2c66930942e0949b6e9df46ed12f0532da8ebb4e3edf7d1ffba2e0b64cf91ba',
+	// Re-pinned for utils/ws-symbols.js: RESERVED_UPGRADE_DATA_KEYS frozen array
+	// with private lookup Set skips __proto__ and native WebSocket method names
+	// in copyUpgradeUserData. Key lookup only; no frame byte is read, allocated,
+	// or copied.
+	'delivery-authorization': '255c73846da527f7d5cdb410724ea1daa0a549ac648720828bb3fe9ebab80c25',
 });
 /**
  * Insert a mutation at its marker. A marker that no longer occurs in the source
