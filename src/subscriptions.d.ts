@@ -128,6 +128,41 @@ export function pendingSubscribe(
 export function releaseSubscription(ws: SubscribableConnection, topic: string): boolean;
 
 /**
+ * Observe actual subscription removals for one connection.
+ *
+ * `listener` runs synchronously after logical membership and worker accounting
+ * have been updated:
+ * - with the removed `topic` string when a topic is removed via
+ *   `platform.unsubscribe`, {@link trackedUnsubscribe},
+ *   {@link releaseSubscription}, a wire `unsubscribe` frame, or a revoked
+ *   subscribe unwind;
+ * - once with `null` when the socket closes, after close accounting has settled
+ *   the connection's subscription registry.
+ *
+ * Call the returned idempotent stop function to stop observing (safe to call
+ * repeatedly and after socket close). A throwing listener is contained and
+ * cannot disrupt accounting, close teardown, or sibling listeners.
+ *
+ * @returns An idempotent stop function, or `null` when the socket is closed,
+ *   its subscription registry has settled, or it has no subscription registry.
+ * @throws {TypeError} when `listener` is not a function.
+ */
+export function observeSubscriptionRemovals(
+	ws: SubscribableConnection & { getBufferedAmount?(): number },
+	listener: (topic: string | null) => void
+): (() => void) | null;
+
+/**
+ * Whether `ws` is closed or its subscription registry has already settled on
+ * close. Returns `true` when `ws` is nullish, lacks `getUserData`,
+ * `getUserData()` throws, the socket reports itself closed, or its subscription
+ * registry has settled; `false` otherwise.
+ */
+export function isSubscriptionSettled(
+	ws: SubscribableConnection & { getBufferedAmount?(): number }
+): boolean;
+
+/**
  * Declare that wire subscribes to topics under `prefix` are decided by this
  * plugin's own subscribe hook rather than by the server-grant gate.
  * Process-wide and idempotent; call it once at import time with a literal.

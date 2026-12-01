@@ -4,12 +4,16 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createServer } from 'node:http';
 import { connectRealClient } from './helpers/real-runtime.js';
 import {
+	WS_COHORT_LEAVE,
 	WS_PLATFORM,
+	WS_PUBLISH_GRANT,
 	WS_SUBSCRIPTIONS,
 	accountClosedLogicalSubscriptions,
 	addLogicalSubscription,
 	beginPendingSubscribe,
 	isSettledSubscriptionRegistry,
+	isSubscriptionSettled,
+	observeSubscriptionRemovals,
 	registerDerivedTopicPrefix,
 	releaseSubscription,
 	removeLogicalSubscription,
@@ -20,6 +24,7 @@ import {
 	trackedUnsubscribe,
 	unwindRevokedMembership
 } from '../src/runtime/utils/ws-symbols.js';
+import * as publicSubscriptions from '../src/subscriptions.js';
 import { checkTotalSubscriptions } from '../src/runtime/invariants.js';
 import { buildFixtureOnce } from './helpers/fixture-build.js';
 
@@ -221,6 +226,290 @@ describe('logical subscription accounting primitive', () => {
 			context: { totalSubscriptions: -1 }
 		});
 	});
+
+	it('contains a throwing removal listener during close accounting, still releasing memberships and notifying siblings', () => {
+		setSubscriptionAccountingHook((delta) => { total += delta; });
+		const subscriptions = new Set();
+		const ud = { [WS_SUBSCRIPTIONS]: subscriptions };
+		const ws = fakeWs(ud);
+
+		expect(trackedSubscribe(ws, 'alpha')).toBe(true);
+		expect(trackedSubscribe(ws, 'beta')).toBe(true);
+		expect(total).toBe(2);
+		expect(isSubscriptionSettled(ws)).toBe(false);
+
+		const firstCalls = [];
+		const siblingCalls = [];
+		const stopFirst = observeSubscriptionRemovals(ws, (removed) => {
+			firstCalls.push({ removed, totalAtCallback: total, settled: isSubscriptionSettled(ws) });
+			throw new Error('close listener boom');
+		});
+		const stopSibling = observeSubscriptionRemovals(ws, (removed) => {
+			siblingCalls.push({ removed, totalAtCallback: total, settled: isSubscriptionSettled(ws) });
+		});
+		expect(typeof stopFirst).toBe('function');
+		expect(typeof stopSibling).toBe('function');
+
+		let released = -1;
+		expect(() => { released = accountClosedLogicalSubscriptions(subscriptions); }).not.toThrow();
+		expect(released).toBe(2);
+		expect(total).toBe(0);
+		expect(isSubscriptionSettled(ws)).toBe(true);
+		// Accounting ran and settled BEFORE either listener was invoked.
+		expect(firstCalls).toEqual([{ removed: null, totalAtCallback: 0, settled: true }]);
+		expect(siblingCalls).toEqual([{ removed: null, totalAtCallback: 0, settled: true }]);
+
+		// Repeated close and late stop calls are clean no-ops.
+		expect(accountClosedLogicalSubscriptions(subscriptions)).toBe(0);
+		expect(() => stopFirst()).not.toThrow();
+		expect(() => stopSibling()).not.toThrow();
+		expect(firstCalls).toHaveLength(1);
+		expect(siblingCalls).toHaveLength(1);
+	});
+
+	it('contains a throwing removal listener during single-topic removal without aborting accounting, siblings, or cleanup', () => {
+		setSubscriptionAccountingHook((delta) => { total += delta; });
+		const cohortLeaves = [];
+		const subscriptions = new Set();
+		const ud = {
+			[WS_SUBSCRIPTIONS]: subscriptions,
+			[WS_PLATFORM]: {
+				[WS_COHORT_LEAVE]: (_ws, _ud, topic) => { cohortLeaves.push(topic); }
+			}
+		};
+		const ws = fakeWs(ud);
+
+		expect(addLogicalSubscription(subscriptions, 'one')).toBe(true);
+		expect(trackedSubscribe(ws, 'two')).toBe(true);
+		ud[WS_PUBLISH_GRANT] = 'two';
+		expect(total).toBe(2);
+
+		const siblingTopics = [];
+		observeSubscriptionRemovals(ws, () => {
+			throw new Error('single removal boom');
+		});
+		observeSubscriptionRemovals(ws, (topic) => {
+			siblingTopics.push({ topic, totalAtCallback: total });
+		});
+
+		expect(() => removeLogicalSubscription(subscriptions, 'one')).not.toThrow();
+		expect(total).toBe(1);
+		expect(siblingTopics).toEqual([{ topic: 'one', totalAtCallback: 1 }]);
+
+		expect(() => trackedUnsubscribe(ws, 'two')).not.toThrow();
+		expect(total).toBe(0);
+		expect(siblingTopics).toEqual([
+			{ topic: 'one', totalAtCallback: 1 },
+			{ topic: 'two', totalAtCallback: 0 }
+		]);
+		expect(ud[WS_PUBLISH_GRANT]).toBeUndefined();
+		expect(cohortLeaves).toEqual(['two']);
+	});
+
+	it('validates listeners, settles closed handles, and keeps stop idempotent through the public subscriptions entry', () => {
+		setSubscriptionAccountingHook((delta) => { total += delta; });
+		const subscriptions = new Set();
+		const ud = { [WS_SUBSCRIPTIONS]: subscriptions };
+		let closed = false;
+		const ws = {
+			...fakeWs(ud),
+			getBufferedAmount() {
+				if (closed) throw new Error('closed');
+				return 0;
+			}
+		};
+
+		expect(publicSubscriptions.observeSubscriptionRemovals).toBe(observeSubscriptionRemovals);
+		expect(publicSubscriptions.isSubscriptionSettled).toBe(isSubscriptionSettled);
+
+		for (const bad of [null, undefined, 'fn', 42, {}]) {
+			expect(() => publicSubscriptions.observeSubscriptionRemovals(ws, /** @type {any} */ (bad))).toThrow(TypeError);
+		}
+
+		expect(publicSubscriptions.isSubscriptionSettled(null)).toBe(true);
+		expect(publicSubscriptions.isSubscriptionSettled(undefined)).toBe(true);
+		expect(publicSubscriptions.isSubscriptionSettled({})).toBe(true);
+		expect(publicSubscriptions.isSubscriptionSettled({ getUserData() { throw new Error('freed'); } })).toBe(true);
+		expect(publicSubscriptions.isSubscriptionSettled({ getUserData: () => ({}) })).toBe(false);
+		expect(publicSubscriptions.isSubscriptionSettled(ws)).toBe(false);
+
+		expect(publicSubscriptions.observeSubscriptionRemovals(null, () => {})).toBeNull();
+		expect(publicSubscriptions.observeSubscriptionRemovals({}, () => {})).toBeNull();
+		expect(publicSubscriptions.observeSubscriptionRemovals({ getUserData() { throw new Error('freed'); } }, () => {})).toBeNull();
+		expect(publicSubscriptions.observeSubscriptionRemovals({ getUserData: () => ({}) }, () => {})).toBeNull();
+
+		const seenA = [];
+		const seenB = [];
+		const stopA = publicSubscriptions.observeSubscriptionRemovals(ws, (topic) => { seenA.push(topic); });
+		expect(typeof stopA).toBe('function');
+
+		expect(trackedSubscribe(ws, 'a')).toBe(true);
+		expect(trackedSubscribe(ws, 'b')).toBe(true);
+		expect(trackedSubscribe(ws, 'c')).toBe(true);
+
+		// Removing an unheld topic delivers nothing.
+		expect(removeLogicalSubscription(subscriptions, 'absent')).toBe(false);
+		expect(seenA).toEqual([]);
+
+		expect(releaseSubscription(ws, 'a')).toBe(true);
+		expect(seenA).toEqual(['a']);
+
+		// Stopping A detaches the empty listener Set; attaching B installs a fresh
+		// Set; repeating stopA must not clobber B.
+		stopA();
+		const stopB = publicSubscriptions.observeSubscriptionRemovals(ws, (topic) => { seenB.push(topic); });
+		expect(typeof stopB).toBe('function');
+		stopA();
+
+		unwindRevokedMembership(ws, 'b');
+		expect(seenA).toEqual(['a']);
+		expect(seenB).toEqual(['b']);
+
+		// Socket reporting closed refuses new observers and reads as settled.
+		closed = true;
+		expect(publicSubscriptions.isSubscriptionSettled(ws)).toBe(true);
+		expect(publicSubscriptions.observeSubscriptionRemovals(ws, () => {})).toBeNull();
+
+		closed = false;
+		expect(accountClosedLogicalSubscriptions(subscriptions)).toBe(1);
+		expect(total).toBe(0);
+		expect(seenB).toEqual(['b', null]);
+		expect(publicSubscriptions.isSubscriptionSettled(ws)).toBe(true);
+		expect(publicSubscriptions.observeSubscriptionRemovals(ws, () => {})).toBeNull();
+		expect(() => stopB()).not.toThrow();
+
+		// Listener validation precedes socket inspection even on null or settled handles.
+		expect(() => publicSubscriptions.observeSubscriptionRemovals(null, /** @type {any} */ ('bad'))).toThrow(TypeError);
+		expect(() => publicSubscriptions.observeSubscriptionRemovals(ws, /** @type {any} */ (123))).toThrow(TypeError);
+
+		// Tampered non-Set registry slots return null/false; throwing getters return null/true.
+		for (const tampered of [{}, 'bad']) {
+			const tamperedWs = fakeWs({ [WS_SUBSCRIPTIONS]: tampered });
+			expect(publicSubscriptions.observeSubscriptionRemovals(tamperedWs, () => {})).toBeNull();
+			expect(publicSubscriptions.isSubscriptionSettled(tamperedWs)).toBe(false);
+		}
+		const throwingGetterWs = Object.defineProperty({}, 'getUserData', {
+			get() { throw new Error('getter boom'); }
+		});
+		const throwingSlotUd = Object.defineProperty({}, WS_SUBSCRIPTIONS, {
+			get() { throw new Error('slot boom'); }
+		});
+		const throwingSlotWs = fakeWs(throwingSlotUd);
+		expect(publicSubscriptions.observeSubscriptionRemovals(throwingGetterWs, () => {})).toBeNull();
+		expect(publicSubscriptions.isSubscriptionSettled(throwingGetterWs)).toBe(true);
+		expect(publicSubscriptions.observeSubscriptionRemovals(throwingSlotWs, () => {})).toBeNull();
+		expect(publicSubscriptions.isSubscriptionSettled(throwingSlotWs)).toBe(true);
+	});
+
+	it('keeps duplicate and re-registered listener handles independent while a sibling keeps the Set alive', () => {
+		setSubscriptionAccountingHook((delta) => { total += delta; });
+		const subscriptions = new Set();
+		const ws = fakeWs({ [WS_SUBSCRIPTIONS]: subscriptions });
+		expect(trackedSubscribe(ws, 't1')).toBe(true);
+		expect(trackedSubscribe(ws, 't2')).toBe(true);
+		expect(trackedSubscribe(ws, 't3')).toBe(true);
+
+		const siblingSeen = [];
+		const sharedSeen = [];
+		const sharedListener = (topic) => { sharedSeen.push(topic); };
+
+		// Sibling keeps the underlying listener Set alive across stop1 + re-register.
+		const stopSibling = observeSubscriptionRemovals(ws, (topic) => { siblingSeen.push(topic); });
+		const stop1 = observeSubscriptionRemovals(ws, sharedListener);
+		stop1();
+		const stop2 = observeSubscriptionRemovals(ws, sharedListener);
+		// Repeating stop1 must be a one-shot no-op and must not detach stop2.
+		stop1();
+
+		expect(trackedUnsubscribe(ws, 't1')).toBe(true);
+		expect(sharedSeen).toEqual(['t1']);
+		expect(siblingSeen).toEqual(['t1']);
+
+		// Two concurrent registrations of the same listener run independently.
+		const stop3 = observeSubscriptionRemovals(ws, sharedListener);
+		expect(trackedUnsubscribe(ws, 't2')).toBe(true);
+		expect(sharedSeen).toEqual(['t1', 't2', 't2']);
+
+		// Stopping one concurrent handle leaves the other active.
+		stop2();
+		expect(trackedUnsubscribe(ws, 't3')).toBe(true);
+		expect(sharedSeen).toEqual(['t1', 't2', 't2', 't3']);
+
+		stop3();
+		stopSibling();
+		expect(accountClosedLogicalSubscriptions(subscriptions)).toBe(0);
+		expect(total).toBe(0);
+	});
+
+	it('skips a sibling listener stopped reentrantly during single removal or close', () => {
+		setSubscriptionAccountingHook((delta) => { total += delta; });
+
+		// Single-topic removal reentrant stop.
+		const subs1 = new Set();
+		const ws1 = fakeWs({ [WS_SUBSCRIPTIONS]: subs1 });
+		expect(trackedSubscribe(ws1, 'room')).toBe(true);
+		const seen1 = [];
+		let stopB1 = null;
+		observeSubscriptionRemovals(ws1, (topic) => {
+			seen1.push('A:' + topic);
+			stopB1?.();
+		});
+		stopB1 = observeSubscriptionRemovals(ws1, (topic) => {
+			seen1.push('B:' + topic);
+		});
+		expect(trackedUnsubscribe(ws1, 'room')).toBe(true);
+		expect(seen1).toEqual(['A:room']);
+		expect(accountClosedLogicalSubscriptions(subs1)).toBe(0);
+
+		// Close reentrant stop.
+		const subs2 = new Set();
+		const ws2 = fakeWs({ [WS_SUBSCRIPTIONS]: subs2 });
+		expect(trackedSubscribe(ws2, 'held')).toBe(true);
+		const seen2 = [];
+		let stopB2 = null;
+		observeSubscriptionRemovals(ws2, (topic) => {
+			seen2.push('A:' + String(topic));
+			stopB2?.();
+		});
+		stopB2 = observeSubscriptionRemovals(ws2, (topic) => {
+			seen2.push('B:' + String(topic));
+		});
+		expect(accountClosedLogicalSubscriptions(subs2)).toBe(1);
+		expect(total).toBe(0);
+		expect(seen2).toEqual(['A:null']);
+	});
+
+	it('defines the removal-listener slot past an Object.prototype accessor', () => {
+		setSubscriptionAccountingHook((delta) => { total += delta; });
+		const sym = Symbol.for('adapter-uws.subscription-removal-listeners');
+		const stolen = [];
+		const decoy = new Set();
+		Object.defineProperty(Object.prototype, sym, {
+			get() { return decoy; },
+			set(value) { stolen.push(value); },
+			configurable: true
+		});
+		try {
+			const subscriptions = new Set();
+			const ws = fakeWs({ [WS_SUBSCRIPTIONS]: subscriptions });
+			const seen = [];
+			const stop = observeSubscriptionRemovals(ws, (topic) => { seen.push(topic); });
+			expect(typeof stop).toBe('function');
+			expect(stolen).toEqual([]);
+			expect(decoy.size).toBe(0);
+
+			expect(trackedSubscribe(ws, 'room')).toBe(true);
+			expect(trackedSubscribe(ws, 'held')).toBe(true);
+			expect(trackedUnsubscribe(ws, 'room')).toBe(true);
+			expect(seen).toEqual(['room']);
+			expect(accountClosedLogicalSubscriptions(subscriptions)).toBe(1);
+			expect(seen).toEqual(['room', null]);
+			expect(total).toBe(0);
+			stop();
+		} finally {
+			delete /** @type {any} */ (Object.prototype)[sym];
+		}
+	});
 });
 
 describe('production-built subscription accounting wiring', () => {
@@ -398,6 +687,46 @@ describe('production-built subscription accounting wiring', () => {
 		// the same registry twice.
 		expect(accountClosedLogicalSubscriptions(subscriptions)).toBe(0);
 		expect(state.counters.totalSubscriptions).toBe(baseline);
+	});
+
+	it('delivers removal and close notifications across separate module copies while guarding throws', () => {
+		expect(productionSymbols.observeSubscriptionRemovals).not.toBe(publicSubscriptions.observeSubscriptionRemovals);
+
+		const baseline = state.counters.totalSubscriptions;
+		const subscriptions = new Set();
+		const ud = {
+			[productionSymbols.WS_SUBSCRIPTIONS]: subscriptions,
+			[productionSymbols.WS_PLATFORM]: productionPlatform
+		};
+		const ws = fakeWs(ud);
+
+		expect(productionSymbols.trackedSubscribe(ws, 'cross-one')).toBe(true);
+		expect(productionSymbols.trackedSubscribe(ws, 'cross-two')).toBe(true);
+		expect(state.counters.totalSubscriptions).toBe(baseline + 2);
+
+		const seen = [];
+		const stopThrowing = publicSubscriptions.observeSubscriptionRemovals(ws, () => {
+			throw new Error('cross-bundle boom');
+		});
+		const stopObserver = publicSubscriptions.observeSubscriptionRemovals(ws, (removed) => {
+			seen.push({ removed, settled: publicSubscriptions.isSubscriptionSettled(ws), total: state.counters.totalSubscriptions });
+		});
+		expect(typeof stopThrowing).toBe('function');
+		expect(typeof stopObserver).toBe('function');
+
+		expect(productionPlatform.unsubscribe(ws, 'cross-one')).toBe(true);
+		expect(seen).toEqual([{ removed: 'cross-one', settled: false, total: baseline + 1 }]);
+
+		expect(productionSymbols.accountClosedLogicalSubscriptions(subscriptions)).toBe(1);
+		expect(state.counters.totalSubscriptions).toBe(baseline);
+		expect(seen).toEqual([
+			{ removed: 'cross-one', settled: false, total: baseline + 1 },
+			{ removed: null, settled: true, total: baseline }
+		]);
+		expect(publicSubscriptions.isSubscriptionSettled(ws)).toBe(true);
+		expect(publicSubscriptions.observeSubscriptionRemovals(ws, () => {})).toBeNull();
+		expect(() => stopThrowing()).not.toThrow();
+		expect(() => stopObserver()).not.toThrow();
 	});
 
 	it('leaves the counter agreeing with the auditor predicate after closes with late releases', () => {

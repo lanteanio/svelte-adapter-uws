@@ -666,20 +666,69 @@ function subscriptionRegistryStates() {
 const REMOVAL_LISTENERS = Symbol.for('adapter-uws.subscription-removal-listeners');
 
 /**
- * Observe actual removals from one connection. A null topic releases the whole
- * registry on close. A tracker unregisters when it drops its last viewport.
- * @param {Set<string> | undefined} subscriptions
+ * Attach a removal listener to `subscriptions` and return an idempotent stop
+ * function. Kept separate so the public `ws`-taking wrapper never lets the
+ * subscription Set escape to a generic helper.
+ * @param {Set<string>} subscriptions
  * @param {(topic: string | null) => void} listener
+ * @returns {() => void}
  */
-export function observeSubscriptionRemovals(subscriptions, listener) {
-	if (!(subscriptions instanceof Set)) return;
-	let listeners = subscriptions[REMOVAL_LISTENERS];
-	if (!listeners) defineSlot(subscriptions, REMOVAL_LISTENERS, listeners = new Set());
-	listeners.add(listener);
+function attachSubscriptionRemovalListener(subscriptions, listener) {
+	let listeners = Object.hasOwn(subscriptions, REMOVAL_LISTENERS) ? subscriptions[REMOVAL_LISTENERS] : undefined;
+	if (!(listeners instanceof Set)) defineSlot(subscriptions, REMOVAL_LISTENERS, listeners = new Set());
+	const entry = (topic) => listener(topic);
+	listeners.add(entry);
+	let stopped = false;
 	return () => {
-		listeners.delete(listener);
-		if (!listeners.size) delete subscriptions[REMOVAL_LISTENERS];
+		if (stopped) return;
+		stopped = true;
+		listeners.delete(entry);
+		if (!listeners.size && Object.hasOwn(subscriptions, REMOVAL_LISTENERS) && subscriptions[REMOVAL_LISTENERS] === listeners) {
+			delete subscriptions[REMOVAL_LISTENERS];
+		}
 	};
+}
+
+/**
+ * Whether `ws` has closed or its subscription registry has already settled on
+ * close. Returns `true` when `ws` is nullish, lacks `getUserData`, reading
+ * `getUserData()` or the subscription slot throws, the socket reports itself
+ * closed, or its subscription registry has settled; otherwise `false`.
+ * @param {any} ws
+ * @returns {boolean}
+ */
+export function isSubscriptionSettled(ws) {
+	let subs;
+	try {
+		if (!ws || typeof ws.getUserData !== 'function') return true;
+		subs = ws.getUserData()?.[WS_SUBSCRIPTIONS];
+	} catch {
+		return true;
+	}
+	return reportsClosed(ws) || isSettledSubscriptionRegistry(subs);
+}
+
+/**
+ * Observe actual subscription removals for one connection. `listener` runs
+ * after logical membership and accounting are updated: with the removed
+ * `topic` string on `platform.unsubscribe`, `trackedUnsubscribe`,
+ * `releaseSubscription`, wire unsubscribe, or revoked subscribe unwind, and
+ * once with `null` on socket close after close accounting has settled.
+ * Returns an idempotent stop function, or `null` when the socket is closed,
+ * settled, or has no subscription registry. A throwing listener is contained
+ * and cannot disrupt accounting, close teardown, or sibling listeners.
+ * @param {any} ws
+ * @param {(topic: string | null) => void} listener
+ * @returns {(() => void) | null}
+ */
+export function observeSubscriptionRemovals(ws, listener) {
+	if (typeof listener !== 'function') {
+		throw new TypeError('observeSubscriptionRemovals: listener must be a function');
+	}
+	let subs;
+	try { subs = ws?.getUserData?.()?.[WS_SUBSCRIPTIONS]; } catch { return null; }
+	if (!(subs instanceof Set) || isSettledSubscriptionRegistry(subs) || reportsClosed(ws)) return null;
+	return attachSubscriptionRemovalListener(subs, listener);
 }
 
 /**
@@ -709,7 +758,13 @@ export function addLogicalSubscription(subscriptions, topic) {
 export function removeLogicalSubscription(subscriptions, topic) {
 	if (!subscriptions.delete(topic)) return false;
 	if (subscriptionRegistryStates().get(subscriptions) === undefined) accountSubscriptionDelta(-1, topic);
-	subscriptions[REMOVAL_LISTENERS]?.forEach(listener => listener(topic));
+	const listeners = Object.hasOwn(subscriptions, REMOVAL_LISTENERS) ? subscriptions[REMOVAL_LISTENERS] : undefined;
+	if (listeners instanceof Set && listeners.size) {
+		for (const listener of [...listeners]) {
+			if (!listeners.has(listener)) continue;
+			try { listener(topic); } catch { /* listener failure must not abort unsubscribe cleanup or siblings */ }
+		}
+	}
 	return true;
 }
 
@@ -756,12 +811,20 @@ export function accountClosedLogicalSubscriptions(subscriptions) {
 	if (state === REGISTRY_SETTLED) return 0;
 	const count = subscriptions.size;
 	states.set(subscriptions, REGISTRY_SETTLED);
-	subscriptions[REMOVAL_LISTENERS]?.forEach(listener => listener(null));
 	// Released per topic rather than as one summed delta, so the sink's
 	// per-topic subscriber counts settle with the total. One cold call per
-	// held membership, on the close path only.
+	// held membership, on the close path only. Run before removal listeners so
+	// listeners observe settled accounting and cannot abort the release loop.
 	if (state !== REGISTRY_UNACCOUNTED) {
 		for (const topic of subscriptions) accountSubscriptionDelta(-1, topic);
+	}
+	const listeners = Object.hasOwn(subscriptions, REMOVAL_LISTENERS) ? subscriptions[REMOVAL_LISTENERS] : undefined;
+	if (listeners instanceof Set) {
+		delete subscriptions[REMOVAL_LISTENERS];
+		for (const listener of [...listeners]) {
+			if (!listeners.has(listener)) continue;
+			try { listener(null); } catch { /* listener failure must not abort close teardown or siblings */ }
+		}
 	}
 	return count;
 }
@@ -848,8 +911,14 @@ export function trackedUnsubscribe(ws, topic) {
  * @returns {boolean}
  */
 function reportsClosed(ws) {
-	if (typeof ws.getBufferedAmount !== 'function') return false;
-	try { ws.getBufferedAmount(); return false; } catch { return true; }
+	if (!ws) return false;
+	try {
+		if (typeof ws.getBufferedAmount !== 'function') return false;
+		ws.getBufferedAmount();
+		return false;
+	} catch {
+		return true;
+	}
 }
 
 /**

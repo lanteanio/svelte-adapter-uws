@@ -55,7 +55,7 @@ import { types as utilTypes } from 'node:util';
 import { assertSafeTopic } from '../_shared/topic.js';
 import { cellSpan, packCell } from './viewport-grid.js';
 import { encodeCursor, CURSOR_CAPABILITY, CURSOR_SCHEMA_VERSION, CURSOR_CAPABILITY_DICT, CURSOR_CAPABILITY_TIME, CURSOR_CAPABILITY_STREAM, CursorEncodeDict, CursorTimeEncodeDict, CursorStreamEncodeDict } from './codec.js';
-import { WS_CAPS, WS_SUBSCRIPTIONS, isSettledSubscriptionRegistry, observeSubscriptionRemovals, trackedUnsubscribe, registerDerivedTopicPrefix, authorizeDerivedSubscribe, pendingSubscribe, markSideEffectHooks } from '../../runtime/utils.js';
+import { WS_CAPS, isSubscriptionSettled, observeSubscriptionRemovals, trackedUnsubscribe, registerDerivedTopicPrefix, authorizeDerivedSubscribe, pendingSubscribe, markSideEffectHooks } from '../../runtime/utils.js';
 import { MAX_PROJECTION_DEPTH, exceedsDepth } from '../_shared/sensitive.js';
 import { monotonicNow, wallEpoch, randomBytes as runtimeRandomBytes, setTimer, clearTimer } from '../../runtime/runtime.js';
 import { readPluginOptions, assertBooleanOption, assertTimerCeiling } from '../_shared/options.js';
@@ -1647,15 +1647,13 @@ export function createCursor(options = {}) {
 			// a rect culling would later resolve to an empty slice. x/y may be
 			// negative (board coordinates).
 			if (w <= 0 || h <= 0 || zoom <= 0) return;
-			let subscriptions;
-			try { subscriptions = ws.getUserData?.()?.[WS_SUBSCRIPTIONS]; } catch { return; }
-			if (isSettledSubscriptionRegistry(subscriptions)) return;
+			if (isSubscriptionSettled(ws)) return;
 			const state = getWsState(ws);
 			let byTopic = subViewport.get(state.key);
 			if (!byTopic) {
 				byTopic = new Map();
 				subViewport.set(state.key, byTopic);
-				state.stopViewportWatch = observeSubscriptionRemovals(subscriptions, removed => {
+				state.stopViewportWatch = observeSubscriptionRemovals(ws, removed => {
 					if (removed === null) releaseViewport(state, null);
 					else releaseViewport(state, removed.startsWith(TOPIC_PREFIX) ? removed.slice(TOPIC_PREFIX.length) : removed);
 				});

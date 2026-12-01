@@ -813,6 +813,8 @@ const SAFE_SUBSCRIPTION_CALLEES = new Set([
 	'accountClosedLogicalSubscriptions',
 	// Registry lifetime reads only the canonical settled WeakSet, never a cap.
 	'isSettledSubscriptionRegistry',
+	// Removal observer attaches/detaches a Symbol-keyed listener Set, never a cap.
+	'attachSubscriptionRemovalListener',
 	'deniesUngrantedObserve'
 ]);
 

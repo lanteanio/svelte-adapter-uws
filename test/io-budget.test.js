@@ -1286,7 +1286,11 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// The game boundary reaches the publication helpers for captured JSON and queued batches.
 	// The application ingress error path reaches the registry diagnostic reporter.
 	// The ingress topic grant uses the same validated logical membership.
-	ingress: '8ff8705700862de1e1b2160812e646a5e3084af3fc5ed0323765da10b8d8081a',
+	// Re-pinned for utils/ws-symbols.js: close accounting releases before guarded
+	// removal-listener callbacks, and observeSubscriptionRemovals /
+	// isSubscriptionSettled expose the per-socket observer without touching frame
+	// bytes or adding any copy primitive.
+	ingress: '8fd4fdafd7ad01a7a1959dc9543b19d1e0b16a1b6fbce6b2369ebea9b3c05d93',
 	// Re-pinned for the publishWireBatch stamping-loop change: the
 	// drift is three scalar locals (a running highest seq and message/byte
 	// accumulators) plus the move of `maxSeenSeq.set`, `stats.m/b` and
@@ -2506,7 +2510,11 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// Policy-deferred publications retain serialized bytes separately from codec input and egress admission.
 	// The platform closure includes bounded reporting for socket and pressure errors.
 	// The integrated platform includes per-room fallback and the validated native subscribe facade.
-	platform: '795f3bd8599bd961ea8d1ff6ddd40a13daf1619c11cfef56ee600a2b82390f7c',
+	// Re-pinned for utils/ws-symbols.js: close accounting releases before guarded
+	// removal-listener callbacks, and observeSubscriptionRemovals /
+	// isSubscriptionSettled expose the per-socket observer without touching frame
+	// bytes or adding any copy primitive.
+	platform: '523399350ea37378abe25379872fe670cbd039e1931c4acf6472afd7932983e3',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,
@@ -3000,7 +3008,11 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// Queued wire deliveries preserve the original encoder input and the prepared JSON representation.
 	// Fanout shares the application hook failure projection.
 	// Native cohort enrollment reaches the captured transport subscribe method.
-	'wire-fanout': '3f50029fe20ec3dfc7c1f93997aea7678e0c5453942108b7da516bd5b6615287',
+	// Re-pinned for utils/ws-symbols.js: close accounting releases before guarded
+	// removal-listener callbacks, and observeSubscriptionRemovals /
+	// isSubscriptionSettled expose the per-socket observer without touching frame
+	// bytes or adding any copy primitive.
+	'wire-fanout': '19ff53a9d4f217c3e99cd95e3b87f056e63f58f05d94d8789042cdfddeb2de0b',
 	// Re-pinned for the replenish backlog report, whose drift is this graph's
 	// own root module: requestNFrame's optional `queued` serialization arm (a
 	// client-to-server control-frame builder, called on no server frame path)
@@ -3096,7 +3108,11 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// The delivery graph imports the shared module that filters upgrade user data.
 	// Delivery reaches the bounded diagnostic reporters for socket and pressure hooks.
 	// The delivery queue reaches validated logical membership and socket cleanup.
-	'delivery-authorization': '39e85fcedeee88ec944dfdbf23284665891debdbf3301080985419c23778069f',
+	// Re-pinned for utils/ws-symbols.js: close accounting releases before guarded
+	// removal-listener callbacks, and observeSubscriptionRemovals /
+	// isSubscriptionSettled expose the per-socket observer without touching frame
+	// bytes or adding any copy primitive.
+	'delivery-authorization': 'a18449772b0a59b881dddf01163ec2971817c7b9d9eb8c2ac03caffc63d37b8a',
 });
 /**
  * Insert a mutation at its marker. A marker that no longer occurs in the source

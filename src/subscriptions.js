@@ -18,11 +18,17 @@
 // that prefix and marks its exported subscribe hooks as side effects, so the
 // server-grant gate stays armed for every other topic.
 
+// A plugin that keeps per-connection state alongside a subscription can observe
+// actual removals and socket close with `observeSubscriptionRemovals` and check
+// settled state with `isSubscriptionSettled`.
+
 export {
 	trackedSubscribe,
 	trackedUnsubscribe,
 	pendingSubscribe,
 	releaseSubscription,
+	observeSubscriptionRemovals,
+	isSubscriptionSettled,
 	registerPluginOwnedPrefix,
 	markSideEffectHooks
 } from './runtime/utils/ws-symbols.js';
