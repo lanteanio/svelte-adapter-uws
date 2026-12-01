@@ -1279,7 +1279,8 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// Ingress reaches the capacity helper that returns a bounded refusal reason to the registered instrument.
 	// The built-in game route now shares the typed refusal and application exception boundary.
 	// The game boundary reaches the publication helpers for captured JSON and queued batches.
-	ingress: 'ab14e7f50cf4bfea721676e5c8f1135ee22d9425bcad3318a18c9a432eb218f2',
+	// The application ingress error path reaches the registry diagnostic reporter.
+	ingress: 'd9ce8f8523ff196aa4deea2aa3e86deaaf00c3886493dc05d98187ce0c476c1c',
 	// Re-pinned for the publishWireBatch stamping-loop change: the
 	// drift is three scalar locals (a running highest seq and message/byte
 	// accumulators) plus the move of `maxSeenSeq.set`, `stats.m/b` and
@@ -2497,7 +2498,8 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// Shared cohort admission at capacity checks one idle topic and can reuse the logical JSON envelope.
 	// Game delivery prepares the room envelope and negotiated payload before sequencing.
 	// Policy-deferred publications retain serialized bytes separately from codec input and egress admission.
-	platform: 'c4552f8ad220d281bfa56f35c7fc8d2cea45070a85aebed8bc7c5f8e05ea58fd',
+	// The platform closure includes bounded reporting for socket and pressure errors.
+	platform: '17b84cf8a706c61d66365cc432b44abb7343ddfc5b50b2782af08394e774db20',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,
@@ -2989,7 +2991,8 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// The wire fanout graph includes the revised pressure helper used by its platform dependency.
 	// The fanout closure includes game preparation and the first-party ingress boundary.
 	// Queued wire deliveries preserve the original encoder input and the prepared JSON representation.
-	'wire-fanout': '261a4f3e0eca190d1b1d06eb609ad256acd49e7cde1f7908234ce1c317f09bdc',
+	// Fanout shares the application hook failure projection.
+	'wire-fanout': 'edefaf2b545e217dfad8e82f2912c0d11c4954f754f3f9fbb982af42079cbe90',
 	// Re-pinned for the replenish backlog report, whose drift is this graph's
 	// own root module: requestNFrame's optional `queued` serialization arm (a
 	// client-to-server control-frame builder, called on no server frame path)
