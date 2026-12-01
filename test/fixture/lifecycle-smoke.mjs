@@ -486,7 +486,8 @@ export function authenticate() { return Response.json(snapshot()); }
 				assert.equal(current.http.poolOwner, undefined, 'Cleanup deletes the actual shared pool');
 				assert.equal(probe.foreignPool.closed, true, 'Ordinary cleanup sees the actual shared resource');
 				assert.equal(probe.resources[0].closed, false, 'Application cleanup must retain a resource explicitly if another writer replaces it');
-				assert.ok(probe.diagnostics.some(message => message.includes('Cannot delete property')));
+				assert.equal(probe.diagnostics.filter(message => message.includes(shutdownFailureId)).length, 1);
+				assert.ok(!probe.diagnostics.some(message => message.includes('Cannot delete property')));
 				// Keys the first init created stay behind with its platform, also when
 				// other code redefined them; a key only other code created carries over.
 				assert.equal(current.http.initOnly, undefined);
