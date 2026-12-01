@@ -23,7 +23,7 @@ import { readHlc } from './hlc.js';
 import { BATCH_FRAME_WARN_BYTES, bumpOut, warnLargeBatchFrame } from './pressure-metrics.js';
 import { flushCoalescedFor, runUserSubscribeGate, hasUserSubscribeHook } from './subscribe-hooks.js';
 import { ensureWireId, ensureWireState, poisonWireState, wireStatePoisoned } from './wire-state.js';
-import { GAME_FANOUT_CAP, GAME_FANOUT_SCHEMA_VERSION, hasGameFanoutRecipient, prepareGamePublish, assertGameLaneClusterSafe } from './game-ingress.js';
+import { GAME_FANOUT_CAP, GAME_FANOUT_SCHEMA_VERSION, gameRoomUsesJson, markGameRoomJson, gameDeliveryReceipt, hasGameFanoutRecipient, prepareGamePublish, assertGameLaneClusterSafe } from './game-ingress.js';
 import { assertClusterSequenceAuthority, assertClusterSequenceAuthorityValues, assertBatchSequenceAuthority, assertBatchEntrySequenceAuthority } from './cluster-sequence-policy.js';
 
 // The relay receive half's token, passed as an argument to publishWire and
@@ -264,7 +264,9 @@ function publishGameToRoom(senderWs, topic, event, data, id, captured) {
 	/** @type {Uint8Array | null} */
 	const sharedPayload = prepared.payload;
 	/** @type {Map<number, Uint8Array> | null} */
-	const sharedFrameById = sharedPayload === null ? null : new Map();
+	let sharedFrameById = null;
+	let firstFrameId = -1;
+	let firstFrame = null;
 	let delivered = 0;
 	const envelopeCache = deliveryAuthorization.cache();
 	const fanout = deliveryAuthorization.begin();
@@ -276,26 +278,43 @@ function publishGameToRoom(senderWs, topic, event, data, id, captured) {
 			const subs = ud[WS_SUBSCRIPTIONS];
 			if (!subs || !subs.has(topic)) continue;
 			const caps = wantBinary ? ud[WS_CAPS] : null;
-			const compact = caps && caps.has(GAME_FANOUT_CAP) && !wireStatePoisoned(ud, GAME_FANOUT_CAP);
+			const compact = caps && caps.has(GAME_FANOUT_CAP) && !wireStatePoisoned(ud, GAME_FANOUT_CAP) && !gameRoomUsesJson(ud, topic);
 			if (compact && sharedPayload !== null) {
-				const wid = ensureWireId(ws, ud, topic);
+				const wid = ensureWireId(ws, ud, topic, true);
 				if (wid === -1) {
 					// Dropped wire-id announce: the client can never resolve this
 					// topic's numeric id, so binary is undecodable here from now on.
 					// JSON for this frame + poison to JSON until reconnect.
-					poisonWireState(ws, ud, GAME_FANOUT_CAP);
+					markGameRoomJson(ud, topic, seqOnWire);
 					try { const result = deliveryAuthorization.send(ws, envelope, false, false, null, envelopeCache); if (result !== 2) bumpOut(ws, envelope); delivered++; }
 					catch { counters.closedWsAborts++; }
 					continue;
 				}
-				let frame = sharedFrameById.get(wid);
-				if (!frame) {
-					frame = buildBinaryFrame(GAME_FANOUT_SCHEMA_VERSION, wid, seqOnWire, /** @type {Uint8Array} */ (sharedPayload));
-					sharedFrameById.set(wid, frame);
+				// Most connections bind their first room to the same ID.
+				// Allocate a lookup table only when a second ID is actually used.
+				let frame;
+				if (firstFrame === null) {
+					firstFrameId = wid;
+					firstFrame = buildBinaryFrame(GAME_FANOUT_SCHEMA_VERSION, wid, seqOnWire, sharedPayload);
+					frame = firstFrame;
+				} else if (wid === firstFrameId) frame = firstFrame;
+				else {
+					sharedFrameById ??= new Map();
+					frame = sharedFrameById.get(wid);
+					if (!frame) {
+						frame = buildBinaryFrame(GAME_FANOUT_SCHEMA_VERSION, wid, seqOnWire, sharedPayload);
+						sharedFrameById.set(wid, frame);
+					}
 				}
-				// A dropped shared frame needs no poisoning: the payload carries no
-				// per-connection state, so the client decoder stays in sync.
-				try { const result = deliveryAuthorization.send(ws, frame, true, false, topic); if (result !== 2) bumpOut(ws, frame); delivered++; }
+				// Native 0 queues in order. A policy hold may reach the native
+				// transport later, so observe that send's status as well.
+				const receipt = deliveryAuthorization.armed ? gameDeliveryReceipt(ud, topic, seqOnWire, envelope) : null;
+				try {
+					const result = deliveryAuthorization.send(ws, frame, true, false, topic, null, receipt);
+					if (result === 2) markGameRoomJson(ud, topic, seqOnWire);
+					else bumpOut(ws, frame);
+					delivered++;
+				}
 				catch { counters.closedWsAborts++; }
 				continue;
 			}

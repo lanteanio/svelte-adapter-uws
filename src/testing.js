@@ -28,7 +28,7 @@ import { carriesPreParsedEnvelope, deniesWireSystemTopicSubscribe, deniesWireSub
 import { beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, releaseDerivedSubscriptions, isAuthorizationHook, WS_REVOKED_UNSUBSCRIBE, WS_COHORT_JOIN, WS_COHORT_LEAVE, WS_RELEASE_MEMBERSHIP } from './runtime/utils/ws-symbols.js';
 import { dispatchIngressFrame, bindIngress, ingressOkFrame, ingressBoundFrame, ingressRefusedFrame, WIRE_INGRESS_CAP } from './runtime/handler/ingress.js';
 import { LIVENESS_CAP, LIVENESS_FRAME, isLivenessProbe } from './runtime/handler/liveness.js';
-import { registerGameIngress, relayClientGame, GAME_FANOUT_CAP, GAME_FANOUT_SCHEMA_VERSION, hasGameFanoutRecipient, prepareGamePublish } from './runtime/handler/game-ingress.js';
+import { registerGameIngress, relayClientGame, GAME_FANOUT_CAP, GAME_FANOUT_SCHEMA_VERSION, gameRoomUsesJson, markGameRoomJson, gameAnnouncementReceipt, gameDeliveryReceipt, hasGameFanoutRecipient, prepareGamePublish } from './runtime/handler/game-ingress.js';
 import { createMessageAdmission, messageOverloadedFrame, runAdmittedMessageHook, runAdmittedMessageWork } from './runtime/utils/message-admission.js';
 import { runUnsubscribeHook } from './runtime/utils/unsubscribe-hook.js';
 import { authorizeResumeTopics, replayDeniedFrame, takeDeferredRecover, takeDeferredRecovers, returnDeferredRecover } from './runtime/utils/resume-authorization.js';
@@ -896,20 +896,25 @@ export async function createTestServer(options = {}) {
 	 * @param {string} payload
 	 * @param {boolean} [countStats] - false for topic broadcasts
 	 */
-	function sendOutboundT(ws, payload, countStats = true, kind = OUTBOUND_APPLICATION, cache = null) {
-		if (chaos.shouldDropOutbound()) return 0;
+	function sendOutboundT(ws, payload, countStats = true, kind = OUTBOUND_APPLICATION, cache = null, receipt = null) {
+		if (chaos.shouldDropOutbound()) {
+			if (!receipt) return 0;
+			receipt.onDrop();
+			return 2;
+		}
 		const delay = chaos.getDelayMs();
 		if (delay > 0) {
 			setTimer(() => {
 				let result;
-				try { result = gateSendT(ws, payload, kind, cache); }
+				try { result = gateSendT(ws, payload, kind, cache, receipt); }
 				catch { closedWsAbortsT++; return; }
-				if (countStats && result !== 2) bumpOutT(ws, payload);
+				if (result === 2) receipt?.onDrop();
+				else if (countStats) bumpOutT(ws, payload);
 			}, delay);
 			return 1;
 		}
 		let result;
-		try { result = gateSendT(ws, payload, kind, cache); }
+		try { result = gateSendT(ws, payload, kind, cache, receipt); }
 		catch { closedWsAbortsT++; return 2; }
 		if (countStats && result !== 2) bumpOutT(ws, payload);
 		return result;
@@ -918,8 +923,8 @@ export async function createTestServer(options = {}) {
 	// The delivery boundary's three text lanes: an application frame the
 	// policy checks, a control frame it only orders, and a latest-value frame
 	// it refuses while it holds earlier frames.
-	function gateSendT(ws, payload, kind, cache) {
-		if (kind === OUTBOUND_CONTROL) return deliveryAuthorization.control(ws, payload);
+	function gateSendT(ws, payload, kind, cache, receipt = null) {
+		if (kind === OUTBOUND_CONTROL) return deliveryAuthorization.control(ws, payload, false, receipt);
 		if (kind === OUTBOUND_REPLACEABLE) return deliveryAuthorization.sendReplaceable(ws, payload);
 		return deliveryAuthorization.send(ws, payload, false, false, null, cache);
 	}
@@ -958,10 +963,10 @@ export async function createTestServer(options = {}) {
 	 * @param {import('uWebSockets.js').WebSocket<any>} ws
 	 * @param {string} payload
 	 */
-	function sendControlT(ws, payload) {
+	function sendControlT(ws, payload, receipt = null) {
 		let ud;
 		try { ud = ws.getUserData(); }
-		catch { return sendOutboundT(ws, payload, true, OUTBOUND_CONTROL); }
+		catch { return sendOutboundT(ws, payload, true, OUTBOUND_CONTROL, null, receipt); }
 		let budget = ud[WS_CONTROL_BUDGET];
 		if (budget === null) return 2;
 		if (budget === undefined) {
@@ -974,7 +979,7 @@ export async function createTestServer(options = {}) {
 			catch { closedWsAbortsT++; }
 			return 2;
 		}
-		return sendOutboundT(ws, payload, true, OUTBOUND_CONTROL);
+		return sendOutboundT(ws, payload, true, OUTBOUND_CONTROL, null, receipt);
 	}
 
 	/**
@@ -985,22 +990,26 @@ export async function createTestServer(options = {}) {
 	 * @param {boolean} [countStats] - false for topic broadcasts
 	 * @param {string | null} [topic] - the frame's application topic
 	 */
-	function sendOutboundBinaryT(ws, frame, countStats = true, topic = null) {
-		if (chaos.shouldDropOutbound()) return 0;
+	function sendOutboundBinaryT(ws, frame, countStats = true, topic = null, receipt = null) {
+		if (chaos.shouldDropOutbound()) { receipt?.onDrop(); return 0; }
 		const delay = chaos.getDelayMs();
 		if (delay > 0) {
 			setTimer(() => {
+				const binary = !receipt?.useGameEnvelope();
+				const payload = binary ? frame : receipt.gameEnvelope;
 				let result;
-				try { result = deliveryAuthorization.send(ws, frame, true, false, topic); }
+				try { result = deliveryAuthorization.send(ws, payload, binary, false, binary ? topic : null, null, binary ? receipt : null); }
 				catch { closedWsAbortsT++; return; }
-				if (countStats && result !== 2) bumpOutT(ws, frame);
+				if (result === 2) receipt?.onDrop();
+				else if (countStats) bumpOutT(ws, payload);
 			}, delay);
 			return 1;
 		}
 		let result;
-		try { result = deliveryAuthorization.send(ws, frame, true, false, topic); }
+		try { result = deliveryAuthorization.send(ws, frame, true, false, topic, null, receipt); }
 		catch { closedWsAbortsT++; return 2; }
-		if (countStats && result !== 2) bumpOutT(ws, frame);
+		if (result === 2) receipt?.onDrop();
+		else if (countStats) bumpOutT(ws, frame);
 		return result;
 	}
 
@@ -1034,14 +1043,14 @@ export async function createTestServer(options = {}) {
 	 * @param {string} topic
 	 * @returns {number} the topic id, or -1 when the announce was dropped
 	 */
-	function ensureWireIdT(ws, ud, topic) {
+	function ensureWireIdT(ws, ud, topic, game = false) {
 		const { id, isNew } = allocWireId(ud, WS_TOPIC_IDS, topic);
 		if (isNew) {
 			// The announce is a control frame the client's subscribe or first
 			// binary publish bought, so it is charged to the connection's control
 			// budget like every other one - and a connection the budget cut is a
 			// dropped announce too (sendControlT answers 2 for both).
-			const result = sendControlT(ws, wireIdAnnounce(topic, id));
+			const result = sendControlT(ws, wireIdAnnounce(topic, id), game ? gameAnnouncementReceipt(ud, topic, id) : null);
 			if (result === 2) {
 				retireWireId(ud, WS_TOPIC_IDS, topic);
 				return -1;
@@ -1387,11 +1396,11 @@ export async function createTestServer(options = {}) {
 				const subs = ud[WS_SUBSCRIPTIONS];
 				if (!subs || !subs.has(topic)) continue;
 				const caps = wantBinary ? ud[WS_CAPS] : null;
-				const compact = caps && caps.has(GAME_FANOUT_CAP) && !wireStatePoisonedT(ud, GAME_FANOUT_CAP);
+				const compact = caps && caps.has(GAME_FANOUT_CAP) && !wireStatePoisonedT(ud, GAME_FANOUT_CAP) && !gameRoomUsesJson(ud, topic);
 				if (compact && sharedPayload !== null) {
-					const wid = ensureWireIdT(ws, ud, topic);
+					const wid = ensureWireIdT(ws, ud, topic, true);
 					if (wid === -1) {
-						poisonWireStateT(ws, ud, GAME_FANOUT_CAP);
+						markGameRoomJson(ud, topic, seqOnWire);
 						sendOutboundT(ws, env, true, OUTBOUND_APPLICATION, envCache);
 						delivered++;
 						continue;
@@ -1401,7 +1410,7 @@ export async function createTestServer(options = {}) {
 						frame = buildBinaryFrame(GAME_FANOUT_SCHEMA_VERSION, wid, seqOnWire, /** @type {Uint8Array} */ (sharedPayload));
 						sharedFrameById.set(wid, frame);
 					}
-					sendOutboundBinaryT(ws, frame, true, topic);
+					sendOutboundBinaryT(ws, frame, true, topic, gameDeliveryReceipt(ud, topic, seqOnWire, env));
 					delivered++;
 					continue;
 				}
@@ -4214,6 +4223,7 @@ export async function createTestServer(options = {}) {
 				}
 				capCountsT.adjust(ud[WS_CAPS], null);
 				detachWireStatesT(ws, ud);
+				ud[WS_TOPIC_IDS] = undefined;
 				// Emptied once released: the simulator's socket still answers
 				// getUserData after close, so a late tracked leave would otherwise
 				// find the topic here and release its reference a second time.

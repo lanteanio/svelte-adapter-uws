@@ -1,0 +1,235 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { WebSocket } from 'ws';
+import { createDeliveryAuthorization } from '../src/runtime/utils/delivery-authorization.js';
+import { WS_TOPIC_IDS } from '../src/runtime/utils.js';
+import { gameAnnouncementReceipt, gameDeliveryReceipt, gameRoomUsesJson, markGameRoomJson } from '../src/runtime/handler/game-ingress.js';
+import { allocWireId, parseBinaryFrame, retireWireId } from '../src/runtime/wire.js';
+import { decodeValue } from '../src/runtime/wire-value.js';
+import { gameFallbackProbe, installGameFallbackPolicy } from './fixture/src/lib/server/game-fallback-probe.js';
+import { hasUWS, startRealRuntime } from './helpers/real-runtime.js';
+
+async function connect(url) {
+	const ws = new WebSocket(url);
+	const rooms = new Map();
+	const events = [];
+	const records = [];
+	ws.on('message', (raw, binary) => {
+		if (binary) {
+			const { topicId, seq, payload } = parseBinaryFrame(raw);
+			const [event, data] = decodeValue(payload);
+			events.push([rooms.get(topicId), seq, event, data, 'binary']);
+		} else {
+			const frame = JSON.parse(raw);
+			if (frame.type === 'wire-id') rooms.set(frame.id, frame.topic);
+			if (frame.event === 'move') events.push([frame.topic, frame.seq, frame.event, frame.data, 'json']);
+			records.push(frame);
+		}
+	});
+	await new Promise((resolve, reject) => { ws.once('open', resolve); ws.once('error', reject); });
+	return { ws, events, records, send(value) { ws.send(JSON.stringify(value)); } };
+}
+
+async function until(predicate) {
+	const end = Date.now() + 4000;
+	while (!predicate()) {
+		if (Date.now() >= end) throw new Error('Timed out waiting for game room delivery');
+		await new Promise(resolve => setTimeout(resolve, 10));
+	}
+}
+
+const surfaces = [
+	['production', async () => { const s = await startRealRuntime({ env: { GAME_ROOM_FALLBACK_PROBE: '1' } }); return { url: s.wsUrl, stop: () => s.stop() }; }],
+	['createTestServer', async () => {
+		const { createTestServer } = await import('../src/testing.js');
+		const s = await createTestServer({ handler: {
+			init({ platform }) { installGameFallbackPolicy(platform); },
+			message(ws, { msg, platform }) { if (msg.type === 'game-fallback-probe') return gameFallbackProbe(ws, platform, msg); }
+		} });
+		return { url: s.wsUrl, stop: () => s.close() };
+	}]
+];
+for (const [name, boot] of surfaces) {
+	(hasUWS ? describe : describe.skip)('game room fallback on ' + name, () => {
+		let server;
+		beforeAll(async () => { server = await boot(); }, 400000);
+		afterAll(async () => { await server?.stop(); });
+
+		it.each(['refused', 'announce', 'queued', 'held-refusal', 'held-success'])('%s keeps each room and subscriber independent', async mode => {
+			const topic = 'game-room-' + mode;
+			const target = await connect(server.url);
+			const observer = await connect(server.url);
+			try {
+				for (const peer of [target, observer]) {
+					peer.send({ type: 'hello', caps: ['game.fanout:1'] });
+					peer.send({ type: 'subscribe', topic, ref: 1 });
+					peer.send({ type: 'subscribe', topic: topic + '-other', ref: 2 });
+					await until(() => peer.records.filter(f => f.type === 'subscribed').length === 2);
+				}
+				target.send({ type: 'game-fallback-probe', topic, mode });
+				await until(() => target.records.some(f => f.event === 'probe-finished') && observer.events.length === 3);
+				const success = mode === 'queued' || mode === 'held-success';
+				const expected = [[topic, 1, 'move', 1, 'binary'], [topic, 2, 'move', 2, 'binary'], [topic + '-other', 1, 'move', 3, 'binary']];
+				expect(observer.events).toEqual(expected);
+				if (!success) {
+					expected[1][4] = 'json';
+					if (mode === 'announce') expected[0][4] = 'json';
+					else expected.shift();
+				}
+				expect(target.events).toEqual(expected);
+				const report = target.records.find(f => f.event === 'probe-finished').data;
+				expect(report.held).toBe(mode.startsWith('held-'));
+				expect(report.attempts).toBeGreaterThan(0);
+			} finally { target.ws.terminate(); observer.ws.terminate(); }
+		});
+	});
+}
+
+it('re-decides the next held room record as JSON after an earlier native refusal', async () => {
+	const gate = createDeliveryAuthorization();
+	const ud = {};
+	const topic = 'game-room-held-pair';
+	allocWireId(ud, WS_TOPIC_IDS, topic);
+	const decisions = [];
+	let resolve;
+	const held = new Promise(done => { resolve = done; });
+	gate.configure((_ws, frame) => {
+		decisions.push([frame.binary, frame.event, frame.data]);
+		return decisions.length === 1 ? held : true;
+	});
+	const sends = [];
+	const ws = {
+		getBufferedAmount: () => 0,
+		send(payload, binary) {
+			sends.push(binary ? 'refused compact' : JSON.parse(payload));
+			return binary ? 2 : 1;
+		}
+	};
+	for (const seq of [1, 2]) {
+		const envelope = JSON.stringify({ topic, event: 'move', data: seq, seq });
+		const receipt = gameDeliveryReceipt(ud, topic, seq, envelope);
+		expect(gate.send(ws, Uint8Array.of(seq), true, false, topic, null, receipt)).toBe(0);
+	}
+	resolve(true);
+	await new Promise(done => setImmediate(done));
+	gate.drain(ws);
+	expect(sends).toEqual(['refused compact', { topic, event: 'move', data: 2, seq: 2 }]);
+	expect(decisions).toEqual([[true, null, undefined], [false, 'move', 2]]);
+	expect(gate.holding).toBe(0);
+});
+
+it('retains the room flag within its single connection mapping when an announcement is retired', () => {
+	const ud = {};
+	const room = 'arena';
+	const first = allocWireId(ud, WS_TOPIC_IDS, room);
+	retireWireId(ud, WS_TOPIC_IDS, room);
+	markGameRoomJson(ud, room, 1);
+	for (let i = 0; i < 3; i++) {
+		const next = allocWireId(ud, WS_TOPIC_IDS, room);
+		expect(next.isNew).toBe(true);
+		expect(next.id).toBeGreaterThan(first.id);
+		retireWireId(ud, WS_TOPIC_IDS, room);
+		expect(gameRoomUsesJson(ud, room)).toBe(true);
+		expect(ud[WS_TOPIC_IDS].byName.size).toBe(1);
+	}
+	expect(gameRoomUsesJson(ud, 'arena-other')).toBe(false);
+	expect(gameRoomUsesJson({}, room)).toBe(false);
+});
+
+it('charges a held fallback envelope and preserves compact records preceding a refused offer', async () => {
+	const gate = createDeliveryAuthorization();
+	const topic = 'game-room-bounded-hold';
+	const ud = {};
+	allocWireId(ud, WS_TOPIC_IDS, topic);
+	let release;
+	const held = new Promise(done => { release = done; });
+	gate.configure(() => held, { maxPendingBytes: 1024 });
+	const transmitted = [];
+	const ws = {
+		getBufferedAmount: () => 0,
+		send(payload, binary) { transmitted.push([payload, binary]); return 1; }
+	};
+	const compact = Uint8Array.of(1);
+	const envelope = JSON.stringify({ topic, event: 'status', data: 'ordinary'.repeat(100), seq: 1 });
+	expect(gate.send(ws, compact, true, false, topic, null, gameDeliveryReceipt(ud, topic, 1, envelope))).toBe(0);
+	// The compact bytes fit. The retained JSON and its future parse consume
+	// the budget, so a second offer is refused while the earlier one drains.
+	expect(gate.send(ws, Uint8Array.of(2), true, false, topic)).toBe(2);
+	markGameRoomJson(ud, topic, 2);
+	release(true);
+	await new Promise(done => setImmediate(done));
+	expect(transmitted).toEqual([[compact, true]]);
+	expect(gameRoomUsesJson(ud, topic, 3)).toBe(true);
+	expect(gate.holding).toBe(0);
+});
+
+it('retires a held wire-id and authorizes every queued game as JSON after the announce is refused', async () => {
+	const gate = createDeliveryAuthorization();
+	const topic = 'game-room-held-announce';
+	const ud = {};
+	const { id } = allocWireId(ud, WS_TOPIC_IDS, topic);
+	const decisions = [];
+	let release;
+	const held = new Promise(done => { release = done; });
+	gate.configure((_ws, frame) => {
+		decisions.push([frame.binary, frame.event]);
+		return frame.event === 'wait' ? held : true;
+	});
+	const sent = [];
+	const ws = {
+		getBufferedAmount: () => 0,
+		send(payload, binary) {
+			expect(binary).toBe(false);
+			const frame = JSON.parse(payload);
+			sent.push(frame);
+			return frame.type === 'wire-id' ? 2 : 1;
+		}
+	};
+	const trigger = JSON.stringify({ topic, event: 'wait', data: null });
+	expect(gate.send(ws, trigger)).toBe(0);
+	const announce = { type: 'wire-id', topic, id };
+	expect(gate.control(ws, JSON.stringify(announce), false, gameAnnouncementReceipt(ud, topic, id))).toBe(0);
+	const expected = [1, 2].map(seq => ({ topic, event: 'move', data: seq, seq }));
+	for (const frame of expected) {
+		expect(gate.send(ws, Uint8Array.of(frame.seq), true, false, topic, null,
+			gameDeliveryReceipt(ud, topic, frame.seq, JSON.stringify(frame)))).toBe(0);
+	}
+	release(true);
+	await new Promise(done => setImmediate(done));
+	gate.drain(ws);
+	expect(sent).toEqual([JSON.parse(trigger), announce, ...expected]);
+	expect(decisions).toEqual([[false, 'wait'], [false, 'move'], [false, 'move']]);
+	expect(allocWireId(ud, WS_TOPIC_IDS, topic)).toEqual({ id: id + 1, isNew: true });
+	expect(gameRoomUsesJson(ud, topic)).toBe(true);
+});
+
+(hasUWS ? describe : describe.skip)('timed test-server game delivery', () => {
+	it.each(['announce', 'data'])('rechecks the room after an earlier delayed %s is refused', async refusal => {
+		const { createTestServer } = await import('../src/testing.js');
+		let native;
+		const s = await createTestServer({ handler: { open(ws) { native = ws; } } });
+		const peer = await connect(s.wsUrl);
+		try {
+			const topic = 'timed-' + refusal;
+			peer.send({ type: 'hello', caps: ['game.fanout:1'] });
+			peer.send({ type: 'subscribe', topic, ref: 1 });
+			await until(() => peer.records.some(frame => frame.type === 'subscribed'));
+			const original = native.send;
+			let refused = false;
+			native.send = function (payload, binary, compress) {
+				if (!refused && (refusal === 'announce' ? !binary && String(payload).startsWith('{"type":"wire-id"') : binary)) {
+					refused = true;
+					return 2;
+				}
+				return original.call(this, payload, binary, compress);
+			};
+			s.platform.__chaos({ scenario: 'slow-drain', delayMs: 20 });
+			s.platform.publishGame(null, topic, 'move', 1);
+			s.platform.publishGame(null, topic, 'move', 2);
+			await until(() => peer.events.some(entry => entry[3] === 2));
+			expect(refused).toBe(true);
+			const expected = [[topic, 2, 'move', 2, 'json']];
+			if (refusal === 'announce') expected.unshift([topic, 1, 'move', 1, 'json']);
+			expect(peer.events).toEqual(expected);
+		} finally { peer.ws.terminate(); await s.close(); }
+	});
+});

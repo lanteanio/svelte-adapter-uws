@@ -639,6 +639,11 @@ const COPY_AUTHORITY_SYNTAX = Object.freeze({
 // imports.
 // Comments, locations, and inert unreferenced function bodies remain free to
 // change; executable module edits require a deliberate copy-budget review.
+// Verified game-room fallback: the wire table retains a failed room's binding;
+// the game send and authorization queue inspect native status and can select
+// the existing JSON envelope when a lower queued sequence drops. The queue
+// charges its UTF-8 bytes with Buffer.byteLength. No frame buffer is copied.
+// Wire, ingress, platform and wire-fanout include the allocator transitively.
 const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// Game admission now returns the exact core route's result to its caller.
 	// The ingress frame and payload still reach the decoder by view. The
@@ -2499,7 +2504,7 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// Game delivery prepares the room envelope and negotiated payload before sequencing.
 	// Policy-deferred publications retain serialized bytes separately from codec input and egress admission.
 	// The platform closure includes bounded reporting for socket and pressure errors.
-	platform: '17b84cf8a706c61d66365cc432b44abb7343ddfc5b50b2782af08394e774db20',
+	platform: 'ba14e909a5f609d82fbec5f9abda178133fc0d64b6056e1def857ac5646e9807',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,
@@ -3010,7 +3015,7 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// and never reuses the id. One cold Map delete; no byte is read, allocated
 	// or copied, and the frame builder and parser are unchanged.
 	// ByteReader exposes its remaining bytes; reader and writer track compact node counts.
-	wire: 'ebb87778182b689566bd57de5ceb9abdc8fea9a5caa9877af172318b3f0b999b',
+	wire: 'c7fdcc92e0d834ab7a8b2881e508070a93713c78e918acef91ca4370ad685f00',
 	// The recipient delivery boundary. It retains every frame a fan-out path
 	// hands it while a policy decides, so its whole module is sealed here and
 	// assertDeliveryGateCopyAuthority holds it to reference retention: no copy
@@ -6058,7 +6063,7 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 		// A parameter default binds neither a holder nor a socket to anything else.
 		for (const [from, to, message] of [
 			['topic = null, cache = null, receipt = null) {', 'topic = null, cache = globalThis, receipt = null) {', 'outside a declared holder'],
-			['control(ws, payload, compress = false) {', 'control(ws = { send: onDrop }, payload, compress = false) {',
+			['control(ws, payload, compress = false, receipt = null) {', 'control(ws = { send: onDrop }, payload, compress = false, receipt = null) {',
 				'ws parameter outside its checked functions']
 		]) {
 			const defaulted = GATE_SOURCE.replace(from, to);
@@ -6067,10 +6072,10 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 		}
 		// A frame is stored on no object the module was handed but the parse
 		// cache, the parse only in that cache, and a frame is parsed once.
-		const receiptLine = 'if (receipt !== null) { receipt.held = false; receipt.status = status; }';
+		const receiptLine = 'receipt.status = status;';
 		for (const [from, to, message] of [
-			[receiptLine, receiptLine.replace(' }', ' receipt.frame = payload; }'), 'stores a frame on an object it was handed'],
-			[receiptLine, receiptLine.replace(' }', ' const record = receipt; record.frame = payload; }'),
+			[receiptLine, receiptLine + ' receipt.frame = payload;', 'stores a frame on an object it was handed'],
+			[receiptLine, receiptLine + ' const record = receipt; record.frame = payload;',
 				'stores a frame on an object it was handed'],
 			['\t\tlet messages;\n', '\t\tlet messages;\n\t\tmessages = messagesOf(payload, binary, topic, cache); const box = {}; box.m = messages;\n',
 				'stores parsed frame data outside the parse cache'],

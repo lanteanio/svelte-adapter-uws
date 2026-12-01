@@ -1,3 +1,4 @@
+import { gameFallbackProbe, installGameFallbackPolicy } from './lib/server/game-fallback-probe.js';
 import { checkGameSerialization } from './lib/server/game-serialization-check.js';
 import { isMainThread, parentPort, threadId, workerData as threadWorkerData } from 'node:worker_threads';
 import { createCursor } from 'svelte-adapter-uws/plugins/cursor';
@@ -14,6 +15,7 @@ const cursors = createCursor({
 // marker so the acceptor-init integration test can prove that a clustered acceptor
 // worker runs its init BEFORE the primary starts serving (a no-op otherwise).
 export async function init({ platform }) {
+	if (process.env.GAME_ROOM_FALLBACK_PROBE === '1') installGameFallbackPolicy(platform);
 	// Test-only: hold the boot window open. `start()` binds the listen socket and
 	// logs "Listening on" BEFORE it awaits this hook, so a held init is the one
 	// place a test can deliver a real signal to a server that is already reachable
@@ -152,6 +154,7 @@ export function message(ws, ctx) {
 	if (cursors.hooks.message(ws, ctx)) return;
 	const { data, platform } = ctx;
 	const msg = JSON.parse(Buffer.from(data).toString());
+	if (msg?.type === 'game-fallback-probe') return gameFallbackProbe(ws, platform, msg);
 	if (msg?.type === 'game-serialization-check') {
 		checkGameSerialization(ws, platform, msg.topic);
 		return;

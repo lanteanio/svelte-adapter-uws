@@ -21,9 +21,10 @@
  * @module svelte-adapter-uws/src/runtime/handler/game-ingress
  */
 
+import { retireWireId } from '../wire.js';
 import { registerCoreGameIngress } from './ingress.js';
 import { CompactValueLimitError, decodeValue, encodeValue } from '../wire-value.js';
-import { WS_PUBLISH_GRANT, WS_SUBSCRIPTIONS, WS_CAPS } from '../utils.js';
+import { WS_PUBLISH_GRANT, WS_SUBSCRIPTIONS, WS_CAPS, WS_TOPIC_IDS } from '../utils.js';
 import { isValidWireTopic } from '../utils/topic.js';
 import { envelopeData } from '../utils/epoch.js';
 import { workerData } from 'node:worker_threads';
@@ -145,6 +146,42 @@ export function routeGameFrame(ws, _target, value, platform, _seq, sendControl, 
 	return relayClientGame(ws, platform, gameLaneClusterSafe(clusterData), grantTopic, value, sendControl);
 }
 
+export function gameRoomUsesJson(ud, topic, seq = Infinity) {
+	const slot = ud[WS_TOPIC_IDS];
+	if (!slot?.hasGameDrop) return false;
+	const entry = slot.byName.get(topic);
+	return entry?.gameJson === true && seq > entry.firstDrop;
+}
+
+// The wire-id table already lives for this connection. The failed room
+// occupies its original entry even if a failed announce retired the id.
+export function markGameRoomJson(ud, topic, seq) {
+	const slot = ud[WS_TOPIC_IDS];
+	slot.hasGameDrop = true;
+	const entries = slot.byName;
+	const prior = entries.get(topic);
+	// A later offer may be refused while an earlier one is still held.
+	if (prior?.gameJson) prior.firstDrop = Math.min(prior.firstDrop, seq);
+	else entries.set(topic, { id: prior ?? null, gameJson: true, firstDrop: seq });
+}
+
+// No compact frame may use a binding whose announcement failed, including
+// the very first room sequence already queued behind that announcement.
+export function gameAnnouncementReceipt(ud, topic, id) {
+	return { onDrop() {
+		retireWireId(ud, WS_TOPIC_IDS, topic, id);
+		markGameRoomJson(ud, topic, 0);
+	} };
+}
+
+export function gameDeliveryReceipt(ud, topic, seq, envelope) {
+	return {
+		gameEnvelope: envelope,
+		useGameEnvelope: () => gameRoomUsesJson(ud, topic, seq),
+		onDrop: () => markGameRoomJson(ud, topic, seq)
+	};
+}
+
 // A worker-wide capability count rejects the common case without a roster
 // walk. A compact client in a different room must not run this encoder.
 export function hasGameFanoutRecipient(sockets, sender, topic, poisoned) {
@@ -152,7 +189,7 @@ export function hasGameFanoutRecipient(sockets, sender, topic, poisoned) {
 		if (ws === sender) continue;
 		let ud;
 		try { ud = ws.getUserData(); } catch { continue; }
-		if (ud[WS_SUBSCRIPTIONS]?.has(topic) && ud[WS_CAPS]?.has(GAME_FANOUT_CAP) && !poisoned(ud, GAME_FANOUT_CAP)) return true;
+		if (ud[WS_SUBSCRIPTIONS]?.has(topic) && ud[WS_CAPS]?.has(GAME_FANOUT_CAP) && !poisoned(ud, GAME_FANOUT_CAP) && !gameRoomUsesJson(ud, topic)) return true;
 	}
 	return false;
 }

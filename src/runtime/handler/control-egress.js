@@ -87,13 +87,13 @@ export const CONTROL_GONE = 2;
  * @param {string} payload
  * @returns {0 | 1 | 2} CONTROL_DELIVERED, CONTROL_REFUSED or CONTROL_GONE
  */
-export function sendControl(ws, payload) {
+export function sendControl(ws, payload, receipt = null) {
 	if (!chargeControlEgress(ws, controlFrameBytes(payload))) {
 		refuseControlFlood(ws);
 		return CONTROL_GONE;
 	}
 	let result;
-	try { result = deliveryAuthorization.control(ws, payload); }
+	try { result = deliveryAuthorization.control(ws, payload, false, receipt); }
 	catch {
 		counters.closedWsAborts++;
 		return CONTROL_GONE;

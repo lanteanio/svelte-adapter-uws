@@ -4,6 +4,7 @@
 	"src/client-topics.js": ["accumulated.set","eStore.set","eventStores.set","eventsStore.set","lastSeenEpochs.set","lastSeenSeqs.set","link.denials.set","pendingRecoveries.set","pendingRetryRefs.set","rateLimitedTopics.set","tStore.set","topicRefCounts.set","topicStores.set","wireDecoderStates.set"],
 	"src/client.js": ["output.set","timestamps.set","wireCodecs.set"],
 	"src/dev-dashboard.js": ["registry.set"],
+	"src/runtime/handler/game-ingress.js": ["entries.set"],
 	"src/sim.js": ["actual.set","byWorker.set","minted.set","originators.set","workers.set"],
 	"src/trace-context.js": ["carrier.set"],
 	"src/vite-handler-watch.js": ["native.set","parents.set","records.set","revisions.set"],

@@ -363,7 +363,10 @@ export function createDeliveryAuthorization(surface = {}) {
 		// a control or binary frame once. Every held frame adds its entry.
 		const parsed = !binary && kind === APPLICATION;
 		const size = binary ? payload.byteLength : Buffer.byteLength(payload);
-		const bytes = (parsed ? 2 : 1) * size + ENTRY_OVERHEAD_BYTES;
+		// If a preceding held game frame is dropped, this one may need its
+		// JSON representation and parse. Charge both before retaining them.
+		const fallbackBytes = receipt?.gameEnvelope === undefined ? 0 : 2 * Buffer.byteLength(receipt.gameEnvelope);
+		const bytes = (parsed ? 2 : 1) * size + ENTRY_OVERHEAD_BYTES + fallbackBytes;
 		const kept = parsed ? cache ?? { payload: undefined, messages: null } : null;
 		return { kind, payload, binary, compress, topic, size, bytes, verdict: undefined, cache: kept, receipt };
 	}
@@ -380,7 +383,11 @@ export function createDeliveryAuthorization(surface = {}) {
 	// frame refused or dropped while held is never handed over.
 	function transmit(ws, payload, binary, compress, receipt) {
 		const status = ws.send(payload, binary, compress);
-		if (receipt !== null) { receipt.held = false; receipt.status = status; }
+		if (receipt !== null) {
+			receipt.held = false;
+			receipt.status = status;
+			if (status === 2) receipt.onDrop?.();
+		}
 		return status;
 	}
 
@@ -438,6 +445,18 @@ export function createDeliveryAuthorization(surface = {}) {
 				// the frame is decided again once the buffer drains.
 				entry.verdict = undefined;
 				return false;
+			}
+			if (entry.binary && entry.receipt?.useGameEnvelope?.()) {
+				// A lower room sequence was dropped after this frame was queued.
+				// Earlier frames retain their compact form. Decide the actual
+				// replacement bytes before they reach the native socket.
+				entry.payload = entry.receipt.gameEnvelope;
+				entry.binary = false;
+				entry.cache = { payload: undefined, messages: null };
+				entry.verdict = undefined;
+				const size = Buffer.byteLength(entry.payload);
+				backlog.held += size - entry.size;
+				entry.size = size;
 			}
 			if (entry.kind === APPLICATION) {
 				let verdict = entry.verdict;
@@ -734,15 +753,17 @@ export function createDeliveryAuthorization(surface = {}) {
 		 * Send one protocol control frame or payload-free adapter marker. It is
 		 * never checked, only ordered behind held frames.
 		 */
-		control(ws, payload, compress = false) {
+		control(ws, payload, compress = false, receipt = null) {
 			if (authorize === null) return ws.send(payload, false, compress);
 			if (released.has(ws)) return ws.send(payload, false, compress);
 			if (inPolicy > 0) {
-				defer(() => admit(ws, CONTROL, payload, false, compress, null, null, null));
+				defer(() => {
+					if (admit(ws, CONTROL, payload, false, compress, null, null, receipt) === 2) receipt?.onDrop?.();
+				});
 				return 0;
 			}
 			enter();
-			try { return admit(ws, CONTROL, payload, false, compress, null, null, null); }
+			try { return admit(ws, CONTROL, payload, false, compress, null, null, receipt); }
 			finally { leave(); }
 		},
 

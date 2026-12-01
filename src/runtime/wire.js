@@ -302,9 +302,13 @@ export function allocWireId(ud, slotKey, topic) {
 		ud[slotKey] = slot;
 	}
 	const existing = slot.byName.get(topic);
-	if (existing !== undefined) return { id: existing, isNew: false };
+	// A room that lost a compact game frame keeps its JSON fallback on the
+	// same topic entry. Its numeric binding is still available to other codecs.
+	if (typeof existing === 'number') return { id: existing, isNew: false };
+	if (existing?.id != null) return { id: existing.id, isNew: false };
 	const id = slot.next++;
-	slot.byName.set(topic, id);
+	if (existing) existing.id = id;
+	else slot.byName.set(topic, id);
 	return { id, isNew: true };
 }
 
@@ -316,8 +320,13 @@ export function allocWireId(ud, slotKey, topic) {
  * @param {symbol} slotKey
  * @param {string} topic
  */
-export function retireWireId(ud, slotKey, topic) {
-	ud[slotKey]?.byName.delete(topic);
+export function retireWireId(ud, slotKey, topic, expectedId = undefined) {
+	const topics = ud[slotKey]?.byName;
+	const entry = topics?.get(topic);
+	// A refused older announcement cannot retire a replacement binding.
+	if (expectedId !== undefined && (entry?.id ?? entry) !== expectedId) return;
+	if (entry?.gameJson) entry.id = null;
+	else topics?.delete(topic);
 }
 
 /**
