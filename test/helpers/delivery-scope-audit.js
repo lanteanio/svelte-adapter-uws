@@ -282,8 +282,11 @@ export function auditDeliveryScopes(modules) {
 			if (reaches) { reaching.add(fn); changed = true; }
 		}
 	}
+	const callsOnce = (call) => call.callee.type === 'MemberExpression' && !call.callee.computed &&
+		ONCE_METHODS.has(call.callee.property.name);
 	const reachingCall = (file, node) => node.type === 'CallExpression' &&
-		(isGateCall(node, DECIDING_GATE_METHODS) || targets(file, node).some((t) => reaching.has(t.fn)));
+		(isGateCall(node, DECIDING_GATE_METHODS) || targets(file, node).some((t) => reaching.has(t.fn)) ||
+			(callsOnce(node) && node.arguments.some((arg) => handedOver(file, arg, []).length > 0)));
 
 	// Scopes: `const x = deliveryAuthorization.begin();` directly followed by a
 	// try whose finally calls deliveryAuthorization.finish(x).
@@ -361,9 +364,7 @@ export function auditDeliveryScopes(modules) {
 		return callee.type === 'Identifier' && TIMER_CALLEES.has(callee.name) && !tables.get(file).bare.has(callee.name);
 	}
 	function exemptCallee(file, call, argument) {
-		const callee = call.callee;
-		return laterCallback(file, call, argument) ||
-			(callee.type === 'MemberExpression' && !callee.computed && ONCE_METHODS.has(callee.property.name));
+		return laterCallback(file, call, argument) || callsOnce(call);
 	}
 	// The reaching functions an argument hands over, inline or by name.
 	const handedOver = (file, argument, ancestors) => (isFunction(argument) || argument.type === 'Identifier' ||

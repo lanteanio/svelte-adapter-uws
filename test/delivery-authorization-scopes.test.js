@@ -157,6 +157,19 @@ describe('delivery authorization fan-out scopes', () => {
 		expect(one(factory('setTimer(sendOne, 0);'))).toEqual([]);
 	});
 
+	it('counts synchronous cork callbacks in the operation that invokes them', () => {
+		const file = 'src/fixture.js';
+		const auditCorks = (body) => one(`export function sendUpdates(ws, rows) {
+			function emit() { deliveryAuthorization.send(ws, 'f'); }
+			${body}
+		}`);
+		expect(auditCorks('ws.cork(emit);')).toEqual([]);
+		expect(auditCorks('ws.cork(emit); ws.cork(emit);')).toEqual([file + ':sendUpdates:sequence']);
+		expect(auditCorks('ws.cork(() => emit()); ws.cork(emit);')).toEqual([file + ':sendUpdates:sequence']);
+		expect(auditCorks('for (const row of rows) ws.cork(emit);')).toEqual([file + ':sendUpdates:loop']);
+		expect(auditCorks('for (const row of rows) setTimer(emit, 0);')).toEqual([]);
+	});
+
 	it('refuses the gate under another name and its methods read without a call', () => {
 		const file = 'src/fixture.js';
 		expect(one(`export function aliased(s) { const gate = deliveryAuthorization; for (const ws of s) gate.send(ws, 'f'); }`))
