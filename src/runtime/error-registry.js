@@ -46,6 +46,7 @@ export const ADAPTER_ERROR_IDS = Object.freeze({
 	PRESSURE_RATE_LISTENER: 'ADAPTER-ERR-PRESSURE-RATE-LISTENER',
 	PRESSURE_RUNAWAY_PUBLISHER: 'ADAPTER-ERR-PRESSURE-RUNAWAY-PUBLISHER',
 	PRESSURE_TOPIC_REGISTRY: 'ADAPTER-ERR-PRESSURE-TOPIC-REGISTRY',
+	PRESSURE_SAMPLE: 'ADAPTER-ERR-PRESSURE-SAMPLE',
 	EGRESS_REFUSED: 'ADAPTER-ERR-EGRESS-REFUSED',
 	EGRESS_TENANT_RESOLVER: 'ADAPTER-ERR-EGRESS-TENANT-RESOLVER',
 	EGRESS_EVICTED: 'ADAPTER-ERR-EGRESS-EVICTED',
@@ -534,6 +535,23 @@ export const ADAPTER_ERROR_REGISTRY = Object.freeze([
 		sources: Object.freeze(['src/runtime/handler/pressure-metrics.js']),
 		anchor: 'adapter-err-pressure-topic-registry',
 		help: 'docs/errors.md#adapter-err-pressure-topic-registry'
+	}),
+	Object.freeze({
+		id: ADAPTER_ERROR_IDS.PRESSURE_SAMPLE,
+		code: null,
+		event: 'pressure.sample-failed',
+		component: 'runtime.pressure',
+		severity: 'warn',
+		emission: 'direct',
+		problemPrefix: 'The pressure sampler encountered a sampling error; the worker continues with fallback or prior readings.',
+		messagePrefix: direct('runtime.pressure', 'pressure.sample-failed', 'warn', 'The pressure sampler encountered a sampling error; the worker continues with fallback or prior readings.'),
+		cause: 'Reading process memory or folding a 1 Hz pressure sample threw. On Linux, process.memoryUsage() opens /proc/self/statm through libuv uv_resident_set_memory and throws EMFILE when the process exhausts its file-descriptor limit.',
+		consequence: 'The worker stays alive instead of exiting on the 1 Hz timer. When process.memoryUsage() fails, the sampler uses in-process V8 heap statistics for heap usage and keeps the greater of the last known resident memory and the committed V8 heap plus external memory floor so memoryMB does not drop to zero and still tracks external-memory growth. Warnings are rate-limited to once per minute per phase.',
+		automaticRecovery: 'Yes. Once file descriptors or the failing source recover, the next 1 Hz sample resumes live process.memoryUsage() readings automatically.',
+		nextAction: 'Read the attached phase and error attributes. An EMFILE code on phase memory indicates file-descriptor exhaustion: inspect open connections and raise RLIMIT_NOFILE (ulimit -n, LimitNOFILE, or container nofile limits) or bound concurrent connections.',
+		sources: Object.freeze(['src/runtime/handler/pressure-metrics.js']),
+		anchor: 'adapter-err-pressure-sample',
+		help: 'docs/errors.md#adapter-err-pressure-sample'
 	}),
 	Object.freeze({
 		id: ADAPTER_ERROR_IDS.EGRESS_REFUSED,

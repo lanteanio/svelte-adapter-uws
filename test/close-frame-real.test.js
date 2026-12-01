@@ -113,7 +113,11 @@ async function closeWith(url, probe) {
 }
 
 describe.skipIf(!hasUWS)('native peer close codes at the supported floor', () => {
-	it.each([[1008, 1008], [1013, 1006], [4410, 4410]])('delivers peer code %i to the close hook as %i', async (requested, delivered) => {
+	// uWebSockets parseClosePayload (WebSocketProtocol.h) treats received peer
+	// close codes below 1000, above 4999, in 1004-1006, and anywhere in 1012-3999
+	// as invalid close payloads and delivers 1006 to the close hook, while 1008
+	// and 4000-4999 arrive verbatim.
+	it.each([[1008, 1008], [1012, 1006], [1013, 1006], [3000, 1006], [4410, 4410]])('delivers peer code %i to the close hook as %i', async (requested, delivered) => {
 		const { createTestServer } = await import('../src/testing.js');
 		let recordClose;
 		const observed = new Promise((resolve) => { recordClose = resolve; });

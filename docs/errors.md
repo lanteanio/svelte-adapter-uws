@@ -2,8 +2,8 @@
 
 Search this page with the exact stable ID, code, event, or beginning of the message you saw.
 Every failure emitted as a diagnostic event is indexed below with its cause, what it means
-for traffic, whether anything recovers on its own, and what to do next: 59 entries
-against the 65 distinct diagnostic events emitted from the scanned sources, plus
+for traffic, whether anything recovers on its own, and what to do next: 60 entries
+against the 66 distinct diagnostic events emitted from the scanned sources, plus
 30 entries indexing consequential plain console lines that never enter the diagnostic
 pipeline - each such line is printed through the registry and carries its stable ID tag, so
 the emitted text cannot drift from the prefix indexed here. The remaining emitted events are
@@ -49,6 +49,7 @@ generate and ship their own runtime-owned references on the same release channel
 | [ADAPTER-ERR-PRESSURE-RATE-LISTENER](#adapter-err-pressure-rate-listener) | `pressure.publish-rate-listener-failed` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.pressure event=pressure.publish-rate-listener-failed severity=error] A publish-rate listener failed.` |
 | [ADAPTER-ERR-PRESSURE-RUNAWAY-PUBLISHER](#adapter-err-pressure-runaway-publisher) | `pressure.runaway-publisher` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.pressure event=pressure.runaway-publisher severity=warn] A publisher crossed a configured per-topic pressure threshold.` |
 | [ADAPTER-ERR-PRESSURE-TOPIC-REGISTRY](#adapter-err-pressure-topic-registry) | `pressure.topic-registry-high` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.pressure event=pressure.topic-registry-high severity=warn] The topic registry crossed its cardinality warning threshold.` |
+| [ADAPTER-ERR-PRESSURE-SAMPLE](#adapter-err-pressure-sample) | `pressure.sample-failed` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.pressure event=pressure.sample-failed severity=warn] The pressure sampler encountered a sampling error; the worker continues with fallback or prior readings.` |
 | [ADAPTER-ERR-EGRESS-REFUSED](#adapter-err-egress-refused) | `egress.publish-refused` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.egress event=egress.publish-refused severity=warn] A publish crossed a configured egress ceiling and was refused.` |
 | [ADAPTER-ERR-EGRESS-EVICTED](#adapter-err-egress-evicted) | `egress.window-evicted` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.egress event=egress.window-evicted severity=warn] The egress ledger dropped a usage window that was still counting, so that key is unmetered for the rest of it.` |
 | [ADAPTER-ERR-EGRESS-TENANT-RESOLVER](#adapter-err-egress-tenant-resolver) | `egress.tenant-resolver-invalid` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.egress event=egress.tenant-resolver-invalid severity=error] The egress tenant resolver returned an unusable id; publishes are charged unattributed.` |
@@ -118,8 +119,8 @@ generate and ship their own runtime-owned references on the same release channel
 ## Emitted diagnostic event coverage
 
 This inventory is derived at generation time by scanning `src/runtime/`, `src/observability.js`,
-and `src/vite.js` for emitted diagnostic events; the runtime emits 65 distinct events.
-The 59 indexed above carry stable IDs and full operator guidance; the remaining 6
+and `src/vite.js` for emitted diagnostic events; the runtime emits 66 distinct events.
+The 60 indexed above carry stable IDs and full operator guidance; the remaining 6
 are informational. That split is enforced by severity rather than by a list: an emitted event
 is exempt from the indexed reference only while every severity it is emitted at is
 informational, so promoting one to a warning or an error fails generation until it is indexed.
@@ -150,6 +151,7 @@ Indexed events:
 - `pressure.publish-rate-listener-failed` - [ADAPTER-ERR-PRESSURE-RATE-LISTENER](#adapter-err-pressure-rate-listener)
 - `pressure.runaway-publisher` - [ADAPTER-ERR-PRESSURE-RUNAWAY-PUBLISHER](#adapter-err-pressure-runaway-publisher)
 - `pressure.topic-registry-high` - [ADAPTER-ERR-PRESSURE-TOPIC-REGISTRY](#adapter-err-pressure-topic-registry)
+- `pressure.sample-failed` - [ADAPTER-ERR-PRESSURE-SAMPLE](#adapter-err-pressure-sample)
 - `egress.publish-refused` - [ADAPTER-ERR-EGRESS-REFUSED](#adapter-err-egress-refused)
 - `egress.window-evicted` - [ADAPTER-ERR-EGRESS-EVICTED](#adapter-err-egress-evicted)
 - `egress.tenant-resolver-invalid` - [ADAPTER-ERR-EGRESS-TENANT-RESOLVER](#adapter-err-egress-tenant-resolver)
@@ -529,6 +531,18 @@ searchable log prefix is:
 - **Automatic recovery:** None. Cardinality is not reduced in response to the threshold.
 - **Next action:** Check whether topic names embed unbounded identifiers - the `topPublishers` attribute names the busiest topics at the crossing and `topicCount` carries the count that tripped it. The line fires ONCE per process: it is latched after the first crossing and never repeats, and the runtime publishes no continuous topic-cardinality metric, so neither this line nor the metrics will tell you whether cardinality later fell or kept climbing. The naming scheme is what settles that. Unbounded cardinality is a slow leak rather than a spike, so act at the warning rather than at exhaustion.
 - **Runtime help:** `docs/errors.md#adapter-err-pressure-topic-registry`
+- **Runtime sources:** [src/runtime/handler/pressure-metrics.js](../src/runtime/handler/pressure-metrics.js)
+
+<a id="adapter-err-pressure-sample"></a>
+## `ADAPTER-ERR-PRESSURE-SAMPLE`
+
+- **Code/event:** `pressure.sample-failed`
+- **Message prefix:** `[lantean/diagnostic source=svelte-adapter-uws component=runtime.pressure event=pressure.sample-failed severity=warn] The pressure sampler encountered a sampling error; the worker continues with fallback or prior readings.`
+- **Cause:** Reading process memory or folding a 1 Hz pressure sample threw. On Linux, process.memoryUsage() opens /proc/self/statm through libuv uv_resident_set_memory and throws EMFILE when the process exhausts its file-descriptor limit.
+- **Consequence:** The worker stays alive instead of exiting on the 1 Hz timer. When process.memoryUsage() fails, the sampler uses in-process V8 heap statistics for heap usage and keeps the greater of the last known resident memory and the committed V8 heap plus external memory floor so memoryMB does not drop to zero and still tracks external-memory growth. Warnings are rate-limited to once per minute per phase.
+- **Automatic recovery:** Yes. Once file descriptors or the failing source recover, the next 1 Hz sample resumes live process.memoryUsage() readings automatically.
+- **Next action:** Read the attached phase and error attributes. An EMFILE code on phase memory indicates file-descriptor exhaustion: inspect open connections and raise RLIMIT_NOFILE (ulimit -n, LimitNOFILE, or container nofile limits) or bound concurrent connections.
+- **Runtime help:** `docs/errors.md#adapter-err-pressure-sample`
 - **Runtime sources:** [src/runtime/handler/pressure-metrics.js](../src/runtime/handler/pressure-metrics.js)
 
 <a id="adapter-err-egress-refused"></a>

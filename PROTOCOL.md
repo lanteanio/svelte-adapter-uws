@@ -528,10 +528,22 @@ close frame, reads as a navigation or a drop and is held. A revoked user's
 entry ends with the `4403` that revokes it, since the client does not
 reconnect to reclaim it.
 
-On the native reference server with uWebSockets.js 20.69.0, a peer that
-sends `1013` reaches the close hook as `1006`. Presence therefore applies
-its abnormal-close grace window. A server-initiated `1013` retains its code.
-Peer-sent `1008` and `4410` reach the hook unchanged.
+On native surfaces, uWebSockets' `parseClosePayload` (`WebSocketProtocol.h`)
+accepts only the core RFC 6455 close codes (normal closure through unsupported
+data, and invalid frame payload data through internal error) and private-use
+application codes; any other received peer close code - including service
+restart, try again later, bad gateway, library- and framework-registered
+codes, and reserved or out-of-range codes - is treated as an invalid close
+payload and delivered to the close hook as abnormal closure. Vite dev's `ws`
+server also reports reserved and out-of-range peer codes as abnormal closure,
+but delivers peer-sent service restart, try again later, bad gateway, and
+library- or framework-registered codes verbatim. Because presence grace
+already holds on service restart and bad gateway, grace behaviour diverges
+between native surfaces and Vite dev only for peer-sent try again later and
+library- or framework-registered codes (held on native via abnormal closure,
+ended immediately in dev). A server-initiated try again later retains its
+code, and peer-sent `1008` and `4410` reach the close hook unchanged on every
+surface.
 
 These close codes are registered in appendix C.7, which section 10 makes
 additive.

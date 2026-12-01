@@ -1299,7 +1299,10 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// guardSocketSubscribe wraps own-method sockets once via WeakSet, and
 	// trackedSubscribe rejects settled registries. String validation and
 	// method capture only; no frame byte is read or copied.
-	ingress: 'e45d0f0a511635f7239e037679cfde36b584d318df84e5cad8fe741a076e7643',
+	// Re-pinned for error-registry.js: adds ADAPTER-ERR-PRESSURE-SAMPLE
+	// (handler/pressure-metrics.js is outside this graph). Registry entry
+	// structure only; no frame byte is read, allocated, or copied.
+	ingress: '0e333c6e4f75234ade4484e67c4dc5b607ec62ce39926f6e4bec42160d2a6489',
 	// Re-pinned for the publishWireBatch stamping-loop change: the
 	// drift is three scalar locals (a running highest seq and message/byte
 	// accumulators) plus the move of `maxSeenSeq.set`, `stats.m/b` and
@@ -2532,7 +2535,11 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// guardSocketSubscribe wraps own-method sockets once via WeakSet, and
 	// trackedSubscribe rejects settled registries. String validation and
 	// method capture only; no frame byte is read or copied.
-	platform: 'bc911a9b7f0d34ffd3fb67091a9fc23606b8b982c0b86cfbe06fbdee207f718a',
+	// Re-pinned for error-registry.js and handler/pressure-metrics.js: adds
+	// ADAPTER-ERR-PRESSURE-SAMPLE and guards process.memoryUsage() / tick
+	// failures with v8.getHeapStatistics() scalar fallback and rate-limited
+	// diagnostics. No frame byte is read, allocated, or copied.
+	platform: 'efc5cc1c89bebdf9620bcd9c4d8c1858713ff6c7ee8a569dc3d2d07bc34c7b5d',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,
@@ -3039,7 +3046,10 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// guardSocketSubscribe wraps own-method sockets once via WeakSet, and
 	// trackedSubscribe rejects settled registries. String validation and
 	// method capture only; no frame byte is read or copied.
-	'wire-fanout': '05f5eea7aa4d56d87b3898243eface9f708492ff85e266e988864d2bc6dc138c',
+	// Re-pinned for error-registry.js: adds ADAPTER-ERR-PRESSURE-SAMPLE
+	// (handler/pressure-metrics.js is outside this graph). Registry entry
+	// structure only; no frame byte is read, allocated, or copied.
+	'wire-fanout': '2d3df8e83e064852a60fa439c555a05121f0c408ce904fbdc3b94b008c145bf4',
 	// Re-pinned for the replenish backlog report, whose drift is this graph's
 	// own root module: requestNFrame's optional `queued` serialization arm (a
 	// client-to-server control-frame builder, called on no server frame path)
@@ -3148,7 +3158,10 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// guardSocketSubscribe wraps own-method sockets once via WeakSet, and
 	// trackedSubscribe rejects settled registries. String validation and
 	// method capture only; no frame byte is read or copied.
-	'delivery-authorization': 'a96fd3a4a0d1534883fada7709373785ca906c16a301515fbe23a4eebf23b417',
+	// Re-pinned for error-registry.js: adds ADAPTER-ERR-PRESSURE-SAMPLE
+	// (handler/pressure-metrics.js is outside this graph). Registry entry
+	// structure only; no frame byte is read, allocated, or copied.
+	'delivery-authorization': 'b2c66930942e0949b6e9df46ed12f0532da8ebb4e3edf7d1ffba2e0b64cf91ba',
 });
 /**
  * Insert a mutation at its marker. A marker that no longer occurs in the source

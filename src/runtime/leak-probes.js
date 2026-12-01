@@ -19,6 +19,7 @@
 // counter value. topicSeqs.SIZE (topic cardinality) is a legitimate probe;
 // topicSeqs's stored seq numbers are not.
 
+import v8 from 'node:v8';
 import { now, randomFloat, setIntervalTimer, clearIntervalTimer } from './runtime.js';
 import { createResourceTracker } from './leak-detect.js';
 
@@ -73,9 +74,44 @@ function activeCount(method) {
  */
 export function processResourceProbes(opts = {}) {
 	const forceGc = opts.forceGc === true;
+	const lastGood = { heapUsed: 0, rss: 0, external: 0, arrayBuffers: 0 };
+	const hasGood = { heapUsed: false, rss: false, external: false, arrayBuffers: false };
+	const fallbackMem = (field) => {
+		try {
+			const stats = v8.getHeapStatistics();
+			const heapUsed = Number.isFinite(stats?.used_heap_size) && stats.used_heap_size >= 0 ? stats.used_heap_size : 0;
+			const external = Number.isFinite(stats?.external_memory) && stats.external_memory >= 0 ? stats.external_memory : 0;
+			if (field === 'heapUsed') return heapUsed || lastGood.heapUsed;
+			if (field === 'external') return external || lastGood.external;
+			if (field === 'rss') {
+				const totalHeap = Number.isFinite(stats?.total_heap_size) && stats.total_heap_size >= 0 ? stats.total_heap_size : 0;
+				const heapFloor = Math.max(heapUsed, totalHeap) + external;
+				return hasGood.rss ? Math.max(lastGood.rss, heapFloor) : heapFloor;
+			}
+		} catch {
+			// Fall through to last known reading.
+		}
+		return lastGood[field];
+	};
 	const readMem = (field) => () => {
 		if (forceGc && typeof globalThis.gc === 'function') globalThis.gc();
-		return process.memoryUsage()[field];
+		try {
+			const value = process.memoryUsage()[field];
+			const valid = field === 'rss'
+				? (Number.isFinite(value) && value > 0)
+				: (Number.isFinite(value) && value >= 0);
+			if (valid) {
+				lastGood[field] = value;
+				hasGood[field] = true;
+				return value;
+			}
+		} catch {
+			// On Linux, process.memoryUsage() opens /proc/self/statm and throws
+			// EMFILE under descriptor exhaustion. Fall back to in-process V8
+			// heap statistics (zero FDs) or the last known reading so a probe
+			// timer never crashes the worker.
+		}
+		return fallbackMem(field);
 	};
 	return [
 		{ name: 'heapUsed', read: readMem('heapUsed') },
@@ -85,6 +121,57 @@ export function processResourceProbes(opts = {}) {
 		{ name: 'activeHandles', read: () => activeCount('_getActiveHandles') },
 		{ name: 'activeRequests', read: () => activeCount('_getActiveRequests') }
 	];
+}
+
+function wrapSafeProbe(probe) {
+	if (!probe || typeof probe.name !== 'string' || typeof probe.read !== 'function') return probe;
+	let lastValue = 0;
+	return {
+		name: probe.name,
+		read() {
+			try {
+				const value = Number(probe.read());
+				if (Number.isFinite(value)) {
+					lastValue = value;
+					return value;
+				}
+			} catch {
+				// Observe-only: hold the last known value so sibling probes stay
+				// synchronized and trend analysis keeps running on healthy series.
+			}
+			return lastValue;
+		}
+	};
+}
+
+function wrapSafeProbes(probes) {
+	if (Array.isArray(probes)) return probes.map(wrapSafeProbe);
+	if (probes && typeof probes === 'object') {
+		/** @type {Record<string, () => number>} */
+		const wrapped = {};
+		for (const name of Object.keys(probes)) {
+			const read = probes[name];
+			if (typeof read !== 'function') {
+				wrapped[name] = read;
+				continue;
+			}
+			let lastValue = 0;
+			wrapped[name] = () => {
+				try {
+					const value = Number(read());
+					if (Number.isFinite(value)) {
+						lastValue = value;
+						return value;
+					}
+				} catch {
+					// Observe-only: hold the last known value so sibling probes stay synchronized.
+				}
+				return lastValue;
+			};
+		}
+		return wrapped;
+	}
+	return probes;
 }
 
 const DEFAULT_AUDIT_INTERVAL_MS = 30000;
@@ -126,7 +213,7 @@ export function createResourceGrowthAuditor(config = {}) {
 	// its cap but never on a one- or two-sample fluke.
 	const analyzeOpts = config.analyze || { minSamples: Math.min(8, windowSize) };
 
-	const tracker = createResourceTracker(probes, { maxSamples: windowSize });
+	const tracker = createResourceTracker(wrapSafeProbes(probes), { maxSamples: windowSize });
 	const stats = { ticks: 0, samples: 0, suspected: 0 };
 
 	let timer = null;
@@ -134,7 +221,11 @@ export function createResourceGrowthAuditor(config = {}) {
 
 	function runOnce() {
 		stats.ticks++;
-		tracker.sample();
+		try {
+			tracker.sample();
+		} catch {
+			return;
+		}
 		stats.samples++;
 		const { leaks } = tracker.analyze(analyzeOpts);
 		for (const report of leaks) {
