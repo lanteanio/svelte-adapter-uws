@@ -818,7 +818,7 @@ What that does not cover, stated so nobody has to discover it:
 
 A URL the SSRF gate rejects costs nothing: the gate runs first, so an unparseable URL, a `file:` / `data:` / `gopher:` scheme and a blocked address (link-local metadata, private ranges) never spend a destination's allowance.
 
-A denial is deliberately distinguishable from a delivery failure: nothing was sent and the endpoint said nothing about its health, so requeue the event rather than dead-lettering it, and note that the breaker is not moved by an admission denial (only outcomes with `attempts > 0` move it). Only a definite no from an injected gate (`false`, or the `0` a Lua-scripted shared backend replies with) refuses a delivery - a throw, or an implementation that answers with nothing, admits, because a shared backend having a bad minute must not become an outbound outage.
+A denial is deliberately distinguishable from a delivery failure: nothing was sent and the endpoint said nothing about its health, so requeue the event rather than dead-lettering it, and note that the breaker is not moved by an admission denial (only outcomes with `attempts > 0` move it). When a half-open probe ends with `attempts: 0`, `deliverWebhook` calls the release function returned by `breaker.guard(key)` so the next delivery can probe again without counting the pre-network refusal as a failure. Only a definite no from an injected gate (`false`, or the `0` a Lua-scripted shared backend replies with) refuses a delivery - a throw, or an implementation that answers with nothing, admits, because a shared backend having a bad minute must not become an outbound outage.
 
 ### Capacity model
 

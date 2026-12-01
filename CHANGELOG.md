@@ -176,6 +176,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - An SSR response whose status forbids a body (204, 205, 304) but that carries one, which only a Response whose status was changed after it was built can, is answered with a 500 wherever it is written instead of writing a body the client reads as the start of the next response; a HEAD request still gets its headers, and the body's producer is cancelled. Only a shared render refused it before, because rebuilding the response threw. `test/ssr-body-chunks-real.test.js` covers anonymous, credentialed and HEAD requests.
 
+- A half-open probe delivery in `deliverWebhook` that ended with `attempts: 0` (admission denial, SSRF block, redirect refusal or loop, too many redirects, invalid idempotency key, or a thrown error after `guard`) left `createWebhookBreaker` stuck in `'probing'` because neither `success` nor `failure` ran. `createWebhookBreaker().guard(key)` now returns a release function (a shared no-op while healthy, or a one-shot release scoped to that probing generation that returns the key to `'broken'` without restarting `resetMs`), and `deliverWebhook` calls it whenever a guarded delivery exits without settling a verdict. `test/webhooks-controls.test.js` and `test/webhooks-delivery.test.js` cover the release contract and unsettled probe paths.
+
 ### Security
 
 - Validate compact array and object counts before allocation. The binary value decoder bounds nested containers and shares its node allowance across values in a frame.

@@ -811,13 +811,17 @@ async function deliverToUrl(initialUrl, headers, body, config, hooks) {
  * actually reached the network (`attempts > 0`) move the breaker - a pre-network
  * rejection (SSRF block, redirect error, admission denial, bad config) is a
  * configuration or capacity signal, not an endpoint-health one, so it neither
- * ejects nor heals. Omit `hooks` for the unchanged bare delivery.
+ * ejects nor heals. When a guarded delivery ends with `attempts: 0` (or throws
+ * before settling) without calling `success` or `failure`, `deliverWebhook`
+ * calls the release function returned by `hooks.breaker.guard` so a half-open
+ * probe slot is handed back instead of staying stuck in `'probing'`. Omit
+ * `hooks` for the unchanged bare delivery.
  *
  * @param {any} config the per-webhook config (url, transform, secret,
  *   previousSecret, retry, urlMode, validateUrl, resolve, allow, maxRedirects,
  *   timeoutMs, callbackTimeoutMs, idempotencyKey)
  * @param {string} topic @param {string} event @param {any} data
- * @param {{ admission?: { take: (destination: string) => boolean | Promise<boolean> }, budget?: { take: (key?: string) => boolean | Promise<boolean> }, breaker?: { guard: (key?: string) => void, success: (key?: string) => void, failure: (err: any, key?: string) => void }, key?: string, traceContext?: { traceparent: string, tracestate?: string } | null }} [hooks]
+ * @param {{ admission?: { take: (destination: string) => boolean | Promise<boolean> }, budget?: { take: (key?: string) => boolean | Promise<boolean> }, breaker?: { guard: (key?: string) => (() => void) | void, success: (key?: string) => void, failure: (err: any, key?: string) => void }, key?: string, traceContext?: { traceparent: string, tracestate?: string } | null }} [hooks]
  * @returns {Promise<{ ok: true } | { ok: false, err: Error, attempts: number }>}
  */
 export async function deliverWebhook(config, topic, event, data, hooks) {
@@ -840,76 +844,90 @@ export async function deliverWebhook(config, topic, event, data, hooks) {
 		// that will not be sent. The caller dead-letters the `attempts:0` outcome.
 		const breaker = hooks && hooks.breaker;
 		const breakerKey = hooks && hooks.key;
+		/** @type {(() => void) | void} */
+		let releaseProbe = undefined;
 		if (breaker) {
 			try {
-				breaker.guard(breakerKey);
+				releaseProbe = breaker.guard(breakerKey);
 			} catch (err) {
 				return { ok: false, err: err instanceof Error ? err : new Error(String(err)), attempts: 0 };
 			}
 		}
 
-		const body = JSON.stringify(payload);
-		const headers = { 'content-type': 'application/json' };
-		if (hooks?.traceContext) injectTraceContext(headers, hooks.traceContext);
+		let settled = false;
+		try {
+			const body = JSON.stringify(payload);
+			const headers = { 'content-type': 'application/json' };
+			if (hooks?.traceContext) injectTraceContext(headers, hooks.traceContext);
 
-		// Stable idempotency key so receivers dedup retries and any
-		// leader-transition double-fire to effectively-once. Keyed (HMAC) when a
-		// secret is set so the key is unforgeable; a plain content hash (and so
-		// predictable, documented as such) when no secret is configured.
-		let idem;
-		if (config.idempotencyKey) {
-			idem = await callWithTimeout(() => config.idempotencyKey(event, data), cbMs, 'idempotencyKey');
-		} else {
-			const material = topic + '\0' + event + '\0' + body;
-			idem = config.secret
-				? createHmac('sha256', config.secret).update('idem\0' + material).digest('hex')
-				: createHash('sha256').update(material).digest('hex');
-		}
-		if (idem != null) {
-			const key = String(idem);
-			if (/[\r\n\0]/.test(key) || key.length > 256) {
-				return { ok: false, err: new Error('outbound webhook: idempotency-key must be <=256 chars with no CR/LF/NUL'), attempts: 0 };
+			// Stable idempotency key so receivers dedup retries and any
+			// leader-transition double-fire to effectively-once. Keyed (HMAC) when a
+			// secret is set so the key is unforgeable; a plain content hash (and so
+			// predictable, documented as such) when no secret is configured.
+			let idem;
+			if (config.idempotencyKey) {
+				idem = await callWithTimeout(() => config.idempotencyKey(event, data), cbMs, 'idempotencyKey');
+			} else {
+				const material = topic + '\0' + event + '\0' + body;
+				idem = config.secret
+					? createHmac('sha256', config.secret).update('idem\0' + material).digest('hex')
+					: createHash('sha256').update(material).digest('hex');
 			}
-			headers['idempotency-key'] = key;
-		}
-
-		// HMAC signature so the receiver can authenticate the payload AND its
-		// freshness. The signed material is `<unix-seconds>.<body>` (Stripe /
-		// GitHub style) and the timestamp rides alongside as
-		// `x-webhook-timestamp`, so a captured (body, signature) pair stops
-		// verifying once the receiver's tolerance window (documented: 5
-		// minutes of skew) has passed - a body-only signature replays forever.
-		// The timestamp is drawn once per delivery (through the runtime clock
-		// seam) so every retry and redirect hop of one delivery carries the
-		// same signed material. During a key rotation (`previousSecret` set)
-		// both keys sign, comma-separated, so a receiver still verifying
-		// against the old key keeps accepting deliveries while the fleet
-		// converges - the receiver contract is: split the header on commas,
-		// accept when ANY entry matches. The idempotency key above stays keyed
-		// to the CURRENT secret only, so a rotation briefly reopens the
-		// leader-transition dedup window (retries of one delivery are
-		// unaffected - they reuse the computed headers).
-		if (config.secret) {
-			// This is a security timestamp, not hot-path duration bookkeeping.
-			// Use the exact wall-clock seam: cached `now()` can remain stale until
-			// its 1 Hz refresher runs after an event-loop stall, which would emit a
-			// timestamp already outside the receiver's freshness window.
-			const timestamp = String(Math.floor(wallEpoch() / 1000));
-			headers['x-webhook-timestamp'] = timestamp;
-			const signed = timestamp + '.' + body;
-			let signature = 'sha256=' + createHmac('sha256', config.secret).update(signed).digest('hex');
-			if (config.previousSecret) {
-				signature += ',sha256=' + createHmac('sha256', config.previousSecret).update(signed).digest('hex');
+			if (idem != null) {
+				const key = String(idem);
+				if (/[\r\n\0]/.test(key) || key.length > 256) {
+					return { ok: false, err: new Error('outbound webhook: idempotency-key must be <=256 chars with no CR/LF/NUL'), attempts: 0 };
+				}
+				headers['idempotency-key'] = key;
 			}
-			headers['x-webhook-signature'] = signature;
-		}
 
-		const outcome = await deliverToUrl(url, headers, body, config, hooks);
-		if (breaker) {
-			if (outcome.ok) breaker.success(breakerKey);
-			else if (outcome.attempts > 0) breaker.failure(outcome.err, breakerKey);
+			// HMAC signature so the receiver can authenticate the payload AND its
+			// freshness. The signed material is `<unix-seconds>.<body>` (Stripe /
+			// GitHub style) and the timestamp rides alongside as
+			// `x-webhook-timestamp`, so a captured (body, signature) pair stops
+			// verifying once the receiver's tolerance window (documented: 5
+			// minutes of skew) has passed - a body-only signature replays forever.
+			// The timestamp is drawn once per delivery (through the runtime clock
+			// seam) so every retry and redirect hop of one delivery carries the
+			// same signed material. During a key rotation (`previousSecret` set)
+			// both keys sign, comma-separated, so a receiver still verifying
+			// against the old key keeps accepting deliveries while the fleet
+			// converges - the receiver contract is: split the header on commas,
+			// accept when ANY entry matches. The idempotency key above stays keyed
+			// to the CURRENT secret only, so a rotation briefly reopens the
+			// leader-transition dedup window (retries of one delivery are
+			// unaffected - they reuse the computed headers).
+			if (config.secret) {
+				// This is a security timestamp, not hot-path duration bookkeeping.
+				// Use the exact wall-clock seam: cached `now()` can remain stale until
+				// its 1 Hz refresher runs after an event-loop stall, which would emit a
+				// timestamp already outside the receiver's freshness window.
+				const timestamp = String(Math.floor(wallEpoch() / 1000));
+				headers['x-webhook-timestamp'] = timestamp;
+				const signed = timestamp + '.' + body;
+				let signature = 'sha256=' + createHmac('sha256', config.secret).update(signed).digest('hex');
+				if (config.previousSecret) {
+					signature += ',sha256=' + createHmac('sha256', config.previousSecret).update(signed).digest('hex');
+				}
+				headers['x-webhook-signature'] = signature;
+			}
+
+			const outcome = await deliverToUrl(url, headers, body, config, hooks);
+			if (breaker) {
+				if (outcome.ok) {
+					breaker.success(breakerKey);
+					settled = true;
+				} else if (outcome.attempts > 0) {
+					breaker.failure(outcome.err, breakerKey);
+					settled = true;
+				}
+			}
+			return outcome;
+		} finally {
+			if (!settled && typeof releaseProbe === 'function') {
+				try { releaseProbe(); } catch {}
+			}
 		}
-		return outcome;
 	} catch (err) {
 		return { ok: false, err, attempts: 0 };
 	}

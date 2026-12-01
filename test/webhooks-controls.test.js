@@ -275,4 +275,160 @@ describe('createWebhookBreaker', () => {
 		br.failure(new Error('x'), 'shaky');
 		expect(br.stateOf('shaky')).toBe('broken'); // its first failure was kept
 	});
+
+	it('returns the same shared no-op release function while healthy', () => {
+		const br = createWebhookBreaker({ failureThreshold: 2, resetMs: 1000 });
+		const r1 = br.guard('a');
+		const r2 = br.guard('b');
+		const r3 = br.guard();
+		expect(typeof r1).toBe('function');
+		expect(r1).toBe(r2);
+		expect(r1).toBe(r3);
+		br.failure(new Error('x'), 'a'); // still healthy at 1 < 2
+		const r4 = br.guard('a');
+		expect(r4).toBe(r1);
+		expect(() => r4()).not.toThrow();
+		expect(br.stateOf('a')).toBe('healthy');
+	});
+
+	it('releases a half-open probe back to broken without restarting resetMs and tolerates repeated calls', () => {
+		const br = createWebhookBreaker({ failureThreshold: 1, resetMs: 1000 });
+		br.failure(new Error('x'), 'k');
+		clock += 1000;
+		const release1 = br.guard('k');
+		expect(typeof release1).toBe('function');
+		expect(br.stateOf('k')).toBe('probing');
+		expect(() => br.guard('k')).toThrow(WebhookCircuitOpenError);
+
+		release1();
+		expect(br.stateOf('k')).toBe('broken');
+
+		// Cooldown was already elapsed and was NOT restarted, so the next guard probes immediately.
+		const release2 = br.guard('k');
+		expect(br.stateOf('k')).toBe('probing');
+		// Calling release1 a second time is idempotent and does not disturb the new probe.
+		expect(() => release1()).not.toThrow();
+		expect(br.stateOf('k')).toBe('probing');
+
+		release2();
+		expect(br.stateOf('k')).toBe('broken');
+		expect(() => release2()).not.toThrow();
+
+		// Default (global '') key also releases cleanly.
+		br.failure(new Error('x'));
+		clock += 1000;
+		const releaseDefault = br.guard();
+		expect(br.stateOf()).toBe('probing');
+		releaseDefault();
+		expect(br.stateOf()).toBe('broken');
+		expect(() => br.guard()).not.toThrow();
+		expect(br.stateOf()).toBe('probing');
+	});
+
+	it('ignores stale probe release calls after success, failure, reset(key), reset(), or eviction', () => {
+		// After success() and across a subsequent probing generation.
+		const brSuccess = createWebhookBreaker({ failureThreshold: 1, resetMs: 1000 });
+		brSuccess.failure(new Error('x'), 'k');
+		clock += 1000;
+		const staleAfterSuccess = brSuccess.guard('k');
+		brSuccess.success('k');
+		expect(brSuccess.stateOf('k')).toBe('healthy');
+		brSuccess.failure(new Error('x'), 'k');
+		clock += 1000;
+		const activeAfterSuccess = brSuccess.guard('k');
+		expect(brSuccess.stateOf('k')).toBe('probing');
+		expect(() => staleAfterSuccess()).not.toThrow();
+		expect(brSuccess.stateOf('k')).toBe('probing');
+		activeAfterSuccess();
+		expect(brSuccess.stateOf('k')).toBe('broken');
+
+		// After failure() and across a subsequent probing generation.
+		const brFailure = createWebhookBreaker({ failureThreshold: 1, resetMs: 1000 });
+		brFailure.failure(new Error('x'), 'k');
+		clock += 1000;
+		const staleAfterFailure = brFailure.guard('k');
+		brFailure.failure(new Error('probe failed'), 'k');
+		expect(brFailure.stateOf('k')).toBe('broken');
+		clock += 1000;
+		brFailure.guard('k');
+		expect(brFailure.stateOf('k')).toBe('probing');
+		expect(() => staleAfterFailure()).not.toThrow();
+		expect(brFailure.stateOf('k')).toBe('probing');
+
+		// After reset(key) and across a subsequent probing generation.
+		const brResetKey = createWebhookBreaker({ failureThreshold: 1, resetMs: 1000 });
+		brResetKey.failure(new Error('x'), 'k');
+		clock += 1000;
+		const staleAfterResetKey = brResetKey.guard('k');
+		brResetKey.reset('k');
+		expect(brResetKey.stateOf('k')).toBe('healthy');
+		brResetKey.failure(new Error('x'), 'k');
+		clock += 1000;
+		brResetKey.guard('k');
+		expect(brResetKey.stateOf('k')).toBe('probing');
+		expect(() => staleAfterResetKey()).not.toThrow();
+		expect(brResetKey.stateOf('k')).toBe('probing');
+
+		// After reset() clears the map and recreates the key at probeGen 1.
+		const brResetAll = createWebhookBreaker({ failureThreshold: 1, resetMs: 1000 });
+		brResetAll.failure(new Error('x'), 'k');
+		clock += 1000;
+		const staleAfterResetAll = brResetAll.guard('k');
+		brResetAll.reset();
+		expect(brResetAll.stateOf('k')).toBe('healthy');
+		brResetAll.failure(new Error('x'), 'k');
+		clock += 1000;
+		brResetAll.guard('k');
+		expect(brResetAll.stateOf('k')).toBe('probing');
+		expect(() => staleAfterResetAll()).not.toThrow();
+		expect(brResetAll.stateOf('k')).toBe('probing');
+
+		// After slot reclamation/eviction and recreation of the key at probeGen 1.
+		const brEvict = createWebhookBreaker({ failureThreshold: 1, resetMs: 1000, maxKeys: 1 });
+		brEvict.failure(new Error('x'), 'k');
+		clock += 1000;
+		const staleAfterEvict = brEvict.guard('k');
+		brEvict.success('k');
+		brEvict.failure(new Error('x'), 'other'); // reclaims 'k'
+		brEvict.reset('other');
+		brEvict.failure(new Error('x'), 'k'); // fresh entry at probeGen 0
+		clock += 1000;
+		brEvict.guard('k'); // fresh entry at probeGen 1
+		expect(brEvict.stateOf('k')).toBe('probing');
+		expect(() => staleAfterEvict()).not.toThrow();
+		expect(brEvict.stateOf('k')).toBe('probing');
+	});
+
+	it('handles resetMs: 0 and explicit default-key reset("") across probe releases', () => {
+		const brZero = createWebhookBreaker({ failureThreshold: 1, resetMs: 0 });
+		brZero.failure(new Error('x'), 'k');
+		expect(brZero.stateOf('k')).toBe('broken');
+		const releaseZero = brZero.guard('k');
+		expect(brZero.stateOf('k')).toBe('probing');
+		expect(() => brZero.guard('k')).toThrow(WebhookCircuitOpenError);
+		releaseZero();
+		expect(brZero.stateOf('k')).toBe('broken');
+		const secondZero = brZero.guard('k');
+		expect(brZero.stateOf('k')).toBe('probing');
+		brZero.success('k');
+		expect(brZero.stateOf('k')).toBe('healthy');
+		secondZero();
+		expect(brZero.stateOf('k')).toBe('healthy');
+
+		const brDefault = createWebhookBreaker({ failureThreshold: 1, resetMs: 1000 });
+		brDefault.failure(new Error('x'));
+		brDefault.failure(new Error('x'), 'other');
+		clock += 1000;
+		const staleDefault = brDefault.guard('');
+		expect(brDefault.stateOf('')).toBe('probing');
+		brDefault.reset('');
+		expect(brDefault.stateOf('')).toBe('healthy');
+		expect(brDefault.stateOf('other')).toBe('broken');
+		brDefault.failure(new Error('x'), '');
+		clock += 1000;
+		brDefault.guard('');
+		expect(brDefault.stateOf('')).toBe('probing');
+		staleDefault();
+		expect(brDefault.stateOf('')).toBe('probing');
+	});
 });

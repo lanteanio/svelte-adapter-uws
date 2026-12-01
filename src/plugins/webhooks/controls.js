@@ -33,6 +33,9 @@ const MAX_KEYS_DEFAULT = 1024;
  */
 const SWEEP_RETRY_MS = 1000;
 
+/** Shared no-op probe release returned by `guard()` while a key is healthy. */
+const NOOP = () => {};
+
 /**
  * Reclaim slots in a capped map, taking ONLY entries that carry no enforcement
  * state - entries indistinguishable from one that was never created.
@@ -291,8 +294,11 @@ export function createRetryBudget(options = {}) {
  * A per-key endpoint-ejection circuit breaker. After `failureThreshold`
  * consecutive delivery failures a key opens (`guard` throws
  * {@link WebhookCircuitOpenError}); after `resetMs` the next `guard` allows a
- * single half-open probe, which `success` closes or `failure` re-opens. State
- * resets lazily off the monotonic clock (no timers to leak), so it is fully
+ * single half-open probe, which `success` closes or `failure` re-opens. `guard`
+ * returns a release function (a shared no-op while healthy; for a half-open
+ * probe, a one-shot release that returns the circuit to `'broken'` without
+ * restarting `resetMs` if the probe ends without a verdict). State resets
+ * lazily off the monotonic clock (no timers to leak), so it is fully
  * deterministic under a fake-clock harness.
  *
  * @param {{ failureThreshold?: number, resetMs?: number, maxKeys?: number }} [options]
@@ -314,7 +320,7 @@ export function createWebhookBreaker(options = {}) {
 		throw new Error('webhook breaker: maxKeys must be a positive integer');
 	}
 
-	/** @type {Map<string, { state: 'healthy' | 'broken' | 'probing', failures: number, openedAt: number }>} */
+	/** @type {Map<string, { state: 'healthy' | 'broken' | 'probing', failures: number, openedAt: number, probeGen: number }>} */
 	const states = new Map();
 	let sweepBlockedUntil = 0;
 
@@ -333,7 +339,7 @@ export function createWebhookBreaker(options = {}) {
 		const k = key || '';
 		let s = states.get(k);
 		if (s) return s;
-		s = { state: 'healthy', failures: 0, openedAt: 0 };
+		s = { state: 'healthy', failures: 0, openedAt: 0, probeGen: 0 };
 		if (k !== '' && states.size >= maxKeys) {
 			const nowMs = monotonicNow();
 			let freed = 0;
@@ -367,14 +373,24 @@ export function createWebhookBreaker(options = {}) {
 		},
 
 		guard(key) {
-			const s = stateFor(key);
-			if (s.state === 'healthy') return;
+			const k = key || '';
+			const s = stateFor(k);
+			if (s.state === 'healthy') return NOOP;
 			if (s.state === 'broken') {
 				if (monotonicNow() - s.openedAt >= resetMs) {
 					// The reset window elapsed: let exactly one probe through and
-					// hold the circuit half-open until it succeeds or fails.
+					// hold the circuit half-open until it succeeds, fails or is
+					// released without a verdict.
 					s.state = 'probing';
-					return;
+					const gen = ++s.probeGen;
+					let released = false;
+					return () => {
+						if (released) return;
+						released = true;
+						if (s.state === 'probing' && s.probeGen === gen && states.get(k) === s) {
+							s.state = 'broken';
+						}
+					};
 				}
 				throw new WebhookCircuitOpenError(key);
 			}
@@ -386,6 +402,7 @@ export function createWebhookBreaker(options = {}) {
 			const s = stateFor(key);
 			s.failures = 0;
 			s.state = 'healthy';
+			s.probeGen++;
 		},
 
 		failure(_err, key) {
@@ -394,6 +411,7 @@ export function createWebhookBreaker(options = {}) {
 				// The half-open probe failed: re-open and restart the reset window.
 				s.state = 'broken';
 				s.openedAt = monotonicNow();
+				s.probeGen++;
 				return;
 			}
 			if (s.failures < failureThreshold) s.failures++;
@@ -409,7 +427,7 @@ export function createWebhookBreaker(options = {}) {
 			sweepBlockedUntil = 0;
 			if (key === undefined) { states.clear(); return; }
 			const s = states.get(key || '');
-			if (s) { s.state = 'healthy'; s.failures = 0; s.openedAt = 0; }
+			if (s) { s.state = 'healthy'; s.failures = 0; s.openedAt = 0; s.probeGen++; }
 		}
 	};
 }

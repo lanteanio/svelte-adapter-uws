@@ -11,9 +11,11 @@ import {
 	deliverWebhook,
 	verifyWebhookSignature,
 	redactUrl,
+	createWebhookAdmission,
 	createRetryBudget,
 	createWebhookBreaker,
-	WebhookCircuitOpenError
+	WebhookCircuitOpenError,
+	WebhookAdmissionDeniedError
 } from '../src/plugins/webhooks/server.js';
 import { setRuntimeEnv, resetRuntimeEnv } from '../src/runtime/runtime.js';
 
@@ -683,5 +685,223 @@ describe('deliverWebhook with controls (hooks)', () => {
 		expect(r.ok).toBe(false);
 		expect(r.attempts).toBe(1);
 		expect(breaker.stateOf('k')).toBe('broken'); // attempts>0 -> endpoint signalled
+	});
+
+	it('releases a half-open probe when admission denies it, without restarting cooldown', async () => {
+		let clock = 0;
+		setRuntimeEnv({ clock: { monotonic: () => clock } });
+		try {
+			const breaker = createWebhookBreaker({ failureThreshold: 1, resetMs: 1000 });
+			const admission = createWebhookAdmission({ capacity: 1, refillPerSec: 0 });
+			srv.set((_req, res) => { res.writeHead(500); res.end(); });
+
+			// First delivery spends the sole admission token and opens the breaker.
+			const initial = await deliverWebhook(cfg({ retry: { attempts: 1 } }), 't', 'e', {}, { admission, breaker, key: 'k' });
+			expect(initial.ok).toBe(false);
+			expect(initial.attempts).toBe(1);
+			expect(breaker.stateOf('k')).toBe('broken');
+			expect(srv.received).toHaveLength(1);
+
+			// Cooldown elapses and endpoint recovers, but admission denies the probe.
+			clock += 1000;
+			srv.set((_req, res) => { res.writeHead(200); res.end(); });
+			const denied = await deliverWebhook(cfg({ retry: { attempts: 1 } }), 't', 'e', {}, { admission, breaker, key: 'k' });
+			expect(denied.ok).toBe(false);
+			expect(denied.attempts).toBe(0);
+			expect(denied.err).toBeInstanceOf(WebhookAdmissionDeniedError);
+			expect(denied.err.code).toBe('WEBHOOK_ADMISSION_DENIED');
+			expect(srv.received).toHaveLength(1);
+			expect(breaker.stateOf('k')).toBe('broken'); // released, not stuck probing
+
+			// Refill admission without advancing clock: cooldown was not restarted,
+			// so the next delivery probes immediately and heals the breaker.
+			admission.reset();
+			const healed = await deliverWebhook(cfg({ retry: { attempts: 1 } }), 't', 'e', {}, { admission, breaker, key: 'k' });
+			expect(healed).toEqual({ ok: true });
+			expect(srv.received).toHaveLength(2);
+			expect(breaker.stateOf('k')).toBe('healthy');
+		} finally {
+			resetRuntimeEnv();
+		}
+	});
+
+	it('releases a half-open probe on SSRF block, invalid idempotency key, redirect refusal/loop/cap, and post-guard throws', async () => {
+		let clock = 0;
+		setRuntimeEnv({ clock: { monotonic: () => clock } });
+		try {
+			const breaker = createWebhookBreaker({ failureThreshold: 1, resetMs: 1000 });
+			const openAndElapse = () => {
+				breaker.reset('k');
+				breaker.failure(new Error('prior'), 'k');
+				expect(breaker.stateOf('k')).toBe('broken');
+				clock += 1000;
+			};
+			const assertNextDeliveryHeals = async () => {
+				srv.set((_req, res) => { res.writeHead(200); res.end(); });
+				const before = srv.received.length;
+				// Clock does not advance: released probe did not restart resetMs.
+				const healed = await deliverWebhook(cfg({ retry: { attempts: 1 } }), 't', 'e', {}, { breaker, key: 'k' });
+				expect(healed).toEqual({ ok: true });
+				expect(srv.received).toHaveLength(before + 1);
+				expect(breaker.stateOf('k')).toBe('healthy');
+			};
+
+			// 1. SSRF guard block (strict mode blocks loopback).
+			openAndElapse();
+			const ssrf = await deliverWebhook({ url: url(), retry: { attempts: 1 } }, 't', 'e', {}, { breaker, key: 'k' });
+			expect(ssrf.ok).toBe(false);
+			expect(ssrf.attempts).toBe(0);
+			expect(ssrf.err.message).toContain('blocked by SSRF guard');
+			expect(breaker.stateOf('k')).toBe('broken');
+			await assertNextDeliveryHeals();
+
+			// 2. Invalid idempotency key.
+			openAndElapse();
+			const badIdem = await deliverWebhook(
+				cfg({ idempotencyKey: () => 'bad\r\nkey', retry: { attempts: 1 } }),
+				't', 'e', {}, { breaker, key: 'k' }
+			);
+			expect(badIdem.ok).toBe(false);
+			expect(badIdem.attempts).toBe(0);
+			expect(badIdem.err.message).toContain('idempotency-key');
+			expect(breaker.stateOf('k')).toBe('broken');
+			await assertNextDeliveryHeals();
+
+			// 3. Refused redirect target (disallowed scheme).
+			openAndElapse();
+			srv.set((_req, res) => { res.writeHead(302, { location: 'file:///etc/passwd' }); res.end(); });
+			const badRedirect = await deliverWebhook(cfg({ retry: { attempts: 1 } }), 't', 'e', {}, { breaker, key: 'k' });
+			expect(badRedirect.ok).toBe(false);
+			expect(badRedirect.attempts).toBe(0);
+			expect(badRedirect.err.message).toContain('redirect-bad-scheme');
+			expect(breaker.stateOf('k')).toBe('broken');
+			await assertNextDeliveryHeals();
+
+			// 4. Redirect loop.
+			openAndElapse();
+			srv.set((_req, res) => { res.writeHead(302, { location: url() }); res.end(); });
+			const loop = await deliverWebhook(cfg({ retry: { attempts: 1 } }), 't', 'e', {}, { breaker, key: 'k' });
+			expect(loop.ok).toBe(false);
+			expect(loop.attempts).toBe(0);
+			expect(loop.err.message).toContain('redirect loop');
+			expect(breaker.stateOf('k')).toBe('broken');
+			await assertNextDeliveryHeals();
+
+			// 5. Too many redirects.
+			openAndElapse();
+			let hops = 0;
+			srv.set((_req, res) => { res.writeHead(302, { location: `http://127.0.0.1:${port}/hop-${++hops}` }); res.end(); });
+			const tooMany = await deliverWebhook(cfg({ maxRedirects: 1, retry: { attempts: 1 } }), 't', 'e', {}, { breaker, key: 'k' });
+			expect(tooMany.ok).toBe(false);
+			expect(tooMany.attempts).toBe(0);
+			expect(tooMany.err.message).toContain('too many redirects');
+			expect(breaker.stateOf('k')).toBe('broken');
+			await assertNextDeliveryHeals();
+
+			// 6. Throwing idempotencyKey callback after guard.
+			openAndElapse();
+			const idemThrow = await deliverWebhook(
+				cfg({ idempotencyKey: () => { throw new Error('idem boom'); }, retry: { attempts: 1 } }),
+				't', 'e', {}, { breaker, key: 'k' }
+			);
+			expect(idemThrow.ok).toBe(false);
+			expect(idemThrow.attempts).toBe(0);
+			expect(idemThrow.err.message).toContain('idem boom');
+			expect(breaker.stateOf('k')).toBe('broken');
+			await assertNextDeliveryHeals();
+
+			// 7. Circular payload throwing in JSON.stringify after guard.
+			openAndElapse();
+			const cyclic = {};
+			cyclic.self = cyclic;
+			const cyclicOut = await deliverWebhook(cfg({ retry: { attempts: 1 } }), 't', 'e', cyclic, { breaker, key: 'k' });
+			expect(cyclicOut.ok).toBe(false);
+			expect(cyclicOut.attempts).toBe(0);
+			expect(cyclicOut.err).toBeInstanceOf(TypeError);
+			expect(breaker.stateOf('k')).toBe('broken');
+			await assertNextDeliveryHeals();
+		} finally {
+			resetRuntimeEnv();
+		}
+	});
+
+	it('works cleanly with a legacy custom breaker whose guard() returns undefined', async () => {
+		const calls = [];
+		const legacyBreaker = {
+			guard(key) { calls.push(['guard', key]); },
+			success(key) { calls.push(['success', key]); },
+			failure(_err, key) { calls.push(['failure', key]); }
+		};
+
+		const blocked = await deliverWebhook({ url: url(), retry: { attempts: 1 } }, 't', 'e', {}, { breaker: legacyBreaker, key: 'k' });
+		expect(blocked.ok).toBe(false);
+		expect(blocked.attempts).toBe(0);
+		expect(calls).toEqual([['guard', 'k']]);
+
+		const ok = await deliverWebhook(cfg({ retry: { attempts: 1 } }), 't', 'e', {}, { breaker: legacyBreaker, key: 'k' });
+		expect(ok).toEqual({ ok: true });
+		expect(calls).toEqual([['guard', 'k'], ['guard', 'k'], ['success', 'k']]);
+
+		srv.set((_req, res) => { res.writeHead(500); res.end(); });
+		const failed = await deliverWebhook(cfg({ retry: { attempts: 1 } }), 't', 'e', {}, { breaker: legacyBreaker, key: 'k' });
+		expect(failed.ok).toBe(false);
+		expect(failed.attempts).toBe(1);
+		expect(calls).toEqual([['guard', 'k'], ['guard', 'k'], ['success', 'k'], ['guard', 'k'], ['failure', 'k']]);
+	});
+
+	it('swallows a throwing custom release function and skips release once a verdict is recorded', async () => {
+		let releaseCalls = 0;
+		const throwingReleaseBreaker = {
+			guard() {
+				return () => {
+					releaseCalls++;
+					throw new Error('release boom');
+				};
+			},
+			success() {},
+			failure() {}
+		};
+
+		// Zero-attempt refusal calls release once and preserves the delivery outcome.
+		const blocked = await deliverWebhook({ url: url(), retry: { attempts: 1 } }, 't', 'e', {}, { breaker: throwingReleaseBreaker, key: 'k' });
+		expect(blocked.ok).toBe(false);
+		expect(blocked.attempts).toBe(0);
+		expect(blocked.err.message).toContain('blocked by SSRF guard');
+		expect(releaseCalls).toBe(1);
+
+		// Settled success and settled failure do not call release.
+		const ok = await deliverWebhook(cfg({ retry: { attempts: 1 } }), 't', 'e', {}, { breaker: throwingReleaseBreaker, key: 'k' });
+		expect(ok).toEqual({ ok: true });
+		expect(releaseCalls).toBe(1);
+
+		srv.set((_req, res) => { res.writeHead(500); res.end(); });
+		const failed = await deliverWebhook(cfg({ retry: { attempts: 1 } }), 't', 'e', {}, { breaker: throwingReleaseBreaker, key: 'k' });
+		expect(failed.ok).toBe(false);
+		expect(failed.attempts).toBe(1);
+		expect(releaseCalls).toBe(1);
+	});
+
+	it('invokes release when breaker.success or breaker.failure throws', async () => {
+		let releaseCalls = 0;
+		const throwingVerdictBreaker = {
+			guard() {
+				return () => { releaseCalls++; };
+			},
+			success() { throw new Error('success store down'); },
+			failure() { throw new Error('failure store down'); }
+		};
+
+		const okOutcome = await deliverWebhook(cfg({ retry: { attempts: 1 } }), 't', 'e', {}, { breaker: throwingVerdictBreaker, key: 'k' });
+		expect(okOutcome.ok).toBe(false);
+		expect(okOutcome.attempts).toBe(0);
+		expect(okOutcome.err.message).toBe('success store down');
+		expect(releaseCalls).toBe(1);
+
+		srv.set((_req, res) => { res.writeHead(500); res.end(); });
+		const failOutcome = await deliverWebhook(cfg({ retry: { attempts: 1 } }), 't', 'e', {}, { breaker: throwingVerdictBreaker, key: 'k' });
+		expect(failOutcome.ok).toBe(false);
+		expect(failOutcome.attempts).toBe(0);
+		expect(failOutcome.err.message).toBe('failure store down');
+		expect(releaseCalls).toBe(2);
 	});
 });

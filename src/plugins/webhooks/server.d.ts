@@ -161,7 +161,11 @@ export interface RetryBudget {
  * shape of the extensions `createCircuitBreaker` so a cluster deployment can
  * inject a shared breaker. */
 export interface WebhookBreaker {
-	guard(key?: string): void;
+	/** Gate one delivery; throws when the key's circuit is open. May return a
+	 * release function that hands a half-open probe slot back when a guarded
+	 * call ends without a verdict, is a no-op outside that probing generation,
+	 * and never throws. */
+	guard(key?: string): (() => void) | void;
 	success(key?: string): void;
 	failure(err: any, key?: string): void;
 }
@@ -245,6 +249,11 @@ export interface WebhookBreakerOptions {
 
 /** The in-process {@link WebhookBreaker} returned by {@link createWebhookBreaker}. */
 export interface InProcessWebhookBreaker extends WebhookBreaker {
+	/** Gate one delivery; throws when the key's circuit is open. Returns a
+	 * shared no-op while healthy, or a one-shot release function that returns a
+	 * half-open probe to `'broken'` without restarting `resetMs` when the call
+	 * ends without a verdict. The returned release function never throws. */
+	guard(key?: string): () => void;
 	/** A key's circuit state. Read-only: a key with no tracked state has recorded
 	 * no failure and reports `'healthy'`, rather than being created and spending
 	 * one of the `maxKeys` slots because something asked. */
