@@ -283,6 +283,27 @@ describe('replay.publish with a caller seq', () => {
 		expect(replay.since('fresh', 0).map((m) => m.data)).toEqual(['i']);
 	});
 
+	it.each([
+		[25, 'REPLAY_SEQ_NOT_INCREASING'],
+		[40, 'PLATFORM_REFUSED']
+	])('revalidates sequence %i and its rollback floor after a new platform accessor', (outer, code) => {
+		const one = createReplay({ size: 1 });
+		one.publish(platform, 'feed', 'e', 'first', { seq: 10 });
+		let accessed = false;
+		const replacement = {
+			get publish() {
+				if (!accessed) {
+					accessed = true;
+					one.publish(platform, 'feed', 'e', 'from accessor', { seq: 30 });
+				}
+				return () => { throw Object.assign(new Error('outer refused'), { code: 'PLATFORM_REFUSED' }); };
+			}
+		};
+		expect(refusal(() => one.publish(replacement, 'feed', 'e', 'outer', { seq: outer }))).toMatchObject({ code });
+		expect(one.read('feed', 9).complete).toBe(false);
+		expect(one.read('feed', 10)).toMatchObject({ complete: true, seq: 30, events: [{ seq: 30, data: 'from accessor' }] });
+	});
+
 	it('copies the data before it reads the topic, so a getter that publishes cannot break the order', () => {
 		replay.publish(platform, 'feed', 'e', 'a', { seq: 5 });
 		const sneaky = { get value() { replay.publish(platform, 'feed', 'e', 'inner', { seq: 8 }); return 1; } };

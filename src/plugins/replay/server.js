@@ -437,6 +437,18 @@ export function createReplay(options = {}) {
 		return err;
 	}
 
+	/** Check a publish against the current generation before touching the ring.
+	 * @param {TopicState | undefined} state
+	 * @param {number | undefined} seq
+	 */
+	function floorForPublish(state, seq) {
+		if (state === undefined) return undefined;
+		const floor = state[CALLER_FLOOR];
+		if ((floor !== undefined) !== (seq !== undefined)) throw modeRefusal(state, seq);
+		if (seq !== undefined && seq <= state.seq) throw notIncreasing(state, seq);
+		return floor;
+	}
+
 	/**
 	 * Read messages from the buffer after a given sequence number.
 	 * @param {TopicState} state
@@ -498,10 +510,15 @@ export function createReplay(options = {}) {
 				try { snapshot = structuredClone(data); } catch { snapshot = JSON.parse(JSON.stringify(data)); }
 			}
 			let state = topics.get(topic);
-			const prevFloor = state?.[CALLER_FLOOR];
-			if (state !== undefined) {
-				if ((prevFloor !== undefined) !== (seq !== undefined)) throw modeRefusal(state, seq);
-				if (seq !== undefined && seq <= state.seq) throw notIncreasing(state, seq);
+			let prevFloor = floorForPublish(state, seq);
+			if (platform !== lastPlatform && platform != null) {
+				// Reading a new platform's publish accessor can itself publish or
+				// replace the generation. Refusals precede the accessor, then the
+				// ring and its rollback snapshot must reflect anything it changed.
+				const publish = platform.publish;
+				state = topics.get(topic);
+				prevFloor = floorForPublish(state, seq);
+				if (typeof publish === 'function') lastPlatform = platform;
 			}
 			// Commit before calling the platform: a delivery policy can publish to
 			// this buffer again from inside platform.publish, and that publish
@@ -513,7 +530,6 @@ export function createReplay(options = {}) {
 			// restores exactly what this call changed. The eviction that makes
 			// room for a new topic waits until the platform call has ended, and
 			// does not happen when the undo removed the topic again.
-			if (platform !== lastPlatform && platform != null && typeof platform.publish === 'function') lastPlatform = platform;
 			const created = state === undefined;
 			if (created) {
 				state = createTopic(topic);
