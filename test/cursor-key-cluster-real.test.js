@@ -3,20 +3,21 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
-import { connect } from '../src/client.js';
+import { connect, ready } from '../src/client.js';
 import { cursor } from '../src/plugins/cursor/client.js';
 import { applyEvent, mergeOutput } from '../src/plugins/cursor/decode.js';
 import { buildFixtureOnce } from './helpers/fixture-build.js';
 import { connectRealClient, EVAL_TIME_ENV, freePort, hasUWS } from './helpers/real-runtime.js';
 
 (hasUWS ? describe : describe.skip)('cursor keys across native relay workers', () => {
-	let child, observer, unsubscribe;
+	let child, observer, unsubscribe, unsubscribeBase;
 	const peers = [];
 	const topic = 'cross-worker-board';
 
 	beforeAll(() => { expect(buildFixtureOnce('default')).toBe(true); }, 400000);
 	afterEach(async () => {
 		unsubscribe?.();
+		unsubscribeBase?.();
 		observer?.close();
 		for (const peer of peers.splice(0)) peer.close();
 		if (child && child.exitCode === null && child.signalCode === null) {
@@ -55,6 +56,8 @@ import { connectRealClient, EVAL_TIME_ENV, freePort, hasUWS } from './helpers/re
 			const thread = who.parsed.data.threadId;
 			expect(thread).toBeGreaterThan(0);
 			if (thread === otherThread) continue;
+			peer.send({ type: 'subscribe', topic, ref: 1 });
+			expect(await peer.waitFor(frame => frame?.type === 'subscribed' && frame.topic === topic && frame.ref === 1)).not.toBeNull();
 			peer.send({ type: 'cursor-snapshot', topic });
 			const you = await peer.waitFor(frame => frame?.topic === '__cursor:' + topic && frame.event === 'you', 4000);
 			expect(you).not.toBeNull();
@@ -71,6 +74,13 @@ import { connectRealClient, EVAL_TIME_ENV, freePort, hasUWS } from './helpers/re
 		expect(second.thread).not.toBe(first.thread);
 
 		observer = connect({ url });
+		let baseReady = false;
+		unsubscribeBase = observer.on(topic).subscribe(frame => { baseReady = frame?.event === 'base-ready'; });
+		await ready();
+		await vi.waitFor(() => {
+			if (!baseReady) observer.send({ type: 'broadcast', topic, event: 'base-ready', payload: true });
+			expect(baseReady).toBe(true);
+		}, { timeout: 4000 });
 		const store = cursor(topic);
 		let latest, observerKey;
 		unsubscribe = store.subscribe(value => { latest = value; });

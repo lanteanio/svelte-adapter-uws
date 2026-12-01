@@ -397,7 +397,9 @@ describe('held-at-landing provenance', () => {
 		await settle();
 
 		const allowed = await authorizeDerivedSubscribe(captured, 'room', () =>
-			server.platform.checkSubscribe(captured, 'room', { requireGrant: true })
+			// A custom trusted authorizer may run before membership exists.
+			// Bundled client observers require a confirmed base membership first.
+			server.platform.checkSubscribe(captured, 'room')
 		);
 
 		expect(allowed, 'the observer request must be refused').toBe(false);
@@ -449,7 +451,9 @@ describe('held-at-landing provenance', () => {
 		expect(resolvers.length, 'the wire hook must be parked').toBe(1);
 
 		const observer = authorizeDerivedSubscribe(captured, 'room', () =>
-			server.platform.checkSubscribe(captured, 'room', { requireGrant: true })
+			// A custom trusted authorizer may run before membership exists.
+			// Bundled client observers require a confirmed base membership first.
+			server.platform.checkSubscribe(captured, 'room')
 		);
 		await settle();
 		expect(resolvers.length, 'the observer authorization must be parked too').toBe(2);

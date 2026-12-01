@@ -2442,17 +2442,16 @@ export const platform = {
 	 * `Promise` so async user hooks (typically those touching a database
 	 * or session store) deny correctly when they return `false`.
 	 *
-	 * Pass `{ requireGrant: true }` for an OBSERVER lane - a caller that shows
-	 * a connection state for a topic it is supposed to already hold, rather
-	 * than one deciding whether to grant it. With wire-subscribe authorization
-	 * armed and no app subscribe hook, that mode additionally requires the
-	 * topic to be in the connection's grant set (a prior `platform.subscribe`),
-	 * which is what keeps `presence.sync` and `cursor.snapshot` - gated only by
-	 * this check - from leaking a cross-tenant roster. Grant membership is read
-	 * again after an async side-effect hook, so a revocation inside that await
-	 * cannot return an obsolete allow. It is deliberately NOT
-	 * the default: the ordinary use below gates BEFORE establishing the grant,
-	 * so requiring one would deny every such call.
+	 * Pass `{ requireGrant: true }` for a client-named observer such as a
+	 * presence or cursor snapshot. When wire authorization is armed or the app
+	 * exports an authorization hook, the socket must already hold confirmed
+	 * membership of the base topic. A wrapper around a plugin subscribe hook
+	 * counts as an app hook. An unheld observer is refused before that hook
+	 * runs. A held topic remains subject to the hook and a second membership
+	 * check after it settles. A public deployment with neither authority may
+	 * serve an unheld observer without invoking plugin join hooks.
+	 * Observer mode uses the configured client wire-topic alphabet. Ordinary
+	 * server checks may authorize a topic before establishing membership.
 	 *
 	 * @example
 	 * ```js
@@ -2489,16 +2488,17 @@ export const platform = {
 		const requireGrant = Boolean(options && options.requireGrant);
 		let observerHasUserHook = false;
 		if (requireGrant) {
-			// Snapshot hook presence for the async decision, but read the latched
-			// strict policy fresh at each grant check. Strict may be armed while the
-			// hook is parked and must tighten that in-flight decision.
+			// Capture which app hook owns this decision. The policy and confirmed
+			// membership are read again when the hook settles.
 			observerHasUserHook = hasUserSubscribeHook();
 			let granted;
 			try { const ud = ws.getUserData(); granted = membershipUnconfirmed(ud, topic) ? null : ud[WS_SUBSCRIPTIONS]; }
 			catch { counters.closedWsAborts++; return 'FORBIDDEN'; }
-			if (deniesUngrantedObserve(subscribeAuth.enabled, observerHasUserHook && !subscribeAuth.strict, granted, topic)) {
+			if (deniesUngrantedObserve(subscribeAuth.enabled, observerHasUserHook, granted, topic)) {
 				return 'FORBIDDEN';
 			}
+			// Open snapshot observers do not run plugin joins to inspect an unheld topic.
+			if (!observerHasUserHook && (!(granted instanceof Set) || !granted.has(topic))) return null;
 		}
 		const denial = await runUserSubscribeGate(ws, topic);
 		if (denial !== null) return denial;
@@ -2510,7 +2510,7 @@ export const platform = {
 			let granted;
 			try { const ud = ws.getUserData(); granted = membershipUnconfirmed(ud, topic) ? null : ud[WS_SUBSCRIPTIONS]; }
 			catch { counters.closedWsAborts++; return 'FORBIDDEN'; }
-			if (deniesUngrantedObserve(subscribeAuth.enabled, observerHasUserHook && !subscribeAuth.strict, granted, topic)) {
+			if (deniesUngrantedObserve(subscribeAuth.enabled, observerHasUserHook, granted, topic)) {
 				return 'FORBIDDEN';
 			}
 		}

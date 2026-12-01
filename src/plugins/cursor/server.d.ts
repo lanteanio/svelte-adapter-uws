@@ -467,7 +467,9 @@ export interface CursorTracker<UserInfo = unknown> {
 	 * messages automatically.
 	 * `subscribe` answers a client wire subscribe to `__cursor:{topic}`, which
 	 * reaches it only where the app enabled `allowSystemTopicSubscribe`. It
-	 * runs the same observer authorization as `cursor-snapshot`, installs the
+	 * requires the same observer authorization as `cursor-snapshot`. With an
+	 * application authorization hook or armed wire authorization, the socket
+	 * must already hold the base topic. On success it installs the
 	 * tap and sends the snapshot, and resolves to `null` then; to
 	 * `'INVALID_TOPIC'` for a name `attach` would reject; or to the denial
 	 * reason. Other topics return `undefined`. It is marked as a plugin side

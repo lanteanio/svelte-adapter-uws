@@ -289,6 +289,12 @@ export const FIXTURE_VARIANTS = {
 		websocket: { allowedOrigins: '*', upgradeRateLimit: 2000 }
 	},
 
+	observermembership: {
+		out: 'build-observer-membership',
+		handler: './src/hooks.ws.observer-membership.js',
+		websocket: { allowedOrigins: '*', upgradeRateLimit: 100 }
+	},
+
 	identityrevocation: {
 		out: 'build-identityrevocation',
 		handler: './src/hooks.ws.identity-revocation.js',

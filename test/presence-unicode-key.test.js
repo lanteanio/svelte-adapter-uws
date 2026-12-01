@@ -31,6 +31,14 @@ describeUWS('presence identity field matching over WebSocket', () => {
 		return connection;
 	}
 
+	async function observe(id) {
+		const c = await client(id);
+		c.send({ type: 'subscribe', topic: ROOM, ref: 1 });
+		expect(await c.waitFor(m => m?.type === 'subscribed' && m.topic === ROOM && m.ref === 1)).not.toBeNull();
+		c.send({ type: 'presence-snapshot', topic: ROOM });
+		return c;
+	}
+
 	async function start(key, clientUpdateFields) {
 		warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
 		presence = createPresence({ key, clientUpdateFields, topicThrottle: 0, binary: false });
@@ -50,8 +58,7 @@ describeUWS('presence identity field matching over WebSocket', () => {
 				close(ws, { platform }) { presence.hooks.close(ws, { platform }); }
 			}
 		});
-		const observer = await client('observer');
-		observer.send({ type: 'presence-snapshot', topic: ROOM });
+		const observer = await observe('observer');
 		expect(await observer.waitFor((m) => m?.topic === PRESENCE_TOPIC && m.event === 'state', 2000)).not.toBeNull();
 		const participant = await client('participant');
 		participant.send({ type: 'server-join' });
@@ -61,8 +68,7 @@ describeUWS('presence identity field matching over WebSocket', () => {
 	}
 
 	async function freshSnapshot() {
-		const fresh = await client('fresh');
-		fresh.send({ type: 'presence-snapshot', topic: ROOM });
+		const fresh = await observe('fresh');
 		const state = await fresh.waitFor((m) => m?.topic === PRESENCE_TOPIC && m.event === 'state', 2000);
 		expect(state).not.toBeNull();
 		return state.parsed.data;

@@ -234,6 +234,9 @@ function clientApi(raw) {
 			const hit = await raw.waitFor((p) => p?.event === 'observe-result' && p?.data?.ref === ref, 2000);
 			return hit === null ? '(no answer)' : ((hit.parsed ?? hit).data?.denial ?? null);
 		},
+		async hookEntered(topic) {
+			return (await raw.waitFor(p => p?.event === 'hook-entered' && p?.data?.topic === topic, 200)) !== null;
+		},
 		async grant(topic) {
 			raw.send({ type: 'grant', topic });
 			const hit = await raw.waitFor((p) => p?.event === 'granted' && (p?.data?.topic === topic), 2000);
@@ -699,6 +702,17 @@ async function assertDifferential(adapters, scenario) {
 // ceiling in front of the canonical one would refuse a sub-canonical size here
 // while every armed suite and every platform-lane probe stayed green.
 const OPEN_SCENARIOS = [
+	{
+		name: 'a public observer can watch an unheld topic without invoking plugin-only join hooks',
+		expected: { denial: null, observerJoin: false, actualJoin: true },
+		async run(surface) {
+			const client = await surface.client();
+			const denial = await client.observe('open-observer', 31);
+			const observerJoin = await client.hookEntered('open-observer');
+			const subscribed = await client.subscribeWithHookProbe('open-member', 32);
+			return { denial, observerJoin, actualJoin: subscribed.hookEntered };
+		}
+	},
 	{
 		name: 'no private ceiling sits in front of the canonical subscription cap on either wire lane',
 		// Below the canonical cap every surface must admit, on the single-topic

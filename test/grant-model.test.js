@@ -246,11 +246,9 @@ describe('observer-lane gate (deniesUngrantedObserve)', () => {
 		expect(deniesUngrantedObserve(false, false, granted, 'other-tenant')).toBe(false);
 	});
 
-	it('defers to an app subscribe hook, exactly as the wire gate does', () => {
-		// An app exporting its own hook is documented as deciding every topic.
-		// Hard-denying before that hook runs would silently break the snapshot
-		// lanes for the apps that took control of authorization.
-		expect(deniesUngrantedObserve(true, true, granted, 'other-tenant')).toBe(false);
+	it.each([false, true])('requires confirmed membership before an app observer hook (armed %s)', armed => {
+		expect(deniesUngrantedObserve(armed, true, granted, 'other-tenant')).toBe(true);
+		expect(deniesUngrantedObserve(armed, true, granted, 'granted-topic')).toBe(false);
 	});
 
 	it('fails closed when the grant registry is missing or the wrong shape', () => {
@@ -471,11 +469,39 @@ describeUWS('the grant conjunct, driven behaviourally on the published test serv
 		expect(await server.platform.checkSubscribe(ws, localized, { requireGrant: true })).toBeNull();
 	});
 
-	it('defers to an app subscribe hook rather than the grant set', async () => {
-		// With the app shipping its own hook, the hook is the authority - the
-		// grant set is not consulted, matching production's precedence.
+	it('requires existing membership even with a permissive app observer hook', async () => {
 		const ws = await bootArmed({ subscribe: () => null });
-		expect(await server.platform.checkSubscribe(ws, 'never-granted', { requireGrant: true })).toBeNull();
+		expect(await server.platform.checkSubscribe(ws, 'never-granted', { requireGrant: true })).toBe('FORBIDDEN');
+	});
+
+	it('calls the observer hook only while a previously provisional grant is confirmed', async () => {
+		const { trackedSubscribe } = await import('../src/runtime/utils.js');
+		let calls = 0;
+		let entered, finish;
+		const started = new Promise(resolve => { entered = resolve; });
+		const parked = new Promise(resolve => { finish = resolve; });
+		const ws = await bootArmed({
+			async subscribe(socket, topic) {
+				if (++calls === 1) {
+					entered(trackedSubscribe(socket, topic));
+					await parked;
+				}
+			}
+		});
+		const topic = 'pending-observer';
+		const admission = server.platform.subscribe(ws, topic);
+		try {
+			expect(await started).toBe(true);
+			expect(ws.isSubscribed(topic)).toBe(true);
+			expect(await server.platform.checkSubscribe(ws, topic, { requireGrant: true })).toBe('FORBIDDEN');
+			expect(calls).toBe(1);
+		} finally { finish(); }
+		expect(await admission).toBeNull();
+		expect(await server.platform.checkSubscribe(ws, topic, { requireGrant: true })).toBeNull();
+		expect(calls).toBe(2);
+		expect(server.platform.unsubscribe(ws, topic)).toBe(true);
+		expect(await server.platform.checkSubscribe(ws, topic, { requireGrant: true })).toBe('FORBIDDEN');
+		expect(calls).toBe(2);
 	});
 
 	it('rechecks an observer grant after an async side-effect hook lands', async () => {

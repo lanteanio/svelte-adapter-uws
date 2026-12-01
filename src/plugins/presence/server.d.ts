@@ -314,7 +314,9 @@ export interface PresenceTracker<Selected extends Record<string, any> = Record<s
 	 * Send the current presence snapshot (`state`) to a connection without joining.
 	 *
 	 * Use this for observers (admin dashboards, spectators) who want to
-	 * see who's present without being counted as present themselves.
+	 * see who's present without being counted as present themselves. With an
+	 * application authorization hook or armed wire authorization, grant the
+	 * base topic before requesting the snapshot.
 	 *
 	 * @example
 	 * ```js

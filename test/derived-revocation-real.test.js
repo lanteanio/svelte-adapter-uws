@@ -75,9 +75,16 @@ describeUWS('revocation releases the derived tap (built runtime)', () => {
 		return count;
 	}
 
+	async function subscribeBase(c, topic) {
+		const ref = ++nonceSeq;
+		c.send({ type: 'subscribe', topic, ref });
+		expect(await c.waitFor(f => f?.type === 'subscribed' && f.topic === topic && f.ref === ref)).toBeTruthy();
+	}
+
 	it('drops the cursor tap when the underlying topic is revoked', async () => {
 		const alice = await client();
 
+		await subscribeBase(alice, 'room');
 		alice.send({ type: 'cursor-snapshot', topic: 'room' });
 		expect(
 			await settleTap(alice, '__cursor:room', 1),
@@ -99,6 +106,7 @@ describeUWS('revocation releases the derived tap (built runtime)', () => {
 		const topic = 'self-revoked-room';
 		const derived = `__cursor:${topic}`;
 
+		await subscribeBase(selfRevoking, topic);
 		selfRevoking.send({ type: 'cursor-snapshot', topic });
 		expect(
 			await settleTap(selfRevoking, derived, 1),
@@ -121,7 +129,9 @@ describeUWS('revocation releases the derived tap (built runtime)', () => {
 		// be a self-inflicted outage rather than a fix.
 		const bob = await client();
 
+		await subscribeBase(bob, 'room-a');
 		bob.send({ type: 'cursor-snapshot', topic: 'room-a' });
+		await subscribeBase(bob, 'room-b');
 		bob.send({ type: 'cursor-snapshot', topic: 'room-b' });
 		expect(await settleTap(bob, '__cursor:room-a', 1)).toBe(1);
 		expect(await settleTap(bob, '__cursor:room-b', 1)).toBe(1);

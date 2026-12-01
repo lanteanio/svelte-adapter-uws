@@ -2034,9 +2034,11 @@ export default function uws(options = {}) {
 					let granted;
 					try { const ud = ws.getUserData(); granted = membershipUnconfirmed(ud, topic) ? null : ud[WS_SUBSCRIPTIONS]; }
 					catch { return 'FORBIDDEN'; }
-					if (deniesUngrantedObserve(SUBSCRIBE_AUTHZ_V, observerHasUserHook && !SUBSCRIBE_AUTHZ_STRICT_V, granted, topic)) {
+					if (deniesUngrantedObserve(SUBSCRIBE_AUTHZ_V, observerHasUserHook, granted, topic)) {
 						return 'FORBIDDEN';
 					}
+					// Open snapshot observers do not run plugin joins to inspect an unheld topic.
+					if (!observerHasUserHook && (!(granted instanceof Set) || !granted.has(topic))) return null;
 				}
 				const denial = await runUserSubscribeGateV(ws, topic, handlers);
 				if (denial !== null) return denial;
@@ -2046,7 +2048,7 @@ export default function uws(options = {}) {
 					let granted;
 					try { const ud = ws.getUserData(); granted = membershipUnconfirmed(ud, topic) ? null : ud[WS_SUBSCRIPTIONS]; }
 					catch { return 'FORBIDDEN'; }
-					if (deniesUngrantedObserve(SUBSCRIBE_AUTHZ_V, observerHasUserHook && !SUBSCRIBE_AUTHZ_STRICT_V, granted, topic)) {
+					if (deniesUngrantedObserve(SUBSCRIBE_AUTHZ_V, observerHasUserHook, granted, topic)) {
 						return 'FORBIDDEN';
 					}
 				}

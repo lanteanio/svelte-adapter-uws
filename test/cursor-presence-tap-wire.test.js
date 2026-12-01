@@ -12,7 +12,7 @@
 // gate (so platform.checkSubscribe runs it), and handler.message routes the
 // snapshot / join / leave / move frames to the plugins.
 
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import { createCursor } from '../src/plugins/cursor/server.js';
 import { createPresence } from '../src/plugins/presence/server.js';
 
@@ -100,12 +100,22 @@ describeUWS('cursor + presence tap channels over a real uWS server', () => {
 		return c;
 	}
 
+	async function subscribeBase(c, topic) {
+		c.send({ type: 'subscribe', topic, ref: 1 });
+		await vi.waitFor(() => expect(c.frames.some(raw => {
+			const frame = JSON.parse(raw);
+			return frame.type === 'subscribed' && frame.topic === topic && frame.ref === 1;
+		})).toBe(true));
+		c.clear();
+	}
+
 	describe('presence', () => {
 		it('a co-resident sync-observer keeps receiving roster diffs after the participant role leaves', async () => {
 			await startServer();
 			const alice = await client('alice'); // dual-role: participant + observer of 'board'
 			const bob = await client('bob');     // participant of 'board'
 
+			await subscribeBase(alice, 'board');
 			alice.send({ type: 'presence-join', topic: 'board' });     // participant
 			alice.send({ type: 'presence-snapshot', topic: 'board' }); // observer
 			await wait(60);
@@ -143,8 +153,8 @@ describeUWS('cursor + presence tap channels over a real uWS server', () => {
 			await wait(60);
 			expect(attacker.frames).toHaveLength(0);
 
-			// Control: an allowed topic delivers the snapshot state.
-			attacker.clear();
+			// A confirmed member of the allowed topic receives its snapshot.
+			await subscribeBase(attacker, 'public');
 			attacker.send({ type: 'presence-snapshot', topic: 'public' });
 			await wait(60);
 			expect(attacker.frames.length).toBeGreaterThan(0);
@@ -152,7 +162,7 @@ describeUWS('cursor + presence tap channels over a real uWS server', () => {
 	});
 
 	describe('cursor', () => {
-		it('zero-config: a snapshot subscribes the socket, which then receives another client cursor', async () => {
+		it('a base member can attach the cursor tap and receive another client cursor', async () => {
 			await startServer();
 			const a = await client('a');
 			const b = await client('b');
@@ -162,6 +172,7 @@ describeUWS('cursor + presence tap channels over a real uWS server', () => {
 			// __ topic). Pre-fix, neither was ever subscribed and cursor sync was a
 			// silent no-op. A move requires a prior authorized snapshot (the move
 			// path keeps its isSubscribed gate), so b snapshots before it moves.
+			await Promise.all([subscribeBase(a, 'room'), subscribeBase(b, 'room')]);
 			a.send({ type: 'cursor-snapshot', topic: 'room' });
 			b.send({ type: 'cursor-snapshot', topic: 'room' });
 			await wait(60);
@@ -187,8 +198,8 @@ describeUWS('cursor + presence tap channels over a real uWS server', () => {
 			await wait(60);
 			expect(attacker.frames).toHaveLength(0);
 
-			// Control: an allowed topic delivers the snapshot.
-			attacker.clear();
+			// A confirmed member of the allowed topic receives its snapshot.
+			await subscribeBase(attacker, 'public');
 			attacker.send({ type: 'cursor-snapshot', topic: 'public' });
 			await wait(60);
 			expect(attacker.frames.length).toBeGreaterThan(0);

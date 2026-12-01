@@ -226,6 +226,7 @@ for (const surface of surfaces) {
 			const watcher = await connect();
 			expect((await rpc(alice, 'join', 'room')).event).toBe('attached');
 
+			expect(await subscribe(watcher, 'room')).toEqual({ type: 'subscribed', reason: undefined });
 			expect(await subscribe(watcher, '__cursor:room')).toEqual({ type: 'subscribed', reason: undefined });
 			expect(await watcher.waitFor(frame => frame?.topic === '__cursor:room' && frame.event === 'catalog', 3000)).not.toBeNull();
 			alice.send({ type: 'cursor', topic: 'room', data: { x: 55, y: 5 } });

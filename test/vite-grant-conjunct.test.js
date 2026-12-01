@@ -201,10 +201,10 @@ describe('dev-server grant conjunct (src/vite.js)', () => {
 		});
 	});
 
-	it('defers to an app subscribe hook rather than the grant set', async () => {
+	it('requires existing membership even with a permissive app observer hook', async () => {
 		const { ws } = await bootDev({ authorizeWireSubscribe: true }, { subscribe: () => null });
 		const platform = ws.getUserData()[WS_PLATFORM];
-		expect(await platform.checkSubscribe(ws, 'never-granted', { requireGrant: true })).toBeNull();
+		expect(await platform.checkSubscribe(ws, 'never-granted', { requireGrant: true })).toBe('FORBIDDEN');
 	});
 
 	it("strict mode requires both the server grant and the app hook's allow", async () => {
@@ -233,19 +233,23 @@ describe('dev-server grant conjunct (src/vite.js)', () => {
 		expect(await platform.checkSubscribe(ws, 'no:granted', { requireGrant: true })).toBe('FORBIDDEN');
 	});
 
-	it('strict arming tightens an observer decision already parked in an app hook', async () => {
+	it('honors revocation while a held observer hook is parked across strict arming', async () => {
+		let observing = false;
 		let hookStarted;
 		let releaseHook;
 		const started = new Promise((resolve) => { hookStarted = resolve; });
 		const parked = new Promise((resolve) => { releaseHook = resolve; });
 		const { ws } = await bootDev({}, {
-			async subscribe() { hookStarted(); await parked; }
+			async subscribe() { if (observing) { hookStarted(); await parked; } }
 		});
 		const platform = ws.getUserData()[WS_PLATFORM];
 
+		expect(await platform.subscribe(ws, 'tenant:victim')).toBeNull();
+		observing = true;
 		const checking = platform.checkSubscribe(ws, 'tenant:victim', { requireGrant: true });
 		await started;
 		expect(platform.authorizeWireSubscribe('strict')).toBe('strict');
+		expect(platform.unsubscribe(ws, 'tenant:victim')).toBe(true);
 		releaseHook();
 		expect(await checking).toBe('FORBIDDEN');
 	});

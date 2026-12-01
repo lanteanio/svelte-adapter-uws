@@ -1729,8 +1729,8 @@ export interface WebSocketOptions {
 	 * not the client's wire frame. Server-side `platform.subscribe` is the
 	 * trusted grant-establishing path and is never gated by this.
 	 * `platform.checkSubscribe(ws, topic, { requireGrant: true })` - the gate
-	 * `presence.sync` and `cursor.snapshot` run - honors the same grant model
-	 * once armed: the topic must be in the connection's grant set AND pass the
+	 * `presence.sync` and `cursor.snapshot` run - requires confirmed base-topic membership
+	 * whenever wire authorization is armed or the app exports an authorization hook. A held topic must pass the
 	 * hook chain, so those snapshot lanes cannot bypass tenant isolation
 	 * either. (`presence.join` is invoked by the app from its own already
 	 * gated subscribe path and is not covered by this.) A framework whose subscriptions
@@ -4160,20 +4160,16 @@ export interface Platform {
 	 * throwing user hook denies with `'INTERNAL_ERROR'` rather than
 	 * crashing the caller.
 	 *
-	 * Pass `{ requireGrant: true }` for an OBSERVER lane - a caller showing a
-	 * connection state for a topic it should already hold, rather than one
-	 * deciding whether to grant it. With wire-subscribe authorization armed
-	 * and no app subscribe hook, that mode also requires the topic to be in
-	 * the connection's grant set (a prior `platform.subscribe`), which is what
-	 * stops `presence.sync` / `cursor.snapshot` handing over a cross-tenant
-	 * roster. Membership is checked again after an async side-effect hook, so a
-	 * `platform.unsubscribe` that lands while authorization is pending revokes
-	 * the observation; a topic genuinely re-granted before the check lands is
-	 * admitted. It is deliberately not the default: the ordinary use below gates
-	 * BEFORE the grant exists, so requiring one would deny every such call.
-	 * Observer mode also applies the configured client wire-topic alphabet,
-	 * because presence/cursor pass a topic named by a snapshot frame rather than
-	 * a server-trusted string.
+	 * Pass `{ requireGrant: true }` for a client-named observer such as a
+	 * presence or cursor snapshot. When wire authorization is armed or the app
+	 * exports an authorization hook, the socket must already hold confirmed
+	 * membership of the base topic. A wrapper around a plugin subscribe hook
+	 * counts as an app hook. An unheld observer is refused before that hook
+	 * runs. A held topic remains subject to the hook and a second membership
+	 * check after it settles. A public deployment with neither authority may
+	 * serve an unheld observer without invoking plugin join hooks.
+	 * Observer mode uses the configured client wire-topic alphabet. Ordinary
+	 * server checks may authorize a topic before establishing membership.
 	 *
 	 * @example
 	 * ```js
@@ -4204,8 +4200,8 @@ export interface Platform {
 	 * cannot be downgraded by a later legacy call. Server-side `platform.subscribe`
 	 * is the trusted grant-establishing path and is never gated by this;
 	 * `platform.checkSubscribe(ws, topic, { requireGrant: true })` - the
-	 * observer-lane mode - additionally requires grant-set membership once
-	 * armed.
+	 * observer-lane mode - requires confirmed membership whenever armed or an
+	 * application authorization hook is exported.
 	 *
 	 * For a framework that owns subscription authorization and routes every
 	 * legitimate subscribe through `platform.subscribe` (e.g. svelte-realtime,

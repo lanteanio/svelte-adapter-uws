@@ -176,9 +176,10 @@ describeUWS('wire-subscribe authorization', () => {
 		expect(() => server.platform.authorizeWireSubscribe('loose')).toThrow(/legacy.*strict/);
 	});
 
-	it('strict arming tightens an observer decision already parked in an app hook', async () => {
+	it('honors revocation while a held observer hook is parked across strict arming', async () => {
 		const { createTestServer } = await import('../src/testing.js');
 		let capturedWs = null;
+		let observing = false;
 		let hookStarted;
 		let releaseHook;
 		const started = new Promise((resolve) => { hookStarted = resolve; });
@@ -186,15 +187,18 @@ describeUWS('wire-subscribe authorization', () => {
 		server = await createTestServer({
 			handler: {
 				open(ws) { capturedWs = ws; },
-				async subscribe() { hookStarted(); await parked; }
+				async subscribe() { if (observing) { hookStarted(); await parked; } }
 			}
 		});
 		const { ws } = await connectClient(server.wsUrl);
 		await new Promise(r => setTimeout(r, 30));
 
+		expect(await server.platform.subscribe(capturedWs, 'tenant:victim')).toBeNull();
+		observing = true;
 		const checking = server.platform.checkSubscribe(capturedWs, 'tenant:victim', { requireGrant: true });
 		await started;
 		expect(server.platform.authorizeWireSubscribe('strict')).toBe('strict');
+		expect(server.platform.unsubscribe(capturedWs, 'tenant:victim')).toBe(true);
 		releaseHook();
 		expect(await checking).toBe('FORBIDDEN');
 
