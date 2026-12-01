@@ -15,7 +15,11 @@ import { hasUWS, startRealRuntime } from './helpers/real-runtime.js';
 
 (hasUWS ? describe : describe.skip)('SSR response sharing', () => {
 	let server;
-	beforeAll(async () => { server = await startRealRuntime(); }, 400000);
+	let runtimeState;
+	beforeAll(async () => {
+		server = await startRealRuntime();
+		runtimeState = await import('./fixture/build/handler/state.js');
+	}, 400000);
 	afterAll(async () => { await server?.stop(); });
 
 	let target = 0;
@@ -354,6 +358,59 @@ import { hasUWS, startRealRuntime } from './helpers/real-runtime.js';
 		expect(rd.body, 'd has followed two leaders and renders for itself').toBe('context=d accept=-');
 		expect((await stats()).renders - before.renders).toBe(4);
 	});
+
+	it('releases departed waiters immediately without waiting for a slow leader', async () => {
+		const path = fresh('cc=public');
+		await warm(path);
+		const before = await stats(true);
+		const until = async (predicate, what, timeoutMs = 2000) => {
+			const deadline = Date.now() + timeoutMs;
+			while (!predicate()) {
+				if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+				await new Promise((resolve) => setTimeout(resolve, 10));
+			}
+		};
+		await until(
+			() => runtimeState.counters.inFlightCount === 0 && runtimeState.requestSignals.size === 0,
+			'prior requests to drain'
+		);
+		const leader = get(path, { ...A, 'x-delay': '4500' });
+		await rendering(before.renders + 1);
+		await until(
+			() => runtimeState.counters.inFlightCount === 1 && runtimeState.requestSignals.size === 1,
+			'only the leader in flight'
+		);
+		const baseInFlight = runtimeState.counters.inFlightCount;
+		const baseSignals = runtimeState.requestSignals.size;
+		const waiterCount = 8;
+		const sockets = [];
+		const waiters = Array.from({ length: waiterCount }, (_, i) =>
+			get(path, { 'x-context': 'waiter' + i }, (req) => { sockets.push(req); }).catch(() => 'gone')
+		);
+		await until(
+			() => runtimeState.counters.inFlightCount >= baseInFlight + waiterCount &&
+				runtimeState.requestSignals.size >= baseSignals + waiterCount,
+			'waiters to join the in-flight render'
+		);
+		const parkedPool = runtimeState.statePool.length;
+		for (const req of sockets) req.destroy();
+		expect(await Promise.all(waiters)).toEqual(Array(waiterCount).fill('gone'));
+		await until(
+			() => runtimeState.counters.inFlightCount === baseInFlight &&
+				runtimeState.requestSignals.size === baseSignals,
+			'departed waiters to release before the leader finishes',
+			2000
+		);
+		expect(runtimeState.counters.inFlightCount).toBe(baseInFlight);
+		expect(runtimeState.requestSignals.size).toBe(baseSignals);
+		expect(runtimeState.statePool.length).toBe(parkedPool + waiterCount);
+		expect(runtimeState.statePool.every((s) => s.body === null && s.signal === null && s.cancelResponse === null)).toBe(true);
+		expect((await stats()).active, 'the leader is still rendering after its waiters released').toBeGreaterThanOrEqual(1);
+		const res = await leader;
+		expect(res.status).toBe(200);
+		expect(res.body).toBe('context=a accept=-');
+		expect((await stats()).renders - before.renders).toBe(1);
+	}, 15000);
 
 	it('holds at most four renders in flight for one target, one per Accept', async () => {
 		const path = fresh('cc=public&vary=Accept');

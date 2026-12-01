@@ -12,6 +12,7 @@ const NO_CACHE = 16;
 const ACCEPT = 32;
 const ACCEPT_ENCODING = 64;
 const OTHER = 128;
+const MALFORMED = 256;
 const MEMBERS = ['public', 's-maxage', 'private', 'no-store', 'no-cache', 'accept', 'accept-encoding'];
 const MEMBER_FLAGS = [PUBLIC, S_MAXAGE, PRIVATE, NO_STORE, NO_CACHE, ACCEPT, ACCEPT_ENCODING];
 
@@ -43,7 +44,10 @@ function memberFlag(value, start, end) {
  * The flags of the members of a comma-separated header list (Cache-Control,
  * Pragma, Vary), without allocating. A member's argument is skipped, a quoted
  * one whole, so a comma inside it (`private="set-cookie, x-user"`) never
- * starts a member of its own.
+ * starts a member of its own; malformed quote syntax (an unterminated quoted
+ * argument, non-whitespace trailing a closed quote before the next comma, or
+ * a quote inside a member name or unquoted argument) sets MALFORMED so
+ * callers fail closed instead of swallowing later directives.
  *
  * @param {string} value
  * @returns {number}
@@ -56,7 +60,10 @@ function listFlags(value) {
 		let c = value.charCodeAt(i);
 		while (i < n && (c === 32 || c === 9)) c = value.charCodeAt(++i);
 		const start = i;
-		while (i < n && c !== 44 && c !== 61) c = value.charCodeAt(++i);
+		while (i < n && c !== 44 && c !== 61) {
+			if (c === 34) return flags | MALFORMED;
+			c = value.charCodeAt(++i);
+		}
 		let end = i;
 		while (end > start) {
 			const t = value.charCodeAt(end - 1);
@@ -68,11 +75,22 @@ function listFlags(value) {
 			c = value.charCodeAt(++i);
 			while (i < n && (c === 32 || c === 9)) c = value.charCodeAt(++i);
 			if (c === 34) {
-				for (c = value.charCodeAt(++i); i < n && c !== 34; c = value.charCodeAt(++i)) {
+				let closed = false;
+				for (i++; i < n; i++) {
+					c = value.charCodeAt(i);
+					if (c === 34) { closed = true; break; }
 					if (c === 92) i++;
 				}
+				if (!closed) return flags | MALFORMED;
+				c = value.charCodeAt(++i);
+				while (i < n && (c === 32 || c === 9)) c = value.charCodeAt(++i);
+				if (i < n && c !== 44) return flags | MALFORMED;
+			} else {
+				while (i < n && c !== 44) {
+					if (c === 34) return flags | MALFORMED;
+					c = value.charCodeAt(++i);
+				}
 			}
-			while (i < n && c !== 44) c = value.charCodeAt(++i);
 		}
 		i++;
 	}
@@ -110,9 +128,9 @@ export function requestMayShare(headers) {
 		headers['x-sveltekit-error'] !== undefined
 	) return false;
 	const cacheControl = headers['cache-control'];
-	if (cacheControl !== undefined && (listFlags(cacheControl) & (NO_CACHE | NO_STORE)) !== 0) return false;
+	if (cacheControl !== undefined && (listFlags(cacheControl) & (NO_CACHE | NO_STORE | MALFORMED)) !== 0) return false;
 	const pragma = headers.pragma;
-	return pragma === undefined || (listFlags(pragma) & NO_CACHE) === 0;
+	return pragma === undefined || (listFlags(pragma) & (NO_CACHE | MALFORMED)) === 0;
 }
 
 /**
@@ -137,7 +155,7 @@ export function responseMayBeShared(response) {
 	const cacheControl = headers.get('cache-control');
 	if (cacheControl === null) return false;
 	const directives = listFlags(cacheControl);
-	if ((directives & (PUBLIC | S_MAXAGE)) === 0 || (directives & (PRIVATE | NO_STORE | NO_CACHE)) !== 0) return false;
+	if ((directives & (PUBLIC | S_MAXAGE)) === 0 || (directives & (PRIVATE | NO_STORE | NO_CACHE | MALFORMED)) !== 0) return false;
 	if (headers.has('set-cookie') || headers.has('content-encoding')) return false;
 	const vary = headers.get('vary');
 	return vary === null || (listFlags(vary) & ~(ACCEPT | ACCEPT_ENCODING)) === 0;

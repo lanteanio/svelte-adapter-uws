@@ -29,6 +29,27 @@ describe('responseMayBeShared', () => {
 		expect(shared({ 'cache-control': 'public, x="a, private, b"' })).toBe(true);
 		expect(shared({ 'cache-control': 'public, x = "a, no-store", y' })).toBe(true);
 	});
+	it('fails closed on unterminated or malformed quoted arguments while allowing properly closed ones', () => {
+		expect(shared({ 'cache-control': 'public, x="a, private' })).toBe(false);
+		expect(shared({ 'cache-control': 'public, x="a\\"' })).toBe(false);
+		expect(shared({ 'cache-control': 's-maxage=60, x="unterminated' })).toBe(false);
+		expect(shared({ 'cache-control': 'public, x="\\' })).toBe(false);
+		expect(shared({ 'cache-control': 'public, x="' })).toBe(false);
+		expect(shared({ 'cache-control': 'public, x="a" y="unterminated' })).toBe(false);
+		expect(shared({ 'cache-control': 'public, x="a" private' })).toBe(false);
+		expect(shared({ 'cache-control': 'public, x="a"; private' })).toBe(false);
+		expect(shared({ 'cache-control': 'public, x="a""b, private"' })).toBe(false);
+		expect(shared({ 'cache-control': 'public, x="\\\\""' })).toBe(false);
+		expect(shared({ 'cache-control': 'public, x=a"unterminated' })).toBe(false);
+		expect(shared({ 'cache-control': 'public, x=a"b, private"' })).toBe(false);
+		expect(shared({ 'cache-control': 'public, "a, private"' })).toBe(false);
+		expect(shared({ 'cache-control': 'public', vary: 'Accept="unterminated' })).toBe(false);
+		expect(shared({ 'cache-control': 'public, x="a, private, b"' })).toBe(true);
+		expect(shared({ 'cache-control': 'public, x=""' })).toBe(true);
+		expect(shared({ 'cache-control': 'public, x="a\\\\"' })).toBe(true);
+		expect(shared({ 'cache-control': 'public, x="a\\", private", y' })).toBe(true);
+		expect(shared({ 'cache-control': 'public, x = "a" , y' })).toBe(true);
+	});
 	it.each(['private', 'no-store', 'no-cache', 'private, no-store', 'private="x-user"', 'no-cache="set-cookie"'])(
 		'refuses public combined with %s', (directive) => {
 			expect(shared({ 'cache-control': 'public, ' + directive })).toBe(false);
@@ -79,6 +100,22 @@ describe('requestMayShare', () => {
 		[{ 'x-sveltekit-error': 'true' }]
 	])('renders on its own for %o', (headers) => {
 		expect(requestMayShare(headers)).toBe(false);
+	});
+	it('fails closed on unterminated or malformed quoted Cache-Control or Pragma arguments', () => {
+		expect(requestMayShare({ 'cache-control': 'x="a, no-cache' })).toBe(false);
+		expect(requestMayShare({ 'cache-control': 'max-age=0, x="a\\"' })).toBe(false);
+		expect(requestMayShare({ 'cache-control': 'x="unterminated' })).toBe(false);
+		expect(requestMayShare({ 'cache-control': 'x="a" no-cache' })).toBe(false);
+		expect(requestMayShare({ 'cache-control': 'x="a" y="unterminated' })).toBe(false);
+		expect(requestMayShare({ 'cache-control': 'x=a"b, no-cache"' })).toBe(false);
+		expect(requestMayShare({ 'cache-control': '"a, no-cache"' })).toBe(false);
+		expect(requestMayShare({ pragma: 'x="a, no-cache' })).toBe(false);
+		expect(requestMayShare({ pragma: 'x="unterminated' })).toBe(false);
+		expect(requestMayShare({ pragma: 'x="a" no-cache' })).toBe(false);
+		expect(requestMayShare({ 'cache-control': 'x=""' })).toBe(true);
+		expect(requestMayShare({ 'cache-control': 'x="a\\", no-cache", max-age=0' })).toBe(true);
+		expect(requestMayShare({ 'cache-control': 'x="a" , max-age=0' })).toBe(true);
+		expect(requestMayShare({ pragma: 'x="a, no-cache", y' })).toBe(true);
 	});
 });
 

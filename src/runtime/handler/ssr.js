@@ -31,15 +31,22 @@ const MAX_SSR_DEDUP_ACCEPTS = 4;
 const MAX_SSR_DEDUP_BODY = 512 * 1024;
 
 /**
- * @typedef {{ accept: string | undefined, shared: Promise<SharedResponse | null>, departed: boolean }} InflightRender
+ * @typedef {{
+ *   accept: string | undefined,
+ *   departed: boolean,
+ *   settled: boolean,
+ *   result: SharedResponse | null,
+ *   waiters: Set<(shared: SharedResponse | null) => void> | null
+ * }} InflightRender
  */
 
 /**
  * In-flight SSR dedup map. Key is method, origin and target (see sharingKey).
  * Value is the renders in flight for that key, one per Accept: the leader's
- * Accept, a Promise that resolves to a SharedResponse (shareable) or null
- * (not shareable), and whether it resolved null because the leader's client
- * went away.
+ * Accept, whether it settled null because the leader's client went away,
+ * whether it has settled and its SharedResponse (or null), and a lazily
+ * allocated set of waiter callbacks so a waiter whose own client disconnects
+ * can detach and release immediately without retaining references on the leader.
  * @type {Map<string, InflightRender[]>}
  */
 const ssrInflight = new Map();
@@ -58,6 +65,39 @@ function inflightRender(key, accept) {
 		for (let i = 0; i < renders.length; i++) if (renders[i].accept === accept) return renders[i];
 	}
 	return undefined;
+}
+
+/**
+ * Wait for an in-flight render to settle, releasing immediately if this
+ * waiter's client disconnects so the waiter drops its entry from `entry.waiters`
+ * and retains no reference on the leader.
+ *
+ * @param {InflightRender} entry
+ * @param {{ aborted: boolean, cancelResponse?: (() => void) | null }} state
+ * @returns {SharedResponse | null | Promise<SharedResponse | null>}
+ */
+function waitForRender(entry, state) {
+	if (state.aborted) return null;
+	if (entry.settled) return entry.result;
+	return new Promise((resolve) => {
+		let done = false;
+		/** @param {SharedResponse | null} value */
+		const finish = (value) => {
+			if (done) return;
+			done = true;
+			if (state.cancelResponse === onAbort) state.cancelResponse = null;
+			if (entry.waiters !== null) {
+				entry.waiters.delete(finish);
+				if (entry.waiters.size === 0) entry.waiters = null;
+			}
+			resolve(value);
+		};
+		const onAbort = () => finish(null);
+		if (entry.waiters === null) entry.waiters = new Set();
+		entry.waiters.add(finish);
+		state.cancelResponse = onAbort;
+		if (state.aborted) onAbort();
+	});
 }
 
 // Keys a render answered publicly within the last 30 s, with up to four
@@ -737,7 +777,7 @@ async function handleSSRTraced(res, method, url, headers, remoteAddress, state, 
 			// went away waits for the render that takes its place, and follows
 			// at most two leaders before it renders for itself.
 			for (let round = 0; existing !== undefined && round < 2; round++) {
-				const shared = await existing.shared;
+				const shared = await waitForRender(existing, state);
 				if (state.aborted) return;
 				if (shared) {
 					// Each request gets an independent body reader over the owned bytes.
@@ -760,9 +800,25 @@ async function handleSSRTraced(res, method, url, headers, remoteAddress, state, 
 				if (!existing.departed) break;
 				existing = inflightRender(/** @type {string} */ (dedupKey), accept);
 			}
-			/** @type {((shared: SharedResponse | null) => void) | null} */
-			let resolveShared = null;
-			const settle = (/** @type {SharedResponse | null} */ shared) => { if (resolveShared !== null) resolveShared(shared); };
+			/** @type {InflightRender | null} */
+			let entry = null;
+			const settle = (/** @type {SharedResponse | null} */ shared) => {
+				if (entry === null || entry.settled) return;
+				entry.settled = true;
+				entry.result = shared;
+				const list = ssrInflight.get(/** @type {string} */ (dedupKey));
+				if (list !== undefined) {
+					const at = list.indexOf(entry);
+					if (at !== -1) list.splice(at, 1);
+					if (list.length === 0) ssrInflight.delete(/** @type {string} */ (dedupKey));
+				}
+				const waiters = entry.waiters;
+				if (waiters !== null) {
+					entry.waiters = null;
+					for (const finish of waiters) finish(shared);
+					waiters.clear();
+				}
+			};
 			// A place among the MAX_SSR_DEDUP requests that render as leaders or
 			// read into the sharing buffer. It is given back once the answer is
 			// read and settled, before it is written, so a slow reader holds none.
@@ -773,13 +829,17 @@ async function handleSSRTraced(res, method, url, headers, remoteAddress, state, 
 			if (dedupKey !== null && existing === undefined && ssrHeld < MAX_SSR_DEDUP && !state.aborted && !state.signal?.aborted) {
 				const renders = ssrInflight.get(dedupKey);
 				if ((renders === undefined || renders.length < MAX_SSR_DEDUP_ACCEPTS) && ssrPublic.has(dedupKey, accept)) {
-					// Leader: register the promise before any await so waiters attach to it
-					const sharedPromise = /** @type {Promise<SharedResponse | null>} */ (
-						new Promise((r) => { resolveShared = r; })
-					);
-					const entry = /** @type {InflightRender} */ ({ accept, shared: sharedPromise, departed: false });
-					if (renders === undefined) ssrInflight.set(dedupKey, [entry]);
-					else renders.push(entry);
+					// Leader: register the entry before any await so waiters attach to it
+					const leaderEntry = /** @type {InflightRender} */ ({
+						accept,
+						departed: false,
+						settled: false,
+						result: null,
+						waiters: null
+					});
+					entry = leaderEntry;
+					if (renders === undefined) ssrInflight.set(dedupKey, [leaderEntry]);
+					else renders.push(leaderEntry);
 					holds = true;
 					ssrHeld++;
 					// A render whose client went away may have seen its request
@@ -788,15 +848,13 @@ async function handleSSRTraced(res, method, url, headers, remoteAddress, state, 
 					// the render, and its place goes back with them. The
 					// disconnect calls state.cancelResponse, which nothing else
 					// holds while the render runs.
-					depart = () => { entry.departed = true; settle(null); release(); };
-					// Always remove when settled, even on throw
-					sharedPromise.finally(() => {
-						const list = ssrInflight.get(dedupKey);
-						if (list === undefined) return;
-						const at = list.indexOf(entry);
-						if (at !== -1) list.splice(at, 1);
-						if (list.length === 0) ssrInflight.delete(dedupKey);
-					});
+					depart = () => {
+						if (!leaderEntry.settled) {
+							leaderEntry.departed = true;
+							settle(null);
+						}
+						release();
+					};
 				}
 			}
 			let judged = false;
@@ -812,7 +870,12 @@ async function handleSSRTraced(res, method, url, headers, remoteAddress, state, 
 				if (depart !== null) state.cancelResponse = depart;
 				const response = await server.respond(request, { platform: requestPlatform, getClientAddress });
 				if (state.cancelResponse === depart) state.cancelResponse = null;
-				if (state.aborted) { settle(null); response.body?.cancel().catch(() => {}); return; }
+				if (state.aborted) {
+					if (depart !== null) depart();
+					else settle(null);
+					response.body?.cancel().catch(() => {});
+					return;
+				}
 
 				// A never-ending SSE stream (see isDedupBufferable) must not be
 				// buffered: arrayBuffer() on it would await forever. Other bodies
@@ -879,10 +942,12 @@ async function handleSSRTraced(res, method, url, headers, remoteAddress, state, 
 				// A render that failed before its answer was judged is no public
 				// answer: waiting for its key would only cost a second render.
 				if (!judged && !state.aborted) note(false);
-				settle(null);
+				if (state.aborted && depart !== null) depart();
+				else settle(null);
 				throw err;
 			} finally {
 				if (depart !== null && state.cancelResponse === depart) state.cancelResponse = null;
+				settle(null);
 				release();
 			}
 			return;
