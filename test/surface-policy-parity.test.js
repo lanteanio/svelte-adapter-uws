@@ -1258,8 +1258,8 @@ describe('every socket surface routes its subscribe decisions through the shared
 	// and stays green otherwise.
 	//
 	// The shared row is the enrolment that lives OUTSIDE the surfaces: the
-	// observer lane (authorizeDerivedSubscribe) begins, settles and reads its
-	// denial provenance in ws-symbols.js itself, and trackedUnsubscribe
+	// observer authorization and pending tap installation each begin a token.
+	// Both use closeEnrolment to settle and read denial provenance. trackedUnsubscribe
 	// tombstones there. The per-surface rows cannot see it, so it is counted
 	// where it lives.
 	// Each single wire lane also settles three held/recover refusals: the
@@ -1267,7 +1267,7 @@ describe('every socket surface routes its subscribe decisions through the shared
 	// The test server final gate now settles without granting, as production
 	// does; the dev lane keeps that refusal in its shared landing branch.
 	const ENROLMENT = [
-		{ fn: 'beginPendingSubscribe', production: 3, testing: 3, dev: 3, shared: 1 },
+		{ fn: 'beginPendingSubscribe', production: 3, testing: 3, dev: 3, shared: 2 },
 		// Each surface also settles a denial when strict policy arms during awaited resume.
 		{ fn: 'settlePendingSubscribe', production: 7, testing: 7, dev: 7, shared: 1 },
 		{ fn: 'settleHeldSubscribe', production: 4, testing: 4, dev: 4, shared: 1 },

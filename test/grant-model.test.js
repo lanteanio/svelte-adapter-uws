@@ -311,14 +311,17 @@ describe('grant-model wiring - source guards', () => {
 		// attach, so the grant requirement is the argument: only the observer
 		// passes it.
 		const cursorTap = [
-			'const allowed = await authorizeDerivedSubscribe(ws, topic, async () =>',
+			'const { allowed, live } = await pendingSubscribe(ws, tap, async ({ cancelled, install }) => {',
+			'const authorized = await authorizeDerivedSubscribe(ws, topic, async () =>',
 			'(reason = await platform.checkSubscribe(ws, topic, check))',
 			');',
-			'const live = settlePendingSubscribe(ud, tap, tapToken, allowed);',
-			"if (!allowed) return typeof reason === 'string' ? reason : 'FORBIDDEN';",
-			"if (!live) return 'FORBIDDEN';"
+			'if (!authorized || cancelled()) return false;',
+			'if (install()) return true;'
 		];
-		expectStatementBlock(cursorSrc, cursorTap, 'cursor asks the platform and acts on its answer');
+		expectStatementBlock(cursorSrc, cursorTap, 'cursor installs only after authorization while the pending tap is live');
+		expectStatement(cursorSrc, 'if (allowed && live) return null;', 'only a live allowed enrollment succeeds');
+		expectStatement(cursorSrc, "if (!allowed && typeof reason === 'string') return reason;", 'cursor preserves the refusal');
+		expectStatement(cursorSrc, "return closed() ? 'WS_CLOSED' : 'FORBIDDEN';", 'cancelled enrollment refuses the tap');
 		expectStatement(cursorSrc, 'const OBSERVER_CHECK = Object.freeze({ requireGrant: true });', 'the observer check asks for the stricter gate');
 		expectStatement(cursorSrc, 'const refused = await admitTap(ws, room, platform, OBSERVER_CHECK);', 'the observer lane passes it');
 		expectStatement(cursorSrc, 'const refused = await admitTap(ws, topic, platform, undefined);', 'attach runs the ordinary server check');

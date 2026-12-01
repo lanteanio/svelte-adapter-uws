@@ -319,7 +319,10 @@ describe('every surface hands its control sender to the shared routes', () => {
 
 	it('the dev plugin answers the JSON game lane through its budgeted sender', () => {
 		const vite = read('../src/vite.js');
-		expectStatement(vite, 'sendControlWrappedV(wrapped, denied);', 'vite.js JSON game denial');
+		expectStatement(vite, 'return relayClientGame(wrapped, context.platform, true, grantTopic, msg, sendControlWrappedV);', 'Vite supplies the budgeted game reply');
+		const game = read('../src/runtime/handler/game-ingress.js');
+		expectStatement(game, 'if (denied !== null) return sendControl(ws, denied);', 'admission denial uses the supplied control sender');
+		expectStatement(game, "return sendControl(ws, JSON.stringify({ type: 'game-denied', reason: 'INVALID', id: value.id }));", 'serialization denial uses the supplied control sender');
 		expect(vite).not.toMatch(/wrapped\.send\(denied\)/);
 	});
 });

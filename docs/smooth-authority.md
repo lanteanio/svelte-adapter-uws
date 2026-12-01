@@ -78,27 +78,26 @@ runTick();
 
 ## Handle callback failures
 
-`drain()` processes the remaining entities after an `apply` or `onMissing` failure.
-It then throws one `SmoothDrainError` with code `SMOOTH_DRAIN_FAILED`. The
-`failures` array contains the first failed callback for each affected entity, in
-processing order. Each entry has its `key`, `commandId` and exact thrown `cause`.
-Client IDs are nonnegative, injected command IDs are negative, and `onMissing`
-has a null ID. The error's own `key`, `commandId` and `cause` describe the first
-failure. These details and `partial` are non-enumerable.
+**Mechanics:** After an `apply` or `onMissing` failure, `drain()` finishes the other
+entities, then throws `SmoothDrainError` (`SMOOTH_DRAIN_FAILED`). Its `failures`
+list records each entity's first failure in processing order, with its `key`,
+`commandId` and original `cause`. Client command IDs are nonnegative, injected
+IDs are negative, and `onMissing` uses null. The error also exposes the first
+failure's fields. Those fields, `failures` and `partial` are non-enumerable.
 
-Deliver `partial` exactly once through the ordinary update, acknowledgement and
+**Required action:** Deliver `partial` exactly once through the ordinary update, acknowledgement and
 event paths. It includes successful entities on either side of a failure and
 any owner or `onMissing` state committed before a failed injection. Its `idle`
 is false. The failed batch's state and events are discarded. Its commands remain
 queued in order, subject to `queueCap`. Keep `apply` pure and return immutable state.
 
-The example calls `authority.remove(key)` after delivery. This drops the failed
+**Example:** The example calls `authority.remove(key)` after delivery. This drops the failed
 entity's state and queued commands, including the retained command that would
 fail again. Publish a departure or rejoin the entity with `ensure` and trusted
 state if your application needs either. To retry a transient failure, retain
 that entity and call `drain()` on a later tick.
 
-An optional synchronous `validateCommand(command)` runs during `enqueue` before
+**Limits:** An optional synchronous `validateCommand(command)` runs during `enqueue` before
 a client command can evict queued work. Return `true` to accept the payload.
 Other results and thrown validation errors skip that command. The newest
 `queueCap` entries of a batch are considered, and trusted `inject` commands

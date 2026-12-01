@@ -161,22 +161,19 @@ const surfaces = [
 		file: new URL('../src/runtime/handler.js', import.meta.url),
 		ingressWork: 'runIngressApplicationWork',
 		gameWork: 'runGameApplicationWork',
-		hookBoundaries: 2,
-		selfDeferrals: 0
+		hookBoundaries: 2
 	},
 	{
 		file: new URL('../src/testing.js', import.meta.url),
 		ingressWork: 'runIngressApplicationWorkT',
 		gameWork: 'runGameApplicationWorkT',
-		hookBoundaries: 1,
-		selfDeferrals: 1
+		hookBoundaries: 1
 	},
 	{
 		file: new URL('../src/vite.js', import.meta.url),
 		ingressWork: 'runIngressApplicationWorkV',
 		gameWork: 'runGameApplicationWorkV',
-		hookBoundaries: 1,
-		selfDeferrals: 1
+		hookBoundaries: 1
 	}
 ];
 
@@ -185,7 +182,13 @@ function occurrences(source, pattern) {
 }
 
 describe('application-message admission containment', () => {
-	it.each(surfaces)('enumerates every application dispatch sink in $file', ({ file, ingressWork, gameWork, hookBoundaries, selfDeferrals }) => {
+	it('keeps the authoritative publish inside the shared client game boundary', () => {
+		const shared = readFileSync(new URL('../src/runtime/handler/game-ingress.js', import.meta.url), 'utf8');
+		expect(occurrences(shared, /\.publishGame\(/g)).toBe(1);
+		expect(shared).toContain('return platform.publishGame(ws, grantTopic, value.event, value.data, value.id);');
+	});
+
+	it.each(surfaces)('enumerates every application dispatch sink in $file', ({ file, ingressWork, gameWork, hookBoundaries }) => {
 		const source = readFileSync(file, 'utf8');
 		const ingressStart = source.indexOf(`const ${ingressWork}`);
 		const ingressDefinition = source.slice(ingressStart, source.indexOf(';', ingressStart) + 1);
@@ -196,17 +199,13 @@ describe('application-message admission containment', () => {
 		// hook. Exactly one ingress/game sink per surface prevents a new bypass
 		// from being added without extending this explicit manifest.
 		expect(occurrences(source, /\bdispatchIngressFrame\(/g)).toBe(1);
-		// A platform defined in this file re-enters its own publishGame once
-		// while a delivery authorization decision is pending. That deferral is
-		// not a dispatch sink, so it is pinned on its own and kept out of the
-		// sink count. The production platform lives in handler/platform.js.
-		// Any indentation: the dev platform is built per handler instance.
-		const selfDeferral = /^(\t+)publishGame\(senderWs, topic, event, data, id\) \{\n\1\tif \(deliveryAuthorization\.deciding\) \{\n\1\t\tdeliveryAuthorization\.deferOperation\(\(\) => platform\.publishGame\(senderWs, topic, event, data, id\)\);\n/gm;
-		expect(occurrences(source, selfDeferral)).toBe(selfDeferrals);
-		expect(occurrences(source, /\.publishGame\(/g) - occurrences(source, selfDeferral)).toBe(1);
+		// JSON ingress delegates to the single shared game route. A direct
+		// platform call on any surface would bypass its input and error policy.
+		expect(occurrences(source, /\brelayClientGame\(/g)).toBe(1);
+		expect(occurrences(source, /\.publishGame\(/g)).toBe(0);
 		expect(occurrences(source, /await runAdmittedMessageHook\(/g)).toBe(hookBoundaries);
 		expect(ingressDefinition).toContain('dispatchIngressFrame(');
-		expect(gameDefinition).toContain('.publishGame(');
+		expect(gameDefinition).toContain('return relayClientGame(');
 
 		// Both named sinks must be passed through the common boundary exactly
 		// once. Replacing either call with a direct dispatch is a failing mutation.
