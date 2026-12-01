@@ -65,13 +65,17 @@ and the answer waits until the body has arrived: an application can return its
 response first and finish reading, and the client receives that response once its
 upload is complete. A reader that takes nothing during a whole ten-second pause has
 stopped; its read fails, and the answer waits for the rest to be discarded. Under a
-response already under way nothing can pause, so a body nothing reads, whether the
-application holds it or never touched it, is queued in memory as it arrives, up to
-its budget, until the end of the response waits for it, and so is what a slower
-reader has yet to take; a cancelled body is discarded as it arrives. From then, a
-read pass that leaves the reader's 64 KiB queue full fails the read of a body the
-application holds, and the end of the response waits for the rest to be discarded
-instead, as it does for a body nothing holds.
+response already under way nothing can pause, so only a body the application holds
+(for example a reader taken early, request.clone(), or a pipe stalled behind a slow
+response reader) is queued in memory as it arrives, up to its route budget, while
+the response streams, along with what a slower reader has yet to take, until the
+end of the response waits for it; a cancelled body is discarded as it arrives. A
+body nothing holds fails its read and discards incoming chunks once the 64 KiB read
+queue fills, with discarded bytes still counted against the route budget. Once the
+end of the response waits for the body, a read pass that leaves the reader's 64 KiB
+queue full fails the read of a body the application holds, and the end of the
+response waits for the rest to be discarded instead, as it does for a body nothing
+holds.
 
 The rest of a body nothing reads is read and discarded before its answer goes out,
 and the connection is kept, so a client that writes its whole request before it
@@ -224,13 +228,20 @@ replay.replay(), for example, sends each missed row and its end separately, so a
 operation a policy issues while deciding one row can precede the next. Operations
 a policy issues after an await are not deferred.
 
-A publish or wire send issued synchronously by the policy queues its complete
-operation: serialization, codec state, sequence allocation and relay all run after
-the enclosing call. Scalar options and entry references are captured when issued;
-keep payload objects and codecs unchanged until the enclosing platform call
-returns. A queued wire send returns 0. A publish reports current subscribers (or
-relay), not eventual admission. A deferred serialization or codec error fails the
-policy recipient with 1011. A nested publishGame returns
+A publish or wire send issued synchronously by the policy validates seq options,
+captures scalar options and entry references, and serializes its JSON data
+payload at the call, throwing synchronously there; the queued delivery reuses
+those call-time JSON bytes rather than serializing again. Codec encoding, codec
+state, sequence allocation and relay still run after the enclosing platform call
+returns, so only a wire codec and its live input object have to stay unchanged
+until then. Exceptions: publishWireBatch captures each entry's data JSON at the
+call while an invalid topic or event name throws on drain, and sendWire /
+sendWireBatch to a connection holding an active binary capability (with a
+stateful codec for sendWireBatch) capture no JSON up front, so if the codec
+declines on drain an unserializable value fails then. A queued wire send returns
+0. A publish reports current subscribers (or relay), not eventual admission. A
+failure of the queued part (codec encode throw or deferred drain failure) fails
+the policy recipient with 1011. A nested publishGame returns
 { seq: null, delivered: 0 }, meaning queued with no assigned sequence or delivered
 frames yet; that result does not change later. Issue it outside the policy when
 the assigned sequence is needed.

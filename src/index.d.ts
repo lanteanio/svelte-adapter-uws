@@ -4206,13 +4206,21 @@ export interface Platform {
 	 * while a policy call is running (send, publish, control frame, end) runs after the whole
 	 * platform call being decided, in the order issued, and none while a
 	 * policy call is running; a refused connection is closed once that call
-	 * finished. A nested publish or wire send queues its complete operation,
-	 * including serialization, codec state, sequence allocation and relay. Its
-	 * scalar options and entry references are captured at the call; keep payload
-	 * objects and codecs unchanged until the enclosing platform call returns.
-	 * A queued wire send returns 0; a publish reports current subscribers (or
-	 * relay), not eventual admission. A deferred serialization/codec throw fails
-	 * the policy recipient with 1011. A nested publishGame returns
+	 * finished. A nested publish or wire send validates seq options, captures
+	 * scalar options and entry references, and serializes its JSON data
+	 * payload at the call, throwing synchronously there; queued delivery reuses
+	 * those call-time JSON bytes rather than serializing again. Codec encoding,
+	 * codec state, sequence allocation and relay still run after the enclosing
+	 * platform call returns, so only a wire codec and its live input object
+	 * have to stay unchanged until then. Exceptions: `publishWireBatch`
+	 * captures each entry's data JSON at the call while invalid topic or event
+	 * names throw on drain, and `sendWire` / `sendWireBatch` to a connection
+	 * holding an active binary capability (with a stateful codec for
+	 * `sendWireBatch`) capture no JSON up front, so if the codec declines on
+	 * drain an unserializable value fails then. A queued wire send returns 0; a
+	 * publish reports current subscribers (or relay), not eventual admission. A
+	 * failure of the queued part (codec encode throw or deferred drain failure)
+	 * fails the policy recipient with 1011. A nested publishGame returns
 	 * { seq: null, delivered: 0 }: queued, with no sequence assigned yet.
 	 * Plugin helpers such as `replay.replay()` make one platform
 	 * call per frame. After a connection's close event, sends to it fail as on the
