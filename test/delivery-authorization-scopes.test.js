@@ -141,6 +141,22 @@ describe('delivery authorization fan-out scopes', () => {
 		}`)).toEqual([file + ':platform.all:loop']);
 	});
 
+	it('follows private helpers from execution, including a named synchronous callback', () => {
+		const file = 'src/fixture.js';
+		const factory = (body) => `function make(ws) {
+			function emit() { deliveryAuthorization.send(ws, 'f'); }
+			const sendOne = () => emit();
+			${body}
+			return { sendOne };
+		}
+		export function twice(ws) { make(ws); make(ws); }`;
+		expect(one(factory(''))).toEqual([]);
+		expect(one(factory('emit();'))).toEqual([file + ':twice:sequence']);
+		expect(one(factory('sendOne();'))).toEqual([file + ':twice:sequence']);
+		expect(one(factory('ws.cork(sendOne);'))).toEqual([file + ':twice:sequence']);
+		expect(one(factory('setTimer(sendOne, 0);'))).toEqual([]);
+	});
+
 	it('refuses the gate under another name and its methods read without a call', () => {
 		const file = 'src/fixture.js';
 		expect(one(`export function aliased(s) { const gate = deliveryAuthorization; for (const ws of s) gate.send(ws, 'f'); }`))

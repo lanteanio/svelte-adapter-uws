@@ -242,18 +242,20 @@ export function auditDeliveryScopes(modules) {
 
 	const allFunctions = [];
 	for (const { file, ast } of files) walk(ast, (node) => { if (isFunction(node)) allFunctions.push({ file, fn: node }); });
-	// A function that builds a named object does not run that object's methods
-	// by defining them (a factory returning a fresh platform); each method is
-	// audited as a function of its own and reached through the platform names.
-	const definedMethods = new Set();
+	// A factory defines private helpers and object methods without running them.
+	// Audit each body on its own and reach it from the factory only at a call.
+	const definitions = new Set();
 	for (const { ast } of files) {
 		walk(ast, (node) => {
-			if (node.type !== 'VariableDeclarator' || node.init?.type !== 'ObjectExpression') return;
-			for (const property of node.init.properties) if (property.type === 'Property' && isFunction(property.value)) definedMethods.add(property.value);
+			if (node.type === 'FunctionDeclaration') definitions.add(node);
+			if (node.type !== 'VariableDeclarator') return;
+			if (isFunction(node.init)) definitions.add(node.init);
+			if (node.init?.type !== 'ObjectExpression') return;
+			for (const property of node.init.properties) if (property.type === 'Property' && isFunction(property.value)) definitions.add(property.value);
 		});
 	}
 	const walkRun = (node, visit, ancestors = []) => {
-		if (!node || typeof node.type !== 'string' || definedMethods.has(node)) return;
+		if (!node || typeof node.type !== 'string' || definitions.has(node)) return;
 		visit(node, ancestors);
 		const next = [...ancestors, node];
 		for (const child of children(node)) walkRun(child, visit, next);
@@ -267,7 +269,15 @@ export function auditDeliveryScopes(modules) {
 			let reaches = false;
 			walkRun(fn.body, (node, ancestors) => {
 				if (reaches || node.type !== 'CallExpression') return;
-				if (isGateCall(node, DECIDING_GATE_METHODS) || targets(file, node, [fn, ...ancestors]).some((t) => reaching.has(t.fn))) reaches = true;
+				const path = [fn, ...ancestors];
+				if (isGateCall(node, DECIDING_GATE_METHODS) || targets(file, node, path).some((t) => reaching.has(t.fn))) {
+					reaches = true;
+					return;
+				}
+				// A named callback may execute inside the call, including cork().
+				// A timer, promise or event listener runs as a later operation.
+				reaches = node.arguments.some((arg) => (arg.type === 'Identifier' || arg.type === 'MemberExpression') &&
+					!laterCallback(file, node, arg) && named(file, arg, path).some((t) => reaching.has(t.fn)));
 			});
 			if (reaches) { reaching.add(fn); changed = true; }
 		}
@@ -337,18 +347,23 @@ export function auditDeliveryScopes(modules) {
 		}
 	}
 
-	// A callback handed to this call (as `argument`, when given) runs later,
-	// or once inside it.
-	function exemptCallee(file, call, argument) {
+	// These callbacks run later as separate operations. Synchronous once-only
+	// calls such as cork() still contribute to their caller's reachability.
+	function laterCallback(file, call, argument) {
 		const callee = call.callee;
 		if (callee.type === 'MemberExpression' && !callee.computed) {
 			const gate = callee.object.type === 'Identifier' && callee.object.name === GATE_NAME;
 			const writeCallback = !gate && WRITE_METHODS.has(callee.property.name) && call.arguments.length >= 2 &&
 				argument !== undefined && argument === call.arguments.at(-1) && isFunction(argument);
 			return (gate && callee.property.name === 'deferOperation') || writeCallback ||
-				LATER_METHODS.has(callee.property.name) || ONCE_METHODS.has(callee.property.name);
+				LATER_METHODS.has(callee.property.name);
 		}
 		return callee.type === 'Identifier' && TIMER_CALLEES.has(callee.name) && !tables.get(file).bare.has(callee.name);
+	}
+	function exemptCallee(file, call, argument) {
+		const callee = call.callee;
+		return laterCallback(file, call, argument) ||
+			(callee.type === 'MemberExpression' && !callee.computed && ONCE_METHODS.has(callee.property.name));
 	}
 	// The reaching functions an argument hands over, inline or by name.
 	const handedOver = (file, argument, ancestors) => (isFunction(argument) || argument.type === 'Identifier' ||
