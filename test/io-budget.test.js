@@ -2504,7 +2504,7 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// Game delivery prepares the room envelope and negotiated payload before sequencing.
 	// Policy-deferred publications retain serialized bytes separately from codec input and egress admission.
 	// The platform closure includes bounded reporting for socket and pressure errors.
-	platform: 'ba14e909a5f609d82fbec5f9abda178133fc0d64b6056e1def857ac5646e9807',
+	platform: 'cf7ba036054de670c9d63fec45bb043f2743f15a51a72e84eacf1911f9ea90ab',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,

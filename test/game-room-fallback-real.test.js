@@ -135,6 +135,19 @@ it('retains the room flag within its single connection mapping when an announcem
 	expect(gameRoomUsesJson({}, room)).toBe(false);
 });
 
+it('discards late data and announcement receipts after connection cleanup', () => {
+	const ud = {};
+	const topic = 'game-room-closed';
+	const { id } = allocWireId(ud, WS_TOPIC_IDS, topic);
+	const binding = gameAnnouncementReceipt(ud, topic, id);
+	const frame = gameDeliveryReceipt(ud, topic, 1, '{}');
+	ud[WS_TOPIC_IDS] = undefined;
+	binding.onDrop();
+	frame.onDrop();
+	expect(frame.useGameEnvelope()).toBe(false);
+	expect(ud[WS_TOPIC_IDS]).toBeUndefined();
+});
+
 it('charges a held fallback envelope and preserves compact records preceding a refused offer', async () => {
 	const gate = createDeliveryAuthorization();
 	const topic = 'game-room-bounded-hold';

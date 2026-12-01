@@ -157,6 +157,7 @@ export function gameRoomUsesJson(ud, topic, seq = Infinity) {
 // occupies its original entry even if a failed announce retired the id.
 export function markGameRoomJson(ud, topic, seq) {
 	const slot = ud[WS_TOPIC_IDS];
+	if (!slot) return; // A delayed transport receipt can arrive after close.
 	slot.hasGameDrop = true;
 	const entries = slot.byName;
 	const prior = entries.get(topic);
