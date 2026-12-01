@@ -112,6 +112,22 @@ async function closeWith(url, probe) {
 	return { closed, error: c.state.error };
 }
 
+describe.skipIf(!hasUWS)('native peer close codes at the supported floor', () => {
+	it.each([[1008, 1008], [1013, 1006], [4410, 4410]])('delivers peer code %i to the close hook as %i', async (requested, delivered) => {
+		const { createTestServer } = await import('../src/testing.js');
+		let recordClose;
+		const observed = new Promise((resolve) => { recordClose = resolve; });
+		const server = await createTestServer({ handler: {
+			close(_ws, context) { recordClose({ code: context.code, leave: context.leave }); }
+		} });
+		teardown.push(() => server.close());
+		const peer = await client(server.wsUrl);
+		peer.ws.close(requested, 'left');
+		expect(await within(observed, 3000)).toEqual({ code: delivered, leave: requested === 4410 });
+		await within(peer.closed, 3000);
+	});
+});
+
 const SURFACES = [
 	...(hasUWS ? [{ label: 'production', boot: bootProduction }] : []),
 	...(hasUWS ? [{ label: 'createTestServer', boot: bootTesting }] : []),

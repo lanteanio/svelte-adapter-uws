@@ -521,6 +521,11 @@ close frame, reads as a navigation or a drop and is held. A revoked user's
 entry ends with the `4403` that revokes it, since the client does not
 reconnect to reclaim it.
 
+On the native reference server with uWebSockets.js 20.69.0, a peer that
+sends `1013` reaches the close hook as `1006`. Presence therefore applies
+its abnormal-close grace window. A server-initiated `1013` retains its code.
+Peer-sent `1008` and `4410` reach the hook unchanged.
+
 These close codes are registered in appendix C.7, which section 10 makes
 additive.
 
