@@ -14,12 +14,13 @@ import { excludedDotPath } from './runtime/utils/dot-path.js';
  * of entries into a warning nobody can read.
  *
  * @param {string} dir
+ * @param {boolean} [precompress=true]
  * @returns {string[]}
  */
-export function listExcludedDotPaths(dir) {
+export function listExcludedDotPaths(dir, precompress = true) {
 	/** @type {string[]} */
 	const refused = [];
-	scan(dir, '', refused);
+	scan(dir, '', refused, precompress);
 	return refused;
 }
 
@@ -27,8 +28,9 @@ export function listExcludedDotPaths(dir) {
  * @param {string} dir
  * @param {string} prefix
  * @param {string[]} refused
+ * @param {boolean} precompress
  */
-function scan(dir, prefix, refused) {
+function scan(dir, prefix, refused, precompress) {
 	let entries;
 	try {
 		entries = fs.readdirSync(dir, { withFileTypes: true });
@@ -38,16 +40,17 @@ function scan(dir, prefix, refused) {
 	// Sorted so the warning lists offenders in a stable order across platforms.
 	entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 	for (const entry of entries) {
-		// Precompressed siblings mirror serving's own skip: a `.br`/`.gz` file
-		// is never standalone-served in any configuration, so it is not an
-		// offender to name - and naming it would triple-list one dotfile when
-		// the build compressed it.
-		if (entry.isFile() && (entry.name.endsWith('.br') || entry.name.endsWith('.gz'))) continue;
+		// Mirror serving's own skip: a `.br`/`.gz` file is treated as a
+		// precompressed sibling only when precompression is enabled and its
+		// uncompressed base file sits beside it, so standalone dot-named
+		// archives like `.backup.tar.gz` are still reported.
+		if (precompress && entry.isFile() && (entry.name.endsWith('.br') || entry.name.endsWith('.gz')) &&
+			fs.statSync(path.join(dir, entry.name.slice(0, -3)), { throwIfNoEntry: false })?.isFile()) continue;
 		const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
 		if (excludedDotPath(rel)) {
 			refused.push(entry.isDirectory() ? `${rel}/` : rel);
 			continue;
 		}
-		if (entry.isDirectory()) scan(path.join(dir, entry.name), rel, refused);
+		if (entry.isDirectory()) scan(path.join(dir, entry.name), rel, refused, precompress);
 	}
 }

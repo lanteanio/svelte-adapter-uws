@@ -1329,8 +1329,8 @@ export default function (opts = {}) {
 			if (!staticDotfiles) {
 				const outBase = kitConfig.paths.base;
 				const refused = [...new Set([
-					...listExcludedDotPaths(`${out}/client${outBase}`),
-					...listExcludedDotPaths(`${out}/prerendered${outBase}`)
+					...listExcludedDotPaths(`${out}/client${outBase}`, precompress),
+					...listExcludedDotPaths(`${out}/prerendered${outBase}`, precompress)
 				])];
 				if (refused.length) {
 					// Every offender is named - a refused directory collapses to one

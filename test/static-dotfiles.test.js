@@ -179,6 +179,38 @@ describe('listExcludedDotPaths', () => {
 	it('returns nothing for a missing directory', () => {
 		expect(listExcludedDotPaths(path.join(tmp, 'no-such-dir'))).toEqual([]);
 	});
+
+	it('reports standalone dot-named archives while skipping precompressed siblings only when precompress is on', () => {
+		const archiveDir = fs.mkdtempSync(path.join(os.tmpdir(), 'uws-dot-archives-'));
+		try {
+			fs.writeFileSync(path.join(archiveDir, '.backup.tar.gz'), 'archive');
+			fs.writeFileSync(path.join(archiveDir, '.notes.br'), 'standalone');
+			fs.writeFileSync(path.join(archiveDir, '.gz'), 'literal');
+			fs.writeFileSync(path.join(archiveDir, 'asset.js'), 'regular');
+			fs.writeFileSync(path.join(archiveDir, 'asset.js.gz'), 'sibling');
+			fs.writeFileSync(path.join(archiveDir, 'asset.js.br'), 'sibling');
+			fs.writeFileSync(path.join(archiveDir, '.packed.txt'), 'dotfile');
+			fs.writeFileSync(path.join(archiveDir, '.packed.txt.gz'), 'sibling');
+			fs.writeFileSync(path.join(archiveDir, '.packed.txt.br'), 'sibling');
+
+			expect(listExcludedDotPaths(archiveDir, true)).toEqual([
+				'.backup.tar.gz',
+				'.gz',
+				'.notes.br',
+				'.packed.txt'
+			]);
+			expect(listExcludedDotPaths(archiveDir, false)).toEqual([
+				'.backup.tar.gz',
+				'.gz',
+				'.notes.br',
+				'.packed.txt',
+				'.packed.txt.br',
+				'.packed.txt.gz'
+			]);
+		} finally {
+			fs.rmSync(archiveDir, { recursive: true, force: true });
+		}
+	});
 });
 
 describeMaybe('index-time exclusion (built runtime)', () => {

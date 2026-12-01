@@ -83,6 +83,42 @@ describeUWS('encoded static and prerendered names on the built runtime', () => {
 		}
 	});
 
+	it('serves literal bare-percent static and prerendered paths while refusing missing bad escapes', async () => {
+		const pngBody = 'bare-percent-png-bytes';
+		index('/bare-percent-assets', { '50%off.png': pngBody });
+		for (const method of ['GET', 'HEAD']) {
+			for (const target of ['/bare-percent-assets/50%off.png', '/bare-percent-assets/50%25off.png']) {
+				const response = await request(server.port, target, method);
+				expect(response.status, method + ' ' + target).toBe(200);
+				expect(response.body, method + ' ' + target).toBe(method === 'HEAD' ? '' : pngBody);
+				expect(response.headers['content-length'], method + ' ' + target).toBe(String(Buffer.byteLength(pngBody)));
+			}
+		}
+		expect((await request(server.port, '/bare-percent-assets/missing%zz.png')).status).toBe(400);
+
+		index('/bare-percent-pages', { '50%off.html': 'bare-percent-file-page', '50%off-dir/index.html': 'bare-percent-dir-page' });
+		prerendered.add('/bare-percent-pages/50%off');
+		prerendered.add('/bare-percent-pages/50%off-dir');
+		for (const target of ['/bare-percent-pages/50%off', '/bare-percent-pages/50%25off']) {
+			const response = await request(server.port, target);
+			expect(response.status, target).toBe(200);
+			expect(response.body, target).toBe('bare-percent-file-page');
+		}
+		const fileSlash = await request(server.port, '/bare-percent-pages/50%off/');
+		expect(fileSlash.status).toBe(308);
+		expect(fileSlash.headers.location).toBe('/bare-percent-pages/50%25off');
+
+		for (const target of ['/bare-percent-pages/50%off-dir/', '/bare-percent-pages/50%25off-dir/']) {
+			const response = await request(server.port, target);
+			expect(response.status, target).toBe(200);
+			expect(response.body, target).toBe('bare-percent-dir-page');
+		}
+		const dirBare = await request(server.port, '/bare-percent-pages/50%off-dir');
+		expect(dirBare.status).toBe(308);
+		expect(dirBare.headers.location).toBe('/bare-percent-pages/50%25off-dir/');
+		expect((await request(server.port, '/bare-percent-pages/missing%zz')).status).toBe(400);
+	});
+
 	it('preserves a literal file when a prerendered clean path has the same spelling', async () => {
 		for (const directory of [false, true]) {
 			for (const pageFirst of [true, false]) {
@@ -168,12 +204,26 @@ describeUWS('encoded static and prerendered names on the built runtime', () => {
 
 	it.runIf(process.platform === 'win32')('serves indexed Unicode tilde names while refusing filesystem aliases', async () => {
 		const name = '\u00dcbersicht~v2.pdf';
-		index('/windows-index', { [name]: 'unicode-tilde-body', 'ascii~v2.txt': 'ascii-tilde-body', ['folder/' + name]: 'nested-body' });
+		const barePercentBody = 'bare-percent-tilde-body';
+		index('/windows-index', {
+			[name]: 'unicode-tilde-body',
+			'ascii~v2.txt': 'ascii-tilde-body',
+			'50%off~v2.txt': barePercentBody,
+			['folder/' + name]: 'nested-body'
+		});
 		const canonical = '/windows-index/' + encodeURIComponent(name);
 		for (const target of [canonical, canonical.replace('~', '%7E'), '/windows-index/ascii~v2.txt', '/windows-index/ascii%7Ev2.txt']) {
 			const response = await request(server.port, target);
 			expect(response.status, target).toBe(200);
 			expect(response.body, target).toBe(target.includes('ascii') ? 'ascii-tilde-body' : 'unicode-tilde-body');
+		}
+		for (const method of ['GET', 'HEAD']) {
+			for (const target of ['/windows-index/50%off~v2.txt', '/windows-index/50%25off~v2.txt']) {
+				const response = await request(server.port, target, method);
+				expect(response.status, method + ' ' + target).toBe(200);
+				expect(response.body, method + ' ' + target).toBe(method === 'HEAD' ? '' : barePercentBody);
+				expect(response.headers['content-length'], method + ' ' + target).toBe(String(Buffer.byteLength(barePercentBody)));
+			}
 		}
 		const head = await request(server.port, canonical, 'HEAD');
 		expect(head.status).toBe(200);
@@ -183,11 +233,14 @@ describeUWS('encoded static and prerendered names on the built runtime', () => {
 			'/windows-index/' + name,
 			'/windows-index/LONGFI~1.PDF',
 			'/windows-index/LONGFI%7E1.PDF',
+			'/windows-index/50%off~v2.txt:private',
+			'/windows-index/missing%zz~v2.txt',
 			canonical + ':private',
 			canonical + '%3Aprivate',
 			'/windows-index/folder%2F' + encodeURIComponent(name)
 		]) expect((await request(server.port, target)).status, target).toBe(400);
 		expect((await request(server.port, canonical, 'POST')).status).toBe(400);
+		expect((await request(server.port, '/windows-index/50%off~v2.txt', 'POST')).status).toBe(400);
 	});
 
 	for (const directory of [false, true]) {

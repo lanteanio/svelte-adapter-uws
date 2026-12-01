@@ -222,7 +222,7 @@ export function handleRequest(res, req) {
 	let reservedFile;
 	if (WINDOWS && windowsReservedPath(pathname)) {
 		if ((METHOD === 'GET' || METHOD === 'HEAD') && pathname.includes('%')) {
-			reservedFile = encodedStaticEntry(pathname);
+			reservedFile = encodedStaticEntry(pathname) ?? staticFile;
 		}
 		if (reservedFile === undefined) return refuseRequest(res, req, (close) => send400(res, METHOD === 'HEAD', close));
 	}

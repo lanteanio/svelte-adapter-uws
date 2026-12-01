@@ -673,15 +673,12 @@ function decodePath(pathname) {
  */
 export function tryPrerendered(res, pathname, search, acceptEncoding, ifNoneMatch, headOnly = false, rangeHeader = '', ifRangeHeader = '', ifMatch = '', ifUnmodifiedSince = '', ifModifiedSince = '') {
 	const decoded = decodePath(pathname);
-	if (decoded === null) {
-		send400(res, headOnly);
-		return true;
-	}
+	const target = decoded ?? pathname;
 
-	if (prerendered.has(decoded)) {
+	if (prerendered.has(target)) {
 		// Directory-style page: bare path is not canonical, redirect to trailing slash
-		if (prerenderedDirStyle.has(decoded)) {
-			const location = locationTarget(decoded + '/', search);
+		if (prerenderedDirStyle.has(target)) {
+			const location = locationTarget(target + '/', search);
 			res.cork(() => {
 				res.writeStatus('308 Permanent Redirect');
 				res.writeHeader('location', location);
@@ -689,7 +686,7 @@ export function tryPrerendered(res, pathname, search, acceptEncoding, ifNoneMatc
 			});
 			return true;
 		}
-		const entry = staticCache.get(decoded);
+		const entry = staticCache.get(target);
 		if (entry) {
 			serveStatic(res, entry, acceptEncoding, ifNoneMatch, headOnly, rangeHeader, ifRangeHeader, ifMatch, ifUnmodifiedSince, ifModifiedSince);
 			return true;
@@ -697,12 +694,12 @@ export function tryPrerendered(res, pathname, search, acceptEncoding, ifNoneMatc
 	}
 
 	// Check the alternate trailing-slash form
-	const alt = decoded.endsWith('/') ? decoded.slice(0, -1) : decoded + '/';
+	const alt = target.endsWith('/') ? target.slice(0, -1) : target + '/';
 	if (prerendered.has(alt)) {
 		// Request has trailing slash, prerendered path doesn't - if the prerendered
 		// path is directory-style, the trailing-slash form is canonical: serve it
-		if (prerenderedDirStyle.has(alt) && decoded.endsWith('/')) {
-			const entry = staticCache.get(decoded);
+		if (prerenderedDirStyle.has(alt) && target.endsWith('/')) {
+			const entry = staticCache.get(target);
 			if (entry) {
 				serveStatic(res, entry, acceptEncoding, ifNoneMatch, headOnly, rangeHeader, ifRangeHeader, ifMatch, ifUnmodifiedSince, ifModifiedSince);
 				return true;
@@ -717,6 +714,14 @@ export function tryPrerendered(res, pathname, search, acceptEncoding, ifNoneMatc
 			res.writeHeader('location', location);
 			res.end();
 		});
+		return true;
+	}
+
+	if (decoded === null) {
+		// A literal static file with a bare `%` (for example `50%off.png`)
+		// is served on the static lane below rather than rejected as a bad escape.
+		if (staticCache.has(pathname)) return false;
+		send400(res, headOnly);
 		return true;
 	}
 
