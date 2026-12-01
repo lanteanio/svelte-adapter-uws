@@ -18,7 +18,7 @@ import { createByteBudget, controlFrameBytes, MAX_CONTROL_EGRESS_BYTES, CONTROL_
 import { mergeSamples } from './runtime/utils/metrics-merge.js';
 import { buildBinaryFrame, allocWireId, retireWireId, wireIdAnnounce, createCapCounts, createLeaseState, leaseGrantFrame, leaseReportedSaturation, controlFrameTooLargeFrame, DEFAULT_GRANT } from './runtime/wire.js';
 import { createSharedWireIdTable, sharedTopicAvailable } from './runtime/handler/shared-wire-id.js';
-import { FORBIDDEN_METHODS, send400, send405, endText, endBodyless, sendHandshakeRefusal, assertResponseStatus, sendFramingRefusal } from './runtime/handler/http-helpers.js';
+import { FORBIDDEN_METHODS, send400, send405, endText, endBodyless, sendHandshakeRefusal, assertResponseStatus, scanFraming, sendFramingRefusal } from './runtime/handler/http-helpers.js';
 import { readResponseBytes, discardResponseBody } from './runtime/handler/response-body.js';
 import { webSocketHandshakeRefusal, isWebSocketUpgradeAttempt, readUwsHandshake } from './runtime/utils/ws-handshake.js';
 import { invalidRequestTarget, invalidHost } from './runtime/utils/request-target.js';
@@ -3087,6 +3087,15 @@ export async function createTestServer(options = {}) {
 	};
 	let nextRequestRefT = 1;
 
+	// Accepted upgrades collect all headers further down. Only a refusal
+	// needs this extra walk, and browser navigation has no upgrade metric.
+	function refuseWebSocketFraming(res, req, upgradeAttempt) {
+		if (scanFraming(req) === null) return false;
+		if (upgradeAttempt) mUpgradeRejectedT?.inc({ reason: 'ambiguous_framing' });
+		sendFramingRefusal(res);
+		return true;
+	}
+
 	app.ws(wsPath, {
 		maxPayloadLength,
 		idleTimeout,
@@ -3109,6 +3118,7 @@ export async function createTestServer(options = {}) {
 				? 400
 				: webSocketHandshakeRefusal(readUwsHandshake(req));
 			if (handshakeRefusal !== null) {
+				if (refuseWebSocketFraming(res, req, true)) return;
 				mUpgradeRejectedT?.inc({ reason: 'malformed_handshake' });
 				sendHandshakeRefusal(res, handshakeRefusal);
 				return;
@@ -3144,6 +3154,7 @@ export async function createTestServer(options = {}) {
 			// gate has free slots - no slot is acquired, so an existing connection
 			// is never touched.
 			if (postureLevelT() === 'siege') {
+				if (refuseWebSocketFraming(res, req, true)) return;
 				const reason = recordAdmissionRefusal(activePostureT, 'siege');
 				mUpgradeRejectedT?.inc({ reason });
 				serveUpgradeRefusal();
@@ -3158,6 +3169,7 @@ export async function createTestServer(options = {}) {
 			// over-capacity reject.
 			const handshakeAcquired = isCursor ? admission.tryAcquireCursor() : admission.tryAcquire();
 			if (!handshakeAcquired) {
+				if (refuseWebSocketFraming(res, req, true)) return;
 				const reason = recordAdmissionRefusal(activePostureT, isCursor ? 'cursor_lane' : 'over_capacity');
 				mUpgradeRejectedT?.inc({ reason });
 				serveUpgradeRefusal();
@@ -3189,6 +3201,10 @@ export async function createTestServer(options = {}) {
 			}
 
 			if (!admission.tryAcquireConnection()) {
+				if (refuseWebSocketFraming(res, req, true)) {
+					releaseInFlight();
+					return;
+				}
 				const reason = recordAdmissionRefusal(activePostureT, 'connection_capacity');
 				mUpgradeRejectedT?.inc({ reason });
 				releaseInFlight();
@@ -4227,6 +4243,7 @@ export async function createTestServer(options = {}) {
 	};
 	app.get(wsPath, guardFramingMirror((res, req) => {
 		if (isWebSocketUpgradeAttempt(readUwsHandshake(req))) {
+			if (refuseWebSocketFraming(res, req, true)) return;
 			mUpgradeRejectedT?.inc({ reason: 'malformed_handshake' });
 			sendHandshakeRefusal(res, 400);
 			return;
@@ -4238,6 +4255,7 @@ export async function createTestServer(options = {}) {
 		res.onAborted(() => {});
 		const atCapacity = postureLevelT() === 'siege' || !admission.hasCapacity();
 		if (!atCapacity) {
+			if (refuseWebSocketFraming(res, req, false)) return;
 			res.cork(() => {
 				res.writeStatus('426 Upgrade Required');
 				res.writeHeader('upgrade', 'websocket');
@@ -4247,14 +4265,16 @@ export async function createTestServer(options = {}) {
 			});
 			return;
 		}
-		if (negotiateRejection(req.getHeader('accept'), req.getHeader('upgrade')) === 'html') {
-			if (WAITING_ROOM !== null) {
-				sendWaitingRoomPage(res, WAITING_ROOM.renderResponse(
-					undefined,
-					createWaitingRoomRequest(req)
-				));
-				return;
-			}
+		const html = negotiateRejection(req.getHeader('accept'), req.getHeader('upgrade')) === 'html';
+		if (html && WAITING_ROOM !== null) {
+			sendWaitingRoomPage(res, WAITING_ROOM.renderResponse(
+				undefined,
+				createWaitingRoomRequest(req)
+			));
+			return;
+		}
+		if (refuseWebSocketFraming(res, req, false)) return;
+		if (html) {
 			sendWaitingRoomPage(res, {
 				body: buildAccessibleCapacityRefusalPage(),
 				lang: 'en',

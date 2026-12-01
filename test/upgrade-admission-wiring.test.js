@@ -5,7 +5,8 @@
 // triggers the 503-shed path under a real connection storm. Closes
 // the coverage gap between "the factory works" and "the wiring works."
 
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
+import * as httpHelpers from '../src/runtime/handler/http-helpers.js';
 
 let uWS;
 try {
@@ -47,6 +48,37 @@ describeUWS('upgrade-admission wiring on createTestServer', () => {
 	afterEach(async () => {
 		await server?.close();
 		server = null;
+	});
+
+	it('uses the shared framing verdict for navigation and capacity refusals', async () => {
+		const { createTestServer } = await import('../src/testing.js');
+		server = await createTestServer({ upgradeAdmission: { maxConnections: 1, waitingRoom: false } });
+		const url = server.wsUrl.replace('ws:', 'http:');
+		const navigation = () => fetch(url, { headers: { accept: 'text/plain' } });
+		const status = async () => {
+			const response = await navigation();
+			await response.arrayBuffer();
+			return response.status;
+		};
+		expect(await status()).toBe(426);
+		const scan = vi.spyOn(httpHelpers, 'scanFraming').mockReturnValue('content-length');
+		let socket;
+		try {
+			expect(await status()).toBe(400);
+			const admitted = await attemptUpgrade(server.wsUrl);
+			socket = admitted.ws;
+			expect(admitted.opened).toBe(true);
+			expect(scan).toHaveBeenCalledTimes(1);
+			expect(await status()).toBe(400);
+			expect((await attemptUpgrade(server.wsUrl)).status).toBe(400);
+			expect(scan).toHaveBeenCalledTimes(3);
+			scan.mockRestore();
+			expect(await status()).toBe(503);
+			expect((await attemptUpgrade(server.wsUrl)).status).toBe(503);
+		} finally {
+			scan.mockRestore();
+			socket?.close();
+		}
 	});
 
 	it('accepts every connection when admission is disabled (default)', async () => {
