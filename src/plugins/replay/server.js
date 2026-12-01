@@ -498,8 +498,9 @@ export function createReplay(options = {}) {
 				try { snapshot = structuredClone(data); } catch { snapshot = JSON.parse(JSON.stringify(data)); }
 			}
 			let state = topics.get(topic);
+			const prevFloor = state?.[CALLER_FLOOR];
 			if (state !== undefined) {
-				if ((state[CALLER_FLOOR] !== undefined) !== (seq !== undefined)) throw modeRefusal(state, seq);
+				if ((prevFloor !== undefined) !== (seq !== undefined)) throw modeRefusal(state, seq);
 				if (seq !== undefined && seq <= state.seq) throw notIncreasing(state, seq);
 			}
 			// Commit before calling the platform: a delivery policy can publish to
@@ -521,8 +522,8 @@ export function createReplay(options = {}) {
 					// before it is in this buffer.
 					state[CALLER_FLOOR] = seq - 1;
 				}
-			} else {
-				// Move to most-recently-used end so this topic is evicted last
+			} else if (topicOrder.size > 1) {
+				// A lone topic is already last. Reorder only when another topic can precede it.
 				topicOrder.delete(topic);
 				topicOrder.set(topic, null);
 			}
@@ -533,7 +534,7 @@ export function createReplay(options = {}) {
 			// and a cursor below it can no longer be continued from this buffer.
 			// A counter-numbered topic keeps no floor, and does not read the
 			// overwritten message, whose memory is usually cold by then.
-			const prevSeq = state.seq, prevFloor = state[CALLER_FLOOR], prevStart = state.start, prevLen = state.len;
+			const prevSeq = state.seq, prevStart = state.start, prevLen = state.len;
 			let slot = prevStart + prevLen;
 			if (slot >= maxSize) slot -= maxSize;
 			const overwritten = state.buf[slot];
