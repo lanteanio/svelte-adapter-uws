@@ -1330,7 +1330,11 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// console copy, utils/metrics.js projects console errors via
 	// diagnosticError, and utils/hook-failure-diagnostic.js marks application
 	// error records. Cold diagnostics only; no frame byte is read or copied.
-	ingress: '1fb41b249656255fcb6771aaee66eb868ead0c7cb4013e42bb9a631349756a9a',
+	// Re-pinned for error-registry.js and utils/subscribe-policy.js (reached via
+	// utils.js): records the control-callback failure error entry and requires
+	// confirmed base membership for observer subscriptions. Metadata and
+	// subscription policy strings only; no frame byte is read or copied.
+	ingress: '025d62f20e94d47b9175e22f67d4065fe1aff9196d69cbe6b4afbd6e5c306839',
 	// Re-pinned for the publishWireBatch stamping-loop change: the
 	// drift is three scalar locals (a running highest seq and message/byte
 	// accumulators) plus the move of `maxSeenSeq.set`, `stats.m/b` and
@@ -2606,7 +2610,15 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// handler/pressure-metrics.js, and handler/subscribe-hooks.js mark
 	// application error records. Bookkeeping and cold diagnostics only; no
 	// frame byte is read, allocated, or copied.
-	platform: 'e823885d29f3f32eca2253e28d1b4fac3829b5b411db4b204371c2253659237c',
+	// Re-pinned for bounded relay continuity, observer membership checks, and
+	// control-callback error metadata across handler/platform.js,
+	// handler/relay.js, handler/seq-bound.js, handler/state.js,
+	// handler/subscribe-hooks.js, relay-ring.js, utils/relay-streams.js,
+	// utils/seq-bound.js, utils/subscribe-policy.js, and error-registry.js:
+	// caps originStreams/retiredStreams at 4096 entries with retired stream
+	// generations and enforces confirmed base membership on observer topics.
+	// Map bookkeeping and policy checks only; no frame byte is read or copied.
+	platform: '80b9118a48231af63ce9629e3bc8231163a1880278b5e74508e93e0471032638',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,
@@ -3138,7 +3150,11 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// utils/delivery-authorization.js, utils/metrics.js,
 	// utils/hook-failure-diagnostic.js, diagnostic.js, and error-registry.js.
 	// Cold diagnostics only; no frame byte is read, allocated, or copied.
-	'wire-fanout': '192b8ec53eae35d1ce91b2b8e299224c03400ce87ee5e304d4df0361e2138296',
+	// Re-pinned for error-registry.js, handler/state.js, utils/relay-streams.js,
+	// and utils/subscribe-policy.js: adds bounded relay stream state maps,
+	// observer base-membership checks, and control-callback error metadata.
+	// Bookkeeping and policy checks only; no frame byte is read or copied.
+	'wire-fanout': '0052d9786dd436b65a354cb0ff2143bb76f25e0d640b53ce16ed905426c734f4',
 	// Re-pinned for the replenish backlog report, whose drift is this graph's
 	// own root module: requestNFrame's optional `queued` serialization arm (a
 	// client-to-server control-frame builder, called on no server frame path)
@@ -3264,7 +3280,11 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// copies, and error-registry.js adds ADAPTER-ERR-SHARED-TOPICS-FULL and
 	// ADAPTER-ERR-GROUP-ASYNC-ON-JOIN and updated sources. Cold diagnostics
 	// only; held payload references and copy boundaries are unchanged.
-	'delivery-authorization': 'c34ab2c61c0a57ec6973acaaa4ae856ded31d39d8075d46c5100e1d880babe54',
+	// Re-pinned for error-registry.js and utils/subscribe-policy.js: adds the
+	// control-callback failure error entry and enforces confirmed base
+	// membership on observer subscriptions. Policy and metadata only; held
+	// payload references and copy boundaries are unchanged.
+	'delivery-authorization': 'c4866e7312a18f1f2ce2c522456355bdc654a60a23adb0741b631a47b27366d7',
 });
 /**
  * Insert a mutation at its marker. A marker that no longer occurs in the source

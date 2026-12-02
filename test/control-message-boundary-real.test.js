@@ -26,14 +26,21 @@ for (const [name, enabled, start] of surfaces) {
 		afterAll(async () => { await server?.stop(); });
 
 		it('closes the failed completion once and preserves raw and parsed application delivery', async () => {
-			const failing = await connectRealClient(server.url);
-			const healthy = await connectRealClient(server.url);
+			let failing;
+			let healthy;
 			try {
+				failing = await connectRealClient(server.url);
+				healthy = await connectRealClient(server.url);
 				failing.send({ type: 'arm-reply' });
 				expect(await failing.waitFor(frame => frame?.event === 'armed')).toBeTruthy();
-				const closed = new Promise(resolve => failing.ws.once('close', (code, reason) => resolve([code, reason.toString()])));
+				let closeCount = 0;
+				const closed = new Promise(resolve => failing.ws.on('close', (code, reason) => {
+					closeCount++;
+					if (closeCount === 1) resolve([code, reason.toString()]);
+				}));
 				failing.send({ type: 'reply', ref: 1, data: 'ok' });
 				await expect(closed).resolves.toEqual([1011, 'Message handling error']);
+				expect(closeCount).toBe(1);
 				expect(failing.frames.some(raw => JSON.parse(raw)?.event === 'application')).toBe(false);
 
 				for (const [raw, parsed] of [['{"type":', null], ['[{"y":0}]', null], ['{"type":"application"}', 'application']]) {
@@ -42,8 +49,8 @@ for (const [name, enabled, start] of surfaces) {
 					expect(application?.parsed.data.parsed).toBe(parsed);
 				}
 			} finally {
-				failing.close();
-				healthy.close();
+				failing?.close();
+				healthy?.close();
 			}
 		});
 

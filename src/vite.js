@@ -852,13 +852,14 @@ export default function uws(options = {}) {
 			// Both close at once for the delivery policy, as the native socket's
 			// close handler runs inside close() and end(); the ws library's own
 			// close event arrives later.
-			close() { deliveryAuthorization.closed(this); rawWs.terminate(); },
+			close() { deliveryAuthorization.closed(this); messageAdmission.close(this); rawWs.terminate(); },
 			end(code, message) {
 				// An invalid code or reason throws before the connection is marked
 				// closed, as the native end() throws before it closes anything.
 				const reason = closeFrameReason(code, message);
 				noteRevocationReason(code, reason);
 				deliveryAuthorization.closed(this);
+				messageAdmission.close(this);
 				if (code === undefined) rawWs.close();
 				else if (reason === undefined) rawWs.close(code);
 				else rawWs.close(code, typeof reason === 'string' ? reason : Buffer.from(reason.buffer, reason.byteOffset, reason.byteLength));
@@ -2515,7 +2516,12 @@ export default function uws(options = {}) {
 		// a later resume can detect a reset seq space. The dev process shares
 		// the one process-generation value across every topic via the dev
 		// platform's topicEpoch.
-		const epoch = typeof platform.topicEpoch === 'function' ? platform.topicEpoch(topic) : processEpoch();
+		let epoch;
+		try {
+			epoch = typeof platform.topicEpoch === 'function' ? platform.topicEpoch(topic) : processEpoch();
+		} catch {
+			epoch = processEpoch();
+		}
 		sendControlV(ws, JSON.stringify({ type: 'subscribed', topic, ref, epoch }));
 	}
 
@@ -4219,7 +4225,7 @@ export default function uws(options = {}) {
 					return;
 				}
 
-				if (checkDevHost && !checkDevHost(headers['host'])) {
+				if (!options.devSkipOriginCheck && checkDevHost && !checkDevHost(headers['host'])) {
 					refuseBeforeBody(403, 'Host not allowed', { 'content-type': 'text/plain' });
 					return;
 				}
@@ -5089,56 +5095,56 @@ export default function uws(options = {}) {
 										sendDenied(ws, msg.topic, ref, 'FORBIDDEN');
 										return;
 									}
-									if (!_recoverRevokedV && _wantsRecoverV) {
-										const _rEpochs = Number.isInteger(_recover.epoch) ? { [msg.topic]: _recover.epoch } : undefined;
-										_cap = beginResumeCaptureV([msg.topic], ws);
-										try {
-											await userHandlers.resume(wrapped, { sessionId: wrapped.getUserData()[WS_SESSION_ID], lastSeenSeqs: { [msg.topic]: _recover.offset }, lastSeenEpochs: _rEpochs, platform: wrapped.getUserData()[WS_PLATFORM] });
-										} catch (err) { reportRecoverHookError(err); }
-										if (subs.has(msg.topic) && deniesWireSubscribeLanding({ armed: SUBSCRIBE_AUTHZ_V, hasUserHook: hasUserSubscribeHookV(userHandlers) && !SUBSCRIBE_AUTHZ_STRICT_V, held: subs.has(msg.topic) && heldSubscribeIsAuthorized(pendingUdV, msg.topic, pendingTokenV), topic: msg.topic })) {
-											if (settleDeniedSubscribe(pendingUdV, msg.topic, pendingTokenV, subs.has(msg.topic)) === 'deny-unwind') {
-												unwindRevokedMembership(wrapped, msg.topic);
-												runUnsubscribeHook(userHandlers.unsubscribe, wrapped, msg.topic, { platform: pendingUdV[WS_PLATFORM] });
+									try {
+										if (!_recoverRevokedV && _wantsRecoverV) {
+											const _rEpochs = Number.isInteger(_recover.epoch) ? { [msg.topic]: _recover.epoch } : undefined;
+											_cap = beginResumeCaptureV([msg.topic], ws);
+											try {
+												await userHandlers.resume(wrapped, { sessionId: pendingUdV[WS_SESSION_ID], lastSeenSeqs: { [msg.topic]: _recover.offset }, lastSeenEpochs: _rEpochs, platform: pendingUdV[WS_PLATFORM] });
+											} catch (err) { reportRecoverHookError(err); }
+											if (subs.has(msg.topic) && deniesWireSubscribeLanding({ armed: SUBSCRIBE_AUTHZ_V, hasUserHook: hasUserSubscribeHookV(userHandlers) && !SUBSCRIBE_AUTHZ_STRICT_V, held: subs.has(msg.topic) && heldSubscribeIsAuthorized(pendingUdV, msg.topic, pendingTokenV), topic: msg.topic })) {
+												if (settleDeniedSubscribe(pendingUdV, msg.topic, pendingTokenV, subs.has(msg.topic)) === 'deny-unwind') {
+													unwindRevokedMembership(wrapped, msg.topic);
+													runUnsubscribeHook(userHandlers.unsubscribe, wrapped, msg.topic, { platform: pendingUdV[WS_PLATFORM] });
+												}
+												sendDenied(ws, msg.topic, ref, 'FORBIDDEN');
+												return;
 											}
-											discardResumeCaptureV(_cap);
+											if (subs.has(msg.topic)) {
+												const heldVerdictVR = settleHeldSubscribe(pendingUdV, msg.topic, pendingTokenV);
+												if (heldVerdictVR === 'ack') { sendSubscribedV(ws, msg.topic, ref); return; }
+												// Revoked mid-await; the replay went out, but a grant
+												// installed by the revoked attempt's own hook must not stand.
+												if (heldVerdictVR === 'deny-unwind') {
+													unwindRevokedMembership(wrapped, msg.topic);
+													runUnsubscribeHook(userHandlers.unsubscribe, wrapped, msg.topic, { platform: pendingUdV[WS_PLATFORM] });
+												}
+												sendDenied(ws, msg.topic, ref, 'FORBIDDEN');
+												return;
+											}
+										}
+										// The resume hook can await while strict authorization arms.
+										// Re-check a fresh landing after every user await, as production does.
+										if (deniesWireSubscribeLanding({ armed: SUBSCRIBE_AUTHZ_V, hasUserHook: hasUserSubscribeHookV(userHandlers) && !SUBSCRIBE_AUTHZ_STRICT_V, held: subs.has(msg.topic), topic: msg.topic })) {
+											settlePendingSubscribe(pendingUdV, msg.topic, pendingTokenV);
 											sendDenied(ws, msg.topic, ref, 'FORBIDDEN');
 											return;
 										}
-										if (subs.has(msg.topic)) {
-											const heldVerdictVR = settleHeldSubscribe(pendingUdV, msg.topic, pendingTokenV);
-											if (heldVerdictVR === 'ack') { discardResumeCaptureV(_cap); sendSubscribedV(ws, msg.topic, ref); return; }
-											// Revoked mid-await; the replay went out, but a grant
-											// installed by the revoked attempt's own hook must not stand.
-											if (heldVerdictVR === 'deny-unwind') {
-												unwindRevokedMembership(wrapped, msg.topic);
-												runUnsubscribeHook(userHandlers.unsubscribe, wrapped, msg.topic, { platform: pendingUdV[WS_PLATFORM] });
-											}
-											discardResumeCaptureV(_cap);
+										// Landing settle. A revocation that bumped this subscribe's
+										// epoch while the hook was parked means the grant must be
+										// discarded rather than installed, and the client's ref'd
+										// frame answered truthfully - the same landing production
+										// and the in-process server perform.
+										if (!settlePendingSubscribe(pendingUdV, msg.topic, pendingTokenV, true)) {
 											sendDenied(ws, msg.topic, ref, 'FORBIDDEN');
 											return;
 										}
-									}
-									// The resume hook can await while strict authorization arms.
-									// Re-check a fresh landing after every user await, as production does.
-									if (deniesWireSubscribeLanding({ armed: SUBSCRIBE_AUTHZ_V, hasUserHook: hasUserSubscribeHookV(userHandlers) && !SUBSCRIBE_AUTHZ_STRICT_V, held: subs.has(msg.topic), topic: msg.topic })) {
-										settlePendingSubscribe(pendingUdV, msg.topic, pendingTokenV);
+										subscriptions.get(ws)?.add(msg.topic);
+										addLogicalSubscription(subs, msg.topic);
+										if (_cap) flushResumeTopicV(_cap, msg.topic);
+									} finally {
 										if (_cap) discardResumeCaptureV(_cap);
-										sendDenied(ws, msg.topic, ref, 'FORBIDDEN');
-										return;
 									}
-									// Landing settle. A revocation that bumped this subscribe's
-									// epoch while the hook was parked means the grant must be
-									// discarded rather than installed, and the client's ref'd
-									// frame answered truthfully - the same landing production
-									// and the in-process server perform.
-									if (!settlePendingSubscribe(pendingUdV, msg.topic, pendingTokenV, true)) {
-										if (_cap) discardResumeCaptureV(_cap);
-										sendDenied(ws, msg.topic, ref, 'FORBIDDEN');
-										return;
-									}
-									subscriptions.get(ws)?.add(msg.topic);
-									addLogicalSubscription(subs, msg.topic);
-									if (_cap) flushResumeTopicV(_cap, msg.topic);
 									sendSubscribedV(ws, msg.topic, ref);
 									return;
 								}
@@ -5346,104 +5352,107 @@ export default function uws(options = {}) {
 												if (Number.isInteger(_rec.epoch)) { if (_recoverEpochs === null) _recoverEpochs = {}; _recoverEpochs[_t] = _rec.epoch; }
 											}
 										}
+									}
+									try {
 										if (_recoverSeqs !== null && userHandlers.resume) {
-										_batchCap = beginResumeCaptureV(Object.keys(_recoverSeqs), ws);
+											_batchCap = beginResumeCaptureV(Object.keys(_recoverSeqs), ws);
 											try {
-												await userHandlers.resume(wrapped, { sessionId: wrapped.getUserData()[WS_SESSION_ID], lastSeenSeqs: _recoverSeqs, lastSeenEpochs: _recoverEpochs || undefined, platform: wrapped.getUserData()[WS_PLATFORM] });
+												await userHandlers.resume(wrapped, { sessionId: batchUdV[WS_SESSION_ID], lastSeenSeqs: _recoverSeqs, lastSeenEpochs: _recoverEpochs || undefined, platform: batchUdV[WS_PLATFORM] });
 											} catch (err) { reportRecoverHookError(err); }
 										}
-									}
-									// One scope for every topic's resume flush in this batch.
-									const fanout = deliveryAuthorization.begin();
-									try {
-										for (let i = 0; i < valid.length; i++) {
-											const topic = valid[i];
-											// Re-evaluated HERE against the current grant set, not from the
-											// reading taken before the awaits, so a revocation landing in
-											// the await window cannot be defeated by a pre-await decision.
-											// Mirrors the production landing in runtime/handler.js.
-											//
-											// Settle this topic's enrolment exactly once, and MEMBERSHIP
-											// FIRST: the tombstone is consulted only after the topic has
-											// failed to be an existing membership. Consulting it before
-											// (which this lane used to do) cannot tell a revoke from a
-											// revoke followed by a legitimate re-grant inside the same
-											// await window, so it denied a topic the connection holds -
-											// the same reasoning recoverIsRevoked is built on. It also
-											// answered FORBIDDEN over the hook's own denial reason and
-											// over RATE_LIMITED. Production and src/testing.js both
-											// settle last; this lane was the only one that did not.
-											const settleV = (granted) => (batchTokensV === null
-												? true
-												: settlePendingSubscribe(batchUdV, topic, batchTokensV[i], granted === true));
-											const settleHeldV = () => (batchTokensV === null
-												? 'ack'
-												: settleHeldSubscribe(batchUdV, topic, batchTokensV[i]));
-											const settleDeniedV = (heldNow) => (batchTokensV === null
-												? 'deny'
-												: settleDeniedSubscribe(batchUdV, topic, batchTokensV[i], heldNow));
-											// Read once and handed to both decisions below; nothing
-											// between here and the subscribe mutates it for this topic.
-											const held = udSubs.has(topic);
-											const denial = (authzDeniedV?.[i] ? 'FORBIDDEN' : null)
-												?? (deniesWireSubscribeLanding({ armed: SUBSCRIBE_AUTHZ_V, hasUserHook: _hasUserHookV && !SUBSCRIBE_AUTHZ_STRICT_V, held: held && heldSubscribeIsAuthorized(batchUdV, topic, batchTokensV?.[i]), topic }) ? 'FORBIDDEN' : null)
-												?? (batchDenials !== null
-													? (batchDenials[topic] ?? null)
-													: (perTopicDenials !== null ? perTopicDenials[i] : null))
-												?? (_recoverSeqs !== null && _capDenied !== null ? (_capDenied[topic] ?? null) : null);
-											if (denial !== null) {
-												// The hook denied, but it may have installed tracked membership
-												// (a plugin join) before deciding, and a revocation may have tombstoned
-												// this attempt mid-await. Settling blindly here left that membership
-												// standing: the held branch below defers to a sibling attempt still in
-												// flight, so when that sibling's hook denies too, every attempt leaves
-												// through this exit and nothing remains to judge the membership.
-												if (settleDeniedV(held) === 'deny-unwind') {
-													unwindRevokedMembership(wrapped, topic);
-													runUnsubscribeHook(userHandlers.unsubscribe, wrapped, topic, { platform: batchUdV[WS_PLATFORM] });
-												}
-												if (_keptAll !== null) _handBack.push([topic, denial]);
-												sendDenied(ws, topic, ref, denial);
-												continue;
-											}
-											if (held) {
-												// Same provenance read as the single lane: a revoked
-												// attempt whose own hook installed the membership must
-												// not ack it.
-												const heldVerdictV = settleHeldV();
-												if (heldVerdictV === 'ack') {
-													sendSubscribedV(ws, topic, ref);
+										// One scope for every topic's resume flush in this batch.
+										const fanout = deliveryAuthorization.begin();
+										try {
+											for (let i = 0; i < valid.length; i++) {
+												const topic = valid[i];
+												// Re-evaluated HERE against the current grant set, not from the
+												// reading taken before the awaits, so a revocation landing in
+												// the await window cannot be defeated by a pre-await decision.
+												// Mirrors the production landing in runtime/handler.js.
+												//
+												// Settle this topic's enrolment exactly once, and MEMBERSHIP
+												// FIRST: the tombstone is consulted only after the topic has
+												// failed to be an existing membership. Consulting it before
+												// (which this lane used to do) cannot tell a revoke from a
+												// revoke followed by a legitimate re-grant inside the same
+												// await window, so it denied a topic the connection holds -
+												// the same reasoning recoverIsRevoked is built on. It also
+												// answered FORBIDDEN over the hook's own denial reason and
+												// over RATE_LIMITED. Production and src/testing.js both
+												// settle last; this lane was the only one that did not.
+												const settleV = (granted) => (batchTokensV === null
+													? true
+													: settlePendingSubscribe(batchUdV, topic, batchTokensV[i], granted === true));
+												const settleHeldV = () => (batchTokensV === null
+													? 'ack'
+													: settleHeldSubscribe(batchUdV, topic, batchTokensV[i]));
+												const settleDeniedV = (heldNow) => (batchTokensV === null
+													? 'deny'
+													: settleDeniedSubscribe(batchUdV, topic, batchTokensV[i], heldNow));
+												// Read once and handed to both decisions below; nothing
+												// between here and the subscribe mutates it for this topic.
+												const held = udSubs.has(topic);
+												const denial = (authzDeniedV?.[i] ? 'FORBIDDEN' : null)
+													?? (deniesWireSubscribeLanding({ armed: SUBSCRIBE_AUTHZ_V, hasUserHook: _hasUserHookV && !SUBSCRIBE_AUTHZ_STRICT_V, held: held && heldSubscribeIsAuthorized(batchUdV, topic, batchTokensV?.[i]), topic }) ? 'FORBIDDEN' : null)
+													?? (batchDenials !== null
+														? (batchDenials[topic] ?? null)
+														: (perTopicDenials !== null ? perTopicDenials[i] : null))
+													?? (_recoverSeqs !== null && _capDenied !== null ? (_capDenied[topic] ?? null) : null);
+												if (denial !== null) {
+													// The hook denied, but it may have installed tracked membership
+													// (a plugin join) before deciding, and a revocation may have tombstoned
+													// this attempt mid-await. Settling blindly here left that membership
+													// standing: the held branch below defers to a sibling attempt still in
+													// flight, so when that sibling's hook denies too, every attempt leaves
+													// through this exit and nothing remains to judge the membership.
+													if (settleDeniedV(held) === 'deny-unwind') {
+														unwindRevokedMembership(wrapped, topic);
+														runUnsubscribeHook(userHandlers.unsubscribe, wrapped, topic, { platform: batchUdV[WS_PLATFORM] });
+													}
+													if (_keptAll !== null) _handBack.push([topic, denial]);
+													sendDenied(ws, topic, ref, denial);
 													continue;
 												}
-												if (heldVerdictV === 'deny-unwind') {
-													unwindRevokedMembership(wrapped, topic);
-													runUnsubscribeHook(userHandlers.unsubscribe, wrapped, topic, { platform: batchUdV[WS_PLATFORM] });
+												if (held) {
+													// Same provenance read as the single lane: a revoked
+													// attempt whose own hook installed the membership must
+													// not ack it.
+													const heldVerdictV = settleHeldV();
+													if (heldVerdictV === 'ack') {
+														sendSubscribedV(ws, topic, ref);
+														continue;
+													}
+													if (heldVerdictV === 'deny-unwind') {
+														unwindRevokedMembership(wrapped, topic);
+														runUnsubscribeHook(userHandlers.unsubscribe, wrapped, topic, { platform: batchUdV[WS_PLATFORM] });
+													}
+													sendDenied(ws, topic, ref, 'FORBIDDEN');
+													continue;
 												}
-												sendDenied(ws, topic, ref, 'FORBIDDEN');
-												continue;
+												if (exceedsSubscriptionCap({ held, size: udSubs.size, max: MAX_SUBSCRIPTIONS_PER_CONNECTION })) {
+													settleV();
+													if (_keptAll !== null) _handBack.push([topic, 'RATE_LIMITED']);
+													sendDenied(ws, topic, ref, 'RATE_LIMITED');
+													continue;
+												}
+												// Revocation tombstone: a platform.unsubscribe that landed
+												// during the hook or resume awaits cancelled this topic -
+												// discard the grant and answer truthfully rather than acking.
+												if (!settleV(true)) {
+													sendDenied(ws, topic, ref, 'FORBIDDEN');
+													continue;
+												}
+												subs?.add(topic);
+												addLogicalSubscription(udSubs, topic);
+												if (_batchCap) flushResumeTopicV(_batchCap, topic);
+												sendSubscribedV(ws, topic, ref);
 											}
-											if (exceedsSubscriptionCap({ held, size: udSubs.size, max: MAX_SUBSCRIPTIONS_PER_CONNECTION })) {
-												settleV();
-												if (_keptAll !== null) _handBack.push([topic, 'RATE_LIMITED']);
-												sendDenied(ws, topic, ref, 'RATE_LIMITED');
-												continue;
-											}
-											// Revocation tombstone: a platform.unsubscribe that landed
-											// during the hook or resume awaits cancelled this topic -
-											// discard the grant and answer truthfully rather than acking.
-											if (!settleV(true)) {
-												sendDenied(ws, topic, ref, 'FORBIDDEN');
-												continue;
-											}
-											subs?.add(topic);
-											addLogicalSubscription(udSubs, topic);
-											if (_batchCap) flushResumeTopicV(_batchCap, topic);
-											sendSubscribedV(ws, topic, ref);
+										} finally {
+											deliveryAuthorization.finish(fanout);
 										}
 									} finally {
-										deliveryAuthorization.finish(fanout);
+										if (_batchCap) discardResumeCaptureV(_batchCap);
 									}
-									if (_batchCap) discardResumeCaptureV(_batchCap);
 									// The refusals collected above hand their offsets back now that the frame
 									// is done, except for a topic this frame recovered through another entry
 									// and now holds: its history went out, and the retry would replay it again.

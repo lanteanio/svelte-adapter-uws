@@ -16,7 +16,7 @@ for (const candidate of [3500, 3000, 2500, 2000, 1500, 1200, 1000]) {
 	const arr = makeDeepArrayJson(candidate);
 	const dataFrame = `{"type":"game","event":"move","data":${arr},"id":11}`;
 	const idFrame = `{"type":"game","event":"move","data":0,"id":${arr}}`;
-	if (Buffer.byteLength(dataFrame) > 8192 || Buffer.byteLength(idFrame) > 8192) continue;
+	if (Buffer.byteLength(dataFrame) >= 8192 || Buffer.byteLength(idFrame) >= 8192) continue;
 	let parsed;
 	try {
 		parsed = JSON.parse(dataFrame);
