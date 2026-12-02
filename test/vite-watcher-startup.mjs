@@ -110,6 +110,7 @@ export function open(ws) { state.count++; ws.send(JSON.stringify({ version, id, 
 		name: 'vite-plugin-sveltekit-setup',
 		enforce: 'pre',
 		load: { order: 'pre', async handler(id) {
+			if (watchCwd && id === 'virtual:uws-watch-cwd') return 'export const virtualMarker = true;\n';
 			if (!loaderCase || viteFile(id) !== viteFile(handlerId)) return;
 			const before = readFileSync(handler, 'utf8');
 			if (!firstSource) return (loaderCase === 'post' || loaderCase === 'external-once') ? undefined : '// compiled input\n' + before;
@@ -145,6 +146,7 @@ export function open(ws) { state.count++; ws.send(JSON.stringify({ version, id, 
 			if (startup.endsWith('-reject')) throw new Error('invalidated transform rejection');
 		},
 		resolveId(id) {
+			if (watchCwd && id === 'virtual:uws-watch-cwd') return id;
 			if (sharedEntries && viteFile(id) === viteFile(metrics)) return viteFile(handler) + '?registry';
 			if (!shape.startsWith('custom') || viteFile(id) !== viteFile(directory)) return;
 			if (startup === 'held-selected-resolution') { notifyResolver(); return resolverReleased.then(() => viteFile(handlerId)); }
@@ -172,12 +174,32 @@ export function open(ws) { state.count++; ws.send(JSON.stringify({ version, id, 
 			}
 			if (startup.startsWith('during-import-joined')) {
 				const runner = server.environments.ssr.runner;
-				const importModule = runner.import;
-				let imports = 0;
-				runner.import = function (url) {
-					const result = importModule.call(this, url);
-					if (viteFile(url) === viteFile(dependency ? handler : racedFile) && ++imports === 2) finishJoinedImport();
-					return result;
+				if (dependency && typeof runner.cachedModule === 'function') {
+					const cachedModule = runner.cachedModule;
+					let sharedFetches = 0;
+					runner.cachedModule = function (url, importer) {
+						const result = cachedModule.call(this, url, importer);
+						if (typeof url === 'string' && path.basename(url.split('?')[0]) === path.basename(shared) && ++sharedFetches === 2) {
+							runner.cachedModule = cachedModule;
+							finishJoinedImport();
+						}
+						return result;
+					};
+				} else {
+					const importModule = runner.import;
+					let imports = 0;
+					runner.import = function (url) {
+						const result = importModule.call(this, url);
+						if (viteFile(url) === viteFile(dependency ? handler : racedFile) && ++imports === 2) finishJoinedImport();
+						return result;
+					};
+				}
+			}
+			if (dependency && startup.startsWith('during-import-joined') && !startup.endsWith('-native')) {
+				const emit = server.watcher._emit;
+				server.watcher._emit = function (event, file, ...args) {
+					if (typeof file === 'string' && path.resolve(file) === shared) return this;
+					return emit.call(this, event, file, ...args);
 				};
 			}
 			await beforePreload?.(server);
@@ -351,6 +373,12 @@ for (const mode of modes) describe('startup file reconciliation in ' + mode, { t
 			const relative = path.join('src', 'SharedCase.js');
 			const absolute = path.join(f.server.config.root, relative);
 			assert.equal(graph.getModulesByFile(viteFile(relative)), graph.getModulesByFile(viteFile(absolute)));
+			const virtualLoaded = mode === 'runner'
+				? await f.server.environments.ssr.runner.import('virtual:uws-watch-cwd')
+				: await f.server.ssrLoadModule('virtual:uws-watch-cwd');
+			assert.equal(virtualLoaded.virtualMarker, true);
+			const virtualMods = graph.getModulesByFile('virtual:uws-watch-cwd');
+			assert.ok(virtualMods && virtualMods.size > 0, 'Non-absolute virtual module lookup must still succeed when watch.cwd is set');
 			const unrelated = path.join('src', 'unrelated.js');
 			assert.equal(graph.getModulesByFile(viteFile(unrelated)), undefined);
 			const untouched = once(watcher, 'change', { signal: AbortSignal.timeout(5000) });
@@ -519,7 +547,7 @@ for (const mode of modes) describe('startup file reconciliation in ' + mode, { t
 		} finally { await f.close(); }
 	});
 
-	if (mode === 'runner') for (const startup of ['during-import-dependency', 'during-import-joined-dependency-reject', 'during-import-dependency-native']) it('keeps the shared dependency current during its first transform: ' + startup, async () => {
+	if (mode === 'runner') for (const startup of ['during-import-dependency', 'during-import-joined-dependency', 'during-import-joined-dependency-reject', 'during-import-dependency-native']) it('keeps the shared dependency current during its first transform: ' + startup, async () => {
 		const f = await fixture({ mode, startup, dropBackend: false });
 		try {
 			const current = await f.connect();
@@ -635,6 +663,521 @@ for (const mode of modes) describe('startup file reconciliation in ' + mode, { t
 			if (vite5 && history.length === 5) assert.deepEqual(history, [['init', 1], ['shutdown', 1], ['init', 1], ['shutdown', 1], ['init', 2]]);
 			else assert.deepEqual(history, [['init', 1], ['shutdown', 1], ['init', 2]]);
 		} finally { await f.close(); }
+	});
+
+	if (mode === 'runner') it('reconciles a second save arriving during a failed handler retry transform', async () => {
+		const root = await mkdtemp(path.join(base, 'retry-race-'));
+		const key = 'watcher-retry-race:' + root;
+		const life = globalThis[key] = { events: [], active: new Set() };
+		const srcDir = path.join(root, 'src');
+		await mkdir(srcDir, { recursive: true });
+		const shared = path.join(srcDir, 'shared.js');
+		const handler = path.join(srcDir, 'hooks.ws.js');
+		const validHandler = version => `import { state } from './shared.js';
+const life = globalThis[${JSON.stringify(key)}];
+export const id = crypto.randomUUID();
+export const version = ${version};
+export function init() { life.events.push(['init', version, id]); life.active.add(id); }
+export function shutdown() { life.events.push(['shutdown', version, id]); life.active.delete(id); }
+export function open(ws) { ws.send(JSON.stringify({ version, id, state })); }
+`;
+		await writeFile(path.join(root, 'package.json'), '{"type":"module"}\n');
+		await writeFile(shared, 'export const state = { id: crypto.randomUUID(), revision: 1 };\n');
+		await writeFile(handler, 'export const broken = ;\n');
+		let heldOnce = false;
+		let finishJoined;
+		const joinedRetry = new Promise(resolve => { finishJoined = resolve; });
+		let server;
+		server = await createServer({
+			root, configFile: false, logLevel: 'silent', optimizeDeps: { noDiscovery: true },
+			server: { host: '127.0.0.1', port: 0 },
+			plugins: [{
+				name: 'vite-plugin-sveltekit-setup',
+				enforce: 'pre',
+				api: { options: { paths: {}, adapter: { name: 'adapter-uws' } } },
+				configureServer(vite) {
+					const emit = vite.watcher._emit;
+					vite.watcher._emit = function (event, file, ...args) {
+						if (typeof file === 'string' && path.resolve(file) === handler) return this;
+						return emit.call(this, event, file, ...args);
+					};
+					vite.middlewares.use(async (req, res, next) => {
+						if (req.url !== '/state') return next();
+						const { state } = await vite.environments.ssr.runner.import(viteFile(shared));
+						res.setHeader('content-type', 'application/json');
+						res.end(JSON.stringify(state));
+					});
+				},
+				async transform(code, id) {
+					if (heldOnce || viteFile(id) !== viteFile(handler) || !code.includes('version = 1')) return;
+					heldOnce = true;
+					const runner = server.environments.ssr.runner;
+					const cachedModule = runner.cachedModule;
+					let joined = false;
+					runner.cachedModule = function (url, importer) {
+						const result = cachedModule.call(this, url, importer);
+						if (!joined && typeof url === 'string' && path.basename(url.split('?')[0]) === 'hooks.ws.js') {
+							joined = true;
+							runner.cachedModule = cachedModule;
+							finishJoined();
+						}
+						return result;
+					};
+					writeFileSync(handler, validHandler(2));
+					server.watcher.emit('change', viteFile(handler));
+					await boundedPreload(joinedRetry, 'The second save reload must join the pending retry transform');
+				}
+			}, uws({ allowedOrigins: '*' })]
+		});
+		ownedServers.add(server);
+		const sockets = [];
+		try {
+			await server.listen();
+			if (!server.watcher._readyEmitted) await once(server.watcher, 'ready', { signal: AbortSignal.timeout(5000) });
+			const origin = 'http://127.0.0.1:' + server.httpServer.address().port;
+			const connect = async () => {
+				const ws = new WebSocket(origin.replace('http:', 'ws:') + '/ws');
+				sockets.push(ws);
+				const frames = [];
+				let error;
+				ws.on('error', value => { error = value; });
+				ws.on('message', value => frames.push(JSON.parse(value.toString())));
+				await once(ws, 'open', { signal: AbortSignal.timeout(5000) });
+				return until(() => {
+					if (error) throw error;
+					const frame = frames.find(item => typeof item.version === 'number');
+					assert.ok(frame);
+					return frame;
+				});
+			};
+			await assert.rejects(connect(), /Unexpected server response: 500/);
+			writeFileSync(handler, validHandler(1));
+			server.watcher.emit('change', viteFile(handler));
+			await until(async () => assert.equal((await connect()).version, 2));
+			const current = await connect();
+			const httpState = await (await fetch(origin + '/state', { signal: AbortSignal.timeout(3000) })).json();
+			assert.deepEqual(current.state, httpState);
+			assert.deepEqual(life.events.map(([kind, value]) => [kind, value]), [['init', 2]]);
+		} finally {
+			for (const ws of sockets) ws.terminate();
+			await server.close();
+			ownedServers.delete(server);
+			assert.equal(life.active.size, 0);
+			delete globalThis[key];
+		}
+	});
+
+	it('keeps the shared dependency current when a save races its first transform with server.hmr disabled', async () => {
+		const root = await mkdtemp(path.join(base, `no-hmr-race-${mode}-`));
+		const key = `watcher-no-hmr-race:${mode}:${root}`;
+		const life = globalThis[key] = { events: [], active: new Set() };
+		const srcDir = path.join(root, 'src');
+		await mkdir(srcDir, { recursive: true });
+		const shared = path.join(srcDir, 'shared.js');
+		const handler = path.join(srcDir, 'hooks.ws.js');
+		const route = path.join(srcDir, 'route.js');
+		const sharedCode = revision => `export const state = { id: crypto.randomUUID(), revision: ${revision} };\n`;
+		await writeFile(path.join(root, 'package.json'), '{"type":"module"}\n');
+		await writeFile(shared, sharedCode(1));
+		await writeFile(route, "export { state } from './shared.js';\n");
+		await writeFile(handler, `import { state } from './shared.js';
+const life = globalThis[${JSON.stringify(key)}];
+export const id = crypto.randomUUID();
+export function init() { life.events.push(['init', state.revision, id]); life.active.add(id); }
+export function shutdown() { life.events.push(['shutdown', state.revision, id]); life.active.delete(id); }
+export function open(ws) { ws.send(JSON.stringify({ id, state })); }
+`);
+		const loadMod = (vite, file) => mode === 'runner'
+			? vite.environments.ssr.runner.import(viteFile(file))
+			: vite.ssrLoadModule(viteFile(file));
+		let heldOnce = false;
+		let finishJoined;
+		const joined = new Promise(resolve => { finishJoined = resolve; });
+		let server;
+		server = await createServer({
+			root, configFile: false, logLevel: 'silent', optimizeDeps: { noDiscovery: true },
+			server: { host: '127.0.0.1', port: 0, hmr: false },
+			plugins: [{
+				name: 'vite-plugin-sveltekit-setup',
+				enforce: 'pre',
+				api: { options: mode === 'runner' ? { paths: {}, adapter: { name: 'adapter-uws' } } : { kit: { adapter: { name: 'adapter-uws' } } } },
+				configureServer(vite) {
+					const emit = vite.watcher._emit;
+					vite.watcher._emit = function (event, file, ...args) {
+						if (typeof file === 'string' && path.resolve(file) === shared) return this;
+						return emit.call(this, event, file, ...args);
+					};
+					vite.middlewares.use(async (req, res, next) => {
+						if (req.url !== '/state') return next();
+						const { state } = await loadMod(vite, route);
+						res.setHeader('content-type', 'application/json');
+						res.end(JSON.stringify(state));
+					});
+				},
+				async transform(code, id) {
+					if (heldOnce || viteFile(id) !== viteFile(shared)) return;
+					heldOnce = true;
+					const runner = mode === 'runner' ? server.environments?.ssr?.runner : server._ssrCompatModuleRunner;
+					if (runner && typeof runner.cachedModule === 'function') {
+						const cachedModule = runner.cachedModule;
+						let seen = false;
+						runner.cachedModule = function (url, importer) {
+							const result = cachedModule.call(this, url, importer);
+							if (!seen && typeof url === 'string' && path.basename(url.split('?')[0]) === 'shared.js') {
+								seen = true;
+								runner.cachedModule = cachedModule;
+								finishJoined();
+							}
+							return result;
+						};
+					} else {
+						setTimeout(finishJoined, 40);
+					}
+					writeFileSync(shared, sharedCode(2));
+					server.watcher.emit('change', viteFile(shared));
+					await boundedPreload(joined, 'The server.hmr: false reload must join the pending first dependency transform');
+				}
+			}, uws({ allowedOrigins: '*' })]
+		});
+		ownedServers.add(server);
+		const sockets = [];
+		try {
+			await server.listen();
+			const origin = 'http://127.0.0.1:' + server.httpServer.address().port;
+			const connect = async () => {
+				const ws = new WebSocket(origin.replace('http:', 'ws:') + '/ws');
+				sockets.push(ws);
+				const frames = [];
+				let error;
+				ws.on('error', value => { error = value; });
+				ws.on('message', value => frames.push(JSON.parse(value.toString())));
+				await once(ws, 'open', { signal: AbortSignal.timeout(5000) });
+				return until(() => {
+					if (error) throw error;
+					const frame = frames.find(item => item.state);
+					assert.ok(frame);
+					return frame;
+				});
+			};
+			await until(async () => assert.equal((await connect()).state.revision, 2));
+			const current = await connect();
+			const httpState = await (await fetch(origin + '/state', { signal: AbortSignal.timeout(3000) })).json();
+			assert.equal(current.state.revision, 2);
+			assert.deepEqual(current.state, httpState, 'HTTP and WebSocket must share the revision 2 dependency namespace');
+			assert.deepEqual(life.events.map(([kind, rev]) => [kind, rev]), [['init', 2]]);
+		} finally {
+			for (const ws of sockets) ws.terminate();
+			await server.close();
+			ownedServers.delete(server);
+			assert.equal(life.active.size, 0);
+			delete globalThis[key];
+		}
+	});
+
+	it('keeps one shared dependency namespace when an HTTP import starts during an SSR update', async () => {
+		const root = await mkdtemp(path.join(base, `http-race-${mode}-`));
+		const key = `watcher-http-race:${mode}:${root}`;
+		const life = globalThis[key] = { events: [], active: new Set(), states: [] };
+		const srcDir = path.join(root, 'src');
+		await mkdir(srcDir, { recursive: true });
+		const shared = path.join(srcDir, 'shared.js');
+		const route = path.join(srcDir, 'route.js');
+		const handler = path.join(srcDir, 'hooks.ws.js');
+		const sharedCode = revision => `export const state = { id: crypto.randomUUID(), revision: ${revision} };\n`;
+		await writeFile(path.join(root, 'package.json'), '{"type":"module"}\n');
+		await writeFile(shared, sharedCode(1));
+		await writeFile(route, "export { state } from './shared.js';\n");
+		await writeFile(handler, `import { state } from './shared.js';
+const life = globalThis[${JSON.stringify(key)}];
+export const id = crypto.randomUUID();
+export function init() { life.events.push(['init', state.revision, id]); life.states.push(state); life.active.add(id); }
+export function shutdown() { life.events.push(['shutdown', state.revision, id]); life.active.delete(id); }
+export function open(ws) { ws.send(JSON.stringify({ id, state })); }
+`);
+		const loadMod = (vite, file) => mode === 'runner'
+			? vite.environments.ssr.runner.import(viteFile(file))
+			: vite.ssrLoadModule(viteFile(file));
+		let editStarted = false;
+		let httpDuringUpdate;
+		let rev2Transforms = 0;
+		let server;
+		server = await createServer({
+			root, configFile: false, logLevel: 'silent', optimizeDeps: { noDiscovery: true },
+			server: { host: '127.0.0.1', port: 0 },
+			plugins: [{
+				name: 'vite-plugin-sveltekit-setup',
+				enforce: 'pre',
+				api: { options: mode === 'runner' ? { paths: {}, adapter: { name: 'adapter-uws' } } : { kit: { adapter: { name: 'adapter-uws' } } } },
+				configureServer(vite) {
+					vite.middlewares.use(async (req, res, next) => {
+						if (req.url !== '/state' && req.url !== '/route') return next();
+						const { state } = await loadMod(vite, req.url === '/route' ? route : shared);
+						res.setHeader('content-type', 'application/json');
+						res.end(JSON.stringify(state));
+					});
+				},
+				async transform(code, id) {
+					if (!editStarted || viteFile(id) !== viteFile(shared) || !code.includes('revision: 2')) return;
+					const count = ++rev2Transforms;
+					if (count === 1 && !httpDuringUpdate) {
+						httpDuringUpdate = loadMod(server, shared);
+					} else if (count === 2) {
+						await delay(30);
+					}
+				}
+			}, uws({ allowedOrigins: '*' })]
+		});
+		ownedServers.add(server);
+		const sockets = [];
+		try {
+			await server.listen();
+			if (!server.watcher._readyEmitted) await once(server.watcher, 'ready', { signal: AbortSignal.timeout(5000) });
+			await delay(100);
+			const origin = 'http://127.0.0.1:' + server.httpServer.address().port;
+			const httpGet = async pathname => (await fetch(origin + pathname, { signal: AbortSignal.timeout(3000) })).json();
+			const connect = async () => {
+				const ws = new WebSocket(origin.replace('http:', 'ws:') + '/ws');
+				sockets.push(ws);
+				const frames = [];
+				let error;
+				ws.on('error', value => { error = value; });
+				ws.on('message', value => frames.push(JSON.parse(value.toString())));
+				await once(ws, 'open', { signal: AbortSignal.timeout(5000) });
+				return until(() => {
+					if (error) throw error;
+					const frame = frames.find(item => item.state);
+					assert.ok(frame);
+					return frame;
+				});
+			};
+			const first = await connect();
+			assert.equal(first.state.revision, 1);
+			assert.deepEqual(first.state, await httpGet('/state'));
+			assert.deepEqual(first.state, await httpGet('/route'));
+
+			editStarted = true;
+			writeFileSync(shared, sharedCode(2));
+			await until(async () => {
+				assert.ok(httpDuringUpdate, 'The racing HTTP import must begin during the update');
+				const during = (await httpDuringUpdate).state;
+				const fresh = await connect();
+				assert.equal(fresh.state.revision, 2);
+				assert.deepEqual(fresh.state, during);
+				assert.deepEqual(fresh.state, await httpGet('/state'));
+				assert.deepEqual(fresh.state, await httpGet('/route'));
+			});
+			// Subsequent edits keep working through the same shared graph.
+			await delay(120);
+			writeFileSync(shared, sharedCode(3));
+			await until(async () => assert.equal((await connect()).state.revision, 3));
+			const third = await connect();
+			assert.deepEqual(third.state, await httpGet('/state'));
+			assert.deepEqual(third.state, await httpGet('/route'));
+		} finally {
+			for (const ws of sockets) ws.terminate();
+			await server.close();
+			ownedServers.delete(server);
+			assert.equal(life.active.size, 0);
+			delete globalThis[key];
+		}
+	});
+
+	it('keeps one shared dependency namespace when an async shared dependency updates during an HTTP import', async () => {
+		const root = await mkdtemp(path.join(base, `http-async-${mode}-`));
+		const key = `watcher-http-async:${mode}:${root}`;
+		const life = globalThis[key] = { events: [], active: new Set() };
+		const srcDir = path.join(root, 'src');
+		await mkdir(srcDir, { recursive: true });
+		const shared = path.join(srcDir, 'shared.js');
+		const route = path.join(srcDir, 'route.js');
+		const handler = path.join(srcDir, 'hooks.ws.js');
+		const sharedCode = revision => `await new Promise(resolve => setTimeout(resolve, 25));
+export const state = { id: crypto.randomUUID(), revision: ${revision} };
+`;
+		await writeFile(path.join(root, 'package.json'), '{"type":"module"}\n');
+		await writeFile(shared, sharedCode(1));
+		await writeFile(route, "export { state } from './shared.js';\n");
+		await writeFile(handler, `import { state } from './shared.js';
+const life = globalThis[${JSON.stringify(key)}];
+export const id = crypto.randomUUID();
+export function init() { life.events.push(['init', state.revision, id]); life.active.add(id); }
+export function shutdown() { life.events.push(['shutdown', state.revision, id]); life.active.delete(id); }
+export function open(ws) { ws.send(JSON.stringify({ id, state })); }
+`);
+		const loadMod = (vite, file) => mode === 'runner'
+			? vite.environments.ssr.runner.import(viteFile(file))
+			: vite.ssrLoadModule(viteFile(file));
+		let editStarted = false;
+		let httpDuringUpdate;
+		let rev2Transforms = 0;
+		let server;
+		server = await createServer({
+			root, configFile: false, logLevel: 'silent', optimizeDeps: { noDiscovery: true },
+			server: { host: '127.0.0.1', port: 0 },
+			plugins: [{
+				name: 'vite-plugin-sveltekit-setup',
+				enforce: 'pre',
+				api: { options: mode === 'runner' ? { paths: {}, adapter: { name: 'adapter-uws' } } : { kit: { adapter: { name: 'adapter-uws' } } } },
+				configureServer(vite) {
+					vite.middlewares.use(async (req, res, next) => {
+						if (req.url !== '/state' && req.url !== '/route') return next();
+						const { state } = await loadMod(vite, req.url === '/route' ? route : shared);
+						res.setHeader('content-type', 'application/json');
+						res.end(JSON.stringify(state));
+					});
+				},
+				async transform(code, id) {
+					if (!editStarted || viteFile(id) !== viteFile(shared) || !code.includes('revision: 2')) return;
+					const count = ++rev2Transforms;
+					if (count === 1 && !httpDuringUpdate) httpDuringUpdate = loadMod(server, shared);
+					else if (count === 2) await delay(30);
+				}
+			}, uws({ allowedOrigins: '*' })]
+		});
+		ownedServers.add(server);
+		const sockets = [];
+		try {
+			await server.listen();
+			if (!server.watcher._readyEmitted) await once(server.watcher, 'ready', { signal: AbortSignal.timeout(5000) });
+			await delay(100);
+			const origin = 'http://127.0.0.1:' + server.httpServer.address().port;
+			const httpGet = async pathname => (await fetch(origin + pathname, { signal: AbortSignal.timeout(3000) })).json();
+			const connect = async () => {
+				const ws = new WebSocket(origin.replace('http:', 'ws:') + '/ws');
+				sockets.push(ws);
+				const frames = [];
+				let error;
+				ws.on('error', value => { error = value; });
+				ws.on('message', value => frames.push(JSON.parse(value.toString())));
+				await once(ws, 'open', { signal: AbortSignal.timeout(5000) });
+				return until(() => {
+					if (error) throw error;
+					const frame = frames.find(item => item.state);
+					assert.ok(frame);
+					return frame;
+				});
+			};
+			const first = await connect();
+			assert.equal(first.state.revision, 1);
+			assert.deepEqual(first.state, await httpGet('/state'));
+			editStarted = true;
+			writeFileSync(shared, sharedCode(2));
+			await until(async () => {
+				assert.ok(httpDuringUpdate, 'The racing HTTP import must begin during the update');
+				const during = (await httpDuringUpdate).state;
+				const fresh = await connect();
+				assert.equal(fresh.state.revision, 2);
+				assert.deepEqual(fresh.state, during);
+				assert.deepEqual(fresh.state, await httpGet('/state'));
+				assert.deepEqual(fresh.state, await httpGet('/route'));
+			});
+		} finally {
+			for (const ws of sockets) ws.terminate();
+			await server.close();
+			ownedServers.delete(server);
+			assert.equal(life.active.size, 0);
+			delete globalThis[key];
+		}
+	});
+
+	it('keeps one shared dependency namespace across a circular import during an SSR update', async () => {
+		const root = await mkdtemp(path.join(base, `http-cycle-${mode}-`));
+		const key = `watcher-http-cycle:${mode}:${root}`;
+		const life = globalThis[key] = { events: [], active: new Set() };
+		const srcDir = path.join(root, 'src');
+		await mkdir(srcDir, { recursive: true });
+		const shared = path.join(srcDir, 'shared.js');
+		const helper = path.join(srcDir, 'helper.js');
+		const route = path.join(srcDir, 'route.js');
+		const handler = path.join(srcDir, 'hooks.ws.js');
+		const sharedCode = revision => `import { tag } from './helper.js';
+export const state = { id: crypto.randomUUID(), revision: ${revision}, tag: tag() };
+`;
+		await writeFile(path.join(root, 'package.json'), '{"type":"module"}\n');
+		await writeFile(helper, "import { state } from './shared.js';\nexport function tag() { return 'cycle'; }\nexport function readState() { return state; }\n");
+		await writeFile(shared, sharedCode(1));
+		await writeFile(route, "export { state } from './shared.js';\n");
+		await writeFile(handler, `import { readState } from './helper.js';
+const life = globalThis[${JSON.stringify(key)}];
+export const id = crypto.randomUUID();
+export function init() { life.events.push(['init', readState().revision, id]); life.active.add(id); }
+export function shutdown() { life.events.push(['shutdown', readState().revision, id]); life.active.delete(id); }
+export function open(ws) { ws.send(JSON.stringify({ id, state: readState() })); }
+`);
+		const loadMod = (vite, file) => mode === 'runner'
+			? vite.environments.ssr.runner.import(viteFile(file))
+			: vite.ssrLoadModule(viteFile(file));
+		let editStarted = false;
+		let httpDuringUpdate;
+		let rev2Transforms = 0;
+		let server;
+		server = await createServer({
+			root, configFile: false, logLevel: 'silent', optimizeDeps: { noDiscovery: true },
+			server: { host: '127.0.0.1', port: 0 },
+			plugins: [{
+				name: 'vite-plugin-sveltekit-setup',
+				enforce: 'pre',
+				api: { options: mode === 'runner' ? { paths: {}, adapter: { name: 'adapter-uws' } } : { kit: { adapter: { name: 'adapter-uws' } } } },
+				configureServer(vite) {
+					vite.middlewares.use(async (req, res, next) => {
+						if (req.url !== '/state' && req.url !== '/route') return next();
+						const { state } = await loadMod(vite, req.url === '/route' ? route : shared);
+						res.setHeader('content-type', 'application/json');
+						res.end(JSON.stringify(state));
+					});
+				},
+				async transform(code, id) {
+					if (!editStarted || viteFile(id) !== viteFile(shared) || !code.includes('revision: 2')) return;
+					const count = ++rev2Transforms;
+					if (count === 1 && !httpDuringUpdate) httpDuringUpdate = loadMod(server, shared);
+					else if (count === 2) await delay(30);
+				}
+			}, uws({ allowedOrigins: '*' })]
+		});
+		ownedServers.add(server);
+		const sockets = [];
+		try {
+			await server.listen();
+			if (!server.watcher._readyEmitted) await once(server.watcher, 'ready', { signal: AbortSignal.timeout(5000) });
+			await delay(100);
+			const origin = 'http://127.0.0.1:' + server.httpServer.address().port;
+			const httpGet = async pathname => (await fetch(origin + pathname, { signal: AbortSignal.timeout(3000) })).json();
+			const connect = async () => {
+				const ws = new WebSocket(origin.replace('http:', 'ws:') + '/ws');
+				sockets.push(ws);
+				const frames = [];
+				let error;
+				ws.on('error', value => { error = value; });
+				ws.on('message', value => frames.push(JSON.parse(value.toString())));
+				await once(ws, 'open', { signal: AbortSignal.timeout(5000) });
+				return until(() => {
+					if (error) throw error;
+					const frame = frames.find(item => item.state);
+					assert.ok(frame);
+					return frame;
+				});
+			};
+			const first = await connect();
+			assert.equal(first.state.revision, 1);
+			assert.deepEqual(first.state, await httpGet('/state'));
+			editStarted = true;
+			writeFileSync(shared, sharedCode(2));
+			await until(async () => {
+				assert.ok(httpDuringUpdate, 'The racing HTTP import must begin during the update');
+				const during = (await httpDuringUpdate).state;
+				assert.equal(during.revision, 2);
+				const fresh = await connect();
+				assert.equal(fresh.state.revision, 2);
+				assert.deepEqual(fresh.state, await httpGet('/state'));
+				assert.deepEqual(fresh.state, await httpGet('/route'));
+			});
+		} finally {
+			for (const ws of sockets) ws.terminate();
+			await server.close();
+			ownedServers.delete(server);
+			assert.equal(life.active.size, 0);
+			delete globalThis[key];
+		}
 	});
 });
 

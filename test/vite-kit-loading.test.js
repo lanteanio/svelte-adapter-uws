@@ -2555,6 +2555,344 @@ describe('development handler lifecycle', () => {
 		}
 		expect(disconnect).toHaveBeenCalledOnce();
 	});
+
+	it('preserves non-absolute virtual module lookups in getModulesByFile when watch.cwd is set', async () => {
+		const root = mkdtempSync(path.join(tmpdir(), 'uws-watch-cwd-virtual-'));
+		const handlerFile = path.join(root, 'handler.js');
+		const sharedFile = path.join(root, 'shared.js');
+		writeFileSync(handlerFile, 'export {};');
+		writeFileSync(sharedFile, 'export {};');
+		const virtualMod = { id: 'virtual:uws-watch-cwd', file: 'virtual:uws-watch-cwd' };
+		const sharedMod = { id: viteId(sharedFile), file: viteId(sharedFile) };
+		const byFile = new Map([
+			['virtual:uws-watch-cwd', new Set([virtualMod])],
+			['\0virtual:uws-watch-cwd', new Set([virtualMod])],
+			[viteId(sharedFile), new Set([sharedMod])]
+		]);
+		const originalLookup = vi.fn(file => byFile.get(file));
+		const graph = {
+			invalidateAll: vi.fn(),
+			getModulesByFile: originalLookup,
+			onFileChange: vi.fn()
+		};
+		const httpServer = createServer();
+		const handler = { init: vi.fn() };
+		const server = viteServer(httpServer, 2, async () => handler, root);
+		server.watcher = { options: { cwd: root }, on: vi.fn(), off: vi.fn(), once: vi.fn(), emit: vi.fn() };
+		server.moduleGraph = graph;
+		server.environments.client.moduleGraph = graph;
+		server.environments.ssr.moduleGraph = graph;
+		const plugin = uws({ handler: './handler.js' });
+		try {
+			await plugin.configureServer(server);
+			await listen(httpServer);
+			await vi.waitFor(() => expect(handler.init).toHaveBeenCalledOnce());
+			expect(graph.getModulesByFile).not.toBe(originalLookup);
+			expect(graph.getModulesByFile('virtual:uws-watch-cwd')).toEqual(new Set([virtualMod]));
+			expect(graph.getModulesByFile('\0virtual:uws-watch-cwd')).toEqual(new Set([virtualMod]));
+			expect(graph.getModulesByFile('shared.js')).toEqual(new Set([sharedMod]));
+			expect(graph.getModulesByFile(viteId(sharedFile))).toEqual(new Set([sharedMod]));
+			expect(graph.getModulesByFile('missing.js')).toBeUndefined();
+		} finally {
+			await closeLifecycle(plugin, server);
+			await close(httpServer, []);
+			rmSync(root, { recursive: true, force: true });
+		}
+		expect(graph.getModulesByFile).toBe(originalLookup);
+	});
+
+	it('follows legacy module graph invalidations when server.hmr is false', async () => {
+		const root = mkdtempSync(path.join(tmpdir(), 'uws-legacy-no-hmr-'));
+		const handlerFile = path.join(root, 'handler.js');
+		const sharedFile = path.join(root, 'shared.js');
+		const unrelatedFile = path.join(root, 'other.js');
+		writeFileSync(handlerFile, 'export {};');
+		writeFileSync(sharedFile, 'export {};');
+		writeFileSync(unrelatedFile, 'export {};');
+		const handlers = [{ init: vi.fn(), shutdown: vi.fn() }, { init: vi.fn(), shutdown: vi.fn() }, { init: vi.fn(), shutdown: vi.fn() }];
+		let index = 0;
+		const sharedNode = { file: viteId(sharedFile), importedModules: new Set() };
+		const handlerNode = { file: viteId(handlerFile), importedModules: new Set([sharedNode]) };
+		const originalOnFileChange = vi.fn();
+		const ssrGraph = {
+			invalidateAll: vi.fn(),
+			getModulesByFile: vi.fn(file => file === viteId(handlerFile) ? new Set([handlerNode]) : file === viteId(sharedFile) ? new Set([sharedNode]) : undefined),
+			onFileChange: originalOnFileChange
+		};
+		const httpServer = createServer();
+		const server = viteServer(httpServer, 2, async () => handlers[index], root);
+		server.config.server.hmr = false;
+		server.moduleGraph = ssrGraph;
+		server.environments.ssr.moduleGraph = ssrGraph;
+		const plugin = uws({ handler: './handler.js' });
+		try {
+			await plugin.configureServer(server);
+			await listen(httpServer);
+			await vi.waitFor(() => expect(handlers[0].init).toHaveBeenCalledOnce());
+			expect(ssrGraph.onFileChange).not.toBe(originalOnFileChange);
+			// An unrelated file does not reload the handler.
+			ssrGraph.onFileChange(viteId(unrelatedFile));
+			await new Promise(resolve => setTimeout(resolve, 25));
+			expect(server.ssrLoadModule).toHaveBeenCalledTimes(1);
+			// A shared dependency invalidation reloads the handler.
+			index = 1;
+			ssrGraph.onFileChange(viteId(sharedFile));
+			await vi.waitFor(() => expect(handlers[1].init).toHaveBeenCalledOnce());
+			expect(handlers[0].shutdown).toHaveBeenCalledOnce();
+			// A direct handler invalidation reloads the handler.
+			index = 2;
+			ssrGraph.onFileChange(viteId(handlerFile));
+			await vi.waitFor(() => expect(handlers[2].init).toHaveBeenCalledOnce());
+			expect(handlers[1].shutdown).toHaveBeenCalledOnce();
+			expect(originalOnFileChange).toHaveBeenCalledTimes(3);
+		} finally {
+			await closeLifecycle(plugin, server);
+			await close(httpServer, []);
+			rmSync(root, { recursive: true, force: true });
+		}
+		expect(ssrGraph.onFileChange).toBe(originalOnFileChange);
+	});
+
+	it('does not livelock repair full-reload when unrelated concurrent runner fetches remain active', async () => {
+		const root = mkdtempSync(path.join(tmpdir(), 'uws-repair-livelock-'));
+		const handlerFile = path.join(root, 'handler.js');
+		writeFileSync(handlerFile, 'export {};');
+		const first = { init: vi.fn(), shutdown: vi.fn() };
+		const fresh = { init: vi.fn(), shutdown: vi.fn() };
+		let currentMod = first;
+		let onReload;
+		const httpFetch = deferred();
+		const concurrent = new Map([['/src/other-route.js', httpFetch.promise]]);
+		let fullReloads = 0;
+		const httpServer = createServer();
+		const server = viteServer(httpServer, 3, async () => currentMod, root);
+		server.environments.ssr.moduleGraph = {
+			invalidateAll: vi.fn(),
+			getModulesByFile: vi.fn(() => undefined)
+		};
+		server.environments.ssr.hot = {
+			send: vi.fn(payload => {
+				if (payload?.type === 'full-reload') fullReloads++;
+				if (payload?.type === 'custom') queueMicrotask(() => onReload(payload.data));
+			})
+		};
+		const firstImport = deferred();
+		let loadCount = 0;
+		server.environments.ssr.runner.concurrentModuleNodePromises = concurrent;
+		server.environments.ssr.runner.import.mockImplementation(async id => {
+			if (id.startsWith('\0')) return { onReload(cb) { onReload = cb; return () => {}; } };
+			loadCount++;
+			if (loadCount === 1) {
+				concurrent.set(id, firstImport.promise);
+				return firstImport.promise;
+			}
+			return currentMod;
+		});
+		const plugin = uws({ handler: './handler.js' });
+		try {
+			await plugin.configureServer(server);
+			await listen(httpServer);
+			await vi.waitFor(() => expect(loadCount).toBe(1));
+			// Save arrives while first handler import is pending; marks superseded fetches.
+			currentMod = fresh;
+			await plugin.hotUpdate.call({ environment: server.environments.ssr }, { type: 'update', file: viteId(handlerFile), server });
+			// Release both the first handler fetch and the concurrent HTTP fetch,
+			// then install a NEW unrelated concurrent HTTP fetch right before repair sends full-reload.
+			concurrent.delete(viteId(handlerFile));
+			firstImport.resolve(first);
+			httpFetch.resolve({});
+			const secondHttpFetch = deferred();
+			concurrent.set('/src/another-route.js', secondHttpFetch.promise);
+			await vi.waitFor(() => expect(fresh.init).toHaveBeenCalledOnce());
+			expect(first.init).not.toHaveBeenCalled();
+			// Exactly 2 full-reloads: 1 from hotUpdate, 1 from repair (never re-armed by secondHttpFetch).
+			expect(fullReloads).toBe(2);
+			secondHttpFetch.resolve({});
+		} finally {
+			firstImport.resolve(first);
+			httpFetch.resolve({});
+			await closeLifecycle(plugin, server);
+			await close(httpServer, []);
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	it('waits for superseded legacy fetches before settleLegacyLoad rebuilds', async () => {
+		const root = mkdtempSync(path.join(tmpdir(), 'uws-legacy-superseded-'));
+		const handlerFile = path.join(root, 'handler.js');
+		writeFileSync(handlerFile, 'export {};');
+		const first = { init: vi.fn(), shutdown: vi.fn() };
+		const fresh = { init: vi.fn(), shutdown: vi.fn() };
+		const firstLoad = deferred();
+		const otherFetch = deferred();
+		const concurrent = new Map([['/src/shared.js', otherFetch.promise]]);
+		let calls = 0;
+		const httpServer = createServer();
+		const server = viteServer(httpServer, 2, async () => {
+			calls++;
+			return calls === 1 ? firstLoad.promise : fresh;
+		}, root);
+		server._ssrCompatModuleRunner = { concurrentModuleNodePromises: concurrent };
+		server.config.server.hmr = false;
+		const ssrGraph = {
+			invalidateAll: vi.fn(),
+			getModulesByFile: vi.fn(file => file === viteId(handlerFile) ? new Set([{ file: viteId(handlerFile), importedModules: new Set() }]) : undefined),
+			onFileChange: vi.fn()
+		};
+		server.moduleGraph = ssrGraph;
+		server.environments.ssr.moduleGraph = ssrGraph;
+		const plugin = uws({ handler: './handler.js' });
+		try {
+			await plugin.configureServer(server);
+			await listen(httpServer);
+			await vi.waitFor(() => expect(calls).toBe(1));
+			// Trigger file change while otherFetch is still pending in concurrentModuleNodePromises.
+			ssrGraph.onFileChange(viteId(handlerFile));
+			firstLoad.resolve(first);
+			await vi.waitFor(() => expect(calls).toBe(2));
+			// Even though calls===2 resolved immediately, rebuild MUST wait for otherFetch to settle.
+			await new Promise(resolve => setTimeout(resolve, 30));
+			expect(ssrGraph.invalidateAll).not.toHaveBeenCalled();
+			expect(fresh.init).not.toHaveBeenCalled();
+			concurrent.delete('/src/shared.js');
+			otherFetch.resolve({});
+			await vi.waitFor(() => expect(fresh.init).toHaveBeenCalledOnce());
+			expect(ssrGraph.invalidateAll).toHaveBeenCalledOnce();
+		} finally {
+			firstLoad.resolve(first);
+			otherFetch.resolve({});
+			await closeLifecycle(plugin, server);
+			await close(httpServer, []);
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	it('falls back to full graph invalidation when split reconciliation encounters a circular import', async () => {
+		const root = mkdtempSync(path.join(tmpdir(), 'uws-circular-split-'));
+		const handlerFile = path.join(root, 'handler.js');
+		const helperFile = path.join(root, 'helper.js');
+		const sharedFile = path.join(root, 'shared.js');
+		writeFileSync(handlerFile, 'export {};');
+		writeFileSync(helperFile, 'export {};');
+		writeFileSync(sharedFile, 'export {};');
+		const handlerId = viteId(handlerFile);
+		const helperId = viteId(helperFile);
+		const sharedId = viteId(sharedFile);
+		const exports1 = { rev: 1 };
+		const exports2 = { rev: 2 };
+		const first = { init: vi.fn(), shutdown: vi.fn() };
+		const second = { init: vi.fn(), shutdown: vi.fn() };
+		let currentMod = first;
+		// Circular server module graph: handler -> helper <-> shared
+		const handlerServerMod = { id: handlerId, file: handlerId, transformResult: { code: 'h' }, importers: new Set() };
+		const helperServerMod = { id: helperId, file: helperId, transformResult: { code: 'a' }, importers: new Set([handlerServerMod]) };
+		const sharedServerMod = { id: sharedId, file: sharedId, transformResult: { code: 's' }, importers: new Set([helperServerMod]) };
+		helperServerMod.importers.add(sharedServerMod);
+		sharedServerMod.importers.add(helperServerMod);
+		const serverMods = new Map([[handlerId, handlerServerMod], [helperId, helperServerMod], [sharedId, sharedServerMod]]);
+		const sharedEvalNode = { id: sharedId, exports: exports1, imports: new Set([helperId]), importers: new Set([helperId]) };
+		const helperEvalNode = { id: helperId, exports: {}, imports: new Set([sharedId]), importers: new Set([handlerId, sharedId]) };
+		const handlerEvalNode = { id: handlerId, exports: first, imports: new Set([helperId]), importers: new Set() };
+		const evalNodes = new Map([[handlerId, handlerEvalNode], [helperId, helperEvalNode], [sharedId, sharedEvalNode]]);
+		const evaluatedModules = {
+			getModuleById: id => evalNodes.get(id),
+			getModuleByUrl: id => evalNodes.get(id),
+			getModulesByFile: () => undefined,
+			invalidateModule(node) { node.exports = undefined; }
+		};
+		const httpServer = createServer();
+		const server = viteServer(httpServer, 2, async () => currentMod, root);
+		server._ssrCompatModuleRunner = { evaluatedModules };
+		const ssrGraph = {
+			invalidateAll: vi.fn(),
+			invalidateModule: vi.fn(),
+			getModuleById: id => serverMods.get(id),
+			getModulesByFile: () => undefined
+		};
+		server.moduleGraph = ssrGraph;
+		server.environments.ssr.moduleGraph = ssrGraph;
+		const plugin = uws({ handler: './handler.js' });
+		try {
+			await plugin.configureServer(server);
+			await listen(httpServer);
+			await vi.waitFor(() => expect(first.init).toHaveBeenCalledOnce());
+			currentMod = second;
+			// Simulate racing HTTP evaluation invalidating sharedEvalNode and installing exports2.
+			evaluatedModules.invalidateModule(sharedEvalNode);
+			sharedEvalNode.exports = exports2;
+			await vi.waitFor(() => expect(second.init).toHaveBeenCalledOnce());
+			// Because helper <-> shared is circular, partial invalidateModule is skipped in favor of invalidateAll.
+			expect(ssrGraph.invalidateModule).not.toHaveBeenCalled();
+			expect(ssrGraph.invalidateAll).toHaveBeenCalledOnce();
+		} finally {
+			await closeLifecycle(plugin, server);
+			await close(httpServer, []);
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	it('coordinates server.hmr false delete and slow create watchChange hooks once and restores them on close', async () => {
+		const root = mkdtempSync(path.join(tmpdir(), 'uws-nohmr-lifecycle-'));
+		const handlerFile = path.join(root, 'handler.js');
+		writeFileSync(handlerFile, 'export {};');
+		const first = { init: vi.fn(), shutdown: vi.fn() };
+		const recreated = { init: vi.fn(), shutdown: vi.fn() };
+		let currentMod = first;
+		const originalOnFileChange = vi.fn();
+		const originalOnFileDelete = vi.fn();
+		const slowCreate = deferred();
+		const originalClientWatchChange = vi.fn(async () => {});
+		const originalSsrWatchChange = vi.fn(async (_id, change) => {
+			if (change?.event === 'create') await slowCreate.promise;
+		});
+		const ssrGraph = {
+			invalidateAll: vi.fn(),
+			getModulesByFile: vi.fn(file => file === viteId(handlerFile) ? new Set([{ file: viteId(handlerFile), importedModules: new Set() }]) : undefined),
+			onFileChange: originalOnFileChange,
+			onFileDelete: originalOnFileDelete
+		};
+		const httpServer = createServer();
+		const server = viteServer(httpServer, 2, async () => currentMod, root);
+		server.config.server.hmr = false;
+		server.moduleGraph = ssrGraph;
+		server.environments.ssr.moduleGraph = ssrGraph;
+		server.environments.client.pluginContainer = { watchChange: originalClientWatchChange };
+		server.environments.ssr.pluginContainer = { watchChange: originalSsrWatchChange };
+		const plugin = uws({ handler: './handler.js' });
+		try {
+			await plugin.configureServer(server);
+			await listen(httpServer);
+			await vi.waitFor(() => expect(first.init).toHaveBeenCalledOnce());
+			expect(ssrGraph.onFileDelete).not.toBe(originalOnFileDelete);
+			expect(server.environments.ssr.pluginContainer.watchChange).not.toBe(originalSsrWatchChange);
+			// Non-client watchChange calls (under perEnvironmentWatchChangeDuringDev) are ignored.
+			await plugin.watchChange.call({ environment: server.environments.ssr }, viteId(handlerFile), { event: 'delete' });
+			expect(ssrGraph.invalidateAll).not.toHaveBeenCalled();
+			// Delete flows through onFileDelete once after watchChange hooks settle.
+			ssrGraph.onFileDelete(viteId(handlerFile));
+			await vi.waitFor(() => expect(server.ssrLoadModule).toHaveBeenCalledTimes(2));
+			expect(ssrGraph.invalidateAll).toHaveBeenCalledTimes(1);
+			// Create waits for slow pluginContainer.watchChange hooks across environments before reloading.
+			currentMod = recreated;
+			const p1 = server.environments.client.pluginContainer.watchChange(viteId(handlerFile), { event: 'create' });
+			const p2 = server.environments.ssr.pluginContainer.watchChange(viteId(handlerFile), { event: 'create' });
+			await new Promise(resolve => setTimeout(resolve, 30));
+			expect(recreated.init).not.toHaveBeenCalled();
+			slowCreate.resolve();
+			await Promise.all([p1, p2]);
+			await vi.waitFor(() => expect(recreated.init).toHaveBeenCalledOnce());
+			expect(server.ssrLoadModule).toHaveBeenCalledTimes(3);
+		} finally {
+			slowCreate.resolve();
+			await closeLifecycle(plugin, server);
+			await close(httpServer, []);
+			rmSync(root, { recursive: true, force: true });
+		}
+		expect(ssrGraph.onFileChange).toBe(originalOnFileChange);
+		expect(ssrGraph.onFileDelete).toBe(originalOnFileDelete);
+		expect(server.environments.client.pluginContainer.watchChange).toBe(originalClientWatchChange);
+		expect(server.environments.ssr.pluginContainer.watchChange).toBe(originalSsrWatchChange);
+	});
 });
 
 describe('development WebSocket upgrades', () => {

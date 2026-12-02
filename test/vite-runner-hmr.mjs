@@ -1,4 +1,5 @@
 import { describe, it, after } from 'node:test';
+import { once } from 'node:events';
 import { tmpdir } from 'node:os';
 import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -658,10 +659,12 @@ export function authenticate() { return Response.json(state); }
 			name: 'delayed-watch-change',
 			async watchChange(file, { event }) {
 				// Vite waits for every plugin before it invalidates a changed file.
-				if (event === 'update' && path.basename(file) === 'shared.js') await delay(100);
+				if (event === 'update' && (path.basename(file) === 'shared.js' || path.basename(file) === 'handler.js')) await delay(100);
 			}
 		}]);
 		try {
+			if (!fixture.server.watcher._readyEmitted) await once(fixture.server.watcher, 'ready', { signal: AbortSignal.timeout(5000) });
+			await delay(100);
 			const first = await fixture.connect();
 			assert.deepEqual(first.initial.state, (await fixture.http()).state);
 			// HTTP imports the edited module afresh; the handler must follow it.
@@ -673,7 +676,135 @@ export function authenticate() { return Response.json(state); }
 			}, 8000);
 			assert.deepEqual(current.initial.state, (await fixture.http()).state);
 			assert.deepEqual([...fixture.lifecycle.active], [current.initial.id]);
+			// Direct handler edits also follow slow watchChange hooks with HMR disabled.
+			await delay(100);
+			await fixture.writeHandlerSource(lifecycleHandler(2));
+			const updated = await waitFor(async () => {
+				const client = await fixture.connect();
+				assert.equal(client.initial.version, 2);
+				return client;
+			}, 8000);
+			assert.deepEqual(updated.initial.state, (await fixture.http()).state);
+			assert.deepEqual([...fixture.lifecycle.active], [updated.initial.id]);
 		} finally { await fixture.close(); }
+	});
+
+	it('follows handler and shared dependency edits when legacy HMR is disabled', async () => {
+		const root = await mkdtemp(path.join(fixtureBase, 'legacy-no-hmr-'));
+		const lifecycleKey = `uws-legacy-no-hmr:${root}`;
+		const lifecycle = globalThis[lifecycleKey] = { events: [], active: new Set() };
+		await Promise.all([
+			writeFile(path.join(root, 'package.json'), '{"type":"module"}\n'),
+			writeFile(path.join(root, 'shared.js'), 'export const state = { id: crypto.randomUUID(), count: 0, edited: false };\n'),
+			writeFile(path.join(root, 'route.js'), "export { state } from './shared.js';\n"),
+			writeFile(path.join(root, 'handler.js'), lifecycleHandler(1)(lifecycleKey))
+		]);
+		let originalOnFileChange;
+		let originalOnFileDelete;
+		let originalSsrWatchChange;
+		let ssrGraph;
+		let ssrContainer;
+		const server = await createServer({
+			root, configFile: false, cacheDir: path.join(root, '.cache'), logLevel: 'error',
+			optimizeDeps: { noDiscovery: true }, server: { host: '127.0.0.1', port: 0, hmr: false },
+			plugins: [
+				{
+					name: 'capture-graph',
+					enforce: 'pre',
+					configureServer(vite) {
+						ssrGraph = vite.environments?.ssr?.moduleGraph ?? vite.moduleGraph;
+						originalOnFileChange = ssrGraph.onFileChange;
+						originalOnFileDelete = ssrGraph.onFileDelete;
+						ssrContainer = vite.environments?.ssr?.pluginContainer ?? vite.pluginContainer;
+						originalSsrWatchChange = ssrContainer?.watchChange;
+						vite.middlewares.use(async (req, res, next) => {
+							if (req.url !== '/state') return next();
+							const { state } = await vite.ssrLoadModule(path.join(root, 'route.js'));
+							res.setHeader('content-type', 'application/json');
+							res.end(JSON.stringify(state));
+						});
+					}
+				},
+				uws({ handler: './handler.js', allowedOrigins: '*' }),
+				{
+					name: 'delayed-watch-change',
+					async watchChange(file, { event }) {
+						if (path.basename(file) !== 'shared.js' && path.basename(file) !== 'handler.js') return;
+						if (event === 'update' || event === 'delete' || event === 'create') {
+							await delay(100);
+							if (event === 'create' && path.basename(file) === 'handler.js') lifecycle.createHookSettled = true;
+						}
+					}
+				}
+			]
+		});
+		const sockets = [];
+		try {
+			await server.listen();
+			if (!server.watcher._readyEmitted) await once(server.watcher, 'ready', { signal: AbortSignal.timeout(5000) });
+			await delay(100);
+			const origin = `http://127.0.0.1:${server.httpServer.address().port}`;
+			const both = async () => {
+				const ws = new WebSocket(origin.replace('http:', 'ws:') + '/ws');
+				sockets.push(ws);
+				const message = await new Promise((resolve, reject) => {
+					ws.on('error', reject);
+					ws.on('message', data => { const body = JSON.parse(data.toString()); if (body.type !== 'welcome') resolve(body); });
+				});
+				ws.terminate();
+				return { ws: message, http: await (await fetch(origin + '/state')).json() };
+			};
+			const first = await waitFor(both);
+			assert.equal(first.ws.version, 1);
+			assert.deepEqual(first.ws.state, first.http);
+			assert.deepEqual([...lifecycle.active], [first.ws.id]);
+
+			await saveSource(path.join(root, 'shared.js'), 'export const state = { id: crypto.randomUUID(), count: 0, edited: true };\n');
+			const afterShared = await waitFor(async () => {
+				const current = await both();
+				assert.equal(current.ws.state.edited, true);
+				assert.deepEqual(current.ws.state, current.http);
+				return current;
+			}, 8000);
+			assert.notEqual(afterShared.ws.state.id, first.ws.state.id);
+			assert.deepEqual([...lifecycle.active], [afterShared.ws.id]);
+
+			await delay(100);
+			await saveSource(path.join(root, 'handler.js'), lifecycleHandler(2)(lifecycleKey));
+			const afterHandler = await waitFor(async () => {
+				const current = await both();
+				assert.equal(current.ws.version, 2);
+				assert.deepEqual(current.ws.state, current.http);
+				return current;
+			}, 8000);
+			assert.notEqual(afterHandler.ws.id, afterShared.ws.id);
+			assert.deepEqual([...lifecycle.active], [afterHandler.ws.id]);
+
+			// Deleting and recreating the handler waits for slow watchChange hooks
+			// and reloads cleanly once.
+			await delay(100);
+			await rm(path.join(root, 'handler.js'));
+			await waitFor(() => assert.equal(lifecycle.active.size, 0), 8000);
+			lifecycle.createHookSettled = false;
+			await writeFile(path.join(root, 'handler.js'), lifecycleHandler(3)(lifecycleKey));
+			const afterRecreate = await waitFor(async () => {
+				const current = await both();
+				assert.equal(current.ws.version, 3);
+				assert.deepEqual(current.ws.state, current.http);
+				return current;
+			}, 8000);
+			assert.equal(lifecycle.createHookSettled, true);
+			assert.deepEqual([...lifecycle.active], [afterRecreate.ws.id]);
+		} finally {
+			for (const ws of sockets) ws.terminate();
+			await server.close();
+			assert.equal(ssrGraph.onFileChange, originalOnFileChange);
+			assert.equal(ssrGraph.onFileDelete, originalOnFileDelete);
+			if (ssrContainer) assert.equal(ssrContainer.watchChange, originalSsrWatchChange);
+			assert.equal(lifecycle.active.size, 0);
+			delete globalThis[lifecycleKey];
+			await rm(root, { recursive: true, force: true });
+		}
 	});
 
 	// A later coordinator may hand on the update function it received, wrap

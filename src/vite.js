@@ -259,13 +259,19 @@ function connectWatcherGraphs(server) {
 	for (const graph of new Set(graphs)) {
 		const lookup = graph.getModulesByFile;
 		function getModulesByFile(file) {
+			const direct = lookup.call(this, file);
+			if (direct?.size) return direct;
 			const absolute = watcherFile(server, file);
+			if (absolute === file) return direct;
 			const nodes = lookup.call(this, absolute);
-			if (nodes || absolute === file || !diskRoot) return nodes;
+			if (nodes?.size || !diskRoot) return nodes ?? direct;
 			// The watcher cwd may spell the Windows root with another case or
 			// 8.3 name. Try the spelling Vite imported, then the disk's own.
 			const rooted = underRoot(root, diskRoot, absolute);
-			return (rooted && lookup.call(this, viteFile(rooted))) || lookup.call(this, viteFile(diskSpelling(absolute)));
+			const rootedNodes = rooted ? lookup.call(this, viteFile(rooted)) : undefined;
+			if (rootedNodes?.size) return rootedNodes;
+			const diskNodes = lookup.call(this, viteFile(diskSpelling(absolute)));
+			return diskNodes?.size ? diskNodes : (diskNodes ?? rootedNodes ?? nodes ?? direct);
 		}
 		graph.getModulesByFile = getModulesByFile;
 		restore.push(() => { if (graph.getModulesByFile === getModulesByFile) graph.getModulesByFile = lookup; });
@@ -2773,10 +2779,23 @@ export default function uws(options = {}) {
 		if (state.stopping) return state.stopping;
 		state.closed = true;
 		state.runnerLoads?.clear();
+		state.supersededFetches?.clear();
+		state.repairRunnerGraph = false;
+		state.repairLegacyGraph = false;
+		state.awaitingLegacyRepair = false;
+		state.repairBroadcast = false;
+		state.started = false;
+		state.activeLoad = null;
+		state.activeDeps = null;
+		state.reconcilingSplits?.clear();
+		if (state.legacyUpdateWaiters?.size) {
+			for (const wake of state.legacyUpdateWaiters) wake();
+			state.legacyUpdateWaiters.clear();
+		}
 		advanceGeneration(state);
 		// A Vite hook that fails to come off must not keep the handler from
 		// retiring, nor escape the server's close listener.
-		for (const release of [state.disconnect, state.closeWatcherGraphs, state.closeHandlerWatch, state.cancelListening]) {
+		for (const release of [state.disconnect, state.closeEvaluatedWatch, state.closeFetchWatch, state.closeWatcherGraphs, state.closeHandlerWatch, state.cancelListening]) {
 			try { release?.(); }
 			catch (error) { console.error('[adapter-uws] Detaching the development reload hooks failed:', error); }
 		}
@@ -2788,15 +2807,213 @@ export default function uws(options = {}) {
 		return state.stopping;
 	}
 
+	// Send our own graph-repair full-reload without re-marking unrelated
+	// concurrent HTTP fetches in sendWithReload (which would livelock under
+	// continuous HTTP traffic).
+	function sendRepairReload(state) {
+		const environment = state.server.environments.ssr;
+		state.repairBroadcast = true;
+		try { environment.hot.send({ type: 'full-reload' }); }
+		finally { state.repairBroadcast = false; }
+	}
+
+	// Capture in-flight ModuleRunner fetches superseded by an invalidation.
+	// Reloads that start before those fetches finish can join them through
+	// concurrentModuleNodePromises and receive stale dependency namespaces;
+	// rebuilding once after they settle converges HTTP and WebSocket onto one
+	// fresh graph without matching only by entry namespace identity.
+	// When `evaluatedOnly` is true (an unrelated full-reload that still clears
+	// runner.evaluatedModules), only capture fetches whose URL already exists
+	// in evaluatedModules so unrelated first-time transforms stay untouched.
+	function markSupersededFetches(state, runner, evaluatedOnly = false) {
+		const fetches = runner?.concurrentModuleNodePromises;
+		if (!(fetches instanceof Map) || fetches.size === 0) return false;
+		const evaluated = evaluatedOnly ? runner?.evaluatedModules : null;
+		const superseded = state.supersededFetches ??= new Set();
+		let marked = false;
+		for (const [url, promise] of fetches.entries()) {
+			if (evaluatedOnly && !evaluated?.getModuleByUrl?.(url) && !evaluated?.getModuleById?.(url)) continue;
+			marked = true;
+			if (superseded.has(promise)) continue;
+			superseded.add(promise);
+			void promise.finally(() => {
+				superseded.delete(promise);
+				if (!useEnvironmentRunner && superseded.size === 0 && !state.closed &&
+					!state.currentLoad && !state.awaitingLegacyRepair && state.repairLegacyGraph) {
+					settleLegacyLoad(state, null, state.generation);
+				}
+			}).catch(() => {});
+		}
+		if (!marked) return false;
+		if (useEnvironmentRunner) state.repairRunnerGraph = true;
+		else state.repairLegacyGraph = true;
+		return true;
+	}
+
+	function collectEvaluatedDeps(runner, state) {
+		const evaluated = runner?.evaluatedModules;
+		if (!evaluated) return null;
+		const deps = new Map();
+		const queue = [];
+		const pushFor = (file, id) => {
+			let found = false;
+			if (id) {
+				const byId = evaluated.getModuleById?.(viteFile(id));
+				if (byId) { queue.push(byId); found = true; }
+				const byUrl = evaluated.getModuleByUrl?.(viteFile(id));
+				if (byUrl) { queue.push(byUrl); found = true; }
+			}
+			if (!found && file) {
+				const keys = process.platform === 'win32'
+					? new Set([viteFile(file), viteFile(diskSpelling(file))])
+					: [viteFile(file)];
+				for (const key of keys) {
+					for (const node of evaluated.getModulesByFile?.(key) ?? []) queue.push(node);
+				}
+			}
+		};
+		if (state.path) pushFor(state.path, handlerImport(state) + state.handlerQuery);
+		if (state.metrics) pushFor(state.metrics, state.metricsId);
+		const seen = new Set();
+		while (queue.length) {
+			const node = queue.pop();
+			if (!node || seen.has(node)) continue;
+			seen.add(node);
+			if (node.id) deps.set(node.id, node.exports);
+			for (const importedId of node.imports ?? []) {
+				const next = evaluated.getModuleById?.(importedId);
+				if (next) queue.push(next);
+			}
+		}
+		return deps.size ? deps : null;
+	}
+
+	function reconcileSplitNodes(state, nodes) {
+		const ssrGraph = state.server.environments?.ssr?.moduleGraph ?? state.server.moduleGraph;
+		if (!ssrGraph) { void reloadHandlers(state); return; }
+		const splitMods = new Set();
+		let canReuseShared = nodes.length > 0;
+		for (const node of nodes) {
+			const serverMod = node.id ? ssrGraph.getModuleById?.(node.id) : null;
+			if (!serverMod?.transformResult) { canReuseShared = false; break; }
+			splitMods.add(serverMod);
+		}
+		const importersToInvalidate = new Set();
+		if (canReuseShared) {
+			for (const node of nodes) {
+				const serverMod = ssrGraph.getModuleById(node.id);
+				for (const importer of serverMod.importers ?? []) importersToInvalidate.add(importer);
+				for (const importerId of node.importers ?? []) {
+					const importerMod = ssrGraph.getModuleById?.(importerId);
+					if (importerMod) importersToInvalidate.add(importerMod);
+				}
+			}
+			// Circular imports can lead ssrGraph.invalidateModule back into a
+			// split module itself, clearing its cached transformResult; fall
+			// back to a clean full rebuild when any cycle reaches splitMods.
+			const visited = new Set();
+			const stack = [...importersToInvalidate];
+			while (stack.length) {
+				const current = stack.pop();
+				if (!current || visited.has(current)) continue;
+				if (splitMods.has(current)) { canReuseShared = false; break; }
+				visited.add(current);
+				for (const importer of current.importers ?? []) stack.push(importer);
+			}
+		}
+		if (canReuseShared) {
+			const seen = new Set();
+			for (const importer of importersToInvalidate) ssrGraph.invalidateModule(importer, seen);
+			void reloadHandlers(state);
+			return;
+		}
+		ssrGraph.invalidateAll();
+		if (useEnvironmentRunner && state.runnerReloadConnected) sendRepairReload(state);
+		else void reloadHandlers(state);
+	}
+
+	function waitLegacyUpdatesIdle(state) {
+		if (useEnvironmentRunner || state.legacyUpdates <= 0) return Promise.resolve();
+		const waiters = state.legacyUpdateWaiters ??= new Set();
+		return new Promise(resolve => waiters.add(resolve));
+	}
+
+	// Observe evaluatedModules invalidations on Vite's SSR runner (both the
+	// Kit 3 environment runner and the Kit 2 compatibility runner). A racing
+	// HTTP import can settle with `invalidate: true` after the handler already
+	// bound to an earlier evaluation of a shared dependency, leaving HTTP and
+	// WebSocket on two namespaces until the handler rebinds to the live one.
+	function watchEvaluatedModules(server, state) {
+		const runner = useEnvironmentRunner ? server.environments?.ssr?.runner : server._ssrCompatModuleRunner;
+		const evaluated = runner?.evaluatedModules;
+		if (!evaluated || typeof evaluated.invalidateModule !== 'function' || state.watchedEvaluated === evaluated) return;
+		state.closeEvaluatedWatch?.();
+		const originalInvalidate = evaluated.invalidateModule;
+		function invalidateModule(node) {
+			const previousExports = node?.exports;
+			const result = originalInvalidate.call(this, node);
+			if (state.closed || lifecycleState !== state || !node?.id) return result;
+			const activeLoad = state.activeLoad;
+			if (activeLoad && activeLoad.generation === state.generation) {
+				if (activeLoad.seenInvalidations.has(node.id)) activeLoad.splitNodes.add(node);
+				else activeLoad.seenInvalidations.add(node.id);
+				return result;
+			}
+			if (previousExports !== undefined && state.activeDepsGeneration === state.generation &&
+				state.activeDeps?.get(node.id) === previousExports) {
+				const generation = state.generation;
+				const splitKey = `${generation}:${node.id}`;
+				const reconciling = state.reconcilingSplits ??= new Set();
+				if (reconciling.has(splitKey)) return result;
+				reconciling.add(splitKey);
+				void (async () => {
+					try {
+						// Yield past cachedModule -> cachedRequest so Vite assigns
+						// node.promise (or commits synchronous exports) before we wait.
+						await new Promise(resolve => setImmediate(resolve));
+						if (state.closed || lifecycleState !== state || state.generation !== generation) return;
+						if (!useEnvironmentRunner) {
+							if (state.legacyDirty) return;
+							if (state.legacyUpdates > 0) await waitLegacyUpdatesIdle(state);
+							if (state.closed || lifecycleState !== state || state.generation !== generation || state.legacyDirty) return;
+						}
+						if (node.promise) await Promise.resolve(node.promise).catch(() => {});
+						if (state.closed || lifecycleState !== state || state.generation !== generation) return;
+						if (!useEnvironmentRunner) {
+							if (state.legacyDirty) return;
+							if (state.legacyUpdates > 0) await waitLegacyUpdatesIdle(state);
+							if (state.closed || lifecycleState !== state || state.generation !== generation || state.legacyDirty) return;
+						}
+						const liveNode = evaluated.getModuleById?.(node.id);
+						if (!liveNode || liveNode.exports === undefined || liveNode.exports === previousExports) return;
+						if (state.activeDepsGeneration === generation) state.activeDeps = null;
+						reconcileSplitNodes(state, [node]);
+					} finally {
+						reconciling.delete(splitKey);
+					}
+				})();
+			}
+			return result;
+		}
+		evaluated.invalidateModule = invalidateModule;
+		state.watchedEvaluated = evaluated;
+		state.closeEvaluatedWatch = () => {
+			if (evaluated.invalidateModule === invalidateModule) evaluated.invalidateModule = originalInvalidate;
+			if (state.watchedEvaluated === evaluated) state.watchedEvaluated = null;
+		};
+	}
+
 	function settleLegacyLoad(state, loading, generation) {
 		if (state.currentLoad === loading) state.currentLoad = null;
 		if (state.closed) return;
 		if (!isCurrent(state, generation)) state.repairLegacyGraph = true;
-		if (!state.repairLegacyGraph || state.currentLoad || state.repairQueued) return;
+		if (!state.repairLegacyGraph || state.currentLoad || state.repairQueued ||
+			state.awaitingLegacyRepair || state.supersededFetches?.size) return;
 		state.repairQueued = true;
 		queueMicrotask(() => {
 			state.repairQueued = false;
-			if (state.closed || state.currentLoad || !state.repairLegacyGraph) return;
+			if (state.closed || state.currentLoad || !state.repairLegacyGraph ||
+				state.awaitingLegacyRepair || state.supersededFetches?.size) return;
 			state.repairLegacyGraph = false;
 			// The compatibility loader can write stale exports after invalidation.
 			// Let the current import settle, then rebuild one shared graph.
@@ -2807,6 +3024,9 @@ export default function uws(options = {}) {
 
 	function reloadHandlers(state, gate = Promise.resolve()) {
 		const generation = advanceGeneration(state);
+		state.reconcilingSplits?.clear();
+		const activeLoad = { generation, seenInvalidations: new Set(), splitNodes: new Set() };
+		if (state.active || state.started) state.activeLoad = activeLoad;
 		// A retry a created file triggered reports a failure only when it changed.
 		const retry = state.retryOnCreate;
 		state.retryOnCreate = false;
@@ -2814,6 +3034,8 @@ export default function uws(options = {}) {
 		const work = (async () => {
 			await gate;
 			await state.listening;
+			if (!isCurrent(state, generation)) return;
+			state.activeLoad = activeLoad;
 			if (!useEnvironmentRunner) {
 				// Legacy transforms started in the invalidation millisecond are not
 				// cached by Vite. Import on a later tick so HTTP reuses this graph.
@@ -2846,13 +3068,13 @@ export default function uws(options = {}) {
 			const othersBefore = state.vite5 && [...legacyImports].some(entry => entry.server !== state.server);
 			const addedBefore = legacyImportsAdded;
 			let metrics = null;
-			const runnerResults = useEnvironmentRunner ? [] : null;
+			let metricsNs = null;
 			// Track both imports as one graph operation. An unfinished registry
 			// import can poison a later Vite 5 graph just like a handler import.
 			const loading = (async () => {
 				if (state.metrics) {
 					try {
-						const ns = await state.load(state.metricsId, runnerResults);
+						const ns = metricsNs = await state.load(state.metricsId);
 						const picked = ns.default ?? ns.metrics ?? ns.registry ?? null;
 						if (picked !== null && typeof picked !== 'object' && typeof picked !== 'function') {
 							console.error(adapterConsoleLine(ADAPTER_ERROR_IDS.METRICS_MODULE_SHAPE,
@@ -2861,7 +3083,7 @@ export default function uws(options = {}) {
 					} catch (error) { console.error('[adapter-uws] metrics module load error detail:', error); }
 				}
 				if (!isCurrent(state, generation)) return {};
-				return handlerId ? state.load(state.handlerRequest || handlerId, runnerResults) : {};
+				return handlerId ? state.load(state.handlerRequest || handlerId) : {};
 			})();
 			if (!useEnvironmentRunner) {
 				state.currentLoad = loading;
@@ -2879,18 +3101,34 @@ export default function uws(options = {}) {
 			let mod;
 			let failure = null;
 			try { mod = await loading; } catch (error) { failure = { error }; }
+			if (state.activeLoad === activeLoad) state.activeLoad = null;
 			if (!isCurrent(state, generation)) return;
-			const stale = runnerResults && [...(state.runnerLoads ?? [])].filter(entry => entry.invalidated && !entry.pending && runnerResults.some(result => samePath(result.id, entry.id) && result.failed === entry.failed && result.value === entry.value));
-			if (stale?.length) {
-				// Consume this evidence once: a fresh import can legitimately throw
-				// the same user-owned Error object again and must then fail normally.
-				for (const entry of stale) state.runnerLoads.delete(entry);
-				// A reload can join the runner's still-pending first fetch. Its
-				// namespace (or rejection) is the exact invalidated result; now
-				// that fetch has settled, a fresh reload cannot join it again.
+			if (useEnvironmentRunner && (state.repairRunnerGraph || state.supersededFetches?.size)) {
+				// An update invalidated an in-flight runner fetch (of the handler,
+				// metrics, or a shared dependency). Wait for those fetches to
+				// settle, then rebuild one shared graph once without running init
+				// on a potentially joined stale dependency namespace.
+				if (state.supersededFetches?.size) {
+					await Promise.allSettled([...state.supersededFetches]);
+					if (!isCurrent(state, generation)) return;
+				}
+				state.repairRunnerGraph = false;
 				const environment = state.server.environments.ssr;
 				environment.moduleGraph.invalidateAll();
-				environment.hot.send({ type: 'full-reload' });
+				if (state.runnerReloadConnected) sendRepairReload(state);
+				else void reloadHandlers(state);
+				return;
+			}
+			if (!useEnvironmentRunner && (state.repairLegacyGraph || state.supersededFetches?.size)) {
+				if (state.supersededFetches?.size) {
+					state.awaitingLegacyRepair = true;
+					try { await Promise.allSettled([...state.supersededFetches]); }
+					finally { state.awaitingLegacyRepair = false; }
+					if (!isCurrent(state, generation)) return;
+				}
+				state.repairLegacyGraph = false;
+				state.server.moduleGraph.invalidateAll();
+				void reloadHandlers(state);
 				return;
 			}
 			const overlapped = othersBefore || legacyImportsAdded - addedBefore > 1;
@@ -2908,6 +3146,27 @@ export default function uws(options = {}) {
 				return;
 			}
 			if (failure) throw failure.error;
+			const runner = useEnvironmentRunner ? state.server.environments?.ssr?.runner : state.server._ssrCompatModuleRunner;
+			const deps = collectEvaluatedDeps(runner, state);
+			if (activeLoad.splitNodes.size && deps) {
+				const evaluated = runner?.evaluatedModules;
+				const nodes = [...activeLoad.splitNodes].filter(node => {
+					if (!deps.has(node.id)) return false;
+					const liveExports = evaluated?.getModuleById?.(node.id)?.exports;
+					if (liveExports !== undefined && (liveExports === mod || liveExports === metricsNs) && !(node.importers?.size)) {
+						return false;
+					}
+					return true;
+				});
+				if (nodes.length) {
+					await Promise.allSettled(nodes.map(node => node.promise).filter(Boolean));
+					if (!isCurrent(state, generation)) return;
+					reconcileSplitNodes(state, nodes);
+					return;
+				}
+			}
+			state.activeDeps = deps;
+			state.activeDepsGeneration = generation;
 			await enqueueLifecycle(state, async () => {
 				if (!isCurrent(state, generation)) return;
 				const handlers = extractHandlers(mod);
@@ -2946,7 +3205,6 @@ export default function uws(options = {}) {
 					await shutdownInstance(instance, state);
 					return;
 				}
-				for (const entry of state.runnerLoads ?? []) if (!entry.pending) state.runnerLoads.delete(entry);
 				userHandlers = handlers;
 				reportAttributionFailureV.reset();
 				handlerFailed = false;
@@ -3173,23 +3431,149 @@ export default function uws(options = {}) {
 		(server.environments?.ssr?.moduleGraph ?? server.moduleGraph).invalidateAll();
 	}
 
-	// File creation and deletion can change which handler discovery selects.
-	async function runnerWithoutHmrChange(state, file, event) {
+	// File creation and deletion when server.hmr is false. Runs once Vite's
+	// plugins have finished watchChange (onFileDelete for unlink, or after
+	// pluginContainer.watchChange promises settle for add).
+	async function handleNoHmrFileEvent(state, file, event, affectedBeforeDelete = false) {
+		if (state.closed || lifecycleState !== state) return;
 		if (event === 'update') return;
 		if (isHandlerCandidate(state, file) && await rediscoverHandler(state, false)) return;
+		if (state.closed || lifecycleState !== state) return;
 		if (!(state.path || state.metrics)) return;
-		const own = state.path && samePath(file, state.path);
-		if (!own && !(event === 'create' && handlerFailed)) return;
-		setTimeout(() => { if (!state.closed && lifecycleState === state) void reloadHandlers(state); }, 1);
+		const runner = useEnvironmentRunner ? state.server.environments?.ssr?.runner : state.server._ssrCompatModuleRunner;
+		const own = (state.path && samePath(file, state.path)) || (state.metrics && samePath(file, state.metrics));
+		if (event === 'create' && handlerFailed && state.failedImport && !state.importPending && !own) {
+			markSupersededFetches(state, runner);
+			invalidateFailedGraph(state.server);
+			state.retryOnCreate = true;
+			void reloadHandlers(state);
+			return;
+		}
+		if (!own) {
+			if (event === 'delete' && (affectedBeforeDelete || affectsLegacyHandler(state.server, state, file))) {
+				markSupersededFetches(state, runner);
+				invalidateFailedGraph(state.server);
+				void reloadHandlers(state);
+			}
+			return;
+		}
+		markSupersededFetches(state, runner);
+		invalidateFailedGraph(state.server);
+		void reloadHandlers(state);
+	}
+
+	// Coordinate update, delete, and create events when server.hmr is false
+	// across both SvelteKit 2 legacy and SvelteKit 3 runner paths, always
+	// running after slow async watchChange hooks settle.
+	function connectNoHmrWatch(server, state) {
+		if (state.noHmrConnected) return;
+		state.noHmrConnected = true;
+		const restore = [];
+		const graph = server.environments?.ssr?.moduleGraph ?? server.moduleGraph;
+		const runnerFor = () => useEnvironmentRunner ? server.environments?.ssr?.runner : server._ssrCompatModuleRunner;
+
+		if (typeof graph?.onFileChange === 'function') {
+			const onFileChange = graph.onFileChange;
+			function changed(file) {
+				const pending = useEnvironmentRunner ? [...(state.runnerLoads ?? [])].filter(entry => entry.pending) : [];
+				const affected = !state.closed && lifecycleState === state && (
+					affectsLegacyHandler(server, state, file) ||
+					pending.some(entry => affectsLegacyHandler(server, { ...state, path: entry.id, metrics: null }, file))
+				);
+				const result = onFileChange.call(this, file);
+				if (affected) {
+					markSupersededFetches(state, runnerFor());
+					if (handlerFailed && state.failedImport) graph.invalidateAll();
+					void reloadHandlers(state);
+				}
+				return result;
+			}
+			graph.onFileChange = changed;
+			restore.push(() => { if (graph.onFileChange === changed) graph.onFileChange = onFileChange; });
+		}
+
+		if (typeof graph?.onFileDelete === 'function') {
+			const onFileDelete = graph.onFileDelete;
+			state.noHmrDeleteConnected = true;
+			function deleted(file) {
+				const resolved = watcherFile(server, file);
+				const affected = !state.closed && lifecycleState === state && affectsLegacyHandler(server, state, resolved);
+				const result = onFileDelete.call(this, file);
+				if (!state.closed && lifecycleState === state) {
+					void handleNoHmrFileEvent(state, resolved, 'delete', affected);
+				}
+				return result;
+			}
+			graph.onFileDelete = deleted;
+			restore.push(() => {
+				if (graph.onFileDelete === deleted) graph.onFileDelete = onFileDelete;
+				state.noHmrDeleteConnected = false;
+			});
+		}
+
+		const containers = server.environments
+			? Object.values(server.environments).map(environment => environment?.pluginContainer).filter(c => typeof c?.watchChange === 'function')
+			: (typeof server.pluginContainer?.watchChange === 'function' ? [server.pluginContainer] : []);
+		if (containers.length) {
+			state.noHmrCreateConnected = true;
+			const pendingCreates = Object.create(null);
+			for (const container of new Set(containers)) {
+				const origWatchChange = container.watchChange;
+				function observedWatchChange(id, change) {
+					const result = origWatchChange.call(this, id, change);
+					if (change?.event === 'create' && !state.closed && lifecycleState === state) {
+						const key = watcherFile(server, id);
+						let bucket = pendingCreates[key];
+						if (!bucket) {
+							bucket = pendingCreates[key] = { promises: [] };
+							queueMicrotask(async () => {
+								while (bucket.promises.length) {
+									const batch = bucket.promises.splice(0, bucket.promises.length);
+									await Promise.allSettled(batch);
+								}
+								if (pendingCreates[key] === bucket) delete pendingCreates[key];
+								if (!state.closed && lifecycleState === state) {
+									await handleNoHmrFileEvent(state, key, 'create');
+								}
+							});
+						}
+						bucket.promises.push(Promise.resolve(result));
+					}
+					return result;
+				}
+				container.watchChange = observedWatchChange;
+				restore.push(() => { if (container.watchChange === observedWatchChange) container.watchChange = origWatchChange; });
+			}
+			restore.push(() => { state.noHmrCreateConnected = false; });
+		}
+
+		const previousDisconnect = state.disconnect;
+		state.disconnect = () => {
+			state.noHmrConnected = false;
+			for (const release of restore) release();
+			previousDisconnect?.();
+		};
 	}
 
 	// Vite exposes a transform failure's id directly. A computed import can
-	// have no graph edge; for an ERR_LOAD_URL the runner reports the resolved
-	// id in its error instead. Accept only an absolute file spelling.
+	// have no graph edge; for an ERR_LOAD_URL (Vite 6) or ERR_MODULE_NOT_FOUND
+	// (Vite 7) the runner reports the missing file in its error message.
+	// Accept only an absolute file spelling.
 	function failedRunnerFile(error) {
 		let id = error?.id;
-		if (typeof id !== 'string' && error?.code === 'ERR_LOAD_URL' && typeof error.message === 'string') {
-			id = /\(resolved id: (.+?)\)(?: in .+)?\. /.exec(error.message)?.[1];
+		if (typeof id !== 'string' && typeof error?.message === 'string') {
+			if (error.code === 'ERR_LOAD_URL') {
+				id = /\(resolved id: (.+?)\)(?: in .+)?\. /.exec(error.message)?.[1];
+			} else if (error.code === 'ERR_MODULE_NOT_FOUND') {
+				const match = /^Cannot find module '(.+?)'(?: imported from '(.+?)')?/.exec(error.message);
+				if (match) {
+					const [, target, importer] = match;
+					if (path.isAbsolute(target)) id = target;
+					else if (importer && path.isAbsolute(importer) && (target.startsWith('./') || target.startsWith('../'))) {
+						id = path.resolve(path.dirname(importer), target);
+					}
+				}
+			}
 		}
 		return typeof id === 'string' && path.isAbsolute(id) ? id : null;
 	}
@@ -3224,6 +3608,7 @@ export default function uws(options = {}) {
 				}
 				if (!relevant || !isCurrent(state, generation)) return;
 			}
+			markSupersededFetches(state, environment.runner);
 			environment.moduleGraph.invalidateAll();
 			environment.hot.send({ type: 'full-reload' });
 			return [];
@@ -3238,7 +3623,7 @@ export default function uws(options = {}) {
 				affectsLegacyHandler(state.server, { ...state, path: entry.id, metrics: null }, file));
 			const initial = !state.active && ((state.path && samePath(file, state.path)) || (state.metrics && samePath(file, state.metrics)));
 			if (affected || initial) {
-				for (const entry of pending) entry.invalidated = true;
+				markSupersededFetches(state, environment.runner);
 				environment.moduleGraph.invalidateAll();
 				environment.hot.send({ type: 'full-reload' });
 				return [];
@@ -3255,6 +3640,7 @@ export default function uws(options = {}) {
 			void reloadHandlers(state);
 			return [];
 		}
+		markSupersededFetches(state, environment.runner);
 		environment.moduleGraph.invalidateAll();
 		environment.hot.send({ type: 'full-reload' });
 		return [];
@@ -3289,6 +3675,7 @@ export default function uws(options = {}) {
 			// The SvelteKit 3 runner keeps a module it evaluated, also one from a
 			// file that was deleted and created again: rebuild its graph first.
 			const environment = viteServer?.environments?.ssr;
+			markSupersededFetches(state, environment?.runner);
 			environment?.moduleGraph?.invalidateAll();
 			if (state.runnerReloadConnected) {
 				environment.hot.send({ type: 'full-reload' });
@@ -3304,6 +3691,8 @@ export default function uws(options = {}) {
 	function retireToNoHandler(state) {
 		advanceGeneration(state);
 		state.importPending = false;
+		state.activeLoad = null;
+		state.activeDeps = null;
 		const work = enqueueLifecycle(state, async () => {
 			await retireHandlers(state);
 			if (lifecycleState !== state || state.closed || state.path) return;
@@ -3338,6 +3727,11 @@ export default function uws(options = {}) {
 	}
 
 	function connectLegacyReload(server, state) {
+		if (server.config.server.hmr === false) {
+			if (!server.environments) watchLegacyInvalidation(server.moduleGraph);
+			connectNoHmrWatch(server, state);
+			return;
+		}
 		if (server.environments) {
 			// Vite 6+ invalidates the SSR graph after all hotUpdate hooks. Run
 			// the import only when its environment update coordinator completes.
@@ -3368,10 +3762,17 @@ export default function uws(options = {}) {
 				try {
 					await runLevel(chain.length - 1, server, update);
 				} finally {
-					if (counted) state.legacyUpdates = Math.max(0, state.legacyUpdates - 1);
+					if (counted) {
+						state.legacyUpdates = Math.max(0, state.legacyUpdates - 1);
+						if (state.legacyUpdates === 0 && state.legacyUpdateWaiters?.size) {
+							for (const wake of state.legacyUpdateWaiters) wake();
+							state.legacyUpdateWaiters.clear();
+						}
+					}
 				}
 				if (counted && !state.closed && state.legacyUpdates === 0 && state.legacyDirty) {
 					state.legacyDirty = false;
+					markSupersededFetches(state, server._ssrCompatModuleRunner);
 					void reloadHandlers(state);
 				}
 			}
@@ -3517,22 +3918,26 @@ export default function uws(options = {}) {
 
 	async function connectRunnerReload(server, state) {
 		const environment = server.environments.ssr;
-		if (server.config.server.hmr === false) {
-			// With HMR off, Vite still invalidates the SSR graph after every
-			// plugin's watchChange has settled. Import the handler from that
-			// same graph once its dependency edit is visible to HTTP routes.
-			const graph = environment.moduleGraph;
-			const onFileChange = graph.onFileChange;
-			function changed(file) {
-				const affected = !state.closed && lifecycleState === state && affectsLegacyHandler(server, state, file);
-				const result = onFileChange.call(this, file);
-				if (affected) void reloadHandlers(state);
-				return result;
+		watchEvaluatedModules(server, state);
+		if (process.platform === 'win32' && typeof environment.fetchModule === 'function' && !state.closeFetchWatch) {
+			// On Windows, a relative computed dynamic import from a handler
+			// imported by drive-letter path resolves to `C:/...` in ModuleRunner.
+			// Vite 7's fetchModule treats any non-`.`/`/` specifier with an
+			// importer as a bare package name; prefixing `/@fs/` routes it back
+			// through Vite's SSR module transform like POSIX absolute paths.
+			const fetchModule = environment.fetchModule;
+			function fetchWindowsModule(id, importer, options) {
+				if (importer && typeof id === 'string' && /^[a-zA-Z]:\/(?!\/)/.test(id)) id = '/@fs/' + id;
+				return fetchModule.call(this, id, importer, options);
 			}
-			graph.onFileChange = changed;
-			state.disconnect = () => {
-				if (graph.onFileChange === changed) graph.onFileChange = onFileChange;
+			environment.fetchModule = fetchWindowsModule;
+			state.closeFetchWatch = () => {
+				if (environment.fetchModule === fetchWindowsModule) environment.fetchModule = fetchModule;
+				state.closeFetchWatch = null;
 			};
+		}
+		if (server.config.server.hmr === false) {
+			connectNoHmrWatch(server, state);
 			return;
 		}
 		const hot = environment.hot;
@@ -3566,6 +3971,13 @@ export default function uws(options = {}) {
 			// a full reload. Leave unrelated incremental broadcasts to Vite.
 			const incremental = payload?.type === 'update' && !(handlerFailed && state.failedImport && state.path);
 			if (!state.closed && (state.path || state.metrics) && (payload?.type === 'full-reload' || incremental)) {
+				if (payload?.type === 'full-reload' && !state.repairBroadcast) {
+					if (!payload.triggeredBy || affectsLegacyHandler(server, state, payload.triggeredBy)) {
+						markSupersededFetches(state, environment.runner);
+					} else {
+						markSupersededFetches(state, environment.runner, true);
+					}
+				}
 				id = ++token;
 				for (const [key, earlier] of pending) if (earlier.late) pending.delete(key);
 				entry = {};
@@ -4015,41 +4427,41 @@ export default function uws(options = {}) {
 			useEnvironmentRunner = (server.config.plugins ?? []).some(plugin =>
 				plugin?.name === 'vite-plugin-sveltekit-setup' && plugin.api?.options?.paths
 			);
+			state.started = !!server.httpServer.listening;
 			state.listening = server.httpServer.listening ? Promise.resolve() : new Promise(resolve => {
 				const ready = () => {
 					server.httpServer.off('listening', ready);
 					state.cancelListening = null;
+					state.started = true;
 					resolve();
 				};
 				state.cancelListening = ready;
 				server.httpServer.once('listening', ready);
 			});
 			let runnerReloadReady;
-			state.load = loadDevModule = async (id, results) => {
+			state.load = loadDevModule = async (id) => {
 				if (useEnvironmentRunner) {
 					await (runnerReloadReady ??= connectRunnerReload(server, state));
 					const loads = state.runnerLoads ??= new Set();
-					const entry = { id, pending: true, invalidated: false, failed: false };
+					const entry = { id, pending: true };
 					loads.add(entry);
-					results?.push(entry);
 					try {
-						return entry.value = await server.environments.ssr.runner.import(viteFile(id));
-					} catch (error) {
-						entry.failed = true;
-						entry.value = error;
-						throw error;
+						return await server.environments.ssr.runner.import(viteFile(id));
 					} finally {
 						entry.pending = false;
 						state.endStartup?.(id);
-						if (!entry.invalidated || state.closed) loads.delete(entry);
+						loads.delete(entry);
 					}
 				}
-				if (!state.endStartup) return server.ssrLoadModule(viteFile(id));
-				try { return await server.ssrLoadModule(viteFile(id)); }
+				const loading = server.ssrLoadModule(viteFile(id));
+				watchEvaluatedModules(server, state);
+				if (!state.endStartup) return loading;
+				try { return await loading; }
 				finally { state.endStartup?.(id); }
 			};
 
 			if (!useEnvironmentRunner) connectLegacyReload(server, state);
+			else if (server.config.server.hmr === false) connectNoHmrWatch(server, state);
 			const handlerEntry = await resolveModuleFile(server, resolvedHandler?.path ?? null);
 			state.path = resolvedHandlerPath = handlerEntry.file;
 			state.handlerQuery = handlerEntry.query;
@@ -5656,16 +6068,24 @@ export default function uws(options = {}) {
 			});
 		},
 		async watchChange(id, change) {
+			// On Vite 6+, watchChange runs on the client environment by default
+			// (and on every environment when perEnvironmentWatchChangeDuringDev
+			// is enabled); filter to client so create/delete work runs once.
+			if (this.environment && this.environment.name !== 'client') return;
 			// Kit 3 sees created and deleted handler files in its SSR hotUpdate.
 			// The legacy hooks never discover a handler created after startup,
 			// and Vite 5 runs handleHotUpdate only for edits.
 			const state = lifecycleState;
 			if (!state || state.closed || !viteServer) return;
 			id = watcherFile(viteServer, id);
-			if (useEnvironmentRunner) {
-				if (viteServer.config.server.hmr === false) await runnerWithoutHmrChange(state, id, change?.event);
+			const noHmr = viteServer.config.server.hmr === false;
+			if (noHmr) {
+				if (change?.event === 'delete' && state.noHmrDeleteConnected) return;
+				if (change?.event === 'create' && state.noHmrCreateConnected) return;
+				await handleNoHmrFileEvent(state, id, change?.event);
 				return;
 			}
+			if (useEnvironmentRunner) return;
 			if (change?.event !== 'create' && change?.event !== 'delete') return;
 			if (isHandlerCandidate(state, id)) {
 				await rediscoverHandler(state, change.event === 'create');
@@ -5674,8 +6094,9 @@ export default function uws(options = {}) {
 			if (!state.path) return;
 			// A handler that failed to load retries when any file appears: the
 			// import it was missing has no graph node to report an update for.
-			// Vite 6+ runs this retry through its update coordinator instead.
+			// Vite 6+ with HMR enabled runs this retry through its update coordinator.
 			if (state.vite5 && change.event === 'create' && handlerFailed && state.failedImport && !state.importPending && !samePath(id, state.path)) {
+				markSupersededFetches(state, viteServer._ssrCompatModuleRunner);
 				invalidateFailedGraph(viteServer);
 				state.retryOnCreate = true;
 				void reloadHandlers(state);
