@@ -1661,7 +1661,7 @@ export function createPresence(options = {}) {
 				const connTopics = wsTopics.get(ws);
 				if (connTopics) leaveTopic(ws, topic, connTopics, platform);
 			},
-			message(ws, { data, msg, platform }) {
+			message(ws, ctx) {
 				// Client-initiated reconnect snapshot. The presence client sends
 				// `{type:'presence-snapshot', topic}` on every status==='open'
 				// (initial connect + reconnect); re-emit the current `state` to the
@@ -1680,12 +1680,15 @@ export function createPresence(options = {}) {
 				// handler. (The Redis-backed presence variant does the same
 				// `sync`-on-snapshot but reads only a pre-parsed object; this hook is
 				// the superset and is not drop-in identical to it.)
+				const { msg, platform } = ctx;
 				let env = (msg && typeof msg === 'object') ? msg : null;
-				if (!env && data && typeof data === 'object' && !(data instanceof ArrayBuffer) && !ArrayBuffer.isView(data)) {
-					env = data;
-				}
 				if (!env) {
-					try { env = JSON.parse(new TextDecoder().decode(data)); } catch { return; }
+					const data = ctx.data;
+					if (data && typeof data === 'object' && !(data instanceof ArrayBuffer) && !ArrayBuffer.isView(data)) {
+						env = data;
+					} else {
+						try { env = JSON.parse(new TextDecoder().decode(data)); } catch { return; }
+					}
 				}
 				if (env && env.type === 'presence-snapshot' && typeof env.topic === 'string') {
 					tracker.sync(ws, env.topic, platform);

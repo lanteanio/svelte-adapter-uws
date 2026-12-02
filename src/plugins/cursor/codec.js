@@ -149,6 +149,93 @@ export const CURSOR_CAPABILITY_STREAM = 'cursor.protocol:5';
 /** 1-byte in-frame schema version for the temporally-streamed wire. */
 export const CURSOR_SCHEMA_VERSION_STREAM = 4;
 
+/**
+ * Ingress kind for compact client->server binary cursor moves riding the
+ * `wire.ingress:1` `0x03` transport. Carries exact IEEE 754 float64 `{ x, y }`
+ * pairs (16-byte payload, 20 bytes total on the wire for small id/seq) without
+ * float32 narrowing; richer or non-plain payloads stay on JSON.
+ */
+export const CURSOR_MOVE_INGRESS_KIND = 'cursor.move:1';
+
+/** 1-byte in-frame schema version for the `cursor.move:1` ingress payload. */
+export const CURSOR_MOVE_SCHEMA_VERSION = 1;
+
+const CURSOR_MOVE_PAYLOAD_BYTES = 16;
+
+/**
+ * True when `d` is a plain `{ x, y }` object whose own enumerable properties
+ * are exactly `x` and `y` with finite JS numbers, no non-plain prototype, and
+ * no `toJSON` hook. Only this shape rides the compact `cursor.move:1` binary
+ * uplink; anything richer (extra fields, non-finite numbers, custom prototypes,
+ * non-objects) falls back to the JSON `{ type: 'cursor', topic, data }` frame.
+ * @param {unknown} d
+ * @returns {d is { x: number, y: number }}
+ */
+export function isPlainXY(d) {
+	if (d === null || typeof d !== 'object') return false;
+	const proto = Object.getPrototypeOf(d);
+	if (proto !== Object.prototype && proto !== null) return false;
+	if ('toJSON' in d) return false;
+	const keys = Object.keys(d);
+	if (keys.length !== 2) return false;
+	const k0 = keys[0];
+	const k1 = keys[1];
+	if (!((k0 === 'x' && k1 === 'y') || (k0 === 'y' && k1 === 'x'))) return false;
+	const x = /** @type {any} */ (d).x;
+	const y = /** @type {any} */ (d).y;
+	return typeof x === 'number' && Number.isFinite(x) && typeof y === 'number' && Number.isFinite(y);
+}
+
+/**
+ * Encode a plain `{ x, y }` cursor move into the 16-byte big-endian IEEE 754
+ * float64 `cursor.move:1` payload, preserving exact JS number values
+ * bit-for-bit. Returns `null` when `data` is not a plain finite `{ x, y }`
+ * object so the caller transparently falls back to JSON.
+ *
+ * @param {unknown} data
+ * @returns {Uint8Array | null}
+ */
+export function encodeCursorMove(data) {
+	if (data === null || typeof data !== 'object') return null;
+	const proto = Object.getPrototypeOf(data);
+	if (proto !== Object.prototype && proto !== null) return null;
+	if ('toJSON' in data) return null;
+	const keys = Object.keys(data);
+	if (keys.length !== 2) return null;
+	const k0 = keys[0];
+	const k1 = keys[1];
+	if (!((k0 === 'x' && k1 === 'y') || (k0 === 'y' && k1 === 'x'))) return null;
+	const x = /** @type {any} */ (data).x;
+	const y = /** @type {any} */ (data).y;
+	if (typeof x !== 'number' || !Number.isFinite(x) || typeof y !== 'number' || !Number.isFinite(y)) {
+		return null;
+	}
+	const out = new Uint8Array(CURSOR_MOVE_PAYLOAD_BYTES);
+	const view = new DataView(out.buffer);
+	view.setFloat64(0, x, false);
+	view.setFloat64(8, y, false);
+	return out;
+}
+
+/**
+ * Decode a `cursor.move:1` 16-byte big-endian IEEE 754 float64 payload back
+ * into `{ x, y }`. Returns `null` on unknown schema version, wrong byte length,
+ * or non-finite values (NaN / Infinity) so malformed frames are dropped.
+ *
+ * @param {Uint8Array} payload
+ * @param {number} [schemaVersion]
+ * @returns {{ x: number, y: number } | null}
+ */
+export function decodeCursorMove(payload, schemaVersion = CURSOR_MOVE_SCHEMA_VERSION) {
+	if (schemaVersion !== CURSOR_MOVE_SCHEMA_VERSION) return null;
+	if (!(payload instanceof Uint8Array) || payload.byteLength !== CURSOR_MOVE_PAYLOAD_BYTES) return null;
+	const view = new DataView(payload.buffer, payload.byteOffset, CURSOR_MOVE_PAYLOAD_BYTES);
+	const x = view.getFloat64(0, false);
+	const y = view.getFloat64(8, false);
+	if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+	return { x, y };
+}
+
 const OP_UPDATE = 1;
 const OP_BULK = 2;
 const OP_REMOVE = 3;

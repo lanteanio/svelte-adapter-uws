@@ -436,6 +436,7 @@ import { dispatchIngressFrame, bindIngress, ingressOkFrame, ingressBoundFrame, i
 import { LIVENESS_CAP, LIVENESS_FRAME, isLivenessProbe } from './runtime/handler/liveness.js';
 import { renderAppShell, createDashboardSnapshots, checkDashboardAccess } from './dev-dashboard.js';
 import { registerGameIngress, relayClientGame, prepareGamePublish } from './runtime/handler/game-ingress.js';
+import { WS_CURSOR_MOVE_DISPATCH, dispatchCursorMoveToMessageHook, registerCursorMoveIngress } from './runtime/handler/cursor-ingress.js';
 import { now, monotonicNow, randomFloat, randomU32, randomUuid, randomBytes } from './runtime/runtime.js';
 
 /**
@@ -4358,6 +4359,7 @@ export default function uws(options = {}) {
 			// `game:1`), matching production - so a dev client can run its input
 			// path over `0x03` exactly as it will in prod.
 			registerGameIngress();
+			registerCursorMoveIngress();
 
 			wss = new WebSocketServer({
 				noServer: true,
@@ -5237,6 +5239,8 @@ export default function uws(options = {}) {
 						subscriptions.get(ws)?.delete(topic);
 						return removeLogicalSubscription(ud[WS_SUBSCRIPTIONS], topic);
 					};
+					wsPlatform[WS_CURSOR_MOVE_DISPATCH] = (wrappedWs, msg, connPlatform) =>
+						dispatchCursorMoveToMessageHook(userHandlers.message, wrappedWs, msg, connPlatform);
 					wsPlatform.requestId = typeof carriedRequestId === 'string' ? carriedRequestId : randomUuid();
 					userData[WS_PLATFORM] = wsPlatform;
 					delete userData[CARRY_REQUEST_ID];

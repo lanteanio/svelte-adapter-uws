@@ -46,7 +46,18 @@ import { clientConnection } from '../../client-connection.js';
 import { monotonicNow, setTimer, setIntervalTimer, clearTimer, clearIntervalTimer, microtask } from '../../client-runtime.js';
 import { describeKind } from '../_shared/value-kind.js';
 import { clientWritable as writable } from '../../client-store.js';
-import { decodeCursor, CURSOR_CAPABILITY, CURSOR_CAPABILITY_DICT, CURSOR_CAPABILITY_TIME, CURSOR_CAPABILITY_STREAM, CursorDecodeDict } from './codec.js';
+import {
+	decodeCursor,
+	encodeCursorMove,
+	isPlainXY,
+	CURSOR_CAPABILITY,
+	CURSOR_CAPABILITY_DICT,
+	CURSOR_CAPABILITY_TIME,
+	CURSOR_CAPABILITY_STREAM,
+	CURSOR_MOVE_INGRESS_KIND,
+	CURSOR_MOVE_SCHEMA_VERSION,
+	CursorDecodeDict
+} from './codec.js';
 import { ROSTER_INTERVAL } from './roster.js';
 import { applyEvent, mergeOutput, sweepExpired, sweepRoster } from './decode.js';
 import { createSmoother, SAMPLE_EMPTY } from '../smooth/interpolate.js';
@@ -505,6 +516,52 @@ let moveScheduled = false;
  */
 const movedTopics = new Set();
 
+/**
+ * Bounded per-connection binary ingress bindings for `move()`, keyed by the
+ * live connection object and topic name. Keying on `conn` isolates recreated
+ * connections (closing and reconnecting drops stale bindings without leaking)
+ * while surviving socket reconnects on the same connection (`client-connection`
+ * resets `bound` on reconnect and re-announces once `ingress-ok` arrives).
+ * Capped well below the server's per-connection ingress cap (32) so other
+ * ingress consumers (`smooth.command:1`, `game:1`) always keep headroom; topics
+ * past the cap fall back transparently to JSON.
+ * @type {WeakMap<object, Map<string, { send: (schemaVersion: number, payload: Uint8Array) => boolean, live: () => boolean, reannounce: () => void, dispose: () => void }>>}
+ */
+const moveBindings = new WeakMap();
+const MAX_MOVE_INGRESS_BINDINGS = 16;
+
+/** @param {unknown} topic */
+function canBindMoveTopic(topic) {
+	if (typeof topic !== 'string' || topic.length === 0 || topic.length > 256 || topic.startsWith('__')) return false;
+	for (let i = 0; i < topic.length; i++) {
+		const c = topic.charCodeAt(i);
+		if (c < 32 || c === 34 || c === 92) return false;
+		if ((c & 0xf800) === 0xd800) {
+			if (c > 0xdbff || i + 1 >= topic.length) return false;
+			const low = topic.charCodeAt(i + 1);
+			if (low < 0xdc00 || low > 0xdfff) return false;
+			i++;
+		}
+	}
+	return true;
+}
+
+/** @param {any} conn @param {string} topic */
+function ensureMoveBinding(conn, topic) {
+	if (!conn || typeof conn._bindIngress !== 'function' || !canBindMoveTopic(topic)) return null;
+	let byTopic = moveBindings.get(conn);
+	let binding = byTopic?.get(topic);
+	if (binding !== undefined) return binding;
+	if (byTopic && byTopic.size >= MAX_MOVE_INGRESS_BINDINGS) return null;
+	if (!byTopic) {
+		byTopic = new Map();
+		moveBindings.set(conn, byTopic);
+	}
+	binding = conn._bindIngress(CURSOR_MOVE_INGRESS_KIND, { topic });
+	byTopic.set(topic, binding);
+	return binding;
+}
+
 // Resolve `requestAnimationFrame` at call time so a polyfill installed
 // after this module imports (or a test harness substitution) is honored.
 function scheduleFrame(cb) {
@@ -549,6 +606,15 @@ export function move(topic, data) {
 		movedTopics.add(topic);
 		acquireSelf(topic);
 	}
+	let queuedConn = null;
+	try { queuedConn = clientConnection.get(); } catch { /* not connected yet */ }
+	if (queuedConn) {
+		const byTopic = moveBindings.get(queuedConn);
+		if ((!byTopic || (!byTopic.has(topic) && byTopic.size < MAX_MOVE_INGRESS_BINDINGS)) &&
+			canBindMoveTopic(topic) && isPlainXY(data)) {
+			ensureMoveBinding(queuedConn, topic);
+		}
+	}
 	movePending.set(topic, data);
 	if (moveScheduled) return;
 	moveScheduled = true;
@@ -556,6 +622,13 @@ export function move(topic, data) {
 		moveScheduled = false;
 		const conn = clientConnection.get();
 		for (const [t, d] of movePending) {
+			const payload = encodeCursorMove(d);
+			if (payload !== null) {
+				const binding = ensureMoveBinding(conn, t);
+				if (binding !== null && binding.send(CURSOR_MOVE_SCHEMA_VERSION, payload)) {
+					continue;
+				}
+			}
 			conn.send({ type: 'cursor', topic: t, data: d });
 		}
 		movePending.clear();

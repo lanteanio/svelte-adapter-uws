@@ -1665,16 +1665,19 @@ export function createCursor(options = {}) {
 				// native subscription standing after this hook returns.
 				if (typeof topic === 'string' && topic.startsWith(TOPIC_PREFIX)) return observe(ws, topic.slice(TOPIC_PREFIX.length), platform);
 			},
-			message(ws, { data, msg, platform }) {
+			message(ws, ctx) {
 				// The runtime decoded and parsed this frame already and handed the
-				// object over as `msg`, so take it: decoding and parsing it a second
-				// time repeats work on every frame the hook sees, cursor or not.
+				// object over as `msg`, so take it without touching `ctx.data`:
+				// decoding and parsing it a second time repeats work on every frame,
+				// and the binary `cursor.move:1` ingress bridge keeps `ctx.data`
+				// lazy so this hot path performs zero JSON serialization or parse.
 				// `msg` is absent exactly where it cannot help - a binary frame, one
 				// over 8 KiB, one not starting `{"ty`, a parse failure, or a value
 				// that is not a plain object - so the fallback still handles those.
+				const { msg, platform } = ctx;
 				let parsed = (msg && typeof msg === 'object' && !Array.isArray(msg)) ? msg : null;
 				if (parsed === null) {
-					try { parsed = JSON.parse(FALLBACK_DECODER.decode(data)); } catch { return; }
+					try { parsed = JSON.parse(FALLBACK_DECODER.decode(ctx.data)); } catch { return; }
 					// `null` parses successfully, and the type reads below are outside
 					// the catch: without this the frame `null` throws TypeError here.
 					if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return;

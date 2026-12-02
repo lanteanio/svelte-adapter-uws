@@ -29,6 +29,7 @@ import { beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, s
 import { dispatchIngressFrame, bindIngress, ingressOkFrame, ingressBoundFrame, ingressRefusedFrame, WIRE_INGRESS_CAP } from './runtime/handler/ingress.js';
 import { LIVENESS_CAP, LIVENESS_FRAME, isLivenessProbe } from './runtime/handler/liveness.js';
 import { registerGameIngress, relayClientGame, GAME_FANOUT_CAP, GAME_FANOUT_SCHEMA_VERSION, gameRoomUsesJson, markGameRoomJson, gameAnnouncementReceipt, gameDeliveryReceipt, hasGameFanoutRecipient, encodeGameCompact, prepareGamePublish } from './runtime/handler/game-ingress.js';
+import { WS_CURSOR_MOVE_DISPATCH, dispatchCursorMoveToMessageHook, registerCursorMoveIngress } from './runtime/handler/cursor-ingress.js';
 import { containMessageWorkFailure, createMessageAdmission, messageOverloadedFrame, runAdmittedMessageHook, runAdmittedMessageWork } from './runtime/utils/message-admission.js';
 import { runUnsubscribeHook } from './runtime/utils/unsubscribe-hook.js';
 import { authorizeResumeTopics, replayDeniedFrame, takeDeferredRecover, takeDeferredRecovers, returnDeferredRecover } from './runtime/utils/resume-authorization.js';
@@ -714,6 +715,7 @@ export async function createTestServer(options = {}) {
 	// matching production. Idempotent + per-server so it survives a test that
 	// clears the global ingress registry (_resetIngressRegistry).
 	registerGameIngress();
+	registerCursorMoveIngress();
 
 	// Sim-only relay observer. The multi-worker simulator injects this to capture
 	// each originating publish (its already-built envelope + stamped seq) for the
@@ -1527,6 +1529,9 @@ export async function createTestServer(options = {}) {
 		},
 		[WS_COHORT_LEAVE](ws, ud, topic) {
 			if (sharedTopicsT.has(topic)) leaveCohortT(ws, ud, topic);
+		},
+		[WS_CURSOR_MOVE_DISPATCH](ws, msg, connPlatform) {
+			return dispatchCursorMoveToMessageHook(handler.message, ws, msg, connPlatform);
 		},
 		publish(topic, event, data, options) {
 			if (typeof topic !== 'string' || typeof event !== 'string') throw new TypeError('Topic/event names must be strings.');

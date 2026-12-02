@@ -1125,6 +1125,38 @@ envelope and is complete and correct. `game.fanout:1` is independent of
 inputs, or send `game:1` binary inputs while receiving JSON fan-out, in any
 combination.
 
+### 6.8 Cursor move binary twin (`cursor.move:1`)
+
+The `cursor` plugin ingress frame (section 8) has a compact binary twin on the
+shared `0x03` ingress transport (section 6.5), registered as ingress kind
+**`cursor.move:1`**:
+
+```
+[0x03][schemaVersion:u8][ingressId:varint][seq:varint][x:f64][y:f64]
+```
+
+- The client `ingress-bind`s a per-connection id to kind `cursor.move:1` with
+  target `{"topic":"<string>"}` where `topic` is a non-empty, safe,
+  non-`__`-prefixed wire topic of at most 256 UTF-16 code units. Any other
+  target shape is refused with `ingress-refused` (section 3.8).
+- `schemaVersion` is `1`. `payload` is exactly 16 bytes: two big-endian
+  IEEE-754 `f64` values (`x` then `y`, section 6.3), preserving finite JS
+  numbers bit-for-bit without float32 narrowing (20 bytes total on the wire
+  when `ingressId` and `seq` fit in one varint byte each).
+- A frame with an unknown `schemaVersion`, byte length other than 16, or a
+  non-finite decoded float (`NaN` or `Infinity`) is dropped.
+- A valid frame decodes to the logical message
+  `{"type":"cursor","topic":target.topic,"data":{"x":x,"y":y}}` and enters the
+  application's `message` hook under the same established-message admission,
+  authorization, confirmed tap membership, and exception containment as the
+  JSON `cursor` frame.
+- Clients MUST use the binary form only for plain `{ x, y }` objects (two own
+  enumerable finite numeric keys `x` and `y`, plain prototype, no `toJSON`)
+  while the binding is live, and MUST fall back to the JSON `cursor` frame for
+  richer payloads, non-finite numbers, unnegotiated or refused bindings,
+  per-connection binding-cap overflow, and reconnect windows before the fresh
+  `ingress-bound` ack arrives.
+
 ---
 
 ## 7. Resume

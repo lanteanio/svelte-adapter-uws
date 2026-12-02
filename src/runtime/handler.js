@@ -26,6 +26,7 @@ import { mimeLookup, parse_as_bytes, parse_origin, writeChunkWithBackpressure, d
 import { buildBinaryFrame, allocWireId, wireIdAnnounce, createCapCounts, createLeaseState, leasePressureValue, leaseGrantSize, leaseReportedSaturation, leaseWorkerSaturation, samplePressureValue, leaseGrantFrame, controlFrameTooLargeFrame, DEFAULT_GRANT } from './wire.js';
 import { dispatchIngressFrame, bindIngress, ingressOkFrame, ingressBoundFrame, ingressRefusedFrame, WIRE_INGRESS_CAP } from './handler/ingress.js';
 import { registerGameIngress, gameLaneClusterSafe, relayClientGame, GAME_FANOUT_CAP } from './handler/game-ingress.js';
+import { WS_CURSOR_MOVE_DISPATCH, dispatchCursorMoveToMessageHook, registerCursorMoveIngress } from './handler/cursor-ingress.js';
 import { seqBound } from './handler/seq-bound.js';
 import { now, monotonicNow, processMonotonicNow, randomUuid, randomFloat, randomU32, randomBytes, setTimer, setIntervalTimer, clearTimer, clearIntervalTimer, setImmediateTimer, microtask } from './runtime.js';
 import { statePool, envelopePrefixCache, staticCache, prerenderedDirStyle, wsConnections, topicPublishStats, topicSubscriberCounts, pressureSnapshot, pressureListeners, publishRateListeners, lastPublishWarnAt, capCounts, gameFanoutSockets, decodeCache, counters, maxSeenSeq, divergenceDiagnostics, sharedTopics, subscribeAuth, originStreams, streamTracking, takeConfirmedGaps, GAP_CONFIRM_MS } from './handler/state.js';
@@ -538,6 +539,13 @@ if (WS_ENABLED) {
 	// client can bind an id to kind `game:1` and publish game frames as `0x03`
 	// (the compact counterpart of the JSON `game` demux guard below).
 	registerGameIngress();
+	// Register the cursor-move binary twin so a `wire.ingress:1` client can bind
+	// an id to kind `cursor.move:1` and send plain `{ x, y }` moves as `0x03`,
+	// decoded back into the logical `{ type: 'cursor', topic, data }` envelope
+	// routed through the app's `message` hook.
+	platform[WS_CURSOR_MOVE_DISPATCH] = (ws, msg, connPlatform) =>
+		dispatchCursorMoveToMessageHook(wsModule.message, ws, msg, connPlatform);
+	registerCursorMoveIngress();
 	// Warn about unrecognized exports - catches typos like "mesage" or "opn"
 	const knownWsExports = new Set([
 		'init', 'shutdown',

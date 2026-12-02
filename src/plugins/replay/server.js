@@ -831,14 +831,17 @@ export function createReplay(options = {}) {
 		},
 
 		hooks: {
-			message(ws, { data, msg, platform }) {
+			message(ws, ctx) {
+				const { msg, platform } = ctx;
 				let env = (msg && typeof msg === 'object' && !Array.isArray(msg)) ? msg : null;
-				if (!env && data && typeof data === 'object' && !(data instanceof ArrayBuffer) && !ArrayBuffer.isView(data)) {
-					env = data;
-				}
 				if (!env) {
-					try { env = JSON.parse(FALLBACK_DECODER.decode(data)); } catch { return; }
-					if (!env || typeof env !== 'object' || Array.isArray(env)) return;
+					const data = ctx.data;
+					if (data && typeof data === 'object' && !(data instanceof ArrayBuffer) && !ArrayBuffer.isView(data)) {
+						env = data;
+					} else {
+						try { env = JSON.parse(FALLBACK_DECODER.decode(data)); } catch { return; }
+						if (!env || typeof env !== 'object' || Array.isArray(env)) return;
+					}
 				}
 				if (env.type === 'replay' && typeof env.topic === 'string') {
 					void buffer.handleReplay(ws, env.topic, env.since, platform, env.reqId, env.epoch).catch(() => {});
