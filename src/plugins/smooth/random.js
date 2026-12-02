@@ -33,11 +33,16 @@
 export function createSharedRandom(seed = 0) {
 	// The raw seed is scrambled with the 32-bit golden-ratio constant so the
 	// small sequential integers command ids produce still start well-mixed
-	// streams (consecutive ids must not yield correlated first draws).
-	let s = (seed ^ 0x9e3779b9) >>> 0;
+	// streams (consecutive ids must not yield correlated first draws). Keep the
+	// internal 32-bit state signed (`| 0`) rather than unsigned (`>>> 0`): bit 31
+	// of 0x9e3779b9 is set, so unsigned storage overflows 32-bit signed Smis and
+	// boxes a HeapNumber on every reseed, while signed 32-bit arithmetic yields
+	// bit-identical mulberry32 output (all mixing ops reduce mod 2^32 and u32()
+	// converts the final draw with `>>> 0`).
+	let s = (seed ^ 0x9e3779b9) | 0;
 
 	function nextU32() {
-		s = (s + 0x6d2b79f5) >>> 0;
+		s = (s + 0x6d2b79f5) | 0;
 		let t = s;
 		t = Math.imul(t ^ (t >>> 15), t | 1);
 		t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
@@ -52,7 +57,7 @@ export function createSharedRandom(seed = 0) {
 		 * @param {number} next
 		 */
 		reseed(next) {
-			s = (next ^ 0x9e3779b9) >>> 0;
+			s = (next ^ 0x9e3779b9) | 0;
 		},
 
 		/** A draw in [0, 1), uniform over 2^32 steps. */

@@ -91,6 +91,17 @@ describe('createSharedRandom', () => {
 		const f42 = createSharedRandom(42);
 		expect(f42.float()).toBe(2067236868 / 4294967296);
 		expect(f42.float()).toBe(4231632130 / 4294967296);
+		// Negative server-injected ids and 32-bit sign-boundary seeds match unsigned mod-2^32 parity.
+		const uNeg1 = createSharedRandom(-1);
+		expect([uNeg1.u32(), uNeg1.u32(), uNeg1.u32()]).toEqual([4260326612, 1987545640, 968762973]);
+		const uNeg2 = createSharedRandom(-2);
+		expect([uNeg2.u32(), uNeg2.u32(), uNeg2.u32()]).toEqual([28984262, 1456073448, 215994314]);
+		const uMaxSmi = createSharedRandom(0x7fffffff);
+		expect([uMaxSmi.u32(), uMaxSmi.u32(), uMaxSmi.u32()]).toEqual([730141552, 248319685, 2670969440]);
+		const uSignBit = createSharedRandom(0x80000000);
+		expect([uSignBit.u32(), uSignBit.u32(), uSignBit.u32()]).toEqual([1006201051, 2096164944, 4124238861]);
+		const uMaxU32 = createSharedRandom(0xffffffff);
+		expect([uMaxU32.u32(), uMaxU32.u32(), uMaxU32.u32()]).toEqual([4260326612, 1987545640, 968762973]);
 	});
 });
 

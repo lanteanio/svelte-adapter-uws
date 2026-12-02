@@ -1000,4 +1000,92 @@ describe('queue eviction accounting and observability', () => {
 		expect(auth3.get('p').queue.map(c => c.id)).toEqual([1, 2]);
 		expect(auth3.stats('p')).toEqual({ client: 0, server: 0, total: 0 });
 	});
+
+	it('detaches under-budget bounded queues cleanly on both commit and rollback', () => {
+		let auth;
+		const evictions = [];
+		let failOnce = true;
+		auth = createSmoothAuthority({
+			queueCap: 3,
+			maxCommandsPerTick: 4,
+			onEvict: (key, count, reason) => evictions.push({ key, count, reason }),
+			apply(state, cmd, ctx) {
+				ctx.emitEvent('step', cmd);
+				if (cmd === 'append-ok') {
+					auth.enqueue('p1', [{ id: 3, cmd: 10 }]);
+					return state + 1;
+				}
+				if (cmd === 'append-fail' && failOnce) {
+					failOnce = false;
+					auth.enqueue('p1', [{ id: 10, cmd: 1 }, { id: 11, cmd: 1 }]);
+					throw new Error('under-budget fail');
+				}
+				return state + (typeof cmd === 'number' ? cmd : 1);
+			}
+		});
+		const ws = mockWs();
+		auth.ensure('p1', ws, 0);
+		// Under-budget queue (2 <= maxCommandsPerTick 4): synchronously enqueued
+		// work during apply must wait for the next tick rather than draining now.
+		auth.enqueue('p1', [{ id: 1, cmd: 2 }, { id: 2, cmd: 'append-ok' }]);
+		const t1 = auth.drain();
+		expect(t1.acks).toEqual([{ key: 'p1', ws, id: 2, state: 3 }]);
+		expect(t1.events.map(e => [e.id, e.data, e.commanded])).toEqual([[1, 2, true], [2, 'append-ok', true]]);
+		expect(t1.idle).toBe(false);
+		expect(auth.get('p1').queue.map(c => c.id)).toEqual([3]);
+		const t2 = auth.drain();
+		expect(t2.acks).toEqual([{ key: 'p1', ws, id: 3, state: 13 }]);
+		expect(t2.events.map(e => [e.id, e.data])).toEqual([[3, 10]]);
+
+		// Under-budget rollback (2 <= maxCommandsPerTick 4) with synchronous enqueue:
+		// prefix [4, 5] + appended [10, 11] = 4 > queueCap 3 -> 1 client eviction,
+		// uncommitted event from id 4 discarded.
+		auth.enqueue('p1', [{ id: 4, cmd: 5 }, { id: 5, cmd: 'append-fail' }]);
+		let caught = null;
+		try { auth.drain(); } catch (err) { caught = err; }
+		expect(caught).toBeInstanceOf(SmoothDrainError);
+		expect(caught.key).toBe('p1');
+		expect(caught.commandId).toBe(5);
+		expect(caught.partial.events).toEqual([]);
+		expect(caught.partial.acks).toEqual([]);
+		expect(auth.get('p1').queue.map(c => c.id)).toEqual([5, 10, 11]);
+		expect(evictions).toEqual([{ key: 'p1', count: 1, reason: 'client' }]);
+		// Subsequent drain succeeds cleanly with zero leaked state.
+		const t3 = auth.drain();
+		expect(t3.acks).toEqual([{ key: 'p1', ws, id: 11, state: 16 }]);
+		expect(t3.events.map(e => e.id)).toEqual([5, 10, 11]);
+	});
+
+	it('isolates event batch commits across owner commit, injected failure, and later entities', () => {
+		const boom = new Error('inject boom');
+		const a = createSmoothAuthority({
+			apply(state, cmd, ctx) {
+				ctx.emitEvent('evt', cmd);
+				if (cmd === 'boom') throw boom;
+				return state + 1;
+			}
+		});
+		const wsA = mockWs();
+		const wsB = mockWs();
+		a.ensure('a', wsA, 0);
+		a.ensure('b', wsB, 0);
+		a.enqueue('a', [{ id: 1, cmd: 'c1' }, { id: 2, cmd: 'c2' }]);
+		a.inject('a', 'i1');
+		a.inject('a', 'boom');
+		a.enqueue('b', [{ id: 1, cmd: 'b1' }, { id: 2, cmd: 'b2' }]);
+
+		let caught = null;
+		try { a.drain(); } catch (err) { caught = err; }
+		expect(caught).toBeInstanceOf(SmoothDrainError);
+		expect(caught.failures).toEqual([{ key: 'a', commandId: -2, cause: boom }]);
+		// Owner events from 'a' committed before injected phase failed; 'i1' and 'boom'
+		// events were discarded; entity 'b' still ran and committed all its events in order.
+		expect(caught.partial.events.map(e => [e.ws === wsA ? 'a' : 'b', e.id, e.data, e.commanded])).toEqual([
+			['a', 1, 'c1', true],
+			['a', 2, 'c2', true],
+			['b', 1, 'b1', true],
+			['b', 2, 'b2', true]
+		]);
+		expect(caught.partial.acks.map(x => [x.key, x.id, x.state])).toEqual([['a', 2, 2], ['b', 2, 2]]);
+	});
 });

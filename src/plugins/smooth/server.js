@@ -184,6 +184,7 @@ export function createSmoothAuthority(options) {
 
 	/**
 	 * @type {Map<string, {
+	 *   key: string,
 	 *   state: any,
 	 *   ws: any,
 	 *   queue: Array<{ id: number, cmd: any }>,
@@ -239,7 +240,7 @@ export function createSmoothAuthority(options) {
 	// from the SAME command id and per-command emit ordinal on both sides, so the
 	// client's optimistic event and this authoritative copy share a key with zero
 	// coordination (an explicit `opts.key` overrides it).
-	let eventSink = [];
+	const eventSink = [];
 	let currentId = 0;
 	let eventOrdinal = 0;
 	// Server-initiated commands (ctx.applyTo, e.g. a lag-compensated hit applying
@@ -272,7 +273,7 @@ export function createSmoothAuthority(options) {
 		ensure(key, ws, initialState, opts) {
 			let e = entities.get(key);
 			if (e === undefined) {
-				e = { state: initialState, ws, queue: [], lastAckedId: 0, lastCommand: undefined, active: opts !== undefined && opts.active === true, clientEvicted: 0, serverEvicted: 0 };
+				e = { key, state: initialState, ws, queue: [], lastAckedId: 0, lastCommand: undefined, active: opts !== undefined && opts.active === true, clientEvicted: 0, serverEvicted: 0 };
 				entities.set(key, e);
 			} else if (e.ws !== ws) {
 				e.ws = ws;
@@ -429,44 +430,49 @@ export function createSmoothAuthority(options) {
 			const updates = [];
 			const acks = [];
 			const events = [];
+			if (entities.size === 0) return { updates, acks, events, idle: true };
 			let idle = true;
 			let failures;
-			for (const [key, e] of entities) {
+			// Iterating `entities.values()` reads `e.key` directly without
+			// allocating a `[key, e]` entry tuple per entity on every tick.
+			for (const e of entities.values()) {
+				const key = e.key;
 				// Attribution for this entity's applications (client-commanded and
 				// server-injected alike): `apply` reads it as `ctx.key`.
 				ctx.key = key;
 				const before = e.state;
 				let commanded = false;
-				let commandId = null;
 				if (e.queue.length > 0) {
 					let s = e.state;
-					let lastAckedId, lastCommand;
-					const eventCheckpoint = events.length;
+					/** @type {number | null} */
+					let cmdId = null;
+					let cmd;
 					// The default keeps its dynamic full-drain behavior. A bounded
 					// tick owns its prefix before apply can enqueue more work, so
-					// queueCap eviction can only change the waiting tail.
-					const queue = maxCommandsPerTick === Infinity ? e.queue : e.queue.splice(0, maxCommandsPerTick);
+					// queueCap eviction can only change the waiting tail. When the
+					// entire queue fits within the budget, detach it directly instead
+					// of splicing.
+					let queue;
+					if (maxCommandsPerTick === Infinity) {
+						queue = e.queue;
+					} else if (e.queue.length <= maxCommandsPerTick) {
+						queue = e.queue;
+						e.queue = [];
+					} else {
+						queue = e.queue.splice(0, maxCommandsPerTick);
+					}
 					try {
 						for (let i = 0; i < queue.length; i++) {
 							const c = queue[i];
-							commandId = c.id;
-							rng.reseed(c.id);
-							currentId = c.id;
+							cmdId = c.id;
+							cmd = c.cmd;
+							rng.reseed(cmdId);
+							currentId = cmdId;
 							eventOrdinal = 0;
-							s = apply(s, c.cmd, ctx);
-							lastAckedId = c.id;
-							lastCommand = c.cmd;
-							for (let j = 0; j < eventSink.length; j++) {
-								const ev = eventSink[j];
-								ev.ws = e.ws;
-								ev.commanded = true;
-								events.push(ev);
-							}
-							eventSink.length = 0;
+							s = apply(s, cmd, ctx);
 						}
 					} catch (error) {
-						eventSink.length = 0;
-						events.length = eventCheckpoint;
+						if (eventSink.length !== 0) eventSink.length = 0;
 						if (queue !== e.queue) {
 							// State is committed only after the whole prefix succeeds.
 							// Restore it for retry, subject to the usual drop-oldest cap;
@@ -478,21 +484,34 @@ export function createSmoothAuthority(options) {
 								if (spliced > 0) recordEviction(key, e, 'client', spliced);
 							}
 						}
-						(failures ??= []).push({ key, commandId, cause: error });
+						(failures ??= []).push({ key, commandId: cmdId, cause: error });
 						continue;
 					}
 					if (queue === e.queue) e.queue.length = 0;
 					e.state = s;
-					e.lastAckedId = lastAckedId;
-					e.lastCommand = lastCommand;
+					e.lastAckedId = /** @type {number} */ (cmdId);
+					e.lastCommand = cmd;
 					e.active = true;
 					commanded = true;
-				} else if (e.active && onMissing) {
+					// Events accumulate in `eventSink` until the whole prefix commits,
+					// so a throwing command never pollutes `events` and no-event ticks
+					// skip `eventSink.length = 0` inside the hot command loop.
+					if (eventSink.length !== 0) {
+						const ws = e.ws;
+						for (let j = 0; j < eventSink.length; j++) {
+							const ev = eventSink[j];
+							ev.ws = ws;
+							ev.commanded = true;
+							events.push(ev);
+						}
+						eventSink.length = 0;
+					}
+				} else if (onMissing !== undefined && e.active === true) {
 					let s;
 					try { s = onMissing(e.state, e.lastCommand); }
 					catch (error) {
-						eventSink.length = 0;
-						(failures ??= []).push({ key, commandId, cause: error });
+						if (eventSink.length !== 0) eventSink.length = 0;
+						(failures ??= []).push({ key, commandId: null, cause: error });
 						continue;
 					}
 					if (s === undefined || s === e.state) {
@@ -509,37 +528,41 @@ export function createSmoothAuthority(options) {
 				// tick). They emit events to the owner too (commanded:false) and never
 				// acknowledge: a still victim has no ack, so its update must reach it.
 				let injected = false;
-				if (e.serverQueue !== undefined && e.serverQueue.length > 0) {
+				const sq = e.serverQueue;
+				if (sq !== undefined && sq.length > 0) {
 					let s = e.state;
-					const eventCheckpoint = events.length;
+					/** @type {number | null} */
+					let cmdId = null;
 					try {
-						for (let i = 0; i < e.serverQueue.length; i++) {
-							const c = e.serverQueue[i];
-							commandId = c.id;
-							rng.reseed(c.id);
-							currentId = c.id;
+						for (let i = 0; i < sq.length; i++) {
+							const c = sq[i];
+							cmdId = c.id;
+							rng.reseed(cmdId);
+							currentId = cmdId;
 							eventOrdinal = 0;
 							s = apply(s, c.cmd, ctx);
-							for (let j = 0; j < eventSink.length; j++) {
-								const ev = eventSink[j];
-								ev.ws = e.ws;
-								events.push(ev);
-							}
-							eventSink.length = 0;
 						}
 					} catch (error) {
-						eventSink.length = 0;
-						events.length = eventCheckpoint;
+						if (eventSink.length !== 0) eventSink.length = 0;
 						// The owner or onMissing phase already committed. Expose its
 						// result before stopping, without replaying it on the retry.
 						if (commanded) acks.push({ key, ws: e.ws, id: e.lastAckedId, state: e.state });
 						if (e.state !== before) updates.push({ key, state: e.state, ws: e.ws, commanded });
-						(failures ??= []).push({ key, commandId, cause: error });
+						(failures ??= []).push({ key, commandId: cmdId, cause: error });
 						continue;
 					}
-					e.serverQueue.length = 0;
+					sq.length = 0;
 					e.state = s;
 					injected = true;
+					if (eventSink.length !== 0) {
+						const ws = e.ws;
+						for (let j = 0; j < eventSink.length; j++) {
+							const ev = eventSink[j];
+							ev.ws = ws;
+							events.push(ev);
+						}
+						eventSink.length = 0;
+					}
 				}
 				// The ack carries the FINAL state (including any injection), so the
 				// owner reconciles to the truth in one step. The update is commanded
@@ -547,9 +570,9 @@ export function createSmoothAuthority(options) {
 				// into - an injected, non-commanding victim is delivered its update.
 				if (commanded) acks.push({ key, ws: e.ws, id: e.lastAckedId, state: e.state });
 				if (e.state !== before) updates.push({ key, state: e.state, ws: e.ws, commanded: commanded && !injected });
-				if (e.active || e.queue.length > 0 || injected) idle = false;
+				if (commanded || injected || e.active === true || e.queue.length > 0) idle = false;
 			}
-			if (failures) throw new SmoothDrainError(failures[0].cause, { updates, acks, events, idle: false }, failures);
+			if (failures !== undefined) throw new SmoothDrainError(failures[0].cause, { updates, acks, events, idle: false }, failures);
 			return { updates, acks, events, idle };
 		},
 
