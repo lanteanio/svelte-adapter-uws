@@ -877,7 +877,7 @@ describe('presence plugin - server', () => {
 			expect(Object.keys(platform.sent.at(-1).data)).not.toContain(before);
 			tracker.join(first, 'room', platform);
 			expect(tracker.count('room')).toBe(2);
-			tracker.leave(first, 'room', platform);
+			tracker.leave(first, platform);
 			expect(tracker.count('room')).toBe(1);
 			tracker.clear();
 		});
@@ -894,9 +894,9 @@ describe('presence plugin - server', () => {
 			expect(roster['__conn:user:__conn:1']).toEqual({ id: '__conn:1' });
 			expect(roster['__conn:user:__conn:user:__conn:1']).toEqual({ id: '__conn:user:__conn:1' });
 			expect(tracker.count('room')).toBe(3);
-			tracker.leave(named, 'room', platform);
+			tracker.leave(named, platform);
 			expect(tracker.count('room')).toBe(3);
-			tracker.leave(otherTab, 'room', platform);
+			tracker.leave(otherTab, platform);
 			expect(tracker.count('room')).toBe(2);
 			tracker.clear();
 		});

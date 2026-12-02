@@ -3,11 +3,11 @@
  * The verification lanes, named once so "it passed locally" and "CI is green"
  * cannot mean different things.
  *
- * Each hosted job runs exactly one lane and nothing else, so what a contributor
- * runs before proposing a change is the same command, in the same order, with
- * the same environment - rather than a sequence reconstructed by reading two
- * workflow files. A step added to a lane lands in both places at once, which is
- * the property that keeps them equal.
+ * The suite and simulation jobs invoke their named lanes verbatim, so what a
+ * contributor runs locally matches those jobs' command order and environment -
+ * rather than a sequence reconstructed by reading two workflow files. Other
+ * hosted jobs (observability rules, respawner drill, lockfile audit, support
+ * floor, Kit 2 dev and Kit 3) run separate checks documented in CONTRIBUTING.md.
  *
  *   fast   the static gates. Seconds, no network, no fixture.
  *   suite  the doctor with the native runtime demanded, packed publishing
@@ -15,7 +15,8 @@
  *          checkpoint runs inside that test run (test/smoke-command.test.js),
  *          so this lane does not spawn it a second time.
  *   sim    the seed swarm and the golden corpus - the simulation job.
- *   pr     suite + sim: everything the hosted gate runs, and nothing it does not.
+ *   pr     suite + sim: the union of the suite and simulation lanes (not the
+ *          other six hosted jobs in .github/workflows/test.yml).
  *   full   pr + the Playwright e2e run, which no workflow runs, so whoever
  *          changes a browser-facing surface is the only person who will.
  *

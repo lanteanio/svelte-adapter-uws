@@ -3946,7 +3946,7 @@ platform.publish("chat", "message", msg);
 platform.publish(`cursor:${userId}`, "move", pos, { seq: false });
 ```
 
-> **Clustering:** a multi-worker runtime refuses the implicit worker-local counter and refuses numeric seqs carried by the built-in multi-origin relay. Use `{ seq: false }` for volatile events. For recoverable events, allocate a positive seq in one external ordered source and publish from that source's fan-out on every process with `{ seq, relay: false }`; this keeps allocation and delivery in the same authoritative order.
+> **Clustering:** a multi-worker runtime refuses the implicit worker-local counter and refuses numeric seqs carried by the built-in multi-origin relay. Use `{ seq: false }` for volatile events. For recoverable events, allocate a positive seq in one external ordered source: the fan-out code publishes locally on every process with `{ seq, relay: false }`, while a caller publishing through a fan-out wrapper passes only `{ seq }`.
 
 The client store parses this automatically. When you use `on('todos')`, the store value is:
 

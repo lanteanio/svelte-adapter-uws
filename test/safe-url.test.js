@@ -301,7 +301,7 @@ describe('safe-url: mode = off', () => {
 	});
 });
 
-describe('safe-url: checkUrlResolved (DNS-rebinding closer)', () => {
+describe('safe-url: checkUrlResolved (resolved-address snapshot check)', () => {
 	it('blocks a public-looking name that resolves to a private address', async () => {
 		const r = await checkUrlResolved('http://rebind.test/', { resolve: async () => '127.0.0.1' });
 		expect(r).toEqual({ safe: false, reason: 'loopback' });
@@ -1110,7 +1110,7 @@ describe('non-NAT64 rules added alongside the transition-prefix work', () => {
 	});
 
 	it('fails closed when a resolver returns no addresses', () => {
-		// The rebinding defence is the loop over resolved addresses, and with zero
+		// The resolved-address check is the loop over returned addresses, and with zero
 		// addresses it simply does not run - so a resolver returning [] on NODATA,
 		// which is a documented extension point, would mark every host safe.
 		return Promise.all([

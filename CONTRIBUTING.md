@@ -130,7 +130,7 @@ client-only case. You cannot verify a runtime behaviour claim.
 | `npm run check:links` | Every `](#anchor)` in the shipped docs names a heading that exists, and every relative file link names a file that exists. External links are not fetched. |
 | `npm test` | `pretest` runs `npm run check`, then `vitest run` over `test/**/*.test.js`. Excludes `test/e2e/**` and `test/fixture/**`. |
 | `npm run verify:fast` | `npm run check`, named as a lane. |
-| `npm run verify:suite` | The doctor with `--require-uws`, real HTTP/WebSocket smoke, packed publishing checks, then `npm test` under `REQUIRE_UWS=1`. What the suite job runs, verbatim. |
+| `npm run verify:suite` | The doctor with `--require-uws`, packed publishing checks, then `npm test` (static gates via `pretest` plus the full suite under `REQUIRE_UWS=1`, including `test/smoke-command.test.js`). What the suite job runs, verbatim. |
 | `npm run verify:sim` | The seed swarm and golden corpus. The separate `sim-swarm` workflow runs this on matching pull requests, nightly, and on manual dispatch. |
 | `npm run verify:pr` | `verify:suite` and `verify:sim`. The strongest single local signal, but not the hosted gate - see the job list below for the six jobs it does not cover. |
 | `npm run verify:docs` | The documentation gates plus the eleven suites that execute and route documented examples. Use this for a docs-only change. |
@@ -391,7 +391,9 @@ pull request instead of treating a duration as proof.
 The seven jobs in the test workflow cover these checks:
 
 - **suite** runs `npm run verify:suite`, verbatim, on Windows under the
-  `.nvmrc` baseline and on Ubuntu on `22.x`, `24.x` and `26.x`.
+  `.nvmrc` baseline and on Ubuntu on `22.x`, `24.x` and `26.x`. On the Linux
+  `22.x` leg it also runs `test/fixtures/cgroup-service.mjs` inside a
+  digest-pinned Node container under a real CPU and memory quota.
   This is the lane you can reproduce exactly: the job name carries the leg
   (`suite (ubuntu-latest, 26.x)`), and its setup-node step logs the exact Node
   release it installed.
@@ -419,7 +421,9 @@ The seven jobs in the test workflow cover these checks:
 - **kit3** installs the locked `test/fixtures/kit3` application and checks its
   production build plus development and production HTTP/WebSocket round trips
   on Linux and Windows, including shared module state, environment
-  initialization and the handler lifecycle across development reloads.
+  initialization, the handler lifecycle across development reloads, and the
+  SvelteKit 2 builder-capability and worker-instrumentation smoke
+  (`test/fixture/kit2-capabilities/smoke.mjs`).
 
 **`npm run verify:pr` is not the hosted gate.** It runs `verify:suite` and
 `verify:sim`. For failures in the respawner, promtool, audit, support-floor,

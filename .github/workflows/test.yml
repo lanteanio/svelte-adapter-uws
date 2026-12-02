@@ -2,11 +2,8 @@ name: test
 
 # The test suite as a gate.
 #
-# Until now nothing in CI ran it: the only workflow was the simulation swarm,
-# which exercises the in-memory server and never touches the real uWS runtime.
-# So the suites that drive a built server over real sockets - the ones that
-# stand behind every authorization, revocation and handshake claim - were run
-# only on whichever machine a contributor happened to be using.
+# Runs the real built-server and socket suites, lockfile audits, compatibility
+# checks, and drills that the in-memory simulation swarm does not cover.
 #
 # REQUIRE_UWS makes the native dependency mandatory here. It is optional by
 # design, and absent it the real-runtime suites skip and report PASSED with
@@ -176,9 +173,10 @@ jobs:
       # command a contributor is told to run are the same command rather than
       # two sequences that agree today. The lane runs the doctor with
       # `--require-uws` (a missing addon fails instead of letting every
-      # real-runtime suite skip its way to green), then the static gates and the
-      # product smoke over real HTTP/WebSocket, packed export/type publishing
-      # checks, then the static gates and the whole test run under REQUIRE_UWS.
+      # real-runtime suite skip its way to green), packed export/type publishing
+      # checks, then `npm test` (which runs `npm run check` via pretest and the
+      # whole test run under REQUIRE_UWS, including the real HTTP/WebSocket
+      # smoke in test/smoke-command.test.js).
       - name: Verify
         run: npm run verify:suite
 

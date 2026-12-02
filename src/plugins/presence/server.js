@@ -913,7 +913,7 @@ export function createPresence(options = {}) {
 				const diff = updates ? { joins, leaves, updates } : { joins, leaves };
 				emit(TOPIC_PREFIX + topic, 'diff', diff, platform);
 			} catch {
-				// A later heartbeat repairs this topic; other topics must still flush.
+				// A later heartbeat repairs missed joins and durable updates; missed leaves end with the client maxAge sweep. Other topics must still flush.
 			}
 		}
 		pendingDiffs.clear();
@@ -1072,7 +1072,7 @@ export function createPresence(options = {}) {
 		leaves[key] = data;
 		try {
 			emit(TOPIC_PREFIX + topic, 'diff', { joins: Object.create(null), leaves }, platform);
-		} catch { /* A later heartbeat repairs a missed diff, as for batched leaves. */ }
+		} catch { /* A missed leave ends with the client maxAge sweep, as for batched leaves. */ }
 	}
 
 	/**
@@ -1203,7 +1203,7 @@ export function createPresence(options = {}) {
 		if (hasLeaves) {
 			try {
 				emit(TOPIC_PREFIX + topic, 'diff', { joins: Object.create(null), leaves }, platform);
-			} catch { /* A later heartbeat or snapshot repairs a missed diff. */ }
+			} catch { /* Missed leaves clear on the client maxAge sweep or a later state snapshot. */ }
 		}
 
 		if (sockets) {
