@@ -76,6 +76,7 @@ export function createPostureAggregator() {
 			posture: best.posture,
 			reason: best.reason,
 			value: best.value,
+			stale: best.stale === true,
 			psi: best.psi ?? null,
 			cpuThrottle: best.cpuThrottle ?? null,
 			// How many workers this line summarizes. Without it a consumer

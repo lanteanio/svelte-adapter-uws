@@ -1339,7 +1339,12 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// expose a shared settlement Promise per in-flight subscribe entry, flushed
 	// on grant, final unwind, or socket close. Subscription-control bookkeeping
 	// only; no frame byte is read, allocated, or copied.
-	ingress: '7ef8dff88341809554c39f417dd7b48e448d5f1b109118228c6392be660a590f',
+	// Re-pinned for single-connection pressure isolation: utils/caps.js adds LEASE_SUB_CONTRIBUTION_CAP,
+	// utils/ws-symbols.js passes an O(1) scalar excessDelta to the subscription
+	// accounting hook, and wire.js adds the pure scalar leaseWorkerSaturation
+	// helper and finite-positive granted guard on leaseReportedSaturation. Scalar
+	// arithmetic and bookkeeping only; no frame byte is read, allocated, or copied.
+	ingress: 'd9762f1316ee1efa987cd5ef4f52cbd9758f8053e0b05198e63d635f6cca13ca',
 	// Re-pinned for the publishWireBatch stamping-loop change: the
 	// drift is three scalar locals (a running highest seq and message/byte
 	// accumulators) plus the move of `maxSeenSeq.set`, `stats.m/b` and
@@ -2632,7 +2637,18 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// expose a shared settlement Promise per in-flight subscribe entry, flushed
 	// on grant, final unwind, or socket close. Subscription-control bookkeeping
 	// only; no frame byte is read, allocated, or copied.
-	platform: 'bf18be313a7d423b7af7f93aeef986884613eeeadc6e7369fdb7b3164f301812',
+	// Re-pinned for pressure isolation and delivery-queue conformance: handler/state.js adds scalar counters
+	// (`excessSubscriptions`, `leaseSaturationWindowSum`, `leaseSaturationTick`)
+	// and `pressureSnapshot.stale`, handler/pressure-metrics.js + utils/os-pressure.js
+	// retain last valid OS/RSS samples on transient read failure (treating
+	// EOPNOTSUPP/ENOTSUP as confirmed absence) and size per-connection grants
+	// with Math.max(subRatio, subs.size), handler/platform.js exposes `stale` on
+	// introspect().pressure, utils/caps.js + utils/ws-symbols.js + wire.js add
+	// O(1) scalar excess/saturation bounds (with finite-positive granted guard),
+	// and utils/delivery-authorization.js throws closedSocketError() without
+	// invoking ws.send() on closed sockets. Scalar bookkeeping and closed-socket
+	// guards only; no frame byte is read, allocated, or copied.
+	platform: '3deffe638af7f0fb3985797f8c440c6e96c72c298c6e4f3d1d22b1c6362370a6',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,
@@ -3173,7 +3189,15 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// flushPendingSubscribeWaiters) for ordered replay authorization.
 	// Subscription-control bookkeeping only; no frame byte is read, allocated,
 	// or copied.
-	'wire-fanout': '95b341faee1642e55178f10f95342a9395e417d0c957619773dcd4f6a74beac6',
+	// Re-pinned for utils/caps.js, utils/ws-symbols.js, wire.js, handler/state.js,
+	// and utils/delivery-authorization.js: adds
+	// LEASE_SUB_CONTRIBUTION_CAP and O(1) excess-subscription delta accounting,
+	// finite-positive granted guard on leaseReportedSaturation, scalar
+	// pressureSnapshot.stale and lease-saturation window counters, and
+	// closed-socket refusal guards in delivery-authorization without calling
+	// ws.send(). Scalar accounting and lifecycle guards only; no frame byte is
+	// read, allocated, or copied, and no copy primitive entered the graph.
+	'wire-fanout': 'b0d067cde945acb72b0b5cda81f75ff5d43311e9cc7610ac0280125236f401a7',
 	// Re-pinned for the replenish backlog report, whose drift is this graph's
 	// own root module: requestNFrame's optional `queued` serialization arm (a
 	// client-to-server control-frame builder, called on no server frame path)
@@ -3191,7 +3215,10 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// and never reuses the id. One cold Map delete; no byte is read, allocated
 	// or copied, and the frame builder and parser are unchanged.
 	// ByteReader exposes its remaining bytes; reader and writer track compact node counts.
-	wire: 'c7fdcc92e0d834ab7a8b2881e508070a93713c78e918acef91ca4370ad685f00',
+	// Re-pinned for lease saturation isolation: wire.js adds a finite-positive `granted` guard on
+	// leaseReportedSaturation and exports pure scalar leaseWorkerSaturation.
+	// Scalar arithmetic only; no frame byte is read, allocated, or copied.
+	wire: '251375b7e069bfb26fff482f85a902967cc192b179c744acb65e5b17a8e9b52e',
 	// The recipient delivery boundary. It retains every frame a fan-out path
 	// hands it while a policy decides, so its whole module is sealed here and
 	// assertDeliveryGateCopyAuthority holds it to reference retention: no copy
@@ -3308,7 +3335,13 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// Promise per in-flight subscribe entry, flushed on grant, final unwind, or
 	// socket close. Subscription-control bookkeeping only; no frame byte is
 	// read, allocated, or copied.
-	'delivery-authorization': '4261ee863b00ea45f4a6b52dc96cada6e15ebffd8e8d556542142460faa050e9',
+	// Re-pinned for delivery-queue conformance: utils/delivery-authorization.js throws
+	// closedSocketError() on closed recipients instead of invoking ws.send(),
+	// guards deferred reentrant send/control against released sockets, and checks
+	// `!backlog.failed` in drain(); reached utils/caps.js + utils/ws-symbols.js
+	// add scalar subscription-cap excess deltas. Held payload references and copy
+	// boundaries are unchanged; no frame byte is read, allocated, or copied.
+	'delivery-authorization': 'ae91e8a1633a7a71eb79f97ce6cf2d9f7eead550bf1c223e4f01d97f099a31d7',
 });
 /**
  * Insert a mutation at its marker. A marker that no longer occurs in the source

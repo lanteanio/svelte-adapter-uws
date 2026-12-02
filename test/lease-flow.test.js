@@ -18,6 +18,7 @@ import {
 	leasePressureValue,
 	leaseGrantSize,
 	leaseReportedSaturation,
+	leaseWorkerSaturation,
 	samplePressureValue,
 	requestNFrame,
 	parseBinaryFrame
@@ -227,6 +228,28 @@ describe('replenish frame and reported saturation', () => {
 		expect(leaseReportedSaturation(64)).toBeCloseTo(0.25, 5); // 64 of the 256 bound
 		expect(leaseReportedSaturation(256)).toBe(1);
 		expect(leaseReportedSaturation(1e9)).toBe(1); // a hostile claim caps at 1
+		// When granted window is supplied, non-finite or non-positive grants read 0.
+		expect(leaseReportedSaturation(256, 0)).toBe(0);
+		expect(leaseReportedSaturation(256, -1)).toBe(0);
+		expect(leaseReportedSaturation(256, NaN)).toBe(0);
+		expect(leaseReportedSaturation(256, Infinity)).toBe(0);
+		expect(leaseReportedSaturation(256, -Infinity)).toBe(0);
+		expect(leaseReportedSaturation(256, '256')).toBe(0);
+		expect(leaseReportedSaturation(256, null)).toBe(0);
+		expect(leaseReportedSaturation(128, 256)).toBeCloseTo(0.5, 5);
+	});
+
+	it('weights deduplicated reported saturation across live connections so one rogue cannot pin a multi-connection worker', () => {
+		expect(leaseWorkerSaturation(0, 100)).toBe(0);
+		expect(leaseWorkerSaturation(1, 0)).toBe(0);
+		// Single connection preserves 1:1 backpressure behavior.
+		expect(leaseWorkerSaturation(0.5, 1)).toBeCloseTo(0.5, 5);
+		expect(leaseWorkerSaturation(1, 1)).toBe(1);
+		// One lying peer on a 100-connection worker contributes at most 0.01.
+		expect(leaseWorkerSaturation(1, 100)).toBeCloseTo(0.01, 5);
+		// Fleet-wide starvation (80 of 100 connections) lifts worker saturation to 0.80.
+		expect(leaseWorkerSaturation(80, 100)).toBeCloseTo(0.8, 5);
+		expect(leaseWorkerSaturation(150, 100)).toBe(1);
 	});
 });
 

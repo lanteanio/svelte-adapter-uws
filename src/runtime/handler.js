@@ -23,7 +23,7 @@ import { privateValueMetadata } from './utils/observability-privacy.js';
 import { probeOsPressureSources, emitPressureMetricTelemetry } from './utils/os-pressure.js';
 import { parseCookies, createCookies } from './cookies.js';
 import { mimeLookup, parse_as_bytes, parse_origin, writeChunkWithBackpressure, drainCoalesced, computePressureReason, computeTopPublishers, nextTopicSeq, createHlc, processEpoch, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, esc, isValidWireTopic, createScopedTopic, isOriginAllowed, isAuthOriginAccepted, describeUnsafeSameOriginConfig, addressScope, createUpgradeAdmission, negotiateRejection, buildAccessibleCapacityRefusalPage, isCursorLaneUpgrade, resolveWaitingRoom, createWaitingRoomRequest, sendWaitingRoomPage, jitterRetryAfter, REFUSAL_RETRY_AFTER_SECONDS, createPollCounter, containMetricInstrument, mirrorRegistry, readFdLimits, countOpenFds, applyCapacityReason, createPosture, recordAdmissionRefusal, resolveRequestId, assert, fatal, readAssertionCounts, wireAssertionMetrics, beginPendingSubscribe, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, releaseDerivedSubscriptions, pendingSubscribeTotal, setSubscriptionAccountingHook, addLogicalSubscription, removeLogicalSubscription, accountClosedLogicalSubscriptions, isSettledSubscriptionRegistry, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_COALESCED, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_STATS, WS_PLATFORM, CARRY_REQUEST_ID, CARRY_TRACE_CONTEXT, WS_CONNECTION_PERMIT, WS_CAPS, WS_TOPIC_IDS, WS_WIRE_STATE, WS_LEASE, WS_SHARED_COHORTS, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, TOPIC_SEQS_WARN_THRESHOLD, PUBLISH_WARN_DEDUP_MAX } from './utils.js';
-import { buildBinaryFrame, allocWireId, wireIdAnnounce, createCapCounts, createLeaseState, leasePressureValue, leaseGrantSize, leaseReportedSaturation, samplePressureValue, leaseGrantFrame, controlFrameTooLargeFrame, DEFAULT_GRANT } from './wire.js';
+import { buildBinaryFrame, allocWireId, wireIdAnnounce, createCapCounts, createLeaseState, leasePressureValue, leaseGrantSize, leaseReportedSaturation, leaseWorkerSaturation, samplePressureValue, leaseGrantFrame, controlFrameTooLargeFrame, DEFAULT_GRANT } from './wire.js';
 import { dispatchIngressFrame, bindIngress, ingressOkFrame, ingressBoundFrame, ingressRefusedFrame, WIRE_INGRESS_CAP } from './handler/ingress.js';
 import { registerGameIngress, gameLaneClusterSafe, relayClientGame, GAME_FANOUT_CAP } from './handler/game-ingress.js';
 import { seqBound } from './handler/seq-bound.js';
@@ -205,13 +205,17 @@ function debugUpgradeAdmitted(requestId, sessionId, carried) {
 // every subsequent close. The same exactly-once deltas maintain the per-topic
 // subscriber counts the egress charge reads (state.topicSubscriberCounts);
 // entries leave the map at zero so its cardinality tracks live memberships.
-function adjustTotalSubscriptions(delta, topic) {
+function adjustTotalSubscriptions(delta, topic, excessDelta = 0) {
 	const next = counters.totalSubscriptions + delta;
 	if (next < 0) {
 		assert(false, 'subs.total-negative', { totalSubscriptions: next });
 		counters.totalSubscriptions = 0;
 	} else {
 		counters.totalSubscriptions = next;
+	}
+	if (excessDelta !== 0) {
+		const nextExcess = counters.excessSubscriptions + excessDelta;
+		counters.excessSubscriptions = nextExcess < 0 ? 0 : nextExcess;
 	}
 	if (typeof topic !== 'string') return;
 	const held = topicSubscriberCounts.get(topic) || 0;
@@ -1351,6 +1355,7 @@ if (WS_ENABLED) {
 			posture: postureLevel(),
 			reason: pressureSnapshot.reason,
 			value: pressureSnapshot.value,
+			stale: pressureSnapshot.stale === true,
 			psi: pressureSnapshot.psi ?? null,
 			cpuThrottle: pressureSnapshot.cpuThrottle ?? null
 		});
@@ -3270,10 +3275,10 @@ if (WS_ENABLED) {
 							// where the flood risk lives and the pacing is enforced.
 							// The worker saturation scalar therefore comes from the
 							// client's reported backlog on request-n, not this mirror.
-							const g = grantSizeFor();
+							const g = grantSizeFor(ws);
 							const window = createLeaseState({ requestCount: g.count, ttlMs: g.ttlMs });
 							window.grant();
-							const slot = { gate: window, saturation: 0, regrant: false };
+							const slot = { gate: window, saturation: 0, saturationTick: -1, regrant: false };
 							ud[WS_LEASE] = slot;
 							// Echo that the capability is honoured, then hand out
 							// the first window. Additive: old clients never sent the
@@ -3373,16 +3378,25 @@ if (WS_ENABLED) {
 						// have no slot; the request is a no-op for them.
 						const slot = ws.getUserData()[WS_LEASE];
 						if (slot) {
-							// Saturation comes from the frame's reported backlog, not from
-							// this mirror gate: the server never consumes a permit, so the
-							// mirror reads 0 while unexpired and 1 once the TTL lapses -
-							// which marks an idle client resuming, the opposite of
-							// saturation. The client reports how many sends its spent
-							// window left waiting; a healthy low-water replenish reports
-							// none and keeps the peak untouched.
-							slot.saturation = leaseReportedSaturation(msg.queued);
-							if (slot.saturation > counters.leaseSaturationPeak) counters.leaseSaturationPeak = slot.saturation;
-							const g = grantSizeFor();
+							// Saturation comes from the frame's reported backlog, clamped to
+							// 0..1 when this connection holds a granted window, deduplicated
+							// per connection per pressure tick, and weighted by the live
+							// connection count so one lying peer on a multi-connection worker
+							// contributes at most 1 / connections rather than pinning worker
+							// pressure to 1.0.
+							const reported = leaseReportedSaturation(msg.queued, slot.gate.granted());
+							const tick = counters.leaseSaturationTick;
+							if (slot.saturationTick !== tick) {
+								slot.saturationTick = tick;
+								slot.saturation = reported;
+								counters.leaseSaturationWindowSum += reported;
+							} else if (reported > slot.saturation) {
+								counters.leaseSaturationWindowSum += reported - slot.saturation;
+								slot.saturation = reported;
+							}
+							const effective = leaseWorkerSaturation(counters.leaseSaturationWindowSum, wsConnections.size || 1);
+							if (effective > counters.leaseSaturationPeak) counters.leaseSaturationPeak = effective;
+							const g = grantSizeFor(ws);
 							slot.gate.requestN(g.count, g.ttlMs);
 							sendLeaseGrant(ws, slot, g);
 						}
@@ -3454,7 +3468,7 @@ if (WS_ENABLED) {
 			// of the coalesced values: the client may be holding sends for it.
 			const lease = drainUd[WS_LEASE];
 			if (lease && lease.regrant) {
-				const g = grantSizeFor();
+				const g = grantSizeFor(ws);
 				lease.gate.requestN(g.count, g.ttlMs);
 				sendLeaseGrant(ws, lease, g);
 			}
@@ -3555,9 +3569,17 @@ if (WS_ENABLED) {
 				// release a reference twice.
 				const sharedCohorts = userData[WS_SHARED_COHORTS];
 				if (sharedCohorts) { for (const t of sharedCohorts) releaseSharedWireId(t); sharedCohorts.clear(); }
-				// Free the per-connection send-gate slot (only present when the
-				// connection opted into internal flow control).
-				if (userData[WS_LEASE]) userData[WS_LEASE] = undefined;
+				// Free the per-connection send-gate slot and deduct any open-window
+				// reported saturation so open-send-close churn cannot accumulate
+				// above live connections.
+				const leaseSlot = userData[WS_LEASE];
+				if (leaseSlot) {
+					if (leaseSlot.saturationTick === counters.leaseSaturationTick && leaseSlot.saturation > 0) {
+						counters.leaseSaturationWindowSum = Math.max(0, counters.leaseSaturationWindowSum - leaseSlot.saturation);
+						leaseSlot.saturation = 0;
+					}
+					userData[WS_LEASE] = undefined;
+				}
 				if (wsDebug) console.log('[ws] close code=%d connections=%d', code, wsConnections.size);
 			}
 		},

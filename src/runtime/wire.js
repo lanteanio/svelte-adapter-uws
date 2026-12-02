@@ -557,16 +557,44 @@ export function leasePressureValue(w) {
  *
  * The report is advisory input off the wire: the field is an integer by
  * schema, so everything non-numeric, non-integer, or non-positive collapses
- * to 0, and the scalar caps at 1 no matter what the peer claims. 0 is also
- * what an old client that never sends the field produces, so the pre-field
- * wire behaves exactly as before.
+ * to 0, and the scalar caps at 1 no matter what the peer claims. When
+ * `granted` is supplied, a connection with no granted window (`<= 0`) cannot
+ * assert saturation and also collapses to 0. 0 is also what an old client that
+ * never sends the field produces, so the pre-field wire behaves exactly as
+ * before.
  *
  * @param {unknown} raw
+ * @param {number} [granted]
  * @returns {number}
  */
-export function leaseReportedSaturation(raw) {
+export function leaseReportedSaturation(raw, granted) {
+	if (granted !== undefined && (typeof granted !== 'number' || !Number.isFinite(granted) || granted <= 0)) return 0;
 	if (typeof raw !== 'number' || !Number.isInteger(raw) || raw <= 0) return 0;
 	return raw >= MAX_QUEUED_REQUESTS ? 1 : raw / MAX_QUEUED_REQUESTS;
+}
+
+/**
+ * Bound per-connection reported send-gate saturation into a worker-wide 0..1
+ * scalar by averaging the deduplicated per-window sum over the live connection
+ * count. On a single-connection worker (`liveConnections === 1`) a starved
+ * connection still reads up to 1.0; on an N-connection worker one lying peer
+ * asserting an arbitrary `queued` depth contributes at most `1 / N`, so it
+ * cannot unilaterally pin `platform.pressure.value` to 1.0.
+ *
+ * Pure: no I/O, no globals.
+ *
+ * @param {number} windowSum - sum of per-connection max saturations (each in 0..1) in the current sample window
+ * @param {number} liveConnections - live connections on this worker
+ * @returns {number}
+ */
+export function leaseWorkerSaturation(windowSum, liveConnections) {
+	if (typeof windowSum !== 'number' || !Number.isFinite(windowSum) || windowSum <= 0) return 0;
+	const denom = typeof liveConnections === 'number' && Number.isFinite(liveConnections) && liveConnections > 0
+		? liveConnections
+		: 0;
+	if (denom <= 0) return 0;
+	const r = windowSum / denom;
+	return r >= 1 ? 1 : r;
 }
 
 /** Heap ratio above which the send-gate window starts to narrow. See leaseGrantSize. */

@@ -878,6 +878,7 @@ export const sharedTopics = new Map();
  */
 export const pressureSnapshot = {
 	sampledAt: null,
+	stale: false,
 	active: false,
 	value: 0,
 	subscriberRatio: 0,
@@ -993,8 +994,19 @@ export const counters = {
 	droppedBytesWindow: 0,
 	// Live total subscriptions across all connections (for the subscriber-ratio pressure signal).
 	totalSubscriptions: 0,
-	// Worst per-connection send-gate saturation since the last sample (decayed each tick).
+	// Sum across live connections of max(0, connSubs - LEASE_SUB_CONTRIBUTION_CAP),
+	// maintained in O(1) alongside totalSubscriptions so grantSizeFor() caps any
+	// single subscriber-heavy connection's pull on healthy peers' lease windows.
+	excessSubscriptions: 0,
+	// Effective worker-wide send-gate saturation since the last sample (decayed each tick).
 	leaseSaturationPeak: 0,
+	// Deduplicated sum of per-connection max reported saturations within the open
+	// pressure sample window (each connection contributes at most 1 per tick;
+	// deducted on socket close so churn cannot amplify it).
+	leaseSaturationWindowSum: 0,
+	// Monotonic pressure-sample tick counter used to deduplicate per-connection
+	// request-n saturation reports within a single sample window in O(1).
+	leaseSaturationTick: 0,
 	// Count of best-effort ops aborted because the uWS socket had already closed (platform.closedWsAborts).
 	closedWsAborts: 0,
 	// Live protection posture (null until the upgrade handler instantiates one).

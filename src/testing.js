@@ -2469,6 +2469,7 @@ export async function createTestServer(options = {}) {
 				versions: { ...runtimeVersionInfo },
 				pressure: {
 					sampledAt: p.sampledAt ?? null,
+					stale: p.stale === true,
 					active: p.active,
 					reason: p.reason,
 					value: p.value,
@@ -3006,6 +3007,7 @@ export async function createTestServer(options = {}) {
 				// than a reading. A test asserting on real pressure values needs the
 				// production runtime, and this is what says so.
 				sampledAt: null,
+				stale: false,
 				active: reason !== 'NONE',
 				value: 0,
 				subscriberRatio: 0,
@@ -4221,7 +4223,7 @@ export async function createTestServer(options = {}) {
 									// (mirror of the production handler): the mirror gate
 									// never consumes a permit, so reading it here would
 									// always say 0.
-									slot.saturation = leaseReportedSaturation(msg.queued);
+									slot.saturation = leaseReportedSaturation(msg.queued, slot.gate.granted());
 									slot.gate.requestN(DEFAULT_GRANT.requestCount, DEFAULT_GRANT.ttlMs);
 									sendLeaseGrantT(ws, slot);
 								}

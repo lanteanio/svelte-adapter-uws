@@ -20,6 +20,15 @@ test's own models of section 15's rules instead.
 - **`binary.json`** - a byte-exact `0x03` binary topic frame with its decoded
   fields. Its `topicId` is above 2^32 (a shared-cohort id, PROTOCOL.md section
   6.2) to catch a decoder that uses 32-bit varint shifts.
+- **`delivery-authorization-traces.json`** - schema-versioned (`schemaVersion: 1`)
+  portable synthetic traces for one recipient delivery-authorization queue
+  (async close + late allow/drain, blocked transport FIFO + control frame,
+  policy change + delayed approval re-decision, pending-byte limit boundary
+  cleanup, reject/throw/exact-deadline timeout, reentrant enqueue/close, and
+  recipient replacement + old callback). Replayed against both the independent
+  bounded reference model (`createDeliveryQueueModel`) and the real
+  implementation via `runDeliveryConformanceTrace` in `svelte-adapter-uws/sim`,
+  and reusable across `ws`, `bunserve`, and `svelte-adapter-uws-cpp` followers.
 - **`webtransport-stream.json`** - the section-15 reliable-stream CONNECT
   declarations and a byte-exact eight-record transcript: welcome, hello,
   binary `0x03`, an ambiguous pair, an empty text message, and a draining

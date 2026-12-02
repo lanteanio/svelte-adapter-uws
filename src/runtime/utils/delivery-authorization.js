@@ -56,6 +56,12 @@ function refusal(reason, error) {
 	return { reason, error };
 }
 
+// Raised when a caller invokes send/control on a socket whose close event
+// already arrived, without invoking `ws.send()` on a closed recipient.
+function closedSocketError() {
+	return new Error('Invalid access of closed WebSocket');
+}
+
 // A decision abandoned because its connection closed: nothing to report.
 const CLOSED = Object.freeze(refusal('closed'));
 
@@ -511,9 +517,10 @@ export function createDeliveryAuthorization(surface = {}) {
 	}
 
 	function admit(ws, kind, payload, binary, compress, topic, cache, receipt) {
-		// A queued operation that runs after the policy was removed, or for a
-		// socket whose close event arrived, is the native send.
-		if (authorize === null || released.has(ws)) return transmit(ws, payload, binary, compress, receipt);
+		// A queued operation that runs after the policy was removed is the native
+		// send; a socket whose close event arrived never receives a `ws.send()`.
+		if (released.has(ws)) throw closedSocketError();
+		if (authorize === null) return transmit(ws, payload, binary, compress, receipt);
 		let backlog = backlogs.get(ws);
 		if (backlog === undefined) {
 			if (kind === CONTROL) return ws.send(payload, binary, compress);
@@ -523,11 +530,11 @@ export function createDeliveryAuthorization(surface = {}) {
 				const verdict = decideFrame(ws, payload, binary, topic, cache);
 				if (released.has(ws)) {
 					// The policy closed the connection itself while deciding: report
-					// the decision under the one rule, then answer as the closed
-					// native socket does.
+					// the decision under the one rule, then throw as a closed socket
+					// without attempting `ws.send()` on the closed recipient.
 					if (isThenable(verdict)) settleClosed(ws, verdict);
 					else if (verdict !== true) report(ws, verdict, null);
-					return transmit(ws, payload, binary, compress, receipt);
+					throw closedSocketError();
 				}
 				if (verdict === true) return transmit(ws, payload, binary, compress, receipt);
 				backlog = open(ws);
@@ -717,10 +724,13 @@ export function createDeliveryAuthorization(surface = {}) {
 		 */
 		send(ws, payload, binary = false, compress = false, topic = null, cache = null, receipt = null) {
 			if (authorize === null) return ws.send(payload, binary, compress);
-			if (released.has(ws)) return ws.send(payload, binary, compress);
+			if (released.has(ws)) throw closedSocketError();
 			if (inPolicy > 0) {
 				if (receipt !== null) receipt.held = true;
-				defer(() => admit(ws, APPLICATION, payload, binary, compress, topic, cache, receipt));
+				defer(() => {
+					if (released.has(ws)) return;
+					admit(ws, APPLICATION, payload, binary, compress, topic, cache, receipt);
+				});
 				return 0;
 			}
 			enter();
@@ -735,7 +745,7 @@ export function createDeliveryAuthorization(surface = {}) {
 		 */
 		sendReplaceable(ws, payload, compress = false) {
 			if (authorize === null) return ws.send(payload, false, compress);
-			if (released.has(ws)) return ws.send(payload, false, compress);
+			if (released.has(ws)) throw closedSocketError();
 			// Refused while a decision runs too, so the caller keeps only its
 			// newest value; the idle handler hands it on once the operation
 			// finished, unless frames are held by then (their drain does).
@@ -755,9 +765,10 @@ export function createDeliveryAuthorization(surface = {}) {
 		 */
 		control(ws, payload, compress = false, receipt = null) {
 			if (authorize === null) return ws.send(payload, false, compress);
-			if (released.has(ws)) return ws.send(payload, false, compress);
+			if (released.has(ws)) throw closedSocketError();
 			if (inPolicy > 0) {
 				defer(() => {
+					if (released.has(ws)) return;
 					if (admit(ws, CONTROL, payload, false, compress, null, null, receipt) === 2) receipt?.onDrop?.();
 				});
 				return 0;
@@ -833,7 +844,7 @@ export function createDeliveryAuthorization(surface = {}) {
 			enter();
 			try { pump(ws, backlog); }
 			finally { leave(); }
-			return !released.has(ws);
+			return !backlog.failed && !released.has(ws);
 		},
 
 		/** The connection closed: discard what it still held; it answers as closed. */

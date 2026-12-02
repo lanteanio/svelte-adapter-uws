@@ -22,7 +22,7 @@ const MOUNTINFO = '/proc/self/mountinfo';
 
 function isConfirmedAbsence(error) {
 	const code = error?.code ?? String(error?.message ?? error).split(/[:\s]/, 1)[0];
-	return code === 'ENOENT' || code === 'ENOTDIR' || code === 'ENOSYS';
+	return code === 'ENOENT' || code === 'ENOTDIR' || code === 'ENOSYS' || code === 'EOPNOTSUPP' || code === 'ENOTSUP';
 }
 
 function readText(path) {
@@ -49,7 +49,7 @@ function discover(readFile) {
 }
 
 function readServicePsi(scope, readFile) {
-	if (!scope) return null;
+	if (!scope) return { value: null, failed: false, error: null };
 	try {
 		// The host hierarchy root has no events file; a private namespace's
 		// service root does, even if its visible path is simply '/'.
@@ -57,9 +57,43 @@ function readServicePsi(scope, readFile) {
 		const cpu = readFile(scope.directory + '/cpu.pressure');
 		const memory = readFile(scope.directory + '/memory.pressure');
 		const io = readFile(scope.directory + '/io.pressure');
-		if (!/^some\s+avg10=[0-9.]+/m.test(cpu) || !/^full\s+avg10=[0-9.]+/m.test(memory) || !/^full\s+avg10=[0-9.]+/m.test(io)) return null;
-		return { cpuSome10: parsePsi(cpu).some10, memoryFull10: parsePsi(memory).full10, ioFull10: parsePsi(io).full10 };
-	} catch { return null; }
+		if (!/^some\s+avg10=[0-9.]+/m.test(cpu) || !/^full\s+avg10=[0-9.]+/m.test(memory) || !/^full\s+avg10=[0-9.]+/m.test(io)) {
+			return { value: null, failed: false, error: null };
+		}
+		return {
+			value: { cpuSome10: parsePsi(cpu).some10, memoryFull10: parsePsi(memory).full10, ioFull10: parsePsi(io).full10 },
+			failed: false,
+			error: null
+		};
+	} catch (error) {
+		return { value: null, failed: !isConfirmedAbsence(error), error };
+	}
+}
+
+/**
+ * Apply fail-safe retention to one kernel pressure signal across transient
+ * read failures (for example `EMFILE` during descriptor exhaustion or `EIO`).
+ *
+ * - A fresh non-null reading updates `lastGood` and clears staleness.
+ * - A transient failure (`failed === true`) retains `lastGood` instead of
+ *   collapsing to `null` ("no pressure") and marks the signal stale, so an
+ *   elevated protection posture cannot silently relax while reads fail.
+ * - A confirmed absence (`current === null && !failed`, such as `ENOENT`, an
+ *   unlimited quota `max`, or a disabled source) clears `lastGood` and is not
+ *   marked stale.
+ *
+ * Pure: no I/O, no clocks.
+ *
+ * @template T
+ * @param {T | null} current
+ * @param {boolean} failed
+ * @param {T | null} lastGood
+ * @returns {{ value: T | null, lastGood: T | null, stale: boolean }}
+ */
+export function retainOnTransientFailure(current, failed, lastGood) {
+	if (current !== null) return { value: current, lastGood: current, stale: false };
+	if (failed) return { value: lastGood, lastGood, stale: true };
+	return { value: null, lastGood: null, stale: false };
 }
 
 function quotaState(content, unified) {
@@ -164,7 +198,7 @@ export function probeOsPressureSources(deps) {
 		const available = isConfirmedAbsence(error) ? false : null;
 		return { psi: available, cpuThrottle: available };
 	}
-	const psi = readServicePsi(scope.psi, readFile) === null ? null : true;
+	const psi = readServicePsi(scope.psi, readFile).value === null ? null : true;
 	let cpuThrottle = null;
 	for (const directory of scope.cpu?.ancestors ?? []) {
 		try {
@@ -199,6 +233,9 @@ export function createOsPressureSampler(deps) {
 	let sinceDiscovery = OS_SCOPE_EVERY;
 	let baselines = new Map();
 	const seen = new Set();
+	let lastFailed = { psi: false, cpuThrottle: false };
+	/** @type {unknown} */
+	let lastError = null;
 
 	function refresh() {
 		try {
@@ -207,12 +244,13 @@ export function createOsPressureSampler(deps) {
 			scope = next;
 			discovered = true;
 			sinceDiscovery = 0;
-			return true;
+			return { ok: true, transient: false, error: null };
 		} catch (error) {
 			baselines.clear();
 			scope = null;
-			if (!discovered && !confirmed && isConfirmedAbsence(error)) disabled = true;
-			return false;
+			const absent = isConfirmedAbsence(error);
+			if (!discovered && !confirmed && absent) disabled = true;
+			return { ok: false, transient: !absent, error };
 		}
 	}
 
@@ -222,15 +260,26 @@ export function createOsPressureSampler(deps) {
 			try { const value = readFile(path); seen.add(path); return value; }
 			catch (error) { if (seen.has(path) && isConfirmedAbsence(error)) { seen.delete(path); changed = true; } throw error; }
 		};
-		const psi = psiEnabled ? readServicePsi(scope.psi, read) : null;
+		const psiResult = psiEnabled ? readServicePsi(scope.psi, read) : { value: null, failed: false, error: null };
+		const psi = psiResult.value;
+		const psiFailed = psiResult.failed;
+		let readErr = psiResult.failed ? psiResult.error : null;
 		const next = new Map();
 		let cpuThrottle = null;
 		let incomplete = false;
+		let cpuFailed = false;
 		if (cpuEnabled && scope.cpu) for (const directory of scope.cpu.ancestors) {
 			const quotaPath = directory + (scope.cpu.unified ? '/cpu.max' : '/cpu.cfs_quota_us');
 			let quota;
 			try { quota = quotaState(read(quotaPath), scope.cpu.unified); }
-			catch (error) { if (!isConfirmedAbsence(error)) incomplete = true; continue; }
+			catch (error) {
+				if (!isConfirmedAbsence(error)) {
+					incomplete = true;
+					cpuFailed = true;
+					if (readErr === null) readErr = error;
+				}
+				continue;
+			}
 			if (quota === false) continue;
 			if (quota === null) { incomplete = true; continue; }
 			const path = directory + '/cpu.stat';
@@ -255,29 +304,59 @@ export function createOsPressureSampler(deps) {
 			} catch (error) {
 				incomplete = true;
 				if (seen.has(path) && isConfirmedAbsence(error)) { seen.delete(path); changed = true; }
+				else if (!isConfirmedAbsence(error)) {
+					cpuFailed = true;
+					if (readErr === null) readErr = error;
+				}
 			}
 		}
 		baselines = next;
 		if (incomplete) cpuThrottle = null;
-		return { psi, cpuThrottle, changed };
+		return { psi, cpuThrottle, changed, psiFailed, cpuFailed, error: readErr };
 	}
 
 	return {
 		/** @param {number} intervalMs elapsed window supplied by the caller */
 		sample(intervalMs) {
+			lastFailed = { psi: false, cpuThrottle: false };
+			lastError = null;
 			if (disabled) return { psi: null, cpuThrottle: null };
 			if (!scope || ++sinceDiscovery >= OS_SCOPE_EVERY) {
-				if (!refresh()) return { psi: null, cpuThrottle: null };
+				const r = refresh();
+				if (!r.ok) {
+					if (r.transient) {
+						lastFailed = { psi: psiEnabled, cpuThrottle: cpuEnabled };
+						lastError = r.error;
+					}
+					return { psi: null, cpuThrottle: null };
+				}
 			}
 			let result = collect(intervalMs);
 			if (result.changed) {
 				baselines.clear();
-				if (!refresh()) return { psi: null, cpuThrottle: null };
+				const r = refresh();
+				if (!r.ok) {
+					if (r.transient) {
+						lastFailed = { psi: psiEnabled, cpuThrottle: cpuEnabled };
+						lastError = r.error;
+					}
+					return { psi: null, cpuThrottle: null };
+				}
 				result = collect(intervalMs);
 				// A hierarchy changing again within one sample cannot define a window.
 				if (result.changed) { baselines.clear(); return { psi: null, cpuThrottle: null }; }
 			}
+			lastFailed = { psi: result.psiFailed, cpuThrottle: result.cpuFailed };
+			lastError = result.error;
 			return { psi: result.psi, cpuThrottle: result.cpuThrottle };
+		},
+		/** Whether the most recent sample hit a transient read failure per source. */
+		lastReadFailed() {
+			return { psi: lastFailed.psi, cpuThrottle: lastFailed.cpuThrottle };
+		},
+		/** First transient error encountered on the most recent sample, or null. */
+		lastReadError() {
+			return lastError;
 		}
 	};
 }

@@ -73,6 +73,7 @@ describe('pressure sampler EMFILE containment', () => {
 
 		vi.advanceTimersByTime(1000);
 		expect(pressureSnapshot.memoryMB).toBe(120);
+		expect(pressureSnapshot.stale).toBe(false);
 		expect(counters.lastResidentBytes).toBe(120 * MIB);
 		expect(pressureSnapshot.reason).toBe('NONE');
 		expect(events).toHaveLength(0);
@@ -83,6 +84,7 @@ describe('pressure sampler EMFILE containment', () => {
 		wallFixture.failWith = emfileError();
 		expect(() => vi.advanceTimersByTime(1000)).not.toThrow();
 		expect(pressureSnapshot.memoryMB).toBe(120);
+		expect(pressureSnapshot.stale).toBe(true);
 		expect(counters.lastResidentBytes).toBe(120 * MIB);
 		expect(counters.lastHeapUsedRatio).toBeCloseTo(0.6, 5);
 		expect(pressureSnapshot.reason).toBe('NONE');
@@ -121,6 +123,7 @@ describe('pressure sampler EMFILE containment', () => {
 		wallFixture.failWith = null;
 		expect(() => vi.advanceTimersByTime(1000)).not.toThrow();
 		expect(pressureSnapshot.memoryMB).toBe(96);
+		expect(pressureSnapshot.stale).toBe(false);
 		expect(counters.lastResidentBytes).toBe(96 * MIB);
 		expect(pressureSnapshot.reason).toBe('NONE');
 		expect(events).toHaveLength(2);

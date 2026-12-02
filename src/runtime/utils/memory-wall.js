@@ -281,6 +281,7 @@ export function createMemoryWallReader(deps) {
 	// and a limit can be set on a running process at any time, so no sweep that
 	// finds every file absent may stop the reads.
 	let sawCgroups = false;
+	let lastStale = false;
 
 	/**
 	 * One pass: the group list if it is due, then every candidate limit file.
@@ -349,6 +350,7 @@ export function createMemoryWallReader(deps) {
 
 	/** @returns {number | null} the tightest limit in bytes, or null for none */
 	function readCgroupLimit() {
+		lastStale = false;
 		if (stopped) return null;
 		if (!listDue && ++sinceList >= GROUP_LIST_EVERY) listDue = true;
 		let pass = sweep();
@@ -358,6 +360,7 @@ export function createMemoryWallReader(deps) {
 		// lives in. At most once per sample; if the list cannot be read, the
 		// second pass sweeps the old one again.
 		if (pass.moved) pass = sweep();
+		lastStale = pass.uncertain;
 		if (!pass.uncertain && !sawCgroups) stopped = true;
 		return pass.tightest;
 	}
@@ -392,6 +395,8 @@ export function createMemoryWallReader(deps) {
 		measure,
 		/** A latched engine ceiling makes wall availability permanent. */
 		hasEngineLimit() { latchEngineLimit(); return heapSizeLimit !== null; },
+		/** Whether the most recent cgroup sweep hit a transient read failure and retained a prior limit. */
+		lastReadStale() { return lastStale; },
 		/** @param {{ heapUsed: number, rss: number }} mem @returns {number} 0..1 */
 		ratio(mem) { return measure(mem) ?? 0; }
 	};

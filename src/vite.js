@@ -1884,6 +1884,7 @@ export default function uws(options = {}) {
 					// handle in production before the first tick, instead of believing
 					// this worker measured 0 MB of resident memory.
 					sampledAt: null,
+					stale: false,
 					active: false,
 					subscriberRatio: 0,
 					publishRate: 0,
@@ -2156,6 +2157,7 @@ export default function uws(options = {}) {
 					maxPayloadLength: platform.maxPayloadLength,
 					pressure: {
 						sampledAt: p.sampledAt ?? null,
+						stale: p.stale === true,
 						active: p.active,
 						reason: p.reason,
 						value: p.value ?? 0,
@@ -5533,7 +5535,7 @@ export default function uws(options = {}) {
 										// (mirror of the production handler): the mirror gate
 										// never consumes a permit, so reading it here would
 										// always say 0.
-										slot.saturation = leaseReportedSaturation(msg.queued);
+										slot.saturation = leaseReportedSaturation(msg.queued, slot.gate.granted());
 										slot.gate.requestN(DEFAULT_GRANT.requestCount, DEFAULT_GRANT.ttlMs);
 										sendControlV(ws, leaseGrantFrame(DEFAULT_GRANT.requestCount, DEFAULT_GRANT.ttlMs));
 									}

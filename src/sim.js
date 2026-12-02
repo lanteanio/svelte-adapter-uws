@@ -10,7 +10,9 @@ import { createScheduler, createSeededRng, createFaultEngine, DEFAULT_SEED, FIXE
 import { createInMemoryApp, createInMemoryUwsHelpers } from './runtime/sim-inmemory.js';
 import { setRuntimeEnv, resetRuntimeEnv } from './runtime/runtime.js';
 import { createTestServer } from './testing.js';
-import { WS_SUBSCRIPTIONS, resetProcessEpoch, processEpoch } from './runtime/utils.js';
+import { WS_SUBSCRIPTIONS, WS_PLATFORM, resetProcessEpoch, processEpoch } from './runtime/utils.js';
+import { createDeliveryAuthorization, DELIVERY_REFUSED_CLOSE_CODE, DELIVERY_FAILED_CLOSE_CODE } from './runtime/utils/delivery-authorization.js';
+import { setOperationalEventSink } from './runtime/diagnostic.js';
 import { checkSubscriptionBookkeeping } from './runtime/invariants.js';
 import { createConsistencyAuditor } from './runtime/auditor.js';
 import { createResourceTracker } from './runtime/leak-detect.js';
@@ -1185,4 +1187,1677 @@ export function checkSimGoldens(golden, swarmResult, opts = {}) {
 	drifts.sort((x, y) => (y.weight - x.weight) || compareSeeds(x.seed, y.seed));
 	const ok = configMismatch === null && driftWeight <= maxDriftWeight;
 	return { ok, totalWeight, driftWeight, maxDriftWeight, drifts, configMismatch, counts: { changed, missing, added, matched } };
+}
+
+// - Delivery-authorization recipient-queue conformance model (RT-2587) -------
+// Independent bounded executable reference model, 10-invariant checker,
+// versioned trace runner, and seeded delta-minimizing history explorer for one
+// recipient delivery queue (`src/runtime/utils/delivery-authorization.js`).
+//
+// Semantic case not settled by `runSim` / `replaySim`:
+// `createInMemoryApp` sockets keep `getBufferedAmount() === 0`, never block
+// or drain mid-authorization, never step to exact timer equality
+// (`now === deadline`), never separate async settlement from transport-fill
+// re-decision across a policy revision change, and never verify single-release
+// payload ownership or late-callback isolation across recipient replacement.
+//
+// Frozen linearization points & revocation guarantee:
+//   L1. Inline admit (empty queue + empty transport buffer): policy runs
+//       synchronously; allow transmits immediately, async holds + arms one
+//       deadline timer at `now + timeoutMs`, refusal fails closed (1013/1011).
+//   L2. Queued admit (held frames or buffered transport): bound check is
+//       `bufferedBytes + pendingAccountedBytes <= maxPendingBytes` (strict `>`
+//       drops with status 2; a single frame on an empty queue + empty buffer
+//       whose policy returns async always admits once). Control frames pass
+//       directly when nothing is held and never invoke policy; once any frame
+//       is held they queue strictly FIFO behind held frames.
+//   L3. Revocation guarantee: every held application frame is decided at
+//       dequeue time when `bufferedBytes === 0` immediately prior to transmit;
+//       an async approval landing while `bufferedBytes > 0` is discarded and
+//       the frame is re-decided against the current policy revision on drain.
+//   L4. Deadline equality: timeout does not fire at `now < deadline` and fires
+//       at exact equality `now === deadline`, closing with 1011 (`timeout`).
+//   L5. Reentrancy & replacement: operations issued inside a synchronous
+//       policy call run FIFO after the enclosing operation finishes, never
+//       transmitting to a socket that closed meanwhile; late callbacks after
+//       close/timeout/replacement never revive a closed queue or touch a new
+//       recipient.
+
+/** Schema version for portable recipient delivery-queue conformance traces. */
+export const DELIVERY_CONFORMANCE_SCHEMA_VERSION = 1;
+
+const DELIVERY_ENTRY_OVERHEAD = 128;
+const DELIVERY_SECRET_SENTINEL = 'SECRET_CREDENTIAL_DO_NOT_LEAK';
+const DELIVERY_DEFAULT_REVISION = '0.6.0-next.98';
+
+/**
+ * Build a deterministic, synthetic, credential-free payload for a delivery
+ * conformance action. Portable across JS, ws, bunserve, and C++ followers.
+ *
+ * @param {{
+ *   frameClass?: 'application' | 'control',
+ *   payloadId: string,
+ *   binary?: boolean,
+ *   topic?: string,
+ *   sizeClass?: 'zero' | 'normal' | 'limit-adjacent',
+ *   padBytes?: number,
+ *   sizeBytes?: number,
+ *   malformed?: boolean
+ * }} action
+ * @param {number} maxPendingBytes
+ * @returns {{
+ *   frameClass: 'application' | 'control',
+ *   payloadId: string,
+ *   binary: boolean,
+ *   topic: string,
+ *   payload: string | Uint8Array,
+ *   sizeBytes: number,
+ *   accountedBytes: number,
+ *   malformed: boolean
+ * }}
+ */
+function materializeDeliveryPayload(action, maxPendingBytes) {
+	const frameClass = action.frameClass === 'control' ? 'control' : 'application';
+	const payloadId = String(action.payloadId);
+	const topic = typeof action.topic === 'string' && action.topic.length > 0 ? action.topic : 'room';
+	const binary = frameClass === 'application' && action.binary === true;
+	const malformed = frameClass === 'application' && !binary && action.malformed === true;
+
+	let payload;
+	if (malformed) {
+		// Unclosed JSON embedding a synthetic sentinel so invariant 10 verifies
+		// parser errors never leak raw payload or credential text into diagnostics.
+		payload = `{"topic":"${topic}","event":"ev","data":"${payloadId}:${DELIVERY_SECRET_SENTINEL}"`;
+	} else if (frameClass === 'control') {
+		if (action.sizeClass === 'zero' || action.sizeBytes === 0) {
+			payload = '';
+		} else {
+			let pad = typeof action.padBytes === 'number' && action.padBytes >= 0 ? Math.floor(action.padBytes) : 0;
+			if (action.sizeClass === 'limit-adjacent' && action.padBytes === undefined) {
+				pad = Math.max(0, maxPendingBytes - DELIVERY_ENTRY_OVERHEAD - 40);
+			}
+			payload = pad > 0
+				? JSON.stringify({ type: 'note', id: payloadId, p: 'c'.repeat(pad) })
+				: JSON.stringify({ type: 'note', id: payloadId });
+		}
+	} else if (binary) {
+		let len = typeof action.sizeBytes === 'number' && action.sizeBytes >= 0 ? Math.floor(action.sizeBytes) : 16;
+		if (action.sizeClass === 'zero') len = 0;
+		else if (action.sizeClass === 'limit-adjacent' && action.sizeBytes === undefined) {
+			len = Math.max(1, maxPendingBytes - DELIVERY_ENTRY_OVERHEAD);
+		}
+		const bytes = new Uint8Array(len);
+		const tag = payloadId.length > 0 ? payloadId.charCodeAt(payloadId.length - 1) & 0xff : 0x42;
+		bytes.fill(tag);
+		payload = bytes;
+	} else {
+		let pad = typeof action.padBytes === 'number' && action.padBytes >= 0 ? Math.floor(action.padBytes) : 0;
+		if (action.sizeClass === 'zero') {
+			payload = JSON.stringify({ topic, event: 'ev', data: '' });
+		} else {
+			if (action.sizeClass === 'limit-adjacent' && action.padBytes === undefined) {
+				const baseLen = Buffer.byteLength(JSON.stringify({ topic, event: 'ev', data: payloadId + ':' }));
+				pad = Math.max(0, Math.floor((maxPendingBytes - DELIVERY_ENTRY_OVERHEAD) / 2) - baseLen);
+			}
+			const data = pad > 0 ? payloadId + ':' + 'x'.repeat(pad) : payloadId;
+			payload = JSON.stringify({ topic, event: 'ev', data });
+		}
+	}
+
+	const sizeBytes = binary ? payload.byteLength : Buffer.byteLength(payload);
+	const accountedBytes = (frameClass === 'application' && !binary ? 2 : 1) * sizeBytes + DELIVERY_ENTRY_OVERHEAD;
+	return { frameClass, payloadId, binary, topic, payload, sizeBytes, accountedBytes, malformed };
+}
+
+/**
+ * Independent bounded executable reference model for one recipient delivery
+ * queue. Implemented directly from the frozen specification without importing
+ * or calling `createDeliveryAuthorization`, so it serves as an independent
+ * differential oracle.
+ *
+ * @param {{
+ *   maxPendingBytes?: number,
+ *   timeoutMs?: number,
+ *   closeOnOverflow?: boolean,
+ *   startEpoch?: number,
+ *   connectionId?: string
+ * }} [config]
+ */
+export function createDeliveryQueueModel(config = {}) {
+	const cfg = {
+		maxPendingBytes: Number.isSafeInteger(config.maxPendingBytes) && config.maxPendingBytes > 0 ? config.maxPendingBytes : 512,
+		timeoutMs: Number.isSafeInteger(config.timeoutMs) && config.timeoutMs > 0 ? config.timeoutMs : 50,
+		closeOnOverflow: config.closeOnOverflow === true,
+		entryOverheadBytes: DELIVERY_ENTRY_OVERHEAD
+	};
+
+	let nowMs = typeof config.startEpoch === 'number' ? config.startEpoch : FIXED_EPOCH;
+	let generation = 1;
+	let nextEntryId = 1;
+	let nextAuthId = 1;
+
+	/** @type {Map<string, any>} */
+	const connections = new Map();
+	/** @type {Map<number, { authId: number, targetConnectionId: string, entryId: number, payloadId: string, deadline: number, startedAt: number, settled: boolean, failedConnection: boolean }>} */
+	const authRegistry = new Map();
+	/** @type {Map<string, { payloadId: string, acquires: number, releases: number, live: boolean }>} */
+	const payloadRefs = new Map();
+	/** @type {Array<{ connectionId: string, payloadId: string, frameClass: 'application' | 'control', at: number }>} */
+	const sent = [];
+	/** @type {Array<{ event: string, reason: string, closeCode: number | null, connectionId: string }>} */
+	const diagnostics = [];
+
+	const policy = {
+		revision: 1,
+		mode: 'allow-sync',
+		/** @type {string[]} */
+		deniedTopics: [],
+		/** @type {any} */
+		reentrantAction: null
+	};
+
+	function makeConn(id) {
+		const conn = {
+			connectionId: id,
+			generation,
+			lifecycle: 'open',
+			terminalReason: null,
+			closeCode: null,
+			failed: false,
+			transport: { state: 'ready', bufferedBytes: 0 },
+			queue: [],
+			pendingBytes: 0,
+			heldPayloadBytes: 0,
+			pendingAuth: null,
+			ending: null,
+			enqueueOrder: [],
+			sentOrder: [],
+			forbiddenSendAttempts: 0
+		};
+		connections.set(id, conn);
+		return conn;
+	}
+
+	let active = makeConn(config.connectionId ?? 'conn-1');
+	/** @type {string | null} */
+	let previousConnectionId = null;
+
+	function acquireRef(payloadId) {
+		const rec = payloadRefs.get(payloadId);
+		if (rec) {
+			rec.acquires++;
+			rec.live = true;
+		} else {
+			payloadRefs.set(payloadId, { payloadId, acquires: 1, releases: 0, live: true });
+		}
+	}
+
+	function releaseRef(payloadId) {
+		const rec = payloadRefs.get(payloadId);
+		if (!rec) {
+			payloadRefs.set(payloadId, { payloadId, acquires: 0, releases: 1, live: false });
+			return;
+		}
+		rec.releases++;
+		rec.live = false;
+	}
+
+	function releaseAllHeld(conn) {
+		for (const entry of conn.queue) releaseRef(entry.payloadId);
+		conn.queue.length = 0;
+		conn.pendingBytes = 0;
+		conn.heldPayloadBytes = 0;
+	}
+
+	function emitDiagnostic(conn, reason, closeCode) {
+		diagnostics.push({
+			event: reason === 'denied' ? 'delivery-authorization.denied' : 'delivery-authorization.failed',
+			reason,
+			closeCode,
+			connectionId: conn.connectionId
+		});
+	}
+
+	function closeImmediate(conn, terminalReason, closeCode, markFailed = false) {
+		if (conn.lifecycle === 'closed') return;
+		if (markFailed) conn.failed = true;
+		if (conn.pendingAuth !== null) {
+			const rec = authRegistry.get(conn.pendingAuth.authId);
+			if (rec && markFailed) rec.failedConnection = true;
+			conn.pendingAuth = null;
+		}
+		conn.ending = null;
+		releaseAllHeld(conn);
+		conn.lifecycle = 'closed';
+		conn.transport.state = 'closed';
+		conn.terminalReason = terminalReason;
+		conn.closeCode = closeCode;
+	}
+
+	/** @type {Array<{ connectionId: string, payloadId: string }>} */
+	let stepRefusedEntries = [];
+	/** @type {Array<{ connectionId: string, payloadId: string }>} */
+	let stepEnqueuedEntries = [];
+
+	function recordRefusal(connOrId, payloadId) {
+		const connectionId = typeof connOrId === 'string' ? connOrId : connOrId.connectionId;
+		if (!stepRefusedEntries.some((r) => r.connectionId === connectionId && r.payloadId === payloadId)) {
+			stepRefusedEntries.push({ connectionId, payloadId });
+		}
+	}
+
+	function recordEnqueue(conn, payloadId) {
+		stepEnqueuedEntries.push({ connectionId: conn.connectionId, payloadId });
+	}
+
+	function failConnection(conn, reason, deferClose) {
+		if (conn.failed) return;
+		conn.failed = true;
+		const alreadyClosed = conn.lifecycle === 'closed';
+		const code = alreadyClosed ? null : (reason === 'denied' ? DELIVERY_REFUSED_CLOSE_CODE : DELIVERY_FAILED_CLOSE_CODE);
+		if (conn.pendingAuth !== null) {
+			const rec = authRegistry.get(conn.pendingAuth.authId);
+			if (rec) rec.failedConnection = true;
+			conn.pendingAuth = null;
+		}
+		conn.ending = null;
+		for (const entry of conn.queue) recordRefusal(conn, entry.payloadId);
+		releaseAllHeld(conn);
+		emitDiagnostic(conn, reason, code);
+		if (!alreadyClosed) {
+			conn.lifecycle = 'closed';
+			conn.transport.state = 'closed';
+			conn.terminalReason = reason;
+			conn.closeCode = code;
+			if (!deferClose) return;
+		}
+	}
+
+	function evalPolicy(conn, frame, deferred) {
+		if (frame.malformed) return { kind: 'refusal', reason: 'unattributed' };
+		const reentrant = policy.reentrantAction;
+		if (reentrant !== null) {
+			// Consume one-shot reentrant hook so recursive sends do not infinite-loop.
+			policy.reentrantAction = null;
+			if (reentrant.type === 'close' && reentrant.mode === 'direct') {
+				closeImmediate(conn, 'peer-close', reentrant.code ?? 4401, false);
+			} else if (reentrant.type === 'close') {
+				deferred.push({ type: 'close', mode: 'graceful', code: reentrant.code ?? 4001, reason: reentrant.reason ?? 'closing' });
+			} else if (reentrant.type === 'enqueue') {
+				deferred.push({ ...reentrant });
+			}
+		}
+		if (policy.deniedTopics.includes(frame.topic)) return { kind: 'refusal', reason: 'denied' };
+		if (policy.mode === 'allow-sync') return { kind: 'allow' };
+		if (policy.mode === 'deny-sync') return { kind: 'refusal', reason: 'denied' };
+		if (policy.mode === 'throw-sync') return { kind: 'refusal', reason: 'error' };
+		if (policy.mode === 'invalid-sync') return { kind: 'refusal', reason: 'invalid-result' };
+		const authId = nextAuthId++;
+		return { kind: 'async', authId };
+	}
+
+	function transmitFrame(conn, frame, fromQueue) {
+		if (conn.lifecycle === 'closed') {
+			conn.forbiddenSendAttempts++;
+			return;
+		}
+		if (fromQueue) releaseRef(frame.payloadId);
+		sent.push({ connectionId: conn.connectionId, payloadId: frame.payloadId, frameClass: frame.frameClass, at: nowMs });
+		conn.sentOrder.push(frame.payloadId);
+	}
+
+	function flushDeferred(conn, deferred) {
+		while (deferred.length > 0) {
+			const job = deferred.shift();
+			if (job.type === 'enqueue') {
+				if (conn.lifecycle === 'closed') continue;
+				enqueueInner(conn, job, deferred);
+			} else if (job.type === 'close') {
+				if (conn.lifecycle === 'closed') continue;
+				applyClose(conn, job);
+			}
+		}
+	}
+
+	function pump(conn, deferred) {
+		while (conn.queue.length > 0 && conn.pendingAuth === null && conn.lifecycle !== 'closed') {
+			const head = conn.queue[0];
+			if (conn.transport.bufferedBytes > 0) {
+				// Revocation linearization point: discard any prior approval that met a full buffer.
+				head.approved = false;
+				return;
+			}
+			if (head.frameClass === 'application') {
+				let verdict;
+				if (head.approved) {
+					head.approved = false;
+					verdict = { kind: 'allow' };
+				} else {
+					verdict = evalPolicy(conn, head, deferred);
+				}
+				if (conn.lifecycle === 'closed') {
+					if (verdict.kind === 'async') {
+						authRegistry.set(verdict.authId, {
+							authId: verdict.authId,
+							targetConnectionId: conn.connectionId,
+							entryId: head.entryId,
+							payloadId: head.payloadId,
+							startedAt: nowMs,
+							deadline: Infinity,
+							settled: false,
+							failedConnection: conn.failed
+						});
+					} else if (verdict.kind === 'refusal' && !conn.failed) {
+						recordRefusal(conn, head.payloadId);
+						conn.failed = true;
+						emitDiagnostic(conn, verdict.reason, null);
+					}
+					return;
+				}
+				if (verdict.kind === 'async') {
+					const rec = {
+						authId: verdict.authId,
+						targetConnectionId: conn.connectionId,
+						entryId: head.entryId,
+						payloadId: head.payloadId,
+						startedAt: nowMs,
+						deadline: nowMs + cfg.timeoutMs,
+						settled: false,
+						failedConnection: false
+					};
+					authRegistry.set(verdict.authId, rec);
+					conn.pendingAuth = rec;
+					return;
+				}
+				if (verdict.kind === 'refusal') {
+					recordRefusal(conn, head.payloadId);
+					failConnection(conn, verdict.reason, true);
+					return;
+				}
+			}
+			conn.queue.shift();
+			conn.pendingBytes -= head.accountedBytes;
+			conn.heldPayloadBytes -= head.sizeBytes;
+			transmitFrame(conn, head, true);
+		}
+		if (conn.queue.length === 0 && conn.ending !== null && conn.lifecycle !== 'closed') {
+			const endSpec = conn.ending;
+			closeImmediate(conn, 'graceful-end', endSpec.code, false);
+		}
+	}
+
+	function enqueueInner(conn, action, deferred) {
+		const frame = materializeDeliveryPayload(action, cfg.maxPendingBytes);
+		if (conn.lifecycle === 'closed') {
+			return { status: 'closed-error', payloadId: frame.payloadId, sizeBytes: frame.sizeBytes };
+		}
+		if (conn.lifecycle === 'closing') {
+			recordRefusal(conn, frame.payloadId);
+			return { status: 2, payloadId: frame.payloadId, sizeBytes: frame.sizeBytes };
+		}
+		if (frame.frameClass === 'control' && conn.queue.length === 0) {
+			conn.enqueueOrder.push(frame.payloadId);
+			recordEnqueue(conn, frame.payloadId);
+			transmitFrame(conn, frame, false);
+			return { status: 1, payloadId: frame.payloadId, sizeBytes: frame.sizeBytes };
+		}
+		if (frame.frameClass === 'application' && conn.queue.length === 0 && conn.transport.bufferedBytes === 0) {
+			const verdict = evalPolicy(conn, frame, deferred);
+			if (conn.lifecycle === 'closed') {
+				if (verdict.kind === 'async') {
+					authRegistry.set(verdict.authId, {
+						authId: verdict.authId,
+						targetConnectionId: conn.connectionId,
+						entryId: 0,
+						payloadId: frame.payloadId,
+						startedAt: nowMs,
+						deadline: Infinity,
+						settled: false,
+						failedConnection: conn.failed
+					});
+				} else if (verdict.kind === 'refusal' && !conn.failed) {
+					recordRefusal(conn, frame.payloadId);
+					conn.failed = true;
+					emitDiagnostic(conn, verdict.reason, null);
+				}
+				return { status: 'closed-error', payloadId: frame.payloadId, sizeBytes: frame.sizeBytes };
+			}
+			if (verdict.kind === 'allow') {
+				conn.enqueueOrder.push(frame.payloadId);
+				recordEnqueue(conn, frame.payloadId);
+				transmitFrame(conn, frame, false);
+				return { status: 1, payloadId: frame.payloadId, sizeBytes: frame.sizeBytes };
+			}
+			if (verdict.kind === 'async') {
+				const entry = {
+					entryId: nextEntryId++,
+					...frame,
+					enqueuedAt: nowMs,
+					enqueuedPolicyRev: policy.revision,
+					approved: false
+				};
+				acquireRef(frame.payloadId);
+				conn.enqueueOrder.push(frame.payloadId);
+				recordEnqueue(conn, frame.payloadId);
+				conn.queue.push(entry);
+				conn.pendingBytes += entry.accountedBytes;
+				conn.heldPayloadBytes += entry.sizeBytes;
+				const rec = {
+					authId: verdict.authId,
+					targetConnectionId: conn.connectionId,
+					entryId: entry.entryId,
+					payloadId: frame.payloadId,
+					startedAt: nowMs,
+					deadline: nowMs + cfg.timeoutMs,
+					settled: false,
+					failedConnection: false
+				};
+				authRegistry.set(verdict.authId, rec);
+				conn.pendingAuth = rec;
+				return { status: 0, authId: verdict.authId, payloadId: frame.payloadId, sizeBytes: frame.sizeBytes };
+			}
+			recordRefusal(conn, frame.payloadId);
+			failConnection(conn, verdict.reason, true);
+			return { status: 2, payloadId: frame.payloadId, sizeBytes: frame.sizeBytes };
+		}
+
+		// Bound admission check: buffered + already-held accounted bytes must not exceed maxPendingBytes.
+		if (conn.transport.bufferedBytes + conn.pendingBytes > cfg.maxPendingBytes) {
+			recordRefusal(conn, frame.payloadId);
+			if (cfg.closeOnOverflow) closeImmediate(conn, 'overflow', 1006, false);
+			return { status: 2, payloadId: frame.payloadId, sizeBytes: frame.sizeBytes };
+		}
+		const entry = {
+			entryId: nextEntryId++,
+			...frame,
+			enqueuedAt: nowMs,
+			enqueuedPolicyRev: policy.revision,
+			approved: false
+		};
+		acquireRef(frame.payloadId);
+		conn.enqueueOrder.push(frame.payloadId);
+		recordEnqueue(conn, frame.payloadId);
+		conn.queue.push(entry);
+		conn.pendingBytes += entry.accountedBytes;
+		conn.heldPayloadBytes += entry.sizeBytes;
+		return { status: 0, payloadId: frame.payloadId, sizeBytes: frame.sizeBytes };
+	}
+
+	function applyClose(conn, action) {
+		if (conn.lifecycle === 'closed') return { closed: true };
+		const mode = action.mode ?? 'peer';
+		if (mode === 'graceful' && conn.ending !== null) return { closed: false, closing: true };
+		if (mode === 'graceful' && conn.queue.length > 0) {
+			conn.lifecycle = 'closing';
+			conn.ending = {
+				code: action.code ?? 4001,
+				reason: action.reason ?? 'closing',
+				deadline: nowMs + cfg.timeoutMs
+			};
+			return { closed: false, closing: true };
+		}
+		closeImmediate(
+			conn,
+			mode === 'graceful' ? 'graceful-end' : 'peer-close',
+			mode === 'abrupt' ? 1006 : (action.code ?? (mode === 'graceful' ? 4001 : 1000)),
+			false
+		);
+		return { closed: true };
+	}
+
+	function step(action) {
+		const deferred = [];
+		stepRefusedEntries = [];
+		stepEnqueuedEntries = [];
+		let outcome = {};
+		switch (action.type) {
+			case 'enqueue': {
+				outcome = enqueueInner(active, action, deferred);
+				flushDeferred(active, deferred);
+				break;
+			}
+			case 'policyChange': {
+				policy.revision++;
+				if (action.mode !== undefined) policy.mode = action.mode;
+				if (Array.isArray(action.deniedTopics)) policy.deniedTopics = [...action.deniedTopics];
+				if (action.reentrantAction !== undefined) policy.reentrantAction = action.reentrantAction;
+				outcome = { policyRevision: policy.revision };
+				break;
+			}
+			case 'transport': {
+				if (active.lifecycle !== 'closed') {
+					if (action.state === 'blocked') {
+						active.transport.state = 'blocked';
+						active.transport.bufferedBytes = typeof action.bufferedBytes === 'number' && action.bufferedBytes > 0
+							? action.bufferedBytes
+							: 64;
+					} else {
+						active.transport.state = 'ready';
+						active.transport.bufferedBytes = 0;
+						pump(active, deferred);
+						flushDeferred(active, deferred);
+					}
+				}
+				outcome = { bufferedBytes: active.transport.bufferedBytes, drained: active.lifecycle !== 'closed' };
+				break;
+			}
+			case 'resolve': {
+				const targetAuthId = action.authId ?? active.pendingAuth?.authId ?? null;
+				const rec = targetAuthId !== null ? authRegistry.get(targetAuthId) : null;
+				if (!rec || rec.settled) {
+					outcome = { settled: false, ignored: true };
+					break;
+				}
+				rec.settled = true;
+				const conn = connections.get(rec.targetConnectionId);
+				const isLive = conn !== undefined && conn.lifecycle !== 'closed' && conn.pendingAuth !== null && conn.pendingAuth.authId === rec.authId;
+				if (!isLive) {
+					// Late callback on a closed or replaced connection: never revive, never send.
+					if (action.outcome !== 'allow') {
+						recordRefusal(rec.targetConnectionId, rec.payloadId);
+						if (conn !== undefined && !rec.failedConnection && !conn.failed) {
+							const reason = action.outcome === 'deny' ? 'denied' : action.outcome === 'reject' ? 'error' : 'invalid-result';
+							emitDiagnostic(conn, reason, null);
+						}
+					}
+					outcome = { settled: true, late: true };
+					break;
+				}
+				conn.pendingAuth = null;
+				if (action.outcome !== 'allow') {
+					const reason = action.outcome === 'deny' ? 'denied' : action.outcome === 'reject' ? 'error' : 'invalid-result';
+					recordRefusal(conn, rec.payloadId);
+					failConnection(conn, reason, false);
+					outcome = { settled: true, refused: reason };
+					break;
+				}
+				if (conn.queue.length > 0) conn.queue[0].approved = true;
+				pump(conn, deferred);
+				flushDeferred(conn, deferred);
+				outcome = { settled: true, allowed: true };
+				break;
+			}
+			case 'advance': {
+				let target = nowMs;
+				if (action.toDeadline === true) {
+					const nextDead = active.pendingAuth?.deadline ?? active.ending?.deadline ?? null;
+					target = nextDead !== null && Number.isFinite(nextDead) ? Math.max(nowMs, nextDead) : nowMs + (action.deltaMs ?? 1);
+				} else {
+					target = nowMs + Math.max(0, Number(action.deltaMs) || 0);
+				}
+				// Fire timers in exact due order at exact equality `due <= target`.
+				for (;;) {
+					const authDue = active.pendingAuth !== null ? active.pendingAuth.deadline : Infinity;
+					const endDue = active.ending !== null ? active.ending.deadline : Infinity;
+					const earliest = Math.min(authDue, endDue);
+					if (earliest > target || !Number.isFinite(earliest)) break;
+					nowMs = earliest;
+					if (authDue <= endDue && active.pendingAuth !== null) {
+						const rec = authRegistry.get(active.pendingAuth.authId);
+						if (rec) rec.failedConnection = true;
+						recordRefusal(active, active.pendingAuth.payloadId);
+						active.pendingAuth = null;
+						failConnection(active, 'timeout', false);
+					} else if (active.ending !== null) {
+						const endSpec = active.ending;
+						closeImmediate(active, 'graceful-end', endSpec.code, false);
+					}
+				}
+				if (target > nowMs) nowMs = target;
+				outcome = { nowMs };
+				break;
+			}
+			case 'close': {
+				outcome = applyClose(active, action);
+				break;
+			}
+			case 'replace': {
+				if (active.lifecycle !== 'closed') closeImmediate(active, 'peer-close', 1000, false);
+				previousConnectionId = active.connectionId;
+				generation++;
+				active = makeConn(action.connectionId ?? ('conn-' + generation));
+				outcome = { connectionId: active.connectionId };
+				break;
+			}
+			case 'lateDrain': {
+				const id = action.targetConnectionId ?? previousConnectionId ?? active.connectionId;
+				const conn = connections.get(id);
+				if (!conn || conn.lifecycle === 'closed') {
+					outcome = { drained: false };
+				} else {
+					pump(conn, deferred);
+					flushDeferred(conn, deferred);
+					outcome = { drained: conn.lifecycle !== 'closed' };
+				}
+				break;
+			}
+			default:
+				throw new TypeError('Unknown delivery conformance action: ' + String(action.type));
+		}
+		outcome.refusedPayloadIds = stepRefusedEntries.map((r) => r.payloadId);
+		outcome.refusedEntries = stepRefusedEntries;
+		outcome.enqueuedEntries = stepEnqueuedEntries;
+		return outcome;
+	}
+
+	function stateSnapshot() {
+		let holdingCount = 0;
+		const closeCodes = {};
+		const lifecycles = {};
+		for (const [id, c] of connections) {
+			if (c.queue.length > 0 && c.lifecycle !== 'closed') holdingCount++;
+			closeCodes[id] = c.closeCode;
+			lifecycles[id] = c.lifecycle;
+		}
+		return {
+			nowMs,
+			activeConnectionId: active.connectionId,
+			lifecycle: active.lifecycle,
+			terminalReason: active.terminalReason,
+			closeCode: active.closeCode,
+			closeCodes,
+			lifecycles,
+			queueLength: active.queue.length,
+			pendingAccountedBytes: active.pendingBytes,
+			pendingPayloadBytes: active.heldPayloadBytes,
+			holdingCount,
+			pendingAuth: active.pendingAuth ? {
+				authId: active.pendingAuth.authId,
+				targetConnectionId: active.pendingAuth.targetConnectionId,
+				payloadId: active.pendingAuth.payloadId,
+				deadline: active.pendingAuth.deadline
+			} : null,
+			transport: { ...active.transport },
+			policyRevision: policy.revision,
+			sent: sent.map((s) => ({ connectionId: s.connectionId, payloadId: s.payloadId, frameClass: s.frameClass })),
+			diagnostics: diagnostics.map((d) => ({ event: d.event, reason: d.reason, closeCode: d.closeCode, connectionId: d.connectionId })),
+			payloadRefs: [...payloadRefs.values()].map((r) => ({ ...r })),
+			forbiddenSendAttempts: [...connections.values()].reduce((n, c) => n + c.forbiddenSendAttempts, 0)
+		};
+	}
+
+	return {
+		step,
+		snapshot: stateSnapshot,
+		config: { ...cfg }
+	};
+}
+
+/**
+ * Evaluate all 10 recipient delivery-queue invariants after a step on a state
+ * snapshot (either the reference model or an instrumented SUT).
+ *
+ * @param {any} snap
+ * @param {any} ctx
+ * @returns {Array<{ invariant: string, detail: string }>}
+ */
+function checkDeliveryInvariants(snap, ctx) {
+	const violations = [];
+	// 1. No send attempt for a closed recipient.
+	if (snap.forbiddenSendAttempts > 0) {
+		violations.push({ invariant: 'no-send-closed', detail: `observed ${snap.forbiddenSendAttempts} send attempt(s) on a closed recipient` });
+	}
+	// 2. Held frames not overtaken contrary to policy (per-connection sent order respects held FIFO).
+	for (const [connId, info] of ctx.connections) {
+		const order = info.enqueuedFifo;
+		const delivered = snap.sent.filter((s) => s.connectionId === connId).map((s) => s.payloadId);
+		let prevIdx = -1;
+		for (const pid of delivered) {
+			const idx = order.indexOf(pid);
+			if (idx !== -1) {
+				if (idx < prevIdx) {
+					violations.push({ invariant: 'no-overtake', detail: `${connId}: payload ${pid} overtook earlier held frame` });
+					break;
+				}
+				prevIdx = idx;
+			}
+		}
+	}
+	// 3. Denial or failure never becomes an implicit allow.
+	for (const key of ctx.refusedEntries) {
+		const sep = key.indexOf('\0');
+		const connId = key.slice(0, sep);
+		const refusedId = key.slice(sep + 1);
+		if (snap.sent.some((s) => s.connectionId === connId && s.payloadId === refusedId)) {
+			violations.push({ invariant: 'fail-closed', detail: `${connId}: refused/failed payload ${refusedId} was transmitted` });
+		}
+	}
+	// 4. Pending entries and bytes follow admission and cleanup rules.
+	if (snap.pendingPayloadBytes < 0) {
+		violations.push({ invariant: 'admission-and-cleanup', detail: `negative pendingPayloadBytes (${snap.pendingPayloadBytes})` });
+	}
+	if (snap.lifecycle === 'closed' && (snap.pendingPayloadBytes !== 0 || snap.holdingCount !== 0)) {
+		violations.push({
+			invariant: 'admission-and-cleanup',
+			detail: `closed connection retained pendingPayloadBytes=${snap.pendingPayloadBytes}, holdingCount=${snap.holdingCount}`
+		});
+	}
+	// 5. Late callback never revives a closed queue or touches a replacement connection.
+	for (const [connId, closedSnap] of ctx.closedSentCounts) {
+		const nowSent = snap.sent.filter((s) => s.connectionId === connId).length;
+		if (nowSent > closedSnap) {
+			violations.push({ invariant: 'no-late-revival-or-cross-talk', detail: `closed connection ${connId} sent after close (${closedSnap} -> ${nowSent})` });
+		}
+		if (snap.lifecycles[connId] !== 'closed') {
+			violations.push({ invariant: 'no-late-revival-or-cross-talk', detail: `closed connection ${connId} revived to ${snap.lifecycles[connId]}` });
+		}
+	}
+	// 6. Every acquired payload reference released exactly once (never >1, and 0 live when closed/idle).
+	for (const ref of snap.payloadRefs) {
+		if (ref.releases > ref.acquires) {
+			violations.push({ invariant: 'payload-ref-once', detail: `payload ${ref.payloadId} double-released (${ref.releases} > ${ref.acquires})` });
+		}
+		if (snap.lifecycle === 'closed' && snap.holdingCount === 0 && ref.live) {
+			violations.push({ invariant: 'payload-ref-once', detail: `payload ${ref.payloadId} leaked after queue close` });
+		}
+	}
+	// 7. Deadlines have a defined boundary result at equality (`now === deadline`).
+	if (ctx.deadlineCheck !== null) {
+		if (ctx.deadlineCheck.kind === 'before' && snap.closeCode === DELIVERY_FAILED_CLOSE_CODE && snap.diagnostics.some((d) => d.reason === 'timeout' && d.connectionId === ctx.deadlineCheck.connectionId)) {
+			violations.push({ invariant: 'deadline-equality', detail: `timeout fired strictly before deadline (${ctx.deadlineCheck.nowMs} < ${ctx.deadlineCheck.deadline})` });
+		}
+		if (ctx.deadlineCheck.kind === 'at' && snap.lifecycles[ctx.deadlineCheck.connectionId] !== 'closed') {
+			violations.push({ invariant: 'deadline-equality', detail: `timeout failed to close at exact equality now === deadline (${ctx.deadlineCheck.deadline})` });
+		}
+	}
+	// 8. Control frames keep the current FIFO contract (never asked policy, never overtake held app frame).
+	if (ctx.controlPolicyCalls > 0) {
+		violations.push({ invariant: 'control-fifo', detail: `control frame invoked authorization policy ${ctx.controlPolicyCalls} time(s)` });
+	}
+	// 9. No double settlement (at most one refusal close / failure diagnostic per connection decision).
+	if (ctx.doubleSettlements > 0) {
+		violations.push({ invariant: 'no-double-settlement', detail: `observed ${ctx.doubleSettlements} duplicate settlement(s)` });
+	}
+	// 10. Diagnostics explain transitions without payloads or credentials.
+	for (const rawDiag of ctx.rawDiagnostics) {
+		const serialized = JSON.stringify(rawDiag);
+		if (serialized.includes(DELIVERY_SECRET_SENTINEL)) {
+			violations.push({ invariant: 'safe-diagnostics', detail: 'diagnostic leaked synthetic credential/payload sentinel' });
+		}
+		if (typeof rawDiag?.attributes?.reason !== 'string') {
+			violations.push({ invariant: 'safe-diagnostics', detail: 'diagnostic missing transition reason' });
+		}
+	}
+	return violations;
+}
+
+/**
+ * Default SUT driver that executes a portable trace action-by-action against
+ * the real `createDeliveryAuthorization` implementation under `createScheduler`
+ * and `setRuntimeEnv`.
+ *
+ * @param {{ maxPendingBytes: number, timeoutMs: number, closeOnOverflow: boolean, startEpoch: number }} cfg
+ * @param {ReturnType<typeof createScheduler>} scheduler
+ */
+function createRealDeliverySut(cfg, scheduler) {
+	const gate = createDeliveryAuthorization({
+		maxPendingBytes: cfg.maxPendingBytes,
+		closeOnOverflow: cfg.closeOnOverflow
+	});
+
+	/** @type {Map<string, any>} */
+	const sockets = new Map();
+	/** @type {Map<object, string>} */
+	const socketIds = new Map();
+	/** @type {Map<number, { resolve: (v: any) => void, reject: (e: any) => void, settled: boolean, connectionId: string, payloadId: string }>} */
+	const pendingResolvers = new Map();
+	/** @type {Map<string, { payloadId: string, acquires: number, releases: number, live: boolean }>} */
+	const payloadRefs = new Map();
+	/** @type {Array<{ connectionId: string, payloadId: string, frameClass: 'application' | 'control', at: number }>} */
+	const sent = [];
+	/** @type {Array<{ event: string, reason: string, closeCode: number | null, connectionId: string }>} */
+	const diagnostics = [];
+	/** @type {any[]} */
+	const rawDiagnostics = [];
+
+	const policy = {
+		revision: 1,
+		mode: 'allow-sync',
+		/** @type {string[]} */
+		deniedTopics: [],
+		/** @type {any} */
+		reentrantAction: null
+	};
+
+	let nextAuthId = 1;
+	let generation = 1;
+	let activeId = 'conn-1';
+	/** @type {string | null} */
+	let previousId = null;
+	let controlPolicyCalls = 0;
+	let doubleSettlements = 0;
+	let forbiddenSendAttempts = 0;
+
+	/** @type {WeakMap<object, { payloadId: string, frameClass: 'application' | 'control' }>} */
+	const binaryPayloadMeta = new WeakMap();
+
+	function registerPayloadMeta(conn, payload, meta) {
+		if (typeof payload === 'string') {
+			let list = conn.textPayloadMeta.get(payload);
+			if (!list) conn.textPayloadMeta.set(payload, list = []);
+			list.push(meta);
+		} else {
+			binaryPayloadMeta.set(payload, meta);
+		}
+	}
+
+	function consumePayloadMeta(conn, payload) {
+		if (typeof payload === 'string') {
+			const list = conn.textPayloadMeta.get(payload);
+			if (list && list.length > 0) return list.shift();
+			return { payloadId: 'unknown', frameClass: 'application' };
+		}
+		return binaryPayloadMeta.get(payload) ?? { payloadId: 'unknown', frameClass: 'application' };
+	}
+
+	function acquireRef(payloadId) {
+		const rec = payloadRefs.get(payloadId);
+		if (rec) { rec.acquires++; rec.live = true; }
+		else payloadRefs.set(payloadId, { payloadId, acquires: 1, releases: 0, live: true });
+	}
+
+	function releaseRef(payloadId) {
+		const rec = payloadRefs.get(payloadId);
+		if (!rec) { payloadRefs.set(payloadId, { payloadId, acquires: 0, releases: 1, live: false }); return; }
+		rec.releases++;
+		rec.live = false;
+	}
+
+	function releaseRemainingHeldFor(conn) {
+		for (const pid of conn.heldIds) releaseRef(pid);
+		conn.heldIds.length = 0;
+		conn.textPayloadMeta.clear();
+	}
+
+	function makeSocket(id) {
+		const conn = {
+			id,
+			closed: false,
+			closing: false,
+			closeCode: null,
+			endCalls: 0,
+			buffered: 0,
+			heldIds: [],
+			textPayloadMeta: new Map(),
+			ws: null
+		};
+		const ws = {
+			id,
+			send(payload) {
+				if (conn.closed) {
+					forbiddenSendAttempts++;
+					throw new Error('Invalid access of closed uWS.WebSocket');
+				}
+				const meta = consumePayloadMeta(conn, payload);
+				const heldIdx = conn.heldIds.indexOf(meta.payloadId);
+				if (heldIdx !== -1) {
+					conn.heldIds.splice(heldIdx, 1);
+					releaseRef(meta.payloadId);
+				}
+				sent.push({ connectionId: id, payloadId: meta.payloadId, frameClass: meta.frameClass, at: scheduler.now() });
+				return 1;
+			},
+			getBufferedAmount() {
+				if (conn.closed) throw new Error('Invalid access of closed uWS.WebSocket');
+				return conn.buffered;
+			},
+			getUserData() {
+				return { id, [WS_PLATFORM]: { requestId: id } };
+			},
+			end(code) {
+				conn.endCalls++;
+				if (conn.endCalls > 1) doubleSettlements++;
+				if (!conn.closed) {
+					conn.closed = true;
+					conn.closing = false;
+					conn.closeCode = code ?? 1000;
+					gate.closed(ws);
+					releaseRemainingHeldFor(conn);
+				}
+			},
+			close() {
+				if (!conn.closed) {
+					conn.closed = true;
+					conn.closing = false;
+					conn.closeCode = 1006;
+					gate.closed(ws);
+					releaseRemainingHeldFor(conn);
+				}
+			},
+			isSubscribed() { return true; }
+		};
+		conn.ws = ws;
+		sockets.set(id, conn);
+		socketIds.set(ws, id);
+		return conn;
+	}
+
+	let active = makeSocket(activeId);
+
+	const disposeSink = setOperationalEventSink((record) => {
+		rawDiagnostics.push(record);
+		if (record?.component !== 'runtime.delivery-authorization') return;
+		diagnostics.push({
+			event: record.event,
+			reason: record.attributes?.reason ?? 'unknown',
+			closeCode: record.attributes?.closeCode ?? null,
+			connectionId: record.attributes?.requestId ?? activeId
+		});
+	});
+
+	gate.configure((ws, delivery) => {
+		if (delivery && delivery.kind === undefined) controlPolicyCalls++;
+		const connId = socketIds.get(ws) ?? activeId;
+		const conn = sockets.get(connId);
+		const reentrant = policy.reentrantAction;
+		if (reentrant !== null) {
+			policy.reentrantAction = null;
+			if (reentrant.type === 'close' && reentrant.mode === 'direct') {
+				ws.end(reentrant.code ?? 4401, 'policy-close');
+			} else if (reentrant.type === 'close') {
+				gate.end(ws, reentrant.code ?? 4001, reentrant.reason ?? 'closing');
+				if (conn && !conn.closed) conn.closing = true;
+			} else if (reentrant.type === 'enqueue') {
+				const nestedFrame = materializeDeliveryPayload(reentrant, cfg.maxPendingBytes);
+				if (conn && !conn.closed) {
+					registerPayloadMeta(conn, nestedFrame.payload, { payloadId: nestedFrame.payloadId, frameClass: nestedFrame.frameClass });
+					const neededHeldWrites = nestedFrame.frameClass === 'control' ? 1 : 2;
+					let heldWrites = 0;
+					let isHeld = false;
+					const nestedReceipt = {
+						status: 2,
+						get held() { return isHeld; },
+						set held(v) {
+							isHeld = Boolean(v);
+							if (v === true) {
+								heldWrites++;
+								if (heldWrites === neededHeldWrites) {
+									acquireRef(nestedFrame.payloadId);
+									conn.heldIds.push(nestedFrame.payloadId);
+								}
+							}
+						},
+						onDrop() {}
+					};
+					if (nestedFrame.frameClass === 'control') {
+						gate.control(ws, nestedFrame.payload, false, nestedReceipt);
+					} else {
+						gate.send(ws, nestedFrame.payload, nestedFrame.binary, false, nestedFrame.topic, null, nestedReceipt);
+					}
+					gate.deferOperation(() => {
+						if (heldWrites < neededHeldWrites && !conn.closed && typeof nestedFrame.payload === 'string') {
+							const list = conn.textPayloadMeta.get(nestedFrame.payload);
+							if (list) {
+								const idx = list.findIndex((m) => m.payloadId === nestedFrame.payloadId);
+								if (idx !== -1) list.splice(idx, 1);
+							}
+						}
+					});
+				}
+			}
+		}
+		if (policy.deniedTopics.includes(delivery.topic)) return false;
+		if (policy.mode === 'allow-sync') return true;
+		if (policy.mode === 'deny-sync') return false;
+		if (policy.mode === 'throw-sync') throw new Error('policy-error');
+		if (policy.mode === 'invalid-sync') return /** @type {any} */ ('not-a-boolean');
+		const authId = nextAuthId++;
+		return new Promise((resolve, reject) => {
+			pendingResolvers.set(authId, {
+				resolve,
+				reject,
+				settled: false,
+				connectionId: connId,
+				payloadId: typeof delivery.data === 'string' ? delivery.data.split(':', 1)[0] : 'bin'
+			});
+		});
+	}, { maxPendingBytes: cfg.maxPendingBytes, timeoutMs: cfg.timeoutMs });
+
+	async function step(action) {
+		let outcome = {};
+		switch (action.type) {
+			case 'enqueue': {
+				const frame = materializeDeliveryPayload(action, cfg.maxPendingBytes);
+				const receipt = { held: false, status: 2 };
+				const wasClosed = active.closed;
+				if (!wasClosed) {
+					registerPayloadMeta(active, frame.payload, { payloadId: frame.payloadId, frameClass: frame.frameClass });
+				}
+				try {
+					let status;
+					if (frame.frameClass === 'control') {
+						status = gate.control(active.ws, frame.payload, false, receipt);
+						if (status === 0 && !active.closed) {
+							acquireRef(frame.payloadId);
+							active.heldIds.push(frame.payloadId);
+						} else if (status === 2 && typeof frame.payload === 'string') {
+							const list = active.textPayloadMeta.get(frame.payload);
+							if (list) list.pop();
+						}
+					} else {
+						const beforeAuth = nextAuthId;
+						status = gate.send(active.ws, frame.payload, frame.binary, false, frame.topic, null, receipt);
+						if (status === 0 && !active.closed && receipt.held) {
+							acquireRef(frame.payloadId);
+							active.heldIds.push(frame.payloadId);
+						} else if (status === 2 && typeof frame.payload === 'string') {
+							const list = active.textPayloadMeta.get(frame.payload);
+							if (list) list.pop();
+						}
+						if (nextAuthId > beforeAuth) outcome.authId = nextAuthId - 1;
+					}
+					outcome.status = status;
+				} catch {
+					outcome.status = 'closed-error';
+				}
+				await scheduler.drainMicrotasks();
+				break;
+			}
+			case 'policyChange': {
+				policy.revision++;
+				if (action.mode !== undefined) policy.mode = action.mode;
+				if (Array.isArray(action.deniedTopics)) policy.deniedTopics = [...action.deniedTopics];
+				if (action.reentrantAction !== undefined) policy.reentrantAction = action.reentrantAction;
+				outcome = { policyRevision: policy.revision };
+				break;
+			}
+			case 'transport': {
+				if (!active.closed) {
+					if (action.state === 'blocked') {
+						active.buffered = typeof action.bufferedBytes === 'number' && action.bufferedBytes > 0 ? action.bufferedBytes : 64;
+						outcome = { bufferedBytes: active.buffered, drained: true };
+					} else {
+						active.buffered = 0;
+						const drained = gate.drain(active.ws);
+						await scheduler.drainMicrotasks();
+						outcome = { bufferedBytes: 0, drained };
+					}
+				} else {
+					outcome = { bufferedBytes: 0, drained: false };
+				}
+				break;
+			}
+			case 'resolve': {
+				const targetAuthId = action.authId ?? [...pendingResolvers.entries()].find(([, v]) => v.connectionId === activeId && !v.settled)?.[0] ?? null;
+				const rec = targetAuthId !== null ? pendingResolvers.get(targetAuthId) : null;
+				if (!rec || rec.settled) {
+					outcome = { settled: false, ignored: true };
+					break;
+				}
+				rec.settled = true;
+				if (action.outcome === 'allow') rec.resolve(true);
+				else if (action.outcome === 'deny') rec.resolve(false);
+				else if (action.outcome === 'reject') rec.reject(new Error('async-policy-rejection'));
+				else rec.resolve('invalid-non-boolean');
+				await scheduler.drainMicrotasks();
+				outcome = { settled: true };
+				break;
+			}
+			case 'advance': {
+				const target = action.toDeadline === true
+					? (action._modelTargetNow ?? (scheduler.now() + (action.deltaMs ?? 1)))
+					: scheduler.now() + Math.max(0, Number(action.deltaMs) || 0);
+				await scheduler.advanceTo(target);
+				outcome = { nowMs: scheduler.now() };
+				break;
+			}
+			case 'close': {
+				const mode = action.mode ?? 'peer';
+				if (!active.closed) {
+					if (mode === 'graceful') {
+						if (gate.pendingBytes(active.ws) > 0 || gate.holding > 0) active.closing = true;
+						gate.end(active.ws, action.code ?? 4001, action.reason ?? 'closing');
+					} else if (mode === 'abrupt') {
+						active.ws.close();
+					} else {
+						active.ws.end(action.code ?? 1000, action.reason ?? 'peer-close');
+					}
+				}
+				await scheduler.drainMicrotasks();
+				outcome = { closed: active.closed };
+				break;
+			}
+			case 'replace': {
+				if (!active.closed) active.ws.end(1000, 'replaced');
+				previousId = activeId;
+				generation++;
+				activeId = action.connectionId ?? ('conn-' + generation);
+				active = makeSocket(activeId);
+				await scheduler.drainMicrotasks();
+				outcome = { connectionId: activeId };
+				break;
+			}
+			case 'lateDrain': {
+				const id = action.targetConnectionId ?? previousId ?? activeId;
+				const conn = sockets.get(id);
+				const drained = conn ? gate.drain(conn.ws) : false;
+				await scheduler.drainMicrotasks();
+				outcome = { drained };
+				break;
+			}
+			default:
+				throw new TypeError('Unknown delivery conformance action: ' + String(action.type));
+		}
+		return outcome;
+	}
+
+	function snapshot() {
+		const closeCodes = {};
+		const lifecycles = {};
+		for (const [id, c] of sockets) {
+			closeCodes[id] = c.closeCode;
+			lifecycles[id] = c.closed ? 'closed' : (c.closing ? 'closing' : 'open');
+		}
+		return {
+			nowMs: scheduler.now(),
+			activeConnectionId: activeId,
+			lifecycle: active.closed ? 'closed' : (active.closing ? 'closing' : 'open'),
+			closeCode: active.closeCode,
+			closeCodes,
+			lifecycles,
+			pendingPayloadBytes: gate.pendingBytes(active.ws),
+			holdingCount: gate.holding,
+			sent: sent.map((s) => ({ connectionId: s.connectionId, payloadId: s.payloadId, frameClass: s.frameClass })),
+			diagnostics: diagnostics.map((d) => ({ event: d.event, reason: d.reason, closeCode: d.closeCode, connectionId: d.connectionId })),
+			payloadRefs: [...payloadRefs.values()].map((r) => ({ ...r })),
+			forbiddenSendAttempts,
+			controlPolicyCalls,
+			doubleSettlements,
+			rawDiagnostics
+		};
+	}
+
+	function cleanup() {
+		gate.reset();
+		disposeSink();
+	}
+
+	return { step, snapshot, cleanup };
+}
+
+/**
+ * Execute one versioned delivery-authorization trace artifact against BOTH the
+ * independent bounded reference model and the real `createDeliveryAuthorization`
+ * implementation (or a custom follower `sutFactory`), verifying all 10
+ * invariants and model-vs-SUT equivalence at every step.
+ *
+ * @param {{
+ *   schemaVersion?: number,
+ *   id?: string,
+ *   seed?: string,
+ *   implementationRevision?: string,
+ *   config?: { maxPendingBytes?: number, timeoutMs?: number, closeOnOverflow?: boolean, startEpoch?: number },
+ *   actions: Array<Record<string, any>>,
+ *   expected?: { deliveredPayloadIds?: string[], lifecycle?: string, closeCode?: number | null, diagnosticReasons?: string[] }
+ * }} trace
+ * @param {{ sutFactory?: (cfg: any, scheduler: any) => any }} [opts]
+ */
+export async function runDeliveryConformanceTrace(trace, opts = {}) {
+	const cfg = {
+		maxPendingBytes: trace?.config?.maxPendingBytes ?? 512,
+		timeoutMs: trace?.config?.timeoutMs ?? 50,
+		closeOnOverflow: trace?.config?.closeOnOverflow === true,
+		startEpoch: trace?.config?.startEpoch ?? FIXED_EPOCH
+	};
+	const seed = trace?.seed ?? DEFAULT_SEED;
+	const rng = createSeededRng(seed);
+	const scheduler = createScheduler({ startEpoch: cfg.startEpoch });
+
+	setRuntimeEnv(scheduler.buildEnv(rng), { force: true });
+	const model = createDeliveryQueueModel(cfg);
+	const sut = typeof opts.sutFactory === 'function'
+		? opts.sutFactory(cfg, scheduler)
+		: createRealDeliverySut(cfg, scheduler);
+
+	const tracker = {
+		connections: new Map([['conn-1', { enqueuedFifo: [] }]]),
+		refusedEntries: new Set(),
+		closedSentCounts: new Map(),
+		deadlineCheck: null,
+		controlPolicyCalls: 0,
+		doubleSettlements: 0,
+		rawDiagnostics: []
+	};
+
+	/** @type {any} */
+	let firstMismatch = null;
+	let stepsExecuted = 0;
+
+	try {
+		const actions = Array.isArray(trace?.actions) ? trace.actions : [];
+		for (let i = 0; i < actions.length; i++) {
+			const rawAction = actions[i];
+			const beforeModel = model.snapshot();
+
+			// Record pre-step deadline boundary expectation when advancing time.
+			tracker.deadlineCheck = null;
+			if (rawAction.type === 'advance' && beforeModel.pendingAuth !== null) {
+				const deadline = beforeModel.pendingAuth.deadline;
+				const targetNow = rawAction.toDeadline === true
+					? Math.max(beforeModel.nowMs, deadline)
+					: beforeModel.nowMs + Math.max(0, Number(rawAction.deltaMs) || 0);
+				if (targetNow < deadline) {
+					tracker.deadlineCheck = { kind: 'before', nowMs: targetNow, deadline, connectionId: beforeModel.pendingAuth.targetConnectionId };
+				} else if (targetNow === deadline) {
+					tracker.deadlineCheck = { kind: 'at', nowMs: targetNow, deadline, connectionId: beforeModel.pendingAuth.targetConnectionId };
+				}
+			}
+
+			const mOut = model.step(rawAction);
+			const afterModel = model.snapshot();
+			const sutAction = rawAction.type === 'advance' && rawAction.toDeadline === true
+				? { ...rawAction, _modelTargetNow: afterModel.nowMs }
+				: rawAction;
+			const sOut = await sut.step(sutAction);
+			const afterSut = sut.snapshot();
+			stepsExecuted++;
+
+			// Track FIFO enqueue order (including reentrant enqueues), exact refused payloads, and closed sent counts for invariant checks.
+			if (!tracker.connections.has(afterModel.activeConnectionId)) {
+				tracker.connections.set(afterModel.activeConnectionId, { enqueuedFifo: [] });
+			}
+			for (const enq of mOut.enqueuedEntries ?? []) {
+				let connTrack = tracker.connections.get(enq.connectionId);
+				if (!connTrack) {
+					connTrack = { enqueuedFifo: [] };
+					tracker.connections.set(enq.connectionId, connTrack);
+				}
+				if (!connTrack.enqueuedFifo.includes(enq.payloadId)) {
+					connTrack.enqueuedFifo.push(enq.payloadId);
+				}
+			}
+			for (const refused of mOut.refusedEntries ?? []) {
+				tracker.refusedEntries.add(`${refused.connectionId}\0${refused.payloadId}`);
+			}
+
+			tracker.controlPolicyCalls = afterSut.controlPolicyCalls ?? 0;
+			tracker.doubleSettlements = afterSut.doubleSettlements ?? 0;
+			tracker.rawDiagnostics = afterSut.rawDiagnostics ?? [];
+
+			const modelViolations = checkDeliveryInvariants(afterModel, {
+				...tracker,
+				controlPolicyCalls: 0,
+				doubleSettlements: 0,
+				rawDiagnostics: []
+			});
+			const sutViolations = checkDeliveryInvariants(afterSut, tracker);
+
+			// Update closed sent counts AFTER checking the step so subsequent steps catch post-close sends.
+			for (const [cid, lc] of Object.entries(afterModel.lifecycles)) {
+				if (lc === 'closed' && !tracker.closedSentCounts.has(cid)) {
+					tracker.closedSentCounts.set(cid, afterModel.sent.filter((s) => s.connectionId === cid).length);
+				}
+			}
+
+			if (modelViolations.length > 0 && firstMismatch === null) {
+				firstMismatch = {
+					stepIndex: i,
+					action: rawAction,
+					kind: 'model-invariant',
+					invariant: modelViolations[0].invariant,
+					detail: modelViolations[0].detail,
+					modelState: afterModel,
+					sutState: afterSut
+				};
+				break;
+			}
+			if (sutViolations.length > 0 && firstMismatch === null) {
+				firstMismatch = {
+					stepIndex: i,
+					action: rawAction,
+					kind: 'sut-invariant',
+					invariant: sutViolations[0].invariant,
+					detail: sutViolations[0].detail,
+					modelState: afterModel,
+					sutState: afterSut
+				};
+				break;
+			}
+
+			// Differential model vs SUT state equivalence check.
+			const diffFields = [
+				['activeConnectionId', afterModel.activeConnectionId, afterSut.activeConnectionId],
+				['lifecycle', afterModel.lifecycle, afterSut.lifecycle],
+				['closeCodes', afterModel.closeCodes, afterSut.closeCodes],
+				['pendingPayloadBytes', afterModel.pendingPayloadBytes, afterSut.pendingPayloadBytes],
+				['holdingCount', afterModel.holdingCount, afterSut.holdingCount],
+				['sent', afterModel.sent, afterSut.sent],
+				['diagnostics', afterModel.diagnostics, afterSut.diagnostics]
+			];
+			if (rawAction.type === 'enqueue') {
+				diffFields.push(['enqueueStatus', mOut.status, sOut.status]);
+			}
+			if (rawAction.type === 'lateDrain') {
+				diffFields.push(['lateDrainResult', mOut.drained, sOut.drained]);
+			}
+			for (const [field, mVal, sVal] of diffFields) {
+				if (JSON.stringify(mVal) !== JSON.stringify(sVal)) {
+					firstMismatch = {
+						stepIndex: i,
+						action: rawAction,
+						kind: 'state-divergence',
+						field,
+						detail: `${field} diverged: model=${JSON.stringify(mVal)} sut=${JSON.stringify(sVal)}`,
+						modelValue: mVal,
+						sutValue: sVal
+					};
+					break;
+				}
+			}
+			if (firstMismatch !== null) break;
+		}
+
+		const finalModel = model.snapshot();
+		const finalSut = sut.snapshot();
+
+		// Optional expected-constraint check declared in the trace artifact.
+		if (firstMismatch === null && trace?.expected) {
+			const exp = trace.expected;
+			const deliveredIds = finalSut.sent.map((s) => s.payloadId);
+			if (Array.isArray(exp.deliveredPayloadIds) && JSON.stringify(deliveredIds) !== JSON.stringify(exp.deliveredPayloadIds)) {
+				firstMismatch = {
+					stepIndex: stepsExecuted,
+					action: null,
+					kind: 'expected-constraint',
+					field: 'deliveredPayloadIds',
+					detail: `expected deliveredPayloadIds=${JSON.stringify(exp.deliveredPayloadIds)}, got ${JSON.stringify(deliveredIds)}`
+				};
+			} else if (exp.lifecycle !== undefined && finalSut.lifecycle !== exp.lifecycle) {
+				firstMismatch = {
+					stepIndex: stepsExecuted,
+					action: null,
+					kind: 'expected-constraint',
+					field: 'lifecycle',
+					detail: `expected lifecycle=${exp.lifecycle}, got ${finalSut.lifecycle}`
+				};
+			} else if (exp.closeCode !== undefined && finalSut.closeCode !== exp.closeCode) {
+				firstMismatch = {
+					stepIndex: stepsExecuted,
+					action: null,
+					kind: 'expected-constraint',
+					field: 'closeCode',
+					detail: `expected closeCode=${exp.closeCode}, got ${finalSut.closeCode}`
+				};
+			} else if (Array.isArray(exp.diagnosticReasons)) {
+				const actualReasons = finalSut.diagnostics.map((d) => d.reason);
+				if (JSON.stringify(actualReasons) !== JSON.stringify(exp.diagnosticReasons)) {
+					firstMismatch = {
+						stepIndex: stepsExecuted,
+						action: null,
+						kind: 'expected-constraint',
+						field: 'diagnosticReasons',
+						detail: `expected diagnosticReasons=${JSON.stringify(exp.diagnosticReasons)}, got ${JSON.stringify(actualReasons)}`
+					};
+				}
+			}
+		}
+
+		return {
+			schemaVersion: DELIVERY_CONFORMANCE_SCHEMA_VERSION,
+			id: trace?.id ?? seed,
+			seed,
+			implementationRevision: trace?.implementationRevision ?? DELIVERY_DEFAULT_REVISION,
+			ok: firstMismatch === null,
+			stepsExecuted,
+			firstMismatch,
+			finalModel,
+			finalSut
+		};
+	} finally {
+		sut.cleanup();
+		resetRuntimeEnv();
+	}
+}
+
+/**
+ * Generate one bounded deterministic action history for the recipient delivery
+ * queue conformance explorer using `createSeededRng`.
+ *
+ * @param {string} seed
+ * @param {{ maxSteps?: number, maxPendingBytesChoices?: number[], timeoutMsChoices?: number[] }} [bounds]
+ */
+function generateDeliveryHistory(seed, bounds = {}) {
+	const rng = createSeededRng(seed);
+	const maxSteps = bounds.maxSteps ?? 18;
+	const byteChoices = bounds.maxPendingBytesChoices ?? [224, 384, 512];
+	const timeoutChoices = bounds.timeoutMsChoices ?? [10, 25, 50];
+	const maxPendingBytes = byteChoices[rng.int(byteChoices.length)];
+	const timeoutMs = timeoutChoices[rng.int(timeoutChoices.length)];
+	const closeOnOverflow = rng.float() < 0.25;
+	const steps = 6 + rng.int(Math.max(1, maxSteps - 5));
+
+	const actions = [];
+	const policyModes = ['allow-sync', 'async', 'deny-sync', 'throw-sync', 'invalid-sync'];
+	const sizeClasses = ['zero', 'normal', 'limit-adjacent'];
+	const resolveOutcomes = ['allow', 'allow', 'deny', 'reject', 'invalid'];
+
+	// Start with a valid initial policy mode (mostly async or allow-sync to build rich queues).
+	actions.push({ type: 'policyChange', mode: rng.float() < 0.7 ? 'async' : 'allow-sync', deniedTopics: [] });
+
+	let seq = 1;
+	let knownAuthIds = [];
+	let connGen = 1;
+
+	// Track lightweight generation hints so we exercise deadlines, late callbacks, and replacement.
+	const probe = createDeliveryQueueModel({ maxPendingBytes, timeoutMs, closeOnOverflow });
+	probe.step(actions[0]);
+
+	for (let i = 1; i < steps; i++) {
+		const snap = probe.snapshot();
+		const r = rng.float();
+		let action;
+
+		if (snap.lifecycle === 'closed') {
+			if (r < 0.35 && knownAuthIds.length > 0) {
+				action = {
+					type: 'resolve',
+					authId: knownAuthIds[rng.int(knownAuthIds.length)],
+					outcome: resolveOutcomes[rng.int(resolveOutcomes.length)]
+				};
+			} else if (r < 0.55) {
+				action = { type: 'lateDrain' };
+			} else if (r < 0.85) {
+				connGen++;
+				action = { type: 'replace', connectionId: 'conn-' + connGen };
+			} else {
+				action = { type: 'enqueue', frameClass: 'application', payloadId: 'p-' + (seq++), sizeClass: 'normal', topic: 'room' };
+			}
+		} else if (snap.pendingAuth !== null && r < 0.35) {
+			if (rng.float() < 0.45) {
+				// Half the time advance to exact deadline equality (`now === deadline`), else deadline - 1.
+				if (rng.float() < 0.6) {
+					action = { type: 'advance', toDeadline: true };
+				} else {
+					const rem = Math.max(0, snap.pendingAuth.deadline - snap.nowMs - 1);
+					action = { type: 'advance', deltaMs: rem };
+				}
+			} else {
+				action = {
+					type: 'resolve',
+					authId: snap.pendingAuth.authId,
+					outcome: resolveOutcomes[rng.int(resolveOutcomes.length)]
+				};
+			}
+		} else if (r < 0.58) {
+			const isControl = rng.float() < 0.25;
+			const binary = !isControl && rng.float() < 0.25;
+			const malformed = !isControl && !binary && rng.float() < 0.08;
+			const sizeClass = sizeClasses[rng.int(sizeClasses.length)];
+			action = {
+				type: 'enqueue',
+				frameClass: isControl ? 'control' : 'application',
+				payloadId: (isControl ? 'ctrl-' : 'p-') + (seq++),
+				binary,
+				sizeClass,
+				topic: rng.float() < 0.8 ? 'room' : 'restricted',
+				malformed
+			};
+		} else if (r < 0.72) {
+			if (snap.transport.state === 'ready') {
+				action = { type: 'transport', state: 'blocked', bufferedBytes: 1 + rng.int(maxPendingBytes) };
+			} else {
+				action = { type: 'transport', state: 'ready' };
+			}
+		} else if (r < 0.84) {
+			const mode = policyModes[rng.int(policyModes.length)];
+			let reentrantAction = null;
+			if (rng.float() < 0.2) {
+				const reKind = rng.float();
+				if (reKind < 0.5) {
+					reentrantAction = { type: 'enqueue', frameClass: rng.float() < 0.5 ? 'application' : 'control', payloadId: 're-' + (seq++) };
+				} else {
+					reentrantAction = { type: 'close', mode: rng.float() < 0.5 ? 'direct' : 'graceful' };
+				}
+			}
+			action = {
+				type: 'policyChange',
+				mode,
+				deniedTopics: rng.float() < 0.25 ? ['restricted'] : [],
+				reentrantAction
+			};
+		} else if (r < 0.92) {
+			const closeModes = ['peer', 'graceful', 'abrupt'];
+			action = { type: 'close', mode: closeModes[rng.int(closeModes.length)] };
+		} else if (r < 0.96) {
+			action = { type: 'advance', deltaMs: 1 + rng.int(timeoutMs) };
+		} else {
+			action = { type: 'lateDrain' };
+		}
+
+		actions.push(action);
+		const out = probe.step(action);
+		if (typeof out.authId === 'number') knownAuthIds.push(out.authId);
+	}
+
+	return {
+		schemaVersion: DELIVERY_CONFORMANCE_SCHEMA_VERSION,
+		id: 'generated-' + seed,
+		seed,
+		implementationRevision: DELIVERY_DEFAULT_REVISION,
+		config: { maxPendingBytes, timeoutMs, closeOnOverflow, startEpoch: FIXED_EPOCH },
+		actions
+	};
+}
+
+/**
+ * Delta-minimize a failing delivery conformance trace using deterministic
+ * chunk removal followed by 1-minimal single-action pruning, while keeping the
+ * original failing history intact alongside the minimized reproducer.
+ *
+ * @param {any} originalTrace
+ * @param {{ sutFactory?: (cfg: any, scheduler: any) => any }} [opts]
+ */
+async function minimizeDeliveryTrace(originalTrace, opts) {
+	let best = { ...originalTrace, actions: [...originalTrace.actions] };
+	const fails = async (candidateActions) => {
+		if (candidateActions.length === 0) return false;
+		const res = await runDeliveryConformanceTrace({ ...originalTrace, actions: candidateActions }, opts);
+		return !res.ok;
+	};
+
+	// Phase 1: ddmin chunk removal.
+	let n = 2;
+	while (best.actions.length >= 2 && n <= best.actions.length) {
+		const chunkSize = Math.ceil(best.actions.length / n);
+		let reduced = false;
+		for (let i = 0; i < best.actions.length; i += chunkSize) {
+			const candidate = best.actions.slice(0, i).concat(best.actions.slice(i + chunkSize));
+			if (await fails(candidate)) {
+				best = { ...best, actions: candidate };
+				n = Math.max(2, n - 1);
+				reduced = true;
+				break;
+			}
+		}
+		if (!reduced) {
+			if (n >= best.actions.length) break;
+			n = Math.min(best.actions.length, n * 2);
+		}
+	}
+
+	// Phase 2: 1-minimal backward single-action pass.
+	let changed = true;
+	while (changed && best.actions.length > 1) {
+		changed = false;
+		for (let i = best.actions.length - 1; i >= 0; i--) {
+			const candidate = best.actions.slice(0, i).concat(best.actions.slice(i + 1));
+			if (await fails(candidate)) {
+				best = { ...best, actions: candidate };
+				changed = true;
+			}
+		}
+	}
+
+	const finalRun = await runDeliveryConformanceTrace(best, opts);
+	return { minimized: best, result: finalRun };
+}
+
+/**
+ * Explore bounded deterministic seeded histories for one recipient delivery
+ * queue against the independent reference model and the real (or custom) SUT.
+ * Stops at the first discrepancy, runs delta-minimization while retaining the
+ * original failing history alongside the minimized one, or reports
+ * `'no discrepancy within the declared scope'`.
+ *
+ * @param {{
+ *   seeds?: string[],
+ *   count?: number,
+ *   startSeed?: number,
+ *   maxSteps?: number,
+ *   implementationRevision?: string,
+ *   sutFactory?: (cfg: any, scheduler: any) => any
+ * }} [opts]
+ */
+export async function exploreDeliveryConformance(opts = {}) {
+	const count = opts.count ?? 64;
+	const startSeed = opts.startSeed ?? 1;
+	const maxSteps = opts.maxSteps ?? 18;
+	const seeds = Array.isArray(opts.seeds)
+		? opts.seeds.map(String)
+		: Array.from({ length: count }, (_, i) => `dq-${startSeed + i}`);
+	const scope = {
+		schemaVersion: DELIVERY_CONFORMANCE_SCHEMA_VERSION,
+		seedsCount: seeds.length,
+		maxSteps,
+		maxPendingBytesChoices: [224, 384, 512],
+		timeoutMsChoices: [10, 25, 50],
+		implementationRevision: opts.implementationRevision ?? DELIVERY_DEFAULT_REVISION
+	};
+
+	let historiesChecked = 0;
+	let totalStepsChecked = 0;
+
+	for (const seed of seeds) {
+		const trace = generateDeliveryHistory(seed, { maxSteps });
+		const res = await runDeliveryConformanceTrace(trace, { sutFactory: opts.sutFactory });
+		historiesChecked++;
+		totalStepsChecked += res.stepsExecuted;
+		if (!res.ok) {
+			const { minimized, result: minResult } = await minimizeDeliveryTrace(trace, { sutFactory: opts.sutFactory });
+			return {
+				ok: false,
+				status: 'discrepancy',
+				scope,
+				historiesChecked,
+				totalStepsChecked,
+				firstMismatch: {
+					seed,
+					originalSteps: trace.actions.length,
+					minimizedSteps: minimized.actions.length,
+					mismatch: minResult.firstMismatch ?? res.firstMismatch,
+					original: trace,
+					minimized
+				}
+			};
+		}
+	}
+
+	return {
+		ok: true,
+		status: 'no discrepancy within the declared scope',
+		scope,
+		historiesChecked,
+		totalStepsChecked,
+		firstMismatch: null
+	};
 }

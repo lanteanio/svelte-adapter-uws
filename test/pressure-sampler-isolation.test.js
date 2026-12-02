@@ -435,7 +435,40 @@ describe('no produced signal gains a second threshold consumer silently', () => 
 			'the wrapper mentions live state without a member - an alias or destructuring this scan cannot follow')
 			.toEqual([]);
 		expect([...stateReads].sort(), 'the grant path reads live state no calibration case covers')
-			.toEqual(['counters.lastHeapUsedRatio', 'counters.totalSubscriptions', 'wsConnections.size']);
+			.toEqual(['counters.excessSubscriptions', 'counters.lastHeapUsedRatio', 'counters.totalSubscriptions', 'wsConnections.size']);
+	});
+
+	it('caps per-connection subscription excess in grantSizeFor while narrowing the heavy connection itself', async () => {
+		const { state, metrics } = await builtModules();
+		const { WS_SUBSCRIPTIONS } = await import(pathToFileURL(path.join(builtDir, '..', 'utils.js')).href);
+		const prevSubs = state.counters.totalSubscriptions;
+		const prevExcess = state.counters.excessSubscriptions;
+		const prevHeap = state.counters.lastHeapUsedRatio;
+		const added = [];
+		try {
+			state.counters.lastHeapUsedRatio = 0;
+			// 100 live connections: 99 healthy with 5 subscriptions each, 1 heavy outlier at 65,536.
+			for (let i = 0; i < 100; i++) {
+				const fake = { id: i };
+				state.wsConnections.add(fake);
+				added.push(fake);
+			}
+			state.counters.totalSubscriptions = 99 * 5 + 65536;
+			state.counters.excessSubscriptions = 65536 - 100;
+			const healthyWs = { getUserData: () => ({ [WS_SUBSCRIPTIONS]: new Set(['a', 'b', 'c', 'd', 'e']) }) };
+			const heavySet = new Set();
+			for (let i = 0; i < 500; i++) heavySet.add('t-' + i);
+			const heavyWs = { getUserData: () => ({ [WS_SUBSCRIPTIONS]: heavySet }) };
+			// Healthy peer keeps the full 256-permit window instead of collapsing to 13.
+			expect(metrics.grantSizeFor(healthyWs).count).toBe(256);
+			// The heavy subscriber itself is still narrowed against its own subscription count.
+			expect(metrics.grantSizeFor(heavyWs).count).toBeLessThan(256);
+		} finally {
+			for (const fake of added) state.wsConnections.delete(fake);
+			state.counters.totalSubscriptions = prevSubs;
+			state.counters.excessSubscriptions = prevExcess;
+			state.counters.lastHeapUsedRatio = prevHeap;
+		}
 	});
 
 	it('the sampler thresholds gate exactly the known signals', async () => {

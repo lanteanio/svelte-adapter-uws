@@ -444,9 +444,19 @@ sends are waiting because the current window is spent or expired. It is an
 optional additive field (section 10): a client with no backlog SHOULD omit it,
 an absent or zero field claims no backlog, and a peer that predates the field
 ignores it. It is advisory and untrusted - a server MAY fold it into its own
-pressure accounting but MUST clamp any use of the value to its own bounds, and
-MUST NOT require the field for any grant decision, so a client that never
-sends it remains fully flow-controlled.
+pressure accounting but MUST clamp any use of the value to its own bounds, MUST
+ignore `queued` on a connection with no granted window, MUST deduplicate and
+weight each connection's contribution by live connection count (so one peer on
+an N-connection worker contributes at most `1 / N` to worker-wide saturation
+and cannot unilaterally pin `platform.pressure.value` to `1.0`), and MUST NOT
+require the field for any grant decision, so a client that never sends it
+remains fully flow-controlled.
+
+When sizing a grant window from subscriber density, a server SHOULD cap each
+connection's contribution to the worker-wide subscription average (the reference
+server caps each connection at 100 subscriptions in the worker mean while still
+narrowing an individual heavy connection against its own subscription count), so
+one subscriber-heavy peer cannot collapse healthy peers' lease windows.
 
 ### 3.7 Errors
 

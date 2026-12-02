@@ -2758,26 +2758,33 @@ export interface PressureSnapshot {
 	 * the snapshot and never sample.
 	 */
 	readonly sampledAt: number | null;
+	/**
+	 * `true` when at least one kernel (`psi`, `cpuThrottle`, cgroup memory wall)
+	 * or process-memory (`memoryMB` / RSS) source encountered a transient read
+	 * failure on the latest sample (for example `EMFILE` under fd exhaustion)
+	 * and retained its last known valid reading instead of collapsing to `null`
+	 * or `0`. `false` when all active sources read cleanly or before sampling.
+	 */
+	readonly stale: boolean;
 	/** `true` when `reason !== 'NONE'`. Convenience flag for boolean checks. */
 	readonly active: boolean;
 	/**
 	 * Worker-global saturation in `0..1`. `0` is idle, `1` is saturated;
 	 * higher always means more pressure. It is the worst-of the active
 	 * threshold signals' distance toward their thresholds, folded with the
-	 * worst per-connection internal flow-control reading. Use it for a coarse
-	 * "how loaded is this worker" gauge (e.g. `value > 0.8` for a high-load
-	 * guard); `reason` still names the most urgent specific signal.
+	 * connection-weighted per-connection internal flow-control reading. Use it
+	 * for a coarse "how loaded is this worker" gauge (e.g. `value > 0.8` for a
+	 * high-load guard); `reason` still names the most urgent specific signal.
 	 *
 	 * The per-connection component is a client-asserted report: a
 	 * flow-controlled client states its own starved-send backlog when it asks
 	 * for a fresh window, because the server deliberately never mirrors the
-	 * client's permit consumption. The report is clamped to at most `1` and
-	 * halved every sample, so the worst a hostile or broken client can do is
-	 * hold `value` high while it keeps re-asserting - it can never touch
-	 * `reason`, `active`, or any admission posture, which derive only from
-	 * server-side counters. Automation that must resist a lying client should
-	 * gate on `reason` (or the specific snapshot fields) rather than on
-	 * `value` alone.
+	 * client's permit consumption. Each connection's report is clamped to at
+	 * most `1` (requiring an active granted window), deduplicated per sample
+	 * window, deducted on socket close, and averaged over live connections so
+	 * one lying client on an N-connection worker contributes at most `1 / N`
+	 * and cannot unilaterally pin `value` to `1.0`. `reason`, `active`, and
+	 * every admission posture still derive from server-side counters alone.
 	 */
 	readonly value: number;
 	/**
@@ -3889,6 +3896,8 @@ export interface Platform {
 		pressure: {
 			/** `null` until the first sample; see `PressureSnapshot.sampledAt`. */
 			sampledAt: number | null;
+			/** `true` when any kernel or RSS sample retained its last valid reading across a transient read error. */
+			stale: boolean;
 			active: boolean;
 			reason: 'NONE' | 'PUBLISH_RATE' | 'SUBSCRIBERS' | 'MEMORY' | 'CPU_QUOTA' | 'PSI' | 'CAPACITY';
 			value: number;

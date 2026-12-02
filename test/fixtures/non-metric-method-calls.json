@@ -5,7 +5,7 @@
 	"src/client.js": ["output.set","timestamps.set","wireCodecs.set"],
 	"src/dev-dashboard.js": ["registry.set"],
 	"src/runtime/handler/game-ingress.js": ["entries.set"],
-	"src/sim.js": ["actual.set","byWorker.set","minted.set","originators.set","workers.set"],
+	"src/sim.js": ["actual.set","authRegistry.set","binaryPayloadMeta.set","byWorker.set","conn.textPayloadMeta.set","connections.set","minted.set","originators.set","payloadRefs.set","pendingResolvers.set","socketIds.set","sockets.set","tracker.closedSentCounts.set","tracker.connections.set","workers.set"],
 	"src/trace-context.js": ["carrier.set"],
 	"src/vite-handler-watch.js": ["native.set","parents.set","records.set","revisions.set"],
 	"src/vite.js": ["coalescedV.set","connectionClosers.set","counts.set","devSnapshots.set","egressEvictWarnAtV.set","egressWarnAtV.set","environmentStates.set","invalidatedMidEvaluation.set","loadTimeExports.set","observations.set","originals.set","pending.set","pendingUpgradeHeaders.set","perTenant.set","perTopic.set","platformOwners.set","resumeBuffersV.set","selected.set","subscriptionOwners.set","subscriptions.set","wsWrappers.set"],

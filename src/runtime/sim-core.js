@@ -308,10 +308,33 @@ export function createScheduler(opts = {}) {
 		return step;
 	}
 
+	/**
+	 * Advance the virtual clock monotonically to `targetMs`, firing every timer
+	 * due at or before `targetMs` in `(due, seq)` order (with exact equality
+	 * `due === targetMs` firing) and draining microtasks after each callback.
+	 *
+	 * @param {number} targetMs
+	 */
+	async function advanceTo(targetMs) {
+		const goal = Number(targetMs);
+		if (!Number.isFinite(goal) || goal < vnow) return;
+		await drainMicrotasks();
+		for (;;) {
+			while (heap.length > 0 && heap[0].cleared) heapPop();
+			if (heap.length === 0 || heap[0].due > goal) break;
+			if (heap[0].due > vnow) vnow = heap[0].due;
+			await fireDueTimers();
+			await drainMicrotasks();
+		}
+		if (goal > vnow) vnow = goal;
+		await drainMicrotasks();
+	}
+
 	return {
 		buildEnv,
 		drainMicrotasks,
 		run,
+		advanceTo,
 		now: () => vnow,
 		/** Pending refed callback count - drives loop termination. */
 		pending: () => refed,

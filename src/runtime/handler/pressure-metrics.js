@@ -1,9 +1,9 @@
 import v8 from 'node:v8';
-import { computePressureReason, computeTopPublishers, buildPublishRateTable, applyCapacityReason, WS_STATS, TOPIC_SEQS_WARN_THRESHOLD, PUBLISH_WARN_DEDUP_MAX } from '../utils.js';
+import { computePressureReason, computeTopPublishers, buildPublishRateTable, applyCapacityReason, WS_STATS, WS_SUBSCRIPTIONS, TOPIC_SEQS_WARN_THRESHOLD, PUBLISH_WARN_DEDUP_MAX } from '../utils.js';
 import { foldConnectionBackpressure, takeBackpressureDropWindow, BACKPRESSURE_SAMPLE_CAP, BACKPRESSURE_SAMPLE_THRESHOLD_BYTES } from '../utils/backpressure.js';
-import { DEFAULT_GRANT, leaseGrantSize, samplePressureValue } from '../wire.js';
+import { DEFAULT_GRANT, leaseGrantSize, leaseWorkerSaturation, samplePressureValue } from '../wire.js';
 import { now, monotonicNow, setIntervalTimer, clearIntervalTimer } from '../runtime.js';
-import { createOsPressureSampler } from '../utils/os-pressure.js';
+import { createOsPressureSampler, retainOnTransientFailure } from '../utils/os-pressure.js';
 import { createMemoryWallReader } from '../utils/memory-wall.js';
 import { counters, wsConnections, topicSeqs, topicPublishStats, pressureSnapshot, publishRateWindow, pressureListeners, publishRateListeners, lastPublishWarnAt } from './state.js';
 import { closeHookRegistered } from './config.js';
@@ -155,17 +155,26 @@ let pressureTimer = null;
 // zero during descriptor exhaustion and falsely relax memory pressure.
 /** @type {{ rss: number, heapUsed: number } | null} */
 let lastGoodMemory = null;
-/** @type {{ memory: number | null, tick: number | null }} */
-const lastSampleErrorWarnAt = { memory: null, tick: null };
+// Last valid kernel pressure readings retained across transient read failures
+// (notably EMFILE under fd exhaustion) so failed kernel reads never collapse to
+// "no pressure" and silently relax an elevated posture. Cleared on confirmed
+// absence (ENOENT / unlimited quota / disabled source) or sampler reset.
+/** @type {{ cpuSome10: number, memoryFull10: number, ioFull10: number } | null} */
+let lastGoodPsi = null;
+/** @type {{ throttledRatio: number, nrThrottledDelta: number } | null} */
+let lastGoodCpuThrottle = null;
+/** @type {{ memory: number | null, os: number | null, tick: number | null }} */
+const lastSampleErrorWarnAt = { memory: null, os: null, tick: null };
 const SAMPLE_ERROR_WARN_INTERVAL_MS = 60_000;
 
 /**
  * Emit a per-phase rate-limited diagnostic when a 1 Hz pressure sample fails
- * (for example, EMFILE from process.memoryUsage() on Linux). Uses monotonic
- * time so backward wall-clock steps cannot silence diagnostics, and contains
- * any clock or diagnostic failure so nothing escapes the 1 Hz timer.
+ * (for example, EMFILE from process.memoryUsage() or kernel cgroup reads on
+ * Linux). Uses monotonic time so backward wall-clock steps cannot silence
+ * diagnostics, and contains any clock or diagnostic failure so nothing escapes
+ * the 1 Hz timer.
  *
- * @param {'memory' | 'tick'} phase
+ * @param {'memory' | 'os' | 'tick'} phase
  * @param {unknown} err
  */
 function reportPressureSampleFailure(phase, err) {
@@ -224,9 +233,10 @@ function fallbackProcessMemory() {
  *
  * When process.memoryUsage() throws, process.memoryUsage.rss() is not called
  * because it opens the same proc file. Non-finite or non-positive rss readings
- * also fall back rather than overwriting lastGoodMemory with zero.
+ * also fall back rather than overwriting lastGoodMemory with zero, and mark the
+ * reading stale so consumers never treat a failed RSS read as 0 bytes.
  *
- * @returns {{ rss: number, heapUsed: number }}
+ * @returns {{ rss: number, heapUsed: number, stale: boolean }}
  */
 function readProcessMemory() {
 	try {
@@ -236,12 +246,14 @@ function readProcessMemory() {
 				? mem.heapUsed
 				: (lastGoodMemory ? lastGoodMemory.heapUsed : 0);
 			lastGoodMemory = { rss: mem.rss, heapUsed };
-			return lastGoodMemory;
+			return { rss: lastGoodMemory.rss, heapUsed: lastGoodMemory.heapUsed, stale: false };
 		}
-		return fallbackProcessMemory();
+		const fallback = fallbackProcessMemory();
+		return { rss: fallback.rss, heapUsed: fallback.heapUsed, stale: true };
 	} catch (err) {
 		reportPressureSampleFailure('memory', err);
-		return fallbackProcessMemory();
+		const fallback = fallbackProcessMemory();
+		return { rss: fallback.rss, heapUsed: fallback.heapUsed, stale: true };
 	}
 }
 
@@ -339,19 +351,31 @@ function samplePressure(thresholds) {
 	counters.memoryWallPermanent = memoryWall.hasEngineLimit();
 	counters.lastResidentBytes = mem.rss;
 
-	// Kernel signals for this window. Null per source when unavailable; the
-	// sample fields stay absent then, so every downstream comparison and the
-	// saturation fold skip them without a branch of their own.
+	// Kernel signals for this window. Raw `os` keeps `null` on transient read
+	// failure so optional Prometheus gauges still emit NaN rather than presenting
+	// a stale gauge as fresh; for pressure decisions and the snapshot, transient
+	// failures retain the last known valid kernel reading and mark `stale: true`
+	// so descriptor exhaustion cannot masquerade as "no pressure" and silently
+	// relax an elevated posture.
 	const os = osPressure.sample(thresholds.sampleIntervalMs);
+	const osFailed = osPressure.lastReadFailed();
+	if (osFailed.psi || osFailed.cpuThrottle) {
+		reportPressureSampleFailure('os', osPressure.lastReadError() ?? new Error('OS pressure source read failed'));
+	}
+	const psiState = retainOnTransientFailure(os.psi, osFailed.psi, lastGoodPsi);
+	lastGoodPsi = psiState.lastGood;
+	const cpuState = retainOnTransientFailure(os.cpuThrottle, osFailed.cpuThrottle, lastGoodCpuThrottle);
+	lastGoodCpuThrottle = cpuState.lastGood;
+	const sampleStale = mem.stale || memoryWall.lastReadStale() || psiState.stale || cpuState.stale;
 	/** @type {{ heapUsedRatio: number, publishRate: number, subscriberRatio: number, psiCpuSome10?: number, psiMemoryFull10?: number, psiIoFull10?: number, cpuThrottledRatio?: number }} */
 	const sampleReadings = { heapUsedRatio, publishRate, subscriberRatio };
-	if (os.psi !== null) {
-		sampleReadings.psiCpuSome10 = os.psi.cpuSome10;
-		sampleReadings.psiMemoryFull10 = os.psi.memoryFull10;
-		sampleReadings.psiIoFull10 = os.psi.ioFull10;
+	if (psiState.value !== null) {
+		sampleReadings.psiCpuSome10 = psiState.value.cpuSome10;
+		sampleReadings.psiMemoryFull10 = psiState.value.memoryFull10;
+		sampleReadings.psiIoFull10 = psiState.value.ioFull10;
 	}
-	if (os.cpuThrottle !== null) {
-		sampleReadings.cpuThrottledRatio = os.cpuThrottle.throttledRatio;
+	if (cpuState.value !== null) {
+		sampleReadings.cpuThrottledRatio = cpuState.value.throttledRatio;
 	}
 
 	// Drain per-topic counters into per-second rates. The pure helper
@@ -378,11 +402,17 @@ function samplePressure(thresholds) {
 
 	// Fold a worker-global 0..1 saturation scalar into `value`. Each active
 	// threshold contributes its sample's distance toward the threshold
-	// (worst-of), clamped to 0..1; a fully healthy worker reads 0. The worst
-	// client-reported send-gate backlog observed since the last sample is
-	// folded in worst-of too, so a starved opted-in connection lifts the
-	// worker value even while the global counters look calm. The peak is then
-	// decayed so a single spike does not stick across samples.
+	// (worst-of), clamped to 0..1; a fully healthy worker reads 0. The
+	// connection-weighted send-gate backlog reported during this window is folded
+	// in worst-of too, so a fleet experiencing permit starvation lifts the worker
+	// value while one lying client on a multi-connection worker contributes at
+	// most 1 / connections. The peak is then decayed so a spike fades across ticks.
+	const windowLeaseSaturation = leaseWorkerSaturation(counters.leaseSaturationWindowSum, connections);
+	if (windowLeaseSaturation > counters.leaseSaturationPeak) {
+		counters.leaseSaturationPeak = windowLeaseSaturation;
+	}
+	counters.leaseSaturationWindowSum = 0;
+	counters.leaseSaturationTick++;
 	const value = samplePressureValue(
 		sampleReadings,
 		thresholds,
@@ -392,6 +422,7 @@ function samplePressure(thresholds) {
 
 	const previousReason = pressureSnapshot.reason;
 	const transitioned = effectiveReason !== previousReason;
+	pressureSnapshot.stale = sampleStale;
 	pressureSnapshot.value = value;
 	pressureSnapshot.subscriberRatio = subscriberRatio;
 	pressureSnapshot.publishRate = publishRate;
@@ -422,9 +453,10 @@ function samplePressure(thresholds) {
 	counters.egressRefusedTopicWindow = 0;
 	counters.egressRefusedTenantWindow = 0;
 	// Kernel readings ride the snapshot (platform.pressure / introspect /
-	// the posture export) as small stable objects; null when unavailable.
-	pressureSnapshot.psi = os.psi;
-	pressureSnapshot.cpuThrottle = os.cpuThrottle;
+	// the posture export) as small stable objects; null when unavailable, or
+	// retained from the last valid tick with `stale: true` on transient failure.
+	pressureSnapshot.psi = psiState.value;
+	pressureSnapshot.cpuThrottle = cpuState.value;
 
 	// Advance the posture once per sample, AFTER folding the snapshot - the
 	// level just read drove this sample's reason; the tick decides the next.
@@ -557,12 +589,28 @@ function samplePressure(thresholds) {
  * the cache reads 0 and the full base window is handed out - the healthy
  * default.
  *
+ * Each connection's contribution to the worker-wide average is capped at
+ * `LEASE_SUB_CONTRIBUTION_CAP` via `counters.excessSubscriptions` in O(1), so
+ * one subscriber-heavy outlier cannot collapse every healthy peer's window to
+ * the floor; when `ws` is supplied, the requesting connection's own
+ * subscription count still narrows its own window if higher.
+ *
+ * @param {any} [ws]
  * @returns {{ count: number, ttlMs: number }}
  */
-export function grantSizeFor() {
+export function grantSizeFor(ws) {
 	const heapRatio = counters.lastHeapUsedRatio;
 	const conns = wsConnections.size || 1;
-	const subRatio = counters.totalSubscriptions / conns;
+	const cappedSubs = counters.totalSubscriptions > counters.excessSubscriptions
+		? counters.totalSubscriptions - counters.excessSubscriptions
+		: 0;
+	let subRatio = cappedSubs / conns;
+	if (ws !== undefined && ws !== null) {
+		try {
+			const subs = ws.getUserData?.()?.[WS_SUBSCRIPTIONS];
+			if (subs instanceof Set) subRatio = Math.max(subRatio, subs.size);
+		} catch { /* closed socket falls back to worker ratio */ }
+	}
 	const count = leaseGrantSize({ heapRatio, subscriberRatio: subRatio });
 	return { count, ttlMs: DEFAULT_GRANT.ttlMs };
 }
@@ -611,7 +659,11 @@ export function resolvePressureThresholds(opts) {
 export function startPressureSampling(opts, sources) {
 	const thresholds = resolvePressureThresholds(opts);
 	if (pressureTimer) clearIntervalTimer(pressureTimer);
-	if (sources !== undefined) osPressure = createOsPressureSampler({ sources, readFile: sources.readFile, readStat: sources.readStat });
+	if (sources !== undefined) {
+		osPressure = createOsPressureSampler({ sources, readFile: sources.readFile, readStat: sources.readStat });
+		lastGoodPsi = null;
+		lastGoodCpuThrottle = null;
+	}
 	publishWindowOpenedAt = monotonicNow();
 	pressureTimer = setIntervalTimer(() => {
 		try {
@@ -629,6 +681,9 @@ export function stopPressureSampling() {
 		pressureTimer = null;
 	}
 	lastGoodMemory = null;
+	lastGoodPsi = null;
+	lastGoodCpuThrottle = null;
 	lastSampleErrorWarnAt.memory = null;
+	lastSampleErrorWarnAt.os = null;
 	lastSampleErrorWarnAt.tick = null;
 }

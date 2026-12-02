@@ -29,7 +29,7 @@
 // can now reach these slots; that is a deliberate accept since the
 // alternative was a silent cluster-routing break in production.
 
-import { MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_SUBSCRIPTIONS_PER_CONNECTION } from './caps.js';
+import { MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_SUBSCRIPTIONS_PER_CONNECTION, LEASE_SUB_CONTRIBUTION_CAP } from './caps.js';
 // Cyclic with subscribe-policy.js, which imports isPluginOwnedTopic from here.
 // Safe and deliberate: neither module touches the other's bindings at module
 // eval, only inside function bodies, so the live bindings are resolved by the
@@ -670,10 +670,10 @@ export function setSubscriptionAccountingHook(onChange) {
 	return displaced;
 }
 
-/** @param {number} delta @param {string} topic */
-function accountSubscriptionDelta(delta, topic) {
+/** @param {number} delta @param {string} topic @param {number} [excessDelta=0] */
+function accountSubscriptionDelta(delta, topic, excessDelta = 0) {
 	const hook = /** @type {any} */ (globalThis)[SUBSCRIPTION_ACCOUNTING_HOOK];
-	if (typeof hook === 'function') hook(delta, topic);
+	if (typeof hook === 'function') hook(delta, topic, excessDelta);
 }
 
 // Registries the close path has already settled. The close path charges every
@@ -802,7 +802,9 @@ export function observeSubscriptionRemovals(ws, listener) {
 export function addLogicalSubscription(subscriptions, topic) {
 	if (subscriptions.has(topic)) return false;
 	subscriptions.add(topic);
-	if (subscriptionRegistryStates().get(subscriptions) === undefined) accountSubscriptionDelta(1, topic);
+	if (subscriptionRegistryStates().get(subscriptions) === undefined) {
+		accountSubscriptionDelta(1, topic, subscriptions.size > LEASE_SUB_CONTRIBUTION_CAP ? 1 : 0);
+	}
 	return true;
 }
 
@@ -816,7 +818,9 @@ export function addLogicalSubscription(subscriptions, topic) {
  */
 export function removeLogicalSubscription(subscriptions, topic) {
 	if (!subscriptions.delete(topic)) return false;
-	if (subscriptionRegistryStates().get(subscriptions) === undefined) accountSubscriptionDelta(-1, topic);
+	if (subscriptionRegistryStates().get(subscriptions) === undefined) {
+		accountSubscriptionDelta(-1, topic, subscriptions.size >= LEASE_SUB_CONTRIBUTION_CAP ? -1 : 0);
+	}
 	const listeners = Object.hasOwn(subscriptions, REMOVAL_LISTENERS) ? subscriptions[REMOVAL_LISTENERS] : undefined;
 	if (listeners instanceof Set && listeners.size) {
 		for (const listener of [...listeners]) {
@@ -875,7 +879,11 @@ export function accountClosedLogicalSubscriptions(subscriptions) {
 	// held membership, on the close path only. Run before removal listeners so
 	// listeners observe settled accounting and cannot abort the release loop.
 	if (state !== REGISTRY_UNACCOUNTED) {
-		for (const topic of subscriptions) accountSubscriptionDelta(-1, topic);
+		let remaining = count;
+		for (const topic of subscriptions) {
+			remaining--;
+			accountSubscriptionDelta(-1, topic, remaining >= LEASE_SUB_CONTRIBUTION_CAP ? -1 : 0);
+		}
 	}
 	const listeners = Object.hasOwn(subscriptions, REMOVAL_LISTENERS) ? subscriptions[REMOVAL_LISTENERS] : undefined;
 	if (listeners instanceof Set) {

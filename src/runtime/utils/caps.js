@@ -23,6 +23,23 @@
  */
 export const MAX_SUBSCRIPTIONS_PER_CONNECTION = 65_536;
 
+/**
+ * Maximum subscriptions any single connection contributes to the worker-wide
+ * average used by `grantSizeFor()` to size send-gate lease windows.
+ *
+ * `MAX_SUBSCRIPTIONS_PER_CONNECTION` (65,536) is intentionally generous for a
+ * single heavy client, while the default `subscriberRatio` pressure threshold
+ * is 50 and the lease-window knee is 25. Without a per-connection cap on the
+ * average, one connection at 65,536 subscriptions on a 100-connection worker
+ * drives `totalSubscriptions / connections` to 655+ and collapses every healthy
+ * peer's window to 13 permits. Capping each connection's contribution to the
+ * worker average at 100 (2x the default `subscriberRatio` threshold, 4x the
+ * lease knee) keeps fleet-wide subscriber pressure responsive in O(1) while
+ * preventing one outlier from starving peers (the outlier itself is still
+ * narrowed against its own subscription count).
+ */
+export const LEASE_SUB_CONTRIBUTION_CAP = 100;
+
 /** Max in-flight server-initiated `platform.request` calls per connection before further requests reject immediately. */
 export const MAX_PENDING_REQUESTS_PER_CONNECTION = 1_000_000;
 

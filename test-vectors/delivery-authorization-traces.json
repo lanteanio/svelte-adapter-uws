@@ -1,0 +1,518 @@
+{
+  "schemaVersion": 1,
+  "artifact": "delivery-authorization-recipient-queue-traces",
+  "implementationRevision": "0.6.0-next.98",
+  "description": "Portable synthetic conformance traces for one recipient delivery-authorization queue (RT-2587). Replayed against both the independent bounded reference model and the real implementation (and follower adapters: ws, bunserve, cpp).",
+  "invariants": [
+    "no-send-closed",
+    "no-overtake",
+    "fail-closed",
+    "admission-and-cleanup",
+    "no-late-revival-or-cross-talk",
+    "payload-ref-once",
+    "deadline-equality",
+    "control-fifo",
+    "no-double-settlement",
+    "safe-diagnostics"
+  ],
+  "traces": [
+    {
+      "id": "trace-1-async-close-allow-late-drain",
+      "title": "enqueue -> async authorization -> close -> allow -> late drain",
+      "seed": "rt2587-trace-1",
+      "implementationRevision": "0.6.0-next.98",
+      "config": {
+        "maxPendingBytes": 512,
+        "timeoutMs": 50,
+        "closeOnOverflow": false,
+        "startEpoch": 1700000000000
+      },
+      "actions": [
+        {
+          "type": "policyChange",
+          "mode": "async",
+          "deniedTopics": []
+        },
+        {
+          "type": "enqueue",
+          "frameClass": "application",
+          "payloadId": "A",
+          "topic": "room",
+          "sizeClass": "normal"
+        },
+        {
+          "type": "close",
+          "mode": "peer",
+          "code": 1000,
+          "reason": "peer-closed"
+        },
+        {
+          "type": "resolve",
+          "authId": 1,
+          "outcome": "allow"
+        },
+        {
+          "type": "lateDrain",
+          "targetConnectionId": "conn-1"
+        }
+      ],
+      "expected": {
+        "deliveredPayloadIds": [],
+        "lifecycle": "closed",
+        "closeCode": 1000,
+        "diagnosticReasons": [],
+        "allInvariantsHold": true
+      }
+    },
+    {
+      "id": "trace-2-blocked-transport-fifo-drain",
+      "title": "enqueue A -> transport blocked -> enqueue B -> control C -> drain",
+      "seed": "rt2587-trace-2",
+      "implementationRevision": "0.6.0-next.98",
+      "config": {
+        "maxPendingBytes": 1024,
+        "timeoutMs": 50,
+        "closeOnOverflow": false,
+        "startEpoch": 1700000000000
+      },
+      "actions": [
+        {
+          "type": "policyChange",
+          "mode": "async",
+          "deniedTopics": []
+        },
+        {
+          "type": "enqueue",
+          "frameClass": "application",
+          "payloadId": "A",
+          "topic": "room",
+          "sizeClass": "normal"
+        },
+        {
+          "type": "transport",
+          "state": "blocked",
+          "bufferedBytes": 64
+        },
+        {
+          "type": "enqueue",
+          "frameClass": "application",
+          "payloadId": "B",
+          "topic": "room",
+          "sizeClass": "normal"
+        },
+        {
+          "type": "enqueue",
+          "frameClass": "control",
+          "payloadId": "C",
+          "sizeClass": "normal"
+        },
+        {
+          "type": "resolve",
+          "authId": 1,
+          "outcome": "allow"
+        },
+        {
+          "type": "policyChange",
+          "mode": "allow-sync",
+          "deniedTopics": []
+        },
+        {
+          "type": "transport",
+          "state": "ready"
+        }
+      ],
+      "expected": {
+        "deliveredPayloadIds": [
+          "A",
+          "B",
+          "C"
+        ],
+        "lifecycle": "open",
+        "closeCode": null,
+        "diagnosticReasons": [],
+        "allInvariantsHold": true
+      }
+    },
+    {
+      "id": "trace-3-policy-change-delayed-result",
+      "title": "enqueue -> policy change -> delayed result meets blocked transport -> re-decided on drain",
+      "seed": "rt2587-trace-3",
+      "implementationRevision": "0.6.0-next.98",
+      "config": {
+        "maxPendingBytes": 1024,
+        "timeoutMs": 50,
+        "closeOnOverflow": false,
+        "startEpoch": 1700000000000
+      },
+      "actions": [
+        {
+          "type": "policyChange",
+          "mode": "async",
+          "deniedTopics": []
+        },
+        {
+          "type": "enqueue",
+          "frameClass": "application",
+          "payloadId": "A",
+          "topic": "room",
+          "sizeClass": "normal"
+        },
+        {
+          "type": "transport",
+          "state": "blocked",
+          "bufferedBytes": 32
+        },
+        {
+          "type": "enqueue",
+          "frameClass": "application",
+          "payloadId": "B",
+          "topic": "room",
+          "sizeClass": "normal"
+        },
+        {
+          "type": "policyChange",
+          "mode": "deny-sync",
+          "deniedTopics": [
+            "room"
+          ]
+        },
+        {
+          "type": "resolve",
+          "authId": 1,
+          "outcome": "allow"
+        },
+        {
+          "type": "transport",
+          "state": "ready"
+        }
+      ],
+      "expected": {
+        "deliveredPayloadIds": [],
+        "lifecycle": "closed",
+        "closeCode": 1013,
+        "diagnosticReasons": [
+          "denied"
+        ],
+        "allInvariantsHold": true
+      }
+    },
+    {
+      "id": "trace-4-limit-boundary-cleanup",
+      "title": "enqueue at limit -> one more dropped -> deny cleanup",
+      "seed": "rt2587-trace-4",
+      "implementationRevision": "0.6.0-next.98",
+      "config": {
+        "maxPendingBytes": 400,
+        "timeoutMs": 50,
+        "closeOnOverflow": false,
+        "startEpoch": 1700000000000
+      },
+      "actions": [
+        {
+          "type": "policyChange",
+          "mode": "deny-sync",
+          "deniedTopics": []
+        },
+        {
+          "type": "transport",
+          "state": "blocked",
+          "bufferedBytes": 1
+        },
+        {
+          "type": "enqueue",
+          "frameClass": "application",
+          "payloadId": "A",
+          "topic": "room",
+          "padBytes": 20
+        },
+        {
+          "type": "enqueue",
+          "frameClass": "application",
+          "payloadId": "B",
+          "topic": "room",
+          "padBytes": 20
+        },
+        {
+          "type": "enqueue",
+          "frameClass": "application",
+          "payloadId": "C-dropped",
+          "topic": "room",
+          "padBytes": 0
+        },
+        {
+          "type": "transport",
+          "state": "ready"
+        }
+      ],
+      "expected": {
+        "deliveredPayloadIds": [],
+        "lifecycle": "closed",
+        "closeCode": 1013,
+        "diagnosticReasons": [
+          "denied"
+        ],
+        "allInvariantsHold": true
+      }
+    },
+    {
+      "id": "trace-5-reject-throw-timeout",
+      "title": "authorization rejects / throws / times out at exact deadline equality + malformed secret redaction",
+      "seed": "rt2587-trace-5",
+      "implementationRevision": "0.6.0-next.98",
+      "config": {
+        "maxPendingBytes": 512,
+        "timeoutMs": 50,
+        "closeOnOverflow": false,
+        "startEpoch": 1700000000000
+      },
+      "actions": [
+        {
+          "type": "policyChange",
+          "mode": "async",
+          "deniedTopics": []
+        },
+        {
+          "type": "enqueue",
+          "frameClass": "application",
+          "payloadId": "R1",
+          "topic": "room",
+          "sizeClass": "normal"
+        },
+        {
+          "type": "resolve",
+          "authId": 1,
+          "outcome": "reject"
+        },
+        {
+          "type": "replace",
+          "connectionId": "conn-2"
+        },
+        {
+          "type": "policyChange",
+          "mode": "throw-sync",
+          "deniedTopics": []
+        },
+        {
+          "type": "enqueue",
+          "frameClass": "application",
+          "payloadId": "T1",
+          "topic": "room",
+          "sizeClass": "normal"
+        },
+        {
+          "type": "replace",
+          "connectionId": "conn-3"
+        },
+        {
+          "type": "policyChange",
+          "mode": "async",
+          "deniedTopics": []
+        },
+        {
+          "type": "enqueue",
+          "frameClass": "application",
+          "payloadId": "TO1",
+          "topic": "room",
+          "sizeClass": "normal"
+        },
+        {
+          "type": "advance",
+          "deltaMs": 49
+        },
+        {
+          "type": "advance",
+          "deltaMs": 1
+        },
+        {
+          "type": "resolve",
+          "authId": 2,
+          "outcome": "allow"
+        },
+        {
+          "type": "replace",
+          "connectionId": "conn-4"
+        },
+        {
+          "type": "policyChange",
+          "mode": "allow-sync",
+          "deniedTopics": []
+        },
+        {
+          "type": "enqueue",
+          "frameClass": "application",
+          "payloadId": "BAD1",
+          "topic": "room",
+          "malformed": true
+        }
+      ],
+      "expected": {
+        "deliveredPayloadIds": [],
+        "lifecycle": "closed",
+        "closeCode": 1011,
+        "diagnosticReasons": [
+          "error",
+          "error",
+          "timeout",
+          "unattributed"
+        ],
+        "allInvariantsHold": true
+      }
+    },
+    {
+      "id": "trace-6-reentrant-enqueue-close",
+      "title": "callback reenters enqueue / close",
+      "seed": "rt2587-trace-6",
+      "implementationRevision": "0.6.0-next.98",
+      "config": {
+        "maxPendingBytes": 512,
+        "timeoutMs": 50,
+        "closeOnOverflow": false,
+        "startEpoch": 1700000000000
+      },
+      "actions": [
+        {
+          "type": "policyChange",
+          "mode": "allow-sync",
+          "deniedTopics": [],
+          "reentrantAction": {
+            "type": "enqueue",
+            "frameClass": "application",
+            "payloadId": "B",
+            "topic": "room"
+          }
+        },
+        {
+          "type": "enqueue",
+          "frameClass": "application",
+          "payloadId": "A",
+          "topic": "room",
+          "sizeClass": "normal"
+        },
+        {
+          "type": "replace",
+          "connectionId": "conn-2"
+        },
+        {
+          "type": "policyChange",
+          "mode": "deny-sync",
+          "deniedTopics": [],
+          "reentrantAction": {
+            "type": "close",
+            "mode": "direct",
+            "code": 4401
+          }
+        },
+        {
+          "type": "enqueue",
+          "frameClass": "application",
+          "payloadId": "X",
+          "topic": "room",
+          "sizeClass": "normal"
+        },
+        {
+          "type": "replace",
+          "connectionId": "conn-3"
+        },
+        {
+          "type": "policyChange",
+          "mode": "deny-sync",
+          "deniedTopics": [],
+          "reentrantAction": {
+            "type": "enqueue",
+            "frameClass": "application",
+            "payloadId": "Z",
+            "topic": "room"
+          }
+        },
+        {
+          "type": "enqueue",
+          "frameClass": "application",
+          "payloadId": "Y",
+          "topic": "room",
+          "sizeClass": "normal"
+        }
+      ],
+      "expected": {
+        "deliveredPayloadIds": [
+          "A",
+          "B"
+        ],
+        "lifecycle": "closed",
+        "closeCode": 1013,
+        "diagnosticReasons": [
+          "denied",
+          "denied"
+        ],
+        "allInvariantsHold": true
+      }
+    },
+    {
+      "id": "trace-7-replace-recipient-old-callback",
+      "title": "close old recipient -> replacement -> old callback",
+      "seed": "rt2587-trace-7",
+      "implementationRevision": "0.6.0-next.98",
+      "config": {
+        "maxPendingBytes": 512,
+        "timeoutMs": 50,
+        "closeOnOverflow": false,
+        "startEpoch": 1700000000000
+      },
+      "actions": [
+        {
+          "type": "policyChange",
+          "mode": "async",
+          "deniedTopics": []
+        },
+        {
+          "type": "enqueue",
+          "frameClass": "application",
+          "payloadId": "OLD-1",
+          "topic": "room",
+          "sizeClass": "normal"
+        },
+        {
+          "type": "replace",
+          "connectionId": "conn-2"
+        },
+        {
+          "type": "policyChange",
+          "mode": "allow-sync",
+          "deniedTopics": []
+        },
+        {
+          "type": "enqueue",
+          "frameClass": "application",
+          "payloadId": "NEW-1",
+          "topic": "room",
+          "sizeClass": "normal"
+        },
+        {
+          "type": "resolve",
+          "authId": 1,
+          "outcome": "allow"
+        },
+        {
+          "type": "lateDrain",
+          "targetConnectionId": "conn-1"
+        },
+        {
+          "type": "enqueue",
+          "frameClass": "application",
+          "payloadId": "NEW-2",
+          "topic": "room",
+          "sizeClass": "normal"
+        }
+      ],
+      "expected": {
+        "deliveredPayloadIds": [
+          "NEW-1",
+          "NEW-2"
+        ],
+        "lifecycle": "open",
+        "closeCode": null,
+        "diagnosticReasons": [],
+        "allInvariantsHold": true
+      }
+    }
+  ]
+}
