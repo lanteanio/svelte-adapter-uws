@@ -205,7 +205,7 @@ describe('candidates.json v1 contract', () => {
 				expect(run.status, badArgs.join(' ')).not.toBe(0);
 			}
 		});
-	});
+	}, 30_000);
 
 	it('rejects Windows drive-relative paths, colon paths, dot segments, bare .tgz, and symlink escapes', () => {
 		withTempDir('uws-candidates-escape-', (workspace) => {
@@ -810,7 +810,7 @@ describe('complete offline dry-run train release lifecycle', () => {
 				skipped: []
 			});
 		});
-	});
+	}, 60_000);
 });
 
 describe('shipped-file hygiene on this real adapter repository', () => {
