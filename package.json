@@ -223,6 +223,7 @@
 		"./src/trace-context.js",
 		"./src/upgrade-response.js",
 		"./src/uws-load-hint.js",
+		"./src/vite-dev-host.js",
 		"./src/vite-handler-watch.js",
 		"./src/vite-request-body.js",
 		"./src/vite.js"
