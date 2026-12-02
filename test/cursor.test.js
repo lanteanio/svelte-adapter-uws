@@ -2504,7 +2504,7 @@ describe('cursor roster renewal slicing', () => {
 		c.clear();
 	});
 
-	it('renews remaining rooms 30 s after slice 0 when shrinking past the slice threshold mid-sweep', () => {
+	it('renews remaining rooms 30 s after the first slice when shrinking past the slice threshold mid-sweep', () => {
 		vi.useFakeTimers();
 		vi.setSystemTime(0);
 		const c = createCursor({ throttle: 0, topicThrottle: 0, binary: false });
@@ -2522,7 +2522,7 @@ describe('cursor roster renewal slicing', () => {
 			c.update(ws, 'mid:' + i, { x: 1, y: 2 }, p);
 		}
 
-		// Slice 0 at t = 30,000 renews mid:0..255; slice delay for 3 slices is 10,000 ms.
+		// The first slice at t = 30,000 renews mid:0..255; slice delay for 3 slices is 10,000 ms.
 		tickRenewed = new Set();
 		vi.advanceTimersToNextTimer();
 		expect(Date.now()).toBe(30_000);
@@ -2542,7 +2542,7 @@ describe('cursor roster renewal slicing', () => {
 		expect(Date.now()).toBe(50_000);
 		expect(tickRenewed.size).toBe(0);
 
-		// Next renewal must run at t = 60,000 (30 s after slice 0), not t = 80,000.
+		// Next renewal must run at t = 60,000 (30 s after the first slice), not t = 80,000.
 		tickRenewed = new Set();
 		vi.advanceTimersToNextTimer();
 		expect(Date.now()).toBe(60_000);
