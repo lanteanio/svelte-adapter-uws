@@ -12,7 +12,7 @@ import { now, monotonicNow, wallEpoch, setTimer, clearTimer, setImmediateTimer, 
 import { assertMountPath, assertDistinctMounts } from './runtime/utils/mount-path.js';
 import { parseCookies } from './runtime/cookies.js';
 import { collectRequestHeaders, framingRefusal, isFramingHeader } from './runtime/utils/request-headers.js';
-import { stampSeq, stampSeqValue, resolveEntrySeq, readBatchCommitHook, reportBatchCommits, settleBatchCommits, resolveSendSeq, assertStampableSeq, throwInvalidSeq, processEpoch, topicEpochValue, mintTopicEpoch, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, CoalescedQueue, drainCoalesced, drainCoalescedEntry, supersededCoalesced, esc, isValidWireTopic, createScopedTopic, createTopicHelperCache, resolveRequestId, createChaosState, createUpgradeAdmission, negotiateRejection, buildAccessibleCapacityRefusalPage, isCursorLaneUpgrade, resolveWaitingRoom, createWaitingRoomRequest, sendWaitingRoomPage, jitterRetryAfter, REFUSAL_RETRY_AFTER_SECONDS, createPollCounter, containMetricInstrument, mirrorRegistry, readMetricMirror, applyCapacityReason, NO_SAMPLER_PUBLISH_RATE, createPosture, recordAdmissionRefusal, readAssertionCounts, assert, fatal, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_COALESCED, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_STATS, WS_PLATFORM, WS_REQUEST_ID_KEY, CARRY_REQUEST_ID, WS_CONNECTION_PERMIT, WS_CAPS, WS_ATTRIBUTION, WS_TOPIC_IDS, WS_WIRE_STATE, WS_LEASE, WS_SHARED_COHORTS, WS_CONTROL_BUDGET, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, TOPIC_SEQS_WARN_THRESHOLD, PUBLISH_WARN_DEDUP_MAX } from './runtime/utils.js';
+import { stampSeq, stampSeqValue, resolveEntrySeq, readBatchCommitHook, reportBatchCommits, settleBatchCommits, resolveSendSeq, assertStampableSeq, throwInvalidSeq, processEpoch, topicEpochValue, mintTopicEpoch, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, CoalescedQueue, drainCoalesced, drainCoalescedEntry, supersededCoalesced, esc, isValidWireTopic, createScopedTopic, createTopicHelperCache, resolveRequestId, createChaosState, createUpgradeAdmission, negotiateRejection, buildAccessibleCapacityRefusalPage, isCursorLaneUpgrade, resolveWaitingRoom, createWaitingRoomRequest, sendWaitingRoomPage, jitterRetryAfter, REFUSAL_RETRY_AFTER_SECONDS, createPollCounter, containMetricInstrument, mirrorRegistry, beginMetricRegistration, readMetricMirror, validateMetricsRegistry, createPreAttachCounter, applyCapacityReason, NO_SAMPLER_PUBLISH_RATE, createPosture, recordAdmissionRefusal, readAssertionCounts, assert, fatal, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_COALESCED, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_STATS, WS_PLATFORM, WS_REQUEST_ID_KEY, CARRY_REQUEST_ID, WS_CONNECTION_PERMIT, WS_CAPS, WS_ATTRIBUTION, WS_TOPIC_IDS, WS_WIRE_STATE, WS_LEASE, WS_SHARED_COHORTS, WS_CONTROL_BUDGET, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, TOPIC_SEQS_WARN_THRESHOLD, PUBLISH_WARN_DEDUP_MAX } from './runtime/utils.js';
 import { createSeqBound } from './runtime/utils/seq-bound.js';
 import { createByteBudget, controlFrameBytes, MAX_CONTROL_EGRESS_BYTES, CONTROL_EGRESS_WINDOW_MS, CONTROL_FLOOD_CLOSE_CODE } from './runtime/utils/byte-budget.js';
 import { mergeSamples } from './runtime/utils/metrics-merge.js';
@@ -35,7 +35,7 @@ import { runUnsubscribeHook } from './runtime/utils/unsubscribe-hook.js';
 import { authorizeResumeTopics, replayDeniedFrame, takeDeferredRecover, takeDeferredRecovers, returnDeferredRecover } from './runtime/utils/resume-authorization.js';
 import { runOpenHook, runDrainHook, runCloseHook } from './runtime/utils/hook-boundary.js';
 import { guardSocketSubscribe, subscribeToCohort } from './runtime/utils/subscription-topics.js';
-import { guardCloseFrames, closeFrameReason } from './runtime/utils/close-frame.js';
+import { DEFAULT_CLOSE_DRAIN_TIMEOUT_MS, guardCloseFrames, closeFrameReason, isClosePending, flushPendingClose, clearPendingClose, isDeferredRecoveryClose } from './runtime/utils/close-frame.js';
 import { LEAVE_CLOSE_CODE } from './runtime/utils/close-contract.js';
 import { createConnectionPermitCarrier } from './runtime/utils/connection-permit.js';
 import { installAttribution, createAttributionFailureReporter } from './runtime/utils/attribution.js';
@@ -233,15 +233,6 @@ function assertTestServerMounts(wsPath, adminPath, healthCheckPath, readinessChe
  * @returns {Promise<import('./testing.js').TestServer>}
  */
 export async function createTestServer(options = {}) {
-	// A connection whose delivery policy held frames resumes its coalesced keys
-	// once they have all reached the transport, as in production. The bound and
-	// overflow rule are production's defaults (maxBackpressure 1 MiB, no close).
-	const deliveryAuthorization = createDeliveryAuthorization({
-		maxPendingBytes: DEFAULT_DELIVERY_PENDING_BYTES,
-		closeOnOverflow: false,
-		onIdle: (ws) => flushCoalescedForT(ws)
-	});
-	const divergenceDiagnosticsT = createDivergenceDiagnosticStore();
 	// A permissive test double for a restrictive production deployment creates a
 	// false-green authorization test. Apply the same value guard as the adapter
 	// and Vite surfaces before the option is normalized with `=== true`.
@@ -257,6 +248,24 @@ export async function createTestServer(options = {}) {
 	// on an option this harness does not honor must still refuse here, so a
 	// test suite can never certify a config the production build rejects.
 	assertSharedOptionValues(options, (key) => `the createTestServer option ${key}`);
+	const maxBackpressure = options.maxBackpressure ?? DEFAULT_DELIVERY_PENDING_BYTES;
+	const closeOnBackpressureLimit = options.closeOnBackpressureLimit === true;
+	const closeDrainTimeoutMs = options.closeDrainTimeoutMs ?? DEFAULT_CLOSE_DRAIN_TIMEOUT_MS;
+	// A connection whose delivery policy held frames resumes its coalesced keys
+	// once they have all reached the transport, as in production. The bound and
+	// overflow rule mirror production's defaults (maxBackpressure 1 MiB, no close).
+	const deliveryAuthorization = createDeliveryAuthorization({
+		maxPendingBytes: maxBackpressure,
+		closeOnOverflow: closeOnBackpressureLimit,
+		onIdle: (ws) => flushCoalescedForT(ws)
+	});
+	const closeGuardConfigT = Object.freeze({
+		maxBackpressure,
+		closeDrainTimeoutMs,
+		isRecoveryClose: (ws) => deliveryAuthorization.isRecoveryClose(ws),
+		onDeferClose: (ws) => deliveryAuthorization.cancelPending(ws)
+	});
+	const divergenceDiagnosticsT = createDivergenceDiagnosticStore();
 	const { port = 0, host, wsPath = '/ws', handler = {}, upgradeAdmission, messageAdmission: messageAdmissionOptions, protection, metrics, adminPath = '/__realtime', readinessCheckPath = '/readyz', healthCheckPath = '/healthz', primaryInit } = options;
 	assertTestServerMounts(wsPath, adminPath, healthCheckPath, readinessCheckPath, upgradeAdmission);
 	// Read with `??`, not as a destructuring default. Every other surface folds
@@ -530,53 +539,109 @@ export async function createTestServer(options = {}) {
 	// event-driven here; the other sampled gauges and per-IP/origin reasons are
 	// production-only because the harness runs no pressure sampler or limiters.
 	// Every instrument is created through the MIRROR, not the supplied
-	// registry directly - the same thing the production handler does. The
-	// mirror forwards each call on to the caller's registry unchanged, so a
-	// test that reads its own registry sees exactly what it saw before; what
-	// it adds is a local document for `platform.metricsSnapshot()` to merge.
-	// Without it a collection here reads an empty mirror and reports nothing.
-	const METRICS_T = mirrorRegistry(metrics);
-	const mUpgradeAdmittedT = containMetricInstrument(METRICS_T?.counter('upgrade_admitted_total', 'WebSocket upgrades accepted'));
-	const mUpgradeRejectedT = containMetricInstrument(METRICS_T?.counter('upgrade_rejected_total', 'WebSocket upgrades rejected before open', ['reason']));
-	const mUpgradeDeferredRejectedT = containMetricInstrument(METRICS_T?.counter(
-		'upgrade_deferred_rejected_total',
-		'Upgrade callbacks shed because the bounded deferral queue was full'
-	));
-	const mMessageAdmissionRejectedT = containMetricInstrument(METRICS_T?.counter(
-		'ws_message_admission_rejected_total',
-		'Application WebSocket messages shed by established-message admission',
-		['reason', 'scope']
-	));
-	const mEgressRefusedT = containMetricInstrument(METRICS_T?.counter(
-		'egress_refused_total',
-		'Publishes refused by a configured egress ceiling; nothing was delivered or relayed for them',
-		['scope']
-	));
-	const mEgressEvictedT = containMetricInstrument(METRICS_T?.counter(
-		'egress_window_evicted_total',
-		'Live usage windows evicted at the ledger cap; each one stops enforcing its ceiling for the rest of its window',
-		['scope']
-	));
-	const gConnectionHeadroomT = admission.maxConnections > 0
-		? containMetricInstrument(METRICS_T?.gauge(
-			'ws_connection_headroom',
-			'Remaining reserved-or-live WebSocket connection permits'
-		))
-		: undefined;
-	gConnectionHeadroomT?.set(admission.connectionHeadroom);
-	const gUpgradeDeferredDepthT = containMetricInstrument(METRICS_T?.gauge(
-		'upgrade_deferred_depth', 'Upgrade callbacks waiting in the bounded pacing queue'
-	));
-	const gUpgradeDeferredOldestAgeT = containMetricInstrument(METRICS_T?.gauge(
-		'upgrade_deferred_oldest_age_seconds',
-		'Age of the oldest callback in the bounded upgrade pacing queue'
-	));
-	if (gUpgradeDeferredDepthT !== undefined || gUpgradeDeferredOldestAgeT !== undefined) {
-		admission.setDeferredObserver((depth, oldestAgeMs) => {
-			gUpgradeDeferredDepthT?.set(depth);
-			gUpgradeDeferredOldestAgeT?.set(oldestAgeMs / 1000);
-		});
+	// registry directly - the same thing the production handler does. Supports
+	// both upfront `createTestServer({ metrics })` and runtime attachment via
+	// `platform.setMetrics(registry)` (including replaying pre-attach counters).
+	let activeMetricsT = null;
+	const preAttachUpgradeAdmittedT = createPreAttachCounter();
+	const preAttachUpgradeRejectedT = createPreAttachCounter();
+	const preAttachUpgradeDeferredRejectedT = createPreAttachCounter();
+	const preAttachMessageAdmissionRejectedT = createPreAttachCounter();
+	const preAttachEgressRefusedT = createPreAttachCounter();
+	const preAttachEgressEvictedT = createPreAttachCounter();
+
+	let mUpgradeAdmittedT = metrics == null ? preAttachUpgradeAdmittedT : undefined;
+	let mUpgradeRejectedT = metrics == null ? preAttachUpgradeRejectedT : undefined;
+	let mUpgradeDeferredRejectedT = metrics == null ? preAttachUpgradeDeferredRejectedT : undefined;
+	let mMessageAdmissionRejectedT = metrics == null ? preAttachMessageAdmissionRejectedT : undefined;
+	let mEgressRefusedT = metrics == null ? preAttachEgressRefusedT : undefined;
+	let mEgressEvictedT = metrics == null ? preAttachEgressEvictedT : undefined;
+	let gConnectionHeadroomT;
+	let gUpgradeDeferredDepthT;
+	let gUpgradeDeferredOldestAgeT;
+
+	function bindMetricsT(registry) {
+		const prev = {
+			mUpgradeAdmittedT,
+			mUpgradeRejectedT,
+			mUpgradeDeferredRejectedT,
+			mMessageAdmissionRejectedT,
+			mEgressRefusedT,
+			mEgressEvictedT,
+			gConnectionHeadroomT,
+			gUpgradeDeferredDepthT,
+			gUpgradeDeferredOldestAgeT
+		};
+		const mirrorTx = beginMetricRegistration(registry);
+		try {
+			const METRICS_T = mirrorRegistry(registry);
+			if (METRICS_T == null) {
+				mirrorTx.rollback();
+				return;
+			}
+			mUpgradeAdmittedT = containMetricInstrument(METRICS_T?.counter('upgrade_admitted_total', 'WebSocket upgrades accepted'));
+			mUpgradeRejectedT = containMetricInstrument(METRICS_T?.counter('upgrade_rejected_total', 'WebSocket upgrades rejected before open', ['reason']));
+			mUpgradeDeferredRejectedT = containMetricInstrument(METRICS_T?.counter(
+				'upgrade_deferred_rejected_total',
+				'Upgrade callbacks shed because the bounded deferral queue was full'
+			));
+			mMessageAdmissionRejectedT = containMetricInstrument(METRICS_T?.counter(
+				'ws_message_admission_rejected_total',
+				'Application WebSocket messages shed by established-message admission',
+				['reason', 'scope']
+			));
+			mEgressRefusedT = containMetricInstrument(METRICS_T?.counter(
+				'egress_refused_total',
+				'Publishes refused by a configured egress ceiling; nothing was delivered or relayed for them',
+				['scope']
+			));
+			mEgressEvictedT = containMetricInstrument(METRICS_T?.counter(
+				'egress_window_evicted_total',
+				'Live usage windows evicted at the ledger cap; each one stops enforcing its ceiling for the rest of its window',
+				['scope']
+			));
+			gConnectionHeadroomT = admission.maxConnections > 0
+				? containMetricInstrument(METRICS_T?.gauge(
+					'ws_connection_headroom',
+					'Remaining reserved-or-live WebSocket connection permits'
+				))
+				: undefined;
+			gUpgradeDeferredDepthT = containMetricInstrument(METRICS_T?.gauge(
+				'upgrade_deferred_depth', 'Upgrade callbacks waiting in the bounded pacing queue'
+			));
+			gUpgradeDeferredOldestAgeT = containMetricInstrument(METRICS_T?.gauge(
+				'upgrade_deferred_oldest_age_seconds',
+				'Age of the oldest callback in the bounded upgrade pacing queue'
+			));
+		} catch (err) {
+			mUpgradeAdmittedT = prev.mUpgradeAdmittedT;
+			mUpgradeRejectedT = prev.mUpgradeRejectedT;
+			mUpgradeDeferredRejectedT = prev.mUpgradeDeferredRejectedT;
+			mMessageAdmissionRejectedT = prev.mMessageAdmissionRejectedT;
+			mEgressRefusedT = prev.mEgressRefusedT;
+			mEgressEvictedT = prev.mEgressEvictedT;
+			gConnectionHeadroomT = prev.gConnectionHeadroomT;
+			gUpgradeDeferredDepthT = prev.gUpgradeDeferredDepthT;
+			gUpgradeDeferredOldestAgeT = prev.gUpgradeDeferredOldestAgeT;
+			mirrorTx.rollback();
+			throw err;
+		}
+		preAttachUpgradeAdmittedT.flush(mUpgradeAdmittedT);
+		preAttachUpgradeRejectedT.flush(mUpgradeRejectedT);
+		preAttachUpgradeDeferredRejectedT.flush(mUpgradeDeferredRejectedT);
+		preAttachMessageAdmissionRejectedT.flush(mMessageAdmissionRejectedT);
+		preAttachEgressRefusedT.flush(mEgressRefusedT);
+		preAttachEgressEvictedT.flush(mEgressEvictedT);
+		gConnectionHeadroomT?.set(admission.connectionHeadroom);
+		if (gUpgradeDeferredDepthT !== undefined || gUpgradeDeferredOldestAgeT !== undefined) {
+			admission.setDeferredObserver((depth, oldestAgeMs) => {
+				gUpgradeDeferredDepthT?.set(depth);
+				gUpgradeDeferredOldestAgeT?.set(oldestAgeMs / 1000);
+			});
+		}
+		activeMetricsT = registry;
 	}
+	if (metrics != null) bindMetricsT(metrics);
 
 	// Graduated protection posture, mirroring the production handler. Absent or
 	// `'normal'` leaves the posture inert so the reject path, pressure reason,
@@ -940,7 +1005,7 @@ export async function createTestServer(options = {}) {
 	 */
 	function sendLeaseGrantT(ws, slot) {
 		const result = sendControlT(ws, leaseGrantFrame(DEFAULT_GRANT.requestCount, DEFAULT_GRANT.ttlMs));
-		let gone = !wsConnections.has(ws);
+		let gone = !wsConnections.has(ws) || isClosePending(ws);
 		if (!gone) {
 			try { gone = ws.getUserData()[WS_CONTROL_BUDGET] === null; } catch { gone = true; }
 		}
@@ -967,6 +1032,7 @@ export async function createTestServer(options = {}) {
 	 * @param {string} payload
 	 */
 	function sendControlT(ws, payload, receipt = null) {
+		if (isClosePending(ws)) return 2;
 		let ud;
 		try { ud = ws.getUserData(); }
 		catch { return sendOutboundT(ws, payload, true, OUTBOUND_CONTROL, null, receipt); }
@@ -1209,6 +1275,7 @@ export async function createTestServer(options = {}) {
 	// `topic\0bin` / `topic\0json` are distinct exact-string topics on the app.
 	function cohortTopicsT(topic) { return { bin: topic + '\0bin', json: topic + '\0json' }; }
 	function joinCohortT(ws, ud, topic, capability) {
+		if (isClosePending(ws)) return;
 		const caps = ud[WS_CAPS];
 		const { bin, json } = cohortTopicsT(topic);
 		if (caps && caps.has(capability) && !wireStatePoisonedT(ud, capability)) {
@@ -1836,6 +1903,7 @@ export async function createTestServer(options = {}) {
 					if (existingSharedCap === undefined) {
 						sharedTopicsT.set(topic, wire.capability);
 						for (const ws of wsConnections) {
+							if (isClosePending(ws)) continue;
 							let ud;
 							try { ud = ws.getUserData(); } catch { continue; }
 							const subs = ud[WS_SUBSCRIPTIONS];
@@ -2572,13 +2640,14 @@ export async function createTestServer(options = {}) {
 				}
 				return 'FORBIDDEN';
 			}
+			if (isClosePending(ws)) { settlePendingSubscribe(ud, topic, token); return null; }
 			if (exceedsSubscriptionCap({ held: subs.has(topic), size: subs.size, max: MAX_SUBSCRIPTIONS_PER_CONNECTION })) { settlePendingSubscribe(ud, topic, token); return 'RATE_LIMITED'; }
 			// Revoked while parked: discard the grant rather than installing it.
 			if (!settlePendingSubscribe(ud, topic, token, true)) return 'FORBIDDEN';
 			try { ws.subscribe(topic); }
 			catch { closedWsAbortsT++; return null; }
 			addLogicalSubscription(subs, topic);
-			if (sharedTopicsT.has(topic)) joinCohortT(ws, ws.getUserData(), topic, sharedTopicsT.get(topic));
+			if (!isClosePending(ws) && sharedTopicsT.has(topic)) joinCohortT(ws, ws.getUserData(), topic, sharedTopicsT.get(topic));
 			return null;
 		},
 		// `opts`, not `options`: the enclosing createTestServer(options) is in scope
@@ -2971,7 +3040,20 @@ export async function createTestServer(options = {}) {
 		 * place that route cannot be exercised.
 		 */
 		get metrics() {
-			return metrics ?? null;
+			return activeMetricsT ?? null;
+		},
+		/**
+		 * Attach a live metrics registry at runtime, mirroring the production
+		 * platform's `setMetrics(registry)`. Replays any pre-attach admission
+		 * counters recorded before attachment. Idempotent for the same registry;
+		 * throws if a different registry is already configured.
+		 * @param {any} registry
+		 */
+		setMetrics(registry) {
+			validateMetricsRegistry(registry);
+			if (activeMetricsT === registry) return;
+			if (activeMetricsT != null) throw new Error('Metrics registry is already configured');
+			bindMetricsT(registry);
 		},
 		/**
 		 * The merged metrics document, as production's single-process path
@@ -2990,7 +3072,7 @@ export async function createTestServer(options = {}) {
 		 * @returns {Promise<string | null>}
 		 */
 		metricsSnapshot() {
-			if (metrics == null) return Promise.resolve(null);
+			if (activeMetricsT == null) return Promise.resolve(null);
 			return Promise.resolve(mergeSamples(
 				[{ worker: 0, samples: readMetricMirror() }],
 				{ expected: 1, degraded: false }
@@ -3230,6 +3312,8 @@ export async function createTestServer(options = {}) {
 	app.ws(wsPath, {
 		maxPayloadLength,
 		idleTimeout,
+		maxBackpressure,
+		closeOnBackpressureLimit,
 		sendPingsAutomatically: true,
 
 		upgrade(res, req, context) {
@@ -3535,7 +3619,7 @@ export async function createTestServer(options = {}) {
 		open(ws) {
 			let userData;
 			try {
-				guardCloseFrames(ws);
+				guardCloseFrames(ws, closeGuardConfigT);
 				guardSocketSubscribe(ws);
 				userData = ws.getUserData();
 				declareConnectionSlots(userData);
@@ -3599,6 +3683,7 @@ export async function createTestServer(options = {}) {
 
 		async message(ws, message, isBinary) {
 			try {
+				if (isClosePending(ws)) return;
 				bumpInT(ws, message);
 				// Binary ingress (client->server 0x03), mirroring the production
 				// handler: an ingress-capable connection's id-addressed binary frames
@@ -3832,6 +3917,10 @@ export async function createTestServer(options = {}) {
 									// the platform.subscribe helper above, which is the trusted
 									// server-side path that MINTS grants - a grant check there would
 									// refuse every server-initiated subscribe.
+									if (isClosePending(ws)) {
+										settlePendingSubscribe(pendingUd, msg.topic, pendingToken);
+										return;
+									}
 									if (deniesWireSubscribeLanding({ armed: SUBSCRIBE_AUTHZ_T, hasUserHook: hasUserSubscribeHookT() && !SUBSCRIBE_AUTHZ_STRICT_T, held: subs.has(msg.topic), topic: msg.topic })) {
 										settlePendingSubscribe(pendingUd, msg.topic, pendingToken);
 										sendDeniedT(ws, msg.topic, ref, 'FORBIDDEN');
@@ -3845,10 +3934,11 @@ export async function createTestServer(options = {}) {
 									catch { closedWsAbortsT++; return; }
 									addLogicalSubscription(subs, msg.topic);
 									if (_cap) flushResumeTopicT(_cap, msg.topic, coveredSeqForT(_covered, msg.topic));
+									if (isClosePending(ws)) return;
 								} finally {
 									if (_cap) discardResumeCaptureT(_cap);
 								}
-								if (sharedTopicsT.has(msg.topic)) joinCohortT(ws, pendingUd, msg.topic, sharedTopicsT.get(msg.topic));
+								if (!isClosePending(ws) && sharedTopicsT.has(msg.topic)) joinCohortT(ws, pendingUd, msg.topic, sharedTopicsT.get(msg.topic));
 								sendSubscribedT(ws, msg.topic, ref);
 								return;
 							}
@@ -4115,6 +4205,10 @@ export async function createTestServer(options = {}) {
 												sendDeniedT(ws, topic, ref, 'FORBIDDEN');
 												continue;
 											}
+											if (isClosePending(ws)) {
+												settlePendingSubscribe(batchUd, topic, batchTokens[i]);
+												continue;
+											}
 											if (exceedsSubscriptionCap({ held, size: udSubs.size, max: MAX_SUBSCRIPTIONS_PER_CONNECTION })) {
 												settlePendingSubscribe(batchUd, topic, batchTokens[i]);
 												if (_keptAll !== null) _handBack.push([topic, 'RATE_LIMITED']);
@@ -4138,6 +4232,7 @@ export async function createTestServer(options = {}) {
 												const _cov = (_batchCovered !== null && typeof _batchCovered === 'object') ? coveredSeqForT(_batchCovered, topic) : undefined;
 												flushResumeTopicT(_batchCap, topic, _cov);
 											}
+											if (isClosePending(ws)) continue;
 											if (sharedTopicsT.has(topic)) joinCohortT(ws, batchUd, topic, sharedTopicsT.get(topic));
 											sendSubscribedT(ws, topic, ref);
 										}
@@ -4284,6 +4379,9 @@ export async function createTestServer(options = {}) {
 		},
 
 		drain(ws) {
+			// A backpressure-deferred close drains ahead of every other lane so no
+			// further application or control frames are queued before the close frame.
+			if (flushPendingClose(ws)) return;
 			// As production: a drain whose held frame was refused closed the
 			// connection, and nothing more runs for it.
 			if (!deliveryAuthorization.drain(ws)) return;
@@ -4300,6 +4398,7 @@ export async function createTestServer(options = {}) {
 		},
 
 		close(ws, code, message) {
+			clearPendingClose(ws);
 			deliveryAuthorization.closed(ws);
 			messageAdmission.close(ws);
 			if (failedOpenConnections.delete(ws)) return;
@@ -4338,6 +4437,7 @@ export async function createTestServer(options = {}) {
 					bytesOut: stats.bytesOut
 				}
 				: { code, message, leave: code === LEAVE_CLOSE_CODE, platform: closePlatform, subscriptions: subs };
+			if (deliveryAuthorization.isRecoveryClose(ws) || isDeferredRecoveryClose(ws)) ctx.recovery = true;
 			// Mirror production handler.js: the per-connection cleanup (cap
 			// counts, wire-codec state, the connection set) sits in a finally,
 			// so it runs whatever happens above it - otherwise a leaked cap count
@@ -4846,6 +4946,10 @@ export async function createTestServer(options = {}) {
 					const kickDeadline = monotonicNow() + 1000;
 					while (wsConnections.size > 0 && monotonicNow() < kickDeadline) {
 						await new Promise((r) => setTimer(r, 5));
+					}
+					for (const ws of [...wsConnections]) {
+						clearPendingClose(ws);
+						try { ws.close(); } catch { /* already closed */ }
 					}
 					wsConnections.clear();
 					gameFanoutSocketsT.clear();

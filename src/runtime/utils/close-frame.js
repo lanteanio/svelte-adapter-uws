@@ -1,6 +1,7 @@
 import { isUtf8 } from 'node:buffer';
 import { types } from 'node:util';
 import { noteRevocationReason } from './revocation-reason.js';
+import { setTimer, clearTimer } from '../runtime.js';
 
 // What `ws.end(code, reason)` may put in a close frame, on every surface.
 //
@@ -11,9 +12,27 @@ import { noteRevocationReason } from './revocation-reason.js';
 // conforming peer answers by failing the connection instead of reading it.
 // The `ws` library behind `vite dev` throws on both instead. So the rule is
 // applied here, once, and every surface sends what it says.
+//
+// Backpressure-safe close delivery (uWebSockets.js):
+// uWS's `ws.end(code, reason)` emits its close frame through the same
+// backpressure-checked send path as ordinary frames, so calling `end()` while
+// the socket's outbound buffer is at or near `maxBackpressure` silently drops
+// the close frame and sends only a TCP FIN. The client then observes 1006
+// instead of the server's close code (4429, 4403, 1013, 1008, ...). When a
+// socket is backed up near `maxBackpressure`, the guard marks it closing right
+// away (blocking further sends, native topic fan-out, and inbound processing),
+// waits for `drain` to bring buffered bytes below the threshold, and enforces
+// a bounded deadline (`closeDrainTimeoutMs`) after which an unresponsive peer
+// is forcefully terminated with `ws.close()`.
 
 /** RFC 6455 5.5.1: a close payload is a two-byte code and at most 123 bytes of reason. */
 export const MAX_CLOSE_REASON_BYTES = 123;
+
+/** Default bounded wait (ms) for a backpressured socket to drain before forceful termination. */
+export const DEFAULT_CLOSE_DRAIN_TIMEOUT_MS = 5000;
+
+/** Extra headroom (bytes) reserved for TLS record framing + AEAD tag on SSLApp sockets. */
+const TLS_CLOSE_FRAME_HEADROOM_BYTES = 64;
 
 /**
  * Whether `code` may go on the wire in a close frame. 1004 is reserved; 1005,
@@ -86,6 +105,154 @@ export function closeFrameReason(code, reason) {
 }
 
 /**
+ * @typedef {{
+ *   maxBackpressure: number,
+ *   closeDrainTimeoutMs?: number,
+ *   isTls?: boolean,
+ *   isRecoveryClose?: (ws: any) => boolean,
+ *   onDeferClose?: (ws: any) => void
+ * }} CloseGuardConfig
+ */
+
+/** Shared UTF-8 decoder used on the cold deferred-close path to snapshot mutable byte reasons into an immutable string. */
+const closeReasonDecoder = new TextDecoder('utf-8', { ignoreBOM: true });
+
+/** Per-socket shared guard configuration (populated only when backpressure-safe close is configured). @type {WeakMap<object, CloseGuardConfig>} */
+const guardConfigs = new WeakMap();
+
+/**
+ * Sockets whose close frame is deferred waiting for backpressure to drain.
+ * @type {WeakMap<object, {
+ *   code: number | undefined,
+ *   sent: string | Uint8Array | undefined,
+ *   neededBytes: number,
+ *   maxBackpressure: number,
+ *   recovery: boolean,
+ *   timer: any
+ * }>}
+ */
+const pendingCloses = new WeakMap();
+
+/** Socket whose deferred recovery close is currently executing native `end()`. @type {object | null} */
+let activeDeferredRecoveryWs = null;
+
+/** Non-enumerable `send` installed while a socket is pending-close: refuses all further outbound frames immediately. */
+function droppedClosingSend() {
+	return 2;
+}
+
+/** Non-enumerable `subscribe` installed while a socket is pending-close: refuses new native topic joins. */
+function blockedClosingSubscribe() {
+	return false;
+}
+
+/** Non-enumerable `close` installed while a socket is pending-close: cancels the deadline timer and closes natively. */
+function guardedClosingClose() {
+	clearPendingClose(this);
+	const proto = Object.getPrototypeOf(this);
+	if (proto !== null && typeof proto.close === 'function') return proto.close.call(this);
+}
+
+const DROPPED_SEND = Object.freeze({ value: droppedClosingSend, writable: true, configurable: true, enumerable: false });
+const BLOCKED_SUBSCRIBE = Object.freeze({ value: blockedClosingSubscribe, writable: true, configurable: true, enumerable: false });
+const GUARDED_CLOSE = Object.freeze({ value: guardedClosingClose, writable: true, configurable: true, enumerable: false });
+
+/**
+ * Invoke native `end` with normalized arguments.
+ * @param {any} ws
+ * @param {Function} nativeEnd
+ * @param {number | undefined} code
+ * @param {string | Uint8Array | undefined} sent
+ */
+function invokeNativeEnd(ws, nativeEnd, code, sent) {
+	if (code === undefined) return nativeEnd.call(ws);
+	if (sent === undefined) return nativeEnd.call(ws, code);
+	return nativeEnd.call(ws, code, sent);
+}
+
+/**
+ * Wire byte size of the RFC 6455 close frame (2-byte header + optional 2-byte code + UTF-8 reason).
+ * @param {number | undefined} code
+ * @param {string | Uint8Array | undefined} sent
+ * @returns {number}
+ */
+function closeFrameWireBytes(code, sent) {
+	if (code === undefined) return 2;
+	if (sent === undefined) return 4;
+	return 4 + (typeof sent === 'string' ? Buffer.byteLength(sent) : sent.byteLength);
+}
+
+/**
+ * Mark a backpressured socket as closing and wait for `drain` (bounded by
+ * `closeDrainTimeoutMs`) before issuing native `end(code, reason)`.
+ *
+ * @param {any} ws
+ * @param {any} proto
+ * @param {CloseGuardConfig} cfg
+ * @param {number | undefined} code
+ * @param {string | Uint8Array | undefined} sent
+ * @param {number} neededBytes
+ */
+function deferClose(ws, proto, cfg, code, sent, neededBytes) {
+	const recovery = typeof cfg.isRecoveryClose === 'function' ? Boolean(cfg.isRecoveryClose(ws)) : false;
+	const timeoutMs = typeof cfg.closeDrainTimeoutMs === 'number' && cfg.closeDrainTimeoutMs > 0
+		? cfg.closeDrainTimeoutMs
+		: DEFAULT_CLOSE_DRAIN_TIMEOUT_MS;
+
+	// Prevent further frames or topic joins from entering the outbound buffer while draining.
+	Object.defineProperty(ws, 'send', DROPPED_SEND);
+	Object.defineProperty(ws, 'subscribe', BLOCKED_SUBSCRIBE);
+	if (typeof proto.close === 'function') Object.defineProperty(ws, 'close', GUARDED_CLOSE);
+
+	// Unsubscribe from native uWS topics so C++ TopicTree fan-out (`app.publish`)
+	// stops queueing frames onto this closing socket. Logical subscriptions in
+	// `userData[WS_SUBSCRIPTIONS]` stay intact so the close hook and accounting
+	// observe the exact memberships the connection held.
+	if (typeof proto.getTopics === 'function' && typeof proto.unsubscribe === 'function') {
+		try {
+			const topics = proto.getTopics.call(ws);
+			if (Array.isArray(topics)) {
+				for (let i = 0; i < topics.length; i++) {
+					try { proto.unsubscribe.call(ws, topics[i]); } catch { /* already unsubscribed or gone */ }
+				}
+			}
+		} catch { /* socket already gone */ }
+	}
+
+	// Snapshot mutable binary reasons into an immutable UTF-8 string on this cold
+	// path so caller buffer reuse after `ws.end(code, buf)` cannot mutate the
+	// close frame delivered once the socket drains.
+	const frozenSent = sent === undefined || typeof sent === 'string'
+		? sent
+		: closeReasonDecoder.decode(sent);
+
+	const entry = {
+		code,
+		sent: frozenSent,
+		neededBytes,
+		maxBackpressure: cfg.maxBackpressure,
+		recovery,
+		timer: null
+	};
+	pendingCloses.set(ws, entry);
+	entry.timer = setTimer(() => {
+		if (pendingCloses.get(ws) !== entry) return;
+		pendingCloses.delete(ws);
+		entry.timer = null;
+		if (typeof proto.close === 'function') {
+			const previousRecovery = activeDeferredRecoveryWs;
+			if (entry.recovery) activeDeferredRecoveryWs = ws;
+			try { proto.close.call(ws); }
+			catch { /* socket already closed */ }
+			finally { activeDeferredRecoveryWs = previousRecovery; }
+		}
+	}, timeoutMs);
+	if (typeof cfg.onDeferClose === 'function') {
+		try { cfg.onDeferClose(ws); } catch { /* best-effort backlog cancel */ }
+	}
+}
+
+/**
  * The `end` a guarded socket answers with. The transport's own `end` is the
  * one on the socket's prototype, which the guard shadows and never changes.
  * @this {any}
@@ -93,13 +260,33 @@ export function closeFrameReason(code, reason) {
  * @param {unknown} [reason]
  */
 function guardedEnd(code, reason) {
-	const nativeEnd = Object.getPrototypeOf(this).end;
-	if (code === undefined && reason === undefined) return nativeEnd.call(this);
-	const sent = closeFrameReason(code, reason);
-	noteRevocationReason(code, sent);
-	if (code === undefined) return nativeEnd.call(this);
-	if (sent === undefined) return nativeEnd.call(this, code);
-	return nativeEnd.call(this, code, sent);
+	const proto = Object.getPrototypeOf(this);
+	const nativeEnd = proto.end;
+	let sent;
+	if (code !== undefined || reason !== undefined) {
+		sent = closeFrameReason(code, reason);
+	}
+	// Idempotent: a second `end()` while a backpressure-deferred close is already
+	// armed keeps the original close code/reason and deadline.
+	if (pendingCloses.has(this)) return;
+	if (code !== undefined || reason !== undefined) {
+		noteRevocationReason(code, sent);
+	}
+	const normalizedCode = /** @type {number | undefined} */ (code);
+	const cfg = guardConfigs.get(this);
+	if (cfg !== undefined && cfg.maxBackpressure > 0 && typeof proto.getBufferedAmount === 'function') {
+		let buffered = 0;
+		try { buffered = proto.getBufferedAmount.call(this); }
+		catch { /* socket already gone; let nativeEnd surface the transport error */ }
+		if (buffered > 0) {
+			const neededBytes = closeFrameWireBytes(normalizedCode, sent) + (cfg.isTls ? TLS_CLOSE_FRAME_HEADROOM_BYTES : 0);
+			if (buffered + neededBytes >= cfg.maxBackpressure) {
+				deferClose(this, proto, cfg, normalizedCode, sent, neededBytes);
+				return;
+			}
+		}
+	}
+	return invokeNativeEnd(this, nativeEnd, normalizedCode, sent);
 }
 
 const GUARDED_END = Object.freeze({ value: guardedEnd, writable: true, configurable: true, enumerable: false });
@@ -112,11 +299,96 @@ const GUARDED_END = Object.freeze({ value: guardedEnd, writable: true, configura
  * because uWS hands the application this same object as its user data. A
  * socket that already has an own `end` - one guarded before, or a test
  * double that defines its own - is left alone.
+ *
+ * When `config` specifies a positive `maxBackpressure`, an `end()` called while
+ * the socket's outbound buffer is too close to `maxBackpressure` to fit the
+ * close frame is deferred until `drain` clears enough headroom (bounded by
+ * `closeDrainTimeoutMs`, default 5000 ms).
+ *
  * @param {object} ws
+ * @param {CloseGuardConfig} [config]
  */
-export function guardCloseFrames(ws) {
+export function guardCloseFrames(ws, config) {
 	if (Object.hasOwn(ws, 'end')) return;
 	const proto = Object.getPrototypeOf(ws);
 	if (proto === null || typeof proto.end !== 'function') return;
+	if (config !== undefined && config !== null && config.maxBackpressure > 0) {
+		guardConfigs.set(ws, config);
+	}
 	Object.defineProperty(ws, 'end', GUARDED_END);
+}
+
+/**
+ * Whether `ws` has a backpressure-deferred close waiting for `drain`.
+ * @param {object} ws
+ * @returns {boolean}
+ */
+export function isClosePending(ws) {
+	return pendingCloses.has(ws);
+}
+
+/**
+ * Whether `ws` is currently inside a deferred recovery close's native `end()`
+ * dispatch (used by the `close` callback to preserve `ctx.recovery = true`).
+ * @param {object} ws
+ * @returns {boolean}
+ */
+export function isDeferredRecoveryClose(ws) {
+	return activeDeferredRecoveryWs === ws;
+}
+
+/**
+ * Cancel any pending backpressure-deferred close and release its deadline timer.
+ * Must be called from the socket `close` callback so peer disconnects and
+ * forceful closes leave zero dangling timers.
+ * @param {object} ws
+ */
+export function clearPendingClose(ws) {
+	const entry = pendingCloses.get(ws);
+	if (entry === undefined) return;
+	pendingCloses.delete(ws);
+	if (entry.timer !== null) {
+		clearTimer(entry.timer);
+		entry.timer = null;
+	}
+}
+
+/**
+ * Flush a pending backpressure-deferred close from the socket's `drain` callback.
+ *
+ * Returns `true` whenever the socket is in pending-close (either still waiting
+ * for further drain, or just ended), telling the caller to skip all remaining
+ * drain work (delivery-authorization flush, lease grants, coalesced flush, app
+ * drain hook). Returns `false` for normal sockets with no pending close.
+ *
+ * @param {object} ws
+ * @returns {boolean}
+ */
+export function flushPendingClose(ws) {
+	const entry = pendingCloses.get(ws);
+	if (entry === undefined) return false;
+	const proto = Object.getPrototypeOf(ws);
+	if (proto !== null && typeof proto.getBufferedAmount === 'function') {
+		let buffered = 0;
+		try { buffered = proto.getBufferedAmount.call(ws); }
+		catch {
+			clearPendingClose(ws);
+			return true;
+		}
+		if (buffered > 0 && buffered + entry.neededBytes >= entry.maxBackpressure) {
+			return true;
+		}
+	}
+	clearPendingClose(ws);
+	if (proto === null || typeof proto.end !== 'function') return true;
+	const previousRecovery = activeDeferredRecoveryWs;
+	if (entry.recovery) activeDeferredRecoveryWs = ws;
+	try {
+		invokeNativeEnd(ws, proto.end, entry.code, entry.sent);
+	} catch {
+		/* socket already closed */
+	} finally {
+		activeDeferredRecoveryWs = previousRecovery;
+	}
+	return true;
 }

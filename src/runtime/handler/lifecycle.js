@@ -22,6 +22,7 @@ import { dirname } from 'node:path';
 import { emitOperationalDiagnostic, listenFailureDiagnostic } from '../utils/operational-diagnostic.js';
 import { emitOperationalEvent, diagnosticError } from '../diagnostic.js';
 import { runWarmup } from './warmup.js';
+import { clearPendingClose, isClosePending } from '../utils/close-frame.js';
 
 /** @type {Array<() => void>} */
 let drainResolvers = [];
@@ -704,6 +705,7 @@ let appClosed = false;
 export function forceCloseApp() {
 	if (appClosed) return;
 	appClosed = true;
+	for (const ws of wsConnections) clearPendingClose(ws);
 	try {
 		app.close();
 	} catch {
@@ -892,6 +894,7 @@ export function relayPublishBatched(events, compress) {
 		for (let i = 0; i < events.length; i++) batchTopics.add(events[i].topic);
 	}
 	for (const ws of wsConnections) {
+		if (isClosePending(ws)) continue;
 		const ud = ws.getUserData();
 		const subs = ud[WS_SUBSCRIPTIONS];
 		if (!subs || subs.size === 0) continue;
@@ -1080,6 +1083,7 @@ export function signalRelayGaps(gaps, rehydrate = false) {
 		entry.epoch = mintTopicEpoch(topic);
 	}
 	for (const ws of wsConnections) {
+		if (isClosePending(ws)) continue;
 		const ud = ws.getUserData();
 		const caps = ud[WS_CAPS];
 		if (caps === undefined || !caps.has(RELAY_RESYNC_CAP)) continue;

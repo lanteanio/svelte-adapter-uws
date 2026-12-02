@@ -124,7 +124,8 @@ export interface TestServerOptions<UserData = unknown> {
 	protection?: 'normal' | 'elevated' | 'siege' | 'auto';
 	/**
 	 * Prometheus-style registry, mirroring the production handler's
-	 * `metrics` option at the upgrade branches this harness mirrors:
+	 * `metrics` option (and also attachable at runtime via
+	 * `platform.setMetrics(registry)`) at the upgrade branches this harness mirrors:
 	 * `upgrade_admitted_total` and `upgrade_rejected_total` with reasons
 	 * `siege`, `over_capacity`, `connection_capacity`, `cursor_lane`, `auth_rejected`,
 	 * `hook_error`, `duplicate_header`, `ambiguous_framing`, `malformed_handshake` and `deferred_overflow`, plus the
@@ -162,6 +163,28 @@ export interface TestServerOptions<UserData = unknown> {
 	 * @default 1048576
 	 */
 	maxPayloadLength?: number;
+	/**
+	 * Per-connection outbound backpressure limit in bytes, mirroring
+	 * `websocket.maxBackpressure`. Defaults to `1048576` (1 MiB).
+	 *
+	 * @default 1048576
+	 */
+	maxBackpressure?: number;
+	/**
+	 * Close a connection that stays pinned over `maxBackpressure`, mirroring
+	 * `websocket.closeOnBackpressureLimit`.
+	 *
+	 * @default false
+	 */
+	closeOnBackpressureLimit?: boolean;
+	/**
+	 * Maximum milliseconds a backpressured socket waits for `drain` before a
+	 * deferred `ws.end(code, reason)` escalates to `ws.close()`, mirroring
+	 * `websocket.closeDrainTimeoutMs`.
+	 *
+	 * @default 5000
+	 */
+	closeDrainTimeoutMs?: number;
 	/**
 	 * Seconds of inactivity before the test socket closes, with the same range as
 	 * `websocket.idleTimeout`. Use whole seconds from 8 through 960 inclusive,

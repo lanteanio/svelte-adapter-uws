@@ -22,7 +22,11 @@ begins. A client that does not complete its close handshake is terminated after
 five seconds, and its close callback runs once with code 1006. A close hook's
 returned promise is not awaited; put asynchronous resource cleanup in shutdown.
 Frames a retiring socket still sends run no hooks. The new instance initializes
-after shutdown finishes or reaches its deadline.
+after shutdown finishes or reaches its deadline. During normal operation, the
+dev server's `ws` transport transitions `readyState` to `CLOSING` and writes
+close frames onto Node's `net.Socket` writable buffer past backpressure rather
+than dropping them, matching the backpressure-safe close delivery that the
+production runtime and `createTestServer` enforce over `uWebSockets.js`.
 
 An edit that fails to load keeps the loaded handler serving the connections it
 accepted, while authentication and new upgrades answer 500 until a later save
@@ -73,8 +77,8 @@ subscription checks deny every socket its instance did not accept, so they
 cannot authorize a new instance's sockets. Connection and authentication
 platforms retain their accepting owner; metrics getters retain that owner's
 registry. New requests and HTTP routes see the current registry from their
-shared module graph. Delivery and wire subscription policies installed during
-init are reset for the next instance.
+shared module graph. Delivery, wire subscription, and runtime `platform.setMetrics`
+registrations installed during init are reset for the next instance.
 
 Development init and shutdown have thirty-second deadlines. A failed init still
 receives shutdown so it can release resources acquired before the failure. After

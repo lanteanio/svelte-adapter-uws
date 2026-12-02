@@ -586,6 +586,16 @@ export function assertSharedOptionValues(bag, surfaceFor) {
 			'against the real binary, a slow client buffered 99.75 MB at 0 against 1.00 MB at ' +
 			'the default. One slow reader would grow the worker without bound.'
 	});
+	// Bounded wait before a backpressured closing socket is forcefully terminated.
+	// Stored in a Node timer (signed 32-bit ms) and must be positive so a zero
+	// setting does not silently drop backpressured close frames.
+	assertProtectiveNumber(bag, 'closeDrainTimeoutMs', surfaceFor('closeDrainTimeoutMs'), {
+		allowZero: false,
+		ceiling: MAX_TIMER_INTERVAL_MS,
+		zeroMeans:
+			'A zero close-drain timeout leaves no window for a backpressured socket to flush its ' +
+			'close frame. Raise the timeout (default 5000 ms) instead.'
+	});
 	assertIdleTimeout(bag?.idleTimeout, surfaceFor('idleTimeout'));
 	// The observability timers are read as `value > 0` at runtime, and every
 	// comparison against a non-number is false - so a misshaped interval does

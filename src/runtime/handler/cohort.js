@@ -10,6 +10,7 @@
 // WS_SUBSCRIPTIONS - they are a transport detail, not logical membership.
 
 import { subscribeToCohort } from '../utils/subscription-topics.js';
+import { isClosePending } from '../utils/close-frame.js';
 import { WS_CAPS, WS_SHARED_COHORTS } from '../utils.js';
 import { wireIdAnnounce } from '../wire.js';
 import { counters } from './state.js';
@@ -42,6 +43,7 @@ export function cohortTopics(topic) {
  * @param {string} capability
  */
 export function joinSharedCohort(ws, ud, topic, capability) {
+	if (isClosePending(ws)) return;
 	const { bin, json } = cohortTopics(topic);
 	const caps = ud[WS_CAPS];
 	if (caps && caps.has(capability) && !wireStatePoisoned(ud, capability)) {

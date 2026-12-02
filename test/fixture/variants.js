@@ -1012,6 +1012,41 @@ export const FIXTURE_VARIANTS = {
 				waitingRoom: { renderer: './src/waiting-room.renderer.js' }
 			}
 		}
+	},
+
+	// Low maxBackpressure + short bounded closeDrainTimeoutMs so slow-reader
+	// close-frame delivery (4429, 4403, 1013) and never-draining forced close
+	// execute deterministically against the real uWS production runtime.
+	closebackpressure: {
+		out: 'build-close-backpressure',
+		handler: './src/hooks.ws.close-backpressure.js',
+		websocket: {
+			allowedOrigins: '*',
+			upgradeRateLimit: 100,
+			maxBackpressure: 65536,
+			closeDrainTimeoutMs: 400
+		}
+	},
+
+	// Deliberately omits `websocket.metrics`: the app registers its single
+	// shared metrics registry at runtime inside `init({ platform })` via
+	// `platform.setMetrics(registry)`, avoiding any standalone metrics chunk
+	// while still counting 403 bad_origin, 429 ip_rate_limit, and 503 capacity
+	// pre-hook upgrade refusals on the shared registry.
+	runtimemetrics: {
+		out: 'build-runtime-metrics',
+		handler: './src/hooks.ws.runtime-metrics.js',
+		websocket: {
+			allowedOrigins: ['http://allowed.test'],
+			upgradeRateLimit: 2,
+			upgradeRateLimitWindow: 60,
+			upgradeAdmission: {
+				maxConcurrent: 1,
+				maxConnections: 1,
+				perTickBudget: 1,
+				maxDeferred: 0
+			}
+		}
 	}
 };
 

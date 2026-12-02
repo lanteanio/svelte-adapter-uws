@@ -643,6 +643,18 @@ export function resolvePressureThresholds(opts) {
 }
 
 /**
+ * Update the OS pressure sampler's probed sources when a metrics registry is
+ * attached at runtime after `startPressureSampling` has already begun.
+ *
+ * @param {Parameters<typeof startPressureSampling>[1]} sources
+ */
+export function setOsPressureSources(sources) {
+	if (sources !== undefined && sources !== null) {
+		osPressure = createOsPressureSampler({ sources, readFile: sources.readFile, readStat: sources.readStat });
+	}
+}
+
+/**
  * Start the 1 Hz pressure sampler. Idempotent: a second call replaces the
  * existing timer with a new one using the supplied thresholds.
  *

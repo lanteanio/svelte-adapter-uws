@@ -1,6 +1,7 @@
 import { setTimer, clearTimer } from '../runtime.js';
 import { emitOperationalEvent, diagnosticError } from '../diagnostic.js';
 import { WS_PLATFORM } from './ws-symbols.js';
+import { isClosePending } from './close-frame.js';
 
 // Recipient delivery authorization: an opt-in, worker-wide policy that every
 // adapter-built application frame passes on its way to one socket.
@@ -334,7 +335,7 @@ export function createDeliveryAuthorization(surface = {}) {
 	function fail(ws, backlog, outcome) {
 		if (backlog.failed) return;
 		backlog.failed = true;
-		const gone = backlog.closed || released.has(ws);
+		const gone = backlog.closed || released.has(ws) || isClosePending(ws);
 		release(backlog);
 		const code = gone ? null : outcome.reason === 'denied' ? DELIVERY_REFUSED_CLOSE_CODE : DELIVERY_FAILED_CLOSE_CODE;
 		report(ws, outcome, code);
@@ -347,6 +348,7 @@ export function createDeliveryAuthorization(surface = {}) {
 	}
 
 	function endRefused(ws, backlog, code, reason) {
+		if (isClosePending(ws)) { forget(ws, backlog); return; }
 		try { ws.end(code, CLOSE_REASONS[reason]); }
 		catch {
 			forget(ws, backlog);
@@ -401,13 +403,24 @@ export function createDeliveryAuthorization(surface = {}) {
 		backlog.waiting = true;
 		backlog.timer = setTimer(() => {
 			backlog.timer = null;
+			if (isClosePending(ws)) {
+				backlog.failed = true;
+				forget(ws, backlog);
+				release(backlog);
+				return;
+			}
 			fail(ws, backlog, refusal('timeout'));
 		}, timeoutMs);
 		pending.then((verdict) => {
 			enter();
 			try {
-				// Closed meanwhile: release already cleared the timer.
-				if (backlog.closed) {
+				// Closed or pending-close meanwhile: release already cleared the timer.
+				if (backlog.closed || isClosePending(ws)) {
+					if (!backlog.closed) {
+						backlog.failed = true;
+						forget(ws, backlog);
+						release(backlog);
+					}
 					if (verdict !== true && !backlog.failed) report(ws, verdict, null);
 					return;
 				}
@@ -424,7 +437,7 @@ export function createDeliveryAuthorization(surface = {}) {
 	}
 
 	function idle(ws) {
-		if (onIdle === null || released.has(ws) || backlogs.has(ws)) return;
+		if (onIdle === null || released.has(ws) || isClosePending(ws) || backlogs.has(ws)) return;
 		try { onIdle(ws); } catch {}
 	}
 
@@ -432,6 +445,7 @@ export function createDeliveryAuthorization(surface = {}) {
 		backlogs.delete(ws);
 		const ending = backlog.ending;
 		release(backlog);
+		if (isClosePending(ws)) return;
 		if (ending !== null) {
 			try { dispatchEnd(ws, ending.code, ending.reason, ending.recovery); } catch {}
 		} else if (onIdle !== null) {
@@ -445,6 +459,12 @@ export function createDeliveryAuthorization(surface = {}) {
 	function drainQueue(ws, backlog) {
 		const queue = backlog.queue;
 		while (backlog.head < queue.length) {
+			if (isClosePending(ws)) {
+				backlog.failed = true;
+				forget(ws, backlog);
+				release(backlog);
+				return false;
+			}
 			const entry = queue[backlog.head];
 			if (ws.getBufferedAmount() > 0) {
 				// A decision taken before the transport filled is not reused:
@@ -468,8 +488,13 @@ export function createDeliveryAuthorization(surface = {}) {
 				let verdict = entry.verdict;
 				entry.verdict = undefined;
 				if (verdict === undefined) verdict = decideFrame(ws, entry.payload, entry.binary, entry.topic, entry.cache);
-				if (backlog.closed) {
-					// The policy closed the connection itself while deciding.
+				if (backlog.closed || isClosePending(ws)) {
+					// The policy closed (or deferred-closed) the connection itself while deciding.
+					if (!backlog.closed) {
+						backlog.failed = true;
+						forget(ws, backlog);
+						release(backlog);
+					}
 					if (isThenable(verdict)) settleClosed(ws, verdict);
 					else if (verdict !== true) fail(ws, backlog, verdict);
 					return false;
@@ -488,7 +513,7 @@ export function createDeliveryAuthorization(surface = {}) {
 				backlog.head = 0;
 			}
 			const status = transmit(ws, entry.payload, entry.binary, entry.compress, entry.receipt);
-			if (backlog.closed) return false;
+			if (backlog.closed || isClosePending(ws)) return false;
 			// An empty transport buffer never drops a frame, so a refusal here
 			// means the connection is going away and its close event releases
 			// what is still held. With nothing left held no drain follows, so
@@ -500,6 +525,12 @@ export function createDeliveryAuthorization(surface = {}) {
 
 	function pump(ws, backlog) {
 		if (backlog.pumping || backlog.waiting || backlog.closed) return;
+		if (isClosePending(ws)) {
+			backlog.failed = true;
+			forget(ws, backlog);
+			release(backlog);
+			return;
+		}
 		backlog.pumping = true;
 		let drained = false;
 		try {
@@ -516,10 +547,20 @@ export function createDeliveryAuthorization(surface = {}) {
 		if (drained) retire(ws, backlog);
 	}
 
+	function dropPendingReceipt(receipt) {
+		if (receipt !== null) {
+			receipt.held = false;
+			receipt.status = 2;
+			receipt.onDrop?.();
+		}
+		return 2;
+	}
+
 	function admit(ws, kind, payload, binary, compress, topic, cache, receipt) {
 		// A queued operation that runs after the policy was removed is the native
 		// send; a socket whose close event arrived never receives a `ws.send()`.
 		if (released.has(ws)) throw closedSocketError();
+		if (isClosePending(ws)) return dropPendingReceipt(receipt);
 		if (authorize === null) return transmit(ws, payload, binary, compress, receipt);
 		let backlog = backlogs.get(ws);
 		if (backlog === undefined) {
@@ -528,13 +569,14 @@ export function createDeliveryAuthorization(surface = {}) {
 				// A parse that may be held with the frame is kept for its re-decision.
 				if (cache == null && !binary && kind === APPLICATION) cache = { payload: undefined, messages: null };
 				const verdict = decideFrame(ws, payload, binary, topic, cache);
-				if (released.has(ws)) {
-					// The policy closed the connection itself while deciding: report
-					// the decision under the one rule, then throw as a closed socket
-					// without attempting `ws.send()` on the closed recipient.
+				if (released.has(ws) || isClosePending(ws)) {
+					// The policy closed (or deferred-closed) the connection itself while deciding:
+					// report the decision under the one rule, then throw as a closed socket or
+					// drop cleanly while pending-close without attempting `ws.send()`.
 					if (isThenable(verdict)) settleClosed(ws, verdict);
 					else if (verdict !== true) report(ws, verdict, null);
-					throw closedSocketError();
+					if (released.has(ws)) throw closedSocketError();
+					return dropPendingReceipt(receipt);
 				}
 				if (verdict === true) return transmit(ws, payload, binary, compress, receipt);
 				backlog = open(ws);
@@ -560,7 +602,7 @@ export function createDeliveryAuthorization(surface = {}) {
 			}
 			// Closed once the operation in progress finished, as the transport
 			// shuts the socket down after its own drop rather than inside it.
-			if (closeOnOverflow) defer(() => { try { ws.close(); } catch {} });
+			if (closeOnOverflow) defer(() => { if (!isClosePending(ws)) { try { ws.close(); } catch {} } });
 			return 2;
 		}
 		hold(backlog, entryOf(kind, payload, binary, compress, topic, cache, receipt));
@@ -575,6 +617,7 @@ export function createDeliveryAuthorization(surface = {}) {
 		const deliver = (ws) => admit(ws, APPLICATION, payload, binary, compress, logicalTopic, cache, null);
 		let accepted = false;
 		for (const socket of connections) {
+			if (isClosePending(socket)) continue;
 			try {
 				// A closed socket throws here, as it would from the native publish walk.
 				if (!socket.isSubscribed(topic)) continue;
@@ -597,6 +640,15 @@ export function createDeliveryAuthorization(surface = {}) {
 	}
 
 	function endNow(ws, code, reason, recovery) {
+		if (isClosePending(ws)) {
+			const existing = backlogs.get(ws);
+			if (existing !== undefined) {
+				existing.failed = true;
+				backlogs.delete(ws);
+				release(existing);
+			}
+			return;
+		}
 		const backlog = backlogs.get(ws);
 		if (backlog === undefined) return dispatchEnd(ws, code, reason, recovery);
 		if (backlog.closed || backlog.ending !== null) return;
@@ -612,6 +664,7 @@ export function createDeliveryAuthorization(surface = {}) {
 	}
 
 	function endConnection(ws, code, reason, recovery) {
+		if (isClosePending(ws)) return;
 		if (authorize === null || released.has(ws)) return dispatchEnd(ws, code, reason, recovery);
 		if (inPolicy > 0) {
 			defer(() => endNow(ws, code, reason, recovery));
@@ -725,6 +778,7 @@ export function createDeliveryAuthorization(surface = {}) {
 		send(ws, payload, binary = false, compress = false, topic = null, cache = null, receipt = null) {
 			if (authorize === null) return ws.send(payload, binary, compress);
 			if (released.has(ws)) throw closedSocketError();
+			if (isClosePending(ws)) return dropPendingReceipt(receipt);
 			if (inPolicy > 0) {
 				if (receipt !== null) receipt.held = true;
 				defer(() => {
@@ -746,6 +800,7 @@ export function createDeliveryAuthorization(surface = {}) {
 		sendReplaceable(ws, payload, compress = false) {
 			if (authorize === null) return ws.send(payload, false, compress);
 			if (released.has(ws)) throw closedSocketError();
+			if (isClosePending(ws)) return 2;
 			// Refused while a decision runs too, so the caller keeps only its
 			// newest value; the idle handler hands it on once the operation
 			// finished, unless frames are held by then (their drain does).
@@ -766,10 +821,13 @@ export function createDeliveryAuthorization(surface = {}) {
 		control(ws, payload, compress = false, receipt = null) {
 			if (authorize === null) return ws.send(payload, false, compress);
 			if (released.has(ws)) throw closedSocketError();
+			if (isClosePending(ws)) return dropPendingReceipt(receipt);
 			if (inPolicy > 0) {
 				defer(() => {
 					if (released.has(ws)) return;
-					if (admit(ws, CONTROL, payload, false, compress, null, null, receipt) === 2) receipt?.onDrop?.();
+					if (admit(ws, CONTROL, payload, false, compress, null, null, receipt) === 2 && receipt?.status !== 2) {
+						receipt?.onDrop?.();
+					}
 				});
 				return 0;
 			}
@@ -828,9 +886,23 @@ export function createDeliveryAuthorization(surface = {}) {
 		 * entry overhead, and application text a second time for its parse.
 		 */
 		pendingBytes(ws) {
-			if (authorize === null) return 0;
+			if (authorize === null || isClosePending(ws)) return 0;
 			const backlog = backlogs.get(ws);
 			return backlog === undefined || backlog.closed ? 0 : backlog.held;
+		},
+
+		/**
+		 * Discard any held frames and pending timers when a socket enters
+		 * backpressure-deferred close, without emitting a policy refusal or
+		 * closing the socket prematurely.
+		 */
+		cancelPending(ws) {
+			if (ws === undefined || ws === null) return;
+			const backlog = backlogs.get(ws);
+			if (backlog === undefined) return;
+			backlog.failed = true;
+			backlogs.delete(ws);
+			release(backlog);
 		},
 
 		/**
@@ -838,6 +910,15 @@ export function createDeliveryAuthorization(surface = {}) {
 		 * connection closed meanwhile, so the caller runs no drain work for it.
 		 */
 		drain(ws) {
+			if (isClosePending(ws)) {
+				const backlog = backlogs.get(ws);
+				if (backlog !== undefined) {
+					backlog.failed = true;
+					backlogs.delete(ws);
+					release(backlog);
+				}
+				return false;
+			}
 			if (authorize === null) return true;
 			const backlog = backlogs.get(ws);
 			if (backlog === undefined) return !released.has(ws);

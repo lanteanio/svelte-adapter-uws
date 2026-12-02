@@ -1,4 +1,5 @@
 import { isValidWireTopic } from './topic.js';
+import { isClosePending } from './close-frame.js';
 
 const DERIVED_PREFIXES_KEY = Symbol.for('adapter-uws.derived-topic-prefixes');
 const OWNED_PREFIXES_KEY = Symbol.for('adapter-uws.plugin-owned-topic-prefixes');
@@ -86,6 +87,7 @@ function rawSubscribeFor(ws) {
 }
 
 function guardedSubscribe(topic) {
+	if (isClosePending(this)) return false;
 	assertSubscriptionTopic(topic);
 	return rawSubscribeFor(this).call(this, topic);
 }
@@ -113,6 +115,7 @@ export function guardSocketSubscribe(ws) {
 
 /** The transport alone subscribes to private cohort names. @param {any} ws @param {string} topic */
 export function subscribeToCohort(ws, topic) {
+	if (isClosePending(ws)) return false;
 	const subscribe = rawSubscribeFor(ws) ?? ws.subscribe;
 	return subscribe.call(ws, topic);
 }

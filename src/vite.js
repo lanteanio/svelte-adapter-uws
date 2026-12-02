@@ -44,7 +44,7 @@ import { assertStampableSeq, captureDeferredBodies, deferredBodies, prepareBatch
 import { containMessageWorkFailure, createMessageAdmission, messageOverloadedFrame, runAdmittedMessageHook, runAdmittedMessageWork } from './runtime/utils/message-admission.js';
 import { createByteBudget, controlFrameBytes, MAX_CONTROL_EGRESS_BYTES, CONTROL_EGRESS_WINDOW_MS, CONTROL_FLOOD_CLOSE_CODE } from './runtime/utils/byte-budget.js';
 import { normalizeEgressOptions, createEgressAccount, envelopeWireBytes, markAdmitted, rememberPreparedBody, preparedBatchBody, admittedByBatch } from './runtime/utils/egress-account.js';
-import { readMetricMirror } from './runtime/utils/metrics.js';
+import { readMetricMirror, validateMetricsRegistry } from './runtime/utils/metrics.js';
 import { mergeSamples } from './runtime/utils/metrics-merge.js';
 import { privateValueMetadata } from './runtime/utils/observability-privacy.js';
 import { installAttribution, createAttributionFailureReporter } from './runtime/utils/attribution.js';
@@ -1508,7 +1508,7 @@ export default function uws(options = {}) {
 	}
 
 	function createPlatformEpoch() {
-		const epoch = { handlers: retiredHandlers, platform: null, abandoned: false, metrics: null };
+		const epoch = { handlers: retiredHandlers, platform: null, abandoned: false, metrics: null, configuredMetrics: null };
 		const getHandlers = () => epoch.handlers;
 		// A queued game drains here after its public call captured the bytes.
 		function publishGameToRoom(senderWs, topic, event, data, id, captured) {
@@ -1916,16 +1916,17 @@ export default function uws(options = {}) {
 			},
 			get metrics() {
 				// The app's own registry, loaded from the adapter's
-				// `websocket.metrics` through Vite's resolver - the same module the
-				// SSR build bundles, picked by the same `default` / `metrics` /
-				// `registry` rule. Null when the option is unset, which is exactly
-				// what production answers then.
-				//
-				// Dev has no build step, but the path is a build-time OPTION, not a
-				// build-time artifact: dev resolves the handler the same way, and an
-				// app that cannot reach its registry under `vite dev` cannot develop
-				// the scrape route that reads it.
+				// `websocket.metrics` through Vite's resolver or attached at
+				// runtime via `platform.setMetrics(registry)`. Null when unset,
+				// which is exactly what production answers then.
 				return epoch.metrics;
+			},
+			setMetrics(registry) {
+				if (epoch !== platformEpoch || epoch.abandoned) throw new Error('The development handler platform has retired');
+				validateMetricsRegistry(registry);
+				if (epoch.metrics === registry) return;
+				if (epoch.metrics != null) throw new Error('Metrics registry is already configured');
+				epoch.metrics = registry;
 			},
 			/**
 			 * Mirrors the production `metricsSnapshot()`, including its shape when
@@ -3174,7 +3175,7 @@ export default function uws(options = {}) {
 				// A module that imported counts as loaded: a failure from here on,
 				// such as its init throwing, is a reload failure.
 				handlerEverLoaded = true;
-				if (state.active && handlers === state.active.handlers && metrics === state.active.epoch.metrics) {
+				if (state.active && handlers === state.active.handlers && metrics === state.active.epoch.configuredMetrics) {
 					// The loaded handler kept its sockets through a failed reload and
 					// now admits new ones again.
 					if (handlerFailed) emitOperationalDiagnostic(viteHandlerRecoveredDiagnostic({
@@ -3189,6 +3190,7 @@ export default function uws(options = {}) {
 				await retireHandlers(state);
 				if (!isCurrent(state, generation)) return;
 				platformEpoch.handlers = handlers;
+				platformEpoch.configuredMetrics = metrics;
 				platformEpoch.metrics = metrics;
 				// Read after the old shutdown, which may restore what it wrapped.
 				const wrappedBefore = previous && !previous.epoch.abandoned ? wrappedBuiltins(previous.epoch) : [];

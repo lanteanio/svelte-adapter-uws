@@ -204,6 +204,33 @@ export function resolveMirroredRegistry(registry) {
 }
 
 /**
+ * Snapshot mirror registration state before binding a registry so a throwing
+ * `counter()` / `gauge()` / `histogram()` call during `setMetrics()` rolls back
+ * any partially registered families, `mirroredRegistries`, and `registryWrapped`.
+ *
+ * @param {any} [registry]
+ * @returns {{ rollback(): void }}
+ */
+export function beginMetricRegistration(registry) {
+	const prevWrapped = registryWrapped;
+	const existingKeys = new Set(mirror.keys());
+	const trackRegistry = registry !== null && (typeof registry === 'object' || typeof registry === 'function');
+	const prevMirrored = trackRegistry ? mirroredRegistries.get(registry) : undefined;
+	return {
+		rollback() {
+			registryWrapped = prevWrapped;
+			for (const key of mirror.keys()) {
+				if (!existingKeys.has(key)) mirror.delete(key);
+			}
+			if (trackRegistry) {
+				if (prevMirrored === undefined) mirroredRegistries.delete(registry);
+				else mirroredRegistries.set(registry, prevMirrored);
+			}
+		}
+	};
+}
+
+/**
  * Wrap a registry so every instrument it hands out also mirrors its values
  * under the name it was registered with.
  *
@@ -330,4 +357,64 @@ export function containMetricInstrument(instrument) {
 		if (typeof instrument[method] === 'function') wrapped[method] = contain(instrument[method]);
 	}
 	return wrapped;
+}
+
+/**
+ * Validate a runtime-attached metrics registry before binding adapter
+ * instruments onto it. Accepts both plain objects and callable registries
+ * (matching the platform contract's `object` requirement), requiring `counter`
+ * and `gauge` factories.
+ *
+ * @param {unknown} registry
+ * @returns {void}
+ */
+export function validateMetricsRegistry(registry) {
+	if (
+		registry == null ||
+		(typeof registry !== 'object' && typeof registry !== 'function') ||
+		typeof /** @type {any} */ (registry).counter !== 'function' ||
+		typeof /** @type {any} */ (registry).gauge !== 'function'
+	) {
+		throw new TypeError(
+			'setMetrics requires a metrics registry with counter() and gauge() methods'
+		);
+	}
+}
+
+const MAX_PRE_ATTACH_SERIES = 64;
+
+/**
+ * Bounded counter buffer used before `platform.setMetrics(registry)` attaches a
+ * live registry. Any adapter decision recorded during the boot window (such as
+ * pre-hook upgrade refusals arriving while `init()` is still running) is
+ * replayed verbatim into the attached counter once `setMetrics()` binds it.
+ */
+export function createPreAttachCounter() {
+	/** @type {Map<string, { labels: Record<string, string> | undefined, value: number }>} */
+	const pending = new Map();
+	return {
+		inc(/** @type {any} */ labels, /** @type {any} */ value) {
+			const key = labelKey(labels);
+			const amount = typeof value === 'number' && Number.isFinite(value) ? value : 1;
+			const existing = pending.get(key);
+			if (existing !== undefined) {
+				existing.value += amount;
+			} else if (pending.size < MAX_PRE_ATTACH_SERIES) {
+				pending.set(key, {
+					labels: labels === undefined || labels === null ? undefined : { ...labels },
+					value: amount
+				});
+			}
+		},
+		flush(/** @type {any} */ instrument) {
+			if (instrument == null || pending.size === 0) {
+				pending.clear();
+				return;
+			}
+			for (const entry of pending.values()) {
+				instrument.inc(entry.labels ?? {}, entry.value);
+			}
+			pending.clear();
+		}
+	};
 }

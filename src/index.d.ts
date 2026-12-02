@@ -702,6 +702,25 @@ export interface WebSocketOptions {
 	closeOnBackpressureLimit?: boolean;
 
 	/**
+	 * Maximum milliseconds a backpressured socket may wait for `drain` before a
+	 * deferred `ws.end(code, reason)` escalates to a forceful `ws.close()`.
+	 *
+	 * uWebSockets.js drops a close frame when `ws.getBufferedAmount()` is at or
+	 * near `maxBackpressure`, sending only a TCP FIN so the client sees `1006`
+	 * instead of the server's close code (`4429`, `4403`, `1013`, `1008`, etc.).
+	 * When a socket is backed up near `maxBackpressure`, the adapter immediately
+	 * marks it closing (blocking further outbound frames, native topic fan-out,
+	 * and inbound messages), waits for `drain` to clear headroom so the exact
+	 * close frame is delivered, and forcefully terminates the socket once this
+	 * bounded deadline expires if the peer never drains. Normal non-backpressured
+	 * closes execute synchronously with zero timer overhead. Must be a positive
+	 * integer at most 2147483647.
+	 *
+	 * @default 5000
+	 */
+	closeDrainTimeoutMs?: number;
+
+	/**
 	 * Enable per-message deflate compression. Pass `true` for `SHARED_COMPRESSOR`,
 	 * or a uWS compression constant (e.g. `uWS.DEDICATED_COMPRESSOR_4KB`) for finer
 	 * control.
@@ -1316,18 +1335,22 @@ export interface WebSocketOptions {
 	 * the registry; the adapter populates it and exposes it on
 	 * `platform.metrics`.
 	 *
-	 * **One instance, with the Vite plugin.** With the adapter's Vite plugin in
-	 * `vite.config.js` (`import uws from 'svelte-adapter-uws/vite'` - the
-	 * standard setup, it also provides dev WebSockets), the registry is bundled
-	 * into the app's own server graph and deduplicated with every route that
-	 * imports it, so `platform.metrics` and a direct
-	 * `import { metrics } from '$lib/server/metrics.js'` read the SAME
-	 * instance and either read point works. Without the plugin the adapter
-	 * falls back to a standalone bundle, which instantiates the module a
-	 * second time: adapter counters then land on a copy that only
-	 * `platform.metrics` can reach, a direct app-graph import reads the other,
-	 * empty copy, and any module-level side effect runs twice per process. The
-	 * build warns when it takes that fallback.
+	 * **One instance, with the Vite plugin - or attach at runtime.** With the
+	 * adapter's Vite plugin in `vite.config.js` (`import uws from
+	 * 'svelte-adapter-uws/vite'` - the standard setup, it also provides dev
+	 * WebSockets), the registry is bundled into the app's own server graph and
+	 * deduplicated with every route that imports it, so `platform.metrics` and a
+	 * direct `import { metrics } from '$lib/server/metrics.js'` read the SAME
+	 * instance and either read point works. Without the plugin the adapter falls
+	 * back to a standalone bundle, which instantiates the module a second time:
+	 * adapter counters then land on a copy that only `platform.metrics` can
+	 * reach, a direct app-graph import reads the other, empty copy, and any
+	 * module-level side effect runs twice per process. The build warns when it
+	 * takes that fallback. To avoid bundling a separate metrics entry altogether
+	 * (for example when the metrics module carries boot-time side effects or
+	 * must stay strictly inside the app's server graph), leave `metrics` unset
+	 * here and call `platform.setMetrics(registry)` inside your `init({ platform })`
+	 * hook instead.
 	 *
 	 * @example
 	 * ```js
@@ -4427,14 +4450,15 @@ export interface Platform {
 	readonly protection: 'normal' | 'elevated' | 'siege';
 
 	/**
-	 * The metrics registry configured via `WebSocketOptions.metrics` (a module
-	 * path whose default export is the registry), or `null` when unset. This is
-	 * the SAME instance the adapter populates with admission/posture instruments,
-	 * so a scrape route can expose its Prometheus-text output directly. With the
-	 * Vite plugin the module is bundled into the app's own server graph, so a
-	 * direct import of the metrics module reads this same instance; on a build
-	 * made without the plugin (standalone fallback, the build warns), this
-	 * property is the only read point that reaches the populated copy.
+	 * The metrics registry configured via `WebSocketOptions.metrics` or attached
+	 * at runtime via `platform.setMetrics(registry)`, or `null` when unset. This
+	 * is the SAME instance the adapter populates with admission/posture
+	 * instruments, so a scrape route can expose its Prometheus-text output
+	 * directly. With the Vite plugin (or when attached via `platform.setMetrics`)
+	 * a direct import of the app's metrics module reads this same instance; on a
+	 * build made with `WebSocketOptions.metrics` and without the plugin
+	 * (standalone fallback, the build warns), this property is the only read
+	 * point that reaches the populated copy.
 	 *
 	 * @example
 	 * ```js
@@ -4446,6 +4470,38 @@ export interface Platform {
 	 * ```
 	 */
 	readonly metrics: MetricsRegistry | null;
+
+	/**
+	 * Attach a live `MetricsRegistry` to this worker at runtime, typically inside
+	 * your `hooks.ws` `init({ platform })` hook.
+	 *
+	 * Use this instead of `WebSocketOptions.metrics` when your application owns
+	 * a single shared metrics registry in its server module graph and does not
+	 * want the build to bundle a second entry point for the metrics module. Every
+	 * adapter counter, gauge, and optional histogram - including pre-hook upgrade
+	 * refusals (`403` `bad_origin`, `429` `ip_rate_limit`, `503`
+	 * `connection_capacity` / `deferred_overflow` / `over_capacity` / `siege`),
+	 * transport RED metrics, and `platform.metricsSnapshot()` - binds to this
+	 * registry immediately, and any pre-attach upgrade counts recorded during the
+	 * boot window are replayed onto it.
+	 *
+	 * Idempotent when called again with the exact same registry reference; throws
+	 * `TypeError` if `registry` does not implement `counter` and `gauge`, and
+	 * throws `Error` if a different registry is already configured (either via
+	 * `WebSocketOptions.metrics` or an earlier `platform.setMetrics()` call).
+	 * Worker-local: call it from each worker's `init` hook in clustered mode.
+	 *
+	 * @example
+	 * ```js
+	 * // src/hooks.ws.js
+	 * import { metrics } from '$lib/server/metrics.js';
+	 *
+	 * export function init({ platform }) {
+	 *   platform.setMetrics(metrics);
+	 * }
+	 * ```
+	 */
+	setMetrics(registry: MetricsRegistry): void;
 
 	/**
 	 * Cluster-wide metrics in Prometheus text format, or `null` when no

@@ -619,7 +619,11 @@ const COPY_AUTHORITY_SYNTAX = Object.freeze({
 	// emits a throttled diagnostic when saturated while keeping binary codec
 	// metadata on relay calls. No frame byte is read, allocated, or copied, and
 	// no copy primitive entered.
-	publishWire: '3dee45c30199e76c61277de9055f58938899e71fd6d52ce3fe502e43bbcfbbdb',
+	// Re-pinned for pending-close cohort guard: the shared-topic
+	// promotion walk in publishWire skips sockets where isClosePending(ws) is
+	// true before calling joinSharedCohort. WeakMap membership check only; no
+	// frame byte is read, allocated, or copied, and no copy primitive entered.
+	publishWire: 'f01a36e9fddbb78b2ad8ef52fdba20d092b2aa495aeb3d80f2cd46cb5cc5900b',
 	deliverStatelessWireFanout: '98c4246e4bea446d1647f6bf0b13fb0e0cde521ac27dfe899eff42b884113afa',
 	dispatchIngressFrame: '8d59de14ecf13343b9f1c168a5987c0646478f7c0acb8c5cc8dffaa3d763144e',
 	// Re-pinned for recipient delivery authorization: the default sender is the
@@ -1350,7 +1354,18 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// literals) plus mirroredRegistries WeakMap and resolveMirroredRegistry in
 	// utils/metrics.js so smooth authorities share cluster mirroring. Off every
 	// frame path; no frame byte is read, allocated, or copied.
-	ingress: '9eeda11ba4291aea282e1e2b6f76ecce5b3ac93aad5007975dd967bbcd60e3de',
+	// Re-pinned for utils/metrics.js (reached via utils.js): adds
+	// validateMetricsRegistry (shape check for counter/gauge methods) and
+	// createPreAttachCounter (bounded 64-series Map accumulator for boot-window
+	// upgrade counts replayed on platform.setMetrics). Scalar metadata and
+	// boot-time registration helpers only; no frame byte is read, allocated, or
+	// copied, and no copy primitive entered.
+	// Re-pinned for atomic metrics rollback (utils/metrics.js adds
+	// beginMetricRegistration and normalizes unlabelled pre-attach flush to {})
+	// and pending-close guards (utils/delivery-authorization.js,
+	// utils/close-frame.js). Cold registration and closing-socket control checks
+	// only; no frame byte is read, allocated, or copied, and no copy primitive entered.
+	ingress: '53203c1cb5126b9dddb4ecf71d302020642d2ea38ec41ac3c7ba188a90063c62',
 	// Re-pinned for the publishWireBatch stamping-loop change: the
 	// drift is three scalar locals (a running highest seq and message/byte
 	// accumulators) plus the move of `maxSeenSeq.set`, `stats.m/b` and
@@ -2660,7 +2675,27 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// METRIC_SOURCE_GROUPS.smooth (frozen literals), and resolveMirroredRegistry
 	// WeakMap lookup in utils/metrics.js. Off every frame path; no frame byte
 	// is read, allocated, or copied.
-	platform: '96d1b3278d3d6c89bb76e93eb6cce9fb3618552d8a3b5f778e1b856328fbc852',
+	// Re-pinned for runtime metrics registration and backpressure-safe close
+	// delivery: utils/metrics.js adds validateMetricsRegistry and
+	// createPreAttachCounter, handler/state.js adds activeMetricsRegistry and
+	// setMetricsHandler slots on counters, handler/metrics-snapshot.js reads
+	// activeMetricsRegistry, handler/platform.js exposes setMetrics(registry) and
+	// reads activeMetricsRegistry on get metrics, and handler/control-egress.js
+	// short-circuits with CONTROL_GONE when isClosePending(ws) from
+	// utils/close-frame.js is true (WeakMap lookup + bounded drain timer on
+	// closing sockets only). No publish/fan-out byte path changed, no frame byte
+	// is read, allocated, or copied, and no copy primitive entered.
+	// Re-pinned for pending-close guards (handler/platform.js skips
+	// pending-close sockets in shared-topic promotion and aborts async subscribe
+	// landings, handler/cohort.js and utils/subscription-topics.js guard cohort
+	// subscribes, utils/delivery-authorization.js adds isClosePending guards and
+	// cancelPending, utils/close-frame.js snapshots <=123-byte close reasons via
+	// TextDecoder with ignoreBOM and preserves recovery attribution on deadline
+	// escalation) and atomic runtime metrics (utils/metrics.js
+	// beginMetricRegistration + {} unlabelled flush, handler/pressure-metrics.js
+	// setOsPressureSources). Control/registration paths only; no publish/fan-out
+	// byte path changed, no frame byte is copied.
+	platform: '9c9c275124a8b04035941f240309d8e9dd7a9d027646aaad997839e3354c2392',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,
@@ -3214,7 +3249,17 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// smooth_commands_evicted_total, its queue label domain (frozen literals),
 	// and resolveMirroredRegistry WeakMap lookup in utils/metrics.js. Off every
 	// fan-out path; no frame byte is read, allocated, or copied.
-	'wire-fanout': '9a0c029e4fd4d6d2c8fb9151f84b290240cca461a4513e784dddc381083f927d',
+	// Re-pinned for utils/metrics.js (reached via utils.js): adds
+	// validateMetricsRegistry and createPreAttachCounter for runtime
+	// platform.setMetrics(registry). Scalar registration helpers only;
+	// no frame byte is read, allocated, or copied, and no copy primitive entered.
+	// Re-pinned for atomic runtime metrics (utils/metrics.js adds
+	// beginMetricRegistration and normalizes unlabelled pre-attach flush to {})
+	// and pending-close guards (utils/delivery-authorization.js,
+	// utils/close-frame.js reached transitively). Control and registration
+	// helpers only; no frame byte is read, allocated, or copied, and no copy
+	// primitive entered.
+	'wire-fanout': '531efcdcd6b037a9051bfc3ca1099335086a62a060503e1f8f132333bc8b31cd',
 	// Re-pinned for the replenish backlog report, whose drift is this graph's
 	// own root module: requestNFrame's optional `queued` serialization arm (a
 	// client-to-server control-frame builder, called on no server frame path)
@@ -3363,7 +3408,17 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// smooth_commands_evicted_total, its queue label domain (frozen literals),
 	// and resolveMirroredRegistry WeakMap lookup in utils/metrics.js. Off every
 	// frame path; held payload references and copy boundaries are unchanged.
-	'delivery-authorization': '6f45829d6eaf076593356aa4552778949062ef5749af59f3f99b762d4e015082',
+	// Re-pinned for pending-close delivery-authorization hardening:
+	// utils/delivery-authorization.js checks isClosePending(ws) from
+	// utils/close-frame.js across send/sendReplaceable/control/admit/walk/pump/
+	// fail/endConnection/endNow/drain/pendingBytes, guards deferred control()
+	// receipt.onDrop against double fire, and adds cancelPending(ws) so
+	// closeOnOverflow and pending policy timers never overwrite or destroy a
+	// backpressure-deferred close frame; utils/close-frame.js snapshots cold
+	// <=123-byte close reasons to immutable strings via TextDecoder (ignoreBOM)
+	// and preserves recovery attribution on deadline escalation. Held payload
+	// references and zero-copy boundaries are unchanged.
+	'delivery-authorization': '02bccbf95ce3336ef82c2abb6502cc082cfa869e2c31f8e7ac9d8adb20df9785',
 });
 /**
  * Insert a mutation at its marker. A marker that no longer occurs in the source

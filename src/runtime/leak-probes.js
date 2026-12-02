@@ -207,7 +207,7 @@ export function createResourceGrowthAuditor(config = {}) {
 	const windowSize = config.window ?? DEFAULT_WINDOW;
 	const jitterMs = config.jitterMs ?? DEFAULT_JITTER_MS;
 	const onGrowth = typeof config.onGrowth === 'function' ? config.onGrowth : null;
-	const metrics = config.metrics && typeof config.metrics.inc === 'function' ? config.metrics : null;
+	let metrics = config.metrics && typeof config.metrics.inc === 'function' ? config.metrics : null;
 	// Default the minimum window to the smaller of the shipped kernel default and
 	// the trailing window, so the auditor can flag before the window has filled to
 	// its cap but never on a one- or two-sample fluke.
@@ -263,6 +263,9 @@ export function createResourceGrowthAuditor(config = {}) {
 		start,
 		stop,
 		runOnce,
+		setMetrics(next) {
+			metrics = next && typeof next.inc === 'function' ? next : null;
+		},
 		get stats() { return stats; }
 	};
 }

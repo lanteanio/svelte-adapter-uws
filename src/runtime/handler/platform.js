@@ -5,6 +5,8 @@ import { wsModule } from '../ws-handler-bridge.js';
 import { runUnsubscribeHook } from '../utils/unsubscribe-hook.js';
 import { metricsRegistry } from '../metrics-bridge.js';
 import { metricsSnapshot } from './metrics-snapshot.js';
+import { validateMetricsRegistry } from '../utils/metrics.js';
+import { isClosePending } from '../utils/close-frame.js';
 import { isWarmupRequest } from './warmup-registry.js';
 import { parentPort, workerData } from 'node:worker_threads';
 import { isUint8Array } from 'node:util/types';
@@ -982,6 +984,7 @@ export const platform = {
 				if (existingSharedCap === undefined) {
 					sharedTopics.set(topic, wire.capability);
 					for (const ws of wsConnections) {
+						if (isClosePending(ws)) continue;
 						let ud;
 						try { ud = ws.getUserData(); } catch { continue; }
 						const subs = ud[WS_SUBSCRIPTIONS];
@@ -2392,6 +2395,7 @@ export const platform = {
 			}
 			return 'FORBIDDEN';
 		}
+		if (isClosePending(ws)) { settlePendingSubscribe(ud, topic, pendingToken); return null; }
 		if (exceedsSubscriptionCap({ held: heldAfter, size: subs.size, max: MAX_SUBSCRIPTIONS_PER_CONNECTION })) { settlePendingSubscribe(ud, topic, pendingToken); return 'RATE_LIMITED'; }
 		// Revocation tombstone: platform.unsubscribe ran while the hook
 		// awaited, so the grant was revoked before it materialized - discard
@@ -2407,7 +2411,7 @@ export const platform = {
 		catch { counters.closedWsAborts++; return null; }
 		addLogicalSubscription(subs, topic);
 		// Programmatic join of an already-shared topic cohorts the socket too.
-		if (sharedTopics.has(topic)) joinSharedCohort(ws, ws.getUserData(), topic, sharedTopics.get(topic));
+		if (!isClosePending(ws) && sharedTopics.has(topic)) joinSharedCohort(ws, ws.getUserData(), topic, sharedTopics.get(topic));
 		return null;
 	},
 
@@ -3203,7 +3207,30 @@ export const platform = {
 	 * this property is the only read point that reaches the populated copy.
 	 */
 	get metrics() {
-		return metricsRegistry;
+		return counters.activeMetricsRegistry ?? metricsRegistry;
+	},
+
+	/**
+	 * Attach a live metrics registry at runtime (typically inside `init({ platform })`)
+	 * so the adapter registers its own instruments - including pre-hook upgrade
+	 * refusal counters (`upgrade_rejected_total{reason}`) - directly onto the
+	 * application's single shared registry without setting `websocket.metrics` or
+	 * bundling a duplicate copy of the metrics module.
+	 *
+	 * Idempotent when called again with the same registry reference; throws if a
+	 * different registry is already configured (statically or via an earlier call).
+	 *
+	 * @param {any} registry
+	 */
+	setMetrics(registry) {
+		validateMetricsRegistry(registry);
+		const current = counters.activeMetricsRegistry ?? metricsRegistry;
+		if (current === registry) return;
+		if (current != null) throw new Error('Metrics registry is already configured');
+		if (counters.setMetricsHandler !== null) {
+			counters.setMetricsHandler(registry);
+		}
+		counters.activeMetricsRegistry = registry;
 	},
 
 	/**

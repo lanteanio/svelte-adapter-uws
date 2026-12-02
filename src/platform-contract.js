@@ -53,6 +53,7 @@ export const PLATFORM_MEMBERS = Object.freeze([
 	"sendTo",
 	"sendWire",
 	"sendWireBatch",
+	"setMetrics",
 	"subscribe",
 	"subscribers",
 	"topic",

@@ -83,7 +83,7 @@ function detectSetCookieOnUpgrade(source) {
  */
 export const KNOWN_WEBSOCKET_OPTION_KEYS = new Set([
 	'handler', 'path', 'authPath', 'adminPath', 'adminAuthAcknowledged', 'metrics', 'primaryInit', 'workers',
-	'maxPayloadLength', 'idleTimeout', 'maxBackpressure', 'closeOnBackpressureLimit', 'maxTopicSeqEntries',
+	'maxPayloadLength', 'idleTimeout', 'maxBackpressure', 'closeOnBackpressureLimit', 'closeDrainTimeoutMs', 'maxTopicSeqEntries',
 	'sendPingsAutomatically', 'compression', 'allowedOrigins',
 	'upgradeTimeout', 'upgradeRateLimit', 'upgradeRateLimitWindow', 'upgradeAdmission',
 	'messageAdmission', 'egress',
@@ -486,6 +486,10 @@ export function serializeWsOptions(websocket, adminPath) {
 		// would otherwise wedge a worker's outbound queue. Default false
 		// keeps the zero-config shed-and-continue behavior byte-identical.
 		closeOnBackpressureLimit: websocket?.closeOnBackpressureLimit ?? false,
+		// Bounded wait (ms) for a backpressured socket to drain below
+		// maxBackpressure so its close frame is delivered instead of dropped.
+		// After the deadline, an unresponsive peer is forcefully closed.
+		closeDrainTimeoutMs: websocket?.closeDrainTimeoutMs ?? 5000,
 		sendPingsAutomatically: websocket?.sendPingsAutomatically ?? true,
 		compression: websocket?.compression ?? false,
 		allowedOrigins: websocket?.allowedOrigins ?? 'same-origin',

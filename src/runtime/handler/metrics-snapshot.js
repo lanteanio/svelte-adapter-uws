@@ -17,6 +17,7 @@
 
 import { parentPort, threadId } from 'node:worker_threads';
 import { metricsRegistry } from '../metrics-bridge.js';
+import { counters } from './state.js';
 import { mergeSamples } from '../utils/metrics-merge.js';
 import { readMetricMirror } from '../utils/metrics.js';
 import { randomUuid, setTimer, clearTimer } from '../runtime.js';
@@ -130,7 +131,7 @@ export function resolveMetricsSnapshot(id, reports, expected, reporting) {
  *   registry is configured.
  */
 export function metricsSnapshot(options) {
-	if (metricsRegistry == null) return Promise.resolve(null);
+	if ((counters.activeMetricsRegistry ?? metricsRegistry) == null) return Promise.resolve(null);
 
 	// Single process: nothing to collect from, but the same merge runs so the
 	// output shape does not depend on the deployment mode.

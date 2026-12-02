@@ -65,6 +65,10 @@ adapter({
     // zero-config shed-and-continue behavior. Watch platform.pressure.maxBufferedBytes.
     closeOnBackpressureLimit: false, // default: false
 
+    // Maximum ms a backpressured socket waits for drain so a deferred ws.end()
+    // close frame can be written before escalating to a forceful ws.close().
+    closeDrainTimeoutMs: 5000, // default: 5000
+
     // Enable per-message deflate. Default false (byte-identical to no
     // compression). `true` = SHARED_COMPRESSOR; a uWS constant (e.g.
     // uWS.DEDICATED_COMPRESSOR_4KB) for finer control. Applied per frame,
@@ -106,6 +110,8 @@ These options control how the server handles misbehaving or slow WebSocket clien
 **`maxBackpressure`** (default: 1 MB) - the per-connection outbound send buffer, AND the threshold above which `publish` / `send` / `publishBatched` silently skip a subscriber. When a specific subscriber's buffer is over this size, uWS drops that frame _for that subscriber only_ while continuing to deliver to every non-backpressured subscriber. This makes `publish` / `send` / `publishBatched` volatile-by-default for slow consumers (the right behavior for cursor positions, typing indicators, presence pings - see "Volatile / fire-and-forget delivery" below). The `drain` hook fires per-connection when the buffer empties again. `platform.pressure.droppedFrames` / `.droppedBytes` report the exact uWS drop events in the last pressure window, and `ws_dropped_frames_total` / `ws_dropped_bytes_total` retain cumulative counts. The bounded queue-depth gauges remain headroom telemetry; they are not used to infer loss. Lower this if you want subscribers shed sooner; raise it if you prefer to keep the connection queued and absorb temporary slowness. uWS's own default is 64 KB; this adapter sets 1 MB to favor keeping the connection alive under pub/sub spikes.
 
 **`closeOnBackpressureLimit`** (default: `false`) - when `true`, uWS **closes** a connection that stays pinned over `maxBackpressure` instead of perpetually shedding its frames. The default shed-and-continue behavior keeps the connection alive and silently drops frames past the cap, which is correct for a transient spike but lets a permanently-slow client tie up buffer memory indefinitely; opt in to drop such a client instead. This is the bounded-recovery knob for a chronically slow consumer that would otherwise wedge a worker's outbound queue. Watch `platform.pressure.maxBufferedBytes` / `platform.pressure.backpressuredConnections` (or the `ws_backpressure_max_bytes` / `ws_backpressure_connections` metrics gauges) to decide whether your workload needs it. Default `false` is byte-identical to the previous behavior.
+
+**`closeDrainTimeoutMs`** (default: `5000`) - maximum milliseconds a backpressured socket may wait for `drain` so a deferred `ws.end(code, reason)` close frame can be delivered before the adapter forcefully terminates the socket with `ws.close()`. In `uWebSockets.js`, calling `ws.end()` while `ws.getBufferedAmount()` is at or near `maxBackpressure` drops the close frame and sends only a TCP FIN, so the client observes `1006` instead of the server's close code (`4429`, `4403`, `1013`, `1008`, etc.). Both the production runtime and `createTestServer` intercept backpressured closes, immediately mark the socket closing (refusing further outbound sends, native topic fan-out, and inbound messages), emit the exact close frame as soon as `drain` clears headroom, and terminate after `closeDrainTimeoutMs` if the peer never drains. Non-backpressured closes execute synchronously with zero timer overhead. Under `vite dev`, Node's `ws` library queues close frames on the underlying `net.Socket` writable buffer past backpressure rather than dropping them.
 
 **`compression`** (default: `false`) - per-message deflate for outbound frames. The default is byte-identical to no compression. Set `true` for `SHARED_COMPRESSOR` (one shared sliding window across all sockets), or pass a uWS constant like `uWS.DEDICATED_COMPRESSOR_4KB` (a per-socket window whose memory grows with connection count). When a compressor is configured, compression is applied **per frame, not blanket**: text frames (`publish` / `send`) compress by default, binary codec frames (`publishWire` / `sendWire`) are opt-in, the **cursor** plugin stays uncompressed (its 60 Hz hot path), and the **presence** plugin opts in (low-frequency). This split matters because permessage-deflate CPU scales **per subscriber** - uWS does not compress-once-and-fan-out, even for `SHARED_COMPRESSOR`. Measure your own subscriber count and payload with `node bench/ws-compression-cpu.mjs`; for a high-frequency, high-fan-out **text** topic, pass `{ compress: false }` to `publish` / `send` to opt it out. None of this applies until you enable compression.
 
@@ -273,6 +279,17 @@ TimeoutStopSec=45s
 **`metrics`** (default: off) - a **module path** whose default export (or a named `metrics` / `registry` export) is a Prometheus-style registry that makes the whole admission stack chartable. Any registry implementing the four-method contract below works - the `createMetrics()` registry from [`svelte-adapter-uws-extensions/prometheus`](https://github.com/lanteanio/svelte-adapter-uws-extensions) fits as-is and owns naming concerns like a global prefix.
 
 It is a module path (like `handler`), not a live object: adapter options are serialized into the build, so a registry constructed inline in `svelte.config.js` never reaches the production runtime. Put the registry in its own module; the adapter populates it and exposes it on `platform.metrics`. With the Vite plugin (the standard setup) the module is bundled into the app's own server graph, so `platform.metrics` and a direct import read the **same instance**; without the plugin the build falls back to a standalone bundle, warns, and only `platform.metrics` reaches the populated copy.
+
+Alternatively, leave `websocket.metrics` unset and attach your app's single runtime registry inside `init({ platform })` with `platform.setMetrics(registry)`. That keeps your metrics module strictly inside the app's own server graph (zero duplicate bundling or double boot side effects), binds every adapter instrument - including pre-hook upgrade refusals (`403` `bad_origin`, `429` `ip_rate_limit`, `503` `connection_capacity` / `deferred_overflow` / `over_capacity` / `siege`), transport RED metrics, and `platform.metricsSnapshot()` - and replays any pre-attach boot-window upgrade counts onto the registry. Calling `platform.setMetrics(registry)` again with the same reference is idempotent; passing a different registry after one is already configured throws.
+
+```js
+// src/hooks.ws.js (runtime attachment without websocket.metrics)
+import { metrics } from "$lib/server/metrics.js";
+
+export function init({ platform }) {
+  platform.setMetrics(metrics);
+}
+```
 
 ```js
 // src/lib/server/metrics.js
