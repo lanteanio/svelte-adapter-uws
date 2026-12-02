@@ -1,8 +1,8 @@
-// RT-2587: Independent bounded reference model, 10-invariant checks, portable
+// Independent bounded reference model, 10-invariant checks, portable
 // versioned traces, and seeded delta-minimizing exploration for one recipient
 // delivery-authorization queue inside `svelte-adapter-uws/sim`.
 //
-// Experiment Card (RT-2587):
+// Experiment Card:
 // - Question: Does `src/runtime/utils/delivery-authorization.js` satisfy all 10
 //   recipient-queue safety, ordering, deadline-equality, ref-release, and
 //   diagnostic-redaction invariants and match an independent bounded reference
@@ -38,7 +38,7 @@ const traceBundle = JSON.parse(
 	readFileSync(new URL('../test-vectors/delivery-authorization-traces.json', import.meta.url), 'utf8')
 );
 
-describe('RT-2587: portable delivery-authorization conformance traces', () => {
+describe('portable delivery-authorization conformance traces', () => {
 	it('ships a schema-versioned portable bundle containing all 7 initial traces with synthetic payloads only', () => {
 		expect(traceBundle.schemaVersion).toBe(DELIVERY_CONFORMANCE_SCHEMA_VERSION);
 		expect(traceBundle.invariants).toHaveLength(10);
@@ -68,7 +68,7 @@ describe('RT-2587: portable delivery-authorization conformance traces', () => {
 	}
 });
 
-describe('RT-2587: held-out edge cases and boundary invariants', () => {
+describe('held-out edge cases and boundary invariants', () => {
 	it('handles zero-size binary application and zero-size control frames cleanly alongside normal frames', async () => {
 		const trace = {
 			schemaVersion: DELIVERY_CONFORMANCE_SCHEMA_VERSION,
@@ -248,7 +248,7 @@ describe('RT-2587: held-out edge cases and boundary invariants', () => {
 	});
 });
 
-describe('RT-2587: bounded seeded history exploration and delta-minimization', () => {
+describe('bounded seeded history exploration and delta-minimization', () => {
 	it('reports no discrepancy within the declared scope across 120 bounded seeded histories', async () => {
 		const report = await exploreDeliveryConformance({ count: 120, startSeed: 1, maxSteps: 18 });
 		expect(report.firstMismatch, JSON.stringify(report.firstMismatch, null, 2)).toBeNull();

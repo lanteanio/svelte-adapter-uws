@@ -523,7 +523,7 @@ export function createResourceGrowthAuditor(config: {
 /** A connection-churn scenario (connect+subscribe+publish+close cycles); use as `scenario`. */
 export function churnScenario(api: SimApi, opts: { clients: number; topics: string[] }): Promise<void>;
 
-// - Delivery-authorization recipient-queue conformance model (RT-2587) -------
+// - Delivery-authorization recipient-queue conformance model -----------------
 
 /** Schema version for portable recipient delivery-queue conformance traces. */
 export const DELIVERY_CONFORMANCE_SCHEMA_VERSION: number;

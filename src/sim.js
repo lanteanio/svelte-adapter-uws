@@ -1189,7 +1189,7 @@ export function checkSimGoldens(golden, swarmResult, opts = {}) {
 	return { ok, totalWeight, driftWeight, maxDriftWeight, drifts, configMismatch, counts: { changed, missing, added, matched } };
 }
 
-// - Delivery-authorization recipient-queue conformance model (RT-2587) -------
+// - Delivery-authorization recipient-queue conformance model -----------------
 // Independent bounded executable reference model, 10-invariant checker,
 // versioned trace runner, and seeded delta-minimizing history explorer for one
 // recipient delivery queue (`src/runtime/utils/delivery-authorization.js`).
@@ -2755,7 +2755,7 @@ async function minimizeDeliveryTrace(originalTrace, opts) {
 		return !res.ok;
 	};
 
-	// Phase 1: ddmin chunk removal.
+	// First, ddmin chunk removal.
 	let n = 2;
 	while (best.actions.length >= 2 && n <= best.actions.length) {
 		const chunkSize = Math.ceil(best.actions.length / n);
@@ -2775,7 +2775,7 @@ async function minimizeDeliveryTrace(originalTrace, opts) {
 		}
 	}
 
-	// Phase 2: 1-minimal backward single-action pass.
+	// Then a 1-minimal backward single-action pass.
 	let changed = true;
 	while (changed && best.actions.length > 1) {
 		changed = false;
