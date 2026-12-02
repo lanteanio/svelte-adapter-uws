@@ -2629,7 +2629,7 @@ connect({ url: "wss://my-app.com/ws" });
 const todos = on("todos");
 ```
 
-When `url` is set, `path` is ignored and the `window` check is bypassed, so the client works in environments without a browser DOM. All other features (reconnect, backoff, batch resubscription, topic stores) work the same way.
+When `url` is set, `path` is ignored and the `window` check is bypassed, so the client works in environments without a browser DOM. All other features (reconnect, backoff, batch resubscription, topic stores) work the same way. For deployments that admit sockets with single-use URL credentials, pass an async `resolveUrl` provider instead (mutually exclusive with `url`); see [per-attempt connection URL provider](./docs/connection-url-provider.md).
 
 > **Note:** Your server's `allowedOrigins` config must include the origin your client connects from (or `'*'` during development). See the [cross-origin and native app usage](#cross-origin-and-native-app-usage) section.
 

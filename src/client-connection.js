@@ -110,17 +110,20 @@ function wireCodecForTopic(topic) {
  * Ensure the singleton connection exists.
  * @param {import('./client.js').ConnectOptions} [options]
  * @param {boolean} [explicit]
+ * @param {any} [urlResolver]
  * @returns {ReturnType<typeof createConnection>}
  */
-export function ensureConnection(options, explicit = false) {
+export function ensureConnection(options, explicit = false, urlResolver = null) {
 	if (!singleton || (explicit && singletonClosed)) {
+		const followers = [...connectionFollowers];
+		const connection = createConnection(options || {}, urlResolver);
 		singletonCreatedBy = explicit ? 'explicit' : 'implicit';
 		singletonClosed = false;
-		const connection = createConnection(options || {});
 		singleton = connection;
-		for (const follow of [...connectionFollowers]) {
+		connection._start();
+		for (const follow of followers) {
 			if (singleton !== connection) break;
-			follow(connection);
+			if (connectionFollowers.has(follow)) follow(connection);
 		}
 	}
 	return singleton;
@@ -401,9 +404,10 @@ function failureDiagnosticText(diagnosticReason) {
 
 // Close codes that indicate the server has permanently rejected this client.
 // Reconnecting would be pointless (credentials invalid, policy violation, etc.).
+const UNAUTHORIZED_CLOSE_CODE = 4401;
 const TERMINAL_CLOSE_CODES = new Set([
 	1008, // Policy Violation
-	4401, // Unauthorized (custom)
+	UNAUTHORIZED_CLOSE_CODE, // Unauthorized (custom)
 	REVOCATION_CLOSE_CODE, // 4403 Forbidden (custom); a revocation when its reason is a token
 ]);
 
@@ -474,13 +478,15 @@ export function classifyCloseCode(code) {
 
 /**
  * @param {import('./client.js').ConnectOptions} options
+ * @param {any} [urlResolver]
  * @returns {import('./client.js').WSConnection & { _onEvent: (topic: string, event: string) => import('svelte/store').Readable<unknown> }}
  *   the topic members (`on`, `_onEvent`, `subscribe`, `events` and the rest)
  *   arrive with the topic plane
  */
-function createConnection(options) {
+function createConnection(options, urlResolver = null) {
 	const {
 		url,
+		refreshOnUnauthorized = false,
 		path = '/ws',
 		reconnectInterval = 3000,
 		maxReconnectInterval = 300000,
@@ -488,6 +494,8 @@ function createConnection(options) {
 		debug = false,
 		auth = false
 	} = options;
+
+	const hasExplicitTarget = Boolean(url || urlResolver);
 
 	// Resolve the auth preflight path. `auth: true` -> default '/__ws/auth',
 	// `auth: '/custom'` -> use the provided path, `auth: false` (default) -> disabled.
@@ -508,10 +516,12 @@ function createConnection(options) {
 
 	/** @type {Promise<any> | null} deduped in-flight auth preflight */
 	let authInFlight = null;
-	/** @type {AbortController | null} */
+	/** @type {AbortController | null} active abort controller for auth or url resolver */
 	let authAbort = null;
-	/** @type {ReturnType<typeof setTimer> | null} */
+	/** @type {ReturnType<typeof setTimer> | null} active attempt deadline for auth or url resolver */
 	let authTimer = null;
+	/** @type {object | null} active token while url resolver is pending */
+	let resolveInFlight = null;
 	let connectionGeneration = 0;
 	let offlineSimulated = false;
 
@@ -888,7 +898,7 @@ function createConnection(options) {
 		const clearAuth = () => {
 			if (authInFlight !== pending) return;
 			authInFlight = null;
-			authAbort = null;
+			if (authAbort === abort) authAbort = null;
 		};
 		pending.then(clearAuth, clearAuth);
 		return pending;
@@ -907,11 +917,64 @@ function createConnection(options) {
 		const abort = authAbort;
 		authAbort = null;
 		authInFlight = null;
+		resolveInFlight = null;
 		if (authTimer !== null) clearTimer(authTimer);
 		authTimer = null;
 		if (socketAttemptTimer !== null) clearTimer(socketAttemptTimer);
 		socketAttemptTimer = null;
 		abort?.abort();
+	}
+
+	/**
+	 * Reset retry backoff and any URL resolver refetch streak.
+	 */
+	function resetBackoff() {
+		attempt = backoffAttempt = 0;
+		urlResolver?.reset();
+	}
+
+	/**
+	 * Apply a URL resolver failure outcome while guarding against re-entrant close/cancel.
+	 * @param {number} generation
+	 * @param {any} payload
+	 * @param {boolean} [terminal]
+	 * @param {number} [floorMs]
+	 * @param {number} [refetchDelayMs]
+	 */
+	function failUrlResolve(generation, payload, terminal, floorMs, refetchDelayMs) {
+		reconnectAttemptReserved = false;
+		if (terminal) {
+			terminalClosed = true;
+			permaClosedStore.set(true);
+		}
+		failureStore.set(payload);
+		if (!terminal && !currentAttempt(generation)) return;
+		statusStore.set(terminal ? 'failed' : 'disconnected');
+		if (terminal || !currentAttempt(generation)) return;
+		scheduleReconnect(undefined, floorMs, refetchDelayMs);
+	}
+
+	/** @param {number} generation */
+	function resolveAndOpen(generation) {
+		if (!urlResolver) {
+			openSocket(getUrl(), generation);
+			return;
+		}
+		const token = {};
+		resolveInFlight = token;
+		urlResolver.run(
+			attempt,
+			lastCloseCode,
+			lastCloseReason,
+			debug,
+			(handle) => { authAbort = handle; },
+			(urlOrFail, terminal, floorMs, refetchMs) => {
+				if (resolveInFlight === token) resolveInFlight = authAbort = null;
+				if (!currentAttempt(generation)) return;
+				if (typeof urlOrFail === 'string') openSocket(urlOrFail, generation);
+				else failUrlResolve(generation, urlOrFail, terminal, floorMs, refetchMs);
+			}
+		);
 	}
 
 	function clearReconnect(refundAttempt = false) {
@@ -937,9 +1000,9 @@ function createConnection(options) {
 
 	function doConnect() {
 		if (intentionallyClosed || terminalClosed || offlineSimulated || pageSuspended) return;
-		if (!url && typeof window === 'undefined') return;
+		if (!hasExplicitTarget && typeof window === 'undefined') return;
 		if (ws && (ws.readyState === WebSocket.CONNECTING || ws.readyState === WebSocket.OPEN)) return;
-		if (authInFlight) return;
+		if (authInFlight || resolveInFlight) return;
 		const generation = ++connectionGeneration;
 		plane?.attempt();
 		if (ws) {
@@ -1003,19 +1066,24 @@ function createConnection(options) {
 					if (currentAttempt(generation)) scheduleReconnect();
 					return;
 				}
-				if (currentAttempt(generation)) openSocket();
+				if (currentAttempt(generation)) resolveAndOpen(generation);
 			});
 			return;
 		}
-		openSocket();
+		resolveAndOpen(generation);
 	}
 
-	function openSocket() {
+	/**
+	 * @param {string} targetUrl
+	 * @param {number} generation
+	 */
+	function openSocket(targetUrl, generation) {
 		try {
-			ws = new WebSocket(getUrl());
+			ws = new WebSocket(targetUrl);
 		} catch {
 			reconnectAttemptReserved = false;
-			scheduleReconnect();
+			if (urlResolver) failUrlResolve(generation, urlResolver.fail());
+			else if (currentAttempt(generation)) scheduleReconnect();
 			return;
 		}
 		// Identity capture for the handlers below. A replaced socket's late
@@ -1061,7 +1129,9 @@ function createConnection(options) {
 			if (socketAttemptTimer === attemptTimer) socketAttemptTimer = null;
 			if (ws !== sock) return;
 			reconnectAttemptReserved = false;
-			attempt = backoffAttempt = 0;
+			resetBackoff();
+			lastCloseCode = 0;
+			lastCloseReason = '';
 			// A fresh connection supersedes any pending drain advisory from the old
 			// socket - clear it so a stale advisory cannot disperse a future reconnect.
 			reconnectAdvisory = null;
@@ -1322,9 +1392,9 @@ function createConnection(options) {
 				return;
 			}
 
-			const cls = classifyCloseCode(event?.code);
 			const code = lastCloseCode;
 			const reason = lastCloseReason;
+			const cls = (refreshOnUnauthorized && code === UNAUTHORIZED_CLOSE_CODE) ? 'RETRY' : classifyCloseCode(event?.code);
 			if (cls === 'TERMINAL') {
 				// Server has permanently rejected this client  - do not retry.
 				// Use ws.end(4401, reason) or ws.end(1008, reason) on the server when
@@ -1362,7 +1432,7 @@ function createConnection(options) {
 			if (advisory && now() < advisory.deadline) {
 				failureStore.set({ kind: 'ws-close', class: 'DRAIN', code, ...failureDiagnosticText(reason) });
 				if (!currentAttempt(generation)) return;
-				attempt = backoffAttempt = 0;
+				resetBackoff();
 				statusStore.set('disconnected');
 				if (currentAttempt(generation)) scheduleReconnect(dispersedReconnectDelay(advisory.afterMs, advisory.windowMs));
 				return;
@@ -1389,8 +1459,9 @@ function createConnection(options) {
 	/**
 	 * @param {number} [overrideDelayMs] a pre-rolled delay that does not advance the backoff
 	 * @param {number} [floorMs] the least delay the server asked for (Retry-After)
+	 * @param {number} [refetchDelayMs] an explicit bounded delay for a refetch retry
 	 */
-	function scheduleReconnect(overrideDelayMs, floorMs) {
+	function scheduleReconnect(overrideDelayMs, floorMs, refetchDelayMs) {
 		if (intentionallyClosed || terminalClosed || offlineSimulated || pageSuspended || reconnectTimer !== null) return;
 		if (attempt >= maxReconnectAttempts) {
 			terminalClosed = true;
@@ -1411,7 +1482,9 @@ function createConnection(options) {
 			// migrating to a fresh node, not backing off a failure.
 			delay = overrideDelayMs;
 		} else {
-			delay = Math.max(nextReconnectDelay(reconnectInterval, maxReconnectInterval, backoffAttempt), floorMs || 0);
+			delay = typeof refetchDelayMs === 'number'
+				? refetchDelayMs
+				: Math.max(nextReconnectDelay(reconnectInterval, maxReconnectInterval, backoffAttempt), floorMs || 0);
 			attempt++;
 			backoffAttempt++;
 			reconnectAttemptReserved = true;
@@ -1540,8 +1613,10 @@ function createConnection(options) {
 		reconnectAdvisory = null;
 		const sock = ws;
 		ws = null;
-		statusStore.set('disconnected');
-		if (!intentionallyClosed && !terminalClosed) failureStore.set(null);
+		if (!intentionallyClosed && !terminalClosed) {
+			statusStore.set('disconnected');
+			if (!intentionallyClosed && !terminalClosed) failureStore.set(null);
+		}
 		try { sock?.close(code); } catch { /* already closing */ }
 	}
 
@@ -1552,14 +1627,14 @@ function createConnection(options) {
 		if (intentionallyClosed || terminalClosed || offlineSimulated) return;
 		if (debug) console.log('[ws] page restored, reconnecting');
 		readSuspendGap();
-		attempt = backoffAttempt = 0;
+		resetBackoff();
 		doConnect();
 		rearmAfterWake();
 	}
 
 	function simulateOffline() {
 		if (intentionallyClosed || terminalClosed || offlineSimulated) return;
-		if (!url && typeof window === 'undefined') return;
+		if (!hasExplicitTarget && typeof window === 'undefined') return;
 		offlineSimulated = true;
 		holdConnection();
 	}
@@ -1721,9 +1796,6 @@ function createConnection(options) {
 		statusStore.set('failed');
 	}
 
-	// Auto-connect on creation
-	doConnect();
-
 	// Page visibility reconnect: when a tab resumes from background (or the user
 	// unlocks their phone), reconnect immediately instead of waiting for the
 	// exponential backoff timer. Browsers often close WS connections during hide.
@@ -1783,7 +1855,7 @@ function createConnection(options) {
 			}
 			// Connection did not survive (or was never open) - force a reconnect.
 			hiddenDisconnect = false;
-			attempt = backoffAttempt = 0;
+			resetBackoff();
 			clearReconnect();
 			doConnect();
 			rearmAfterWake();
@@ -1809,6 +1881,15 @@ function createConnection(options) {
 				// Report the drop now; onclose classifies RETRY and schedules the
 				// reconnect. The online handler skips the backoff on recovery.
 				disconnectSocket();
+			} else if (authInFlight || resolveInFlight) {
+				cancelAttempt();
+				clearReconnect(true);
+				if (!intentionallyClosed && !terminalClosed && !offlineSimulated && !pageSuspended) {
+					statusStore.set('disconnected');
+					if (!intentionallyClosed && !terminalClosed && !offlineSimulated && !pageSuspended) {
+						scheduleReconnect();
+					}
+				}
 			} else {
 				// No live socket to close - surface the drop directly.
 				statusStore.set('disconnected');
@@ -1825,7 +1906,7 @@ function createConnection(options) {
 			if (debug) console.log('[ws] browser reported online, reconnecting now');
 			// Connectivity is back: skip the remaining backoff and reconnect now,
 			// mirroring the tab-visible recovery branch.
-			attempt = backoffAttempt = 0;
+			resetBackoff();
 			clearReconnect();
 			doConnect();
 		};
@@ -1919,8 +2000,9 @@ function createConnection(options) {
 		revoked: { subscribe: revokedStore.subscribe },
 		failure: { subscribe: failureStore.subscribe },
 		_permaClosed: { subscribe: permaClosedStore.subscribe },
-		_hasUrl: !!url,
+		_hasUrl: hasExplicitTarget,
 		_plane: attachPlane,
+		_start: doConnect,
 		send,
 		sendSerialized,
 		sendQueued,

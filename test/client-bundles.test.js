@@ -83,14 +83,14 @@ const ENTRIES = {
 // stale - lower it in the same change so the saving cannot quietly erode later.
 const HEADROOM_BYTES = 100;
 // Includes callback containment, negotiated ingress refusal, compact wire bounds,
-// and subscribe-ack hooks for ordered replay recovery.
+// subscribe-ack hooks for ordered replay recovery, and the per-attempt resolveUrl provider.
 const RECORDED = {
-	status: 6257,
-	connect: 10185,
-	on: 10265,
-	crud: 10866,
-	'namespace connect + status': 10382,
-	full: 11965
+	status: 6530,
+	connect: 11137,
+	on: 10483,
+	crud: 11074,
+	'namespace connect + status': 11313,
+	full: 12924
 };
 
 describe('browser client bundle size', () => {
@@ -134,6 +134,17 @@ describe('browser client bundle size', () => {
 			expect(bundle.text).not.toContain('__realtime.gap');
 			// Nor the `features` record, which only an entry that reads it keeps.
 			expect(bundle.text).not.toContain('sourceGap');
+			// Nor the `resolveUrl` provider machinery, which only `connect()` wires.
+			expect(bundle.text).not.toContain('url-provider');
+			expect(bundle.text).not.toContain('resolveUrl');
+		}
+	});
+
+	it('leaves resolveUrl out of entries that never import connect', async () => {
+		for (const name of ['status', 'on', 'crud']) {
+			const bundle = await bundleForBrowser(ENTRIES[name]);
+			expect(bundle.text, name).not.toContain('url-provider');
+			expect(bundle.text, name).not.toContain('resolveUrl');
 		}
 	});
 

@@ -10,6 +10,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 <!-- consumer-release-summary:start -->
 ### Consumer summary
 
+- **Added: `connect()` accepts an asynchronous per-attempt URL provider.** Pass `resolveUrl` to mint a fresh `ws:` or `wss:` URL on every connect and reconnect attempt for deployments that admit sockets with single-use URL credentials, returning `ok`, `refetch`, `unavailable`, or `terminal` without ever logging credentials or opening duplicate sockets after cancellation.
+  - **Affects:** Browser and native clients connecting to deployments that authorize WebSocket upgrades with single-use URL credentials or short-lived grants.
+  - **Action:** Pass `resolveUrl` instead of static `url` to `connect()`; optionally pass `refreshOnUnauthorized: true` when `4401` signals refreshable grant expiry while `4403` stays permanent revocation. Libraries can detect support via `features?.resolveUrl` through a namespace import.
+  - **Requires:** No new dependency; static `url` and `resolveUrl` are mutually exclusive and throw a `TypeError` when both are supplied.
+  - **Compatibility:** Additive; connections without `resolveUrl` behave unchanged, and `Failure` adds `{ kind: 'url-provider', class: 'TERMINAL' | 'RETRY', status: 'refetch' | 'unavailable' | 'terminal' }`.
+  - **Detail:** [Added engineering detail](#added).
+
 - **Added: the browser client marks source-gap notices.** An event that is a complete external-source gap notice now carries `sourceGap: true`, checked on the frame as it arrived, so a consumer can reload its view on a notice without mistaking a same-name application or `game` event for one.
   - **Affects:** Applications and libraries that react to `__realtime.gap` notices in the browser, and `onReplay()` stores, which now deliver a notice from the replay window after the replayed messages.
   - **Action:** Check `event.sourceGap` instead of the event name; a library that also supports older clients detects the mark with `features?.sourceGap` through a namespace import.
@@ -95,6 +102,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 <!-- consumer-release-summary:end -->
 
 ### Added
+
+- `connect()` accepts an optional per-attempt asynchronous connection URL provider (`resolveUrl`) and opt-in `refreshOnUnauthorized` for deployments that admit WebSocket upgrades with single-use URL credentials ([per-attempt connection URL provider](./docs/connection-url-provider.md)). Passing both static `url` and `resolveUrl`, a non-function `resolveUrl`, or `refreshOnUnauthorized: true` without `resolveUrl` throws a `TypeError` without mutating singleton state. Each attempt receives `{ attempt, signal, lastCloseCode, lastCloseReason }` with an `AbortSignal` aborted on `close()`, `simulateOffline()`, `pagehide`, browser `offline`, or the 15-second per-attempt timeout; late resolutions after cancellation or timeout never open a second socket or mutate state. Providers may return a `ws:`/`wss:` URL string or `{ status: 'ok', url }`, `{ status: 'refetch', delayMs? }` (bounded delay clamped to 300s and escalated to exponential backoff after three consecutive refetches), `{ status: 'unavailable', retryAfterMs? }` (clamped to 300s as backoff floor), or `{ status: 'terminal', reason? }` (immediately stops retries and rejects `ready()`). Throws, rejections, timeouts, and non-`ws:`/`wss:` or fragmented URLs degrade cleanly to `unavailable` without logging URLs, query credentials, or raw errors. Failed browser upgrades (`1006`) apply bounded backoff and re-invoke `resolveUrl`; `4403` revocation (including registered tokens on `revoked`) and `1008` remain strictly terminal, `1013` refreshes via `resolveUrl` by default, and `refreshOnUnauthorized: true` lets `4401` refresh via `resolveUrl` while keeping `4403`/`1008` terminal. `svelte-adapter-uws/client` adds `resolveUrl: true` to `features` and declares `ResolveUrlContext`, `ResolveUrlResult`, `ResolveUrlProvider`, and the `url-provider` `Failure` variant in `src/client.d.ts`.
 
 - Added the opt-in [identity revocation registry](./docs/plugins.md#identity-revocation) to close an account's local sockets, refuse late arrivals and release existing presence holds.
 

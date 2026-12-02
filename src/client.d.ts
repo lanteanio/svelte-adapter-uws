@@ -1,14 +1,103 @@
 import type { Readable } from 'svelte/store';
 import type { REVOCATION_CLOSE_CODE, RevocationReason } from './connection.js';
 
+/**
+ * Context passed to {@link ConnectOptions.resolveUrl} on each connection attempt.
+ */
+export interface ResolveUrlContext {
+	/**
+	 * Zero-based attempt counter for the current connection sequence (`0` on the
+	 * initial connect and after a successful open or wake/online reset, then `1`,
+	 * `2`, ... on subsequent retries).
+	 */
+	readonly attempt: number;
+	/**
+	 * Aborted whenever this attempt is canceled (`close()`, `simulateOffline()`,
+	 * `pagehide`, browser `offline`, or the 15-second per-attempt timeout).
+	 * Forward this signal to `fetch()` so canceled mint requests abort promptly.
+	 */
+	readonly signal: AbortSignal;
+	/** Most recent WebSocket close code, or `0` before any close since open. */
+	readonly lastCloseCode: number;
+	/** Most recent WebSocket close reason, or `''` before any close since open. */
+	readonly lastCloseReason: string;
+}
+
+/**
+ * Outcome returned by {@link ConnectOptions.resolveUrl}.
+ *
+ * Returning a bare string is shorthand for `{ status: 'ok', url }`.
+ */
+export type ResolveUrlResult =
+	| {
+		/** Mint succeeded; open the socket to `url` (must be a `ws:` or `wss:` URL without a fragment). */
+		status: 'ok';
+		url: string;
+	}
+	| {
+		/** Credential expired or must be re-minted; schedule a bounded retry. */
+		status: 'refetch';
+		/** Optional bounded retry delay in ms (clamped to `[0, 300000]`). */
+		delayMs?: number;
+	}
+	| {
+		/** Credential issuer or upstream temporarily unavailable; apply bounded backoff. */
+		status: 'unavailable';
+		/** Optional minimum retry delay in ms (clamped to `[0, 300000]`). */
+		retryAfterMs?: number;
+	}
+	| {
+		/** Unrecoverable auth/session rejection; stop automatic retries immediately. */
+		status: 'terminal';
+		/** Optional diagnostic reason reported on the `failure` store. */
+		reason?: string;
+	};
+
+/**
+ * Per-attempt connection URL provider for deployments that admit sockets with
+ * single-use or short-lived URL credentials.
+ */
+export type ResolveUrlProvider = (
+	ctx: ResolveUrlContext
+) => string | ResolveUrlResult | Promise<string | ResolveUrlResult>;
+
 export interface ConnectOptions {
 	/**
 	 * Full WebSocket URL to connect to.
 	 * When set, `path` is ignored and the client connects to this URL directly.
 	 * Enables cross-origin usage (e.g. svelte-native, React Native, standalone clients).
+	 * Mutually exclusive with `resolveUrl`; passing both throws a `TypeError`.
 	 * @example 'wss://my-app.com/ws'
 	 */
 	url?: string;
+
+	/**
+	 * Optional per-attempt asynchronous connection URL provider for deployments
+	 * that admit WebSocket upgrades with single-use URL credentials (signed tickets,
+	 * short-lived grants). Called fresh before every connect and reconnect attempt
+	 * with `{ attempt, signal, lastCloseCode, lastCloseReason }`.
+	 *
+	 * Return a `ws:`/`wss:` URL string (shorthand for `{ status: 'ok', url }`) or
+	 * a typed {@link ResolveUrlResult} (`ok`, `refetch`, `unavailable`, `terminal`).
+	 * Throws, rejections, timeouts (15s) and invalid URLs degrade cleanly to
+	 * `unavailable` with bounded backoff and never log the URL or query credentials.
+	 *
+	 * Mutually exclusive with `url`; passing both throws a `TypeError`.
+	 */
+	resolveUrl?: ResolveUrlProvider;
+
+	/**
+	 * When `true` alongside `resolveUrl`, a server close with code `4401`
+	 * (unauthorized / expired grant) schedules a bounded reconnect and re-invokes
+	 * `resolveUrl` so the credential issuer can either mint a fresh URL or return
+	 * `{ status: 'terminal' }`. Close codes `4403` (revocation / forbidden) and
+	 * `1008` (policy violation) always remain strictly terminal and never re-invoke
+	 * `resolveUrl`.
+	 *
+	 * Requires `resolveUrl`; setting `true` without `resolveUrl` throws a `TypeError`.
+	 * @default false
+	 */
+	refreshOnUnauthorized?: boolean;
 
 	/**
 	 * WebSocket endpoint path. Must match the adapter config.
@@ -38,7 +127,7 @@ export interface ConnectOptions {
 	/**
 	 * Maximum number of reconnection attempts before giving up.
 	 * Throttling increases the delay without spending extra attempts.
-	 * Auth preflights and socket opening each have a 15-second timeout.
+	 * Auth preflights, `resolveUrl` calls, and socket opening each have a 15-second timeout.
 	 * @default Infinity
 	 */
 	maxReconnectAttempts?: number;
@@ -154,6 +243,8 @@ export interface WSEvent<T = unknown> {
 export const features: Readonly<{
 	/** Events carry `sourceGap: true` on a complete external-source gap notice. */
 	sourceGap: true;
+	/** `connect()` accepts `resolveUrl` and `refreshOnUnauthorized` for single-use URL credentials. */
+	resolveUrl: true;
 }>;
 
 // - Scannable store ----------------------------------------------------------
@@ -347,7 +438,8 @@ export const revoked: Readable<ConnectionRevocation | null>;
 /**
  * Coarse classification of the cause behind a non-open status transition.
  *
- * - `'TERMINAL'` - server permanently rejected the client (1008, 4401, 4403).
+ * - `'TERMINAL'` - server permanently rejected the client (1008, 4401, 4403),
+ *   or a `resolveUrl` provider returned `{ status: 'terminal' }`.
  *   The retry loop is stopped; the user must re-authenticate or refresh.
  * - `'EXHAUSTED'` - consecutive retries reached `maxReconnectAttempts`;
  *   throttling raises the delay without spending attempts. The user
@@ -355,7 +447,9 @@ export const revoked: Readable<ConnectionRevocation | null>;
  * - `'THROTTLE'` - server signalled rate-limiting (4429). Reconnect is still
  *   scheduled, but jumped ahead in the backoff curve.
  * - `'RETRY'` - normal transient drop (1006 abnormal closure, network blip,
- *   server restart, etc). Reconnect is in progress.
+ *   server restart, etc), a `4401` close with `refreshOnUnauthorized: true`,
+ *   or a retryable `resolveUrl` outcome (`'refetch'` / `'unavailable'`).
+ *   Reconnect is in progress.
  * - `'AUTH'` - auth preflight (`{ auth: true }`) failed before the WebSocket
  *   was opened. 4xx is terminal; 5xx and network errors retry.
  * - `'DRAIN'` - the server sent a reconnect advisory before closing (it is
@@ -380,21 +474,24 @@ type FailureDiagnosticText = {
 /**
  * Latest failure cause behind a non-open status transition. The `kind`
  * discriminator tells you whether the failure came from a WebSocket close
- * frame (`'ws-close'`, with a `code` field) or from the HTTP auth
- * preflight (`'auth-preflight'`, with a `status` field).
+ * frame (`'ws-close'`, with a `code` field), from the HTTP auth preflight
+ * (`'auth-preflight'`, with an HTTP `status` code), or from a `resolveUrl`
+ * provider (`'url-provider'`, with `status` naming the provider outcome).
  */
 export type Failure =
 	| ({ kind: 'ws-close'; class: 'TERMINAL' | 'EXHAUSTED' | 'THROTTLE' | 'RETRY' | 'DRAIN'; code: number } & FailureDiagnosticText)
-	| ({ kind: 'auth-preflight'; class: 'AUTH' | 'THROTTLE'; status: number } & FailureDiagnosticText);
+	| ({ kind: 'auth-preflight'; class: 'AUTH' | 'THROTTLE'; status: number } & FailureDiagnosticText)
+	| ({ kind: 'url-provider'; class: 'TERMINAL' | 'RETRY'; status: 'refetch' | 'unavailable' | 'terminal' } & FailureDiagnosticText);
 
 /**
  * Cause of the most recent non-open status transition. `null` while
  * connected (or before any failure has occurred). Set on TERMINAL /
  * THROTTLE / RETRY close codes, on the reconnect cap being exhausted
- * (`'EXHAUSTED'`), and on auth-preflight failures (`'AUTH'`). Cleared
- * on the next successful `'open'`. Not set on an intentional `close()`
- * call - `status === 'failed'` plus `failure === null` is the
- * deliberately-ended state.
+ * (`'EXHAUSTED'`), on auth-preflight failures (`'AUTH'`), and on
+ * `resolveUrl` outcomes (`'url-provider'`). Cleared on the next
+ * successful `'open'`. Not set on an intentional `close()` call -
+ * `status === 'failed'` plus `failure === null` is the deliberately-ended
+ * state.
  *
  * @example
  * ```svelte
