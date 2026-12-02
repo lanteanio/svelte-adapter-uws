@@ -185,6 +185,47 @@ enforces the same refusals live. Dev is the exception on REPORTING only - it
 registers no metrics and its pressure egress figures are zeros, so on that
 surface the operational event is the whole report.
 
+## External bus egress configuration
+
+External cross-instance pub/sub buses (such as `createPubSubBus` and
+`createShardedBus` in `svelte-adapter-uws-extensions`) adopt the adapter's
+egress charge law verbatim through one shared configuration surface, ledger,
+commit gate, and receive seam:
+
+- **Bus configuration surface (`ExternalBusEgressOptions`):** pass
+  `{ egress?: EgressOptions, egressTenantOf?: (topic: string) => string | null }`
+  to the bus factory. `egress` uses the exact `EgressOptions` and
+  `EgressCeilings` shape, validation (`assertEgressOptions`), and defaults
+  (`off` by default - applications that do not opt in are never refused).
+  `egressTenantOf` is a pure synchronous `topic -> tenantId | null` resolver
+  validated via `assertEgressTenantResolver`.
+- **Shared public ledger (`svelte-adapter-uws/egress`):** import
+  `createEgressAccount`, `normalizeEgressOptions`, `assertEgressOptions`,
+  `assertEgressTenantResolver`, `envelopeWireBytes`, `binaryFrameChargeBytes`,
+  and `EGRESS_DEFAULT_WINDOW_MS` from `svelte-adapter-uws/egress` so external
+  buses run the exact same windowed ledger, power-of-two `maxKeys` bound,
+  least-spent eviction ranking, and byte-charge math as the adapter.
+- **Committed worker-relay admission (`onCommit`):** bus wrappers forward
+  publish-family calls (`publish`, `batch`, `publishBatched`, `publishWire`,
+  `publishWireBatch`, `relayCoalesced`) with an `onCommit` callback. `onCommit`
+  fires synchronously only when the local call actually committed (never on an
+  egress refusal, validation throw, or before a deferred `authorizeDelivery`
+  operation drains), even when local subscriber count is zero, and reports
+  `relayed: boolean` for whether the native cross-worker relay actually
+  admitted the frame. The bus relays to Redis (or another external broker) ONLY
+  from `onCommit` and suppresses same-process echoes using `platform.processId`
+  ONLY when `relayed === true` (so a frame refused by `CLUSTER_RELAY_MAX_FRAME_KB`
+  is never assumed to have reached sibling workers).
+- **Deliver-as-received seam (`platform.deliverReceived`):** when an external
+  bus delivers a frame received from another instance to local subscribers, it
+  calls `platform.deliverReceived(topic, event, data, { seq, compress, jitterMs, wire })`.
+  `deliverReceived` delivers locally EXEMPT from local egress admission and
+  egress charge (never refused even when local ceilings are exhausted), never
+  re-relays to sibling workers, never increments the publish-rate counter, and
+  never draws the local in-memory sequence counter, while preserving explicit
+  external `seq`, `jitterMs`, binary `wire` codecs, resume-buffer capture, and
+  `authorizeDelivery` enforcement.
+
 ## The dividing line
 
 The adapter owns transport-level budgets (doorway, worker, connection, and the

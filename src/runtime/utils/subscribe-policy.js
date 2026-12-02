@@ -26,7 +26,7 @@
  * defect this module exists to make impossible.
  */
 
-import { isPluginOwnedTopic } from './ws-symbols.js';
+import { isPluginOwnedTopic, hasMatchingPrefixSubscribeGate } from './ws-symbols.js';
 
 /**
  * Whether a parsed control-prefixed frame is the envelope `MessageContext.msg`
@@ -277,13 +277,14 @@ export function exceedsPendingSubscribeCap({ pending, max }) {
 
 /**
  * A client-named observer may run an app admission hook only for a confirmed
- * membership. An armed grant policy has the same requirement. An open app
- * with no admission hook can serve an observer without a base membership.
+ * membership. An armed grant policy or a registered prefix subscribe gate has
+ * the same requirement. An open app with no admission hook and no matching
+ * prefix gate can serve an observer without a base membership.
  * @param {boolean} armed
  * @param {boolean} hasUserHook
  * @param {unknown} grants
  * @param {string} topic
  */
 export function deniesUngrantedObserve(armed, hasUserHook, grants, topic) {
-	return (armed || hasUserHook) && (!(grants instanceof Set) || !grants.has(topic));
+	return (armed || hasUserHook || hasMatchingPrefixSubscribeGate(topic)) && (!(grants instanceof Set) || !grants.has(topic));
 }

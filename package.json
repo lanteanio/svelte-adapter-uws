@@ -37,6 +37,10 @@
 			"types": "./src/subscriptions.d.ts",
 			"default": "./src/subscriptions.js"
 		},
+		"./egress": {
+			"types": "./src/egress.d.ts",
+			"default": "./src/egress.js"
+		},
 		"./internal/native": {
 			"types": "./src/internal/native.d.ts",
 			"default": "./src/internal/native.js"
@@ -210,6 +214,7 @@
 		"./src/config-guards.js",
 		"./src/connection.js",
 		"./src/dev-dashboard.js",
+		"./src/egress.js",
 		"./src/index.js",
 		"./src/internal/native.js",
 		"./src/module-option.js",

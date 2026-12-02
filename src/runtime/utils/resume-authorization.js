@@ -42,7 +42,7 @@
 
 import { isValidWireTopic } from './topic.js';
 import { deniesWireSystemTopicSubscribe } from './subscribe-policy.js';
-import { WS_SUBSCRIPTIONS, WS_RESUME_OFFSETS, isPluginOwnedTopic, membershipUnconfirmed } from './ws-symbols.js';
+import { WS_SUBSCRIPTIONS, WS_RESUME_OFFSETS, isPluginOwnedTopic, hasMatchingPrefixSubscribeGate, membershipUnconfirmed } from './ws-symbols.js';
 
 /**
  * The map each kept entry was recorded in. A refusal hands an entry back to
@@ -121,7 +121,7 @@ export function authorizeResumeTopics({ ud, seqs, epochs, allowNonAscii, allowSy
 			refused.push([topic, 'INVALID_TOPIC']);
 			continue;
 		}
-		if (authorizationInForce || isPluginOwnedTopic(topic)) {
+		if (authorizationInForce || isPluginOwnedTopic(topic) || hasMatchingPrefixSubscribeGate(topic)) {
 			// Only a valid non-negative safe integer offset is kept, as numbers:
 			// nothing else the client sent stays on the connection.
 			if (isValidResumeOffset(offset)) {

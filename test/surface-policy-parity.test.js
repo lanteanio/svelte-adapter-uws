@@ -1270,11 +1270,12 @@ describe('every socket surface routes its subscribe decisions through the shared
 	// does; the dev lane keeps that refusal in its shared landing branch.
 	const ENROLMENT = [
 		{ fn: 'beginPendingSubscribe', production: 3, testing: 3, dev: 3, shared: 2 },
-		// Each surface also settles a denial when strict policy arms during awaited resume.
+		// Each surface also settles a denial when strict policy arms during awaited resume,
+		// and settles batch pending tokens early when a socket closes mid-await in a prefix gate.
 		// Production and createTestServer add 3 pending-close abort exits (platform, wire
 		// single, wire batch) so an in-flight subscribe never installs onto a socket whose
 		// close frame is waiting for backpressure drain (Vite dev uses `ws`, not uWS).
-		{ fn: 'settlePendingSubscribe', production: 10, testing: 10, dev: 7, shared: 1 },
+		{ fn: 'settlePendingSubscribe', production: 11, testing: 11, dev: 8, shared: 1 },
 		{ fn: 'settleHeldSubscribe', production: 4, testing: 4, dev: 4, shared: 1 },
 		{ fn: 'settleDeniedSubscribe', production: 6, testing: 6, dev: 6, shared: 1 },
 		{ fn: 'tombstonePendingSubscribe', production: 2, testing: 2, dev: 2, shared: 1 }

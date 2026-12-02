@@ -222,10 +222,10 @@ describe('cluster sequence authority policy', () => {
 			expect(end, `${label}: closing anchor ${JSON.stringify(to)} not found after it`).toBeGreaterThan(start);
 			return source.slice(start, end);
 		};
-		const publish = carve('publish', '\tpublish(', '\n\t/**\n\t * Send a message');
+		const publish = carve('publish', '\tpublish(', '\n\t/**\n\t * Deliver a message received');
 		const wire = carve('publishWire', '\tpublishWire(', '\n\t/**\n\t * Multi-entry fan-out');
 		const wireBatch = carve('publishWireBatch', '\tpublishWireBatch(', '\n\t/**\n\t * Register a plugin');
-		const loopBatch = carve('batch', '\tbatch(messages)', '\n\t/**\n\t * Wire-batching implementation');
+		const loopBatch = carve('batch', '\tbatch(messages, options)', '\n\t/**\n\t * Wire-batching implementation');
 		const batch = carve('publishBatched', '\tpublishBatched(', '\n\t/**');
 		// The single lanes follow the one-read rule the batch pioneered: every
 		// option field is read into a local BEFORE the authority check, and the
@@ -341,11 +341,11 @@ describe('cluster sequence authority policy', () => {
 			'datas[i] = entry.data;'
 		], 2, 'each branch walks every entry in its pre-pass');
 		// One per BRANCH rather than two in the same loop. The stateless branch
-		// publishes at `this.publishWire(`, so a pre-pass before that line is
-		// that branch's and one after it is the stateful snapshot pass. Both
-		// sides are read as line indexes of the qualifying blocks, so a
+		// publishes at `builtinPublishWire.call(platform,`, so a pre-pass before
+		// that line is that branch's and one after it is the stateful snapshot
+		// pass. Both sides are read as line indexes of the qualifying blocks, so a
 		// duplicate of the live branch cannot stand in for the dead one.
-		const publishAt = codeLineIndex(wireBatch, 'this.publishWire(');
+		const publishAt = codeLineIndex(wireBatch, 'builtinPublishWire.call(platform,');
 		const stampAt = codeLineIndex(wireBatch, 'stampSeqValue(opts');
 		expect(publishAt, 'the stateless reroute must still publish through publishWire').toBeGreaterThan(-1);
 		expect(stampAt, 'the stateful branch must still stamp through stampSeqValue').toBeGreaterThan(-1);
@@ -378,18 +378,19 @@ describe('cluster sequence authority policy', () => {
 		// batch() snapshots each message's option fields once and judges the
 		// snapshot, then hands publish() the SAME snapshot - so the atomic
 		// pre-pass and the per-message stamp cannot disagree.
-		expect(loopBatch).toContain(': { seq: o.seq, relay: o.relay, compress: o.compress, jitterMs: o.jitterMs };');
+		expect(loopBatch).toContain(': { seq: o.seq, relay: o.relay, compress: o.compress, jitterMs: o.jitterMs, onCommit: readCommitHook(o, \'batch\') };');
 		expectStatement(loopBatch, 'assertClusterSequenceAuthority(snap);', 'batch vets every snapshot');
 		expect(loopBatch.indexOf('assertClusterSequenceAuthority(snap);'),
 			'batch must vet every snapshot before the first publish')
-			.toBeLessThan(loopBatch.indexOf('platform.publish('));
-		expect(loopBatch).toContain('platform.publish(topic, event, data, snapshots[i])');
+			.toBeLessThan(loopBatch.indexOf('builtinPublish.call(platform,'));
+		expect(loopBatch).toContain('let snap = snapshots[i];');
+		expect(loopBatch).toContain('builtinPublish.call(platform, topic, event, data, snap)');
 		// The topology check above short-circuits on a single worker without
 		// reading the value, so the pre-pass has to ask the value question
 		// itself or the all-or-nothing promise holds only in a cluster.
 		expectStatement(loopBatch, 'assertStampableSeq(snap?.seq);', 'batch asks the value question itself');
 		expect(loopBatch.indexOf('assertStampableSeq('), 'batch must vet every value before the first publish')
-			.toBeLessThan(loopBatch.indexOf('platform.publish('));
+			.toBeLessThan(loopBatch.indexOf('builtinPublish.call(platform,'));
 		// publishBatched captures per-message seq/relay/jitter into arrays in
 		// its atomic pre-pass; the stamp, the monotone-max branch, and the
 		// relay filter all consume the captured values.

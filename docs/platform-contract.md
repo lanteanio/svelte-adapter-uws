@@ -105,14 +105,27 @@ own start; durations are still the difference of two reads in one worker.
 Under a controlled clock, such as the simulator's virtual time, `monotonic()`
 returns that clock's values instead.
 
-A wrapper that relays a `publishWireBatch` call to other instances calls the
-source method with its own receiver and passes `onCommit` in the options. The
-source keeps its whole-batch validation, egress admission, return value and
-exceptions, and reports each entry it delivered, in entry order, with the
-payload reference it delivered and the entry's own resolved `seq`. Relay
-exactly those entries: an entry that was not delivered is never reported, and
-a refused batch reports nothing. A throwing `onCommit` never hides a delivery
-exception; both arrive together as an `AggregateError`.
+A wrapper that relays publish-family calls to other instances calls the source
+method with its own receiver and passes `onCommit` in the options across every
+publish/relay lane (`publish`, `batch`, `publishBatched`, `publishWire`,
+`publishWireBatch`, and `relayCoalesced`). The source keeps its validation,
+egress admission, return value, and exceptions, and invokes `onCommit`
+synchronously only when an entry actually committed (including when local
+subscriber count is zero, and never on an egress refusal or validation error).
+Calls made while an `authorizeDelivery` policy is deciding defer `onCommit`
+until the deferred operation commits, preserving exact issue order across
+mixed lanes. Each commit payload includes `relayed: boolean`, reporting whether
+the native worker relay actually admitted the frame (false in single-process
+mode, when `relay: false`, or when refused by the sender relay frame ceiling
+or name-length ceiling). On `publishWireBatch`, a throwing `onCommit` never
+hides a delivery exception; both arrive together as an `AggregateError`.
+
+When delivering a frame received from an external bus to local subscribers,
+wrappers call `platform.deliverReceived(topic, event, data, options?)` instead
+of `platform.publish(..., { relay: false })`. `deliverReceived` is exempt from
+local egress admission and egress charge, never re-relays, and never draws the
+local sequence counter, while preserving explicit external `seq`, `jitterMs`,
+optional binary `wire` codecs, resume-buffer capture, and `authorizeDelivery`.
 
 ## Declaring an alternate adapter
 
@@ -149,7 +162,7 @@ production handler, `createTestServer` and Vite dev alike:
    binary frames.
 3. A topic or event name containing an unpaired surrogate is invalid. The
    calls that put a name into an envelope refuse it like a quote or backslash:
-   `publish`, `send`, `sendTo`, `sendCoalesced`, `relayCoalesced`, `batch`,
+   `publish`, `deliverReceived`, `send`, `sendTo`, `sendCoalesced`, `relayCoalesced`, `batch`,
    `publishBatched`, `publishWire`, `publishWireBatch`, `sendWire`,
    `sendWireBatch` and the `topic()` helpers. The calls that take a room
    refuse it as a topic: `subscribe` answers `INVALID_TOPIC`, `grantPublish`

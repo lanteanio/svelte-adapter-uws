@@ -175,6 +175,20 @@ export class RingWriter {
 		return true;
 	}
 
+	/**
+	 * Whether `write()` would admit a frame without overflowing/closing the ring.
+	 * Read-only: never mutates backlog state or invokes `onOverflow`.
+	 * @returns {boolean}
+	 */
+	canWrite() {
+		if (this.closed) return false;
+		if (this.pendingBytes > 0) {
+			if (this._ageCeilingCrossed() !== null) return false;
+			if (this.pendingBytes > this.maxPendingBytes) return false;
+		}
+		return true;
+	}
+
 	/** Wake the reader. One notify covers every write since the last one. */
 	notify() {
 		Atomics.notify(this.i32, WRITE_IDX);

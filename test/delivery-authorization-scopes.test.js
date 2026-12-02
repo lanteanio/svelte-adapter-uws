@@ -35,14 +35,15 @@ const EXEMPT = new Map([
 ]);
 
 // The scopes each surface opens, so one removed or added is a reviewed change.
+// +1 on each surface for platform.deliverReceived.
 const SCOPES = {
 	'src/runtime/handler.js': 1,
 	'src/runtime/handler/lifecycle.js': 3,
-	'src/runtime/handler/platform.js': 10,
+	'src/runtime/handler/platform.js': 11,
 	'src/runtime/handler/resume-buffer.js': 1,
 	'src/runtime/handler/subscribe-hooks.js': 1,
-	'src/testing.js': 14,
-	'src/vite.js': 11
+	'src/testing.js': 15,
+	'src/vite.js': 12
 };
 
 const key = (site) => site.file + ':' + site.fn + ':' + site.kind;
@@ -285,7 +286,7 @@ describe('delivery authorization fan-out scopes', () => {
 	it('reports a production fan-out whose scope is removed', () => {
 		const platform = 'src/runtime/handler/platform.js';
 		const source = read(platform);
-		const batch = source.indexOf('\tbatch(messages) {');
+		const batch = source.indexOf('\tbatch(messages, options) {');
 		const open = source.indexOf('const fanout = deliveryAuthorization.begin();', batch);
 		expect(batch).toBeGreaterThan(0);
 		expect(open).toBeGreaterThan(batch);

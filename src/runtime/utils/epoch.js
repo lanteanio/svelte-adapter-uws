@@ -339,29 +339,87 @@ export function resolveEntrySeq(value, index) {
 }
 
 /**
+ * Read an `onCommit` option once, before a publish or relay call does anything.
+ * Absent is undefined; anything else that is not a function is refused here,
+ * so a typo cannot silently drop a relay or echo-suppression gate.
+ * @param {any} options
+ * @param {string} [method]
+ * @returns {Function | undefined}
+ */
+export function readCommitHook(options, method = 'publish') {
+	const hook = options == null ? undefined : options.onCommit;
+	if (hook === undefined || typeof hook === 'function') return hook;
+	throw new TypeError(`${method} options.onCommit must be a function`);
+}
+
+/**
  * Read a wire batch's `onCommit` option once, before the batch does anything.
  * Absent is undefined; anything else that is not a function is refused here,
  * so a typo cannot silently drop a relay.
  * @param {any} options
- * @returns {((entry: { index: number, data: unknown, seq: number | boolean | undefined }) => void) | undefined}
+ * @returns {((entry: { index: number, data: unknown, seq: number | boolean | undefined, relayed: boolean }) => void) | undefined}
  */
 export function readBatchCommitHook(options) {
-	const hook = options == null ? undefined : options.onCommit;
-	if (hook === undefined || typeof hook === 'function') return hook;
-	throw new TypeError('publishWireBatch options.onCommit must be a function');
+	return /** @type {((entry: { index: number, data: unknown, seq: number | boolean | undefined, relayed: boolean }) => void) | undefined} */ (
+		readCommitHook(options, 'publishWireBatch')
+	);
+}
+
+/**
+ * Invoke a per-entry `onCommit` and/or call-level `onCommit` for one committed
+ * batch entry, collecting any thrown error into `errors` so a throwing
+ * per-entry callback never suppresses the call-level callback or aborts
+ * remaining entries in the batch.
+ *
+ * @param {Function | undefined} perCommit
+ * @param {Function | undefined} callCommit
+ * @param {{ relayed: boolean, seq: number | null }} perArg
+ * @param {{ index: number, topic: string, event: string, data: unknown, relayed: boolean, seq: number | null }} callArg
+ * @param {unknown[]} errors
+ */
+export function runBatchEntryCommits(perCommit, callCommit, perArg, callArg, errors) {
+	if (perCommit !== undefined) {
+		try { perCommit(perArg); } catch (err) { errors.push(err); }
+	}
+	if (callCommit !== undefined) {
+		try { callCommit(callArg); } catch (err) { errors.push(err); }
+	}
+}
+
+/**
+ * Propagate errors collected from batch `onCommit` callbacks after every
+ * committed entry has finished reporting. Rethrows a single error unchanged
+ * and combines multiple errors into an `AggregateError`.
+ *
+ * @param {unknown[] | null} errors
+ */
+export function throwCommitErrors(errors) {
+	if (errors === null || errors.length === 0) return;
+	if (errors.length === 1) throw errors[0];
+	throw new AggregateError(errors, 'batch onCommit callbacks failed');
 }
 
 /**
  * Report the first `count` entries of a wire batch as committed, in entry
- * order, from the batch's own snapshot: the payload reference it delivered and
- * the entry's own seq as resolved (undefined when it inherits the options).
- * @param {(entry: { index: number, data: unknown, seq: number | boolean | undefined }) => void} hook
+ * order, from the batch's own snapshot: the payload reference it delivered,
+ * the entry's own seq as resolved (undefined when it inherits the options),
+ * and whether the native worker relay admitted that entry.
+ * @param {(entry: { index: number, data: unknown, seq: number | boolean | undefined, relayed: boolean }) => void} hook
  * @param {number} count
  * @param {unknown[]} datas
  * @param {Array<number | boolean | undefined> | null} seqs
+ * @param {boolean | boolean[]} [relayed]
  */
-export function reportBatchCommits(hook, count, datas, seqs) {
-	for (let i = 0; i < count; i++) hook({ index: i, data: datas[i], seq: seqs === null ? undefined : seqs[i] });
+export function reportBatchCommits(hook, count, datas, seqs, relayed = false) {
+	const perEntry = Array.isArray(relayed);
+	for (let i = 0; i < count; i++) {
+		hook({
+			index: i,
+			data: datas[i],
+			seq: seqs === null ? undefined : seqs[i],
+			relayed: perEntry ? Boolean(relayed[i]) : Boolean(relayed)
+		});
+	}
 }
 
 /**
@@ -369,18 +427,19 @@ export function reportBatchCommits(hook, count, datas, seqs) {
  * and rethrow what stopped it. A delivery failure is never masked by the
  * report: when `onCommit` throws too, both propagate as one AggregateError,
  * the delivery failure first.
- * @param {((entry: { index: number, data: unknown, seq: number | boolean | undefined }) => void) | undefined} hook
+ * @param {((entry: { index: number, data: unknown, seq: number | boolean | undefined, relayed: boolean }) => void) | undefined} hook
  * @param {number} count
  * @param {unknown[]} datas
  * @param {Array<number | boolean | undefined> | null} seqs
  * @param {boolean} failed - the loop threw
  * @param {unknown} [failure] - what it threw
+ * @param {boolean | boolean[]} [relayed]
  */
-export function settleBatchCommits(hook, count, datas, seqs, failed, failure) {
+export function settleBatchCommits(hook, count, datas, seqs, failed, failure, relayed = false) {
 	if (hook !== undefined) {
-		if (!failed) reportBatchCommits(hook, count, datas, seqs);
+		if (!failed) reportBatchCommits(hook, count, datas, seqs, relayed);
 		else {
-			try { reportBatchCommits(hook, count, datas, seqs); }
+			try { reportBatchCommits(hook, count, datas, seqs, relayed); }
 			catch (hookError) { throw new AggregateError([failure, hookError], 'publishWireBatch delivery failed and its onCommit threw'); }
 		}
 	}
@@ -418,6 +477,24 @@ export function resolveSendSeq(opt) {
 	throw new TypeError(
 		'send seq must be an explicit positive integer number or bigint (a replay authority\'s value), ' +
 		'or false/null/absent for no seq; the send lanes never draw the in-memory counter'
+	);
+}
+
+/**
+ * Resolve `deliverReceived`'s `seq` option: explicit external authority value
+ * only (positive safe integer number or bigint), or `false`/`null`/absent for
+ * an unsequenced received delivery. `true` throws because a received external
+ * bus frame must never draw this worker's in-memory counter.
+ *
+ * @param {unknown} opt
+ * @returns {number | null}
+ */
+export function resolveReceivedSeq(opt) {
+	if (opt === undefined || opt === false || opt === null) return null;
+	if (typeof opt === 'number' || typeof opt === 'bigint') return explicitSeqValue(opt);
+	throw new TypeError(
+		'deliverReceived seq must be an explicit positive integer number or bigint (an external authority\'s value), ' +
+		'or false/null/absent for no seq; deliverReceived never draws the in-memory counter'
 	);
 }
 

@@ -31,6 +31,7 @@ export const ENTRY_POINTS = Object.freeze({
 	'./upgrade-response': p('WebSocket 101 response headers', 'Node runtime', '[Custom 101 headers](#custom-101-response-headers-svelte-adapter-uwsupgrade-response)', 'supported'),
 	'./connection': p('Connection identity and the close contract', 'Node runtime', '[Session resume](#session-resume)', 'supported'),
 	'./subscriptions': p('Accounted topic membership for plugins', 'Node runtime', '[Plugins](#plugins)', 'supported'),
+	'./egress': p('Publish-egress ledger and option validation for external buses', 'Node runtime', '[External bus egress](./docs/tenancy.md#external-bus-egress-configuration)', 'supported'),
 	'./internal/native': p('Verified native transport for generated servers', 'Node runtime', '[Native transport security](./docs/native-security.md)', 'supported'),
 	'./platform-contract': p('Explicit platform capability contracts and member inventory', 'Universal', '[Platform contract](./docs/platform-contract.md)', 'supported'),
 	'./client': p('Reactive connection and topic stores', 'Browser', '[Client store API](#client-store-api)', 'supported'),

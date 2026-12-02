@@ -1,5 +1,5 @@
 import { reportRecoverHookError } from './utils/recover-hook-diagnostic.js';
-import { reportResumeHookError } from './utils/hook-failure-diagnostic.js';
+import { reportResumeHookError, reportSubscribeHookError } from './utils/hook-failure-diagnostic.js';
 import 'SHIMS';
 import { responseConnectionHeaders, responseContentLength, isResponseHopHeader, responseHeaderBytes } from './utils/response-headers.js';
 import { isSet } from 'node:util/types';
@@ -22,7 +22,7 @@ import { emitOperationalEvent, formatDiagnostic, diagnosticError } from './diagn
 import { privateValueMetadata } from './utils/observability-privacy.js';
 import { probeOsPressureSources, emitPressureMetricTelemetry } from './utils/os-pressure.js';
 import { parseCookies, createCookies } from './cookies.js';
-import { mimeLookup, parse_as_bytes, parse_origin, writeChunkWithBackpressure, drainCoalesced, computePressureReason, computeTopPublishers, nextTopicSeq, createHlc, processEpoch, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, esc, isValidWireTopic, createScopedTopic, isOriginAllowed, isAuthOriginAccepted, describeUnsafeSameOriginConfig, addressScope, createUpgradeAdmission, negotiateRejection, buildAccessibleCapacityRefusalPage, isCursorLaneUpgrade, resolveWaitingRoom, createWaitingRoomRequest, sendWaitingRoomPage, jitterRetryAfter, REFUSAL_RETRY_AFTER_SECONDS, createPollCounter, containMetricInstrument, mirrorRegistry, beginMetricRegistration, createPreAttachCounter, readFdLimits, countOpenFds, applyCapacityReason, createPosture, recordAdmissionRefusal, resolveRequestId, assert, fatal, readAssertionCounts, wireAssertionMetrics, beginPendingSubscribe, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, releaseDerivedSubscriptions, pendingSubscribeTotal, setSubscriptionAccountingHook, addLogicalSubscription, removeLogicalSubscription, accountClosedLogicalSubscriptions, isSettledSubscriptionRegistry, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_COALESCED, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_STATS, WS_PLATFORM, CARRY_REQUEST_ID, CARRY_TRACE_CONTEXT, WS_CONNECTION_PERMIT, WS_CAPS, WS_TOPIC_IDS, WS_WIRE_STATE, WS_LEASE, WS_SHARED_COHORTS, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, TOPIC_SEQS_WARN_THRESHOLD, PUBLISH_WARN_DEDUP_MAX } from './utils.js';
+import { mimeLookup, parse_as_bytes, parse_origin, writeChunkWithBackpressure, drainCoalesced, computePressureReason, computeTopPublishers, nextTopicSeq, createHlc, processEpoch, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, esc, isValidWireTopic, createScopedTopic, isOriginAllowed, isAuthOriginAccepted, describeUnsafeSameOriginConfig, addressScope, createUpgradeAdmission, negotiateRejection, buildAccessibleCapacityRefusalPage, isCursorLaneUpgrade, resolveWaitingRoom, createWaitingRoomRequest, sendWaitingRoomPage, jitterRetryAfter, REFUSAL_RETRY_AFTER_SECONDS, createPollCounter, containMetricInstrument, mirrorRegistry, beginMetricRegistration, createPreAttachCounter, readFdLimits, countOpenFds, applyCapacityReason, createPosture, recordAdmissionRefusal, resolveRequestId, assert, fatal, readAssertionCounts, wireAssertionMetrics, beginPendingSubscribe, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, releaseDerivedSubscriptions, pendingSubscribeTotal, hasAnyPrefixSubscribeGate, runPrefixSubscribeGate, setSubscriptionAccountingHook, addLogicalSubscription, removeLogicalSubscription, accountClosedLogicalSubscriptions, isSettledSubscriptionRegistry, isSubscriptionSettled, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_COALESCED, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_STATS, WS_PLATFORM, CARRY_REQUEST_ID, CARRY_TRACE_CONTEXT, WS_CONNECTION_PERMIT, WS_CAPS, WS_TOPIC_IDS, WS_WIRE_STATE, WS_LEASE, WS_SHARED_COHORTS, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, TOPIC_SEQS_WARN_THRESHOLD, PUBLISH_WARN_DEDUP_MAX } from './utils.js';
 import { buildBinaryFrame, allocWireId, wireIdAnnounce, createCapCounts, createLeaseState, leasePressureValue, leaseGrantSize, leaseReportedSaturation, leaseWorkerSaturation, samplePressureValue, leaseGrantFrame, controlFrameTooLargeFrame, DEFAULT_GRANT } from './wire.js';
 import { dispatchIngressFrame, bindIngress, ingressOkFrame, ingressBoundFrame, ingressRefusedFrame, WIRE_INGRESS_CAP } from './handler/ingress.js';
 import { registerGameIngress, gameLaneClusterSafe, relayClientGame, GAME_FANOUT_CAP } from './handler/game-ingress.js';
@@ -2784,7 +2784,7 @@ if (WS_ENABLED) {
 						// pending-subscribe set; the landing below checks the
 						// tombstone and discards the grant (revocation TOCTOU).
 						const pendingToken = beginPendingSubscribe(pendingUd, msg.topic, subs.has(msg.topic));
-						const denial = await runUserSubscribeGate(ws, msg.topic);
+						const denial = await runUserSubscribeGate(ws, msg.topic, 'wire');
 						if (denial !== null) {
 							// The hook denied, but it may have installed tracked membership
 							// (a plugin join) before deciding, and a revocation may have
@@ -3135,15 +3135,31 @@ if (WS_ENABLED) {
 						// roster, broadcast to its real members, handed the full roster,
 						// and left holding a live tap. The single-frame asymmetry between
 						// the two paths was the whole bug.
-						const hookTopics = authzDenied === null
-							// Never hand the hook the landing queue itself. Hooks receive
-							// ordinary mutable arrays; an in-place filter/sort must not
-							// remove or reorder topics after their pending tokens have
-							// already been enrolled, otherwise refs go unanswered and the
-							// pending entries never settle. The filtered branch already
-							// returns a fresh array; copy the all-authorized branch too.
-							? valid.slice()
-							: valid.filter((_t, i) => !authzDenied[i]);
+						const prefixGateResults = hasAnyPrefixSubscribeGate()
+							? await Promise.all(valid.map((t, i) =>
+								(authzDenied !== null && authzDenied[i])
+									? { denial: null, topic: t }
+									: runPrefixSubscribeGate(ws, t, 'wire-batch', reportSubscribeHookError, ALLOW_NON_ASCII_TOPICS)))
+							: null;
+						if (prefixGateResults !== null && isSubscriptionSettled(ws)) {
+							for (let i = 0; i < valid.length; i++) settlePendingSubscribe(batchUd, valid[i], batchTokens[i], false);
+							return;
+						}
+						// Never hand the hook the landing queue itself. Hooks receive
+						// ordinary mutable arrays; an in-place filter/sort must not
+						// remove or reorder topics after their pending tokens have
+						// already been enrolled, otherwise refs go unanswered and the
+						// pending entries never settle.
+						const hookTopics = [];
+						for (let i = 0; i < valid.length; i++) {
+							if (authzDenied !== null && authzDenied[i]) continue;
+							if (prefixGateResults !== null) {
+								if (prefixGateResults[i].denial !== null) continue;
+								hookTopics.push(prefixGateResults[i].topic);
+							} else {
+								hookTopics.push(valid[i]);
+							}
+						}
 						const batchDenials = hookTopics.length > 0
 							? await runSubscribeBatchHook(ws, hookTopics)
 							: null;
@@ -3151,7 +3167,9 @@ if (WS_ENABLED) {
 						// a slow async hook on N topics is one round-trip not N.
 						const perTopicDenials = batchDenials === null && wsModule.subscribe
 							? await Promise.all(valid.map((t, i) =>
-								(authzDenied !== null && authzDenied[i]) ? null : runSubscribeHook(ws, t)))
+								(authzDenied !== null && authzDenied[i]) || (prefixGateResults !== null && prefixGateResults[i].denial !== null)
+									? null
+									: runSubscribeHook(ws, prefixGateResults !== null ? prefixGateResults[i].topic : t)))
 							: null;
 
 						// Resume-on-subscribe (batch): gap-fill every recover-tagged topic that
@@ -3230,9 +3248,11 @@ if (WS_ENABLED) {
 								// catch it: dropping this clause let a pre-denied topic reach the
 								// resume hook and have its history served, before the landing denied
 								// the subscription it never got.
+								const _hookTopic = prefixGateResults !== null ? prefixGateResults[i].topic : _t;
 								const _denial = (authzDenied !== null && authzDenied[i] ? 'FORBIDDEN' : null)
+									?? (prefixGateResults !== null ? prefixGateResults[i].denial : null)
 									?? (_revoked ? 'FORBIDDEN' : null)
-									?? (batchDenials !== null ? (batchDenials[_t] ?? null) : (perTopicDenials !== null ? perTopicDenials[i] : null));
+									?? (batchDenials !== null ? (batchDenials[_hookTopic] ?? null) : (perTopicDenials !== null ? perTopicDenials[i] : null));
 								if (_denial !== null) continue;
 								const _alreadyPlanned = !_batchHeld && _plannedNew !== null && _plannedNew.has(_t);
 								if (!_alreadyPlanned) {
@@ -3282,10 +3302,12 @@ if (WS_ENABLED) {
 									// here and the subscribe mutates `subs` for this topic, and the
 									// inline spelling this replaces asked the same Set twice.
 									const held = subs.has(topic);
+									const hookTopic = prefixGateResults !== null ? prefixGateResults[i].topic : topic;
 									const denial = (authzDenied?.[i] ? 'FORBIDDEN' : null)
+										?? (prefixGateResults !== null ? prefixGateResults[i].denial : null)
 										?? (deniesWireSubscribeLanding({ armed: subscribeAuth.enabled, hasUserHook: _hasUserHook && !subscribeAuth.strict, held: held && heldSubscribeIsAuthorized(batchUd, topic, batchTokens[i]), topic }) ? 'FORBIDDEN' : null)
 										?? (batchDenials !== null
-											? (batchDenials[topic] ?? null)
+											? (batchDenials[hookTopic] ?? null)
 											: (perTopicDenials !== null ? perTopicDenials[i] : null))
 										?? (_recoverSeqs !== null && _capDenied !== null ? (_capDenied[topic] ?? null) : null);
 									if (denial !== null) {

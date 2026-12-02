@@ -10,6 +10,7 @@ for (const key of [
 	'adapter-uws.settled-subscription-registries',
 	'adapter-uws.derived-topic-prefixes',
 	'adapter-uws.plugin-owned-topic-prefixes',
+	'adapter-uws.prefix-subscribe-gates',
 	'svelte-adapter-uws.ingress-registry',
 	'svelte-adapter-uws.dashboard-contributors',
 	'lantean.operational-event-sink.v1',

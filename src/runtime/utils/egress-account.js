@@ -273,6 +273,24 @@ const EGRESS_SWEEP_STEPS = 32;
  */
 const EGRESS_SLACK_SHIFT = 4;
 
+/**
+ * Tracks config objects actually produced by {@link normalizeEgressOptions} so
+ * external callers (e.g. `svelte-adapter-uws/egress`) cannot bypass raw option
+ * validation by forging a duck-typed object carrying boolean/object fields.
+ */
+const NORMALIZED_EGRESS_OPTIONS = new WeakSet();
+
+/**
+ * Whether `value` is a genuine config object returned by {@link normalizeEgressOptions}.
+ * Internal helper; not re-exported on the public `svelte-adapter-uws/egress` surface.
+ *
+ * @param {unknown} value
+ * @returns {boolean}
+ */
+export function isNormalizedEgressOptions(value) {
+	return value !== null && typeof value === 'object' && NORMALIZED_EGRESS_OPTIONS.has(value);
+}
+
 
 /**
  * One scope's usage ledger: the windowed counters plus the eviction that keeps
@@ -669,7 +687,7 @@ export function normalizeEgressOptions(input) {
 	};
 	const topic = scope(src ? src.topic : null);
 	const tenant = scope(src ? src.tenant : null);
-	return Object.freeze({
+	const normalized = Object.freeze({
 		windowMs,
 		maxKeys,
 		evictionSample,
@@ -683,6 +701,8 @@ export function normalizeEgressOptions(input) {
 		// per publish for a number nothing reads.
 		bytesEnabled: topic.bytes > 0 || tenant.bytes > 0
 	});
+	NORMALIZED_EGRESS_OPTIONS.add(normalized);
+	return normalized;
 }
 
 /**

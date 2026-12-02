@@ -19,6 +19,7 @@ export declare const PLATFORM_MEMBERS: readonly [
 	"checkSubscribe",
 	"closedWsAborts",
 	"connections",
+	"deliverReceived",
 	"diagnostic",
 	"forEachSubscriber",
 	"grantPublish",

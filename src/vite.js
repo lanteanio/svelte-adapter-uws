@@ -21,9 +21,9 @@ import { assertMountPath, assertDistinctMounts } from './runtime/utils/mount-pat
 import { bodylessCanClose, declaresBody } from './runtime/handler/http-helpers.js';
 import { readResponseBytes, discardResponseBody } from './runtime/handler/response-body.js';
 import { parseCookies, createCookies } from './runtime/cookies.js';
-import { parse_as_bytes, parse_origin, esc, isValidWireTopic, createScopedTopic, createTopicHelperCache, resolveRequestId, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, CoalescedQueue, drainCoalesced, drainCoalescedEntry, supersededCoalesced, nextTopicSeq, stampSeq, resolveEntrySeq, NO_SAMPLER_PUBLISH_RATE, readBatchCommitHook, settleBatchCommits, resolveSendSeq, throwInvalidSeq, createHlc, processEpoch, topicEpochValue, mintTopicEpoch, isAuthOriginAccepted, isOriginAllowed, assert, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_STATS, WS_PLATFORM, CARRY_REQUEST_ID, WS_CAPS, WS_ATTRIBUTION, WS_LEASE, WS_CONTROL_BUDGET, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, PUBLISH_WARN_DEDUP_MAX } from './runtime/utils.js';
+import { parse_as_bytes, parse_origin, esc, isValidWireTopic, createScopedTopic, createTopicHelperCache, resolveRequestId, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, CoalescedQueue, drainCoalesced, drainCoalescedEntry, supersededCoalesced, nextTopicSeq, stampSeq, resolveEntrySeq, NO_SAMPLER_PUBLISH_RATE, readCommitHook, readBatchCommitHook, runBatchEntryCommits, throwCommitErrors, settleBatchCommits, resolveSendSeq, resolveReceivedSeq, throwInvalidSeq, createHlc, processEpoch, topicEpochValue, mintTopicEpoch, isAuthOriginAccepted, isOriginAllowed, assert, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_STATS, WS_PLATFORM, CARRY_REQUEST_ID, WS_CAPS, WS_ATTRIBUTION, WS_LEASE, WS_CONTROL_BUDGET, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, PUBLISH_WARN_DEDUP_MAX } from './runtime/utils.js';
 import { createLeaseState, leaseGrantFrame, leaseReportedSaturation, controlFrameTooLargeFrame, DEFAULT_GRANT } from './runtime/wire.js';
-import { isAuthorizationHook, releaseDerivedSubscriptions, beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, WS_REVOKED_UNSUBSCRIBE, WS_RELEASE_MEMBERSHIP } from './runtime/utils/ws-symbols.js';
+import { isAuthorizationHook, isSubscriptionSettled, releaseDerivedSubscriptions, beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, hasAnyPrefixSubscribeGate, runPrefixSubscribeGate, WS_REVOKED_UNSUBSCRIBE, WS_RELEASE_MEMBERSHIP } from './runtime/utils/ws-symbols.js';
 import { runUnsubscribeHook } from './runtime/utils/unsubscribe-hook.js';
 import { authorizeResumeTopics, replayDeniedFrame, takeDeferredRecover, takeDeferredRecovers, returnDeferredRecover } from './runtime/utils/resume-authorization.js';
 import { runOpenHook, runCloseHook } from './runtime/utils/hook-boundary.js';
@@ -944,8 +944,9 @@ export default function uws(options = {}) {
 	 */
 	function deliver(topic, event, data, options, excludeWs = null, dataJson = undefined) {
 		if (typeof topic !== 'string' || typeof event !== 'string') throw new TypeError('Topic/event names must be strings.');
+		const onCommit = readCommitHook(options, 'publish');
 		if (deliveryAuthorization.deciding) {
-			const captured = options == null ? {} : { seq: options.seq, relay: options.relay, compress: options.compress, jitterMs: options.jitterMs };
+			const captured = options == null ? {} : { seq: options.seq, relay: options.relay, compress: options.compress, jitterMs: options.jitterMs, onCommit };
 			assertStampableSeq(captured?.seq);
 			rememberPreparedBody(captured, preparedBatchBody(options) ?? ('{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":' + (dataJson ?? envelopeData(data))));
 			if (admittedByBatch(options)) markAdmitted(captured);
@@ -998,7 +999,7 @@ export default function uws(options = {}) {
 					sent = true;
 				}
 			}
-
+			if (onCommit !== undefined) onCommit({ relayed: false, seq: null });
 			return sent;
 
 		} finally {
@@ -1013,8 +1014,8 @@ export default function uws(options = {}) {
 	 * @param {string} topic
 	 * @param {string} event
 	 * @param {unknown} [data]
-	 * @param {{ seq?: boolean | number | bigint | null, relay?: boolean, compress?: boolean, jitterMs?: number }} [options] -
-	 *   the four fields production's `publish` reads. `relay` is accepted for
+	 * @param {{ seq?: boolean | number | bigint | null, relay?: boolean, compress?: boolean, jitterMs?: number, onCommit?: Function }} [options] -
+	 *   the fields production's `publish` reads. `relay` is accepted for
 	 *   API parity and ignored in dev (single-process); `seq` is refused on
 	 *   the values production refuses and otherwise not stamped (documented
 	 *   on `publishBatched`); `jitterMs` lands in the envelope as `j` here
@@ -1035,6 +1036,52 @@ export default function uws(options = {}) {
 	}
 
 	/**
+	 * Dev-mode equivalent of `platform.deliverReceived`: delivers a received
+	 * external-bus envelope locally exempt from egress admission and charge,
+	 * preserving explicit `seq`, `jitterMs`, resume capture, and
+	 * `authorizeDelivery`.
+	 */
+	function deliverReceived(topic, event, data, options) {
+		if (typeof topic !== 'string' || typeof event !== 'string') throw new TypeError('Topic/event names must be strings.');
+		const seqOption = options != null ? options.seq : undefined;
+		const compressOption = options != null ? options.compress : undefined;
+		const jitterOption = options != null ? options.jitterMs : undefined;
+		const wireOption = options != null ? options.wire : undefined;
+		if (wireOption !== undefined && wireOption !== null && (typeof wireOption !== 'object' || typeof wireOption.encode !== 'function' || typeof wireOption.capability !== 'string')) {
+			throw new TypeError('deliverReceived options.wire must be a wire codec object with capability and encode');
+		}
+		const seq = resolveReceivedSeq(seqOption);
+		if (deliveryAuthorization.deciding) {
+			const captured = {
+				seq: seq === null ? false : seq,
+				compress: compressOption,
+				jitterMs: jitterOption,
+				wire: wireOption ?? undefined
+			};
+			rememberPreparedBody(captured, preparedBatchBody(options) ?? ('{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":' + envelopeData(data)));
+			deliveryAuthorization.deferOperation(() => deliverReceived(topic, event, data, captured));
+			return countEgressRecipientsV(topic, null) > 0;
+		}
+		const operation = deliveryAuthorization.begin();
+		try {
+			const body = preparedBatchBody(options) ?? ('{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":' + envelopeData(data));
+			const envelope = completeSerializedEnvelope(body, seq, wireOption != null ? null : jitterOption);
+			if (resumeBuffersV.size > 0) captureResumeFrameV(topic, envelope);
+			let sent = false;
+			const envelopeCache = deliveryAuthorization.cache();
+			for (const [ws, topics] of subscriptions) {
+				if (topics.has(topic) && ws.readyState === 1) {
+					sendAuthorizedV(wsWrappers.get(ws) || ws, envelope, false, false, null, envelopeCache);
+					sent = true;
+				}
+			}
+			return sent;
+		} finally {
+			deliveryAuthorization.finish(operation);
+		}
+	}
+
+	/**
 	 * Dev-mode equivalent of `platform.publishBatched`. Same wire shape
 	 * as production - one `{type:'batch',events:[...]}` frame per
 	 * cap-able subscriber, fall back to N individual frames per old
@@ -1043,21 +1090,21 @@ export default function uws(options = {}) {
 	 * field. Tests that need to exercise the seq protocol should run
 	 * against `createTestServer` (testing.js).
 	 *
-	 * @param {Array<{ topic: string, event: string, data?: unknown, options?: { seq?: boolean | number | bigint | null, relay?: boolean, compress?: boolean, jitterMs?: number } }>} messages
+	 * @param {Array<{ topic: string, event: string, data?: unknown, options?: { seq?: boolean | number | bigint | null, relay?: boolean, compress?: boolean, jitterMs?: number, onCommit?: Function } }>} messages
+	 * @param {{ compress?: boolean, onCommit?: Function }} [options]
 	 */
-	function publishBatched(messages) {
+	function publishBatched(messages, options) {
+		const onCommit = readCommitHook(options, 'publishBatched');
 		if (!Array.isArray(messages) || messages.length === 0) return;
+		const compressOptIn = !!(options && options.compress === true);
 		messages = collapseByCoalesceKey(messages);
 		if (messages.length === 0) return;
-		// Every entry's options are snapshotted and its seq value refused
-		// before EITHER path delivers, as production's batch does: a bad entry
-		// throws with nothing of the batch out. Vetting inside the per-event
-		// fall-back would deliver the entries before the bad one first.
-		const snapshots = snapshotBatchOptions(messages);
+		const snapshots = snapshotBatchOptions(messages, 'publishBatched');
 		if (deliveryAuthorization.deciding) {
 			const captured = messages.map((message, i) => ({ topic: message.topic, event: message.event, data: message.data, options: snapshots[i] }));
 			captureDeferredBodies(captured, ({ topic, event, data }) => '{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":' + envelopeData(data));
-			deliveryAuthorization.deferOperation(() => publishBatched(captured));
+			const deferredOpts = onCommit === undefined ? { compress: compressOptIn } : { compress: compressOptIn, onCommit };
+			deliveryAuthorization.deferOperation(() => publishBatched(captured, deferredOpts));
 			return;
 		}
 		const operation = deliveryAuthorization.begin();
@@ -1092,15 +1139,32 @@ export default function uws(options = {}) {
 				// tail, and dev is where an operator validates the budget.
 				if (egressAccountV.enabled && !admitBatchEgressV(messages, null)) return;
 				const prepared = prepareBatchPublications(messages, (topic, event, data) => '{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":' + envelopeData(data));
+				/** @type {unknown[] | null} */
+				let commitErrors = null;
 				for (let i = 0; i < prepared.length; i++) {
 					const m = prepared[i];
+					const snap = snapshots[i];
+					const perCommit = snap?.onCommit;
 					// The snapshot, never the caller's object: the value vetted
 					// above is the value delivered, whatever an accessor answers now.
-					const per = snapshots[i] ?? {};
+					const per = snap ? { ...snap } : {};
+					if (onCommit !== undefined || perCommit !== undefined) {
+						if (commitErrors === null) commitErrors = [];
+						const errs = commitErrors;
+						per.onCommit = (commit) => {
+							runBatchEntryCommits(
+								perCommit,
+								onCommit,
+								commit,
+								onCommit !== undefined ? { index: i, topic: m.topic, event: m.event, data: m.data, relayed: commit.relayed, seq: commit.seq } : undefined,
+								errs
+							);
+						};
+					}
 					markAdmitted(per, m.body);
 					publish(m.topic, m.event, m.data, per);
 				}
-
+				throwCommitErrors(commitErrors);
 				return;
 			}
 			// Fast path: build envelopes and a shared batch frame.
@@ -1156,6 +1220,21 @@ export default function uws(options = {}) {
 					}
 				}
 			}
+			/** @type {unknown[] | null} */
+			let commitErrors = null;
+			for (let i = 0; i < events.length; i++) {
+				const perCommit = snapshots[i]?.onCommit;
+				if (onCommit === undefined && perCommit === undefined) continue;
+				if (commitErrors === null) commitErrors = [];
+				runBatchEntryCommits(
+					perCommit,
+					onCommit,
+					perCommit !== undefined ? { relayed: false, seq: null } : undefined,
+					onCommit !== undefined ? { index: i, topic: events[i].topic, event: messages[i].event, data: messages[i].data, relayed: false, seq: null } : undefined,
+					commitErrors
+				);
+			}
+			throwCommitErrors(commitErrors);
 
 		} finally {
 			deliveryAuthorization.finish(operation);
@@ -1571,6 +1650,7 @@ export default function uws(options = {}) {
 				runUnsubscribeHook(subscriptionOwner(ws, this, getHandlers).unsubscribe, ws, topic, { platform: ud[WS_PLATFORM] });
 			},
 			publish,
+			deliverReceived,
 			publishBatched,
 			// Binary wire (publishWire/sendWire) is a production transport
 			// optimization. Dev mode delegates to the JSON publish/send: a
@@ -1584,11 +1664,12 @@ export default function uws(options = {}) {
 			// wire-lane option, and `platform.publish` does not read it here any
 			// more than production's does.
 			publishWire(topic, event, data, _wire, options) {
+				const onCommit = readCommitHook(options, 'publishWire');
 				// Wire publishes do not apply `jitterMs` on any surface (production and
 				// createTestServer ignore it); snapshot only the wire publish options.
 				const wireOpts = options == null
 					? options
-					: { seq: options.seq, relay: options.relay, compress: options.compress };
+					: { seq: options.seq, relay: options.relay, compress: options.compress, onCommit };
 				const excludeWs = (options != null && options.excludeWs) || null;
 				return deliver(topic, event, data, wireOpts, excludeWs);
 			},
@@ -1636,7 +1717,7 @@ export default function uws(options = {}) {
 					});
 					captureDeferredBodies(capturedEntries, (entry) => envelopeData(entry.data));
 					const deferredOpts = onCommit === undefined ? opts : { ...opts, onCommit };
-					deliveryAuthorization.deferOperation(() => platform.publishWireBatch(topic, event, capturedEntries, _wire, deferredOpts));
+					deliveryAuthorization.deferOperation(() => builtinPublishWireBatch.call(platform, topic, event, capturedEntries, _wire, deferredOpts));
 					return countEgressRecipientsV(topic, opts?.excludeWs) > 0;
 				}
 				const wireJson = deferredBodies(entries);
@@ -1731,7 +1812,7 @@ export default function uws(options = {}) {
 						failed = true;
 						failure = error;
 					}
-					settleBatchCommits(onCommit, committed, datas, entrySeqs, failed, failure);
+					settleBatchCommits(onCommit, committed, datas, entrySeqs, failed, failure, false);
 				} finally {
 					deliveryAuthorization.finish(fanout);
 				}
@@ -1766,7 +1847,8 @@ export default function uws(options = {}) {
 			// JSON, so registration has nothing to drive: a no-op keeps the dev/prod
 			// surface in parity (see the contract above) without dead machinery.
 			registerWireCodec(_wire) {},
-			batch(messages) {
+			batch(messages, options) {
+				const onCommit = readCommitHook(options, 'batch');
 				// Every message's options are snapshotted and its value vetted
 				// before the first publish, as production's batch does: a bad value
 				// on message k would otherwise throw from inside publish() with
@@ -1776,7 +1858,8 @@ export default function uws(options = {}) {
 				if (deliveryAuthorization.deciding) {
 					const captured = messages.map((message, i) => ({ topic: message.topic, event: message.event, data: message.data, options: snapshots[i] }));
 					captureDeferredBodies(captured, ({ topic, event, data }) => '{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":' + envelopeData(data));
-					deliveryAuthorization.deferOperation(() => platform.batch(captured));
+					const deferredOpts = onCommit === undefined ? undefined : { onCommit };
+					deliveryAuthorization.deferOperation(() => builtinBatch.call(platform, captured, deferredOpts));
 					return captured.map((message) => countEgressRecipientsV(message.topic, null) > 0);
 				}
 				const results = [];
@@ -1786,8 +1869,27 @@ export default function uws(options = {}) {
 				}
 				const fanout = deliveryAuthorization.begin();
 				try {
+					/** @type {unknown[] | null} */
+					let commitErrors = null;
 					for (let i = 0; i < messages.length; i++) {
 						const { topic, event, data } = messages[i];
+						let snap = snapshots[i];
+						const perCommit = snap?.onCommit;
+						if (onCommit !== undefined || perCommit !== undefined) {
+							if (commitErrors === null) commitErrors = [];
+							const errs = commitErrors;
+							const combined = (commit) => {
+								runBatchEntryCommits(
+									perCommit,
+									onCommit,
+									commit,
+									onCommit !== undefined ? { index: i, topic, event, data, relayed: commit.relayed, seq: commit.seq } : undefined,
+									errs
+								);
+							};
+							if (snap == null) snap = { onCommit: combined };
+							else snap.onCommit = combined;
+						}
 						// Each entry carries its own options, exactly as it does through
 						// production's batch and the harness's: this method is a loop over
 						// independent publishes, so an entry's `jitterMs` is as
@@ -1796,8 +1898,9 @@ export default function uws(options = {}) {
 						// `npm start`. Exclusion is not among them: production's batch
 						// snapshots seq, relay, compress and jitterMs, and no exclusion,
 						// so neither does this.
-						results.push(publish(topic, event, data, snapshots[i]));
+						results.push(publish(topic, event, data, snap));
 					}
+					throwCommitErrors(commitErrors);
 				} finally {
 					deliveryAuthorization.finish(fanout);
 				}
@@ -1825,13 +1928,18 @@ export default function uws(options = {}) {
 				pending.set(key, entry);
 				if (pending.awaitingDrain !== true) flushCoalescedV(ws, entry, key);
 			},
-			relayCoalesced(topic, event, data, coalesceKey) {
+			relayCoalesced(topic, event, data, coalesceKey, options) {
+				const onCommit = readCommitHook(options, 'relayCoalesced');
 				// The dev server is one process: there is no sibling worker to relay
 				// to, so this validates the names as production does and returns false.
 				void data;
 				esc(topic);
 				esc(event);
 				if (coalesceKey != null) void ('' + coalesceKey);
+				if (onCommit !== undefined) {
+					if (deliveryAuthorization.deciding) deliveryAuthorization.deferOperation(() => onCommit({ relayed: false }));
+					else onCommit({ relayed: false });
+				}
 				return false;
 			},
 			adviseReconnect(options) {
@@ -1984,7 +2092,7 @@ export default function uws(options = {}) {
 				// kick racing a server-side join must cancel it, not install the
 				// grant a moment after `unsubscribe` answered "nothing to revoke".
 				const tokenS = beginPendingSubscribe(ud, topic, subs.has(topic));
-				const denial = await runUserSubscribeGateV(ws, topic, handlers);
+				const denial = await runUserSubscribeGateV(ws, topic, handlers, 'platform');
 				if (denial !== null) {
 					// The hook denied, but it may have installed tracked membership
 					// (a plugin join) before deciding, and a revocation may have tombstoned
@@ -2051,7 +2159,7 @@ export default function uws(options = {}) {
 					// Open snapshot observers do not run plugin joins to inspect an unheld topic.
 					if (!observerHasUserHook && (!(granted instanceof Set) || !granted.has(topic))) return null;
 				}
-				const denial = await runUserSubscribeGateV(ws, topic, handlers);
+				const denial = await runUserSubscribeGateV(ws, topic, handlers, requireGrant ? 'observer' : 'check');
 				if (denial !== null) return denial;
 				if (requireGrant) {
 					// Re-read after the async hook: a grant revoked inside that await must
@@ -2281,6 +2389,10 @@ export default function uws(options = {}) {
 			// causal stamp, so the per-publish hot path is untouched in dev too.
 			hlc: devHlc
 		};
+		// Captured at platform construction so deferred replay never re-enters a
+		// caller-installed external-bus wrapper on this epoch's platform.
+		const builtinPublishWireBatch = platform.publishWireBatch;
+		const builtinBatch = platform.batch;
 
 		// The one platform object of this instance: init, the hooks' platforms
 		// and globalThis.__uws_dev_platform all reach it. It records the key of
@@ -2507,12 +2619,17 @@ export default function uws(options = {}) {
 	 * @param {string} topic
 	 * @returns {Promise<string | null>}
 	 */
-	async function runUserSubscribeGateV(wrapped, topic, handlers = userHandlers) {
-		const batchDenials = await runSubscribeBatchHookV(wrapped, [topic], handlers);
+	async function runUserSubscribeGateV(wrapped, topic, handlers = userHandlers, lane = 'wire') {
+		const allowNonAscii = lane === 'platform' || lane === 'check' ? true : ALLOW_NON_ASCII_TOPICS_V;
+		const prefixResult = await runPrefixSubscribeGate(wrapped, topic, lane, reportSubscribeHookError, allowNonAscii);
+		if (prefixResult.denial !== null) return prefixResult.denial;
+		if (isSubscriptionSettled(wrapped)) return 'FORBIDDEN';
+		const hookTopic = prefixResult.topic;
+		const batchDenials = await runSubscribeBatchHookV(wrapped, [hookTopic], handlers);
 		if (batchDenials !== null) {
-			return batchDenials[topic] ?? null;
+			return batchDenials[hookTopic] ?? null;
 		}
-		return await runSubscribeHookV(wrapped, topic, handlers);
+		return await runSubscribeHookV(wrapped, hookTopic, handlers);
 	}
 
 	/**
@@ -5428,7 +5545,7 @@ export default function uws(options = {}) {
 										return;
 									}
 									const pendingTokenV = beginPendingSubscribe(pendingUdV, msg.topic, subs.has(msg.topic));
-									const denial = await runUserSubscribeGateV(wrapped, msg.topic, userHandlers);
+									const denial = await runUserSubscribeGateV(wrapped, msg.topic, userHandlers, 'wire');
 									if (denial !== null) {
 										// The hook denied, but it may have installed tracked membership
 										// (a plugin join) before deciding, and a revocation may have tombstoned
@@ -5691,16 +5808,6 @@ export default function uws(options = {}) {
 											valid.length = Math.max(_headroomV, 0);
 										}
 									}
-									// A topic the grant gate already denied must not reach the
-									// hook, as on the single path. Calling the hook first and
-									// reading the decision only at the landing lets a plugin
-									// hook's side effects (roster join, observer tap) land for a
-									// topic the caller is then told FORBIDDEN about.
-									const hookTopics = authzDeniedV === null
-										// Keep the hook's mutable input separate from the
-										// landing queue whose topics/tokens still have to settle.
-										? valid.slice()
-										: valid.filter((_t, i) => !authzDeniedV[i]);
 									// ENROL EVERY TOPIC IN THE BATCH, for the same reason the
 									// single lane does - and this is the lane that matters most,
 									// because `src/client.js` sends a single frame only when
@@ -5714,12 +5821,43 @@ export default function uws(options = {}) {
 									const batchTokensV = batchUdV
 										? valid.map((t) => beginPendingSubscribe(batchUdV, t, batchUdV?.[WS_SUBSCRIPTIONS] instanceof Set && batchUdV[WS_SUBSCRIPTIONS].has(t)))
 										: null;
+									// A topic the grant gate already denied must not reach the
+									// prefix gate or hook, as on the single path. Calling the hook
+									// first and reading the decision only at the landing lets a
+									// plugin hook's side effects (roster join, observer tap) land
+									// for a topic the caller is then told FORBIDDEN about.
+									const prefixGateResults = hasAnyPrefixSubscribeGate()
+										? await Promise.all(valid.map((t, i) =>
+											(authzDeniedV !== null && authzDeniedV[i])
+												? { denial: null, topic: t }
+												: runPrefixSubscribeGate(wrapped, t, 'wire-batch', reportSubscribeHookError, ALLOW_NON_ASCII_TOPICS_V)))
+										: null;
+									if (prefixGateResults !== null && isSubscriptionSettled(wrapped)) {
+										if (batchTokensV !== null) {
+											for (let i = 0; i < valid.length; i++) settlePendingSubscribe(batchUdV, valid[i], batchTokensV[i], false);
+										}
+										return;
+									}
+									// Keep the hook's mutable input separate from the
+									// landing queue whose topics/tokens still have to settle.
+									const hookTopics = [];
+									for (let i = 0; i < valid.length; i++) {
+										if (authzDeniedV !== null && authzDeniedV[i]) continue;
+										if (prefixGateResults !== null) {
+											if (prefixGateResults[i].denial !== null) continue;
+											hookTopics.push(prefixGateResults[i].topic);
+										} else {
+											hookTopics.push(valid[i]);
+										}
+									}
 									const batchDenials = hookTopics.length > 0
 										? await runSubscribeBatchHookV(wrapped, hookTopics, userHandlers)
 										: null;
 									const perTopicDenials = batchDenials === null && userHandlers.subscribe
 										? await Promise.all(valid.map((t, i) =>
-											(authzDeniedV !== null && authzDeniedV[i]) ? null : runSubscribeHookV(wrapped, t, userHandlers)))
+											(authzDeniedV !== null && authzDeniedV[i]) || (prefixGateResults !== null && prefixGateResults[i].denial !== null)
+												? null
+												: runSubscribeHookV(wrapped, prefixGateResults !== null ? prefixGateResults[i].topic : t, userHandlers)))
 										: null;
 									const udSubs = /** @type {any} */ (ws).__userData?.[WS_SUBSCRIPTIONS];
 									assert(udSubs instanceof Set, 'subs.shape-batch', null);
@@ -5749,9 +5887,11 @@ export default function uws(options = {}) {
 											// and both halves of wireAuthz read exactly as the landing
 											// reads them - otherwise the two sites disagree inside one
 											// frame, which is how this repair failed the first time.
+											const _hookTopic = prefixGateResults !== null ? prefixGateResults[i].topic : _t;
 											const _denial = (authzDeniedV !== null && authzDeniedV[i] ? 'FORBIDDEN' : null)
+												?? (prefixGateResults !== null ? prefixGateResults[i].denial : null)
 												?? (recoverIsRevoked({ held: _heldV && (!SUBSCRIBE_AUTHZ_V || (_hasUserHookV && !SUBSCRIBE_AUTHZ_STRICT_V) || heldSubscribeIsAuthorized(batchUdV, _t, batchTokensV?.[i])) && (batchTokensV === null || heldLandingWouldAck(batchUdV, _t, batchTokensV[i])), wireAuthz: SUBSCRIBE_AUTHZ_V && (SUBSCRIBE_AUTHZ_STRICT_V || !_hasUserHookV), cancelled: batchTokensV === null || isPendingSubscribeCancelled(batchUdV, _t, batchTokensV[i]), topic: _t }) ? 'FORBIDDEN' : null)
-												?? (batchDenials !== null ? (batchDenials[_t] ?? null) : (perTopicDenials !== null ? perTopicDenials[i] : null));
+												?? (batchDenials !== null ? (batchDenials[_hookTopic] ?? null) : (perTopicDenials !== null ? perTopicDenials[i] : null));
 											if (_denial !== null) continue;
 											const _alreadyPlanned = !_heldV && _plannedNew !== null && _plannedNew.has(_t);
 											if (!_alreadyPlanned) {
@@ -5812,10 +5952,12 @@ export default function uws(options = {}) {
 												// Read once and handed to both decisions below; nothing
 												// between here and the subscribe mutates it for this topic.
 												const held = udSubs.has(topic);
+												const hookTopic = prefixGateResults !== null ? prefixGateResults[i].topic : topic;
 												const denial = (authzDeniedV?.[i] ? 'FORBIDDEN' : null)
+													?? (prefixGateResults !== null ? prefixGateResults[i].denial : null)
 													?? (deniesWireSubscribeLanding({ armed: SUBSCRIBE_AUTHZ_V, hasUserHook: _hasUserHookV && !SUBSCRIBE_AUTHZ_STRICT_V, held: held && heldSubscribeIsAuthorized(batchUdV, topic, batchTokensV?.[i]), topic }) ? 'FORBIDDEN' : null)
 													?? (batchDenials !== null
-														? (batchDenials[topic] ?? null)
+														? (batchDenials[hookTopic] ?? null)
 														: (perTopicDenials !== null ? perTopicDenials[i] : null))
 													?? (_recoverSeqs !== null && _capDenied !== null ? (_capDenied[topic] ?? null) : null);
 												if (denial !== null) {

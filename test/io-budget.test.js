@@ -623,7 +623,16 @@ const COPY_AUTHORITY_SYNTAX = Object.freeze({
 	// promotion walk in publishWire skips sockets where isClosePending(ws) is
 	// true before calling joinSharedCohort. WeakMap membership check only; no
 	// frame byte is read, allocated, or copied, and no copy primitive entered.
-	publishWire: 'f01a36e9fddbb78b2ad8ef52fdba20d092b2aa495aeb3d80f2cd46cb5cc5900b',
+	// Re-pinned for committed relay admission: publishWire validates an
+	// optional onCommit callback (absent on the default hot path) and invokes
+	// it on committed publish with { relayed, seq } computed from the existing
+	// relay admission decision and stamped seq. Re-pinned after review: defer
+	// invokes builtinPublishWire directly (preventing external-bus wrapper
+	// re-interception) and isRelay returns track boolean delivery on stateful,
+	// shared-cohort, and stateless-walk branches. Reference and scalar fields
+	// only; no frame byte is read, allocated, or copied, and no copy primitive
+	// entered.
+	publishWire: '8d92128d3f6c7b1be19b8eb3de40e9408e67dca4ffee63242412c36cb979ae06',
 	deliverStatelessWireFanout: '98c4246e4bea446d1647f6bf0b13fb0e0cde521ac27dfe899eff42b884113afa',
 	dispatchIngressFrame: '8d59de14ecf13343b9f1c168a5987c0646478f7c0acb8c5cc8dffaa3d763144e',
 	// Re-pinned for recipient delivery authorization: the default sender is the
@@ -1365,7 +1374,15 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// and pending-close guards (utils/delivery-authorization.js,
 	// utils/close-frame.js). Cold registration and closing-socket control checks
 	// only; no frame byte is read, allocated, or copied, and no copy primitive entered.
-	ingress: '53203c1cb5126b9dddb4ecf71d302020642d2ea38ec41ac3c7ba188a90063c62',
+	// Re-pinned for shared utils reached via utils.js (ingress.js itself is
+	// unchanged): utils/ws-symbols.js adds the process-wide prefix subscribe
+	// gate registry and rewritten-topic validation, utils/subscribe-policy.js
+	// checks it in deniesUngrantedObserve, and utils/epoch.js adds
+	// readCommitHook, resolveReceivedSeq, batch onCommit error-collection
+	// helpers, and the optional relayed flag on batch commit reporting.
+	// Control-path metadata and scalar flags only; no frame byte is read,
+	// allocated, or copied.
+	ingress: 'f0b1981c26cf15e11d97742bee50bef96146170399e24a54f855686f6332054b',
 	// Re-pinned for the publishWireBatch stamping-loop change: the
 	// drift is three scalar locals (a running highest seq and message/byte
 	// accumulators) plus the move of `maxSeenSeq.set`, `stats.m/b` and
@@ -2695,7 +2712,21 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// beginMetricRegistration + {} unlabelled flush, handler/pressure-metrics.js
 	// setOsPressureSources). Control/registration paths only; no publish/fan-out
 	// byte path changed, no frame byte is copied.
-	platform: '9c9c275124a8b04035941f240309d8e9dd7a9d027646aaad997839e3354c2392',
+	// Re-pinned for committed relay admission via onCommit across publish, batch,
+	// publishBatched, publishWire, publishWireBatch, and relayCoalesced,
+	// error-isolated batch commit reporting, read-only RingWriter.canWrite(),
+	// deferred-commit batch stream ordinals in utils/relay-streams.js and
+	// ring/frame-ceiling checks in handler/relay.js, deliverReceived and
+	// internal delegation/deferral invoking captured built-in methods directly
+	// without egress charge or wrapper re-interception, isRelay delivery return
+	// parity, WeakSet-branded normalized egress options in
+	// utils/egress-account.js, and prefix subscribe gates with rewritten-topic
+	// and post-await settled-socket guards in utils/ws-symbols.js,
+	// utils/subscribe-policy.js, handler/subscribe-hooks.js, and
+	// handler/platform.js. Callback references, scalar flags, WeakSet tags, and
+	// control strings only; no frame byte is read, allocated, or copied, and no
+	// copy primitive entered.
+	platform: '31497d8f9a44e0fc5b6810fcbc678371bae05c1700fb66db334ae767465f0a83',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,
@@ -3259,7 +3290,16 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// utils/close-frame.js reached transitively). Control and registration
 	// helpers only; no frame byte is read, allocated, or copied, and no copy
 	// primitive entered.
-	'wire-fanout': '531efcdcd6b037a9051bfc3ca1099335086a62a060503e1f8f132333bc8b31cd',
+	// Re-pinned for shared utils reached via utils.js and handler/state.js
+	// (handler/wire-fanout.js itself is unchanged): utils/ws-symbols.js adds the
+	// process-wide prefix subscribe gate registry and rewritten-topic
+	// validation, utils/subscribe-policy.js checks it in deniesUngrantedObserve,
+	// utils/epoch.js adds readCommitHook, resolveReceivedSeq, batch onCommit
+	// error-collection helpers, and the optional relayed flag on batch commit
+	// reporting, and utils/relay-streams.js adds beginBatch for commit-on-admit
+	// stream ordinals. Control-path metadata, Map/Set bookkeeping, and scalar
+	// flags only; no frame byte is read, allocated, or copied.
+	'wire-fanout': '397b4a52786834852cad130838274e3cd70aed444b40bf156024c0f1f434e328',
 	// Re-pinned for the replenish backlog report, whose drift is this graph's
 	// own root module: requestNFrame's optional `queued` serialization arm (a
 	// client-to-server control-frame builder, called on no server frame path)
@@ -3418,7 +3458,12 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// <=123-byte close reasons to immutable strings via TextDecoder (ignoreBOM)
 	// and preserves recovery attribution on deadline escalation. Held payload
 	// references and zero-copy boundaries are unchanged.
-	'delivery-authorization': '02bccbf95ce3336ef82c2abb6502cc082cfa869e2c31f8e7ac9d8adb20df9785',
+	// Re-pinned for shared utils reached by the delivery-authorization graph:
+	// utils/ws-symbols.js adds the process-wide prefix subscribe gate registry
+	// and rewritten-topic validation, and utils/subscribe-policy.js consults it
+	// in deniesUngrantedObserve. Control policy strings and Map entries only; no
+	// frame byte is read, allocated, or copied.
+	'delivery-authorization': 'fd665b07e6454ef6555ad933c9eb8eefe44b93ef77fec861325cb1f4f7f94aa8',
 });
 /**
  * Insert a mutation at its marker. A marker that no longer occurs in the source

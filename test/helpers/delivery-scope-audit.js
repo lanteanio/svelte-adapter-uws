@@ -134,8 +134,11 @@ export function auditDeliveryScopes(modules) {
 	for (const { file, ast } of files) {
 		const bare = new Map();
 		const methods = new Map();
+		const methodAliases = new Map();
 		const imports = new Map();
 		const platformName = new Set(['this', 'platform']);
+		const isMethodAliasInit = (init) => init?.type === 'MemberExpression' && !init.computed &&
+			init.object.type === 'Identifier' && platformName.has(init.object.name) && init.property.type === 'Identifier';
 		const addBare = (name, node) => { if (!bare.has(name)) bare.set(name, []); bare.get(name).push(node); };
 		walk(ast, (node, ancestors) => {
 			if (node.type === 'ImportDeclaration') {
@@ -146,6 +149,9 @@ export function auditDeliveryScopes(modules) {
 			if (node.type === 'VariableDeclarator' && node.id.type === 'Identifier' && isFunction(node.init)) {
 				addBare(node.id.name, node.init);
 				fnName.set(node.init, node.id.name);
+			}
+			if (node.type === 'VariableDeclarator' && node.id.type === 'Identifier' && isMethodAliasInit(node.init)) {
+				methodAliases.set(node.id.name, node.init.property.name);
 			}
 			if (node.type === 'VariableDeclarator' && node.id.type === 'Identifier' && node.id.name === 'platform' &&
 				node.init?.type === 'ObjectExpression') {
@@ -164,18 +170,19 @@ export function auditDeliveryScopes(modules) {
 			}
 		});
 		for (const [local, target] of imports) if (target.name === 'platform') platformName.add(local);
-		tables.set(file, { bare, methods, imports, platformName });
+		tables.set(file, { bare, methods, methodAliases, isMethodAliasInit, imports, platformName });
 	}
 
 	// Whether an enclosing function binds this name itself (a parameter or a
 	// declaration in its body), shadowing the file's function of that name.
-	function shadowed(name, ancestors) {
+	function shadowed(file, name, ancestors) {
+		const isMethodAliasInit = tables.get(file).isMethodAliasInit;
 		for (const fn of ancestors) {
 			if (!isFunction(fn)) continue;
 			for (const param of fn.params) if (bindsName(param, name)) return true;
 			if (fn.body.type !== 'BlockStatement') continue;
 			for (const statement of fn.body.body) {
-				if (statement.type === 'VariableDeclaration' && statement.declarations.some((d) => bindsName(d.id, name) && !isFunction(d.init))) return true;
+				if (statement.type === 'VariableDeclaration' && statement.declarations.some((d) => bindsName(d.id, name) && !isFunction(d.init) && !isMethodAliasInit(d.init))) return true;
 			}
 		}
 		return false;
@@ -194,11 +201,20 @@ export function auditDeliveryScopes(modules) {
 	function named(file, node, ancestors = []) {
 		const table = tables.get(file);
 		if (node.type === 'Identifier') {
-			if (shadowed(node.name, ancestors)) return [];
+			if (shadowed(file, node.name, ancestors)) return [];
 			const local = table.bare.get(node.name);
 			if (local) return local.map((fn) => ({ file, fn }));
 			const imported = table.imports.get(node.name);
 			if (imported) return (tables.get(imported.file).bare.get(imported.name) ?? []).map((fn) => ({ file: imported.file, fn }));
+			const methodAlias = table.methodAliases.get(node.name);
+			if (methodAlias) {
+				const found = [];
+				for (const method of table.methods.get(methodAlias) ?? []) {
+					if (method.alias) for (const fn of table.bare.get(method.alias) ?? []) found.push({ file, fn });
+					else found.push({ file, fn: method });
+				}
+				return found;
+			}
 			return [];
 		}
 		if (node.type === 'MemberExpression' && !node.computed && node.object.type === 'Identifier' &&

@@ -30,5 +30,8 @@ export {
 	observeSubscriptionRemovals,
 	isSubscriptionSettled,
 	registerPluginOwnedPrefix,
+	registerPrefixSubscribeGate,
+	hasPrefixSubscribeGate,
+	getPrefixSubscribeGates,
 	markSideEffectHooks
 } from './runtime/utils/ws-symbols.js';

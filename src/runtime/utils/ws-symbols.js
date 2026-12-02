@@ -36,6 +36,7 @@ import { MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_SUBSCRIPTIONS_PER_CONNECTION
 // time either can run. The alternative is the plugin subscribe lane keeping its
 // own copy of the cap decision, which is the divergence this seam exists to end.
 import { LogicalSubscriptionSet, isValidSubscriptionTopic } from './subscription-topics.js';
+import { isValidWireTopic } from './topic.js';
 import { exceedsSubscriptionCap, exceedsPendingSubscribeCap } from './subscribe-policy.js';
 
 export const WS_SUBSCRIPTIONS = Symbol.for('adapter-uws.ws.subscriptions');
@@ -1248,6 +1249,262 @@ export function isPluginOwnedTopic(topic) {
 }
 
 /**
+ * Process-wide registry of library-owned prefix subscribe gates.
+ *
+ * A library that namespaces wire topics (for example `@t/<tenant>/<topic>`)
+ * registers a guard here once at setup so its prefix gate runs BEFORE the
+ * application's `subscribe` / `subscribeBatch` hook on every subscribe lane
+ * across production, testing and Vite dev - without requiring the application
+ * to export wrapper hooks. The guard may deny (fail-closed) or allow and
+ * optionally rewrite the topic handed to the application hook to its logical
+ * topic while the wire subscription stays bound to the original wire topic.
+ *
+ * Stored on `globalThis` under a `Symbol.for` key so a library bundle carrying
+ * its own copy of this module addresses the same Map as the runtime.
+ *
+ * @type {Map<string, Function>}
+ */
+const PREFIX_SUBSCRIBE_GATES_KEY = Symbol.for('adapter-uws.prefix-subscribe-gates');
+const _prefixSubscribeGates = globalThis[PREFIX_SUBSCRIBE_GATES_KEY] ?? defineGlobalMap(PREFIX_SUBSCRIBE_GATES_KEY);
+
+const MIN_AT_PREFIX_LENGTH = 3;
+
+/**
+ * Validate a library-claimed subscribe-gate prefix.
+ *
+ * Confined strictly to two reserved, non-overlapping namespaces:
+ * - `@<namespace>/` (3-64 chars, e.g. `@t/`): library wire namespaces
+ * - `__<namespace>:` (4-64 chars, e.g. `__group:`): system-topic namespaces
+ *   (still subject to the system-topic guard unless also registered via
+ *   {@link registerPluginOwnedPrefix} or `allowSystemTopicSubscribe`)
+ *
+ * Neither delimiter (`/` or `:`) is legal inside `<namespace>`, so two distinct
+ * valid prefixes can never be prefixes of one another.
+ *
+ * @param {unknown} prefix
+ */
+function validatePrefixSubscribeGatePrefix(prefix) {
+	if (typeof prefix !== 'string') {
+		throw new TypeError(`registerPrefixSubscribeGate: prefix must be a string, got ${typeof prefix}`);
+	}
+	if (prefix.length > MAX_OWNED_PREFIX_LENGTH) {
+		throw new Error(
+			`registerPrefixSubscribeGate: "${prefix}" must be at most ${MAX_OWNED_PREFIX_LENGTH} characters`
+		);
+	}
+	if (prefix.startsWith('@') && prefix.endsWith('/')) {
+		if (prefix.length < MIN_AT_PREFIX_LENGTH) {
+			throw new Error(
+				`registerPrefixSubscribeGate: "${prefix}" must be ${MIN_AT_PREFIX_LENGTH}-${MAX_OWNED_PREFIX_LENGTH} characters`
+			);
+		}
+		const namespace = prefix.slice(1, -1);
+		if (!/^[A-Za-z][A-Za-z0-9_-]*$/.test(namespace)) {
+			throw new Error(
+				`registerPrefixSubscribeGate: "${prefix}" namespace must match [A-Za-z][A-Za-z0-9_-]*`
+			);
+		}
+		return;
+	}
+	if (prefix.startsWith('__') && prefix.endsWith(':')) {
+		if (prefix.length < MIN_OWNED_PREFIX_LENGTH) {
+			throw new Error(
+				`registerPrefixSubscribeGate: "${prefix}" must be ${MIN_OWNED_PREFIX_LENGTH}-${MAX_OWNED_PREFIX_LENGTH} characters`
+			);
+		}
+		const namespace = prefix.slice(2, -1);
+		if (!/^[A-Za-z][A-Za-z0-9_-]*$/.test(namespace)) {
+			throw new Error(
+				`registerPrefixSubscribeGate: "${prefix}" namespace must match [A-Za-z][A-Za-z0-9_-]*`
+			);
+		}
+		return;
+	}
+	throw new Error(
+		`registerPrefixSubscribeGate: "${prefix}" must have the form "@<namespace>/" or "__<namespace>:"`
+	);
+}
+
+/**
+ * Register a process-wide subscribe guard for a library-owned topic prefix.
+ * Runs BEFORE the application's `subscribe` / `subscribeBatch` hook on every
+ * subscribe path (wire `subscribe`, wire `subscribe-batch`, `platform.subscribe`,
+ * and `platform.checkSubscribe`), and arms ungranted observer and standalone
+ * resume checks for matching topics even on servers without an app subscribe hook.
+ *
+ * Does NOT bypass `authorizeWireSubscribe`, does NOT widen unclaimed `@`-prefixed
+ * topics, and does NOT disarm the system-topic guard for `__name:` prefixes.
+ *
+ * Idempotent when re-registered with the identical `(prefix, guard)` pair;
+ * throws on a conflicting guard for an already-claimed or overlapping prefix.
+ *
+ * @param {string} prefix
+ * @param {(ws: any, topic: string, ctx: { platform: any, wireTopic: string, prefix: string, lane: 'wire' | 'wire-batch' | 'platform' | 'check' | 'observer' }) => any} guard
+ * @returns {void}
+ */
+export function registerPrefixSubscribeGate(prefix, guard) {
+	validatePrefixSubscribeGatePrefix(prefix);
+	if (typeof guard !== 'function') {
+		throw new TypeError(`registerPrefixSubscribeGate: guard must be a function, got ${typeof guard}`);
+	}
+	const existing = _prefixSubscribeGates.get(prefix);
+	if (existing !== undefined) {
+		if (existing === guard) return;
+		throw new Error(`registerPrefixSubscribeGate: prefix "${prefix}" already has a different subscribe gate registered`);
+	}
+	for (const claimed of _prefixSubscribeGates.keys()) {
+		if (prefix.startsWith(claimed) || claimed.startsWith(prefix)) {
+			throw new Error(`registerPrefixSubscribeGate: prefix "${prefix}" overlaps existing prefix "${claimed}"`);
+		}
+	}
+	_prefixSubscribeGates.set(prefix, guard);
+}
+
+/**
+ * Whether `prefix` has a registered prefix subscribe gate (and, when `guard`
+ * is supplied, whether that exact function is the installed guard).
+ *
+ * @param {string} prefix
+ * @param {Function} [guard]
+ * @returns {boolean}
+ */
+export function hasPrefixSubscribeGate(prefix, guard) {
+	if (typeof prefix !== 'string' || prefix.length === 0) return false;
+	const existing = _prefixSubscribeGates.get(prefix);
+	if (existing === undefined) return false;
+	return guard === undefined ? true : existing === guard;
+}
+
+/**
+ * Snapshot of every registered subscribe-gate prefix, sorted and frozen.
+ * Never exposes the guard callbacks themselves.
+ *
+ * @returns {readonly string[]}
+ */
+export function getPrefixSubscribeGates() {
+	return Object.freeze([..._prefixSubscribeGates.keys()].sort());
+}
+
+/**
+ * Whether any prefix subscribe gate is registered in this process.
+ * Zero-cost fast-path guard for subscribe-batch.
+ * @returns {boolean}
+ */
+export function hasAnyPrefixSubscribeGate() {
+	return _prefixSubscribeGates.size > 0;
+}
+
+/**
+ * Whether `topic` is governed by a registered prefix subscribe gate.
+ *
+ * @param {string} topic
+ * @returns {boolean}
+ */
+export function hasMatchingPrefixSubscribeGate(topic) {
+	if (_prefixSubscribeGates.size === 0 || typeof topic !== 'string') return false;
+	for (const prefix of _prefixSubscribeGates.keys()) {
+		if (topic.startsWith(prefix)) return true;
+	}
+	return false;
+}
+
+/**
+ * Look up the matching prefix subscribe gate for `topic`, if any.
+ *
+ * @param {string} topic
+ * @returns {{ prefix: string, guard: Function } | null}
+ */
+export function matchPrefixSubscribeGate(topic) {
+	if (_prefixSubscribeGates.size === 0 || typeof topic !== 'string') return null;
+	for (const [prefix, guard] of _prefixSubscribeGates) {
+		if (topic.startsWith(prefix)) return { prefix, guard };
+	}
+	return null;
+}
+
+/**
+ * Validate a logical topic rewritten by a prefix subscribe gate. A rewrite
+ * back to the original `wireTopic` is unchanged; any other topic must satisfy
+ * the surface's wire-topic alphabet and may NEVER smuggle into internal/plugin
+ * `__` namespaces or chain into another registered prefix subscribe gate.
+ *
+ * @param {unknown} rewritten
+ * @param {string} wireTopic
+ * @param {boolean} allowNonAscii
+ * @returns {rewritten is string}
+ */
+function isValidRewrittenTopic(rewritten, wireTopic, allowNonAscii) {
+	if (typeof rewritten !== 'string') return false;
+	if (rewritten === wireTopic) return true;
+	if (!isValidWireTopic(rewritten, allowNonAscii)) return false;
+	if (rewritten.charCodeAt(0) === 95 && rewritten.charCodeAt(1) === 95) return false;
+	if (hasMatchingPrefixSubscribeGate(rewritten)) return false;
+	return true;
+}
+
+/**
+ * Run the matching prefix subscribe gate (if any) for `wireTopic` before the
+ * application's subscribe hook. Fail-closed on throw, rejection, `false`,
+ * `null`, `undefined`, or any unrecognized or invalid return value.
+ *
+ * Returns `{ denial: null, topic }` when allowed (`topic` is either the
+ * original `wireTopic` or the guard's validated rewritten logical topic to pass
+ * to the app hook while keeping wire membership on `wireTopic`), or
+ * `{ denial: string, topic: wireTopic }` when denied.
+ *
+ * @param {any} ws
+ * @param {string} wireTopic
+ * @param {'wire' | 'wire-batch' | 'platform' | 'check' | 'observer'} [lane]
+ * @param {(err: unknown) => void} [onError]
+ * @param {boolean} [allowNonAscii]
+ * @returns {Promise<{ denial: string | null, topic: string }>}
+ */
+export async function runPrefixSubscribeGate(ws, wireTopic, lane = 'wire', onError, allowNonAscii = true) {
+	const match = matchPrefixSubscribeGate(wireTopic);
+	if (match === null) return { denial: null, topic: wireTopic };
+	let platform;
+	try { platform = ws?.getUserData?.()?.[WS_PLATFORM]; } catch { platform = undefined; }
+	try {
+		const verdict = await match.guard(ws, wireTopic, {
+			platform,
+			wireTopic,
+			prefix: match.prefix,
+			lane
+		});
+		if (verdict === true) return { denial: null, topic: wireTopic };
+		if (verdict === false) return { denial: 'FORBIDDEN', topic: wireTopic };
+		if (typeof verdict === 'string') {
+			if (isValidRewrittenTopic(verdict, wireTopic, allowNonAscii)) return { denial: null, topic: verdict };
+			return { denial: 'FORBIDDEN', topic: wireTopic };
+		}
+		if (verdict !== null && typeof verdict === 'object') {
+			const allow = verdict.allow;
+			if (allow === true) {
+				const rewritten = verdict.topic;
+				if (rewritten === undefined) return { denial: null, topic: wireTopic };
+				if (isValidRewrittenTopic(rewritten, wireTopic, allowNonAscii)) {
+					return { denial: null, topic: rewritten };
+				}
+				return { denial: 'FORBIDDEN', topic: wireTopic };
+			}
+			if (allow === false) {
+				const reason = verdict.reason;
+				return {
+					denial: typeof reason === 'string' && reason.length > 0 ? reason : 'FORBIDDEN',
+					topic: wireTopic
+				};
+			}
+		}
+		return { denial: 'FORBIDDEN', topic: wireTopic };
+	} catch (err) {
+		if (typeof onError === 'function') {
+			try { onError(err); } catch { /* reporting must not escape */ }
+		}
+		return { denial: 'INTERNAL_ERROR', topic: wireTopic };
+	}
+}
+
+/**
  * Declare that `prefix` + a topic name is a derived subscription which must be
  * released when that topic is revoked. Idempotent.
  *
@@ -1604,4 +1861,17 @@ function defineGlobalSet(key) {
 	const set = new Set();
 	defineSlot(globalThis, key, set);
 	return set;
+}
+
+/**
+ * Create a module-eval-time global Map registry published under a `Symbol.for`
+ * key without consulting the prototype chain.
+ *
+ * @param {symbol} key
+ * @returns {Map<string, any>}
+ */
+function defineGlobalMap(key) {
+	const map = new Map();
+	defineSlot(globalThis, key, map);
+	return map;
 }

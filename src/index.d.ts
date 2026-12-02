@@ -526,6 +526,45 @@ export interface EgressOptions {
 	tenant?: EgressCeilings;
 }
 
+/**
+ * Shared configuration shape external cross-instance buses (`createPubSubBus`,
+ * `createShardedBus`) accept to enforce the adapter's egress charge law across
+ * instances. See `svelte-adapter-uws/egress` and `docs/tenancy.md`.
+ */
+export interface ExternalBusEgressOptions {
+	/** Publish-egress ceilings, window, and ledger sizing (disabled when omitted). */
+	egress?: EgressOptions | null;
+	/** Pure synchronous `topic -> tenantId | null` resolver for `egress.tenant` ceilings. */
+	egressTenantOf?: ((topic: string) => string | null | undefined) | null;
+}
+
+/** Commit outcome reported to `options.onCommit` on `publish()` and `publishWire()`. */
+export interface PublishCommit {
+	/** Whether the native cross-worker relay actually admitted this frame. */
+	relayed: boolean;
+	/** The sequence number stamped onto this publish, or `null` when unstamped. */
+	seq: number | null;
+}
+
+/** Commit outcome reported to call-level `options.onCommit` on `batch()` and `publishBatched()`. */
+export interface BatchPublishCommit {
+	/** Zero-based index of the committed entry (for `publishBatched`, after `coalesceKey` dedup). */
+	index: number;
+	topic: string;
+	event: string;
+	data: unknown;
+	/** Whether the native cross-worker relay actually admitted this entry. */
+	relayed: boolean;
+	/** The sequence number stamped onto this entry, or `null` when unstamped. */
+	seq: number | null;
+}
+
+/** Commit outcome reported to `options.onCommit` on `relayCoalesced()`. */
+export interface RelayCoalescedCommit {
+	/** Whether the native cross-worker relay actually admitted this coalesced frame. */
+	relayed: boolean;
+}
+
 export type MessageOverloadReason = 'rate_limit' | 'concurrency_limit' | 'queue_full';
 
 /** Server response for an application message shed by `messageAdmission`. */
@@ -3127,7 +3166,46 @@ export interface Platform {
 	 *   `websocket.egress` ceiling refused the publish. An egress refusal
 	 *   delivers, relays, and sequence-stamps nothing.
 	 */
-	publish(topic: string, event: string, data?: unknown, options?: { relay?: boolean; seq?: boolean | number | bigint | null; compress?: boolean; jitterMs?: number }): boolean;
+	publish(topic: string, event: string, data?: unknown, options?: {
+		relay?: boolean;
+		seq?: boolean | number | bigint | null;
+		compress?: boolean;
+		jitterMs?: number;
+		/**
+		 * Called synchronously when this publish actually commits (including with
+		 * zero local subscribers), and NEVER on an egress refusal or thrown error.
+		 * Deferred until drain when called while an `authorizeDelivery` policy is
+		 * deciding. `relayed` reports exact native worker-relay admission.
+		 */
+		onCommit?: (commit: PublishCommit) => void;
+	}): boolean;
+
+	/**
+	 * Deliver a message received from an external cross-instance bus (Redis,
+	 * Postgres, NATS, etc.) to local subscribers on this worker only.
+	 *
+	 * Exempt from local `websocket.egress` admission and egress charge (never
+	 * refused even when local ceilings are exhausted), never re-relays to
+	 * sibling workers, never increments publish-rate stats, and never draws the
+	 * local in-memory sequence counter. Preserves explicit external `seq`
+	 * (`true` throws `TypeError`), `jitterMs`, optional binary `wire` codec
+	 * delivery, resume-buffer capture, and `authorizeDelivery` enforcement.
+	 */
+	deliverReceived(topic: string, event: string, data?: unknown, options?: {
+		seq?: number | bigint | false | null;
+		compress?: boolean;
+		jitterMs?: number;
+		wire?: {
+			capability: string;
+			schemaVersion: number;
+			encode: (event: string, data: unknown, state?: unknown) => Uint8Array | null;
+			shared?: boolean;
+			state?: {
+				onAttach: (ws: WebSocket<any>) => unknown;
+				onDetach?: (ws: WebSocket<any>, state: unknown) => void;
+			};
+		};
+	}): boolean;
 
 	/**
 	 * Publish via a plugin-declared binary wire codec. Subscribers that
@@ -3206,6 +3284,12 @@ export interface Platform {
 			compress?: boolean;
 			/** Never delivered to this socket; exclusion is local to this instance. */
 			excludeWs?: WebSocket<any>;
+			/**
+			 * Called synchronously when this wire publish commits (including with
+			 * zero local subscribers), and NEVER on an egress refusal or error.
+			 * Deferred until drain while `authorizeDelivery` is deciding.
+			 */
+			onCommit?: (commit: PublishCommit) => void;
 		}
 	): boolean;
 
@@ -3356,7 +3440,7 @@ export interface Platform {
 			 * when present; anything else throws a TypeError before the batch
 			 * runs.
 			 */
-			onCommit?: (entry: { index: number; data: unknown; seq: number | boolean | undefined }) => void;
+			onCommit?: (entry: { index: number; data: unknown; seq: number | boolean | undefined; relayed: boolean }) => void;
 		}
 	): boolean;
 
@@ -3437,8 +3521,18 @@ export interface Platform {
 		topic: string;
 		event: string;
 		data?: unknown;
-		options?: { relay?: boolean; seq?: boolean | number | bigint | null; compress?: boolean; jitterMs?: number };
-	}[]): boolean[];
+		options?: {
+			relay?: boolean;
+			seq?: boolean | number | bigint | null;
+			compress?: boolean;
+			jitterMs?: number;
+			/** Called synchronously when this individual message commits. */
+			onCommit?: (commit: PublishCommit) => void;
+		};
+	}[], options?: {
+		/** Called synchronously for each individual message in `messages` that commits. */
+		onCommit?: (entry: BatchPublishCommit) => void;
+	}): boolean[];
 
 	/**
 	 * <!-- API_DOC:platform.publishBatched:START -->
@@ -3524,7 +3618,13 @@ export interface Platform {
 		 */
 		coalesceKey?: string;
 		/** Per-message `seq`: `false`/`null` omits it, a positive safe-integer `number` or `bigint` stamps that exact authoritative seq, omitted/`true` uses the in-memory counter, anything else throws - as does an integer past the safe-integer range, which the double seq space cannot carry unchanged. Multi-worker runtimes require `false` or an authoritative number with `relay:false`. */
-		options?: { relay?: boolean; seq?: boolean | number | bigint | null; jitterMs?: number };
+		options?: {
+			relay?: boolean;
+			seq?: boolean | number | bigint | null;
+			jitterMs?: number;
+			/** Called synchronously when this surviving entry commits. */
+			onCommit?: (commit: PublishCommit) => void;
+		};
 	}>, options?: {
 		/**
 		 * Compress the batch frame when `websocket.compression` is configured.
@@ -3533,6 +3633,12 @@ export interface Platform {
 		 * per-event slow-path fallback alike).
 		 */
 		compress?: boolean;
+		/**
+		 * Called synchronously, in surviving entry order, for every entry when the
+		 * batch commits (never on an egress refusal or validation error). Deferred
+		 * until drain when called while `authorizeDelivery` is deciding.
+		 */
+		onCommit?: (entry: BatchPublishCommit) => void;
 	}): void;
 
 	/**
@@ -3735,7 +3841,20 @@ export interface Platform {
 	 * @param coalesceKey - Per-topic coalesce slot; absent or null means the
 	 *   topic's single slot.
 	 */
-	relayCoalesced(topic: string, event: string, data?: unknown, coalesceKey?: string | null): boolean;
+	relayCoalesced(
+		topic: string,
+		event: string,
+		data?: unknown,
+		coalesceKey?: string | null,
+		options?: {
+			/**
+			 * Called synchronously when this call commits (deferred until drain
+			 * while `authorizeDelivery` is deciding), reporting whether the native
+			 * cross-worker relay actually admitted the coalesced frame.
+			 */
+			onCommit?: (commit: RelayCoalescedCommit) => void;
+		}
+	): boolean;
 
 	/**
 	 * Send a message to all connections whose userData matches a filter.
@@ -4791,19 +4910,19 @@ export interface Platform {
 
 export interface TopicHelper {
 	/** Publish a custom event to this topic. */
-	publish(event: string, data?: unknown, options?: { relay?: boolean; seq?: boolean | number | bigint | null; compress?: boolean; jitterMs?: number }): void;
+	publish(event: string, data?: unknown, options?: { relay?: boolean; seq?: boolean | number | bigint | null; compress?: boolean; jitterMs?: number; onCommit?: (commit: PublishCommit) => void }): void;
 	/** Shorthand for `.publish('created', data)`. Pairs with `crud()` / `lookup()`. */
-	created(data?: unknown, options?: { relay?: boolean; seq?: boolean | number | bigint | null; compress?: boolean; jitterMs?: number }): void;
+	created(data?: unknown, options?: { relay?: boolean; seq?: boolean | number | bigint | null; compress?: boolean; jitterMs?: number; onCommit?: (commit: PublishCommit) => void }): void;
 	/** Shorthand for `.publish('updated', data)`. Pairs with `crud()` / `lookup()`. */
-	updated(data?: unknown, options?: { relay?: boolean; seq?: boolean | number | bigint | null; compress?: boolean; jitterMs?: number }): void;
+	updated(data?: unknown, options?: { relay?: boolean; seq?: boolean | number | bigint | null; compress?: boolean; jitterMs?: number; onCommit?: (commit: PublishCommit) => void }): void;
 	/** Shorthand for `.publish('deleted', data)`. Pairs with `crud()` / `lookup()`. */
-	deleted(data?: unknown, options?: { relay?: boolean; seq?: boolean | number | bigint | null; compress?: boolean; jitterMs?: number }): void;
+	deleted(data?: unknown, options?: { relay?: boolean; seq?: boolean | number | bigint | null; compress?: boolean; jitterMs?: number; onCommit?: (commit: PublishCommit) => void }): void;
 	/** Shorthand for `.publish('set', value)`. Pairs with `count()`. */
-	set(value: number, options?: { relay?: boolean; seq?: boolean | number | bigint | null; compress?: boolean; jitterMs?: number }): void;
+	set(value: number, options?: { relay?: boolean; seq?: boolean | number | bigint | null; compress?: boolean; jitterMs?: number; onCommit?: (commit: PublishCommit) => void }): void;
 	/** Shorthand for `.publish('increment', amount)`. Pairs with `count()`. */
-	increment(amount?: number, options?: { relay?: boolean; seq?: boolean | number | bigint | null; compress?: boolean; jitterMs?: number }): void;
+	increment(amount?: number, options?: { relay?: boolean; seq?: boolean | number | bigint | null; compress?: boolean; jitterMs?: number; onCommit?: (commit: PublishCommit) => void }): void;
 	/** Shorthand for `.publish('decrement', amount)`. Pairs with `count()`. */
-	decrement(amount?: number, options?: { relay?: boolean; seq?: boolean | number | bigint | null; compress?: boolean; jitterMs?: number }): void;
+	decrement(amount?: number, options?: { relay?: boolean; seq?: boolean | number | bigint | null; compress?: boolean; jitterMs?: number; onCommit?: (commit: PublishCommit) => void }): void;
 }
 
 // `upgradeResponse` is exported from the 'svelte-adapter-uws/upgrade-response' subpath, not

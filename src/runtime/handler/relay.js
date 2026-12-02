@@ -169,6 +169,50 @@ function relayedNameBytesOver(m) {
 }
 
 /**
+ * Whether a single publish / wire publish queued for `batchRelay` will pass
+ * sender-side frame admission on flush (worker relay active, names within
+ * `MAX_RELAY_NAME_BYTES`, envelope within `CLUSTER_RELAY_MAX_FRAME_KB`).
+ * Read-only: never invokes `onRelayFrameRefused`. Called only when a caller
+ * passes `onCommit`, so the common publish hot path pays nothing.
+ *
+ * @param {string} topic
+ * @param {string} envelope
+ * @param {string | undefined} [capability]
+ * @param {string | undefined} [event]
+ * @returns {boolean}
+ */
+export function willRelayPublish(topic, envelope, capability, event) {
+	if (!parentPort) return false;
+	if (ringWriter !== null && typeof ringWriter.canWrite === 'function' && !ringWriter.canWrite()) return false;
+	if (nameBytesOver(topic) > 0 || nameBytesOver(event) > 0 || nameBytesOver(capability) > 0) return false;
+	if (maxRelayEnvelopeBytes !== Infinity && envelopeBytesOverCeiling(envelope) > 0) return false;
+	return true;
+}
+
+/**
+ * Whether a coalesced relay queued for `batchRelayCoalesced` will pass
+ * sender-side frame admission on flush. Read-only, matching `flushRelayBatch`.
+ *
+ * @param {string} topic
+ * @param {string} event
+ * @param {string} key
+ * @param {string} json
+ * @returns {boolean}
+ */
+export function willRelayCoalesced(topic, event, key, json) {
+	if (!parentPort) return false;
+	if (ringWriter !== null && typeof ringWriter.canWrite === 'function' && !ringWriter.canWrite()) return false;
+	if (nameBytesOver(topic) > 0 || nameBytesOver(event) > 0) return false;
+	if (maxRelayEnvelopeBytes !== Infinity) {
+		if ((topic.length + event.length + key.length + json.length) * 3 > maxRelayEnvelopeBytes) {
+			const bytes = Buffer.byteLength(topic) + Buffer.byteLength(event) + Buffer.byteLength(key) + Buffer.byteLength(json);
+			if (bytes > maxRelayEnvelopeBytes) return false;
+		}
+	}
+	return true;
+}
+
+/**
  * @param {string} topic
  * @param {string} envelope
  * @param {boolean} [compress] - Per-frame compress intent carried across the
@@ -272,8 +316,7 @@ function flushRelayBatch() {
 				parentPort.postMessage({ type: 'publish-batch', messages: [m] });
 				continue;
 			}
-			ringWriter.write(frame);
-			wroteAny = true;
+			if (ringWriter.write(frame) !== false) wroteAny = true;
 		}
 		if (wroteAny) ringWriter.notify();
 	} else {
@@ -364,29 +407,60 @@ export function relayBatched(events, compress) {
 			for (let i = 0; i < events.length; i++) bytes += Buffer.byteLength(events[i].env);
 			if (bytes > maxRelayEnvelopeBytes) {
 				refuseRelayFrame('batched', events.length > 0 ? events[0].topic : '', bytes);
-				return;
+				return false;
 			}
 		}
 	}
-	for (let i = 0; i < events.length; i++) {
-		if (!streamTracking.enabled) break;
-		const stream = relayStreams.next(events[i].topic);
-		events[i].origin = threadId;
-		events[i].ord = stream.ord;
-		events[i].birth = stream.birth;
-		events[i].generation = stream.generation;
+	if (ringWriter !== null && ringWriter.closed) return false;
+	const streamBatch = streamTracking.enabled && events.length > 0
+		? relayStreams.beginBatch(events.map((e) => e.topic))
+		: null;
+	if (streamBatch !== null) {
+		for (let i = 0; i < events.length; i++) {
+			const stream = streamBatch.entries[i];
+			events[i].origin = threadId;
+			events[i].ord = stream.ord;
+			events[i].birth = stream.birth;
+			events[i].generation = stream.generation;
+		}
 	}
 	if (ringWriter !== null) {
 		let frame;
 		try {
 			frame = encodePublishBatchedFrame(events, compress);
 		} catch {
-			parentPort.postMessage({ type: 'publish-batched', events, compress });
-			return;
+			if (!parentPort) {
+				parentPort.postMessage({ type: 'publish-batched', events, compress });
+				streamBatch?.commit();
+				return true;
+			}
+			try {
+				parentPort.postMessage({ type: 'publish-batched', events, compress });
+				streamBatch?.commit();
+				return true;
+			} catch {
+				return false;
+			}
 		}
-		ringWriter.write(frame);
+		if (maxRelayEnvelopeBytes !== Infinity && frame.byteLength - 4 > maxRelayEnvelopeBytes * 4) {
+			refuseRelayFrame('batched', events.length > 0 ? events[0].topic : '', frame.byteLength - 4, maxRelayEnvelopeBytes * 4);
+			return false;
+		}
+		if (ringWriter.write(frame) === false) return false;
+		streamBatch?.commit();
 		ringWriter.notify();
-		return;
+		return true;
 	}
-	parentPort.postMessage({ type: 'publish-batched', events, compress });
+	if (!parentPort) {
+		parentPort.postMessage({ type: 'publish-batched', events, compress });
+		streamBatch?.commit();
+		return true;
+	}
+	try {
+		parentPort.postMessage({ type: 'publish-batched', events, compress });
+		streamBatch?.commit();
+		return true;
+	} catch {
+		return false;
+	}
 }

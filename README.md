@@ -54,7 +54,6 @@ deployments should follow the ordered [ecosystem sequence](./docs/migrations/eco
 | `ecosystem-long-form` | Long-form ecosystem guides, searchable reference, and hosted deployment walkthroughs | `svelte-realtime.dev`  |
 
 ## Public entry points
-
 <!-- public-entry-points:start -->
 | Entry point | Role | Environment | Stability | Guide | Deprecation |
 |---|---|---|---|---|---|
@@ -62,6 +61,7 @@ deployments should follow the ordered [ecosystem sequence](./docs/migrations/eco
 | `svelte-adapter-uws/upgrade-response` | WebSocket 101 response headers | Node runtime | supported | [Custom 101 headers](#custom-101-response-headers-svelte-adapter-uwsupgrade-response) | none |
 | `svelte-adapter-uws/connection` | Connection identity and the close contract | Node runtime | supported | [Session resume](#session-resume) | none |
 | `svelte-adapter-uws/subscriptions` | Accounted topic membership for plugins | Node runtime | supported | [Plugins](#plugins) | none |
+| `svelte-adapter-uws/egress` | Publish-egress ledger and option validation for external buses | Node runtime | supported | [External bus egress](./docs/tenancy.md#external-bus-egress-configuration) | none |
 | `svelte-adapter-uws/internal/native` | Verified native transport for generated servers | Node runtime | supported | [Native transport security](./docs/native-security.md) | none |
 | `svelte-adapter-uws/platform-contract` | Explicit platform capability contracts and member inventory | Universal | supported | [Platform contract](./docs/platform-contract.md) | none |
 | `svelte-adapter-uws/client` | Reactive connection and topic stores | Browser | supported | [Client store API](#client-store-api) | none |

@@ -2,7 +2,8 @@ import { deliveryAuthorization } from './delivery-authorization.js';
 import { setTimer } from '../runtime.js';
 import { isNativeError } from 'node:util/types';
 import { wsModule } from '../ws-handler-bridge.js';
-import { WS_COALESCED, WS_PLATFORM, assert, drainCoalesced, drainCoalescedEntry, isAuthorizationHook, supersededCoalesced, topicEpochValue } from '../utils.js';
+import { WS_COALESCED, WS_PLATFORM, assert, drainCoalesced, drainCoalescedEntry, isAuthorizationHook, isSubscriptionSettled, runPrefixSubscribeGate, supersededCoalesced, topicEpochValue } from '../utils.js';
+import { ALLOW_NON_ASCII_TOPICS } from './config.js';
 import { counters, wsConnections } from './state.js';
 import { bumpOutUserData } from './pressure-metrics.js';
 import { sendControl } from './control-egress.js';
@@ -117,12 +118,13 @@ export async function runSubscribeBatchHook(ws, topics) {
 }
 
 /**
- * Run the user's subscribe-hook chain for a single topic, mirroring the
- * precedence the wire-level subscribe-batch handler uses: if `subscribeBatch`
- * is exported, treat the single subscribe as a 1-element batch and route
- * through it; otherwise fall back to the per-topic `subscribe` hook. This
- * way a user who exports only `subscribeBatch` for centralized auth gets
- * their gate fired for individual subscribes too - not just batch frames.
+ * Run any registered prefix subscribe gate first, then the user's subscribe-hook
+ * chain for a single topic, mirroring the precedence the wire-level
+ * subscribe-batch handler uses: if `subscribeBatch` is exported, treat the
+ * single subscribe as a 1-element batch and route through it; otherwise fall
+ * back to the per-topic `subscribe` hook. When a prefix gate rewrites the topic
+ * to a logical topic, the application hook sees the rewritten topic while the
+ * caller keeps wire membership bound to the original wire topic.
  *
  * Used by `platform.subscribe`, `platform.checkSubscribe`, and the wire-
  * level single-subscribe path so all three entry points share one decision
@@ -130,14 +132,20 @@ export async function runSubscribeBatchHook(ws, topics) {
  *
  * @param {import('uWebSockets.js').WebSocket<any>} ws
  * @param {string} topic
+ * @param {'wire' | 'wire-batch' | 'platform' | 'check' | 'observer'} [lane]
  * @returns {Promise<string | null>}
  */
-export async function runUserSubscribeGate(ws, topic) {
-	const batchDenials = await runSubscribeBatchHook(ws, [topic]);
+export async function runUserSubscribeGate(ws, topic, lane = 'wire') {
+	const allowNonAscii = lane === 'platform' || lane === 'check' ? true : ALLOW_NON_ASCII_TOPICS;
+	const prefixResult = await runPrefixSubscribeGate(ws, topic, lane, reportSubscribeHookError, allowNonAscii);
+	if (prefixResult.denial !== null) return prefixResult.denial;
+	if (isSubscriptionSettled(ws)) return 'FORBIDDEN';
+	const hookTopic = prefixResult.topic;
+	const batchDenials = await runSubscribeBatchHook(ws, [hookTopic]);
 	if (batchDenials !== null) {
-		return batchDenials[topic] ?? null;
+		return batchDenials[hookTopic] ?? null;
 	}
-	return await runSubscribeHook(ws, topic);
+	return await runSubscribeHook(ws, hookTopic);
 }
 
 /**

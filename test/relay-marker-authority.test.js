@@ -78,9 +78,13 @@ function namedForgeries() {
  */
 function answeringForgeries() {
 	return [
-		new Proxy({}, { get: () => null }),
-		new Proxy({}, { get: () => FORGED_SEQ }),
-		Object.create(new Proxy({}, { get: () => null })),
+		// Leave `onCommit` undefined (a documented function-typed option that
+		// fails loudly with TypeError on non-functions, just like string `seq`
+		// below) so each forgery reaches the origin egress ceiling instead of
+		// throwing on an invalid documented option before admission runs.
+		new Proxy({}, { get: (_t, key) => (key === 'onCommit' ? undefined : null) }),
+		new Proxy({}, { get: (_t, key) => (key === 'onCommit' ? undefined : FORGED_SEQ) }),
+		Object.create(new Proxy({}, { get: (_t, key) => (key === 'onCommit' ? undefined : null) })),
 		// The key-echoing family, which is what separates "cannot name the key"
 		// from "cannot produce the value": a `get` trap is HANDED the key it is
 		// asked for, so echoing it satisfies any test comparing the value to

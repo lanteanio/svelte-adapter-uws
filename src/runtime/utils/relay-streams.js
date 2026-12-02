@@ -28,6 +28,76 @@ export function createRelayOrdinalStreams(capacity = MAX_RELAY_STREAMS, nowFn = 
 			stream.ord++;
 			return stream;
 		},
+		/**
+		 * Project outbound stream metadata for a whole batch without mutating
+		 * the live map or generation counter until `commit()` is called.
+		 * Keeps ordinals strictly contiguous when a batched frame is refused
+		 * after serialization or rejected by the ring writer.
+		 *
+		 * @param {string[]} topics
+		 */
+		beginBatch(topics) {
+			/** @type {Array<{ ord: number, birth: number, generation: number }>} */
+			const entries = new Array(topics.length);
+			/** @type {Map<string, { ord: number, birth: number, generation: number }>} */
+			const pending = new Map();
+			/** @type {Set<string> | null} */
+			let evicted = null;
+			/** @type {string[] | null} */
+			let liveOrder = null;
+			let liveHead = 0;
+			let liveSize = streams.size;
+			let simGen = generation;
+
+			for (let i = 0; i < topics.length; i++) {
+				const topic = topics[i];
+				let stream = pending.get(topic);
+				if (stream !== undefined) {
+					stream.ord++;
+				} else {
+					const existing = (evicted !== null && evicted.has(topic)) ? undefined : streams.get(topic);
+					if (existing !== undefined) {
+						stream = { ord: existing.ord + 1, birth: existing.birth, generation: existing.generation };
+						pending.set(topic, stream);
+					} else {
+						if (liveSize >= capacity) {
+							if (liveOrder === null) {
+								liveOrder = [...streams.keys()];
+								for (const topicKey of pending.keys()) {
+									if (!streams.has(topicKey)) liveOrder.push(topicKey);
+								}
+								evicted = new Set();
+							}
+							const oldest = liveOrder[liveHead++];
+							evicted.add(oldest);
+							pending.delete(oldest);
+							liveSize--;
+						}
+						if (simGen === Number.MAX_SAFE_INTEGER) throw new RangeError('Relay stream generation exhausted');
+						stream = { ord: 1, birth: nowFn(), generation: ++simGen };
+						pending.set(topic, stream);
+						if (liveOrder !== null) liveOrder.push(topic);
+						liveSize++;
+					}
+				}
+				entries[i] = { ord: stream.ord, birth: stream.birth, generation: stream.generation };
+			}
+
+			return {
+				entries,
+				commit() {
+					if (evicted !== null) {
+						for (const key of evicted) streams.delete(key);
+					}
+					for (const [topic, entry] of pending) {
+						const cur = streams.get(topic);
+						if (cur !== undefined) cur.ord = entry.ord;
+						else streams.set(topic, entry);
+					}
+					generation = simGen;
+				}
+			};
+		},
 		size() { return streams.size; }
 	};
 }
