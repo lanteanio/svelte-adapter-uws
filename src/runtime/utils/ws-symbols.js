@@ -170,6 +170,62 @@ export function beginPendingSubscribe(ud, topic, held = false) {
 }
 
 /**
+ * Notify and detach any waiter parked on a pending-subscribe entry once its
+ * current outcome is established (a grant landed, or all in-flight attempts
+ * finished). Because Promise continuations always run in a following microtask,
+ * callers waking from {@link waitForPendingSubscribe} observe the synchronous
+ * subscribe / unwind steps that immediately follow settlement.
+ *
+ * @param {{ settled?: { promise: Promise<void>, resolve: () => void, stop: (() => void) | null } }} entry
+ */
+function flushPendingSubscribeWaiters(entry) {
+	const settled = entry.settled;
+	if (!settled) return;
+	entry.settled = undefined;
+	if (settled.stop) {
+		const stop = settled.stop;
+		settled.stop = null;
+		stop();
+	}
+	settled.resolve();
+}
+
+/**
+ * Wait until any currently in-flight subscribe attempt for `(ws, topic)` has
+ * settled (either granted or finished unwinding), or until the socket closes.
+ * Resolves immediately when no subscribe is in flight for `topic`, when the
+ * entry already carries confirmed authority, or when the socket is closed.
+ *
+ * Uses a single shared Promise per pending entry so repeated callers waiting on
+ * the same in-flight subscribe stay O(1) in memory. Does NOT enrol a pending
+ * attempt, grant membership, or authorize access: callers must still verify
+ * authorization after awaiting.
+ *
+ * @param {any} ws
+ * @param {string} topic
+ * @returns {Promise<void>}
+ */
+export function waitForPendingSubscribe(ws, topic) {
+	if (typeof topic !== 'string' || topic.length === 0) return Promise.resolve();
+	let ud;
+	try { ud = ws?.getUserData?.(); } catch { return Promise.resolve(); }
+	if (!ud || reportsClosed(ws)) return Promise.resolve();
+	const entry = ud[WS_PENDING_SUBSCRIBES]?.get(topic);
+	if (!entry || entry.inflight <= 0 || entry.granted === true) return Promise.resolve();
+	if (entry.settled) return entry.settled.promise;
+	if (isSubscriptionSettled(ws)) return Promise.resolve();
+	/** @type {() => void} */
+	let resolve;
+	const promise = new Promise((r) => { resolve = r; });
+	const settled = { promise, resolve: /** @type {() => void} */ (resolve), stop: /** @type {(() => void) | null} */ (null) };
+	entry.settled = settled;
+	settled.stop = observeSubscriptionRemovals(ws, (removed) => {
+		if (removed === null && entry.settled === settled) flushPendingSubscribeWaiters(entry);
+	});
+	return promise;
+}
+
+/**
  * Close the in-flight subscribe opened with `token`. Returns `true` when the
  * grant may be installed, `false` when a revocation landed mid-await and the
  * grant must be discarded.
@@ -191,6 +247,7 @@ export function settlePendingSubscribe(ud, topic, token, granted = false) {
 	if (granted && entry.epoch === token) entry.granted = true;
 	if (--entry.inflight <= 0) pending.delete(topic);
 	ud[WS_PENDING_SUBSCRIBES_TOTAL] = (ud[WS_PENDING_SUBSCRIBES_TOTAL] ?? 1) - 1;
+	if (entry.inflight <= 0 || entry.granted === true) flushPendingSubscribeWaiters(entry);
 	return entry.epoch === token;
 }
 
@@ -241,12 +298,14 @@ export function settleHeldSubscribe(ud, topic, token) {
 		entry.granted = true;
 		if (--entry.inflight <= 0) pending.delete(topic);
 		ud[WS_PENDING_SUBSCRIBES_TOTAL] = (ud[WS_PENDING_SUBSCRIBES_TOTAL] ?? 1) - 1;
+		flushPendingSubscribeWaiters(entry);
 		return 'ack';
 	}
 	const granted = entry.granted === true;
 	const last = entry.inflight <= 1;
 	if (--entry.inflight <= 0) pending.delete(topic);
 	ud[WS_PENDING_SUBSCRIBES_TOTAL] = (ud[WS_PENDING_SUBSCRIBES_TOTAL] ?? 1) - 1;
+	if (entry.inflight <= 0 || granted) flushPendingSubscribeWaiters(entry);
 	if (granted) return 'ack';
 	return last ? 'deny-unwind' : 'deny';
 }
@@ -297,6 +356,7 @@ export function settleDeniedSubscribe(ud, topic, token, held) {
 	const last = entry.inflight <= 1;
 	if (--entry.inflight <= 0) pending.delete(topic);
 	ud[WS_PENDING_SUBSCRIBES_TOTAL] = (ud[WS_PENDING_SUBSCRIBES_TOTAL] ?? 1) - 1;
+	if (entry.inflight <= 0) flushPendingSubscribeWaiters(entry);
 	if (!held || granted || !last) return 'deny';
 	return 'deny-unwind';
 }

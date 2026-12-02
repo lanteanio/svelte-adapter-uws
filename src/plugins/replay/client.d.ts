@@ -33,6 +33,21 @@ export interface TruncatedEvent {
 }
 
 /**
+ * Emitted by `onReplay()` when the server refuses the replay request with a
+ * terminal `__replay:{topic}` `denied` event. The store stays fail-closed and
+ * does not enter live mode unless a later `subscribed` ack on the same
+ * connection succeeds in retrying the replay.
+ */
+export interface DeniedEvent {
+	/** The topic this store is subscribed to. */
+	topic: string;
+	/** Always `'denied'`. */
+	event: 'denied';
+	/** Denial reason reported by the server (for example `'FORBIDDEN'`). */
+	data: { code: string };
+}
+
+/**
  * Subscribe to a topic with replay support.
  * Unanswered replays resume after reconnection from the last delivered replay
  * sequence. After close(), only an explicit connect() starts a new connection.
@@ -88,4 +103,4 @@ export interface TruncatedEvent {
 export function onReplay<T = unknown>(
 	topic: string,
 	options: OnReplayOptions
-): TopicStore<WSEvent<T> | TruncatedEvent>;
+): TopicStore<WSEvent<T> | TruncatedEvent | DeniedEvent>;

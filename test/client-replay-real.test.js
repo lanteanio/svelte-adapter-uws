@@ -173,4 +173,132 @@ describe('replay truncation through the actual client socket', () => {
 		expect(first).toEqual([{ topic: 'chat', event: 'truncated', data: null }, { topic: 'chat', event: 'put', data: 4 }]);
 		expect(second).toEqual([{ topic: 'chat', event: 'truncated', data: null }, { topic: 'chat', event: 'put', data: 3 }, { topic: 'chat', event: 'put', data: 4 }]);
 	});
+
+	it('surfaces denied and reissues once if subscribed lands afterward on the same connection', async () => {
+		const events = [];
+		unsubscribers.push(onReplay('chat', { since: 1 }).subscribe(value => { if (value) events.push(value); }));
+		await waitFor(() => requests.length === 1);
+		const firstId = requests[0].reqId;
+		send('denied', { code: 'FORBIDDEN', reqId: firstId });
+		await waitFor(() => events.some(event => event.event === 'denied'));
+		expect(events).toEqual([{ topic: 'chat', event: 'denied', data: { code: 'FORBIDDEN' } }]);
+		// Still fail-closed before replay finishes: live frames stay dropped.
+		peer.send(JSON.stringify({ topic: 'chat', event: 'put', data: 'early-live' }));
+		await pause(30);
+		expect(events).toEqual([{ topic: 'chat', event: 'denied', data: { code: 'FORBIDDEN' } }]);
+		// Once subscribed lands (e.g. after a delayed or rate-limited retry), onReplay reissues once.
+		peer.send(JSON.stringify({ type: 'subscribed', topic: 'chat', ref: 1 }));
+		await waitFor(() => requests.length === 2);
+		const secondId = requests[1].reqId;
+		expect(secondId).not.toBe(firstId);
+		send('msg', { reqId: secondId, seq: 2, event: 'put', data: 'replayed' });
+		send('end', { reqId: secondId });
+		peer.send(JSON.stringify({ topic: 'chat', event: 'put', data: 'live' }));
+		await waitFor(() => events.some(event => event.data === 'live'));
+		expect(events).toEqual([
+			{ topic: 'chat', event: 'denied', data: { code: 'FORBIDDEN' } },
+			{ topic: 'chat', event: 'put', data: 'replayed' },
+			{ topic: 'chat', event: 'put', data: 'live' }
+		]);
+	});
+
+	it('stays fail-closed and does not retry when subscribe-denied is permanent', async () => {
+		const events = [];
+		unsubscribers.push(onReplay('chat', { since: 1 }).subscribe(value => { if (value) events.push(value); }));
+		await waitFor(() => requests.length === 1);
+		peer.send(JSON.stringify({ type: 'subscribe-denied', topic: 'chat', ref: 1, reason: 'FORBIDDEN' }));
+		send('denied', { code: 'FORBIDDEN', reqId: requests[0].reqId });
+		await waitFor(() => events.some(event => event.event === 'denied'));
+		peer.send(JSON.stringify({ topic: 'chat', event: 'put', data: 'leaked-live' }));
+		await pause(50);
+		expect(requests).toHaveLength(1);
+		expect(events).toEqual([{ topic: 'chat', event: 'denied', data: { code: 'FORBIDDEN' } }]);
+	});
+
+	it('does not resend replay on open -> suspended -> open visibility transitions after permanent denied', async () => {
+		const listeners = new Map();
+		const fakeDocument = {
+			hidden: false,
+			addEventListener(type, fn) {
+				if (!listeners.has(type)) listeners.set(type, new Set());
+				listeners.get(type).add(fn);
+			},
+			removeEventListener(type, fn) {
+				listeners.get(type)?.delete(fn);
+			}
+		};
+		await client.ready();
+		connection.close();
+		vi.stubGlobal('document', fakeDocument);
+		connection = client.connect({ url: 'ws://127.0.0.1:' + server.address().port, maxReconnectAttempts: 0 });
+		const events = [];
+		const statuses = [];
+		unsubscribers.push(client.status.subscribe(v => statuses.push(v)));
+		unsubscribers.push(onReplay('chat', { since: 1 }).subscribe(value => { if (value) events.push(value); }));
+		await waitFor(() => requests.length === 1);
+		peer.send(JSON.stringify({ type: 'subscribe-denied', topic: 'chat', ref: 1, reason: 'FORBIDDEN' }));
+		send('denied', { code: 'FORBIDDEN', reqId: requests[0].reqId });
+		await waitFor(() => events.some(event => event.event === 'denied'));
+
+		fakeDocument.hidden = true;
+		for (const fn of listeners.get('visibilitychange') || []) fn();
+		await waitFor(() => statuses[statuses.length - 1] === 'suspended');
+
+		fakeDocument.hidden = false;
+		for (const fn of listeners.get('visibilitychange') || []) fn();
+		await waitFor(() => statuses[statuses.length - 1] === 'open');
+
+		await pause(50);
+		expect(requests).toHaveLength(1);
+		expect(events).toEqual([{ topic: 'chat', event: 'denied', data: { code: 'FORBIDDEN' } }]);
+	});
+
+	it('retries once when subscribed arrives while an early replay is in flight and that replay answers denied', async () => {
+		const events = [];
+		unsubscribers.push(onReplay('chat', { since: 1 }).subscribe(value => { if (value) events.push(value); }));
+		await waitFor(() => requests.length === 1);
+		const firstId = requests[0].reqId;
+
+		// subscribed lands while the first replay request is still in flight.
+		peer.send(JSON.stringify({ type: 'subscribed', topic: 'chat', ref: 1 }));
+		await pause(25);
+		// The early replay then answers denied: onReplay must trigger its single retry instead of wedging.
+		send('denied', { code: 'FORBIDDEN', reqId: firstId });
+		await waitFor(() => requests.length === 2);
+		const secondId = requests[1].reqId;
+		expect(secondId).not.toBe(firstId);
+
+		send('msg', { reqId: secondId, seq: 2, event: 'put', data: 'replayed' });
+		send('end', { reqId: secondId });
+		peer.send(JSON.stringify({ topic: 'chat', event: 'put', data: 'live' }));
+		await waitFor(() => events.some(event => event.data === 'live'));
+		expect(events).toEqual([
+			{ topic: 'chat', event: 'denied', data: { code: 'FORBIDDEN' } },
+			{ topic: 'chat', event: 'put', data: 'replayed' },
+			{ topic: 'chat', event: 'put', data: 'live' }
+		]);
+	});
+
+	it('caps retry at one when subscribed landed mid-flight and the retried replay also answers denied', async () => {
+		const events = [];
+		unsubscribers.push(onReplay('chat', { since: 1 }).subscribe(value => { if (value) events.push(value); }));
+		await waitFor(() => requests.length === 1);
+		const firstId = requests[0].reqId;
+
+		peer.send(JSON.stringify({ type: 'subscribed', topic: 'chat', ref: 1 }));
+		await pause(25);
+		send('denied', { code: 'FORBIDDEN', reqId: firstId });
+		await waitFor(() => requests.length === 2);
+		const secondId = requests[1].reqId;
+		send('denied', { code: 'FORBIDDEN', reqId: secondId });
+		await waitFor(() => events.filter(event => event.event === 'denied').length === 2);
+
+		peer.send(JSON.stringify({ topic: 'chat', event: 'put', data: 'blocked-live' }));
+		await pause(50);
+		expect(requests).toHaveLength(2);
+		expect(events).toEqual([
+			{ topic: 'chat', event: 'denied', data: { code: 'FORBIDDEN' } },
+			{ topic: 'chat', event: 'denied', data: { code: 'FORBIDDEN' } }
+		]);
+	});
 });

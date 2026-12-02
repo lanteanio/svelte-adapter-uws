@@ -72,6 +72,9 @@ const PERSIST_OPTION_KEYS = new Set(['load', 'store']);
  */
 const REMOTE_ORIGIN = Object.freeze({ crdt: 'remote' });
 const MAX_CACHED_NOOP_BYTES = 256;
+const UTF8_DECODER = new TextDecoder();
+const ALLOWED_CONTENT_DOC_OPTS = new Set(['gc', 'autoLoad', 'shouldLoad', 'meta']);
+const MAX_ANY_DEPTH = 512;
 
 /**
  * Normalize opaque CRDT bytes: accept a Uint8Array (native) or the JSON
@@ -97,6 +100,867 @@ function sameBytes(left, right) {
 	if (left === right) return true;
 	if (!left || !right || left.length !== right.length) return false;
 	for (let i = 0; i < left.length; i++) if (left[i] !== right[i]) return false;
+	return true;
+}
+
+/** @param {unknown} value */
+function isNonNegSafeInt(value) {
+	return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
+/**
+ * Validate a Yjs ID reference on an inbound Item: non-negative safe integers
+ * and never a same-client self or future clock reference (which Yjs skips
+ * during missing-dependency checks and then crashes on mid-apply after
+ * integrating earlier clients).
+ * @param {any} ref
+ * @param {number} client
+ * @param {number} clock
+ */
+function isValidItemRef(ref, client, clock) {
+	if (ref === null || ref === undefined) return true;
+	if (!isNonNegSafeInt(ref.client) || !isNonNegSafeInt(ref.clock)) return false;
+	return !(ref.client === client && ref.clock >= clock);
+}
+
+/**
+ * Strict bounded unsigned varint reader for Yjs v1 framing: rejects truncated
+ * input, values above MAX_SAFE_INTEGER, and overlong continuation chains
+ * (which lib0's readVarUint decodes to NaN once the multiplier overflows).
+ * @param {Uint8Array} u8
+ * @param {{ pos: number }} state
+ * @returns {number} non-negative safe integer, or -1 if malformed
+ */
+function readStrictVarUint(u8, state) {
+	let num = 0;
+	let mult = 1;
+	const len = u8.length;
+	for (let k = 0; k < 8; k++) {
+		if (state.pos >= len) return -1;
+		const r = u8[state.pos++];
+		num += (r & 0x7f) * mult;
+		if (r < 0x80) return Number.isSafeInteger(num) ? num : -1;
+		if (k === 7 || num > Number.MAX_SAFE_INTEGER) return -1;
+		mult *= 128;
+	}
+	return -1;
+}
+
+/**
+ * Strict bounded signed varint skipper matching lib0/decoding readVarInt.
+ * @param {Uint8Array} u8
+ * @param {{ pos: number }} state
+ * @returns {boolean}
+ */
+function skipStrictVarInt(u8, state) {
+	const len = u8.length;
+	if (state.pos >= len) return false;
+	let r = u8[state.pos++];
+	let num = r & 0x3f;
+	if ((r & 0x80) === 0) return true;
+	let mult = 64;
+	for (let k = 1; k < 8; k++) {
+		if (state.pos >= len) return false;
+		r = u8[state.pos++];
+		num += (r & 0x7f) * mult;
+		if (r < 0x80) return Number.isSafeInteger(num);
+		if (k === 7 || num > Number.MAX_SAFE_INTEGER) return false;
+		mult *= 128;
+	}
+	return false;
+}
+
+/**
+ * @param {Uint8Array} u8
+ * @param {{ pos: number }} state
+ * @returns {boolean}
+ */
+function skipVarBytes(u8, state) {
+	const byteLen = readStrictVarUint(u8, state);
+	if (byteLen < 0 || state.pos + byteLen > u8.length) return false;
+	state.pos += byteLen;
+	return true;
+}
+
+/**
+ * Iteratively validate one lib0 `readAny` value: checks every tag, bounded
+ * varints, depth limit, and rejects `__proto__` object keys (which mutate
+ * decoded object prototypes in lib0's readAny).
+ * @param {Uint8Array} u8
+ * @param {{ pos: number }} state
+ * @returns {boolean}
+ */
+function skipAny(u8, state) {
+	const stack = [0];
+	while (stack.length > 0) {
+		const entry = /** @type {number} */ (stack.pop());
+		const depth = entry >> 1;
+		if ((entry & 1) === 1) {
+			const keyLen = readStrictVarUint(u8, state);
+			if (keyLen < 0 || state.pos + keyLen > u8.length) return false;
+			if (keyLen === 9 && UTF8_DECODER.decode(u8.subarray(state.pos, state.pos + keyLen)) === '__proto__') {
+				return false;
+			}
+			state.pos += keyLen;
+			continue;
+		}
+		if (state.pos >= u8.length) return false;
+		const tag = u8[state.pos++];
+		switch (tag) {
+			case 127: // undefined
+			case 126: // null
+			case 121: // false
+			case 120: // true
+				break;
+			case 125: // varInt
+				if (!skipStrictVarInt(u8, state)) return false;
+				break;
+			case 124: // float32
+				if (state.pos + 4 > u8.length) return false;
+				state.pos += 4;
+				break;
+			case 123: // float64
+			case 122: // bigint64
+				if (state.pos + 8 > u8.length) return false;
+				state.pos += 8;
+				break;
+			case 119: // string
+			case 116: // Uint8Array
+				if (!skipVarBytes(u8, state)) return false;
+				break;
+			case 118: { // object
+				const count = readStrictVarUint(u8, state);
+				const remaining = u8.length - state.pos;
+				if (count < 0 || count > (remaining >> 1) || stack.length + count * 2 > remaining || depth >= MAX_ANY_DEPTH) {
+					return false;
+				}
+				const nextVal = (depth + 1) << 1;
+				const nextKey = nextVal | 1;
+				for (let i = 0; i < count; i++) stack.push(nextVal, nextKey);
+				break;
+			}
+			case 117: { // array
+				const count = readStrictVarUint(u8, state);
+				const remaining = u8.length - state.pos;
+				if (count < 0 || count > remaining || stack.length + count > remaining || depth >= MAX_ANY_DEPTH) {
+					return false;
+				}
+				const nextVal = (depth + 1) << 1;
+				for (let i = 0; i < count; i++) stack.push(nextVal);
+				break;
+			}
+			default:
+				return false;
+		}
+	}
+	return true;
+}
+
+/**
+ * Validate the `opts` map of a ContentDoc item before `readContentDoc` runs
+ * `new Doc({ guid, ...opts })`, preventing crafted keys such as `guid` or
+ * `gcFilter` from poisoning the replica and breaking subsequent encoding.
+ * @param {Uint8Array} u8
+ * @param {{ pos: number }} state
+ * @returns {boolean}
+ */
+function scanContentDocOpts(u8, state) {
+	if (state.pos >= u8.length || u8[state.pos++] !== 118) return false;
+	const count = readStrictVarUint(u8, state);
+	if (count < 0 || count > ((u8.length - state.pos) >> 1)) return false;
+	for (let i = 0; i < count; i++) {
+		const keyLen = readStrictVarUint(u8, state);
+		if (keyLen < 0 || state.pos + keyLen > u8.length) return false;
+		const key = UTF8_DECODER.decode(u8.subarray(state.pos, state.pos + keyLen));
+		state.pos += keyLen;
+		if (!ALLOWED_CONTENT_DOC_OPTS.has(key)) return false;
+		if (key === 'meta') {
+			if (!skipAny(u8, state)) return false;
+		} else {
+			if (state.pos >= u8.length) return false;
+			const tag = u8[state.pos++];
+			if (tag !== 120 && tag !== 121) return false;
+		}
+	}
+	return true;
+}
+
+/**
+ * Strictly validate Yjs v1 wire framing before calling Y.decodeUpdate:
+ * - bounded safe varints (rejects NaN / overflow / truncation)
+ * - unique client IDs across struct sections and numberOfStructs > 0
+ * - exact Skip tag (info === 10), valid content tags (1..9), safe ContentDoc opts
+ * - unique DeleteSet clients with strictly ascending non-overlapping ranges
+ * - zero trailing bytes past the DeleteSet
+ * @param {Uint8Array} u8
+ * @returns {boolean}
+ */
+function scanUpdateV1(u8) {
+	const state = { pos: 0 };
+	const numClients = readStrictVarUint(u8, state);
+	if (numClients < 0 || numClients > u8.length - state.pos) return false;
+	/** @type {Set<number>} */
+	const seenStructClients = new Set();
+	for (let c = 0; c < numClients; c++) {
+		const numberOfStructs = readStrictVarUint(u8, state);
+		if (numberOfStructs <= 0 || numberOfStructs > u8.length - state.pos) return false;
+		const client = readStrictVarUint(u8, state);
+		if (client < 0 || seenStructClients.has(client)) return false;
+		seenStructClients.add(client);
+		let clock = readStrictVarUint(u8, state);
+		if (clock < 0) return false;
+		for (let i = 0; i < numberOfStructs; i++) {
+			if (state.pos >= u8.length) return false;
+			const info = u8[state.pos++];
+			const tag = info & 31;
+			if (tag === 0) {
+				const len = readStrictVarUint(u8, state);
+				if (len <= 0 || !Number.isSafeInteger(clock + len)) return false;
+				clock += len;
+			} else if (tag === 10) {
+				if (info !== 10) return false;
+				const len = readStrictVarUint(u8, state);
+				if (len <= 0 || !Number.isSafeInteger(clock + len)) return false;
+				clock += len;
+			} else if (tag >= 1 && tag <= 9) {
+				const hasOrigin = (info & 128) !== 0;
+				const hasRightOrigin = (info & 64) !== 0;
+				if (hasOrigin) {
+					if (readStrictVarUint(u8, state) < 0 || readStrictVarUint(u8, state) < 0) return false;
+				}
+				if (hasRightOrigin) {
+					if (readStrictVarUint(u8, state) < 0 || readStrictVarUint(u8, state) < 0) return false;
+				}
+				if (!hasOrigin && !hasRightOrigin) {
+					const parentInfo = readStrictVarUint(u8, state);
+					if (parentInfo !== 0 && parentInfo !== 1) return false;
+					if (parentInfo === 1) {
+						if (!skipVarBytes(u8, state)) return false;
+					} else if (readStrictVarUint(u8, state) < 0 || readStrictVarUint(u8, state) < 0) {
+						return false;
+					}
+					if ((info & 32) !== 0 && !skipVarBytes(u8, state)) return false;
+				}
+				switch (tag) {
+					case 1: { // ContentDeleted
+						const len = readStrictVarUint(u8, state);
+						if (len <= 0 || !Number.isSafeInteger(clock + len)) return false;
+						clock += len;
+						break;
+					}
+					case 2: { // ContentJSON
+						const len = readStrictVarUint(u8, state);
+						if (len <= 0 || len > u8.length - state.pos || !Number.isSafeInteger(clock + len)) return false;
+						for (let k = 0; k < len; k++) {
+							if (!skipVarBytes(u8, state)) return false;
+						}
+						clock += len;
+						break;
+					}
+					case 3: // ContentBinary
+					case 5: // ContentEmbed
+						if (!skipVarBytes(u8, state) || !Number.isSafeInteger(clock + 1)) return false;
+						clock += 1;
+						break;
+					case 4: { // ContentString
+						const byteLen = readStrictVarUint(u8, state);
+						if (byteLen <= 0 || state.pos + byteLen > u8.length) return false;
+						state.pos += byteLen;
+						// Exact UTF-16 length overflow is checked after decoding.
+						break;
+					}
+					case 6: // ContentFormat
+						if (!skipVarBytes(u8, state) || !skipVarBytes(u8, state) || !Number.isSafeInteger(clock + 1)) return false;
+						clock += 1;
+						break;
+					case 7: { // ContentType
+						const typeRef = readStrictVarUint(u8, state);
+						if (typeRef < 0 || typeRef > 6) return false;
+						if ((typeRef === 3 || typeRef === 5) && !skipVarBytes(u8, state)) return false;
+						if (!Number.isSafeInteger(clock + 1)) return false;
+						clock += 1;
+						break;
+					}
+					case 8: { // ContentAny
+						const len = readStrictVarUint(u8, state);
+						if (len <= 0 || len > u8.length - state.pos || !Number.isSafeInteger(clock + len)) return false;
+						for (let k = 0; k < len; k++) {
+							if (!skipAny(u8, state)) return false;
+						}
+						clock += len;
+						break;
+					}
+					case 9: // ContentDoc
+						if (!skipVarBytes(u8, state) || !scanContentDocOpts(u8, state) || !Number.isSafeInteger(clock + 1)) return false;
+						clock += 1;
+						break;
+				}
+			} else {
+				return false;
+			}
+		}
+	}
+	const numDsClients = readStrictVarUint(u8, state);
+	if (numDsClients < 0 || numDsClients > u8.length - state.pos) return false;
+	/** @type {Set<number>} */
+	const seenDsClients = new Set();
+	for (let c = 0; c < numDsClients; c++) {
+		const client = readStrictVarUint(u8, state);
+		if (client < 0 || seenDsClients.has(client)) return false;
+		seenDsClients.add(client);
+		const numDels = readStrictVarUint(u8, state);
+		if (numDels < 0 || numDels > ((u8.length - state.pos) >> 1)) return false;
+		let prevEnd = 0;
+		for (let i = 0; i < numDels; i++) {
+			const dClock = readStrictVarUint(u8, state);
+			const dLen = readStrictVarUint(u8, state);
+			if (dClock < prevEnd || dLen <= 0 || !Number.isSafeInteger(dClock + dLen)) return false;
+			prevEnd = dClock + dLen;
+		}
+	}
+	return state.pos === u8.length;
+}
+
+/**
+ * Canonical parent identity for an integrated Item on `doc`: distinguishes
+ * every root type (`r:<key>`) and every nested type (`i:<client>:<clock>`)
+ * together with `parentSub`.
+ * @param {Y.Item} item
+ * @param {Y.Doc} doc
+ * @returns {{ parentKey: string, parentSub: string | null } | null}
+ */
+function resolveDocItemParent(item, doc) {
+	const p = item.parent;
+	if (!(p instanceof Y.AbstractType)) return null;
+	if (p._item !== null) {
+		return {
+			parentKey: 'i:' + p._item.id.client + ':' + p._item.id.clock,
+			parentSub: item.parentSub
+		};
+	}
+	for (const [key, value] of doc.share) {
+		if (value === p) return { parentKey: 'r:' + key, parentSub: item.parentSub };
+	}
+	return null;
+}
+
+/**
+ * @typedef {{
+ *   kind: 'item' | 'gc' | 'skip',
+ *   client: number,
+ *   clock: number,
+ *   length: number,
+ *   origin: { client: number, clock: number } | null,
+ *   rightOrigin: { client: number, clock: number } | null,
+ *   parent: string | { client: number, clock: number } | null,
+ *   parentSub: string | null,
+ *   isContentType: boolean,
+ *   isDeletedContent: boolean
+ * }} NormalizedStruct
+ */
+
+/**
+ * Whether every clock in `[start, end)` is covered by the union of two sorted
+ * delete-item lists (`dsA` and `dsB`, either optional).
+ * @param {Array<{ clock: number, len: number }> | undefined} dsA
+ * @param {Array<{ clock: number, len: number }> | undefined} dsB
+ * @param {number} start
+ * @param {number} end
+ * @returns {boolean}
+ */
+function isRangeCoveredByDeletes(dsA, dsB, start, end) {
+	let cursor = start;
+	let ia = 0;
+	let ib = 0;
+	const la = dsA ? dsA.length : 0;
+	const lb = dsB ? dsB.length : 0;
+	while (cursor < end && (ia < la || ib < lb)) {
+		let item;
+		if (ia < la && (ib >= lb || dsA[ia].clock <= dsB[ib].clock)) {
+			item = dsA[ia++];
+		} else {
+			item = dsB[ib++];
+		}
+		const itemEnd = item.clock + item.len;
+		if (itemEnd <= cursor) continue;
+		if (item.clock > cursor) return false;
+		cursor = itemEnd;
+	}
+	return cursor >= end;
+}
+
+/**
+ * Normalize and validate decoded Yjs structs grouped by client.
+ * @param {Array<Y.Item | Y.GC | Y.Skip>} structs
+ * @param {boolean} filterSkips
+ * @returns {Map<number, NormalizedStruct[]> | null}
+ */
+function normalizeStructsByClient(structs, filterSkips) {
+	/** @type {Map<number, NormalizedStruct[]>} */
+	const byClient = new Map();
+	for (let i = 0; i < structs.length; i++) {
+		const s = structs[i];
+		if (!s || !s.id) return null;
+		const client = s.id.client;
+		const clock = s.id.clock;
+		const len = s.length;
+		if (
+			!isNonNegSafeInt(client) ||
+			!isNonNegSafeInt(clock) ||
+			typeof len !== 'number' ||
+			!Number.isSafeInteger(len) ||
+			len <= 0 ||
+			!Number.isSafeInteger(clock + len)
+		) {
+			return null;
+		}
+		if (s instanceof Y.Skip) {
+			if (filterSkips) continue;
+			let list = byClient.get(client);
+			if (!list) { list = []; byClient.set(client, list); }
+			list.push({
+				kind: 'skip', client, clock, length: len,
+				origin: null, rightOrigin: null, parent: null, parentSub: null,
+				isContentType: false, isDeletedContent: false
+			});
+			continue;
+		}
+		if (s instanceof Y.GC) {
+			let list = byClient.get(client);
+			if (!list) { list = []; byClient.set(client, list); }
+			if (list.length > 0 && clock < list[list.length - 1].clock + list[list.length - 1].length) return null;
+			list.push({
+				kind: 'gc', client, clock, length: len,
+				origin: null, rightOrigin: null, parent: null, parentSub: null,
+				isContentType: false, isDeletedContent: false
+			});
+			continue;
+		}
+		if (!(s instanceof Y.Item)) return null;
+		if (!isValidItemRef(s.origin, client, clock) || !isValidItemRef(s.rightOrigin, client, clock)) {
+			return null;
+		}
+		if (s.parent instanceof Y.ID && !isValidItemRef(s.parent, client, clock)) {
+			return null;
+		}
+		if (s.content instanceof Y.ContentDoc) {
+			const sub = s.content.doc;
+			if (
+				!(sub instanceof Y.Doc) ||
+				typeof sub.guid !== 'string' ||
+				typeof sub.gc !== 'boolean' ||
+				typeof sub.gcFilter !== 'function' ||
+				typeof sub.autoLoad !== 'boolean' ||
+				typeof sub.shouldLoad !== 'boolean'
+			) {
+				return null;
+			}
+		}
+		let list = byClient.get(client);
+		if (!list) { list = []; byClient.set(client, list); }
+		if (list.length > 0 && clock < list[list.length - 1].clock + list[list.length - 1].length) return null;
+		const parent = typeof s.parent === 'string'
+			? s.parent
+			: (s.parent instanceof Y.ID ? { client: s.parent.client, clock: s.parent.clock } : null);
+		list.push({
+			kind: 'item',
+			client,
+			clock,
+			length: len,
+			origin: s.origin ? { client: s.origin.client, clock: s.origin.clock } : null,
+			rightOrigin: s.rightOrigin ? { client: s.rightOrigin.client, clock: s.rightOrigin.clock } : null,
+			parent,
+			parentSub: s.parentSub ?? null,
+			isContentType: s.content instanceof Y.ContentType,
+			isDeletedContent: s.content instanceof Y.ContentDeleted
+		});
+	}
+	return byClient;
+}
+
+/**
+ * Merge two per-client struct lists mirroring Yjs `mergeUpdatesV2`: sort by
+ * clock ascending, discard entries covered by an earlier struct, and slice
+ * partially overlapping entries with origin pointing to the previous end.
+ * @param {NormalizedStruct[]} left
+ * @param {NormalizedStruct[]} right
+ * @returns {NormalizedStruct[]}
+ */
+function mergeNormalizedClientLists(left, right) {
+	const combined = [];
+	for (let i = 0; i < left.length; i++) if (left[i].kind !== 'skip') combined.push(left[i]);
+	for (let i = 0; i < right.length; i++) if (right[i].kind !== 'skip') combined.push(right[i]);
+	combined.sort((a, b) => a.clock - b.clock);
+	/** @type {NormalizedStruct[]} */
+	const out = [];
+	let prevEnd = -1;
+	for (let i = 0; i < combined.length; i++) {
+		const s = combined[i];
+		const end = s.clock + s.length;
+		if (end <= prevEnd) continue;
+		if (s.clock < prevEnd) {
+			if (s.kind === 'gc') {
+				out.push({
+					kind: 'gc', client: s.client, clock: prevEnd, length: end - prevEnd,
+					origin: null, rightOrigin: null, parent: null, parentSub: null,
+					isContentType: false, isDeletedContent: false
+				});
+			} else {
+				out.push({
+					kind: 'item', client: s.client, clock: prevEnd, length: end - prevEnd,
+					origin: { client: s.client, clock: prevEnd - 1 },
+					rightOrigin: s.rightOrigin,
+					parent: null,
+					parentSub: null,
+					isContentType: false,
+					isDeletedContent: s.isDeletedContent
+				});
+			}
+		} else {
+			out.push(s);
+		}
+		prevEnd = end;
+	}
+	return out;
+}
+
+/**
+ * Fully decode and structurally validate an inbound Yjs v1 update BEFORE
+ * applying it to the authoritative `Y.Doc`, including a read-only dry-run of
+ * struct integration and any triggered `pendingStructs` retry. Yjs transactions
+ * do not roll back already-integrated structs when a trailing parse error or
+ * mid-apply integration / GC failure throws, so unvalidated bytes can mutate
+ * or brick the live replica while returning null and skipping persistence.
+ *
+ * @param {Uint8Array} u8
+ * @param {Y.Doc} doc
+ * @returns {boolean}
+ */
+function isValidUpdate(u8, doc) {
+	if (!scanUpdateV1(u8)) return false;
+	let decoded;
+	try {
+		decoded = Y.decodeUpdate(u8);
+	} catch {
+		return false;
+	}
+	const incomingByClient = normalizeStructsByClient(decoded.structs, false);
+	if (incomingByClient === null) return false;
+	for (const [client, items] of decoded.ds.clients) {
+		if (!isNonNegSafeInt(client)) return false;
+		let prevEnd = 0;
+		for (let i = 0; i < items.length; i++) {
+			const item = items[i];
+			if (
+				!item ||
+				!isNonNegSafeInt(item.clock) ||
+				item.clock < prevEnd ||
+				typeof item.len !== 'number' ||
+				!Number.isSafeInteger(item.len) ||
+				item.len <= 0 ||
+				!Number.isSafeInteger(item.clock + item.len)
+			) {
+				return false;
+			}
+			prevEnd = item.clock + item.len;
+		}
+	}
+
+	/** @type {Map<number, number>} */
+	const virtualState = new Map();
+	/**
+	 * @type {Map<number, Array<{
+	 *   clock: number,
+	 *   end: number,
+	 *   isItem: boolean,
+	 *   isContentType: boolean,
+	 *   parentInfo: { parentKey: string, parentSub: string | null } | null
+	 * }>>}
+	 */
+	const virtualAdded = new Map();
+
+	/** @param {number} client */
+	function vGetState(client) {
+		const v = virtualState.get(client);
+		return v !== undefined ? v : Y.getState(doc.store, client);
+	}
+
+	/**
+	 * Look up the struct covering `(client, clock)` across `doc.store` and the
+	 * dry-run virtual overlay without mutating `doc`.
+	 * @param {number} client
+	 * @param {number} clock
+	 */
+	function vLookupStruct(client, clock) {
+		const baseEnd = Y.getState(doc.store, client);
+		if (clock < baseEnd) {
+			const existing = doc.store.clients.get(client);
+			if (!existing || existing.length === 0 || clock < existing[0].id.clock) return null;
+			const st = existing[Y.findIndexSS(existing, clock)];
+			if (!st) return null;
+			if (st instanceof Y.Item) {
+				return {
+					isItem: true,
+					isContentType: st.content instanceof Y.ContentType,
+					parentInfo: resolveDocItemParent(st, doc)
+				};
+			}
+			return { isItem: false, isContentType: false, parentInfo: null };
+		}
+		const added = virtualAdded.get(client);
+		if (!added || added.length === 0) return null;
+		let lo = 0;
+		let hi = added.length - 1;
+		while (lo <= hi) {
+			const mid = (lo + hi) >> 1;
+			const entry = added[mid];
+			if (clock < entry.clock) hi = mid - 1;
+			else if (clock >= entry.end) lo = mid + 1;
+			else return entry;
+		}
+		return null;
+	}
+
+	/**
+	 * Resolve an inbound Item's effective parent exactly as `Item.getMissing`
+	 * does: returns `null` when Yjs converts the Item into a GC struct (e.g.
+	 * its parent container was deleted and GC'd into ContentDeleted, or its
+	 * origin/rightOrigin is a GC), or `{ parentKey, parentSub }` when live.
+	 * @param {NormalizedStruct} s
+	 */
+	function vResolveItem(s) {
+		let left = null;
+		if (s.origin) {
+			left = vLookupStruct(s.origin.client, s.origin.clock);
+			if (!left) return { ok: false, resolvedParent: null };
+		}
+		let right = null;
+		if (s.rightOrigin) {
+			right = vLookupStruct(s.rightOrigin.client, s.rightOrigin.clock);
+			if (!right) return { ok: false, resolvedParent: null };
+		}
+		if ((left && !left.isItem) || (right && !right.isItem)) {
+			return { ok: true, resolvedParent: null };
+		}
+		if (s.parent === null) {
+			if (left && left.isItem) return { ok: true, resolvedParent: left.parentInfo };
+			if (right && right.isItem) return { ok: true, resolvedParent: right.parentInfo };
+			return { ok: true, resolvedParent: null };
+		}
+		if (typeof s.parent === 'string') {
+			return { ok: true, resolvedParent: { parentKey: 'r:' + s.parent, parentSub: s.parentSub } };
+		}
+		const parentSt = vLookupStruct(s.parent.client, s.parent.clock);
+		if (!parentSt) return { ok: false, resolvedParent: null };
+		if (!parentSt.isItem || !parentSt.isContentType) {
+			return { ok: true, resolvedParent: null };
+		}
+		return {
+			ok: true,
+			resolvedParent: { parentKey: 'i:' + s.parent.client + ':' + s.parent.clock, parentSub: s.parentSub }
+		};
+	}
+
+	/** @type {Map<number, Array<{ clock: number, len: number }>> | null | undefined} */
+	let pendingDsClients = undefined;
+	/** @param {number} client @param {number} start @param {number} end */
+	function isClockRangeDeleted(client, start, end) {
+		if (pendingDsClients === undefined) {
+			if (doc.store.pendingDs) {
+				try {
+					pendingDsClients = Y.decodeUpdateV2(doc.store.pendingDs).ds.clients;
+				} catch {
+					pendingDsClients = null;
+				}
+			} else {
+				pendingDsClients = null;
+			}
+		}
+		return isRangeCoveredByDeletes(
+			decoded.ds.clients.get(client),
+			pendingDsClients ? pendingDsClients.get(client) : undefined,
+			start,
+			end
+		);
+	}
+
+	/**
+	 * Mirror Yjs `integrateStructs` against the virtual overlay, checking
+	 * every partial overlap against the existing tail (rejecting live-parent
+	 * overlaps over GC tails and cross-parent/cross-parentSub overlaps over
+	 * Item tails while allowing legitimate GC conversions) and rejecting
+	 * undeleted multi-unit keyed items (which cannot be produced by Yjs and
+	 * can crash ContentType.gc if split).
+	 * @param {Map<number, NormalizedStruct[]>} byClient
+	 * @returns {{ ok: boolean, restByClient: Map<number, NormalizedStruct[]> }}
+	 */
+	function simulateIntegrate(byClient) {
+		/** @type {Map<number, { i: number, refs: NormalizedStruct[] }>} */
+		const clientRefs = new Map();
+		for (const [client, refs] of byClient) clientRefs.set(client, { i: 0, refs });
+		const clientIds = [...clientRefs.keys()].sort((a, b) => a - b);
+		/** @type {Map<number, NormalizedStruct[]>} */
+		const restByClient = new Map();
+		if (clientIds.length === 0) return { ok: true, restByClient };
+
+		const getNextTarget = () => {
+			while (clientIds.length > 0) {
+				const target = clientRefs.get(clientIds[clientIds.length - 1]);
+				if (target && target.i < target.refs.length) return target;
+				clientIds.pop();
+			}
+			return null;
+		};
+
+		let curTarget = getNextTarget();
+		if (!curTarget) return { ok: true, restByClient };
+		/** @type {NormalizedStruct[]} */
+		const stack = [];
+		let stackHead = curTarget.refs[curTarget.i++];
+
+		const parkStack = () => {
+			for (let k = 0; k < stack.length; k++) {
+				const item = stack[k];
+				const c = item.client;
+				const inapplicable = clientRefs.get(c);
+				if (inapplicable) {
+					inapplicable.i--;
+					restByClient.set(c, inapplicable.refs.slice(inapplicable.i));
+					clientRefs.delete(c);
+					inapplicable.i = 0;
+					inapplicable.refs = [];
+				} else {
+					restByClient.set(c, [item]);
+				}
+			}
+			stack.length = 0;
+		};
+
+		while (true) {
+			if (stackHead.kind !== 'skip') {
+				const client = stackHead.client;
+				const localClock = vGetState(client);
+				const offset = localClock - stackHead.clock;
+				if (offset < 0) {
+					stack.push(stackHead);
+					parkStack();
+				} else {
+					let missing = null;
+					if (stackHead.kind === 'item') {
+						if (stackHead.origin && stackHead.origin.client !== client && stackHead.origin.clock >= vGetState(stackHead.origin.client)) {
+							missing = stackHead.origin.client;
+						} else if (stackHead.rightOrigin && stackHead.rightOrigin.client !== client && stackHead.rightOrigin.clock >= vGetState(stackHead.rightOrigin.client)) {
+							missing = stackHead.rightOrigin.client;
+						} else if (
+							stackHead.parent !== null &&
+							typeof stackHead.parent !== 'string' &&
+							stackHead.parent.client !== client &&
+							stackHead.parent.clock >= vGetState(stackHead.parent.client)
+						) {
+							missing = stackHead.parent.client;
+						}
+					}
+					if (missing !== null) {
+						stack.push(stackHead);
+						const dep = clientRefs.get(missing);
+						if (!dep || dep.i >= dep.refs.length) {
+							parkStack();
+						} else {
+							stackHead = dep.refs[dep.i++];
+							continue;
+						}
+					} else if (offset === 0 || offset < stackHead.length) {
+						const end = stackHead.clock + stackHead.length;
+						let list = virtualAdded.get(client);
+						if (!list) { list = []; virtualAdded.set(client, list); }
+						if (stackHead.kind === 'gc') {
+							list.push({ clock: localClock, end, isItem: false, isContentType: false, parentInfo: null });
+							virtualState.set(client, end);
+						} else {
+							const res = vResolveItem(stackHead);
+							if (!res.ok) return { ok: false, restByClient };
+							if (offset > 0) {
+								const tail = vLookupStruct(client, localClock - 1);
+								if (!tail) return { ok: false, restByClient };
+								if (res.resolvedParent !== null) {
+									if (!tail.isItem) return { ok: false, restByClient };
+									if (
+										!tail.parentInfo ||
+										tail.parentInfo.parentKey !== res.resolvedParent.parentKey ||
+										tail.parentInfo.parentSub !== res.resolvedParent.parentSub
+									) {
+										return { ok: false, restByClient };
+									}
+								}
+							}
+							if (
+								res.resolvedParent !== null &&
+								res.resolvedParent.parentSub !== null &&
+								end - localClock > 1 &&
+								!stackHead.isDeletedContent &&
+								!isClockRangeDeleted(client, localClock, end)
+							) {
+								return { ok: false, restByClient };
+							}
+							list.push({
+								clock: localClock,
+								end,
+								isItem: res.resolvedParent !== null,
+								isContentType: res.resolvedParent !== null && stackHead.isContentType,
+								parentInfo: res.resolvedParent
+							});
+							virtualState.set(client, end);
+						}
+					}
+				}
+			}
+			if (stack.length > 0) {
+				stackHead = /** @type {NormalizedStruct} */ (stack.pop());
+			} else if (curTarget !== null && curTarget.i < curTarget.refs.length) {
+				stackHead = curTarget.refs[curTarget.i++];
+			} else {
+				curTarget = getNextTarget();
+				if (curTarget === null) break;
+				stackHead = curTarget.refs[curTarget.i++];
+			}
+		}
+		return { ok: true, restByClient };
+	}
+
+	const pass1 = simulateIntegrate(incomingByClient);
+	if (!pass1.ok) return false;
+
+	const pending = doc.store.pendingStructs;
+	if (pending) {
+		let retry = false;
+		for (const [client, clock] of pending.missing) {
+			if (clock < vGetState(client)) {
+				retry = true;
+				break;
+			}
+		}
+		if (retry) {
+			let pendingDecoded;
+			try {
+				pendingDecoded = Y.decodeUpdateV2(pending.update);
+			} catch {
+				return false;
+			}
+			const retryByClient = normalizeStructsByClient(pendingDecoded.structs, true);
+			if (retryByClient === null) return false;
+			for (const [client, restList] of pass1.restByClient) {
+				const existing = retryByClient.get(client);
+				if (existing) {
+					retryByClient.set(client, mergeNormalizedClientLists(existing, restList));
+				} else {
+					const filtered = restList.filter(s => s.kind !== 'skip');
+					if (filtered.length > 0) retryByClient.set(client, filtered);
+				}
+			}
+			if (!simulateIntegrate(retryByClient).ok) return false;
+		}
+	}
+
 	return true;
 }
 
@@ -405,7 +1269,15 @@ export function createCrdtAuthority(options = {}) {
 		rec.dirty = false;
 		rec.updatesSinceStore = 0;
 		if (!persist || typeof persist.store !== 'function') return rec.storing.then(asOutcome, () => 'failed');
-		const blob = Y.encodeStateAsUpdate(rec.doc);
+		let blob;
+		try {
+			blob = Y.encodeStateAsUpdate(rec.doc);
+		} catch (err) {
+			rec.dirty = true;
+			if (!destroyed) reportError(err, topic, 'store');
+			if (!destroyed && topics.get(topic) === rec) armRetry(topic, rec);
+			return Promise.resolve('failed');
+		}
 		// 1 for the first write of the current unstored state. The count only
 		// grows where the documented meaning says it does - a write of that
 		// same state that did not confirm, whether it failed, was declined, or
@@ -836,6 +1708,10 @@ export function createCrdtAuthority(options = {}) {
 			// state only advances. Keep one small copy for repeated relay frames;
 			// callers can mutate their input without changing the cached bytes.
 			if (rec.lastNoop && sameBytes(rec.lastNoop, u8)) return null;
+			// Validate and decode the full update before touching the live Y.Doc:
+			// Yjs transactions do not roll back already-integrated structs when a
+			// trailing delete-set byte is missing or an integration error throws.
+			if (!isValidUpdate(u8, rec.doc)) return null;
 			// Out-of-order structs and deletes are durable state too, even
 			// before their missing predecessors let a transaction integrate them.
 			const pendingStructs = rec.doc.store.pendingStructs?.update;

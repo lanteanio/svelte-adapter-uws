@@ -787,4 +787,158 @@ describe('replay plugin - server', () => {
 			}
 		});
 	});
+
+	describe('handleReplay and hooks.message', () => {
+		const SUBSCRIPTIONS = Symbol.for('adapter-uws.ws.subscriptions');
+		const makeSocket = (topics = []) => {
+			const ud = { [SUBSCRIPTIONS]: new Set(topics) };
+			return { getUserData: () => ud };
+		};
+
+		it('fails closed with denied when platform has no checkSubscribe', async () => {
+			replay.publish(mockPlatform, 'chat', 'created', { id: 1 });
+			const denial = await replay.handleReplay(makeSocket(['chat']), 'chat', 0, mockPlatform, 5);
+			expect(denial).toBe('FORBIDDEN');
+			expect(mockPlatform.sent).toEqual([
+				{ topic: '__replay:chat', event: 'denied', data: { code: 'FORBIDDEN', reqId: 5 } }
+			]);
+		});
+
+		it('omits reqId on denied when the request omitted it and echoes denial reason from checkSubscribe', async () => {
+			replay.publish(mockPlatform, 'vip', 'secret', 'x');
+			const authPlatform = {
+				...mockPlatform,
+				checkSubscribe: async () => 'UNAUTHENTICATED'
+			};
+			const denial = await replay.handleReplay(makeSocket(['vip']), 'vip', 0, authPlatform);
+			expect(denial).toBe('UNAUTHENTICATED');
+			expect(mockPlatform.sent).toEqual([
+				{ topic: '__replay:vip', event: 'denied', data: { code: 'UNAUTHENTICATED' } }
+			]);
+		});
+
+		it('denies unheld ordinary topics FORBIDDEN without invoking checkSubscribe', async () => {
+			replay.publish(mockPlatform, 'chat', 'created', { id: 1 });
+			let calls = 0;
+			const authPlatform = {
+				...mockPlatform,
+				checkSubscribe: async () => { calls++; return null; }
+			};
+			const denial = await replay.handleReplay(makeSocket(), 'chat', 0, authPlatform, 7);
+			expect(denial).toBe('FORBIDDEN');
+			expect(calls).toBe(0);
+			expect(mockPlatform.sent).toEqual([
+				{ topic: '__replay:chat', event: 'denied', data: { code: 'FORBIDDEN', reqId: 7 } }
+			]);
+		});
+
+		it('re-checks membership after checkSubscribe resolves for ordinary and non-plugin __ topics', async () => {
+			replay.publish(mockPlatform, 'chat', 'created', { id: 1 });
+			replay.publish(mockPlatform, '__signal:room', 'ping', { id: 2 });
+			const ws = makeSocket(['chat', '__signal:room']);
+			const authPlatform = {
+				...mockPlatform,
+				checkSubscribe: async (_ws, topic) => {
+					ws.getUserData()[SUBSCRIPTIONS].delete(topic);
+					return null;
+				}
+			};
+			expect(await replay.handleReplay(ws, 'chat', 0, authPlatform, 11)).toBe('FORBIDDEN');
+			expect(await replay.handleReplay(ws, '__signal:room', 0, authPlatform, 12)).toBe('INVALID_TOPIC');
+			expect(mockPlatform.sent).toEqual([
+				{ topic: '__replay:chat', event: 'denied', data: { code: 'FORBIDDEN', reqId: 11 } },
+				{ topic: '__replay:__signal:room', event: 'denied', data: { code: 'INVALID_TOPIC', reqId: 12 } }
+			]);
+		});
+
+		it('strips oversized string reqIds while keeping bounded reqIds', async () => {
+			replay.publish(mockPlatform, 'chat', 'created', { id: 1 });
+			const authPlatform = {
+				...mockPlatform,
+				checkSubscribe: async () => null
+			};
+			const longId = 'x'.repeat(257);
+			const maxId = 'y'.repeat(256);
+			expect(await replay.handleReplay(makeSocket(), 'chat', 0, authPlatform, longId)).toBe('FORBIDDEN');
+			expect(await replay.handleReplay(makeSocket(['chat']), 'chat', 0, authPlatform, longId)).toBeNull();
+			expect(await replay.handleReplay(makeSocket(['chat']), 'chat', 0, authPlatform, maxId)).toBeNull();
+			expect(mockPlatform.sent).toEqual([
+				{ topic: '__replay:chat', event: 'denied', data: { code: 'FORBIDDEN' } },
+				{ topic: '__replay:chat', event: 'msg', data: { seq: 1, event: 'created', data: { id: 1 } } },
+				{ topic: '__replay:chat', event: 'end', data: null },
+				{ topic: '__replay:chat', event: 'msg', data: { reqId: maxId, seq: 1, event: 'created', data: { id: 1 } } },
+				{ topic: '__replay:chat', event: 'end', data: { reqId: maxId } }
+			]);
+		});
+
+		it('bounds concurrent in-flight replays per connection while a subscribe is pending', async () => {
+			const { beginPendingSubscribe, settlePendingSubscribe } = await import('../src/runtime/utils/ws-symbols.js');
+			replay.publish(mockPlatform, 'chat', 'created', { id: 1 });
+			const ws = makeSocket();
+			const ud = ws.getUserData();
+			const token = beginPendingSubscribe(ud, 'chat', false);
+			const authPlatform = {
+				...mockPlatform,
+				checkSubscribe: async () => null
+			};
+
+			const pending = [];
+			for (let i = 0; i < 64; i++) {
+				pending.push(replay.handleReplay(ws, 'chat', 0, authPlatform, 'ok-' + i));
+			}
+			// Excess concurrent replays fail immediately with RATE_LIMITED without awaiting.
+			const excess1 = await replay.handleReplay(ws, 'chat', 0, authPlatform, 'over-1');
+			const excess2 = await replay.handleReplay(ws, 'chat', 0, authPlatform, 'over-2');
+			expect(excess1).toBe('RATE_LIMITED');
+			expect(excess2).toBe('RATE_LIMITED');
+			expect(mockPlatform.sent).toEqual([
+				{ topic: '__replay:chat', event: 'denied', data: { code: 'RATE_LIMITED', reqId: 'over-1' } },
+				{ topic: '__replay:chat', event: 'denied', data: { code: 'RATE_LIMITED', reqId: 'over-2' } }
+			]);
+
+			mockPlatform.sent.length = 0;
+			ud[SUBSCRIPTIONS].add('chat');
+			settlePendingSubscribe(ud, 'chat', token, true);
+			const results = await Promise.all(pending);
+			expect(results.every((r) => r === null)).toBe(true);
+			expect(mockPlatform.sent.filter((f) => f.event === 'end')).toHaveLength(64);
+
+			// Counter released in finally so subsequent replays succeed.
+			mockPlatform.sent.length = 0;
+			expect(await replay.handleReplay(ws, 'chat', 0, authPlatform, 'after')).toBeNull();
+			expect(mockPlatform.sent.map((f) => f.event)).toEqual(['msg', 'end']);
+		});
+
+		it('refuses __replay:* and unheld __* system topics with INVALID_TOPIC', async () => {
+			const authPlatform = {
+				...mockPlatform,
+				checkSubscribe: async () => null
+			};
+			expect(await replay.handleReplay(makeSocket(['__replay:chat']), '__replay:chat', 0, authPlatform, 1)).toBe('INVALID_TOPIC');
+			expect(await replay.handleReplay(makeSocket(), '__signal:other', 0, authPlatform, 2)).toBe('INVALID_TOPIC');
+			expect(mockPlatform.sent).toEqual([
+				{ topic: '__replay:__replay:chat', event: 'denied', data: { code: 'INVALID_TOPIC', reqId: 1 } },
+				{ topic: '__replay:__signal:other', event: 'denied', data: { code: 'INVALID_TOPIC', reqId: 2 } }
+			]);
+		});
+
+		it('hooks.message handles replay frames and ignores unrelated frames', async () => {
+			replay.publish(mockPlatform, 'chat', 'created', { id: 1 });
+			const authPlatform = {
+				...mockPlatform,
+				checkSubscribe: async (_ws, topic, opts) => (topic === 'chat' && opts?.requireGrant === true ? null : 'FORBIDDEN')
+			};
+			const ws = makeSocket(['chat']);
+			expect(replay.hooks.message(ws, { msg: { type: 'other', topic: 'chat' }, platform: authPlatform })).toBeUndefined();
+			expect(replay.hooks.message(ws, {
+				msg: { type: 'replay', topic: 'chat', since: 0, reqId: 9 },
+				platform: authPlatform
+			})).toBe(true);
+			await new Promise((r) => setTimeout(r, 10));
+			expect(mockPlatform.sent).toEqual([
+				{ topic: '__replay:chat', event: 'msg', data: { reqId: 9, seq: 1, event: 'created', data: { id: 1 } } },
+				{ topic: '__replay:chat', event: 'end', data: { reqId: 9 } }
+			]);
+		});
+	});
 });

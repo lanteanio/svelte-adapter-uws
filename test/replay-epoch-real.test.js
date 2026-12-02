@@ -37,8 +37,10 @@ async function waitFor(predicate, label, ms = 5000) {
 							: { snapshot: 'from-source', seq: r.seq, epoch: r.epoch });
 						return;
 					}
-					if (msg.type !== 'replay' || !ws.isSubscribed(msg.topic)) return;
-					replay.replay(ws, msg.topic, msg.since, platform, msg.reqId, msg.epoch);
+					if (msg.type === 'replay') {
+						replay.hooks.message(ws, { msg, platform });
+						return;
+					}
 				},
 				resume(ws, { lastSeenSeqs, lastSeenEpochs, platform }) {
 					for (const [topic, since] of Object.entries(lastSeenSeqs)) {

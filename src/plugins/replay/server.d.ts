@@ -237,9 +237,13 @@ export interface ReplayBuffer {
 	/**
 	 * Send buffered messages to a single connection to fill the SSR gap.
 	 *
-	 * Call this in your WebSocket `message` handler when the client sends
-	 * a replay request. Messages are sent on `__replay:{topic}` with an
-	 * end marker so the client knows when to switch to live mode.
+	 * Call this from trusted server code (such as a `resume` hook) once access
+	 * to `topic` has already been established. For client-initiated `{ type:
+	 * 'replay' }` frames in `hooks.ws`, use `hooks.message` or `handleReplay()`
+	 * so authorization waits for any in-flight subscribe and fails closed.
+	 *
+	 * Messages are sent on `__replay:{topic}` with an end marker so the client
+	 * knows when to switch to live mode.
 	 *
 	 * Pass `msg.reqId` as the fifth argument so that multiple concurrent
 	 * `onReplay()` instances on the same page for the same topic each
@@ -255,19 +259,44 @@ export interface ReplayBuffer {
 	 * `seq`, with or without a matching epoch, so holes in the numbering are
 	 * never reported as lost messages. A malformed cursor, and a topic that
 	 * holds none (unless the epoch is stale), get a plain end marker.
+	 */
+	replay(ws: WebSocket<any>, topic: string, sinceSeq: number, platform: Platform, reqId?: number | string, epoch?: number): void;
+
+	/**
+	 * Authorize a client-initiated replay request fail-closed and serve buffered
+	 * messages to a single connection.
+	 *
+	 * Waits for any in-flight subscribe for `(ws, topic)` to settle, requires
+	 * confirmed membership on `(ws, topic)` before and after authorization, and
+	 * verifies access through `platform.checkSubscribe(ws, topic, { requireGrant: true })`.
+	 * On refusal, sends a terminal
+	 * `__replay:{topic}` `denied` event (`{ code, reqId? }`) with zero history
+	 * frames and resolves to the denial reason string; on allow, serves the
+	 * replay and resolves to `null`.
 	 *
 	 * @example
 	 * ```js
-	 * export function message(ws, { data, platform }) {
-	 *   const msg = JSON.parse(Buffer.from(data).toString());
-	 *   if (msg.type === 'replay') {
-	 *     replay.replay(ws, msg.topic, msg.since, platform, msg.reqId, msg.epoch);
+	 * export async function message(ws, { data, msg, platform }) {
+	 *   const frame = msg ?? JSON.parse(Buffer.from(data).toString());
+	 *   if (frame.type === 'replay') {
+	 *     await replay.handleReplay(ws, frame.topic, frame.since, platform, frame.reqId, frame.epoch);
 	 *     return;
 	 *   }
 	 * }
 	 * ```
 	 */
-	replay(ws: WebSocket<any>, topic: string, sinceSeq: number, platform: Platform, reqId?: number | string, epoch?: number): void;
+	handleReplay(ws: WebSocket<any>, topic: string, sinceSeq: number, platform: Platform, reqId?: number | string, epoch?: number): Promise<string | null>;
+
+	/**
+	 * Ready-made WebSocket hooks for `src/hooks.ws.js`.
+	 *
+	 * `message` intercepts `{ type: 'replay' }` frames, authorizes them through
+	 * `handleReplay()`, and returns `true` when it owns the frame so it can be
+	 * chained alongside other plugin message hooks.
+	 */
+	hooks: {
+		message(ws: WebSocket<any>, ctx: { data?: unknown; msg?: unknown; platform: Platform }): true | undefined;
+	};
 
 	/**
 	 * Clear all buffers and reset all sequence numbers. Every cleared topic

@@ -203,18 +203,16 @@ Handle replay requests in your WebSocket handler:
 // src/hooks.ws.js
 import { replay } from "$lib/server/replay";
 
-export function message(ws, { data, platform }) {
-  const msg = JSON.parse(Buffer.from(data).toString());
-  if (msg.type === "replay") {
-    // Authorize first: the buffer is identity-blind. Only replay topics
-    // this connection is subscribed to (i.e. passed the subscribe gate) -
-    // without the check, a client can name any topic and read its history.
-    if (!ws.isSubscribed(msg.topic)) return;
-    replay.replay(ws, msg.topic, msg.since, platform, msg.reqId, msg.epoch);
-    return;
-  }
-}
+// Authorizes each replay request (waiting for any in-flight subscribe on the
+// same topic to settle) and replies with `__replay:{topic}` `denied` on refusal.
+export const { message } = replay.hooks;
 ```
+
+`replay.hooks.message` (and `await replay.handleReplay(ws, topic, sinceSeq, platform, reqId, epoch)` inside a custom `message` hook) waits for any in-flight subscribe on `(ws, topic)` to settle, requires confirmed topic membership before and after authorization, and verifies access through `platform.checkSubscribe(ws, topic, { requireGrant: true })`.
+On refusal it replies with a terminal `__replay:{topic}` `denied` event (`{ code, reqId? }`) and zero history frames rather than dropping the request silently.
+Do not guard `replay.replay()` with a synchronous `if (!ws.isSubscribed(msg.topic)) return;`: `onReplay()` sends `replay` right behind `subscribe`, so an async subscribe hook has not yet installed membership when `replay` arrives and a silent drop leaves the client waiting for `end`.
+If you already export a `message` hook, delegate via `if (replay.hooks.message(ws, ctx)) return;` and reserve direct `replay.replay()` calls for trusted server code (such as a `resume` hook) that already established access.
+Both `handleReplay()` and `hooks.message` echo the client's `reqId` on `msg`, `end`, and `denied` responses when supplied.
 
 Subscribe on the client with gap-free delivery:
 
@@ -258,7 +256,9 @@ replay.cachedEpoch(topic); // the same, synchronous on every backend
 replay.since(topic, seq); // buffered messages after seq
 replay.since(topic, seq, epoch); // the same, or null when epoch is stale
 replay.read(topic, seq, epoch); // { events, seq, epoch, complete } in one read
-replay.replay(ws, topic, sinceSeq, platform, reqId, epoch); // send missed messages to one client
+replay.replay(ws, topic, sinceSeq, platform, reqId, epoch); // trusted send of missed messages to one client
+await replay.handleReplay(ws, topic, sinceSeq, platform, reqId, epoch); // authorize (waiting for in-flight subscribe) + replay or send denied
+replay.hooks; // { message } hook delegating `{ type: 'replay' }` frames to handleReplay()
 replay.clear(); // reset everything
 replay.clearTopic(topic); // reset one topic
 ```
@@ -311,7 +311,7 @@ const store = onReplay("chat", { since: data.seq, epoch: data.epoch });
 const messages = onReplay("chat", { since: data.seq, epoch: data.epoch }).scan([], reducer);
 ```
 
-Each `onReplay()` call generates a unique request ID that is sent with the replay request and matched against the server's responses. This means multiple `onReplay('chat', ...)` instances on the same page (e.g. two components subscribing to the same topic) each receive only their own replay stream and don't see each other's events. The server must pass `msg.reqId` to `replay.replay()` as shown above for this to work.
+Each `onReplay()` call generates a unique request ID that is sent with the replay request and matched against the server's responses. This means multiple `onReplay('chat', ...)` instances on the same page (e.g. two components subscribing to the same topic) each receive only their own replay stream and don't see each other's events. Wire `replay.hooks.message` (or pass `msg.reqId` to `replay.handleReplay()` / `replay.replay()`) for this to work. If the server refuses the replay with `__replay:{topic}` `denied`, the store emits `{ topic, event: 'denied', data: { code } }` and stays fail-closed (does not switch to live mode); if a `subscribed` acknowledgement for that topic lands afterward on the same connection (for example after a rate-limited subscribe retry), `onReplay()` reissues the replay request once with a fresh request ID.
 
 **Buffer overflow:** If more than `size` messages were published before the client connected and the ring buffer wrapped around, the store emits a synthetic `{ event: 'truncated', data: null }` event after the replayed messages. Check for it in your reducer or subscriber to decide whether to reload all data from the server:
 

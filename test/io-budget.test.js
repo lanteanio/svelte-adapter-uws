@@ -1334,7 +1334,12 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// utils.js): records the control-callback failure error entry and requires
 	// confirmed base membership for observer subscriptions. Metadata and
 	// subscription policy strings only; no frame byte is read or copied.
-	ingress: '025d62f20e94d47b9175e22f67d4065fe1aff9196d69cbe6b4afbd6e5c306839',
+	// Re-pinned for utils/ws-symbols.js (reached via utils.js): adds
+	// waitForPendingSubscribe and internal flushPendingSubscribeWaiters to
+	// expose a shared settlement Promise per in-flight subscribe entry, flushed
+	// on grant, final unwind, or socket close. Subscription-control bookkeeping
+	// only; no frame byte is read, allocated, or copied.
+	ingress: '7ef8dff88341809554c39f417dd7b48e448d5f1b109118228c6392be660a590f',
 	// Re-pinned for the publishWireBatch stamping-loop change: the
 	// drift is three scalar locals (a running highest seq and message/byte
 	// accumulators) plus the move of `maxSeenSeq.set`, `stats.m/b` and
@@ -2622,7 +2627,12 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// uWebSockets.js to the verified package-local loader
 	// svelte-adapter-uws/internal/native. Import specifier only; no frame byte
 	// is read, allocated, or copied.
-	platform: '1a39a534521744fe91548eff186b0c4fa182b5b28eb94d68b6edcb2f007cfd5a',
+	// Re-pinned for utils/ws-symbols.js (reached via utils.js): adds
+	// waitForPendingSubscribe and internal flushPendingSubscribeWaiters to
+	// expose a shared settlement Promise per in-flight subscribe entry, flushed
+	// on grant, final unwind, or socket close. Subscription-control bookkeeping
+	// only; no frame byte is read, allocated, or copied.
+	platform: 'bf18be313a7d423b7af7f93aeef986884613eeeadc6e7369fdb7b3164f301812',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,
@@ -3158,7 +3168,12 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// and utils/subscribe-policy.js: adds bounded relay stream state maps,
 	// observer base-membership checks, and control-callback error metadata.
 	// Bookkeeping and policy checks only; no frame byte is read or copied.
-	'wire-fanout': '0052d9786dd436b65a354cb0ff2143bb76f25e0d640b53ce16ed905426c734f4',
+	// Re-pinned for utils/ws-symbols.js (reached via utils.js): adds per-topic
+	// pending subscribe settlement promises (waitForPendingSubscribe and
+	// flushPendingSubscribeWaiters) for ordered replay authorization.
+	// Subscription-control bookkeeping only; no frame byte is read, allocated,
+	// or copied.
+	'wire-fanout': '95b341faee1642e55178f10f95342a9395e417d0c957619773dcd4f6a74beac6',
 	// Re-pinned for the replenish backlog report, whose drift is this graph's
 	// own root module: requestNFrame's optional `queued` serialization arm (a
 	// client-to-server control-frame builder, called on no server frame path)
@@ -3288,7 +3303,12 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// control-callback failure error entry and enforces confirmed base
 	// membership on observer subscriptions. Policy and metadata only; held
 	// payload references and copy boundaries are unchanged.
-	'delivery-authorization': 'c4866e7312a18f1f2ce2c522456355bdc654a60a23adb0741b631a47b27366d7',
+	// Re-pinned for utils/ws-symbols.js: adds waitForPendingSubscribe and
+	// internal flushPendingSubscribeWaiters to expose a shared settlement
+	// Promise per in-flight subscribe entry, flushed on grant, final unwind, or
+	// socket close. Subscription-control bookkeeping only; no frame byte is
+	// read, allocated, or copied.
+	'delivery-authorization': '4261ee863b00ea45f4a6b52dc96cada6e15ebffd8e8d556542142460faa050e9',
 });
 /**
  * Insert a mutation at its marker. A marker that no longer occurs in the source

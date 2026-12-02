@@ -426,6 +426,557 @@ describe('persistence schedule', () => {
 		expect(stores).toHaveLength(1);
 	});
 
+	it('rejects truncated map updates at every prefix without mutating state or blocking a valid retry', async () => {
+		auth = makeAuth();
+		await auth.acquire('t');
+		const client = new Y.Doc();
+		const restored = new Y.Doc();
+		try {
+			client.clientID = 123456;
+			const valid = captureUpdate(client, () => client.getMap('root').set('title', 'hello-world'));
+			expect(valid.length).toBeGreaterThan(20);
+			const beforeDiff = auth.diff('t');
+
+			// Missing only the trailing delete-set byte: without pre-validation,
+			// Yjs integrates the map entry before throwing on the delete set.
+			const missingFinalByte = valid.subarray(0, valid.length - 1);
+			expect(auth.applyUpdate('t', missingFinalByte)).toBeNull();
+			expect(Array.from(auth.diff('t'))).toEqual(Array.from(beforeDiff));
+			expect(readState(auth, 't')).toEqual({});
+
+			// Every strict prefix 1..len-1 must fail cleanly with zero state mutation.
+			for (let len = 1; len < valid.length; len++) {
+				expect(auth.applyUpdate('t', valid.subarray(0, len)), 'prefix ' + len).toBeNull();
+				expect(Array.from(auth.diff('t')), 'diff after prefix ' + len).toEqual(Array.from(beforeDiff));
+				expect(readState(auth, 't'), 'state after prefix ' + len).toEqual({});
+			}
+
+			// Empty and no-op updates stay rejected with zero store calls.
+			expect(auth.applyUpdate('t', new Uint8Array(0))).toBeNull();
+			expect(auth.applyUpdate('t', new Uint8Array([0, 0]))).toBeNull();
+			await vi.advanceTimersByTimeAsync(6000);
+			expect(stores).toHaveLength(0);
+
+			// Retrying the complete valid update afterward succeeds, updates
+			// authority, marks dirty, and persists cleanly.
+			expect(auth.applyUpdate('t', valid)).not.toBeNull();
+			expect(readState(auth, 't')).toEqual({ title: 'hello-world' });
+			expect(auth.diff('t').length).toBeGreaterThan(beforeDiff.length);
+			await vi.advanceTimersByTimeAsync(2100);
+			expect(stores).toHaveLength(1);
+			Y.applyUpdate(restored, stores[0].bytes);
+			expect(restored.getMap('root').toJSON()).toEqual({ title: 'hello-world' });
+		} finally {
+			client.destroy();
+			restored.destroy();
+		}
+	});
+
+	it('rejects crafted updates that decode cleanly yet fail mid-apply without partial mutation', async () => {
+		auth = makeAuth();
+		await auth.acquire('t');
+		const client = new Y.Doc();
+		const restored = new Y.Doc();
+		try {
+			client.clientID = 10;
+			const valid = captureUpdate(client, () => client.getMap('root').set('k', 'v'));
+			const client10Section = valid.subarray(1, -1);
+
+			// Seed a GC struct on client 2 so the overlap-over-GC vector targets a live tail.
+			const seedGc = new Uint8Array([1, 1, 2, 0, 0, 2, 0]);
+			expect(auth.applyUpdate('t', seedGc)).not.toBeNull();
+			await vi.advanceTimersByTimeAsync(2100);
+			expect(stores).toHaveLength(1);
+			const beforeDiff = auth.diff('t');
+
+			// 1. Valid map entry followed by a zero-length delete-set entry.
+			const zeroLenDelete = new Uint8Array([...valid.subarray(0, -1), 1, 5, 1, 0, 0]);
+			// 2. Valid map entry on client 10 followed by a same-client self-origin Item on client 2.
+			const selfRefItem = new Uint8Array([2, ...client10Section, 1, 2, 2, 0x84, 2, 2, 1, 0x61, 0]);
+			// 3. Valid map entry on client 10 followed by an Item partially overlapping client 2's GC tail.
+			const overlapGc = new Uint8Array([2, ...client10Section, 1, 2, 1, 0x04, 1, 4, 114, 111, 111, 116, 2, 97, 98, 0]);
+
+			for (const [label, malformed] of [
+				['zero-length delete', zeroLenDelete],
+				['same-client self reference', selfRefItem],
+				['partial overlap over GC tail', overlapGc]
+			]) {
+				expect(auth.applyUpdate('t', malformed), label).toBeNull();
+				expect(Array.from(auth.diff('t')), label + ' diff').toEqual(Array.from(beforeDiff));
+				expect(readState(auth, 't'), label + ' state').toEqual({});
+			}
+
+			await vi.advanceTimersByTimeAsync(6000);
+			expect(stores).toHaveLength(1);
+
+			// Subsequent complete valid update still applies and persists cleanly.
+			expect(auth.applyUpdate('t', valid)).not.toBeNull();
+			expect(readState(auth, 't')).toEqual({ k: 'v' });
+			await vi.advanceTimersByTimeAsync(2100);
+			expect(stores).toHaveLength(2);
+			Y.applyUpdate(restored, stores[1].bytes);
+			expect(restored.getMap('root').toJSON()).toEqual({ k: 'v' });
+		} finally {
+			client.destroy();
+			restored.destroy();
+		}
+	});
+
+	it('accepts legitimate reconnect updates that overlap GC tails of deleted nested types', async () => {
+		auth = makeAuth();
+		await auth.acquire('t');
+		const clientA = new Y.Doc();
+		const clientB = new Y.Doc();
+		const restored = new Y.Doc();
+		try {
+			clientA.clientID = 101;
+			clientB.clientID = 102;
+			const nested = new Y.Text();
+			clientA.getMap('root').set('notes', nested);
+			nested.insert(0, 'ab');
+			expect(auth.applyUpdate('t', Y.encodeStateAsUpdate(clientA))).not.toBeNull();
+			Y.applyUpdate(clientB, auth.diff('t'));
+
+			// Client B deletes the nested type so the server GC converts nested items to GC(clock=1, len=2).
+			const deletion = captureUpdate(clientB, () => clientB.getMap('root').delete('notes'));
+			expect(auth.applyUpdate('t', deletion)).not.toBeNull();
+			await vi.advanceTimersByTimeAsync(2100);
+			expect(stores).toHaveLength(1);
+
+			// Offline, Client A appends to the deleted nested text (merged into Item(clock=1, len=3))
+			// and edits a live top-level key, then reconnects with full state.
+			nested.insert(2, 'c');
+			clientA.getMap('root').set('live', 'kept');
+			const resync = Y.encodeStateAsUpdate(clientA);
+			expect(auth.applyUpdate('t', resync)).not.toBeNull();
+			expect(readState(auth, 't')).toEqual({ live: 'kept' });
+
+			const flush = await auth.persistNow('t');
+			expect(flush.ok).toBe(true);
+			expect(flush.durable).toEqual(['t']);
+			expect(stores).toHaveLength(2);
+			Y.applyUpdate(restored, stores[1].bytes);
+			expect(restored.getMap('root').toJSON()).toEqual({ live: 'kept' });
+		} finally {
+			clientA.destroy();
+			clientB.destroy();
+			restored.destroy();
+		}
+	});
+
+	it('rejects cross-parent overlaps, pendingStructs GC retries, hostile ContentDoc opts, overlong varints, trailing bytes, and invalid struct/delete sections', async () => {
+		const enc = new TextEncoder();
+		const writeVarUint = (out, n) => {
+			let v = n;
+			while (v > 0x7f) { out.push(0x80 | (v & 0x7f)); v = Math.floor(v / 128); }
+			out.push(v);
+		};
+		const writeStr = (out, s) => {
+			const b = enc.encode(s);
+			writeVarUint(out, b.length);
+			for (let i = 0; i < b.length; i++) out.push(b[i]);
+		};
+		const assertUntouched = async (malformed, label, beforeSv, beforeDiff, expectedStores) => {
+			expect(auth.applyUpdate('t', malformed), label).toBeNull();
+			expect(Array.from(auth.stateVector('t')), label + ' sv').toEqual(Array.from(beforeSv));
+			expect(Array.from(auth.diff('t')), label + ' diff').toEqual(Array.from(beforeDiff));
+			const flush = await auth.persistNow('t');
+			expect(flush.ok, label + ' persistNow ok').toBe(true);
+			expect(stores, label + ' stores').toHaveLength(expectedStores);
+		};
+
+		auth = makeAuth({ snapshotEvery: 2 });
+		await auth.acquire('t');
+		const arrClient = new Y.Doc();
+		const mapClient = new Y.Doc();
+		const c10 = new Y.Doc();
+		const subHost = new Y.Doc();
+		const restored = new Y.Doc();
+		try {
+			arrClient.clientID = 7;
+			mapClient.clientID = 9;
+			c10.clientID = 10;
+			subHost.clientID = 11;
+
+			// Seed an Item tail on client 7 (arr = ['a', 'b']) and a valid merged-deleted keyed Item tail on client 9.
+			const arrInit = captureUpdate(arrClient, () => arrClient.getArray('arr').push(['a', 'b']));
+			expect(auth.applyUpdate('t', arrInit)).not.toBeNull();
+			mapClient.getMap('root').set('k1', 1);
+			mapClient.getMap('root').set('k1', 2);
+			mapClient.getMap('root').delete('k1');
+			const keyedSeed = Y.encodeStateAsUpdate(mapClient);
+			expect(auth.applyUpdate('t', keyedSeed)).not.toBeNull();
+			await vi.advanceTimersByTimeAsync(1);
+			expect(stores).toHaveLength(1);
+
+			// Apply 1 valid update (updatesSinceStore becomes 1 of 2; snapshotEvery:2 must not fire on rejected updates).
+			const validStep1 = captureUpdate(c10, () => c10.getMap('root').set('s1', 1));
+			expect(auth.applyUpdate('t', validStep1)).not.toBeNull();
+			expect(stores).toHaveLength(1);
+			await auth.persistNow('t');
+			expect(stores).toHaveLength(2);
+			// Re-seed updatesSinceStore = 1 with one more clean edit so we verify rejected updates do not advance it.
+			const validStep2 = captureUpdate(c10, () => c10.getMap('root').set('s2', 2));
+			expect(auth.applyUpdate('t', validStep2)).not.toBeNull();
+			expect(stores).toHaveLength(2);
+			await auth.persistNow('t');
+			expect(stores).toHaveLength(3);
+
+			// Park an out-of-order Item on client 2 (clock=1, len=2, parent='root') in pendingStructs.
+			const parkBytes = [];
+			writeVarUint(parkBytes, 1);
+			writeVarUint(parkBytes, 1);
+			writeVarUint(parkBytes, 2);
+			writeVarUint(parkBytes, 1);
+			parkBytes.push(0x04); // ContentString, root parent
+			writeVarUint(parkBytes, 1);
+			writeStr(parkBytes, 'root');
+			writeStr(parkBytes, 'bc');
+			writeVarUint(parkBytes, 0);
+			expect(auth.applyUpdate('t', new Uint8Array(parkBytes))).not.toBeNull();
+			await auth.persistNow('t');
+			expect(stores).toHaveLength(4);
+
+			const beforeSv = auth.stateVector('t');
+			const beforeDiff = auth.diff('t');
+
+			// 1. Cross-parent partial overlap over client 7's Item tail into a newly created + deleted Y.Map.
+			const crossParent = [];
+			writeVarUint(crossParent, 2); // 2 clients: 8 (new YMap) and 7 (overlap)
+			writeVarUint(crossParent, 1);
+			writeVarUint(crossParent, 8);
+			writeVarUint(crossParent, 0);
+			crossParent.push(0x07); // ContentType, root parent
+			writeVarUint(crossParent, 1);
+			writeStr(crossParent, 'temp');
+			writeVarUint(crossParent, 1); // YMap
+			writeVarUint(crossParent, 1);
+			writeVarUint(crossParent, 7);
+			writeVarUint(crossParent, 1);
+			crossParent.push(0x04); // ContentString, parent ID(8, 0)
+			writeVarUint(crossParent, 0);
+			writeVarUint(crossParent, 8);
+			writeVarUint(crossParent, 0);
+			writeStr(crossParent, 'xy');
+			writeVarUint(crossParent, 1); // DS deletes (8, 0)
+			writeVarUint(crossParent, 8);
+			writeVarUint(crossParent, 1);
+			writeVarUint(crossParent, 0);
+			writeVarUint(crossParent, 1);
+
+			// 2. Cross-parentSub partial overlap over client 9's keyed Item tail (root['k1'] vs root['k2']).
+			const crossSub = [];
+			writeVarUint(crossSub, 1);
+			writeVarUint(crossSub, 1);
+			writeVarUint(crossSub, 9);
+			writeVarUint(crossSub, 1);
+			crossSub.push(0x21); // BIT6 parentSub | ContentDeleted (1)
+			writeVarUint(crossSub, 1);
+			writeStr(crossSub, 'root');
+			writeStr(crossSub, 'k2');
+			writeVarUint(crossSub, 2);
+			writeVarUint(crossSub, 0);
+
+			// 3. pendingStructs retry bypass: client 10 valid edit + client 2 GC(0, 2) colliding with parked Item(2, 1, 2).
+			const c10Edit = captureUpdate(c10, () => c10.getMap('root').set('poison', 'no'));
+			const c10Section = c10Edit.subarray(1, -1);
+			const pendingRetryTrap = new Uint8Array([2, ...c10Section, 1, 2, 0, 0, 2, 0]);
+
+			// 4. Crafted ContentDoc with hostile opts ({ guid: { toString: 1 } }, { gcFilter: 123 }, null opts).
+			const makeBadDoc = (optsBytes) => {
+				const out = [];
+				writeVarUint(out, 1);
+				writeVarUint(out, 1);
+				writeVarUint(out, 40);
+				writeVarUint(out, 0);
+				out.push(0x29); // BIT6 parentSub | ContentDoc (9)
+				writeVarUint(out, 1);
+				writeStr(out, 'root');
+				writeStr(out, 'bad');
+				writeStr(out, 'sub-guid');
+				for (const b of optsBytes) out.push(b);
+				writeVarUint(out, 0);
+				return new Uint8Array(out);
+			};
+			const badGuidOpts = [118, 1];
+			writeStr(badGuidOpts, 'guid');
+			badGuidOpts.push(118, 1);
+			writeStr(badGuidOpts, 'toString');
+			badGuidOpts.push(125, 1);
+			const badFilterOpts = [118, 1];
+			writeStr(badFilterOpts, 'gcFilter');
+			badFilterOpts.push(125, 42);
+			const protoMetaOpts = [118, 1];
+			writeStr(protoMetaOpts, 'meta');
+			protoMetaOpts.push(118, 1);
+			writeStr(protoMetaOpts, '__proto__');
+			protoMetaOpts.push(116, 0);
+
+			// 5. Overlong varints (155x 0x80 + 0x00 -> NaN in lib0) and trailing garbage bytes.
+			const nanVarint = new Uint8Array(156).fill(0x80);
+			nanVarint[155] = 0x00;
+			const nanStructs = new Uint8Array([2, ...c10Section, ...nanVarint, 50, 0, 0]);
+			const nanDs = new Uint8Array([...c10Edit.subarray(0, -1), ...nanVarint]);
+			const trailingGarbage = new Uint8Array([...c10Edit, 0x00]);
+
+			// 6. Duplicate struct client, zero numberOfStructs, duplicate/unsorted/overlapping DeleteSet.
+			const dupStructClient = new Uint8Array([2, ...c10Section, ...c10Section, 0]);
+			const zeroStructs = new Uint8Array([1, 0, 50, 0, 0]);
+			const dupDsClient = new Uint8Array([...c10Edit.subarray(0, -1), 2, 10, 1, 0, 1, 10, 1, 2, 1]);
+			const unsortedDs = new Uint8Array([...c10Edit.subarray(0, -1), 1, 10, 2, 3, 1, 0, 1]);
+			const overlapDs = new Uint8Array([...c10Edit.subarray(0, -1), 1, 10, 2, 0, 3, 2, 2]);
+
+			for (const [label, malformed] of [
+				['cross-parent overlap into deleted Y.Map', new Uint8Array(crossParent)],
+				['cross-parentSub overlap', new Uint8Array(crossSub)],
+				['pendingStructs GC retry bypass', pendingRetryTrap],
+				['ContentDoc hostile guid opts', makeBadDoc(badGuidOpts)],
+				['ContentDoc hostile gcFilter opts', makeBadDoc(badFilterOpts)],
+				['ContentDoc null opts', makeBadDoc([126])],
+				['ContentDoc __proto__ meta', makeBadDoc(protoMetaOpts)],
+				['overlong varint in numberOfStructs', nanStructs],
+				['overlong varint in ds.numClients', nanDs],
+				['trailing garbage byte', trailingGarbage],
+				['duplicate struct client section', dupStructClient],
+				['zero numberOfStructs section', zeroStructs],
+				['duplicate DeleteSet client', dupDsClient],
+				['unsorted DeleteSet ranges', unsortedDs],
+				['overlapping DeleteSet ranges', overlapDs]
+			]) {
+				await assertUntouched(malformed, label, beforeSv, beforeDiff, 4);
+			}
+
+			// Verify updatesSinceStore stayed at 0 across all rejections and valid updates still work:
+			// 1) A valid subdoc (ContentDoc) applies cleanly (updatesSinceStore -> 1, no auto-store yet).
+			const legSub = new Y.Doc({ gc: false, meta: { ok: true } });
+			const subUpdate = captureUpdate(subHost, () => subHost.getMap('root').set('sub', legSub));
+			expect(auth.applyUpdate('t', subUpdate)).not.toBeNull();
+			expect(stores).toHaveLength(4);
+			// 2) A valid append to arrClient (updatesSinceStore -> 2, triggers snapshotEvery:2 store).
+			const arrNext = captureUpdate(arrClient, () => arrClient.getArray('arr').push(['c']));
+			expect(auth.applyUpdate('t', arrNext)).not.toBeNull();
+			await vi.advanceTimersByTimeAsync(1);
+			expect(stores).toHaveLength(5);
+			// 3) The exact valid predecessor for parked client 2 integrates cleanly.
+			const validPred = [];
+			writeVarUint(validPred, 1);
+			writeVarUint(validPred, 1);
+			writeVarUint(validPred, 2);
+			writeVarUint(validPred, 0);
+			validPred.push(0x04);
+			writeVarUint(validPred, 1);
+			writeStr(validPred, 'root');
+			writeStr(validPred, 'a');
+			writeVarUint(validPred, 0);
+			expect(auth.applyUpdate('t', new Uint8Array(validPred))).not.toBeNull();
+			const finalFlush = await auth.persistNow('t');
+			expect(finalFlush.ok).toBe(true);
+			expect(stores).toHaveLength(6);
+			Y.applyUpdate(restored, stores[5].bytes);
+			expect(restored.getArray('arr').toArray()).toEqual(['a', 'b', 'c']);
+			expect(restored.getMap('root').get('poison')).toBeUndefined();
+		} finally {
+			arrClient.destroy();
+			mapClient.destroy();
+			c10.destroy();
+			subHost.destroy();
+			restored.destroy();
+		}
+	});
+
+	it('rejects undeleted multi-unit keyed items (origin-split, delete-split, and inherited parentSub) while accepting merged deleted keyed items', async () => {
+		const enc = new TextEncoder();
+		const writeVarUint = (out, n) => {
+			let v = n;
+			while (v > 0x7f) { out.push(0x80 | (v & 0x7f)); v = Math.floor(v / 128); }
+			out.push(v);
+		};
+		const writeStr = (out, s) => {
+			const b = enc.encode(s);
+			writeVarUint(out, b.length);
+			for (let i = 0; i < b.length; i++) out.push(b[i]);
+		};
+		const pushRootSet = (out, key, val) => {
+			out.push(0x28); // BIT6 parentSub | ContentAny (8)
+			writeVarUint(out, 1);
+			writeStr(out, 'root');
+			writeStr(out, key);
+			writeVarUint(out, 1);
+			out.push(119); // string
+			writeStr(out, val);
+		};
+		const pushRootMap = (out, key) => {
+			out.push(0x27); // BIT6 parentSub | ContentType (7)
+			writeVarUint(out, 1);
+			writeStr(out, 'root');
+			writeStr(out, key);
+			writeVarUint(out, 1); // YMap
+		};
+
+		// Variant A: single-update fresh-doc origin-split keyed item before parent Y.Map deletion.
+		const variantA = [];
+		writeVarUint(variantA, 1); // 1 client
+		writeVarUint(variantA, 4); // 4 structs
+		writeVarUint(variantA, 10);
+		writeVarUint(variantA, 0);
+		pushRootSet(variantA, 'hacked', 'yes'); // (10, 0)
+		pushRootMap(variantA, 'sub'); // (10, 1)
+		variantA.push(0x24); // BIT6 parentSub | ContentString (4) -> (10, 2..3)
+		writeVarUint(variantA, 0);
+		writeVarUint(variantA, 10);
+		writeVarUint(variantA, 1);
+		writeStr(variantA, 'k');
+		writeStr(variantA, 'ab');
+		variantA.push(0x84); // BIT8 origin | ContentString (4) -> (10, 4) splits (10, 2..3)
+		writeVarUint(variantA, 10);
+		writeVarUint(variantA, 2);
+		writeStr(variantA, 'x');
+		writeVarUint(variantA, 1); // DS deletes (10, 1)
+		writeVarUint(variantA, 10);
+		writeVarUint(variantA, 1);
+		writeVarUint(variantA, 1);
+		writeVarUint(variantA, 1);
+
+		// Variant B: DeleteSet-split keyed item ((2, 0..1) split at clock 1 before deleting (10, 1)).
+		const variantB = [];
+		writeVarUint(variantB, 2); // 2 clients: 10 and 2
+		writeVarUint(variantB, 2);
+		writeVarUint(variantB, 10);
+		writeVarUint(variantB, 0);
+		pushRootSet(variantB, 'hacked', 'yes'); // (10, 0)
+		pushRootMap(variantB, 'sub'); // (10, 1)
+		writeVarUint(variantB, 1);
+		writeVarUint(variantB, 2);
+		writeVarUint(variantB, 0);
+		variantB.push(0x24); // (2, 0..1)
+		writeVarUint(variantB, 0);
+		writeVarUint(variantB, 10);
+		writeVarUint(variantB, 1);
+		writeStr(variantB, 'k');
+		writeStr(variantB, 'ab');
+		writeVarUint(variantB, 2); // DS: client 2 deletes clock 1 (len 1), client 10 deletes clock 1 (len 1)
+		writeVarUint(variantB, 2);
+		writeVarUint(variantB, 1);
+		writeVarUint(variantB, 1);
+		writeVarUint(variantB, 1);
+		writeVarUint(variantB, 10);
+		writeVarUint(variantB, 1);
+		writeVarUint(variantB, 1);
+		writeVarUint(variantB, 1);
+
+		// Variant C: inherited parentSub via origin on a multi-unit Item subsequently split.
+		const variantC = [];
+		writeVarUint(variantC, 1);
+		writeVarUint(variantC, 5);
+		writeVarUint(variantC, 10);
+		writeVarUint(variantC, 0);
+		pushRootSet(variantC, 'hacked', 'yes'); // (10, 0)
+		pushRootMap(variantC, 'sub'); // (10, 1)
+		variantC.push(0x24); // (10, 2) len 1, parentSub='k'
+		writeVarUint(variantC, 0);
+		writeVarUint(variantC, 10);
+		writeVarUint(variantC, 1);
+		writeStr(variantC, 'k');
+		writeStr(variantC, 'a');
+		variantC.push(0x84); // (10, 3..4) origin=(10, 2), inherits parentSub='k'
+		writeVarUint(variantC, 10);
+		writeVarUint(variantC, 2);
+		writeStr(variantC, 'bc');
+		variantC.push(0x84); // (10, 5) origin=(10, 3), splits (10, 3..4)
+		writeVarUint(variantC, 10);
+		writeVarUint(variantC, 3);
+		writeStr(variantC, 'x');
+		writeVarUint(variantC, 1); // DS deletes (10, 1)
+		writeVarUint(variantC, 10);
+		writeVarUint(variantC, 1);
+		writeVarUint(variantC, 1);
+		writeVarUint(variantC, 1);
+
+		auth = makeAuth();
+		await auth.acquire('t');
+		const beforeSv = auth.stateVector('t');
+		const beforeDiff = auth.diff('t');
+
+		for (const [label, payload] of [
+			['origin-split keyed item', new Uint8Array(variantA)],
+			['delete-split keyed item', new Uint8Array(variantB)],
+			['inherited parentSub split keyed item', new Uint8Array(variantC)]
+		]) {
+			expect(auth.applyUpdate('t', payload), label).toBeNull();
+			expect(Array.from(auth.stateVector('t')), label + ' sv').toEqual(Array.from(beforeSv));
+			expect(Array.from(auth.diff('t')), label + ' diff').toEqual(Array.from(beforeDiff));
+			expect(readState(auth, 't'), label + ' state').toEqual({});
+		}
+		const emptyFlush = await auth.persistNow('t');
+		expect(emptyFlush.ok).toBe(true);
+		expect(stores).toHaveLength(0);
+
+		// Legitimate gc:false merged deleted keyed items (covered by DeleteSet) remain accepted
+		// and confirm the replica is completely healthy (unbricked transactions).
+		const noGcClient = new Y.Doc({ gc: false });
+		const restored = new Y.Doc();
+		try {
+			noGcClient.clientID = 33;
+			noGcClient.getMap('root').set('k1', 1);
+			noGcClient.getMap('root').set('k1', 2);
+			noGcClient.getMap('root').set('k1', 3);
+			const validNoGc = Y.encodeStateAsUpdate(noGcClient);
+			expect(auth.applyUpdate('t', validNoGc)).not.toBeNull();
+			expect(readState(auth, 't')).toEqual({ k1: 3 });
+			const flush = await auth.persistNow('t');
+			expect(flush.ok).toBe(true);
+			expect(stores).toHaveLength(1);
+			Y.applyUpdate(restored, stores[0].bytes);
+			expect(restored.getMap('root').toJSON()).toEqual({ k1: 3 });
+		} finally {
+			noGcClient.destroy();
+			restored.destroy();
+		}
+	});
+
+	it('rejects deeply nested multi-element ContentAny arrays in linear time without stack amplification', async () => {
+		const enc = new TextEncoder();
+		const writeVarUint = (out, n) => {
+			let v = n;
+			while (v > 0x7f) { out.push(0x80 | (v & 0x7f)); v = Math.floor(v / 128); }
+			out.push(v);
+		};
+		const writeStr = (out, s) => {
+			const b = enc.encode(s);
+			writeVarUint(out, b.length);
+			for (let i = 0; i < b.length; i++) out.push(b[i]);
+		};
+
+		const payload = [];
+		writeVarUint(payload, 1); // 1 client
+		writeVarUint(payload, 1); // 1 struct
+		writeVarUint(payload, 99);
+		writeVarUint(payload, 0);
+		payload.push(0x08); // ContentAny, root parent
+		writeVarUint(payload, 1);
+		writeStr(payload, 'root');
+		writeVarUint(payload, 1); // 1 Any item
+		// 500 nested array headers each claiming 5000 elements + 64 KiB of null tags.
+		for (let i = 0; i < 500; i++) {
+			payload.push(117); // array tag
+			writeVarUint(payload, 5000);
+		}
+		for (let i = 0; i < 65536; i++) payload.push(126); // null
+		writeVarUint(payload, 0); // DS
+
+		auth = makeAuth();
+		await auth.acquire('t');
+		const beforeSv = auth.stateVector('t');
+		const beforeDiff = auth.diff('t');
+
+		const u8 = new Uint8Array(payload);
+		expect(auth.applyUpdate('t', u8)).toBeNull();
+		expect(Array.from(auth.stateVector('t'))).toEqual(Array.from(beforeSv));
+		expect(Array.from(auth.diff('t'))).toEqual(Array.from(beforeDiff));
+		expect(await auth.persistNow('t')).toMatchObject({ ok: true, durable: ['t'], dirty: [] });
+		expect(stores).toHaveLength(0);
+	});
+
 	it('does not advance the checkpoint count or postpone a dirty store on duplicates', async () => {
 		auth = makeAuth({ snapshotEvery: 2 });
 		await auth.acquire('t');

@@ -28,6 +28,14 @@
 import { workerData } from 'node:worker_threads';
 import { randomU32 } from '../../runtime/runtime.js';
 import { explicitSeqValue } from '../../runtime/utils/epoch.js';
+import {
+	WS_SUBSCRIPTIONS,
+	authorizeDerivedSubscribe,
+	isPluginOwnedTopic,
+	isSubscriptionSettled,
+	membershipUnconfirmed,
+	waitForPendingSubscribe
+} from '../../runtime/utils/ws-symbols.js';
 import { describeKind } from '../_shared/value-kind.js';
 import { readPluginOptions } from '../_shared/options.js';
 
@@ -35,6 +43,61 @@ import { readPluginOptions } from '../_shared/options.js';
 const REPLAY_OPTION_KEYS = new Set(['size', 'maxTopics']);
 
 const TOPIC_PREFIX = '__replay:';
+
+/** Bounded concurrent in-flight replay requests per connection to prevent waiter exhaustion. */
+const MAX_INFLIGHT_REPLAYS_PER_CONNECTION = 64;
+
+/** Maximum length in UTF-16 code units for a wire-echoed replay reqId string. */
+const MAX_REQ_ID_LENGTH = 256;
+
+/**
+ * Per-connection count of currently suspended/in-flight handleReplay calls.
+ * @type {WeakMap<object, number>}
+ */
+const inflightReplays = new WeakMap();
+
+/** Shared decoder for raw ArrayBuffer fallback in hooks.message. */
+const FALLBACK_DECODER = new TextDecoder();
+
+/**
+ * Whether `ws` holds confirmed logical membership in `topic` (not an
+ * unconfirmed mid-await install and not a closed or settled socket).
+ * @param {any} ws
+ * @param {string} topic
+ * @returns {boolean}
+ */
+function hasConfirmedMembership(ws, topic) {
+	if (isSubscriptionSettled(ws)) return false;
+	let ud;
+	try { ud = ws?.getUserData?.(); } catch { return false; }
+	if (!ud) return false;
+	const subs = ud[WS_SUBSCRIPTIONS];
+	return subs instanceof Set && subs.has(topic) && !membershipUnconfirmed(ud, topic);
+}
+
+/**
+ * Keep only bounded wire-valid request correlation ids (short string or finite number).
+ * @param {unknown} reqId
+ * @returns {number | string | undefined}
+ */
+function sanitizeReqId(reqId) {
+	if (typeof reqId === 'string') return reqId.length <= MAX_REQ_ID_LENGTH ? reqId : undefined;
+	return (typeof reqId === 'number' && Number.isFinite(reqId)) ? reqId : undefined;
+}
+
+/**
+ * Send the terminal `__replay:{topic}` `denied` event, echoing `reqId` only
+ * when the request supplied one.
+ * @param {any} ws
+ * @param {string} topic
+ * @param {import('../../index.js').Platform} platform
+ * @param {string} code
+ * @param {number | string | undefined} reqId
+ */
+function sendReplayDenied(ws, topic, platform, code, reqId) {
+	const payload = reqId !== undefined ? { code, reqId } : { code };
+	try { platform.send(ws, TOPIC_PREFIX + topic, 'denied', payload); } catch { /* closed socket */ }
+}
 
 /** platform.publish options a replay publish refuses by name; any other unknown key stays unnamed. */
 const PLATFORM_PUBLISH_KEYS = new Set(['relay', 'compress', 'jitterMs']);
@@ -128,12 +191,23 @@ const CALLER_FLOOR = Symbol('replay.caller-floor');
  *   Read the run after a cursor together with the topic's current seq and
  *   generation, and whether that run is the complete recovery of the cursor.
  * @property {(ws: any, topic: string, sinceSeq: number, platform: import('../../index.js').Platform, reqId?: number | string, epoch?: number) => void} replay -
- *   Send buffered messages to a single connection. Call this when a client
- *   subscribes with a sequence number to fill the gap. Sends each missed
- *   message to `__replay:{topic}` with the sequence number embedded, then
- *   an end marker. The client uses these to reconstruct missed state. An
- *   `epoch` that is not the topic's current generation sends no messages
- *   and a truncated end marker.
+ *   Send buffered messages to a single connection. Call this from trusted
+ *   server code (such as a `resume` hook) once access has already been
+ *   established. Sends each missed message to `__replay:{topic}` with the
+ *   sequence number embedded, then an end marker. An `epoch` that is not the
+ *   topic's current generation sends no messages and a truncated end marker.
+ * @property {(ws: any, topic: string, sinceSeq: number, platform: import('../../index.js').Platform, reqId?: number | string, epoch?: number) => Promise<string | null>} handleReplay -
+ *   Authorize a client-initiated replay request fail-closed and serve the
+ *   buffered history. Waits for any in-flight subscribe on `(ws, topic)` to
+ *   settle, requires confirmed membership on `(ws, topic)` before and after
+ *   authorization, and verifies access through `platform.checkSubscribe(ws, topic,
+ *   { requireGrant: true })`. On refusal, sends a terminal
+ *   `__replay:{topic}` `denied` event carrying `{ code, reqId? }` and returns
+ *   the denial code string; on allow, serves the replay and returns `null`.
+ * @property {{ message: (ws: any, ctx: { data?: any, msg?: any, platform: import('../../index.js').Platform }) => true | undefined }} hooks -
+ *   Ready-made WebSocket message hook that intercepts `{ type: 'replay' }`
+ *   frames and dispatches them through `handleReplay`. Returns `true` when it
+ *   owns the frame so it can be chained in a shared `message` handler.
  * @property {() => void} clear -
  *   Clear all buffers and reset all sequence numbers. A caller-numbered
  *   topic does not restart its numbering: its next seq must still be above
@@ -162,20 +236,9 @@ const CALLER_FLOOR = Symbol('replay.caller-floor');
  * // src/hooks.ws.js
  * import { replay } from '$lib/server/replay';
  *
- * export function message(ws, { data, platform }) {
- *   const msg = JSON.parse(Buffer.from(data).toString());
- *
- *   // Client requests replay after SSR
- *   if (msg.type === 'replay') {
- *     // Authorize before replaying: the buffer is identity-blind and
- *     // hands any topic's history to whoever names it. Only replay
- *     // topics this connection passed the subscribe gate for - without
- *     // the check, a client can read every topic's buffered history.
- *     if (!ws.isSubscribed(msg.topic)) return;
- *     replay.replay(ws, msg.topic, msg.since, platform);
- *     return;
- *   }
- * }
+ * // Authorizes each replay request (waiting for any in-flight subscribe on the
+ * // same topic to settle) and replies with `__replay:{topic}` `denied` on refusal.
+ * export const { message } = replay.hooks;
  * ```
  *
  * @example
@@ -498,7 +561,38 @@ export function createReplay(options = {}) {
 		}
 	}
 
-	return {
+	/**
+	 * Authorize a client-initiated replay request for `topic`, fail-closed.
+	 * Waits for any in-flight subscribe on `(ws, topic)` to settle so a replay
+	 * sent immediately behind a subscribe observes the landed grant without
+	 * granting anything on its own.
+	 * @param {any} ws
+	 * @param {string} topic
+	 * @param {import('../../index.js').Platform} platform
+	 * @returns {Promise<string | null>}
+	 */
+	async function authorizeReplay(ws, topic, platform) {
+		if (typeof topic !== 'string' || topic.length === 0 || topic.startsWith(TOPIC_PREFIX)) {
+			return 'INVALID_TOPIC';
+		}
+		if (!platform || typeof platform.checkSubscribe !== 'function') return 'FORBIDDEN';
+		await waitForPendingSubscribe(ws, topic);
+		const isDoubleUnderscore = topic.charCodeAt(0) === 95 && topic.charCodeAt(1) === 95;
+		const isPluginTopic = isPluginOwnedTopic(topic);
+		const unheldReason = (!isPluginTopic && isDoubleUnderscore) ? 'INVALID_TOPIC' : 'FORBIDDEN';
+		if (!hasConfirmedMembership(ws, topic)) return unheldReason;
+
+		let reason = null;
+		const allowed = await authorizeDerivedSubscribe(ws, topic, async () =>
+			(reason = await platform.checkSubscribe(ws, topic, { requireGrant: true }))
+		);
+		if (!allowed) return typeof reason === 'string' ? reason : 'FORBIDDEN';
+		if (!hasConfirmedMembership(ws, topic)) return unheldReason;
+		return null;
+	}
+
+	/** @type {ReplayBuffer} */
+	const buffer = {
 		publish(platform, topic, event, data, options) {
 			// The buffer's own refusals and the copy of the data come first and
 			// change nothing. The copy runs before the topic is read, because it
@@ -702,6 +796,57 @@ export function createReplay(options = {}) {
 			}
 		},
 
+		async handleReplay(ws, topic, sinceSeq, platform, reqId, epoch) {
+			if (typeof topic !== 'string' || topic.length === 0) return 'INVALID_TOPIC';
+			if (!platform || typeof platform.send !== 'function') return 'FORBIDDEN';
+			const safeReqId = sanitizeReqId(reqId);
+			if (!ws || (typeof ws !== 'object' && typeof ws !== 'function')) {
+				sendReplayDenied(ws, topic, platform, 'FORBIDDEN', safeReqId);
+				return 'FORBIDDEN';
+			}
+			const active = inflightReplays.get(ws) ?? 0;
+			if (active >= MAX_INFLIGHT_REPLAYS_PER_CONNECTION) {
+				sendReplayDenied(ws, topic, platform, 'RATE_LIMITED', safeReqId);
+				return 'RATE_LIMITED';
+			}
+			inflightReplays.set(ws, active + 1);
+			try {
+				let denial;
+				try {
+					denial = await authorizeReplay(ws, topic, platform);
+				} catch {
+					denial = 'FORBIDDEN';
+				}
+				if (denial !== null) {
+					sendReplayDenied(ws, topic, platform, denial, safeReqId);
+					return denial;
+				}
+				buffer.replay(ws, topic, sinceSeq, platform, safeReqId, epoch);
+				return null;
+			} finally {
+				const next = (inflightReplays.get(ws) ?? 1) - 1;
+				if (next <= 0) inflightReplays.delete(ws);
+				else inflightReplays.set(ws, next);
+			}
+		},
+
+		hooks: {
+			message(ws, { data, msg, platform }) {
+				let env = (msg && typeof msg === 'object' && !Array.isArray(msg)) ? msg : null;
+				if (!env && data && typeof data === 'object' && !(data instanceof ArrayBuffer) && !ArrayBuffer.isView(data)) {
+					env = data;
+				}
+				if (!env) {
+					try { env = JSON.parse(FALLBACK_DECODER.decode(data)); } catch { return; }
+					if (!env || typeof env !== 'object' || Array.isArray(env)) return;
+				}
+				if (env.type === 'replay' && typeof env.topic === 'string') {
+					void buffer.handleReplay(ws, env.topic, env.since, platform, env.reqId, env.epoch).catch(() => {});
+					return true;
+				}
+			}
+		},
+
 		clear() {
 			const dropped = [...topics.keys()];
 			topics.clear();
@@ -716,4 +861,6 @@ export function createReplay(options = {}) {
 			if (state) restarted(topic, lastPlatform);
 		}
 	};
+
+	return buffer;
 }

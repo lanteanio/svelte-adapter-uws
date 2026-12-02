@@ -1208,7 +1208,18 @@ topics sees them whether or not it uses a plugin.
 | `cursor-viewport` | c->s | `{"type":"cursor-viewport","topic":"<string>","rect":{"x":<num>,"y":<num>,"w":<num>,"h":<num>,"zoom":<num>}}` |
 | `presence-update` | c->s | `{"type":"presence-update","topic":"<string>","fields":{ ... }}` |
 | `presence-snapshot` | c->s | `{"type":"presence-snapshot","topic":"<string>"}` |
-| `replay` | c->s | `{"type":"replay","topic":"<string>","since":<int>,"reqId"?:<id>}` |
+| `replay` | c->s | `{"type":"replay","topic":"<string>","since":<int>,"reqId"?:<id>,"epoch"?:<int>}` |
+
+A client MAY send `replay` immediately behind `subscribe` (or `subscribe-batch`)
+for the same topic without waiting a round trip for `subscribed`. An authorized
+server replay handler MUST wait for any in-flight subscribe on that connection
+and topic to settle before evaluating access, so an asynchronous subscribe hook
+or plugin-owned join in flight does not race ahead of membership installation.
+Authorization is fail-closed: under grant enforcement or for a plugin-owned
+namespace (such as `__group:*`) or other `__`-prefixed topic, a connection that
+does not hold confirmed membership after any in-flight subscribe settles MUST
+receive zero `msg` frames and a terminal `__replay:{topic}` `denied` event
+(below) rather than a silent drop.
 
 ### 8.1 Replay results
 
@@ -1229,7 +1240,7 @@ described below.
 | `msg` | `{reqId?, seq, event, data}` | One recovered message. |
 | `end` | `{reqId?}` (or `null` with no `reqId`), or `{reqId?, truncated:true}` | Terminal: recovery complete. `truncated:true` means the history from the requested point could not be delivered whole: the buffer was trimmed past it (the in-memory backend inlines truncation here), or on section 15's stream a message was too large to carry. |
 | `truncated` | `null` | Standalone form of the same signal: the history from the requested point cannot be delivered whole (for example a trimmed buffer, or on section 15's stream a message too large to carry). Some backends emit it before `end`; it can also arrive on its own (below). |
-| `denied` | `{code, reqId?}` | Terminal: the recovery was refused: a resume-time subscribe was denied, or the server refused a `resume` key (section 3.5); `code` is the reason (section 3.2.2). |
+| `denied` | `{code, reqId?}` | Terminal: the recovery was refused: a replay authorization failed, a resume-time subscribe was denied, or the server refused a `resume` key (section 3.5); `code` is the reason (section 3.2.2). |
 | `rehydrate` | `{epoch}` | Terminal: the reported epoch did not match the topic's current epoch (section 7); the topic must cold-rehydrate. `epoch` is the current generation. |
 | `gap` | `{lost}` | Unsolicited, and only on a connection that advertised `relay.resync:1` (section 5.1): the server proved it lost at least `lost` relayed frames for this topic, so the connection's view of it is short and its resume offset can no longer be trusted. `lost` is a lower bound. |
 
@@ -1241,9 +1252,13 @@ snapshot requested after the client read it; one already in flight does not
 satisfy a later event, because what was lost after it was taken is signalled
 only by that later event. That holds for a `replay` request's own `end` too: the
 offset is the cheap thing to drop, and a client cannot always tell a resume's
-gap-fill from a replay. Not every backend emits every event: the in-memory
-backend signals truncation inline on `end` and never emits `denied` or
-`rehydrate` itself; clustered backends emit the standalone `truncated`, `denied`,
+gap-fill from a replay. On `denied` for an in-flight `replay` request, a client
+MUST NOT switch to live mode as if replay completed; if a `subscribed`
+acknowledgement for that topic arrives later on the same connection (for example
+after a `RATE_LIMITED` subscribe retry or delayed subscribe), the client MAY
+reissue the `replay` request once with a fresh `reqId`. Not every backend emits every event: the in-memory
+backend signals truncation inline on `end`, its authorized replay handler emits
+`denied` on refusal, and it never emits `rehydrate` itself; clustered backends emit the standalone `truncated`, `denied`,
 and `rehydrate` forms, and the server sends `denied` for a `resume` key it
 refuses (section 3.5) whatever the backend. A standalone `truncated` can also arrive with no `end` after
 it, ahead of the frame that answers a topic's resume - its `subscribed`,
