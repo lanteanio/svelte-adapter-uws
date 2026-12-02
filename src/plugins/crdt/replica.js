@@ -60,9 +60,40 @@ import { now, monotonicNow, randomU32, setTimer, clearTimer } from '../../runtim
 import { readPluginOptions, assertBooleanOption, assertTimerCeiling } from '../_shared/options.js';
 
 const OPTION_KEYS = new Set([
-	'persist', 'debounceWait', 'debounceMaxWait', 'snapshotEvery', 'flushTimeout', 'persistOnEmpty', 'gc', 'onError'
+	'persist', 'debounceWait', 'debounceMaxWait', 'snapshotEvery', 'flushTimeout', 'persistOnEmpty', 'gc', 'onError',
+	'maxUpdateBytes', 'maxDocumentBytes', 'maxClusterUpdateBytes'
 ]);
 const PERSIST_OPTION_KEYS = new Set(['load', 'store']);
+const APPLY_OPTION_KEYS = new Set(['source']);
+
+/** Default ceiling on a single client CRDT update (256 KiB). */
+const DEFAULT_MAX_UPDATE_BYTES = 256 * 1024;
+/** Default ceiling on a topic's retained + pending CRDT state (1 MiB). */
+const DEFAULT_MAX_DOCUMENT_BYTES = 1024 * 1024;
+/** Canonical byte length of an empty Yjs v1 document update (`[0, 0]`). */
+const EMPTY_DOC_ENCODED_BYTES = 2;
+
+/** Detect document budget and typed admission support through a namespace import. */
+export const features = /* @__PURE__ */ Object.freeze({ documentBudget: true });
+
+/**
+ * Typed error raised when a CRDT persistence load violates structural
+ * validation or the configured document byte budget.
+ */
+export class CrdtAuthorityError extends Error {
+	/**
+	 * @param {'DOCUMENT_TOO_LARGE' | 'MALFORMED_UPDATE'} code
+	 * @param {string} message
+	 * @param {{ limit?: number, actual?: number }} [details]
+	 */
+	constructor(code, message, details = undefined) {
+		super(message);
+		this.name = 'CrdtAuthorityError';
+		this.code = code;
+		if (details && details.limit !== undefined) this.limit = details.limit;
+		if (details && details.actual !== undefined) this.actual = details.actual;
+	}
+}
 
 /**
  * Transaction origin tag for updates applied from the wire, so a hook on the
@@ -77,22 +108,56 @@ const ALLOWED_CONTENT_DOC_OPTS = new Set(['gc', 'autoLoad', 'shouldLoad', 'meta'
 const MAX_ANY_DEPTH = 512;
 
 /**
- * Normalize opaque CRDT bytes: accept a Uint8Array (native) or the JSON
- * `number[]` form, reject anything else. Mirrors the codec's tolerance so the
- * authority and the wire never disagree on what counts as bytes.
+ * Normalize opaque CRDT bytes with an explicit length ceiling checked BEFORE
+ * copying a JSON `number[]` into a `Uint8Array`. Returns a typed outcome so
+ * callers can distinguish oversized payloads from malformed values without
+ * allocating for over-cap arrays.
  * @param {any} bytes
- * @returns {Uint8Array | null}
+ * @param {number} maxBytes
+ * @returns {{ ok: true, bytes: Uint8Array } | { ok: false, reason: 'too_large', length: number } | { ok: false, reason: 'malformed' }}
  */
-function toBytes(bytes) {
-	if (bytes instanceof Uint8Array) return bytes;
-	if (!Array.isArray(bytes)) return null;
-	const out = new Uint8Array(bytes.length);
-	for (let i = 0; i < bytes.length; i++) {
+function normalizeBoundedBytes(bytes, maxBytes) {
+	if (bytes instanceof Uint8Array) {
+		if (bytes.byteLength > maxBytes) return { ok: false, reason: 'too_large', length: bytes.byteLength };
+		return { ok: true, bytes };
+	}
+	if (!Array.isArray(bytes)) return { ok: false, reason: 'malformed' };
+	const len = bytes.length;
+	if (len > maxBytes) return { ok: false, reason: 'too_large', length: len };
+	const out = new Uint8Array(len);
+	for (let i = 0; i < len; i++) {
 		const b = bytes[i];
-		if (typeof b !== 'number' || !Number.isInteger(b) || b < 0 || b > 255) return null;
+		if (typeof b !== 'number' || !Number.isInteger(b) || b < 0 || b > 255) return { ok: false, reason: 'malformed' };
 		out[i] = b;
 	}
-	return out;
+	return { ok: true, bytes: out };
+}
+
+/**
+ * Total byte size of unintegrated pending structures retained on `doc.store`.
+ * Both `pendingStructs.update` and `pendingDs` are v2 buffers held in memory
+ * alongside the integrated struct store when out-of-order updates or deletes
+ * arrive ahead of their predecessors.
+ * @param {Y.Doc} doc
+ * @returns {number}
+ */
+function pendingBytesOf(doc) {
+	const ps = doc.store.pendingStructs?.update?.byteLength ?? 0;
+	const pd = doc.store.pendingDs?.byteLength ?? 0;
+	return ps + pd;
+}
+
+/**
+ * Measure a replica's exact canonical encoded snapshot bytes plus any retained
+ * unintegrated pending structures (`pendingStructs` + `pendingDs`).
+ * @param {Y.Doc} doc
+ * @returns {{ encoded: Uint8Array, encodedBytes: number, pendingBytes: number, totalBytes: number }}
+ */
+function measureDocument(doc) {
+	const encoded = Y.encodeStateAsUpdate(doc);
+	const encodedBytes = encoded.byteLength;
+	const pendingBytes = pendingBytesOf(doc);
+	return { encoded, encodedBytes, pendingBytes, totalBytes: encodedBytes + pendingBytes };
 }
 
 /** @param {Uint8Array | null | undefined} left @param {Uint8Array | null | undefined} right */
@@ -231,7 +296,7 @@ function skipAny(u8, state) {
 			case 118: { // object
 				const count = readStrictVarUint(u8, state);
 				const remaining = u8.length - state.pos;
-				if (count < 0 || count > (remaining >> 1) || stack.length + count * 2 > remaining || depth >= MAX_ANY_DEPTH) {
+				if (count < 0 || count > Math.floor(remaining / 2) || stack.length + count * 2 > remaining || depth >= MAX_ANY_DEPTH) {
 					return false;
 				}
 				const nextVal = (depth + 1) << 1;
@@ -267,7 +332,7 @@ function skipAny(u8, state) {
 function scanContentDocOpts(u8, state) {
 	if (state.pos >= u8.length || u8[state.pos++] !== 118) return false;
 	const count = readStrictVarUint(u8, state);
-	if (count < 0 || count > ((u8.length - state.pos) >> 1)) return false;
+	if (count < 0 || count > Math.floor((u8.length - state.pos) / 2)) return false;
 	for (let i = 0; i < count; i++) {
 		const keyLen = readStrictVarUint(u8, state);
 		if (keyLen < 0 || state.pos + keyLen > u8.length) return false;
@@ -409,7 +474,7 @@ function scanUpdateV1(u8) {
 		if (client < 0 || seenDsClients.has(client)) return false;
 		seenDsClients.add(client);
 		const numDels = readStrictVarUint(u8, state);
-		if (numDels < 0 || numDels > ((u8.length - state.pos) >> 1)) return false;
+		if (numDels < 0 || numDels > Math.floor((u8.length - state.pos) / 2)) return false;
 		let prevEnd = 0;
 		for (let i = 0; i < numDels; i++) {
 			const dClock = readStrictVarUint(u8, state);
@@ -417,6 +482,28 @@ function scanUpdateV1(u8) {
 			if (dClock < prevEnd || dLen <= 0 || !Number.isSafeInteger(dClock + dLen)) return false;
 			prevEnd = dClock + dLen;
 		}
+	}
+	return state.pos === u8.length;
+}
+
+/**
+ * Strictly validate a Yjs v1 state vector before handing it to
+ * `Y.encodeStateAsUpdate(doc, sv)`: rejects declared client-count bombs,
+ * overlong varints, duplicate client IDs, and trailing bytes in linear time.
+ * @param {Uint8Array} u8
+ * @returns {boolean}
+ */
+function scanStateVector(u8) {
+	const state = { pos: 0 };
+	const numClients = readStrictVarUint(u8, state);
+	if (numClients < 0 || numClients > Math.floor((u8.length - state.pos) / 2)) return false;
+	/** @type {Set<number>} */
+	const seen = new Set();
+	for (let i = 0; i < numClients; i++) {
+		const client = readStrictVarUint(u8, state);
+		const clock = readStrictVarUint(u8, state);
+		if (client < 0 || clock < 0 || seen.has(client)) return false;
+		seen.add(client);
 	}
 	return state.pos === u8.length;
 }
@@ -624,30 +711,97 @@ function mergeNormalizedClientLists(left, right) {
 	return out;
 }
 
+const INVALID_UPDATE_ANALYSIS = Object.freeze({
+	valid: false,
+	noop: false,
+	createsPending: false,
+	hasComplexDelete: false,
+	numStructs: 0,
+	numDeleteRanges: 0
+});
+
+const EMPTY_UPDATE_ANALYSIS = Object.freeze({
+	valid: true,
+	noop: true,
+	createsPending: false,
+	hasComplexDelete: false,
+	numStructs: 0,
+	numDeleteRanges: 0
+});
+
 /**
- * Fully decode and structurally validate an inbound Yjs v1 update BEFORE
- * applying it to the authoritative `Y.Doc`, including a read-only dry-run of
- * struct integration and any triggered `pendingStructs` retry. Yjs transactions
- * do not roll back already-integrated structs when a trailing parse error or
- * mid-apply integration / GC failure throws, so unvalidated bytes can mutate
- * or brick the live replica while returning null and skipping persistence.
+ * Look up an already-integrated `Y.AbstractType` container on `doc` from a
+ * canonical parent key (`r:<name>` or `i:<client>:<clock>`). Returns `null`
+ * when the container is not yet present on `doc`.
+ * @param {string} parentKey
+ * @param {Y.Doc} doc
+ * @returns {Y.AbstractType | null}
+ */
+function resolveLiveType(parentKey, doc) {
+	if (parentKey.startsWith('r:')) {
+		return doc.share.get(parentKey.slice(2)) ?? null;
+	}
+	if (parentKey.startsWith('i:')) {
+		const sep = parentKey.indexOf(':', 2);
+		if (sep < 0) return null;
+		const client = Number(parentKey.slice(2, sep));
+		const clock = Number(parentKey.slice(sep + 1));
+		const existing = doc.store.clients.get(client);
+		if (!existing || existing.length === 0 || clock < existing[0].id.clock || clock >= Y.getState(doc.store, client)) {
+			return null;
+		}
+		const st = existing[Y.findIndexSS(existing, clock)];
+		if (st instanceof Y.Item && st.content instanceof Y.ContentType) return st.content.type;
+	}
+	return null;
+}
+
+/**
+ * Fully decode, structurally validate, and classify an inbound Yjs v1 update
+ * BEFORE applying it to the authoritative `Y.Doc`, including a read-only
+ * dry-run of struct integration and any triggered `pendingStructs` retry.
+ *
+ * Also reports in O(u8.length) whether the update is a guaranteed no-op
+ * (`noop`), whether it would create unintegrated pending structs/deletes
+ * (`createsPending`), whether it triggers a cascading/complex delete or
+ * `ContentDoc` (`hasComplexDelete`), and its struct/delete counts for the
+ * conservative direct-apply byte bound.
  *
  * @param {Uint8Array} u8
  * @param {Y.Doc} doc
- * @returns {boolean}
+ * @returns {{
+ *   valid: boolean,
+ *   noop: boolean,
+ *   createsPending: boolean,
+ *   hasComplexDelete: boolean,
+ *   numStructs: number,
+ *   numDeleteRanges: number
+ * }}
  */
-function isValidUpdate(u8, doc) {
-	if (!scanUpdateV1(u8)) return false;
+function analyzeUpdate(u8, doc) {
+	// Canonical empty Yjs v1 update (`numClients = 0, numDsClients = 0`).
+	if (u8.length === 2 && u8[0] === 0 && u8[1] === 0) return EMPTY_UPDATE_ANALYSIS;
+	if (!scanUpdateV1(u8)) return INVALID_UPDATE_ANALYSIS;
 	let decoded;
 	try {
 		decoded = Y.decodeUpdate(u8);
 	} catch {
-		return false;
+		return INVALID_UPDATE_ANALYSIS;
+	}
+	if (decoded.structs.length === 0 && decoded.ds.clients.size === 0) return EMPTY_UPDATE_ANALYSIS;
+	let hasContentDoc = false;
+	for (let i = 0; i < decoded.structs.length; i++) {
+		const st = decoded.structs[i];
+		if (st instanceof Y.Item && st.content instanceof Y.ContentDoc) {
+			hasContentDoc = true;
+			break;
+		}
 	}
 	const incomingByClient = normalizeStructsByClient(decoded.structs, false);
-	if (incomingByClient === null) return false;
+	if (incomingByClient === null) return INVALID_UPDATE_ANALYSIS;
+	let numDeleteRanges = 0;
 	for (const [client, items] of decoded.ds.clients) {
-		if (!isNonNegSafeInt(client)) return false;
+		if (!isNonNegSafeInt(client)) return INVALID_UPDATE_ANALYSIS;
 		let prevEnd = 0;
 		for (let i = 0; i < items.length; i++) {
 			const item = items[i];
@@ -660,10 +814,11 @@ function isValidUpdate(u8, doc) {
 				item.len <= 0 ||
 				!Number.isSafeInteger(item.clock + item.len)
 			) {
-				return false;
+				return INVALID_UPDATE_ANALYSIS;
 			}
 			prevEnd = item.clock + item.len;
 		}
+		numDeleteRanges += items.length;
 	}
 
 	/** @type {Map<number, number>} */
@@ -678,6 +833,8 @@ function isValidUpdate(u8, doc) {
 	 * }>>}
 	 */
 	const virtualAdded = new Map();
+	let hasComplexDelete = hasContentDoc;
+	let implicitOverwriteCount = 0;
 
 	/** @param {number} client */
 	function vGetState(client) {
@@ -902,6 +1059,26 @@ function isValidUpdate(u8, doc) {
 							) {
 								return { ok: false, restByClient };
 							}
+							if (res.resolvedParent !== null && res.resolvedParent.parentSub !== null && !hasComplexDelete) {
+								const liveType = resolveLiveType(res.resolvedParent.parentKey, doc);
+								if (liveType !== null) {
+									let cur = liveType._map.get(res.resolvedParent.parentSub);
+									if (cur !== undefined) {
+										implicitOverwriteCount++;
+										let hops = 0;
+										while (cur !== null) {
+											if (
+												++hops > 8 ||
+												(!cur.deleted && (cur.content instanceof Y.ContentType || cur.content instanceof Y.ContentDoc))
+											) {
+												hasComplexDelete = true;
+												break;
+											}
+											cur = cur.left;
+										}
+									}
+								}
+							}
 							list.push({
 								clock: localClock,
 								end,
@@ -928,7 +1105,7 @@ function isValidUpdate(u8, doc) {
 	}
 
 	const pass1 = simulateIntegrate(incomingByClient);
-	if (!pass1.ok) return false;
+	if (!pass1.ok) return INVALID_UPDATE_ANALYSIS;
 
 	const pending = doc.store.pendingStructs;
 	if (pending) {
@@ -944,10 +1121,10 @@ function isValidUpdate(u8, doc) {
 			try {
 				pendingDecoded = Y.decodeUpdateV2(pending.update);
 			} catch {
-				return false;
+				return INVALID_UPDATE_ANALYSIS;
 			}
 			const retryByClient = normalizeStructsByClient(pendingDecoded.structs, true);
-			if (retryByClient === null) return false;
+			if (retryByClient === null) return INVALID_UPDATE_ANALYSIS;
 			for (const [client, restList] of pass1.restByClient) {
 				const existing = retryByClient.get(client);
 				if (existing) {
@@ -957,11 +1134,73 @@ function isValidUpdate(u8, doc) {
 					if (filtered.length > 0) retryByClient.set(client, filtered);
 				}
 			}
-			if (!simulateIntegrate(retryByClient).ok) return false;
+			if (!simulateIntegrate(retryByClient).ok) return INVALID_UPDATE_ANALYSIS;
 		}
 	}
 
-	return true;
+	let createsPending = pass1.restByClient.size > 0;
+	let allDeletesAlreadyApplied = true;
+	let deleteScanSteps = 0;
+	for (const [client, items] of decoded.ds.clients) {
+		const baseClock = Y.getState(doc.store, client);
+		const afterClock = vGetState(client);
+		const existing = doc.store.clients.get(client);
+		for (let i = 0; i < items.length; i++) {
+			const item = items[i];
+			const end = item.clock + item.len;
+			if (end > afterClock) {
+				createsPending = true;
+				allDeletesAlreadyApplied = false;
+				continue;
+			}
+			if (end > baseClock) {
+				allDeletesAlreadyApplied = false;
+				hasComplexDelete = true;
+				continue;
+			}
+			if (!existing || existing.length === 0 || item.clock < existing[0].id.clock) {
+				allDeletesAlreadyApplied = false;
+				hasComplexDelete = true;
+				continue;
+			}
+			let idx = Y.findIndexSS(existing, item.clock);
+			while (idx < existing.length) {
+				const st = existing[idx];
+				if (st.id.clock >= end) break;
+				if (++deleteScanSteps > 64) {
+					allDeletesAlreadyApplied = false;
+					hasComplexDelete = true;
+					break;
+				}
+				if (!(st instanceof Y.GC) && !(st instanceof Y.Item && st.deleted)) {
+					allDeletesAlreadyApplied = false;
+					if (
+						!(st instanceof Y.Item) ||
+						st.content instanceof Y.ContentType ||
+						st.content instanceof Y.ContentDoc
+					) {
+						hasComplexDelete = true;
+					}
+				}
+				idx++;
+			}
+		}
+	}
+
+	const noop = virtualAdded.size === 0 && pass1.restByClient.size === 0 && allDeletesAlreadyApplied;
+	return {
+		valid: true,
+		noop,
+		createsPending,
+		hasComplexDelete,
+		numStructs: decoded.structs.length,
+		numDeleteRanges: numDeleteRanges + implicitOverwriteCount
+	};
+}
+
+/** @param {Uint8Array} u8 @param {Y.Doc} doc */
+function isValidUpdate(u8, doc) {
+	return analyzeUpdate(u8, doc).valid;
 }
 
 /**
@@ -1049,6 +1288,44 @@ function isOptionsBag(v) {
 }
 
 /**
+ * Validate a positive-integer byte ceiling option.
+ * @param {any} v @param {string} label @param {number} [min]
+ * @returns {number | undefined}
+ */
+function checkByteCeiling(v, label, min = 1) {
+	if (v === undefined) return undefined;
+	if (typeof v !== 'number' || !Number.isSafeInteger(v) || v < min) {
+		throw new Error(min > 1
+			? 'crdt: ' + label + ' must be a safe integer >= ' + min
+			: 'crdt: ' + label + ' must be a positive safe integer');
+	}
+	return v;
+}
+
+/**
+ * Validate per-call update options and return the normalized origin class.
+ * @param {any} options
+ * @returns {'client' | 'cluster'}
+ */
+function readApplySource(options) {
+	if (options === undefined || options === null) return 'client';
+	if (!isOptionsBag(options)) {
+		throw new TypeError('crdt: apply options must be a plain object');
+	}
+	for (const key of Object.keys(options)) {
+		if (!APPLY_OPTION_KEYS.has(key)) {
+			throw new TypeError('crdt: unknown apply option');
+		}
+	}
+	const source = options.source;
+	if (source === undefined || source === null) return 'client';
+	if (source !== 'client' && source !== 'cluster') {
+		throw new TypeError('crdt: apply source must be "client" or "cluster"');
+	}
+	return source;
+}
+
+/**
  * Create the document authority for one CRDT declaration.
  *
  * @param {{
@@ -1062,6 +1339,9 @@ function isOptionsBag(v) {
  *   flushTimeout?: number,
  *   persistOnEmpty?: boolean,
  *   gc?: boolean,
+ *   maxUpdateBytes?: number,
+ *   maxDocumentBytes?: number,
+ *   maxClusterUpdateBytes?: number,
  *   onError?: (err: unknown, info: { topic: string, op: 'load' | 'store' }) => void
  * }} [options]
  */
@@ -1097,6 +1377,9 @@ export function createCrdtAuthority(options = {}) {
 	// shutdown grace period, so a wedged store surfaces as a reported timeout
 	// instead of an orchestrator kill with no diagnosis.
 	const flushTimeout = checkTimeout(options.flushTimeout, 'flushTimeout') ?? 10000;
+	const maxDocumentBytes = checkByteCeiling(options.maxDocumentBytes, 'maxDocumentBytes', EMPTY_DOC_ENCODED_BYTES) ?? DEFAULT_MAX_DOCUMENT_BYTES;
+	const maxUpdateBytes = checkByteCeiling(options.maxUpdateBytes, 'maxUpdateBytes', 1) ?? Math.min(DEFAULT_MAX_UPDATE_BYTES, maxDocumentBytes);
+	const maxClusterUpdateBytes = checkByteCeiling(options.maxClusterUpdateBytes, 'maxClusterUpdateBytes', 1) ?? maxDocumentBytes;
 	const persistOnEmpty = options.persistOnEmpty !== false;
 	const gc = options.gc !== false;
 	const onError = options.onError;
@@ -1125,6 +1408,11 @@ export function createCrdtAuthority(options = {}) {
 	/**
 	 * @typedef {{
 	 *   doc: import('yjs').Doc,
+	 *   encodedBytes: number,
+	 *   docBytes: number,
+	 *   docBytesBound: number,
+	 *   docBytesExact: boolean,
+	 *   cachedEncoded: Uint8Array | null,
 	 *   refs: number,
 	 *   loading: Promise<void> | null,
 	 *   loaded: boolean,
@@ -1143,6 +1431,23 @@ export function createCrdtAuthority(options = {}) {
 	/** @type {Map<string, TopicRecord>} */
 	const topics = new Map();
 	let destroyed = false;
+
+	/**
+	 * Compute and record exact encoded + pending bytes for `rec.doc`, tightening
+	 * `docBytesBound` back to truth and optionally caching the encoded snapshot
+	 * for consecutive staging refusals.
+	 * @param {TopicRecord} rec
+	 * @param {boolean} [cacheEncoded]
+	 */
+	function refreshExactBytes(rec, cacheEncoded = false) {
+		const measured = measureDocument(rec.doc);
+		rec.encodedBytes = measured.encodedBytes;
+		rec.docBytes = measured.totalBytes;
+		rec.docBytesBound = measured.totalBytes;
+		rec.docBytesExact = true;
+		if (cacheEncoded) rec.cachedEncoded = measured.encoded;
+		return measured;
+	}
 
 	/** Report a persist I/O failure to the host without throwing into the schedule. */
 	function reportError(err, topic, op) {
@@ -1262,21 +1567,32 @@ export function createCrdtAuthority(options = {}) {
 	 *   store, registered as a waiter so its deadline only cancels writes no
 	 *   other flush still needs and so its budget joins the deadline the host
 	 *   is handed; null for a store the background schedule owns.
+	 * @param {Uint8Array | null} [preencoded] - optional already-encoded full
+	 *   snapshot captured during atomic update admission.
 	 * @returns {Promise<'durable' | 'declined' | 'failed'>}
 	 */
-	function storeNow(topic, rec, flush = null) {
+	function storeNow(topic, rec, flush = null, preencoded = null) {
 		clearSchedule(rec);
 		rec.dirty = false;
 		rec.updatesSinceStore = 0;
 		if (!persist || typeof persist.store !== 'function') return rec.storing.then(asOutcome, () => 'failed');
 		let blob;
-		try {
-			blob = Y.encodeStateAsUpdate(rec.doc);
-		} catch (err) {
-			rec.dirty = true;
-			if (!destroyed) reportError(err, topic, 'store');
-			if (!destroyed && topics.get(topic) === rec) armRetry(topic, rec);
-			return Promise.resolve('failed');
+		if (preencoded !== null) {
+			blob = preencoded;
+		} else {
+			try {
+				blob = Y.encodeStateAsUpdate(rec.doc);
+			} catch (err) {
+				rec.dirty = true;
+				if (!destroyed) reportError(err, topic, 'store');
+				if (!destroyed && topics.get(topic) === rec) armRetry(topic, rec);
+				return Promise.resolve('failed');
+			}
+			const pendingBytes = pendingBytesOf(rec.doc);
+			rec.encodedBytes = blob.byteLength;
+			rec.docBytes = blob.byteLength + pendingBytes;
+			rec.docBytesBound = rec.docBytes;
+			rec.docBytesExact = true;
 		}
 		// 1 for the first write of the current unstored state. The count only
 		// grows where the documented meaning says it does - a write of that
@@ -1411,6 +1727,7 @@ export function createCrdtAuthority(options = {}) {
 	/** Destroy a record's doc and forget the topic. */
 	function unload(topic, rec) {
 		clearSchedule(rec);
+		rec.cachedEncoded = null;
 		// Nothing is normally in flight here (a clean unload follows a settled
 		// store), but an erasure can land on top of live I/O: whatever it was
 		// reading or writing is about to be irrelevant, so cancel it.
@@ -1444,6 +1761,11 @@ export function createCrdtAuthority(options = {}) {
 		doc.clientID = randomU32();
 		rec = {
 			doc,
+			encodedBytes: EMPTY_DOC_ENCODED_BYTES,
+			docBytes: EMPTY_DOC_ENCODED_BYTES,
+			docBytesBound: EMPTY_DOC_ENCODED_BYTES,
+			docBytesExact: true,
+			cachedEncoded: null,
 			refs: 0,
 			loading: null,
 			loaded: false,
@@ -1482,9 +1804,47 @@ export function createCrdtAuthority(options = {}) {
 					throw new Error('crdt: authority destroyed');
 				}
 				if (stored !== null && stored !== undefined) {
-					const bytes = toBytes(stored);
-					if (bytes === null) throw new Error('crdt: persist.load must return bytes (Uint8Array or number[]) or null');
-					Y.applyUpdate(rec.doc, bytes, REMOTE_ORIGIN);
+					const norm = normalizeBoundedBytes(stored, maxDocumentBytes);
+					if (!norm.ok) {
+						if (norm.reason === 'too_large') {
+							throw new CrdtAuthorityError(
+								'DOCUMENT_TOO_LARGE',
+								'crdt: persist.load document exceeds maxDocumentBytes',
+								{ limit: maxDocumentBytes, actual: norm.length }
+							);
+						}
+						throw new CrdtAuthorityError(
+							'MALFORMED_UPDATE',
+							'crdt: persist.load must return bytes (Uint8Array or number[]) or null'
+						);
+					}
+					const bytes = norm.bytes;
+					if (bytes.length === 0 || !isValidUpdate(bytes, rec.doc)) {
+						throw new CrdtAuthorityError(
+							'MALFORMED_UPDATE',
+							'crdt: persist.load returned malformed CRDT bytes'
+						);
+					}
+					try {
+						Y.applyUpdate(rec.doc, bytes, REMOTE_ORIGIN);
+					} catch {
+						throw new CrdtAuthorityError(
+							'MALFORMED_UPDATE',
+							'crdt: persist.load returned malformed CRDT bytes'
+						);
+					}
+					const loaded = measureDocument(rec.doc);
+					if (loaded.totalBytes > maxDocumentBytes) {
+						throw new CrdtAuthorityError(
+							'DOCUMENT_TOO_LARGE',
+							'crdt: persist.load document exceeds maxDocumentBytes',
+							{ limit: maxDocumentBytes, actual: loaded.totalBytes }
+						);
+					}
+					rec.encodedBytes = loaded.encodedBytes;
+					rec.docBytes = loaded.totalBytes;
+					rec.docBytesBound = loaded.totalBytes;
+					rec.docBytesExact = true;
 				}
 				rec.loaded = true;
 				rec.loading = null;
@@ -1641,6 +2001,175 @@ export function createCrdtAuthority(options = {}) {
 		});
 	}
 
+	/**
+	 * Admit and merge one inbound update into a topic's replica with exact
+	 * pre-commit byte budgeting (retained canonical state plus any unintegrated
+	 * pendingStructs/pendingDs) and zero partial mutation on refusal.
+	 * @param {string} topic
+	 * @param {Uint8Array | number[]} bytes
+	 * @param {{ source?: 'client' | 'cluster' }} [options]
+	 * @returns {
+	 *   { ok: true, applied: true, bytes: Uint8Array, code: null, documentBytes: number } |
+	 *   { ok: true, applied: false, bytes: null, code: 'DUPLICATE', documentBytes: number } |
+	 *   { ok: false, applied: false, bytes: null, code: 'UPDATE_TOO_LARGE' | 'DOCUMENT_TOO_LARGE' | 'MALFORMED_UPDATE' | 'UNLOADED' | 'DESTROYED', limit?: number, actual?: number, documentBytes?: number }
+	 * }
+	 */
+	function admitUpdate(topic, bytes, options) {
+		const source = readApplySource(options);
+		if (destroyed) return { ok: false, applied: false, bytes: null, code: 'DESTROYED' };
+		const rec = topics.get(topic);
+		if (!rec || !rec.loaded) return { ok: false, applied: false, bytes: null, code: 'UNLOADED' };
+		const reportedBytes = rec.docBytesExact ? rec.docBytes : rec.docBytesBound;
+		const updateLimit = source === 'cluster' ? maxClusterUpdateBytes : maxUpdateBytes;
+		const norm = normalizeBoundedBytes(bytes, updateLimit);
+		if (!norm.ok) {
+			if (norm.reason === 'too_large') {
+				return {
+					ok: false, applied: false, bytes: null, code: 'UPDATE_TOO_LARGE',
+					limit: updateLimit, actual: norm.length, documentBytes: reportedBytes
+				};
+			}
+			return { ok: false, applied: false, bytes: null, code: 'MALFORMED_UPDATE', documentBytes: reportedBytes };
+		}
+		const u8 = norm.bytes;
+		if (u8.length === 0) {
+			return { ok: false, applied: false, bytes: null, code: 'MALFORMED_UPDATE', documentBytes: reportedBytes };
+		}
+		// Once a merge proves an update redundant it stays redundant: CRDT
+		// state only advances. Keep one small copy for repeated relay frames;
+		// callers can mutate their input without changing the cached bytes.
+		if (rec.lastNoop && sameBytes(rec.lastNoop, u8)) {
+			return { ok: true, applied: false, bytes: null, code: 'DUPLICATE', documentBytes: reportedBytes };
+		}
+		// Validate, decode, and classify the full update before touching any doc:
+		// rejects count bombs, malformed framing, hostile ContentDoc opts, and
+		// mid-apply integration traps, and detects guaranteed no-ops in
+		// O(u8.length) without cloning or encoding rec.doc.
+		const analysis = analyzeUpdate(u8, rec.doc);
+		if (!analysis.valid) {
+			return { ok: false, applied: false, bytes: null, code: 'MALFORMED_UPDATE', documentBytes: reportedBytes };
+		}
+		if (analysis.noop) {
+			if (u8.length <= MAX_CACHED_NOOP_BYTES) rec.lastNoop = new Uint8Array(u8);
+			return { ok: true, applied: false, bytes: null, code: 'DUPLICATE', documentBytes: reportedBytes };
+		}
+		// Fast path: when no pending structs/deletes exist or would be created,
+		// no cascading container delete can run, and the conservative post-merge
+		// upper bound stays within maxDocumentBytes, apply directly to rec.doc
+		// in O(u8.length) with zero full-doc clone or encode.
+		const directEligible =
+			!rec.doc.store.pendingStructs &&
+			!rec.doc.store.pendingDs &&
+			!analysis.createsPending &&
+			!analysis.hasComplexDelete;
+		if (directEligible) {
+			const expansion = u8.byteLength * 8 + analysis.numStructs * 128 + analysis.numDeleteRanges * 160 + 256;
+			if (rec.docBytesBound + expansion > maxDocumentBytes && !rec.docBytesExact) {
+				// Re-tighten to exact bytes once (caching the encoded snapshot so
+				// if staging is still required below, rec.doc is not re-encoded).
+				refreshExactBytes(rec, true);
+			}
+			if (rec.docBytesBound + expansion <= maxDocumentBytes) {
+				let transaction;
+				try {
+					transaction = Y.transact(rec.doc, tx => {
+						Y.applyUpdate(rec.doc, u8, REMOTE_ORIGIN);
+						return tx;
+					}, REMOTE_ORIGIN);
+				} catch {
+					return { ok: false, applied: false, bytes: null, code: 'MALFORMED_UPDATE', documentBytes: rec.docBytesExact ? rec.docBytes : rec.docBytesBound };
+				}
+				let changed = transaction.changed.size > 0 || transaction.deleteSet.clients.size > 0;
+				if (!changed) for (const [client, clock] of transaction.afterState) {
+					if (transaction.beforeState.get(client) !== clock) { changed = true; break; }
+				}
+				if (!changed) {
+					if (u8.length <= MAX_CACHED_NOOP_BYTES) rec.lastNoop = new Uint8Array(u8);
+					return { ok: true, applied: false, bytes: null, code: 'DUPLICATE', documentBytes: rec.docBytesExact ? rec.docBytes : rec.docBytesBound };
+				}
+				rec.cachedEncoded = null;
+				rec.docBytesBound += expansion;
+				rec.docBytesExact = false;
+				rec.dirty = true;
+				rec.updatesSinceStore++;
+				if (rec.updatesSinceStore >= snapshotEvery) {
+					storeNow(topic, rec);
+				} else {
+					scheduleStore(topic, rec);
+				}
+				return { ok: true, applied: true, bytes: u8, code: null, documentBytes: rec.docBytesExact ? rec.docBytes : rec.docBytesBound };
+			}
+		}
+		// Exact staging path: near the ceiling, with pending structs/deletes, or
+		// on cascading/complex deletes. Verify exact post-merge encoded + pending
+		// bytes on an isolated replica BEFORE committing, reusing any cached
+		// canonical snapshot across consecutive refusals until rec.doc mutates.
+		const staged = new Y.Doc({ gc });
+		staged.clientID = rec.doc.clientID;
+		let committed = false;
+		try {
+			if (rec.doc.store.clients.size > 0 || rec.doc.store.pendingStructs || rec.doc.store.pendingDs) {
+				let snap = rec.cachedEncoded;
+				if (snap === null) {
+					snap = refreshExactBytes(rec, true).encoded;
+				}
+				Y.applyUpdate(staged, snap, REMOTE_ORIGIN);
+			}
+			// Out-of-order structs and deletes are durable state too, even
+			// before their missing predecessors let a transaction integrate them.
+			const pendingStructs = staged.store.pendingStructs?.update;
+			const pendingDeletes = staged.store.pendingDs;
+			let transaction;
+			try {
+				transaction = Y.transact(staged, tx => {
+					Y.applyUpdate(staged, u8, REMOTE_ORIGIN);
+					return tx;
+				}, REMOTE_ORIGIN);
+			} catch {
+				return { ok: false, applied: false, bytes: null, code: 'MALFORMED_UPDATE', documentBytes: rec.docBytes };
+			}
+			let changed = transaction.changed.size > 0 || transaction.deleteSet.clients.size > 0;
+			// Integrating an already-deleted struct may advance a clock without
+			// changing a visible type. The transaction owns the captured vectors.
+			if (!changed) for (const [client, clock] of transaction.afterState) {
+				if (transaction.beforeState.get(client) !== clock) { changed = true; break; }
+			}
+			if (!changed && sameBytes(pendingStructs, staged.store.pendingStructs?.update)
+				&& sameBytes(pendingDeletes, staged.store.pendingDs)) {
+				if (u8.length <= MAX_CACHED_NOOP_BYTES) rec.lastNoop = new Uint8Array(u8);
+				return { ok: true, applied: false, bytes: null, code: 'DUPLICATE', documentBytes: rec.docBytes };
+			}
+			const next = measureDocument(staged);
+			if (next.totalBytes > maxDocumentBytes) {
+				return {
+					ok: false, applied: false, bytes: null, code: 'DOCUMENT_TOO_LARGE',
+					limit: maxDocumentBytes, actual: next.totalBytes, documentBytes: rec.docBytes
+				};
+			}
+			const previousDoc = rec.doc;
+			rec.doc = staged;
+			committed = true;
+			try { previousDoc.destroy(); } catch { /* ignore */ }
+			rec.encodedBytes = next.encodedBytes;
+			rec.docBytes = next.totalBytes;
+			rec.docBytesBound = next.totalBytes;
+			rec.docBytesExact = true;
+			rec.cachedEncoded = null;
+			rec.dirty = true;
+			rec.updatesSinceStore++;
+			if (rec.updatesSinceStore >= snapshotEvery) {
+				storeNow(topic, rec, null, next.encoded);
+			} else {
+				scheduleStore(topic, rec);
+			}
+			return { ok: true, applied: true, bytes: u8, code: null, documentBytes: next.totalBytes };
+		} finally {
+			if (!committed) {
+				try { staged.destroy(); } catch { /* ignore */ }
+			}
+		}
+	}
+
 	return {
 		/**
 		 * Load (once) and reference the topic's replica. Every successful
@@ -1685,72 +2214,43 @@ export function createCrdtAuthority(options = {}) {
 		},
 
 		/**
+		 * Admit one inbound update with a typed result distinguishing applied
+		 * updates, idempotent duplicates, oversized updates (`UPDATE_TOO_LARGE`),
+		 * document budget refusals (`DOCUMENT_TOO_LARGE`), malformed payloads
+		 * (`MALFORMED_UPDATE`), and unloaded/destroyed topics.
+		 */
+		admitUpdate,
+
+		/**
 		 * Merge one inbound update into the authoritative replica and return
 		 * the normalized bytes for the caller to fan out verbatim (the same
 		 * bytes every capable subscriber decodes; design rule: never re-encode
 		 * from the replica's own update event, so an applied-remote update is
 		 * never re-broadcast to its sender by accident). Returns `null` when
-		 * the topic is not loaded, the bytes are malformed, or the replica
-		 * already holds the update. An unchanged merge schedules no store.
+		 * the topic is not loaded, the bytes are malformed or exceed the
+		 * configured update/document byte ceiling, or the replica already holds
+		 * the update. An unchanged or refused merge schedules no store and
+		 * never mutates the live replica.
 		 *
 		 * Apply + persist-schedule is one synchronous unit: a second update
 		 * arriving in the next task sees this one's applied state.
 		 * @param {string} topic
 		 * @param {Uint8Array | number[]} bytes
+		 * @param {{ source?: 'client' | 'cluster' }} [options]
 		 * @returns {Uint8Array | null}
 		 */
-		applyUpdate(topic, bytes) {
-			const rec = topics.get(topic);
-			if (!rec || !rec.loaded || destroyed) return null;
-			const u8 = toBytes(bytes);
-			if (u8 === null || u8.length === 0) return null;
-			// Once a merge proves an update redundant it stays redundant: CRDT
-			// state only advances. Keep one small copy for repeated relay frames;
-			// callers can mutate their input without changing the cached bytes.
-			if (rec.lastNoop && sameBytes(rec.lastNoop, u8)) return null;
-			// Validate and decode the full update before touching the live Y.Doc:
-			// Yjs transactions do not roll back already-integrated structs when a
-			// trailing delete-set byte is missing or an integration error throws.
-			if (!isValidUpdate(u8, rec.doc)) return null;
-			// Out-of-order structs and deletes are durable state too, even
-			// before their missing predecessors let a transaction integrate them.
-			const pendingStructs = rec.doc.store.pendingStructs?.update;
-			const pendingDeletes = rec.doc.store.pendingDs;
-			let transaction;
-			try {
-				transaction = Y.transact(rec.doc, tx => {
-					Y.applyUpdate(rec.doc, u8, REMOTE_ORIGIN);
-					return tx;
-				}, REMOTE_ORIGIN);
-			} catch {
-				return null; // malformed update: drop, never corrupt the replica
-			}
-			let changed = transaction.changed.size > 0 || transaction.deleteSet.clients.size > 0;
-			// Integrating an already-deleted struct may advance a clock without
-			// changing a visible type. The transaction owns the captured vectors.
-			if (!changed) for (const [client, clock] of transaction.afterState) {
-				if (transaction.beforeState.get(client) !== clock) { changed = true; break; }
-			}
-			if (!changed && sameBytes(pendingStructs, rec.doc.store.pendingStructs?.update)
-				&& sameBytes(pendingDeletes, rec.doc.store.pendingDs)) {
-				if (u8.length <= MAX_CACHED_NOOP_BYTES) rec.lastNoop = new Uint8Array(u8);
-				return null;
-			}
-			rec.dirty = true;
-			rec.updatesSinceStore++;
-			if (rec.updatesSinceStore >= snapshotEvery) {
-				storeNow(topic, rec);
-			} else {
-				scheduleStore(topic, rec);
-			}
-			return u8;
+		applyUpdate(topic, bytes, options) {
+			const res = admitUpdate(topic, bytes, options);
+			return res.applied ? res.bytes : null;
 		},
 
 		/**
 		 * The missing-structs diff for a joiner: exactly what a client holding
 		 * `stateVector` lacks, independent of how long it was away. A missing,
-		 * empty, or malformed state vector yields the full document state -
-		 * always correct, because re-applying known structs is a no-op.
+		 * empty, oversized, or malformed state vector yields the full document
+		 * state - always correct, because re-applying known structs is a no-op.
+		 * When a differential sync expands past the canonical full state or
+		 * `maxDocumentBytes`, the smaller bounded full state is returned instead.
 		 * @param {string} topic
 		 * @param {Uint8Array | number[] | null} [stateVector]
 		 * @returns {Uint8Array | null} diff bytes, or null when the topic is not loaded
@@ -1758,15 +2258,47 @@ export function createCrdtAuthority(options = {}) {
 		diff(topic, stateVector) {
 			const rec = topics.get(topic);
 			if (!rec || !rec.loaded) return null;
-			const sv = stateVector === null || stateVector === undefined ? null : toBytes(stateVector);
-			if (sv !== null && sv.length > 0) {
-				try {
-					return Y.encodeStateAsUpdate(rec.doc, sv);
-				} catch {
-					// fall through: a malformed vector gets the full state
+			if (stateVector !== null && stateVector !== undefined) {
+				const svLimit = Math.max(maxUpdateBytes, maxDocumentBytes);
+				const norm = normalizeBoundedBytes(stateVector, svLimit);
+				if (norm.ok && norm.bytes.length > 0 && scanStateVector(norm.bytes)) {
+					try {
+						const delta = Y.encodeStateAsUpdate(rec.doc, norm.bytes);
+						if (delta.byteLength <= EMPTY_DOC_ENCODED_BYTES) return delta;
+						if (rec.docBytesExact) {
+							if (delta.byteLength <= rec.encodedBytes && delta.byteLength <= maxDocumentBytes) {
+								return delta;
+							}
+						} else {
+							const full = refreshExactBytes(rec).encoded;
+							if (delta.byteLength <= full.byteLength && delta.byteLength <= maxDocumentBytes) {
+								return delta;
+							}
+							if (full.byteLength > maxDocumentBytes) return null;
+							return full;
+						}
+					} catch {
+						// fall through: a malformed vector gets the full state
+					}
 				}
 			}
-			return Y.encodeStateAsUpdate(rec.doc);
+			const full = refreshExactBytes(rec).encoded;
+			if (full.byteLength > maxDocumentBytes) return null;
+			return full;
+		},
+
+		/**
+		 * Current retained + pending byte size of a loaded topic's replica
+		 * (`encodeStateAsUpdate` length plus any retained `pendingStructs` and
+		 * `pendingDs` bytes), or `null` when unloaded.
+		 * @param {string} topic
+		 * @returns {number | null}
+		 */
+		documentBytes(topic) {
+			const rec = topics.get(topic);
+			if (!rec || !rec.loaded) return null;
+			if (!rec.docBytesExact) refreshExactBytes(rec);
+			return rec.docBytes;
 		},
 
 		/**
@@ -1892,6 +2424,7 @@ export function createCrdtAuthority(options = {}) {
 			const reason = new Error('crdt: authority destroyed');
 			for (const [topic, rec] of topics) {
 				clearSchedule(rec);
+				rec.cachedEncoded = null;
 				abortInFlight(topic, rec, reason);
 				try { rec.doc.destroy(); } catch { /* ignore */ }
 			}

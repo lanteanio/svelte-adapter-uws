@@ -253,7 +253,8 @@ function readmeRegistryContract() {
 const FILES = [
 	'src/runtime/handler.js',
 	'src/testing.js',
-	'src/runtime/utils/assertions.js'
+	'src/runtime/utils/assertions.js',
+	'src/plugins/smooth/server.js'
 ];
 
 const FACTORY_METHODS = new Set(['counter', 'gauge', 'histogram']);

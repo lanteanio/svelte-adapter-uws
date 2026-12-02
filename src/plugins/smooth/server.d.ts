@@ -1,4 +1,30 @@
 import type { SharedRandom } from './random.js';
+import type { MetricsRegistry } from '../../index.js';
+
+/** Queue class reported by smooth command evictions. */
+export type SmoothEvictReason = 'client' | 'server';
+
+/** Per-entity evicted-command counters split by queue. */
+export interface SmoothEntityEvictionStats {
+	/** Client-queued commands evicted at `queueCap` for this entity. */
+	client: number;
+	/** Server-injected commands evicted at `queueCap` for this entity. */
+	server: number;
+	/** Total commands evicted for this entity (`client + server`). */
+	total: number;
+}
+
+/** Snapshot of smooth authority eviction accounting. */
+export interface SmoothAuthorityStats {
+	/** Current number of live entities. */
+	entities: number;
+	/** Cumulative commands evicted across the authority's lifetime (survives entity removal). */
+	evicted: SmoothEntityEvictionStats;
+	/** Number of `onEvict` invocations that threw (contained without breaking enqueue/inject/drain). */
+	onEvictErrorsTotal: number;
+	/** Per-entity eviction counts for currently live entities, keyed by entity key. */
+	byEntity: Record<string, SmoothEntityEvictionStats>;
+}
 
 /** The apply context: stable across calls, fields swapped per application. */
 export interface SmoothApplyContext {
@@ -86,6 +112,22 @@ export interface SmoothAuthorityOptions<State = any, Command = any> {
 	 * trusted server injections remain unpaced. queueCap still drops oldest.
 	 */
 	maxCommandsPerTick?: number;
+	/**
+	 * Optional Prometheus-style metrics registry (`platform.metrics` or any
+	 * registry exposing `counter(name, help, labelNames)`). When set, evictions
+	 * increment `smooth_commands_evicted_total{queue="client"|"server"}` in
+	 * aggregate (never per-entity labels). When `platform.metrics` is passed,
+	 * counts also mirror into `platform.metricsSnapshot()`.
+	 */
+	metrics?: Pick<MetricsRegistry, 'counter'>;
+	/**
+	 * Optional callback invoked whenever queued commands are evicted at `queueCap`.
+	 * `reason` is `'client'` for client-queue evictions (oversized `enqueue` batch,
+	 * `enqueue` overflow, or bounded `drain` failure rollback) and `'server'` for
+	 * server-injected `inject` queue evictions. Exceptions thrown by `onEvict` are
+	 * contained and counted in `stats().onEvictErrorsTotal`.
+	 */
+	onEvict?: (key: string, count: number, reason: SmoothEvictReason) => void;
 }
 
 /** Committed output from one authoritative tick, including entities after a failed callback. */
@@ -178,7 +220,13 @@ export interface SmoothAuthority<State = any, Command = any> {
 	/** Every entity's authoritative state, for a sync reply. */
 	catalog(): Array<{ key: string; state: State }>;
 	/** One entity's record, or undefined. */
-	get(key: string): { state: State; ws: any; lastAckedId: number } | undefined;
+	get(key: string): { state: State; ws: any; lastAckedId: number; clientEvicted: number; serverEvicted: number } | undefined;
+	/**
+	 * Snapshot of queue-eviction accounting across the authority (no argument)
+	 * or for a single live entity (`key`, returning `undefined` when absent).
+	 */
+	stats(): SmoothAuthorityStats;
+	stats(key: string): SmoothEntityEvictionStats | undefined;
 	/** Number of live entities. */
 	readonly size: number;
 }
@@ -240,8 +288,8 @@ export function decodeSmoothCommandBatch(
 	schemaVersion?: number
 ): Array<{ id: number; cmd: unknown }> | null;
 
-/** Detect bind-time ingress policies through a namespace import. */
-export const features: Readonly<{ ingressBind: true }>;
+/** Detect bind-time ingress policy and eviction-stats support through a namespace import. */
+export const features: Readonly<{ ingressBind: true; evictionStats: true }>;
 
 /**
  * Register the server-side handler for a binary ingress `kind` (the core

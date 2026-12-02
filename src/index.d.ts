@@ -1282,6 +1282,10 @@ export interface WebSocketOptions {
 	 * - `framework_resource_growth_suspected_total{resource}` - sustained-growth
 	 *   suspicions from the optional resource-growth auditor (counter).
 	 *   Registered only when `resourceGrowthAuditIntervalMs` is set.
+	 * - `smooth_commands_evicted_total{queue}` - queued commands evicted at
+	 *   `queueCap` by the optional smooth authority (counter). `queue` is
+	 *   `client` or `server`. Registered only when a smooth authority receives a
+	 *   `metrics` registry.
 	 *
 	 * Every metric declares how it combines across worker threads. That law is
 	 * executed, not merely documented: `platform.metricsSnapshot()` merges the

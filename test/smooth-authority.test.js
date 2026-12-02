@@ -1,6 +1,8 @@
-import { describe, it, expect } from 'vitest';
-import { createSmoothAuthority, SmoothDrainError } from '../src/plugins/smooth/server.js';
+import { describe, it, expect, vi } from 'vitest';
+import { createSmoothAuthority, SmoothDrainError, features } from '../src/plugins/smooth/server.js';
 import { createSharedRandom } from '../src/plugins/smooth/random.js';
+import { mirrorRegistry, readMetricMirror, resetMetricMirror } from '../src/runtime/utils/metrics.js';
+import { mergeSamples } from '../src/runtime/utils/metrics-merge.js';
 import { mockWs } from './_helpers.js';
 
 // The authority is pure with respect to time and transport: the caller owns
@@ -576,5 +578,426 @@ describe('Smooth drain failure policy', () => {
 		expect(a.drain().acks[0]).toMatchObject({ id: 5, state: 8 });
 		expect(seen).toEqual([1, null, 'bad', 5]);
 		expect(() => createSmoothAuthority({ apply: s => s, validateCommand: 1 })).toThrow(/validateCommand/);
+	});
+});
+
+/** Minimal Prometheus-compatible registry double for verifying smooth metrics. */
+function makeMetricsSpy() {
+	const registered = [];
+	const increments = [];
+	const totals = new Map();
+	const registry = {
+		counter(name, help, labels) {
+			registered.push({ name, help, labels });
+			return {
+				inc(lbls = {}, value = 1) {
+					increments.push({ name, labels: { ...lbls }, value });
+					const key = `${name}:${JSON.stringify(lbls)}`;
+					totals.set(key, (totals.get(key) ?? 0) + value);
+				}
+			};
+		}
+	};
+	return {
+		registry,
+		registered,
+		increments,
+		total(queue) {
+			return totals.get(`smooth_commands_evicted_total:${JSON.stringify({ queue })}`) ?? 0;
+		}
+	};
+}
+
+describe('queue eviction accounting and observability', () => {
+	it('exposes features.evictionStats and validates metrics / onEvict options', () => {
+		expect(features.evictionStats).toBe(true);
+		expect(() => createSmoothAuthority({ apply: moveApply, metrics: 42 })).toThrow(/metrics/);
+		expect(() => createSmoothAuthority({ apply: moveApply, metrics: {} })).toThrow(/metrics/);
+		expect(() => createSmoothAuthority({ apply: moveApply, onEvict: 'nope' })).toThrow(/onEvict/);
+		// Null metrics/onEvict are treated as unset (matching platform.metrics when disabled).
+		const a = createSmoothAuthority({ apply: moveApply, metrics: null, onEvict: null });
+		expect(a.stats().evicted).toEqual({ client: 0, server: 0, total: 0 });
+	});
+
+	it('counts client evictions on oversized batches, multi-call splice overflow, and invalid-tail oversized batches', () => {
+		const metricsSpy = makeMetricsSpy();
+		const evictions = [];
+		const a = createSmoothAuthority({
+			apply: (s, n) => s + n,
+			queueCap: 3,
+			metrics: metricsSpy.registry,
+			onEvict: (key, count, reason) => evictions.push({ key, count, reason })
+		});
+		const ws = mockWs();
+		a.ensure('p1', ws, 0);
+
+		// Baseline: zero evictions, no metric increments, no callback invocations.
+		expect(a.stats('p1')).toEqual({ client: 0, server: 0, total: 0 });
+		expect(a.stats('missing')).toBe(undefined);
+		expect(a.get('p1').clientEvicted).toBe(0);
+		expect(a.get('p1').serverEvicted).toBe(0);
+		expect(metricsSpy.registered).toEqual([{
+			name: 'smooth_commands_evicted_total',
+			help: 'Smooth authority queued commands evicted at queueCap by queue',
+			labels: ['queue']
+		}]);
+
+		// Fill to queueCap without evicting.
+		expect(a.enqueue('p1', [{ id: 1, cmd: 1 }, { id: 2, cmd: 1 }, { id: 3, cmd: 1 }])).toBe(true);
+		expect(evictions).toEqual([]);
+		expect(a.stats('p1')).toEqual({ client: 0, server: 0, total: 0 });
+
+		// Multi-call splice overflow: pushing 2 more into a full cap-3 queue evicts 2 oldest.
+		expect(a.enqueue('p1', [{ id: 4, cmd: 1 }, { id: 5, cmd: 1 }])).toBe(true);
+		expect(evictions).toEqual([{ key: 'p1', count: 2, reason: 'client' }]);
+		expect(a.stats('p1')).toEqual({ client: 2, server: 0, total: 2 });
+
+		// Oversized batch (length 5 > cap 3) on an already-full queue (3):
+		// start = 2 dropped from batch prefix + overflow = 3 evicted from existing queue = 5.
+		expect(a.enqueue('p1', [
+			{ id: 6, cmd: 1 }, { id: 7, cmd: 1 }, { id: 8, cmd: 1 }, { id: 9, cmd: 1 }, { id: 10, cmd: 1 }
+		])).toBe(true);
+		expect(evictions).toEqual([
+			{ key: 'p1', count: 2, reason: 'client' },
+			{ key: 'p1', count: 5, reason: 'client' }
+		]);
+		expect(a.stats('p1')).toEqual({ client: 7, server: 0, total: 7 });
+
+		// Oversized batch whose tail has 0 valid entries still accounts for truncated prefix (start = 2).
+		expect(a.enqueue('p1', [
+			{ id: 11, cmd: 1 }, { id: 12, cmd: 1 }, { id: -1, cmd: 1 }, { id: -2, cmd: 1 }, { id: -3, cmd: 1 }
+		])).toBe(false);
+		expect(a.stats('p1')).toEqual({ client: 9, server: 0, total: 9 });
+		expect(a.get('p1').clientEvicted).toBe(9);
+		expect(a.get('p1').serverEvicted).toBe(0);
+		expect(metricsSpy.total('client')).toBe(9);
+		expect(metricsSpy.total('server')).toBe(0);
+		expect(a.stats()).toEqual({
+			entities: 1,
+			evicted: { client: 9, server: 0, total: 9 },
+			onEvictErrorsTotal: 0,
+			byEntity: { p1: { client: 9, server: 0, total: 9 } }
+		});
+	});
+
+	it('counts client evictions during drain rollback when maxCommandsPerTick restores past queueCap', () => {
+		const metricsSpy = makeMetricsSpy();
+		const evictions = [];
+		const boom = new Error('apply blew up');
+		let authority;
+		authority = createSmoothAuthority({
+			queueCap: 3,
+			maxCommandsPerTick: 2,
+			metrics: metricsSpy.registry,
+			onEvict(key, count, reason) {
+				evictions.push({ key, count, reason });
+				// Even if onEvict throws during rollback, SmoothDrainError must still surface intact.
+				throw new Error('observer threw');
+			},
+			apply(state, cmd) {
+				if (cmd === 'fail') {
+					// Append 2 commands while the 2-item prefix is being drained so rollback
+					// (prefix 2 + remaining 1 + new 2 = 5) overflows queueCap (3) by 2.
+					authority.enqueue('p1', [{ id: 4, cmd: 1 }, { id: 5, cmd: 1 }]);
+					throw boom;
+				}
+				return state + cmd;
+			}
+		});
+		authority.ensure('p1', mockWs(), 0);
+		authority.enqueue('p1', [{ id: 1, cmd: 1 }, { id: 2, cmd: 'fail' }, { id: 3, cmd: 1 }]);
+
+		let caught = null;
+		try { authority.drain(); } catch (err) { caught = err; }
+		expect(caught).toBeInstanceOf(SmoothDrainError);
+		expect(caught.cause).toBe(boom);
+		expect(caught.key).toBe('p1');
+		expect(caught.commandId).toBe(2);
+		// Queue was truncated back to queueCap (3), with 2 client evictions recorded.
+		expect(authority.get('p1').queue.map(c => c.id)).toEqual([3, 4, 5]);
+		expect(evictions).toEqual([{ key: 'p1', count: 2, reason: 'client' }]);
+		expect(authority.stats('p1')).toEqual({ client: 2, server: 0, total: 2 });
+		expect(authority.stats().onEvictErrorsTotal).toBe(1);
+		expect(metricsSpy.total('client')).toBe(2);
+		expect(metricsSpy.total('server')).toBe(0);
+	});
+
+	it('counts server-injected evictions separately from client evictions per entity and in aggregate', () => {
+		const metricsSpy = makeMetricsSpy();
+		const evictions = [];
+		const a = createSmoothAuthority({
+			apply: (s, n) => s + n,
+			queueCap: 2,
+			metrics: metricsSpy.registry,
+			onEvict: (key, count, reason) => evictions.push({ key, count, reason })
+		});
+		const wsA = mockWs();
+		const wsB = mockWs();
+		a.ensure('a', wsA, 0);
+		a.ensure('b', wsB, 0);
+
+		// Entity 'a': 1 client eviction, 2 server evictions.
+		a.enqueue('a', [{ id: 1, cmd: 1 }, { id: 2, cmd: 1 }, { id: 3, cmd: 1 }]);
+		a.inject('a', 10);
+		a.inject('a', 20);
+		a.inject('a', 30);
+		a.inject('a', 40);
+
+		// Entity 'b': 0 client evictions, 1 server eviction.
+		a.inject('b', 1);
+		a.inject('b', 2);
+		a.inject('b', 3);
+
+		expect(a.stats('a')).toEqual({ client: 1, server: 2, total: 3 });
+		expect(a.stats('b')).toEqual({ client: 0, server: 1, total: 1 });
+		expect(a.get('a').clientEvicted).toBe(1);
+		expect(a.get('a').serverEvicted).toBe(2);
+		expect(a.get('b').clientEvicted).toBe(0);
+		expect(a.get('b').serverEvicted).toBe(1);
+		expect(a.stats()).toEqual({
+			entities: 2,
+			evicted: { client: 1, server: 3, total: 4 },
+			onEvictErrorsTotal: 0,
+			byEntity: {
+				a: { client: 1, server: 2, total: 3 },
+				b: { client: 0, server: 1, total: 1 }
+			}
+		});
+		expect(metricsSpy.total('client')).toBe(1);
+		expect(metricsSpy.total('server')).toBe(3);
+		expect(evictions).toEqual([
+			{ key: 'a', count: 1, reason: 'client' },
+			{ key: 'a', count: 1, reason: 'server' },
+			{ key: 'a', count: 1, reason: 'server' },
+			{ key: 'b', count: 1, reason: 'server' }
+		]);
+		// Only the bounded 'queue' label is ever passed to the counter.
+		for (const inc of metricsSpy.increments) {
+			expect(Object.keys(inc.labels)).toEqual(['queue']);
+			expect(['client', 'server']).toContain(inc.labels.queue);
+		}
+	});
+
+	it('cleans up per-entity counts on remove / removeWs while preserving cumulative authority totals and __proto__ safety', () => {
+		const a = createSmoothAuthority({ apply: (s, n) => s + n, queueCap: 1 });
+		const ws1 = mockWs();
+		const ws2 = mockWs();
+		a.ensure('__proto__', ws1, 0);
+		a.ensure('p2', ws2, 0);
+
+		a.enqueue('__proto__', [{ id: 1, cmd: 1 }, { id: 2, cmd: 2 }]);
+		a.inject('p2', 1);
+		a.inject('p2', 2);
+
+		const snap = a.stats();
+		expect(Object.prototype.hasOwnProperty.call(snap.byEntity, '__proto__')).toBe(true);
+		expect(snap.byEntity['__proto__']).toEqual({ client: 1, server: 0, total: 1 });
+		expect(Object.getPrototypeOf(snap.byEntity)).toBe(Object.prototype);
+
+		// remove() drops per-entity state; re-ensuring starts fresh at 0.
+		expect(a.remove('__proto__')).toBe(true);
+		expect(a.stats('__proto__')).toBe(undefined);
+		a.ensure('__proto__', ws1, 0);
+		expect(a.stats('__proto__')).toEqual({ client: 0, server: 0, total: 0 });
+
+		// removeWs() drops all entities owned by ws2.
+		expect(a.removeWs(ws2)).toEqual(['p2']);
+		expect(a.stats('p2')).toBe(undefined);
+		expect(a.stats()).toEqual({
+			entities: 1,
+			evicted: { client: 1, server: 1, total: 2 },
+			onEvictErrorsTotal: 0,
+			byEntity: { ['__proto__']: { client: 0, server: 0, total: 0 } }
+		});
+	});
+
+	it('contains throwing onEvict and broken metrics instruments without breaking queue state', () => {
+		const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+		const brokenMetrics = {
+			counter() {
+				return {
+					inc() { throw new Error('metrics write failed'); }
+				};
+			}
+		};
+		const a = createSmoothAuthority({
+			apply: (s, n) => s + n,
+			queueCap: 1,
+			metrics: brokenMetrics,
+			onEvict() { throw new Error('hook crashed'); }
+		});
+		a.ensure('p', mockWs(), 0);
+		expect(a.enqueue('p', [{ id: 1, cmd: 10 }, { id: 2, cmd: 20 }])).toBe(true);
+		expect(a.inject('p', 5)).toBe(true);
+		expect(a.inject('p', 7)).toBe(true);
+
+		expect(a.stats('p')).toEqual({ client: 1, server: 1, total: 2 });
+		expect(a.stats().onEvictErrorsTotal).toBe(2);
+		// Simulation still drains cleanly with the newest commands intact.
+		const tick = a.drain();
+		expect(tick.acks).toHaveLength(1);
+		expect(tick.acks[0]).toMatchObject({ key: 'p', id: 2, state: 27 });
+		errSpy.mockRestore();
+	});
+
+	it('mirrors smooth_commands_evicted_total into the cluster metrics snapshot when given a mirrored registry', () => {
+		resetMetricMirror();
+		try {
+			const reg = makeMetricsSpy().registry;
+			mirrorRegistry(reg);
+			const a = createSmoothAuthority({ apply: (s, n) => s + n, queueCap: 1, metrics: reg });
+			a.ensure('p', mockWs(), 0);
+			a.enqueue('p', [{ id: 1, cmd: 1 }, { id: 2, cmd: 1 }, { id: 3, cmd: 1 }]);
+			a.inject('p', 1);
+			a.inject('p', 2);
+
+			const worker1 = readMetricMirror();
+			const merged = mergeSamples([
+				{ worker: 1, samples: worker1 },
+				{ worker: 2, samples: worker1 }
+			], { expected: 2, reporting: 2 });
+			expect(merged).toContain('smooth_commands_evicted_total{queue="client"} 4');
+			expect(merged).toContain('smooth_commands_evicted_total{queue="server"} 2');
+		} finally {
+			resetMetricMirror();
+		}
+	});
+
+	it('caches smooth_commands_evicted_total per registry so multiple authorities can share a strict single-registration registry', () => {
+		const seenNames = new Set();
+		const totals = { client: 0, server: 0 };
+		let registerCalls = 0;
+		const strictRegistry = {
+			counter(name, _help, labels) {
+				if (seenNames.has(name)) throw new Error(`metric ${name} already registered`);
+				seenNames.add(name);
+				registerCalls++;
+				expect(labels).toEqual(['queue']);
+				return {
+					inc(lbls = {}, value = 1) {
+						totals[lbls.queue] = (totals[lbls.queue] ?? 0) + value;
+					}
+				};
+			}
+		};
+
+		const a1 = createSmoothAuthority({ apply: (s, n) => s + n, queueCap: 1, metrics: strictRegistry });
+		const a2 = createSmoothAuthority({ apply: (s, n) => s + n, queueCap: 1, metrics: strictRegistry });
+		expect(registerCalls).toBe(1);
+
+		a1.ensure('p1', mockWs(), 0);
+		a2.ensure('p2', mockWs(), 0);
+		a1.enqueue('p1', [{ id: 1, cmd: 1 }, { id: 2, cmd: 2 }]);
+		a2.inject('p2', 1);
+		a2.inject('p2', 2);
+
+		expect(totals).toEqual({ client: 1, server: 1 });
+		expect(a1.stats().evicted).toEqual({ client: 1, server: 0, total: 1 });
+		expect(a2.stats().evicted).toEqual({ client: 0, server: 1, total: 1 });
+
+		// Also works cleanly across multiple authorities sharing a mirrored strict registry.
+		resetMetricMirror();
+		try {
+			const strict2Seen = new Set();
+			let reg2Calls = 0;
+			const strict2 = {
+				counter(name) {
+					if (strict2Seen.has(name)) throw new Error(`duplicate ${name}`);
+					strict2Seen.add(name);
+					reg2Calls++;
+					return { inc() {} };
+				}
+			};
+			mirrorRegistry(strict2);
+			const b1 = createSmoothAuthority({ apply: (s, n) => s + n, queueCap: 1, metrics: strict2 });
+			const b2 = createSmoothAuthority({ apply: (s, n) => s + n, queueCap: 1, metrics: strict2 });
+			expect(reg2Calls).toBe(1);
+			b1.ensure('x', mockWs(), 0);
+			b2.ensure('y', mockWs(), 0);
+			b1.enqueue('x', [{ id: 1, cmd: 1 }, { id: 2, cmd: 1 }]);
+			b2.enqueue('y', [{ id: 1, cmd: 1 }, { id: 2, cmd: 1 }]);
+			const snap = readMetricMirror().find(s => s.name === 'smooth_commands_evicted_total' && s.labels.queue === 'client');
+			expect(snap?.value).toBe(2);
+		} finally {
+			resetMetricMirror();
+		}
+	});
+
+	it('degrades safely without throwing when metrics.counter() returns an object without inc()', () => {
+		const evictions = [];
+		const noIncReg = { counter: () => ({}) };
+		const nullReg = { counter: () => null };
+		for (const reg of [noIncReg, nullReg]) {
+			const a = createSmoothAuthority({
+				apply: (s, n) => s + n,
+				queueCap: 1,
+				metrics: reg,
+				onEvict: (key, count, reason) => evictions.push({ key, count, reason })
+			});
+			a.ensure('p', mockWs(), 0);
+			expect(a.enqueue('p', [{ id: 1, cmd: 1 }, { id: 2, cmd: 2 }])).toBe(true);
+			expect(a.inject('p', 5)).toBe(true);
+			expect(a.inject('p', 6)).toBe(true);
+			expect(a.stats('p')).toEqual({ client: 1, server: 1, total: 2 });
+		}
+		expect(evictions).toHaveLength(4);
+	});
+
+	it('snapshots batch length and guards re-entrant removal or queue mutation inside validateCommand', () => {
+		// Case 1: validateCommand removes the entity mid-enqueue.
+		let auth1;
+		const ev1 = [];
+		auth1 = createSmoothAuthority({
+			apply: (s, n) => s + n,
+			queueCap: 2,
+			onEvict: (key, count, reason) => ev1.push({ key, count, reason }),
+			validateCommand(cmd) {
+				if (cmd === 'kill') auth1.remove('p');
+				return true;
+			}
+		});
+		auth1.ensure('p', mockWs(), 0);
+		expect(auth1.enqueue('p', [{ id: 1, cmd: 1 }, { id: 2, cmd: 2 }, { id: 3, cmd: 'kill' }])).toBe(false);
+		expect(auth1.get('p')).toBe(undefined);
+		expect(ev1).toEqual([]);
+		expect(auth1.stats().evicted).toEqual({ client: 0, server: 0, total: 0 });
+
+		// Case 2: validateCommand drains the existing queue mid-enqueue so actual spliced count is 0.
+		let auth2;
+		const ev2 = [];
+		auth2 = createSmoothAuthority({
+			apply: (s, n) => s + n,
+			queueCap: 2,
+			onEvict: (key, count, reason) => ev2.push({ key, count, reason }),
+			validateCommand(cmd) {
+				if (cmd === 'drain') auth2.drain();
+				return true;
+			}
+		});
+		auth2.ensure('p', mockWs(), 0);
+		auth2.enqueue('p', [{ id: 1, cmd: 1 }, { id: 2, cmd: 1 }]);
+		expect(auth2.enqueue('p', [{ id: 3, cmd: 'drain' }, { id: 4, cmd: 5 }])).toBe(true);
+		expect(ev2).toEqual([]);
+		expect(auth2.stats('p')).toEqual({ client: 0, server: 0, total: 0 });
+
+		// Case 3: hostile array getter pushes extra commands during enqueue; snapshotted len bounds work.
+		const auth3 = createSmoothAuthority({ apply: (s, n) => s + n, queueCap: 4 });
+		auth3.ensure('p', mockWs(), 0);
+		const hostile = [{ id: 1, cmd: 1 }, { id: 2, cmd: 2 }];
+		let getterCalls = 0;
+		const first = { id: 1, cmd: 1 };
+		Object.defineProperty(hostile, 0, {
+			enumerable: true,
+			configurable: true,
+			get() {
+				getterCalls++;
+				hostile.push({ id: 99, cmd: 99 });
+				return first;
+			}
+		});
+		expect(auth3.enqueue('p', hostile)).toBe(true);
+		expect(getterCalls).toBe(2);
+		expect(auth3.get('p').queue.map(c => c.id)).toEqual([1, 2]);
+		expect(auth3.stats('p')).toEqual({ client: 0, server: 0, total: 0 });
 	});
 });

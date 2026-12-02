@@ -192,6 +192,26 @@ export interface CrdtAuthorityOptions {
 	/** CRDT garbage collection on the server replicas. Default true. */
 	gc?: boolean;
 	/**
+	 * Maximum byte size of a single client update (`source: 'client'`).
+	 * Positive safe integer. Oversized updates are refused as `UPDATE_TOO_LARGE`
+	 * before decoding or copying. Defaults to `Math.min(262144, maxDocumentBytes)`.
+	 */
+	maxUpdateBytes?: number;
+	/**
+	 * Maximum retained + pending byte size per topic (`encodeStateAsUpdate`
+	 * length plus retained `pendingStructs` and `pendingDs` bytes). Enforced
+	 * atomically on client updates, cluster sync/relay updates, persistence
+	 * loads, and diff outputs without partially mutating the live replica.
+	 * Safe integer >= 2 (the canonical empty document length). Default 1048576 (1 MiB).
+	 */
+	maxDocumentBytes?: number;
+	/**
+	 * Maximum byte size of a single cluster-relayed update or snapshot
+	 * (`source: 'cluster'`). Positive safe integer. Defaults to
+	 * `maxDocumentBytes`.
+	 */
+	maxClusterUpdateBytes?: number;
+	/**
 	 * Observe persist I/O failures (the schedule retries; this is the operator
 	 * signal). A store aborted by a flush deadline surfaces here too, as
 	 * whatever the host's client throws on abort - the host really did run out
@@ -203,6 +223,71 @@ export interface CrdtAuthorityOptions {
 	onError?: (err: unknown, info: { topic: string; op: 'load' | 'store' }) => void;
 }
 
+/** Origin class for an inbound CRDT update. */
+export type CrdtUpdateSource = 'client' | 'cluster';
+
+/** Per-call admission options for `applyUpdate` / `admitUpdate`. */
+export interface CrdtApplyOptions {
+	/**
+	 * `'client'` (default) enforces `maxUpdateBytes` and `maxDocumentBytes`.
+	 * `'cluster'` enforces `maxClusterUpdateBytes` (default `maxDocumentBytes`)
+	 * and `maxDocumentBytes`.
+	 */
+	source?: CrdtUpdateSource;
+}
+
+/** Machine-readable refusal codes produced by CRDT admission and load checks. */
+export type CrdtRefusalCode =
+	| 'UPDATE_TOO_LARGE'
+	| 'DOCUMENT_TOO_LARGE'
+	| 'MALFORMED_UPDATE'
+	| 'UNLOADED'
+	| 'DESTROYED';
+
+/** Discriminated result returned by `CrdtAuthority.admitUpdate`. */
+export type CrdtApplyResult =
+	| {
+		ok: true;
+		applied: true;
+		bytes: Uint8Array;
+		code: null;
+		documentBytes: number;
+	}
+	| {
+		ok: true;
+		applied: false;
+		bytes: null;
+		code: 'DUPLICATE';
+		documentBytes: number;
+	}
+	| {
+		ok: false;
+		applied: false;
+		bytes: null;
+		code: CrdtRefusalCode;
+		limit?: number;
+		actual?: number;
+		documentBytes?: number;
+	};
+
+/**
+ * Typed error raised when `persist.load` returns malformed bytes or a document
+ * exceeding `maxDocumentBytes`.
+ */
+export class CrdtAuthorityError extends Error {
+	constructor(
+		code: 'DOCUMENT_TOO_LARGE' | 'MALFORMED_UPDATE',
+		message: string,
+		details?: { limit?: number; actual?: number }
+	);
+	readonly code: 'DOCUMENT_TOO_LARGE' | 'MALFORMED_UPDATE';
+	readonly limit?: number;
+	readonly actual?: number;
+}
+
+/** Detect document budget and typed admission support through a namespace import. */
+export const features: Readonly<{ documentBudget: true }>;
+
 /**
  * The server-side document authority: per-topic authoritative replicas,
  * reference-counted lifecycle, hydrate-stampede-safe loading, and the
@@ -213,7 +298,8 @@ export interface CrdtAuthority {
 	/**
 	 * Load (once - concurrent cold joins coalesce on one `persist.load`) and
 	 * reference the topic's replica. Pair every successful acquire with one
-	 * `release`. Rejects when the load failed; the next acquire retries.
+	 * `release`. Rejects when the load failed (including `CrdtAuthorityError`
+	 * with `DOCUMENT_TOO_LARGE` or `MALFORMED_UPDATE`); the next acquire retries.
 	 */
 	acquire(topic: string): Promise<void>;
 	/**
@@ -223,17 +309,34 @@ export interface CrdtAuthority {
 	 */
 	release(topic: string): void;
 	/**
+	 * Admit one inbound update with a typed result distinguishing applied edits,
+	 * idempotent duplicates (`DUPLICATE`), oversized updates (`UPDATE_TOO_LARGE`),
+	 * document budget refusals (`DOCUMENT_TOO_LARGE`), malformed payloads
+	 * (`MALFORMED_UPDATE`), and unloaded/destroyed topics. Enforces the exact
+	 * post-merge retained + pending byte ceiling before mutating the live replica.
+	 */
+	admitUpdate(topic: string, bytes: Uint8Array | number[], options?: CrdtApplyOptions): CrdtApplyResult;
+	/**
 	 * Merge one inbound update into the replica and return the normalized
 	 * bytes for fan-out, or null when the topic is unloaded, the bytes are
-	 * malformed, or the replica already holds the update. An unchanged merge
-	 * schedules no store.
+	 * malformed or refused by a configured byte ceiling, or the replica already
+	 * holds the update. An unchanged or refused merge schedules no store and
+	 * never mutates the live replica.
 	 */
-	applyUpdate(topic: string, bytes: Uint8Array | number[]): Uint8Array | null;
+	applyUpdate(topic: string, bytes: Uint8Array | number[], options?: CrdtApplyOptions): Uint8Array | null;
 	/**
 	 * The missing-structs diff against a joiner's state vector (full state for
-	 * a missing/empty/malformed vector), or null when the topic is unloaded.
+	 * a missing/empty/oversized/malformed vector, or when a differential diff
+	 * expands past the canonical full state or `maxDocumentBytes`), or null when
+	 * the topic is unloaded.
 	 */
 	diff(topic: string, stateVector?: Uint8Array | number[] | null): Uint8Array | null;
+	/**
+	 * Current retained + pending byte size of a loaded topic (`encodeStateAsUpdate`
+	 * length plus retained `pendingStructs` and `pendingDs` bytes), or null when
+	 * the topic is unloaded.
+	 */
+	documentBytes(topic: string): number | null;
 	/** The replica's own state vector (what the client uploads against), or null when unloaded. */
 	stateVector(topic: string): Uint8Array | null;
 	/**

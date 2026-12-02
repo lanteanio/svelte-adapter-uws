@@ -50,7 +50,6 @@
 	"src/plugins/smooth/client.js": ["_cellChannels.set","cellOf.set","merged.set","remote.set"],
 	"src/plugins/smooth/codec.js": ["dict.baseline.set","dict.lastNum.set","dict.slots.set","keySlots.set"],
 	"src/plugins/smooth/interpolate.js": ["rings.set","snap.set"],
-	"src/plugins/smooth/server.js": ["entities.set"],
 	"src/plugins/throttle/server.js": ["topics.set"],
 	"src/plugins/webhooks/controls.js": ["buckets.set","states.set"],
 	"src/plugins/webhooks/server.js": ["cache.set","pinCaches.set"],

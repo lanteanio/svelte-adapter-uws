@@ -115,6 +115,7 @@ not an adapter option or a way to hide a failed sampler. See the
 | `relay` | `relay_gap_frames_total`, `relay_spill_quarantines_total`, `relay_spill_dropped_bytes_total`, `relay_spill_pending_age_seconds`, `relay_frame_refused_total`, `relay_frame_oversized_total` |
 | `framework-assertions` | `framework_assertion_violations_total` |
 | `resource-audit` | `framework_resource_growth_suspected_total` |
+| `smooth` | `smooth_commands_evicted_total` |
 
 ## Adapter metric inventory
 
@@ -169,6 +170,7 @@ not an adapter option or a way to hide a failed sampler. See the
 | `relay_frame_oversized_total` | counter | count | worker | sum | operational | `registry_zero` | `zero_when_complete` | - | - | - |
 | `framework_assertion_violations_total` | counter | count | worker | sum | operational | `registry_zero` | `zero_when_complete` | category=/^[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*$/ (max 64); severity=soft/fatal | - | - |
 | `framework_resource_growth_suspected_total` | counter | count | worker | sum | operational | `absent_when_unavailable` | `absent_when_unavailable` | resource=wsConnections/topicPublishStats/lastPublishWarnAt/decodeCache/envelopePrefixCache/staticCache | - | - |
+| `smooth_commands_evicted_total` | counter | count | worker | sum | operational | `absent_when_unavailable` | `absent_when_unavailable` | queue=client/server | - | - |
 | `metrics_snapshot_workers_expected` | gauge | count | process | max | operational | `not_exposed` | `always_present` | - | - | - |
 | `metrics_snapshot_workers_reporting` | gauge | count | process | max | operational | `not_exposed` | `always_present` | - | - | - |
 | `metrics_snapshot_degraded` | gauge | count | process | max | operational | `not_exposed` | `always_present` | - | - | - |

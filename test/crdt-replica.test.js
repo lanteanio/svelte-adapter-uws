@@ -11,7 +11,7 @@
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as Y from 'yjs';
-import { createCrdtAuthority, normalizeCrdtAccess } from '../src/plugins/crdt/replica.js';
+import { createCrdtAuthority, normalizeCrdtAccess, CrdtAuthorityError, features } from '../src/plugins/crdt/replica.js';
 import { installFakeRuntimeClock, releaseRuntimeClock } from './_helpers.js';
 
 /** Drain pending microtasks (promise chains between scripted timer steps). */
@@ -1873,5 +1873,630 @@ describe('option validation', () => {
 		expect(() => createCrdtAuthority({ debounceWait: -1 })).toThrow('debounceWait');
 		expect(() => createCrdtAuthority({ snapshotEvery: 0 })).toThrow('snapshotEvery');
 		expect(() => createCrdtAuthority({ onError: 'x' })).toThrow('onError');
+		expect(() => createCrdtAuthority({ maxUpdateBytes: 0 })).toThrow('maxUpdateBytes');
+		expect(() => createCrdtAuthority({ maxUpdateBytes: -1 })).toThrow('maxUpdateBytes');
+		expect(() => createCrdtAuthority({ maxUpdateBytes: 1.5 })).toThrow('maxUpdateBytes');
+		expect(() => createCrdtAuthority({ maxUpdateBytes: Infinity })).toThrow('maxUpdateBytes');
+		expect(() => createCrdtAuthority({ maxUpdateBytes: '100' })).toThrow('maxUpdateBytes');
+		expect(() => createCrdtAuthority({ maxDocumentBytes: 0 })).toThrow('maxDocumentBytes');
+		expect(() => createCrdtAuthority({ maxDocumentBytes: 1 })).toThrow('maxDocumentBytes');
+		expect(() => createCrdtAuthority({ maxDocumentBytes: NaN })).toThrow('maxDocumentBytes');
+		expect(() => createCrdtAuthority({ maxClusterUpdateBytes: 0 })).toThrow('maxClusterUpdateBytes');
+		expect(() => createCrdtAuthority({ maxClusterUpdateBytes: -10 })).toThrow('maxClusterUpdateBytes');
+	});
+
+	it('accepts maxDocumentBytes === 2 (canonical empty document) and serves its diff', async () => {
+		const a = createCrdtAuthority({ maxDocumentBytes: 2 });
+		await a.acquire('empty');
+		expect(a.documentBytes('empty')).toBe(2);
+		expect(a.diff('empty')).toEqual(new Uint8Array([0, 0]));
+		a.destroy();
+	});
+
+	it('treats null byte ceilings as defaults', () => {
+		const a = createCrdtAuthority({ maxUpdateBytes: null, maxDocumentBytes: null, maxClusterUpdateBytes: null });
+		expect(features.documentBudget).toBe(true);
+		a.destroy();
+	});
+});
+
+/** Encode an unsigned LEB128 varint (Yjs / lib0 format). */
+function varUint(n) {
+	const out = [];
+	let v = n;
+	while (v > 0x7f) {
+		out.push((v & 0x7f) | 0x80);
+		v = Math.floor(v / 128);
+	}
+	out.push(v & 0x7f);
+	return out;
+}
+
+describe('document and update byte budgets', () => {
+	it('bounds repeated unique-update growth (10x 100 KiB reproducer) under the default 1 MiB ceiling with zero partial mutation', async () => {
+		let stores = 0;
+		const auth = createCrdtAuthority({
+			persist: { load: async () => null, store: async () => { stores++; } }
+		});
+		await auth.acquire('room');
+		expect(auth.documentBytes('room')).toBe(2);
+
+		// Each ~100 KiB unique update from a distinct client grows retained state.
+		const chunk = 'x'.repeat(100 * 1024);
+		let accepted = 0;
+		let refused = null;
+		for (let i = 0; i < 12; i++) {
+			const c = new Y.Doc();
+			c.getMap('root').set('k' + i, chunk + i);
+			const u = Y.encodeStateAsUpdate(c);
+			const svBefore = auth.stateVector('room');
+			const diffBefore = auth.diff('room');
+			const bytesBefore = auth.documentBytes('room');
+			const res = auth.admitUpdate('room', u);
+			if (res.applied) {
+				accepted++;
+				expect(res.code).toBe(null);
+				expect(res.bytes).toBeInstanceOf(Uint8Array);
+				expect(auth.documentBytes('room')).toBeLessThanOrEqual(1024 * 1024);
+			} else {
+				refused = res;
+				expect(res.code).toBe('DOCUMENT_TOO_LARGE');
+				expect(res.bytes).toBe(null);
+				expect(res.limit).toBe(1024 * 1024);
+				expect(res.actual).toBeGreaterThan(1024 * 1024);
+				// Zero partial mutation on refusal.
+				expect(auth.stateVector('room')).toEqual(svBefore);
+				expect(Buffer.compare(auth.diff('room'), diffBefore)).toBe(0);
+				expect(auth.documentBytes('room')).toBe(bytesBefore);
+				expect(auth.applyUpdate('room', u)).toBe(null);
+				expect(auth.stateVector('room')).toEqual(svBefore);
+				break;
+			}
+		}
+		expect(accepted).toBeGreaterThanOrEqual(9);
+		expect(accepted).toBeLessThanOrEqual(10);
+		expect(refused).not.toBe(null);
+
+		const flush = await auth.persistNow('room');
+		expect(flush.ok).toBe(true);
+		expect(stores).toBe(1);
+
+		// Deleting existing entries reclaims document budget so subsequent edits succeed.
+		const editor = new Y.Doc();
+		Y.applyUpdate(editor, auth.diff('room'));
+		const del = captureUpdate(editor, () => {
+			const m = editor.getMap('root');
+			m.delete('k0');
+			m.delete('k1');
+		});
+		expect(auth.admitUpdate('room', del).applied).toBe(true);
+		expect(auth.documentBytes('room')).toBeLessThan(900 * 1024);
+		const fresh = new Y.Doc();
+		fresh.getMap('root').set('afterDelete', 'y'.repeat(50 * 1024));
+		expect(auth.admitUpdate('room', Y.encodeStateAsUpdate(fresh)).applied).toBe(true);
+		expect(readState(auth, 'room').afterDelete).toHaveLength(50 * 1024);
+		auth.destroy();
+	});
+
+	it('refuses oversized single client updates before copying or decoding (Uint8Array and number[])', async () => {
+		const auth = createCrdtAuthority({ maxUpdateBytes: 64, maxDocumentBytes: 4096 });
+		await auth.acquire('t');
+		const ok = Y.encodeStateAsUpdate(docWith({ a: 'ok' }));
+		expect(auth.admitUpdate('t', ok).applied).toBe(true);
+		const svBefore = auth.stateVector('t');
+		const bytesBefore = auth.documentBytes('t');
+
+		const big = Y.encodeStateAsUpdate(docWith({ payload: 'z'.repeat(120) }));
+		expect(big.byteLength).toBeGreaterThan(64);
+		const r1 = auth.admitUpdate('t', big);
+		expect(r1).toEqual({
+			ok: false,
+			applied: false,
+			code: 'UPDATE_TOO_LARGE',
+			bytes: null,
+			limit: 64,
+			actual: big.byteLength,
+			documentBytes: bytesBefore
+		});
+		expect(auth.applyUpdate('t', big)).toBe(null);
+
+		// Oversized number[] is rejected by length before copying into a Uint8Array.
+		const bigArr = new Array(65).fill(0);
+		const r2 = auth.admitUpdate('t', bigArr);
+		expect(r2).toEqual({
+			ok: false,
+			applied: false,
+			code: 'UPDATE_TOO_LARGE',
+			bytes: null,
+			limit: 64,
+			actual: 65,
+			documentBytes: bytesBefore
+		});
+
+		expect(auth.stateVector('t')).toEqual(svBefore);
+		expect(auth.documentBytes('t')).toBe(bytesBefore);
+		expect(readState(auth, 't')).toEqual({ a: 'ok' });
+		auth.destroy();
+	});
+
+	it('counts pendingStructs and pendingDs from disconnected clocks against maxDocumentBytes', async () => {
+		const src = new Y.Doc();
+		src.clientID = 77;
+		const txt = src.getText('t');
+		// First transaction establishes clock 0..9 (withheld so later updates stay pending).
+		const u0 = captureUpdate(src, () => { txt.insert(0, '0123456789'); });
+		// Subsequent disconnected inserts & a delete accumulate in pendingStructs + pendingDs.
+		const pendingUpdates = [];
+		for (let i = 0; i < 6; i++) {
+			pendingUpdates.push(captureUpdate(src, () => { txt.insert(txt.length, 'p'.repeat(24) + i); }));
+		}
+		const pendingDel = captureUpdate(src, () => { txt.delete(0, 5); });
+
+		const auth = createCrdtAuthority({ maxUpdateBytes: 512, maxDocumentBytes: 320 });
+		await auth.acquire('t');
+
+		// Apply first disconnected update + delete -> retained doc has pendingStructs + pendingDs.
+		const rFirst = auth.admitUpdate('t', pendingUpdates[0]);
+		expect(rFirst.applied).toBe(true);
+		const rDel = auth.admitUpdate('t', pendingDel);
+		expect(rDel.applied).toBe(true);
+		// Measured documentBytes MUST exceed raw encoded state because pending buffers are counted.
+		expect(auth.documentBytes('t')).toBeGreaterThan(auth.diff('t').byteLength);
+
+		let refused = null;
+		for (let i = 1; i < pendingUpdates.length; i++) {
+			const svBefore = auth.stateVector('t');
+			const diffBefore = auth.diff('t');
+			const bytesBefore = auth.documentBytes('t');
+			const res = auth.admitUpdate('t', pendingUpdates[i]);
+			if (!res.applied) {
+				refused = res;
+				expect(res.code).toBe('DOCUMENT_TOO_LARGE');
+				expect(res.limit).toBe(320);
+				expect(res.actual).toBeGreaterThan(320);
+				expect(auth.stateVector('t')).toEqual(svBefore);
+				expect(auth.diff('t')).toEqual(diffBefore);
+				expect(auth.documentBytes('t')).toBe(bytesBefore);
+				break;
+			}
+		}
+		expect(refused).not.toBe(null);
+
+		// Delivering the missing predecessor integrates pending structs and still converges cleanly.
+		const rPred = auth.admitUpdate('t', u0);
+		expect(rPred.applied).toBe(true);
+		const check = new Y.Doc();
+		Y.applyUpdate(check, auth.diff('t'));
+		expect(check.getText('t').toString().startsWith('56789' + 'p'.repeat(24) + '0')).toBe(true);
+		auth.destroy();
+	});
+
+	it('refuses delete expansion even when beforeBytes + updateBytes <= maxDocumentBytes', async () => {
+		// With gc: false, splitting one ContentString via alternating single-char deletes
+		// keeps every character plus per-split Item headers, so post-merge encoded state
+		// exceeds beforeBytes + updateBytes.
+		const seed = new Y.Doc({ gc: false });
+		seed.clientID = 555;
+		const text = seed.getText('t');
+		const uInsert = captureUpdate(seed, () => { text.insert(0, 'a'.repeat(80)); });
+		const uSplitDel = captureUpdate(seed, () => {
+			for (let pos = 78; pos >= 0; pos -= 2) text.delete(pos, 1);
+		});
+
+		// Measure exact before and expanded-after sizes on an offline doc.
+		const probe = new Y.Doc({ gc: false });
+		Y.applyUpdate(probe, uInsert);
+		const beforeBytes = Y.encodeStateAsUpdate(probe).byteLength;
+		Y.applyUpdate(probe, uSplitDel);
+		const afterBytes = Y.encodeStateAsUpdate(probe).byteLength;
+		expect(afterBytes).toBeGreaterThan(beforeBytes + uSplitDel.byteLength);
+
+		// Place ceiling strictly between naive sum (before + update) and real post-merge size.
+		const ceiling = beforeBytes + uSplitDel.byteLength + 1;
+		expect(ceiling).toBeLessThan(afterBytes);
+
+		const auth = createCrdtAuthority({ gc: false, maxUpdateBytes: 1024, maxDocumentBytes: ceiling });
+		await auth.acquire('t');
+		expect(auth.admitUpdate('t', uInsert).applied).toBe(true);
+		expect(auth.documentBytes('t')).toBe(beforeBytes);
+
+		const svBefore = auth.stateVector('t');
+		const diffBefore = auth.diff('t');
+		const res = auth.admitUpdate('t', uSplitDel);
+		expect(res).toEqual({
+			ok: false,
+			applied: false,
+			code: 'DOCUMENT_TOO_LARGE',
+			bytes: null,
+			limit: ceiling,
+			actual: afterBytes,
+			documentBytes: beforeBytes
+		});
+		// Zero partial mutation: live document still has all 80 unsplit characters.
+		expect(auth.stateVector('t')).toEqual(svBefore);
+		expect(auth.diff('t')).toEqual(diffBefore);
+		expect(auth.documentBytes('t')).toBe(beforeBytes);
+		const verify = new Y.Doc({ gc: false });
+		Y.applyUpdate(verify, auth.diff('t'));
+		expect(verify.getText('t').toString()).toBe('a'.repeat(80));
+		auth.destroy();
+	});
+
+	it('enforces maxDocumentBytes and structural validation on persist.load without corrupting state', async () => {
+		const bigBlob = Y.encodeStateAsUpdate(docWith({ body: 'b'.repeat(400) }));
+		// Build a persisted blob whose raw size fits maxDocumentBytes (200),
+		// while its loaded doc retains pendingStructs + pendingDs pushing total > 200.
+		const pSrc = new Y.Doc();
+		pSrc.clientID = 88;
+		const pTxt = pSrc.getText('t');
+		captureUpdate(pSrc, () => { pTxt.insert(0, 'seed'); });
+		const pUnapplied = captureUpdate(pSrc, () => { pTxt.insert(4, 'q'.repeat(90)); });
+		const pProbe = new Y.Doc();
+		Y.applyUpdate(pProbe, pUnapplied);
+		const rawPendingSize = pUnapplied.byteLength;
+		const loadedTotalSize = Y.encodeStateAsUpdate(pProbe).byteLength
+			+ (pProbe.store.pendingStructs?.update?.byteLength ?? 0)
+			+ (pProbe.store.pendingDs?.byteLength ?? 0);
+		expect(loadedTotalSize).toBeGreaterThan(rawPendingSize);
+		const pendingCeiling = rawPendingSize + Math.floor((loadedTotalSize - rawPendingSize) / 2);
+
+		const bomb = new Uint8Array([0xff, 0xff, 0xff, 0xff, 0x0f]);
+		const validBlob = Y.encodeStateAsUpdate(docWith({ ok: 1 }));
+		let mode = 'big';
+		const errors = [];
+		const auth = createCrdtAuthority({
+			maxDocumentBytes: pendingCeiling,
+			persist: {
+				load: async () => {
+					if (mode === 'big') return bigBlob;
+					if (mode === 'pending') return pUnapplied;
+					if (mode === 'bomb') return bomb;
+					return validBlob;
+				}
+			},
+			onError: (err, info) => errors.push({ code: err.code, op: info.op, topic: info.topic })
+		});
+
+		// 1. Raw persisted blob exceeds maxDocumentBytes.
+		let caught = null;
+		try { await auth.acquire('t'); } catch (e) { caught = e; }
+		expect(caught).toBeInstanceOf(CrdtAuthorityError);
+		expect(caught.code).toBe('DOCUMENT_TOO_LARGE');
+		expect(caught.limit).toBe(pendingCeiling);
+		expect(caught.actual).toBe(bigBlob.byteLength);
+		expect(auth.has('t')).toBe(false);
+		expect(auth.refs('t')).toBe(0);
+		expect(auth.documentBytes('t')).toBe(null);
+
+		// 2. Raw persisted blob fits, but retained + pending structs exceeds maxDocumentBytes.
+		mode = 'pending';
+		caught = null;
+		try { await auth.acquire('t'); } catch (e) { caught = e; }
+		expect(caught).toBeInstanceOf(CrdtAuthorityError);
+		expect(caught.code).toBe('DOCUMENT_TOO_LARGE');
+		expect(caught.limit).toBe(pendingCeiling);
+		expect(caught.actual).toBe(loadedTotalSize);
+		expect(auth.has('t')).toBe(false);
+
+		// 3. Declared-count bomb from persistence.
+		mode = 'bomb';
+		caught = null;
+		try { await auth.acquire('t'); } catch (e) { caught = e; }
+		expect(caught).toBeInstanceOf(CrdtAuthorityError);
+		expect(caught.code).toBe('MALFORMED_UPDATE');
+		expect(auth.has('t')).toBe(false);
+
+		expect(errors).toEqual([
+			{ code: 'DOCUMENT_TOO_LARGE', op: 'load', topic: 't' },
+			{ code: 'DOCUMENT_TOO_LARGE', op: 'load', topic: 't' },
+			{ code: 'MALFORMED_UPDATE', op: 'load', topic: 't' }
+		]);
+
+		// 4. Recovery: once valid data is returned, the same topic loads cleanly.
+		mode = 'valid';
+		await auth.acquire('t');
+		expect(auth.has('t')).toBe(true);
+		expect(readState(auth, 't')).toEqual({ ok: 1 });
+		auth.destroy();
+	});
+
+	it('honors separate cluster sync ceiling (maxClusterUpdateBytes) and maxDocumentBytes without partial mutation', async () => {
+		const auth = createCrdtAuthority({
+			maxUpdateBytes: 64,
+			maxClusterUpdateBytes: 256,
+			maxDocumentBytes: 384
+		});
+		await auth.acquire('t');
+
+		const medium = Y.encodeStateAsUpdate(docWith({ s: 'm'.repeat(140) }));
+		expect(medium.byteLength).toBeGreaterThan(64);
+		expect(medium.byteLength).toBeLessThanOrEqual(256);
+
+		// Client ingress refuses medium update, cluster relay admits it.
+		expect(auth.admitUpdate('t', medium)).toMatchObject({ applied: false, code: 'UPDATE_TOO_LARGE', limit: 64 });
+		expect(auth.admitUpdate('t', medium, { source: 'cluster' }).applied).toBe(true);
+		expect(readState(auth, 't')).toEqual({ s: 'm'.repeat(140) });
+
+		// Cluster update larger than maxClusterUpdateBytes is refused with UPDATE_TOO_LARGE.
+		const tooLargeCluster = Y.encodeStateAsUpdate(docWith({ big: 'c'.repeat(280) }));
+		const svBefore = auth.stateVector('t');
+		const bytesBefore = auth.documentBytes('t');
+		expect(auth.admitUpdate('t', tooLargeCluster, { source: 'cluster' })).toEqual({
+			ok: false,
+			applied: false,
+			code: 'UPDATE_TOO_LARGE',
+			bytes: null,
+			limit: 256,
+			actual: tooLargeCluster.byteLength,
+			documentBytes: bytesBefore
+		});
+		expect(auth.stateVector('t')).toEqual(svBefore);
+
+		// Cluster updates that fit maxClusterUpdateBytes individually still honor maxDocumentBytes.
+		const second = Y.encodeStateAsUpdate(docWith({ s2: 'n'.repeat(150) }));
+		const third = Y.encodeStateAsUpdate(docWith({ s3: 'o'.repeat(150) }));
+		expect(auth.admitUpdate('t', second, { source: 'cluster' }).applied).toBe(true);
+		const sv2 = auth.stateVector('t');
+		const r3 = auth.admitUpdate('t', third, { source: 'cluster' });
+		expect(r3.applied).toBe(false);
+		expect(r3.code).toBe('DOCUMENT_TOO_LARGE');
+		expect(r3.limit).toBe(384);
+		expect(auth.stateVector('t')).toEqual(sv2);
+
+		// Invalid options / source throw eagerly.
+		expect(() => auth.admitUpdate('t', medium, { source: 'peer' })).toThrow(TypeError);
+		expect(() => auth.applyUpdate('t', medium, 'cluster')).toThrow(TypeError);
+		auth.destroy();
+	});
+
+	it('bounds diff() output against differential expansion and oversized or malformed stateVectors', async () => {
+		const src = new Y.Doc();
+		src.clientID = 1_000_000_000;
+		src.getText('t').insert(0, 'abcdef');
+		const full = Y.encodeStateAsUpdate(src);
+
+		// Craft a stateVector claiming client 1_000_000_000 already has clock 2 (splits the ContentString).
+		const sv = new Uint8Array([1, ...varUint(1_000_000_000), 2]);
+		const rawDiff = Y.encodeStateAsUpdate(src, sv);
+		expect(rawDiff.byteLength).toBeGreaterThan(full.byteLength);
+
+		const auth = createCrdtAuthority({ maxUpdateBytes: 128, maxDocumentBytes: full.byteLength });
+		await auth.acquire('t');
+		expect(auth.admitUpdate('t', full).applied).toBe(true);
+
+		// Authority diff collapses back to full canonical state instead of expanding past it.
+		const bounded = auth.diff('t', sv);
+		expect(bounded.byteLength).toBeLessThanOrEqual(full.byteLength);
+		expect(bounded).toEqual(full);
+
+		// Applying the fallback full state to a peer that already holds clock 0..1 converges cleanly.
+		const prefixDoc = new Y.Doc();
+		prefixDoc.clientID = 1_000_000_000;
+		prefixDoc.getText('t').insert(0, 'ab');
+		const peer = new Y.Doc();
+		Y.applyUpdate(peer, Y.encodeStateAsUpdate(prefixDoc));
+		Y.applyUpdate(peer, bounded);
+		expect(peer.getText('t').toString()).toBe('abcdef');
+
+		// Oversized, truncated, or count-bomb stateVectors fall back cleanly to full state.
+		expect(auth.diff('t', new Uint8Array(256))).toEqual(full);
+		expect(auth.diff('t', new Uint8Array([1, 5]))).toEqual(full);
+		expect(auth.diff('t', new Uint8Array([0xff, 0xff, 0xff, 0xff, 0x0f]))).toEqual(full);
+		auth.destroy();
+	});
+
+	it('rejects tiny malformed declared-count bombs with MALFORMED_UPDATE and zero mutation', async () => {
+		const auth = createCrdtAuthority();
+		await auth.acquire('t');
+		expect(auth.admitUpdate('t', Y.encodeStateAsUpdate(docWith({ safe: true }))).applied).toBe(true);
+		const svBefore = auth.stateVector('t');
+		const bytesBefore = auth.documentBytes('t');
+
+		const bombs = [
+			new Uint8Array([0xff, 0xff, 0xff, 0xff, 0x0f]),                 // huge numClients
+			new Uint8Array([1, 0xff, 0xff, 0xff, 0xff, 0x0f, 1, 0]),       // huge numberOfStructs
+			new Uint8Array([1, 1, 1, 0, 8, 0xff, 0xff, 0xff, 0xff, 0x0f]), // huge ContentAny len
+			new Uint8Array([1, 1, 1, 0, 2, 0xff, 0xff, 0xff, 0xff, 0x0f]), // huge ContentJSON len
+			new Uint8Array([0, 0xff, 0xff, 0xff, 0xff, 0x0f]),             // huge numDels
+			'not-bytes'
+		];
+		for (const payload of bombs) {
+			const res = auth.admitUpdate('t', payload);
+			expect(res).toEqual({
+				ok: false,
+				applied: false,
+				code: 'MALFORMED_UPDATE',
+				bytes: null,
+				documentBytes: bytesBefore
+			});
+			expect(auth.applyUpdate('t', payload)).toBe(null);
+		}
+		expect(auth.stateVector('t')).toEqual(svBefore);
+		expect(auth.documentBytes('t')).toBe(bytesBefore);
+		expect(readState(auth, 't')).toEqual({ safe: true });
+		auth.destroy();
+	});
+
+	it('returns typed DUPLICATE, UNLOADED, and DESTROYED outcomes from admitUpdate', async () => {
+		const auth = createCrdtAuthority();
+		const u = Y.encodeStateAsUpdate(docWith({ k: 'v' }));
+		expect(auth.admitUpdate('missing', u)).toEqual({ ok: false, applied: false, code: 'UNLOADED', bytes: null });
+		expect(auth.documentBytes('missing')).toBe(null);
+
+		await auth.acquire('t');
+		const first = auth.admitUpdate('t', u);
+		expect(first.ok).toBe(true);
+		expect(first.applied).toBe(true);
+		expect(first.code).toBe(null);
+		expect(auth.admitUpdate('t', u)).toEqual({
+			ok: true,
+			applied: false,
+			code: 'DUPLICATE',
+			bytes: null,
+			documentBytes: first.documentBytes
+		});
+
+		auth.destroy();
+		expect(auth.admitUpdate('t', u)).toEqual({ ok: false, applied: false, code: 'DESTROYED', bytes: null });
+		expect(auth.documentBytes('t')).toBe(null);
+	});
+
+	it('clamps default maxUpdateBytes to maxDocumentBytes while allowing explicit overrides', async () => {
+		const auth = createCrdtAuthority({ maxDocumentBytes: 4096 });
+		await auth.acquire('t');
+		const over = new Uint8Array(5000);
+		// Default maxUpdateBytes clamps to 4096 so oversized client updates refuse before decoding.
+		expect(auth.admitUpdate('t', over)).toEqual({
+			ok: false,
+			applied: false,
+			bytes: null,
+			code: 'UPDATE_TOO_LARGE',
+			limit: 4096,
+			actual: 5000,
+			documentBytes: 2
+		});
+		// Oversized stateVector also falls back cleanly to canonical full state.
+		expect(auth.diff('t', over)).toEqual(new Uint8Array([0, 0]));
+		auth.destroy();
+
+		// Explicit maxUpdateBytes override above maxDocumentBytes is still honored.
+		const override = createCrdtAuthority({ maxDocumentBytes: 4096, maxUpdateBytes: 8192 });
+		await override.acquire('t');
+		const medium = Y.encodeStateAsUpdate(docWith({ body: 'm'.repeat(4500) }));
+		expect(override.admitUpdate('t', medium)).toMatchObject({
+			ok: false,
+			applied: false,
+			code: 'DOCUMENT_TOO_LARGE',
+			limit: 4096
+		});
+		expect(override.admitUpdate('t', new Uint8Array(9000))).toMatchObject({
+			ok: false,
+			applied: false,
+			code: 'UPDATE_TOO_LARGE',
+			limit: 8192,
+			actual: 9000
+		});
+		override.destroy();
+	});
+
+	it('handles empty [0, 0], alternating duplicate updates, and replayed deletes in O(update) without staging', async () => {
+		const bigSrc = new Y.Doc();
+		const m = bigSrc.getMap('root');
+		bigSrc.transact(() => {
+			for (let i = 0; i < 4000; i++) m.set('k' + i, i);
+		});
+		const auth = createCrdtAuthority();
+		await auth.acquire('t');
+		expect(auth.admitUpdate('t', Y.encodeStateAsUpdate(bigSrc)).applied).toBe(true);
+
+		const c1 = new Y.Doc();
+		const u1 = captureUpdate(c1, () => { c1.getMap('root').set('a', 1); });
+		const d1 = captureUpdate(c1, () => { c1.getMap('root').delete('a'); });
+		const c2 = new Y.Doc();
+		const u2 = captureUpdate(c2, () => { c2.getMap('root').set('b', 2); });
+		expect(auth.admitUpdate('t', u1).applied).toBe(true);
+		expect(auth.admitUpdate('t', d1).applied).toBe(true);
+		expect(auth.admitUpdate('t', u2).applied).toBe(true);
+
+		const empty = new Uint8Array([0, 0]);
+		expect(auth.admitUpdate('t', empty)).toMatchObject({ ok: true, applied: false, code: 'DUPLICATE' });
+
+		// Alternating u1 / u2 / d1 defeats the single-entry lastNoop cache; the
+		// zero-clone duplicate fast-path must resolve all of them quickly.
+		const start = performance.now();
+		for (let i = 0; i < 150; i++) {
+			const payload = i % 3 === 0 ? u1 : i % 3 === 1 ? u2 : d1;
+			const r = auth.admitUpdate('t', payload);
+			expect(r.ok).toBe(true);
+			expect(r.applied).toBe(false);
+			expect(r.code).toBe('DUPLICATE');
+		}
+		expect(performance.now() - start).toBeLessThan(200);
+		auth.destroy();
+	});
+
+	it('routes cascading container overwrites and boundary refusals through exact staging with zero mutation', async () => {
+		// Seed a doc (gc: false) with a nested Y.Map containing 30 keys from distinct clients.
+		const seed = new Y.Doc({ gc: false });
+		const outer = seed.getMap('root');
+		const nested = new Y.Map();
+		outer.set('folder', nested);
+		const uBase = Y.encodeStateAsUpdate(seed);
+
+		const childUpdates = [];
+		for (let i = 0; i < 30; i++) {
+			const peer = new Y.Doc({ gc: false });
+			peer.clientID = 10_000 + i;
+			Y.applyUpdate(peer, uBase);
+			const f = peer.getMap('root').get('folder');
+			childUpdates.push(captureUpdate(peer, () => { f.set('c' + i, i); }));
+		}
+		// Overwriting root.folder with a primitive cascades delete() onto all 30 children.
+		const overwriter = new Y.Doc({ gc: false });
+		overwriter.clientID = 99_999;
+		Y.applyUpdate(overwriter, uBase);
+		const uOverwrite = captureUpdate(overwriter, () => { overwriter.getMap('root').set('folder', 'flat'); });
+
+		// Measure exact before/after sizes offline.
+		const probe = new Y.Doc({ gc: false });
+		Y.applyUpdate(probe, uBase);
+		for (const cu of childUpdates) Y.applyUpdate(probe, cu);
+		const beforeBytes = Y.encodeStateAsUpdate(probe).byteLength;
+		Y.applyUpdate(probe, uOverwrite);
+		const afterBytes = Y.encodeStateAsUpdate(probe).byteLength;
+		expect(afterBytes).toBeGreaterThan(beforeBytes + uOverwrite.byteLength);
+
+		// Put ceiling tightly between before + update and real post-cascade size.
+		const ceiling = beforeBytes + uOverwrite.byteLength + 2;
+		expect(ceiling).toBeLessThan(afterBytes);
+
+		const auth = createCrdtAuthority({ gc: false, maxUpdateBytes: 2048, maxDocumentBytes: ceiling });
+		await auth.acquire('t');
+		expect(auth.admitUpdate('t', uBase).applied).toBe(true);
+		for (const cu of childUpdates) expect(auth.admitUpdate('t', cu).applied).toBe(true);
+		expect(auth.documentBytes('t')).toBe(beforeBytes);
+
+		// Consecutive refusals reuse the cached snapshot and never mutate live state.
+		const diffBefore = auth.diff('t');
+		for (let attempt = 0; attempt < 3; attempt++) {
+			const res = auth.admitUpdate('t', uOverwrite);
+			expect(res).toEqual({
+				ok: false,
+				applied: false,
+				bytes: null,
+				code: 'DOCUMENT_TOO_LARGE',
+				limit: ceiling,
+				actual: afterBytes,
+				documentBytes: beforeBytes
+			});
+			expect(Buffer.compare(auth.diff('t'), diffBefore)).toBe(0);
+		}
+		// A tiny valid edit still commits cleanly (clearing cached snapshot).
+		const tiny = captureUpdate(new Y.Doc({ gc: false }), (tx) => { tx.doc.getMap('root').set('ok', 1); });
+		if (beforeBytes + tiny.byteLength + 4 <= ceiling) {
+			expect(auth.admitUpdate('t', tiny).applied).toBe(true);
+		}
+		auth.destroy();
+	});
+
+	it('snapshots number[] length before reading elements so a mutating getter cannot run past maxUpdateBytes', async () => {
+		const auth = createCrdtAuthority({ maxUpdateBytes: 4, maxDocumentBytes: 1024 });
+		await auth.acquire('t');
+		let reads = 0;
+		const hostile = [0, 0];
+		Object.defineProperty(hostile, 0, {
+			enumerable: true,
+			configurable: true,
+			get() {
+				reads++;
+				// Appends past maxUpdateBytes during the read of element 0.
+				hostile.push(1, 2, 3, 4, 5, 6);
+				return 0;
+			}
+		});
+		const res = auth.admitUpdate('t', hostile);
+		expect(reads).toBe(1);
+		expect(res).toMatchObject({ ok: true, applied: false, code: 'DUPLICATE' });
+		auth.destroy();
 	});
 });

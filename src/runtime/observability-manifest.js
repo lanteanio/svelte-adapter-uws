@@ -290,6 +290,9 @@ const SIGNAL_DEFINITIONS = [
 	{ name: 'framework_assertion_violations_total', type: 'counter', labels: ['category', 'severity'], unit: null, scope: 'worker', aggregate: 'sum', help: 'Framework production-assertion violations by category and severity' },
 	{ name: 'framework_resource_growth_suspected_total', type: 'counter', labels: ['resource'], unit: null, scope: 'worker', aggregate: 'sum', optional: true, help: 'Sustained resource-growth suspicions raised by the optional auditor' },
 
+	// - Smooth authority --------------------------------------------------
+	{ name: 'smooth_commands_evicted_total', type: 'counter', labels: ['queue'], unit: null, scope: 'worker', aggregate: 'sum', optional: true, help: 'Smooth authority queued commands evicted at queueCap by queue' },
+
 	// - The snapshot's own completeness -----------------------------------
 	// Written by the merge itself, not by any worker. A merge that reached
 	// fewer workers than it asked is a partial answer, and an operator has to
@@ -385,6 +388,9 @@ const LABEL_DOMAINS = Object.freeze({
 				'decodeCache', 'envelopePrefixCache', 'staticCache'
 			])
 		})
+	}),
+	smooth_commands_evicted_total: Object.freeze({
+		queue: Object.freeze({ kind: 'enum', dataClass: 'operational', values: Object.freeze(['client', 'server']) })
 	})
 });
 

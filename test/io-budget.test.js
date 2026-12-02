@@ -1344,7 +1344,13 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// accounting hook, and wire.js adds the pure scalar leaseWorkerSaturation
 	// helper and finite-positive granted guard on leaseReportedSaturation. Scalar
 	// arithmetic and bookkeeping only; no frame byte is read, allocated, or copied.
-	ingress: 'd9762f1316ee1efa987cd5ef4f52cbd9758f8053e0b05198e63d635f6cca13ca',
+	// Re-pinned for smooth eviction observability (reached via utils.js ->
+	// utils/metrics.js -> observability-manifest.js): adds the optional
+	// smooth_commands_evicted_total counter and queue label domain (frozen
+	// literals) plus mirroredRegistries WeakMap and resolveMirroredRegistry in
+	// utils/metrics.js so smooth authorities share cluster mirroring. Off every
+	// frame path; no frame byte is read, allocated, or copied.
+	ingress: '9eeda11ba4291aea282e1e2b6f76ecce5b3ac93aad5007975dd967bbcd60e3de',
 	// Re-pinned for the publishWireBatch stamping-loop change: the
 	// drift is three scalar locals (a running highest seq and message/byte
 	// accumulators) plus the move of `maxSeenSeq.set`, `stats.m/b` and
@@ -2648,7 +2654,13 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// and utils/delivery-authorization.js throws closedSocketError() without
 	// invoking ws.send() on closed sockets. Scalar bookkeeping and closed-socket
 	// guards only; no frame byte is read, allocated, or copied.
-	platform: '3deffe638af7f0fb3985797f8c440c6e96c72c298c6e4f3d1d22b1c6362370a6',
+	// Re-pinned for smooth eviction observability (reached via utils.js ->
+	// utils/metrics.js -> observability-manifest.js and metric-profile.js):
+	// adds optional smooth_commands_evicted_total, its queue label domain,
+	// METRIC_SOURCE_GROUPS.smooth (frozen literals), and resolveMirroredRegistry
+	// WeakMap lookup in utils/metrics.js. Off every frame path; no frame byte
+	// is read, allocated, or copied.
+	platform: '96d1b3278d3d6c89bb76e93eb6cce9fb3618552d8a3b5f778e1b856328fbc852',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,
@@ -3197,7 +3209,12 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// closed-socket refusal guards in delivery-authorization without calling
 	// ws.send(). Scalar accounting and lifecycle guards only; no frame byte is
 	// read, allocated, or copied, and no copy primitive entered the graph.
-	'wire-fanout': 'b0d067cde945acb72b0b5cda81f75ff5d43311e9cc7610ac0280125236f401a7',
+	// Re-pinned for smooth eviction observability (reached via utils.js ->
+	// utils/metrics.js -> observability-manifest.js): adds optional
+	// smooth_commands_evicted_total, its queue label domain (frozen literals),
+	// and resolveMirroredRegistry WeakMap lookup in utils/metrics.js. Off every
+	// fan-out path; no frame byte is read, allocated, or copied.
+	'wire-fanout': '9a0c029e4fd4d6d2c8fb9151f84b290240cca461a4513e784dddc381083f927d',
 	// Re-pinned for the replenish backlog report, whose drift is this graph's
 	// own root module: requestNFrame's optional `queued` serialization arm (a
 	// client-to-server control-frame builder, called on no server frame path)
@@ -3341,7 +3358,12 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// `!backlog.failed` in drain(); reached utils/caps.js + utils/ws-symbols.js
 	// add scalar subscription-cap excess deltas. Held payload references and copy
 	// boundaries are unchanged; no frame byte is read, allocated, or copied.
-	'delivery-authorization': 'ae91e8a1633a7a71eb79f97ce6cf2d9f7eead550bf1c223e4f01d97f099a31d7',
+	// Re-pinned for smooth eviction observability (reached via
+	// utils/metrics.js -> observability-manifest.js): adds optional
+	// smooth_commands_evicted_total, its queue label domain (frozen literals),
+	// and resolveMirroredRegistry WeakMap lookup in utils/metrics.js. Off every
+	// frame path; held payload references and copy boundaries are unchanged.
+	'delivery-authorization': '6f45829d6eaf076593356aa4552778949062ef5749af59f3f99b762d4e015082',
 });
 /**
  * Insert a mutation at its marker. A marker that no longer occurs in the source

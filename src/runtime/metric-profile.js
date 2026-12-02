@@ -23,7 +23,8 @@ export const METRIC_SOURCE_GROUPS = Object.freeze(Object.fromEntries(Object.entr
 	'state-audit': ['state_divergence_total'],
 	relay: ['relay_gap_frames_total', 'relay_spill_quarantines_total', 'relay_spill_dropped_bytes_total', 'relay_spill_pending_age_seconds', 'relay_frame_refused_total', 'relay_frame_oversized_total'],
 	'framework-assertions': ['framework_assertion_violations_total'],
-	'resource-audit': ['framework_resource_growth_suspected_total']
+	'resource-audit': ['framework_resource_growth_suspected_total'],
+	smooth: ['smooth_commands_evicted_total']
 }).map(([name, signals]) => [name, Object.freeze(signals)])));
 
 const sourceNames = Object.keys(METRIC_SOURCE_GROUPS);

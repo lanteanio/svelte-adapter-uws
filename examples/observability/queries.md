@@ -63,6 +63,7 @@ Import `dashboard.v1.json` for a compact Grafana view of these target-preserving
 | `relay_frame_oversized_total` | counter | count | `rate(relay_frame_oversized_total{adapter="svelte-adapter-uws"}[5m])` | Per-worker quantity; the snapshot has already summed it across workers. |
 | `framework_assertion_violations_total` | counter | count | `rate(framework_assertion_violations_total{adapter="svelte-adapter-uws"}[5m])` | Per-worker quantity; the snapshot has already summed it across workers. |
 | `framework_resource_growth_suspected_total` | counter | count | `rate(framework_resource_growth_suspected_total{adapter="svelte-adapter-uws"}[5m])` | Per-worker quantity; the snapshot has already summed it across workers. (not always registered) |
+| `smooth_commands_evicted_total` | counter | count | `rate(smooth_commands_evicted_total{adapter="svelte-adapter-uws"}[5m])` | Per-worker quantity; the snapshot has already summed it across workers. (not always registered) |
 | `metrics_snapshot_workers_expected` | gauge | count | `metrics_snapshot_workers_expected{adapter="svelte-adapter-uws"}` | Written by the merge itself; no worker registers it. |
 | `metrics_snapshot_workers_reporting` | gauge | count | `metrics_snapshot_workers_reporting{adapter="svelte-adapter-uws"}` | Written by the merge itself; no worker registers it. |
 | `metrics_snapshot_degraded` | gauge | count | `metrics_snapshot_degraded{adapter="svelte-adapter-uws"}` | Written by the merge itself; no worker registers it. |

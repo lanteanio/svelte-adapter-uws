@@ -52,6 +52,8 @@ import { diagnosticError } from '../diagnostic.js';
 export const METRIC_REGISTRATIONS_SAMPLE = '__adapter_metrics_registrations__';
 
 let registryWrapped = false;
+/** @type {WeakMap<object, any>} */
+let mirroredRegistries = new WeakMap();
 
 /**
  * name -> labelKey -> counter/gauge value or cumulative histogram state
@@ -187,6 +189,18 @@ export function readMetricMirror() {
 export function resetMetricMirror() {
 	mirror.clear();
 	registryWrapped = false;
+	mirroredRegistries = new WeakMap();
+}
+
+/**
+ * Return the mirrored wrapper for an operator registry previously wrapped by
+ * `mirrorRegistry`, or `undefined` when that registry is standalone.
+ * @param {any} registry
+ * @returns {any}
+ */
+export function resolveMirroredRegistry(registry) {
+	if (registry === null || (typeof registry !== 'object' && typeof registry !== 'function')) return undefined;
+	return mirroredRegistries.get(registry);
 }
 
 /**
@@ -288,6 +302,7 @@ export function mirrorRegistry(registry) {
 			};
 		});
 	}
+	mirroredRegistries.set(registry, wrapped);
 	return wrapped;
 }
 

@@ -56,12 +56,21 @@
 import { createSharedRandom } from './random.js';
 import { SMOOTH_CAPABILITY, SMOOTH_SCHEMA_VERSION, SMOOTH_TOPIC_PREFIX, SmoothEncodeDict, encodeSmooth } from './codec.js';
 import { WS_CAPS } from '../../runtime/utils.js';
+import { containMetricInstrument, resolveMirroredRegistry } from '../../runtime/utils/metrics.js';
 import { wallEpoch } from '../../runtime/runtime.js';
 
 import { readPluginOptions, assertBooleanOption } from '../_shared/options.js';
 
-const AUTHORITY_OPTION_KEYS = new Set(['apply', 'onMissing', 'queueCap', 'maxCommandsPerTick', 'validateCommand']);
+const AUTHORITY_OPTION_KEYS = new Set(['apply', 'onMissing', 'queueCap', 'maxCommandsPerTick', 'validateCommand', 'metrics', 'onEvict']);
 const WIRE_OPTION_KEYS = new Set(['binary', 'timeSource']);
+/**
+ * Cache the contained `smooth_commands_evicted_total` counter per target
+ * registry so multiple smooth authorities sharing one strict Prometheus
+ * registry (e.g. `platform.metrics` across rooms) do not collide on duplicate
+ * metric registration. `null` records a registry whose counter lacked `.inc`.
+ * @type {WeakMap<object, any>}
+ */
+const evictedCounters = new WeakMap();
 
 // Re-exported so a server-side consumer reaches the whole smooth server
 // surface through one subpath (the topic prefix names the wire topics, the
@@ -75,8 +84,8 @@ export { SMOOTH_CAPABILITY, SMOOTH_SCHEMA_VERSION, SMOOTH_TOPIC_PREFIX } from '.
 export { decodeSmoothCommandBatch, SMOOTH_COMMAND_CAPABILITY, SMOOTH_COMMAND_SCHEMA_VERSION } from './codec.js';
 export { registerIngress } from '../../runtime/handler/ingress.js';
 
-/** Synchronous bind-time policy support for registered ingress kinds. */
-export const features = /* @__PURE__ */ Object.freeze({ ingressBind: true });
+/** Feature flags exposed through a namespace import. */
+export const features = /* @__PURE__ */ Object.freeze({ ingressBind: true, evictionStats: true });
 // Stateless cell-snapshot wire (spatial cell-topic interest). The stateless twin
 // of the smooth codec: `shared: true`, so a cell topic fans out natively to its
 // subscribers. Consumed by the realtime smooth server (per-cell publish) and the
@@ -122,7 +131,9 @@ const DEFAULT_QUEUE_CAP = 1024;
  *   onMissing?: (state: any, lastCommand: any) => any,
  *   queueCap?: number,
  *   validateCommand?: (command: unknown) => boolean,
- *   maxCommandsPerTick?: number
+ *   maxCommandsPerTick?: number,
+ *   metrics?: { counter: (name: string, help: string, labelNames?: string[]) => { inc: (labels?: Record<string, string>, value?: number) => void } },
+ *   onEvict?: (key: string, count: number, reason: 'client' | 'server') => void
  * }} options caller-resolved hooks and queue bound; an explicit command
  *   budget must be a positive integer.
  */
@@ -135,6 +146,12 @@ export function createSmoothAuthority(options) {
 	if (options.queueCap !== undefined && (!Number.isInteger(options.queueCap) || options.queueCap < 1)) throw new Error('smooth: queueCap must be a positive integer');
 	const validateCommand = options.validateCommand;
 	if (validateCommand !== undefined && typeof validateCommand !== 'function') throw new Error('smooth: validateCommand must be a function');
+	const onEvict = options.onEvict;
+	if (onEvict !== undefined && typeof onEvict !== 'function') throw new Error('smooth: onEvict must be a function');
+	const metrics = options.metrics;
+	if (metrics !== undefined && (metrics === null || (typeof metrics !== 'object' && typeof metrics !== 'function') || typeof metrics.counter !== 'function')) {
+		throw new Error('smooth: metrics must provide a counter(name, help, labelNames) function');
+	}
 	const configuredLimit = options.maxCommandsPerTick;
 	if (configuredLimit !== undefined && (!Number.isInteger(configuredLimit) || configuredLimit < 1)) {
 		throw new Error('maxCommandsPerTick must be an integer greater than or equal to 1');
@@ -144,17 +161,68 @@ export function createSmoothAuthority(options) {
 	const onMissing = options.onMissing;
 	const queueCap = options.queueCap ?? DEFAULT_QUEUE_CAP;
 
+	const metricTarget = metrics !== undefined ? (resolveMirroredRegistry(metrics) ?? metrics) : undefined;
+	let mEvicted;
+	if (metricTarget !== undefined) {
+		const cached = evictedCounters.get(metricTarget);
+		if (cached !== undefined) {
+			mEvicted = cached === null ? undefined : cached;
+		} else {
+			mEvicted = containMetricInstrument(metricTarget.counter(
+				'smooth_commands_evicted_total',
+				'Smooth authority queued commands evicted at queueCap by queue',
+				['queue']
+			));
+			if (mEvicted === undefined || typeof mEvicted.inc !== 'function') mEvicted = undefined;
+			evictedCounters.set(metricTarget, mEvicted ?? null);
+		}
+	}
+
+	let clientEvictedTotal = 0;
+	let serverEvictedTotal = 0;
+	let onEvictErrorsTotal = 0;
+
 	/**
 	 * @type {Map<string, {
 	 *   state: any,
 	 *   ws: any,
 	 *   queue: Array<{ id: number, cmd: any }>,
+	 *   serverQueue?: Array<{ id: number, cmd: any }>,
 	 *   lastAckedId: number,
 	 *   lastCommand: any,
-	 *   active: boolean
+	 *   active: boolean,
+	 *   clientEvicted: number,
+	 *   serverEvicted: number
 	 * }>}
 	 */
 	const entities = new Map();
+
+	/**
+	 * Record an eviction after the queue mutation has settled. Only invoked on
+	 * the cold eviction path so the steady-state hot path stays branch-cheap.
+	 * @param {string} key
+	 * @param {{ clientEvicted: number, serverEvicted: number }} e
+	 * @param {'client' | 'server'} reason
+	 * @param {number} count
+	 */
+	function recordEviction(key, e, reason, count) {
+		if (reason === 'client') {
+			e.clientEvicted += count;
+			clientEvictedTotal += count;
+			if (mEvicted !== undefined) mEvicted.inc({ queue: 'client' }, count);
+		} else {
+			e.serverEvicted += count;
+			serverEvictedTotal += count;
+			if (mEvicted !== undefined) mEvicted.inc({ queue: 'server' }, count);
+		}
+		if (onEvict !== undefined) {
+			try {
+				onEvict(key, count, reason);
+			} catch {
+				onEvictErrorsTotal++;
+			}
+		}
+	}
 
 	const rng = createSharedRandom();
 	const ctx = { firstTime: true, rng, key: null };
@@ -204,7 +272,7 @@ export function createSmoothAuthority(options) {
 		ensure(key, ws, initialState, opts) {
 			let e = entities.get(key);
 			if (e === undefined) {
-				e = { state: initialState, ws, queue: [], lastAckedId: 0, lastCommand: undefined, active: opts !== undefined && opts.active === true };
+				e = { state: initialState, ws, queue: [], lastAckedId: 0, lastCommand: undefined, active: opts !== undefined && opts.active === true, clientEvicted: 0, serverEvicted: 0 };
 				entities.set(key, e);
 			} else if (e.ws !== ws) {
 				e.ws = ws;
@@ -224,16 +292,18 @@ export function createSmoothAuthority(options) {
 		 */
 		enqueue(key, commands) {
 			const e = entities.get(key);
-			if (e === undefined || !Array.isArray(commands) || commands.length === 0) return false;
+			if (e === undefined || !Array.isArray(commands)) return false;
+			const len = commands.length;
+			if (len === 0) return false;
 			// Only the newest `queueCap` entries of an oversized batch can
 			// survive, so older entries are never even examined, and eviction
 			// of existing entries happens in ONE bulk drop - the per-call cost
 			// is bounded by the cap, never by the (client-controlled) batch
 			// length times the cap.
-			const start = commands.length > queueCap ? commands.length - queueCap : 0;
+			const start = len > queueCap ? len - queueCap : 0;
 			const accepted = validateCommand === undefined ? null : [];
 			let incoming = 0;
-			for (let i = start; i < commands.length; i++) {
+			for (let i = start; i < len; i++) {
 				const c = commands[i];
 				if (!c || typeof c.id !== 'number' || !Number.isInteger(c.id) || c.id < 0) continue;
 				if (accepted !== null) {
@@ -250,17 +320,24 @@ export function createSmoothAuthority(options) {
 				}
 				incoming++;
 			}
-			if (incoming === 0) return false;
+			// Guard against re-entrant removal/rebind inside validateCommand.
+			if (accepted !== null && entities.get(key) !== e) return false;
+			if (incoming === 0) {
+				if (start > 0) recordEviction(key, e, 'client', start);
+				return false;
+			}
 			const overflow = e.queue.length + incoming - queueCap;
-			if (overflow > 0) e.queue.splice(0, overflow);
+			const spliced = overflow > 0 ? e.queue.splice(0, overflow).length : 0;
 			if (accepted !== null) {
 				for (const c of accepted) e.queue.push(c);
 			} else {
-				for (let i = start; i < commands.length; i++) {
+				for (let i = start; i < len; i++) {
 					const c = commands[i];
 					if (c && typeof c.id === 'number' && Number.isInteger(c.id) && c.id >= 0) e.queue.push(c);
 				}
 			}
+			const evicted = start + spliced;
+			if (evicted > 0) recordEviction(key, e, 'client', evicted);
 			return true;
 		},
 
@@ -284,9 +361,14 @@ export function createSmoothAuthority(options) {
 			if (e === undefined) return false;
 			if (e.serverQueue === undefined) e.serverQueue = [];
 			// Same drop-oldest flood bound as the command queue.
-			if (e.serverQueue.length >= queueCap) e.serverQueue.shift();
+			let evicted = false;
+			if (e.serverQueue.length >= queueCap) {
+				e.serverQueue.shift();
+				evicted = true;
+			}
 			serverId -= 1;
 			e.serverQueue.push({ id: serverId, cmd });
+			if (evicted) recordEviction(key, e, 'server', 1);
 			return true;
 		},
 
@@ -391,7 +473,10 @@ export function createSmoothAuthority(options) {
 							// callback side effects remain the caller's responsibility.
 							e.queue = queue.concat(e.queue);
 							const overflow = e.queue.length - queueCap;
-							if (overflow > 0) e.queue.splice(0, overflow);
+							if (overflow > 0) {
+								const spliced = e.queue.splice(0, overflow).length;
+								if (spliced > 0) recordEviction(key, e, 'client', spliced);
+							}
 						}
 						(failures ??= []).push({ key, commandId, cause: error });
 						continue;
@@ -505,6 +590,51 @@ export function createSmoothAuthority(options) {
 		/** One entity's record, or undefined. */
 		get(key) {
 			return entities.get(key);
+		},
+
+		/**
+		 * Snapshot of queue-eviction accounting. With no argument, returns
+		 * live entity count, authority-wide cumulative eviction totals (split
+		 * by `client` and `server`), `onEvictErrorsTotal`, and per-entity
+		 * eviction counts for every live entity. With `key`, returns that
+		 * entity's `{ client, server, total }` eviction counts in O(1), or
+		 * `undefined` when the entity is not live.
+		 * @param {string} [key]
+		 */
+		stats(key) {
+			if (key !== undefined) {
+				const e = entities.get(key);
+				if (e === undefined) return undefined;
+				return {
+					client: e.clientEvicted,
+					server: e.serverEvicted,
+					total: e.clientEvicted + e.serverEvicted
+				};
+			}
+			/** @type {Record<string, { client: number, server: number, total: number }>} */
+			const byEntity = {};
+			for (const [k, e] of entities) {
+				Object.defineProperty(byEntity, k, {
+					value: {
+						client: e.clientEvicted,
+						server: e.serverEvicted,
+						total: e.clientEvicted + e.serverEvicted
+					},
+					enumerable: true,
+					configurable: true,
+					writable: true
+				});
+			}
+			return {
+				entities: entities.size,
+				evicted: {
+					client: clientEvictedTotal,
+					server: serverEvictedTotal,
+					total: clientEvictedTotal + serverEvictedTotal
+				},
+				onEvictErrorsTotal,
+				byEntity
+			};
 		},
 
 		/** Number of live entities. */

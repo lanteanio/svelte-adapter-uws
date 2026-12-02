@@ -689,3 +689,7 @@ threshold nobody could justify.
 - `fd_soft_limit` - a constant; the headroom ratio is what matters.
 - `metrics_snapshot_workers_expected`, `metrics_snapshot_workers_reporting` -
   alerted as the comparison between them.
+- `smooth_commands_evicted_total` - optional plugin counter emitted only when a
+  smooth authority is wired with `metrics`. Eviction budgets are workload- and
+  tick-rate-specific; chart by `queue` (`client` or `server`) alongside
+  per-entity `authority.stats()` and `onEvict` telemetry.
