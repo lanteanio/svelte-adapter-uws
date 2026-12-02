@@ -36,7 +36,7 @@ deployments should follow the ordered [ecosystem sequence](./docs/migrations/eco
 [operations pack v1](./docs/operations/v1/README.md) |
 [capacity kit v1](./docs/capacity/v1/README.md) |
 [translation contract](./docs/translating.md) |
-[compatibility manifest](./docs/compatibility.v1.csv) |
+[compatibility manifest](./docs/compatibility.v2.csv) |
 [protocol conformance](./docs/protocol-conformance.md) |
 [protocol schema](./protocol.schema.json) | [test vectors](./test-vectors/README.md) |
 [current release](./docs/releases/0.6.0-next.98.md) |
@@ -196,31 +196,29 @@ deployments should follow the ordered [ecosystem sequence](./docs/migrations/eco
 The three ecosystem packages move together. Bump them as a group:
 
 <!-- compatibility:start -->
-> **Prerelease channel:** This branch documents the staged, unpublished `0.6.0-next.98` candidate. Maintainers publish all three ecosystem packages together before the exact candidate is installable. The moving `@next` tag may currently resolve an earlier published candidate; `@latest` remains the stable `0.5.x` line.
+> **Prerelease channel:** This branch documents the staged, unpublished `0.6.0-next.98` candidate. Maintainers qualify and publish all three ecosystem packages together before the exact candidate is installable. The moving `@next` tag may currently resolve an earlier published candidate; `@latest` remains the stable `0.5.x` line.
 
 | Channel | `svelte-adapter-uws` | `svelte-realtime` | `svelte-adapter-uws-extensions` | SvelteKit the adapter gate builds | Install tag | Runtime |
 |---|---|---|---|---|---|---|
 | legacy | `0.4.x` | `0.4.x` | `0.4.x` | n/a | n/a | n/a |
 | stable | `0.5.12` | `0.5.x` | `0.5.x` | n/a | `@latest` | Node `>=22.0.0`; uWS `v20.69.0` |
-| prerelease | `0.6.0-next.98` | `0.6.0-next.92` | `0.6.0-next.65` | `2.70.4`, `3.4.1` | `@next` after publish; may currently be older | Node `>=22.0.0`; uWS `v20.69.0` |
+| prerelease | `0.6.0-next.98` | `0.6.0-next` | `0.6.0-next` | `2.70.4`, `3.4.1` | `@next` after publish; may currently be older | Node `>=22.0.0`; uWS `v20.69.0` |
 
-Installable tuples (machine-readable as `installTuple` in `svelte-adapter-uws/package.json`; tools resolve the current one per dist-tag from registry metadata, see [releasing](./docs/releasing.md#install-tuples)):
+Adapter release facts (`installTuple` schema v2 in `svelte-adapter-uws/package.json`; sibling pairings are qualified per release train and resolved from registry metadata, see [releasing](./docs/releasing.md#install-tuples)):
 
-| Tuple | `svelte-adapter-uws` | `svelte-realtime` | `svelte-adapter-uws-extensions` | SvelteKit range (tested) | Runtime |
-|---|---|---|---|---|---|
-| this release | `0.6.0-next.98` | `0.6.0-next.92` | `0.6.0-next.65` | `^2.0.0 \|\| ^3.0.0` (`2.70.4`, `3.4.1`) | Node `>=22.0.0`; uWS `v20.69.0` |
-| published | `0.5.12` | `0.5.16` | `0.5.11` | `^2.0.0 \|\| ^3.0.0` (`2.70.2`, `3.0.1`) | Node `>=22.0.0`; uWS `v20.69.0` |
+| Release | `svelte-adapter-uws` | Wire protocol | SvelteKit range (tested) | Runtime |
+|---|---|---|---|---|
+| this release | `0.6.0-next.98` | `1` | `^2.0.0 \|\| ^3.0.0` (`2.70.4`, `3.4.1`) | Node `>=22.0.0`; uWS `v20.69.0` |
 
-Choose one complete tuple; do not mix rows. Install the adapter, then only the sibling packages you use:
+Choose one complete adapter/native-addon row; do not mix lines. Install matching sibling packages (`svelte-realtime`, `svelte-adapter-uws-extensions`) from the same release train:
 
 ```bash
-# this release: svelte-adapter-uws 0.6.0-next.98 (run only after coordinated publication)
+# prerelease: svelte-adapter-uws 0.6.0-next.98 (staged; run only after coordinated publication)
 npm install svelte-adapter-uws@0.6.0-next.98
-npm install svelte-realtime@0.6.0-next.92 svelte-adapter-uws-extensions@0.6.0-next.65
 npm exec -- svelte-adapter-uws-preflight
-# published: svelte-adapter-uws 0.5.12
+# @next is moving and may still resolve an earlier published candidate.
+# stable: svelte-adapter-uws 0.5.12 (@latest)
 npm install svelte-adapter-uws@0.5.12 github:uNetworking/uWebSockets.js#v20.69.0
-npm install svelte-realtime@0.5.16 svelte-adapter-uws-extensions@0.5.11
 ```
 <!-- compatibility:end -->
 

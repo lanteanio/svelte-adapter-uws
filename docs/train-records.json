@@ -1,0 +1,62 @@
+{
+	"schemaVersion": 1,
+	"records": [
+		{
+			"adapter": "0.5.12",
+			"siblings": {
+				"svelte-realtime": "0.5.16",
+				"svelte-adapter-uws-extensions": "0.5.11"
+			},
+			"native": "github:uNetworking/uWebSockets.js#v20.69.0",
+			"node": ">=22.0.0",
+			"requires": {
+				"node": ">=22.0.0",
+				"@sveltejs/kit": "^2.0.0 || ^3.0.0",
+				"svelte": "^4.0.0 || ^5.0.0"
+			},
+			"tested": {
+				"@sveltejs/kit": [
+					"2.70.2",
+					"3.0.1"
+				]
+			},
+			"preflight": null,
+			"qualification": {
+				"verifiedAt": "2026-10-30",
+				"reports": [
+					"docs/qualification/0.5.12/linux-x64-kit2.70.2.json",
+					"docs/qualification/0.5.12/linux-x64-kit3.0.1.json",
+					"docs/qualification/0.5.12/win32-x64-kit2.70.2.json",
+					"docs/qualification/0.5.12/win32-x64-kit3.0.1.json"
+				]
+			}
+		},
+		{
+			"adapter": "0.6.0-next.96",
+			"siblings": {
+				"svelte-realtime": "0.6.0-next.91",
+				"svelte-adapter-uws-extensions": "0.6.0-next.64"
+			},
+			"native": "https://github.com/uNetworking/uWebSockets.js/archive/refs/tags/v20.69.0.tar.gz",
+			"node": ">=22.0.0",
+			"requires": {
+				"node": ">=22.0.0",
+				"@sveltejs/kit": "^2.0.0",
+				"svelte": "^4.0.0 || ^5.0.0"
+			},
+			"tested": {
+				"@sveltejs/kit": [
+					"2.70.2"
+				]
+			},
+			"preflight": "svelte-adapter-uws-preflight",
+			"qualification": {
+				"verifiedAt": "2026-10-30",
+				"reports": [
+					"docs/qualification/0.6.0-next.96/linux-x64-kit2.70.2.json",
+					"docs/qualification/0.6.0-next.96/win32-x64-kit2.70.2.json"
+				]
+			}
+		}
+	]
+}

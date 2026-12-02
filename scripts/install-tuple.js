@@ -1,33 +1,35 @@
 /**
- * The installable ecosystem tuple: which exact svelte-realtime and
- * svelte-adapter-uws-extensions versions install together with an exact
- * svelte-adapter-uws version, under which prerequisite ranges.
+ * The adapter release manifest (`installTuple`) and ecosystem train resolution.
  *
- * Every adapter release declares its own tuple in package.json under
- * `installTuple`, so the npm registry's metadata for a version (and for a
- * dist-tag) carries it, and an installed copy exposes it through
- * `svelte-adapter-uws/package.json`. The adapter facts themselves - version,
- * Node engine, peer ranges, native addon spec, preflight binary - are read from
- * the same manifest rather than repeated. Releases published before the field
- * existed are covered by `installTuple.published`: immutable records, each
- * qualified by committed install-graph reports.
+ * From schemaVersion 2 onward, `package.json` `installTuple` carries ONLY the
+ * adapter's own release facts: `{ schemaVersion: 2, wireProtocol, requires,
+ * tested }`. No shipped file names an unpublished sibling version or commit
+ * SHA. Historical and post-publish train pairings live in the dev-side record
+ * `docs/train-records.json` (excluded from the published tarball and written
+ * once from npm registry metadata after all three packages publish).
  *
- * resolveInstallTuple is the consumer procedure: given registry packuments it
- * returns the newest tuple on a dist-tag whose siblings are published and whose
- * peer graph closes under npm's own semantics. A tool installs exactly that.
+ * Consumer resolution (`resolveInstallTuple`) reads both schemaVersion 1
+ * releases already published on npm (such as 0.6.0-next.97 and their embedded
+ * `published` records) and schemaVersion 2 releases paired with dev-side train
+ * records or compatible published siblings under npm's peer-graph semantics.
  */
 import { intersects, major, minor, prerelease, rcompare, satisfies, subset, valid, validRange } from 'semver';
 
 export const ADAPTER = 'svelte-adapter-uws';
 export const SIBLINGS = ['svelte-realtime', 'svelte-adapter-uws-extensions'];
 export const ECOSYSTEM = [ADAPTER, ...SIBLINGS];
+/** Exact dependency and publish order for a coordinated three-package train. */
+export const PUBLISH_ORDER = [ADAPTER, 'svelte-adapter-uws-extensions', 'svelte-realtime'];
 export const PREFLIGHT_BIN = 'svelte-adapter-uws-preflight';
 export const NATIVE = 'uWebSockets.js';
 export const REQUIREMENTS = ['node', '@sveltejs/kit', 'svelte'];
 export const CHANNELS = ['latest', 'next'];
 export const REGISTRY = 'https://registry.npmjs.org/';
 export const QUALIFICATION_REPORT_SCHEMA = 1;
-/** Platforms every qualification must cover, each for every tested SvelteKit version. */
+export const TRAIN_QUALIFICATION_SCHEMA = 1;
+export const TRAIN_RECORDS_SCHEMA = 1;
+export const TRAIN_RECORDS_PATH = 'docs/train-records.json';
+/** Platforms every install-graph qualification must cover, each for every tested SvelteKit version. */
 export const REQUIRED_PLATFORMS = ['linux-x64', 'win32-x64'];
 /** The first adapter release whose package.json declares installTuple. */
 export const TUPLE_FIELD_SINCE = '0.6.0-next.97';
@@ -51,13 +53,20 @@ export function qualificationDir(version) {
 	return 'docs/qualification/' + version;
 }
 
-const TUPLE_KEYS = ['schemaVersion', 'siblings', 'requires', 'tested', 'published'];
+const TUPLE_V2_KEYS = ['schemaVersion', 'wireProtocol', 'requires', 'tested'];
 // What a qualification folder's tuple file holds: the tuple in record form.
 const QUALIFIED_TUPLE_KEYS = ['adapter', 'siblings', 'native', 'node', 'requires', 'tested', 'preflight'];
 const RECORD_KEYS = [...QUALIFIED_TUPLE_KEYS, 'qualification'];
+const OPTIONAL_RECORD_KEYS = ['bundledNative', 'wireProtocol', 'registry'];
+const REGISTRY_ENTRY_KEYS = ['version', 'commit', 'integrity', 'shasum', 'publishedAt'];
 const CALENDAR_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const CANONICAL_UTC_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 const PLATFORM_RE = /^(?:linux|darwin|win32)-(?:x64|arm64)$/;
 const REPORT_PATH_RE = /^docs\/qualification\/[a-z0-9.+-]+\/[a-z0-9.+-]+\.json$/;
+const GIT_SHA_RE = /^[0-9a-f]{40}$/;
+const INTEGRITY_RE = /^sha512-[A-Za-z0-9+/]+={0,2}$/;
+const SHASUM_RE = /^[0-9a-f]{40}$/;
+const NATIVE_SPEC_RE = /^(?:github:uNetworking\/uWebSockets\.js#v\d+\.\d+\.\d+|https:\/\/github\.com\/uNetworking\/uWebSockets\.js\/archive\/refs\/tags\/v\d+\.\d+\.\d+\.tar\.gz)$/;
 
 // npm resolves peer ranges loosely and without includePrerelease
 // (arborist dep-valid), so a prerelease satisfies only a range that names a
@@ -68,12 +77,15 @@ const plain = (value) => Object.prototype.toString.call(value) === '[object Obje
 const exact = (value) => typeof value === 'string' && valid(value) === value;
 const range = (value) => typeof value === 'string' && value.trim() === value && value !== '' && !/[\r\n]/.test(value) && validRange(value, NPM_RANGE) !== null;
 // One spelling per range: single spaces, `||` alternatives in a fixed order.
-const requirementRange = (value) => typeof value === 'string' && range(value.trim().replace(/\s+/g, ' '));
+const requirementRange = (value) => typeof value === 'string' && !/[\r\n]/.test(value) && range(value.trim().replace(/\s+/g, ' '));
 const spelling = (value) => value.split('||').map((part) => part.trim().replace(/\s+/g, ' ')).sort().join(' || ');
 // What a member declares for a prerequisite: its peer range, or its Node engine.
 const declaration = (member, name) => (name === 'node' ? member.node : member.peerDependencies?.[name]);
 const train = (version) => major(version) + '.' + minor(version);
 const isPrerelease = (version) => prerelease(version) !== null;
+const positiveInt = (value) => Number.isInteger(value) && value >= 1;
+const canonicalUtc = (value) => typeof value === 'string' && CANONICAL_UTC_RE.test(value) &&
+	!Number.isNaN(Date.parse(value)) && new Date(value).toISOString() === value;
 
 function exactKeys(value, keys, label, errors) {
 	if (!plain(value)) {
@@ -92,25 +104,22 @@ function exactKeys(value, keys, label, errors) {
 	return true;
 }
 
-/**
- * The shape shared by a release's own tuple and a published record:
- * exact sibling versions in the adapter's train and stability class, the
- * prerequisite ranges, and the exact tested SvelteKit versions inside them.
- */
-function validateTupleBody(body, adapterVersion, label, errors, validRequirement = range) {
-	if (exactKeys(body.siblings, SIBLINGS, label + ' siblings', errors)) {
-		for (const name of SIBLINGS) {
-			const version = body.siblings[name];
-			if (!exact(version)) {
-				errors.push(label + ' ' + name + ': must be an exact version, not ' + JSON.stringify(version));
-				continue;
-			}
-			if (exact(adapterVersion) && train(version) !== train(adapterVersion))
-				errors.push(label + ' ' + name + '@' + version + ' mixes release trains with ' + ADAPTER + '@' + adapterVersion);
-			if (exact(adapterVersion) && isPrerelease(version) !== isPrerelease(adapterVersion))
-				errors.push(label + ' ' + name + '@' + version + ' crosses stable and prerelease with ' + ADAPTER + '@' + adapterVersion);
+function validateSiblings(siblings, adapterVersion, label, errors) {
+	if (!exactKeys(siblings, SIBLINGS, label + ' siblings', errors)) return;
+	for (const name of SIBLINGS) {
+		const version = siblings[name];
+		if (!exact(version)) {
+			errors.push(label + ' ' + name + ': must be an exact version, not ' + JSON.stringify(version));
+			continue;
 		}
+		if (exact(adapterVersion) && train(version) !== train(adapterVersion))
+			errors.push(label + ' ' + name + '@' + version + ' mixes release trains with ' + ADAPTER + '@' + adapterVersion);
+		if (exact(adapterVersion) && isPrerelease(version) !== isPrerelease(adapterVersion))
+			errors.push(label + ' ' + name + '@' + version + ' crosses stable and prerelease with ' + ADAPTER + '@' + adapterVersion);
 	}
+}
+
+function validateRequiresAndTested(body, label, errors, validRequirement = range) {
 	let requiresValid = exactKeys(body.requires, REQUIREMENTS, label + ' requires', errors);
 	if (requiresValid) {
 		for (const name of REQUIREMENTS) {
@@ -133,6 +142,16 @@ function validateTupleBody(body, adapterVersion, label, errors, validRequirement
 		}
 	}
 	return requiresValid;
+}
+
+/**
+ * The shape shared by a v1 tuple and a train record: exact sibling versions in
+ * the adapter's train and stability class, the prerequisite ranges, and the
+ * exact tested SvelteKit versions inside them.
+ */
+function validateTupleBody(body, adapterVersion, label, errors, validRequirement = range) {
+	validateSiblings(body.siblings, adapterVersion, label, errors);
+	return validateRequiresAndTested(body, label, errors, validRequirement);
 }
 
 /**
@@ -184,6 +203,10 @@ export function tupleGraphErrors(members, requires, label) {
 		for (const [peer, wanted] of Object.entries(member.peerDependencies ?? {})) {
 			const target = byName.get(peer);
 			if (target === undefined) continue;
+			if (!range(wanted)) {
+				errors.push(label + ': ' + member.name + '@' + member.version + ' declares peer ' + peer + ' ' + JSON.stringify(wanted) + ', which is not a valid range');
+				continue;
+			}
 			if (!satisfies(target.version, wanted, NPM_RANGE))
 				errors.push(label + ': ' + member.name + '@' + member.version + ' peer ' + peer + ' ' + wanted +
 					' does not accept ' + peer + '@' + target.version);
@@ -202,8 +225,8 @@ export function tupleGraphErrors(members, requires, label) {
 		if (member.node !== undefined) entries.push(['node', member.node]);
 		for (const [peer, wanted] of entries) {
 			if (byName.has(peer)) continue;
-			// A range npm cannot read is refused here rather than thrown on below.
-			if (typeof wanted !== 'string' || validRange(wanted, NPM_RANGE) === null) {
+			// A range npm cannot read (or an empty/blank/multiline range) is refused here rather than thrown on below.
+			if (!requirementRange(wanted)) {
 				errors.push(label + ': ' + member.name + '@' + member.version + ' declares ' + peer + ' ' + JSON.stringify(wanted) + ', which is not a valid range');
 				continue;
 			}
@@ -263,85 +286,201 @@ export function siblingMember(manifest) {
 	};
 }
 
+function trainRecordList(trainRecords) {
+	if (Array.isArray(trainRecords)) return trainRecords;
+	if (plain(trainRecords) && Array.isArray(trainRecords.records)) return trainRecords.records;
+	return [];
+}
+
 /**
- * Validate this checkout's `installTuple`.
+ * Validate a joint pre-publish train qualification report (`schemaVersion: 1`).
+ * Valid evidence ONLY when `ok === true`, every scenario passed with zero
+ * failures and zero skips, and every one of the three packages matches the
+ * expected version, commit (when constrained) and sha512 integrity.
+ * Unknown keys are ignored for forward compatibility.
+ *
+ * @param {any} report
+ * @param {Array<{ name: string, version: string, commit?: string | null, integrity: string }>} expectedPackages
+ * @param {string} label
+ * @returns {string[]}
+ */
+export function trainQualificationReportErrors(report, expectedPackages, label) {
+	const errors = [];
+	if (!plain(report)) return [label + ': not a qualification report object'];
+	if (report.schemaVersion !== TRAIN_QUALIFICATION_SCHEMA)
+		return [label + ': unsupported train qualification report schemaVersion ' + JSON.stringify(report.schemaVersion)];
+	if (typeof report.ok !== 'boolean') errors.push(label + ': ok must be a boolean');
+	if (typeof report.platform !== 'string' || !PLATFORM_RE.test(report.platform)) errors.push(label + ': unknown platform ' + JSON.stringify(report.platform));
+	if (typeof report.node !== 'string' || report.node.trim() === '') errors.push(label + ': node must be a non-empty string');
+	if (typeof report.commit !== 'string' || !GIT_SHA_RE.test(report.commit)) errors.push(label + ': commit must be a 40-hex git SHA');
+	if (!Array.isArray(report.packages) || report.packages.length !== PUBLISH_ORDER.length) {
+		errors.push(label + ': packages must list all three ecosystem packages');
+	} else {
+		const expectedByName = new Map((expectedPackages ?? []).map((entry) => [entry.name, entry]));
+		const seen = new Set();
+		for (const entry of report.packages) {
+			if (!plain(entry) || typeof entry.name !== 'string' || !PUBLISH_ORDER.includes(entry.name)) {
+				errors.push(label + ': package entry must name an ecosystem package');
+				continue;
+			}
+			if (seen.has(entry.name)) {
+				errors.push(label + ': duplicate package entry for ' + entry.name);
+				continue;
+			}
+			seen.add(entry.name);
+			if (!exact(entry.version)) errors.push(label + ': ' + entry.name + ' version must be exact semver');
+			if (typeof entry.commit !== 'string' || !GIT_SHA_RE.test(entry.commit))
+				errors.push(label + ': ' + entry.name + ' commit must be a 40-hex git SHA');
+			if (typeof entry.integrity !== 'string' || !INTEGRITY_RE.test(entry.integrity))
+				errors.push(label + ': ' + entry.name + ' integrity must be a sha512 SRI digest');
+			const expected = expectedByName.get(entry.name);
+			if (!expected) {
+				errors.push(label + ': no candidate or registry expectation for ' + entry.name);
+				continue;
+			}
+			if (entry.version !== expected.version)
+				errors.push(label + ': ' + entry.name + ' version ' + entry.version + ' does not match expected ' + expected.version);
+			if (expected.commit && entry.commit !== expected.commit)
+				errors.push(label + ': ' + entry.name + ' commit ' + entry.commit + ' does not match expected ' + expected.commit);
+			if (entry.integrity !== expected.integrity)
+				errors.push(label + ': ' + entry.name + ' integrity ' + entry.integrity + ' does not match expected ' + expected.integrity);
+		}
+		for (const name of PUBLISH_ORDER) {
+			if (!seen.has(name)) errors.push(label + ': missing package entry for ' + name);
+		}
+	}
+	let allScenariosPassed = true;
+	if (!Array.isArray(report.scenarios) || report.scenarios.length === 0) {
+		errors.push(label + ': scenarios must be a non-empty array');
+		allScenariosPassed = false;
+	} else {
+		for (const [index, scenario] of report.scenarios.entries()) {
+			const where = label + ' scenarios[' + index + ']';
+			if (!plain(scenario)) {
+				errors.push(where + ': must be an object');
+				allScenariosPassed = false;
+				continue;
+			}
+			if (typeof scenario.name !== 'string' || scenario.name.trim() === '') errors.push(where + ': name must be a non-empty string');
+			if (!['passed', 'failed', 'skipped'].includes(scenario.status)) errors.push(where + ': invalid status ' + JSON.stringify(scenario.status));
+			for (const count of ['passed', 'failed', 'skipped']) {
+				if (!Number.isInteger(scenario[count]) || scenario[count] < 0) errors.push(where + ': ' + count + ' must be a non-negative integer');
+			}
+			if (!Array.isArray(scenario.failedTitles) || !scenario.failedTitles.every((title) => typeof title === 'string')) {
+				errors.push(where + ': failedTitles must be an array of strings');
+			} else if (scenario.failed === 0 && scenario.failedTitles.length > 0) {
+				errors.push(where + ': failedTitles must be empty when failed is 0');
+			} else if (scenario.failed > 0 && scenario.failedTitles.length === 0) {
+				errors.push(where + ': failedTitles must list failed titles when failed > 0');
+			}
+			if (scenario.status !== 'passed' || scenario.passed < 1 || scenario.failed !== 0 || scenario.skipped !== 0) {
+				allScenariosPassed = false;
+				errors.push(where + ' (' + (scenario.name ?? 'unnamed') + '): scenario did not pass cleanly');
+			}
+		}
+	}
+	if (report.ok !== true || !allScenariosPassed) errors.push(label + ': qualification report did not pass');
+	return errors;
+}
+
+/** Whether a parsed qualification report uses the joint train qualification schema. */
+export function isTrainQualificationReport(report) {
+	return plain(report) && Array.isArray(report.packages) && Array.isArray(report.scenarios);
+}
+
+/**
+ * Validate the dev-side train records file (`docs/train-records.json`).
+ *
+ * @param {any} doc
+ * @param {{ releases: Map<string, { publishedAt: string }>, readReport: (path: string) => string | null, today: string }} context
+ * @returns {string[]}
+ */
+export function validateTrainRecords(doc, context) {
+	const errors = [];
+	if (!exactKeys(doc, ['schemaVersion', 'records'], TRAIN_RECORDS_PATH, errors)) return errors;
+	if (doc.schemaVersion !== TRAIN_RECORDS_SCHEMA) {
+		errors.push(TRAIN_RECORDS_PATH + ': unsupported schemaVersion ' + JSON.stringify(doc.schemaVersion));
+	}
+	if (!Array.isArray(doc.records)) {
+		errors.push(TRAIN_RECORDS_PATH + '.records must be an array');
+		return errors;
+	}
+	const seen = new Set();
+	for (const [index, record] of doc.records.entries()) {
+		errors.push(...validatePublishedRecord(record, index, seen, context, TRAIN_RECORDS_PATH + '.records[' + index + ']'));
+	}
+	return errors;
+}
+
+/**
+ * Validate this checkout's `installTuple` (schemaVersion 2: adapter's own facts
+ * only) plus, when supplied, the dev-side train records and qualification
+ * folders.
  *
  * @param {object} pkg - package.json of the release being built
  * @param {object} context
- * @param {Record<string, string> | undefined} context.currentRow - the CSV current row
- * @param {string[] | undefined} context.sveltekit - SvelteKit versions the release gate builds against
- * @param {(name: string, version: string) => object | null} context.siblingManifest - a sibling's manifest at that exact version, when known offline
- * @param {Map<string, { publishedAt: string }>} context.releases - the adapter's published identities
- * @param {(path: string) => string | null} context.readReport - committed qualification report text
- * @param {(version: string) => string[]} [context.listReports] - committed report paths under docs/qualification/<version>/ (the qualified tuple and withdrawn files excluded)
- * @param {() => string[]} [context.qualifiedVersions] - every folder name under docs/qualification/; without it no folder is seen, so a published release this checkout moved past reads as unqualified
- * @param {string} context.today - YYYY-MM-DD, UTC
+ * @param {Record<string, string> | undefined} [context.currentRow] - the CSV current row
+ * @param {number | undefined} [context.wireProtocol] - protocol revision parsed from protocol.schema.json
+ * @param {string[] | undefined} [context.sveltekit] - SvelteKit versions the release gate builds against
+ * @param {Map<string, { publishedAt: string }>} [context.releases] - the adapter's published identities
+ * @param {any} [context.trainRecords] - parsed docs/train-records.json (dev-side only; undefined on package-shaped trees without it)
+ * @param {(path: string) => string | null} [context.readReport] - committed qualification report text
+ * @param {(version: string) => string[]} [context.listReports] - committed report paths under docs/qualification/<version>/
+ * @param {() => string[]} [context.qualifiedVersions] - every folder name under docs/qualification/
+ * @param {string} [context.today] - YYYY-MM-DD, UTC
  * @returns {string[]}
  */
-export function validateInstallTuple(pkg, context) {
+export function validateInstallTuple(pkg, context = {}) {
 	const errors = [];
 	const tuple = pkg.installTuple;
-	if (!exactKeys(tuple, TUPLE_KEYS, 'installTuple', errors)) return errors;
-	if (tuple.schemaVersion !== 1) errors.push('installTuple: unsupported schemaVersion');
+	if (!exactKeys(tuple, TUPLE_V2_KEYS, 'installTuple', errors)) return errors;
+	if (tuple.schemaVersion !== 2) errors.push('installTuple: unsupported schemaVersion (expected 2)');
 	const label = 'installTuple ' + ADAPTER + '@' + pkg.version;
-	const requiresValid = validateTupleBody(tuple, pkg.version, label, errors, requirementRange);
+	if (!positiveInt(tuple.wireProtocol)) {
+		errors.push(label + ': wireProtocol must be a positive integer');
+	} else {
+		if (context.wireProtocol !== undefined && tuple.wireProtocol !== context.wireProtocol)
+			errors.push(label + ': wireProtocol ' + tuple.wireProtocol + ' disagrees with protocol schema revision ' + context.wireProtocol);
+		if (context.currentRow?.wire_protocol && String(tuple.wireProtocol) !== context.currentRow.wire_protocol)
+			errors.push(label + ': wireProtocol ' + tuple.wireProtocol + ' disagrees with the current train row ' + context.currentRow.wire_protocol);
+	}
+	const requiresValid = validateRequiresAndTested(tuple, label, errors, requirementRange);
 	errors.push(...ownRequirementErrors(pkg, label, requiresValid));
 	const row = context.currentRow;
-	if (row) {
-		for (const [field, name] of [['realtime_version', 'svelte-realtime'], ['extensions_version', 'svelte-adapter-uws-extensions']]) {
-			if (row[field] && tuple.siblings?.[name] !== row[field])
-				errors.push(label + ' ' + name + ': ' + tuple.siblings?.[name] + ' disagrees with the current train row ' + row[field]);
-		}
-		if (requiresValid && row.node && !subset(tuple.requires.node, row.node, NPM_RANGE))
-			errors.push(label + ': requires node is wider than the train row ' + row.node);
+	if (row && requiresValid && row.node && !subset(tuple.requires.node, row.node, NPM_RANGE)) {
+		errors.push(label + ': requires node is wider than the train row ' + row.node);
 	}
 	if (context.sveltekit && Array.isArray(tuple.tested?.['@sveltejs/kit'])) {
 		for (const version of tuple.tested['@sveltejs/kit']) {
 			if (!context.sveltekit.includes(version))
 				errors.push(label + ': tested @sveltejs/kit ' + version + ' is not a version the release gate builds against (' + context.sveltekit.join(', ') + ')');
 		}
-		// And the other way round: a version the gate builds inside requires
-		// is tested, so the list cannot fall behind what the tree exercises.
+		// Every version the gate builds inside requires is listed so the list
+		// cannot fall behind what the tree exercises.
 		for (const version of requiresValid ? context.sveltekit : []) {
 			if (exact(version) && satisfies(version, tuple.requires['@sveltejs/kit'], NPM_RANGE) && !tuple.tested['@sveltejs/kit'].includes(version))
 				errors.push(label + ': tested @sveltejs/kit omits ' + version + ', which requires accepts and the release gate builds against');
 		}
 	}
-	// A prerequisite the adapter declares no valid range for is refused above;
-	// the graph has nothing to compare it with.
-	if (requiresValid && graphComparable(pkg) && plain(tuple.siblings)) {
-		const members = [adapterMember(pkg)];
-		const pending = [];
-		for (const name of SIBLINGS) {
-			const manifest = exact(tuple.siblings[name]) ? context.siblingManifest(name, tuple.siblings[name]) : null;
-			if (manifest) members.push(siblingMember(manifest));
-			else pending.push(name);
-		}
-		// Offline, a sibling not present at its exact version in the workspace
-		// is checked against the registry by --registry instead.
-		if (pending.length === 0) errors.push(...tupleGraphErrors(members, tuple.requires, label));
-		else {
-			// The adapter's own declarations still bound what it advertises.
-			errors.push(...tupleGraphErrors(members, tuple.requires, label).filter((error) => !/no member declares/.test(error)));
-		}
+	// The adapter's own declarations bound what it advertises.
+	if (requiresValid && graphComparable(pkg)) {
+		errors.push(...tupleGraphErrors([adapterMember(pkg)], tuple.requires, label).filter((error) => !/no member declares/.test(error)));
 	}
-	errors.push(...qualificationFolderErrors(pkg, context));
-	if (!Array.isArray(tuple.published)) {
-		errors.push('installTuple.published must be an array');
-		return errors;
+	if (context.trainRecords !== undefined) {
+		errors.push(...validateTrainRecords(context.trainRecords, context));
 	}
-	const seen = new Set();
-	for (const [index, record] of tuple.published.entries()) {
-		errors.push(...validatePublishedRecord(record, index, seen, context));
+	if (context.releases !== undefined && context.readReport !== undefined) {
+		errors.push(...qualificationFolderErrors(pkg, context));
 	}
 	return errors;
 }
 
-/** This release's own tuple in the shape of a published record. */
+/** This release's own adapter facts in record shape (without unpublished siblings). */
 export function ownTupleRecord(pkg) {
 	return {
 		adapter: pkg.version,
-		siblings: pkg.installTuple?.siblings,
+		...(pkg.installTuple?.siblings ? { siblings: pkg.installTuple.siblings } : {}),
+		...(positiveInt(pkg.installTuple?.wireProtocol) ? { wireProtocol: pkg.installTuple.wireProtocol } : {}),
 		native: pkg.optionalDependencies?.[NATIVE],
 		...(bundlesNative(pkg) ? { bundledNative: true } : {}),
 		node: pkg.engines?.node,
@@ -371,6 +510,11 @@ function keySorted(value) {
 
 // Key order is not part of a tuple: the registry returns a manifest's keys in
 // another order than package.json holds them.
+const ADAPTER_OWN_TUPLE_KEYS = ['adapter', 'native', 'node', 'requires', 'tested', 'preflight'];
+function sameAdapterFacts(a, b) {
+	return (a?.bundledNative === true) === (b?.bundledNative === true) &&
+		ADAPTER_OWN_TUPLE_KEYS.every((key) => JSON.stringify(keySorted(a?.[key])) === JSON.stringify(keySorted(b?.[key])));
+}
 function sameTuple(a, b) {
 	return (a?.bundledNative === true) === (b?.bundledNative === true) &&
 		QUALIFIED_TUPLE_KEYS.every((key) => JSON.stringify(keySorted(a?.[key])) === JSON.stringify(keySorted(b?.[key])));
@@ -378,30 +522,25 @@ function sameTuple(a, b) {
 
 /**
  * Install evidence for releases that declare their own tuple. Every folder
- * under docs/qualification/ that no published record owns holds the qualified
- * tuple file and its reports: all passing, each for that exact tuple, both
- * required platforms covering every tested SvelteKit version. Once a release
- * that declares installTuple is published (it is in the release manifest) and
- * this checkout has moved past it, its folder is required. Before then nothing
- * is required, so the dev line is never blocked waiting on a publication.
- * A published release that never becomes installable holds the withdrawn
- * file instead, and nothing else.
+ * under docs/qualification/ that no train record owns holds the qualified
+ * tuple file and its reports (historical schema v1 releases like 0.6.0-next.97),
+ * or a withdrawn.json file for a published release that never became installable.
+ * Once a published release >= TUPLE_FIELD_SINCE is older than this checkout,
+ * either a train record or its qualification folder (or withdrawn.json) is required.
  */
 function qualificationFolderErrors(pkg, context) {
 	const errors = [];
-	const recorded = new Set((Array.isArray(pkg.installTuple?.published) ? pkg.installTuple.published : []).map((record) => record?.adapter));
+	const recorded = new Set(trainRecordList(context.trainRecords).map((record) => record?.adapter));
 	const folders = new Set(context.qualifiedVersions ? context.qualifiedVersions() : []);
 	for (const version of context.releases.keys()) {
 		if (!exact(version) || recorded.has(version) || version === pkg.version) continue;
 		if (rcompare(version, TUPLE_FIELD_SINCE) > 0) continue;
 		if (rcompare(version, pkg.version) <= 0) continue;
-		if (!folders.has(version)) errors.push('installTuple ' + ADAPTER + '@' + version + ' is published but has no qualification reports under docs/qualification/' + version + '/');
+		if (!folders.has(version)) errors.push('installTuple ' + ADAPTER + '@' + version + ' is published but has no train record or qualification reports under docs/qualification/' + version + '/');
 	}
 	for (const version of folders) {
 		if (recorded.has(version)) continue;
 		const label = 'docs/qualification/' + version;
-		// A folder is the evidence of one release: a published one the release
-		// manifest lists, or this release's own, which must match it exactly.
 		if (!exact(version)) {
 			errors.push(label + ': not an exact ' + ADAPTER + ' version');
 			continue;
@@ -431,14 +570,20 @@ function qualificationFolderErrors(pkg, context) {
 		const before = errors.length;
 		validateQualifiedTuple(qualified, path, errors);
 		if (errors.length !== before) continue;
-		if (version === pkg.version && !sameTuple(qualified, ownTupleRecord(pkg))) errors.push(label + ': ' + QUALIFIED_TUPLE_FILE + ' is not this release\'s tuple');
+		if (version === pkg.version) {
+			const own = ownTupleRecord(pkg);
+			const matches = pkg.installTuple?.siblings ? sameTuple(qualified, own) : sameAdapterFacts(qualified, own);
+			if (!matches) {
+				errors.push(label + ': ' + QUALIFIED_TUPLE_FILE + ' is not this release\'s tuple');
+			}
+		}
 		const covered = new Map();
-		for (const path of context.listReports ? context.listReports(version) : []) {
-			const text = context.readReport(path);
+		for (const reportPath of context.listReports ? context.listReports(version) : []) {
+			const text = context.readReport(reportPath);
 			let report = null;
 			try { report = text === null ? null : JSON.parse(text); } catch { /* reported below */ }
-			if (report === null) { errors.push(path + ': not readable JSON'); continue; }
-			errors.push(...qualificationReportErrors(report, qualified, path));
+			if (report === null) { errors.push(reportPath + ': not readable JSON'); continue; }
+			errors.push(...qualificationReportErrors(report, qualified, reportPath));
 			const platform = String(report.platform);
 			if (!covered.has(platform)) covered.set(platform, new Set());
 			covered.get(platform).add(report.dependencies?.['@sveltejs/kit']);
@@ -464,17 +609,59 @@ function withdrawnErrors(text, version, label, pkg, context) {
 
 function validateQualifiedTuple(record, where, errors) {
 	validateTupleBody(record, record.adapter, where, errors);
-	if (typeof record.native !== 'string' || !/^(?:github:uNetworking\/uWebSockets\.js#v\d+\.\d+\.\d+|https:\/\/github\.com\/uNetworking\/uWebSockets\.js\/archive\/refs\/tags\/v\d+\.\d+\.\d+\.tar\.gz)$/.test(record.native))
+	if (typeof record.native !== 'string' || !NATIVE_SPEC_RE.test(record.native))
 		errors.push(where + ': native must be the exact tagged uWebSockets.js spec that adapter declares');
 	if (!range(record.node)) errors.push(where + ': node must be the adapter engines range');
 	if (record.preflight !== null && record.preflight !== PREFLIGHT_BIN) errors.push(where + ': preflight must be null or ' + PREFLIGHT_BIN);
 }
 
-function validatePublishedRecord(record, index, seen, context) {
+function validateRegistryBlock(registry, record, where, errors) {
+	if (!exactKeys(registry, PUBLISH_ORDER, where + ' registry', errors)) return false;
+	let validBlock = true;
+	const expectedVersions = {
+		...record.siblings,
+		[ADAPTER]: record.adapter
+	};
+	for (const name of PUBLISH_ORDER) {
+		const entry = registry[name];
+		const entryLabel = where + ' registry ' + name;
+		if (!exactKeys(entry, REGISTRY_ENTRY_KEYS, entryLabel, errors)) {
+			validBlock = false;
+			continue;
+		}
+		if (entry.version !== expectedVersions[name]) {
+			errors.push(entryLabel + ': version ' + JSON.stringify(entry.version) + ' disagrees with record ' + expectedVersions[name]);
+			validBlock = false;
+		}
+		if (entry.commit !== null && (typeof entry.commit !== 'string' || !GIT_SHA_RE.test(entry.commit))) {
+			errors.push(entryLabel + ': commit must be null or a 40-hex git SHA');
+			validBlock = false;
+		}
+		if (typeof entry.integrity !== 'string' || !INTEGRITY_RE.test(entry.integrity)) {
+			errors.push(entryLabel + ': integrity must be a sha512 SRI digest');
+			validBlock = false;
+		}
+		if (typeof entry.shasum !== 'string' || !SHASUM_RE.test(entry.shasum)) {
+			errors.push(entryLabel + ': shasum must be a 40-hex sha1 digest');
+			validBlock = false;
+		}
+		if (!canonicalUtc(entry.publishedAt)) {
+			errors.push(entryLabel + ': publishedAt must be a canonical UTC timestamp');
+			validBlock = false;
+		}
+	}
+	return validBlock;
+}
+
+function validatePublishedRecord(record, index, seen, context, label = 'trainRecords[' + index + ']') {
 	const errors = [];
-	const label = 'installTuple.published[' + index + ']';
-	if (!exactKeys(record, record?.bundledNative === undefined ? RECORD_KEYS : [...RECORD_KEYS, 'bundledNative'], label, errors)) return errors;
+	const allowedKeys = [
+		...RECORD_KEYS,
+		...OPTIONAL_RECORD_KEYS.filter((key) => plain(record) && Object.hasOwn(record, key))
+	];
+	if (!exactKeys(record, allowedKeys, label, errors)) return errors;
 	if (record.bundledNative !== undefined && record.bundledNative !== true) errors.push(label + ': bundledNative must be true when present');
+	if (record.wireProtocol !== undefined && !positiveInt(record.wireProtocol)) errors.push(label + ': wireProtocol must be a positive integer when present');
 	if (!exact(record.adapter)) {
 		errors.push(label + ': adapter must be an exact version');
 		return errors;
@@ -482,30 +669,42 @@ function validatePublishedRecord(record, index, seen, context) {
 	const where = label + ' ' + ADAPTER + '@' + record.adapter;
 	if (seen.has(record.adapter)) errors.push(where + ': recorded twice');
 	seen.add(record.adapter);
-	const published = context.releases.get(record.adapter);
+	const published = context.releases?.get(record.adapter);
 	if (!published) errors.push(where + ': has no published release identity');
 	validateQualifiedTuple(record, where, errors);
+	let registryValid = false;
+	if (record.registry !== undefined) {
+		registryValid = validateRegistryBlock(record.registry, record, where, errors);
+	}
 	const q = record.qualification;
 	if (!exactKeys(q, ['verifiedAt', 'reports'], where + ' qualification', errors)) return errors;
 	if (!CALENDAR_DATE_RE.test(q.verifiedAt) || Number.isNaN(Date.parse(q.verifiedAt + 'T00:00:00Z'))) {
 		errors.push(where + ': qualification verifiedAt must be a calendar date');
 		return errors;
 	}
-	if (q.verifiedAt > context.today) errors.push(where + ': qualification verifiedAt ' + q.verifiedAt + ' is in the future');
-	if (published && q.verifiedAt < published.publishedAt.slice(0, 10))
-		errors.push(where + ': qualification predates the adapter publication');
+	if (context.today && q.verifiedAt > context.today) errors.push(where + ': qualification verifiedAt ' + q.verifiedAt + ' is in the future');
 	if (!Array.isArray(q.reports) || q.reports.length === 0) {
-		errors.push(where + ': qualification needs at least one install-graph report');
+		errors.push(where + ': qualification needs at least one qualification report');
 		return errors;
 	}
 	const covered = new Map();
 	let latest = '';
+	let legacyCount = 0;
+	let trainCount = 0;
+	const expectedTrainPackages = registryValid
+		? PUBLISH_ORDER.map((name) => ({
+			name,
+			version: record.registry[name].version,
+			commit: record.registry[name].commit,
+			integrity: record.registry[name].integrity
+		}))
+		: null;
 	for (const path of q.reports) {
 		if (typeof path !== 'string' || !REPORT_PATH_RE.test(path)) {
 			errors.push(where + ': report path ' + JSON.stringify(path) + ' is not under docs/qualification/');
 			continue;
 		}
-		const text = context.readReport(path);
+		const text = context.readReport ? context.readReport(path) : null;
 		if (text === null) {
 			errors.push(where + ': report ' + path + ' is missing');
 			continue;
@@ -515,23 +714,41 @@ function validatePublishedRecord(record, index, seen, context) {
 			errors.push(where + ': report ' + path + ' is not JSON');
 			continue;
 		}
-		errors.push(...qualificationReportErrors(report, record, where + ' report ' + path));
-		if (report && typeof report === 'object') {
-			const platform = String(report.platform);
-			if (!covered.has(platform)) covered.set(platform, new Set());
-			covered.get(platform).add(report.dependencies?.['@sveltejs/kit']);
-			if (typeof report.at === 'string' && report.at.slice(0, 10) > latest) latest = report.at.slice(0, 10);
+		if (isTrainQualificationReport(report)) {
+			trainCount++;
+			if (!expectedTrainPackages) {
+				errors.push(where + ': report ' + path + ' requires a complete registry block on the train record to bind all three integrities');
+				continue;
+			}
+			errors.push(...trainQualificationReportErrors(report, expectedTrainPackages, where + ' report ' + path));
+		} else {
+			legacyCount++;
+			errors.push(...qualificationReportErrors(report, record, where + ' report ' + path));
+			if (report && typeof report === 'object') {
+				const platform = String(report.platform);
+				if (!covered.has(platform)) covered.set(platform, new Set());
+				covered.get(platform).add(report.dependencies?.['@sveltejs/kit']);
+				if (typeof report.at === 'string' && report.at.slice(0, 10) > latest) latest = report.at.slice(0, 10);
+			}
 		}
 	}
-	errors.push(...coverageErrors(covered, record.tested?.['@sveltejs/kit'], where));
-	if (latest && latest !== q.verifiedAt) errors.push(where + ': verifiedAt ' + q.verifiedAt + ' is not the date of its newest report (' + latest + ')');
+	if (legacyCount > 0 && trainCount > 0) {
+		errors.push(where + ': qualification cannot mix legacy install-graph reports and train qualification reports');
+	}
+	if (legacyCount > 0) {
+		if (published && q.verifiedAt < published.publishedAt.slice(0, 10))
+			errors.push(where + ': qualification predates the adapter publication');
+		errors.push(...coverageErrors(covered, record.tested?.['@sveltejs/kit'], where));
+		if (latest && latest !== q.verifiedAt) errors.push(where + ': verifiedAt ' + q.verifiedAt + ' is not the date of its newest report (' + latest + ')');
+	}
 	return errors;
 }
 
 /**
- * What a committed qualification report must show for a record: the exact
- * tuple installed with strict peers, a clean `npm ls --all`, the native addon
- * loaded, and every JavaScript export of the three packages imported.
+ * What a committed legacy install-graph qualification report must show for a
+ * record: the exact tuple installed with strict peers, a clean `npm ls --all`,
+ * the native addon loaded, and every JavaScript export of the three packages
+ * imported.
  */
 export function qualificationReportErrors(report, record, label) {
 	const errors = [];
@@ -547,7 +764,7 @@ export function qualificationReportErrors(report, record, label) {
 		const version = record.native?.match(/v(\d+\.\d+\.\d+)(?:\.tar\.gz)?$/)?.[1];
 		if (!version || report.resolved?.[NATIVE] !== version) errors.push(label + ': bundled native version differs');
 	} else if (deps[NATIVE] !== record.native) errors.push(label + ': installed native ' + deps[NATIVE]);
-	if (!PLATFORM_RE.test(report.platform ?? '')) errors.push(label + ': unknown platform');
+	if (typeof report.platform !== 'string' || !PLATFORM_RE.test(report.platform)) errors.push(label + ': unknown platform');
 	if (report.strictPeerDeps !== true) errors.push(label + ': install did not use strict peers');
 	if (report.ok !== true || report.install?.status !== 0 || report.ls?.status !== 0 || (report.ls?.problems ?? []).length !== 0)
 		errors.push(label + ': the install graph did not qualify');
@@ -560,8 +777,14 @@ export function qualificationReportErrors(report, record, label) {
 	return errors;
 }
 
-/** Schema versions this resolver reads. Version 1 is append-only: fields may be added, never changed. */
-export const SUPPORTED_TUPLE_SCHEMAS = [1];
+/**
+ * Schema versions this resolver reads.
+ * - Version 1 (already-published 0.6.0-next.97): carries `siblings` and `published`.
+ * - Version 2 (train release model): carries only the adapter's own facts
+ *   (`wireProtocol`, `requires`, `tested`); sibling pairings come from
+ *   dev-side train records or peer-graph closure against published siblings.
+ */
+export const SUPPORTED_TUPLE_SCHEMAS = [1, 2];
 
 function unsupportedSchema(where, schemaVersion) {
 	return new Error(where + ' declares installTuple schemaVersion ' + JSON.stringify(schemaVersion) +
@@ -569,26 +792,31 @@ function unsupportedSchema(where, schemaVersion) {
 }
 
 /**
- * What is wrong with a tuple read from the registry, or null: exact sibling
- * versions in the adapter's train and stability class, valid ranges, exact
- * tested versions inside requires, an exact tagged native spec.
+ * What is wrong with a tuple read from the registry, or null.
  */
 function tupleShapeError(tuple) {
 	const errors = [];
-	validateTupleBody(tuple, tuple.adapter, ADAPTER + '@' + tuple.adapter, errors);
+	const label = ADAPTER + '@' + tuple.adapter;
+	if (tuple.schemaVersion === 2) {
+		if (!positiveInt(tuple.wireProtocol)) errors.push('wireProtocol must be a positive integer');
+		if (tuple.siblings !== null) validateSiblings(tuple.siblings, tuple.adapter, label, errors);
+		validateRequiresAndTested(tuple, label, errors);
+	} else {
+		validateTupleBody(tuple, tuple.adapter, label, errors);
+	}
 	if (tuple.bundledNative !== undefined && tuple.bundledNative !== true) errors.push('bundledNative must be true when present');
-	if (typeof tuple.native !== 'string' || !/^(?:github:uNetworking\/uWebSockets\.js#v\d+\.\d+\.\d+|https:\/\/github\.com\/uNetworking\/uWebSockets\.js\/archive\/refs\/tags\/v\d+\.\d+\.\d+\.tar\.gz)$/.test(tuple.native))
+	if (typeof tuple.native !== 'string' || !NATIVE_SPEC_RE.test(tuple.native))
 		errors.push('no exact tagged native spec');
 	if (!range(tuple.node)) errors.push('no adapter Node engine range');
 	return errors.length ? 'invalid tuple: ' + errors.join('; ') : null;
 }
 
 /**
- * The tuple an adapter version declares, from its registry manifest, or the
- * published record for a version that predates the field. Throws for a
- * schemaVersion this resolver does not read.
+ * The tuple or release facts an adapter version declares, from its registry
+ * manifest, paired with dev-side train records or historical published records.
+ * Throws for a schemaVersion this resolver does not read.
  *
- * @returns {{ adapter: string, siblings: Record<string, string>, native: string, bundledNative?: true, node: string, requires: Record<string, string>, tested: { '@sveltejs/kit': string[] }, preflight: string | null, source: 'release' | 'record' } | null}
+ * @returns {{ schemaVersion: number, adapter: string, wireProtocol?: number, siblings: Record<string, string> | null, native: string, bundledNative?: true, node: string, requires: Record<string, string>, tested: { '@sveltejs/kit': string[] }, preflight: string | null, source: 'release' | 'record' } | null}
  */
 export function tupleForVersion(adapterPackument, version, records) {
 	const manifest = adapterPackument.versions?.[version];
@@ -596,7 +824,24 @@ export function tupleForVersion(adapterPackument, version, records) {
 	const own = manifest.installTuple;
 	if (own !== undefined) {
 		if (!plain(own) || !SUPPORTED_TUPLE_SCHEMAS.includes(own.schemaVersion)) throw unsupportedSchema(ADAPTER + '@' + version, plain(own) ? own.schemaVersion : own);
+		const record = records?.get(version);
+		if (own.schemaVersion === 2) {
+			return {
+				schemaVersion: 2,
+				adapter: version,
+				wireProtocol: own.wireProtocol,
+				siblings: record ? record.siblings : null,
+				native: manifest.optionalDependencies?.[NATIVE],
+				...(bundlesNative(manifest) ? { bundledNative: true } : {}),
+				node: manifest.engines?.node,
+				requires: own.requires,
+				tested: own.tested,
+				preflight: manifest.bin?.[PREFLIGHT_BIN] ? PREFLIGHT_BIN : null,
+				source: record ? 'record' : 'release'
+			};
+		}
 		return {
+			schemaVersion: 1,
 			adapter: version,
 			siblings: own.siblings,
 			native: manifest.optionalDependencies?.[NATIVE],
@@ -608,15 +853,34 @@ export function tupleForVersion(adapterPackument, version, records) {
 			source: 'release'
 		};
 	}
-	const record = records.get(version);
+	const record = records?.get(version);
 	if (!record) return null;
-	return { adapter: version, siblings: record.siblings, native: record.native, ...(bundlesNative(manifest) ? { bundledNative: true } : {}), node: record.node, requires: record.requires, tested: record.tested, preflight: record.preflight, source: 'record' };
+	return {
+		schemaVersion: 0,
+		adapter: version,
+		...(positiveInt(record.wireProtocol) ? { wireProtocol: record.wireProtocol } : {}),
+		siblings: record.siblings,
+		native: record.native,
+		...(bundlesNative(manifest) ? { bundledNative: true } : {}),
+		node: record.node,
+		requires: record.requires,
+		tested: record.tested,
+		preflight: record.preflight,
+		source: 'record'
+	};
 }
 
-/** Every published record, newest declaration first wins. */
-export function publishedRecords(adapterPackument) {
+/**
+ * Every published/train record: explicit dev-side `trainRecords` first, then
+ * historical schema v1 `installTuple.published` records from the adapter
+ * packument (newest declaration first).
+ */
+export function publishedRecords(adapterPackument, trainRecords) {
 	const records = new Map();
-	const versions = Object.keys(adapterPackument.versions ?? {}).filter(exact).sort(rcompare);
+	for (const record of trainRecordList(trainRecords)) {
+		if (plain(record) && exact(record.adapter) && !records.has(record.adapter)) records.set(record.adapter, record);
+	}
+	const versions = Object.keys(adapterPackument?.versions ?? {}).filter(exact).sort(rcompare);
 	for (const version of versions) {
 		const own = adapterPackument.versions[version].installTuple;
 		if (own === undefined) continue;
@@ -631,24 +895,72 @@ export function publishedRecords(adapterPackument) {
 const deprecation = (manifest) => (typeof manifest?.deprecated === 'string' && manifest.deprecated !== '' ? manifest.deprecated : null);
 
 /**
+ * For a schemaVersion 2 adapter release with no explicit train record, pick the
+ * newest non-deprecated published siblings at or below each sibling's `channel`
+ * dist-tag in the same train, stability class, and prerelease track whose peer
+ * graph closes with the adapter under npm semantics.
+ */
+function resolveV2Siblings(channel, adapterManifest, tuple, packuments) {
+	const version = adapterManifest.version;
+	const adapter = adapterMember(adapterManifest);
+	const adapterPrerelease = isPrerelease(version);
+	const adapterTrack = prerelease(version)?.[0];
+	const candidateLists = {};
+	for (const name of SIBLINGS) {
+		const packument = packuments[name];
+		const tagged = packument['dist-tags']?.[channel];
+		if (!exact(tagged)) {
+			return { members: null, reason: name + ' has no ' + channel + ' dist-tag' };
+		}
+		const compatible = Object.keys(packument.versions ?? {})
+			.filter((candidate) => exact(candidate) &&
+				train(candidate) === train(version) &&
+				isPrerelease(candidate) === adapterPrerelease &&
+				(!adapterPrerelease || prerelease(candidate)?.[0] === adapterTrack) &&
+				rcompare(candidate, tagged) >= 0)
+			.sort(rcompare)
+			.filter((candidate) => {
+				const manifest = packument.versions[candidate];
+				if (!manifest || deprecation(manifest)) return false;
+				const adapterPeer = manifest.peerDependencies?.[ADAPTER];
+				return range(adapterPeer) && satisfies(version, adapterPeer, NPM_RANGE);
+			});
+		if (compatible.length === 0) {
+			return { members: null, reason: 'no published ' + name + ' in train ' + train(version) + ' at or below ' + channel + ' (' + tagged + ') accepts ' + ADAPTER + '@' + version };
+		}
+		candidateLists[name] = compatible.map((candidate) => siblingMember(packument.versions[candidate]));
+	}
+	let firstGraphError = null;
+	for (const realtime of candidateLists['svelte-realtime']) {
+		for (const extensions of candidateLists['svelte-adapter-uws-extensions']) {
+			const members = [adapter, realtime, extensions];
+			const graph = tupleGraphErrors(members, tuple.requires, ADAPTER + '@' + version);
+			if (graph.length === 0) return { members, reason: null };
+			if (firstGraphError === null) firstGraphError = graph.join('; ');
+		}
+	}
+	return { members: null, reason: firstGraphError ?? 'no published sibling pair closes the peer graph' };
+}
+
+/**
  * Resolve the tuple to install for a dist-tag.
  *
  * Starts at the version the dist-tag names and walks back through earlier
- * adapter versions of the same train and stability class. A version is
- * skipped while its tuple is incomplete or withdrawn: a sibling it names is
- * not published yet, it or a sibling is deprecated, or the peer graph does not
- * close. The first complete one is returned; nothing else is ever installable.
+ * adapter versions of the same train and stability class. Supports:
+ * - Pre-field historical releases via dev-side `trainRecords` or v1 `published` records.
+ * - Schema v1 releases (such as already-published 0.6.0-next.97) via their `siblings`.
+ * - Schema v2 releases via `trainRecords` when present, or peer-graph closure
+ *   against published siblings in the same train and stability class.
  *
- * Fails loudly, rather than falling back, when the tagged version itself
- * declares no tuple and no record covers it, or declares an invalid one: a
- * release that moves a channel tag must carry its tuple. A schemaVersion this
- * resolver does not read fails loudly too.
+ * Fails loudly when the tagged version declares no tuple and no record covers
+ * it, declares an invalid one, or declares an unknown `schemaVersion`.
  *
  * @param {'latest' | 'next'} channel
  * @param {Record<string, any>} packuments - registry packuments of the three packages
- * @returns {{ channel: string, packages: Record<string, string>, native: string, bundledNative?: true, node: string, requires: Record<string, string>, tested: { '@sveltejs/kit': string[] }, preflight: string | null, source: 'release' | 'record', skipped: Array<{ version: string, reason: string }> }}
+ * @param {{ trainRecords?: any }} [options]
+ * @returns {{ channel: string, packages: Record<string, string>, native: string, bundledNative?: true, node: string, wireProtocol?: number, requires: Record<string, string>, tested: { '@sveltejs/kit': string[] }, preflight: string | null, source: 'release' | 'record', skipped: Array<{ version: string, reason: string }> }}
  */
-export function resolveInstallTuple(channel, packuments) {
+export function resolveInstallTuple(channel, packuments, options = {}) {
 	if (!CHANNELS.includes(channel)) throw new TypeError('channel must be latest or next');
 	for (const name of ECOSYSTEM) {
 		if (!plain(packuments[name]) || !plain(packuments[name].versions)) throw new Error('the registry packument of ' + name + ' is missing');
@@ -657,7 +969,7 @@ export function resolveInstallTuple(channel, packuments) {
 	const tagged = adapter['dist-tags']?.[channel];
 	if (!exact(tagged)) throw new Error(ADAPTER + ' has no ' + channel + ' dist-tag');
 	if (!adapter.versions[tagged]) throw new Error(ADAPTER + '@' + tagged + ' on ' + channel + ' is not in its packument');
-	const records = publishedRecords(adapter);
+	const records = publishedRecords(adapter, options?.trainRecords);
 	const candidates = Object.keys(adapter.versions)
 		.filter((version) => exact(version) && train(version) === train(tagged) &&
 			isPrerelease(version) === isPrerelease(tagged) && rcompare(version, tagged) >= 0)
@@ -668,31 +980,39 @@ export function resolveInstallTuple(channel, packuments) {
 		const shape = tuple ? tupleShapeError(tuple) : null;
 		if (version === tagged && (!tuple || shape)) {
 			throw new Error(ADAPTER + '@' + version + ', which ' + channel + ' names, ' +
-				(tuple ? 'declares an ' + shape : 'declares no installTuple and no published record covers it') +
-				'. Every release that moves a channel tag must declare installTuple in its package.json, or be covered by an installTuple.published record, before the tag moves.');
+				(tuple ? 'declares an ' + shape : 'declares no installTuple and no train record covers it') +
+				'. Every release that moves a channel tag must declare installTuple in its package.json, or be covered by a train record, before the tag moves.');
 		}
 		if (!tuple) { skipped.push({ version, reason: 'declares no tuple' }); continue; }
 		if (shape) { skipped.push({ version, reason: shape }); continue; }
 		const adapterDeprecated = deprecation(adapter.versions[version]);
 		if (adapterDeprecated) { skipped.push({ version, reason: 'deprecated: ' + adapterDeprecated }); continue; }
-		const members = [adapterMember(adapter.versions[version])];
-		let problem = null;
-		for (const name of SIBLINGS) {
-			const manifest = packuments[name].versions[tuple.siblings[name]];
-			if (!manifest) { problem = name + '@' + tuple.siblings[name] + ' is not published'; break; }
-			const siblingDeprecated = deprecation(manifest);
-			if (siblingDeprecated) { problem = name + '@' + tuple.siblings[name] + ' is deprecated: ' + siblingDeprecated; break; }
-			members.push(siblingMember(manifest));
+		let members;
+		if (tuple.siblings !== null) {
+			members = [adapterMember(adapter.versions[version])];
+			let problem = null;
+			for (const name of SIBLINGS) {
+				const manifest = packuments[name].versions[tuple.siblings[name]];
+				if (!manifest) { problem = name + '@' + tuple.siblings[name] + ' is not published'; break; }
+				const siblingDeprecated = deprecation(manifest);
+				if (siblingDeprecated) { problem = name + '@' + tuple.siblings[name] + ' is deprecated: ' + siblingDeprecated; break; }
+				members.push(siblingMember(manifest));
+			}
+			if (problem) { skipped.push({ version, reason: problem }); continue; }
+			const graph = tupleGraphErrors(members, tuple.requires, ADAPTER + '@' + version);
+			if (graph.length) { skipped.push({ version, reason: graph.join('; ') }); continue; }
+		} else {
+			const resolved = resolveV2Siblings(channel, adapter.versions[version], tuple, packuments);
+			if (!resolved.members) { skipped.push({ version, reason: resolved.reason }); continue; }
+			members = resolved.members;
 		}
-		if (problem) { skipped.push({ version, reason: problem }); continue; }
-		const graph = tupleGraphErrors(members, tuple.requires, ADAPTER + '@' + version);
-		if (graph.length) { skipped.push({ version, reason: graph.join('; ') }); continue; }
 		return {
 			channel,
 			packages: Object.fromEntries(members.map((member) => [member.name, member.version])),
 			native: tuple.native,
 			...(tuple.bundledNative === true ? { bundledNative: true } : {}),
 			node: tuple.node,
+			...(positiveInt(tuple.wireProtocol) ? { wireProtocol: tuple.wireProtocol } : {}),
 			requires: tuple.requires,
 			tested: tuple.tested,
 			preflight: tuple.preflight,
@@ -721,33 +1041,15 @@ export async function fetchPackuments(fetchImpl = fetch, timeoutMs = 30000) {
 }
 
 /**
- * The train row's qualification heads must be the commits its published
- * sibling versions were built from (their registry `gitHead`); a sibling not
- * published yet is not checked.
- * @param {Record<string, string>} row
- * @param {Record<string, any>} packuments
- * @returns {string[]}
- */
-export function trainHeadErrors(row, packuments) {
-	const errors = [];
-	for (const [versionField, headField, name] of [['realtime_version', 'realtime_head', 'svelte-realtime'], ['extensions_version', 'extensions_head', 'svelte-adapter-uws-extensions']]) {
-		const manifest = packuments[name]?.versions?.[row[versionField]];
-		if (!manifest) continue;
-		if (manifest.gitHead !== row[headField])
-			errors.push('train row ' + headField + ' ' + row[headField] + ' is not the commit ' + name + '@' + row[versionField] + ' was published from (' + manifest.gitHead + ')');
-	}
-	return errors;
-}
-
-/**
- * Registry-side checks of this checkout's tuple: its siblings, once published,
- * close the graph with this adapter; every published record names manifests
- * that exist and declare what the record says, and its reports installed the
- * registry's exact artifacts.
+ * Registry-side checks of this checkout's release manifest and dev-side train
+ * records: this adapter's own declarations are valid; every train record names
+ * published manifests that match its recorded facts, digests and gitHeads and
+ * close the peer graph; every committed qualification report matches what the
+ * registry serves; every withdrawn release is deprecated on npm.
  *
  * @returns {{ errors: string[], pending: string[] }}
  */
-export function validateInstallTupleAgainstRegistry(pkg, packuments, readReport, ownReports = {}, withdrawn = []) {
+export function validateInstallTupleAgainstRegistry(pkg, packuments, readReport, ownReports = {}, withdrawn = [], trainRecords = []) {
 	const errors = [];
 	const pending = [];
 	for (const version of withdrawn) {
@@ -758,40 +1060,54 @@ export function validateInstallTupleAgainstRegistry(pkg, packuments, readReport,
 	}
 	const tuple = pkg.installTuple;
 	const label = 'installTuple ' + ADAPTER + '@' + pkg.version;
-	const members = [adapterMember(pkg)];
-	for (const name of SIBLINGS) {
-		const manifest = packuments[name]?.versions?.[tuple?.siblings?.[name]];
-		if (manifest) members.push(siblingMember(manifest));
-		else pending.push(name + '@' + tuple?.siblings?.[name]);
-	}
-	// Fail closed, as the offline check does: without valid ranges of its own
-	// there is no graph to close, and the refusal says why instead of throwing.
 	const currentRequiresValid = REQUIREMENTS.every((name) => requirementRange(tuple?.requires?.[name]));
 	errors.push(...ownRequirementErrors(pkg, label, currentRequiresValid));
-	if (!currentRequiresValid) errors.push(label + ': requires and the adapter\'s own declarations must all be valid ranges before the registry graph can be checked');
-	else if (graphComparable(pkg) && pending.length === 0) errors.push(...tupleGraphErrors(members, tuple.requires, label));
+	if (!currentRequiresValid) {
+		errors.push(label + ': requires and the adapter\'s own declarations must all be valid ranges before the registry graph can be checked');
+	} else if (tuple?.schemaVersion === 1 && plain(tuple.siblings)) {
+		const members = [adapterMember(pkg)];
+		for (const name of SIBLINGS) {
+			const manifest = packuments[name]?.versions?.[tuple.siblings[name]];
+			if (manifest) members.push(siblingMember(manifest));
+			else pending.push(name + '@' + tuple.siblings[name]);
+		}
+		if (graphComparable(pkg) && pending.length === 0) errors.push(...tupleGraphErrors(members, tuple.requires, label));
+	}
 	for (const [version, paths] of Object.entries(ownReports)) {
 		const where = 'docs/qualification/' + version;
 		const qualifiedText = readReport(where + '/' + QUALIFIED_TUPLE_FILE);
 		const registryTuple = packuments[ADAPTER]?.versions?.[version] ? tupleForVersion(packuments[ADAPTER], version, new Map()) : null;
-		if (qualifiedText !== null && registryTuple) {
-			const { source: _source, ...declared } = registryTuple;
+		if (qualifiedText !== null && registryTuple && registryTuple.siblings !== null) {
+			const { source: _source, schemaVersion: _schemaVersion, wireProtocol: _wireProtocol, ...declared } = registryTuple;
 			if (!sameTuple(JSON.parse(qualifiedText), declared)) errors.push(where + ': ' + QUALIFIED_TUPLE_FILE + ' is not the tuple ' + ADAPTER + '@' + version + ' declares on the registry');
 		}
 		for (const path of paths) {
 			const text = readReport(path);
 			if (text === null) continue;
-			errors.push(...reportRegistryErrors(JSON.parse(text), path, where, packuments));
+			const parsed = JSON.parse(text);
+			if (isTrainQualificationReport(parsed)) {
+				errors.push(...trainReportRegistryErrors(parsed, path, where, packuments));
+			} else {
+				errors.push(...reportRegistryErrors(parsed, path, where, packuments));
+			}
 		}
 	}
-	for (const record of tuple.published) {
-		const where = 'installTuple.published ' + ADAPTER + '@' + record.adapter;
+	const records = [
+		...trainRecordList(trainRecords),
+		...(Array.isArray(tuple?.published) ? tuple.published : [])
+	];
+	for (const record of records) {
+		const where = 'train record ' + ADAPTER + '@' + record.adapter;
 		const adapterManifest = packuments[ADAPTER]?.versions?.[record.adapter];
 		if (!adapterManifest) { errors.push(where + ': not published'); continue; }
 		if (bundlesNative(adapterManifest) !== (record.bundledNative === true)) errors.push(where + ': bundledNative is not what that adapter declares');
 		if (adapterManifest.optionalDependencies?.[NATIVE] !== record.native) errors.push(where + ': native is not what that adapter declares');
 		if ((adapterManifest.engines?.node ?? '') !== record.node) errors.push(where + ': node is not that adapter\'s engines range');
 		if ((adapterManifest.bin?.[PREFLIGHT_BIN] ? PREFLIGHT_BIN : null) !== record.preflight) errors.push(where + ': preflight disagrees with the published bin');
+		if (record.wireProtocol !== undefined && adapterManifest.installTuple?.wireProtocol !== undefined &&
+			adapterManifest.installTuple.wireProtocol !== record.wireProtocol) {
+			errors.push(where + ': wireProtocol disagrees with the published adapter manifest');
+		}
 		const recordMembers = [adapterMember(adapterManifest)];
 		let complete = true;
 		for (const name of SIBLINGS) {
@@ -800,16 +1116,53 @@ export function validateInstallTupleAgainstRegistry(pkg, packuments, readReport,
 			recordMembers.push(siblingMember(manifest));
 		}
 		if (complete) errors.push(...tupleGraphErrors(recordMembers, record.requires, where));
-		for (const path of record.qualification.reports) {
+		if (record.registry !== undefined) {
+			if (!plain(record.registry)) {
+				errors.push(where + ': registry block must be an object');
+			} else {
+				const expectedVersions = { ...record.siblings, [ADAPTER]: record.adapter };
+				for (const name of PUBLISH_ORDER) {
+					const recorded = record.registry[name];
+					if (!plain(recorded)) {
+						errors.push(where + ': registry entry for ' + name + ' is missing or invalid');
+						continue;
+					}
+					if (recorded.version !== expectedVersions[name]) {
+						errors.push(where + ': registry ' + name + ' version ' + JSON.stringify(recorded.version) + ' disagrees with record ' + expectedVersions[name]);
+						continue;
+					}
+					const manifest = packuments[name]?.versions?.[recorded.version];
+					if (!manifest) {
+						errors.push(where + ': registry ' + name + '@' + recorded.version + ' is not published');
+						continue;
+					}
+					if (manifest.dist?.integrity !== recorded.integrity)
+						errors.push(where + ': ' + name + '@' + recorded.version + ' integrity disagrees with the registry');
+					if (manifest.dist?.shasum !== recorded.shasum)
+						errors.push(where + ': ' + name + '@' + recorded.version + ' shasum disagrees with the registry');
+					if (typeof manifest.gitHead === 'string' && manifest.gitHead !== recorded.commit)
+						errors.push(where + ': ' + name + '@' + recorded.version + ' commit disagrees with registry gitHead (' + manifest.gitHead + ')');
+					const publishedAt = packuments[name]?.time?.[recorded.version];
+					if (typeof publishedAt === 'string' && publishedAt !== recorded.publishedAt)
+						errors.push(where + ': ' + name + '@' + recorded.version + ' publishedAt disagrees with the registry (' + publishedAt + ')');
+				}
+			}
+		}
+		for (const path of record.qualification?.reports ?? []) {
 			const text = readReport(path);
 			if (text === null) continue;
-			errors.push(...reportRegistryErrors(JSON.parse(text), path, where, packuments));
+			const parsed = JSON.parse(text);
+			if (isTrainQualificationReport(parsed)) {
+				errors.push(...trainReportRegistryErrors(parsed, path, where, packuments));
+			} else {
+				errors.push(...reportRegistryErrors(parsed, path, where, packuments));
+			}
 		}
 	}
 	return { errors, pending };
 }
 
-/** A report installed what the registry serves, after it was published. */
+/** A legacy install-graph report installed what the registry serves, after it was published. */
 function reportRegistryErrors(report, path, where, packuments) {
 	const errors = [];
 	for (const name of ECOSYSTEM) {
@@ -818,6 +1171,28 @@ function reportRegistryErrors(report, path, where, packuments) {
 		if (report.integrity?.[name] !== integrity) errors.push(where + ': report ' + path + ' installed a ' + name + ' artifact the registry does not serve');
 		const publishedAt = packuments[name]?.time?.[version];
 		if (typeof publishedAt === 'string' && report.at < publishedAt) errors.push(where + ': report ' + path + ' predates the publication of ' + name);
+	}
+	return errors;
+}
+
+/**
+ * A pre-publish joint train qualification report binds every one of the three
+ * packages to the exact artifact integrity (and gitHead when present) that the
+ * registry now serves. Pre-publish qualification intentionally precedes
+ * publication, so report timestamp is not required to follow publishedAt.
+ */
+function trainReportRegistryErrors(report, path, where, packuments) {
+	const errors = [];
+	for (const entry of report.packages ?? []) {
+		const manifest = packuments[entry.name]?.versions?.[entry.version];
+		if (!manifest) {
+			errors.push(where + ': report ' + path + ' names unpublished ' + entry.name + '@' + entry.version);
+			continue;
+		}
+		if (manifest.dist?.integrity !== entry.integrity)
+			errors.push(where + ': report ' + path + ' qualified a ' + entry.name + ' integrity the registry does not serve');
+		if (typeof manifest.gitHead === 'string' && manifest.gitHead !== entry.commit)
+			errors.push(where + ': report ' + path + ' qualified commit ' + entry.commit + ' for ' + entry.name + ', but the registry published ' + manifest.gitHead);
 	}
 	return errors;
 }

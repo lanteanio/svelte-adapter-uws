@@ -3,8 +3,8 @@
  * Qualify an installable tuple: install it from the npm registry into a fresh
  * project with strict peers, once per tested SvelteKit version, and record
  * whether the graph is clean, the native addon loads and every JavaScript
- * export of the three packages imports. The report is what a published record
- * in package.json `installTuple.published` cites as its evidence.
+ * export of the three packages imports. The report is what a train record in
+ * dev-side `docs/train-records.json` cites as its install-graph evidence.
  *
  * Usage:
  *   node scripts/qualify-install-tuple.js --channel latest|next [--work DIR] [--out DIR]
@@ -219,18 +219,21 @@ async function main() {
 	const leaks = moduleResolutionLeaks(argument('--work') ? resolve(argument('--work')) : tmpdir());
 	if (leaks.length) throw new Error('the work directory can resolve packages outside its install: ' + leaks.join(', ') + '; choose a --work directory with no node_modules in it or above it, also through any junction or symlink in its path');
 	const packuments = await fetchPackuments();
+	const trainRecordsFile = join(root, 'docs', 'train-records.json');
+	const localTrainRecords = existsSync(trainRecordsFile)
+		? JSON.parse(readFileSync(trainRecordsFile, 'utf8'))
+		: undefined;
 	let tuple;
 	if (channel !== undefined) {
-		const resolved = resolveInstallTuple(channel, packuments);
+		const resolved = resolveInstallTuple(channel, packuments, { trainRecords: localTrainRecords });
 		tuple = { adapter: resolved.packages[ADAPTER], siblings: Object.fromEntries(SIBLINGS.map((name) => [name, resolved.packages[name]])), native: resolved.native, ...(resolved.bundledNative === true ? { bundledNative: true } : {}), node: resolved.node, requires: resolved.requires, tested: resolved.tested, preflight: resolved.preflight };
 	} else {
-		// Records in this checkout cover versions the registry metadata predates.
-		const local = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).installTuple?.published ?? [];
-		const records = publishedRecords(packuments[ADAPTER]);
-		for (const record of local) if (!records.has(record.adapter)) records.set(record.adapter, record);
+		// Dev-side train records cover versions whose manifest carries no siblings
+		// (both pre-installTuple historical releases and schema v2 train releases).
+		const records = publishedRecords(packuments[ADAPTER], localTrainRecords);
 		if (!packuments[ADAPTER].versions?.[version]) throw new Error(ADAPTER + '@' + version + ' is not published yet; qualification installs what the registry serves');
 		tuple = tupleForVersion(packuments[ADAPTER], version, records);
-		if (!tuple) throw new Error(ADAPTER + '@' + version + ' declares no tuple');
+		if (!tuple || !tuple.siblings) throw new Error(ADAPTER + '@' + version + ' has no recorded sibling pairing; qualify packed candidates together or record its train pairing in docs/train-records.json');
 	}
 	const out = resolve(argument('--out') ?? join(root, ...qualificationDir(tuple.adapter).split('/')));
 	// A workflow step reads the folder from here, never from its raw input.

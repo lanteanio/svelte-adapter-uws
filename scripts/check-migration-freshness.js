@@ -8,7 +8,7 @@ const guideRelative = 'docs/migrations/0.5-to-0.6.md';
 const markerPattern = /<!-- migration-surface:v1 sha256=([a-f0-9]{64}) -->/g;
 
 const fixedSurfaceFiles = [
-	'docs/compatibility.v1.csv',
+	'docs/compatibility.v2.csv',
 	'protocol.schema.json',
 	'src/client.js',
 	'src/client-connection.js',
@@ -71,9 +71,7 @@ export function versionIndependentCompatibilitySurface(csvText) {
 	// adapter's own release identity. The series columns and `train` stay:
 	// they are what a migration guide is about.
 	const dropped = new Set([
-		'adapter_version', 'realtime_version', 'extensions_version',
-		'realtime_head', 'extensions_head', 'wire_protocol', 'procedure', 'sveltekit',
-		'realtime_adapter_floor', 'extensions_adapter_floor'
+		'adapter_version', 'wire_protocol', 'procedure', 'sveltekit'
 	]);
 	const dropIndexes = headers
 		.map((header, index) => (dropped.has(header) ? index : -1))
@@ -103,7 +101,7 @@ export function surfaceEntries(rootDirectory = root) {
 		const absolute = path.join(rootDirectory, ...relative.split('/'));
 		if (!statSync(absolute).isFile()) throw new Error(`migration surface is not a file: ${relative}`);
 		const raw = normalizeSurfaceText(readFileSync(absolute, 'utf8'));
-		if (relative === 'docs/compatibility.v1.csv') {
+		if (relative === 'docs/compatibility.v2.csv') {
 			return {
 				path: relative + '#version-independent',
 				content: versionIndependentCompatibilitySurface(raw)

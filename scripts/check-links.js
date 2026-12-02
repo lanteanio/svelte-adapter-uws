@@ -248,11 +248,28 @@ export function documentationFiles() {
 	return [...files].sort();
 }
 
+function negationPattern(pattern) {
+	const regex = pattern.replace(/[.+^${}()|[\]\\]/g, '\\$&')
+		.replace(/\*\*/g, '\0')
+		.replace(/\*/g, '[^/]*')
+		.replace(/\0/g, '.*');
+	return new RegExp('^' + regex + '$');
+}
+
 /** Every file the package allowlist includes, with exact repository casing. */
 export function packageFiles() {
 	const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
 	const files = new Set(['package.json']);
-	for (const relative of pkg.files || []) addFilesBeneath(relative, files);
+	for (const relative of pkg.files || []) {
+		if (relative.startsWith('!')) {
+			const exclude = negationPattern(relative.slice(1));
+			for (const candidate of files) {
+				if (exclude.test(candidate)) files.delete(candidate);
+			}
+			continue;
+		}
+		addFilesBeneath(relative, files);
+	}
 	return [...files].sort();
 }
 

@@ -202,16 +202,17 @@ describe('check-uws-pin over a tree', () => {
 			mkdirSync(join(base, 'docs'));
 			cpSync(join(repo, 'docs', 'qualification'), join(base, 'docs', 'qualification'), { recursive: true });
 			cpSync(join(repo, 'docs', 'release-manifest.md'), join(base, 'docs', 'release-manifest.md'));
-			const rows = readFileSync(join(repo, 'docs', 'compatibility.v1.csv'), 'utf8').split(/\r?\n/);
+			cpSync(join(repo, 'docs', 'train-records.json'), join(base, 'docs', 'train-records.json'));
+			const rows = readFileSync(join(repo, 'docs', 'compatibility.v2.csv'), 'utf8').split(/\r?\n/);
 			const current = rows.findIndex((row) => row.split(',')[2] === 'true');
-			writeFileSync(join(base, 'docs', 'compatibility.v1.csv'), rows.map((row, index) => (index === current ? row.replace(pinned, archiveSpec(ref)) : row)).join('\n'));
+			writeFileSync(join(base, 'docs', 'compatibility.v2.csv'), rows.map((row, index) => (index === current ? row.replace(pinned, archiveSpec(ref)) : row)).join('\n'));
 			writeFileSync(join(base, 'package.json'), JSON.stringify(pkg, null, '\t') + '\n');
 			const files = { 'README.md': install('v20.69.0'), ...extra };
 			for (const [rel, text] of Object.entries(files)) {
 				mkdirSync(dirname(join(base, rel)), { recursive: true });
 				writeFileSync(join(base, rel), text);
 			}
-			const listed = ['package.json', 'docs/compatibility.v1.csv', 'docs/release-manifest.md', ...Object.keys(files),
+			const listed = ['package.json', 'docs/compatibility.v2.csv', 'docs/release-manifest.md', 'docs/train-records.json', ...Object.keys(files),
 				...readdirSync(join(base, 'docs', 'qualification'), { recursive: true }).map((rel) => 'docs/qualification/' + String(rel).split(sep).join('/')).filter((rel) => rel.endsWith('.json'))];
 			const result = scanTree(base, () => [...new Set(listed)]);
 			return { pinned: result.pinned, listed, stale: result.stale.map((entry) => entry.rel + ':' + entry.ref).sort() };

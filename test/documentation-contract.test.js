@@ -21,7 +21,7 @@ const read = (relative) => readFileSync(new URL('../' + relative, import.meta.ur
 const manifest = JSON.parse(read('docs/documentation.v1.json'));
 const readme = read('README.md');
 const pkg = JSON.parse(read('package.json'));
-const compatibilityCsv = read('docs/compatibility.v1.csv');
+const compatibilityCsv = read('docs/compatibility.v2.csv');
 const nativeRefs = governedNativeRefs(pkg, compatibilityCsv);
 
 describe('documentation entry-surface contract', () => {
@@ -157,7 +157,7 @@ it('rejects unrecorded working and committed growth through the real documentati
 	const save = value => writeFileSync(join(directory, 'docs/documentation.v1.json'), JSON.stringify(value, null, 2) + '\n');
 	const run = options => main({ directory, log() {}, ...options });
 	try {
-		for (const file of ['package.json', 'docs/compatibility.v1.csv']) writeFileSync(join(directory, file), readFileSync(new URL('../' + file, import.meta.url)));
+		for (const file of ['package.json', 'docs/compatibility.v2.csv']) writeFileSync(join(directory, file), readFileSync(new URL('../' + file, import.meta.url)));
 		writeFileSync(join(directory, 'README.md'), readme);
 		save(manifest);
 		git('init', '-q'); git('add', 'docs/documentation.v1.json'); git('commit', '-qm', 'Record documentation limit');

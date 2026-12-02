@@ -21,7 +21,7 @@
  *     is worse than the drift it prevents, so the pattern cannot see prose at
  *     all: it only fires on a spec someone could paste into a shell.
  *   - HISTORICAL DATA: a digest-pinned npm baseline in
- *     docs/compatibility.v1.csv may name the native tag that immutable release
+ *     docs/compatibility.v2.csv may name the native tag that immutable release
  *     actually shipped. The compatibility validator authenticates that row;
  *     this guard must not rewrite it into the current worktree's pin.
  *   - SKIPPED WHOLE: CHANGELOG.md, append-only history whose entries may quote
@@ -51,7 +51,7 @@
  *
  * @module scripts/check-uws-pin
  */
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { dirname, resolve, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
@@ -427,7 +427,7 @@ export function scanTree(base = root, listFiles = trackedFiles) {
 	if (pinned === null) return { pkg, pinned, files: 0, total: 0, allowed: 0, stale: [], lockfiles: [] };
 
 	const files = listFiles(base).filter((rel) => !SKIP_FILES.has(rel));
-	const compatibilityRows = parseCompatibility(readFileSync(join(base, 'docs', 'compatibility.v1.csv'), 'utf8'));
+	const compatibilityRows = parseCompatibility(readFileSync(join(base, 'docs', 'compatibility.v2.csv'), 'utf8'));
 	const authenticatedCompatibility = validateCompatibility(compatibilityRows, pkg).length === 0;
 	const historicalCompatibilityRefs = new Set(
 		compatibilityRows
@@ -435,9 +435,9 @@ export function scanTree(base = root, listFiles = trackedFiles) {
 			.map((row) => uwsRefFromSpec(row.uwebsockets))
 			.filter(Boolean)
 	);
-	// A published install-tuple record names the native spec that earlier
-	// adapter declared, which can trail the worktree pin. Those refs ride the
-	// tuple's own validation, like the published manifest rows.
+	// A published train record in docs/train-records.json names the native spec
+	// that earlier adapter declared, which can trail the worktree pin. Those
+	// refs ride the train record's own validation, like the published manifest rows.
 	let installTupleRecords = [];
 	// The qualified tuple and the reports of a release that declares its own
 	// tuple: the same kind of evidence, kept in that release's folder. They name
@@ -447,16 +447,20 @@ export function scanTree(base = root, listFiles = trackedFiles) {
 	try {
 		const releases = publishedAdapterReleases(readFileSync(join(base, 'docs', 'release-manifest.md'), 'utf8'));
 		const evidence = qualificationFiles(base);
+		const trainRecordsFile = join(base, 'docs', 'train-records.json');
+		const trainRecords = existsSync(trainRecordsFile)
+			? JSON.parse(readFileSync(trainRecordsFile, 'utf8'))
+			: undefined;
 		const errors = validateInstallTuple(pkg, {
 			currentRow: undefined,
 			sveltekit: undefined,
-			siblingManifest: () => null,
+			trainRecords,
 			releases,
 			...evidence,
 			today: new Date().toISOString().slice(0, 10)
 		});
 		if (errors.length === 0) {
-			const records = pkg.installTuple.published;
+			const records = trainRecords?.records ?? [];
 			const recorded = new Set(records.map((record) => record.adapter));
 			const nativeRefs = new Map();
 			const gitReports = new Map();
@@ -534,12 +538,12 @@ export function scanTree(base = root, listFiles = trackedFiles) {
 			if (!ref.stale) continue;
 			const markdownNavigationTarget = ref.ref === null && /\.md$/i.test(rel) &&
 				isMarkdownNavigationTarget(text, ref);
-			const immutableCompatibilityFact = authenticatedCompatibility && rel === 'docs/compatibility.v1.csv' &&
+			const immutableCompatibilityFact = authenticatedCompatibility && rel === 'docs/compatibility.v2.csv' &&
 				historicalCompatibilityRefs.has(ref.ref);
 			const generatedReadmeFact = rel === 'README.md' && readmeCompatibilitySpan !== null &&
 				ref.start >= readmeCompatibilitySpan.start && ref.end <= readmeCompatibilitySpan.end &&
 				(historicalCompatibilityRefs.has(ref.ref) || installTupleRefs.has(ref.ref));
-			const installTupleFact = (rel === 'package.json' && installTupleRefs.has(ref.ref)) ||
+			const installTupleFact = (rel === 'docs/train-records.json' && installTupleRefs.has(ref.ref)) ||
 				qualifiedNativeRefs.get(rel) === ref.ref ||
 				(resolved !== null && resolved.ref === ref.ref && ref.start >= resolved.start && ref.end <= resolved.end);
 			const authenticatedBinaryRecord = rel === 'scripts/uws-accepted.json' &&

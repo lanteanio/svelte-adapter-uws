@@ -31,7 +31,7 @@ function lockFields(source) {
 }
 
 function compatibilityRows() {
-	const lines = readFileSync(new URL('../docs/compatibility.v1.csv', import.meta.url), 'utf8')
+	const lines = readFileSync(new URL('../docs/compatibility.v2.csv', import.meta.url), 'utf8')
 		.trim().split(/\r?\n/);
 	const headers = lines.shift().split(',');
 	return lines.map((line) => Object.fromEntries(line.split(',').map((value, index) => [headers[index], value])));

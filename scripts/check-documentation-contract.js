@@ -36,7 +36,7 @@ export function validateManifest(manifest, pkg, compatibilityExists = true) {
 	errors.push(...validateGrowthRecords(manifest), ...validateSectionDeclarations(manifest));
 	if (manifest.schemaVersion !== 1) errors.push('schemaVersion must be 1');
 	if (manifest.owner !== pkg.name) errors.push('owner must match package.json name');
-	if (manifest.compatibilitySource !== 'docs/compatibility.v1.csv') errors.push('compatibilitySource must name docs/compatibility.v1.csv');
+	if (manifest.compatibilitySource !== 'docs/compatibility.v2.csv') errors.push('compatibilitySource must name docs/compatibility.v2.csv');
 	if (!compatibilityExists) errors.push('compatibilitySource does not exist');
 	if (!Number.isInteger(manifest.entryBudgetLines) || manifest.entryBudgetLines < 40 || manifest.entryBudgetLines > 140) {
 		errors.push('entryBudgetLines must be an integer from 40 through 140');

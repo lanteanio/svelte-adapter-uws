@@ -22,25 +22,19 @@ import {
 	fetchPackuments,
 	QUALIFIED_TUPLE_FILE,
 	resolveInstallTuple,
-	trainHeadErrors,
 	validateInstallTuple,
 	validateInstallTupleAgainstRegistry,
 	WITHDRAWN_FILE,
 } from "./install-tuple.js";
 import {
 	lte as semverLte,
-	major as semverMajor,
-	minVersion as semverMinVersion,
-	minor as semverMinor,
-	prerelease as semverPrerelease,
-	satisfies,
-	subset as semverSubset,
 	valid as validVersion,
 	validRange,
 } from "semver";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const manifestPath = join(root, "docs", "compatibility.v1.csv");
+const manifestPath = join(root, "docs", "compatibility.v2.csv");
+const trainRecordsPath = join(root, "docs", "train-records.json");
 const packagePath = join(root, "package.json");
 const readmePath = join(root, "README.md");
 const releaseManifestPath = join(root, "docs", "release-manifest.md");
@@ -70,50 +64,31 @@ const EXPECTED_HEADERS = [
 	"node",
 	"uwebsockets",
 	"train",
-	"realtime_version",
-	"extensions_version",
-	"realtime_head",
-	"extensions_head",
 	"wire_protocol",
 	"procedure",
 	"sveltekit",
-	"realtime_adapter_floor",
-	"extensions_adapter_floor",
 ];
-// The lowest exact adapter release each sibling train declares as its peer
-// (the minimum of its svelte-adapter-uws peer range). Every tagged row carries
-// both, inside the row's adapter series; an untagged legacy row carries none.
-export const ADAPTER_FLOOR_FIELDS = [
-	["realtime_adapter_floor", "svelte-realtime"],
-	["extensions_adapter_floor", "svelte-adapter-uws-extensions"],
-];
-// The per-train release facts form ONE unit: the current row must carry all
-// of them, and a row written before the train contract existed carries none.
-// `train` itself is required on every row.
+// The per-train release facts shipped by the adapter form ONE unit: the
+// current row must carry all of them, and a row written before the train
+// contract existed carries none. `train` itself is required on every row.
+// Sibling versions, commit SHAs, and peer floors are never shipped in the
+// adapter manifest; they live in `.github/workflows/cross-repo-heads.yml`
+// (CI pins) and dev-side `docs/train-records.json` (post-publish registry truth).
 const TRAIN_FACT_FIELDS = [
-	"realtime_version",
-	"extensions_version",
-	"realtime_head",
-	"extensions_head",
 	"wire_protocol",
 	"procedure",
 	"sveltekit",
 ];
 // A published baseline is pinned by a digest over the columns it was
 // published with. A column added later is a train fact, so a baseline row
-// that predates it is empty there and the pinned digest stays valid. The
-// adapter floors are left out too: they did not exist when the published row
-// was pinned, and --registry binds each one to the peer range of the exact
-// sibling release the row pairs with.
+// that predates it is empty there and the pinned digest stays valid.
 const POST_BASELINE_FIELDS = new Set([
 	"sveltekit",
-	...ADAPTER_FLOOR_FIELDS.map(([field]) => field),
 ]);
 const PUBLISHED_BASELINE_FIELDS = EXPECTED_HEADERS.filter(
 	(field) => !POST_BASELINE_FIELDS.has(field),
 );
 const TRAIN_SERIES_RE = /^\d+\.\d+$/;
-const GIT_HEAD_RE = /^[0-9a-f]{40}$/;
 const WIRE_PROTOCOL_RE = /^[1-9]\d*$/;
 const PROCEDURE_ANCHOR_RE = /^docs\/releasing\.md#([a-z0-9-]+)$/;
 const REQUIRED_CHANNELS = new Map([
@@ -123,9 +98,10 @@ const REQUIRED_CHANNELS = new Map([
 ]);
 const PUBLISHED_BASELINE_DIGESTS = new Map([
 	// Verified against immutable npm metadata for svelte-adapter-uws@0.5.12,
-	// published 2026-10-22T22:45:12.386Z. The release ledger records its
-	// integrity and shasum; this digest binds all compatibility columns.
-	["npm:svelte-adapter-uws@0.5.12", "2dd11617ae490c020cd81a36585dcefc856d378c09cfd967cdc8601d70293916"],
+	// published 2026-10-22T22:45:12.386Z, over the schema v2 baseline columns.
+	// The release ledger records its integrity and shasum; this digest binds
+	// all compatibility columns carried in docs/compatibility.v2.csv.
+	["npm:svelte-adapter-uws@0.5.12", "8b9625dc59be346c0bf999d942010a886b8a1391685243815597a1bb03281a3e"],
 ]);
 const COMPATIBILITY_GATE_COMMAND = "node scripts/check-compatibility.js";
 // The check chain already begins with the compatibility gate, so publication
@@ -501,7 +477,7 @@ export function validateCompatibility(rows, pkg, facts = {}) {
 				);
 			}
 		}
-		if (row.schema_version !== "1")
+		if (row.schema_version !== "2")
 			errors.push(row.channel + ": unsupported schema_version");
 		if (row.owner !== pkg.name)
 			errors.push(row.channel + ": owner does not match package name");
@@ -526,8 +502,7 @@ export function validateCompatibility(rows, pkg, facts = {}) {
 				row.node ||
 				row.uwebsockets ||
 				row.adapter_version ||
-				row.provenance ||
-				ADAPTER_FLOOR_FIELDS.some(([field]) => row[field])
+				row.provenance
 			) {
 				errors.push(
 					row.channel +
@@ -554,35 +529,6 @@ export function validateCompatibility(rows, pkg, facts = {}) {
 					row.channel +
 						": uWebSockets.js must be an exact tagged GitHub source",
 				);
-			}
-			for (const [field] of ADAPTER_FLOOR_FIELDS) {
-				const floor = row[field];
-				if (
-					typeof floor !== "string" ||
-					validVersion(floor) !== floor ||
-					!matchesSeries(floor, row.adapter)
-				) {
-					errors.push(
-						row.channel +
-							": " +
-							field +
-							" must be an exact adapter release inside the series " +
-							row.adapter,
-					);
-				} else if (
-					validVersion(row.adapter_version) === row.adapter_version &&
-					!semverLte(floor, row.adapter_version)
-				) {
-					errors.push(
-						row.channel +
-							": " +
-							field +
-							" " +
-							floor +
-							" is above the row's adapter release " +
-							row.adapter_version,
-					);
-				}
 			}
 		}
 		if (!TRAIN_SERIES_RE.test(row.train)) {
@@ -625,29 +571,6 @@ export function validateCompatibility(rows, pkg, facts = {}) {
 			);
 		}
 		if (presentTrainFacts.length === TRAIN_FACT_FIELDS.length) {
-			for (const [field, series] of [
-				["realtime_version", row.realtime],
-				["extensions_version", row.extensions],
-			]) {
-				if (!matchesSeries(row[field], series)) {
-					errors.push(
-						row.channel +
-							": " +
-							field +
-							" release identity is outside its series",
-					);
-				}
-			}
-			for (const field of ["realtime_head", "extensions_head"]) {
-				if (!GIT_HEAD_RE.test(row[field])) {
-					errors.push(
-						row.channel +
-							": " +
-							field +
-							" must be a full lowercase git head",
-					);
-				}
-			}
 			if (!WIRE_PROTOCOL_RE.test(row.wire_protocol)) {
 				errors.push(
 					row.channel +
@@ -730,30 +653,16 @@ export function validateCompatibility(rows, pkg, facts = {}) {
 				);
 			}
 		}
-		// The heads the current row claims the packed cross-repo gate exercised
-		// are the workflow's own single-quoted env pins, and the frozen wire
-		// revision is whatever protocol.schema.json declares - both facts live
-		// in this repository, so drift between the manifest and either source
-		// is refused rather than published.
+		// Sibling commit SHAs live ONLY in .github/workflows/cross-repo-heads.yml
+		// (never in shipped files); verify the workflow still pins both refs.
+		// The frozen wire revision is whatever protocol.schema.json declares,
+		// and the SvelteKit versions match the lockfiles the gate builds against.
 		if (TRAIN_FACT_FIELDS.every((field) => current[field])) {
 			if (facts.workflow !== undefined) {
-				for (const [field, pinName] of [
-					["realtime_head", "REALTIME_REF"],
-					["extensions_head", "EXTENSIONS_REF"],
-				]) {
-					const pin = workflowRefPin(facts.workflow, pinName);
-					if (pin === null) {
+				for (const pinName of ["REALTIME_REF", "EXTENSIONS_REF"]) {
+					if (workflowRefPin(facts.workflow, pinName) === null) {
 						errors.push(
 							"cross-repo workflow does not pin " + pinName,
-						);
-					} else if (current[field] !== pin) {
-						errors.push(
-							current.channel +
-								": " +
-								field +
-								" disagrees with the cross-repo workflow " +
-								pinName +
-								" pin",
 						);
 					}
 				}
@@ -1775,38 +1684,12 @@ function cell(value) {
 
 /**
  * @param {Array<Record<string, string>>} rows
- * @param {any} [pkg] - this package.json; when it declares an installTuple,
- *   the exact installable tuples are rendered beside the train table
+ * @param {any} [pkg] - this package.json; when it declares schemaVersion 2
+ *   `installTuple`, the adapter's own release facts are rendered beside the
+ *   channel table without naming unpublished sibling versions
  */
 export function renderCompatibility(rows, pkg) {
 	const tuple = pkg?.installTuple;
-	const tuples = tuple
-		? [
-				{
-					label: "this release",
-					adapter: pkg.version,
-					siblings: tuple.siblings,
-					native: pkg.optionalDependencies?.["uWebSockets.js"],
-					...(bundlesNative(pkg) ? { bundledNative: true } : {}),
-					node: pkg.engines?.node,
-					requires: tuple.requires,
-					tested: tuple.tested,
-					preflight: pkg.bin?.["svelte-adapter-uws-preflight"]
-						? "svelte-adapter-uws-preflight"
-						: null,
-				},
-				// A record on this release's own train and stability class is
-				// superseded by it for anyone reading the table.
-				...tuple.published
-					.filter(
-						(record) =>
-							record.adapter.split(".").slice(0, 2).join(".") !==
-								pkg.version.split(".").slice(0, 2).join(".") ||
-							record.adapter.includes("-") !== pkg.version.includes("-"),
-					)
-					.map((record) => ({ label: "published", ...record })),
-			]
-		: [];
 	const current = rows.find((row) => row.current === "true");
 	const stable = rows.find((row) => row.channel === "stable");
 	if (!current || !stable)
@@ -1817,7 +1700,7 @@ export function renderCompatibility(rows, pkg) {
 	const channelNotice = currentIsStaged
 		? "> **Prerelease channel:** This branch documents the staged, unpublished `" +
 			current.adapter_version +
-			"` candidate. Maintainers publish all three ecosystem packages together before the exact candidate is installable. The moving `@" +
+			"` candidate. Maintainers qualify and publish all three ecosystem packages together before the exact candidate is installable. The moving `@" +
 			current.dist_tag +
 			"` tag may currently resolve an earlier published candidate; `@" +
 			stable.dist_tag +
@@ -1862,9 +1745,9 @@ export function renderCompatibility(rows, pkg) {
 				" | " +
 				cell(row.adapter_version || row.adapter) +
 				" | " +
-				cell(row.realtime_version || row.realtime) +
+				cell(row.realtime) +
 				" | " +
-				cell(row.extensions_version || row.extensions) +
+				cell(row.extensions) +
 				" | " +
 				versionCells(row.sveltekit) +
 				" | " +
@@ -1874,75 +1757,54 @@ export function renderCompatibility(rows, pkg) {
 				" |",
 		);
 	}
-	if (tuples.length) {
+	if (tuple?.schemaVersion === 2) {
 		lines.push(
 			"",
-			"Installable tuples (machine-readable as `installTuple` in `svelte-adapter-uws/package.json`; tools resolve the current one per dist-tag from registry metadata, see [releasing](./docs/releasing.md#install-tuples)):",
+			"Adapter release facts (`installTuple` schema v2 in `svelte-adapter-uws/package.json`; sibling pairings are qualified per release train and resolved from registry metadata, see [releasing](./docs/releasing.md#install-tuples)):",
 			"",
-			"| Tuple | `svelte-adapter-uws` | `svelte-realtime` | `svelte-adapter-uws-extensions` | SvelteKit range (tested) | Runtime |",
-			"|---|---|---|---|---|---|",
+			"| Release | `svelte-adapter-uws` | Wire protocol | SvelteKit range (tested) | Runtime |",
+			"|---|---|---|---|---|",
+			"| this release | " +
+				cell(pkg.version) +
+				" | " +
+				cell(String(tuple.wireProtocol)) +
+				" | " +
+				cell(tuple.requires["@sveltejs/kit"]) +
+				" (" +
+				tuple.tested["@sveltejs/kit"].map(cell).join(", ") +
+				") | Node " +
+				cell(tuple.requires.node) +
+				"; uWS " +
+				cell(uwsRefFromSpec(pkg.optionalDependencies?.["uWebSockets.js"])) +
+				" |",
 		);
-		for (const entry of tuples) {
-			lines.push(
-				"| " +
-					entry.label +
-					" | " +
-					cell(entry.adapter) +
-					" | " +
-					cell(entry.siblings["svelte-realtime"]) +
-					" | " +
-					cell(entry.siblings["svelte-adapter-uws-extensions"]) +
-					" | " +
-					cell(entry.requires["@sveltejs/kit"]) +
-					" (" +
-					entry.tested["@sveltejs/kit"].map(cell).join(", ") +
-					") | Node " +
-					cell(entry.requires.node) +
-					"; uWS " +
-					cell(uwsRefFromSpec(entry.native)) +
-					" |",
-			);
-		}
 	}
 	lines.push(
 		"",
-		tuples.length
-			? "Choose one complete tuple; do not mix rows. Install the adapter, then only the sibling packages you use:"
-			: "Choose one complete adapter/native-addon tuple; do not mix rows:",
+		"Choose one complete adapter/native-addon row; do not mix lines. Install matching sibling packages (`svelte-realtime`, `svelte-adapter-uws-extensions`) from the same release train:",
 		"",
 		"```bash",
 	);
-	for (const entry of tuples) {
-		lines.push(
-			"# " +
-				entry.label +
-				": svelte-adapter-uws " +
-				entry.adapter +
-				(entry.label === "this release" && currentIsStaged
-					? " (run only after coordinated publication)"
-					: ""),
-			"npm install svelte-adapter-uws@" +
-				entry.adapter +
-				(entry.bundledNative === true ? "" : " " + uwsDeclaredInstallSpec(entry.native)),
-			"npm install " +
-				ECOSYSTEM_PACKAGES.slice(1)
-					.map((name) => name + "@" + entry.siblings[name])
-					.join(" "),
-		);
-		if (entry.preflight) lines.push("npm exec -- " + entry.preflight);
-	}
-	for (const row of rows.filter((candidate) => candidate.dist_tag)) {
+	const orderedTagged = [
+		...rows.filter((candidate) => candidate === current && candidate.dist_tag),
+		...rows.filter((candidate) => candidate !== current && candidate.dist_tag),
+	];
+	for (const row of orderedTagged) {
 		const staged = row === current && currentIsStaged;
-		if (tuples.length) continue;
+		const bundled = row === current && bundlesNative(pkg);
 		lines.push(
 			staged
 				? "# " +
 						row.channel +
+						": " +
+						row.owner +
 						" " +
 						row.adapter_version +
 						" (staged; run only after coordinated publication)"
 				: "# " +
 						row.channel +
+						": " +
+						row.owner +
 						" " +
 						row.adapter_version +
 						" (@" +
@@ -1951,9 +1813,12 @@ export function renderCompatibility(rows, pkg) {
 			"npm install " +
 				row.owner +
 				"@" +
-				(staged ? row.adapter_version : row.dist_tag) +
-				(row === current && bundlesNative(pkg) ? "" : " " + uwsDeclaredInstallSpec(row.uwebsockets)),
+				row.adapter_version +
+				(bundled ? "" : " " + uwsDeclaredInstallSpec(row.uwebsockets)),
 		);
+		if (row === current && pkg?.bin?.["svelte-adapter-uws-preflight"]) {
+			lines.push("npm exec -- svelte-adapter-uws-preflight");
+		}
 		if (staged)
 			lines.push(
 				"# @" +
@@ -2060,7 +1925,7 @@ function cellVersionTokens(cell) {
  * The 0.5-to-0.6 guide restates manifest facts in a short-label tuple table
  * so the guide stays readable offline. That restatement is only allowed
  * because this binding drift-checks every version-bearing cell of both bound
- * rows against docs/compatibility.v1.csv, then excises the bound table so the
+ * rows against docs/compatibility.v2.csv, then excises the bound table so the
  * generic ownership detectors govern the rest of the guide. Any other
  * short-label matrix in packaged docs is an unowned compatibility claim.
  */
@@ -2149,7 +2014,7 @@ export function validateMigrationGuideTupleTable(source, rows) {
 						cells[0] +
 						" " +
 						MIGRATION_GUIDE_TUPLE_HEADER[column + 1] +
-						" cell disagrees with docs/compatibility.v1.csv (expected " +
+						" cell disagrees with docs/compatibility.v2.csv (expected " +
 						expected[column] +
 						")",
 				);
@@ -2194,7 +2059,16 @@ export function validatePublishedCompatibilityDocuments(documents, rows) {
 	return errors;
 }
 
-function publishedMarkdownDocuments(pkg) {
+function negationPattern(pattern) {
+	const regex = pattern
+		.replace(/[.+^${}()|[\]\\]/g, "\\$&")
+		.replace(/\*\*/g, "\0")
+		.replace(/\*/g, "[^/]*")
+		.replace(/\0/g, ".*");
+	return new RegExp("^" + regex + "$");
+}
+
+export function publishedMarkdownDocuments(pkg, base = root) {
 	const paths = new Set();
 	const visit = (absolute, relativePath) => {
 		if (!existsSync(absolute)) return;
@@ -2208,17 +2082,163 @@ function publishedMarkdownDocuments(pkg) {
 			paths.add(relativePath.split("\\").join("/"));
 		}
 	};
-	for (const entry of pkg.files || []) visit(join(root, entry), entry);
+	for (const entry of pkg.files || []) {
+		if (entry.startsWith("!")) {
+			const exclude = negationPattern(entry.slice(1));
+			for (const candidate of paths) {
+				if (exclude.test(candidate)) paths.delete(candidate);
+			}
+			continue;
+		}
+		visit(join(base, entry), entry);
+	}
 	for (const npmIncluded of ["README.md", "MIGRATION.md"])
-		visit(join(root, npmIncluded), npmIncluded);
+		visit(join(base, npmIncluded), npmIncluded);
 	return Object.fromEntries(
 		[...paths]
 			.sort()
 			.map((relativePath) => [
 				relativePath,
-				readFileSync(join(root, relativePath), "utf8"),
+				readFileSync(join(base, relativePath), "utf8"),
 			]),
 	);
+}
+
+/**
+ * Evaluate live registry resolution for `@latest`, `@next`, and this release's
+ * own channel once promoted.
+ *
+ * Live `@latest` and `@next` always resolve strictly, and any malformed
+ * `installTuple` on `pkg` fails loudly. For an unpublished schemaVersion 2
+ * release not yet recorded in `docs/train-records.json`, the simulated
+ * `ownChannel -> pkg.version` check treats missing/unpromoted siblings on npm
+ * as pending rather than failing closed before the coordinated train publishes.
+ * Once `pkg.version` is published on npm or recorded in `docs/train-records.json`,
+ * strict resolution to `pkg.version` is enforced.
+ *
+ * @param {any} pkg
+ * @param {Record<string, any>} packuments
+ * @param {{ trainRecords?: any, pending?: string[] }} [options]
+ * @returns {{ ok: boolean, pending: boolean, logs: string[], error: string | null }}
+ */
+export function evaluateRegistryResolution(pkg, packuments, options = {}) {
+	const { trainRecords, pending = [] } = options;
+	const logs = [];
+	const adapterPackument = packuments["svelte-adapter-uws"];
+	const withRelease = {
+		...packuments,
+		"svelte-adapter-uws": {
+			...adapterPackument,
+			versions: { ...adapterPackument.versions, [pkg.version]: pkg },
+		},
+	};
+	for (const channel of ["latest", "next"]) {
+		const resolved = resolveInstallTuple(channel, withRelease, {
+			trainRecords,
+		});
+		logs.push(
+			"check-compatibility: @" +
+				channel +
+				" resolves to " +
+				Object.entries(resolved.packages)
+					.map(([name, version]) => name + "@" + version)
+					.join(" ") +
+				" (" +
+				resolved.source +
+				")",
+		);
+	}
+	const ownChannel = pkg.version.includes("-") ? "next" : "latest";
+	const prePublishV2 =
+		pkg.installTuple?.schemaVersion === 2 &&
+		!adapterPackument.versions?.[pkg.version] &&
+		!(trainRecords?.records ?? []).some(
+			(record) => record.adapter === pkg.version,
+		);
+	const withOwnTag = {
+		...withRelease,
+		"svelte-adapter-uws": {
+			...withRelease["svelte-adapter-uws"],
+			"dist-tags": {
+				...adapterPackument["dist-tags"],
+				[ownChannel]: pkg.version,
+			},
+		},
+	};
+	let tagged;
+	try {
+		tagged = resolveInstallTuple(ownChannel, withOwnTag, { trainRecords });
+	} catch (error) {
+		const message = error?.message ?? String(error);
+		if (
+			prePublishV2 &&
+			!pkg.deprecated &&
+			message.startsWith("no installable " + ownChannel + " tuple: ")
+		) {
+			logs.push(
+				"check-compatibility: " +
+					pkg.name +
+					"@" +
+					pkg.version +
+					" is an unpublished schemaVersion 2 candidate; compatible siblings are not yet published/promoted on @" +
+					ownChannel +
+					" (" +
+					message +
+					").",
+			);
+			return { ok: true, pending: true, logs, error: null };
+		}
+		return {
+			ok: false,
+			pending: false,
+			logs,
+			error:
+				"check-compatibility --registry FAILED: this release does not resolve as @" +
+				ownChannel +
+				": " +
+				message,
+		};
+	}
+	if (tagged.packages["svelte-adapter-uws"] !== pkg.version) {
+		const skipSummary = tagged.skipped
+			.map((entry) => entry.version + " (" + entry.reason + ")")
+			.join(", ");
+		if (prePublishV2 && !pkg.deprecated) {
+			logs.push(
+				"check-compatibility: " +
+					pkg.name +
+					"@" +
+					pkg.version +
+					" is an unpublished schemaVersion 2 candidate; compatible siblings are not yet published/promoted on @" +
+					ownChannel +
+					" (" +
+					skipSummary +
+					").",
+			);
+			return { ok: true, pending: true, logs, error: null };
+		}
+		if (pending.length === 0) {
+			return {
+				ok: false,
+				pending: false,
+				logs,
+				error:
+					"check-compatibility --registry FAILED: this release does not resolve as @" +
+					ownChannel +
+					": " +
+					skipSummary,
+			};
+		}
+	}
+	logs.push(
+		"check-compatibility: once published as @" +
+			ownChannel +
+			", it resolves to " +
+			Object.entries(tagged.packages)
+				.map(([name, version]) => name + "@" + version)
+				.join(" "),
+	);
+	return { ok: true, pending: false, logs, error: null };
 }
 
 /**
@@ -2272,140 +2292,6 @@ export function validateWorkspaceSiblings(rows, readSibling) {
 					" series " +
 					current[field],
 			);
-		}
-		// The floor is a fact of the exact sibling release the row records; a
-		// checkout that has moved on to another version is not that release.
-		if (sibling.version === current[field + "_version"]) {
-			const floorField = field + "_adapter_floor";
-			const floor = adapterFloor(sibling);
-			if (floor !== current[floorField]) {
-				errors.push(
-					current.channel +
-						": " +
-						floorField +
-						" " +
-						current[floorField] +
-						" disagrees with workspace sibling " +
-						name +
-						"@" +
-						sibling.version +
-						", whose svelte-adapter-uws peer range " +
-						(floor === null
-							? "is missing or invalid"
-							: "starts at " + floor),
-				);
-			}
-		}
-	}
-	return errors;
-}
-
-/**
- * The lowest exact svelte-adapter-uws release a sibling manifest admits as its
- * peer, or null when it declares no valid peer range for the adapter.
- *
- * @param {{ peerDependencies?: Record<string, string> }} manifest
- * @returns {string | null}
- */
-export function adapterFloor(manifest) {
-	const range = manifest?.peerDependencies?.["svelte-adapter-uws"];
-	if (typeof range !== "string" || validRange(range) === null) return null;
-	return semverMinVersion(range)?.version ?? null;
-}
-
-/**
- * Registry binding of the adapter floor columns: every tagged row's floor is
- * the minimum of the peer range the sibling release it pairs with declares.
- * The current row pairs with its recorded sibling versions; a published row
- * with the siblings of its `installTuple.published` record. A sibling the
- * registry does not list is an error, with one exception: the current row's
- * sibling version when it is above every published release of its series,
- * because the tuple check reports this release's not-yet-published siblings
- * as pending and the release procedure publishes them after the adapter. A
- * missing version at or below the newest published one can only be a wrong
- * record.
- *
- * @param {Array<Record<string, string>>} rows
- * @param {any} pkg
- * @param {Record<string, { versions?: Record<string, object> }>} packuments
- * @returns {string[]}
- */
-export function adapterFloorRegistryErrors(rows, pkg, packuments) {
-	const errors = [];
-	for (const row of rows) {
-		if (!row.dist_tag) continue;
-		const siblings =
-			row.current === "true"
-				? {
-						"svelte-realtime": row.realtime_version,
-						"svelte-adapter-uws-extensions": row.extensions_version,
-					}
-				: pkg.installTuple?.published?.find(
-						(record) => record.adapter === row.adapter_version,
-					)?.siblings;
-		if (!siblings) {
-			errors.push(
-				row.channel +
-					": no installTuple record names the siblings of adapter " +
-					row.adapter_version +
-					", so its adapter floors cannot be verified",
-			);
-			continue;
-		}
-		for (const [field, name] of ADAPTER_FLOOR_FIELDS) {
-			const packument = packuments[name];
-			const manifest = packument?.versions?.[siblings[name]];
-			if (!manifest) {
-				const series = row[field.slice(0, field.indexOf("_"))];
-				const published = Object.keys(packument?.versions ?? {}).filter(
-					(version) => validVersion(version) === version && matchesSeries(version, series),
-				);
-				const newest = published.reduce(
-					(highest, version) => (highest === null || !semverLte(version, highest) ? version : highest),
-					null,
-				);
-				if (
-					row.current === "true" &&
-					packument?.versions &&
-					validVersion(siblings[name]) === siblings[name] &&
-					(newest === null || !semverLte(siblings[name], newest))
-				)
-					continue;
-				errors.push(
-					row.channel +
-						": " +
-						field +
-						" cannot be verified: " +
-						name +
-						"@" +
-						siblings[name] +
-						" is not on the registry" +
-						(validVersion(siblings[name]) !== siblings[name]
-							? " and is not a valid version"
-							: row.current === "true" && newest !== null
-								? " and is not above the newest published release " + newest
-								: ""),
-				);
-				continue;
-			}
-			const floor = adapterFloor(manifest);
-			if (floor !== row[field]) {
-				errors.push(
-					row.channel +
-						": " +
-						field +
-						" " +
-						row[field] +
-						" disagrees with " +
-						name +
-						"@" +
-						siblings[name] +
-						" on the registry, whose svelte-adapter-uws peer range " +
-						(floor === null
-							? "is missing or invalid"
-							: "starts at " + floor),
-				);
-			}
 		}
 	}
 	return errors;
@@ -2516,90 +2402,82 @@ async function main() {
 	const releases = publishedAdapterReleases(
 		readFileSync(releaseManifestPath, "utf8"),
 	);
+	const trainRecordsText = optionalText(trainRecordsPath);
+	const trainRecords =
+		trainRecordsText === undefined ? undefined : JSON.parse(trainRecordsText);
 	const { readReport, qualifiedVersions, listReports } = qualificationFiles();
-	const recordedVersions = new Set(pkg.installTuple?.published?.map((record) => record.adapter) ?? []);
-	const withdrawnVersions = qualifiedVersions().filter(
-		(version) => !recordedVersions.has(version) && readReport("docs/qualification/" + version + "/" + WITHDRAWN_FILE) !== null,
+	const recordedVersions = new Set(
+		(trainRecords?.records ?? []).map((record) => record.adapter),
 	);
-	const ownReports = Object.fromEntries(
-		qualifiedVersions()
-			.filter((version) => !recordedVersions.has(version) && !withdrawnVersions.includes(version))
-			.map((version) => [version, listReports(version)]),
-	);
+	const checkQualification = repositoryShaped || trainRecords !== undefined;
+	const withdrawnVersions = checkQualification
+		? qualifiedVersions().filter(
+				(version) =>
+					!recordedVersions.has(version) &&
+					readReport("docs/qualification/" + version + "/" + WITHDRAWN_FILE) !==
+						null,
+			)
+		: [];
+	const ownReports = checkQualification
+		? Object.fromEntries(
+				qualifiedVersions()
+					.filter(
+						(version) =>
+							!recordedVersions.has(version) &&
+							!withdrawnVersions.includes(version),
+					)
+					.map((version) => [version, listReports(version)]),
+			)
+		: {};
 	if (process.argv.includes("--registry")) {
 		const packuments = await fetchPackuments();
 		const { errors: tupleRegistryErrors, pending } =
-			validateInstallTupleAgainstRegistry(pkg, packuments, readReport, ownReports, withdrawnVersions);
-		const registryErrors = [
-			...tupleRegistryErrors,
-			...trainHeadErrors(rows.find((row) => row.current === "true") ?? {}, packuments),
-			...adapterFloorRegistryErrors(rows, pkg, packuments),
-		];
-		if (registryErrors.length) {
+			validateInstallTupleAgainstRegistry(
+				pkg,
+				packuments,
+				readReport,
+				ownReports,
+				withdrawnVersions,
+				trainRecords,
+			);
+		if (tupleRegistryErrors.length) {
 			console.error("check-compatibility --registry FAILED:");
-			for (const error of registryErrors) console.error("  x " + error);
+			for (const error of tupleRegistryErrors) console.error("  x " + error);
 			process.exit(1);
 		}
 		for (const name of pending)
 			console.log(
-				"check-compatibility: " + name + " is not published yet; this release's tuple is installable once it is.",
+				"check-compatibility: " +
+					name +
+					" is not published yet; this release's tuple is installable once it is.",
 			);
-		// Resolve against the registry as it will be once this release is
-		// published beside it: its manifest (and the records it carries) joins
-		// the adapter packument, without moving any dist-tag.
-		const adapterPackument = packuments["svelte-adapter-uws"];
-		const withRelease = {
-			...packuments,
-			"svelte-adapter-uws": {
-				...adapterPackument,
-				versions: { ...adapterPackument.versions, [pkg.version]: pkg },
-			},
-		};
-		for (const channel of ["latest", "next"]) {
-			const resolved = resolveInstallTuple(channel, withRelease);
-			console.log(
-				"check-compatibility: @" +
-					channel +
-					" resolves to " +
-					Object.entries(resolved.packages)
-						.map(([name, version]) => name + "@" + version)
-						.join(" ") +
-					" (" +
-					resolved.source +
-					")",
-			);
-		}
-		// And this release once its own dist-tag names it.
-		const ownChannel = pkg.version.includes("-") ? "next" : "latest";
-		const tagged = resolveInstallTuple(ownChannel, {
-			...withRelease,
-			"svelte-adapter-uws": {
-				...withRelease["svelte-adapter-uws"],
-				"dist-tags": { ...adapterPackument["dist-tags"], [ownChannel]: pkg.version },
-			},
+		const resolution = evaluateRegistryResolution(pkg, packuments, {
+			trainRecords,
+			pending,
 		});
-		if (tagged.packages["svelte-adapter-uws"] !== pkg.version && pending.length === 0) {
-			console.error("check-compatibility --registry FAILED: this release does not resolve as @" + ownChannel + ": " + tagged.skipped.map((entry) => entry.version + " (" + entry.reason + ")").join(", "));
+		for (const line of resolution.logs) console.log(line);
+		if (!resolution.ok) {
+			console.error(resolution.error);
 			process.exit(1);
 		}
-		console.log("check-compatibility: once published as @" + ownChannel + ", it resolves to " + Object.entries(tagged.packages).map(([name, version]) => name + "@" + version).join(" "));
-
 	}
 	const currentRow = rows.find((row) => row.current === "true");
-	const siblingManifest = (name, version) => {
-		const sibling = readWorkspaceSibling(name);
-		return sibling && !sibling.unreadable && sibling.name === name && sibling.version === version
-			? sibling
-			: null;
-	};
 	const tupleErrors = validateInstallTuple(pkg, {
 		currentRow,
+		wireProtocol:
+			facts.protocolSchema !== undefined
+				? schemaProtocolRevision(facts.protocolSchema)
+				: undefined,
 		sveltekit: facts.sveltekit,
-		siblingManifest,
-		releases,
-		readReport,
-		listReports,
-		qualifiedVersions,
+		trainRecords,
+		...(checkQualification
+			? {
+					releases,
+					readReport,
+					listReports,
+					qualifiedVersions,
+				}
+			: {}),
 		today: new Date().toISOString().slice(0, 10),
 	});
 	const errors = [

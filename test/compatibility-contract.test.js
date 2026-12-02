@@ -15,7 +15,6 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import MarkdownIt from "markdown-it";
 import {
-	adapterFloorRegistryErrors,
 	COMPATIBILITY_END,
 	COMPATIBILITY_START,
 	MIGRATION_COMPATIBILITY_END,
@@ -26,8 +25,10 @@ import {
 	NPM_VALUE_OPTIONS,
 	NPM_VALUE_SHORTHANDS,
 	MIGRATION_GUIDE_RELATIVE_PATH,
+	evaluateRegistryResolution,
 	parseCompatibility,
 	publishedAdapterReleases,
+	publishedMarkdownDocuments,
 	renderCompatibility,
 	uwsDeclaredInstallSpec,
 	renderMigrationCompatibility,
@@ -48,7 +49,8 @@ import {
 
 const read = (relative) =>
 	readFileSync(new URL("../" + relative, import.meta.url), "utf8");
-const manifest = read("docs/compatibility.v1.csv");
+const manifest = read("docs/compatibility.v2.csv");
+const trainRecords = JSON.parse(read("docs/train-records.json"));
 const readme = read("README.md");
 const migration = read("MIGRATION.md");
 const pkg = JSON.parse(read("package.json"));
@@ -68,10 +70,6 @@ const trainFacts = {
 	sveltekit: [lockedKit, kit3Pin],
 };
 const TRAIN_FACT_FIELDS = [
-	"realtime_version",
-	"extensions_version",
-	"realtime_head",
-	"extensions_head",
 	"wire_protocol",
 	"procedure",
 	"sveltekit",
@@ -153,19 +151,32 @@ describe("ecosystem compatibility manifest", () => {
 		});
 	});
 
-	it("records the coordinated release train and passes against the repository facts", () => {
+	it("records the coordinated release train (v2 schema, adapter facts + series only) and passes against the repository facts", () => {
 		expect(validateCompatibility(rows, pkg, trainFacts)).toEqual([]);
-		expect(rows.find((row) => row.current === "true")).toMatchObject({
+		const current = rows.find((row) => row.current === "true");
+		expect(current).toMatchObject({
+			schema_version: "2",
 			train: "0.6",
-			realtime_version: "0.6.0-next.92",
-			extensions_version: "0.6.0-next.65",
-			realtime_head: "e25a843d5fd3a1a2d642219ecd60b504db5f63bf",
-			extensions_head: "1e31abf39edd2d1b2e29191a7efb602e705dc420",
+			adapter: "0.6.0-next",
+			realtime: "0.6.0-next",
+			extensions: "0.6.0-next",
 			wire_protocol: "1",
 			procedure:
 				"docs/releasing.md#prerelease-publication docs/releasing.md#abort",
 			sveltekit: lockedKit + " " + kit3Pin,
 		});
+		// Schema v2 drops sibling versions, sibling commit SHAs, and sibling
+		// adapter floors so no shipped file names an unpublished sibling.
+		for (const retired of [
+			"realtime_version",
+			"extensions_version",
+			"realtime_head",
+			"extensions_head",
+			"realtime_adapter_floor",
+			"extensions_adapter_floor",
+		]) {
+			expect(Object.hasOwn(current, retired)).toBe(false);
+		}
 		// The shipped anchors point at real policy headings, and the slug rule
 		// (lowercase, spaces to hyphens, everything else stripped) is what maps
 		// them; the clean validation above proves the mapping resolves.
@@ -175,6 +186,7 @@ describe("ecosystem compatibility manifest", () => {
 		// spelling for every release fact and still pass.
 		for (const channel of ["legacy", "stable"]) {
 			const row = rows.find((candidate) => candidate.channel === channel);
+			expect(row.schema_version).toBe("2");
 			expect(row.train).toBe(channel === "legacy" ? "0.4" : "0.5");
 			for (const field of TRAIN_FACT_FIELDS) expect(row[field]).toBe("");
 		}
@@ -205,7 +217,7 @@ describe("ecosystem compatibility manifest", () => {
 
 	it("treats the train release facts as one all-or-nothing unit", () => {
 		const partialCurrent = rows.map((row) =>
-			row.current === "true" ? { ...row, realtime_head: "" } : row,
+			row.current === "true" ? { ...row, wire_protocol: "" } : row,
 		);
 		const partialErrors = validateCompatibility(partialCurrent, pkg);
 		expect(partialErrors).toContain(
@@ -235,39 +247,7 @@ describe("ecosystem compatibility manifest", () => {
 		);
 	});
 
-	it("rejects out-of-series sibling versions, malformed heads, and malformed procedures", () => {
-		const outsideRealtime = rows.map((row) =>
-			row.current === "true"
-				? { ...row, realtime_version: "0.5.0" }
-				: row,
-		);
-		expect(validateCompatibility(outsideRealtime, pkg)).toContain(
-			"prerelease: realtime_version release identity is outside its series",
-		);
-		const outsideExtensions = rows.map((row) =>
-			row.current === "true"
-				? { ...row, extensions_version: "0.7.0" }
-				: row,
-		);
-		expect(validateCompatibility(outsideExtensions, pkg)).toContain(
-			"prerelease: extensions_version release identity is outside its series",
-		);
-		const shortHead = rows.map((row) =>
-			row.current === "true"
-				? { ...row, extensions_head: "90c9f887" }
-				: row,
-		);
-		expect(validateCompatibility(shortHead, pkg)).toContain(
-			"prerelease: extensions_head must be a full lowercase git head",
-		);
-		const upperHead = rows.map((row) =>
-			row.current === "true"
-				? { ...row, realtime_head: row.realtime_head.toUpperCase() }
-				: row,
-		);
-		expect(validateCompatibility(upperHead, pkg)).toContain(
-			"prerelease: realtime_head must be a full lowercase git head",
-		);
+	it("rejects malformed wire_protocol revisions and malformed procedures", () => {
 		const zeroRevision = rows.map((row) =>
 			row.current === "true" ? { ...row, wire_protocol: "0" } : row,
 		);
@@ -301,25 +281,6 @@ describe("ecosystem compatibility manifest", () => {
 			"prerelease: procedure anchor docs/releasing.md#no-such-heading has no matching release policy heading",
 		);
 
-		const driftedHead = rows.map((row) =>
-			row.current === "true"
-				? { ...row, realtime_head: "a".repeat(40) }
-				: row,
-		);
-		expect(validateCompatibility(driftedHead, pkg)).toEqual([]);
-		expect(validateCompatibility(driftedHead, pkg, trainFacts)).toContain(
-			"prerelease: realtime_head disagrees with the cross-repo workflow REALTIME_REF pin",
-		);
-		const driftedExtensionsHead = rows.map((row) =>
-			row.current === "true"
-				? { ...row, extensions_head: "b".repeat(40) }
-				: row,
-		);
-		expect(
-			validateCompatibility(driftedExtensionsHead, pkg, trainFacts),
-		).toContain(
-			"prerelease: extensions_head disagrees with the cross-repo workflow EXTENSIONS_REF pin",
-		);
 		expect(
 			validateCompatibility(rows, pkg, {
 				...trainFacts,
@@ -329,6 +290,15 @@ describe("ecosystem compatibility manifest", () => {
 				),
 			}),
 		).toContain("cross-repo workflow does not pin REALTIME_REF");
+		expect(
+			validateCompatibility(rows, pkg, {
+				...trainFacts,
+				workflow: crossRepoWorkflow.replace(
+					"EXTENSIONS_REF:",
+					"EXTENSIONS_WAS:",
+				),
+			}),
+		).toContain("cross-repo workflow does not pin EXTENSIONS_REF");
 
 		const driftedRevision = rows.map((row) =>
 			row.current === "true" ? { ...row, wire_protocol: "2" } : row,
@@ -341,7 +311,7 @@ describe("ecosystem compatibility manifest", () => {
 		);
 	});
 
-	it("renders the bounded README block exactly", () => {
+	it("renders the bounded README block exactly without naming unpublished sibling versions", () => {
 		const start = readme.indexOf(COMPATIBILITY_START);
 		const end =
 			readme.indexOf(COMPATIBILITY_END) + COMPATIBILITY_END.length;
@@ -362,41 +332,28 @@ describe("ecosystem compatibility manifest", () => {
 		expect(rendered).toContain(
 			"npm install svelte-adapter-uws@" + prerelease.adapter_version + "\n",
 		);
-		// This release's tuple and each published record on another train
-		// render exact versions of all three packages, the SvelteKit range the
-		// tuple accepts and the versions it tested.
+		expect(rendered).toContain("npm exec -- svelte-adapter-uws-preflight");
+		// Schema v2 renders only the adapter's own release facts (never unpublished sibling versions).
 		const tuple = pkg.installTuple;
-		const shown = [
-			{ label: "this release", adapter: pkg.version, ...tuple },
-			...tuple.published
-				.filter((record) => record.adapter.split(".")[1] !== pkg.version.split(".")[1])
-				.map((record) => ({ label: "published", ...record })),
-		];
-		expect(shown.length).toBeGreaterThan(1);
-		for (const entry of shown) {
-			expect(rendered).toContain(
-				"| " + entry.label + " | `" + entry.adapter + "` | `" +
-					entry.siblings["svelte-realtime"] + "` | `" +
-					entry.siblings["svelte-adapter-uws-extensions"] + "` | `" +
-					entry.requires["@sveltejs/kit"].replaceAll("|", "\\|") + "` (" +
-					entry.tested["@sveltejs/kit"].map((version) => "`" + version + "`").join(", ") + ") | ",
-			);
-			expect(rendered).toContain(
-				"npm install svelte-realtime@" +
-					entry.siblings["svelte-realtime"] +
-					" svelte-adapter-uws-extensions@" +
-					entry.siblings["svelte-adapter-uws-extensions"],
-			);
-		}
-		// The train table names the exact siblings and SvelteKit versions the
-		// current row was qualified with, not their generic series.
+		expect(rendered).toContain(
+			"| this release | `" +
+				pkg.version +
+				"` | `" +
+				tuple.wireProtocol +
+				"` | `" +
+				tuple.requires["@sveltejs/kit"].replaceAll("|", "\\|") +
+				"` (" +
+				tuple.tested["@sveltejs/kit"].map((version) => "`" + version + "`").join(", ") +
+				") | ",
+		);
+		// The channel table names the release series and built SvelteKit versions.
 		expect(rendered).toContain(
 			"| prerelease | `" +
 				prerelease.adapter_version +
 				"` | `" +
-				prerelease.realtime_version +
+				prerelease.realtime +
 				"` | `" +
-				prerelease.extensions_version +
+				prerelease.extensions +
 				"` | " +
 				prerelease.sveltekit
 					.split(" ")
@@ -420,7 +377,7 @@ describe("ecosystem compatibility manifest", () => {
 		expect(command(pkg)).toBe("npm install svelte-adapter-uws@" + pkg.version);
 		const unbundled = { ...pkg, bundleDependencies: [] };
 		expect(command(unbundled)).toBe("npm install svelte-adapter-uws@" + pkg.version + " " + pkg.optionalDependencies["uWebSockets.js"]);
-		const stable = pkg.installTuple.published.find(record => record.adapter.startsWith("0.5."));
+		const stable = trainRecords.records.find(record => record.adapter.startsWith("0.5."));
 		expect(renderCompatibility(rows, pkg)).toContain("npm install svelte-adapter-uws@" + stable.adapter + " " + stable.native);
 	});
 
@@ -1440,7 +1397,7 @@ describe("ecosystem compatibility manifest", () => {
 			),
 		).toContain(
 			MIGRATION_GUIDE_RELATIVE_PATH +
-				" tuple table Rollback baseline native addon cell disagrees with docs/compatibility.v1.csv (expected v20.69.0)",
+				" tuple table Rollback baseline native addon cell disagrees with docs/compatibility.v2.csv (expected v20.69.0)",
 		);
 
 		// Manifest-side drift against the unchanged guide fails too.
@@ -1454,7 +1411,7 @@ describe("ecosystem compatibility manifest", () => {
 			),
 		).toContain(
 			MIGRATION_GUIDE_RELATIVE_PATH +
-				" tuple table Rollback baseline realtime cell disagrees with docs/compatibility.v1.csv (expected 0.4.x)",
+				" tuple table Rollback baseline realtime cell disagrees with docs/compatibility.v2.csv (expected 0.4.x)",
 		);
 
 		// A superstring or a second version in a bound cell is drift, not a
@@ -1467,7 +1424,7 @@ describe("ecosystem compatibility manifest", () => {
 			),
 		).toContain(
 			MIGRATION_GUIDE_RELATIVE_PATH +
-				" tuple table Rollback baseline adapter cell disagrees with docs/compatibility.v1.csv (expected 0.5.12)",
+				" tuple table Rollback baseline adapter cell disagrees with docs/compatibility.v2.csv (expected 0.5.12)",
 		);
 
 		// Renaming a bound row away does not escape the binding.
@@ -2373,6 +2330,10 @@ describe("ecosystem compatibility manifest", () => {
 				join(temp, "docs"),
 				{ recursive: true },
 			);
+			// Mirror the shipped tarball: dev-side train records and qualification
+			// folders are excluded from package.json `files`.
+			rmSync(join(temp, "docs", "train-records.json"), { force: true });
+			rmSync(join(temp, "docs", "qualification"), { recursive: true, force: true });
 			mkdirSync(join(temp, "scripts"));
 			copyCheckerDependencies(temp);
 			for (const relative of [
@@ -2719,7 +2680,7 @@ describe("ecosystem compatibility manifest", () => {
 		// two DIFFERENT non-registry specs for the same name, so the rewritten
 		// line acquired the addon twice and the adapter resolved the nested
 		// copy, not the pinned one. Under a caption reading "do not mix rows".
-		const manifest = parseCompatibility(read("docs/compatibility.v1.csv"));
+		const manifest = parseCompatibility(read("docs/compatibility.v2.csv"));
 		const readme = read("README.md");
 		const block = readme.slice(
 			readme.indexOf(COMPATIBILITY_START),
@@ -2735,7 +2696,7 @@ describe("ecosystem compatibility manifest", () => {
 				expect(uwsDeclaredInstallSpec(row.uwebsockets)).toBe(row.uwebsockets);
 				const bundled = row.current === "true"
 					? pkg.bundleDependencies?.includes("uWebSockets.js")
-					: pkg.installTuple.published.find((entry) => entry.adapter === row.adapter_version)?.bundledNative === true;
+					: trainRecords.records.find((entry) => entry.adapter === row.adapter_version)?.bundledNative === true;
 				const adapter = "npm install svelte-adapter-uws@" + row.adapter_version;
 				const commands = block.split("\n").filter((line) => line === adapter || line.startsWith(adapter + " "));
 				if (bundled) {
@@ -2838,168 +2799,159 @@ describe("train SvelteKit binding", () => {
 	});
 });
 
-describe("adapter floor columns", () => {
-	const at = (channel, patch) =>
-		rows.map((row) => (row.channel === channel ? { ...row, ...patch } : row));
-	const workspace = (peers) => (name) => ({
-		name,
-		version:
-			name === "svelte-realtime"
-				? rows[2].realtime_version
-				: rows[2].extensions_version,
-		peerDependencies:
-			peers[name] === undefined ? {} : { "svelte-adapter-uws": peers[name] },
-	});
-
-	it("records the floor each sibling release declares, on every tagged row", () => {
-		expect(manifest.split(/\r?\n/, 1)[0].split(",").slice(-2)).toEqual([
-			"realtime_adapter_floor",
-			"extensions_adapter_floor",
-		]);
-		expect(
-			rows.map((row) => [
-				row.channel,
-				row.realtime_adapter_floor,
-				row.extensions_adapter_floor,
-			]),
-		).toEqual([
-			["legacy", "", ""],
-			["stable", "0.5.11", "0.5.8"],
-			["prerelease", "0.6.0-next.97", "0.6.0-next.97"],
-		]);
-		expect(validateCompatibility(rows, pkg, trainFacts)).toEqual([]);
+describe("compatibility v2 schema header", () => {
+	it("enforces the exact 16-column v2 header and rejects v1 columns", () => {
+		expect(manifest.split(/\r?\n/, 1)[0]).toBe(
+			"schema_version,owner,current,channel,dist_tag,adapter_version,provenance,adapter,realtime,extensions,node,uwebsockets,train,wire_protocol,procedure,sveltekit",
+		);
 		expect(() =>
 			parseCompatibility(
 				manifest
 					.split(/\r?\n/)
-					.map((line) => line.split(",").slice(0, -2).join(","))
+					.map((line, index) => (index === 0 ? line + ",realtime_version" : line + ","))
 					.join("\n"),
 			),
 		).toThrow("header must be exactly");
-	});
-
-	it("requires an exact release inside the adapter series on tagged rows and nothing on the legacy row", () => {
-		for (const [channel, floor, series] of [
-			["stable", "", "0.5.x"],
-			["stable", "0.6.0-next.96", "0.5.x"],
-			["stable", "^0.5.11", "0.5.x"],
-			["stable", "0.5", "0.5.x"],
-			["prerelease", "0.5.12", "0.6.0-next"],
-			["prerelease", "0.6.0", "0.6.0-next"],
-		]) {
-			for (const field of ["realtime_adapter_floor", "extensions_adapter_floor"]) {
-				expect(validateCompatibility(at(channel, { [field]: floor }), pkg), channel + " " + field + " " + floor).toContain(
-					channel + ": " + field + " must be an exact adapter release inside the series " + series,
-				);
-			}
-		}
-		expect(validateCompatibility(at("legacy", { realtime_adapter_floor: "0.4.0" }), pkg)).toContain(
-			"legacy: untagged legacy channel must not claim release or runtime facts",
-		);
-		expect(validateCompatibility(at("prerelease", { extensions_adapter_floor: "0.6.0-next.99" }), pkg)).toContain(
-			"prerelease: extensions_adapter_floor 0.6.0-next.99 is above the row's adapter release 0.6.0-next.98",
-		);
-		expect(validateCompatibility(at("stable", { realtime_adapter_floor: "0.5.13" }), pkg)).toContain(
-			"stable: realtime_adapter_floor 0.5.13 is above the row's adapter release 0.5.12",
+		const wrongSchema = rows.map((row) => ({ ...row, schema_version: "1" }));
+		expect(validateCompatibility(wrongSchema, pkg).join("\n")).toContain(
+			"unsupported schema_version",
 		);
 	});
+});
 
-	it("lets a published row's floor move without disturbing its pinned registry identity", () => {
-		expect(validateCompatibility(at("stable", { realtime_adapter_floor: "0.5.12" }), pkg)).toEqual([]);
+describe("registry resolution for pre-publish and post-publish schemaVersion 2 releases", () => {
+	const basePackuments = () => ({
+		"svelte-adapter-uws": {
+			"dist-tags": { latest: "0.5.12", next: "0.6.0-next.96" },
+			versions: {
+				"0.5.12": {
+					name: "svelte-adapter-uws",
+					version: "0.5.12",
+					engines: { node: ">=22.0.0" },
+					peerDependencies: { "@sveltejs/kit": "^2.0.0 || ^3.0.0", svelte: "^4.0.0 || ^5.0.0", ws: "^8.0.0" },
+					optionalDependencies: { "uWebSockets.js": nativeSpec("v20.69.0") },
+				},
+				"0.6.0-next.96": {
+					name: "svelte-adapter-uws",
+					version: "0.6.0-next.96",
+					engines: { node: ">=22.0.0" },
+					peerDependencies: pkg.peerDependencies,
+					optionalDependencies: pkg.optionalDependencies,
+					bin: pkg.bin,
+				},
+			},
+		},
+		"svelte-realtime": {
+			"dist-tags": { latest: "0.5.16", next: "0.6.0-next.91" },
+			versions: {
+				"0.5.16": {
+					name: "svelte-realtime",
+					version: "0.5.16",
+					engines: { node: ">=22.0.0" },
+					peerDependencies: { "@sveltejs/kit": "^2.0.0 || ^3.0.0", svelte: "^4.0.0 || ^5.0.0", "svelte-adapter-uws": "^0.5.11" },
+				},
+				"0.6.0-next.91": {
+					name: "svelte-realtime",
+					version: "0.6.0-next.91",
+					engines: { node: ">=22.0.0" },
+					peerDependencies: { "@sveltejs/kit": "^2.0.0", svelte: "^4.0.0 || ^5.0.0", "svelte-adapter-uws": "0.6.0-next.96" },
+				},
+			},
+		},
+		"svelte-adapter-uws-extensions": {
+			"dist-tags": { latest: "0.5.11", next: "0.6.0-next.64" },
+			versions: {
+				"0.5.11": {
+					name: "svelte-adapter-uws-extensions",
+					version: "0.5.11",
+					engines: { node: ">=22.0.0" },
+					peerDependencies: { "svelte-adapter-uws": "^0.5.8" },
+				},
+				"0.6.0-next.64": {
+					name: "svelte-adapter-uws-extensions",
+					version: "0.6.0-next.64",
+					engines: { node: ">=22.0.0" },
+					peerDependencies: { "svelte-adapter-uws": ">=0.6.0-next.96" },
+				},
+			},
+		},
 	});
 
-	it("binds the current row's floors to a workspace sibling at the recorded version", () => {
-		const declared = {
-			"svelte-realtime": "^0.6.0-next.97",
-			"svelte-adapter-uws-extensions": ">=0.6.0-next.97",
+	it("reports pending for an unpublished schemaVersion 2 candidate on an existing or new train until siblings publish", () => {
+		// Existing train (0.6.0-next.98): live next sibling only accepts 0.6.0-next.96 so simulated next walks back.
+		const existingTrain = evaluateRegistryResolution(pkg, basePackuments(), { trainRecords });
+		expect(existingTrain.ok).toBe(true);
+		expect(existingTrain.pending).toBe(true);
+		expect(existingTrain.logs.join("\n")).toContain("unpublished schemaVersion 2 candidate");
+
+		// Brand-new train (0.7.0-next.1): no 0.7 siblings on npm yet so simulated next throws no installable tuple.
+		const newTrainPkg = { ...structuredClone(pkg), version: "0.7.0-next.1" };
+		const newTrain = evaluateRegistryResolution(newTrainPkg, basePackuments(), { trainRecords });
+		expect(newTrain.ok).toBe(true);
+		expect(newTrain.pending).toBe(true);
+		expect(newTrain.logs.join("\n")).toContain("unpublished schemaVersion 2 candidate");
+
+		// Malformed installTuple MUST still fail loudly even pre-publish (never treated as pending).
+		const unknownSchemaPkg = structuredClone(pkg);
+		unknownSchemaPkg.installTuple.schemaVersion = 99;
+		expect(() => evaluateRegistryResolution(unknownSchemaPkg, basePackuments(), { trainRecords }))
+			.toThrow(/schemaVersion 99/);
+		const malformedV2Pkg = structuredClone(pkg);
+		malformedV2Pkg.installTuple.tested["@sveltejs/kit"] = [];
+		const malformedV2 = evaluateRegistryResolution(malformedV2Pkg, basePackuments(), { trainRecords });
+		expect(malformedV2.ok).toBe(false);
+		expect(malformedV2.error).toContain("declares an invalid tuple");
+	});
+
+	it("enforces strict resolution once the schemaVersion 2 release is published or recorded in train-records", () => {
+		const published = basePackuments();
+		published["svelte-adapter-uws"].versions[pkg.version] = structuredClone(pkg);
+		const strictFail = evaluateRegistryResolution(pkg, published, { trainRecords });
+		expect(strictFail.ok).toBe(false);
+		expect(strictFail.error).toContain("this release does not resolve as @next");
+
+		// Once compatible siblings are promoted on @next, post-publish resolution passes strictly.
+		published["svelte-realtime"].versions["0.6.0-next.92"] = {
+			name: "svelte-realtime",
+			version: "0.6.0-next.92",
+			engines: { node: ">=22.0.0" },
+			peerDependencies: { "@sveltejs/kit": "^2.0.0 || ^3.0.0", svelte: "^4.0.0 || ^5.0.0", "svelte-adapter-uws": "^" + pkg.version },
 		};
-		expect(validateWorkspaceSiblings(rows, workspace(declared))).toEqual([]);
-		expect(
-			validateWorkspaceSiblings(rows, workspace({ ...declared, "svelte-realtime": "^0.6.0-next.96" })),
-		).toEqual([
-			"prerelease: realtime_adapter_floor 0.6.0-next.97 disagrees with workspace sibling svelte-realtime@" +
-				rows[2].realtime_version +
-				", whose svelte-adapter-uws peer range starts at 0.6.0-next.96",
-		]);
-		expect(
-			validateWorkspaceSiblings(rows, workspace({ ...declared, "svelte-adapter-uws-extensions": undefined })),
-		).toEqual([
-			"prerelease: extensions_adapter_floor 0.6.0-next.97 disagrees with workspace sibling svelte-adapter-uws-extensions@" +
-				rows[2].extensions_version +
-				", whose svelte-adapter-uws peer range is missing or invalid",
-		]);
-		// A checkout that moved past the recorded release is not that release.
-		const moved = (name) => ({
-			...workspace({ ...declared, "svelte-realtime": "^0.6.0-next.99" })(name),
-			...(name === "svelte-realtime" ? { version: "0.6.0-next.999" } : {}),
-		});
-		expect(validateWorkspaceSiblings(rows, moved)).toEqual([]);
+		published["svelte-realtime"]["dist-tags"].next = "0.6.0-next.92";
+		published["svelte-adapter-uws-extensions"].versions["0.6.0-next.65"] = {
+			name: "svelte-adapter-uws-extensions",
+			version: "0.6.0-next.65",
+			engines: { node: ">=22.0.0" },
+			peerDependencies: { "svelte-adapter-uws": ">=" + pkg.version },
+		};
+		published["svelte-adapter-uws-extensions"]["dist-tags"].next = "0.6.0-next.65";
+		const strictPass = evaluateRegistryResolution(pkg, published, { trainRecords });
+		expect(strictPass.ok).toBe(true);
+		expect(strictPass.pending).toBe(false);
+		expect(strictPass.logs.join("\n")).toContain("svelte-adapter-uws@" + pkg.version);
 	});
+});
 
-	it("binds every tagged row's floors to the registry manifests it pairs with", () => {
-		const record = pkg.installTuple.published.find((entry) => entry.adapter === rows[1].adapter_version);
-		const packuments = (stableRealtimePeer) => ({
-			"svelte-realtime": {
-				versions: {
-					[record.siblings["svelte-realtime"]]: { peerDependencies: { "svelte-adapter-uws": stableRealtimePeer } },
-					[rows[2].realtime_version]: { peerDependencies: { "svelte-adapter-uws": "^0.6.0-next.97" } },
-				},
-			},
-			"svelte-adapter-uws-extensions": {
-				versions: {
-					[record.siblings["svelte-adapter-uws-extensions"]]: { peerDependencies: { "svelte-adapter-uws": "^0.5.8" } },
-					[rows[2].extensions_version]: { peerDependencies: { "svelte-adapter-uws": ">=0.6.0-next.97" } },
-				},
-			},
-		});
-		expect(adapterFloorRegistryErrors(rows, pkg, packuments("^0.5.11"))).toEqual([]);
-		expect(adapterFloorRegistryErrors(rows, pkg, packuments("^0.5.3"))).toEqual([
-			"stable: realtime_adapter_floor 0.5.11 disagrees with svelte-realtime@" +
-				record.siblings["svelte-realtime"] +
-				" on the registry, whose svelte-adapter-uws peer range starts at 0.5.3",
-		]);
-		// A sibling release the registry does not list is a manifest defect...
-		const stableRealtime = record.siblings["svelte-realtime"];
-		const withoutStableRealtime = packuments("^0.5.11");
-		delete withoutStableRealtime["svelte-realtime"].versions[stableRealtime];
-		expect(adapterFloorRegistryErrors(rows, pkg, withoutStableRealtime)).toEqual([
-			"stable: realtime_adapter_floor cannot be verified: svelte-realtime@" + stableRealtime + " is not on the registry",
-		]);
-		expect(adapterFloorRegistryErrors(rows, pkg, {})).toEqual([
-			"stable: realtime_adapter_floor cannot be verified: svelte-realtime@" + stableRealtime + " is not on the registry",
-			"stable: extensions_adapter_floor cannot be verified: svelte-adapter-uws-extensions@" + record.siblings["svelte-adapter-uws-extensions"] + " is not on the registry",
-			"prerelease: realtime_adapter_floor cannot be verified: svelte-realtime@" + rows[2].realtime_version + " is not on the registry",
-			"prerelease: extensions_adapter_floor cannot be verified: svelte-adapter-uws-extensions@" + rows[2].extensions_version + " is not on the registry",
-		]);
-		// ...except this release's own sibling version above every published
-		// release of its series, which the tuple check reports pending until it
-		// is published after the adapter.
-		const pendingCurrent = packuments("^0.5.11");
-		delete pendingCurrent["svelte-realtime"].versions[rows[2].realtime_version];
-		pendingCurrent["svelte-realtime"].versions["0.6.0-next.1"] = {};
-		pendingCurrent["svelte-realtime"].versions["0.7.0"] = {};
-		expect(adapterFloorRegistryErrors(rows, pkg, pendingCurrent)).toEqual([]);
-		// A version at or below the newest published one is a wrong record.
-		const behind = packuments("^0.5.11");
-		delete behind["svelte-realtime"].versions[rows[2].realtime_version];
-		behind["svelte-realtime"].versions["0.6.0-next.999"] = {};
-		expect(adapterFloorRegistryErrors(rows, pkg, behind)).toEqual([
-			"prerelease: realtime_adapter_floor cannot be verified: svelte-realtime@" + rows[2].realtime_version +
-				" is not on the registry and is not above the newest published release 0.6.0-next.999",
-		]);
-		const malformed = rows.map((row) => (row.current === "true" ? { ...row, realtime_version: "0.6.next.91" } : row));
-		expect(adapterFloorRegistryErrors(malformed, pkg, packuments("^0.5.11"))).toEqual([
-			"prerelease: realtime_adapter_floor cannot be verified: svelte-realtime@0.6.next.91 is not on the registry and is not a valid version",
-		]);
-		const typo = rows.map((row) => (row.current === "true" ? { ...row, realtime_version: "0.6.0-next.2" } : row));
-		const published = packuments("^0.5.11");
-		expect(adapterFloorRegistryErrors(typo, pkg, published)).toEqual([
-			"prerelease: realtime_adapter_floor cannot be verified: svelte-realtime@0.6.0-next.2 is not on the registry and is not above the newest published release " +
-				rows[2].realtime_version,
-		]);
-		const unrecorded = { ...pkg, installTuple: { ...pkg.installTuple, published: [] } };
-		expect(adapterFloorRegistryErrors(rows, unrecorded, packuments("^0.5.11"))).toEqual([
-			"stable: no installTuple record names the siblings of adapter 0.5.12, so its adapter floors cannot be verified",
-		]);
+describe("publishedMarkdownDocuments negation handling", () => {
+	it("honors ! exclusion patterns in package.json files", () => {
+		const temp = mkdtempSync(join(tmpdir(), "adapter-pub-md-"));
+		try {
+			mkdirSync(join(temp, "docs", "qualification", "0.6.0-next.98"), { recursive: true });
+			writeFileSync(join(temp, "README.md"), "# readme\n");
+			writeFileSync(join(temp, "MIGRATION.md"), "# migration\n");
+			writeFileSync(join(temp, "docs", "releasing.md"), "# releasing\n");
+			writeFileSync(join(temp, "docs", "qualification", "0.6.0-next.98", "notes.md"), "# internal\n");
+			const docs = publishedMarkdownDocuments(
+				{ files: ["docs", "!docs/qualification/**"] },
+				temp,
+			);
+			expect(Object.keys(docs).sort()).toEqual([
+				"MIGRATION.md",
+				"README.md",
+				"docs/releasing.md",
+			]);
+		} finally {
+			rmSync(temp, { recursive: true, force: true });
+		}
 	});
 });

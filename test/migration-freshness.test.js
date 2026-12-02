@@ -18,7 +18,7 @@ import {
 } from '../scripts/check-compatibility.js';
 
 const guide = readFileSync(new URL('../docs/migrations/0.5-to-0.6.md', import.meta.url), 'utf8');
-const compatibilityCsv = readFileSync(new URL('../docs/compatibility.v1.csv', import.meta.url), 'utf8');
+const compatibilityCsv = readFileSync(new URL('../docs/compatibility.v2.csv', import.meta.url), 'utf8');
 
 describe('migration freshness follows public surface and schema changes', () => {
 	it('binds the active guide to the current selected surface', () => {
@@ -31,7 +31,7 @@ describe('migration freshness follows public surface and schema changes', () => 
 	it('covers declarations, export/runtime prerequisites, schemas, wire code, and codecs', () => {
 		const paths = migrationSurfacePaths();
 		for (const required of [
-			'docs/compatibility.v1.csv',
+			'docs/compatibility.v2.csv',
 			'protocol.schema.json',
 			'src/index.d.ts',
 			'src/index.js',
@@ -103,8 +103,8 @@ describe('migration freshness follows public surface and schema changes', () => 
 		expect(versionIndependentCompatibilitySurface('a,b\n1,2\n')).toBe('a,b\n1,2\n');
 		// And the composed surface actually carries the projection.
 		const entry = surfaceEntries().find((candidate) =>
-			candidate.path.startsWith('docs/compatibility.v1.csv'));
-		expect(entry.path).toBe('docs/compatibility.v1.csv#version-independent');
+			candidate.path.startsWith('docs/compatibility.v2.csv'));
+		expect(entry.path).toBe('docs/compatibility.v2.csv#version-independent');
 		expect(entry.content).toBe(projected);
 	});
 

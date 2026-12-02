@@ -160,8 +160,8 @@ whole system.
 | Wire semantics and compatibility rules | [`PROTOCOL.md`](../PROTOCOL.md) |
 | Core-owned machine-readable frame schema | [`protocol.schema.json`](../protocol.schema.json) |
 | Conformance examples | [`test-vectors/`](../test-vectors/README.md) |
-| Supported release lines and native tuple | [`docs/compatibility.v1.csv`](./compatibility.v1.csv) |
-| Exact installable ecosystem tuple per release | `installTuple` in [`package.json`](../package.json), resolved per dist-tag as [releasing.md](./releasing.md#install-tuples) describes |
+| Supported release lines and native tuple | [`docs/compatibility.v2.csv`](./compatibility.v2.csv) |
+| Adapter release facts and ecosystem resolution | `installTuple` (schema v2) in [`package.json`](../package.json), resolved with dev-side train records per dist-tag as [releasing.md](./releasing.md#install-tuples) describes |
 | Published adapter identities and candidate evidence | [`release-manifest.md`](./release-manifest.md) and [`releasing.md`](./releasing.md) |
 | Adapter observability names and aggregation | [`observability.md`](./observability.md) |
 | Tenancy: namespace, budget, and attribution ownership | [`docs/tenancy.md`](./tenancy.md) |
@@ -352,7 +352,7 @@ and promote in dependency order:
 3. `svelte-realtime` against the packed adapter and extensions pair.
 4. The application and browser fixtures against the complete tuple.
 
-Use the [compatibility manifest](./compatibility.v1.csv) for supported release
+Use the [compatibility manifest](./compatibility.v2.csv) for supported release
 lines and the native tuple. Exact candidate Git heads, tags, packed artifacts,
 digests, and registry identities belong to the release workflow and
 [release manifest](./release-manifest.md). Follow the

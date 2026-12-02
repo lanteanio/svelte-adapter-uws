@@ -175,85 +175,167 @@ their source.
 
 ## Preflight and freeze
 
-1. Select explicit adapter, extensions and realtime commits. Record all three
-   full SHAs in the release pull request.
-2. Freeze those commits for release-only changes. New product work waits; a
-   required fix restarts preflight from the new SHAs.
-3. Require clean working trees and reconciled changelogs, versions, declarations,
+### Naming rule for shipped files
+
+Every file packed into a release tarball (`package.json`, `docs/compatibility.v2.csv`,
+`README.md`, `CHANGELOG.md`, and shipped docs) follows one strict naming rule:
+
+- A shipped file **may name already-published versions and earlier members of
+  the release set** (in dependency/publish order: `adapter, extensions, then
+  realtime`).
+- A shipped file **must never name later unpublished set members or unpublished
+  commit SHAs**.
+
+In particular, `svelte-adapter-uws` ships only its own release facts in
+`package.json` `installTuple` (`schemaVersion: 2`: `wireProtocol`, `requires`,
+`tested`) and release series in `docs/compatibility.v2.csv`. Sibling commit
+SHAs live only in CI-only `.github/workflows/cross-repo-heads.yml`; historical
+and post-publish train pairings live only in dev-side `docs/train-records.json`
+(excluded from `package.json` `files`).
+
+### Sequential publish-order freeze-and-pack
+
+Freeze and pack the three packages in exact dependency and publish order
+(`adapter, extensions, then realtime`) into one shared candidate directory with
+a `candidates.json` manifest (`schemaVersion: 1`):
+
+```json
+{
+  "schemaVersion": 1,
+  "packedWith": { "node": "v22.23.4", "npm": "11.5.1", "platform": "linux-x64" },
+  "packages": [
+    {
+      "name": "svelte-adapter-uws",
+      "version": "<ver>",
+      "commit": "<40-hex>",
+      "tarball": "svelte-adapter-uws-<ver>.tgz",
+      "integrity": "sha512-<base64>",
+      "shasum": "<40-hex>"
+    },
+    { "name": "svelte-adapter-uws-extensions", "...": "..." },
+    { "name": "svelte-realtime", "...": "..." }
+  ]
+}
+```
+
+1. Select explicit adapter, extensions and realtime commits. Freeze those
+   commits for release-only changes. New product work waits; any fix restarts
+   freeze-and-pack from the modified repository onward in publish order.
+2. Require clean working trees and reconciled changelogs, versions, declarations,
    generated files, protocol artifacts and lockfiles. Run
    `node scripts/check-release-notes.js` and resolve every consumer-summary
    failure before freeze.
-4. Run each repository's required static, unit, real-runtime, simulation,
-   browser, database and platform lanes. The cross-repository heads workflow
-   must pack and install the selected commits together; a skipped rung is not a
-   pass.
-5. Run `npm pack --json` in each clean checkout and retain the tarball, file
-   list and pack output as release artifacts. Run
-   `node scripts/check-pack-line-endings.js <tarball>` and
-   `node scripts/check-native-package.js <tarball>` on each adapter tarball,
-   which refuse a tarball carrying a CRLF text file or an unverified bundled
-   native payload. Install those exact tarballs into the disposable
-   cross-repository consumer.
-6. Confirm that the target version does not exist and the target Git tag does
-   not exist locally or remotely. Record the current `latest`, `next` and
-   quarantine `candidate` dist-tags for rollback before moving any pointer.
-7. Append a `proposed` candidate event per package. It records the candidate
-   package and version, event UTC, full Git head, planned tag, target channel,
-   and retained-artifact evidence. It has no npm integrity, npm shasum or
-   Published UTC because no registry identity exists yet. The full Git head names the
-   frozen source commit already checked and packed in steps 1-5. Append this
-   event in a subsequent ledger-only bookkeeping commit; do not change the
-   frozen source to include its own SHA. Review both commits, and point the
-   release tag at the frozen source commit, never the bookkeeping commit.
+3. **Lockfile integrity rule:** When verifying an earlier packed candidate
+   inside a downstream repository (extensions against packed adapter, realtime
+   against packed adapter and extensions), install the packed tarball only into
+   a disposable overlay or consumer directory. Never commit a `package-lock.json`
+   entry referencing a local `file:` tarball or an unpublished candidate
+   integrity; committed lockfiles bind only to published registry artifacts.
+4. Pack each frozen clean checkout in publish order (`adapter, extensions, then
+   realtime`):
+   - **Step 1 (`svelte-adapter-uws`):** Run `npm run verify:pr` and
+     `npm run prepublishOnly`, run `npm pack --json --pack-destination <dir>`,
+     verify `node scripts/check-pack-line-endings.js <archive>` and
+     `node scripts/check-native-package.js <archive>`, and record entry 1 with
+     `node scripts/train-candidates.js record --candidates <dir>/candidates.json ...`.
+   - **Step 2 (`svelte-adapter-uws-extensions`):** May name the already-frozen
+     adapter version in peer ranges (respecting the lockfile integrity rule),
+     run its checks and suites against the packed adapter archive, pack into
+     `<dir>`, and record entry 2 in `candidates.json`.
+   - **Step 3 (`svelte-realtime`):** May name the already-frozen adapter and
+     extensions versions (respecting the lockfile integrity rule), run its
+     checks and suites against the packed adapter and extensions archives, pack
+     into `<dir>`, and record entry 3 in `candidates.json`.
+5. Verify the complete three-package manifest and every tarball's sha512 SRI
+   `integrity` and sha1 `shasum` bytes with
+   `node scripts/train-candidates.js verify --candidates <dir>/candidates.json`.
+6. **Joint qualification against packed candidates:** Before tagging or
+   publishing any package of the set, qualify all three packed tarballs together
+   from `candidates.json` (peer closure, strict types, runtime/E2E/demo
+   scenarios; a skipped rung is not a pass). Emit joint qualification report(s)
+   (`schemaVersion: 1`):
+   `{ schemaVersion: 1, ok, platform, node, commit, packages: [{ name, version, commit, integrity }], scenarios: [{ name, status, passed, failed, skipped, failedTitles }] }`.
+   Validate with
+   `node scripts/train-candidates.js verify-qualification --candidates <dir>/candidates.json --report <report.json>`:
+   evidence is valid **only** when `ok` is `true`, every scenario passed with
+   zero failures and zero skips, and all three package integrities (plus
+   versions and commits) match `candidates.json`.
+7. Confirm that no target version exists on npm and no target Git tag exists
+   locally or remotely. Record the current `latest`, `next` and quarantine
+   `candidate` dist-tags for rollback before moving any pointer.
+8. Append a `proposed` candidate event per package in `docs/release-manifest.md`.
+   It records the candidate package and version, event UTC, full Git head,
+   planned tag, target channel, and retained-artifact evidence. It has no npm
+   integrity, npm shasum or Published UTC because no registry identity exists
+   yet. The full Git head names the frozen source commit already checked and
+   packed in steps 1-6. Append this event in a subsequent ledger-only
+   bookkeeping commit; do not change the frozen source to include its own SHA.
+   Review both commits, and point the release tag at the frozen source commit,
+   never the bookkeeping commit.
 
-Abort before tagging if any input changes or any required rung is incomplete.
+Abort before tagging or publishing if any input changes, any tarball hash
+disagrees with `candidates.json`, or any required qualification scenario fails
+or is skipped.
 
 ## Prerelease publication
 
-Prerelease versions come from `dev` and use the `next` channel.
+Prerelease versions come from `dev` and use the `next` channel. Publish all
+three qualified candidates only after joint pre-publish qualification against
+`candidates.json` passes.
 
-1. Create and push the immutable annotated Git tag only after preflight passes.
+### By-hand `npm publish` vs hosted `candidate` quarantine dist-tag
+
+- **By-hand `npm publish` (primary path):** From clean checkouts at each frozen
+  tagged commit, publish all three packages in dependency order (`adapter,
+  extensions, then realtime`) under the quarantine `candidate` dist-tag with a
+  plain `npm publish --tag candidate`. Publishing from a clean Git checkout
+  populates `gitHead` in npm registry metadata, whereas publishing a prebuilt
+  archive omits `gitHead`. Never let publication move `next` or `latest` before
+  all three packages are live and verified, and never modify a frozen tree
+  between qualification and publish.
+- **Hosted `candidate` quarantine workflow (optional alternative):** Pushing
+  the annotated `svelte-adapter-uws@<version>` tag triggers
+  `.github/workflows/release.yml`, which verifies and packs the archive in
+  `verify`, checks its SHA-256 digest in `publish`, and publishes that exact
+  prebuilt archive to `--tag candidate` via trusted OIDC (without `gitHead`).
+  In both paths, promotion to `next` or `latest` is an explicit operator step
+  after all three registry identities are verified.
+
+1. Create and push the immutable annotated Git tags only after preflight and
+   joint qualification pass.
 2. Append a `tagged` candidate event after the remote tag is visible. The tag
    remains on the reviewed frozen source commit; the later event does not retarget
    it.
-3. From a clean checkout at the frozen tagged commit, publish under the
-   quarantine `candidate` dist-tag with a plain `npm publish --tag candidate`.
-   Publish from the clean Git checkout rather than a prepacked tarball file:
-   publishing a tarball omits `gitHead` from npm registry metadata (which
-   step 4 requires for every release, and `check-compatibility --registry` via
-   `trainHeadErrors` requires for sibling packages). Never let publication move
-   `next` or `latest` before verification, and never modify the tree between
-   review and publish (the `npm pack --json` tarball retained in preflight
-   stays as verification, native-payload, and line-ending evidence).
-4. Query the exact version until npm returns its actual `gitHead`,
-   `dist.integrity`, `dist.shasum` and publication time. Compare those values
-   with the tagged commit and retained artifact. An ambiguous publish response
-   is resolved by this registry query, not by publishing again.
-5. In one manifest-only commit, append the complete immutable published row
-   from that registry metadata, append the candidate's `published` event, and
-   append exactly one opening `routed` event for the quarantine pointer mutation
-   caused by publication. Its from-version is the `candidate` value captured at
-   preflight and its to-version is the new immutable version. This commit is
-   necessarily after the release tag and does not claim that the unknowable
-   registry metadata existed inside the tagged commit. Give the `published`
-   event and quarantine route observation UTCs no earlier than npm's Published
-   UTC, with the route no earlier than the `published` event. A non-legacy
-   published identity is invalid without this route in the same manifest state,
-   and that immutable identity can never open another quarantine transaction.
-6. Install the registry versions by exact version together and rerun the packed
-   consumer smoke/type rung.
-7. Move `next` only after verification. Confirm
-   `npm view <package> dist-tags --json`, then append a `routed` event with
-   the exact old and new pointer. Remove the quarantine `candidate` pointer or
-   restore the pointer recorded at preflight, verify that mutation, and append
-   its own `routed` event.
+3. Publish all three packages in dependency order (`adapter, extensions, then
+   realtime`) under the quarantine `candidate` dist-tag (`npm publish --tag
+   candidate` from each clean frozen checkout, or the hosted workflow for
+   trusted OIDC quarantine publication).
+4. Query each exact version until npm returns its actual `gitHead` (for Git
+   checkout publishes), `dist.integrity`, `dist.shasum` and publication time.
+   Compare those values with the frozen commits and `candidates.json`. An
+   ambiguous publish response is resolved by this registry query, not by
+   publishing again.
+5. In one ledger-only dev commit (with **zero correction commits** to any
+   shipped package file):
+   - Append the complete immutable published row, the candidate's `published`
+     event, and exactly one opening `routed` event for the quarantine pointer
+     mutation in `docs/release-manifest.md` (with `published` and route UTCs no
+     earlier than npm's Published UTC, and the route no earlier than `published`).
+   - Append **one** post-publish train record in dev-side `docs/train-records.json`
+     constructed directly from npm registry metadata together with the committed
+     qualification report(s) under `docs/qualification/<version>/`.
+   - Run `node scripts/check-compatibility.js --registry` to verify the train
+     record and qualification evidence against live registry packuments.
+6. Move `next` for all three packages only after all three candidate versions
+   exist and step 5 passes. Confirm `npm view <package> dist-tags --json`, then
+   append a `routed` event with the exact old and new pointer. Remove or restore
+   each quarantine `candidate` pointer, verify that mutation, and append its
+   own `routed` event.
 
 For a coordinated ecosystem prerelease, publish immutable versions in dependency
 order: adapter, extensions, then realtime. Keep the prior `next` map recorded.
-Once both siblings publish, record their exact registry Git heads on dev and run
-the registry check in [Publishing a tuple](#publishing-a-tuple).
-Do not move any package's `next` pointer until all candidate versions exist and
-the exact-version consumer passes.
+Do not move any package's `next` pointer until all three candidate versions
+exist on npm and the post-publish registry check passes.
 
 ## Stable promotion
 
@@ -264,10 +346,12 @@ be demonstrated at promotion time, before step 1 begins.
 - **The verification contract is green where it gates.** The complete check
   chain and test suite pass on the platforms the repository gates,
   including the packed-tarball consumer suites.
-- **The train row is current and bound.** The compatibility manifest's
-  prerelease row carries the exact qualified sibling versions and
-  qualification heads, those heads equal the cross-repo gate's pins, and
-  that gate is green at those pins.
+- **The train row and candidate set are bound.** `docs/compatibility.v2.csv`
+  matches the release's own series, wire protocol revision, procedure anchors,
+  and built SvelteKit versions; `.github/workflows/cross-repo-heads.yml` pins
+  the exact sibling commits and is green; and all three packed candidates in
+  `candidates.json` have passing joint qualification evidence binding all three
+  tarball integrities.
 - **The wire protocol is frozen.** The manifest's recorded revision equals
   the revision parsed from `protocol.schema.json`, with no incompatible
   schema change pending.
@@ -453,238 +537,161 @@ candidate transitions, identity continuity, duplicate identities, routing
 continuity and time, quarantine state, rollback history, complete correction
 chains, full Git heads and registry digests without contacting npm.
 
-The compatibility manifest's train columns record, per coordinated release
-train, the exact qualified sibling versions, the qualification heads (which
-must equal the cross-repo workflow's `REALTIME_REF` and `EXTENSIONS_REF`
-pins - the compatibility gate enforces that equality), the frozen
-wire-protocol revision (parsed from `protocol.schema.json`, never duplicated
-by hand), the procedure anchors into this document, and the exact SvelteKit
-versions the release gate builds against (the root lockfile and the kit3
-fixture pin). A new train row is filled in when the cross-repo gate's pins
-move. On a coordinated prerelease, the frozen row can name qualification commits
-that predate the siblings' final adapter pins. After both siblings publish,
-record their published Git heads on the dev branch as described in
-[Publishing a tuple](#publishing-a-tuple), before verifying or moving the channel.
-
-The `realtime_adapter_floor` and `extensions_adapter_floor` columns record the
-lowest exact `svelte-adapter-uws` release each sibling train accepts: the
-minimum of the `svelte-adapter-uws` peer range declared by the sibling release
-the row pairs with (the current row's `realtime_version` and
-`extensions_version`, a published row's `installTuple.published` siblings).
-Every row with a dist-tag carries both, each an exact version inside the row's
-adapter series and no higher than its `adapter_version`; the untagged legacy
-row leaves them empty. The compatibility gate checks the current row against a
-workspace sibling checkout at that exact version, and
-`node scripts/check-compatibility.js --registry` checks every tagged row
-against the registry. A floor changes only when the row is paired with a
-different sibling release. The published-baseline digest does not cover the
-floors, since they were added after that row was pinned; the registry check
-is what binds them.
+The compatibility manifest (`docs/compatibility.v2.csv`, `schema_version = 2`)
+records only the adapter's own release-train facts plus the ecosystem series
+(`adapter`, `realtime`, `extensions`): `wire_protocol` (parsed from
+`protocol.schema.json`, never duplicated by hand), `procedure` anchors into this
+document, and `sveltekit` (the exact SvelteKit versions the release gate builds
+against). It never carries sibling versions, sibling commit SHAs, or sibling
+peer floors. CI sibling pins stay solely in
+`.github/workflows/cross-repo-heads.yml`. Exact historical and post-publish
+three-package train pairings live solely in dev-side `docs/train-records.json`
+(excluded from `package.json` `files`), written once post-publish from actual
+npm registry metadata and verified by
+`node scripts/check-compatibility.js --registry`.
 
 ## Install tuples
 
-Each adapter release declares the ecosystem tuple it installs with, in
-`package.json` under `installTuple`. Because it is part of the package
-manifest, the npm registry serves it with every version's metadata, and an
-installed copy exposes it as `svelte-adapter-uws/package.json`. It is not the
-train table: the CSV row describes the train being built, the tuple names the
-exact sibling versions this release installs with. A tool never trusts a
-tuple packed into some other version to say what a dist-tag means today; it
-reads the version the dist-tag names.
+Each adapter release declares its own release facts in `package.json` under
+`installTuple` (`schemaVersion: 2`). Because it is part of the package manifest,
+the npm registry serves it with every version's metadata, and an installed copy
+exposes it as `svelte-adapter-uws/package.json`. Following the naming rule, it
+never carries unpublished sibling versions, sibling commit SHAs, or historical
+`published` records.
 
-`installTuple` holds:
+`installTuple` (`schemaVersion: 2`) holds:
 
-- `schemaVersion` - `1`.
+- `schemaVersion` - `2`.
 
-- `siblings` - the exact `svelte-realtime` and `svelte-adapter-uws-extensions`
-  versions, equal to the current train row's `realtime_version` and
-  `extensions_version`, in the adapter's train and stability class.
+- `wireProtocol` - the positive integer wire-protocol revision matching
+  `protocol.schema.json` and the current row of `docs/compatibility.v2.csv`.
 
-- `requires` - the Node, SvelteKit and Svelte ranges the whole tuple accepts.
-  Each is declared by at least one member and lies inside every member's
-  declaration of it. Each is the adapter's own declaration (its peer range,
-  or its Node engine), with whitespace and the order of alternatives ignored.
+- `requires` - the Node, SvelteKit and Svelte ranges the adapter accepts. Each
+  is the adapter's own declaration (its peer range, or its Node engine), with
+  whitespace and the order of alternatives ignored.
 
 - `tested` - the exact SvelteKit versions the release gate builds against
   that lie inside `requires`: every one of them, and no others.
 
-- `published` - immutable records for adapter versions published before
-  their manifest carried the field. A record names `adapter`, `siblings`, the
-  `native` spec and `node` range that adapter declared, `requires`, `tested`,
-  `preflight`, and its `qualification`: `verifiedAt` (the date of the newest
-  report, never in the future) and the committed `reports` under
-  `docs/qualification/<adapter>/`.
+The remaining adapter facts are never repeated: its version, Node engine, peer
+ranges, the uWebSockets.js development acquisition spec in
+`optionalDependencies` (a `github:` spec stays `github:`, a tag archive stays an
+archive), its native bundle declaration, and the `svelte-adapter-uws-preflight`
+binary all come from the same manifest.
 
-The adapter facts are never repeated: its version, Node engine, peer ranges,
-the uWebSockets.js development acquisition spec in `optionalDependencies` (a
-`github:` spec stays `github:`, a tag archive stays an archive), its native bundle declaration, and the
-`svelte-adapter-uws-preflight` binary all come from the same manifest.
+Historical and post-publish three-package pairings live in the dev-side record
+`docs/train-records.json` (`schemaVersion: 1`, excluded from `package.json`
+`files` and never shipped in the tarball). Each record names `adapter`,
+`siblings`, `native`, `node`, `requires`, `tested`, `preflight`, optional
+`wireProtocol` and `bundledNative`, `registry` (for post-publish train records:
+each package's `version`, `commit`, `integrity`, `shasum`, and `publishedAt`
+read directly from npm registry metadata), and `qualification` (`verifiedAt` and
+the committed report paths under `docs/qualification/<adapter>/`).
 
 ### Resolving the tuple for a dist-tag
 
 A tool that installs `--channel latest` or `next` fetches the three
 packuments (`GET https://registry.npmjs.org/<name>`) and resolves the tuple
-with the procedure `resolveInstallTuple` in `scripts/install-tuple.js`
-implements:
+with the procedure `resolveInstallTuple` in `scripts/install-tuple.js`:
 
 1. Start at the version `dist-tags[channel]` of `svelte-adapter-uws` names, and
    walk back through earlier adapter versions of the same `major.minor` train
    and stability class, newest first.
-2. A version's tuple is its own manifest's `installTuple` or, for a version
-   that predates the field, the newest `installTuple.published` record for it
-   in any version's manifest.
-3. Skip the version while its tuple is incomplete or withdrawn: a sibling it
-   names is not published yet, it or a sibling is deprecated, its tuple is
-   malformed (a range where an exact version belongs, a sibling outside the
-   adapter's train or stability class), or the peer graph does not close.
-   Each skip is reported with its reason. Closure uses npm's
-   semantics (loose ranges, no implicit prereleases, as `--strict-peer-deps`
-   resolves them): each member's peer on another member accepts that exact
-   version, every pair of members declaring the same third-party peer leaves
-   a common version, and `requires` lies inside every declaration.
-4. Install the first complete tuple exactly: the three package versions, then
-   run its preflight. The resolver returns `bundledNative: true` when the selected
-   adapter manifest bundles uWebSockets.js; retain that fact with qualified
-   tuples and published records. In that case `native` is an acquisition
-   identity, never an extra root dependency. For an unbundled historical release,
-   install its native spec verbatim as well.
-
-A dist-tag therefore never resolves to a candidate whose siblings are still
-unpublished, and it moves to a new tuple the moment that tuple is complete.
+2. Handle all three manifest eras transparently:
+   - **Pre-field historical releases** (such as `0.5.12` and `0.6.0-next.96`):
+     read from dev-side `docs/train-records.json` (when supplied) or from
+     historical `schemaVersion: 1` `installTuple.published` records already
+     published on npm.
+   - **Schema v1 releases** (such as already-published `0.6.0-next.97`): read
+     their embedded `siblings`, `requires`, and `tested`.
+   - **Schema v2 releases** (`0.6.0-next.98` and later): use the matching
+     dev-side train record in `docs/train-records.json` when supplied; otherwise
+     select the newest non-deprecated published sibling versions in the same
+     `major.minor` train and stability class (preferring each sibling's channel
+     dist-tag when compatible) whose peer graph closes with the adapter under
+     npm semantics.
+3. Skip a candidate while its tuple is incomplete or withdrawn: a named or
+   compatible sibling is not published yet, it or a sibling is deprecated, its
+   shape is invalid, or the peer graph does not close under npm's semantics
+   (loose ranges, no implicit prereleases, as `--strict-peer-deps` resolves
+   them). Each skip is reported with its reason.
+4. Install the first complete tuple: the three package versions, then run its
+   preflight. The resolver returns `bundledNative: true` when the selected
+   adapter manifest bundles uWebSockets.js; in that case `native` is an
+   acquisition identity, never an extra root dependency. For an unbundled
+   historical release, install its native spec verbatim as well.
 
 Resolution fails loudly instead of falling back in three cases: the version
 the dist-tag names declares no tuple and no record covers it, it declares a
 malformed one, or any version declares a `schemaVersion` the resolver does not
-read. So every release that moves a channel tag must declare `installTuple`,
-or be covered by an `installTuple.published` record, before the tag moves; a
-release cut from a line without the field gets a record first.
-`schemaVersion` 1 is append-only: fields may be added, never renamed,
-retyped or given a new meaning. A resolver also fails, naming the package,
+read (anything outside `[1, 2]`). A resolver also fails, naming the package,
 when a packument is missing or a registry fetch exceeds its timeout.
-
-Tools can resolve from 0.6.0-next.97 on: it is the first release that carries
-`installTuple`, published on `next` with the records for 0.5.12 and
-0.6.0-next.96. No registry metadata before it holds a tuple.
 
 ### Publishing a tuple
 
-A release's own tuple is qualified against the artifacts the registry serves,
-after the release is published under the quarantine `candidate` tag and before
-the channel tag moves. The primary path is by hand, the same way the release is
-published:
+In the train release model, all three packages are qualified **together before
+publish** against packed candidate tarballs, then published together with **zero
+correction commits**:
 
-1. From a clean checkout at the frozen commit, publish under the quarantine
-   tag: `npm publish --tag candidate`. Publish from the clean Git checkout
-   rather than a prepacked tarball file so npm records `gitHead` in registry
-   metadata: tarball publication omits `gitHead`, which the release manifest
-   (`Prerelease publication` step 4) and rollback verification require for the
-   release (and `check-compatibility --registry` via `trainHeadErrors` requires
-   for the sibling packages).
-2. On Linux and on Windows, in a checkout with `npm ci` run (the script needs
-   the repository's own dependencies): `node scripts/qualify-install-tuple.js
-   --adapter <version>`. Either the release tag or the current dev head
-   works, because the script reads the tuple from the registry metadata of
-   that version. It writes the qualified tuple (`tuple.json`) and one report
-   per tested SvelteKit version to `docs/qualification/<version>/`, and exits
-   non-zero if any install, `npm ls --all`, preflight or import failed. When a
-   sibling the release names is published after the adapter, run it once that
-   sibling is. The install lives in a fresh directory under the OS temp
-   directory (or `--work`). The script refuses to start while a
-   `node_modules` directory sits in it or any ancestor, following any junction
-   or symlink in the path, because the import probes would resolve an
-   undeclared package from there. It also refuses while a global CommonJS
-   folder (`~/.node_modules`, `~/.node_libraries`, `<prefix>/lib/node`)
-   exists: `require()`, in the native-load probe or a CommonJS package of the
-   graph, consults those, though ESM `import` does not. npm and the probes
-   run without `NODE_OPTIONS` and `NODE_PATH`, so a flag such as
-   `--use-system-ca` set there does not reach them; supply a custom CA with
-   `NODE_EXTRA_CA_CERTS`, which they keep.
-3. If a platform fails, its report records `ok: false`. Leave the channel tag
-   where it is and delete that run's `docs/qualification/<version>/` folder
-   from the working tree, not only from the commit: the gate checks every
-   folder that exists, so a failed report left on disk fails `npm run check`
-   in that checkout. Then fix the cause outside the release (a sibling or
-   registry problem) and run step 2 again, or withdraw the version (see
-   [Abort](#abort)) and cut a new one.
-4. Once both platforms passed, copy their folders into one
-   `docs/qualification/<version>/` (their `tuple.json` files are identical,
-   so keep one), holding `tuple.json`, the linux-x64 reports and the
-   win32-x64 reports.
-5. On the dev branch, read the full Git head of each **exact** published
-   sibling version from the current row in `docs/compatibility.v1.csv` with
-   `npm view svelte-realtime@<realtime_version> gitHead` and
-   `npm view svelte-adapter-uws-extensions@<extensions_version> gitHead`.
-   Registry `gitHead` exists only when the sibling was published from its clean
-   Git checkout rather than from a prepacked tarball file; if a newly published
-   sibling's metadata has not appeared yet, wait for it to propagate, and if it
-   was published from a tarball, publish a replacement version from its clean
-   Git checkout. Set the row's `realtime_head` and `extensions_head` to those
-   values, update `REALTIME_REF` and `EXTENSIONS_REF` in
-   `.github/workflows/cross-repo-heads.yml`, and update the matching literals
-   in `test/compatibility-contract.test.js`. Commit any changes together on
-   dev. The release tag and published package keep their frozen contents.
-6. In the `dev` checkout holding the combined `docs/qualification/<version>/`
-   folder from step 4 (after committing step 5), run
-   `node scripts/check-compatibility.js --registry`. It holds the combined
-   folder to the tuple and artifacts the registry serves, verifies sibling
-   `gitHead` entries via `trainHeadErrors`, and holds every `withdrawn.json`
-   to a version that exists and is deprecated, so a bad folder or mismatched
-   head from this or an earlier release stops the tag move.
-7. Move the channel tag only after step 6 passed:
-   `npm dist-tag add svelte-adapter-uws@<version> <channel>`.
-8. Commit the folder in the next dev commit. Once the release manifest lists
-   a published version that declares `installTuple` and the checkout's
-   version has moved past it, `node scripts/check-compatibility.js` requires
-   that folder: a `tuple.json` for the version and passing reports for both
-   linux-x64 and win32-x64, for every tested SvelteKit version, each showing
-   that exact tuple installed with strict peers, a clean graph, the native
-   addon loaded and every export imported, or the `withdrawn.json` of a
-   version that never became installable (see [Abort](#abort)). Every folder
-   under `docs/qualification/` is checked, and `--registry` additionally
-   holds each one to the tuple and artifacts the registry serves. Nothing is
-   required before such a release is published.
+1. Freeze and pack all three repositories in publish order (`adapter,
+   extensions, then realtime`) into a shared candidate directory and record each
+   tarball in `candidates.json` (`node scripts/train-candidates.js record ...`).
+2. Qualify all three packed tarballs together from `candidates.json` and emit
+   joint qualification report(s) (`schemaVersion: 1`) binding all three
+   integrities. Verify with
+   `node scripts/train-candidates.js verify-qualification --candidates <dir>/candidates.json --report <report.json>`.
+   If any scenario fails or skips, fix before publishing anything and re-pack
+   from the modified repo onward in publish order.
+3. Publish all three frozen checkouts in dependency order (`adapter, extensions,
+   then realtime`) using `npm publish --tag candidate` from each clean Git
+   checkout (or the optional hosted workflow for trusted OIDC quarantine
+   publication). Verify each package's actual npm `dist.integrity`,
+   `dist.shasum`, `gitHead`, and publication timestamp.
+4. Write **one** post-publish train record in dev-side `docs/train-records.json`
+   directly from the npm registry metadata together with the committed
+   qualification report(s) under `docs/qualification/<version>/`, alongside the
+   `docs/release-manifest.md` ledger commit. Because no shipped file ever named
+   an unpublished sibling version or commit SHA, this requires **zero
+   correction commits** to any published package.
+5. Run `node scripts/check-compatibility.js --registry` to verify the new train
+   record, all historical records, every committed qualification report, and
+   both `latest` and `next` dist-tag resolution against live npm packuments.
+6. Move the channel dist-tag (`next` or `latest`) for all three packages only
+   after step 5 passes, then clear or restore each quarantine `candidate` tag.
 
-The requirement starts at `TUPLE_FIELD_SINCE` in `scripts/install-tuple.js`
-(0.6.0-next.97, the first release that declares `installTuple`), so it covers
-the 0.6 train and every later release; no 0.5.x release is ever required on
-this line. If main adopts `installTuple` for a 0.5.x release, port the gate
-there with `TUPLE_FIELD_SINCE` set to that first 0.5.x release and qualify and
-commit each later 0.5.x release on main the same way. A checkout only
-requires releases older than itself, so main is not asked for the 0.6
-prereleases the release manifest lists. Until main declares the field, a
-0.5.x release that moves `latest` needs an `installTuple.published` record
-before the tag moves.
+For post-publish install-graph re-verification from npm on Linux and Windows,
+`node scripts/qualify-install-tuple.js --adapter <version>` (or the manual
+`qualify-install-tuple` GitHub workflow, which holds `contents: read` only,
+publishes nothing, and moves no dist-tag) remains available. It isolates the
+install directory against ancestor `node_modules`, global CommonJS folders
+(`~/.node_modules`, `~/.node_libraries`, `<prefix>/lib/node`), `NODE_OPTIONS`,
+and `NODE_PATH` (supply a custom CA via `NODE_EXTRA_CA_CERTS`).
 
-The `qualify-install-tuple` workflow does step 2 on GitHub-hosted Linux and
-Windows runners when started by hand with the version; it holds contents read
-only, publishes nothing, moves no dist-tag, and retains the reports of the
-validated version's folder as an artifact per platform to combine, check and
-commit as in steps 4 to 8.
+Once the release manifest lists a published version `>= TUPLE_FIELD_SINCE`
+(`0.6.0-next.97`) and the checkout's version has moved past it,
+`node scripts/check-compatibility.js` requires either a validated train record
+in `docs/train-records.json`, a legacy qualification folder under
+`docs/qualification/<version>/`, or `withdrawn.json` (see [Abort](#abort)).
 
 ### Gates and qualification
 
-`node scripts/check-compatibility.js` (part of `npm run check`) refuses a
-tuple whose siblings disagree with the train row, cross trains or stability,
-or are not exact; a range where an exact version belongs; a `requires` range
-that is not the adapter's own declaration, spelled the same way apart from
-spacing and the order of `||` alternatives; a prerequisite the adapter
-declares no valid range for; `tested`
-versions outside `requires` or outside what the gate builds, or a built
-version inside `requires` left out of `tested`; a peer graph that does
-not close against workspace siblings at those exact versions; a record without
-a published adapter identity in the release manifest, dated in the future or
-before that publication, or whose reports do not show the record's exact tuple
-installed with strict peers, a clean `npm ls --all`, the native addon loaded
-and every export imported, for every tested SvelteKit version.
+`node scripts/check-compatibility.js` (part of `npm run check`) enforces:
+- `package.json` `installTuple` is `schemaVersion: 2` with only `wireProtocol`,
+  `requires`, and `tested` (refusing `siblings` and `published`), matching the
+  adapter's own `protocol.schema.json` revision, `engines.node`,
+  `peerDependencies`, and built SvelteKit versions.
+- `docs/compatibility.v2.csv` carries `schema_version = 2` and only adapter
+  facts plus series columns (no sibling versions, sibling heads, or adapter
+  floors), bound to `package.json`, `protocol.schema.json`, `docs/releasing.md`,
+  and the lockfiles.
+- Dev-side `docs/train-records.json` (not shipped in `package.json` `files`)
+  and every folder under `docs/qualification/` validate cleanly against
+  `docs/release-manifest.md`.
+- `node scripts/check-compatibility.js --registry` verifies every train record
+  (versions, peer-graph closure, registry `integrity`, `shasum`, `gitHead`, and
+  qualification reports) and checks `latest` and `next` dist-tag resolution
+  against npm.
 
-`node scripts/check-compatibility.js --registry` runs the registry half in the
-release workflow before the tarball is retained: once the siblings this
-release names are published, they must close the graph with it; every record
-must match what the registry serves; and both dist-tags must resolve to a
-complete tuple.
-
-`node scripts/qualify-install-tuple.js --adapter <version>` (or
-`--channel latest|next`) installs a tuple from the registry into a fresh
-project per tested SvelteKit version and writes the report a record cites;
-run it on each platform a record claims, then commit the reports and the
-record together.
+`node scripts/train-candidates.js` validates `candidates.json` (`schemaVersion:
+1`) tarball hashes in publish order and verifies joint qualification reports
+(`schemaVersion: 1`) against all three candidate integrities before publish.

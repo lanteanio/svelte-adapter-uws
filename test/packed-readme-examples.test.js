@@ -118,10 +118,10 @@ console.log(JSON.stringify({ productionKind: PLATFORM_CONTRACT.members.publish.k
 		const result = execFileSync(process.execPath, ['--input-type=module', '-e', `
 const resolved = import.meta.resolve('svelte-adapter-uws/package.json');
 const { default: manifest } = await import('svelte-adapter-uws/package.json', { with: { type: 'json' } });
-console.log(JSON.stringify({ resolved: resolved.endsWith('/node_modules/svelte-adapter-uws/package.json'), version: manifest.version, siblings: manifest.installTuple.siblings, records: manifest.installTuple.published.map((record) => record.adapter) }));
+console.log(JSON.stringify({ resolved: resolved.endsWith('/node_modules/svelte-adapter-uws/package.json'), version: manifest.version, installTuple: manifest.installTuple, hasSiblings: 'siblings' in manifest.installTuple, hasPublished: 'published' in manifest.installTuple }));
 `], { cwd: consumer, encoding: 'utf8' });
 		const local = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'));
-		expect(JSON.parse(result)).toEqual({ resolved: true, version: local.version, siblings: local.installTuple.siblings, records: local.installTuple.published.map((record) => record.adapter) });
+		expect(JSON.parse(result)).toEqual({ resolved: true, version: local.version, installTuple: local.installTuple, hasSiblings: false, hasPublished: false });
 	});
 	it('registers plugin namespaces and side-effect hooks through the packed subscriptions subpath', () => {
 		const result = execFileSync(process.execPath, ['--input-type=module', '-e', `
