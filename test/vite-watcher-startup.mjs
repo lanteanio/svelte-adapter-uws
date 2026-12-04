@@ -50,6 +50,7 @@ async function fixture({ shape = 'auto', mode = 'legacy', startup = 'change', dr
 	const metrics = path.join(root, sharedEntries ? 'src/registry-entry' : 'src/metrics.js');
 	if (sharedEntries) await mkdir(metrics);
 	const dependency = startup.includes('-dependency');
+	const vite5Dependency = vite5 && startup === 'during-import-dependency-native';
 	const handlerDuringMetrics = startup.includes('-metrics-handler-change');
 	const unrelated = path.join(root, 'src/unrelated.js');
 	const racedFile = dependency ? shared : startup.includes('-metrics') ? metrics : handler;
@@ -62,7 +63,7 @@ export const version = ${value};
 ${sharedEntries ? 'export default { version, id };' : ''}
 ${startup.endsWith('-shared-error') ? 'life.failures++; life.failureVersions.push(version); throw life.error;' : ''}
 let registry;
-export function init({ platform }) { registry = platform.metrics; life.events.push(['init', version, id]); life.active.add(id); }
+export function init({ platform }) { registry = platform.metrics; life.events.push(['init', version, id]); life.active.add(id); ${vite5Dependency ? "(life.dependencyRevisions ??= []).push(state.revision);" : ""} }
 export function shutdown() { life.events.push(['shutdown', version, id]); life.active.delete(id); }
 export function open(ws) { state.count++; ws.send(JSON.stringify({ version, id, state, metrics: registry, events: life.events, active: [...life.active] })); }
 `;
@@ -289,6 +290,11 @@ export function open(ws) { state.count++; ws.send(JSON.stringify({ version, id, 
 		watchChange() { updates++; }
 	}, sharedPlugin ?? uws({ ...options, allowedOrigins: '*' }), {
 		name: 'late-handler-observer',
+		handleHotUpdate({ file }) {
+			// Vite 5 invalidates the legacy graph before these hooks. This
+			// callback is ordered after the adapter's own handleHotUpdate.
+			if (vite5Dependency && path.resolve(file) === shared) finishUpdate();
+		},
 		configureServer(server) {
 			const observe = () => {
 				server.watcher.on('change', file => { if (path.resolve(file) === handler) notifications.push('change'); });
@@ -555,6 +561,16 @@ for (const mode of modes) describe('startup file reconciliation in ' + mode, { t
 			assert.deepEqual(current.state, await f.http(), 'HTTP and WebSocket share the dependency namespace');
 			assert.deepEqual(f.life.events.map(([kind, value]) => [kind, value]), [['init', 1]]);
 		} finally { f.releaseTransform(); await f.close(); }
+	});
+
+	if (vite5 && mode === 'legacy') it('keeps one current shared namespace when Vite 5 HMR races its first dependency transform', async () => {
+		const f = await fixture({ mode, startup: 'during-import-dependency-native', dropBackend: false });
+		try {
+			const current = await until(() => f.connect());
+			assert.equal(current.state.revision, 2);
+			assert.deepEqual(current.state, await f.http(), 'HTTP and WebSocket share the dependency namespace');
+			assert.deepEqual(f.life.dependencyRevisions, [2], 'Only the current namespace reaches init');
+		} finally { await f.close(); }
 	});
 
 	if (mode === 'runner') for (const startup of ['during-import-joined-metrics-handler-change', 'during-import-joined-metrics-handler-change-native']) it('keeps unchanged pending metrics in the handler graph: ' + startup, async () => {
