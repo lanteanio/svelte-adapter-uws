@@ -4,7 +4,7 @@
 // createTestServer with the same fixture hooks: one binary-capable live
 // subscriber, one JSON client mid-resume.
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { WebSocket } from 'ws';
 import { hasUWS, startRealRuntime } from './helpers/real-runtime.js';
 import { parseBinaryFrame } from '../src/runtime/wire.js';
@@ -62,6 +62,13 @@ async function bootTesting() {
 	return server.wsUrl;
 }
 
+async function bootVite() {
+	const { bootViteDev } = await import('./helpers/vite-dev.js');
+	const server = await bootViteDev({ handler: resumeWireHooks, pluginOptions: { allowedOrigins: '*' } });
+	teardown.push(() => server.close());
+	return 'ws://127.0.0.1:' + server.port + '/ws';
+}
+
 describeUWS.each([
 	{ label: 'production', boot: bootProduction },
 	{ label: 'createTestServer', boot: bootTesting }
@@ -91,5 +98,53 @@ describeUWS.each([
 		await until(() => updates().length >= 2, 'resumed frames');
 		await new Promise((r) => setTimeout(r, 100));
 		expect(updates().map((f) => [f.data.marker, f.seq])).toEqual([[1, 1], [2, 2]]);
+	}, 60000);
+});
+
+describe.each([
+	{ label: 'production', boot: bootProduction, enabled: hasUWS },
+	{ label: 'createTestServer', boot: bootTesting, enabled: hasUWS },
+	{ label: 'Vite', boot: bootVite, enabled: true }
+])('resume capture cleanup on $label', ({ boot, enabled }) => {
+	it.runIf(enabled).each(['single', 'batch'])('discards each %s capture when the backend throws after a concurrent subscribe', async (kind) => {
+		const url = await boot();
+		const resuming = await client(url);
+		const topics = kind === 'single' ? ['capture:lobby'] : ['capture:lobby', 'capture:garden'];
+		await resuming.ask('hold-resume', 'held');
+
+		// Observe only the temporary registrations for these topics. The test
+		// and Vite mirrors keep their capture maps private.
+		const registries = new Map();
+		const mapSet = Map.prototype.set;
+		const probe = vi.spyOn(Map.prototype, 'set').mockImplementation(function (key, value) {
+			if (topics.includes(key) && value instanceof Set) mapSet.call(registries, key, this);
+			return mapSet.call(this, key, value);
+		});
+		try {
+			resuming.send(kind === 'single'
+				? { type: 'subscribe', topic: topics[0], ref: 1, recover: { offset: 0 } }
+				: { type: 'subscribe-batch', topics, ref: 1, recover: Object.fromEntries(topics.map(topic => [topic, { offset: 0 }])) });
+			await until(() => resuming.frames.some((f) => f.event === 'resume-entered'), 'recover hook entered');
+		} finally {
+			probe.mockRestore();
+		}
+
+		function ack(topic, ref) {
+			return until(() => resuming.frames.some((f) => f.type === 'subscribed' && f.topic === topic && f.ref === ref), 'subscribe acknowledgement for ' + topic);
+		}
+		for (const topic of topics) {
+			expect(registries.get(topic)?.get(topic)?.size).toBe(1);
+			resuming.send({ type: 'subscribe', topic, ref: 2 });
+			await ack(topic, 2);
+			expect(registries.get(topic)?.get(topic)?.size).toBe(1);
+		}
+
+		// Live membership now exists independently. Replay settlement skips the
+		// ordinary flush path, leaving the capture for finally to discard.
+		await resuming.ask('release-resume', 'released', { fail: true });
+		for (const topic of topics) {
+			await ack(topic, 1);
+			expect(registries.get(topic).has(topic)).toBe(false);
+		}
 	}, 60000);
 });

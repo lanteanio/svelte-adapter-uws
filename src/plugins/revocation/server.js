@@ -112,7 +112,8 @@ export function createRevocation(options) {
 			refusal = recent.get(identity)?.reason ?? (now < refuseUnknownUntil ? POLICY_REASON : undefined);
 		}
 		if (refusal) {
-			ws.end(REVOCATION_CLOSE_CODE, refusal);
+			try { ws.end(REVOCATION_CLOSE_CODE, refusal); }
+			catch { /* The socket can already be closed by the time the refusal is sent. */ }
 			return false;
 		}
 

@@ -53,6 +53,15 @@ describe('local identity revocation', () => {
 		await Promise.resolve();
 	});
 
+	it('returns false when the registration refusal cannot close an already-ended socket', () => {
+		const ws = {
+			getUserData() { throw new Error('socket already closed'); },
+			end: vi.fn(() => { throw new Error('socket already closed'); })
+		};
+		expect(createRevocation({ key }).hooks.open(ws)).toBe(false);
+		expect(ws.end).toHaveBeenCalledExactlyOnceWith(4403, 'policy');
+	});
+
 	it('keeps the first identity when its socket is opened twice', () => {
 		const r = createRevocation({ key });
 		const ws = socket('first');

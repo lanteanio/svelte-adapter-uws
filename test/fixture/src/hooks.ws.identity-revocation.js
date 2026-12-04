@@ -9,7 +9,9 @@ const registry = createRevocation({
 });
 
 export function upgrade({ url }) {
-	return { identity: new URL(url, 'http://fixture.invalid').searchParams.get('id') };
+	const params = new URL(url, 'http://fixture.invalid').searchParams;
+	// Exercise a misconfigured application selector with otherwise normal client input.
+	return { identity: params.has('selector-policy') ? 1 : params.get('id') };
 }
 
 export function open(ws, ctx) {

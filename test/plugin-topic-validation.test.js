@@ -148,6 +148,24 @@ describe('server-named subscription topics', () => {
 		expect([...memberships]).toEqual(['r\u00f8om']);
 	});
 
+	it('rejects an empty tracked topic on an unguarded socket before reading user data or subscribing', () => {
+		const memberships = new LogicalSubscriptionSet();
+		const joinCohort = vi.fn();
+		const socket = {
+			getUserData: vi.fn(() => ({ [WS_SUBSCRIPTIONS]: memberships, [WS_PLATFORM]: { [WS_COHORT_JOIN]: joinCohort } })),
+			subscribe: vi.fn(() => true)
+		};
+		expect(trackedSubscribe(socket, '')).toBe(false);
+		expect(socket.getUserData).not.toHaveBeenCalled();
+		expect(socket.subscribe).not.toHaveBeenCalled();
+		expect(joinCohort).not.toHaveBeenCalled();
+		expect(memberships.size).toBe(0);
+		expect(trackedSubscribe(socket, 'lobby')).toBe(true);
+		expect(socket.subscribe).toHaveBeenCalledExactlyOnceWith('lobby');
+		expect(joinCohort).toHaveBeenCalledExactlyOnceWith(socket, socket.getUserData.mock.results[0].value, 'lobby');
+		expect([...memberships]).toEqual(['lobby']);
+	});
+
 	it('applies the 256-unit cap to the base topic after registered plugin prefixes', async () => {
 		const maxBase = 'r'.repeat(256);
 		const overBase = 'r'.repeat(257);

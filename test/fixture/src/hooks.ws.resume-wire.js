@@ -18,7 +18,7 @@ export async function resume(ws, { platform }) {
 	if (hold === null) return;
 	const latch = hold;
 	platform.send(ws, 'probe', 'resume-entered', {});
-	await latch.promise;
+	if (await latch.promise) throw new Error('fixture resume backend unavailable');
 }
 
 export function message(ws, { data, platform }) {
@@ -31,7 +31,7 @@ export function message(ws, { data, platform }) {
 	} else if (msg.type === 'release-resume') {
 		const latch = hold;
 		hold = null;
-		latch?.release();
+		latch?.release(msg.fail === true);
 		platform.send(ws, 'probe', 'released', { nonce: msg.nonce });
 	} else if (msg.type === 'wire-publish') {
 		let threw = false;

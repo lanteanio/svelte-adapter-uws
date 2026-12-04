@@ -74,6 +74,13 @@ for (const [name, enabled, start] of surfaces) {
 			expect(await final).toEqual([4403, 'session_revoked']);
 		});
 
+		it('reports policy on the wire when an application selector returns an invalid identity', async () => {
+			const peer = new WebSocket(server.url + '?selector-policy');
+			clients.push(peer);
+			expect(await closed(peer)).toEqual([4403, 'policy']);
+			await rpc(await open(name + '-after-policy'), 'ping');
+		});
+
 		it('releases live presence on revocation and any recoverable hold created by the kept peer', async () => {
 			const identity = name + '-live-presence';
 			const observer = await open(name + '-presence-observer');

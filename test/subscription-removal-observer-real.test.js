@@ -2,8 +2,10 @@
 // exported from svelte-adapter-uws/subscriptions across the testing, Vite, and
 // built production surfaces.
 
+import { once } from 'node:events';
 import { createServer } from 'node:http';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { GAME_FANOUT_CAP } from '../src/runtime/handler/game-ingress.js';
 import {
 	isSubscriptionSettled,
 	observeSubscriptionRemovals,
@@ -117,6 +119,7 @@ for (const surface of ['testing', 'vite', 'built']) {
 			clients.push(client);
 			const prefix = '@closed-platform-' + surface + '/';
 			const waitingTopic = prefix + 'pending';
+			const lateTopic = prefix + 'late';
 			let entered = false;
 			let finish;
 			const blocked = new Promise((resolve) => { finish = resolve; });
@@ -125,9 +128,10 @@ for (const surface of ['testing', 'vite', 'built']) {
 					entered = true;
 					await blocked;
 				}
-				return false;
+				return topic === lateTopic;
 			});
 			const before = platform.closedWsAborts;
+			expect(await platform.checkSubscribe(ws, lateTopic)).toBeNull();
 			expect(await platform.subscribe(ws, 'close-contract:held')).toBeNull();
 			expect(await platform.subscribe(ws, prefix + 'denied')).toBe('FORBIDDEN');
 			expect(await platform.checkSubscribe(ws, prefix + 'denied')).toBe('FORBIDDEN');
@@ -147,7 +151,35 @@ for (const surface of ['testing', 'vite', 'built']) {
 			expect(await platform.subscribe(ws, 'close-contract:held')).toBeNull();
 			expect(await platform.subscribe(ws, 'close-contract:late')).toBeNull();
 			expect(platform.closedWsAborts).toBe(before + 3);
-			expect(await platform.checkSubscribe(ws, prefix + 'late')).toBe('FORBIDDEN');
+			expect(await platform.checkSubscribe(ws, lateTopic)).toBe('FORBIDDEN');
+		});
+
+		it.runIf(surface !== 'vite')('removes a live game fanout member on ordinary peer close', async () => {
+			const { client, ws } = await server.openSocket();
+			clients.push(client);
+			let members = server.state?.gameFanoutSockets;
+			expect(members?.has(ws) ?? false).toBe(false);
+
+			// The testing mirror keeps its Set private. Observe only this socket's
+			// insertion after connection setup, and restore the probe before close.
+			const add = Set.prototype.add;
+			const probe = members ? null : vi.spyOn(Set.prototype, 'add').mockImplementation(function (value) {
+				if (value === ws) members = this;
+				return add.call(this, value);
+			});
+			try {
+				client.send({ type: 'hello', caps: [GAME_FANOUT_CAP] });
+				await waitUntil(() => members?.has(ws), 'live game fanout membership');
+			} finally {
+				probe?.mockRestore();
+			}
+
+			const closed = once(client.ws, 'close');
+			client.ws.close(1000);
+			const [code] = await closed;
+			expect(code).toBe(1000);
+			await waitUntil(() => isSubscriptionSettled(ws), 'server close cleanup');
+			expect(members.has(ws)).toBe(false);
 		});
 
 		it('delivers single topic removals, honors stop(), settles on close, and isolates throwing listeners', async () => {
