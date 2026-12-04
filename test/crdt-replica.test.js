@@ -14,6 +14,11 @@ import * as Y from 'yjs';
 import { createCrdtAuthority, normalizeCrdtAccess, CrdtAuthorityError, features } from '../src/plugins/crdt/replica.js';
 import { installFakeRuntimeClock, releaseRuntimeClock } from './_helpers.js';
 
+vi.mock(import('yjs'), async (importOriginal) => {
+	const actual = await importOriginal();
+	return { ...actual, encodeStateAsUpdate: vi.fn(actual.encodeStateAsUpdate) };
+});
+
 /** Drain pending microtasks (promise chains between scripted timer steps). */
 const tick = async (n = 4) => {
 	for (let i = 0; i < n; i++) await Promise.resolve();
@@ -1028,6 +1033,35 @@ describe('persistence schedule', () => {
 		const scratch = new Y.Doc();
 		Y.applyUpdate(scratch, stores[0].bytes);
 		expect(Object.keys(scratch.getMap('root').toJSON()).sort()).toEqual(['a', 'b', 'c']);
+	});
+
+	it('reports a debounced snapshot encoding failure and retries the same dirty replica', async () => {
+		const failure = new Error('snapshot encoding failed');
+		const onError = vi.fn();
+		auth = makeAuth({ onError });
+		await auth.acquire('t');
+		edit('t', 'a', true);
+
+		const encode = vi.mocked(Y.encodeStateAsUpdate).mockImplementationOnce(() => { throw failure; });
+		try {
+			await vi.advanceTimersByTimeAsync(2000);
+			expect(onError).toHaveBeenCalledExactlyOnceWith(failure, { topic: 't', op: 'store' });
+			expect(stores).toHaveLength(0);
+			await vi.advanceTimersByTimeAsync(4999);
+			expect(stores).toHaveLength(0);
+			await vi.advanceTimersByTimeAsync(1);
+			expect(stores).toHaveLength(1);
+
+			const restored = new Y.Doc();
+			try {
+				Y.applyUpdate(restored, stores[0].bytes);
+				expect(restored.getMap('root').toJSON()).toEqual({ a: true });
+			} finally {
+				restored.destroy();
+			}
+		} finally {
+			encode.mockRestore();
+		}
 	});
 
 	it('forces a checkpoint at debounceMaxWait during sustained editing', async () => {
