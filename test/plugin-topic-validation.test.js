@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { guardSocketSubscribe, isValidSubscriptionTopic, LogicalSubscriptionSet, subscribeToCohort } from '../src/runtime/utils/subscription-topics.js';
+import { guardSocketSubscribe, guardSocketTopics, isValidSubscriptionTopic, LogicalSubscriptionSet, subscribeToCohort } from '../src/runtime/utils/subscription-topics.js';
 import {
 	accountClosedLogicalSubscriptions,
 	registerDerivedTopicPrefix,
@@ -113,6 +113,23 @@ describe('plugin periodic publication isolation', () => {
 });
 
 describe('server-named subscription topics', () => {
+	it.each(['prototype', 'own'])('validates %s raw publishing before calling the transport', (kind) => {
+		const transport = { subscribe: vi.fn(), publish: vi.fn(() => true) };
+		const socket = kind === 'prototype' ? Object.create(transport) : { ...transport };
+		guardSocketTopics(socket);
+		const publish = socket.publish;
+		guardSocketTopics(socket);
+		expect(socket.publish).toBe(publish);
+		for (const topic of ['', 'bad\nname', 'bad\u0000name', 'x'.repeat(257)]) {
+			expect(() => socket.publish(topic, 'message')).toThrow('Invalid WebSocket publish topic');
+		}
+		expect(transport.publish).not.toHaveBeenCalled();
+		const bytes = new Uint8Array([1, 2, 3]);
+		expect(socket.publish('caf\u00e9', bytes, true, false)).toBe(true);
+		expect(transport.publish).toHaveBeenCalledExactlyOnceWith('caf\u00e9', bytes, true, false);
+		expect(transport.publish.mock.contexts[0]).toBe(socket);
+	});
+
 	it('refuses invalid names before native or logical membership changes', () => {
 		const transport = { subscribe: vi.fn(() => true) };
 		const socket = Object.create(transport);

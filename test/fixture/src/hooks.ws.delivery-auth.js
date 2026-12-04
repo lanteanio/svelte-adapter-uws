@@ -94,7 +94,9 @@ function each(platform, target, fn) {
 
 export function message(ws, { data, platform }) {
 	const msg = JSON.parse(Buffer.from(data).toString());
-	if (msg.type === 'revoke') {
+	if (msg.type === 'raw-publish') {
+		ws.publish('raw-topic', 'raw-publication');
+	} else if (msg.type === 'revoke') {
 		revoked.add(msg.id);
 		release(msg.id);
 		platform.send(ws, 'control', 'revoked', msg.id);

@@ -4,7 +4,7 @@ import { requestSendFailureDetail } from './runtime/utils/request-outcome.js';
 import { responseConnectionHeaders, responseContentLength, isResponseHopHeader } from './runtime/utils/response-headers.js';
 import { createDeliveryAuthorization, DEFAULT_DELIVERY_PENDING_BYTES } from './runtime/utils/delivery-authorization.js';
 import { isNativeError, isSet } from 'node:util/types';
-import { assertSubscriptionTopic } from './runtime/utils/subscription-topics.js';
+import { assertPublishTopic, assertSubscriptionTopic } from './runtime/utils/subscription-topics.js';
 import { createUnaccountedSubscriptionRegistry, addLogicalSubscription, removeLogicalSubscription, accountClosedLogicalSubscriptions } from './runtime/utils/ws-symbols.js';
 import path from 'node:path';
 import { snapshotHandlerFiles, changedStartupSource, observeStartupChanges, observeStartupFile, startupFileKey, startupRevision, watchHandlerFiles } from './vite-handler-watch.js';
@@ -922,6 +922,7 @@ export default function uws(options = {}) {
 			},
 			unsubscribe(topic) { topics.delete(topic); return true; },
 			publish(topic, message, isBinary = false, _compress = false) {
+				assertPublishTopic(topic);
 				const msg = typeof message === 'string' ? message : Buffer.from(message);
 				const opts = { binary: !!isBinary };
 				// A raw socket publish, like the native one, is outside the

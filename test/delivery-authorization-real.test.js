@@ -38,6 +38,15 @@ suite('delivery authorization in the production runtime', () => {
 		expect(await operator.waitFor(f => f?.event === 'held' && f.data === id)).not.toBeNull();
 	}
 
+	it('delivers raw socket publishes to ordinary topics in a built handler', async () => {
+		const reader = await connect('raw-reader', ['batch'], 'raw-topic');
+		const writer = await connect('raw-writer');
+		writer.send({ type: 'raw-publish' });
+		expect(await reader.waitFor(has('raw-publication'), 2000)).not.toBeNull();
+		reader.close();
+		writer.close();
+	});
+
 	it.each(['normal', 'batch', 'coalesced', 'replay', 'game', 'sendTo', 'request', 'wire', 'wireBatch'])(
 		'refuses revoked %s deliveries with a retry-class close and keeps an authorized recipient', async mode => {
 			const caps = ['batch', BIN_CAP];

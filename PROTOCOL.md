@@ -323,6 +323,9 @@ the character and length rules. An invalid name throws before joining or
 recording membership. The NUL separator used by native fan-out cohorts is
 reserved for the transport.
 
+A server hook's raw `ws.publish(topic, message)` follows the same topic rules
+as raw `ws.subscribe(topic)`. An invalid name throws before publication.
+
 #### 3.2.2 Denial reasons
 
 `reason` on `subscribe-denied` is an open-ended string, but the FRAMEWORK itself

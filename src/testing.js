@@ -34,7 +34,7 @@ import { containMessageWorkFailure, createMessageAdmission, messageOverloadedFra
 import { runUnsubscribeHook } from './runtime/utils/unsubscribe-hook.js';
 import { authorizeResumeTopics, replayDeniedFrame, takeDeferredRecover, takeDeferredRecovers, returnDeferredRecover } from './runtime/utils/resume-authorization.js';
 import { runOpenHook, runDrainHook, runCloseHook } from './runtime/utils/hook-boundary.js';
-import { guardSocketSubscribe, subscribeToCohort } from './runtime/utils/subscription-topics.js';
+import { guardSocketTopics, subscribeToCohort } from './runtime/utils/subscription-topics.js';
 import { DEFAULT_CLOSE_DRAIN_TIMEOUT_MS, guardCloseFrames, closeFrameReason, isClosePending, flushPendingClose, clearPendingClose, getCloseDeadlineIntent, isDeferredRecoveryClose } from './runtime/utils/close-frame.js';
 import { LEAVE_CLOSE_CODE } from './runtime/utils/close-contract.js';
 import { createConnectionPermitCarrier } from './runtime/utils/connection-permit.js';
@@ -3804,7 +3804,7 @@ export async function createTestServer(options = {}) {
 			let userData;
 			try {
 				guardCloseFrames(ws, closeGuardConfigT);
-				guardSocketSubscribe(ws);
+				guardSocketTopics(ws);
 				userData = ws.getUserData();
 				declareConnectionSlots(userData);
 			} catch (err) {

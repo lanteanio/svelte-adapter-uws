@@ -684,6 +684,9 @@ const COPY_AUTHORITY_SYNTAX = Object.freeze({
 // and metadata. No envelope bytes enter the retention paths.
 // The compact value decoder validates the numeric result of its existing
 // f64 read. It does not allocate or copy a binary buffer.
+// The raw socket publish guard validates only the topic. It forwards the
+// original payload and flags to the existing transport without reading or
+// copying frame bytes. The affected graphs reach it through subscription-topics.
 const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// Game admission now returns the exact core route's result to its caller.
 	// The ingress frame and payload still reach the decoder by view. The
@@ -1407,7 +1410,7 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// the drain deadline. Only the synchronous close hook encodes the bounded
 	// reason (<=123 bytes). The frame I/O paths are unchanged.
 	// Observer authorization adds a hook marker, with no ingress byte access.
-	ingress: '82aff78d07691bbf7f03dc8955ed97b269b012b23a98180a1765c8cf4e77998d',
+	ingress: '1fedbe02511288640fa129283c23fbae9d15b613c063e344ee6d804570e56b35',
 	// Re-pinned for the publishWireBatch stamping-loop change: the
 	// drift is three scalar locals (a running highest seq and message/byte
 	// accumulators) plus the move of `maxSeenSeq.set`, `stats.m/b` and
@@ -2771,7 +2774,7 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// and pass an authorization-only flag. Frame byte handling is unchanged.
 	// Re-pinned for requestTopic attaching the application topic to its
 	// delivery descriptor. The request frame serialization and copies are unchanged.
-	platform: '91d64289dd42dbf0bb6e3edd612b5548669fcbf386a31db40df0056be27b3348',
+	platform: '9eb69eacb56f982329dec541b7dd99c48aa238351981d9e8b7b09400839a70a8',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,
@@ -3355,7 +3358,7 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// any frame buffer or fan-out operation.
 	// Re-pinned for requestTopic attaching the application topic to its
 	// delivery descriptor. The request frame serialization and copies are unchanged.
-	'wire-fanout': '0e81f9ed87008b42d1dc23c0f47042b2e50c17759f3f550fa9a25f5ec7b4a0b8',
+	'wire-fanout': '178eae62b4e43bb3fe07100b75a4041300e2407ae454f177477cca27c2df47b6',
 	// Re-pinned for the replenish backlog report, whose drift is this graph's
 	// own root module: requestNFrame's optional `queued` serialization arm (a
 	// client-to-server control-frame builder, called on no server frame path)
@@ -3527,7 +3530,7 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// The shared hook marker carries only subscription authorization metadata.
 	// Re-pinned for requestTopic attaching the application topic to its
 	// delivery descriptor. The request frame serialization and copies are unchanged.
-	'delivery-authorization': 'dcd405618f9aabfd1b1d4eb6d041353bf608b67a04898cf6fbf10979dad29a7d',
+	'delivery-authorization': '66316b6b486c329a3cbacc012c3cd0194af6caf9bf8523378709126098cc220b',
 });
 /**
  * Insert a mutation at its marker. A marker that no longer occurs in the source

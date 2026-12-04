@@ -63,6 +63,11 @@ export function assertSubscriptionTopic(topic) {
 	if (!isValidSubscriptionTopic(topic, true)) throw new TypeError('Invalid WebSocket subscription topic');
 }
 
+/** @param {unknown} topic */
+export function assertPublishTopic(topic) {
+	if (!isValidSubscriptionTopic(topic, true)) throw new TypeError('Invalid WebSocket publish topic');
+}
+
 /** Logical memberships exposed to hooks and plugins retain ordinary Set behavior. */
 export class LogicalSubscriptionSet extends Set {
 	add(topic) {
@@ -111,6 +116,27 @@ export function guardSocketSubscribe(ws) {
 	if (!transportSubscribe.has(proto)) transportSubscribe.set(proto, proto.subscribe);
 	Object.defineProperty(ws, 'subscribe', SUBSCRIBE);
 	guardedSockets.add(ws);
+}
+
+const transportPublish = new WeakMap();
+const guardedPublishSockets = new WeakSet();
+
+function guardedPublish(topic, message, isBinary, compress) {
+	assertPublishTopic(topic);
+	const publish = transportPublish.get(this) ?? transportPublish.get(Object.getPrototypeOf(this));
+	return publish.call(this, topic, message, isBinary, compress);
+}
+
+const PUBLISH = Object.freeze({ value: guardedPublish, writable: true, configurable: true, enumerable: false });
+
+/** Install the topic rules on raw APIs exposed to hooks. @param {any} ws */
+export function guardSocketTopics(ws) {
+	guardSocketSubscribe(ws);
+	if (guardedPublishSockets.has(ws) || typeof ws?.publish !== 'function') return;
+	const owner = Object.hasOwn(ws, 'publish') ? ws : Object.getPrototypeOf(ws);
+	if (!transportPublish.has(owner)) transportPublish.set(owner, owner.publish);
+	Object.defineProperty(ws, 'publish', PUBLISH);
+	guardedPublishSockets.add(ws);
 }
 
 /** The transport alone subscribes to private cohort names. @param {any} ws @param {string} topic */

@@ -167,6 +167,18 @@ describeUWS('authorizeDelivery through createTestServer', () => {
 		dispose = null;
 	});
 
+	it('delivers raw socket publishes to ordinary topics in createTestServer', async () => {
+		const { createTestServer } = await import('../src/testing.js');
+		const app = application();
+		server = await createTestServer({ handler: app.handler });
+		const reader = await client(server.wsUrl, { 'x-id': 'raw-reader' });
+		const writer = await client(server.wsUrl, { 'x-id': 'raw-writer' });
+		await subscribed(reader, 'raw-topic', 1);
+		await subscribed(writer, 'scan', 2);
+		expect(app.sockets.get('raw-writer').publish('raw-topic', 'raw-publication')).toBe(true);
+		await until(() => reader.frames.includes('raw-publication'));
+	});
+
 	it('delivers a synchronous burst inline and closes a revoked socket with 1013', async () => {
 		const events = [];
 		dispose = setOperationalEventSink((record) => { events.push(record); });

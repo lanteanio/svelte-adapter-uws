@@ -49,7 +49,7 @@ import { hasRef, runSubscribeHook, runSubscribeBatchHook, runUserSubscribeGate, 
 import { deliveryAuthorization } from './handler/delivery-authorization.js';
 import { runUnsubscribeHook } from './utils/unsubscribe-hook.js';
 import { runOpenHook, runDrainHook, runCloseHook } from './utils/hook-boundary.js';
-import { guardSocketSubscribe, LogicalSubscriptionSet } from './utils/subscription-topics.js';
+import { guardSocketTopics, LogicalSubscriptionSet } from './utils/subscription-topics.js';
 import { DEFAULT_CLOSE_DRAIN_TIMEOUT_MS, guardCloseFrames, isClosePending, flushPendingClose, clearPendingClose, getCloseDeadlineIntent, isDeferredRecoveryClose } from './utils/close-frame.js';
 import { LEAVE_CLOSE_CODE } from './utils/close-contract.js';
 import { sendControl, CONTROL_REFUSED, CONTROL_GONE } from './handler/control-egress.js';
@@ -2551,7 +2551,7 @@ if (WS_ENABLED) {
 			let userData;
 			try {
 				guardCloseFrames(ws, closeGuardConfig);
-				guardSocketSubscribe(ws);
+				guardSocketTopics(ws);
 				userData = ws.getUserData();
 				declareConnectionSlots(userData);
 			} catch (err) {
