@@ -6,6 +6,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import ts from 'typescript';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { inventoryMarkdown } from '../scripts/check-doc-code.js';
+import { runNpm } from './helpers/run-npm.js';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const manifest = JSON.parse(readFileSync(new URL('../docs/code-blocks.v1.json', import.meta.url), 'utf8'));
@@ -61,11 +62,7 @@ describe('packed README examples', () => {
 	beforeAll(() => {
 		temp = mkdtempSync(path.join(tmpdir(), 'adapter-uws-readme-'));
 		const packArgs = ['pack', '--json', '--pack-destination', temp];
-		const command = process.platform === 'win32' ? process.execPath : 'npm';
-		const args = process.platform === 'win32'
-			? [path.join(path.dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js'), ...packArgs]
-			: packArgs;
-		const packed = JSON.parse(execFileSync(command, args, {
+		const packed = JSON.parse(runNpm(packArgs, {
 			cwd: root,
 			encoding: 'utf8',
 			timeout: 120000

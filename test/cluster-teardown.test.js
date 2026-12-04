@@ -16,6 +16,7 @@ import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 
 const probe = fileURLToPath(new URL('./cluster-teardown-probe.mjs', import.meta.url));
+const PROBE_TIMEOUT_MS = 20000;
 
 function bindingLoads() {
 	try {
@@ -29,9 +30,11 @@ function bindingLoads() {
 /** Run the probe subprocess; return { ok, status, signal }. */
 function run(mode) {
 	try {
-		execFileSync(process.execPath, [probe, mode], { stdio: 'pipe', timeout: 20000 });
+		execFileSync(process.execPath, [probe, mode], { stdio: 'pipe', timeout: PROBE_TIMEOUT_MS });
 		return { ok: true, status: 0, signal: null };
 	} catch (err) {
+		// A runner timeout or launch error does not describe the worker's exit.
+		if (err.code) throw err;
 		return { ok: false, status: err.status ?? null, signal: err.signal ?? null };
 	}
 }
@@ -42,12 +45,12 @@ describe.skipIf(!canRun)('cluster worker native teardown', () => {
 	it('the clean discipline (app.close + one loop turn + exit) exits 0 with a live connection', () => {
 		const r = run('clean');
 		expect(r).toEqual({ ok: true, status: 0, signal: null });
-	});
+	}, PROBE_TIMEOUT_MS + 5000);
 
 	it('control: a bare process.exit in a worker holding a uWS App aborts the process', () => {
 		// The pre-fix behavior we are guarding against: the whole process dies
 		// (non-zero status or a SIGABRT signal), never a clean 0.
 		const r = run('bare');
-		expect(r.ok).toBe(false);
-	});
+		expect(r.signal === 'SIGABRT' || (r.status !== null && r.status !== 0)).toBe(true);
+	}, PROBE_TIMEOUT_MS + 5000);
 });

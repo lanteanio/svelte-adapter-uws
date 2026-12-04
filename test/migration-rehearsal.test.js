@@ -14,6 +14,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { verifyNativePackage } from '../scripts/check-native-package.js';
 import { readAcceptedNativeManifest } from '../src/native-integrity.js';
 import { hasUWS } from './helpers/real-runtime.js';
+import { runNpm } from './helpers/run-npm.js';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const fixture = fileURLToPath(new URL('./fixtures/migration-0.5', import.meta.url));
@@ -38,24 +39,10 @@ function compatibilityRows() {
 	return lines.map((line) => Object.fromEntries(line.split(',').map((value, index) => [headers[index], value])));
 }
 
-// Windows has no `npm` executable on PATH that execFile can spawn directly,
-// so npm is driven through its own CLI entry under the running node.
-function npmCommand() {
-	return process.platform === 'win32' ? process.execPath : 'npm';
-}
-
-function npmArgs() {
-	return process.platform === 'win32'
-		? [path.join(path.dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js')]
-		: [];
-}
-
 function packInto(temp) {
 	// Keep lifecycle output visible so an accidental prepack report breaks this same JSON parse as CI.
 	const packArgs = ['pack', '--json', '--foreground-scripts', '--ignore-scripts=false', '--pack-destination', temp];
-	const command = npmCommand();
-	const args = [...npmArgs(), ...packArgs];
-	const packed = JSON.parse(execFileSync(command, args, {
+	const packed = JSON.parse(runNpm(packArgs, {
 		cwd: root,
 		encoding: 'utf8',
 		timeout: 120000
@@ -99,7 +86,7 @@ function prepareMigratedConsumer(temp, tarball) {
 	cpSync(fixture, consumer, { recursive: true });
 	migrateConsumer(consumer);
 
-	execFileSync(npmCommand(), [...npmArgs(), 'install', tarball,
+	runNpm(['install', tarball,
 		'--no-audit', '--no-fund', '--omit=optional', '--ignore-scripts'
 	], {
 		cwd: consumer,

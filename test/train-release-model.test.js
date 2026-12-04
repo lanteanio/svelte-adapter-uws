@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
+import { runNpm } from './helpers/run-npm.js';
 import { parseCompatibility, validateCompatibility } from '../scripts/check-compatibility.js';
 import {
 	PUBLISH_ORDER,
@@ -74,12 +75,7 @@ it('uses the exact qualified npm pack and published candidate identities', () =>
 
 function npmPackInto(pkgDir, destination) {
 	const packArgs = ['pack', '--json', '--ignore-scripts', '--pack-destination', destination];
-	const npmCli = process.env.npm_execpath || (process.platform === 'win32'
-		? join(dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js')
-		: undefined);
-	const command = npmCli ? process.execPath : 'npm';
-	const args = npmCli ? [npmCli, ...packArgs] : packArgs;
-	const stdout = execFileSync(command, args, {
+	const stdout = runNpm(packArgs, {
 		cwd: pkgDir,
 		encoding: 'utf8',
 		windowsHide: true,

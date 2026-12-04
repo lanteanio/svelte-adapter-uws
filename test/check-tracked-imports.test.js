@@ -23,7 +23,7 @@ describe('the tracked tree', () => {
 		expect(offenses).toEqual([]);
 		expect(scanned).toBeGreaterThan(400);
 		expect(trackedPaths().has('scripts/check-tracked-imports.js')).toBe(true);
-	});
+	}, 15000);
 });
 
 describe('reading the imports of a module', () => {
