@@ -189,6 +189,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Cursor canvases use the main connection in `auto` mode with `resolveUrl` or WebTransport. Explicit `worker` mode requires a reusable WebSocket URL and reports that requirement at mount.
 
+- When a timed-out development handler `init` settles, its `shutdown` runs on the lifecycle queue. A reload queued after that settlement waits for cleanup to finish or reach its 30-second deadline before initializing the replacement.
+
 - Adapter-owned control, game relay, and binary ingress failures close the affected connection with 1011 and report `ADAPTER-ERR-MESSAGE-WORK`. Other connections keep running. Vite and `createTestServer` now contain the same failures before the app's `message` hook. Raw application frames still reach that hook if they fail control parsing.
 
 - A dropped `game.fanout:1` frame or `wire-id` announcement switches that room to JSON for the rest of the connection in production and `createTestServer`. Other rooms keep compact delivery. Previously, a dropped frame left compact delivery enabled and a dropped announcement could switch every room on the connection to JSON.

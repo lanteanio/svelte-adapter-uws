@@ -628,6 +628,9 @@ const value = ${JSON.stringify(value)};
 const resource = { value, closed: false };
 let captured;
 export async function init({ platform }) {
+	if (value === 'third') {
+		probe.thirdSawLateCleanupDeadline = probe.diagnostics.some(message => message.includes(${JSON.stringify(shutdownDeadlineId)}));
+	}
 	captured = platform;
 	probe.records[value] = { platform, resource };
 	if (value === 'first') {
@@ -711,8 +714,9 @@ export function authenticate() { return Response.json(snapshot()); }
 			probe.releaseInit();
 			await until(() => probe.releaseShutdown, 'Late init cleanup started');
 			await save(hooks, source('third'));
-			await until(() => saw('init:end', 'third'), 'Ordinary replacement during old cleanup');
-			await until(() => probe.diagnostics.some(message => message.includes(shutdownDeadlineId)), 'Late old cleanup deadline', 38000);
+			await until(() => saw('init:end', 'third'), 'Replacement after queued late cleanup deadline', 38_000);
+			assert.equal(probe.thirdSawLateCleanupDeadline, true, 'Replacement init must begin after the late cleanup deadline');
+			assert.equal(saw('shutdown:end', 'first'), false, 'The fixture must keep the retired cleanup pending past its deadline');
 			assert.notEqual(probe.records.third.platform, current, 'Each handler instance must get its own platform');
 			assert.equal(globalThis.__uws_dev_platform, probe.records.third.platform, 'A retired epoch deadline must not reset the newer epoch');
 			await check('third');
