@@ -117,7 +117,8 @@ export interface SmoothAuthorityOptions<State = any, Command = any> {
 	 * registry exposing `counter(name, help, labelNames)`). When set, evictions
 	 * increment `smooth_commands_evicted_total{queue="client"|"server"}` in
 	 * aggregate (never per-entity labels). Once the same registry is attached
-	 * to the platform, subsequent evictions also reach `platform.metricsSnapshot()`.
+	 * to the native runtime or test server, subsequent evictions also reach
+	 * `platform.metricsSnapshot()`.
 	 */
 	metrics?: Pick<MetricsRegistry, 'counter'>;
 	/**

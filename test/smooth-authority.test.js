@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { createSmoothAuthority, SmoothDrainError, features } from '../src/plugins/smooth/server.js';
 import { createSharedRandom } from '../src/plugins/smooth/random.js';
-import { mirrorRegistry, readMetricMirror, resetMetricMirror } from '../src/runtime/utils/metrics.js';
+import { beginMetricRegistration, mirrorRegistry, readMetricMirror, resetMetricMirror } from '../src/runtime/utils/metrics.js';
 import { mergeSamples } from '../src/runtime/utils/metrics-merge.js';
 import { mockWs } from './_helpers.js';
 
@@ -918,6 +918,51 @@ describe('queue eviction accounting and observability', () => {
 			b2.enqueue('y', [{ id: 1, cmd: 1 }, { id: 2, cmd: 1 }]);
 			const snap = readMetricMirror().find(s => s.name === 'smooth_commands_evicted_total' && s.labels.queue === 'client');
 			expect(snap?.value).toBe(2);
+		} finally {
+			resetMetricMirror();
+		}
+	});
+
+	it('keeps separately loaded runtime mirrors subscribed to the same registry', async () => {
+		const secondRuntime = await import('../src/runtime/utils/metrics.js?second-runtime');
+		const { registry } = makeMetricsSpy();
+		const authority = createSmoothAuthority({ apply: (state, command) => state + command, queueCap: 1, metrics: registry });
+		authority.ensure('p', mockWs(), 0);
+		resetMetricMirror();
+		secondRuntime.resetMetricMirror();
+		try {
+			mirrorRegistry(registry);
+			authority.enqueue('p', [{ id: 1, cmd: 1 }, { id: 2, cmd: 1 }]);
+			secondRuntime.mirrorRegistry(registry);
+			authority.enqueue('p', [{ id: 3, cmd: 1 }]);
+			const counts = (read) => read().find(({ name }) => name === 'smooth_commands_evicted_total')?.value;
+			expect(counts(readMetricMirror)).toBe(2);
+			expect(counts(secondRuntime.readMetricMirror)).toBe(1);
+		} finally {
+			resetMetricMirror();
+			secondRuntime.resetMetricMirror();
+		}
+	});
+
+	it('mirrors plugin counters only after a registry attachment commits', () => {
+		const { registry } = makeMetricsSpy();
+		const authority = createSmoothAuthority({ apply: (state, command) => state + command, queueCap: 1, metrics: registry });
+		authority.ensure('p', mockWs(), 0);
+		resetMetricMirror();
+		try {
+			const aborted = beginMetricRegistration(registry);
+			mirrorRegistry(registry, false);
+			authority.enqueue('p', [{ id: 1, cmd: 1 }, { id: 2, cmd: 1 }]);
+			aborted.rollback();
+			expect(readMetricMirror()).toEqual([]);
+
+			const attached = beginMetricRegistration(registry);
+			mirrorRegistry(registry, false);
+			attached.commit();
+			authority.enqueue('p', [{ id: 3, cmd: 1 }]);
+			expect(readMetricMirror()).toContainEqual({
+				name: 'smooth_commands_evicted_total', labels: { queue: 'client' }, value: 1
+			});
 		} finally {
 			resetMetricMirror();
 		}

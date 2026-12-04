@@ -574,7 +574,7 @@ export async function createTestServer(options = {}) {
 		};
 		const mirrorTx = beginMetricRegistration(registry);
 		try {
-			const METRICS_T = mirrorRegistry(registry);
+			const METRICS_T = mirrorRegistry(registry, false);
 			if (METRICS_T == null) {
 				mirrorTx.rollback();
 				return;
@@ -626,6 +626,7 @@ export async function createTestServer(options = {}) {
 			mirrorTx.rollback();
 			throw err;
 		}
+		mirrorTx.commit();
 		preAttachUpgradeAdmittedT.flush(mUpgradeAdmittedT);
 		preAttachUpgradeRejectedT.flush(mUpgradeRejectedT);
 		preAttachUpgradeDeferredRejectedT.flush(mUpgradeDeferredRejectedT);

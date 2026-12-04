@@ -383,7 +383,7 @@ counters.setMetricsHandler = (registry) => {
 	const mirrorTx = beginMetricRegistration(registry);
 	let nextTransportHooks = null;
 	try {
-		const METRICS = mirrorRegistry(registry);
+		const METRICS = mirrorRegistry(registry, false);
 		if (METRICS == null) {
 			mirrorTx.rollback();
 			return;
@@ -394,6 +394,7 @@ counters.setMetricsHandler = (registry) => {
 		mirrorTx.rollback();
 		throw err;
 	}
+	mirrorTx.commit();
 	transportMetricHooks = nextTransportHooks;
 	attachLateTransportMetrics(nextTransportHooks);
 	counters.activeMetricsRegistry = registry;
@@ -985,7 +986,7 @@ if (WS_ENABLED) {
 		};
 		const mirrorTx = preMirrored === undefined ? beginMetricRegistration(registry) : null;
 		try {
-			const METRICS = preMirrored !== undefined ? preMirrored : mirrorRegistry(registry);
+			const METRICS = preMirrored !== undefined ? preMirrored : mirrorRegistry(registry, false);
 			if (METRICS == null) {
 				mirrorTx?.rollback();
 				return;
@@ -1236,6 +1237,7 @@ if (WS_ENABLED) {
 			mirrorTx?.rollback();
 			throw err;
 		}
+		mirrorTx?.commit();
 	}
 
 	if (initialMirroredMetrics != null) {

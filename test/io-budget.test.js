@@ -665,6 +665,10 @@ const COPY_AUTHORITY_SYNTAX = Object.freeze({
 // Wire, ingress, platform and wire-fanout include the allocator transitively.
 // The ingress, platform, wire-fanout and delivery-authorization graphs reach
 // the diagnostic registry. Its shutdown deadline lists the Vite emitter too.
+// Ingress, platform, and wire fan-out also reach the metrics registry. Plugin
+// counters now share registrations across module copies and attach their
+// writers when registration commits. Those writes carry metric labels and
+// counts. They do not read or copy frame bytes.
 const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// Game admission now returns the exact core route's result to its caller.
 	// The ingress frame and payload still reach the decoder by view. The
@@ -1382,7 +1386,7 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// helpers, and the optional relayed flag on batch commit reporting.
 	// Control-path metadata and scalar flags only; no frame byte is read,
 	// allocated, or copied.
-	ingress: 'f0b1981c26cf15e11d97742bee50bef96146170399e24a54f855686f6332054b',
+	ingress: 'fd6f82b752e99ec75ad87e51efb540ebb0e9dfb022bcf25f63f152ee14671f30',
 	// Re-pinned for the publishWireBatch stamping-loop change: the
 	// drift is three scalar locals (a running highest seq and message/byte
 	// accumulators) plus the move of `maxSeenSeq.set`, `stats.m/b` and
@@ -2726,7 +2730,7 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// handler/platform.js. Callback references, scalar flags, WeakSet tags, and
 	// control strings only; no frame byte is read, allocated, or copied, and no
 	// copy primitive entered.
-	platform: '31497d8f9a44e0fc5b6810fcbc678371bae05c1700fb66db334ae767465f0a83',
+	platform: '61e854b7aee40df0ee40ab6a59518f3b8c1307ad03bbdfe4c184a51db39cf51d',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,
@@ -3299,7 +3303,7 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// reporting, and utils/relay-streams.js adds beginBatch for commit-on-admit
 	// stream ordinals. Control-path metadata, Map/Set bookkeeping, and scalar
 	// flags only; no frame byte is read, allocated, or copied.
-	'wire-fanout': '397b4a52786834852cad130838274e3cd70aed444b40bf156024c0f1f434e328',
+	'wire-fanout': 'fccf9ae4d366af0a8d909503eea8e47ab31be5ffc06f1911cdeffc556a247615',
 	// Re-pinned for the replenish backlog report, whose drift is this graph's
 	// own root module: requestNFrame's optional `queued` serialization arm (a
 	// client-to-server control-frame builder, called on no server frame path)
