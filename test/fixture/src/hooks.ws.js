@@ -2,7 +2,7 @@ import { gameFallbackProbe, installGameFallbackPolicy } from './lib/server/game-
 import { checkGameSerialization } from './lib/server/game-serialization-check.js';
 import { isMainThread, parentPort, threadId, workerData as threadWorkerData } from 'node:worker_threads';
 import { createCursor } from 'svelte-adapter-uws/plugins/cursor';
-import { trackedSubscribe, trackedUnsubscribe } from 'svelte-adapter-uws/subscriptions';
+import { markSideEffectHooks, trackedSubscribe, trackedUnsubscribe } from 'svelte-adapter-uws/subscriptions';
 import { coalescedBadValue, coalescedNameProbe, coalescedOverwriteProbe, coalescedReentrantCalls, coalescedReentrantProbe } from './coalesced-probe.js';
 
 const cursors = createCursor({
@@ -136,6 +136,7 @@ export function subscribe(ws, topic, { platform }) {
 	ws.getBufferedAmount();
 	ws.getRemoteAddressAsText();
 }
+markSideEffectHooks({ subscribe }, ['subscribe']);
 
 export function open(ws, { platform }) {
 	// The fixture is also booted with several cluster topologies. This startup
