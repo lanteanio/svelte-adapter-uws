@@ -200,7 +200,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `platform.subscribe` returns `null` and counts one abort when the socket has closed before the call or closes while authorization is pending. A live application's authorization denial is returned to the caller.
 
-- `onReplay()` delivers a `denied` event when a replay request is refused and retries once after a later subscription acknowledgement. The `__replay:{topic}` event carries `{ code, reqId? }`, with `FORBIDDEN`, `INVALID_TOPIC`, or `RATE_LIMITED` as the code. Each connection supports up to 64 in-flight replay requests. Handle `denied` alongside replay data and truncation in subscribers and scan reducers.
+- `onReplay()` delivers a `denied` event when a replay request is refused and retries once after a later subscription acknowledgement. The `__replay:{topic}` event carries `{ code, reqId? }`. The code is a string and can carry an application's authorization denial or an adapter reason such as `FORBIDDEN`, `INVALID_TOPIC`, `RATE_LIMITED`, or `INTERNAL_ERROR`. Each connection supports up to 64 in-flight replay requests. Handle `denied` alongside replay data and truncation in subscribers and scan reducers.
 
 - Production and Vite report a configuration error for an empty or whitespace-only `BODY_SIZE_LIMIT`, or a unit suffix with no number. Earlier versions interpreted those values as a zero-byte limit.
 
