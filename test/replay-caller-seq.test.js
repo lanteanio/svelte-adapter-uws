@@ -416,6 +416,35 @@ describe('replay.publish with a caller seq', () => {
 		expect(nesting.epochBumps).toBe(2);
 	});
 
+	it('keeps every in-flight topic across nested first publishes', () => {
+		const small = createReplay({ size: 2, maxTopics: 1 });
+		const nesting = recordingPlatform();
+		const publish = nesting.publish;
+		nesting.publish = (...args) => {
+			if (args[0] === 'outer') {
+				expect(() => small.publish(nesting, 'middle', 'e', 'b')).toThrow('middle refused');
+				expect(small.seq('outer')).toBe(1);
+				throw new TypeError('outer refused');
+			}
+			if (args[0] === 'middle') {
+				small.publish(nesting, 'inner', 'e', 'c');
+				expect(small.seq('outer')).toBe(1);
+				expect(small.seq('middle')).toBe(1);
+				throw new TypeError('middle refused');
+			}
+			// Put the protected topics ahead of the only candidate for eviction.
+			if (args[0] === 'inner') small.seq('old');
+			return publish(...args);
+		};
+		small.publish(nesting, 'old', 'e', 'a');
+		expect(() => small.publish(nesting, 'outer', 'e', 'b')).toThrow('outer refused');
+		expect(small.seq('old')).toBe(0);
+		expect(small.seq('outer')).toBe(0);
+		expect(small.seq('middle')).toBe(0);
+		expect(small.since('inner', 0).map((entry) => entry.data)).toEqual(['c']);
+		expect(nesting.epochBumps).toBe(1);
+	});
+
 	it('leaves the eviction order alone for a publish the buffer itself refuses', () => {
 		const small = createReplay({ size: 4, maxTopics: 2 });
 		small.publish(platform, 'a', 'e', 1, { seq: 5 });

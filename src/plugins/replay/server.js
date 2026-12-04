@@ -385,29 +385,17 @@ export function createReplay(options = {}) {
 		topicOrder.add(topic);
 	}
 
-	/**
-	 * Create the state of a topic that has none, at the most-recently-used end
-	 * of the LRU order. It inherits the vacant generation, so a cursor read
-	 * while the topic was empty still matches once this first message lands;
-	 * the eviction that makes room runs afterwards (evictOverflow), so it does
-	 * not invalidate the new topic's own cursors either.
-	 * @param {string} topic
-	 * @returns {TopicState}
-	 */
-	function createTopic(topic) {
-		/** @type {TopicState} */
-		const state = { seq: 0, epoch: vacantEpoch, buf: new Array(maxSize), start: 0, len: 0 };
-		topics.set(topic, state);
-		topicOrder.add(topic);
-		return state;
-	}
-
 	// Topics whose first publish is still inside platform.publish. They do not
 	// count against maxTopics and are never picked for eviction until that
 	// call ends, so a publish nested inside one that is about to fail neither
 	// evicts a topic for it nor evicts it.
-	/** @type {Set<string>} */
-	const pending = new Set();
+	// Store the outermost key directly. A set is only needed when the
+	// platform synchronously publishes the first message of another topic.
+	const noPending = Symbol();
+	/** @type {string | typeof noPending} */
+	let firstPending = noPending;
+	/** @type {Set<string> | undefined} */
+	let nestedPending;
 
 	/**
 	 * Evict least-recently-used topics until at most maxTopics remain, not
@@ -418,11 +406,21 @@ export function createReplay(options = {}) {
 	 */
 	function evictOverflow(platform, self) {
 		let excess = topics.size - maxTopics;
-		if (pending.size > 0) for (const name of pending) if (topics.has(name)) excess--;
 		if (excess <= 0) return;
+		if (firstPending === noPending && excess === 1) {
+			const oldest = topicOrder.values().next().value;
+			if (oldest !== undefined && oldest !== self) {
+				topicOrder.delete(oldest);
+				if (topics.delete(oldest)) restarted(oldest, platform);
+				return;
+			}
+		} else if (firstPending !== noPending) {
+			if (topics.has(firstPending)) excess--;
+			if (nestedPending) for (const name of nestedPending) if (topics.has(name)) excess--;
+		}
 		for (const lru of topicOrder) {
 			if (excess <= 0) return;
-			if (lru === self || pending.has(lru)) continue;
+			if (lru === self || lru === firstPending || nestedPending?.has(lru)) continue;
 			topicOrder.delete(lru);
 			if (topics.delete(lru)) restarted(lru, platform);
 			excess--;
@@ -541,22 +539,25 @@ export function createReplay(options = {}) {
 	 * @param {string} event
 	 * @param {unknown} data
 	 * @param {TopicState} state
-	 * @param {BufferedMessage} msg
+	 * @param {number} seq
 	 * @returns {boolean}
 	 */
-	function publishNew(platform, topic, event, data, state, msg) {
-		const marked = !pending.has(topic);
-		if (marked) pending.add(topic);
+	function publishNew(platform, topic, event, data, state, seq) {
+		const outermost = firstPending === noPending;
+		const marked = outermost || (firstPending !== topic && !nestedPending?.has(topic));
+		if (outermost) firstPending = topic;
+		else if (marked) (nestedPending ??= new Set()).add(topic);
 		try {
-			return platform.publish(topic, event, data, { seq: msg.seq });
+			return platform.publish(topic, event, data, { seq });
 		} catch (err) {
-			if (topics.get(topic) === state && state.seq === msg.seq) {
+			if (topics.get(topic) === state && state.seq === seq) {
 				topics.delete(topic);
 				topicOrder.delete(topic);
 			}
 			throw err;
 		} finally {
-			if (marked) pending.delete(topic);
+			if (outermost) firstPending = noPending;
+			else if (marked) nestedPending?.delete(topic);
 			evictOverflow(platform, topic);
 		}
 	}
@@ -624,15 +625,19 @@ export function createReplay(options = {}) {
 			// restores exactly what this call changed. The eviction that makes
 			// room for a new topic waits until the platform call has ended, and
 			// does not happen when the undo removed the topic again.
-			const created = state === undefined;
-			if (created) {
-				state = createTopic(topic);
-				if (seq !== undefined) {
-					// The generation's first publish decides the numbering; nothing
-					// before it is in this buffer.
-					state[CALLER_FLOOR] = seq - 1;
-				}
-			} else if (topicOrder.size > 1) {
+			if (state === undefined) {
+				const firstSeq = seq ?? 1;
+				const buf = new Array(maxSize);
+				buf[0] = { seq: firstSeq, topic, event, data: snapshot };
+				// The first message inherits the vacant generation. Making
+				// room for its topic after publish leaves that cursor valid.
+				state = { seq: firstSeq, epoch: vacantEpoch, buf, start: 0, len: 1 };
+				if (seq !== undefined) state[CALLER_FLOOR] = seq - 1;
+				topics.set(topic, state);
+				topicOrder.add(topic);
+				return publishNew(platform, topic, event, data, state, firstSeq);
+			}
+			if (topicOrder.size > 1) {
 				// A lone topic is already last. Reorder only when another topic can precede it.
 				topicOrder.delete(topic);
 				topicOrder.add(topic);
@@ -658,7 +663,6 @@ export function createReplay(options = {}) {
 				state.start = prevStart + 1 === maxSize ? 0 : prevStart + 1;
 			}
 			state.buf[slot] = msg;
-			if (created) return publishNew(platform, topic, event, data, state, msg);
 			try {
 				// Stamp the buffer's own authoritative seq onto the broadcast frame
 				// instead of letting platform.publish allocate an independent
