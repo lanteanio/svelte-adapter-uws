@@ -1,32 +1,86 @@
 import { describe, expect, it } from 'vitest';
+import { MAX_QUEUED_REQUESTS } from '../src/runtime/wire.js';
 import { connectRealClient, hasUWS, startRealRuntime, REAL_BOOT_BUDGET_MS } from './helpers/real-runtime.js';
 
 const describeUWS = hasUWS ? describe : describe.skip;
 
 describeUWS('pressure accounting on the built worker', () => {
-	it('weights one busy connection against its peers and caps its subscription contribution', async () => {
+	it('accounts lease reports by live connection and caps its subscription contribution', async () => {
 		const runtime = await startRealRuntime();
 		const clients = [];
 		try {
-			const { counters, pressureSnapshot, wsConnections } = await import('./fixture/build/handler/state.js');
-			const { startPressureSampling } = await import('./fixture/build/handler/pressure-metrics.js');
-			startPressureSampling({
-				memoryHeapUsedRatio: false, publishRatePerSec: false, subscriberRatio: false,
-				psiCpuSome: false, psiMemoryFull: false, psiIoFull: false, cpuThrottledRatio: false,
-				sampleIntervalMs: 200
-			}, { psi: false, cpuThrottle: false });
-			for (let index = 0; index < 4; index++) {
+			const { counters, wsConnections } = await import('./fixture/build/handler/state.js');
+			const { platform } = await import('./fixture/build/handler/platform.js');
+			const { startPressureSampling, stopPressureSampling } = await import('./fixture/build/handler/pressure-metrics.js');
+			stopPressureSampling();
+
+			async function connectWithLease() {
 				const client = await connectRealClient(runtime.wsUrl);
 				clients.push(client);
 				client.send({ type: 'hello', caps: ['lease'] });
 				expect(await client.waitFor((frame) => frame?.type === 'lease', 5000)).not.toBeNull();
+				return client;
 			}
-			expect(wsConnections.size).toBe(4);
+
+			async function reportBacklog(client, queued) {
+				const since = client.frames.length;
+				client.send({ type: 'request-n', n: queued, queued });
+				await expect.poll(() => client.frames.slice(since).some((raw) => JSON.parse(raw).type === 'lease'))
+					.toBe(true);
+			}
+
+			async function expectLeaseSample(expected) {
+				const tick = counters.leaseSaturationTick;
+				const previousHook = counters.metricsSampleHook;
+				let sampledValue = null;
+				try {
+					// Read the first completed real sample without racing a second timer tick.
+					counters.metricsSampleHook = (sample) => {
+						sampledValue = platform.pressure.value;
+						stopPressureSampling();
+						previousHook?.(sample);
+					};
+					startPressureSampling({
+						memoryHeapUsedRatio: false, publishRatePerSec: false, subscriberRatio: false,
+						psiCpuSome: false, psiMemoryFull: false, psiIoFull: false, cpuThrottledRatio: false,
+						sampleIntervalMs: 100
+					}, { psi: false, cpuThrottle: false });
+					await expect.poll(() => sampledValue).toBe(expected);
+					expect(counters.leaseSaturationTick).toBe(tick + 1);
+				} finally {
+					stopPressureSampling();
+					counters.metricsSampleHook = previousHook;
+				}
+			}
+
+			const residentCount = 4;
+			for (let index = 0; index < residentCount; index++) await connectWithLease();
+			expect(wsConnections.size).toBe(residentCount);
 			const [busy, peer] = clients;
 			const initialGrant = await peer.waitFor((frame) => frame?.type === 'lease');
-			busy.send({ type: 'request-n', n: 256, queued: 256 });
-			await expect.poll(() => pressureSnapshot.value, { interval: 20 }).toBeGreaterThan(0);
-			expect(pressureSnapshot.value).toBeLessThanOrEqual(0.25);
+			const busyBacklog = 4;
+			const busyContribution = busyBacklog / MAX_QUEUED_REQUESTS;
+			const expectedPressure = busyContribution / residentCount;
+
+			const firstTick = counters.leaseSaturationTick;
+			await reportBacklog(busy, 2);
+			expect(counters.leaseSaturationWindowSum).toBe(2 / MAX_QUEUED_REQUESTS);
+			await reportBacklog(busy, busyBacklog);
+			expect(counters.leaseSaturationTick).toBe(firstTick);
+			expect(counters.leaseSaturationWindowSum).toBe(busyContribution);
+			await expectLeaseSample(expectedPressure);
+
+			const nextTick = counters.leaseSaturationTick;
+			await reportBacklog(busy, busyBacklog);
+			const visitor = await connectWithLease();
+			await reportBacklog(visitor, 1);
+			expect(wsConnections.size).toBe(residentCount + 1);
+			expect(counters.leaseSaturationWindowSum).toBe((busyBacklog + 1) / MAX_QUEUED_REQUESTS);
+			visitor.ws.close(1000);
+			await expect.poll(() => wsConnections.size).toBe(residentCount);
+			expect(counters.leaseSaturationTick).toBe(nextTick);
+			expect(counters.leaseSaturationWindowSum).toBe(busyContribution);
+			await expectLeaseSample(expectedPressure);
 
 			const topics = Array.from({ length: 103 }, (_, index) => `board:row-${index}`);
 			busy.send({ type: 'subscribe-batch', topics, ref: 1 });

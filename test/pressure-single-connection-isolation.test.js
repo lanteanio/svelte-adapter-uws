@@ -1,18 +1,7 @@
-// Single-connection pressure isolation and fail-safe kernel/RSS retention.
-//
-// Proves all three hardening guarantees deterministically without network sockets:
-//   1. One rogue connection asserting arbitrary `request-n` `queued` depth (even
-//      repeatedly or via open/close churn) cannot unilaterally pin worker-wide
-//      `platform.pressure.value` to 1.0 on a multi-connection worker, while a
-//      single-connection worker still preserves 1:1 backpressure reporting.
-//   2. One subscriber-heavy connection (up to 65,536 subscriptions) has its
-//      contribution to `grantSizeFor()`'s worker average capped at
-//      `LEASE_SUB_CONTRIBUTION_CAP` in O(1), keeping healthy peers at full
-//      256-permit windows while narrowing the heavy connection itself.
-//   3. Transient PSI / `cpu.stat` / RSS read failures (e.g. EMFILE under fd
-//      exhaustion) retain the last valid reading and mark `pressureSnapshot.stale`
-//      instead of collapsing to null/0 and silently relaxing an elevated posture,
-//      while Prometheus optional kernel gauges still receive raw `null` (-> NaN).
+// Unit coverage for lease saturation, grant sizing, and kernel/RSS sample retention.
+// The lease bookkeeping here models the worker. Real handler coverage for
+// report replacement, close cleanup, and subscription accounting lives in
+// pressure-worker-share-real.test.js.
 
 import v8 from 'node:v8';
 import { afterEach, describe, expect, it, vi } from 'vitest';
