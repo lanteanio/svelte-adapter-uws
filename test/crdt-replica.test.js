@@ -52,6 +52,84 @@ function captureUpdate(doc, fn) {
 	return update;
 }
 
+describe('bounded nested removals', () => {
+	it.each([true, false])('fast-paths a bounded pure removal with gc=%s', async (gc) => {
+		const editor = new Y.Doc({ gc });
+		const root = editor.getMap('root');
+		const folder = new Y.Map();
+		root.set('folder', folder);
+		folder.set('name', 'completed checklist');
+		folder.set('entries', new Y.Array());
+		folder.get('entries').push(['prepare agenda', 'publish decision']);
+		const initial = Y.encodeStateAsUpdate(editor);
+		const deletion = captureUpdate(editor, () => root.delete('folder'));
+		const final = Y.encodeStateAsUpdate(editor);
+		const auth = createCrdtAuthority({ gc, persist: { load: async () => initial } });
+		try {
+			await auth.acquire('t');
+			const encodesBefore = Y.encodeStateAsUpdate.mock.calls.length;
+			expect(auth.admitUpdate('t', deletion)).toMatchObject({ ok: true, applied: true });
+			expect(Y.encodeStateAsUpdate.mock.calls).toHaveLength(encodesBefore);
+			expect(auth.diff('t')).toEqual(final);
+		} finally {
+			auth.destroy();
+			editor.destroy();
+		}
+	});
+
+	it('stages a larger nested removal and preserves its final state', async () => {
+		const editor = new Y.Doc();
+		const root = editor.getMap('root');
+		const folder = new Y.Map();
+		root.set('folder', folder);
+		for (let i = 0; i < 80; i++) folder.set('note:' + i, 'completed');
+		const initial = Y.encodeStateAsUpdate(editor);
+		const deletion = captureUpdate(editor, () => root.delete('folder'));
+		const final = Y.encodeStateAsUpdate(editor);
+		const auth = createCrdtAuthority({ persist: { load: async () => initial } });
+		try {
+			await auth.acquire('t');
+			const encodesBefore = Y.encodeStateAsUpdate.mock.calls.length;
+			expect(auth.admitUpdate('t', deletion)).toMatchObject({ ok: true, applied: true });
+			expect(Y.encodeStateAsUpdate.mock.calls.length).toBeGreaterThan(encodesBefore);
+			expect(auth.diff('t')).toEqual(final);
+		} finally {
+			auth.destroy();
+			editor.destroy();
+		}
+	});
+
+	it('refuses document growth from a normal nested removal near the byte ceiling', async () => {
+		const editor = new Y.Doc({ gc: false });
+		const peer = new Y.Doc({ gc: false });
+		const root = editor.getMap('root');
+		root.set('folder', new Y.Map());
+		Y.applyUpdate(peer, Y.encodeStateAsUpdate(editor));
+		peer.getMap('root').get('folder').set('title', 'team notes');
+		Y.applyUpdate(editor, Y.encodeStateAsUpdate(peer));
+		const initial = Y.encodeStateAsUpdate(editor);
+		const deletion = captureUpdate(editor, () => root.delete('folder'));
+		const final = Y.encodeStateAsUpdate(editor);
+		expect(final.byteLength).toBeGreaterThan(initial.byteLength);
+		const auth = createCrdtAuthority({
+			gc: false,
+			maxDocumentBytes: initial.byteLength,
+			persist: { load: async () => initial }
+		});
+		try {
+			await auth.acquire('t');
+			expect(auth.admitUpdate('t', deletion)).toMatchObject({
+				ok: false, applied: false, code: 'DOCUMENT_TOO_LARGE', actual: final.byteLength
+			});
+			expect(auth.diff('t')).toEqual(initial);
+		} finally {
+			auth.destroy();
+			peer.destroy();
+			editor.destroy();
+		}
+	});
+});
+
 it('keeps incremental subscribers and full snapshots equal through ordinary nested edits', async () => {
 	const authority = createCrdtAuthority();
 	const editors = [new Y.Doc(), new Y.Doc()];

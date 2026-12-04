@@ -711,11 +711,15 @@ function mergeNormalizedClientLists(left, right) {
 	return out;
 }
 
+const MAX_PREVIEWED_CASCADE_ITEMS = 64;
+const CASCADE_GROWTH_BYTES_PER_ITEM = 128;
+
 const INVALID_UPDATE_ANALYSIS = Object.freeze({
 	valid: false,
 	noop: false,
 	createsPending: false,
 	hasComplexDelete: false,
+	cascadeItems: 0,
 	numStructs: 0,
 	numDeleteRanges: 0
 });
@@ -725,6 +729,7 @@ const EMPTY_UPDATE_ANALYSIS = Object.freeze({
 	noop: true,
 	createsPending: false,
 	hasComplexDelete: false,
+	cascadeItems: 0,
 	numStructs: 0,
 	numDeleteRanges: 0
 });
@@ -757,15 +762,49 @@ function resolveLiveType(parentKey, doc) {
 }
 
 /**
+ * Count whole items that Yjs can revisit when a shared type is deleted and
+ * garbage-collected. Include map history as well as current keys and sequence
+ * items because GC walks both. When the walk exhausts its allowance or finds a
+ * subdocument, take the exact staging path.
+ * @param {Y.AbstractType<any>} type
+ * @param {number} limit
+ * @returns {number}
+ */
+function countCascadeItems(type, limit) {
+	const pending = [type];
+	let count = 1;
+	/** @param {Y.Item} item */
+	function visit(item) {
+		count++;
+		if (count > limit || item.content instanceof Y.ContentDoc) return false;
+		if (item.content instanceof Y.ContentType) pending.push(item.content.type);
+		return true;
+	}
+	if (count > limit) return -1;
+	while (pending.length > 0) {
+		const current = pending.pop();
+		for (let item = current._start; item !== null; item = item.right) {
+			if (!visit(item)) return -1;
+		}
+		for (const tail of current._map.values()) {
+			for (let item = tail; item !== null; item = item.left) {
+				if (!visit(item)) return -1;
+			}
+		}
+	}
+	return count;
+}
+
+/**
  * Fully decode, structurally validate, and classify an inbound Yjs v1 update
  * BEFORE applying it to the authoritative `Y.Doc`, including a read-only
  * dry-run of struct integration and any triggered `pendingStructs` retry.
  *
  * Also reports in O(u8.length) whether the update is a guaranteed no-op
  * (`noop`), whether it would create unintegrated pending structs/deletes
- * (`createsPending`), whether it triggers a cascading/complex delete or
- * `ContentDoc` (`hasComplexDelete`), and its struct/delete counts for the
- * conservative direct-apply byte bound.
+ * (`createsPending`), whether it needs exact staging for a complex delete
+ * (`hasComplexDelete`), and its struct/delete counts for the conservative
+ * direct-apply byte bound.
  *
  * @param {Uint8Array} u8
  * @param {Y.Doc} doc
@@ -774,6 +813,7 @@ function resolveLiveType(parentKey, doc) {
  *   noop: boolean,
  *   createsPending: boolean,
  *   hasComplexDelete: boolean,
+ *   cascadeItems?: number,
  *   numStructs: number,
  *   numDeleteRanges: number
  * }}
@@ -1151,6 +1191,7 @@ function analyzeUpdate(u8, doc) {
 	let createsPending = pass1.restByClient.size > 0;
 	let allDeletesAlreadyApplied = true;
 	let deleteScanSteps = 0;
+	let cascadeItems = 0;
 	for (const [client, items] of decoded.ds.clients) {
 		const baseClock = Y.getState(doc.store, client);
 		const afterClock = vGetState(client);
@@ -1184,12 +1225,16 @@ function analyzeUpdate(u8, doc) {
 				}
 				if (!(st instanceof Y.GC) && !(st instanceof Y.Item && st.deleted)) {
 					allDeletesAlreadyApplied = false;
-					if (
-						!(st instanceof Y.Item) ||
-						st.content instanceof Y.ContentType ||
-						st.content instanceof Y.ContentDoc
-					) {
+					if (!(st instanceof Y.Item) || st.content instanceof Y.ContentDoc) {
 						hasComplexDelete = true;
+					} else if (st.content instanceof Y.ContentType && !hasComplexDelete) {
+						if (decoded.structs.length !== 0 || doc.store.pendingStructs || doc.store.pendingDs) {
+							hasComplexDelete = true;
+						} else {
+							const count = countCascadeItems(st.content.type, MAX_PREVIEWED_CASCADE_ITEMS - cascadeItems);
+							if (count < 0) hasComplexDelete = true;
+							else cascadeItems += count;
+						}
 					}
 				}
 				idx++;
@@ -1203,6 +1248,7 @@ function analyzeUpdate(u8, doc) {
 		noop,
 		createsPending,
 		hasComplexDelete,
+		cascadeItems,
 		numStructs: decoded.structs.length,
 		numDeleteRanges: numDeleteRanges + implicitOverwriteCount
 	};
@@ -2061,8 +2107,8 @@ export function createCrdtAuthority(options = {}) {
 			return { ok: true, applied: false, bytes: null, code: 'DUPLICATE', documentBytes: reportedBytes };
 		}
 		// Fast path: when no pending structs/deletes exist or would be created,
-		// no cascading container delete can run, and the conservative post-merge
-		// upper bound stays within maxDocumentBytes, apply directly to rec.doc
+		// cascading deletes have a conservative bound, and the post-merge upper
+		// bound stays within maxDocumentBytes, apply directly to rec.doc
 		// in O(u8.length) with zero full-doc clone or encode.
 		const directEligible =
 			!rec.doc.store.pendingStructs &&
@@ -2070,7 +2116,14 @@ export function createCrdtAuthority(options = {}) {
 			!analysis.createsPending &&
 			!analysis.hasComplexDelete;
 		if (directEligible) {
-			const expansion = u8.byteLength * 8 + analysis.numStructs * 128 + analysis.numDeleteRanges * 160 + 256;
+			// A delete-only cascade never splits a descendant or introduces
+			// content. Charge each visited whole item for a potential new
+			// V1 delete range (client, clock, length and counts, up to 8 bytes
+			// per integer), a GC replacement and length-prefix growth from merges.
+			// Explicit range splits remain covered by the per-delete-range charge.
+			const expansion =
+				u8.byteLength * 8 + analysis.numStructs * 128 + analysis.numDeleteRanges * 160 +
+				(analysis.cascadeItems ?? 0) * CASCADE_GROWTH_BYTES_PER_ITEM + 256;
 			if (rec.docBytesBound + expansion > maxDocumentBytes && !rec.docBytesExact) {
 				// Re-tighten to exact bytes once (caching the encoded snapshot so
 				// if staging is still required below, rec.doc is not re-encoded).
