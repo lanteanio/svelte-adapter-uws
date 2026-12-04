@@ -468,7 +468,15 @@ describe('public svelte-adapter-uws/egress entry point', () => {
 			const zeroShared = origDeliverReceived.call(platform, 'empty-room', 'ev', { v: 4 }, { seq: 4, wire: sharedCodec });
 
 			// 2. Direct deliverReceived({ seq: 5, wire }) with live subscriber -> bypasses wrapped publishWire!
-			const liveDirect = origDeliverReceived.call(platform, 'live-room', 'tick', { v: 5 }, { seq: 5, wire: statelessCodec });
+			let serializationCount = 0;
+			const immediateValue = {
+				v: 5,
+				toJSON() {
+					serializationCount++;
+					return { v: this.v };
+				}
+			};
+			const liveDirect = origDeliverReceived.call(platform, 'live-room', 'tick', immediateValue, { seq: 5, wire: statelessCodec });
 
 			// 3. Deferred deliverReceived({ seq: 6, wire }) under authorizeDelivery -> bypasses BOTH wrappers!
 			let deferredTriggered = false;
@@ -501,6 +509,7 @@ describe('public svelte-adapter-uws/egress entry point', () => {
 				zeroStateful,
 				zeroShared,
 				liveDirect,
+				serializationCount,
 				targetSent: wsTarget.sent
 			};
 		`);
@@ -513,6 +522,7 @@ describe('public svelte-adapter-uws/egress entry point', () => {
 		expect(result.zeroStateful).toBe(false);
 		expect(result.zeroShared).toBe(false);
 		expect(result.liveDirect).toBe(true);
+		expect(result.serializationCount).toBe(1);
 		expect(result.targetSent).toHaveLength(2);
 		const bin1 = parseBinaryFrame(Uint8Array.from(result.targetSent[0].payload));
 		const bin2 = parseBinaryFrame(Uint8Array.from(result.targetSent[1].payload));

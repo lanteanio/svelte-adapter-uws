@@ -632,7 +632,9 @@ const COPY_AUTHORITY_SYNTAX = Object.freeze({
 	// shared-cohort, and stateless-walk branches. Reference and scalar fields
 	// only; no frame byte is read, allocated, or copied, and no copy primitive
 	// entered.
-	publishWire: '8d92128d3f6c7b1be19b8eb3de40e9408e67dca4ffee63242412c36cb979ae06',
+	// Direct wire publishes skip the deferred JSON lookup. External deliveries
+	// still use their serialized body; the binary encode and buffer path is untouched.
+	publishWire: 'cc3e902104687ca8fe495f24448de7ccd0fb637b6c4345ea012150cbe7b8b64a',
 	deliverStatelessWireFanout: '98c4246e4bea446d1647f6bf0b13fb0e0cde521ac27dfe899eff42b884113afa',
 	dispatchIngressFrame: '8d59de14ecf13343b9f1c168a5987c0646478f7c0acb8c5cc8dffaa3d763144e',
 	// Re-pinned for recipient delivery authorization: the default sender is the
@@ -672,6 +674,8 @@ const COPY_AUTHORITY_SYNTAX = Object.freeze({
 // The byte-limit parser gives complete numeric literals priority over suffix
 // parsing. The upgrade data filter reserves only names on the native socket,
 // plus __proto__. These changes do not enter a frame copy path.
+// Native publication scopes skip deferred JSON lookups when no policy is active.
+// The shared preparation helper can omit the lookup. Neither path copies frame bytes.
 const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// Game admission now returns the exact core route's result to its caller.
 	// The ingress frame and payload still reach the decoder by view. The
@@ -1389,7 +1393,7 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// helpers, and the optional relayed flag on batch commit reporting.
 	// Control-path metadata and scalar flags only; no frame byte is read,
 	// allocated, or copied.
-	ingress: 'dc18b6dfcd654e2a4883a1ba8ba322a6b8852f86a7740a4ba212f5e6fdf41bf5',
+	ingress: 'f70a80b4c99da19d157fab426f5eedcc4a21d168cdf7d5cb884631cc95bd83e1',
 	// Re-pinned for the publishWireBatch stamping-loop change: the
 	// drift is three scalar locals (a running highest seq and message/byte
 	// accumulators) plus the move of `maxSeenSeq.set`, `stats.m/b` and
@@ -2733,7 +2737,7 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// handler/platform.js. Callback references, scalar flags, WeakSet tags, and
 	// control strings only; no frame byte is read, allocated, or copied, and no
 	// copy primitive entered.
-	platform: 'f121bf92f0e53d81ca3533dcd22e54da782ea2805b9c6816342c5791c024f3fc',
+	platform: '0e31092f9cf6d101ece176dd6dce046db5f9ffd0c680884441f1220f9a5d9045',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,
@@ -3306,7 +3310,7 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// reporting, and utils/relay-streams.js adds beginBatch for commit-on-admit
 	// stream ordinals. Control-path metadata, Map/Set bookkeeping, and scalar
 	// flags only; no frame byte is read, allocated, or copied.
-	'wire-fanout': '083b0a41b95c2fffd8e1080b4b4336ded74ffa5a70a887b0570dfcd9290461d3',
+	'wire-fanout': '55992d3f7ec57b1904c785a2688c05c941e488a124faf512e155cfa47b010dec',
 	// Re-pinned for the replenish backlog report, whose drift is this graph's
 	// own root module: requestNFrame's optional `queued` serialization arm (a
 	// client-to-server control-frame builder, called on no server frame path)

@@ -780,7 +780,9 @@ export const platform = {
 			// Serialize before stamping, as publish() does: a value with no JSON
 			// form must not consume a seq, raise the recovery watermark or count
 			// as a publish.
-			const body = prepared !== null ? prepared.body : preparedBatchBody(options) ?? (envelopePrefix(topic, event) + envelopeData(data));
+			// External bus delivery can supply a prepared body without a local policy.
+			const body = prepared !== null ? prepared.body
+				: ((operation || isRelay ? preparedBatchBody(options) : undefined) ?? (envelopePrefix(topic, event) + envelopeData(data)));
 			// Sender exclusion: when set, this one local socket must never receive
 			// the frame. The single C++ app.publish fan-out cannot skip a socket,
 			// so an excluding publish always takes the per-subscriber walk (the
@@ -1265,9 +1267,9 @@ export const platform = {
 			deliveryAuthorization.deferOperation(() => builtinPublishWireBatch.call(platform, topic, event, capturedEntries, wire, deferredOpts));
 			return app.numSubscribers(topic) > 0 || !!(parentPort && opts?.relay !== false);
 		}
-		const wireJson = deferredBodies(entries);
 		const operation = deliveryAuthorization.begin();
 		try {
+			const wireJson = operation ? deferredBodies(entries) : undefined;
 			// What this call pins, before any application code inside it can run:
 			// the entry COUNT, the OPTIONS object, and every entry's `data` and
 			// `excludeWs`. Not `wire` - the codec object is caller-supplied and its
@@ -1768,7 +1770,8 @@ export const platform = {
 				}
 			}
 			if (payload == null) {
-				const json = completeSerializedEnvelope(preparedBatchBody(options) ?? (envelopePrefix(topic, event) + envelopeData(data)), seq);
+				const body = (operation ? preparedBatchBody(options) : undefined) ?? (envelopePrefix(topic, event) + envelopeData(data));
+				const json = completeSerializedEnvelope(body, seq);
 				let result;
 				try { result = deliveryAuthorization.send(ws, json, false, compress); } catch { counters.closedWsAborts++; return 2; }
 				if (result !== 2) bumpOut(ws, json);
@@ -1781,7 +1784,8 @@ export const platform = {
 				// topic's numeric id, so binary for this capability is permanently
 				// undecodable here. JSON for this frame + poison.
 				poisonWireState(ws, ud, wire.capability);
-				const json = completeSerializedEnvelope(preparedBatchBody(options) ?? (envelopePrefix(topic, event) + envelopeData(data)), seq);
+				const body = (operation ? preparedBatchBody(options) : undefined) ?? (envelopePrefix(topic, event) + envelopeData(data));
+				const json = completeSerializedEnvelope(body, seq);
 				let result;
 				try { result = deliveryAuthorization.send(ws, json, false, compress); } catch { counters.closedWsAborts++; return 2; }
 				if (result !== 2) bumpOut(ws, json);
@@ -1847,7 +1851,7 @@ export const platform = {
 			try { ud = ws.getUserData(); } catch { counters.closedWsAborts++; return 2; }
 			const caps = ud[WS_CAPS];
 			const compress = WS_COMPRESSION_ON && !!(options && options.compress === true);
-			const bodies = deferredBodies(entries);
+			const bodies = fanout ? deferredBodies(entries) : undefined;
 			const count = entries.length;
 			// `source` is the pinned payload array once one exists, and null while it
 			// does not - this walk then reads the caller's entry as it reaches it.
@@ -2908,12 +2912,12 @@ export const platform = {
 			deliveryAuthorization.deferOperation(() => builtinBatch.call(platform, captured, deferredOpts));
 			return captured.map((message) => app.numSubscribers(message.topic) > 0 || !!(parentPort && message.options?.relay !== false));
 		}
-		const bodies = deferredBodies(messages);
-		if (bodies) {
-			for (let i = 0; i < messages.length; i++) rememberPreparedBody(snapshots[i] ??= {}, bodies[i]);
-		}
 		const fanout = deliveryAuthorization.begin();
 		try {
+			const bodies = fanout ? deferredBodies(messages) : undefined;
+			if (bodies) {
+				for (let i = 0; i < messages.length; i++) rememberPreparedBody(snapshots[i] ??= {}, bodies[i]);
+			}
 			/** @type {unknown[] | null} */
 			let commitErrors = null;
 			for (let i = 0; i < messages.length; i++) {
@@ -3080,7 +3084,7 @@ export const platform = {
 				// recipient count here (the paths differ only in dispatch), and a
 				// tenant decides once on everything it owns in the batch.
 				if (egressGate.armed && !admitBatchEgress(messages, null)) return;
-				const prepared = prepareBatchPublications(messages, (topic, event, data) => envelopePrefix(topic, event) + envelopeData(data));
+				const prepared = prepareBatchPublications(messages, (topic, event, data) => envelopePrefix(topic, event) + envelopeData(data), operation);
 				/** @type {unknown[] | null} */
 				let commitErrors = null;
 				for (let i = 0; i < prepared.length; i++) {
@@ -3137,7 +3141,7 @@ export const platform = {
 			// fanout to uWS's C++ TopicTree via app.publish. In all-see-all
 			// every interested subscriber is subscribed to every batch
 			// topic, so dispatching on any one of them reaches them all.
-			const batchBodies = deferredBodies(messages);
+			const batchBodies = operation ? deferredBodies(messages) : undefined;
 			/** @type {Array<{ topic: string, env: string, seq: number | null }>} */
 			const events = new Array(messages.length);
 			// A later serialization failure refuses the whole shared frame. Prepare

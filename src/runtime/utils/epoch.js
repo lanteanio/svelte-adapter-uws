@@ -763,8 +763,8 @@ export function deferredBodies(entries) {
  * Capture every event and its complete envelope body before a per-event
  * fallback can publish the first one. A serializer runs once per entry.
  */
-export function prepareBatchPublications(messages, serializeBody) {
-	const bodies = deferredBodies(messages);
+export function prepareBatchPublications(messages, serializeBody, reuseDeferredBodies = true) {
+	const bodies = reuseDeferredBodies ? deferredBodies(messages) : undefined;
 	return messages.map(({ topic, event, data }, i) => ({ topic, event, data, body: bodies ? bodies[i] : serializeBody(topic, event, data) }));
 }
 
