@@ -24,7 +24,7 @@
  */
 
 import { registerWireCodec } from '../../client.js';
-import { decodeCrdt, CRDT_CAPABILITY, CRDT_TOPIC_PREFIX } from './codec.js';
+import { decodeCrdt, CRDT_CAPABILITY, CRDT_TOPIC_PREFIX } from './decode.js';
 
 const TOPIC_PREFIX = CRDT_TOPIC_PREFIX;
 

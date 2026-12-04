@@ -51,7 +51,7 @@ import { createPredictor } from './predict.js';
 import { createSmoother, SAMPLE_EMPTY } from './interpolate.js';
 import { CompactValueLimitError } from '../../runtime/wire-value.js';
 import { SMOOTH_CAPABILITY, SMOOTH_TOPIC_PREFIX, SmoothDecodeDict, decodeSmooth, SMOOTH_COMMAND_CAPABILITY, SMOOTH_COMMAND_SCHEMA_VERSION, encodeSmoothCommandBatch } from './codec.js';
-import { CELL_CAPABILITY, CELL_TOPIC_PREFIX, decodeCell } from './cell-codec.js';
+import { CELL_CAPABILITY, CELL_TOPIC_PREFIX, decodeCell } from './cell-decode.js';
 
 import { readPluginOptions, assertTimerCeiling } from '../_shared/options.js';
 

@@ -101,7 +101,7 @@ const JUMP_FACTOR = 8;
 
 /** `JUMP_FACTOR` squared: the comparisons work on squared speeds so the frame
  * path never takes a square root. */
-const JUMP_FACTOR_SQ = JUMP_FACTOR * JUMP_FACTOR;
+const JUMP_FACTOR_SQ = 64;
 
 /**
  * True when a displacement covers more ground than `perMs` allows over

@@ -24,6 +24,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { brotliCompressSync } from 'node:zlib';
 import { build } from 'esbuild';
+import { parse } from 'acorn';
 import { afterAll, describe, expect, it } from 'vitest';
 import { buildBinaryFrame } from '../src/runtime/wire.js';
 import { encodeValue } from '../src/runtime/wire-value.js';
@@ -112,6 +113,18 @@ describe('browser client bundle size', () => {
 		}
 	});
 
+	it('leaves websocket subscription internals out of client and plugin bundles', async () => {
+		const subpaths = Object.keys(pkg.exports).filter((subpath) => subpath.endsWith('/client') || subpath === './plugins/crdt/channel');
+		for (const subpath of subpaths) {
+			const contents = 'export * from ' + JSON.stringify(pkg.name + subpath.slice(1));
+			const { modules } = await bundleForBrowser(contents);
+			const names = Object.keys(modules);
+			for (const internal of ['ws-symbols', 'subscription-topics', 'topic']) {
+				expect(names, subpath).not.toContain('src/runtime/utils/' + internal + '.js');
+			}
+		}
+	});
+
 	it('keeps the connection out of an entry that never opens one', async () => {
 		const bundle = await bundleForBrowser("import { classifyCloseCode, nextReconnectDelay, setTopicManaged } from 'svelte-adapter-uws/client'; globalThis.keep = [classifyCloseCode, nextReconnectDelay, setTopicManaged];");
 		expect(bundle.text).not.toContain('WebSocket');
@@ -172,26 +185,12 @@ describe('the sideEffects declaration', () => {
 		});
 	}
 
-	/** @param {string} pattern */
-	function matcher(pattern) {
-		const body = pattern.replace(/^\.\//, '').split('**').map((part) => part.split('*').map((s) => s.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('[^/]*')).join('.*');
-		return new RegExp('^' + body + '$');
-	}
+	const declared = new Set(pkg.sideEffects);
+	const files = modules(path.join(root, 'src')).map((file) => path.relative(root, file).replaceAll('\\', '/'));
+	const undeclared = files.filter((file) => !declared.has('./' + file));
 
-	const declared = pkg.sideEffects.map(matcher);
-	const undeclared = modules(path.join(root, 'src'))
-		.map((file) => path.relative(root, file).replaceAll('\\', '/'))
-		.filter((file) => !declared.some((re) => re.test(file)));
-
-	it('declares side effects for everything but the browser client modules', () => {
-		expect(undeclared.sort()).toEqual([
-			'src/client-connection.js',
-			'src/client-diagnostic.js',
-			'src/client-runtime.js',
-			'src/client-store.js',
-			'src/client-topics.js',
-			'src/client.js'
-		]);
+	it('declares only existing files as side-effectful', () => {
+		for (const file of declared) expect(files).toContain(file.slice(2));
 	});
 
 	it('leaves out only modules with no top-level code a bundler keeps', async () => {
@@ -217,16 +216,21 @@ describe('the sideEffects declaration', () => {
 					}
 				}]
 			});
-			const kept = result.outputFiles[0].text
-				.split('\n')
-				.filter((line) => line.trim() !== '' && !/^\s*(import|export)\b/.test(line) && !/^\s*\/\//.test(line));
-			expect(kept, file).toEqual([]);
+			const code = parse(result.outputFiles[0].text, { sourceType: 'module', ecmaVersion: 'latest' });
+			const kept = code.body.filter((node) => node.type !== 'ImportDeclaration'
+				&& node.type !== 'ExportAllDeclaration'
+				&& (node.type !== 'ExportNamedDeclaration' || node.declaration));
+			expect(kept.map((node) => node.type), file).toEqual([]);
+			const original = parse(readFileSync(absolute, 'utf8'), { sourceType: 'module', ecmaVersion: 'latest' });
+			const bareImports = original.body.filter((node) => node.type === 'ImportDeclaration' && node.specifiers.length === 0);
+			expect(bareImports.map((node) => node.source.value), file).toEqual([]);
 		}
 	});
 
-	it('keeps a plugin client that registers its codec on import', async () => {
-		const bundle = await bundleForBrowser("import 'svelte-adapter-uws/plugins/cursor/client';");
-		expect(bundle.text).toContain('__cursor:');
+	it.each(['crdt', 'cursor', 'presence', 'smooth'])('keeps the %s client codec registration on bare import', async (plugin) => {
+		const contents = 'import ' + JSON.stringify(pkg.name + '/plugins/' + plugin + '/client') + ';';
+		const bundle = await bundleForBrowser(contents);
+		expect(bundle.text).toContain('__' + plugin + ':');
 	});
 });
 

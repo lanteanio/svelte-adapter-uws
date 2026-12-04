@@ -18,13 +18,15 @@
  * @module svelte-adapter-uws/src/runtime/wire-bits
  */
 
-const F64 = new Float64Array(1);
-const U32 = new Uint32Array(F64.buffer);
-// Word order within the Float64Array view is platform-endian; probe it once so
-// hi/lo always mean the same halves regardless of host endianness.
-F64[0] = 2; // exponent-only double: its high word is non-zero, low word zero.
-const HI = U32[0] !== 0 ? 0 : 1;
-const LO = HI ^ 1;
+// Word order within the Float64Array view is platform-endian. Keep the
+// scratch buffer and its probe together so an unused codec needs neither.
+const floatWords = /* @__PURE__ */ (() => {
+	const floats = new Float64Array(1);
+	const words = new Uint32Array(floats.buffer);
+	floats[0] = 2; // The high word is non-zero, and the low word is zero.
+	const high = words[0] !== 0 ? 0 : 1;
+	return { floats, words, high, low: high ^ 1 };
+})();
 
 /**
  * Split a JS number's IEEE-754 double encoding into two unsigned 32-bit words.
@@ -33,8 +35,9 @@ const LO = HI ^ 1;
  *   word, `lo` the low-mantissa word - both `>>> 0` unsigned.
  */
 export function f64ToWords(v) {
-	F64[0] = v;
-	return { hi: U32[HI] >>> 0, lo: U32[LO] >>> 0 };
+	const { floats, words, high, low } = floatWords;
+	floats[0] = v;
+	return { hi: words[high] >>> 0, lo: words[low] >>> 0 };
 }
 
 /**
@@ -43,9 +46,10 @@ export function f64ToWords(v) {
  * @returns {number}
  */
 export function wordsToF64(hi, lo) {
-	U32[HI] = hi >>> 0;
-	U32[LO] = lo >>> 0;
-	return F64[0];
+	const { floats, words, high, low } = floatWords;
+	words[high] = hi >>> 0;
+	words[low] = lo >>> 0;
+	return floats[0];
 }
 
 /**
@@ -160,7 +164,7 @@ export class BitReader {
 
 // Powers of two up to 2^31, so `writeBits` peels a 32-bit field without a
 // signed shift (2^31 overflows a signed int32).
-const _pow2 = (() => {
+const _pow2 = /* @__PURE__ */ (() => {
 	const a = new Array(32);
 	let p = 1;
 	for (let i = 0; i < 32; i++) {

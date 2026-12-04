@@ -25,7 +25,7 @@ import { suggestOptionKey, MAX_TIMER_INTERVAL_MS } from '../../config-guards.js'
  * times with the same options, and one typo must not print once per room.
  * Bounded; when full it starts over, which at worst repeats a warning.
  */
-const warnedUnknownKeySets = new Set();
+const warnedUnknownKeySets = /* @__PURE__ */ new Set();
 const MAX_WARNED_UNKNOWN_KEY_SETS = 256;
 
 /**

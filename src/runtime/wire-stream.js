@@ -78,7 +78,7 @@ function readSigned(br, bits) {
 
 // Signed delta-of-delta buckets: prefix code + payload width. The escape width
 // (32) bounds the int path; a dod outside it falls to the float path.
-const DOD_MAX = Math.pow(2, 31);
+const DOD_MAX = 2147483648;
 
 /**
  * Write one finite number into the stream against its slot. Advances the slot.

@@ -52,10 +52,10 @@ import { onCrdtFrame, CRDT_TOPIC_PREFIX } from './client.js';
 
 import { readPluginOptions, assertBooleanOption, assertTimerCeiling } from '../_shared/options.js';
 
-const OPTION_KEYS = new Set(['transport', 'gc', 'reconcileIntervalMs']);
+const OPTION_KEYS = /* @__PURE__ */ new Set(['transport', 'gc', 'reconcileIntervalMs']);
 
 /** Transaction origin for updates applied from the wire (never re-sent). */
-const REMOTE_ORIGIN = Object.freeze({ crdt: 'remote' });
+const REMOTE_ORIGIN = /* @__PURE__ */ Object.freeze({ crdt: 'remote' });
 
 /** How long a dependency gap may stand before the channel resyncs (ms). */
 const PENDING_RESYNC_DEBOUNCE_MS = 250;
