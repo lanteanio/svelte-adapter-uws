@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmdirSync, unlinkSync,
 import { basename, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
+import { COLD_ROUTE_EXTRA_MS, RESTART_SMOKE_MODES, createSmokeRouteProbe } from './smoke-timing.mjs';
 
 const fixtureIndex = process.argv.indexOf('--fixture');
 const fixture = fixtureIndex < 0 ? fileURLToPath(new URL('.', import.meta.url)) : resolve(process.argv[fixtureIndex + 1]);
@@ -17,10 +18,12 @@ const vite5 = JSON.parse(readFileSync(resolve(fixture, 'node_modules/vite/packag
 const scenarios = ['metrics-reload', 'close-before-shutdown', 'close-deadline', 'live-exports', 'finite-import', 'finite-import-rejection', ...(!vite5 ? ['unresolved-import'] : []), ...(!vite5 && !kit3 ? ['unresolved-dependency'] : []), 'direct-import', 'direct-import-rejection', 'dependency-import', 'dependency-import-rejection', 'pending-recreate', 'pending-restart', ...(!kit3 ? ['pending-handler-switch'] : []), 'async-restart', 'platform-subscription-owner', 'platform-reset-guard', 'platform-reset-generation', 'platform-reset-global', 'platform-cleanup', 'platform-persistent', 'platform-persistent-shutdown', 'platform-persistent-current', 'platform-persistent-fixed', 'platform-persistent-nonextensible', 'platform-constrained-delete', 'platform-constrained-readonly', 'platform-constrained-cleanup', 'platform-constrained-setter', 'platform-constrained-fixed-setter', 'platform-constrained-add-setter', 'platform-constrained-remove-setter', 'platform-constrained-sealed-noop', 'platform-proto-resource', 'platform-foreign', 'platform-foreign-active', 'platform-init-throw', 'platform-throw', 'platform-timeout', 'platform-init-timeout', 'hung-init-save', 'hung-init-close', 'hung-init-restart', 'hung-shutdown-save', 'hung-shutdown-close', 'hung-shutdown-restart', 'handler-recreated', 'handler-recreated-interleaved', 'handler-renamed', 'handler-renamed-back', 'handler-discovered-recreated', 'handler-precedence', ...(!kit3 ? ['dependency-filtered'] : []), ...(!kit3 && !vite5 ? ['coordinator-replaced', 'coordinator-wrapped', 'coordinator-chained'] : []), 'configured-handler-created', 'dependency-syntax', 'dependency-created', 'dependency-transitive-created', ...(!kit3 ? ['handler-created'] : [])];
 if (!scenario) {
 	for (const name of scenarios) {
-		const result = spawnSync(process.execPath, [fileURLToPath(import.meta.url), '--fixture', fixture, '--scenario', name], { stdio: 'inherit', timeout: name === 'platform-reset-generation' ? 100000 : 75000 });
+		const timeout = (name === 'platform-reset-generation' ? 100000 : 75000) + COLD_ROUTE_EXTRA_MS;
+		const result = spawnSync(process.execPath, [fileURLToPath(import.meta.url), '--fixture', fixture, '--scenario', name], { stdio: 'inherit', timeout });
 		assert.equal(result.status, 0, name + ' failed: ' + (result.error?.message ?? ''));
 	}
-	const restart = spawnSync(process.execPath, [fileURLToPath(new URL('restart-smoke.mjs', import.meta.url)), '--fixture', fixture], { stdio: 'inherit', timeout: 90000 });
+	const restartTimeout = 90000 + RESTART_SMOKE_MODES.length * COLD_ROUTE_EXTRA_MS;
+	const restart = spawnSync(process.execPath, [fileURLToPath(new URL('restart-smoke.mjs', import.meta.url)), '--fixture', fixture], { stdio: 'inherit', timeout: restartTimeout });
 	assert.equal(restart.status, 0, 'Restart lifecycle failed: ' + (restart.error?.message ?? ''));
 } else {
 	assert.ok(scenarios.includes(scenario), 'Unknown lifecycle scenario');
@@ -29,6 +32,7 @@ if (!scenario) {
 
 async function run() {
 	process.chdir(fixture);
+	const probeRoute = createSmokeRouteProbe('/lifecycle-proof');
 	if (kit3) process.env.KIT3_MODULE_TOKEN = 'fixture-secret';
 	// The discovery scenarios run without a configured handler; the Kit 3
 	// fixture names one in its config, so they use the alternative config.
@@ -208,7 +212,7 @@ export function authenticate() { return Response.json(snapshot()); }
 `);
 		let counter = 0;
 		const checkHttp = async value => {
-			const response = await fetch(origin + '/lifecycle-proof', { signal: AbortSignal.timeout(5000) });
+			const response = await probeRoute(origin);
 			assert.equal(response.status, 200, await response.clone().text());
 			assert.deepEqual(await response.json(), { hits: 1, marker: 'installed once', counter: ++counter, current: value, reflection: { has: true, current: value, keys: true } }, 'Timely init writes and retained functions must share current platform values');
 		};
@@ -218,7 +222,7 @@ export function authenticate() { return Response.json(snapshot()); }
 		// its own init; a counter each init sets is its own.
 		const replacedState = value => counter === undefined ? { value } : { value, counter };
 		const checkReplaced = async value => {
-			const response = await fetch(origin + '/lifecycle-proof', { signal: AbortSignal.timeout(5000) });
+			const response = await probeRoute(origin);
 			assert.equal(response.status, 200, await response.clone().text());
 			const { value: current, ...rest } = replacedState(value);
 			assert.deepEqual(await response.json(), { hits: 0, ...rest, current, reflection: null }, 'A replacement platform must have fresh built-ins and none of the properties an earlier init created');
@@ -278,7 +282,7 @@ export function authenticate() { return Response.json(snapshot()); }
 		await save(hooks, source('second'));
 		await until(() => saw('init:end', 'second'), 'Replacement after prototype-key cleanup');
 		const expected = { value: 'second', matched: true, closed: true };
-		const response = await fetch(origin + '/lifecycle-proof', { signal: AbortSignal.timeout(5000) });
+		const response = await probeRoute(origin);
 		assert.equal(response.status, 200);
 		assert.deepEqual(await response.json(), expected, 'An own prototype-key resource must reach its shutdown hook');
 		const { ws, body } = await connect();
@@ -349,7 +353,7 @@ export function authenticate() { return Response.json(snapshot()); }
 		// Except in the cleanup case, the route runs after a reload: the platform
 		// kept by the first init is retired and stays separate from the current
 		// platform, which received copies of its custom properties.
-		const response = await fetch(origin + '/lifecycle-proof', { signal: AbortSignal.timeout(5000) });
+		const response = await probeRoute(origin);
 		assert.equal(response.status, 200, await response.clone().text());
 		assert.deepEqual(await response.json(), scenario === 'platform-constrained-fixed-setter'
 			? { threw: false, value: 1, descriptor: { value: 1, writable: true, enumerable: true, configurable: false } } : setter
@@ -375,7 +379,7 @@ export function authenticate() { return Response.json(snapshot()); }
 		const { ws, body } = await connect();
 		assert.equal(body.value, expected);
 		ws.terminate();
-		const response = await fetch(origin + '/lifecycle-proof', { signal: AbortSignal.timeout(5000) });
+		const response = await probeRoute(origin);
 		assert.equal(response.status, 200, await response.clone().text());
 		const http = await response.json();
 		assert.equal(http.depth, body.depth, 'HTTP and WebSocket must see the same platform depth');
@@ -608,7 +612,7 @@ export function authenticate({ platform }) {
 		assert.equal(probe.records.first.initGate, null);
 		assert.equal(probe.records.first.shutdownGate, null);
 		assert.equal(probe.records.second.initGate, 'FORBIDDEN');
-		const response = await fetch(origin + '/lifecycle-proof', { signal: AbortSignal.timeout(5000) });
+		const response = await probeRoute(origin);
 		assert.equal(response.status, 200, await response.clone().text());
 		// Sockets stay with the hooks of the instance that accepted them; any other
 		// socket checked through a retired instance's platform is denied.
@@ -702,7 +706,7 @@ export function authenticate() { return Response.json(snapshot()); }
 			const { ws, body } = await connect();
 			assert.deepEqual(body, { value, marker: value, guard: null });
 			ws.terminate();
-			const response = await fetch(origin + '/lifecycle-proof', { signal: AbortSignal.timeout(5000) });
+			const response = await probeRoute(origin);
 			assert.equal(response.status, 200, await response.clone().text());
 			assert.deepEqual(await response.json(), { marker: otherPlugin ? 'another plugin' : value, guard: null, hits: 0, pool: false, getter: false, fixed: false, late: false, nativePrototype: true });
 			const auth = await fetch(origin + '/__ws/auth', { method: 'POST', headers: { Origin: origin }, signal: AbortSignal.timeout(5000) });
@@ -859,7 +863,7 @@ export function authenticate() { return Response.json(snapshot()); }
 		assert.equal(body.initialized, true);
 		assert.equal(body.resourceOwner, body.owner, 'The active handler must see its own initialized resource');
 		assert.equal(body.resourceClosed, false, 'Old cleanup must not close the replacement resource');
-		const response = await fetch(origin + '/lifecycle-proof', { signal: AbortSignal.timeout(5000) });
+		const response = await probeRoute(origin);
 		assert.equal(response.status, 200, await response.clone().text());
 		assert.deepEqual(await response.json(), body.state, 'HTTP and WebSocket must share one state object');
 		const auth = await fetch(origin + '/__ws/auth', {
@@ -905,7 +909,7 @@ export function authenticate() { return Response.json(snapshot()); }
 			async function shared(expected) {
 				const { ws, body } = await connect();
 				try {
-					const response = await fetch(origin + '/lifecycle-proof', { signal: AbortSignal.timeout(5000) });
+					const response = await probeRoute(origin);
 					assert.equal(response.status, 200);
 					const view = await response.json();
 					assert.equal(view.same, true, 'HTTP import and current platform must share the registry');

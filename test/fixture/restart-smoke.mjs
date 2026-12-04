@@ -4,23 +4,25 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmdirSync, unlinkSync,
 import { createServer as createNetServer } from 'node:net';
 import { resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { COLD_ROUTE_EXTRA_MS, RESTART_SMOKE_MODES, createSmokeRouteProbe } from './smoke-timing.mjs';
 
 const fixtureIndex = process.argv.indexOf('--fixture');
 const fixture = fixtureIndex < 0 ? fileURLToPath(new URL('.', import.meta.url)) : resolve(process.argv[fixtureIndex + 1]);
 const modeIndex = process.argv.indexOf('--mode');
 const mode = modeIndex < 0 ? null : process.argv[modeIndex + 1];
 if (!mode) {
-	for (const name of ['config', 'inline', 'inline-watch']) {
-		const result = spawnSync(process.execPath, [fileURLToPath(import.meta.url), '--fixture', fixture, '--mode', name], { stdio: 'inherit', timeout: 45000 });
+	for (const name of RESTART_SMOKE_MODES) {
+		const result = spawnSync(process.execPath, [fileURLToPath(import.meta.url), '--fixture', fixture, '--mode', name], { stdio: 'inherit', timeout: 45000 + COLD_ROUTE_EXTRA_MS });
 		assert.equal(result.status, 0, name + ' restart failed: ' + (result.error?.message ?? ''));
 	}
 } else {
-	assert.ok(['config', 'inline', 'inline-watch'].includes(mode), 'Unknown restart mode');
+	assert.ok(RESTART_SMOKE_MODES.includes(mode), 'Unknown restart mode');
 	await run();
 }
 
 async function run() {
 	process.chdir(fixture);
+	const probeRoute = createSmokeRouteProbe('/restart-proof');
 	if (existsSync(resolve(fixture, 'src/socket.js'))) process.env.KIT3_MODULE_TOKEN = 'fixture-secret';
 	const watching = mode === 'inline-watch';
 	const { createServer, loadConfigFromFile, version } = await import(pathToFileURL(resolve(fixture, 'node_modules/vite/dist/node/index.js')));
@@ -87,14 +89,14 @@ export function authenticate() { return Response.json(snapshot()); }
 		const body = await receive(ws);
 		assert.equal(body.value, value);
 		assert.equal(body.initialized, true);
-		const response = await fetch(origin + '/restart-proof', { signal: AbortSignal.timeout(5000) });
+		const response = await probeRoute(origin);
 		assert.equal(response.status, 200, await response.clone().text());
 		assert.deepEqual(await response.json(), body.state, 'HTTP and WebSocket must share module state');
 		const reply = receive(ws);
 		ws.send('increment');
 		const incremented = await reply;
 		assert.equal(incremented.state.count, body.state.count + 1);
-		const updated = await fetch(origin + '/restart-proof', { signal: AbortSignal.timeout(5000) });
+		const updated = await probeRoute(origin);
 		assert.deepEqual(await updated.json(), incremented.state);
 		const auth = await fetch(origin + '/__ws/auth', { method: 'POST', headers: { Origin: origin, 'x-requested-with': 'XMLHttpRequest' }, signal: AbortSignal.timeout(5000) });
 		assert.equal(auth.status, 200, await auth.clone().text());
