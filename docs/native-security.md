@@ -177,10 +177,11 @@ relayed frames, requests and binary wire frames. Branch on kind first. kind is
 message for ordinary frames. It is replay for a replay-channel frame, shown under
 the topic it replays: the replay plugin's own msg and end frames on __replay:chat
 (end may carry truncated: true) arrive as topic chat. It is request for a
-platform.request frame, which the server addressed to that one socket: its topic
-is null, so decide it on event and data, and never call a string method on its
-topic. A binary frame carries its application topic, a null event and no data;
-event is null too for an envelope that names none. Plugin channels keep their own
+server request. A platform.requestTopic delivery carries the addressed topic
+through the policy, including when it waits to be delivered. A direct
+platform.request delivery has a null topic. A binary frame carries its
+application topic, a null event and no data. An envelope with no event name also
+reports a null event. Plugin channels keep their own
 topic names, for example __group:name. The adapter's own payload-free markers, the
 relay gap marker and the resume truncation marker, ride the control lane with
 protocol control frames and are never shown to the policy. The object is frozen;

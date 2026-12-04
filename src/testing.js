@@ -1572,6 +1572,54 @@ export async function createTestServer(options = {}) {
 		return { seq, delivered };
 	}
 
+	function requestSocketT(ws, event, data, options, topic) {
+		let userData;
+		try { userData = ws.getUserData(); }
+		catch {
+			closedWsAbortsT++;
+			return Promise.reject(new Error(adapterErrorMessage(
+				ADAPTER_ERROR_IDS.REQUEST_CLOSED,
+				REQUEST_CLOSED_DETAIL.NEVER_SENT
+			)));
+		}
+		let pending = userData[WS_PENDING_REQUESTS];
+		if (!pending) {
+			pending = new Map();
+			userData[WS_PENDING_REQUESTS] = pending;
+		}
+		if (pending.size >= MAX_PENDING_REQUESTS_PER_CONNECTION) {
+			return Promise.reject(new Error(
+				'pending requests exceeded ' + MAX_PENDING_REQUESTS_PER_CONNECTION +
+				' on this connection'
+			));
+		}
+		const ref = nextRequestRefT++;
+		const timeoutMs = (options && options.timeoutMs) || 5000;
+		return new Promise((resolve, reject) => {
+			const timer = setTimer(() => {
+				if (pending.delete(ref)) reject(new Error(adapterErrorMessage(ADAPTER_ERROR_IDS.REQUEST_TIMEOUT)));
+			}, timeoutMs);
+			const entry = { resolve, reject, timer, status: 2, held: false };
+			pending.set(ref, entry);
+			const payload = JSON.stringify({ type: 'request', ref, event, data: data ?? null });
+			// A thrown send rejects immediately. A dropped request waits for its
+			// timeout. The delivery boundary updates the entry when a held request
+			// reaches the transport so close can report the correct outcome.
+			try { entry.status = deliveryAuthorization.send(ws, payload, false, false, topic, null, entry); }
+			catch {
+				closedWsAbortsT++;
+				clearTimer(timer);
+				pending.delete(ref);
+				reject(new Error(adapterErrorMessage(
+					ADAPTER_ERROR_IDS.REQUEST_CLOSED,
+					requestSendFailureDetail(ws)
+				)));
+				return;
+			}
+			if (entry.status !== 2) bumpOutT(ws, payload);
+		});
+	}
+
 	const platform = {
 		now,
 		monotonic: monotonicNow,
@@ -3101,57 +3149,7 @@ export async function createTestServer(options = {}) {
 			}
 		},
 		request(ws, event, data, options) {
-			let userData;
-			try { userData = ws.getUserData(); }
-			catch {
-				closedWsAbortsT++;
-				return Promise.reject(new Error(adapterErrorMessage(
-					ADAPTER_ERROR_IDS.REQUEST_CLOSED,
-					REQUEST_CLOSED_DETAIL.NEVER_SENT
-				)));
-			}
-			let pending = userData[WS_PENDING_REQUESTS];
-			if (!pending) {
-				pending = new Map();
-				userData[WS_PENDING_REQUESTS] = pending;
-			}
-			if (pending.size >= MAX_PENDING_REQUESTS_PER_CONNECTION) {
-				return Promise.reject(new Error(
-					'pending requests exceeded ' + MAX_PENDING_REQUESTS_PER_CONNECTION +
-					' on this connection'
-				));
-			}
-			const ref = nextRequestRefT++;
-			const timeoutMs = (options && options.timeoutMs) || 5000;
-			return new Promise((resolve, reject) => {
-				const timer = setTimer(() => {
-					if (pending.delete(ref)) reject(new Error(adapterErrorMessage(ADAPTER_ERROR_IDS.REQUEST_TIMEOUT)));
-				}, timeoutMs);
-				const entry = { resolve, reject, timer, status: 2, held: false };
-				pending.set(ref, entry);
-				const payload = JSON.stringify({ type: 'request', ref, event, data: data ?? null });
-				// Direct ws.send so we can distinguish "closed WS"
-				// (throws -> reject now) from "backpressure DROPPED"
-				// (returns 2 -> let it time out, matches production
-				// semantics where uWS will not retry on its own).
-				// sendOutboundT exists for chaos-injection; the request
-				// flow takes the bare path and re-uses bumpOutT. The
-				// outcome is recorded so the close sweep can say which
-				// side of transmission the close landed on; a frame the
-				// delivery policy still holds (`held`) has not reached it.
-				try { entry.status = deliveryAuthorization.send(ws, payload, false, false, null, null, entry); }
-				catch {
-					closedWsAbortsT++;
-					clearTimer(timer);
-					pending.delete(ref);
-					reject(new Error(adapterErrorMessage(
-						ADAPTER_ERROR_IDS.REQUEST_CLOSED,
-						requestSendFailureDetail(ws)
-					)));
-					return;
-				}
-				if (entry.status !== 2) bumpOutT(ws, payload);
-			});
+			return requestSocketT(ws, event, data, options, null);
 		},
 		// Broadcast-request to every local subscriber of `topic`; partial success
 		// (a timed-out / errored / closed socket -> { ok:false, error }). Mirrors
@@ -3169,7 +3167,7 @@ export async function createTestServer(options = {}) {
 			const fanout = deliveryAuthorization.begin();
 			try {
 				requests = targets.map((ws) =>
-					platform.request(ws, event, data, { timeoutMs })
+					requestSocketT(ws, event, data, { timeoutMs }, topic)
 						.then((reply) => ({ ok: true, reply }))
 						.catch((err) => ({ ok: false, error: (err && err.message) ? err.message : String(err) })));
 			} finally {

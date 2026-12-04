@@ -191,6 +191,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - A refused WebSocket upgrade or an unanswered handshake now retries even when the runtime never emits a close event, as Node 22 can do. Each retry runs `resolveUrl` again when configured, and a late close from the abandoned socket cannot start a second retry.
 
+- Delivery policies receive the addressed topic for `platform.requestTopic` with `kind: 'request'` on production, `createTestServer`, and Vite dev. The policy sees the topic even when the request waits. Direct `platform.request` deliveries have a null topic.
+
 - Presence and cursor snapshots require a confirmed base subscription when the application exports a subscription hook without observer-check support. The bundled stores retry after the base subscribe is acknowledged, including after reconnect. Unarmed public wrappers can opt in through `markSideEffectHooks(hooks, names, { observerCheck: true })` and skip side effects while `ctx.authorizationOnly` is true.
 
 - Cursor canvases use the main connection in `auto` mode with `resolveUrl` or WebTransport. Explicit `worker` mode requires a reusable WebSocket URL and reports that requirement at mount.

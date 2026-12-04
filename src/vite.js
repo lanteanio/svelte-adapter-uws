@@ -1490,15 +1490,15 @@ export default function uws(options = {}) {
 		typeof options.timeoutMs === 'number' && options.timeoutMs > 0 ? options.timeoutMs : 5000;
 
 	/**
-	 * Dev-mode equivalent of `platform.request`. Same wire contract as
-	 * production so apps that work in dev work in prod.
+	 * Send a server request with its delivery-policy address.
 	 * @param {object} wrapped
 	 * @param {string} event
-	 * @param {unknown} [data]
-	 * @param {{ timeoutMs?: number }} [options]
+	 * @param {unknown} data
+	 * @param {{ timeoutMs?: number } | undefined} options
+	 * @param {string | null} topic
 	 * @returns {Promise<unknown>}
 	 */
-	function request(wrapped, event, data, options) {
+	function requestSocketV(wrapped, event, data, options, topic) {
 		const userData = wrapped.getUserData();
 		let pending = userData[WS_PENDING_REQUESTS];
 		if (!pending) {
@@ -1521,7 +1521,7 @@ export default function uws(options = {}) {
 			const entry = { resolve, reject, timer, status: 2, held: false };
 			pending.set(ref, entry);
 			const payload = JSON.stringify({ type: 'request', ref, event, data: data ?? null });
-			try { entry.status = deliveryAuthorization.send(wrapped, payload, false, false, null, null, entry); }
+			try { entry.status = deliveryAuthorization.send(wrapped, payload, false, false, topic, null, entry); }
 			catch {
 				closedWsAbortsV++;
 				clearTimeout(timer);
@@ -2010,7 +2010,9 @@ export default function uws(options = {}) {
 				}
 				return count;
 			},
-			request,
+			request(ws, event, data, options) {
+				return requestSocketV(ws, event, data, options, null);
+			},
 			get connections() { return connections.size; },
 			// The dev server is one process.
 			get processId() {
@@ -2382,7 +2384,7 @@ export default function uws(options = {}) {
 				const fanout = deliveryAuthorization.begin();
 				try {
 					requests = targets.map((ws) =>
-						request(ws, event, data, { timeoutMs })
+						requestSocketV(ws, event, data, { timeoutMs }, topic)
 							.then((reply) => ({ ok: true, reply }))
 							.catch((err) => ({ ok: false, error: (err && err.message) ? err.message : String(err) })));
 				} finally {

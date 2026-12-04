@@ -122,9 +122,9 @@ export interface DeliveryAuthorizationContext {
 	 * Application topic. A replay-channel frame (`__replay:<topic>`, such as
 	 * the replay plugin's `msg` and `end`, whose data may carry
 	 * `truncated: true`) is shown under the topic it replays, with kind
-	 * `replay`. A `platform.request` frame is addressed by
-	 * the server to that one socket and has no topic (null), with kind
-	 * `request`: decide it on `event` and `data`, never on a topic.
+	 * `replay`. A server request has kind `request`. A `platform.requestTopic`
+	 * delivery carries the addressed topic. Direct `platform.request`
+	 * deliveries have a null topic.
 	 */
 	topic: string | null;
 	/** Event name, or null for a binary frame or an envelope that names none. */

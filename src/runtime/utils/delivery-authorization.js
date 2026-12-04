@@ -146,7 +146,7 @@ function describe(payload, binary, topic) {
 		return Object.freeze(messages);
 	}
 	if (value.type === 'request') {
-		return Object.freeze([Object.freeze({ topic: null, event: value.event ?? null, data: value.data, binary: false, kind: 'request' })]);
+		return Object.freeze([Object.freeze({ topic, event: value.event ?? null, data: value.data, binary: false, kind: 'request' })]);
 	}
 	if (typeof value.topic !== 'string') throw new TypeError('Unattributed delivery');
 	return Object.freeze([message(value.topic, value.event ?? null, value.data, false)]);
@@ -770,9 +770,10 @@ export function createDeliveryAuthorization(surface = {}) {
 		/**
 		 * Send one application frame. Returns the transport status, 0 when the
 		 * frame is held (delivered in order unless refused), or 2 when it is
-		 * dropped. A binary frame names its logical topic. A closed socket
-		 * answers as the native one does. A `receipt` object is marked `held`
-		 * while the frame is kept back and given the transport's `status` once
+		 * dropped. A binary frame or topic-addressed request names its logical
+		 * topic. A closed socket answers as the native one does. A `receipt`
+		 * object is marked `held` while the frame is kept back and given the
+		 * transport's `status` once
 		 * the frame is handed over; without a policy the caller has the status.
 		 */
 		send(ws, payload, binary = false, compress = false, topic = null, cache = null, receipt = null) {

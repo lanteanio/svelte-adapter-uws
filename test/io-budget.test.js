@@ -2769,7 +2769,9 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// publishes. Admission still rotates occupied slots. Frame I/O is unchanged.
 	// Observer checks combine the existing grant set with a hook capability
 	// and pass an authorization-only flag. Frame byte handling is unchanged.
-	platform: 'f69e5ff2f4c8911cfd449f8d90f2393aa3292b76b8870e89f1f2015b56f8cf97',
+	// Re-pinned for requestTopic attaching the application topic to its
+	// delivery descriptor. The request frame serialization and copies are unchanged.
+	platform: '91d64289dd42dbf0bb6e3edd612b5548669fcbf386a31db40df0056be27b3348',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,
@@ -3351,7 +3353,9 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// reason (<=123 bytes). The frame I/O paths are unchanged.
 	// The shared hook marker changes the reachable graph without changing
 	// any frame buffer or fan-out operation.
-	'wire-fanout': 'f069cc9504ae7eeb7f97c021ac4bce255632de0d66d6a9f898a813d1e355afba',
+	// Re-pinned for requestTopic attaching the application topic to its
+	// delivery descriptor. The request frame serialization and copies are unchanged.
+	'wire-fanout': '0e81f9ed87008b42d1dc23c0f47042b2e50c17759f3f550fa9a25f5ec7b4a0b8',
 	// Re-pinned for the replenish backlog report, whose drift is this graph's
 	// own root module: requestNFrame's optional `queued` serialization arm (a
 	// client-to-server control-frame builder, called on no server frame path)
@@ -3521,7 +3525,9 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// the drain deadline. Only the synchronous close hook encodes the bounded
 	// reason (<=123 bytes). The frame I/O paths are unchanged.
 	// The shared hook marker carries only subscription authorization metadata.
-	'delivery-authorization': '44991ee1446ec4c3f82045f88ffe832aca0626f0a38550f119b13552039f5f59',
+	// Re-pinned for requestTopic attaching the application topic to its
+	// delivery descriptor. The request frame serialization and copies are unchanged.
+	'delivery-authorization': 'dcd405618f9aabfd1b1d4eb6d041353bf608b67a04898cf6fbf10979dad29a7d',
 });
 /**
  * Insert a mutation at its marker. A marker that no longer occurs in the source

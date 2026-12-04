@@ -1599,13 +1599,13 @@ Opt-in recipient policy for revoking access after a connection was admitted. Eve
 import { canReceive } from "$lib/server/access.js";
 export function init({ platform }) {
   platform.authorizeDelivery((ws, { topic, kind }) => {
-    if (kind === "request") return true; // addressed to this socket, topic is null
+    if (kind === "request" && topic === null) return true;
     return canReceive(ws.getUserData().sessionId, topic); // current state, not the upgrade-time snapshot
   });
 }
 ```
 
-`kind` is `message`, `replay` (a replay-channel frame, shown under the topic it replays) or `request` (a `platform.request` frame, whose `topic` is `null`). A binary frame names its topic with a `null` event and no `data`. A synchronous answer delivers at once; a promise holds that frame, and every later frame for the socket queues behind it in order. A refusal closes the connection with `1013` (retry-class: the client reconnects and the admission hooks decide again, so unsubscribe the connection when its access changes); a throw, a non-boolean answer or a decision slower than `timeoutMs` closes it with `1011`. Options: `maxPendingBytes` bounds what a socket may hold while decisions are pending or the transport is backpressured (default `websocket.maxBackpressure`, 1 MiB), and `timeoutMs` bounds each pending decision (default `5000`). With a policy installed, `publish` walks every local connection instead of the native topic fan-out, so it costs O(connections) per publish. Raw `ws.send` / `ws.publish` calls and bytes the transport already accepted are outside the policy. See [authorization before application delivery](./docs/native-security.md#authorization-before-application-delivery) for ordering, backpressure accounting and diagnostics.
+`kind` is `message`, `replay` (a replay-channel frame, shown under the topic it replays) or `request` (a server request). A `platform.requestTopic` delivery carries the addressed topic. Direct `platform.request` deliveries have a `null` topic. A binary frame names its topic with a `null` event and no `data`. A synchronous answer delivers at once; a promise holds that frame, and every later frame for the socket queues behind it in order. A refusal closes the connection with `1013` (retry-class: the client reconnects and the admission hooks decide again, so unsubscribe the connection when its access changes); a throw, a non-boolean answer or a decision slower than `timeoutMs` closes it with `1011`. Options: `maxPendingBytes` bounds what a socket may hold while decisions are pending or the transport is backpressured (default `websocket.maxBackpressure`, 1 MiB), and `timeoutMs` bounds each pending decision (default `5000`). With a policy installed, `publish` walks every local connection instead of the native topic fan-out, so it costs O(connections) per publish. Raw `ws.send` / `ws.publish` calls and bytes the transport already accepted are outside the policy. See [authorization before application delivery](./docs/native-security.md#authorization-before-application-delivery) for ordering, backpressure accounting and diagnostics.
 
 ### `platform.assertions`
 

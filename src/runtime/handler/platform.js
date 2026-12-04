@@ -417,6 +417,57 @@ function publishGameToRoom(senderWs, topic, event, data, id, captured) {
 	}
 }
 
+function requestSocket(ws, event, data, options, topic) {
+	let userData;
+	try { userData = ws.getUserData(); }
+	catch {
+		counters.closedWsAborts++;
+		return Promise.reject(new Error(adapterErrorMessage(
+			ADAPTER_ERROR_IDS.REQUEST_CLOSED,
+			REQUEST_CLOSED_DETAIL.NEVER_SENT
+		)));
+	}
+	let pending = userData[WS_PENDING_REQUESTS];
+	if (!pending) {
+		pending = new Map();
+		userData[WS_PENDING_REQUESTS] = pending;
+	}
+	assert(pending instanceof Map, 'request.pending-type', null);
+	if (pending.size >= MAX_PENDING_REQUESTS_PER_CONNECTION) {
+		return Promise.reject(new Error(
+			'pending requests exceeded ' + MAX_PENDING_REQUESTS_PER_CONNECTION +
+			' on this connection'
+		));
+	}
+	const ref = counters.nextRequestRef++;
+	const timeoutMs = (options && options.timeoutMs) || 5000;
+	return new Promise((resolve, reject) => {
+		const timer = setTimer(() => {
+			if (pending.delete(ref)) reject(new Error(adapterErrorMessage(ADAPTER_ERROR_IDS.REQUEST_TIMEOUT)));
+		}, timeoutMs);
+		const entry = { resolve, reject, timer, status: 2, held: false };
+		pending.set(ref, entry);
+		const payload = JSON.stringify({ type: 'request', ref, event, data: data ?? null });
+		// The send outcome is recorded so the close sweep can say which
+		// side of transmission the close landed on: 2 (DROPPED) means the
+		// frame never reached the transport even though the call returned,
+		// and a frame the delivery policy still holds (`held`, kept by the
+		// policy's boundary until the frame is handed over) has not either.
+		try { entry.status = deliveryAuthorization.send(ws, payload, false, false, topic, null, entry); }
+		catch {
+			counters.closedWsAborts++;
+			clearTimer(timer);
+			pending.delete(ref);
+			reject(new Error(adapterErrorMessage(
+				ADAPTER_ERROR_IDS.REQUEST_CLOSED,
+				requestSendFailureDetail(ws)
+			)));
+			return;
+		}
+		if (entry.status !== 2) bumpOut(ws, payload);
+	});
+}
+
 /** @type {import('../../index.js').Platform} */
 export const platform = {
 	authorizeDelivery(callback, options) { deliveryAuthorization.configure(callback, options); },
@@ -3263,54 +3314,7 @@ export const platform = {
 	 * so cleanup is automatic on close - no module-level leak risk.
 	 */
 	request(ws, event, data, options) {
-		let userData;
-		try { userData = ws.getUserData(); }
-		catch {
-			counters.closedWsAborts++;
-			return Promise.reject(new Error(adapterErrorMessage(
-				ADAPTER_ERROR_IDS.REQUEST_CLOSED,
-				REQUEST_CLOSED_DETAIL.NEVER_SENT
-			)));
-		}
-		let pending = userData[WS_PENDING_REQUESTS];
-		if (!pending) {
-			pending = new Map();
-			userData[WS_PENDING_REQUESTS] = pending;
-		}
-		assert(pending instanceof Map, 'request.pending-type', null);
-		if (pending.size >= MAX_PENDING_REQUESTS_PER_CONNECTION) {
-			return Promise.reject(new Error(
-				'pending requests exceeded ' + MAX_PENDING_REQUESTS_PER_CONNECTION +
-				' on this connection'
-			));
-		}
-		const ref = counters.nextRequestRef++;
-		const timeoutMs = (options && options.timeoutMs) || 5000;
-		return new Promise((resolve, reject) => {
-			const timer = setTimer(() => {
-				if (pending.delete(ref)) reject(new Error(adapterErrorMessage(ADAPTER_ERROR_IDS.REQUEST_TIMEOUT)));
-			}, timeoutMs);
-			const entry = { resolve, reject, timer, status: 2, held: false };
-			pending.set(ref, entry);
-			const payload = JSON.stringify({ type: 'request', ref, event, data: data ?? null });
-			// The send outcome is recorded so the close sweep can say which
-			// side of transmission the close landed on: 2 (DROPPED) means the
-			// frame never reached the transport even though the call returned,
-			// and a frame the delivery policy still holds (`held`, kept by the
-			// policy's boundary until the frame is handed over) has not either.
-			try { entry.status = deliveryAuthorization.send(ws, payload, false, false, null, null, entry); }
-			catch {
-				counters.closedWsAborts++;
-				clearTimer(timer);
-				pending.delete(ref);
-				reject(new Error(adapterErrorMessage(
-					ADAPTER_ERROR_IDS.REQUEST_CLOSED,
-					requestSendFailureDetail(ws)
-				)));
-				return;
-			}
-			if (entry.status !== 2) bumpOut(ws, payload);
-		});
+		return requestSocket(ws, event, data, options, null);
 	},
 
 	/**
@@ -3350,7 +3354,7 @@ export const platform = {
 		const fanout = deliveryAuthorization.begin();
 		try {
 			requests = targets.map((ws) =>
-				platform.request(ws, event, data, { timeoutMs })
+				requestSocket(ws, event, data, { timeoutMs }, topic)
 					.then((reply) => ({ ok: true, reply }))
 					.catch((err) => ({ ok: false, error: (err && err.message) ? err.message : String(err) })));
 		} finally {
