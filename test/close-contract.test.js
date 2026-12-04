@@ -247,11 +247,12 @@ describe('one definition for every surface', () => {
 	it('has the runtime, createTestServer and the Vite dev plugin report leave from the shared code', () => {
 		for (const rel of ['src/runtime/handler.js', 'src/testing.js', 'src/vite.js']) {
 			expect(contractImports(rel), rel).toEqual(['LEAVE_CLOSE_CODE']);
+			const code = rel === 'src/vite.js' ? 'code' : 'closeCode';
 			const leaves = [];
 			walk(ast(rel), (node) => {
 				if (node.type !== 'Property' || node.key?.name !== 'leave') return;
 				const v = node.value;
-				leaves.push(v.type === 'BinaryExpression' && v.operator === '===' && v.left.name === 'code' && v.right.name === 'LEAVE_CLOSE_CODE');
+				leaves.push(v.type === 'BinaryExpression' && v.operator === '===' && v.left.name === code && v.right.name === 'LEAVE_CLOSE_CODE');
 			});
 			// The close context is built twice on each surface: with and without
 			// the per-connection stats.
