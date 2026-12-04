@@ -9,7 +9,7 @@
 // the snapshot it is about to write, because this object belongs to the app and
 // stays mutable after construction. Both checks call the one shared predicate,
 // so they cannot disagree about what is safe.
-import { assertSafeUpgradeHeaders } from './runtime/utils/upgrade-headers.js';
+import { assertSafeUpgradeHeaders, UPGRADE_RESPONSE_BRAND } from './runtime/utils/upgrade-headers.js';
 
 /**
  * Wrap upgrade hook return value to include response headers on the 101
@@ -35,5 +35,7 @@ export function upgradeResponse(userData, headers) {
 	// upgrade fail for the no-header case, and the runtime already skips the
 	// write when there are none.
 	assertSafeUpgradeHeaders(headers);
-	return { __upgradeResponse: true, userData, headers };
+	const response = { __upgradeResponse: /** @type {const} */ (true), userData, headers };
+	Object.defineProperty(response, UPGRADE_RESPONSE_BRAND, { value: true });
+	return response;
 }

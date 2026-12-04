@@ -48,12 +48,21 @@ describe('upgradeResponse export surface (runtime vs declaration)', () => {
 		expect(dts).not.toMatch(/export \{[^}]*\bupgradeResponse\b[^}]*\}/);
 	});
 
-	it('the helper wraps userData and headers with the __upgradeResponse marker', async () => {
+	it('preserves the visible fields of the upgrade response wrapper', async () => {
 		const { upgradeResponse } = await import('../src/upgrade-response.js');
 		expect(upgradeResponse({ userId: 7 }, { 'x-session-version': '2' })).toEqual({
 			__upgradeResponse: true,
 			userData: { userId: 7 },
 			headers: { 'x-session-version': '2' }
 		});
+	});
+
+	it('recognizes the helper result across module copies and treats serialized data as plain', async () => {
+		const { upgradeResponse } = await import('../src/upgrade-response.js');
+		const { isUpgradeResponse } = await import('../src/runtime/utils/upgrade-headers.js?runtime-copy');
+		const wrapped = upgradeResponse({ color: 'blue' });
+		expect(isUpgradeResponse(wrapped)).toBe(true);
+		expect(isUpgradeResponse(Object.create(wrapped))).toBe(false);
+		expect(isUpgradeResponse(JSON.parse(JSON.stringify(wrapped)))).toBe(false);
 	});
 });

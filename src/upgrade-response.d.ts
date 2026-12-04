@@ -1,8 +1,11 @@
+declare const upgradeResponseBrand: unique symbol;
+
 /**
  * Wrap an `upgrade` hook's return value so response headers ride the 101
  * Switching Protocols handshake response (e.g. a `Set-Cookie` for session
  * rotation). Return this instead of the bare userData when the handshake
- * needs response headers.
+ * needs response headers. Return the helper's result directly from the hook.
+ * A plain object's `__upgradeResponse` key is ordinary user data.
  *
  * Import it from this subpath - a tiny module that pulls in nothing but the
  * shared header-safety predicate - not from the package root (the root is the
@@ -55,4 +58,9 @@
 export function upgradeResponse<UserData>(
 	userData: UserData,
 	headers?: Record<string, string | string[]>
-): { __upgradeResponse: true; userData: UserData; headers: Record<string, string | string[]> | undefined };
+): {
+	readonly [upgradeResponseBrand]: true;
+	__upgradeResponse: true;
+	userData: UserData;
+	headers: Record<string, string | string[]> | undefined;
+};

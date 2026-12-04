@@ -1288,11 +1288,11 @@ The WebSocket upgrade is an HTTP request. The browser treats it like any other r
 ### Custom 101 response headers (`svelte-adapter-uws/upgrade-response`)
 
 Use this server-only helper when the WebSocket handshake needs a safe custom
-header. Return the wrapper from `upgrade`; malformed header names or values
-throw before uWS starts the 101 response. Prefer the normal `authenticate` HTTP
-response for `Set-Cookie` behind strict proxies such as Cloudflare.
-`Date` is reserved for the server and is rejected case-insensitively in custom
-handshake headers.
+header. Return the result directly from `upgrade`. On a plain object,
+`__upgradeResponse` is ordinary user data. The helper validates header names and
+values before the 101 response and reserves `Date` for the server.
+Prefer the normal `authenticate` HTTP response for `Set-Cookie` behind strict
+proxies such as Cloudflare.
 
 ```js
 import { upgradeResponse } from "svelte-adapter-uws/upgrade-response";

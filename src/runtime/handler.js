@@ -63,7 +63,7 @@ import { releaseSharedWireId } from './handler/shared-wire-id.js';
 import { carriesPreParsedEnvelope, deniesWireSystemTopicSubscribe, deniesWireSubscribePreHook, deniesWireSubscribeLanding, wantsRecover, recoverIsRevoked, deniesRefLessRecover, deniesRefLessRecoverBatch, recoverRequiresRefFrame, exceedsSubscriptionCap, exceedsPendingSubscribeCap } from './utils/subscribe-policy.js';
 import { startPostureExport } from './utils/posture-export.js';
 import { hasMultipleWorkers } from './handler/cluster-sequence-policy.js';
-import { snapshotUpgradeHeaders, warnSetCookieOnUpgradeOnce } from './utils/upgrade-headers.js';
+import { isUpgradeResponse, snapshotUpgradeHeaders, warnSetCookieOnUpgradeOnce } from './utils/upgrade-headers.js';
 import { collectRequestHeaders, declareSingleValuedProxyHeaders, framingRefusal, isFramingHeader } from './utils/request-headers.js';
 import { createSlidingWindowLimiter } from './utils/rate-limiter.js';
 import { containMessageWorkFailure, createMessageAdmission, messageOverloadedFrame, runAdmittedMessageHook, runAdmittedMessageWork } from './utils/message-admission.js';
@@ -2439,7 +2439,7 @@ if (WS_ENABLED) {
 					// Unpack upgradeResponse() wrapper if present
 					let responseHeaders = null;
 					let userData;
-					if (result && result.__upgradeResponse === true) {
+					if (isUpgradeResponse(result)) {
 						userData = result.userData || {};
 						responseHeaders = result.headers;
 					} else {

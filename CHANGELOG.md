@@ -157,6 +157,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Handshake response headers come from the result of `upgradeResponse()`. The `__upgradeResponse` field on a plain object remains application user data.
+
 - WebSocket option validation requires booleans for `closeOnBackpressureLimit` and `sendPingsAutomatically`. Convert environment variable strings before configuring either option.
 
 - Byte-limit parsing preserves a final hexadecimal `B` or `b` digit.

@@ -1,13 +1,7 @@
 // Fixture handler for the 101-handshake header-injection variant.
 //
-// This returns the duck-typed upgrade-response shape DIRECTLY instead of
-// calling the upgradeResponse() helper. That is deliberate and it is the whole
-// point: the helper validates at construction time, so a hook that goes through
-// it throws inside the hook and the request never reaches the handshake write
-// loop. The runtime's own pre-write header check therefore had no coverage at
-// all - the only way to exercise it is to hand the runtime the same object shape
-// the helper would have produced, which an app can also do by mutating a helper
-// result after construction.
+// Change the wrapper's headers after construction to exercise the runtime's
+// independent check of the values it is about to write.
 //
 // The bytes come from the shared vector table rather than being copied here, so
 // the production surface cannot end up testing stale bytes under a name the
@@ -26,13 +20,9 @@ export function upgrade({ headers }) {
 	// rewrites an already-read key, an own `__proto__` key), so they are built
 	// rather than looked up.
 	const shaped = buildShapeHeaders(name);
-	if (shaped) return { __upgradeResponse: true, userData: {}, headers: shaped };
+	if (shaped) return Object.assign(upgradeResponse({}), { headers: shaped });
 
 	const value = VECTORS_BY_NAME.get(name);
 	if (value === undefined) return {};
-	return {
-		__upgradeResponse: true,
-		userData: {},
-		headers: { 'set-cookie': value }
-	};
+	return Object.assign(upgradeResponse({}), { headers: { 'set-cookie': value } });
 }

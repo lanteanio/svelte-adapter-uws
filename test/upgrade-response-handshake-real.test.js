@@ -4,9 +4,8 @@
 // upgradeResponse(), which validates at CONSTRUCTION time and throws inside the
 // hook, so the request never reaches the handshake write loop. The runtime's own
 // pre-write check is therefore never executed by those tests - delete it and
-// they all stay green. This suite hands the runtime the duck-typed shape
-// instead (what an app produces by mutating a helper result after
-// construction), which is the only way to reach that check.
+// they all stay green. This suite changes a wrapper's headers after
+// construction to exercise the runtime's independent check.
 //
 // The client only NAMES a vector; the bytes are minted server-side in the
 // fixture handler. Carrying them in a request header does not work - uWS's

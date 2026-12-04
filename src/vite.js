@@ -48,7 +48,7 @@ import { readMetricMirror, validateMetricsRegistry } from './runtime/utils/metri
 import { mergeSamples } from './runtime/utils/metrics-merge.js';
 import { privateValueMetadata } from './runtime/utils/observability-privacy.js';
 import { installAttribution, createAttributionFailureReporter } from './runtime/utils/attribution.js';
-import { snapshotUpgradeHeaders, warnSetCookieOnUpgradeOnce } from './runtime/utils/upgrade-headers.js';
+import { isUpgradeResponse, snapshotUpgradeHeaders, warnSetCookieOnUpgradeOnce } from './runtime/utils/upgrade-headers.js';
 import { webSocketHandshakeRefusal, isWebSocketUpgradeAttempt, readRawHandshake, WEBSOCKET_VERSION } from './runtime/utils/ws-handshake.js';
 import { invalidRequestTarget, invalidHost } from './runtime/utils/request-target.js';
 import { emitOperationalDiagnostic, viteHandlerFailureDiagnostic, viteHandlerRecoveredDiagnostic } from './runtime/utils/operational-diagnostic.js';
@@ -5262,7 +5262,7 @@ export default function uws(options = {}) {
 								socket.destroy();
 								return;
 							}
-							if (result && result.__upgradeResponse === true) {
+							if (isUpgradeResponse(result)) {
 								userData = result.userData || {};
 								// Validated exactly as production validates it, so a malformed
 								// header name or value throws here rather than reaching the

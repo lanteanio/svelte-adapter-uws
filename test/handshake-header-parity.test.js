@@ -114,10 +114,10 @@ describe('the Vite dev server validates and writes the same handshake headers pr
 		const handler = {
 			upgrade({ headers }) {
 				const shaped = buildShapeHeaders(headers['x-fixture-vector']);
-				if (shaped) return { __upgradeResponse: true, userData: {}, headers: shaped };
+				if (shaped) return Object.assign(upgradeResponse({}), { headers: shaped });
 				const value = VECTORS_BY_NAME.get(headers['x-fixture-vector']);
 				if (value === undefined) return {};
-				return { __upgradeResponse: true, userData: {}, headers: { 'set-cookie': value } };
+				return Object.assign(upgradeResponse({}), { headers: { 'set-cookie': value } });
 			}
 		};
 		httpServer = createServer();
@@ -210,14 +210,12 @@ describeUWS('in-process test server matches production on every handshake header
 					// Same shared table and same shared builder the production fixture
 					// uses, so both surfaces get identical bytes and identical shapes.
 					const shaped = buildShapeHeaders(name);
-					if (shaped) return { __upgradeResponse: true, userData: {}, headers: shaped };
+					if (shaped) return Object.assign(upgradeResponse({}), { headers: shaped });
 					const value = VECTORS_BY_NAME.get(name);
 					if (value === undefined) return {};
-					// Duck-typed shape on purpose: it bypasses the helper's
-					// construction-time validation, which is the only way to reach
-					// the server's own pre-write check. An app reaches this by
-					// mutating a helper result, or by building the shape by hand.
-					return { __upgradeResponse: true, userData: {}, headers: { 'set-cookie': value } };
+					// Replace the headers after helper validation to exercise
+					// the server's own pre-write check.
+					return Object.assign(upgradeResponse({}), { headers: { 'set-cookie': value } });
 				}
 			}
 		});
