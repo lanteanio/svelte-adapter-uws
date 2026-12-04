@@ -41,7 +41,7 @@ afterEach(() => {
 	vi.useRealTimers();
 });
 
-function createProtoSocket({ buffered = 0, topics = [], userData = {} } = {}) {
+function createProtoSocket({ buffered = 0, topics = [], userData = {}, onNativeClose } = {}) {
 	const events = [];
 	const topicSet = new Set(topics);
 	class FakeUwsSocket {
@@ -75,6 +75,7 @@ function createProtoSocket({ buffered = 0, topics = [], userData = {} } = {}) {
 				op: 'close',
 				recoveryActive: isDeferredRecoveryClose(this)
 			});
+			onNativeClose?.(this);
 		}
 	}
 	const ws = new FakeUwsSocket();
@@ -496,7 +497,7 @@ describe('pending-close interaction with cohort subscriptions, async subscribes,
 				for (const ws of sockets) if (ws.isSubscribed(topic)) n++;
 				return n;
 			},
-			connectProto() {
+			connectProto({ simulateNativeClose = false } = {}) {
 				const headers = {
 					host: '127.0.0.1:3000',
 					upgrade: 'websocket',
@@ -525,7 +526,15 @@ describe('pending-close interaction with cohort subscriptions, async subscribes,
 					upgrade(ud) { upgradedUd = ud; }
 				};
 				wsBehavior.upgrade(res, req, {});
-				const sock = createProtoSocket({ buffered: 0, userData: upgradedUd });
+				const sock = createProtoSocket({
+					buffered: 0,
+					userData: upgradedUd,
+					onNativeClose: simulateNativeClose ? () => finishClose(1006) : undefined
+				});
+				function finishClose(code = 1000) {
+					sockets.delete(sock.ws);
+					wsBehavior.close(sock.ws, code, new ArrayBuffer(0));
+				}
 				sock.FakeUwsSocket.prototype.isSubscribed = function isSubscribed(t) { return sock.topicSet.has(t); };
 				sock.FakeUwsSocket.prototype.cork = function cork(fn) { return fn(); };
 				sock.FakeUwsSocket.prototype.getRemoteAddressAsText = function getRemoteAddressAsText() {
@@ -540,10 +549,7 @@ describe('pending-close interaction with cohort subscriptions, async subscribes,
 						const buf = Buffer.from(JSON.stringify(obj));
 						wsBehavior.message(sock.ws, buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength), false);
 					},
-					finishClose(code = 1000) {
-						sockets.delete(sock.ws);
-						wsBehavior.close(sock.ws, code, new ArrayBuffer(0));
-					}
+					finishClose
 				};
 			}
 		};
@@ -553,6 +559,65 @@ describe('pending-close interaction with cohort subscriptions, async subscribes,
 		};
 		return { app, uws };
 	}
+
+	it('reports explicit server close intent at the createTestServer drain deadline', async () => {
+		const { app, uws } = createProtoTestApp();
+		const closeCalls = [];
+		const server = await createTestServer({
+			__app: app,
+			__uws: uws,
+			maxBackpressure: 4096,
+			closeDrainTimeoutMs: 200,
+			handler: {
+				close(_ws, ctx) {
+					expect(ctx.message).toBeInstanceOf(ArrayBuffer);
+					closeCalls.push({ code: ctx.code, reason: Buffer.from(ctx.message).toString('utf8') });
+				}
+			}
+		});
+		vi.useFakeTimers();
+		try {
+			const requests = [
+				{ code: 4429, reason: 'control frame budget exhausted' },
+				{ code: 4403, reason: 'session_revoked' },
+				{ code: 1013, reason: 'try again later' }
+			];
+			const sockets = requests.map(({ code, reason }) => {
+				const conn = app.connectProto({ simulateNativeClose: true });
+				conn.ws._buffered = 8192;
+				const reasonBytes = Buffer.from(reason);
+				conn.ws.end(code, reasonBytes);
+				reasonBytes.fill(0x58);
+				conn.ws.end(1000, 'later request');
+				return conn;
+			});
+			vi.advanceTimersByTime(199);
+			expect(closeCalls).toEqual([]);
+
+			vi.advanceTimersByTime(1);
+			expect(closeCalls).toEqual(requests);
+			for (const { ws, events } of sockets) {
+				expect(events.filter((event) => event.op === 'close')).toHaveLength(1);
+				expect(events.filter((event) => event.op === 'end')).toHaveLength(0);
+				expect(isClosePending(ws)).toBe(false);
+			}
+
+			const peer = app.connectProto({ simulateNativeClose: true });
+			peer.ws._buffered = 8192;
+			peer.ws.end(4403, 'session_revoked');
+			peer.finishClose(1006);
+			const empty = app.connectProto({ simulateNativeClose: true });
+			empty.ws._buffered = 8192;
+			empty.ws.end();
+			vi.advanceTimersByTime(200);
+			expect(closeCalls).toEqual([
+				...requests, { code: 1006, reason: '' }, { code: 1006, reason: '' }
+			]);
+			expect(peer.events.filter((event) => event.op === 'close')).toHaveLength(0);
+		} finally {
+			await server.close();
+		}
+	});
 
 	it('aborts in-flight async subscribe (platform & wire) on createTestServer when socket enters pending-close', async () => {
 		const { app, uws } = createProtoTestApp();
@@ -821,15 +886,35 @@ describeUWS('built production handler backpressure-safe close wiring (in-process
 
 		// Never-draining peer escalates to forceful native close after 400ms.
 		const stalledUd = runUpgrade();
-		const stalled = createProtoSocket({ buffered: 0, userData: stalledUd });
+		stalledUd.bpId = 'deadline-test';
+		const stalled = createProtoSocket({
+			buffered: 0,
+			userData: stalledUd,
+			onNativeClose: (ws) => capturedWsBehavior.close(ws, 1006, new ArrayBuffer(0))
+		});
 		capturedWsBehavior.open(stalled.ws);
 		stalled.ws._buffered = 131072;
 		stalled.ws.end(4429, 'stalled');
 		expect(stalled.events.filter((e) => e.op === 'close')).toHaveLength(0);
 
+		const disconnected = createProtoSocket({ buffered: 0, userData: runUpgrade() });
+		capturedWsBehavior.open(disconnected.ws);
+		disconnected.ws._buffered = 131072;
+		disconnected.ws.end(4403, 'session_revoked');
+		capturedWsBehavior.close(disconnected.ws, 1006, new ArrayBuffer(0));
+
 		await new Promise((r) => setTimeout(r, 550));
+		expect(disconnected.events.filter((e) => e.op === 'close')).toHaveLength(0);
 		expect(stalled.events.filter((e) => e.op === 'end')).toHaveLength(0);
 		expect(stalled.events.filter((e) => e.op === 'close')).toHaveLength(1);
-		capturedWsBehavior.close(stalled.ws, 1006, new ArrayBuffer(0));
+		const observer = createProtoSocket({ buffered: 0, userData: runUpgrade() });
+		capturedWsBehavior.open(observer.ws);
+		const status = new TextEncoder().encode(JSON.stringify({ type: 'status', id: 'deadline-test' }));
+		capturedWsBehavior.message(observer.ws, status.buffer, false);
+		const reply = observer.events.filter((event) => event.op === 'send').map((event) => {
+			return JSON.parse(Buffer.from(event.payload).toString('utf8'));
+		}).find((frame) => frame.event === 'status');
+		expect(reply?.data?.closed).toMatchObject({ code: 4429, reason: 'stalled' });
+		capturedWsBehavior.close(observer.ws, 1000, new ArrayBuffer(0));
 	}, 400000);
 });

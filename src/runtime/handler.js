@@ -50,7 +50,7 @@ import { deliveryAuthorization } from './handler/delivery-authorization.js';
 import { runUnsubscribeHook } from './utils/unsubscribe-hook.js';
 import { runOpenHook, runDrainHook, runCloseHook } from './utils/hook-boundary.js';
 import { guardSocketSubscribe, LogicalSubscriptionSet } from './utils/subscription-topics.js';
-import { DEFAULT_CLOSE_DRAIN_TIMEOUT_MS, guardCloseFrames, isClosePending, flushPendingClose, clearPendingClose, isDeferredRecoveryClose } from './utils/close-frame.js';
+import { DEFAULT_CLOSE_DRAIN_TIMEOUT_MS, guardCloseFrames, isClosePending, flushPendingClose, clearPendingClose, getCloseDeadlineIntent, isDeferredRecoveryClose } from './utils/close-frame.js';
 import { LEAVE_CLOSE_CODE } from './utils/close-contract.js';
 import { sendControl, CONTROL_REFUSED, CONTROL_GONE } from './handler/control-egress.js';
 import { authorizeResumeTopics, replayDeniedFrame, takeDeferredRecover, takeDeferredRecovers, returnDeferredRecover } from './utils/resume-authorization.js';
@@ -3691,11 +3691,14 @@ if (WS_ENABLED) {
 			// the connection's lifetime; this is the single read site.
 			const stats = userData[WS_STATS];
 			const closePlatform = userData[WS_PLATFORM];
+			const intent = getCloseDeadlineIntent(ws);
+			const closeCode = intent?.code ?? code;
+			const closeMessage = intent?.message ?? message;
 			const ctx = stats
 				? {
-					code,
-					message,
-					leave: code === LEAVE_CLOSE_CODE,
+					code: closeCode,
+					message: closeMessage,
+					leave: closeCode === LEAVE_CLOSE_CODE,
 					platform: closePlatform,
 					subscriptions,
 					id: userData[WS_SESSION_ID],
@@ -3705,7 +3708,7 @@ if (WS_ENABLED) {
 					bytesIn: stats.bytesIn,
 					bytesOut: stats.bytesOut
 				}
-				: { code, message, leave: code === LEAVE_CLOSE_CODE, platform: closePlatform, subscriptions };
+				: { code: closeCode, message: closeMessage, leave: closeCode === LEAVE_CLOSE_CODE, platform: closePlatform, subscriptions };
 			if (deliveryAuthorization.isRecoveryClose(ws) || isDeferredRecoveryClose(ws)) ctx.recovery = true;
 			try {
 				// The app close hook mirrors the app open hook: a connection

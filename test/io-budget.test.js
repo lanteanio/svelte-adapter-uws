@@ -1401,7 +1401,10 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// allocated, or copied.
 	// Shared diagnostics now bound provider exceptions and select stable console IDs.
 	// The updated paths handle error text and leave the frame-copy boundary intact.
-	ingress: 'a8f82d5c0eae50a13109c55976e9f60f3fecc146c144aa9577bcb0246e702845',
+	// Re-pinned for close-frame.js preserving explicit server close intent at
+	// the drain deadline. Only the synchronous close hook encodes the bounded
+	// reason (<=123 bytes). The frame I/O paths are unchanged.
+	ingress: '8821c3a06e8bb0b97cd91beeed69f916bedcf6da87edd65537667594b8d06ae4',
 	// Re-pinned for the publishWireBatch stamping-loop change: the
 	// drift is three scalar locals (a running highest seq and message/byte
 	// accumulators) plus the move of `maxSeenSeq.set`, `stats.m/b` and
@@ -2756,7 +2759,10 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// The updated paths handle error text and leave the frame-copy boundary intact.
 	// Subscribe authorization passes original topic strings as hook metadata.
 	// This shares existing strings and leaves frame bytes and admission unchanged.
-	platform: '1a2ea4155e7314a863bf99901926afad20d62db590ce1354b9eae06df8065763',
+	// Re-pinned for close-frame.js preserving explicit server close intent at
+	// the drain deadline. Only the synchronous close hook encodes the bounded
+	// reason (<=123 bytes). The frame I/O paths are unchanged.
+	platform: '9f6299368c4d41726436619eb4b1179b0b3a15f79c7ff2d95cbb9ba0075f8559',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,
@@ -3333,7 +3339,10 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// evictions. Wire fan-out keeps its existing frame and payload copies.
 	// Shared diagnostics now bound provider exceptions and select stable console IDs.
 	// The updated paths handle error text and leave the frame-copy boundary intact.
-	'wire-fanout': 'aa35e18b703c805cd5beb128812d4b7e78f75aa57f2a91927bd8fd9f9ab7b111',
+	// Re-pinned for close-frame.js preserving explicit server close intent at
+	// the drain deadline. Only the synchronous close hook encodes the bounded
+	// reason (<=123 bytes). The frame I/O paths are unchanged.
+	'wire-fanout': 'b0e7c23d202d3c5eaf10a62a543a486da5c94ba7cdd9c9561e48597d8f5b5ef2',
 	// Re-pinned for the replenish backlog report, whose drift is this graph's
 	// own root module: requestNFrame's optional `queued` serialization arm (a
 	// client-to-server control-frame builder, called on no server frame path)
@@ -3499,7 +3508,10 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// frame byte is read, allocated, or copied.
 	// Shared diagnostics now bound provider exceptions and select stable console IDs.
 	// The updated paths handle error text and leave the frame-copy boundary intact.
-	'delivery-authorization': '560fb59fadc9ab40eb8a166cfd2a0040e6dd7cd722b83cccb6bd6c2611c05a0f',
+	// Re-pinned for close-frame.js preserving explicit server close intent at
+	// the drain deadline. Only the synchronous close hook encodes the bounded
+	// reason (<=123 bytes). The frame I/O paths are unchanged.
+	'delivery-authorization': 'f32af305876f79cd80c1609053ee0218f73e7294d50fbffc9e755b1df1200b2c',
 });
 /**
  * Insert a mutation at its marker. A marker that no longer occurs in the source

@@ -116,6 +116,7 @@ export function closeFrameReason(code, reason) {
 
 /** Shared UTF-8 decoder used on the cold deferred-close path to snapshot mutable byte reasons into an immutable string. */
 const closeReasonDecoder = new TextDecoder('utf-8', { ignoreBOM: true });
+const closeReasonEncoder = new TextEncoder();
 
 /** Per-socket shared guard configuration (populated only when backpressure-safe close is configured). @type {WeakMap<object, CloseGuardConfig>} */
 const guardConfigs = new WeakMap();
@@ -135,6 +136,9 @@ const pendingCloses = new WeakMap();
 
 /** Socket whose deferred recovery close is currently executing native `end()`. @type {object | null} */
 let activeDeferredRecoveryWs = null;
+
+/** Server close intent during the synchronous native close callback at a drain deadline. @type {{ws: object, code: number, sent: string | undefined} | null} */
+let activeDeadlineClose = null;
 
 /** Non-enumerable `send` installed while a socket is pending-close: refuses all further outbound frames immediately. */
 function droppedClosingSend() {
@@ -241,10 +245,15 @@ function deferClose(ws, proto, cfg, code, sent, neededBytes) {
 		entry.timer = null;
 		if (typeof proto.close === 'function') {
 			const previousRecovery = activeDeferredRecoveryWs;
+			const previousDeadlineClose = activeDeadlineClose;
 			if (entry.recovery) activeDeferredRecoveryWs = ws;
+			if (entry.code !== undefined) activeDeadlineClose = { ws, code: entry.code, sent: entry.sent };
 			try { proto.close.call(ws); }
 			catch { /* socket already closed */ }
-			finally { activeDeferredRecoveryWs = previousRecovery; }
+			finally {
+				activeDeferredRecoveryWs = previousRecovery;
+				activeDeadlineClose = previousDeadlineClose;
+			}
 		}
 	}, timeoutMs);
 	if (typeof cfg.onDeferClose === 'function') {
@@ -335,6 +344,19 @@ export function isClosePending(ws) {
  */
 export function isDeferredRecoveryClose(ws) {
 	return activeDeferredRecoveryWs === ws;
+}
+
+/**
+ * Read the server's intended code and reason during a close callback invoked
+ * by the native drain deadline. The close hook can use the intent to tear
+ * down application state even when the peer saw an abnormal disconnect.
+ * @param {object} ws
+ * @returns {{code: number, message: ArrayBuffer} | undefined}
+ */
+export function getCloseDeadlineIntent(ws) {
+	const active = activeDeadlineClose;
+	if (active?.ws !== ws) return undefined;
+	return { code: active.code, message: closeReasonEncoder.encode(active.sent).buffer };
 }
 
 /**

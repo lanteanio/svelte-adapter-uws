@@ -137,7 +137,7 @@ async function runBackpressureSuite(wsUrl) {
 			await new Promise((r) => setTimeout(r, 50));
 		}
 		expect(settled).not.toBeNull();
-		expect(settled.closed.code).toBe(1006);
+		expect(settled.closed).toMatchObject({ code: 4429, reason: 'stalled' });
 		expect(settled.liveConnections).toBe(1);
 		expect(settled.closed.elapsedMs).toBeGreaterThanOrEqual(300);
 		expect(settled.closed.elapsedMs).toBeLessThan(3000);

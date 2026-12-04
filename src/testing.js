@@ -35,7 +35,7 @@ import { runUnsubscribeHook } from './runtime/utils/unsubscribe-hook.js';
 import { authorizeResumeTopics, replayDeniedFrame, takeDeferredRecover, takeDeferredRecovers, returnDeferredRecover } from './runtime/utils/resume-authorization.js';
 import { runOpenHook, runDrainHook, runCloseHook } from './runtime/utils/hook-boundary.js';
 import { guardSocketSubscribe, subscribeToCohort } from './runtime/utils/subscription-topics.js';
-import { DEFAULT_CLOSE_DRAIN_TIMEOUT_MS, guardCloseFrames, closeFrameReason, isClosePending, flushPendingClose, clearPendingClose, isDeferredRecoveryClose } from './runtime/utils/close-frame.js';
+import { DEFAULT_CLOSE_DRAIN_TIMEOUT_MS, guardCloseFrames, closeFrameReason, isClosePending, flushPendingClose, clearPendingClose, getCloseDeadlineIntent, isDeferredRecoveryClose } from './runtime/utils/close-frame.js';
 import { LEAVE_CLOSE_CODE } from './runtime/utils/close-contract.js';
 import { createConnectionPermitCarrier } from './runtime/utils/connection-permit.js';
 import { installAttribution, createAttributionFailureReporter } from './runtime/utils/attribution.js';
@@ -4638,11 +4638,14 @@ export async function createTestServer(options = {}) {
 			}
 			const stats = ud[WS_STATS];
 			const closePlatform = ud[WS_PLATFORM];
+			const intent = getCloseDeadlineIntent(ws);
+			const closeCode = intent?.code ?? code;
+			const closeMessage = intent?.message ?? message;
 			const ctx = stats
 				? {
-					code,
-					message,
-					leave: code === LEAVE_CLOSE_CODE,
+					code: closeCode,
+					message: closeMessage,
+					leave: closeCode === LEAVE_CLOSE_CODE,
 					platform: closePlatform,
 					subscriptions: subs,
 					id: ud[WS_SESSION_ID],
@@ -4652,7 +4655,7 @@ export async function createTestServer(options = {}) {
 					bytesIn: stats.bytesIn,
 					bytesOut: stats.bytesOut
 				}
-				: { code, message, leave: code === LEAVE_CLOSE_CODE, platform: closePlatform, subscriptions: subs };
+				: { code: closeCode, message: closeMessage, leave: closeCode === LEAVE_CLOSE_CODE, platform: closePlatform, subscriptions: subs };
 			if (deliveryAuthorization.isRecoveryClose(ws) || isDeferredRecoveryClose(ws)) ctx.recovery = true;
 			// Mirror production handler.js: the per-connection cleanup (cap
 			// counts, wire-codec state, the connection set) sits in a finally,
