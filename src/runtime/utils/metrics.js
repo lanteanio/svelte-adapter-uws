@@ -52,8 +52,19 @@ import { diagnosticError } from '../diagnostic.js';
 export const METRIC_REGISTRATIONS_SAMPLE = '__adapter_metrics_registrations__';
 
 let registryWrapped = false;
-/** @type {WeakMap<object, any>} */
-let mirroredRegistries = new WeakMap();
+const PLUGIN_METRICS = Symbol.for('svelte-adapter-uws.plugin-metrics');
+/** @type {WeakMap<object, { registry?: any, counters: Map<string, any>, write?: (name: string, labels?: Record<string, string>, value?: number) => void }>} */
+const pluginMetrics = (/** @type {any} */ (globalThis)[PLUGIN_METRICS] ??= new WeakMap());
+let mirrorGeneration = 0;
+
+function pluginMetricsFor(registry) {
+	let state = pluginMetrics.get(registry);
+	if (state === undefined) {
+		state = { counters: new Map() };
+		pluginMetrics.set(registry, state);
+	}
+	return state;
+}
 
 /**
  * name -> labelKey -> counter/gauge value or cumulative histogram state
@@ -189,24 +200,39 @@ export function readMetricMirror() {
 export function resetMetricMirror() {
 	mirror.clear();
 	registryWrapped = false;
-	mirroredRegistries = new WeakMap();
+	mirrorGeneration++;
 }
 
 /**
- * Return the mirrored wrapper for an operator registry previously wrapped by
- * `mirrorRegistry`, or `undefined` when that registry is standalone.
+ * Register plugin counters once per operator registry, even when the app
+ * and the adapter load separate copies of this module. The adapter can
+ * attach its mirror after the app has constructed a plugin.
  * @param {any} registry
  * @returns {any}
  */
-export function resolveMirroredRegistry(registry) {
-	if (registry === null || (typeof registry !== 'object' && typeof registry !== 'function')) return undefined;
-	return mirroredRegistries.get(registry);
+export function pluginMetricRegistry(registry) {
+	const state = pluginMetricsFor(registry);
+	return state.registry ??= {
+		counter(name, help, labelNames) {
+			if (state.counters.has(name)) return state.counters.get(name);
+			const instrument = containMetricInstrument(registry.counter(name, help, labelNames));
+			const counter = {
+				inc(labels, value) {
+					state.write?.(name, labels, typeof value === 'number' ? value : 1);
+					instrument?.inc?.(labels, value);
+				}
+			};
+			state.counters.set(name, counter);
+			state.write?.(name);
+			return counter;
+		}
+	};
 }
 
 /**
  * Snapshot mirror registration state before binding a registry so a throwing
  * `counter()` / `gauge()` / `histogram()` call during `setMetrics()` rolls back
- * any partially registered families, `mirroredRegistries`, and `registryWrapped`.
+ * any partially registered families, plugin counter mirroring, and registry state.
  *
  * @param {any} [registry]
  * @returns {{ rollback(): void }}
@@ -214,18 +240,16 @@ export function resolveMirroredRegistry(registry) {
 export function beginMetricRegistration(registry) {
 	const prevWrapped = registryWrapped;
 	const existingKeys = new Set(mirror.keys());
-	const trackRegistry = registry !== null && (typeof registry === 'object' || typeof registry === 'function');
-	const prevMirrored = trackRegistry ? mirroredRegistries.get(registry) : undefined;
+	const plugin = registry !== null && (typeof registry === 'object' || typeof registry === 'function')
+		? pluginMetricsFor(registry) : undefined;
+	const prevWrite = plugin?.write;
 	return {
 		rollback() {
 			registryWrapped = prevWrapped;
 			for (const key of mirror.keys()) {
 				if (!existingKeys.has(key)) mirror.delete(key);
 			}
-			if (trackRegistry) {
-				if (prevMirrored === undefined) mirroredRegistries.delete(registry);
-				else mirroredRegistries.set(registry, prevMirrored);
-			}
+			if (plugin !== undefined) plugin.write = prevWrite;
 		}
 	};
 }
@@ -329,7 +353,14 @@ export function mirrorRegistry(registry) {
 			};
 		});
 	}
-	mirroredRegistries.set(registry, wrapped);
+	const plugin = pluginMetricsFor(registry);
+	const generation = mirrorGeneration;
+	plugin.write = (name, labels, value) => {
+		if (generation !== mirrorGeneration || !SIGNALS_BY_NAME.has(name)) return;
+		if (!mirror.has(name)) mirror.set(name, new Map());
+		if (value !== undefined) record(name, labels, value, false);
+	};
+	for (const name of plugin.counters.keys()) plugin.write(name);
 	return wrapped;
 }
 

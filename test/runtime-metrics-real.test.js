@@ -67,6 +67,17 @@ describeUWS('runtime platform.setMetrics over real sockets', () => {
 		await server?.stop();
 	});
 
+	it('mirrors Smooth evictions from an app authority created before metrics attachment', async () => {
+		const response = await fetch(server.httpUrl + '/runtime-metrics');
+		expect(response.status).toBe(200);
+		const report = await response.json();
+		for (const queue of ['client', 'server']) {
+			const series = `smooth_commands_evicted_total{queue="${queue}"}`;
+			expect(report.series[series]).toBe(1);
+			expect(report.snapshotText).toContain(series + ' 1');
+		}
+	});
+
 	it('counts 403 bad_origin, 503 capacity, and 429 ip_rate_limit on one single-eval registry', async () => {
 		// 1. 403 foreign origin (rate count = 1/2).
 		const badOrigin = await rawUpgrade(server.port, { Origin: 'http://evil.test' });

@@ -157,6 +157,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Smooth command evictions reach `platform.metricsSnapshot()` when the app loads its own copy of the Smooth plugin or creates the authority before attaching its metrics registry.
+
 - Delivery authorization conformance reports use the installed package version unless a caller supplies a revision. The portable traces run against any package version.
 
 - Native WebSocket closes (`ws.end(code, reason)`) on both the production runtime and `createTestServer` no longer drop their close frame when `ws.getBufferedAmount()` is at or near `maxBackpressure`, preventing slow readers from seeing `1006` instead of `4429`, `4403`, `1013`, or `1008`. When the close frame would exceed `maxBackpressure` (including TLS record headroom), the guard marks the socket closing immediately (blocking further sends, native TopicTree fan-out, control frames, and inbound messages), waits for `drain` to clear headroom before calling native `end(code, reason)`, preserves deferred recovery close attribution, and forcefully closes unresponsive peers after `websocket.closeDrainTimeoutMs` (default `5000` ms, also exposed on `createTestServer` alongside `maxBackpressure` and `closeOnBackpressureLimit`). Normal non-backpressured closes stay synchronous with zero timers, and peer disconnects or forceful closes clear pending timers immediately.

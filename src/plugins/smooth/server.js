@@ -56,22 +56,13 @@
 import { createSharedRandom } from './random.js';
 import { SMOOTH_CAPABILITY, SMOOTH_SCHEMA_VERSION, SMOOTH_TOPIC_PREFIX, SmoothEncodeDict, encodeSmooth } from './codec.js';
 import { WS_CAPS } from '../../runtime/utils.js';
-import { containMetricInstrument, resolveMirroredRegistry } from '../../runtime/utils/metrics.js';
+import { pluginMetricRegistry } from '../../runtime/utils/metrics.js';
 import { wallEpoch } from '../../runtime/runtime.js';
 
 import { readPluginOptions, assertBooleanOption } from '../_shared/options.js';
 
 const AUTHORITY_OPTION_KEYS = new Set(['apply', 'onMissing', 'queueCap', 'maxCommandsPerTick', 'validateCommand', 'metrics', 'onEvict']);
 const WIRE_OPTION_KEYS = new Set(['binary', 'timeSource']);
-/**
- * Cache the contained `smooth_commands_evicted_total` counter per target
- * registry so multiple smooth authorities sharing one strict Prometheus
- * registry (e.g. `platform.metrics` across rooms) do not collide on duplicate
- * metric registration. `null` records a registry whose counter lacked `.inc`.
- * @type {WeakMap<object, any>}
- */
-const evictedCounters = new WeakMap();
-
 // Re-exported so a server-side consumer reaches the whole smooth server
 // surface through one subpath (the topic prefix names the wire topics, the
 // generator serves command-id-seeded draws outside `apply`).
@@ -161,22 +152,12 @@ export function createSmoothAuthority(options) {
 	const onMissing = options.onMissing;
 	const queueCap = options.queueCap ?? DEFAULT_QUEUE_CAP;
 
-	const metricTarget = metrics !== undefined ? (resolveMirroredRegistry(metrics) ?? metrics) : undefined;
-	let mEvicted;
-	if (metricTarget !== undefined) {
-		const cached = evictedCounters.get(metricTarget);
-		if (cached !== undefined) {
-			mEvicted = cached === null ? undefined : cached;
-		} else {
-			mEvicted = containMetricInstrument(metricTarget.counter(
-				'smooth_commands_evicted_total',
-				'Smooth authority queued commands evicted at queueCap by queue',
-				['queue']
-			));
-			if (mEvicted === undefined || typeof mEvicted.inc !== 'function') mEvicted = undefined;
-			evictedCounters.set(metricTarget, mEvicted ?? null);
-		}
-	}
+	const metricTarget = metrics === undefined ? undefined : pluginMetricRegistry(metrics);
+	const mEvicted = metricTarget?.counter(
+		'smooth_commands_evicted_total',
+		'Smooth authority queued commands evicted at queueCap by queue',
+		['queue']
+	);
 
 	let clientEvictedTotal = 0;
 	let serverEvictedTotal = 0;
