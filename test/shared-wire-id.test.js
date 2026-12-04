@@ -75,6 +75,23 @@ describe('shared wire-id table', () => {
 		expect(topics.has('t:0')).toBe(true);
 	});
 
+	it('advances through an occupied window and reclaims an idle slot on the next admission', () => {
+		const topics = new Map();
+		for (let i = 0; i < MAX_SHARED_TOPICS; i++) topics.set('t:' + i, 'cap:1');
+		const idle = 't:' + SHARED_TOPIC_RECLAIM_SCAN;
+		const refs = (topic) => topic === idle ? 0 : 1;
+		const app = { numSubscribers: () => 0 };
+
+		expect(sharedTopicAvailable(topics, 'incoming', app, refs)).toBe(false);
+		expect(topics.size).toBe(MAX_SHARED_TOPICS);
+		expect(topics.keys().next().value).toBe(idle);
+
+		expect(sharedTopicAvailable(topics, 'incoming', app, refs)).toBe(true);
+		expect(topics.size).toBe(MAX_SHARED_TOPICS - 1);
+		expect(topics.has('t:0')).toBe(true);
+		expect(topics.has(idle)).toBe(false);
+	});
+
 	it('returns false without evicting when all scanned candidates are occupied', () => {
 		const topics = new Map();
 		for (let i = 0; i < MAX_SHARED_TOPICS; i++) topics.set('busy:' + i, 'cap:1');

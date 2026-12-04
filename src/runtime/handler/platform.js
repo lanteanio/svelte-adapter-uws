@@ -45,7 +45,7 @@ const RELAY_RECEIVE = Symbol('adapter-uws.relay-receive');
 const BATCH_PREPARED = Symbol('adapter-uws.batch-prepared');
 import { registerWireCodec as _registerWireCodec, getWireCodec } from './codec-registry.js';
 import { cohortTopics, joinSharedCohort, leaveSharedCohort } from './cohort.js';
-import { MAX_SHARED_TOPICS, getSharedWireId, sharedWireIdRefs, sharedTopicAvailable, reportSharedTopicsFull } from './shared-wire-id.js';
+import { getSharedWireId, sharedWireIdRefs, sharedTopicAvailable, reportSharedTopicsFull } from './shared-wire-id.js';
 import { deliverStatefulWireBatch, deliverStatelessWireFanout, encodeStatelessWirePayload } from './wire-fanout.js';
 import { runtimeVersionInfo } from '../version-info.js';
 import { ADAPTER_ERROR_IDS, REQUEST_CLOSED_DETAIL, adapterConsoleLine, adapterErrorMessage } from '../error-registry.js';
@@ -1004,12 +1004,6 @@ export const platform = {
 				existingSharedCap = sharedTopics.get(topic);
 				if (existingSharedCap !== undefined) {
 					sharedAdmitted = true;
-					// Refresh active topics at saturation so hot entries move to the tail
-					// while idle entries remain near the head for reclamation.
-					if (sharedTopics.size >= MAX_SHARED_TOPICS && (sharedWireIdRefs(topic) > 0 || app.numSubscribers(topic) > 0)) {
-						sharedTopics.delete(topic);
-						sharedTopics.set(topic, existingSharedCap);
-					}
 				} else if (app.numSubscribers(topic) > 0) {
 					if (sharedTopicAvailable(sharedTopics, topic, app, sharedWireIdRefs)) {
 						sharedAdmitted = true;

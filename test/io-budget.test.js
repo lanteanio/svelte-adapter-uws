@@ -2762,7 +2762,9 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// Re-pinned for close-frame.js preserving explicit server close intent at
 	// the drain deadline. Only the synchronous close hook encodes the bounded
 	// reason (<=123 bytes). The frame I/O paths are unchanged.
-	platform: '9f6299368c4d41726436619eb4b1179b0b3a15f79c7ff2d95cbb9ba0075f8559',
+	// Re-pinned after removing the shared-topic registry reorder on existing
+	// publishes. Admission still rotates occupied slots. Frame I/O is unchanged.
+	platform: 'af353bd98f15b417d7a94ece33e630289083d2a47dabd6281eea706f5f7a56dc',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,

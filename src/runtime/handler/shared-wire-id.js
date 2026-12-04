@@ -81,7 +81,8 @@ export const SHARED_TOPICS_FULL_REPORT_INTERVAL_MS = 60_000;
  * Check up to SHARED_TOPIC_RECLAIM_SCAN oldest entries per new subscribed topic
  * at saturation. Rotate occupied entries to the back and reclaim the first idle
  * entry (no native subscribers and no live binary cohort refs). An occupied slot
- * keeps its capability and current binary wire-id.
+ * keeps its capability and current binary wire-id. If a window is occupied, the
+ * next admission starts with the following window.
  * @param {Map<string, string>} topics
  * @param {string} topic
  * @param {{numSubscribers(topic: string): number}} app

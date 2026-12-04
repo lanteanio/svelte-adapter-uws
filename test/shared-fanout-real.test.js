@@ -94,6 +94,7 @@ const { pathToFileURL } = require('node:url');
 				return;
 			}
 			if (req.cmd === 'publishTopics') {
+				const firstBefore = sharedTopics.keys().next().value;
 				const walks = measureWalks(() => {
 					for (const topic of req.topics) {
 						platform.publishWire(topic, 'snapshot', { n: req.n ?? 7 }, codec, { seq: false });
@@ -104,7 +105,9 @@ const { pathToFileURL } = require('node:url');
 					ok: true,
 					size: sharedTopics.size,
 					walks,
-					hasFirst: req.topics.length > 0 ? sharedTopics.has(req.topics[0]) : false
+					hasFirst: req.topics.length > 0 ? sharedTopics.has(req.topics[0]) : false,
+					firstBefore,
+					firstAfter: sharedTopics.keys().next().value
 				});
 				return;
 			}
@@ -298,6 +301,16 @@ describeUWS('built-runtime shared binary fan-out saturation and relay', () => {
 			expect(res.size).toBe(Math.min(i + chunk.length, MAX_SHARED_TOPICS));
 			await until(() => frames.binary.length >= i + chunk.length, 15_000);
 		}
+
+		// Existing publishes keep the cohort's position. Admission advances the scan.
+		const beforeActivePublish = frames.binary.length;
+		const activePublish = await rpc('publishTopics', { topics: ['active:0'], n: 37 });
+		expect(activePublish).toMatchObject({
+			size: MAX_SHARED_TOPICS, walks: 0, firstBefore: 'active:0', firstAfter: 'active:0'
+		});
+		await until(() => frames.binary.length === beforeActivePublish + 1);
+		const activeWireId = frames.wireIds.find((frame) => frame.topic === 'active:0').id;
+		expect(parseBinaryFrame(frames.binary.at(-1)).topicId).toBe(activeWireId);
 
 		// 3. Subscribe and publish a 4,097th topic while all 4,096 are occupied.
 		const overflowTopic = 'active:overflow';

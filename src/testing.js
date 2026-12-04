@@ -17,7 +17,7 @@ import { createSeqBound } from './runtime/utils/seq-bound.js';
 import { createByteBudget, controlFrameBytes, MAX_CONTROL_EGRESS_BYTES, CONTROL_EGRESS_WINDOW_MS, CONTROL_FLOOD_CLOSE_CODE } from './runtime/utils/byte-budget.js';
 import { mergeSamples } from './runtime/utils/metrics-merge.js';
 import { buildBinaryFrame, allocWireId, retireWireId, wireIdAnnounce, createCapCounts, createLeaseState, leaseGrantFrame, leaseReportedSaturation, controlFrameTooLargeFrame, DEFAULT_GRANT } from './runtime/wire.js';
-import { MAX_SHARED_TOPICS, createSharedWireIdTable, createSharedTopicsFullReporter, sharedTopicAvailable } from './runtime/handler/shared-wire-id.js';
+import { createSharedWireIdTable, createSharedTopicsFullReporter, sharedTopicAvailable } from './runtime/handler/shared-wire-id.js';
 import { FORBIDDEN_METHODS, send400, send405, endText, endBodyless, sendHandshakeRefusal, assertResponseStatus, scanFraming, sendFramingRefusal } from './runtime/handler/http-helpers.js';
 import { readResponseBytes, discardResponseBody } from './runtime/handler/response-body.js';
 import { webSocketHandshakeRefusal, isWebSocketUpgradeAttempt, readUwsHandshake } from './runtime/utils/ws-handshake.js';
@@ -1930,10 +1930,6 @@ export async function createTestServer(options = {}) {
 					existingSharedCap = sharedTopicsT.get(topic);
 					if (existingSharedCap !== undefined) {
 						sharedAdmitted = true;
-						if (sharedTopicsT.size >= MAX_SHARED_TOPICS && (sharedWireIds.refs(topic) > 0 || app.numSubscribers(topic) > 0)) {
-							sharedTopicsT.delete(topic);
-							sharedTopicsT.set(topic, existingSharedCap);
-						}
 					} else if (app.numSubscribers(topic) > 0) {
 						if (sharedTopicAvailable(sharedTopicsT, topic, app, sharedWireIds.refs)) {
 							sharedAdmitted = true;
