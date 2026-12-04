@@ -114,12 +114,26 @@ synchronously only when an entry actually committed (including when local
 subscriber count is zero, and never on an egress refusal or validation error).
 Calls made while an `authorizeDelivery` policy is deciding defer `onCommit`
 until the deferred operation commits, preserving exact issue order across
-mixed lanes. Each commit payload includes `relayed: boolean`, reporting whether
-the native worker relay accepted the actual write. A full or closed relay ring
-or an exceeded frame or name limit reports `false`, as do single-process
-delivery and `relay: false`. Native recovery still handles peer loss after
-admission. On `publishWireBatch`, a throwing `onCommit` never
-hides a delivery exception; both arrive together as an `AggregateError`.
+mixed lanes. Each commit payload includes `relayed: boolean`. A `true` result
+confirms admission to the sending worker's relay transport. A full ring can
+admit a frame into spill. A closed writer, spill already above the byte ceiling
+or at its age deadline, a frame or name refusal, or a failed `postMessage`
+reports `false`. Disabled or unavailable worker relay also reports `false`.
+
+Peer delivery happens after admission. A later spill overflow or worker exit
+can discard admitted frames before siblings receive them. Broker wrappers
+that use `platform.processId` to suppress echoes based on admission accept
+that risk. See the [broker delivery rules](./tenancy.md#external-bus-egress-configuration).
+
+On the queued publish lanes, including `relayCoalesced`, a commit request
+flushes the pending messages in issue order during the call. An accepted ring
+flush wakes the reader once. With the ring disabled, each flush submits one
+batch through `postMessage`. Requesting a commit result on every queued
+publish incurs that flush cost per call. Ordinary queued publishes share a
+flush at the end of the tick.
+
+On `publishWireBatch`, a throwing `onCommit` and a delivery exception arrive
+together as an `AggregateError`.
 
 When delivering a frame received from an external bus to local subscribers,
 wrappers call `platform.deliverReceived(topic, event, data, options?)` instead

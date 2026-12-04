@@ -250,11 +250,17 @@ commit gate, and receive seam:
   fires synchronously only when the local call actually committed (never on an
   egress refusal, validation throw, or before a deferred `authorizeDelivery`
   operation drains), even when local subscriber count is zero, and reports
-  `relayed: boolean` for whether the native cross-worker relay actually
-  accepted the actual write. Relay from `onCommit` and use `platform.processId`
-  to suppress same-process echoes when `relayed === true`. When the worker
-  relay refuses the write, the external broker copy covers local siblings too.
-  Native recovery handles peer loss after admission.
+  `relayed: boolean` for admission to the sending worker's relay transport.
+  A full ring can accept into spill. When the transport reports `false`, keep
+  the broker copy eligible for local siblings. A wrapper that uses
+  `platform.processId` to suppress same-process echoes on `relayed === true`
+  accepts the risk of loss after admission. A later spill overflow or worker
+  exit can discard admitted frames before sibling delivery. When the wrapper
+  requires confirmed peer delivery, retain a broker delivery path or use its
+  own receipt and recovery mechanism. Forward from `onCommit` to preserve
+  issue order. Requesting a commit result on each queued publish flushes per
+  call and incurs a ring wake-up for an accepted flush or one `postMessage`
+  when the ring is disabled.
 - **Deliver-as-received seam (`platform.deliverReceived`):** when an external
   bus delivers a frame received from another instance to local subscribers, it
   calls `platform.deliverReceived(topic, event, data, { seq, compress, jitterMs, wire })`.
