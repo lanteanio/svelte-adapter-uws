@@ -124,8 +124,8 @@ When delivering a frame received from an external bus to local subscribers,
 wrappers call `platform.deliverReceived(topic, event, data, options?)` instead
 of `platform.publish(..., { relay: false })`. `deliverReceived` is exempt from
 local egress admission and egress charge, never re-relays, and never draws the
-local sequence counter, while preserving explicit external `seq`, `jitterMs`,
-optional binary `wire` codecs, resume-buffer capture, and `authorizeDelivery`.
+local sequence counter. It preserves explicit external `seq`, optional binary `wire`
+codecs, resume-buffer capture, and `authorizeDelivery`. Use `jitterMs` for plain received publishes without a wire codec.
 
 ## Declaring an alternate adapter
 

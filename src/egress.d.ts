@@ -20,7 +20,7 @@ export type EgressTenantResolver = (topic: string) => string | null | undefined;
 export interface ExternalBusEgressOptions {
 	/** Publish-egress ceilings, window, and ledger sizing (same schema and validation as `websocket.egress`). */
 	egress?: EgressOptions | null;
-	/** Pure synchronous `topic -> tenantId | null` resolver for `egress.tenant` ceilings. */
+	/** Pure synchronous topic-to-tenant resolver for `egress.tenant` ceilings. */
 	egressTenantOf?: EgressTenantResolver | null;
 }
 

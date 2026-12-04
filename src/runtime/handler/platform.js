@@ -584,8 +584,9 @@ export const platform = {
 	 * already charged its own publish and/or bus-level egress), never re-relays
 	 * to sibling workers, never bumps the worker publish-rate counter, and never
 	 * draws the local in-memory seq counter. Preserves explicit external `seq`,
-	 * `jitterMs`, optional binary `wire` codec delivery, resume-buffer capture,
-	 * and `authorizeDelivery` policy enforcement.
+	 * optional binary `wire` codec delivery, resume-buffer capture, and
+	 * `authorizeDelivery` policy enforcement. Plain JSON publishes can carry
+	 * a `jitterMs` window.
 	 */
 	deliverReceived(topic, event, data, options) {
 		if (typeof topic !== 'string' || typeof event !== 'string') throw new TypeError('Topic/event names must be strings.');

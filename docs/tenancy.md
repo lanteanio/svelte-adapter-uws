@@ -225,11 +225,11 @@ egress charge law verbatim through one shared configuration surface, ledger,
 commit gate, and receive seam:
 
 - **Bus configuration surface (`ExternalBusEgressOptions`):** pass
-  `{ egress?: EgressOptions, egressTenantOf?: (topic: string) => string | null }`
+  `{ egress?: EgressOptions, egressTenantOf?: EgressTenantResolver }`
   to the bus factory. `egress` uses the exact `EgressOptions` and
   `EgressCeilings` shape, validation (`assertEgressOptions`), and defaults
   (`off` by default - applications that do not opt in are never refused).
-  `egressTenantOf` is a pure synchronous `topic -> tenantId | null` resolver
+  `egressTenantOf` is a pure synchronous resolver that maps a topic to its tenant id or returns `null` or `undefined`
   validated via `assertEgressTenantResolver`.
 - **Shared public ledger (`svelte-adapter-uws/egress`):** import
   `createEgressAccount`, `normalizeEgressOptions`, `assertEgressOptions`,
@@ -255,8 +255,9 @@ commit gate, and receive seam:
   egress charge (never refused even when local ceilings are exhausted), never
   re-relays to sibling workers, never increments the publish-rate counter, and
   never draws the local in-memory sequence counter, while preserving explicit
-  external `seq`, `jitterMs`, binary `wire` codecs, resume-buffer capture, and
-  `authorizeDelivery` enforcement.
+  external `seq`, binary `wire` codecs, resume-buffer capture, and
+  `authorizeDelivery` enforcement. Use `jitterMs` for plain received publishes
+  without a wire codec.
 
 ## The dividing line
 

@@ -526,17 +526,7 @@ export interface EgressOptions {
 	tenant?: EgressCeilings;
 }
 
-/**
- * Shared configuration shape external cross-instance buses (`createPubSubBus`,
- * `createShardedBus`) accept to enforce the adapter's egress charge law across
- * instances. See `svelte-adapter-uws/egress` and `docs/tenancy.md`.
- */
-export interface ExternalBusEgressOptions {
-	/** Publish-egress ceilings, window, and ledger sizing (disabled when omitted). */
-	egress?: EgressOptions | null;
-	/** Pure synchronous `topic -> tenantId | null` resolver for `egress.tenant` ceilings. */
-	egressTenantOf?: ((topic: string) => string | null | undefined) | null;
-}
+export type { ExternalBusEgressOptions } from './egress.d.ts';
 
 /** Commit outcome reported to `options.onCommit` on `publish()` and `publishWire()`. */
 export interface PublishCommit {
@@ -3190,8 +3180,9 @@ export interface Platform {
 	 * refused even when local ceilings are exhausted), never re-relays to
 	 * sibling workers, never increments publish-rate stats, and never draws the
 	 * local in-memory sequence counter. Preserves explicit external `seq`
-	 * (`true` throws `TypeError`), `jitterMs`, optional binary `wire` codec
-	 * delivery, resume-buffer capture, and `authorizeDelivery` enforcement.
+	 * (`true` throws `TypeError`), optional binary `wire` codec delivery,
+	 * resume-buffer capture, and `authorizeDelivery` enforcement. Use
+	 * `jitterMs` for plain received publishes without a wire codec.
 	 */
 	deliverReceived(topic: string, event: string, data?: unknown, options?: {
 		seq?: number | bigint | false | null;
