@@ -111,7 +111,7 @@ export function createMetricMirror() {
 	return { mirror: new Map(), registryWrapped: false, writePluginMetric: undefined };
 }
 
-const workerMetricMirror = createMetricMirror();
+const workerMetricMirror = /* @__PURE__ */ createMetricMirror();
 
 // Separator for the label-set key below. A label VALUE is arbitrary text, so a
 // printable separator can be forged: `{a: 'x,b', c: 'y'}` and
