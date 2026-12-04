@@ -119,16 +119,22 @@ const heartbeatCount = (peer, topic) => topicFrames(peer, topic).filter((frame) 
 	}
 
 	async function watchTopic(peer, topic) {
+		// Observers hold an authorized base subscription without joining the roster.
+		await subscribe(peer, topic, 'watch');
 		peer.send({ type: 'presence-snapshot', topic });
 		const state = await peer.waitFor((frame) => frame?.topic === '__presence:' + topic && frame.event === 'state', 4000);
 		expect(state, 'watcher never received initial state for ' + topic).not.toBeNull();
 		return state.parsed.data;
 	}
 
-	async function joinTopic(peer, topic, ref) {
+	async function subscribe(peer, topic, ref) {
 		peer.send({ type: 'subscribe', topic, ref });
 		const ack = await peer.waitFor((frame) => frame?.type === 'subscribed' && frame.topic === topic && frame.ref === ref, 4000);
-		expect(ack, 'member never received subscribe ack for ' + topic).not.toBeNull();
+		expect(ack, 'subscribe ack for ' + topic).not.toBeNull();
+	}
+
+	async function joinTopic(peer, topic, ref) {
+		await subscribe(peer, topic, ref);
 		const state = await peer.waitFor((frame) => frame?.topic === '__presence:' + topic && frame.event === 'state', 4000);
 		expect(state, 'member never received state snapshot for ' + topic).not.toBeNull();
 		return state.parsed.data;
