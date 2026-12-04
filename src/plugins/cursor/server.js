@@ -194,10 +194,11 @@ const EVENTS = Object.freeze({
  *   where wire bytes dominate. 0 disables the tick; per-cursor `throttle`
  *   then governs broadcast rate.
  * @property {(userData: any) => any} [select] - Extract user-identifying data
- *   from the connection's userData. This is announced on the `catalog` /
- *   `join` channel when a user first appears on a topic - frames that go to
- *   every peer on the topic. The default copies only an own `id` whose value
- *   is a string or finite number. Names, profiles, transport metadata and all
+ *   from the connection's userData. The selected fields appear in `catalog`
+ *   snapshots and `join` announcements. Periodic `roster` confirmations
+ *   resend them to topic subscribers on the 30 s renewal cycle.
+ *   The default copies only an own `id` with a string or finite numeric
+ *   value. Names, profiles, transport metadata and all
  *   other fields require an explicit `select` allowlist. An explicit selector
  *   is an application-owned override and its return value is used as-is.
  *   Should return JSON-serializable data (plain objects, arrays, strings,

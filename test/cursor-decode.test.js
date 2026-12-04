@@ -1,5 +1,5 @@
 // The cursor-store merge in plugins/cursor/decode.js, which the plain store and
-// the canvas worker share: the catalog / join / update / bulk / remove
+// the canvas worker share: the catalog, join, roster, update, bulk and remove
 // semantics, the user/position output join, and the maxAge sweep. The tests
 // assert the exact positionMap / userMap / timestamps state and output Map
 // each event leaves behind.
@@ -68,10 +68,10 @@ describe('cursor decode applyEvent', () => {
 		]);
 	});
 
-	it('hides a position whose user has not been seen via catalog/join', () => {
+	it('hides a position until the user metadata arrives', () => {
 		const state = newState();
 		// A position arrives with no roster entry: tracked internally but never
-		// surfaced in the output until a catalog/join supplies the user.
+		// surfaced in the output until a catalog, join or roster supplies the user.
 		applyEvent(state, { event: 'update', data: { key: 'ghost', data: { x: 9, y: 9 } } }, 1000);
 		expect(mergeOutput(state).size).toBe(0);
 		expect(state.positionMap.has('ghost')).toBe(true);

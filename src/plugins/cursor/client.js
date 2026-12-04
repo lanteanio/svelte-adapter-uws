@@ -24,10 +24,9 @@
  *   - `bulk`     [{key, data}]  - multi-mover coalesced position frame.
  *   - `remove`   {key}          - user gone (catalog + positions cleared).
  *
- * User metadata lives on the catalog channel (catalog + join + roster), positions
- * live on the update/bulk channel. The merge happens here: the public
- * Readable yields `Map<key, {user, data}>`, skipping any position whose
- * user has not yet been seen via catalog/join/roster.
+ * User metadata arrives in `catalog`, `join` and `roster`. Positions
+ * arrive in `update` and `bulk`. The public Readable yields
+ * `Map<key, {user, data}>` once each position has matching user metadata.
  *
  * When `maxAge` is set, cursor entries that haven't received a position
  * update within that window are automatically removed. This makes
@@ -299,9 +298,9 @@ export function cursor(topic, options) {
 
 	const cursorTopic = TOPIC_PREFIX + topic;
 
-	// The catalog/join/update/bulk/remove merge, the output build, and the sweep
-	// live in ./decode.js as pure functions over this `state`; the store here
-	// owns subscription, the writable, and viewport reporting. Keeping the same
+	// decode.js merges catalog, join, roster, update, bulk and remove events,
+	// builds the output, and sweeps expired state. This store owns
+	// subscription, the writable, and viewport reporting. Keeping the same
 	// `state` object across a (re)subscribe cycle (clearing in place rather than
 	// reassigning) keeps every closure below pointing at the live Maps.
 	/** @type {import('./decode.js').CursorState} */

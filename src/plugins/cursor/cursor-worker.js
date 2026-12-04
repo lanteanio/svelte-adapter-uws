@@ -41,9 +41,9 @@
  * on the same surface; `destroy` is terminal and precedes terminate().
  *
  * The render loop applies the same visibility rule as the main-thread
- * store's merge: a position whose user has not yet arrived via catalog/join
- * stays invisible, so worker and fallback paint identical sets for the same
- * frame sequence.
+ * store's merge. A position becomes visible once catalog, join or roster
+ * supplies its user metadata, so worker and fallback paint identical sets
+ * for the same frame sequence.
  *
  * In a real worker this module attaches itself to the global scope on
  * import. Tests import {@link attachCursorWorker} and drive a fake scope
@@ -178,10 +178,9 @@ export function attachCursorWorker(scope) {
 		}
 		const changed = applyEvent(state, decoded);
 		if (changed) markDirty();
-		// Roster deltas always flow to the main thread: they are low-rate
-		// (catalog on snapshot, join/remove per user) and the main thread
-		// needs user metadata both for the optional feed join and to resolve
-		// display-config callbacks against real users.
+		// Forward snapshot catalogs, joins, removals and roster confirmations
+		// that restore metadata. The main thread uses that metadata for the
+		// optional feed join and display-config callbacks.
 		if (decoded.event === 'catalog' || decoded.event === 'join' || decoded.event === 'remove' || (changed && decoded.event === 'roster')) {
 			postRoster();
 		}

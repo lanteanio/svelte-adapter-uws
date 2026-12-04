@@ -31,9 +31,9 @@ export interface CursorOptions<UserData = unknown, UserInfo = unknown> {
 
 	/**
 	 * Extract user-identifying data from a connection's userData.
-	 * This is announced on the `catalog` / `join` channel when a user
-	 * first appears on a topic, not on every position frame - frames
-	 * that go to every peer on the topic. The default copies only an own `id`
+	 * The selected fields appear in `catalog` snapshots and `join`
+	 * announcements. Periodic `roster` confirmations resend them to topic
+	 * subscribers on the 30 s renewal cycle. The default copies only an own `id`
 	 * whose value is a string or finite number. Names, profiles, transport
 	 * metadata and every other field require an explicit selector.
 	 *

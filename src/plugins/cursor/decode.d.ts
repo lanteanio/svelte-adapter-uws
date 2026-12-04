@@ -1,5 +1,5 @@
 /**
- * State the cursor store merge operates on: three Maps keyed by connection key.
+ * Cursor merge state, indexed by connection key.
  */
 export interface CursorState {
 	/** key -> latest position data (from `update` / `bulk`). */
@@ -20,7 +20,7 @@ export interface CursorState {
  *
  * @param state the store's `{ positionMap, userMap, timestamps }`
  * @param event a decoded cursor frame, or `null` for a no-op
- * @param now timestamp stamped onto positions; defaults to the client runtime's monotonic clock
+ * @param now timestamp for positions and roster confirmations, defaulting to the client runtime's monotonic clock
  */
 export function applyEvent(
 	state: CursorState,
