@@ -74,10 +74,11 @@ it('uses the exact qualified npm pack and published candidate identities', () =>
 
 function npmPackInto(pkgDir, destination) {
 	const packArgs = ['pack', '--json', '--ignore-scripts', '--pack-destination', destination];
-	const command = process.platform === 'win32' ? process.execPath : 'npm';
-	const args = process.platform === 'win32'
-		? [join(dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js'), ...packArgs]
-		: packArgs;
+	const npmCli = process.env.npm_execpath || (process.platform === 'win32'
+		? join(dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js')
+		: undefined);
+	const command = npmCli ? process.execPath : 'npm';
+	const args = npmCli ? [npmCli, ...packArgs] : packArgs;
 	const stdout = execFileSync(command, args, {
 		cwd: pkgDir,
 		encoding: 'utf8',

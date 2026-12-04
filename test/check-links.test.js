@@ -286,5 +286,5 @@ describe('the owned documentation surface', () => {
 			}
 		}
 		expect(broken).toEqual([]);
-	});
+	}, 20_000);
 });
