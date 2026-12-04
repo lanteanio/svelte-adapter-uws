@@ -30,6 +30,7 @@
  *     coerced to null inside arrays and at the top level - exactly as
  *     `JSON.stringify` treats them.
  *   - non-finite numbers (NaN, +/-Infinity): encoded as null, as JSON does.
+ *     A floating value on the wire must decode to a finite number.
  *   - a `__proto__` object key decodes to an own data property (never a
  *     prototype swap), exactly as `JSON.parse` defines it.
  *   - integers within [-2^52, 2^52 - 1] use the zigzag varint (compact, exact); every
@@ -187,7 +188,11 @@ function readNode(r, depth) {
 			// un-zigzag: even -> +u/2, odd -> -(u+1)/2. Integer math throughout.
 			return (u % 2 === 0) ? u / 2 : -(u + 1) / 2;
 		}
-		case TAG_FLOAT: return r.f64();
+		case TAG_FLOAT: {
+			const value = r.f64();
+			if (!Number.isFinite(value)) throw new RangeError('wire-value: non-finite float');
+			return value;
+		}
 		case TAG_STRING: return r.str();
 		case TAG_ARRAY: {
 			const n = readCount(r, depth, 1);

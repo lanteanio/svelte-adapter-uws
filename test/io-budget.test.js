@@ -680,6 +680,8 @@ const COPY_AUTHORITY_SYNTAX = Object.freeze({
 // The shared preparation helper can omit the lookup. Neither path copies frame bytes.
 // Relay stream eviction now checks ordinal progress and moves only stream keys
 // and metadata. No envelope bytes enter the retention paths.
+// The compact value decoder validates the numeric result of its existing
+// f64 read. It does not allocate or copy a binary buffer.
 const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// Game admission now returns the exact core route's result to its caller.
 	// The ingress frame and payload still reach the decoder by view. The
@@ -2748,7 +2750,7 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// Commit hooks request an ordered flush and report the existing transport's
 	// write result. The stream transaction walks keys only as it evicts them.
 	// Both changes reuse the existing envelope and ring frame encoding.
-	platform: '091da0ba549e5c554efba36978ae2934a1a7d495c5092c5ac9ba4cf6d0d1519c',
+	platform: 'ecbff2dc6ca0f126154686e553c48860ef18bf9a717f8744ffb12314b92b65d4',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,

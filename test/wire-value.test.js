@@ -73,6 +73,17 @@ describe('wire-value round trips', () => {
 		}
 	});
 
+	it.each([NaN, Infinity, -Infinity])('rejects non-finite floating values from the reader (%s)', (value) => {
+		class NonFiniteReader extends ByteReader {
+			f64() {
+				super.f64();
+				return value;
+			}
+		}
+		const reader = new NonFiniteReader(encodeValue(0.5));
+		expect(() => readValue(reader)).toThrow('wire-value: non-finite float');
+	});
+
 	it('round-trips unicode strings', () => {
 		for (const v of ['ascii', 'grüße', 'straße', 'emoji 🎮🕹️', '日本語', '\u0000\u001f']) {
 			expect(roundTrip(v)).toBe(v);
