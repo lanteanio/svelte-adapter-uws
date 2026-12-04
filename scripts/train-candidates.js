@@ -9,9 +9,12 @@
  *   node scripts/train-candidates.js record --candidates FILE --name PKG --version VER --commit SHA --tarball REL.tgz [--node V] [--npm V] [--platform P]
  *   node scripts/train-candidates.js verify --candidates FILE [--allow-partial]
  *   node scripts/train-candidates.js verify-qualification --candidates FILE --report REPORT.json [--report REPORT2.json ...]
+ *   node scripts/train-candidates.js verify-publish --candidates FILE --checkout DIRECTORY --report REPORT.json
+ *   node scripts/train-candidates.js record-registry --candidates FILE --report REPORT.json [--report REPORT2.json ...]
  */
-import { createHash } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, posix, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gunzipSync } from 'node:zlib';
@@ -25,6 +28,7 @@ import {
 	TRAIN_QUALIFICATION_SCHEMA,
 	adapterMember,
 	bundlesNative,
+	fetchPackuments,
 	siblingMember,
 	trainQualificationReportErrors,
 	tupleGraphErrors
@@ -54,6 +58,128 @@ export function hashTarballBytes(bytes) {
 		integrity: 'sha512-' + createHash('sha512').update(bytes).digest('base64'),
 		shasum: createHash('sha1').update(bytes).digest('hex')
 	};
+}
+
+/**
+ * Verify that registry identities still refer to the exact qualified bytes.
+ * Hosted publication may omit gitHead. A registry gitHead, when present,
+ * always has to agree with the frozen commit.
+ * @param {Array<{ name: string, version: string, commit: string, integrity: string, shasum: string }>} packages
+ * @param {Record<string, any>} packuments
+ * @param {boolean} [requireCommit]
+ */
+export function verifyCandidateRegistry(packages, packuments, requireCommit = false) {
+	for (const candidate of packages) {
+		const published = packuments[candidate.name]?.versions?.[candidate.version];
+		const identity = candidate.name + '@' + candidate.version;
+		if (published?.dist?.integrity !== candidate.integrity || published?.dist?.shasum !== candidate.shasum) {
+			throw new Error(identity + ' has no matching published integrity and shasum');
+		}
+		if ((requireCommit || published.gitHead !== undefined) && published.gitHead !== candidate.commit) {
+			throw new Error(identity + ' has no matching registry gitHead');
+		}
+	}
+}
+
+/**
+ * Confirm a pack receipt describes one frozen candidate and its exact bytes.
+ * @param {{ name: string, version: string, integrity: string, shasum: string }} candidate
+ * @param {unknown} receipt
+ */
+export function verifyCandidatePackReceipt(candidate, receipt) {
+	if (!Array.isArray(receipt) || receipt.length !== 1) throw new Error('npm pack must report exactly one candidate');
+	const [packed] = receipt;
+	if (packed?.name !== candidate.name || packed?.version !== candidate.version ||
+		packed?.integrity !== candidate.integrity || packed?.shasum !== candidate.shasum) {
+		throw new Error('npm pack receipt does not match ' + candidate.name + '@' + candidate.version);
+	}
+}
+
+/** @param {string} checkout */
+function readCleanCheckout(checkout) {
+	const gitDirectory = resolve(checkout, '.git');
+	if (!existsSync(gitDirectory) || !statSync(gitDirectory).isDirectory()) {
+		throw new Error('verification must run against the primary clone with a .git directory');
+	}
+	const git = (args) => execFileSync('git', args, { cwd: checkout, encoding: 'utf8' }).trim();
+	if (git(['status', '--porcelain', '--untracked-files=all'])) throw new Error('candidate checkout contains changes');
+	return git(['rev-parse', 'HEAD']);
+}
+
+/** @param {string} checkout */
+function readDryRunPack(checkout) {
+	const windows = process.platform === 'win32';
+	const pack = spawnSync(windows ? 'npm.cmd' : 'npm', ['pack', '--dry-run', '--json'], {
+		cwd: checkout, encoding: 'utf8', shell: windows, windowsHide: true,
+		timeout: 120_000, maxBuffer: 8 * 1024 * 1024
+	});
+	if (pack.error || pack.status !== 0) throw new Error('npm pack dry run failed: ' + (pack.error?.message ?? pack.stderr));
+	try { return JSON.parse(pack.stdout); }
+	catch { throw new Error('npm pack must write a JSON-only receipt'); }
+}
+
+/** @param {string} candidatesPath @param {string[]} reports */
+function requireQualification(candidatesPath, reports) {
+	if (!candidatesPath || reports.length === 0) throw new Error('a candidate manifest and at least one qualification report are required');
+	const qualification = verifyQualificationEvidence(candidatesPath, reports);
+	if (!qualification.ok) throw new Error(qualification.errors.join('\n'));
+	return qualification.candidates.packages;
+}
+
+/** @param {string} checkout @param {string} candidatesPath @param {string[]} reports */
+async function verifyPublish(checkout, candidatesPath, reports) {
+	if (!checkout) throw new Error('verify-publish requires --checkout');
+	const packages = requireQualification(candidatesPath, reports);
+	const head = readCleanCheckout(checkout);
+	const pkg = JSON.parse(readFileSync(resolve(checkout, 'package.json'), 'utf8'));
+	const index = packages.findIndex((entry) => entry.name === pkg.name);
+	const candidate = packages[index];
+	if (!candidate || candidate.version !== pkg.version || candidate.commit !== head) {
+		throw new Error('checkout name, version and HEAD must match a frozen candidate');
+	}
+	if (index > 0) verifyCandidateRegistry(packages.slice(0, index), await fetchPackuments(), true);
+	verifyCandidatePackReceipt(candidate, readDryRunPack(checkout));
+	if (readCleanCheckout(checkout) !== head) throw new Error('candidate HEAD changed during verification');
+	return candidate;
+}
+
+/** @param {string} file @param {ReturnType<typeof buildTrainRecordFromRegistry>} record */
+function appendTrainRecord(file, record) {
+	const lock = file + '.lock';
+	const tmp = file + '.' + randomUUID();
+	const handle = openSync(lock, 'wx');
+	try {
+		const doc = JSON.parse(readFileSync(file, 'utf8'));
+		if (doc.schemaVersion !== 1 || !Array.isArray(doc.records)) throw new Error('invalid development train record file');
+		if (doc.records.some((entry) => entry.adapter === record.adapter)) throw new Error(record.adapter + ' already has a train record');
+		doc.records.push(record);
+		writeFileSync(tmp, JSON.stringify(doc, null, '\t') + '\n', { flag: 'wx' });
+		renameSync(tmp, file);
+	} finally {
+		try { if (existsSync(tmp)) unlinkSync(tmp); }
+		finally { closeSync(handle); unlinkSync(lock); }
+	}
+}
+
+/** @param {string} candidatesPath @param {string[]} reports */
+async function recordRegistry(candidatesPath, reports) {
+	const packages = requireQualification(candidatesPath, reports);
+	const root = fileURLToPath(new URL('../', import.meta.url));
+	const packuments = await fetchPackuments();
+	verifyCandidateRegistry(packages, packuments);
+	const versions = Object.fromEntries(packages.map((entry) => [entry.name, entry.version]));
+	const commits = Object.fromEntries(packages.map((entry) => [entry.name, entry.commit]));
+	const expectedReportDir = `docs/qualification/${versions[ADAPTER]}/`;
+	const reportPaths = reports.map((file) => relative(root, realpathSync(file)).split(sep).join('/'));
+	if (new Set(reportPaths).size !== reportPaths.length || reportPaths.some((file) => !file.startsWith(expectedReportDir))) {
+		throw new Error('use each qualification report once from ' + expectedReportDir);
+	}
+	const record = buildTrainRecordFromRegistry({
+		packuments, adapterVersion: versions[ADAPTER], siblings: versions, commits,
+		qualificationReports: reportPaths, verifiedAt: new Date().toISOString()
+	});
+	appendTrainRecord(resolve(root, 'docs/train-records.json'), record);
+	return record;
 }
 
 /**
@@ -609,7 +735,7 @@ function parseFlags(argv, { valueFlags = [], repeatableFlags = [], booleanFlags 
 	return { values, lists, booleans };
 }
 
-function main() {
+async function main() {
 	const [command, ...argv] = process.argv.slice(2);
 	if (command === 'record') {
 		const { values } = parseFlags(argv, {
@@ -659,14 +785,26 @@ function main() {
 		console.log('train-candidates: verified ' + result.reports.length + ' qualification report(s) against ' + candidates);
 		return;
 	}
-	throw new Error('unknown command ' + JSON.stringify(command) + '; use record, verify, or verify-qualification');
+	if (command === 'verify-publish' || command === 'record-registry') {
+		const { values, lists } = parseFlags(argv, {
+			valueFlags: command === 'verify-publish' ? ['--candidates', '--checkout'] : ['--candidates'],
+			repeatableFlags: ['--report']
+		});
+		if (command === 'verify-publish') {
+			const candidate = await verifyPublish(values['--checkout'], values['--candidates'], lists['--report']);
+			console.log('train-candidates: verified publication inputs for ' + candidate.name + '@' + candidate.version);
+		} else {
+			const record = await recordRegistry(values['--candidates'], lists['--report']);
+			console.log('train-candidates: appended registry train record for ' + record.adapter);
+		}
+		return;
+	}
+	throw new Error('unknown command ' + JSON.stringify(command) + '; use record, verify, verify-qualification, verify-publish, or record-registry');
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-	try {
-		main();
-	} catch (error) {
+	main().catch((error) => {
 		console.error('train-candidates FAILED:\n- ' + error.message);
 		process.exitCode = 1;
-	}
+	});
 }

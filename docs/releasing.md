@@ -300,7 +300,9 @@ Capture the prior `next` map before either route starts.
 2. Before each by-hand publication, check that the primary clone is clean and
    `git rev-parse HEAD` matches the candidate commit. Compare both digests
    from `npm pack --dry-run --json` with `candidates.json` and confirm earlier
-   members are on npm with the qualified digests. Run plain `npm publish`
+   members are on npm with the qualified digests. Run
+   `node scripts/train-candidates.js verify-publish --candidates <file> --checkout <clone> --report <report>`
+   from the adapter tooling checkout to check those inputs. Run plain `npm publish`
    from that clone. npm uses `publishConfig.tag`, which is `next` for a
    prerelease. The hosted route publishes to `candidate` through OIDC.
 3. Check each published version's `dist.integrity`, `dist.shasum`, and
@@ -309,7 +311,9 @@ Capture the prior `next` map before either route starts.
    `npm view` for the exact version before attempting another publication.
 4. Record the immutable versions, actual pointer mutations, and qualification
    receipts in one ledger-only dev commit. Append one entry to
-   `docs/train-records.json` and run `node scripts/check-compatibility.js --registry`.
+   `docs/train-records.json` via `node scripts/train-candidates.js record-registry --candidates <file> --report <report>`.
+   Pass each committed report using a separate `--report` argument, then run
+   `node scripts/check-compatibility.js --registry`.
    A by-hand publish already moves the channel pointer. A hosted publish moves
    `next` only after all three candidate versions exist and registry verification
    passes. Record each verified move and the subsequent quarantine cleanup.

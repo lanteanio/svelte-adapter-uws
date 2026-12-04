@@ -32,6 +32,8 @@ import {
 	recordPackedCandidate,
 	validateCandidatesManifest,
 	validateTrainQualificationReport,
+	verifyCandidatePackReceipt,
+	verifyCandidateRegistry,
 	verifyCandidatesTarballs,
 	verifyQualificationEvidence
 } from '../scripts/train-candidates.js';
@@ -43,6 +45,32 @@ const NATIVE_SPEC = REPO_PKG.optionalDependencies['uWebSockets.js'];
 const STABLE_ROW_CSV = readFileSync(join(REPO, 'docs', 'compatibility.v2.csv'), 'utf8')
 	.trim().split(/\r?\n/).find((line) => line.includes(',stable,'));
 const WORKFLOW_HEADS = readFileSync(join(REPO, '.github', 'workflows', 'cross-repo-heads.yml'), 'utf8');
+
+it('uses the exact qualified npm pack and published candidate identities', () => {
+	const candidate = {
+		name: PUBLISH_ORDER[0], version: '0.6.0-next.9000', commit: 'a'.repeat(40),
+		...hashTarballBytes(Buffer.from('candidate'))
+	};
+	const withReceipt = (fields) => [{ ...candidate, ...fields }];
+	const packuments = (fields = {}) => ({
+		[candidate.name]: {
+			versions: {
+				[candidate.version]: {
+					dist: { integrity: candidate.integrity, shasum: candidate.shasum },
+					...fields
+				}
+			}
+		}
+	});
+	expect(() => verifyCandidatePackReceipt(candidate, withReceipt({}))).not.toThrow();
+	expect(() => verifyCandidatePackReceipt(candidate, withReceipt({ shasum: 'b'.repeat(40) }))).toThrow(/does not match/);
+	expect(() => verifyCandidatePackReceipt(candidate, [])).toThrow(/one candidate/);
+	expect(() => verifyCandidateRegistry([candidate], packuments({ gitHead: candidate.commit }), true)).not.toThrow();
+	expect(() => verifyCandidateRegistry([candidate], packuments(), true)).toThrow(/gitHead/);
+	expect(() => verifyCandidateRegistry([candidate], packuments())).not.toThrow();
+	expect(() => verifyCandidateRegistry([candidate], packuments({ gitHead: 'b'.repeat(40) }))).toThrow(/gitHead/);
+	expect(() => verifyCandidateRegistry([candidate], packuments({ dist: { integrity: 'other', shasum: candidate.shasum } }))).toThrow(/integrity/);
+});
 
 function npmPackInto(pkgDir, destination) {
 	const packArgs = ['pack', '--json', '--ignore-scripts', '--pack-destination', destination];
