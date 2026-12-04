@@ -1410,7 +1410,9 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// the drain deadline. Only the synchronous close hook encodes the bounded
 	// reason (<=123 bytes). The frame I/O paths are unchanged.
 	// Observer authorization adds a hook marker, with no ingress byte access.
-	ingress: '1fedbe02511288640fa129283c23fbae9d15b613c063e344ee6d804570e56b35',
+	// The shared metrics helpers register and detach scoped writers using Maps
+	// and registry references. This bookkeeping carries names and numbers only.
+	ingress: '2d14a8070e084b4a9f2aef61bd3361cbf36c697db4268ac36bbdb23065e2454f',
 	// Re-pinned for the publishWireBatch stamping-loop change: the
 	// drift is three scalar locals (a running highest seq and message/byte
 	// accumulators) plus the move of `maxSeenSeq.set`, `stats.m/b` and
@@ -2774,7 +2776,9 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// and pass an authorization-only flag. Frame byte handling is unchanged.
 	// Re-pinned for requestTopic attaching the application topic to its
 	// delivery descriptor. The request frame serialization and copies are unchanged.
-	platform: '9eb69eacb56f982329dec541b7dd99c48aa238351981d9e8b7b09400839a70a8',
+	// The shared metrics helpers register and detach scoped writers using Maps
+	// and registry references. This bookkeeping carries names and numbers only.
+	platform: '0cd4aa0f85550aa122439384e53bb39d15fb7188ca2a1d2acb8011370b7a3d58',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,
@@ -3358,7 +3362,9 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// any frame buffer or fan-out operation.
 	// Re-pinned for requestTopic attaching the application topic to its
 	// delivery descriptor. The request frame serialization and copies are unchanged.
-	'wire-fanout': '178eae62b4e43bb3fe07100b75a4041300e2407ae454f177477cca27c2df47b6',
+	// The shared metrics helpers register and detach scoped writers using Maps
+	// and registry references. This bookkeeping carries names and numbers only.
+	'wire-fanout': '2d3ddb1accdf8889017285de3b77963d50ec04432ec06ef90f38db697106afde',
 	// Re-pinned for the replenish backlog report, whose drift is this graph's
 	// own root module: requestNFrame's optional `queued` serialization arm (a
 	// client-to-server control-frame builder, called on no server frame path)
