@@ -52,13 +52,14 @@ import { diagnosticError } from '../diagnostic.js';
 export const METRIC_REGISTRATIONS_SAMPLE = '__adapter_metrics_registrations__';
 
 let registryWrapped = false;
-const PLUGIN_METRICS = Symbol.for('svelte-adapter-uws.plugin-metrics');
 /** @typedef {(name: string, labels?: Record<string, string>, value?: number) => boolean} PluginMetricWriter */
-/** @type {WeakMap<object, { registry?: any, counters: Map<string, any>, writers: Set<PluginMetricWriter> }>} */
-const pluginMetrics = (/** @type {any} */ (globalThis)[PLUGIN_METRICS] ??= new WeakMap());
-let writePluginMetric = createPluginMetricWriter();
+/** @type {PluginMetricWriter | undefined} */
+let writePluginMetric;
 
 function pluginMetricsFor(registry) {
+	const key = Symbol.for('svelte-adapter-uws.plugin-metrics');
+	/** @type {WeakMap<object, { registry?: any, counters: Map<string, any>, writers: Set<PluginMetricWriter> }>} */
+	const pluginMetrics = (/** @type {any} */ (globalThis)[key] ??= new WeakMap());
 	let state = pluginMetrics.get(registry);
 	if (state === undefined) {
 		state = { counters: new Map(), writers: new Set() };
@@ -82,8 +83,9 @@ function createPluginMetricWriter() {
 
 function bindPluginMetrics(registry) {
 	const state = pluginMetricsFor(registry);
-	state.writers.add(writePluginMetric);
-	for (const name of state.counters.keys()) writePluginMetric(name);
+	const write = writePluginMetric ??= createPluginMetricWriter();
+	state.writers.add(write);
+	for (const name of state.counters.keys()) write(name);
 }
 
 function emitPluginMetric(state, name, labels, value) {
@@ -226,7 +228,7 @@ export function readMetricMirror() {
 export function resetMetricMirror() {
 	mirror.clear();
 	registryWrapped = false;
-	writePluginMetric = createPluginMetricWriter();
+	writePluginMetric = undefined;
 }
 
 /**
