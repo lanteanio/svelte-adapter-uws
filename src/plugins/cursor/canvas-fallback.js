@@ -103,5 +103,7 @@ export function startCanvasFallback(fb, { canvas, gpu, gpuThreshold, smooth, hid
 		cancelFrame(fb.raf);
 		if (fb.feedTimer !== null) clearIntervalTimer(fb.feedTimer);
 		fb.renderer?.dispose();
+		fb.renderer = null;
+		fb.smoother = null;
 	};
 }

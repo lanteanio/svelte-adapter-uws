@@ -570,12 +570,13 @@ function cursorOnCanvas(topic, options) {
 			refCount = 1;
 			activeTeardown?.();
 			activeTeardown = null;
-			console.warn('cursor: could not start main-thread rendering', error);
+			console.warn('[svelte-adapter-uws] Could not start main-thread cursor rendering', error);
 		});
 
 		return function teardown() {
 			if (--refCount > 0) return;
 			fallback = null;
+			activeTeardown = null;
 			unwatchMotionPreference();
 			unwatchSelf();
 			unsub();

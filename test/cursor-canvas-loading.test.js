@@ -79,5 +79,6 @@ it('collects current cursor data during a deferred canvas import and discards an
 		{ event: { topic, event: 'update', data: { key: 'peer', data: { x: 20, y: 30 } } }, receivedAt: expect.any(Number) }
 	]);
 	unmountAgain();
+	handle.destroy();
 	expect(loader.stop).toHaveBeenCalledOnce();
 });

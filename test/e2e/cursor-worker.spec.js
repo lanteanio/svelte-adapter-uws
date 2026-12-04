@@ -91,6 +91,31 @@ test('canvas mount boots the render worker and remote movers paint without touch
 	m.ws.close();
 });
 
+test('loads the main-thread fallback and paints when workers are unavailable', async ({ page, baseURL }) => {
+	await page.addInitScript(() => { delete globalThis.Worker; });
+	await page.goto('/cursors');
+	await expect(page.locator('#mounted')).toHaveText('true');
+
+	const m = await mover(baseURL, 'e2e-board');
+	try {
+		m.move(80, 60);
+		await expect(page.locator('#feed-size')).toHaveText('1');
+		const canvas = page.locator('#cursor-canvas');
+		await expect.poll(() => canvas.evaluate((element) => {
+			const rect = element.getBoundingClientRect();
+			const context = element.getContext('2d');
+			const pixel = context?.getImageData(
+				Math.round(80 * element.width / rect.width),
+				Math.round(60 * element.height / rect.height), 1, 1
+			);
+			return pixel?.data[3] ?? 0;
+		})).toBeGreaterThan(0);
+		expect(page.workers()).toHaveLength(0);
+	} finally {
+		m.ws.close();
+	}
+});
+
 test('a mover at known coordinates paints in the mapped canvas region across the viewport ladder', async ({ page, baseURL }) => {
 	test.setTimeout(120000);
 	// Narrow mobile to wide desktop. The canvas is a fixed 400x300 board with
