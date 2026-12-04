@@ -22,7 +22,7 @@ import { join } from 'node:path';
 import { FIXTURE_VARIANTS, variantOut } from '../fixture/variants.js';
 
 const fixtureDir = fileURLToPath(new URL('../fixture', import.meta.url));
-const srcDir = fileURLToPath(new URL('../../src', import.meta.url));
+const repoRoot = fileURLToPath(new URL('../..', import.meta.url));
 // ONE lock for the whole fixture, not one per variant: two `vite build`s in the
 // same cwd corrupt each other's .svelte-kit/ regardless of where their output
 // goes, so variants serialize behind the same lock and only the stamp is
@@ -39,9 +39,7 @@ function digestTree(hash, dir, prefix) {
 	// Sort for a stable digest across platforms/readdir orders.
 	entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 	for (const entry of entries) {
-		// Skip EVERY variant's output dir (build, build-grant, ...), not just the
-		// default one - a build output must never feed its own digest.
-		if (entry.name === 'node_modules' || entry.name.startsWith('build') || entry.name === '.svelte-kit' || entry.name === '.build-lock') continue;
+		if (entry.name === 'node_modules') continue;
 		const full = join(dir, entry.name);
 		const relative = `${prefix}/${entry.name}`;
 		if (entry.isDirectory()) {
@@ -82,23 +80,25 @@ function sourceDigest(variant) {
 	return digest;
 }
 
-function computeSourceDigest(variant) {
+export function computeSourceDigest(variant, root = repoRoot) {
 	const hash = createHash('sha256');
+	const fixture = join(root, 'test', 'fixture');
 	// The variant name and the table that maps it to an adapter config both
 	// change what gets baked into the handler, so both key the digest.
 	hash.update(`variant:${variant}\0`);
-	digestFile(hash, 'fixture/variants.js', join(fixtureDir, 'variants.js'));
-	digestTree(hash, srcDir, 'adapter/src');
-	digestTree(hash, join(fixtureDir, 'src'), 'fixture/src');
-	digestTree(hash, join(fixtureDir, 'static'), 'fixture/static');
-	digestFile(hash, 'fixture/svelte.config.js', join(fixtureDir, 'svelte.config.js'));
-	digestFile(hash, 'fixture/vite.config.js', join(fixtureDir, 'vite.config.js'));
+	digestFile(hash, 'fixture/variants.js', join(fixture, 'variants.js'));
+	digestTree(hash, join(root, 'src'), 'adapter/src');
+	// Fixture outputs sit beside these input directories and are never walked.
+	digestTree(hash, join(fixture, 'src'), 'fixture/src');
+	digestTree(hash, join(fixture, 'static'), 'fixture/static');
+	digestFile(hash, 'fixture/svelte.config.js', join(fixture, 'svelte.config.js'));
+	digestFile(hash, 'fixture/vite.config.js', join(fixture, 'vite.config.js'));
 	// Manifests, so a dependency bump (uWebSockets.js, @sveltejs/kit) or a
 	// fixture dep change invalidates the build too.
-	digestFile(hash, 'fixture/package.json', join(fixtureDir, 'package.json'));
-	digestFile(hash, 'package.json', fileURLToPath(new URL('../../package.json', import.meta.url)));
+	digestFile(hash, 'fixture/package.json', join(fixture, 'package.json'));
+	digestFile(hash, 'package.json', join(root, 'package.json'));
 	try {
-		digestFile(hash, 'fixture/package-lock.json', join(fixtureDir, 'package-lock.json'));
+		digestFile(hash, 'fixture/package-lock.json', join(fixture, 'package-lock.json'));
 	} catch { /* no lockfile - the manifests still key the digest */ }
 	return hash.digest('hex');
 }
