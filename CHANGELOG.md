@@ -348,7 +348,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Clarified the `vite dev` unsequenced publish contract in `README.md`, `docs/source-gaps.md`, and `src/index.d.ts`: `vite dev` validates `seq` options as in production (invalid values still throw) but leaves application publish envelopes unsequenced (default, `seq: true`, and explicit numeric/bigint `seq` alike) because the dev server holds no cross-reload sequence counters and HMR reloads would otherwise reset sequences; pass `{ seq: false }` on external-source gap notices (`__realtime.gap`) so all three surfaces agree.
 
-- Vite dev now matches production and `createTestServer` when reporting peer-initiated closes with codes `1012`–`1014` and `3000`–`3999` to the application. The close hook receives `1006` and the reason `Received invalid close payload`, so presence applies its configured reconnect grace on each surface. Adapter-initiated closes retain their explicit code and reason.
+- Vite dev now matches production and `createTestServer` when reporting peer-initiated closes with codes `1012`-`1014` and `3000`-`3999` to the application. The close hook receives `1006` and the reason `Received invalid close payload`, so presence applies its configured reconnect grace on each surface. Adapter-initiated closes retain their explicit code and reason.
 
 - `createTestServer` now mirrors production's ambiguous-framing scan (`400` with connection close) on WebSocket handshake and path-GET refusals (malformed `426`/`400` handshakes, short `Sec-WebSocket-Key`, siege `503`, in-flight over-capacity `503`, connection-capacity `503`, and navigation `426`/`503`), covered over raw TCP sockets in `test/request-framing-real.test.js`.
 
