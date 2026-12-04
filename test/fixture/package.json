@@ -14,7 +14,7 @@
     "@sveltejs/kit": "2.70.4",
     "svelte": "^5.0.0",
     "svelte-adapter-uws": "file:../..",
-    "ws": "^8.21.0"
+    "ws": "^8.23.1"
   },
   "devDependencies": {
     "@sveltejs/vite-plugin-svelte": "^5.0.0",
