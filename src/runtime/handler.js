@@ -1214,8 +1214,9 @@ if (WS_ENABLED) {
 				});
 				if (gOpenFds !== undefined && ++fdSampleTick >= 5) {
 					fdSampleTick = 0;
-					const openFds = countOpenFds();
-					if (openFds !== null) gOpenFds.set(openFds);
+					// An unreadable directory invalidates the previous sample, including
+					// when the process has no descriptor left to open the directory.
+					gOpenFds.set(countOpenFds() ?? NaN);
 				}
 			};
 			counters.activeMetricsRegistry = registry;

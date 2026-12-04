@@ -22,7 +22,7 @@ async function boot(soft, check) {
 	delete env.NOTIFY_SOCKET;
 	Object.assign(env, { HOST: '127.0.0.1', PORT: String(assignedPort), ORIGIN: 'http://localhost' });
 	const child = spawn(process.execPath, [childPath, String(soft)], {
-		env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe']
+		env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe', 'ipc']
 	});
 	let output = '';
 	try {
@@ -46,7 +46,7 @@ async function boot(soft, check) {
 		});
 		const port = output.match(/Listening on http:\/\/127\.0\.0\.1:(\d+)/)?.[1];
 		expect(port, output).toBeTruthy();
-		await check(`http://127.0.0.1:${port}`, () => output);
+		await check(`http://127.0.0.1:${port}`, () => output, child);
 	} finally {
 		if (child.exitCode === null && child.signalCode === null) {
 			const exited = once(child, 'exit');
@@ -77,6 +77,22 @@ describeUWS('file-descriptor preflight and gauges on the built runtime', () => {
 			expect((await scrape(url)).get('fd_soft_limit')).toBe(soft);
 		});
 	}, 40000);
+
+	it('replaces the last descriptor sample when a directory read returns EMFILE', async () => {
+		await boot(16384, async (url, _output, child) => {
+			const sample = async () => {
+				const response = await fetch(url + '/runtime-metrics');
+				expect(response.status).toBe(200);
+				const { snapshotText } = await response.json();
+				return /^open_fds (\S+)$/m.exec(snapshotText)?.[1];
+			};
+			await expect.poll(sample, { timeout: 15000 }).toBe('42');
+			child.send('emfile');
+			await expect.poll(sample, { timeout: 15000 }).toBe('NaN');
+			child.send('readable');
+			await expect.poll(sample, { timeout: 15000 }).toBe('42');
+		});
+	}, 55000);
 
 	it('exports native descriptor sources only where the platform supplies them', async () => {
 		await boot('native', async url => {
