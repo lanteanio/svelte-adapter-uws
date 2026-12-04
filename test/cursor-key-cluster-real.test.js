@@ -46,6 +46,11 @@ import { connectRealClient, EVAL_TIME_ENV, freePort, hasUWS } from './helpers/re
 		return 'ws://127.0.0.1:' + port + '/ws';
 	}
 
+	async function subscribeBase(peer, room) {
+		peer.send({ type: 'subscribe', topic: room, ref: 1 });
+		expect(await peer.waitFor(frame => frame?.type === 'subscribed' && frame.topic === room && frame.ref === 1)).not.toBeNull();
+	}
+
 	async function mover(url, name, otherThread) {
 		for (let attempt = 0; attempt < 12; attempt++) {
 			const peer = await connectRealClient(url, { headers: { cookie: 'token=' + name } });
@@ -56,8 +61,7 @@ import { connectRealClient, EVAL_TIME_ENV, freePort, hasUWS } from './helpers/re
 			const thread = who.parsed.data.threadId;
 			expect(thread).toBeGreaterThan(0);
 			if (thread === otherThread) continue;
-			peer.send({ type: 'subscribe', topic, ref: 1 });
-			expect(await peer.waitFor(frame => frame?.type === 'subscribed' && frame.topic === topic && frame.ref === 1)).not.toBeNull();
+			await subscribeBase(peer, topic);
 			peer.send({ type: 'cursor-snapshot', topic });
 			const you = await peer.waitFor(frame => frame?.topic === '__cursor:' + topic && frame.event === 'you', 4000);
 			expect(you).not.toBeNull();
@@ -118,6 +122,7 @@ import { connectRealClient, EVAL_TIME_ENV, freePort, hasUWS } from './helpers/re
 		expect(moverWho).not.toBeNull();
 		const moverThread = moverWho.parsed.data.threadId;
 
+		await subscribeBase(moverPeer, lateTopic);
 		moverPeer.send({ type: 'cursor-snapshot', topic: lateTopic });
 		const moverYou = await moverPeer.waitFor(frame => frame?.topic === cursorTopic && frame.event === 'you', 4000);
 		expect(moverYou).not.toBeNull();
@@ -167,6 +172,7 @@ import { connectRealClient, EVAL_TIME_ENV, freePort, hasUWS } from './helpers/re
 
 		// Worker B's initial snapshot catalog contains only worker B's local movers,
 		// so the remote mover on worker A is absent initially.
+		await subscribeBase(lateObserver, lateTopic);
 		lateObserver.send({ type: 'cursor-snapshot', topic: lateTopic });
 		const catalogFrame = await lateObserver.waitFor(frame => frame?.topic === cursorTopic && frame.event === 'catalog', 4000);
 		expect(catalogFrame).not.toBeNull();

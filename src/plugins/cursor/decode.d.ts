@@ -20,7 +20,7 @@ export interface CursorState {
  *
  * @param state the store's `{ positionMap, userMap, timestamps }`
  * @param event a decoded cursor frame, or `null` for a no-op
- * @param now timestamp stamped onto positions; defaults to the client runtime clock (`Date.now()` unless a harness injects one)
+ * @param now timestamp stamped onto positions; defaults to the client runtime's monotonic clock
  */
 export function applyEvent(
 	state: CursorState,
@@ -44,7 +44,7 @@ export function mergeOutput(
  *
  * @param state the store's `{ positionMap, userMap, timestamps }`
  * @param maxAge expiry window in ms
- * @param now current time; defaults to the client runtime clock (`Date.now()` unless a harness injects one)
+ * @param now current time; defaults to the client runtime's monotonic clock
  */
 export function sweepExpired(state: CursorState, maxAge: number, now?: number): boolean;
 
