@@ -11,6 +11,7 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseExpressionAt } from 'acorn';
 import { describe, expect, it } from 'vitest';
 
 const pluginsDir = fileURLToPath(new URL('../src/plugins', import.meta.url));
@@ -49,6 +50,16 @@ function publishCallSites(rawSource, file) {
 	return sites;
 }
 
+function declaresSequenceAuthority(call) {
+	const expression = parseExpressionAt(call, 0, { ecmaVersion: 'latest' });
+	const options = expression.arguments[expression.callee.property.name === 'publish' ? 3 : 4];
+	return options?.type === 'ObjectExpression' && options.properties.some((property) => {
+		if (property.type !== 'Property' || property.computed) return false;
+		const key = property.key;
+		return key.type === 'Identifier' ? key.name === 'seq' : key.type === 'Literal' && key.value === 'seq';
+	});
+}
+
 describe('bundled plugin publishes declare cluster sequence authority', () => {
 	it('every plugin publish site passes seq authority or forwards caller options', () => {
 		const failures = [];
@@ -58,7 +69,7 @@ describe('bundled plugin publishes declare cluster sequence authority', () => {
 			let source;
 			try { source = readFileSync(serverPath, 'utf8'); } catch { continue; }
 			for (const site of publishCallSites(source, `src/plugins/${entry.name}/server.js`)) {
-				const declaresSeq = /\bseq\s*:/.test(site.call);
+				const declaresSeq = declaresSequenceAuthority(site.call);
 				// A wrapper that relays the CALLER's options bag (channels
 				// validation, throttle coalescing) is the caller's publish;
 				// the app's own obligation is documented at the platform
@@ -77,12 +88,21 @@ describe('bundled plugin publishes declare cluster sequence authority', () => {
 	it('the scan itself can fail', () => {
 		// A guard that cannot fire is worse than no guard: prove the scanner
 		// flags an undeclared publish and accepts the two legal shapes.
-		const bad = "platform.publish(topic, event, data);";
-		const badSites = publishCallSites(bad, 'synthetic');
-		expect(badSites).toHaveLength(1);
-		expect(/\bseq\s*:/.test(badSites[0].call)).toBe(false);
-		const declared = "platform.publish(topic, event, data, { seq: false });";
-		expect(/\bseq\s*:/.test(publishCallSites(declared, 'synthetic')[0].call)).toBe(true);
+		for (const undeclared of [
+			'platform.publish(topic, event, data)',
+			'platform.publish(topic, event, { seq })',
+			'platform.publish(topic, event, data, { metadata: { seq } })',
+			'platform.publishWire(topic, event, data, { seq })'
+		]) {
+			expect(declaresSequenceAuthority(publishCallSites(undeclared, 'synthetic')[0].call)).toBe(false);
+		}
+		for (const declared of [
+			'platform.publish(topic, event, data, { seq: false })',
+			'platform.publish(topic, event, data, { seq })',
+			'platform.publishWire(topic, event, data, codec, { seq })'
+		]) {
+			expect(declaresSequenceAuthority(publishCallSites(declared, 'synthetic')[0].call)).toBe(true);
+		}
 		for (const forwarded of [
 			"platform.publish(topic, event, validated, options)",
 			"platform.publish(topic, p.event, p.data, p.options)",

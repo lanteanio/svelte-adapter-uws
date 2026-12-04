@@ -560,18 +560,25 @@ describeUWS('relay receive paths record every frame (built runtime)', () => {
 		state.streamTracking.enabled = true;
 		const topic = 'relay-recv-retention';
 		const subscriber = await subscriberSocket(topic, ['relay.resync:1']);
-		const before = subscriber.frames.find(frame => frame.type === 'subscribed' && frame.topic === topic).epoch;
-		relayOne(topic, 1, 71);
-		relayOne(topic, 3, 71);
-		for (let i = 0; i < 4097; i++) relayOne('relay-retention-churn:' + i, 1, 72, { seq: null });
-		await new Promise(resolve => setTimeout(resolve, 100));
-		expect(subscriber.frames.some(frame => frame.topic === '__replay:' + topic && frame.event === 'rehydrate')).toBe(true);
-		expect(subscriber.frames.some(frame => frame.topic === '__replay:' + topic && frame.event === 'gap')).toBe(false);
-		const later = await subscriberSocket(topic, null);
-		const after = later.frames.find(frame => frame.type === 'subscribed' && frame.topic === topic).epoch;
-		expect(after).not.toBe(before);
-		expect([...state.originStreams.values()].reduce((sum, origins) => sum + origins.size, 0)).toBeLessThanOrEqual(4096);
-		subscriber.ws.close(); later.ws.close();
+		let later;
+		try {
+			const before = subscriber.frames.find(frame => frame.type === 'subscribed' && frame.topic === topic).epoch;
+			// The first arrival leaves a prefix hole. With no further progress,
+			// this stream is eligible for eviction when the registry fills.
+			relayOne(topic, 3, 71);
+			expect(state.originStreams.get(topic).get(71)).toMatchObject({ w: 0, hi: 3 });
+			for (let i = 0; i < 4097; i++) relayOne('relay-retention-churn:' + i, 1, 72, { seq: null });
+			expect(state.originStreams.has(topic)).toBe(false);
+			await expect.poll(() => subscriber.frames.some(frame => frame.topic === '__replay:' + topic && frame.event === 'rehydrate')).toBe(true);
+			expect(subscriber.frames.some(frame => frame.topic === '__replay:' + topic && frame.event === 'gap')).toBe(false);
+			later = await subscriberSocket(topic, null);
+			const after = later.frames.find(frame => frame.type === 'subscribed' && frame.topic === topic).epoch;
+			expect(after).not.toBe(before);
+			expect([...state.originStreams.values()].reduce((sum, origins) => sum + origins.size, 0)).toBeLessThanOrEqual(4096);
+		} finally {
+			subscriber.ws.close();
+			later?.ws.close();
+		}
 	}, 30000);
 
 
