@@ -1,6 +1,8 @@
 import { connect } from './client.js';
-import { clientStreamFactory } from './client-connection.js';
+import { clientStreamFactory, singleton, singletonClosed } from './client-connection.js';
 import { openReliableStream, reliableStreamUrl } from './client-webtransport-socket.js';
+
+const reliableConnections = new WeakSet();
 
 /**
  * Open the bundled client's reliable stream against a WebTransport endpoint.
@@ -19,6 +21,11 @@ export function connectWebTransport(options) {
 	} else if (options.resolveUrl === undefined) {
 		throw new TypeError('WebTransport requires url or resolveUrl');
 	}
+	if (singleton && !singletonClosed && !reliableConnections.has(singleton)) {
+		throw new TypeError('Close the existing WebSocket connection before choosing WebTransport');
+	}
 	const connectionOptions = { ...options, [clientStreamFactory]: openReliableStream };
-	return connect(connectionOptions);
+	const connection = connect(connectionOptions);
+	reliableConnections.add(connection);
+	return connection;
 }

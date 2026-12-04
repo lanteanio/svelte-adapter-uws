@@ -140,13 +140,13 @@ export function openReliableStream(url) {
 	/** @type {StreamClose | null} */
 	let peerClose = null;
 
-	/** @param {number} error */
-	function reset(error) {
+	/** @param {number} error @param {number} [reportedError] */
+	function reset(error, reportedError = error) {
 		if (terminal) return;
 		const reason = webTransportStreamError(TransportError, error);
 		const aborted = sendFinished ? undefined : writer?.abort(reason);
 		const cancelled = receiveFinished ? undefined : reader?.cancel(reason);
-		finish(error, Promise.allSettled([aborted, cancelled]));
+		finish(reportedError, Promise.allSettled([aborted, cancelled]));
 	}
 
 	/** @param {number} [error] @param {Promise<unknown>} [streamClosing] */
@@ -265,8 +265,19 @@ export function openReliableStream(url) {
 		reader = stream.readable.getReader();
 		writer = stream.writable.getWriter();
 		while (!terminal) {
-			const { done, value } = await reader.read();
+			let record;
+			try { record = await reader.read(); }
+			catch (error) {
+				receiveFinished = true;
+				if (error instanceof TransportError && typeof error.streamErrorCode === 'number') {
+					// The peer's RESET_STREAM ends the receive direction. Answer with
+					// NO_ERROR and retain its code for recovery accounting.
+					reset(STREAM_ERROR.NO_ERROR, error.streamErrorCode);
+				} else failed(error);
+				return;
+			}
 			if (terminal) return;
+			const { done, value } = record;
 			if (done) {
 				receiveFinished = true;
 				decode.finish();

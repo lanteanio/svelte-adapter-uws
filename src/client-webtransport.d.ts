@@ -11,6 +11,7 @@ export type WebTransportConnectOptions = Omit<ConnectOptions, 'path' | 'url' | '
 
 /**
  * Use the bundled client on one WebTransport reliable stream. Call before
- * creating client stores. Reconnects use the selected carriage for every attempt.
+ * creating client stores. Close any existing WebSocket connection first.
+ * Reconnects use the selected carriage for every attempt.
  */
 export function connectWebTransport(options: WebTransportConnectOptions): WSConnection;

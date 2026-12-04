@@ -11,7 +11,8 @@ For short-lived credentials pass `resolveUrl` instead of `url` and return a
 fresh HTTPS endpoint for each connection attempt. The client declares
 `lantean.reliable:1` in the CONNECT query and opens one bidirectional stream
 after the session is accepted. Reconnects open a fresh session on the same
-carriage. Applications choose the carriage before creating the singleton.
+carriage. Close an existing WebSocket connection before calling
+`connectWebTransport()`. The call throws while the WebSocket connection is active.
 `send()` and `sendSerialized()` report whether the local stream accepted the
 record. A successful call does not confirm delivery to the server.
 

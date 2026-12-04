@@ -1,10 +1,13 @@
 import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { connect } from 'svelte-adapter-uws/client';
 import { connectWebTransport } from 'svelte-adapter-uws/client/webtransport';
-import { createStreamRecordReader, encodeStreamClose, encodeStreamMessage, MAX_STREAM_MESSAGE_BYTES, STREAM_ERROR } from '../src/client-stream-records.js';
+import { createStreamRecordReader, encodeStreamClose, encodeStreamMessage, MAX_PENDING_STREAM_RECORDS, MAX_STREAM_MESSAGE_BYTES, STREAM_ERROR, StreamRecordError } from '../src/client-stream-records.js';
 import { openReliableStream } from '../src/client-webtransport-socket.js';
 
 const vector = JSON.parse(readFileSync(new URL('../test-vectors/webtransport-stream.json', import.meta.url), 'utf8'));
+const schema = JSON.parse(readFileSync(new URL('../protocol.schema.json', import.meta.url), 'utf8'))['x-webtransport'];
+const { reliableStream, streamErrors } = schema;
 
 function fromRecord(record) {
 	const payload = Buffer.from(record.payloadHex, 'hex');
@@ -12,6 +15,46 @@ function fromRecord(record) {
 }
 
 describe('reliable stream transcript', () => {
+	it('uses the frozen schema limits and error registry', () => {
+		expect(MAX_STREAM_MESSAGE_BYTES).toBe(reliableStream.maximumSenderMessageBytes);
+		expect(MAX_STREAM_MESSAGE_BYTES).toBe(reliableStream.defaultReceiverMessageBytes);
+		expect(MAX_PENDING_STREAM_RECORDS).toBe(reliableStream.minimumPendingRecords);
+		expect(STREAM_ERROR).toEqual(streamErrors);
+	});
+
+	it.each(vector.validRecords)('accepts $reason', ({ recordHex, kind, reportsCode, decoded }) => {
+		const message = vi.fn();
+		const close = vi.fn();
+		const reader = createStreamRecordReader(message, close);
+		for (const byte of Buffer.from(recordHex, 'hex')) reader.read(Uint8Array.of(byte));
+		reader.finish();
+		if (kind === 'close') {
+			expect(close.mock.calls).toEqual([[reportsCode, decoded?.reason ?? '']]);
+			expect(message).not.toHaveBeenCalled();
+			expect(Buffer.from(encodeStreamClose(decoded?.code, decoded?.reason)).toString('hex')).toBe(recordHex);
+		} else {
+			expect(message.mock.calls).toEqual([[new ArrayBuffer(0)]]);
+			expect(close).not.toHaveBeenCalled();
+		}
+	});
+
+	const invalid = [
+		...vector.invalidPrefixes.map(({ hex, ...entry }) => ({ ...entry, recordHex: hex })),
+		...vector.invalidRecords
+	];
+	it.each(invalid)('refuses $reason with $error', ({ recordHex, error }) => {
+		const reader = createStreamRecordReader(() => {}, () => {});
+		let refusal;
+		try {
+			for (const byte of Buffer.from(recordHex, 'hex')) reader.read(Uint8Array.of(byte));
+			reader.finish();
+		} catch (error) {
+			refusal = error;
+		}
+		expect(refusal).toBeInstanceOf(StreamRecordError);
+		expect(refusal?.code).toBe(streamErrors[error]);
+	});
+
 	it('writes the frozen transcript and reads arbitrary fragmented records', () => {
 		const wire = Buffer.from(vector.concatenatedHex, 'hex');
 		const delivered = [];
@@ -71,6 +114,7 @@ class TestTransport {
 		this.ready = new Promise((resolve) => { this.accept = resolve; });
 		this.closed = new Promise((resolve) => { this.endSession = resolve; });
 		this.openedStreams = 0;
+		this.sessionCloses = 0;
 		this.sent = [];
 		this.closes = [];
 		this.resets = [];
@@ -102,6 +146,7 @@ class TestTransport {
 	}
 
 	close() {
+		this.sessionCloses++;
 		this.incomingBidi.close();
 		this.incomingUni.close();
 		this.endSession();
@@ -112,7 +157,11 @@ class TestTransport {
 	}
 
 	welcome() { this.push({ type: 'welcome', sessionId: 'session' }); }
-	stopped(code = STREAM_ERROR.NO_ERROR) { this.input.error(new TestStreamError('', { streamErrorCode: code })); }
+	resetByPeer(code) { this.input.error(new TestStreamError('', { streamErrorCode: code })); }
+	loseSession() {
+		this.endSession();
+		this.input.error(new TestStreamError('Session ended'));
+	}
 }
 
 describe('opt-in reliable connection', () => {
@@ -127,6 +176,7 @@ describe('opt-in reliable connection', () => {
 		}
 		TestTransport.heldConnect = TestTransport.heldWrites = false;
 		TestTransport.opened.length = 0;
+		vi.useRealTimers();
 		vi.unstubAllGlobals();
 	});
 
@@ -135,6 +185,117 @@ describe('opt-in reliable connection', () => {
 		vi.stubGlobal('WebTransportError', TestStreamError);
 		vi.stubGlobal('WebSocket', undefined);
 	}
+
+	function observeStream() {
+		const socket = openReliableStream(HTTPS);
+		socket.onopen = vi.fn();
+		socket.onmessage = vi.fn();
+		socket.onclose = vi.fn();
+		return { socket, peer: TestTransport.opened[0] };
+	}
+
+	it('rejects late opt-in while a WebSocket is active and allows opt-in after close', () => {
+		setup();
+		const close = vi.fn();
+		vi.stubGlobal('WebSocket', class {
+			readyState = 0;
+			close = close;
+		});
+		connection = connect({ url: 'wss://localhost/ws' });
+		expect(() => connectWebTransport({ url: HTTPS })).toThrow(/close the existing WebSocket/i);
+		expect(close).not.toHaveBeenCalled();
+		expect(TestTransport.opened).toHaveLength(0);
+		connection.close();
+		connection = connectWebTransport({ url: HTTPS });
+		expect(connectWebTransport({ url: HTTPS })).toBe(connection);
+		expect(TestTransport.opened).toHaveLength(1);
+	});
+
+	it('does not open or deliver application records before welcome', async () => {
+		setup();
+		const { socket, peer } = observeStream();
+		peer.push({ topic: 'board', event: 'snapshot', data: [] });
+		await new Promise(setImmediate);
+		expect(socket.onopen).not.toHaveBeenCalled();
+		expect(socket.onmessage).not.toHaveBeenCalled();
+		expect(socket.readyState).toBe(0);
+		peer.input.enqueue(encodeStreamClose(1008, 'policy'));
+		peer.input.close();
+		await expect.poll(() => socket.onclose.mock.calls).toEqual([[{ code: 1008, reason: 'policy' }]]);
+		expect(peer.closes).toEqual([[1008, 'policy']]);
+	});
+
+	it('responds to a bare FIN with NO_ERROR and reports abnormal closure', async () => {
+		setup();
+		const { socket, peer } = observeStream();
+		peer.welcome();
+		await expect.poll(() => socket.readyState).toBe(1);
+		peer.input.close();
+		await expect.poll(() => peer.resets).toEqual([streamErrors.NO_ERROR]);
+		expect(peer.stops).toEqual([]);
+		expect(socket.onclose.mock.calls).toEqual([[{ code: reliableStream.closeRecord.laneEndedWithoutCloseReportsCode, reason: '' }]]);
+	});
+
+	it('reports abnormal closure if the session ends before a stream opens', async () => {
+		setup();
+		TestTransport.heldConnect = true;
+		const { socket, peer } = observeStream();
+		peer.loseSession();
+		await expect.poll(() => socket.onclose.mock.calls).toEqual([[{ code: reliableStream.closeRecord.laneEndedWithoutCloseReportsCode, reason: '' }]]);
+		peer.accept();
+		await new Promise(setImmediate);
+		expect(peer.openedStreams).toBe(0);
+		expect(peer.resets).toEqual([]);
+		expect(peer.stops).toEqual([]);
+	});
+
+	it('reports session loss in a partial record without resetting the stream', async () => {
+		setup();
+		const { socket, peer } = observeStream();
+		peer.welcome();
+		await expect.poll(() => socket.readyState).toBe(1);
+		const record = encodeStreamMessage(JSON.stringify({ topic: 'board', event: 'snapshot', data: [] })).record;
+		peer.input.enqueue(record.subarray(0, record.length - 1));
+		await new Promise(setImmediate);
+		peer.loseSession();
+		await expect.poll(() => socket.onclose.mock.calls).toEqual([[{ code: reliableStream.closeRecord.laneEndedWithoutCloseReportsCode, reason: '' }]]);
+		expect(socket.onmessage).toHaveBeenCalledOnce();
+		expect(peer.resets).toEqual([]);
+		expect(peer.stops).toEqual([]);
+	});
+
+	it('ignores data after a local close but reports the peer close it reads', async () => {
+		setup();
+		const { socket, peer } = observeStream();
+		peer.welcome();
+		await expect.poll(() => socket.readyState).toBe(1);
+		socket.close(1000, 'leaving');
+		await expect.poll(() => peer.closes).toEqual([[1000, 'leaving']]);
+		peer.push({ topic: 'board', event: 'left', data: null });
+		peer.input.enqueue(encodeStreamClose(1001, 'peer ended'));
+		peer.input.close();
+		await expect.poll(() => socket.onclose.mock.calls).toEqual([[{ code: 1001, reason: 'peer ended' }]]);
+		expect(socket.onmessage).toHaveBeenCalledOnce();
+	});
+
+	it('keeps the session open only until the bounded wait for the peer expires', async () => {
+		setup();
+		vi.useFakeTimers();
+		const { socket, peer } = observeStream();
+		peer.welcome();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(socket.readyState).toBe(1);
+		socket.close(1000);
+		await vi.advanceTimersByTimeAsync(4999);
+		expect(peer.closes).toEqual([[1000, '']]);
+		expect(peer.sessionCloses).toBe(0);
+		expect(socket.onclose).not.toHaveBeenCalled();
+		await vi.advanceTimersByTimeAsync(1);
+		expect(peer.stops).toEqual([streamErrors.NO_ERROR]);
+		expect(peer.resets).toEqual([]);
+		expect(peer.sessionCloses).toBe(1);
+		expect(socket.onclose.mock.calls).toEqual([[{ code: reliableStream.closeRecord.laneEndedWithoutCloseReportsCode, reason: '' }]]);
+	});
 
 	it('waits for CONNECT and welcome, then shares the bundled client and preserves binary messages', async () => {
 		setup();
@@ -189,8 +350,10 @@ describe('opt-in reliable connection', () => {
 			first.push({ type: 'subscribed', topic: 'board', ref: 50 });
 			first.push({ type: 'subscribed', topic: 'history', ref: 50 });
 			await new Promise(setImmediate);
-			first.stopped(STREAM_ERROR.RECORD_TOO_LARGE);
+			first.resetByPeer(streamErrors.RECORD_TOO_LARGE);
 			await expect.poll(() => truncations.slice().sort()).toEqual(['__replay:board', '__replay:ledger']);
+			expect(first.resets).toEqual([streamErrors.NO_ERROR]);
+			expect(first.stops).toEqual([]);
 			await expect.poll(() => TestTransport.opened.length).toBe(2);
 			expect(first.openedStreams).toBe(1);
 			const second = TestTransport.opened[1];
