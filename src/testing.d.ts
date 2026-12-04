@@ -57,7 +57,7 @@ export interface TestServerOptions<UserData = unknown> {
 	reconnectDispersalMs?: number;
 	/**
 	 * Three-layer admission control on the WebSocket upgrade path. Same
-	 * wiring as the production handler's `wsOptions.upgradeAdmission`
+	 * wiring as the production adapter's `websocket.upgradeAdmission`
 	 * setting. The layers are opt-in and default to disabled (`0`);
 	 * `maxDeferred` defaults to `1024` only while pacing is enabled.
 	 *

@@ -775,8 +775,9 @@ export function isSubscriptionSettled(ws) {
  * `releaseSubscription`, wire unsubscribe, or revoked subscribe unwind, and
  * once with `null` on socket close after close accounting has settled.
  * Returns an idempotent stop function, or `null` when the socket is closed,
- * settled, or has no subscription registry. A throwing listener is contained
- * and cannot disrupt accounting, close teardown, or sibling listeners.
+ * settled, or has no subscription registry. Listeners must be synchronous.
+ * The adapter does not observe returned promises. Synchronous throws are
+ * contained and cannot disrupt accounting, close teardown, or sibling listeners.
  * @param {any} ws
  * @param {(topic: string | null) => void} listener
  * @returns {(() => void) | null}
@@ -1622,10 +1623,15 @@ export const WS_PLATFORM = Symbol.for('adapter-uws.ws.platform');
 export const WS_CAPS = Symbol.for('adapter-uws.ws.caps');
 
 /**
- * Per-connection binary wire-id allocation for `0x03` topic frames:
- * `{ byName: Map<topicName, number>, next: number }`. Allocated lazily on the
- * first binary publish to a connection (never for JSON-only connections, so
- * the common case pays nothing). The id replaces the topic string on the wire;
+ * Per-connection binary wire-id allocation for `0x03` topic frames.
+ * The slot has `byName`, `next`, and an optional `hasGameDrop` flag. Each
+ * `byName` value is a numeric wire id or `{ id, gameJson: true, firstDrop }`
+ * for a room that switched to JSON after a dropped frame. That entry's
+ * `id` is null when no wire id remains assigned. `firstDrop` records the
+ * earliest refused sequence, or zero when the wire-id announcement failed.
+ * `hasGameDrop` indicates that at least one room has such an entry.
+ * The slot is allocated lazily on the first binary
+ * publish to a connection. The id replaces the topic string on the wire;
  * the server announces each `name -> id` assignment to the client in a
  * `{type:'wire-id'}` control frame the first time it emits a binary frame for
  * that topic. Per-connection and reset on reconnect - no cross-reconnect id

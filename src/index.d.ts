@@ -3094,7 +3094,7 @@ export interface Platform {
 	 * off. Pass `{ seq: false }` to skip stamping for high-cardinality or
 	 * perf-sensitive topics where the counter map would grow unbounded.
 	 *
-	 * Under `vite dev`, all publish envelopes are left unsequenced (default,
+	 * Under `vite dev`, application publish envelopes are unsequenced (default,
 	 * `seq: true`, and explicit numeric/bigint `seq` alike, though invalid
 	 * `seq` values still throw): the dev server holds no cross-reload sequence
 	 * counters so HMR reloads would otherwise reset sequences. Exercise resume
@@ -3131,7 +3131,7 @@ export interface Platform {
 	 *     column, an object - throws naming the legal forms rather than
 	 *     silently drawing the counter.
 	 *     Under `vite dev`, valid `seq` options are accepted for parity
-	 *     (invalid values still throw) and all publish envelopes stay
+	 *     (invalid values still throw) and application publish envelopes stay
 	 *     unsequenced because the dev server holds no cross-reload sequence
 	 *     counters.
 	 *     In a multi-worker runtime, an omitted/`true` seq throws because each

@@ -143,8 +143,9 @@ export function releaseSubscription(ws: SubscribableConnection, topic: string): 
  *   the connection's subscription registry.
  *
  * Call the returned idempotent stop function to stop observing (safe to call
- * repeatedly and after socket close). A throwing listener is contained and
- * cannot disrupt accounting, close teardown, or sibling listeners.
+ * repeatedly and after socket close). Listeners must be synchronous. The
+ * adapter does not observe returned promises. Synchronous throws are contained
+ * and cannot disrupt accounting, close teardown, or sibling listeners.
  *
  * @returns An idempotent stop function, or `null` when the socket is closed,
  *   its subscription registry has settled, or it has no subscription registry.
@@ -162,7 +163,7 @@ export function observeSubscriptionRemovals(
  * registry has settled; `false` otherwise.
  */
 export function isSubscriptionSettled(
-	ws: SubscribableConnection & { getBufferedAmount?(): number }
+	ws: (SubscribableConnection & { getBufferedAmount?(): number }) | null | undefined
 ): boolean;
 
 /**

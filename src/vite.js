@@ -1079,8 +1079,8 @@ export default function uws(options = {}) {
 	/**
 	 * Dev-mode equivalent of `platform.deliverReceived`: delivers a received
 	 * external-bus envelope locally exempt from egress admission and charge,
-	 * preserving explicit `seq`, `jitterMs`, resume capture, and
-	 * `authorizeDelivery`.
+	 * preserving explicit `seq`, resume capture, and `authorizeDelivery`.
+	 * It preserves `jitterMs` only for deliveries without a wire codec.
 	 */
 	function deliverReceived(topic, event, data, options) {
 		if (typeof topic !== 'string' || typeof event !== 'string') throw new TypeError('Topic/event names must be strings.');
