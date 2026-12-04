@@ -63,6 +63,7 @@ async function bundleForBrowser(contents) {
 		text: result.outputFiles[0].text,
 		raw: bytes.length,
 		brotli: brotliCompressSync(bytes).length,
+		inputs: Object.keys(result.metafile.inputs).map((file) => file.replaceAll('\\', '/')),
 		modules
 	};
 }
@@ -113,14 +114,19 @@ describe('browser client bundle size', () => {
 		}
 	});
 
-	it('leaves websocket subscription internals out of client and plugin bundles', async () => {
-		const subpaths = Object.keys(pkg.exports).filter((subpath) => subpath.endsWith('/client') || subpath === './plugins/crdt/channel');
+	it('leaves server-only modules out of client and plugin bundles', async () => {
+		const subpaths = Object.keys(pkg.exports).filter((subpath) => subpath.endsWith('/client')
+			|| subpath.startsWith('./client/') || subpath === './plugins/crdt/channel');
 		for (const subpath of subpaths) {
 			const contents = 'export * from ' + JSON.stringify(pkg.name + subpath.slice(1));
-			const { modules } = await bundleForBrowser(contents);
+			const { inputs, modules } = await bundleForBrowser(contents);
 			const names = Object.keys(modules);
 			for (const internal of ['ws-symbols', 'subscription-topics', 'topic']) {
 				expect(names, subpath).not.toContain('src/runtime/utils/' + internal + '.js');
+			}
+			if (subpath === './plugins/smooth/client') {
+				// Check the resolved graph even if tree shaking removes all encoder bytes.
+				expect(inputs, subpath).not.toContain('src/plugins/smooth/cell-codec.js');
 			}
 		}
 	});
