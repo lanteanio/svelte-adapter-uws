@@ -49,8 +49,19 @@ describe('compact value decode limits', () => {
 	});
 
 	it('reserves sibling slots before allocating nested containers', () => {
-		const value = [new Array(32767).fill(null), new Array(32767).fill(null)];
-		expect(() => roundTrip(value)).toThrow('node limit exceeded');
+		const value = [[null, null], [null]];
+		const bytes = encodeValue(value);
+		const enough = new ByteReader(bytes);
+		enough.valueNodes = 65536 - 6;
+		expect(readValue(enough)).toEqual(value);
+		expect(enough.valueNodes).toBe(65536);
+
+		const limited = new ByteReader(bytes);
+		limited.valueNodes = 65536 - 4;
+		// The outer array reserves both siblings. The first nested array then
+		// has room for only one child and refuses before reading either child.
+		expect(() => readValue(limited)).toThrow('node limit exceeded');
+		expect(limited.remaining).toBe(2 + encodeValue(value[1]).length);
 	});
 });
 
