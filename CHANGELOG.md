@@ -52,6 +52,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - **Compatibility:** Additive; the non-evicting hot path is unchanged, per-entity counters clear on `remove` / `removeWs`, and throwing `onEvict` callbacks are contained and counted in `onEvictErrorsTotal`.
   - **Detail:** [Added engineering detail](#added).
 
+- **Added: replay hooks handle requests during subscription admission.** Route replay requests through `replay.hooks.message` or `replay.handleReplay()` to receive a typed denial when the server refuses a request, let the client retry after the next subscription acknowledgement, and keep replay handling consistent for requests that arrive while subscription admission is still pending.
+  - **Affects:** Applications using the in-memory replay plugin with custom message hooks or reducers.
+  - **Action:** Use the plugin hook or helper for replay requests and handle `denied` events in `onReplay()` subscribers and scan reducers.
+  - **Requires:** The server and bundled client from this version for automatic retry after a subscription acknowledgement.
+  - **Compatibility:** Existing replay data and truncation events keep their shapes. The client store also emits a denied event with a refusal code.
+  - **Detail:** [Replay engineering detail](#added).
+
 - **Fixed: backpressured close frames deliver their close code instead of 1006.** Closing a native WebSocket whose outbound buffer is at or near `maxBackpressure` now blocks new frames, drains until the close frame fits, and enforces a bounded `closeDrainTimeoutMs` deadline so slow readers receive exact codes like `4429`, `4403`, and `1013` instead of `1006`.
   - **Affects:** Applications running on the production uWebSockets.js server or `createTestServer` whose slow consumers receive server-initiated closes (`4429`, `4403`, `1013`, `1008`, or custom codes) while backpressured.
   - **Action:** None; optionally tune `websocket.closeDrainTimeoutMs` (default `5000` ms) to bound how long an unresponsive peer waits before forceful termination.
@@ -138,6 +145,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The replay plugin exposes `replay.hooks.message` and `replay.handleReplay(ws, topic, sinceSeq, platform, reqId, epoch)`. Use the hook or call the helper from your own message hook to handle replay requests, including a request that arrives while its subscription is being admitted.
+
 - `connect()` accepts an optional per-attempt asynchronous connection URL provider (`resolveUrl`) and opt-in `refreshOnUnauthorized` for deployments that admit WebSocket upgrades with single-use URL credentials ([per-attempt connection URL provider](./docs/connection-url-provider.md)). Passing both static `url` and `resolveUrl`, a non-function `resolveUrl`, or `refreshOnUnauthorized: true` without `resolveUrl` throws a `TypeError` without mutating singleton state. Each attempt receives `{ attempt, signal, lastCloseCode, lastCloseReason }` with an `AbortSignal` aborted on `close()`, `simulateOffline()`, `pagehide`, browser `offline`, or the 15-second per-attempt timeout; late resolutions after cancellation or timeout never open a second socket or mutate state. Providers may return a `ws:`/`wss:` URL string or `{ status: 'ok', url }`, `{ status: 'refetch', delayMs? }` (bounded delay clamped to 300s and escalated to exponential backoff after three consecutive refetches), `{ status: 'unavailable', retryAfterMs? }` (clamped to 300s as backoff floor), or `{ status: 'terminal', reason? }` (immediately stops retries and rejects `ready()`). Throws, rejections, timeouts, and non-`ws:`/`wss:` or fragmented URLs degrade cleanly to `unavailable` without logging URLs, query credentials, or raw errors. Failed browser upgrades (`1006`) apply bounded backoff and re-invoke `resolveUrl`; `4403` revocation (including registered tokens on `revoked`) and `1008` remain strictly terminal, `1013` refreshes via `resolveUrl` by default, and `refreshOnUnauthorized: true` lets `4401` refresh via `resolveUrl` while keeping `4403`/`1008` terminal. `svelte-adapter-uws/client` adds `resolveUrl: true` to `features` and declares `ResolveUrlContext`, `ResolveUrlResult`, `ResolveUrlProvider`, and the `url-provider` `Failure` variant in `src/client.d.ts`.
 
 - `platform.setMetrics(registry)` attaches a live `MetricsRegistry` at runtime (typically inside `init({ platform })`) across the production runtime, `createTestServer`, and `vite dev`, without configuring a separate `websocket.metrics` module entry. All adapter instruments - including `upgrade_rejected_total{reason}` for pre-hook `403` `bad_origin`, `429` `ip_rate_limit`, and `503` capacity refusals, late-bound HTTP and WebSocket transport RED metrics, resource-growth auditing, `platform.metrics`, and `platform.metricsSnapshot()` - bind directly to the app's single shared registry instance, and any pre-attach upgrade counts recorded during the boot window are replayed onto it. Re-calling with the same reference is idempotent; passing an invalid object throws `TypeError`, and passing a different registry after one is already configured throws `Error`.
@@ -163,6 +172,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `createSmoothAuthority` in `src/plugins/smooth/server.js` now tracks every command evicted at `queueCap` across oversized client batches, client queue splice overflow, `drain()` rollback overflow under `maxCommandsPerTick`, and server-injected `inject()` shifts. Evictions are counted per entity separately for `client` and `server` queues (`get(key).clientEvicted` / `serverEvicted`, `stats(key)` in O(1), and `stats()` with cumulative `evicted`, `onEvictErrorsTotal`, and prototype-safe `byEntity`; per-entity state drops on `remove`/`removeWs`). Optional `onEvict(key, count, reason)` fires after queue mutations settle with throws contained, optional `metrics` registers and emits the manifest-declared optional counter `smooth_commands_evicted_total{queue}` (`queue` in `'client' | 'server'`, mirrored into `platform.metricsSnapshot()` once the registry is attached to the native runtime or test server), and `features.evictionStats` is exported as `true`. Covered by `test/smooth-authority.test.js`, `test/smooth-drain-types.test.js`, and `test/metrics-label-contract.test.js`.
 
 ### Fixed
+
+- `onReplay()` delivers a `denied` event when a replay request is refused and retries once after a later subscription acknowledgement. The `__replay:{topic}` event carries `{ code, reqId? }`, with `FORBIDDEN`, `INVALID_TOPIC`, or `RATE_LIMITED` as the code. Each connection supports up to 64 in-flight replay requests. Handle `denied` alongside replay data and truncation in subscribers and scan reducers.
+
+- Production and Vite report a configuration error for an empty or whitespace-only `BODY_SIZE_LIMIT`, or a unit suffix with no number. Earlier versions interpreted those values as a zero-byte limit.
+
+- An empty SSR stream with a nonzero declared `Content-Length` closes the connection and reports `runtime.ssr.length-mismatch`. Earlier versions completed the response with `Content-Length: 0`.
+
+- Wire publishes ignore `jitterMs` across production, Vite, and the test server. Vite previously included the jitter window in wire publish envelopes. The test server also snapshots publish options before serializing the payload, so application getters cannot change the selected sequence, relay, or compression settings mid-call.
+
+- The adapter, Vite, and test server validate `maxBackpressure` as an integer from 1 to 2147483647 bytes and numeric `compression` as an integer from 0 to 2147483647. Previously, a backpressure value such as 4294967296 wrapped to 0 in native uWS, where 0 means unlimited buffering.
 
 - Handshake response headers come from the result of `upgradeResponse()`. The `__upgradeResponse` field on a plain object remains application user data.
 
@@ -222,7 +241,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The in-memory cursor tracker removes evicted cursors from live subscribers and confirms membership every 30 seconds. A dropped join recovers while the socket stays open, and clients release stale metadata after a missed removal. Position updates and their expiry keep their own cadence. Withdrawing a cursor subscription releases its viewport immediately. Each subscriber retains at most `maxTopics` rectangles.
 
-- Publish jitter windows now clamp at 60000 ms on the native, Vite, and testing platforms, including per-event windows in a wire batch.
+- Publish jitter windows now clamp at 60000 ms on the native, Vite, and testing platforms, including per-event windows in a batch of JSON publications.
 
 - `websocket.idleTimeout` and `createTestServer({ idleTimeout })` accept `0` to disable the idle timeout, or whole seconds from 8 through 960 inclusive (default 120). The adapter rejects other values before registering the native WebSocket route.
 - Correction to 0.6.0-next.88: the published uWebSockets.js v20.69.0 binaries enable `UWS_WITH_PROXY` and `UWS_REMOTE_ADDRESS_USERSPACE`. The adapter uses a PROXY v2 address only with `PROXY_PROTOCOL=1`. [Native transport address policy](docs/native-security.md#proxy-protocol-v2-and-the-transport-address).

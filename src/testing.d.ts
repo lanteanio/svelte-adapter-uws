@@ -165,7 +165,8 @@ export interface TestServerOptions<UserData = unknown> {
 	maxPayloadLength?: number;
 	/**
 	 * Per-connection outbound backpressure limit in bytes, mirroring
-	 * `websocket.maxBackpressure`. Defaults to `1048576` (1 MiB).
+	 * `websocket.maxBackpressure`. Use an integer from 1 to 2147483647.
+	 * Defaults to `1048576` (1 MiB).
 	 *
 	 * @default 1048576
 	 */

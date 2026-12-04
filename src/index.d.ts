@@ -716,6 +716,7 @@ export interface WebSocketOptions {
 
 	/**
 	 * Max bytes of backpressure per connection before messages are dropped.
+	 * Use an integer from 1 to 2147483647 bytes.
 	 * The uWebSockets.js default is 64 KB; this adapter defaults to 1 MB to
 	 * accommodate pub/sub broadcast spikes. Lower this if you expect many
 	 * concurrent connections with slow consumers.
@@ -762,7 +763,7 @@ export interface WebSocketOptions {
 	/**
 	 * Enable per-message deflate compression. Pass `true` for `SHARED_COMPRESSOR`,
 	 * or a uWS compression constant (e.g. `uWS.DEDICATED_COMPRESSOR_4KB`) for finer
-	 * control.
+	 * control. Numeric constants must be integers from 0 to 2147483647.
 	 *
 	 * Default `false`, which is byte-identical to no compression. When a compressor
 	 * IS configured, compression is applied per frame, not blanket: text frames
