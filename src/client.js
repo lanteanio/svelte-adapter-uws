@@ -2,7 +2,8 @@ import { derived } from 'svelte/store';
 import { clientWritable as writable, subscribeContained } from './client-store.js';
 import { reportStoreFailure, reportInvalidKey } from './client-diagnostic.js';
 import { now, setTimer, setIntervalTimer, clearTimer, clearIntervalTimer, microtask, nextReconnectDelay } from './client-runtime.js';
-import { singleton, singletonCreatedBy, singletonClosed, connectionFollowers, wireCodecs, ensureConnection, followStore, classifyCloseCode } from './client-connection.js';
+import { withIngress } from './client-ingress.js';
+import { ATTEMPT_TIMEOUT_MS, singleton, singletonCreatedBy, singletonClosed, connectionFollowers, wireCodecs, ensureConnection, followStore, classifyCloseCode } from './client-connection.js';
 import { managedTopics, makeScan, withTopics } from './client-topics.js';
 
 /**
@@ -95,7 +96,7 @@ export function bindIngress(kind, target) {
 	let binding = null;
 	const stop = followStore(connection => ({
 		subscribe(fn) {
-			const next = connection._bindIngress(kind, target);
+			const next = withIngress(connection).bind(kind, target);
 			fn(next);
 			return () => next.dispose();
 		}
@@ -105,6 +106,153 @@ export function bindIngress(kind, target) {
 		live() { return binding?.live() ?? false; },
 		reannounce() { binding?.reannounce(); },
 		dispose() { stop(); binding = null; }
+	};
+}
+
+/**
+ * A `Retry-After` value as milliseconds: delta-seconds or an HTTP date, capped
+ * at five minutes so one bad header cannot park a client; 0 when absent or
+ * unreadable.
+ * @param {string | null | undefined} value
+ * @returns {number}
+ */
+function retryAfterMs(value) {
+	if (typeof value !== 'string') return 0;
+	const text = value.trim();
+	if (text === '') return 0;
+	const seconds = /^\d+$/.test(text) ? Number(text) : (Date.parse(text) - now()) / 1000;
+	if (!Number.isFinite(seconds) || seconds <= 0) return 0;
+	return Math.min(seconds, 300) * 1000;
+}
+
+/**
+ * Attach HTTP preflight only to explicit connections that request it.
+ * @param {import('./client.js').ConnectOptions} options
+ */
+function createAuthPreflight({ url, auth, debug }) {
+	const authPath = auth === true ? '/__ws/auth' : (typeof auth === 'string' && auth) ? auth : null;
+	if (!authPath) return null;
+	let authInFlight = null;
+	let authAbort = null;
+	let authTimer = null;
+
+	/**
+	 * Build the HTTP URL for the auth preflight. Mirrors getUrl() but emits
+	 * http/https instead of ws/wss so same-origin cookies flow correctly.
+	 * Returns null when there is no HTTP origin to call.
+	 */
+	function getAuthUrl() {
+		if (url) {
+			try {
+				const wsUrl = new URL(url);
+				const httpScheme = wsUrl.protocol === 'wss:' ? 'https:' : 'http:';
+				return httpScheme + '//' + wsUrl.host + authPath;
+			} catch {
+				return null;
+			}
+		}
+		if (typeof window === 'undefined') return null;
+		return window.location.origin + authPath;
+	}
+
+	/**
+	 * Run the auth preflight. Returns one of:
+	 *  - `'ok'` - request accepted (2xx). Open the socket.
+	 *  - `'unauthorized'` - server rejected with 4xx. Terminal: the user is
+	 *    not authenticated and retrying won't help without new credentials.
+	 *  - `'transient'` - 5xx or network error. Fall back to normal reconnect
+	 *    backoff so the preflight retries alongside the socket.
+	 *
+	 * Deduped: concurrent doConnect() calls share a single in-flight fetch.
+	 *
+	 * Returns the outcome plus the HTTP status (0 on network error) and a
+	 * human-readable reason label, so callers can populate the failure
+	 * store without repeating the fetch logic.
+	 *
+	 * @returns {Promise<{ outcome: 'ok' | 'unauthorized' | 'transient' | 'throttled', status: number, reason: string, retryAfterMs?: number }>}
+	 */
+	function runAuth() {
+		if (authInFlight) return authInFlight;
+		const target = getAuthUrl();
+		if (!target) return Promise.resolve({ outcome: 'ok', status: 0, reason: '' });
+
+		const abort = typeof AbortController === 'function' ? new AbortController() : null;
+		const abortTimer = abort ? setTimer(() => abort.abort(), ATTEMPT_TIMEOUT_MS) : null;
+		authAbort = abort;
+		authTimer = abortTimer;
+		const pending = (async () => {
+			try {
+				// Bounded like the handshake: an abandoned preflight rejects, and
+				// the catch below treats it as a transient failure to retry.
+				let resp;
+				try {
+					resp = await fetch(target, {
+						method: 'POST',
+						credentials: 'include',
+						headers: { 'x-requested-with': 'XMLHttpRequest' },
+						signal: abort?.signal
+					});
+				} finally {
+					if (abortTimer !== null) clearTimer(abortTimer);
+					if (authTimer === abortTimer) authTimer = null;
+				}
+				if (debug) console.log('[ws] auth preflight status=%d', resp.status);
+				if (resp.ok) return { outcome: 'ok', status: resp.status, reason: '' };
+				if (resp.status === 429) {
+					// Rate-limited, not refused: many clients behind one address can
+					// hit the per-IP budget together, and none of them is unauthorized.
+					return {
+						outcome: 'throttled',
+						status: 429,
+						reason: resp.statusText || 'too many requests',
+						retryAfterMs: retryAfterMs(resp.headers?.get?.('retry-after'))
+					};
+				}
+				if (resp.status >= 400 && resp.status < 500) {
+					return { outcome: 'unauthorized', status: resp.status, reason: resp.statusText || 'unauthorized' };
+				}
+				return { outcome: 'transient', status: resp.status, reason: resp.statusText || 'service unavailable' };
+			} catch (err) {
+				if (debug) console.warn('[ws] auth preflight network error:', err);
+				return { outcome: 'transient', status: 0, reason: 'network error' };
+			}
+		})();
+		authInFlight = pending;
+		const clearAuth = () => {
+			if (authInFlight !== pending) return;
+			authInFlight = null;
+			if (authAbort === abort) authAbort = null;
+		};
+		pending.then(clearAuth, clearAuth);
+		return pending;
+	}
+
+	return {
+		pending() { return authInFlight !== null; },
+		cancel() {
+			const abort = authAbort;
+			authAbort = authInFlight = null;
+			if (authTimer !== null) clearTimer(authTimer);
+			authTimer = null;
+			abort?.abort();
+		},
+		/**
+		 * @param {() => boolean} current
+		 * @param {(payload: import('./client.js').Failure | null, terminal?: boolean, waitMs?: number, throttle?: boolean) => void} done
+		 */
+		run(current, done) {
+			runAuth().then(({ outcome, status, reason, retryAfterMs: waitMs }) => {
+				if (!current()) return;
+				if (outcome === 'ok') { done(null); return; }
+				const terminal = outcome === 'unauthorized';
+				const throttle = outcome === 'throttled';
+				if (debug) console.warn('[ws] auth preflight ' + (terminal ? 'rejected (4xx), not opening WebSocket'
+					: throttle ? 'rate-limited (429), backing off'
+						: 'transient failure, scheduling reconnect'));
+				done({ kind: 'auth-preflight', class: throttle ? 'THROTTLE' : 'AUTH', status,
+					diagnosticReason: reason, reason }, terminal, waitMs, throttle);
+			});
+		}
 	};
 }
 
@@ -274,10 +422,10 @@ export function connect(options = {}) {
 			'  See: https://svti.me/client-connect'
 		);
 	}
-	const resolver = (!singleton || singletonClosed) && options.resolveUrl
-		? createUrlResolver(options.resolveUrl)
-		: null;
-	return withTopics(ensureConnection(options, true, resolver));
+	const createsConnection = !singleton || singletonClosed;
+	const resolver = createsConnection && options.resolveUrl ? createUrlResolver(options.resolveUrl) : null;
+	const preflight = createsConnection ? createAuthPreflight(options) : null;
+	return withTopics(ensureConnection(options, true, resolver, preflight));
 }
 
 /**

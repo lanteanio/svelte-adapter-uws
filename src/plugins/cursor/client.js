@@ -42,6 +42,7 @@
 const TOPIC_PREFIX = '__cursor:';
 
 import { on, status, registerWireCodec } from '../../client.js';
+import { withIngress } from '../../client-ingress.js';
 import { clientConnection } from '../../client-connection.js';
 import { monotonicNow, setTimer, setIntervalTimer, clearTimer, clearIntervalTimer, microtask } from '../../client-runtime.js';
 import { describeKind } from '../_shared/value-kind.js';
@@ -548,7 +549,7 @@ function canBindMoveTopic(topic) {
 
 /** @param {any} conn @param {string} topic */
 function ensureMoveBinding(conn, topic) {
-	if (!conn || typeof conn._bindIngress !== 'function' || !canBindMoveTopic(topic)) return null;
+	if (!conn || typeof conn._ingress !== 'function' || !canBindMoveTopic(topic)) return null;
 	let byTopic = moveBindings.get(conn);
 	let binding = byTopic?.get(topic);
 	if (binding !== undefined) return binding;
@@ -557,7 +558,7 @@ function ensureMoveBinding(conn, topic) {
 		byTopic = new Map();
 		moveBindings.set(conn, byTopic);
 	}
-	binding = conn._bindIngress(CURSOR_MOVE_INGRESS_KIND, { topic });
+	binding = withIngress(conn).bind(CURSOR_MOVE_INGRESS_KIND, { topic });
 	byTopic.set(topic, binding);
 	return binding;
 }

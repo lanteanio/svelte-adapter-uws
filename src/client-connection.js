@@ -7,7 +7,7 @@
 // Nothing here runs at module evaluation beyond declarations, so a bundler
 // keeps only what the importing code reaches.
 import { clientWritable as writable } from './client-store.js';
-import { parseBinaryFrame, buildBinaryFrame } from './runtime/wire.js';
+import { parseBinaryFrame } from './runtime/wire.js';
 import { decodeValue } from './runtime/wire-value.js';
 import { now, monotonicNow, randomFloat, setTimer, setIntervalTimer, clearTimer, clearIntervalTimer, nextReconnectDelay, dispersedReconnectDelay } from './client-runtime.js';
 import { formatDiagnostic } from './client-diagnostic.js';
@@ -111,12 +111,13 @@ function wireCodecForTopic(topic) {
  * @param {import('./client.js').ConnectOptions} [options]
  * @param {boolean} [explicit]
  * @param {any} [urlResolver]
+ * @param {any} [authPreflight]
  * @returns {ReturnType<typeof createConnection>}
  */
-export function ensureConnection(options, explicit = false, urlResolver = null) {
+export function ensureConnection(options, explicit = false, urlResolver = null, authPreflight = null) {
 	if (!singleton || (explicit && singletonClosed)) {
 		const followers = [...connectionFollowers];
-		const connection = createConnection(options || {}, urlResolver);
+		const connection = createConnection(options || {}, urlResolver, authPreflight);
 		singletonCreatedBy = explicit ? 'explicit' : 'implicit';
 		singletonClosed = false;
 		singleton = connection;
@@ -405,27 +406,6 @@ function failureDiagnosticText(diagnosticReason) {
 // Close codes that indicate the server has permanently rejected this client.
 // Reconnecting would be pointless (credentials invalid, policy violation, etc.).
 const UNAUTHORIZED_CLOSE_CODE = 4401;
-const TERMINAL_CLOSE_CODES = new Set([
-	1008, // Policy Violation
-	UNAUTHORIZED_CLOSE_CODE, // Unauthorized (custom)
-	REVOCATION_CLOSE_CODE, // 4403 Forbidden (custom); a revocation when its reason is a token
-]);
-
-/**
- * A `Retry-After` value as milliseconds: delta-seconds or an HTTP date, capped
- * at five minutes so one bad header cannot park a client; 0 when absent or
- * unreadable.
- * @param {string | null | undefined} value
- * @returns {number}
- */
-function retryAfterMs(value) {
-	if (typeof value !== 'string') return 0;
-	const text = value.trim();
-	if (text === '') return 0;
-	const seconds = /^\d+$/.test(text) ? Number(text) : (Date.parse(text) - now()) / 1000;
-	if (!Number.isFinite(seconds) || seconds <= 0) return 0;
-	return Math.min(seconds, 300) * 1000;
-}
 
 /**
  * How long one connection attempt may take - the auth preflight, or the
@@ -433,7 +413,7 @@ function retryAfterMs(value) {
  * retry path. A network that swallows the attempt sends no event at all, so
  * without this the client would sit in 'connecting' indefinitely.
  */
-const ATTEMPT_TIMEOUT_MS = 15_000;
+export const ATTEMPT_TIMEOUT_MS = 15_000;
 
 // close({ leave: true }) sends LEAVE_CLOSE_CODE: the user left on purpose,
 // which the server's close hook reports as ctx.leave so presence can drop the
@@ -444,12 +424,6 @@ const ATTEMPT_TIMEOUT_MS = 15_000;
 // a 4403 with other text, or none, is a plain refusal. Both codes come from the
 // close contract the server reads too.
 const REVOCATION_TOKEN = /^[a-z][a-z0-9_]{0,63}$/;
-
-// Close codes indicating server-side throttling. Reconnect is still attempted
-// but we jump ahead in the backoff curve to avoid hammering a rate-limited server.
-const THROTTLE_CLOSE_CODES = new Set([
-	4429, // Rate limited (custom)
-]);
 
 /**
  * Classify a WebSocket close code into one of three reconnect behaviors.
@@ -471,19 +445,22 @@ const THROTTLE_CLOSE_CODES = new Set([
  * @returns {'TERMINAL' | 'THROTTLE' | 'RETRY'}
  */
 export function classifyCloseCode(code) {
-	if (TERMINAL_CLOSE_CODES.has(code)) return 'TERMINAL';
-	if (THROTTLE_CLOSE_CODES.has(code)) return 'THROTTLE';
+	if (code === 1008) return 'TERMINAL';
+	if (typeof code !== 'number' || code < UNAUTHORIZED_CLOSE_CODE) return 'RETRY';
+	if (code === UNAUTHORIZED_CLOSE_CODE || code === REVOCATION_CLOSE_CODE) return 'TERMINAL';
+	if (code === 4429) return 'THROTTLE';
 	return 'RETRY';
 }
 
 /**
  * @param {import('./client.js').ConnectOptions} options
  * @param {any} [urlResolver]
+ * @param {any} [authPreflight]
  * @returns {import('./client.js').WSConnection & { _onEvent: (topic: string, event: string) => import('svelte/store').Readable<unknown> }}
  *   the topic members (`on`, `_onEvent`, `subscribe`, `events` and the rest)
  *   arrive with the topic plane
  */
-function createConnection(options, urlResolver = null) {
+function createConnection(options, urlResolver, authPreflight) {
 	const {
 		url,
 		refreshOnUnauthorized = false,
@@ -491,16 +468,10 @@ function createConnection(options, urlResolver = null) {
 		reconnectInterval = 3000,
 		maxReconnectInterval = 300000,
 		maxReconnectAttempts = Infinity,
-		debug = false,
-		auth = false
+		debug = false
 	} = options;
 
 	const hasExplicitTarget = Boolean(url || urlResolver);
-
-	// Resolve the auth preflight path. `auth: true` -> default '/__ws/auth',
-	// `auth: '/custom'` -> use the provided path, `auth: false` (default) -> disabled.
-	/** @type {string | null} */
-	const authPath = auth === true ? '/__ws/auth' : (typeof auth === 'string' && auth) ? auth : null;
 
 	/** @type {WebSocket | null} */
 	let ws = null;
@@ -514,12 +485,8 @@ function createConnection(options, urlResolver = null) {
 	/** @type {ReturnType<typeof setIntervalTimer> | null} */
 	let activityTimer = null;
 
-	/** @type {Promise<any> | null} deduped in-flight auth preflight */
-	let authInFlight = null;
-	/** @type {AbortController | null} active abort controller for auth or url resolver */
-	let authAbort = null;
-	/** @type {ReturnType<typeof setTimer> | null} active attempt deadline for auth or url resolver */
-	let authTimer = null;
+	/** @type {{ abort: () => void } | null} */
+	let resolveAbort = null;
 	/** @type {object | null} active token while url resolver is pending */
 	let resolveInFlight = null;
 	let connectionGeneration = 0;
@@ -540,9 +507,6 @@ function createConnection(options, urlResolver = null) {
 	// advisory whose close never actually arrives).
 	/** @type {{ afterMs: number, windowMs: number, deadline: number } | null} */
 	let reconnectAdvisory = null;
-	// Set when the page is hidden  - signals that the next disconnect may be
-	// browser-initiated and should reconnect immediately when the tab resumes.
-	let hiddenDisconnect = false;
 	// Timestamp of the last message received from the server. Used to detect
 	// zombie connections  - cases where onclose was suppressed by browser throttling.
 	let lastServerMessage = now();
@@ -621,95 +585,9 @@ function createConnection(options, urlResolver = null) {
 		return excess;
 	}
 
-	// - Binary ingress (client->server 0x03) --------------------------------
-	//
-	// The reverse of the egress wire-id machinery. A consumer (e.g. the smooth
-	// command channel) binds a destination via `_bindIngress()`; the manager
-	// allocates a client-side per-connection id, announces `id -> destination`
-	// to the server (`{type:'ingress-bind'}`) once the server has confirmed it
-	// speaks ingress (`{type:'ingress-ok'}`), and - after the server acks the
-	// bind (`{type:'ingress-bound'}`) - lets the consumer send `0x03` frames on
-	// that id. Until the bind is live (old server, an unknown kind, or a fresh
-	// reconnect not yet re-announced) the consumer uses its JSON fallback, so a
-	// command is never silently lost. Ids are stable for a binding's life; on
-	// each (re)connect the manager resets `supported`/`bound` and re-announces
-	// every binding from the same ids (the server reset its map with the fresh
-	// connection), mirroring the egress `wireIdMap` reset.
-	let ingressSupported = false;
-	let ingressNextId = 1;
-	/** @type {Map<number, { kind: string, target: any, bound: boolean, seq: number }>} */
-	const ingressBindings = new Map();
-	// Volatile drop threshold for ingress sends: above it a frame is dropped
-	// (recovered by the consumer's own reconciliation) rather than growing the
-	// socket buffer unbounded, matching the JSON volatile path.
-	const INGRESS_BACKPRESSURE_BYTES = 4 * 1024 * 1024;
-
-	function sendIngressAnnounce(id, binding) {
-		if (ws?.readyState !== WebSocket.OPEN) return;
-		ws.send(JSON.stringify({ type: 'ingress-bind', id, kind: binding.kind, target: binding.target }));
-	}
-
-	// Reset ingress negotiation for a fresh socket. Re-announcing happens once
-	// the server's `ingress-ok` confirms support on the new connection.
-	function resetIngress() {
-		ingressSupported = false;
-		for (const b of ingressBindings.values()) { b.bound = false; b.seq = 0; }
-	}
-
-	// Server confirmed it speaks ingress on this connection: announce every
-	// binding now.
-	function onIngressOk() {
-		ingressSupported = true;
-		for (const [id, b] of ingressBindings) sendIngressAnnounce(id, b);
-	}
-
-	// Server acked one binding: the consumer may now send 0x03 frames on it.
-	function onIngressBound(id) {
-		const b = ingressBindings.get(id);
-		if (b) b.bound = true;
-	}
-
-	/**
-	 * Bind an ingress destination for a consumer. Returns a handle whose
-	 * `send(schemaVersion, payload)` emits a `0x03` frame when the binding is
-	 * live (returns true; a volatile drop under backpressure also returns true),
-	 * or returns false when the binding is not live so the caller uses its JSON
-	 * fallback. `live()` reports the current state; `dispose()` drops it.
-	 * @param {string} kind
-	 * @param {any} target
-	 */
-	function bindIngressDest(kind, target) {
-		const id = ingressNextId++;
-		/** @type {{ kind: string, target: any, bound: boolean, seq: number }} */
-		const binding = { kind, target, bound: false, seq: 0 };
-		ingressBindings.set(id, binding);
-		if (ingressSupported) sendIngressAnnounce(id, binding);
-		return {
-			live() {
-				return binding.bound && ws?.readyState === WebSocket.OPEN;
-			},
-			// Re-send the announce if this binding is not yet live. The first
-			// announce (on `ingress-ok`) can lose a race against the server's
-			// lazy load of the destination's ingress handler; a consumer that
-			// reaches a point where the server is known-ready (the smooth channel
-			// after a sync reply) calls this to converge the binding to binary.
-			// A no-op once bound, or before the server confirmed ingress support.
-			reannounce() {
-				if (!binding.bound && ingressSupported) sendIngressAnnounce(id, binding);
-			},
-			/** @param {number} schemaVersion @param {Uint8Array} payload */
-			send(schemaVersion, payload) {
-				if (!binding.bound || ws?.readyState !== WebSocket.OPEN) return false;
-				if ((ws.bufferedAmount ?? 0) > INGRESS_BACKPRESSURE_BYTES) return true;
-				binding.seq++;
-				ws.send(buildBinaryFrame(schemaVersion, id, binding.seq, payload));
-				return true;
-			},
-			dispose() {
-				ingressBindings.delete(id);
-			}
-		};
-	}
+	let ingressOkSeen = false;
+	/** @type {ReturnType<import('./client-ingress.js').withIngress> | null} */
+	let ingress = null;
 
 	// sessionStorage key for the previous connection's session id. Scoped
 	// by ws path so two clients on different endpoints in the same tab do
@@ -717,11 +595,6 @@ function createConnection(options, urlResolver = null) {
 	// (where sessionStorage throws) silently fall back to no-resume.
 	const sessionStorageKey = 'svelte-adapter-uws.session.' + path;
 
-	function storedSessionId() {
-		try {
-			return typeof sessionStorage !== 'undefined' ? sessionStorage.getItem(sessionStorageKey) : null;
-		} catch { return null; }
-	}
 	function storeSessionId(id) {
 		try {
 			if (typeof sessionStorage !== 'undefined') sessionStorage.setItem(sessionStorageKey, id);
@@ -811,99 +684,6 @@ function createConnection(options, urlResolver = null) {
 		return `${protocol}//${window.location.host}${path}`;
 	}
 
-	/**
-	 * Build the HTTP URL for the auth preflight. Mirrors getUrl() but emits
-	 * http/https instead of ws/wss so same-origin cookies flow correctly.
-	 * Returns null in SSR or when auth is disabled.
-	 */
-	function getAuthUrl() {
-		if (!authPath) return null;
-		if (url) {
-			try {
-				const wsUrl = new URL(url);
-				const httpScheme = wsUrl.protocol === 'wss:' ? 'https:' : 'http:';
-				return httpScheme + '//' + wsUrl.host + authPath;
-			} catch {
-				return null;
-			}
-		}
-		if (typeof window === 'undefined') return null;
-		return window.location.origin + authPath;
-	}
-
-	/**
-	 * Run the auth preflight. Returns one of:
-	 *  - `'ok'` - request accepted (2xx). Open the socket.
-	 *  - `'unauthorized'` - server rejected with 4xx. Terminal: the user is
-	 *    not authenticated and retrying won't help without new credentials.
-	 *  - `'transient'` - 5xx or network error. Fall back to normal reconnect
-	 *    backoff so the preflight retries alongside the socket.
-	 *
-	 * Deduped: concurrent doConnect() calls share a single in-flight fetch.
-	 *
-	 * Returns the outcome plus the HTTP status (0 on network error) and a
-	 * human-readable reason label, so callers can populate the failure
-	 * store without repeating the fetch logic.
-	 *
-	 * @returns {Promise<{ outcome: 'ok' | 'unauthorized' | 'transient', status: number, reason: string }>}
-	 */
-	function runAuth() {
-		if (!authPath) return Promise.resolve({ outcome: 'ok', status: 0, reason: '' });
-		if (authInFlight) return authInFlight;
-		const target = getAuthUrl();
-		if (!target) return Promise.resolve({ outcome: 'ok', status: 0, reason: '' });
-
-		const abort = typeof AbortController === 'function' ? new AbortController() : null;
-		const abortTimer = abort ? setTimer(() => abort.abort(), ATTEMPT_TIMEOUT_MS) : null;
-		authAbort = abort;
-		authTimer = abortTimer;
-		const pending = (async () => {
-			try {
-				// Bounded like the handshake: an abandoned preflight rejects, and
-				// the catch below treats it as a transient failure to retry.
-				let resp;
-				try {
-					resp = await fetch(target, {
-						method: 'POST',
-						credentials: 'include',
-						headers: { 'x-requested-with': 'XMLHttpRequest' },
-						signal: abort?.signal
-					});
-				} finally {
-					if (abortTimer !== null) clearTimer(abortTimer);
-					if (authTimer === abortTimer) authTimer = null;
-				}
-				if (debug) console.log('[ws] auth preflight status=%d', resp.status);
-				if (resp.ok) return { outcome: 'ok', status: resp.status, reason: '' };
-				if (resp.status === 429) {
-					// Rate-limited, not refused: many clients behind one address can
-					// hit the per-IP budget together, and none of them is unauthorized.
-					return {
-						outcome: 'throttled',
-						status: 429,
-						reason: resp.statusText || 'too many requests',
-						retryAfterMs: retryAfterMs(resp.headers?.get?.('retry-after'))
-					};
-				}
-				if (resp.status >= 400 && resp.status < 500) {
-					return { outcome: 'unauthorized', status: resp.status, reason: resp.statusText || 'unauthorized' };
-				}
-				return { outcome: 'transient', status: resp.status, reason: resp.statusText || 'service unavailable' };
-			} catch (err) {
-				if (debug) console.warn('[ws] auth preflight network error:', err);
-				return { outcome: 'transient', status: 0, reason: 'network error' };
-			}
-		})();
-		authInFlight = pending;
-		const clearAuth = () => {
-			if (authInFlight !== pending) return;
-			authInFlight = null;
-			if (authAbort === abort) authAbort = null;
-		};
-		pending.then(clearAuth, clearAuth);
-		return pending;
-	}
-
 	function currentAttempt(generation) {
 		return generation === connectionGeneration && !intentionallyClosed && !terminalClosed && !offlineSimulated && !pageSuspended;
 	}
@@ -914,14 +694,12 @@ function createConnection(options, urlResolver = null) {
 
 	function cancelAttempt() {
 		connectionGeneration++;
-		const abort = authAbort;
-		authAbort = null;
-		authInFlight = null;
+		const abort = resolveAbort;
+		resolveAbort = null;
 		resolveInFlight = null;
-		if (authTimer !== null) clearTimer(authTimer);
-		authTimer = null;
 		if (socketAttemptTimer !== null) clearTimer(socketAttemptTimer);
 		socketAttemptTimer = null;
+		authPreflight?.cancel();
 		abort?.abort();
 	}
 
@@ -934,14 +712,15 @@ function createConnection(options, urlResolver = null) {
 	}
 
 	/**
-	 * Apply a URL resolver failure outcome while guarding against re-entrant close/cancel.
+	 * Apply a failed auth preflight or URL resolution while guarding against re-entrant close/cancel.
 	 * @param {number} generation
 	 * @param {any} payload
 	 * @param {boolean} [terminal]
 	 * @param {number} [floorMs]
 	 * @param {number} [refetchDelayMs]
+	 * @param {boolean} [throttle]
 	 */
-	function failUrlResolve(generation, payload, terminal, floorMs, refetchDelayMs) {
+	function failAttempt(generation, payload, terminal, floorMs, refetchDelayMs, throttle) {
 		reconnectAttemptReserved = false;
 		if (terminal) {
 			terminalClosed = true;
@@ -949,6 +728,7 @@ function createConnection(options, urlResolver = null) {
 		}
 		failureStore.set(payload);
 		if (!terminal && !currentAttempt(generation)) return;
+		if (throttle) backoffAttempt = Math.max(backoffAttempt, 5);
 		statusStore.set(terminal ? 'failed' : 'disconnected');
 		if (terminal || !currentAttempt(generation)) return;
 		scheduleReconnect(undefined, floorMs, refetchDelayMs);
@@ -967,12 +747,12 @@ function createConnection(options, urlResolver = null) {
 			lastCloseCode,
 			lastCloseReason,
 			debug,
-			(handle) => { authAbort = handle; },
+			(handle) => { resolveAbort = handle; },
 			(urlOrFail, terminal, floorMs, refetchMs) => {
-				if (resolveInFlight === token) resolveInFlight = authAbort = null;
+				if (resolveInFlight === token) resolveInFlight = resolveAbort = null;
 				if (!currentAttempt(generation)) return;
 				if (typeof urlOrFail === 'string') openSocket(urlOrFail, generation);
-				else failUrlResolve(generation, urlOrFail, terminal, floorMs, refetchMs);
+				else failAttempt(generation, urlOrFail, terminal, floorMs, refetchMs);
 			}
 		);
 	}
@@ -1002,7 +782,7 @@ function createConnection(options, urlResolver = null) {
 		if (intentionallyClosed || terminalClosed || offlineSimulated || pageSuspended) return;
 		if (!hasExplicitTarget && typeof window === 'undefined') return;
 		if (ws && (ws.readyState === WebSocket.CONNECTING || ws.readyState === WebSocket.OPEN)) return;
-		if (authInFlight || resolveInFlight) return;
+		if (authPreflight?.pending() || resolveInFlight) return;
 		const generation = ++connectionGeneration;
 		plane?.attempt();
 		if (ws) {
@@ -1016,57 +796,10 @@ function createConnection(options, urlResolver = null) {
 		statusStore.set('connecting');
 		if (!currentAttempt(generation)) return;
 
-		if (authPath) {
-			runAuth().then((result) => {
-				if (!currentAttempt(generation)) return;
-				if (result.outcome !== 'ok') reconnectAttemptReserved = false;
-				if (result.outcome === 'unauthorized') {
-					// Server rejected the request with a 4xx. The user is not
-					// authenticated and retrying won't help until they log in.
-					if (debug) console.warn('[ws] auth preflight rejected (4xx), not opening WebSocket');
-					terminalClosed = true;
-					permaClosedStore.set(true);
-					failureStore.set({
-						kind: 'auth-preflight',
-						class: 'AUTH',
-						status: result.status,
-						...failureDiagnosticText(result.reason)
-					});
-					statusStore.set('failed');
-					return;
-				}
-				if (result.outcome === 'throttled') {
-					// Back off as for a throttling close, and no sooner than the
-					// server asked.
-					if (debug) console.warn('[ws] auth preflight rate-limited (429), backing off');
-					failureStore.set({
-						kind: 'auth-preflight',
-						class: 'THROTTLE',
-						status: result.status,
-						...failureDiagnosticText(result.reason)
-					});
-					if (!currentAttempt(generation)) return;
-					backoffAttempt = Math.max(backoffAttempt, 5);
-					statusStore.set('disconnected');
-					if (currentAttempt(generation)) scheduleReconnect(undefined, result.retryAfterMs);
-					return;
-				}
-				if (result.outcome === 'transient') {
-					// Network error or 5xx. Retry via the normal backoff loop so
-					// the preflight automatically re-runs on the next attempt.
-					if (debug) console.warn('[ws] auth preflight transient failure, scheduling reconnect');
-					failureStore.set({
-						kind: 'auth-preflight',
-						class: 'AUTH',
-						status: result.status,
-						...failureDiagnosticText(result.reason)
-					});
-					if (!currentAttempt(generation)) return;
-					statusStore.set('disconnected');
-					if (currentAttempt(generation)) scheduleReconnect();
-					return;
-				}
-				if (currentAttempt(generation)) resolveAndOpen(generation);
+		if (authPreflight) {
+			authPreflight.run(() => currentAttempt(generation), (payload, terminal, waitMs, throttle) => {
+				if (payload) failAttempt(generation, payload, terminal, waitMs, undefined, throttle);
+				else resolveAndOpen(generation);
 			});
 			return;
 		}
@@ -1082,7 +815,7 @@ function createConnection(options, urlResolver = null) {
 			ws = new WebSocket(targetUrl);
 		} catch {
 			reconnectAttemptReserved = false;
-			if (urlResolver) failUrlResolve(generation, urlResolver.fail());
+			if (urlResolver) failAttempt(generation, urlResolver.fail());
 			else if (currentAttempt(generation)) scheduleReconnect();
 			return;
 		}
@@ -1118,7 +851,8 @@ function createConnection(options, urlResolver = null) {
 		// Ingress ids are stable per binding, but the server reset its binding
 		// map with this fresh connection - clear support/bound so every binding
 		// re-announces once the new connection's `ingress-ok` arrives.
-		resetIngress();
+		ingressOkSeen = false;
+		ingress?.reset();
 		// Liveness is per connection too: probing resumes once this socket's
 		// server echoes the token.
 		clearLiveness();
@@ -1243,7 +977,8 @@ function createConnection(options, urlResolver = null) {
 					// Server speaks binary ingress. Announce every bound
 					// destination now; each is confirmed by an `ingress-bound`.
 					// Absorbed here; never reaches the app surface.
-					onIngressOk();
+					ingressOkSeen = true;
+					ingress?.available();
 					if (debug) console.log(formatDiagnostic({
 						source: 'svelte-adapter-uws',
 						component: 'client.ingress',
@@ -1255,22 +990,11 @@ function createConnection(options, urlResolver = null) {
 					return;
 				}
 				if (msg.type === 'ingress-refused' && typeof msg.id === 'number') {
-					const binding = ingressBindings.get(msg.id);
-					if (binding) binding.bound = false;
+					ingress?.refused(msg.id);
 					return;
 				}
 				if (msg.type === 'ingress-bound' && typeof msg.id === 'number') {
-					// Server armed one ingress binding: promote it to binary so
-					// the consumer's next send goes as a 0x03 frame. Absorbed here.
-					onIngressBound(msg.id);
-					if (debug) console.log(formatDiagnostic({
-						source: 'svelte-adapter-uws',
-						component: 'client.ingress',
-						event: 'client.ingress.bound',
-						severity: 'debug',
-						message: 'The server bound a binary ingress destination.',
-						attributes: { id: msg.id }
-					}));
+					ingress?.bound(msg.id);
 					return;
 				}
 				if (msg.type === 'message-overloaded' && typeof msg.reason === 'string' &&
@@ -1802,7 +1526,6 @@ function createConnection(options, urlResolver = null) {
 	if (typeof document !== 'undefined') {
 		visibilityHandler = () => {
 			if (document.hidden) {
-				hiddenDisconnect = true;
 				// Restart the suspend measurement at hide so only the hidden
 				// span - where a device sleep usually happens - counts at
 				// resume. The read also surfaces a gap accrued while VISIBLE
@@ -1842,19 +1565,16 @@ function createConnection(options, urlResolver = null) {
 					// frame received in the last few seconds proves the socket
 					// survived the sleep, so that case is trusted as-is.
 					if (debug) console.log('[ws] suspend gap detected on resume, reconnecting');
-					hiddenDisconnect = false;
 					attempt = backoffAttempt = 0;
 					abandonSocket('suspend gap');
 					return;
 				}
 				// Connection survived the hide - clear the 'suspended' overlay.
 				statusStore.set('open');
-				hiddenDisconnect = false;
 				rearmAfterWake();
 				return;
 			}
 			// Connection did not survive (or was never open) - force a reconnect.
-			hiddenDisconnect = false;
 			resetBackoff();
 			clearReconnect();
 			doConnect();
@@ -1881,7 +1601,7 @@ function createConnection(options, urlResolver = null) {
 				// Report the drop now; onclose classifies RETRY and schedules the
 				// reconnect. The online handler skips the backoff on recovery.
 				disconnectSocket();
-			} else if (authInFlight || resolveInFlight) {
+			} else if (authPreflight?.pending() || resolveInFlight) {
 				cancelAttempt();
 				clearReconnect(true);
 				if (!intentionallyClosed && !terminalClosed && !offlineSimulated && !pageSuspended) {
@@ -2015,12 +1735,10 @@ function createConnection(options, urlResolver = null) {
 		get bufferedAmount() { return ws?.bufferedAmount ?? 0; },
 		onRequest,
 		_resendHello: resendHello,
-		// Internal: bind a client->server binary ingress destination. A plugin
-		// consumer (e.g. the smooth command channel) calls this to negotiate an
-		// id-addressed `0x03` ingress binding and gets back a handle that sends
-		// binary when the binding is live and reports when it is not (so the
-		// consumer can fall back to its JSON path). See `bindIngressDest`.
-		_bindIngress: bindIngressDest,
+		// Attach binary ingress only when a consumer asks for its first binding.
+		_ingress(factory) {
+			return ingress ??= factory(() => ws, debug, ingressOkSeen);
+		},
 		// Internal: the resolved WebSocket URL this connection dials. A plugin
 		// that opens its own dedicated socket (the cursor render worker) must
 		// reach the same endpoint the main connection negotiated - including a

@@ -240,6 +240,20 @@ describe('module stores across explicit connection replacement', () => {
 		await waitFor(() => values.at(-1)?.data?.id === 'fresh');
 		expect(peers).toHaveLength(2);
 	});
+	it('announces the first ingress binding after the socket has negotiated ingress', async () => {
+		const barrier = client.once('barrier', { timeout: 2000 });
+		send({ type: 'ingress-ok' });
+		send({ topic: 'barrier', event: 'arrived', data: true });
+		await barrier;
+		expect(frames.some((frame) => frame.value.type === 'ingress-bind')).toBe(false);
+		const binding = client.bindIngress('probe:1', { topic: 'late' });
+		stops.push(() => binding.dispose());
+		await waitFor(() => frames.some((frame) => frame.value.type === 'ingress-bind'));
+		const announce = frames.find((frame) => frame.value.type === 'ingress-bind').value;
+		expect(announce).toMatchObject({ kind: 'probe:1', target: { topic: 'late' } });
+		send({ type: 'ingress-bound', id: announce.id });
+		await waitFor(() => binding.live());
+	});
 	it('rebinds binary ingress, preserves reannounce and disposes the current handle', async () => {
 		const binding = client.bindIngress('probe:1', { topic: 'room' });
 		stops.push(() => binding.dispose());

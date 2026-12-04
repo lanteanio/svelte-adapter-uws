@@ -86,12 +86,12 @@ const HEADROOM_BYTES = 100;
 // Includes callback containment, negotiated ingress refusal, compact wire bounds,
 // subscribe-ack hooks for ordered replay recovery, and the per-attempt resolveUrl provider.
 const RECORDED = {
-	status: 6530,
-	connect: 11137,
-	on: 10483,
-	crud: 11074,
-	'namespace connect + status': 11313,
-	full: 12924
+	status: 5406,
+	connect: 10779,
+	on: 9367,
+	crud: 10022,
+	'namespace connect + status': 10947,
+	full: 13035
 };
 
 describe('browser client bundle size', () => {
@@ -153,11 +153,19 @@ describe('browser client bundle size', () => {
 		}
 	});
 
-	it('leaves resolveUrl out of entries that never import connect', async () => {
+	it('keeps auth and binary writers out of a status-only bundle', async () => {
+		const bundle = await bundleForBrowser(ENTRIES.status);
+		expect(Object.keys(bundle.modules)).not.toContain('src/client-ingress.js');
+		expect(Object.keys(bundle.modules)).not.toContain('src/runtime/wire.js');
+		expect(bundle.text).not.toContain('auth-preflight');
+	});
+
+	it('leaves resolveUrl and auth preflight out of entries that never import connect', async () => {
 		for (const name of ['status', 'on', 'crud']) {
 			const bundle = await bundleForBrowser(ENTRIES[name]);
 			expect(bundle.text, name).not.toContain('url-provider');
 			expect(bundle.text, name).not.toContain('resolveUrl');
+			expect(bundle.text, name).not.toContain('auth-preflight');
 		}
 	});
 
