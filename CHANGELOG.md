@@ -197,9 +197,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Delivery policies receive the addressed topic for `platform.requestTopic` with `kind: 'request'` on production, `createTestServer`, and Vite dev. The policy sees the topic even when the request waits. Direct `platform.request` deliveries have a null topic.
 
-- Presence and cursor snapshots require a confirmed base subscription when the application exports a subscription hook without observer-check support. The bundled stores retry after the base subscribe is acknowledged, including after reconnect. Unarmed public wrappers can opt in through `markSideEffectHooks(hooks, names, { observerCheck: true })` and skip side effects while `ctx.authorizationOnly` is true.
+- Presence and cursor snapshots require a confirmed base subscription when the application exports a subscription hook without observer-check support. On a fresh dial with a tracked wire base topic, the bundled stores wait for the base subscribe acknowledgment before requesting a snapshot. Unarmed public wrappers can opt in through `markSideEffectHooks(hooks, names, { observerCheck: true })` and skip side effects while `ctx.authorizationOnly` is true.
 
-- Cursor canvases use the main connection in `auto` mode with `resolveUrl` or WebTransport. Explicit `worker` mode requires a reusable WebSocket URL and reports that requirement at mount.
+- Cursor canvases use the main connection in `auto` mode with `resolveUrl`, WebTransport, or a managed-only base topic. Explicit `worker` mode requires a reusable WebSocket URL and refuses managed-only base topics. For a tracked wire base topic, the worker subscribes on its own WebSocket and waits for its own acknowledgment before requesting a snapshot. The additional base membership can run the app's subscribe hook and deliver base-topic traffic on both sockets.
 
 - When a timed-out development handler `init` settles, its `shutdown` runs on the lifecycle queue. A reload queued after that settlement waits for cleanup to finish or reach its 30-second deadline before initializing the replacement.
 

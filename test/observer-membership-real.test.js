@@ -3,6 +3,7 @@ import { connectRealClient, hasUWS, startRealRuntime } from './helpers/real-runt
 import * as handler from './fixture/src/hooks.ws.observer-membership.js';
 import * as client from '../src/client.js';
 import { cursor } from '../src/plugins/cursor/client.js';
+import { presence } from '../src/plugins/presence/client.js';
 
 const surfaces = [
 	['built runtime', hasUWS, async () => {
@@ -61,6 +62,60 @@ for (const [name, enabled, start] of surfaces) {
 				observer.close();
 			}
 		});
+
+		it.each(['before open', 'after the base ACK'])('refreshes a presence tap mounted %s across an asynchronous base grant and reconnect', async (mount) => {
+			const originalWindow = globalThis.window;
+			globalThis.window = /** @type {any} */ ({ location: new URL(server.url.replace('ws:', 'http:')) });
+			const topic = 'presence-reconnect-' + name.replaceAll(' ', '-');
+			const connection = client.connect({ url: server.url + '?id=presence-client', reconnectInterval: 50 });
+			let opens = 0;
+			let pending = 0;
+			let baseAck = 0;
+			let observed;
+			const stopStatus = connection.status.subscribe((value) => { if (value === 'open') opens++; });
+			const stopProbe = client.on('probe').subscribe((frame) => {
+				if (frame?.event === 'presence-base-pending' && frame.data.topic === topic) pending = opens;
+				if (frame?.event === 'presence-tap') observed = frame.data;
+			});
+			const stopAck = connection._onSubscribeAck((frame) => {
+				if (frame.type === 'subscribed' && frame.topic === topic) baseAck = opens;
+			});
+			const stopBase = client.on(topic).subscribe(() => {});
+			let stopPresence;
+
+			async function allowBase(generation) {
+				await expect.poll(() => pending, { timeout: 5000 }).toBe(generation);
+				expect(baseAck).toBe(generation - 1);
+				await expectPresence('pending-' + generation, { base: false, tap: false, snapshots: 0 });
+				connection.send({ type: 'allow-presence-base' });
+				await expect.poll(() => baseAck, { timeout: 5000 }).toBe(generation);
+			}
+			async function expectPresence(ref, state) {
+				await expect.poll(() => {
+					connection.send({ type: 'read-presence-tap', topic, ref });
+					return observed;
+				}, { timeout: 5000 }).toEqual({ ref, rosterSize: 0, ...state });
+			}
+
+			try {
+				if (mount === 'before open') stopPresence = presence(topic).subscribe(() => {});
+				await allowBase(1);
+				if (mount === 'after the base ACK') stopPresence = presence(topic).subscribe(() => {});
+				await expectPresence(1, { base: true, tap: true, snapshots: 1 });
+				connection.send({ type: 'restart-fixture' });
+				await allowBase(2);
+				await expectPresence(2, { base: true, tap: true, snapshots: 1 });
+			} finally {
+				stopPresence?.();
+				stopBase();
+				stopAck();
+				stopProbe();
+				stopStatus();
+				connection.close();
+				if (originalWindow === undefined) delete globalThis.window;
+				else globalThis.window = originalWindow;
+			}
+		}, 20_000);
 
 		it('refreshes the cursor tap after an asynchronous base grant on open and reconnect', async () => {
 			const originalWindow = globalThis.window;
