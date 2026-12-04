@@ -1090,8 +1090,9 @@ export function open(ws) { ws.send(JSON.stringify({ id, state })); }
 		const helper = path.join(srcDir, 'helper.js');
 		const route = path.join(srcDir, 'route.js');
 		const handler = path.join(srcDir, 'hooks.ws.js');
+		// Keep the cycle, but read tag after both sides have evaluated on Vite 5.
 		const sharedCode = revision => `import { tag } from './helper.js';
-export const state = { id: crypto.randomUUID(), revision: ${revision}, tag: tag() };
+export const state = { id: crypto.randomUUID(), revision: ${revision}, get tag() { return tag(); } };
 `;
 		await writeFile(path.join(root, 'package.json'), '{"type":"module"}\n');
 		await writeFile(helper, "import { state } from './shared.js';\nexport function tag() { return 'cycle'; }\nexport function readState() { return state; }\n");

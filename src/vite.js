@@ -127,6 +127,30 @@ function watchLegacyInvalidation(graph) {
 	};
 }
 
+// Vite 5 keys pending evaluations by their request URL but caches their
+// result on the resolved graph node. An HTTP import can use a filesystem
+// id while the handler uses the node's URL during the same SSR update.
+// Join a canonical load only when this server is already doing that work.
+function watchLegacySsrUrls(server, state) {
+	const load = server.ssrLoadModule;
+	if (typeof load !== 'function') return;
+	const graph = server.moduleGraph;
+	function ssrLoadModule(url, ...args) {
+		if (state.currentLoad && !state.closed && typeof url === 'string') {
+			const id = viteFile(url);
+			const node = graph?.getModuleById?.(id) ?? graph?.urlToModuleMap?.get(id);
+			const canonical = node?.url;
+			if (canonical && canonical !== url && (server._pendingRequests?.has?.('ssr:' + canonical) ||
+				(node.ssrModule && !Object.isFrozen(node.ssrModule) && !node.ssrError))) url = canonical;
+		}
+		return load.call(this, url, ...args);
+	}
+	server.ssrLoadModule = ssrLoadModule;
+	state.closeLegacyUrlWatch = () => {
+		if (server.ssrLoadModule === ssrLoadModule) server.ssrLoadModule = load;
+	};
+}
+
 // The keys a Vite 5 import of `ids` reaches in its server's module graph: the
 // ids themselves and the URL of every module recorded below them. With
 // `pendingSince`, the start of that import, only the modules Vite 5 may still
@@ -2946,7 +2970,7 @@ export default function uws(options = {}) {
 		advanceGeneration(state);
 		// A Vite hook that fails to come off must not keep the handler from
 		// retiring, nor escape the server's close listener.
-		for (const release of [state.disconnect, state.closeEvaluatedWatch, state.closeFetchWatch, state.closeWatcherGraphs, state.closeHandlerWatch, state.cancelListening]) {
+		for (const release of [state.disconnect, state.closeEvaluatedWatch, state.closeLegacyUrlWatch, state.closeFetchWatch, state.closeWatcherGraphs, state.closeHandlerWatch, state.cancelListening]) {
 			try { release?.(); }
 			catch (error) { console.error('[adapter-uws] Detaching the development reload hooks failed:', error); }
 		}
@@ -4617,6 +4641,7 @@ export default function uws(options = {}) {
 				finally { state.endStartup?.(id); }
 			};
 
+			if (state.vite5) watchLegacySsrUrls(server, state);
 			if (!useEnvironmentRunner) connectLegacyReload(server, state);
 			else if (server.config.server.hmr === false) connectNoHmrWatch(server, state);
 			const handlerEntry = await resolveModuleFile(server, resolvedHandler?.path ?? null);
