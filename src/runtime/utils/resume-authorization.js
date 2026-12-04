@@ -68,8 +68,8 @@ const KEPT_IN = new WeakMap();
  * @typedef {object} ResumeAuthorization
  * @property {Record<string, number>} seqs - the served subset of `lastSeenSeqs`,
  *   a fresh plain object containing only non-negative safe integers
- * @property {Record<string, unknown> | undefined} epochs - the served subset of
- *   `lastSeenEpochs`, keyed only by served topics
+ * @property {Record<string, number> | undefined} epochs - integer
+ *   `lastSeenEpochs` values for served topics
  * @property {Array<[string, string]>} refused - `[topic, reason]` for each
  *   refused key, in frame order, so the surface can tell the client
  */
@@ -126,7 +126,7 @@ export function authorizeResumeTopics({ ud, seqs, epochs, allowNonAscii, allowSy
 			// nothing else the client sent stays on the connection.
 			if (isValidResumeOffset(offset)) {
 				const normalized = offset === 0 ? 0 : offset;
-				const epoch = epochs !== undefined && Object.hasOwn(epochs, topic) && Number.isInteger(epochs[topic]) ? epochs[topic] : undefined;
+				const epoch = readResumeEpoch(epochs, topic);
 				if (deferred === undefined) deferred = new Map();
 				const entry = { offset: normalized, epoch };
 				KEPT_IN.set(entry, deferred);
@@ -146,7 +146,7 @@ export function authorizeResumeTopics({ ud, seqs, epochs, allowNonAscii, allowSy
 	ud[WS_RESUME_OFFSETS] = deferred;
 	return {
 		seqs: servedSeqs,
-		epochs: epochs === undefined ? undefined : pick(epochs, served.filter((topic) => Object.hasOwn(epochs, topic))),
+		epochs: epochs === undefined ? undefined : pickResumeEpochs(epochs, served),
 		refused
 	};
 }
@@ -215,20 +215,32 @@ export function returnDeferredRecover(topic, recover, reason) {
 }
 
 /**
- * A fresh plain object holding `keys` of `map`, in that order. Fresh, so the hook
- * always gets the same shape whatever was refused; plain, so `hasOwnProperty`
- * works on it; written with defineProperty, so a client-supplied `__proto__`
- * stays an ordinary key.
- *
- * @param {Record<string, unknown>} map
- * @param {string[]} keys
- * @returns {Record<string, unknown>}
+ * Read an own integer epoch under the same rule for served and kept topics.
+ * @param {Record<string, unknown> | undefined} epochs
+ * @param {string} topic
+ * @returns {number | undefined}
  */
-function pick(map, keys) {
-	/** @type {Record<string, unknown>} */
+function readResumeEpoch(epochs, topic) {
+	if (epochs === undefined || !Object.hasOwn(epochs, topic)) return undefined;
+	const epoch = epochs[topic];
+	return Number.isInteger(epoch) ? /** @type {number} */ (epoch) : undefined;
+}
+
+/**
+ * Copy the integer epochs for served topics into a plain object. Define each
+ * property so an existing subscription named `__proto__` stays an ordinary key.
+ * @param {Record<string, unknown>} epochs
+ * @param {string[]} topics
+ * @returns {Record<string, number>}
+ */
+function pickResumeEpochs(epochs, topics) {
+	/** @type {Record<string, number>} */
 	const out = {};
-	for (let i = 0; i < keys.length; i++) {
-		Object.defineProperty(out, keys[i], { value: map[keys[i]], enumerable: true, writable: true, configurable: true });
+	for (let i = 0; i < topics.length; i++) {
+		const topic = topics[i];
+		const epoch = readResumeEpoch(epochs, topic);
+		if (epoch === undefined) continue;
+		Object.defineProperty(out, topic, { value: epoch, enumerable: true, writable: true, configurable: true });
 	}
 	return out;
 }

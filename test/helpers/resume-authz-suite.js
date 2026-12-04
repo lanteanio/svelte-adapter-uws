@@ -448,7 +448,7 @@ export function resumeAuthorizationSuites({ posture, handler, startBuilt }) {
 							[badNull]: null,
 							[badUnsafe]: Number.MAX_SAFE_INTEGER + 1
 						},
-						{ [validOk]: 9, [badStr]: 9, [badUnsafe]: 9 }
+						{ [validOk]: 9, [validZero]: '9', [validMax]: 8.5, [badStr]: 9, [badUnsafe]: 9 }
 					);
 					expect(mixed, 'valid held offsets must still reach the hook').not.toBeNull();
 					expect(mixed.seqs).toEqual({
@@ -695,6 +695,8 @@ export function resumeAuthorizationSuites({ posture, handler, startBuilt }) {
 						c,
 						{
 							ok: 3,
+							epochText: 4,
+							epochFraction: 6,
 							str: '1',
 							obj: {},
 							flt: 1.5,
@@ -702,10 +704,10 @@ export function resumeAuthorizationSuites({ posture, handler, startBuilt }) {
 							nil: null,
 							unsafe: Number.MAX_SAFE_INTEGER + 1
 						},
-						{ ok: 5, str: 5, unsafe: 5 }
+						{ ok: 5, epochText: '5', epochFraction: 6.5, str: 5, unsafe: 5 }
 					);
 					expect(mixed, 'valid open offsets must reach the hook').not.toBeNull();
-					expect(mixed.seqs).toEqual({ ok: 3 });
+					expect(mixed.seqs).toEqual({ ok: 3, epochText: 4, epochFraction: 6 });
 					expect(mixed.epochs).toEqual({ ok: 5 });
 					expect(deniedMarkers(c)).toEqual({});
 
