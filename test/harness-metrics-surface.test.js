@@ -192,10 +192,9 @@ describe('the dev plugin exposes the same metrics members', () => {
 	});
 
 	it('answers the adapter-only snapshot document, with the app series kept out', async () => {
-		// The dev document reads from the adapter's metric mirror, which other
-		// suites in this worker have legitimately written through the harness's
-		// wrapped registrations. Clear it so this case pins DEV's own truth: in
-		// a real `vite dev` process nothing ever wraps, so the mirror is empty.
+		// The dev document reads from the worker mirror. Clear other worker
+		// registrations so this case pins the empty mirror of a real Vite dev
+		// process. createTestServer has a separate mirror.
 		const { resetMetricMirror } = await import('../src/runtime/utils/metrics.js');
 		resetMetricMirror();
 

@@ -51,10 +51,7 @@ import { diagnosticError } from '../diagnostic.js';
 // and "registered, zero incidents" are indistinguishable during worker boot.
 export const METRIC_REGISTRATIONS_SAMPLE = '__adapter_metrics_registrations__';
 
-let registryWrapped = false;
 /** @typedef {(name: string, labels?: Record<string, string>, value?: number) => boolean} PluginMetricWriter */
-/** @type {PluginMetricWriter | undefined} */
-let writePluginMetric;
 
 function pluginMetricsFor(registry) {
 	const key = Symbol.for('svelte-adapter-uws.plugin-metrics');
@@ -68,22 +65,25 @@ function pluginMetricsFor(registry) {
 	return state;
 }
 
-function createPluginMetricWriter() {
+/** @param {MetricMirror} scope */
+function createPluginMetricWriter(scope) {
+	const { mirror } = scope;
 	/** @type {PluginMetricWriter} */
 	const write = (name, labels, value) => {
-		if (write !== writePluginMetric) return false;
+		if (write !== scope.writePluginMetric) return false;
 		if (SIGNALS_BY_NAME.has(name)) {
 			if (!mirror.has(name)) mirror.set(name, new Map());
-			if (value !== undefined) record(name, labels, value, false);
+			if (value !== undefined) record(mirror, name, labels, value, false);
 		}
 		return true;
 	};
 	return write;
 }
 
-function bindPluginMetrics(registry) {
+/** @param {any} registry @param {MetricMirror} scope */
+function bindPluginMetrics(registry, scope) {
 	const state = pluginMetricsFor(registry);
-	const write = writePluginMetric ??= createPluginMetricWriter();
+	const write = scope.writePluginMetric ??= createPluginMetricWriter(scope);
 	state.writers.add(write);
 	for (const name of state.counters.keys()) write(name);
 }
@@ -97,13 +97,21 @@ function emitPluginMetric(state, name, labels, value) {
 /**
  * name -> labelKey -> counter/gauge value or cumulative histogram state
  *
- * @type {Map<string, Map<string, {
+ * @typedef {Map<string, Map<string, {
  *   labels: Record<string, string>,
  *   value?: number,
  *   histogram?: { buckets: number[], counts: number[], count: number, sum: number }
- * }>>}
+ * }>>} MetricFamilies
  */
-const mirror = new Map();
+
+/** @typedef {{ mirror: MetricFamilies, registryWrapped: boolean, writePluginMetric: PluginMetricWriter | undefined }} MetricMirror */
+
+/** @returns {MetricMirror} */
+export function createMetricMirror() {
+	return { mirror: new Map(), registryWrapped: false, writePluginMetric: undefined };
+}
+
+const workerMetricMirror = createMetricMirror();
 
 // Separator for the label-set key below. A label VALUE is arbitrary text, so a
 // printable separator can be forged: `{a: 'x,b', c: 'y'}` and
@@ -132,12 +140,13 @@ function labelKey(labels) {
 }
 
 /**
+ * @param {MetricFamilies} mirror
  * @param {string} name
  * @param {Record<string, string> | undefined} labels
  * @param {number} delta
  * @param {boolean} absolute Replace rather than accumulate (a gauge set).
  */
-function record(name, labels, delta, absolute) {
+function record(mirror, name, labels, delta, absolute) {
 	let series = mirror.get(name);
 	if (series === undefined) mirror.set(name, (series = new Map()));
 	const key = labelKey(labels);
@@ -154,12 +163,13 @@ function record(name, labels, delta, absolute) {
  * sum. The explicit bucket list is copied once per label set; later observes
  * mutate only numeric slots.
  *
+ * @param {MetricFamilies} mirror
  * @param {string} name
  * @param {Record<string, string> | undefined} labels
  * @param {number} value
  * @param {readonly number[]} buckets
  */
-function recordHistogram(name, labels, value, buckets) {
+function recordHistogram(mirror, name, labels, value, buckets) {
 	if (!Number.isFinite(value) || !Array.isArray(buckets) || buckets.length === 0) return;
 	let series = mirror.get(name);
 	if (series === undefined) mirror.set(name, (series = new Map()));
@@ -186,16 +196,17 @@ function recordHistogram(name, labels, value, buckets) {
 }
 
 /**
- * This worker's mirrored values, as a structured-clone-friendly array. Only
- * the adapter's own metrics are here; an app's metrics live on its registry
- * and are never collected across the thread boundary.
+ * A worker or test server's mirrored values, as a structured-clone-friendly
+ * array. App metrics stay in the app's registry.
  *
+ * @param {MetricMirror} [scope]
  * @returns {Array<
  *   { name: string, labels: Record<string, string>, value: number } |
  *   { name: typeof METRIC_REGISTRATIONS_SAMPLE, families: string[] }
  * >}
  */
-export function readMetricMirror() {
+export function readMetricMirror(scope = workerMetricMirror) {
+	const { mirror, registryWrapped } = scope;
 	const out = [];
 	if (registryWrapped) {
 		out.push({
@@ -224,11 +235,23 @@ export function readMetricMirror() {
 	return out;
 }
 
-/** Drop every mirrored value. For tests and for a harness that rebuilds a server. */
+/** Drop the default worker mirror. For tests that rebuild a worker. */
 export function resetMetricMirror() {
-	mirror.clear();
-	registryWrapped = false;
-	writePluginMetric = undefined;
+	workerMetricMirror.mirror.clear();
+	workerMetricMirror.registryWrapped = false;
+	workerMetricMirror.writePluginMetric = undefined;
+}
+
+/**
+ * Stop mirroring plugin writes into a closed test server. Keep its final
+ * sample readable and leave the application's registry itself live.
+ * @param {any} registry
+ * @param {MetricMirror} scope
+ */
+export function detachPluginMetricMirror(registry, scope) {
+	if (scope.writePluginMetric === undefined) return;
+	pluginMetricsFor(registry).writers.delete(scope.writePluginMetric);
+	scope.writePluginMetric = undefined;
 }
 
 /**
@@ -263,17 +286,18 @@ export function pluginMetricRegistry(registry) {
  * any partially registered families and enable plugin mirroring only on commit.
  *
  * @param {any} [registry]
+ * @param {MetricMirror} [scope]
  * @returns {{ commit(): void, rollback(): void }}
  */
-export function beginMetricRegistration(registry) {
-	const prevWrapped = registryWrapped;
+export function beginMetricRegistration(registry, scope = workerMetricMirror) {
+	const { mirror, registryWrapped: prevWrapped } = scope;
 	const existingKeys = new Set(mirror.keys());
 	return {
 		commit() {
-			bindPluginMetrics(registry);
+			bindPluginMetrics(registry, scope);
 		},
 		rollback() {
-			registryWrapped = prevWrapped;
+			scope.registryWrapped = prevWrapped;
 			for (const key of mirror.keys()) {
 				if (!existingKeys.has(key)) mirror.delete(key);
 			}
@@ -295,9 +319,10 @@ export function beginMetricRegistration(registry) {
  *
  * @param {any} registry
  * @param {boolean} [attachPlugins] False during a binding transaction.
+ * @param {MetricMirror} [scope]
  * @returns {any}
  */
-export function mirrorRegistry(registry, attachPlugins = true) {
+export function mirrorRegistry(registry, attachPlugins = true, scope = workerMetricMirror) {
 	if (registry == null) return registry;
 	// A non-object cannot carry factories. Return null rather than the value:
 	// optional chaining short-circuits only on nullish, so handing back a string
@@ -313,7 +338,8 @@ export function mirrorRegistry(registry, attachPlugins = true) {
 			typeof registry + '. Metrics are disabled.'));
 		return null;
 	}
-	registryWrapped = true;
+	scope.registryWrapped = true;
+	const { mirror } = scope;
 	/**
 	 * @param {string} kind
 	 * @param {(name: string, instrument: any, args: any[]) => any} shape
@@ -340,13 +366,13 @@ export function mirrorRegistry(registry, attachPlugins = true) {
 	const wrapped = {};
 	wrapped.counter = factory('counter', (name, instrument) => ({
 		inc(/** @type {any} */ labels, /** @type {any} */ value) {
-			record(name, labels, typeof value === 'number' ? value : 1, false);
+			record(mirror, name, labels, typeof value === 'number' ? value : 1, false);
 			instrument?.inc(labels, value);
 		}
 	}));
 	wrapped.gauge = factory('gauge', (name, instrument) => ({
 		set(/** @type {any} */ value) {
-			if (typeof value === 'number') record(name, undefined, value, true);
+			if (typeof value === 'number') record(mirror, name, undefined, value, true);
 			instrument?.set(value);
 		},
 		remove() {
@@ -362,7 +388,7 @@ export function mirrorRegistry(registry, attachPlugins = true) {
 				instrument?.remove?.();
 				return;
 			}
-			record(name, undefined, value, true);
+			record(mirror, name, undefined, value, true);
 			if (permanent || typeof instrument?.remove === 'function') instrument?.set(value);
 		}
 	}));
@@ -374,14 +400,14 @@ export function mirrorRegistry(registry, attachPlugins = true) {
 					const observedValue = typeof labels === 'number' && value === undefined ? labels : value;
 					const observedLabels = typeof labels === 'number' && value === undefined ? undefined : labels;
 					if (typeof observedValue === 'number' && buckets !== null) {
-						recordHistogram(name, observedLabels, observedValue, buckets);
+						recordHistogram(mirror, name, observedLabels, observedValue, buckets);
 					}
 					instrument?.observe(labels, value);
 				}
 			};
 		});
 	}
-	if (attachPlugins) bindPluginMetrics(registry);
+	if (attachPlugins) bindPluginMetrics(registry, scope);
 	return wrapped;
 }
 

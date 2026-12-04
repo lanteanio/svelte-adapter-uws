@@ -12,7 +12,7 @@ import { describe, it, expect, afterEach } from 'vitest';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { validateMetricsRegistry, createPreAttachCounter, readMetricMirror, resetMetricMirror } from '../src/runtime/utils/metrics.js';
+import { validateMetricsRegistry, createPreAttachCounter, readMetricMirror, resetMetricMirror, pluginMetricRegistry } from '../src/runtime/utils/metrics.js';
 import { createTestServer } from '../src/testing.js';
 import { createInMemoryApp, createInMemoryUwsHelpers, createScheduler, createFaultEngine, createSeededRng } from '../src/sim.js';
 import uws from '../src/vite.js';
@@ -225,6 +225,72 @@ describe('createTestServer platform.setMetrics(registry)', () => {
 		server = await createTestServer({ __app: app2, __uws: createInMemoryUwsHelpers(app2), metrics: base });
 		expect(() => server.platform.setMetrics(base)).not.toThrow();
 		expect(() => server.platform.setMetrics(makeLabelRegistry())).toThrow(/already configured/);
+	});
+
+	it('isolates overlapping servers and detaches the closed server plugin mirror', async () => {
+		const createSim = (seed) => {
+			const app = createInMemoryApp({ scheduler: createScheduler(), faultEngine: createFaultEngine({ rng: createSeededRng(seed) }) });
+			return { app, options: { __app: app, __uws: createInMemoryUwsHelpers(app) } };
+		};
+		const first = createSim(1);
+		const second = createSim(2);
+		const firstRegistry = makeLabelRegistry();
+		const secondRegistry = makeLabelRegistry();
+		const pluginMetric = 'smooth_commands_evicted_total';
+		const firstCounter = pluginMetricRegistry(firstRegistry).counter(pluginMetric, 'Plugin commands evicted', ['queue']);
+		const secondCounter = pluginMetricRegistry(secondRegistry).counter(pluginMetric, 'Plugin commands evicted', ['queue']);
+
+		server = await createTestServer({ ...first.options, metrics: firstRegistry });
+		const other = await createTestServer(second.options);
+		try {
+			other.platform.setMetrics(secondRegistry);
+			expect(first.app.connect().state).toBe('open');
+			expect(second.app.connect().state).toBe('open');
+			firstCounter.inc({ queue: 'client' }, 1);
+			secondCounter.inc({ queue: 'server' }, 1);
+
+			const firstSnapshot = await server.platform.metricsSnapshot();
+			const secondSnapshot = await other.platform.metricsSnapshot();
+			expect(firstSnapshot).toMatch(/^upgrade_admitted_total 1$/m);
+			expect(secondSnapshot).toMatch(/^upgrade_admitted_total 1$/m);
+			expect(firstSnapshot).toContain(pluginMetric + '{queue="client"} 1');
+			expect(firstSnapshot).not.toContain(pluginMetric + '{queue="server"}');
+			expect(secondSnapshot).toContain(pluginMetric + '{queue="server"} 1');
+			expect(secondSnapshot).not.toContain(pluginMetric + '{queue="client"}');
+
+			await server.close();
+			const closed = server;
+			server = null;
+			firstCounter.inc({ queue: 'client' }, 1);
+			expect(firstRegistry.get(pluginMetric, { queue: 'client' })).toBe(2);
+			expect(await closed.platform.metricsSnapshot()).toContain(pluginMetric + '{queue="client"} 1');
+			expect(await other.platform.metricsSnapshot()).not.toContain(pluginMetric + '{queue="client"}');
+		} finally {
+			await other.close();
+		}
+	});
+
+	it.each([false, true])('cannot attach metrics through a retained platform after close (failed init: %s)', async (failedInit) => {
+		const app = createInMemoryApp({ scheduler: createScheduler(), faultEngine: createFaultEngine({ rng: createSeededRng(5) }) });
+		const options = { __app: app, __uws: createInMemoryUwsHelpers(app) };
+		let retained;
+		if (failedInit) {
+			await expect(createTestServer({
+				...options,
+				handler: {
+					init({ platform }) {
+						retained = platform;
+						throw new Error('init failed');
+					}
+				}
+			})).rejects.toThrow('init failed');
+		} else {
+			const booted = await createTestServer(options);
+			retained = booted.platform;
+			await booted.close();
+		}
+		expect(() => retained.setMetrics(makeLabelRegistry())).toThrow('Test server is closed');
+		await expect(retained.metricsSnapshot()).resolves.toBeNull();
 	});
 
 	it('rolls back atomically when a registry throws mid-registration, keeping pre-attach counts retryable', async () => {

@@ -12,7 +12,7 @@ import { now, monotonicNow, wallEpoch, setTimer, clearTimer, setImmediateTimer, 
 import { assertMountPath, assertDistinctMounts } from './runtime/utils/mount-path.js';
 import { parseCookies } from './runtime/cookies.js';
 import { collectRequestHeaders, framingRefusal, isFramingHeader } from './runtime/utils/request-headers.js';
-import { stampSeq, stampSeqValue, resolveEntrySeq, readCommitHook, readBatchCommitHook, runBatchEntryCommits, throwCommitErrors, reportBatchCommits, settleBatchCommits, resolveSendSeq, resolveReceivedSeq, assertStampableSeq, throwInvalidSeq, processEpoch, topicEpochValue, mintTopicEpoch, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, CoalescedQueue, drainCoalesced, drainCoalescedEntry, supersededCoalesced, esc, isValidWireTopic, createScopedTopic, createTopicHelperCache, resolveRequestId, createChaosState, createUpgradeAdmission, negotiateRejection, buildAccessibleCapacityRefusalPage, isCursorLaneUpgrade, resolveWaitingRoom, createWaitingRoomRequest, sendWaitingRoomPage, jitterRetryAfter, REFUSAL_RETRY_AFTER_SECONDS, createPollCounter, containMetricInstrument, mirrorRegistry, beginMetricRegistration, readMetricMirror, validateMetricsRegistry, createPreAttachCounter, applyCapacityReason, NO_SAMPLER_PUBLISH_RATE, createPosture, recordAdmissionRefusal, readAssertionCounts, assert, fatal, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_COALESCED, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_STATS, WS_PLATFORM, WS_REQUEST_ID_KEY, CARRY_REQUEST_ID, WS_CONNECTION_PERMIT, WS_CAPS, WS_ATTRIBUTION, WS_TOPIC_IDS, WS_WIRE_STATE, WS_LEASE, WS_SHARED_COHORTS, WS_CONTROL_BUDGET, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, TOPIC_SEQS_WARN_THRESHOLD, PUBLISH_WARN_DEDUP_MAX } from './runtime/utils.js';
+import { stampSeq, stampSeqValue, resolveEntrySeq, readCommitHook, readBatchCommitHook, runBatchEntryCommits, throwCommitErrors, reportBatchCommits, settleBatchCommits, resolveSendSeq, resolveReceivedSeq, assertStampableSeq, throwInvalidSeq, processEpoch, topicEpochValue, mintTopicEpoch, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, CoalescedQueue, drainCoalesced, drainCoalescedEntry, supersededCoalesced, esc, isValidWireTopic, createScopedTopic, createTopicHelperCache, resolveRequestId, createChaosState, createUpgradeAdmission, negotiateRejection, buildAccessibleCapacityRefusalPage, isCursorLaneUpgrade, resolveWaitingRoom, createWaitingRoomRequest, sendWaitingRoomPage, jitterRetryAfter, REFUSAL_RETRY_AFTER_SECONDS, createPollCounter, containMetricInstrument, mirrorRegistry, beginMetricRegistration, createMetricMirror, detachPluginMetricMirror, readMetricMirror, validateMetricsRegistry, createPreAttachCounter, applyCapacityReason, NO_SAMPLER_PUBLISH_RATE, createPosture, recordAdmissionRefusal, readAssertionCounts, assert, fatal, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_COALESCED, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_STATS, WS_PLATFORM, WS_REQUEST_ID_KEY, CARRY_REQUEST_ID, WS_CONNECTION_PERMIT, WS_CAPS, WS_ATTRIBUTION, WS_TOPIC_IDS, WS_WIRE_STATE, WS_LEASE, WS_SHARED_COHORTS, WS_CONTROL_BUDGET, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, TOPIC_SEQS_WARN_THRESHOLD, PUBLISH_WARN_DEDUP_MAX } from './runtime/utils.js';
 import { createSeqBound } from './runtime/utils/seq-bound.js';
 import { createByteBudget, controlFrameBytes, MAX_CONTROL_EGRESS_BYTES, CONTROL_EGRESS_WINDOW_MS, CONTROL_FLOOD_CLOSE_CODE } from './runtime/utils/byte-budget.js';
 import { mergeSamples } from './runtime/utils/metrics-merge.js';
@@ -542,6 +542,7 @@ export async function createTestServer(options = {}) {
 	// registry directly - the same thing the production handler does. Supports
 	// both upfront `createTestServer({ metrics })` and runtime attachment via
 	// `platform.setMetrics(registry)` (including replaying pre-attach counters).
+	const metricMirrorT = createMetricMirror();
 	let activeMetricsT = null;
 	const preAttachUpgradeAdmittedT = createPreAttachCounter();
 	const preAttachUpgradeRejectedT = createPreAttachCounter();
@@ -572,9 +573,9 @@ export async function createTestServer(options = {}) {
 			gUpgradeDeferredDepthT,
 			gUpgradeDeferredOldestAgeT
 		};
-		const mirrorTx = beginMetricRegistration(registry);
+		const mirrorTx = beginMetricRegistration(registry, metricMirrorT);
 		try {
-			const METRICS_T = mirrorRegistry(registry, false);
+			const METRICS_T = mirrorRegistry(registry, false, metricMirrorT);
 			if (METRICS_T == null) {
 				mirrorTx.rollback();
 				return;
@@ -642,7 +643,6 @@ export async function createTestServer(options = {}) {
 		}
 		activeMetricsT = registry;
 	}
-	if (metrics != null) bindMetricsT(metrics);
 
 	// Graduated protection posture, mirroring the production handler. Absent or
 	// `'normal'` leaves the posture inert so the reject path, pressure reason,
@@ -3228,6 +3228,7 @@ export async function createTestServer(options = {}) {
 			validateMetricsRegistry(registry);
 			if (activeMetricsT === registry) return;
 			if (activeMetricsT != null) throw new Error('Metrics registry is already configured');
+			if (lifecycleT === 'closed') throw new Error('Test server is closed');
 			bindMetricsT(registry);
 		},
 		/**
@@ -3240,16 +3241,17 @@ export async function createTestServer(options = {}) {
 		 * the deployment mode. `null` when no registry was supplied, the same
 		 * answer production gives when `metrics` is unset.
 		 *
-		 * Built from the mirror rather than by asking the caller's registry to
-		 * serialize: a registry is only required to accept instrument calls, and
-		 * the documented shape does not oblige it to render anything back.
+		 * Built from this server's mirror. A registry is only required to accept
+		 * instrument calls. Plugins given the same application registry share
+		 * that registry's counters, so use separate registries for independent
+		 * plugin observations.
 		 *
 		 * @returns {Promise<string | null>}
 		 */
 		metricsSnapshot() {
 			if (activeMetricsT == null) return Promise.resolve(null);
 			return Promise.resolve(mergeSamples(
-				[{ worker: 0, samples: readMetricMirror() }],
+				[{ worker: 0, samples: readMetricMirror(metricMirrorT) }],
 				{ expected: 1, degraded: false }
 			));
 		},
@@ -5008,16 +5010,19 @@ export async function createTestServer(options = {}) {
 			// runs once first (mirroring the production primary-thread hook) and its
 			// result is surfaced as `workerData` - null when unset, matching
 			// single-process mode which has no primary thread.
-			if (typeof handler.init === 'function') {
-				try {
+			try {
+				if (metrics != null) bindMetricsT(metrics);
+				if (typeof handler.init === 'function') {
 					const testWorkerData = typeof primaryInit === 'function'
 						? ((await primaryInit({ env: process.env })) ?? null)
 						: null;
 					await handler.init({ platform, workerData: testWorkerData });
-				} catch (err) {
-					try { uWS.us_listen_socket_close(listenSocket); } catch {}
-					return reject(err);
 				}
+			} catch (err) {
+				lifecycleT = 'closed';
+				detachPluginMetricMirror(activeMetricsT, metricMirrorT);
+				try { uWS.us_listen_socket_close(listenSocket); } catch {}
+				return reject(err);
 			}
 
 			// Readiness commits HERE, not at the bind, exactly as production does:
@@ -5170,6 +5175,7 @@ export async function createTestServer(options = {}) {
 					// between the two is what the drain delay exists for, and
 					// production moves the same state at the same point.
 					lifecycleT = 'closed';
+					detachPluginMetricMirror(activeMetricsT, metricMirrorT);
 				},
 				/**
 				 * Register a client socket (any `ws`-shaped object) this server
