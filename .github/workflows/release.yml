@@ -1,7 +1,7 @@
 name: release
 
 # This workflow is an optional trusted-publishing alternative to the primary
-# by-hand npm publish from a clean checkout. The matching npm trusted-publisher
+# by-hand npm publish from the clean primary clone. The matching npm trusted-publisher
 # identity and protected GitHub environment are external prerequisites
 # documented in releasing.md. Without either, publication fails closed; there
 # is deliberately no token fallback or manual dispatch path.

@@ -96,9 +96,13 @@ tag after the fact and imply that it existed at publication.
 
 ## Trusted publication workflow
 
-The primary publication path is by hand with a plain `npm publish` from a clean
-checkout at the frozen commit (`main` for stable releases, `dev` for
-prereleases). `.github/workflows/release.yml` is an optional trusted-publishing
+The primary publication path is a plain `npm publish` in the clean primary
+clone at the frozen commit (`main` for stable releases, `dev` for prereleases).
+The clone needs a `.git` directory for npm to read `HEAD` and publish `gitHead`.
+A linked worktree uses a `.git` pointer file and can omit that metadata.
+Keep the matching annotated tags local while the trusted publisher is enabled.
+Pushing one starts the hosted publisher for that version.
+`.github/workflows/release.yml` is an optional trusted-publishing
 alternative that requires external setup before use: configure the package on
 npm with an npm trusted publisher for repository lanteanio/svelte-adapter-uws,
 workflow filename release.yml, environment npm-release, and permission to run
@@ -122,7 +126,7 @@ native payload. After packing, `node scripts/check-native-package.js <tarball>`
 verifies every bundled native file before retention and hashing; the publish job
 receives only that verified file. Manual publication runs the same archive check
 on the preflight `npm pack --json` tarball as verification evidence before
-running plain `npm publish --tag candidate` from the clean checkout.
+running plain `npm publish` from the clean primary clone.
 
 The pack lifecycle is closed to the pinned prepack gate. npm pack runs prepack,
 prepare, and postpack around tarball creation - after every explicit
@@ -285,57 +289,33 @@ three qualified candidates only after joint pre-publish qualification against
 
 ### By-hand `npm publish` vs hosted `candidate` quarantine dist-tag
 
-- **By-hand `npm publish` (primary path):** From clean checkouts at each frozen
-  tagged commit, publish all three packages in dependency order (`adapter,
-  extensions, then realtime`) under the quarantine `candidate` dist-tag with a
-  plain `npm publish --tag candidate`. Publishing from a clean Git checkout
-  populates `gitHead` in npm registry metadata, whereas publishing a prebuilt
-  archive omits `gitHead`. Never let publication move `next` or `latest` before
-  all three packages are live and verified, and never modify a frozen tree
-  between qualification and publish.
-- **Hosted `candidate` quarantine workflow (optional alternative):** Pushing
-  the annotated `svelte-adapter-uws@<version>` tag triggers
-  `.github/workflows/release.yml`, which verifies and packs the archive in
-  `verify`, checks its SHA-256 digest in `publish`, and publishes that exact
-  prebuilt archive to `--tag candidate` via trusted OIDC (without `gitHead`).
-  In both paths, promotion to `next` or `latest` is an explicit operator step
-  after all three registry identities are verified.
+Choose one publication route for the version. Both routes require joint
+qualification and publish in dependency order (adapter, extensions, realtime).
+Capture the prior `next` map before either route starts.
 
-1. Create and push the immutable annotated Git tags only after preflight and
-   joint qualification pass.
-2. Append a `tagged` candidate event after the remote tag is visible. The tag
-   remains on the reviewed frozen source commit; the later event does not retarget
-   it.
-3. Publish all three packages in dependency order (`adapter, extensions, then
-   realtime`) under the quarantine `candidate` dist-tag (`npm publish --tag
-   candidate` from each clean frozen checkout, or the hosted workflow for
-   trusted OIDC quarantine publication).
-4. Query each exact version until npm returns its actual `gitHead` (for Git
-   checkout publishes), `dist.integrity`, `dist.shasum` and publication time.
-   Compare those values with the frozen commits and `candidates.json`. An
-   ambiguous publish response is resolved by this registry query, not by
-   publishing again.
-5. In one ledger-only dev commit (with **zero correction commits** to any
-   shipped package file):
-   - Append the complete immutable published row, the candidate's `published`
-     event, and exactly one opening `routed` event for the quarantine pointer
-     mutation in `docs/release-manifest.md` (with `published` and route UTCs no
-     earlier than npm's Published UTC, and the route no earlier than `published`).
-   - Append **one** post-publish train record in dev-side `docs/train-records.json`
-     constructed directly from npm registry metadata together with the committed
-     qualification report(s) under `docs/qualification/<version>/`.
-   - Run `node scripts/check-compatibility.js --registry` to verify the train
-     record and qualification evidence against live registry packuments.
-6. Move `next` for all three packages only after all three candidate versions
-   exist and step 5 passes. Confirm `npm view <package> dist-tags --json`, then
-   append a `routed` event with the exact old and new pointer. Remove or restore
-   each quarantine `candidate` pointer, verify that mutation, and append its
-   own `routed` event.
+1. Create immutable annotated tags at the qualified commits. Keep those tags
+   local for a by-hand release while the trusted publisher is enabled. Push
+   the adapter tag only to select the hosted route. Record the `tagged` event
+   with the local tag or the verified remote tag for the chosen route.
+2. Before each by-hand publication, check that the primary clone is clean and
+   `git rev-parse HEAD` matches the candidate commit. Compare both digests
+   from `npm pack --dry-run --json` with `candidates.json` and confirm earlier
+   members are on npm with the qualified digests. Run plain `npm publish`
+   from that clone. npm uses `publishConfig.tag`, which is `next` for a
+   prerelease. The hosted route publishes to `candidate` through OIDC.
+3. Check each published version's `dist.integrity`, `dist.shasum`, and
+   publication time against the candidate and registry. Also check `gitHead`
+   when published by hand. Resolve any ambiguous publish response by querying
+   `npm view` for the exact version before attempting another publication.
+4. Record the immutable versions, actual pointer mutations, and qualification
+   receipts in one ledger-only dev commit. Append one entry to
+   `docs/train-records.json` and run `node scripts/check-compatibility.js --registry`.
+   A by-hand publish already moves the channel pointer. A hosted publish moves
+   `next` only after all three candidate versions exist and registry verification
+   passes. Record each verified move and the subsequent quarantine cleanup.
 
-For a coordinated ecosystem prerelease, publish immutable versions in dependency
-order: adapter, extensions, then realtime. Keep the prior `next` map recorded.
-Do not move any package's `next` pointer until all three candidate versions
-exist on npm and the post-publish registry check passes.
+The current ledger validator describes the hosted quarantine route. Add direct
+channel routing support before using the by-hand route for a coordinated train.
 
 ## Stable promotion
 
@@ -391,14 +371,13 @@ evidence already justifies.
    by design - the tag's snapshot records the published `main` of its own era
    - so rollback uses the retained artifact, never a re-verify of a
    superseded tag.
-4. Follow the same proposed -> tagged -> quarantine publication -> immutable
-   published-row transaction as a prerelease, using `latest` as the target
-   channel. Verify exact-version installation before moving any `latest`
-   pointer.
-5. Move `latest` in dependency order. After each confirmed pointer move, append
-   its `routed` event immediately. Then remove or restore each quarantine
-   `candidate` pointer, verify the resulting three-package install, and record
-   the previous and new channel map in the release handoff.
+4. Follow the prerelease publication route with `latest` as the target channel.
+   For by-hand publication verify the qualified install before running plain
+   `npm publish`. For the hosted route verify it before moving any `latest`
+   pointer in dependency order.
+5. Append each verified pointer change in the ledger. For the hosted route,
+   also remove or restore each quarantine `candidate` pointer. Verify the
+   resulting three-package install and record the old and new channel maps.
 6. Back on `dev`, regenerate the published-main file list so the next
    prerelease cycle validates `blob/main` links against the tree that now
    exists: `node scripts/check-links.js --write-main-tree` (the gate fails
@@ -642,11 +621,11 @@ correction commits**:
    `node scripts/train-candidates.js verify-qualification --candidates <dir>/candidates.json --report <report.json>`.
    If any scenario fails or skips, fix before publishing anything and re-pack
    from the modified repo onward in publish order.
-3. Publish all three frozen checkouts in dependency order (`adapter, extensions,
-   then realtime`) using `npm publish --tag candidate` from each clean Git
-   checkout (or the optional hosted workflow for trusted OIDC quarantine
-   publication). Verify each package's actual npm `dist.integrity`,
-   `dist.shasum`, `gitHead`, and publication timestamp.
+3. Follow [Prerelease publication](#prerelease-publication) in dependency order
+   (adapter, extensions, realtime). By hand, run plain `npm publish` in each
+   clean primary clone once the candidate checks pass. The hosted route uses
+   the quarantine pointer. Check registry digests and publication time for each
+   package and check `gitHead` for by-hand publication.
 4. Write **one** post-publish train record in dev-side `docs/train-records.json`
    directly from the npm registry metadata together with the committed
    qualification report(s) under `docs/qualification/<version>/`, alongside the
@@ -656,8 +635,9 @@ correction commits**:
 5. Run `node scripts/check-compatibility.js --registry` to verify the new train
    record, all historical records, every committed qualification report, and
    both `latest` and `next` dist-tag resolution against live npm packuments.
-6. Move the channel dist-tag (`next` or `latest`) for all three packages only
-   after step 5 passes, then clear or restore each quarantine `candidate` tag.
+6. On the hosted route, move the channel dist-tag (`next` or `latest`) for all
+   three packages after step 5 passes. Clear or restore each hosted `candidate`
+   tag. By-hand publication has already set the channel pointers.
 
 For post-publish install-graph re-verification from npm on Linux and Windows,
 `node scripts/qualify-install-tuple.js --adapter <version>` (or the manual
