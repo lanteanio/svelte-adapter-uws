@@ -22,9 +22,10 @@
 //
 // Pure JS, no uWS, no real WS. Scenario 1 drives the real tick scheduler so
 // the 5000 movers coalesce into one flush (a short await lets the timer
-// fire); scenarios 2-3 are synchronous micro-benchmarks. Deterministic via a
-// seeded PRNG; runs in well under a second.
+// fire); scenario 2 is a synchronous micro-benchmark. Run scenario 3 on its
+// own with --lazy-gate. The board data uses a seeded PRNG.
 
+import assert from 'node:assert/strict';
 import { performance } from 'node:perf_hooks';
 import { createCursor } from '../src/plugins/cursor/server.js';
 import { createViewportCuller, INDEX_CROSSOVER } from '../src/plugins/cursor/viewport-grid.js';
@@ -49,13 +50,15 @@ function mockWs(userData) {
 
 // Walk-capable mock platform that accounts the position-frame entries and
 // wire bytes on both the shared (publish) and per-subscriber (send) paths.
-function walkPlatform() {
+function walkPlatform(positionsOnly = false) {
 	const subscribers = new Map();
 	const p = {
 		entries: 0,
 		bytes: 0,
 		frames: 0,
+		walks: 0,
 		account(topic, event, data) {
+			if (positionsOnly && event !== 'update' && event !== 'bulk') return;
 			p.frames++;
 			p.entries += Array.isArray(data) ? data.length : 1;
 			try { p.bytes += Buffer.byteLength(JSON.stringify({ topic, event, data })); } catch { /* ignore */ }
@@ -63,6 +66,7 @@ function walkPlatform() {
 		publish(topic, event, data) { p.account(topic, event, data); return true; },
 		send(ws, topic, event, data) { p.account(topic, event, data); return 1; },
 		forEachSubscriber(fullTopic, fn) {
+			p.walks++;
 			const set = subscribers.get(fullTopic);
 			if (set) for (const ws of set) fn(ws, ws.getUserData());
 		},
@@ -72,7 +76,7 @@ function walkPlatform() {
 			if (!set) { set = new Set(); subscribers.set(fullTopic, set); }
 			set.add(ws);
 		},
-		reset() { p.entries = 0; p.bytes = 0; p.frames = 0; }
+		reset() { p.entries = 0; p.bytes = 0; p.frames = 0; p.walks = 0; }
 	};
 	return p;
 }
@@ -241,26 +245,32 @@ function runCrossoverSweep() {
 async function runWalkOverheadScenario() {
 	const MOVERS = 1000;
 	console.log('\nScenario 3: lazy reporter gate, ' + MOVERS + ' movers, subscribers do NOT report a viewport');
-	console.log('  subscribers   cull-off frames   cull-on frames   (gate keeps both at 1)');
+	console.log('  subscribers   cull-off position frames   cull-on position frames');
 	for (const S of [10, 100, 1000]) {
 		async function run(cullOn) {
-			const cursors = createCursor({ throttle: 0, topicThrottle: 16, viewport: cullOn ? { enabled: true } : undefined, select: (ud) => ({ id: ud.id }) });
-			const p = walkPlatform();
+			// Use one movement tick regardless of the tracker default mover budget.
+			const cursors = createCursor({ throttle: 0, topicThrottle: 16, maxMovers: MOVERS, viewport: cullOn ? { enabled: true } : undefined, select: (ud) => ({ id: ud.id }) });
+			const p = walkPlatform(true);
 			for (let i = 0; i < S; i++) p.addSubscriber(mockWs({ id: 's' + i }), CURSOR); // non-reporters
 			for (let i = 0; i < MOVERS; i++) cursors.update(mockWs({ id: 'm' + i }), 'board', { x: i, y: i }, p);
 			p.reset();
 			await wait(40);
+			const result = { frames: p.frames, entries: p.entries, walks: p.walks };
 			cursors.clear();
-			return { frames: p.frames, bytes: p.bytes };
+			return result;
 		}
 		const shared = await run(false);
+		assert.deepEqual(shared, { frames: 1, entries: MOVERS, walks: 0 }, `cull-off control at ${S} subscribers must publish one shared position frame`);
 		const gated = await run(true);
-		console.log('  ' + String(S).padStart(11) + '   ' + String(shared.frames).padStart(15) + '   ' + String(gated.frames).padStart(14) + '   ' + (gated.frames === 1 ? 'gate held' : 'REGRESSED to ' + gated.frames));
+		assert.deepEqual(gated, shared, `viewport gate at ${S} subscribers must match the cull-off control`);
+		console.log('  ' + String(S).padStart(11) + '   ' + String(shared.frames).padStart(24) + '   ' + String(gated.frames).padStart(23) + '   gate held');
 	}
 	console.log('  (a viewport-enabled topic with no reporters stays on the shared fan-out - no per-subscriber walk)');
 }
 
-await runReductionScenario();
-runCrossoverSweep();
+if (!process.argv.includes('--lazy-gate')) {
+	await runReductionScenario();
+	runCrossoverSweep();
+}
 await runWalkOverheadScenario();
 console.log();
