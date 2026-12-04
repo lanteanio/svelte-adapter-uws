@@ -869,7 +869,7 @@ With `websocket: true`, a built-in handler accepts all connections and handles s
 
 ### Auto-discovered handler
 
-Create `src/hooks.ws.js` (or `.ts`, `.mjs`) and it will be automatically discovered - no config needed. Top-level `__proto__` and native WebSocket method names are dropped from upgrade user data.
+Create `src/hooks.ws.js` (or `.ts`, `.mjs`) and it will be automatically discovered - no config needed. Top-level `__proto__` and native WebSocket method names are dropped from upgrade user data. See [upgrade refusal accounting](./docs/adapter-options.md#upgrade-refusal-accounting) for HTTP 401 and client retries.
 
 **src/hooks.ws.js**
 

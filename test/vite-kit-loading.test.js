@@ -87,6 +87,31 @@ async function close(server, clients) {
 }
 
 describe('Vite server module loading', () => {
+	it('returns HTTP 401 when the application refuses an upgrade', async () => {
+		const httpServer = createServer();
+		const upgrade = vi.fn(() => false);
+		const server = viteServer(httpServer, 2, async () => ({ upgrade }));
+		const plugin = uws({ handler: './handler.js', allowedOrigins: '*' });
+		let client;
+		try {
+			await plugin.configureServer(server);
+			client = new WebSocket(await listen(httpServer));
+			const status = await new Promise((resolve, reject) => {
+				client.once('unexpected-response', (_request, response) => {
+					response.resume();
+					resolve(response.statusCode);
+				});
+				client.once('open', () => resolve('open'));
+				client.once('error', reject);
+			});
+			expect(status).toBe(401);
+			expect(upgrade).toHaveBeenCalledOnce();
+		} finally {
+			await closeLifecycle(plugin, server);
+			await close(httpServer, client ? [client] : []);
+		}
+	});
+
 	it.each([
 		[2, 'explicit'], [2, 'discovered'], [3, 'explicit'], [3, 'discovered']
 	])('Kit %i loads %s handlers in the route module graph', async (kitVersion, discovery) => {

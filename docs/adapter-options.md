@@ -674,6 +674,18 @@ Defense-in-depth opt-ins layered on top of `allowedOrigins`. All default to safe
 
 `websocket.allowSystemTopicSubscribe` (default `false`) and `websocket.allowNonAsciiTopics` (default `false`) are documented in [Topic validation](../README.md#topic-validation); `websocket.authorizeWireSubscribe` (default `false`) is documented in [Wire-subscribe authorization](../README.md#wire-subscribe-authorization). The Vite plugin mirrors all of these flags, but its options are a separate flat bag: repeat the production posture in `vite.config.js` (for example, `uws({ authorizeWireSubscribe: true })`). Flags are not copied from `svelte.config.js` into the dev plugin. `devSkipOriginCheck` (default `false`) on the plugin disables the dev-mode `allowedOrigins` enforcement for local-only scenarios.
 
+#### Upgrade refusal accounting
+
+An application `upgrade()` hook that returns `false` produces HTTP `401`
+in production, Vite development, and `createTestServer`. The server
+evaluates each arriving request. Node's built-in WebSocket client was
+observed retrying a refused `401` once on Node 24.23.0 and 26.14.0, using
+the same handshake key. If both requests reach `upgrade()`, it runs twice.
+Each hook refusal increments `upgrade_rejected_total{reason="auth_rejected"}`
+where metrics are enabled. Each request that reaches the production
+per-address limiter uses its own unit. Keep refusal-side effects idempotent
+and interpret rejection counts as requests.
+
 ### Outbound SSRF gate (`svelte-adapter-uws/safe-url`)
 
 Server-side code that fetches a user-supplied URL - an outbound webhook, a link preview, an avatar import - is a classic SSRF target. `isSafeUrl` returns whether the literal URL passes the configured policy, and never throws. It does not establish the destination of a later connection:

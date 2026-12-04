@@ -187,6 +187,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The upgrade-hook docs explain how HTTP 401 refusals are counted when a client retries the handshake. Each request can invoke the hook, record its own rejection, and consume its own production rate-limit unit.
+
 - Presence and cursor snapshots require a confirmed base subscription when the application exports a subscription hook without observer-check support. The bundled stores retry after the base subscribe is acknowledged, including after reconnect. Unarmed public wrappers can opt in through `markSideEffectHooks(hooks, names, { observerCheck: true })` and skip side effects while `ctx.authorizationOnly` is true.
 
 - Cursor canvases use the main connection in `auto` mode with `resolveUrl` or WebTransport. Explicit `worker` mode requires a reusable WebSocket URL and reports that requirement at mount.
