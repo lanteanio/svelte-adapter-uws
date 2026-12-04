@@ -28,6 +28,7 @@ import {
 	_resetIngressRegistry
 } from '../src/runtime/handler/ingress.js';
 import { buildBinaryFrame, parseBinaryFrame } from '../src/runtime/wire.js';
+import { withIngress } from '../src/client-ingress.js';
 import { createTestServer } from '../src/testing.js';
 import { createInMemoryApp, createInMemoryUwsHelpers } from '../src/sim.js';
 import { bootViteDev } from './helpers/vite-dev.js';
@@ -1227,13 +1228,42 @@ describe('cursor client move() fallback, bounded binding cap, and backpressure (
 	});
 });
 
+it('waits for the current ingress announcement to settle before replacing its destination', () => {
+	const announcements = [];
+	const socket = { readyState: 1, send: (frame) => announcements.push(JSON.parse(frame)) };
+	const ingress = withIngress({ _ingress: (create) => create(() => socket, false, true) });
+	const first = { topic: 'board-one' };
+	const second = { topic: 'board-two' };
+	const binding = ingress.bind(CURSOR_MOVE_INGRESS_KIND, first, true);
+	const [initial] = announcements;
+
+	expect(initial.target).toEqual(first);
+	expect(binding.replace(second)).toBe(false);
+	expect(announcements).toEqual([initial]);
+	expect(binding.live()).toBe(false);
+	ingress.settle(initial.id, true);
+	expect(binding.live()).toBe(true);
+
+	expect(binding.replace(second)).toBe(true);
+	expect(announcements).toEqual([initial, { ...initial, target: second }]);
+	expect(binding.live()).toBe(false);
+	ingress.settle(initial.id, true);
+	expect(binding.live()).toBe(true);
+});
+
 (hasUWS ? describe : describe.skip)('cursor.move:1 through the built native handler', () => {
 	let runtime;
 	beforeAll(async () => {
+		// The in-memory and Vite handlers above register into this same process.
+		_resetIngressRegistry();
 		runtime = await startRealRuntime({ variant: 'default' });
 	}, 60000);
 	afterAll(async () => {
-		await runtime?.stop();
+		try {
+			await runtime?.stop();
+		} finally {
+			_resetIngressRegistry();
+		}
 	});
 
 	it('preserves exact coordinates and sender echo after replacing a negotiated cursor move binding', async () => {
@@ -1284,9 +1314,11 @@ describe('cursor client move() fallback, bounded binding cap, and backpressure (
 
 (hasUWS ? it : it.skip)('contains a throwing cursor message hook in the built native handler', async () => {
 	const topic = 'native-cursor-hook-failure';
-	const runtime = await startRealRuntime({ variant: 'hookcrash', env: { CURSOR_MOVE_HOOK_CRASH_TOPIC: topic } });
+	_resetIngressRegistry();
+	let runtime;
 	let peer;
 	try {
+		runtime = await startRealRuntime({ variant: 'hookcrash', env: { CURSOR_MOVE_HOOK_CRASH_TOPIC: topic } });
 		peer = await connectRealClient(runtime.wsUrl);
 		peer.send({ type: 'hello', caps: ['wire.ingress:1'] });
 		expect(await peer.waitFor((frame) => frame?.type === 'ingress-ok', 4000)).not.toBeNull();
@@ -1298,6 +1330,10 @@ describe('cursor client move() fallback, bounded binding cap, and backpressure (
 		expect(code).toBe(1011);
 	} finally {
 		peer?.close();
-		await runtime.stop();
+		try {
+			await runtime?.stop();
+		} finally {
+			_resetIngressRegistry();
+		}
 	}
 }, 60000);
