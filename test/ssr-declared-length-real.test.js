@@ -260,6 +260,20 @@ describeUWS('SSR bodies framed by their declared length', () => {
 		expect(createHash('sha256').update(answers[0].body).digest('hex')).toBe(createHash('sha256').update(expected).digest('hex'));
 	}, 30000);
 
+	it('closes the response when the reserved final byte is detached before EOF', async () => {
+		const before = events.length;
+		const body = expectedBody(2, 512);
+		const { answers, rest, closed } = await exchange(server.port, lanes.credentialed, '/declared-stream?chunks=2&size=512&detach=tail', { timeoutMs: 2000 });
+		expect(answers).toHaveLength(0);
+		expect(closed).toBe(true);
+		const cut = truncated(rest);
+		expect(cut.head).toMatch(lengthHeader(body.length));
+		expect(cut.body.equals(body.subarray(0, -1))).toBe(true);
+		const failures = () => events.slice(before).filter((record) => record.event === 'runtime.ssr.failed');
+		await expect.poll(() => failures().length).toBe(1);
+		expect(failures()[0].attributes.error.message).toMatch(/detached/);
+	});
+
 	// Where the socket leaves part of a chunk unsent; Windows loopback takes
 	// these bodies whole.
 	it.skipIf(process.platform !== 'linux')('fails the response when a chunk buffer is detached before it went out', async () => {

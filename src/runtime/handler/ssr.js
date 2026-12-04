@@ -1285,6 +1285,7 @@ class FramedBody {
 		}
 		const tail = this.tail;
 		this.tail = null;
+		if (tail.byteLength === 0) throw detachedChunk();
 		return this.send(tail, true);
 	}
 

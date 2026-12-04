@@ -7,17 +7,20 @@
 // the body is in hand before the head is written (one chunk, or several the
 // leader of a public target buffers whole). `?public=1` marks it public. `?te=1` adds a Transfer-Encoding beside the
 // length. `?detach=1` transfers each chunk's buffer away 100 ms after it was
-// enqueued, the way a producer that recycles buffers would. Any path under
+// enqueued, the way a producer that recycles buffers would. `?detach=tail`
+// transfers the last chunk at EOF. Any path under
 // /declared-stream serves the same body, so a case can use a route path of its
 // own.
 export function GET({ url }) {
 	const size = Number(url.searchParams.get('size') ?? 64 * 1024);
 	const chunks = Number(url.searchParams.get('chunks') ?? 3);
 	const declared = url.searchParams.has('length') ? Number(url.searchParams.get('length')) : Number(url.searchParams.get('declare') ?? chunks) * size;
-	const detach = url.searchParams.has('detach');
+	const detach = url.searchParams.get('detach');
+	let tail = null;
 	const chunk = (i) => {
 		const bytes = new Uint8Array(size).fill(i & 255);
-		if (detach) setTimeout(() => bytes.buffer.transfer(), 100);
+		if (detach === 'tail' && i + 1 === chunks) tail = bytes;
+		else if (detach === '1') setTimeout(() => bytes.buffer.transfer(), 100);
 		return bytes;
 	};
 	const headers = { 'content-type': 'application/octet-stream', 'content-length': String(declared) };
@@ -36,7 +39,10 @@ export function GET({ url }) {
 		async pull(controller) {
 			if (i > 0) await new Promise((resolve) => setTimeout(resolve, 5));
 			if (i < chunks) controller.enqueue(chunk(i++));
-			else controller.close();
+			else {
+				tail?.buffer.transfer();
+				controller.close();
+			}
 		}
 	}), { headers });
 }
