@@ -339,6 +339,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- The CRDT authority checks that an item's live neighbors belong to the same container and that a live nested parent is a container. An inconsistent update is refused before it changes the document or goes to subscribers.
+
 - Vite development checks WebSocket upgrade and authentication requests against Vite's configured Host policy when `allowedOrigins` is `'same-origin'` and `ORIGIN` is unset. Requests for valid hosts outside the policy receive HTTP 403, including over HTTPS. Add a custom hostname to `server.allowedHosts` or pin the canonical origin with `ORIGIN`. Requests to the adapter's WebSocket upgrade route that use a method other than GET receive HTTP 405 before the application upgrade hook runs.
 
 - Hardened worker pressure signals and lease-window sizing against single-connection steering and fail-open sampling errors:

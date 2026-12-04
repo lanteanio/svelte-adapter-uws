@@ -52,6 +52,60 @@ function captureUpdate(doc, fn) {
 	return update;
 }
 
+it('keeps incremental subscribers and full snapshots equal through ordinary nested edits', async () => {
+	const authority = createCrdtAuthority();
+	const editors = [new Y.Doc(), new Y.Doc()];
+	editors[0].clientID = 101;
+	editors[1].clientID = 102;
+	const subscriber = new Y.Doc();
+	const topic = 'board:notes';
+	await authority.acquire(topic);
+	try {
+		function submit(editor, edit) {
+			const update = captureUpdate(editor, () => edit(editor.getMap('root')));
+			expect(update).toBeInstanceOf(Uint8Array);
+			const result = authority.admitUpdate(topic, update);
+			expect(result).toMatchObject({ ok: true, applied: true });
+			Y.applyUpdate(subscriber, result.bytes);
+			for (const other of editors) if (other !== editor) Y.applyUpdate(other, result.bytes);
+			expect(subscriber.getMap('root').toJSON()).toEqual(readState(authority, topic));
+		}
+		submit(editors[0], (root) => {
+			root.set('text', new Y.Text('abcd'));
+			root.set('left', new Y.Array());
+			root.set('right', new Y.Array());
+			const note = new Y.Map();
+			note.set('label', 'draft');
+			root.get('left').push([note]);
+		});
+		for (let index = 0; index < 60; index++) {
+			submit(editors[index % 2], (root) => {
+				if (index % 3 === 0) {
+					const text = root.get('text');
+					text.insert(1 + index % (text.length - 1), String(index));
+				} else if (index % 3 === 1) {
+					const text = root.get('text');
+					text.delete(index % text.length, 1);
+				} else {
+					const left = root.get('left');
+					const right = root.get('right');
+					const [from, to] = left.length > 0 ? [left, right] : [right, left];
+					const item = from.get(0);
+					const moved = new Y.Map();
+					moved.set('label', item.get('label'));
+					moved.set('edit', index);
+					from.delete(0, 1);
+					to.insert(0, [moved]);
+				}
+			});
+		}
+	} finally {
+		authority.destroy();
+		for (const editor of editors) editor.destroy();
+		subscriber.destroy();
+	}
+});
+
 describe('normalizeCrdtAccess', () => {
 	it('widens a boolean gate to all three rights', () => {
 		expect(normalizeCrdtAccess(true)).toEqual({ read: true, write: true, comment: true });

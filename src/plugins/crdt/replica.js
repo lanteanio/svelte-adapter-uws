@@ -829,6 +829,7 @@ function analyzeUpdate(u8, doc) {
 	 *   end: number,
 	 *   isItem: boolean,
 	 *   isContentType: boolean,
+	 *   isDeletedContent: boolean,
 	 *   parentInfo: { parentKey: string, parentSub: string | null } | null
 	 * }>>}
 	 */
@@ -859,10 +860,11 @@ function analyzeUpdate(u8, doc) {
 				return {
 					isItem: true,
 					isContentType: st.content instanceof Y.ContentType,
+					isDeletedContent: st.content instanceof Y.ContentDeleted,
 					parentInfo: resolveDocItemParent(st, doc)
 				};
 			}
-			return { isItem: false, isContentType: false, parentInfo: null };
+			return { isItem: false, isContentType: false, isDeletedContent: false, parentInfo: null };
 		}
 		const added = virtualAdded.get(client);
 		if (!added || added.length === 0) return null;
@@ -900,6 +902,12 @@ function analyzeUpdate(u8, doc) {
 			return { ok: true, resolvedParent: null };
 		}
 		if (s.parent === null) {
+			// Neighboring items belong to the same container and, for keyed
+			// items, the same key. Both anchors must agree when both are live.
+			if (left?.parentInfo && right?.parentInfo && (
+				left.parentInfo.parentKey !== right.parentInfo.parentKey ||
+				left.parentInfo.parentSub !== right.parentInfo.parentSub
+			)) return { ok: false, resolvedParent: null };
 			if (left && left.isItem) return { ok: true, resolvedParent: left.parentInfo };
 			if (right && right.isItem) return { ok: true, resolvedParent: right.parentInfo };
 			return { ok: true, resolvedParent: null };
@@ -909,9 +917,10 @@ function analyzeUpdate(u8, doc) {
 		}
 		const parentSt = vLookupStruct(s.parent.client, s.parent.clock);
 		if (!parentSt) return { ok: false, resolvedParent: null };
-		if (!parentSt.isItem || !parentSt.isContentType) {
+		if (!parentSt.isItem || parentSt.isDeletedContent) {
 			return { ok: true, resolvedParent: null };
 		}
+		if (!parentSt.isContentType) return { ok: false, resolvedParent: null };
 		return {
 			ok: true,
 			resolvedParent: { parentKey: 'i:' + s.parent.client + ':' + s.parent.clock, parentSub: s.parentSub }
@@ -1031,7 +1040,7 @@ function analyzeUpdate(u8, doc) {
 						let list = virtualAdded.get(client);
 						if (!list) { list = []; virtualAdded.set(client, list); }
 						if (stackHead.kind === 'gc') {
-							list.push({ clock: localClock, end, isItem: false, isContentType: false, parentInfo: null });
+							list.push({ clock: localClock, end, isItem: false, isContentType: false, isDeletedContent: false, parentInfo: null });
 							virtualState.set(client, end);
 						} else {
 							const res = vResolveItem(stackHead);
@@ -1084,6 +1093,7 @@ function analyzeUpdate(u8, doc) {
 								end,
 								isItem: res.resolvedParent !== null,
 								isContentType: res.resolvedParent !== null && stackHead.isContentType,
+								isDeletedContent: res.resolvedParent !== null && stackHead.isDeletedContent,
 								parentInfo: res.resolvedParent
 							});
 							virtualState.set(client, end);
