@@ -86,7 +86,7 @@ command; if you change them, the changed command is the profile identity.
 | Cursor coalescing | `node bench/29-cursor-coalesce-ab.mjs` | JS | ns/update plus publish/byte reductions; timing is local, counts are the stronger evidence. |
 | Cursor position processing and roster renewal | `node bench/micro-cursor-roster.mjs <base-commit>` | JS | Compares the working tree with the specified Git baseline on the same cores. A second baseline run measures timing variance. |
 | SSR response bytes retained by slow waiters | `node --expose-gc bench/ssr-waiter-memory.mjs` | native | Measures ArrayBuffer memory while the built fixture holds writes for one leader and 64 waiters, then checks the response bytes. |
-| Cursor viewport culling | `node bench/30-cursor-viewport-cull-ab.mjs` | JS | entry/byte reductions, scan/index crossover, lazy-gate frames; seeded synthetic board. |
+| Cursor viewport culling | `node bench/30-cursor-viewport-cull-ab.mjs` | JS | Entry and byte reductions, scan/index crossover and lazy-gate frames on a seeded synthetic board. Add `--lazy-gate` to run only scenario 3. |
 | Non-advertising publish path | `node bench/31-gateless-publish-ab.mjs` | native | median/stddev publishes/s for all built-in shapes; compare against a matched baseline build. |
 | Cursor renderer | `node bench/33-cursor-render-browser.mjs` | browser | Canvas/WebGL ms/frame and 1K-cursor bars; headless software/GPU selection is not headed production GPU behavior. Use `--headed` as a separately recorded profile. |
 | Smooth interpolation | `node bench/34-smooth-straddle-ab.mjs` | JS | microseconds/frame and ns/entity; pure sampling without DOM, network, or game work. |
@@ -109,6 +109,7 @@ command; if you change them, the changed command is the profile identity.
 | Resume-cutover publish guard | `node bench/micro-publish-resume-guard-ab.mjs` | JS | alternating publish-path cost; synthetic state distribution. |
 | Relay marker read | `node bench/micro-relay-marker-ab.mjs` | JS | alternating string-key, Symbol-key and identity-token marker resolution on the publish lane, per option shape; the shape where no variant reads a property is the control arm. |
 | Relay receive path | `node bench/micro-relay-receive-ab.mjs` | native | live fan-out receive variants and rates; loopback, fixed synthetic envelope. |
+| Rate-limit consume | `node bench/micro-ratelimit-consume-ab.mjs <base-commit>` | JS | Resident allowed calls for IP, function-key and tenant-scoped buckets. Base and control load the same Git archive, and candidate uses the working tree. Each arm and round uses a fresh process. Add `--smoke` for one bounded run with allowance checks and no timing output. |
 | Request construction | `node bench/micro-request.mjs` | JS | `Request` construction cost; isolated primitive, not SSR latency. |
 | Sequence stamping | `node bench/micro-seq-stamp-ab.mjs` | JS | alternating sequence-path cost; local synthetic topics. |
 | Observed-sequence record | `node bench/micro-seq-seen-record-ab.mjs` | JS | alternating bare-set versus membership-reporting max-seen record inside a publish proxy; the fresh-topic shape is held at a small count on purpose, because a larger one measures `Map` growth rather than the record. |
@@ -146,6 +147,12 @@ right-hand command is the exact orchestrator that owns its lifecycle.
 | [`20-ws-uws.mjs`](./20-ws-uws.mjs), [`21-ws-socketio.mjs`](./21-ws-socketio.mjs), [`22-ws-ws.mjs`](./22-ws-ws.mjs), [`23-ws-bench-client.mjs`](./23-ws-bench-client.mjs), [`24-ws-adapter-uws.mjs`](./24-ws-adapter-uws.mjs) | `node bench/run-ws-only.mjs` or `node bench/run-compare.mjs` |
 | [`25-ws-adapter-uws-old.mjs`](./25-ws-adapter-uws-old.mjs) | `node bench/run-ws-compare.mjs` |
 | [`24-ws-adapter-uws-variant-dataview.mjs`](./24-ws-adapter-uws-variant-dataview.mjs) | `node bench/run-ws-ab.mjs 24-ws-adapter-uws.mjs 24-ws-adapter-uws-variant-dataview.mjs 5 6 50` |
+
+`run-dedup.mjs` compares synthetic SSR servers. The dedup fixture uses the
+runtime's admission and body-sharing helpers with its own map of shared
+promises. It measures render reuse under a simulated delay. The production
+`InflightRender` path that parks and cancels individual waiters is covered by
+the separate SSR waiter memory profile.
 
 The orchestrators themselves are [`run.mjs`](./run.mjs),
 [`run-compare.mjs`](./run-compare.mjs), [`run-ws-only.mjs`](./run-ws-only.mjs),

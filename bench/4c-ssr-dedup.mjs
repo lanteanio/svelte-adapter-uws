@@ -1,5 +1,7 @@
-// SSR with deduplication: concurrent requests to the same anonymous URL share one render call
-// the way the runtime shares one. A request leads a render others may wait for only once a
+// Synthetic SSR deduplication: concurrent requests to the same anonymous URL share one
+// render call through this fixture's promise map. The production InflightRender owns
+// and cancels individual waiters. This fixture measures sharing with no disconnects.
+// A request leads a render others may wait for only once a
 // render of its URL for its Accept gave a complete public answer (the runtime's PublicKeys),
 // a request waits only for a render started for the same Accept, every uncredentialed GET
 // is read through the same capped body read before it is written, and the answer is

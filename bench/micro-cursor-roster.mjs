@@ -3,10 +3,10 @@
 // Compare working-tree and baseline position/renewal paths on the same cores. A
 // second load of the baseline measures the noise floor for every shape.
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { performance } from 'node:perf_hooks';
+import { withArchivedSource } from './_archive-source.mjs';
 
 const ref = process.argv[2];
 const shapes = ['dict-1', 'dict-64', 'full-string-1', 'json-64', 'client-1', 'client-64', 'renew-10k'];
@@ -73,7 +73,6 @@ if (!process.argv[3]) {
 	}
 	process.exit(0);
 }
-const tmp = mkdtempSync(resolve('.cursor-bench-'));
 const quantile = (values, p) => [...values].sort((a, b) => a - b)[Math.floor((values.length - 1) * p)];
 const loads = async (dir, arm) => {
 	const load = name => import(pathToFileURL(resolve(dir, 'src/plugins/cursor/' + name + '.js')).href + '?arm=' + arm);
@@ -141,9 +140,7 @@ function clientPath(lib, count) {
 	};
 }
 
-try {
-	const tar = execFileSync('git', ['archive', ref, 'src'], { maxBuffer: 64 * 1024 * 1024 });
-	execFileSync('tar', ['-xf', '-', '-C', tmp], { input: tar });
+await withArchivedSource(ref, async (tmp) => {
 	const arms = await Promise.all([loads(tmp, 'base'), loads(tmp, 'control'), loads('.', 'candidate')]);
 	if (process.argv[3] === 'renew-10k') {
 		const results = arms.map((arm, i) => ({
@@ -178,6 +175,4 @@ try {
 		console.log(JSON.stringify({ name, results }));
 		for (const path of paths) path.close();
 	}
-} finally {
-	rmSync(tmp, { recursive: true, force: true });
-}
+});
