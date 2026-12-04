@@ -3,7 +3,7 @@ import { clientWritable as writable, subscribeContained } from './client-store.j
 import { reportStoreFailure, reportInvalidKey } from './client-diagnostic.js';
 import { now, setTimer, setIntervalTimer, clearTimer, clearIntervalTimer, microtask, nextReconnectDelay } from './client-runtime.js';
 import { withIngress } from './client-ingress.js';
-import { ATTEMPT_TIMEOUT_MS, singleton, singletonCreatedBy, singletonClosed, connectionFollowers, wireCodecs, ensureConnection, followStore, classifyCloseCode } from './client-connection.js';
+import { ATTEMPT_TIMEOUT_MS, singleton, singletonCreatedBy, singletonClosed, connectionFollowers, wireCodecs, ensureConnection, followStore, classifyCloseCode, clientStreamFactory } from './client-connection.js';
 import { managedTopics, makeScan, withTopics } from './client-topics.js';
 
 /**
@@ -145,7 +145,7 @@ function createAuthPreflight({ url, auth, debug }) {
 		if (url) {
 			try {
 				const wsUrl = new URL(url);
-				const httpScheme = wsUrl.protocol === 'wss:' ? 'https:' : 'http:';
+				const httpScheme = wsUrl.protocol === 'wss:' || wsUrl.protocol === 'https:' ? 'https:' : 'http:';
 				return httpScheme + '//' + wsUrl.host + authPath;
 			} catch {
 				return null;
@@ -282,9 +282,10 @@ function validateConnectOptions(options) {
  * Wraps every property access so proxies and throwing getters degrade cleanly to
  * `unavailable` without leaking credentials or causing an unhandled rejection.
  * @param {unknown} raw
+ * @param {boolean} secureStream
  * @returns {['ok' | 'refetch' | 'unavailable' | 'terminal', any, string]}
  */
-function normalizeResolveResult(raw) {
+function normalizeResolveResult(raw, secureStream) {
 	try {
 		let target = typeof raw === 'string' ? raw : null;
 		if (raw !== null && typeof raw === 'object') {
@@ -305,7 +306,8 @@ function normalizeResolveResult(raw) {
 		if (typeof target === 'string' && target !== '' && !target.includes('#') && !/[\x00-\x1f\x7f]/.test(target)) {
 			try {
 				const parsed = new URL(target);
-				if (parsed.protocol === 'ws:' || parsed.protocol === 'wss:') return ['ok', target, ''];
+				if (secureStream ? parsed.protocol === 'https:' && !parsed.username && !parsed.password
+					: parsed.protocol === 'ws:' || parsed.protocol === 'wss:') return ['ok', target, ''];
 			} catch {}
 		}
 		return ['unavailable', null, 'invalid connection url'];
@@ -334,8 +336,9 @@ function providerFailure(status, diag) {
  * Keeping this in `client.js` lets entries that never import `connect`
  * (`status`, `on`, `crud`) tree-shake the entire `resolveUrl` path away.
  * @param {import('./client.js').ResolveUrlProvider} resolveUrl
+ * @param {boolean} secureStream
  */
-function createUrlResolver(resolveUrl) {
+function createUrlResolver(resolveUrl, secureStream) {
 	let refetchStreak = 0;
 	return {
 		reset() { refetchStreak = 0; },
@@ -391,7 +394,7 @@ function createUrlResolver(resolveUrl) {
 					lastCloseCode,
 					lastCloseReason
 				})).then(
-					(raw) => finish(normalizeResolveResult(raw)),
+					(raw) => finish(normalizeResolveResult(raw, secureStream)),
 					() => fail(UNAVAILABLE_DIAG)
 				);
 			} catch {
@@ -414,6 +417,7 @@ function createUrlResolver(resolveUrl) {
  */
 export function connect(options = {}) {
 	validateConnectOptions(options);
+	const openStream = options[clientStreamFactory] ?? null;
 	if (singleton && !singletonClosed && singletonCreatedBy === 'implicit' && Object.keys(options).length > 0) {
 		console.warn(
 			'[ws] connect() was called with options, but the connection already exists ' +
@@ -423,9 +427,9 @@ export function connect(options = {}) {
 		);
 	}
 	const createsConnection = !singleton || singletonClosed;
-	const resolver = createsConnection && options.resolveUrl ? createUrlResolver(options.resolveUrl) : null;
+	const resolver = createsConnection && options.resolveUrl ? createUrlResolver(options.resolveUrl, openStream !== null) : null;
 	const preflight = createsConnection ? createAuthPreflight(options) : null;
-	return withTopics(ensureConnection(options, true, resolver, preflight));
+	return withTopics(ensureConnection(options, true, resolver, preflight, openStream));
 }
 
 /**

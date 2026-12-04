@@ -25,12 +25,9 @@ copies.
 **Transport status (reference runtime):**
 WebSocket/WSS is the permanent default and complete transport for the
 JavaScript adapter; no capability of this protocol requires sections 14 or 15
-to be available. Those sections define how this same wire binds to
-WebTransport for a runtime that implements them. Whether and when any package
-ships such a lane is that package's own decision, not a statement of this
-contract. A native runtime may implement those bindings independently -
-section 14 as frozen, section 15 at its own wire status (see Meta) - and that
-does not create a JavaScript server or client deliverable.
+to be available. The [bundled client](./docs/client-webtransport.md) can opt into
+the section 15 binding with a WebTransport endpoint. The JavaScript server
+uses WebSocket/WSS. Native runtimes can implement the two bindings independently.
 
 The reference implementation is [src/client.js](./src/client.js) with
 [src/client-connection.js](./src/client-connection.js) and

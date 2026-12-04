@@ -1,3 +1,4 @@
+import { SOCKET_OPEN } from './client-connection.js';
 import { buildBinaryFrame } from './runtime/wire.js';
 import { formatDiagnostic } from './client-diagnostic.js';
 
@@ -21,7 +22,7 @@ function createIngressPlane(socket, debug, supported) {
 
 	function sendIngressAnnounce(id, binding) {
 		const ws = socket();
-		if (ws?.readyState !== WebSocket.OPEN) return;
+		if (ws?.readyState !== SOCKET_OPEN) return;
 		ws.send(JSON.stringify({ type: 'ingress-bind', id, kind: binding.kind, target: binding.target }));
 	}
 
@@ -71,7 +72,7 @@ function createIngressPlane(socket, debug, supported) {
 		if (ingressSupported) sendIngressAnnounce(id, binding);
 		return {
 			live() {
-				return binding.bound && socket()?.readyState === WebSocket.OPEN;
+				return binding.bound && socket()?.readyState === SOCKET_OPEN;
 			},
 			// Re-send the announce if this binding is not yet live. The first
 			// announce (on `ingress-ok`) can lose a race against the server's
@@ -85,7 +86,7 @@ function createIngressPlane(socket, debug, supported) {
 			/** @param {number} schemaVersion @param {Uint8Array} payload */
 			send(schemaVersion, payload) {
 				const ws = socket();
-				if (!binding.bound || ws?.readyState !== WebSocket.OPEN) return false;
+				if (!binding.bound || ws?.readyState !== SOCKET_OPEN) return false;
 				if ((ws.bufferedAmount ?? 0) > INGRESS_BACKPRESSURE_BYTES) return true;
 				binding.seq++;
 				ws.send(buildBinaryFrame(schemaVersion, id, binding.seq, payload));

@@ -35,6 +35,7 @@ export const ENTRY_POINTS = Object.freeze({
 	'./internal/native': p('Verified native transport for generated servers', 'Node runtime', '[Native transport security](./docs/native-security.md)', 'supported'),
 	'./platform-contract': p('Explicit platform capability contracts and member inventory', 'Universal', '[Platform contract](./docs/platform-contract.md)', 'supported'),
 	'./client': p('Reactive connection and topic stores', 'Browser', '[Client store API](#client-store-api)', 'supported'),
+	'./client/webtransport': p('Opt-in reliable stream for the bundled client', 'Browser', '[WebTransport client](./docs/client-webtransport.md)', 'experimental'),
 	'./vite': p('Development WebSocket and handler build plugin', 'Node build/dev', '[Development parity](#development-preview--production)', 'supported'),
 	'./testing': p('In-process handler integration harness', 'Node test', '[Test harness](#test-harness-for-websocket-handlers)', 'supported'),
 	'./sim': p('Deterministic network and cluster simulator', 'Node test', '[Simulation](#deterministic-simulation)', 'experimental'),

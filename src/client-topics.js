@@ -11,7 +11,7 @@ import { clientWritable as writable } from './client-store.js';
 import { requestNFrame } from './runtime/wire.js';
 import { now, setTimer, clearTimer, microtask, dispersedReconnectDelay } from './client-runtime.js';
 import { formatDiagnostic } from './client-diagnostic.js';
-import { singleton, wireCodecs, provideTopicPlane, readBinaryFrame, isSourceGapFrame } from './client-connection.js';
+import { SOCKET_OPEN, singleton, wireCodecs, provideTopicPlane, readBinaryFrame, isSourceGapFrame } from './client-connection.js';
 
 /**
  * Topics a framework has marked SERVER-MANAGED: the server subscribes the
@@ -235,7 +235,7 @@ function createTopicPlane(connection, link) {
 		if (_flowQueue.length > 0 || !_flowFresh() || _flowAvail <= _FLOW_LOW_WATER) {
 			_flowReplenishSent = true;
 			const ws = socket();
-			if (ws && ws.readyState === WebSocket.OPEN) {
+			if (ws && ws.readyState === SOCKET_OPEN) {
 				// Carry the permit-starved backlog so the server's pressure fold
 				// sees real client saturation. A low-water replenish has no
 				// backlog and emits the historical two-field frame.
@@ -258,7 +258,7 @@ function createTopicPlane(connection, link) {
 		if (_flowReportedQueue !== 0 && depth < _flowReportedQueue * 2) return;
 		_flowReportedQueue = depth;
 		const ws = socket();
-		if (ws && ws.readyState === WebSocket.OPEN) {
+		if (ws && ws.readyState === SOCKET_OPEN) {
 			ws.send(requestNFrame(_FLOW_REQUEST_N, depth));
 		}
 	}
@@ -378,7 +378,7 @@ function createTopicPlane(connection, link) {
 	/** @param {{ ref: number, recover?: Record<string, { offset: number }> }} frame */
 	function sendRecoveryFrame(frame) {
 		const ws = socket();
-		if (!ws || ws.readyState !== WebSocket.OPEN) return;
+		if (!ws || ws.readyState !== SOCKET_OPEN) return;
 		const text = JSON.stringify(frame);
 		if (frame.recover) {
 			for (const topic of Object.keys(frame.recover)) {
@@ -416,7 +416,7 @@ function createTopicPlane(connection, link) {
 		pendingSubscribes = null;
 		if (!batch || batch.length === 0) return;
 		const ws = socket();
-		if (!ws || ws.readyState !== WebSocket.OPEN) return;
+		if (!ws || ws.readyState !== SOCKET_OPEN) return;
 		// Route the flow-controlled SUBSCRIBE through the window. Topics
 		// already live in subscribedTopics, so a queued subscribe still
 		// resubscribes on the next window or reconnect; nothing is lost and
@@ -480,7 +480,7 @@ function createTopicPlane(connection, link) {
 		}
 		if (topics.length === 0) return;
 		const ws = socket();
-		if (!ws || ws.readyState !== WebSocket.OPEN) return; // the reopen resubscribes everything
+		if (!ws || ws.readyState !== SOCKET_OPEN) return; // the reopen resubscribes everything
 		// chunkResubscribe, not the plain chunker: a topic refused during a
 		// reconnect resubscribe was asking for its missed tail as well, and the
 		// truncated frame served no replay for it. Re-asking without the offset
@@ -576,7 +576,7 @@ function createTopicPlane(connection, link) {
 		// never a wire frame, never the resubscribe-batch.
 		if ((topic.charCodeAt(0) === 95 && topic.charCodeAt(1) === 95) || managedTopics.has(topic)) return;
 		subscribedTopics.add(topic);
-		if (socket()?.readyState !== WebSocket.OPEN) return;
+		if (socket()?.readyState !== SOCKET_OPEN) return;
 		if (!pendingSubscribes) {
 			pendingSubscribes = [];
 			microtask(flushPendingSubscribes);
@@ -645,7 +645,7 @@ function createTopicPlane(connection, link) {
 		// the unsubscribe hook chain is required to be idempotent), so a framework that
 		// also sends its own release frame stays correct.
 		const ws = socket();
-		if (ws?.readyState === WebSocket.OPEN) {
+		if (ws?.readyState === SOCKET_OPEN) {
 			ws.send(JSON.stringify({ type: 'unsubscribe', topic }));
 		}
 	}

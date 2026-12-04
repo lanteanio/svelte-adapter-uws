@@ -145,6 +145,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Use `connectWebTransport` from [`svelte-adapter-uws/client/webtransport`](./docs/client-webtransport.md) to run the bundled client over one reliable stream with a compatible HTTPS endpoint.
+
 - The [WebTransport reliable-stream binding](./PROTOCOL.md#15-the-webtransport-reliable-stream-binding) is frozen within protocol Revision 1. Use the `lantean.reliable:1` CONNECT capability for this carriage.
 
 - Libraries can register a [subscribe gate for a topic prefix](./docs/tenancy.md#library-owned-subscribe-gates) through `svelte-adapter-uws/subscriptions`. The gate runs before app hooks and can pass them a logical topic while keeping wire membership on the original topic. Use `hasPrefixSubscribeGate` and `getPrefixSubscribeGates` to verify installation.

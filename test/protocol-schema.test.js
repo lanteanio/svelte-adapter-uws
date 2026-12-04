@@ -57,12 +57,9 @@ const expectedTransportStatus = [
 	'**Transport status (reference runtime):**',
 	'WebSocket/WSS is the permanent default and complete transport for the',
 	'JavaScript adapter; no capability of this protocol requires sections 14 or 15',
-	'to be available. Those sections define how this same wire binds to',
-	'WebTransport for a runtime that implements them. Whether and when any package',
-	"ships such a lane is that package's own decision, not a statement of this",
-	'contract. A native runtime may implement those bindings independently -',
-	'section 14 as frozen, section 15 at its own wire status (see Meta) - and that',
-	'does not create a JavaScript server or client deliverable.'
+	'to be available. The [bundled client](./docs/client-webtransport.md) can opt into',
+	'the section 15 binding with a WebTransport endpoint. The JavaScript server',
+	'uses WebSocket/WSS. Native runtimes can implement the two bindings independently.'
 ].join('\n');
 // Every shipped source, not just the entry file: a WebTransport lane could
 // land in client-runtime.js, a plugin client, or a new module the entry
@@ -250,18 +247,14 @@ describe('WebTransport reliable-stream carriage', () => {
 		}
 	});
 
-	// The status paragraph is falsifiable against the implementation it
-	// describes: the moment ANY shipped source grows a WebTransport lane -
-	// entry file, client runtime, plugin client, or a new module - this fails
-	// and forces the preamble to be rewritten, which the old prose-duplicating
-	// pin could never do. The WebTransport global constructor must appear
-	// somewhere in the sources for a lane to exist.
-	it('matches the transport status against the actual shipped sources', () => {
+	it('keeps WebTransport stream setup on the opt-in client path', () => {
 		const files = walkSources(sourceRoot);
 		expect(files.length).toBeGreaterThan(100);
-		for (const file of files) {
-			expect(readFileSync(file, 'utf8'), file).not.toMatch(/WebTransport|createBidirectionalStream/i);
-		}
+		const endpoints = files.filter((file) => /new WebTransport\s*\(|createBidirectionalStream\s*\(/.test(readFileSync(file, 'utf8')));
+		expect(endpoints).toEqual([join(sourceRoot, 'client-webtransport-socket.js')]);
+		const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+		expect(manifest.exports['./client/webtransport'].default).toBe('./src/client-webtransport.js');
+		expect(readFileSync(join(sourceRoot, 'client.js'), 'utf8')).not.toMatch(/^import.+client-webtransport/m);
 	});
 
 	function encodeVarint(value) {

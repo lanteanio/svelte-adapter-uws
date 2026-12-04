@@ -13,6 +13,12 @@ import { now, monotonicNow, randomFloat, setTimer, setIntervalTimer, clearTimer,
 import { formatDiagnostic } from './client-diagnostic.js';
 import { LEAVE_CLOSE_CODE, REVOCATION_CLOSE_CODE } from './runtime/utils/close-contract.js';
 
+const SOCKET_CONNECTING = 0;
+export const SOCKET_OPEN = 1;
+
+/** @typedef {typeof import('./client-webtransport-socket.js').openReliableStream} OpenStreamSocket */
+export const clientStreamFactory = Symbol('client stream factory');
+
 /** @type {ReturnType<typeof createConnection> | null} */
 export let singleton = null;
 
@@ -77,10 +83,12 @@ function utf8ByteLength(s) {
  * The list is the same whether or not the bundle links the topic plane, so the
  * hello never depends on what an application imports. Without the plane there
  * is no subscription for the frames these capabilities enable to arrive on.
+ * @param {boolean} useLiveness
  * @returns {string[]}
  */
-function buildHelloCaps() {
-	const caps = ['batch', 'lease', 'wire.ingress:1', 'game.fanout:1', 'relay.resync:1', 'liveness:1'];
+function buildHelloCaps(useLiveness) {
+	const caps = ['batch', 'lease', 'wire.ingress:1', 'game.fanout:1', 'relay.resync:1'];
+	if (useLiveness) caps.push('liveness:1');
 	for (const codec of wireCodecs.values()) {
 		const tokens = codec.capabilities || [codec.capability];
 		for (let i = 0; i < tokens.length; i++) caps.push(tokens[i]);
@@ -112,12 +120,13 @@ function wireCodecForTopic(topic) {
  * @param {boolean} [explicit]
  * @param {any} [urlResolver]
  * @param {any} [authPreflight]
+ * @param {OpenStreamSocket | null} [openStream]
  * @returns {ReturnType<typeof createConnection>}
  */
-export function ensureConnection(options, explicit = false, urlResolver = null, authPreflight = null) {
+export function ensureConnection(options, explicit = false, urlResolver = null, authPreflight = null, openStream = null) {
 	if (!singleton || (explicit && singletonClosed)) {
 		const followers = [...connectionFollowers];
-		const connection = createConnection(options || {}, urlResolver, authPreflight);
+		const connection = createConnection(options || {}, urlResolver, authPreflight, openStream);
 		singletonCreatedBy = explicit ? 'explicit' : 'implicit';
 		singletonClosed = false;
 		singleton = connection;
@@ -456,11 +465,12 @@ export function classifyCloseCode(code) {
  * @param {import('./client.js').ConnectOptions} options
  * @param {any} [urlResolver]
  * @param {any} [authPreflight]
+ * @param {OpenStreamSocket | null} [openStream]
  * @returns {import('./client.js').WSConnection & { _onEvent: (topic: string, event: string) => import('svelte/store').Readable<unknown> }}
  *   the topic members (`on`, `_onEvent`, `subscribe`, `events` and the rest)
  *   arrive with the topic plane
  */
-function createConnection(options, urlResolver, authPreflight) {
+function createConnection(options, urlResolver, authPreflight, openStream) {
 	const {
 		url,
 		refreshOnUnauthorized = false,
@@ -473,7 +483,7 @@ function createConnection(options, urlResolver, authPreflight) {
 
 	const hasExplicitTarget = Boolean(url || urlResolver);
 
-	/** @type {WebSocket | null} */
+	/** @type {WebSocket | ReturnType<OpenStreamSocket> | null} */
 	let ws = null;
 
 	/** @type {ReturnType<typeof setTimer> | null} */
@@ -781,7 +791,7 @@ function createConnection(options, urlResolver, authPreflight) {
 	function doConnect() {
 		if (intentionallyClosed || terminalClosed || offlineSimulated || pageSuspended) return;
 		if (!hasExplicitTarget && typeof window === 'undefined') return;
-		if (ws && (ws.readyState === WebSocket.CONNECTING || ws.readyState === WebSocket.OPEN)) return;
+		if (ws && (ws.readyState === SOCKET_CONNECTING || ws.readyState === SOCKET_OPEN)) return;
 		if (authPreflight?.pending() || resolveInFlight) return;
 		const generation = ++connectionGeneration;
 		plane?.attempt();
@@ -812,7 +822,7 @@ function createConnection(options, urlResolver, authPreflight) {
 	 */
 	function openSocket(targetUrl, generation) {
 		try {
-			ws = new WebSocket(targetUrl);
+			ws = openStream ? openStream(targetUrl) : new WebSocket(targetUrl);
 		} catch {
 			reconnectAttemptReserved = false;
 			if (urlResolver) failAttempt(generation, urlResolver.fail());
@@ -831,7 +841,7 @@ function createConnection(options, urlResolver, authPreflight) {
 		// no event to act on. Closing it fails the attempt, and its close event
 		// takes the ordinary reconnect path.
 		const attemptTimer = setTimer(() => {
-			if (ws === sock && sock.readyState === WebSocket.CONNECTING) {
+			if (ws === sock && sock.readyState === SOCKET_CONNECTING) {
 				try { disconnectSocket(); } catch { /* already failing */ }
 			}
 		}, ATTEMPT_TIMEOUT_MS);
@@ -882,7 +892,7 @@ function createConnection(options, urlResolver, authPreflight) {
 			// codec capabilities (e.g. 'cursor.protocol:2'). A client always
 			// advertises what it can decode; the wire format is the server's
 			// call. Old servers ignore the unknown frame type.
-			ws?.send(JSON.stringify({ type: 'hello', caps: buildHelloCaps() }));
+			ws?.send(JSON.stringify({ type: 'hello', caps: buildHelloCaps(!openStream) }));
 
 			// Resubscribe every tracked topic, with recovery for the window
 			// the disconnect missed, ahead of anything queued below.
@@ -1045,13 +1055,13 @@ function createConnection(options, urlResolver, authPreflight) {
 					Promise.resolve()
 						.then(() => requestHandler(msg.event, msg.data))
 						.then((result) => {
-							if (ws?.readyState === WebSocket.OPEN) {
+							if (ws?.readyState === SOCKET_OPEN) {
 								ws.send(JSON.stringify({ type: 'reply', ref, data: result ?? null }));
 							}
 						})
 						.catch((err) => {
 							const message = err && err.message ? String(err.message) : String(err);
-							if (ws?.readyState === WebSocket.OPEN) {
+							if (ws?.readyState === SOCKET_OPEN) {
 								ws.send(JSON.stringify({ type: 'reply', ref, error: message }));
 							}
 						});
@@ -1256,11 +1266,11 @@ function createConnection(options, urlResolver, authPreflight) {
 	 */
 	function send(data) {
 		const sock = ws;
-		if (sock && sock.readyState === WebSocket.OPEN) {
+		if (sock && sock.readyState === SOCKET_OPEN) {
 			if (debug) console.log('[ws] send ->', data);
 			const serialized = serializeForSend(data);
 			// A caller's toJSON can pause or close the connection while serializing.
-			if (ws !== sock || sock.readyState !== WebSocket.OPEN) return false;
+			if (ws !== sock || sock.readyState !== SOCKET_OPEN) return false;
 			sock.send(serialized);
 			return true;
 		} else if (debug) {
@@ -1280,7 +1290,7 @@ function createConnection(options, urlResolver, authPreflight) {
 	 */
 	function sendSerialized(text) {
 		if (typeof text !== 'string') throw new TypeError('sendSerialized requires a string');
-		if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+		if (!ws || ws.readyState !== SOCKET_OPEN) return false;
 		ws.send(text);
 		return true;
 	}
@@ -1299,7 +1309,7 @@ function createConnection(options, urlResolver, authPreflight) {
 	 */
 	function sendQueued(data) {
 		const serialized = serializeForSend(data);
-		if (ws?.readyState === WebSocket.OPEN) {
+		if (ws?.readyState === SOCKET_OPEN) {
 			if (debug) console.log('[ws] send ->', data);
 			ws.send(serialized);
 		} else {
@@ -1401,7 +1411,7 @@ function createConnection(options, urlResolver, authPreflight) {
 
 	function sendProbe() {
 		const sock = ws;
-		if (!sock || sock.readyState !== WebSocket.OPEN) return;
+		if (!sock || sock.readyState !== SOCKET_OPEN) return;
 		probeOutstanding = true;
 		messageStampAtProbe = lastServerMessage;
 		bufferedAtProbe = sock.bufferedAmount ?? 0;
@@ -1413,7 +1423,7 @@ function createConnection(options, urlResolver, authPreflight) {
 	function livenessTick() {
 		livenessTimer = null;
 		const late = now() - livenessDueWall > LIVENESS_LATE_MS;
-		if (!livenessSupported || ws?.readyState !== WebSocket.OPEN ||
+		if (!livenessSupported || ws?.readyState !== SOCKET_OPEN ||
 			intentionallyClosed || terminalClosed || offlineSimulated || pageSuspended) {
 			probeOutstanding = false;
 			return;
@@ -1470,7 +1480,7 @@ function createConnection(options, urlResolver, authPreflight) {
 			if (remaining <= 0) doConnect();
 			else armReconnectTimer(remaining);
 		}
-		if (livenessSupported && ws?.readyState === WebSocket.OPEN) {
+		if (livenessSupported && ws?.readyState === SOCKET_OPEN) {
 			if (probeOutstanding || now() - lastServerMessage >= WAKE_PROBE_SILENCE_MS) sendProbe();
 			else armLiveness(livenessIdleMs - (now() - lastServerMessage));
 		}
@@ -1534,7 +1544,7 @@ function createConnection(options, urlResolver, authPreflight) {
 				// re-stamp would silently swallow it.
 				const gapAtHide = readSuspendGap();
 				if (intentionallyClosed || terminalClosed || offlineSimulated || pageSuspended) return;
-				if (ws?.readyState === WebSocket.OPEN) {
+				if (ws?.readyState === SOCKET_OPEN) {
 					if (gapAtHide > SUSPEND_GAP_MS && now() - lastServerMessage > 5000) {
 						if (debug) console.log('[ws] suspend gap detected at hide, reconnecting');
 						attempt = backoffAttempt = 0;
@@ -1555,7 +1565,7 @@ function createConnection(options, urlResolver, authPreflight) {
 				return;
 			}
 			if (intentionallyClosed || terminalClosed || offlineSimulated) return;
-			if (ws?.readyState === WebSocket.OPEN) {
+			if (ws?.readyState === SOCKET_OPEN) {
 				if (readSuspendGap() > SUSPEND_GAP_MS && now() - lastServerMessage > 5000) {
 					// The device slept through the hide. The socket still reads
 					// OPEN, but the server has likely idle-dropped it with the
@@ -1597,7 +1607,7 @@ function createConnection(options, urlResolver, authPreflight) {
 		offlineHandler = () => {
 			if (intentionallyClosed || terminalClosed || offlineSimulated || pageSuspended) return;
 			if (debug) console.log('[ws] browser reported offline, dropping the socket');
-			if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
+			if (ws && (ws.readyState === SOCKET_OPEN || ws.readyState === SOCKET_CONNECTING)) {
 				// Report the drop now; onclose classifies RETRY and schedules the
 				// reconnect. The online handler skips the backoff on recovery.
 				disconnectSocket();
@@ -1619,7 +1629,7 @@ function createConnection(options, urlResolver, authPreflight) {
 			if (intentionallyClosed || terminalClosed || offlineSimulated || pageSuspended) return;
 			// The socket survived the drop (rare): it may still be a dead path
 			// the browser has not noticed, so let the liveness probe decide.
-			if (ws?.readyState === WebSocket.OPEN) {
+			if (ws?.readyState === SOCKET_OPEN) {
 				rearmAfterWake();
 				return;
 			}
@@ -1678,7 +1688,7 @@ function createConnection(options, urlResolver, authPreflight) {
 		// suspend-gap branch (re-measured on the next on-cadence tick).
 		const timerThrottled = (nowMs - lastActivityTickWall) > ACTIVITY_INTERVAL_MS * 1.5;
 		lastActivityTickWall = nowMs;
-		if (ws?.readyState === WebSocket.OPEN
+		if (ws?.readyState === SOCKET_OPEN
 			&& ((silence > SERVER_TIMEOUT_MS && !timerThrottled) || (suspendGap > SUSPEND_GAP_MS && silence > 5000))) {
 			if (debug) console.log('[ws] server silent for', silence, 'ms (suspend gap', suspendGap, 'ms), reconnecting');
 			abandonSocket('server silent');
@@ -1698,8 +1708,8 @@ function createConnection(options, urlResolver, authPreflight) {
 	// capability still reaches the server (the common case - import before
 	// connect - is covered by buildHelloCaps() reading the registry at open).
 	function resendHello() {
-		if (ws && ws.readyState === WebSocket.OPEN) {
-			ws.send(JSON.stringify({ type: 'hello', caps: buildHelloCaps() }));
+		if (ws && ws.readyState === SOCKET_OPEN) {
+			ws.send(JSON.stringify({ type: 'hello', caps: buildHelloCaps(!openStream) }));
 		}
 	}
 

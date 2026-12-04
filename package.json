@@ -53,6 +53,10 @@
 			"types": "./src/client.d.ts",
 			"default": "./src/client.js"
 		},
+		"./client/webtransport": {
+			"types": "./src/client-webtransport.d.ts",
+			"default": "./src/client-webtransport.js"
+		},
 		"./vite": {
 			"types": "./src/vite.d.ts",
 			"default": "./src/vite.js"
