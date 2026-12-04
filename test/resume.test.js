@@ -277,13 +277,13 @@ describeUWS('per-topic epoch on subscribe and resume', () => {
 			type: 'resume',
 			sessionId: 'prev-abc',
 			lastSeenSeqs: { 'room:1': 7, 'room:2': 3 },
-			lastSeenEpochs: { 'room:1': 'epoch-a', 'room:2': 'epoch-a' }
+			lastSeenEpochs: { 'room:1': 42, 'room:2': 43 }
 		}));
 		await client.waitFor(f => f.parsed?.type === 'resumed');
 
 		expect(captured).toHaveLength(1);
 		expect(captured[0].lastSeenSeqs).toEqual({ 'room:1': 7, 'room:2': 3 });
-		expect(captured[0].lastSeenEpochs).toEqual({ 'room:1': 'epoch-a', 'room:2': 'epoch-a' });
+		expect(captured[0].lastSeenEpochs).toEqual({ 'room:1': 42, 'room:2': 43 });
 
 		client.ws.close();
 	});
@@ -318,6 +318,7 @@ describeUWS('per-topic epoch on subscribe and resume', () => {
 		client.ws.send(JSON.stringify({ type: 'subscribe', topic: 'room:1', ref: 1 }));
 		const ack = await client.waitFor(f => f.parsed?.type === 'subscribed' && f.parsed?.topic === 'room:1');
 		const liveEpoch = ack.parsed.epoch;
+		expect(Number.isInteger(liveEpoch)).toBe(true);
 
 		client.ws.send(JSON.stringify({
 			type: 'resume',
@@ -364,11 +365,12 @@ describeUWS('per-topic epoch on subscribe and resume', () => {
 
 		const client = await connectAndCapture(server.wsUrl);
 		await client.waitFor(f => f.parsed?.type === 'welcome');
+		const staleEpoch = (server.platform.topicEpoch('room:1') ^ 1) >>> 0;
 		client.ws.send(JSON.stringify({
 			type: 'resume',
 			sessionId: 'prev-abc',
 			lastSeenSeqs: { 'room:1': 9 },
-			lastSeenEpochs: { 'room:1': 'epoch-from-before-restart' }
+			lastSeenEpochs: { 'room:1': staleEpoch }
 		}));
 		await client.waitFor(f => f.parsed?.type === 'resumed');
 
@@ -448,13 +450,15 @@ describeUWS('per-topic epoch on subscribe and resume', () => {
 		client.ws.send(JSON.stringify({ type: 'subscribe', topic: 'fresh:1', ref: 1 }));
 		client.ws.send(JSON.stringify({ type: 'subscribe', topic: 'stale:1', ref: 2 }));
 		const ackFresh = await client.waitFor(f => f.parsed?.type === 'subscribed' && f.parsed?.topic === 'fresh:1');
-		await client.waitFor(f => f.parsed?.type === 'subscribed' && f.parsed?.topic === 'stale:1');
+		const ackStale = await client.waitFor(f => f.parsed?.type === 'subscribed' && f.parsed?.topic === 'stale:1');
+		expect(Number.isInteger(ackStale.parsed.epoch)).toBe(true);
+		const staleEpoch = (ackStale.parsed.epoch ^ 1) >>> 0;
 
 		client.ws.send(JSON.stringify({
 			type: 'resume',
 			sessionId: 'prev-abc',
 			lastSeenSeqs: { 'fresh:1': 4, 'stale:1': 9 },
-			lastSeenEpochs: { 'fresh:1': ackFresh.parsed.epoch, 'stale:1': 'never-issued-epoch' }
+			lastSeenEpochs: { 'fresh:1': ackFresh.parsed.epoch, 'stale:1': staleEpoch }
 		}));
 		await client.waitFor(f => f.parsed?.type === 'resumed');
 

@@ -523,8 +523,7 @@ reconnect to reclaim it.
 
 Production, `createTestServer`, and Vite dev report peer-initiated closes
 with service restart, try again later, bad gateway, or a library- or
-framework-registered code as abnormal closure. For these peer codes in
-`1012`–`3999`, the close hook receives `1006` and the diagnostic reason
+framework-registered code as abnormal closure with the diagnostic reason
 `Received invalid close payload`. Presence holds the member for its configured
 grace window. Reserved or out-of-range peer codes also reach the hook as
 abnormal closure. An adapter-initiated close retains its explicit code and

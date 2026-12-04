@@ -636,7 +636,9 @@ const COPY_AUTHORITY_SYNTAX = Object.freeze({
 	// still use their serialized body; the binary encode and buffer path is untouched.
 	// The publish uses the relay write result when a commit hook is present.
 	// It passes the same envelope and codec data to the existing relay path.
-	publishWire: '03a81b6baa8a83e5f79758310bf9f85b13e2e6c677047c8a50950cc9c055690e',
+	// An existing shared topic no longer reorders the admission registry.
+	// Only the map operations were removed. Frame encoding and copies are unchanged.
+	publishWire: '2cf40d462adb3316f051a32726d706d632330d7696dbcd0148b0f1b2f2e16f35',
 	deliverStatelessWireFanout: '98c4246e4bea446d1647f6bf0b13fb0e0cde521ac27dfe899eff42b884113afa',
 	dispatchIngressFrame: '8d59de14ecf13343b9f1c168a5987c0646478f7c0acb8c5cc8dffaa3d763144e',
 	// Re-pinned for recipient delivery authorization: the default sender is the

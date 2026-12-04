@@ -708,7 +708,8 @@ describe("release lineage contract", () => {
 		expect(POLICY).toContain("Never use `npm unpublish`");
 		expect(POLICY).toContain("Never delete, reuse, or retarget");
 		expect(POLICY).toContain("adapter, extensions, then realtime");
-		expect(POLICY).toContain("npm publish --tag candidate");
+		expect(POLICY).toContain("Run plain `npm publish`");
+		expect(POLICY).toContain("The hosted route publishes to `candidate` through OIDC.");
 		expect(POLICY).not.toContain("npm publish <tarball>");
 		expect(POLICY).toContain("after actual\nregistry metadata exists");
 		expect(POLICY).toContain(

@@ -534,7 +534,8 @@ function appendedOwnershipFailures(fragment) {
 }
 
 function topRouteFailures(source, shapes) {
-	const divider = source.indexOf('\n\n---\n');
+	// The reader-path table has its own hosted destinations below this heading.
+	const divider = source.indexOf('\n## Public entry points\n');
 	const preface = divider === -1 ? '' : source.slice(0, divider);
 	return occurrences(preface, OFFICIAL_LINKS) !== 1 ||
 		occurrences(preface, EXPECTED_MAP_SOURCE) !== 1 ||
