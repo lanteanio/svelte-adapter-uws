@@ -17,7 +17,7 @@ const SOCKET_CONNECTING = 0;
 export const SOCKET_OPEN = 1;
 
 /** @typedef {typeof import('./client-webtransport-socket.js').openReliableStream} OpenStreamSocket */
-export const clientStreamFactory = Symbol('client stream factory');
+export const clientStreamFactory = Symbol();
 
 /** @type {ReturnType<typeof createConnection> | null} */
 export let singleton = null;
