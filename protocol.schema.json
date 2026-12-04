@@ -83,6 +83,7 @@
     { "$ref": "#/$defs/ingress-ok" },
     { "$ref": "#/$defs/ingress-bind" },
     { "$ref": "#/$defs/ingress-bound" },
+    { "$ref": "#/$defs/ingress-refused" },
     { "$ref": "#/$defs/reconnect" },
     { "$ref": "#/$defs/game" },
     { "$ref": "#/$defs/game-denied" },
@@ -281,6 +282,15 @@
       "type": "object",
       "properties": {
         "type": { "const": "ingress-bound" },
+        "id": { "type": "integer" }
+      },
+      "required": ["type", "id"]
+    },
+    "ingress-refused": {
+      "description": "Server refusal of an ingress binding, identified by the original bind ID (PROTOCOL.md section 3.8).",
+      "type": "object",
+      "properties": {
+        "type": { "const": "ingress-refused" },
         "id": { "type": "integer" }
       },
       "required": ["type", "id"]

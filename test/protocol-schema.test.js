@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 // is what makes REQUIRE_UWS / CI turn a missing addon into a failure here too.
 import { hasUWS } from './helpers/real-runtime.js';
 import { decodeValue } from '../src/runtime/wire-value.js';
+import { ingressRefusedFrame } from '../src/runtime/handler/ingress.js';
 
 const root = JSON.parse(readFileSync(new URL('../protocol.schema.json', import.meta.url), 'utf8'));
 // Line endings are a checkout property, not a contract property: git may hand
@@ -198,6 +199,16 @@ describe('protocol.schema.json (the Lantean protocol, revision 1)', () => {
 			reason: 'unbounded',
 			scope: 'connection'
 		})).toBe(false);
+	});
+
+	it('accepts the ingress refusal emitted by the server and requires an integer ID', () => {
+		const frame = JSON.parse(ingressRefusedFrame(12));
+		expect(frame).toEqual({ type: 'ingress-refused', id: 12 });
+		expect(validate(root, frame)).toEqual([]);
+		expect(validate(root.$defs['ingress-refused'], frame)).toEqual([]);
+		for (const malformed of [{ type: frame.type }, { ...frame, id: '12' }, { ...frame, id: 12.5 }]) {
+			expect(isValid(root, malformed)).toBe(false);
+		}
 	});
 });
 
