@@ -37,7 +37,7 @@ const presence = createPresence({
 	// Client-sent field updates are dropped unless the field is named here, so
 	// without this the suite's update step would be a silent no-op and the case
 	// would assert delivery of frames the server never published.
-	clientUpdateFields: ['status']
+	clientUpdateFields: ['status', 'typing']
 });
 
 export function upgrade({ cookies }) {
