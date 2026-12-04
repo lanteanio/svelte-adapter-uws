@@ -18,7 +18,9 @@
  */
 
 import { describeKind } from './value-kind.js';
-import { suggestOptionKey, MAX_TIMER_INTERVAL_MS } from '../../config-guards.js';
+import { suggestOptionKey } from '../../config-guards.js';
+
+const MAX_TIMER_INTERVAL_MS = 0x7fffffff;
 
 /**
  * Distinct unknown-key sets already reported. A per-room factory is built many
@@ -73,7 +75,7 @@ export function readPluginOptions(bag, { factory, types, known, nested, preserve
  * @param {string} prefix
  */
 function describeUnknown(key, known, prefix) {
-	const suggestion = suggestOptionKey(key, known);
+	const suggestion = import.meta.env?.DEV !== false ? suggestOptionKey(key, known) : null;
 	return suggestion === null ? prefix + key : `${prefix}${key} (did you mean '${prefix}${suggestion}'?)`;
 }
 

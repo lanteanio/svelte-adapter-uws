@@ -1668,6 +1668,45 @@ describe('client.js (real module)', () => {
 			conn.close();
 		});
 
+		it('chunks multibyte subscribes and recovery maps within the same wire limits', async () => {
+			const conn = clientModule.connect({ reconnectInterval: 5, maxReconnectInterval: 5 });
+			await flush();
+			const ws = MockWebSocket._last;
+			const topics = Array.from({ length: 45 }, (_, i) =>
+				String(i).padStart(3, '0') + ':' + '\u00e9'.repeat(100) + '\u{1f600}'.repeat(40)
+			);
+			const stops = topics.map(topic => clientModule.on(topic).subscribe(() => {}));
+
+			function batches(socket, sizes) {
+				const frames = socket._sent.filter(raw => JSON.parse(raw).type === 'subscribe-batch');
+				expect(frames.every(raw => Buffer.byteLength(raw, 'utf8') <= 8000)).toBe(true);
+				const parsed = frames.map(raw => JSON.parse(raw));
+				expect(parsed.map(frame => frame.topics.length)).toEqual(sizes);
+				expect(parsed.flatMap(frame => frame.topics)).toEqual(topics);
+				return parsed;
+			}
+
+			try {
+				await flush();
+				for (const { topics, ref } of batches(ws, [21, 21, 3])) {
+					for (const topic of topics) {
+						ws._receive({ type: 'subscribed', topic, ref, epoch: 7 });
+						ws._receive({ topic, event: 'item', data: null, seq: 100 + Number(topic.slice(0, 3)) });
+					}
+				}
+				ws.close(1006);
+				await vi.waitFor(() => expect(MockWebSocket._last).not.toBe(ws));
+				for (const { topics, recover } of batches(MockWebSocket._last, [10, 10, 10, 10, 5])) {
+					expect(recover).toEqual(Object.fromEntries(topics.map(topic => [
+						topic, { offset: 100 + Number(topic.slice(0, 3)), epoch: 7 }
+					])));
+				}
+			} finally {
+				for (const stop of stops) stop();
+				conn.close();
+			}
+		});
+
 		it('excludes __-prefixed topics from reconnect resubscribe-batch', async () => {
 			const conn = clientModule.connect({ reconnectInterval: 5, maxReconnectInterval: 5 });
 			await flush();

@@ -676,6 +676,10 @@ export function ready() {
 // are coerced to string (e.g. for the maxAge variants whose long-lived
 // timestamp Map needs primitive-stable keys) or left as-is.
 
+function withoutArrayId(list, id, keyOf) {
+	return list.filter((item) => keyOf(item) !== id);
+}
+
 const arrayCrudStorage = {
 	create(list, item, { prepend }) {
 		return prepend ? [item, ...list] : [...list, item];
@@ -685,8 +689,11 @@ const arrayCrudStorage = {
 		return list.map((x) => keyOf(x) === id ? item : x);
 	},
 	delete(list, item, { keyOf }) {
-		const id = keyOf(item);
-		return list.filter((x) => keyOf(x) !== id);
+		return withoutArrayId(list, keyOf(item), keyOf);
+	},
+	expire(list, id, { keyOf }) {
+		const next = withoutArrayId(list, id, keyOf);
+		return next.length === list.length ? list : next;
 	}
 };
 
@@ -708,7 +715,10 @@ const recordCrudStorage = {
 	},
 	delete(map, item, { keyOf }) {
 		const id = keyOf(item);
-		if (id === undefined || !Object.hasOwn(map, id)) return map;
+		return id === undefined ? map : recordCrudStorage.expire(map, id);
+	},
+	expire(map, id) {
+		if (!Object.hasOwn(map, id)) return map;
 		const { [id]: _, ...rest } = map;
 		return rest;
 	}
@@ -736,6 +746,75 @@ function applyCrudReducer(state, event, data, storage, options) {
 }
 
 /**
+ * Keep track of update times and the subscription lifetime for either shape
+ * of collection. The seed recreates the initial snapshot and timestamps when
+ * the last reader leaves.
+ * @template S
+ * @param {string} topic
+ * @param {number} maxAge
+ * @param {(timestamps: Map<string, number>) => S} seed
+ * @param {{ create: Function, update: Function, delete: Function, expire: (state: S, id: string, options: any) => S }} storage
+ * @param {{ keyOf: (item: any) => string | undefined, prepend?: boolean }} options
+ */
+function createTimedCollection(topic, maxAge, seed, storage, options) {
+	const source = on(topic);
+	const timestamps = new Map();
+	const { keyOf } = options;
+	let state = seed(timestamps);
+	const output = writable(state);
+	let sourceUnsub;
+	let sweepTimer;
+	let subCount = 0;
+
+	function sweep() {
+		const cutoff = now() - maxAge;
+		let next = state;
+		for (const [id, ts] of timestamps) {
+			if (ts < cutoff) {
+				timestamps.delete(id);
+				next = storage.expire(next, id, options);
+			}
+		}
+		if (next !== state) output.set(state = next);
+	}
+
+	function start() {
+		sourceUnsub = source.subscribe((event) => {
+			if (event === null) return;
+			const { event: evt, data } = event;
+			if (evt !== 'created' && evt !== 'updated' && evt !== 'deleted') return;
+			if (data == null || typeof data !== 'object') return;
+			const id = keyOf(data);
+			if (id === undefined) return;
+			if (evt === 'deleted') timestamps.delete(id);
+			else timestamps.set(id, now());
+			const next = applyCrudReducer(state, evt, data, storage, options);
+			if (next !== state) output.set(state = next);
+		});
+		sweepTimer = setIntervalTimer(sweep, Math.max(maxAge / 2, 1000));
+	}
+
+	function stop() {
+		sourceUnsub?.();
+		clearIntervalTimer(sweepTimer);
+		sourceUnsub = sweepTimer = undefined;
+		timestamps.clear();
+		output.set(state = seed(timestamps));
+	}
+
+	return {
+		subscribe(fn) {
+			if (subCount++ === 0) start();
+			const unsub = output.subscribe(fn);
+			return () => {
+				unsub();
+				if (--subCount === 0) stop();
+			};
+		}
+	};
+}
+
+/**
  * Live CRUD list - one line for real-time collections.
  * Auto-connects, auto-subscribes, and auto-handles created/updated/deleted events.
  *
@@ -760,81 +839,16 @@ export function crud(topic, initial = [], options = {}) {
 		);
 	}
 
-	// maxAge mode: track timestamps per key, sweep on interval
-	const source = on(topic);
 	const keyOf = (/** @type {any} */ x) => collectionId(x, key);
-	const reducerOpts = { keyOf, prepend };
-
-	/** @type {any[]} */
-	let list = initial.filter(item => keyOf(item) !== undefined);
-	/** @type {Map<string, number>} */
-	const timestamps = new Map();
-	const seededAt = now();
-	for (const item of initial) {
-		const id = keyOf(item);
-		if (id !== undefined) timestamps.set(id, seededAt);
-	}
-
-	const output = writable(list);
-	/** @type {(() => void) | null} */
-	let sourceUnsub = null;
-	/** @type {ReturnType<typeof setIntervalTimer> | null} */
-	let sweepTimer = null;
-	let subCount = 0;
-
-	function sweep() {
-		const cutoff = now() - /** @type {number} */ (maxAge);
-		let changed = false;
-		for (const [id, ts] of timestamps) {
-			if (ts < cutoff) {
-				timestamps.delete(id);
-				const before = list.length;
-				list = list.filter((item) => keyOf(item) !== id);
-				if (list.length !== before) changed = true;
-			}
-		}
-		if (changed) output.set(list);
-	}
-
-	function start() {
-		sourceUnsub = source.subscribe((event) => {
-			if (event === null) return;
-			const { event: evt, data } = event;
-			if (evt !== 'created' && evt !== 'updated' && evt !== 'deleted') return;
-			if (data == null || typeof data !== 'object') return;
-			const id = keyOf(data);
-			if (id === undefined) return;
-			if (evt === 'deleted') timestamps.delete(id);
-			else timestamps.set(id, now());
-			list = applyCrudReducer(list, evt, data, arrayCrudStorage, reducerOpts);
-			output.set(list);
-		});
-		sweepTimer = setIntervalTimer(sweep, Math.max(maxAge / 2, 1000));
-	}
-
-	function stop() {
-		if (sourceUnsub) { sourceUnsub(); sourceUnsub = null; }
-		if (sweepTimer) { clearIntervalTimer(sweepTimer); sweepTimer = null; }
-		list = initial.filter(item => keyOf(item) !== undefined);
+	return createTimedCollection(topic, maxAge, (timestamps) => {
+		const list = initial.filter(item => keyOf(item) !== undefined);
 		const seededAt = now();
-		timestamps.clear();
 		for (const item of initial) {
 			const id = keyOf(item);
 			if (id !== undefined) timestamps.set(id, seededAt);
 		}
-		output.set(list);
-	}
-
-	return {
-		subscribe(fn) {
-			if (subCount++ === 0) start();
-			const unsub = output.subscribe(fn);
-			return () => {
-				unsub();
-				if (--subCount === 0) stop();
-			};
-		}
-	};
+		return list;
+	}, arrayCrudStorage, { keyOf, prepend });
 }
 
 /**
@@ -868,85 +882,12 @@ export function lookup(topic, initial = [], options = {}) {
 		);
 	}
 
-	// maxAge mode: track timestamps per key, sweep on interval
-	const source = on(topic);
-	const keyOf = (/** @type {any} */ x) => collectionId(x, key);
-	const reducerOpts = { keyOf };
-
-	/** @type {Record<string, any>} */
-	let map = { ...initialMap };
-	/** @type {Map<string, number>} */
-	const timestamps = new Map();
-	const seededAt = now();
-	for (const id in initialMap) {
-		timestamps.set(id, seededAt);
-	}
-
-	const output = writable(map);
-	/** @type {(() => void) | null} */
-	let sourceUnsub = null;
-	/** @type {ReturnType<typeof setIntervalTimer> | null} */
-	let sweepTimer = null;
-	let subCount = 0;
-
-	function sweep() {
-		const cutoff = now() - /** @type {number} */ (maxAge);
-		let changed = false;
-		for (const [id, ts] of timestamps) {
-			if (ts < cutoff) {
-				timestamps.delete(id);
-				if (id in map) {
-					const { [id]: _, ...rest } = map;
-					map = rest;
-					changed = true;
-				}
-			}
-		}
-		if (changed) output.set(map);
-	}
-
-	function start() {
-		sourceUnsub = source.subscribe((event) => {
-			if (event === null) return;
-			const { event: evt, data } = event;
-			if (evt !== 'created' && evt !== 'updated' && evt !== 'deleted') return;
-			if (data == null || typeof data !== 'object') return;
-			const id = keyOf(data);
-			if (id === undefined) return;
-			if (evt === 'deleted') timestamps.delete(id);
-			else timestamps.set(id, now());
-			const next = applyCrudReducer(map, evt, data, recordCrudStorage, reducerOpts);
-			if (next === map) return;
-			map = next;
-			output.set(map);
-		});
-		// Sweep at half the maxAge interval for responsive cleanup
-		// without burning cycles on very short intervals
-		sweepTimer = setIntervalTimer(sweep, Math.max(maxAge / 2, 1000));
-	}
-
-	function stop() {
-		if (sourceUnsub) { sourceUnsub(); sourceUnsub = null; }
-		if (sweepTimer) { clearIntervalTimer(sweepTimer); sweepTimer = null; }
-		map = { ...initialMap };
+	return createTimedCollection(topic, maxAge, (timestamps) => {
+		const map = { ...initialMap };
 		const seededAt = now();
-		timestamps.clear();
-		for (const id in initialMap) {
-			timestamps.set(id, seededAt);
-		}
-		output.set(map);
-	}
-
-	return {
-		subscribe(fn) {
-			if (subCount++ === 0) start();
-			const unsub = output.subscribe(fn);
-			return () => {
-				unsub();
-				if (--subCount === 0) stop();
-			};
-		}
-	};
+		for (const id in initialMap) timestamps.set(id, seededAt);
+		return map;
+	}, recordCrudStorage, { keyOf: (/** @type {any} */ x) => collectionId(x, key) });
 }
 
 /**

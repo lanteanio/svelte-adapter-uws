@@ -21,6 +21,7 @@
  */
 
 import { on, status } from '../../client.js';
+import { makeScan } from '../../client-topics.js';
 import { clientConnection } from '../../client-connection.js';
 import { microtask } from '../../client-runtime.js';
 import { clientWritable as writable } from '../../client-store.js';
@@ -325,49 +326,6 @@ export function onReplay(topic, options) {
 		if (replayUnsub) { replayUnsub(); replayUnsub = null; }
 		replayDone = false;
 		output.set(null);
-	}
-
-	/**
-	 * Create a .scan() method bound to a source store.
-	 * @param {{ subscribe: (fn: (value: any) => void) => () => void }} source
-	 */
-	function makeScan(source) {
-		/**
-		 * @template A
-		 * @param {A} initial
-		 * @param {(acc: A, value: any) => A} reducer
-		 * @returns {import('svelte/store').Readable<A>}
-		 */
-		return function scan(initial, reducer) {
-			let acc = initial;
-			const accumulated = writable(initial);
-			/** @type {(() => void) | null} */
-			let sourceUnsub = null;
-			let subCount = 0;
-
-			return {
-				subscribe(fn) {
-					if (subCount === 0) {
-						sourceUnsub = source.subscribe((value) => {
-							if (value !== null) {
-								acc = reducer(acc, value);
-								accumulated.set(acc);
-							}
-						});
-					}
-					subCount++;
-					const unsub = accumulated.subscribe(fn);
-					return () => {
-						unsub();
-						subCount--;
-						if (subCount === 0 && sourceUnsub) {
-							sourceUnsub();
-							sourceUnsub = null;
-						}
-					};
-				}
-			};
-		};
 	}
 
 	const wrapped = {

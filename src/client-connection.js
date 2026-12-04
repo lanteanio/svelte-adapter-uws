@@ -50,15 +50,15 @@ export const wireCodecs = new Map();
 
 /**
  * UTF-8 byte length of a string, allocation-free (no TextEncoder buffer).
- * Runs only inside the inbound size guard's ambiguous band, where the UTF-16
- * code-unit count alone cannot decide the byte cap. A well-formed surrogate
+ * Shared by the inbound size guard and outbound subscribe chunking.
+ * A well-formed surrogate
  * pair counts as its four encoded bytes; a lone surrogate counts as the three
  * bytes its replacement character would encode to, matching what any encoder
  * would have produced for it.
  * @param {string} s
  * @returns {number}
  */
-function utf8ByteLength(s) {
+export function utf8ByteLength(s) {
 	let bytes = 0;
 	for (let i = 0; i < s.length; i++) {
 		const c = s.charCodeAt(i);

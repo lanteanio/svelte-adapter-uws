@@ -11,7 +11,7 @@ import { clientWritable as writable } from './client-store.js';
 import { requestNFrame } from './runtime/wire.js';
 import { now, setTimer, clearTimer, microtask, dispersedReconnectDelay } from './client-runtime.js';
 import { formatDiagnostic } from './client-diagnostic.js';
-import { SOCKET_OPEN, singleton, wireCodecs, provideTopicPlane, readBinaryFrame, isSourceGapFrame } from './client-connection.js';
+import { SOCKET_OPEN, singleton, wireCodecs, provideTopicPlane, readBinaryFrame, isSourceGapFrame, utf8ByteLength } from './client-connection.js';
 
 /**
  * Topics a framework has marked SERVER-MANAGED: the server subscribes the
@@ -301,62 +301,32 @@ function createTopicPlane(connection, link) {
 	const SUBSCRIBE_BATCH_ENVELOPE_BYTES = 50;
 	const SUBSCRIBE_BATCH_MAX_BYTES = 8000;
 	const SUBSCRIBE_BATCH_MAX_TOPICS = 200;
-	const subscribeBatchEncoder = new TextEncoder();
 
 	/**
-	 * Chunk a list of topics into subscribe-batch payloads bounded by the
-	 * server's parse ceiling and topic cap. Pure helper shared by the
-	 * reconnect-time resubscribe path and the initial-mount microtask
-	 * flush so the two cannot drift on the byte / topic limits.
+	 * Chunk subscribe frames within the same byte and topic limits on mount
+	 * and after reconnect. A resubscribe includes tracked offsets and epochs;
+	 * the recovery map and its topic keys count toward the same byte limit.
 	 * @param {string[]} topics
-	 * @returns {string[][]}
-	 */
-	function chunkTopicsForBatch(topics) {
-		const out = [];
-		let chunk = [];
-		let chunkBytes = SUBSCRIBE_BATCH_ENVELOPE_BYTES;
-		for (const t of topics) {
-			const entryBytes = subscribeBatchEncoder.encode(JSON.stringify(t)).length + 1;
-			if (chunk.length > 0 && (chunk.length >= SUBSCRIBE_BATCH_MAX_TOPICS || chunkBytes + entryBytes > SUBSCRIBE_BATCH_MAX_BYTES)) {
-				out.push(chunk);
-				chunk = [];
-				chunkBytes = SUBSCRIBE_BATCH_ENVELOPE_BYTES;
-			}
-			chunk.push(t);
-			chunkBytes += entryBytes;
-		}
-		if (chunk.length > 0) out.push(chunk);
-		return out;
-	}
-
-	/**
-	 * Reconnect resubscribe chunker with recovery. Like chunkTopicsForBatch,
-	 * but each chunk also carries a `recover` map of `{ offset, epoch }` for
-	 * every topic in the chunk we hold a tracked seq for, and the recover fields
-	 * count toward the same byte / topic budget so a chunk never overflows the
-	 * control-frame ceiling. That is what lets recovery scale to high
-	 * subscription counts where a single all-topics resume frame would overflow
-	 * it. `recover` is null for a chunk with no recoverable topics (a plain
-	 * resubscribe, byte-identical to before).
-	 * @param {string[]} topics
+	 * @param {boolean} recovering
 	 * @returns {{ topics: string[], recover: Record<string, { offset: number, epoch?: number }> | null }[]}
 	 */
-	function chunkResubscribe(topics) {
+	function chunkSubscriptions(topics, recovering) {
 		const out = [];
 		let chunk = [];
 		/** @type {Record<string, { offset: number, epoch?: number }> | null} */
 		let recover = null;
 		let chunkBytes = SUBSCRIBE_BATCH_ENVELOPE_BYTES;
 		for (const t of topics) {
-			if (managedTopics.has(t)) continue;
-			let entryBytes = subscribeBatchEncoder.encode(JSON.stringify(t)).length + 1;
+			if (recovering && managedTopics.has(t)) continue;
+			const topicBytes = utf8ByteLength(JSON.stringify(t));
+			let entryBytes = topicBytes + 1;
 			let entry = null;
-			const offset = lastSeenSeqs.get(t);
+			const offset = recovering ? lastSeenSeqs.get(t) : undefined;
 			if (offset !== undefined) {
 				const epoch = lastSeenEpochs.get(t);
 				entry = epoch !== undefined ? { offset, epoch } : { offset };
 				// The recover map's contribution to the frame: `"topic":{...},`.
-				entryBytes += subscribeBatchEncoder.encode(JSON.stringify(t) + ':' + JSON.stringify(entry)).length + 1;
+				entryBytes += topicBytes + utf8ByteLength(JSON.stringify(entry)) + 2;
 			}
 			if (chunk.length > 0 && (chunk.length >= SUBSCRIBE_BATCH_MAX_TOPICS || chunkBytes + entryBytes > SUBSCRIBE_BATCH_MAX_BYTES)) {
 				out.push({ topics: chunk, recover });
@@ -431,7 +401,7 @@ function createTopicPlane(connection, link) {
 			});
 			return;
 		}
-		for (const chunk of chunkTopicsForBatch(batch)) {
+		for (const { topics: chunk } of chunkSubscriptions(batch, false)) {
 			if (debug) console.log('[ws] subscribe-batch ->', chunk);
 			_flowSend(() => {
 				const topics = chunk.filter(topic => subscribedTopics.has(topic) && !managedTopics.has(topic));
@@ -481,13 +451,13 @@ function createTopicPlane(connection, link) {
 		if (topics.length === 0) return;
 		const ws = socket();
 		if (!ws || ws.readyState !== SOCKET_OPEN) return; // the reopen resubscribes everything
-		// chunkResubscribe, not the plain chunker: a topic refused during a
+		// Include recovery: a topic refused during a
 		// reconnect resubscribe was asking for its missed tail as well, and the
 		// truncated frame served no replay for it. Re-asking without the offset
 		// would restore the subscription and silently drop the gap. Outside a
 		// reconnect no topic carries a tracked seq, so `recover` is null and the
 		// frame is byte-identical to a plain resubscribe.
-		for (const { topics: chunk, recover } of chunkResubscribe(topics)) {
+		for (const { topics: chunk, recover } of chunkSubscriptions(topics, true)) {
 			const frame = { type: 'subscribe-batch', topics: chunk, ref: nextSubscribeRef++ };
 			if (recover !== null) frame.recover = recover;
 			if (debug) console.log('[ws] subscribe-batch retry ->', chunk, recover ? '(+recover)' : '');
@@ -894,7 +864,7 @@ function createTopicPlane(connection, link) {
 			// rather than sent as a separate `resume` frame (which the server still
 			// accepts from older / third-party clients).
 			if (subscribedTopics.size > 0) {
-				for (const { topics, recover } of chunkResubscribe([...subscribedTopics])) {
+				for (const { topics, recover } of chunkSubscriptions([...subscribedTopics], true)) {
 					const frame = { type: 'subscribe-batch', topics, ref: nextSubscribeRef++ };
 					if (recover !== null) frame.recover = recover;
 					if (debug) console.log('[ws] resubscribe-batch ->', topics, recover ? '(+recover)' : '');
