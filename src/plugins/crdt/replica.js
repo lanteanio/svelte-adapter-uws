@@ -364,14 +364,14 @@ function scanUpdateV1(u8) {
 	const state = { pos: 0 };
 	const numClients = readStrictVarUint(u8, state);
 	if (numClients < 0 || numClients > u8.length - state.pos) return false;
-	/** @type {Set<number>} */
-	const seenStructClients = new Set();
+	/** @type {Set<number> | null} */
+	const seenStructClients = numClients > 1 ? new Set() : null;
 	for (let c = 0; c < numClients; c++) {
 		const numberOfStructs = readStrictVarUint(u8, state);
 		if (numberOfStructs <= 0 || numberOfStructs > u8.length - state.pos) return false;
 		const client = readStrictVarUint(u8, state);
-		if (client < 0 || seenStructClients.has(client)) return false;
-		seenStructClients.add(client);
+		if (client < 0 || seenStructClients?.has(client)) return false;
+		seenStructClients?.add(client);
 		let clock = readStrictVarUint(u8, state);
 		if (clock < 0) return false;
 		for (let i = 0; i < numberOfStructs; i++) {
@@ -467,12 +467,12 @@ function scanUpdateV1(u8) {
 	}
 	const numDsClients = readStrictVarUint(u8, state);
 	if (numDsClients < 0 || numDsClients > u8.length - state.pos) return false;
-	/** @type {Set<number>} */
-	const seenDsClients = new Set();
+	/** @type {Set<number> | null} */
+	const seenDsClients = numDsClients > 1 ? new Set() : null;
 	for (let c = 0; c < numDsClients; c++) {
 		const client = readStrictVarUint(u8, state);
-		if (client < 0 || seenDsClients.has(client)) return false;
-		seenDsClients.add(client);
+		if (client < 0 || seenDsClients?.has(client)) return false;
+		seenDsClients?.add(client);
 		const numDels = readStrictVarUint(u8, state);
 		if (numDels < 0 || numDels > Math.floor((u8.length - state.pos) / 2)) return false;
 		let prevEnd = 0;
@@ -1152,6 +1152,22 @@ function analyzeUpdate(u8, doc) {
 			}
 		}
 		return { ok: true, restByClient };
+	}
+
+	// A single contiguous text insert with a resolved list parent can
+	// integrate without an overlay. Framing, IDs and both anchors have the
+	// same validation as the general path. Gaps, overlaps, keyed items and
+	// pending work still go through the full integration simulation.
+	const first = decoded.structs[0];
+	if (decoded.structs.length === 1 && first instanceof Y.Item && first.content instanceof Y.ContentString &&
+		numDeleteRanges === 0 && !doc.store.pendingStructs && !doc.store.pendingDs) {
+		const item = incomingByClient.get(first.id.client)[0];
+		if (item.clock === vGetState(item.client)) {
+			const { ok, resolvedParent } = vResolveItem(item);
+			if (ok && resolvedParent?.parentSub === null) {
+				return { valid: true, noop: false, createsPending: false, hasComplexDelete: false, numStructs: 1, numDeleteRanges: 0 };
+			}
+		}
 	}
 
 	const pass1 = simulateIntegrate(incomingByClient);
