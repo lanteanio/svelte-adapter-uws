@@ -827,6 +827,60 @@ describe('prefix subscribe gate parity on Vite dev (in-memory Duplex WebSocket w
 		}
 	});
 
+	it.each(['subscribe', 'subscribeBatch'])('pairs rewritten topics with wire unsubscribes through %s', async (hook) => {
+		const followed = new Map();
+		const released = [];
+		registerPrefixSubscribeGate('@board/', (_ws, topic) =>
+			topic === '@board/archive' ? false : 'board:' + topic.slice('@board/'.length));
+		const handler = {
+			unsubscribe(_ws, topic) {
+				released.push([topic, followed.get(topic)]);
+				followed.delete(topic);
+			}
+		};
+		if (hook === 'subscribe') {
+			handler.subscribe = (_ws, topic, { wireTopic }) => {
+				followed.set(wireTopic, topic);
+				return true;
+			};
+		} else {
+			handler.subscribeBatch = (_ws, topics, { wireTopics }) => {
+				for (const [i, topic] of topics.entries()) followed.set(wireTopics?.[i] ?? topic, topic);
+				return {};
+			};
+		}
+		const pairDev = await bootViteDev({ handler });
+		let client;
+		try {
+			client = await connectInMemoryViteClient(pairDev);
+			client.send({ type: 'subscribe', topic: '@board/first', ref: 1 });
+			const single = await client.waitFor((frame) => frame?.ref === 1 && frame.topic === '@board/first');
+			expect(single?.parsed.type).toBe('subscribed');
+
+			const batchTopics = ['@board/live', '@board/archive', '@board/next', 'plain-room'];
+			client.send({ type: 'subscribe-batch', topics: batchTopics, ref: 2 });
+			for (const topic of batchTopics) {
+				const reply = await client.waitFor((frame) => frame?.ref === 2 && frame.topic === topic);
+				expect(reply?.parsed.type).toBe(topic === '@board/archive' ? 'subscribe-denied' : 'subscribed');
+			}
+
+			const expected = [
+				['@board/first', 'board:first'],
+				['@board/live', 'board:live'],
+				['@board/next', 'board:next'],
+				['plain-room', 'plain-room']
+			];
+			expect([...followed]).toEqual(expected);
+			for (const [topic] of expected) client.send({ type: 'unsubscribe', topic });
+			await expect.poll(() => released).toEqual(expected);
+			expect(followed.size).toBe(0);
+		} finally {
+			client?.close();
+			await pairDev.close();
+		}
+	});
+
+
 	it('does NOT widen unclaimed @-prefixed topics or disarm authorizeWireSubscribe', async () => {
 		const authzDev = await bootViteDev({
 			pluginOptions: { authorizeWireSubscribe: true },
