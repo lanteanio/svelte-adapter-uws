@@ -36,7 +36,7 @@
  *                                      this tracker's live cursors.
  *
  * User metadata (the `select()`ed userData) lives on the catalog channel
- * (catalog + join), not on every position frame. This matches the
+ * (catalog + join + roster), not on every position frame. This matches the
  * cluster-aware Redis-backed variant in the extensions package so a
  * single browser bundle (`plugins/cursor/client`) works against either
  * backend.
@@ -925,9 +925,9 @@ export function createCursor(options = {}) {
 	}
 
 	/**
-	 * Read a subscriber's last reported viewport rect for a topic, or null if it
-	 * never reported one. The null return is the per-subscriber opt-in that keeps
-	 * culling safe by construction. Does not create `wsState`.
+	 * Read a subscriber's viewport rect for a topic. Missing or released
+	 * reports return null, so the subscriber receives the whole board.
+	 * Does not create `wsState`.
 	 * @param {any} ws
 	 * @param {string} topic
 	 * @returns {{ x: number, y: number, w: number, h: number, zoom: number } | null}

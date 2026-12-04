@@ -4,7 +4,7 @@
 export interface CursorState {
 	/** key -> latest position data (from `update` / `bulk`). */
 	positionMap: Map<string, unknown>;
-	/** key -> user metadata (from `catalog` / `join`). */
+	/** key -> user metadata (from `catalog`, `join` or `roster`). */
 	userMap: Map<string, unknown>;
 	/** key -> last-position timestamp in ms (for the maxAge sweep). */
 	timestamps: Map<string, number>;
@@ -30,7 +30,7 @@ export function applyEvent(
 
 /**
  * Build the public output Map from `state`: a `Map<key, { user, data }>` that
- * skips any position whose user has not yet been seen via `catalog` / `join`.
+ * skips any position whose user has not yet been seen via `catalog`, `join` or `roster`.
  */
 export function mergeOutput(
 	state: CursorState
