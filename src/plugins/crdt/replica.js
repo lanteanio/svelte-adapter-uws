@@ -1223,12 +1223,9 @@ function isValidUpdate(u8, doc) {
  *   so the safe choice is the default when a field is omitted (`{read: true}`
  *   means read-only).
  *
- * The `comment` right is carried, cached, and surfaced in full, but no
- * comment producer exists in 0.6: comment-tagged updates are not a separate
- * accepted class yet, because the server cannot structurally verify that a
- * client-tagged update touches only comment marks until the rich-text marks
- * layer lands. Guards written against the record today keep working
- * unchanged when that layer activates the right.
+ * The `comment` right is carried and cached in the access record. Shared
+ * document updates require write access because the authority cannot verify
+ * that a client-tagged update changes only comment metadata.
  *
  * @param {any} value - whatever the guard returned
  * @returns {{ read: boolean, write: boolean, comment: boolean }}

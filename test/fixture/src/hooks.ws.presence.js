@@ -1,8 +1,8 @@
 // Presence wired the documented way, with the periodic full-roster heartbeat OFF.
 //
-// The heartbeat is what REPAIRS a dropped diff: it rebroadcasts the whole roster
-// on an interval, so a delivery suite running against the default 30 s heartbeat
-// can pass on the repair rather than on the frame it meant to assert. With it
+// The heartbeat can repair a dropped join or update by confirming current
+// members. The client eventually expires a dropped leave. A delivery suite
+// running against the default heartbeat can pass on a later update. With it
 // off, every roster change reaches a peer as exactly one diff or not at all,
 // which is the property nothing else in the suite can see - presence publishes
 // `{ seq: false }`, so a dropped diff carries no sequence gap, no retry and no

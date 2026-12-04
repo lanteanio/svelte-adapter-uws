@@ -5,9 +5,8 @@ export interface CrdtAccess {
 	/** May emit document updates that mutate shared state. */
 	write: boolean;
 	/**
-	 * Reserved: gates the comment-marks surface when the rich-text marks layer
-	 * lands. Carried and cached in full today; no comment producer exists yet,
-	 * so granting it changes nothing in 0.6.
+	 * Carried and cached in the access record. Shared document updates require
+	 * write access because the authority cannot verify comment-only changes.
 	 */
 	comment: boolean;
 }
