@@ -5,7 +5,7 @@ import { readBody, answerBody } from './ssr.js';
 import { openRequestSignal, closeRequestSignal } from './state-pool.js';
 import { collectRequestHeaders, isFramingHeader } from '../utils/request-headers.js';
 import { wsModule } from '../ws-handler-bridge.js';
-import { extractTraceContext, traceOperation, tracingEnabled } from '../tracing.js';
+import { extractTraceContext, recordTraceException, traceOperation, tracingEnabled } from '../tracing.js';
 import { emitOperationalEvent, diagnosticError } from '../diagnostic.js';
 import { readResponseBytes, discardResponseBody } from './response-body.js';
 
@@ -29,7 +29,7 @@ function runAdminHandler(request, res, state, span, headOnly) {
 		})
 		.catch(async (err) => {
 			if (state.aborted) return;
-			try { span?.recordException?.(err); } catch {}
+			recordTraceException(span, err);
 			emitOperationalEvent({
 				source: 'svelte-adapter-uws',
 				component: 'runtime.admin',

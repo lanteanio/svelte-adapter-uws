@@ -52,7 +52,7 @@ export function assertRestrictiveBoolean(bag, key, surface = `websocket.${key}`)
 	const value = bag?.[key];
 	if (value === undefined || typeof value === 'boolean') return;
 	throw new Error(
-		`${surface} must be true or false - got ${JSON.stringify(value)} (${typeof value}). ` +
+		`${surface} must be true or false - got ${describeValue(value)}. ` +
 		`This flag restricts access, so an unrecognized value is refused rather than read as ` +
 		`"off", which would silently disable the protection it was set to enable. If the value ` +
 		`comes from the environment, convert it explicitly (e.g. process.env.WS_AUTHZ === '1').`
@@ -73,7 +73,7 @@ export function assertWireSubscribeAuthorization(bag, key, surface = `websocket.
 	const value = bag?.[key];
 	if (value === undefined || typeof value === 'boolean' || value === 'strict') return;
 	throw new Error(
-		`${surface} must be true, false, or 'strict' - got ${JSON.stringify(value)} (${typeof value}). ` +
+		`${surface} must be true, false, or 'strict' - got ${describeValue(value)}. ` +
 		'An unrecognized value is refused because silently reading it as off would disable subscription authorization. ' +
 		"If the value comes from the environment, convert it explicitly (e.g. process.env.WS_AUTHZ === 'strict' ? 'strict' : false)."
 	);
@@ -138,13 +138,8 @@ export function assertProtectiveNumber(
 			`${surface} must be greater than 0. ${zeroMeans || 'Zero does not disable this option, it breaks it.'}`
 		);
 	}
-	// `JSON.stringify` throws on a BigInt, so the value is described rather than
-	// serialized: an option written as `1024n` otherwise failed the build with
-	// "Do not know how to serialize a BigInt" from the message builder, which
-	// says nothing about the option that was wrong.
-	const shown = typeof value === 'bigint' ? `${value}n` : describeValue(value);
 	throw new Error(
-		`${surface} must be a number >= ${floor} - got ${shown} (${typeof value}). ` +
+		`${surface} must be a number >= ${floor} - got ${describeValue(value)}. ` +
 		`This option bounds a resource, and every comparison against a non-number is false, ` +
 		`so an unrecognized value would disable the bound entirely rather than fall back to ` +
 		`the default. If the value comes from the ` +
@@ -173,7 +168,7 @@ export function assertProtectionPosture(bag, key, surface = `websocket.${key}`) 
 	if (value === undefined || value === null) return;
 	if (value === 'normal' || value === 'auto' || value === 'elevated' || value === 'siege') return;
 	throw new Error(
-		`${surface} must be 'normal', 'auto', 'elevated', or 'siege' - got ${describeValue(value)} (${typeof value}). ` +
+		`${surface} must be 'normal', 'auto', 'elevated', or 'siege' - got ${describeValue(value)}. ` +
 		`The runtime pins only a level it recognizes, so an unrecognized level would silently ` +
 		`resolve the posture from live pressure ('auto') instead of holding the pin that was asked for.`
 	);
@@ -208,7 +203,7 @@ export function assertAllowedOrigins(bag, key, surface = `websocket.${key}`) {
 	if (!value) {
 		throw new Error(
 			`${surface} must be '*', 'same-origin', or an array of origin strings ` +
-			`(e.g. ['https://example.com']) - got ${describeValue(value)} (${typeof value}). ` +
+			`(e.g. ['https://example.com']) - got ${describeValue(value)}. ` +
 			`A falsy value never reaches the origin check - the policy is read with a fallback, so ` +
 			`it silently runs the 'same-origin' default while expressing no policy of its own. ` +
 			`Omit the option (or write 'same-origin') to keep the default deliberately.`
@@ -217,7 +212,7 @@ export function assertAllowedOrigins(bag, key, surface = `websocket.${key}`) {
 	if (!Array.isArray(value)) {
 		throw new Error(
 			`${surface} must be '*', 'same-origin', or an array of origin strings ` +
-			`(e.g. ['https://example.com']) - got ${describeValue(value)} (${typeof value}). ` +
+			`(e.g. ['https://example.com']) - got ${describeValue(value)}. ` +
 			`The origin check recognizes only these forms, so an unrecognized value would silently ` +
 			`refuse every origin-bearing connection instead of applying the policy that was meant.`
 		);
@@ -226,7 +221,7 @@ export function assertAllowedOrigins(bag, key, surface = `websocket.${key}`) {
 		if (typeof entry === 'string' && entry !== '') continue;
 		throw new Error(
 			`${surface} entries must be non-empty origin strings (e.g. 'https://example.com') - ` +
-			`got ${describeValue(entry)} (${typeof entry}). An entry is compared verbatim against ` +
+			`got ${describeValue(entry)}. An entry is compared verbatim against ` +
 			`the request's Origin header string, so any other type can never match and would be a ` +
 			`silently dead allowlist entry.`
 		);
@@ -255,7 +250,7 @@ export function assertCompression(bag, key, surface = `websocket.${key}`) {
 	if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= 0x7fffffff) return;
 	throw new Error(
 		`${surface} must be a boolean or a uWS compression constant (a non-negative integer no greater than ${0x7fffffff}, such as ` +
-		`uWS.SHARED_COMPRESSOR or uWS.DEDICATED_COMPRESSOR_4KB) - got ${describeValue(value)} (${typeof value}). ` +
+		`uWS.SHARED_COMPRESSOR or uWS.DEDICATED_COMPRESSOR_4KB) - got ${describeValue(value)}. ` +
 		`Any other truthy value would silently enable SHARED_COMPRESSOR - including '0' or 'false' ` +
 		`from an environment variable, which would turn compression ON - and values above 32 bits wrap in native uWS.`
 	);
@@ -347,7 +342,7 @@ export function assertPressureSection(bag, key = 'pressure', surface = `websocke
 	if (!pressure || typeof pressure !== 'object' || Array.isArray(pressure)) {
 		throw new Error(
 			`${surface} must be an object of thresholds (or omitted) - got ` +
-			`${describeValue(pressure)} (${typeof pressure}). Any other value - false included - is ` +
+			`${describeValue(pressure)}. Any other value - false included - is ` +
 			`silently replaced by the full default thresholds, so neither the tuning nor the ` +
 			`disable that was meant would ever apply. To stand individual signals down, set each ` +
 			`threshold to false (e.g. { memoryHeapUsedRatio: false }).`
@@ -363,7 +358,7 @@ export function assertPressureSection(bag, key = 'pressure', surface = `websocke
 			if (typeof value !== 'number' || !Number.isFinite(value) || value < 100) {
 				throw new Error(
 					`${surface}.sampleIntervalMs must be a number >= 100 (milliseconds between ` +
-					`samples) - got ${describeValue(value)} (${typeof value}). The sampler silently ` +
+					`samples) - got ${describeValue(value)}. The sampler silently ` +
 					`replaces a non-number or a lower number with its 1000 ms default, while NaN and ` +
 					`Infinity slip that floor check and collapse setInterval into a 1 ms loop.`
 				);
@@ -374,7 +369,7 @@ export function assertPressureSection(bag, key = 'pressure', surface = `websocke
 		if (value === false || (typeof value === 'number' && Number.isFinite(value) && value >= 0)) continue;
 		throw new Error(
 			`${surface}.${thresholdKey} must be false (disable the signal) or a number >= 0 - ` +
-			`got ${describeValue(value)} (${typeof value}). A threshold compares as ` +
+			`got ${describeValue(value)}. A threshold compares as ` +
 			`\`sample >= threshold\`, and every comparison against any other value is false, so ` +
 			`the signal would be silently disabled rather than tuned.`
 		);
@@ -421,7 +416,7 @@ export function assertEgressSection(bag, key = 'egress', surface = `websocket.${
 	if (!egress || typeof egress !== 'object' || Array.isArray(egress)) {
 		throw new Error(
 			`${surface} must be an object of publish-egress ceilings (or omitted) - got ` +
-			`${describeValue(egress)} (${typeof egress}). The ledger reads its window and ceilings ` +
+			`${describeValue(egress)}. The ledger reads its window and ceilings ` +
 			`off the section object, so no other value can configure it; omit the option to leave ` +
 			`every ceiling disabled deliberately.`
 		);
@@ -439,7 +434,7 @@ export function assertEgressSection(bag, key = 'egress', surface = `websocket.${
 		if (typeof windowMs !== 'number' || !Number.isFinite(windowMs) || windowMs < 100) {
 			throw new Error(
 				`${surface}.windowMs must be a number >= 100 (milliseconds per accounting window) - ` +
-				`got ${describeValue(windowMs)} (${typeof windowMs}). A misshaped window would be ` +
+				`got ${describeValue(windowMs)}. A misshaped window would be ` +
 				`silently replaced by the 1000 ms default, so the cadence that was configured would ` +
 				`never apply.`
 			);
@@ -460,7 +455,7 @@ export function assertEgressSection(bag, key = 'egress', surface = `websocket.${
 				`${surface}.maxKeys must be a safe integer between 1024 and 2^24 (keys per scope ` +
 				`ledger; the ledger rounds it up to the next power of two, which holds no fewer ` +
 				`keys in the same memory, and V8's Map cannot hold more than 2^24 entries at all) - ` +
-				`got ${describeValue(maxKeys)} (${typeof maxKeys}). A ` +
+				`got ${describeValue(maxKeys)}. A ` +
 				`misshaped value would be silently replaced by the 4096 default, so the sizing that ` +
 				`was configured would never apply. The cap cannot be disabled: omit the option for ` +
 				`the default, and size it to live key cardinality at ~56 bytes per seated key.`
@@ -473,7 +468,7 @@ export function assertEgressSection(bag, key = 'egress', surface = `websocket.${
 			throw new Error(
 				`${surface}.evictionSample must be a safe integer >= 1 (entries an at-cap eviction ` +
 				`inspects before taking the least-active one; the default is 8) - got ` +
-				`${describeValue(evictionSample)} (${typeof evictionSample}). A misshaped value would ` +
+				`${describeValue(evictionSample)}. A misshaped value would ` +
 				`be silently replaced by the default, so the width that was configured would never ` +
 				`apply.`
 			);
@@ -485,8 +480,7 @@ export function assertEgressSection(bag, key = 'egress', surface = `websocket.${
 		if (typeof section !== 'object' || Array.isArray(section)) {
 			throw new Error(
 				`${surface}.${scope} must be an object of ceilings ` +
-				`({ messages?, bytes?, deliveries? }) - got ${describeValue(section)} ` +
-				`(${typeof section}). Any other value leaves every ${scope} ceiling silently unset.`
+				`({ messages?, bytes?, deliveries? }) - got ${describeValue(section)}. Any other value leaves every ${scope} ceiling silently unset.`
 			);
 		}
 		for (const ceiling of KNOWN_EGRESS_CEILING_KEYS) {
@@ -495,8 +489,7 @@ export function assertEgressSection(bag, key = 'egress', surface = `websocket.${
 			if (!Number.isSafeInteger(value) || value < 0) {
 				throw new Error(
 					`${surface}.${scope}.${ceiling} must be a non-negative safe integer per window ` +
-					`(0 disables this ceiling deliberately) - got ${describeValue(value)} ` +
-					`(${typeof value}). Every comparison against any other value is false, so the ` +
+					`(0 disables this ceiling deliberately) - got ${describeValue(value)}. Every comparison against any other value is false, so the ` +
 					`ceiling would be silently disabled rather than sized.`
 				);
 			}
@@ -530,7 +523,7 @@ export function assertUpgradeAdmissionCeilings(bag, key = 'upgradeAdmission', su
 	if (typeof admission !== 'object' || Array.isArray(admission)) {
 		throw new Error(
 			`${surface} must be an object of admission ceilings (or omitted) - got ` +
-			`${describeValue(admission)} (${typeof admission}). The gate reads its ceilings off the ` +
+			`${describeValue(admission)}. The gate reads its ceilings off the ` +
 			`section object, so no other value can configure admission control; omit the option to ` +
 			`leave the gate disabled deliberately.`
 		);
@@ -613,20 +606,17 @@ export function assertSharedOptionValues(bag, surfaceFor) {
 }
 
 /**
- * Render a rejected option value for a message without throwing on the exotic
- * ones. `JSON.stringify` handles most, returns `undefined` for a function or a
- * symbol, and throws on a BigInt or a circular object.
+ * Describe the shape of a rejected option without rendering its contents or
+ * invoking a user-defined conversion.
  *
  * @param {unknown} value
  * @returns {string}
  */
 function describeValue(value) {
-	try {
-		const json = JSON.stringify(value);
-		return json === undefined ? String(value) : json;
-	} catch {
-		return String(value);
-	}
+	if (value === null) return 'null';
+	if (typeof value === 'string') return 'a string of ' + value.length + ' UTF-16 code units';
+	if (typeof value === 'number' && !Number.isFinite(value)) return 'a non-finite number';
+	return 'a value of type ' + typeof value;
 }
 
 /**

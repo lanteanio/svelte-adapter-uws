@@ -177,13 +177,15 @@ describe('createWebhookBreaker', () => {
 
 	it('opens after the failure threshold and guard then throws', () => {
 		const br = createWebhookBreaker({ failureThreshold: 3, resetMs: 1000 });
-		expect(br.stateOf('k')).toBe('healthy');
-		br.failure(new Error('x'), 'k');
-		br.failure(new Error('x'), 'k');
-		expect(() => br.guard('k')).not.toThrow(); // still healthy at 2 < 3
-		br.failure(new Error('x'), 'k');
-		expect(br.stateOf('k')).toBe('broken');
-		expect(() => br.guard('k')).toThrow(WebhookCircuitOpenError);
+		expect(br.stateOf('fixture-endpoint-key')).toBe('healthy');
+		br.failure(new Error('x'), 'fixture-endpoint-key');
+		br.failure(new Error('x'), 'fixture-endpoint-key');
+		expect(() => br.guard('fixture-endpoint-key')).not.toThrow(); // still healthy at 2 < 3
+		br.failure(new Error('x'), 'fixture-endpoint-key');
+		expect(br.stateOf('fixture-endpoint-key')).toBe('broken');
+		const guard = () => br.guard('fixture-endpoint-key');
+		expect(guard).toThrow(WebhookCircuitOpenError);
+		expect(guard).toThrow(/^outbound webhook: endpoint circuit open$/);
 	});
 
 	it('a success resets the failure count before it opens', () => {

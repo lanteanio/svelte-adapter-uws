@@ -21,6 +21,25 @@ import { createTestServer } from '../src/testing.js';
 import { createUpgradeAdmission } from '../src/runtime/utils/upgrade-admission.js';
 import { FIXTURE_VARIANTS } from './fixture/variants.js';
 
+it('names refused options without serializing their values', () => {
+	const marker = 'fixture-option-value';
+	const object = { detail: marker, toJSON: vi.fn(() => marker) };
+	for (const [options, field] of [
+		[{ authorizeWireSubscribe: object }, 'authorizeWireSubscribe'],
+		[{ closeOnBackpressureLimit: object }, 'closeOnBackpressureLimit'],
+		[{ authPathRateLimit: marker }, 'authPathRateLimit'],
+		[{ allowedOrigins: [object] }, 'allowedOrigins'],
+		[{ pressure: { sampleIntervalMs: marker } }, 'pressure.sampleIntervalMs'],
+		[{ egress: { topic: { bytes: object } } }, 'egress.topic.bytes']
+	]) {
+		let error;
+		try { serializeWsOptions(options, false); } catch (caught) { error = caught; }
+		expect(error?.message).toContain(field);
+		expect(error.message).not.toContain(marker);
+	}
+	expect(object.toJSON).not.toHaveBeenCalled();
+});
+
 describe('a restrictive flag refuses a misshaped value rather than reading it as off', () => {
 	// The reads are `=== true`, which treats every other value as "off". For a
 	// PERMISSIVE flag that is harmless, because coercing lands on the safe

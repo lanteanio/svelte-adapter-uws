@@ -50,13 +50,14 @@ describe('recover-hook operational diagnostics', () => {
 		expect(consoleError).not.toHaveBeenCalled();
 	});
 
-	it('prints one canonical projected record by default without a raw error argument', () => {
+	it('prints the stable error id without the application projection by default', () => {
 		const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
-		reportRecoverHookError(Object.assign(new Error('backfill unavailable'), { stack: 'private-recover-stack', detail: 'private-recover-driver' }));
+		reportRecoverHookError(Object.assign(new Error('private-recover-message'), { stack: 'private-recover-stack', detail: 'private-recover-driver' }));
 		expect(consoleError).toHaveBeenCalledTimes(1);
 		expect(consoleError.mock.calls[0]).toHaveLength(1);
 		const record = parseDiagnostic(consoleError.mock.calls[0][0]).record;
-		expect(record).toMatchObject({ event: 'ws.recover-hook.threw', attributes: { errorId: 'ADAPTER-ERR-RECOVER-HOOK', error: { name: 'Error', code: null, message: 'backfill unavailable' } } });
+		expect(record).toMatchObject({ event: 'ws.recover-hook.threw', dataClass: 'operational' });
+		expect(record.attributes).toEqual({ errorId: 'ADAPTER-ERR-RECOVER-HOOK' });
 		expect(consoleError.mock.calls[0][0]).not.toContain('private-recover');
 	});
 

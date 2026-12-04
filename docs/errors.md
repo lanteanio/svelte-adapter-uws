@@ -783,9 +783,9 @@ searchable log prefix is:
 - **Code/event:** `unsubscribe.hook-failed`
 - **Message prefix:** `[lantean/diagnostic source=svelte-adapter-uws component=runtime.subscribe event=unsubscribe.hook-failed severity=error] The unsubscribe hook threw or rejected; the connection and its remaining subscriptions are unaffected.`
 - **Cause:** The application `unsubscribe` hook threw, or returned a promise that rejected. The hook is fire-and-forget: the adapter never awaits it, so a rejection has no other owner.
-- **Consequence:** Nothing on the wire. The unsubscribe itself had already completed - the membership is gone and the client was told so before the hook ran - and the connection keeps every other subscription. Whatever per-topic cleanup the hook was doing did not finish. The record carries a worker-local keyed topic reference and its length, the connection's request id and the attached error.
+- **Consequence:** Nothing on the wire. The unsubscribe itself had already completed - the membership is gone and the client was told so before the hook ran - and the connection keeps every other subscription. Whatever per-topic cleanup the hook was doing did not finish. A configured sink receives the keyed topic reference, request id and bounded error. The default console prints the stable error id.
 - **Automatic recovery:** None. The hook runs again on the next unsubscribe of that topic on any connection.
-- **Next action:** Read the attached error and fix the hook. If the hook is async, keep the contract in mind: the adapter does not wait for it, so a cleanup that must finish before the socket is reused needs its own owner (a queue, a store, an awaited platform call inside the hook).
+- **Next action:** Read the attached error in the configured sink and fix the hook. If the hook is async, keep the contract in mind: the adapter does not wait for it, so a cleanup that must finish before the socket is reused needs its own owner (a queue, a store, an awaited platform call inside the hook).
 - **Runtime help:** `docs/errors.md#adapter-err-unsubscribe-hook`
 - **Runtime sources:** [src/runtime/utils/unsubscribe-hook.js](../src/runtime/utils/unsubscribe-hook.js)
 
@@ -1161,7 +1161,7 @@ searchable log prefix is:
 - **Cause:** The `resume` hook threw on the RECOVER-ON-SUBSCRIBE path - a client subscribing to a topic the server was asked to backfill - so the backlog that subscription should have replayed could not be produced. The same hook failing on a client resume frame is ADAPTER-ERR-RESUME-HOOK instead.
 - **Consequence:** The subscription itself still completes: the client is subscribed and receives live frames from that moment on, but the events it missed before subscribing are not delivered and no gap is reported to it. It looks like a working subscription with a hole at the start.
 - **Automatic recovery:** None. Live delivery continues; the missed range is not retried.
-- **Next action:** Fix the hook or make it fail closed for the topics it cannot serve. A hook that throws for a topic it does not own should return an empty result for it instead. Register setOperationalEventSink from svelte-adapter-uws/observability to handle ws.recover-hook.threw. Attributes contain the stable errorId and a bounded error projection with name, code and message only; stack and arbitrary thrown-object properties are omitted. Error text remains application-provided and may contain private data, so redact it in the sink as required. Without a custom sink the record goes to console.
+- **Next action:** Fix the hook or make it fail closed for the topics it cannot serve. A hook that throws for a topic it does not own should return an empty result for it instead. Register setOperationalEventSink from svelte-adapter-uws/observability to handle ws.recover-hook.threw. Attributes contain the stable errorId and a bounded error projection with name, code and message only; stack and arbitrary thrown-object properties are omitted. Error text remains application-provided and may contain private data, so redact it in the sink as required. The default console prints the stable error id.
 - **Runtime help:** `docs/errors.md#adapter-err-recover-hook`
 - **Runtime sources:** [src/runtime/utils/recover-hook-diagnostic.js](../src/runtime/utils/recover-hook-diagnostic.js), [src/runtime/handler.js](../src/runtime/handler.js), [src/vite.js](../src/vite.js), [src/testing.js](../src/testing.js)
 
@@ -1351,7 +1351,7 @@ searchable log prefix is:
 - **Code/event:** `group.async-on-join.rejected`
 - **Message prefix:** `[lantean/diagnostic source=svelte-adapter-uws component=plugins.groups event=group.async-on-join.rejected severity=error] An async group onJoin hook rejected after the join was refused.`
 - **Cause:** A group onJoin hook returned a Promise (or thenable) instead of a synchronous verdict, so group.join() threw synchronously and refused membership; the returned Promise later rejected.
-- **Consequence:** Membership was never installed and the late rejection was contained so it could not become an unhandled rejection that terminates the worker. Only a redacted group reference and bounded error projection are emitted.
+- **Consequence:** Membership was never installed and the late rejection was contained so it could not become an unhandled rejection that terminates the worker. A configured sink receives a redacted group reference and bounded error projection. The default console prints the stable error id.
 - **Automatic recovery:** None; the join was already refused synchronously.
 - **Next action:** Make onJoin synchronous: complete any async authorization or database checks before calling group.join() (or inside an async subscribe hook before delegating to group.join()).
 - **Runtime help:** `docs/errors.md#adapter-err-group-async-on-join`

@@ -717,13 +717,14 @@ describe('queue plugin', () => {
 	describe('typed rejections', () => {
 		it('maxSize rejection carries the code and the bound', async () => {
 			const q = createQueue({ maxSize: 1 });
-			const first = q.push('k', delayed(30, 'first'));
-			const second = q.push('k', () => 'second');
+			const first = q.push('fixture-queue-key', delayed(30, 'first'));
+			const second = q.push('fixture-queue-key', () => 'second');
 
-			await expect(q.push('k', () => 'third')).rejects.toMatchObject({
+			await expect(q.push('fixture-queue-key', () => 'third')).rejects.toMatchObject({
 				code: 'QUEUE_FULL',
-				key: 'k',
-				maxSize: 1
+				key: 'fixture-queue-key',
+				maxSize: 1,
+				message: 'queue: maxSize exceeded (limit 1)'
 			});
 
 			await Promise.all([first, second]);

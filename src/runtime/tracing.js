@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { tracingProvider } from './tracing-bridge.js';
+import { diagnosticError } from './diagnostic.js';
 import {
 	normalizeTraceContext,
 	extractTraceContext,
@@ -67,11 +68,23 @@ function contextFromSpan(span, parent) {
 	return parent;
 }
 
-function finishSpan(span, error) {
-	if (error !== undefined) {
-		try { span?.recordException?.(error); } catch {}
-		try { span?.setAttribute?.('error.type', error?.name ?? typeof error); } catch {}
-	}
+/**
+ * Send a bounded exception to the provider without exposing the original value.
+ * @param {any} span
+ * @param {unknown} error
+ */
+export function recordTraceException(span, error) {
+	if (span == null) return;
+	const { name, code, message } = diagnosticError(error);
+	const projected = new Error(message);
+	projected.name = name;
+	if (code !== null) /** @type {any} */ (projected).code = code;
+	projected.stack = undefined;
+	try { span.recordException?.(projected); } catch {}
+	try { span.setAttribute?.('error.type', name); } catch {}
+}
+
+function finishSpan(span) {
 	try { span?.end?.(); } catch {}
 }
 
@@ -103,11 +116,11 @@ export function traceOperation(name, options, fn) {
 	const execute = () => {
 		let result;
 		try { result = fn(span); }
-		catch (error) { finishSpan(span, error); throw error; }
+		catch (error) { recordTraceException(span, error); finishSpan(span); throw error; }
 		if (result && typeof result.then === 'function') {
 			return result.then(
 				(value) => { finishSpan(span); return value; },
-				(error) => { finishSpan(span, error); throw error; }
+				(error) => { recordTraceException(span, error); finishSpan(span); throw error; }
 			);
 		}
 		finishSpan(span);

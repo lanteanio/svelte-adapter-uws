@@ -206,7 +206,7 @@ export function createGroup(name, options = {}) {
 			if (members.has(ws)) return true; // idempotent
 
 			if (!VALID_ROLES.has(role)) {
-				throw new Error(`group "${name}": invalid role (${describeKind(role)})`);
+				throw new Error(`group: invalid role (${describeKind(role)})`);
 			}
 
 			if (members.size >= maxMembers) {
@@ -230,7 +230,7 @@ export function createGroup(name, options = {}) {
 				} else if (typeof decision === 'string') {
 					// Strings are unambiguously attempts to select a role, so a typo
 					// must be loud rather than silently granting the requested role.
-					throw new Error(`group ${name}: onJoin returned invalid role (${describeKind(decision)})`);
+					throw new Error(`group: onJoin returned invalid role (${describeKind(decision)})`);
 				} else if (decision && typeof decision.then === 'function') {
 					// join() is synchronous. Treating a Promise as an incidental return
 					// would install membership before async authorization resolved. The
@@ -254,7 +254,7 @@ export function createGroup(name, options = {}) {
 							});
 						} catch { /* reporting must not turn a contained rejection unhandled */ }
 					});
-					throw new Error(`group ${name}: onJoin must be synchronous`);
+					throw new Error('group: onJoin must be synchronous');
 				}
 				// Preserve existing lifecycle callbacks such as
 				// `onJoin: () => calls.push(...)`, whose incidental numeric return was

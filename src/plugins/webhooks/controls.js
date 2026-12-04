@@ -190,8 +190,8 @@ function createTokenBuckets(label, options, defaults) {
  * so the caller dead-letters the event without touching the network.
  */
 export class WebhookCircuitOpenError extends Error {
-	constructor(key) {
-		super('outbound webhook: endpoint circuit open' + (key ? ' (' + key + ')' : ''));
+	constructor() {
+		super('outbound webhook: endpoint circuit open');
 		this.name = 'WebhookCircuitOpenError';
 		/** @type {'WEBHOOK_CIRCUIT_OPEN'} */
 		this.code = 'WEBHOOK_CIRCUIT_OPEN';
@@ -392,10 +392,10 @@ export function createWebhookBreaker(options = {}) {
 						}
 					};
 				}
-				throw new WebhookCircuitOpenError(key);
+				throw new WebhookCircuitOpenError();
 			}
 			// Already probing: a probe is in flight, reject the rest.
-			throw new WebhookCircuitOpenError(key);
+			throw new WebhookCircuitOpenError();
 		},
 
 		success(key) {

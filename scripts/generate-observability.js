@@ -227,6 +227,12 @@ export function renderContract() {
 	out.push('`tracestate`, starts vendor-neutral spans for native HTTP and WebSocket work,');
 	out.push('keeps context isolated across async operations, and exposes capture/injection on');
 	out.push('`platform.trace`. The provider may return an OpenTelemetry Span directly.');
+	out.push('When recording a span failure, including one in a WebSocket message or');
+	out.push('authentication hook or in an HTTP handler, the adapter passes the configured');
+	out.push('provider a new Error with the name and optional code bounded to 80 UTF-16 code');
+	out.push('units each and the message bounded to 512. The projection omits the stack,');
+	out.push('cause, and other original properties. The `error.type` attribute uses the');
+	out.push('bounded name. Treat the exception text as `application` data when exporting it.');
 	out.push('Without a provider the tracing boundary is a no-op and allocates no spans.');
 	out.push('');
 	out.push('## Data classes and retention defaults');

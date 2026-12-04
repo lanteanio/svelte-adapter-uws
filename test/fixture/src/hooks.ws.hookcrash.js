@@ -8,7 +8,7 @@ export function authenticate({ headers }) {
 		process.env.HOOK_CRASH_DRILL_TOKEN &&
 		headers['x-hook-crash'] === process.env.HOOK_CRASH_DRILL_TOKEN
 	) {
-		throw new Error('__AUTH_HOOK_CRASH__');
+		throw hookFailure('__AUTH_HOOK_CRASH__');
 	}
 	return { userId: 'hookcrash-user' };
 }
@@ -149,7 +149,7 @@ export function admin(request) {
 		process.env.HOOK_CRASH_DRILL_TOKEN &&
 		request.headers.get('x-hook-crash') === process.env.HOOK_CRASH_DRILL_TOKEN
 	) {
-		throw new Error('__ADMIN_HOOK_CRASH__');
+		throw hookFailure('__ADMIN_HOOK_CRASH__');
 	}
 	if (
 		process.env.HOOK_CRASH_DRILL_TOKEN &&

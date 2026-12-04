@@ -246,7 +246,7 @@ function assertCap(name, value) {
  */
 function overloadError(code, key, bound, limit) {
 	const err = /** @type {Error & { code: string, key: string, [k: string]: any }} */ (
-		new Error('queue "' + key + '": ' + bound + ' exceeded (limit ' + limit + ')')
+		new Error('queue: ' + bound + ' exceeded (limit ' + limit + ')')
 	);
 	err.code = code;
 	err.key = key;

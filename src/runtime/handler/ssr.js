@@ -16,7 +16,7 @@ import { origin, address_header, bodyLimitFor, get_origin, WS_COMPRESSION_ON, tr
 import { platform } from './platform.js';
 import { base as basePath, routePatterns } from '../manifest-bridge.js';
 import { declaresBodyPastCap, isDedupBufferable, readBodyUpTo, requestMayShare, responseMayBeShared, streamOwnedBytes, PublicKeys } from './ssr-dedup.js';
-import { extractTraceContext, traceOperation, tracingEnabled } from '../tracing.js';
+import { extractTraceContext, recordTraceException, traceOperation, tracingEnabled } from '../tracing.js';
 
 // Maximum number of requests, across all keys, that render as leaders or
 // read an answer into the sharing buffer at once (ssrHeld).
@@ -958,7 +958,7 @@ async function handleSSRTraced(res, method, url, headers, remoteAddress, state, 
 		if (state.aborted) { response.body?.cancel().catch(() => {}); return; }
 		await writeResponse(res, response, state, respAcceptEncoding, headOnly, url, requestId);
 	} catch (err) {
-		try { span?.recordException?.(err); } catch {}
+		recordTraceException(span, err);
 		// A body over its budget was answered by the transport, which marked the
 		// request aborted; so does any failure that follows from it.
 		if (state.aborted && !state.closedByServer) return;

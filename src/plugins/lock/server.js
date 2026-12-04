@@ -236,10 +236,7 @@ export function createLock(options = {}) {
 		// typed rejection the caller can shed.
 		if (state.queue.length >= maxWaitersPerKey) {
 			const err = /** @type {Error & { code: string, key: string, maxWaitersPerKey: number }} */ (
-				new Error(
-					'lock: waiter queue for key \'' + key + '\' exceeded ' +
-					maxWaitersPerKey
-				)
+				new Error('lock: waiter queue exceeded ' + maxWaitersPerKey)
 			);
 			err.code = 'LOCK_QUEUE_FULL';
 			err.key = key;
@@ -258,10 +255,7 @@ export function createLock(options = {}) {
 					waiter.cancelled = true;
 					waiter.timer = null;
 					const err = /** @type {Error & { code: string, key: string, maxWaitMs: number }} */ (
-						new Error(
-							'lock: timed out after ' + maxWaitMs +
-							'ms waiting for key \'' + key + '\''
-						)
+						new Error('lock: timed out after ' + maxWaitMs + 'ms waiting for the lock')
 					);
 					err.code = 'LOCK_TIMEOUT';
 					err.key = key;

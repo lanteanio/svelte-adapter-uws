@@ -42,6 +42,7 @@ function consoleSafeHookDiagnostic(record) {
 	} else if (record.component === 'runtime.subscribe') {
 		switch (record.event) {
 			case 'subscribe.hook-failed': errorId = ADAPTER_ERROR_IDS.SUBSCRIBE_HOOK; break;
+			case 'unsubscribe.hook-failed': errorId = ADAPTER_ERROR_IDS.UNSUBSCRIBE_HOOK; break;
 			case 'subscribe.batch-hook-failed': errorId = ADAPTER_ERROR_IDS.SUBSCRIBE_BATCH_HOOK; break;
 			case 'subscribe.batch-result-read-failed': errorId = ADAPTER_ERROR_IDS.SUBSCRIBE_BATCH_RESULT; break;
 			default: return record;
@@ -49,9 +50,12 @@ function consoleSafeHookDiagnostic(record) {
 	} else if (record.component === 'runtime.resume') {
 		switch (record.event) {
 			case 'resume.hook-failed': errorId = ADAPTER_ERROR_IDS.RESUME_HOOK; break;
+			case 'ws.recover-hook.threw': errorId = ADAPTER_ERROR_IDS.RECOVER_HOOK; break;
 			case 'resume.hook-read-failed': errorId = ADAPTER_ERROR_IDS.RESUME_HOOK_READ; break;
 			default: return record;
 		}
+	} else if (record.component === 'plugins.groups' && record.event === 'group.async-on-join.rejected') {
+		errorId = ADAPTER_ERROR_IDS.GROUP_ASYNC_ON_JOIN;
 	} else {
 		return record;
 	}

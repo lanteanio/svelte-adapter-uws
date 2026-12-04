@@ -107,18 +107,14 @@ export function createChannel(topic, events) {
 	 */
 	function validate(event, data) {
 		if (!validators.has(event)) {
-			throw new Error(
-				`channel "${topic}": unknown event "${event}". Valid events: ${eventNames.join(', ')}`
-			);
+			throw new Error('channel: unknown event. Check the configured events list.');
 		}
 		const fn = validators.get(event);
 		if (!fn) return data;
 		try {
 			return fn(data);
-		} catch (err) {
-			throw new Error(
-				`channel "${topic}": event "${event}" validation failed: ${err.message}`
-			);
+		} catch {
+			throw new Error('channel: event validation failed.');
 		}
 	}
 

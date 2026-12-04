@@ -178,11 +178,16 @@ describe('vendor-neutral tracing provider', () => {
 	});
 
 	it('records and rethrows provider-boundary failures exactly once', async () => {
-		const failure = new Error('boom');
+		const failure = Object.assign(new Error('boom'), { stack: 'fixture-trace-stack', detail: 'fixture-trace-detail' });
 		await expect(traceOperation('rpc.failure', { parent: PARENT }, async () => {
 			throw failure;
 		})).rejects.toBe(failure);
-		expect(spans[0].errors).toEqual([failure]);
+		expect(spans[0].errors).toHaveLength(1);
+		const recorded = spans[0].errors[0];
+		expect(recorded).not.toBe(failure);
+		expect(recorded).toMatchObject({ name: 'Error', message: 'boom' });
+		expect(recorded.stack).toBeUndefined();
+		expect(recorded).not.toHaveProperty('detail');
 		expect(spans[0].ended).toBe(1);
 	});
 });

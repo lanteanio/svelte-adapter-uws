@@ -88,11 +88,9 @@ describe('channels plugin - server', () => {
 			});
 
 			expect(() => ch.publish(platform, 'updated', {})).toThrow(
-				'unknown event "updated"'
+				'unknown event'
 			);
-			expect(() => ch.publish(platform, 'updated', {})).toThrow(
-				'Valid events: created, deleted'
-			);
+			expect(ch.events).toEqual(['created', 'deleted']);
 
 			// Nothing should have been published
 			expect(platform.published).toHaveLength(0);
@@ -120,7 +118,7 @@ describe('channels plugin - server', () => {
 			});
 
 			expect(() => ch.publish(platform, 'created', { text: 'no id' })).toThrow(
-				'validation failed: id is required'
+				'validation failed'
 			);
 			expect(platform.published).toHaveLength(0);
 		});
@@ -157,7 +155,7 @@ describe('channels plugin - server', () => {
 			const platform = mockPlatform();
 			const ch = createChannel('todos', { created: (d) => d });
 
-			expect(() => ch.send(platform, {}, 'typo', {})).toThrow('unknown event "typo"');
+			expect(() => ch.send(platform, {}, 'typo', {})).toThrow('unknown event');
 			expect(platform.sent).toHaveLength(0);
 		});
 
@@ -171,7 +169,7 @@ describe('channels plugin - server', () => {
 			});
 
 			expect(() => ch.send(platform, {}, 'created', { id: 123 })).toThrow(
-				'validation failed: id must be a string'
+				'validation failed'
 			);
 			expect(platform.sent).toHaveLength(0);
 		});
@@ -212,7 +210,7 @@ describe('channels plugin - server', () => {
 			const ch = createChannel('todos', { created: zodLike });
 
 			expect(() => ch.publish(platform, 'created', { id: 123 })).toThrow(
-				'validation failed: Expected string, received number'
+				'validation failed'
 			);
 		});
 
@@ -252,7 +250,7 @@ describe('channels plugin - server', () => {
 			const platform = mockPlatform();
 			const ch = createChannel('todos', { created: null, deleted: null });
 
-			expect(() => ch.publish(platform, 'updated', {})).toThrow('unknown event "updated"');
+			expect(() => ch.publish(platform, 'updated', {})).toThrow('unknown event');
 		});
 	});
 
@@ -275,30 +273,18 @@ describe('channels plugin - server', () => {
 	});
 
 	describe('error messages', () => {
-		it('includes topic name in unknown event error', () => {
-			const ch = createChannel('my-topic', { a: (d) => d });
-			expect(() => ch.publish(mockPlatform(), 'b', {})).toThrow('channel "my-topic"');
+		it('omits the unknown event, topic and configured event names', () => {
+			const ch = createChannel('fixture-channel-topic', { 'fixture-channel-known': (data) => data });
+			expect(() => ch.publish(mockPlatform(), 'fixture-channel-unknown', {}))
+				.toThrow(/^channel: unknown event\. Check the configured events list\.$/);
 		});
 
-		it('includes topic name in validation error', () => {
-			const ch = createChannel('my-topic', {
-				a: () => { throw new Error('bad'); }
+		it('omits the topic, event and validator detail from a refused payload', () => {
+			const ch = createChannel('fixture-channel-topic', {
+				'fixture-channel-known': () => { throw new Error('fixture-channel-detail'); }
 			});
-			expect(() => ch.publish(mockPlatform(), 'a', {})).toThrow('channel "my-topic"');
-		});
-
-		it('includes event name in validation error', () => {
-			const ch = createChannel('t', {
-				save: () => { throw new Error('bad'); }
-			});
-			expect(() => ch.publish(mockPlatform(), 'save', {})).toThrow('event "save"');
-		});
-
-		it('includes original error message in validation error', () => {
-			const ch = createChannel('t', {
-				save: () => { throw new Error('missing field "name"'); }
-			});
-			expect(() => ch.publish(mockPlatform(), 'save', {})).toThrow('missing field "name"');
+			expect(() => ch.publish(mockPlatform(), 'fixture-channel-known', {}))
+				.toThrow(/^channel: event validation failed\.$/);
 		});
 	});
 });

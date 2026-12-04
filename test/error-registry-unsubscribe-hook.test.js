@@ -15,12 +15,12 @@
 // rehearsed against it learns the wrong thing), and the built runtime over a
 // real socket with the fixture's hook selecting the failure by topic name.
 
-import { describe, it, expect, beforeAll, afterAll, afterEach } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from 'vitest';
 import { bootViteDev } from './helpers/vite-dev.js';
 import { hasUWS, startRealRuntime, connectRealClient } from './helpers/real-runtime.js';
 import { ADAPTER_ERROR_IDS, ADAPTER_ERROR_REGISTRY } from '../src/runtime/error-registry.js';
 import { privateValueMetadata } from '../src/runtime/utils/observability-privacy.js';
-import { setOperationalEventSink } from '../src/runtime/diagnostic.js';
+import { parseDiagnostic, setOperationalEventSink } from '../src/runtime/diagnostic.js';
 import { runUnsubscribeHook } from '../src/runtime/utils/unsubscribe-hook.js';
 
 const describeUWS = hasUWS ? describe : describe.skip;
@@ -28,6 +28,25 @@ const entry = ADAPTER_ERROR_REGISTRY.find((e) => e.id === ADAPTER_ERROR_IDS.UNSU
 const EVENT = 'unsubscribe.hook-failed';
 
 const tick = () => new Promise((resolve) => setTimeout(resolve, 20));
+
+it('prints only the stable unsubscribe hook id on console and failed-sink fallback', () => {
+	const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+	const invoke = () => runUnsubscribeHook(() => {
+		throw Object.assign(new Error('fixture-unsubscribe-message'), { stack: 'fixture-unsubscribe-stack' });
+	}, {}, 'fixture-unsubscribe-topic', { platform: { requestId: 'fixture-unsubscribe-request' } });
+	try {
+		invoke();
+		const release = setOperationalEventSink(() => { throw new Error('fixture-sink-failed'); });
+		try { invoke(); } finally { release(); }
+		const records = log.mock.calls.map(([line]) => parseDiagnostic(line).record).filter((record) => record?.event === EVENT);
+		expect(records).toHaveLength(2);
+		for (const record of records) {
+			expect(record.dataClass).toBe('operational');
+			expect(record.attributes).toEqual({ errorId: ADAPTER_ERROR_IDS.UNSUBSCRIBE_HOOK });
+		}
+		expect(JSON.stringify(log.mock.calls)).not.toContain('fixture-unsubscribe-');
+	} finally { log.mockRestore(); }
+});
 
 describe('runUnsubscribeHook', () => {
 	/** @type {any[]} */

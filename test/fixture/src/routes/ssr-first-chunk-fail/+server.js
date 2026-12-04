@@ -4,7 +4,9 @@
 export function GET() {
 	const body = new ReadableStream({
 		start(controller) {
-			controller.error(new Error('ssr pre-body probe fault'));
+			controller.error(Object.assign(new Error('ssr pre-body probe fault'), {
+				privateMarker: 'fixture-ssr-property', stack: 'fixture-ssr-stack'
+			}));
 		}
 	});
 	// An uncredentialed GET meets the failure in the read that holds its body

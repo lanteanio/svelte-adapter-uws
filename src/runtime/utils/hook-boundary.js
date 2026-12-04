@@ -1,4 +1,4 @@
-import { traceOperation, tracingEnabled } from '../tracing.js';
+import { recordTraceException, traceOperation, tracingEnabled } from '../tracing.js';
 import { emitOperationalEvent, diagnosticError } from '../diagnostic.js';
 import { ADAPTER_ERROR_IDS, adapterErrorDefinition } from '../error-registry.js';
 
@@ -7,27 +7,11 @@ const OPEN_HOOK = adapterErrorDefinition(ADAPTER_ERROR_IDS.OPEN_HOOK);
 const DRAIN_HOOK = adapterErrorDefinition(ADAPTER_ERROR_IDS.DRAIN_HOOK);
 const CLOSE_HOOK = adapterErrorDefinition(ADAPTER_ERROR_IDS.CLOSE_HOOK);
 
-/**
- * Project a hook error into a bounded, value-free Error instance before
- * handing it to an external tracing provider, omitting stack traces and
- * arbitrary application-attached properties.
- * @param {unknown} err
- * @returns {Error}
- */
-function projectedTraceException(err) {
-	const detail = diagnosticError(err);
-	const projected = new Error(detail.message);
-	projected.name = detail.name;
-	if (detail.code !== null && detail.code !== undefined) /** @type {any} */ (projected).code = detail.code;
-	projected.stack = undefined;
-	return projected;
-}
-
 async function invokeMessageHook(hook, ws, context, span) {
 	try {
 		await hook(ws, context);
 	} catch (err) {
-		try { span?.recordException?.(projectedTraceException(err)); } catch {}
+		recordTraceException(span, err);
 		// Reporting must not prevent the close when a host replaces its logger.
 		try { reportMessageHook(err); }
 		catch { /* logger unavailable */ }

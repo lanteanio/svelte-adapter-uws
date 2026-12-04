@@ -1399,7 +1399,9 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// helpers, and the optional relayed flag on batch commit reporting.
 	// Control-path metadata and scalar flags only; no frame byte is read,
 	// allocated, or copied.
-	ingress: 'f70a80b4c99da19d157fab426f5eedcc4a21d168cdf7d5cb884631cc95bd83e1',
+	// Shared diagnostics now bound provider exceptions and select stable console IDs.
+	// The updated paths handle error text and leave the frame-copy boundary intact.
+	ingress: 'a8f82d5c0eae50a13109c55976e9f60f3fecc146c144aa9577bcb0246e702845',
 	// Re-pinned for the publishWireBatch stamping-loop change: the
 	// drift is three scalar locals (a running highest seq and message/byte
 	// accumulators) plus the move of `maxSeenSeq.set`, `stats.m/b` and
@@ -2750,7 +2752,9 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// Commit hooks request an ordered flush and report the existing transport's
 	// write result. The stream transaction walks keys only as it evicts them.
 	// Both changes reuse the existing envelope and ring frame encoding.
-	platform: 'ecbff2dc6ca0f126154686e553c48860ef18bf9a717f8744ffb12314b92b65d4',
+	// Shared diagnostics now bound provider exceptions and select stable console IDs.
+	// The updated paths handle error text and leave the frame-copy boundary intact.
+	platform: '16ad32c5f6d7f832601b585a30d882663e82923aaa0f2d9689d4c1df8c496e8a',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,
@@ -3325,7 +3329,9 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// flags only; no frame byte is read, allocated, or copied.
 	// The touched relay helpers report transport admission and project FIFO
 	// evictions. Wire fan-out keeps its existing frame and payload copies.
-	'wire-fanout': 'eb88e3e082cce0ae219a228f01b6092f66b6be34405899c8b7b4d9f29f25e76c',
+	// Shared diagnostics now bound provider exceptions and select stable console IDs.
+	// The updated paths handle error text and leave the frame-copy boundary intact.
+	'wire-fanout': 'aa35e18b703c805cd5beb128812d4b7e78f75aa57f2a91927bd8fd9f9ab7b111',
 	// Re-pinned for the replenish backlog report, whose drift is this graph's
 	// own root module: requestNFrame's optional `queued` serialization arm (a
 	// client-to-server control-frame builder, called on no server frame path)
@@ -3489,7 +3495,9 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// and rewritten-topic validation, and utils/subscribe-policy.js consults it
 	// in deniesUngrantedObserve. Control policy strings and Map entries only; no
 	// frame byte is read, allocated, or copied.
-	'delivery-authorization': '81640e666d5dd8ded72d55682cc447ed5672339914cf05c64956a4457c2c485b',
+	// Shared diagnostics now bound provider exceptions and select stable console IDs.
+	// The updated paths handle error text and leave the frame-copy boundary intact.
+	'delivery-authorization': '560fb59fadc9ab40eb8a166cfd2a0040e6dd7cd722b83cccb6bd6c2611c05a0f',
 });
 /**
  * Insert a mutation at its marker. A marker that no longer occurs in the source

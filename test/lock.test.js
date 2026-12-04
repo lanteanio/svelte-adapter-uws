@@ -77,6 +77,7 @@ describe('createLock', () => {
 			expect(err).toBeDefined();
 			expect(err.code).toBe('LOCK_QUEUE_FULL');
 			expect(err.key).toBe('hot');
+			expect(err.message).not.toContain('hot');
 			expect(err.maxWaitersPerKey).toBe(3);
 
 			heldD.resolve('held');
@@ -476,7 +477,7 @@ describe('createLock', () => {
 			expect(caught.key).toBe('user:42');
 			expect(caught.maxWaitMs).toBe(20);
 			expect(caught.message).toContain('timed out');
-			expect(caught.message).toContain('user:42');
+			expect(caught.message).not.toContain('user:42');
 			// A still owns the lock; cleanup so the test does not leak
 			dA.resolve('a-result');
 			expect(await a).toBe('a-result');

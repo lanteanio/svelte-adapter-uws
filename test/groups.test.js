@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { createGroup } from '../src/plugins/groups/server.js';
-import { setOperationalEventSink } from '../src/runtime/diagnostic.js';
+import { parseDiagnostic, setOperationalEventSink } from '../src/runtime/diagnostic.js';
 import { ADAPTER_ERROR_IDS } from '../src/runtime/error-registry.js';
 import { isAuthorizationHook, isPluginOwnedTopic, registerPluginOwnedPrefix } from '../src/runtime/utils/ws-symbols.js';
 import { deniesUngrantedObserve } from '../src/runtime/utils/subscribe-policy.js';
@@ -129,11 +129,12 @@ describe('groups plugin - server', () => {
 		it('throws on invalid role without interpolating the raw role value', () => {
 			const ws = mockWs();
 			let caught = null;
-			try { group.join(ws, platform, 'secret-superuser-token'); }
+			try { createGroup('fixture-groups-private').join(ws, platform, 'secret-superuser-token'); }
 			catch (err) { caught = err; }
 			expect(caught).toBeInstanceOf(Error);
 			expect(caught.message).toContain('invalid role');
 			expect(caught.message).not.toContain('secret-superuser-token');
+			expect(caught.message).not.toContain('fixture-groups-private');
 		});
 
 		it('is idempotent - joining twice returns true, no extra broadcast', () => {
@@ -205,7 +206,7 @@ describe('groups plugin - server', () => {
 		});
 
 		it('rejects an invalid role returned by onJoin before side effects without interpolating raw value', () => {
-			const g = createGroup('test', { onJoin: () => /** @type {any} */ ('secret-owner-claim') });
+			const g = createGroup('fixture-groups-private', { onJoin: () => /** @type {any} */ ('secret-owner-claim') });
 			const ws = mockWs();
 			let caught = null;
 			try { g.join(ws, platform); }
@@ -213,6 +214,7 @@ describe('groups plugin - server', () => {
 			expect(caught).toBeInstanceOf(Error);
 			expect(caught.message).toContain('onJoin returned invalid role');
 			expect(caught.message).not.toContain('secret-owner-claim');
+			expect(caught.message).not.toContain('fixture-groups-private');
 			expect(g.count()).toBe(0);
 			expect(ws.isSubscribed('__group:test')).toBe(false);
 			expect(platform.published).toHaveLength(0);
@@ -227,6 +229,23 @@ describe('groups plugin - server', () => {
 			expect(ws.isSubscribed('__group:test')).toBe(false);
 			expect(platform.published).toHaveLength(0);
 			expect(platform.sent).toHaveLength(0);
+		});
+
+		it('prints the stable id for a late onJoin failure on the default console', async () => {
+			const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+			const g = createGroup('fixture-group-name', {
+				onJoin: /** @type {any} */ (async () => { throw new Error('fixture-group-message'); })
+			});
+			try {
+				expect(() => g.join(mockWs(), platform)).toThrow(/^group: onJoin must be synchronous$/);
+				await Promise.resolve();
+				expect(log).toHaveBeenCalledTimes(1);
+				const [line] = log.mock.calls[0];
+				const { record } = parseDiagnostic(line);
+				expect(record.dataClass).toBe('operational');
+				expect(record.attributes).toEqual({ errorId: ADAPTER_ERROR_IDS.GROUP_ASYNC_ON_JOIN });
+				expect(line).not.toContain('fixture-group-');
+			} finally { log.mockRestore(); }
 		});
 
 		it('contains a later async onJoin rejection through operational diagnostics with redacted group and bounded error', async () => {

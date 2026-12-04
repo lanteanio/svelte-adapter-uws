@@ -78,7 +78,7 @@ import {
 	WS_MESSAGE_DURATION_BUCKETS,
 	WS_CONNECTION_DURATION_BUCKETS
 } from './transport-metrics.js';
-import { activeTraceContext, extractTraceContext, traceOperation, tracingEnabled } from './tracing.js';
+import { activeTraceContext, extractTraceContext, recordTraceException, traceOperation, tracingEnabled } from './tracing.js';
 
 function traceUpgradeRejection(req, headers, reason) {
 	if (!tracingEnabled) return;
@@ -1850,7 +1850,7 @@ if (WS_ENABLED) {
 					});
 				})
 				.catch(async (err) => {
-					try { span?.recordException?.(err); } catch {}
+					recordTraceException(span, err);
 					// A body over its budget was answered 413 by the transport,
 					// which marked the request aborted.
 					if (state.aborted) return;

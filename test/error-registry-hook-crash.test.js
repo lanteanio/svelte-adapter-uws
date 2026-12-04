@@ -29,21 +29,35 @@ describeUWS('the hook-failure entries against the built runtime', () => {
 	let server = null;
 	let diagnostic = null;
 	const token = randomUUID();
+	const traceErrors = [];
+	const recordTrace = (entry) => traceErrors.push(entry);
+
+	function expectTraceFailure(spanName, message) {
+		const entries = traceErrors.filter((entry) => entry.name === spanName);
+		expect(entries).toHaveLength(1);
+		const recorded = entries[0].error;
+		expect(recorded).toMatchObject({ name: 'Error', message });
+		expect(recorded.stack).toBeUndefined();
+		expect(recorded).not.toHaveProperty('privateMarker');
+	}
 
 	beforeAll(async () => {
 		server = await startRealRuntime({ variant: 'hookcrash' });
 		process.env.HOOK_CRASH_DRILL_TOKEN = token;
+		process.on('hookcrash:trace-error', recordTrace);
 		// The sink must be the module instance the BUILT runtime emits through.
 		diagnostic = await import('./fixture/build-hook-crash/diagnostic.js');
 	}, 400000);
 
 	afterAll(async () => {
 		delete process.env.HOOK_CRASH_DRILL_TOKEN;
+		process.off('hookcrash:trace-error', recordTrace);
 		if (server) await server.stop();
 	});
 
 	afterEach(() => {
 		if (diagnostic) diagnostic.setOperationalEventSink(null);
+		traceErrors.length = 0;
 		vi.restoreAllMocks();
 	});
 
@@ -70,6 +84,7 @@ describeUWS('the hook-failure entries against the built runtime', () => {
 			// "Read the attached error attribute and fix the admin handler" -
 			// guidance that is only actionable if the record carries the throw.
 			expect(JSON.stringify(hit.attributes)).toContain('__ADMIN_HOOK_CRASH__');
+			expectTraceFailure('adapter.http.admin', '__ADMIN_HOOK_CRASH__');
 
 			// "the next admin request runs the handler again": no latch, no
 			// breaker, and the route is not left poisoned by the throw.
@@ -103,6 +118,7 @@ describeUWS('the hook-failure entries against the built runtime', () => {
 			const hit = events.find((e) => e.event === 'runtime.authenticate.failed');
 			expect(hit, 'the entry event must be emitted').toBeTruthy();
 			expect(hit.attributes.error).toBeTruthy();
+			expectTraceFailure('adapter.http.websocket-authenticate', '__AUTH_HOOK_CRASH__');
 
 			// The entry scopes the damage to that one POST: the endpoint keeps
 			// answering without the crash header, and the bystander still
@@ -115,6 +131,15 @@ describeUWS('the hook-failure entries against the built runtime', () => {
 		} finally {
 			bystander.close();
 		}
+	});
+
+	it('SSR: projects an application response stream failure for the trace provider', async () => {
+		const events = [];
+		diagnostic.setOperationalEventSink((event) => events.push(event));
+		const result = await fetch(server.httpUrl + '/ssr-first-chunk-fail');
+		expect(result.status).toBe(500);
+		expect(events.some((event) => event.event === 'runtime.ssr.failed')).toBe(true);
+		expectTraceFailure('adapter.http.ssr', 'ssr pre-body probe fault');
 	});
 
 	it('RESUME_HOOK: the event is emitted and the client is STILL sent resumed', async () => {
