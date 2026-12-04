@@ -703,8 +703,8 @@ async function assertDifferential(adapters, scenario) {
 // while every armed suite and every platform-lane probe stayed green.
 const OPEN_SCENARIOS = [
 	{
-		name: 'a public observer can watch an unheld topic without invoking plugin-only join hooks',
-		expected: { denial: null, observerJoin: false, actualJoin: true },
+		name: 'an unheld observer needs base membership with a legacy marked join hook',
+		expected: { denial: 'FORBIDDEN', observerJoin: false, actualJoin: true },
 		async run(surface) {
 			const client = await surface.client();
 			const denial = await client.observe('open-observer', 31);

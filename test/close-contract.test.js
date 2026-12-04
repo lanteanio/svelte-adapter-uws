@@ -272,7 +272,9 @@ describe('one definition for every surface', () => {
 		const source = readFileSync(path.join(root, rel), 'utf8');
 		const start = source.indexOf('\t\t\tclose(ws, ctx) {');
 		expect(start, 'the presence close hook').toBeGreaterThan(-1);
-		const hook = source.slice(start, source.indexOf("}, ['subscribe'])", start));
+		const end = source.indexOf("}, ['subscribe']", start);
+		expect(end, 'the end of the presence hooks').toBeGreaterThan(start);
+		const hook = source.slice(start, end);
 		expectStatement(hook, 'leaveAll(ws, ctx.platform, mayHoldAfterClose(ctx));', 'presence holds by the exported rule');
 	});
 
