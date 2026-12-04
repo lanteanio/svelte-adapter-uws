@@ -82,7 +82,7 @@
 	"src/runtime/utils/message-admission.js": ["connections.set"],
 	"src/runtime/utils/metrics-merge.js": ["collected.set","histogramCollected.set","series.set"],
 	"src/runtime/utils/rate-limiter.js": ["map.set"],
-	"src/runtime/utils/relay-streams.js": ["pending.set","streams.set"],
+	"src/runtime/utils/relay-streams.js": ["order.set","pending.set","streams.set"],
 	"src/runtime/utils/resume-authorization.js": ["KEPT_IN.set","deferred.set","kept.set","taken.set"],
 	"src/runtime/utils/seq-bound.js": ["floors.set","from.set"],
 	"src/runtime/utils/subscription-topics.js": ["transportSubscribe.set"],

@@ -154,7 +154,7 @@ describe('commit hook helpers', () => {
 		}
 	});
 
-	it('projects FIFO evictions after exhausting the live key iterator', () => {
+	it('projects evictions after exhausting the live key iterator', () => {
 		const committed = createRelayOrdinalStreams(2, () => 1);
 		const sequential = createRelayOrdinalStreams(2, () => 1);
 		for (const topic of ['a', 'b']) {
@@ -163,13 +163,16 @@ describe('commit hook helpers', () => {
 		}
 		const topics = ['a', 'c', 'd', 'a', 'e', 'b', 'e'];
 		const batch = committed.beginBatch(topics);
-		expect(batch.entries).toEqual(topics.map((topic) => ({ ...sequential.next(topic) })));
+		expect(batch.entries).toEqual(topics.map((topic) => {
+			const { ord, birth, generation } = sequential.next(topic);
+			return { ord, birth, generation };
+		}));
 		batch.commit();
 		for (const topic of ['e', 'b', 'c', 'e']) expect(committed.next(topic)).toEqual(sequential.next(topic));
 	});
 
 	it('preserves strict outbound ordinal contiguity when relayBatched refuses via maxFrameBytes, closed ring, or ring write rejection', async () => {
-		// Unit verification of createRelayOrdinalStreams.beginBatch() including repeated topics and FIFO capacity eviction.
+		// Unit verification of createRelayOrdinalStreams.beginBatch() including repeated topics and eviction at capacity.
 		let tick = 100;
 		const streams = createRelayOrdinalStreams(2, () => ++tick);
 		expect(streams.next('a')).toMatchObject({ ord: 1, generation: 1 });

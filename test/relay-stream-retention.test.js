@@ -43,6 +43,33 @@ describe('bounded relay diagnostic streams', () => {
 		expect(drain(streams)).toEqual([]);
 	});
 
+	it('keeps a continuous feed while periodic reports rotate through both registries', () => {
+		let now = 300;
+		const sender = createRelayOrdinalStreams(3, () => ++now);
+		const receiver = createOriginStreamRegistry(3);
+		const resets = [];
+		const record = (topic, stamp) => {
+			recordOriginStream(receiver, topic, 1, stamp.ord, stamp.birth, 200, clock,
+				(name) => resets.push(name), stamp.generation);
+		};
+		const first = sender.next('feed');
+		const generation = first.generation;
+		record('feed', first);
+		for (let n = 1; n <= 12; n++) {
+			const batch = sender.beginBatch(['feed', 'report:' + n]);
+			batch.commit();
+			const [feed, report] = batch.entries;
+			expect(feed).toMatchObject({ generation, ord: n + 1 });
+			record('feed', feed);
+			record('report:' + n, report);
+		}
+		expect(sender.size()).toBe(3);
+		expect(count(receiver)).toBe(3);
+		expect(receiver.get('feed').get(1).w).toBe(13);
+		expect(resets).not.toContain('feed');
+		expect(drain(receiver)).toEqual([]);
+	});
+
 	it('does not retain empty topic maps when origins are evicted', () => {
 		const streams = createOriginStreamRegistry(1);
 		for (let i = 0; i < 100; i++) record(streams, 'topic:' + i, i, 1);

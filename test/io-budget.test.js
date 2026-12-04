@@ -678,6 +678,8 @@ const COPY_AUTHORITY_SYNTAX = Object.freeze({
 // plus __proto__. These changes do not enter a frame copy path.
 // Native publication scopes skip deferred JSON lookups when no policy is active.
 // The shared preparation helper can omit the lookup. Neither path copies frame bytes.
+// Relay stream eviction now checks ordinal progress and moves only stream keys
+// and metadata. No envelope bytes enter the retention paths.
 const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// Game admission now returns the exact core route's result to its caller.
 	// The ingress frame and payload still reach the decoder by view. The
@@ -2746,7 +2748,7 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// Commit hooks request an ordered flush and report the existing transport's
 	// write result. The stream transaction walks keys only as it evicts them.
 	// Both changes reuse the existing envelope and ring frame encoding.
-	platform: '2bb7b3f73357c8fc9a0bce8c907d43680d616318500801acdcc8024d989ca171',
+	platform: '091da0ba549e5c554efba36978ae2934a1a7d495c5092c5ac9ba4cf6d0d1519c',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,
@@ -3321,7 +3323,7 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// flags only; no frame byte is read, allocated, or copied.
 	// The touched relay helpers report transport admission and project FIFO
 	// evictions. Wire fan-out keeps its existing frame and payload copies.
-	'wire-fanout': 'c8487987e4e7baad923bc92a627ffbd32a42a7a0e2fc6867284c08d955708060',
+	'wire-fanout': 'eb88e3e082cce0ae219a228f01b6092f66b6be34405899c8b7b4d9f29f25e76c',
 	// Re-pinned for the replenish backlog report, whose drift is this graph's
 	// own root module: requestNFrame's optional `queued` serialization arm (a
 	// client-to-server control-frame builder, called on no server frame path)

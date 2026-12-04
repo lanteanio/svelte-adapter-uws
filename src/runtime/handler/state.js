@@ -256,7 +256,7 @@ export function hasRetiredRelaySequence(topic) {
  * `above` is allocated lazily (null while the stream is contiguous, the common
  * case) and `holeSince` is 0 when there is no open hole, so a healthy stream
  * costs one small object per (topic, origin).
- * @type {Map<string, Map<number, { generation: number | undefined, birth: number, provenAfter: number, w: number, hi: number, above: Set<number> | null, aboveMax: number, aboveRanges: Array<[number, number]>, saturated: boolean, forgottenFloor: number, holeSince: number }>>}
+ * @type {Map<string, Map<number, { generation: number | undefined, birth: number, provenAfter: number, w: number, hi: number, above: Set<number> | null, aboveMax: number, aboveRanges: Array<[number, number]>, saturated: boolean, forgottenFloor: number, holeSince: number, scannedHi: number }>>}
  */
 export const originStreams = createOriginStreamRegistry();
 
@@ -432,14 +432,21 @@ function openOriginStream(streams, topic, origin, ord, birth, attachedAt, nowFn,
 			rememberOriginStream(bound, st);
 			bound.order?.delete(st);
 		} else if (bound.order !== null && bound.order.size >= bound.capacity) {
-			const [victim, owner] = bound.order.entries().next().value;
-			bound.order.delete(victim);
-			const origins = streams.get(owner.topic);
-			evictedWasSequenced = sequenceEvicted.has(origins);
-			origins.delete(owner.origin);
-			if (origins.size === 0) streams.delete(owner.topic);
-			rememberOriginStream(bound, victim);
-			evictedTopic = owner.topic;
+			for (const [victim, owner] of bound.order) {
+				bound.order.delete(victim);
+				if (victim.hi !== victim.scannedHi) {
+					victim.scannedHi = victim.hi;
+					bound.order.set(victim, owner);
+					continue;
+				}
+				const origins = streams.get(owner.topic);
+				evictedWasSequenced = sequenceEvicted.has(origins);
+				origins.delete(owner.origin);
+				if (origins.size === 0) streams.delete(owner.topic);
+				rememberOriginStream(bound, victim);
+				evictedTopic = owner.topic;
+				break;
+			}
 		}
 		// A generation counter cannot identify prior unversioned arrivals, and
 		// a birth cannot identify prior versioned arrivals after a format switch.
@@ -456,9 +463,9 @@ function openOriginStream(streams, topic, origin, ord, birth, attachedAt, nowFn,
 	if (topic === evictedTopic && evictedWasSequenced) sequenceEvicted.add(byOrigin);
 	const floor = Math.min(provenAfter, ord);
 	if (ord > floor + 1 && birth > attachedAt) {
-		st = { generation, birth, provenAfter, w: floor, hi: ord, above: new Set([ord]), aboveMax: ord, aboveRanges: [], saturated: false, forgottenFloor: Infinity, holeSince: nowFn() };
+		st = { generation, birth, provenAfter, w: floor, hi: ord, above: new Set([ord]), aboveMax: ord, aboveRanges: [], saturated: false, forgottenFloor: Infinity, holeSince: nowFn(), scannedHi: ord };
 	} else {
-		st = { generation, birth, provenAfter, w: ord, hi: ord, above: null, aboveMax: -Infinity, aboveRanges: [], saturated: false, forgottenFloor: Infinity, holeSince: 0 };
+		st = { generation, birth, provenAfter, w: ord, hi: ord, above: null, aboveMax: -Infinity, aboveRanges: [], saturated: false, forgottenFloor: Infinity, holeSince: 0, scannedHi: ord };
 	}
 	byOrigin.set(origin, st);
 	bound.order?.set(st, { topic, origin });
@@ -484,7 +491,7 @@ function openOriginStream(streams, topic, origin, ord, birth, attachedAt, nowFn,
  * Pure with respect to inputs other than the supplied map, and `nowFn` is called ONLY when a hole opens - never on the
  * contiguous path - so a healthy relay pays no clock read per frame.
  *
- * @param {Map<string, Map<number, { generation: number | undefined, birth: number, provenAfter: number, w: number, hi: number, above: Set<number> | null, aboveMax: number, aboveRanges: Array<[number, number]>, saturated: boolean, forgottenFloor: number, holeSince: number }>>} streams
+ * @param {Map<string, Map<number, { generation: number | undefined, birth: number, provenAfter: number, w: number, hi: number, above: Set<number> | null, aboveMax: number, aboveRanges: Array<[number, number]>, saturated: boolean, forgottenFloor: number, holeSince: number, scannedHi: number }>>} streams
  * @param {string} topic
  * @param {number} origin - the publishing worker's thread id
  * @param {number} ord - the origin's per-topic relay ordinal for this frame
@@ -653,7 +660,7 @@ function recordPendingOriginStream(st, ord, nowFn) {
  * a restarted worker's empty map are all simply absent from the report rather
  * than a disagreement to resolve.
  *
- * @param {Map<string, Map<number, { generation: number | undefined, birth: number, provenAfter: number, w: number, hi: number, above: Set<number> | null, aboveMax: number, aboveRanges: Array<[number, number]>, saturated: boolean, forgottenFloor: number, holeSince: number }>>} streams
+ * @param {Map<string, Map<number, { generation: number | undefined, birth: number, provenAfter: number, w: number, hi: number, above: Set<number> | null, aboveMax: number, aboveRanges: Array<[number, number]>, saturated: boolean, forgottenFloor: number, holeSince: number, scannedHi: number }>>} streams
  * @param {number} nowMs - process-monotonic reading
  * @param {number} graceMs - see GAP_CONFIRM_MS
  * @param {(topic: string, previouslySequenced?: boolean) => void} [onResync] reset ambiguous history after the drain, once per topic

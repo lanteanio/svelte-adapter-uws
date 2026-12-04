@@ -229,6 +229,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - A refused game id or payload leaves the room sequence available for the next accepted frame. Game clients receive `INVALID` and an omitted invalid id. A `publishBatched` call with an unserializable entry delivers none of its entries, including to subscribers using per-event delivery.
 
+- Clustered state-hash diagnostics retain up to 4,096 outbound topics and 4,096 inbound topic and origin pairs per worker. Recent ordinal progress gives a stream a second chance at capacity. A receiver that evicts a stream or sees an ambiguous return changes the topic epoch and asks opted-in subscribers to rehydrate.
+
 - Shared binary fan-out retains up to 4,096 topic capabilities per worker. The first eligible publish with a local subscriber admits the topic, and unsubscribed topics stay outside the registry. Existing subscribers keep their cohort when the registry is full, and new topics can still deliver JSON. An admission skipped for lack of room emits `ADAPTER-ERR-SHARED-TOPICS-FULL` (`wire.shared-topics.full`), at most once per minute per worker.
 
 - A sender-side relay frame refusal leaves the ordinal stream contiguous. Sibling workers now retain their topic epochs when a publish exceeds the configured frame limit.

@@ -23,11 +23,13 @@ epoch mismatch requires full rehydration.
 
 ## Diagnostic retention
 
-Relay-contiguity metadata has independent FIFO ceilings per worker: 4096
-outbound topic streams and 4096 total inbound (topic, origin-worker) streams.
-These include topics without sequence numbers and remain fixed when
-`maxTopicSeqEntries` is disabled or its entries are protected.
-`stateHashIntervalMs` enables tracking and sets reporting cadence, not capacity.
+Relay-contiguity metadata has independent ceilings per worker. It tracks 4096
+outbound topics and 4096 inbound (topic, origin-worker) streams, including
+topics without sequence numbers. When a registry fills, streams with recent
+ordinal progress get a second chance so idle streams make room first.
+`maxTopicSeqEntries` and `stateHashIntervalMs` do not change these ceilings.
+If the active working set exceeds either ceiling, streams can still be evicted
+and require rehydration as publishers rotate through the available slots.
 
 Reopening an evicted outbound stream starts a new generation, separate from its
 physical birth reading. Receiver eviction, a changed generation, or ambiguous

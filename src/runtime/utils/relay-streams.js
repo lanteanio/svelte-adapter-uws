@@ -4,21 +4,34 @@ import { processMonotonicNow } from '../runtime.js';
 export const MAX_RELAY_STREAMS = 4096;
 
 /**
- * Dense outbound ordinals. FIFO admission reads the clock once; an evicted
+ * Dense outbound ordinals. Admission reads the clock once; an evicted
  * topic opens a distinct generation when it returns. Its birth stays physical.
  * @param {number} [capacity]
  * @param {() => number} [nowFn]
  */
 export function createRelayOrdinalStreams(capacity = MAX_RELAY_STREAMS, nowFn = processMonotonicNow) {
 	if (!Number.isSafeInteger(capacity) || capacity < 1) throw new RangeError('Relay stream capacity must be a positive safe integer');
+	/** @type {Map<string, { ord: number, birth: number, generation: number, scannedOrd: number }>} */
 	const streams = new Map();
 	let generation = 0;
+
+	// Give each used entry one more pass before eviction. Each entry is
+	// moved at most once per admission, including when all entries are active.
+	function evict(order) {
+		for (const [topic, stream] of order) {
+			order.delete(topic);
+			if (stream.ord === stream.scannedOrd) return;
+			stream.scannedOrd = stream.ord;
+			order.set(topic, stream);
+		}
+	}
+
 	function open(topic) {
-		if (streams.size >= capacity) streams.delete(streams.keys().next().value);
 		const now = nowFn();
 		// Identity is independent of physical time, including a frozen clock.
 		if (generation === Number.MAX_SAFE_INTEGER) throw new RangeError('Relay stream generation exhausted');
-		const stream = { ord: 0, birth: now, generation: ++generation };
+		if (streams.size >= capacity) evict(streams);
+		const stream = { ord: 0, birth: now, generation: ++generation, scannedOrd: 1 };
 		streams.set(topic, stream);
 		return stream;
 	}
@@ -39,15 +52,15 @@ export function createRelayOrdinalStreams(capacity = MAX_RELAY_STREAMS, nowFn = 
 		beginBatch(topics) {
 			/** @type {Array<{ ord: number, birth: number, generation: number }>} */
 			const entries = new Array(topics.length);
-			/** @type {Map<string, { ord: number, birth: number, generation: number }>} */
+			/** @type {Map<string, { ord: number, birth: number, generation: number, scannedOrd: number }>} */
 			const pending = new Map();
-			/** @type {Set<string> | null} */
-			let evicted = null;
-			/** @type {IterableIterator<string> | null} */
-			let liveKeys = null;
+			/** @type {ReturnType<typeof streams.keys> | null} */
+			let liveOrder = null;
 			/** @type {string[] | null} */
-			let appended = null;
-			let appendedHead = 0;
+			let movedToTail = null;
+			/** @type {Set<string> | null} */
+			let movedOrEvicted = null;
+			let tailHead = 0;
 			let liveSize = streams.size;
 			let simGen = generation;
 
@@ -57,34 +70,39 @@ export function createRelayOrdinalStreams(capacity = MAX_RELAY_STREAMS, nowFn = 
 				if (stream !== undefined) {
 					stream.ord++;
 				} else {
-					const existing = (evicted !== null && evicted.has(topic)) ? undefined : streams.get(topic);
+					const existing = movedOrEvicted?.has(topic) ? undefined : streams.get(topic);
 					if (existing !== undefined) {
-						stream = { ord: existing.ord + 1, birth: existing.birth, generation: existing.generation };
-						pending.set(topic, stream);
+						stream = { ord: existing.ord + 1, birth: existing.birth, generation: existing.generation, scannedOrd: existing.scannedOrd };
 					} else {
 						if (liveSize >= capacity) {
-							if (liveKeys === null) {
-								// The live map stays untouched until commit. Walk only
-								// the FIFO prefix this batch actually evicts.
-								liveKeys = streams.keys();
-								appended = [];
-								for (const topicKey of pending.keys()) {
-									if (!streams.has(topicKey)) appended.push(topicKey);
-								}
-								evicted = new Set();
+							if (liveOrder === null) {
+								// Advance a live-order cursor without changing the map.
+								// Keep changes to its order in the staged tail.
+								liveOrder = streams.keys();
+								movedToTail = [];
+								movedOrEvicted = new Set();
+								for (const key of pending.keys()) if (!streams.has(key)) movedToTail.push(key);
 							}
-							const next = liveKeys.next();
-							const oldest = next.done ? appended[appendedHead++] : next.value;
-							evicted.add(oldest);
-							pending.delete(oldest);
-							liveSize--;
+							for (;;) {
+								const old = liveOrder.next();
+								const key = old.done ? movedToTail[tailHead++] : old.value;
+								const entry = pending.get(key) ?? streams.get(key);
+								movedOrEvicted.add(key);
+								if (entry.ord === entry.scannedOrd) {
+									pending.delete(key);
+									liveSize--;
+									break;
+								}
+								pending.set(key, { ...entry, scannedOrd: entry.ord });
+								movedToTail.push(key);
+							}
 						}
 						if (simGen === Number.MAX_SAFE_INTEGER) throw new RangeError('Relay stream generation exhausted');
-						stream = { ord: 1, birth: nowFn(), generation: ++simGen };
-						pending.set(topic, stream);
-						if (appended !== null) appended.push(topic);
+						stream = { ord: 1, birth: nowFn(), generation: ++simGen, scannedOrd: 1 };
+						movedToTail?.push(topic);
 						liveSize++;
 					}
+					pending.set(topic, stream);
 				}
 				entries[i] = { ord: stream.ord, birth: stream.birth, generation: stream.generation };
 			}
@@ -92,13 +110,18 @@ export function createRelayOrdinalStreams(capacity = MAX_RELAY_STREAMS, nowFn = 
 			return {
 				entries,
 				commit() {
-					if (evicted !== null) {
-						for (const key of evicted) streams.delete(key);
-					}
+					if (movedOrEvicted !== null) for (const key of movedOrEvicted) streams.delete(key);
 					for (const [topic, entry] of pending) {
 						const cur = streams.get(topic);
-						if (cur !== undefined) cur.ord = entry.ord;
-						else streams.set(topic, entry);
+						if (cur !== undefined) {
+							cur.ord = entry.ord;
+						} else if (movedToTail === null) streams.set(topic, entry);
+					}
+					if (movedToTail !== null) {
+						for (let i = tailHead; i < movedToTail.length; i++) {
+							const key = movedToTail[i];
+							streams.set(key, pending.get(key));
+						}
 					}
 					generation = simGen;
 				}
