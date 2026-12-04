@@ -180,6 +180,8 @@ function main() {
 	const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
 	const lock = JSON.parse(readFileSync(join(root, 'package-lock.json'), 'utf8'));
 	const update = process.argv.includes('--update');
+	// npm pack inherits prepack stdout. Keep machine-readable pack output clean.
+	const report = process.argv.includes('--quiet') ? () => {} : console.log;
 	const required = requiredMode(process.argv, process.env);
 
 	const spec = pkg.optionalDependencies && pkg.optionalDependencies['uWebSockets.js'];
@@ -187,7 +189,7 @@ function main() {
 	const integrity = lockEntry && lockEntry.integrity || null;
 	const installed = installedState();
 
-	console.log(`check-uws-binaries: ${pkg.name}@${pkg.version}`);
+	report(`check-uws-binaries: ${pkg.name}@${pkg.version}`);
 
 	if (update) {
 		if (installed.files === null) {
@@ -218,14 +220,14 @@ function main() {
 			files: installed.files
 		};
 		writeFileSync(ACCEPTED, JSON.stringify(accepted, null, '\t') + '\n');
-		console.log(`  accepted ${Object.keys(installed.files).length} file(s) of ${spec}`);
-		console.log(`  integrity ${integrity}, upstream source ${installed.sourceCommit}`);
-		console.log('  Review the diff: it is the record of which binaries changed.');
+		report(`  accepted ${Object.keys(installed.files).length} file(s) of ${spec}`);
+		report(`  integrity ${integrity}, upstream source ${installed.sourceCommit}`);
+		report('  Review the diff: it is the record of which binaries changed.');
 		return;
 	}
 
 	const accepted = JSON.parse(readFileSync(ACCEPTED, 'utf8'));
-	console.log(`  accepted: ${acceptedSpec(accepted)} at ${accepted.integrity} (${Object.keys(accepted.files).length} files)`);
+	report(`  accepted: ${acceptedSpec(accepted)} at ${accepted.integrity} (${Object.keys(accepted.files).length} files)`);
 
 	if (installed.files === null) {
 		// Optional and skipped silently by npm, so say it out loud either way.
@@ -235,8 +237,8 @@ function main() {
 			console.error(`  npm install ${String(spec).replace(/^github:/, '')}`);
 			process.exit(1);
 		}
-		console.log(`  SKIPPED - ${message}`);
-		console.log('  (--require-uws, REQUIRE_UWS=1 or CI makes this a failure.)');
+		report(`  SKIPPED - ${message}`);
+		report('  (--require-uws, REQUIRE_UWS=1 or CI makes this a failure.)');
 		return;
 	}
 
@@ -256,7 +258,7 @@ function main() {
 		process.exit(1);
 	}
 
-	console.log(`  OK - the installed tree is the accepted tree, byte for byte.`);
+	report(`  OK - the installed tree is the accepted tree, byte for byte.`);
 }
 
 // Importable for its own test suite; only the CLI invocation touches the disk.

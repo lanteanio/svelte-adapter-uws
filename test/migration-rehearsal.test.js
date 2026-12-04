@@ -5,13 +5,14 @@ import {
 	mkdtempSync,
 	readFileSync,
 	rmSync,
-	symlinkSync,
 	writeFileSync
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { verifyNativePackage } from '../scripts/check-native-package.js';
+import { readAcceptedNativeManifest } from '../src/native-integrity.js';
 import { hasUWS } from './helpers/real-runtime.js';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -50,7 +51,8 @@ function npmArgs() {
 }
 
 function packInto(temp) {
-	const packArgs = ['pack', '--json', '--pack-destination', temp];
+	// Keep lifecycle output visible so an accidental prepack report breaks this same JSON parse as CI.
+	const packArgs = ['pack', '--json', '--foreground-scripts', '--ignore-scripts=false', '--pack-destination', temp];
 	const command = npmCommand();
 	const args = [...npmArgs(), ...packArgs];
 	const packed = JSON.parse(execFileSync(command, args, {
@@ -58,16 +60,16 @@ function packInto(temp) {
 		encoding: 'utf8',
 		timeout: 120000
 	}));
-	return path.join(temp, packed[0].filename);
+	expect(packed).toHaveLength(1);
+	const tarball = path.join(temp, packed[0].filename);
+	expect(existsSync(tarball)).toBe(true);
+	return tarball;
 }
 
 function migrateConsumer(consumer) {
 	const packagePath = path.join(consumer, 'package.json');
 	const manifest = JSON.parse(readFileSync(packagePath, 'utf8'));
 	manifest.dependencies['svelte-adapter-uws'] = currentPackage.version;
-	manifest.optionalDependencies = {
-		'uWebSockets.js': currentPackage.optionalDependencies['uWebSockets.js']
-	};
 	writeFileSync(packagePath, JSON.stringify(manifest, null, 2) + '\n');
 
 	const hooksPath = path.join(consumer, 'hooks.ws.js');
@@ -90,16 +92,13 @@ function migrateConsumer(consumer) {
 // package's files without its declared dependency tree, so a runtime module
 // importing a production dependency fails at import time and the rehearsal
 // proves nothing about what a consumer actually gets. npm resolves the same
-// graph a consumer would; --no-audit/--no-fund keep it offline-fast, and the
-// optional native addon is omitted here - the wire half links it in
-// explicitly from this repository's own tree.
-function prepareMigratedConsumer(temp) {
+// graph a consumer would. Even without lifecycle scripts or separate optional
+// installs, the bundled native payload remains available to the packed loader.
+function prepareMigratedConsumer(temp, tarball) {
 	const consumer = path.join(temp, 'consumer');
 	cpSync(fixture, consumer, { recursive: true });
 	migrateConsumer(consumer);
 
-	const tarball = packInto(temp);
-	if (!existsSync(tarball)) throw new Error('npm pack produced no tarball');
 	execFileSync(npmCommand(), [...npmArgs(), 'install', tarball,
 		'--no-audit', '--no-fund', '--omit=optional', '--ignore-scripts'
 	], {
@@ -113,6 +112,24 @@ function prepareMigratedConsumer(temp) {
 }
 
 describe('0.5 to 0.6 executable migration route', () => {
+	let packDir;
+	let tarball;
+	const accepted = readAcceptedNativeManifest();
+	const differentExpectedDigest = { ...accepted, files: { ...accepted.files, source_commit: '0'.repeat(64) } };
+	beforeAll(() => {
+		packDir = mkdtempSync(path.join(tmpdir(), 'adapter-uws-migration-pack-'));
+		tarball = packInto(packDir);
+		expect(verifyNativePackage(readFileSync(tarball), accepted)).toEqual({ files: Object.keys(accepted.files).length });
+	}, 150_000);
+	afterAll(() => {
+		if (packDir) rmSync(packDir, { recursive: true, force: true });
+	});
+
+	it('refuses the publication archive against a conflicting reviewed metadata digest', () => {
+		expect(() => verifyNativePackage(readFileSync(tarball), differentExpectedDigest))
+			.toThrow(/Bundled native bytes differ: source_commit/);
+	});
+
 	it('migrates the locked 0.5.12 consumer to the packed candidate and executes its modules', async () => {
 		const baseline = JSON.parse(readFileSync(path.join(fixture, 'package.json'), 'utf8'));
 		const lock = lockFields(readFileSync(path.join(fixture, 'baseline.lock'), 'utf8'));
@@ -140,7 +157,7 @@ describe('0.5 to 0.6 executable migration route', () => {
 
 		const temp = mkdtempSync(path.join(tmpdir(), 'adapter-uws-migration-'));
 		try {
-			const consumer = prepareMigratedConsumer(temp);
+			const consumer = prepareMigratedConsumer(temp, tarball);
 
 			const hooks = await import(pathToFileURL(path.join(consumer, 'hooks.ws.js')).href);
 			const subscriptions = new Set();
@@ -177,70 +194,28 @@ describe('0.5 to 0.6 executable migration route', () => {
 		}
 	}, 180000);
 
-	// The migrated consumer RUNS against the installed adapter, not a
-	// stand-in: the fixture's own server.mjs boots the dependency's real
-	// server, and the proof is what a real WebSocket client is DELIVERED. A
-	// platform mock echoing its inputs back cannot fail; a wire either
-	// carries the seq field or it does not. The native addon was omitted
-	// from the consumer install, so the runtime is linked in from this
-	// repository's own dependency tree - same package, same version the
-	// suite runs everywhere else.
-	itUWS('boots the migrated consumer and proves the documented edits on the wire', async () => {
+	itUWS('boots the fresh packed consumer and proves the documented edits on the wire', async () => {
 		const temp = mkdtempSync(path.join(tmpdir(), 'adapter-uws-migration-wire-'));
 		try {
-			const consumer = prepareMigratedConsumer(temp);
+			const consumer = prepareMigratedConsumer(temp, tarball);
+			const installed = path.join(consumer, 'node_modules', 'svelte-adapter-uws');
+			const bundled = path.join(installed, 'node_modules', 'uWebSockets.js');
+			const verifier = await import(pathToFileURL(path.join(installed, 'src', 'native-integrity.js')).href);
+			expect(existsSync(path.join(consumer, 'node_modules', 'uWebSockets.js'))).toBe(false);
+			expect(verifier.readAcceptedNativeManifest()).toEqual(accepted);
+			expect(verifier.verifyNativeIntegrity().directory).toBe(bundled);
 
-			const nativeSource = path.join(root, 'node_modules', 'uWebSockets.js');
-			if (!existsSync(nativeSource)) {
-				throw new Error('uWebSockets.js resolves but is not at the repository root; the rehearsal cannot link it into the consumer');
-			}
-			symlinkSync(nativeSource, path.join(consumer, 'node_modules', 'uWebSockets.js'), 'junction');
+			// Check a digest mismatch using inert metadata and the untouched install.
+			expect(() => verifier.verifyNativeIntegrity(bundled, differentExpectedDigest))
+				.toThrow(/payload file changed: source_commit/);
 
-			const app = await (await import(pathToFileURL(path.join(consumer, 'server.mjs')).href)).boot();
-			let client = null;
-			try {
-				const { WebSocket } = await import('ws');
-				client = new WebSocket(app.wsUrl);
-				const frames = [];
-				client.on('message', (data) => frames.push(String(data)));
-				await new Promise((res, rej) => { client.on('open', res); client.on('error', rej); });
-
-				// A ref'd subscribe, so the server ACKS it and the wait below
-				// observes the confirmation instead of expiring a timer.
-				client.send(JSON.stringify({ type: 'subscribe', topic: 'presence-audit', ref: 1 }));
-				const parsed = () => frames.map((f) => { try { return JSON.parse(f); } catch { return null; } }).filter(Boolean);
-				const acked = () => parsed().some((m) => m.type === 'subscribed' && m.topic === 'presence-audit');
-				for (let i = 0; i < 200 && !acked(); i++) await new Promise((r) => setTimeout(r, 10));
-				expect(acked(), 'the server never acknowledged the subscription').toBe(true);
-
-				const announced = () => parsed().filter((m) => m.topic === 'presence-audit' && m.event === 'changed');
-				expect(app.announce(app.platform, {
-					id: 'operator-1',
-					name: 'Alice',
-					sessionToken: 'must-not-reach-the-wire'
-				})).toBe(true);
-				for (let i = 0; i < 200 && announced().length < 1; i++) await new Promise((r) => setTimeout(r, 10));
-				const delivered = announced()[0];
-				expect(delivered, 'the migrated publish never reached a real subscriber').toBeTruthy();
-				expect(delivered.data).toEqual({ id: 'operator-1', name: 'Alice' });
-				// The documented sequence edit, observed on the wire: the
-				// migrated call publishes seq-less.
-				expect('seq' in delivered, 'the migrated { seq: false } publish stamped a seq anyway').toBe(false);
-				expect(JSON.stringify(frames)).not.toContain('must-not-reach-the-wire');
-
-				// Non-vacuity control: the same publish WITHOUT the documented
-				// edit - what unmigrated 0.5 code does - stamps the counter on
-				// a single worker, so the seq assertion above is
-				// discriminating, not decorative.
-				app.platform.publish('presence-audit', 'changed', { id: 'control' });
-				for (let i = 0; i < 200 && announced().length < 2; i++) await new Promise((r) => setTimeout(r, 10));
-				const control = announced()[1];
-				expect(control, 'the control publish never arrived').toBeTruthy();
-				expect(typeof control.seq, 'an options-less publish must stamp the counter seq').toBe('number');
-			} finally {
-				try { client?.terminate(); } catch { /* already gone */ }
-				await app.close();
-			}
+			// Load and exercise the real consumer from a child. Windows can only
+			// remove the bundled native DLL after the child has exited.
+			execFileSync(process.execPath, ['verify-wire.mjs'], {
+				cwd: consumer,
+				encoding: 'utf8',
+				timeout: 30_000
+			});
 		} finally {
 			rmSync(temp, { recursive: true, force: true });
 		}

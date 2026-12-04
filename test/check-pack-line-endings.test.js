@@ -45,8 +45,9 @@ describe('check-pack-line-endings', () => {
 		expect(crlfTarballFiles(readFileSync(join(dir, filename)))).toEqual([LONG, 'lib/crlf.js'].sort());
 	});
 
+	// The dry run still assembles and compresses the bundled native payload.
 	it('passes on this package', () => {
 		const result = spawnSync(process.execPath, ['scripts/check-pack-line-endings.js'], { cwd: ROOT, encoding: 'utf8' });
 		expect(result.status, result.stderr).toBe(0);
-	});
+	}, 20_000);
 });
