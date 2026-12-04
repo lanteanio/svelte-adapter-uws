@@ -793,11 +793,9 @@ export function reportViewport(topic, source) {
  * `cursor(topic, { canvas })` hands the entire ingest-decode-merge-paint
  * pipeline to a dedicated worker that owns its own WebSocket and an
  * `OffscreenCanvas` transferred from the element, so the main thread reads
- * nothing from the cursor stream. Where the browser cannot do that
- * (no Worker / no OffscreenCanvas / no transferControlToOffscreen, or the
- * app forces `rendering: 'main'`), the same call renders on the main thread
- * against the same renderer backends, fed by the unchanged store above - so
- * the visual result is identical and the API never branches in app code.
+ * nothing from the cursor stream. Without browser worker support or a reusable
+ * WebSocket URL, automatic mode paints on the main thread using the connection's
+ * cursor store and the same renderer backends.
  *
  * One worker serves one canvas element for the element's whole lifetime:
  * `transferControlToOffscreen()` is once-per-element, so unmounting pauses
@@ -1094,14 +1092,18 @@ function cursorOnCanvas(topic, options) {
 		}
 	}
 
+	const workerUrlRequired = 'cursor: rendering "worker" requires a reusable WebSocket URL. Use rendering "auto" or "main" with resolveUrl or WebTransport.';
+
 	function sendInit() {
 		if (initSent) return;
+		const url = clientConnection.get()._url();
+		if (url === null) throw new Error(workerUrlRequired);
 		const worker = ensureWorker();
 		host.activeSink = workerSink;
 		const init = {
 			type: 'init',
 			topic,
-			url: clientConnection.get()._url(),
+			url,
 			gpu,
 			gpuThreshold,
 			devicePixelRatio: window.devicePixelRatio || 1,
@@ -1164,7 +1166,6 @@ function cursorOnCanvas(topic, options) {
 	function mountWorker() {
 		host.activeTopic = topic;
 		host.activeSink = workerSink;
-		clientConnection.get();
 		// Init waits for the main connection's first 'open': by then the auth
 		// preflight has run (cookies are minted) and the endpoint is proven
 		// reachable, so the worker socket can dial the same URL cold.
@@ -1409,7 +1410,13 @@ function cursorOnCanvas(topic, options) {
 				unwatchMotionPreference();
 				throw new Error('cursor: canvas is already rendering topic ' + JSON.stringify(host.activeTopic) + '; one canvas renders one topic at a time');
 			}
-			const useWorker = workerViable && rendering !== 'main';
+			const useWorker = workerViable && rendering !== 'main' && clientConnection.get()._url() !== null;
+			if (!useWorker && (rendering === 'worker' || host.off !== null)) {
+				refCount--;
+				unwatchMotionPreference();
+				throw new Error(rendering === 'worker' ? workerUrlRequired
+					: 'cursor: use a fresh canvas to switch from worker to main-thread rendering');
+			}
 			if (useWorker) {
 				try { activeTeardown = mountWorker(); }
 				catch (error) {

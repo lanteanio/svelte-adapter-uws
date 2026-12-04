@@ -305,9 +305,8 @@ function normalizeResolveResult(raw, secureStream) {
 		}
 		if (typeof target === 'string' && target !== '' && !target.includes('#') && !/[\x00-\x1f\x7f]/.test(target)) {
 			try {
-				const parsed = new URL(target);
-				if (secureStream ? parsed.protocol === 'https:' && !parsed.username && !parsed.password
-					: parsed.protocol === 'ws:' || parsed.protocol === 'wss:') return ['ok', target, ''];
+				const { protocol } = new URL(target);
+				if (secureStream ? protocol === 'https:' : protocol === 'ws:' || protocol === 'wss:') return ['ok', target, ''];
 			} catch {}
 		}
 		return ['unavailable', null, 'invalid connection url'];

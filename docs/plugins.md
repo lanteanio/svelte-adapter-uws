@@ -1212,7 +1212,7 @@ application-owned name, location, join, and leave strings in the composition.
 
 #### Canvas rendering (worker offload)
 
-At high cursor density the DOM `{#each}` above stops being the bottleneck you can fix: every frame still lands on the main thread, gets parsed there, and re-renders through reactivity. Hand `cursor()` a canvas instead and the entire ingest-decode-merge-paint pipeline moves into a dedicated worker that owns its own WebSocket (subscribed only to the cursor topic) and the canvas's transferred drawing surface. The main thread reads nothing from the cursor stream - at any density.
+At high cursor density the DOM `{#each}` above stops being the bottleneck you can fix: every frame still lands on the main thread, gets parsed there, and re-renders through reactivity. With a reusable WebSocket URL and browser worker support, handing `cursor()` a canvas moves cursor decoding, merging and painting into a dedicated worker. It owns a WebSocket subscribed to the cursor topic and the canvas's transferred drawing surface.
 
 ```svelte
 <script>
@@ -1243,7 +1243,7 @@ At high cursor density the DOM `{#each}` above stops being the bottleneck you ca
 </div>
 ```
 
-That is the whole zero-config path. `mount()` returns its teardown, so the `$effect` one-liner is the complete lifecycle; unmounting pauses the pipeline (socket closed, state cleared) and a remount on the same canvas resumes it, same or different topic. `move()` is unchanged - sending stays on the main thread (pointer events only exist there); only receiving and rendering move off it. On a browser without the worker pipeline (no `OffscreenCanvas`, an old Safari) the identical call renders on the main thread through the same renderer backends: same visuals, lower ceiling, no API difference, no thrown error.
+That is the whole zero-config path. `mount()` returns its teardown, so the `$effect` one-liner is the complete lifecycle; unmounting pauses the pipeline (socket closed, state cleared) and a remount on the same canvas resumes it, same or different topic. `move()` is unchanged - sending stays on the main thread (pointer events only exist there); only receiving and rendering move off it. Browsers without the worker pipeline and connections using `resolveUrl` or WebTransport render from the main connection through the same renderer backends in `auto` mode. Explicit `worker` mode requires a reusable WebSocket URL. Use a fresh canvas when switching from a transferred worker surface to main-thread rendering.
 
 What the worker does for you:
 

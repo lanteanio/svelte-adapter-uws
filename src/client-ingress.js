@@ -2,6 +2,10 @@ import { SOCKET_OPEN } from './client-connection.js';
 import { buildBinaryFrame } from './runtime/wire.js';
 import { formatDiagnostic } from './client-diagnostic.js';
 
+const UNBOUND = 0;
+const AWAITING_BIND = 1;
+const BOUND = 2;
+
 /**
  * Allocate ids for binary ingress bindings and announce them after the server
  * confirms support. Bindings keep their ids across reconnects, and fall back
@@ -13,7 +17,7 @@ import { formatDiagnostic } from './client-diagnostic.js';
 function createIngressPlane(socket, debug, supported) {
 	let ingressSupported = supported;
 	let ingressNextId = 1;
-	/** @type {Map<number, { kind: string, target: any, bound: boolean, seq: number, reusable: boolean, pending: boolean }>} */
+	/** @type {Map<number, { kind: string, target: any, state: number, seq: number, reusable: boolean }>} */
 	const ingressBindings = new Map();
 	// Volatile drop threshold for ingress sends: above it a frame is dropped
 	// (recovered by the consumer's own reconciliation) rather than growing the
@@ -22,13 +26,13 @@ function createIngressPlane(socket, debug, supported) {
 
 	function sendIngressAnnounce(id, binding) {
 		const ws = socket();
-		if (ws?.readyState !== SOCKET_OPEN || (binding.reusable && (binding.pending || binding.bound))) return;
+		if (ws?.readyState !== SOCKET_OPEN || (binding.reusable && binding.state !== UNBOUND)) return;
 		const announce = JSON.stringify({ type: 'ingress-bind', id, kind: binding.kind, target: binding.target });
-		if (binding.reusable) binding.pending = true;
+		if (binding.reusable) binding.state = AWAITING_BIND;
 		try {
 			ws.send(announce);
 		} catch (error) {
-			binding.pending = false;
+			binding.state = UNBOUND;
 			throw error;
 		}
 	}
@@ -37,7 +41,7 @@ function createIngressPlane(socket, debug, supported) {
 	// the server's `ingress-ok` confirms support on the new connection.
 	function resetIngress() {
 		ingressSupported = false;
-		for (const b of ingressBindings.values()) { b.bound = false; b.pending = false; b.seq = 0; }
+		for (const b of ingressBindings.values()) { b.state = UNBOUND; b.seq = 0; }
 	}
 
 	// Server confirmed it speaks ingress on this connection: announce every
@@ -47,15 +51,11 @@ function createIngressPlane(socket, debug, supported) {
 		for (const [id, b] of ingressBindings) sendIngressAnnounce(id, b);
 	}
 
-	// Server acked one binding: the consumer may now send 0x03 frames on it.
-	/** @param {number} id */
-	function onIngressBound(id) {
+	/** @param {number} id @param {boolean} bound */
+	function settleIngress(id, bound) {
 		const b = ingressBindings.get(id);
-		if (b && (!b.reusable || b.pending)) {
-			b.pending = false;
-			b.bound = true;
-		}
-		if (debug) console.log(formatDiagnostic({
+		if (b && (!b.reusable || b.state === AWAITING_BIND)) b.state = bound ? BOUND : UNBOUND;
+		if (bound && debug) console.log(formatDiagnostic({
 			source: 'svelte-adapter-uws',
 			component: 'client.ingress',
 			event: 'client.ingress.bound',
@@ -77,12 +77,12 @@ function createIngressPlane(socket, debug, supported) {
 	 */
 	function bindIngressDest(kind, target, reusable = false) {
 		const id = ingressNextId++;
-		const binding = { kind, target, bound: false, seq: 0, reusable, pending: false };
+		const binding = { kind, target, state: UNBOUND, seq: 0, reusable };
 		ingressBindings.set(id, binding);
 		if (ingressSupported) sendIngressAnnounce(id, binding);
 		return {
 			live() {
-				return binding.bound && socket()?.readyState === SOCKET_OPEN;
+				return binding.state === BOUND && socket()?.readyState === SOCKET_OPEN;
 			},
 			// Re-send the announce if this binding is not yet live. The first
 			// announce (on `ingress-ok`) can lose a race against the server's
@@ -91,12 +91,12 @@ function createIngressPlane(socket, debug, supported) {
 			// after a sync reply) calls this to converge the binding to binary.
 			// A no-op once bound, or before the server confirmed ingress support.
 			reannounce() {
-				if (!binding.bound && ingressSupported) sendIngressAnnounce(id, binding);
+				if (binding.state !== BOUND && ingressSupported) sendIngressAnnounce(id, binding);
 			},
 			/** @param {number} schemaVersion @param {Uint8Array} payload */
 			send(schemaVersion, payload) {
 				const ws = socket();
-				if (!binding.bound || ws?.readyState !== SOCKET_OPEN) return false;
+				if (binding.state !== BOUND || ws?.readyState !== SOCKET_OPEN) return false;
 				if ((ws.bufferedAmount ?? 0) > INGRESS_BACKPRESSURE_BYTES) return true;
 				binding.seq++;
 				ws.send(buildBinaryFrame(schemaVersion, id, binding.seq, payload));
@@ -106,9 +106,9 @@ function createIngressPlane(socket, debug, supported) {
 			// before replacing the target so it cannot acknowledge this one.
 			/** @param {any} nextTarget */
 			replace(nextTarget) {
-				if (!reusable || binding.pending || !ingressBindings.has(id)) return false;
+				if (!reusable || binding.state === AWAITING_BIND || !ingressBindings.has(id)) return false;
 				binding.target = nextTarget;
-				binding.bound = false;
+				binding.state = UNBOUND;
 				if (ingressSupported) sendIngressAnnounce(id, binding);
 				return true;
 			},
@@ -122,15 +122,8 @@ function createIngressPlane(socket, debug, supported) {
 		bind: bindIngressDest,
 		reset: resetIngress,
 		available: onIngressOk,
-		bound: onIngressBound,
-		/** @param {number} id */
-		refused(id) {
-			const binding = ingressBindings.get(id);
-			if (binding && (!binding.reusable || binding.pending)) {
-				binding.pending = false;
-				binding.bound = false;
-			}
-		}
+		bound(id) { settleIngress(id, true); },
+		refused(id) { settleIngress(id, false); }
 	};
 }
 

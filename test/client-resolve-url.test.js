@@ -818,9 +818,8 @@ describe('per-attempt resolveUrl connection provider', () => {
 			await flush();
 			expect(latest().url).toBe(`wss://app.test/ws?ticket=${SECRET}`);
 			latest().open();
-			// _url() must never return the minted single-use URL!
-			expect(connection._url()).not.toContain(SECRET);
-			expect(connection._url()).not.toContain('ticket=');
+			// The single-use resolver cannot supply an auxiliary WebSocket URL.
+			expect(connection._url()).toBeNull();
 
 			latest().closed(1006, 'drop');
 			await vi.advanceTimersByTimeAsync(100);
@@ -870,8 +869,7 @@ describe('per-attempt resolveUrl connection provider', () => {
 
 			expect(latest().url).toBe(`ws://alice:${SECRET}@app.test/ws`);
 			latest().open();
-			expect(connection._url()).not.toContain(SECRET);
-			expect(connection._url()).not.toContain('alice:');
+			expect(connection._url()).toBeNull();
 			for (const line of capturedLogs) {
 				expect(line).not.toContain(SECRET);
 				expect(line).not.toContain('alice:');

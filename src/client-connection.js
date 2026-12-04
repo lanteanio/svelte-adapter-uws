@@ -892,7 +892,7 @@ function createConnection(options, urlResolver, authPreflight, openStream) {
 			// codec capabilities (e.g. 'cursor.protocol:2'). A client always
 			// advertises what it can decode; the wire format is the server's
 			// call. Old servers ignore the unknown frame type.
-			ws?.send(JSON.stringify({ type: 'hello', caps: buildHelloCaps(!openStream) }));
+			resendHello();
 
 			// Resubscribe every tracked topic, with recovery for the window
 			// the disconnect missed, ahead of anything queued below.
@@ -1747,12 +1747,9 @@ function createConnection(options, urlResolver, authPreflight, openStream) {
 		_ingress(factory) {
 			return ingress ??= factory(() => ws, debug, ingressOkSeen);
 		},
-		// Internal: the resolved WebSocket URL this connection dials. A plugin
-		// that opens its own dedicated socket (the cursor render worker) must
-		// reach the same endpoint the main connection negotiated - including a
-		// custom `url` / `path` option - so the derivation is exposed here
-		// rather than re-derived from window.location in the plugin.
-		_url: getUrl,
+		// An auxiliary WebSocket can reuse only this connection's static URL.
+		// Resolver grants and non-WebSocket carriages belong to the main connection.
+		_url: urlResolver || openStream ? () => null : getUrl,
 		simulateOffline,
 		resumeOnline,
 		close

@@ -53,9 +53,9 @@ export interface CursorHandle<UserInfo = unknown> {
 	 * the canvas surface are kept, so a later mount on the same element
 	 * resumes - including on a different topic).
 	 *
-	 * Throws when `rendering: 'worker'` is set and the browser cannot
-	 * provide a worker pipeline, and when the canvas is currently rendering
-	 * a different topic.
+	 * Throws if the canvas is already rendering another topic or a worker
+	 * was explicitly requested without a reusable WebSocket URL or browser
+	 * worker support.
 	 */
 	mount(): () => void;
 	/**
@@ -129,11 +129,11 @@ export interface CursorCanvasOptions extends CursorStoreOptions {
 	canvas: HTMLCanvasElement;
 	/**
 	 * Which thread renders. `'auto'` (default) uses a worker when
-	 * `Worker` + `OffscreenCanvas` + `transferControlToOffscreen` exist and
-	 * silently renders on the main thread otherwise (same call, same visual
-	 * result, lower ceiling). `'worker'` requires the worker pipeline and
-	 * throws at `mount()` without it - for deployments that refuse to ship
-	 * an untested fallback. `'main'` forces main-thread rendering and
+	 * `Worker`, `OffscreenCanvas` and `transferControlToOffscreen` exist and
+	 * the connection has a reusable WebSocket URL. It renders on the main
+	 * thread otherwise, including with `resolveUrl` or WebTransport. `'worker'`
+	 * requires that browser pipeline and URL at `mount()`.
+	 * `'main'` forces main-thread rendering and
 	 * additionally exposes `handle.store` for reactive reads.
 	 */
 	rendering?: 'auto' | 'main' | 'worker';

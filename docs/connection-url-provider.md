@@ -48,8 +48,10 @@ connect({
 - Like `url`, `resolveUrl` bypasses the `window` check so it works in non-DOM
   and native environments, and `ready()` waits for the connection to open (or
   rejects if the connection ends permanently).
-- `resolveUrl` composes with `auth`: when both are configured, the HTTP auth
-  preflight runs first and `resolveUrl` runs only after preflight succeeds.
+- With `auth` and `resolveUrl`, the browser preflights against the page origin and
+  calls the provider on success. A non-DOM environment calls the provider
+  directly. The resolved endpoint's server applies its upgrade origin policy
+  and the browser applies that endpoint's cookie policy.
 
 ## Provider context (`ResolveUrlContext`)
 
@@ -111,6 +113,9 @@ Each invocation receives:
 - Subscriptions, replay recovery offsets, `sendQueued()`, liveness probes,
   drain advisories, and tab-visibility suspend/resume work identically to a
   static `url`.
+- [Cursor canvases](./plugins.md#canvas-rendering-worker-offload) in `auto` mode
+  use this connection and render on the main thread. Explicit `worker` mode
+  requires a reusable WebSocket URL and throws at `mount()` with a provider.
 
 ## Failed browser upgrades and close-contract compatibility
 
