@@ -35,6 +35,17 @@ function recoveryOffset(offset) {
 	return typeof offset === 'number' && Number.isSafeInteger(offset) && offset >= 0;
 }
 
+/** @param {typeof WebTransportError} ErrorType @param {number} streamErrorCode */
+function webTransportStreamError(ErrorType, streamErrorCode) {
+	// Browsers have shipped both constructor forms. Check the code because an
+	// older constructor can accept an object as its message and ignore the code.
+	try {
+		const error = new ErrorType(/** @type {any} */ ({ streamErrorCode }));
+		if (error.streamErrorCode === streamErrorCode) return error;
+	} catch { /* two-argument constructor */ }
+	return new ErrorType('', { streamErrorCode });
+}
+
 /**
  * A server-initiated stream is outside the reliable binding. Refuse its
  * directions without touching the client-initiated lane.
@@ -132,7 +143,7 @@ export function openReliableStream(url) {
 	/** @param {number} error */
 	function reset(error) {
 		if (terminal) return;
-		const reason = new TransportError('', { streamErrorCode: error });
+		const reason = webTransportStreamError(TransportError, error);
 		const aborted = sendFinished ? undefined : writer?.abort(reason);
 		const cancelled = receiveFinished ? undefined : reader?.cancel(reason);
 		finish(error, Promise.allSettled([aborted, cancelled]));
@@ -242,7 +253,7 @@ export function openReliableStream(url) {
 	(async () => {
 		await transport.ready;
 		if (terminal) return;
-		const rejectedStream = new TransportError('', { streamErrorCode: STREAM_ERROR.STREAM_LIMIT });
+		const rejectedStream = webTransportStreamError(TransportError, STREAM_ERROR.STREAM_LIMIT);
 		void refuseIncomingStreams(transport.incomingBidirectionalStreams, rejectedStream);
 		void refuseIncomingStreams(transport.incomingUnidirectionalStreams, rejectedStream);
 		const stream = await transport.createBidirectionalStream();

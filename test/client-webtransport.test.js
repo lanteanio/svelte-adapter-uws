@@ -54,6 +54,13 @@ class TestStreamError extends Error {
 	}
 }
 
+class DictionaryStreamError extends Error {
+	constructor({ streamErrorCode } = {}) {
+		super('');
+		this.streamErrorCode = streamErrorCode ?? null;
+	}
+}
+
 class TestTransport {
 	static opened = [];
 	static heldConnect = false;
@@ -194,6 +201,7 @@ describe('opt-in reliable connection', () => {
 
 	it('resets deterministically when queued writes exceed the pending-byte budget', async () => {
 		setup();
+		vi.stubGlobal('WebTransportError', DictionaryStreamError);
 		const socket = openReliableStream(HTTPS);
 		const closed = vi.fn();
 		socket.onclose = closed;
