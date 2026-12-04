@@ -4,7 +4,7 @@
 // authorization / routing, confirmed tap membership, multi-tracker isolation,
 // bounded per-connection bindings, reconnect re-binding, and JSON fallback.
 
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, beforeAll, afterAll } from 'vitest';
 import { Duplex } from 'node:stream';
 import {
 	CURSOR_MOVE_INGRESS_KIND,
@@ -30,6 +30,7 @@ import { buildBinaryFrame, parseBinaryFrame } from '../src/runtime/wire.js';
 import { createTestServer } from '../src/testing.js';
 import { createInMemoryApp, createInMemoryUwsHelpers } from '../src/sim.js';
 import { bootViteDev } from './helpers/vite-dev.js';
+import { connectRealClient, hasUWS, startRealRuntime } from './helpers/real-runtime.js';
 import { mockWs } from './_helpers.js';
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -309,10 +310,12 @@ describe('cursor.move:1 float64 codec & wire byte budget', () => {
 	it('drops malformed, wrong-version, wrong-length, or non-finite decoded payloads', () => {
 		const valid = encodeCursorMove({ x: 10, y: 20 });
 		expect(decodeCursorMove(valid, 0)).toBeNull();
-		expect(decodeCursorMove(valid, 2)).toBeNull();
-		expect(decodeCursorMove(valid.subarray(0, 15), 1)).toBeNull();
-		expect(decodeCursorMove(new Uint8Array(17), 1)).toBeNull();
-		expect(decodeCursorMove(new Uint8Array(0), 1)).toBeNull();
+		for (const decode of [decodeCursorMove, decodeCursorMovePayload]) {
+			expect(decode(valid, 2)).toBeNull();
+			expect(decode(valid.subarray(0, 15), 1)).toBeNull();
+			expect(decode(new Uint8Array(17), 1)).toBeNull();
+			expect(decode(new Uint8Array(0), 1)).toBeNull();
+		}
 
 		for (const bad of [[NaN, 1], [1, Infinity], [-Infinity, 0]]) {
 			const buf = new Uint8Array(16);
@@ -320,6 +323,7 @@ describe('cursor.move:1 float64 codec & wire byte budget', () => {
 			view.setFloat64(0, bad[0], false);
 			view.setFloat64(8, bad[1], false);
 			expect(decodeCursorMove(buf, 1)).toBeNull();
+			expect(decodeCursorMovePayload(buf, 1)).toBeNull();
 		}
 	});
 });
@@ -1199,4 +1203,39 @@ describe('cursor client move() fallback, bounded binding cap, and backpressure (
 		expect(resumed[0]).toBeInstanceOf(Uint8Array);
 		expect(resumed[0].byteLength).toBe(20);
 	});
+});
+
+(hasUWS ? describe : describe.skip)('cursor.move:1 through the built native handler', () => {
+	let runtime;
+	beforeAll(async () => {
+		runtime = await startRealRuntime({ variant: 'default' });
+	}, 60000);
+	afterAll(async () => {
+		await runtime?.stop();
+	});
+
+	it('preserves exact coordinates and sender echo on a negotiated cursor move', async () => {
+		const peer = await connectRealClient(runtime.wsUrl);
+		try {
+			const topic = 'native-move';
+			const tap = '__cursor:' + topic;
+			const id = 1;
+			peer.send({ type: 'hello', caps: ['wire.ingress:1'] });
+			expect(await peer.waitFor((frame) => frame?.type === 'ingress-ok', 4000)).not.toBeNull();
+			peer.send({ type: 'subscribe', topic, ref: 1 });
+			expect(await peer.waitFor((frame) => frame?.type === 'subscribed' && frame.topic === topic && frame.ref === 1, 4000)).not.toBeNull();
+			peer.send({ type: 'cursor-snapshot', topic });
+			const own = await peer.waitFor((frame) => frame?.topic === tap && frame.event === 'you', 4000);
+			expect(own).not.toBeNull();
+
+			peer.send({ type: 'ingress-bind', id, kind: CURSOR_MOVE_INGRESS_KIND, target: { topic } });
+			expect(await peer.waitFor((frame) => frame?.type === 'ingress-bound' && frame.id === id, 4000)).not.toBeNull();
+			const position = { x: 0.1 + 0.2, y: Math.PI };
+			peer.ws.send(buildBinaryFrame(CURSOR_MOVE_SCHEMA_VERSION, id, 1, encodeCursorMove(position)));
+			const echo = await peer.waitFor((frame) => frame?.topic === tap && frame.event === 'update', 4000);
+			expect(echo?.parsed.data).toEqual({ key: own.parsed.data.key, data: position });
+		} finally {
+			peer.close();
+		}
+	}, 15000);
 });

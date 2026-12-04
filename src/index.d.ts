@@ -2105,9 +2105,9 @@ export interface OpenContext {
  * Context passed to the `message` handler.
  */
 export interface MessageContext {
-	/** The raw message data. */
+	/** Raw message data, or UTF-8 JSON materialized on first read for a decoded compact cursor move. */
 	data: ArrayBuffer;
-	/** Whether the message is binary. */
+	/** Whether the logical hook message is binary. Decoded compact cursor moves enter as JSON messages. */
 	isBinary: boolean;
 	/**
 	 * The JSON-parsed envelope, when the adapter parsed the frame for
@@ -2116,9 +2116,11 @@ export interface MessageContext {
 	 *
 	 * Plugin-layer JSON envelope dispatchers (e.g. svelte-realtime's
 	 * `createMessage({ onJsonMessage })`) consume this directly instead of
-	 * re-running `TextDecoder + JSON.parse` on every frame.
+	 * re-running `TextDecoder + JSON.parse` on every frame. A decoded
+	 * `cursor.move:1` frame also supplies its logical `{ type: 'cursor', topic, data }`
+	 * envelope here, with `isBinary: false`.
 	 *
-	 * `undefined` when:
+	 * For ordinary frames, this is `undefined` when:
 	 * - the frame is binary (`isBinary === true`), or
 	 * - the frame did not start with `{"ty` (byte[3] !== 0x79), or
 	 * - the frame was larger than 8 KiB, or
