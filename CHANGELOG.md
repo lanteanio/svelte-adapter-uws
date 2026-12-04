@@ -145,6 +145,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Use `connectCore()` from `svelte-adapter-uws/client` in applications that only send messages or answer server requests. RPC-only browser bundles omit the topic subscription code. Later topic consumers share the existing connection.
+
 - Subscribe hooks expose original wire topics in their context so apps that rewrite topics with a prefix gate can pair setup with the wire topic passed to `unsubscribe`.
 
 - Use `connectWebTransport` from [`svelte-adapter-uws/client/webtransport`](./docs/client-webtransport.md) to run the bundled client over one reliable stream with a compatible HTTPS endpoint.

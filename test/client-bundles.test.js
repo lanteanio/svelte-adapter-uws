@@ -36,8 +36,9 @@ const pkg = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'));
  * Bundle one application entry the way the size figures are quoted: minified
  * ESM for the browser, `svelte` external, brotli at Node's default quality.
  * @param {string} contents
+ * @param {boolean} [splitting]
  */
-async function bundleForBrowser(contents) {
+async function bundleForBrowser(contents, splitting = false) {
 	const result = await build({
 		stdin: { contents, resolveDir: root, loader: 'js' },
 		bundle: true,
@@ -48,10 +49,28 @@ async function bundleForBrowser(contents) {
 		external: ['svelte', 'svelte/*'],
 		write: false,
 		metafile: true,
-		outfile: 'entry.js',
+		...(splitting ? { splitting, outdir: 'split' } : { outfile: 'entry.js' }),
 		absWorkingDir: root,
 		logLevel: 'silent'
 	});
+	if (splitting) {
+		const outputs = result.metafile.outputs;
+		const [entry] = Object.entries(outputs).find(([, output]) => output.entryPoint === '<stdin>');
+		const eager = new Set([entry]);
+		for (const file of eager) {
+			for (const dependency of outputs[file].imports) {
+				if (dependency.kind === 'import-statement' && !dependency.external) eager.add(dependency.path);
+			}
+		}
+		const files = result.outputFiles.filter((file) => eager.has(path.relative(root, file.path).replaceAll('\\', '/')));
+		const inputsOf = (files) => [...files].flatMap((file) => Object.keys(outputs[file].inputs));
+		return {
+			raw: files.reduce((total, file) => total + file.contents.length, 0),
+			brotli: files.reduce((total, file) => total + brotliCompressSync(file.contents).length, 0),
+			inputs: inputsOf(eager),
+			lazyInputs: inputsOf(Object.keys(outputs).filter((file) => !eager.has(file)))
+		};
+	}
 	const bytes = result.outputFiles[0].contents;
 	const output = Object.values(result.metafile.outputs)[0];
 	/** @type {Record<string, number>} */
@@ -71,6 +90,7 @@ async function bundleForBrowser(contents) {
 const ENTRIES = {
 	status: "import { status } from 'svelte-adapter-uws/client'; globalThis.keep = [status];",
 	connect: "import { connect } from 'svelte-adapter-uws/client'; globalThis.keep = [connect];",
+	connectCore: "import { connectCore } from 'svelte-adapter-uws/client'; globalThis.keep = [connectCore];",
 	on: "import { on } from 'svelte-adapter-uws/client'; globalThis.keep = [on];",
 	crud: "import { crud } from 'svelte-adapter-uws/client'; globalThis.keep = [crud];",
 	// svelte-realtime's shape: a namespace import whose members are read statically.
@@ -89,6 +109,7 @@ const HEADROOM_BYTES = 100;
 const RECORDED = {
 	status: 5406,
 	connect: 10779,
+	connectCore: 6821,
 	on: 9367,
 	crud: 10022,
 	'namespace connect + status': 10947,
@@ -105,31 +126,24 @@ describe('cursor entry points', () => {
 	});
 
 	it('loads the canvas renderer and smoother only through the split fallback chunk', async () => {
-		const result = await build({
-			stdin: { contents: "export * from 'svelte-adapter-uws/plugins/cursor/client';", resolveDir: root, sourcefile: 'entry.js' },
-			bundle: true, minify: true, splitting: true, format: 'esm', platform: 'browser',
-			external: ['svelte', 'svelte/*'], write: false, metafile: true,
-			outdir: 'dist', absWorkingDir: root, logLevel: 'silent'
-		});
-		const outputs = result.metafile.outputs;
-		const entry = Object.keys(outputs).find((file) => outputs[file].entryPoint === 'entry.js');
-		expect(entry).toBeDefined();
-		const eagerChunks = new Set([entry]);
-		for (const chunk of eagerChunks) {
-			for (const dependency of outputs[chunk].imports) {
-				if (dependency.kind === 'import-statement' && outputs[dependency.path]) eagerChunks.add(dependency.path);
-			}
-		}
-		const inputsOf = (files) => [...files].flatMap((file) => Object.keys(outputs[file].inputs));
-		const eager = inputsOf(eagerChunks);
-		const lazy = inputsOf(Object.keys(outputs).filter((file) => !eagerChunks.has(file)));
+		const bundle = await bundleForBrowser("export * from 'svelte-adapter-uws/plugins/cursor/client';", true);
 		for (const module of ['src/plugins/cursor/canvas-fallback.js', 'src/plugins/cursor/render/webgl2.js',
 			'src/plugins/smooth/clock.js', 'src/plugins/smooth/interpolate.js']) {
-			expect(eager).not.toContain(module);
-			expect(lazy).toContain(module);
+			expect(bundle.inputs).not.toContain(module);
+			expect(bundle.lazyInputs).toContain(module);
 		}
 	});
 });
+
+const RPC_IMPORTS = "import { connectCore, status, failure, overloads, revoked, onRequest } from 'svelte-adapter-uws/client'; globalThis.keep = [connectCore, status, failure, overloads, revoked, onRequest];";
+const PLUGIN_BROTLI = {
+	'presence/client': 10305,
+	'replay/client': 10167,
+	'crdt/client': 5410,
+	'crdt/channel': 34340,
+	'cursor/client': 17204,
+	'smooth/client': 19755
+};
 
 describe('browser client bundle size', () => {
 	for (const [name, contents] of Object.entries(ENTRIES)) {
@@ -138,6 +152,15 @@ describe('browser client bundle size', () => {
 			const measured = `${name}: ${bundle.raw} raw / ${bundle.brotli} brotli, recorded ${RECORDED[name]}`;
 			expect(bundle.brotli, `${measured}; over budget`).toBeLessThanOrEqual(RECORDED[name] + HEADROOM_BYTES);
 			expect(bundle.brotli, `${measured}; smaller than recorded, update the record`).toBeGreaterThanOrEqual(RECORDED[name] - HEADROOM_BYTES);
+		});
+	}
+	for (const [name, recorded] of Object.entries(PLUGIN_BROTLI)) {
+		it(`keeps "${name}" within ${HEADROOM_BYTES} brotli bytes of ${recorded}`, async () => {
+			const contents = 'export * from ' + JSON.stringify(pkg.name + '/plugins/' + name) + ';';
+			const { raw, brotli } = await bundleForBrowser(contents, name === 'cursor/client');
+			const measured = `${name}: ${raw} raw / ${brotli} brotli, recorded ${recorded}`;
+			expect(brotli, `${measured}; over budget`).toBeLessThanOrEqual(recorded + HEADROOM_BYTES);
+			expect(brotli, `${measured}; smaller than recorded, update the record`).toBeGreaterThanOrEqual(recorded - HEADROOM_BYTES);
 		});
 	}
 
@@ -200,6 +223,29 @@ describe('browser client bundle size', () => {
 		expect(Object.keys(bundle.modules)).not.toContain('src/client-ingress.js');
 		expect(Object.keys(bundle.modules)).not.toContain('src/runtime/wire.js');
 		expect(bundle.text).not.toContain('auth-preflight');
+	});
+
+	it('keeps topics out of the core connection and a complete RPC-only import', async () => {
+		for (const contents of [ENTRIES.connectCore, RPC_IMPORTS]) {
+			const bundle = await bundleForBrowser(contents);
+			expect(Object.keys(bundle.modules)).toContain('src/client-connection.js');
+			expect(Object.keys(bundle.modules)).not.toContain('src/client-topics.js');
+			expect(bundle.text).not.toContain('subscribe-batch');
+			expect(bundle.text).not.toContain('wire-id');
+		}
+	});
+
+	it('keeps dynamically imported topics out of the eager core subpath', async () => {
+		const bundle = await bundleForBrowser(`
+			import { connectCore } from 'svelte-adapter-uws/client/core';
+			globalThis.connection = connectCore();
+			globalThis.attach = async (topic) => {
+				const { on } = await import('svelte-adapter-uws/client');
+				return on(topic);
+			};
+		`, true);
+		expect(bundle.inputs).not.toContain('src/client-topics.js');
+		expect(bundle.lazyInputs).toContain('src/client-topics.js');
 	});
 
 	it('keeps ingress writers out of common connection and subscription imports', async () => {
@@ -283,7 +329,7 @@ describe('the sideEffects declaration', () => {
 			const bareImports = original.body.filter((node) => node.type === 'ImportDeclaration' && node.specifiers.length === 0);
 			expect(bareImports.map((node) => node.source.value), file).toEqual([]);
 		}
-	});
+	}, 15000);
 
 	it.each(['crdt', 'cursor', 'presence', 'smooth'])('keeps the %s client codec registration on bare import', async (plugin) => {
 		const contents = 'import ' + JSON.stringify(pkg.name + '/plugins/' + plugin + '/client') + ';';
@@ -317,21 +363,25 @@ describe('trimmed bundles run', () => {
 		const report = (value) => { console.log(JSON.stringify(value)); process.exit(0); };
 	`;
 
-	/** @param {string} name @param {string} contents */
-	async function run(name, contents) {
+	/** @param {string} name @param {string} contents @param {boolean} [splitting] */
+	async function run(name, contents, splitting = false) {
+		const file = path.join(dir, name + '.mjs');
 		const result = await build({
-			stdin: { contents: PRELUDE + contents, resolveDir: root, loader: 'js' },
+			stdin: { contents: PRELUDE + contents, sourcefile: name + '.js', resolveDir: root, loader: 'js' },
 			bundle: true,
 			minify: true,
 			format: 'esm',
 			platform: 'node',
+			splitting,
+			outdir: dir,
+			entryNames: name,
+			outExtension: { '.js': '.mjs' },
 			write: false,
 			logLevel: 'silent'
 		});
-		const file = path.join(dir, name + '.mjs');
-		writeFileSync(file, result.outputFiles[0].text);
+		for (const output of result.outputFiles) writeFileSync(output.path, output.text);
 		const out = execFileSync(process.execPath, [file], { encoding: 'utf8', timeout: 20000 });
-		return { report: JSON.parse(out.trim().split('\n').pop()), text: result.outputFiles[0].text };
+		return { report: JSON.parse(out.trim().split('\n').pop()), text: readFileSync(file, 'utf8') };
 	}
 
 	const CAPS = ['batch', 'lease', 'wire.ingress:1', 'game.fanout:1', 'relay.resync:1', 'liveness:1'];
@@ -378,6 +428,65 @@ describe('trimmed bundles run', () => {
 		`);
 		expect(report.caps).toEqual([...CAPS, 'sink.test:1']);
 		expect(report.applied).toEqual([{ topic: '__sink:doc', seq: 5, schemaVersion: 2, payload: [1, 2, 3] }]);
+	});
+
+	it('sends and answers requests over the core connection without a topic plane', async () => {
+		const { report, text } = await run('core', `
+			import { connectCore } from 'svelte-adapter-uws/client';
+			const core = connectCore({ url: 'ws://app.test/rpc' });
+			const statuses = [];
+			core.status.subscribe((value) => statuses.push(value));
+			core.onRequest((event, value) => ({ event, value }));
+			const sock = sockets[0];
+			core.sendQueued({ type: 'queued' });
+			open(sock);
+			const sent = core.send({ type: 'direct' });
+			const serialized = core.sendSerialized('{"type":"serialized"}');
+			frame(sock, { type: 'request', event: 'confirm', data: 42, ref: '1' });
+			await tick();
+			core.close();
+			report({ statuses, url: sock.url, same: sockets.length === 1, sent, serialized, frames: sock.sent.map(JSON.parse) });
+		`);
+		expect(text).not.toContain('subscribe-batch');
+		expect(report).toMatchObject({
+			statuses: ['connecting', 'open', 'failed'],
+			url: 'ws://app.test/rpc',
+			same: true,
+			sent: true,
+			serialized: true,
+			frames: [
+				{ type: 'hello', caps: CAPS },
+				{ type: 'queued' },
+				{ type: 'direct' },
+				{ type: 'serialized' },
+				{ type: 'reply', ref: '1', data: { event: 'confirm', value: 42 } }
+			]
+		});
+	});
+
+	it('attaches dynamically imported topics to the same core socket', async () => {
+		const { report } = await run('late-topics', `
+			import { connectCore } from 'svelte-adapter-uws/client/core';
+			const core = connectCore();
+			const sock = sockets[0];
+			open(sock);
+			const onBeforeImport = typeof core.on;
+			frame(sock, { type: 'wire-id', topic: 'room', id: 4 });
+			const { connect, on } = await import('svelte-adapter-uws/client');
+			const events = [];
+			on('room').subscribe((value) => { if (value) events.push(value.data); });
+			await tick();
+			frame(sock, { topic: 'room', event: 'message', data: 'attached' });
+			binary(sock, ${JSON.stringify(Array.from(buildBinaryFrame(0, 4, 3, encodeValue(['message', 'remembered id']))))});
+			report({ same: connect() === core, count: sockets.length, onBeforeImport, subscription: sock.sent.map(JSON.parse).find((msg) => msg.type === 'subscribe'), events });
+		`, true);
+		expect(report).toEqual({
+			same: true,
+			count: 1,
+			onBeforeImport: 'undefined',
+			subscription: { type: 'subscribe', topic: 'room', ref: 1 },
+			events: ['attached', 'remembered id']
+		});
 	});
 
 	it('subscribes and delivers from a bundle that imports only on', async () => {

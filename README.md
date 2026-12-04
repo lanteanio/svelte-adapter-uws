@@ -65,6 +65,7 @@ deployments should follow the ordered [ecosystem sequence](./docs/migrations/eco
 | `svelte-adapter-uws/internal/native` | Verified native transport for generated servers | Node runtime | supported | [Native transport security](./docs/native-security.md) | none |
 | `svelte-adapter-uws/platform-contract` | Explicit platform capability contracts and member inventory | Universal | supported | [Platform contract](./docs/platform-contract.md) | none |
 | `svelte-adapter-uws/client` | Reactive connection and topic stores | Browser | supported | [Client store API](#client-store-api) | none |
+| `svelte-adapter-uws/client/core` | Connection for sends and server requests | Browser | supported | [RPC-only clients](./docs/connection-url-provider.md#rpc-only-clients) | none |
 | `svelte-adapter-uws/client/webtransport` | Opt-in reliable stream for the bundled client | Browser | experimental | [WebTransport client](./docs/client-webtransport.md) | none |
 | `svelte-adapter-uws/vite` | Development WebSocket and handler build plugin | Node build/dev | supported | [Development parity](#development-preview--production) | none |
 | `svelte-adapter-uws/testing` | In-process handler integration harness | Node test | supported | [Test harness](#test-harness-for-websocket-handlers) | none |
@@ -114,7 +115,6 @@ deployments should follow the ordered [ecosystem sequence](./docs/migrations/eco
 | Understand boundaries and architecture | Explanation | [Architecture](https://svelte-realtime.dev/docs/architecture) | `svelte-realtime.dev` |
 | Run the adapter in production | Operations | [Adapter deployment](https://svelte-realtime.dev/docs/ecosystem/adapter/deployment) | `svelte-realtime.dev` |
 <!-- documentation-paths:end -->
-
 ## Table of contents
 
 **Getting started**

@@ -35,6 +35,19 @@ connect({
 });
 ```
 
+## RPC-only clients
+
+`connectCore(options)` accepts the same options as `connect()` and opens the
+same singleton. Use it for `send()`, `sendQueued()`, `sendSerialized()`, and
+`onRequest()`. The connection also exposes status, failure, overload and
+revocation stores, and `close()` for shutdown.
+
+Import `connectCore` from `svelte-adapter-uws/client` in bundles that only send
+messages and answer requests. To defer topic code until a view needs it, import
+`connectCore` from `svelte-adapter-uws/client/core` and dynamically import
+`svelte-adapter-uws/client` in that view. The view's `on()` subscribes using the
+already-open socket.
+
 ## Option validation and precedence
 
 - `url` and `resolveUrl` are mutually exclusive: supplying both throws a

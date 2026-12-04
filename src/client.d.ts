@@ -906,6 +906,21 @@ export interface WSConnection {
  */
 export function connect(options?: ConnectOptions): WSConnection;
 
+/** The shared connection surface for applications that only send or answer requests. */
+export type WSCoreConnection = Pick<WSConnection,
+	| 'status' | 'failure' | 'overloads' | 'revoked' | 'onRequest'
+	| 'send' | 'sendQueued' | 'sendSerialized' | 'bufferedAmount'
+	| 'simulateOffline' | 'resumeOnline' | 'close'
+>;
+
+/**
+ * Open the same singleton as `connect()` for sends and requests. Browser
+ * bundles that only use this entry and connection stores omit the topic plane.
+ * `connect()` and `on()` can later attach topic subscriptions to this connection.
+ * Import from `svelte-adapter-uws/client/core` to keep that later import lazy.
+ */
+export function connectCore(options?: ConnectOptions): WSCoreConnection;
+
 /**
  * A live client->server binary ingress binding handle (see {@link bindIngress}).
  */
