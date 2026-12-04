@@ -224,14 +224,14 @@ export function openReliableStream(url) {
 		/** @type {((event: StreamClose) => void) | null} */
 		onclose: null,
 		onerror: null,
-		/** @param {string | ArrayBuffer | ArrayBufferView} data */
+		/** @param {string | ArrayBuffer | ArrayBufferView | undefined} data */
 		send(data) {
-			if (readyState !== 1 || !writer) return;
+			if (readyState !== 1 || !writer) return false;
 			try {
-				const { record, messageBytes } = encodeStreamMessage(data);
+				const { record, messageBytes } = encodeStreamMessage(data === undefined ? 'undefined' : data);
 				if (pendingBytes + messageBytes > MAX_STREAM_MESSAGE_BYTES || pendingRecords >= MAX_PENDING_STREAM_RECORDS) {
 					reset(STREAM_ERROR.SLOW_CONSUMER);
-					return;
+					return false;
 				}
 				pendingBytes += messageBytes;
 				pendingRecords++;
@@ -240,7 +240,11 @@ export function openReliableStream(url) {
 					pendingBytes -= messageBytes;
 					pendingRecords--;
 				}, failed);
-			} catch (error) { failed(error); }
+				return true;
+			} catch (error) {
+				failed(error);
+				return false;
+			}
 		},
 		/** @param {number} [code] @param {string} [reason] */
 		close(code, reason) {

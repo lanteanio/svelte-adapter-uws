@@ -12,6 +12,8 @@ fresh HTTPS endpoint for each connection attempt. The client declares
 `lantean.reliable:1` in the CONNECT query and opens one bidirectional stream
 after the session is accepted. Reconnects open a fresh session on the same
 carriage. Applications choose the carriage before creating the singleton.
+`send()` and `sendSerialized()` report whether the local stream accepted the
+record. A successful call does not confirm delivery to the server.
 
 Applications can read `truncated` events on `__replay:<topic>` and refresh the
 topic snapshot. A stream size reset emits those events for unanswered recovery

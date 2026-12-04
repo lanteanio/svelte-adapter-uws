@@ -209,13 +209,25 @@ describe('opt-in reliable connection', () => {
 		peer.welcome();
 		await expect.poll(() => socket.readyState).toBe(1);
 		TestTransport.heldWrites = true;
-		socket.send(new Uint8Array(MAX_STREAM_MESSAGE_BYTES));
+		expect(socket.send(new Uint8Array(MAX_STREAM_MESSAGE_BYTES))).toBe(true);
 		await expect.poll(() => peer.releaseWrite).toBeTypeOf('function');
 		expect(socket.bufferedAmount).toBe(MAX_STREAM_MESSAGE_BYTES);
-		socket.send(new Uint8Array(1));
+		expect(socket.send(new Uint8Array(1))).toBe(false);
 		peer.releaseWrite();
 		await expect.poll(() => peer.resets).toEqual([STREAM_ERROR.SLOW_CONSUMER]);
 		expect(peer.stops).toEqual([STREAM_ERROR.SLOW_CONSUMER]);
 		expect(closed).toHaveBeenCalledOnce();
+	});
+
+	it('reports a rejected record to callers of the shared send API', async () => {
+		setup();
+		connection = connectWebTransport({ url: HTTPS, maxReconnectAttempts: 0 });
+		const peer = TestTransport.opened[0];
+		peer.welcome();
+		await expect.poll(() => peer.sent[0]?.type).toBe('hello');
+		expect(connection.sendSerialized('{"type":"application-note"}')).toBe(true);
+		expect(connection.send(new Uint8Array(MAX_STREAM_MESSAGE_BYTES + 1))).toBe(false);
+		await expect.poll(() => peer.resets).toEqual([STREAM_ERROR.RECORD_TOO_LARGE]);
+		expect(connection.sendSerialized('{"type":"application-note"}')).toBe(false);
 	});
 });

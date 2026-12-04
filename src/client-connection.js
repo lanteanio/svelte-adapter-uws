@@ -1271,8 +1271,7 @@ function createConnection(options, urlResolver, authPreflight, openStream) {
 			const serialized = serializeForSend(data);
 			// A caller's toJSON can pause or close the connection while serializing.
 			if (ws !== sock || sock.readyState !== SOCKET_OPEN) return false;
-			sock.send(serialized);
-			return true;
+			return sock.send(serialized) !== false;
 		} else if (debug) {
 			console.warn('[ws] send dropped (not connected) - use sendQueued() to queue messages for reconnect:', data, '\n  See: https://svti.me/send-dropped');
 		}
@@ -1291,8 +1290,7 @@ function createConnection(options, urlResolver, authPreflight, openStream) {
 	function sendSerialized(text) {
 		if (typeof text !== 'string') throw new TypeError('sendSerialized requires a string');
 		if (!ws || ws.readyState !== SOCKET_OPEN) return false;
-		ws.send(text);
-		return true;
+		return ws.send(text) !== false;
 	}
 
 	/**
