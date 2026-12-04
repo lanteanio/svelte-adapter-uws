@@ -399,7 +399,7 @@ describe('groups plugin - server', () => {
 
 		it('throws for non-member ws', () => {
 			expect(() => group.send(platform, mockWs(), 'msg', {}))
-				.toThrow('not a member');
+				.toThrow(/^group: ws is not a member$/);
 		});
 	});
 

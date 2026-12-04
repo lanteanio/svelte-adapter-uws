@@ -10,6 +10,8 @@
 // Not a package export - internal, but it ships (package.json `files` includes
 // `src`), so both published entry points can import it.
 
+import { describeValue } from './runtime/utils/option-values.js';
+
 /**
  * The receiver cap every surface falls back to when an application configures
  * none.
@@ -26,38 +28,6 @@
  * `platform.maxPayloadLength` while handing `null` to the receiver.
  */
 export const DEFAULT_MAX_PAYLOAD_LENGTH = 1024 * 1024;
-
-/**
- * Refuse a non-boolean value for a flag whose purpose is to RESTRICT access.
- *
- * Restrictive flags are read with `=== true`, which silently treats every other
- * value as "off". For a permissive flag that is harmless - coercing yields the
- * SAFE state. For a restrictive one it is the inverted case: the app asked for
- * a protection and gets none, with no warning, because an unknown-KEY check
- * cannot help when the key is known and only the VALUE is wrong.
- *
- * `authorizeWireSubscribe: process.env.WS_AUTHZ` is the natural way to write
- * this and the reason the guard exists: `process.env.X` is a string when set
- * and `undefined` when not, so the flag is off either way.
- *
- * Absent is fine - the flag is simply not configured.
- *
- * @param {Record<string, any> | null | undefined} bag - the options object
- * @param {string} key - the flag being read
- * @param {string} [surface] - how the user names the option, for the message
- * @returns {void}
- * @throws {Error} when the value is present and not a boolean
- */
-export function assertRestrictiveBoolean(bag, key, surface = `websocket.${key}`) {
-	const value = bag?.[key];
-	if (value === undefined || typeof value === 'boolean') return;
-	throw new Error(
-		`${surface} must be true or false - got ${describeValue(value)}. ` +
-		`This flag restricts access, so an unrecognized value is refused rather than read as ` +
-		`"off", which would silently disable the protection it was set to enable. If the value ` +
-		`comes from the environment, convert it explicitly (e.g. process.env.WS_AUTHZ === '1').`
-	);
-}
 
 /**
  * Validate the wire-subscribe authorization policy. In addition to the legacy
@@ -96,10 +66,9 @@ export function assertWireSubscribeAuthorization(bag, key, surface = `websocket.
  * you get depends on how the variable is set. A door whose enforcement depends
  * on that is refused rather than shipped.
  *
- * This is the same inversion {@link assertRestrictiveBoolean} exists for, in a
- * numeric option: coercion lands on the UNSAFE state, so the value is refused
- * instead. Absent (`undefined` / `null`) is fine and takes the default; `0` is
- * a real setting that disables the limit deliberately.
+ * As with the wire-subscribe authorization option, refuse any setting that
+ * would silently disable the configured protection. An absent value
+ * (`undefined` or `null`) takes the default. An explicit `0` disables the limit.
  *
  * @param {Record<string, any> | null | undefined} bag - the options object
  * @param {string} key - the option being read
@@ -125,7 +94,7 @@ export function assertProtectiveNumber(
 		throw new Error(
 			`${surface} must be an integer no greater than ${ceiling}, because the receiver ` +
 			`stores this bound in a fixed-width integer and silently truncates anything larger ` +
-			`- got ${describeValue(value)}.`
+			`- got ${describeValue(value, { max: ceiling })}.`
 		);
 	}
 	if (typeof value === 'number' && Number.isFinite(value) && value >= floor) return;
@@ -139,7 +108,7 @@ export function assertProtectiveNumber(
 		);
 	}
 	throw new Error(
-		`${surface} must be a number >= ${floor} - got ${describeValue(value)}. ` +
+		`${surface} must be a number >= ${floor} - got ${describeValue(value, { min: floor })}. ` +
 		`This option bounds a resource, and every comparison against a non-number is false, ` +
 		`so an unrecognized value would disable the bound entirely rather than fall back to ` +
 		`the default. If the value comes from the ` +
@@ -274,7 +243,7 @@ function throwTimerOverflow(surface, value) {
 		`${surface} must be no greater than ${MAX_TIMER_INTERVAL_MS} milliseconds, because Node ` +
 		`stores a timer delay in a signed 32-bit integer and a larger delay overflows to fire ` +
 		`every millisecond - the tight loop an interval this large was meant to avoid - got ` +
-		`${describeValue(value)}.`
+		`${describeValue(value, { max: MAX_TIMER_INTERVAL_MS })}.`
 	);
 }
 
@@ -358,7 +327,7 @@ export function assertPressureSection(bag, key = 'pressure', surface = `websocke
 			if (typeof value !== 'number' || !Number.isFinite(value) || value < 100) {
 				throw new Error(
 					`${surface}.sampleIntervalMs must be a number >= 100 (milliseconds between ` +
-					`samples) - got ${describeValue(value)}. The sampler silently ` +
+					`samples) - got ${describeValue(value, { min: 100 })}. The sampler silently ` +
 					`replaces a non-number or a lower number with its 1000 ms default, while NaN and ` +
 					`Infinity slip that floor check and collapse setInterval into a 1 ms loop.`
 				);
@@ -369,7 +338,7 @@ export function assertPressureSection(bag, key = 'pressure', surface = `websocke
 		if (value === false || (typeof value === 'number' && Number.isFinite(value) && value >= 0)) continue;
 		throw new Error(
 			`${surface}.${thresholdKey} must be false (disable the signal) or a number >= 0 - ` +
-			`got ${describeValue(value)}. A threshold compares as ` +
+			`got ${describeValue(value, { min: 0 })}. A threshold compares as ` +
 			`\`sample >= threshold\`, and every comparison against any other value is false, so ` +
 			`the signal would be silently disabled rather than tuned.`
 		);
@@ -434,7 +403,7 @@ export function assertEgressSection(bag, key = 'egress', surface = `websocket.${
 		if (typeof windowMs !== 'number' || !Number.isFinite(windowMs) || windowMs < 100) {
 			throw new Error(
 				`${surface}.windowMs must be a number >= 100 (milliseconds per accounting window) - ` +
-				`got ${describeValue(windowMs)}. A misshaped window would be ` +
+				`got ${describeValue(windowMs, { min: 100 })}. A misshaped window would be ` +
 				`silently replaced by the 1000 ms default, so the cadence that was configured would ` +
 				`never apply.`
 			);
@@ -455,7 +424,7 @@ export function assertEgressSection(bag, key = 'egress', surface = `websocket.${
 				`${surface}.maxKeys must be a safe integer between 1024 and 2^24 (keys per scope ` +
 				`ledger; the ledger rounds it up to the next power of two, which holds no fewer ` +
 				`keys in the same memory, and V8's Map cannot hold more than 2^24 entries at all) - ` +
-				`got ${describeValue(maxKeys)}. A ` +
+				`got ${describeValue(maxKeys, { min: 1024, max: 2 ** 24 })}. A ` +
 				`misshaped value would be silently replaced by the 4096 default, so the sizing that ` +
 				`was configured would never apply. The cap cannot be disabled: omit the option for ` +
 				`the default, and size it to live key cardinality at ~56 bytes per seated key.`
@@ -468,7 +437,7 @@ export function assertEgressSection(bag, key = 'egress', surface = `websocket.${
 			throw new Error(
 				`${surface}.evictionSample must be a safe integer >= 1 (entries an at-cap eviction ` +
 				`inspects before taking the least-active one; the default is 8) - got ` +
-				`${describeValue(evictionSample)}. A misshaped value would ` +
+				`${describeValue(evictionSample, { min: 1 })}. A misshaped value would ` +
 				`be silently replaced by the default, so the width that was configured would never ` +
 				`apply.`
 			);
@@ -489,7 +458,7 @@ export function assertEgressSection(bag, key = 'egress', surface = `websocket.${
 			if (!Number.isSafeInteger(value) || value < 0) {
 				throw new Error(
 					`${surface}.${scope}.${ceiling} must be a non-negative safe integer per window ` +
-					`(0 disables this ceiling deliberately) - got ${describeValue(value)}. Every comparison against any other value is false, so the ` +
+					`(0 disables this ceiling deliberately) - got ${describeValue(value, { min: 0 })}. Every comparison against any other value is false, so the ` +
 					`ceiling would be silently disabled rather than sized.`
 				);
 			}
@@ -543,6 +512,15 @@ export function assertUpgradeAdmissionCeilings(bag, key = 'upgradeAdmission', su
 	}
 }
 
+/** Require an explicitly configured transport flag to be a boolean. */
+function assertTransportBoolean(value, surface, behavior) {
+	if (value === undefined || typeof value === 'boolean') return;
+	throw new Error(
+		`${surface} must be true or false - got ${describeValue(value)}. ` +
+		behavior + ' Convert an environment setting to a boolean before passing it here.'
+	);
+}
+
 /**
  * One value judgment for every intake surface.
  *
@@ -568,8 +546,10 @@ export function assertSharedOptionValues(bag, surfaceFor) {
 	assertProtectionPosture(bag, 'protection', surfaceFor('protection'));
 	assertAllowedOrigins(bag, 'allowedOrigins', surfaceFor('allowedOrigins'));
 	assertCompression(bag, 'compression', surfaceFor('compression'));
-	assertRestrictiveBoolean(bag, 'closeOnBackpressureLimit', surfaceFor('closeOnBackpressureLimit'));
-	assertRestrictiveBoolean(bag, 'sendPingsAutomatically', surfaceFor('sendPingsAutomatically'));
+	assertTransportBoolean(bag?.closeOnBackpressureLimit, surfaceFor('closeOnBackpressureLimit'),
+		'This transport flag controls whether uWS closes a socket when it exceeds the backpressure limit.');
+	assertTransportBoolean(bag?.sendPingsAutomatically, surfaceFor('sendPingsAutomatically'),
+		'This transport flag controls whether uWS sends automatic pings on idle sockets.');
 	// uWS stores maxBackpressure in a fixed-width 32-bit integer and reads 0 as
 	// unlimited buffering, so 2**32 would silently wrap to unlimited and 2**32 + 1
 	// to a 1-byte cap.
@@ -603,20 +583,6 @@ export function assertSharedOptionValues(bag, surfaceFor) {
 	assertPressureSection(bag, 'pressure', surfaceFor('pressure'));
 	assertUpgradeAdmissionCeilings(bag, 'upgradeAdmission', surfaceFor('upgradeAdmission'));
 	assertEgressSection(bag, 'egress', surfaceFor('egress'));
-}
-
-/**
- * Describe the shape of a rejected option without rendering its contents or
- * invoking a user-defined conversion.
- *
- * @param {unknown} value
- * @returns {string}
- */
-function describeValue(value) {
-	if (value === null) return 'null';
-	if (typeof value === 'string') return 'a string of ' + value.length + ' UTF-16 code units';
-	if (typeof value === 'number' && !Number.isFinite(value)) return 'a non-finite number';
-	return 'a value of type ' + typeof value;
 }
 
 /**
@@ -704,12 +670,14 @@ function boundedEditDistance(a, b, bound) {
  * @param {Record<string, any> | null | undefined} bag
  * @param {Set<string>} known
  * @param {(key: string) => string | null} [fallbackSuggestion]
+ * @param {(key: string) => string} [formatKey]
  * @returns {string[]}
  */
-export function describeUnknownOptionKeys(bag, known, fallbackSuggestion) {
+export function describeUnknownOptionKeys(bag, known, fallbackSuggestion, formatKey = (key) => key) {
 	return unknownOptionKeys(bag, known).map((key) => {
 		const suggestion = suggestOptionKey(key, known) ?? fallbackSuggestion?.(key) ?? null;
-		return suggestion === null ? key : `${key} (did you mean '${suggestion}'?)`;
+		const label = formatKey(key);
+		return suggestion === null ? label : `${label} (did you mean '${suggestion}'?)`;
 	});
 }
 

@@ -59,6 +59,12 @@ const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
 
 afterEach(() => vi.restoreAllMocks());
 
+it('classifies exception text as application data at both cluster reporting sites', () => {
+	const runtime = readFileSync(new URL('../src/runtime/index.js', import.meta.url), 'utf8');
+	const classes = [...runtime.matchAll(/event: 'cluster\.worker-error',\s+severity: 'error',\s+dataClass: '([^']+)'/g)];
+	expect(classes.map(([, dataClass]) => dataClass)).toEqual(['application', 'application']);
+});
+
 describe('action-oriented operational diagnostics', () => {
 	it('makes a listen failure fatal, terminal, located, and actionable', () => {
 		const { line, record } = parseLine(listenFailureDiagnostic('127.0.0.1', 3000));

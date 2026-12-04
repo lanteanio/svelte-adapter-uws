@@ -315,7 +315,7 @@ export function createGroup(name, options = {}) {
 
 		send(platform, ws, event, data) {
 			if (!members.has(ws)) {
-				throw new Error(`group "${name}": ws is not a member`);
+				throw new Error('group: ws is not a member');
 			}
 			platform.send(ws, internalTopic, event, data);
 		},

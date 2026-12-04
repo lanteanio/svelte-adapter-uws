@@ -8,7 +8,7 @@
 // on the dev plugin, which had no key checking at all.
 
 import { describe, it, expect, vi } from 'vitest';
-import {
+import adapter, {
 	serializeWsOptions,
 	unknownWebsocketOptionKeys,
 	unknownAdapterOptionKeys,
@@ -38,6 +38,45 @@ it('names refused options without serializing their values', () => {
 		expect(error.message).not.toContain(marker);
 	}
 	expect(object.toJSON).not.toHaveBeenCalled();
+});
+
+it('reports the expected factory option without echoing its rejected contents', () => {
+	const marker = 'sample-config';
+	const object = { detail: marker, toJSON: vi.fn(() => marker) };
+	for (const [options, expected] of [
+		[{ warmup: { paths: [marker] } }, /warmup\.paths.*entry/],
+		[{ warmup: object }, /warmup must be true, false/],
+		[{ readinessCheckPath: marker }, /readinessCheckPath.*starting/],
+		[{ staticDotfiles: marker }, /staticDotfiles must be a boolean/],
+		[{ websocket: { upgradeAdmission: { waitingRoom: { renderer: object } } } }, /waitingRoom\.renderer must be a module path string/],
+		[{ websocket: { handler: object } }, /websocket\.handler must be a path string/],
+		[{ websocket: { path: marker } }, /websocket\.path must start/],
+		[{ websocket: { authPath: marker } }, /websocket\.authPath must start/],
+		[{ websocket: { adminPath: marker } }, /websocket\.adminPath must be an absolute path string/]
+	]) {
+		let error;
+		try { adapter(options); } catch (caught) { error = caught; }
+		expect(error?.message).toMatch(expected);
+		expect(error.message).not.toContain(marker);
+	}
+	expect(object.toJSON).not.toHaveBeenCalled();
+});
+
+it('distinguishes a below-floor number from a fractional count without rendering either value', () => {
+	expect(() => serializeWsOptions({ egress: { maxKeys: 782 } }, false)).toThrow(/got a number below 1024/);
+	expect(() => serializeWsOptions({ egress: { maxKeys: 2048.5 } }, false)).toThrow(/got a fractional number/);
+	expect(() => serializeWsOptions({ egress: { maxKeys: 2048 } }, false)).not.toThrow();
+});
+
+it.each([
+	['closeOnBackpressureLimit', /closes a socket when it exceeds the backpressure limit/],
+	['sendPingsAutomatically', /sends automatic pings on idle sockets/]
+])('describes the role of the %s transport flag', (option, behavior) => {
+	let error;
+	try { uws({ [option]: 'enabled' }); } catch (caught) { error = caught; }
+	expect(error?.message).toMatch(behavior);
+	expect(error.message).toMatch(/a string of 7 UTF-16 code units/);
+	expect(error.message).not.toMatch(/restricts access|WS_AUTHZ|enabled/);
 });
 
 describe('a restrictive flag refuses a misshaped value rather than reading it as off', () => {
@@ -103,8 +142,9 @@ describe('the dev plugin does not drop its options in silence', () => {
 		try {
 			uws({ authorizeWireSubcribe: true });
 			expect(warn, 'a typo must not be dropped silently').toHaveBeenCalled();
-			expect(String(warn.mock.calls[0][0]))
-				.toContain("authorizeWireSubcribe (did you mean 'authorizeWireSubscribe'?)");
+			const line = String(warn.mock.calls[0][0]);
+			expect(line).toContain("(did you mean 'authorizeWireSubscribe'?)");
+			expect(line).not.toContain('authorizeWireSubcribe');
 		} finally {
 			warn.mockRestore();
 		}
@@ -114,8 +154,9 @@ describe('the dev plugin does not drop its options in silence', () => {
 		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
 		try {
 			uws({ AllowedOrigins: '*' });
-			expect(String(warn.mock.calls[0][0]))
-				.toContain("AllowedOrigins (did you mean 'allowedOrigins'?)");
+			const line = String(warn.mock.calls[0][0]);
+			expect(line).toContain("(did you mean 'allowedOrigins'?)");
+			expect(line).not.toContain('AllowedOrigins');
 		} finally {
 			warn.mockRestore();
 		}
@@ -126,7 +167,8 @@ describe('the dev plugin does not drop its options in silence', () => {
 		try {
 			uws({ turboMode: true });
 			const line = String(warn.mock.calls[0][0]);
-			expect(line).toContain('turboMode');
+			expect(line).toContain('a string of 9 UTF-16 code units');
+			expect(line).not.toContain('turboMode');
 			expect(line, 'a wrong guess in a warning is worse than none').not.toContain('did you mean');
 		} finally {
 			warn.mockRestore();

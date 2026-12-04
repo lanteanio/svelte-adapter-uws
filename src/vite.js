@@ -462,6 +462,7 @@ import { dispatchIngressFrame, bindIngress, ingressOkFrame, ingressBoundFrame, i
 import { LIVENESS_CAP, LIVENESS_FRAME, isLivenessProbe } from './runtime/handler/liveness.js';
 import { renderAppShell, createDashboardSnapshots, checkDashboardAccess } from './dev-dashboard.js';
 import { registerGameIngress, relayClientGame, prepareGamePublish } from './runtime/handler/game-ingress.js';
+import { describeValue } from './runtime/utils/option-values.js';
 import { WS_CURSOR_MOVE_DISPATCH, dispatchCursorMoveToMessageHook, registerCursorMoveIngress } from './runtime/handler/cursor-ingress.js';
 import { now, monotonicNow, randomFloat, randomU32, randomUuid, randomBytes } from './runtime/runtime.js';
 
@@ -511,7 +512,7 @@ export default function uws(options = {}) {
 	// must refuse here too, not ride through `vite dev` as an ignorable
 	// warning and fail the first production build.
 	assertSharedOptionValues(options, (key) => `the uws() dev plugin option ${key}`);
-	const unknownPluginKeys = describeUnknownOptionKeys(options, KNOWN_PLUGIN_OPTION_KEYS);
+	const unknownPluginKeys = describeUnknownOptionKeys(options, KNOWN_PLUGIN_OPTION_KEYS, undefined, describeValue);
 	if (unknownPluginKeys.length) {
 		console.warn(
 			`[adapter-uws] unknown uws() plugin option(s): ${unknownPluginKeys.join(', ')} - ` +
@@ -548,7 +549,7 @@ export default function uws(options = {}) {
 		const endpoint = (name, configured, fallback) => {
 			const own = options[name];
 			if (own != null && configured != null && own !== configured) {
-				throw new Error(`[adapter-uws] uws({ ${name}: ${JSON.stringify(own)} }) disagrees with websocket.${name}: ${JSON.stringify(configured)}. Name it once on the adapter to use the same path in development and production.`);
+				throw new Error(`[adapter-uws] uws({ ${name} }) disagrees with websocket.${name}. Name it once on the adapter to use the same path in development and production.`);
 			}
 			const value = own ?? configured ?? fallback;
 			if (typeof value !== 'string' || !value.startsWith('/')) {

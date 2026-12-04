@@ -141,12 +141,12 @@ describeUWS('mount path spelling against real clients and the real router', () =
 
 describe('mount path refusals', () => {
 	it.each([
-		['/gesundheit-prüfung', /"ü" \(U\+00FC\), which clients send percent-encoded; write the path as "\/gesundheit-pr%C3%BCfung"/],
-		['/a b', /U\+0020.*write the path as "\/a%20b"/],
-		['/a#b', /"#".*"\/a%23b"/],
-		['/a?b', /"\?".*"\/a%3Fb"/],
-		['/pr%c3%bcfung', /lowercase hex.*"\/pr%C3%BCfung"/],
-		['/%70ath', /escapes a character clients send as it is; write the path as "\/path"/],
+		['/gesundheit-prüfung', /contains a character clients send percent-encoded/],
+		['/a b', /contains a character clients send percent-encoded/],
+		['/a#b', /contains a character clients send percent-encoded/],
+		['/a?b', /contains a character clients send percent-encoded/],
+		['/pr%c3%bcfung', /lowercase hex. Use uppercase hex digits in path escapes/],
+		['/%70ath', /escapes a character clients send as it is. Write that character without an escape/],
 		['/a%2Fb', /"%2F", an encoded "\/"/],
 		['/a%zzb', /starts no two-digit escape/],
 		['/a%FFb', /do not decode to UTF-8/],
@@ -187,10 +187,10 @@ describe('mount path refusals', () => {
 			if (spelling === ch) {
 				expect(mountPathProblem(raw), raw).toBeNull();
 				const escaped = '/a%' + ch.charCodeAt(0).toString(16).toUpperCase() + 'b';
-				expect(mountPathProblem(escaped), escaped).toContain('escapes a character clients send as it is; write the path as ' + JSON.stringify(raw));
+				expect(mountPathProblem(escaped), escaped).toContain('escapes a character clients send as it is');
 			} else {
-				expect(mountPathProblem(raw), raw).toContain('which clients send percent-encoded; write the path as ' + JSON.stringify('/a' + spelling + 'b'));
-				expect(mountPathProblem(raw, { prefix: true }), raw).toContain('a prefix mount takes no escapes');
+				expect(mountPathProblem(raw), raw).toContain('contains a character clients send percent-encoded');
+				expect(mountPathProblem(raw, { prefix: true }), raw).toContain('A prefix mount takes no escapes');
 				expect(mountPathProblem('/a' + spelling + 'b'), spelling).toBeNull();
 			}
 		}
@@ -217,8 +217,8 @@ describe('mount path refusals', () => {
 		expect(mountPathProblem('/ops%C3%BC', { prefix: true })).toMatch(/prefix mount is spelled in plain ASCII \(letters, digits/);
 		for (const value of ['/betrieb-übersicht', '/a b', '/a"b', '/a<b>', '/a^b', '/a`b', '/a{b}', '/a#b', '/a?b']) {
 			const problem = mountPathProblem(value, { prefix: true });
-			expect(problem, value).toMatch(/a prefix mount takes no escapes; spell it in plain ASCII \(letters, digits/);
-			expect(problem, value).not.toMatch(/write the path as/);
+			expect(problem, value).toMatch(/A prefix mount takes no escapes, so use plain ASCII \(letters, digits/);
+			expect(problem, value).not.toContain(value);
 		}
 	});
 });
@@ -254,11 +254,11 @@ describe('adapter options', () => {
 	});
 
 	it('refuses two mounts on one path and an exact mount under the admin prefix', () => {
-		expect(refusal({ healthCheckPath: '/ws', websocket: true })).toMatch(/healthCheckPath \("\/ws"\) must differ from websocket\.path/);
-		expect(refusal({ websocket: { adminPath: '/__ops', authPath: '/__ops/auth' } })).toMatch(/websocket\.authPath \("\/__ops\/auth"\) sits at or under websocket\.adminPath/);
+		expect(refusal({ healthCheckPath: '/ws', websocket: true })).toMatch(/healthCheckPath must differ from websocket\.path/);
+		expect(refusal({ websocket: { adminPath: '/__ops', authPath: '/__ops/auth' } })).toMatch(/websocket\.authPath sits at or under websocket\.adminPath/);
 		expect(refusal({ healthCheckPath: '/__realtime/health', websocket: true })).toMatch(/sits at or under websocket\.adminPath/);
 		expect(refusal({ websocket: { upgradeAdmission: { maxConnections: 5, waitingRoom: { admitCheckPath: '/readyz' } } } }))
-			.toMatch(/admitCheckPath \("\/readyz"\) must differ from readinessCheckPath/);
+			.toMatch(/admitCheckPath must differ from readinessCheckPath/);
 	});
 
 	it('accepts nested and trailing-slash exact mounts, and ignores what an inactive feature would mount', () => {
@@ -277,25 +277,33 @@ describe('adapter options', () => {
 		expect(refusal({ healthCheckPath: '', readinessCheckPath: '/healthz' })).toBeNull();
 	});
 
+	it('explains an invalid spelling without echoing the original or canonical path', () => {
+		const invalid = '/sample status';
+		const message = refusal({ healthCheckPath: invalid });
+		expect(message).toMatch(/contains a character clients send percent-encoded/);
+		expect(message).not.toContain(invalid);
+		expect(message).not.toContain('/sample%20status');
+	});
+
 	it('describes a value JSON cannot render without throwing', () => {
 		const circular = {};
 		circular.self = circular;
-		expect(refusal({ healthCheckPath: 10n })).toMatch(/healthCheckPath must be a path string starting with '\/' - got 10\./);
-		expect(refusal({ readinessCheckPath: '/r', healthCheckPath: circular })).toMatch(/got \[object Object\]\./);
+		expect(refusal({ healthCheckPath: 10n })).toMatch(/healthCheckPath must be a path string starting with '\/'\. Received a value of type bigint\./);
+		expect(refusal({ readinessCheckPath: '/r', healthCheckPath: circular })).toMatch(/Received a value of type object\./);
 	});
 });
 
 describe('dev plugin options', () => {
 	it('refuses an unreachable endpoint or dashboard path', () => {
-		expect(() => uws({ handler: '/x', path: '/w s' })).toThrow(/websocket\.path contains U\+0020/);
-		expect(() => uws({ handler: '/x', authPath: '/auth?x' })).toThrow(/websocket\.authPath contains "\?"/);
-		expect(() => uws({ handler: '/x', dashboard: { path: '/diagnose-übersicht' } })).toThrow(/dashboard\.path contains "ü"/);
+		expect(() => uws({ handler: '/x', path: '/w s' })).toThrow(/websocket\.path contains a character clients send percent-encoded/);
+		expect(() => uws({ handler: '/x', authPath: '/auth?x' })).toThrow(/websocket\.authPath contains a character clients send percent-encoded/);
+		expect(() => uws({ handler: '/x', dashboard: { path: '/diagnose-übersicht' } })).toThrow(/dashboard\.path contains a character clients percent-encode/);
 		expect(() => uws({ handler: '/x', dashboard: { path: '/diagnose-%C3%BCbersicht' } })).toThrow(/dashboard\.path contains an escape/);
 	});
 
 	it('refuses an endpoint the dashboard prefix would answer', () => {
 		expect(() => uws({ handler: '/x', authPath: '/__diag/auth', dashboard: { path: '/__diag' } }))
-			.toThrow(/websocket\.authPath \("\/__diag\/auth"\) sits at or under the uws\(\) dev plugin option dashboard\.path/);
+			.toThrow(/websocket\.authPath sits at or under the uws\(\) dev plugin option dashboard\.path/);
 		// The dashboard beneath an exact endpoint answers paths the endpoint never does.
 		expect(() => uws({ handler: '/x', authPath: '/__diag', dashboard: { path: '/__diag/board' } })).not.toThrow();
 	});
@@ -311,9 +319,9 @@ describe('dev plugin options', () => {
 
 	it('checks the adapter-declared endpoints once it reads them', async () => {
 		await expect(uws({ dashboard: { path: '/__ws' } }).configResolved(kitConfig({})))
-			.rejects.toThrow(/websocket\.authPath \("\/__ws\/auth"\) sits at or under the uws\(\) dev plugin option dashboard\.path/);
+			.rejects.toThrow(/websocket\.authPath sits at or under the uws\(\) dev plugin option dashboard\.path/);
 		await expect(uws().configResolved(kitConfig({ websocketPath: '/w s' })))
-			.rejects.toThrow(/websocket\.path contains U\+0020/);
+			.rejects.toThrow(/websocket\.path contains a character clients send percent-encoded/);
 		await expect(uws().configResolved(kitConfig({ websocketAuthPath: '/auth%c3%bc' })))
 			.rejects.toThrow(/websocket\.authPath writes an escape in lowercase hex/);
 	});
@@ -321,14 +329,14 @@ describe('dev plugin options', () => {
 
 describeUWS('createTestServer options', () => {
 	it.each([
-		[{ healthCheckPath: '/gesundheit-prüfung' }, /healthCheckPath contains "ü"/],
-		[{ readinessCheckPath: '/ready ' }, /readinessCheckPath contains U\+0020/],
-		[{ wsPath: '/w#s' }, /wsPath contains "#"/],
+		[{ healthCheckPath: '/gesundheit-prüfung' }, /healthCheckPath contains a character clients send percent-encoded/],
+		[{ readinessCheckPath: '/ready ' }, /readinessCheckPath contains a character clients send percent-encoded/],
+		[{ wsPath: '/w#s' }, /wsPath contains a character clients send percent-encoded/],
 		[{ adminPath: '/*ops' }, /adminPath has a segment starting with "\*"/],
-		[{ upgradeAdmission: { maxConcurrent: 2, waitingRoom: { path: '/warte raum' } } }, /waitingRoom\.path contains U\+0020/],
+		[{ upgradeAdmission: { maxConcurrent: 2, waitingRoom: { path: '/warte raum' } } }, /waitingRoom\.path contains a character clients send percent-encoded/],
 		[{ upgradeAdmission: { maxConcurrent: 2, waitingRoom: { admitCheckPath: '/check/./now' } } }, /waitingRoom\.admitCheckPath contains a "\." segment/],
 		[{ healthCheckPath: '/__realtime/health' }, /sits at or under the createTestServer option adminPath/],
-		[{ readinessCheckPath: '/ws' }, /readinessCheckPath \("\/ws"\) must differ from the createTestServer option wsPath/]
+		[{ readinessCheckPath: '/ws' }, /readinessCheckPath must differ from the createTestServer option wsPath/]
 	])('refuses %j', async (options, why) => {
 		await expect(createTestServer(options)).rejects.toThrow(why);
 	});

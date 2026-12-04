@@ -25,6 +25,7 @@ import { directoryOptionWarning, kitAliases, resolveAliasedModule } from './modu
 import { compileAccessibleWaitingRoomTemplate } from './runtime/utils/waiting-room-template.js';
 import { normalizeMessageAdmission } from './runtime/utils/message-admission.js';
 import { assertMountPath, assertDistinctMounts } from './runtime/utils/mount-path.js';
+import { describeValue } from './runtime/utils/option-values.js';
 
 const runtimeDir = fileURLToPath(new URL('./runtime', import.meta.url).href);
 
@@ -624,13 +625,13 @@ export default function (opts = {}) {
 		if (!warmupOption.paths.every((p) => typeof p === 'string' && p[0] === '/')) {
 			throw new Error(
 				`warmup.paths must be an array of absolute pathname strings starting with '/' ` +
-				`(e.g. ['/', '/dashboard']), got ${JSON.stringify(warmupOption.paths)}.`
+				`(e.g. ['/', '/dashboard']). The array contains an entry that is not an absolute pathname string.`
 			);
 		}
 		warmupPaths = warmupOption.paths.slice();
 	} else {
 		throw new Error(
-			`warmup must be true, false, or an object like { paths: ['/'] }, got ${JSON.stringify(warmupOption)}.`
+			`warmup must be true, false, or an object like { paths: ['/'] }, got ${describeValue(warmupOption)}.`
 		);
 	}
 	const tracingOption = opts.tracing;
@@ -655,13 +656,13 @@ export default function (opts = {}) {
 			throw new Error(
 				`readinessCheckPath must be an absolute path string starting with '/' ` +
 				`(e.g. '/readyz'), or false to disable the readiness route - ` +
-				`got ${JSON.stringify(readinessCheckPath)}.`
+				`got ${describeValue(readinessCheckPath)}.`
 			);
 		}
 		assertMountPath('readinessCheckPath', readinessCheckPath);
 		if (healthCheckPath !== false && readinessCheckPath === healthCheckPath) {
 			throw new Error(
-				`readinessCheckPath ('${readinessCheckPath}') must differ from healthCheckPath ('${healthCheckPath}') - ` +
+				`readinessCheckPath must differ from healthCheckPath - ` +
 				`liveness and readiness are distinct probes (a readiness 503 during drain must not trip a liveness restart).`
 			);
 		}
@@ -675,14 +676,8 @@ export default function (opts = {}) {
 	const staticCacheControl = normalizeStaticCacheControl(opts.staticCacheControl);
 
 	if (opts.staticDotfiles !== undefined && typeof opts.staticDotfiles !== 'boolean') {
-		// JSON.stringify throws on a BigInt and erases functions and Symbols;
-		// String() throws on a null-prototype object. The tag form renders any
-		// object, String() everything else.
-		const shown = typeof opts.staticDotfiles === 'object' && opts.staticDotfiles !== null
-			? Object.prototype.toString.call(opts.staticDotfiles)
-			: String(opts.staticDotfiles);
 		throw new Error(
-			`staticDotfiles must be a boolean - got ${shown} (${typeof opts.staticDotfiles}). ` +
+			`staticDotfiles must be a boolean - got ${describeValue(opts.staticDotfiles)}. ` +
 			'The default (false) refuses every dot-segment static path, except that a ' +
 			'top-level .well-known/ keeps serving its own non-dot files; true indexes ' +
 			'and serves them all.'
@@ -700,7 +695,7 @@ export default function (opts = {}) {
 	if (waitingRoomRenderer != null && typeof waitingRoomRenderer !== 'string') {
 		throw new Error(
 			`websocket.upgradeAdmission.waitingRoom.renderer must be a module path string ` +
-			`(e.g. './src/lib/server/waiting-room.js') - got ${JSON.stringify(waitingRoomRenderer)}.`
+			`(e.g. './src/lib/server/waiting-room.js') - got ${describeValue(waitingRoomRenderer)}.`
 		);
 	}
 	if (typeof waitingRoomRenderer === 'string' && waitingRoomRenderer.trim() === '') {
@@ -720,29 +715,23 @@ export default function (opts = {}) {
 	if (websocket?.handler != null && typeof websocket.handler !== 'string') {
 		throw new Error(
 			`websocket.handler must be a path string (e.g. './src/lib/server/ws.js') - ` +
-			`got ${JSON.stringify(websocket.handler)}.`
+			`got ${describeValue(websocket.handler)}.`
 		);
 	}
 
 	// Every path the adapter mounts, checked when the config is read so a
 	// misspelled mount fails `vite dev` and the build alike, before any bundling.
 	const wsPath = websocket?.path ?? '/ws';
-	if (wsPath[0] !== '/') {
-		throw new Error(
-			`websocket.path must start with '/' - got '${wsPath}'. ` +
-			`Use '/${wsPath}' instead.`
-		);
+	if (typeof wsPath !== 'string' || wsPath[0] !== '/') {
+		throw new Error(`websocket.path must start with '/' and be a path string - got ${describeValue(wsPath)}.`);
 	}
 	const wsAuthPath = websocket?.authPath ?? '/__ws/auth';
-	if (wsAuthPath[0] !== '/') {
-		throw new Error(
-			`websocket.authPath must start with '/' - got '${wsAuthPath}'. ` +
-			`Use '/${wsAuthPath}' instead.`
-		);
+	if (typeof wsAuthPath !== 'string' || wsAuthPath[0] !== '/') {
+		throw new Error(`websocket.authPath must start with '/' and be a path string - got ${describeValue(wsAuthPath)}.`);
 	}
 	if (wsAuthPath === wsPath) {
 		throw new Error(
-			`websocket.authPath ('${wsAuthPath}') must differ from websocket.path ('${wsPath}').`
+			'websocket.authPath must differ from websocket.path.'
 		);
 	}
 	// Admin / observability route prefix. The adapter auto-mounts the WS
@@ -759,7 +748,7 @@ export default function (opts = {}) {
 			throw new Error(
 				`websocket.adminPath must be an absolute path string starting with '/' ` +
 				`(e.g. '/__realtime'), or false to disable the auto-mounted admin route - ` +
-				`got ${JSON.stringify(adminPath)}.`
+				`got ${describeValue(adminPath)}.`
 			);
 		}
 		adminPath = adminPath.replace(/\/+$/, '');
@@ -770,7 +759,7 @@ export default function (opts = {}) {
 		}
 		if (adminPath === wsPath || adminPath === wsAuthPath) {
 			throw new Error(
-				`websocket.adminPath ('${adminPath}') must differ from websocket.path ('${wsPath}') and websocket.authPath ('${wsAuthPath}').`
+				'websocket.adminPath must differ from websocket.path and websocket.authPath.'
 			);
 		}
 	}
@@ -1180,7 +1169,7 @@ export default function (opts = {}) {
 					if (!Number.isInteger(w.compute) || w.compute < 0) {
 						throw new Error(
 							`websocket.workers.compute must be a non-negative integer (how many of the ` +
-							`${envPrefix}CLUSTER_WORKERS total are compute workers), got ${JSON.stringify(w.compute)}.`
+							`${envPrefix}CLUSTER_WORKERS total are compute workers), got ${describeValue(w.compute, { min: 0 })}.`
 						);
 					}
 					computeWorkers = w.compute;

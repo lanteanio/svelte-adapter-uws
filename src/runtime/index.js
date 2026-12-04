@@ -24,6 +24,7 @@ import { emitOperationalDiagnostic, listenFailureDiagnostic } from './utils/oper
 import { emitOperationalEvent, diagnosticError } from './diagnostic.js';
 import { ADAPTER_ERROR_IDS, adapterConsoleLine } from './error-registry.js';
 import { privateValueMetadata } from './utils/observability-privacy.js';
+import { describeValue } from './utils/option-values.js';
 import { formatVersionBanner, runtimeVersionInfo } from './version-info.js';
 
 // systemd readiness + watchdog (auto-detected from NOTIFY_SOCKET; a no-op
@@ -71,8 +72,11 @@ function prefixedSettingHint(name) {
 function parseIntEnv(name, raw, min) {
 	const trimmed = raw.trim();
 	const n = Number(trimmed);
-	if (trimmed === '' || !Number.isInteger(n)) throw new Error(`${ENV_PREFIX}${name} must be a valid integer, got "${raw}"`);
-	if (n < min) throw new Error(`${ENV_PREFIX}${name} must be >= ${min}, got ${n}`);
+	if (trimmed === '' || !Number.isInteger(n)) {
+		const shape = trimmed === '' ? 'a blank string' : describeValue(Number.isFinite(n) ? n : raw);
+		throw new Error(`${ENV_PREFIX}${name} must be a valid integer, got ${shape}.`);
+	}
+	if (n < min) throw new Error(`${ENV_PREFIX}${name} must be >= ${min}, got ${describeValue(n, { min })}.`);
 	return n;
 }
 
@@ -900,7 +904,7 @@ if (is_primary) {
 					component: 'runtime.cluster',
 					event: 'cluster.worker-error',
 					severity: 'error',
-					dataClass: 'pseudonymous',
+					dataClass: 'application',
 					message: 'A worker thread reported an error.',
 					attributes: { error: msg.error }
 				});
@@ -1195,7 +1199,7 @@ if (is_primary) {
 				component: 'runtime.cluster',
 				event: 'cluster.worker-error',
 				severity: 'error',
-				dataClass: 'pseudonymous',
+				dataClass: 'application',
 				message: 'A worker thread reported an error.',
 				attributes: { error: diagnosticError(err) }
 			});

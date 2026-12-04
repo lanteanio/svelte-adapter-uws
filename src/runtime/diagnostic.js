@@ -22,8 +22,9 @@ export { DIAGNOSTIC_PREFIX, DIAGNOSTIC_SCHEMA_VERSION, createDiagnostic, formatD
 const OPERATIONAL_EVENT_SINK = Symbol.for('lantean.operational-event-sink.v1');
 const OPERATIONAL_EVENT_SINK_REGISTRY = Symbol.for('lantean.operational-event-sink-registry.v1');
 
-// Hook failures retain application error text for an explicitly configured sink.
-// The default console and sink-failure fallback print only the stable identity.
+// The hook events selected below retain application error text for a configured
+// sink. The default console and sink-failure fallback for these events print
+// the stable error identity.
 function consoleSafeHookDiagnostic(record) {
 	if (record.source !== 'svelte-adapter-uws') return record;
 	let errorId;

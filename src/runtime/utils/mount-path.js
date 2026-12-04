@@ -20,29 +20,11 @@
 // escapes: the catch-all keeps an encoded target out of the admin prefix by
 // reading its ASCII escapes, which only covers a prefix spelled in plain ASCII.
 
-const ESCAPE = /%[0-9A-Fa-f]{2}/g;
+import { describeValue } from './option-values.js';
+
 const BARE_PERCENT = /%(?![0-9A-Fa-f]{2})/;
 const LOWERCASE_ESCAPE = /%(?:[0-9a-f][a-f]|[a-f][0-9a-f])/;
 const UTF8 = new TextDecoder('utf-8', { fatal: true });
-
-/**
- * A value for an error message that never throws, whatever it is.
- * @param {unknown} value
- */
-function shown(value) {
-	if (typeof value === 'string') return JSON.stringify(value);
-	if (typeof value === 'object' && value !== null) return Object.prototype.toString.call(value);
-	return String(value);
-}
-
-/** @param {string} ch */
-function quoted(ch) {
-	const code = ch.codePointAt(0) ?? 0;
-	const hex = 'U+' + code.toString(16).toUpperCase().padStart(4, '0');
-	if (code <= 0x20 || code === 0x7f) return hex;
-	if (code > 0x7e) return `"${ch}" (${hex})`;
-	return ch === '"' ? `'"'` : `"${ch}"`;
-}
 
 /**
  * The path with every escape decoded, or null when the escapes are not UTF-8.
@@ -135,12 +117,12 @@ export function mountPathProblem(value, options = {}) {
 			// A separator, a backslash and the characters the parser drops have
 			// reasons of their own, given below.
 			if (ch !== '/' && !SEPARATE_REASON.test(ch) && clientChar(ch) !== ch) {
-				return `contains ${quoted(ch)}, which clients send percent-encoded, and a prefix mount takes no escapes; spell it in plain ASCII (${PLAIN_ASCII})`;
+				return `contains a character clients percent-encode. A prefix mount takes no escapes, so use plain ASCII (${PLAIN_ASCII})`;
 			}
 		}
 	}
 	if (LOWERCASE_ESCAPE.test(value)) {
-		return `writes an escape in lowercase hex, which clients never send; write the path as ${JSON.stringify(value.replace(ESCAPE, (m) => m.toUpperCase()))}`;
+		return 'writes an escape in lowercase hex. Use uppercase hex digits in path escapes';
 	}
 	const decoded = decodePath(value);
 	if (decoded === null) return 'contains escapes that do not decode to UTF-8 text, which no client sends for a path';
@@ -169,10 +151,10 @@ export function mountPathProblem(value, options = {}) {
 	if (/%2F/i.test(value)) return 'contains "%2F", an encoded "/" that clients send as a separator';
 	for (const ch of value) {
 		if (ch !== '%' && ch !== '/' && clientChar(ch) !== ch) {
-			return `contains ${quoted(ch)}, which clients send percent-encoded; write the path as ${JSON.stringify(spelling)}`;
+			return 'contains a character clients send percent-encoded. Percent-encode that character';
 		}
 	}
-	return `escapes a character clients send as it is; write the path as ${JSON.stringify(spelling)}`;
+	return 'escapes a character clients send as it is. Write that character without an escape';
 }
 
 /**
@@ -187,7 +169,7 @@ export function assertMountPath(option, value, ErrorType = Error, options = {}) 
 	const problem = mountPathProblem(value, options);
 	if (problem === null) return;
 	throw new ErrorType(
-		`${option} ${problem} - got ${shown(value)}. A mounted path is matched on the request target exactly ` +
+		`${option} ${problem}. Received ${describeValue(value)}. A mounted path is matched on the request target exactly ` +
 		'as a client sends it: the WHATWG URL spelling with uppercase escapes, and no segment starting with ":" or "*".'
 	);
 }
@@ -215,7 +197,7 @@ export function assertDistinctMounts(exact, prefixes = [], ErrorType = Error) {
 	for (const [option, path] of exact) {
 		const other = seen.get(path);
 		if (other !== undefined) {
-			throw new ErrorType(`${option} (${JSON.stringify(path)}) must differ from ${other}; both would mount ${JSON.stringify(path)}.`);
+			throw new ErrorType(`${option} must differ from ${other}. Both options mount the same path.`);
 		}
 		seen.set(path, option);
 	}
@@ -224,8 +206,7 @@ export function assertDistinctMounts(exact, prefixes = [], ErrorType = Error) {
 		for (const [option, path] of exact) {
 			if (path === prefix || withoutTrailingSlash(path) === prefix || path.startsWith(prefix + '/')) {
 				throw new ErrorType(
-					`${option} (${JSON.stringify(path)}) sits at or under ${prefixOption} (${JSON.stringify(prefixPath)}), ` +
-					`which answers every path beneath it; move one of them.`
+					`${option} sits at or under ${prefixOption}, which answers every path beneath its prefix. Move one of them.`
 				);
 			}
 		}
