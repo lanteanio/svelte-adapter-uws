@@ -702,13 +702,17 @@ function createConnection(options, urlResolver, authPreflight, openStream) {
 		plane?.clear();
 	}
 
+	function clearSocketAttemptTimer() {
+		if (socketAttemptTimer !== null) clearTimer(socketAttemptTimer);
+		socketAttemptTimer = null;
+	}
+
 	function cancelAttempt() {
 		connectionGeneration++;
 		const abort = resolveAbort;
 		resolveAbort = null;
 		resolveInFlight = null;
-		if (socketAttemptTimer !== null) clearTimer(socketAttemptTimer);
-		socketAttemptTimer = null;
+		clearSocketAttemptTimer();
 		authPreflight?.cancel();
 		abort?.abort();
 	}
@@ -797,8 +801,7 @@ function createConnection(options, urlResolver, authPreflight, openStream) {
 		plane?.attempt();
 		if (ws) {
 			ws = null;
-			if (socketAttemptTimer !== null) clearTimer(socketAttemptTimer);
-			socketAttemptTimer = null;
+			clearSocketAttemptTimer();
 			clearSubscriptionRetries();
 			statusStore.set('disconnected');
 			if (!currentAttempt(generation)) return;
@@ -837,15 +840,12 @@ function createConnection(options, urlResolver, authPreflight, openStream) {
 		// no resume, sends queued forever). Each handler acts only while its
 		// socket is still the current one.
 		const sock = ws;
-		// A handshake the network never answers leaves the socket CONNECTING with
-		// no event to act on. Closing it fails the attempt, and its close event
-		// takes the ordinary reconnect path.
-		const attemptTimer = setTimer(() => {
-			if (ws === sock && sock.readyState === SOCKET_CONNECTING) {
-				try { disconnectSocket(); } catch { /* already failing */ }
-			}
-		}, ATTEMPT_TIMEOUT_MS);
-		socketAttemptTimer = attemptTimer;
+		// A silent or rejected handshake can leave the socket in CONNECTING.
+		// Settle the attempt ourselves if the transport has not done so.
+		function failHandshake() {
+			if (ws === sock && sock.readyState === SOCKET_CONNECTING) abandonSocket();
+		}
+		socketAttemptTimer = setTimer(failHandshake, ATTEMPT_TIMEOUT_MS);
 		// Read inbound binary frames as ArrayBuffer (default is Blob, which is
 		// async to read). Cannot regress the realtime upload layer: that layer
 		// only EMITS binary (0x01/0x02) and receives upload results as JSON on
@@ -869,9 +869,8 @@ function createConnection(options, urlResolver, authPreflight, openStream) {
 		livenessSupported = false;
 
 		ws.onopen = () => {
-			clearTimer(attemptTimer);
-			if (socketAttemptTimer === attemptTimer) socketAttemptTimer = null;
 			if (ws !== sock) return;
+			clearSocketAttemptTimer();
 			reconnectAttemptReserved = false;
 			resetBackoff();
 			lastCloseCode = 0;
@@ -1104,19 +1103,18 @@ function createConnection(options, urlResolver, authPreflight, openStream) {
 		};
 
 		ws.onclose = (event) => {
-			clearTimer(attemptTimer);
-			if (socketAttemptTimer === attemptTimer) socketAttemptTimer = null;
 			// Replacing or pausing a socket already cleared its retry state. A
 			// late close must not clear retries belonging to the new socket.
 			if (ws !== sock) return;
+			clearSocketAttemptTimer();
 			reconnectAttemptReserved = false;
 			clearSubscriptionRetries();
 			clearLiveness();
 			ws = null;
 			const generation = connectionGeneration;
 			if (debug) console.log('[ws] disconnected');
-			lastCloseCode = event?.code || 0;
-			lastCloseReason = event?.reason || '';
+			const code = lastCloseCode = event?.code || 0;
+			const reason = lastCloseReason = event?.reason || '';
 			if (intentionallyClosed) {
 				// User-initiated termination is not a failure cause; clear
 				// any prior failure so the (status='failed', failure=null)
@@ -1126,15 +1124,13 @@ function createConnection(options, urlResolver, authPreflight, openStream) {
 				return;
 			}
 
-			const code = lastCloseCode;
-			const reason = lastCloseReason;
-			const cls = (refreshOnUnauthorized && code === UNAUTHORIZED_CLOSE_CODE) ? 'RETRY' : classifyCloseCode(event?.code);
+			const cls = (refreshOnUnauthorized && code === UNAUTHORIZED_CLOSE_CODE) ? 'RETRY' : classifyCloseCode(code);
 			if (cls === 'TERMINAL') {
 				// Server has permanently rejected this client  - do not retry.
 				// Use ws.end(4401, reason) or ws.end(1008, reason) on the server when
 				// credentials are invalid or the connection is forbidden, to stop the
 				// retry loop; ws.close() sends no code and reads here as 1006.
-				if (debug) console.warn('[ws] connection permanently closed by server (code ' + event?.code + ')');
+				if (debug) console.warn('[ws] connection permanently closed by server (code ' + code + ')');
 				terminalClosed = true;
 				if (code === REVOCATION_CLOSE_CODE && REVOCATION_TOKEN.test(reason)) {
 					const revocation = { code, reason };
@@ -1185,9 +1181,7 @@ function createConnection(options, urlResolver, authPreflight, openStream) {
 			if (currentAttempt(generation)) scheduleReconnect();
 		};
 
-		ws.onerror = () => {
-			// onclose fires after this - reconnect is handled there
-		};
+		ws.onerror = failHandshake;
 	}
 
 	/**
@@ -1386,11 +1380,12 @@ function createConnection(options, urlResolver, authPreflight, openStream) {
 	// is classified and scheduled exactly as for a real drop; the browser's
 	// own close event later finds the socket replaced and is ignored.
 	/** @param {string} reason */
-	function abandonSocket(reason) {
+	function abandonSocket(reason = '') {
 		const sock = ws;
 		if (!sock) return;
+		// Retire the socket before close(), which can synchronously re-enter onerror.
+		sock.onclose?.(/** @type {any} */ ({ code: 1006, reason }));
 		try { sock.close(); } catch { /* already closing */ }
-		if (ws === sock) sock.onclose?.(/** @type {any} */ ({ code: 1006, reason }));
 	}
 
 	function clearLiveness() {

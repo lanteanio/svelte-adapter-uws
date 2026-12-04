@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as client from '../src/client.js';
 import { resetRuntimeEnv, setRuntimeEnv } from '../src/client-runtime.js';
+import { ATTEMPT_TIMEOUT_MS } from '../src/client-connection.js';
 
 class ControlledSocket {
 	static CONNECTING = 0;
@@ -30,7 +31,7 @@ class ControlledSocket {
 	close() { this.readyState = 2; }
 	open() { this.readyState = 1; this.onopen?.(); }
 	closed(code = 1000, reason = '') { this.readyState = 3; this.onclose?.({ code, reason }); }
-	failUpgrade() { this.onerror?.(); this.readyState = 3; this.onclose?.({ code: 1006, reason: '' }); }
+	failUpgrade() { this.readyState = 3; this.onerror?.(); this.onclose?.({ code: 1006, reason: '' }); }
 	receive(value) { this.onmessage?.({ data: JSON.stringify(value) }); }
 	frames() { return this.sent.map((value) => (typeof value === 'string' ? JSON.parse(value) : value)); }
 }
@@ -664,6 +665,40 @@ describe('per-attempt resolveUrl connection provider', () => {
 	});
 
 	describe('failed browser upgrade and close contract compatibility', () => {
+		it.each(['error without close', 'no error or close'])('retires a stuck handshake once after %s', async (mode) => {
+			const seen = [];
+			const resolveUrl = vi.fn(async (ctx) => {
+				seen.push({ code: ctx.lastCloseCode, reason: ctx.lastCloseReason });
+				return 'wss://app.test/ws?ticket=stuck-' + seen.length;
+			});
+			connect({ resolveUrl });
+			await flush();
+			const stuck = latest();
+			const close = vi.spyOn(stuck, 'close').mockImplementation(() => {
+				// Node 22 may re-enter onerror synchronously while still CONNECTING.
+				stuck.onerror?.();
+				stuck.readyState = ControlledSocket.CLOSING;
+			});
+
+			if (mode === 'error without close') stuck.onerror?.();
+			else await vi.advanceTimersByTimeAsync(ATTEMPT_TIMEOUT_MS);
+
+			expect(close).toHaveBeenCalledTimes(1);
+			expect(statuses.at(-1)).toBe('disconnected');
+			expect(failures.at(-1)).toMatchObject({ kind: 'ws-close', class: 'RETRY', code: 1006 });
+			await vi.advanceTimersByTimeAsync(1000);
+			expect(sockets()).toHaveLength(2);
+			latest().open();
+
+			// A stale platform close cannot change the active status or start another retry.
+			stuck.closed(4403, 'session_revoked');
+			await vi.advanceTimersByTimeAsync(60_000);
+			expect(statuses.at(-1)).toBe('open');
+			expect(seen).toEqual([{ code: 0, reason: '' }, { code: 1006, reason: '' }]);
+			expect(sockets()).toHaveLength(2);
+			expect(revocations.at(-1)).toBeNull();
+		});
+
 		it('treats failed browser upgrade (1006) as retryable backoff and re-invokes resolveUrl', async () => {
 			let seq = 0;
 			const seen = [];

@@ -30,6 +30,7 @@ describe('resolveUrl against a real single-use-ticket WebSocket server (ws)', ()
 	let validTickets;
 	let spentTickets;
 	let rejectedUpgrades;
+	let rejectionStatus;
 	let connectedSockets;
 	let client;
 	let connection;
@@ -46,6 +47,7 @@ describe('resolveUrl against a real single-use-ticket WebSocket server (ws)', ()
 		validTickets = new Set();
 		spentTickets = new Set();
 		rejectedUpgrades = [];
+		rejectionStatus = '401 Unauthorized';
 		connectedSockets = [];
 
 		httpServer = http.createServer();
@@ -55,8 +57,7 @@ describe('resolveUrl against a real single-use-ticket WebSocket server (ws)', ()
 			const ticket = parsed.searchParams.get('ticket');
 			if (!ticket || !validTickets.has(ticket)) {
 				rejectedUpgrades.push({ ticket, key: req.headers['sec-websocket-key'] });
-				socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
-				socket.destroy();
+				socket.end('HTTP/1.1 ' + rejectionStatus + '\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
 				return;
 			}
 			// Single-use: consume the ticket immediately on admission.
@@ -93,7 +94,8 @@ describe('resolveUrl against a real single-use-ticket WebSocket server (ws)', ()
 		await closed;
 	});
 
-	it('mints fresh single-use credentials per reconnect, recovers from failed 401 upgrade, and preserves subscriptions', async () => {
+	it.each(['401 Unauthorized', '403 Forbidden'])('reconnects after %s with a fresh ticket and preserves subscriptions', async (status) => {
+		rejectionStatus = status;
 		const attempts = [];
 		let spentCopy = null;
 		let callCount = 0;
@@ -110,7 +112,7 @@ describe('resolveUrl against a real single-use-ticket WebSocket server (ws)', ()
 					return `ws://127.0.0.1:${port}/ws?ticket=${first}`;
 				}
 				if (callCount === 2) {
-					// Return the already-spent ticket to provoke a real HTTP 401 upgrade rejection.
+					// Return the already-spent ticket to provoke an HTTP upgrade rejection.
 					return { status: 'ok', url: `ws://127.0.0.1:${port}/ws?ticket=${spentCopy}` };
 				}
 				const fresh = mintTicket('fresh');
@@ -125,7 +127,7 @@ describe('resolveUrl against a real single-use-ticket WebSocket server (ws)', ()
 		connectedSockets[0].send(JSON.stringify({ topic: 'feed', event: 'item', data: 'one', seq: 1 }));
 		await waitFor(() => received.includes('one'));
 
-		// Drop socket #1 -> attempt 2 presents spent ticket -> real 401 -> generic 1006 -> attempt 3 mints fresh ticket!
+		// Drop socket #1 -> attempt 2 presents spent ticket -> rejected upgrade -> generic 1006 -> attempt 3 mints fresh ticket!
 		connectedSockets[0].close(1012, 'restart');
 		await waitFor(() => connectedSockets.length === 2);
 		expect(rejectedUpgrades.length).toBeGreaterThanOrEqual(1);
