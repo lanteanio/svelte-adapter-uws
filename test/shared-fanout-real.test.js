@@ -15,6 +15,8 @@ import { ADAPTER_ERROR_IDS } from '../src/runtime/error-registry.js';
 
 const describeUWS = hasUWS ? describe : describe.skip;
 const fixtureDir = fileURLToPath(new URL('./fixture', import.meta.url));
+const SHARED_FANOUT_TEST_BUDGET_MS = REAL_BOOT_BUDGET_MS + 30_000;
+
 const CAP = 'real.shared:1';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -366,5 +368,5 @@ describeUWS('built-runtime shared binary fan-out saturation and relay', () => {
 		// Close client cleanly before afterAll shuts down the worker App.
 		client.terminate();
 		client = null;
-	}, REAL_BOOT_BUDGET_MS + 30_000);
+	}, SHARED_FANOUT_TEST_BUDGET_MS);
 });

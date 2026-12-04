@@ -27,7 +27,7 @@
 import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from 'vitest';
 import { parseDiagnostic, setOperationalEventSink } from '../src/runtime/diagnostic.js';
 import { spawn, execFileSync } from 'node:child_process';
-import { cpSync, existsSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { request as httpRequest } from 'node:http';
 import { createServer } from 'node:net';
@@ -273,11 +273,6 @@ describeUWS('the app shutdown hook under the shutdown budget', () => {
 	// and swaps only the one generated module the build writes the app's ws
 	// handler into. Everything the assertions then run through - the race, the
 	// budget, the ordering, the state transitions - is the production module.
-	//
-	// The copy needs its own `node_modules` because the runtime imports
-	// uWebSockets.js by name and Node resolves that by walking up from the
-	// importing file; a link back to the repo's is enough and costs nothing.
-	const repoNodeModules = fileURLToPath(new URL('../node_modules', import.meta.url));
 	/** @type {any[]} */
 	const copies = [];
 	let copyRoot;
@@ -288,7 +283,9 @@ describeUWS('the app shutdown hook under the shutdown budget', () => {
 		expect(buildFixtureOnce('default'), 'fixture build must succeed').toBe(true);
 		envBefore = EVAL_TIME_ENV.map((key) => [key, process.env[key]]);
 		for (const key of EVAL_TIME_ENV) delete process.env[key];
-		copyRoot = mkdtempSync(join(tmpdir(), 'lifecycle-wshook-'));
+		// Keep copies under the app so both its dependencies and the adapter's
+		// package subpaths resolve through the same ancestry as the build.
+		copyRoot = mkdtempSync(join(fixtureDir, 'build-lifecycle-wshook-'));
 	}, 400000);
 
 	afterAll(() => {
@@ -299,6 +296,7 @@ describeUWS('the app shutdown hook under the shutdown budget', () => {
 			if (value === undefined) delete process.env[key];
 			else process.env[key] = value;
 		}
+		if (copyRoot) rmSync(copyRoot, { recursive: true, force: true, maxRetries: 3 });
 	});
 
 	/**
@@ -309,7 +307,6 @@ describeUWS('the app shutdown hook under the shutdown budget', () => {
 	async function runtimeWithWsHook(name, probeKey, source) {
 		const out = join(copyRoot, name);
 		cpSync(join(fixtureDir, 'build'), out, { recursive: true });
-		symlinkSync(repoNodeModules, join(out, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
 		writeFileSync(join(out, 'server', 'ws-handler.js'), source.replace(/PROBE_KEY/g, JSON.stringify(probeKey)));
 		const lifecycle = await import(pathToFileURL(join(out, 'handler', 'lifecycle.js')).href);
 		copies.push(lifecycle);
@@ -991,26 +988,25 @@ describeUWS('a cluster worker drained while it is still booting', () => {
 	// operator reconstructs a bad rollout from, so the ORDER is the assertion.
 	/** @type {import('node:child_process').ChildProcess | null} */
 	let child = null;
+	let copyRoot;
 
-	afterEach(() => {
-		if (child && !child.killed) {
-			try { child.kill('SIGKILL'); } catch { /* already gone */ }
+	afterEach(async () => {
+		if (child && child.exitCode === null && child.signalCode === null) {
+			const exited = new Promise((resolve) => child.once('exit', resolve));
+			if (!child.killed && child.kill('SIGKILL')) await exited;
 		}
 		child = null;
+		if (copyRoot) rmSync(copyRoot, { recursive: true, force: true, maxRetries: 3 });
+		copyRoot = undefined;
 	});
 
 	it('leaves the rotation immediately instead of announcing itself ready first', async () => {
 		expect(buildFixtureOnce('default'), 'fixture build must succeed').toBe(true);
-		const dir = mkdtempSync(join(tmpdir(), 'lifecycle-clusterdrain-'));
-		const out = join(dir, 'build');
+		copyRoot = mkdtempSync(join(fixtureDir, 'build-lifecycle-clusterdrain-'));
+		const out = join(copyRoot, 'build');
 		// A private copy, because the app's slow `init` hook is the whole scenario
 		// and the shipped fixture does not have one.
 		cpSync(join(fixtureDir, 'build'), out, { recursive: true });
-		symlinkSync(
-			fileURLToPath(new URL('../node_modules', import.meta.url)),
-			join(out, 'node_modules'),
-			process.platform === 'win32' ? 'junction' : 'dir'
-		);
 		writeFileSync(join(out, 'server', 'ws-handler.js'), [
 			'export async function init() {',
 			'	await new Promise((r) => setTimeout(r, 3000));',
@@ -1019,7 +1015,7 @@ describeUWS('a cluster worker drained while it is still booting', () => {
 			''
 		].join('\n'));
 
-		const entry = join(dir, 'entry.mjs');
+		const entry = join(copyRoot, 'entry.mjs');
 		writeFileSync(entry, [
 			"process.stdin.on('data', (d) => { if (String(d).includes('shutdown')) process.emit('SIGTERM'); });",
 			'process.stdin.unref();',

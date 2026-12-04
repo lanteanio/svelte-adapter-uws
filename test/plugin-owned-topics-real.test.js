@@ -9,7 +9,8 @@
 // authorization.
 
 import { afterEach, describe, expect, it } from 'vitest';
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { parse } from 'acorn';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -18,23 +19,42 @@ import { hasUWS, connectRealClient } from './helpers/real-runtime.js';
 import { bootViteDev } from './helpers/vite-dev.js';
 
 const src = fileURLToPath(new URL('../src/', import.meta.url));
-const MODULE_GRAPH = [
-	'subscriptions.js',
-	'runtime/utils/ws-symbols.js',
-	'runtime/utils/caps.js',
-	'runtime/utils/subscribe-policy.js',
-	'runtime/utils/subscription-topics.js',
-	'runtime/utils/topic.js'
-];
+const entry = path.join(src, 'subscriptions.js');
 
 async function loadPluginCopy() {
 	const dir = mkdtempSync(path.join(tmpdir(), 'adapter-uws-plugin-copy-'));
-	for (const file of MODULE_GRAPH) {
-		mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
-		copyFileSync(path.join(src, file), path.join(dir, file));
+	const dispose = () => rmSync(dir, { recursive: true, force: true });
+	const copied = new Set();
+	/** @param {string} file */
+	function copyModule(file) {
+		if (copied.has(file)) return;
+		copied.add(file);
+		const relative = path.relative(src, file);
+		if (relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) {
+			throw new Error('Plugin dependency is outside the source tree: ' + file);
+		}
+		const source = readFileSync(file, 'utf8');
+		const out = path.join(dir, relative);
+		mkdirSync(path.dirname(out), { recursive: true });
+		writeFileSync(out, source);
+		// Follow static relative imports and re-exports, including cycles, so
+		// the copy always contains the same dependency graph as the package.
+		const ast = parse(source, { ecmaVersion: 'latest', sourceType: 'module' });
+		for (const node of ast.body) {
+			const specifier = node.source?.value;
+			if (specifier?.startsWith('./') || specifier?.startsWith('../')) {
+				copyModule(path.resolve(path.dirname(file), specifier));
+			}
+		}
 	}
-	const copy = await import(pathToFileURL(path.join(dir, 'subscriptions.js')).href);
-	return { copy, dispose: () => rmSync(dir, { recursive: true, force: true }) };
+	try {
+		copyModule(entry);
+		const copy = await import(pathToFileURL(path.join(dir, 'subscriptions.js')).href);
+		return { copy, dispose };
+	} catch (error) {
+		dispose();
+		throw error;
+	}
 }
 
 function pluginHandler(plugin, { mark }) {
