@@ -1,8 +1,7 @@
 {
   "schemaVersion": 1,
   "artifact": "delivery-authorization-recipient-queue-traces",
-  "implementationRevision": "0.6.0-next.98",
-  "description": "Portable synthetic conformance traces for one recipient delivery-authorization queue (RT-2587). Replayed against both the independent bounded reference model and the real implementation (and follower adapters: ws, bunserve, cpp).",
+  "description": "Portable synthetic conformance traces for one recipient delivery-authorization queue. The same traces replay against the reference model and the adapter implementation.",
   "invariants": [
     "no-send-closed",
     "no-overtake",
@@ -19,8 +18,7 @@
     {
       "id": "trace-1-async-close-allow-late-drain",
       "title": "enqueue -> async authorization -> close -> allow -> late drain",
-      "seed": "rt2587-trace-1",
-      "implementationRevision": "0.6.0-next.98",
+      "seed": "delivery-queue-trace-1",
       "config": {
         "maxPendingBytes": 512,
         "timeoutMs": 50,
@@ -67,8 +65,7 @@
     {
       "id": "trace-2-blocked-transport-fifo-drain",
       "title": "enqueue A -> transport blocked -> enqueue B -> control C -> drain",
-      "seed": "rt2587-trace-2",
-      "implementationRevision": "0.6.0-next.98",
+      "seed": "delivery-queue-trace-2",
       "config": {
         "maxPendingBytes": 1024,
         "timeoutMs": 50,
@@ -136,8 +133,7 @@
     {
       "id": "trace-3-policy-change-delayed-result",
       "title": "enqueue -> policy change -> delayed result meets blocked transport -> re-decided on drain",
-      "seed": "rt2587-trace-3",
-      "implementationRevision": "0.6.0-next.98",
+      "seed": "delivery-queue-trace-3",
       "config": {
         "maxPendingBytes": 1024,
         "timeoutMs": 50,
@@ -199,8 +195,7 @@
     {
       "id": "trace-4-limit-boundary-cleanup",
       "title": "enqueue at limit -> one more dropped -> deny cleanup",
-      "seed": "rt2587-trace-4",
-      "implementationRevision": "0.6.0-next.98",
+      "seed": "delivery-queue-trace-4",
       "config": {
         "maxPendingBytes": 400,
         "timeoutMs": 50,
@@ -257,8 +252,7 @@
     {
       "id": "trace-5-reject-throw-timeout",
       "title": "authorization rejects / throws / times out at exact deadline equality + malformed secret redaction",
-      "seed": "rt2587-trace-5",
-      "implementationRevision": "0.6.0-next.98",
+      "seed": "delivery-queue-trace-5",
       "config": {
         "maxPendingBytes": 512,
         "timeoutMs": 50,
@@ -361,8 +355,7 @@
     {
       "id": "trace-6-reentrant-enqueue-close",
       "title": "callback reenters enqueue / close",
-      "seed": "rt2587-trace-6",
-      "implementationRevision": "0.6.0-next.98",
+      "seed": "delivery-queue-trace-6",
       "config": {
         "maxPendingBytes": 512,
         "timeoutMs": 50,
@@ -449,8 +442,7 @@
     {
       "id": "trace-7-replace-recipient-old-callback",
       "title": "close old recipient -> replacement -> old callback",
-      "seed": "rt2587-trace-7",
-      "implementationRevision": "0.6.0-next.98",
+      "seed": "delivery-queue-trace-7",
       "config": {
         "maxPendingBytes": 512,
         "timeoutMs": 50,

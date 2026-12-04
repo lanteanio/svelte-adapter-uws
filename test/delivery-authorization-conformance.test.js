@@ -1,32 +1,9 @@
-// Independent bounded reference model, 10-invariant checks, portable
-// versioned traces, and seeded delta-minimizing exploration for one recipient
-// delivery-authorization queue inside `svelte-adapter-uws/sim`.
-//
-// Experiment Card:
-// - Question: Does `src/runtime/utils/delivery-authorization.js` satisfy all 10
-//   recipient-queue safety, ordering, deadline-equality, ref-release, and
-//   diagnostic-redaction invariants and match an independent bounded reference
-//   model across all 7 initial traces and bounded seeded action histories?
-// - Pins: `svelte-adapter-uws@0.6.0-next.98`, `DELIVERY_CONFORMANCE_SCHEMA_VERSION = 1`,
-//   `test-vectors/delivery-authorization-traces.json`, `createScheduler` virtual clock.
-// - Contract: Frozen linearization points L1-L5 (inline fast-path, admission bound
-//   `buffered + pending <= maxPendingBytes`, revocation re-decision when transport
-//   fills, exact boundary `now === deadline`, FIFO reentrancy & replacement isolation).
-// - Oracle provenance: `createDeliveryQueueModel` implemented independently from
-//   the frozen spec (zero code shared with `delivery-authorization.js`).
-// - Workloads: 7 portable versioned initial traces + 120 bounded seeded histories
-//   (up to 18 actions each over mixed sizes 0/normal/limit-adjacent, sync/async/
-//   throw/reject/invalid policies, reentrant enqueue/close, block/drain, close/replace).
-// - Held-out cases: Explicit zero-byte binary/control frames, exact deadline-1 vs
-//   deadline equality, deferred reentrant send after socket close, and planted-bug
-//   mutant SUT proving delta-minimization catches and shrinks discrepancies.
-// - Budget: Deterministic virtual-clock execution, < 2s total runtime, zero I/O.
-// - Acceptance: 7/7 initial traces pass all 10 invariants with 0 model/SUT mismatches;
-//   120/120 bounded seeded histories report `"no discrepancy within the declared scope"`;
-//   planted mutant SUT is caught, minimized, and preserves original alongside minimized.
+// Portable recipient-queue traces replay against the adapter and the reference model.
+// Seeded histories also exercise the discrepancy minimizer.
 
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import packageManifest from '../package.json' with { type: 'json' };
 import {
 	DELIVERY_CONFORMANCE_SCHEMA_VERSION,
 	createDeliveryQueueModel,
@@ -64,6 +41,7 @@ describe('portable delivery-authorization conformance traces', () => {
 			expect(result.firstMismatch, result.firstMismatch?.detail).toBeNull();
 			expect(result.ok).toBe(true);
 			expect(result.schemaVersion).toBe(DELIVERY_CONFORMANCE_SCHEMA_VERSION);
+			expect(result.implementationRevision).toBe(packageManifest.version);
 		});
 	}
 });
@@ -73,7 +51,7 @@ describe('held-out edge cases and boundary invariants', () => {
 		const trace = {
 			schemaVersion: DELIVERY_CONFORMANCE_SCHEMA_VERSION,
 			id: 'heldout-zero-size-frames',
-			seed: 'rt2587-heldout-zero',
+			seed: 'delivery-queue-heldout-zero',
 			config: { maxPendingBytes: 512, timeoutMs: 30, closeOnOverflow: false },
 			actions: [
 				{ type: 'policyChange', mode: 'async', deniedTopics: [] },
@@ -105,7 +83,7 @@ describe('held-out edge cases and boundary invariants', () => {
 		const trace = {
 			schemaVersion: DELIVERY_CONFORMANCE_SCHEMA_VERSION,
 			id: 'heldout-deadline-equality',
-			seed: 'rt2587-heldout-deadline',
+			seed: 'delivery-queue-heldout-deadline',
 			config: { maxPendingBytes: 512, timeoutMs: 25, closeOnOverflow: false },
 			actions: [
 				{ type: 'policyChange', mode: 'async', deniedTopics: [] },
@@ -131,7 +109,7 @@ describe('held-out edge cases and boundary invariants', () => {
 		const trace = {
 			schemaVersion: DELIVERY_CONFORMANCE_SCHEMA_VERSION,
 			id: 'heldout-reentrant-enqueue-and-close-no-send',
-			seed: 'rt2587-heldout-reentrant-close',
+			seed: 'delivery-queue-heldout-reentrant-close',
 			config: { maxPendingBytes: 512, timeoutMs: 50, closeOnOverflow: false },
 			actions: [
 				{
@@ -168,7 +146,7 @@ describe('held-out edge cases and boundary invariants', () => {
 		const trace = {
 			schemaVersion: DELIVERY_CONFORMANCE_SCHEMA_VERSION,
 			id: 'heldout-cross-connection-late-denial',
-			seed: 'rt2587-heldout-cross-conn-late-deny',
+			seed: 'delivery-queue-heldout-cross-conn-late-deny',
 			config: { maxPendingBytes: 512, timeoutMs: 50, closeOnOverflow: false },
 			actions: [
 				{ type: 'policyChange', mode: 'async', deniedTopics: [] },
@@ -197,7 +175,7 @@ describe('held-out edge cases and boundary invariants', () => {
 		const trace = {
 			schemaVersion: DELIVERY_CONFORMANCE_SCHEMA_VERSION,
 			id: 'heldout-omitted-authid-and-reentrant-held-refs',
-			seed: 'rt2587-heldout-reentrant-refs',
+			seed: 'delivery-queue-heldout-reentrant-refs',
 			config: { maxPendingBytes: 512, timeoutMs: 50, closeOnOverflow: false },
 			actions: [
 				{
@@ -254,6 +232,7 @@ describe('bounded seeded history exploration and delta-minimization', () => {
 		expect(report.firstMismatch, JSON.stringify(report.firstMismatch, null, 2)).toBeNull();
 		expect(report.ok).toBe(true);
 		expect(report.status).toBe('no discrepancy within the declared scope');
+		expect(report.scope.implementationRevision).toBe(packageManifest.version);
 		expect(report.historiesChecked).toBe(120);
 		expect(report.totalStepsChecked).toBeGreaterThan(500);
 	});
@@ -288,11 +267,15 @@ describe('bounded seeded history exploration and delta-minimization', () => {
 			count: 40,
 			startSeed: 1,
 			maxSteps: 18,
+			implementationRevision: 'custom-implementation',
 			sutFactory: mutantFactory
 		});
 		expect(report.ok).toBe(false);
 		expect(report.status).toBe('discrepancy');
 		expect(report.firstMismatch).not.toBeNull();
+		expect(report.scope.implementationRevision).toBe('custom-implementation');
+		expect(report.firstMismatch.original.implementationRevision).toBe('custom-implementation');
+		expect(report.firstMismatch.minimized.implementationRevision).toBe('custom-implementation');
 		// Preserves original failing history alongside the shrunk minimized reproducer.
 		expect(report.firstMismatch.original.actions.length).toBeGreaterThanOrEqual(report.firstMismatch.minimized.actions.length);
 		expect(report.firstMismatch.minimized.actions.length).toBeLessThanOrEqual(5);

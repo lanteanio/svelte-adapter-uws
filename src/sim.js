@@ -19,6 +19,7 @@ import { createResourceTracker } from './runtime/leak-detect.js';
 import { structuralResourceProbes } from './runtime/leak-probes.js';
 import { createClusterRelay, createClusterBus, createSupervisor, clusterFinalState, checkNoMisdelivery, checkStateConvergence } from './runtime/sim-cluster.js';
 import { runSteadyState, faultClasses } from './runtime/steadystate.js';
+import packageManifest from '../package.json' with { type: 'json' };
 
 // Building blocks for composing a custom multi-instance runner over the SAME
 // virtual clock and seam (e.g. a redis/postgres-backed sim in a downstream
@@ -1228,7 +1229,7 @@ export const DELIVERY_CONFORMANCE_SCHEMA_VERSION = 1;
 
 const DELIVERY_ENTRY_OVERHEAD = 128;
 const DELIVERY_SECRET_SENTINEL = 'SECRET_CREDENTIAL_DO_NOT_LEAK';
-const DELIVERY_DEFAULT_REVISION = '0.6.0-next.98';
+const DELIVERY_DEFAULT_REVISION = packageManifest.version;
 
 /**
  * Build a deterministic, synthetic, credential-free payload for a delivery
@@ -2614,7 +2615,7 @@ export async function runDeliveryConformanceTrace(trace, opts = {}) {
  * queue conformance explorer using `createSeededRng`.
  *
  * @param {string} seed
- * @param {{ maxSteps?: number, maxPendingBytesChoices?: number[], timeoutMsChoices?: number[] }} [bounds]
+ * @param {{ maxSteps?: number, maxPendingBytesChoices?: number[], timeoutMsChoices?: number[], implementationRevision?: string }} [bounds]
  */
 function generateDeliveryHistory(seed, bounds = {}) {
 	const rng = createSeededRng(seed);
@@ -2733,7 +2734,7 @@ function generateDeliveryHistory(seed, bounds = {}) {
 		schemaVersion: DELIVERY_CONFORMANCE_SCHEMA_VERSION,
 		id: 'generated-' + seed,
 		seed,
-		implementationRevision: DELIVERY_DEFAULT_REVISION,
+		implementationRevision: bounds.implementationRevision ?? DELIVERY_DEFAULT_REVISION,
 		config: { maxPendingBytes, timeoutMs, closeOnOverflow, startEpoch: FIXED_EPOCH },
 		actions
 	};
@@ -2828,7 +2829,7 @@ export async function exploreDeliveryConformance(opts = {}) {
 	let totalStepsChecked = 0;
 
 	for (const seed of seeds) {
-		const trace = generateDeliveryHistory(seed, { maxSteps });
+		const trace = generateDeliveryHistory(seed, { maxSteps, implementationRevision: scope.implementationRevision });
 		const res = await runDeliveryConformanceTrace(trace, { sutFactory: opts.sutFactory });
 		historiesChecked++;
 		totalStepsChecked += res.stepsExecuted;
