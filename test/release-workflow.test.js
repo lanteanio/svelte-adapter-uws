@@ -1,5 +1,6 @@
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -394,6 +395,46 @@ describe('trusted release workflow', () => {
 		expect(verifyFirst).not.toBe(workflow);
 		expect(validateReleaseWorkflow(verifyFirst, pkg, policy).join('\n')).toContain('exactly, in order');
 	});
+
+	it('executes the retained-artifact pack step with the real lifecycle enabled', () => {
+		const shell = interpreter(['pwsh', 'powershell'], ['-NoProfile', '-Command', 'exit 0'], 'PowerShell');
+		if (!shell) return;
+		const step = parse(workflow).jobs.verify.steps.find((entry) => entry.id === 'pack');
+		expect(step?.run).toBeTruthy();
+		const root = fileURLToPath(new URL('..', import.meta.url));
+		const nativeRoot = join('node_modules', 'uWebSockets.js');
+		const listed = spawnSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8' });
+		expect(listed.status, listed.stderr).toBe(0);
+		const directory = mkdtempSync(join(tmpdir(), 'uws-retained-artifact-'));
+		try {
+			const checkout = join(directory, 'checkout');
+			for (const path of listed.stdout.split('\0').filter(Boolean)) {
+				const target = join(checkout, path);
+				mkdirSync(dirname(target), { recursive: true });
+				copyFileSync(join(root, path), target);
+			}
+			cpSync(join(root, nativeRoot), join(checkout, nativeRoot), { recursive: true, dereference: true });
+			const output = join(directory, 'output.txt');
+			const executionPolicy = process.platform === 'win32' ? ['-ExecutionPolicy', 'Bypass'] : [];
+			const run = spawnSync(shell, ['-NoProfile', '-NonInteractive', ...executionPolicy, '-Command', step.run], {
+				cwd: checkout,
+				encoding: 'utf8',
+				windowsHide: true,
+				timeout: 120_000,
+				env: { ...process.env, GITHUB_OUTPUT: output, npm_config_ignore_scripts: 'false' }
+			});
+			expect(run.error).toBeUndefined();
+			expect(run.status, run.stdout + run.stderr).toBe(0);
+			const raw = readFileSync(output);
+			const receipt = raw.toString(raw[0] === 0xff && raw[1] === 0xfe ? 'utf16le' : 'utf8').trim();
+			const filename = `${pkg.name}-${pkg.version}.tgz`;
+			const artifact = 'release-artifacts/' + filename;
+			const sha256 = createHash('sha256').update(readFileSync(join(checkout, artifact))).digest('hex');
+			expect(receipt.split(/\r?\n/)).toEqual([`tarball=${artifact}`, `filename=${filename}`, `sha256=${sha256}`]);
+		} finally {
+			rmSync(directory, { recursive: true, force: true });
+		}
+	}, 150_000);
 
 	// The structural mutations below prove the comparison cannot be REMOVED. This
 	// proves it WORKS, by running the step's own script text - lifted out of the

@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import {
 	cpSync,
 	existsSync,
@@ -192,10 +192,6 @@ describe('0.5 to 0.6 executable migration route', () => {
 			expect(verifier.readAcceptedNativeManifest()).toEqual(accepted);
 			expect(verifier.verifyNativeIntegrity().directory).toBe(bundled);
 
-			// Check a digest mismatch using inert metadata and the untouched install.
-			expect(() => verifier.verifyNativeIntegrity(bundled, differentExpectedDigest))
-				.toThrow(/payload file changed: source_commit/);
-
 			// Load and exercise the real consumer from a child. Windows can only
 			// remove the bundled native DLL after the child has exited.
 			execFileSync(process.execPath, ['verify-wire.mjs'], {
@@ -203,6 +199,22 @@ describe('0.5 to 0.6 executable migration route', () => {
 				encoding: 'utf8',
 				timeout: 30_000
 			});
+
+			// Corrupt the first byte of this scratch install's binary. The child
+			// must give the bundled verifier's error before the OS can load it.
+			const file = `uws_${process.platform}_${process.arch}_${process.versions.modules}.node`;
+			const binaryPath = path.join(bundled, file);
+			const bytes = readFileSync(binaryPath);
+			bytes[0] ^= 0xff;
+			writeFileSync(binaryPath, bytes);
+			const refused = spawnSync(process.execPath, ['verify-wire.mjs'], {
+				cwd: consumer,
+				encoding: 'utf8',
+				timeout: 30_000
+			});
+			expect(refused.error).toBeUndefined();
+			expect(refused.status).not.toBe(0);
+			expect(refused.stderr).toContain('a payload file changed: ' + file);
 		} finally {
 			rmSync(temp, { recursive: true, force: true });
 		}

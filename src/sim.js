@@ -6,6 +6,7 @@
 //
 // Public subpath: `svelte-adapter-uws/sim`.
 
+import { createRequire } from 'node:module';
 import { createScheduler, createSeededRng, createFaultEngine, DEFAULT_SEED, FIXED_EPOCH } from './runtime/sim-core.js';
 import { createInMemoryApp, createInMemoryUwsHelpers } from './runtime/sim-inmemory.js';
 import { setRuntimeEnv, resetRuntimeEnv } from './runtime/runtime.js';
@@ -19,7 +20,8 @@ import { createResourceTracker } from './runtime/leak-detect.js';
 import { structuralResourceProbes } from './runtime/leak-probes.js';
 import { createClusterRelay, createClusterBus, createSupervisor, clusterFinalState, checkNoMisdelivery, checkStateConvergence } from './runtime/sim-cluster.js';
 import { runSteadyState, faultClasses } from './runtime/steadystate.js';
-import packageManifest from '../package.json' with { type: 'json' };
+
+const packageManifest = createRequire(import.meta.url)('../package.json');
 
 // Building blocks for composing a custom multi-instance runner over the SAME
 // virtual clock and seam (e.g. a redis/postgres-backed sim in a downstream
