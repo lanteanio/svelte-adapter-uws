@@ -342,7 +342,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `copyUpgradeUserData` now drops top-level `__proto__` and native uWebSockets.js `WebSocket` method names before reading values so client-influenced upgrade user data cannot alter the socket prototype or shadow native transport methods, and early open setup runs inside containment (closing only the affected connection with code 1011).
 
-- `parseCookies` in `src/runtime/cookies.js` now trims only ASCII spaces (`0x20`) and horizontal tabs (`0x09`), matching `cookie` 0.7.x and 2.x so non-ASCII whitespace such as `\u00a0` or `\u2000` cannot alias cookie names across upgrade, authenticate, and SvelteKit SSR routes (retaining RFC 6265 quote stripping matching `cookie` 0.7.2).
+- `parseCookies` trims ASCII spaces and horizontal tabs from cookie names and preserves other characters in the header value it receives. The native runtime passes the header through uWebSockets.js header normalization before the JavaScript cookie parser runs.
 
 - With `TRUSTED_PROXIES` configured, `X-Forwarded-For` chains shorter than `XFF_DEPTH` are now walked from right to left to return the first unlisted hop instead of falling back immediately to the proxy transport address; fallback to the effective transport address applies only when every entry present in a short chain is listed (or when no allowlist is configured).
 
