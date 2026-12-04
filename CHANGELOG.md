@@ -163,7 +163,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Browser builds can import the CRDT client and channel without resolving server socket utilities. CRDT and smooth cell clients keep only their decoding paths, and bundlers can drop unused codec modules while retaining plugin registration on import.
 
-- Client bundles keep binary ingress writers and HTTP authentication preflight code only when their imports use those features. An ingress consumer added after WebSocket negotiation can use the existing connection.
+- Client bundles include binary ingress writers when an import uses ingress binding, and HTTP authentication preflight when they import `connect()`. An ingress consumer added after WebSocket negotiation can use the existing connection.
 
 - Require origin-form request targets for application routing in the native handler, test server, and Vite plugin.
 

@@ -160,6 +160,14 @@ describe('browser client bundle size', () => {
 		expect(bundle.text).not.toContain('auth-preflight');
 	});
 
+	it('keeps ingress writers out of common connection and subscription imports', async () => {
+		for (const name of ['connect', 'on', 'crud']) {
+			const bundle = await bundleForBrowser(ENTRIES[name]);
+			expect(Object.keys(bundle.modules), name).not.toContain('src/client-ingress.js');
+			expect(bundle.text, name).not.toContain('ingress-bind');
+		}
+	});
+
 	it('leaves resolveUrl and auth preflight out of entries that never import connect', async () => {
 		for (const name of ['status', 'on', 'crud']) {
 			const bundle = await bundleForBrowser(ENTRIES[name]);

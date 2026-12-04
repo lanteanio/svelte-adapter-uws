@@ -1,5 +1,6 @@
 {
-	"src/client-connection.js": ["failureStore.set","frames.epochs.set","frames.seqs.set","ingressBindings.set","overloadsStore.set","permaClosedStore.set","revokedStore.set","statusStore.set","wireIds.set"],
+	"src/client-connection.js": ["failureStore.set","frames.epochs.set","frames.seqs.set","overloadsStore.set","permaClosedStore.set","revokedStore.set","statusStore.set","wireIds.set"],
+	"src/client-ingress.js": ["ingressBindings.set"],
 	"src/client-runtime.js": ["current.timers.set"],
 	"src/client-topics.js": ["accumulated.set","eStore.set","eventStores.set","eventsStore.set","lastSeenEpochs.set","lastSeenSeqs.set","link.denials.set","pendingRecoveries.set","pendingRetryRefs.set","rateLimitedTopics.set","tStore.set","topicRefCounts.set","topicStores.set","wireDecoderStates.set"],
 	"src/client.js": ["output.set","timestamps.set","wireCodecs.set"],
