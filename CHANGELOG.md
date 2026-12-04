@@ -128,7 +128,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - **Compatibility:** The accepted native version and binary hashes are unchanged; ABI and platform requirements still apply.
   - **Detail:** [Security engineering detail](#security).
 
-- **Security: the CRDT replica authority enforces update and retained-document byte ceilings.** `createCrdtAuthority` now bounds single updates and total retained document bytes (including Yjs pending structs and deletes) across client updates, cluster sync, persistence loads, and diffs. The authority refuses over-budget or malformed payloads atomically and stages edits when it needs an exact post-merge byte count.
+- **Security: the CRDT replica authority enforces update and retained-document byte ceilings.** `createCrdtAuthority` bounds single updates and total retained bytes, including pending Yjs structs and deletes, across client updates, cluster sync, persistence loads, and diffs, and stages edits when an exact post-merge byte count is needed.
   - **Affects:** Applications and libraries using `createCrdtAuthority` from `svelte-adapter-uws/plugins/crdt/replica`.
   - **Action:** Raise `maxUpdateBytes`, `maxDocumentBytes`, or `maxClusterUpdateBytes` if your documents legitimately exceed the 256 KiB update or 1 MiB document defaults; call `admitUpdate` to inspect typed refusal codes (`UPDATE_TOO_LARGE`, `DOCUMENT_TOO_LARGE`, `MALFORMED_UPDATE`).
   - **Requires:** No new dependency or option; safe finite defaults apply automatically.
