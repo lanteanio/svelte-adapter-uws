@@ -7,9 +7,11 @@ import uws from 'svelte-adapter-uws/vite';
 // The handler is either named on the plugin or auto-discovered (with
 // DRIVE_CASE_DISCOVER set); both resolve under the root the plugin discovers
 // from, rather than taking the adapter's working-directory path.
-// The root Vite resolved is recorded so the caller can check that the build
-// ran with a root spelled differently from the working directory.
+// Set the Vite root's drive spelling explicitly for the case probe. Some
+// Vite versions and Windows environments otherwise preserve the lower-case
+// working-directory spelling, so the build would exercise only one spelling.
 export default defineConfig({
+	root: process.env.DRIVE_CASE_RECORD ? process.cwd().replace(/^[a-z]:/, (drive) => drive.toUpperCase()) : undefined,
 	plugins: [
 		sveltekit({ adapter: adapter({ out: 'build-drive-case', websocket: { metrics: './src/metrics.js' } }) }),
 		uws(process.env.DRIVE_CASE_DISCOVER ? {} : { handler: './src/socket.js' }),
