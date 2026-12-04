@@ -127,6 +127,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - **Requires:** No new dependency or option; safe finite defaults apply automatically.
   - **Compatibility:** Existing valid flows under 256 KiB per update and 1 MiB per document keep working unchanged (`applyUpdate` still returns `Uint8Array | null`); over-budget or malformed persisted blobs now reject `acquire()` with `CrdtAuthorityError`, and `diff()` falls back to canonical full state if a differential output expands past it.
   - **Detail:** [Security engineering detail](#security).
+
+- **Security: Vite checks hosts on WebSocket upgrades and authentication.** Under an unpinned same-origin policy, the adapter uses Vite's configured host policy on both development routes, including over HTTPS, and returns HTTP 403 for a valid hostname that the policy does not allow.
+  - **Affects:** Applications using the Vite development plugin with a custom hostname and no configured origin.
+  - **Action:** Add the hostname to `server.allowedHosts` or set `ORIGIN` to pin your canonical origin.
+  - **Requires:** No new option or dependency.
+  - **Compatibility:** WebSocket upgrade requests using a method other than GET receive HTTP 405 before the application's upgrade hook runs.
+  - **Detail:** [Security engineering detail](#security).
 <!-- consumer-release-summary:end -->
 
 ### Added
@@ -290,6 +297,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Vite development handler reload now tracks in-flight SSR module-runner fetches across HMR updates, failed-import retries, and `server.hmr: false` reloads, rebuilding once after superseded fetches settle instead of comparing only entry namespace identity so a save racing a shared dependency's first transform never retains revision 1. It also observes `evaluatedModules.invalidateModule` on both SvelteKit 2 and 3 to converge HTTP and WebSocket onto one shared dependency namespace when an HTTP import starts during an SSR update, follows `moduleGraph.onFileChange` on the SvelteKit 2 legacy path when `server.hmr: false` (coordinating with delayed async `watchChange` hooks), and tries the original key in `getModulesByFile` before resolving relative paths against `server.watch.cwd` so non-absolute virtual module lookups still succeed (`test/vite-watcher-startup.mjs`, `test/vite-runner-hmr.mjs`, `test/vite-kit-loading.test.js`).
 
 ### Security
+
+- Vite development checks WebSocket upgrade and authentication requests against Vite's configured Host policy when `allowedOrigins` is `'same-origin'` and `ORIGIN` is unset. Requests for valid hosts outside the policy receive HTTP 403, including over HTTPS. Add a custom hostname to `server.allowedHosts` or pin the canonical origin with `ORIGIN`. Requests to the adapter's WebSocket upgrade route that use a method other than GET receive HTTP 405 before the application upgrade hook runs.
 
 - Hardened worker pressure signals and lease-window sizing against single-connection steering and fail-open sampling errors:
   - Client-reported `request-n` `queued` saturation now requires an active granted window, is deduplicated per connection per sample window, is deducted on socket close, and is averaged across live connections (`leaseWorkerSaturation`) so one lying peer on an N-connection worker contributes at most `1 / N` to `platform.pressure.value` while preserving 1:1 backpressure on a single-connection worker.

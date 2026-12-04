@@ -40,12 +40,13 @@ export interface UWSPluginOptions extends SharedAdapterOptions {
 	maxPayloadLength?: number;
 
 	/**
-	 * Skip the dev plugin's `allowedOrigins` enforcement on WSS upgrades.
-	 * The dev plugin enforces origins the same way the production handler
-	 * does; set `true` for local dev scenarios that need to accept WSS
-	 * from arbitrary origins (e.g. a staging client during integration).
-	 *
-	 * Production behavior is unaffected by this flag.
+	 * Skip the development Origin check for WebSocket upgrades and the Vite
+	 * Host allowlist for upgrades and authentication. With unpinned
+	 * `allowedOrigins: 'same-origin'`, the Host policy allows localhost, its
+	 * subdomains, IP literals, and hosts allowed by Vite, including under HTTPS.
+	 * Set `server.allowedHosts` for a custom hostname or `ORIGIN` to pin the
+	 * canonical origin. Authentication uses `authPathRequireOrigin` for its
+	 * Origin check.
 	 *
 	 * @default false
 	 */
