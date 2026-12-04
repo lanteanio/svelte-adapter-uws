@@ -2204,11 +2204,15 @@ export interface CloseContext {
 }
 
 /**
- * Context passed to the `subscribe` handler.
+ * Context passed to the subscription hooks.
  */
 export interface SubscribeContext {
 	/** The platform API - publish, send, topic helpers, etc. */
 	platform: Platform;
+	/** The original wire topic passed to a single-topic authorization hook. */
+	wireTopic?: string;
+	/** Original wire topics in the same order as the batch's logical topics, when supplied. */
+	wireTopics?: readonly string[];
 }
 
 /**
@@ -2700,7 +2704,7 @@ export interface WebSocketHandler<UserData = unknown> {
 		| Promise<Record<string, boolean | SubscribeDenialReason | string> | void>;
 
 	/**
-	 * Called when a client unsubscribes from a topic (ref count reached zero).
+	 * Called with the wire topic when a client unsubscribes (ref count reached zero).
 	 *
 	 * Use this to clean up per-topic state like presence or group membership
 	 * without waiting for the socket to close.

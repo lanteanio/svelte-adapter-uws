@@ -2754,7 +2754,9 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// Both changes reuse the existing envelope and ring frame encoding.
 	// Shared diagnostics now bound provider exceptions and select stable console IDs.
 	// The updated paths handle error text and leave the frame-copy boundary intact.
-	platform: '16ad32c5f6d7f832601b585a30d882663e82923aaa0f2d9689d4c1df8c496e8a',
+	// Subscribe authorization passes original topic strings as hook metadata.
+	// This shares existing strings and leaves frame bytes and admission unchanged.
+	platform: '1a2ea4155e7314a863bf99901926afad20d62db590ce1354b9eae06df8065763',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,

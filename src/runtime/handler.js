@@ -3153,17 +3153,19 @@ if (WS_ENABLED) {
 						// already been enrolled, otherwise refs go unanswered and the
 						// pending entries never settle.
 						const hookTopics = [];
+						const hookWireTopics = prefixGateResults === null ? undefined : [];
 						for (let i = 0; i < valid.length; i++) {
 							if (authzDenied !== null && authzDenied[i]) continue;
 							if (prefixGateResults !== null) {
 								if (prefixGateResults[i].denial !== null) continue;
 								hookTopics.push(prefixGateResults[i].topic);
+								hookWireTopics?.push(valid[i]);
 							} else {
 								hookTopics.push(valid[i]);
 							}
 						}
 						const batchDenials = hookTopics.length > 0
-							? await runSubscribeBatchHook(ws, hookTopics)
+							? await runSubscribeBatchHook(ws, hookTopics, hookWireTopics)
 							: null;
 						// When falling back to per-topic, run the hooks in parallel so
 						// a slow async hook on N topics is one round-trip not N.
@@ -3171,7 +3173,7 @@ if (WS_ENABLED) {
 							? await Promise.all(valid.map((t, i) =>
 								(authzDenied !== null && authzDenied[i]) || (prefixGateResults !== null && prefixGateResults[i].denial !== null)
 									? null
-									: runSubscribeHook(ws, prefixGateResults !== null ? prefixGateResults[i].topic : t)))
+									: runSubscribeHook(ws, prefixGateResults !== null ? prefixGateResults[i].topic : t, t)))
 							: null;
 
 						// Resume-on-subscribe (batch): gap-fill every recover-tagged topic that

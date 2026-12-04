@@ -2558,12 +2558,14 @@ export default function uws(options = {}) {
 	/**
 	 * @param {object} wrapped
 	 * @param {string} topic
+	 * @param {any} [handlers]
+	 * @param {string} [wireTopic]
 	 * @returns {Promise<string | null>}
 	 */
-	async function runSubscribeHookV(wrapped, topic, handlers = userHandlers) {
+	async function runSubscribeHookV(wrapped, topic, handlers = userHandlers, wireTopic = topic) {
 		if (!handlers.subscribe) return null;
 		try {
-			const result = await handlers.subscribe(wrapped, topic, { platform: wrapped.getUserData()[WS_PLATFORM] });
+			const result = await handlers.subscribe(wrapped, topic, { platform: wrapped.getUserData()[WS_PLATFORM], wireTopic });
 			if (result === false) return 'FORBIDDEN';
 			if (typeof result === 'string') return result;
 			return null;
@@ -2576,13 +2578,15 @@ export default function uws(options = {}) {
 	/**
 	 * @param {object} wrapped
 	 * @param {string[]} topics
+	 * @param {any} [handlers]
+	 * @param {string[]} [wireTopics]
 	 * @returns {Promise<Record<string, string> | null>}
 	 */
-	async function runSubscribeBatchHookV(wrapped, topics, handlers = userHandlers) {
+	async function runSubscribeBatchHookV(wrapped, topics, handlers = userHandlers, wireTopics) {
 		if (!handlers.subscribeBatch) return null;
 		let result;
 		try {
-			result = await handlers.subscribeBatch(wrapped, topics, { platform: wrapped.getUserData()[WS_PLATFORM] });
+			result = await handlers.subscribeBatch(wrapped, topics, { platform: wrapped.getUserData()[WS_PLATFORM], wireTopics });
 		} catch (err) {
 			reportSubscribeBatchHookError(err);
 			/** @type {Record<string, string>} */
@@ -2638,11 +2642,11 @@ export default function uws(options = {}) {
 			if (isSubscriptionSettled(wrapped)) return 'FORBIDDEN';
 			hookTopic = prefixResult.topic;
 		}
-		const batchDenials = await runSubscribeBatchHookV(wrapped, [hookTopic], handlers);
+		const batchDenials = await runSubscribeBatchHookV(wrapped, [hookTopic], handlers, hookTopic === topic ? undefined : [topic]);
 		if (batchDenials !== null) {
 			return batchDenials[hookTopic] ?? null;
 		}
-		return await runSubscribeHookV(wrapped, hookTopic, handlers);
+		return await runSubscribeHookV(wrapped, hookTopic, handlers, topic);
 	}
 
 	/**
@@ -5858,23 +5862,25 @@ export default function uws(options = {}) {
 									// Keep the hook's mutable input separate from the
 									// landing queue whose topics/tokens still have to settle.
 									const hookTopics = [];
+									const hookWireTopics = prefixGateResults === null ? undefined : [];
 									for (let i = 0; i < valid.length; i++) {
 										if (authzDeniedV !== null && authzDeniedV[i]) continue;
 										if (prefixGateResults !== null) {
 											if (prefixGateResults[i].denial !== null) continue;
 											hookTopics.push(prefixGateResults[i].topic);
+											hookWireTopics?.push(valid[i]);
 										} else {
 											hookTopics.push(valid[i]);
 										}
 									}
 									const batchDenials = hookTopics.length > 0
-										? await runSubscribeBatchHookV(wrapped, hookTopics, userHandlers)
+										? await runSubscribeBatchHookV(wrapped, hookTopics, userHandlers, hookWireTopics)
 										: null;
 									const perTopicDenials = batchDenials === null && userHandlers.subscribe
 										? await Promise.all(valid.map((t, i) =>
 											(authzDeniedV !== null && authzDeniedV[i]) || (prefixGateResults !== null && prefixGateResults[i].denial !== null)
 												? null
-												: runSubscribeHookV(wrapped, prefixGateResults !== null ? prefixGateResults[i].topic : t, userHandlers)))
+												: runSubscribeHookV(wrapped, prefixGateResults !== null ? prefixGateResults[i].topic : t, userHandlers, t)))
 										: null;
 									const udSubs = /** @type {any} */ (ws).__userData?.[WS_SUBSCRIPTIONS];
 									assert(udSubs instanceof Set, 'subs.shape-batch', null);

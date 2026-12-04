@@ -62,6 +62,13 @@ A different topic under a registered gate or in a `__` namespace is refused.
 Guards may be async. Throws, rejections, and unsupported verdicts refuse the
 subscribe before the app hook runs.
 
+Use the wire topic to key state that the `unsubscribe` hook needs to remove.
+`subscribe` receives the logical topic and exposes `ctx.wireTopic`.
+`subscribeBatch` receives logical topics and exposes the corresponding wire topic
+as `ctx.wireTopics?.[i] ?? topics[i]`. Topics refused before the app hook starts
+are omitted from both arrays. Batch verdicts still use the logical topic as the
+key. `unsubscribe` receives the wire topic as its second argument.
+
 The built server, Vite, and `createTestServer` run the matching guard before
 the app hook for wire single and batch subscribes, `platform.subscribe`, and
 `platform.checkSubscribe`. Observer checks require confirmed membership for

@@ -22,17 +22,26 @@ const CALLS = '__resumeAuthzCalls';
 const MEMBER = '__resumeAuthzMember';
 const ALLOWED = '__resumeAuthzAllowed';
 const PARKED = '__resumeAuthzParked';
+const BOARD_TOPICS = '__resumeAuthzBoardTopics';
 const SUBSCRIPTIONS_SLOT = Symbol.for('adapter-uws.ws.subscriptions');
 const realSetSize = Object.getOwnPropertyDescriptor(Set.prototype, 'size').get;
 
-export function subscribe(ws, topic) {
+export function subscribe(ws, topic, { wireTopic }) {
 	const ud = ws.getUserData();
 	(ud[CALLS] || (ud[CALLS] = [])).push(topic);
+	if (topic.startsWith('board:')) (ud[BOARD_TOPICS] ??= new Map()).set(wireTopic, topic);
 	if (topic.startsWith('private:')) return ud[MEMBER] === topic ? undefined : false;
 	if (topic.startsWith('gate:')) return ud[ALLOWED]?.has(topic) ? undefined : false;
 	if (topic.startsWith('slow:')) return ud[ALLOWED]?.has(topic) ? undefined : 'RATE_LIMITED';
 	if (topic.startsWith('park:')) return ud[ALLOWED]?.has(topic) ? undefined : new Promise((resolve) => { (ud[PARKED] || (ud[PARKED] = [])).push(resolve); });
 	return undefined;
+}
+
+export function unsubscribe(ws, topic, { platform }) {
+	const topics = ws.getUserData()[BOARD_TOPICS];
+	if (!topics?.has(topic)) return;
+	platform.send(ws, 'probe', 'released-board', { wire: topic, logical: topics.get(topic) });
+	topics.delete(topic);
 }
 
 // Resume hook calls per session id, kept by the module so a suite can ask from

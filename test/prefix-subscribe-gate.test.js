@@ -473,6 +473,12 @@ describe('prefix subscribe gate verdict normalization, fail-closed safety, and p
 			client.send({ type: 'calls', nonce: 'board-subscriptions' });
 			const calls = await client.waitFor((frame) => frame?.event === 'calls' && frame.data.nonce === 'board-subscriptions');
 			expect(calls?.parsed.data.topics.sort()).toEqual(['board:first', 'board:second']);
+			for (const name of ['first', 'second']) {
+				const wire = '@board/' + name;
+				client.send({ type: 'unsubscribe', topic: wire });
+				const released = await client.waitFor((frame) => frame?.event === 'released-board' && frame.data.wire === wire);
+				expect(released?.parsed.data).toEqual({ wire, logical: 'board:' + name });
+			}
 			expect(seen).toEqual([
 				['wire', '@board/first'], ['wire', '@board/archived-first'],
 				['wire-batch', '@board/second'], ['wire-batch', '@board/archived-second']
@@ -533,6 +539,42 @@ describe('prefix subscribe gate verdict normalization, fail-closed safety, and p
 });
 
 (hasUWS ? describe : describe.skip)('prefix subscribe gate parity on createTestServer (src/testing.js)', () => {
+	it('pairs native batch setup and teardown with wire topics after filtering denials', async () => {
+		const { createTestServer } = await import('../src/testing.js');
+		const subscriptions = new Map();
+		const released = [];
+		registerPrefixSubscribeGate('@board/', (_ws, topic) => topic === '@board/archive' ? false : topic.slice(7));
+		const server = await createTestServer({
+			handler: {
+				subscribeBatch(_ws, topics, ctx) {
+					for (const [i, topic] of topics.entries()) subscriptions.set(ctx.wireTopics?.[i] ?? topic, topic);
+					return {};
+				},
+				unsubscribe(_ws, topic) {
+					released.push([topic, subscriptions.get(topic)]);
+					subscriptions.delete(topic);
+				}
+			}
+		});
+		let client;
+		try {
+			client = await connectRealClient(server.wsUrl);
+			client.send({ type: 'subscribe-batch', topics: ['@board/live', '@board/archive', 'plain'], ref: 1 });
+			for (const topic of ['@board/live', 'plain']) {
+				const reply = await client.waitFor((frame) => frame?.ref === 1 && frame.topic === topic);
+				expect(reply?.parsed.type).toBe('subscribed');
+				client.send({ type: 'unsubscribe', topic });
+			}
+			const denied = await client.waitFor((frame) => frame?.ref === 1 && frame.topic === '@board/archive');
+			expect(denied?.parsed.type).toBe('subscribe-denied');
+			await expect.poll(() => released).toEqual([['@board/live', 'live'], ['plain', 'plain']]);
+			expect(subscriptions.size).toBe(0);
+		} finally {
+			client?.close();
+			await server.close();
+		}
+	});
+
 	it('runs prefix gate before app hook, rewrites logical topic while preserving wire topic, and composes with plugin-owned prefixes', async () => {
 		const { createTestServer } = await import('../src/testing.js');
 		const appSeen = [];

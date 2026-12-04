@@ -674,11 +674,11 @@ export async function createTestServer(options = {}) {
 
 	/** @param {unknown} ref @returns {ref is number | string} */
 	function hasRefT(ref) { return typeof ref === 'number' || typeof ref === 'string'; }
-	/** @param {any} ws @param {string} topic @returns {Promise<string | null>} */
-	async function runSubscribeHookT(ws, topic) {
+	/** @param {any} ws @param {string} topic @param {string} [wireTopic] @returns {Promise<string | null>} */
+	async function runSubscribeHookT(ws, topic, wireTopic = topic) {
 		if (!handler.subscribe) return null;
 		try {
-			const result = await handler.subscribe(ws, topic, { platform: ws.getUserData()[WS_PLATFORM] });
+			const result = await handler.subscribe(ws, topic, { platform: ws.getUserData()[WS_PLATFORM], wireTopic });
 			if (result === false) return 'FORBIDDEN';
 			if (typeof result === 'string') return result;
 			return null;
@@ -687,12 +687,12 @@ export async function createTestServer(options = {}) {
 			return 'INTERNAL_ERROR';
 		}
 	}
-	/** @param {any} ws @param {string[]} topics @returns {Promise<Record<string, string> | null>} */
-	async function runSubscribeBatchHookT(ws, topics) {
+	/** @param {any} ws @param {string[]} topics @param {string[]} [wireTopics] @returns {Promise<Record<string, string> | null>} */
+	async function runSubscribeBatchHookT(ws, topics, wireTopics) {
 		if (!handler.subscribeBatch) return null;
 		let result;
 		try {
-			result = await handler.subscribeBatch(ws, topics, { platform: ws.getUserData()[WS_PLATFORM] });
+			result = await handler.subscribeBatch(ws, topics, { platform: ws.getUserData()[WS_PLATFORM], wireTopics });
 		} catch (err) {
 			reportSubscribeBatchHookError(err);
 			/** @type {Record<string, string>} */
@@ -736,11 +736,11 @@ export async function createTestServer(options = {}) {
 			if (isSubscriptionSettled(ws)) return 'FORBIDDEN';
 			hookTopic = prefixResult.topic;
 		}
-		const batchDenials = await runSubscribeBatchHookT(ws, [hookTopic]);
+		const batchDenials = await runSubscribeBatchHookT(ws, [hookTopic], hookTopic === topic ? undefined : [topic]);
 		if (batchDenials !== null) {
 			return batchDenials[hookTopic] ?? null;
 		}
-		return await runSubscribeHookT(ws, hookTopic);
+		return await runSubscribeHookT(ws, hookTopic, topic);
 	}
 	/** @param {any} ws @param {string} topic @param {number | string | null} ref */
 	function sendSubscribedT(ws, topic, ref) {
@@ -4285,23 +4285,25 @@ export async function createTestServer(options = {}) {
 								// Keep the hook's mutable input separate from the landing
 								// queue whose topics/tokens still have to settle.
 								const hookTopics = [];
+								const hookWireTopics = prefixGateResults === null ? undefined : [];
 								for (let i = 0; i < valid.length; i++) {
 									if (authzDeniedT !== null && authzDeniedT[i]) continue;
 									if (prefixGateResults !== null) {
 										if (prefixGateResults[i].denial !== null) continue;
 										hookTopics.push(prefixGateResults[i].topic);
+										hookWireTopics?.push(valid[i]);
 									} else {
 										hookTopics.push(valid[i]);
 									}
 								}
 								const batchDenials = hookTopics.length > 0
-									? await runSubscribeBatchHookT(ws, hookTopics)
+									? await runSubscribeBatchHookT(ws, hookTopics, hookWireTopics)
 									: null;
 								const perTopicDenials = batchDenials === null && handler.subscribe
 									? await Promise.all(valid.map((t, i) =>
 										(authzDeniedT !== null && authzDeniedT[i]) || (prefixGateResults !== null && prefixGateResults[i].denial !== null)
 											? null
-											: runSubscribeHookT(ws, prefixGateResults !== null ? prefixGateResults[i].topic : t)))
+											: runSubscribeHookT(ws, prefixGateResults !== null ? prefixGateResults[i].topic : t, t)))
 									: null;
 								// Resume-on-subscribe (mirror, batch): gap-fill every recover-tagged topic
 								// that passed the auth gate in one resume-hook call, before the subscribe loop.

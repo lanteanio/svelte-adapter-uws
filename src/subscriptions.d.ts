@@ -213,6 +213,8 @@ export interface PrefixSubscribeGateContext {
  *   pass that rewritten logical topic to the application's `subscribe` /
  *   `subscribeBatch` hook while keeping the wire subscription, membership set,
  *   ack/denial, and recover/resume bound to the original `wireTopic`.
+ *   The hook can read the original from `ctx.wireTopic` or the matching
+ *   index in `ctx.wireTopics`. The `unsubscribe` hook receives the wire topic.
  * - `false` or `{ allow: false, reason?: string }`: deny with `reason`
  *   (default `'FORBIDDEN'`).
  */

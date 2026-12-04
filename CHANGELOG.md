@@ -145,6 +145,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Subscribe hooks expose original wire topics in their context so apps that rewrite topics with a prefix gate can pair setup with the wire topic passed to `unsubscribe`.
+
 - Use `connectWebTransport` from [`svelte-adapter-uws/client/webtransport`](./docs/client-webtransport.md) to run the bundled client over one reliable stream with a compatible HTTPS endpoint.
 
 - The [WebTransport reliable-stream binding](./PROTOCOL.md#15-the-webtransport-reliable-stream-binding) is frozen within protocol Revision 1. Use the `lantean.reliable:1` CONNECT capability for this carriage.
