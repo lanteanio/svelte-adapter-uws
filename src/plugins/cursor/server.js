@@ -529,11 +529,8 @@ export function createCursor(options = {}) {
 	const ROSTER_SLICE_ROOMS = 256;
 	const ROSTER_SLICE_MIN_MS = 10;
 	let rosterTimer = null;
-	/** @type {string[] | null} */
-	let rosterQueue = null;
-	let rosterIndex = 0;
-	let rosterSliceBudget = ROSTER_SLICE_ROOMS;
-	let rosterSliceDelay = ROSTER_INTERVAL;
+	/** @type {{ rooms: string[], index: number, end: number, budget: number, sliceDelay: number, remainingDelay: number, current: Generator<void, void, unknown> | null } | null} */
+	let rosterSweep = null;
 
 	/**
 	 * Per-ws state: connection key, selected user data, and which topics
@@ -1222,8 +1219,7 @@ export function createCursor(options = {}) {
 				clearTimer(rosterTimer);
 				rosterTimer = null;
 			}
-			rosterQueue = null;
-			rosterIndex = 0;
+			rosterSweep = null;
 		}
 	}
 
@@ -1252,13 +1248,15 @@ export function createCursor(options = {}) {
 		rosterTimer?.unref?.();
 	}
 
-	function renewRoom(topic) {
+	/** @param {string} topic */
+	function* renewRoom(topic) {
 		const entries = topics.get(topic);
 		if (!entries) return;
 		try {
 			const platform = roomPlatforms.get(topic);
 			let users = [];
 			let bytes = 0;
+			let split = false;
 			for (const [key, entry] of entries) {
 				const member = { key, user: entry.user };
 				let size;
@@ -1268,46 +1266,57 @@ export function createCursor(options = {}) {
 					emit(TOPIC_PREFIX + topic, 'roster', users, platform);
 					users = [];
 					bytes = 0;
+					split = true;
+					yield;
+					if (topics.get(topic) !== entries) return;
+					// This member did not fit in the earlier frame. It may have
+					// left while the event loop served the next timer.
+					if (entries.get(key) !== entry) continue;
 				}
 				users.push(member);
 				bytes += size;
 			}
-			if (users.length) emit(TOPIC_PREFIX + topic, 'roster', users, platform);
+			if (users.length) {
+				emit(TOPIC_PREFIX + topic, 'roster', users, platform);
+				if (split) yield;
+			}
 		} catch { /* Retry this room on the next renewal. */ }
 	}
 
 	function renewRoster() {
 		rosterTimer = null;
-		if (rosterQueue === null) {
+		if (rosterSweep === null) {
 			if (!topics.size) return;
-			// Small room counts renew in one tick so the full ROSTER_INTERVAL cadence stays exact.
-			if (topics.size <= ROSTER_SLICE_ROOMS) {
-				for (const topic of topics.keys()) renewRoom(topic);
-				if (topics.size) scheduleRoster(ROSTER_INTERVAL);
+			// Spread room counts across the renewal interval while retaining
+			// the same cadence for a room that fits in one roster frame.
+			const rooms = [...topics.keys()];
+			const maxSlices = Math.floor(ROSTER_INTERVAL / ROSTER_SLICE_MIN_MS);
+			const budget = Math.max(ROSTER_SLICE_ROOMS, Math.ceil(rooms.length / maxSlices));
+			const sliceDelay = Math.floor(ROSTER_INTERVAL / Math.ceil(rooms.length / budget));
+			rosterSweep = { rooms, index: 0, end: Math.min(budget, rooms.length), budget, sliceDelay, remainingDelay: sliceDelay, current: null };
+		}
+		const sweep = rosterSweep;
+		for (; sweep.index < sweep.end; sweep.index++) {
+			const room = sweep.current ??= renewRoom(sweep.rooms[sweep.index]);
+			const { done } = room.next();
+			if (rosterSweep !== sweep) return;
+			if (!done) {
+				// Let I/O drain after one frame of a dense room. Spend that
+				// delay from the current slice so it keeps its renewal cadence.
+				const delay = Math.max(1, Math.min(ROSTER_SLICE_MIN_MS, sweep.remainingDelay));
+				sweep.remainingDelay = Math.max(0, sweep.remainingDelay - delay);
+				scheduleRoster(delay);
 				return;
 			}
-			// Large room counts spread confirmations across sub-ticks within ROSTER_INTERVAL
-			// so thousands of idle rooms do not stall a single event-loop turn.
-			rosterQueue = [...topics.keys()];
-			rosterIndex = 0;
-			const maxSlices = Math.max(1, Math.floor(ROSTER_INTERVAL / ROSTER_SLICE_MIN_MS));
-			rosterSliceBudget = Math.max(ROSTER_SLICE_ROOMS, Math.ceil(rosterQueue.length / maxSlices));
-			const slices = Math.ceil(rosterQueue.length / rosterSliceBudget);
-			rosterSliceDelay = Math.max(ROSTER_SLICE_MIN_MS, Math.floor(ROSTER_INTERVAL / slices));
+			sweep.current = null;
 		}
-		const queue = rosterQueue;
-		const end = Math.min(rosterIndex + rosterSliceBudget, queue.length);
-		for (; rosterIndex < end; rosterIndex++) {
-			renewRoom(queue[rosterIndex]);
-			if (rosterQueue !== queue) return;
+		const delay = Math.max(1, sweep.remainingDelay);
+		if (sweep.index === sweep.rooms.length) rosterSweep = null;
+		else {
+			sweep.end = Math.min(sweep.index + sweep.budget, sweep.rooms.length);
+			sweep.remainingDelay = sweep.sliceDelay;
 		}
-		if (rosterIndex < queue.length) {
-			if (topics.size) scheduleRoster(rosterSliceDelay);
-			return;
-		}
-		rosterQueue = null;
-		rosterIndex = 0;
-		if (topics.size) scheduleRoster(rosterSliceDelay);
+		if (topics.size) scheduleRoster(delay);
 	}
 
 	function removeConnection(ws, platform = undefined) {
@@ -1602,8 +1611,7 @@ export function createCursor(options = {}) {
 		clear() {
 			for (const topic of topics.keys()) removeRoom(topic);
 			if (rosterTimer !== null) { clearTimer(rosterTimer); rosterTimer = null; }
-			rosterQueue = null;
-			rosterIndex = 0;
+			rosterSweep = null;
 			if (tickTimer !== null) { clearTimer(tickTimer); tickTimer = null; }
 			dirtyTopics.clear();
 			topics.clear();

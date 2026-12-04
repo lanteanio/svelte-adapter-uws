@@ -2504,6 +2504,46 @@ describe('cursor roster renewal slicing', () => {
 		c.clear();
 	});
 
+	it('paces dense room frames, skips a member that leaves between frames, and keeps the next renewal due', () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(0);
+		const c = createCursor({
+			throttle: 0, topicThrottle: 0, binary: false,
+			select: ({ id }) => ({ id })
+		});
+		const confirmations = [];
+		const p = {
+			send() {},
+			publish(topic, event, users) {
+				if (event === 'roster') confirmations.push({ topic, time: Date.now(), users: users.map(({ user }) => user.id) });
+			}
+		};
+		const members = Array.from({ length: 130 }, (_, id) => mockWs({ id: String(id) }));
+		for (const ws of members) c.update(ws, 'dense', { x: 1, y: 2 }, p);
+		c.update(mockWs({ id: 'small' }), 'small', { x: 1, y: 2 }, p);
+
+		vi.advanceTimersByTime(30_000);
+		expect(confirmations.map(({ time, users }) => [time, users.length])).toEqual([[30_000, 64]]);
+		c.remove(members[64], p);
+		vi.advanceTimersByTime(30);
+		expect(confirmations.map(({ topic, time, users }) => [topic, time, users.length])).toEqual([
+			['__cursor:dense', 30_000, 64],
+			['__cursor:dense', 30_010, 64],
+			['__cursor:dense', 30_020, 1],
+			['__cursor:small', 30_030, 1]
+		]);
+		const expected = members.map((_, id) => String(id)).filter((id) => id !== '64');
+		expect(confirmations.slice(0, 3).flatMap(({ users }) => users)).toEqual(expected);
+
+		confirmations.length = 0;
+		vi.advanceTimersByTime(30_000);
+		expect(confirmations[0].time).toBe(60_000);
+		expect(confirmations.slice(0, 3).flatMap(({ users }) => users)).toEqual(expected);
+		c.clear();
+		vi.advanceTimersByTime(90_000);
+		expect(confirmations).toHaveLength(4);
+	});
+
 	it('renews remaining rooms 30 s after the first slice when shrinking past the slice threshold mid-sweep', () => {
 		vi.useFakeTimers();
 		vi.setSystemTime(0);
