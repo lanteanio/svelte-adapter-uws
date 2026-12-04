@@ -4429,8 +4429,8 @@ export default function uws(options = {}) {
 			useAdapterPaths(adapterOption);
 
 			// Vite installs CORS before configureServer. Insert a refusal-only
-			// guard ahead of it through Connect's stack so auth preflights cannot
-			// be approved by the application's broader CORS policy. A target on
+			// guard ahead of it through Connect's stack to require origin-form
+			// targets and apply the auth route's preflight policy. A target on
 			// the auth path with a fragment is refused here too, as production
 			// refuses it, ahead of Vite's own bare 400 for one. Other paths and
 			// methods keep the existing middleware order. Either refusal waits
@@ -4438,9 +4438,9 @@ export default function uws(options = {}) {
 			// preflight is refused only while the handler exports an `authenticate`
 			// function: production has no auth route without one, and the app
 			// answers it.
-			const refuseAuthPreflight = async (req, res, next) => {
+			const refuseBeforeRouting = async (req, res, next) => {
 				const target = req.originalUrl || req.url || '';
-				if (target.split(/[?#]/)[0] !== wsAuthPath) return next();
+				if (target[0] === '/' && target.split(/[?#]/)[0] !== wsAuthPath) return next();
 				const invalid = invalidRequestTarget(target, undefined);
 				if (!invalid && req.method !== 'OPTIONS') return next();
 				if (!invalid) {
@@ -4463,7 +4463,11 @@ export default function uws(options = {}) {
 					res.end(invalid ? 'Bad Request' : 'Method Not Allowed');
 				});
 			};
-			server.middlewares.stack.unshift({ route: '', handle: refuseAuthPreflight });
+			// Connect's empty mount does not match the asterisk form.
+			server.middlewares.stack.unshift(
+				{ route: '*', handle: refuseBeforeRouting },
+				{ route: '', handle: refuseBeforeRouting }
+			);
 
 			// Warn if our WS path collides with the Vite HMR WebSocket path.
 			const hmrConfig = server.config.server?.hmr;
@@ -4706,7 +4710,7 @@ export default function uws(options = {}) {
 					res.end(text);
 				});
 				const authTarget = req.originalUrl || req.url || '';
-				if (invalidRequestTarget(authTarget, undefined) || authTarget[0] !== '/') {
+				if (invalidRequestTarget(authTarget, undefined)) {
 					refuseBeforeBody(400, 'Bad Request', { 'content-type': 'text/plain' });
 					return;
 				}
@@ -5146,7 +5150,7 @@ export default function uws(options = {}) {
 				try {
 					const target = req.url || '';
 					const rawPath = targetPath(target);
-					let refusedTarget = invalidRequestTarget(target, undefined) || target[0] !== '/';
+					let refusedTarget = invalidRequestTarget(target, undefined);
 					if (!refusedTarget && rawPath !== wsPath) {
 						// Route by the raw spelling. Keep refusing aliases that only
 						// resolve onto our path; other upgrade routes remain their owner's.

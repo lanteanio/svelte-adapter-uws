@@ -14,13 +14,13 @@
 const INVALID_TARGET = /[^!-~]|#/;
 
 /**
- * Whether a request target must be refused.
+ * Whether a request target falls outside the origin-form accepted for routing.
  *
  * @param {string} path what uWS's `getUrl()` returns
  * @param {string | undefined} query what `getQuery()` returns
  */
 export function invalidRequestTarget(path, query) {
-	return INVALID_TARGET.test(path) || (!!query && INVALID_TARGET.test(query));
+	return path[0] !== '/' || INVALID_TARGET.test(path) || (!!query && INVALID_TARGET.test(query));
 }
 
 // The authority a request names, as RFC 9110 7.2 has the Host field carry it:

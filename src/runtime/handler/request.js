@@ -79,9 +79,9 @@ export function handleRequest(res, req) {
 	const pathname = req.getUrl();
 	const query = req.getQuery();
 
-	// Two things RFC 9112 does not allow in a target, refused in the path and
-	// the query on every lane - the built asset below included: a byte outside
-	// visible ASCII and a fragment. uWS hands raw bytes over as decoded
+	// Every application route, including the built asset below, requires an
+	// origin-form target in visible ASCII and without a fragment. The query has
+	// the same byte restrictions as the path. uWS hands raw bytes over as decoded
 	// characters, where node's parser refuses them, and keeps a `#` in the path
 	// it routes on, so `/healthz#frag` would miss the probe and reach the app's
 	// router truncated. bench/40 put the query read and the scan inside the
