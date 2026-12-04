@@ -153,9 +153,10 @@ try {
 		emfileTicks,
 		minEmfileMemoryMB,
 		minEmfileResidentBytes,
-		emfileWarnCount: emfileWarnings.length,
-		emfileWarnPhase: emfileWarnings[0]?.attributes?.phase ?? null,
-		emfileWarnCode: emfileWarnings[0]?.attributes?.error?.code ?? null,
+		emfileWarnings: emfileWarnings.map((event) => ({
+			phase: event.attributes?.phase,
+			code: event.attributes?.error?.code
+		})),
 		baselineProbeRss: baselineProbes.rss,
 		emfileProbeRss: emfileProbes.rss,
 		emfileProbeHeapUsed: emfileProbes.heapUsed,
@@ -224,9 +225,13 @@ describeLinux('real Linux low-FD EMFILE survival', () => {
 		expect(result.minEmfileMemoryMB, 'memoryMB must not drop below last known good value under EMFILE')
 			.toBeGreaterThanOrEqual(result.baselineMemoryMB);
 		expect(result.minEmfileResidentBytes).toBeGreaterThanOrEqual(result.baselineResidentBytes);
-		expect(result.emfileWarnCount, 'warning must be rate-limited across repeated 1 Hz ticks').toBe(1);
-		expect(result.emfileWarnPhase).toBe('memory');
-		expect(result.emfileWarnCode).toBe('EMFILE');
+		const warnings = result.emfileWarnings;
+		expect(warnings.filter((warning) => warning.phase === 'memory')).toEqual([{ phase: 'memory', code: 'EMFILE' }]);
+		// Kernel pressure sources are optional. If available, they have their own
+		// one-warning window and can fail independently of the memory sampler.
+		const osWarnings = warnings.filter((warning) => warning.phase === 'os');
+		expect(osWarnings.length, 'OS sampling warns at most once across repeated ticks').toBeLessThanOrEqual(1);
+		expect(warnings.length).toBe(1 + osWarnings.length);
 		expect(result.memStats.emfileProbeThrows, 'processResourceProbes must hit real kernel EMFILE')
 			.toBeGreaterThanOrEqual(4);
 		expect(result.emfileProbeRss).toBeGreaterThanOrEqual(result.baselineProbeRss);
@@ -238,7 +243,7 @@ describeLinux('real Linux low-FD EMFILE survival', () => {
 		expect(result.memStats.recoveredSamplerThrows, 'no EMFILE throws should occur after descriptors are released').toBe(0);
 		expect(result.recoveredMemoryMB).toBeGreaterThan(0);
 		expect(result.recoveredResidentBytes).toBeGreaterThan(0);
-		expect(result.recoveredWarnCount, 'no extra warning should emit after recovery').toBe(1);
+		expect(result.recoveredWarnCount, 'no extra warning should emit after recovery').toBe(warnings.length);
 		expect(result.memStats.recoveredProbeSuccesses, 'processResourceProbes must resume real process.memoryUsage() reads')
 			.toBeGreaterThanOrEqual(4);
 		expect(result.memStats.recoveredProbeThrows).toBe(0);
