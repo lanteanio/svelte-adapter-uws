@@ -2737,7 +2737,10 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// handler/platform.js. Callback references, scalar flags, WeakSet tags, and
 	// control strings only; no frame byte is read, allocated, or copied, and no
 	// copy primitive entered.
-	platform: '0e31092f9cf6d101ece176dd6dce046db5f9ffd0c680884441f1220f9a5d9045',
+	// Programmatic subscribe checks the settled registry around authorization.
+	// Aborting touches socket metadata and the pending token without reading,
+	// allocating or copying frame bytes.
+	platform: '7a123b82bbb8a908bb3d3b8534299691f97263747622a56966537b6d3dc5245e',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,

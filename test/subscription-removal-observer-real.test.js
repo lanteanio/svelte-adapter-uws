@@ -7,6 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
 	isSubscriptionSettled,
 	observeSubscriptionRemovals,
+	registerPrefixSubscribeGate,
 	releaseSubscription,
 	trackedSubscribe,
 	trackedUnsubscribe
@@ -110,6 +111,44 @@ for (const surface of ['testing', 'vite', 'built']) {
 			for (const ws of server.state.wsConnections) total += ws.getUserData()[WS_SUBSCRIPTIONS]?.size ?? 0;
 			return total;
 		}
+
+		it('counts closed platform subscriptions and preserves live authorization denials', async () => {
+			const { client, ws, platform } = await server.openSocket();
+			clients.push(client);
+			const prefix = '@closed-platform-' + surface + '/';
+			const waitingTopic = prefix + 'pending';
+			let entered = false;
+			let finish;
+			const blocked = new Promise((resolve) => { finish = resolve; });
+			registerPrefixSubscribeGate(prefix, async (_socket, topic) => {
+				if (topic === waitingTopic) {
+					entered = true;
+					await blocked;
+				}
+				return false;
+			});
+			const before = platform.closedWsAborts;
+			expect(await platform.subscribe(ws, 'close-contract:held')).toBeNull();
+			expect(await platform.subscribe(ws, prefix + 'denied')).toBe('FORBIDDEN');
+			expect(await platform.checkSubscribe(ws, prefix + 'denied')).toBe('FORBIDDEN');
+			expect(platform.closedWsAborts).toBe(before);
+			let closed = false;
+			observeSubscriptionRemovals(ws, (topic) => { if (topic === null) closed = true; });
+			const pending = platform.subscribe(ws, waitingTopic);
+			try {
+				await waitUntil(() => entered, 'prefix authorization');
+				client.close();
+				await waitUntil(() => closed, 'subscription close accounting');
+			} finally {
+				finish();
+			}
+			expect(await pending).toBeNull();
+			expect(platform.closedWsAborts).toBe(before + 1);
+			expect(await platform.subscribe(ws, 'close-contract:held')).toBeNull();
+			expect(await platform.subscribe(ws, 'close-contract:late')).toBeNull();
+			expect(platform.closedWsAborts).toBe(before + 3);
+			expect(await platform.checkSubscribe(ws, 'close-contract:late')).toBe('FORBIDDEN');
+		});
 
 		it('delivers single topic removals, honors stop(), settles on close, and isolates throwing listeners', async () => {
 			const baseTotal = server.state ? server.state.counters.totalSubscriptions : 0;
