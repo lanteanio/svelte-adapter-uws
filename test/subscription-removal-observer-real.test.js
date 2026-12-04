@@ -147,7 +147,7 @@ for (const surface of ['testing', 'vite', 'built']) {
 			expect(await platform.subscribe(ws, 'close-contract:held')).toBeNull();
 			expect(await platform.subscribe(ws, 'close-contract:late')).toBeNull();
 			expect(platform.closedWsAborts).toBe(before + 3);
-			expect(await platform.checkSubscribe(ws, 'close-contract:late')).toBe('FORBIDDEN');
+			expect(await platform.checkSubscribe(ws, prefix + 'late')).toBe('FORBIDDEN');
 		});
 
 		it('delivers single topic removals, honors stop(), settles on close, and isolates throwing listeners', async () => {

@@ -2740,7 +2740,8 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// Programmatic subscribe checks the settled registry around authorization.
 	// Aborting touches socket metadata and the pending token without reading,
 	// allocating or copying frame bytes.
-	platform: '7a123b82bbb8a908bb3d3b8534299691f97263747622a56966537b6d3dc5245e',
+	// Unmatched topics skip the prefix callback and its settlement check.
+	platform: 'f0fa0f40ee0d9134a2dbd3bdd03c2d6019e61abf5a0646de361b7bbe279b722a',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,

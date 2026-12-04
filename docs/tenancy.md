@@ -42,6 +42,38 @@ inside a namespace (a shared allowance must belong to exactly one tenant).
   authentication path stored. Identity and authorization policy stay
   application-owned; attribution is accounting identity, not access control.
 
+## Library-owned subscribe gates
+
+Import `registerPrefixSubscribeGate` from `svelte-adapter-uws/subscriptions`
+and register the guard during server startup, before accepting connections.
+Use a reserved prefix such as `@t/` or `__room:`. The namespace starts with a
+letter and uses only letters, digits, underscores, and hyphens. The complete
+prefix can contain up to 64 characters. Use `hasPrefixSubscribeGate(prefix,
+guard)` to verify registration and `getPrefixSubscribeGates()` to list the
+installed prefixes.
+
+The guard receives the socket, the wire topic, and a context with `platform`,
+`prefix`, `wireTopic`, and `lane`. It can return `true` or `{ allow: true }`
+to allow the topic, or `false` or `{ allow: false, reason }` to refuse it.
+Return a logical topic string or `{ allow: true, topic }` to pass that topic
+to the app's hook. The adapter keeps membership, acknowledgements, and recovery
+on the original wire topic. A rewrite must match the lane's topic alphabet.
+A different topic under a registered gate or in a `__` namespace is refused.
+Guards may be async. Throws, rejections, and unsupported verdicts refuse the
+subscribe before the app hook runs.
+
+The built server, Vite, and `createTestServer` run the matching guard before
+the app hook for wire single and batch subscribes, `platform.subscribe`, and
+`platform.checkSubscribe`. Observer checks require confirmed membership for
+guarded topics. A standalone resume waits for the next subscribe to recover an
+unheld guarded topic. Ordinary wire authorization still applies. Libraries
+that use `__name:` can separately register a plugin-owned prefix to reach the
+app hook under the system-topic rule.
+
+Registration is process-wide. Repeating it with the same function is safe and
+a different function for an occupied prefix throws. Keep the guard function
+in a stable server module if development reloads re-run your registration.
+
 ## Per-surface ownership
 
 | Surface | Namespace owner | Budget owner | Attribution source |

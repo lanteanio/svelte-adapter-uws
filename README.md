@@ -2707,7 +2707,7 @@ export async function subscribe(ws, topic, { platform }) {
 
 ## Plugins
 
-Compose opt-in server and client primitives with the [plugin reference](./docs/plugins.md). Custom plugins account for topic membership through `svelte-adapter-uws/subscriptions`.
+Compose opt-in server and client primitives with the [plugin reference](./docs/plugins.md). Custom plugins account for topic membership and register [library-owned subscribe gates](./docs/tenancy.md#library-owned-subscribe-gates) through `svelte-adapter-uws/subscriptions`.
 
 ### Authorization model
 

@@ -2,7 +2,7 @@ import { deliveryAuthorization } from './delivery-authorization.js';
 import { setTimer } from '../runtime.js';
 import { isNativeError } from 'node:util/types';
 import { wsModule } from '../ws-handler-bridge.js';
-import { WS_COALESCED, WS_PLATFORM, assert, drainCoalesced, drainCoalescedEntry, isAuthorizationHook, isSubscriptionSettled, runPrefixSubscribeGate, supersededCoalesced, topicEpochValue } from '../utils.js';
+import { WS_COALESCED, WS_PLATFORM, assert, drainCoalesced, drainCoalescedEntry, hasMatchingPrefixSubscribeGate, isAuthorizationHook, isSubscriptionSettled, runPrefixSubscribeGate, supersededCoalesced, topicEpochValue } from '../utils.js';
 import { ALLOW_NON_ASCII_TOPICS } from './config.js';
 import { counters, wsConnections } from './state.js';
 import { bumpOutUserData } from './pressure-metrics.js';
@@ -136,11 +136,14 @@ export async function runSubscribeBatchHook(ws, topics) {
  * @returns {Promise<string | null>}
  */
 export async function runUserSubscribeGate(ws, topic, lane = 'wire') {
-	const allowNonAscii = lane === 'platform' || lane === 'check' ? true : ALLOW_NON_ASCII_TOPICS;
-	const prefixResult = await runPrefixSubscribeGate(ws, topic, lane, reportSubscribeHookError, allowNonAscii);
-	if (prefixResult.denial !== null) return prefixResult.denial;
-	if (isSubscriptionSettled(ws)) return 'FORBIDDEN';
-	const hookTopic = prefixResult.topic;
+	let hookTopic = topic;
+	if (hasMatchingPrefixSubscribeGate(topic)) {
+		const allowNonAscii = lane === 'platform' || lane === 'check' ? true : ALLOW_NON_ASCII_TOPICS;
+		const prefixResult = await runPrefixSubscribeGate(ws, topic, lane, reportSubscribeHookError, allowNonAscii);
+		if (prefixResult.denial !== null) return prefixResult.denial;
+		if (isSubscriptionSettled(ws)) return 'FORBIDDEN';
+		hookTopic = prefixResult.topic;
+	}
 	const batchDenials = await runSubscribeBatchHook(ws, [hookTopic]);
 	if (batchDenials !== null) {
 		return batchDenials[hookTopic] ?? null;
