@@ -1082,7 +1082,7 @@ To put a connection in a room from trusted server code, such as a "join room" RP
 
 Where the app enables `allowSystemTopicSubscribe`, a client can also wire-subscribe `__cursor:{topic}`. Export or return `cursors.hooks.subscribe` for that: it runs the same observer check as `cursor-snapshot`, installs the tap and sends the snapshot, and resolves to the denial reason (`'INVALID_TOPIC'` for a name `attach` would reject) so a refused subscribe does not stand. It is marked as a side effect, so exporting it does not disarm an armed `authorizeWireSubscribe` gate; a wrapper must return its result.
 
-An app using both plugins exports one subscribe hook that routes each tap channel to its plugin and returns the plugin's answer. Mark the composed hook too: it only denies or answers for the plugins' own channels, so it must not count as the application taking over the grant gate's decision.
+An app using both plugins exports one subscribe hook that routes each tap channel to its plugin and returns the plugin's answer. Mark the composed hook to keep the grant gate in charge of base topics. It can opt in to observer checks because it forwards the full context and lets the bundled hooks skip their side effects. An armed grant gate still requires confirmed base membership.
 
 ```js
 import { markSideEffectHooks } from 'svelte-adapter-uws/subscriptions';
@@ -1093,7 +1093,7 @@ export function createSubscribe(presence, cursors) {
       if (topic.startsWith('__cursor:')) return cursors.hooks.subscribe(ws, topic, ctx);
       return presence.hooks.subscribe(ws, topic, ctx);
     }
-  }, ['subscribe']).subscribe;
+  }, ['subscribe'], { observerCheck: true }).subscribe;
 }
 
 // src/hooks.ws.js, with the app's own presence and cursor trackers:
