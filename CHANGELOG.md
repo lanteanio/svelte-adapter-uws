@@ -262,7 +262,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Runtime substitutions preserve comment endings in options such as a waiting-room template, and the esbuild fallback skips reserved names when generating static environment exports.
 
-- Rate-limit administration now addresses the shared no-key bucket with `null`, and scoped principals, caller-supplied keys, and generated connection keys keep distinct bucket names. Passing an `undefined` or object admin key, calling `clear('')`, or returning `false` or `0` from a `tenant` resolver on `consume()` now throws instead of colliding with or silently widening buckets.
+- Rate-limit administration addresses the shared no-key bucket with `null`. `onEvict` reports the scoped principal name as `'\0' + tenantId + '\0' + key`. A caller key starting with NUL gains two leading NULs, the shared no-key name is `'\0'`, and connection names use `'\0\0conn:<n>'`. Update eviction handlers that parse these names. An `undefined` or object admin key, `clear('')`, or a `tenant` resolver that returns `false` or `0` from `consume()` now throws.
 
 - `limiter.ban(key, duration?, tenantId?)` now rejects any supplied `duration` that is not a positive finite number within the safe timestamp range (`TypeError` for non-numbers including `null` and strings without echoing the value; `RangeError` for non-positive, non-finite, or overflowing values) instead of silently corrupting or clearing bans. `ban`, `reset`, `unban`, and `clear` also reject extra trailing arguments.
 
