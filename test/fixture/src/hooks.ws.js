@@ -128,9 +128,8 @@ export function upgrade({ headers, cookies, url }) {
 	return token ? { token } : {};
 }
 
-export function subscribe(ws, topic, { platform, authorizationOnly }) {
-	if (authorizationOnly) return;
-	// Exercise platform.subscribers() and ws wrapper methods
+export function subscribe(ws, topic, { platform }) {
+	// Exercise read-only platform and ws methods, including during observer checks.
 	platform.subscribers(topic);
 	ws.isSubscribed(topic);
 	ws.getTopics();
