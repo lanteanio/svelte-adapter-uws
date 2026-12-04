@@ -1137,8 +1137,10 @@ shared `0x03` ingress transport (section 6.5), registered as ingress kind
   enumerable finite numeric keys `x` and `y`, plain prototype, no `toJSON`)
   while the binding is live, and MUST fall back to the JSON `cursor` frame for
   richer payloads, non-finite numbers, unnegotiated or refused bindings,
-  per-connection binding-cap overflow, and reconnect windows before the fresh
-  `ingress-bound` ack arrives.
+  and reconnect or rebind windows before the fresh `ingress-bound` ack arrives.
+  A client MAY reuse a settled id for another topic after any previous bind
+  response for that id arrives. Send moves to the new topic in binary only after
+  the replacement receives its own `ingress-bound` response.
 
 ---
 

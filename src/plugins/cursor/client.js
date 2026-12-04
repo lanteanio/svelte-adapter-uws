@@ -524,9 +524,10 @@ const movedTopics = new Set();
  * while surviving socket reconnects on the same connection (`client-connection`
  * resets `bound` on reconnect and re-announces once `ingress-ok` arrives).
  * Capped well below the server's per-connection ingress cap (32) so other
- * ingress consumers (`smooth.command:1`, `game:1`) always keep headroom; topics
- * past the cap fall back transparently to JSON.
- * @type {WeakMap<object, Map<string, { send: (schemaVersion: number, payload: Uint8Array) => boolean, live: () => boolean, reannounce: () => void, dispose: () => void }>>}
+ * ingress consumers (`smooth.command:1`, `game:1`) keep headroom. New rooms
+ * reuse settled bindings from rooms with no queued move, using JSON until the
+ * replacement is acknowledged.
+ * @type {WeakMap<object, Map<string, ReturnType<ReturnType<typeof withIngress>['bind']>>>}
  */
 const moveBindings = new WeakMap();
 const MAX_MOVE_INGRESS_BINDINGS = 16;
@@ -549,16 +550,26 @@ function canBindMoveTopic(topic) {
 
 /** @param {any} conn @param {string} topic */
 function ensureMoveBinding(conn, topic) {
-	if (!conn || typeof conn._ingress !== 'function' || !canBindMoveTopic(topic)) return null;
+	if (!conn || typeof conn._ingress !== 'function') return null;
 	let byTopic = moveBindings.get(conn);
-	let binding = byTopic?.get(topic);
-	if (binding !== undefined) return binding;
-	if (byTopic && byTopic.size >= MAX_MOVE_INGRESS_BINDINGS) return null;
+	const existing = byTopic?.get(topic);
+	if (existing !== undefined) return existing;
+	if (!canBindMoveTopic(topic)) return null;
 	if (!byTopic) {
 		byTopic = new Map();
 		moveBindings.set(conn, byTopic);
 	}
-	binding = withIngress(conn).bind(CURSOR_MOVE_INGRESS_KIND, { topic });
+	if (byTopic.size >= MAX_MOVE_INGRESS_BINDINGS) {
+		const target = { topic };
+		for (const [previous, binding] of byTopic) {
+			if (movePending.has(previous) || !binding.replace(target)) continue;
+			byTopic.delete(previous);
+			byTopic.set(topic, binding);
+			return binding;
+		}
+		return null;
+	}
+	const binding = withIngress(conn).bind(CURSOR_MOVE_INGRESS_KIND, { topic }, true);
 	byTopic.set(topic, binding);
 	return binding;
 }
@@ -611,8 +622,7 @@ export function move(topic, data) {
 	try { queuedConn = clientConnection.get(); } catch { /* not connected yet */ }
 	if (queuedConn) {
 		const byTopic = moveBindings.get(queuedConn);
-		if ((!byTopic || (!byTopic.has(topic) && byTopic.size < MAX_MOVE_INGRESS_BINDINGS)) &&
-			canBindMoveTopic(topic) && isPlainXY(data)) {
+		if (!byTopic?.has(topic) && isPlainXY(data)) {
 			ensureMoveBinding(queuedConn, topic);
 		}
 	}
@@ -623,12 +633,12 @@ export function move(topic, data) {
 		moveScheduled = false;
 		const conn = clientConnection.get();
 		for (const [t, d] of movePending) {
-			const payload = encodeCursorMove(d);
-			if (payload !== null) {
-				const binding = ensureMoveBinding(conn, t);
-				if (binding !== null && binding.send(CURSOR_MOVE_SCHEMA_VERSION, payload)) {
-					continue;
-				}
+			const binding = moveBindings.get(conn)?.get(t);
+			if (binding?.live()) {
+				const payload = encodeCursorMove(d);
+				if (payload !== null && binding.send(CURSOR_MOVE_SCHEMA_VERSION, payload)) continue;
+			} else if (!binding && isPlainXY(d)) {
+				ensureMoveBinding(conn, t);
 			}
 			conn.send({ type: 'cursor', topic: t, data: d });
 		}

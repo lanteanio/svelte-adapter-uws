@@ -1104,7 +1104,7 @@ describe('cursor client move() fallback, bounded binding cap, and backpressure (
 		expect(JSON.parse(after[0])).toEqual({ type: 'cursor', topic: 'old-room', data: { x: 56.5, y: 78.5 } });
 	});
 
-	it('caps per-connection bindings at 16 topics, falls back to JSON for overflow, and starts fresh on a new connection', async () => {
+	it('recycles settled cursor bindings after 16 rooms and starts fresh on a new connection', async () => {
 		const { flushRaf } = setupMockEnv();
 		const { connect } = await import('../src/client.js');
 		const { move } = await import('../src/plugins/cursor/client.js');
@@ -1139,6 +1139,27 @@ describe('cursor client move() fallback, bounded binding cap, and backpressure (
 
 		expect(binCount).toBe(16);
 		expect(jsonTopics).toEqual(['cap-room-16', 'cap-room-17', 'cap-room-18', 'cap-room-19']);
+		expect(flushed).toHaveLength(20);
+
+		const beforeReplace = sock1.sent.length;
+		move('cap-room-19', { x: 99, y: 100 });
+		sock1.receive({ type: 'ingress-ok' });
+		flushRaf();
+		const replacement = sock1.sent.slice(beforeReplace).map((frame) => JSON.parse(frame));
+		expect(replacement.filter((msg) => msg.type === 'ingress-bind')).toEqual([
+			{ ...binds[0], target: { topic: 'cap-room-19' } }
+		]);
+		expect(replacement.filter((msg) => msg.type === 'cursor')).toEqual([
+			{ type: 'cursor', topic: 'cap-room-19', data: { x: 99, y: 100 } }
+		]);
+
+		sock1.receive({ type: 'ingress-bound', id: binds[0].id });
+		const afterReplace = sock1.sent.length;
+		move('cap-room-19', { x: 55, y: 66 });
+		flushRaf();
+		const recycledMove = sock1.sent.slice(afterReplace);
+		expect(recycledMove).toHaveLength(1);
+		expect(parseBinaryFrame(recycledMove[0])).toMatchObject({ topicId: binds[0].id, seq: 2 });
 
 		// Closing and opening a brand-new connection gets a fresh bounded table (no leaked bindings).
 		activeConn.close();
@@ -1214,7 +1235,7 @@ describe('cursor client move() fallback, bounded binding cap, and backpressure (
 		await runtime?.stop();
 	});
 
-	it('preserves exact coordinates and sender echo on a negotiated cursor move', async () => {
+	it('preserves exact coordinates and sender echo after replacing a negotiated cursor move binding', async () => {
 		const peer = await connectRealClient(runtime.wsUrl);
 		try {
 			const topic = 'native-move';
@@ -1234,6 +1255,22 @@ describe('cursor client move() fallback, bounded binding cap, and backpressure (
 			peer.ws.send(buildBinaryFrame(CURSOR_MOVE_SCHEMA_VERSION, id, 1, encodeCursorMove(position)));
 			const echo = await peer.waitFor((frame) => frame?.topic === tap && frame.event === 'update', 4000);
 			expect(echo?.parsed.data).toEqual({ key: own.parsed.data.key, data: position });
+
+			const secondTopic = 'native-move-second-room';
+			const secondTap = '__cursor:' + secondTopic;
+			peer.send({ type: 'subscribe', topic: secondTopic, ref: 2 });
+			expect(await peer.waitFor((frame) => frame?.type === 'subscribed' && frame.topic === secondTopic && frame.ref === 2, 4000)).not.toBeNull();
+			peer.send({ type: 'cursor-snapshot', topic: secondTopic });
+			const secondOwn = await peer.waitFor((frame) => frame?.topic === secondTap && frame.event === 'you', 4000);
+			expect(secondOwn).not.toBeNull();
+			const beforeRebind = peer.frames.length;
+			peer.send({ type: 'ingress-bind', id, kind: CURSOR_MOVE_INGRESS_KIND, target: { topic: secondTopic } });
+			await waitUntil(() => peer.frames.slice(beforeRebind).includes(JSON.stringify({ type: 'ingress-bound', id })), 4000);
+
+			const secondPosition = { x: 0.3 + 0.4, y: Math.E };
+			peer.ws.send(buildBinaryFrame(CURSOR_MOVE_SCHEMA_VERSION, id, 2, encodeCursorMove(secondPosition)));
+			const secondEcho = await peer.waitFor((frame) => frame?.topic === secondTap && frame.event === 'update', 4000);
+			expect(secondEcho?.parsed.data).toEqual({ key: secondOwn.parsed.data.key, data: secondPosition });
 		} finally {
 			peer.close();
 		}

@@ -91,15 +91,11 @@ export function createCursorMoveMessageContext(msg, platform) {
 	/** @type {any} */
 	let cachedData = null;
 	let hasData = false;
-	const context = {
+	return {
 		isBinary: false,
 		msg,
-		platform
-	};
-	Object.defineProperty(context, 'data', {
-		enumerable: true,
-		configurable: true,
-		get() {
+		platform,
+		get data() {
 			if (!hasData) {
 				const encoded = TEXT_ENCODER.encode(JSON.stringify(msg));
 				cachedData = encoded.buffer.slice(encoded.byteOffset, encoded.byteOffset + encoded.byteLength);
@@ -107,12 +103,11 @@ export function createCursorMoveMessageContext(msg, platform) {
 			}
 			return cachedData;
 		},
-		set(value) {
+		set data(value) {
 			cachedData = value;
 			hasData = true;
 		}
-	});
-	return context;
+	};
 }
 
 /**
@@ -130,15 +125,15 @@ export function dispatchCursorMoveToMessageHook(hook, ws, msg, platform) {
 
 /**
  * Route a decoded `cursor.move:1` frame into the calling surface's application
- * `message` hook via the per-platform dispatch slot.
+ * `message` hook via the per-platform dispatch slot. The ingress registry
+ * retains its own JSON copy of the validated target before invoking this route.
  *
  * @param {any} ws
- * @param {unknown} target
+ * @param {{ topic: string }} target
  * @param {{ x: number, y: number }} coords
  * @param {any} platform
  */
-export function routeCursorMoveFrame(ws, target, coords, platform) {
-	if (!isValidCursorMoveTarget(target)) return;
+function routeCursorMoveFrame(ws, target, coords, platform) {
 	const dispatch = platform?.[WS_CURSOR_MOVE_DISPATCH];
 	if (typeof dispatch !== 'function') return;
 	return dispatch(ws, { type: 'cursor', topic: target.topic, data: coords }, platform);
