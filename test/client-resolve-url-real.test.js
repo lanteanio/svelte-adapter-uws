@@ -54,7 +54,7 @@ describe('resolveUrl against a real single-use-ticket WebSocket server (ws)', ()
 			const parsed = new URL(req.url, 'http://127.0.0.1');
 			const ticket = parsed.searchParams.get('ticket');
 			if (!ticket || !validTickets.has(ticket)) {
-				rejectedUpgrades.push(ticket);
+				rejectedUpgrades.push({ ticket, key: req.headers['sec-websocket-key'] });
 				socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
 				socket.destroy();
 				return;
@@ -128,7 +128,16 @@ describe('resolveUrl against a real single-use-ticket WebSocket server (ws)', ()
 		// Drop socket #1 -> attempt 2 presents spent ticket -> real 401 -> generic 1006 -> attempt 3 mints fresh ticket!
 		connectedSockets[0].close(1012, 'restart');
 		await waitFor(() => connectedSockets.length === 2);
-		expect(rejectedUpgrades).toEqual([spentCopy]);
+		expect(rejectedUpgrades.length).toBeGreaterThanOrEqual(1);
+		expect(rejectedUpgrades.length).toBeLessThanOrEqual(2);
+		const { key } = rejectedUpgrades[0];
+		expect(key).toEqual(expect.any(String));
+		// Node may retry a 401 within one handshake using the same key.
+		// A new dial of the spent URL would generate a different key.
+		for (const rejection of rejectedUpgrades) {
+			expect(rejection).toEqual({ ticket: spentCopy, key });
+		}
+		expect(attempts).toHaveLength(3);
 		expect(attempts[1].lastCloseCode).toBe(1012);
 		expect(attempts[2].lastCloseCode).toBe(1006);
 
