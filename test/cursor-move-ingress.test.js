@@ -5,6 +5,7 @@
 // bounded per-connection bindings, reconnect re-binding, and JSON fallback.
 
 import { describe, it, expect, afterEach, beforeAll, afterAll } from 'vitest';
+import { once } from 'node:events';
 import { Duplex } from 'node:stream';
 import {
 	CURSOR_MOVE_INGRESS_KIND,
@@ -1271,8 +1272,32 @@ describe('cursor client move() fallback, bounded binding cap, and backpressure (
 			peer.ws.send(buildBinaryFrame(CURSOR_MOVE_SCHEMA_VERSION, id, 2, encodeCursorMove(secondPosition)));
 			const secondEcho = await peer.waitFor((frame) => frame?.topic === secondTap && frame.event === 'update', 4000);
 			expect(secondEcho?.parsed.data).toEqual({ key: secondOwn.parsed.data.key, data: secondPosition });
+
+			peer.send({ type: 'ingress-bind', id: 2, kind: CURSOR_MOVE_INGRESS_KIND, target: { topic: '' } });
+			const refused = await peer.waitFor((frame) => frame?.type === 'ingress-refused' && frame.id === 2, 4000);
+			expect(refused?.parsed).toEqual({ type: 'ingress-refused', id: 2 });
 		} finally {
 			peer.close();
 		}
 	}, 15000);
 });
+
+(hasUWS ? it : it.skip)('contains a throwing cursor message hook in the built native handler', async () => {
+	const topic = 'native-cursor-hook-failure';
+	const runtime = await startRealRuntime({ variant: 'hookcrash', env: { CURSOR_MOVE_HOOK_CRASH_TOPIC: topic } });
+	let peer;
+	try {
+		peer = await connectRealClient(runtime.wsUrl);
+		peer.send({ type: 'hello', caps: ['wire.ingress:1'] });
+		expect(await peer.waitFor((frame) => frame?.type === 'ingress-ok', 4000)).not.toBeNull();
+		peer.send({ type: 'ingress-bind', id: 1, kind: CURSOR_MOVE_INGRESS_KIND, target: { topic } });
+		expect(await peer.waitFor((frame) => frame?.type === 'ingress-bound' && frame.id === 1, 4000)).not.toBeNull();
+		const closed = once(peer.ws, 'close');
+		peer.ws.send(buildBinaryFrame(CURSOR_MOVE_SCHEMA_VERSION, 1, 1, encodeCursorMove({ x: 1, y: 2 })));
+		const [code] = await closed;
+		expect(code).toBe(1011);
+	} finally {
+		peer?.close();
+		await runtime.stop();
+	}
+}, 60000);

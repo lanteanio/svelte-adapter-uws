@@ -109,6 +109,10 @@ export function message(ws, { data, platform }) {
 	} catch {
 		return;
 	}
+	const failingCursorTopic = process.env.CURSOR_MOVE_HOOK_CRASH_TOPIC;
+	if (failingCursorTopic && msg?.type === 'cursor' && msg.topic === failingCursorTopic) {
+		throw hookFailure('__CURSOR_MOVE_HOOK_THROWS__');
+	}
 	if (msg?.type === 'recover-live' && process.env.HOOK_CRASH_DRILL_TOKEN && msg.token === process.env.HOOK_CRASH_DRILL_TOKEN) {
 		platform.publish(msg.topic, 'recover-live', { nonce: msg.nonce });
 		return;
