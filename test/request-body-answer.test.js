@@ -81,6 +81,19 @@ const turn = () => new Promise(resolve => setImmediate(resolve));
 		await expect(stream.getReader().read()).rejects.toThrow('Request body not read');
 	});
 
+	it('fails an unclaimed full queue when the response starts before the body ends', async () => {
+		const { res, state, stream } = bridge();
+		res.data(bytes(64 * 1024), false);
+		state.body.streamStarts();
+		try {
+			expect(state.bodyReceived).toBe(false);
+			await expect(stream.getReader().read()).rejects.toThrow('Request body not read');
+		} finally {
+			res.data(bytes(0), true);
+		}
+		expect(state.bodyReceived).toBe(true);
+	});
+
 	it('preserves a completed unclaimed upload that fits exactly', async () => {
 		const { res, state, stream } = bridge();
 		state.body.streamStarts();

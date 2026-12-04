@@ -32,6 +32,7 @@ export default {
 			readinessCheckPath: variant.readinessCheckPath,
 			envPrefix: variant.envPrefix,
 			tracing: variant.tracing,
+			precompress: variant.precompress,
 			staticDotfiles: variant.staticDotfiles,
 			staticHeaders: variant.staticHeaders,
 			bodyLimits: variant.bodyLimits,

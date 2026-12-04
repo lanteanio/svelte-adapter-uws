@@ -71,7 +71,9 @@ stream queues 64 KiB, then pauses native input until the application reads again
 uWebSockets pauses reading and writing together and stops the socket timeout, so
 pausing ends for a request once its response starts. If no reader owns the body,
 an incoming chunk that would overfill the queue fails a later read and the
-adapter discards subsequent bytes. A complete body that fits remains readable.
+adapter discards subsequent bytes. A body that has already arrived in full and fits
+remains readable. If the queue is already full when the response starts and the
+body is still arriving, the adapter fails the unclaimed read immediately.
 An application that already holds the reader can finish reading its body. A single pause also lasts at
 most ten seconds: the socket is then read again, a peer that closed or reset the
 connection shows and aborts request.signal, and the next read pauses it again while
@@ -111,8 +113,9 @@ reads still receives the answer. Closing earlier would let the kernel reset the
 connection under bytes still in flight, and that reset can reach the client before
 the answer does. The rest is discarded up to 8 MiB past what had arrived when
 nothing used the body any more - the application answered without reading it,
-cancelled its read, or stopped reading - and never past the budget, which refuses
-it with a 413 as above. A rest declared longer closes the connection behind the
+cancelled its read, or stopped reading. Under a streamed response, the allowance
+starts when the unclaimed read fails. The route budget still applies and can
+refuse the request with a 413. A rest declared longer closes the connection behind the
 answer once the read in progress is over, and one of undeclared length as soon as it
 runs past that, or, for an answer that cannot carry the close, goes with the
 connection. A 204, a 304 without a length and the end of a streamed response cannot

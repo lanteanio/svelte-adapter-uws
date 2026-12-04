@@ -982,6 +982,8 @@ export const FIXTURE_VARIANTS = {
 		}
 	},
 
+	noprecompress: { out: 'build-no-precompress', handler: null, precompress: false },
+
 	// Exercise static env exports and template substitution in one real fallback build.
 	staticenvtemplate: {
 		out: 'build-static-env-template',
