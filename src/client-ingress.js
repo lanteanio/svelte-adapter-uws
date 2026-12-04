@@ -122,8 +122,7 @@ function createIngressPlane(socket, debug, supported) {
 		bind: bindIngressDest,
 		reset: resetIngress,
 		available: onIngressOk,
-		bound(id) { settleIngress(id, true); },
-		refused(id) { settleIngress(id, false); }
+		settle: settleIngress
 	};
 }
 

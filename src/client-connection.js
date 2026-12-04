@@ -1000,11 +1000,11 @@ function createConnection(options, urlResolver, authPreflight, openStream) {
 					return;
 				}
 				if (msg.type === 'ingress-refused' && typeof msg.id === 'number') {
-					ingress?.refused(msg.id);
+					ingress?.settle(msg.id, false);
 					return;
 				}
 				if (msg.type === 'ingress-bound' && typeof msg.id === 'number') {
-					ingress?.bound(msg.id);
+					ingress?.settle(msg.id, true);
 					return;
 				}
 				if (msg.type === 'message-overloaded' && typeof msg.reason === 'string' &&
@@ -1749,7 +1749,7 @@ function createConnection(options, urlResolver, authPreflight, openStream) {
 		},
 		// An auxiliary WebSocket can reuse only this connection's static URL.
 		// Resolver grants and non-WebSocket carriages belong to the main connection.
-		_url: urlResolver || openStream ? () => null : getUrl,
+		_url() { return urlResolver || openStream ? null : getUrl(); },
 		simulateOffline,
 		resumeOnline,
 		close

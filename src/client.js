@@ -303,10 +303,11 @@ function normalizeResolveResult(raw, secureStream) {
 				return ['unavailable', null, INVALID_RESULT_DIAG];
 			}
 		}
-		if (typeof target === 'string' && target !== '' && !target.includes('#') && !/[\x00-\x1f\x7f]/.test(target)) {
+		if (typeof target === 'string' && !/[#\x00-\x1f\x7f]/.test(target)) {
 			try {
-				const { protocol } = new URL(target);
-				if (secureStream ? protocol === 'https:' : protocol === 'ws:' || protocol === 'wss:') return ['ok', target, ''];
+				const { protocol, username, password } = new URL(target);
+				if (secureStream ? protocol === 'https:' && !(username || password)
+					: protocol === 'ws:' || protocol === 'wss:') return ['ok', target, ''];
 			} catch {}
 		}
 		return ['unavailable', null, 'invalid connection url'];
