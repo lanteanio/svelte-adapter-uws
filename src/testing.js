@@ -25,7 +25,7 @@ import { invalidRequestTarget, invalidHost } from './runtime/utils/request-targe
 import { deliverStatefulWireBatch, deliverStatelessWireFanout, encodeStatelessWirePayload } from './runtime/handler/wire-fanout.js';
 import { isUpgradeResponse, snapshotUpgradeHeaders, warnSetCookieOnUpgradeOnce } from './runtime/utils/upgrade-headers.js';
 import { carriesPreParsedEnvelope, deniesWireSystemTopicSubscribe, deniesWireSubscribePreHook, deniesWireSubscribeLanding, wantsRecover, recoverIsRevoked, deniesRefLessRecover, deniesRefLessRecoverBatch, recoverRequiresRefFrame, exceedsSubscriptionCap, exceedsPendingSubscribeCap, deniesUngrantedObserve } from './runtime/utils/subscribe-policy.js';
-import { beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, releaseDerivedSubscriptions, hasAnyPrefixSubscribeGate, hasMatchingPrefixSubscribeGate, runPrefixSubscribeGate, isAuthorizationHook, isSubscriptionSettled, isSettledSubscriptionRegistry, WS_REVOKED_UNSUBSCRIBE, WS_COHORT_JOIN, WS_COHORT_LEAVE, WS_RELEASE_MEMBERSHIP } from './runtime/utils/ws-symbols.js';
+import { beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, releaseDerivedSubscriptions, hasAnyPrefixSubscribeGate, hasMatchingPrefixSubscribeGate, runPrefixSubscribeGate, isAuthorizationHook, requiresObserverMembership, isSubscriptionSettled, isSettledSubscriptionRegistry, WS_REVOKED_UNSUBSCRIBE, WS_COHORT_JOIN, WS_COHORT_LEAVE, WS_RELEASE_MEMBERSHIP } from './runtime/utils/ws-symbols.js';
 import { dispatchIngressFrame, bindIngress, ingressOkFrame, ingressBoundFrame, ingressRefusedFrame, WIRE_INGRESS_CAP } from './runtime/handler/ingress.js';
 import { LIVENESS_CAP, LIVENESS_FRAME, isLivenessProbe } from './runtime/handler/liveness.js';
 import { registerGameIngress, relayClientGame, GAME_FANOUT_CAP, GAME_FANOUT_SCHEMA_VERSION, gameRoomUsesJson, markGameRoomJson, gameAnnouncementReceipt, gameDeliveryReceipt, hasGameFanoutRecipient, encodeGameCompact, prepareGamePublish } from './runtime/handler/game-ingress.js';
@@ -674,11 +674,11 @@ export async function createTestServer(options = {}) {
 
 	/** @param {unknown} ref @returns {ref is number | string} */
 	function hasRefT(ref) { return typeof ref === 'number' || typeof ref === 'string'; }
-	/** @param {any} ws @param {string} topic @param {string} [wireTopic] @returns {Promise<string | null>} */
-	async function runSubscribeHookT(ws, topic, wireTopic = topic) {
+	/** @param {any} ws @param {string} topic @param {string} [wireTopic] @param {true} [authorizationOnly] @returns {Promise<string | null>} */
+	async function runSubscribeHookT(ws, topic, wireTopic = topic, authorizationOnly) {
 		if (!handler.subscribe) return null;
 		try {
-			const result = await handler.subscribe(ws, topic, { platform: ws.getUserData()[WS_PLATFORM], wireTopic });
+			const result = await handler.subscribe(ws, topic, { platform: ws.getUserData()[WS_PLATFORM], wireTopic, authorizationOnly });
 			if (result === false) return 'FORBIDDEN';
 			if (typeof result === 'string') return result;
 			return null;
@@ -687,12 +687,12 @@ export async function createTestServer(options = {}) {
 			return 'INTERNAL_ERROR';
 		}
 	}
-	/** @param {any} ws @param {string[]} topics @param {string[]} [wireTopics] @returns {Promise<Record<string, string> | null>} */
-	async function runSubscribeBatchHookT(ws, topics, wireTopics) {
+	/** @param {any} ws @param {string[]} topics @param {string[]} [wireTopics] @param {true} [authorizationOnly] @returns {Promise<Record<string, string> | null>} */
+	async function runSubscribeBatchHookT(ws, topics, wireTopics, authorizationOnly) {
 		if (!handler.subscribeBatch) return null;
 		let result;
 		try {
-			result = await handler.subscribeBatch(ws, topics, { platform: ws.getUserData()[WS_PLATFORM], wireTopics });
+			result = await handler.subscribeBatch(ws, topics, { platform: ws.getUserData()[WS_PLATFORM], wireTopics, authorizationOnly });
 		} catch (err) {
 			reportSubscribeBatchHookError(err);
 			/** @type {Record<string, string>} */
@@ -736,11 +736,12 @@ export async function createTestServer(options = {}) {
 			if (isSubscriptionSettled(ws)) return 'FORBIDDEN';
 			hookTopic = prefixResult.topic;
 		}
-		const batchDenials = await runSubscribeBatchHookT(ws, [hookTopic], hookTopic === topic ? undefined : [topic]);
+		const authorizationOnly = lane === 'observer' ? true : undefined;
+		const batchDenials = await runSubscribeBatchHookT(ws, [hookTopic], hookTopic === topic ? undefined : [topic], authorizationOnly);
 		if (batchDenials !== null) {
 			return batchDenials[hookTopic] ?? null;
 		}
-		return await runSubscribeHookT(ws, hookTopic, topic);
+		return await runSubscribeHookT(ws, hookTopic, topic, authorizationOnly);
 	}
 	/** @param {any} ws @param {string} topic @param {number | string | null} ref */
 	function sendSubscribedT(ws, topic, ref) {
@@ -2779,17 +2780,15 @@ export async function createTestServer(options = {}) {
 			// asserting its own tenancy boundary against this server must not get
 			// the opposite answer from the one production would give.
 			const requireGrant = Boolean(opts && opts.requireGrant);
-			let observerHasUserHook = false;
+			let observerRequiresMembership = false;
 			if (requireGrant) {
-				observerHasUserHook = hasUserSubscribeHookT();
+				observerRequiresMembership = requiresObserverMembership(handler.subscribe, handler.subscribeBatch);
 				let granted;
 				try { const ud = ws.getUserData(); granted = membershipUnconfirmed(ud, topic) ? null : ud[WS_SUBSCRIPTIONS]; }
 				catch { closedWsAbortsT++; return 'FORBIDDEN'; }
-				if (deniesUngrantedObserve(SUBSCRIBE_AUTHZ_T, observerHasUserHook, granted, topic)) {
+				if (deniesUngrantedObserve(SUBSCRIBE_AUTHZ_T, observerRequiresMembership, granted, topic)) {
 					return 'FORBIDDEN';
 				}
-				// Open snapshot observers do not run plugin joins to inspect an unheld topic.
-				if (!observerHasUserHook && (!(granted instanceof Set) || !granted.has(topic))) return null;
 			}
 			const denial = await runUserSubscribeGateT(ws, topic, requireGrant ? 'observer' : 'check');
 			if (denial !== null) return denial;
@@ -2799,7 +2798,7 @@ export async function createTestServer(options = {}) {
 				let granted;
 				try { const ud = ws.getUserData(); granted = membershipUnconfirmed(ud, topic) ? null : ud[WS_SUBSCRIPTIONS]; }
 				catch { closedWsAbortsT++; return 'FORBIDDEN'; }
-				if (deniesUngrantedObserve(SUBSCRIBE_AUTHZ_T, observerHasUserHook, granted, topic)) {
+				if (deniesUngrantedObserve(SUBSCRIBE_AUTHZ_T, observerRequiresMembership, granted, topic)) {
 					return 'FORBIDDEN';
 				}
 			}

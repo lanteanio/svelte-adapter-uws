@@ -1552,6 +1552,7 @@ export function releaseDerivedSubscriptions(ws, topic) {
  * gate steps aside as documented.
  */
 export const WS_HOOK_SIDE_EFFECT_ONLY = Symbol.for('adapter-uws.hook.side-effect-only');
+const WS_HOOK_OBSERVER_CHECK = Symbol.for('adapter-uws.hook.observer-check');
 
 /**
  * Whether `fn` is a hook that can make an authorization DECISION, as opposed to
@@ -1564,17 +1565,27 @@ export function isAuthorizationHook(fn) {
 	return typeof fn === 'function' && /** @type {any} */ (fn)[WS_HOOK_SIDE_EFFECT_ONLY] !== true;
 }
 
+/** Does an exported hook need confirmed membership before an observer check? */
+export function requiresObserverMembership(...hooks) {
+	return hooks.some((fn) => typeof fn === 'function' &&
+		(isAuthorizationHook(fn) || fn[WS_HOOK_OBSERVER_CHECK] !== true));
+}
+
 /**
  * Mark every named hook on `hooks` as a side effect rather than a decision.
  * Used by the plugins on their own exported subscribe hooks.
  *
  * @param {Record<string, any>} hooks
  * @param {string[]} names
+ * @param {{ observerCheck?: boolean }} [options]
  * @returns {Record<string, any>} the same object, for chaining
  */
-export function markSideEffectHooks(hooks, names) {
+export function markSideEffectHooks(hooks, names, options) {
 	for (const name of names) {
-		if (typeof hooks?.[name] === 'function') defineSlot(hooks[name], WS_HOOK_SIDE_EFFECT_ONLY, true);
+		const hook = hooks?.[name];
+		if (typeof hook !== 'function') continue;
+		defineSlot(hook, WS_HOOK_SIDE_EFFECT_ONLY, true);
+		if (options?.observerCheck === true) defineSlot(hook, WS_HOOK_OBSERVER_CHECK, true);
 	}
 	return hooks;
 }

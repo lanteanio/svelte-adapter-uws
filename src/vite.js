@@ -23,7 +23,7 @@ import { readResponseBytes, discardResponseBody } from './runtime/handler/respon
 import { parseCookies, createCookies } from './runtime/cookies.js';
 import { parse_as_bytes, parse_origin, esc, isValidWireTopic, createScopedTopic, createTopicHelperCache, resolveRequestId, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, CoalescedQueue, drainCoalesced, drainCoalescedEntry, supersededCoalesced, nextTopicSeq, stampSeq, resolveEntrySeq, NO_SAMPLER_PUBLISH_RATE, readCommitHook, readBatchCommitHook, runBatchEntryCommits, throwCommitErrors, settleBatchCommits, resolveSendSeq, resolveReceivedSeq, throwInvalidSeq, createHlc, processEpoch, topicEpochValue, mintTopicEpoch, isAuthOriginAccepted, isOriginAllowed, assert, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_STATS, WS_PLATFORM, CARRY_REQUEST_ID, WS_CAPS, WS_ATTRIBUTION, WS_LEASE, WS_CONTROL_BUDGET, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, PUBLISH_WARN_DEDUP_MAX } from './runtime/utils.js';
 import { createLeaseState, leaseGrantFrame, leaseReportedSaturation, controlFrameTooLargeFrame, DEFAULT_GRANT } from './runtime/wire.js';
-import { isAuthorizationHook, isSubscriptionSettled, isSettledSubscriptionRegistry, releaseDerivedSubscriptions, beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, hasAnyPrefixSubscribeGate, hasMatchingPrefixSubscribeGate, runPrefixSubscribeGate, WS_REVOKED_UNSUBSCRIBE, WS_RELEASE_MEMBERSHIP } from './runtime/utils/ws-symbols.js';
+import { isAuthorizationHook, requiresObserverMembership, isSubscriptionSettled, isSettledSubscriptionRegistry, releaseDerivedSubscriptions, beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, hasAnyPrefixSubscribeGate, hasMatchingPrefixSubscribeGate, runPrefixSubscribeGate, WS_REVOKED_UNSUBSCRIBE, WS_RELEASE_MEMBERSHIP } from './runtime/utils/ws-symbols.js';
 import { runUnsubscribeHook } from './runtime/utils/unsubscribe-hook.js';
 import { authorizeResumeTopics, replayDeniedFrame, takeDeferredRecover, takeDeferredRecovers, returnDeferredRecover } from './runtime/utils/resume-authorization.js';
 import { runOpenHook, runCloseHook } from './runtime/utils/hook-boundary.js';
@@ -2196,17 +2196,15 @@ export default function uws(options = {}) {
 				// roster that production denies, and the developer's own manual testing
 				// would show the permissive answer.
 				const requireGrant = Boolean(opts && opts.requireGrant);
-				let observerHasUserHook = false;
+				let observerRequiresMembership = false;
 				if (requireGrant) {
-					observerHasUserHook = hasUserSubscribeHookV(handlers);
+					observerRequiresMembership = requiresObserverMembership(handlers.subscribe, handlers.subscribeBatch);
 					let granted;
 					try { const ud = ws.getUserData(); granted = membershipUnconfirmed(ud, topic) ? null : ud[WS_SUBSCRIPTIONS]; }
 					catch { return 'FORBIDDEN'; }
-					if (deniesUngrantedObserve(SUBSCRIBE_AUTHZ_V, observerHasUserHook, granted, topic)) {
+					if (deniesUngrantedObserve(SUBSCRIBE_AUTHZ_V, observerRequiresMembership, granted, topic)) {
 						return 'FORBIDDEN';
 					}
-					// Open snapshot observers do not run plugin joins to inspect an unheld topic.
-					if (!observerHasUserHook && (!(granted instanceof Set) || !granted.has(topic))) return null;
 				}
 				const denial = await runUserSubscribeGateV(ws, topic, handlers, requireGrant ? 'observer' : 'check');
 				if (denial !== null) return denial;
@@ -2216,7 +2214,7 @@ export default function uws(options = {}) {
 					let granted;
 					try { const ud = ws.getUserData(); granted = membershipUnconfirmed(ud, topic) ? null : ud[WS_SUBSCRIPTIONS]; }
 					catch { return 'FORBIDDEN'; }
-					if (deniesUngrantedObserve(SUBSCRIBE_AUTHZ_V, observerHasUserHook, granted, topic)) {
+					if (deniesUngrantedObserve(SUBSCRIBE_AUTHZ_V, observerRequiresMembership, granted, topic)) {
 						return 'FORBIDDEN';
 					}
 				}
@@ -2599,12 +2597,13 @@ export default function uws(options = {}) {
 	 * @param {string} topic
 	 * @param {any} [handlers]
 	 * @param {string} [wireTopic]
+	 * @param {true} [authorizationOnly]
 	 * @returns {Promise<string | null>}
 	 */
-	async function runSubscribeHookV(wrapped, topic, handlers = userHandlers, wireTopic = topic) {
+	async function runSubscribeHookV(wrapped, topic, handlers = userHandlers, wireTopic = topic, authorizationOnly) {
 		if (!handlers.subscribe) return null;
 		try {
-			const result = await handlers.subscribe(wrapped, topic, { platform: wrapped.getUserData()[WS_PLATFORM], wireTopic });
+			const result = await handlers.subscribe(wrapped, topic, { platform: wrapped.getUserData()[WS_PLATFORM], wireTopic, authorizationOnly });
 			if (result === false) return 'FORBIDDEN';
 			if (typeof result === 'string') return result;
 			return null;
@@ -2619,13 +2618,14 @@ export default function uws(options = {}) {
 	 * @param {string[]} topics
 	 * @param {any} [handlers]
 	 * @param {string[]} [wireTopics]
+	 * @param {true} [authorizationOnly]
 	 * @returns {Promise<Record<string, string> | null>}
 	 */
-	async function runSubscribeBatchHookV(wrapped, topics, handlers = userHandlers, wireTopics) {
+	async function runSubscribeBatchHookV(wrapped, topics, handlers = userHandlers, wireTopics, authorizationOnly) {
 		if (!handlers.subscribeBatch) return null;
 		let result;
 		try {
-			result = await handlers.subscribeBatch(wrapped, topics, { platform: wrapped.getUserData()[WS_PLATFORM], wireTopics });
+			result = await handlers.subscribeBatch(wrapped, topics, { platform: wrapped.getUserData()[WS_PLATFORM], wireTopics, authorizationOnly });
 		} catch (err) {
 			reportSubscribeBatchHookError(err);
 			/** @type {Record<string, string>} */
@@ -2681,11 +2681,12 @@ export default function uws(options = {}) {
 			if (isSubscriptionSettled(wrapped)) return 'FORBIDDEN';
 			hookTopic = prefixResult.topic;
 		}
-		const batchDenials = await runSubscribeBatchHookV(wrapped, [hookTopic], handlers, hookTopic === topic ? undefined : [topic]);
+		const authorizationOnly = lane === 'observer' ? true : undefined;
+		const batchDenials = await runSubscribeBatchHookV(wrapped, [hookTopic], handlers, hookTopic === topic ? undefined : [topic], authorizationOnly);
 		if (batchDenials !== null) {
 			return batchDenials[hookTopic] ?? null;
 		}
-		return await runSubscribeHookV(wrapped, hookTopic, handlers, topic);
+		return await runSubscribeHookV(wrapped, hookTopic, handlers, topic, authorizationOnly);
 	}
 
 	/**

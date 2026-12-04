@@ -128,7 +128,8 @@ export function upgrade({ headers, cookies, url }) {
 	return token ? { token } : {};
 }
 
-export function subscribe(ws, topic, { platform }) {
+export function subscribe(ws, topic, { platform, authorizationOnly }) {
+	if (authorizationOnly) return;
 	// Exercise platform.subscribers() and ws wrapper methods
 	platform.subscribers(topic);
 	ws.isSubscribed(topic);
@@ -136,7 +137,7 @@ export function subscribe(ws, topic, { platform }) {
 	ws.getBufferedAmount();
 	ws.getRemoteAddressAsText();
 }
-markSideEffectHooks({ subscribe }, ['subscribe']);
+markSideEffectHooks({ subscribe }, ['subscribe'], { observerCheck: true });
 
 export function open(ws, { platform }) {
 	// The fixture is also booted with several cluster topologies. This startup

@@ -24,6 +24,7 @@ const TOPIC_PREFIX = '__presence:';
 
 import { on, status, registerWireCodec } from '../../client.js';
 import { clientConnection } from '../../client-connection.js';
+import { managedTopics } from '../../client-topics.js';
 import { now, setIntervalTimer, clearIntervalTimer, microtask } from '../../client-runtime.js';
 import { clientWritable as writable } from '../../client-store.js';
 import { decodePresence, PRESENCE_CAPABILITY } from './codec.js';
@@ -143,6 +144,7 @@ export function presence(topic, options) {
 
 	let sourceUnsub = /** @type {(() => void) | null} */ (null);
 	let statusUnsub = /** @type {(() => void) | null} */ (null);
+	let ackUnsub = /** @type {(() => void) | null} */ (null);
 	/** @type {ReturnType<typeof setIntervalTimer> | null} */
 	let sweepTimer = null;
 	let refCount = 0;
@@ -272,9 +274,24 @@ export function presence(topic, options) {
 		// missed any diff frames that fired during the disconnect
 		// window and its in-memory map stayed at whatever it last knew.
 		// Symmetric to the cursor plugin's `cursor-snapshot` send.
+		let previousStatus;
 		statusUnsub = status.subscribe((s) => {
+			const freshDial = previousStatus === 'connecting';
+			previousStatus = s;
 			if (s === 'open' && !cancelled) {
-				clientConnection.get().send({ type: 'presence-snapshot', topic });
+				const connection = clientConnection.get();
+				ackUnsub?.();
+				// A guarded observer can request its snapshot once the base subscribe lands.
+				ackUnsub = connection._onSubscribeAck?.((ack) => {
+					if (!cancelled && ack.type === 'subscribed' && ack.topic === topic) {
+						ackUnsub?.();
+						ackUnsub = null;
+						connection.send({ type: 'presence-snapshot', topic });
+					}
+				}) ?? null;
+				if (!freshDial || !ackUnsub || !connection._hasWireTopic?.(topic) || managedTopics.has(topic)) {
+					connection.send({ type: 'presence-snapshot', topic });
+				}
 			}
 		});
 	}
@@ -289,6 +306,8 @@ export function presence(topic, options) {
 			statusUnsub();
 			statusUnsub = null;
 		}
+		ackUnsub?.();
+		ackUnsub = null;
 		if (sweepTimer) {
 			clearIntervalTimer(sweepTimer);
 			sweepTimer = null;

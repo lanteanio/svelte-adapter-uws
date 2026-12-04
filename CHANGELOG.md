@@ -187,6 +187,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Presence and cursor snapshots require a confirmed base subscription when the application exports a subscription hook without observer-check support. The bundled stores retry after the base subscribe is acknowledged, including after reconnect. Unarmed public wrappers can opt in through `markSideEffectHooks(hooks, names, { observerCheck: true })` and skip side effects while `ctx.authorizationOnly` is true.
+
 - Cursor canvases use the main connection in `auto` mode with `resolveUrl` or WebTransport. Explicit `worker` mode requires a reusable WebSocket URL and reports that requirement at mount.
 
 - When a timed-out development handler `init` settles, its `shutdown` runs on the lifecycle queue. A reload queued after that settlement waits for cleanup to finish or reach its 30-second deadline before initializing the replacement.

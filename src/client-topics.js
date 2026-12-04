@@ -848,6 +848,7 @@ function createTopicPlane(connection, link) {
 		_release: release,
 		subscribe,
 		unsubscribe,
+		_hasWireTopic: (topic) => subscribedTopics.has(topic),
 		// Internal-only subscription to the connection's flow-control health.
 		// A boolean (degraded yes/no) is the only thing that crosses this
 		// accessor - no window count, deadline, or any internal accounting

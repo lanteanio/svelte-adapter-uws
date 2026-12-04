@@ -1,7 +1,7 @@
 /**
  * Dedicated render worker for the cursor plugin.
  *
- * Owns a second WebSocket subscribed only to one cursor topic, decodes the
+ * Owns a second WebSocket for one cursor stream, decodes the
  * frames off the main thread, and paints into an `OffscreenCanvas` the main
  * thread transferred at mount. The main thread reads NOTHING from the cursor
  * stream while this worker runs; the only traffic back is the low-rate
@@ -15,11 +15,10 @@
  *     the server never sends batch envelopes here, and without 'lease' flow
  *     control never activates - this socket's egress is a throttled viewport
  *     rect, nothing worth windowing - so neither demux arm exists.
- *   - No subscribe frame: `__`-prefixed topics cannot be subscribed over the
- *     wire. Sending `{type:'cursor-snapshot'}` makes the server's cursor
- *     plugin subscribe this socket AND reply with the catalog, so the
- *     snapshot request IS the subscription handshake (same as the main-thread
- *     store).
+ *   - When the app tracks a wire base subscription, the worker requests its
+ *     own membership and waits for its acknowledgement on this socket.
+ *     For an observer-only topic it requests the snapshot directly. The
+ *     snapshot installs the cursor tap and returns the catalog in either case.
  *   - No resume/session state: cursors are ephemeral presence. A reconnect
  *     re-requests the snapshot and rebuilds state from scratch.
  *   - Reconnect uses the shared backoff curve, and a 30s liveness check
@@ -106,6 +105,8 @@ export function attachCursorWorker(scope) {
 	let topic = '';
 	let cursorTopic = '';
 	let url = '';
+	let subscribeBase = false;
+	let awaitingBase = false;
 	let canvas = null;
 	let renderOpts = { gpu: 'auto', gpuThreshold: 500, devicePixelRatio: 1 };
 	let maxAge = 0;
@@ -204,6 +205,11 @@ export function attachCursorWorker(scope) {
 		scope.postMessage({ type: 'roster', users });
 	}
 
+	function requestSnapshot(socket) {
+		snapshotSentMono = monotonicNow();
+		socket.send(JSON.stringify({ type: 'cursor-snapshot', topic }));
+	}
+
 	function handleWireMessage(raw) {
 		lastServerMessage = now();
 		if (raw instanceof ArrayBuffer) {
@@ -219,6 +225,20 @@ export function attachCursorWorker(scope) {
 		let msg;
 		try { msg = JSON.parse(raw); } catch { return; }
 		if (msg === null || typeof msg !== 'object' || Array.isArray(msg)) return;
+		if (awaitingBase && msg.topic === topic && msg.ref === 1) {
+			if (msg.type === 'subscribed') {
+				awaitingBase = false;
+				requestSnapshot(ws);
+				return;
+			}
+			if (msg.type === 'subscribe-denied') {
+				awaitingBase = false;
+				clearCursorState();
+				postRoster();
+				markDirty();
+				return;
+			}
+		}
 		if (msg.topic === cursorTopic && typeof msg.event === 'string') {
 			applyDecoded({ event: msg.event, data: msg.data });
 			return;
@@ -273,12 +293,11 @@ export function attachCursorWorker(scope) {
 					? [CURSOR_CAPABILITY, CURSOR_CAPABILITY_DICT, CURSOR_CAPABILITY_TIME, CURSOR_CAPABILITY_STREAM]
 					: [CURSOR_CAPABILITY, CURSOR_CAPABILITY_DICT]
 			}));
-			// The snapshot request doubles as the subscription handshake; the
-			// reply rebuilds the roster, so local state never goes stale across
-			// a reconnect. Its send time anchors the server's time reply into a
-			// round trip the clock estimator can bound from both sides.
-			snapshotSentMono = monotonicNow();
-			sock.send(JSON.stringify({ type: 'cursor-snapshot', topic }));
+			// This socket needs its own base grant when the app subscribes to
+			// the base topic. A public observer can request the snapshot directly.
+			awaitingBase = subscribeBase;
+			if (awaitingBase) sock.send(JSON.stringify({ type: 'subscribe', topic, ref: 1 }));
+			else requestSnapshot(sock);
 			// Re-establish the viewport so a reconnecting worker is not culled
 			// to a stale slice (or whole-board fanout) until the next pan.
 			viewportWireSig = '';
@@ -432,6 +451,14 @@ export function attachCursorWorker(scope) {
 
 	// - lifecycle -
 
+	function clearCursorState() {
+		state.rosterSeen.clear();
+		state.positionMap.clear();
+		state.userMap.clear();
+		state.timestamps.clear();
+		smoother?.reset();
+	}
+
 	function stopRuntime() {
 		clearReconnect();
 		if (zombieTimer !== null) { clearIntervalTimer(zombieTimer); zombieTimer = null; }
@@ -447,11 +474,8 @@ export function attachCursorWorker(scope) {
 		viewportWireAt = 0;
 		wireIdMap.clear();
 		decodeDict = null;
-		state.rosterSeen.clear();
-		state.positionMap.clear();
-		state.userMap.clear();
-		state.timestamps.clear();
-		if (smoother) { smoother.reset(); smoother = null; }
+		clearCursorState();
+		smoother = null;
 		snapshotSentMono = -1;
 		lastVisibleCount = 0;
 		// Leave the surface blank rather than frozen on the last frame: a
@@ -522,6 +546,7 @@ export function attachCursorWorker(scope) {
 			topic = nextTopic;
 			cursorTopic = TOPIC_PREFIX + topic;
 			url = String(msg.url);
+			subscribeBase = msg.subscribeBase === true;
 			maxAge = typeof msg.maxAge === 'number' ? msg.maxAge : 0;
 			feedRate = typeof msg.feedRate === 'number' && msg.feedRate > 0 ? msg.feedRate : 0;
 			// The main thread validates and resolves the smoothing knobs; the
@@ -541,6 +566,16 @@ export function attachCursorWorker(scope) {
 				devicePixelRatio: msg.devicePixelRatio || 1
 			};
 			startRuntime();
+			return;
+		}
+
+		if (msg.type === 'subscribe-base' && !subscribeBase) {
+			subscribeBase = true;
+			if (phase === 'running') {
+				stopRuntime();
+				postRoster();
+				startRuntime();
+			}
 			return;
 		}
 

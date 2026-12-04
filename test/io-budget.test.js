@@ -1404,7 +1404,8 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// Re-pinned for close-frame.js preserving explicit server close intent at
 	// the drain deadline. Only the synchronous close hook encodes the bounded
 	// reason (<=123 bytes). The frame I/O paths are unchanged.
-	ingress: '8821c3a06e8bb0b97cd91beeed69f916bedcf6da87edd65537667594b8d06ae4',
+	// Observer authorization adds a hook marker, with no ingress byte access.
+	ingress: '82aff78d07691bbf7f03dc8955ed97b269b012b23a98180a1765c8cf4e77998d',
 	// Re-pinned for the publishWireBatch stamping-loop change: the
 	// drift is three scalar locals (a running highest seq and message/byte
 	// accumulators) plus the move of `maxSeenSeq.set`, `stats.m/b` and
@@ -2764,7 +2765,9 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// reason (<=123 bytes). The frame I/O paths are unchanged.
 	// Re-pinned after removing the shared-topic registry reorder on existing
 	// publishes. Admission still rotates occupied slots. Frame I/O is unchanged.
-	platform: 'af353bd98f15b417d7a94ece33e630289083d2a47dabd6281eea706f5f7a56dc',
+	// Observer checks combine the existing grant set with a hook capability
+	// and pass an authorization-only flag. Frame byte handling is unchanged.
+	platform: 'f69e5ff2f4c8911cfd449f8d90f2393aa3292b76b8870e89f1f2015b56f8cf97',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,
@@ -3344,7 +3347,9 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// Re-pinned for close-frame.js preserving explicit server close intent at
 	// the drain deadline. Only the synchronous close hook encodes the bounded
 	// reason (<=123 bytes). The frame I/O paths are unchanged.
-	'wire-fanout': 'b0e7c23d202d3c5eaf10a62a543a486da5c94ba7cdd9c9561e48597d8f5b5ef2',
+	// The shared hook marker changes the reachable graph without changing
+	// any frame buffer or fan-out operation.
+	'wire-fanout': 'f069cc9504ae7eeb7f97c021ac4bce255632de0d66d6a9f898a813d1e355afba',
 	// Re-pinned for the replenish backlog report, whose drift is this graph's
 	// own root module: requestNFrame's optional `queued` serialization arm (a
 	// client-to-server control-frame builder, called on no server frame path)
@@ -3513,7 +3518,8 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// Re-pinned for close-frame.js preserving explicit server close intent at
 	// the drain deadline. Only the synchronous close hook encodes the bounded
 	// reason (<=123 bytes). The frame I/O paths are unchanged.
-	'delivery-authorization': 'f32af305876f79cd80c1609053ee0218f73e7294d50fbffc9e755b1df1200b2c',
+	// The shared hook marker carries only subscription authorization metadata.
+	'delivery-authorization': '44991ee1446ec4c3f82045f88ffe832aca0626f0a38550f119b13552039f5f59',
 });
 /**
  * Insert a mutation at its marker. A marker that no longer occurs in the source

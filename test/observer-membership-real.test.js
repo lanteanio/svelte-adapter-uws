@@ -1,6 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { connectRealClient, hasUWS, startRealRuntime } from './helpers/real-runtime.js';
 import * as handler from './fixture/src/hooks.ws.observer-membership.js';
+import * as client from '../src/client.js';
+import { cursor } from '../src/plugins/cursor/client.js';
 
 const surfaces = [
 	['built runtime', hasUWS, async () => {
@@ -59,5 +61,43 @@ for (const [name, enabled, start] of surfaces) {
 				observer.close();
 			}
 		});
+
+		it('refreshes the cursor tap after an asynchronous base grant on open and reconnect', async () => {
+			const originalWindow = globalThis.window;
+			globalThis.window = /** @type {any} */ ({ location: new URL(server.url.replace('ws:', 'http:')) });
+			const topic = 'reconnect-' + name.replaceAll(' ', '-');
+			const connection = client.connect({ url: server.url + '?id=cursor-client', reconnectInterval: 50 });
+			let opens = 0;
+			let tap = false;
+			const stopStatus = connection.status.subscribe((value) => {
+				if (value !== 'open') return;
+				opens++;
+				tap = false;
+			});
+			const stopProbe = client.on('probe').subscribe(frame => {
+				if (frame?.event === 'cursor-tap') tap = frame.data.held;
+			});
+			const stopBase = client.on(topic).subscribe(() => {});
+			const stopCursor = cursor(topic).subscribe(() => {});
+			const waitForTap = (afterOpen) => expect.poll(() => {
+				if (opens <= afterOpen) return false;
+				connection.send({ type: 'read-tap', topic });
+				return tap;
+			}, { timeout: 5000 }).toBe(true);
+			try {
+				await waitForTap(0);
+				const previous = opens;
+				connection.send({ type: 'restart-fixture' });
+				await waitForTap(previous);
+			} finally {
+				stopCursor();
+				stopBase();
+				stopProbe();
+				stopStatus();
+				connection.close();
+				if (originalWindow === undefined) delete globalThis.window;
+				else globalThis.window = originalWindow;
+			}
+		}, 15_000);
 	});
 }

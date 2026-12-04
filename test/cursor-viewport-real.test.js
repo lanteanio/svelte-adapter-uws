@@ -27,6 +27,7 @@ async function waitFor(predicate, label, ms = 5000) {
 
 (hasUWS ? describe : describe.skip)('cursor viewport reporting across slow subscribe and reconnect', () => {
 	let server;
+	let handler;
 	let cursors;
 	let droppedBeforeTap = 0;
 	/** @type {any[]} */
@@ -40,32 +41,31 @@ async function waitFor(predicate, label, ms = 5000) {
 		});
 		cursors = createCursor({ throttle: 0, topicThrottle: 0 });
 		const { createTestServer } = await import('../src/testing.js');
-		server = await createTestServer({
-			handler: {
-				...cursors.hooks,
-				open(ws) {
-					openedSockets.push(ws);
-				},
-				async subscribe(ws, topic, ctx) {
-					const pluginDecision = cursors.hooks.subscribe(ws, topic, ctx);
-					if (pluginDecision !== undefined) return pluginDecision;
-					await pause(SUBSCRIBE_DELAY_MS);
-					return true;
-				},
-				message(ws, ctx) {
-					let parsed = (ctx.msg && typeof ctx.msg === 'object' && !Array.isArray(ctx.msg)) ? ctx.msg : null;
-					if (parsed === null && !ctx.isBinary && ctx.data) {
-						try { parsed = JSON.parse(Buffer.from(ctx.data).toString()); } catch { /* ignore */ }
-					}
-					if (parsed && parsed.type === 'cursor-viewport' && typeof parsed.topic === 'string') {
-						let subscribed = false;
-						try { subscribed = ws.isSubscribed('__cursor:' + parsed.topic); } catch { /* closed */ }
-						if (!subscribed) droppedBeforeTap++;
-					}
-					return cursors.hooks.message(ws, ctx);
+		handler = {
+			...cursors.hooks,
+			open(ws) {
+				openedSockets.push(ws);
+			},
+			async subscribe(ws, topic, ctx) {
+				const pluginDecision = cursors.hooks.subscribe(ws, topic, ctx);
+				if (pluginDecision !== undefined) return pluginDecision;
+				await pause(SUBSCRIBE_DELAY_MS);
+				return true;
+			},
+			message(ws, ctx) {
+				let parsed = (ctx.msg && typeof ctx.msg === 'object' && !Array.isArray(ctx.msg)) ? ctx.msg : null;
+				if (parsed === null && !ctx.isBinary && ctx.data) {
+					try { parsed = JSON.parse(Buffer.from(ctx.data).toString()); } catch { /* ignore */ }
 				}
+				if (parsed && parsed.type === 'cursor-viewport' && typeof parsed.topic === 'string') {
+					let subscribed = false;
+					try { subscribed = ws.isSubscribed('__cursor:' + parsed.topic); } catch { /* closed */ }
+					if (!subscribed) droppedBeforeTap++;
+				}
+				return cursors.hooks.message(ws, ctx);
 			}
-		});
+		};
+		server = await createTestServer({ handler });
 	});
 
 	afterEach(async () => {
@@ -84,6 +84,7 @@ async function waitFor(predicate, label, ms = 5000) {
 		droppedBeforeTap = 0;
 		const openedBefore = openedSockets.length;
 		const connection = client.connect({ url: server.wsUrl, reconnectInterval: 50 });
+		const stopBase = client.on(topic).subscribe(() => {});
 		const stop = cursor(topic, { viewport: () => rect }).subscribe(() => {});
 		try {
 			await waitFor(() => openedSockets.length > openedBefore, 'initial socket opened');
@@ -103,6 +104,7 @@ async function waitFor(predicate, label, ms = 5000) {
 			expect(cursors.viewportFor(ws2, topic)).toEqual(rect);
 		} finally {
 			stop();
+			stopBase();
 			connection.close();
 		}
 	}, 15_000);
@@ -113,6 +115,7 @@ async function waitFor(predicate, label, ms = 5000) {
 		droppedBeforeTap = 0;
 		const openedBefore = openedSockets.length;
 		const connection = client.connect({ url: server.wsUrl, reconnectInterval: 50 });
+		const stopBase = client.on(topic).subscribe(() => {});
 		const stop = cursor(topic).subscribe(() => {});
 		try {
 			await waitFor(() => openedSockets.length > openedBefore, 'manual socket opened');
@@ -132,11 +135,12 @@ async function waitFor(predicate, label, ms = 5000) {
 			expect(cursors.viewportFor(ws2, topic)).toEqual(rect);
 		} finally {
 			stop();
+			stopBase();
 			connection.close();
 		}
 	}, 15_000);
 
-	it('re-sends the canvas worker viewport after slow subscribe admission without further movement', async () => {
+	it('re-sends the canvas worker viewport after its own slow base admission and reconnect', async () => {
 		const topic = 'viewport-worker';
 		const rect = { x: 40, y: 80, w: 500, h: 400, zoom: 1.5 };
 		droppedBeforeTap = 0;
@@ -154,13 +158,21 @@ async function waitFor(predicate, label, ms = 5000) {
 		const scope = { postMessage() {}, onmessage: null };
 		const worker = attachCursorWorker(scope);
 		try {
-			worker.handleMessage({ type: 'init', topic, url: server.wsUrl, canvas, gpu: 'canvas2d', devicePixelRatio: 1 });
+			worker.handleMessage({ type: 'init', topic, url: server.wsUrl, canvas, gpu: 'canvas2d', devicePixelRatio: 1, subscribeBase: true });
 			worker.handleMessage({ type: 'viewport', rect });
 			await waitFor(() => openedSockets.length > openedBefore, 'worker socket opened');
 			const ws1 = openedSockets[openedSockets.length - 1];
 			await waitFor(() => cursors.viewportFor(ws1, topic) !== null, 'worker initial viewport recorded');
 			expect(droppedBeforeTap).toBeGreaterThanOrEqual(1);
 			expect(cursors.viewportFor(ws1, topic)).toEqual(rect);
+			expect(ws1.isSubscribed(topic)).toBe(true);
+			const beforeReconnect = openedSockets.length;
+			ws1.end(1012, 'restart');
+			await waitFor(() => openedSockets.length > beforeReconnect, 'worker reconnected');
+			const ws2 = openedSockets.at(-1);
+			await waitFor(() => cursors.viewportFor(ws2, topic) !== null, 'worker reconnected viewport recorded');
+			expect(ws2.isSubscribed(topic)).toBe(true);
+			expect(cursors.viewportFor(ws2, topic)).toEqual(rect);
 		} finally {
 			worker.handleMessage({ type: 'destroy' });
 		}

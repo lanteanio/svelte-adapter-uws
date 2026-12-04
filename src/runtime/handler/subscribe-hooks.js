@@ -37,12 +37,13 @@ export function hasRef(ref) {
  * @param {import('uWebSockets.js').WebSocket<any>} ws
  * @param {string} topic
  * @param {string} [wireTopic]
+ * @param {true} [authorizationOnly]
  * @returns {Promise<string | null>}
  */
-export async function runSubscribeHook(ws, topic, wireTopic = topic) {
+export async function runSubscribeHook(ws, topic, wireTopic = topic, authorizationOnly) {
 	if (!wsModule.subscribe) return null;
 	try {
-		const result = await wsModule.subscribe(ws, topic, { platform: ws.getUserData()[WS_PLATFORM], wireTopic });
+		const result = await wsModule.subscribe(ws, topic, { platform: ws.getUserData()[WS_PLATFORM], wireTopic, authorizationOnly });
 		if (result === false) return 'FORBIDDEN';
 		if (typeof result === 'string') return result;
 		return null;
@@ -72,13 +73,14 @@ export async function runSubscribeHook(ws, topic, wireTopic = topic) {
  * @param {import('uWebSockets.js').WebSocket<any>} ws
  * @param {string[]} topics
  * @param {string[]} [wireTopics]
+ * @param {true} [authorizationOnly]
  * @returns {Promise<Record<string, string> | null>}
  */
-export async function runSubscribeBatchHook(ws, topics, wireTopics) {
+export async function runSubscribeBatchHook(ws, topics, wireTopics, authorizationOnly) {
 	if (!wsModule.subscribeBatch) return null;
 	let result;
 	try {
-		result = await wsModule.subscribeBatch(ws, topics, { platform: ws.getUserData()[WS_PLATFORM], wireTopics });
+		result = await wsModule.subscribeBatch(ws, topics, { platform: ws.getUserData()[WS_PLATFORM], wireTopics, authorizationOnly });
 	} catch (err) {
 		// Fail closed: deny every topic in the group with 'INTERNAL_ERROR'
 		// so a throwing (or rejecting) hook cannot let unauthorized
@@ -146,11 +148,12 @@ export async function runUserSubscribeGate(ws, topic, lane = 'wire') {
 		if (isSubscriptionSettled(ws)) return 'FORBIDDEN';
 		hookTopic = prefixResult.topic;
 	}
-	const batchDenials = await runSubscribeBatchHook(ws, [hookTopic], hookTopic === topic ? undefined : [topic]);
+	const authorizationOnly = lane === 'observer' ? true : undefined;
+	const batchDenials = await runSubscribeBatchHook(ws, [hookTopic], hookTopic === topic ? undefined : [topic], authorizationOnly);
 	if (batchDenials !== null) {
 		return batchDenials[hookTopic] ?? null;
 	}
-	return await runSubscribeHook(ws, hookTopic, topic);
+	return await runSubscribeHook(ws, hookTopic, topic, authorizationOnly);
 }
 
 /**

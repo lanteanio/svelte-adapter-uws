@@ -276,15 +276,15 @@ export function exceedsPendingSubscribeCap({ pending, max }) {
 }
 
 /**
- * A client-named observer may run an app admission hook only for a confirmed
- * membership. An armed grant policy or a registered prefix subscribe gate has
- * the same requirement. An open app with no admission hook and no matching
- * prefix gate can serve an observer without a base membership.
+ * An observer requires confirmed membership under an armed grant policy, a
+ * matching prefix gate, or a subscription hook without the observer opt-in.
+ * An open application can serve an unheld observer when every exported hook
+ * agrees to answer an authorization-only observer check.
  * @param {boolean} armed
- * @param {boolean} hasUserHook
+ * @param {boolean} requiresMembership
  * @param {unknown} grants
  * @param {string} topic
  */
-export function deniesUngrantedObserve(armed, hasUserHook, grants, topic) {
-	return (armed || hasUserHook || hasMatchingPrefixSubscribeGate(topic)) && (!(grants instanceof Set) || !grants.has(topic));
+export function deniesUngrantedObserve(armed, requiresMembership, grants, topic) {
+	return (armed || requiresMembership || hasMatchingPrefixSubscribeGate(topic)) && (!(grants instanceof Set) || !grants.has(topic));
 }

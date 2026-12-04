@@ -10,19 +10,27 @@ export function upgrade({ url }) {
 }
 
 // The documented app wrapper owns admission and delegates the actual join.
-export function subscribe(ws, topic, ctx) {
+export async function subscribe(ws, topic, ctx) {
 	checks.set(ws, (checks.get(ws) ?? 0) + 1);
+	if (topic.startsWith('reconnect-')) await new Promise(resolve => setTimeout(resolve, 70));
 	return presence.hooks.subscribe(ws, topic, ctx);
 }
 
 export function message(ws, ctx) {
-	const msg = ctx.parsed ?? JSON.parse(Buffer.from(ctx.data).toString());
+	const msg = ctx.msg ?? JSON.parse(Buffer.from(ctx.data).toString());
+	if (msg.type === 'read-tap') {
+		ctx.platform.send(ws, 'probe', 'cursor-tap', { held: ws.isSubscribed('__cursor:' + msg.topic) });
+		return;
+	}
+	if (msg.type === 'restart-fixture') {
+		ws.end(1012, 'restart');
+		return;
+	}
 	if (msg.type === 'presence-snapshot') presence.hooks.message(ws, ctx);
 	else if (msg.type === 'cursor-snapshot') cursors.hooks.message(ws, ctx);
 	else return;
 	// Both hooks start their asynchronous observation from a synchronous message
-	// callback. Our admission hook is synchronous; its promise continuations
-	// settle before this next event-loop turn reports the live membership.
+	// callback. The probe uses topics that settle within this event-loop turn.
 	setImmediate(() => ctx.platform.send(ws, 'probe', 'observation', {
 		ref: msg.ref,
 		checks: checks.get(ws) ?? 0,

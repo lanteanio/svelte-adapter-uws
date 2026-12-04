@@ -7,15 +7,16 @@
 
 import { afterEach, describe, expect, it } from 'vitest';
 import { createPresence } from '../src/plugins/presence/server.js';
+import { markSideEffectHooks } from '../src/subscriptions.js';
 import { hasUWS, connectRealClient } from './helpers/real-runtime.js';
 import { bootViteDev } from './helpers/vite-dev.js';
 
-function presenceHandler() {
+function presenceHandler(observerCheck = true) {
 	const presence = createPresence({ key: 'id', select: (userData) => ({ id: userData.id }) });
 	let next = 0;
-	return {
+	return markSideEffectHooks({
 		upgrade() { return { id: 'user-' + ++next }; },
-		// The application gate wraps the plugin hook, as the presence docs show.
+		// This wrapper forwards authorization-only checks to the presence hook.
 		subscribe(ws, topic, ctx) {
 			if (topic === 'private') return 'FORBIDDEN';
 			return presence.hooks.subscribe(ws, topic, ctx);
@@ -23,9 +24,14 @@ function presenceHandler() {
 		message(ws, { data, platform }) {
 			const request = JSON.parse(Buffer.from(data).toString());
 			if (request.type === 'presence-join') presence.join(ws, request.topic, platform);
+			if (request.type === 'read-roster') platform.send(ws, 'probe', 'roster', {
+				members: presence.list(request.topic),
+				held: ws.isSubscribed(request.topic),
+				tap: ws.isSubscribed('__presence:' + request.topic)
+			});
 		},
 		close(ws, { platform }) { presence.leave(ws, platform); }
-	};
+	}, ['subscribe'], { observerCheck });
 }
 
 const surfaces = [
@@ -92,10 +98,21 @@ for (const surface of surfaces) {
 			await member.waitFor(frame => frame?.topic === '__presence:lobby' && frame.event === 'state', 3000);
 
 			expect(await subscribe(observer, '__presence:lobby')).toEqual({ type: 'subscribed', reason: undefined });
-			expect(await observer.waitFor(frame => frame?.topic === '__presence:lobby' && frame.event === 'state', 3000)).not.toBeNull();
+			const state = await observer.waitFor(frame => frame?.topic === '__presence:lobby' && frame.event === 'state', 3000);
+			expect(state?.parsed.data).toEqual({ 'user-1': { id: 'user-1' } });
 			const late = await connect();
 			late.send({ type: 'presence-join', topic: 'lobby' });
 			expect(await observer.waitFor(frame => frame?.topic === '__presence:lobby' && frame.event === 'diff', 3000)).not.toBeNull();
+		});
+
+		it('requires a confirmed base subscription for a legacy marked wrapper', async () => {
+			server = await surface.start(presenceHandler(false));
+			const observer = await connect();
+			expect(await subscribe(observer, '__presence:lobby')).toEqual({ type: 'subscribe-denied', reason: 'FORBIDDEN' });
+			observer.send({ type: 'read-roster', topic: 'lobby' });
+			const roster = await observer.waitFor(frame => frame?.event === 'roster', 3000);
+			expect(roster?.parsed.data).toEqual({ members: [], held: false, tap: false });
+			expect(await subscribe(observer, 'lobby')).toEqual({ type: 'subscribed', reason: undefined });
 		});
 
 		it('answers INVALID_TOPIC for a tap name that cannot frame a snapshot topic', async () => {

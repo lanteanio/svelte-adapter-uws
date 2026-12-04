@@ -1666,7 +1666,8 @@ export function createCursor(options = {}) {
 		// never decides an application topic. Marked as a side effect so that
 		// exporting it does not disarm the server-grant gate for other topics.
 		hooks: markSideEffectHooks({
-			subscribe(ws, topic, { platform }) {
+			subscribe(ws, topic, { platform, authorizationOnly }) {
+				if (authorizationOnly) return;
 				// Reached for a client wire subscribe to the tap channel itself,
 				// where the app opted into system-topic subscribes. The observer
 				// decision is the answer, so a refused check cannot leave the
@@ -1718,7 +1719,7 @@ export function createCursor(options = {}) {
 			close(ws, { platform }) {
 				tracker.remove(ws, platform);
 			}
-		}, ['subscribe'])
+		}, ['subscribe'], { observerCheck: true })
 	};
 
 	return tracker;

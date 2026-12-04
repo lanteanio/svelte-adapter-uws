@@ -26,13 +26,13 @@ export const { subscribe } = markSideEffectHooks({
 		if (topic === 'private') return 'FORBIDDEN';
 		if (topic === 'slow') await sleep(300);
 		if (topic.startsWith('__builtplug:')) {
-			if (topic === '__builtplug:member') trackedSubscribe(ws, topic);
+			if (!ctx.authorizationOnly && topic === '__builtplug:member') trackedSubscribe(ws, topic);
 			return;
 		}
 		if (topic.startsWith('__cursor:')) return cursor.hooks.subscribe(ws, topic, ctx);
 		return presence.hooks.subscribe(ws, topic, ctx);
 	}
-}, ['subscribe']);
+}, ['subscribe'], { observerCheck: true });
 
 export function message(ws, ctx) {
 	const request = JSON.parse(Buffer.from(ctx.data).toString());

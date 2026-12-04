@@ -2213,6 +2213,8 @@ export interface SubscribeContext {
 	wireTopic?: string;
 	/** Original wire topics in the same order as the batch's logical topics, when supplied. */
 	wireTopics?: readonly string[];
+	/** Observer authorization check. Skip joins and other subscription side effects. */
+	authorizationOnly?: true;
 }
 
 /**
@@ -4315,13 +4317,12 @@ export interface Platform {
 	 * crashing the caller.
 	 *
 	 * Pass `{ requireGrant: true }` for a client-named observer such as a
-	 * presence or cursor snapshot. When wire authorization is armed or the app
-	 * exports an authorization hook, the socket must already hold confirmed
-	 * membership of the base topic. A wrapper around a plugin subscribe hook
-	 * counts as an app hook. An unheld observer is refused before that hook
-	 * runs. A held topic remains subject to the hook and a second membership
-	 * check after it settles. A public deployment with neither authority may
-	 * serve an unheld observer without invoking plugin join hooks.
+	 * presence or cursor snapshot. Confirmed membership is required when wire
+	 * authorization is armed, a prefix gate matches, or an exported hook lacks
+	 * the observer-check opt-in. A held topic remains subject to the hook and
+	 * a second membership check after it settles. An unarmed public observer
+	 * may use an explicitly opted-in side-effect hook, which receives
+	 * `authorizationOnly: true` and skips subscription side effects.
 	 * Observer mode uses the configured client wire-topic alphabet. Ordinary
 	 * server checks may authorize a topic before establishing membership.
 	 *
@@ -4354,8 +4355,8 @@ export interface Platform {
 	 * cannot be downgraded by a later legacy call. Server-side `platform.subscribe`
 	 * is the trusted grant-establishing path and is never gated by this;
 	 * `platform.checkSubscribe(ws, topic, { requireGrant: true })` - the
-	 * observer-lane mode - requires confirmed membership whenever armed or an
-	 * application authorization hook is exported.
+	 * observer-lane mode - requires confirmed membership whenever armed, a prefix
+	 * gate matches, or the exported hooks lack the observer-check opt-in.
 	 *
 	 * For a framework that owns subscription authorization and routes every
 	 * legitimate subscribe through `platform.subscribe` (e.g. svelte-realtime,

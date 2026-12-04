@@ -134,6 +134,32 @@ describe('handshake', () => {
 		ctrl.handleMessage({ type: 'viewport', rect: { x: 0, y: 0, w: 10, h: 10, zoom: 1 } });
 		expect(sentJson(sock()).some((f) => f && (f.type === 'subscribe' || f.type === 'subscribe-batch'))).toBe(false);
 	});
+
+	it('waits for its own matching base acknowledgement and reauthorizes on reconnect', () => {
+		const { ctrl, sock } = boot({ subscribeBase: true });
+		const snapshot = { type: 'cursor-snapshot', topic: 't' };
+		sock().open();
+		expect(sentJson(sock())[1]).toEqual({ type: 'subscribe', topic: 't', ref: 1 });
+		sock().message(JSON.stringify({ type: 'subscribed', topic: 'other', ref: 1 }));
+		sock().message(JSON.stringify({ type: 'subscribed', topic: 't', ref: 2 }));
+		expect(sentJson(sock())).not.toContainEqual(snapshot);
+		const ack = JSON.stringify({ type: 'subscribed', topic: 't', ref: 1 });
+		sock().message(ack);
+		sock().message(ack);
+		expect(sentJson(sock()).filter(frame => frame.type === 'cursor-snapshot')).toEqual([snapshot]);
+
+		sock().message(JSON.stringify({ topic: '__cursor:t', event: 'catalog', data: [{ key: 'a', user: {} }] }));
+		expect(ctrl._state.userMap.size).toBe(1);
+		sock().close();
+		vi.advanceTimersByTime(4000);
+		sock().open();
+		expect(sentJson(sock())[1]).toEqual({ type: 'subscribe', topic: 't', ref: 1 });
+		sock().message(JSON.stringify({ type: 'subscribe-denied', topic: 't', ref: 1, reason: 'FORBIDDEN' }));
+		expect(sentJson(sock())).not.toContainEqual(snapshot);
+		expect(ctrl._state.userMap.size).toBe(0);
+		ctrl.handleMessage({ type: 'pause' });
+		expect(sock().readyState).toBe(3);
+	});
 });
 
 describe('ingest', () => {

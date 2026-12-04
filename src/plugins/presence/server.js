@@ -1648,7 +1648,8 @@ export function createPresence(options = {}) {
 		// function is not marked, and the gate steps aside as documented, because
 		// that wrapper is app code which may decide.
 		hooks: markSideEffectHooks({
-			subscribe(ws, topic, { platform }) {
+			subscribe(ws, topic, { platform, authorizationOnly }) {
+				if (authorizationOnly) return;
 				// A wire subscribe to the tap channel itself is reachable when
 				// system topics are wire-subscribable. Deny it with the observer
 				// decision, so a refused check cannot leave the native
@@ -1714,7 +1715,7 @@ export function createPresence(options = {}) {
 				// imports it holds and ends alike.
 				leaveAll(ws, ctx.platform, mayHoldAfterClose(ctx));
 			}
-		}, ['subscribe'])
+		}, ['subscribe'], { observerCheck: true })
 	};
 
 	return tracker;

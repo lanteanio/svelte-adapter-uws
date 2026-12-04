@@ -283,5 +283,13 @@ export function getPrefixSubscribeGates(): readonly string[];
  * marked hook may deny, or answer for its own plugin channels, as the bundled
  * presence and cursor hooks do. An application function that wraps a marked
  * hook is its own, unmarked decision unless it is marked too.
+ *
+ * Set `observerCheck: true` only when these hooks can answer an observer check
+ * without a confirmed base membership. They must skip all subscription side
+ * effects when the hook context carries `authorizationOnly: true`.
  */
-export function markSideEffectHooks<Hooks extends object>(hooks: Hooks, names: readonly string[]): Hooks;
+export function markSideEffectHooks<Hooks extends object>(
+	hooks: Hooks,
+	names: readonly string[],
+	options?: { observerCheck?: boolean }
+): Hooks;
