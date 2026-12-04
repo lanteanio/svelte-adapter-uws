@@ -1275,7 +1275,8 @@ describe('every socket surface routes its subscribe decisions through the shared
 		// Production and createTestServer add 3 pending-close abort exits (platform, wire
 		// single, wire batch) so an in-flight subscribe never installs onto a socket whose
 		// close frame is waiting for backpressure drain (Vite dev uses `ws`, not uWS).
-		{ fn: 'settlePendingSubscribe', production: 11, testing: 11, dev: 8, shared: 1 },
+		// All three platform paths also settle when the registry closes during authorization.
+		{ fn: 'settlePendingSubscribe', production: 12, testing: 12, dev: 9, shared: 1 },
 		{ fn: 'settleHeldSubscribe', production: 4, testing: 4, dev: 4, shared: 1 },
 		{ fn: 'settleDeniedSubscribe', production: 6, testing: 6, dev: 6, shared: 1 },
 		{ fn: 'tombstonePendingSubscribe', production: 2, testing: 2, dev: 2, shared: 1 }
