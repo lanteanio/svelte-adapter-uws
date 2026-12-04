@@ -705,11 +705,17 @@ describe('cursor.move:1 parity on Vite dev server (in-memory RFC6455 transport)'
 	let dev = null;
 
 	afterEach(async () => {
-		await dev?.close();
-		dev = null;
+		try {
+			await dev?.close();
+		} finally {
+			dev = null;
+			_resetIngressRegistry();
+		}
 	});
 
 	it('negotiates cursor.move:1 and routes binary moves through userHandlers.message', async () => {
+		// Earlier createTestServer cases register this kind in the same process.
+		_resetIngressRegistry();
 		const cursors = createCursor({ throttle: 0, topicThrottle: 0, binary: false, select: (u) => ({ id: u.id }) });
 		let n = 0;
 		dev = await bootViteDev({
