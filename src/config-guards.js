@@ -575,6 +575,8 @@ export function assertSharedOptionValues(bag, surfaceFor) {
 	assertProtectionPosture(bag, 'protection', surfaceFor('protection'));
 	assertAllowedOrigins(bag, 'allowedOrigins', surfaceFor('allowedOrigins'));
 	assertCompression(bag, 'compression', surfaceFor('compression'));
+	assertRestrictiveBoolean(bag, 'closeOnBackpressureLimit', surfaceFor('closeOnBackpressureLimit'));
+	assertRestrictiveBoolean(bag, 'sendPingsAutomatically', surfaceFor('sendPingsAutomatically'));
 	// uWS stores maxBackpressure in a fixed-width 32-bit integer and reads 0 as
 	// unlimited buffering, so 2**32 would silently wrap to unlimited and 2**32 + 1
 	// to a 1-byte cap.

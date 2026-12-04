@@ -157,6 +157,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- WebSocket option validation requires booleans for `closeOnBackpressureLimit` and `sendPingsAutomatically`. Convert environment variable strings before configuring either option.
+
 - Byte-limit parsing preserves a final hexadecimal `B` or `b` digit.
 
 - Smooth command evictions reach `platform.metricsSnapshot()` when the app loads its own copy of the Smooth plugin or creates the authority before attaching its metrics registry.

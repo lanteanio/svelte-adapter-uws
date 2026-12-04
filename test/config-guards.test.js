@@ -140,6 +140,22 @@ describe('the dev plugin does not drop its options in silence', () => {
 	});
 });
 
+describe.each(['closeOnBackpressureLimit', 'sendPingsAutomatically'])('%s', (option) => {
+	it.each(['true', 'false', 1, 0, null])('requires a boolean on all option intake surfaces (%j)', async (value) => {
+		const options = { [option]: value };
+		const message = new RegExp(option + ' must be true or false');
+		expect(() => serializeWsOptions(options, false)).toThrow(message);
+		expect(() => uws(options)).toThrow(message);
+		await expect(createTestServer(options).then(async (server) => {
+			await server.close();
+		})).rejects.toThrow(message);
+	});
+
+	it.each([true, false])('keeps an explicit boolean in production configuration (%j)', (value) => {
+		expect(serializeWsOptions({ [option]: value }, false)[option]).toBe(value);
+	});
+});
+
 // The same inversion in the graduated protection posture: the runtime builds
 // the machine for any non-'normal' value but pins only a level it recognizes,
 // so a misspelled pin does not fail and does not pin - it silently resolves
