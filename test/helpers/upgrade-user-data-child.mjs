@@ -62,6 +62,7 @@ try {
 			first: false, application: 'kept', symbol: 'symbol-kept',
 			...(mode === 'spread' ? { additional: 'kept' } : {}),
 			...(mode === 'reserved' ? { ownReserved: false, nested: 'ordinary nested value', send: 'function' } : {}),
+			...(mode === 'application-fields' ? { metadata: true, resume: 'saved' } : {}),
 			freshPlatform: true, freshSession: true, staleMembership: false, staleCaps: false, originalMembership: true
 		});
 	}

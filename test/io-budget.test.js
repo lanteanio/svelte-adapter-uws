@@ -669,6 +669,9 @@ const COPY_AUTHORITY_SYNTAX = Object.freeze({
 // counters now share registrations across module copies and attach their
 // writers when registration commits. The registry is initialized on first use.
 // Counter writes carry labels and counts without accessing frame bytes.
+// The byte-limit parser gives complete numeric literals priority over suffix
+// parsing. The upgrade data filter reserves only names on the native socket,
+// plus __proto__. These changes do not enter a frame copy path.
 const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// Game admission now returns the exact core route's result to its caller.
 	// The ingress frame and payload still reach the decoder by view. The
@@ -1386,7 +1389,7 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// helpers, and the optional relayed flag on batch commit reporting.
 	// Control-path metadata and scalar flags only; no frame byte is read,
 	// allocated, or copied.
-	ingress: '59c01329960f8e1fab23be88fd91fdddbc996960a3e4dbc1d60602ad95917951',
+	ingress: 'dc18b6dfcd654e2a4883a1ba8ba322a6b8852f86a7740a4ba212f5e6fdf41bf5',
 	// Re-pinned for the publishWireBatch stamping-loop change: the
 	// drift is three scalar locals (a running highest seq and message/byte
 	// accumulators) plus the move of `maxSeenSeq.set`, `stats.m/b` and
@@ -2730,7 +2733,7 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// handler/platform.js. Callback references, scalar flags, WeakSet tags, and
 	// control strings only; no frame byte is read, allocated, or copied, and no
 	// copy primitive entered.
-	platform: '9b8f91fa4bbd05c6944015a1500835c879d8df7af6d8b9c1eb5cbd66e37c2cf8',
+	platform: 'f121bf92f0e53d81ca3533dcd22e54da782ea2805b9c6816342c5791c024f3fc',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,
@@ -3303,7 +3306,7 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// reporting, and utils/relay-streams.js adds beginBatch for commit-on-admit
 	// stream ordinals. Control-path metadata, Map/Set bookkeeping, and scalar
 	// flags only; no frame byte is read, allocated, or copied.
-	'wire-fanout': '8c728cddd0b75503e32cf584d442632bca36377b0780f3633a94748d349415ae',
+	'wire-fanout': '083b0a41b95c2fffd8e1080b4b4336ded74ffa5a70a887b0570dfcd9290461d3',
 	// Re-pinned for the replenish backlog report, whose drift is this graph's
 	// own root module: requestNFrame's optional `queued` serialization arm (a
 	// client-to-server control-frame builder, called on no server frame path)
@@ -3467,7 +3470,7 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// and rewritten-topic validation, and utils/subscribe-policy.js consults it
 	// in deniesUngrantedObserve. Control policy strings and Map entries only; no
 	// frame byte is read, allocated, or copied.
-	'delivery-authorization': 'fd665b07e6454ef6555ad933c9eb8eefe44b93ef77fec861325cb1f4f7f94aa8',
+	'delivery-authorization': '81640e666d5dd8ded72d55682cc447ed5672339914cf05c64956a4457c2c485b',
 });
 /**
  * Insert a mutation at its marker. A marker that no longer occurs in the source

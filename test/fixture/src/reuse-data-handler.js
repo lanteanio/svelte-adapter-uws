@@ -28,6 +28,9 @@ export function createReuseHandler() {
 			}
 			if (headers['x-reuse-data'] === 'direct') return saved;
 			if (headers['x-reuse-data'] === 'spread') return { ...saved, additional: 'kept' };
+			if (headers['x-reuse-data'] === 'application-fields') {
+				return { application: 'kept', [APP_KEY]: 'symbol-kept', __upgradeResponse: true, resume: 'saved' };
+			}
 			return { application: 'kept', [APP_KEY]: 'symbol-kept' };
 		},
 		async open(ws, { platform }) {
@@ -64,6 +67,7 @@ export function createReuseHandler() {
 			platform.send(ws, 'probe', 'copied', {
 				first, application: data.application, symbol: data[APP_KEY], additional: data.additional,
 				...(data.nested ? { ownReserved: Object.hasOwn(data, '__proto__'), nested: data.nested.__proto__, send: typeof ws.send } : {}),
+				...(data.__upgradeResponse === true ? { metadata: true, resume: data.resume } : {}),
 				freshPlatform: first || platform !== previousPlatform,
 				freshSession: first || data[SESSION] !== previousSession,
 				staleMembership, staleCaps,

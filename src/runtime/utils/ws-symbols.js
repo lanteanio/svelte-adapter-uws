@@ -1770,13 +1770,7 @@ export const RESERVED_UPGRADE_DATA_KEYS = Object.freeze([
 	'getUserData',
 	'sendFirstFragment',
 	'sendFragment',
-	'sendLastFragment',
-	'getProxiedRemoteAddress',
-	'getProxiedRemoteAddressAsText',
-	'getProxiedRemotePort',
-	'pause',
-	'resume',
-	'isPaused'
+	'sendLastFragment'
 ]);
 
 const reservedUpgradeDataKeySet = new Set(RESERVED_UPGRADE_DATA_KEYS);

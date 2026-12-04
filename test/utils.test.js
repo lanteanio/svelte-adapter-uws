@@ -271,9 +271,7 @@ describe('copyUpgradeUserData', () => {
 			'__proto__', 'send', 'getBufferedAmount', 'end', 'close', 'ping',
 			'subscribe', 'unsubscribe', 'isSubscribed', 'getTopics', 'publish',
 			'cork', 'getRemoteAddress', 'getRemoteAddressAsText', 'getRemotePort',
-			'getUserData', 'sendFirstFragment', 'sendFragment', 'sendLastFragment',
-			'getProxiedRemoteAddress', 'getProxiedRemoteAddressAsText',
-			'getProxiedRemotePort', 'pause', 'resume', 'isPaused'
+			'getUserData', 'sendFirstFragment', 'sendFragment', 'sendLastFragment'
 		]) {
 			expect(RESERVED_UPGRADE_DATA_KEYS.includes(expected), expected).toBe(true);
 		}
