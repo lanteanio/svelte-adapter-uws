@@ -25,7 +25,19 @@ export const POSTURE_EXPORT_PATH = process.platform === 'win32'
 	? '\\\\.\\pipe\\svelte-adapter-uws-fixture-posture'
 	: join(tmpdir(), 'svelte-adapter-uws-fixture-posture.sock');
 
+const metricsParityWebSocket = { allowedOrigins: '*', protection: 'siege' };
+
 export const FIXTURE_VARIANTS = {
+	metricsparityconfigured: {
+		out: 'build-metrics-parity-configured',
+		handler: './src/hooks.ws.runtime-metrics.js',
+		websocket: { ...metricsParityWebSocket, metrics: './src/runtime-metrics-store.js' }
+	},
+	metricsparityhook: {
+		out: 'build-metrics-parity-hook',
+		handler: './src/hooks.ws.runtime-metrics.js',
+		websocket: metricsParityWebSocket
+	},
 	controlboundary: { out: 'build-control-boundary', handler: './src/hooks.ws.control-boundary.js', websocket: { allowedOrigins: '*' } },
 	publishjitter: { out: 'build-publish-jitter', handler: './src/hooks.ws.publish-jitter.js', websocket: { allowedOrigins: '*' } },
 	cachebase: { out: 'build-cache-base', handler: null, base: '/foo' },

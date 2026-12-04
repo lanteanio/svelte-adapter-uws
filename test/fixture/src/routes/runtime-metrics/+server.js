@@ -12,6 +12,7 @@ export async function GET({ platform, url }) {
 		evalCount: getModuleEvalCount(),
 		sameInstance: platform?.metrics === runtimeMetrics,
 		series: runtimeMetrics.snapshot(),
+		instruments: runtimeMetrics.instrumentNames(),
 		serialized: runtimeMetrics.serialize(),
 		snapshotText
 	}), {
