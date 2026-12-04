@@ -1371,7 +1371,13 @@ Latency cost vs. the alternate "fire-the-first-mover-synchronously" design: the 
 
 **Required action:** Use `svelte-adapter-uws/plugins/smooth` with the [authority delivery and callback failure guide](./smooth-authority.md) to route updates, owner acknowledgements and events, and to deliver the committed `SmoothDrainError.partial` result exactly once before handling its cause.
 
-**Observability:** Every queue drop past `queueCap` (oversized client batches, client queue overflow, drain rollback overflow, and server-injected `inject()` overflow) is counted per entity separately for `client` and `server` queues. Read per-entity counts with `authority.stats(key)` (O(1)) or `authority.get(key)` (`clientEvicted`, `serverEvicted`), read authority-wide totals and per-entity snapshots with `authority.stats()`, pass `onEvict(key, count, reason)` for application-level reporting (throws are contained and counted in `onEvictErrorsTotal`), and pass `metrics` (for example `platform.metrics`) to emit the bounded-label Prometheus counter `smooth_commands_evicted_total{queue}` (`queue` is `'client'` or `'server'`). Per-entity counts clear on `remove(key)` / `removeWs(ws)`. Check `features.evictionStats` through a namespace import when targeting multiple adapter versions.
+**Mechanics:** Queue drops past `queueCap` are counted per entity for the client and server queues. The counts cover oversized client batches, client queue overflow, drain rollback overflow, and server `inject()` overflow. `remove(key)` and `removeWs(ws)` clear the per-entity counts.
+
+**Required action:** Read per-entity counts with `authority.stats(key)` in O(1) or through `clientEvicted` and `serverEvicted` on `authority.get(key)`. Read authority-wide totals and per-entity snapshots with `authority.stats()`.
+
+**Required action:** Pass `onEvict(key, count, reason)` to report drops in your application. Callback throws increment `onEvictErrorsTotal`. Pass `metrics`, such as `platform.metrics`, to emit the Prometheus counter `smooth_commands_evicted_total{queue}` with `queue` set to `'client'` or `'server'`.
+
+**Required action:** Check `features.evictionStats` through a namespace import when targeting multiple adapter versions.
 
 ```js
 // Client: the channel composes prediction, interpolation, and the wire glue.

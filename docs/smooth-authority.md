@@ -103,12 +103,16 @@ Other results and thrown validation errors skip that command. The newest
 `queueCap` entries of a batch are considered, and trusted `inject` commands
 continue to go directly to the authority.
 
-**Eviction accounting:** Every command dropped at `queueCap` (oversized client
+**Mechanics:** The authority counts drops at `queueCap` per entity and
+separately for client and server queues. This includes oversized client
 batches, client queue overflow, drain rollback overflow, and server-injected
-overflow) is counted per entity separately for `'client'` and `'server'` queues.
-Read counts with `authority.stats(key)` or `authority.stats()` (and `get(key)`'s
-`clientEvicted` / `serverEvicted` fields), subscribe to drops with the optional
-contained `onEvict(key, count, reason)` callback, or pass `metrics` to emit the
-bounded-label `smooth_commands_evicted_total{queue}` counter (`queue` is
-`'client'` or `'server'`). Per-entity counts are dropped when an entity is
-removed via `remove` or `removeWs`.
+overflow. `remove` and `removeWs` clear the per-entity counts.
+
+**Required action:** Read counts with `authority.stats(key)` or the
+`clientEvicted` and `serverEvicted` fields on `authority.get(key)`.
+Read authority-wide counts with `authority.stats()`.
+
+**Required action:** Pass `onEvict(key, count, reason)` to receive drop
+notifications through a callback with contained errors. Pass `metrics` to
+emit `smooth_commands_evicted_total{queue}` with `queue` set to
+`'client'` or `'server'`.
