@@ -56,6 +56,16 @@ describe('parse_as_bytes', () => {
 		expect(parse_as_bytes('1e3')).toBe(1000);
 	});
 
+	it.each([
+		['0xAB', 0xAB],
+		['0x1b', 0x1B],
+		['0xABKB', 0xAB * 1024],
+		['0x1bM', 0x1B * 1024 ** 2],
+		['0xABg', 0xAB * 1024 ** 3]
+	])('parses hexadecimal byte counts ending in B or b: %s', (value, bytes) => {
+		expect(parse_as_bytes(value)).toBe(bytes);
+	});
+
 	it('parses K suffix', () => {
 		expect(parse_as_bytes('512K')).toBe(512 * 1024);
 		expect(parse_as_bytes('1K')).toBe(1024);

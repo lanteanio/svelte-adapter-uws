@@ -6,6 +6,11 @@
  */
 export function parse_as_bytes(value) {
 	const str = value.trim();
+	if (str.length === 0) return NaN;
+	// A complete numeric literal takes precedence over a unit suffix. In
+	// hexadecimal, B can be the last digit of the number.
+	const literal = Number(str);
+	if (Number.isFinite(literal) && literal >= 0) return literal;
 	const last = str[str.length - 1]?.toUpperCase();
 	// Strip trailing 'B' (e.g. "512KB" -> "512K")
 	const normalized = last === 'B' ? str.slice(0, -1) : str;
