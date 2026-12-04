@@ -1333,10 +1333,10 @@ export const ADAPTER_ERROR_REGISTRY = Object.freeze([
 		emission: 'direct',
 		problemPrefix: 'Handling a client frame failed inside the adapter; the connection was closed.',
 		messagePrefix: direct('runtime.websocket', 'ws.message-work.failed', 'error', 'Handling a client frame failed inside the adapter; the connection was closed.'),
-		cause: 'Work the adapter itself runs for a client frame threw or rejected: the relay publish behind a JSON `game` frame. Frames the adapter can refuse with a typed answer, such as a `game` frame whose event is not a valid name, are refused before this point, so this reports a defect rather than a bad frame.',
+		cause: 'Adapter-owned message handling threw or rejected while processing a control frame, a JSON or binary game relay, or binary ingress. Control work includes replies, subscriptions, resume, leases, and ingress binding. Frames the adapter can refuse with a typed answer are refused during validation.',
 		consequence: "That client's connection is closed with code 1011 and the reason `Message handling error`; the cause stays server-side and is not sent to the client. Other connections and the worker are unaffected.",
 		automaticRecovery: 'None for the frame. The client sees a close, and reconnection is the client library\'s own resume path.',
-		nextAction: 'Register setOperationalEventSink from svelte-adapter-uws/observability to handle ws.message-work.failed. Attributes contain the stable errorId, the connection requestId and a bounded error projection whose text can carry values from the frame. If a frame a client can send reproduces it, report it with that error: the frame should have been refused with a typed answer.',
+		nextAction: 'Register setOperationalEventSink from svelte-adapter-uws/observability to handle ws.message-work.failed. Use the stable errorId and connection requestId to trace the failing lane and inspect the bounded error projection. Review the event for application values before sharing it.',
 		sources: Object.freeze(['src/runtime/utils/message-admission.js']),
 		anchor: 'adapter-err-message-work',
 		help: 'docs/errors.md#adapter-err-message-work'

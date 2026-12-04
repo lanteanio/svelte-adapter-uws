@@ -1098,10 +1098,10 @@ searchable log prefix is:
 
 - **Code/event:** `ws.message-work.failed`
 - **Message prefix:** `[lantean/diagnostic source=svelte-adapter-uws component=runtime.websocket event=ws.message-work.failed severity=error] Handling a client frame failed inside the adapter; the connection was closed.`
-- **Cause:** Work the adapter itself runs for a client frame threw or rejected: the relay publish behind a JSON `game` frame. Frames the adapter can refuse with a typed answer, such as a `game` frame whose event is not a valid name, are refused before this point, so this reports a defect rather than a bad frame.
+- **Cause:** Adapter-owned message handling threw or rejected while processing a control frame, a JSON or binary game relay, or binary ingress. Control work includes replies, subscriptions, resume, leases, and ingress binding. Frames the adapter can refuse with a typed answer are refused during validation.
 - **Consequence:** That client's connection is closed with code 1011 and the reason `Message handling error`; the cause stays server-side and is not sent to the client. Other connections and the worker are unaffected.
 - **Automatic recovery:** None for the frame. The client sees a close, and reconnection is the client library's own resume path.
-- **Next action:** Register setOperationalEventSink from svelte-adapter-uws/observability to handle ws.message-work.failed. Attributes contain the stable errorId, the connection requestId and a bounded error projection whose text can carry values from the frame. If a frame a client can send reproduces it, report it with that error: the frame should have been refused with a typed answer.
+- **Next action:** Register setOperationalEventSink from svelte-adapter-uws/observability to handle ws.message-work.failed. Use the stable errorId and connection requestId to trace the failing lane and inspect the bounded error projection. Review the event for application values before sharing it.
 - **Runtime help:** `docs/errors.md#adapter-err-message-work`
 - **Runtime sources:** [src/runtime/utils/message-admission.js](../src/runtime/utils/message-admission.js)
 

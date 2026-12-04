@@ -97,7 +97,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - **Affects:** Apps that let clients publish `game` frames through `platform.grantPublish`.
   - **Action:** None. A client that sends an empty or over-long event name must rename it.
   - **Requires:** No new dependency or option.
-  - **Compatibility:** A JSON frame whose name held one of those characters used to exit the production worker, while `vite dev` and `createTestServer` passed it to the app's `message` hook and the binary `game:1` frame was dropped without an answer. An empty or over-long event used to be relayed and is now refused. A failure inside the relay publish for a JSON `game` frame closes only that connection with 1011 and reports `ADAPTER-ERR-MESSAGE-WORK`.
+  - **Compatibility:** A JSON frame whose name held one of those characters used to exit the production worker, while `vite dev` and `createTestServer` passed it to the app's `message` hook and the binary `game:1` frame was dropped without an answer. An empty or over-long event used to be relayed and is now refused. Failures inside adapter-owned control and ingress handling close only that connection with 1011 and report `ADAPTER-ERR-MESSAGE-WORK`.
   - **Detail:** [Fixed engineering detail](#fixed).
 
 - **Security: the release workflow hands job outputs to the publish job as data.** The publish job no longer pastes the verify job's artifact name and digest into its scripts, where code run during verification could turn them into commands under the publication identity, and no longer names the tarball in a form npm reads as a GitHub repository.
@@ -182,6 +182,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `createSmoothAuthority` in `src/plugins/smooth/server.js` now tracks every command evicted at `queueCap` across oversized client batches, client queue splice overflow, `drain()` rollback overflow under `maxCommandsPerTick`, and server-injected `inject()` shifts. Evictions are counted per entity separately for `client` and `server` queues (`get(key).clientEvicted` / `serverEvicted`, `stats(key)` in O(1), and `stats()` with cumulative `evicted`, `onEvictErrorsTotal`, and prototype-safe `byEntity`; per-entity state drops on `remove`/`removeWs`). Optional `onEvict(key, count, reason)` fires after queue mutations settle with throws contained, optional `metrics` registers and emits the manifest-declared optional counter `smooth_commands_evicted_total{queue}` (`queue` in `'client' | 'server'`, mirrored into `platform.metricsSnapshot()` once the registry is attached to the native runtime or test server), and `features.evictionStats` is exported as `true`. Covered by `test/smooth-authority.test.js`, `test/smooth-drain-types.test.js`, and `test/metrics-label-contract.test.js`.
 
 ### Fixed
+
+- Adapter-owned control, game relay, and binary ingress failures close the affected connection with 1011 and report `ADAPTER-ERR-MESSAGE-WORK`. Other connections keep running. Vite and `createTestServer` now contain the same failures before the app's `message` hook. Raw application frames still reach that hook if they fail control parsing.
 
 - `platform.subscribe` returns `null` and counts one abort when the socket has closed before the call or closes while authorization is pending. A live application's authorization denial is returned to the caller.
 
