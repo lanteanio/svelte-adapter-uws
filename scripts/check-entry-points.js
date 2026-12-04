@@ -52,6 +52,7 @@ export const ENTRY_POINTS = Object.freeze({
 	'./plugins/ratelimit': p('Message rate limiting', 'Node runtime', '[Rate limiting](#rate-limiting)', 'supported'),
 	'./plugins/cursor': p('Server cursor fan-out', 'Node runtime', '[Cursor](#cursor-ephemeral-state)', 'supported'),
 	'./plugins/cursor/client': p('Reactive cursor client', 'Browser/worker', '[Cursor](#cursor-ephemeral-state)', 'supported'),
+	'./plugins/cursor/store': p('Cursor store and moves for DOM rendering', 'Browser', '[Cursor](#cursor-ephemeral-state)', 'supported'),
 	'./plugins/middleware': p('Message middleware pipeline', 'Node runtime', '[Middleware](#middleware)', 'supported'),
 	'./plugins/queue': p('Per-key ordered work queue', 'Node runtime', '[Queue](#queue-ordered-delivery)', 'supported'),
 	'./plugins/groups': p('Server broadcast groups', 'Node runtime', '[Broadcast groups](#broadcast-groups)', 'supported'),

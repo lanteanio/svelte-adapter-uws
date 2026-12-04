@@ -26,19 +26,19 @@
 const DEFAULT_RADIUS = 4;
 
 const VERTEX_SRC = `#version 300 es
-layout(location=0) in vec2 a_corner;   // unit quad corner in [-1,1]
-layout(location=1) in vec2 a_pos;      // per-instance center, device px
-layout(location=2) in vec4 a_color;    // per-instance RGBA, normalized
-uniform vec2 u_resolution;             // drawing buffer size, device px
-uniform float u_radius;                // dot radius, device px
+layout(location=0) in vec2 a_corner;
+layout(location=1) in vec2 a_pos;
+layout(location=2) in vec4 a_color;
+uniform vec2 u_resolution;
+uniform float u_radius;
 out vec2 v_uv;
 out vec4 v_color;
 void main() {
-	v_uv = a_corner;
-	v_color = a_color;
-	vec2 px = a_pos + a_corner * u_radius;
-	vec2 clip = (px / u_resolution) * 2.0 - 1.0;
-	gl_Position = vec4(clip.x, -clip.y, 0.0, 1.0);
+v_uv = a_corner;
+v_color = a_color;
+vec2 px = a_pos + a_corner * u_radius;
+vec2 clip = (px / u_resolution) * 2.0 - 1.0;
+gl_Position = vec4(clip.x, -clip.y, 0.0, 1.0);
 }`;
 
 const FRAGMENT_SRC = `#version 300 es
@@ -47,12 +47,11 @@ in vec2 v_uv;
 in vec4 v_color;
 out vec4 outColor;
 void main() {
-	float dist = length(v_uv);
-	// Anti-aliased disc edge: fully opaque inside, ~1px feather at the rim.
-	float alpha = 1.0 - smoothstep(0.82, 1.0, dist);
-	if (alpha <= 0.0) discard;
-	float a = v_color.a * alpha;
-	outColor = vec4(v_color.rgb * a, a); // premultiplied
+float dist = length(v_uv);
+float alpha = 1.0 - smoothstep(0.82, 1.0, dist);
+if (alpha <= 0.0) discard;
+float a = v_color.a * alpha;
+outColor = vec4(v_color.rgb * a, a);
 }`;
 
 /**

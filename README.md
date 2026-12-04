@@ -82,6 +82,7 @@ deployments should follow the ordered [ecosystem sequence](./docs/migrations/eco
 | `svelte-adapter-uws/plugins/ratelimit` | Message rate limiting | Node runtime | supported | [Rate limiting](#rate-limiting) | none |
 | `svelte-adapter-uws/plugins/cursor` | Server cursor fan-out | Node runtime | supported | [Cursor](#cursor-ephemeral-state) | none |
 | `svelte-adapter-uws/plugins/cursor/client` | Reactive cursor client | Browser/worker | supported | [Cursor](#cursor-ephemeral-state) | none |
+| `svelte-adapter-uws/plugins/cursor/store` | Cursor store and moves for DOM rendering | Browser | supported | [Cursor](#cursor-ephemeral-state) | none |
 | `svelte-adapter-uws/plugins/middleware` | Message middleware pipeline | Node runtime | supported | [Middleware](#middleware) | none |
 | `svelte-adapter-uws/plugins/queue` | Per-key ordered work queue | Node runtime | supported | [Queue](#queue-ordered-delivery) | none |
 | `svelte-adapter-uws/plugins/groups` | Server broadcast groups | Node runtime | supported | [Broadcast groups](#broadcast-groups) | none |
@@ -99,7 +100,6 @@ deployments should follow the ordered [ecosystem sequence](./docs/migrations/eco
 | `svelte-adapter-uws/plugins/webhooks` | SSRF-gated webhook delivery | Node runtime | supported | [Webhooks](#verifying-a-received-webhook-svelte-adapter-uwspluginswebhooks) | none |
 | `svelte-adapter-uws/package.json` | Package manifest and installable ecosystem tuple | Universal | supported | [Install tuples](./docs/releasing.md#install-tuples) | none |
 <!-- public-entry-points:end -->
-
 <!-- documentation-paths:start -->
 **Choose a documentation path (`documentation-paths-v1`):**
 
@@ -2895,7 +2895,7 @@ See [Limitations](./docs/plugins.md#limitations-6).
 
 ### Cursor (ephemeral state)
 
-`svelte-adapter-uws/plugins/cursor`, `svelte-adapter-uws/plugins/cursor/client`: see [Cursor (ephemeral state)](./docs/plugins.md#cursor-ephemeral-state).
+`svelte-adapter-uws/plugins/cursor`, `svelte-adapter-uws/plugins/cursor/client`, `svelte-adapter-uws/plugins/cursor/store`. See [Cursor (ephemeral state)](./docs/plugins.md#cursor-ephemeral-state).
 
 #### Setup
 

@@ -95,6 +95,42 @@ const RECORDED = {
 	full: 13035
 };
 
+describe('cursor entry points', () => {
+	it('keeps canvas, worker and smoothing modules out of the store entry', async () => {
+		const bundle = await bundleForBrowser("export * from 'svelte-adapter-uws/plugins/cursor/store';");
+		expect(Object.keys(bundle.modules)).toContain('src/plugins/cursor/cursor-store.js');
+		expect(bundle.inputs.filter((file) => file.startsWith('src/plugins/cursor/render/') ||
+			file.startsWith('src/plugins/smooth/') || /(?:canvas-fallback|cursor-worker|cursor\/client)\.js$/.test(file)))
+			.toEqual([]);
+	});
+
+	it('loads the canvas renderer and smoother only through the split fallback chunk', async () => {
+		const result = await build({
+			stdin: { contents: "export * from 'svelte-adapter-uws/plugins/cursor/client';", resolveDir: root, sourcefile: 'entry.js' },
+			bundle: true, minify: true, splitting: true, format: 'esm', platform: 'browser',
+			external: ['svelte', 'svelte/*'], write: false, metafile: true,
+			outdir: 'dist', absWorkingDir: root, logLevel: 'silent'
+		});
+		const outputs = result.metafile.outputs;
+		const entry = Object.keys(outputs).find((file) => outputs[file].entryPoint === 'entry.js');
+		expect(entry).toBeDefined();
+		const eagerChunks = new Set([entry]);
+		for (const chunk of eagerChunks) {
+			for (const dependency of outputs[chunk].imports) {
+				if (dependency.kind === 'import-statement' && outputs[dependency.path]) eagerChunks.add(dependency.path);
+			}
+		}
+		const inputsOf = (files) => [...files].flatMap((file) => Object.keys(outputs[file].inputs));
+		const eager = inputsOf(eagerChunks);
+		const lazy = inputsOf(Object.keys(outputs).filter((file) => !eagerChunks.has(file)));
+		for (const module of ['src/plugins/cursor/canvas-fallback.js', 'src/plugins/cursor/render/webgl2.js',
+			'src/plugins/smooth/clock.js', 'src/plugins/smooth/interpolate.js']) {
+			expect(eager).not.toContain(module);
+			expect(lazy).toContain(module);
+		}
+	});
+});
+
 describe('browser client bundle size', () => {
 	for (const [name, contents] of Object.entries(ENTRIES)) {
 		it(`keeps "${name}" within ${HEADROOM_BYTES} brotli bytes of ${RECORDED[name]}`, async () => {

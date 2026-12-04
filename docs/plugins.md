@@ -1102,9 +1102,11 @@ export function createSubscribe(presence, cursors) {
 
 #### Client usage
 
+Use `svelte-adapter-uws/plugins/cursor/store` when you draw cursors with DOM elements. It exposes the same `cursor()` store, `move()` and `reportViewport()` as the canvas-capable client entry. Canvas apps use `svelte-adapter-uws/plugins/cursor/client`, which loads main-thread rendering and smoothing only when needed.
+
 ```svelte
 <script>
-  import { cursor, move } from 'svelte-adapter-uws/plugins/cursor/client';
+  import { cursor, move } from 'svelte-adapter-uws/plugins/cursor/store';
 
   const positions = cursor('canvas');
 

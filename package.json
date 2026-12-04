@@ -121,6 +121,10 @@
 			"types": "./src/plugins/cursor/client.d.ts",
 			"default": "./src/plugins/cursor/client.js"
 		},
+		"./plugins/cursor/store": {
+			"types": "./src/plugins/cursor/store.d.ts",
+			"default": "./src/plugins/cursor/store.js"
+		},
 		"./plugins/middleware": {
 			"types": "./src/plugins/middleware/server.d.ts",
 			"default": "./src/plugins/middleware/server.js"
@@ -213,8 +217,10 @@
 		"./src/plugins/crdt/client.js",
 		"./src/plugins/crdt/replica.js",
 		"./src/plugins/cursor/client.js",
+		"./src/plugins/cursor/cursor-store.js",
 		"./src/plugins/cursor/cursor-worker.js",
 		"./src/plugins/cursor/server.js",
+		"./src/plugins/cursor/store.js",
 		"./src/plugins/groups/server.js",
 		"./src/plugins/presence/client.js",
 		"./src/plugins/presence/server.js",
