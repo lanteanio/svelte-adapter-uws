@@ -151,24 +151,37 @@ for (const surface of surfaces) {
 			expect(snapshot?.parsed.data).toEqual({ 'release-observer': { id: 'release-observer' }, 'snapshot-observer': { id: 'snapshot-observer' } });
 		}, 30_000);
 
-		it('ignores recovery text on deliberate application and peer closes', async () => {
-			const watcher = await peer('watcher-1013', ['room', 'audit']);
-			for (const token of ['peer-1013', 'app-1013']) {
+		it('reports service and framework peer closes as abnormal and keeps the presence member', async () => {
+			const surfaceId = surface.name.replaceAll(' ', '-');
+			const watcher = await peer('watcher-peer-codes-' + surfaceId, ['room', 'audit']);
+			for (const code of [1012, 1013, 1014, 3000, 3999]) {
+				const token = surfaceId + '-peer-' + code;
+				const member = await peer(token, ['room']);
+				await expect.poll(() => joinsOf(watcher, token), { timeout: 3000 }).toBe(1);
+				member.ws.close(code, 'Resync required');
+				expect((await audit(watcher, token))?.parsed.data).toMatchObject({
+					code: 1006, reason: 'Received invalid close payload', leave: false, recovery: false
+				});
+				const rejoined = await peer(token, ['room']);
+				expect(joinsOf(watcher, token)).toBe(1);
+				expect(leavesOf(watcher, token)).toBe(0);
+				rejoined.ws.close(4410);
+				await expect.poll(() => leavesOf(watcher, token)).toBe(1);
+			}
+		}, 30_000);
+
+		it('preserves the code and reason of a deliberate application close', async () => {
+			const surfaceId = surface.name.replaceAll(' ', '-');
+			const watcher = await peer('watcher-app-codes-' + surfaceId, ['room', 'audit']);
+			for (const code of [1013, 3000]) {
+				const token = surfaceId + '-app-' + code;
 				const member = await peer(token, ['room']);
 				await expect.poll(() => joinsOf(watcher, token)).toBe(1);
-				if (token === 'peer-1013') member.ws.close(1013, 'Resync required');
-				else member.send({ type: 'kick', code: 1013, reason: 'Resume incomplete' });
-				// uWS reports a peer-initiated 1013 as an abnormal close. Vite's
-				// ws transport reports the wire code. Neither carries server intent.
-				const code = token === 'peer-1013' && surface.name !== 'vite dev' ? 1006 : 1013;
-				expect((await audit(watcher, token))?.parsed.data).toMatchObject({ code, recovery: false });
-				if (code === 1013) {
-					await expect.poll(() => leavesOf(watcher, token), { timeout: GRACE_MS / 2 }).toBe(1);
-				} else {
-					await peer(token, ['room']);
-					expect(joinsOf(watcher, token)).toBe(1);
-					expect(leavesOf(watcher, token)).toBe(0);
-				}
+				member.send({ type: 'kick', code, reason: 'Resume incomplete' });
+				expect((await audit(watcher, token))?.parsed.data).toMatchObject({
+					code, reason: 'Resume incomplete', leave: false, recovery: false
+				});
+				await expect.poll(() => leavesOf(watcher, token), { timeout: GRACE_MS / 2 }).toBe(1);
 			}
 		});
 

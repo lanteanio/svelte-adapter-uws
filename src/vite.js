@@ -782,6 +782,8 @@ export default function uws(options = {}) {
 
 	/** @type {Map<import('ws').WebSocket, object>} */
 	const wsWrappers = new Map();
+	/** @type {WeakSet<import('ws').WebSocket>} */
+	const locallyClosing = new WeakSet();
 	let closedWsAbortsV = 0;
 	// Production's default bound and overflow rule (maxBackpressure 1 MiB, no close).
 	const deliveryAuthorization = createDeliveryAuthorization({
@@ -839,6 +841,18 @@ export default function uws(options = {}) {
 		catch { closedWsAbortsV++; return 2; }
 	}
 	/**
+	 * Record a close the adapter starts while the socket is still open. The
+	 * ws transport can also call its own close method to acknowledge a peer.
+	 * @param {import('ws').WebSocket} ws
+	 * @param {number | undefined} code
+	 * @param {string | Buffer | undefined} [reason]
+	 */
+	function endDevSocket(ws, code, reason) {
+		if (ws.readyState === 1) locallyClosing.add(ws);
+		ws.close(code, reason);
+	}
+
+	/**
 	 * Wrap a ws WebSocket to mimic the uWS WebSocket API.
 	 * @param {import('ws').WebSocket} rawWs
 	 * @param {unknown} userData
@@ -867,9 +881,10 @@ export default function uws(options = {}) {
 				noteRevocationReason(code, reason);
 				deliveryAuthorization.closed(this);
 				messageAdmission.close(this);
-				if (code === undefined) rawWs.close();
-				else if (reason === undefined) rawWs.close(code);
-				else rawWs.close(code, typeof reason === 'string' ? reason : Buffer.from(reason.buffer, reason.byteOffset, reason.byteLength));
+				const wireReason = typeof reason === 'string' || reason === undefined
+					? reason
+					: Buffer.from(reason.buffer, reason.byteOffset, reason.byteLength);
+				endDevSocket(rawWs, code, wireReason);
 			},
 			// As on a closed native socket, subscribing a closing or closed
 			// connection throws instead of recording a topic nothing will read.
@@ -2700,7 +2715,7 @@ export default function uws(options = {}) {
 	 */
 	function sendControlV(ws, payload) {
 		const ud = /** @type {any} */ (ws).__userData;
-		if (!chargeControlV(ud, payload, () => ws.close(CONTROL_FLOOD_CLOSE_CODE, 'control frame budget exhausted'))) return;
+		if (!chargeControlV(ud, payload, () => endDevSocket(ws, CONTROL_FLOOD_CLOSE_CODE, 'control frame budget exhausted'))) return;
 		if (controlAuthorizedV(wsWrappers.get(ws) || ws, payload) !== 2) bumpOutV(ud, payload);
 	}
 
@@ -2890,7 +2905,7 @@ export default function uws(options = {}) {
 			const closed = Promise.all(sockets.map(ws => new Promise(resolve => {
 				if (ws.readyState === 3) { resolve(); return; }
 				ws.once('close', resolve);
-				ws.close(1012, 'Handler reloaded');
+				endDevSocket(ws, 1012, 'Handler reloaded');
 			})));
 			try {
 				await Promise.race([closed, new Promise(resolve => {
@@ -5396,7 +5411,7 @@ export default function uws(options = {}) {
 						// close hook stays silent, matching an open hook that never ran.
 						connections.delete(ws);
 						subscriptions.delete(ws);
-						try { ws.close(1008, 'Attribution failed'); } catch { /* socket already gone */ }
+						try { endDevSocket(ws, 1008, 'Attribution failed'); } catch { /* socket already gone */ }
 						return;
 					}
 					const sessionId = randomUUID();
@@ -5427,7 +5442,7 @@ export default function uws(options = {}) {
 						message: 'Connection setup failed after the upgrade completed.',
 						attributes: { requestId: userData[WS_PLATFORM]?.requestId ?? carriedRequestId, error: diagnosticError(err) }
 					});
-					try { ws.close(1011, 'Connection setup failed'); } catch { /* socket already gone */ }
+					try { endDevSocket(ws, 1011, 'Connection setup failed'); } catch { /* socket already gone */ }
 					return;
 				}
 
@@ -6174,6 +6189,12 @@ export default function uws(options = {}) {
 				const closeConnection = (code, reason) => {
 					if (closeHandled) return;
 					closeHandled = true;
+					// Match the native close hook for peer codes rejected by its
+					// parser. Locally initiated codes keep their normal handling.
+					if (code >= 1012 && code <= 3999 && !locallyClosing.has(ws)) {
+						code = 1006;
+						reason = Buffer.from('Received invalid close payload');
+					}
 					deliveryAuthorization.closed(wsWrappers.get(ws));
 					const reasonBuf = reason || Buffer.alloc(0);
 					const reasonAB = reasonBuf.buffer.slice(reasonBuf.byteOffset, reasonBuf.byteOffset + reasonBuf.byteLength);

@@ -1,6 +1,6 @@
 // Presence with a reconnect grace window, plus a close audit lane.
 //
-// Every close publishes { token, code, leave, recovery } on the `audit` topic before the
+// Every close publishes { token, code, reason, leave, recovery } on the `audit` topic before the
 // presence hook runs, so a suite can read the close context the runtime built
 // from a client that subscribed to `audit`. Identity is the `token` query
 // parameter, so each real client picks its own presence key. The heartbeat is
@@ -42,6 +42,12 @@ export function message(ws, ctx) {
 export function close(ws, ctx) {
 	let token = null;
 	try { token = ws.getUserData().token ?? null; } catch { /* closed */ }
-	ctx.platform.publish('audit', 'closed', { token, code: ctx.code, leave: ctx.leave, recovery: ctx.recovery === true }, { seq: false });
+	ctx.platform.publish('audit', 'closed', {
+		token,
+		code: ctx.code,
+		reason: Buffer.from(ctx.message).toString(),
+		leave: ctx.leave,
+		recovery: ctx.recovery === true
+	}, { seq: false });
 	presence.hooks.close(ws, ctx);
 }
