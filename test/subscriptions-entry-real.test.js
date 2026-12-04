@@ -80,12 +80,19 @@ describeUWS('accounted membership through svelte-adapter-uws/subscriptions', () 
 				await new Promise((r) => setTimeout(r, 20));
 			}
 		};
+		let holder;
 		try {
 			const topic = '__probe:shared-tracked';
+			holder = await connectRealClient(server.wsUrl);
+			await holder.waitFor((m) => m?.type === 'welcome', 3000);
+			await probe(holder, 'tracked', topic, 9);
+			// The first publish registers a shared topic only after a local
+			// subscriber holds it. The capable connection joins that cohort later.
 			send({ type: 'hello', caps: ['fixture.shared:1'] });
-			// Shared before anyone holds it: this connection is capable, so the
-			// publish takes the cohort split and registers the topic.
 			send({ type: 'shared-publish', topic, n: 1 });
+			await holder.waitFor((m) => m?.topic === topic && m?.event === 'snapshot', 3000);
+			expect(state.sharedTopics.has(topic)).toBe(true);
+			expect(frames.wireIds).toHaveLength(0);
 			send({ type: 'membership-probe', mode: 'tracked', instrumentSubscribe: true, topic, nonce: 10 });
 			await until(() => frames.probes.some((p) => p.event === 'membership-done' && p.data?.nonce === 10), 'the tracked join');
 			await until(() => frames.wireIds.length >= 1, 'the shared id announce');
@@ -103,6 +110,7 @@ describeUWS('accounted membership through svelte-adapter-uws/subscriptions', () 
 			expect(frames.binary, 'no frame after the tracked leave').toHaveLength(1);
 			expect(frames.envelopes.filter((e) => e.topic === topic), 'and no envelope either').toHaveLength(0);
 		} finally {
+			holder?.close();
 			ws.terminate();
 		}
 	});
