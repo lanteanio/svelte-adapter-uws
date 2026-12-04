@@ -1984,6 +1984,8 @@ describe('WebTransport reliable-stream carriage', () => {
 		].join(' '));
 		const sectionSeven = flatProtocol.slice(flatProtocol.indexOf('## 7. Resume'), flatProtocol.indexOf('## 8. Plugin ingress frames'));
 		expect(sectionSeven.split('\n\n').some((p) => p.startsWith(unansweredRecovery)), 'the rule sits in section 7').toBe(true);
+		const sectionFifteenTwo = flatProtocol.slice(flatProtocol.indexOf('### 15.2 Negotiation and topology'), flatProtocol.indexOf('### 15.3 Inner protocol lifecycle'));
+		expect(sectionFifteenTwo.split('\n\n')).toContain('The binding uses only WebTransport stream opening, FIN, `RESET_STREAM`, `STOP_SENDING`, and session close, leaves HTTP/3 session negotiation to WebTransport, and assigns no meaning to bytes discarded by a reset, so an endpoint MAY use `RESET_STREAM_AT` as an optional transport detail.');
 		// The whole 15.7 client paragraph and the whole 15.6 bound paragraph, so a
 		// sentence added between two pinned ones is caught.
 		expect(paragraphAt('A client SHOULD treat `truncated` in either form'), '8.1 client paragraph').toBe([

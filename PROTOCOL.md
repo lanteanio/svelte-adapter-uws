@@ -1913,6 +1913,11 @@ WebTransport lets a client open streams optimistically, and this lane does not
 take up that permission. The stream is optional: a declaring session may still
 use only datagrams.
 
+The binding uses only WebTransport stream opening, FIN, `RESET_STREAM`,
+`STOP_SENDING`, and session close, leaves HTTP/3 session negotiation to
+WebTransport, and assigns no meaning to bytes discarded by a reset, so an
+endpoint MAY use `RESET_STREAM_AT` as an optional transport detail.
+
 The reliable lane is the first client-initiated bidirectional stream of the
 session that the server's WebTransport stack hands it, unless the server
 refuses that stream as early (below). The server MUST NOT open the reliable
