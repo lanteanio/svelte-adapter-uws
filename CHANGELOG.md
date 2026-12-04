@@ -145,6 +145,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The [WebTransport reliable-stream binding](./PROTOCOL.md#15-the-webtransport-reliable-stream-binding) is frozen within protocol Revision 1. Use the `lantean.reliable:1` CONNECT capability for this carriage.
+
 - Libraries can register a [subscribe gate for a topic prefix](./docs/tenancy.md#library-owned-subscribe-gates) through `svelte-adapter-uws/subscriptions`. The gate runs before app hooks and can pass them a logical topic while keeping wire membership on the original topic. Use `hasPrefixSubscribeGate` and `getPrefixSubscribeGates` to verify installation.
 
 - The replay plugin exposes `replay.hooks.message` and `replay.handleReplay(ws, topic, sinceSeq, platform, reqId, epoch)`. Use the hook or call the helper from your own message hook to handle replay requests, including a request that arrives while its subscription is being admitted.

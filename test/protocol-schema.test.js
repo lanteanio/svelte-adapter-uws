@@ -735,25 +735,20 @@ describe('WebTransport reliable-stream carriage', () => {
 	// Every place that states section 15's status must agree, in both directions,
 	// and deleting the status line entirely may not read as a silent promotion.
 	it('states section 15 status consistently everywhere it is claimed', () => {
-		const sectionIsCandidate = protocol.includes('**Wire status: freeze candidate.**');
-		const metaCarvesItOut = /Provisional today[\s\S]{0,600}?\*\*section 15\*\* in whole/.test(protocol);
-		// Non-vacuous: the section must carry SOME status line either way.
-		expect(protocol).toMatch(/\*\*Wire status:[^*]*\*\*[\s\S]{0,200}?additive within revision 1/);
-		expect(metaCarvesItOut).toBe(sectionIsCandidate);
-		// The header block calls section 14 frozen; it must not sweep 15 in with it.
-		expect(protocol).not.toContain('A native runtime may implement those frozen bindings');
-		// Promotion has to move the schema's description too, or a machine consumer
-		// keeps reading "provisional" after the wire froze.
-		expect(root.description.includes('freeze candidate')).toBe(sectionIsCandidate);
-		// Scoped to Meta itself: these strings all occur elsewhere in the document,
-		// so an unscoped search passes with the whole enumeration deleted.
+		const intro = protocol.match(/^## 15\. [^\n]+\n([\s\S]*?)^### 15\.1 /m)?.[1];
+		const status = intro?.match(/\*\*Wire status: (frozen|freeze candidate)\.\*\* The binding is additive within revision 1/)?.[1];
+		expect(status).toBeDefined();
+		const frozen = status === 'frozen';
+		expect(metaBlock.includes('Section 15 is frozen within revision 1.')).toBe(frozen);
+		expect(/Provisional today[\s\S]{0,600}?\*\*section 15\*\* in whole/.test(metaBlock)).toBe(!frozen);
+		expect(root.description.includes('reliable-stream error registry are frozen within revision 1')).toBe(frozen);
+		expect(root.description.includes('freeze candidate')).toBe(!frozen);
+		// The rule includes every reference, including sites outside section 15.
 		for (const reference of ['section 13', '14.1', '14.2', '14.5', 'appendices D, E']) {
-			expect(metaBlock, `Meta must name ${reference} as carrying provisional references`)
+			expect(metaBlock, `Meta must name ${reference} in the status rule`)
 				.toContain(reference);
 		}
-		// It is a RULE, not a closed list - the list can never enumerate every site.
-		expect(metaBlock).toContain('This is a rule, not a list');
-		expect(metaBlock).not.toContain('it is exhaustive');
+		expect(metaBlock).toMatch(/every reference to these constructs|This is a rule, not a list/);
 	});
 
 	it('decodes the repeated CONNECT capability carrier exactly once', () => {

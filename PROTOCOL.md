@@ -54,33 +54,19 @@ speak the identical wire.
   new capability tokens, new schema versions within a token - per section 5 and
   section 10. A change that is not additive ships as revision 2 behind a new
   token and is never a silent reinterpretation of anything frozen here. The
-  provisional surface described under Additive additions is the one exception:
-  anything outside it is frozen.
+  exceptions are the surfaces still marked provisional under Additive additions.
 - **Additive additions.** A new optional carriage or token that no existing peer
   can observe until it opts in lands inside this revision rather than as a new
-  one, and stays provisional until it freezes. **Section 15's wire-status line
-  is the single normative status** for the section 15 surface below; this list
-  and the companion schema's description restate it and move with it. While that line
-  reads anything other than frozen an implementer MUST NOT read the commitment
-  above as covering any of it. Provisional today (added in 0.6.0-next.91):
-  - **section 15** in whole;
-  - the exact `lantean-cap` CONNECT query carrier and its registered tokens
-    (section 14.7, appendix C.5);
-  - the reliable-stream error registry (appendix C.6);
-  - and, in otherwise frozen prose, EVERY reference to anything named above.
-    This is a rule, not a list: the references include the transport-status
-    preamble, 14.1's reliable-session sentences, 14.2's `hello` note, 14.4's
-    stream reservation and its `lantean.reliable:1` MUST NOT, 14.6's
-    negotiation bullet, 14.5's closing sentence, section 13's reliable-stream
-    claimant paragraph, and the section 15 rows and bullets of appendices D, E
-    and F. Those references describe provisional constructs, so they move when
-    the constructs do, and a third party MUST NOT read one as frozen merely
-    because the section around it is. Section 14's datagram carriage, its frame
-    shapes, and its posture of declaring capabilities in the CONNECT query are
-    frozen; only the spelling of that carrier can still move.
+  one and stays provisional until it freezes. **Section 15's wire-status line
+  is the single normative status** for its surface. This paragraph and the
+  companion schema restate it. Section 15 is frozen within revision 1. Its freeze
+  covers the exact `lantean-cap` CONNECT query carrier and its registered tokens
+  (section 14.7, appendix C.5), the reliable-stream error registry (appendix C.6),
+  and every reference to these constructs, including section 13, the transport
+  status, sections 14.1, 14.2, 14.4, 14.5 and 14.6, and appendices D, E and F.
 
-  Also provisional, under its own wire-status line in section 3.12 rather
-  than section 15's: the `liveness:1` capability token, its section 5.1
+  The `liveness:1` capability token is provisional under section 3.12's
+  own wire-status line, along with its section 5.1
   registry row and the `liveness` frame of section 3.12 (added in
   0.6.0-next.97), with every reference to them elsewhere in this document
   (sections 1.3, 5 and 15.4, appendices C.1 and E). While that line reads
@@ -1703,12 +1689,11 @@ binding. A runtime may implement either or both. The reference
 `svelte-adapter-uws` runtime does not terminate QUIC; this section is
 normative for a runtime that claims the binding.
 
-**Wire status: freeze candidate.** The binding is additive within revision 1:
+**Wire status: frozen.** The binding is additive within revision 1:
 only a session that declares `lantean.reliable:1` may open the stream, while
 an older client opens none and an older server keeps section 14.4's
 close-or-ignore behavior. The inner frames and their meanings do not change.
-A freeze is an explicit revision of this section; an incompatible future
-carriage requires a new CONNECT token.
+An incompatible future carriage requires a new CONNECT token.
 
 ### 15.1 Record framing
 
