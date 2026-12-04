@@ -133,14 +133,16 @@ function watchLegacyInvalidation(graph) {
 // Join a canonical load only when this server is already doing that work.
 function watchLegacySsrUrls(server, state) {
 	const load = server.ssrLoadModule;
-	if (typeof load !== 'function') return;
 	const graph = server.moduleGraph;
+	const pendingRequests = server._pendingRequests;
+	if (typeof load !== 'function' || typeof pendingRequests?.has !== 'function' ||
+		typeof graph?.getModuleById !== 'function' || typeof graph.urlToModuleMap?.get !== 'function') return;
 	function ssrLoadModule(url, ...args) {
 		if (state.currentLoad && !state.closed && typeof url === 'string') {
 			const id = viteFile(url);
-			const node = graph?.getModuleById?.(id) ?? graph?.urlToModuleMap?.get(id);
+			const node = graph.getModuleById(id) ?? graph.urlToModuleMap.get(id);
 			const canonical = node?.url;
-			if (canonical && canonical !== url && (server._pendingRequests?.has?.('ssr:' + canonical) ||
+			if (canonical && canonical !== url && (pendingRequests.has('ssr:' + canonical) ||
 				(node.ssrModule && !Object.isFrozen(node.ssrModule) && !node.ssrError))) url = canonical;
 		}
 		return load.call(this, url, ...args);
