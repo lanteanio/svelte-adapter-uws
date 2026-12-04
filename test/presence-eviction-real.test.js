@@ -39,7 +39,7 @@ function evictionHandler({ maxTopics = 2, grace = 0 } = {}) {
 			return { id: id || 'anon', name: name || id || 'anon' };
 		},
 		subscribe(ws, topic, ctx) {
-			// Passive observers authorize presence-snapshot without joining the roster.
+			// Passive observers receive a base grant without joining the roster.
 			if (ws.getUserData()?.observer) return;
 			return presence.hooks.subscribe(ws, topic, ctx);
 		},
@@ -148,6 +148,7 @@ for (const surface of surfaces) {
 		}
 
 		async function observe(client, topic) {
+			await subscribe(client, topic);
 			const before = stateFrames(client, topic).length;
 			client.send({ type: 'presence-snapshot', topic });
 			await vi.waitFor(() => {
