@@ -130,46 +130,18 @@ conformance structure via `createDeliveryQueueModel`, `runDeliveryConformanceTra
    `reject`, `drain`) after close, timeout, or recipient replacement never revive
    a closed queue or affect a replacement connection.
 
-### Experiment card
+### Running the model and traces
 
-- **Question:** Does `src/runtime/utils/delivery-authorization.js` satisfy all 10
-  recipient-queue invariants (`no-send-closed`, `no-overtake`, `fail-closed`,
-  `admission-and-cleanup`, `no-late-revival-or-cross-talk`, `payload-ref-once`,
-  `deadline-equality`, `control-fifo`, `no-double-settlement`, `safe-diagnostics`)
-  and match an independent bounded reference model across the 7 portable initial
-  traces and bounded seeded action histories?
-- **Pins:** `svelte-adapter-uws@0.6.0-next.98`, `DELIVERY_CONFORMANCE_SCHEMA_VERSION = 1`,
-  [`test-vectors/delivery-authorization-traces.json`](../test-vectors/delivery-authorization-traces.json),
-  `createScheduler` virtual clock (`FIXED_EPOCH = 1700000000000`).
-- **Contract:** Frozen linearization points L1-L5 above, synthetic payloads only.
-- **Oracle provenance:** `createDeliveryQueueModel` in `src/sim.js`, written
-  independently from the specification with zero shared implementation code with
-  `src/runtime/utils/delivery-authorization.js`.
-- **Workloads:** 7 portable initial traces (async close + late allow/drain,
-  blocked transport FIFO + control frame drain, policy change + delayed approval,
-  exact pending-byte limit boundary + deny cleanup, reject/throw/exact-deadline
-  timeout + secret-redaction check, reentrant enqueue/close, recipient
-  replacement + old callback) plus 120 bounded seeded histories (up to 18 actions
-  each over `maxPendingBytes` in `[224, 384, 512]`, `timeoutMs` in `[10, 25, 50]`,
-  `closeOnOverflow` in `[false, true]`).
-- **Held-out cases:** Zero-byte binary and control frames, exact `deadline - 1`
-  versus `now === deadline` transition, reentrant enqueue/close closed-socket
-  guard, and a planted-bug mutant SUT verifying delta-minimization catches and
-  shrinks discrepancies while retaining the original failing history alongside
-  the minimized one.
-- **Budget:** Deterministic virtual-clock run in under 2 seconds with zero network
-  or filesystem I/O during execution.
-- **Acceptance:** 7/7 initial traces and 120/120 bounded seeded histories pass
-  with `"no discrepancy within the declared scope"`; planted mutant fails and
-  shrinks to a reproducible minimal history.
-- **Result:** The first oracle run caught a genuine `no-send-closed` defect in
-  `src/runtime/utils/delivery-authorization.js` where closed sockets still
-  received `ws.send()` on inline policy self-close and deferred reentrant sends
-  (plus `drain()` returning `true` on an async-close failed backlog). After
-  fixing those paths to throw without calling `ws.send()`, all 7 initial traces,
-  all held-out boundary cases, and 120/120 bounded seeded histories report
-  `"no discrepancy within the declared scope"`.
-- **Next decision:** Replay the same `test-vectors/delivery-authorization-traces.json`
-  corpus through `runDeliveryConformanceTrace(..., { sutFactory })` in the `ws`,
-  `bunserve`, and `svelte-adapter-uws-cpp` follower suites to verify cross-runtime
-  conformance before widening the action vocabulary.
+Run `npx vitest run test/delivery-authorization-conformance.test.js` from the
+adapter checkout to replay the portable corpus and the seeded histories against
+the shipped delivery gate. `runDeliveryConformanceTrace(trace)` compares an
+individual trace to the reference model and returns the first mismatch with its
+action and state. Use `runDeliveryConformanceTrace(trace, { sutFactory })` to run
+a compatible transport against the same model.
+`exploreDeliveryConformance({ count, startSeed, maxSteps })` runs a
+bounded sequence of deterministic histories and retains both the original and
+the minimized history when they diverge.
+
+Run `npx vitest run test/delivery-authorization.test.js` for the transport
+boundary checks. A queue refusal during drain blocks further drain work even
+when the transport must defer issuing the close frame until it has enough space.

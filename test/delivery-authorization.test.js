@@ -1,10 +1,11 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
 	createDeliveryAuthorization,
 	DELIVERY_REFUSED_CLOSE_CODE,
 	DELIVERY_FAILED_CLOSE_CODE
 } from '../src/runtime/utils/delivery-authorization.js';
 import { foldConnectionBackpressure } from '../src/runtime/utils/backpressure.js';
+import { flushPendingClose, guardCloseFrames, isClosePending } from '../src/runtime/utils/close-frame.js';
 import { buildBinaryFrame } from '../src/runtime/wire.js';
 import { setOperationalEventSink } from '../src/runtime/diagnostic.js';
 import { setRuntimeEnv, resetRuntimeEnv } from '../src/runtime/runtime.js';
@@ -1078,6 +1079,52 @@ describe('recipient delivery authorization', () => {
 		const open = setup(() => true);
 		expect(open.gate.drain(open.ws)).toBe(true);
 		expect(createDeliveryAuthorization().drain(socket())).toBe(true);
+	});
+
+	it.each([
+		{ outcome: 'denial', code: DELIVERY_REFUSED_CLOSE_CODE, decide: () => false },
+		{ outcome: 'failure', code: DELIVERY_FAILED_CLOSE_CODE, decide: () => { throw new Error('policy unavailable'); } }
+	])('skips the rest of the drain after a policy $outcome leaves a close pending', ({ code, decide }) => {
+		const timers = virtualTimers();
+		const gate = createDeliveryAuthorization();
+		// The native socket methods live on the prototype, as they do in uWS.
+		const ws = Object.create(socket());
+		ws.onClose = vi.fn(() => gate.closed(ws));
+		guardCloseFrames(ws, {
+			maxBackpressure: 64,
+			onDeferClose: (closing) => gate.cancelPending(closing)
+		});
+		gate.configure(() => {
+			// Model the transport filling between the empty-buffer check and end().
+			ws.buffer(64);
+			return decide();
+		});
+
+		ws.buffer(1);
+		expect(gate.send(ws, envelope('held'))).toBe(0);
+		expect(gate.control(ws, '{"type":"welcome"}')).toBe(0);
+		expect(gate.pendingBytes(ws)).toBeGreaterThan(0);
+
+		ws.buffer(0);
+		const onDrain = vi.fn();
+		const mayContinue = gate.drain(ws);
+		if (mayContinue) onDrain(ws);
+		expect(mayContinue).toBe(false);
+		expect(onDrain).not.toHaveBeenCalled();
+		expect(isClosePending(ws)).toBe(true);
+		expect(ws.onClose).not.toHaveBeenCalled();
+		expect(ws.ended).toBeNull();
+		expect(ws.sent).toEqual([]);
+		expect(gate.pendingBytes(ws)).toBe(0);
+		expect(timers.pending.size).toBe(1);
+
+		ws.buffer(0);
+		expect(flushPendingClose(ws)).toBe(true);
+		expect(isClosePending(ws)).toBe(false);
+		expect(ws.ended?.code).toBe(code);
+		expect(ws.onClose).toHaveBeenCalledOnce();
+		expect(timers.pending.size).toBe(0);
+		expect(gate.drain(ws)).toBe(false);
 	});
 
 	it('marks a request frame held until the transport takes it, and never handed over when refused', async () => {
