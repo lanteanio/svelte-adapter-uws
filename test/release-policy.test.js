@@ -710,6 +710,8 @@ describe("release lineage contract", () => {
 		expect(POLICY).toContain("adapter, extensions, then realtime");
 		expect(POLICY).toContain("Run plain `npm publish`");
 		expect(POLICY).toContain("The hosted route publishes to `candidate` through OIDC.");
+		expect(POLICY).toContain("The clone needs a `.git` directory for npm to read `HEAD` and publish `gitHead`.");
+		expect(POLICY).not.toContain("`npm publish --tag candidate");
 		expect(POLICY).not.toContain("npm publish <tarball>");
 		expect(POLICY).toContain("after actual\nregistry metadata exists");
 		expect(POLICY).toContain(

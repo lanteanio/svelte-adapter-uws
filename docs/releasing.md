@@ -100,8 +100,9 @@ The primary publication path is a plain `npm publish` in the clean primary
 clone at the frozen commit (`main` for stable releases, `dev` for prereleases).
 The clone needs a `.git` directory for npm to read `HEAD` and publish `gitHead`.
 A linked worktree uses a `.git` pointer file and can omit that metadata.
-Keep the matching annotated tags local while the trusted publisher is enabled.
-Pushing one starts the hosted publisher for that version.
+Keep the matching annotated tags local after a verified by-hand publication
+while the trusted publisher is enabled. Pushing one starts the hosted
+publisher for that version.
 `.github/workflows/release.yml` is an optional trusted-publishing
 alternative that requires external setup before use: configure the package on
 npm with an npm trusted publisher for repository lanteanio/svelte-adapter-uws,
@@ -317,9 +318,6 @@ Capture the prior `next` map before either route starts.
    A by-hand publish already moves the channel pointer. A hosted publish moves
    `next` only after all three candidate versions exist and registry verification
    passes. Record each verified move and the subsequent quarantine cleanup.
-
-The current ledger validator describes the hosted quarantine route. Add direct
-channel routing support before using the by-hand route for a coordinated train.
 
 ## Stable promotion
 
