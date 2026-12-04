@@ -1,5 +1,6 @@
 // Drive the bundled client and presence store on both ends of a live room.
 // The presence fixture disables heartbeats so missed diffs cannot be repaired.
+// These cases use a granted send window and cover delivery within that window.
 import { Worker } from 'node:worker_threads';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { connectRealClient, hasUWS, startRealRuntime } from './helpers/real-runtime.js';
