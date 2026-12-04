@@ -187,6 +187,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Adapter-owned control, game relay, and binary ingress failures close the affected connection with 1011 and report `ADAPTER-ERR-MESSAGE-WORK`. Other connections keep running. Vite and `createTestServer` now contain the same failures before the app's `message` hook. Raw application frames still reach that hook if they fail control parsing.
 
+- A dropped `game.fanout:1` frame or `wire-id` announcement switches that room to JSON for the rest of the connection in production and `createTestServer`. Other rooms keep compact delivery. Previously, a dropped frame left compact delivery enabled and a dropped announcement could switch every room on the connection to JSON.
+
 - `platform.subscribe` returns `null` and counts one abort when the socket has closed before the call or closes while authorization is pending. A live application's authorization denial is returned to the caller.
 
 - `onReplay()` delivers a `denied` event when a replay request is refused and retries once after a later subscription acknowledgement. The `__replay:{topic}` event carries `{ code, reqId? }`, with `FORBIDDEN`, `INVALID_TOPIC`, or `RATE_LIMITED` as the code. Each connection supports up to 64 in-flight replay requests. Handle `denied` alongside replay data and truncation in subscribers and scan reducers.
