@@ -106,7 +106,9 @@ continue to go directly to the authority.
 **Mechanics:** The authority counts drops at `queueCap` per entity and
 separately for client and server queues. This includes oversized client
 batches, client queue overflow, drain rollback overflow, and server-injected
-overflow. `remove` and `removeWs` clear the per-entity counts.
+overflow. An oversized client batch counts each leading entry outside the
+retained `queueCap` as an eviction before command validation. `remove` and
+`removeWs` clear the per-entity counts.
 
 **Required action:** Read counts with `authority.stats(key)` or the
 `clientEvicted` and `serverEvicted` fields on `authority.get(key)`.

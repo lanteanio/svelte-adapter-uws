@@ -1375,7 +1375,7 @@ Latency cost vs. the alternate "fire-the-first-mover-synchronously" design: the 
 
 **Required action:** Use `svelte-adapter-uws/plugins/smooth` with the [authority delivery and callback failure guide](./smooth-authority.md) to route updates, owner acknowledgements and events, and to deliver the committed `SmoothDrainError.partial` result exactly once before handling its cause.
 
-**Mechanics:** Queue drops past `queueCap` are counted per entity for the client and server queues. The counts cover oversized client batches, client queue overflow, drain rollback overflow, and server `inject()` overflow. `remove(key)` and `removeWs(ws)` clear the per-entity counts.
+**Mechanics:** Queue drops past `queueCap` are counted per entity for the client and server queues. The counts cover oversized client batches, client queue overflow, drain rollback overflow, and server `inject()` overflow. An oversized client batch counts each leading entry outside the retained `queueCap` as an eviction before command validation. `remove(key)` and `removeWs(ws)` clear the per-entity counts.
 
 **Required action:** Read per-entity counts with `authority.stats(key)` in O(1) or through `clientEvicted` and `serverEvicted` on `authority.get(key)`. Read authority-wide totals and per-entity snapshots with `authority.stats()`.
 
