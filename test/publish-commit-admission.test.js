@@ -30,8 +30,6 @@ import { streamTracking } from '../src/runtime/handler/state.js';
 import {
 	setRelayRingWriter,
 	setRelayFrameCeiling,
-	willRelayPublish,
-	willRelayCoalesced,
 	relayBatched,
 	batchRelay
 } from '../src/runtime/handler/relay.js';
@@ -111,7 +109,7 @@ describe('commit hook helpers', () => {
 		clockMs += 51;
 		expect(ageWriter.canWrite()).toBe(false);
 
-		// Closed writer reports canWrite() === false and rejects relayBatched / willRelay*.
+		// A closed writer reports canWrite() === false and rejects relayBatched.
 		const sabClosed = createRelayRingBuffer(1024);
 		const closedWriter = new RingWriter(sabClosed);
 		expect(closedWriter.canWrite()).toBe(true);
@@ -121,16 +119,13 @@ describe('commit hook helpers', () => {
 		const refusals = [];
 		setRelayFrameCeiling(Infinity, (...args) => refusals.push(args));
 		try {
-			// When ringWriter cannot write, willRelayPublish / willRelayCoalesced / relayBatched all report false.
+			// A closed writer refuses a wire-level batch.
 			setRelayRingWriter(closedWriter);
-			expect(willRelayPublish('room', '{"topic":"room","event":"e","data":1}')).toBe(false);
-			expect(willRelayCoalesced('room', 'e', 'k', '1')).toBe(false);
 			expect(relayBatched([{ topic: 'room', env: '{"topic":"room","event":"e","data":1}', seq: null }], false)).toBe(false);
 
 			// Stub ring writer whose write() rejects must not trigger notify() on flushRelayBatch.
 			let notifyCount = 0;
 			setRelayRingWriter({
-				canWrite: () => false,
 				write: () => false,
 				notify: () => { notifyCount++; }
 			});
@@ -143,7 +138,6 @@ describe('commit hook helpers', () => {
 			// sum of env bytes fits maxRelayEnvelopeBytes (128), yet 20 tiny events expand into > 512 JSON frame bytes!
 			let writtenFrames = 0;
 			setRelayRingWriter({
-				canWrite: () => true,
 				write: () => { writtenFrames++; return true; },
 				notify: () => { notifyCount++; }
 			});
@@ -158,6 +152,20 @@ describe('commit hook helpers', () => {
 			setRelayRingWriter(null);
 			setRelayFrameCeiling(Infinity, null);
 		}
+	});
+
+	it('projects FIFO evictions after exhausting the live key iterator', () => {
+		const committed = createRelayOrdinalStreams(2, () => 1);
+		const sequential = createRelayOrdinalStreams(2, () => 1);
+		for (const topic of ['a', 'b']) {
+			committed.next(topic);
+			sequential.next(topic);
+		}
+		const topics = ['a', 'c', 'd', 'a', 'e', 'b', 'e'];
+		const batch = committed.beginBatch(topics);
+		expect(batch.entries).toEqual(topics.map((topic) => ({ ...sequential.next(topic) })));
+		batch.commit();
+		for (const topic of ['e', 'b', 'c', 'e']) expect(committed.next(topic)).toEqual(sequential.next(topic));
 	});
 
 	it('preserves strict outbound ordinal contiguity when relayBatched refuses via maxFrameBytes, closed ring, or ring write rejection', async () => {
@@ -182,7 +190,7 @@ describe('commit hook helpers', () => {
 		const capturedFrames = [];
 		const refusals = [];
 		try {
-			// Stub writer without canWrite() also exercises defensive typeof canWrite guard!
+			// Toggle writer admission independently of the already encoded frame.
 			let allowWrite = true;
 			let isClosed = false;
 			const stubWriter = {
@@ -262,6 +270,7 @@ describe('commit hook helpers', () => {
 		const stateUrl = pathToFileURL(path.join(builtDir, 'handler/state.js')).href;
 		const egressUrl = pathToFileURL(path.join(builtDir, 'handler/egress-budget.js')).href;
 		const relayUrl = pathToFileURL(path.join(builtDir, 'handler/relay.js')).href;
+		const ringUrl = pathToFileURL(path.join(builtDir, 'relay-ring.js')).href;
 		const utilsUrl = pathToFileURL(path.join(builtDir, 'utils.js')).href;
 
 		const workerCode = `
@@ -270,7 +279,8 @@ describe('commit hook helpers', () => {
 			import { platform } from ${JSON.stringify(platformUrl)};
 			import * as state from ${JSON.stringify(stateUrl)};
 			import { configureEgress } from ${JSON.stringify(egressUrl)};
-			import { setRelayFrameCeiling } from ${JSON.stringify(relayUrl)};
+			import { setRelayFrameCeiling, setRelayRingWriter } from ${JSON.stringify(relayUrl)};
+			import { RingWriter, RingReader, decodeRelayFrame } from ${JSON.stringify(ringUrl)};
 			import { WS_SUBSCRIPTIONS, WS_CAPS, WS_TOPIC_IDS, WS_PLATFORM } from ${JSON.stringify(utilsUrl)};
 			app.ws('/__worker-test', {});
 
@@ -336,6 +346,66 @@ describe('commit hook helpers', () => {
 			worker.on('exit', finish);
 		});
 	}
+
+	async function readSiblingRing(sab) {
+		const { result: received } = await runInProductionWorker(`
+			const messages = [];
+			const reader = new RingReader(workerData.sab, (frame) => messages.push(decodeRelayFrame(frame)));
+			reader.start();
+			reader.close();
+			return messages;
+		`, { sab });
+		return received;
+	}
+
+	it('reports the ring write and lets a separate worker receive the committed frames in order', async () => {
+		const sab = createRelayRingBuffer(4096);
+		const { result, relayMessages } = await runInProductionWorker(`
+			const writer = new RingWriter(workerData.sab);
+			setRelayRingWriter(writer);
+			const commits = [];
+			platform.publish('ring:plain', 'ev', 1, { seq: false });
+			platform.relayCoalesced('ring:coalesced', 'ev', 2, '', { onCommit: (outcome) => commits.push(outcome.relayed) });
+			const wire = { capability: 'ring-test:1', schemaVersion: 1, encode: () => Uint8Array.of(1) };
+			platform.publishWire('ring:wire', 'ev', 3, wire, { seq: false, onCommit: (outcome) => commits.push(outcome.relayed) });
+			platform.publishWireBatch('ring:wire-batch', 'ev', [{ data: 4 }, { data: 5 }], wire, { seq: false, onCommit: (outcome) => commits.push(outcome.relayed) });
+			platform.publishBatched([{ topic: 'ring:batch', event: 'ev', data: 6, options: { seq: false } }], { onCommit: (outcome) => commits.push(outcome.relayed) });
+			return commits;
+		`, { sab });
+		const received = await readSiblingRing(sab);
+		expect(result).toEqual([true, true, true, true, true]);
+		expect(relayMessages).toEqual([]);
+		expect(received.map((frame) => frame.topic ?? frame.events[0].topic)).toEqual([
+			'ring:plain', 'ring:coalesced', 'ring:wire', 'ring:wire-batch', 'ring:wire-batch', 'ring:batch'
+		]);
+	});
+
+	it.each(['closed', 'bytes', 'age'])('reports ring refusal (%s) with no frame received on a sibling worker', async (mode) => {
+		const sab = createRelayRingBuffer(1024);
+		const { result, relayMessages } = await runInProductionWorker(`
+			let time = 0;
+			const writer = new RingWriter(workerData.sab, {
+				maxPendingBytes: workerData.mode === 'bytes' ? 100 : 4096,
+				maxPendingAgeMs: 50,
+				now: () => time,
+				setTimer: () => null,
+				clearTimer: () => {}
+			});
+			setRelayRingWriter(writer);
+			const commits = [];
+			if (workerData.mode === 'closed') writer.close();
+			else {
+				platform.publish('ring:spill', 'ev', 'x'.repeat(1500), { seq: false, onCommit: (outcome) => commits.push(outcome.relayed) });
+				if (workerData.mode === 'age') time = 50;
+			}
+			platform.relayCoalesced('ring:must-fallback', 'ev', 1, '', { onCommit: (outcome) => commits.push(outcome.relayed) });
+			return commits;
+		`, { sab, mode });
+		const received = await readSiblingRing(sab);
+		expect(result).toEqual(mode === 'closed' ? [false] : [true, false]);
+		expect(relayMessages).toEqual([]);
+		expect(received).toEqual([]);
+	});
 
 	it('distinguishes committed worker-relayed, local-only (0 subs), egress-refused, and relay-ceiling-refused publish', async () => {
 		const { result, relayMessages } = await runInProductionWorker(`

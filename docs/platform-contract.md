@@ -115,9 +115,10 @@ subscriber count is zero, and never on an egress refusal or validation error).
 Calls made while an `authorizeDelivery` policy is deciding defer `onCommit`
 until the deferred operation commits, preserving exact issue order across
 mixed lanes. Each commit payload includes `relayed: boolean`, reporting whether
-the native worker relay actually admitted the frame (false in single-process
-mode, when `relay: false`, or when refused by the sender relay frame ceiling
-or name-length ceiling). On `publishWireBatch`, a throwing `onCommit` never
+the native worker relay accepted the actual write. A full or closed relay ring
+or an exceeded frame or name limit reports `false`, as do single-process
+delivery and `relay: false`. Native recovery still handles peer loss after
+admission. On `publishWireBatch`, a throwing `onCommit` never
 hides a delivery exception; both arrive together as an `AggregateError`.
 
 When delivering a frame received from an external bus to local subscribers,

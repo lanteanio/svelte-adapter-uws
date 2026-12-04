@@ -244,10 +244,10 @@ commit gate, and receive seam:
   egress refusal, validation throw, or before a deferred `authorizeDelivery`
   operation drains), even when local subscriber count is zero, and reports
   `relayed: boolean` for whether the native cross-worker relay actually
-  admitted the frame. The bus relays to Redis (or another external broker) ONLY
-  from `onCommit` and suppresses same-process echoes using `platform.processId`
-  ONLY when `relayed === true` (so a frame refused by `CLUSTER_RELAY_MAX_FRAME_KB`
-  is never assumed to have reached sibling workers).
+  accepted the actual write. Relay from `onCommit` and use `platform.processId`
+  to suppress same-process echoes when `relayed === true`. When the worker
+  relay refuses the write, the external broker copy covers local siblings too.
+  Native recovery handles peer loss after admission.
 - **Deliver-as-received seam (`platform.deliverReceived`):** when an external
   bus delivers a frame received from another instance to local subscribers, it
   calls `platform.deliverReceived(topic, event, data, { seq, compress, jitterMs, wire })`.

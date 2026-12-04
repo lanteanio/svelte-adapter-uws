@@ -43,9 +43,11 @@ export function createRelayOrdinalStreams(capacity = MAX_RELAY_STREAMS, nowFn = 
 			const pending = new Map();
 			/** @type {Set<string> | null} */
 			let evicted = null;
+			/** @type {IterableIterator<string> | null} */
+			let liveKeys = null;
 			/** @type {string[] | null} */
-			let liveOrder = null;
-			let liveHead = 0;
+			let appended = null;
+			let appendedHead = 0;
 			let liveSize = streams.size;
 			let simGen = generation;
 
@@ -61,14 +63,18 @@ export function createRelayOrdinalStreams(capacity = MAX_RELAY_STREAMS, nowFn = 
 						pending.set(topic, stream);
 					} else {
 						if (liveSize >= capacity) {
-							if (liveOrder === null) {
-								liveOrder = [...streams.keys()];
+							if (liveKeys === null) {
+								// The live map stays untouched until commit. Walk only
+								// the FIFO prefix this batch actually evicts.
+								liveKeys = streams.keys();
+								appended = [];
 								for (const topicKey of pending.keys()) {
-									if (!streams.has(topicKey)) liveOrder.push(topicKey);
+									if (!streams.has(topicKey)) appended.push(topicKey);
 								}
 								evicted = new Set();
 							}
-							const oldest = liveOrder[liveHead++];
+							const next = liveKeys.next();
+							const oldest = next.done ? appended[appendedHead++] : next.value;
 							evicted.add(oldest);
 							pending.delete(oldest);
 							liveSize--;
@@ -76,7 +82,7 @@ export function createRelayOrdinalStreams(capacity = MAX_RELAY_STREAMS, nowFn = 
 						if (simGen === Number.MAX_SAFE_INTEGER) throw new RangeError('Relay stream generation exhausted');
 						stream = { ord: 1, birth: nowFn(), generation: ++simGen };
 						pending.set(topic, stream);
-						if (liveOrder !== null) liveOrder.push(topic);
+						if (appended !== null) appended.push(topic);
 						liveSize++;
 					}
 				}

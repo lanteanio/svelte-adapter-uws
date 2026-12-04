@@ -634,7 +634,9 @@ const COPY_AUTHORITY_SYNTAX = Object.freeze({
 	// entered.
 	// Direct wire publishes skip the deferred JSON lookup. External deliveries
 	// still use their serialized body; the binary encode and buffer path is untouched.
-	publishWire: 'cc3e902104687ca8fe495f24448de7ccd0fb637b6c4345ea012150cbe7b8b64a',
+	// The publish uses the relay write result when a commit hook is present.
+	// It passes the same envelope and codec data to the existing relay path.
+	publishWire: '03a81b6baa8a83e5f79758310bf9f85b13e2e6c677047c8a50950cc9c055690e',
 	deliverStatelessWireFanout: '98c4246e4bea446d1647f6bf0b13fb0e0cde521ac27dfe899eff42b884113afa',
 	dispatchIngressFrame: '8d59de14ecf13343b9f1c168a5987c0646478f7c0acb8c5cc8dffaa3d763144e',
 	// Re-pinned for recipient delivery authorization: the default sender is the
@@ -2741,7 +2743,10 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// Aborting touches socket metadata and the pending token without reading,
 	// allocating or copying frame bytes.
 	// Unmatched topics skip the prefix callback and its settlement check.
-	platform: 'f0fa0f40ee0d9134a2dbd3bdd03c2d6019e61abf5a0646de361b7bbe279b722a',
+	// Commit hooks request an ordered flush and report the existing transport's
+	// write result. The stream transaction walks keys only as it evicts them.
+	// Both changes reuse the existing envelope and ring frame encoding.
+	platform: '2bb7b3f73357c8fc9a0bce8c907d43680d616318500801acdcc8024d989ca171',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,
@@ -3314,7 +3319,9 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// reporting, and utils/relay-streams.js adds beginBatch for commit-on-admit
 	// stream ordinals. Control-path metadata, Map/Set bookkeeping, and scalar
 	// flags only; no frame byte is read, allocated, or copied.
-	'wire-fanout': '55992d3f7ec57b1904c785a2688c05c941e488a124faf512e155cfa47b010dec',
+	// The touched relay helpers report transport admission and project FIFO
+	// evictions. Wire fan-out keeps its existing frame and payload copies.
+	'wire-fanout': 'c8487987e4e7baad923bc92a627ffbd32a42a7a0e2fc6867284c08d955708060',
 	// Re-pinned for the replenish backlog report, whose drift is this graph's
 	// own root module: requestNFrame's optional `queued` serialization arm (a
 	// client-to-server control-frame builder, called on no server frame path)
@@ -6076,6 +6083,7 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 		expect(proof.parsed?.payload.buffer).toBe(proof.frame.buffer);
 	});
 
+	// This test repeatedly parses all three transitive module graphs.
 	it('seals module evaluation in transitive local dependencies', () => {
 		const utilsPath = path.join(ROOT, 'src/runtime/utils.js');
 		const mutation =
@@ -6112,7 +6120,7 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 		expect(proof.frame).toHaveLength(68);
 		expect(proof.parsed?.payload).toEqual(source);
 		expect(proof.parsed?.payload.buffer).toBe(proof.frame.buffer);
-	});
+	}, 15_000);
 
 	it('seals platform module mutations outside the unchanged publishWire body', () => {
 		const marker = "import { deliverStatefulWireBatch, deliverStatelessWireFanout, encodeStatelessWirePayload } from './wire-fanout.js';";

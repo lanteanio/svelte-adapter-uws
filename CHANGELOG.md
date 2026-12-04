@@ -151,6 +151,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Libraries can register a [subscribe gate for a topic prefix](./docs/tenancy.md#library-owned-subscribe-gates) through `svelte-adapter-uws/subscriptions`. The gate runs before app hooks and can pass them a logical topic while keeping wire membership on the original topic. Use `hasPrefixSubscribeGate` and `getPrefixSubscribeGates` to verify installation.
 
+- `publish`, `batch`, `publishBatched`, `publishWire` and `relayCoalesced` expose an `onCommit` callback for external bus adapters. `publishWireBatch` commit entries include `relayed` too. The flag reflects the native worker relay write, including refusal by a closed or over-budget ring, so a broker wrapper can keep its copy eligible for local siblings when native admission fails.
+
 - External bus adapters can import `createEgressAccount`, `normalizeEgressOptions`, `assertEgressOptions`, `assertEgressTenantResolver`, `envelopeWireBytes`, `binaryFrameChargeBytes`, and `EGRESS_DEFAULT_WINDOW_MS` from `svelte-adapter-uws/egress`. The shared ledger applies the adapter's egress accounting to cross-instance publishes. Use `platform.deliverReceived()` to deliver a broker message locally without charging the receiver's egress ledger or relaying it again. It accepts explicit sequences and binary codecs, and plain JSON messages can carry `jitterMs`. Recipient authorization still applies.
 
 - The replay plugin exposes `replay.hooks.message` and `replay.handleReplay(ws, topic, sinceSeq, platform, reqId, epoch)`. Use the hook or call the helper from your own message hook to handle replay requests, including a request that arrives while its subscription is being admitted.

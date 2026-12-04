@@ -1,5 +1,5 @@
 import { parentPort, threadId } from 'node:worker_threads';
-import { setTimer } from '../runtime.js';
+import { clearTimer, setTimer } from '../runtime.js';
 import { createRelayOrdinalStreams } from '../utils/relay-streams.js';
 import { streamTracking } from './state.js';
 import { encodePublishFrame, encodePublishBatchedFrame, encodePublishCoalescedFrame } from '../relay-ring.js';
@@ -169,50 +169,6 @@ function relayedNameBytesOver(m) {
 }
 
 /**
- * Whether a single publish / wire publish queued for `batchRelay` will pass
- * sender-side frame admission on flush (worker relay active, names within
- * `MAX_RELAY_NAME_BYTES`, envelope within `CLUSTER_RELAY_MAX_FRAME_KB`).
- * Read-only: never invokes `onRelayFrameRefused`. Called only when a caller
- * passes `onCommit`, so the common publish hot path pays nothing.
- *
- * @param {string} topic
- * @param {string} envelope
- * @param {string | undefined} [capability]
- * @param {string | undefined} [event]
- * @returns {boolean}
- */
-export function willRelayPublish(topic, envelope, capability, event) {
-	if (!parentPort) return false;
-	if (ringWriter !== null && typeof ringWriter.canWrite === 'function' && !ringWriter.canWrite()) return false;
-	if (nameBytesOver(topic) > 0 || nameBytesOver(event) > 0 || nameBytesOver(capability) > 0) return false;
-	if (maxRelayEnvelopeBytes !== Infinity && envelopeBytesOverCeiling(envelope) > 0) return false;
-	return true;
-}
-
-/**
- * Whether a coalesced relay queued for `batchRelayCoalesced` will pass
- * sender-side frame admission on flush. Read-only, matching `flushRelayBatch`.
- *
- * @param {string} topic
- * @param {string} event
- * @param {string} key
- * @param {string} json
- * @returns {boolean}
- */
-export function willRelayCoalesced(topic, event, key, json) {
-	if (!parentPort) return false;
-	if (ringWriter !== null && typeof ringWriter.canWrite === 'function' && !ringWriter.canWrite()) return false;
-	if (nameBytesOver(topic) > 0 || nameBytesOver(event) > 0) return false;
-	if (maxRelayEnvelopeBytes !== Infinity) {
-		if ((topic.length + event.length + key.length + json.length) * 3 > maxRelayEnvelopeBytes) {
-			const bytes = Buffer.byteLength(topic) + Buffer.byteLength(event) + Buffer.byteLength(key) + Buffer.byteLength(json);
-			if (bytes > maxRelayEnvelopeBytes) return false;
-		}
-	}
-	return true;
-}
-
-/**
  * @param {string} topic
  * @param {string} envelope
  * @param {boolean} [compress] - Per-frame compress intent carried across the
@@ -230,6 +186,7 @@ export function willRelayCoalesced(topic, event, key, json) {
  * @param {string} [event] - The publish event name, for the receiver's re-encode.
  * @param {any} [data] - The raw publish payload (JSON-serializable by construction),
  *   for the receiver's re-encode. Absent -> the receiver uses the JSON envelope.
+ * @param {boolean} [commit] - Flush in issue order and report whether this frame was admitted.
  *
  * The frame additionally carries this worker's identity and its per-topic relay
  * ordinal + stream birth, stamped at the flush below rather than by any caller:
@@ -237,9 +194,21 @@ export function willRelayCoalesced(topic, event, key, json) {
  * sending worker can supply them (the primary forwards ring frames verbatim,
  * without ever parsing them, so it cannot stamp an origin on the way through).
  */
-export function batchRelay(topic, envelope, compress, seq, capability, event, data) {
-	if (!relayBatch) armRelayBatch();
-	/** @type {Array<RelayQueued>} */ (relayBatch).push({ topic, envelope, compress, seq, capability, event, data });
+export function batchRelay(topic, envelope, compress, seq, capability, event, data, commit = false) {
+	return queueRelay({ topic, envelope, compress, seq, capability, event, data }, commit);
+}
+
+/** @param {RelayQueued} message @param {boolean} commit */
+function queueRelay(message, commit) {
+	if (commit) {
+		if (relayTimer !== null) clearTimer(relayTimer);
+		if (relayBatch === null) relayBatch = [message];
+		else relayBatch.push(message);
+		return flushRelayBatch(message);
+	}
+	if (relayBatch === null) armRelayBatch();
+	/** @type {Array<RelayQueued>} */ (relayBatch).push(message);
+	return true;
 }
 
 /** Open the per-tick relay batch: the first queued message of a tick arms its flush. */
@@ -249,12 +218,16 @@ function armRelayBatch() {
 	if (relayTimer.unref) relayTimer.unref();
 }
 
-/** Hand one tick's queued relay messages to the wire. */
-function flushRelayBatch() {
+/**
+ * Hand queued relay messages to the wire in order.
+ * @param {RelayQueued} [commit] - Entry whose actual relay admission the caller needs.
+ * @returns {boolean}
+ */
+function flushRelayBatch(commit) {
 	relayTimer = null;
 	const batch = relayBatch;
 	relayBatch = null;
-	if (!batch) return;
+	if (!batch) return false;
 	// Frame admission, decided once for the whole relay and ABOVE the lane
 	// split so both lanes inherit it. A refused message still reached this
 	// worker's own subscribers. Only admitted frames enter an outbound
@@ -282,7 +255,7 @@ function flushRelayBatch() {
 			}
 			admitted.push(m);
 		}
-		if (admitted.length === 0) return;
+		if (admitted.length === 0) return false;
 	}
 	// Number admitted entries in wire order, after every refusal callback
 	// has returned and before the ring/postMessage split.
@@ -302,6 +275,7 @@ function flushRelayBatch() {
 		// parse) and only receiving workers decode. One notify wakes
 		// the primary for the whole batch.
 		let wroteAny = false;
+		let committed = false;
 		for (const m of admitted) {
 			let frame;
 			try {
@@ -313,15 +287,31 @@ function flushRelayBatch() {
 				// envelope, so it stringifies) - but a defensive fallback
 				// must not silently drop a publish: ship this one via the
 				// structured-clone path.
-				parentPort.postMessage({ type: 'publish-batch', messages: [m] });
+				if (postPublishBatch([m], commit !== undefined) && m === commit) committed = true;
 				continue;
 			}
-			if (ringWriter.write(frame) !== false) wroteAny = true;
+			if (ringWriter.write(frame) !== false) {
+				wroteAny = true;
+				if (m === commit) committed = true;
+			}
 		}
 		if (wroteAny) ringWriter.notify();
-	} else {
-		parentPort.postMessage({ type: 'publish-batch', messages: admitted });
+		return committed;
 	}
+	return postPublishBatch(admitted, commit !== undefined) && commit !== undefined && admitted.includes(commit);
+}
+
+/** @param {RelayQueued[]} messages @param {boolean} report */
+function postPublishBatch(messages, report) {
+	if (parentPort === null) return false;
+	if (!report) {
+		parentPort.postMessage({ type: 'publish-batch', messages });
+		return true;
+	}
+	// If structured clone refuses the batch, its caller can use the external bus.
+	try { parentPort.postMessage({ type: 'publish-batch', messages }); }
+	catch { return false; }
+	return true;
 }
 
 /**
@@ -355,10 +345,10 @@ function relayedBytesOverCeiling(m) {
  * @param {string} event
  * @param {string} key  the caller's coalesce key, '' when none
  * @param {string} json  the value, already serialized by the caller
+ * @param {boolean} [commit] - Flush and report the entry's actual relay admission.
  */
-export function batchRelayCoalesced(topic, event, key, json) {
-	if (!relayBatch) armRelayBatch();
-	/** @type {Array<RelayQueued>} */ (relayBatch).push({ topic, coalesced: true, event, key, json });
+export function batchRelayCoalesced(topic, event, key, json, commit = false) {
+	return queueRelay({ topic, coalesced: true, event, key, json }, commit);
 }
 
 /**
@@ -429,11 +419,7 @@ export function relayBatched(events, compress) {
 		try {
 			frame = encodePublishBatchedFrame(events, compress);
 		} catch {
-			if (!parentPort) {
-				parentPort.postMessage({ type: 'publish-batched', events, compress });
-				streamBatch?.commit();
-				return true;
-			}
+			if (parentPort === null) return false;
 			try {
 				parentPort.postMessage({ type: 'publish-batched', events, compress });
 				streamBatch?.commit();
@@ -451,11 +437,7 @@ export function relayBatched(events, compress) {
 		ringWriter.notify();
 		return true;
 	}
-	if (!parentPort) {
-		parentPort.postMessage({ type: 'publish-batched', events, compress });
-		streamBatch?.commit();
-		return true;
-	}
+	if (parentPort === null) return false;
 	try {
 		parentPort.postMessage({ type: 'publish-batched', events, compress });
 		streamBatch?.commit();
