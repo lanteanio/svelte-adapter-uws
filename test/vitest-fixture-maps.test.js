@@ -1,10 +1,12 @@
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import config from '../vitest.config.js';
 
 const plugin = config.plugins.find((entry) => entry.name === 'built-fixture-source-maps');
 const code = 'export const port = 39055;';
-const generated = '/repo/test/fixture/build/handler.js';
-const variant = '/repo/test/fixture/build-waiting-default/server/internal.js?import';
+const fixtureRoot = fileURLToPath(new URL('./fixture/', import.meta.url)).replaceAll('\\', '/');
+const generated = fixtureRoot + 'build/handler.js';
+const variant = fixtureRoot + 'build-waiting-default/server/internal.js?import';
 
 describe('Vitest fixture maps', () => {
 	function configure(watch, coverage) {
@@ -15,8 +17,15 @@ describe('Vitest fixture maps', () => {
 		configure(false, false);
 		expect(plugin.transform(code, generated)).toEqual({ code, map: { mappings: '' } });
 		expect(plugin.transform(code, variant)).toEqual({ code, map: { mappings: '' } });
-		expect(plugin.transform(code, '/repo/test/fixture/src/handler.js')).toBeUndefined();
+		expect(plugin.transform(code, fixtureRoot + 'src/handler.js')).toBeUndefined();
 		expect(plugin.transform(code, '/repo/src/runtime/handler.js')).toBeUndefined();
+	});
+
+	it('uses the checkout fixture path and file extension before the query', () => {
+		configure(false, false);
+		expect(plugin.transform(code, '/other/test/fixture/build/handler.js')).toBeUndefined();
+		expect(plugin.transform(code, '/repo/module.js?path=' + generated)).toBeUndefined();
+		expect(plugin.transform(code, fixtureRoot + 'build/data.json?filename=handler.js')).toBeUndefined();
 	});
 
 	it.each([[true, false], [false, true]])('keeps maps in watch=%s and coverage=%s runs', (watch, coverage) => {

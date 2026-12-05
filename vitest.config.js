@@ -1,5 +1,8 @@
+import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vitest/config';
 
+const fixtureRoot = fileURLToPath(new URL('./test/fixture/', import.meta.url)).replaceAll('\\', '/');
+const builtJavaScript = /^build(?:-[^/]+)?\/.*\.js$/;
 let trimFixtureMaps = false;
 
 export default defineConfig({
@@ -12,7 +15,9 @@ export default defineConfig({
 		transform(code, id) {
 			// Each compiled fixture already has its own source maps on disk.
 			// Only ordinary runs can skip Vitest's inlined copy.
-			if (trimFixtureMaps && /\/test\/fixture\/build(?:-[^/]+)?\/.*\.js(?:\?|$)/.test(id)) {
+			if (!trimFixtureMaps || !id.startsWith(fixtureRoot)) return;
+			const [relative] = id.slice(fixtureRoot.length).split('?', 1);
+			if (builtJavaScript.test(relative)) {
 				return { code, map: { mappings: '' } };
 			}
 		}
