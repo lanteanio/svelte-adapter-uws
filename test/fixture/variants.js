@@ -1065,6 +1065,12 @@ export const FIXTURE_VARIANTS = {
 	}
 };
 
+// Isolate each test build's Kit internals. Ordinary dev and manual builds
+// still use Kit's conventional generated directory.
+export function fixtureKitOutDir(name) {
+	return process.env.FIXTURE_TEST_BUILD === '1' ? `.svelte-kit-fixture/${name}` : '.svelte-kit';
+}
+
 /**
  * Output directory for a variant, relative to the fixture root.
  * @param {string} name

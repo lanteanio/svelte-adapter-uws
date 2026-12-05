@@ -24,5 +24,7 @@ test/fixture/build-*
 test/fixtures/*/build
 test/fixtures/*/build-*
 test/fixture/.build-lock
+test/fixture/.build-lock-*
+test/fixture/.svelte-kit-fixture/
 test-results
 playwright-report

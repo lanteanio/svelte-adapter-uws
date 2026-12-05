@@ -2,7 +2,7 @@ import { sveltekit } from '@sveltejs/kit/vite';
 import { defineConfig } from 'vite';
 import uws from 'svelte-adapter-uws/vite';
 import adapter from 'svelte-adapter-uws';
-import { FIXTURE_VARIANTS } from './variants.js';
+import { FIXTURE_VARIANTS, fixtureKitOutDir } from './variants.js';
 
 const name = process.env.FIXTURE_VARIANT || 'default';
 const variant = FIXTURE_VARIANTS[name];
@@ -15,6 +15,7 @@ if (!variant) throw new Error(`unknown FIXTURE_VARIANT "${name}"`);
 // produced.
 const directConfig = variant.configStyle === 'consolidated'
 	? {
+		outDir: fixtureKitOutDir(name),
 		adapter: adapter({
 			out: variant.out,
 			healthCheckPath: variant.healthCheckPath,

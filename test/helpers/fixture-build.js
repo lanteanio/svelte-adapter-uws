@@ -1,9 +1,8 @@
 // Shared, cross-process-safe fixture build. Several integration suites boot the
 // REAL built runtime from test/fixture, and vitest runs test files in separate
-// worker processes - two `vite build`s racing in the same directory corrupt
-// each other's output (.svelte-kit/ and build/ are shared). This serializes the
-// build behind an on-disk lock and reuses a finished build when the sources it
-// embeds are unchanged, so N suites cost one build.
+// worker processes. Every variant owns its Kit intermediates and adapter
+// output. An on-disk lock serializes builders for the same variant, and a
+// matching source stamp lets all suites reuse one completed build.
 //
 // Freshness is source-keyed, not time-keyed: the stamp records a digest over
 // the relative paths and CONTENTS of the adapter runtime sources, fixture app
@@ -14,7 +13,7 @@
 // NOT covered: node_modules contents, so a manually patched dependency without
 // a manifest change reuses a build - delete test/fixture/build* to force one.)
 
-import { execSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -23,11 +22,7 @@ import { FIXTURE_VARIANTS, variantOut } from '../fixture/variants.js';
 
 const fixtureDir = fileURLToPath(new URL('../fixture', import.meta.url));
 const repoRoot = fileURLToPath(new URL('../..', import.meta.url));
-// ONE lock for the whole fixture, not one per variant: two `vite build`s in the
-// same cwd corrupt each other's .svelte-kit/ regardless of where their output
-// goes, so variants serialize behind the same lock and only the stamp is
-// per-variant.
-const lockDir = join(fixtureDir, '.build-lock');
+const viteCli = join(fixtureDir, 'node_modules', 'vite', 'bin', 'vite.js');
 
 function digestTree(hash, dir, prefix) {
 	let entries;
@@ -149,6 +144,7 @@ const sleepSync = (ms) => {
 export function buildFixtureOnce(variant = 'default') {
 	const outDir = variantOut(variant);
 	const stampFile = join(fixtureDir, outDir, '.build-stamp');
+	const lockDir = join(fixtureDir, '.build-lock-' + variant);
 	if (inPlace.has(variant)) return true;
 	const digest = sourceDigest(variant);
 
@@ -199,7 +195,14 @@ export function buildFixtureOnce(variant = 'default') {
 			sleepSync(250);
 		}
 	}
-	const acquiredAt = Date.now();
+	const lockIdentity = statSync(lockDir, { bigint: true });
+	const ownsLock = () => {
+		try {
+			const current = statSync(lockDir, { bigint: true });
+			return current.dev === lockIdentity.dev && current.ino === lockIdentity.ino &&
+				current.birthtimeNs === lockIdentity.birthtimeNs;
+		} catch { return false; }
+	};
 	try {
 		// Re-check under the lock: between the fast path above and this line a
 		// racer may have finished the very build this call was about to start.
@@ -217,11 +220,11 @@ export function buildFixtureOnce(variant = 'default') {
 		// goes; each variant owns its own, and the lock serializes them.
 		rmSync(join(fixtureDir, outDir), { recursive: true, force: true });
 		try {
-			execSync('npx vite build', {
+			execFileSync(process.execPath, [viteCli, 'build'], {
 				cwd: fixtureDir,
 				stdio: 'pipe',
 				timeout: 180000,
-				env: { ...process.env, ...FIXTURE_VARIANTS[variant].buildEnv, FIXTURE_VARIANT: variant }
+				env: { ...process.env, ...FIXTURE_VARIANTS[variant].buildEnv, FIXTURE_TEST_BUILD: '1', FIXTURE_VARIANT: variant }
 			});
 			// Exit code 0 is not the contract - a runnable handler is. Requiring
 			// one here is what turns a no-output build into a failure instead of
@@ -235,15 +238,12 @@ export function buildFixtureOnce(variant = 'default') {
 				return false;
 			}
 			// Stamp only when OUR lock survived the whole build: a missing lock dir,
-			// or one whose mtime moved past our acquire, means a racer reclaimed it
+			// or one replaced since our acquire, means a racer reclaimed it
 			// mid-build (the suspend/resume residual above) and another build may
 			// have interleaved with ours - leave the tree unstamped so the next
 			// caller rebuilds cleanly instead of trusting a possibly-torn output.
-			let lockIntact = false;
-			try {
-				lockIntact = statSync(lockDir).mtimeMs <= acquiredAt + 5000;
-			} catch { /* lock gone - reclaimed */ }
-			if (lockIntact) writeFileSync(stampFile, digest);
+			if (!ownsLock()) throw new Error('fixture build lock was replaced during the build');
+			writeFileSync(stampFile, digest);
 			inPlace.add(variant);
 			return true;
 		} catch (err) {
@@ -264,6 +264,8 @@ export function buildFixtureOnce(variant = 'default') {
 			return false;
 		}
 	} finally {
-		try { rmdirSync(lockDir); } catch { /* already reclaimed */ }
+		if (ownsLock()) {
+			try { rmdirSync(lockDir); } catch { /* already reclaimed */ }
+		}
 	}
 }
