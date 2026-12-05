@@ -9,7 +9,7 @@ export function runSmokeChild(args, timeout, files, directories) {
 	const originals = files.map(file => [file, existsSync(file) ? readFileSync(file) : null]);
 	const absentDirectories = directories.filter(directory => !existsSync(directory));
 	try {
-		return spawnSync(process.execPath, args, { stdio: 'inherit', timeout });
+		return spawnSync(process.execPath, args, { stdio: 'inherit', timeout, killSignal: 'SIGKILL' });
 	} finally {
 		// A timed-out process is terminated before its own finally can run.
 		for (const [file, original] of originals) {
