@@ -38,19 +38,22 @@ describeUWS('codec failure containment between real workers', () => {
 	});
 	async function boot(ring) {
 		const port = await freePort();
+		const workerCount = 2;
 		const env = { ...process.env };
 		for (const name of EVAL_TIME_ENV) delete env[name];
 		delete env.NOTIFY_SOCKET;
 		delete env.SOCKET_PATH;
-		Object.assign(env, { HOST: '127.0.0.1', PORT: String(port), CLUSTER_WORKERS: '2', CLUSTER_MODE: 'acceptor', CLUSTER_RELAY_RING_KB: ring ? '256' : '0', ORIGIN: 'http://localhost' });
+		Object.assign(env, { HOST: '127.0.0.1', PORT: String(port), CLUSTER_WORKERS: String(workerCount), CLUSTER_MODE: 'acceptor', CLUSTER_RELAY_RING_KB: ring ? '256' : '0', ORIGIN: 'http://localhost' });
 		let output = '';
 		child = spawn(process.execPath, [fileURLToPath(new URL('./fixture/build-relay-codec-failure/index.js', import.meta.url))], { env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
 		child.stdout.on('data', data => { output += data.toString(); });
 		child.stderr.on('data', data => { output += data.toString(); });
 		await until(() => {
 			if (child.exitCode !== null) throw new Error(output);
-			return output.includes('Acceptor listening');
-		}, 'cluster listen');
+			// The acceptor starts listening as soon as the first worker registers.
+			const registered = new Set(Array.from(output.matchAll(/Worker thread (\d+) registered/g), match => match[1]));
+			return output.includes('Acceptor listening') && registered.size >= workerCount;
+		}, 'cluster listen and worker registrations');
 		return { port, output: () => output };
 	}
 	async function connect(port) {
