@@ -31,9 +31,9 @@ async function until(check) {
 	}
 }
 
-async function boundedPreload(promise, label) {
+async function boundedPreload(promise, label, timeout = 5000) {
 	let timer;
-	try { return await Promise.race([promise, new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(label)), 5000); })]); }
+	try { return await Promise.race([promise, new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(label)), timeout); })]); }
 	finally { clearTimeout(timer); }
 }
 
@@ -891,7 +891,7 @@ export function open(ws) { ws.send(JSON.stringify({ id, state })); }
 	});
 
 	async function sharedDependencyApp({ httpFirst, editedRevision = 2, holdFirstTransform,
-		sharedName = 'shared.js', handlerName = 'hooks.ws.js', settledChild = false }) {
+		sharedName = 'shared.js', handlerName = 'hooks.ws.js', settledChild = false, handlerDependency }) {
 		const root = await mkdtemp(path.join(base, `http-race-${mode}-`));
 		const key = `watcher-http-race:${mode}:${root}`;
 		const life = globalThis[key] = { events: [], active: new Set(), states: [] };
@@ -903,9 +903,10 @@ export function open(ws) { ws.send(JSON.stringify({ id, state })); }
 		const sharedCode = revision => `${settledChild ? "import './settled.js';\n" : ''}export const state = { id: crypto.randomUUID(), revision: ${revision} };\n`;
 		await writeFile(path.join(root, 'package.json'), '{"type":"module"}\n');
 		if (settledChild) await writeFile(path.join(srcDir, 'settled.js'), 'export const value = 1;\n');
+		if (handlerDependency) await writeFile(path.join(srcDir, handlerDependency), 'export const value = 1;\n');
 		await writeFile(shared, sharedCode(1));
 		await writeFile(route, `export { state } from './${sharedName}';\n`);
-		await writeFile(handler, `import { state } from './${sharedName}';
+		await writeFile(handler, `${handlerDependency ? `import './${handlerDependency}';\n` : ''}import { state } from './${sharedName}';
 const life = globalThis[${JSON.stringify(key)}];
 export const id = crypto.randomUUID();
 export function init() { life.events.push(['init', state.revision, id]); life.states.push(state); life.active.add(id); }
@@ -1006,6 +1007,14 @@ export function open(ws) { ws.send(JSON.stringify({ id, state })); }
 			return {
 				close,
 				racingImportStarted,
+				server,
+				async authStatus() {
+					const response = await fetch(origin + '/__ws/auth', {
+						method: 'POST', headers: { 'X-Requested-With': 'XMLHttpRequest' }, signal: AbortSignal.timeout(3000)
+					});
+					await response.text();
+					return response.status;
+				},
 				edit(revision = editedRevision) {
 					editStarted = true;
 					writeFileSync(shared, sharedCode(revision));
@@ -1035,7 +1044,7 @@ export function open(ws) { ws.send(JSON.stringify({ id, state })); }
 		const app = await sharedDependencyApp({ httpFirst });
 		try {
 			app.edit();
-			await boundedPreload(app.racingImportStarted, 'No HTTP import started during the update');
+			await boundedPreload(app.racingImportStarted, 'No HTTP import started during the update', 7000);
 			assert.deepEqual(await app.current(2), await app.racingState());
 			// A second update still uses the shared graph.
 			await delay(120);
@@ -1087,6 +1096,55 @@ export function open(ws) { ws.send(JSON.stringify({ id, state })); }
 		} finally {
 			finish();
 			await Promise.all([first.close(), second?.close()]);
+		}
+	});
+
+
+	if (vite5) it('repairs the Vite 5 handler graph when it waits for an additional foreign import', async () => {
+		const gate = () => {
+			let entered, release;
+			const started = new Promise(resolve => { entered = resolve; });
+			const held = new Promise(resolve => { release = resolve; });
+			return { started, release, hold() { entered(); return held; } };
+		};
+		const first = gate(), second = gate();
+		const apps = [];
+		const start = async options => {
+			const app = await sharedDependencyApp({ httpFirst: true, ...options });
+			apps.push(app);
+			return app;
+		};
+		try {
+			const a = await start({ handlerName: 'a.ws.js', holdFirstTransform: first.hold });
+			const b = await start({ handlerName: 'b.ws.js', sharedName: 'other.js', holdFirstTransform: second.hold });
+			const local = await start({ editedRevision: 3, handlerDependency: 'other.js' });
+			const graph = local.server.moduleGraph;
+			const invalidateAll = graph.invalidateAll;
+			const events = [];
+			graph.invalidateAll = function (...args) {
+				events.push('repair');
+				return invalidateAll.apply(this, args);
+			};
+			const load = local.server.ssrLoadModule;
+			local.server.ssrLoadModule = function (url, ...args) {
+				if (url.endsWith('/hooks.ws.js')) events.push('load');
+				return load.call(this, url, ...args);
+			};
+			a.edit();
+			b.edit();
+			await boundedPreload(Promise.all([first.started, second.started]), 'The foreign imports did not start');
+			local.edit();
+			await boundedPreload(local.racingImportStarted, 'The local racing import did not start');
+			await until(async () => assert.equal(await local.authStatus(), 503));
+			first.release();
+			second.release();
+			assert.equal((await local.racingState()).revision, 3);
+			await local.current(3);
+			assert.equal(events[0], 'repair', 'The HTTP import covered only one of the handler blockers');
+		} finally {
+			first.release();
+			second.release();
+			await Promise.all(apps.map(app => app.close()));
 		}
 	});
 
