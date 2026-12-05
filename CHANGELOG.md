@@ -222,8 +222,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The adapter, Vite, and test server validate `maxBackpressure` as an integer from 1 to 2147483647 bytes and numeric `compression` as an integer from 0 to 2147483647. Previously, a backpressure value such as 4294967296 wrapped to 0 in native uWS, where 0 means unlimited buffering.
 
-- Handshake response headers come from the result of `upgradeResponse()`. The `__upgradeResponse` field on a plain object remains application user data.
-
 - WebSocket option validation requires booleans for `closeOnBackpressureLimit` and `sendPingsAutomatically`. Convert environment variable strings before configuring either option.
 
 - Byte-limit parsing preserves a final hexadecimal `B` or `b` digit.
@@ -359,6 +357,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Vite development handler reload now tracks in-flight SSR module-runner fetches across HMR updates, failed-import retries, and `server.hmr: false` reloads, rebuilding once after superseded fetches settle instead of comparing only entry namespace identity so a save racing a shared dependency's first transform never retains revision 1. On Vite 5, HTTP file-ID imports join the pending evaluation on the same SSR graph during a handler reload. On Vite 6 and later, it observes `evaluatedModules.invalidateModule` to reconcile HTTP and WebSocket imports during an SSR update. On SvelteKit 3 with `server.hmr: false`, the handler reimports after its own SSR graph processes the edit, including when an asynchronous `watchChange` hook delays the update. It follows `moduleGraph.onFileChange` on the SvelteKit 2 legacy path when `server.hmr: false` (coordinating with delayed async `watchChange` hooks), and tries the original key in `getModulesByFile` before resolving relative paths against `server.watch.cwd` so non-absolute virtual module lookups still succeed (`test/vite-watcher-startup.mjs`, `test/vite-runner-hmr.mjs`, `test/vite-kit-loading.test.js`).
 
 ### Security
+
+- Return the original object from `upgradeResponse()` to set WebSocket handshake headers. Hand-built objects and copies carrying `__upgradeResponse` are now treated as application user data.
 
 - Raw WebSocket `publish()` validates the topic before sending on production, Vite development, and `createTestServer`. It follows the same server-named topic rules as raw `subscribe()`.
 

@@ -3718,19 +3718,9 @@ export async function createTestServer(options = {}) {
 					if (isUpgradeResponse(result)) {
 						userData = result.userData || {};
 						responseHeaders = result.headers;
-						// Same shared guard as the production runtime, with the same
-						// consequence: throwing here takes the hook-error path below
-						// (500, no 101). The sentinel is duck-typed, so an app can
-						// reach this with headers upgradeResponse() never validated -
-						// by mutating a helper result, or by building the shape by
-						// hand. Without this check an app could verify its handshake
-						// against this server, see a clean pass, and ship a
-						// splittable header to production.
-						//
-						// Validated as a SNAPSHOT that is also what gets written, for
-						// the same reason as production: the object is the app's and
-						// admission may defer the write, so checking the live object
-						// and writing it later leaves a mutation window.
+						// The app can edit a helper result after constructing it.
+						// Validate the snapshot that admission will write. A failure
+						// follows the same hook-error path as production (500).
 						responseHeaders = snapshotUpgradeHeaders(responseHeaders);
 						// Same one-shot Cloudflare advisory production gives, so an app
 						// developing against this server is not told a different story.

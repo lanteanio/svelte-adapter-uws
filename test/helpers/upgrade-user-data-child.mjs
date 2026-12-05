@@ -23,6 +23,10 @@ try {
 	second = await connectRealClient(server.wsUrl, { headers: { 'x-reuse-data': mode } });
 	const answer = await second.waitFor(frame => frame?.topic === 'probe');
 	assert.ok(answer, 'reused-data connection answered');
+	if (mode === 'application-fields') {
+		assert.ok(second.responseHeaders, 'opening handshake recorded');
+		assert.equal(second.responseHeaders['x-application-metadata'], undefined);
+	}
 	if (mode === 'proto-object' || mode === 'proto-null' || mode === 'native-methods') {
 		const expectedUserId = mode === 'proto-object' ? 'u' : mode === 'proto-null' ? 'u2' : 'u3';
 		assert.deepEqual(answer.parsed.data, {
@@ -62,7 +66,10 @@ try {
 			first: false, application: 'kept', symbol: 'symbol-kept',
 			...(mode === 'spread' ? { additional: 'kept' } : {}),
 			...(mode === 'reserved' ? { ownReserved: false, nested: 'ordinary nested value', send: 'function' } : {}),
-			...(mode === 'application-fields' ? { metadata: true, resume: 'saved' } : {}),
+			...(mode === 'application-fields' ? {
+				metadata: true, resume: 'saved', nestedData: { label: 'nested' },
+				storedHeaders: { 'x-application-metadata': 'stored' }
+			} : {}),
 			freshPlatform: true, freshSession: true, staleMembership: false, staleCaps: false, originalMembership: true
 		});
 	}
