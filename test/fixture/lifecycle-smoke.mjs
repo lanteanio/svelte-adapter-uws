@@ -771,7 +771,8 @@ export function authenticate() { return Response.json(snapshot()); }
 		}
 		server = await createServer({
 			...(configFile ? { configFile } : {}),
-			server: { host: '127.0.0.1', port: listenPort, strictPort: true },
+			// The port can be taken between the reservation and Vite's bind.
+			server: { host: '127.0.0.1', port: listenPort },
 			plugins: [{ name: 'observe-lifecycle-proof', enforce: 'post',
 				handleHotUpdate() { probe.edits++; }, hotUpdate: { order: 'post', handler() { probe.edits++; } }
 			}, {
@@ -1230,6 +1231,7 @@ export function authenticate() { return Response.json(snapshot()); }
 			const first = await healthy('first');
 			await save(config, originalConfig.toString() + '\n// Restart lifecycle configuration.\n', false);
 			await until(() => probe.events.some(event => event.name === 'init:end' && event.owner !== first.owner), 'Configuration restart initialization');
+			origin = 'http://127.0.0.1:' + server.httpServer.address().port;
 			const current = await eventuallyHealthy('first');
 			assert.notEqual(current.owner, first.owner);
 			const shutdown = probe.events.findIndex(event => event.name === 'shutdown:end' && event.owner === first.owner);
