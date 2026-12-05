@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { execFile } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { request } from 'node:http';
@@ -207,6 +208,8 @@ async function waitBefore(check, label, deadline, now = () => performance.now(),
 
 function observeReload(handler, responseDelay, now = () => performance.now()) {
 	const normalize = value => String(value).replaceAll('\\', '/');
+	const handlerUrls = new Set([normalize(handler), '/@fs/' + normalize(handler)]);
+	const adapterImport = new AsyncLocalStorage();
 	const requests = new Set();
 	let armed = false;
 	let deadline;
@@ -217,10 +220,13 @@ function observeReload(handler, responseDelay, now = () => performance.now()) {
 	let releasedAt;
 	let release;
 	let hot;
+	let runner;
+	let originalImport;
+	let observedImport;
 	let originalSend;
 	let observedSend;
 	function request(payload) {
-		if (!armed || payload?.name !== 'fetchModule' || normalize(payload.data?.[0]) !== normalize(handler)) return;
+		if (!armed || adapterImport.getStore() !== true || payload?.name !== 'fetchModule' || !handlerUrls.has(normalize(payload.data?.[0]))) return;
 		assert.ok(String(payload.id).startsWith('send:'), 'Handler import must have an RPC request identity');
 		requests.add(payload.id.replace('send:', 'response:'));
 	}
@@ -228,7 +234,17 @@ function observeReload(handler, responseDelay, now = () => performance.now()) {
 		arm() { armed = true; },
 		get deadline() { if (failure) throw failure; return deadline; },
 		plugin: { name: 'auth-reload-test', configureServer(server) {
+			if (server.config?.root) handlerUrls.add('/' + normalize(path.relative(server.config.root, handler)));
 			hot = server.environments.ssr.hot;
+			runner = server.environments.ssr.runner;
+			originalImport = runner?.import;
+			if (runner && originalImport) {
+				observedImport = function (...args) {
+					const own = armed && handlerUrls.has(normalize(args[0])) && new Error().stack?.includes('loadDevModule') === true;
+					return adapterImport.run(own, () => Reflect.apply(originalImport, this, args));
+				};
+				runner.import = observedImport;
+			}
 			originalSend = hot.send;
 			hot.api.innerEmitter.on('vite:invoke', request);
 			observedSend = hot.send = function (...args) {
@@ -237,8 +253,7 @@ function observeReload(handler, responseDelay, now = () => performance.now()) {
 					if (deadline !== undefined) failure ??= new Error('Repeated handler reload');
 					else deadline = now() + 10000;
 				}
-				const response = payload?.data?.data?.result;
-				if (responseDelay && armed && payload?.type === 'custom' && payload.event === 'vite:invoke' && payload.data?.name === 'fetchModule' && requests.has(payload.data.id) && (normalize(response?.id) === normalize(handler) || normalize(response?.file) === normalize(handler))) {
+				if (responseDelay && armed && payload?.type === 'custom' && payload.event === 'vite:invoke' && payload.data?.name === 'fetchModule' && requests.has(payload.data.id)) {
 					held++;
 					if (held === 1) {
 						const receiver = this;
@@ -275,6 +290,7 @@ function observeReload(handler, responseDelay, now = () => performance.now()) {
 		async close() {
 			await release;
 			hot?.api.innerEmitter.off('vite:invoke', request);
+			if (runner && runner.import === observedImport) runner.import = originalImport;
 			if (hot?.send === observedSend) hot.send = originalSend;
 		}
 	};
