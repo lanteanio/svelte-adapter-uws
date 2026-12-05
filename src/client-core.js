@@ -225,7 +225,7 @@ function providerFailure(status, diag) {
 
 /**
  * Build the per-attempt URL resolver wired only by `connect({ resolveUrl })`.
- * Keeping this in `client.js` lets entries that never import `connect`
+ * Keeping this in `client-core.js` lets entries that never open a connection
  * (`status`, `on`, `crud`) tree-shake the entire `resolveUrl` path away.
  * @param {import('./client.js').ResolveUrlProvider} resolveUrl
  * @param {boolean} secureStream

@@ -193,7 +193,7 @@ describe('browser client bundle size', () => {
 
 	it('leaves server-only modules out of client and plugin bundles', async () => {
 		const subpaths = Object.keys(pkg.exports).filter((subpath) => subpath.endsWith('/client')
-			|| subpath.startsWith('./client/') || subpath === './plugins/crdt/channel');
+			|| subpath.startsWith('./client/') || subpath === './plugins/crdt/channel' || subpath === './plugins/cursor/store');
 		for (const subpath of subpaths) {
 			const contents = 'export * from ' + JSON.stringify(pkg.name + subpath.slice(1));
 			const { inputs, modules } = await bundleForBrowser(contents);

@@ -146,7 +146,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Production browser bundles omit spelling suggestions for unknown plugin options. Unknown keys still warn, and server builds retain suggestions.
-- Use `connectCore()` from `svelte-adapter-uws/client` in applications that only send messages or answer server requests. RPC-only browser bundles omit the topic subscription code. Later topic consumers share the existing connection.
+- Use `connectCore()` from `svelte-adapter-uws/client` in applications that only send messages or answer server requests. Import it from `svelte-adapter-uws/client/core` and load `svelte-adapter-uws/client` dynamically to keep topic subscription code out of the initial bundle. Later topic consumers share the existing connection.
 
 - Subscribe hooks expose original wire topics in their context so apps that rewrite topics with a prefix gate can pair setup with the wire topic passed to `unsubscribe`.
 
