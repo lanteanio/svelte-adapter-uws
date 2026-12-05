@@ -141,7 +141,7 @@ export const features = /* @__PURE__ */ Object.freeze({ callerSeq: true });
 // Counter topics retain the original ring layout. Only a caller-numbered
 // generation owns this floor, including when its value is zero.
 const CALLER_FLOOR = Symbol('replay.caller-floor');
-/** @typedef {ReplayRing & { [CALLER_FLOOR]?: number }} TopicState */
+/** @typedef {ReplayRing & { topic: string, older: TopicState | null, newer: TopicState | null, [CALLER_FLOOR]?: number }} TopicState */
 
 /**
  * @typedef {Object} ReplayRead
@@ -370,8 +370,36 @@ export function createReplay(options = {}) {
 		}
 	}
 
-	/** @type {Set<string>} - LRU order (first key = least recently used, last = most recently used) */
-	const topicOrder = new Set();
+	/** @type {TopicState | null} */
+	let oldest = null;
+	/** @type {TopicState | null} */
+	let newest = null;
+
+	/** @param {TopicState} state */
+	function appendTopic(state) {
+		state.older = newest;
+		if (newest !== null) newest.newer = state;
+		else oldest = state;
+		newest = state;
+	}
+
+	/** @param {TopicState} state */
+	function unlinkTopic(state) {
+		const { older, newer } = state;
+		if (older !== null) older.newer = newer;
+		else oldest = newer;
+		if (newer !== null) newer.older = older;
+		else newest = older;
+		state.older = null;
+		state.newer = null;
+	}
+
+	/** Refresh recency without rewriting a hash entry. @param {TopicState} state */
+	function touchTopicState(state) {
+		if (newest === state) return;
+		unlinkTopic(state);
+		appendTopic(state);
+	}
 
 	/**
 	 * Touch a topic in the LRU order without creating it. Call this from read
@@ -380,9 +408,8 @@ export function createReplay(options = {}) {
 	 * @param {string} topic
 	 */
 	function touchTopic(topic) {
-		if (!topics.has(topic)) return;
-		topicOrder.delete(topic);
-		topicOrder.add(topic);
+		const state = topics.get(topic);
+		if (state !== undefined) touchTopicState(state);
 	}
 
 	// Topics whose first publish is still inside platform.publish. They do not
@@ -408,21 +435,23 @@ export function createReplay(options = {}) {
 		let excess = topics.size - maxTopics;
 		if (excess <= 0) return;
 		if (firstPending === noPending && excess === 1) {
-			const oldest = topicOrder.values().next().value;
-			if (oldest !== undefined && oldest !== self) {
-				topicOrder.delete(oldest);
-				if (topics.delete(oldest)) restarted(oldest, platform);
+			if (oldest !== null && oldest.topic !== self) {
+				const evicted = oldest;
+				unlinkTopic(evicted);
+				if (topics.delete(evicted.topic)) restarted(evicted.topic, platform);
 				return;
 			}
 		} else if (firstPending !== noPending) {
 			if (topics.has(firstPending)) excess--;
 			if (nestedPending) for (const name of nestedPending) if (topics.has(name)) excess--;
 		}
-		for (const lru of topicOrder) {
-			if (excess <= 0) return;
-			if (lru === self || lru === firstPending || nestedPending?.has(lru)) continue;
-			topicOrder.delete(lru);
-			if (topics.delete(lru)) restarted(lru, platform);
+		while (excess > 0) {
+			let evicted = oldest;
+			while (evicted !== null && (evicted.topic === self || evicted.topic === firstPending ||
+				nestedPending?.has(evicted.topic))) evicted = evicted.newer;
+			if (evicted === null) return;
+			unlinkTopic(evicted);
+			if (topics.delete(evicted.topic)) restarted(evicted.topic, platform);
 			excess--;
 		}
 	}
@@ -552,7 +581,7 @@ export function createReplay(options = {}) {
 		} catch (err) {
 			if (topics.get(topic) === state && state.seq === seq) {
 				topics.delete(topic);
-				topicOrder.delete(topic);
+				unlinkTopic(state);
 			}
 			throw err;
 		} finally {
@@ -631,17 +660,13 @@ export function createReplay(options = {}) {
 				buf[0] = { seq: firstSeq, topic, event, data: snapshot };
 				// The first message inherits the vacant generation. Making
 				// room for its topic after publish leaves that cursor valid.
-				state = { seq: firstSeq, epoch: vacantEpoch, buf, start: 0, len: 1 };
+				state = { topic, older: null, newer: null, seq: firstSeq, epoch: vacantEpoch, buf, start: 0, len: 1 };
 				if (seq !== undefined) state[CALLER_FLOOR] = seq - 1;
 				topics.set(topic, state);
-				topicOrder.add(topic);
+				appendTopic(state);
 				return publishNew(platform, topic, event, data, state, firstSeq);
 			}
-			if (topicOrder.size > 1) {
-				// A lone topic is already last. Reorder only when another topic can precede it.
-				topicOrder.delete(topic);
-				topicOrder.add(topic);
-			}
+			touchTopicState(state);
 			// Push into the ring. start + len stays below twice the size, so one
 			// subtraction replaces the division a modulo would cost on every
 			// publish. On a caller-numbered topic, overwriting the oldest message
@@ -857,15 +882,18 @@ export function createReplay(options = {}) {
 		clear() {
 			const dropped = [...topics.keys()];
 			topics.clear();
-			topicOrder.clear();
+			oldest = null;
+			newest = null;
 			for (let i = 0; i < dropped.length; i++) restarted(dropped[i], lastPlatform);
 		},
 
 		clearTopic(topic) {
 			const state = topics.get(topic);
-			topics.delete(topic);
-			topicOrder.delete(topic);
-			if (state) restarted(topic, lastPlatform);
+			if (state) {
+				topics.delete(topic);
+				unlinkTopic(state);
+				restarted(topic, lastPlatform);
+			}
 		}
 	};
 

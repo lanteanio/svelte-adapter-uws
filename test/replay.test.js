@@ -480,6 +480,35 @@ describe('replay plugin - server', () => {
 			expect(small.seq('topic-c')).toBe(1);
 			expect(small.seq('topic-d')).toBe(1);
 		});
+
+		it('keeps the active eviction order when an epoch bump clears and reuses topics', () => {
+			const small = createReplay({ size: 2, maxTopics: 2 });
+			const evictions = [];
+			let replaced = false;
+			const platform = {
+				publish() { return true; },
+				bumpTopicEpoch(topic) {
+					evictions.push(topic);
+					if (replaced) return;
+					replaced = true;
+					small.clear();
+					small.publish(platform, 'a', 'x', 1);
+					small.publish(platform, 'b', 'x', 2);
+				}
+			};
+
+			small.publish(platform, 'a', 'x', 1);
+			small.publish(platform, 'b', 'x', 2);
+			small.publish(platform, 'c', 'x', 3);
+			expect(evictions[0]).toBe('a');
+			expect(small.seq('c')).toBe(0);
+
+			expect(small.seq('a')).toBe(1);
+			small.publish(platform, 'd', 'x', 4);
+			expect(small.seq('b')).toBe(0);
+			expect(small.seq('a')).toBe(1);
+			expect(small.seq('d')).toBe(1);
+		});
 	});
 
 	describe('default options', () => {
