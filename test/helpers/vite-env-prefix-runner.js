@@ -15,8 +15,18 @@ process.chdir(fileURLToPath(new URL('../fixture/', import.meta.url)));
 const server = await createServer({
 	root: fileURLToPath(new URL('../fixture/', import.meta.url)),
 	logLevel: 'silent',
-	server: { host: '127.0.0.1', allowedHosts: true, hmr: false, ws: false, watch: null },
-	optimizeDeps: { noDiscovery: true, include: [] }
+	server: { host: '127.0.0.1', allowedHosts: true, hmr: false, ws: false },
+	plugins: [{
+		name: 'origin-test-without-browser-bundles',
+		configResolved(config) {
+			// The fixture plugins add watch settings and browser dependencies
+			// during config merging. This probe uses neither.
+			config.server.watch = null;
+			const { optimizeDeps } = config.environments.client;
+			optimizeDeps.noDiscovery = true;
+			optimizeDeps.include = [];
+		}
+	}]
 });
 try {
 	await new Promise((resolve, reject) => {
