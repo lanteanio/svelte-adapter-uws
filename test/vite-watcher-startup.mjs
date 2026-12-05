@@ -31,6 +31,13 @@ async function until(check) {
 	}
 }
 
+async function waitForWatchedFile(watcher, file) {
+	if (!watcher._readyEmitted) await once(watcher, 'ready', { signal: AbortSignal.timeout(5000) });
+	// Chokidar can announce ready while the source directory scan is pending.
+	await until(() => assert.ok(watcher.getWatched()[path.dirname(file)]?.includes(path.basename(file)),
+		'The native watcher must attach to ' + file));
+}
+
 async function boundedPreload(promise, label, timeout = 5000) {
 	let timer;
 	try { return await Promise.race([promise, new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(label)), timeout); })]); }
@@ -128,12 +135,10 @@ export function open(ws) { state.count++; ws.send(JSON.stringify({ version, id, 
 		async transform(code, id) {
 			if (!startup.startsWith('during-import') || delayedTransform || viteFile(id) !== viteFile(racedFile)) return;
 			delayedTransform = true;
-			if ((dependency || handlerDuringMetrics) && startup.endsWith('-native')) {
-				if (!observerServer.watcher._readyEmitted) await once(observerServer.watcher, 'ready');
-				// Let the initial scan finish attaching native file subscriptions.
-				await delay(50);
-			}
 			const changed = handlerDuringMetrics ? handler : startup.endsWith('-unrelated') ? unrelated : racedFile;
+			if ((dependency || handlerDuringMetrics) && startup.endsWith('-native')) {
+				await waitForWatchedFile(observerServer.watcher, changed);
+			}
 			writeFileSync(changed, changed === unrelated ? 'export const revision = 2;\n' : changed === shared ? sharedSource(2) : changed === metrics ? metricsSource(2) : source(2));
 			if ((dependency || handlerDuringMetrics) && !startup.endsWith('-native')) observerServer.watcher.emit('change', viteFile(changed));
 			let timer;
@@ -980,8 +985,7 @@ export function open(ws) { ws.send(JSON.stringify({ id, state })); }
 		};
 		try {
 			await server.listen();
-			if (!server.watcher._readyEmitted) await once(server.watcher, 'ready', { signal: AbortSignal.timeout(5000) });
-			await delay(100);
+			await waitForWatchedFile(server.watcher, shared);
 			const origin = 'http://127.0.0.1:' + server.httpServer.address().port;
 			const httpGet = async pathname => (await fetch(origin + pathname, { signal: AbortSignal.timeout(3000) })).json();
 			const connect = async () => {
@@ -1205,8 +1209,7 @@ export function open(ws) { ws.send(JSON.stringify({ id, state })); }
 		const sockets = [];
 		try {
 			await server.listen();
-			if (!server.watcher._readyEmitted) await once(server.watcher, 'ready', { signal: AbortSignal.timeout(5000) });
-			await delay(100);
+			await waitForWatchedFile(server.watcher, shared);
 			const origin = 'http://127.0.0.1:' + server.httpServer.address().port;
 			const httpGet = async pathname => (await fetch(origin + pathname, { signal: AbortSignal.timeout(3000) })).json();
 			const connect = async () => {
@@ -1306,8 +1309,7 @@ export function open(ws) { ws.send(JSON.stringify({ id, state: readState() })); 
 		const sockets = [];
 		try {
 			await server.listen();
-			if (!server.watcher._readyEmitted) await once(server.watcher, 'ready', { signal: AbortSignal.timeout(5000) });
-			await delay(100);
+			await waitForWatchedFile(server.watcher, shared);
 			const origin = 'http://127.0.0.1:' + server.httpServer.address().port;
 			const httpGet = async pathname => (await fetch(origin + pathname, { signal: AbortSignal.timeout(3000) })).json();
 			const connect = async () => {
