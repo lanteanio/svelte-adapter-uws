@@ -6,6 +6,7 @@
 // the exported predicate rather than a table of its own.
 
 import { readdirSync, readFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'acorn';
@@ -178,11 +179,45 @@ function ast(rel) {
 function walk(node, visit) {
 	if (!node || typeof node.type !== 'string') return;
 	visit(node);
-	for (const key of Object.keys(node)) {
+	for (const key in node) {
+		if (!Object.hasOwn(node, key)) continue;
 		const value = node[key];
 		if (Array.isArray(value)) for (const child of value) walk(child, visit);
 		else if (value && typeof value.type === 'string') walk(value, visit);
 	}
+}
+
+function findCloseUses(rel, text) {
+	const duplicateCodes = [];
+	const heldReads = [];
+	const isHeld = (node) => node?.type === 'Literal' && HELD.includes(node.value);
+	walk(parse(text, { ecmaVersion: 'latest', sourceType: 'module', allowHashBang: true }), (node) => {
+		if (node.type === 'Literal' && (node.value === 4410 || node.value === 4403)) {
+			duplicateCodes.push(rel + ':' + node.start + ' ' + node.value);
+		}
+		const readsHeld =
+			(node.type === 'ArrayExpression' && node.elements.some(isHeld)) ||
+			(node.type === 'SwitchStatement' && node.cases.some((entry) => isHeld(entry.test))) ||
+			(node.type === 'BinaryExpression' && /^[!=]==?$/.test(node.operator) && (isHeld(node.left) || isHeld(node.right)));
+		if (readsHeld) heldReads.push(text.slice(node.start, node.end).slice(0, 80));
+	});
+	return { duplicateCodes, heldReads };
+}
+
+async function scanCloseUses(files) {
+	const duplicateCodes = [];
+	const heldReads = new Map();
+	const batchSize = 16;
+	for (let start = 0; start < files.length; start += batchSize) {
+		const batch = files.slice(start, start + batchSize);
+		const texts = await Promise.all(batch.map((rel) => readFile(path.join(root, rel), 'utf8')));
+		for (const [index, rel] of batch.entries()) {
+			const uses = findCloseUses(rel, texts[index]);
+			duplicateCodes.push(...uses.duplicateCodes);
+			if (uses.heldReads.length) heldReads.set(rel, uses.heldReads);
+		}
+	}
+	return { duplicateCodes, heldReads };
 }
 
 /** The names a module imports from the close contract, by source file. @param {string} rel */
@@ -199,20 +234,16 @@ function contractImports(rel) {
 }
 
 describe('one definition for every surface', () => {
-	const files = sources('src');
+	const files = sources('src').filter((file) => file !== DEFINITION);
+	let scanned;
+	const closeUses = () => scanned ??= scanCloseUses(files);
 
-	it('spells 4410 and 4403 as numbers only in the definition', () => {
-		const offenders = [];
-		for (const rel of files) {
-			if (rel === DEFINITION) continue;
-			walk(ast(rel), (node) => {
-				if (node.type === 'Literal' && (node.value === 4410 || node.value === 4403)) offenders.push(rel + ':' + node.start + ' ' + node.value);
-			});
-		}
-		expect(offenders).toEqual([]);
+	it('spells 4410 and 4403 as numbers only in the definition', async () => {
+		const { duplicateCodes } = await closeUses();
+		expect(duplicateCodes).toEqual([]);
 	});
 
-	it('decides by a held close code nowhere but the definition', () => {
+	it('decides by a held close code nowhere but the definition', async () => {
 		// A table, a switch or a comparison on a code the rule holds is how a
 		// surface would decide hold-or-leave on its own. A file that reads such
 		// a code for another purpose is named here with that purpose and the
@@ -224,24 +255,21 @@ describe('one definition for every surface', () => {
 			'src/runtime/transport-metrics.js': [['code === 1000', 'code === 1001'], 'labels the connection-duration metric clean or abnormal; holds no per-user state'],
 			'src/client-webtransport-socket.js': [['code === 1005'], 'echoes an empty peer CLOSE record without encoding a reserved close code']
 		};
-		const isHeld = (node) => node?.type === 'Literal' && HELD.includes(node.value);
-		const hits = new Map();
-		for (const rel of files) {
-			if (rel === DEFINITION) continue;
-			const text = readFileSync(path.join(root, rel), 'utf8');
-			walk(parse(text, { ecmaVersion: 'latest', sourceType: 'module', allowHashBang: true }), (node) => {
-				const found =
-					(node.type === 'ArrayExpression' && node.elements.some(isHeld)) ||
-					(node.type === 'SwitchStatement' && node.cases.some((c) => isHeld(c.test))) ||
-					(node.type === 'BinaryExpression' && /^[!=]==?$/.test(node.operator) && (isHeld(node.left) || isHeld(node.right)));
-				if (found) hits.set(rel, [...(hits.get(rel) ?? []), text.slice(node.start, node.end).slice(0, 80)]);
-			});
-		}
+		const { heldReads: hits } = await closeUses();
 		const offenders = [...hits].filter(([rel]) => !Object.hasOwn(OTHER_PURPOSE, rel)).map(([rel, at]) => rel + ': ' + at.join(' | '));
 		expect(offenders).toEqual([]);
 		// An exemption covers exactly the reads it names; one that no longer
 		// matches is updated or dropped.
 		for (const [rel, [reads]] of Object.entries(OTHER_PURPOSE)) expect(hits.get(rel), rel).toEqual(reads);
+	});
+
+	it('reports alternate numeric spellings and ignores code numbers in strings', () => {
+		const rel = 'src/example.js';
+		const text = 'const leave = 4_410, revoke = 0x1133, note = "4410"; if (close === 1000) hold();';
+		expect(findCloseUses(rel, text)).toEqual({
+			duplicateCodes: [rel + ':' + text.indexOf('4_410') + ' 4410', rel + ':' + text.indexOf('0x1133') + ' 4403'],
+			heldReads: ['close === 1000']
+		});
 	});
 
 	it('has the runtime, createTestServer and the Vite dev plugin report leave from the shared code', () => {

@@ -51,15 +51,17 @@ describe('generated operational error reference', () => {
 	});
 
 	it('matches generated documentation byte for byte', () => {
-		expect(read('docs/errors.md')).toBe(renderErrorReference());
+		const document = read('docs/errors.md');
+		const scan = scanEmittedEvents();
+		expect(document).toBe(renderErrorReference(ADAPTER_ERROR_REGISTRY, { scan }));
 		for (const entry of ADAPTER_ERROR_REGISTRY) {
-			expect(read('docs/errors.md')).toContain('<a id="' + entry.anchor + '"></a>');
-			expect(read('docs/errors.md')).toContain(entry.messagePrefix);
-			expect(read('docs/errors.md')).toContain(entry.help);
+			expect(document).toContain('<a id="' + entry.anchor + '"></a>');
+			expect(document).toContain(entry.messagePrefix);
+			expect(document).toContain(entry.help);
 		}
 		expect(releaseDocumentationRef('0.6.0-next.91')).toBe('dev');
 		expect(releaseDocumentationRef('0.6.0')).toBe('main');
-		expect(renderErrorReference(ADAPTER_ERROR_REGISTRY, { siblingRef: 'dev' })).toContain('/blob/dev/docs/errors.md');
+		expect(renderErrorReference(ADAPTER_ERROR_REGISTRY, { siblingRef: 'dev', scan })).toContain('/blob/dev/docs/errors.md');
 	});
 
 	it('checks quoted metric names in operator guidance against the signal manifest', () => {
@@ -444,8 +446,8 @@ describe('generated operational error reference', () => {
 	// text no search of this document could resolve. That gap is closed from
 	// the call sites instead.
 	describe('console call-site gate', () => {
-		it('accounts for every console failure in the shipped runtime', () => {
-			const { failures, indexed, modules } = auditRuntimeConsoleFailures();
+		it('accounts for every console failure in the shipped runtime', async () => {
+			const { failures, indexed, modules } = await auditRuntimeConsoleFailures();
 			expect(failures).toEqual([]);
 			// A tree that stopped being scanned would also report no failures.
 			expect(modules).toBeGreaterThan(50);
@@ -608,9 +610,16 @@ describe('generated operational error reference', () => {
 			}
 		});
 
-		it('reports an allowlist entry that no longer matches anything', () => {
+		it('locates calls before their printer binding with mixed line endings', () => {
+			const source = 'let report;\r\nreport("[ws] the widget lane collapsed:");\u2028const c = console;\nreport = c.error;';
+			const { failures } = auditConsoleFailures(source, 'utils/widget.js', new Map());
+			expect(failures).toHaveLength(1);
+			expect(failures[0]).toContain('utils/widget.js:2: report() (console.error alias)');
+		});
+
+		it('reports an allowlist entry that no longer matches anything', async () => {
 			const stale = new Map([['utils/gone.js::[ws] a line that was deleted:', 'no longer emitted']]);
-			const { failures } = auditRuntimeConsoleFailures(stale);
+			const { failures } = await auditRuntimeConsoleFailures(stale);
 			expect(failures.some((f) => f.includes('stale UNINDEXED entry'))).toBe(true);
 		});
 

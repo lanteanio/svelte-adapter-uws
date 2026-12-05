@@ -67,9 +67,10 @@
  * and `process.stderr.write` is refused outright.
  */
 import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parse } from 'acorn';
+import { getLineInfo, parse } from 'acorn';
 import { ADAPTER_ERROR_IDS, ADAPTER_ERROR_REGISTRY } from '../src/runtime/error-registry.js';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -305,9 +306,10 @@ function consoleLineId(node) {
  * @returns {{ indexed: number, pipeline: number, used: string[], failures: string[] }}
  */
 export function auditConsoleFailures(source, rel, allowlist = UNINDEXED) {
-	const ast = parse(source, { ecmaVersion: 'latest', sourceType: 'module', locations: true });
+	const ast = parse(source, { ecmaVersion: 'latest', sourceType: 'module' });
 	const failures = [];
 	const used = [];
+	const location = (node) => `src/${rel}:${getLineInfo(source, node.start).line}`;
 	/** key -> the skeleton that produced it, so a whitespace collision is caught. */
 	const keyed = new Map();
 	let indexed = 0;
@@ -328,13 +330,22 @@ export function auditConsoleFailures(source, rel, allowlist = UNINDEXED) {
 	// Bindings of the console OBJECT, so `const c = console; c.error(...)` is
 	// the same call under another name.
 	const consoleObjects = new Set(['console']);
+	const bindings = [];
+	const calls = [];
 	walk(ast, (node) => {
 		if (node.type === 'VariableDeclarator' && node.id?.type === 'Identifier' &&
 			(node.init?.name === 'console' || consoleObjects.has(node.init?.name))) {
 			consoleObjects.add(node.id.name);
 		}
+		if (node.type === 'VariableDeclarator' || node.type === 'AssignmentPattern' || node.type === 'AssignmentExpression') {
+			bindings.push(node);
+		} else if (node.type === 'CallExpression') {
+			calls.push(node);
+		}
 	});
-	walk(ast, (node) => {
+	// Resolve printer bindings with all console-object aliases available,
+	// then classify the collected calls with all printer bindings available.
+	for (const node of bindings) {
 		if (node.type === 'VariableDeclarator' && node.id?.type === 'Identifier') {
 			const method = boundConsoleMethod(node.init, consoleObjects);
 			if (method) aliases.set(node.id.name, method);
@@ -358,15 +369,14 @@ export function auditConsoleFailures(source, rel, allowlist = UNINDEXED) {
 			const method = boundConsoleMethod(node.right, consoleObjects);
 			if (method) aliases.set(node.left.name, method);
 		}
-	});
+	}
 
-	walk(ast, (node) => {
-		if (node.type !== 'CallExpression') return;
+	calls.forEach((node) => {
 		// Writing the failure straight to the stream skips every classification
 		// above, so it is refused outright rather than classified.
 		if (node.callee?.type === 'MemberExpression' && node.callee.property?.name === 'write' &&
 			node.callee.object?.type === 'MemberExpression' && node.callee.object.property?.name === 'stderr') {
-			failures.push(`src/${rel}:${node.loc.start.line}: process.stderr.write bypasses the console index, which ` +
+			failures.push(`${location(node)}: process.stderr.write bypasses the console index, which ` +
 				'reads console calls only.\n' +
 				'    If it reports a failure, print it through the error registry with console.error instead. If it is a\n' +
 				'    raw dump or a forwarded child stream, this rule needs a decision recorded next to it - nothing in\n' +
@@ -386,13 +396,13 @@ export function auditConsoleFailures(source, rel, allowlist = UNINDEXED) {
 			// recovery that catch was performing.
 			const entry = named.id === null ? undefined : ENTRY_BY_ID.get(named.id);
 			if (entry === undefined) {
-				failures.push(`src/${rel}:${node.loc.start.line}: ${printer} prints through adapterConsoleLine with ` +
+				failures.push(`${location(node)}: ${printer} prints through adapterConsoleLine with ` +
 					`${named.key === null ? 'a computed id' : 'ADAPTER_ERROR_IDS.' + named.key}, which is not a registry entry.\n` +
 					'    adapterConsoleLine throws on an unknown id, so this would replace the failure with a TypeError.');
 				return;
 			}
 			if (entry.emission !== 'console') {
-				failures.push(`src/${rel}:${node.loc.start.line}: ${printer} prints ${entry.id}, whose emission is ` +
+				failures.push(`${location(node)}: ${printer} prints ${entry.id}, whose emission is ` +
 					`"${entry.emission}" rather than "console"; adapterConsoleLine refuses it at runtime.`);
 				return;
 			}
@@ -401,7 +411,7 @@ export function auditConsoleFailures(source, rel, allowlist = UNINDEXED) {
 			// failure at an urgency the log does not carry.
 			const expected = method === 'warn' ? 'warn' : 'error';
 			if (entry.severity !== expected && !(method === 'error' && entry.severity === 'fatal')) {
-				failures.push(`src/${rel}:${node.loc.start.line}: ${printer} prints ${entry.id}, whose registry severity is ` +
+				failures.push(`${location(node)}: ${printer} prints ${entry.id}, whose registry severity is ` +
 					`"${entry.severity}"; a console.${method} line is severity "${expected}".`);
 				return;
 			}
@@ -417,7 +427,7 @@ export function auditConsoleFailures(source, rel, allowlist = UNINDEXED) {
 			// mentions the id.
 			const declared = (entry.sources || []).map((source) => source.replace(/^src\//, ''));
 			if (!declared.includes(rel)) {
-				failures.push(`src/${rel}:${node.loc.start.line}: ${printer} prints ${entry.id}, whose sources do not ` +
+				failures.push(`${location(node)}: ${printer} prints ${entry.id}, whose sources do not ` +
 					`name this file (declared: ${declared.map((d) => 'src/' + d).join(', ') || 'none'}).\n` +
 					"    Add it, and re-read the entry's cause/consequence/recovery/next-action against THIS call site -\n" +
 					'    an entry written for one site is routinely false at another.');
@@ -434,7 +444,7 @@ export function auditConsoleFailures(source, rel, allowlist = UNINDEXED) {
 		// cannot be keyed: its text is whatever the values happened to be.
 		if (!/[a-z]{3}/i.test(skeleton.replace(/^(?:\s*\[[^\]]*\])+/, '').replace(/\{\}/g, ' '))) {
 			failures.push(
-				`src/${rel}:${node.loc.start.line}: ${printer} prints a line with no invariant text of its own ` +
+				`${location(node)}: ${printer} prints a line with no invariant text of its own ` +
 				`(skeleton ${JSON.stringify(skeleton)}), so there is nothing for an operator to search for.\n` +
 				'    Give the line a fixed subject, then index it or record it in UNINDEXED in\n' +
 				'    scripts/check-console-index.js.'
@@ -446,7 +456,7 @@ export function auditConsoleFailures(source, rel, allowlist = UNINDEXED) {
 		// a recorded decision would then cover the one nobody judged.
 		const seen = keyed.get(key);
 		if (seen !== undefined && seen !== skeleton) {
-			failures.push(`src/${rel}:${node.loc.start.line}: this line and an earlier one in the same file ` +
+			failures.push(`${location(node)}: this line and an earlier one in the same file ` +
 				`produce the same key ${JSON.stringify(key)}, so one recorded decision would cover both.\n` +
 				'    They differ only in whitespace; give one of them wording that differs in words.');
 			return;
@@ -454,7 +464,7 @@ export function auditConsoleFailures(source, rel, allowlist = UNINDEXED) {
 		keyed.set(key, skeleton);
 		if (allowlist.has(key)) { used.push(key); return; }
 		failures.push(
-			`src/${rel}:${node.loc.start.line}: ${printer} prints a failure that the error reference cannot resolve.\n` +
+			`${location(node)}: ${printer} prints a failure that the error reference cannot resolve.\n` +
 			`    skeleton: ${JSON.stringify(skeleton)}\n` +
 			'    Index it: add an entry to ADAPTER_ERROR_REGISTRY with emission "console" and print it through\n' +
 			'    adapterConsoleLine(ADAPTER_ERROR_IDS.<ID>, detail) - the emitted text then IS the indexed prefix.\n' +
@@ -469,20 +479,23 @@ export function auditConsoleFailures(source, rel, allowlist = UNINDEXED) {
  * Audit every scanned surface.
  * @param {Map<string, string>} [allowlist]
  */
-export function auditRuntimeConsoleFailures(allowlist = UNINDEXED) {
+export async function auditRuntimeConsoleFailures(allowlist = UNINDEXED) {
 	const failures = [];
 	const used = new Set();
 	let indexed = 0;
 	let pipeline = 0;
-	let modules = 0;
-	for (const path of scannedFiles()) {
-		modules++;
-		const rel = relPath(path);
-		const result = auditConsoleFailures(readFileSync(path, 'utf8'), rel, allowlist);
-		indexed += result.indexed;
-		pipeline += result.pipeline;
-		for (const key of result.used) used.add(key);
-		failures.push(...result.failures);
+	const files = scannedFiles();
+	const batchSize = 16;
+	for (let start = 0; start < files.length; start += batchSize) {
+		const batch = files.slice(start, start + batchSize);
+		const sources = await Promise.all(batch.map((path) => readFile(path, 'utf8')));
+		for (const [index, path] of batch.entries()) {
+			const result = auditConsoleFailures(sources[index], relPath(path), allowlist);
+			indexed += result.indexed;
+			pipeline += result.pipeline;
+			for (const key of result.used) used.add(key);
+			failures.push(...result.failures);
+		}
 	}
 	for (const rel of staleExclusions()) {
 		failures.push(`stale EXCLUDED entry in scripts/check-console-index.js: ${JSON.stringify(rel)} is not a file under src.
@@ -498,12 +511,12 @@ export function auditRuntimeConsoleFailures(allowlist = UNINDEXED) {
 			);
 		}
 	}
-	return { indexed, pipeline, unindexed: used.size, modules, failures };
+	return { indexed, pipeline, unindexed: used.size, modules: files.length, failures };
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
 	const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
-	const { indexed, pipeline, unindexed, modules, failures } = auditRuntimeConsoleFailures();
+	const { indexed, pipeline, unindexed, modules, failures } = await auditRuntimeConsoleFailures();
 	console.log(`check-console-index: ${pkg.name}@${pkg.version}`);
 	console.log(`  ${modules} module(s) scanned under src (${EXCLUDED.size} excluded by name): ${indexed} indexed through the registry, ${pipeline} through the diagnostic pipeline, ${unindexed} deliberately unindexed.`);
 	if (failures.length > 0) {
