@@ -261,6 +261,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - A configured Vite handler directory no longer delays unrelated SSR preloads. An early save preserves the selected module's query-qualified identity across HTTP and WebSocket startup.
 
+- Vite development evaluates each module revision once when HTTP and WebSocket imports use different aliases during the same reload. Later edits invalidate the shared module normally.
+
 - Vite development now resolves relative file-watcher paths against `server.watch.cwd` before invalidating the SSR module graph, so edits still reload both HTTP routes and the WebSocket handler when a custom watcher root is configured.
 
 - Automatic protection returns from siege to elevated after ten consecutive samples with both base pressure clear and the rolling admission-capacity rejection rate below the siege threshold. Siege refusals have their own metric reason and add no fresh capacity rejects. During sustained upgrade demand with quiet base pressure, protection probes elevated after the rate decays and the ten-sample dwell completes, then returns to siege if over-capacity rejections persist. Configured admission ceilings apply throughout.

@@ -3221,10 +3221,22 @@ export default function uws(options = {}) {
 		}
 		if (graph && typeof cachedModule === 'function') runner.cachedModule = joinKnownModule;
 		const originalInvalidate = evaluated.invalidateModule;
+		let invalidationGeneration = -1;
+		const invalidatedIds = new Set();
 		function invalidateModule(node) {
+			// Alias fetches can invalidate one module several times for the same
+			// edit. A later edit advances the generation and invalidates it again.
+			if (!state.closed && lifecycleState === state && node?.id) {
+				if (invalidationGeneration !== state.generation) {
+					invalidationGeneration = state.generation;
+					invalidatedIds.clear();
+				}
+				if (invalidatedIds.has(node.id)) return;
+			}
 			const previousExports = node?.exports;
 			const result = originalInvalidate.call(this, node);
 			if (state.closed || lifecycleState !== state || !node?.id) return result;
+			invalidatedIds.add(node.id);
 			const activeLoad = state.activeLoad;
 			if (activeLoad && activeLoad.generation === state.generation) {
 				if (activeLoad.seenInvalidations.has(node.id)) activeLoad.splitNodes.add(node);

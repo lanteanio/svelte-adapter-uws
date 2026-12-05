@@ -932,14 +932,14 @@ export function open(ws) { ws.send(JSON.stringify({ id, state })); }
 		sharedName = 'shared.js', handlerName = 'hooks.ws.js', settledChild = false, handlerDependency }) {
 		const root = await mkdtemp(path.join(base, `http-race-${mode}-`));
 		const key = `watcher-http-race:${mode}:${root}`;
-		const life = globalThis[key] = { events: [], active: new Set(), states: [] };
+		const life = globalThis[key] = { events: [], active: new Set(), states: [], evaluations: [] };
 		const holdThroughClear = httpFirst && mode === 'runner';
 		const srcDir = path.join(root, 'src');
 		await mkdir(srcDir, { recursive: true });
 		const shared = path.join(srcDir, sharedName);
 		const route = path.join(srcDir, 'route.js');
 		const handler = path.join(srcDir, handlerName);
-		const sharedCode = revision => `${settledChild ? "import './settled.js';\n" : ''}export const state = { id: crypto.randomUUID(), revision: ${revision} };\n`;
+		const sharedCode = revision => `${settledChild ? "import './settled.js';\n" : ''}globalThis[${JSON.stringify(key)}].evaluations.push(${revision});\nexport const state = { id: crypto.randomUUID(), revision: ${revision} };\n`;
 		await writeFile(path.join(root, 'package.json'), '{"type":"module"}\n');
 		if (settledChild) await writeFile(path.join(srcDir, 'settled.js'), 'export const value = 1;\n');
 		if (handlerDependency) await writeFile(path.join(srcDir, handlerDependency), 'export const value = 1;\n');
@@ -953,7 +953,7 @@ export function init() { life.events.push(['init', state.revision, id]); life.st
 export function shutdown() { life.events.push(['shutdown', state.revision, id]); life.active.delete(id); }
 export function open(ws) { ws.send(JSON.stringify({ id, state })); }
 ${holdThroughClear ? `if (import.meta.hot) import.meta.hot.on('vite:beforeFullReload', async () => {
-  life.beforeFullReload = (await import('./before-reload.js')).observed;
+	life.beforeFullReload = (await import('./before-reload.js')).observed;
 });` : ''}
 `);
 		const loadMod = (vite, file) => mode === 'runner'
@@ -1063,6 +1063,7 @@ ${holdThroughClear ? `if (import.meta.hot) import.meta.hot.on('vite:beforeFullRe
 
 			return {
 				close,
+				evaluations: life.evaluations,
 				racingImportStarted,
 				server,
 				async authStatus() {
@@ -1110,6 +1111,7 @@ ${holdThroughClear ? `if (import.meta.hot) import.meta.hot.on('vite:beforeFullRe
 			await delay(120);
 			app.edit(3);
 			await app.current(3);
+			assert.deepEqual(app.evaluations, [1, 2, 3], 'Each revision evaluates once across HTTP and WebSocket');
 		} finally { await app.close(); }
 	});
 
