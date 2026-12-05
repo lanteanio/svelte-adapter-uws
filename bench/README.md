@@ -161,8 +161,15 @@ The orchestrators themselves are [`run.mjs`](./run.mjs),
 [`run-ws-ab.mjs`](./run-ws-ab.mjs); the autocannon-based ones share
 [`autocannon-evidence.mjs`](./autocannon-evidence.mjs), the helper that reads
 each run's error, timeout, and non-2xx counters so a failing row is marked
-not comparable instead of averaged. This inventory is checked against every
-`.mjs` file in the directory so a new profile cannot arrive undocumented.
+not comparable instead of averaged.
+
+[`_archive-source.mjs`](./_archive-source.mjs) extracts the source from a
+selected Git commit into a temporary directory that shares the working tree's
+installed dependencies. The cursor roster and rate-limit consume A/B profiles
+use it to run their baseline and control arms.
+
+This inventory is checked against every `.mjs` file in the directory so a
+new profile cannot arrive undocumented.
 
 ## Reading a result honestly
 
