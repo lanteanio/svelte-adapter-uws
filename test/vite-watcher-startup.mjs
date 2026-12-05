@@ -933,6 +933,7 @@ export function open(ws) { ws.send(JSON.stringify({ id, state })); }
 		const root = await mkdtemp(path.join(base, `http-race-${mode}-`));
 		const key = `watcher-http-race:${mode}:${root}`;
 		const life = globalThis[key] = { events: [], active: new Set(), states: [] };
+		const holdThroughClear = httpFirst && mode === 'runner';
 		const srcDir = path.join(root, 'src');
 		await mkdir(srcDir, { recursive: true });
 		const shared = path.join(srcDir, sharedName);
@@ -944,12 +945,16 @@ export function open(ws) { ws.send(JSON.stringify({ id, state })); }
 		if (handlerDependency) await writeFile(path.join(srcDir, handlerDependency), 'export const value = 1;\n');
 		await writeFile(shared, sharedCode(1));
 		await writeFile(route, `export { state } from './${sharedName}';\n`);
+		if (holdThroughClear) await writeFile(path.join(srcDir, 'before-reload.js'), 'export const observed = true;\n');
 		await writeFile(handler, `${handlerDependency ? `import './${handlerDependency}';\n` : ''}import { state } from './${sharedName}';
 const life = globalThis[${JSON.stringify(key)}];
 export const id = crypto.randomUUID();
 export function init() { life.events.push(['init', state.revision, id]); life.states.push(state); life.active.add(id); }
 export function shutdown() { life.events.push(['shutdown', state.revision, id]); life.active.delete(id); }
 export function open(ws) { ws.send(JSON.stringify({ id, state })); }
+${holdThroughClear ? `if (import.meta.hot) import.meta.hot.on('vite:beforeFullReload', async () => {
+  life.beforeFullReload = (await import('./before-reload.js')).observed;
+});` : ''}
 `);
 		const loadMod = (vite, file) => mode === 'runner'
 			? vite.environments.ssr.runner.import(viteFile(file))
@@ -959,6 +964,7 @@ export function open(ws) { ws.send(JSON.stringify({ id, state })); }
 		let rev2Transforms = 0;
 		let markRacingImport;
 		const racingImportStarted = new Promise(resolve => { markRacingImport = resolve; });
+		const { promise: runnerCleared, resolve: observeRunnerClear } = Promise.withResolvers();
 		let releaseFirstTransform;
 		const secondTransform = new Promise(resolve => { releaseFirstTransform = resolve; });
 		let server;
@@ -970,6 +976,18 @@ export function open(ws) { ws.send(JSON.stringify({ id, state })); }
 				enforce: 'pre',
 				api: { options: mode === 'runner' ? { paths: {}, adapter: { name: 'adapter-uws' } } : { kit: { adapter: { name: 'adapter-uws' } } } },
 				configureServer(vite) {
+					if (holdThroughClear) {
+						const evaluated = vite.environments.ssr.runner.evaluatedModules;
+						const clear = evaluated.clear;
+						evaluated.clear = function (...args) {
+							const result = clear.apply(this, args);
+							if (httpDuringUpdate) {
+								evaluated.clear = clear;
+								observeRunnerClear();
+							}
+							return result;
+						};
+					}
 					if (httpFirst) {
 						// The early import runs before the adapter starts the handler reload.
 						const hot = vite.environments?.ssr?.hot ?? vite.hot ?? vite.ws;
@@ -995,6 +1013,8 @@ export function open(ws) { ws.send(JSON.stringify({ id, state })); }
 					if (httpFirst) {
 						// Let a second transform finish first if these requests did not join.
 						if (count === 1) {
+							// Keep the HTTP import pending through Vite's actual generation change.
+							if (holdThroughClear) await boundedPreload(runnerCleared, 'The runner must clear its cache while the HTTP transform is pending');
 							if (holdFirstTransform) await holdFirstTransform();
 							else await Promise.race([secondTransform.then(() => delay(40)), delay(300)]);
 						} else if (count === 2) releaseFirstTransform();
@@ -1068,7 +1088,9 @@ export function open(ws) { ws.send(JSON.stringify({ id, state })); }
 				},
 				async racingState() {
 					assert.ok(httpDuringUpdate, 'The racing HTTP import must begin during the update');
-					return (await httpDuringUpdate).state;
+					const { state } = await httpDuringUpdate;
+					if (holdThroughClear) assert.equal(life.beforeFullReload, true, 'A Vite reload callback can import another module');
+					return state;
 				}
 			};
 		} catch (error) {
@@ -1189,13 +1211,14 @@ export function open(ws) { ws.send(JSON.stringify({ id, state })); }
 	it('keeps one shared dependency namespace when an async shared dependency updates during an HTTP import', async () => {
 		const root = await mkdtemp(path.join(base, `http-async-${mode}-`));
 		const key = `watcher-http-async:${mode}:${root}`;
-		const life = globalThis[key] = { events: [], active: new Set() };
+		const life = globalThis[key] = { events: [], active: new Set(), evaluations: [] };
 		const srcDir = path.join(root, 'src');
 		await mkdir(srcDir, { recursive: true });
 		const shared = path.join(srcDir, 'shared.js');
 		const route = path.join(srcDir, 'route.js');
 		const handler = path.join(srcDir, 'hooks.ws.js');
 		const sharedCode = revision => `await new Promise(resolve => setTimeout(resolve, 25));
+globalThis[${JSON.stringify(key)}].evaluations.push(${revision});
 export const state = { id: crypto.randomUUID(), revision: ${revision} };
 `;
 		await writeFile(path.join(root, 'package.json'), '{"type":"module"}\n');
@@ -1241,6 +1264,12 @@ export function open(ws) { ws.send(JSON.stringify({ id, state })); }
 		ownedServers.add(server);
 		const sockets = [];
 		try {
+			if (process.platform === 'win32' && version.startsWith('7.')) {
+				// Register the drive-qualified spelling before the handler imports
+				// the root-relative URL. Vite must still recognize it as a file.
+				const pending = await server.environments.ssr.moduleGraph.ensureEntryFromUrl(viteFile(shared));
+				assert.equal(pending.url, viteFile(shared));
+			}
 			await server.listen();
 			await waitForWatchedFile(server.watcher, shared);
 			const origin = 'http://127.0.0.1:' + server.httpServer.address().port;
@@ -1274,6 +1303,7 @@ export function open(ws) { ws.send(JSON.stringify({ id, state })); }
 				assert.deepEqual(fresh.state, await httpGet('/state'));
 				assert.deepEqual(fresh.state, await httpGet('/route'));
 			});
+			assert.deepEqual(life.evaluations, [1, 2], 'Each revision evaluates once across HTTP and WebSocket');
 		} finally {
 			for (const ws of sockets) ws.terminate();
 			await server.close();

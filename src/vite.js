@@ -3197,6 +3197,29 @@ export default function uws(options = {}) {
 		const evaluated = runner?.evaluatedModules;
 		if (!evaluated || typeof evaluated.invalidateModule !== 'function' || state.watchedEvaluated === evaluated) return;
 		state.closeEvaluatedWatch?.();
+		const graph = server.environments?.ssr?.moduleGraph;
+		const cachedModule = runner.cachedModule;
+		const verifiedFiles = new WeakSet();
+		function joinKnownModule(url, importer) {
+			// Vite tracks pending metadata by the requested URL. A file path
+			// used by HTTP and its SSR dependency URL can otherwise fetch and
+			// invalidate the same module twice before either transform settles.
+			if (typeof url === 'string' && !/[?#]/.test(url) && !url.startsWith('/@id/') && path.isAbsolute(url)) {
+				const known = graph.urlToModuleMap?.get(url) ?? graph.getModuleById?.(url);
+				const canonical = known?.url;
+				if (known?.file && known.id === known.file && path.isAbsolute(known.file) && !known.file.startsWith('/@') &&
+					typeof canonical === 'string' && !canonical.startsWith('/@id/') && !/[?#]/.test(canonical)) {
+					// A drive path with an importer reads like a bare specifier to Vite.
+					const key = process.platform === 'win32' && /^[a-zA-Z]:\//.test(canonical) ? '/@fs/' + canonical : canonical;
+					if (key !== url && !verifiedFiles.has(known)) {
+						try { if (statSync(known.file).isFile()) verifiedFiles.add(known); } catch { /* leave virtual or missing modules to Vite */ }
+					}
+					if (verifiedFiles.has(known)) url = key;
+				}
+			}
+			return cachedModule.call(this, url, importer);
+		}
+		if (graph && typeof cachedModule === 'function') runner.cachedModule = joinKnownModule;
 		const originalInvalidate = evaluated.invalidateModule;
 		function invalidateModule(node) {
 			const previousExports = node?.exports;
@@ -3247,6 +3270,7 @@ export default function uws(options = {}) {
 		evaluated.invalidateModule = invalidateModule;
 		state.watchedEvaluated = evaluated;
 		state.closeEvaluatedWatch = () => {
+			if (runner.cachedModule === joinKnownModule) runner.cachedModule = cachedModule;
 			if (evaluated.invalidateModule === invalidateModule) evaluated.invalidateModule = originalInvalidate;
 			if (state.watchedEvaluated === evaluated) state.watchedEvaluated = null;
 		};
