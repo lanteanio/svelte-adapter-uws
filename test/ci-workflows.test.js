@@ -588,12 +588,12 @@ describe('the declared support floor is executed, not just declared', () => {
 		expect(steps.findIndex(step => step.run === 'npm run test:floor')).toBeGreaterThan(check);
 	});
 
-	it('builds and smokes the full minimum peer set after the locked application smoke', () => {
+	it('builds and smokes the full minimum peer set in a fresh packed fixture', () => {
 		const cwd = 'test/fixtures/svelte4';
 		const smoke = steps.findIndex(step => step['working-directory'] === cwd && step.run === 'npm run smoke');
 		expect(smoke, 'the locked fixture must run its smoke').toBeGreaterThan(-1);
 		expect(Object.keys(steps[smoke]).sort()).toEqual(['name', 'run', 'working-directory']);
-		const at = steps.findIndex(step => step['working-directory'] === cwd && step.run?.startsWith('npm install '));
+		const at = steps.findIndex(step => step.name === 'Build and exercise the Svelte 4 application on the declared minimum peers');
 		expect(at).toBeGreaterThan(smoke);
 		const specs = [
 			'@sveltejs/kit@' + minimum('@sveltejs/kit'), 'svelte@' + minimum('svelte'),
@@ -604,7 +604,16 @@ describe('the declared support floor is executed, not just declared', () => {
 		expect(steps[at]).toEqual({
 			name: expect.any(String),
 			'working-directory': cwd,
-			run: ['npm install --no-save --install-links ' + specs.join(' '), 'npm run build', 'npm run smoke'].join('\n') + '\n'
+			run: [
+				'floor_fixture=$(mktemp -d ../svelte4-minimum.XXXXXX)',
+				'git -C ../../.. archive HEAD:test/fixtures/svelte4 | tar -xf - -C "$floor_fixture"',
+				'test -f "$floor_fixture/package.json"',
+				'cd "$floor_fixture"',
+				'npm install --no-save --install-links ' + specs.join(' '),
+				'npm exec -- svelte-adapter-uws-preflight',
+				'npm run build',
+				'npm run smoke'
+			].join('\n') + '\n'
 		});
 	});
 

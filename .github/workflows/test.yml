@@ -267,11 +267,18 @@ jobs:
       - name: Exercise Svelte 4 HTTP, SSR store, and WebSocket behavior
         working-directory: test/fixtures/svelte4
         run: npm run smoke
-      # Exercise the declared floor with normal peer resolution after the locked smoke.
+      # Reifying the locked fixture's existing tree can prune the packed adapter's
+      # native bundle. Install the minimum tuple in a fresh sibling at the same
+      # directory depth so its relative dependency still resolves to this checkout.
       - name: Build and exercise the Svelte 4 application on the declared minimum peers
         working-directory: test/fixtures/svelte4
         run: |
+          floor_fixture=$(mktemp -d ../svelte4-minimum.XXXXXX)
+          git -C ../../.. archive HEAD:test/fixtures/svelte4 | tar -xf - -C "$floor_fixture"
+          test -f "$floor_fixture/package.json"
+          cd "$floor_fixture"
           npm install --no-save --install-links @sveltejs/kit@2.0.0 svelte@4.0.0 vite@5.0.3 @sveltejs/vite-plugin-svelte@3.0.0 ws@8.0.0
+          npm exec -- svelte-adapter-uws-preflight
           npm run build
           npm run smoke
 
