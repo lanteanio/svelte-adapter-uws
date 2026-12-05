@@ -130,7 +130,8 @@ function watchLegacyInvalidation(graph) {
 // Vite 5 keys pending evaluations by their request URL but caches their
 // result on the resolved graph node. An HTTP import can use a filesystem
 // id while the handler uses the node's URL during the same SSR update.
-// Join a canonical load only when this server is already doing that work.
+// Use the canonical URL for a pending dependency, including an HTTP import
+// that starts after invalidation but before the handler reload begins.
 function watchLegacySsrUrls(server, state) {
 	const load = server.ssrLoadModule;
 	const graph = server.moduleGraph;
@@ -138,14 +139,36 @@ function watchLegacySsrUrls(server, state) {
 	if (typeof load !== 'function' || typeof pendingRequests?.has !== 'function' ||
 		typeof graph?.getModuleById !== 'function' || typeof graph.urlToModuleMap?.get !== 'function') return;
 	function ssrLoadModule(url, ...args) {
-		if (state.currentLoad && !state.closed && typeof url === 'string') {
-			const id = viteFile(url);
-			const node = graph.getModuleById(id) ?? graph.urlToModuleMap.get(id);
-			const canonical = node?.url;
-			if (canonical && canonical !== url && (pendingRequests.has('ssr:' + canonical) ||
-				(node.ssrModule && !Object.isFrozen(node.ssrModule) && !node.ssrError))) url = canonical;
+		if (state.closed || typeof url !== 'string' || !(state.currentLoad || state.legacyDirty || state.activeLoad)) {
+			return load.call(this, url, ...args);
 		}
-		return load.call(this, url, ...args);
+		const id = viteFile(url);
+		const node = graph.getModuleById(id) ?? graph.urlToModuleMap.get(id);
+		const canonical = node?.url;
+		if (!canonical || canonical === url) return load.call(this, url, ...args);
+		if (state.currentLoad && (pendingRequests.has('ssr:' + canonical) ||
+			(node.ssrModule && !Object.isFrozen(node.ssrModule) && !node.ssrError))) {
+			return load.call(this, canonical, ...args);
+		}
+		const roots = [state.path, state.metrics].filter(Boolean).map(viteFile);
+		if (!path.isAbsolute(id) || !node.lastInvalidationTimestamp || node.ssrModule || node.ssrError ||
+			roots.includes(node.file) || !legacyGraphUrls(server, roots).has(canonical)) {
+			return load.call(this, url, ...args);
+		}
+		// Vite's URL keys are process-wide. Do not join another server's
+		// import, and make this import visible to a later handler reload.
+		const ids = [canonical];
+		const urls = legacyGraphUrls(server, ids);
+		const foreign = [...legacyImports].filter(entry => entry.server !== server &&
+			sharesUrl(urls, legacyGraphUrls(entry.server, entry.ids)));
+		if (foreign.length) {
+			return Promise.allSettled(foreign.map(entry => entry.loading))
+				.then(() => ssrLoadModule.call(this, url, ...args));
+		}
+		const invalidatedAt = node.lastInvalidationTimestamp;
+		const loading = load.call(this, canonical, ...args);
+		trackLegacyImport({ server, ids, loading, startedAt: Date.now(), joinable: () => node.lastInvalidationTimestamp === invalidatedAt });
+		return loading;
 	}
 	server.ssrLoadModule = ssrLoadModule;
 	state.closeLegacyUrlWatch = () => {
@@ -235,6 +258,12 @@ function joinedForeignModule(server, ids) {
 }
 let legacyImportsAdded = 0;
 
+function trackLegacyImport(entry) {
+	legacyImports.add(entry);
+	legacyImportsAdded++;
+	void entry.loading.catch(() => {}).finally(() => legacyImports.delete(entry));
+}
+
 const sharesUrl = (a, b) => { for (const url of a) if (b.has(url)) return true; return false; };
 
 // The unfinished Vite 5 imports an import of `ids` in `server` would join:
@@ -243,8 +272,8 @@ const sharesUrl = (a, b) => { for (const url of a) if (b.has(url)) return true; 
 // until that import settles, also after its server closed: a replacement for
 // the same root imports the same file under the same key.
 async function collidingLegacyImports(server, ids) {
-	const colliding = [...legacyImports].filter(entry => entry.server === server);
-	const collides = (own, entry) => sharesUrl(own, legacyGraphUrls(entry.server, entry.ids, entry.startedAt));
+	const colliding = [...legacyImports].filter(entry => entry.server === server && !entry.joinable?.());
+	const collides = (own, entry) => sharesUrl(own, legacyGraphUrls(entry.server, entry.ids, entry.joinable ? null : entry.startedAt));
 	const others = () => [...legacyImports].filter(entry => entry.server !== server && !colliding.includes(entry));
 	if (others().length === 0) return colliding;
 	let own = legacyGraphUrls(server, ids);
@@ -3236,6 +3265,13 @@ export default function uws(options = {}) {
 				console.error('[adapter-uws] A Vite 5 WebSocket handler import is still pending. ' + legacyImportMessage);
 				await enqueueLifecycle(state, () => retireHandlers(state));
 				void Promise.allSettled(unfinished.map(entry => entry.loading)).then(() => {
+					// A foreign HTTP import did not touch this server's graph.
+					// An HTTP call waiting for that same import may already have
+					// installed this server's current dependency when we resume.
+					if (unfinished.every(entry => entry.server !== state.server && entry.joinable)) {
+						if (isCurrent(state, generation)) void reloadHandlers(state);
+						return;
+					}
 					// A late rejection can cache an error after HMR invalidation,
 					// even when a newer save has already superseded this waiter.
 					state.repairLegacyGraph = true;
@@ -3275,10 +3311,7 @@ export default function uws(options = {}) {
 				);
 			}
 			if (state.vite5) {
-				const entry = { server: state.server, ids: legacyIds, loading, startedAt };
-				legacyImports.add(entry);
-				legacyImportsAdded++;
-				void loading.catch(() => {}).finally(() => legacyImports.delete(entry));
+				trackLegacyImport({ server: state.server, ids: legacyIds, loading, startedAt });
 			}
 			let mod;
 			let failure = null;

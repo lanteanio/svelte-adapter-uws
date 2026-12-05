@@ -105,8 +105,10 @@ such a module, or its handler file, under a URL this import loads, also when
 an edit or a full reload invalidated it while it was still evaluating. A
 module it already finished evaluating is not shared, invalidated or not, and
 a server that shares no pending URL with it is not blocked. During a handler
-reload, HTTP imports addressed by file ID join an evaluation already pending
-under that module's URL on the same legacy Vite 5 graph. An import that
+reload, HTTP imports addressed by file ID and the WebSocket handler use the
+same dependency URL. This also covers an HTTP import that starts at the update
+broadcast before the handler loads. A file-ID import that would share a pending
+URL with another server waits for that import to settle. An import that
 still takes over a module the other server started evaluating after this
 check imports its own graph again once that settles: module-scope code of
 that handler graph runs a second time then, while init runs once. An import

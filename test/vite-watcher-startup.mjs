@@ -890,7 +890,7 @@ export function open(ws) { ws.send(JSON.stringify({ id, state })); }
 		}
 	});
 
-	it('keeps one shared dependency namespace when an HTTP import starts during an SSR update', async () => {
+	async function sharedDependencyApp({ httpFirst, editedRevision = 2, holdFirstTransform }) {
 		const root = await mkdtemp(path.join(base, `http-race-${mode}-`));
 		const key = `watcher-http-race:${mode}:${root}`;
 		const life = globalThis[key] = { events: [], active: new Set(), states: [] };
@@ -916,6 +916,10 @@ export function open(ws) { ws.send(JSON.stringify({ id, state })); }
 		let editStarted = false;
 		let httpDuringUpdate;
 		let rev2Transforms = 0;
+		let markRacingImport;
+		const racingImportStarted = new Promise(resolve => { markRacingImport = resolve; });
+		let releaseFirstTransform;
+		const secondTransform = new Promise(resolve => { releaseFirstTransform = resolve; });
 		let server;
 		server = await createServer({
 			root, configFile: false, logLevel: 'silent', optimizeDeps: { noDiscovery: true },
@@ -925,6 +929,18 @@ export function open(ws) { ws.send(JSON.stringify({ id, state })); }
 				enforce: 'pre',
 				api: { options: mode === 'runner' ? { paths: {}, adapter: { name: 'adapter-uws' } } : { kit: { adapter: { name: 'adapter-uws' } } } },
 				configureServer(vite) {
+					if (httpFirst) {
+						// The early import runs before the adapter starts the handler reload.
+						const hot = vite.environments?.ssr?.hot ?? vite.hot ?? vite.ws;
+						const send = hot.send;
+						hot.send = function (payload, ...args) {
+							if (editStarted && !httpDuringUpdate && (payload?.type === 'full-reload' || payload?.type === 'update')) {
+								httpDuringUpdate = loadMod(vite, shared);
+								markRacingImport();
+							}
+							return send.call(this, payload, ...args);
+						};
+					}
 					vite.middlewares.use(async (req, res, next) => {
 						if (req.url !== '/state' && req.url !== '/route') return next();
 						const { state } = await loadMod(vite, req.url === '/route' ? route : shared);
@@ -933,10 +949,17 @@ export function open(ws) { ws.send(JSON.stringify({ id, state })); }
 					});
 				},
 				async transform(code, id) {
-					if (!editStarted || viteFile(id) !== viteFile(shared) || !code.includes('revision: 2')) return;
+					if (!editStarted || viteFile(id) !== viteFile(shared) || !code.includes('revision: ' + editedRevision)) return;
 					const count = ++rev2Transforms;
-					if (count === 1 && !httpDuringUpdate) {
+					if (httpFirst) {
+						// Let a second transform finish first if these requests did not join.
+						if (count === 1) {
+							if (holdFirstTransform) await holdFirstTransform();
+							else await Promise.race([secondTransform.then(() => delay(40)), delay(300)]);
+						} else if (count === 2) releaseFirstTransform();
+					} else if (count === 1 && !httpDuringUpdate) {
 						httpDuringUpdate = loadMod(server, shared);
+						markRacingImport();
 					} else if (count === 2) {
 						await delay(30);
 					}
@@ -945,6 +968,13 @@ export function open(ws) { ws.send(JSON.stringify({ id, state })); }
 		});
 		ownedServers.add(server);
 		const sockets = [];
+		const close = async () => {
+			for (const ws of sockets) ws.terminate();
+			await server.close();
+			ownedServers.delete(server);
+			assert.equal(life.active.size, 0);
+			delete globalThis[key];
+		};
 		try {
 			await server.listen();
 			if (!server.watcher._readyEmitted) await once(server.watcher, 'ready', { signal: AbortSignal.timeout(5000) });
@@ -971,30 +1001,78 @@ export function open(ws) { ws.send(JSON.stringify({ id, state })); }
 			assert.deepEqual(first.state, await httpGet('/state'));
 			assert.deepEqual(first.state, await httpGet('/route'));
 
-			editStarted = true;
-			writeFileSync(shared, sharedCode(2));
-			await until(async () => {
-				assert.ok(httpDuringUpdate, 'The racing HTTP import must begin during the update');
-				const during = (await httpDuringUpdate).state;
-				const fresh = await connect();
-				assert.equal(fresh.state.revision, 2);
-				assert.deepEqual(fresh.state, during);
-				assert.deepEqual(fresh.state, await httpGet('/state'));
-				assert.deepEqual(fresh.state, await httpGet('/route'));
-			});
-			// Subsequent edits keep working through the same shared graph.
+			return {
+				close,
+				racingImportStarted,
+				edit(revision = editedRevision) {
+					editStarted = true;
+					writeFileSync(shared, sharedCode(revision));
+				},
+				async current(revision) {
+					return until(async () => {
+						const fresh = await connect();
+						assert.equal(fresh.state.revision, revision);
+						assert.deepEqual(fresh.state, await httpGet('/state'));
+						assert.deepEqual(fresh.state, await httpGet('/route'));
+						return fresh.state;
+					});
+				},
+				async racingState() {
+					assert.ok(httpDuringUpdate, 'The racing HTTP import must begin during the update');
+					return (await httpDuringUpdate).state;
+				}
+			};
+		} catch (error) {
+			await close();
+			throw error;
+		}
+	}
+
+	for (const httpFirst of [false, true]) it('keeps one shared dependency namespace when the ' +
+		(httpFirst ? 'HTTP import starts at the SSR update broadcast' : 'handler transform starts before the HTTP import'), async () => {
+		const app = await sharedDependencyApp({ httpFirst });
+		try {
+			app.edit();
+			await boundedPreload(app.racingImportStarted, 'No HTTP import started during the update');
+			assert.deepEqual(await app.current(2), await app.racingState());
+			// A second update still uses the shared graph.
 			await delay(120);
-			writeFileSync(shared, sharedCode(3));
-			await until(async () => assert.equal((await connect()).state.revision, 3));
-			const third = await connect();
-			assert.deepEqual(third.state, await httpGet('/state'));
-			assert.deepEqual(third.state, await httpGet('/route'));
+			app.edit(3);
+			await app.current(3);
+		} finally { await app.close(); }
+	});
+
+	if (vite5) it('keeps overlapping HTTP-first reloads isolated across Vite 5 roots', async () => {
+		let firstTransformStarted;
+		const firstTransform = new Promise(resolve => { firstTransformStarted = resolve; });
+		let finish;
+		const firstMayFinish = new Promise(resolve => { finish = resolve; });
+		const first = await sharedDependencyApp({
+			httpFirst: true,
+			async holdFirstTransform() {
+				firstTransformStarted();
+				await firstMayFinish;
+			}
+		});
+		let second;
+		try {
+			second = await sharedDependencyApp({ httpFirst: true, editedRevision: 3 });
+			first.edit();
+			await boundedPreload(firstTransform, 'First root did not begin its shared dependency transform');
+			second.edit();
+			await boundedPreload(second.racingImportStarted, 'Second root did not start its racing import');
+			// Keep the first URL pending while the second handler reaches its loader.
+			await delay(60);
+			finish();
+			const [firstRace, secondRace] = await Promise.all([first.racingState(), second.racingState()]);
+			const firstState = await first.current(2);
+			const secondState = await second.current(3);
+			assert.deepEqual(firstState, firstRace);
+			assert.deepEqual(secondState, secondRace);
+			assert.notEqual(firstState.id, secondState.id);
 		} finally {
-			for (const ws of sockets) ws.terminate();
-			await server.close();
-			ownedServers.delete(server);
-			assert.equal(life.active.size, 0);
-			delete globalThis[key];
+			finish();
+			await Promise.all([first.close(), second?.close()]);
 		}
 	});
 
