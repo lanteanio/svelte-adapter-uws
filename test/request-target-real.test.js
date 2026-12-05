@@ -50,11 +50,18 @@ function get(target) {
 
 const bytes = (...parts) => Buffer.concat(parts.map((p) => (typeof p === 'string' ? Buffer.from(p) : Buffer.from(p))));
 const E_ACUTE = [0xc3, 0xa9];
+const OPTIONS_STAR = Buffer.from('OPTIONS * HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n');
 
 describeUWS('the request target on the built runtime', () => {
 	let server;
 	beforeAll(async () => { server = await startRealRuntime({ variant: 'default' }); }, 400000);
 	afterAll(async () => { await server?.stop(); });
+
+	it('keeps asterisk-form requests out of application routing', async () => {
+		// The native parser can refuse this before the adapter receives it.
+		expect([400, 505]).toContain(await statusOf(server.port, OPTIONS_STAR));
+		expect(await statusOf(server.port, get('/'))).toBe(200);
+	});
 
 	it('refuses a raw non-ASCII byte in the path, on the prerendered lane', async () => {
 		expect(await statusOf(server.port, get(bytes('/prerendered/caf', E_ACUTE, '/')))).toBe(400);
@@ -216,6 +223,7 @@ describeUWS('the request target on createTestServer', () => {
 		try {
 			expect(await statusOf(server.port, get(bytes('/healthz?x=', E_ACUTE)))).toBe(400);
 			expect(await statusOf(server.port, get('/healthz'))).toBe(200);
+			expect([400, 505]).toContain(await statusOf(server.port, OPTIONS_STAR));
 		} finally {
 			await server.close();
 		}

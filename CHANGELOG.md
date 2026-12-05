@@ -233,7 +233,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Client bundles include binary ingress writers when an import uses ingress binding, and HTTP authentication preflight when they import `connect()`. An ingress consumer added after WebSocket negotiation can use the existing connection.
 
-- Require origin-form request targets for application routing in the native handler, test server, and Vite plugin.
+- Application routing requires origin-form request targets. The Vite plugin returns 400 for asterisk-form and absolute-form targets before application middleware runs.
 
 - Native WebSocket closes (`ws.end(code, reason)`) on both the production runtime and `createTestServer` defer their close frame when `ws.getBufferedAmount()` is at or near `maxBackpressure`. When the close frame would exceed `maxBackpressure` (including TLS record headroom), the guard marks the socket closing immediately (blocking further sends, native TopicTree fan-out, control frames, and inbound messages), waits for `drain` to clear headroom before calling native `end(code, reason)`, preserves deferred recovery close attribution, and forcefully closes unresponsive peers after `websocket.closeDrainTimeoutMs` (default `5000` ms, also exposed on `createTestServer` alongside `maxBackpressure` and `closeOnBackpressureLimit`). If the deadline expires, the peer can observe `1006` and the server hook receives the explicitly requested code and reason. Normal non-backpressured closes stay synchronous with zero timers, and peer disconnects or forceful closes clear pending timers immediately.
 

@@ -1,6 +1,6 @@
-// Two things RFC 9112 3.2 does not allow in a request target: a byte outside
-// visible ASCII, and a fragment. These two, and not the rest of the grammar,
-// because uWS routes on them differently from the URL parser behind it.
+// Application routing accepts origin-form targets. It also excludes bytes
+// outside visible ASCII and fragments, which RFC 9112 3.2 forbids in request
+// lines and which uWS handles differently from the URL parser behind it.
 //
 // uWS hands a target's raw non-ASCII bytes to the runtime as the decoded
 // characters, where node's parser refuses them before any listener runs, and

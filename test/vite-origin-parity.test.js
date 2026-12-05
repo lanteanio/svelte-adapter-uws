@@ -10,7 +10,7 @@ import { WebSocket } from 'ws';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { devHostPolicy } from '../src/vite-dev-host.js';
-import { bootViteDev } from './helpers/vite-dev.js';
+import { APP_STATUS, bootViteDev } from './helpers/vite-dev.js';
 
 const originalOrigin = process.env.ORIGIN;
 const servers = [];
@@ -231,6 +231,22 @@ describe('Vite fixed-origin parity', () => {
 			expect(await postAuth(port, 'https://pinned.example', host), host).toBe(204);
 		}
 		expect(origins).toEqual(['https://pinned.example', 'https://pinned.example', 'https://pinned.example']);
+	});
+
+	it('requires origin-form for requests before application routing', async () => {
+		const { port } = await bootDev({ origin: 'https://pinned.example' });
+		const send = (method, path) => new Promise((resolve, reject) => {
+			const req = httpRequest({ host: '127.0.0.1', port, method, path }, (res) => {
+				res.resume();
+				res.once('end', () => resolve(res.statusCode));
+			});
+			req.once('error', reject);
+			req.end();
+		});
+		expect(await send('OPTIONS', '*')).toBe(400);
+		expect(await send('GET', `http://127.0.0.1:${port}/app`)).toBe(400);
+		expect(await send('OPTIONS', '/app')).toBe(204); // Vite's CORS preflight
+		expect(await send('GET', '/app')).toBe(APP_STATUS);
 	});
 
 	it('refuses an absolute-form target on auth, which production never routes', async () => {
