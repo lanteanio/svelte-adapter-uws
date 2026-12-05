@@ -2,11 +2,12 @@ import { execFile as execFileCallback } from 'node:child_process';
 import { access, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import Ajv2020 from 'ajv/dist/2020.js';
 import addFormats from 'ajv-formats';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { percentile, runCapacity, validateProfile } from '../scripts/capacity/open-arrival.mjs';
 
 const execFile = promisify(execFileCallback);
@@ -249,7 +250,21 @@ describe('capacity kit', () => {
       }
     };
 
-    const result = await runCapacity(candidate);
+    // The test supplies a fixed service delay. Use the same virtual clock for
+    // timers and the injector so host scheduling cannot move attempts between
+    // recovery windows or turn a synchronous sample into a slow one.
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    const origin = Date.now();
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => Date.now() - origin);
+    let result;
+    try {
+      const run = runCapacity(candidate);
+      await vi.runAllTimersAsync();
+      result = await run;
+    } finally {
+      clock.mockRestore();
+      vi.useRealTimers();
+    }
 
     expect(maximumActive).toBeGreaterThan(1);
     expect(arrivals.size).toBe(40);
@@ -258,7 +273,9 @@ describe('capacity kit', () => {
     expect(result.phases[1].scenarios[0]).toMatchObject({ name: 'round-trip', scheduled: 8, started: 8, failed: 0 });
     expect(result.phases[1].latencyMs.p50).toBeGreaterThanOrEqual(20);
     expect(result.firstSaturatedResource).toMatchObject({ phase: 'overload', resource: 'event loop', offeredArrivalRate: 200 });
-    expect(result.recovery).toMatchObject({ recovered: true, recoveredAtMs: 40 });
+    expect(result.recovery).toMatchObject({
+      recovered: true, recoveredAtMs: 40, attempts: 4, minAttempts: 2, p95Ms: 25, errorRate: 0
+    });
     expect(result.integrity).toMatchObject({ injectorDropped: 0, drainTimedOut: false, sampleErrors: 0 });
     expect(result.gates).toHaveLength(6);
     expect(result.pass).toBe(true);
