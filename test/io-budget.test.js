@@ -6604,13 +6604,13 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 		}
 	});
 
-	it('forbids binary backing-buffer copies around the shared fan-out core', () => {
+	const publishPayloadMarker = '\t\tconst payload = !statelessEncodes ? null : isRelay ? relayStatelessWirePayload(wire, event, data, topic) : prepared !== null && prepared.encoded ? prepared.payload : encodeStatelessWirePayload(wire, event, data);';
+
+	it('forbids direct backing-buffer copies before stateless fan-out', () => {
 		expect(() => assertFanoutCopyAuthority(PLATFORM_SOURCE, 'publishWire')).not.toThrow();
-		expect(() => assertFanoutCopyAuthority(FANOUT_SOURCE, 'deliverStatelessWireFanout')).not.toThrow();
 		const decoy = `${PLATFORM_SOURCE}\nconst copyAuthorityDecoy = { publishWire() { return false; } };\n`;
 		expect(() => assertFanoutCopyAuthority(decoy, 'publishWire'))
 			.toThrow('I/O budget authority expected one publishWire, found 2');
-		const marker = '\t\tconst payload = !statelessEncodes ? null : isRelay ? relayStatelessWirePayload(wire, event, data, topic) : prepared !== null && prepared.encoded ? prepared.payload : encodeStatelessWirePayload(wire, event, data);';
 		for (const bypass of [
 			'payload.buffer.slice(payload.byteOffset, payload.byteOffset + payload.byteLength);',
 			'new DataView(payload.buffer.slice(payload.byteOffset, payload.byteOffset + payload.byteLength));',
@@ -6628,6 +6628,15 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 			'try { throw { value: payload }; } catch ({ value: alias }) { structuredClone(alias); }',
 			'try { try { throw payload; } catch (alias) { throw alias; } } catch ([...copiedPayload]) {}',
 			'try { throw {}; } catch ({ missing: alias = payload }) { structuredClone(alias); }',
+		]) {
+			const mutant = atMarker((EXTERNAL_CLONE_TAG + EXTERNAL_THUNK_CLONE_TAG + PLATFORM_SOURCE), publishPayloadMarker, `${publishPayloadMarker}\n\t\t${bypass}`);
+			expect(mutant).not.toBe(PLATFORM_SOURCE);
+			expect(() => assertFanoutCopyAuthority(mutant, 'publishWire'), bypass).toThrow();
+		}
+	});
+
+	it('tracks aliases that can copy the payload before stateless fan-out', () => {
+		for (const bypass of [
 			'function throwPayload() { throw payload; } try { throwPayload(); } catch (alias) { structuredClone(alias); }',
 			'function getPayload() { return payload; } hiddenByteCloneTag`${getPayload()}`;',
 			'const box = { get value() { return payload; } }; hiddenByteCloneTag`${box.value}`;',
@@ -6649,17 +6658,20 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 			"(0, eval)('(bytes) => structuredClone(bytes)')(payload);",
 			'const { value: hidden } = (() => ({ value: payload }))(); hiddenByteCloneTag`${hidden}`;'
 		]) {
-			const mutant = atMarker((EXTERNAL_CLONE_TAG + EXTERNAL_THUNK_CLONE_TAG + PLATFORM_SOURCE), marker, `${marker}\n\t\t${bypass}`);
+			const mutant = atMarker((EXTERNAL_CLONE_TAG + EXTERNAL_THUNK_CLONE_TAG + PLATFORM_SOURCE), publishPayloadMarker, `${publishPayloadMarker}\n\t\t${bypass}`);
 			expect(mutant).not.toBe(PLATFORM_SOURCE);
 			expect(() => assertFanoutCopyAuthority(mutant, 'publishWire'), bypass).toThrow();
 		}
-		const generatorIterationMutant = atMarker((EXTERNAL_CLONE_TAG + PLATFORM_SOURCE), marker,
-			`${marker}\n\t\tfunction* payloads() { yield payload; } for (const hidden of payloads()) structuredClone(hidden);`);
+		const generatorIterationMutant = atMarker((EXTERNAL_CLONE_TAG + PLATFORM_SOURCE), publishPayloadMarker,
+			`${publishPayloadMarker}\n\t\tfunction* payloads() { yield payload; } for (const hidden of payloads()) structuredClone(hidden);`);
 		expect(() => assertFanoutCopyAuthority(generatorIterationMutant, 'publishWire',
 			{ allowSyntaxExtensions: true })).toThrow();
-		const taggedPlatformMutant = atMarker((EXTERNAL_CLONE_TAG + PLATFORM_SOURCE), marker, `${marker}\n\t\thiddenByteCloneTag\`${'${payload}'}\`;`);
+		const taggedPlatformMutant = atMarker((EXTERNAL_CLONE_TAG + PLATFORM_SOURCE), publishPayloadMarker, `${publishPayloadMarker}\n\t\thiddenByteCloneTag\`${'${payload}'}\`;`);
 		expect(() => assertFanoutCopyAuthority(taggedPlatformMutant, 'publishWire')).toThrow();
+	});
 
+	it('forbids backing-buffer copies while delivering a shared frame', () => {
+		expect(() => assertFanoutCopyAuthority(FANOUT_SOURCE, 'deliverStatelessWireFanout')).not.toThrow();
 		const deliveryMarker = '\t\tif (send(io, ws, frame, true) !== SEND_THROWN) delivered = true;';
 		for (const bypass of [
 			'let copiedPayload; copiedPayload = payload; structuredClone(copiedPayload);',
