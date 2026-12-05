@@ -876,6 +876,7 @@ function isAnchoredTextInsert(u8, doc) {
  *   valid: boolean,
  *   noop: boolean,
  *   createsPending: boolean,
+ *   clockGap?: Y.ID | null,
  *   hasComplexDelete: boolean,
  *   cascadeItems?: number,
  *   numStructs: number,
@@ -1308,10 +1309,14 @@ function analyzeUpdate(u8, doc) {
 	}
 
 	const noop = virtualAdded.size === 0 && pass1.restByClient.size === 0 && allDeletesAlreadyApplied;
+	const first = decoded.structs[0];
 	return {
 		valid: true,
 		noop,
 		createsPending,
+		clockGap: createsPending && !hasComplexDelete && !doc.store.pendingDs && numDeleteRanges === 0 &&
+			decoded.structs.length === 1 && first instanceof Y.Item &&
+			first.id.clock > Y.getState(doc.store, first.id.client) ? first.id : null,
 		hasComplexDelete,
 		cascadeItems,
 		numStructs: decoded.structs.length,
@@ -1530,6 +1535,7 @@ export function createCrdtAuthority(options = {}) {
 	 *   docBytes: number,
 	 *   docBytesBound: number,
 	 *   docBytesExact: boolean,
+	 *   pendingBaseBytesBound: number | null,
 	 *   cachedEncoded: Uint8Array | null,
 	 *   refs: number,
 	 *   loading: Promise<void> | null,
@@ -1883,6 +1889,7 @@ export function createCrdtAuthority(options = {}) {
 			docBytes: EMPTY_DOC_ENCODED_BYTES,
 			docBytesBound: EMPTY_DOC_ENCODED_BYTES,
 			docBytesExact: true,
+			pendingBaseBytesBound: null,
 			cachedEncoded: null,
 			refs: 0,
 			loading: null,
@@ -2120,6 +2127,55 @@ export function createCrdtAuthority(options = {}) {
 	}
 
 	/**
+	 * Preview a single item whose own client clock is ahead of the replica.
+	 * Yjs parks it before inspecting its other dependencies, so the preview
+	 * needs only the pending buffer from earlier clock gaps.
+	 * @param {TopicRecord} rec
+	 * @param {Uint8Array} u8
+	 * @param {Y.ID} gap
+	 */
+	function previewClockGap(rec, u8, gap) {
+		const previous = rec.doc.store.pendingStructs;
+		const baseBytes = previous === null ? rec.docBytesBound : rec.pendingBaseBytesBound;
+		if (baseBytes === null) return null;
+		try {
+			const addition = Y.convertUpdateFormatV1ToV2(u8);
+			const update = previous === null ? addition : Y.mergeUpdatesV2([previous.update, addition]);
+			// The integrated history and pending suffix do not overlap. Their
+			// V1 merge adds at most one Skip per pending client between the
+			// two histories (one tag and one safe varuint). The spare eight
+			// bytes cover growth of the total client count.
+			const pendingSnapshot = Y.convertUpdateFormatV2ToV1(update);
+			const clients = readStrictVarUint(pendingSnapshot, { pos: 0 });
+			if (clients < 1) return null;
+			const bound = baseBytes + pendingSnapshot.byteLength + clients * 9 + 8 + update.byteLength;
+			const missing = new Map(previous?.missing);
+			// A retry becomes possible once the stored clock exceeds this gap.
+			const missingClock = Math.min(missing.get(gap.client) ?? gap.clock, gap.clock - 1);
+			missing.set(gap.client, missingClock);
+			return { pending: { missing, update }, bound, baseBytes };
+		} catch {
+			return null;
+		}
+	}
+
+	/**
+	 * @param {string} topic
+	 * @param {TopicRecord} rec
+	 * @param {Uint8Array | null} [encoded]
+	 */
+	function recordAdmission(topic, rec, encoded = null) {
+		rec.cachedEncoded = null;
+		rec.dirty = true;
+		rec.updatesSinceStore++;
+		if (rec.updatesSinceStore >= snapshotEvery) {
+			storeNow(topic, rec, null, encoded);
+		} else {
+			scheduleStore(topic, rec);
+		}
+	}
+
+	/**
 	 * Admit and merge one inbound update into a topic's replica with exact
 	 * pre-commit byte budgeting (retained canonical state plus any unintegrated
 	 * pendingStructs/pendingDs) and zero partial mutation on refusal.
@@ -2212,17 +2268,27 @@ export function createCrdtAuthority(options = {}) {
 					if (u8.length <= MAX_CACHED_NOOP_BYTES) rec.lastNoop = new Uint8Array(u8);
 					return { ok: true, applied: false, bytes: null, code: 'DUPLICATE', documentBytes: rec.docBytesExact ? rec.docBytes : rec.docBytesBound };
 				}
-				rec.cachedEncoded = null;
 				rec.docBytesBound += expansion;
 				rec.docBytesExact = false;
-				rec.dirty = true;
-				rec.updatesSinceStore++;
-				if (rec.updatesSinceStore >= snapshotEvery) {
-					storeNow(topic, rec);
-				} else {
-					scheduleStore(topic, rec);
-				}
+				recordAdmission(topic, rec);
 				return { ok: true, applied: true, bytes: u8, code: null, documentBytes: rec.docBytesExact ? rec.docBytes : rec.docBytesBound };
+			}
+		}
+		if (analysis.clockGap) {
+			const preview = previewClockGap(rec, u8, analysis.clockGap);
+			if (preview !== null) {
+				if (sameBytes(rec.doc.store.pendingStructs?.update, preview.pending.update)) {
+					if (u8.length <= MAX_CACHED_NOOP_BYTES) rec.lastNoop = new Uint8Array(u8);
+					return { ok: true, applied: false, bytes: null, code: 'DUPLICATE', documentBytes: reportedBytes };
+				}
+				if (preview.bound <= maxDocumentBytes) {
+					rec.doc.store.pendingStructs = preview.pending;
+					rec.pendingBaseBytesBound = preview.baseBytes;
+					rec.docBytesBound = preview.bound;
+					rec.docBytesExact = false;
+					recordAdmission(topic, rec);
+					return { ok: true, applied: true, bytes: u8, code: null, documentBytes: rec.docBytesExact ? rec.docBytes : rec.docBytesBound };
+				}
 			}
 		}
 		// Exact staging path: near the ceiling, with pending structs/deletes, or
@@ -2279,14 +2345,8 @@ export function createCrdtAuthority(options = {}) {
 			rec.docBytes = next.totalBytes;
 			rec.docBytesBound = next.totalBytes;
 			rec.docBytesExact = true;
-			rec.cachedEncoded = null;
-			rec.dirty = true;
-			rec.updatesSinceStore++;
-			if (rec.updatesSinceStore >= snapshotEvery) {
-				storeNow(topic, rec, null, next.encoded);
-			} else {
-				scheduleStore(topic, rec);
-			}
+			rec.pendingBaseBytesBound = null;
+			recordAdmission(topic, rec, next.encoded);
 			return { ok: true, applied: true, bytes: u8, code: null, documentBytes: next.totalBytes };
 		} finally {
 			if (!committed) {

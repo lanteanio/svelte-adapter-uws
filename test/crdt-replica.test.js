@@ -2109,6 +2109,49 @@ function varUint(n) {
 }
 
 describe('document and update byte budgets', () => {
+	it('bounds an out-of-order text suffix without encoding the integrated document', async () => {
+		const editor = new Y.Doc();
+		const peer = new Y.Doc();
+		const notes = editor.getText('notes');
+		notes.insert(0, 'Notes for the weekly meeting. '.repeat(1024));
+		const initial = Y.encodeStateAsUpdate(editor);
+		Y.applyUpdate(peer, initial);
+		const edits = ['One ', 'two ', 'three.'].map((text) =>
+			captureUpdate(editor, () => notes.insert(notes.length, text))
+		);
+		const authority = createCrdtAuthority({ persist: { load: async () => initial } });
+		const tight = createCrdtAuthority({
+			maxDocumentBytes: initial.byteLength,
+			persist: { load: async () => initial }
+		});
+		try {
+			await authority.acquire('notes');
+			await tight.acquire('notes');
+			for (const edit of [edits[2], edits[1]]) {
+				const start = Y.encodeStateAsUpdate.mock.calls.length;
+				const result = authority.admitUpdate('notes', edit);
+				expect(result).toMatchObject({ ok: true, applied: true });
+				expect(Y.encodeStateAsUpdate.mock.calls).toHaveLength(start);
+				Y.applyUpdate(peer, edit);
+				const snapshot = Y.encodeStateAsUpdate(peer);
+				const retainedBytes = snapshot.byteLength + peer.store.pendingStructs.update.byteLength;
+				expect(result.documentBytes).toBeGreaterThanOrEqual(retainedBytes);
+				expect(authority.documentBytes('notes')).toBe(retainedBytes);
+				expect(authority.diff('notes')).toEqual(snapshot);
+				expect(tight.admitUpdate('notes', edit)).toMatchObject({ ok: false, code: 'DOCUMENT_TOO_LARGE' });
+				expect(tight.diff('notes')).toEqual(initial);
+			}
+			expect(authority.admitUpdate('notes', edits[1])).toMatchObject({ ok: true, code: 'DUPLICATE' });
+			expect(authority.admitUpdate('notes', edits[0])).toMatchObject({ ok: true, applied: true });
+			expect(authority.diff('notes')).toEqual(Y.encodeStateAsUpdate(editor));
+		} finally {
+			editor.destroy();
+			peer.destroy();
+			authority.destroy();
+			tight.destroy();
+		}
+	});
+
 	it('bounds repeated unique-update growth (10x 100 KiB reproducer) under the default 1 MiB ceiling with zero partial mutation', async () => {
 		let stores = 0;
 		const auth = createCrdtAuthority({
