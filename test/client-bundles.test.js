@@ -37,12 +37,16 @@ const pkg = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'));
  * ESM for the browser, `svelte` external, brotli at Node's default quality.
  * @param {string} contents
  * @param {boolean} [splitting]
+ * @param {Record<string, string>} [define]
  */
-async function bundleForBrowser(contents, splitting = false) {
+async function bundleForBrowser(contents, splitting = false, define) {
 	const result = await build({
 		stdin: { contents, resolveDir: root, loader: 'js' },
 		bundle: true,
-		minify: true,
+		minifySyntax: true,
+		minifyWhitespace: true,
+		minifyIdentifiers: define === undefined,
+		define,
 		format: 'esm',
 		platform: 'browser',
 		conditions: ['browser'],
@@ -163,6 +167,20 @@ describe('browser client bundle size', () => {
 			expect(brotli, `${measured}; smaller than recorded, update the record`).toBeGreaterThanOrEqual(recorded - HEADROOM_BYTES);
 		});
 	}
+
+	it('drops plugin spelling suggestions only from production browser builds', async () => {
+		const contents = "export * from 'svelte-adapter-uws/plugins/smooth/client';";
+		for (const [name, define, hasSuggestion] of [
+			['browser production', { 'import.meta.env.DEV': 'false', 'import.meta.env.SSR': 'false' }, false],
+			['server production', { 'import.meta.env.DEV': 'false', 'import.meta.env.SSR': 'true' }, true],
+			['no Vite environment', {}, true]
+		]) {
+			const bundle = await bundleForBrowser(contents, false, define);
+			expect(bundle.text, name).toContain('unknown ');
+			expect(bundle.text.includes('did you mean'), name).toBe(hasSuggestion);
+			expect(bundle.text.includes('suggestOptionKey'), name).toBe(hasSuggestion);
+		}
+	});
 
 	it('leaves the server observability manifest and formatter out of every entry', async () => {
 		for (const [name, contents] of Object.entries(ENTRIES)) {
