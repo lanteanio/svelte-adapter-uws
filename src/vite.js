@@ -3044,7 +3044,7 @@ export default function uws(options = {}) {
 		advanceGeneration(state);
 		// A Vite hook that fails to come off must not keep the handler from
 		// retiring, nor escape the server's close listener.
-		for (const release of [state.disconnect, state.closeEvaluatedWatch, state.closeLegacyUrlWatch, state.closeFetchWatch, state.closeWatcherGraphs, state.closeHandlerWatch, state.cancelListening]) {
+		for (const release of [state.disconnect, state.closeFetchWatch, state.closeEvaluatedWatch, state.closeLegacyUrlWatch, state.closeWatcherGraphs, state.closeHandlerWatch, state.cancelListening]) {
 			try { release?.(); }
 			catch (error) { console.error('[adapter-uws] Detaching the development reload hooks failed:', error); }
 		}
@@ -3220,23 +3220,27 @@ export default function uws(options = {}) {
 			return cachedModule.call(this, url, importer);
 		}
 		if (graph && typeof cachedModule === 'function') runner.cachedModule = joinKnownModule;
-		const originalInvalidate = evaluated.invalidateModule;
-		const cachedRequest = runner.cachedRequest;
-		const invalidated = new WeakMap();
+		const environment = server.environments?.ssr;
+		const fetchModule = environment?.fetchModule;
 		const ownsNode = node => !state.closed && lifecycleState === state && state.server.config.server.hmr !== false && !!node?.id &&
 			(state.activeLoad?.generation === state.generation ||
 				(state.activeDepsGeneration === state.generation && state.activeDeps?.has(node.id)));
+		async function joinIdenticalLeafFetch(url, ...args) {
+			const result = await fetchModule.call(this, url, ...args);
+			if (result?.invalidate !== true || !ownsNode(result)) return result;
+			const graphNode = graph.getModuleById?.(result.id) ?? graph.urlToModuleMap?.get(result.url);
+			const leaf = !!graphNode && (graphNode.importedModules?.size ?? 0) === 0 && (graphNode.dynamicImportedModules?.size ?? 0) === 0;
+			const current = leaf && evaluated.getModuleById?.(result.id);
+			const promise = current?.promise;
+			if (!promise || current.meta?.code !== result.code) return result;
+			let fulfilled = false;
+			try { await promise; fulfilled = true; } catch { /* a rejected evaluation must run again */ }
+			if (fulfilled && ownsNode(current) && current.promise === promise && current.meta?.code === result.code) return { ...result, invalidate: false };
+			return result;
+		}
+		if (typeof fetchModule === 'function') environment.fetchModule = joinIdenticalLeafFetch;
+		const originalInvalidate = evaluated.invalidateModule;
 		function invalidateModule(node) {
-			if (ownsNode(node) && node.meta && node.promise) invalidated.set(node, {
-				generation: state.generation,
-				code: node.meta.code,
-				externalize: node.meta.externalize,
-				type: node.meta.type,
-				promise: node.promise,
-				exports: node.exports,
-				leaf: node.imports.size === 0,
-				map: node.map
-			});
 			const previousExports = node?.exports;
 			const result = originalInvalidate.call(this, node);
 			if (state.closed || lifecycleState !== state || !node?.id) return result;
@@ -3282,24 +3286,11 @@ export default function uws(options = {}) {
 			}
 			return result;
 		}
-		function joinKnownRequest(url, node, ...args) {
-			const entry = invalidated.get(node);
-			invalidated.delete(node);
-			if (entry && entry.leaf && ownsNode(node) && entry.generation === state.generation &&
-				entry.code === node.meta?.code && entry.externalize === node.meta?.externalize && entry.type === node.meta?.type) {
-				node.promise = entry.promise;
-				node.exports = entry.exports;
-				if (entry.map !== undefined) node.map = entry.map;
-				state.activeLoad?.splitNodes.delete(node);
-			}
-			return cachedRequest.call(this, url, node, ...args);
-		}
-		if (typeof cachedRequest === 'function') runner.cachedRequest = joinKnownRequest;
 		evaluated.invalidateModule = invalidateModule;
 		state.watchedEvaluated = evaluated;
 		state.closeEvaluatedWatch = () => {
+			if (environment?.fetchModule === joinIdenticalLeafFetch) environment.fetchModule = fetchModule;
 			if (runner.cachedModule === joinKnownModule) runner.cachedModule = cachedModule;
-			if (runner.cachedRequest === joinKnownRequest) runner.cachedRequest = cachedRequest;
 			if (evaluated.invalidateModule === invalidateModule) evaluated.invalidateModule = originalInvalidate;
 			if (state.watchedEvaluated === evaluated) state.watchedEvaluated = null;
 		};

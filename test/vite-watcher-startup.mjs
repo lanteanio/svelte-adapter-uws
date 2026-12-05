@@ -1128,6 +1128,8 @@ ${holdThroughClear ? `if (import.meta.hot) import.meta.hot.on('vite:beforeFullRe
 		try {
 			await app.server.watcher.close();
 			assert.equal((await app.directRevision(2)).revision, 2);
+			assert.equal((await app.directRevision(3)).revision, 3);
+			assert.deepEqual(app.evaluations, [1, 2, 3]);
 		} finally { await app.close(); }
 	});
 
