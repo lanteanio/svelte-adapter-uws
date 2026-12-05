@@ -1,20 +1,17 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createServer as createNetServer } from 'node:net';
 import { resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { COLD_ROUTE_EXTRA_MS, RESTART_SMOKE_MODES, createSmokeRouteProbe } from './smoke-timing.mjs';
+import { RESTART_SMOKE_MODES, createSmokeRouteProbe } from './smoke-timing.mjs';
+import { restartSmokePaths, runRestartSmoke } from './smoke-process.mjs';
 
 const fixtureIndex = process.argv.indexOf('--fixture');
 const fixture = fixtureIndex < 0 ? fileURLToPath(new URL('.', import.meta.url)) : resolve(process.argv[fixtureIndex + 1]);
 const modeIndex = process.argv.indexOf('--mode');
 const mode = modeIndex < 0 ? null : process.argv[modeIndex + 1];
 if (!mode) {
-	for (const name of RESTART_SMOKE_MODES) {
-		const result = spawnSync(process.execPath, [fileURLToPath(import.meta.url), '--fixture', fixture, '--mode', name], { stdio: 'inherit', timeout: 45000 + COLD_ROUTE_EXTRA_MS });
-		assert.equal(result.status, 0, name + ' restart failed: ' + (result.error?.message ?? ''));
-	}
+	runRestartSmoke(fixture);
 } else {
 	assert.ok(RESTART_SMOKE_MODES.includes(mode), 'Unknown restart mode');
 	await run();
@@ -27,11 +24,7 @@ async function run() {
 	const watching = mode === 'inline-watch';
 	const { createServer, loadConfigFromFile, version } = await import(pathToFileURL(resolve(fixture, 'node_modules/vite/dist/node/index.js')));
 	const { WebSocket } = await import(pathToFileURL(resolve(fixture, 'node_modules/ws/wrapper.mjs')));
-	const kit3 = existsSync(resolve(fixture, 'src/socket.js'));
-	const hooks = resolve(fixture, 'src', kit3 ? 'socket.js' : 'hooks.ws.js');
-	const dependency = resolve(fixture, 'src/restart-proof-state.js');
-	const routeDir = resolve(fixture, 'src/routes/restart-proof');
-	const route = resolve(routeDir, '+server.js');
+	const { hooks, dependency, routeDir, route } = restartSmokePaths(fixture);
 	const originalHooks = readFileSync(hooks);
 	for (const file of [dependency, routeDir]) assert.equal(existsSync(file), false, file + ' must not exist');
 	const key = '__uwsRestartProof';

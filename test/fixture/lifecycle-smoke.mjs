@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
 import { createServer as createNetServer } from 'node:net';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
-import { COLD_ROUTE_EXTRA_MS, RESTART_SMOKE_MODES, createSmokeRouteProbe } from './smoke-timing.mjs';
+import { COLD_ROUTE_EXTRA_MS, createSmokeRouteProbe } from './smoke-timing.mjs';
+import { runRestartSmoke, runSmokeChild } from './smoke-process.mjs';
 
 const fixtureIndex = process.argv.indexOf('--fixture');
 const fixture = fixtureIndex < 0 ? fileURLToPath(new URL('.', import.meta.url)) : resolve(process.argv[fixtureIndex + 1]);
@@ -16,15 +16,31 @@ const shutdownFailureId = 'ADAPTER-ERR-WS-SHUTDOWN-HOOK-THREW';
 const kit3 = existsSync(resolve(fixture, 'src/socket.js'));
 const vite5 = JSON.parse(readFileSync(resolve(fixture, 'node_modules/vite/package.json'))).version.startsWith('5.');
 const scenarios = ['metrics-reload', 'close-before-shutdown', 'close-deadline', 'live-exports', 'finite-import', 'finite-import-rejection', ...(!vite5 ? ['unresolved-import'] : []), ...(!vite5 && !kit3 ? ['unresolved-dependency'] : []), 'direct-import', 'direct-import-rejection', 'dependency-import', 'dependency-import-rejection', 'pending-recreate', 'pending-restart', ...(!kit3 ? ['pending-handler-switch'] : []), 'async-restart', 'platform-subscription-owner', 'platform-reset-guard', 'platform-reset-generation', 'platform-reset-global', 'platform-cleanup', 'platform-persistent', 'platform-persistent-shutdown', 'platform-persistent-current', 'platform-persistent-fixed', 'platform-persistent-nonextensible', 'platform-constrained-delete', 'platform-constrained-readonly', 'platform-constrained-cleanup', 'platform-constrained-setter', 'platform-constrained-fixed-setter', 'platform-constrained-add-setter', 'platform-constrained-remove-setter', 'platform-constrained-sealed-noop', 'platform-proto-resource', 'platform-foreign', 'platform-foreign-active', 'platform-init-throw', 'platform-throw', 'platform-timeout', 'platform-init-timeout', 'hung-init-save', 'hung-init-close', 'hung-init-restart', 'hung-shutdown-save', 'hung-shutdown-close', 'hung-shutdown-restart', 'handler-recreated', 'handler-recreated-interleaved', 'handler-renamed', 'handler-renamed-back', 'handler-discovered-recreated', 'handler-precedence', ...(!kit3 ? ['dependency-filtered'] : []), ...(!kit3 && !vite5 ? ['coordinator-replaced', 'coordinator-wrapped', 'coordinator-chained'] : []), 'configured-handler-created', 'dependency-syntax', 'dependency-created', 'dependency-transitive-created', ...(!kit3 ? ['handler-created'] : [])];
+const hooks = resolve(fixture, 'src', kit3 ? 'socket.js' : 'hooks.ws.js');
+const config = resolve(fixture, 'vite.config.js');
+const dependency = resolve(fixture, 'src/lifecycle-proof-state.js');
+const missing = resolve(fixture, 'src/lifecycle-proof-missing.js');
+const alternate = resolve(fixture, 'src/lifecycle-proof-alternate.js');
+const routeDir = resolve(fixture, 'src/routes/lifecycle-proof');
+const route = resolve(routeDir, '+server.js');
+const metricsFile = resolve(fixture, 'src/metrics.js');
+const kitConfig = resolve(fixture, 'svelte.config.js');
+const discoveredJs = resolve(fixture, 'src/hooks.ws.js');
+const discoveredTs = resolve(fixture, 'src/hooks.ws.ts');
+const created = [
+	dependency, missing, alternate, route, hooks + '.next', dependency + '.next',
+	missing + '.next', alternate + '.next', config + '.next', route + '.next',
+	discoveredTs, discoveredTs + '.next',
+	...(kit3 ? [discoveredJs, discoveredJs + '.next'] : [])
+];
 if (!scenario) {
+	const sources = [hooks, config, kitConfig, metricsFile, metricsFile + '.next', ...created];
 	for (const name of scenarios) {
 		const timeout = (name === 'platform-reset-generation' ? 100000 : 75000) + COLD_ROUTE_EXTRA_MS;
-		const result = spawnSync(process.execPath, [fileURLToPath(import.meta.url), '--fixture', fixture, '--scenario', name], { stdio: 'inherit', timeout });
+		const result = runSmokeChild([fileURLToPath(import.meta.url), '--fixture', fixture, '--scenario', name], timeout, sources, [routeDir]);
 		assert.equal(result.status, 0, name + ' failed: ' + (result.error?.message ?? ''));
 	}
-	const restartTimeout = 90000 + RESTART_SMOKE_MODES.length * COLD_ROUTE_EXTRA_MS;
-	const restart = spawnSync(process.execPath, [fileURLToPath(new URL('restart-smoke.mjs', import.meta.url)), '--fixture', fixture], { stdio: 'inherit', timeout: restartTimeout });
-	assert.equal(restart.status, 0, 'Restart lifecycle failed: ' + (restart.error?.message ?? ''));
+	runRestartSmoke(fixture);
 } else {
 	assert.ok(scenarios.includes(scenario), 'Unknown lifecycle scenario');
 	await run();
@@ -42,22 +58,10 @@ async function run() {
 	if (scenario === 'metrics-reload' && !kit3 && !vite5) process.env.FIXTURE_VARIANT = 'metrics';
 	const { createServer, version } = await import(pathToFileURL(resolve(fixture, 'node_modules/vite/dist/node/index.js')));
 	const { WebSocket } = await import(pathToFileURL(resolve(fixture, 'node_modules/ws/wrapper.mjs')));
-	const hooks = resolve(fixture, 'src', kit3 ? 'socket.js' : 'hooks.ws.js');
-	const config = resolve(fixture, 'vite.config.js');
-	const dependency = resolve(fixture, 'src/lifecycle-proof-state.js');
-	const missing = resolve(fixture, 'src/lifecycle-proof-missing.js');
-	const alternate = resolve(fixture, 'src/lifecycle-proof-alternate.js');
-	const routeDir = resolve(fixture, 'src/routes/lifecycle-proof');
-	const route = resolve(routeDir, '+server.js');
 	const originalHooks = readFileSync(hooks);
 	const originalConfig = readFileSync(config);
-	const metricsFile = resolve(fixture, 'src/metrics.js');
 	const originalMetrics = existsSync(metricsFile) ? readFileSync(metricsFile) : null;
-	const kitConfig = resolve(fixture, 'svelte.config.js');
 	const originalKitConfig = existsSync(kitConfig) ? readFileSync(kitConfig) : null;
-	const discoveredJs = resolve(fixture, 'src/hooks.ws.js');
-	const discoveredTs = resolve(fixture, 'src/hooks.ws.ts');
-	const created = [dependency, missing, alternate, route, hooks + '.next', dependency + '.next', config + '.next', route + '.next', discoveredTs, discoveredTs + '.next', ...(kit3 ? [discoveredJs, discoveredJs + '.next'] : [])];
 	for (const file of [...created, routeDir]) assert.equal(existsSync(file), false, file + ' must not exist');
 	const key = '__uwsLifecycleProof';
 	const probe = globalThis[key] = { events: [], active: new Set(), edits: 0, releases: [], diagnostics: [], resources: [] };
