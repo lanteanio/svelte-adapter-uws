@@ -16,7 +16,11 @@ import { installFakeRuntimeClock, releaseRuntimeClock } from './_helpers.js';
 
 vi.mock(import('yjs'), async (importOriginal) => {
 	const actual = await importOriginal();
-	return { ...actual, encodeStateAsUpdate: vi.fn(actual.encodeStateAsUpdate) };
+	return {
+		...actual,
+		decodeUpdate: vi.fn(actual.decodeUpdate),
+		encodeStateAsUpdate: vi.fn(actual.encodeStateAsUpdate)
+	};
 });
 
 /** Drain pending microtasks (promise chains between scripted timer steps). */
@@ -51,6 +55,32 @@ function captureUpdate(doc, fn) {
 	doc.off('update', grab);
 	return update;
 }
+
+it('admits anchored text inserts without a second Yjs decode', async () => {
+	const editor = new Y.Doc();
+	const seed = editor.getText('notes');
+	seed.insert(0, 'Weekly notes');
+	const initial = Y.encodeStateAsUpdate(editor);
+	const authority = createCrdtAuthority({ persist: { load: async () => initial } });
+	try {
+		await authority.acquire('document');
+		const edits = [
+			() => seed.insert(0, '!'),
+			() => seed.insert(seed.length, ' end'),
+			() => seed.insert(4, 'résumé 📄')
+		];
+		for (const edit of edits) {
+			const update = captureUpdate(editor, edit);
+			const decodesBefore = Y.decodeUpdate.mock.calls.length;
+			expect(authority.admitUpdate('document', update)).toMatchObject({ ok: true, applied: true });
+			expect(Y.decodeUpdate.mock.calls).toHaveLength(decodesBefore);
+			expect(authority.diff('document')).toEqual(Y.encodeStateAsUpdate(editor));
+		}
+	} finally {
+		editor.destroy();
+		authority.destroy();
+	}
+});
 
 describe('bounded nested removals', () => {
 	it.each([true, false])('fast-paths a bounded pure removal with gc=%s', async (gc) => {

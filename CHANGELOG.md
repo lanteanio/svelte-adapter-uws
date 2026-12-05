@@ -192,6 +192,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- CRDT admission checks ordinary anchored text inserts directly before Yjs applies them. Multi-item updates, unresolved anchors and pending merges use the full integration preview.
+
 - The upgrade-hook docs explain how HTTP 401 refusals are counted when a client retries the handshake. Each request can invoke the hook, record its own rejection, and consume its own production rate-limit unit.
 
 - A refused WebSocket upgrade or an unanswered handshake now retries even when the runtime never emits a close event, as Node 22 can do. Each retry runs `resolveUrl` again when configured, and a late close from the abandoned socket cannot start a second retry.

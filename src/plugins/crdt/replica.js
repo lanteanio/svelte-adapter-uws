@@ -54,6 +54,7 @@
  * @module svelte-adapter-uws/plugins/crdt/replica
  */
 
+import { isUtf8 } from 'node:buffer';
 import * as Y from 'yjs';
 import { now, monotonicNow, randomU32, setTimer, clearTimer } from '../../runtime/runtime.js';
 
@@ -734,6 +735,16 @@ const EMPTY_UPDATE_ANALYSIS = Object.freeze({
 	numDeleteRanges: 0
 });
 
+const TEXT_INSERT_ANALYSIS = Object.freeze({
+	valid: true,
+	noop: false,
+	createsPending: false,
+	hasComplexDelete: false,
+	cascadeItems: 0,
+	numStructs: 1,
+	numDeleteRanges: 0
+});
+
 /**
  * Look up an already-integrated `Y.AbstractType` container on `doc` from a
  * canonical parent key (`r:<name>` or `i:<client>:<clock>`). Returns `null`
@@ -796,6 +807,59 @@ function countCascadeItems(type, limit) {
 }
 
 /**
+ * Find the shared list containing an integrated anchor without splitting it.
+ * @param {Uint8Array} u8
+ * @param {{ pos: number }} state
+ * @param {Y.Doc} doc
+ * @returns {Y.AbstractType | null}
+ */
+function readTextAnchorParent(u8, state, doc) {
+	const client = readStrictVarUint(u8, state);
+	const clock = readStrictVarUint(u8, state);
+	if (client < 0 || clock < 0) return null;
+	const items = doc.store.clients.get(client);
+	if (!items?.length || clock < items[0].id.clock) return null;
+	const last = items[items.length - 1];
+	if (clock >= last.id.clock + last.length) return null;
+	const item = items[Y.findIndexSS(items, clock)];
+	return item instanceof Y.Item && item.parentSub === null && item.parent instanceof Y.AbstractType
+		? item.parent
+		: null;
+}
+
+/**
+ * Validate the complete single-item V1 encoding of an anchored text insert.
+ * The anchors must be integrated list neighbors in the same container.
+ * An unfamiliar shape needs the general scanner and integration preview.
+ * @param {Uint8Array} u8
+ * @param {Y.Doc} doc
+ */
+function isAnchoredTextInsert(u8, doc) {
+	// Exactly one client section and one struct, with no pending retry work.
+	if (u8[0] !== 1 || u8[1] !== 1 || doc.store.pendingStructs || doc.store.pendingDs) return false;
+	const state = { pos: 2 };
+	const client = readStrictVarUint(u8, state);
+	const clock = readStrictVarUint(u8, state);
+	if (client < 0 || clock < 0 || clock !== Y.getState(doc.store, client)) return false;
+	const info = u8[state.pos++];
+	// ContentString, no keyed parent and at least one inherited anchor.
+	if ((info & 63) !== 4 || (info & 192) === 0) return false;
+	const hasLeft = (info & 128) !== 0;
+	const left = hasLeft ? readTextAnchorParent(u8, state, doc) : null;
+	if (hasLeft && left === null) return false;
+	if ((info & 64) !== 0) {
+		const right = readTextAnchorParent(u8, state, doc);
+		if (right === null || (hasLeft && left !== right)) return false;
+	}
+	const length = readStrictVarUint(u8, state);
+	const end = state.pos + length;
+	// The UTF-16 clock advance cannot exceed the valid UTF-8 byte length.
+	// The only byte after the string is the zero DeleteSet client count.
+	if (length <= 0 || !Number.isSafeInteger(clock + length) || end !== u8.length - 1 || u8[end] !== 0) return false;
+	return length === 1 ? u8[state.pos] < 128 : isUtf8(u8.subarray(state.pos, end));
+}
+
+/**
  * Fully decode, structurally validate, and classify an inbound Yjs v1 update
  * BEFORE applying it to the authoritative `Y.Doc`, including a read-only
  * dry-run of struct integration and any triggered `pendingStructs` retry.
@@ -821,6 +885,7 @@ function countCascadeItems(type, limit) {
 function analyzeUpdate(u8, doc) {
 	// Canonical empty Yjs v1 update (`numClients = 0, numDsClients = 0`).
 	if (u8.length === 2 && u8[0] === 0 && u8[1] === 0) return EMPTY_UPDATE_ANALYSIS;
+	if (isAnchoredTextInsert(u8, doc)) return TEXT_INSERT_ANALYSIS;
 	if (!scanUpdateV1(u8)) return INVALID_UPDATE_ANALYSIS;
 	let decoded;
 	try {
@@ -1152,22 +1217,6 @@ function analyzeUpdate(u8, doc) {
 			}
 		}
 		return { ok: true, restByClient };
-	}
-
-	// A single contiguous text insert with a resolved list parent can
-	// integrate without an overlay. Framing, IDs and both anchors have the
-	// same validation as the general path. Gaps, overlaps, keyed items and
-	// pending work still go through the full integration simulation.
-	const first = decoded.structs[0];
-	if (decoded.structs.length === 1 && first instanceof Y.Item && first.content instanceof Y.ContentString &&
-		numDeleteRanges === 0 && !doc.store.pendingStructs && !doc.store.pendingDs) {
-		const item = incomingByClient.get(first.id.client)[0];
-		if (item.clock === vGetState(item.client)) {
-			const { ok, resolvedParent } = vResolveItem(item);
-			if (ok && resolvedParent?.parentSub === null) {
-				return { valid: true, noop: false, createsPending: false, hasComplexDelete: false, numStructs: 1, numDeleteRanges: 0 };
-			}
-		}
 	}
 
 	const pass1 = simulateIntegrate(incomingByClient);
