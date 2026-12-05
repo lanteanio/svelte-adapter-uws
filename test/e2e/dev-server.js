@@ -3,6 +3,7 @@
 import { createServer } from 'vite';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { FIXTURE_VARIANTS } from '../fixture/variants.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const fixtureDir = path.resolve(__dirname, '../fixture');
@@ -16,10 +17,18 @@ if (!port) {
 	process.exit(1);
 }
 
+// The fixture is shared with the production builds and can contain many
+// generated variants after the unit suite. Those outputs are not HMR inputs.
+const buildDirectories = new Set(['.svelte-kit-fixture', ...Object.values(FIXTURE_VARIANTS).map(variant => variant.out)]);
+
 const server = await createServer({
 	configFile: path.join(fixtureDir, 'vite.config.js'),
 	root: fixtureDir,
-	server: { port, strictPort: true }
+	server: {
+		port,
+		strictPort: true,
+		watch: { ignored: file => buildDirectories.has(path.relative(fixtureDir, file).split(path.sep)[0]) }
+	}
 });
 await server.listen();
 server.printUrls();

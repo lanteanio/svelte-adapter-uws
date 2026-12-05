@@ -39,12 +39,13 @@ test('canvas mount boots the render worker and remote movers paint without touch
 		} catch { /* longtask unsupported: counter stays 0 */ }
 	});
 
-	const workerPromise = page.waitForEvent('worker', { timeout: 15000 });
-	await page.goto('/cursors');
+	const [worker] = await Promise.all([
+		page.waitForEvent('worker', { timeout: 15000 }),
+		page.goto('/cursors')
+	]);
 	await expect(page.locator('#mounted')).toHaveText('true');
 
 	// The worker chunk resolved through the consumer bundler and booted.
-	const worker = await workerPromise;
 	expect(worker.url()).toContain('cursor-worker');
 
 	const blank = await page.locator('#cursor-canvas').screenshot();

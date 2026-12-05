@@ -7,8 +7,8 @@ import path from 'node:path';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const fixtureDir = path.resolve(__dirname, '../fixture');
 
-// Build first
-execSync('npx vite build', { cwd: fixtureDir, stdio: 'pipe' });
+// Keep the build's generated Kit modules separate from the live dev server.
+execSync('npx vite build', { cwd: fixtureDir, stdio: 'pipe', env: { ...process.env, FIXTURE_TEST_BUILD: '1' } });
 
 // Set port via env (the built server reads PORT). Port arrives as
 // argv[2] from global-setup; fallback to E2E_PROD_PORT so this script
