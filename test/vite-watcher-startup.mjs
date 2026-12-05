@@ -1064,6 +1064,14 @@ ${holdThroughClear ? `if (import.meta.hot) import.meta.hot.on('vite:beforeFullRe
 			return {
 				close,
 				evaluations: life.evaluations,
+				async directRevision(revision) {
+					writeFileSync(shared, sharedCode(revision));
+					const graph = server.environments?.ssr?.moduleGraph ?? server.moduleGraph;
+					const node = graph.getModuleById(viteFile(shared));
+					assert.ok(node, 'The shared dependency must have a graph node');
+					graph.invalidateModule(node);
+					return (await loadMod(server, shared)).state;
+				},
 				racingImportStarted,
 				server,
 				async authStatus() {
@@ -1112,6 +1120,14 @@ ${holdThroughClear ? `if (import.meta.hot) import.meta.hot.on('vite:beforeFullRe
 			app.edit(3);
 			await app.current(3);
 			assert.deepEqual(app.evaluations, [1, 2, 3], 'Each revision evaluates once across HTTP and WebSocket');
+		} finally { await app.close(); }
+	});
+
+	it('loads a newer handler dependency revision without an adapter reload', async () => {
+		const app = await sharedDependencyApp({ httpFirst: false });
+		try {
+			await app.server.watcher.close();
+			assert.equal((await app.directRevision(2)).revision, 2);
 		} finally { await app.close(); }
 	});
 
