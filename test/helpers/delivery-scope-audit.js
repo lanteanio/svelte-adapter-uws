@@ -66,23 +66,6 @@ function isLoop(node) {
 		node.type === 'WhileStatement' || node.type === 'DoWhileStatement';
 }
 
-function children(node) {
-	const out = [];
-	for (const [key, value] of Object.entries(node)) {
-		if (key === 'start' || key === 'end' || key === 'loc' || key === 'range') continue;
-		if (Array.isArray(value)) { for (const child of value) if (child && typeof child.type === 'string') out.push(child); }
-		else if (value && typeof value.type === 'string') out.push(value);
-	}
-	return out;
-}
-
-function walk(node, visit, ancestors = []) {
-	if (!node || typeof node.type !== 'string') return;
-	visit(node, ancestors);
-	const next = [...ancestors, node];
-	for (const child of children(node)) walk(child, visit, next);
-}
-
 function isGateCall(node, methods) {
 	return node?.type === 'CallExpression' && node.callee.type === 'MemberExpression' && !node.callee.computed &&
 		node.callee.object.type === 'Identifier' && node.callee.object.name === GATE_NAME &&
@@ -113,6 +96,31 @@ export function auditDeliveryScopes(modules) {
 	const files = modules.map(({ file, source }) => ({
 		file, source, ast: acorn.parse(source, { ecmaVersion: 'latest', sourceType: 'module' })
 	}));
+	// All audit passes read the same ASTs. Discover their links once per audit.
+	const childNodes = new WeakMap();
+	function children(node) {
+		const cached = childNodes.get(node);
+		if (cached) return cached;
+		const out = [];
+		for (const [key, value] of Object.entries(node)) {
+			if (key === 'start' || key === 'end' || key === 'loc' || key === 'range') continue;
+			if (Array.isArray(value)) {
+				for (const child of value) if (child && typeof child.type === 'string') out.push(child);
+			} else if (value && typeof value.type === 'string') {
+				out.push(value);
+			}
+		}
+		childNodes.set(node, out);
+		return out;
+	}
+	function walk(node, visit, ancestors = []) {
+		if (!node || typeof node.type !== 'string') return;
+		visit(node, ancestors);
+		ancestors.push(node);
+		for (const child of children(node)) walk(child, visit, ancestors);
+		ancestors.pop();
+	}
+
 	const byFile = new Map(files.map((entry) => [entry.file, entry]));
 	const resolveImport = (from, specifier) => {
 		if (!specifier.startsWith('.')) return null;
@@ -201,12 +209,12 @@ export function auditDeliveryScopes(modules) {
 	function named(file, node, ancestors = []) {
 		const table = tables.get(file);
 		if (node.type === 'Identifier') {
-			if (shadowed(file, node.name, ancestors)) return [];
 			const local = table.bare.get(node.name);
-			if (local) return local.map((fn) => ({ file, fn }));
 			const imported = table.imports.get(node.name);
-			if (imported) return (tables.get(imported.file).bare.get(imported.name) ?? []).map((fn) => ({ file: imported.file, fn }));
 			const methodAlias = table.methodAliases.get(node.name);
+			if ((!local && !imported && !methodAlias) || shadowed(file, node.name, ancestors)) return [];
+			if (local) return local.map((fn) => ({ file, fn }));
+			if (imported) return (tables.get(imported.file).bare.get(imported.name) ?? []).map((fn) => ({ file: imported.file, fn }));
 			if (methodAlias) {
 				const found = [];
 				for (const method of table.methods.get(methodAlias) ?? []) {
@@ -273,30 +281,45 @@ export function auditDeliveryScopes(modules) {
 	const walkRun = (node, visit, ancestors = []) => {
 		if (!node || typeof node.type !== 'string' || definitions.has(node)) return;
 		visit(node, ancestors);
-		const next = [...ancestors, node];
-		for (const child of children(node)) walkRun(child, visit, next);
+		ancestors.push(node);
+		for (const child of children(node)) walkRun(child, visit, ancestors);
+		ancestors.pop();
 	};
+	// Resolve the call edges once and follow them back from direct gate callers.
+	// A recursive call chain with no gate caller never enters the worklist.
+	const callers = new Map();
 	const reaching = new Set();
-	let changed = true;
-	while (changed) {
-		changed = false;
-		for (const { file, fn } of allFunctions) {
-			if (reaching.has(fn)) continue;
-			let reaches = false;
-			walkRun(fn.body, (node, ancestors) => {
-				if (reaches || node.type !== 'CallExpression') return;
-				const path = [fn, ...ancestors];
-				if (isGateCall(node, DECIDING_GATE_METHODS) || targets(file, node, path).some((t) => reaching.has(t.fn))) {
-					reaches = true;
-					return;
-				}
-				// A named callback may execute inside the call, including cork().
-				// A timer, promise or event listener runs as a later operation.
-				reaches = node.arguments.some((arg) => (arg.type === 'Identifier' || arg.type === 'MemberExpression') &&
-					!laterCallback(file, node, arg) && named(file, arg, path).some((t) => reaching.has(t.fn)));
-			});
-			if (reaches) { reaching.add(fn); changed = true; }
+	const pending = [];
+	const markReaching = (fn) => {
+		if (reaching.has(fn)) return;
+		reaching.add(fn);
+		pending.push(fn);
+	};
+	const recordCallers = (targets, caller) => {
+		for (const { fn } of targets) {
+			if (!callers.has(fn)) callers.set(fn, new Set());
+			callers.get(fn).add(caller);
 		}
+	};
+	for (const { file, fn } of allFunctions) {
+		walkRun(fn.body, (node, ancestors) => {
+			if (node.type !== 'CallExpression' || reaching.has(fn)) return;
+			if (isGateCall(node, DECIDING_GATE_METHODS)) {
+				markReaching(fn);
+				return;
+			}
+			const path = [fn, ...ancestors];
+			recordCallers(targets(file, node, path), fn);
+			// Named synchronous callbacks can run inside the call.
+			for (const arg of node.arguments) {
+				if ((arg.type === 'Identifier' || arg.type === 'MemberExpression') && !laterCallback(file, node, arg)) {
+					recordCallers(named(file, arg, path), fn);
+				}
+			}
+		});
+	}
+	for (let i = 0; i < pending.length; i++) {
+		for (const caller of callers.get(pending[i]) ?? []) markReaching(caller);
 	}
 	const callsOnce = (call) => call.callee.type === 'MemberExpression' && !call.callee.computed &&
 		ONCE_METHODS.has(call.callee.property.name);
@@ -355,7 +378,7 @@ export function auditDeliveryScopes(modules) {
 	}
 	const scopedFunctions = new Set();
 	const insideScope = (ancestors) => ancestors.some((node) => scopeBlocks.has(node) || scopedFunctions.has(node));
-	changed = true;
+	let changed = true;
 	while (changed) {
 		changed = false;
 		for (const { fn } of allFunctions) {

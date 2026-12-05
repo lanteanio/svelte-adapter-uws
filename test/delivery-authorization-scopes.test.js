@@ -283,6 +283,29 @@ describe('delivery authorization fan-out scopes', () => {
 			.toEqual([caller + ':platform.many:loop', helper + ':fanOut:loop'].sort());
 	});
 
+	it('follows imported recursive calls only when the cycle reaches a deciding call', () => {
+		const relay = 'src/relay.js';
+		const listener = 'src/listener.js';
+		const modules = (tail) => [{
+			file: relay,
+			source: `import { forward } from './listener.js';
+				export function deliver(ws, again) { return forward(ws, again); }
+				export function broadcast(sockets) {
+					for (const ws of sockets) deliver(ws, true);
+				}`
+		}, {
+			file: listener,
+			source: `import { deliver } from './relay.js';
+				import { deliveryAuthorization } from './delivery-authorization.js';
+				export function forward(ws, again) {
+					if (again) return deliver(ws, false);
+					${tail}
+				}`
+		}];
+		expect(audit(modules('return deliveryAuthorization.send(ws, "frame");'))).toEqual([relay + ':broadcast:loop']);
+		expect(audit(modules('return ws;'))).toEqual([]);
+	});
+
 	it('reports a production fan-out whose scope is removed', () => {
 		const platform = 'src/runtime/handler/platform.js';
 		const source = read(platform);
