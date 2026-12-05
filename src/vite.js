@@ -3026,6 +3026,7 @@ export default function uws(options = {}) {
 		if (!state) return Promise.resolve();
 		if (state.stopping) return state.stopping;
 		state.closed = true;
+		state.startupUpdate?.release();
 		state.runnerLoads?.clear();
 		state.supersededFetches?.clear();
 		state.repairRunnerGraph = false;
@@ -3282,6 +3283,7 @@ export default function uws(options = {}) {
 		const work = (async () => {
 			await gate;
 			await state.listening;
+			if (state.startupUpdate) await state.startupUpdate.ready;
 			if (!isCurrent(state, generation)) return;
 			state.activeLoad = activeLoad;
 			if (!useEnvironmentRunner) {
@@ -3981,6 +3983,25 @@ export default function uws(options = {}) {
 		return false;
 	}
 
+	function trackStartupUpdate(state, file) {
+		// Vite can await a plugin's watchChange before it invalidates a startup
+		// save. A preloaded handler is stale until that update has finished.
+		if (!state.startupUpdate) {
+			const { promise: ready, resolve, reject } = Promise.withResolvers();
+			const timer = setTimeout(() => {
+				reject(new Error('The initial Vite file update did not finish within 30 seconds.'));
+			}, lifecycleTimeout);
+			timer.unref?.();
+			void ready.catch(() => {});
+			state.startupUpdate = { files: new Set(), ready, release() {
+				clearTimeout(timer);
+				state.startupUpdate = null;
+				resolve();
+			} };
+		}
+		state.startupUpdate.files.add(file);
+	}
+
 	function connectLegacyReload(server, state) {
 		if (server.config.server.hmr === false) {
 			if (!server.environments) watchLegacyInvalidation(server.moduleGraph);
@@ -4017,6 +4038,8 @@ export default function uws(options = {}) {
 				try {
 					await runLevel(chain.length - 1, server, update);
 				} finally {
+					const startup = state.startupUpdate;
+					if (startup?.files.delete(transaction?.startupFile) && startup.files.size === 0) startup.release();
 					if (counted) {
 						state.legacyUpdates = Math.max(0, state.legacyUpdates - 1);
 						if (state.legacyUpdates === 0 && state.legacyUpdateWaiters?.size) {
@@ -4134,6 +4157,13 @@ export default function uws(options = {}) {
 						// server a config change restarted, counts per state, so it
 						// settles what it counted wherever it is read.
 						const token = { counts: Object.create(null) };
+						if (state.reconcilingStartup && event === 'change') {
+							const file = watcherFile(server, args[0]);
+							if ((state.path && samePath(file, state.path)) || (state.metrics && samePath(file, state.metrics))) {
+								token.startupFile = file;
+								trackStartupUpdate(state, file);
+							}
+						}
 						return coordinatorScope.run(undefined, () => legacyTransaction.run(token, () => callback.apply(this, args)));
 					}
 					const fileEvent = { file: watcherFile(server, args[0]), dirty: false };
@@ -6360,7 +6390,10 @@ export default function uws(options = {}) {
 			// All configureServer hooks must register their watcher listeners before
 			// a repaired startup event can suppress its delayed backend notification.
 			return () => queueMicrotask(() => {
-				if (!state.closed && lifecycleState === state) handlerWatch?.activate();
+				if (state.closed || lifecycleState !== state || !handlerWatch) return;
+				state.reconcilingStartup = true;
+				try { handlerWatch.activate(); }
+				finally { state.reconcilingStartup = false; }
 			});
 		},
 		async watchChange(id, change) {

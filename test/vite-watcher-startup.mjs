@@ -44,7 +44,7 @@ async function boundedPreload(promise, label, timeout = 5000) {
 	finally { clearTimeout(timer); }
 }
 
-async function fixture({ shape = 'auto', mode = 'legacy', startup = 'change', dropBackend = true, sharedPlugin, beforePreload, observerPost = false, watchCwd = false, handlerQuery = '', loaderCase } = {}) {
+async function fixture({ shape = 'auto', mode = 'legacy', startup = 'change', dropBackend = true, sharedPlugin, beforePreload, observerPost = false, watchCwd = false, handlerQuery = '', loaderCase, onWatchChange } = {}) {
 	const root = await mkdtemp(path.join(base, 'app-'));
 	const key = 'watcher-lifecycle:' + root;
 	const life = globalThis[key] = { events: [], active: new Set(), failures: 0, failureVersions: [], error: new Error('shared startup failure') };
@@ -292,7 +292,10 @@ export function open(ws) { state.count++; ws.send(JSON.stringify({ version, id, 
 			if (vite5 || loaderCase === 'post' || sharedEntries) return preload;
 			await preload();
 		},
-		watchChange() { updates++; }
+		watchChange(file, change) {
+			updates++;
+			return onWatchChange?.(file, change);
+		}
 	}, sharedPlugin ?? uws({ ...options, allowedOrigins: '*' }), {
 		name: 'late-handler-observer',
 		handleHotUpdate({ file }) {
@@ -436,6 +439,36 @@ for (const mode of modes) describe('startup file reconciliation in ' + mode, { t
 			assert.deepEqual(next.state, await f.http());
 			assert.deepEqual(f.life.events.map(([kind, value]) => [kind, value]), [...initial, ['shutdown', 2], ['init', 2]]);
 		} finally { await f.close(); }
+	});
+
+	if (!vite5 && mode === 'legacy') it('waits for Vite to invalidate a startup edit before admitting the first socket', async () => {
+		let enterUpdate, releaseUpdate;
+		const updateStarted = new Promise(resolve => { enterUpdate = resolve; });
+		const updateReleased = new Promise(resolve => { releaseUpdate = resolve; });
+		const f = await fixture({
+			mode, shape: 'custom-outside',
+			onWatchChange(file, change) {
+				if (change.event !== 'update' || path.basename(file) !== 'custom.js') return;
+				enterUpdate();
+				return updateReleased;
+			}
+		});
+		try {
+			await boundedPreload(updateStarted, 'The startup update must reach the watcher hook');
+			const upgrading = once(f.server.httpServer, 'upgrade', { signal: AbortSignal.timeout(5000) });
+			const connecting = f.connect();
+			void connecting.catch(() => {});
+			await upgrading;
+			const premature = await Promise.race([connecting, delay(60, null)]);
+			assert.equal(premature, null, 'The cached old handler must not admit the socket during the startup update');
+			assert.deepEqual(f.life.events, []);
+			releaseUpdate();
+			const current = await connecting;
+			assert.equal(current.version, 2);
+			assert.notEqual(current.id, f.preloaded.id);
+			assert.deepEqual(current.state, await f.http());
+			assert.deepEqual(f.life.events.map(([kind, revision]) => [kind, revision]), [['init', 2]]);
+		} finally { releaseUpdate(); await f.close(); }
 	});
 
 	for (const shape of ['custom', 'custom-outside']) it('keeps an unchanged preloaded namespace for ' + shape, async () => {
