@@ -160,10 +160,12 @@ function watchLegacySsrUrls(server, state) {
 		const ids = [canonical];
 		const urls = legacyGraphUrls(server, ids);
 		const foreign = [...legacyImports].filter(entry => entry.server !== server &&
-			sharesUrl(urls, legacyGraphUrls(entry.server, entry.ids)));
+			sharesUrl(urls, legacyGraphUrls(entry.server, entry.ids, entry.startedAt)));
 		if (foreign.length) {
+			state.legacyHttpWaiters = (state.legacyHttpWaiters ?? 0) + 1;
 			return Promise.allSettled(foreign.map(entry => entry.loading))
-				.then(() => ssrLoadModule.call(this, url, ...args));
+				.then(() => ssrLoadModule.call(this, url, ...args))
+				.finally(() => { state.legacyHttpWaiters--; });
 		}
 		const invalidatedAt = node.lastInvalidationTimestamp;
 		const loading = load.call(this, canonical, ...args);
@@ -200,7 +202,8 @@ function legacyGraphUrls(server, ids, pendingSince = null) {
 		// A node invalidated while it was still evaluating, during this import,
 		// has neither namespace nor error and is still pending in Vite.
 		const invalidated = !node.ssrModule && !node.ssrError && invalidatedMidEvaluation.get(node) >= pendingSince;
-		const pending = (node.ssrModule && !Object.isFrozen(node.ssrModule) && !node.ssrError) || invalidated;
+		const pending = (node.ssrModule && !Object.isFrozen(node.ssrModule) && !node.ssrError) || invalidated ||
+			server._pendingRequests?.has?.('ssr:' + node.url);
 		if (node.url && (pendingSince === null || pending)) urls.add(node.url);
 		for (const next of node.ssrImportedModules ?? node.importedModules ?? []) queue.push(next);
 	}
@@ -273,7 +276,7 @@ const sharesUrl = (a, b) => { for (const url of a) if (b.has(url)) return true; 
 // the same root imports the same file under the same key.
 async function collidingLegacyImports(server, ids) {
 	const colliding = [...legacyImports].filter(entry => entry.server === server && !entry.joinable?.());
-	const collides = (own, entry) => sharesUrl(own, legacyGraphUrls(entry.server, entry.ids, entry.joinable ? null : entry.startedAt));
+	const collides = (own, entry) => sharesUrl(own, legacyGraphUrls(entry.server, entry.ids, entry.startedAt));
 	const others = () => [...legacyImports].filter(entry => entry.server !== server && !colliding.includes(entry));
 	if (others().length === 0) return colliding;
 	let own = legacyGraphUrls(server, ids);
@@ -3263,12 +3266,12 @@ export default function uws(options = {}) {
 				state.importPending = true;
 				handlerFailed = true;
 				console.error('[adapter-uws] A Vite 5 WebSocket handler import is still pending. ' + legacyImportMessage);
+				const httpWaiting = state.legacyHttpWaiters > 0 && unfinished.every(entry => entry.server !== state.server);
 				await enqueueLifecycle(state, () => retireHandlers(state));
 				void Promise.allSettled(unfinished.map(entry => entry.loading)).then(() => {
-					// A foreign HTTP import did not touch this server's graph.
-					// An HTTP call waiting for that same import may already have
-					// installed this server's current dependency when we resume.
-					if (unfinished.every(entry => entry.server !== state.server && entry.joinable)) {
+					// A local HTTP import that also waited for the other server
+					// may already have installed our current dependency.
+					if (httpWaiting) {
 						if (isCurrent(state, generation)) void reloadHandlers(state);
 						return;
 					}

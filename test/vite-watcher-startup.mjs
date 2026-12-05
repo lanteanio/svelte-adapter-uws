@@ -890,20 +890,22 @@ export function open(ws) { ws.send(JSON.stringify({ id, state })); }
 		}
 	});
 
-	async function sharedDependencyApp({ httpFirst, editedRevision = 2, holdFirstTransform }) {
+	async function sharedDependencyApp({ httpFirst, editedRevision = 2, holdFirstTransform,
+		sharedName = 'shared.js', handlerName = 'hooks.ws.js', settledChild = false }) {
 		const root = await mkdtemp(path.join(base, `http-race-${mode}-`));
 		const key = `watcher-http-race:${mode}:${root}`;
 		const life = globalThis[key] = { events: [], active: new Set(), states: [] };
 		const srcDir = path.join(root, 'src');
 		await mkdir(srcDir, { recursive: true });
-		const shared = path.join(srcDir, 'shared.js');
+		const shared = path.join(srcDir, sharedName);
 		const route = path.join(srcDir, 'route.js');
-		const handler = path.join(srcDir, 'hooks.ws.js');
-		const sharedCode = revision => `export const state = { id: crypto.randomUUID(), revision: ${revision} };\n`;
+		const handler = path.join(srcDir, handlerName);
+		const sharedCode = revision => `${settledChild ? "import './settled.js';\n" : ''}export const state = { id: crypto.randomUUID(), revision: ${revision} };\n`;
 		await writeFile(path.join(root, 'package.json'), '{"type":"module"}\n');
+		if (settledChild) await writeFile(path.join(srcDir, 'settled.js'), 'export const value = 1;\n');
 		await writeFile(shared, sharedCode(1));
-		await writeFile(route, "export { state } from './shared.js';\n");
-		await writeFile(handler, `import { state } from './shared.js';
+		await writeFile(route, `export { state } from './${sharedName}';\n`);
+		await writeFile(handler, `import { state } from './${sharedName}';
 const life = globalThis[${JSON.stringify(key)}];
 export const id = crypto.randomUUID();
 export function init() { life.events.push(['init', state.revision, id]); life.states.push(state); life.active.add(id); }
@@ -964,7 +966,7 @@ export function open(ws) { ws.send(JSON.stringify({ id, state })); }
 						await delay(30);
 					}
 				}
-			}, uws({ allowedOrigins: '*' })]
+			}, uws({ allowedOrigins: '*', handler })]
 		});
 		ownedServers.add(server);
 		const sockets = [];
@@ -1042,13 +1044,16 @@ export function open(ws) { ws.send(JSON.stringify({ id, state })); }
 		} finally { await app.close(); }
 	});
 
-	if (vite5) it('keeps overlapping HTTP-first reloads isolated across Vite 5 roots', async () => {
+	if (vite5) for (const settledChild of [false, true]) it(settledChild
+		? 'does not block a Vite 5 HTTP-first reload on a foreign settled dependency'
+		: 'keeps overlapping HTTP-first reloads isolated across Vite 5 roots', async () => {
 		let firstTransformStarted;
 		const firstTransform = new Promise(resolve => { firstTransformStarted = resolve; });
 		let finish;
 		const firstMayFinish = new Promise(resolve => { finish = resolve; });
 		const first = await sharedDependencyApp({
 			httpFirst: true,
+			settledChild,
 			async holdFirstTransform() {
 				firstTransformStarted();
 				await firstMayFinish;
@@ -1056,13 +1061,22 @@ export function open(ws) { ws.send(JSON.stringify({ id, state })); }
 		});
 		let second;
 		try {
-			second = await sharedDependencyApp({ httpFirst: true, editedRevision: 3 });
+			second = await sharedDependencyApp({
+				httpFirst: true, editedRevision: 3, settledChild,
+				...(settledChild ? { sharedName: 'other.js', handlerName: 'other.ws.js' } : {})
+			});
 			first.edit();
 			await boundedPreload(firstTransform, 'First root did not begin its shared dependency transform');
 			second.edit();
 			await boundedPreload(second.racingImportStarted, 'Second root did not start its racing import');
-			// Keep the first URL pending while the second handler reaches its loader.
-			await delay(60);
+			if (settledChild) {
+				// The only URL the two roots share finished before this edit.
+				const secondState = await boundedPreload(second.racingState(), 'Second root waited for a settled dependency');
+				assert.deepEqual(secondState, await second.current(3));
+			} else {
+				// Keep the first URL pending while the second handler reaches its loader.
+				await delay(60);
+			}
 			finish();
 			const [firstRace, secondRace] = await Promise.all([first.racingState(), second.racingState()]);
 			const firstState = await first.current(2);
