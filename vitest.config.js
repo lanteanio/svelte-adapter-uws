@@ -1,6 +1,22 @@
 import { defineConfig } from 'vitest/config';
 
+let trimFixtureMaps = false;
+
 export default defineConfig({
+	plugins: [{
+		name: 'built-fixture-source-maps',
+		enforce: 'post',
+		configureVitest({ vitest }) {
+			trimFixtureMaps = !vitest.config.watch && !vitest.config.coverage.enabled;
+		},
+		transform(code, id) {
+			// Each compiled fixture already has its own source maps on disk.
+			// Only ordinary runs can skip Vitest's inlined copy.
+			if (trimFixtureMaps && /\/test\/fixture\/build(?:-[^/]+)?\/.*\.js(?:\?|$)/.test(id)) {
+				return { code, map: { mappings: '' } };
+			}
+		}
+	}],
 	// Disable dep discovery and pre-bundling. The vmForks pool loads modules
 	// through Node's own resolver, so Vite's pre-bundling is unused. A
 	// one-time dependency-discovery warning may appear on cold cache; subsequent runs
