@@ -1019,10 +1019,11 @@ export function open(ws) { ws.send(JSON.stringify({ id, state })); }
 					editStarted = true;
 					writeFileSync(shared, sharedCode(revision));
 				},
-				async current(revision) {
+				async current(revision, racing) {
 					return until(async () => {
 						const fresh = await connect();
 						assert.equal(fresh.state.revision, revision);
+						if (racing) assert.deepEqual(fresh.state, racing);
 						assert.deepEqual(fresh.state, await httpGet('/state'));
 						assert.deepEqual(fresh.state, await httpGet('/route'));
 						return fresh.state;
@@ -1045,7 +1046,7 @@ export function open(ws) { ws.send(JSON.stringify({ id, state })); }
 		try {
 			app.edit();
 			await boundedPreload(app.racingImportStarted, 'No HTTP import started during the update', 7000);
-			assert.deepEqual(await app.current(2), await app.racingState());
+			await app.current(2, await app.racingState());
 			// A second update still uses the shared graph.
 			await delay(120);
 			app.edit(3);
