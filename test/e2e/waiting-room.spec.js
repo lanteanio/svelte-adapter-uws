@@ -119,8 +119,10 @@ let offHolders = [];
 test.beforeAll(async () => {
 	// Two vite builds dominate this hook; give it a real budget.
 	test.setTimeout(360000);
-	execSync('npx vite build', { cwd: fixtureDir, stdio: 'pipe', env: { ...process.env, FIXTURE_VARIANT: 'waitingdefault' } });
-	execSync('npx vite build', { cwd: fixtureDir, stdio: 'pipe', env: { ...process.env, FIXTURE_VARIANT: 'waitingoff' } });
+	// Keep both variants' generated Kit modules separate from the live dev server.
+	const buildEnv = { ...process.env, FIXTURE_TEST_BUILD: '1' };
+	execSync('npx vite build', { cwd: fixtureDir, stdio: 'pipe', env: { ...buildEnv, FIXTURE_VARIANT: 'waitingdefault' } });
+	execSync('npx vite build', { cwd: fixtureDir, stdio: 'pipe', env: { ...buildEnv, FIXTURE_VARIANT: 'waitingoff' } });
 	roomPort = await pickFreePort();
 	roomServer = await startVariantServer(roomPort, 'build-waiting-default');
 	offPort = await pickFreePort();
