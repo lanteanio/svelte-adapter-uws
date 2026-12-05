@@ -26,15 +26,26 @@ const describeUWS = hasUWS ? describe : describe.skip;
 describeUWS('codec failure containment between real workers', () => {
 	let child;
 	const clients = [];
+	const socketErrors = [];
 	beforeAll(() => { expect(buildFixtureOnce('relaycodecfailure')).toBe(true); }, 400000);
 	afterEach(async () => {
-		for (const client of clients.splice(0)) client.ws.terminate();
-		if (child && child.exitCode === null && child.signalCode === null) {
-			const exit = once(child, 'exit');
-			child.kill('SIGKILL');
-			await exit;
+		try {
+			await Promise.all(clients.splice(0).map(({ ws }) => {
+				if (ws.readyState === WebSocket.CLOSED) return;
+				return new Promise(resolve => {
+					ws.once('close', resolve);
+					ws.terminate();
+				});
+			}));
+		} finally {
+			if (child && child.exitCode === null && child.signalCode === null) {
+				const exit = once(child, 'exit');
+				child.kill('SIGKILL');
+				await exit;
+			}
+			child = null;
 		}
-		child = null;
+		expect(socketErrors.splice(0)).toEqual([]);
 	});
 	async function boot(ring) {
 		const port = await freePort();
@@ -60,6 +71,7 @@ describeUWS('codec failure containment between real workers', () => {
 		const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`);
 		const client = { ws, frames: [], thread: null };
 		clients.push(client);
+		ws.on('error', error => socketErrors.push(error));
 		ws.on('message', (data, binary) => client.frames.push({ binary, value: binary ? parseBinaryFrame(data) : JSON.parse(data.toString()) }));
 		await once(ws, 'open');
 		client.thread = (await command(client, 'whoami', 'whoami')).threadId;
