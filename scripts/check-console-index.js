@@ -84,6 +84,8 @@ export const EXCLUDED = new Map(Object.entries({
 	'index.js': 'the build-time adapter; its output is build-log text an operator never sees at runtime',
 	'client.js': 'the browser client, printing into devtools for the developer of the page rather than the operator of the server',
 	'client-core.js': 'the browser connection opener, same audience as client.js',
+	'client-connect-options.js': 'browser client connection setup, same audience as client.js',
+	'client-stream-core.js': 'alternate transport connection opener, same audience as client.js',
 	'client-connection.js': 'the browser client connection, same audience as client.js',
 	'client-topics.js': 'the browser client topic plane, same audience as client.js',
 	'client-runtime.js': 'browser client internals, same audience as client.js',
