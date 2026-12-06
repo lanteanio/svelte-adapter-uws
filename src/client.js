@@ -123,7 +123,8 @@ export function bindIngress(kind, target) {
  * @param {import('./client.js').ConnectOptions} [options]
  * @returns {import('./client.js').WSConnection}
  */
-export function connect(options = {}) {
+export function connect(options = undefined) {
+	// connectCore owns the default object; the undefined default preserves connect.length.
 	return withTopics(connectCore(options));
 }
 

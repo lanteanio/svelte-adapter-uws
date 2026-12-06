@@ -14,7 +14,7 @@ import { createAuthPreflight, createUrlResolver, validateConnectOptions } from '
  */
 export function connectStreamCore(options, openSocket, helloCaps, prepare) {
 	validateConnectOptions(options);
-	if (singleton && !singletonClosed && singletonCreatedBy === 'implicit' && Object.keys(options).length > 0) {
+	if (singleton && !singletonClosed && singletonCreatedBy === 'implicit' && Object.keys(options).length) {
 		console.warn(
 			'[ws] connect() was called with options, but the connection already exists ' +
 			'(created automatically by on(), status, or ready()). ' +
