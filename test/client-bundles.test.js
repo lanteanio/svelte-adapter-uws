@@ -17,6 +17,7 @@
 // The `sideEffects` declaration in package.json is checked here too: every
 // module it leaves out must have no top-level code a bundler would keep.
 
+import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -34,22 +35,26 @@ const pkg = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'));
 
 /** Build the same sources with the transport seam restored to WebSocket-only code. */
 function webSocketOnlySource(file) {
-	const source = readFileSync(file, 'utf8');
+	let source = readFileSync(file, 'utf8');
+	const replace = (needle, replacement) => {
+		assert(source.includes(needle), `${file}: missing control needle ${JSON.stringify(needle)}`);
+		source = source.replaceAll(needle, replacement);
+	};
 	if (file.endsWith('client-connection.js')) {
-		return source
-			.replace('const SOCKET_CONNECTING = 0;\nexport const SOCKET_OPEN = 1;\n', '')
-			.replace(', openTransport = (url) => new WebSocket(url), helloCaps = buildHelloCaps)', ')')
-			.replace('openTransport(targetUrl)', 'new WebSocket(targetUrl)')
-			.replace('caps: helloCaps()', 'caps: buildHelloCaps()')
-			.replaceAll('SOCKET_CONNECTING', 'WebSocket.CONNECTING')
-			.replaceAll('SOCKET_OPEN', 'WebSocket.OPEN');
+		replace('const SOCKET_CONNECTING = 0;\nexport const SOCKET_OPEN = 1;\n', '');
+		replace(', openTransport = (url) => new WebSocket(url), helloCaps = buildHelloCaps)', ')');
+		replace('openTransport(targetUrl)', 'new WebSocket(targetUrl)');
+		replace('caps: helloCaps()', 'caps: buildHelloCaps()');
+		replace('SOCKET_CONNECTING', 'WebSocket.CONNECTING');
+		replace('SOCKET_OPEN', 'WebSocket.OPEN');
+	} else if (file.endsWith('client-ingress.js')) {
+		replace("import { SOCKET_OPEN } from './client-connection.js';\n", '');
+		replace('SOCKET_OPEN', 'WebSocket.OPEN');
+	} else {
+		replace('import { SOCKET_OPEN, singleton,', 'import { singleton,');
+		replace('SOCKET_OPEN', 'WebSocket.OPEN');
 	}
-	if (file.endsWith('client-ingress.js')) {
-		return source.replace("import { SOCKET_OPEN } from './client-connection.js';\n", '')
-			.replaceAll('SOCKET_OPEN', 'WebSocket.OPEN');
-	}
-	return source.replace('import { SOCKET_OPEN, singleton,', 'import { singleton,')
-		.replaceAll('SOCKET_OPEN', 'WebSocket.OPEN');
+	return source;
 }
 
 /**
