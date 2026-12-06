@@ -16,8 +16,7 @@ import { LEAVE_CLOSE_CODE, REVOCATION_CLOSE_CODE } from './runtime/utils/close-c
 const SOCKET_CONNECTING = 0;
 export const SOCKET_OPEN = 1;
 
-/** @typedef {typeof import('./client-webtransport-socket.js').openReliableStream} OpenStreamSocket */
-export const clientStreamFactory = Symbol();
+/** @typedef {ReturnType<typeof import('./client-webtransport-socket.js').openReliableStream>} StreamSocket */
 
 /** @type {ReturnType<typeof createConnection> | null} */
 export let singleton = null;
@@ -83,12 +82,10 @@ export function utf8ByteLength(s) {
  * The list is the same whether or not the bundle links the topic plane, so the
  * hello never depends on what an application imports. Without the plane there
  * is no subscription for the frames these capabilities enable to arrive on.
- * @param {boolean} useLiveness
  * @returns {string[]}
  */
-function buildHelloCaps(useLiveness) {
-	const caps = ['batch', 'lease', 'wire.ingress:1', 'game.fanout:1', 'relay.resync:1'];
-	if (useLiveness) caps.push('liveness:1');
+function buildHelloCaps() {
+	const caps = ['batch', 'lease', 'wire.ingress:1', 'game.fanout:1', 'relay.resync:1', 'liveness:1'];
 	for (const codec of wireCodecs.values()) {
 		const tokens = codec.capabilities || [codec.capability];
 		for (let i = 0; i < tokens.length; i++) caps.push(tokens[i]);
@@ -120,16 +117,44 @@ function wireCodecForTopic(topic) {
  * @param {boolean} [explicit]
  * @param {any} [urlResolver]
  * @param {any} [authPreflight]
- * @param {OpenStreamSocket | null} [openStream]
  * @returns {ReturnType<typeof createConnection>}
  */
-export function ensureConnection(options, explicit = false, urlResolver = null, authPreflight = null, openStream = null) {
+export function ensureConnection(options, explicit = false, urlResolver = null, authPreflight = null) {
 	if (!singleton || (explicit && singletonClosed)) {
 		const followers = [...connectionFollowers];
-		const connection = createConnection(options || {}, urlResolver, authPreflight, openStream);
+		const connection = createConnection(options || {}, urlResolver, authPreflight);
 		singletonCreatedBy = explicit ? 'explicit' : 'implicit';
 		singletonClosed = false;
 		singleton = connection;
+		connection._start();
+		for (const follow of followers) {
+			if (singleton !== connection) break;
+			if (connectionFollowers.has(follow)) follow(connection);
+		}
+	}
+	return singleton;
+}
+
+/**
+ * Ensure the explicit singleton with an alternate transport policy. The
+ * ordinary connector tree-shakes this entry; `prepare` runs before startup so
+ * synchronous followers see the fully adapted connection.
+ * @param {import('./client.js').ConnectOptions} options
+ * @param {any} urlResolver
+ * @param {any} authPreflight
+ * @param {(url: string) => WebSocket | StreamSocket} openSocket
+ * @param {() => string[]} helloCaps
+ * @param {(connection: any) => void} prepare
+ * @returns {ReturnType<typeof createConnection>}
+ */
+export function ensureTransportConnection(options, urlResolver, authPreflight, openSocket, helloCaps, prepare) {
+	if (!singleton || singletonClosed) {
+		const followers = [...connectionFollowers];
+		const connection = createConnection(options || {}, urlResolver, authPreflight, openSocket, helloCaps);
+		singletonCreatedBy = 'explicit';
+		singletonClosed = false;
+		singleton = connection;
+		prepare(connection);
 		connection._start();
 		for (const follow of followers) {
 			if (singleton !== connection) break;
@@ -465,12 +490,13 @@ export function classifyCloseCode(code) {
  * @param {import('./client.js').ConnectOptions} options
  * @param {any} [urlResolver]
  * @param {any} [authPreflight]
- * @param {OpenStreamSocket | null} [openStream]
+ * @param {(url: string) => WebSocket | StreamSocket} [openTransport]
+ * @param {() => string[]} [helloCaps]
  * @returns {import('./client.js').WSConnection & { _onEvent: (topic: string, event: string) => import('svelte/store').Readable<unknown> }}
  *   the topic members (`on`, `_onEvent`, `subscribe`, `events` and the rest)
  *   arrive with the topic plane
  */
-function createConnection(options, urlResolver, authPreflight, openStream) {
+function createConnection(options, urlResolver, authPreflight, openTransport = (url) => new WebSocket(url), helloCaps = buildHelloCaps) {
 	const {
 		url,
 		refreshOnUnauthorized = false,
@@ -483,7 +509,7 @@ function createConnection(options, urlResolver, authPreflight, openStream) {
 
 	const hasExplicitTarget = Boolean(url || urlResolver);
 
-	/** @type {WebSocket | ReturnType<OpenStreamSocket> | null} */
+	/** @type {WebSocket | StreamSocket | null} */
 	let ws = null;
 
 	/** @type {ReturnType<typeof setTimer> | null} */
@@ -825,7 +851,7 @@ function createConnection(options, urlResolver, authPreflight, openStream) {
 	 */
 	function openSocket(targetUrl, generation) {
 		try {
-			ws = openStream ? openStream(targetUrl) : new WebSocket(targetUrl);
+			ws = openTransport(targetUrl);
 		} catch {
 			reconnectAttemptReserved = false;
 			if (urlResolver) failAttempt(generation, urlResolver.fail());
@@ -1265,7 +1291,8 @@ function createConnection(options, urlResolver, authPreflight, openStream) {
 			const serialized = serializeForSend(data);
 			// A caller's toJSON can pause or close the connection while serializing.
 			if (ws !== sock || sock.readyState !== SOCKET_OPEN) return false;
-			return sock.send(serialized) !== false;
+			sock.send(serialized);
+			return true;
 		} else if (debug) {
 			console.warn('[ws] send dropped (not connected) - use sendQueued() to queue messages for reconnect:', data, '\n  See: https://svti.me/send-dropped');
 		}
@@ -1284,7 +1311,8 @@ function createConnection(options, urlResolver, authPreflight, openStream) {
 	function sendSerialized(text) {
 		if (typeof text !== 'string') throw new TypeError('sendSerialized requires a string');
 		if (!ws || ws.readyState !== SOCKET_OPEN) return false;
-		return ws.send(text) !== false;
+		ws.send(text);
+		return true;
 	}
 
 	/**
@@ -1702,7 +1730,7 @@ function createConnection(options, urlResolver, authPreflight, openStream) {
 	// connect - is covered by buildHelloCaps() reading the registry at open).
 	function resendHello() {
 		if (ws && ws.readyState === SOCKET_OPEN) {
-			ws.send(JSON.stringify({ type: 'hello', caps: buildHelloCaps(!openStream) }));
+			ws.send(JSON.stringify({ type: 'hello', caps: helloCaps() }));
 		}
 	}
 
@@ -1743,8 +1771,8 @@ function createConnection(options, urlResolver, authPreflight, openStream) {
 			return ingress ??= factory(() => ws, debug, ingressOkSeen);
 		},
 		// An auxiliary WebSocket can reuse only this connection's static URL.
-		// Resolver grants and non-WebSocket carriages belong to the main connection.
-		_url() { return urlResolver || openStream ? null : getUrl(); },
+		// Resolver grants belong to the main connection.
+		_url() { return urlResolver ? null : getUrl(); },
 		simulateOffline,
 		resumeOnline,
 		close

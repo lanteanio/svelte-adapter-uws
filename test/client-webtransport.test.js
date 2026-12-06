@@ -211,6 +211,30 @@ describe('opt-in reliable connection', () => {
 		expect(TestTransport.opened).toHaveLength(1);
 	});
 
+	it('brands the connection before synchronous URL provider reentry', async () => {
+		setup();
+		let nested;
+		connection = connectWebTransport({
+			resolveUrl() {
+				nested = connectWebTransport({ url: HTTPS });
+				return { status: 'ok', url: HTTPS };
+			}
+		});
+		expect(nested).toBe(connection);
+		expect(connection._url()).toBeNull();
+		await expect.poll(() => TestTransport.opened.length).toBe(1);
+		expect(TestTransport.opened[0].url).toBe(HTTPS + '?lantean-cap=lantean.reliable%3A1');
+	});
+
+	it('rejects WebSocket URLs returned by a reliable URL provider', async () => {
+		setup();
+		connection = connectWebTransport({ resolveUrl: () => 'wss://localhost/ws' });
+		const failures = [];
+		connection.failure.subscribe((value) => { if (value) failures.push(value); });
+		await expect.poll(() => failures[0]?.diagnosticReason).toBe('invalid connection url');
+		expect(TestTransport.opened).toHaveLength(0);
+	});
+
 	it('does not open or deliver application records before welcome', async () => {
 		setup();
 		const { socket, peer } = observeStream();
@@ -301,6 +325,7 @@ describe('opt-in reliable connection', () => {
 		setup();
 		TestTransport.heldConnect = true;
 		connection = connectWebTransport({ url: HTTPS + '?ticket=a%20b' });
+		expect(connection._url()).toBeNull();
 		const peer = TestTransport.opened[0];
 		expect(peer.url).toBe(HTTPS + '?ticket=a%20b&lantean-cap=lantean.reliable%3A1');
 		expect(peer.openedStreams).toBe(0);

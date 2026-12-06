@@ -32,14 +32,35 @@ import { encodeValue } from '../src/runtime/wire-value.js';
 const root = fileURLToPath(new URL('../', import.meta.url));
 const pkg = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'));
 
+/** Build the same sources with the transport seam restored to WebSocket-only code. */
+function webSocketOnlySource(file) {
+	const source = readFileSync(file, 'utf8');
+	if (file.endsWith('client-connection.js')) {
+		return source
+			.replace('const SOCKET_CONNECTING = 0;\nexport const SOCKET_OPEN = 1;\n', '')
+			.replace(', openTransport = (url) => new WebSocket(url), helloCaps = buildHelloCaps)', ')')
+			.replace('openTransport(targetUrl)', 'new WebSocket(targetUrl)')
+			.replace('caps: helloCaps()', 'caps: buildHelloCaps()')
+			.replaceAll('SOCKET_CONNECTING', 'WebSocket.CONNECTING')
+			.replaceAll('SOCKET_OPEN', 'WebSocket.OPEN');
+	}
+	if (file.endsWith('client-ingress.js')) {
+		return source.replace("import { SOCKET_OPEN } from './client-connection.js';\n", '')
+			.replaceAll('SOCKET_OPEN', 'WebSocket.OPEN');
+	}
+	return source.replace('import { SOCKET_OPEN, singleton,', 'import { singleton,')
+		.replaceAll('SOCKET_OPEN', 'WebSocket.OPEN');
+}
+
 /**
  * Bundle one application entry the way the size figures are quoted: minified
  * ESM for the browser, `svelte` external, brotli at Node's default quality.
  * @param {string} contents
  * @param {boolean} [splitting]
  * @param {Record<string, string>} [define]
+ * @param {boolean} [webSocketControl]
  */
-async function bundleForBrowser(contents, splitting = false, define) {
+async function bundleForBrowser(contents, splitting = false, define, webSocketControl = false) {
 	const result = await build({
 		stdin: { contents, resolveDir: root, loader: 'js' },
 		bundle: true,
@@ -55,7 +76,16 @@ async function bundleForBrowser(contents, splitting = false, define) {
 		metafile: true,
 		...(splitting ? { splitting, outdir: 'split' } : { outfile: 'entry.js' }),
 		absWorkingDir: root,
-		logLevel: 'silent'
+		logLevel: 'silent',
+		...(webSocketControl ? { plugins: [{
+			name: 'websocket-only-control',
+			setup(build) {
+				build.onLoad({ filter: /client-(?:connection|ingress|topics)\.js$/ }, (args) => ({
+					contents: webSocketOnlySource(args.path),
+					loader: 'js'
+				}));
+			}
+		}] } : {})
 	});
 	if (splitting) {
 		const outputs = result.metafile.outputs;
@@ -158,6 +188,17 @@ describe('browser client bundle size', () => {
 			expect(bundle.brotli, `${measured}; smaller than recorded, update the record`).toBeGreaterThanOrEqual(RECORDED[name] - HEADROOM_BYTES);
 		});
 	}
+	it('adds no Brotli bytes to ordinary entries beyond the pre-WebTransport control', async () => {
+		for (const [name, contents] of Object.entries(ENTRIES)) {
+			const actual = await bundleForBrowser(contents);
+			const control = await bundleForBrowser(contents, false, undefined, true);
+			const measured = `${name}: ${actual.raw} raw / ${actual.brotli} brotli; control ${control.raw} raw / ${control.brotli} brotli`;
+			if (process.env.CLIENT_BUNDLE_REPORT === '1') console.log(measured);
+			expect(control.text, `${name}: control did not remove the transport seam`).not.toBe(actual.text);
+			expect(actual.brotli, measured).toBeLessThanOrEqual(control.brotli);
+		}
+	});
+
 	for (const [name, recorded] of Object.entries(PLUGIN_BROTLI)) {
 		it(`keeps "${name}" within ${HEADROOM_BYTES} brotli bytes of ${recorded}`, async () => {
 			const contents = 'export * from ' + JSON.stringify(pkg.name + '/plugins/' + name) + ';';
