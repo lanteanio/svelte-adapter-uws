@@ -73,28 +73,59 @@ describeUWS('pressure accounting on the built worker', () => {
 			const nextTick = counters.leaseSaturationTick;
 			await reportBacklog(busy, busyBacklog);
 			const visitor = await connectWithLease();
-			await reportBacklog(visitor, 1);
+			// Report maximum saturation (queued = 256 -> reported = 1.0) and close
+			// before the sample tick. With an eager latch this would have pinned
+			// pressure to (1 + 4/256) / 5 = 0.203125; deducting at close before
+			// samplePressure() ticks keeps the worker reading at expectedPressure.
+			await reportBacklog(visitor, MAX_QUEUED_REQUESTS);
 			expect(wsConnections.size).toBe(residentCount + 1);
-			expect(counters.leaseSaturationWindowSum).toBe((busyBacklog + 1) / MAX_QUEUED_REQUESTS);
+			expect(counters.leaseSaturationWindowSum).toBe(busyContribution + 1);
 			visitor.ws.close(1000);
 			await expect.poll(() => wsConnections.size).toBe(residentCount);
 			expect(counters.leaseSaturationTick).toBe(nextTick);
 			expect(counters.leaseSaturationWindowSum).toBe(busyContribution);
 			await expectLeaseSample(expectedPressure);
 
+			// Solo visitor bypass check: close residents, let a lone visitor report
+			// queued=256 and disconnect before the tick -> zero contribution, and a
+			// solo reporter joined by 3 healthy peers before the tick folds at 0.25.
+			for (const c of clients.splice(0)) c.close();
+			await expect.poll(() => wsConnections.size).toBe(0);
+			counters.leaseSaturationPeak = 0;
+			counters.leaseSaturationWindowSum = 0;
+
+			const soloVisitor = await connectWithLease();
+			expect(wsConnections.size).toBe(1);
+			await reportBacklog(soloVisitor, MAX_QUEUED_REQUESTS);
+			expect(counters.leaseSaturationWindowSum).toBe(1);
+			expect(counters.leaseSaturationPeak).toBe(0);
+			soloVisitor.ws.close(1000);
+			await expect.poll(() => wsConnections.size).toBe(0);
+			expect(counters.leaseSaturationWindowSum).toBe(0);
+			await expectLeaseSample(0);
+
+			const earlyReporter = await connectWithLease();
+			expect(wsConnections.size).toBe(1);
+			await reportBacklog(earlyReporter, MAX_QUEUED_REQUESTS);
+			expect(counters.leaseSaturationPeak).toBe(0);
+			for (let index = 1; index < residentCount; index++) await connectWithLease();
+			expect(wsConnections.size).toBe(residentCount);
+			await expectLeaseSample(1 / residentCount);
+
 			const topics = Array.from({ length: 103 }, (_, index) => `board:row-${index}`);
-			busy.send({ type: 'subscribe-batch', topics, ref: 1 });
+			const [subBusy, subPeer] = clients.slice(-2);
+			subBusy.send({ type: 'subscribe-batch', topics, ref: 1 });
 			for (const topic of topics) {
-				expect(await busy.waitFor((frame) => frame?.type === 'subscribed' && frame.ref === 1 && frame.topic === topic, 5000)).not.toBeNull();
+				expect(await subBusy.waitFor((frame) => frame?.type === 'subscribed' && frame.ref === 1 && frame.topic === topic, 5000)).not.toBeNull();
 			}
 			expect(counters.totalSubscriptions).toBe(topics.length);
 			expect(counters.excessSubscriptions).toBe(3);
-			const since = peer.frames.length;
-			peer.send({ type: 'request-n', n: 256 });
-			await expect.poll(() => peer.frames.slice(since).map((text) => JSON.parse(text)).find((frame) => frame.type === 'lease')?.count)
+			const since = subPeer.frames.length;
+			subPeer.send({ type: 'request-n', n: 256 });
+			await expect.poll(() => subPeer.frames.slice(since).map((text) => JSON.parse(text)).find((frame) => frame.type === 'lease')?.count)
 				.toBe(initialGrant?.parsed.count);
 
-			busy.close();
+			subBusy.close();
 			await expect.poll(() => counters.excessSubscriptions).toBe(0);
 			expect(counters.totalSubscriptions).toBe(0);
 		} finally {

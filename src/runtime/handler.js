@@ -23,7 +23,7 @@ import { privateValueMetadata } from './utils/observability-privacy.js';
 import { probeOsPressureSources, emitPressureMetricTelemetry } from './utils/os-pressure.js';
 import { parseCookies, createCookies } from './cookies.js';
 import { mimeLookup, parse_as_bytes, parse_origin, writeChunkWithBackpressure, drainCoalesced, computePressureReason, computeTopPublishers, nextTopicSeq, createHlc, processEpoch, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, esc, isValidWireTopic, createScopedTopic, isOriginAllowed, isAuthOriginAccepted, describeUnsafeSameOriginConfig, addressScope, createUpgradeAdmission, negotiateRejection, buildAccessibleCapacityRefusalPage, isCursorLaneUpgrade, resolveWaitingRoom, createWaitingRoomRequest, sendWaitingRoomPage, jitterRetryAfter, REFUSAL_RETRY_AFTER_SECONDS, createPollCounter, containMetricInstrument, mirrorRegistry, beginMetricRegistration, createPreAttachCounter, readFdLimits, countOpenFds, applyCapacityReason, createPosture, recordAdmissionRefusal, resolveRequestId, assert, fatal, readAssertionCounts, wireAssertionMetrics, beginPendingSubscribe, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, releaseDerivedSubscriptions, pendingSubscribeTotal, hasAnyPrefixSubscribeGate, runPrefixSubscribeGate, setSubscriptionAccountingHook, addLogicalSubscription, removeLogicalSubscription, accountClosedLogicalSubscriptions, isSettledSubscriptionRegistry, isSubscriptionSettled, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_COALESCED, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_STATS, WS_PLATFORM, CARRY_REQUEST_ID, CARRY_TRACE_CONTEXT, WS_CONNECTION_PERMIT, WS_CAPS, WS_TOPIC_IDS, WS_WIRE_STATE, WS_LEASE, WS_SHARED_COHORTS, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, TOPIC_SEQS_WARN_THRESHOLD, PUBLISH_WARN_DEDUP_MAX } from './utils.js';
-import { buildBinaryFrame, allocWireId, wireIdAnnounce, createCapCounts, createLeaseState, leasePressureValue, leaseGrantSize, leaseReportedSaturation, leaseWorkerSaturation, samplePressureValue, leaseGrantFrame, controlFrameTooLargeFrame, DEFAULT_GRANT } from './wire.js';
+import { buildBinaryFrame, allocWireId, wireIdAnnounce, createCapCounts, createLeaseState, leasePressureValue, leaseGrantSize, leaseReportedSaturation, samplePressureValue, leaseGrantFrame, controlFrameTooLargeFrame, DEFAULT_GRANT } from './wire.js';
 import { dispatchIngressFrame, bindIngress, ingressOkFrame, ingressBoundFrame, ingressRefusedFrame, WIRE_INGRESS_CAP } from './handler/ingress.js';
 import { registerGameIngress, gameLaneClusterSafe, relayClientGame, GAME_FANOUT_CAP } from './handler/game-ingress.js';
 import { WS_CURSOR_MOVE_DISPATCH, dispatchCursorMoveToMessageHook, registerCursorMoveIngress } from './handler/cursor-ingress.js';
@@ -3574,11 +3574,11 @@ if (WS_ENABLED) {
 						const slot = ws.getUserData()[WS_LEASE];
 						if (slot) {
 							// Saturation comes from the frame's reported backlog, clamped to
-							// 0..1 when this connection holds a granted window, deduplicated
-							// per connection per pressure tick, and weighted by the live
-							// connection count so one lying peer on a multi-connection worker
-							// contributes at most 1 / connections rather than pinning worker
-							// pressure to 1.0.
+							// 0..1 when this connection holds a granted window and deduplicated
+							// per connection per pressure tick. samplePressure() folds
+							// counters.leaseSaturationWindowSum against live wsConnections.size
+							// on the tick so open-report-close churn deducts cleanly before
+							// sampling and cannot latch a stale peak.
 							const reported = leaseReportedSaturation(msg.queued, slot.gate.granted());
 							const tick = counters.leaseSaturationTick;
 							if (slot.saturationTick !== tick) {
@@ -3589,8 +3589,6 @@ if (WS_ENABLED) {
 								counters.leaseSaturationWindowSum += reported - slot.saturation;
 								slot.saturation = reported;
 							}
-							const effective = leaseWorkerSaturation(counters.leaseSaturationWindowSum, wsConnections.size || 1);
-							if (effective > counters.leaseSaturationPeak) counters.leaseSaturationPeak = effective;
 							const g = grantSizeFor(ws);
 							slot.gate.requestN(g.count, g.ttlMs);
 							sendLeaseGrant(ws, slot, g);
@@ -3751,6 +3749,18 @@ if (WS_ENABLED) {
 				// mismatch that no membership explains. Removal owes nothing to the
 				// steps below, so it goes where nothing can skip it.
 				wsConnections.delete(ws);
+				// Free the per-connection send-gate slot and deduct any open-window
+				// reported saturation right beside leaving wsConnections so
+				// leaseSaturationWindowSum <= wsConnections.size holds even if a
+				// later teardown helper throws.
+				const leaseSlot = userData[WS_LEASE];
+				if (leaseSlot) {
+					if (leaseSlot.saturationTick === counters.leaseSaturationTick && leaseSlot.saturation > 0) {
+						counters.leaseSaturationWindowSum = Math.max(0, counters.leaseSaturationWindowSum - leaseSlot.saturation);
+						leaseSlot.saturation = 0;
+					}
+					userData[WS_LEASE] = undefined;
+				}
 				gameFanoutSockets.delete(ws);
 				if (userData[WS_CONNECTION_PERMIT]) {
 					userData[WS_CONNECTION_PERMIT] = undefined;
@@ -3772,17 +3782,6 @@ if (WS_ENABLED) {
 				// release a reference twice.
 				const sharedCohorts = userData[WS_SHARED_COHORTS];
 				if (sharedCohorts) { for (const t of sharedCohorts) releaseSharedWireId(t); sharedCohorts.clear(); }
-				// Free the per-connection send-gate slot and deduct any open-window
-				// reported saturation so open-send-close churn cannot accumulate
-				// above live connections.
-				const leaseSlot = userData[WS_LEASE];
-				if (leaseSlot) {
-					if (leaseSlot.saturationTick === counters.leaseSaturationTick && leaseSlot.saturation > 0) {
-						counters.leaseSaturationWindowSum = Math.max(0, counters.leaseSaturationWindowSum - leaseSlot.saturation);
-						leaseSlot.saturation = 0;
-					}
-					userData[WS_LEASE] = undefined;
-				}
 				if (wsDebug) console.log('[ws] close code=%d connections=%d', code, wsConnections.size);
 			}
 		},

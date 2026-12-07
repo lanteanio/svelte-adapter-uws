@@ -62,39 +62,91 @@ describeUWS('request-n reported backlog over the real runtime', () => {
 		}
 	}
 
+	// Wait for the next 1 Hz pressure sample tick and snapshot state synchronously
+	// inside the metrics hook so later ticks cannot decay peak before we read it.
+	function waitForNextTick() {
+		return new Promise((resolve, reject) => {
+			const previousHook = state.counters.metricsSampleHook;
+			const timer = setTimeout(() => {
+				state.counters.metricsSampleHook = previousHook;
+				reject(new Error('the pressure sampler did not tick'));
+			}, 5000);
+			state.counters.metricsSampleHook = (sample) => {
+				clearTimeout(timer);
+				state.counters.metricsSampleHook = previousHook;
+				const snapshot = {
+					tick: state.counters.leaseSaturationTick,
+					value: state.pressureSnapshot.value,
+					peak: state.counters.leaseSaturationPeak
+				};
+				previousHook?.(sample);
+				resolve(snapshot);
+			};
+		});
+	}
+
+	// Send a replenish right after a tick boundary and return the snapshot from
+	// the 1 Hz tick that folds its report, even if a tick fires while the grant
+	// round-trip is in flight.
+	async function replenishAndSample(frame) {
+		const baseline = await waitForNextTick();
+		const previousHook = state.counters.metricsSampleHook;
+		const captured = [];
+		let pendingResolve = null;
+		state.counters.metricsSampleHook = (sample) => {
+			const snapshot = {
+				tick: state.counters.leaseSaturationTick,
+				value: state.pressureSnapshot.value,
+				peak: state.counters.leaseSaturationPeak
+			};
+			previousHook?.(sample);
+			if (pendingResolve !== null) {
+				const resolve = pendingResolve;
+				pendingResolve = null;
+				resolve(snapshot);
+			} else {
+				captured.push(snapshot);
+			}
+		};
+		try {
+			await replenish(frame);
+			if (state.counters.leaseSaturationWindowSum === 0 && captured.length > 0) {
+				return captured.find((entry) => entry.peak > baseline.peak) ?? captured[captured.length - 1];
+			}
+			return await new Promise((resolve, reject) => {
+				const timer = setTimeout(() => {
+					pendingResolve = null;
+					reject(new Error('the pressure sampler did not fold the report'));
+				}, 5000);
+				pendingResolve = (snapshot) => {
+					clearTimeout(timer);
+					resolve(snapshot);
+				};
+			});
+		} finally {
+			state.counters.metricsSampleHook = previousHook;
+		}
+	}
+
 	it('leaves the peak at zero for a replenish with no reported backlog', async () => {
 		expect(state.counters.leaseSaturationPeak).toBe(0);
 		await replenish({ type: 'request-n', n: 256 });
-		// The fold input is written before the grant frame is sent, so once the
-		// grant is here nothing is in flight - and decay cannot raise a zero.
+		expect(state.counters.leaseSaturationWindowSum).toBe(0);
 		expect(state.counters.leaseSaturationPeak).toBe(0);
 	}, REAL_BOOT_BUDGET_MS);
 
 	it('folds a reported backlog into the worker peak by its fraction of the bound', async () => {
-		// Poll from before the round trip completes: the peak is written before
-		// the grant goes out, and the 1 Hz sampler halves it every tick, so the
-		// first nonzero value seen is the written 128/256 - or that value once
-		// halved on a machine loaded enough to slip a tick in between.
-		const before = grantCount();
-		client.send({ type: 'request-n', n: 256, queued: 128 });
-		const deadline = Date.now() + 5000;
-		let seen = 0;
-		while (seen === 0 && Date.now() < deadline) {
-			seen = state.counters.leaseSaturationPeak;
-			if (seen === 0) await sleep(2);
-		}
-		expect([0.5, 0.25], 'first nonzero peak must be the reported 128/256, at most once-decayed').toContain(seen);
-		// And the grant path answered normally.
-		const grantDeadline = Date.now() + 5000;
-		while (grantCount() <= before && Date.now() < grantDeadline) await sleep(5);
-		expect(grantCount()).toBeGreaterThan(before);
+		const sample = await replenishAndSample({ type: 'request-n', n: 256, queued: 128 });
+		// peak is halved immediately after the sample folds 0.5; value is worst-of
+		// lease saturation and any host pressure signal on the test runner.
+		expect(sample.peak).toBe(0.25);
+		expect(sample.value).toBeGreaterThanOrEqual(0.5);
 	}, REAL_BOOT_BUDGET_MS);
 
 	it('caps a hostile claim at 1 and still answers the grant', async () => {
-		await replenish({ type: 'request-n', n: 256, queued: 999999999 });
-		// Written as exactly 1 before the grant went out; at most one sampler
-		// halving can land between the grant arriving and this read.
-		expect([1, 0.5]).toContain(state.counters.leaseSaturationPeak);
+		const sample = await replenishAndSample({ type: 'request-n', n: 256, queued: 999999999 });
+		expect(sample.peak).toBe(0.5);
+		expect(sample.value).toBe(1);
 	}, REAL_BOOT_BUDGET_MS);
 
 	it('collapses a malformed claim to zero and still answers the grant', async () => {
@@ -106,7 +158,9 @@ describeUWS('request-n reported backlog over the real runtime', () => {
 		const floor = state.counters.leaseSaturationPeak;
 		expect(floor, 'the peak never decayed - is the sampler running?').toBeLessThanOrEqual(0.05);
 		await replenish({ type: 'request-n', n: 256, queued: 'abc' });
+		expect(state.counters.leaseSaturationWindowSum).toBe(0);
+		const sample = await waitForNextTick();
 		// A malformed claim contributes nothing: only decay may have moved it.
-		expect(state.counters.leaseSaturationPeak).toBeLessThanOrEqual(floor);
+		expect(sample.peak).toBeLessThanOrEqual(floor);
 	}, REAL_BOOT_BUDGET_MS);
 });

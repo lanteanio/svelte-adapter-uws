@@ -73,4 +73,24 @@ describe('the close path leaves the live set before it releases anything else', 
 		const count = slice.split('wsConnections.delete(ws)').length - 1;
 		expect(count).toBe(1);
 	});
+
+	it('deducts open-window lease saturation right after leaving wsConnections and before throwable releases', () => {
+		const slice = closeFinally();
+		const removal = slice.indexOf('wsConnections.delete(ws);');
+		const leaseLookup = slice.indexOf('const leaseSlot = userData[WS_LEASE];');
+		const leaseDeduct = slice.indexOf('counters.leaseSaturationWindowSum = Math.max(0, counters.leaseSaturationWindowSum - leaseSlot.saturation);');
+		expect(leaseLookup).toBeGreaterThan(removal);
+		expect(leaseDeduct).toBeGreaterThan(leaseLookup);
+		for (const release of [
+			'admission.releaseConnection();',
+			'accountClosedLogicalSubscriptions(subscriptions);',
+			'capCounts.adjust(userData[WS_CAPS], null);',
+			'detachWireStates(ws, userData);',
+			'releaseSharedWireId(t);'
+		]) {
+			const at = slice.indexOf(release);
+			expect(at, `${release} is no longer in the close finally`).toBeGreaterThan(-1);
+			expect(leaseDeduct, `${release} runs before lease saturation deduction`).toBeLessThan(at);
+		}
+	});
 });

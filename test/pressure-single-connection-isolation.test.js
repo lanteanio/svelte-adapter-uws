@@ -32,7 +32,6 @@ import {
 import { counters, wsConnections, pressureSnapshot } from '../src/runtime/handler/state.js';
 import {
 	leaseReportedSaturation,
-	leaseWorkerSaturation,
 	samplePressureValue
 } from '../src/runtime/wire.js';
 import {
@@ -94,7 +93,7 @@ afterEach(() => {
 });
 
 describe('lease saturation isolation: single connection cannot unilaterally pin worker pressure.value', () => {
-	function recordRequestN(slot, rawQueued, granted, liveConnections) {
+	function recordRequestN(slot, rawQueued, granted) {
 		const reported = leaseReportedSaturation(rawQueued, granted);
 		const tick = counters.leaseSaturationTick;
 		if (slot.saturationTick !== tick) {
@@ -105,9 +104,7 @@ describe('lease saturation isolation: single connection cannot unilaterally pin 
 			counters.leaseSaturationWindowSum += reported - slot.saturation;
 			slot.saturation = reported;
 		}
-		const effective = leaseWorkerSaturation(counters.leaseSaturationWindowSum, liveConnections || 1);
-		if (effective > counters.leaseSaturationPeak) counters.leaseSaturationPeak = effective;
-		return effective;
+		return reported;
 	}
 
 	function closeLeaseSlot(slot) {
@@ -135,34 +132,63 @@ describe('lease saturation isolation: single connection cannot unilaterally pin 
 		// One rogue sends queued=999999 a thousand times inside one tick.
 		const rogue = { saturation: 0, saturationTick: -1 };
 		for (let i = 0; i < 1000; i++) {
-			recordRequestN(rogue, 999999, 256, wsConnections.size);
+			recordRequestN(rogue, 999999, 256);
 		}
 		expect(counters.leaseSaturationWindowSum).toBe(1);
-		expect(counters.leaseSaturationPeak).toBeCloseTo(0.01, 5);
+		expect(counters.leaseSaturationPeak).toBe(0);
 
 		vi.advanceTimersByTime(1000);
 		expect(pressureSnapshot.value).toBeCloseTo(0.01, 5);
 		expect(pressureSnapshot.value).toBeLessThan(0.05);
 
-		// Repeated open -> queued=999999 -> close churn 50 times in one tick still stays <= 1/101.
+		// Repeated open -> queued=999999 -> close churn 50 times in one tick deducts
+		// completely before the sample tick, so the prior peak decays to 0.005 instead
+		// of re-latching at 1/101.
 		for (let i = 0; i < 50; i++) {
 			const churnWs = { id: 'churn-' + i };
 			wsConnections.add(churnWs);
 			const churnSlot = { saturation: 0, saturationTick: -1 };
-			recordRequestN(churnSlot, 999999, 256, wsConnections.size);
+			recordRequestN(churnSlot, 999999, 256);
 			closeLeaseSlot(churnSlot);
 			wsConnections.delete(churnWs);
 		}
 		expect(counters.leaseSaturationWindowSum).toBe(0);
 		vi.advanceTimersByTime(1000);
-		expect(pressureSnapshot.value).toBeLessThan(0.02);
+		expect(pressureSnapshot.value).toBeCloseTo(0.005, 5);
 
 		// Genuine fleet-wide starvation (80 of 100 connections) still raises worker pressure to 0.80.
 		for (let i = 0; i < 80; i++) {
-			recordRequestN({ saturation: 0, saturationTick: -1 }, 256, 256, wsConnections.size);
+			recordRequestN({ saturation: 0, saturationTick: -1 }, 256, 256);
 		}
 		vi.advanceTimersByTime(1000);
 		expect(pressureSnapshot.value).toBeCloseTo(0.8, 5);
+	});
+
+	it('does not latch a stale peak when a solo visitor reports queued=256 and closes before the sample tick', () => {
+		vi.useFakeTimers();
+		installFakeRuntimeClock();
+		vi.spyOn(process, 'memoryUsage').mockReturnValue({
+			rss: 64 * MIB, heapUsed: 16 * MIB, heapTotal: 32 * MIB, external: 0, arrayBuffers: 0
+		});
+		startPressureSampling({
+			sampleIntervalMs: 1000,
+			memoryHeapUsedRatio: false,
+			publishRatePerSec: false,
+			subscriberRatio: false
+		}, { psi: false, cpuThrottle: false });
+
+		const soloWs = { id: 'solo-visitor' };
+		wsConnections.add(soloWs);
+		const slot = { saturation: 0, saturationTick: -1 };
+		recordRequestN(slot, 256, 256);
+		expect(counters.leaseSaturationWindowSum).toBe(1);
+		expect(counters.leaseSaturationPeak).toBe(0);
+		closeLeaseSlot(slot);
+		wsConnections.delete(soloWs);
+
+		expect(counters.leaseSaturationWindowSum).toBe(0);
+		vi.advanceTimersByTime(1000);
+		expect(pressureSnapshot.value).toBe(0);
 	});
 
 	it('preserves legitimate 1:1 backpressure when there is only one connection and ignores ungranted connections', () => {
@@ -182,11 +208,12 @@ describe('lease saturation isolation: single connection cannot unilaterally pin 
 
 		const solo = { saturation: 0, saturationTick: -1 };
 		// Ungranted connection (granted=0) cannot assert saturation.
-		recordRequestN(solo, 999999, 0, wsConnections.size);
+		recordRequestN(solo, 999999, 0);
+		expect(counters.leaseSaturationWindowSum).toBe(0);
 		expect(counters.leaseSaturationPeak).toBe(0);
 
 		// Granted single connection asserting queued=128 reads 0.5, then decays to 0.25.
-		recordRequestN(solo, 128, 256, wsConnections.size);
+		recordRequestN(solo, 128, 256);
 		vi.advanceTimersByTime(1000);
 		expect(pressureSnapshot.value).toBeCloseTo(0.5, 5);
 		vi.advanceTimersByTime(1000);
