@@ -34,6 +34,7 @@ describeUWS('accounted membership through svelte-adapter-uws/subscriptions', () 
 		client.send({ type: 'membership-probe', mode, topic, nonce });
 		const done = await client.waitFor((m) => m?.event === 'membership-done' && m?.data?.nonce === nonce, 3000);
 		expect(done, `${mode} ${topic} answered`).toBeTruthy();
+		return done;
 	}
 
 	it('charges and releases the counter with the registry', async () => {
@@ -50,6 +51,16 @@ describeUWS('accounted membership through svelte-adapter-uws/subscriptions', () 
 			await probe(client, 'tracked-leave', '__probe:tracked', 2);
 			expect(summed()).toBe(baseSum);
 			expect(state.counters.totalSubscriptions, 'the leave is released').toBe(baseTotal);
+
+			const joined = await probe(client, 'tracked-result', '__probe:attempt', 5);
+			expect(joined.parsed.data.result).toEqual({ ok: true });
+			expect(summed()).toBe(baseSum + 1);
+			expect(state.counters.totalSubscriptions).toBe(baseTotal + 1);
+			await probe(client, 'tracked-leave', '__probe:attempt', 6);
+			const refused = await probe(client, 'tracked-result', '', 7);
+			expect(refused.parsed.data.result).toEqual({ ok: false, reason: 'invalid-topic' });
+			expect(summed()).toBe(baseSum);
+			expect(state.counters.totalSubscriptions).toBe(baseTotal);
 		} finally {
 			client.close();
 		}
@@ -93,8 +104,9 @@ describeUWS('accounted membership through svelte-adapter-uws/subscriptions', () 
 			await holder.waitFor((m) => m?.topic === topic && m?.event === 'snapshot', 3000);
 			expect(state.sharedTopics.has(topic)).toBe(true);
 			expect(frames.wireIds).toHaveLength(0);
-			send({ type: 'membership-probe', mode: 'tracked', instrumentSubscribe: true, topic, nonce: 10 });
+			send({ type: 'membership-probe', mode: 'tracked-result', instrumentSubscribe: true, topic, nonce: 10 });
 			await until(() => frames.probes.some((p) => p.event === 'membership-done' && p.data?.nonce === 10), 'the tracked join');
+			expect(frames.probes.find((p) => p.event === 'membership-done' && p.data?.nonce === 10)?.data?.result).toEqual({ ok: true });
 			await until(() => frames.wireIds.length >= 1, 'the shared id announce');
 			send({ type: 'shared-publish', topic, n: 2 });
 			await until(() => frames.binary.length >= 1, 'the shared frame');

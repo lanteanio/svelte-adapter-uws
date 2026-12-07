@@ -23,12 +23,53 @@ export interface SubscribableConnection {
  * server grant must survive that denial, `await platform.subscribe(ws, topic)`:
  * once the application hook allows it, the grant it records survives.
  *
- * @returns false when the socket is already closed or settled, when the
- *   connection is at the per-connection subscription cap for a new topic, or
- *   when the topic name is refused by the server topic validator; true
- *   otherwise.
+ * @returns false when the socket is pending-close, already closed, or settled,
+ *   when the connection is at the per-connection subscription cap for a new
+ *   topic, when the topic name is refused by the server topic validator, or
+ *   when the native subscribe returns false or throws; true otherwise.
  */
 export function trackedSubscribe(ws: SubscribableConnection, topic: string): boolean;
+
+/** Why an {@link attemptTrackedSubscribe} call was refused. */
+export type SubscriptionAttemptRefusalReason =
+	| 'invalid-topic'
+	| 'closed'
+	| 'subscription-cap'
+	| 'native-error';
+
+/**
+ * The outcome of one actual tracked subscribe attempt. A successful result also
+ * covers an idempotent attempt for a topic the connection already holds.
+ */
+export type SubscriptionAttemptResult =
+	| { ok: true }
+	| { ok: false; reason: SubscriptionAttemptRefusalReason };
+
+/**
+ * Attempt the same atomic native, registry, accounting and shared-cohort join as
+ * {@link trackedSubscribe}, returning why it was refused instead of only false.
+ * This is not a precheck: the returned outcome comes from the attempt itself.
+ * `trackedSubscribe(ws, topic)` remains exactly `attemptTrackedSubscribe(ws,
+ * topic).ok`.
+ *
+ * Refusal reasons:
+ * - `invalid-topic`: the server topic validator refused the name;
+ * - `closed`: the socket is pending-close or already closed, or its subscription
+ *   registry is settled, including a socket that reports closed when its native
+ *   subscribe fails;
+ * - `subscription-cap`: a new topic would exceed the per-connection cap;
+ * - `native-error`: the native subscribe returned false or threw while the
+ *   socket still reported itself open.
+ *
+ * A refusal does not add logical registry, accounting or shared-cohort
+ * membership. Invalid names, settled registries and cap exhaustion are refused
+ * before the native call. An already-held valid topic is `{ ok: true }`, even at
+ * the subscription cap.
+ */
+export function attemptTrackedSubscribe(
+	ws: SubscribableConnection & { getBufferedAmount?(): number },
+	topic: string
+): SubscriptionAttemptResult;
 
 /**
  * Unsubscribe `ws` from `topic` natively and remove it from the registry,
@@ -45,9 +86,10 @@ export interface PendingSubscribeLane {
 	cancelled(): boolean;
 	/**
 	 * Subscribe the socket (`trackedSubscribe`) unless the attempt is
-	 * cancelled, in one synchronous step. False when cancelled, on a closed or
-	 * settled socket, at the subscription cap, or when the topic name is
-	 * refused by the server topic validator.
+	 * cancelled, in one synchronous step. False when cancelled, on a
+	 * pending-close, closed, or settled socket, at the subscription cap, when
+	 * the topic name is refused by the server topic validator, or when the
+	 * native subscribe returns false or throws.
 	 */
 	install(): boolean;
 }

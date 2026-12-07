@@ -24,6 +24,7 @@
 
 export {
 	trackedSubscribe,
+	attemptTrackedSubscribe,
 	trackedUnsubscribe,
 	pendingSubscribe,
 	releaseSubscription,

@@ -571,13 +571,40 @@ describe('production-built subscription accounting wiring', () => {
 			expect(state.counters.totalSubscriptions).toBe(baseline);
 			expect(trackedSubscribe(socket, 'tracked-close')).toBe(true);
 			expect(trackedSubscribe(socket, 'tracked-close')).toBe(true);
-			expect(state.counters.totalSubscriptions).toBe(baseline);
+			expect(publicSubscriptions.attemptTrackedSubscribe(socket, 'tracked-fresh')).toEqual({ ok: true });
+			expect(socket.getUserData()[WS_SUBSCRIPTIONS].has('tracked-fresh')).toBe(true);
+			expect(publicSubscriptions.attemptTrackedSubscribe(socket, 'tracked-close')).toEqual({ ok: true });
+			expect(publicSubscriptions.attemptTrackedSubscribe(socket, '')).toEqual({ ok: false, reason: 'invalid-topic' });
 			const registry = socket.getUserData()[WS_SUBSCRIPTIONS];
+			const realSizeDesc = Object.getOwnPropertyDescriptor(registry, 'size');
+			Object.defineProperty(registry, 'size', { value: 65536, configurable: true });
+			try {
+				expect(publicSubscriptions.attemptTrackedSubscribe(socket, 'cap-refused')).toEqual({ ok: false, reason: 'subscription-cap' });
+				expect(publicSubscriptions.attemptTrackedSubscribe(socket, 'tracked-fresh')).toEqual({ ok: true });
+				expect(registry.has('cap-refused')).toBe(false);
+			} finally {
+				if (realSizeDesc) Object.defineProperty(registry, 'size', realSizeDesc);
+				else delete registry.size;
+			}
+			expect(state.counters.totalSubscriptions).toBe(baseline);
 			expect(isSettledSubscriptionRegistry(registry)).toBe(false);
-			client.close();
+			if (surface === 'vite') {
+				socket.end(1000, 'closing');
+				expect(publicSubscriptions.attemptTrackedSubscribe(socket, 'during-close')).toEqual({ ok: false, reason: 'closed' });
+				Object.defineProperty(registry, 'size', { value: 65536, configurable: true });
+				try {
+					expect(publicSubscriptions.attemptTrackedSubscribe(socket, 'during-close-at-cap')).toEqual({ ok: false, reason: 'closed' });
+				} finally {
+					delete registry.size;
+				}
+			} else {
+				client.close();
+			}
 			await onClosed;
 			expect(state.counters.totalSubscriptions).toBe(baseline);
 			expect(isSettledSubscriptionRegistry(registry)).toBe(true);
+			expect(publicSubscriptions.attemptTrackedSubscribe(socket, 'after-close')).toEqual({ ok: false, reason: 'closed' });
+			expect(state.counters.totalSubscriptions).toBe(baseline);
 			if (surface === 'vite') {
 				expect(releaseSubscription(socket, 'tracked-close')).toBe(false);
 				expect(state.counters.totalSubscriptions).toBe(baseline);

@@ -2,7 +2,7 @@ import { gameFallbackProbe, installGameFallbackPolicy } from './lib/server/game-
 import { checkGameSerialization } from './lib/server/game-serialization-check.js';
 import { isMainThread, parentPort, threadId, workerData as threadWorkerData } from 'node:worker_threads';
 import { createCursor } from 'svelte-adapter-uws/plugins/cursor';
-import { markSideEffectHooks, trackedSubscribe, trackedUnsubscribe } from 'svelte-adapter-uws/subscriptions';
+import { attemptTrackedSubscribe, markSideEffectHooks, trackedSubscribe, trackedUnsubscribe } from 'svelte-adapter-uws/subscriptions';
 import { coalescedBadValue, coalescedNameProbe, coalescedOverwriteProbe, coalescedReentrantCalls, coalescedReentrantProbe } from './coalesced-probe.js';
 
 const cursors = createCursor({
@@ -238,11 +238,13 @@ export function message(ws, ctx) {
 			const original = ws.subscribe;
 			ws.subscribe = function (name) { return original.call(this, name); };
 		}
+		let result;
 		if (msg.mode === 'tracked') trackedSubscribe(ws, msg.topic);
+		else if (msg.mode === 'tracked-result') result = attemptTrackedSubscribe(ws, msg.topic);
 		else if (msg.mode === 'tracked-leave') trackedUnsubscribe(ws, msg.topic);
 		else if (msg.mode === 'raw') { ws.subscribe(msg.topic); subs.add(msg.topic); }
 		else if (msg.mode === 'raw-leave') { ws.unsubscribe(msg.topic); subs.delete(msg.topic); }
-		platform.send(ws, 'probe', 'membership-done', { nonce: msg.nonce });
+		platform.send(ws, 'probe', 'membership-done', { nonce: msg.nonce, result });
 		return;
 	}
 	if (msg.type === 'coalesce-reentrant-probe') { coalescedReentrantProbe(ws, platform, msg); return; }

@@ -10,6 +10,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 <!-- consumer-release-summary:start -->
 ### Consumer summary
 
+- **Added: tracked subscriptions report why an attempt was refused.** `attemptTrackedSubscribe(ws, topic)` returns `{ ok: true }` for a successful or already-held join, otherwise `{ ok: false, reason }` with `invalid-topic`, `closed`, `subscription-cap`, or `native-error`, while performing the same accounted native and cohort operation as `trackedSubscribe`.
+  - **Affects:** Server hooks, plugins, and companion packages that establish tracked topic membership and need to handle a specific refusal.
+  - **Action:** Import `attemptTrackedSubscribe` from `svelte-adapter-uws/subscriptions` and branch on its typed result; existing `trackedSubscribe` callers need no change.
+  - **Requires:** No new dependency, option, private constant, or separate cap/close precheck.
+  - **Compatibility:** Additive; the boolean helper returns the same attempt's `ok` value, preserving successful, idempotent, and refused membership semantics.
+  - **Detail:** [Added engineering detail](#added).
+
 - **Added: `connect()` accepts an asynchronous per-attempt URL provider.** Pass `resolveUrl` to mint a fresh `ws:` or `wss:` URL on every connect and reconnect attempt for deployments that admit sockets with single-use URL credentials, returning `ok`, `refetch`, `unavailable`, or `terminal` without ever logging credentials or opening duplicate sockets after cancellation.
   - **Affects:** Browser and native clients connecting to deployments that authorize WebSocket upgrades with single-use URL credentials or short-lived grants.
   - **Action:** Pass `resolveUrl` instead of static `url` to `connect()`; optionally pass `refreshOnUnauthorized: true` when `4401` signals refreshable grant expiry while `4403` stays permanent revocation. Libraries can detect support via `features?.resolveUrl` through a namespace import.
@@ -144,6 +151,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 <!-- consumer-release-summary:end -->
 
 ### Added
+
+- `svelte-adapter-uws/subscriptions` exports `attemptTrackedSubscribe(ws, topic)` and the `SubscriptionAttemptResult` / `SubscriptionAttemptRefusalReason` declarations. The helper performs the same synchronous native, registry, accounting and shared-cohort attempt as `trackedSubscribe`, returning `{ ok: true }` for a successful or already-held join and `{ ok: false, reason }` with `invalid-topic`, `closed`, `subscription-cap`, or `native-error` for a refusal. The existing boolean helper projects that result's `ok` value; no caller needs a private cap constant or a separate eligibility precheck.
 
 - Production browser bundles omit spelling suggestions for unknown plugin options. Unknown keys still warn, and server builds retain suggestions.
 - Use `connectCore()` from `svelte-adapter-uws/client` in applications that only send messages or answer server requests. Import it from `svelte-adapter-uws/client/core` and load `svelte-adapter-uws/client` dynamically to keep topic subscription code out of the initial bundle. Later topic consumers share the existing connection.

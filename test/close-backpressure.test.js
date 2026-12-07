@@ -26,7 +26,8 @@ import {
 } from '../src/runtime/utils/close-frame.js';
 import { guardSocketSubscribe, subscribeToCohort } from '../src/runtime/utils/subscription-topics.js';
 import { createDeliveryAuthorization } from '../src/runtime/utils/delivery-authorization.js';
-import { WS_SUBSCRIPTIONS } from '../src/runtime/utils.js';
+import { WS_COHORT_JOIN, WS_PLATFORM, WS_SUBSCRIPTIONS, setSubscriptionAccountingHook } from '../src/runtime/utils.js';
+import { attemptTrackedSubscribe, trackedSubscribe } from '../src/subscriptions.js';
 import { serializeWsOptions } from '../src/index.js';
 import { createTestServer } from '../src/testing.js';
 import { createInMemoryApp, createInMemoryUwsHelpers, createScheduler, createFaultEngine, createSeededRng } from '../src/sim.js';
@@ -333,6 +334,44 @@ describe('pending-close interaction with cohort subscriptions, async subscribes,
 		expect(ws.subscribe('room:2')).toBe(false);
 		expect(events.filter((e) => e.op === 'subscribe')).toHaveLength(0);
 		expect(topicSet.size).toBe(0);
+	});
+
+	it('refuses tracked subscribe attempts during a real guardCloseFrames pending close without accounting membership', () => {
+		vi.useFakeTimers();
+		const subscriptions = new Set();
+		const cohortJoin = vi.fn();
+		const userData = {
+			[WS_SUBSCRIPTIONS]: subscriptions,
+			[WS_PLATFORM]: { [WS_COHORT_JOIN]: cohortJoin }
+		};
+		const { ws, events, topicSet } = createProtoSocket({ buffered: 8192, userData });
+		guardCloseFrames(ws, { maxBackpressure: 4096, closeDrainTimeoutMs: 500 });
+		let total = 0;
+		setSubscriptionAccountingHook((delta) => { total += delta; });
+		try {
+			ws.end(4429, 'budget');
+			expect(isClosePending(ws)).toBe(true);
+
+			expect(attemptTrackedSubscribe(ws, 'room:2')).toEqual({ ok: false, reason: 'closed' });
+			expect(trackedSubscribe(ws, 'room:2')).toBe(false);
+			expect(subscriptions.size).toBe(0);
+			expect(cohortJoin).not.toHaveBeenCalled();
+			expect(total).toBe(0);
+			expect(topicSet.size).toBe(0);
+			expect(events.filter((e) => e.op === 'subscribe')).toHaveLength(0);
+
+			// Wrapping ws.subscribe after deferClose still reports closed via isClosePending.
+			const blocked = ws.subscribe;
+			ws.subscribe = function wrapped(topic) { return blocked.call(this, topic); };
+			expect(attemptTrackedSubscribe(ws, 'room:wrapped')).toEqual({ ok: false, reason: 'closed' });
+
+			// Pending-close at the per-connection cap reports closed, not subscription-cap.
+			Object.defineProperty(subscriptions, 'size', { value: 65536, configurable: true });
+			expect(attemptTrackedSubscribe(ws, 'room:at-cap')).toEqual({ ok: false, reason: 'closed' });
+		} finally {
+			setSubscriptionAccountingHook(null);
+			clearPendingClose(ws);
+		}
 	});
 
 	it('prevents deliveryAuthorization with closeOnOverflow from destroying a deferred close frame', async () => {

@@ -123,6 +123,7 @@ const guardConfigs = new WeakMap();
 
 /**
  * Sockets whose close frame is deferred waiting for backpressure to drain.
+ * Shared through globalThis so duplicated runtime bundles see the same pending-close state.
  * @type {WeakMap<object, {
  *   code: number | undefined,
  *   sent: string | Uint8Array | undefined,
@@ -132,7 +133,10 @@ const guardConfigs = new WeakMap();
  *   timer: any
  * }>}
  */
-const pendingCloses = new WeakMap();
+const PENDING_CLOSES_SLOT = Symbol.for('adapter-uws.ws.pending-closes');
+const pendingCloses = /** @type {WeakMap<object, any>} */ (
+	/** @type {any} */ (globalThis)[PENDING_CLOSES_SLOT] ??= new WeakMap()
+);
 
 /** Socket whose deferred recovery close is currently executing native `end()`. @type {object | null} */
 let activeDeferredRecoveryWs = null;
@@ -145,10 +149,14 @@ function droppedClosingSend() {
 	return 2;
 }
 
+/** Identifies the pending-close native refusal across duplicated runtime bundles. */
+export const CLOSE_PENDING_SUBSCRIBE = Symbol.for('adapter-uws.ws.close-pending-subscribe');
+
 /** Non-enumerable `subscribe` installed while a socket is pending-close: refuses new native topic joins. */
 function blockedClosingSubscribe() {
 	return false;
 }
+Object.defineProperty(blockedClosingSubscribe, CLOSE_PENDING_SUBSCRIBE, { value: true });
 
 /** Non-enumerable `close` installed while a socket is pending-close: cancels the deadline timer and closes natively. */
 function guardedClosingClose() {

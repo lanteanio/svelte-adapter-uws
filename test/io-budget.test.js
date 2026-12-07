@@ -1415,7 +1415,10 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// Re-pinned for relay refusal diagnostic and metric HELP wording in
 	// error-registry.js, runtime/index.js, handler.js and observability-manifest.js.
 	// String literals only; no frame byte is read, allocated, or copied.
-	ingress: 'be99fbacda02f4382a0b507ee20fd684b813f8ee8ca7fcf2c92c1cc1009ed42b',
+	// Re-pinned for attemptTrackedSubscribe and shared pending-close WeakMap
+	// lookup in ws-symbols.js and close-frame.js. Subscription metadata and
+	// reason strings only; no frame byte is read, allocated, or copied.
+	ingress: '39bbea894cdcaeaba5381251dc0acef7c46b6640ff6a729982b5c74980855fac',
 	// Re-pinned for the publishWireBatch stamping-loop change: the
 	// drift is three scalar locals (a running highest seq and message/byte
 	// accumulators) plus the move of `maxSeenSeq.set`, `stats.m/b` and
@@ -2784,7 +2787,10 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// Re-pinned for relay refusal diagnostic and metric HELP wording in
 	// error-registry.js, runtime/index.js, handler.js and observability-manifest.js.
 	// String literals only; no frame byte is read, allocated, or copied.
-	platform: '0f1009cf4f3539ed2d0be1df8148631840c30fb74b341ff195d86717ded780ff',
+	// Re-pinned for attemptTrackedSubscribe and shared pending-close WeakMap
+	// lookup in ws-symbols.js and close-frame.js. Subscription metadata and
+	// reason strings only; no frame byte is read, allocated, or copied.
+	platform: '4a1450512ce9b0e5816a457f0c18b2aa25fa8c40ecb54f816bfd9054b01463b8',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,
@@ -3373,7 +3379,10 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// Re-pinned for relay refusal diagnostic and metric HELP wording in
 	// error-registry.js, runtime/index.js, handler.js and observability-manifest.js.
 	// String literals only; no frame byte is read, allocated, or copied.
-	'wire-fanout': 'dba36fcc2caddb7566be9979bf5ba3369f220a3669019c061aff958a5a45a774',
+	// Re-pinned for attemptTrackedSubscribe and shared pending-close WeakMap
+	// lookup in ws-symbols.js and close-frame.js. Subscription metadata and
+	// reason strings only; no frame byte is read, allocated, or copied.
+	'wire-fanout': 'ee2e99d34a57f4be654f55939044c4e3d5e6854bb5058c184d28a740d3c32ade',
 	// Re-pinned for the replenish backlog report, whose drift is this graph's
 	// own root module: requestNFrame's optional `queued` serialization arm (a
 	// client-to-server control-frame builder, called on no server frame path)
@@ -3548,7 +3557,10 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// Re-pinned for relay refusal diagnostic and metric HELP wording in
 	// error-registry.js, runtime/index.js, handler.js and observability-manifest.js.
 	// String literals only; no frame byte is read, allocated, or copied.
-	'delivery-authorization': '42f244a17396b10a5124f1310d0f79101dffbe6b82698985ce613c3624ff1de4',
+	// Re-pinned for attemptTrackedSubscribe and shared pending-close WeakMap
+	// lookup in ws-symbols.js and close-frame.js. Subscription metadata and
+	// reason strings only; no frame byte is read, allocated, or copied.
+	'delivery-authorization': '4141abfcc93a5852312f6508878f582cc92f29022b9102105152184b331a31c9',
 });
 /**
  * Insert a mutation at its marker. A marker that no longer occurs in the source

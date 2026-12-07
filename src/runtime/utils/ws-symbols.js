@@ -30,6 +30,7 @@
 // alternative was a silent cluster-routing break in production.
 
 import { MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_SUBSCRIPTIONS_PER_CONNECTION, LEASE_SUB_CONTRIBUTION_CAP } from './caps.js';
+import { CLOSE_PENDING_SUBSCRIBE, isClosePending } from './close-frame.js';
 // Cyclic with subscribe-policy.js, which imports isPluginOwnedTopic from here.
 // Safe and deliberate: neither module touches the other's bindings at module
 // eval, only inside function bodies, so the live bindings are resolved by the
@@ -914,27 +915,50 @@ export function accountClosedLogicalSubscriptions(subscriptions) {
  * `MAX_SUBSCRIPTIONS_PER_CONNECTION` for a new topic - the same cap the
  * wire-level and `platform.subscribe` paths enforce, so a plugin lane
  * (a snapshot handshake, a presence join) cannot grow a connection past
- * it - or when the topic name is refused by the server topic validator.
- * An already-present valid topic stays idempotent: no growth, no refusal.
+ * it - when the topic name is refused by the server topic validator, or when
+ * the native subscribe returns false or throws. An already-present valid topic
+ * stays idempotent: no growth, no refusal.
  *
  * @param {any} ws
  * @param {string} topic
  * @returns {boolean}
  */
 export function trackedSubscribe(ws, topic) {
-	if (!isValidSubscriptionTopic(topic)) return false;
+	return attemptTrackedSubscribe(ws, topic).ok;
+}
+
+/**
+ * The tracked subscribe attempt with its machine-readable refusal reason.
+ * This is the same synchronous native, registry, accounting and cohort
+ * operation behind {@link trackedSubscribe}, not a separate eligibility probe.
+ * An already-held topic remains a successful, idempotent attempt.
+ *
+ * @param {any} ws
+ * @param {string} topic
+ * @returns {{ ok: true } | { ok: false, reason: 'invalid-topic' | 'closed' | 'subscription-cap' | 'native-error' }}
+ */
+export function attemptTrackedSubscribe(ws, topic) {
+	if (!isValidSubscriptionTopic(topic)) return { ok: false, reason: 'invalid-topic' };
 	let ud;
-	try { ud = ws.getUserData(); } catch { return false; }
-	const subs = ud[WS_SUBSCRIPTIONS];
-	if (isSettledSubscriptionRegistry(subs)) return false;
-	if (subs instanceof Set && exceedsSubscriptionCap({ held: subs.has(topic), size: subs.size, max: MAX_SUBSCRIPTIONS_PER_CONNECTION })) return false;
-	try { ws.subscribe(topic); } catch { return false; }
+	try { ud = ws.getUserData(); } catch { return { ok: false, reason: 'closed' }; }
+	const subs = ud?.[WS_SUBSCRIPTIONS];
+	if (isSettledSubscriptionRegistry(subs)) return { ok: false, reason: 'closed' };
+	if (subs instanceof Set && exceedsSubscriptionCap({ held: subs.has(topic), size: subs.size, max: MAX_SUBSCRIPTIONS_PER_CONNECTION })) {
+		return { ok: false, reason: reportsClosed(ws) ? 'closed' : 'subscription-cap' };
+	}
+	let subscribed;
+	try { subscribed = ws.subscribe(topic); } catch {
+		return { ok: false, reason: reportsClosed(ws) ? 'closed' : 'native-error' };
+	}
+	if (subscribed === false) {
+		return { ok: false, reason: reportsClosed(ws) ? 'closed' : 'native-error' };
+	}
 	try {
 		if (subs instanceof Set) addLogicalSubscription(subs, topic);
 		// Join the shared fan-out cohort if the topic is already shared.
-		ud[WS_PLATFORM]?.[WS_COHORT_JOIN]?.(ws, ud, topic);
+		ud?.[WS_PLATFORM]?.[WS_COHORT_JOIN]?.(ws, ud, topic);
 	} catch { /* socket died between the calls; close cleanup owns the registry */ }
-	return true;
+	return { ok: true };
 }
 
 /**
@@ -975,15 +999,17 @@ export function trackedUnsubscribe(ws, topic) {
 }
 
 /**
- * Whether a socket reports itself closed. Every surface that can close throws
- * from getBufferedAmount once it has, while getUserData keeps answering; a
- * surface without the method never reports a close.
+ * Whether a socket is pending-close or reports itself closed. The close guard
+ * marks its blocked subscribe so duplicated runtime bundles recognize it. Every
+ * surface that can close throws from getBufferedAmount once it has, while
+ * getUserData keeps answering; a surface without the method never reports a close.
  * @param {any} ws
  * @returns {boolean}
  */
 function reportsClosed(ws) {
 	if (!ws) return false;
 	try {
+		if (isClosePending(ws) || ws.subscribe?.[CLOSE_PENDING_SUBSCRIBE] === true) return true;
 		if (typeof ws.getBufferedAmount !== 'function') return false;
 		ws.getBufferedAmount();
 		return false;
