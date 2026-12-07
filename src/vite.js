@@ -3228,10 +3228,12 @@ export default function uws(options = {}) {
 			if (typeof url === 'string' && !/[?#]/.test(url) && !url.startsWith('/@id/') && path.isAbsolute(url)) {
 				const known = graph.urlToModuleMap?.get(url) ?? graph.getModuleById?.(url);
 				const canonical = known?.url;
+				const isWinDrive = process.platform === 'win32' && typeof canonical === 'string' && /^[a-zA-Z]:\/(?!\/)/.test(canonical);
 				if (known?.file && known.id === known.file && path.isAbsolute(known.file) && !known.file.startsWith('/@') &&
-					typeof canonical === 'string' && !canonical.startsWith('/@id/') && !/[?#]/.test(canonical)) {
+					typeof canonical === 'string' && !canonical.startsWith('/@id/') && !/[?#]/.test(canonical) &&
+					((canonical.startsWith('/') && !canonical.startsWith('//')) || isWinDrive)) {
 					// A drive path with an importer reads like a bare specifier to Vite.
-					const key = process.platform === 'win32' && /^[a-zA-Z]:\//.test(canonical) ? '/@fs/' + canonical : canonical;
+					const key = isWinDrive ? '/@fs/' + canonical : canonical;
 					if (key !== url && !verifiedFiles.has(known)) {
 						try { if (statSync(known.file).isFile()) verifiedFiles.add(known); } catch { /* leave virtual or missing modules to Vite */ }
 					}

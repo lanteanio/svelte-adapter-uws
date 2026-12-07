@@ -1518,3 +1518,75 @@ for (const mode of vite5 ? [] : modes) it('keeps the query namespaces of two sel
 		assert.deepEqual(f.life.events.map(([kind, version]) => [kind, version]), [['init', 1]]);
 	} finally { await f.close(); }
 });
+
+if (!vite5) it('does not rewrite a resolved path URL to a non-path resolve.alias specifier', async () => {
+	const root = await mkdtemp(path.join(base, 'alias-canonical-'));
+	const genDir = path.join(root, '.generated');
+	const srcDir = path.join(root, 'src');
+	await mkdir(genDir, { recursive: true });
+	await mkdir(srcDir, { recursive: true });
+	const configFile = path.join(genDir, 'config.js');
+	const protoConfigFile = path.join(genDir, 'proto-config.js');
+	const privateFile = path.join(genDir, 'private.js');
+	const handlerFile = path.join(srcDir, 'hooks.ws.js');
+	await writeFile(path.join(root, 'package.json'), '{"type":"module"}\n');
+	await writeFile(configFile, 'export const state = { token: "ok" };\n');
+	await writeFile(protoConfigFile, 'export const proto = { ok: true };\n');
+	await writeFile(privateFile, "export { state } from './config.js';\nexport { proto } from './proto-config.js';\n");
+	await writeFile(handlerFile, `import { state, proto } from '../.generated/private.js';
+export function open(ws) { ws.send(JSON.stringify({ state, proto })); }
+`);
+	const server = await createServer({
+		root,
+		configFile: false,
+		logLevel: 'silent',
+		optimizeDeps: { noDiscovery: true },
+		resolve: {
+			alias: [
+				{ find: '<test:generated>', replacement: viteFile(genDir) },
+				{ find: '//proto-alias', replacement: viteFile(genDir) }
+			]
+		},
+		server: { host: '127.0.0.1', port: 0, watch: null },
+		plugins: [
+			{
+				name: 'vite-plugin-sveltekit-setup',
+				enforce: 'pre',
+				api: { options: { paths: {}, adapter: { name: 'adapter-uws' } } }
+			},
+			uws({ handler: './src/hooks.ws.js' })
+		]
+	});
+	ownedServers.add(server);
+	let ws;
+	try {
+		// Enter the SSR graph under non-path and protocol-relative alias specifiers
+		// BEFORE server.listen() wakes reloadHandlers(), guaranteeing the precondition.
+		const fromAlias = await server.environments.ssr.runner.import('<test:generated>/config.js');
+		assert.deepEqual(fromAlias.state, { token: 'ok' });
+		assert.equal(server.environments.ssr.moduleGraph.getModuleById(viteFile(configFile))?.url, '<test:generated>/config.js');
+		await server.environments.ssr.moduleGraph.ensureEntryFromUrl('//proto-alias/proto-config.js');
+		assert.equal(server.environments.ssr.moduleGraph.getModuleById(viteFile(protoConfigFile))?.url, '//proto-alias/proto-config.js');
+		await server.listen();
+		const port = server.httpServer.address().port;
+		ws = new WebSocket(`ws://127.0.0.1:${port}/ws`, { headers: { Origin: `http://127.0.0.1:${port}` } });
+		const payload = await new Promise((resolve, reject) => {
+			const timer = setTimeout(() => reject(new Error('WebSocket payload timed out')), 5000);
+			ws.on('message', (raw) => {
+				const frame = JSON.parse(raw.toString());
+				if (frame.type === 'welcome') return;
+				clearTimeout(timer);
+				resolve(frame);
+			});
+			ws.once('error', (err) => { clearTimeout(timer); reject(err); });
+		});
+		assert.deepEqual(payload, { state: { token: 'ok' }, proto: { ok: true } });
+		const fromRelative = await server.environments.ssr.runner.import(viteFile(privateFile));
+		assert.equal(fromRelative.state, fromAlias.state);
+		assert.deepEqual(fromRelative.proto, { ok: true });
+	} finally {
+		ws?.terminate();
+		await server.close();
+		ownedServers.delete(server);
+	}
+});
