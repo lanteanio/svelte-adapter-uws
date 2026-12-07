@@ -202,6 +202,12 @@ export interface WSEvent<T = unknown> {
 	 */
 	seq?: number;
 	/**
+	 * Opaque uint32 topic sequence-space generation carried on numbered live
+	 * frames when `seq.epoch:1` was negotiated. Omitted on unsequenced frames
+	 * and against servers predating `seq.epoch:1`.
+	 */
+	epoch?: number;
+	/**
 	 * Server wall-clock stamp reconstructed by a binary topic codec (the
 	 * stamped cursor and smooth wires). The time axis interpolation ingests;
 	 * absent on JSON frames and on codecs that carry no stamp.

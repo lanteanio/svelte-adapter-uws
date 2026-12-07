@@ -744,7 +744,7 @@ The carrier for every published event. It has no `type` field - it is identified
 by the presence of `topic` + `event`:
 
 ```
-{"topic":"<string>","event":"<string>","data":<any>,"seq"?:<int>,"j"?:<number>,"id"?:<int|string>}
+{"topic":"<string>","event":"<string>","data":<any>,"seq"?:<int>,"epoch"?:<int>,"j"?:<number>,"id"?:<int|string>}
 ```
 
 - `data` is any JSON value (or `null`).
@@ -752,6 +752,11 @@ by the presence of `topic` + `event`:
   when the publisher disabled sequencing, so a frame without `seq` is the legacy
   shape and is valid. When present it is load-bearing for resume (section 7) and
   for gap detection.
+- `epoch` is an OPTIONAL opaque uint32 (`0..4294967295`) replay generation token
+  paired with `seq`. The server emits it on numbered live frames only for
+  connections that negotiated `seq.epoch:1` (section 5.1) and MUST omit it
+  whenever `seq` is omitted. A client compares `epoch` by equality only and
+  MUST NOT interpret it as an ordered counter or timestamp.
 - `j` is an OPTIONAL de-herd window in milliseconds: a hint that the client
   SHOULD stagger its reaction to this event by a random delay in `[0, j)` to
   avoid a thundering herd. It is a number (floats are legal), not necessarily an
@@ -769,17 +774,17 @@ message handler.
 
 ### 4.1 External-source delivery gaps
 
-An event named `__realtime.gap` without `type`, `seq` or `id` is reserved for a
+An event named `__realtime.gap` without `type`, `seq`, `epoch` or `id` is reserved for a
 server-authored notice that an external change source may have missed events
 for the envelope's exact
 application topic. Its data is `{ "source": "<non-blank identifier>",
 "reason"?: "<string>" }`. `source` identifies the bridge or source, not a user;
 `reason` is optional diagnostic context. Additional data fields are ignored by
 a receiver that does not recognize them. The topic MUST NOT begin with `__`.
-The event carries none of `type`, `seq` or `id`. Its optional `j` is a finite number
+The event carries none of `type`, `seq`, `epoch` or `id`. Its optional `j` is a finite number
 in `[0, 60000]` milliseconds, with the section 4 dispersal meaning.
 A receiver MUST validate this complete shape before treating the envelope as
-a notice. In particular, a frame carrying `type`, `seq` or `id` is application data,
+a notice. In particular, a frame carrying `type`, `seq`, `epoch` or `id` is application data,
 including a `game` fan-out with the same event name, and MUST NOT trigger this
 recovery behavior. A malformed unsequenced notice MUST be ignored.
 
@@ -826,7 +831,7 @@ handshake - capability is connection-level and one-directional (the client
 declares what it can decode; the server honours it or falls back to JSON).
 
 The reference client assembles `caps` as `["batch", "lease", "wire.ingress:1",
-"game.fanout:1", "relay.resync:1", "liveness:1"]` plus every token each
+"game.fanout:1", "relay.resync:1", "liveness:1", "seq.epoch:1"]` plus every token each
 registered wire codec can decode.
 
 ### 5.1 Capability registry
@@ -850,6 +855,7 @@ token here.
 | `game.fanout:1` | yes | 1 | Server-to-client compact binary fan-out of the `game` lane (section 6.7); the egress mirror of the `game:1` ingress twin. Independent of `wire.ingress:1`. |
 | `relay.resync:1` | no | n/a | Unsolicited `__replay:{topic}` `gap` markers (section 8.1): the server MAY tell this connection, outside any `replay` request or resume, that it proved it lost relayed frames for a topic the connection subscribes. |
 | `liveness:1` | no | n/a | Application-level liveness (section 3.12): the server confirms the token right after `hello` and answers each client `liveness` frame in kind. |
+| `seq.epoch:1` | yes | n/a | Replay generation tokens on numbered live frames: the server carries `epoch` on sequenced JSON data-event envelopes (section 4) and uses the `0x04` binary frame layout for sequenced egress binary frames (section 6.1). |
 
 Rules:
 
@@ -876,9 +882,11 @@ NOT advertise them:
   capability. It is always available; a server that predates resume-on-subscribe
   simply ignores the `recover` field and the client degrades to a plain
   resubscribe (section 7).
-- **Resume epochs** are not negotiated. They travel as the optional
+- **Resume epochs** on control frames are not negotiated. They travel as the optional
   `lastSeenEpochs` field of the `resume` frame and the `epoch` field of the
-  `subscribed` ack (section 7). There is no `resume.epoch` token.
+  `subscribed` ack (section 7). There is no `resume.epoch` token. Carrying
+  replay generation tokens on numbered live frames is separately negotiated by
+  `seq.epoch:1` (section 5.1).
 - **Cursor viewport** culling is not negotiated. The `cursor-viewport` ingress
   frame (section 8) is plain JSON, gated only by topic membership; there is no
   `cursor.viewport` token. Viewport culling is a server-side option, transparent
@@ -886,33 +894,44 @@ NOT advertise them:
 
 ---
 
-## 6. The binary topic frame (`0x03`)
+## 6. The binary topic frame (`0x03` and `0x04`)
 
-A single optional binary frame type carries codec-encoded payloads. It is the
-only non-JSON wire shape. In the egress (server-to-client) direction it carries a
-capability-negotiated topic payload (sections 6.1-6.4). In the ingress
-(client-to-server) direction it carries a bound input payload (section 6.5), and
+A binary frame family carries codec-encoded payloads. It is the
+only non-JSON wire shape. In the egress (server-to-client) direction `0x03` carries a
+capability-negotiated topic payload (sections 6.1-6.4), and `0x04` carries the
+same sequenced topic payload paired with its replay generation `epoch` when the
+connection negotiated `seq.epoch:1`. In the ingress
+(client-to-server) direction `0x03` carries a bound input payload (section 6.5), and
 ONLY when `wire.ingress:1` was negotiated; a client MUST NOT emit a `0x03` frame
 otherwise (client-originated binary without an ingress binding is application
-payload).
+payload), and MUST NOT emit `0x04` in the ingress direction.
 
 ### 6.1 Layout
 
 ```
 [0x03][schemaVersion:u8][topicId:varint][seq:varint][payload ...]
+[0x04][schemaVersion:u8][topicId:varint][seq:varint][epoch:varint][payload ...]
 ```
 
-- `0x03` - the demux byte (one octet).
+- `0x03` - the base demux byte (one octet), used for all ingress binary frames,
+  all unsequenced egress binary frames (`seq == 0`), and all egress binary
+  frames to connections that did not negotiate `seq.epoch:1`.
+- `0x04` - the generation-tagged egress demux byte (one octet), emitted ONLY by
+  the server to connections that negotiated `seq.epoch:1` and ONLY when
+  `seq >= 1`. A receiver MUST reject a `0x04` frame whose `seq` is `0` or whose
+  `epoch` exceeds `4294967295` (uint32).
 - `schemaVersion` - one unsigned byte; the fine gate within a capability token
   (section 5). A client rejects a version its codec does not implement.
 - `topicId` - the numeric topic id (egress) or ingress id (section 6.5),
   announced by a `wire-id` frame (section 3.4, 6.2) at or before the first `0x03`
-  frame that uses it. See section 6.2 for the id value range.
+  or `0x04` frame that uses it. See section 6.2 for the id value range.
 - `seq` - the per-topic monotonic sequence number (the same value the JSON
-  envelope carries in `seq`). It is `0` in two cases: the publisher disabled
+  envelope carries in `seq`). On `0x03` it is `0` in two cases: the publisher disabled
   sequencing for the topic, OR the frame is a single-target send that lies
   outside the topic's sequence space. A client MUST NOT treat a `0` seq as a
-  meaningful position.
+  meaningful position. On `0x04`, `seq` MUST be at least `1`.
+- `epoch` (`0x04` only) - the opaque uint32 replay generation token for this
+  numbered frame, encoded as an unsigned LEB128 varint.
 - `payload` - opaque codec bytes; the framework does not inspect them. Their
   layout is the plugin codec's own contract.
 
@@ -1205,6 +1224,18 @@ offset as described in section 8.1. If the connection ends before the answer,
 the next recovery uses the saved offset, so live traffic cannot skip an
 unreceived gap-fill. Match acknowledgements to the outstanding request's
 reference and topic when the request carries a reference.
+
+When `seq.epoch:1` is negotiated, every numbered live frame carries its replay
+generation token (`epoch` on JSON data-event envelopes and on `0x04` binary
+frames). A client pairs each saved `seq` cursor with the `epoch` that authored
+it and compares epochs by equality only. Once a generation is established by a
+`subscribed` ack, `rehydrate`, or generation-tagged live frame, any frame
+carrying a different `epoch` - and any un-epoched frame on a topic that has
+observed generation-tagged frames - is fenced and MUST NOT advance or overwrite
+the saved cursor until a `subscribed` ack or `rehydrate` announces a
+replacement generation. Frames whose `epoch` matches the active generation
+advance the cursor normally without being disturbed by delayed frames from
+another generation.
 
 Some topic classes (cursors, for example) carry `seq` for uniformity and gap
 *detection* but are not recoverable: a gap triggers a fresh snapshot, not a
@@ -2379,7 +2410,8 @@ application MUST NOT define its own `__`-prefixed topics.
 | `0x01` | Upload chunk (`svelte-realtime`, client to server) |
 | `0x02` | Upload cancel (`svelte-realtime`, client to server) |
 | `0x03` | Topic payload (egress) / ingress payload (section 6) |
-| `0x04`-`0xFF` | Reserved |
+| `0x04` | Topic payload with replay generation (egress, gated by `seq.epoch:1`, section 6) |
+| `0x05`-`0xFF` | Reserved |
 
 A Reserved value is not an open slot: it is assignable only behind a future
 negotiated capability token (sections 5, 10), whether that token arrives in
@@ -2588,6 +2620,7 @@ These non-choices are deliberate and are recorded so they are not relitigated:
 | `liveness` | both | 3.12 |
 | data-event envelope | both | 4 |
 | `0x03` binary | both | 6 |
+| `0x04` binary (replay generation, gated by `seq.epoch:1`) | s->c | 6 |
 | plugin ingress (`cursor`, `presence-*`, `replay`, ...) | c->s | 8 |
 | varint-length + kind stream record (carriage; inner frame unchanged) | both | 15.1 |
 | close record (`kind` `0x02`; the WebSocket close frame's payload) | both | 15.4 |
@@ -2605,8 +2638,8 @@ wire:
 - **[`protocol.schema.json`](./protocol.schema.json)** - a JSON Schema for every control frame and the
   data-event envelope. A third-party implementer can validate captured frames
   against it.
-- **[`test-vectors/`](./test-vectors/README.md)** - recorded transcripts (including a byte-exact `0x03`
-  frame and a fragmented WebTransport reliable-stream transcript) a third-party
+- **[`test-vectors/`](./test-vectors/README.md)** - recorded transcripts (including byte-exact `0x03`
+  and `0x04` frames and a fragmented WebTransport reliable-stream transcript) a third-party
   implementer can replay to check a decoder.
 - **`protocol.schema.json#x-webtransport`** - machine-readable CONNECT token,
   record-limit, topology, and stream-error constants for runtimes whose schema

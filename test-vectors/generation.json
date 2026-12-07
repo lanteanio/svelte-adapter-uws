@@ -1,0 +1,22 @@
+{
+  "description": "A server-to-client 0x04 binary topic frame carrying a uint32 replay generation token (PROTOCOL.md section 6.1, gated by seq.epoch:1). The topicId is above 2^32 (a shared-cohort id, section 6.2). Decoders MUST reject 0x04 frames with seq === 0 or epoch outside uint32.",
+  "hexFrame": "04018180808010ac0211aabbcc",
+  "decoded": {
+    "tag": 4,
+    "schemaVersion": 1,
+    "topicId": 4294967297,
+    "seq": 300,
+    "epoch": 17,
+    "payloadHex": "aabbcc"
+  },
+  "invalid": [
+    {
+      "reason": "0x04 requires seq >= 1",
+      "hexFrame": "040181808080100011aabbcc"
+    },
+    {
+      "reason": "0x04 epoch exceeds uint32",
+      "hexFrame": "04018180808010ac028080808010aabbcc"
+    }
+  ]
+}

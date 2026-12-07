@@ -11,7 +11,8 @@ import { createScheduler, createSeededRng, createFaultEngine, DEFAULT_SEED, FIXE
 import { createInMemoryApp, createInMemoryUwsHelpers } from './runtime/sim-inmemory.js';
 import { setRuntimeEnv, resetRuntimeEnv } from './runtime/runtime.js';
 import { createTestServer } from './testing.js';
-import { WS_SUBSCRIPTIONS, WS_PLATFORM, resetProcessEpoch, processEpoch } from './runtime/utils.js';
+import { WS_SUBSCRIPTIONS, WS_PLATFORM, WS_SYNC_TOPIC_EPOCH, resetProcessEpoch, processEpoch } from './runtime/utils.js';
+import { isReplayGenerationEpoch } from './runtime/replay-generation.js';
 import { createDeliveryAuthorization, DELIVERY_REFUSED_CLOSE_CODE, DELIVERY_FAILED_CLOSE_CODE } from './runtime/utils/delivery-authorization.js';
 import { setOperationalEventSink } from './runtime/diagnostic.js';
 import { checkSubscriptionBookkeeping } from './runtime/invariants.js';
@@ -584,6 +585,9 @@ async function runClusterSim(config) {
 				const v = (epoch + Math.imul(++mints, 0x9e3779b1)) >>> 0;
 				minted.set(t, v);
 				return v;
+			};
+			server.platform[WS_SYNC_TOPIC_EPOCH] = (t, e) => {
+				if (isReplayGenerationEpoch(e) && server.platform.topicEpoch(t) !== e) minted.set(t, e);
 			};
 			bus.register(id, server.platform.__relayReceive);
 			const wobj = { id, app, server, relay, epoch, clients: [], auditor: createSimAuditor(() => app) };

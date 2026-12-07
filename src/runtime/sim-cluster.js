@@ -80,7 +80,7 @@ export function createClusterRelay(opts) {
 		// the per-topic seq embedded in the envelope, which is identical whether a
 		// subscriber receives binary or JSON, so binary re-encode cannot change the
 		// state hash. The end-to-end carry + re-encode is covered by codec-relay.test.js.
-		batch.push({ topic: frame.topic, envelope: frame.envelope, compress: frame.compress });
+		batch.push({ topic: frame.topic, envelope: frame.envelope, compress: frame.compress, seq: frame.seq, epoch: frame.epoch });
 	}
 
 	/** Drop a pending batch without flushing (a worker that dies mid-coalesce). */
@@ -158,7 +158,7 @@ export function createClusterBus(opts) {
 			for (const m of msg.messages) {
 				const single = m.coalesced === true
 					? { kind: 'coalesced', topic: m.topic, event: m.event, key: m.key, json: m.json }
-					: { kind: 'publish', topic: m.topic, envelope: m.envelope, compress: m.compress };
+					: { kind: 'publish', topic: m.topic, envelope: m.envelope, compress: m.compress, seq: m.seq, epoch: m.epoch };
 				const key = m.coalesced === true ? m.json : m.envelope;
 				for (const [id] of sinks) {
 					if (id === fromId) continue;
@@ -179,7 +179,7 @@ export function createClusterBus(opts) {
 			return;
 		}
 		if (msg.type === 'publish') {
-			const single = { kind: 'publish', topic: msg.topic, envelope: msg.envelope, compress: msg.compress };
+			const single = { kind: 'publish', topic: msg.topic, envelope: msg.envelope, compress: msg.compress, seq: msg.seq, epoch: msg.epoch };
 			for (const [id] of sinks) {
 				if (id === fromId) continue;
 				metrics.forwarded++;
@@ -204,11 +204,11 @@ function withPayload(frame, payload) {
 	if (frame.kind === 'coalesced') return payload === frame.json ? frame : null;
 	if (frame.kind === 'publishBatched') {
 		if (payload === (frame.events[0] && frame.events[0].env)) return frame;
-		const events = frame.events.map((e, i) => (i === 0 ? { topic: e.topic, env: payload } : e));
+		const events = frame.events.map((e, i) => (i === 0 ? { ...e, env: payload } : e));
 		return { kind: 'publishBatched', events, compress: frame.compress };
 	}
 	if (payload === frame.envelope) return frame;
-	return { kind: 'publish', topic: frame.topic, envelope: payload, compress: frame.compress };
+	return { kind: 'publish', topic: frame.topic, envelope: payload, compress: frame.compress, seq: frame.seq, epoch: frame.epoch };
 }
 
 // - The restart-budget supervisor --------------------------------------------

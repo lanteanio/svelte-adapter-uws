@@ -85,7 +85,7 @@ export function utf8ByteLength(s) {
  * @returns {string[]}
  */
 function buildHelloCaps() {
-	const caps = ['batch', 'lease', 'wire.ingress:1', 'game.fanout:1', 'relay.resync:1', 'liveness:1'];
+	const caps = ['batch', 'lease', 'wire.ingress:1', 'game.fanout:1', 'relay.resync:1', 'liveness:1', 'seq.epoch:1'];
 	for (const codec of wireCodecs.values()) {
 		const tokens = codec.capabilities || [codec.capability];
 		for (let i = 0; i < tokens.length; i++) caps.push(tokens[i]);
@@ -208,7 +208,7 @@ export const provideTopicPlane = /* @__PURE__ */ createTopicPlaneProvider();
  * @returns {boolean}
  */
 export function isSourceGapFrame(msg) {
-	if ('type' in msg || 'seq' in msg || 'id' in msg) return false;
+	if ('type' in msg || 'seq' in msg || 'id' in msg || 'epoch' in msg) return false;
 	const { topic, data, j } = msg;
 	return (j === undefined || (typeof j === 'number' && j >= 0 && j <= 60000)) &&
 		typeof topic === 'string' && topic !== '' && !topic.startsWith('__') &&
@@ -217,7 +217,7 @@ export function isSourceGapFrame(msg) {
 }
 
 /**
- * Read an inbound `0x03` frame: resolve its numeric topic-id to the topic
+ * Read an inbound `0x03` or `0x04` frame: resolve its numeric topic-id to the topic
  * name, hand a frame for a topic with a registered codec to `codecFrame`, and
  * turn a game-lane frame into the event its JSON envelope would carry for
  * `deliver`. Shared by the topic plane and the frame state, so both read a
@@ -253,7 +253,10 @@ export function readBinaryFrame(wireIds, data, debug, deliver, codecFrame) {
 	try { value = decodeValue(parsed.payload); } catch { value = null; }
 	if (Array.isArray(value) && typeof value[0] === 'string') {
 		const out = { topic, event: value[0], data: value[1] };
-		if (parsed.seq > 0) out.seq = parsed.seq;
+		if (parsed.seq > 0) {
+			out.seq = parsed.seq;
+			if (typeof parsed.epoch === 'number') out.epoch = parsed.epoch;
+		}
 		deliver(out);
 	}
 }
@@ -297,6 +300,8 @@ function createFrameState(debug) {
 		seqs: new Map(),
 		/** @type {Map<string, number>} */
 		epochs: new Map(),
+		/** @type {Set<string>} topics that have observed at least one generation-tagged live frame */
+		epoched: new Set(),
 		leaseActive: false,
 		/** @type {{ count: number, expiresAt: number } | null} */
 		lease: null,
@@ -318,21 +323,30 @@ function createFrameState(debug) {
 			/** @type {import('./client.js').WSEvent} */
 			const wsEvent = { topic: msg.topic, event: msg.event, data: msg.data };
 			if (typeof msg.t === 'number') wsEvent.t = msg.t;
-			if (typeof msg.seq === 'number') wsEvent.seq = msg.seq;
+			if (typeof msg.seq === 'number') {
+				wsEvent.seq = msg.seq;
+				if (typeof msg.epoch === 'number' && (msg.epoch >>> 0) === msg.epoch) wsEvent.epoch = msg.epoch;
+			}
 			if (typeof msg.j === 'number') wsEvent.j = msg.j;
 			if (json === true && msg.event === '__realtime.gap' && isSourceGapFrame(msg)) wsEvent.sourceGap = true;
 			if (debug) console.log('[ws] <-', msg.topic, msg.event, msg.data);
 			if (typeof msg.seq === 'number') {
-				const prev = frames.seqs.get(msg.topic);
-				if (prev === undefined || msg.seq > prev) frames.seqs.set(msg.topic, msg.seq);
+				const frameEpoch = wsEvent.epoch;
+				const ackedEpoch = frames.epochs.get(msg.topic);
+				if (frameEpoch !== undefined ? (ackedEpoch === undefined || frameEpoch === ackedEpoch) : !frames.epoched.has(msg.topic)) {
+					const prev = frames.seqs.get(msg.topic);
+					if (prev === undefined || msg.seq > prev) frames.seqs.set(msg.topic, msg.seq);
+					if (frameEpoch !== undefined) {
+						frames.epoched.add(msg.topic);
+						if (ackedEpoch === undefined) frames.epochs.set(msg.topic, frameEpoch);
+					}
+				}
 			} else if ((msg.event === 'truncated' || msg.event === 'rehydrate' || msg.event === 'gap' ||
 				msg.event === 'denied' || (msg.event === 'end' && msg.data?.truncated === true)) &&
 				typeof msg.topic === 'string' && msg.topic.startsWith('__replay:')) {
 				const baseTopic = msg.topic.slice('__replay:'.length);
 				frames.seqs.delete(baseTopic);
-				if (msg.event === 'rehydrate' && typeof msg.data?.epoch === 'number') {
-					frames.epochs.set(baseTopic, msg.data.epoch);
-				}
+				if (msg.event === 'rehydrate' && typeof msg.data?.epoch === 'number') frames.epochs.set(baseTopic, msg.data.epoch);
 			}
 			frames.latest = wsEvent;
 		},

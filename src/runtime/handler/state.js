@@ -848,12 +848,12 @@ const MAX_RESUME_BUFFERED_FRAMES = 4096;
  * @param {boolean} compress
  * @returns {void}
  */
-export function captureResumeFrame(topic, seq, envelope, compress) {
+export function captureResumeFrame(topic, seq, envelope, compress, epoch = null) {
 	const set = resumeBuffers.get(topic);
 	if (set === undefined) return;
 	for (const b of set) {
 		if (b.frames.length >= MAX_RESUME_BUFFERED_FRAMES) { b.overflow = true; continue; }
-		b.frames.push({ seq, envelope, compress });
+		b.frames.push({ seq, epoch, envelope, compress });
 	}
 }
 

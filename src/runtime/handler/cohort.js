@@ -13,30 +13,34 @@ import { subscribeToCohort } from '../utils/subscription-topics.js';
 import { isClosePending } from '../utils/close-frame.js';
 import { WS_CAPS, WS_SHARED_COHORTS } from '../utils.js';
 import { wireIdAnnounce } from '../wire.js';
+import { REPLAY_GENERATION_CAP } from '../replay-generation.js';
 import { counters } from './state.js';
 import { sendControl, CONTROL_DELIVERED, CONTROL_REFUSED } from './control-egress.js';
 import { wireStatePoisoned } from './wire-state.js';
 import { acquireSharedWireId, releaseSharedWireId } from './shared-wire-id.js';
 
 /**
- * The two cohort topic names for a shared logical topic.
+ * The cohort topic names for a shared logical topic: legacy and `seq.epoch:1`
+ * variants for both binary and JSON fan-out.
  * @param {string} topic
- * @returns {{ bin: string, json: string }}
+ * @returns {{ bin: string, binEpoch: string, json: string, jsonEpoch: string }}
  */
 export function cohortTopics(topic) {
-	return { bin: topic + '\0bin', json: topic + '\0json' };
+	return {
+		bin: topic + '\0bin',
+		binEpoch: topic + '\0bin4',
+		json: topic + '\0json',
+		jsonEpoch: topic + '\0json4'
+	};
 }
 
 /**
  * Subscribe a connection to the cohort matching its capabilities for a shared topic,
  * exactly once per (connection, topic). A binary-capable, un-poisoned connection is
- * announced the topic's server-wide wire-id and joins the binary cohort; everyone
- * else joins the JSON cohort. A dropped announce (the client could never resolve the
- * shared id, so the binary frame would be undecodable) demotes the connection to the
- * JSON cohort and releases the id reference it would have held - mirroring the
- * per-connection wire path's announce-drop handling, minus the poison (a stateless
- * shared frame carries no per-connection state, so a later reconnect re-announces
- * cleanly).
+ * announced the topic's server-wide wire-id and joins the binary cohort (`binEpoch`
+ * when it advertised `seq.epoch:1`, else `bin`); everyone else joins the matching
+ * JSON cohort (`jsonEpoch` or `json`). A dropped announce demotes the connection to
+ * its JSON cohort and releases the id reference it would have held.
  * @param {import('uWebSockets.js').WebSocket<any>} ws
  * @param {any} ud - ws.getUserData()
  * @param {string} topic
@@ -44,75 +48,64 @@ export function cohortTopics(topic) {
  */
 export function joinSharedCohort(ws, ud, topic, capability) {
 	if (isClosePending(ws)) return;
-	const { bin, json } = cohortTopics(topic);
+	const { bin, binEpoch, json, jsonEpoch } = cohortTopics(topic);
 	const caps = ud[WS_CAPS];
+	const wantsEpoch = Boolean(caps && caps.has(REPLAY_GENERATION_CAP));
+	const targetBin = wantsEpoch ? binEpoch : bin;
+	const otherBin = wantsEpoch ? bin : binEpoch;
+	const targetJson = wantsEpoch ? jsonEpoch : json;
+	const otherJson = wantsEpoch ? json : jsonEpoch;
 	if (caps && caps.has(capability) && !wireStatePoisoned(ud, capability)) {
-		// Already in the binary cohort: nothing to acquire and nothing to
-		// announce. The one caller that reaches a join on a held topic is a
-		// plugin's trackedSubscribe of a socket the client already subscribed
-		// over the wire; a second acquire here would hold a wire-id reference
-		// that the single leave releases once, so the id outlived its last
-		// member and every later publish built a frame for an empty cohort.
 		const held = ud[WS_SHARED_COHORTS];
-		if (held && held.has(topic)) return;
+		if (held && held.has(topic)) {
+			// Already holds the shared wire-id ref; migrate between legacy and
+			// epoch binary cohorts if a re-sent hello toggled `seq.epoch:1`.
+			try { ws.unsubscribe(otherBin); } catch { counters.closedWsAborts++; }
+			try { subscribeToCohort(ws, targetBin); } catch { counters.closedWsAborts++; }
+			return;
+		}
 		const id = acquireSharedWireId(topic);
-		// The announce is a control frame the subscribe bought; it is charged to
-		// the connection's control budget like every other one.
 		const sent = sendControl(ws, wireIdAnnounce(topic, id));
 		if (sent !== CONTROL_DELIVERED) {
-			// Undo the reference the announce would have held. Refused past the
-			// backpressure limit, the connection is still there and is served
-			// JSON; gone or just cut, there is nothing left to subscribe.
 			releaseSharedWireId(topic);
 			if (sent === CONTROL_REFUSED) {
-				try { subscribeToCohort(ws, json); } catch { counters.closedWsAborts++; }
+				try { ws.unsubscribe(otherJson); } catch { counters.closedWsAborts++; }
+				try { subscribeToCohort(ws, targetJson); } catch { counters.closedWsAborts++; }
 			}
 			return;
 		}
 		let cohorts = ud[WS_SHARED_COHORTS];
 		if (!cohorts) { cohorts = new Set(); ud[WS_SHARED_COHORTS] = cohorts; }
 		cohorts.add(topic);
-		// Exactly one cohort per connection, which is what makes the split a
-		// split. A connection can already be on the JSON cohort here: its own
-		// first join was refused past the backpressure limit and served JSON,
-		// and a later join - a plugin's trackedSubscribe of a topic the client
-		// holds - now succeeds. Without this it would sit on both and receive
-		// every shared publish twice, as the 0x03 frame and as the envelope.
-		// Unsubscribing a cohort the connection is not on is a no-op.
 		try { ws.unsubscribe(json); } catch { counters.closedWsAborts++; }
-		try { subscribeToCohort(ws, bin); } catch { counters.closedWsAborts++; }
+		try { ws.unsubscribe(jsonEpoch); } catch { counters.closedWsAborts++; }
+		try { ws.unsubscribe(otherBin); } catch { counters.closedWsAborts++; }
+		try { subscribeToCohort(ws, targetBin); } catch { counters.closedWsAborts++; }
 	} else {
-		// The move in the other direction, and the same reason. A connection
-		// can be in the binary cohort when it arrives here: a re-sent hello
-		// REPLACES its capability set, and a refused per-connection announce
-		// poisons the capability's wire state, so the join a plugin's
-		// trackedSubscribe makes for a topic the connection still holds now
-		// takes this branch. Leaving it subscribed to the binary cohort would
-		// send it every shared publish twice, and its reference would still
-		// count toward the binary cohort in the egress split.
 		const held = ud[WS_SHARED_COHORTS];
 		if (held && held.delete(topic)) {
 			releaseSharedWireId(topic);
 			try { ws.unsubscribe(bin); } catch { counters.closedWsAborts++; }
+			try { ws.unsubscribe(binEpoch); } catch { counters.closedWsAborts++; }
 		}
-		try { subscribeToCohort(ws, json); } catch { counters.closedWsAborts++; }
+		try { ws.unsubscribe(otherJson); } catch { counters.closedWsAborts++; }
+		try { subscribeToCohort(ws, targetJson); } catch { counters.closedWsAborts++; }
 	}
 }
 
 /**
- * Remove a connection from both cohorts of a shared topic and release its binary-
- * cohort wire-id reference if it held one. Unsubscribing the cohort the connection is
- * not on is a harmless no-op, so no per-connection cohort-side bookkeeping is needed
- * beyond the WS_SHARED_COHORTS ref set. Called on explicit unsubscribe; on close, uWS
- * drops the cohort subscriptions natively and only the ref needs releasing.
+ * Remove a connection from all cohorts of a shared topic and release its binary-
+ * cohort wire-id reference if it held one.
  * @param {import('uWebSockets.js').WebSocket<any>} ws
  * @param {any} ud - ws.getUserData()
  * @param {string} topic
  */
 export function leaveSharedCohort(ws, ud, topic) {
-	const { bin, json } = cohortTopics(topic);
+	const { bin, binEpoch, json, jsonEpoch } = cohortTopics(topic);
 	try { ws.unsubscribe(bin); } catch { counters.closedWsAborts++; }
+	try { ws.unsubscribe(binEpoch); } catch { counters.closedWsAborts++; }
 	try { ws.unsubscribe(json); } catch { counters.closedWsAborts++; }
+	try { ws.unsubscribe(jsonEpoch); } catch { counters.closedWsAborts++; }
 	const cohorts = ud[WS_SHARED_COHORTS];
 	if (cohorts && cohorts.delete(topic)) releaseSharedWireId(topic);
 }

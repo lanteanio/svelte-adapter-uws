@@ -502,7 +502,8 @@ export class RingReader {
 //                          [u32le origin][f64le ord][f64le birth]?[f64le generation]?
 //   flags: bit0 compress, bit1 has seq, bit2 has capability, bit3 has event,
 //          bit4 has data, bit5 has origin+ord+birth (one flag: the three are
-//          stamped together by the sending worker or not at all), bit6 has generation.
+//          stamped together by the sending worker or not at all), bit6 has generation,
+//          bit7 has uint32 replay epoch.
 //   ord/birth are f64 rather than u32: a long-lived high-rate topic can relay
 //   past 2^32 frames, and birth is a fractional-ms clock reading.
 // kind 2 (publish-batched): [u8 flags(bit0 compress)][u32le len][eventsJson]
@@ -534,10 +535,11 @@ function writeRelayText(out, view, offset, value, bytes) {
  * string); a value that cannot stringify makes this THROW, and the caller
  * falls back to the structured-clone path for that message.
  */
-export function encodePublishFrame(topic, envelope, compress, seq, capability, event, data, origin, ord, birth, generation) {
+export function encodePublishFrame(topic, envelope, compress, seq, capability, event, data, origin, ord, birth, generation, epoch) {
 	const topicB = prepareRelayText(topic), topicBytes = relayTextBytes(topicB);
 	const envB = prepareRelayText(envelope), envBytes = relayTextBytes(envB);
 	const hasSeq = typeof seq === 'number';
+	const hasEpoch = typeof epoch === 'number' && Number.isInteger(epoch) && epoch >= 0 && epoch <= 0xffffffff;
 	const capB = capability !== undefined ? prepareRelayText(capability) : null;
 	const capBytes = capB === null ? 0 : relayTextBytes(capB);
 	const eventB = event !== undefined ? prepareRelayText(event) : null;
@@ -554,6 +556,7 @@ export function encodePublishFrame(topic, envelope, compress, seq, capability, e
 	if (dataB !== null) len += 4 + dataBytes;
 	if (hasOrigin) len += 4 + 8 + 8;
 	if (hasGeneration) len += 8;
+	if (hasEpoch) len += 4;
 	// A dedicated allocation owns exactly this frame; every byte is written below.
 	const view = Buffer.allocUnsafeSlow(4 + len);
 	const out = new Uint8Array(view.buffer);
@@ -567,7 +570,8 @@ export function encodePublishFrame(topic, envelope, compress, seq, capability, e
 		(eventB !== null ? 8 : 0) |
 		(dataB !== null ? 16 : 0) |
 		(hasOrigin ? 32 : 0) |
-		(hasGeneration ? 64 : 0);
+		(hasGeneration ? 64 : 0) |
+		(hasEpoch ? 128 : 0);
 	let o = 6;
 	dv.setUint16(o, topicBytes, true); o += 2;
 	writeRelayText(out, view, o, topicB, topicBytes); o += topicBytes;
@@ -583,6 +587,7 @@ export function encodePublishFrame(topic, envelope, compress, seq, capability, e
 		dv.setFloat64(o, /** @type {number} */ (birth), true); o += 8;
 	}
 	if (hasGeneration) { dv.setFloat64(o, generation, true); o += 8; }
+	if (hasEpoch) { dv.setUint32(o, /** @type {number} */ (epoch), true); o += 4; }
 	return out;
 }
 
@@ -679,6 +684,8 @@ export function decodeRelayFrame(frame) {
 		}
 		let generation;
 		if (flags & 64) { generation = dv.getFloat64(o, true); o += 8; }
+		let epoch;
+		if (flags & 128) { epoch = dv.getUint32(o, true); o += 4; }
 		return {
 			type: 'publish',
 			topic,
@@ -691,7 +698,8 @@ export function decodeRelayFrame(frame) {
 			origin,
 			ord,
 			birth,
-			generation
+			generation,
+			epoch
 		};
 	}
 	if (kind === KIND_PUBLISH_BATCHED) {

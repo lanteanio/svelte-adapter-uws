@@ -3441,6 +3441,15 @@ if (WS_ENABLED) {
 						if (caps.has(GAME_FANOUT_CAP)) gameFanoutSockets.add(ws);
 						else gameFanoutSockets.delete(ws);
 						ud[WS_CAPS] = caps;
+						if (sharedTopics.size > 0) {
+							const subs = ud[WS_SUBSCRIPTIONS];
+							if (subs && subs.size > 0) {
+								for (const topic of subs) {
+									const cap = sharedTopics.get(topic);
+									if (cap !== undefined) joinSharedCohort(ws, ud, topic, cap);
+								}
+							}
+						}
 						// Opt-in arm for internal flow control. Presence of the cap
 						// turns the connection window-managed; absence keeps the
 						// immediate send path byte-identical. Only the first hello

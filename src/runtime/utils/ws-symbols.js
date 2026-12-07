@@ -614,6 +614,11 @@ export const WS_PUBLISH_GRANT = Symbol.for('adapter-uws.ws.publish-grant');
 export const WS_COHORT_JOIN = Symbol.for('adapter-uws.platform.cohort-join');
 export const WS_COHORT_LEAVE = Symbol.for('adapter-uws.platform.cohort-leave');
 
+// Platform slot letting the bundled replay plugin align a topic's transport
+// epoch with its buffer generation so subscribed acks, live frames, and
+// replay.read() agree on one generation token.
+export const WS_SYNC_TOPIC_EPOCH = Symbol.for('adapter-uws.platform.sync-topic-epoch');
+
 // Each surface owns its membership accounting. Returns null for a closed
 // handle, otherwise whether native/logical membership was removed.
 export const WS_RELEASE_MEMBERSHIP = Symbol.for('adapter-uws.platform.release-membership');

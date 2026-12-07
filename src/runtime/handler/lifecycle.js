@@ -10,7 +10,8 @@ import { WS_CAPS, WS_SUBSCRIPTIONS, assert, fatal, mintTopicEpoch, wrapBatchEnve
 import { monotonicNow, processMonotonicNow, wallEpoch, setTimer, setIntervalTimer, clearTimer, clearIntervalTimer } from '../runtime.js';
 import { captureResumeFrame, counters, hasRetiredRelaySequence, maxSeenSeq, originStreams, recordOriginStream, recordSeen, relayAttach, requestSignals, resumeBuffers, streamTracking, topicSubscriberCounts, wsConnections } from './state.js';
 import { app, is_tls, _t_app, WS_COMPRESSION_ON, reconnect_dispersal_ms, ssl_cert, ssl_key, ssl_cipher_policy, ssl_watch, ssl_reload_debounce_ms, ssl_sni_hosts, boot_cert_fingerprint } from './config.js';
-import { platform, relayPublishWire } from './platform.js';
+import { platform, publishJsonFanout, relayPublishWire } from './platform.js';
+import { REPLAY_GENERATION_CAP, isReplayGenerationEpoch, withEnvelopeEpoch } from '../replay-generation.js';
 import { deliveryAuthorization } from './delivery-authorization.js';
 import { bumpOut, stopPressureSampling } from './pressure-metrics.js';
 import { applyServerNames, certExpiryAlert, createCertWatcher, createTlsDegradedLedger, readCertIdentity } from '../utils/tls-reload.js';
@@ -792,13 +793,7 @@ export function getDescriptor() {
  *   untouched. Absent from a frame relayed by a worker predating this carry, in
  *   which case the topic is simply not contiguity-checked.
  */
-export function relayPublish(topic, envelope, compress, seq, capability, event, data, origin, ord, birth, generation) {
-	// Hard tier: a non-string topic or an empty/non-string envelope arriving
-	// from a sibling worker (trusted, same codebase) means our own cross-worker
-	// relay serialization is structurally broken - publishing it would misroute
-	// or send garbage to every local subscriber and, transitively, cluster-wide.
-	// That is not recoverable by dropping one frame, so it escalates to a
-	// deferred worker restart rather than a soft log.
+export function relayPublish(topic, envelope, compress, seq, capability, event, data, origin, ord, birth, generation, epoch = null) {
 	fatal(typeof topic === 'string', 'relay.topic-type', { topic: typeof topic });
 	fatal(typeof envelope === 'string' && envelope.length > 0, 'relay.envelope-type', {
 		envelopeType: typeof envelope,
@@ -808,31 +803,15 @@ export function relayPublish(topic, envelope, compress, seq, capability, event, 
 	if (streamTracking.enabled) {
 		recordOriginStream(originStreams, topic, origin, ord, birth, relayAttach.at, processMonotonicNow, signalRelayStreamReset, generation);
 	}
-	// Codec-aware relay: when the origin worker carried a registered wire codec's
-	// capability alongside the JSON envelope, re-encode binary locally for this
-	// worker's binary-capable subscribers - the (N-1)/N of them that would otherwise
-	// receive the relayed JSON. The carry is registry-gated at the origin, so a set
-	// `capability` always travels with its payload (and only for a codec the origin
-	// found in its registry); the gate keys on `capability` alone, not on `data`,
-	// because a codec may legitimately encode an undefined payload (an event-only or
-	// tick frame) and gating on `data !== undefined` would silently degrade those to
-	// JSON cross-worker. An origin that carries no `capability` (e.g. an older
-	// worker that predates the capability carry) falls through to the envelope.
-	// relayPublishWire itself returns false (envelope
-	// fallback) when no codec is registered for the capability or this worker has no
-	// binary subscriber for it; the local re-encode enters under the relay-receive
-	// marker, which suppresses the relay decision, so it cannot loop.
+	const validEpoch = typeof seq === 'number' && isReplayGenerationEpoch(epoch) ? epoch : null;
 	const fanout = deliveryAuthorization.begin();
 	try {
 		if (capability !== undefined &&
-			relayPublishWire(topic, event, data, capability, seq, compress)) {
+			relayPublishWire(topic, event, data, capability, seq, compress, validEpoch)) {
 			return;
 		}
-		// Resume cutover in flight on this worker: hold the JSON envelope a caps-less
-		// resuming subscriber would receive from this cross-worker frame. The codec
-		// re-encode path above delivers through publishWire, which captures there.
-		if (resumeBuffers.size > 0) captureResumeFrame(topic, seq, envelope, compress === true);
-		const result = deliveryAuthorization.publish(app, wsConnections, topic, envelope, false, WS_COMPRESSION_ON && compress === true);
+		if (resumeBuffers.size > 0) captureResumeFrame(topic, seq, envelope, compress === true, validEpoch);
+		const result = publishJsonFanout(topic, envelope, validEpoch, WS_COMPRESSION_ON && compress === true);
 		counters.publishOutcomeHook?.(result);
 	} finally {
 		deliveryAuthorization.finish(fanout);
@@ -888,6 +867,8 @@ export function relayPublishBatched(events, compress) {
 
 	let allSeeAll = true;
 	let everyoneCapable = true;
+	let anyEpochPeer = false;
+	let allEpochPeers = true;
 	let batchTopics = null;
 	if (!allSameTopic) {
 		batchTopics = new Set();
@@ -912,18 +893,19 @@ export function relayPublishBatched(events, compress) {
 		if (!touchesAny) continue;
 		const caps = ud[WS_CAPS];
 		if (!caps || !caps.has('batch')) { everyoneCapable = false; break; }
+		if (caps.has(REPLAY_GENERATION_CAP)) anyEpochPeer = true;
+		else allEpochPeers = false;
 	}
 
+	const epochAt = (i) => (typeof events[i].seq === 'number' && isReplayGenerationEpoch(events[i].epoch) ? events[i].epoch : null);
+
 	if ((!allSameTopic && !allSeeAll) || !everyoneCapable) {
-		// Slow path: per-event app.publish, mirroring the local
-		// fallback and matching the receive-side semantics that
-		// cap-able subs on this worker would have seen if the
-		// originator had taken its slow path too.
 		const fanout = deliveryAuthorization.begin();
 		try {
 			for (let i = 0; i < events.length; i++) {
-				if (resumeBuffers.size > 0) captureResumeFrame(events[i].topic, events[i].seq, events[i].env, compress === true);
-				const result = deliveryAuthorization.publish(app, wsConnections, events[i].topic, events[i].env, false, WS_COMPRESSION_ON && compress === true);
+				const ep = epochAt(i);
+				if (resumeBuffers.size > 0) captureResumeFrame(events[i].topic, events[i].seq, events[i].env, compress === true, ep);
+				const result = publishJsonFanout(events[i].topic, events[i].env, ep, WS_COMPRESSION_ON && compress === true);
 				counters.publishOutcomeHook?.(result);
 			}
 		} finally {
@@ -932,18 +914,62 @@ export function relayPublishBatched(events, compress) {
 		return;
 	}
 
-	// Resume cutover in flight: hold each per-event envelope a caps-less resuming
-	// connection would receive (the slow path this fast path stands in for), not the
-	// wrapped batch frame it never decodes.
 	if (resumeBuffers.size > 0) {
-		for (let i = 0; i < events.length; i++) captureResumeFrame(events[i].topic, events[i].seq, events[i].env, compress === true);
+		for (let i = 0; i < events.length; i++) captureResumeFrame(events[i].topic, events[i].seq, events[i].env, compress === true, epochAt(i));
 	}
-	// Fast path: wrap and dispatch on the C++ TopicTree.
-	const slice = new Array(events.length);
-	for (let i = 0; i < events.length; i++) slice[i] = events[i].env;
-	const sharedBatchEnv = wrapBatchEnvelope(slice);
 	const fanoutTopic = allSameTopic ? firstTopic : events[0].topic;
-	const result = deliveryAuthorization.publish(app, wsConnections, fanoutTopic, sharedBatchEnv, false, WS_COMPRESSION_ON && compress === true);
+	const compressBatch = WS_COMPRESSION_ON && compress === true;
+	let hasAnyEpoch = false;
+	if (anyEpochPeer) {
+		for (let i = 0; i < events.length; i++) {
+			if (epochAt(i) !== null) { hasAnyEpoch = true; break; }
+		}
+	}
+	if (hasAnyEpoch && !allEpochPeers) {
+		const legacySlice = new Array(events.length);
+		const epochSlice = new Array(events.length);
+		for (let i = 0; i < events.length; i++) {
+			const ep = epochAt(i);
+			legacySlice[i] = events[i].env;
+			epochSlice[i] = ep !== null ? withEnvelopeEpoch(events[i].env, ep) : events[i].env;
+		}
+		const legacyBatchEnv = wrapBatchEnvelope(legacySlice);
+		const epochBatchEnv = wrapBatchEnvelope(epochSlice);
+		const legacyCache = deliveryAuthorization.cache();
+		const epochCache = deliveryAuthorization.cache();
+		let delivered = false;
+		const fanout = deliveryAuthorization.begin();
+		try {
+			for (const ws of wsConnections) {
+				if (isClosePending(ws)) continue;
+				let ud;
+				try {
+					if (!ws.isSubscribed(fanoutTopic)) continue;
+					ud = ws.getUserData();
+				} catch { continue; }
+				const wantsEpoch = Boolean(ud[WS_CAPS]?.has(REPLAY_GENERATION_CAP));
+				const frame = wantsEpoch ? epochBatchEnv : legacyBatchEnv;
+				try {
+					const res = deliveryAuthorization.send(ws, frame, false, compressBatch, null, wantsEpoch ? epochCache : legacyCache);
+					if (res !== 2) {
+						bumpOut(ws, frame);
+						delivered = true;
+					}
+				} catch { counters.closedWsAborts++; }
+			}
+		} finally {
+			deliveryAuthorization.finish(fanout);
+		}
+		counters.publishOutcomeHook?.(delivered);
+		return;
+	}
+	const slice = new Array(events.length);
+	for (let i = 0; i < events.length; i++) {
+		const ep = anyEpochPeer ? epochAt(i) : null;
+		slice[i] = ep !== null ? withEnvelopeEpoch(events[i].env, ep) : events[i].env;
+	}
+	const sharedBatchEnv = wrapBatchEnvelope(slice);
+	const result = deliveryAuthorization.publish(app, wsConnections, fanoutTopic, sharedBatchEnv, false, compressBatch);
 	counters.publishOutcomeHook?.(result);
 }
 

@@ -7,12 +7,14 @@ import {
 	ByteWriter,
 	ByteReader,
 	buildBinaryFrame,
+	buildBinaryGenerationFrame,
 	parseBinaryFrame,
 	allocWireId,
 	retireWireId,
 	wireIdAnnounce,
 	createCapCounts,
-	WIRE_BINARY_TAG
+	WIRE_BINARY_TAG,
+	WIRE_BINARY_GENERATION_TAG
 } from '../src/runtime/wire.js';
 import {
 	encodeCursor,
@@ -84,10 +86,33 @@ describe('buildBinaryFrame / parseBinaryFrame', () => {
 		expect([...parsed.payload]).toEqual([4]);
 	});
 
-	it('returns null for a non-0x03 leading byte or a truncated frame', () => {
+	it('returns null for a non-0x03/0x04 leading byte or a truncated frame', () => {
 		expect(parseBinaryFrame(new Uint8Array([0x01, 0x02, 0x03]))).toBeNull();
 		expect(parseBinaryFrame(new Uint8Array([WIRE_BINARY_TAG]))).toBeNull();
+		expect(parseBinaryFrame(new Uint8Array([WIRE_BINARY_GENERATION_TAG]))).toBeNull();
 		expect(parseBinaryFrame(new Uint8Array([]))).toBeNull();
+	});
+
+	it('round-trips the 0x04 generation-stamped header across wide ids, seqs, and uint32 epochs', () => {
+		const payload = new Uint8Array([1, 2, 3, 4]);
+		const frame = buildBinaryGenerationFrame(2, 4294967297, Number.MAX_SAFE_INTEGER, 0xffffffff, payload);
+		expect(frame[0]).toBe(WIRE_BINARY_GENERATION_TAG);
+		const parsed = parseBinaryFrame(frame);
+		expect(parsed).not.toBeNull();
+		expect(parsed.schemaVersion).toBe(2);
+		expect(parsed.topicId).toBe(4294967297);
+		expect(parsed.seq).toBe(Number.MAX_SAFE_INTEGER);
+		expect(parsed.epoch).toBe(0xffffffff);
+		expect([...parsed.payload]).toEqual([1, 2, 3, 4]);
+	});
+
+	it('rejects 0x04 frames with seq === 0, epoch > uint32, or truncated epoch', () => {
+		const badSeq = buildBinaryGenerationFrame(1, 7, 0, 17, new Uint8Array([9]));
+		expect(parseBinaryFrame(badSeq)).toBeNull();
+		const badEpoch = buildBinaryGenerationFrame(1, 7, 1, 0x100000000, new Uint8Array([9]));
+		expect(parseBinaryFrame(badEpoch)).toBeNull();
+		const truncated = new Uint8Array([WIRE_BINARY_GENERATION_TAG, 1, 7, 1]);
+		expect(parseBinaryFrame(truncated)).toBeNull();
 	});
 });
 
@@ -127,11 +152,15 @@ describe('wire id + cap-count helpers', () => {
 		cc.adjust(undefined, new Set(['x', 'y']));
 		cc.adjust(undefined, new Set(['x']));
 		expect(cc.has('x')).toBe(true);
+		expect(cc.count('x')).toBe(2);
 		expect(cc.has('y')).toBe(true);
+		expect(cc.count('y')).toBe(1);
 		cc.adjust(new Set(['x']), null); // one x leaves
 		expect(cc.has('x')).toBe(true);  // one x remains
+		expect(cc.count('x')).toBe(1);
 		cc.adjust(new Set(['x', 'y']), null);
 		expect(cc.has('x')).toBe(false);
+		expect(cc.count('x')).toBe(0);
 		expect(cc.has('y')).toBe(false);
 	});
 });

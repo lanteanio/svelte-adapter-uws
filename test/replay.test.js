@@ -74,8 +74,9 @@ describe('replay plugin - server', () => {
 			replay.publish(capturing, 'chat', 'created', { id: 1 });
 			replay.publish(capturing, 'chat', 'created', { id: 2 });
 
-			expect(calls[0].options).toEqual({ seq: 1 });
-			expect(calls[1].options).toEqual({ seq: 2 });
+			const epoch = replay.currentEpoch('chat');
+			expect(calls[0].options).toEqual({ seq: 1, epoch });
+			expect(calls[1].options).toEqual({ seq: 2, epoch });
 			// The stamped seq equals the buffer's own seq for the topic.
 			expect(calls[1].options.seq).toBe(replay.seq('chat'));
 		});

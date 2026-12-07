@@ -144,15 +144,16 @@ const ENTRIES = {
 // stale - lower it in the same change so the saving cannot quietly erode later.
 const HEADROOM_BYTES = 100;
 // Includes callback containment, negotiated ingress refusal, compact wire bounds,
-// subscribe-ack hooks for ordered replay recovery, and the per-attempt resolveUrl provider.
+// subscribe-ack hooks for ordered replay recovery, the per-attempt resolveUrl provider,
+// and seq.epoch:1 per-frame replay generation decoding and cursor pairing.
 const RECORDED = {
 	status: 5406,
-	connect: 10779,
-	connectCore: 6821,
-	on: 9367,
-	crud: 10022,
-	'namespace connect + status': 10947,
-	full: 13035
+	connect: 11101,
+	connectCore: 6794,
+	on: 9677,
+	crud: 10317,
+	'namespace connect + status': 11232,
+	full: 13378
 };
 
 describe('cursor entry points', () => {
@@ -176,12 +177,12 @@ describe('cursor entry points', () => {
 
 const RPC_IMPORTS = "import { connectCore, status, failure, overloads, revoked, onRequest } from 'svelte-adapter-uws/client'; globalThis.keep = [connectCore, status, failure, overloads, revoked, onRequest];";
 const PLUGIN_BROTLI = {
-	'presence/client': 10305,
-	'replay/client': 10167,
-	'crdt/client': 5410,
-	'crdt/channel': 34340,
-	'cursor/client': 17204,
-	'smooth/client': 19755
+	'presence/client': 10627,
+	'replay/client': 10487,
+	'crdt/client': 5707,
+	'crdt/channel': 34627,
+	'cursor/client': 17474,
+	'smooth/client': 20023
 };
 
 describe('browser client bundle size', () => {
@@ -448,7 +449,7 @@ describe('trimmed bundles run', () => {
 		return { report: JSON.parse(out.trim().split('\n').pop()), text: readFileSync(file, 'utf8') };
 	}
 
-	const CAPS = ['batch', 'lease', 'wire.ingress:1', 'game.fanout:1', 'relay.resync:1', 'liveness:1'];
+	const CAPS = ['batch', 'lease', 'wire.ingress:1', 'game.fanout:1', 'relay.resync:1', 'liveness:1', 'seq.epoch:1'];
 
 	it('reports status from a bundle that imports only status, with the full hello', async () => {
 		const { report, text } = await run('status', `

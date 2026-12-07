@@ -28,6 +28,9 @@
 /** Leading byte of a binary topic-PAYLOAD frame. */
 export const WIRE_BINARY_TAG = 0x03;
 
+/** Leading byte of a generation-stamped binary topic-PAYLOAD frame (`seq.epoch:1`). */
+export const WIRE_BINARY_GENERATION_TAG = 0x04;
+
 const ENC = /* @__PURE__ */ new TextEncoder();
 const DEC = /* @__PURE__ */ new TextDecoder();
 const FRAME_IO = /* @__PURE__ */ Object.freeze({
@@ -263,21 +266,71 @@ export function buildBinaryFrame(schemaVersion, topicId, seq, payload, io = acti
 }
 
 /**
- * Parse the framework header of a `0x03` frame and return the header fields
- * plus a zero-copy view of the codec payload.
+ * Build a complete `0x04` generation-stamped topic-PAYLOAD frame (`seq.epoch:1`).
+ * Layout: `[0x04][schemaVersion:u8][topicId:varint][seq:varint][epoch:varint][payload...]`.
+ * Keeps the exact single allocation and single bulk copy budget of `buildBinaryFrame`.
+ *
+ * @param {number} schemaVersion - 1-byte plugin codec schema version
+ * @param {number} topicId - per-connection or shared short topic id
+ * @param {number} seq - positive per-topic monotonic seq
+ * @param {number} epoch - unsigned 32-bit topic generation
+ * @param {Uint8Array} payload - bytes returned by the plugin's `wire.encode`
+ * @param {{ allocate: (length: number) => Uint8Array, copy: (target: Uint8Array, source: Uint8Array, offset: number) => void }} [io]
+ * @returns {Uint8Array}
+ */
+export function buildBinaryGenerationFrame(schemaVersion, topicId, seq, epoch, payload, io = activeFrameIO) {
+	const lengthOfVarint = (value) => {
+		let length = 1;
+		while (value > 0x7f) {
+			value = Math.floor(value / 128);
+			length++;
+		}
+		return length;
+	};
+	const headerLength = 2 + lengthOfVarint(topicId) + lengthOfVarint(seq) + lengthOfVarint(epoch);
+	const frame = io.allocate(headerLength + payload.length);
+	let at = 0;
+	frame[at++] = WIRE_BINARY_GENERATION_TAG;
+	frame[at++] = schemaVersion & 0xff;
+	const writeVarint = (value) => {
+		while (value > 0x7f) {
+			frame[at++] = (value & 0x7f) | 0x80;
+			value = Math.floor(value / 128);
+		}
+		frame[at++] = value & 0x7f;
+	};
+	writeVarint(topicId);
+	writeVarint(seq);
+	writeVarint(epoch);
+	io.copy(frame, payload, at);
+	return frame;
+}
+
+/**
+ * Parse the framework header of a `0x03` or `0x04` frame and return the header
+ * fields plus a zero-copy view of the codec payload.
  *
  * @param {Uint8Array} bytes - the full inbound binary frame
- * @returns {{ schemaVersion: number, topicId: number, seq: number, payload: Uint8Array } | null}
- *   null when the frame is not a `0x03` frame or is truncated.
+ * @returns {{ schemaVersion: number, topicId: number, seq: number, epoch?: number, payload: Uint8Array } | null}
+ *   null when the frame is not a valid `0x03`/`0x04` frame or is truncated.
  */
 export function parseBinaryFrame(bytes) {
-	if (bytes.length < 2 || bytes[0] !== WIRE_BINARY_TAG) return null;
+	if (bytes.length < 2) return null;
+	const tag = bytes[0];
+	if (tag !== WIRE_BINARY_TAG && tag !== WIRE_BINARY_GENERATION_TAG) return null;
 	try {
 		const r = new ByteReader(bytes);
 		r.u8(); // tag, already checked
 		const schemaVersion = r.u8();
 		const topicId = r.varint();
 		const seq = r.varint();
+		if (tag === WIRE_BINARY_GENERATION_TAG) {
+			const epoch = r.varint();
+			if (!Number.isSafeInteger(seq) || seq < 1 || !Number.isInteger(epoch) || epoch < 0 || epoch > 0xffffffff) {
+				return null;
+			}
+			return { schemaVersion, topicId, seq, epoch, payload: bytes.subarray(r.pos) };
+		}
 		return { schemaVersion, topicId, seq, payload: bytes.subarray(r.pos) };
 	} catch {
 		return null;
@@ -346,7 +399,7 @@ export function wireIdAnnounce(topic, id) {
  * per-subscriber walk entirely when no connected client wants binary for a
  * codec (a JSON-only deployment pays nothing).
  *
- * @returns {{ has(cap: string): boolean, adjust(prev: Set<string>|null|undefined, next: Set<string>|null|undefined): void }}
+ * @returns {{ has(cap: string): boolean, count(cap: string): number, adjust(prev: Set<string>|null|undefined, next: Set<string>|null|undefined): void }}
  */
 export function createCapCounts() {
 	/** @type {Map<string, number>} */
@@ -354,6 +407,9 @@ export function createCapCounts() {
 	return {
 		has(cap) {
 			return (counts.get(cap) || 0) > 0;
+		},
+		count(cap) {
+			return counts.get(cap) || 0;
 		},
 		adjust(prev, next) {
 			if (prev) {

@@ -30,6 +30,7 @@ import { randomU32 } from '../../runtime/runtime.js';
 import { explicitSeqValue } from '../../runtime/utils/epoch.js';
 import {
 	WS_SUBSCRIPTIONS,
+	WS_SYNC_TOPIC_EPOCH,
 	authorizeDerivedSubscribe,
 	isPluginOwnedTopic,
 	isSubscriptionSettled,
@@ -453,6 +454,22 @@ export function createReplay(options = {}) {
 		return ((l << 16) | r) >>> 0;
 	}
 	let vacantEpoch = token(restarts);
+	/** @type {Set<string>} vacant topics whose vacantEpoch was observed before first publish */
+	const observedVacantTopics = new Set();
+
+	function noteVacantObserved(topic) {
+		observedVacantTopics.add(topic);
+		if (observedVacantTopics.size > 4096) observedVacantTopics.delete(observedVacantTopics.values().next().value);
+	}
+
+	function nextVacantEpoch(avoid) {
+		observedVacantTopics.clear();
+		do {
+			restarts = (restarts + 1) >>> 0;
+			vacantEpoch = token(restarts);
+		} while (avoid !== undefined && (typeof avoid === 'number' ? vacantEpoch === avoid : avoid.has(vacantEpoch)));
+		return vacantEpoch;
+	}
 
 	// The platform the last publish went through, so a drop outside publish
 	// (clear, clearTopic) can still repudiate the transport-level offsets
@@ -470,12 +487,18 @@ export function createReplay(options = {}) {
 	 * @param {string} topic
 	 * @param {import('../../index.js').Platform | null} platform
 	 */
-	function restarted(topic, platform) {
-		restarts = (restarts + 1) >>> 0;
-		vacantEpoch = token(restarts);
+	function syncPlatformEpoch(platform, topic, epoch) {
+		if (platform != null && typeof platform[WS_SYNC_TOPIC_EPOCH] === 'function') {
+			try { platform[WS_SYNC_TOPIC_EPOCH](topic, epoch); } catch { /* best effort */ }
+		}
+	}
+
+	function restarted(topic, platform, previousEpoch) {
+		nextVacantEpoch(previousEpoch);
 		if (platform != null && typeof platform.bumpTopicEpoch === 'function') {
 			try { platform.bumpTopicEpoch(topic); } catch { /* best effort: the replay epoch still moved */ }
 		}
+		syncPlatformEpoch(platform, topic, vacantEpoch);
 	}
 
 	/** @type {TopicState | null} */
@@ -546,7 +569,7 @@ export function createReplay(options = {}) {
 			if (oldest !== null && oldest.topic !== self) {
 				const evicted = oldest;
 				unlinkTopic(evicted);
-				if (topics.delete(evicted.topic)) restarted(evicted.topic, platform);
+				if (topics.delete(evicted.topic)) restarted(evicted.topic, platform, evicted.epoch);
 				return;
 			}
 		} else if (firstPending !== noPending) {
@@ -559,7 +582,7 @@ export function createReplay(options = {}) {
 				nestedPending?.has(evicted.topic))) evicted = evicted.newer;
 			if (evicted === null) return;
 			unlinkTopic(evicted);
-			if (topics.delete(evicted.topic)) restarted(evicted.topic, platform);
+			if (topics.delete(evicted.topic)) restarted(evicted.topic, platform, evicted.epoch);
 			excess--;
 		}
 	}
@@ -681,20 +704,23 @@ export function createReplay(options = {}) {
 	 * @param {{ seq: number, attempted: boolean, persisted: boolean } | undefined} observation
 	 * @returns {boolean}
 	 */
-	function publishNew(platform, publishFn, topic, event, data, state, seq, observation) {
+	function publishNew(platform, publishFn, topic, event, data, state, seq, observation, wasObservedVacant) {
 		const outermost = firstPending === noPending;
 		const marked = outermost || (firstPending !== topic && !nestedPending?.has(topic));
 		if (outermost) firstPending = topic;
 		else if (marked) (nestedPending ??= new Set()).add(topic);
 		try {
 			if (observation) observation.attempted = true;
-			return publishFn.call(platform, topic, event, data, { seq });
+			const result = publishFn.call(platform, topic, event, data, { seq, epoch: state.epoch });
+			syncPlatformEpoch(platform, topic, state.epoch);
+			return result;
 		} catch (err) {
 			const stillCurrent = topics.get(topic) === state;
 			let rolledBack = false;
 			if (stillCurrent && state.seq === seq) {
 				topics.delete(topic);
 				unlinkTopic(state);
+				if (wasObservedVacant) noteVacantObserved(topic);
 				rolledBack = true;
 			}
 			if (observation) observation.persisted = stillCurrent && !rolledBack;
@@ -762,14 +788,25 @@ export function createReplay(options = {}) {
 			const firstSeq = seq ?? 1;
 			const buf = new Array(maxSize);
 			buf[0] = { seq: firstSeq, topic, event, data: snapshot };
-			// The first message inherits the vacant generation. Making
-			// room for its topic after publish leaves that cursor valid.
-			state = { topic, older: null, newer: null, seq: firstSeq, epoch: vacantEpoch, buf, start: 0, len: 1 };
+			let initialEpoch = vacantEpoch;
+			const wasObservedVacant = observedVacantTopics.delete(topic);
+			if (!wasObservedVacant && typeof platform[WS_SYNC_TOPIC_EPOCH] === 'function' && typeof platform.topicEpoch === 'function') {
+				try {
+					const platformEpoch = platform.topicEpoch(topic);
+					if (Number.isInteger(platformEpoch) && platformEpoch >= 0 && platformEpoch <= 0xffffffff) {
+						initialEpoch = platformEpoch;
+					}
+				} catch { /* fall back to vacantEpoch */ }
+			}
+			// The first message inherits the vacant generation (or the platform's
+			// topic epoch when no cursor was read while vacant, keeping cold
+			// subscribed acks aligned with the first live publish).
+			state = { topic, older: null, newer: null, seq: firstSeq, epoch: initialEpoch, buf, start: 0, len: 1 };
 			if (seq !== undefined) state[CALLER_FLOOR] = seq - 1;
 			topics.set(topic, state);
 			appendTopic(state);
 			if (observation) observation.seq = firstSeq;
-			return publishNew(platform, publishFn, topic, event, data, state, firstSeq, observation);
+			return publishNew(platform, publishFn, topic, event, data, state, firstSeq, observation, wasObservedVacant);
 		}
 		touchTopicState(state);
 		// Push into the ring. start + len stays below twice the size, so one
@@ -803,7 +840,9 @@ export function createReplay(options = {}) {
 			// instances once a shared backend is the authority), so a resuming
 			// client gap-fills its live _lastSeq against the wrong offsets and
 			// duplicates or drops events.
-			return publishFn.call(platform, topic, event, data, { seq: msg.seq });
+			const result = publishFn.call(platform, topic, event, data, { seq: msg.seq, epoch: state.epoch });
+			syncPlatformEpoch(platform, topic, state.epoch);
+			return result;
 		} catch (err) {
 			const stillCurrent = topics.get(topic) === state;
 			let rolledBack = false;
@@ -855,11 +894,13 @@ export function createReplay(options = {}) {
 		currentEpoch(topic) {
 			touchTopic(topic);
 			const state = topics.get(topic);
+			if (!state) noteVacantObserved(topic);
 			return state ? state.epoch : vacantEpoch;
 		},
 
 		cachedEpoch(topic) {
 			const state = topics.get(topic);
+			if (!state) noteVacantObserved(topic);
 			return state ? state.epoch : vacantEpoch;
 		},
 
@@ -881,6 +922,7 @@ export function createReplay(options = {}) {
 			// numbered topic honours a given epoch too, unlike read(): the caller
 			// asked for that generation, and a stale one costs a reload, never a
 			// wrong run.
+			if (!state) noteVacantObserved(topic);
 			if (epoch !== undefined && epoch !== null && epoch !== (state ? state.epoch : vacantEpoch)) return null;
 			if (!state) return [];
 			return readSince(state, since);
@@ -889,6 +931,7 @@ export function createReplay(options = {}) {
 		read(topic, sinceSeq, epoch) {
 			touchTopic(topic);
 			const state = topics.get(topic);
+			if (!state) noteVacantObserved(topic);
 			const seq = state ? state.seq : 0;
 			const current = state ? state.epoch : vacantEpoch;
 			// Every early answer is incomplete: a malformed cursor, one from
@@ -922,7 +965,18 @@ export function createReplay(options = {}) {
 			}
 			touchTopic(topic);
 			const state = topics.get(topic);
-			if (epoch !== undefined && epoch !== null && epoch !== (state ? state.epoch : vacantEpoch)) {
+			let effectiveEpoch = state ? state.epoch : vacantEpoch;
+			if (!state && !observedVacantTopics.has(topic) && platform != null &&
+				typeof platform[WS_SYNC_TOPIC_EPOCH] === 'function' && typeof platform.topicEpoch === 'function') {
+				try {
+					const platformEpoch = platform.topicEpoch(topic);
+					if (Number.isInteger(platformEpoch) && platformEpoch >= 0 && platformEpoch <= 0xffffffff) {
+						effectiveEpoch = platformEpoch;
+					}
+				} catch { /* fall back to vacantEpoch */ }
+			}
+			if (state || observedVacantTopics.has(topic)) syncPlatformEpoch(platform, topic, effectiveEpoch);
+			if (epoch !== undefined && epoch !== null && epoch !== effectiveEpoch) {
 				// The client's cursor belongs to a sequence that restarted since
 				// it was read. Replaying the new sequence from that offset would
 				// splice a foreign history onto its view, so report the gap.
@@ -989,11 +1043,24 @@ export function createReplay(options = {}) {
 		},
 
 		clear() {
-			const dropped = [...topics.keys()];
+			const dropped = [];
+			const droppedEpochs = new Set();
+			for (const [topic, state] of topics) {
+				dropped.push(topic);
+				droppedEpochs.add(state.epoch);
+			}
 			topics.clear();
 			oldest = null;
 			newest = null;
-			for (let i = 0; i < dropped.length; i++) restarted(dropped[i], lastPlatform);
+			if (dropped.length === 0) return;
+			nextVacantEpoch(droppedEpochs);
+			for (let i = 0; i < dropped.length; i++) {
+				const topic = dropped[i];
+				if (lastPlatform != null && typeof lastPlatform.bumpTopicEpoch === 'function') {
+					try { lastPlatform.bumpTopicEpoch(topic); } catch { /* best effort */ }
+				}
+				syncPlatformEpoch(lastPlatform, topic, vacantEpoch);
+			}
 		},
 
 		clearTopic(topic) {
@@ -1001,7 +1068,7 @@ export function createReplay(options = {}) {
 			if (state) {
 				topics.delete(topic);
 				unlinkTopic(state);
-				restarted(topic, lastPlatform);
+				restarted(topic, lastPlatform, state.epoch);
 			}
 		}
 	};

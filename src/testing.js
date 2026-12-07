@@ -12,11 +12,12 @@ import { now, monotonicNow, wallEpoch, setTimer, clearTimer, setImmediateTimer, 
 import { assertMountPath, assertDistinctMounts } from './runtime/utils/mount-path.js';
 import { parseCookies } from './runtime/cookies.js';
 import { collectRequestHeaders, framingRefusal, isFramingHeader } from './runtime/utils/request-headers.js';
-import { stampSeq, stampSeqValue, resolveEntrySeq, readCommitHook, readBatchCommitHook, runBatchEntryCommits, throwCommitErrors, reportBatchCommits, settleBatchCommits, resolveSendSeq, resolveReceivedSeq, assertStampableSeq, throwInvalidSeq, processEpoch, topicEpochValue, mintTopicEpoch, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, CoalescedQueue, drainCoalesced, drainCoalescedEntry, supersededCoalesced, esc, isValidWireTopic, createScopedTopic, createTopicHelperCache, resolveRequestId, createChaosState, createUpgradeAdmission, negotiateRejection, buildAccessibleCapacityRefusalPage, isCursorLaneUpgrade, resolveWaitingRoom, createWaitingRoomRequest, sendWaitingRoomPage, jitterRetryAfter, REFUSAL_RETRY_AFTER_SECONDS, createPollCounter, containMetricInstrument, mirrorRegistry, beginMetricRegistration, createMetricMirror, detachPluginMetricMirror, readMetricMirror, validateMetricsRegistry, createPreAttachCounter, applyCapacityReason, NO_SAMPLER_PUBLISH_RATE, createPosture, recordAdmissionRefusal, readAssertionCounts, assert, fatal, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_COALESCED, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_STATS, WS_PLATFORM, WS_REQUEST_ID_KEY, CARRY_REQUEST_ID, WS_CONNECTION_PERMIT, WS_CAPS, WS_ATTRIBUTION, WS_TOPIC_IDS, WS_WIRE_STATE, WS_LEASE, WS_SHARED_COHORTS, WS_CONTROL_BUDGET, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, TOPIC_SEQS_WARN_THRESHOLD, PUBLISH_WARN_DEDUP_MAX } from './runtime/utils.js';
+import { stampSeq, stampSeqValue, resolveEntrySeq, readCommitHook, readBatchCommitHook, runBatchEntryCommits, throwCommitErrors, reportBatchCommits, settleBatchCommits, resolveSendSeq, resolveReceivedSeq, assertStampableSeq, throwInvalidSeq, processEpoch, topicEpochValue, mintTopicEpoch, overrideTopicEpoch, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, CoalescedQueue, drainCoalesced, drainCoalescedEntry, supersededCoalesced, esc, isValidWireTopic, createScopedTopic, createTopicHelperCache, resolveRequestId, createChaosState, createUpgradeAdmission, negotiateRejection, buildAccessibleCapacityRefusalPage, isCursorLaneUpgrade, resolveWaitingRoom, createWaitingRoomRequest, sendWaitingRoomPage, jitterRetryAfter, REFUSAL_RETRY_AFTER_SECONDS, createPollCounter, containMetricInstrument, mirrorRegistry, beginMetricRegistration, createMetricMirror, detachPluginMetricMirror, readMetricMirror, validateMetricsRegistry, createPreAttachCounter, applyCapacityReason, NO_SAMPLER_PUBLISH_RATE, createPosture, recordAdmissionRefusal, readAssertionCounts, assert, fatal, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_COALESCED, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_STATS, WS_PLATFORM, WS_REQUEST_ID_KEY, CARRY_REQUEST_ID, WS_CONNECTION_PERMIT, WS_CAPS, WS_ATTRIBUTION, WS_TOPIC_IDS, WS_WIRE_STATE, WS_LEASE, WS_SHARED_COHORTS, WS_CONTROL_BUDGET, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, TOPIC_SEQS_WARN_THRESHOLD, PUBLISH_WARN_DEDUP_MAX } from './runtime/utils.js';
 import { createSeqBound } from './runtime/utils/seq-bound.js';
 import { createByteBudget, controlFrameBytes, MAX_CONTROL_EGRESS_BYTES, CONTROL_EGRESS_WINDOW_MS, CONTROL_FLOOD_CLOSE_CODE } from './runtime/utils/byte-budget.js';
 import { mergeSamples } from './runtime/utils/metrics-merge.js';
-import { buildBinaryFrame, allocWireId, retireWireId, wireIdAnnounce, createCapCounts, createLeaseState, leaseGrantFrame, leaseReportedSaturation, controlFrameTooLargeFrame, DEFAULT_GRANT } from './runtime/wire.js';
+import { buildBinaryFrame, buildBinaryGenerationFrame, allocWireId, retireWireId, wireIdAnnounce, createCapCounts, createLeaseState, leaseGrantFrame, leaseReportedSaturation, controlFrameTooLargeFrame, DEFAULT_GRANT } from './runtime/wire.js';
+import { REPLAY_GENERATION_CAP, isReplayGenerationEpoch, readPublishEpoch, resolvePublishEpoch, resolveSendEpoch, withEnvelopeEpoch } from './runtime/replay-generation.js';
 import { createSharedWireIdTable, createSharedTopicsFullReporter, sharedTopicAvailable } from './runtime/handler/shared-wire-id.js';
 import { FORBIDDEN_METHODS, send400, send405, endText, endBodyless, sendHandshakeRefusal, assertResponseStatus, scanFraming, sendFramingRefusal } from './runtime/handler/http-helpers.js';
 import { readResponseBytes, discardResponseBody } from './runtime/handler/response-body.js';
@@ -25,7 +26,7 @@ import { invalidRequestTarget, invalidHost } from './runtime/utils/request-targe
 import { deliverStatefulWireBatch, deliverStatelessWireFanout, encodeStatelessWirePayload } from './runtime/handler/wire-fanout.js';
 import { isUpgradeResponse, snapshotUpgradeHeaders, warnSetCookieOnUpgradeOnce } from './runtime/utils/upgrade-headers.js';
 import { carriesPreParsedEnvelope, deniesWireSystemTopicSubscribe, deniesWireSubscribePreHook, deniesWireSubscribeLanding, wantsRecover, recoverIsRevoked, deniesRefLessRecover, deniesRefLessRecoverBatch, recoverRequiresRefFrame, exceedsSubscriptionCap, exceedsPendingSubscribeCap, deniesUngrantedObserve } from './runtime/utils/subscribe-policy.js';
-import { beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, releaseDerivedSubscriptions, hasAnyPrefixSubscribeGate, hasMatchingPrefixSubscribeGate, runPrefixSubscribeGate, isAuthorizationHook, requiresObserverMembership, isSubscriptionSettled, isSettledSubscriptionRegistry, WS_REVOKED_UNSUBSCRIBE, WS_COHORT_JOIN, WS_COHORT_LEAVE, WS_RELEASE_MEMBERSHIP } from './runtime/utils/ws-symbols.js';
+import { beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, releaseDerivedSubscriptions, hasAnyPrefixSubscribeGate, hasMatchingPrefixSubscribeGate, runPrefixSubscribeGate, isAuthorizationHook, requiresObserverMembership, isSubscriptionSettled, isSettledSubscriptionRegistry, WS_REVOKED_UNSUBSCRIBE, WS_COHORT_JOIN, WS_COHORT_LEAVE, WS_SYNC_TOPIC_EPOCH, WS_RELEASE_MEMBERSHIP } from './runtime/utils/ws-symbols.js';
 import { dispatchIngressFrame, bindIngress, ingressOkFrame, ingressBoundFrame, ingressRefusedFrame, WIRE_INGRESS_CAP } from './runtime/handler/ingress.js';
 import { LIVENESS_CAP, LIVENESS_FRAME, isLivenessProbe } from './runtime/handler/liveness.js';
 import { registerGameIngress, relayClientGame, GAME_FANOUT_CAP, GAME_FANOUT_SCHEMA_VERSION, gameRoomUsesJson, markGameRoomJson, gameAnnouncementReceipt, gameDeliveryReceipt, hasGameFanoutRecipient, encodeGameCompact, prepareGamePublish } from './runtime/handler/game-ingress.js';
@@ -1283,59 +1284,63 @@ export async function createTestServer(options = {}) {
 
 	// Cohort membership for shared binary fan-out (mirror of handler/cohort.js).
 	// `topic\0bin` / `topic\0json` are distinct exact-string topics on the app.
-	function cohortTopicsT(topic) { return { bin: topic + '\0bin', json: topic + '\0json' }; }
+	function cohortTopicsT(topic) {
+		return {
+			bin: topic + '\0bin',
+			binEpoch: topic + '\0bin4',
+			json: topic + '\0json',
+			jsonEpoch: topic + '\0json4'
+		};
+	}
 	function joinCohortT(ws, ud, topic, capability) {
 		if (isClosePending(ws)) return;
 		const caps = ud[WS_CAPS];
-		const { bin, json } = cohortTopicsT(topic);
+		const { bin, binEpoch, json, jsonEpoch } = cohortTopicsT(topic);
+		const wantsEpoch = Boolean(caps && caps.has(REPLAY_GENERATION_CAP));
+		const targetBin = wantsEpoch ? binEpoch : bin;
+		const otherBin = wantsEpoch ? bin : binEpoch;
+		const targetJson = wantsEpoch ? jsonEpoch : json;
+		const otherJson = wantsEpoch ? json : jsonEpoch;
 		if (caps && caps.has(capability) && !wireStatePoisonedT(ud, capability)) {
-			// Already a cohort member (a plugin re-join of a topic the client
-			// holds over the wire): no second reference, no second announce, as
-			// production.
 			const held = ud[WS_SHARED_COHORTS];
-			if (held && held.has(topic)) return;
+			if (held && held.has(topic)) {
+				try { ws.unsubscribe(otherBin); } catch { closedWsAbortsT++; }
+				try { subscribeToCohort(ws, targetBin); } catch { closedWsAbortsT++; }
+				return;
+			}
 			const id = sharedWireIds.acquire(topic);
-			// Charged like the production cohort's announce. A 2 is one of two
-			// things, and the budget slot tells them apart: the budget cut the
-			// connection (nothing is left to subscribe), or the socket refused
-			// the frame past its backpressure limit while the connection stays
-			// open - then it is served JSON, as production does. Either way the
-			// reference the announce would have held is handed back.
 			if (sendControlT(ws, wireIdAnnounce(topic, id)) === 2) {
 				sharedWireIds.release(topic);
 				if (ud[WS_CONTROL_BUDGET] !== null) {
-					try { subscribeToCohort(ws, json); } catch { closedWsAbortsT++; }
+					try { ws.unsubscribe(otherJson); } catch { closedWsAbortsT++; }
+					try { subscribeToCohort(ws, targetJson); } catch { closedWsAbortsT++; }
 				}
 				return;
 			}
 			let cohorts = ud[WS_SHARED_COHORTS];
 			if (!cohorts) { cohorts = new Set(); ud[WS_SHARED_COHORTS] = cohorts; }
 			cohorts.add(topic);
-			// One cohort per connection, as production: a connection whose own
-			// first announce was refused past the backpressure limit is on the
-			// JSON cohort, and a later successful join must move it rather than
-			// add to it, or it receives every shared publish twice.
 			try { ws.unsubscribe(json); } catch { closedWsAbortsT++; }
-			try { subscribeToCohort(ws, bin); } catch { closedWsAbortsT++; }
+			try { ws.unsubscribe(jsonEpoch); } catch { closedWsAbortsT++; }
+			try { ws.unsubscribe(otherBin); } catch { closedWsAbortsT++; }
+			try { subscribeToCohort(ws, targetBin); } catch { closedWsAbortsT++; }
 		} else {
-			// And the move in the other direction, as production: a connection
-			// whose capability went away or whose wire state was poisoned
-			// leaves the binary cohort instead of sitting on both.
 			const held = ud[WS_SHARED_COHORTS];
 			if (held && held.delete(topic)) {
 				sharedWireIds.release(topic);
 				try { ws.unsubscribe(bin); } catch { closedWsAbortsT++; }
+				try { ws.unsubscribe(binEpoch); } catch { closedWsAbortsT++; }
 			}
-			try { subscribeToCohort(ws, json); } catch { closedWsAbortsT++; }
+			try { ws.unsubscribe(otherJson); } catch { closedWsAbortsT++; }
+			try { subscribeToCohort(ws, targetJson); } catch { closedWsAbortsT++; }
 		}
 	}
 	function leaveCohortT(ws, ud, topic) {
-		const { bin, json } = cohortTopicsT(topic);
-		// Every native call on this path is charged the way production charges
-		// it: a socket that closed under one throws, and the counter is what
-		// says so rather than the throw escaping the join.
+		const { bin, binEpoch, json, jsonEpoch } = cohortTopicsT(topic);
 		try { ws.unsubscribe(bin); } catch { closedWsAbortsT++; }
+		try { ws.unsubscribe(binEpoch); } catch { closedWsAbortsT++; }
 		try { ws.unsubscribe(json); } catch { closedWsAbortsT++; }
+		try { ws.unsubscribe(jsonEpoch); } catch { closedWsAbortsT++; }
 		const cohorts = ud[WS_SHARED_COHORTS];
 		if (cohorts && cohorts.delete(topic)) sharedWireIds.release(topic);
 	}
@@ -1350,12 +1355,12 @@ export async function createTestServer(options = {}) {
 	// design; this mirror runs over the createTestEnv-local topicSeqs + sendOutboundT.
 	const resumeBuffersT = new Map();
 	const MAX_RESUME_BUFFERED_FRAMES_T = 4096;
-	function captureResumeFrameT(topic, seq, env) {
+	function captureResumeFrameT(topic, seq, env, epoch = null) {
 		const set = resumeBuffersT.get(topic);
 		if (set === undefined) return;
 		for (const b of set) {
 			if (b.frames.length >= MAX_RESUME_BUFFERED_FRAMES_T) { b.overflow = true; continue; }
-			b.frames.push({ seq, env });
+			b.frames.push({ seq, epoch, env });
 		}
 	}
 	function beginResumeCaptureT(topics, ws) {
@@ -1392,9 +1397,14 @@ export async function createTestServer(options = {}) {
 				sendOutboundT(handle.ws, '{"topic":' + JSON.stringify('__replay:' + topic) + ',"event":"truncated","data":null}', true, OUTBOUND_CONTROL);
 			}
 			const floor = typeof coveredSeq === 'number' ? coveredSeq : entry.before;
+			let wantsEpoch = false;
+			try { wantsEpoch = Boolean(handle.ws.getUserData?.()?.[WS_CAPS]?.has(REPLAY_GENERATION_CAP)); } catch { wantsEpoch = false; }
 			for (const f of entry.buffer.frames) {
 				if (f.seq !== null && f.seq !== undefined && f.seq <= floor) continue;
-				sendOutboundT(handle.ws, f.env);
+				const payload = (wantsEpoch && f.seq !== null && f.seq !== undefined && f.epoch != null)
+					? withEnvelopeEpoch(f.env, f.epoch)
+					: f.env;
+				sendOutboundT(handle.ws, payload);
 			}
 		} finally {
 			deliveryAuthorization.finish(fanout);
@@ -1430,6 +1440,36 @@ export async function createTestServer(options = {}) {
 	// respawns included; otherwise it is minted on first read.
 	/** @type {string | null} */
 	let processIdT = typeof options.__processId === 'string' ? options.__processId : null;
+	function publishJsonFanoutT(topic, legacyEnv, epoch, epochEnv = null, useWireSender = false) {
+		const epochPeers = epoch != null ? capCountsT.count(REPLAY_GENERATION_CAP) : 0;
+		const epEnv = epoch != null && epochPeers > 0 ? (epochEnv ?? withEnvelopeEpoch(legacyEnv, epoch)) : null;
+		if (chaos.scenario === null) {
+			if (epoch == null || epochPeers === 0) {
+				return deliveryAuthorization.publish(app, wsConnections, topic, legacyEnv, false, false);
+			}
+			if (epochPeers >= wsConnections.size) {
+				return deliveryAuthorization.publish(app, wsConnections, topic, /** @type {string} */ (epEnv), false, false);
+			}
+		}
+		const legacyCache = deliveryAuthorization.cache();
+		const epochCache = epEnv !== null ? deliveryAuthorization.cache() : null;
+		let delivered = false;
+		for (const ws of wsConnections) {
+			if (isClosePending(ws)) continue;
+			let wantsEpoch = false;
+			try {
+				if (!ws.isSubscribed(topic)) continue;
+				if (epEnv !== null) wantsEpoch = Boolean(ws.getUserData()[WS_CAPS]?.has(REPLAY_GENERATION_CAP));
+			} catch { continue; }
+			const frame = wantsEpoch ? /** @type {string} */ (epEnv) : legacyEnv;
+			const cache = wantsEpoch ? epochCache : legacyCache;
+			if (useWireSender) sendWireFanoutT(ws, frame, false, topic, cache);
+			else sendOutboundT(ws, frame, false, OUTBOUND_APPLICATION, cache);
+			delivered = true;
+		}
+		return delivered;
+	}
+
 	// A queued game drains here after its public call captured the bytes.
 	function publishGameToRoom(senderWs, topic, event, data, id, captured) {
 		// Stamp the per-room seq (the session-home sequencer) and fan the
@@ -1493,21 +1533,24 @@ export async function createTestServer(options = {}) {
 			}
 		}
 		const seq = stampSeq(undefined, topicSeqs, topic);
+		const epoch = seq !== null ? (captured?.epoch ?? readPublishEpoch(platform, topic, topicEpochValue)) : null;
 		const env = finishGameEnvelope(prepared.body, seq, prepared.idTail);
+		const epochEnv = epoch !== null && capCountsT.has(REPLAY_GENERATION_CAP) ? finishGameEnvelope(prepared.body, seq, prepared.idTail, epoch) : null;
 		chargeEgressT(topic, egressTenant, 1, recipients, chargeableBytes(env, recipients));
-		// Compact fan-out (PROTOCOL.md 6.7): mirror of the production
-		// publishGame - a game.fanout:1 subscriber receives the value-codec
-		// 0x03 frame (encoded once, framed per connection by its wire-id),
-		// everyone else the JSON envelope; the sender is excluded either way.
-		if (resumeBuffersT.size > 0) captureResumeFrameT(topic, seq, env);
+		if (resumeBuffersT.size > 0) captureResumeFrameT(topic, seq, env, epoch);
 
 		const seqOnWire = seq == null ? 0 : seq;
 		/** @type {Map<number, Uint8Array> | null} */
 		let sharedFrameById = null;
+		/** @type {Map<number, Uint8Array> | null} */
+		let sharedEpochFrameById = null;
 		let firstFrameId = -1;
 		let firstFrame = null;
+		let firstEpochFrameId = -1;
+		let firstEpochFrame = null;
 		let delivered = 0;
 		const envCache = deliveryAuthorization.cache();
+		const epochEnvCache = epochEnv !== null ? deliveryAuthorization.cache() : null;
 		const fanout = deliveryAuthorization.begin();
 		try {
 			if (jsonTargets !== null) {
@@ -1515,7 +1558,11 @@ export async function createTestServer(options = {}) {
 					const ws = jsonTargets[i];
 					const subs = jsonSubs[i];
 					if (!wsConnections.has(ws) || !subs.has(topic)) continue;
-					sendOutboundT(ws, env, true, OUTBOUND_APPLICATION, envCache);
+					let wantsEpoch = false;
+					if (epochEnv !== null) {
+						try { wantsEpoch = Boolean(ws.getUserData()[WS_CAPS]?.has(REPLAY_GENERATION_CAP)); } catch { continue; }
+					}
+					sendOutboundT(ws, wantsEpoch ? /** @type {string} */ (epochEnv) : env, true, OUTBOUND_APPLICATION, wantsEpoch ? epochEnvCache : envCache);
 					delivered++;
 				}
 			} else if (sharedPayload === null) {
@@ -1525,7 +1572,8 @@ export async function createTestServer(options = {}) {
 					try { ud = ws.getUserData(); } catch { continue; }
 					const subs = ud[WS_SUBSCRIPTIONS];
 					if (!subs || !subs.has(topic)) continue;
-					sendOutboundT(ws, env, true, OUTBOUND_APPLICATION, envCache);
+					const wantsEpoch = epochEnv !== null && Boolean(ud[WS_CAPS]?.has(REPLAY_GENERATION_CAP));
+					sendOutboundT(ws, wantsEpoch ? /** @type {string} */ (epochEnv) : env, true, OUTBOUND_APPLICATION, wantsEpoch ? epochEnvCache : envCache);
 					delivered++;
 				}
 			} else {
@@ -1536,33 +1584,52 @@ export async function createTestServer(options = {}) {
 					const subs = ud[WS_SUBSCRIPTIONS];
 					if (!subs || !subs.has(topic)) continue;
 					const caps = ud[WS_CAPS];
+					const wantsEpoch = epochEnv !== null && Boolean(caps && caps.has(REPLAY_GENERATION_CAP));
+					const jsonFrame = wantsEpoch ? /** @type {string} */ (epochEnv) : env;
+					const jsonCache = wantsEpoch ? epochEnvCache : envCache;
 					if (caps && caps.has(GAME_FANOUT_CAP) && !wireStatePoisonedT(ud, GAME_FANOUT_CAP) && !gameRoomUsesJson(ud, topic)) {
 						const wid = ensureWireIdT(ws, ud, topic, true);
 						if (wid === -1) {
 							markGameRoomJson(ud, topic, seqOnWire);
-							sendOutboundT(ws, env, true, OUTBOUND_APPLICATION, envCache);
+							sendOutboundT(ws, jsonFrame, true, OUTBOUND_APPLICATION, jsonCache);
 							delivered++;
 							continue;
 						}
 						let frame;
-						if (firstFrame === null) {
-							firstFrameId = wid;
-							firstFrame = buildBinaryFrame(GAME_FANOUT_SCHEMA_VERSION, wid, seqOnWire, /** @type {Uint8Array} */ (sharedPayload));
-							frame = firstFrame;
-						} else if (wid === firstFrameId) frame = firstFrame;
-						else {
-							sharedFrameById ??= new Map();
-							frame = sharedFrameById.get(wid);
-							if (!frame) {
-								frame = buildBinaryFrame(GAME_FANOUT_SCHEMA_VERSION, wid, seqOnWire, /** @type {Uint8Array} */ (sharedPayload));
-								sharedFrameById.set(wid, frame);
+						if (wantsEpoch && seqOnWire > 0 && epoch !== null) {
+							if (firstEpochFrame === null) {
+								firstEpochFrameId = wid;
+								firstEpochFrame = buildBinaryGenerationFrame(GAME_FANOUT_SCHEMA_VERSION, wid, seqOnWire, epoch, /** @type {Uint8Array} */ (sharedPayload));
+								frame = firstEpochFrame;
+							} else if (wid === firstEpochFrameId) frame = firstEpochFrame;
+							else {
+								sharedEpochFrameById ??= new Map();
+								frame = sharedEpochFrameById.get(wid);
+								if (!frame) {
+									frame = buildBinaryGenerationFrame(GAME_FANOUT_SCHEMA_VERSION, wid, seqOnWire, epoch, /** @type {Uint8Array} */ (sharedPayload));
+									sharedEpochFrameById.set(wid, frame);
+								}
+							}
+						} else {
+							if (firstFrame === null) {
+								firstFrameId = wid;
+								firstFrame = buildBinaryFrame(GAME_FANOUT_SCHEMA_VERSION, wid, seqOnWire, /** @type {Uint8Array} */ (sharedPayload));
+								frame = firstFrame;
+							} else if (wid === firstFrameId) frame = firstFrame;
+							else {
+								sharedFrameById ??= new Map();
+								frame = sharedFrameById.get(wid);
+								if (!frame) {
+									frame = buildBinaryFrame(GAME_FANOUT_SCHEMA_VERSION, wid, seqOnWire, /** @type {Uint8Array} */ (sharedPayload));
+									sharedFrameById.set(wid, frame);
+								}
 							}
 						}
-						sendOutboundBinaryT(ws, frame, true, topic, gameDeliveryReceipt(ud, topic, seqOnWire, env));
+						sendOutboundBinaryT(ws, frame, true, topic, gameDeliveryReceipt(ud, topic, seqOnWire, jsonFrame));
 						delivered++;
 						continue;
 					}
-					sendOutboundT(ws, env, true, OUTBOUND_APPLICATION, envCache);
+					sendOutboundT(ws, jsonFrame, true, OUTBOUND_APPLICATION, jsonCache);
 					delivered++;
 				}
 			}
@@ -1655,6 +1722,9 @@ export async function createTestServer(options = {}) {
 		[WS_COHORT_LEAVE](ws, ud, topic) {
 			if (sharedTopicsT.has(topic)) leaveCohortT(ws, ud, topic);
 		},
+		[WS_SYNC_TOPIC_EPOCH](topic, epoch) {
+			if (isReplayGenerationEpoch(epoch) && topicEpochValue(topic) !== epoch) overrideTopicEpoch(topic, epoch);
+		},
 		[WS_CURSOR_MOVE_DISPATCH](ws, msg, connPlatform) {
 			return dispatchCursorMoveToMessageHook(getMountedMessageHook(ws), ws, msg, connPlatform);
 		},
@@ -1665,17 +1735,17 @@ export async function createTestServer(options = {}) {
 			// getter or payload toJSON() cannot alter seq, relay, compress, or
 			// jitterMs mid-call.
 			const seqOption = options != null ? options.seq : undefined;
+			const epochOption = resolvePublishEpoch(options != null ? options.epoch : undefined);
 			const relayOption = options != null ? options.relay : undefined;
 			const compressOption = options != null ? options.compress : undefined;
 			const jitterOption = options != null ? options.jitterMs : undefined;
 			const onCommit = readCommitHook(options, 'publish');
-			// The seq VALUE first, so a refusal does not depend on whether a
-			// budget happens to be armed - as production. An app validating
-			// against this harness must meet the same TypeError it will meet
-			// under `npm start`, not a `false` that reads as a quiet shed.
 			assertStampableSeq(seqOption);
 			if (deliveryAuthorization.deciding) {
-				const captured = { seq: seqOption, relay: relayOption, compress: compressOption, jitterMs: jitterOption, onCommit };
+				const capturedEpoch = seqOption !== false && seqOption !== null
+					? (epochOption ?? readPublishEpoch(this, topic, topicEpochValue))
+					: null;
+				const captured = { seq: seqOption, epoch: capturedEpoch, relay: relayOption, compress: compressOption, jitterMs: jitterOption, onCommit };
 				rememberPreparedBody(captured, preparedBatchBody(options) ?? (envelopeBody(topic, event, data)));
 				if (admittedByBatch(options)) markAdmitted(captured);
 				deliveryAuthorization.deferOperation(() => builtinPublish.call(platform, topic, event, data, captured));
@@ -1683,43 +1753,27 @@ export async function createTestServer(options = {}) {
 			}
 			const operation = deliveryAuthorization.begin();
 			try {
-				// Egress admission before the stamp, exactly as production: a
-				// refused publish consumes no sequence and reaches no transport.
 				const recipients = app.numSubscribers(topic);
 				let egressTenant = null;
 				if (egressAccountT.enabled) {
 					egressTenant = egressTenantForT(topic);
-					// An event whose batch already decided for the whole call
-					// charges but does not re-decide; see production's publish().
 					if (!admittedByBatch(options) &&
 						!egressAccountT.admit(topic, egressTenant, 1, recipients)) return false;
 				}
 				const body = preparedBatchBody(options) ?? envelopeBody(topic, event, data);
 				const seq = stampSeqValue(seqOption, topicSeqs, topic, seqBoundT);
+				const epoch = seq !== null ? (epochOption ?? readPublishEpoch(this, topic, topicEpochValue)) : null;
 				const msg = completeSerializedEnvelope(body, seq, jitterOption);
-				chargeEgressT(topic, egressTenant, 1, recipients, chargeableBytes(msg, recipients));
-				// Relay the already-built envelope to other workers (sim), mirroring
-				// handler.js's `relayed = parentPort && options.relay !== false` gate.
+				const epochPeers = epoch !== null ? capCountsT.count(REPLAY_GENERATION_CAP) : 0;
+				const epochMsg = epoch !== null && epochPeers > 0 ? completeSerializedEnvelope(body, seq, jitterOption, epoch) : null;
+				const chargedMsg = (epochMsg !== null && epochPeers >= wsConnections.size) ? epochMsg : msg;
+				chargeEgressT(topic, egressTenant, 1, recipients, chargeableBytes(chargedMsg, recipients));
 				const relayed = Boolean(onPublishT && relayOption !== false);
 				if (relayed) {
-					onPublishT({ kind: 'publish', topic, envelope: msg, seq, compress: !!compressOption });
+					onPublishT({ kind: 'publish', topic, envelope: msg, seq, epoch, compress: !!compressOption });
 				}
-				if (resumeBuffersT.size > 0) captureResumeFrameT(topic, seq, msg);
-				// Fast path: hand fan-out to uWS's C++ TopicTree. Chaos cannot
-				// intercept C++ dispatch, so when a scenario is active we
-				// degrade to a JS-side fanout that consults the chaos state
-				// per recipient.
-				let delivered;
-				if (chaos.scenario === null) {
-					delivered = deliveryAuthorization.publish(app, wsConnections, topic, msg, false, false);
-				} else {
-					delivered = false;
-					for (const ws of wsConnections) {
-						if (!ws.isSubscribed(topic)) continue;
-						sendOutboundT(ws, msg, false);
-						delivered = true;
-					}
-				}
+				if (resumeBuffersT.size > 0) captureResumeFrameT(topic, seq, msg, epoch);
+				const delivered = publishJsonFanoutT(topic, msg, epoch, epochMsg);
 				if (onCommit !== undefined) onCommit({ relayed, seq });
 				return delivered;
 
@@ -1730,6 +1784,7 @@ export async function createTestServer(options = {}) {
 		deliverReceived(topic, event, data, options) {
 			if (typeof topic !== 'string' || typeof event !== 'string') throw new TypeError('Topic/event names must be strings.');
 			const seqOption = options != null ? options.seq : undefined;
+			const epochOption = resolvePublishEpoch(options != null ? options.epoch : undefined);
 			const compressOption = options != null ? options.compress : undefined;
 			const jitterOption = options != null ? options.jitterMs : undefined;
 			const wireOption = options != null ? options.wire : undefined;
@@ -1738,8 +1793,10 @@ export async function createTestServer(options = {}) {
 			}
 			const seq = resolveReceivedSeq(seqOption);
 			if (deliveryAuthorization.deciding) {
+				const capturedEpoch = seq !== null ? (epochOption ?? readPublishEpoch(this, topic, topicEpochValue)) : null;
 				const captured = {
 					seq: seq === null ? false : seq,
+					epoch: capturedEpoch,
 					compress: compressOption,
 					jitterMs: jitterOption,
 					wire: wireOption ?? undefined
@@ -1751,55 +1808,48 @@ export async function createTestServer(options = {}) {
 			const operation = deliveryAuthorization.begin();
 			try {
 				const body = preparedBatchBody(options) ?? envelopeBody(topic, event, data);
+				const epoch = seq !== null ? (epochOption ?? readPublishEpoch(this, topic, topicEpochValue)) : null;
 				if (wireOption != null) {
-					const wireOpts = { compress: compressOption === true };
+					const wireOpts = { compress: compressOption === true, epoch };
 					rememberPreparedBody(wireOpts, body);
 					return builtinPublishWire.call(platform, topic, event, data, wireOption, wireOpts, RELAY_RECEIVE_T, seq);
 				}
 				const msg = completeSerializedEnvelope(body, seq, jitterOption);
-				if (resumeBuffersT.size > 0) captureResumeFrameT(topic, seq, msg);
-				if (chaos.scenario === null) {
-					return deliveryAuthorization.publish(app, wsConnections, topic, msg, false, false);
-				}
-				let delivered = false;
-				for (const ws of wsConnections) {
-					if (!ws.isSubscribed(topic)) continue;
-					sendOutboundT(ws, msg, false);
-					delivered = true;
-				}
-				return delivered;
+				if (resumeBuffersT.size > 0) captureResumeFrameT(topic, seq, msg, epoch);
+				return publishJsonFanoutT(topic, msg, epoch);
 			} finally {
 				deliveryAuthorization.finish(operation);
 			}
 		},
 		send(ws, topic, event, data, options) {
-			// `compress` is accepted for Platform-shape parity and is a no-op
-			// (no compressor here); `seq` is the explicit gap-fill stamp,
-			// resolved through the same shared table as production so the
-			// harness refuses and stamps exactly what production does.
 			const seq = resolveSendSeq(options != null ? options.seq : undefined);
-			const payload = envelope(topic, event, data, seq === null ? undefined : seq);
+			const epochOption = resolveSendEpoch(options != null ? options.epoch : undefined);
+			let epoch = null;
+			if (seq !== null) {
+				let wantsEpoch = false;
+				try { wantsEpoch = Boolean(ws.getUserData?.()?.[WS_CAPS]?.has(REPLAY_GENERATION_CAP)); } catch { wantsEpoch = false; }
+				if (wantsEpoch) epoch = epochOption ?? readPublishEpoch(this, topic, topicEpochValue);
+			}
+			const payload = completeSerializedEnvelope(envelopeBody(topic, event, data), seq, null, epoch);
 			return sendOutboundT(ws, payload);
 		},
 		publishWire(topic, event, data, wire, options, relayToken, relaySeq) {
 			// Snapshot every wire publish option once before validation and
 			// serialization, matching production's platform.publishWire.
 			const seqOption = options != null ? options.seq : undefined;
+			const epochOption = resolvePublishEpoch(options != null ? options.epoch : undefined);
 			const relayOption = options != null ? options.relay : undefined;
 			const compressOption = options != null ? options.compress : undefined;
 			const excludeOption = options != null ? options.excludeWs : undefined;
-			// Relay re-encode (mirrors handler.js publishWire): a relayed wire publish
-			// re-encodes binary against THIS server's local connections, stamping the
-			// carried origin seq verbatim (no re-stamp) and never re-relaying (the
-			// token suppresses the onPublishT relay below on its own). An ARGUMENT
-			// compared by identity, as production: a marker read off the options
-			// object would be answered by anything that answers every key.
 			const isRelay = relayToken === RELAY_RECEIVE_T;
 			const onCommit = isRelay ? undefined : readCommitHook(options, 'publishWire');
 			const prepared = relayToken === BATCH_PREPARED_T ? relaySeq : null;
 			if (!isRelay) assertStampableSeq(seqOption);
 			if (deliveryAuthorization.deciding) {
-				const captured = { seq: seqOption, relay: relayOption, compress: compressOption, excludeWs: excludeOption, onCommit };
+				const capturedEpoch = isRelay
+					? epochOption
+					: (seqOption !== false && seqOption !== null ? (epochOption ?? readPublishEpoch(this, topic, topicEpochValue)) : null);
+				const captured = { seq: seqOption, epoch: capturedEpoch, relay: relayOption, compress: compressOption, excludeWs: excludeOption, onCommit };
 				rememberPreparedBody(captured, preparedBatchBody(options) ?? ((prepared !== null ? prepared.body : undefined) ?? envelopeBody(topic, event, data)));
 				if (admittedByBatch(options)) markAdmitted(captured);
 				deliveryAuthorization.deferOperation(() => builtinPublishWire.call(platform, topic, event, data, wire, captured, relayToken, relaySeq));
@@ -1847,55 +1897,43 @@ export async function createTestServer(options = {}) {
 				const seq = isRelay
 					? (typeof relaySeq === 'number' ? relaySeq : null)
 					: stampSeqValue(seqOption, topicSeqs, topic, seqBoundT);
+				const epoch = seq !== null ? (epochOption ?? (isRelay ? null : readPublishEpoch(this, topic, topicEpochValue))) : null;
 				const env = completeSerializedEnvelope(body, seq);
-				// The relay carries the JSON envelope plus, for a registered codec, its
-				// capability + raw payload so the receiving server re-encodes binary
-				// locally (codec-aware relay, mirroring handler.js). An unregistered codec
-				// carries envelope-only. The relay fires once per publish regardless of
-				// sender exclusion: the excluded socket only exists on this instance.
+				let epochEnv = null;
+				const getEpochEnv = () => (epoch !== null ? (epochEnv ??= withEnvelopeEpoch(env, epoch)) : env);
 				const relayCap = (onPublishT && byCapabilityT.has(wire.capability)) ? wire.capability : undefined;
 				const relayed = Boolean(onPublishT && !isRelay && relayOption !== false);
 				const emitRelayT = () => {
 					if (relayed) {
 						onPublishT({
-							kind: 'publish', topic, envelope: env, seq, compress: false,
+							kind: 'publish', topic, envelope: env, seq, epoch, compress: false,
 							capability: relayCap,
 							event: relayCap !== undefined ? event : undefined,
 							data: relayCap !== undefined ? data : undefined
 						});
 					}
 				};
-				if (resumeBuffersT.size > 0) captureResumeFrameT(topic, seq, env);
+				if (resumeBuffersT.size > 0) captureResumeFrameT(topic, seq, env, epoch);
 				// JSON fast path: no capable client.
 				if (excludeWs === null && !capCountsT.has(wire.capability)) {
 					if (!isRelay) chargeEgressT(topic, egressTenant, 1, recipients, chargeableBytes(env, recipients));
-					let delivered;
-					if (chaos.scenario === null) delivered = deliveryAuthorization.publish(app, wsConnections, topic, env, false, false);
-					else {
-						delivered = false;
-						for (const ws of wsConnections) {
-							if (!ws.isSubscribed(topic)) continue;
-							sendWireFanoutT(ws, env);
-							delivered = true;
-						}
-					}
+					const delivered = publishJsonFanoutT(topic, env, epoch, null, true);
 					emitRelayT();
 					if (onCommit !== undefined) onCommit({ relayed, seq });
 					return delivered;
 
 				}
 				const seqOnWire = seq == null ? 0 : seq;
-				// Stateful codec: per-connection encode (null-state connections share
-				// one encode-once frame, memoized by topic-id). Mirrors handler.js.
 				if (wire.state) {
-					// A stateful codec's frames are recipient-specific, so the JSON
-					// envelope is the charged per-recipient size - as production.
 					if (!isRelay) chargeEgressT(topic, egressTenant, 1, recipients, chargeableBytes(env, recipients));
 					let sharedPayload;
 					let sharedEncoded = false;
 					/** @type {Map<number, Uint8Array>} */
 					const sharedFrameById = new Map();
+					/** @type {Map<number, Uint8Array> | null} */
+					let sharedEpochFrameById = null;
 					const envCache = deliveryAuthorization.cache();
+					const epochEnvCache = epoch !== null ? deliveryAuthorization.cache() : null;
 					let delivered = false;
 					const relayReport = isRelay ? { failure: null, connections: 0 } : null;
 					for (const ws of wsConnections) {
@@ -1905,62 +1943,65 @@ export async function createTestServer(options = {}) {
 						const subs = ud[WS_SUBSCRIPTIONS];
 						if (!subs || !subs.has(topic)) continue;
 						const caps = ud[WS_CAPS];
-						if (!caps || !caps.has(wire.capability)) { sendWireFanoutT(ws, env, false, topic, envCache); delivered = true; continue; }
+						const wantsEpoch = epoch !== null && seqOnWire > 0 && Boolean(caps && caps.has(REPLAY_GENERATION_CAP));
+						const jsonFrame = wantsEpoch ? getEpochEnv() : env;
+						const jsonCache = wantsEpoch ? epochEnvCache : envCache;
+						if (!caps || !caps.has(wire.capability)) { sendWireFanoutT(ws, jsonFrame, false, topic, jsonCache); delivered = true; continue; }
 						const state = ensureWireStateT(ws, ud, wire);
 						if (state == null) {
-							// A poisoned capability is served exactly like a caps-less
-							// connection: the shared JSON envelope, never binary.
-							if (wireStatePoisonedT(ud, wire.capability)) { sendWireFanoutT(ws, env, false, topic, envCache); delivered = true; continue; }
+							if (wireStatePoisonedT(ud, wire.capability)) { sendWireFanoutT(ws, jsonFrame, false, topic, jsonCache); delivered = true; continue; }
 							if (!sharedEncoded) {
 								sharedPayload = relayReport !== null ? encodeRelayWirePayloadT(wire, event, data, null, relayReport) : wire.encode(event, data, null);
 								sharedEncoded = true;
 							}
 							if (sharedPayload === RELAY_CODEC_FAILED_T) {
 								relayReport.connections++;
-								sendWireFanoutT(ws, env, false, topic, envCache);
+								sendWireFanoutT(ws, jsonFrame, false, topic, jsonCache);
 								delivered = true;
 								continue;
 							}
-							if (sharedPayload == null) { sendWireFanoutT(ws, env, false, topic, envCache); delivered = true; continue; }
+							if (sharedPayload == null) { sendWireFanoutT(ws, jsonFrame, false, topic, jsonCache); delivered = true; continue; }
 							if (!isUint8Array(sharedPayload)) throw new TypeError('wire.encode must return Uint8Array or null');
 							const id = ensureWireIdT(ws, ud, topic);
 							if (id === -1) {
-								// Dropped wire-id announce: JSON for this frame + poison.
 								poisonWireStateT(ws, ud, wire.capability);
-								sendWireFanoutT(ws, env, false, topic, envCache);
+								sendWireFanoutT(ws, jsonFrame, false, topic, jsonCache);
 								delivered = true;
 								continue;
 							}
-							let frame = sharedFrameById.get(id);
-							if (!frame) { frame = buildBinaryFrame(wire.schemaVersion, id, seqOnWire, sharedPayload); sharedFrameById.set(id, frame); }
-							// A dropped shared frame needs no poisoning: the payload
-							// carries no per-connection state.
+							let frame;
+							if (wantsEpoch) {
+								sharedEpochFrameById ??= new Map();
+								frame = sharedEpochFrameById.get(id);
+								if (!frame) { frame = buildBinaryGenerationFrame(wire.schemaVersion, id, seqOnWire, epoch, sharedPayload); sharedEpochFrameById.set(id, frame); }
+							} else {
+								frame = sharedFrameById.get(id);
+								if (!frame) { frame = buildBinaryFrame(wire.schemaVersion, id, seqOnWire, sharedPayload); sharedFrameById.set(id, frame); }
+							}
 							sendWireFanoutT(ws, frame, true, topic);
 						} else {
 							const payload = relayReport !== null ? encodeRelayWirePayloadT(wire, event, data, state, relayReport) : wire.encode(event, data, state);
 							if (payload === RELAY_CODEC_FAILED_T) {
 								poisonWireStateT(ws, ud, wire.capability);
 								relayReport.connections++;
-								sendWireFanoutT(ws, env, false, topic, envCache);
+								sendWireFanoutT(ws, jsonFrame, false, topic, jsonCache);
 								delivered = true;
 								continue;
 							}
-							if (payload == null) { sendWireFanoutT(ws, env, false, topic, envCache); delivered = true; continue; }
+							if (payload == null) { sendWireFanoutT(ws, jsonFrame, false, topic, jsonCache); delivered = true; continue; }
 							if (!isUint8Array(payload)) throw new TypeError('wire.encode must return Uint8Array or null');
 							const sv = typeof state.schemaVersion === 'number' ? state.schemaVersion : wire.schemaVersion;
 							const id = ensureWireIdT(ws, ud, topic);
 							if (id === -1) {
-								// Dropped wire-id announce: JSON for this frame + poison.
 								poisonWireStateT(ws, ud, wire.capability);
-								sendWireFanoutT(ws, env, false, topic, envCache);
+								sendWireFanoutT(ws, jsonFrame, false, topic, jsonCache);
 								delivered = true;
 								continue;
 							}
-							const result = sendWireFanoutT(ws, buildBinaryFrame(sv, id, seqOnWire, payload), true, topic);
-							// 2 = dropped past maxBackpressure (0 = enqueued or a chaos
-							// drop, NOT a drop here). The encode above already mutated
-							// this connection's dictionary for the dropped frame, so
-							// degrade the capability to JSON until reconnect.
+							const frame = wantsEpoch
+								? buildBinaryGenerationFrame(sv, id, seqOnWire, epoch, payload)
+								: buildBinaryFrame(sv, id, seqOnWire, payload);
+							const result = sendWireFanoutT(ws, frame, true, topic);
 							if (result === 2) poisonWireStateT(ws, ud, wire.capability);
 						}
 						delivered = true;
@@ -1971,7 +2012,6 @@ export async function createTestServer(options = {}) {
 					if (onCommit !== undefined) onCommit({ relayed, seq });
 					return delivered;
 				}
-				// Stateless codec: encoded once above, sent many.
 				const shared = wire.shared && excludeWs === null;
 				let existingSharedCap;
 				let sharedAdmitted = false;
@@ -1988,40 +2028,26 @@ export async function createTestServer(options = {}) {
 					}
 				}
 				if (payload == null || (shared && !sharedAdmitted)) {
-					// A declined encoding, unsubscribed shared topic, or full cohort registry sends JSON.
 					if (!isRelay) chargeEgressT(topic, egressTenant, 1, recipients, chargeableBytes(env, recipients));
 					if (excludeWs === null) {
-						let delivered;
-						if (chaos.scenario === null) delivered = deliveryAuthorization.publish(app, wsConnections, topic, env, false, false);
-						else {
-							delivered = false;
-							for (const ws of wsConnections) {
-								if (!ws.isSubscribed(topic)) continue;
-								sendWireFanoutT(ws, env);
-								delivered = true;
-							}
-						}
+						const delivered = publishJsonFanoutT(topic, env, epoch, null, true);
 						emitRelayT();
 						if (onCommit !== undefined) onCommit({ relayed, seq });
 						return delivered;
-
 					}
-					// Declined frame with sender exclusion: per-subscriber JSON walk,
-					// skipping the excluded socket. Mirrors handler.js.
 					const delivered = deliverStatelessWireFanout(wire, payload, {
-						topic, envelope: env, seq: seqOnWire, excludeWs, connections: wsConnections,
+						topic, envelope: env, epoch, epochEnvelope: epoch !== null ? getEpochEnv() : null,
+						seq: seqOnWire, excludeWs, connections: wsConnections,
 						ensureId: ensureWireIdT, isPoisoned: wireStatePoisonedT,
-						poison: poisonWireStateT, send: sendWireFanoutT, cache: deliveryAuthorization.cache()
+						poison: poisonWireStateT, send: sendWireFanoutT,
+						cache: deliveryAuthorization.cache(),
+						epochCache: epoch !== null ? deliveryAuthorization.cache() : null
 					});
 					emitRelayT();
 					if (onCommit !== undefined) onCommit({ relayed, seq });
 					return delivered;
 
 				}
-				// Shared binary fan-out (mirror of handler.js): admitting a subscribed topic
-				// migrates current subscribers into cohorts, then each publish is two native
-				// app.publish calls - the 0x03 frame to `topic\0bin`, the envelope to
-				// `topic\0json`. excludeWs falls through to the per-subscriber walk below.
 				if (shared) {
 					if (existingSharedCap === undefined) {
 						sharedTopicsT.set(topic, wire.capability);
@@ -2034,29 +2060,38 @@ export async function createTestServer(options = {}) {
 							joinCohortT(ws, ud, topic, wire.capability);
 						}
 					}
-					const { bin, json } = cohortTopicsT(topic);
-					// Cohort split charge, as production: the binary cohort pays its
-					// 0x03 frame, the JSON cohort its envelope.
+					const { bin, binEpoch, json, jsonEpoch } = cohortTopicsT(topic);
 					if (!isRelay) {
+						const binCount = app.numSubscribers(bin) + app.numSubscribers(binEpoch);
+						const jsonCount = app.numSubscribers(json) + app.numSubscribers(jsonEpoch);
 						chargeEgressT(topic, egressTenant, 1, recipients,
-							binaryFrameChargeBytes(payload.length, seqOnWire) * app.numSubscribers(bin) +
-							chargeableBytes(env, app.numSubscribers(json)));
+							binaryFrameChargeBytes(payload.length, seqOnWire) * binCount +
+							chargeableBytes(env, jsonCount));
 					}
 					const id = sharedWireIds.get(topic);
-					const frame = id !== undefined ? buildBinaryFrame(wire.schemaVersion, id, seqOnWire, payload) : null;
-					// One scope for both cohorts, as production.
+					const epochPeers = capCountsT.count(REPLAY_GENERATION_CAP);
+					const hasLegacyPeers = epochPeers < wsConnections.size;
+					const hasEpochPeers = epochPeers > 0;
+					const useEpochFrame = epoch !== null && seqOnWire > 0;
+					const legacyBinFrame = id !== undefined && (hasLegacyPeers || !hasEpochPeers) ? buildBinaryFrame(wire.schemaVersion, id, seqOnWire, payload) : null;
+					const epochBinFrame = id !== undefined && hasEpochPeers
+						? (useEpochFrame ? buildBinaryGenerationFrame(wire.schemaVersion, id, seqOnWire, epoch, payload) : buildBinaryFrame(wire.schemaVersion, id, seqOnWire, payload))
+						: null;
+					const epochJsonFrame = hasEpochPeers ? (useEpochFrame ? getEpochEnv() : env) : null;
 					let delivered = false;
 					if (chaos.scenario === null) {
-						const binRes = frame ? deliveryAuthorization.publish(app, wsConnections, bin, frame, true, false, topic) : false;
-						const jsonRes = deliveryAuthorization.publish(app, wsConnections, json, env, false, false);
-						delivered = binRes || jsonRes;
+						if (legacyBinFrame) delivered = deliveryAuthorization.publish(app, wsConnections, bin, legacyBinFrame, true, false, topic) || delivered;
+						if (epochBinFrame) delivered = deliveryAuthorization.publish(app, wsConnections, binEpoch, epochBinFrame, true, false, topic) || delivered;
+						if (hasLegacyPeers || !hasEpochPeers) delivered = deliveryAuthorization.publish(app, wsConnections, json, env, false, false) || delivered;
+						if (epochJsonFrame !== null) delivered = deliveryAuthorization.publish(app, wsConnections, jsonEpoch, epochJsonFrame, false, false) || delivered;
 					} else {
-						// Chaos cannot intercept the app's C++-style fan-out, so degrade to a
-						// per-recipient walk through the chaos chokepoint, like every other path.
 						const cohortCache = deliveryAuthorization.cache();
+						const epochCohortCache = epochJsonFrame !== null ? deliveryAuthorization.cache() : null;
 						for (const ws of wsConnections) {
-							if (frame && ws.isSubscribed(bin)) { sendWireFanoutT(ws, frame, true, topic); delivered = true; }
+							if (legacyBinFrame && ws.isSubscribed(bin)) { sendWireFanoutT(ws, legacyBinFrame, true, topic); delivered = true; }
+							else if (epochBinFrame && ws.isSubscribed(binEpoch)) { sendWireFanoutT(ws, epochBinFrame, true, topic); delivered = true; }
 							else if (ws.isSubscribed(json)) { sendWireFanoutT(ws, env, false, topic, cohortCache); delivered = true; }
+							else if (epochJsonFrame !== null && ws.isSubscribed(jsonEpoch)) { sendWireFanoutT(ws, epochJsonFrame, false, topic, epochCohortCache); delivered = true; }
 						}
 					}
 
@@ -2064,10 +2099,6 @@ export async function createTestServer(options = {}) {
 					if (onCommit !== undefined) onCommit({ relayed, seq });
 					return isRelay ? delivered : true;
 				}
-				// Walk-path charge, as production: with a capable connection the
-				// lane's encoded form is the binary frame and every recipient is
-				// charged at it; otherwise the walk exists only for the exclusion
-				// and every recipient gets the envelope.
 				if (!isRelay) {
 					const wireBytes = capCountsT.has(wire.capability)
 						? binaryFrameChargeBytes(payload.length, seqOnWire) * recipients
@@ -2075,9 +2106,12 @@ export async function createTestServer(options = {}) {
 					chargeEgressT(topic, egressTenant, 1, recipients, wireBytes);
 				}
 				const delivered = deliverStatelessWireFanout(wire, payload, {
-					topic, envelope: env, seq: seqOnWire, excludeWs, connections: wsConnections,
+					topic, envelope: env, epoch, epochEnvelope: epoch !== null ? getEpochEnv() : null,
+					seq: seqOnWire, excludeWs, connections: wsConnections,
 					ensureId: ensureWireIdT, isPoisoned: wireStatePoisonedT,
-					poison: poisonWireStateT, send: sendWireFanoutT, cache: deliveryAuthorization.cache()
+					poison: poisonWireStateT, send: sendWireFanoutT,
+					cache: deliveryAuthorization.cache(),
+					epochCache: epoch !== null ? deliveryAuthorization.cache() : null
 				});
 				emitRelayT();
 				if (onCommit !== undefined) onCommit({ relayed, seq });
@@ -2097,27 +2131,29 @@ export async function createTestServer(options = {}) {
 			// certifies a call shape production rejects. Field reads rather than a
 			// spread, as production reads them: an inherited or accessor-carried
 			// numeric seq must not slip a refusal here that production applies.
+			const epochOption = resolvePublishEpoch(options != null ? options.epoch : undefined);
 			const opts = options == null
 				? options
-				: { seq: options.seq, relay: options.relay, compress: options.compress, excludeWs: options.excludeWs };
+				: { seq: options.seq, epoch: epochOption, relay: options.relay, compress: options.compress, excludeWs: options.excludeWs };
 			const onCommit = readBatchCommitHook(options);
 			assertBatchSequenceAuthority(opts);
-			// Mirror of handler/platform.js publishWireBatch: one binary frame per
-			// capable connection (the codec's `<event>-batch` form), per-entry JSON
-			// envelopes for everyone else, per-entry sender exclusion, per-entry
-			// seq/relay, poison-on-drop. A stateless codec routes per entry.
 			if (!Array.isArray(entries) || entries.length === 0) return false;
 			if (deliveryAuthorization.deciding) {
+				let capturedBatchEpoch = epochOption;
 				const capturedEntries = entries.map((entry, i) => {
 					const data = entry.data;
 					const excludeWs = entry.excludeWs;
 					const seq = resolveEntrySeq(entry.seq, i);
 					if (typeof seq === 'number') assertBatchEntrySequenceAuthority(opts);
 					else if (seq === true) assertClusterSequenceAuthorityValues(true, opts?.relay);
+					if (capturedBatchEpoch === null && (seq !== undefined ? seq !== false : (opts?.seq !== false && opts?.seq !== null))) {
+						capturedBatchEpoch = readPublishEpoch(this, topic, topicEpochValue);
+					}
 					return { data, excludeWs, seq };
 				});
 				captureDeferredBodies(capturedEntries, (entry) => envelopeData(entry.data));
-				const deferredOpts = onCommit === undefined ? opts : { ...opts, onCommit };
+				const baseOpts = capturedBatchEpoch !== null ? { ...(opts || {}), epoch: capturedBatchEpoch } : opts;
+				const deferredOpts = onCommit === undefined ? baseOpts : { ...(baseOpts || {}), onCommit };
 				deliveryAuthorization.deferOperation(() => builtinPublishWireBatch.call(platform, topic, event, capturedEntries, wire, deferredOpts));
 				return app.numSubscribers(topic) > 0;
 			}
@@ -2327,39 +2363,36 @@ export async function createTestServer(options = {}) {
 				// one decision, envelope-priced (the stateful batch frame is
 				// recipient-specific) - as production.
 				chargeEgressT(topic, egressTenant, count, deliveries, batchWireBytes);
+				let anySeq = false;
+				for (let i = 0; i < count; i++) { if (seqs[i] > 0) { anySeq = true; break; } }
+				const batchEpoch = anySeq ? (epochOption ?? readPublishEpoch(this, topic, topicEpochValue)) : null;
 				if (resumeBuffersT.size > 0) {
-					for (let i = 0; i < count; i++) captureResumeFrameT(topic, seqs[i] === 0 ? null : seqs[i], envs[i]);
+					for (let i = 0; i < count; i++) captureResumeFrameT(topic, seqs[i] === 0 ? null : seqs[i], envs[i], seqs[i] === 0 ? null : batchEpoch);
 				}
-				// One parse cache per entry, so each envelope is parsed once per call.
+				const epochEnvsT = batchEpoch !== null && capCountsT.has(REPLAY_GENERATION_CAP)
+					? envs.map((env, i) => (seqs[i] > 0 ? withEnvelopeEpoch(env, batchEpoch) : env))
+					: null;
 				const jsonCachesT = deliveryAuthorization.armed ? envs.map(() => deliveryAuthorization.cache()) : null;
+				const epochJsonCachesT = deliveryAuthorization.armed && epochEnvsT !== null ? envs.map(() => deliveryAuthorization.cache()) : null;
 				const sendJsonT = (ws, list, caches = jsonCachesT) => {
 					for (let i = 0; i < list.length; i++) sendWireFanoutT(ws, list[i], false, topic, caches === null ? null : caches[i]);
 				};
-				// Relayed and reported after the walk, as production does: a codec
-				// exception inside the walk propagates without relaying or reporting.
 				const batchRelayedT = Boolean(onPublishT && !(opts && opts.relay === false));
 				const reportCommitsT = () => {
 					if (batchRelayedT) {
 						for (let i = 0; i < count; i++) {
-							onPublishT({ kind: 'publish', topic, envelope: envs[i], seq: seqs[i] === 0 ? null : seqs[i], compress: false });
+							onPublishT({ kind: 'publish', topic, envelope: envs[i], seq: seqs[i] === 0 ? null : seqs[i], epoch: seqs[i] === 0 ? null : batchEpoch, compress: false });
 						}
 					}
 					if (onCommit !== undefined) reportBatchCommits(onCommit, count, datas, entrySeqs, batchRelayedT);
 				};
 				if (!anyExclude && !capCountsT.has(wire.capability)) {
-					if (chaos.scenario === null) {
-						for (let i = 0; i < count; i++) deliveryAuthorization.publish(app, wsConnections, topic, envs[i], false, false);
-						reportCommitsT();
-						return true;
-					}
 					let delivered = false;
-					for (const ws of wsConnections) {
-						if (!ws.isSubscribed(topic)) continue;
-						sendJsonT(ws, envs);
-						delivered = true;
+					for (let i = 0; i < count; i++) {
+						delivered = publishJsonFanoutT(topic, envs[i], seqs[i] > 0 ? batchEpoch : null, epochEnvsT !== null ? epochEnvsT[i] : null, true) || delivered;
 					}
 					reportCommitsT();
-					return delivered;
+					return chaos.scenario === null ? true : delivered;
 				}
 				let delivered = false;
 				for (const ws of wsConnections) {
@@ -2369,30 +2402,41 @@ export async function createTestServer(options = {}) {
 					if (!subs || !subs.has(topic)) continue;
 					let dataList = datas;
 					let envList = envs;
+					let epochEnvList = epochEnvsT;
 					let seqList = seqs;
 					let cacheList = jsonCachesT;
+					let epochCacheList = epochJsonCachesT;
 					if (anyExclude) {
 						dataList = [];
 						envList = [];
+						if (epochEnvsT !== null) epochEnvList = [];
 						seqList = [];
 						if (jsonCachesT !== null) cacheList = [];
+						if (epochJsonCachesT !== null) epochCacheList = [];
 						for (let i = 0; i < count; i++) {
 							if (excludes[i] === ws) continue;
 							dataList.push(datas[i]);
 							envList.push(envs[i]);
+							if (epochEnvList !== null) epochEnvList.push(epochEnvsT[i]);
 							seqList.push(seqs[i]);
 							if (cacheList !== null) cacheList.push(jsonCachesT[i]);
+							if (epochCacheList !== null) epochCacheList.push(epochJsonCachesT[i]);
 						}
 						if (envList.length === 0) continue;
 					}
 					const caps = ud[WS_CAPS];
-					if (!caps || !caps.has(wire.capability)) { sendJsonT(ws, envList, cacheList); delivered = true; continue; }
+					const wantsEpoch = epochEnvList !== null && Boolean(caps && caps.has(REPLAY_GENERATION_CAP));
+					const activeEnvList = wantsEpoch ? epochEnvList : envList;
+					const activeCacheList = wantsEpoch ? epochCacheList : cacheList;
+					if (!caps || !caps.has(wire.capability)) { sendJsonT(ws, activeEnvList, activeCacheList); delivered = true; continue; }
 					const state = ensureWireStateT(ws, ud, wire);
-					if (state == null) { sendJsonT(ws, envList, cacheList); delivered = true; continue; }
+					if (state == null) { sendJsonT(ws, activeEnvList, activeCacheList); delivered = true; continue; }
 					deliverStatefulWireBatch({
-						wire, event, datas: dataList, envelopes: envList, seqs: seqList,
+						wire, event, datas: dataList, envelopes: envList, epochEnvelopes: epochEnvList,
+						seqs: seqList, epoch: batchEpoch,
 						state, ws, ud, topic, ensureId: ensureWireIdT,
-						poison: poisonWireStateT, send: sendWireFanoutT, caches: cacheList
+						poison: poisonWireStateT, send: sendWireFanoutT,
+						caches: cacheList, epochCaches: epochCacheList
 					});
 					delivered = true;
 				}
@@ -2406,23 +2450,19 @@ export async function createTestServer(options = {}) {
 		registerWireCodec(wire) {
 			if (wire && typeof wire.capability === 'string') byCapabilityT.set(wire.capability, wire);
 		},
-		relayPublishWire(topic, event, data, capability, seq, compress) {
-			// Mirror of handler/platform.js relayPublishWire: re-derive the codec from
-			// the relay-carried capability and re-encode binary locally for this
-			// server's binary-capable subscribers, or return false to let the caller
-			// fall back to the JSON envelope.
+		relayPublishWire(topic, event, data, capability, seq, compress, epoch = null) {
 			const codec = byCapabilityT.get(capability);
 			if (!codec) return false;
 			if (!capCountsT.has(capability)) return false;
-			builtinPublishWire.call(platform, topic, event, data, codec, { compress }, RELAY_RECEIVE_T, seq);
+			builtinPublishWire.call(platform, topic, event, data, codec, { compress, epoch }, RELAY_RECEIVE_T, seq);
 			return true;
 		},
 		sendWire(ws, topic, event, data, wire, options) {
-			// The explicit gap-fill seq, riding the binary seq slot and the
-			// JSON fallback identically - mirrors production sendWire.
 			const seq = resolveSendSeq(options != null ? options.seq : undefined);
+			const epochOption = resolveSendEpoch(options != null ? options.epoch : undefined);
 			if (deliveryAuthorization.deciding) {
-				const captured = { seq: seq === null ? false : seq, compress: options?.compress };
+				const capturedEpoch = seq !== null ? (epochOption ?? readPublishEpoch(this, topic, topicEpochValue)) : null;
+				const captured = { seq: seq === null ? false : seq, epoch: capturedEpoch, compress: options?.compress };
 				let ud;
 				try { ud = ws.getUserData(); } catch { closedWsAbortsT++; return 2; }
 				if (!ud[WS_CAPS]?.has(wire.capability) || wireStatePoisonedT(ud, wire.capability)) {
@@ -2436,10 +2476,10 @@ export async function createTestServer(options = {}) {
 				let ud;
 				try { ud = ws.getUserData(); } catch { closedWsAbortsT++; return 2; }
 				const caps = ud[WS_CAPS];
+				const wantsEpoch = seq !== null && Boolean(caps && caps.has(REPLAY_GENERATION_CAP));
+				const epoch = wantsEpoch ? (epochOption ?? readPublishEpoch(this, topic, topicEpochValue)) : null;
 				let payload = null;
 				let schemaVersion = wire.schemaVersion;
-				// A poisoned capability is served exactly like a caps-less
-				// connection: the JSON envelope, never binary. Mirrors handler.js.
 				if (caps && caps.has(wire.capability) && !wireStatePoisonedT(ud, wire.capability)) {
 					if (wire.state) {
 						const state = ensureWireStateT(ws, ud, wire);
@@ -2450,21 +2490,18 @@ export async function createTestServer(options = {}) {
 					}
 				}
 				if (payload == null) {
-					return sendOutboundT(ws, completeSerializedEnvelope(preparedBatchBody(options) ?? (envelopeBody(topic, event, data)), seq));
+					return sendOutboundT(ws, completeSerializedEnvelope(preparedBatchBody(options) ?? (envelopeBody(topic, event, data)), seq, null, epoch));
 				}
 				if (!isUint8Array(payload)) throw new TypeError('wire.encode must return Uint8Array or null');
 				const id = ensureWireIdT(ws, ud, topic);
 				if (id === -1) {
-					// Dropped wire-id announce: JSON for this frame + poison.
 					poisonWireStateT(ws, ud, wire.capability);
-					return sendOutboundT(ws, completeSerializedEnvelope(preparedBatchBody(options) ?? (envelopeBody(topic, event, data)), seq));
+					return sendOutboundT(ws, completeSerializedEnvelope(preparedBatchBody(options) ?? (envelopeBody(topic, event, data)), seq, null, epoch));
 				}
-				const frame = buildBinaryFrame(schemaVersion, id, seq === null ? 0 : seq, payload);
+				const frame = epoch !== null && seq !== null
+					? buildBinaryGenerationFrame(schemaVersion, id, seq, epoch, payload)
+					: buildBinaryFrame(schemaVersion, id, seq === null ? 0 : seq, payload);
 				const result = sendOutboundBinaryT(ws, frame, true, topic);
-				// 2 = dropped past maxBackpressure. A stateful encode already mutated
-				// this connection's dictionary for the dropped frame - degrade the
-				// capability to JSON until reconnect. Stateless payloads carry no
-				// per-connection state, so no poisoning.
 				if (result === 2 && wire.state) poisonWireStateT(ws, ud, wire.capability);
 				return result;
 
@@ -2923,6 +2960,7 @@ export async function createTestServer(options = {}) {
 			if (deliveryAuthorization.deciding) {
 				const compact = capCountsT.has(GAME_FANOUT_CAP) && hasGameFanoutRecipient(gameFanoutSocketsT.size > 0 ? gameFanoutSocketsT : wsConnections, senderWs, topic, wireStatePoisonedT);
 				const captured = prepareGamePublish('{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":', event, data, id, compact);
+				captured.epoch = readPublishEpoch(this, topic, topicEpochValue);
 				deliveryAuthorization.deferOperation(() => publishGameToRoom(senderWs, topic, event, data, id, captured));
 				return { seq: null, delivered: 0 };
 			}
@@ -2932,7 +2970,13 @@ export async function createTestServer(options = {}) {
 			const onCommit = readCommitHook(options, 'batch');
 			const snapshots = snapshotBatchOptions(messages);
 			if (deliveryAuthorization.deciding) {
-				const captured = messages.map((message, i) => ({ topic: message.topic, event: message.event, data: message.data, options: snapshots[i] }));
+				const captured = messages.map((message, i) => {
+					let snap = snapshots[i];
+					if ((snap == null || (snap.seq !== false && snap.seq !== null)) && snap?.epoch == null) {
+						snap = { ...(snap || {}), epoch: readPublishEpoch(this, message.topic, topicEpochValue) };
+					}
+					return { topic: message.topic, event: message.event, data: message.data, options: snap };
+				});
 				captureDeferredBodies(captured, ({ topic, event, data }) => envelopeBody(topic, event, data));
 				const deferredOpts = onCommit === undefined ? undefined : { onCommit };
 				deliveryAuthorization.deferOperation(() => builtinBatch.call(platform, captured, deferredOpts));
@@ -2980,7 +3024,13 @@ export async function createTestServer(options = {}) {
 			if (messages.length === 0) return;
 			const snapshots = snapshotBatchOptions(messages, 'publishBatched');
 			if (deliveryAuthorization.deciding) {
-				const captured = messages.map((message, i) => ({ topic: message.topic, event: message.event, data: message.data, options: snapshots[i] }));
+				const captured = messages.map((message, i) => {
+					let snap = snapshots[i];
+					if ((snap == null || (snap.seq !== false && snap.seq !== null)) && snap?.epoch == null) {
+						snap = { ...(snap || {}), epoch: readPublishEpoch(this, message.topic, topicEpochValue) };
+					}
+					return { topic: message.topic, event: message.event, data: message.data, options: snap };
+				});
 				captureDeferredBodies(captured, ({ topic, event, data }) => envelopeBody(topic, event, data));
 				const deferredOpts = onCommit === undefined ? { compress: compressOptIn } : { compress: compressOptIn, onCommit };
 				deliveryAuthorization.deferOperation(() => builtinPublishBatched.call(platform, captured, deferredOpts));
@@ -2995,6 +3045,8 @@ export async function createTestServer(options = {}) {
 				}
 				let allSeeAll = true;
 				let everyoneCapable = true;
+				let anyEpochPeer = false;
+				let allEpochPeers = true;
 				let batchTopics = null;
 				if (!allSameTopic) {
 					batchTopics = new Set();
@@ -3018,11 +3070,10 @@ export async function createTestServer(options = {}) {
 					if (!touchesAny) continue;
 					const caps = ud[WS_CAPS];
 					if (!caps || !caps.has('batch')) { everyoneCapable = false; break; }
+					if (caps.has(REPLAY_GENERATION_CAP)) anyEpochPeer = true;
+					else allEpochPeers = false;
 				}
 				if ((!allSameTopic && !allSeeAll) || !everyoneCapable) {
-					// Slow-path fallback: per-event publish(), but the batch is
-					// atomic here too - admitting per event would deliver a prefix
-					// and refuse the tail. Each event still charges itself.
 					if (egressAccountT.enabled && !admitBatchEgressT(messages, null)) return;
 					const prepared = prepareBatchPublications(messages, envelopeBody);
 					/** @type {unknown[] | null} */
@@ -3050,9 +3101,6 @@ export async function createTestServer(options = {}) {
 					throwCommitErrors(commitErrors);
 					return;
 				}
-				// Egress admission for the whole fast-path batch before anything is
-				// stamped, as production: in all-see-all the dispatch topic's
-				// native count is the recipient set for every batch topic.
 				const recipients = app.numSubscribers(messages[0].topic);
 				const gateArmed = egressAccountT.enabled;
 				let egressTenant = null;
@@ -3067,49 +3115,59 @@ export async function createTestServer(options = {}) {
 				for (let i = 0; i < messages.length; i++) {
 					const m = messages[i];
 					const topic = m.topic;
-					events[i] = { topic, env: batchBodies ? batchBodies[i] : envelopeBody(topic, m.event, m.data), seq: null };
+					events[i] = { topic, env: batchBodies ? batchBodies[i] : envelopeBody(topic, m.event, m.data), epochEnv: null, seq: null, epoch: null };
 				}
 				for (let i = 0; i < events.length; i++) {
 					const entry = events[i];
 					const seq = stampSeq(snapshots[i], topicSeqs, entry.topic);
-					const env = completeSerializedEnvelope(entry.env, seq, snapshots[i]?.jitterMs);
+					const epoch = seq !== null ? (snapshots[i]?.epoch ?? readPublishEpoch(this, entry.topic, topicEpochValue)) : null;
+					const body = entry.env;
+					const env = completeSerializedEnvelope(body, seq, snapshots[i]?.jitterMs);
+					const epochEnv = anyEpochPeer && epoch !== null ? completeSerializedEnvelope(body, seq, snapshots[i]?.jitterMs, epoch) : null;
 					entry.env = env;
+					entry.epochEnv = epochEnv;
 					entry.seq = seq;
-					// One charge per logical publish, envelope-priced with the batch
-					// wrapper uncharged - as production.
+					entry.epoch = epoch;
+					const chargedEnv = (anyEpochPeer && allEpochPeers && epochEnv !== null) ? epochEnv : env;
 					chargeEgressT(entry.topic,
 						gateArmed ? (allSameTopic ? egressTenant : egressTenantForT(entry.topic)) : null,
-						1, recipients, chargeableBytes(env, recipients));
-					// A caps-less resuming connection receives these as per-event JSON.
-					if (resumeBuffersT.size > 0) captureResumeFrameT(entry.topic, seq, env);
+						1, recipients, chargeableBytes(chargedEnv, recipients));
+					if (resumeBuffersT.size > 0) captureResumeFrameT(entry.topic, seq, env, epoch);
 				}
-				// Fast-path batch relay (sim): forward the stamped events as one IPC frame,
-				// mirroring handler.js's `publish-batched`. Per-message `relay: false` is
-				// excluded from the relayed list (a frame from an external pub/sub source
-				// already fans out to every process) while local fan-out keeps every event.
-				// The slow-path fallback above relays per event through platform.publish.
 				let relayedBatch = false;
 				if (onPublishT) {
 					const relayed = [];
 					for (let i = 0; i < events.length; i++) {
 						const o = snapshots[i];
-						if (!o || o.relay !== false) relayed.push({ topic: events[i].topic, env: events[i].env });
+						if (!o || o.relay !== false) relayed.push({ topic: events[i].topic, env: events[i].env, seq: events[i].seq, epoch: events[i].epoch });
 					}
 					if (relayed.length > 0) {
 						onPublishT({ kind: 'publishBatched', events: relayed, compress: false });
 						relayedBatch = true;
 					}
 				}
-				const slice = new Array(events.length);
-				for (let i = 0; i < events.length; i++) slice[i] = events[i].env;
-				const sharedBatchEnv = wrapBatchEnvelope(slice);
-				// Chaos check: when active, sendOutboundT consults drop /
-				// delay state per recipient, so we cannot use the C++
-				// fanout shortcut. Walk subs in JS and route through the
-				// chaos chokepoint.
-				if (chaos.scenario !== null) {
+				let hasAnyEpoch = false;
+				if (anyEpochPeer) {
+					for (let i = 0; i < events.length; i++) {
+						if (events[i].epochEnv !== null) { hasAnyEpoch = true; break; }
+					}
+				}
+				const legacySlice = new Array(events.length);
+				const epochSlice = hasAnyEpoch ? new Array(events.length) : null;
+				for (let i = 0; i < events.length; i++) {
+					legacySlice[i] = events[i].env;
+					if (epochSlice !== null) epochSlice[i] = events[i].epochEnv ?? events[i].env;
+				}
+				const legacyBatchEnv = (!hasAnyEpoch || !allEpochPeers) ? wrapBatchEnvelope(legacySlice) : null;
+				const epochBatchEnv = epochSlice !== null ? wrapBatchEnvelope(epochSlice) : null;
+				if (chaos.scenario !== null || (hasAnyEpoch && !allEpochPeers)) {
+					const legacyCache = deliveryAuthorization.cache();
+					const epochCache = epochBatchEnv !== null ? deliveryAuthorization.cache() : null;
 					for (const ws of wsConnections) {
-						const subs = ws.getUserData()[WS_SUBSCRIPTIONS];
+						if (isClosePending(ws)) continue;
+						let ud;
+						try { ud = ws.getUserData(); } catch { continue; }
+						const subs = ud[WS_SUBSCRIPTIONS];
 						if (!subs || subs.size === 0) continue;
 						let receives = false;
 						if (allSameTopic) {
@@ -3119,11 +3177,13 @@ export async function createTestServer(options = {}) {
 								if (subs.has(t)) { receives = true; break; }
 							}
 						}
-						if (receives) sendOutboundT(ws, sharedBatchEnv, false);
+						if (!receives) continue;
+						const wantsEpoch = epochBatchEnv !== null && Boolean(ud[WS_CAPS]?.has(REPLAY_GENERATION_CAP));
+						sendOutboundT(ws, wantsEpoch ? /** @type {string} */ (epochBatchEnv) : /** @type {string} */ (legacyBatchEnv), false, OUTBOUND_APPLICATION, wantsEpoch ? epochCache : legacyCache);
 					}
 				} else {
 					const fanoutTopic = allSameTopic ? firstTopic : messages[0].topic;
-					deliveryAuthorization.publish(app, wsConnections, fanoutTopic, sharedBatchEnv, false, false);
+					deliveryAuthorization.publish(app, wsConnections, fanoutTopic, hasAnyEpoch ? /** @type {string} */ (epochBatchEnv) : /** @type {string} */ (legacyBatchEnv), false, false);
 				}
 				/** @type {unknown[] | null} */
 				let commitErrors = null;
@@ -3407,6 +3467,8 @@ export async function createTestServer(options = {}) {
 					}
 					let allSeeAll = true;
 					let everyoneCapable = true;
+					let anyEpochPeer = false;
+					let allEpochPeers = true;
 					let batchTopics = null;
 					if (!allSameTopic) {
 						batchTopics = new Set();
@@ -3431,23 +3493,56 @@ export async function createTestServer(options = {}) {
 						if (!touchesAny) continue;
 						const caps = ud[WS_CAPS];
 						if (!caps || !caps.has('batch')) { everyoneCapable = false; break; }
+						if (caps.has(REPLAY_GENERATION_CAP)) anyEpochPeer = true;
+						else allEpochPeers = false;
 					}
+					const epochAt = (i) => (typeof events[i].seq === 'number' && isReplayGenerationEpoch(events[i].epoch) ? events[i].epoch : null);
 					if ((!allSameTopic && !allSeeAll) || !everyoneCapable) {
-						if (resumeBuffersT.size > 0) for (let i = 0; i < events.length; i++) captureResumeFrameT(events[i].topic, events[i].seq, events[i].env);
-						for (let i = 0; i < events.length; i++) deliveryAuthorization.publish(app, wsConnections, events[i].topic, events[i].env, false, false);
+						if (resumeBuffersT.size > 0) for (let i = 0; i < events.length; i++) captureResumeFrameT(events[i].topic, events[i].seq, events[i].env, epochAt(i));
+						for (let i = 0; i < events.length; i++) publishJsonFanoutT(events[i].topic, events[i].env, epochAt(i));
 						return;
 					}
-					if (resumeBuffersT.size > 0) for (let i = 0; i < events.length; i++) captureResumeFrameT(events[i].topic, events[i].seq, events[i].env);
-					const relaySlice = new Array(events.length);
-					for (let i = 0; i < events.length; i++) relaySlice[i] = events[i].env;
-					const sharedBatchEnv = wrapBatchEnvelope(relaySlice);
+					if (resumeBuffersT.size > 0) for (let i = 0; i < events.length; i++) captureResumeFrameT(events[i].topic, events[i].seq, events[i].env, epochAt(i));
 					const fanoutTopic = allSameTopic ? firstTopic : events[0].topic;
+					let hasAnyEpoch = false;
+					if (anyEpochPeer) {
+						for (let i = 0; i < events.length; i++) {
+							if (epochAt(i) !== null) { hasAnyEpoch = true; break; }
+						}
+					}
+					if (hasAnyEpoch && !allEpochPeers) {
+						const legacySlice = new Array(events.length);
+						const epochSlice = new Array(events.length);
+						for (let i = 0; i < events.length; i++) {
+							const ep = epochAt(i);
+							legacySlice[i] = events[i].env;
+							epochSlice[i] = ep !== null ? withEnvelopeEpoch(events[i].env, ep) : events[i].env;
+						}
+						const legacyBatchEnv = wrapBatchEnvelope(legacySlice);
+						const epochBatchEnv = wrapBatchEnvelope(epochSlice);
+						const legacyCache = deliveryAuthorization.cache();
+						const epochCache = deliveryAuthorization.cache();
+						for (const ws of wsConnections) {
+							if (isClosePending(ws)) continue;
+							let ud;
+							try { ud = ws.getUserData(); } catch { continue; }
+							const subs = ud[WS_SUBSCRIPTIONS];
+							if (!subs || !subs.has(fanoutTopic)) continue;
+							const wantsEpoch = Boolean(ud[WS_CAPS]?.has(REPLAY_GENERATION_CAP));
+							sendOutboundT(ws, wantsEpoch ? epochBatchEnv : legacyBatchEnv, false, OUTBOUND_APPLICATION, wantsEpoch ? epochCache : legacyCache);
+						}
+						return;
+					}
+					const relaySlice = new Array(events.length);
+					for (let i = 0; i < events.length; i++) {
+						const ep = hasAnyEpoch ? epochAt(i) : null;
+						relaySlice[i] = ep !== null ? withEnvelopeEpoch(events[i].env, ep) : events[i].env;
+					}
+					const sharedBatchEnv = wrapBatchEnvelope(relaySlice);
 					deliveryAuthorization.publish(app, wsConnections, fanoutTopic, sharedBatchEnv, false, false);
 					return;
 				}
 				if (frame.kind === 'coalesced') {
-					// Mirrors handler/lifecycle.js relayPublishCoalesced: re-coalesce onto
-					// this server's own subscribers under the origin's key.
 					if (typeof frame.topic !== 'string' || typeof frame.json !== 'string') return;
 					let data;
 					let parsed = false;
@@ -3459,16 +3554,13 @@ export async function createTestServer(options = {}) {
 					return;
 				}
 				if (typeof frame.topic === 'string' && typeof frame.envelope === 'string' && frame.envelope.length > 0) {
-					// Codec-aware relay (mirrors handler/lifecycle.js relayPublish): when the
-					// origin carried a registered codec's capability, re-encode binary
-					// locally for this server's binary-capable subscribers (stamping the
-					// carried origin seq, never re-relaying); otherwise the JSON envelope.
+					const validEpoch = typeof frame.seq === 'number' && isReplayGenerationEpoch(frame.epoch) ? frame.epoch : null;
 					if (frame.capability !== undefined &&
-						platform.relayPublishWire(frame.topic, frame.event, frame.data, frame.capability, frame.seq, frame.compress)) {
+						platform.relayPublishWire(frame.topic, frame.event, frame.data, frame.capability, frame.seq, frame.compress, validEpoch)) {
 						return;
 					}
-					if (resumeBuffersT.size > 0) captureResumeFrameT(frame.topic, frame.seq, frame.envelope);
-					deliveryAuthorization.publish(app, wsConnections, frame.topic, frame.envelope, false, false);
+					if (resumeBuffersT.size > 0) captureResumeFrameT(frame.topic, frame.seq, frame.envelope, validEpoch);
+					publishJsonFanoutT(frame.topic, frame.envelope, validEpoch);
 				}
 			} finally {
 				deliveryAuthorization.finish(fanout);
@@ -4152,6 +4244,15 @@ export async function createTestServer(options = {}) {
 								if (caps.has(GAME_FANOUT_CAP)) gameFanoutSocketsT.add(ws);
 								else gameFanoutSocketsT.delete(ws);
 								helloUd[WS_CAPS] = caps;
+								if (sharedTopicsT.size > 0) {
+									const subs = helloUd[WS_SUBSCRIPTIONS];
+									if (subs && subs.size > 0) {
+										for (const topic of subs) {
+											const cap = sharedTopicsT.get(topic);
+											if (cap !== undefined) joinCohortT(ws, helloUd, topic, cap);
+										}
+									}
+								}
 								// Opt-in arm for internal flow control, mirroring the
 								// production handler. Only the first hello allocates
 								// the slot and emits the first window; absence of the

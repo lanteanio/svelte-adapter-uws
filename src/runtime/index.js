@@ -942,10 +942,10 @@ if (is_primary) {
 				// coalesced value (platform.relayCoalesced) shares this batch so
 				// it keeps its place in the sender's order, and is forwarded as
 				// its own message type.
-				for (const { topic, envelope, compress, seq, capability, event, data, origin, ord, birth, generation, coalesced, key, json } of msg.messages) {
+				for (const { topic, envelope, compress, seq, epoch, capability, event, data, origin, ord, birth, generation, coalesced, key, json } of msg.messages) {
 					const relay = coalesced === true
 						? { type: 'publish-coalesced', topic, event, key, json }
-						: { type: 'publish', topic, envelope, compress, seq, capability, event, data, origin, ord, birth, generation };
+						: { type: 'publish', topic, envelope, compress, seq, epoch, capability, event, data, origin, ord, birth, generation };
 					for (const [w, m] of workers) {
 						if (w !== worker && relayEligible(m)) w.postMessage(relay);
 					}
@@ -1856,7 +1856,7 @@ if (is_primary) {
 			if (msg.type === 'shutdown') {
 				graceful_shutdown('shutdown');
 			} else if (msg.type === 'publish') {
-				relayPublish(msg.topic, msg.envelope, msg.compress, msg.seq, msg.capability, msg.event, msg.data, msg.origin, msg.ord, msg.birth, msg.generation);
+				relayPublish(msg.topic, msg.envelope, msg.compress, msg.seq, msg.capability, msg.event, msg.data, msg.origin, msg.ord, msg.birth, msg.generation, msg.epoch);
 			} else if (msg.type === 'publish-batched') {
 				relayPublishBatched(msg.events, msg.compress);
 			} else if (msg.type === 'publish-coalesced') {
@@ -2024,7 +2024,7 @@ if (is_primary) {
 				const msg = decodeRelayFrame(frame);
 				if (msg === null) return;
 				if (msg.type === 'publish') {
-					relayPublish(msg.topic, msg.envelope, msg.compress, msg.seq, msg.capability, msg.event, msg.data, msg.origin, msg.ord, msg.birth, msg.generation);
+					relayPublish(msg.topic, msg.envelope, msg.compress, msg.seq, msg.capability, msg.event, msg.data, msg.origin, msg.ord, msg.birth, msg.generation, msg.epoch);
 				} else if (msg.type === 'publish-batched') {
 					relayPublishBatched(msg.events, msg.compress);
 				} else if (msg.type === 'publish-coalesced') {

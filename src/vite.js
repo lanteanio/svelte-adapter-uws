@@ -21,9 +21,10 @@ import { assertMountPath, assertDistinctMounts } from './runtime/utils/mount-pat
 import { bodylessCanClose, declaresBody } from './runtime/handler/http-helpers.js';
 import { readResponseBytes, discardResponseBody } from './runtime/handler/response-body.js';
 import { parseCookies, createCookies } from './runtime/cookies.js';
-import { parse_as_bytes, parse_origin, esc, isValidWireTopic, createScopedTopic, createTopicHelperCache, resolveRequestId, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, CoalescedQueue, drainCoalesced, drainCoalescedEntry, supersededCoalesced, nextTopicSeq, stampSeq, resolveEntrySeq, NO_SAMPLER_PUBLISH_RATE, readCommitHook, readBatchCommitHook, runBatchEntryCommits, throwCommitErrors, settleBatchCommits, resolveSendSeq, resolveReceivedSeq, throwInvalidSeq, createHlc, processEpoch, topicEpochValue, mintTopicEpoch, isAuthOriginAccepted, isOriginAllowed, assert, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_STATS, WS_PLATFORM, CARRY_REQUEST_ID, WS_CAPS, WS_ATTRIBUTION, WS_LEASE, WS_CONTROL_BUDGET, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, PUBLISH_WARN_DEDUP_MAX } from './runtime/utils.js';
+import { parse_as_bytes, parse_origin, esc, isValidWireTopic, createScopedTopic, createTopicHelperCache, resolveRequestId, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, CoalescedQueue, drainCoalesced, drainCoalescedEntry, supersededCoalesced, nextTopicSeq, stampSeq, resolveEntrySeq, NO_SAMPLER_PUBLISH_RATE, readCommitHook, readBatchCommitHook, runBatchEntryCommits, throwCommitErrors, settleBatchCommits, resolveSendSeq, resolveReceivedSeq, throwInvalidSeq, createHlc, processEpoch, topicEpochValue, mintTopicEpoch, overrideTopicEpoch, isAuthOriginAccepted, isOriginAllowed, assert, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_STATS, WS_PLATFORM, CARRY_REQUEST_ID, WS_CAPS, WS_ATTRIBUTION, WS_LEASE, WS_CONTROL_BUDGET, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, PUBLISH_WARN_DEDUP_MAX } from './runtime/utils.js';
 import { createLeaseState, leaseGrantFrame, leaseReportedSaturation, controlFrameTooLargeFrame, DEFAULT_GRANT } from './runtime/wire.js';
-import { isAuthorizationHook, requiresObserverMembership, isSubscriptionSettled, isSettledSubscriptionRegistry, releaseDerivedSubscriptions, beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, hasAnyPrefixSubscribeGate, hasMatchingPrefixSubscribeGate, runPrefixSubscribeGate, WS_REVOKED_UNSUBSCRIBE, WS_RELEASE_MEMBERSHIP } from './runtime/utils/ws-symbols.js';
+import { REPLAY_GENERATION_CAP, isReplayGenerationEpoch, readPublishEpoch, resolvePublishEpoch, resolveSendEpoch, withEnvelopeEpoch } from './runtime/replay-generation.js';
+import { isAuthorizationHook, requiresObserverMembership, isSubscriptionSettled, isSettledSubscriptionRegistry, releaseDerivedSubscriptions, beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, hasAnyPrefixSubscribeGate, hasMatchingPrefixSubscribeGate, runPrefixSubscribeGate, WS_REVOKED_UNSUBSCRIBE, WS_SYNC_TOPIC_EPOCH, WS_RELEASE_MEMBERSHIP } from './runtime/utils/ws-symbols.js';
 import { runUnsubscribeHook } from './runtime/utils/unsubscribe-hook.js';
 import { authorizeResumeTopics, replayDeniedFrame, takeDeferredRecover, takeDeferredRecovers, returnDeferredRecover } from './runtime/utils/resume-authorization.js';
 import { createOpenContext, getMountedMessageHook, runOpenHook, runCloseHook } from './runtime/utils/hook-boundary.js';
@@ -1055,7 +1056,7 @@ export default function uws(options = {}) {
 		if (typeof topic !== 'string' || typeof event !== 'string') throw new TypeError('Topic/event names must be strings.');
 		const onCommit = readCommitHook(options, 'publish');
 		if (deliveryAuthorization.deciding) {
-			const captured = options == null ? {} : { seq: options.seq, relay: options.relay, compress: options.compress, jitterMs: options.jitterMs, onCommit };
+			const captured = options == null ? {} : { seq: options.seq, epoch: resolvePublishEpoch(options.epoch), relay: options.relay, compress: options.compress, jitterMs: options.jitterMs, onCommit };
 			assertStampableSeq(captured?.seq);
 			rememberPreparedBody(captured, preparedBatchBody(options) ?? ('{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":' + (dataJson ?? envelopeData(data))));
 			if (admittedByBatch(options)) markAdmitted(captured);
@@ -1064,11 +1065,7 @@ export default function uws(options = {}) {
 		}
 		const operation = deliveryAuthorization.begin();
 		try {
-			// The seq VALUE is refused here exactly as production refuses it,
-			// though dev stamps none: a string, a zero, a negative or a fraction
-			// throws the same TypeError under `vite dev` as under `npm start`,
-			// instead of delivering here and throwing there. The cluster-topology
-			// refusals stay out - dev is one process.
+			resolvePublishEpoch(options != null ? options.epoch : undefined);
 			assertStampableSeq(options != null ? options.seq : undefined);
 			// Mirror the production `{ jitterMs }` de-herd window stamp (platform.publish):
 			// carry the window so each client rolls its own dispatch delay.
@@ -1153,6 +1150,7 @@ export default function uws(options = {}) {
 	function deliverReceived(topic, event, data, options) {
 		if (typeof topic !== 'string' || typeof event !== 'string') throw new TypeError('Topic/event names must be strings.');
 		const seqOption = options != null ? options.seq : undefined;
+		const epochOption = resolvePublishEpoch(options != null ? options.epoch : undefined);
 		const compressOption = options != null ? options.compress : undefined;
 		const jitterOption = options != null ? options.jitterMs : undefined;
 		const wireOption = options != null ? options.wire : undefined;
@@ -1161,8 +1159,10 @@ export default function uws(options = {}) {
 		}
 		const seq = resolveReceivedSeq(seqOption);
 		if (deliveryAuthorization.deciding) {
+			const capturedEpoch = seq !== null ? (epochOption ?? readPublishEpoch(this, topic, topicEpochValue)) : null;
 			const captured = {
 				seq: seq === null ? false : seq,
+				epoch: capturedEpoch,
 				compress: compressOption,
 				jitterMs: jitterOption,
 				wire: wireOption ?? undefined
@@ -1174,13 +1174,18 @@ export default function uws(options = {}) {
 		const operation = deliveryAuthorization.begin();
 		try {
 			const body = preparedBatchBody(options) ?? ('{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":' + envelopeData(data));
-			const envelope = completeSerializedEnvelope(body, seq, wireOption != null ? null : jitterOption);
-			if (resumeBuffersV.size > 0) captureResumeFrameV(topic, envelope);
+			const epoch = seq !== null ? (epochOption ?? readPublishEpoch(this, topic, topicEpochValue)) : null;
+			const jitter = wireOption != null ? null : jitterOption;
+			const envelope = completeSerializedEnvelope(body, seq, jitter);
+			const epochEnvelope = epoch !== null ? completeSerializedEnvelope(body, seq, jitter, epoch) : null;
+			if (resumeBuffersV.size > 0) captureResumeFrameV(topic, envelope, seq, epoch);
 			let sent = false;
 			const envelopeCache = deliveryAuthorization.cache();
+			const epochCache = epochEnvelope !== null ? deliveryAuthorization.cache() : null;
 			for (const [ws, topics] of subscriptions) {
 				if (topics.has(topic) && ws.readyState === 1) {
-					sendAuthorizedV(wsWrappers.get(ws) || ws, envelope, false, false, null, envelopeCache);
+					const wantsEpoch = epochEnvelope !== null && Boolean(/** @type {any} */ (ws).__userData?.[WS_CAPS]?.has(REPLAY_GENERATION_CAP));
+					sendAuthorizedV(wsWrappers.get(ws) || ws, wantsEpoch ? /** @type {string} */ (epochEnvelope) : envelope, false, false, null, wantsEpoch ? epochCache : envelopeCache);
 					sent = true;
 				}
 			}
@@ -1359,13 +1364,18 @@ export default function uws(options = {}) {
 	 * @returns {number}
 	 */
 	function send(ws, topic, event, data, options) {
-		// Dev stamps no counter seq anywhere, but an EXPLICIT gap-fill seq is
-		// caller-supplied and rides the envelope here exactly as production
-		// carries it - a resume flow exercised against dev must deliver the
-		// per-frame seqs the client keys its watermark off.
 		const seq = resolveSendSeq(options != null ? options.seq : undefined);
-		const payload = (preparedBatchBody(options) ?? ('{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":' + envelopeData(data)))
-			+ (seq === null ? '' : ',"seq":' + seq) + '}';
+		const epochOption = resolveSendEpoch(options != null ? options.epoch : undefined);
+		let epoch = null;
+		if (seq !== null) {
+			let ud = null;
+			try { ud = typeof ws.getUserData === 'function' ? ws.getUserData() : /** @type {any} */ (ws).__userData; } catch { ud = null; }
+			if (ud?.[WS_CAPS]?.has(REPLAY_GENERATION_CAP)) {
+				epoch = epochOption ?? readPublishEpoch(this, topic, topicEpochValue);
+			}
+		}
+		const body = preparedBatchBody(options) ?? ('{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":' + envelopeData(data));
+		const payload = completeSerializedEnvelope(body, seq, null, epoch);
 		const result = sendAuthorizedV(wsWrappers.get(ws) || ws, payload, false, false) ?? 1;
 		if (result !== 2) bumpOutV(ws.getUserData(), payload);
 		return result;
@@ -1627,12 +1637,12 @@ export default function uws(options = {}) {
 	// its buffer stays empty and this is a no-op.
 	const resumeBuffersV = new Map();
 	const MAX_RESUME_BUFFERED_FRAMES_V = 4096;
-	function captureResumeFrameV(topic, env) {
+	function captureResumeFrameV(topic, env, seq = null, epoch = null) {
 		const set = resumeBuffersV.get(topic);
 		if (set === undefined) return;
 		for (const b of set) {
 			if (b.frames.length >= MAX_RESUME_BUFFERED_FRAMES_V) { b.overflow = true; continue; }
-			b.frames.push(env);
+			b.frames.push({ env, seq, epoch });
 		}
 	}
 	function beginResumeCaptureV(topics, ws) {
@@ -1668,7 +1678,11 @@ export default function uws(options = {}) {
 				// behind the partial flush (mirror of production).
 				controlAuthorizedV(wsWrappers.get(ws) || ws, '{"topic":' + JSON.stringify('__replay:' + topic) + ',"event":"truncated","data":null}');
 			}
-			for (const env of entry.buffer.frames) sendAuthorizedV(wsWrappers.get(ws) || ws, env);
+			const wantsEpoch = Boolean(/** @type {any} */ (ws).__userData?.[WS_CAPS]?.has(REPLAY_GENERATION_CAP));
+			for (const f of entry.buffer.frames) {
+				const frame = (wantsEpoch && f.seq != null && f.epoch != null) ? withEnvelopeEpoch(f.env, f.epoch) : f.env;
+				sendAuthorizedV(wsWrappers.get(ws) || ws, frame);
+			}
 		} finally {
 			deliveryAuthorization.finish(fanout);
 		}
@@ -1725,19 +1739,23 @@ export default function uws(options = {}) {
 			// consume this room's seq.
 			const prepared = captured ?? prepareGamePublish('{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":', event, data, id, false);
 			const seq = stampSeq(undefined, gameTopicSeqs, topic);
+			const epoch = seq !== null ? (captured?.epoch ?? readPublishEpoch(platform, topic, topicEpochValue)) : null;
 			const env = finishGameEnvelope(prepared.body, seq, prepared.idTail);
+			const epochEnv = epoch !== null ? finishGameEnvelope(prepared.body, seq, prepared.idTail, epoch) : null;
 			if (egressAccountV.enabled) {
 				egressAccountV.charge(topic, egressTenant, 1, egressRecipients, chargeableBytesV(env, egressRecipients));
 			}
-			if (resumeBuffersV.size > 0) captureResumeFrameV(topic, env);
+			if (resumeBuffersV.size > 0) captureResumeFrameV(topic, env, seq, epoch);
 			let delivered = 0;
 			const fanout = deliveryAuthorization.begin();
 			try {
 				for (const [ws, topics] of subscriptions) {
 					if (ws === senderWs || wsWrappers.get(ws) === senderWs) continue;
 					if (!topics.has(topic) || ws.readyState !== 1) continue;
-					const result = sendAuthorizedV(wsWrappers.get(ws) || ws, env);
-					if (result !== 2) bumpOutV(/** @type {any} */ (ws).__userData, env);
+					const wantsEpoch = epochEnv !== null && Boolean(/** @type {any} */ (ws).__userData?.[WS_CAPS]?.has(REPLAY_GENERATION_CAP));
+					const frame = wantsEpoch ? /** @type {string} */ (epochEnv) : env;
+					const result = sendAuthorizedV(wsWrappers.get(ws) || ws, frame);
+					if (result !== 2) bumpOutV(/** @type {any} */ (ws).__userData, frame);
 					delivered++;
 				}
 			} finally {
@@ -1758,6 +1776,9 @@ export default function uws(options = {}) {
 			[WS_REVOKED_UNSUBSCRIBE](ws, topic, ud) {
 				runUnsubscribeHook(subscriptionOwner(ws, this, getHandlers).unsubscribe, ws, topic, { platform: ud[WS_PLATFORM] });
 			},
+			[WS_SYNC_TOPIC_EPOCH](topic, epoch) {
+				if (isReplayGenerationEpoch(epoch) && topicEpochValue(topic) !== epoch) overrideTopicEpoch(topic, epoch);
+			},
 			publish,
 			deliverReceived,
 			publishBatched,
@@ -1774,23 +1795,22 @@ export default function uws(options = {}) {
 			// more than production's does.
 			publishWire(topic, event, data, _wire, options) {
 				const onCommit = readCommitHook(options, 'publishWire');
-				// Wire publishes do not apply `jitterMs` on any surface (production and
-				// createTestServer ignore it); snapshot only the wire publish options.
 				const wireOpts = options == null
 					? options
-					: { seq: options.seq, relay: options.relay, compress: options.compress, onCommit };
+					: { seq: options.seq, epoch: resolvePublishEpoch(options.epoch), relay: options.relay, compress: options.compress, onCommit };
 				const excludeWs = (options != null && options.excludeWs) || null;
 				return deliver(topic, event, data, wireOpts, excludeWs);
 			},
 			sendWire(ws, topic, event, data, _wire, options) {
 				if (deliveryAuthorization.deciding) {
-					const captured = { seq: options?.seq, compress: options?.compress };
-					resolveSendSeq(captured.seq);
+					const seq = resolveSendSeq(options?.seq);
+					const epochOpt = resolveSendEpoch(options?.epoch);
+					const captured = { seq: seq === null ? false : seq, epoch: seq !== null ? (epochOpt ?? readPublishEpoch(this, topic, topicEpochValue)) : null, compress: options?.compress };
 					rememberPreparedBody(captured, '{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":' + envelopeData(data));
 					deliveryAuthorization.deferOperation(() => platform.sendWire(ws, topic, event, data, _wire, captured));
 					return 0;
 				}
-				return send(ws, topic, event, data, options);
+				return send.call(this, ws, topic, event, data, options);
 			},
 			// The batched wire forms delegate to N per-entry JSON deliveries - the
 			// same degradation the production walk applies to a JSON-only
@@ -1807,7 +1827,7 @@ export default function uws(options = {}) {
 				// refusal here that production applies.
 				const opts = options == null
 					? options
-					: { seq: options.seq, relay: options.relay, compress: options.compress, excludeWs: options.excludeWs };
+					: { seq: options.seq, epoch: resolvePublishEpoch(options.epoch), relay: options.relay, compress: options.compress, excludeWs: options.excludeWs };
 				const onCommit = readBatchCommitHook(options);
 				assertBatchSequenceAuthority(opts);
 				// Refused before the gate, in production's order: an empty batch
@@ -2364,6 +2384,7 @@ export default function uws(options = {}) {
 			publishGame(senderWs, topic, event, data, id) {
 				if (deliveryAuthorization.deciding) {
 					const captured = prepareGamePublish('{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":', event, data, id, false);
+					captured.epoch = readPublishEpoch(this, topic, topicEpochValue);
 					deliveryAuthorization.deferOperation(() => publishGameToRoom(senderWs, topic, event, data, id, captured));
 					return { seq: null, delivered: 0 };
 				}

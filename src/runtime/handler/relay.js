@@ -56,7 +56,7 @@ function nextRelayOrdinal(topic) {
  * One queued relay message. A coalesced entry (`coalesced: true`) carries the
  * caller's key and the value's JSON instead of an envelope; the primary
  * forwards it as `publish-coalesced` and it takes no stream ordinal.
- * @typedef {{topic: string, envelope?: string, compress?: boolean, seq?: number | null, capability?: string, event?: string, data?: any, origin?: number, ord?: number, birth?: number, generation?: number, coalesced?: true, key?: string, json?: string}} RelayQueued
+ * @typedef {{topic: string, envelope?: string, compress?: boolean, seq?: number | null, epoch?: number | null, capability?: string, event?: string, data?: any, origin?: number, ord?: number, birth?: number, generation?: number, coalesced?: true, key?: string, json?: string}} RelayQueued
  */
 
 /** @type {Array<RelayQueued> | null} */
@@ -195,8 +195,8 @@ function relayedNameBytesOver(m) {
  * sending worker can supply them (the primary forwards ring frames verbatim,
  * without ever parsing them, so it cannot stamp an origin on the way through).
  */
-export function batchRelay(topic, envelope, compress, seq, capability, event, data, commit = false) {
-	return queueRelay({ topic, envelope, compress, seq, capability, event, data }, commit);
+export function batchRelay(topic, envelope, compress, seq, capability, event, data, commit = false, epoch = null) {
+	return queueRelay({ topic, envelope, compress, seq, epoch, capability, event, data }, commit);
 }
 
 /** @param {RelayQueued} message @param {boolean} commit */
@@ -283,7 +283,7 @@ function flushRelayBatch(commit) {
 			try {
 				frame = m.coalesced === true
 					? encodePublishCoalescedFrame(m.topic, /** @type {string} */ (m.event), /** @type {string} */ (m.key), /** @type {string} */ (m.json))
-					: encodePublishFrame(m.topic, m.envelope, m.compress, m.seq, m.capability, m.event, m.data, m.origin, m.ord, m.birth, m.generation);
+					: encodePublishFrame(m.topic, m.envelope, m.compress, m.seq, m.capability, m.event, m.data, m.origin, m.ord, m.birth, m.generation, m.epoch);
 			} catch {
 				// Unreachable by construction (`data` produced the JSON
 				// envelope, so it stringifies) - but a defensive fallback
@@ -362,7 +362,7 @@ export function batchRelayCoalesced(topic, event, key, json, commit = false) {
  * (handler/lifecycle.js `relayPublishBatched`) asserts `env` on entry, and the
  * ceiling below reading the wrong lane's field once broke every clustered
  * publishBatched.
- * @typedef {{ topic: string, env: string, seq: number | null, origin?: number, ord?: number, birth?: number, generation?: number }} RelayBatchedEntry
+ * @typedef {{ topic: string, env: string, seq: number | null, epoch?: number | null, origin?: number, ord?: number, birth?: number, generation?: number }} RelayBatchedEntry
  */
 
 /**

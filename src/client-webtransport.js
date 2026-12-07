@@ -6,7 +6,7 @@ import { openReliableStream, reliableStreamUrl } from './client-webtransport-soc
 const reliableConnections = new WeakSet();
 
 function reliableHelloCaps() {
-	const caps = ['batch', 'lease', 'wire.ingress:1', 'game.fanout:1', 'relay.resync:1'];
+	const caps = ['batch', 'lease', 'wire.ingress:1', 'game.fanout:1', 'relay.resync:1', 'seq.epoch:1'];
 	for (const codec of wireCodecs.values()) {
 		const tokens = codec.capabilities || [codec.capability];
 		for (let i = 0; i < tokens.length; i++) caps.push(tokens[i]);

@@ -225,7 +225,7 @@ export function dispatchIngressFrame(ws, ud, message, platform, sendControl) {
 	if (!map) return;
 	const bytes = message instanceof Uint8Array ? message : new Uint8Array(message);
 	const parsed = parseBinaryFrame(bytes);
-	if (!parsed) return;
+	if (!parsed || parsed.epoch !== undefined) return;
 	const binding = map.get(parsed.topicId);
 	if (binding === undefined) return;
 	let value;

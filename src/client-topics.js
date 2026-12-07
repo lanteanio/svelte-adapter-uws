@@ -137,21 +137,13 @@ function createTopicPlane(connection, link) {
 	/** @type {Map<string, number>} */
 	const lastSeenSeqs = frames.seqs;
 
-	// Live frames can overtake an outstanding gap-fill. Keep their watermark
-	// separate until the matching topic acknowledgement completes recovery.
-	/** @type {Map<string, { ref: number, highest?: number }>} */
+	/** @type {Map<string, { ref: number, epoch?: number, highest?: number, highestEpoch?: number }>} */
 	const pendingRecoveries = new Map();
 
-	// Process generation the server last reported per topic, learned from the
-	// subscribe ack. Sent back on resume so the server can tell whether the seq
-	// space we last saw still exists; a mismatch means the server reset that
-	// topic and we must re-read it from scratch rather than trust our old
-	// offset. Topics without a recorded epoch (subscribed before the server
-	// reported one, or an old server that sends none) are simply absent, and
-	// the server treats absence as a match - the gap-fill path stays
-	// byte-identical for an unchanged deployment.
 	/** @type {Map<string, number>} */
 	const lastSeenEpochs = frames.epochs;
+	/** @type {Set<string>} */
+	const epochedTopics = frames.epoched;
 
 	// Starts from the latest event the connection saw before this plane
 	// attached, if any; the plane keeps the store from here on.
@@ -345,28 +337,36 @@ function createTopicPlane(connection, link) {
 		return out;
 	}
 
-	/** @param {{ ref: number, recover?: Record<string, { offset: number }> }} frame */
+	/** @param {{ ref: number, recover?: Record<string, { offset: number, epoch?: number }> }} frame */
 	function sendRecoveryFrame(frame) {
 		const ws = socket();
 		if (!ws || ws.readyState !== SOCKET_OPEN) return;
 		const text = JSON.stringify(frame);
 		if (frame.recover) {
 			for (const topic of Object.keys(frame.recover)) {
-				pendingRecoveries.set(topic, { ref: frame.ref });
+				pendingRecoveries.set(topic, { ref: frame.ref, epoch: frame.recover[topic].epoch });
 				lastSeenSeqs.set(topic, frame.recover[topic].offset);
 			}
 		}
 		ws.send(text);
 	}
 
-	/** @param {{ topic: string, ref?: number | string }} ack @param {boolean} accepted */
+	/** @param {{ topic: string, ref?: number | string, epoch?: number }} ack @param {boolean} accepted */
 	function finishRecovery(ack, accepted) {
 		const pending = pendingRecoveries.get(ack.topic);
 		if (!pending || ack.ref !== pending.ref) return;
 		pendingRecoveries.delete(ack.topic);
 		if (accepted && pending.highest !== undefined) {
-			const previous = lastSeenSeqs.get(ack.topic);
-			if (previous === undefined || pending.highest > previous) lastSeenSeqs.set(ack.topic, pending.highest);
+			const ackEpoch = typeof ack.epoch === 'number' ? ack.epoch : undefined;
+			if ((pending.highestEpoch !== undefined || !epochedTopics.has(ack.topic)) &&
+				(ackEpoch === undefined || (pending.highestEpoch ?? pending.epoch) === undefined || (pending.highestEpoch ?? pending.epoch) === ackEpoch)) {
+				const previous = lastSeenSeqs.get(ack.topic);
+				if (previous === undefined || pending.highest > previous) lastSeenSeqs.set(ack.topic, pending.highest);
+				if (pending.highestEpoch !== undefined) {
+					epochedTopics.add(ack.topic);
+					lastSeenEpochs.set(ack.topic, pending.highestEpoch);
+				}
+			}
 		}
 	}
 
@@ -743,21 +743,36 @@ function createTopicPlane(connection, link) {
 		// ingests), `seq` the per-topic sequence. Consumers that never read
 		// them are unaffected - the store merges ignore extra fields.
 		if (typeof msg.t === 'number') wsEvent.t = msg.t;
-		if (typeof msg.seq === 'number') wsEvent.seq = msg.seq;
-		// Forward the de-herd window so a consumer (svelte-realtime's stream /
-		// health de-herd dispatcher) can defer its reaction by a local random
-		// delay. Without this the `j` stamped by `publish({ jitterMs })` is
-		// dropped here and the client never staggers.
+		if (typeof msg.seq === 'number') {
+			wsEvent.seq = msg.seq;
+			if (typeof msg.epoch === 'number' && (msg.epoch >>> 0) === msg.epoch) wsEvent.epoch = msg.epoch;
+		}
 		if (typeof msg.j === 'number') wsEvent.j = msg.j;
 		if (json === true && msg.event === '__realtime.gap' && isSourceGapFrame(msg)) wsEvent.sourceGap = true;
 		if (debug) console.log('[ws] <-', msg.topic, msg.event, msg.data);
 		if (typeof msg.seq === 'number') {
-			const pending = pendingRecoveries.size === 0 ? undefined : pendingRecoveries.get(msg.topic);
-			if (pending) {
-				if (pending.highest === undefined || msg.seq > pending.highest) pending.highest = msg.seq;
-			} else {
-				const prev = lastSeenSeqs.get(msg.topic);
-				if (prev === undefined || msg.seq > prev) lastSeenSeqs.set(msg.topic, msg.seq);
+			const frameEpoch = wsEvent.epoch;
+			const ackedEpoch = lastSeenEpochs.get(msg.topic);
+			if (frameEpoch !== undefined ? (ackedEpoch === undefined || frameEpoch === ackedEpoch) : !epochedTopics.has(msg.topic)) {
+				const pending = pendingRecoveries.size === 0 ? undefined : pendingRecoveries.get(msg.topic);
+				if (pending) {
+					if (frameEpoch !== undefined) {
+						if (pending.highestEpoch === undefined || (frameEpoch === pending.highestEpoch && msg.seq > pending.highest)) {
+							pending.highest = msg.seq;
+							pending.highestEpoch = frameEpoch;
+						}
+						epochedTopics.add(msg.topic);
+					} else if (pending.highestEpoch === undefined && (pending.highest === undefined || msg.seq > pending.highest)) {
+						pending.highest = msg.seq;
+					}
+				} else {
+					const prev = lastSeenSeqs.get(msg.topic);
+					if (prev === undefined || msg.seq > prev) lastSeenSeqs.set(msg.topic, msg.seq);
+					if (frameEpoch !== undefined) {
+						epochedTopics.add(msg.topic);
+						if (ackedEpoch === undefined) lastSeenEpochs.set(msg.topic, frameEpoch);
+					}
+				}
 			}
 		} else if ((msg.event === 'truncated' || msg.event === 'rehydrate' || msg.event === 'gap' ||
 			msg.event === 'denied' || (msg.event === 'end' && msg.data?.truncated === true)) &&
@@ -770,9 +785,10 @@ function createTopicPlane(connection, link) {
 			const baseTopic = msg.topic.slice('__replay:'.length);
 			lastSeenSeqs.delete(baseTopic);
 			const pending = pendingRecoveries.get(baseTopic);
-			if (pending) pending.highest = undefined;
+			if (pending) { pending.highest = undefined; pending.highestEpoch = undefined; }
 			if (msg.event === 'rehydrate' && typeof msg.data?.epoch === 'number') {
 				lastSeenEpochs.set(baseTopic, msg.data.epoch);
+				if (pending) pending.epoch = -1;
 			}
 		}
 		eventsStore.set(wsEvent);
@@ -802,7 +818,10 @@ function createTopicPlane(connection, link) {
 		// is a decode miss (unknown opcode/version) and the frame drops.
 		if (decoded && !match.codec.sink) {
 			const out = { topic, event: decoded.event, data: decoded.data };
-			if (parsed.seq > 0) out.seq = parsed.seq;
+			if (parsed.seq > 0) {
+				out.seq = parsed.seq;
+				if (typeof parsed.epoch === 'number') out.epoch = parsed.epoch;
+			}
 			// Additive codec metadata (e.g. the cursor wire's server
 			// stamp): rides the dispatched event for consumers that
 			// want it; the store merge ignores it.
@@ -890,10 +909,11 @@ function createTopicPlane(connection, link) {
 			}
 			if (msg.type === 'subscribed' && typeof msg.topic === 'string') {
 				finishRecovery(msg, true);
-				// Record the per-topic generation the server reported so we
-				// can present it back on resume. Old servers omit it; the
-				// map entry is simply absent and resume treats it as a match.
-				if (typeof msg.epoch === 'number') lastSeenEpochs.set(msg.topic, msg.epoch);
+				if (typeof msg.epoch === 'number') {
+					const prevEpoch = lastSeenEpochs.get(msg.topic);
+					if (prevEpoch !== undefined && prevEpoch !== msg.epoch) lastSeenSeqs.delete(msg.topic);
+					lastSeenEpochs.set(msg.topic, msg.epoch);
+				}
 				// The topic landed, so its backoff has served its purpose: a
 				// later refusal is a new episode and starts from the first step.
 				rateLimitedTopics.delete(msg.topic);

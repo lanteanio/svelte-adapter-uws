@@ -3,6 +3,7 @@
   "frames": [
     { "def": "welcome", "frame": { "type": "welcome", "sessionId": "7b1c0d2e-2a3b-4c5d-8e9f-0a1b2c3d4e5f" } },
     { "def": "hello", "frame": { "type": "hello", "caps": ["batch", "lease", "smooth.protocol:1"] } },
+    { "def": "hello", "frame": { "type": "hello", "caps": ["batch", "lease", "seq.epoch:1"] } },
     { "def": "hello", "frame": { "type": "hello", "caps": [] } },
     { "def": "lease-ok", "frame": { "type": "lease-ok" } },
     { "def": "subscribe", "frame": { "type": "subscribe", "topic": "arena:1", "ref": 1 } },
@@ -15,6 +16,7 @@
     { "def": "subscribe-denied", "frame": { "type": "subscribe-denied", "topic": "__lobby", "ref": 1, "reason": "INVALID_TOPIC" } },
     { "def": "subscribe-denied", "frame": { "type": "subscribe-denied", "topic": "room:9", "ref": 5, "reason": "FORBIDDEN" } },
     { "def": "batch", "frame": { "type": "batch", "events": [ { "topic": "arena:1", "event": "state", "data": { "tick": 41 }, "seq": 1 }, { "topic": "arena:1", "event": "state", "data": { "tick": 42 }, "seq": 2 } ] } },
+    { "def": "batch", "frame": { "type": "batch", "events": [ { "topic": "arena:1", "event": "state", "data": { "tick": 41 }, "seq": 1, "epoch": 17 }, { "topic": "arena:1", "event": "state", "data": { "tick": 42 }, "seq": 2, "epoch": 17 } ] } },
     { "def": "request", "frame": { "type": "request", "ref": 7, "event": "whoami", "data": null } },
     { "def": "reply", "frame": { "type": "reply", "ref": 7, "data": { "id": "u_42" } } },
     { "def": "reply", "frame": { "type": "reply", "ref": 7, "error": "not found" } },
@@ -37,8 +39,9 @@
     { "def": "game-denied", "frame": { "type": "game-denied", "reason": "INVALID", "id": 42 } },
     { "def": "liveness", "frame": { "type": "liveness" } },
     { "def": "data-event", "frame": { "topic": "arena:1", "event": "state", "data": { "tick": 41 }, "seq": 1 } },
+    { "def": "data-event", "frame": { "topic": "arena:1", "event": "state", "data": { "tick": 41 }, "seq": 1, "epoch": 17 } },
     { "def": "data-event", "frame": { "topic": "arena:1", "event": "state", "data": { "tick": 41 }, "seq": 1, "j": 12.5 } },
-    { "def": "data-event", "frame": { "topic": "arena:1", "event": "move", "data": { "dx": 1, "dy": 0 }, "seq": 7, "id": 42 } },
+    { "def": "data-event", "frame": { "topic": "arena:1", "event": "move", "data": { "dx": 1, "dy": 0 }, "seq": 7, "epoch": 17, "id": 42 } },
     { "def": "data-event", "frame": { "topic": "chat", "event": "message", "data": "hello" } }
   ],
   "invalid": [
@@ -47,6 +50,10 @@
     { "reason": "wire-id id is a string", "frame": { "type": "wire-id", "topic": "a", "id": "1" } },
     { "reason": "error missing code", "frame": { "type": "error", "limit": 8192 } },
     { "reason": "data-event missing event", "frame": { "topic": "a", "data": 1 } },
+    { "reason": "data-event epoch negative", "frame": { "topic": "a", "event": "m", "seq": 1, "epoch": -1 } },
+    { "reason": "data-event epoch exceeds uint32", "frame": { "topic": "a", "event": "m", "seq": 1, "epoch": 4294967296 } },
+    { "reason": "data-event epoch is a string", "frame": { "topic": "a", "event": "m", "seq": 1, "epoch": "17" } },
+    { "reason": "data-event epoch without seq", "frame": { "topic": "a", "event": "m", "epoch": 17 } },
     { "reason": "reconnect missing windowMs", "frame": { "type": "reconnect", "afterMs": 100 } },
     { "reason": "reconnect windowMs must be > 0", "frame": { "type": "reconnect", "windowMs": 0 } },
     { "reason": "reconnect afterMs must be >= 0", "frame": { "type": "reconnect", "windowMs": 5000, "afterMs": -1 } },

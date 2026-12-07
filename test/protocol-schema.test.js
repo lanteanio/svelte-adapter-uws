@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 // is what makes REQUIRE_UWS / CI turn a missing addon into a failure here too.
 import { hasUWS } from './helpers/real-runtime.js';
 import { decodeValue } from '../src/runtime/wire-value.js';
+import { parseBinaryFrame } from '../src/runtime/wire.js';
 import { ingressRefusedFrame } from '../src/runtime/handler/ingress.js';
 
 const root = JSON.parse(readFileSync(new URL('../protocol.schema.json', import.meta.url), 'utf8'));
@@ -77,6 +78,7 @@ function walkSources(dir) {
 const sourceRoot = fileURLToPath(new URL('../src', import.meta.url));
 const vectors = JSON.parse(readFileSync(new URL('../test-vectors/frames.json', import.meta.url), 'utf8'));
 const binaryVector = JSON.parse(readFileSync(new URL('../test-vectors/binary.json', import.meta.url), 'utf8'));
+const generationVector = JSON.parse(readFileSync(new URL('../test-vectors/generation.json', import.meta.url), 'utf8'));
 const streamVector = JSON.parse(readFileSync(new URL('../test-vectors/webtransport-stream.json', import.meta.url), 'utf8'));
 
 // A minimal JSON Schema validator covering exactly the subset protocol.schema.json
@@ -125,6 +127,9 @@ function validate(schema, value, path = '$') {
 	if ('minimum' in schema && typeof value === 'number' && value < schema.minimum) {
 		errors.push(`${path}: ${value} < minimum ${schema.minimum}`);
 	}
+	if ('maximum' in schema && typeof value === 'number' && value > schema.maximum) {
+		errors.push(`${path}: ${value} > maximum ${schema.maximum}`);
+	}
 	if ('exclusiveMinimum' in schema && typeof value === 'number' && value <= schema.exclusiveMinimum) {
 		errors.push(`${path}: ${value} <= exclusiveMinimum ${schema.exclusiveMinimum}`);
 	}
@@ -132,6 +137,15 @@ function validate(schema, value, path = '$') {
 		for (const key of schema.required) {
 			if (value == null || typeof value !== 'object' || !(key in value)) {
 				errors.push(`${path}: missing required "${key}"`);
+			}
+		}
+	}
+	if (schema.dependentRequired && value && typeof value === 'object' && !Array.isArray(value)) {
+		for (const [key, deps] of Object.entries(schema.dependentRequired)) {
+			if (key in value) {
+				for (const dep of deps) {
+					if (!(dep in value)) errors.push(`${path}: "${key}" requires "${dep}"`);
+				}
 			}
 		}
 	}
@@ -239,6 +253,35 @@ describe('binary 0x03 vector decodes to the documented layout', () => {
 		expect(topicId).toBeGreaterThan(2 ** 32); // shared-cohort id
 		expect(seq).toBe(binaryVector.decoded.seq);
 		expect(payloadHex).toBe(binaryVector.decoded.payloadHex);
+	});
+
+	it('matches the decoded fields in generation.json and rejects invalid 0x04 frames', () => {
+		const bytes = Buffer.from(generationVector.hexFrame, 'hex');
+		expect(bytes[0]).toBe(generationVector.decoded.tag); // 0x04
+		let pos = 1;
+		const schemaVersion = bytes[pos++];
+		let topicId, seq, epoch;
+		[topicId, pos] = readVarint(bytes, pos);
+		[seq, pos] = readVarint(bytes, pos);
+		[epoch, pos] = readVarint(bytes, pos);
+		const payloadHex = bytes.subarray(pos).toString('hex');
+		expect(schemaVersion).toBe(generationVector.decoded.schemaVersion);
+		expect(topicId).toBe(generationVector.decoded.topicId);
+		expect(topicId).toBeGreaterThan(2 ** 32);
+		expect(seq).toBe(generationVector.decoded.seq);
+		expect(epoch).toBe(generationVector.decoded.epoch);
+		expect(payloadHex).toBe(generationVector.decoded.payloadHex);
+		const parsed = parseBinaryFrame(bytes);
+		expect(parsed).toMatchObject({
+			schemaVersion: generationVector.decoded.schemaVersion,
+			topicId: generationVector.decoded.topicId,
+			seq: generationVector.decoded.seq,
+			epoch: generationVector.decoded.epoch
+		});
+		expect(Buffer.from(parsed.payload).toString('hex')).toBe(generationVector.decoded.payloadHex);
+		for (const entry of generationVector.invalid) {
+			expect(parseBinaryFrame(Buffer.from(entry.hexFrame, 'hex')), entry.reason).toBeNull();
+		}
 	});
 });
 

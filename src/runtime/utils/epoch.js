@@ -709,8 +709,8 @@ export function createHlc() {
  * @param {number | null | undefined} [jitterMs]  de-herd window in ms
  * @returns {string}
  */
-export function completeEnvelope(prefix, data, seq, jitterMs) {
-	return completeSerializedEnvelope(prefix + envelopeData(data), seq, jitterMs);
+export function completeEnvelope(prefix, data, seq, jitterMs, epoch) {
+	return completeSerializedEnvelope(prefix + envelopeData(data), seq, jitterMs, epoch);
 }
 
 /**
@@ -720,15 +720,18 @@ export function completeEnvelope(prefix, data, seq, jitterMs) {
  * @param {string} body JSON envelope through the data value, without the closing brace
  * @param {number | null | undefined} seq
  * @param {number | null | undefined} [jitterMs]
+ * @param {number | null | undefined} [epoch]
  * @returns {string}
  */
-export function completeSerializedEnvelope(body, seq, jitterMs) {
+export function completeSerializedEnvelope(body, seq, jitterMs, epoch) {
 	// The wire window is bounded in milliseconds. Non-positive and nonnumeric
 	// inputs keep the immediate default. Positive infinity saturates at the ceiling.
 	const tail = typeof jitterMs === 'number' && jitterMs > 0
 		? ',"j":' + Math.min(jitterMs, 60000) + '}'
 		: '}';
-	return seq == null ? body + tail : body + ',"seq":' + seq + tail;
+	if (seq == null) return body + tail;
+	if (epoch != null) return body + ',"seq":' + seq + ',"epoch":' + epoch + tail;
+	return body + ',"seq":' + seq + tail;
 }
 
 /**
@@ -799,10 +802,11 @@ export function completeSerializedGameEnvelope(body, seq, id) {
 	return finishGameEnvelope(body, seq, id == null ? '' : ',"id":' + JSON.stringify(id));
 }
 
-/** Append the stamped seq and an id tail serialized before the stamp. */
-export function finishGameEnvelope(body, seq, idTail) {
-	const seqTail = seq == null ? '' : ',"seq":' + seq;
-	return body + seqTail + idTail + '}';
+/** Append the stamped seq, optional generation epoch, and an id tail serialized before the stamp. */
+export function finishGameEnvelope(body, seq, idTail, epoch) {
+	if (seq == null) return body + idTail + '}';
+	if (epoch != null) return body + ',"seq":' + seq + ',"epoch":' + epoch + idTail + '}';
+	return body + ',"seq":' + seq + idTail + '}';
 }
 
 /**

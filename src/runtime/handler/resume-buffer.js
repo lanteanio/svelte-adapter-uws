@@ -4,6 +4,8 @@ import { WS_COMPRESSION_ON } from './config.js';
 import { bumpOut } from './pressure-metrics.js';
 import { reportResumeHookReadError } from '../utils/hook-failure-diagnostic.js';
 import { privateValueMetadata } from '../utils/observability-privacy.js';
+import { WS_CAPS } from '../utils.js';
+import { REPLAY_GENERATION_CAP, withEnvelopeEpoch } from '../replay-generation.js';
 
 // Live-frame buffering for the replay-to-live cutover. When a connection
 // gap-fills a topic on subscribe (a recover offset), the server reads the
@@ -131,10 +133,13 @@ export function flushResumeTopic(handle, topic, coveredSeq) {
 		let needsSignal = entry.buffer.overflow;
 		let signalled = needsSignal && deliver(truncationMarker(), false, true);
 		const floor = typeof coveredSeq === 'number' ? coveredSeq : entry.before;
+		let wantsEpoch = false;
+		try { wantsEpoch = Boolean(ws.getUserData?.()?.[WS_CAPS]?.has(REPLAY_GENERATION_CAP)); } catch { wantsEpoch = false; }
 		for (const f of entry.buffer.frames) {
 			if (gone) break;
 			if (f.seq !== null && f.seq <= floor) continue; // already covered by the resume
-			if (!deliver(f.envelope, WS_COMPRESSION_ON && f.compress)) {
+			const payload = (wantsEpoch && f.seq !== null && f.epoch != null) ? withEnvelopeEpoch(f.envelope, f.epoch) : f.envelope;
+			if (!deliver(payload, WS_COMPRESSION_ON && f.compress)) {
 				// Same consequence as the overflow above - an uncoverable hole - so it
 				// earns the same signal. Stop here rather than keep feeding a socket
 				// that is discarding everything.

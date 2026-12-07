@@ -13,7 +13,7 @@ import * as acorn from 'acorn';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { send400, send413, send500 } from '../src/runtime/handler/http-helpers.js';
 import { writeChunkWithBackpressure } from '../src/runtime/utils/backpressure.js';
-import { buildBinaryFrame, parseBinaryFrame } from '../src/runtime/wire.js';
+import { buildBinaryFrame, buildBinaryGenerationFrame, parseBinaryFrame } from '../src/runtime/wire.js';
 import { dispatchIngressFrame } from '../src/runtime/handler/ingress.js';
 import { deliverStatefulWireBatch } from '../src/runtime/handler/wire-fanout.js';
 import { createDeliveryAuthorization } from '../src/runtime/utils/delivery-authorization.js';
@@ -638,9 +638,17 @@ const COPY_AUTHORITY_SYNTAX = Object.freeze({
 	// It passes the same envelope and codec data to the existing relay path.
 	// An existing shared topic no longer reorders the admission registry.
 	// Only the map operations were removed. Frame encoding and copies are unchanged.
-	publishWire: '2cf40d462adb3316f051a32726d706d632330d7696dbcd0148b0f1b2f2e16f35',
-	deliverStatelessWireFanout: '98c4246e4bea446d1647f6bf0b13fb0e0cde521ac27dfe899eff42b884113afa',
-	dispatchIngressFrame: '8d59de14ecf13343b9f1c168a5987c0646478f7c0acb8c5cc8dffaa3d763144e',
+	// Re-pinned for seq.epoch:1 replay generation tokens on numbered live
+	// frames: publishWire forwards optional uint32 epoch metadata to the
+	// shared-cohort and per-socket fan-out paths and builds 0x04 generation
+	// frames via buildBinaryGenerationFrame (one allocation, one copy);
+	// deliverStatelessWireFanout selects 0x04 or epoch JSON per socket
+	// capability; dispatchIngressFrame restricts client-to-server binary
+	// ingress to 0x03; parseBinaryFrame decodes 0x04 with the same zero-copy
+	// subarray view. No extra payload copy entered any path.
+	publishWire: 'f5a0af216a7570754d263c1f140212923224c69bf56f4300f9c864d70ea885e2',
+	deliverStatelessWireFanout: 'e0d4f4b8a3d5609d4722c916d99b368b8633c566de35817918970c0470c59292',
+	dispatchIngressFrame: '32aeae25846a5b2a964f1354be937b99c6e4f7819dd34d192873a1eba7ee0cf1',
 	// Re-pinned for recipient delivery authorization: the default sender is the
 	// imported delivery boundary's send, and both senders receive io.topic and a
 	// parse cache (io.cache unless the caller passes one) so a binary frame names
@@ -653,7 +661,7 @@ const COPY_AUTHORITY_SYNTAX = Object.freeze({
 	allocate: 'd76794d74a23fee1aa0913a38cc231f8dc42793accba687e0167bedd5d6ab1ba',
 	copy: '2d371b9cbe141c928ad53c75ea116f666dc3091ea8e4d2b948c327682021c576',
 	buildBinaryFrame: '84b0b451c4aa442f8268f81a848a0fdebfd11b93572351a9e06936dd875f2c8d',
-	parseBinaryFrame: '4fe040811c87ecdbe7671341abe4548c8ab48ca5be0281a631091e752f2ef527'
+	parseBinaryFrame: '1096cf87797134f129f97582c9bf537dcf7183d44b16bf0e4fa9c713e11f4529'
 });
 
 // Named-function seals are necessary but not sufficient: ESM bindings can be
@@ -1418,7 +1426,10 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// Re-pinned for attemptTrackedSubscribe and shared pending-close WeakMap
 	// lookup in ws-symbols.js and close-frame.js. Subscription metadata and
 	// reason strings only; no frame byte is read, allocated, or copied.
-	ingress: '39bbea894cdcaeaba5381251dc0acef7c46b6640ff6a729982b5c74980855fac',
+	// Re-pinned for seq.epoch:1: dispatchIngressFrame rejects 0x04 frames
+	// via parsed.epoch !== undefined without touching inbound frame bytes
+	// outside parseBinaryFrame.
+	ingress: '239f3d72dd8abf40c9210aff79e11b1196bcfdf3a61c5d000d06536538c24251',
 	// Re-pinned for the publishWireBatch stamping-loop change: the
 	// drift is three scalar locals (a running highest seq and message/byte
 	// accumulators) plus the move of `maxSeenSeq.set`, `stats.m/b` and
@@ -2790,7 +2801,12 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// Re-pinned for attemptTrackedSubscribe and shared pending-close WeakMap
 	// lookup in ws-symbols.js and close-frame.js. Subscription metadata and
 	// reason strings only; no frame byte is read, allocated, or copied.
-	platform: '4a1450512ce9b0e5816a457f0c18b2aa25fa8c40ecb54f816bfd9054b01463b8',
+	// Re-pinned for seq.epoch:1 replay generation tokens: platform carries
+	// optional uint32 epoch metadata across publish, relay, resume capture,
+	// shared cohorts, and wire fan-out, and skips close-pending sockets and
+	// uses ws.isSubscribed on mixed-capability JSON fan-out; no extra
+	// frame-byte copy entered.
+	platform: '278baed67947896f0c981e06b49eb1f2576001c7500509fb752df4e2a69700d5',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,
@@ -3382,7 +3398,10 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// Re-pinned for attemptTrackedSubscribe and shared pending-close WeakMap
 	// lookup in ws-symbols.js and close-frame.js. Subscription metadata and
 	// reason strings only; no frame byte is read, allocated, or copied.
-	'wire-fanout': 'ee2e99d34a57f4be654f55939044c4e3d5e6854bb5058c184d28a740d3c32ade',
+	// Re-pinned for seq.epoch:1 replay generation fan-out: wire-fanout builds
+	// 0x04 frames via buildBinaryGenerationFrame (one allocation, one copy)
+	// and selects epoch JSON envelopes for seq.epoch:1 subscribers.
+	'wire-fanout': '3bdc085f5cd8ab27bf82c8ae61e9974382048edf7b0114bcbad8f2143bd458b3',
 	// Re-pinned for the replenish backlog report, whose drift is this graph's
 	// own root module: requestNFrame's optional `queued` serialization arm (a
 	// client-to-server control-frame builder, called on no server frame path)
@@ -3403,7 +3422,10 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// Re-pinned for lease saturation isolation: wire.js adds a finite-positive `granted` guard on
 	// leaseReportedSaturation and exports pure scalar leaseWorkerSaturation.
 	// Scalar arithmetic only; no frame byte is read, allocated, or copied.
-	wire: '251375b7e069bfb26fff482f85a902967cc192b179c744acb65e5b17a8e9b52e',
+	// Re-pinned for seq.epoch:1 binary generation frames (0x04): wire.js adds
+	// buildBinaryGenerationFrame (exact 1-alloc/1-copy budget) and extends
+	// parseBinaryFrame to decode 0x04 with the same zero-copy subarray view.
+	wire: '276a9b75d805ff03ff1b471f633b6e310fb95e3dbc2db918f96cca24064334b9',
 	// The recipient delivery boundary. It retains every frame a fan-out path
 	// hands it while a policy decides, so its whole module is sealed here and
 	// assertDeliveryGateCopyAuthority holds it to reference retention: no copy
@@ -3560,7 +3582,10 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// Re-pinned for attemptTrackedSubscribe and shared pending-close WeakMap
 	// lookup in ws-symbols.js and close-frame.js. Subscription metadata and
 	// reason strings only; no frame byte is read, allocated, or copied.
-	'delivery-authorization': '4141abfcc93a5852312f6508878f582cc92f29022b9102105152184b331a31c9',
+	// Re-pinned for seq.epoch:1: ws-symbols.js adds WS_SYNC_TOPIC_EPOCH (one
+	// Symbol.for declaration) reached transitively from utils.js;
+	// delivery-authorization.js itself is untouched.
+	'delivery-authorization': '0c43310233f28c416941f0a9c2ea10db222cf7f32e5b33d997e4fed97bb8e26c',
 });
 /**
  * Insert a mutation at its marker. A marker that no longer occurs in the source
@@ -3596,7 +3621,7 @@ const COPY_AUTHORITY_MODULE_ROOTS = Object.freeze({
 	]),
 	wire: Object.freeze([
 		'FRAME_IO', 'activeFrameIO', 'setBinaryFrameIO', 'resetBinaryFrameIO',
-		'ByteReader', 'buildBinaryFrame', 'parseBinaryFrame'
+		'ByteReader', 'buildBinaryFrame', 'buildBinaryGenerationFrame', 'parseBinaryFrame'
 	])
 });
 
@@ -3951,8 +3976,8 @@ function isMemberCall(node, objectName, propertyName) {
 		memberName(node.callee) === propertyName;
 }
 
-function assertFrameBuilderAuthority(source, options = {}) {
-	const fn = namedFunction(source, 'buildBinaryFrame');
+function assertFrameBuilderAuthority(source, options = {}, builderName = 'buildBinaryFrame') {
+	const fn = namedFunction(source, builderName);
 	let allocations = 0;
 	let copies = 0;
 	walkAst(fn, (node, parent) => {
@@ -4756,14 +4781,17 @@ function containsDynamicProducer(node) {
 }
 
 function isAllowedFanoutCall(node) {
-	if (node.callee.type === 'Identifier') return node.callee.name === 'send' || node.callee.name === 'buildFrame';
+	if (node.callee.type === 'Identifier') {
+		return node.callee.name === 'send' || node.callee.name === 'buildFrame' ||
+			node.callee.name === 'buildGenFrame' || node.callee.name === 'withEnvelopeEpoch';
+	}
 	if (node.callee.type !== 'MemberExpression') return false;
 	const object = node.callee.object;
 	const property = memberName(node.callee);
 	if (object?.type !== 'Identifier') return false;
 	if (object.name === 'ws') return property === 'getUserData';
 	if (object.name === 'subscriptions' || object.name === 'caps') return property === 'has';
-	if (object.name === 'frames') return property === 'get' || property === 'set';
+	if (object.name === 'frames' || object.name === 'epochFrames') return property === 'get' || property === 'set';
 	if (object.name === 'io') return property === 'isPoisoned' || property === 'ensureId' || property === 'poison';
 	return false;
 }
@@ -4961,7 +4989,10 @@ function assertFanoutCopyAuthority(source, functionName, options = {}) {
 	const flow = deriveBinaryFlow(fn, binaryValues);
 	const binaryCatchClauses = flow.binaryCatchClauses;
 
-	const allowedConsumers = new Set(['buildBinaryFrame', 'buildFrame', 'deliverStatelessWireFanout', 'send']);
+	const allowedConsumers = new Set([
+		'buildBinaryFrame', 'buildBinaryGenerationFrame', 'buildFrame', 'buildGenFrame',
+		'deliverStatelessWireFanout', 'send'
+	]);
 	walkAst(fn, (node) => {
 		if (isBinaryRestDestructuring(node, flow, binaryCatchClauses)) {
 			throw new Error(`${functionName} rest-destructures binary bytes outside buildBinaryFrame`);
@@ -5010,7 +5041,7 @@ function assertFanoutCopyAuthority(source, functionName, options = {}) {
 			if (gateBinding && object?.type === 'Identifier' && object.name === 'deliveryAuthorization' &&
 				(property === 'send' || property === 'publish')) return;
 			if (object?.type === 'Identifier' && object.name === 'console' && property === 'log') return;
-			if (object?.type === 'Identifier' && (object.name === 'frames' || object.name === 'sharedFrameById') && property === 'set') return;
+			if (object?.type === 'Identifier' && (object.name === 'frames' || object.name === 'epochFrames' || object.name === 'sharedFrameById' || object.name === 'sharedEpochFrameById') && property === 'set') return;
 		}
 		throw new Error(`${functionName} passes binary bytes to an uncounted consumer`);
 	});
@@ -5910,6 +5941,13 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 		assertScaleInvariant('outbound frame allocations', small.allocations, large.allocations);
 		assertScaleInvariant('outbound frame bulk copies', small.copies, large.copies);
 		expect(small).toEqual({ allocations: 1, copies: 1 });
+		const genBuilder = (v, id, seq, payload, io) => buildBinaryGenerationFrame(v, id, seq, 17, payload, io);
+		const genSmall = countedFrame(32, genBuilder);
+		const genLarge = countedFrame(32 * 6, genBuilder);
+		assertScaleInvariant('outbound generation frame allocations', genSmall.allocations, genLarge.allocations);
+		assertScaleInvariant('outbound generation frame bulk copies', genSmall.copies, genLarge.copies);
+		expect(genSmall).toEqual({ allocations: 1, copies: 1 });
+		expect(() => assertFrameBuilderAuthority(WIRE_SOURCE, { allowSyntaxExtensions: true }, 'buildBinaryGenerationFrame')).not.toThrow();
 	});
 
 	it('actual ingress dispatch keeps a zero-copy view for 6x frame bytes', () => {

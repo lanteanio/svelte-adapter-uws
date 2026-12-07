@@ -168,11 +168,12 @@ function find(node, match) {
 const PENDING_ONLY = new Set([
 	'constpending=pendingRecoveries.size===0?undefined:pendingRecoveries.get(msg.topic);',
 	'constpending=pendingRecoveries.get(baseTopic);',
-	'if(pending)pending.highest=undefined;'
+	'if(pending){pending.highest=undefined;pending.highestEpoch=undefined;}',
+	'if(pending)pending.epoch=-1;'
 ]);
 // The plane's seq rule splits on a pending recovery; its `else` is the rule
 // the frame state keeps, and its `if` may do exactly this.
-const PENDING_SEQ = '{if(pending.highest===undefined||msg.seq>pending.highest)pending.highest=msg.seq;}';
+const PENDING_SEQ = '{if(frameEpoch!==undefined){if(pending.highestEpoch===undefined||(frameEpoch===pending.highestEpoch&&msg.seq>pending.highest)){pending.highest=msg.seq;pending.highestEpoch=frameEpoch;}EPOCHED.add(msg.topic);}elseif(pending.highestEpoch===undefined&&(pending.highest===undefined||msg.seq>pending.highest)){pending.highest=msg.seq;}}';
 
 /**
  * One copy of the sequence rules, as normalised source: the statements that
@@ -193,26 +194,46 @@ function sequenceRules(file, locate) {
 	const source = (node) => text.slice(node.start, node.end)
 		.replace(/frames\.seqs|lastSeenSeqs/g, 'SEQS')
 		.replace(/frames\.epochs|lastSeenEpochs/g, 'EPOCHS')
+		.replace(/frames\.epoched|epochedTopics/g, 'EPOCHED')
 		.replace(/\s+/g, '');
 	const tracking = body.findIndex((node) => node.type === 'IfStatement' &&
 		source(node.test) === "typeofmsg.seq==='number'" && node.alternate?.type === 'IfStatement');
 	expect(tracking, file + ': the seq / replay rule').toBeGreaterThan(0);
 	const rule = body[tracking];
-	const seq = [];
-	for (const node of rule.consequent.body) {
+	const stripPending = (nodes) => {
+		const out = [];
+		for (const node of nodes) {
+			if (PENDING_ONLY.has(source(node))) continue;
+			if (node.type === 'IfStatement' && source(node.test) === 'pending' &&
+				source(node.consequent) === PENDING_SEQ && node.alternate?.type === 'BlockStatement') {
+				out.push(...node.alternate.body.map(source));
+				continue;
+			}
+			if (node.type === 'IfStatement' && node.consequent?.type === 'BlockStatement' && node.alternate === null) {
+				const inner = stripPending(node.consequent.body);
+				out.push(`if(${source(node.test)}){${inner.join('')}}`);
+				continue;
+			}
+			out.push(source(node));
+		}
+		return out;
+	};
+	const seq = stripPending(rule.consequent.body);
+	const replay = [];
+	for (const node of rule.alternate.consequent.body) {
 		if (PENDING_ONLY.has(source(node))) continue;
-		if (node.type === 'IfStatement' && source(node.test) === 'pending' &&
-			source(node.consequent) === PENDING_SEQ && node.alternate?.type === 'BlockStatement') {
-			seq.push(...node.alternate.body.map(source));
+		if (node.type === 'IfStatement' && node.consequent?.type === 'BlockStatement' && node.alternate === null) {
+			const kept = node.consequent.body.map(source).filter((s) => !PENDING_ONLY.has(s));
+			replay.push(kept.length === 1 ? `if(${source(node.test)})${kept[0]}` : `if(${source(node.test)}){${kept.join('')}}`);
 			continue;
 		}
-		seq.push(source(node));
+		replay.push(source(node));
 	}
 	return {
 		envelope: body.slice(0, tracking).map(source),
 		seq,
 		replayCondition: source(rule.alternate.test).replace('msg.topic.charCodeAt(0)===95&&msg.topic.charCodeAt(1)===95&&', ''),
-		replay: rule.alternate.consequent.body.map(source).filter((statement) => !PENDING_ONLY.has(statement)),
+		replay,
 		afterReplay: rule.alternate.alternate === null ? null : source(rule.alternate.alternate),
 		tail: body.slice(tracking + 1).map(source)
 	};

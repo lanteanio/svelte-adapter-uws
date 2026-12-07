@@ -20,6 +20,10 @@ test's own models of section 15's rules instead.
 - **`binary.json`** - a byte-exact `0x03` binary topic frame with its decoded
   fields. Its `topicId` is above 2^32 (a shared-cohort id, PROTOCOL.md section
   6.2) to catch a decoder that uses 32-bit varint shifts.
+- **`generation.json`** - a byte-exact `0x04` binary topic frame carrying a
+  replay generation `epoch` (gated by `seq.epoch:1`, PROTOCOL.md section 6.1)
+  plus invalid `0x04` frames (`seq: 0` and `epoch` above uint32) that decoders
+  must reject.
 - **`delivery-authorization-traces.json`** - schema-versioned (`schemaVersion: 1`)
   portable synthetic traces for one recipient delivery-authorization queue
   (async close + late allow/drain, blocked transport FIFO + control frame,

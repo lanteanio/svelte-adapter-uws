@@ -1,7 +1,8 @@
 import { deliveryAuthorization } from './delivery-authorization.js';
 import { isUint8Array } from 'node:util/types';
-import { buildBinaryFrame } from '../wire.js';
+import { buildBinaryFrame, buildBinaryGenerationFrame } from '../wire.js';
 import { WS_CAPS, WS_SUBSCRIPTIONS } from '../utils.js';
+import { REPLAY_GENERATION_CAP, withEnvelopeEpoch } from '../replay-generation.js';
 
 const SEND_THROWN = 3;
 
@@ -47,7 +48,13 @@ export function encodeStatelessWirePayload(wire, event, data) {
 export function deliverStatelessWireFanout(wire, payload, io) {
 	/** @type {Map<number, Uint8Array>} */
 	const frames = new Map();
+	/** @type {Map<number, Uint8Array> | null} */
+	let epochFrames = null;
 	const buildFrame = io.buildFrame || buildBinaryFrame;
+	const buildGenFrame = io.buildGenerationFrame || buildBinaryGenerationFrame;
+	const epoch = io.epoch != null && io.seq > 0 ? io.epoch : null;
+	let epochEnvelope = io.epochEnvelope ?? null;
+	const epochCache = io.epochCache ?? null;
 	let delivered = false;
 	for (const ws of io.connections) {
 		if (ws === io.excludeWs) continue;
@@ -57,22 +64,35 @@ export function deliverStatelessWireFanout(wire, payload, io) {
 		if (!subscriptions || !subscriptions.has(io.topic)) continue;
 
 		const caps = ud[WS_CAPS];
+		const wantsEpoch = epoch !== null && !!(caps && caps.has(REPLAY_GENERATION_CAP));
 		if (payload == null || !caps || !caps.has(wire.capability) || io.isPoisoned(ud, wire.capability)) {
-			if (send(io, ws, io.envelope, false) !== SEND_THROWN) delivered = true;
+			const env = wantsEpoch ? (epochEnvelope ??= withEnvelopeEpoch(io.envelope, epoch)) : io.envelope;
+			if (send(io, ws, env, false, wantsEpoch ? epochCache : io.cache) !== SEND_THROWN) delivered = true;
 			continue;
 		}
 
 		const id = io.ensureId(ws, ud, io.topic);
 		if (id === -1) {
 			io.poison(ws, ud, wire.capability);
-			if (send(io, ws, io.envelope, false) !== SEND_THROWN) delivered = true;
+			const env = wantsEpoch ? (epochEnvelope ??= withEnvelopeEpoch(io.envelope, epoch)) : io.envelope;
+			if (send(io, ws, env, false, wantsEpoch ? epochCache : io.cache) !== SEND_THROWN) delivered = true;
 			continue;
 		}
 
-		let frame = frames.get(id);
-		if (!frame) {
-			frame = buildFrame(wire.schemaVersion, id, io.seq, payload);
-			frames.set(id, frame);
+		let frame;
+		if (wantsEpoch) {
+			epochFrames ??= new Map();
+			frame = epochFrames.get(id);
+			if (!frame) {
+				frame = buildGenFrame(wire.schemaVersion, id, io.seq, epoch, payload);
+				epochFrames.set(id, frame);
+			}
+		} else {
+			frame = frames.get(id);
+			if (!frame) {
+				frame = buildFrame(wire.schemaVersion, id, io.seq, payload);
+				frames.set(id, frame);
+			}
 		}
 		if (send(io, ws, frame, true) !== SEND_THROWN) delivered = true;
 	}
@@ -103,6 +123,9 @@ export function deliverStatelessWireFanout(wire, payload, io) {
  */
 export function deliverStatefulWireBatch(io) {
 	const buildFrame = io.buildFrame || buildBinaryFrame;
+	const buildGenFrame = io.buildGenerationFrame || buildBinaryGenerationFrame;
+	const epoch = io.epoch != null ? io.epoch : null;
+	const wantsEpoch = epoch !== null && Boolean(io.ud?.[WS_CAPS]?.has(REPLAY_GENERATION_CAP));
 	const schemaVersion = typeof io.state.schemaVersion === 'number'
 		? io.state.schemaVersion
 		: io.wire.schemaVersion;
@@ -114,10 +137,18 @@ export function deliverStatefulWireBatch(io) {
 	for (let i = 0; i < io.datas.length; i++) updates[i] = io.datas[i];
 	const payload = io.wire.encode(io.event + '-batch', { updates }, io.state);
 
+	const jsonEnvAt = (i) => (wantsEpoch && io.seqs[i] > 0
+		? (io.epochEnvelopes ? io.epochEnvelopes[i] : withEnvelopeEpoch(io.envelopes[i], epoch))
+		: io.envelopes[i]);
+	const jsonCacheAt = (i) => (wantsEpoch && io.seqs[i] > 0 ? io.epochCaches?.[i] : io.caches?.[i]);
+	const buildEntryFrame = (id, seq, bytes) => (wantsEpoch && seq > 0
+		? buildGenFrame(schemaVersion, id, seq, epoch, bytes)
+		: buildFrame(schemaVersion, id, seq, bytes));
+
 	const sendJsonFrom = (start) => {
 		let result = 1;
 		for (let i = start; i < io.envelopes.length; i++) {
-			result = send(io, io.ws, io.envelopes[i], false, io.caches?.[i]);
+			result = send(io, io.ws, jsonEnvAt(i), false, jsonCacheAt(i));
 			if (result === SEND_THROWN) break;
 		}
 		return result;
@@ -128,7 +159,7 @@ export function deliverStatefulWireBatch(io) {
 		for (let i = 0; i < io.datas.length; i++) {
 			const entryPayload = io.wire.encode(io.event, io.datas[i], io.state);
 			if (entryPayload == null) {
-				result = send(io, io.ws, io.envelopes[i], false, io.caches?.[i]);
+				result = send(io, io.ws, jsonEnvAt(i), false, jsonCacheAt(i));
 				continue;
 			}
 			if (!isUint8Array(entryPayload)) throw new TypeError('wire.encode must return Uint8Array or null');
@@ -137,7 +168,7 @@ export function deliverStatefulWireBatch(io) {
 				io.poison(io.ws, io.ud, io.wire.capability);
 				return sendJsonFrom(i);
 			}
-			result = send(io, io.ws, buildFrame(schemaVersion, id, io.seqs[i], entryPayload), true);
+			result = send(io, io.ws, buildEntryFrame(id, io.seqs[i], entryPayload), true);
 			if (result === SEND_THROWN) return result;
 			if (result === 2) {
 				io.poison(io.ws, io.ud, io.wire.capability);
@@ -153,7 +184,7 @@ export function deliverStatefulWireBatch(io) {
 		io.poison(io.ws, io.ud, io.wire.capability);
 		return sendJsonFrom(0);
 	}
-	const result = send(io, io.ws, buildFrame(schemaVersion, id, io.seqs[io.seqs.length - 1], payload), true);
+	const result = send(io, io.ws, buildEntryFrame(id, io.seqs[io.seqs.length - 1], payload), true);
 	if (result === 2) io.poison(io.ws, io.ud, io.wire.capability);
 	return result;
 }
