@@ -2818,7 +2818,10 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// zero-pending count guards (plus state.js failedOpenPendingCloses Set):
 	// scalar/Set bookkeeping and conditional WeakMap reads only; frame byte
 	// and copy paths are unchanged.
-	platform: '60fde37f954cb34230f56968cfeade4b3ff2c040919e7949c006640a500ccca9',
+	// Re-pinned for inlining the ordinary JSON-only publishGame fast path
+	// (when neither game.fanout:1 nor seq.epoch:1 is active) and relocating
+	// publishGameToRoom below platform; no extra frame-byte copy entered.
+	platform: 'e1daeec7ee62b2241c74e957f4d4dc22cc1ca30bc3c7c0b1106b52a11bcacf55',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,

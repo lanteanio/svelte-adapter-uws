@@ -262,224 +262,6 @@ export function publishJsonFanout(topic, legacyEnvelope, epoch, compress, epochE
 	return delivered;
 }
 
-/** @type {any[]} */
-const gameJsonTargets = [];
-/** @type {any[]} */
-const gameJsonSubs = [];
-let gameWalkBusy = false;
-
-// A queued game drains here after its public call captured the bytes.
-function publishGameToRoom(senderWs, topic, event, data, id, captured) {
-	// Egress: the sender is subscribed to its own room in the ordinary case
-	// and is excluded from the walk, so it is not a recipient. The game lane
-	// is the one publish with a socket in hand - its tenant is the SENDER's
-	// frozen attribution, never the topic resolver: the client relaying
-	// through this lane is the party whose budget the fan-out spends.
-	let recipients = topicSubscriberCounts.get(topic) || 0;
-	if (excludedRecipient(senderWs, topic)) recipients--;
-	let egressTenant = null;
-	if (egressGate.armed) {
-		if (egressGate.account !== null && egressGate.account.tenantEnabled) {
-			let att = null;
-			try { att = senderWs.getUserData()[WS_ATTRIBUTION] ?? null; } catch { att = null; }
-			egressTenant = att !== null && typeof att.tenantId === 'string' ? att.tenantId : null;
-		}
-		// A refusal delivers nothing and stamps nothing; { seq: null,
-		// delivered: 0 } is this lane's refusal shape.
-		if (!admitPublishEgress(topic, egressTenant, 1, recipients)) return { seq: null, delivered: 0 };
-	}
-	// Serialized before the stamp: a value with no JSON form must not
-	// consume this room's seq. When any socket on this worker negotiated
-	// `game.fanout:1`, one pass checks whether this room needs compact encoding
-	// before the stamp: if a compact recipient exists, stop early, encode once,
-	// and deliver in a direct live walk; if none exists, reuse the collected
-	// JSON targets so a JSON-only room never walks `wsConnections` twice.
-	const prepared = captured ?? prepareGamePublish(envelopePrefix(topic, event), event, data, id, false);
-	/** @type {Uint8Array | null} */
-	let sharedPayload = prepared.payload;
-	/** @type {any[] | null} */
-	let jsonTargets = null;
-	/** @type {any[] | null} */
-	let jsonSubs = null;
-	let jsonTargetCount = 0;
-	let usedScratch = false;
-	try {
-		if (captured === null && capCounts.has(GAME_FANOUT_CAP)) {
-			if (gameFanoutSockets.size > 0 && gameFanoutSockets.size <= (wsConnections.size >> 1)) {
-				if (hasGameFanoutRecipient(gameFanoutSockets, senderWs, topic, wireStatePoisoned)) {
-					sharedPayload = encodeGameCompact(event, data, id);
-				}
-			} else {
-				let hasCompact = false;
-				const useScratch = !gameWalkBusy && !deliveryAuthorization.armed;
-				const targets = useScratch ? gameJsonTargets : [];
-				const targetSubs = useScratch ? gameJsonSubs : [];
-				if (useScratch) {
-					gameWalkBusy = true;
-					usedScratch = true;
-				}
-				for (const ws of wsConnections) {
-					if (ws === senderWs) continue;
-					let ud;
-					try { ud = ws.getUserData(); } catch { continue; }
-					const subs = ud[WS_SUBSCRIPTIONS];
-					if (!subs || !subs.has(topic)) continue;
-					const caps = ud[WS_CAPS];
-					if (caps && caps.has(GAME_FANOUT_CAP) && !wireStatePoisoned(ud, GAME_FANOUT_CAP) && !gameRoomUsesJson(ud, topic)) {
-						hasCompact = true;
-						break;
-					}
-					targets[jsonTargetCount] = ws;
-					targetSubs[jsonTargetCount] = subs;
-					jsonTargetCount++;
-				}
-				if (hasCompact) {
-					for (let i = 0; i < jsonTargetCount; i++) { targets[i] = null; targetSubs[i] = null; }
-					if (usedScratch) {
-						if (gameJsonTargets.length > 4096) { gameJsonTargets.length = 0; gameJsonSubs.length = 0; }
-						gameWalkBusy = false;
-						usedScratch = false;
-					}
-					jsonTargetCount = 0;
-					sharedPayload = encodeGameCompact(event, data, id);
-				} else {
-					jsonTargets = targets;
-					jsonSubs = targetSubs;
-				}
-			}
-		}
-		counters.publishCountWindow++;
-		const seq = stampSeqValue(undefined, topicSeqs, topic, seqBound);
-		if (seq !== null) recordStampedSeen(maxSeenSeq, topic, seq, seqBound);
-		const epoch = seq !== null ? (captured?.epoch ?? readPublishEpoch(platform, topic, topicEpochValue)) : null;
-		const envelope = finishGameEnvelope(prepared.body, seq, prepared.idTail);
-		const epochEnvelope = epoch !== null && capCounts.has(REPLAY_GENERATION_CAP) ? finishGameEnvelope(prepared.body, seq, prepared.idTail, epoch) : null;
-		fatal(envelope.length > 0, 'envelope.empty', null);
-		// The one egress charge for this logical publish. Compact-binary
-		// recipients are charged the envelope size too: the 0x03 form is
-		// per-capability and assembled before the stamp only when a peer negotiated it.
-		chargePublishEgress(topic, egressTenant, 1, recipients, envelope.length, chargeableBytes(envelope, recipients));
-		if (resumeBuffers.size > 0) captureResumeFrame(topic, seq, envelope, false, epoch);
-
-		const seqOnWire = seq == null ? 0 : seq;
-		/** @type {Map<number, Uint8Array> | null} */
-		let sharedFrameById = null;
-		/** @type {Map<number, Uint8Array> | null} */
-		let sharedEpochFrameById = null;
-		let firstFrameId = -1;
-		let firstFrame = null;
-		let firstEpochFrameId = -1;
-		let firstEpochFrame = null;
-		let delivered = 0;
-		const envelopeCache = deliveryAuthorization.cache();
-		const epochEnvelopeCache = epochEnvelope !== null ? deliveryAuthorization.cache() : null;
-		const fanout = deliveryAuthorization.begin();
-		try {
-			if (jsonTargets !== null) {
-				for (let i = 0; i < jsonTargetCount; i++) {
-					const ws = jsonTargets[i];
-					const subs = jsonSubs[i];
-					jsonTargets[i] = null;
-					jsonSubs[i] = null;
-					if (!wsConnections.has(ws) || !subs.has(topic)) continue;
-					let wantsEpoch = false;
-					if (epochEnvelope !== null) {
-						try { wantsEpoch = Boolean(ws.getUserData()[WS_CAPS]?.has(REPLAY_GENERATION_CAP)); } catch { continue; }
-					}
-					const jsonFrame = wantsEpoch ? /** @type {string} */ (epochEnvelope) : envelope;
-					const jsonCache = wantsEpoch ? epochEnvelopeCache : envelopeCache;
-					try { const result = deliveryAuthorization.send(ws, jsonFrame, false, false, null, jsonCache); if (result !== 2) bumpOut(ws, jsonFrame); delivered++; }
-					catch { counters.closedWsAborts++; }
-				}
-			} else if (sharedPayload === null) {
-				for (const ws of wsConnections) {
-					if (ws === senderWs) continue;
-					let ud;
-					try { ud = ws.getUserData(); } catch { continue; }
-					const subs = ud[WS_SUBSCRIPTIONS];
-					if (!subs || !subs.has(topic)) continue;
-					const wantsEpoch = epochEnvelope !== null && Boolean(ud[WS_CAPS]?.has(REPLAY_GENERATION_CAP));
-					const jsonFrame = wantsEpoch ? /** @type {string} */ (epochEnvelope) : envelope;
-					const jsonCache = wantsEpoch ? epochEnvelopeCache : envelopeCache;
-					try { const result = deliveryAuthorization.send(ws, jsonFrame, false, false, null, jsonCache); if (result !== 2) bumpOut(ws, jsonFrame); delivered++; }
-					catch { counters.closedWsAborts++; }
-				}
-			} else {
-				for (const ws of wsConnections) {
-					if (ws === senderWs) continue;
-					let ud;
-					try { ud = ws.getUserData(); } catch { continue; }
-					const subs = ud[WS_SUBSCRIPTIONS];
-					if (!subs || !subs.has(topic)) continue;
-					const caps = ud[WS_CAPS];
-					const wantsEpoch = epochEnvelope !== null && Boolean(caps && caps.has(REPLAY_GENERATION_CAP));
-					const jsonFrame = wantsEpoch ? /** @type {string} */ (epochEnvelope) : envelope;
-					const jsonCache = wantsEpoch ? epochEnvelopeCache : envelopeCache;
-					if (caps && caps.has(GAME_FANOUT_CAP) && !wireStatePoisoned(ud, GAME_FANOUT_CAP) && !gameRoomUsesJson(ud, topic)) {
-						const wid = ensureWireId(ws, ud, topic, true);
-						if (wid === -1) {
-							markGameRoomJson(ud, topic, seqOnWire);
-							try { const result = deliveryAuthorization.send(ws, jsonFrame, false, false, null, jsonCache); if (result !== 2) bumpOut(ws, jsonFrame); delivered++; }
-							catch { counters.closedWsAborts++; }
-							continue;
-						}
-						let frame;
-						if (wantsEpoch && seqOnWire > 0 && epoch !== null) {
-							if (firstEpochFrame === null) {
-								firstEpochFrameId = wid;
-								firstEpochFrame = buildBinaryGenerationFrame(GAME_FANOUT_SCHEMA_VERSION, wid, seqOnWire, epoch, sharedPayload);
-								frame = firstEpochFrame;
-							} else if (wid === firstEpochFrameId) frame = firstEpochFrame;
-							else {
-								sharedEpochFrameById ??= new Map();
-								frame = sharedEpochFrameById.get(wid);
-								if (!frame) {
-									frame = buildBinaryGenerationFrame(GAME_FANOUT_SCHEMA_VERSION, wid, seqOnWire, epoch, sharedPayload);
-									sharedEpochFrameById.set(wid, frame);
-								}
-							}
-						} else {
-							if (firstFrame === null) {
-								firstFrameId = wid;
-								firstFrame = buildBinaryFrame(GAME_FANOUT_SCHEMA_VERSION, wid, seqOnWire, sharedPayload);
-								frame = firstFrame;
-							} else if (wid === firstFrameId) frame = firstFrame;
-							else {
-								sharedFrameById ??= new Map();
-								frame = sharedFrameById.get(wid);
-								if (!frame) {
-									frame = buildBinaryFrame(GAME_FANOUT_SCHEMA_VERSION, wid, seqOnWire, sharedPayload);
-									sharedFrameById.set(wid, frame);
-								}
-							}
-						}
-						const receipt = deliveryAuthorization.armed ? gameDeliveryReceipt(ud, topic, seqOnWire, jsonFrame) : null;
-						try {
-							const result = deliveryAuthorization.send(ws, frame, true, false, topic, null, receipt);
-							if (result === 2) markGameRoomJson(ud, topic, seqOnWire);
-							else bumpOut(ws, frame);
-							delivered++;
-						}
-						catch { counters.closedWsAborts++; }
-						continue;
-					}
-					try { const result = deliveryAuthorization.send(ws, jsonFrame, false, false, null, jsonCache); if (result !== 2) bumpOut(ws, jsonFrame); delivered++; }
-					catch { counters.closedWsAborts++; }
-				}
-			}
-		} finally {
-			deliveryAuthorization.finish(fanout);
-		}
-		return { seq, delivered };
-	} finally {
-		if (usedScratch) {
-			for (let i = 0; i < jsonTargetCount; i++) { gameJsonTargets[i] = null; gameJsonSubs[i] = null; }
-			if (gameJsonTargets.length > 4096) { gameJsonTargets.length = 0; gameJsonSubs.length = 0; }
-			gameWalkBusy = false;
-		}
-	}
-}
-
 function requestSocket(ws, event, data, options, topic) {
 	let userData;
 	try { userData = ws.getUserData(); }
@@ -2802,11 +2584,64 @@ export const platform = {
 		if (deliveryAuthorization.deciding) {
 			const compact = capCounts.has(GAME_FANOUT_CAP) && hasGameFanoutRecipient(gameFanoutSockets.size > 0 ? gameFanoutSockets : wsConnections, senderWs, topic, wireStatePoisoned);
 			const captured = prepareGamePublish(envelopePrefix(topic, event), event, data, id, compact);
-			captured.epoch = readPublishEpoch(this, topic, topicEpochValue);
+			captured.epoch = readPublishEpoch(platform, topic, topicEpochValue);
 			deliveryAuthorization.deferOperation(() => publishGameToRoom(senderWs, topic, event, data, id, captured));
 			return { seq: null, delivered: 0 };
 		}
-		return publishGameToRoom(senderWs, topic, event, data, id, null);
+		if (capCounts.has(GAME_FANOUT_CAP) || capCounts.has(REPLAY_GENERATION_CAP)) {
+			return publishGameToRoom(senderWs, topic, event, data, id, null);
+		}
+		// Egress: the sender is subscribed to its own room in the ordinary case
+		// and is excluded from the walk, so it is not a recipient. The game lane
+		// is the one publish with a socket in hand - its tenant is the SENDER's
+		// frozen attribution, never the topic resolver: the client relaying
+		// through this lane is the party whose budget the fan-out spends.
+		let recipients = topicSubscriberCounts.get(topic) || 0;
+		if (excludedRecipient(senderWs, topic)) recipients--;
+		let egressTenant = null;
+		if (egressGate.armed) {
+			if (egressGate.account !== null && egressGate.account.tenantEnabled) {
+				let att = null;
+				try { att = senderWs.getUserData()[WS_ATTRIBUTION] ?? null; } catch { att = null; }
+				egressTenant = att !== null && typeof att.tenantId === 'string' ? att.tenantId : null;
+			}
+			// A refusal delivers nothing and stamps nothing; { seq: null,
+			// delivered: 0 } is this lane's refusal shape.
+			if (!admitPublishEgress(topic, egressTenant, 1, recipients)) return { seq: null, delivered: 0 };
+		}
+		// Serialized before the stamp: a value with no JSON form must not
+		// consume this room's seq.
+		const prepared = prepareGamePublish(envelopePrefix(topic, event), event, data, id, false);
+		counters.publishCountWindow++;
+		const seq = stampSeqValue(undefined, topicSeqs, topic, seqBound);
+		if (seq !== null) recordStampedSeen(maxSeenSeq, topic, seq, seqBound);
+		const envelope = finishGameEnvelope(prepared.body, seq, prepared.idTail);
+		fatal(envelope.length > 0, 'envelope.empty', null);
+		chargePublishEgress(topic, egressTenant, 1, recipients, envelope.length, chargeableBytes(envelope, recipients));
+		// Resume cutover in flight: hold the JSON game envelope a caps-less resuming
+		// subscriber would receive (compact-binary subscribers recover via their own
+		// wire-id announce on join, not this buffer). One guarded size check.
+		if (resumeBuffers.size > 0) {
+			captureResumeFrame(topic, seq, envelope, false, seq !== null ? readPublishEpoch(platform, topic, topicEpochValue) : null);
+		}
+
+		let delivered = 0;
+		const envelopeCache = deliveryAuthorization.cache();
+		const fanout = deliveryAuthorization.begin();
+		try {
+			for (const ws of wsConnections) {
+				if (ws === senderWs) continue;
+				let ud;
+				try { ud = ws.getUserData(); } catch { continue; }
+				const subs = ud[WS_SUBSCRIPTIONS];
+				if (!subs || !subs.has(topic)) continue;
+				try { const result = deliveryAuthorization.send(ws, envelope, false, false, null, envelopeCache); if (result !== 2) bumpOut(ws, envelope); delivered++; }
+				catch { counters.closedWsAborts++; }
+			}
+		} finally {
+			deliveryAuthorization.finish(fanout);
+		}
+		return { seq, delivered };
 	},
 
 	/**
@@ -3519,6 +3354,224 @@ const builtinPublishWireBatch = platform.publishWireBatch;
 const builtinBatch = platform.batch;
 const builtinPublishBatched = platform.publishBatched;
 const builtinDeliverReceived = platform.deliverReceived;
+
+/** @type {any[]} */
+const gameJsonTargets = [];
+/** @type {any[]} */
+const gameJsonSubs = [];
+let gameWalkBusy = false;
+
+// A queued game drains here after its public call captured the bytes.
+function publishGameToRoom(senderWs, topic, event, data, id, captured) {
+	// Egress: the sender is subscribed to its own room in the ordinary case
+	// and is excluded from the walk, so it is not a recipient. The game lane
+	// is the one publish with a socket in hand - its tenant is the SENDER's
+	// frozen attribution, never the topic resolver: the client relaying
+	// through this lane is the party whose budget the fan-out spends.
+	let recipients = topicSubscriberCounts.get(topic) || 0;
+	if (excludedRecipient(senderWs, topic)) recipients--;
+	let egressTenant = null;
+	if (egressGate.armed) {
+		if (egressGate.account !== null && egressGate.account.tenantEnabled) {
+			let att = null;
+			try { att = senderWs.getUserData()[WS_ATTRIBUTION] ?? null; } catch { att = null; }
+			egressTenant = att !== null && typeof att.tenantId === 'string' ? att.tenantId : null;
+		}
+		// A refusal delivers nothing and stamps nothing; { seq: null,
+		// delivered: 0 } is this lane's refusal shape.
+		if (!admitPublishEgress(topic, egressTenant, 1, recipients)) return { seq: null, delivered: 0 };
+	}
+	// Serialized before the stamp: a value with no JSON form must not
+	// consume this room's seq. When any socket on this worker negotiated
+	// `game.fanout:1`, one pass checks whether this room needs compact encoding
+	// before the stamp: if a compact recipient exists, stop early, encode once,
+	// and deliver in a direct live walk; if none exists, reuse the collected
+	// JSON targets so a JSON-only room never walks `wsConnections` twice.
+	const prepared = captured ?? prepareGamePublish(envelopePrefix(topic, event), event, data, id, false);
+	/** @type {Uint8Array | null} */
+	let sharedPayload = prepared.payload;
+	/** @type {any[] | null} */
+	let jsonTargets = null;
+	/** @type {any[] | null} */
+	let jsonSubs = null;
+	let jsonTargetCount = 0;
+	let usedScratch = false;
+	try {
+		if (captured === null && capCounts.has(GAME_FANOUT_CAP)) {
+			if (gameFanoutSockets.size > 0 && gameFanoutSockets.size <= (wsConnections.size >> 1)) {
+				if (hasGameFanoutRecipient(gameFanoutSockets, senderWs, topic, wireStatePoisoned)) {
+					sharedPayload = encodeGameCompact(event, data, id);
+				}
+			} else {
+				let hasCompact = false;
+				const useScratch = !gameWalkBusy && !deliveryAuthorization.armed;
+				const targets = useScratch ? gameJsonTargets : [];
+				const targetSubs = useScratch ? gameJsonSubs : [];
+				if (useScratch) {
+					gameWalkBusy = true;
+					usedScratch = true;
+				}
+				for (const ws of wsConnections) {
+					if (ws === senderWs) continue;
+					let ud;
+					try { ud = ws.getUserData(); } catch { continue; }
+					const subs = ud[WS_SUBSCRIPTIONS];
+					if (!subs || !subs.has(topic)) continue;
+					const caps = ud[WS_CAPS];
+					if (caps && caps.has(GAME_FANOUT_CAP) && !wireStatePoisoned(ud, GAME_FANOUT_CAP) && !gameRoomUsesJson(ud, topic)) {
+						hasCompact = true;
+						break;
+					}
+					targets[jsonTargetCount] = ws;
+					targetSubs[jsonTargetCount] = subs;
+					jsonTargetCount++;
+				}
+				if (hasCompact) {
+					for (let i = 0; i < jsonTargetCount; i++) { targets[i] = null; targetSubs[i] = null; }
+					if (usedScratch) {
+						if (gameJsonTargets.length > 4096) { gameJsonTargets.length = 0; gameJsonSubs.length = 0; }
+						gameWalkBusy = false;
+						usedScratch = false;
+					}
+					jsonTargetCount = 0;
+					sharedPayload = encodeGameCompact(event, data, id);
+				} else {
+					jsonTargets = targets;
+					jsonSubs = targetSubs;
+				}
+			}
+		}
+		counters.publishCountWindow++;
+		const seq = stampSeqValue(undefined, topicSeqs, topic, seqBound);
+		if (seq !== null) recordStampedSeen(maxSeenSeq, topic, seq, seqBound);
+		const epoch = seq !== null ? (captured?.epoch ?? readPublishEpoch(platform, topic, topicEpochValue)) : null;
+		const envelope = finishGameEnvelope(prepared.body, seq, prepared.idTail);
+		const epochEnvelope = epoch !== null && capCounts.has(REPLAY_GENERATION_CAP) ? finishGameEnvelope(prepared.body, seq, prepared.idTail, epoch) : null;
+		fatal(envelope.length > 0, 'envelope.empty', null);
+		// The one egress charge for this logical publish. Compact-binary
+		// recipients are charged the envelope size too: the 0x03 form is
+		// per-capability and assembled before the stamp only when a peer negotiated it.
+		chargePublishEgress(topic, egressTenant, 1, recipients, envelope.length, chargeableBytes(envelope, recipients));
+		if (resumeBuffers.size > 0) captureResumeFrame(topic, seq, envelope, false, epoch);
+
+		const seqOnWire = seq == null ? 0 : seq;
+		/** @type {Map<number, Uint8Array> | null} */
+		let sharedFrameById = null;
+		/** @type {Map<number, Uint8Array> | null} */
+		let sharedEpochFrameById = null;
+		let firstFrameId = -1;
+		let firstFrame = null;
+		let firstEpochFrameId = -1;
+		let firstEpochFrame = null;
+		let delivered = 0;
+		const envelopeCache = deliveryAuthorization.cache();
+		const epochEnvelopeCache = epochEnvelope !== null ? deliveryAuthorization.cache() : null;
+		const fanout = deliveryAuthorization.begin();
+		try {
+			if (jsonTargets !== null) {
+				for (let i = 0; i < jsonTargetCount; i++) {
+					const ws = jsonTargets[i];
+					const subs = jsonSubs[i];
+					jsonTargets[i] = null;
+					jsonSubs[i] = null;
+					if (!wsConnections.has(ws) || !subs.has(topic)) continue;
+					let wantsEpoch = false;
+					if (epochEnvelope !== null) {
+						try { wantsEpoch = Boolean(ws.getUserData()[WS_CAPS]?.has(REPLAY_GENERATION_CAP)); } catch { continue; }
+					}
+					const jsonFrame = wantsEpoch ? /** @type {string} */ (epochEnvelope) : envelope;
+					const jsonCache = wantsEpoch ? epochEnvelopeCache : envelopeCache;
+					try { const result = deliveryAuthorization.send(ws, jsonFrame, false, false, null, jsonCache); if (result !== 2) bumpOut(ws, jsonFrame); delivered++; }
+					catch { counters.closedWsAborts++; }
+				}
+			} else if (sharedPayload === null) {
+				for (const ws of wsConnections) {
+					if (ws === senderWs) continue;
+					let ud;
+					try { ud = ws.getUserData(); } catch { continue; }
+					const subs = ud[WS_SUBSCRIPTIONS];
+					if (!subs || !subs.has(topic)) continue;
+					const wantsEpoch = epochEnvelope !== null && Boolean(ud[WS_CAPS]?.has(REPLAY_GENERATION_CAP));
+					const jsonFrame = wantsEpoch ? /** @type {string} */ (epochEnvelope) : envelope;
+					const jsonCache = wantsEpoch ? epochEnvelopeCache : envelopeCache;
+					try { const result = deliveryAuthorization.send(ws, jsonFrame, false, false, null, jsonCache); if (result !== 2) bumpOut(ws, jsonFrame); delivered++; }
+					catch { counters.closedWsAborts++; }
+				}
+			} else {
+				for (const ws of wsConnections) {
+					if (ws === senderWs) continue;
+					let ud;
+					try { ud = ws.getUserData(); } catch { continue; }
+					const subs = ud[WS_SUBSCRIPTIONS];
+					if (!subs || !subs.has(topic)) continue;
+					const caps = ud[WS_CAPS];
+					const wantsEpoch = epochEnvelope !== null && Boolean(caps && caps.has(REPLAY_GENERATION_CAP));
+					const jsonFrame = wantsEpoch ? /** @type {string} */ (epochEnvelope) : envelope;
+					const jsonCache = wantsEpoch ? epochEnvelopeCache : envelopeCache;
+					if (caps && caps.has(GAME_FANOUT_CAP) && !wireStatePoisoned(ud, GAME_FANOUT_CAP) && !gameRoomUsesJson(ud, topic)) {
+						const wid = ensureWireId(ws, ud, topic, true);
+						if (wid === -1) {
+							markGameRoomJson(ud, topic, seqOnWire);
+							try { const result = deliveryAuthorization.send(ws, jsonFrame, false, false, null, jsonCache); if (result !== 2) bumpOut(ws, jsonFrame); delivered++; }
+							catch { counters.closedWsAborts++; }
+							continue;
+						}
+						let frame;
+						if (wantsEpoch && seqOnWire > 0 && epoch !== null) {
+							if (firstEpochFrame === null) {
+								firstEpochFrameId = wid;
+								firstEpochFrame = buildBinaryGenerationFrame(GAME_FANOUT_SCHEMA_VERSION, wid, seqOnWire, epoch, sharedPayload);
+								frame = firstEpochFrame;
+							} else if (wid === firstEpochFrameId) frame = firstEpochFrame;
+							else {
+								sharedEpochFrameById ??= new Map();
+								frame = sharedEpochFrameById.get(wid);
+								if (!frame) {
+									frame = buildBinaryGenerationFrame(GAME_FANOUT_SCHEMA_VERSION, wid, seqOnWire, epoch, sharedPayload);
+									sharedEpochFrameById.set(wid, frame);
+								}
+							}
+						} else {
+							if (firstFrame === null) {
+								firstFrameId = wid;
+								firstFrame = buildBinaryFrame(GAME_FANOUT_SCHEMA_VERSION, wid, seqOnWire, sharedPayload);
+								frame = firstFrame;
+							} else if (wid === firstFrameId) frame = firstFrame;
+							else {
+								sharedFrameById ??= new Map();
+								frame = sharedFrameById.get(wid);
+								if (!frame) {
+									frame = buildBinaryFrame(GAME_FANOUT_SCHEMA_VERSION, wid, seqOnWire, sharedPayload);
+									sharedFrameById.set(wid, frame);
+								}
+							}
+						}
+						const receipt = deliveryAuthorization.armed ? gameDeliveryReceipt(ud, topic, seqOnWire, jsonFrame) : null;
+						try {
+							const result = deliveryAuthorization.send(ws, frame, true, false, topic, null, receipt);
+							if (result === 2) markGameRoomJson(ud, topic, seqOnWire);
+							else bumpOut(ws, frame);
+							delivered++;
+						}
+						catch { counters.closedWsAborts++; }
+						continue;
+					}
+					try { const result = deliveryAuthorization.send(ws, jsonFrame, false, false, null, jsonCache); if (result !== 2) bumpOut(ws, jsonFrame); delivered++; }
+					catch { counters.closedWsAborts++; }
+				}
+			}
+		} finally {
+			deliveryAuthorization.finish(fanout);
+		}
+		return { seq, delivered };
+	} finally {
+		if (usedScratch) {
+			for (let i = 0; i < jsonTargetCount; i++) { gameJsonTargets[i] = null; gameJsonSubs[i] = null; }
+			if (gameJsonTargets.length > 4096) { gameJsonTargets.length = 0; gameJsonSubs.length = 0; }
+			gameWalkBusy = false;
+		}
+	}
+}
 
 /**
  * Codec-aware relay re-encode. A sibling worker relayed a wire publish, carrying

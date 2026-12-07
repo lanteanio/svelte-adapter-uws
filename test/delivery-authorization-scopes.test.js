@@ -36,11 +36,12 @@ const EXEMPT = new Map([
 
 // The scopes each surface opens, so one removed or added is a reviewed change.
 // +1 on each surface for platform.deliverReceived, +1 on lifecycle.js for
-// mixed-epoch batched relay fan-out.
+// mixed-epoch batched relay fan-out, +1 on platform.js for the inlined
+// JSON-only publishGame fast path.
 const SCOPES = {
 	'src/runtime/handler.js': 1,
 	'src/runtime/handler/lifecycle.js': 4,
-	'src/runtime/handler/platform.js': 11,
+	'src/runtime/handler/platform.js': 12,
 	'src/runtime/handler/resume-buffer.js': 1,
 	'src/runtime/handler/subscribe-hooks.js': 1,
 	'src/testing.js': 15,
