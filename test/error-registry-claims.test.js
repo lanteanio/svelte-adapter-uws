@@ -12,8 +12,9 @@
 // holds the entry to what it promised about it. Adding an entry is not what
 // makes it true; this is.
 
-import { describe, it, expect } from 'vitest';
+import { afterEach, describe, it, expect } from 'vitest';
 import { ADAPTER_ERROR_IDS, ADAPTER_ERROR_REGISTRY } from '../src/runtime/error-registry.js';
+import { batchRelayCoalesced, MAX_RELAY_NAME_BYTES, setRelayFrameCeiling } from '../src/runtime/handler/relay.js';
 import { createRestartSupervisor } from '../src/runtime/restart-supervisor.js';
 import { mergeSamples } from '../src/runtime/utils/metrics-merge.js';
 import { SIGNALS } from '../src/runtime/observability-manifest.js';
@@ -269,5 +270,56 @@ describe('ADAPTER-ERR-RELAY-FRAME-OVERSIZED', () => {
 		// The ceiling it describes is derived, not configured directly: the
 		// reassembly limit is four times the configured relay frame ceiling.
 		expect(entry.cause).toMatch(/four times/i);
+	});
+});
+
+describe('ADAPTER-ERR-RELAY-FRAME-REFUSED', () => {
+	const entry = () => entryFor(ADAPTER_ERROR_IDS.RELAY_FRAME_REFUSED);
+
+	afterEach(() => {
+		setRelayFrameCeiling(0, null);
+	});
+
+	it('tells the exact oversized-name case to shorten the name, not raise a ceiling that cannot help', async () => {
+		const refusals = [];
+		setRelayFrameCeiling(0, (...args) => refusals.push(args));
+
+		// relayCoalesced('room', 'ü'.repeat(40000), null) reaches this relay
+		// entry point with an empty key and null serialized to JSON.
+		batchRelayCoalesced('room', 'ü'.repeat(40000), '', 'null');
+		await expect.poll(() => refusals).toEqual([
+			['coalesced', 'room', 80000, MAX_RELAY_NAME_BYTES]
+		]);
+
+		// Raising CLUSTER_RELAY_MAX_FRAME_KB well above 80000 bytes still refuses
+		// the oversized name against the fixed 65535-byte UTF-8 name limit.
+		refusals.length = 0;
+		setRelayFrameCeiling(1024 * 1024, (...args) => refusals.push(args));
+		batchRelayCoalesced('room', 'ü'.repeat(40000), '', 'null');
+		await expect.poll(() => refusals).toEqual([
+			['coalesced', 'room', 80000, MAX_RELAY_NAME_BYTES]
+		]);
+
+		expect(entry().nextAction).toMatch(/65535-byte UTF-8 name limit, shorten the name/);
+		expect(entry().nextAction).toMatch(/raising the relay frame ceiling cannot/i);
+	});
+
+	it('tells a payload refusal at the configurable ceiling to raise that ceiling', async () => {
+		const refusals = [];
+		setRelayFrameCeiling(1024, (...args) => refusals.push(args));
+
+		batchRelayCoalesced('room', 'event', '', JSON.stringify('x'.repeat(4096)));
+		await expect.poll(() => refusals).toEqual([
+			['coalesced', 'room', 4098 + 'room'.length + 'event'.length, 1024]
+		]);
+
+		expect(entry().nextAction).toMatch(/payload or frame over the configured ceiling/i);
+		expect(entry().nextAction).toMatch(/raise the relay frame ceiling to cover it/i);
+	});
+
+	it('does not claim relayCoalesced delivered to local subscribers', () => {
+		expect(entry().problemPrefix).not.toMatch(/Local subscribers received it/);
+		expect(entry().consequence).toMatch(/publish and batched lanes.*subscribers on this worker received/i);
+		expect(entry().consequence).toMatch(/coalesced lane.*platform\.relayCoalesced performs no local subscriber delivery/i);
 	});
 });

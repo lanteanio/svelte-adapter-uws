@@ -283,7 +283,7 @@ const SIGNAL_DEFINITIONS = [
 	// counted on the worker that refused to send; oversized is a primary-side
 	// incident attributed once to a surviving worker registry, like the
 	// quarantines.
-	{ name: 'relay_frame_refused_total', type: 'counter', labels: ['lane'], unit: null, scope: 'worker', aggregate: 'sum', help: 'Publishes refused by the sender-side relay frame ceiling; local subscribers still received them' },
+	{ name: 'relay_frame_refused_total', type: 'counter', labels: ['lane'], unit: null, scope: 'worker', aggregate: 'sum', help: 'Publishes refused by the sender-side relay frame ceiling or the fixed 65535-byte UTF-8 name limit; publish/batched lanes retain local delivery, coalesced performs none and refused values reach no sibling workers' },
 	{ name: 'relay_frame_oversized_total', type: 'counter', labels: [], unit: null, scope: 'worker', aggregate: 'sum', help: 'Relay frames refused at the reassembly ceiling; the sending worker relay stream was stopped' },
 
 	// - Framework invariants ----------------------------------------------

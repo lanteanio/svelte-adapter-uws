@@ -122,7 +122,7 @@ function envelopeBytesOverCeiling(envelope) {
 	return bytes > maxRelayEnvelopeBytes ? bytes : 0;
 }
 
-/** @type {((lane: 'publish' | 'batched', topic: string, bytes: number, limit: number) => void) | null} */
+/** @type {((lane: 'publish' | 'batched' | 'coalesced', topic: string, bytes: number, limit: number) => void) | null} */
 let onRelayFrameRefused = null;
 
 /**
@@ -138,7 +138,8 @@ export function setRelayFrameCeiling(bytes, onRefused) {
 }
 
 /**
- * A refusal is never silent: the publish reached local subscribers, the cluster did not.
+ * A refusal is never silent: the cluster did not receive the publish. Ordinary
+ * publish lanes already delivered locally; relayCoalesced has no local-delivery step.
  * @param {'publish' | 'batched' | 'coalesced'} lane
  * @param {string} topic
  * @param {number} bytes
@@ -229,9 +230,10 @@ function flushRelayBatch(commit) {
 	relayBatch = null;
 	if (!batch) return false;
 	// Frame admission, decided once for the whole relay and ABOVE the lane
-	// split so both lanes inherit it. A refused message still reached this
-	// worker's own subscribers. Only admitted frames enter an outbound
-	// ordinal stream. The fast path checks lengths without allocating. Only
+	// split so both lanes inherit it. Ordinary publishes already reached this
+	// worker's own subscribers; relayCoalesced deliberately performs no local
+	// delivery. Only admitted frames enter an outbound ordinal stream. The fast
+	// path checks lengths without allocating. Only
 	// a message in the undecidable band needs a byte count.
 	let admitted = batch;
 	const ceiling = maxRelayEnvelopeBytes !== Infinity;

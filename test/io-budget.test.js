@@ -1412,7 +1412,10 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// Observer authorization adds a hook marker, with no ingress byte access.
 	// The shared metrics helpers register and detach scoped writers using Maps
 	// and registry references. This bookkeeping carries names and numbers only.
-	ingress: '2d14a8070e084b4a9f2aef61bd3361cbf36c697db4268ac36bbdb23065e2454f',
+	// Re-pinned for relay refusal diagnostic and metric HELP wording in
+	// error-registry.js, runtime/index.js, handler.js and observability-manifest.js.
+	// String literals only; no frame byte is read, allocated, or copied.
+	ingress: 'be99fbacda02f4382a0b507ee20fd684b813f8ee8ca7fcf2c92c1cc1009ed42b',
 	// Re-pinned for the publishWireBatch stamping-loop change: the
 	// drift is three scalar locals (a running highest seq and message/byte
 	// accumulators) plus the move of `maxSeenSeq.set`, `stats.m/b` and
@@ -2778,7 +2781,10 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// delivery descriptor. The request frame serialization and copies are unchanged.
 	// The shared metrics helpers register and detach scoped writers using Maps
 	// and registry references. This bookkeeping carries names and numbers only.
-	platform: '0cd4aa0f85550aa122439384e53bb39d15fb7188ca2a1d2acb8011370b7a3d58',
+	// Re-pinned for relay refusal diagnostic and metric HELP wording in
+	// error-registry.js, runtime/index.js, handler.js and observability-manifest.js.
+	// String literals only; no frame byte is read, allocated, or copied.
+	platform: '0f1009cf4f3539ed2d0be1df8148631840c30fb74b341ff195d86717ded780ff',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,
@@ -3364,7 +3370,10 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// delivery descriptor. The request frame serialization and copies are unchanged.
 	// The shared metrics helpers register and detach scoped writers using Maps
 	// and registry references. This bookkeeping carries names and numbers only.
-	'wire-fanout': '2d3ddb1accdf8889017285de3b77963d50ec04432ec06ef90f38db697106afde',
+	// Re-pinned for relay refusal diagnostic and metric HELP wording in
+	// error-registry.js, runtime/index.js, handler.js and observability-manifest.js.
+	// String literals only; no frame byte is read, allocated, or copied.
+	'wire-fanout': 'dba36fcc2caddb7566be9979bf5ba3369f220a3669019c061aff958a5a45a774',
 	// Re-pinned for the replenish backlog report, whose drift is this graph's
 	// own root module: requestNFrame's optional `queued` serialization arm (a
 	// client-to-server control-frame builder, called on no server frame path)
@@ -3536,7 +3545,10 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// The shared hook marker carries only subscription authorization metadata.
 	// Re-pinned for requestTopic attaching the application topic to its
 	// delivery descriptor. The request frame serialization and copies are unchanged.
-	'delivery-authorization': '66316b6b486c329a3cbacc012c3cd0194af6caf9bf8523378709126098cc220b',
+	// Re-pinned for relay refusal diagnostic and metric HELP wording in
+	// error-registry.js, runtime/index.js, handler.js and observability-manifest.js.
+	// String literals only; no frame byte is read, allocated, or copied.
+	'delivery-authorization': '42f244a17396b10a5124f1310d0f79101dffbe6b82698985ce613c3624ff1de4',
 });
 /**
  * Insert a mutation at its marker. A marker that no longer occurs in the source

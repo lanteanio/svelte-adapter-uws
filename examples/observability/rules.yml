@@ -358,10 +358,12 @@ groups:
         labels:
           severity: warning
         annotations:
-          summary: Publishes are being refused by the relay frame ceiling
+          summary: Publishes are being refused by the cluster relay
           description: >-
-            A publish exceeded CLUSTER_RELAY_MAX_FRAME_KB. Local subscribers
-            received it; clients on other workers did not.
+            A relay publish was refused by the frame ceiling or fixed 65535-byte
+            name limit. Publish and batched lanes retain local delivery.
+            Coalesced performs no local delivery; refused coalesced values reach
+            no sibling workers.
           runbook_url: '{{ $externalLabels.adapter_runbook_url }}#adapterrelayframerefused'
 
       - alert: AdapterRelayFrameOversized

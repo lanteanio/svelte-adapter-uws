@@ -99,6 +99,33 @@ describe('shipped observability pack', () => {
 		).toEqual([]);
 	});
 
+	it('describes relay refusals by lane in the alert, drill, and runbook', () => {
+		const alert = RULE_DOCUMENT.groups
+			.flatMap((group) => group.rules)
+			.find((rule) => rule.alert === 'AdapterRelayFrameRefused');
+		const description = alert.annotations.description;
+		expect(description).toContain('frame ceiling or fixed 65535-byte name limit');
+		expect(description).toContain('Publish and batched lanes retain local delivery.');
+		expect(description).toContain('Coalesced performs no local delivery; refused coalesced values reach no sibling workers.');
+		expect(description).not.toContain('Local subscribers received it; clients on other workers did not.');
+
+		const drill = PROMTOOL_DRILLS.tests
+			.flatMap((test) => test.alert_rule_test ?? [])
+			.find((test) => test.alertname === 'AdapterRelayFrameRefused');
+		expect(drill.exp_alerts).toHaveLength(1);
+		expect(drill.exp_alerts[0].exp_annotations.description).toBe(description);
+
+		const section = RUNBOOK
+			.split('## AdapterRelayFrameRefused')[1]
+			.split('## AdapterRelayFrameOversized')[0]
+			.replace(/\s+/g, ' ');
+		expect(section).toMatch(/`publish` and `batched`[\s\S]*own subscribers received it/);
+		expect(section).toContain('`coalesced` performs no local subscriber delivery');
+		expect(section).toContain('refused coalesced values reach no sibling workers');
+		expect(section).toContain('`lane` label: `publish`, `batched`, or `coalesced`');
+		expect(section).toContain('shorten the topic, event, or codec capability name');
+	});
+
 	it('uses a configurable absolute runbook URL contract for every alert', () => {
 		expect(RULES).not.toContain('runbook_url: ./');
 		expect(RUNBOOK).toContain('adapter_runbook_url: https://ops.example.com/');

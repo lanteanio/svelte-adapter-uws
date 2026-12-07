@@ -416,22 +416,30 @@ worker can have missed state, so do not suppress the replacement.
 
 ## AdapterRelayFrameRefused
 
-**Means:** a publish was larger than the sender-side relay frame ceiling
-(`CLUSTER_RELAY_MAX_FRAME_KB`). The publishing worker's own subscribers
-received it; the cross-worker copy was refused, so clients on other workers
-did not. No worker was quarantined or replaced - the refusal exists precisely
-so one large publish cannot do that.
+**Means:** a relay publish exceeded the sender-side relay frame ceiling
+(`CLUSTER_RELAY_MAX_FRAME_KB`) or carried a topic, event, or codec capability
+name beyond the fixed 65535-byte UTF-8 framing limit. For `publish` and
+`batched`, the publishing worker's own subscribers received it; the cross-worker
+copy was refused, so clients on other workers did not. `coalesced` performs no
+local subscriber delivery: refused coalesced values reach no sibling workers.
+Only the caller's separate `sendCoalesced` pass could already have delivered
+the value locally. No worker was quarantined or replaced - the refusal exists
+precisely so one large publish cannot cause that.
 
-**Check:** the bounded `lane` label: `publish` is a single message,
-`batched` is a whole `platform.publishBatched` array refused wholesale (it
-travels as one frame). The worker's `cluster-relay.frame-refused` operational
-event carries the byte size and the configured limit; the metric deliberately
-carries no topic.
+**Check:** the bounded `lane` label: `publish`, `batched`, or `coalesced`.
+`publish` is a single message, `batched` is a whole `platform.publishBatched`
+array refused wholesale (it travels as one frame), and `coalesced` is one
+relay-only `platform.relayCoalesced` value. The worker's
+`cluster-relay.frame-refused` operational event carries the byte size and the
+applicable limit; the metric deliberately carries no topic.
 
-**Do:** this is an application payload question, not a worker health question.
-Find the publish that produces multi-megabyte envelopes and shrink it (send a
-reference, split the batch, or move bulk data out of the relay). If the
-deployment genuinely relays frames this large, raise
+**Do:** read the event's `bytes` and `limitBytes`. For a name beyond the fixed
+65535-byte UTF-8 limit, shorten the topic, event, or codec capability name;
+raising the frame ceiling cannot help. For a payload or frame over the
+configured ceiling, this is an application payload question, not a worker
+health question. Find the publish that produces multi-megabyte envelopes and
+shrink it (send a reference, split the batch, or move bulk data out of the
+relay). If the deployment genuinely relays frames this large, raise
 `CLUSTER_RELAY_MAX_FRAME_KB` together with `CLUSTER_RELAY_MAX_PENDING_KB` -
 and keep the pending budget a few times the largest frame actually relayed,
 not equal to it. An admitted near-ceiling frame occupies most of a peer's

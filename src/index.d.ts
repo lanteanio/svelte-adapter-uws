@@ -1323,8 +1323,10 @@ export interface WebSocketOptions {
 	 *   the reporting worker at quarantine (gauge). Measured from the peer's
 	 *   last drain progress, so it reads "stopped draining", not "behind".
 	 * - `relay_frame_refused_total{lane}` - publishes refused by the sender-side
-	 *   relay frame ceiling; local subscribers still received them (counter).
-	 *   `lane` is `publish` or `batched`.
+	 *   relay frame ceiling or the fixed 65535-byte UTF-8 name limit (counter).
+	 *   `publish` and `batched` retain local delivery; `coalesced` performs no
+	 *   local delivery and refused values reach no sibling workers. `lane` is
+	 *   `publish`, `batched`, or `coalesced`.
 	 * - `relay_frame_oversized_total` - relay frames the primary refused to
 	 *   reassemble at the reader ceiling, attributed once to a surviving
 	 *   worker's registry (counter).
@@ -3822,9 +3824,10 @@ export interface Platform {
 	 * runtime the value is serialized once by this call (one with no JSON form
 	 * throws a `TypeError`) and the call returns `true` once it is queued for the
 	 * relay. The relay frame ceiling (`CLUSTER_RELAY_MAX_FRAME_KB`) applies to the
-	 * serialized value together with the topic, event and key; a frame over it
-	 * still returns `true`, is not relayed, and is reported as a refused relay
-	 * frame, as a publish envelope over the ceiling is.
+	 * serialized value together with the topic, event and key, and each name
+	 * field (topic, event, codec capability) is capped at 65535 UTF-8 bytes; a
+	 * refused frame still returns `true`, is not relayed, and is reported as a
+	 * refused relay frame, as a refused publish envelope is.
 	 *
 	 * @example
 	 * ```js

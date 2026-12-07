@@ -1983,7 +1983,7 @@ if (is_primary) {
 					event: 'cluster-relay.frame-refused',
 					severity: 'warn',
 					dataClass: 'pseudonymous',
-					message: 'A publish was too large for the cluster relay and was not sent to other workers. Local subscribers received it.',
+					message: 'A publish was too large for the cluster relay and was not sent to other workers.',
 					attributes: {
 						lane,
 						topic: privateValueMetadata(topic, 'topic'),

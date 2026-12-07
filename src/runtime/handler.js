@@ -1123,7 +1123,7 @@ if (WS_ENABLED) {
 				'relay_spill_pending_age_seconds', 'Worst oldest-pending age observed at relay spill quarantine', []
 			));
 			const mRelayFrameRefused = containMetricInstrument(METRICS?.counter(
-				'relay_frame_refused_total', 'Publishes refused by the sender-side relay frame ceiling; local subscribers still received them', ['lane']
+				'relay_frame_refused_total', 'Publishes refused by the sender-side relay frame ceiling or the fixed 65535-byte UTF-8 name limit; publish/batched lanes retain local delivery, coalesced performs none and refused values reach no sibling workers', ['lane']
 			));
 			const mEgressRefused = containMetricInstrument(METRICS?.counter(
 				'egress_refused_total', 'Publishes refused by a configured egress ceiling; nothing was delivered or relayed for them', ['scope']

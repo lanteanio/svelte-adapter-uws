@@ -617,6 +617,40 @@ describe('metrics label contract', () => {
 			expect(mismatched).toEqual([]);
 		});
 
+		it('keeps relay refusal delivery guidance accurate on every metric surface', () => {
+			const signal = manifest.get('relay_frame_refused_total');
+			const help = 'Publishes refused by the sender-side relay frame ceiling or the fixed 65535-byte UTF-8 name limit; publish/batched lanes retain local delivery, coalesced performs none and refused values reach no sibling workers';
+			expect(signal.labelDomains.lane.values).toEqual(['publish', 'batched', 'coalesced']);
+			expect(signal.help).toBe(help);
+			expect(registered.get('relay_frame_refused_total').help).toBe(help);
+			expect(referenceSignalContract().get('relay_frame_refused_total').help).toBe(help);
+
+			const declarations = readFileSync(path.join(ROOT, 'src/index.d.ts'), 'utf8');
+			const declaration = declarations
+				.split('- `relay_frame_refused_total{lane}`')[1]
+				.split('- `relay_frame_oversized_total`')[0]
+				.replace(/^\s*\* ?/gm, '')
+				.replace(/\s+/g, ' ');
+			expect(declaration).toContain('fixed 65535-byte UTF-8 name limit');
+			expect(declaration).toMatch(/`publish` and `batched` retain local delivery;\s+`coalesced` performs no/);
+			expect(declaration).toContain('local delivery and refused values reach no sibling workers');
+			expect(declaration).toContain('`lane` is `publish`, `batched`, or `coalesced`.');
+
+			const narrative = readFileSync(path.join(ROOT, 'docs/adapter-options.md'), 'utf8')
+				.split('\n')
+				.find((line) => line.startsWith('| `relay_frame_refused_total{lane}`'));
+			expect(narrative).toContain('fixed 65535-byte UTF-8 name limit');
+			expect(narrative).toContain('For `publish` and `batched`, local subscribers received the message');
+			expect(narrative).toContain('`coalesced` performs no local subscriber delivery and refused values reach no sibling workers');
+			expect(narrative).toContain('`lane` is `publish`, `batched`, or `coalesced`');
+
+			const environment = readFileSync(path.join(ROOT, 'README.md'), 'utf8')
+				.split('\n')
+				.find((line) => line.startsWith('| `CLUSTER_RELAY_MAX_FRAME_KB`'));
+			expect(environment).toContain('`publish` and `batched` refusals retain local subscriber delivery');
+			expect(environment).toContain('`relayCoalesced` performs no local subscriber delivery and refused coalesced values reach no sibling workers');
+		});
+
 		it('every registry-registered signal appears in the metrics option JSDoc', () => {
 			const listed = dtsListedMetrics();
 			const missing = fromRegistry.filter((n) => !listed.has(n)).sort();
