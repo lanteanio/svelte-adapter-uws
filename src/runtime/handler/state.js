@@ -33,6 +33,9 @@ export const prerenderedDirStyle = new Set();
 /** Live WebSocket connections (for fan-out walks, pressure sampling, shutdown). @type {Set<import('uWebSockets.js').WebSocket<any>>} */
 export const wsConnections = new Set();
 
+/** Failed-open connections whose deferred 1011 close is waiting for drain or deadline. @type {Set<import('uWebSockets.js').WebSocket<any>>} */
+export const failedOpenPendingCloses = new Set();
+
 /** Per-topic monotonic broadcast sequence numbers, stamped into each envelope. @type {Map<string, number>} */
 export const topicSeqs = new Map();
 

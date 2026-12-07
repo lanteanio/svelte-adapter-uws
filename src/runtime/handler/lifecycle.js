@@ -8,7 +8,7 @@ import { workerData } from 'node:worker_threads';
 import { wsModule } from '../ws-handler-bridge.js';
 import { WS_CAPS, WS_SUBSCRIPTIONS, assert, fatal, mintTopicEpoch, wrapBatchEnvelope } from '../utils.js';
 import { monotonicNow, processMonotonicNow, wallEpoch, setTimer, setIntervalTimer, clearTimer, clearIntervalTimer } from '../runtime.js';
-import { captureResumeFrame, counters, hasRetiredRelaySequence, maxSeenSeq, originStreams, recordOriginStream, recordSeen, relayAttach, requestSignals, resumeBuffers, streamTracking, topicSubscriberCounts, wsConnections } from './state.js';
+import { captureResumeFrame, counters, failedOpenPendingCloses, hasRetiredRelaySequence, maxSeenSeq, originStreams, recordOriginStream, recordSeen, relayAttach, requestSignals, resumeBuffers, streamTracking, topicSubscriberCounts, wsConnections } from './state.js';
 import { app, is_tls, _t_app, WS_COMPRESSION_ON, reconnect_dispersal_ms, ssl_cert, ssl_key, ssl_cipher_policy, ssl_watch, ssl_reload_debounce_ms, ssl_sni_hosts, boot_cert_fingerprint } from './config.js';
 import { platform, publishJsonFanout, relayPublishWire } from './platform.js';
 import { REPLAY_GENERATION_CAP, isReplayGenerationEpoch, withEnvelopeEpoch } from '../replay-generation.js';
@@ -677,6 +677,11 @@ export async function shutdown(ctx) {
 	if (reconnect_dispersal_ms > 0) {
 		platform.adviseReconnect({ windowMs: reconnect_dispersal_ms, close: false });
 	}
+	for (const ws of [...failedOpenPendingCloses]) {
+		failedOpenPendingCloses.delete(ws);
+		clearPendingClose(ws);
+		try { Object.getPrototypeOf(ws).close.call(ws); } catch { /* already closed */ }
+	}
 	for (const ws of [...wsConnections]) {
 		deliveryAuthorization.end(ws, 1001, 'Server shutting down');
 	}
@@ -707,6 +712,8 @@ export function forceCloseApp() {
 	if (appClosed) return;
 	appClosed = true;
 	for (const ws of wsConnections) clearPendingClose(ws);
+	for (const ws of failedOpenPendingCloses) clearPendingClose(ws);
+	failedOpenPendingCloses.clear();
 	try {
 		app.close();
 	} catch {
@@ -747,6 +754,8 @@ export function liveAppSockets() {
  * left.
  */
 export function closeAppSocketsAgain() {
+	for (const ws of failedOpenPendingCloses) clearPendingClose(ws);
+	failedOpenPendingCloses.clear();
 	try { app.close(); } catch { /* nothing left to close */ }
 }
 

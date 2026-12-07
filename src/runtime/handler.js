@@ -29,7 +29,7 @@ import { registerGameIngress, gameLaneClusterSafe, relayClientGame, GAME_FANOUT_
 import { WS_CURSOR_MOVE_DISPATCH, dispatchCursorMoveToMessageHook, registerCursorMoveIngress } from './handler/cursor-ingress.js';
 import { seqBound } from './handler/seq-bound.js';
 import { now, monotonicNow, processMonotonicNow, randomUuid, randomFloat, randomU32, randomBytes, setTimer, setIntervalTimer, clearTimer, clearIntervalTimer, setImmediateTimer, microtask } from './runtime.js';
-import { statePool, envelopePrefixCache, staticCache, prerenderedDirStyle, wsConnections, topicPublishStats, topicSubscriberCounts, pressureSnapshot, pressureListeners, publishRateListeners, lastPublishWarnAt, capCounts, gameFanoutSockets, decodeCache, counters, maxSeenSeq, divergenceDiagnostics, sharedTopics, subscribeAuth, originStreams, streamTracking, takeConfirmedGaps, GAP_CONFIRM_MS } from './handler/state.js';
+import { statePool, envelopePrefixCache, staticCache, prerenderedDirStyle, wsConnections, failedOpenPendingCloses, topicPublishStats, topicSubscriberCounts, pressureSnapshot, pressureListeners, publishRateListeners, lastPublishWarnAt, capCounts, gameFanoutSockets, decodeCache, counters, maxSeenSeq, divergenceDiagnostics, sharedTopics, subscribeAuth, originStreams, streamTracking, takeConfirmedGaps, GAP_CONFIRM_MS } from './handler/state.js';
 import { computeStateHash, partitionActiveTopics } from './invariants.js';
 import { DIVERGENCE_TOPIC_LIMIT, summarizeTopicSequences } from './divergence-diagnostics.js';
 import { createConsistencyAuditor } from './auditor.js';
@@ -50,7 +50,7 @@ import { deliveryAuthorization } from './handler/delivery-authorization.js';
 import { runUnsubscribeHook } from './utils/unsubscribe-hook.js';
 import { createOpenContext, getMountedMessageHook, runOpenHook, runDrainHook, runCloseHook } from './utils/hook-boundary.js';
 import { guardSocketTopics, LogicalSubscriptionSet } from './utils/subscription-topics.js';
-import { DEFAULT_CLOSE_DRAIN_TIMEOUT_MS, guardCloseFrames, isClosePending, flushPendingClose, clearPendingClose, getCloseDeadlineIntent, isDeferredRecoveryClose } from './utils/close-frame.js';
+import { DEFAULT_CLOSE_DRAIN_TIMEOUT_MS, guardCloseFrames, endWithCloseGuard, isClosePending, flushPendingClose, clearPendingClose, getCloseDeadlineIntent, isDeferredRecoveryClose } from './utils/close-frame.js';
 import { LEAVE_CLOSE_CODE } from './utils/close-contract.js';
 import { sendControl, CONTROL_REFUSED, CONTROL_GONE } from './handler/control-egress.js';
 import { authorizeResumeTopics, replayDeniedFrame, takeDeferredRecover, takeDeferredRecovers, returnDeferredRecover } from './utils/resume-authorization.js';
@@ -873,10 +873,16 @@ if (WS_ENABLED) {
 			message: 'Connection setup failed after the upgrade completed.',
 			attributes: { requestId, error: diagnosticError(err) }
 		});
-		// The instance also carries application data. Use the transport method
-		// even if a field on the instance shadows it.
-		try { Object.getPrototypeOf(ws).end.call(ws, 1011, 'Connection setup failed'); }
-		catch { try { Object.getPrototypeOf(ws).close.call(ws); } catch { /* transport already closed */ } }
+		// The instance also carries application data. Dispatch through the trusted
+		// guard directly rather than invoking an application-shadowed ws.end.
+		try {
+			endWithCloseGuard(ws, 1011, 'Connection setup failed');
+			if (isClosePending(ws)) failedOpenPendingCloses.add(ws);
+		} catch {
+			clearPendingClose(ws);
+			failedOpenPendingCloses.delete(ws);
+			try { Object.getPrototypeOf(ws).close.call(ws); } catch { /* transport already closed */ }
+		}
 	}
 	const closeGuardConfig = Object.freeze({
 		maxBackpressure: wsOptions.maxBackpressure,
@@ -2549,6 +2555,7 @@ if (WS_ENABLED) {
 		},
 
 		open: (ws) => {
+			if (failedOpenConnections.has(ws)) return;
 			let userData;
 			let openContext;
 			try {
@@ -2645,7 +2652,7 @@ if (WS_ENABLED) {
 
 		message: async (ws, message, isBinary) => {
 			try {
-				if (isClosePending(ws)) return;
+				if (isClosePending(ws) || failedOpenConnections.has(ws)) return;
 				// A message on a connection with no platform slot means open never ran or
 				// the slot was clobbered - unrecoverable. One truthiness check (the property
 				// read happens regardless), so the hot path is unchanged.
@@ -3649,7 +3656,7 @@ if (WS_ENABLED) {
 		drain: (ws) => {
 			// A backpressure-deferred close drains ahead of every other lane so no
 			// further application or control frames are queued before the close frame.
-			if (flushPendingClose(ws)) return;
+			if (flushPendingClose(ws) || failedOpenConnections.has(ws)) return;
 			// A frame the delivery policy refused while draining closes the
 			// connection; nothing more runs for it, as no drain follows a close.
 			if (!deliveryAuthorization.drain(ws)) return;
@@ -3671,10 +3678,11 @@ if (WS_ENABLED) {
 
 		close: (ws, code, message) => {
 			clearPendingClose(ws);
+			failedOpenPendingCloses.delete(ws);
 			noteUpgradedSocketClosed();
 			deliveryAuthorization.closed(ws);
 			messageAdmission.close(ws);
-			if (failedOpenConnections.delete(ws)) return;
+			if (failedOpenConnections.has(ws)) return;
 			const userData = ws.getUserData();
 			assert(userData[WS_PLATFORM], 'ws.platform-missing-in-close', null);
 			const subscriptionSlot = userData[WS_SUBSCRIPTIONS];

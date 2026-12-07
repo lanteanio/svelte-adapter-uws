@@ -137,6 +137,10 @@ const PENDING_CLOSES_SLOT = Symbol.for('adapter-uws.ws.pending-closes');
 const pendingCloses = /** @type {WeakMap<object, any>} */ (
 	/** @type {any} */ (globalThis)[PENDING_CLOSES_SLOT] ??= new WeakMap()
 );
+const PENDING_CLOSES_STATE_SLOT = Symbol.for('adapter-uws.ws.pending-closes-state');
+const pendingClosesState = /** @type {{ count: number }} */ (
+	/** @type {any} */ (globalThis)[PENDING_CLOSES_STATE_SLOT] ??= { count: 0 }
+);
 
 /** Socket whose deferred recovery close is currently executing native `end()`. @type {object | null} */
 let activeDeferredRecoveryWs = null;
@@ -246,10 +250,12 @@ function deferClose(ws, proto, cfg, code, sent, neededBytes) {
 		recovery,
 		timer: null
 	};
+	if (!pendingCloses.has(ws)) pendingClosesState.count++;
 	pendingCloses.set(ws, entry);
 	entry.timer = setTimer(() => {
 		if (pendingCloses.get(ws) !== entry) return;
 		pendingCloses.delete(ws);
+		pendingClosesState.count--;
 		entry.timer = null;
 		if (typeof proto.close === 'function') {
 			const previousRecovery = activeDeferredRecoveryWs;
@@ -278,14 +284,17 @@ function deferClose(ws, proto, cfg, code, sent, neededBytes) {
  */
 function guardedEnd(code, reason) {
 	const proto = Object.getPrototypeOf(this);
-	const nativeEnd = proto.end;
+	const nativeEnd = proto !== null ? proto.end : undefined;
+	if (typeof nativeEnd !== 'function') {
+		throw new TypeError('socket prototype has no end() method');
+	}
 	let sent;
 	if (code !== undefined || reason !== undefined) {
 		sent = closeFrameReason(code, reason);
 	}
 	// Idempotent: a second `end()` while a backpressure-deferred close is already
 	// armed keeps the original close code/reason and deadline.
-	if (pendingCloses.has(this)) return;
+	if (pendingClosesState.count !== 0 && pendingCloses.has(this)) return;
 	if (code !== undefined || reason !== undefined) {
 		noteRevocationReason(code, sent);
 	}
@@ -309,13 +318,26 @@ function guardedEnd(code, reason) {
 const GUARDED_END = Object.freeze({ value: guardedEnd, writable: true, configurable: true, enumerable: false });
 
 /**
+ * Dispatch a trusted adapter close through this socket's close guard without
+ * reading an application-shadowable ws.end property.
+ * guardCloseFrames() must have registered the socket first.
+ * @param {object} ws
+ * @param {unknown} [code]
+ * @param {unknown} [reason]
+ */
+export function endWithCloseGuard(ws, code, reason) {
+	return guardedEnd.call(ws, code, reason);
+}
+
+/**
  * Route every `end()` on one of the adapter's sockets through the close rule,
  * the application's calls included. Installed on the socket itself, not on
  * the transport's shared prototype, so a uWS server the application runs
  * beside the adapter keeps the transport's own behaviour. Non-enumerable,
  * because uWS hands the application this same object as its user data. A
  * socket that already has an own `end` - one guarded before, or a test
- * double that defines its own - is left alone.
+ * double that defines its own - keeps that method. Its configuration is still
+ * registered so trusted adapter closes can dispatch through the guard.
  *
  * When `config` specifies a positive `maxBackpressure`, an `end()` called while
  * the socket's outbound buffer is too close to `maxBackpressure` to fit the
@@ -326,12 +348,14 @@ const GUARDED_END = Object.freeze({ value: guardedEnd, writable: true, configura
  * @param {CloseGuardConfig} [config]
  */
 export function guardCloseFrames(ws, config) {
-	if (Object.hasOwn(ws, 'end')) return;
+	const hasOwnEnd = Object.hasOwn(ws, 'end');
+	if (hasOwnEnd && guardConfigs.has(ws)) return;
 	const proto = Object.getPrototypeOf(ws);
 	if (proto === null || typeof proto.end !== 'function') return;
 	if (config !== undefined && config !== null && config.maxBackpressure > 0) {
 		guardConfigs.set(ws, config);
 	}
+	if (hasOwnEnd) return;
 	Object.defineProperty(ws, 'end', GUARDED_END);
 }
 
@@ -341,7 +365,7 @@ export function guardCloseFrames(ws, config) {
  * @returns {boolean}
  */
 export function isClosePending(ws) {
-	return pendingCloses.has(ws);
+	return pendingClosesState.count !== 0 && pendingCloses.has(ws);
 }
 
 /**
@@ -374,9 +398,11 @@ export function getCloseDeadlineIntent(ws) {
  * @param {object} ws
  */
 export function clearPendingClose(ws) {
+	if (pendingClosesState.count === 0) return;
 	const entry = pendingCloses.get(ws);
 	if (entry === undefined) return;
 	pendingCloses.delete(ws);
+	pendingClosesState.count--;
 	if (entry.timer !== null) {
 		clearTimer(entry.timer);
 		entry.timer = null;
@@ -395,6 +421,7 @@ export function clearPendingClose(ws) {
  * @returns {boolean}
  */
 export function flushPendingClose(ws) {
+	if (pendingClosesState.count === 0) return false;
 	const entry = pendingCloses.get(ws);
 	if (entry === undefined) return false;
 	const proto = Object.getPrototypeOf(ws);

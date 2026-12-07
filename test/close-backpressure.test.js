@@ -13,7 +13,7 @@
 //      blocked sends/messages/subscribes -> drain -> exact native end, plus
 //      never-draining bounded forced close and zero timer leaks).
 
-import { describe, it, expect, afterEach, vi } from 'vitest';
+import { beforeAll, describe, it, expect, afterEach, vi } from 'vitest';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
@@ -22,11 +22,12 @@ import {
 	isDeferredRecoveryClose,
 	clearPendingClose,
 	flushPendingClose,
+	getCloseDeadlineIntent,
 	DEFAULT_CLOSE_DRAIN_TIMEOUT_MS
 } from '../src/runtime/utils/close-frame.js';
 import { guardSocketSubscribe, subscribeToCohort } from '../src/runtime/utils/subscription-topics.js';
 import { createDeliveryAuthorization } from '../src/runtime/utils/delivery-authorization.js';
-import { WS_COHORT_JOIN, WS_PLATFORM, WS_SUBSCRIPTIONS, setSubscriptionAccountingHook } from '../src/runtime/utils.js';
+import { WS_COHORT_JOIN, WS_PLATFORM, WS_SESSION_ID, WS_SUBSCRIPTIONS, setSubscriptionAccountingHook } from '../src/runtime/utils.js';
 import { attemptTrackedSubscribe, trackedSubscribe } from '../src/subscriptions.js';
 import { serializeWsOptions } from '../src/index.js';
 import { createTestServer } from '../src/testing.js';
@@ -42,7 +43,7 @@ afterEach(() => {
 	vi.useRealTimers();
 });
 
-function createProtoSocket({ buffered = 0, topics = [], userData = {}, onNativeClose } = {}) {
+function createProtoSocket({ buffered = 0, topics = [], userData = {}, onNativeEnd, onNativeClose } = {}) {
 	const events = [];
 	const topicSet = new Set(topics);
 	class FakeUwsSocket {
@@ -70,6 +71,7 @@ function createProtoSocket({ buffered = 0, topics = [], userData = {}, onNativeC
 				args,
 				recoveryActive: isDeferredRecoveryClose(this)
 			});
+			onNativeEnd?.(this, args);
 		}
 		close() {
 			events.push({
@@ -82,6 +84,70 @@ function createProtoSocket({ buffered = 0, topics = [], userData = {}, onNativeC
 	const ws = new FakeUwsSocket();
 	ws._buffered = buffered;
 	return { ws, events, topicSet, FakeUwsSocket };
+}
+
+function installApplicationEndShadow(ws) {
+	const shadow = vi.fn(() => {
+		throw new Error('application-shadowed end must not be called');
+	});
+	Object.defineProperty(ws, 'end', {
+		value: shadow,
+		writable: true,
+		configurable: true,
+		enumerable: false
+	});
+	return shadow;
+}
+
+function openWithEarlySetupFailure(ws, open) {
+	const original = Object.defineProperty;
+	const userData = ws.getUserData();
+
+	Object.defineProperty = function (target, key, descriptor) {
+		if (target === userData && key === WS_SUBSCRIPTIONS) {
+			Object.defineProperty = original;
+			throw new Error('forced early setup failure');
+		}
+		return original(target, key, descriptor);
+	};
+
+	try {
+		open();
+	} finally {
+		Object.defineProperty = original;
+	}
+}
+
+function createProtoUpgradeProbe() {
+	const headers = {
+		host: '127.0.0.1:3000',
+		upgrade: 'websocket',
+		connection: 'Upgrade',
+		'sec-websocket-key': 'dGhlIHNhbXBsZSBub25jZQ==',
+		'sec-websocket-version': '13',
+		origin: 'http://127.0.0.1:3000'
+	};
+	const ipBytes = Buffer.from('127.0.0.1');
+	const response = { status: null, headers: {}, body: null, upgradeCalls: 0 };
+	let upgradedUd = null;
+	const req = {
+		getHeader: (k) => headers[String(k).toLowerCase()] ?? '',
+		forEach: (fn) => { for (const [k, v] of Object.entries(headers)) fn(k, v); },
+		getUrl: () => '/ws',
+		getQuery: () => '',
+		getMethod: () => 'get'
+	};
+	const res = {
+		cork(fn) { fn(); return this; },
+		writeStatus(status) { response.status = status; return this; },
+		writeHeader(key, value) { response.headers[key] = value; return this; },
+		end(body) { response.body = body; return this; },
+		onAborted() { return this; },
+		getRemoteAddressAsText() { return ipBytes.buffer.slice(ipBytes.byteOffset, ipBytes.byteOffset + ipBytes.byteLength); },
+		getProxiedRemoteAddressAsText() { return new ArrayBuffer(0); },
+		upgrade(ud) { response.upgradeCalls++; upgradedUd = ud; }
+	};
+	return { req, res, response, get userData() { return upgradedUd; } };
 }
 
 describe('guardCloseFrames backpressure deferral', () => {
@@ -255,6 +321,70 @@ describe('guardCloseFrames backpressure deferral', () => {
 		expect(second.events.filter((e) => e.op === 'close')).toHaveLength(0);
 	});
 
+	it('keeps other deferred closes pending as individual sockets clear and drain', () => {
+		vi.useFakeTimers();
+		const first = createProtoSocket({ buffered: 8192 });
+		const second = createProtoSocket({ buffered: 8192 });
+		const third = createProtoSocket({ buffered: 8192 });
+		for (const socket of [first, second, third]) {
+			guardCloseFrames(socket.ws, { maxBackpressure: 4096, closeDrainTimeoutMs: 500 });
+		}
+		first.ws.end(1001, 'first');
+		second.ws.end(1013, 'second');
+		third.ws.end(4429, 'third');
+		expect(isClosePending(first.ws)).toBe(true);
+		expect(isClosePending(second.ws)).toBe(true);
+		expect(isClosePending(third.ws)).toBe(true);
+		expect(vi.getTimerCount()).toBe(3);
+
+		clearPendingClose(first.ws);
+		expect(isClosePending(first.ws)).toBe(false);
+		expect(isClosePending(second.ws)).toBe(true);
+		expect(isClosePending(third.ws)).toBe(true);
+		expect(flushPendingClose(first.ws)).toBe(false);
+		expect(vi.getTimerCount()).toBe(2);
+
+		second.ws._buffered = 0;
+		expect(flushPendingClose(second.ws)).toBe(true);
+		expect(isClosePending(second.ws)).toBe(false);
+		expect(isClosePending(third.ws)).toBe(true);
+		expect(vi.getTimerCount()).toBe(1);
+		expect(second.events.filter((event) => event.op === 'end')).toEqual([
+			{ op: 'end', args: [1013, 'second'], recoveryActive: false }
+		]);
+		expect(third.events.filter((event) => event.op === 'end')).toEqual([]);
+
+		third.ws._buffered = 0;
+		expect(flushPendingClose(third.ws)).toBe(true);
+		expect(isClosePending(third.ws)).toBe(false);
+		expect(flushPendingClose(first.ws)).toBe(false);
+		expect(vi.getTimerCount()).toBe(0);
+		expect(first.events.filter((event) => event.op === 'end')).toEqual([]);
+		expect(third.events.filter((event) => event.op === 'end')).toEqual([
+			{ op: 'end', args: [4429, 'third'], recoveryActive: false }
+		]);
+	});
+
+	it('shares pending-close count across duplicated close-frame module instances', async () => {
+		vi.useFakeTimers();
+		const otherUrl = pathToFileURL(path.join(ROOT, 'src/runtime/utils/close-frame.js')).href + '?dup=1';
+		const dup = await import(otherUrl);
+		const { ws, events } = createProtoSocket({ buffered: 8192 });
+		dup.guardCloseFrames(ws, { maxBackpressure: 4096, closeDrainTimeoutMs: 500 });
+		ws.end(4429, 'cross-bundle');
+		expect(dup.isClosePending(ws)).toBe(true);
+		expect(isClosePending(ws)).toBe(true);
+
+		ws._buffered = 0;
+		expect(flushPendingClose(ws)).toBe(true);
+		expect(dup.isClosePending(ws)).toBe(false);
+		expect(isClosePending(ws)).toBe(false);
+		expect(vi.getTimerCount()).toBe(0);
+		expect(events.filter((event) => event.op === 'end')).toEqual([
+			{ op: 'end', args: [4429, 'cross-bundle'], recoveryActive: false }
+		]);
+	});
+
 	it('skips deferral when maxBackpressure is 0 (unlimited)', () => {
 		vi.useFakeTimers();
 		const { ws, events } = createProtoSocket({ buffered: 999999 });
@@ -325,15 +455,19 @@ describe('pending-close interaction with cohort subscriptions, async subscribes,
 		guardSocketSubscribe(ws);
 		guardCloseFrames(ws, { maxBackpressure: 4096, closeDrainTimeoutMs: 500 });
 
-		ws.end(4429, 'budget');
-		expect(isClosePending(ws)).toBe(true);
-		expect(topicSet.size).toBe(0);
+		try {
+			ws.end(4429, 'budget');
+			expect(isClosePending(ws)).toBe(true);
+			expect(topicSet.size).toBe(0);
 
-		expect(subscribeToCohort(ws, 'room:1\0bin')).toBe(false);
-		expect(subscribeToCohort(ws, 'room:1\0json')).toBe(false);
-		expect(ws.subscribe('room:2')).toBe(false);
-		expect(events.filter((e) => e.op === 'subscribe')).toHaveLength(0);
-		expect(topicSet.size).toBe(0);
+			expect(subscribeToCohort(ws, 'room:1\0bin')).toBe(false);
+			expect(subscribeToCohort(ws, 'room:1\0json')).toBe(false);
+			expect(ws.subscribe('room:2')).toBe(false);
+			expect(events.filter((e) => e.op === 'subscribe')).toHaveLength(0);
+			expect(topicSet.size).toBe(0);
+		} finally {
+			clearPendingClose(ws);
+		}
 	});
 
 	it('refuses tracked subscribe attempts during a real guardCloseFrames pending close without accounting membership', () => {
@@ -501,10 +635,14 @@ describe('pending-close interaction with cohort subscriptions, async subscribes,
 			return true;
 		});
 
-		expect(gate.send(ws, '{"topic":"chat","event":"msg","data":"hi"}')).toBe(2);
-		expect(isClosePending(ws)).toBe(true);
-		expect(ctrlReceipt.status).toBe(2);
-		expect(dropCalls).toBe(1);
+		try {
+			expect(gate.send(ws, '{"topic":"chat","event":"msg","data":"hi"}')).toBe(2);
+			expect(isClosePending(ws)).toBe(true);
+			expect(ctrlReceipt.status).toBe(2);
+			expect(dropCalls).toBe(1);
+		} finally {
+			clearPendingClose(ws);
+		}
 	});
 
 	function createProtoTestApp() {
@@ -536,7 +674,8 @@ describe('pending-close interaction with cohort subscriptions, async subscribes,
 				for (const ws of sockets) if (ws.isSubscribed(topic)) n++;
 				return n;
 			},
-			connectProto({ simulateNativeClose = false } = {}) {
+			driveUpgrade(probe) { wsBehavior.upgrade(probe.res, probe.req, {}); },
+			connectProto({ simulateNativeClose = false, autoOpen = true, nativeCloseDelayMs = 0, nativeCloseFailures = 0, nativeEndFailures = 0, nativeCloseThrowAfterCallback = false, nativeEndCloseBeforeThrow = false } = {}) {
 				const headers = {
 					host: '127.0.0.1:3000',
 					upgrade: 'websocket',
@@ -565,14 +704,48 @@ describe('pending-close interaction with cohort subscriptions, async subscribes,
 					upgrade(ud) { upgradedUd = ud; }
 				};
 				wsBehavior.upgrade(res, req, {});
+				const deadlineIntents = [];
+				const closeCallbackCodes = [];
+				let completeNativeClose;
+				const nativeCloseCompleted = new Promise((resolve) => { completeNativeClose = resolve; });
 				const sock = createProtoSocket({
 					buffered: 0,
 					userData: upgradedUd,
-					onNativeClose: simulateNativeClose ? () => finishClose(1006) : undefined
+					onNativeEnd: nativeEndFailures > 0 ? () => {
+						nativeEndFailures--;
+						if (nativeEndCloseBeforeThrow) {
+							if (nativeCloseDelayMs > 0) setTimeout(() => finishClose(1006), nativeCloseDelayMs);
+							else finishClose(1006);
+						}
+						throw new Error('forced native end failure');
+					} : undefined,
+					onNativeClose: simulateNativeClose || nativeCloseFailures > 0 || nativeCloseThrowAfterCallback ? () => {
+						if (nativeCloseFailures > 0) {
+							nativeCloseFailures--;
+							throw new Error('forced native close failure');
+						}
+						if (simulateNativeClose) {
+							if (nativeCloseDelayMs > 0) setTimeout(() => finishClose(1006), nativeCloseDelayMs);
+							else finishClose(1006);
+						}
+						if (nativeCloseThrowAfterCallback) {
+							nativeCloseThrowAfterCallback = false;
+							throw new Error('forced native close failure after callback');
+						}
+					} : undefined
 				});
 				function finishClose(code = 1000) {
+					const intent = getCloseDeadlineIntent(sock.ws);
+					if (intent) {
+						deadlineIntents.push({
+							code: intent.code,
+							reason: Buffer.from(intent.message).toString('utf8')
+						});
+					}
+					closeCallbackCodes.push(code);
 					sockets.delete(sock.ws);
 					wsBehavior.close(sock.ws, code, new ArrayBuffer(0));
+					completeNativeClose(code);
 				}
 				sock.FakeUwsSocket.prototype.isSubscribed = function isSubscribed(t) { return sock.topicSet.has(t); };
 				sock.FakeUwsSocket.prototype.cork = function cork(fn) { return fn(); };
@@ -580,13 +753,18 @@ describe('pending-close interaction with cohort subscriptions, async subscribes,
 					return ipBytes.buffer.slice(ipBytes.byteOffset, ipBytes.byteOffset + ipBytes.byteLength);
 				};
 				sockets.add(sock.ws);
-				wsBehavior.open(sock.ws);
+				const open = () => wsBehavior.open(sock.ws);
+				if (autoOpen) open();
 				return {
 					...sock,
+					open,
+					deadlineIntents,
+					closeCallbackCodes,
+					nativeCloseCompleted,
 					drain() { wsBehavior.drain(sock.ws); },
 					deliverMessage(obj) {
 						const buf = Buffer.from(JSON.stringify(obj));
-						wsBehavior.message(sock.ws, buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength), false);
+						return wsBehavior.message(sock.ws, buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength), false);
 					},
 					finishClose
 				};
@@ -598,6 +776,716 @@ describe('pending-close interaction with cohort subscriptions, async subscribes,
 		};
 		return { app, uws };
 	}
+
+	it('defers a shadowed setup-failure close until createTestServer drains', async () => {
+		const { app, uws } = createProtoTestApp();
+		const openHook = vi.fn();
+		const closeHook = vi.fn();
+		const server = await createTestServer({
+			__app: app,
+			__uws: uws,
+			maxBackpressure: 4096,
+			closeDrainTimeoutMs: 200,
+			handler: { open: openHook, close: closeHook }
+		});
+		vi.useFakeTimers();
+		try {
+			const conn = app.connectProto({ autoOpen: false });
+			const shadow = installApplicationEndShadow(conn.ws);
+			conn.ws._buffered = 8192;
+			openWithEarlySetupFailure(conn.ws, conn.open);
+
+			expect(shadow).not.toHaveBeenCalled();
+			expect(conn.ws.end).toBe(shadow);
+			expect(conn.events.filter((event) => event.op === 'end' || event.op === 'close')).toEqual([]);
+			expect(isClosePending(conn.ws)).toBe(true);
+			expect(openHook).not.toHaveBeenCalled();
+			expect(closeHook).not.toHaveBeenCalled();
+
+			conn.ws._buffered = 0;
+			conn.drain();
+			expect(conn.events.filter((event) => event.op === 'end')).toEqual([
+				{ op: 'end', args: [1011, 'Connection setup failed'], recoveryActive: false }
+			]);
+			expect(isClosePending(conn.ws)).toBe(false);
+			expect(vi.getTimerCount()).toBe(1);
+			conn.finishClose(1011);
+			expect(vi.getTimerCount()).toBe(0);
+			expect(conn.closeCallbackCodes).toEqual([1011]);
+			expect(openHook).not.toHaveBeenCalled();
+			expect(closeHook).not.toHaveBeenCalled();
+		} finally {
+			await server.close();
+		}
+	});
+
+	it('cleans up a deferred setup-failure close when createTestServer closes before drain', async () => {
+		const { app, uws } = createProtoTestApp();
+		const openHook = vi.fn();
+		const closeHook = vi.fn();
+		const server = await createTestServer({
+			__app: app,
+			__uws: uws,
+			maxBackpressure: 4096,
+			closeDrainTimeoutMs: 200,
+			handler: { open: openHook, close: closeHook }
+		});
+		vi.useFakeTimers();
+		let serverClosed = false;
+		try {
+			const conn = app.connectProto({ autoOpen: false, simulateNativeClose: true });
+			const shadow = installApplicationEndShadow(conn.ws);
+			conn.ws._buffered = 8192;
+			openWithEarlySetupFailure(conn.ws, conn.open);
+
+			expect(isClosePending(conn.ws)).toBe(true);
+			expect(vi.getTimerCount()).toBe(2);
+			expect(conn.events.filter((event) => event.op === 'end' || event.op === 'close')).toEqual([]);
+
+			await server.close();
+			serverClosed = true;
+			expect(shadow).not.toHaveBeenCalled();
+			expect(isClosePending(conn.ws)).toBe(false);
+			expect(vi.getTimerCount()).toBe(0);
+			expect(conn.events.filter((event) => event.op === 'end')).toEqual([]);
+			expect(conn.events.filter((event) => event.op === 'close')).toHaveLength(1);
+			expect(conn.closeCallbackCodes).toEqual([1006]);
+			expect(openHook).not.toHaveBeenCalled();
+			expect(closeHook).not.toHaveBeenCalled();
+
+			vi.advanceTimersByTime(1000);
+			expect(conn.events.filter((event) => event.op === 'close')).toHaveLength(1);
+			expect(vi.getTimerCount()).toBe(0);
+		} finally {
+			if (!serverClosed) await server.close();
+		}
+	});
+
+	it('keeps the failed-open marker until a delayed registration-failure close callback arrives', async () => {
+		const { app, uws } = createProtoTestApp();
+		const openHook = vi.fn();
+		const closeHook = vi.fn();
+		const server = await createTestServer({
+			__app: app,
+			__uws: uws,
+			maxBackpressure: 4096,
+			closeDrainTimeoutMs: 50,
+			handler: { open: openHook, close: closeHook }
+		});
+		let closeStarted = false;
+		try {
+			const conn = app.connectProto({ autoOpen: false, simulateNativeClose: true, nativeCloseDelayMs: 10 });
+			installApplicationEndShadow(conn.ws);
+			conn.ws._buffered = 8192;
+			const originalAdd = server.wsConnections.add;
+			server.wsConnections.add = function (value) {
+				if (value === conn.ws) throw new Error('forced registration failure');
+				return originalAdd.call(this, value);
+			};
+			try {
+				conn.open();
+			} finally {
+				server.wsConnections.add = originalAdd;
+			}
+
+			expect(conn.ws.getUserData()[WS_SESSION_ID]).toEqual(expect.any(String));
+			expect(isClosePending(conn.ws)).toBe(true);
+			closeStarted = true;
+			await server.close();
+			expect(conn.closeCallbackCodes).toEqual([]);
+			expect(closeHook).not.toHaveBeenCalled();
+
+			await conn.nativeCloseCompleted;
+			await new Promise((resolve) => setTimeout(resolve, 60));
+			expect(conn.closeCallbackCodes).toEqual([1006]);
+			expect(conn.events.filter((event) => event.op === 'close')).toHaveLength(1);
+			expect(openHook).not.toHaveBeenCalled();
+			expect(closeHook).not.toHaveBeenCalled();
+		} finally {
+			if (!closeStarted) await server.close();
+		}
+	});
+
+	it('retries an initial end failure and transient fallback failures within bounded deadlines', async () => {
+		const { app, uws } = createProtoTestApp();
+		const openHook = vi.fn();
+		const closeHook = vi.fn();
+		const server = await createTestServer({
+			__app: app,
+			__uws: uws,
+			maxBackpressure: 4096,
+			closeDrainTimeoutMs: 50,
+			handler: { open: openHook, close: closeHook }
+		});
+		vi.useFakeTimers();
+		const conn = app.connectProto({ autoOpen: false, nativeEndFailures: 1, nativeCloseFailures: 2 });
+		installApplicationEndShadow(conn.ws);
+		openWithEarlySetupFailure(conn.ws, conn.open);
+
+		expect(conn.events.filter((event) => event.op === 'end')).toEqual([
+			{ op: 'end', args: [1011, 'Connection setup failed'], recoveryActive: false }
+		]);
+		expect(conn.events.filter((event) => event.op === 'close')).toHaveLength(0);
+		expect(isClosePending(conn.ws)).toBe(false);
+
+		await server.close();
+		expect(conn.events.filter((event) => event.op === 'close')).toHaveLength(0);
+		await vi.advanceTimersByTimeAsync(49);
+		expect(conn.events.filter((event) => event.op === 'close')).toHaveLength(0);
+		await vi.advanceTimersByTimeAsync(1);
+		expect(conn.events.filter((event) => event.op === 'close')).toHaveLength(1);
+		await server.close();
+		expect(conn.events.filter((event) => event.op === 'close')).toHaveLength(1);
+
+		await vi.advanceTimersByTimeAsync(50);
+		expect(conn.events.filter((event) => event.op === 'close')).toHaveLength(2);
+		await server.close();
+		expect(conn.events.filter((event) => event.op === 'close')).toHaveLength(2);
+		await vi.advanceTimersByTimeAsync(50);
+		expect(conn.events.filter((event) => event.op === 'close')).toHaveLength(2);
+		await server.close();
+		expect(conn.events.filter((event) => event.op === 'close')).toHaveLength(3);
+		await server.close();
+		expect(conn.events.filter((event) => event.op === 'close')).toHaveLength(3);
+		expect(vi.getTimerCount()).toBe(0);
+
+		conn.finishClose(1006);
+		await conn.nativeCloseCompleted;
+		expect(conn.closeCallbackCodes).toEqual([1006]);
+		expect(conn.events.filter((event) => event.op === 'close')).toHaveLength(3);
+		expect(openHook).not.toHaveBeenCalled();
+		expect(closeHook).not.toHaveBeenCalled();
+	});
+
+	it.each([0, 10])('does not fall back after initial end reports terminal and throws (%sms callback)', async (delayMs) => {
+		const { app, uws } = createProtoTestApp();
+		const openHook = vi.fn();
+		const closeHook = vi.fn();
+		const server = await createTestServer({
+			__app: app,
+			__uws: uws,
+			maxBackpressure: 4096,
+			closeDrainTimeoutMs: 50,
+			handler: { open: openHook, close: closeHook }
+		});
+		vi.useFakeTimers();
+		const conn = app.connectProto({
+			autoOpen: false,
+			nativeEndFailures: 1,
+			nativeEndCloseBeforeThrow: true,
+			nativeCloseDelayMs: delayMs
+		});
+		installApplicationEndShadow(conn.ws);
+		openWithEarlySetupFailure(conn.ws, conn.open);
+
+		expect(conn.events.filter((event) => event.op === 'end')).toHaveLength(1);
+		expect(conn.events.filter((event) => event.op === 'close')).toHaveLength(0);
+		if (delayMs === 0) {
+			expect(conn.closeCallbackCodes).toEqual([1006]);
+			expect(vi.getTimerCount()).toBe(0);
+		} else {
+			expect(conn.closeCallbackCodes).toEqual([]);
+		}
+		await server.close();
+		expect(conn.events.filter((event) => event.op === 'close')).toHaveLength(0);
+
+		if (delayMs > 0) {
+			await vi.advanceTimersByTimeAsync(delayMs - 1);
+			expect(conn.closeCallbackCodes).toEqual([]);
+			await vi.advanceTimersByTimeAsync(1);
+			expect(conn.closeCallbackCodes).toEqual([1006]);
+			expect(vi.getTimerCount()).toBe(0);
+		}
+		await conn.nativeCloseCompleted;
+		await server.close();
+		await vi.advanceTimersByTimeAsync(200);
+		expect(conn.events.filter((event) => event.op === 'close')).toHaveLength(0);
+		expect(vi.getTimerCount()).toBe(0);
+
+		conn.finishClose(1006);
+		conn.open();
+		expect(conn.closeCallbackCodes).toEqual([1006, 1006]);
+		expect(openHook).not.toHaveBeenCalled();
+		expect(closeHook).not.toHaveBeenCalled();
+	});
+
+	it('does not duplicate a delayed close that throws after scheduling its callback', async () => {
+		const { app, uws } = createProtoTestApp();
+		const openHook = vi.fn();
+		const closeHook = vi.fn();
+		const server = await createTestServer({
+			__app: app,
+			__uws: uws,
+			maxBackpressure: 4096,
+			closeDrainTimeoutMs: 50,
+			handler: { open: openHook, close: closeHook }
+		});
+		vi.useFakeTimers();
+		const conn = app.connectProto({
+			autoOpen: false,
+			nativeEndFailures: 1,
+			simulateNativeClose: true,
+			nativeCloseDelayMs: 10,
+			nativeCloseThrowAfterCallback: true
+		});
+		installApplicationEndShadow(conn.ws);
+		openWithEarlySetupFailure(conn.ws, conn.open);
+
+		expect(conn.events.filter((event) => event.op === 'close')).toHaveLength(0);
+		expect(conn.closeCallbackCodes).toEqual([]);
+		await server.close();
+		expect(conn.events.filter((event) => event.op === 'close')).toHaveLength(0);
+		await vi.advanceTimersByTimeAsync(50);
+		expect(conn.events.filter((event) => event.op === 'close')).toHaveLength(1);
+		await server.close();
+		expect(conn.events.filter((event) => event.op === 'close')).toHaveLength(1);
+		await vi.advanceTimersByTimeAsync(9);
+		expect(conn.events.filter((event) => event.op === 'close')).toHaveLength(1);
+		await vi.advanceTimersByTimeAsync(1);
+		await conn.nativeCloseCompleted;
+		expect(conn.closeCallbackCodes).toEqual([1006]);
+		expect(vi.getTimerCount()).toBe(0);
+
+		await server.close();
+		expect(conn.events.filter((event) => event.op === 'close')).toHaveLength(1);
+		conn.finishClose(1006);
+		conn.open();
+		expect(conn.closeCallbackCodes).toEqual([1006, 1006]);
+		expect(conn.events.filter((event) => event.op === 'close')).toHaveLength(1);
+		expect(openHook).not.toHaveBeenCalled();
+		expect(closeHook).not.toHaveBeenCalled();
+	});
+
+	it('expires permanent initial close failures after bounded attempts despite repeated teardown', async () => {
+		const { app, uws } = createProtoTestApp();
+		const openHook = vi.fn();
+		const closeHook = vi.fn();
+		const server = await createTestServer({
+			__app: app,
+			__uws: uws,
+			maxBackpressure: 4096,
+			closeDrainTimeoutMs: 50,
+			handler: { open: openHook, close: closeHook }
+		});
+		vi.useFakeTimers();
+		const conn = app.connectProto({ autoOpen: false, nativeEndFailures: 1, nativeCloseFailures: Infinity });
+		installApplicationEndShadow(conn.ws);
+		openWithEarlySetupFailure(conn.ws, conn.open);
+
+		for (let i = 0; i < 3; i++) await server.close();
+		expect(conn.events.filter((event) => event.op === 'close')).toHaveLength(0);
+		await vi.advanceTimersByTimeAsync(50);
+		expect(conn.events.filter((event) => event.op === 'close')).toHaveLength(1);
+		for (let i = 0; i < 3; i++) await server.close();
+		expect(conn.events.filter((event) => event.op === 'close')).toHaveLength(1);
+		await vi.advanceTimersByTimeAsync(50);
+		expect(conn.events.filter((event) => event.op === 'close')).toHaveLength(2);
+		for (let i = 0; i < 3; i++) await server.close();
+		expect(conn.events.filter((event) => event.op === 'close')).toHaveLength(2);
+
+		await vi.advanceTimersByTimeAsync(50);
+		expect(conn.events.filter((event) => event.op === 'close')).toHaveLength(2);
+		await server.close();
+		expect(conn.events.filter((event) => event.op === 'close')).toHaveLength(3);
+		for (let i = 0; i < 3; i++) await server.close();
+		expect(conn.events.filter((event) => event.op === 'close')).toHaveLength(3);
+		expect(vi.getTimerCount()).toBe(0);
+
+		conn.finishClose(1006);
+		conn.finishClose(1006);
+		conn.open();
+		expect(conn.closeCallbackCodes).toEqual([1006, 1006]);
+		expect(openHook).not.toHaveBeenCalled();
+		expect(closeHook).not.toHaveBeenCalled();
+	});
+
+	it('expires permanent close retention without requiring another teardown call', async () => {
+		const { app, uws } = createProtoTestApp();
+		const openHook = vi.fn();
+		const closeHook = vi.fn();
+		const server = await createTestServer({
+			__app: app,
+			__uws: uws,
+			maxBackpressure: 4096,
+			closeDrainTimeoutMs: 50,
+			handler: { open: openHook, close: closeHook }
+		});
+		vi.useFakeTimers();
+		const conn = app.connectProto({ autoOpen: false, nativeCloseFailures: Infinity });
+		installApplicationEndShadow(conn.ws);
+		conn.ws._buffered = 8192;
+		openWithEarlySetupFailure(conn.ws, conn.open);
+
+		await server.close();
+		expect(conn.events.filter((event) => event.op === 'close')).toHaveLength(1);
+		expect(vi.getTimerCount()).toBe(2);
+		await vi.advanceTimersByTimeAsync(50);
+		expect(conn.events.filter((event) => event.op === 'close')).toHaveLength(1);
+		await vi.advanceTimersByTimeAsync(150);
+		expect(conn.events.filter((event) => event.op === 'close')).toHaveLength(1);
+		expect(vi.getTimerCount()).toBe(0);
+
+		await server.close();
+		await server.close();
+		expect(conn.events.filter((event) => event.op === 'close')).toHaveLength(1);
+		conn.finishClose(1006);
+		conn.finishClose(1006);
+		expect(openHook).not.toHaveBeenCalled();
+		expect(closeHook).not.toHaveBeenCalled();
+	});
+
+	it('releases a no-callback failed open after teardown but retains its hook marker', async () => {
+		const { app, uws } = createProtoTestApp();
+		const openHook = vi.fn();
+		const closeHook = vi.fn();
+		const server = await createTestServer({
+			__app: app,
+			__uws: uws,
+			maxBackpressure: 4096,
+			closeDrainTimeoutMs: 50,
+			handler: { open: openHook, close: closeHook }
+		});
+		const conn = app.connectProto({ autoOpen: false });
+		installApplicationEndShadow(conn.ws);
+		conn.ws._buffered = 8192;
+		openWithEarlySetupFailure(conn.ws, conn.open);
+		expect(isClosePending(conn.ws)).toBe(true);
+
+		await server.close();
+		expect(isClosePending(conn.ws)).toBe(false);
+		expect(conn.events.filter((event) => event.op === 'close')).toHaveLength(1);
+		expect(conn.closeCallbackCodes).toEqual([]);
+		await server.close();
+		expect(conn.events.filter((event) => event.op === 'close')).toHaveLength(1);
+
+		setTimeout(() => conn.finishClose(1006), 10);
+		await conn.nativeCloseCompleted;
+		await new Promise((resolve) => setTimeout(resolve, 60));
+		expect(conn.closeCallbackCodes).toEqual([1006]);
+		expect(conn.events.filter((event) => event.op === 'close')).toHaveLength(1);
+		expect(openHook).not.toHaveBeenCalled();
+		expect(closeHook).not.toHaveBeenCalled();
+	});
+
+	it('retries a transient teardown close error on the next close after the retry deadline', async () => {
+		const { app, uws } = createProtoTestApp();
+		const openHook = vi.fn();
+		const closeHook = vi.fn();
+		const server = await createTestServer({
+			__app: app,
+			__uws: uws,
+			maxBackpressure: 4096,
+			closeDrainTimeoutMs: 50,
+			handler: { open: openHook, close: closeHook }
+		});
+		vi.useFakeTimers();
+		const conn = app.connectProto({ autoOpen: false, nativeCloseFailures: 1 });
+		installApplicationEndShadow(conn.ws);
+		conn.ws._buffered = 8192;
+		openWithEarlySetupFailure(conn.ws, conn.open);
+
+		await server.close();
+		expect(isClosePending(conn.ws)).toBe(false);
+		expect(conn.events.filter((event) => event.op === 'close')).toHaveLength(1);
+		expect(conn.closeCallbackCodes).toEqual([]);
+		await server.close();
+		expect(conn.events.filter((event) => event.op === 'close')).toHaveLength(1);
+
+		await vi.advanceTimersByTimeAsync(50);
+		expect(conn.events.filter((event) => event.op === 'close')).toHaveLength(1);
+		await server.close();
+		expect(isClosePending(conn.ws)).toBe(false);
+		expect(conn.events.filter((event) => event.op === 'close')).toHaveLength(2);
+		await server.close();
+		expect(conn.events.filter((event) => event.op === 'close')).toHaveLength(2);
+		expect(vi.getTimerCount()).toBe(0);
+
+		conn.finishClose(1006);
+		await conn.nativeCloseCompleted;
+		expect(conn.closeCallbackCodes).toEqual([1006]);
+		expect(conn.events.filter((event) => event.op === 'close')).toHaveLength(2);
+		expect(openHook).not.toHaveBeenCalled();
+		expect(closeHook).not.toHaveBeenCalled();
+	});
+
+	it.each(['immediate', 'deferred'])('refuses a late upgrade on the %s admission path', async (mode) => {
+		const { app, uws } = createProtoTestApp();
+		const openHook = vi.fn();
+		const closeHook = vi.fn();
+		let notifyShutdownStarted;
+		let releaseShutdown;
+		let resolveUpgrade;
+		const shutdownStarted = new Promise((resolve) => { notifyShutdownStarted = resolve; });
+		const shutdownGate = new Promise((resolve) => { releaseShutdown = resolve; });
+		const handler = {
+			open: openHook,
+			close: closeHook,
+			shutdown() {
+				notifyShutdownStarted();
+				return shutdownGate;
+			}
+		};
+		if (mode === 'deferred') {
+			handler.upgrade = () => new Promise((resolve) => { resolveUpgrade = resolve; });
+		}
+		const server = await createTestServer({
+			__app: app,
+			__uws: uws,
+			maxBackpressure: 4096,
+			closeDrainTimeoutMs: 50,
+			handler
+		});
+		const probe = createProtoUpgradeProbe();
+		if (mode === 'deferred') app.driveUpgrade(probe);
+		const closing = server.close();
+		await shutdownStarted;
+		try {
+			if (mode === 'immediate') {
+				app.driveUpgrade(probe);
+			} else {
+				resolveUpgrade({});
+				await new Promise((resolve) => setImmediate(resolve));
+				await new Promise((resolve) => setImmediate(resolve));
+			}
+
+			expect(probe.response.upgradeCalls).toBe(0);
+			expect(probe.response.status).toBe('503 Service Unavailable');
+			expect(probe.response.body).toBe('Server is at upgrade capacity, please retry');
+			expect(probe.userData).toBeNull();
+		} finally {
+			releaseShutdown();
+			await closing;
+		}
+		expect(openHook).not.toHaveBeenCalled();
+		expect(closeHook).not.toHaveBeenCalled();
+		await server.close();
+	});
+
+	it('cleans up a failed open registered between teardown sweeps', async () => {
+		const { app, uws } = createProtoTestApp();
+		const openHook = vi.fn();
+		const closeHook = vi.fn();
+		let notifyShutdownStarted;
+		let releaseShutdown;
+		const shutdownStarted = new Promise((resolve) => { notifyShutdownStarted = resolve; });
+		const shutdownGate = new Promise((resolve) => { releaseShutdown = resolve; });
+		const server = await createTestServer({
+			__app: app,
+			__uws: uws,
+			maxBackpressure: 4096,
+			closeDrainTimeoutMs: 50,
+			handler: {
+				open: openHook,
+				close: closeHook,
+				shutdown() {
+					notifyShutdownStarted();
+					return shutdownGate;
+				}
+			}
+		});
+		const conn = app.connectProto({ autoOpen: false, simulateNativeClose: true, nativeCloseDelayMs: 10 });
+		installApplicationEndShadow(conn.ws);
+		conn.ws._buffered = 8192;
+		const closing = server.close();
+		await shutdownStarted;
+		try {
+			openWithEarlySetupFailure(conn.ws, conn.open);
+			expect(isClosePending(conn.ws)).toBe(true);
+			expect(conn.events.filter((event) => event.op === 'close')).toEqual([]);
+		} finally {
+			releaseShutdown();
+			await closing;
+		}
+
+		await conn.nativeCloseCompleted;
+		await new Promise((resolve) => setTimeout(resolve, 60));
+		expect(isClosePending(conn.ws)).toBe(false);
+		expect(conn.events.filter((event) => event.op === 'end')).toEqual([]);
+		expect(conn.events.filter((event) => event.op === 'close')).toHaveLength(1);
+		expect(conn.closeCallbackCodes).toEqual([1006]);
+		expect(openHook).not.toHaveBeenCalled();
+		expect(closeHook).not.toHaveBeenCalled();
+		await server.close();
+		expect(conn.events.filter((event) => event.op === 'close')).toHaveLength(1);
+	});
+
+	it('keeps a shadowed setup-failure close intent at the createTestServer drain deadline', async () => {
+		const { app, uws } = createProtoTestApp();
+		const openHook = vi.fn();
+		const closeHook = vi.fn();
+		const server = await createTestServer({
+			__app: app,
+			__uws: uws,
+			maxBackpressure: 4096,
+			closeDrainTimeoutMs: 200,
+			handler: { open: openHook, close: closeHook }
+		});
+		vi.useFakeTimers();
+		try {
+			const conn = app.connectProto({ autoOpen: false, simulateNativeClose: true });
+			const shadow = installApplicationEndShadow(conn.ws);
+			conn.ws._buffered = 8192;
+			openWithEarlySetupFailure(conn.ws, conn.open);
+
+			expect(shadow).not.toHaveBeenCalled();
+			expect(isClosePending(conn.ws)).toBe(true);
+			vi.advanceTimersByTime(199);
+			expect(conn.events.filter((event) => event.op === 'end' || event.op === 'close')).toEqual([]);
+
+			vi.advanceTimersByTime(1);
+			expect(conn.events.filter((event) => event.op === 'end')).toEqual([]);
+			expect(conn.events.filter((event) => event.op === 'close')).toHaveLength(1);
+			expect(isClosePending(conn.ws)).toBe(false);
+			expect(conn.closeCallbackCodes).toEqual([1006]);
+			expect(conn.deadlineIntents).toEqual([
+				{ code: 1011, reason: 'Connection setup failed' }
+			]);
+			expect(vi.getTimerCount()).toBe(0);
+			expect(openHook).not.toHaveBeenCalled();
+			expect(closeHook).not.toHaveBeenCalled();
+		} finally {
+			await server.close();
+		}
+	});
+
+	it('force-closes a drained failed-open socket on the next teardown after its grace window', async () => {
+		const { app, uws } = createProtoTestApp();
+		const openHook = vi.fn();
+		const messageHook = vi.fn();
+		const drainHook = vi.fn();
+		const closeHook = vi.fn();
+		const server = await createTestServer({
+			__app: app,
+			__uws: uws,
+			maxBackpressure: 4096,
+			closeDrainTimeoutMs: 50,
+			handler: { open: openHook, message: messageHook, drain: drainHook, close: closeHook }
+		});
+		vi.useFakeTimers();
+		try {
+			const conn = app.connectProto({ autoOpen: false });
+			installApplicationEndShadow(conn.ws);
+			conn.ws._buffered = 8192;
+			openWithEarlySetupFailure(conn.ws, conn.open);
+			expect(isClosePending(conn.ws)).toBe(true);
+
+			// Drain flushes native end(1011) and clears pending-close, but the native
+			// close callback never arrives before server teardown.
+			conn.ws._buffered = 0;
+			conn.drain();
+			expect(isClosePending(conn.ws)).toBe(false);
+
+			// Subsequent messages and drains after flush must not throw or run app hooks.
+			await expect(conn.deliverMessage({ type: 'ping' })).resolves.toBeUndefined();
+			conn.drain();
+			expect(messageHook).not.toHaveBeenCalled();
+			expect(drainHook).not.toHaveBeenCalled();
+
+			// First teardown arms the grace window; second teardown after the grace window
+			// must actually force-close instead of re-arming forever.
+			await server.close();
+			expect(conn.events.filter((event) => event.op === 'close')).toHaveLength(0);
+			await vi.advanceTimersByTimeAsync(50);
+			await server.close();
+			expect(conn.events.filter((event) => event.op === 'close')).toHaveLength(1);
+			expect(vi.getTimerCount()).toBe(0);
+			expect(openHook).not.toHaveBeenCalled();
+			expect(closeHook).not.toHaveBeenCalled();
+		} finally {
+			await server.close();
+		}
+	});
+
+	it.each(['immediate', 'deferred'])('releases admission permits when %s draining refusal throws while writing 503', async (mode) => {
+		const { app, uws } = createProtoTestApp();
+		let notifyShutdownStarted;
+		let releaseShutdown;
+		const shutdownStarted = new Promise((resolve) => { notifyShutdownStarted = resolve; });
+		const shutdownGate = new Promise((resolve) => { releaseShutdown = resolve; });
+		let headroom = null;
+		const rejectedReasons = [];
+		const metrics = {
+			counter(name) {
+				return {
+					inc(labels) {
+						if (name === 'upgrade_rejected_total') rejectedReasons.push(labels?.reason);
+					}
+				};
+			},
+			gauge(name) {
+				return {
+					set(val) {
+						if (name === 'ws_connection_headroom') headroom = val;
+					},
+					inc() {},
+					dec() {}
+				};
+			},
+			histogram() { return { observe() {} }; }
+		};
+		const upgradeSpy = vi.fn(() => ({}));
+		const handler = {
+			shutdown() {
+				notifyShutdownStarted();
+				return shutdownGate;
+			}
+		};
+		if (mode === 'deferred') handler.upgrade = upgradeSpy;
+		const server = await createTestServer({
+			__app: app,
+			__uws: uws,
+			metrics,
+			upgradeAdmission: { maxConcurrent: 1, maxConnections: 1 },
+			handler
+		});
+		const probe = createProtoUpgradeProbe();
+		probe.res.cork = () => { throw new Error('socket aborted during 503 write'); };
+		const closing = server.close();
+		await shutdownStarted;
+		try {
+			if (mode === 'immediate') {
+				expect(() => app.driveUpgrade(probe)).not.toThrow();
+			} else {
+				app.driveUpgrade(probe);
+				await new Promise((resolve) => setImmediate(resolve));
+				await new Promise((resolve) => setImmediate(resolve));
+			}
+			// Both maxConcurrent=1 and maxConnections=1 permits must have been released
+			// before res.cork threw: headroom is restored to 1, and on deferred mode
+			// probe2 reaches handler.upgrade (impossible if either permit leaked).
+			expect(headroom).toBe(1);
+			const probe2 = createProtoUpgradeProbe();
+			app.driveUpgrade(probe2);
+			if (mode === 'deferred') {
+				await new Promise((resolve) => setImmediate(resolve));
+				await new Promise((resolve) => setImmediate(resolve));
+				expect(upgradeSpy).toHaveBeenCalledTimes(2);
+			}
+			expect(headroom).toBe(1);
+			expect(probe2.response.status).toBe('503 Service Unavailable');
+			expect(probe2.response.upgradeCalls).toBe(0);
+			// If maxConnections leaked, probe2 would record 'connection_capacity'
+			// instead of 'over_capacity' (and on deferred mode never reach upgradeSpy).
+			expect(rejectedReasons).toEqual(['over_capacity', 'over_capacity']);
+		} finally {
+			releaseShutdown();
+			await closing;
+		}
+	});
+
+	it('fails fast without side effects when guardedEnd runs on a socket without prototype end()', () => {
+		const ws = Object.create(null);
+		ws.end = undefined;
+		expect(() => {
+			guardCloseFrames(ws, { maxBackpressure: 4096, closeDrainTimeoutMs: 500 });
+		}).not.toThrow();
+		// Mutating prototype after guardCloseFrames must fail fast in guardedEnd.
+		const sock = createProtoSocket({ buffered: 8192 });
+		guardCloseFrames(sock.ws, { maxBackpressure: 4096, closeDrainTimeoutMs: 500 });
+		Object.setPrototypeOf(sock.ws, Object.create(null));
+		expect(() => sock.ws.end(4429, 'budget')).toThrow(TypeError);
+		expect(isClosePending(sock.ws)).toBe(false);
+	});
 
 	it('reports explicit server close intent at the createTestServer drain deadline', async () => {
 		const { app, uws } = createProtoTestApp();
@@ -838,15 +1726,25 @@ describe('closeDrainTimeoutMs config guards', () => {
 });
 
 describeUWS('built production handler backpressure-safe close wiring (in-process)', () => {
-	it('builds the closebackpressure variant and defers 4429/4403/1013 closes until drain', async () => {
+	let capturedWsBehavior = null;
+	let getBuiltCloseDeadlineIntent;
+	let isBuiltClosePending;
+	let builtCloseAppSocketsAgain;
+	let sendControl;
+	let CONTROL_GONE;
+	let joinSharedCohort;
+	let sharedWireIdRefs;
+
+	beforeAll(async () => {
 		expect(buildFixtureOnce('closebackpressure')).toBe(true);
 		const builtDir = path.join(ROOT, 'test/fixture', variantOut('closebackpressure'));
 		const configMod = await import(pathToFileURL(path.join(builtDir, 'handler/config.js')).href);
-		const { sendControl, CONTROL_GONE } = await import(pathToFileURL(path.join(builtDir, 'handler/control-egress.js')).href);
-		const { joinSharedCohort } = await import(pathToFileURL(path.join(builtDir, 'handler/cohort.js')).href);
-		const { sharedWireIdRefs } = await import(pathToFileURL(path.join(builtDir, 'handler/shared-wire-id.js')).href);
+		({ sendControl, CONTROL_GONE } = await import(pathToFileURL(path.join(builtDir, 'handler/control-egress.js')).href));
+		({ joinSharedCohort } = await import(pathToFileURL(path.join(builtDir, 'handler/cohort.js')).href));
+		({ sharedWireIdRefs } = await import(pathToFileURL(path.join(builtDir, 'handler/shared-wire-id.js')).href));
+		({ getCloseDeadlineIntent: getBuiltCloseDeadlineIntent, isClosePending: isBuiltClosePending } = await import(pathToFileURL(path.join(builtDir, 'utils/close-frame.js')).href));
+		({ closeAppSocketsAgain: builtCloseAppSocketsAgain } = await import(pathToFileURL(path.join(builtDir, 'handler/lifecycle.js')).href));
 
-		let capturedWsBehavior = null;
 		const origWs = configMod.app.ws.bind(configMod.app);
 		configMod.app.ws = (pattern, behavior) => {
 			capturedWsBehavior = behavior;
@@ -855,39 +1753,54 @@ describeUWS('built production handler backpressure-safe close wiring (in-process
 
 		await import(pathToFileURL(path.join(builtDir, 'handler.js')).href);
 		expect(capturedWsBehavior).not.toBeNull();
+	}, 400000);
 
-		function runUpgrade() {
-			const headers = {
-				host: '127.0.0.1:3000',
-				upgrade: 'websocket',
-				connection: 'Upgrade',
-				'sec-websocket-key': 'dGhlIHNhbXBsZSBub25jZQ==',
-				'sec-websocket-version': '13',
-				origin: 'http://127.0.0.1:3000'
-			};
-			const ipBytes = Buffer.from('198.51.100.20');
-			let upgradedUd = null;
-			const req = {
-				getHeader: (k) => headers[String(k).toLowerCase()] ?? '',
-				forEach: (fn) => { for (const [k, v] of Object.entries(headers)) fn(k, v); },
-				getUrl: () => '/ws',
-				getQuery: () => '',
-				getMethod: () => 'get'
-			};
-			const res = {
-				cork(fn) { fn(); return this; },
-				writeStatus() { return this; },
-				writeHeader() { return this; },
-				end() { return this; },
-				onAborted() { return this; },
-				getRemoteAddressAsText() { return ipBytes.buffer.slice(ipBytes.byteOffset, ipBytes.byteOffset + ipBytes.byteLength); },
-				getProxiedRemoteAddressAsText() { return new ArrayBuffer(0); },
-				upgrade(ud) { upgradedUd = ud; }
-			};
-			capturedWsBehavior.upgrade(res, req, {});
-			expect(upgradedUd).not.toBeNull();
-			return upgradedUd;
-		}
+	function runUpgrade() {
+		const headers = {
+			host: '127.0.0.1:3000',
+			upgrade: 'websocket',
+			connection: 'Upgrade',
+			'sec-websocket-key': 'dGhlIHNhbXBsZSBub25jZQ==',
+			'sec-websocket-version': '13',
+			origin: 'http://127.0.0.1:3000'
+		};
+		const ipBytes = Buffer.from('198.51.100.20');
+		let upgradedUd = null;
+		const req = {
+			getHeader: (k) => headers[String(k).toLowerCase()] ?? '',
+			forEach: (fn) => { for (const [k, v] of Object.entries(headers)) fn(k, v); },
+			getUrl: () => '/ws',
+			getQuery: () => '',
+			getMethod: () => 'get'
+		};
+		const res = {
+			cork(fn) { fn(); return this; },
+			writeStatus() { return this; },
+			writeHeader() { return this; },
+			end() { return this; },
+			onAborted() { return this; },
+			getRemoteAddressAsText() { return ipBytes.buffer.slice(ipBytes.byteOffset, ipBytes.byteOffset + ipBytes.byteLength); },
+			getProxiedRemoteAddressAsText() { return new ArrayBuffer(0); },
+			upgrade(ud) { upgradedUd = ud; }
+		};
+		capturedWsBehavior.upgrade(res, req, {});
+		expect(upgradedUd).not.toBeNull();
+		return upgradedUd;
+	}
+
+	function readHookCalls(id) {
+		const observer = createProtoSocket({ buffered: 0, userData: runUpgrade() });
+		capturedWsBehavior.open(observer.ws);
+		const status = new TextEncoder().encode(JSON.stringify({ type: 'status', id }));
+		capturedWsBehavior.message(observer.ws, status.buffer, false);
+		const reply = observer.events.filter((event) => event.op === 'send').map((event) => {
+			return JSON.parse(Buffer.from(event.payload).toString('utf8'));
+		}).find((frame) => frame.event === 'status');
+		capturedWsBehavior.close(observer.ws, 1000, new ArrayBuffer(0));
+		return reply?.data?.hooks;
+	}
+
+	it('defers 4429/4403/1013 closes until drain', async () => {
 
 		for (const [code, reason] of [
 			[4429, 'control frame budget exhausted'],
@@ -956,4 +1869,86 @@ describeUWS('built production handler backpressure-safe close wiring (in-process
 		expect(reply?.data?.closed).toMatchObject({ code: 4429, reason: 'stalled' });
 		capturedWsBehavior.close(observer.ws, 1000, new ArrayBuffer(0));
 	}, 400000);
+
+	it('defers shadowed setup-failure closes and preserves their drain deadline intent', async () => {
+		vi.useFakeTimers();
+		const drainUd = runUpgrade();
+		drainUd.bpId = 'setup-failure-drain';
+		const drained = createProtoSocket({ buffered: 131072, userData: drainUd });
+		const drainShadow = installApplicationEndShadow(drained.ws);
+		openWithEarlySetupFailure(drained.ws, () => capturedWsBehavior.open(drained.ws));
+
+		expect(drainShadow).not.toHaveBeenCalled();
+		expect(drained.ws.end).toBe(drainShadow);
+		expect(drained.events.filter((event) => event.op === 'end' || event.op === 'close')).toEqual([]);
+		expect(isBuiltClosePending(drained.ws)).toBe(true);
+
+		drained.ws._buffered = 0;
+		capturedWsBehavior.drain(drained.ws);
+		expect(drained.events.filter((event) => event.op === 'end')).toEqual([
+			{ op: 'end', args: [1011, 'Connection setup failed'], recoveryActive: false }
+		]);
+		expect(isBuiltClosePending(drained.ws)).toBe(false);
+		expect(vi.getTimerCount()).toBe(0);
+		capturedWsBehavior.close(drained.ws, 1011, new ArrayBuffer(0));
+		expect(readHookCalls('setup-failure-drain')).toEqual([]);
+
+		const deadlineUd = runUpgrade();
+		deadlineUd.bpId = 'setup-failure-deadline';
+		let observedIntent;
+		const deadline = createProtoSocket({
+			buffered: 131072,
+			userData: deadlineUd,
+			onNativeClose: (ws) => {
+				const intent = getBuiltCloseDeadlineIntent(ws);
+				observedIntent = intent && {
+					code: intent.code,
+					reason: Buffer.from(intent.message).toString('utf8')
+				};
+				capturedWsBehavior.close(ws, 1006, new ArrayBuffer(0));
+			}
+		});
+		const deadlineShadow = installApplicationEndShadow(deadline.ws);
+		openWithEarlySetupFailure(deadline.ws, () => capturedWsBehavior.open(deadline.ws));
+
+		expect(deadlineShadow).not.toHaveBeenCalled();
+		expect(isBuiltClosePending(deadline.ws)).toBe(true);
+		vi.advanceTimersByTime(399);
+		expect(deadline.events.filter((event) => event.op === 'end' || event.op === 'close')).toEqual([]);
+
+		vi.advanceTimersByTime(1);
+		expect(deadline.events.filter((event) => event.op === 'end')).toEqual([]);
+		expect(deadline.events.filter((event) => event.op === 'close')).toHaveLength(1);
+		expect(isBuiltClosePending(deadline.ws)).toBe(false);
+		expect(observedIntent).toEqual({ code: 1011, reason: 'Connection setup failed' });
+		expect(vi.getTimerCount()).toBe(0);
+		expect(readHookCalls('setup-failure-deadline')).toEqual([]);
+
+		// Late message/drain after flush and before native close must not throw or run hooks,
+		// and teardown must clear any remaining failed-open pending-close timers.
+		const postFlushUd = runUpgrade();
+		postFlushUd.bpId = 'setup-failure-post-flush';
+		const postFlush = createProtoSocket({ buffered: 131072, userData: postFlushUd });
+		openWithEarlySetupFailure(postFlush.ws, () => capturedWsBehavior.open(postFlush.ws));
+		postFlush.ws._buffered = 0;
+		capturedWsBehavior.drain(postFlush.ws);
+		expect(isBuiltClosePending(postFlush.ws)).toBe(false);
+		expect(() => capturedWsBehavior.drain(postFlush.ws)).not.toThrow();
+		await expect(capturedWsBehavior.message(postFlush.ws, new TextEncoder().encode('{"type":"ping"}').buffer, false)).resolves.toBeUndefined();
+		capturedWsBehavior.close(postFlush.ws, 1011, new ArrayBuffer(0));
+		capturedWsBehavior.open(postFlush.ws);
+		expect(readHookCalls('setup-failure-post-flush')).toEqual([]);
+
+		const teardownUd = runUpgrade();
+		teardownUd.bpId = 'setup-failure-teardown';
+		const teardown = createProtoSocket({ buffered: 131072, userData: teardownUd });
+		openWithEarlySetupFailure(teardown.ws, () => capturedWsBehavior.open(teardown.ws));
+		expect(isBuiltClosePending(teardown.ws)).toBe(true);
+		expect(vi.getTimerCount()).toBe(1);
+		builtCloseAppSocketsAgain();
+		expect(isBuiltClosePending(teardown.ws)).toBe(false);
+		expect(vi.getTimerCount()).toBe(0);
+		capturedWsBehavior.close(teardown.ws, 1006, new ArrayBuffer(0));
+		expect(readHookCalls('setup-failure-teardown')).toEqual([]);
+	});
 });

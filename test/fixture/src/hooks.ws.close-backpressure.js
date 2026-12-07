@@ -1,6 +1,7 @@
 const targets = new Map();
 const closedInfo = new Map();
 const endedAtById = new Map();
+const hookCalls = new Map();
 const pumping = new Set();
 const filler = new Uint8Array(32768).fill(0xab);
 
@@ -58,6 +59,18 @@ async function saturateUntilZeroWindow(ws) {
 	}
 }
 
+function recordHook(ws, hook) {
+	const id = ws.getUserData()?.bpId;
+	if (!id) return;
+	const calls = hookCalls.get(id) ?? [];
+	calls.push(hook);
+	hookCalls.set(id, calls);
+}
+
+export function open(ws) {
+	recordHook(ws, 'open');
+}
+
 export function drain(ws) {
 	if (!pumping.has(ws)) return;
 	for (let i = 0; i < 1024; i++) {
@@ -105,12 +118,14 @@ export async function message(ws, { data, platform }) {
 		reply('status', {
 			id: msg.id,
 			liveConnections: platform.connections,
-			closed: closedInfo.get(msg.id) ?? null
+			closed: closedInfo.get(msg.id) ?? null,
+			hooks: hookCalls.get(msg.id) ?? []
 		});
 	}
 }
 
 export function close(ws, ctx) {
+	recordHook(ws, 'close');
 	pumping.delete(ws);
 	const id = ws.getUserData()?.bpId;
 	if (!id) return;

@@ -1429,7 +1429,12 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// Re-pinned for seq.epoch:1: dispatchIngressFrame rejects 0x04 frames
 	// via parsed.epoch !== undefined without touching inbound frame bytes
 	// outside parseBinaryFrame.
-	ingress: '239f3d72dd8abf40c9210aff79e11b1196bcfdf3a61c5d000d06536538c24251',
+	// Re-pinned for close-frame.js trusted setup-failure dispatch, own-end
+	// guard registration, fail-fast proto.end check, and shared globalThis
+	// zero-pending count guards (plus state.js failedOpenPendingCloses Set):
+	// scalar/Set bookkeeping and conditional WeakMap reads only; frame byte
+	// and copy paths are unchanged.
+	ingress: '822995e4e69a5bf67b60ec85541ed1cea7e3308b805d76b59acd69d154198a81',
 	// Re-pinned for the publishWireBatch stamping-loop change: the
 	// drift is three scalar locals (a running highest seq and message/byte
 	// accumulators) plus the move of `maxSeenSeq.set`, `stats.m/b` and
@@ -2808,7 +2813,12 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// frame-byte copy entered. Also simplified the mixed-epoch capability
 	// gate in publishGameToRoom to capCounts.has(REPLAY_GENERATION_CAP)
 	// (no byte-owning change).
-	platform: 'cade715c5afdaf5d1bec5e7b168b325b0cefb59426db0e28a8d183f72af7cc2c',
+	// Re-pinned for close-frame.js trusted setup-failure dispatch, own-end
+	// guard registration, fail-fast proto.end check, and shared globalThis
+	// zero-pending count guards (plus state.js failedOpenPendingCloses Set):
+	// scalar/Set bookkeeping and conditional WeakMap reads only; frame byte
+	// and copy paths are unchanged.
+	platform: '60fde37f954cb34230f56968cfeade4b3ff2c040919e7949c006640a500ccca9',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,
@@ -3403,7 +3413,12 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// Re-pinned for seq.epoch:1 replay generation fan-out: wire-fanout builds
 	// 0x04 frames via buildBinaryGenerationFrame (one allocation, one copy)
 	// and selects epoch JSON envelopes for seq.epoch:1 subscribers.
-	'wire-fanout': '3bdc085f5cd8ab27bf82c8ae61e9974382048edf7b0114bcbad8f2143bd458b3',
+	// Re-pinned for close-frame.js trusted setup-failure dispatch, own-end
+	// guard registration, fail-fast proto.end check, and shared globalThis
+	// zero-pending count guards (plus state.js failedOpenPendingCloses Set):
+	// scalar/Set bookkeeping and conditional WeakMap reads only; frame byte
+	// and copy paths are unchanged.
+	'wire-fanout': '75e8b6413dfc0d016f4d11ebe08e4c3f9e26c25384aca76e5ac6fa50b793dd4e',
 	// Re-pinned for the replenish backlog report, whose drift is this graph's
 	// own root module: requestNFrame's optional `queued` serialization arm (a
 	// client-to-server control-frame builder, called on no server frame path)
@@ -3587,7 +3602,11 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// Re-pinned for seq.epoch:1: ws-symbols.js adds WS_SYNC_TOPIC_EPOCH (one
 	// Symbol.for declaration) reached transitively from utils.js;
 	// delivery-authorization.js itself is untouched.
-	'delivery-authorization': '0c43310233f28c416941f0a9c2ea10db222cf7f32e5b33d997e4fed97bb8e26c',
+	// Re-pinned for close-frame.js trusted setup-failure dispatch, own-end
+	// guard registration, fail-fast proto.end check, and shared globalThis
+	// zero-pending count guards: scalar bookkeeping and conditional WeakMap
+	// reads only; frame byte and copy paths are unchanged.
+	'delivery-authorization': '70734d9d5b3de65a7eb32074addc3829888cf73dc1db66a994f53caa9c1fe8d2',
 });
 /**
  * Insert a mutation at its marker. A marker that no longer occurs in the source

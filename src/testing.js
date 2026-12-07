@@ -36,7 +36,7 @@ import { runUnsubscribeHook } from './runtime/utils/unsubscribe-hook.js';
 import { authorizeResumeTopics, replayDeniedFrame, takeDeferredRecover, takeDeferredRecovers, returnDeferredRecover } from './runtime/utils/resume-authorization.js';
 import { createOpenContext, getMountedMessageHook, runOpenHook, runDrainHook, runCloseHook } from './runtime/utils/hook-boundary.js';
 import { guardSocketTopics, subscribeToCohort } from './runtime/utils/subscription-topics.js';
-import { DEFAULT_CLOSE_DRAIN_TIMEOUT_MS, guardCloseFrames, closeFrameReason, isClosePending, flushPendingClose, clearPendingClose, getCloseDeadlineIntent, isDeferredRecoveryClose } from './runtime/utils/close-frame.js';
+import { DEFAULT_CLOSE_DRAIN_TIMEOUT_MS, guardCloseFrames, endWithCloseGuard, closeFrameReason, isClosePending, flushPendingClose, clearPendingClose, getCloseDeadlineIntent, isDeferredRecoveryClose } from './runtime/utils/close-frame.js';
 import { LEAVE_CLOSE_CODE } from './runtime/utils/close-contract.js';
 import { createConnectionPermitCarrier } from './runtime/utils/connection-permit.js';
 import { installAttribution, createAttributionFailureReporter } from './runtime/utils/attribution.js';
@@ -46,7 +46,8 @@ import {
 	assertWireSubscribeAuthorization,
 	assertProtectiveNumber,
 	assertSharedOptionValues,
-	DEFAULT_MAX_PAYLOAD_LENGTH
+	DEFAULT_MAX_PAYLOAD_LENGTH,
+	MAX_TIMER_INTERVAL_MS
 } from './config-guards.js';
 import { assertBatchSequenceAuthority, assertBatchEntrySequenceAuthority, assertClusterSequenceAuthorityValues } from './runtime/handler/cluster-sequence-policy.js';
 
@@ -341,8 +342,72 @@ export async function createTestServer(options = {}) {
 	// perTickBudget is the only enabled admission control.
 	const admission = createUpgradeAdmission(upgradeAdmission);
 	const connectionPermitCarrier = createConnectionPermitCarrier();
+	const FAILED_OPEN_CLOSE_ATTEMPTS = 3;
+	const failedOpenCloseRetryMs = Math.min(closeDrainTimeoutMs, Math.floor(MAX_TIMER_INTERVAL_MS / (FAILED_OPEN_CLOSE_ATTEMPTS + 1)));
 	const failedOpenConnections = new WeakSet();
+	/** @type {Map<object, { attempts: number, retryReady: boolean, deferred: boolean, retryTimer: any, expiryTimer: any }>} */
+	const failedOpenTeardown = new Map();
 	const reportAttributionFailureT = createAttributionFailureReporter({ monotonicNow });
+	function releaseFailedOpenTeardown(ws, state = failedOpenTeardown.get(ws)) {
+		if (state === undefined || failedOpenTeardown.get(ws) !== state) return;
+		if (state.retryTimer !== null) clearTimer(state.retryTimer);
+		if (state.expiryTimer !== null) clearTimer(state.expiryTimer);
+		failedOpenTeardown.delete(ws);
+	}
+	function trackFailedOpenTeardown(ws, deferred = false) {
+		const existing = failedOpenTeardown.get(ws);
+		if (existing !== undefined) return existing;
+		/** @type {{ attempts: number, retryReady: boolean, deferred: boolean, retryTimer: any, expiryTimer: any }} */
+		const state = {
+			attempts: 0,
+			retryReady: true,
+			deferred,
+			retryTimer: null,
+			expiryTimer: null
+		};
+		failedOpenTeardown.set(ws, state);
+		state.expiryTimer = setTimer(
+			() => releaseFailedOpenTeardown(ws, state),
+			failedOpenCloseRetryMs * (FAILED_OPEN_CLOSE_ATTEMPTS + 1)
+		);
+		return state;
+	}
+	function scheduleFailedOpenCloseRetry(ws, state, automatic, retryOnThrow = false) {
+		if (failedOpenTeardown.get(ws) !== state) return;
+		if (state.attempts >= FAILED_OPEN_CLOSE_ATTEMPTS) {
+			releaseFailedOpenTeardown(ws, state);
+			return;
+		}
+		state.retryReady = false;
+		if (state.retryTimer !== null) clearTimer(state.retryTimer);
+		state.retryTimer = setTimer(() => {
+			state.retryTimer = null;
+			if (failedOpenTeardown.get(ws) !== state) return;
+			if (automatic) attemptFailedOpenClose(ws, state, retryOnThrow);
+			else state.retryReady = true;
+		}, failedOpenCloseRetryMs);
+	}
+	function attemptFailedOpenClose(ws, state, retryOnThrow) {
+		if (failedOpenTeardown.get(ws) !== state) return;
+		if (state.attempts >= FAILED_OPEN_CLOSE_ATTEMPTS) {
+			releaseFailedOpenTeardown(ws, state);
+			return;
+		}
+		state.attempts++;
+		state.retryReady = false;
+		if (state.retryTimer !== null) {
+			clearTimer(state.retryTimer);
+			state.retryTimer = null;
+		}
+		clearPendingClose(ws);
+		try {
+			Object.getPrototypeOf(ws).close.call(ws);
+		} catch {
+			scheduleFailedOpenCloseRetry(ws, state, retryOnThrow);
+			return;
+		}
+		releaseFailedOpenTeardown(ws, state);
+	}
 	// A native open with admission enabled already owns its upgrade permit.
 	// Early setup may fail before its private marker can be read or restored.
 	function failOpen(ws, err, requestId, releasePermit) {
@@ -361,10 +426,32 @@ export async function createTestServer(options = {}) {
 			message: 'Connection setup failed after the upgrade completed.',
 			attributes: { requestId, error: diagnosticError(err) }
 		});
-		// The instance also carries application data. Use the transport method
-		// even if a field on the instance shadows it.
-		try { Object.getPrototypeOf(ws).end.call(ws, 1011, 'Connection setup failed'); }
-		catch { try { Object.getPrototypeOf(ws).close.call(ws); } catch { /* transport already closed */ } }
+		// The instance also carries application data. Dispatch through the trusted
+		// guard directly rather than invoking an application-shadowed ws.end. State
+		// exists before dispatch because native end can report close and then throw.
+		const state = trackFailedOpenTeardown(ws);
+		try {
+			endWithCloseGuard(ws, 1011, 'Connection setup failed');
+			if (failedOpenTeardown.get(ws) !== state) return;
+			if (isClosePending(ws)) state.deferred = true;
+			else releaseFailedOpenTeardown(ws, state);
+		} catch {
+			if (failedOpenTeardown.get(ws) !== state) return;
+			clearPendingClose(ws);
+			scheduleFailedOpenCloseRetry(ws, state, true, true);
+		}
+	}
+	function closeFailedOpenConnections(attempted) {
+		for (const [ws, state] of [...failedOpenTeardown]) {
+			if (attempted.has(ws)) continue;
+			if (state.attempts === 0 && state.deferred && state.retryReady && !isClosePending(ws)) {
+				state.deferred = false;
+				scheduleFailedOpenCloseRetry(ws, state, false);
+			}
+			if (!state.retryReady) continue;
+			attempted.add(ws);
+			attemptFailedOpenClose(ws, state, false);
+		}
 	}
 	const ADMISSION_PER_TICK_BUDGET = upgradeAdmission?.perTickBudget || 0;
 	const messageAdmission = createMessageAdmission(messageAdmissionOptions);
@@ -3642,6 +3729,14 @@ export async function createTestServer(options = {}) {
 					res.end('Server is at upgrade capacity, please retry');
 				});
 			};
+			const refuseDrainingUpgrade = (onRefuse) => {
+				if (lifecycleT !== 'draining' && lifecycleT !== 'closed') return false;
+				const reason = recordAdmissionRefusal(activePostureT, 'over_capacity');
+				mUpgradeRejectedT?.inc({ reason });
+				onRefuse();
+				try { serveUpgradeRefusal(); } catch { /* socket already closed or aborted during drain */ }
+				return true;
+			};
 
 			// Siege refuses every NEW upgrade at static-serve cost even while the
 			// gate has free slots - no slot is acquired, so an existing connection
@@ -3758,6 +3853,7 @@ export async function createTestServer(options = {}) {
 				}
 				const pacingOutcome = admission.admit(() => {
 					if (fastPathAborted) return;
+					if (refuseDrainingUpgrade(releaseInFlight)) return;
 					try {
 						res.cork(() => {
 							upgradeWithConnectionPermit({ remoteAddress: rawIp, [CARRY_REQUEST_ID]: wsRequestId });
@@ -3825,6 +3921,7 @@ export async function createTestServer(options = {}) {
 					userData[CARRY_REQUEST_ID] = wsRequestId;
 					const pacingOutcome = admission.admit(() => {
 						if (aborted) { releaseInFlight(); return; }
+						if (refuseDrainingUpgrade(releaseInFlight)) return;
 						try {
 							res.cork(() => {
 								if (responseHeaders) {
@@ -3885,6 +3982,7 @@ export async function createTestServer(options = {}) {
 		},
 
 		open(ws) {
+			if (failedOpenConnections.has(ws)) return;
 			let userData;
 			let openContext;
 			try {
@@ -3953,7 +4051,7 @@ export async function createTestServer(options = {}) {
 
 		async message(ws, message, isBinary) {
 			try {
-				if (isClosePending(ws)) return;
+				if (isClosePending(ws) || failedOpenConnections.has(ws)) return;
 				bumpInT(ws, message);
 				// Binary ingress (client->server 0x03), mirroring the production
 				// handler: an ingress-capable connection's id-addressed binary frames
@@ -4685,7 +4783,7 @@ export async function createTestServer(options = {}) {
 		drain(ws) {
 			// A backpressure-deferred close drains ahead of every other lane so no
 			// further application or control frames are queued before the close frame.
-			if (flushPendingClose(ws)) return;
+			if (flushPendingClose(ws) || failedOpenConnections.has(ws)) return;
 			// As production: a drain whose held frame was refused closed the
 			// connection, and nothing more runs for it.
 			if (!deliveryAuthorization.drain(ws)) return;
@@ -4705,7 +4803,9 @@ export async function createTestServer(options = {}) {
 			clearPendingClose(ws);
 			deliveryAuthorization.closed(ws);
 			messageAdmission.close(ws);
-			if (failedOpenConnections.delete(ws)) return;
+			const failedOpen = failedOpenConnections.has(ws);
+			releaseFailedOpenTeardown(ws);
+			if (failedOpen) return;
 			const ud = ws.getUserData() || {};
 			const subscriptionSlot = ud[WS_SUBSCRIPTIONS];
 			const subs = isSet(subscriptionSlot) ? subscriptionSlot : new Set();
@@ -5139,6 +5239,12 @@ export async function createTestServer(options = {}) {
 					// mirroring production's `beginDrain()` - the readiness route now
 					// reports 503 `draining` while we drain.
 					lifecycleT = 'draining';
+					// Failed opens never joined wsConnections. Cancel their deferred close
+					// and terminate them explicitly when no earlier attempt is inside its
+					// retry deadline. Their weak marker suppresses every application hook,
+					// while strong retry state expires independently of callback arrival.
+					const failedOpenAttempts = new WeakSet();
+					closeFailedOpenConnections(failedOpenAttempts);
 					// Fire `shutdown` hook before kicking connections so the
 					// hook sees a healthy platform. Throws are logged-and-
 					// ignored (best-effort, mirrors production).
@@ -5263,6 +5369,7 @@ export async function createTestServer(options = {}) {
 					}
 					wsConnections.clear();
 					gameFanoutSocketsT.clear();
+					closeFailedOpenConnections(failedOpenAttempts);
 					uWS.us_listen_socket_close(listenSocket);
 					// Accepting stops HERE, not when readiness flipped: the window
 					// between the two is what the drain delay exists for, and
