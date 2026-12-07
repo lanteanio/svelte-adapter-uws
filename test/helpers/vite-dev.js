@@ -49,6 +49,7 @@ export const APP_STATUS = 299;
  * @param {{
  *   pluginOptions?: Record<string, unknown>,
  *   handler?: Record<string, Function>,
+ *   preserveHandler?: boolean,
  *   ready?: Promise<unknown>,
  *   allowedHosts?: true | string[],
  *   h2?: boolean,
@@ -57,7 +58,7 @@ export const APP_STATUS = 299;
  *   adapter?: Record<string, unknown>
  * }} [options]
  */
-export async function bootViteDev({ pluginOptions = {}, handler = {}, ready, allowedHosts = true, h2 = false, tls, cors, adapter } = {}) {
+export async function bootViteDev({ pluginOptions = {}, handler = {}, preserveHandler = false, ready, allowedHosts = true, h2 = false, tls, cors, adapter } = {}) {
 	// An empty root keeps Vite's static and public-dir middlewares from serving
 	// anything in this repository at the paths the suites probe.
 	const root = mkdtempSync(join(tmpdir(), 'uws-vite-dev-'));
@@ -85,7 +86,7 @@ export async function bootViteDev({ pluginOptions = {}, handler = {}, ready, all
 			optimizeDeps: { noDiscovery: true, include: [] },
 			server: { host: '127.0.0.1', allowedHosts, watch: null, hmr: false, ws: false, https: tls, cors },
 			plugins: [
-				handlerModule(handler, ready),
+				handlerModule(handler, ready, preserveHandler),
 				...(adapter === undefined ? [] : [kitConfig(adapter)]),
 				uws({ handler: '/virtual-dev-handler', ...pluginOptions }),
 				appStandIn()
@@ -124,9 +125,10 @@ export async function bootViteDev({ pluginOptions = {}, handler = {}, ready, all
 /**
  * @param {Record<string, Function>} handler
  * @param {Promise<unknown> | undefined} ready
+ * @param {boolean} preserveHandler
  * @returns {import('vite').Plugin}
  */
-function handlerModule(handler, ready) {
+function handlerModule(handler, ready, preserveHandler) {
 	return {
 		name: 'test-handler-module',
 		enforce: 'pre',
@@ -135,7 +137,7 @@ function handlerModule(handler, ready) {
 			handler(server) {
 				server.ssrLoadModule = async () => {
 					await ready;
-					return { ...handler };
+					return preserveHandler ? handler : { ...handler };
 				};
 			}
 		}

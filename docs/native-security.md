@@ -163,6 +163,20 @@ framings before either answers. A deployment behind a proxy that can forward
 conflicting or empty Content-Length or Transfer-Encoding headers should have that
 proxy normalize or reject them.
 
+## Pre-frame message-policy attestation
+
+The `open` context carries a read-only `message` field containing the exact
+function reference mounted as the final handler's `message` export, or
+`undefined` when there is none. The adapter captures it before `open` runs and
+before any client frame on the production, test-server and Vite surfaces.
+A composition layer can map that identity to a fixed policy in its own registry
+without relying on `this` or waiting for a message invocation. Identity is the
+whole proof: an unregistered open/delivery wrapper must not inherit its
+delegate's policy and must fail closed for binary commands. The same reference
+handles subsequent ordinary and decoded cursor messages on that connection,
+even if the handler object or a live export changes after `open`. Capture runs
+inside setup containment, so a throwing getter refuses only that connection.
+
 ## Authorization before application delivery
 
 Install platform.authorizeDelivery(authorize, options) once, during initialization,

@@ -2096,9 +2096,33 @@ export interface AuthenticateContext {
 }
 
 /**
- * Context passed to `open` and `drain` handlers.
+ * Context passed to the `open` handler.
  */
 export interface OpenContext {
+	/** The platform API - publish, send, topic helpers, etc. */
+	platform: Platform;
+	/**
+	 * The exact `message` function mounted on the final handler object, captured
+	 * before `open` runs and before any client frame is dispatched. `undefined`
+	 * when the handler has no message hook.
+	 *
+	 * Composition layers can use this function's identity to select a fixed
+	 * policy from their own registry without relying on `this` or a later message
+	 * invocation. The attestation proves identity only: an unregistered wrapper
+	 * does not inherit its delegate's policy and must fail closed when a fixed
+	 * policy is required. The property is read-only on the context object.
+	 *
+	 * This same reference handles subsequent ordinary and decoded cursor messages
+	 * on the connection, even if the handler object or a live export changes after
+	 * open. Reading a throwing getter is contained as connection setup failure.
+	 */
+	readonly message?: WebSocketHandler<any>['message'];
+}
+
+/**
+ * Context passed to the `drain` handler.
+ */
+export interface DrainContext {
 	/** The platform API - publish, send, topic helpers, etc. */
 	platform: Platform;
 }
@@ -2730,7 +2754,7 @@ export interface WebSocketHandler<UserData = unknown> {
 	 * throw, or a returned promise that rejects, closes this connection with
 	 * 1011 and is logged as `ADAPTER-ERR-DRAIN-HOOK`.
 	 */
-	drain?: (ws: WebSocket<UserData>, ctx: OpenContext) => void;
+	drain?: (ws: WebSocket<UserData>, ctx: DrainContext) => void;
 
 	/**
 	 * Called when a reconnecting client presents a previous session id and

@@ -26,7 +26,7 @@ import { createLeaseState, leaseGrantFrame, leaseReportedSaturation, controlFram
 import { isAuthorizationHook, requiresObserverMembership, isSubscriptionSettled, isSettledSubscriptionRegistry, releaseDerivedSubscriptions, beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, hasAnyPrefixSubscribeGate, hasMatchingPrefixSubscribeGate, runPrefixSubscribeGate, WS_REVOKED_UNSUBSCRIBE, WS_RELEASE_MEMBERSHIP } from './runtime/utils/ws-symbols.js';
 import { runUnsubscribeHook } from './runtime/utils/unsubscribe-hook.js';
 import { authorizeResumeTopics, replayDeniedFrame, takeDeferredRecover, takeDeferredRecovers, returnDeferredRecover } from './runtime/utils/resume-authorization.js';
-import { runOpenHook, runCloseHook } from './runtime/utils/hook-boundary.js';
+import { createOpenContext, getMountedMessageHook, runOpenHook, runCloseHook } from './runtime/utils/hook-boundary.js';
 import { closeFrameReason } from './runtime/utils/close-frame.js';
 import { noteRevocationReason } from './runtime/utils/revocation-reason.js';
 import { LEAVE_CLOSE_CODE } from './runtime/utils/close-contract.js';
@@ -5551,6 +5551,7 @@ export default function uws(options = {}) {
 				assert(typeof carriedRequestId === 'string', 'ws.request-id-carry', null);
 				/** @type {ReturnType<typeof wrapWebSocket>} */
 				let wrapped;
+				let openContext;
 				// Same containment as the production handler: an internal setup
 				// step that throws after the handshake completed closes only this
 				// connection with 1011 and leaves no live entry behind. The close
@@ -5573,7 +5574,7 @@ export default function uws(options = {}) {
 						return removeLogicalSubscription(ud[WS_SUBSCRIPTIONS], topic);
 					};
 					wsPlatform[WS_CURSOR_MOVE_DISPATCH] = (wrappedWs, msg, connPlatform) =>
-						dispatchCursorMoveToMessageHook(userHandlers.message, wrappedWs, msg, connPlatform);
+						dispatchCursorMoveToMessageHook(getMountedMessageHook(wrappedWs), wrappedWs, msg, connPlatform);
 					wsPlatform.requestId = typeof carriedRequestId === 'string' ? carriedRequestId : randomUuid();
 					userData[WS_PLATFORM] = wsPlatform;
 					delete userData[CARRY_REQUEST_ID];
@@ -5604,6 +5605,7 @@ export default function uws(options = {}) {
 					wrapped = wrapWebSocket(ws, userData);
 					wsWrappers.set(ws, wrapped);
 					subscriptionOwners.set(wrapped, userHandlers);
+					openContext = createOpenContext(userHandlers, userData[WS_PLATFORM], wrapped);
 
 					const welcome = '{"type":"welcome","sessionId":"' + sessionId + '"}';
 					sendControlV(ws, welcome);
@@ -5625,7 +5627,7 @@ export default function uws(options = {}) {
 				}
 
 				// Call user open handler
-				if (userHandlers.open) runOpenHook(userHandlers, wrapped, { platform: userData[WS_PLATFORM] });
+				if (userHandlers.open) runOpenHook(userHandlers, wrapped, openContext);
 
 				ws.on('message', async (raw, isBinary) => {
 					try {
@@ -6357,7 +6359,7 @@ export default function uws(options = {}) {
 						// type matched; otherwise undefined.
 						await (handlersSettled ? handlerReady : waitForHandlers());
 						if (ws.readyState !== 1) return;
-						await runAdmittedMessageHook(messageAdmission, userHandlers.message, wrapped, { data: arrayBuffer, isBinary: !!isBinary, msg, platform: wrapped.getUserData()[WS_PLATFORM] }, rejectApplicationMessageV);
+						await runAdmittedMessageHook(messageAdmission, getMountedMessageHook(wrapped), wrapped, { data: arrayBuffer, isBinary: !!isBinary, msg, platform: wrapped.getUserData()[WS_PLATFORM] }, rejectApplicationMessageV);
 					} catch (error) {
 						containMessageWorkFailure(wrapped, error);
 					}

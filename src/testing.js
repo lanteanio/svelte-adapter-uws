@@ -33,7 +33,7 @@ import { WS_CURSOR_MOVE_DISPATCH, dispatchCursorMoveToMessageHook, registerCurso
 import { containMessageWorkFailure, createMessageAdmission, messageOverloadedFrame, runAdmittedMessageHook, runAdmittedMessageWork } from './runtime/utils/message-admission.js';
 import { runUnsubscribeHook } from './runtime/utils/unsubscribe-hook.js';
 import { authorizeResumeTopics, replayDeniedFrame, takeDeferredRecover, takeDeferredRecovers, returnDeferredRecover } from './runtime/utils/resume-authorization.js';
-import { runOpenHook, runDrainHook, runCloseHook } from './runtime/utils/hook-boundary.js';
+import { createOpenContext, getMountedMessageHook, runOpenHook, runDrainHook, runCloseHook } from './runtime/utils/hook-boundary.js';
 import { guardSocketTopics, subscribeToCohort } from './runtime/utils/subscription-topics.js';
 import { DEFAULT_CLOSE_DRAIN_TIMEOUT_MS, guardCloseFrames, closeFrameReason, isClosePending, flushPendingClose, clearPendingClose, getCloseDeadlineIntent, isDeferredRecoveryClose } from './runtime/utils/close-frame.js';
 import { LEAVE_CLOSE_CODE } from './runtime/utils/close-contract.js';
@@ -1656,7 +1656,7 @@ export async function createTestServer(options = {}) {
 			if (sharedTopicsT.has(topic)) leaveCohortT(ws, ud, topic);
 		},
 		[WS_CURSOR_MOVE_DISPATCH](ws, msg, connPlatform) {
-			return dispatchCursorMoveToMessageHook(handler.message, ws, msg, connPlatform);
+			return dispatchCursorMoveToMessageHook(getMountedMessageHook(ws), ws, msg, connPlatform);
 		},
 		publish(topic, event, data, options) {
 			if (typeof topic !== 'string' || typeof event !== 'string') throw new TypeError('Topic/event names must be strings.');
@@ -3794,6 +3794,7 @@ export async function createTestServer(options = {}) {
 
 		open(ws) {
 			let userData;
+			let openContext;
 			try {
 				guardCloseFrames(ws, closeGuardConfigT);
 				guardSocketTopics(ws);
@@ -3843,6 +3844,7 @@ export async function createTestServer(options = {}) {
 						bytesOut: 0
 					};
 				}
+				openContext = createOpenContext(handler, userData[WS_PLATFORM], ws);
 				const welcome = '{"type":"welcome","sessionId":"' + sessionId + '"}';
 				sendControlT(ws, welcome);
 				wsConnections.add(ws);
@@ -3852,7 +3854,7 @@ export async function createTestServer(options = {}) {
 				failOpen(ws, err, userData[WS_PLATFORM]?.requestId ?? carriedRequestId, releasePermit);
 				return;
 			}
-			if (handler.open) runOpenHook(handler, ws, { platform: userData[WS_PLATFORM] });
+			if (handler.open) runOpenHook(handler, ws, openContext);
 			for (const resolve of connectionWaiters) resolve(undefined);
 			connectionWaiters = [];
 		},
@@ -4573,7 +4575,7 @@ export async function createTestServer(options = {}) {
 
 				// `msg` is the JSON-parsed envelope when the prefix matched + parsed
 				// to an object + no control type matched; otherwise undefined.
-				await runAdmittedMessageHook(messageAdmission, handler.message, ws, { data: message, isBinary, msg, platform: ws.getUserData()[WS_PLATFORM] }, rejectApplicationMessageT);
+				await runAdmittedMessageHook(messageAdmission, getMountedMessageHook(ws), ws, { data: message, isBinary, msg, platform: ws.getUserData()[WS_PLATFORM] }, rejectApplicationMessageT);
 			} catch (error) {
 				containMessageWorkFailure(ws, error);
 			}

@@ -99,6 +99,42 @@ function reportCloseHook(err) {
 	});
 }
 
+/** @type {WeakMap<object, Function | undefined>} */
+const mountedMessageHooks = new WeakMap();
+
+/**
+ * Capture the final handler's message export before open can delegate to any
+ * other hook set. The read-only value is an identity attestation for consumers
+ * that keep a separate registry of fixed message policies; it is not a claim
+ * that an opaque wrapper inherits its delegate's policy. Storing only the
+ * normalized function reference pins the connection's subsequent dispatch
+ * target without retaining the mutable open context object.
+ *
+ * @param {any} handlers
+ * @param {any} platform
+ * @param {object} ws
+ */
+export function createOpenContext(handlers, platform, ws) {
+	const raw = handlers.message;
+	const mounted = typeof raw === 'function' ? raw : undefined;
+	const context = Object.defineProperty({ platform }, 'message', {
+		value: mounted,
+		enumerable: true
+	});
+	mountedMessageHooks.set(ws, mounted);
+	return context;
+}
+
+/**
+ * Resolve the message hook attested at open. Fails closed (`undefined`) for
+ * any socket that did not complete attested open setup.
+ *
+ * @param {object} ws
+ */
+export function getMountedMessageHook(ws) {
+	return mountedMessageHooks.get(ws);
+}
+
 function lifecycleHookFailed(ws, report, closeReason, err) {
 	try { report(err); } catch { /* logger unavailable; still close the connection */ }
 	if (closeReason === null) return;

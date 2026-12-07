@@ -48,7 +48,7 @@ import { bumpIn, bumpOut, maybeWarnTopicRegistry, BATCH_FRAME_WARN_BYTES, warnLa
 import { hasRef, runSubscribeHook, runSubscribeBatchHook, runUserSubscribeGate, hasUserSubscribeHook, sendSubscribed, sendSubscribeDenied, flushCoalescedFor } from './handler/subscribe-hooks.js';
 import { deliveryAuthorization } from './handler/delivery-authorization.js';
 import { runUnsubscribeHook } from './utils/unsubscribe-hook.js';
-import { runOpenHook, runDrainHook, runCloseHook } from './utils/hook-boundary.js';
+import { createOpenContext, getMountedMessageHook, runOpenHook, runDrainHook, runCloseHook } from './utils/hook-boundary.js';
 import { guardSocketTopics, LogicalSubscriptionSet } from './utils/subscription-topics.js';
 import { DEFAULT_CLOSE_DRAIN_TIMEOUT_MS, guardCloseFrames, isClosePending, flushPendingClose, clearPendingClose, getCloseDeadlineIntent, isDeferredRecoveryClose } from './utils/close-frame.js';
 import { LEAVE_CLOSE_CODE } from './utils/close-contract.js';
@@ -680,7 +680,7 @@ if (WS_ENABLED) {
 	// decoded back into the logical `{ type: 'cursor', topic, data }` envelope
 	// routed through the app's `message` hook.
 	platform[WS_CURSOR_MOVE_DISPATCH] = (ws, msg, connPlatform) =>
-		dispatchCursorMoveToMessageHook(wsModule.message, ws, msg, connPlatform);
+		dispatchCursorMoveToMessageHook(getMountedMessageHook(ws), ws, msg, connPlatform);
 	registerCursorMoveIngress();
 	// Warn about unrecognized exports - catches typos like "mesage" or "opn"
 	const knownWsExports = new Set([
@@ -2550,6 +2550,7 @@ if (WS_ENABLED) {
 
 		open: (ws) => {
 			let userData;
+			let openContext;
 			try {
 				guardCloseFrames(ws, closeGuardConfig);
 				guardSocketTopics(ws);
@@ -2623,6 +2624,7 @@ if (WS_ENABLED) {
 						bytesOut: 0
 					};
 				}
+				openContext = createOpenContext(wsModule, userData[WS_PLATFORM], ws);
 				sendControl(ws, '{"type":"welcome","sessionId":"' + sessionId + '"}');
 				wsConnections.add(ws);
 				if (wsDebug) {
@@ -2638,7 +2640,7 @@ if (WS_ENABLED) {
 				failOpen(ws, err, userData[WS_PLATFORM]?.requestId ?? carriedRequestId, releasePermit);
 				return;
 			}
-			if (wsModule.open) runOpenHook(wsModule, ws, { platform: userData[WS_PLATFORM] });
+			if (wsModule.open) runOpenHook(wsModule, ws, openContext);
 		},
 
 		message: async (ws, message, isBinary) => {
@@ -2713,7 +2715,7 @@ if (WS_ENABLED) {
 						// The shape question is the shared policy's, not this
 						// surface's, because all three surfaces have to answer it
 						// the same way and this one used to answer it differently.
-						await runAdmittedMessageHook(messageAdmission, wsModule.message, ws, { data: message, isBinary, msg, platform: ws.getUserData()[WS_PLATFORM] }, rejectApplicationMessage);
+						await runAdmittedMessageHook(messageAdmission, getMountedMessageHook(ws), ws, { data: message, isBinary, msg, platform: ws.getUserData()[WS_PLATFORM] }, rejectApplicationMessage);
 						return;
 					}
 					msg = parsed;
@@ -3623,7 +3625,7 @@ if (WS_ENABLED) {
 				// Delegate everything else to the user's handler (if provided).
 				// `msg` is the JSON-parsed envelope when the prefix matched + parsed
 				// to an object + no control type matched; otherwise undefined.
-				await runAdmittedMessageHook(messageAdmission, wsModule.message, ws, { data: message, isBinary, msg, platform: ws.getUserData()[WS_PLATFORM] }, rejectApplicationMessage);
+				await runAdmittedMessageHook(messageAdmission, getMountedMessageHook(ws), ws, { data: message, isBinary, msg, platform: ws.getUserData()[WS_PLATFORM] }, rejectApplicationMessage);
 			} catch (error) {
 				containMessageWorkFailure(ws, error);
 			}

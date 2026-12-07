@@ -289,7 +289,14 @@ export interface TestPlatform extends Omit<TestConnectionPlatform, 'requestId'> 
 export type TestConnectionPlatform = Omit<Platform, 'onPressure' | 'onPublishRate'>;
 
 type TestHookArgument<Argument, ContextPlatform> = Argument extends { platform: Platform }
-	? Omit<Argument, 'platform'> & { platform: ContextPlatform }
+	? 'message' extends keyof Argument
+		? Argument extends { readonly message?: ((...args: any[]) => any) | undefined }
+			? Omit<Argument, 'platform' | 'message'> & {
+				platform: ContextPlatform;
+				readonly message?: TestHook<Argument['message'], ContextPlatform> | undefined;
+			}
+			: Omit<Argument, 'platform'> & { platform: ContextPlatform }
+		: Omit<Argument, 'platform'> & { platform: ContextPlatform }
 	: Argument;
 type TestHook<Hook, ContextPlatform> = Hook extends (...args: infer Arguments) => infer Result
 	? (...args: { [Index in keyof Arguments]: TestHookArgument<Arguments[Index], ContextPlatform> }) => Result
