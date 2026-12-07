@@ -2,7 +2,8 @@ import { beforeAll, afterAll, describe, expect, it } from 'vitest';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { hasUWS, startRealRuntime, connectRealClient } from './helpers/real-runtime.js';
-import { parseBinaryFrame } from '../src/runtime/wire.js';
+import { allocWireId, parseBinaryFrame } from '../src/runtime/wire.js';
+import { WS_TOPIC_IDS } from '../src/runtime/utils.js';
 import { decodeValue } from '../src/runtime/wire-value.js';
 import { encodeGameFanoutPayload, gameRoomUsesJson } from '../src/runtime/handler/game-ingress.js';
 
@@ -14,6 +15,7 @@ for (const surface of ['production', 'testing']) {
 		let connections;
 		let serial = 0;
 		let installedPolicy = false;
+		let activePolicy = () => true;
 		const clients = [];
 		beforeAll(async () => {
 			if (surface === 'production') {
@@ -46,7 +48,7 @@ for (const surface of ['production', 'testing']) {
 			client.ws.on('message', (bytes, binary) => {
 				if (!binary) return;
 				const frame = parseBinaryFrame(new Uint8Array(bytes));
-				if (frame) compact.push({ topicId: frame.topicId, seq: frame.seq, value: decodeValue(frame.payload) });
+				if (frame && frame.schemaVersion === 1) compact.push({ topicId: frame.topicId, seq: frame.seq, value: decodeValue(frame.payload) });
 			});
 			expect(await client.waitFor(frame => frame?.type === 'welcome', 2000)).not.toBeNull();
 			const socket = [...connections].find(ws => ws.getUserData().token === token);
@@ -129,7 +131,7 @@ for (const surface of ['production', 'testing']) {
 		});
 
 		it.each([[false, 'announce'], [false, 'frame'], [true, 'announce'], [true, 'frame']])('keeps a dropped %s/%s room on JSON without degrading other rooms or connections', async (policy, drop) => {
-			if (policy && !installedPolicy) { platform.authorizeDelivery(() => true); installedPolicy = true; }
+			if (policy && !installedPolicy) { platform.authorizeDelivery((ws, delivery) => activePolicy(ws, delivery)); installedPolicy = true; }
 			const room = 'game:' + ++serial;
 			const otherRoom = room + ':other';
 			const target = await connect([room, otherRoom]);
@@ -162,6 +164,56 @@ for (const surface of ['production', 'testing']) {
 			expect(witness.compact.map(frame => frame.value[0])).toEqual(['first', 'second', 'third', 'fourth']);
 			expect(fresh.compact.map(frame => frame.value[0])).toEqual(['fourth']);
 			for (const peer of [target, witness, fresh]) peer.client.close();
+		});
+
+		it('retires and falls back a held wire-id shared between a non-game codec and publishGame', async () => {
+			if (!installedPolicy) { platform.authorizeDelivery((ws, delivery) => activePolicy(ws, delivery)); installedPolicy = true; }
+			const room = 'game:shared-wid:' + ++serial;
+			const otherRoom = room + ':other';
+			const customCodec = {
+				capability: 'custom.shared-wid:1',
+				schemaVersion: 99,
+				encode: () => Uint8Array.of(7)
+			};
+			const target = await connect([room, otherRoom], ['custom.shared-wid:1', 'game.fanout:1']);
+			const userData = target.socket.getUserData();
+			let release;
+			const held = new Promise(done => { release = done; });
+			activePolicy = (_ws, delivery) => (delivery.event === 'hold' ? held : true);
+			const send = target.socket.send;
+			let refusedAnnounce = 0;
+			try {
+				platform.publish(room, 'hold', 0);
+				platform.publishWire(room, 'custom', { n: 1 }, customCodec);
+				const pending = allocWireId(userData, WS_TOPIC_IDS, room);
+				expect(pending.isNew).toBe(false);
+				platform.publishGame(null, room, 'first', { x: 1 }, 21);
+				platform.publishGame(null, otherRoom, 'other', { x: 2 }, 22);
+				target.socket.send = function (payload, binary, compress) {
+					if (refusedAnnounce === 0 && !binary && typeof payload === 'string' && payload.includes('"type":"wire-id"') && payload.includes(JSON.stringify(room))) {
+						refusedAnnounce++;
+						return 2;
+					}
+					return send.call(this, payload, binary, compress);
+				};
+				release(true);
+				await barrier(target);
+				expect(refusedAnnounce).toBe(1);
+				expect(gameRoomUsesJson(userData, room)).toBe(true);
+				expect(gameRoomUsesJson(userData, otherRoom)).toBe(false);
+				expect(allocWireId(userData, WS_TOPIC_IDS, room)).toEqual({ id: pending.id + 2, isNew: true });
+				platform.publishGame(null, room, 'second', { x: 3 }, 23);
+				await barrier(target);
+				const json = target.client.frames.flatMap(raw => { try { return [JSON.parse(raw)]; } catch { return []; } });
+				expect(json.filter(frame => !frame.type && frame.topic === room && frame.event !== 'hold').map(frame => [frame.event, frame.seq, frame.id])).toEqual([
+					['first', 3, 21], ['second', 4, 23]
+				]);
+				expect(target.compact.map(frame => frame.value)).toEqual([['other', { x: 2 }, 22]]);
+			} finally {
+				activePolicy = () => true;
+				target.socket.send = send;
+				target.client.close();
+			}
 		});
 	});
 }

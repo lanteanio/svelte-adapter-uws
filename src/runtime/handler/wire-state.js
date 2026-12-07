@@ -29,10 +29,10 @@ import { sendControl, CONTROL_DELIVERED } from './control-egress.js';
  * @param {string} topic
  * @returns {number} the topic id, or -1 when the announce was not delivered
  */
-export function ensureWireId(ws, ud, topic, game = false) {
+export function ensureWireId(ws, ud, topic) {
 	const { id, isNew } = allocWireId(ud, WS_TOPIC_IDS, topic);
-	if (isNew && sendControl(ws, wireIdAnnounce(topic, id), game ? gameAnnouncementReceipt(ud, topic, id) : null) !== CONTROL_DELIVERED) {
-		retireWireId(ud, WS_TOPIC_IDS, topic);
+	if (isNew && sendControl(ws, wireIdAnnounce(topic, id), gameAnnouncementReceipt(ud, topic, id)) !== CONTROL_DELIVERED) {
+		retireWireId(ud, WS_TOPIC_IDS, topic, id);
 		return -1;
 	}
 	return id;

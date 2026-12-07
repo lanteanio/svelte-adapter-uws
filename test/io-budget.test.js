@@ -2821,7 +2821,11 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// Re-pinned for inlining the ordinary JSON-only publishGame fast path
 	// (when neither game.fanout:1 nor seq.epoch:1 is active) and relocating
 	// publishGameToRoom below platform; no extra frame-byte copy entered.
-	platform: 'e1daeec7ee62b2241c74e957f4d4dc22cc1ca30bc3c7c0b1106b52a11bcacf55',
+	// Re-pinned for delivery-authorization empty-buffer drain continuation,
+	// deferred receipt/fallback handling, and unconditional wire-id announce
+	// retirement in ensureWireId (wire-state.js / platform.js); no extra
+	// frame-byte copy entered.
+	platform: 'ce55bd763cbb2bb681fee705ba0a3155bdf3a4e16d7e4a395a89f0e8340b3920',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,
@@ -3421,7 +3425,10 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// zero-pending count guards (plus state.js failedOpenPendingCloses Set):
 	// scalar/Set bookkeeping and conditional WeakMap reads only; frame byte
 	// and copy paths are unchanged.
-	'wire-fanout': '75e8b6413dfc0d016f4d11ebe08e4c3f9e26c25384aca76e5ac6fa50b793dd4e',
+	// Re-pinned for delivery-authorization empty-buffer drain continuation and
+	// deferred receipt/fallback handling reached through delivery-authorization.js;
+	// wire-fanout.js itself is unchanged and no frame-byte copy entered.
+	'wire-fanout': 'e2ce7e2d167ba3061df047c21184b35a911d73edaec81e9bfd6cd7210ac4843a',
 	// Re-pinned for the replenish backlog report, whose drift is this graph's
 	// own root module: requestNFrame's optional `queued` serialization arm (a
 	// client-to-server control-frame builder, called on no server frame path)
@@ -3609,7 +3616,11 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// guard registration, fail-fast proto.end check, and shared globalThis
 	// zero-pending count guards: scalar bookkeeping and conditional WeakMap
 	// reads only; frame byte and copy paths are unchanged.
-	'delivery-authorization': '70734d9d5b3de65a7eb32074addc3829888cf73dc1db66a994f53caa9c1fe8d2',
+	// Re-pinned for delivery-authorization drainQueue empty-buffer status-2
+	// continuation and mid-decision useGameEnvelope re-check, pump catch failed
+	// marking, admit useGameEnvelope/receipt fallback handling, and binary-only
+	// fallbackBytes accounting; no frame bytes are copied.
+	'delivery-authorization': '1a64d8f662b543ca2bb6487832fae0237dfeadf6a327077c560c437de16cbc1b',
 });
 /**
  * Insert a mutation at its marker. A marker that no longer occurs in the source

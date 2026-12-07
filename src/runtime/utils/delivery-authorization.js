@@ -373,7 +373,7 @@ export function createDeliveryAuthorization(surface = {}) {
 		const size = binary ? payload.byteLength : Buffer.byteLength(payload);
 		// If a preceding held game frame is dropped, this one may need its
 		// JSON representation and parse. Charge both before retaining them.
-		const fallbackBytes = receipt?.gameEnvelope === undefined ? 0 : 2 * Buffer.byteLength(receipt.gameEnvelope);
+		const fallbackBytes = binary && receipt?.gameEnvelope !== undefined ? 2 * Buffer.byteLength(receipt.gameEnvelope) : 0;
 		const bytes = (parsed ? 2 : 1) * size + ENTRY_OVERHEAD_BYTES + fallbackBytes;
 		const kept = parsed ? cache ?? { payload: undefined, messages: null } : null;
 		return { kind, payload, binary, compress, topic, size, bytes, verdict: undefined, cache: kept, receipt };
@@ -504,6 +504,7 @@ export function createDeliveryAuthorization(surface = {}) {
 					else fail(ws, backlog, verdict);
 					return false;
 				}
+				if (entry.binary && entry.receipt?.useGameEnvelope?.()) continue;
 			}
 			queue[backlog.head++] = undefined;
 			backlog.bytes -= entry.bytes;
@@ -514,11 +515,13 @@ export function createDeliveryAuthorization(surface = {}) {
 			}
 			const status = transmit(ws, entry.payload, entry.binary, entry.compress, entry.receipt);
 			if (backlog.closed || isClosePending(ws)) return false;
-			// An empty transport buffer never drops a frame, so a refusal here
-			// means the connection is going away and its close event releases
-			// what is still held. With nothing left held no drain follows, so
-			// the backlog is released now.
-			if (status === 2) return backlog.head === queue.length;
+			// A refusal with unflushed transport bytes waits for the next drain;
+			// with an empty buffer no drain follows (e.g. an oversized frame
+			// dropped under closeOnBackpressureLimit: false), so draining
+			// continues to later queued frames unless the socket closed.
+			if (status === 2 && (typeof ws.getBufferedAmount !== 'function' || ws.getBufferedAmount() > 0)) {
+				return backlog.head === queue.length;
+			}
 		}
 		return true;
 	}
@@ -539,6 +542,7 @@ export function createDeliveryAuthorization(surface = {}) {
 			else drained = drainQueue(ws, backlog);
 		} catch {
 			// The socket closed under the pump; nothing held can be delivered.
+			backlog.failed = true;
 			forget(ws, backlog);
 			release(backlog);
 		} finally {
@@ -561,10 +565,15 @@ export function createDeliveryAuthorization(surface = {}) {
 		// send; a socket whose close event arrived never receives a `ws.send()`.
 		if (released.has(ws)) throw closedSocketError();
 		if (isClosePending(ws)) return dropPendingReceipt(receipt);
+		if (binary && receipt?.useGameEnvelope?.()) {
+			payload = receipt.gameEnvelope;
+			binary = false;
+			cache = { payload: undefined, messages: null };
+		}
 		if (authorize === null) return transmit(ws, payload, binary, compress, receipt);
 		let backlog = backlogs.get(ws);
 		if (backlog === undefined) {
-			if (kind === CONTROL) return ws.send(payload, binary, compress);
+			if (kind === CONTROL) return transmit(ws, payload, binary, compress, receipt);
 			if (ws.getBufferedAmount() === 0) {
 				// A parse that may be held with the frame is kept for its re-decision.
 				if (cache == null && !binary && kind === APPLICATION) cache = { payload: undefined, messages: null };
@@ -578,7 +587,12 @@ export function createDeliveryAuthorization(surface = {}) {
 					if (released.has(ws)) throw closedSocketError();
 					return dropPendingReceipt(receipt);
 				}
-				if (verdict === true) return transmit(ws, payload, binary, compress, receipt);
+				if (verdict === true) {
+					if (binary && receipt?.useGameEnvelope?.()) {
+						return admit(ws, kind, receipt.gameEnvelope, false, compress, topic, null, receipt);
+					}
+					return transmit(ws, payload, binary, compress, receipt);
+				}
 				backlog = open(ws);
 				if (isThenable(verdict)) {
 					const entry = entryOf(kind, payload, binary, compress, topic, cache, receipt);
@@ -591,7 +605,7 @@ export function createDeliveryAuthorization(surface = {}) {
 			}
 			backlog = open(ws);
 		} else if (backlog.closed || backlog.ending !== null) {
-			return 2;
+			return dropPendingReceipt(receipt);
 		}
 		// Bounded like the transport's own buffer: a frame is refused once what
 		// is already held, counted with the unflushed transport bytes, exceeds it.
@@ -603,7 +617,7 @@ export function createDeliveryAuthorization(surface = {}) {
 			// Closed once the operation in progress finished, as the transport
 			// shuts the socket down after its own drop rather than inside it.
 			if (closeOnOverflow) defer(() => { if (!isClosePending(ws)) { try { ws.close(); } catch {} } });
-			return 2;
+			return dropPendingReceipt(receipt);
 		}
 		hold(backlog, entryOf(kind, payload, binary, compress, topic, cache, receipt));
 		return 0;
@@ -824,11 +838,10 @@ export function createDeliveryAuthorization(surface = {}) {
 			if (released.has(ws)) throw closedSocketError();
 			if (isClosePending(ws)) return dropPendingReceipt(receipt);
 			if (inPolicy > 0) {
+				if (receipt !== null) receipt.held = true;
 				defer(() => {
 					if (released.has(ws)) return;
-					if (admit(ws, CONTROL, payload, false, compress, null, null, receipt) === 2 && receipt?.status !== 2) {
-						receipt?.onDrop?.();
-					}
+					admit(ws, CONTROL, payload, false, compress, null, null, receipt);
 				});
 				return 0;
 			}

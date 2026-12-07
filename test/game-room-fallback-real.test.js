@@ -15,9 +15,10 @@ async function connect(url) {
 	const records = [];
 	ws.on('message', (raw, binary) => {
 		if (binary) {
-			const { topicId, seq, payload } = parseBinaryFrame(raw);
-			const [event, data] = decodeValue(payload);
-			events.push([rooms.get(topicId), seq, event, data, 'binary']);
+			const frame = parseBinaryFrame(raw);
+			if (!frame || frame.schemaVersion !== 1) return;
+			const [event, data] = decodeValue(frame.payload);
+			events.push([rooms.get(frame.topicId), frame.seq, event, data, 'binary']);
 		} else {
 			const frame = JSON.parse(raw);
 			if (frame.type === 'wire-id') rooms.set(frame.id, frame.topic);
@@ -111,7 +112,6 @@ it('re-decides the next held room record as JSON after an earlier native refusal
 	}
 	resolve(true);
 	await new Promise(done => setImmediate(done));
-	gate.drain(ws);
 	expect(sends).toEqual(['refused compact', { topic, event: 'move', data: 2, seq: 2 }]);
 	expect(decisions).toEqual([[true, null, undefined], [false, 'move', 2]]);
 	expect(gate.holding).toBe(0);
@@ -208,11 +208,11 @@ it('retires a held wire-id and authorizes every queued game as JSON after the an
 	}
 	release(true);
 	await new Promise(done => setImmediate(done));
-	gate.drain(ws);
 	expect(sent).toEqual([JSON.parse(trigger), announce, ...expected]);
 	expect(decisions).toEqual([[false, 'wait'], [false, 'move'], [false, 'move']]);
 	expect(allocWireId(ud, WS_TOPIC_IDS, topic)).toEqual({ id: id + 1, isNew: true });
 	expect(gameRoomUsesJson(ud, topic)).toBe(true);
+	expect(gate.holding).toBe(0);
 });
 
 (hasUWS ? describe : describe.skip)('timed test-server game delivery', () => {
@@ -243,6 +243,157 @@ it('retires a held wire-id and authorizes every queued game as JSON after the an
 			const expected = [[topic, 2, 'move', 2, 'json']];
 			if (refusal === 'announce') expected.unshift([topic, 1, 'move', 1, 'json']);
 			expect(peer.events).toEqual(expected);
+		} finally { peer.ws.terminate(); await s.close(); }
+	});
+
+	it('drains queued compact game frames as JSON on a real uWS socket after a frame drops with empty buffer', async () => {
+		const { createTestServer } = await import('../src/testing.js');
+		let native;
+		const s = await createTestServer({
+			maxBackpressure: 1024,
+			closeOnBackpressureLimit: false,
+			handler: { open(ws) { native = ws; } }
+		});
+		const peer = await connect(s.wsUrl);
+		try {
+			const topic = 'real-empty-buf-drop';
+			peer.send({ type: 'hello', caps: ['game.fanout:1'] });
+			peer.send({ type: 'subscribe', topic, ref: 1 });
+			await until(() => peer.records.some(frame => frame.type === 'subscribed'));
+
+			let release;
+			const held = new Promise(done => { release = done; });
+			let calls = 0;
+			s.platform.authorizeDelivery(() => (++calls === 1 ? held : true), { maxPendingBytes: 65536 });
+
+			const original = native.send;
+			let refusedFirst = false;
+			native.send = function (payload, binary, compress) {
+				if (!refusedFirst && binary) {
+					refusedFirst = true;
+					return 2;
+				}
+				return original.call(this, payload, binary, compress);
+			};
+			try {
+				s.platform.publishGame(null, topic, 'move', 'dropped-compact');
+				s.platform.publishGame(null, topic, 'move', 'queued-second');
+				expect(native.getBufferedAmount()).toBe(0);
+				release(true);
+
+				await until(() => peer.events.length === 1);
+			} finally {
+				native.send = original;
+			}
+			expect(refusedFirst).toBe(true);
+			expect(peer.events).toEqual([[topic, 2, 'move', 'queued-second', 'json']]);
+			// Socket remains alive and unwedged for subsequent publishes.
+			s.platform.publishGame(null, topic, 'move', 'still-open');
+			await until(() => peer.events.length === 2);
+			expect(peer.events[1]).toEqual([topic, 3, 'move', 'still-open', 'json']);
+		} finally { peer.ws.terminate(); await s.close(); }
+	});
+
+	it('retires and falls back a shared wire-id allocated by a non-game codec when its held announce is refused', async () => {
+		const { createTestServer } = await import('../src/testing.js');
+		let native;
+		const s = await createTestServer({ handler: { open(ws) { native = ws; } } });
+		const peer = await connect(s.wsUrl);
+		try {
+			const room = 'shared-wid-room';
+			const other = 'shared-wid-other';
+			const customCodec = {
+				capability: 'custom.stateless:1',
+				schemaVersion: 99,
+				encode: () => Uint8Array.of(42)
+			};
+			peer.send({ type: 'hello', caps: ['custom.stateless:1', 'game.fanout:1'] });
+			peer.send({ type: 'subscribe', topic: room, ref: 1 });
+			peer.send({ type: 'subscribe', topic: other, ref: 2 });
+			await until(() => peer.records.filter(frame => frame.type === 'subscribed').length === 2);
+
+			let release;
+			const held = new Promise(done => { release = done; });
+			s.platform.authorizeDelivery((_ws, delivery) => (delivery.event === 'hold' ? held : true), { maxPendingBytes: 65536 });
+
+			// Hold queue with an ordinary publish, then allocate room wire-id via
+			// the non-game codec and share that pending id with publishGame.
+			s.platform.publish(room, 'hold', 0);
+			s.platform.publishWire(room, 'tick', { n: 1 }, customCodec);
+			const allocated = allocWireId(native.getUserData(), WS_TOPIC_IDS, room);
+			expect(allocated.isNew).toBe(false);
+			s.platform.publishGame(null, room, 'move', 1);
+			s.platform.publishGame(null, other, 'move', 9);
+
+			const original = native.send;
+			let refusedAnnounce = false;
+			native.send = function (payload, binary, compress) {
+				if (!refusedAnnounce && !binary && typeof payload === 'string' && payload.includes('"type":"wire-id"') && payload.includes(JSON.stringify(room))) {
+					refusedAnnounce = true;
+					return 2;
+				}
+				return original.call(this, payload, binary, compress);
+			};
+			try {
+				release(true);
+				await until(() => peer.events.length === 2);
+			} finally {
+				native.send = original;
+			}
+			expect(refusedAnnounce).toBe(true);
+			expect(gameRoomUsesJson(native.getUserData(), room)).toBe(true);
+			expect(gameRoomUsesJson(native.getUserData(), other)).toBe(false);
+			expect(allocWireId(native.getUserData(), WS_TOPIC_IDS, room)).toEqual({ id: allocated.id + 2, isNew: true });
+			expect(peer.events).toEqual([
+				[room, 3, 'move', 1, 'json'],
+				[other, 1, 'move', 9, 'binary']
+			]);
+			s.platform.publishGame(null, room, 'move', 2);
+			await until(() => peer.events.length === 3);
+			expect(peer.events[2]).toEqual([room, 4, 'move', 2, 'json']);
+		} finally { peer.ws.terminate(); await s.close(); }
+	});
+
+	it('triggers game room JSON fallback for deferred publishGame calls issued inside a policy callback', async () => {
+		const { createTestServer } = await import('../src/testing.js');
+		let native;
+		const s = await createTestServer({ handler: { open(ws) { native = ws; } } });
+		const peer = await connect(s.wsUrl);
+		try {
+			const room = 'deferred-policy-room';
+			peer.send({ type: 'hello', caps: ['game.fanout:1'] });
+			peer.send({ type: 'subscribe', topic: room, ref: 1 });
+			await until(() => peer.records.some(frame => frame.type === 'subscribed'));
+
+			const original = native.send;
+			let refusedCompact = false;
+			native.send = function (payload, binary, compress) {
+				if (!refusedCompact && binary) {
+					refusedCompact = true;
+					return 2;
+				}
+				return original.call(this, payload, binary, compress);
+			};
+
+			let emitted = false;
+			s.platform.authorizeDelivery((_ws, delivery) => {
+				if (!emitted && delivery.event === 'trigger') {
+					emitted = true;
+					s.platform.publishGame(null, room, 'move', 1);
+					s.platform.publishGame(null, room, 'move', 2);
+				}
+				return true;
+			});
+
+			try {
+				s.platform.publish(room, 'trigger', 0);
+				await until(() => peer.events.length === 1);
+			} finally {
+				native.send = original;
+			}
+			expect(refusedCompact).toBe(true);
+			expect(gameRoomUsesJson(native.getUserData(), room)).toBe(true);
+			expect(peer.events).toEqual([[room, 3, 'move', 2, 'json']]);
 		} finally { peer.ws.terminate(); await s.close(); }
 	});
 });

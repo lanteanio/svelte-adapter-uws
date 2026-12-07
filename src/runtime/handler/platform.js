@@ -3509,7 +3509,7 @@ function publishGameToRoom(senderWs, topic, event, data, id, captured) {
 					const jsonFrame = wantsEpoch ? /** @type {string} */ (epochEnvelope) : envelope;
 					const jsonCache = wantsEpoch ? epochEnvelopeCache : envelopeCache;
 					if (caps && caps.has(GAME_FANOUT_CAP) && !wireStatePoisoned(ud, GAME_FANOUT_CAP) && !gameRoomUsesJson(ud, topic)) {
-						const wid = ensureWireId(ws, ud, topic, true);
+						const wid = ensureWireId(ws, ud, topic);
 						if (wid === -1) {
 							markGameRoomJson(ud, topic, seqOnWire);
 							try { const result = deliveryAuthorization.send(ws, jsonFrame, false, false, null, jsonCache); if (result !== 2) bumpOut(ws, jsonFrame); delivered++; }

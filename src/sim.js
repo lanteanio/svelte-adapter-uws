@@ -2168,7 +2168,7 @@ function createRealDeliverySut(cfg, scheduler) {
 				const nestedFrame = materializeDeliveryPayload(reentrant, cfg.maxPendingBytes);
 				if (conn && !conn.closed) {
 					registerPayloadMeta(conn, nestedFrame.payload, { payloadId: nestedFrame.payloadId, frameClass: nestedFrame.frameClass });
-					const neededHeldWrites = nestedFrame.frameClass === 'control' ? 1 : 2;
+					const neededHeldWrites = 2;
 					let heldWrites = 0;
 					let isHeld = false;
 					const nestedReceipt = {

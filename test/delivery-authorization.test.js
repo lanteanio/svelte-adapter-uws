@@ -1256,4 +1256,302 @@ describe('recipient delivery authorization', () => {
 		gate.drain(drained);
 		expect([drained.corks, drained.uncorked, drained.sent.length]).toEqual([1, 0, 3]);
 	});
+
+	it('continues draining queued frames after a status 2 drop when the transport buffer is empty, and halts when buffered', async () => {
+		let idled = 0;
+		const gate = createDeliveryAuthorization({ onIdle: () => { idled++; } });
+		let release;
+		const held = new Promise((r) => { release = r; });
+		let calls = 0;
+		gate.configure(() => (++calls === 1 ? held : true));
+
+		// Empty buffer after status 2 (e.g. oversized frame dropped under closeOnBackpressureLimit: false).
+		const ws = socket('empty-drop');
+		const origSend = ws.send.bind(ws);
+		let droppedFirst = false;
+		ws.send = function (payload, binary, compress) {
+			if (!droppedFirst) {
+				droppedFirst = true;
+				return 2;
+			}
+			return origSend(payload, binary, compress);
+		};
+		expect(gate.send(ws, envelope('first'))).toBe(0);
+		expect(gate.send(ws, envelope('second'))).toBe(0);
+		release(true);
+		await new Promise((r) => setImmediate(r));
+		expect(ws.sent.map((f) => f.data)).toEqual(['second']);
+		expect(gate.holding).toBe(0);
+		expect(idled).toBe(1);
+
+		// Non-empty transport buffer after status 2 must halt until transport drain arrives.
+		const gate2 = createDeliveryAuthorization();
+		let release2;
+		const held2 = new Promise((r) => { release2 = r; });
+		let calls2 = 0;
+		gate2.configure(() => (++calls2 === 1 ? held2 : true));
+		const buffered = socket('buffered-drop');
+		const origSend2 = buffered.send.bind(buffered);
+		let droppedBuffered = false;
+		buffered.send = function (payload, binary, compress) {
+			if (!droppedBuffered) {
+				droppedBuffered = true;
+				buffered.buffer(64);
+				return 2;
+			}
+			return origSend2(payload, binary, compress);
+		};
+		expect(gate2.send(buffered, envelope('b1'))).toBe(0);
+		expect(gate2.send(buffered, envelope('b2'))).toBe(0);
+		release2(true);
+		await new Promise((r) => setImmediate(r));
+		expect(buffered.sent).toEqual([]);
+		expect(gate2.holding).toBeGreaterThan(0);
+		buffered.buffer(0);
+		expect(gate2.drain(buffered)).toBe(true);
+		expect(buffered.sent.map((f) => f.data)).toEqual(['b2']);
+		expect(gate2.holding).toBe(0);
+	});
+
+	it('handles throwing or absent getBufferedAmount after status 2 cleanly during drain', () => {
+		let idled = 0;
+		const gate = createDeliveryAuthorization({ onIdle: () => { idled++; } });
+		gate.configure(() => true);
+
+		// Throwing getBufferedAmount (socket closed under send) releases backlog and returns false from drain.
+		const closing = socket('closing-under-drop');
+		closing.buffer(1);
+		expect(gate.send(closing, envelope('c1'))).toBe(0);
+		expect(gate.send(closing, envelope('c2'))).toBe(0);
+		closing.buffer(0);
+		let firstSend = true;
+		closing.send = () => {
+			if (firstSend) {
+				firstSend = false;
+				closing.getBufferedAmount = () => { throw new Error('Invalid access of closed WebSocket'); };
+				return 2;
+			}
+			return 1;
+		};
+		expect(gate.drain(closing)).toBe(false);
+		expect(gate.holding).toBe(0);
+		expect(idled).toBe(0);
+
+		// Missing getBufferedAmount after status 2 halts conservatively without throwing TypeError.
+		const noProbe = socket('no-probe');
+		noProbe.buffer(1);
+		expect(gate.send(noProbe, envelope('n1'))).toBe(0);
+		expect(gate.send(noProbe, envelope('n2'))).toBe(0);
+		noProbe.buffer(0);
+		let firstSend2 = true;
+		noProbe.send = () => {
+			if (firstSend2) {
+				firstSend2 = false;
+				delete noProbe.getBufferedAmount;
+				return 2;
+			}
+			return 1;
+		};
+		expect(() => gate.drain(noProbe)).not.toThrow();
+		expect(gate.holding).toBeGreaterThan(0);
+		gate.closed(noProbe);
+	});
+
+	it('notifies deferred send and control receipts when admit drops on overflow or closing backlog', () => {
+		const gate = createDeliveryAuthorization({ maxPendingBytes: 1024, closeOnOverflow: false });
+		const target = socket('target');
+		const trigger = socket('trigger');
+		let sendDrops = 0;
+		let controlDrops = 0;
+		const sendReceipt = { status: 2, held: false, onDrop() { sendDrops++; } };
+		const controlReceipt = { status: 2, held: false, onDrop() { controlDrops++; } };
+
+		let closingDrops = 0;
+		const closing = socket('ending');
+		closing.buffer(1);
+		const closingReceipt = { status: 2, held: false, onDrop() { closingDrops++; } };
+
+		const held = new Promise(() => {});
+		let issued = false;
+		gate.configure((ws, delivery) => {
+			if (ws === target && delivery.data === 'seed') return held;
+			if (ws === trigger && !issued) {
+				issued = true;
+				gate.send(target, envelope('overflow'), false, false, 'scan', null, sendReceipt);
+				gate.control(target, JSON.stringify({ type: 'wire-id', topic: 'scan', id: 1 }), false, controlReceipt);
+				gate.end(closing, 1000, 'bye');
+				gate.send(closing, envelope('after-end'), false, false, 'scan', null, closingReceipt);
+				expect(sendReceipt.held).toBe(true);
+				expect(controlReceipt.held).toBe(true);
+				expect(closingReceipt.held).toBe(true);
+			}
+			return true;
+		});
+		// Hold one frame on target so a backlog stays open while buffered bytes exceed maxPendingBytes,
+		// and hold one frame on closing so gate.end() marks backlog.ending rather than closing immediately.
+		expect(gate.send(target, envelope('seed'))).toBe(0);
+		expect(gate.send(closing, envelope('hold-closing'))).toBe(0);
+		target.buffer(2048);
+		gate.send(trigger, envelope('go'));
+		expect([sendDrops, sendReceipt.held, sendReceipt.status]).toEqual([1, false, 2]);
+		expect([controlDrops, controlReceipt.held, controlReceipt.status]).toEqual([1, false, 2]);
+		expect([closingDrops, closingReceipt.held, closingReceipt.status]).toEqual([1, false, 2]);
+		gate.closed(target);
+		gate.closed(closing);
+
+		// Deferred send refused synchronously by policy keeps receipt.held === true (NEVER_SENT).
+		const gateRefused = createDeliveryAuthorization();
+		const trigRef = socket('trig-ref');
+		const targetRef = socket('target-ref');
+		const refusedReceipt = { status: 2, held: false, onDrop() { throw new Error('must not run onDrop on policy refusal'); } };
+		let queuedRef = false;
+		gateRefused.configure((ws, delivery) => {
+			if (ws === trigRef && !queuedRef) {
+				queuedRef = true;
+				gateRefused.send(targetRef, JSON.stringify({ type: 'request', ref: 7, event: 'deny-me', data: null }), false, false, null, null, refusedReceipt);
+				return true;
+			}
+			return delivery.event !== 'deny-me';
+		});
+		gateRefused.send(trigRef, envelope('start'));
+		expect(targetRef.sent).toEqual([]);
+		expect(targetRef.ended?.code).toBe(DELIVERY_REFUSED_CLOSE_CODE);
+		expect(refusedReceipt.held).toBe(true);
+		expect(refusedReceipt.status).toBe(2);
+	});
+
+	it('consults receipt.useGameEnvelope in admit for deferred sends, reset policies, mid-decision flips, and fallback byte charging', () => {
+		// 1. Deferred binary game frame 1 drops with status 2 (empty buffer) -> deferred frame 2 consults useGameEnvelope in admit.
+		const gate = createDeliveryAuthorization({ maxPendingBytes: 4096, closeOnOverflow: false });
+		const trigger = socket('trigger');
+		const target = socket('target');
+		const origTargetSend = target.send.bind(target);
+		target.send = function (payload, binary, compress) {
+			if (binary) return 2;
+			return origTargetSend(payload, binary, compress);
+		};
+		let fellBack = false;
+		const decisions = [];
+		const fallbackEnvelope = JSON.stringify({ topic: 'arena', event: 'move', data: 2, seq: 2 });
+		let issued = false;
+		gate.configure((ws, delivery) => {
+			decisions.push([ws.id, delivery.binary, delivery.event, delivery.data]);
+			if (ws === trigger && !issued) {
+				issued = true;
+				gate.send(target, Uint8Array.of(1), true, false, 'arena', null, {
+					gameEnvelope: JSON.stringify({ topic: 'arena', event: 'move', data: 1, seq: 1 }),
+					useGameEnvelope: () => fellBack,
+					onDrop: () => { fellBack = true; }
+				});
+				gate.send(target, Uint8Array.of(2), true, false, 'arena', null, {
+					gameEnvelope: fallbackEnvelope,
+					useGameEnvelope: () => fellBack,
+					onDrop: () => { fellBack = true; }
+				});
+			}
+			return true;
+		});
+		gate.send(trigger, envelope('kick'));
+		expect(fellBack).toBe(true);
+		expect(target.sent).toEqual([{ topic: 'arena', event: 'move', data: 2, seq: 2 }]);
+		expect(decisions).toEqual([
+			['trigger', false, 'row', 'kick'],
+			['target', true, null, undefined],
+			['target', false, 'move', 2]
+		]);
+
+		// 2. Policy reset while deferred send is queued still consults useGameEnvelope before native transmit.
+		const gate2 = createDeliveryAuthorization();
+		const trigger2 = socket('t2');
+		const target2 = socket('r2');
+		let fallback2 = false;
+		gate2.configure((ws) => {
+			if (ws === trigger2) {
+				gate2.send(target2, Uint8Array.of(9), true, false, 'arena', null, {
+					gameEnvelope: fallbackEnvelope,
+					useGameEnvelope: () => fallback2,
+					onDrop: () => {}
+				});
+				fallback2 = true;
+				gate2.reset();
+			}
+			return true;
+		});
+		gate2.send(trigger2, envelope('kick'));
+		expect(target2.sent).toEqual([{ topic: 'arena', event: 'move', data: 2, seq: 2 }]);
+
+		// 3. useGameEnvelope flipping during decideFrame re-decides and transmits JSON.
+		const gate3 = createDeliveryAuthorization();
+		const target3 = socket('r3');
+		let flipped = false;
+		const seen3 = [];
+		gate3.configure((_ws, delivery) => {
+			seen3.push([delivery.binary, delivery.event, delivery.data]);
+			if (delivery.binary) flipped = true;
+			return true;
+		});
+		expect(gate3.send(target3, Uint8Array.of(7), true, false, 'arena', null, {
+			gameEnvelope: fallbackEnvelope,
+			useGameEnvelope: () => flipped,
+			onDrop: () => {}
+		})).toBe(1);
+		expect(seen3).toEqual([[true, null, undefined], [false, 'move', 2]]);
+		expect(target3.sent).toEqual([{ topic: 'arena', event: 'move', data: 2, seq: 2 }]);
+
+		// 4. useGameEnvelope flipping synchronously during drainQueue decideFrame re-decides and transmits JSON.
+		const gateDrain = createDeliveryAuthorization();
+		const targetDrain = socket('r-drain');
+		let flippedDrain = false;
+		const seenDrain = [];
+		gateDrain.configure((_ws, delivery) => {
+			seenDrain.push([delivery.binary, delivery.event, delivery.data]);
+			if (delivery.binary) flippedDrain = true;
+			return true;
+		});
+		targetDrain.buffer(1);
+		expect(gateDrain.send(targetDrain, Uint8Array.of(8), true, false, 'arena', null, {
+			gameEnvelope: fallbackEnvelope,
+			useGameEnvelope: () => flippedDrain,
+			onDrop: () => {}
+		})).toBe(0);
+		targetDrain.buffer(0);
+		expect(gateDrain.drain(targetDrain)).toBe(true);
+		expect(seenDrain).toEqual([[true, null, undefined], [false, 'move', 2]]);
+		expect(targetDrain.sent).toEqual([{ topic: 'arena', event: 'move', data: 2, seq: 2 }]);
+
+		// 5. Already-converted fallback JSON frame held under backpressure is charged 2x (not 4x).
+		const bigJson = JSON.stringify({ topic: 'arena', event: 'move', data: 'x'.repeat(200), seq: 3 });
+		const jsonBytes = Buffer.byteLength(bigJson);
+		// Frame 1 takes 2 * jsonBytes + 128 (ENTRY_OVERHEAD_BYTES). A second frame
+		// checks ws.getBufferedAmount() (1) + backlog.bytes <= maxPendingBytes:
+		// passes at 2 * jsonBytes + 256 (would drop under 4x charging), and drops
+		// at 2 * jsonBytes + 128 (confirming the 2x charge is still enforced).
+		const gate4 = createDeliveryAuthorization({ maxPendingBytes: 2 * jsonBytes + 256, closeOnOverflow: false });
+		gate4.configure(() => true);
+		const target4 = socket('r4');
+		target4.buffer(1);
+		expect(gate4.send(target4, Uint8Array.of(3), true, false, 'arena', null, {
+			gameEnvelope: bigJson,
+			useGameEnvelope: () => true,
+			onDrop: () => {}
+		})).toBe(0);
+		expect(gate4.send(target4, envelope('follow-up'))).toBe(0);
+		target4.buffer(0);
+		gate4.drain(target4);
+		expect(target4.sent).toEqual([JSON.parse(bigJson), JSON.parse(envelope('follow-up'))]);
+
+		const gateTight = createDeliveryAuthorization({ maxPendingBytes: 2 * jsonBytes + 128, closeOnOverflow: false });
+		gateTight.configure(() => true);
+		const targetTight = socket('r4-tight');
+		targetTight.buffer(1);
+		expect(gateTight.send(targetTight, Uint8Array.of(3), true, false, 'arena', null, {
+			gameEnvelope: bigJson,
+			useGameEnvelope: () => true,
+			onDrop: () => {}
+		})).toBe(0);
+		expect(gateTight.send(targetTight, envelope('overflow-second'))).toBe(2);
+		targetTight.buffer(0);
+		gateTight.drain(targetTight);
+		expect(targetTight.sent).toEqual([JSON.parse(bigJson)]);
+	});
 });
