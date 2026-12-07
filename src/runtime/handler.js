@@ -56,7 +56,7 @@ import { sendControl, CONTROL_REFUSED, CONTROL_GONE } from './handler/control-eg
 import { authorizeResumeTopics, replayDeniedFrame, takeDeferredRecover, takeDeferredRecovers, returnDeferredRecover } from './utils/resume-authorization.js';
 import { LIVENESS_CAP, LIVENESS_FRAME, isLivenessProbe } from './handler/liveness.js';
 import { ensureWireId, ensureWireState, wireStatePoisoned, poisonWireState, detachWireStates } from './handler/wire-state.js';
-import { joinSharedCohort, leaveSharedCohort } from './handler/cohort.js';
+import { joinSharedCohort, leaveSharedCohort, releaseSharedJsonCohorts } from './handler/cohort.js';
 import { beginResumeCapture, discardResumeCapture, flushResumeTopic, coveredSeqFor } from './handler/resume-buffer.js';
 import { signalRelayGaps, signalRelayStreamReset } from './handler/lifecycle.js';
 import { releaseSharedWireId } from './handler/shared-wire-id.js';
@@ -2971,14 +2971,14 @@ if (WS_ENABLED) {
 							// stopping here is simply the honest answer, and it keeps the
 							// closed-socket counter reading real closes rather than our own.
 							if (_cap && flushResumeTopic(_cap, msg.topic, coveredSeqFor(_covered, msg.topic))) return;
-							if (isClosePending(ws)) return;
+							if (isClosePending(ws) || isSettledSubscriptionRegistry(subs)) return;
 						} finally {
 							if (_cap) discardResumeCapture(_cap);
 						}
 						// A topic already promoted to shared fan-out cohorts this new joiner
 						// into the right cohort (announcing the server-wide id now) so the
 						// next cohort-split publish reaches it. No-op for an ordinary topic.
-						if (!isClosePending(ws) && sharedTopics.has(msg.topic)) joinSharedCohort(ws, pendingUd, msg.topic, sharedTopics.get(msg.topic));
+						if (!isClosePending(ws) && !isSettledSubscriptionRegistry(subs) && subs.has(msg.topic) && sharedTopics.has(msg.topic)) joinSharedCohort(ws, pendingUd, msg.topic, sharedTopics.get(msg.topic));
 						if (wsDebug) console.log(formatDiagnostic({
 							source: 'svelte-adapter-uws',
 							component: 'runtime.subscription',
@@ -3390,8 +3390,8 @@ if (WS_ENABLED) {
 										// sweep below still closes their buffers, and it reads no socket.
 										if (flushResumeTopic(_batchCap, topic, _cov)) break;
 									}
-									if (isClosePending(ws)) continue;
-									if (sharedTopics.has(topic)) joinSharedCohort(ws, userData, topic, sharedTopics.get(topic));
+									if (isClosePending(ws) || isSettledSubscriptionRegistry(subs)) break;
+									if (subs.has(topic) && sharedTopics.has(topic)) joinSharedCohort(ws, userData, topic, sharedTopics.get(topic));
 									sendSubscribed(ws, topic, ref);
 								}
 							} finally {
@@ -3762,26 +3762,28 @@ if (WS_ENABLED) {
 					userData[WS_LEASE] = undefined;
 				}
 				gameFanoutSockets.delete(ws);
+				// Release this connection's advertised capabilities from the
+				// live counts before headroom gauges or removal observers run
+				// so capCounts never overshoots wsConnections.size.
+				capCounts.adjust(userData[WS_CAPS], null);
 				if (userData[WS_CONNECTION_PERMIT]) {
 					userData[WS_CONNECTION_PERMIT] = undefined;
 					admission.releaseConnection();
 					gConnectionHeadroom?.set(admission.connectionHeadroom);
 				}
 				accountClosedLogicalSubscriptions(subscriptions);
-				// Release this connection's advertised capabilities from the
-				// live counts so the binary publish fast path stays accurate.
-				capCounts.adjust(userData[WS_CAPS], null);
 				// Dispose any per-connection wire-codec state (e.g. the cursor
 				// short-id dictionary) so a long-lived server frees it promptly.
 				detachWireStates(ws, userData);
 				userData[WS_TOPIC_IDS] = undefined;
-				// Release each shared-topic wire-id reference this connection held so
-				// the server-wide id table reclaims a topic on its last cohort leave.
-				// uWS drops the cohort subscriptions themselves natively on close.
+				// Release each shared-topic wire-id and JSON-cohort reference this
+				// connection held so the server-wide table reclaims a topic on its
+				// last cohort leave. uWS drops the cohort subscriptions natively on close.
 				// Emptied once released, so nothing that still holds the userData can
 				// release a reference twice.
 				const sharedCohorts = userData[WS_SHARED_COHORTS];
 				if (sharedCohorts) { for (const t of sharedCohorts) releaseSharedWireId(t); sharedCohorts.clear(); }
+				releaseSharedJsonCohorts(userData);
 				if (wsDebug) console.log('[ws] close code=%d connections=%d', code, wsConnections.size);
 			}
 		},

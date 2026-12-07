@@ -4,7 +4,8 @@ import { WS_COMPRESSION_ON } from './config.js';
 import { bumpOut } from './pressure-metrics.js';
 import { reportResumeHookReadError } from '../utils/hook-failure-diagnostic.js';
 import { privateValueMetadata } from '../utils/observability-privacy.js';
-import { WS_CAPS } from '../utils.js';
+import { WS_CAPS, WS_SUBSCRIPTIONS, isSettledSubscriptionRegistry } from '../utils.js';
+import { isClosePending } from '../utils/close-frame.js';
 import { REPLAY_GENERATION_CAP, withEnvelopeEpoch } from '../replay-generation.js';
 
 // Live-frame buffering for the replay-to-live cutover. When a connection
@@ -170,7 +171,10 @@ export function flushResumeTopic(handle, topic, coveredSeq) {
 	// no-op and the batch final-sweep discard only touches un-flushed topics.
 	const ei = handle.entries.indexOf(entry);
 	if (ei !== -1) handle.entries.splice(ei, 1);
-	return closed || gone;
+	if (closed || gone || isClosePending(ws)) return true;
+	let subs;
+	try { subs = ws.getUserData?.()?.[WS_SUBSCRIPTIONS]; } catch { return true; }
+	return subs !== undefined && isSettledSubscriptionRegistry(subs);
 }
 
 /**

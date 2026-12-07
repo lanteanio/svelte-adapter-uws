@@ -25,7 +25,7 @@ import { batchRelay, batchRelayCoalesced, relayBatched } from './relay.js';
 import { readHlc } from './hlc.js';
 import { BATCH_FRAME_WARN_BYTES, bumpOut, warnLargeBatchFrame } from './pressure-metrics.js';
 import { flushCoalescedFor, runUserSubscribeGate } from './subscribe-hooks.js';
-import { ensureWireId, ensureWireState, poisonWireState, wireStatePoisoned } from './wire-state.js';
+import { ensureWireId, ensureWireState, poisonWireState, wireStatePoisoned, hasPoisonedWireCap } from './wire-state.js';
 import { GAME_FANOUT_CAP, GAME_FANOUT_SCHEMA_VERSION, gameRoomUsesJson, markGameRoomJson, gameDeliveryReceipt, hasGameFanoutRecipient, encodeGameCompact, prepareGamePublish, assertGameLaneClusterSafe } from './game-ingress.js';
 import { assertClusterSequenceAuthority, assertClusterSequenceAuthorityValues, assertBatchSequenceAuthority, assertBatchEntrySequenceAuthority } from './cluster-sequence-policy.js';
 
@@ -46,7 +46,7 @@ const RELAY_RECEIVE = Symbol('adapter-uws.relay-receive');
 const BATCH_PREPARED = Symbol('adapter-uws.batch-prepared');
 import { registerWireCodec as _registerWireCodec, getWireCodec } from './codec-registry.js';
 import { cohortTopics, joinSharedCohort, leaveSharedCohort } from './cohort.js';
-import { getSharedWireId, sharedWireIdRefs, sharedTopicAvailable, reportSharedTopicsFull } from './shared-wire-id.js';
+import { getSharedWireId, sharedWireIdRefs, sharedJsonCohortRefs, sharedCohortRefs, sharedTopicAvailable, reportSharedTopicsFull } from './shared-wire-id.js';
 import { deliverStatefulWireBatch, deliverStatelessWireFanout, encodeStatelessWirePayload } from './wire-fanout.js';
 import { runtimeVersionInfo } from '../version-info.js';
 import { ADAPTER_ERROR_IDS, REQUEST_CLOSED_DETAIL, adapterConsoleLine, adapterErrorMessage } from '../error-registry.js';
@@ -614,7 +614,7 @@ export const platform = {
 		const excludeOption = options != null ? options.excludeWs : undefined;
 		const isRelay = relayToken === RELAY_RECEIVE;
 		const onCommit = isRelay ? undefined : readCommitHook(options, 'publishWire');
-		/** @type {{ body: string, encoded: boolean, payload: Uint8Array | null | undefined } | null} */
+		/** @type {{ body: string | null, encoded: boolean, payload: Uint8Array | null | undefined } | null} */
 		const prepared = relayToken === BATCH_PREPARED ? relaySeq : null;
 		if (!isRelay) assertClusterSequenceAuthorityValues(seqOption, relayOption);
 		if (!isRelay) assertStampableSeq(seqOption);
@@ -651,17 +651,23 @@ export const platform = {
 						!admitPublishEgress(topic, egressTenant, 1, recipients)) return false;
 				}
 			}
-			// Serialize before stamping, as publish() does: a value with no JSON
-			// form must not consume a seq, raise the recovery watermark or count
-			// as a publish.
-			// External bus delivery can supply a prepared body without a local policy.
-			const body = prepared !== null ? prepared.body
-				: ((operation || isRelay ? preparedBatchBody(options) : undefined) ?? (envelopePrefix(topic, event) + envelopeData(data)));
 			// Sender exclusion: when set, this one local socket must never receive
 			// the frame. The single C++ app.publish fan-out cannot skip a socket,
 			// so an excluding publish always takes the per-subscriber walk (the
 			// walk already hands caps-less connections the identical JSON envelope).
 			const excludeWs = excludeOption || null;
+			// A relay re-entry never relays again, and the marker decides that
+			// rather than a `relay: false` the internal caller has to remember to
+			// pass beside it. Two settings that must agree are one that can be
+			// forgotten, and forgetting this one sends the frame back around the
+			// workers.
+			const relayed = !isRelay && !!(parentPort && relayOption !== false);
+			// External bus delivery or batch pre-pass can supply a prepared body without a local policy.
+			const preparedBody = prepared !== null ? prepared.body
+				: (operation || isRelay ? preparedBatchBody(options) : undefined);
+			// Always validate topic and event before running the codec or stamping,
+			// even when the JSON payload itself is skipped (O(1) prefix cache hit).
+			const prefix = preparedBody == null ? envelopePrefix(topic, event) : '';
 			// A stateless codec encodes once for every recipient, so it encodes
 			// here, before anything is stamped, recorded or held for a resuming
 			// client: a codec that throws leaves no seq, watermark or resume frame
@@ -669,6 +675,24 @@ export const platform = {
 			// will send binary needs it; the JSON fast path below never calls the codec.
 			const statelessEncodes = !wire.state && (excludeWs !== null || capCounts.has(wire.capability));
 			const payload = !statelessEncodes ? null : isRelay ? relayStatelessWirePayload(wire, event, data, topic) : prepared !== null && prepared.encoded ? prepared.payload : encodeStatelessWirePayload(wire, event, data);
+			const shared = !wire.state && wire.shared && excludeWs === null;
+			let existingSharedCap;
+			let needEnvelope = true;
+			if (preparedBody == null && !wire.state && payload != null && !relayed && resumeBuffers.size === 0 && capCounts.has(wire.capability)) {
+				if (shared) {
+					existingSharedCap = sharedTopics.get(topic);
+					if (existingSharedCap !== undefined) {
+						needEnvelope = sharedJsonCohortRefs(topic) > 0;
+					}
+				} else if (wsConnections.size > 0 && !hasPoisonedWireCap(wire.capability) && capCounts.count(wire.capability) >= wsConnections.size) {
+					needEnvelope = false;
+				}
+			}
+			// Serialize before stamping when a JSON envelope is needed: a value
+			// with no JSON form must not consume a seq, raise the recovery
+			// watermark or count as a publish.
+			const body = preparedBody != null ? preparedBody
+				: (needEnvelope ? (prefix + envelopeData(data)) : null);
 			if (!isRelay) counters.publishCountWindow++;
 			// The coercion stays on the READ side: it is what decides the number
 			// that reaches the wire, whatever the caller of the relay path passed.
@@ -685,17 +709,18 @@ export const platform = {
 				else recordStampedSeen(maxSeenSeq, topic, seq, seqBound);
 			}
 			const epoch = seq !== null ? (epochOption ?? (isRelay ? null : readPublishEpoch(this, topic, topicEpochValue))) : null;
-			const envelope = completeSerializedEnvelope(body, seq, null);
+			let envelope = body !== null ? completeSerializedEnvelope(body, seq, null) : null;
 			// A zero-length frame at a send site would broadcast garbage to every
 			// subscriber - unrecoverable framing corruption. One length guard, identical
 			// in cost to the assert it replaces.
-			fatal(envelope.length > 0, 'envelope.empty', null);
-			// A relay re-entry never relays again, and the marker decides that
-			// rather than a `relay: false` the internal caller has to remember to
-			// pass beside it. Two settings that must agree are one that can be
-			// forgotten, and forgetting this one sends the frame back around the
-			// workers.
-			const relayed = !isRelay && !!(parentPort && relayOption !== false);
+			if (envelope !== null) fatal(envelope.length > 0, 'envelope.empty', null);
+			const materializeEnvelope = () => {
+				if (envelope === null) {
+					envelope = completeSerializedEnvelope(prefix + envelopeData(data), seq, null);
+					fatal(envelope.length > 0, 'envelope.empty', null);
+				}
+				return envelope;
+			};
 
 			// Binary codec frames (and this call's JSON-fallback frames) compress only
 			// when the codec/plugin opts in with `{ compress: true }` AND a compressor
@@ -709,7 +734,7 @@ export const platform = {
 			// A connection still gap-filling this topic (resume cutover in flight) is not
 			// yet subscribed to live, so hold the JSON envelope it would receive as a
 			// caps-less subscriber; it flushes on subscribe. One guarded size check.
-			if (resumeBuffers.size > 0) captureResumeFrame(topic, seq, envelope, compress, epoch);
+			if (resumeBuffers.size > 0) captureResumeFrame(topic, seq, materializeEnvelope(), compress, epoch);
 
 			const relayCap = relayed && getWireCodec(wire.capability) ? wire.capability : undefined;
 			const relayEvent = relayCap !== undefined ? event : undefined;
@@ -717,12 +742,13 @@ export const platform = {
 
 			// JSON fast path: no live connection wants binary for this codec.
 			if (excludeWs === null && !capCounts.has(wire.capability)) {
-				if (!isRelay) chargePublishEgress(topic, egressTenant, 1, recipients, envelope.length, chargeableBytes(envelope, recipients));
-				const result = publishJsonFanout(topic, envelope, epoch, compress);
+				const jsonEnv = materializeEnvelope();
+				if (!isRelay) chargePublishEgress(topic, egressTenant, 1, recipients, jsonEnv.length, chargeableBytes(jsonEnv, recipients));
+				const result = publishJsonFanout(topic, jsonEnv, epoch, compress);
 				counters.publishOutcomeHook?.(result);
 				let relayAdmitted = false;
 				if (relayed) {
-					relayAdmitted = batchRelay(topic, envelope, compressIntent, seq, relayCap, relayEvent, relayData, onCommit !== undefined, epoch);
+					relayAdmitted = batchRelay(topic, jsonEnv, compressIntent, seq, relayCap, relayEvent, relayData, onCommit !== undefined, epoch);
 				}
 				if (onCommit !== undefined) onCommit({ relayed: relayAdmitted, seq });
 				return result || relayed;
@@ -839,15 +865,13 @@ export const platform = {
 			// the tiny per-connection frame header (topic-id + seq) differs,
 			// memoized per distinct id so the common all-same-id case builds one
 			// frame and reuses it for every binary send.
-			const shared = wire.shared && excludeWs === null;
-			let existingSharedCap;
 			let sharedAdmitted = false;
 			if (shared && payload != null) {
-				existingSharedCap = sharedTopics.get(topic);
+				if (existingSharedCap === undefined) existingSharedCap = sharedTopics.get(topic);
 				if (existingSharedCap !== undefined) {
 					sharedAdmitted = true;
 				} else if (app.numSubscribers(topic) > 0) {
-					if (sharedTopicAvailable(sharedTopics, topic, app, sharedWireIdRefs)) {
+					if (sharedTopicAvailable(sharedTopics, topic, app, sharedCohortRefs)) {
 						sharedAdmitted = true;
 					} else {
 						reportSharedTopicsFull(sharedTopics.size);
@@ -899,11 +923,15 @@ export const platform = {
 						joinSharedCohort(ws, ud, topic, wire.capability);
 					}
 				}
+				if (envelope === null && sharedJsonCohortRefs(topic) > 0) materializeEnvelope();
 				const { bin, binEpoch, json, jsonEpoch } = cohortTopics(topic);
 				if (!isRelay) {
+					const frameBytes = binaryFrameChargeBytes(payload.length, seqOnWire);
 					const binCount = Math.min(sharedWireIdRefs(topic), recipients);
-					chargePublishEgress(topic, egressTenant, 1, recipients, envelope.length,
-						binaryFrameChargeBytes(payload.length, seqOnWire) * binCount + chargeableBytes(envelope, recipients - binCount));
+					const jsonBytes = envelope !== null ? chargeableBytes(envelope, recipients - binCount) : 0;
+					chargePublishEgress(topic, egressTenant, 1, recipients,
+						envelope !== null ? envelope.length : frameBytes,
+						frameBytes * binCount + jsonBytes);
 				}
 				const id = getSharedWireId(topic);
 				const epochPeers = capCounts.count(REPLAY_GENERATION_CAP);
@@ -928,14 +956,22 @@ export const platform = {
 				}
 				let jsonResult = false;
 				if (hasLegacyPeers || !hasEpochPeers) {
-					const res = deliveryAuthorization.publish(app, wsConnections, json, envelope, false, compress);
-					counters.publishOutcomeHook?.(res);
-					jsonResult = jsonResult || res;
+					if (envelope !== null) {
+						const res = deliveryAuthorization.publish(app, wsConnections, json, envelope, false, compress);
+						counters.publishOutcomeHook?.(res);
+						jsonResult = jsonResult || res;
+					} else {
+						counters.publishOutcomeHook?.(false);
+					}
 				}
 				if (hasEpochPeers) {
-					const res = deliveryAuthorization.publish(app, wsConnections, jsonEpoch, useEpochFrame ? getEpochEnvelope() : envelope, false, compress);
-					counters.publishOutcomeHook?.(res);
-					jsonResult = jsonResult || res;
+					if (envelope !== null) {
+						const res = deliveryAuthorization.publish(app, wsConnections, jsonEpoch, useEpochFrame ? getEpochEnvelope() : envelope, false, compress);
+						counters.publishOutcomeHook?.(res);
+						jsonResult = jsonResult || res;
+					} else {
+						counters.publishOutcomeHook?.(false);
+					}
 				}
 
 				let relayAdmitted = false;
@@ -947,13 +983,16 @@ export const platform = {
 			}
 
 			if (!isRelay) {
-				const wireBytes = capCounts.has(wire.capability)
-					? binaryFrameChargeBytes(payload.length, seqOnWire) * recipients
+				const frameBytes = binaryFrameChargeBytes(payload.length, seqOnWire);
+				const wireBytes = capCounts.has(wire.capability) || envelope === null
+					? frameBytes * recipients
 					: chargeableBytes(envelope, recipients);
-				chargePublishEgress(topic, egressTenant, 1, recipients, envelope.length, wireBytes);
+				chargePublishEgress(topic, egressTenant, 1, recipients, envelope !== null ? envelope.length : frameBytes, wireBytes);
 			}
 			const delivered = deliverStatelessWireFanout(wire, payload, {
-				topic, envelope, epoch, epochEnvelope: epoch !== null ? getEpochEnvelope() : null,
+				topic, envelope,
+				getEnvelope: envelope !== null ? undefined : materializeEnvelope,
+				epoch, epochEnvelope: envelope !== null && epoch !== null ? getEpochEnvelope() : null,
 				seq: seqOnWire, excludeWs, connections: wsConnections,
 				ensureId: ensureWireId, isPoisoned: wireStatePoisoned,
 				poison: poisonWireState, compress, counters,
@@ -1168,15 +1207,23 @@ export const platform = {
 				// one is stamped or sent. A value with no JSON form, or a codec that throws
 				// or returns a non-Uint8Array, refuses the call with nothing delivered.
 				const preparedPrefix = envelopePrefix(topic, event);
-				const capable = capCounts.has(wire.capability);
-				const sharedPreparedExclude = opts != null && opts.excludeWs != null ? opts.excludeWs : null;
+				const sharedPreparedExclude = opts != null && opts.excludeWs ? opts.excludeWs : null;
+				const batchRelayed = !!(parentPort && (!opts || opts.relay !== false));
+				const batchCanSkip = wireJson === undefined && !batchRelayed && resumeBuffers.size === 0;
 				const prepared = new Array(count);
 				for (let i = 0; i < count; i++) {
-					const encodes = capable || excludes[i] != null || sharedPreparedExclude !== null;
+					const encodes = capCounts.has(wire.capability) || Boolean(excludes[i]) || sharedPreparedExclude !== null;
+					const encodedPayload = encodes ? encodeStatelessWirePayload(wire, event, datas[i]) : undefined;
+					const entryShared = wire.shared && !excludes[i] && sharedPreparedExclude === null;
+					const skipBody = batchCanSkip && encodedPayload != null && capCounts.has(wire.capability) && (entryShared
+						? (sharedTopics.get(topic) !== undefined && sharedJsonCohortRefs(topic) === 0)
+						: (wsConnections.size > 0 && !hasPoisonedWireCap(wire.capability) && capCounts.count(wire.capability) >= wsConnections.size));
 					prepared[i] = {
-						body: preparedPrefix + (wireJson ? wireJson[i] : envelopeData(datas[i])),
+						body: skipBody
+							? null
+							: preparedPrefix + (wireJson ? wireJson[i] : envelopeData(datas[i])),
 						encoded: encodes,
-						payload: encodes ? encodeStatelessWirePayload(wire, event, datas[i]) : undefined
+						payload: encodedPayload
 					};
 				}
 				let ok = false;

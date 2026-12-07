@@ -35,11 +35,13 @@ export const SHARED_WIRE_ID_BASE = 0x100000000; // 2^32
  * a cohort refcount. The real handler uses ONE process/worker-global instance (a
  * client only ever talks to its home worker); the in-process test harness creates one
  * PER server so two test servers never co-mingle ids or refcounts.
- * @returns {{ acquire(topic: string): number, release(topic: string): void, get(topic: string): (number | undefined), refs(topic: string): number, reset(): void }}
+ * @returns {{ acquire(topic: string): number, release(topic: string): void, get(topic: string): (number | undefined), refs(topic: string): number, acquireJson(topic: string): void, releaseJson(topic: string): void, jsonRefs(topic: string): number, cohortRefs(topic: string): number, reset(): void }}
  */
 export function createSharedWireIdTable() {
 	/** @type {Map<string, { id: number, refs: number }>} */
 	const byTopic = new Map();
+	/** @type {Map<string, number>} */
+	const jsonByTopic = new Map();
 	// Monotonic allocator. Never reuses a retired id within a process, so a client
 	// still holding a stale announce can never have it re-point to a new topic.
 	let nextId = SHARED_WIRE_ID_BASE;
@@ -63,7 +65,21 @@ export function createSharedWireIdTable() {
 			const entry = byTopic.get(topic);
 			return entry === undefined ? 0 : entry.refs;
 		},
-		reset() { byTopic.clear(); nextId = SHARED_WIRE_ID_BASE; }
+		acquireJson(topic) {
+			jsonByTopic.set(topic, (jsonByTopic.get(topic) || 0) + 1);
+		},
+		releaseJson(topic) {
+			const n = (jsonByTopic.get(topic) || 0) - 1;
+			if (n > 0) jsonByTopic.set(topic, n);
+			else jsonByTopic.delete(topic);
+		},
+		jsonRefs(topic) {
+			return jsonByTopic.get(topic) || 0;
+		},
+		cohortRefs(topic) {
+			return (byTopic.get(topic)?.refs || 0) + (jsonByTopic.get(topic) || 0);
+		},
+		reset() { byTopic.clear(); jsonByTopic.clear(); nextId = SHARED_WIRE_ID_BASE; }
 	};
 }
 
@@ -80,7 +96,7 @@ export const SHARED_TOPICS_FULL_REPORT_INTERVAL_MS = 60_000;
 /**
  * Check up to SHARED_TOPIC_RECLAIM_SCAN oldest entries per new subscribed topic
  * at saturation. Rotate occupied entries to the back and reclaim the first idle
- * entry (no native subscribers and no live binary cohort refs). An occupied slot
+ * entry (no native subscribers and no live binary or JSON cohort refs). An occupied slot
  * keeps its capability and current binary wire-id. If a window is occupied, the
  * next admission starts with the following window.
  * @param {Map<string, string>} topics
@@ -194,5 +210,30 @@ export const getSharedWireId = _default.get;
  * @returns {number}
  */
 export const sharedWireIdRefs = _default.refs;
+/**
+ * Increment the live JSON-cohort membership count for a shared topic on this worker.
+ * @param {string} topic
+ */
+export const acquireSharedJsonCohort = _default.acquireJson;
+/**
+ * Decrement the live JSON-cohort membership count for a shared topic on this worker.
+ * @param {string} topic
+ */
+export const releaseSharedJsonCohort = _default.releaseJson;
+/**
+ * Live JSON-cohort membership count for a shared topic on this worker, or 0
+ * when no subscriber on this topic is in a JSON cohort.
+ * @param {string} topic
+ * @returns {number}
+ */
+export const sharedJsonCohortRefs = _default.jsonRefs;
+/**
+ * Total live cohort membership count (binary + JSON) for a shared topic on this
+ * worker. Keeps a topic occupied during saturation reclamation until every
+ * cohort member finishes leaving.
+ * @param {string} topic
+ * @returns {number}
+ */
+export const sharedCohortRefs = _default.cohortRefs;
 /** Test seam: clear the default table and reset its allocator. @internal */
 export const _resetSharedWireIds = _default.reset;

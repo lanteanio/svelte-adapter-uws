@@ -11,13 +11,41 @@
 
 import { subscribeToCohort } from '../utils/subscription-topics.js';
 import { isClosePending } from '../utils/close-frame.js';
-import { WS_CAPS, WS_SHARED_COHORTS } from '../utils.js';
+import { WS_CAPS, WS_SHARED_COHORTS, WS_SUBSCRIPTIONS, isSettledSubscriptionRegistry } from '../utils.js';
 import { wireIdAnnounce } from '../wire.js';
 import { REPLAY_GENERATION_CAP } from '../replay-generation.js';
 import { counters } from './state.js';
 import { sendControl, CONTROL_DELIVERED, CONTROL_REFUSED } from './control-egress.js';
 import { wireStatePoisoned } from './wire-state.js';
-import { acquireSharedWireId, releaseSharedWireId } from './shared-wire-id.js';
+import { acquireSharedWireId, releaseSharedWireId, acquireSharedJsonCohort, releaseSharedJsonCohort } from './shared-wire-id.js';
+
+/** Per-connection set of shared topics currently in a JSON cohort. @type {WeakMap<object, Set<string>>} */
+const jsonCohortMembers = new WeakMap();
+
+function joinJsonCohortRef(ud, topic) {
+	let set = jsonCohortMembers.get(ud);
+	if (!set) { set = new Set(); jsonCohortMembers.set(ud, set); }
+	if (set.has(topic)) return;
+	set.add(topic);
+	acquireSharedJsonCohort(topic);
+}
+
+function leaveJsonCohortRef(ud, topic) {
+	const set = jsonCohortMembers.get(ud);
+	if (set && set.delete(topic)) releaseSharedJsonCohort(topic);
+}
+
+/**
+ * Release every shared JSON-cohort reference held by a closing connection.
+ * @param {any} ud - ws.getUserData()
+ */
+export function releaseSharedJsonCohorts(ud) {
+	const set = jsonCohortMembers.get(ud);
+	if (!set) return;
+	for (const topic of set) releaseSharedJsonCohort(topic);
+	set.clear();
+	jsonCohortMembers.delete(ud);
+}
 
 /**
  * The cohort topic names for a shared logical topic: legacy and `seq.epoch:1`
@@ -48,6 +76,8 @@ export function cohortTopics(topic) {
  */
 export function joinSharedCohort(ws, ud, topic, capability) {
 	if (isClosePending(ws)) return;
+	const subs = ud[WS_SUBSCRIPTIONS];
+	if (subs && isSettledSubscriptionRegistry(subs)) return;
 	const { bin, binEpoch, json, jsonEpoch } = cohortTopics(topic);
 	const caps = ud[WS_CAPS];
 	const wantsEpoch = Boolean(caps && caps.has(REPLAY_GENERATION_CAP));
@@ -68,15 +98,16 @@ export function joinSharedCohort(ws, ud, topic, capability) {
 		const sent = sendControl(ws, wireIdAnnounce(topic, id));
 		if (sent !== CONTROL_DELIVERED) {
 			releaseSharedWireId(topic);
-			if (sent === CONTROL_REFUSED) {
+			if (sent === CONTROL_REFUSED && !isClosePending(ws) && !(subs && isSettledSubscriptionRegistry(subs))) {
 				try { ws.unsubscribe(otherJson); } catch { counters.closedWsAborts++; }
-				try { subscribeToCohort(ws, targetJson); } catch { counters.closedWsAborts++; }
+				try { if (subscribeToCohort(ws, targetJson)) joinJsonCohortRef(ud, topic); } catch { counters.closedWsAborts++; }
 			}
 			return;
 		}
 		let cohorts = ud[WS_SHARED_COHORTS];
 		if (!cohorts) { cohorts = new Set(); ud[WS_SHARED_COHORTS] = cohorts; }
 		cohorts.add(topic);
+		leaveJsonCohortRef(ud, topic);
 		try { ws.unsubscribe(json); } catch { counters.closedWsAborts++; }
 		try { ws.unsubscribe(jsonEpoch); } catch { counters.closedWsAborts++; }
 		try { ws.unsubscribe(otherBin); } catch { counters.closedWsAborts++; }
@@ -89,7 +120,7 @@ export function joinSharedCohort(ws, ud, topic, capability) {
 			try { ws.unsubscribe(binEpoch); } catch { counters.closedWsAborts++; }
 		}
 		try { ws.unsubscribe(otherJson); } catch { counters.closedWsAborts++; }
-		try { subscribeToCohort(ws, targetJson); } catch { counters.closedWsAborts++; }
+		try { if (subscribeToCohort(ws, targetJson)) joinJsonCohortRef(ud, topic); } catch { counters.closedWsAborts++; }
 	}
 }
 
@@ -108,4 +139,5 @@ export function leaveSharedCohort(ws, ud, topic) {
 	try { ws.unsubscribe(jsonEpoch); } catch { counters.closedWsAborts++; }
 	const cohorts = ud[WS_SHARED_COHORTS];
 	if (cohorts && cohorts.delete(topic)) releaseSharedWireId(topic);
+	leaveJsonCohortRef(ud, topic);
 }

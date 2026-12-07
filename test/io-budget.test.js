@@ -646,8 +646,16 @@ const COPY_AUTHORITY_SYNTAX = Object.freeze({
 	// capability; dispatchIngressFrame restricts client-to-server binary
 	// ingress to 0x03; parseBinaryFrame decodes 0x04 with the same zero-copy
 	// subarray view. No extra payload copy entered any path.
-	publishWire: 'f5a0af216a7570754d263c1f140212923224c69bf56f4300f9c864d70ea885e2',
-	deliverStatelessWireFanout: 'e0d4f4b8a3d5609d4722c916d99b368b8633c566de35817918970c0470c59292',
+	// Re-pinned for lazy stateless JSON envelope construction when the JSON
+	// cohort is empty (shared binary-only topics via O(1) sharedJsonCohortRefs
+	// and combined sharedCohortRefs reclamation occupancy, all-capable
+	// non-poisoned non-shared walks via lazy getEnvelope, and per-lane
+	// stateless batch pre-pass); no extra frame-byte copy entered.
+	publishWire: '74554a812cecd8e5976a4d95fb58fb81b12dcfe32f48bf2108376e3a853e7506',
+	// Re-pinned for lazy fallback JSON envelope materialization via zero-arg
+	// io.getEnvelope() (contained with try/catch, single throw per walk) only
+	// on rare fallback sends; zero binary bytes are read or copied.
+	deliverStatelessWireFanout: 'e6c8c4185daa0ef1cd9c94f5c32d1c742e09196948647d1920d80d54ef73a6b2',
 	dispatchIngressFrame: '32aeae25846a5b2a964f1354be937b99c6e4f7819dd34d192873a1eba7ee0cf1',
 	// Re-pinned for recipient delivery authorization: the default sender is the
 	// imported delivery boundary's send, and both senders receive io.topic and a
@@ -2825,7 +2833,13 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// deferred receipt/fallback handling, and unconditional wire-id announce
 	// retirement in ensureWireId (wire-state.js / platform.js); no extra
 	// frame-byte copy entered.
-	platform: 'ce55bd763cbb2bb681fee705ba0a3155bdf3a4e16d7e4a395a89f0e8340b3920',
+	// Re-pinned for lazy stateless JSON envelope construction when the JSON
+	// cohort is empty (direct sharedJsonCohortRefs, sharedCohortRefs
+	// reclamation occupancy, closed-socket wire-state detachment sentinel,
+	// settled-registry cohort guard, hasPoisonedWireCap, all-capable
+	// non-shared walks, and per-lane stateless batch pre-pass); no extra
+	// frame-byte copy entered.
+	platform: '423bb65e01ed0524b7d9b555df3843ddb3418a5cfc1e8341624bb644fa26a751',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,
@@ -3428,7 +3442,10 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// Re-pinned for delivery-authorization empty-buffer drain continuation and
 	// deferred receipt/fallback handling reached through delivery-authorization.js;
 	// wire-fanout.js itself is unchanged and no frame-byte copy entered.
-	'wire-fanout': 'e2ce7e2d167ba3061df047c21184b35a911d73edaec81e9bfd6cd7210ac4843a',
+	// Re-pinned for lazy fallback JSON envelope materialization via zero-arg
+	// io.getEnvelope() (with try/catch containment, single throw per walk) in
+	// deliverStatelessWireFanout; zero binary bytes are read or copied.
+	'wire-fanout': '4ef5e8e88979abaa86b24acc147c60662d5d1b969b9e080ec28b56d5df8f9986',
 	// Re-pinned for the replenish backlog report, whose drift is this graph's
 	// own root module: requestNFrame's optional `queued` serialization arm (a
 	// client-to-server control-frame builder, called on no server frame path)
@@ -4827,7 +4844,10 @@ function isAllowedFanoutCall(node) {
 	if (object.name === 'ws') return property === 'getUserData';
 	if (object.name === 'subscriptions' || object.name === 'caps') return property === 'has';
 	if (object.name === 'frames' || object.name === 'epochFrames') return property === 'get' || property === 'set';
-	if (object.name === 'io') return property === 'isPoisoned' || property === 'ensureId' || property === 'poison';
+	if (object.name === 'io') {
+		return property === 'isPoisoned' || property === 'ensureId' || property === 'poison' ||
+			(property === 'getEnvelope' && node.arguments.length === 0);
+	}
 	return false;
 }
 

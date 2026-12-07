@@ -31,7 +31,8 @@ export function encodeStatelessWirePayload(wire, event, data) {
  * @param {Uint8Array | null} payload
  * @param {{
  *   topic: string,
- *   envelope: string,
+ *   envelope: string | null,
+ *   getEnvelope?: () => string,
  *   seq: number,
  *   excludeWs?: any,
  *   connections: Iterable<any>,
@@ -53,6 +54,8 @@ export function deliverStatelessWireFanout(wire, payload, io) {
 	const buildFrame = io.buildFrame || buildBinaryFrame;
 	const buildGenFrame = io.buildGenerationFrame || buildBinaryGenerationFrame;
 	const epoch = io.epoch != null && io.seq > 0 ? io.epoch : null;
+	let envelope = io.envelope;
+	let envelopeFailed = false;
 	let epochEnvelope = io.epochEnvelope ?? null;
 	const epochCache = io.epochCache ?? null;
 	let delivered = false;
@@ -66,7 +69,12 @@ export function deliverStatelessWireFanout(wire, payload, io) {
 		const caps = ud[WS_CAPS];
 		const wantsEpoch = epoch !== null && !!(caps && caps.has(REPLAY_GENERATION_CAP));
 		if (payload == null || !caps || !caps.has(wire.capability) || io.isPoisoned(ud, wire.capability)) {
-			const env = wantsEpoch ? (epochEnvelope ??= withEnvelopeEpoch(io.envelope, epoch)) : io.envelope;
+			if (envelope == null) {
+				if (envelopeFailed) continue;
+				try { envelope = io.getEnvelope(); }
+				catch { envelopeFailed = true; continue; }
+			}
+			const env = wantsEpoch ? (epochEnvelope ??= withEnvelopeEpoch(envelope, epoch)) : envelope;
 			if (send(io, ws, env, false, wantsEpoch ? epochCache : io.cache) !== SEND_THROWN) delivered = true;
 			continue;
 		}
@@ -74,7 +82,12 @@ export function deliverStatelessWireFanout(wire, payload, io) {
 		const id = io.ensureId(ws, ud, io.topic);
 		if (id === -1) {
 			io.poison(ws, ud, wire.capability);
-			const env = wantsEpoch ? (epochEnvelope ??= withEnvelopeEpoch(io.envelope, epoch)) : io.envelope;
+			if (envelope == null) {
+				if (envelopeFailed) continue;
+				try { envelope = io.getEnvelope(); }
+				catch { envelopeFailed = true; continue; }
+			}
+			const env = wantsEpoch ? (epochEnvelope ??= withEnvelopeEpoch(envelope, epoch)) : envelope;
 			if (send(io, ws, env, false, wantsEpoch ? epochCache : io.cache) !== SEND_THROWN) delivered = true;
 			continue;
 		}

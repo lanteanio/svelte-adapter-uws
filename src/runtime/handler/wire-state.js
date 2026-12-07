@@ -4,6 +4,19 @@ import { allocWireId, retireWireId, wireIdAnnounce } from '../wire.js';
 import { wsDebug } from './config.js';
 import { sendControl, CONTROL_DELIVERED } from './control-egress.js';
 
+/** Live count of poisoned connections per capability on this worker. @type {Map<string, number>} */
+const poisonedCapCounts = new Map();
+
+/**
+ * True when at least one live connection on this worker has been poisoned for
+ * `capability` (degraded to JSON until reconnect).
+ * @param {string} capability
+ * @returns {boolean}
+ */
+export function hasPoisonedWireCap(capability) {
+	return (poisonedCapCounts.get(capability) || 0) > 0;
+}
+
 /**
  * Resolve (allocating on first use) the per-connection binary topic-id for a
  * topic. On a fresh assignment, announce the `name -> id` mapping to the
@@ -57,6 +70,7 @@ export function ensureWireId(ws, ud, topic) {
 export function ensureWireState(ws, ud, wire) {
 	if (!wire.state) return null;
 	let m = ud[WS_WIRE_STATE];
+	if (m === null) return null;
 	if (!m) {
 		m = new Map();
 		ud[WS_WIRE_STATE] = m;
@@ -70,6 +84,7 @@ export function ensureWireState(ws, ud, wire) {
 			if (wsDebug) console.error('[ws] wire.state.onAttach threw for', wire.capability, err);
 			state = null;
 		}
+		if (ud[WS_WIRE_STATE] !== m || m.get(wire.capability)?.poisoned === true) return null;
 		entry = { state, detach: wire.state.onDetach };
 		m.set(wire.capability, entry);
 	}
@@ -115,18 +130,25 @@ export function wireStatePoisoned(ud, capability) {
  */
 export function poisonWireState(ws, ud, capability) {
 	let m = ud[WS_WIRE_STATE];
+	if (m === null) return;
 	if (!m) {
 		m = new Map();
 		ud[WS_WIRE_STATE] = m;
 	}
 	const entry = m.get(capability);
 	if (entry !== undefined && entry.poisoned === true) return;
-	if (entry && typeof entry.detach === 'function') {
-		try { entry.detach(ws, entry.state); } catch (err) {
+	const detach = entry && typeof entry.detach === 'function' ? entry.detach : null;
+	const prevState = entry ? entry.state : undefined;
+	// Commit the poisoned sentinel and increment before running onDetach so a
+	// synchronous ws.close() or re-entrant poison inside onDetach decrements
+	// cleanly without double-detaching or leaking poisonedCapCounts.
+	m.set(capability, { state: null, detach: undefined, poisoned: true });
+	poisonedCapCounts.set(capability, (poisonedCapCounts.get(capability) || 0) + 1);
+	if (detach !== null) {
+		try { detach(ws, prevState); } catch (err) {
 			if (wsDebug) console.error('[ws] wire.state.onDetach threw', err);
 		}
 	}
-	m.set(capability, { state: null, detach: undefined, poisoned: true });
 	if (wsDebug) console.log('[ws] wire degraded to JSON for %s (frame dropped by backpressure)', capability);
 }
 
@@ -140,8 +162,14 @@ export function poisonWireState(ws, ud, capability) {
  */
 export function detachWireStates(ws, ud) {
 	const m = ud[WS_WIRE_STATE];
+	ud[WS_WIRE_STATE] = null;
 	if (!m) return;
-	for (const entry of m.values()) {
+	for (const [capability, entry] of m) {
+		if (entry && entry.poisoned === true) {
+			const n = (poisonedCapCounts.get(capability) || 0) - 1;
+			if (n > 0) poisonedCapCounts.set(capability, n);
+			else poisonedCapCounts.delete(capability);
+		}
 		if (entry && typeof entry.detach === 'function') {
 			try { entry.detach(ws, entry.state); } catch (err) {
 				if (wsDebug) console.error('[ws] wire.state.onDetach threw', err);
