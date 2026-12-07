@@ -160,12 +160,12 @@ describe('topic ceilings refuse pre-hoc through the real publish entry point', (
 			{ egressAdmitted: true },
 			{ [Symbol.for('adapter-uws.egress-admitted')]: true },
 			{ [Symbol('adapter-uws.egress-admitted')]: true },
-			// Leave `onCommit` undefined (a documented function-typed option
+			// Leave `onCommit` and `epoch` undefined (documented typed options
 			// validated ahead of admission) so each answering forgery reaches
 			// the egress ceiling check instead of throwing TypeError first.
-			new Proxy({}, { get: (_t, key) => (key === 'onCommit' ? undefined : true) }),
-			new Proxy({}, { get: (_t, key) => (key === 'onCommit' ? undefined : 1) }),
-			Object.create(new Proxy({}, { get: (_t, key) => (key === 'onCommit' ? undefined : true) })),
+			new Proxy({}, { get: (_t, key) => (key === 'onCommit' || key === 'epoch' ? undefined : true) }),
+			new Proxy({}, { get: (_t, key) => (key === 'onCommit' || key === 'epoch' ? undefined : 1) }),
+			Object.create(new Proxy({}, { get: (_t, key) => (key === 'onCommit' || key === 'epoch' ? undefined : true) })),
 			new Proxy({}, { get: (_t, key) => (typeof key === 'symbol' ? key : undefined) }),
 			Object.create(new Proxy({}, { get: (_t, key) => (typeof key === 'symbol' ? key : undefined) }))
 		];

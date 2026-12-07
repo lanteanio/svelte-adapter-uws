@@ -60,7 +60,10 @@ describe('replay.publish with a caller seq', () => {
 	it('stores and stamps the caller seq, numbers and bigints alike', () => {
 		expect(replay.publish(platform, 'feed', 'created', { id: 1 }, { seq: 10 })).toBe(true);
 		replay.publish(platform, 'feed', 'created', { id: 2 }, { seq: 12n });
-		expect(platform.published.map((p) => p.options)).toEqual([{ seq: 10 }, { seq: 12 }]);
+		expect(platform.published.map((p) => p.options)).toEqual([
+			{ seq: 10, epoch: expect.any(Number) },
+			{ seq: 12, epoch: expect.any(Number) }
+		]);
 		expect(replay.seq('feed')).toBe(12);
 		expect(replay.since('feed', 0).map((m) => m.seq)).toEqual([10, 12]);
 	});
@@ -70,7 +73,12 @@ describe('replay.publish with a caller seq', () => {
 		replay.publish(platform, 'chat', 'msg', 'b', {});
 		replay.publish(platform, 'chat', 'msg', 'c', { seq: undefined });
 		replay.publish(platform, 'chat', 'msg', 'd', null);
-		expect(platform.published.map((p) => p.options)).toEqual([{ seq: 1 }, { seq: 2 }, { seq: 3 }, { seq: 4 }]);
+		expect(platform.published.map((p) => p.options)).toEqual([
+			{ seq: 1, epoch: expect.any(Number) },
+			{ seq: 2, epoch: expect.any(Number) },
+			{ seq: 3, epoch: expect.any(Number) },
+			{ seq: 4, epoch: expect.any(Number) }
+		]);
 	});
 
 	it('refuses a seq that does not increase, before storing or sending anything', () => {
@@ -173,7 +181,10 @@ describe('replay.publish with a caller seq', () => {
 		} finally {
 			delete (/** @type {any} */ (Object.prototype)).seq;
 		}
-		expect(platform.published.map((p) => p.options)).toEqual([{ seq: 1 }, { seq: 2 }]);
+		expect(platform.published.map((p) => p.options)).toEqual([
+			{ seq: 1, epoch: expect.any(Number) },
+			{ seq: 2, epoch: expect.any(Number) }
+		]);
 	});
 
 	it('changes nothing when the data cannot be copied, on either numbering', () => {
@@ -187,7 +198,12 @@ describe('replay.publish with a caller seq', () => {
 		expect(replay.seq('chat')).toBe(1);
 		replay.publish(platform, 'chat', 'e', 2);
 
-		expect(platform.published.map((p) => p.options)).toEqual([{ seq: 3 }, { seq: 4 }, { seq: 1 }, { seq: 2 }]);
+		expect(platform.published.map((p) => p.options)).toEqual([
+			{ seq: 3, epoch: expect.any(Number) },
+			{ seq: 4, epoch: expect.any(Number) },
+			{ seq: 1, epoch: expect.any(Number) },
+			{ seq: 2, epoch: expect.any(Number) }
+		]);
 		expect(replay.since('chat', 0).map((m) => m.data)).toEqual([1, 2]);
 	});
 

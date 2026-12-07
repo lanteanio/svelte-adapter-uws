@@ -353,8 +353,7 @@ function publishGameToRoom(senderWs, topic, event, data, id, captured) {
 		if (seq !== null) recordStampedSeen(maxSeenSeq, topic, seq, seqBound);
 		const epoch = seq !== null ? (captured?.epoch ?? readPublishEpoch(platform, topic, topicEpochValue)) : null;
 		const envelope = finishGameEnvelope(prepared.body, seq, prepared.idTail);
-		const epochPeers = epoch !== null ? capCounts.count(REPLAY_GENERATION_CAP) : 0;
-		const epochEnvelope = epoch !== null && epochPeers > 0 ? finishGameEnvelope(prepared.body, seq, prepared.idTail, epoch) : null;
+		const epochEnvelope = epoch !== null && capCounts.has(REPLAY_GENERATION_CAP) ? finishGameEnvelope(prepared.body, seq, prepared.idTail, epoch) : null;
 		fatal(envelope.length > 0, 'envelope.empty', null);
 		// The one egress charge for this logical publish. Compact-binary
 		// recipients are charged the envelope size too: the 0x03 form is

@@ -2805,8 +2805,10 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// optional uint32 epoch metadata across publish, relay, resume capture,
 	// shared cohorts, and wire fan-out, and skips close-pending sockets and
 	// uses ws.isSubscribed on mixed-capability JSON fan-out; no extra
-	// frame-byte copy entered.
-	platform: '278baed67947896f0c981e06b49eb1f2576001c7500509fb752df4e2a69700d5',
+	// frame-byte copy entered. Also simplified the mixed-epoch capability
+	// gate in publishGameToRoom to capCounts.has(REPLAY_GENERATION_CAP)
+	// (no byte-owning change).
+	platform: 'cade715c5afdaf5d1bec5e7b168b325b0cefb59426db0e28a8d183f72af7cc2c',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,

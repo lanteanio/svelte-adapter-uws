@@ -3443,7 +3443,7 @@ if (WS_ENABLED) {
 						ud[WS_CAPS] = caps;
 						if (sharedTopics.size > 0) {
 							const subs = ud[WS_SUBSCRIPTIONS];
-							if (subs && subs.size > 0) {
+							if (subs) {
 								for (const topic of subs) {
 									const cap = sharedTopics.get(topic);
 									if (cap !== undefined) joinSharedCohort(ws, ud, topic, cap);

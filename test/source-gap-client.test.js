@@ -174,9 +174,9 @@ const FRAMES = [
 		});
 		expect(got).toEqual([
 			{ topic: 'todos', event: GAP, data: { source: 'database-notify', reason: 'reconnected' }, j: 5000, sourceGap: true },
-			{ topic: 'todos', event: GAP, data: { source: 'database-notify' }, seq: expect.any(Number) },
+			{ topic: 'todos', event: GAP, data: { source: 'database-notify' }, seq: expect.any(Number), epoch: expect.any(Number) },
 			{ topic: 'todos', event: GAP, data: { source: 'batched' }, sourceGap: true },
-			{ topic: 'todos', event: GAP, data: { source: 'batched' }, seq: expect.any(Number) }
+			{ topic: 'todos', event: GAP, data: { source: 'batched' }, seq: expect.any(Number), epoch: expect.any(Number) }
 		]);
 	});
 
@@ -203,8 +203,8 @@ const FRAMES = [
 				sender.send(JSON.stringify({ type: 'game', event: GAP, data: { source: 'database-notify' } }));
 			}, (fresh) => fresh.length >= 2);
 			expect(compact).toEqual([
-				{ topic: 'todos', event: GAP, data: { source: 'database-notify' }, seq: expect.any(Number) },
-				{ topic: 'todos', event: GAP, data: { source: 'database-notify' }, seq: expect.any(Number) }
+				{ topic: 'todos', event: GAP, data: { source: 'database-notify' }, seq: expect.any(Number), epoch: expect.any(Number) },
+				{ topic: 'todos', event: GAP, data: { source: 'database-notify' }, seq: expect.any(Number), epoch: expect.any(Number) }
 			]);
 
 			// The server's own JSON game envelopes, delivered to the bundled client.
@@ -215,7 +215,7 @@ const FRAMES = [
 				{ topic: 'todos', event: GAP, data: { source: 'database-notify' }, seq: compact[1].seq }
 			]);
 			const json = await received(() => { for (const text of gameTexts()) clientSocket.send(text, false); });
-			expect(json).toEqual(compact);
+			expect(json).toEqual(compact.map(({ epoch: _epoch, ...rest }) => rest));
 		} finally {
 			sender.terminate();
 			jsonSubscriber.terminate();

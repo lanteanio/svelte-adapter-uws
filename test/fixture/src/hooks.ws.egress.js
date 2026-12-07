@@ -55,9 +55,9 @@ export function message(ws, { data, platform }) {
 			: msg.forge === 'registry-symbol'
 				? { [Symbol.for('adapter-uws.egress-admitted')]: true }
 				: msg.forge === 'proxy-true'
-					? new Proxy({}, { get: (_t, key) => (key === 'onCommit' ? undefined : true) })
+					? new Proxy({}, { get: (_t, key) => (key === 'onCommit' || key === 'epoch' ? undefined : true) })
 					: msg.forge === 'proto-getter'
-						? Object.create(new Proxy({}, { get: (_t, key) => (key === 'onCommit' ? undefined : true) }))
+						? Object.create(new Proxy({}, { get: (_t, key) => (key === 'onCommit' || key === 'epoch' ? undefined : true) }))
 						// A `get` trap is handed the key it is asked for, so
 						// echoing it satisfies any test comparing the value to
 						// the key. Symbols only: echoing string keys hands

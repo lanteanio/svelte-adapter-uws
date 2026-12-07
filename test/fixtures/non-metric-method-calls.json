@@ -65,7 +65,7 @@
 	"src/runtime/handler/ingress.js": ["map.set","registry().set"],
 	"src/runtime/handler/lifecycle.js": ["byTopic.set","outcomes.set"],
 	"src/runtime/handler/metrics-snapshot.js": ["pending.set"],
-	"src/runtime/handler/platform.js": ["pending.set","perTenant.set","perTopic.set","sharedFrameById.set","sharedTopics.set"],
+	"src/runtime/handler/platform.js": ["pending.set","perTenant.set","perTopic.set","sharedEpochFrameById.set","sharedFrameById.set","sharedTopics.set"],
 	"src/runtime/handler/pressure-metrics.js": ["lastPublishWarnAt.set"],
 	"src/runtime/handler/resume-buffer.js": ["resumeBuffers.set"],
 	"src/runtime/handler/route-registry.js": ["escapedMounts.set","recordedByApp.set"],
@@ -74,7 +74,7 @@
 	"src/runtime/handler/ssr.js": ["buf.set","ssrInflight.set"],
 	"src/runtime/handler/state.js": ["bound.order.set","byOrigin.set","originStreamBounds.set","seenMap.set","streams.set"],
 	"src/runtime/handler/static-assets.js": ["cleanAliases.set","decodeCache.set","staticCache.set"],
-	"src/runtime/handler/wire-fanout.js": ["frames.set"],
+	"src/runtime/handler/wire-fanout.js": ["epochFrames.set","frames.set"],
 	"src/runtime/handler/wire-state.js": ["m.set"],
 	"src/runtime/utils/attribution.js": ["ATTRIBUTION_FAILURE_KINDS.set","byKind.set"],
 	"src/runtime/utils/backpressure.js": ["lastByKey.set","selfReplacements.set"],
@@ -96,5 +96,6 @@
 	"src/build-resolve.js": ["cache.set","packageCache.set","realCache.set"],
 	"src/runtime/utils/mount-path.js": ["seen.set"],
 	"src/runtime/utils/pressure.js": ["table.set"],
+	"src/runtime/utils/hook-boundary.js": ["mountedMessageHooks.set"],
 	"src/runtime/utils/relay-codec-report.js": ["windows.set"]
 }

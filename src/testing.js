@@ -4246,7 +4246,7 @@ export async function createTestServer(options = {}) {
 								helloUd[WS_CAPS] = caps;
 								if (sharedTopicsT.size > 0) {
 									const subs = helloUd[WS_SUBSCRIPTIONS];
-									if (subs && subs.size > 0) {
+									if (subs) {
 										for (const topic of subs) {
 											const cap = sharedTopicsT.get(topic);
 											if (cap !== undefined) joinCohortT(ws, helloUd, topic, cap);
