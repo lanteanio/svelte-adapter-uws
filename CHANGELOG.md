@@ -227,6 +227,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- SSR streams with a declared length reuse the header cork for response chunks that are ready to write.
+
 - CRDT admission checks ordinary anchored text inserts directly before Yjs applies them. Multi-item updates, unresolved anchors and pending merges use the full integration preview.
 
 - A CRDT edit that arrives ahead of its own client clock can check the pending buffer without copying the integrated document. The document ceiling still covers the full snapshot and pending bytes.

@@ -1245,12 +1245,13 @@ class FramedBody {
 	 * Write one chunk.
 	 *
 	 * @param {Uint8Array} bytes
+	 * @param {boolean} alreadyCorked
 	 * @returns {true | false | Promise<boolean>} true: written; false: the body
 	 *   ran past its declared length; a promise: true once the socket drained,
 	 *   false on the drain deadline, an abort or an overrun. It rejects when the
 	 *   chunk's buffer was detached before it went out.
 	 */
-	push(bytes) {
+	push(bytes, alreadyCorked = false) {
 		const n = bytes.byteLength;
 		if (n === 0) return true;
 		const held = this.tail === null ? 0 : 1;
@@ -1260,7 +1261,7 @@ class FramedBody {
 			// every chunking of the same body leaves the same bytes on the wire.
 			const room = held === 1 ? 0 : this.total - 1 - this.sent;
 			if (room <= 0) return false;
-			const written = this.send(bytes.subarray(0, room), false);
+			const written = this.send(bytes.subarray(0, room), false, alreadyCorked);
 			return written === true ? false : written.then(() => false);
 		}
 		let out = bytes;
@@ -1268,7 +1269,7 @@ class FramedBody {
 			this.tail = bytes.subarray(n - 1);
 			out = bytes.subarray(0, n - 1);
 		}
-		return this.send(out, false);
+		return this.send(out, false, alreadyCorked);
 	}
 
 	/**
@@ -1292,15 +1293,19 @@ class FramedBody {
 	/**
 	 * @param {Uint8Array} out
 	 * @param {boolean} final - this write completes the response
+	 * @param {boolean} alreadyCorked
 	 * @returns {true | Promise<boolean>}
 	 */
-	send(out, final) {
+	send(out, final, alreadyCorked = false) {
 		const { res, total } = this;
 		const start = this.sent;
 		const length = out.byteLength;
 		this.sent += length;
 		let ok = true;
-		if (length > 0 || final) res.cork(() => { ok = res.tryEnd(out, total)[0]; });
+		if (length > 0 || final) {
+			if (alreadyCorked) ok = res.tryEnd(out, total)[0];
+			else res.cork(() => { ok = res.tryEnd(out, total)[0]; });
+		}
 		if (ok) return true;
 		return new Promise((resolve, reject) => {
 			const state = this.state;
@@ -1536,7 +1541,7 @@ async function writeResponse(res, response, state, acceptEncoding, headOnly = fa
 							const declared = framedLength(response.status, length);
 							if (declared !== null && declared !== body.byteLength) {
 								framed = new FramedBody(res, declared, state, target, requestId);
-								opened = framed.push(body);
+								opened = framed.push(body, true);
 								return;
 							}
 						}
@@ -1545,7 +1550,7 @@ async function writeResponse(res, response, state, acceptEncoding, headOnly = fa
 				} else if (!encoding && declaresOtherLength(response, body)) {
 					res.cork(() => {
 						framed = new FramedBody(res, /** @type {number} */ (framedLength(response.status, writeHeaders(res, response))), state, target, requestId);
-						opened = framed.push(body);
+						opened = framed.push(body, true);
 					});
 				} else if (!startBoundedBody(res, response, body, encoding)) {
 					await endBoundedBody(res, body, state);
@@ -1565,7 +1570,7 @@ async function writeResponse(res, response, state, acceptEncoding, headOnly = fa
 		// also captures the drain signal from res.write() without tripping the
 		// uWS "writes must be made from within a corked callback" warning.
 		if (state.aborted) return;
-		const secondBytes = second.pending ? null : responseChunkBytes(second.value);
+		let secondBytes = second.pending ? null : responseChunkBytes(second.value);
 		streaming = true;
 		state.body?.streamStarts();
 		state.responseStarted = true;
@@ -1580,7 +1585,11 @@ async function writeResponse(res, response, state, acceptEncoding, headOnly = fa
 			const declared = framedLength(response.status, writeHeaders(res, response));
 			if (declared !== null) {
 				framed = new FramedBody(res, declared, state, target, requestId);
-				opened = framed.push(firstBytes);
+				opened = framed.push(firstBytes, true);
+				if (opened === true && secondBytes !== null) {
+					opened = framed.push(secondBytes, true);
+					secondBytes = null;
+				}
 				return;
 			}
 			res.write(firstBytes);
