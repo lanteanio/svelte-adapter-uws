@@ -1442,7 +1442,9 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// zero-pending count guards (plus state.js failedOpenPendingCloses Set):
 	// scalar/Set bookkeeping and conditional WeakMap reads only; frame byte
 	// and copy paths are unchanged.
-	ingress: '822995e4e69a5bf67b60ec85541ed1cea7e3308b805d76b59acd69d154198a81',
+	// Re-pinned for pure 8-byte isControlFramePrefix helper in wire.js
+	// (read-only scalar byte comparisons; no frame byte is allocated or copied).
+	ingress: '265fb280ad21ee1f9634489b1a4c046d92dfc8739882aeab919d165352bc2655',
 	// Re-pinned for the publishWireBatch stamping-loop change: the
 	// drift is three scalar locals (a running highest seq and message/byte
 	// accumulators) plus the move of `maxSeenSeq.set`, `stats.m/b` and
@@ -2839,7 +2841,9 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// settled-registry cohort guard, hasPoisonedWireCap, all-capable
 	// non-shared walks, and per-lane stateless batch pre-pass); no extra
 	// frame-byte copy entered.
-	platform: '423bb65e01ed0524b7d9b555df3843ddb3418a5cfc1e8341624bb644fa26a751',
+	// Re-pinned for pure 8-byte isControlFramePrefix helper in wire.js
+	// (read-only scalar byte comparisons; no frame byte is allocated or copied).
+	platform: '1282699a7e4f550487234ff7508b08b9bce0c37f3c3f069821e4ca92ba53b7df',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,
@@ -3445,7 +3449,9 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// Re-pinned for lazy fallback JSON envelope materialization via zero-arg
 	// io.getEnvelope() (with try/catch containment, single throw per walk) in
 	// deliverStatelessWireFanout; zero binary bytes are read or copied.
-	'wire-fanout': '4ef5e8e88979abaa86b24acc147c60662d5d1b969b9e080ec28b56d5df8f9986',
+	// Re-pinned for pure 8-byte isControlFramePrefix helper in wire.js
+	// (read-only scalar byte comparisons; no frame byte is allocated or copied).
+	'wire-fanout': '372d75d0c2812988b40649024269c85f6e4a0332a829e153934a4be9206806e7',
 	// Re-pinned for the replenish backlog report, whose drift is this graph's
 	// own root module: requestNFrame's optional `queued` serialization arm (a
 	// client-to-server control-frame builder, called on no server frame path)
@@ -3469,7 +3475,9 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// Re-pinned for seq.epoch:1 binary generation frames (0x04): wire.js adds
 	// buildBinaryGenerationFrame (exact 1-alloc/1-copy budget) and extends
 	// parseBinaryFrame to decode 0x04 with the same zero-copy subarray view.
-	wire: '276a9b75d805ff03ff1b471f633b6e310fb95e3dbc2db918f96cca24064334b9',
+	// Re-pinned for pure 8-byte isControlFramePrefix helper in wire.js
+	// (read-only scalar byte comparisons; no frame byte is allocated or copied).
+	wire: 'd24b3ff7cb919b3b3977e4d71e6dae7a9bd854d83a759bb1af6d1c5fddbd2e1f',
 	// The recipient delivery boundary. It retains every frame a fan-out path
 	// hands it while a policy decides, so its whole module is sealed here and
 	// assertDeliveryGateCopyAuthority holds it to reference retention: no copy

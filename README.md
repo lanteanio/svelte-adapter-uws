@@ -1083,7 +1083,7 @@ If you only export `subscribe`, the framework still loops it per topic for batch
 
 The adapter uses a JSON envelope format for all pub/sub messages: `{ topic, event, data, seq? }`. Control messages from a client (`subscribe`, `unsubscribe`, `subscribe-batch`, and the whole-session `resume` older clients send) use `{ type, topic, ref? }`, `{ type, topics, ref? }`, or `{ type, sessionId, lastSeenSeqs }`. The server emits `{"type":"welcome","sessionId":"..."}` on open, `{"type":"resumed"}` after a resume frame, and `{"type":"subscribed",...}` / `{"type":"subscribe-denied",...}` per topic when the client supplied a `ref`.
 
-To avoid JSON-parsing every incoming message, the handler uses a byte-prefix discriminator: control messages start with `{"type"` (byte 3 is `y`), while user envelopes start with `{"topic"` (byte 3 is `o`). A single byte comparison skips `JSON.parse` entirely for user messages. Messages over 8 KB are also skipped (generous ceiling for `subscribe-batch` with many topics, well above any realistic control message).
+To avoid JSON-parsing every incoming message, the handler uses an 8-byte prefix check: compact control messages start with `{"type":`, while user envelopes (`{"topic":`) and other application JSON frames do not match and skip `JSON.parse` entirely. Control-shaped frames (`{"type":`) at or above 8 KiB are rejected with `CONTROL_FRAME_TOO_LARGE` without parsing, while non-control application text frames pass through up to `maxPayloadLength`.
 
 For the complete frame-by-frame wire contract - every control frame, the capability table, the binary `0x03` payload layout, and the resume model - see [PROTOCOL.md](PROTOCOL.md). It is the spec a non-JavaScript client implements against; this section is the at-a-glance summary.
 

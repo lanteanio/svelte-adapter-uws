@@ -43,7 +43,15 @@ for (const [name, enabled, start] of surfaces) {
 				expect(closeCount).toBe(1);
 				expect(failing.frames.some(raw => JSON.parse(raw)?.event === 'application')).toBe(false);
 
-				for (const [raw, parsed] of [['{"type":', null], ['[{"y":0}]', null], ['{"type":"application"}', 'application']]) {
+				const bigPad = 'x'.repeat(9000);
+				for (const [raw, parsed] of [
+					['{"type":', null],
+					['[{"y":0}]', null],
+					['{"sync":1}', null],
+					[`{"sync":"${bigPad}"}`, null],
+					[`{"types":"${bigPad}"}`, null],
+					['{"type":"application"}', 'application']
+				]) {
 					healthy.send(raw);
 					const application = await healthy.waitFor(f => f?.event === 'application' && f.data.raw === raw);
 					expect(application?.parsed.data.parsed).toBe(parsed);

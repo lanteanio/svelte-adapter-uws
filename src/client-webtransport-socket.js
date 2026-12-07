@@ -235,7 +235,7 @@ export function openReliableStream(url) {
 				}
 				pendingBytes += messageBytes;
 				pendingRecords++;
-				if (typeof data === 'string' && data.startsWith('{"type')) recovery.sent(parseControl(data));
+				if (typeof data === 'string' && data.startsWith('{"type":')) recovery.sent(parseControl(data));
 				writer.write(record).then(() => {
 					pendingBytes -= messageBytes;
 					pendingRecords--;

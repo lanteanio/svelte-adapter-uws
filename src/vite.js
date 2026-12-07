@@ -22,7 +22,7 @@ import { bodylessCanClose, declaresBody } from './runtime/handler/http-helpers.j
 import { readResponseBytes, discardResponseBody } from './runtime/handler/response-body.js';
 import { parseCookies, createCookies } from './runtime/cookies.js';
 import { parse_as_bytes, parse_origin, esc, isValidWireTopic, createScopedTopic, createTopicHelperCache, resolveRequestId, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, CoalescedQueue, drainCoalesced, drainCoalescedEntry, supersededCoalesced, nextTopicSeq, stampSeq, resolveEntrySeq, NO_SAMPLER_PUBLISH_RATE, readCommitHook, readBatchCommitHook, runBatchEntryCommits, throwCommitErrors, settleBatchCommits, resolveSendSeq, resolveReceivedSeq, throwInvalidSeq, createHlc, processEpoch, topicEpochValue, mintTopicEpoch, overrideTopicEpoch, isAuthOriginAccepted, isOriginAllowed, assert, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_STATS, WS_PLATFORM, CARRY_REQUEST_ID, WS_CAPS, WS_ATTRIBUTION, WS_LEASE, WS_CONTROL_BUDGET, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, PUBLISH_WARN_DEDUP_MAX } from './runtime/utils.js';
-import { createLeaseState, leaseGrantFrame, leaseReportedSaturation, controlFrameTooLargeFrame, DEFAULT_GRANT } from './runtime/wire.js';
+import { createLeaseState, leaseGrantFrame, leaseReportedSaturation, controlFrameTooLargeFrame, isControlFramePrefix, DEFAULT_GRANT } from './runtime/wire.js';
 import { REPLAY_GENERATION_CAP, isReplayGenerationEpoch, readPublishEpoch, resolvePublishEpoch, resolveSendEpoch, withEnvelopeEpoch } from './runtime/replay-generation.js';
 import { isAuthorizationHook, requiresObserverMembership, isSubscriptionSettled, isSettledSubscriptionRegistry, releaseDerivedSubscriptions, beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, hasAnyPrefixSubscribeGate, hasMatchingPrefixSubscribeGate, runPrefixSubscribeGate, WS_REVOKED_UNSUBSCRIBE, WS_SYNC_TOPIC_EPOCH, WS_RELEASE_MEMBERSHIP } from './runtime/utils/ws-symbols.js';
 import { runUnsubscribeHook } from './runtime/utils/unsubscribe-hook.js';
@@ -5680,7 +5680,7 @@ export default function uws(options = {}) {
 
 						// Oversized control-shaped frame: reject explicitly instead of a
 						// silent fall-through. Mirrors handler.js + testing.js.
-						if (!isBinary && buf.byteLength >= 8192 && buf[3] === 0x79 /* 'y' in {"type" */) {
+						if (!isBinary && buf.byteLength >= 8192 && isControlFramePrefix(buf)) {
 							// Count the reject bytes into the connection's outbound total, matching
 							// handler.js so the dev server and the real handler agree on a close
 							// hook's byte accounting.
@@ -5690,8 +5690,8 @@ export default function uws(options = {}) {
 						}
 
 						// Handle subscribe/unsubscribe/subscribe-batch from client store.
-					// Byte-prefix check: {"type" has byte[3]='y' (0x79), user envelopes
-					// {"topic" have byte[3]='o' - skip JSON.parse for non-control messages.
+					// Byte-prefix check: compact control frames begin `{"type":` (8 bytes);
+					// skip JSON.parse for non-control application messages.
 					// 8192 bytes matches the production handler ceiling and is large
 					// enough for a subscribe-batch with many topics.
 					//
@@ -5704,7 +5704,7 @@ export default function uws(options = {}) {
 					// every frame.
 						/** @type {any} */
 						let msg;
-						if (!isBinary && buf.byteLength < 8192 && buf[3] === 0x79) {
+						if (!isBinary && buf.byteLength < 8192 && isControlFramePrefix(buf)) {
 							try {
 								msg = JSON.parse(buf.toString());
 							} catch {

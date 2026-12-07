@@ -164,9 +164,10 @@ async function expectStableDispatch(client, policy) {
 		frame.event === 'attestation-dispatch' && frame.data?.cursor === false && frame.data?.nonEnvelope === false);
 	expect(ordinary.data.policy).toBe(policy);
 
-	// Starts with {"ty (byte 3 === 'y') and fails JSON.parse, exercising the
-	// non-envelope early-return dispatch branch against post-open mutation.
-	client.ws.send('{"ty');
+	// Starts with `{"type":` (exact 8-byte control prefix) and fails
+	// JSON.parse, exercising the non-envelope early-return dispatch branch
+	// against post-open mutation.
+	client.ws.send('{"type":');
 	const nonEnvelope = await waitFor(client, (frame) =>
 		frame.event === 'attestation-dispatch' && frame.data?.cursor === false && frame.data?.nonEnvelope === true);
 	expect(nonEnvelope.data.policy).toBe(policy);

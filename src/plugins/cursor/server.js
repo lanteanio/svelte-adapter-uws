@@ -1682,7 +1682,7 @@ export function createCursor(options = {}) {
 				// and the binary `cursor.move:1` ingress bridge keeps `ctx.data`
 				// lazy so this hot path performs zero JSON serialization or parse.
 				// `msg` is absent exactly where it cannot help - a binary frame, one
-				// over 8 KiB, one not starting `{"ty`, a parse failure, or a value
+				// over 8 KiB, one not starting `{"type":`, a parse failure, or a value
 				// that is not a plain object - so the fallback still handles those.
 				const { msg, platform } = ctx;
 				let parsed = (msg && typeof msg === 'object' && !Array.isArray(msg)) ? msg : null;

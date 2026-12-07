@@ -23,7 +23,7 @@ import { privateValueMetadata } from './utils/observability-privacy.js';
 import { probeOsPressureSources, emitPressureMetricTelemetry } from './utils/os-pressure.js';
 import { parseCookies, createCookies } from './cookies.js';
 import { mimeLookup, parse_as_bytes, parse_origin, writeChunkWithBackpressure, drainCoalesced, computePressureReason, computeTopPublishers, nextTopicSeq, createHlc, processEpoch, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, esc, isValidWireTopic, createScopedTopic, isOriginAllowed, isAuthOriginAccepted, describeUnsafeSameOriginConfig, addressScope, createUpgradeAdmission, negotiateRejection, buildAccessibleCapacityRefusalPage, isCursorLaneUpgrade, resolveWaitingRoom, createWaitingRoomRequest, sendWaitingRoomPage, jitterRetryAfter, REFUSAL_RETRY_AFTER_SECONDS, createPollCounter, containMetricInstrument, mirrorRegistry, beginMetricRegistration, createPreAttachCounter, readFdLimits, countOpenFds, applyCapacityReason, createPosture, recordAdmissionRefusal, resolveRequestId, assert, fatal, readAssertionCounts, wireAssertionMetrics, beginPendingSubscribe, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, releaseDerivedSubscriptions, pendingSubscribeTotal, hasAnyPrefixSubscribeGate, runPrefixSubscribeGate, setSubscriptionAccountingHook, addLogicalSubscription, removeLogicalSubscription, accountClosedLogicalSubscriptions, isSettledSubscriptionRegistry, isSubscriptionSettled, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_COALESCED, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_STATS, WS_PLATFORM, CARRY_REQUEST_ID, CARRY_TRACE_CONTEXT, WS_CONNECTION_PERMIT, WS_CAPS, WS_TOPIC_IDS, WS_WIRE_STATE, WS_LEASE, WS_SHARED_COHORTS, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, TOPIC_SEQS_WARN_THRESHOLD, PUBLISH_WARN_DEDUP_MAX } from './utils.js';
-import { buildBinaryFrame, allocWireId, wireIdAnnounce, createCapCounts, createLeaseState, leasePressureValue, leaseGrantSize, leaseReportedSaturation, samplePressureValue, leaseGrantFrame, controlFrameTooLargeFrame, DEFAULT_GRANT } from './wire.js';
+import { buildBinaryFrame, allocWireId, wireIdAnnounce, createCapCounts, createLeaseState, leasePressureValue, leaseGrantSize, leaseReportedSaturation, samplePressureValue, leaseGrantFrame, controlFrameTooLargeFrame, isControlFramePrefix, DEFAULT_GRANT } from './wire.js';
 import { dispatchIngressFrame, bindIngress, ingressOkFrame, ingressBoundFrame, ingressRefusedFrame, WIRE_INGRESS_CAP } from './handler/ingress.js';
 import { registerGameIngress, gameLaneClusterSafe, relayClientGame, GAME_FANOUT_CAP } from './handler/game-ingress.js';
 import { WS_CURSOR_MOVE_DISPATCH, dispatchCursorMoveToMessageHook, registerCursorMoveIngress } from './handler/cursor-ingress.js';
@@ -2672,16 +2672,17 @@ if (WS_ENABLED) {
 						return;
 					}
 				}
-				// Oversized control-shaped frame: a text frame beginning {"type"
-				// (byte[3]='y') at or above the 8192-byte control ceiling never
-				// reaches the control demux below, so it would otherwise fall
-				// through to the app hook with msg undefined - a control frame
-				// lost with no signal. Reject it explicitly (without parsing the
-				// oversized payload) so the client learns its frame overflowed.
-				// Data envelopes ({"topic", byte[3]='o') and other large text
-				// frames are not control-shaped and fall through unchanged.
-				if (!isBinary && message.byteLength >= 8192 &&
-					(new Uint8Array(message))[3] === 0x79 /* 'y' in {"type" */) {
+				// Oversized control-shaped frame: a text frame beginning `{"type":`
+				// at or above the 8192-byte control ceiling never reaches the
+				// control demux below, so it would otherwise fall through to the
+				// app hook with msg undefined - a control frame lost with no
+				// signal. Reject it explicitly (without parsing the oversized
+				// payload) so the client learns its frame overflowed. Data
+				// envelopes (`{"topic":`) and application JSON frames whose
+				// first key is not `"type"` (such as `{"sync":` or `{"types":`)
+				// are not control-shaped and fall through unchanged.
+				const msgBytes = !isBinary ? new Uint8Array(message) : null;
+				if (msgBytes !== null && msgBytes.byteLength >= 8192 && isControlFramePrefix(msgBytes)) {
 					// Charged and counted like every other control-demux send
 					// (welcome, lease-ok, resumed, ingress-ok, subscribe-denied). An
 					// error frame is outbound traffic like any other: a close hook's
@@ -2692,10 +2693,9 @@ if (WS_ENABLED) {
 					return;
 				}
 				// Built-in: handle subscribe/unsubscribe from the client store.
-				// Control messages are JSON text: {"type":"subscribe","topic":"..."}
-				// Byte-prefix check: {"type" has byte[3]='y' (0x79), while user
-				// envelopes {"topic" have byte[3]='o' (0x6F). Only JSON.parse when
-				// the prefix matches - skips parsing for 99%+ of messages.
+				// Control messages are compact JSON text beginning `{"type":`
+				// (8 bytes). Only JSON.parse when the prefix matches - skips
+				// parsing for non-control application frames.
 				// The 8192-byte ceiling is generous enough for subscribe-batch with
 				// many topics (N * 256-char names) while keeping the JSON.parse
 				// guard against truly large user messages.
@@ -2707,8 +2707,7 @@ if (WS_ENABLED) {
 				// they don't re-run TextDecoder + JSON.parse on every frame.
 				/** @type {any} */
 				let msg;
-				if (!isBinary && message.byteLength < 8192 &&
-					(new Uint8Array(message))[3] === 0x79 /* 'y' in {"type" */) {
+				if (msgBytes !== null && msgBytes.byteLength < 8192 && isControlFramePrefix(msgBytes)) {
 					/** @type {any} */
 					let parsed;
 					try {

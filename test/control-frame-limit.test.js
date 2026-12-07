@@ -28,9 +28,9 @@ async function connectClient(url) {
 
 const tick = () => new Promise(r => setTimeout(r, 40));
 
-// Build a control-SHAPED text frame (byte[3] = 'y', i.e. begins {"type) of at
-// least `size` bytes by padding an extra field. The pad content is irrelevant:
-// the server rejects on size + prefix alone, without parsing.
+// Build a control-SHAPED text frame (begins `{"type":`) of at least `size`
+// bytes by padding an extra field. The pad content is irrelevant: the server
+// rejects on size + prefix alone, without parsing.
 function oversizedControlFrame(size) {
 	const head = '{"type":"subscribe","topic":"chat","ref":1,"pad":"';
 	const tail = '"}';
@@ -38,7 +38,7 @@ function oversizedControlFrame(size) {
 	return head + pad + tail;
 }
 
-// Build a data-event SHAPED text frame (byte[3] = 'o', i.e. begins {"topic).
+// Build a data-event SHAPED text frame (begins `{"topic":`).
 function oversizedDataFrame(size) {
 	const head = '{"topic":"chat","event":"e","data":"';
 	const tail = '"}';
@@ -65,7 +65,7 @@ describeUWS('control-frame size ceiling reject', () => {
 		await tick();
 		const frame = oversizedControlFrame(9000);
 		expect(frame.length).toBeGreaterThanOrEqual(8192);
-		expect(frame.charCodeAt(3)).toBe(0x79); // 'y'
+		expect(frame.startsWith('{"type":')).toBe(true);
 		ws.send(frame);
 		await tick();
 
@@ -128,7 +128,7 @@ describeUWS('control-frame size ceiling reject', () => {
 		const { ws, messages } = await connectClient(server.wsUrl);
 		await tick();
 		const frame = oversizedDataFrame(9000);
-		expect(frame.charCodeAt(3)).toBe(0x6f); // 'o'
+		expect(frame.startsWith('{"topic":')).toBe(true);
 		ws.send(frame);
 		await tick();
 
@@ -155,6 +155,65 @@ describeUWS('control-frame size ceiling reject', () => {
 		expect(ack).toBeDefined();
 		expect(ack.ref).toBe(7);
 
+		ws.close();
+	});
+
+	it('delivers >=8 KiB application JSON frames whose 4th byte is y or whose key starts with type without rejecting them', async () => {
+		const { createTestServer } = await import('../src/testing.js');
+		const { isControlFramePrefix } = await import('../src/runtime/wire.js');
+		const pad = 'x'.repeat(9000);
+		const falsePositives = [
+			`{"sync":"${pad}"}`,
+			`{"system":"${pad}"}`,
+			`{"myData":"${pad}"}`,
+			`{"byte":"${pad}"}`,
+			`{"types":"${pad}"}`,
+			`{"typescript":"${pad}"}`,
+			`{"typeId":"${pad}"}`,
+			`["xy${pad}"]`,
+			`[{"y":1,"pad":"${pad}"}]`,
+			`{ "type":"subscribe","pad":"${pad}"}`,
+			`{"type" :"subscribe","pad":"${pad}"}`
+		];
+		for (const sample of falsePositives) {
+			expect(isControlFramePrefix(Buffer.from(sample, 'utf8')), sample.slice(0, 24)).toBe(false);
+		}
+		expect(isControlFramePrefix(Buffer.from('{"type":', 'utf8'))).toBe(true);
+		expect(isControlFramePrefix(Buffer.from('{"type"', 'utf8'))).toBe(false);
+		for (let len = 0; len <= 6; len++) {
+			expect(isControlFramePrefix(Buffer.from('{"type":'.slice(0, len), 'utf8'))).toBe(false);
+		}
+		// Non-zero byteOffset Uint8Array view and truncated 7-byte view over a longer backing buffer.
+		const backing = Buffer.from('XX{"type":"ok"}', 'utf8');
+		expect(isControlFramePrefix(new Uint8Array(backing.buffer, backing.byteOffset + 2, 8))).toBe(true);
+		expect(isControlFramePrefix(new Uint8Array(backing.buffer, backing.byteOffset + 2, 7))).toBe(false);
+		// UTF-8 BOM before {"type": must not match.
+		expect(isControlFramePrefix(Uint8Array.of(0xef, 0xbb, 0xbf, 0x7b, 0x22, 0x74, 0x79, 0x70, 0x65, 0x22, 0x3a))).toBe(false);
+
+		const appReceived = [];
+		server = await createTestServer({
+			handler: {
+				message(_ws, ctx) {
+					appReceived.push({ text: Buffer.from(ctx.data).toString('utf8'), msg: ctx.msg });
+				}
+			}
+		});
+
+		const { ws, messages } = await connectClient(server.wsUrl);
+		await tick();
+		for (const sample of falsePositives) {
+			expect(Buffer.byteLength(sample, 'utf8')).toBeGreaterThanOrEqual(8192);
+			ws.send(sample);
+		}
+		// Also verify small {"sync":1} is never JSON-parsed on the control hot path.
+		ws.send('{"sync":1}');
+		await expect.poll(() => appReceived.length, { timeout: 2000 }).toBe(falsePositives.length + 1);
+		expect(messages.filter((m) => m.type === 'error')).toEqual([]);
+		for (let i = 0; i < falsePositives.length; i++) {
+			expect(appReceived[i].text).toBe(falsePositives[i]);
+			expect(appReceived[i].msg).toBeUndefined();
+		}
+		expect(appReceived[falsePositives.length]).toEqual({ text: '{"sync":1}', msg: undefined });
 		ws.close();
 	});
 });

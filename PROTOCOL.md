@@ -108,21 +108,25 @@ All multi-byte text frames are UTF-8.
 
 The server recognizes a client-to-server control frame by a hot-path byte check,
 not by parsing: a text frame is treated as a control frame only when it is under
-the control-frame size ceiling (section 1.2) AND its 4th byte (index 3) is `y`
-(`0x79`) - i.e. the frame begins exactly `{"type`. Only then is it JSON-parsed.
+the control-frame size ceiling (section 1.2) AND its first 8 bytes are exactly
+`{"type":` (ASCII `7b 22 74 79 70 65 22 3a`). Only then is it JSON-parsed.
 
 A consequence a third-party client MUST honour: **client-to-server control
 frames MUST be serialized as compact JSON with `"type"` as the first key, with
-no leading whitespace and nothing before `type`.** A frame such as
-`{ "type": "subscribe" }` (leading space), `{"ref":1,"type":"subscribe"}` (a key
-before `type`), or a pretty-printed frame does not begin `{"type`, so the server
-does not recognize it as a control frame: it is delivered to the application
-message handler as opaque data, with no ack and no error. The reference client
-always emits compact, `type`-first control frames. Server-to-client frames carry
-no such constraint - the reference client full-parses every inbound text frame,
-so key order in a server frame is free.
+no leading whitespace and no whitespace before `:`.** A frame such as
+`{ "type": "subscribe" }` (leading space), `{"type" : "subscribe"}` (space
+before `:`), `{"ref":1,"type":"subscribe"}` (a key before `type`), or a
+pretty-printed frame does not begin `{"type":`, so the server does not recognize
+it as a control frame: it is delivered to the application message handler as
+opaque data, with no ack and no error. Likewise, application frames whose first
+key merely shares a byte (such as `{"sync":...}`, `{"system":...}`,
+`{"types":...}`, or JSON arrays `[{"y":...}]`) do not begin `{"type":` and
+reach the application message handler unchanged at any size up to the transport
+limit. The reference client always emits compact, `type`-first control frames.
+Server-to-client frames carry no such constraint - the reference client
+full-parses every inbound text frame, so key order in a server frame is free.
 
-Data-event frames (`{"topic`, byte[3] = `o`) are not control frames and are
+Data-event frames (`{"topic":`) are not control frames and are
 never subject to this check; they are identified after parsing by the presence
 of `topic` + `event` (section 4) and MAY appear in either direction.
 
@@ -135,7 +139,7 @@ array plus any `recover` map, section 3.2) so each frame stays below 8192 bytes,
 rather than relying on the 256-topic cap alone; the reference client chunks at
 8000 bytes and 200 topics for headroom.
 
-A control-SHAPED text frame (it begins `{"type`) that reaches or exceeds 8192
+A control-SHAPED text frame (it begins `{"type":`) that reaches or exceeds 8192
 bytes is rejected: the server replies with an `error` control frame
 (`{"type":"error","code":"CONTROL_FRAME_TOO_LARGE","limit":8192}`, section 3.7)
 and does not act on the oversized frame. This turns what would otherwise be a
@@ -143,8 +147,9 @@ silent loss into a signal. A `reply` frame (section 3.3) is a control frame and
 so is subject to this ceiling: a large reply payload MUST NOT be sent as a
 `reply` control frame - use the application-layer binary RPC that `svelte-realtime`
 provides for large request/reply payloads. A large text frame that is NOT
-control-shaped (a data-event `{"topic`, or any other application text) is not
-rejected by this ceiling; it is bounded only by the transport limit (section 1.3).
+control-shaped (a data-event `{"topic":`, `{"sync":`, or any other application
+text) is not rejected by this ceiling; it is bounded only by the transport limit
+(section 1.3).
 
 ### 1.3 Transport limits and liveness
 
@@ -1913,7 +1918,7 @@ Each stream record is:
   disagree about the record's content - while a binary record is subject to
   the leading-byte registry of appendix C.3 and section 1.4's
   unknown-leading-byte rule, and never to control-frame recognition. A control
-  record is therefore a TEXT record beginning exactly `{"type`, a binary topic
+  record is therefore a TEXT record beginning exactly `{"type":`, a binary topic
   record is a BINARY record beginning `0x03`, and a binary record whose bytes
   happen to be printable JSON stays an application binary payload: two records
   with identical `messageBytes` and different `kind` are as distinct here as a

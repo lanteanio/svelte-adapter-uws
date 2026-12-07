@@ -16,7 +16,7 @@ import { stampSeq, stampSeqValue, resolveEntrySeq, readCommitHook, readBatchComm
 import { createSeqBound } from './runtime/utils/seq-bound.js';
 import { createByteBudget, controlFrameBytes, MAX_CONTROL_EGRESS_BYTES, CONTROL_EGRESS_WINDOW_MS, CONTROL_FLOOD_CLOSE_CODE } from './runtime/utils/byte-budget.js';
 import { mergeSamples } from './runtime/utils/metrics-merge.js';
-import { buildBinaryFrame, buildBinaryGenerationFrame, allocWireId, retireWireId, wireIdAnnounce, createCapCounts, createLeaseState, leaseGrantFrame, leaseReportedSaturation, controlFrameTooLargeFrame, DEFAULT_GRANT } from './runtime/wire.js';
+import { buildBinaryFrame, buildBinaryGenerationFrame, allocWireId, retireWireId, wireIdAnnounce, createCapCounts, createLeaseState, leaseGrantFrame, leaseReportedSaturation, controlFrameTooLargeFrame, isControlFramePrefix, DEFAULT_GRANT } from './runtime/wire.js';
 import { REPLAY_GENERATION_CAP, isReplayGenerationEpoch, readPublishEpoch, resolvePublishEpoch, resolveSendEpoch, withEnvelopeEpoch } from './runtime/replay-generation.js';
 import { createSharedWireIdTable, createSharedTopicsFullReporter, sharedTopicAvailable } from './runtime/handler/shared-wire-id.js';
 import { FORBIDDEN_METHODS, send400, send405, endText, endBodyless, sendHandshakeRefusal, assertResponseStatus, scanFraming, sendFramingRefusal } from './runtime/handler/http-helpers.js';
@@ -4143,8 +4143,8 @@ export async function createTestServer(options = {}) {
 				}
 				// Oversized control-shaped frame: reject explicitly instead of a
 				// silent fall-through. Mirrors handler.js + vite.js.
-				if (!isBinary && message.byteLength >= 8192 &&
-					new Uint8Array(message)[3] === 0x79 /* 'y' in {"type" */) {
+				const bytes = !isBinary ? new Uint8Array(message) : null;
+				if (bytes !== null && bytes.byteLength >= 8192 && isControlFramePrefix(bytes)) {
 					// Count the reject bytes into the connection's outbound total, matching
 					// handler.js so the mock and the real handler agree on a close hook's
 					// byte accounting.
@@ -4162,9 +4162,8 @@ export async function createTestServer(options = {}) {
 				// every frame. Mirrors handler.js + vite.js.
 				/** @type {any} */
 				let msg;
-				if (!isBinary && message.byteLength < 8192) {
-					const bytes = new Uint8Array(message);
-					if (bytes[3] === 0x79) {
+				if (bytes !== null && bytes.byteLength < 8192) {
+					if (isControlFramePrefix(bytes)) {
 						try {
 							msg = JSON.parse(Buffer.from(message).toString());
 						} catch {

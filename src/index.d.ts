@@ -2148,7 +2148,7 @@ export interface MessageContext {
 	 *
 	 * For ordinary frames, this is `undefined` when:
 	 * - the frame is binary (`isBinary === true`), or
-	 * - the frame did not start with `{"ty` (byte[3] !== 0x79), or
+	 * - the frame did not start with `{"type":` (8-byte compact prefix), or
 	 * - the frame was larger than 8 KiB, or
 	 * - `JSON.parse` threw, or
 	 * - the parsed value was not a plain object (null / array / primitive).

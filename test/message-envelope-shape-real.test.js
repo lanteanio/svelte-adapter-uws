@@ -33,12 +33,12 @@ describeUWS('the pre-parsed envelope handed to the app message hook', () => {
 		if (server) await server.stop();
 	});
 
-	it('is absent for a JSON array and present for an object envelope no control type claims', async () => {
+	it('is absent for a JSON array and non-control frames and present for an object envelope beginning {"type":', async () => {
 		const client = await connectRealClient(server.wsUrl);
 		try {
-			// byte[3] has to be 'y' or the frame is never parsed at all, which
-			// would make both arms pass for the wrong reason: `[{"y` and `{"ty`
-			// each put it there.
+			// A JSON array never matches the 8-byte `{"type":` control-frame
+			// prefix even when byte[3] is 'y', so it reaches the app hook as
+			// raw bytes with no pre-parsed envelope at any size.
 			client.send('[{"y":1,"nonce":"array"}]');
 			const asArray = await client.waitFor(
 				(parsed) => parsed?.event === 'envelope-shape' && parsed?.data?.nonce === 'array',
@@ -50,35 +50,48 @@ describeUWS('the pre-parsed envelope handed to the app message hook', () => {
 				'an array must not arrive as a pre-parsed envelope'
 			).toBe(false);
 
-			// The control arm. Without it, a guard that cleared `msg` for every
-			// shape would pass the case above while deleting the fast path this
-			// field exists for.
+			// Oversized frames whose byte[3] is 'y' but do NOT begin `{"type":`
+			// must NOT be rejected with CONTROL_FRAME_TOO_LARGE; they must reach
+			// the app hook intact as raw bytes.
+			client.send(`[{"y":1,"nonce":"oversized-array","pad":"${'x'.repeat(9000)}"}]`);
+			const oversizedArray = await client.waitFor(
+				(parsed) => parsed?.event === 'envelope-shape' && parsed?.data?.nonce === 'oversized-array',
+				2000
+			);
+			expect(oversizedArray, 'oversized JSON array must reach the app hook').not.toBeNull();
+			expect(oversizedArray.parsed.data.present).toBe(false);
+
+			client.send(`{"sync":1,"type":"envelope-shape-probe","nonce":"oversized-sync","pad":"${'x'.repeat(9000)}"}`);
+			const oversizedSync = await client.waitFor(
+				(parsed) => parsed?.event === 'envelope-shape' && parsed?.data?.nonce === 'oversized-sync',
+				2000
+			);
+			expect(oversizedSync, 'oversized {"sync":...} frame must reach the app hook').not.toBeNull();
+			expect(oversizedSync.parsed.data.present).toBe(false);
+
+			// The control arm: compact `{"type":` under 8192 bytes reaches the
+			// app hook pre-parsed when no core control type claims it.
 			client.send('{"type":"envelope-shape-probe","nonce":"object"}');
 			const asObject = await client.waitFor(
 				(parsed) => parsed?.event === 'envelope-shape' && parsed?.data?.nonce === 'object',
 				2000
 			);
-			// What routes a frame into the control block is byte 3, and without
-			// pinning that the array arm above has a second way to pass: an
-			// array whose byte 3 is not 'y' never reaches the parse at all, and
-			// would answer "no envelope" for that reason instead of for the
-			// shape. The same array prefix over the control-frame ceiling comes
-			// back as an oversized CONTROL frame, which only happens on the
-			// prefix path - so the probe really did reach the parse.
-			client.send(`[{"y":1,"nonce":"oversized","pad":"${'x'.repeat(9000)}"}]`);
-			const refused = await client.waitFor(
-				(parsed) => parsed?.type === 'error' && parsed?.code === 'CONTROL_FRAME_TOO_LARGE',
-				2000
-			);
-			expect(refused, 'an array frame with the control prefix takes the control path').not.toBeNull();
-			expect(refused.parsed.size).toBeGreaterThan(8192);
-
 			expect(asObject, 'the object frame must reach the app hook').not.toBeNull();
 			expect(
 				asObject.parsed.data.present,
 				'an object envelope no control type claims still arrives pre-parsed'
 			).toBe(true);
 			expect(asObject.parsed.data.isArray).toBe(false);
+
+			// A real control-shaped frame (`{"type":`) over 8192 bytes IS
+			// rejected with CONTROL_FRAME_TOO_LARGE and never reaches the app hook.
+			client.send(`{"type":"envelope-shape-probe","nonce":"oversized-control","pad":"${'x'.repeat(9000)}"}`);
+			const refused = await client.waitFor(
+				(parsed) => parsed?.type === 'error' && parsed?.code === 'CONTROL_FRAME_TOO_LARGE',
+				2000
+			);
+			expect(refused, 'an oversized {"type": frame must be rejected').not.toBeNull();
+			expect(refused.parsed.size).toBeGreaterThan(8192);
 		} finally {
 			client.close();
 		}

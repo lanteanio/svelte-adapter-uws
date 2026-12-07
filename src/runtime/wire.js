@@ -775,7 +775,7 @@ export function samplePressureValue(sample, thresholds, leaseSaturationPeak) {
 
 // - Send-gate control frames -----------------------------------------------
 // JSON control frames carrying no data body, JSON transport
-// only. Routed through the existing JSON-control demux (byte[3] === 'y') on
+// only. Routed through the existing JSON-control demux (prefix `{"type":`) on
 // both ends; no new demux branch. ASCII-safe numeric serialization.
 
 /**
@@ -812,8 +812,26 @@ export function requestNFrame(n, queued) {
 export const CONTROL_FRAME_LIMIT = 8192;
 
 /**
+ * True when `bytes` begins with the 8-byte compact control-frame prefix
+ * `{"type":` (ASCII 7b 22 74 79 70 65 22 3a).
+ * @param {Uint8Array} bytes
+ * @returns {boolean}
+ */
+export function isControlFramePrefix(bytes) {
+	return bytes.byteLength >= 8
+		&& bytes[0] === 0x7b
+		&& bytes[1] === 0x22
+		&& bytes[2] === 0x74
+		&& bytes[3] === 0x79
+		&& bytes[4] === 0x70
+		&& bytes[5] === 0x65
+		&& bytes[6] === 0x22
+		&& bytes[7] === 0x3a;
+}
+
+/**
  * Build the server-to-client frame rejecting an oversized control-shaped
- * frame: a text frame that begins `{"type` (byte[3] = 'y') but is at or above
+ * frame: a text frame that begins `{"type":` but is at or above
  * CONTROL_FRAME_LIMIT, so it can never be acted on as a control frame. The
  * server sends this instead of letting the frame fall through silently, so the
  * client learns its control frame overflowed. `limit` is the ceiling in
