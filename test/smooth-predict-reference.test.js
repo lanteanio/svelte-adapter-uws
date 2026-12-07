@@ -105,6 +105,58 @@ function run(ceiling, duration, set, mono0, seed, steady) {
 	return judged;
 }
 
+function compareStep(ref, cut, id, state, mono, at) {
+	const a = ref.ack(id, state, mono);
+	const b = cut.ack(id, state, mono);
+	same(a?.divergence, b?.divergence, at + ' divergence');
+	same(a?.sentMono, b?.sentMono, at + ' sentMono');
+	for (const key of ['correcting', 'windowSize', 'overflowed', 'lastAckedId', 'lastDivergence']) {
+		same(cut[key], ref[key], at + ' ' + key);
+	}
+	same(cut.predicted?.x, ref.predicted?.x, at + ' predicted.x');
+	same(cut.predicted?.y, ref.predicted?.y, at + ' predicted.y');
+	const outRef = {};
+	const outCut = {};
+	same(cut.renderInto(outCut, mono), ref.renderInto(outRef, mono), at + ' moving');
+	same(outCut.x, outRef.x, at + ' render.x');
+	same(outCut.y, outRef.y, at + ' render.y');
+	return a;
+}
+
+function runSpeedSequence(samples, { apply, initial = { x: 0, y: 0 }, ackOffset = () => ({ x: 0, y: 0 }) } = {}) {
+	const options = {
+		apply: apply ?? ((s, c) => ({ x: s.x + c.dx, y: s.y + c.dy })),
+		initial,
+		smoothTimeMs: 100,
+		snapSpeedPerSec: 'auto'
+	};
+	const ref = createReference(options);
+	const cut = createPredictor(options);
+	let mono = 1000;
+	// Anchor command so the first real sample has a valid positive gap.
+	const anchorCmd = { dx: 0, dy: 0 };
+	const anchorId = ref.command(anchorCmd, mono);
+	same(cut.command(anchorCmd, mono), anchorId, 'anchor id');
+	compareStep(ref, cut, anchorId, { x: ref.predicted.x, y: ref.predicted.y }, mono, 'anchor');
+	let judged = 0;
+	for (let i = 0; i < samples.length; i++) {
+		const [dx, dy, gap, explicitOffset] = samples[i];
+		const at = 'speed sample ' + i + ' (' + String(dx) + ', ' + String(dy) + ', ' + String(gap) + ')';
+		mono += gap;
+		const cmd = { dx, dy };
+		const id = ref.command(cmd, mono);
+		same(cut.command(cmd, mono), id, at + ' id');
+		const offset = explicitOffset ?? ackOffset(ref.predicted, dx, dy, gap, i);
+		const state = {
+			x: Object.is(offset.x, 0) ? ref.predicted.x : ref.predicted.x + offset.x,
+			y: Object.is(offset.y, 0) ? ref.predicted.y : ref.predicted.y + offset.y
+		};
+		const a = compareStep(ref, cut, id, state, mono, at);
+		if (a && a.divergence > 0) judged++;
+	}
+	return judged;
+}
+
 describe('the local predictor against the whole-window reference', () => {
 	for (const ceiling of CEILINGS) {
 		it('matches every observable with snapSpeedPerSec ' + String(ceiling), () => {
@@ -118,4 +170,118 @@ describe('the local predictor against the whole-window reference', () => {
 			expect(judged).toBeGreaterThan(1000);
 		});
 	}
+});
+
+describe('repeated and extreme motion against the whole-window reference', () => {
+	it('matches repeated motion, component changes, and window expiry near snap boundaries', () => {
+		const options = {
+			apply: (s, c) => ({ x: s.x + c.dx, y: s.y + c.dy }),
+			initial: { x: 0, y: 0 },
+			smoothTimeMs: 100,
+			snapSpeedPerSec: 'auto'
+		};
+		const ref = createReference(options);
+		const cut = createPredictor(options);
+		let mono = 1000;
+		const step = (dx, dy, gap, offsetX, expectSnap = null) => {
+			mono += gap;
+			const cmd = { dx, dy };
+			const id = ref.command(cmd, mono);
+			same(cut.command(cmd, mono), id, `cmd (${dx},${dy},${gap})`);
+			const state = { x: ref.predicted.x + offsetX, y: ref.predicted.y };
+			compareStep(ref, cut, id, state, mono, `ack (${dx},${dy},${gap},${offsetX})`);
+			if (expectSnap !== null) expect(cut.correcting).toBe(!expectSnap);
+		};
+		// Anchor + initial interval so speedSeq reaches 2 before probing boundaries.
+		step(0, 0, 0, 0);
+		step(2, 3, 16, 0);
+		// Regime 1: [2,3,16] -> T1 = 8 * sqrt(13)/16 * 100 = 180.28.
+		// Probe snap first (keeps errorOffset === 0), then ease, then snap to clear errorOffset.
+		step(2, 3, 16, 185, true);
+		step(2, 3, 16, 175, false);
+		step(2, 3, 16, 400, true);
+		// Regime 2: [4,3,16] -> T2 = 8 * 5/16 * 100 = 250.
+		step(4, 3, 16, 255, true);
+		step(4, 3, 16, 245, false);
+		step(4, 3, 16, 600, true);
+		// Regime 3: [4,5,16] -> T3 = 8 * sqrt(41)/16 * 100 = 320.16.
+		step(4, 5, 16, 325, true);
+		step(4, 5, 16, 315, false);
+		step(4, 5, 16, 800, true);
+		// Regime 4: slower [4,5,17] -> T4 = 8 * sqrt(41)/17 * 100 = 301.32.
+		// Fill 30 slots at gap 17 (peak from gap 16 is still live in the 32-slot window):
+		for (let k = 0; k < 30; k++) step(4, 5, 17, 0);
+		// Slot 31 at gap 17: 315 is between T4 (301.32) and T3 (320.16), so it MUST ease via catchUpPeak().
+		step(4, 5, 17, 315, false);
+		// Clear errorOffset with a snap on slot 32 (now the gap-16 peak has expired!).
+		step(4, 5, 17, 800, true);
+		// Post-expiry: 315 > T4 (301.32) MUST now snap, while 295 < T4 MUST still ease.
+		step(4, 5, 17, 315, true);
+		step(4, 5, 17, 295, false);
+	});
+
+	it('matches signed-zero and subnormal motion without coordinate washout', () => {
+		// Full +0 -> -0 -> +0 transition on both axes with zero ack washout before non-zero offsets.
+		const negZeroSamples = [
+			[0, 0, 16, { x: 0, y: 0 }],
+			[-0, 0, 16, { x: 0, y: 0 }],
+			[0, -0, 16, { x: 0, y: 0 }],
+			[0, 0, 16, { x: 0, y: 0 }],
+			[-0, -0, 16, { x: 2, y: 0 }],
+			[0, 0, 16, { x: 0, y: 2 }]
+		];
+		const negZeroJudged = runSpeedSequence(negZeroSamples, {
+			apply: (s, c) => ({ x: Object.is(c.dx, -0) ? -0 : s.x + c.dx, y: Object.is(c.dy, -0) ? -0 : s.y + c.dy })
+		});
+		expect(negZeroJudged).toBeGreaterThanOrEqual(2);
+
+		// Subnormal steps near 0 with gap 1 keep vx = Number.MIN_VALUE into vx * vx.
+		const subnormalSamples = [
+			[Number.MIN_VALUE, Number.MIN_VALUE, 1, { x: 0, y: 0 }],
+			[Number.MIN_VALUE, Number.MIN_VALUE, 1, { x: 0, y: 0 }],
+			[Number.MIN_VALUE, Number.MIN_VALUE, 1, { x: 2, y: 0 }]
+		];
+		expect(runSpeedSequence(subnormalSamples)).toBeGreaterThanOrEqual(1);
+	});
+
+	it('matches finite extreme and non-finite motion mixed with a populated finite window', () => {
+		for (const extreme of [
+			[2 ** 511, 0, 1],
+			[2 ** 512, 0, 1],
+			[2 ** 511 * Math.SQRT2, 2 ** 511 * Math.SQRT2, 1],
+			[Infinity, 0, 16],
+			[NaN, 0, 16]
+		]) {
+			// Populate 2 finite speed intervals first, inject the extreme/non-finite
+			// sample, then reset back to a finite coordinate and verify isPlacement
+			// still agrees with the reference window.
+			const options = {
+				apply: (s, c) => (c.reset ? { x: c.dx, y: c.dy } : { x: s.x + c.dx, y: s.y + c.dy }),
+				initial: { x: 0, y: 0 },
+				smoothTimeMs: 100,
+				snapSpeedPerSec: 'auto'
+			};
+			const ref = createReference(options);
+			const cut = createPredictor(options);
+			let mono = 1000;
+			const steps = [
+				[{ dx: 0, dy: 0 }, 0, { x: 0, y: 0 }],
+				[{ dx: 2, dy: 0 }, 16, { x: 2, y: 0 }],
+				[{ dx: 2, dy: 0 }, 16, { x: 4, y: 0 }],
+				[{ dx: extreme[0], dy: extreme[1] }, extreme[2], { x: 4, y: 0 }],
+				[{ dx: 6, dy: 0, reset: true }, 16, { x: 150, y: 0 }],
+				[{ dx: 2, dy: 0 }, 16, { x: 152 + 80, y: 0 }]
+			];
+			let judged = 0;
+			for (let i = 0; i < steps.length; i++) {
+				const [cmd, gap, state] = steps[i];
+				mono += gap;
+				const id = ref.command(cmd, mono);
+				same(cut.command(cmd, mono), id, String(extreme) + ' step ' + i + ' id');
+				const a = compareStep(ref, cut, id, state, mono, String(extreme) + ' step ' + i);
+				if (a && a.divergence > 0) judged++;
+			}
+			expect(judged).toBeGreaterThanOrEqual(2);
+		}
+	});
 });
