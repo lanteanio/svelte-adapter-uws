@@ -99,6 +99,92 @@ function sendReplayDenied(ws, topic, platform, code, reqId) {
 	try { platform.send(ws, TOPIC_PREFIX + topic, 'denied', payload); } catch { /* closed socket */ }
 }
 
+/**
+ * Authorize a client-initiated replay request for `topic`, fail-closed.
+ * Waits for any in-flight subscribe on `(ws, topic)` to settle so a replay
+ * sent immediately behind a subscribe observes the landed grant without
+ * granting anything on its own.
+ * @param {any} ws
+ * @param {string} topic
+ * @param {import('../../index.js').Platform} platform
+ * @returns {Promise<string | null>}
+ */
+async function checkReplayAdmission(ws, topic, platform) {
+	if (typeof topic !== 'string' || topic.length === 0 || topic.startsWith(TOPIC_PREFIX)) {
+		return 'INVALID_TOPIC';
+	}
+	if (!platform || typeof platform.checkSubscribe !== 'function') return 'FORBIDDEN';
+	await waitForPendingSubscribe(ws, topic);
+	const isDoubleUnderscore = topic.charCodeAt(0) === 95 && topic.charCodeAt(1) === 95;
+	const isPluginTopic = isPluginOwnedTopic(topic);
+	const unheldReason = (!isPluginTopic && isDoubleUnderscore) ? 'INVALID_TOPIC' : 'FORBIDDEN';
+	if (!hasConfirmedMembership(ws, topic)) return unheldReason;
+
+	let reason = null;
+	const allowed = await authorizeDerivedSubscribe(ws, topic, async () =>
+		(reason = await platform.checkSubscribe(ws, topic, { requireGrant: true }))
+	);
+	if (!allowed) return typeof reason === 'string' ? reason : 'FORBIDDEN';
+	if (!hasConfirmedMembership(ws, topic)) return unheldReason;
+	return null;
+}
+
+/**
+ * Admit a client-initiated replay, then let an external store serve it.
+ * The callback runs only after the same admission decision as handleReplay;
+ * it receives the bounded request id to echo on the store's own responses.
+ * Accepts `(ws, topic, platform, reqId, callback)` or `(ws, topic, platform, callback)`.
+ * @param {any} ws
+ * @param {string} topic
+ * @param {import('../../index.js').Platform} platform
+ * @param {number | string | undefined | ((reqId: number | string | undefined) => void | Promise<void>)} reqIdOrCallback
+ * @param {((reqId: number | string | undefined) => void | Promise<void>)} [maybeCallback]
+ * @returns {Promise<string | null>}
+ */
+export async function authorizeReplay(ws, topic, platform, reqIdOrCallback, maybeCallback) {
+	let reqId;
+	let replay;
+	if (typeof reqIdOrCallback === 'function' && maybeCallback === undefined) {
+		reqId = undefined;
+		replay = reqIdOrCallback;
+	} else {
+		reqId = reqIdOrCallback;
+		replay = maybeCallback;
+	}
+	if (typeof replay !== 'function') throw new TypeError('replay: callback must be a function');
+	if (typeof topic !== 'string' || topic.length === 0) return 'INVALID_TOPIC';
+	if (!platform || typeof platform.send !== 'function') return 'FORBIDDEN';
+	const safeReqId = sanitizeReqId(reqId);
+	if (!ws || (typeof ws !== 'object' && typeof ws !== 'function')) {
+		sendReplayDenied(ws, topic, platform, 'FORBIDDEN', safeReqId);
+		return 'FORBIDDEN';
+	}
+	const active = inflightReplays.get(ws) ?? 0;
+	if (active >= MAX_INFLIGHT_REPLAYS_PER_CONNECTION) {
+		sendReplayDenied(ws, topic, platform, 'RATE_LIMITED', safeReqId);
+		return 'RATE_LIMITED';
+	}
+	inflightReplays.set(ws, active + 1);
+	try {
+		let denial;
+		try {
+			denial = await checkReplayAdmission(ws, topic, platform);
+		} catch {
+			denial = 'FORBIDDEN';
+		}
+		if (denial !== null) {
+			sendReplayDenied(ws, topic, platform, denial, safeReqId);
+			return denial;
+		}
+		await replay(safeReqId);
+		return null;
+	} finally {
+		const next = (inflightReplays.get(ws) ?? 1) - 1;
+		if (next <= 0) inflightReplays.delete(ws);
+		else inflightReplays.set(ws, next);
+	}
+}
+
 /** platform.publish options a replay publish refuses by name; any other unknown key stays unnamed. */
 const PLATFORM_PUBLISH_KEYS = new Set(['relay', 'compress', 'jitterMs']);
 
@@ -591,36 +677,6 @@ export function createReplay(options = {}) {
 		}
 	}
 
-	/**
-	 * Authorize a client-initiated replay request for `topic`, fail-closed.
-	 * Waits for any in-flight subscribe on `(ws, topic)` to settle so a replay
-	 * sent immediately behind a subscribe observes the landed grant without
-	 * granting anything on its own.
-	 * @param {any} ws
-	 * @param {string} topic
-	 * @param {import('../../index.js').Platform} platform
-	 * @returns {Promise<string | null>}
-	 */
-	async function authorizeReplay(ws, topic, platform) {
-		if (typeof topic !== 'string' || topic.length === 0 || topic.startsWith(TOPIC_PREFIX)) {
-			return 'INVALID_TOPIC';
-		}
-		if (!platform || typeof platform.checkSubscribe !== 'function') return 'FORBIDDEN';
-		await waitForPendingSubscribe(ws, topic);
-		const isDoubleUnderscore = topic.charCodeAt(0) === 95 && topic.charCodeAt(1) === 95;
-		const isPluginTopic = isPluginOwnedTopic(topic);
-		const unheldReason = (!isPluginTopic && isDoubleUnderscore) ? 'INVALID_TOPIC' : 'FORBIDDEN';
-		if (!hasConfirmedMembership(ws, topic)) return unheldReason;
-
-		let reason = null;
-		const allowed = await authorizeDerivedSubscribe(ws, topic, async () =>
-			(reason = await platform.checkSubscribe(ws, topic, { requireGrant: true }))
-		);
-		if (!allowed) return typeof reason === 'string' ? reason : 'FORBIDDEN';
-		if (!hasConfirmedMembership(ws, topic)) return unheldReason;
-		return null;
-	}
-
 	/** @type {ReplayBuffer} */
 	const buffer = {
 		publish(platform, topic, event, data, options) {
@@ -825,38 +881,10 @@ export function createReplay(options = {}) {
 			}
 		},
 
-		async handleReplay(ws, topic, sinceSeq, platform, reqId, epoch) {
-			if (typeof topic !== 'string' || topic.length === 0) return 'INVALID_TOPIC';
-			if (!platform || typeof platform.send !== 'function') return 'FORBIDDEN';
-			const safeReqId = sanitizeReqId(reqId);
-			if (!ws || (typeof ws !== 'object' && typeof ws !== 'function')) {
-				sendReplayDenied(ws, topic, platform, 'FORBIDDEN', safeReqId);
-				return 'FORBIDDEN';
-			}
-			const active = inflightReplays.get(ws) ?? 0;
-			if (active >= MAX_INFLIGHT_REPLAYS_PER_CONNECTION) {
-				sendReplayDenied(ws, topic, platform, 'RATE_LIMITED', safeReqId);
-				return 'RATE_LIMITED';
-			}
-			inflightReplays.set(ws, active + 1);
-			try {
-				let denial;
-				try {
-					denial = await authorizeReplay(ws, topic, platform);
-				} catch {
-					denial = 'FORBIDDEN';
-				}
-				if (denial !== null) {
-					sendReplayDenied(ws, topic, platform, denial, safeReqId);
-					return denial;
-				}
+		handleReplay(ws, topic, sinceSeq, platform, reqId, epoch) {
+			return authorizeReplay(ws, topic, platform, reqId, (safeReqId) => {
 				buffer.replay(ws, topic, sinceSeq, platform, safeReqId, epoch);
-				return null;
-			} finally {
-				const next = (inflightReplays.get(ws) ?? 1) - 1;
-				if (next <= 0) inflightReplays.delete(ws);
-				else inflightReplays.set(ws, next);
-			}
+			});
 		},
 
 		hooks: {

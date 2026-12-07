@@ -28,6 +28,7 @@ import { describe, it, expect, afterEach } from 'vitest';
 import { createServer } from 'node:http';
 import { hasUWS, startRealRuntime, connectRealClient } from './helpers/real-runtime.js';
 import { createGroup } from '../src/plugins/groups/server.js';
+import { authorizeReplay } from '../src/plugins/replay/server.js';
 
 const SUBSCRIPTIONS_SLOT = Symbol.for('adapter-uws.ws.subscriptions');
 
@@ -70,6 +71,8 @@ function unshadowSubscriptionSize(subscriptions) {
 function grantHandler() {
 	const group = createGroup('policy-lobby');
 	const delayed = new WeakMap();
+	const delayedByTopic = new Map();
+	const replayStoreCalls = new Map();
 	const pluginSubscribe = group.hooks.subscribe;
 	async function subscribe(ws, topic, { platform }) {
 		platform.send(ws, 'probe', 'hook-entered', { topic });
@@ -136,19 +139,49 @@ function grantHandler() {
 				const denial = await platform.checkSubscribe(ws, msg.topic, { requireGrant: true });
 				platform.send(ws, 'probe', 'observe-result', { topic: msg.topic, ref: msg.ref, denial: denial ?? null });
 			}
+			if (msg?.type === 'replay') {
+				await authorizeReplay(ws, msg.topic, platform, msg.reqId, async (reqId) => {
+					replayStoreCalls.set(String(reqId), (replayStoreCalls.get(String(reqId)) ?? 0) + 1);
+					await Promise.resolve();
+					platform.send(ws, `__replay:${msg.topic}`, 'msg', {
+						reqId,
+						seq: 1,
+						event: 'stored',
+						data: { topic: msg.topic, since: msg.since }
+					});
+					platform.send(ws, `__replay:${msg.topic}`, 'end', { reqId });
+				});
+			}
+			if (msg?.type === 'replay-store-count') {
+				platform.send(ws, 'probe', 'replay-store-count', {
+					reqId: msg.reqId,
+					queryId: msg.queryId,
+					count: replayStoreCalls.get(String(msg.reqId)) ?? 0
+				});
+			}
 			if (msg?.type === 'start-delayed-grant') {
 				let release;
 				const promise = new Promise((resolve) => { release = resolve; });
-				delayed.set(ws, { promise, release });
+				const gate = { promise, release };
+				delayed.set(ws, gate);
+				delayedByTopic.set(msg.topic, gate);
 				void platform.subscribe(ws, msg.topic).then((denial) => {
 					platform.send(ws, 'probe', 'delayed-result', { topic: msg.topic, denial: denial ?? null });
 				});
+			}
+			if (msg?.type === 'release-delayed') {
+				const gate = delayed.get(ws) ?? delayedByTopic.get(msg.topic);
+				gate?.release();
+				delayed.delete(ws);
+				if (delayedByTopic.get(msg.topic) === gate) delayedByTopic.delete(msg.topic);
+				platform.send(ws, 'probe', 'delayed-released', { topic: msg.topic });
 			}
 			if (msg?.type === 'revoke-delayed') {
 				const revoked = platform.unsubscribe(ws, msg.topic);
 				const gate = delayed.get(ws);
 				gate?.release();
 				delayed.delete(ws);
+				if (delayedByTopic.get(msg.topic) === gate) delayedByTopic.delete(msg.topic);
 				platform.send(ws, 'probe', 'delayed-revoked', { topic: msg.topic, revoked });
 			}
 		}
@@ -233,6 +266,52 @@ function clientApi(raw) {
 			raw.send({ type: 'observe-check', topic, ref });
 			const hit = await raw.waitFor((p) => p?.event === 'observe-result' && p?.data?.ref === ref, 2000);
 			return hit === null ? '(no answer)' : ((hit.parsed ?? hit).data?.denial ?? null);
+		},
+		async replay(topic, reqId) {
+			raw.send({ type: 'replay', topic, since: 0, reqId });
+			const hit = await raw.waitFor((p) => p?.topic === `__replay:${topic}` && p?.data?.reqId === reqId &&
+				(p?.event === 'msg' || p?.event === 'denied'), 2000);
+			if (hit === null) return { event: '(no answer)' };
+			const frame = hit.parsed ?? hit;
+			if (frame.event === 'denied') return { event: 'denied', code: frame.data?.code ?? null };
+			const end = await raw.waitFor((p) => p?.topic === `__replay:${topic}` && p?.event === 'end' && p?.data?.reqId === reqId, 2000);
+			return { event: 'msg', data: frame.data?.data ?? null, ended: end !== null };
+		},
+		async replayStoreCount(reqId, queryId = 'default') {
+			raw.send({ type: 'replay-store-count', reqId, queryId });
+			const hit = await raw.waitFor((p) => p?.event === 'replay-store-count' && p?.data?.reqId === reqId && p?.data?.queryId === queryId, 2000);
+			return hit === null ? -1 : ((hit.parsed ?? hit).data?.count ?? -1);
+		},
+		async startDelayedGrant(topic) {
+			raw.send({ type: 'start-delayed-grant', topic });
+			const entered = await raw.waitFor((p) => p?.event === 'hook-entered' && p?.data?.topic === topic, 2000);
+			return entered !== null;
+		},
+		async releaseDelayedGrant(topic) {
+			raw.send({ type: 'release-delayed', topic });
+			const released = await raw.waitFor((p) => p?.event === 'delayed-released' && p?.data?.topic === topic, 2000);
+			return released !== null;
+		},
+		async revokeDelayedOnly(topic) {
+			raw.send({ type: 'revoke-delayed', topic });
+			const revoked = await raw.waitFor((p) => p?.event === 'delayed-revoked' && p?.data?.topic === topic, 2000);
+			return revoked !== null;
+		},
+		sendRaw(frame) {
+			raw.send(frame);
+		},
+		waitForReplay(topic, reqId) {
+			return raw.waitFor((p) => p?.topic === `__replay:${topic}` && p?.data?.reqId === reqId &&
+				(p?.event === 'msg' || p?.event === 'denied'), 2000).then(async (hit) => {
+				if (hit === null) return { event: '(no answer)' };
+				const frame = hit.parsed ?? hit;
+				if (frame.event === 'denied') return { event: 'denied', code: frame.data?.code ?? null };
+				const end = await raw.waitFor((p) => p?.topic === `__replay:${topic}` && p?.event === 'end' && p?.data?.reqId === reqId, 2000);
+				return { event: 'msg', data: frame.data?.data ?? null, ended: end !== null };
+			});
+		},
+		close() {
+			raw.close();
 		},
 		async hookEntered(topic) {
 			return (await raw.waitFor(p => p?.event === 'hook-entered' && p?.data?.topic === topic, 200)) !== null;
@@ -573,6 +652,74 @@ const SCENARIOS = [
 			expect((await c.grant('observer-room')).granted).toBe(true);
 			const granted = await c.observe('observer-room', 21);
 			return { ungranted, granted };
+		}
+	},
+	{
+		name: 'an external replay store runs only after the same admission decision',
+		expected: {
+			denied: { event: 'denied', code: 'FORBIDDEN' },
+			admitted: { event: 'msg', data: { topic: 'external-room', since: 0 }, ended: true }
+		},
+		async run(surface) {
+			const c = await surface.client();
+			const denied = await c.replay('external-secret', 40);
+			expect((await c.grant('external-room')).granted).toBe(true);
+			const admitted = await c.replay('external-room', 41);
+			return { denied, admitted };
+		}
+	},
+	{
+		name: 'an external replay waits for a pending subscribe before invoking its store',
+		expected: {
+			beforeRelease: 0,
+			admitted: { event: 'msg', data: { topic: 'delayed-room', since: 0 }, ended: true },
+			afterRelease: 1
+		},
+		async run(surface) {
+			const c = await surface.client();
+			expect(await c.startDelayedGrant('delayed-room')).toBe(true);
+			c.sendRaw({ type: 'replay', topic: 'delayed-room', since: 0, reqId: 'pending-allow' });
+			const beforeRelease = await c.replayStoreCount('pending-allow', 'before');
+			expect(await c.releaseDelayedGrant('delayed-room')).toBe(true);
+			const admitted = await c.waitForReplay('delayed-room', 'pending-allow');
+			const afterRelease = await c.replayStoreCount('pending-allow', 'after');
+			return { beforeRelease, admitted, afterRelease };
+		}
+	},
+	{
+		name: 'revoking a pending subscribe denies external replay without invoking the store',
+		expected: {
+			denied: { event: 'denied', code: 'FORBIDDEN' },
+			storeCalls: 0
+		},
+		async run(surface) {
+			const c = await surface.client();
+			expect(await c.startDelayedGrant('delayed-room')).toBe(true);
+			c.sendRaw({ type: 'replay', topic: 'delayed-room', since: 0, reqId: 'pending-revoke' });
+			expect(await c.replayStoreCount('pending-revoke', 'before')).toBe(0);
+			expect(await c.revokeDelayedOnly('delayed-room')).toBe(true);
+			const denied = await c.waitForReplay('delayed-room', 'pending-revoke');
+			const storeCalls = await c.replayStoreCount('pending-revoke', 'after');
+			return { denied, storeCalls };
+		}
+	},
+	{
+		name: 'closing a socket while external replay waits never invokes the store',
+		expected: {
+			storeCalls: 0
+		},
+		async run(surface) {
+			const c = await surface.client();
+			const probe = await surface.client();
+			expect(await c.startDelayedGrant('delayed-room')).toBe(true);
+			c.sendRaw({ type: 'replay', topic: 'delayed-room', since: 0, reqId: 'pending-close' });
+			expect(await probe.replayStoreCount('pending-close', 'before')).toBe(0);
+			c.close();
+			await new Promise((r) => setTimeout(r, 40));
+			expect(await probe.releaseDelayedGrant('delayed-room')).toBe(true);
+			await new Promise((r) => setTimeout(r, 40));
+			const storeCalls = await probe.replayStoreCount('pending-close', 'after');
+			return { storeCalls };
 		}
 	},
 	{

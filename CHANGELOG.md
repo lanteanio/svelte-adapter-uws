@@ -10,6 +10,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 <!-- consumer-release-summary:start -->
 ### Consumer summary
 
+- **Added: confirmed-membership replay authorization for external stores.** `authorizeReplay(ws, topic, platform, reqId?, callback)` runs the same pending-subscribe wait, confirmed-membership checks, `checkSubscribe` verification, unsubscribe cancellation, socket-close guard, and 64-operation concurrency limit as `ReplayBuffer.handleReplay()`, invoking an external store only after admission and emitting the standard `__replay:{topic}` `denied` frame on refusal.
+  - **Affects:** External replay stores (such as Redis or PostgreSQL replay backends) and custom `message` hooks serving `__replay:{topic}` history outside the in-memory buffer.
+  - **Action:** Import `authorizeReplay` from `svelte-adapter-uws/plugins/replay` and serve history inside its callback; existing `createReplay()` callers need no change.
+  - **Requires:** No new dependency, option, or wire field.
+  - **Compatibility:** Additive across production, `createTestServer`, and `vite dev`; refusals emit the same `__replay:{topic}` `denied` event and reason codes as `handleReplay()`.
+  - **Detail:** [Added engineering detail](#added).
+
 - **Added: tracked subscriptions report why an attempt was refused.** `attemptTrackedSubscribe(ws, topic)` returns `{ ok: true }` for a successful or already-held join, otherwise `{ ok: false, reason }` with `invalid-topic`, `closed`, `subscription-cap`, or `native-error`, while performing the same accounted native and cohort operation as `trackedSubscribe`.
   - **Affects:** Server hooks, plugins, and companion packages that establish tracked topic membership and need to handle a specific refusal.
   - **Action:** Import `attemptTrackedSubscribe` from `svelte-adapter-uws/subscriptions` and branch on its typed result; existing `trackedSubscribe` callers need no change.
@@ -152,6 +159,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `svelte-adapter-uws/plugins/replay` exports `authorizeReplay(ws, topic, platform, reqId?, callback)` and the `ReplayAdmittedHandler` declaration so external replay stores reuse the exact pending-subscribe wait, confirmed-membership checks, `checkSubscribe(..., { requireGrant: true })` authorization, unsubscribe cancellation, socket-close handling, `RATE_LIMITED` concurrency ceiling, and `__replay:{topic}` `denied` wire contract used by `ReplayBuffer.handleReplay()`.
 - `svelte-adapter-uws/subscriptions` exports `attemptTrackedSubscribe(ws, topic)` and the `SubscriptionAttemptResult` / `SubscriptionAttemptRefusalReason` declarations. The helper performs the same synchronous native, registry, accounting and shared-cohort attempt as `trackedSubscribe`, returning `{ ok: true }` for a successful or already-held join and `{ ok: false, reason }` with `invalid-topic`, `closed`, `subscription-cap`, or `native-error` for a refusal. The existing boolean helper projects that result's `ok` value; no caller needs a private cap constant or a separate eligibility precheck.
 - The `open` hook context exposes a read-only `message` attestation of the exact message hook mounted on the final handler, before any client frame. Composition layers can bind a preregistered fixed policy by function identity without `this` or a later message invocation; unregistered wrappers remain unproven and must fail closed for binary commands. The attested reference also remains the connection's ordinary and cursor dispatch target after handler mutation or live-export replacement, and getter failures are contained to connection setup.
 

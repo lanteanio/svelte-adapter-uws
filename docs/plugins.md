@@ -216,6 +216,26 @@ Do not guard `replay.replay()` with a synchronous `if (!ws.isSubscribed(msg.topi
 If you already export a `message` hook, delegate via `if (replay.hooks.message(ws, ctx)) return;` and reserve direct `replay.replay()` calls for trusted server code (such as a `resume` hook) that already established access.
 Both `handleReplay()` and `hooks.message` echo the client's `reqId` on `msg`, `end`, and `denied` responses when supplied.
 
+An external replay store uses the same admission helper directly, without extra request fields or custom authorization options:
+
+```js
+import { authorizeReplay } from "svelte-adapter-uws/plugins/replay";
+
+export async function message(ws, { msg, platform }) {
+  if (msg?.type !== "replay") return;
+  await authorizeReplay(ws, msg.topic, platform, msg.reqId, async (reqId) => {
+    const { events } = await store.read(msg.topic, msg.since, msg.epoch);
+    for (const event of events) {
+      const payload = reqId === undefined ? event : { ...event, reqId };
+      platform.send(ws, `__replay:${msg.topic}`, "msg", payload);
+    }
+    platform.send(ws, `__replay:${msg.topic}`, "end", reqId === undefined ? null : { reqId });
+  });
+}
+```
+
+`authorizeReplay()` waits for an existing in-flight topic subscription, requires confirmed membership before and after `platform.checkSubscribe(ws, topic, { requireGrant: true })`, and honours unsubscribe cancellation and socket close while waiting. It invokes the store callback only after admission. Refusals send the same `__replay:{topic}` `denied` event and return the same reason as the in-memory buffer, including `RATE_LIMITED` above 64 in-flight replay operations on one connection. The callback receives the sanitized `reqId` for its own `msg` and `end` frames; store errors propagate. Production, `createTestServer`, and Vite all apply this same check through their platform objects.
+
 Subscribe on the client with gap-free delivery:
 
 ```svelte
@@ -243,7 +263,7 @@ Replay options follow the [option rules](#option-rules).
 #### Server API
 
 ```js
-import { createReplay } from "svelte-adapter-uws/plugins/replay";
+import { createReplay, authorizeReplay } from "svelte-adapter-uws/plugins/replay";
 
 const replay = createReplay({
   size: 1000, // max messages per topic (default: 1000)
@@ -260,6 +280,7 @@ replay.since(topic, seq, epoch); // the same, or null when epoch is stale
 replay.read(topic, seq, epoch); // { events, seq, epoch, complete } in one read
 replay.replay(ws, topic, sinceSeq, platform, reqId, epoch); // trusted send of missed messages to one client
 await replay.handleReplay(ws, topic, sinceSeq, platform, reqId, epoch); // authorize (waiting for in-flight subscribe) + replay or send denied
+await authorizeReplay(ws, topic, platform, reqId, replayFromExternalStore); // the same admission check for another store
 replay.hooks; // { message } hook delegating `{ type: 'replay' }` frames to handleReplay()
 replay.clear(); // reset everything
 replay.clearTopic(topic); // reset one topic

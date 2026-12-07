@@ -6,9 +6,12 @@
 // disarming the armed gate.
 
 import { createGroup } from 'svelte-adapter-uws/plugins/groups';
+import { authorizeReplay } from 'svelte-adapter-uws/plugins/replay';
 
 const group = createGroup('policy-lobby');
 const delayed = new WeakMap();
+const delayedByTopic = new Map();
+const replayStoreCalls = new Map();
 const pluginSubscribe = group.hooks.subscribe;
 const subscriptionsSlot = Symbol.for('adapter-uws.ws.subscriptions');
 
@@ -128,19 +131,49 @@ export async function message(ws, { data, platform }) {
 		const denial = await platform.checkSubscribe(ws, msg.topic, { requireGrant: true });
 		platform.send(ws, 'probe', 'observe-result', { topic: msg.topic, ref: msg.ref, denial: denial ?? null });
 	}
+	if (msg.type === 'replay') {
+		await authorizeReplay(ws, msg.topic, platform, msg.reqId, async (reqId) => {
+			replayStoreCalls.set(String(reqId), (replayStoreCalls.get(String(reqId)) ?? 0) + 1);
+			await Promise.resolve();
+			platform.send(ws, `__replay:${msg.topic}`, 'msg', {
+				reqId,
+				seq: 1,
+				event: 'stored',
+				data: { topic: msg.topic, since: msg.since }
+			});
+			platform.send(ws, `__replay:${msg.topic}`, 'end', { reqId });
+		});
+	}
+	if (msg.type === 'replay-store-count') {
+		platform.send(ws, 'probe', 'replay-store-count', {
+			reqId: msg.reqId,
+			queryId: msg.queryId,
+			count: replayStoreCalls.get(String(msg.reqId)) ?? 0
+		});
+	}
 	if (msg.type === 'start-delayed-grant') {
 		let release;
 		const promise = new Promise((resolve) => { release = resolve; });
-		delayed.set(ws, { promise, release });
+		const gate = { promise, release };
+		delayed.set(ws, gate);
+		delayedByTopic.set(msg.topic, gate);
 		void platform.subscribe(ws, msg.topic).then((denial) => {
 			platform.send(ws, 'probe', 'delayed-result', { topic: msg.topic, denial: denial ?? null });
 		});
+	}
+	if (msg.type === 'release-delayed') {
+		const gate = delayed.get(ws) ?? delayedByTopic.get(msg.topic);
+		gate?.release();
+		delayed.delete(ws);
+		if (delayedByTopic.get(msg.topic) === gate) delayedByTopic.delete(msg.topic);
+		platform.send(ws, 'probe', 'delayed-released', { topic: msg.topic });
 	}
 	if (msg.type === 'revoke-delayed') {
 		const revoked = platform.unsubscribe(ws, msg.topic);
 		const gate = delayed.get(ws);
 		gate?.release();
 		delayed.delete(ws);
+		if (delayedByTopic.get(msg.topic) === gate) delayedByTopic.delete(msg.topic);
 		platform.send(ws, 'probe', 'delayed-revoked', { topic: msg.topic, revoked });
 	}
 }

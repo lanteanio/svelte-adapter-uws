@@ -92,6 +92,61 @@ export interface ReplayPublishOptions {
 	seq?: number | bigint;
 }
 
+/**
+ * The store operation admitted by {@link authorizeReplay}. Receives the bounded
+ * request id to echo on the operation's own `msg` and `end` responses.
+ */
+export type ReplayAdmittedHandler = (reqId: number | string | undefined) => void | Promise<void>;
+
+/**
+ * Admit a client-initiated replay request, then invoke an external store's
+ * replay operation. This is the same authorization check used by
+ * `ReplayBuffer.handleReplay()`, exported for stores that keep history outside
+ * the in-memory buffer.
+ *
+ * Waits for an existing in-flight subscribe for `(ws, topic)` to settle,
+ * requires confirmed membership before and after authorization, and verifies
+ * access through `platform.checkSubscribe(ws, topic, { requireGrant: true })`.
+ * An unsubscribe or socket close while either wait is in progress cancels
+ * admission. The store operation is never invoked on a refusal.
+ *
+ * On refusal, sends the usual terminal `__replay:{topic}` `denied` event
+ * (`{ code, reqId? }`) and resolves to the denial reason string. On admission,
+ * awaits `replay` and resolves to `null`; an error from the store operation
+ * propagates. At most 64 replay operations per connection may be in flight;
+ * further requests are denied with `RATE_LIMITED`.
+ *
+ * The callback receives the sanitized request id: a finite number, a string of
+ * at most 256 UTF-16 code units, or `undefined`. Use it on the store's own
+ * `__replay:{topic}` `msg` and `end` frames. No new request option or wire field
+ * is needed; the store keeps its cursor and generation in the callback closure.
+ *
+ * @example
+ * ```js
+ * const denial = await authorizeReplay(ws, frame.topic, platform, frame.reqId, async (reqId) => {
+ *   const { events } = await store.read(frame.topic, frame.since, frame.epoch);
+ *   for (const event of events) {
+ *     const payload = reqId === undefined ? event : { ...event, reqId };
+ *     platform.send(ws, `__replay:${frame.topic}`, 'msg', payload);
+ *   }
+ *   platform.send(ws, `__replay:${frame.topic}`, 'end', reqId === undefined ? null : { reqId });
+ * });
+ * ```
+ */
+export function authorizeReplay(
+	ws: WebSocket<any>,
+	topic: string,
+	platform: Platform,
+	reqId: number | string | undefined,
+	replay: ReplayAdmittedHandler
+): Promise<string | null>;
+export function authorizeReplay(
+	ws: WebSocket<any>,
+	topic: string,
+	platform: Platform,
+	replay: ReplayAdmittedHandler
+): Promise<string | null>;
+
 export interface ReplayBuffer {
 	/**
 	 * Publish a message through the buffer. Stores it with a sequence number,
