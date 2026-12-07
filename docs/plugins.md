@@ -270,8 +270,9 @@ const replay = createReplay({
   maxTopics: 100, // max tracked topics, LRU evicted (default: 100)
 });
 
-replay.publish(platform, topic, event, data); // publish + buffer
+replay.publish(platform, topic, event, data); // publish + buffer; legacy boolean
 replay.publish(platform, topic, event, data, { seq }); // the same, numbered by your own seq
+await replay.publishOutcome(platform, topic, event, data); // one attempt + typed commit/transport outcome
 replay.seq(topic); // current sequence number
 replay.currentEpoch(topic); // generation of the topic's sequence
 replay.cachedEpoch(topic); // the same, synchronous on every backend
@@ -321,6 +322,40 @@ const callerSeq = replayModule.features?.callerSeq === true;
 ```
 
 `features` is frozen; a flag is added with the behaviour it names and is never removed or set false within a major version. It describes the buffers this module creates; a replay buffer from another package declares its own capabilities.
+
+#### Publish outcomes and failure policy
+
+`publishOutcome(platform, topic, event, data, options?)` is the typed companion to `publish()`. It makes **one** storage-and-fan-out attempt through the same path; call it instead of, never alongside, `publish()` for a logical event. The in-memory buffer returns its outcome synchronously, a shared backend can return a Promise, and `await` handles both. The existing `publish()` keeps its exact boolean and throw behavior. In particular, `false` still means the platform's ordinary answer (normally no local recipients), not a storage rollback.
+
+The outcome discriminates these cases:
+
+| `outcome` | `persisted` | `broadcasted` | `phase` | Meaning |
+|---|---|---|---|---|
+| `committed` | `true` | boolean | `complete` | The row committed and the publish attempt completed. False broadcast is still committed. |
+| `storage-rejected` | `false` | `false` | `storage` | The backend proved rejection before commit and attempted no fan-out. |
+| `degraded` | `false` | boolean | `complete` | An availability-first backend already did its local-only fallback after confirmed storage rejection. |
+| `fanout-failed` | `true` | `null` | `fanout` | The durable row committed, then transport threw; some recipients may already have the event. |
+| `retention-failed` | `true` | boolean or `null` | `retention` | The row committed, but retention maintenance failed. Retry maintenance, not the event. |
+| `indeterminate` | boolean or `null` | boolean or `null` | `storage`, `retention`, or `fanout` | A lost acknowledgement or partial transport prevents a safe commit/delivery conclusion. |
+
+`seq` is present when the attempted or committed sequence is known (and omitted on confirmed pre-commit rejections `storage-rejected` and `degraded`), and `error` preserves the operational failure. Null `persisted` means a lost storage acknowledgement left commit unknown; null `broadcasted` means transport may be partial. The in-memory buffer can roll its row back after a platform throw, but still returns `indeterminate` with `persisted: false`, because rollback cannot retract bytes a transport already sent. If a nested publish kept the row in the same topic generation, it returns `fanout-failed` instead; if the topic was cleared or evicted during the throw, `persisted` is `false` (`indeterminate`). Caller-input, malformed-option, invalid-platform, and sequence refusals continue to throw rather than becoming retryable operational outcomes.
+
+For a **durability-first** caller, accept a committed row and surface any fan-out or retention degradation separately. `fanout-failed` and `retention-failed` are not failed writes: clients can recover a stored row through ordinary per-connection replay. Do not insert the event again and do not use `replay()` as a live-topic retry, which would duplicate it for recipients of a partial fan-out. Treat `degraded` as failing the durability requirement, and reconcile `indeterminate` through a stable application event id or a backend's idempotent-publish operation before any retry. A confirmed `storage-rejected` can be failed or retried through that same idempotency discipline.
+
+For an **availability-first** caller, either enable the backend's local-fanout-on-storage-failure option or perform your own fallback only for `storage-rejected`. Exactly one layer owns that fallback. A direct local fallback uses the platform's unsequenced publish option so it cannot advance a client's replay watermark past rows the store still holds:
+
+<!-- doc-code: ambient names="replay,platform,topic,event,data" -->
+```js
+const result = await replay.publishOutcome(platform, topic, event, data);
+if (result.outcome === 'storage-rejected') {
+  platform.publish(topic, event, data, { seq: false });
+}
+// 'degraded' already includes local fan-out: never publish it a second time.
+```
+
+Do not apply that fallback to `indeterminate`, `fanout-failed`, or `retention-failed`; their write committed or may have committed. `committed` with `broadcasted: false` is not a fallback condition either. A backend returning `degraded` has already broadcast locally, however that boolean answered. If the local fallback itself throws, treat the result as `indeterminate` with `broadcasted: null`, not as another fallback opportunity.
+
+During a rolling upgrade, detect the method on the actual buffer: `typeof replay.publishOutcome === 'function'`. The namespace flag `features?.publishOutcome === true` describes buffers created by this module, not an extension object. A new caller meeting an older buffer can keep its existing boolean path, but cannot manufacture commit knowledge by catching `publish()`; an older caller meeting a newer buffer keeps calling the unchanged boolean API. Shared backends can add the compatible companion without a core runtime import or a peer-version floor. No outcome changes existing boolean truthiness.
 
 #### Client API
 

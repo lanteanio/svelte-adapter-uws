@@ -198,8 +198,10 @@ const PLATFORM_PUBLISH_KEYS = new Set(['relay', 'compress', 'jitterMs']);
  * - `callerSeq`: `publish(..., { seq })` stores and stamps the caller's seq.
  *   A buffer without the flag ignores the fifth argument and numbers the
  *   topic from its own counter.
+ * - `publishOutcome`: `publishOutcome(...)` reports commit and transport
+ *   outcomes without changing the boolean `publish(...)` contract.
  */
-export const features = /* @__PURE__ */ Object.freeze({ callerSeq: true });
+export const features = /* @__PURE__ */ Object.freeze({ callerSeq: true, publishOutcome: true });
 
 /**
  * @typedef {Object} ReplayOptions
@@ -247,6 +249,22 @@ const CALLER_FLOOR = Symbol('replay.caller-floor');
  */
 
 /**
+ * The result of one publish attempt. `broadcasted` is null when a throw leaves
+ * partial transport delivery unknown. A false broadcast is the legacy no-local-
+ * recipient answer, not a storage failure. Expected operational failures return
+ * an outcome; caller-input refusals still throw. A local fallback that throws
+ * is indeterminate, never a second fallback opportunity.
+ *
+ * @typedef {Object} ReplayPublishOutcome
+ * @property {'committed' | 'storage-rejected' | 'degraded' | 'fanout-failed' | 'retention-failed' | 'indeterminate'} outcome
+ * @property {boolean | null} persisted - Whether storage committed; null when a lost acknowledgement leaves it unknown
+ * @property {boolean | null} broadcasted - The legacy boolean fan-out answer, or null for ambiguous/partial transport
+ * @property {'storage' | 'retention' | 'fanout' | 'complete'} phase - The phase that produced this outcome
+ * @property {number} [seq] - The attempted or committed replay sequence, when known
+ * @property {unknown} [error] - The operational error, when this is not a plain commit
+ */
+
+/**
  * @typedef {Object} ReplayBuffer
  * @property {(platform: import('../../index.js').Platform, topic: string, event: string, data?: unknown, options?: ReplayPublishOptions) => boolean} publish -
  *   Publish a message through the buffer. Stores it with a sequence number, then
@@ -256,6 +274,10 @@ const CALLER_FLOOR = Symbol('replay.caller-floor');
  *   `REPLAY_SEQ_NOT_INCREASING`, and malformed options or a seq that is not a
  *   positive safe integer throw a TypeError. When it throws, no seq is used up,
  *   nothing is stored or sent, and no other topic is evicted.
+ * @property {(platform: import('../../index.js').Platform, topic: string, event: string, data?: unknown, options?: ReplayPublishOptions) => ReplayPublishOutcome} publishOutcome -
+ *   Make the same single publish attempt and report its commit and transport
+ *   outcome instead of throwing an expected platform fan-out failure. Does not
+ *   change publish(), and never performs a fallback or a second fan-out.
  * @property {(topic: string) => number} seq -
  *   Get the current sequence number for a topic. Returns 0 if no messages have
  *   been published to this topic. Use this in your load() function to pass the
@@ -650,25 +672,32 @@ export function createReplay(options = {}) {
 	 * else published to it meanwhile, and room is made for it once the call
 	 * has ended (also when a publish nested in a failed call kept it).
 	 * @param {import('../../index.js').Platform} platform
+	 * @param {Function} publishFn
 	 * @param {string} topic
 	 * @param {string} event
 	 * @param {unknown} data
 	 * @param {TopicState} state
 	 * @param {number} seq
+	 * @param {{ seq: number, attempted: boolean, persisted: boolean } | undefined} observation
 	 * @returns {boolean}
 	 */
-	function publishNew(platform, topic, event, data, state, seq) {
+	function publishNew(platform, publishFn, topic, event, data, state, seq, observation) {
 		const outermost = firstPending === noPending;
 		const marked = outermost || (firstPending !== topic && !nestedPending?.has(topic));
 		if (outermost) firstPending = topic;
 		else if (marked) (nestedPending ??= new Set()).add(topic);
 		try {
-			return platform.publish(topic, event, data, { seq });
+			if (observation) observation.attempted = true;
+			return publishFn.call(platform, topic, event, data, { seq });
 		} catch (err) {
-			if (topics.get(topic) === state && state.seq === seq) {
+			const stillCurrent = topics.get(topic) === state;
+			let rolledBack = false;
+			if (stillCurrent && state.seq === seq) {
 				topics.delete(topic);
 				unlinkTopic(state);
+				rolledBack = true;
 			}
+			if (observation) observation.persisted = stillCurrent && !rolledBack;
 			throw err;
 		} finally {
 			if (outermost) firstPending = noPending;
@@ -677,91 +706,143 @@ export function createReplay(options = {}) {
 		}
 	}
 
+	/**
+	 * Internal publish path shared by publish() and publishOutcome().
+	 * Observation stays private so buffer.publish keeps its exact five-argument contract.
+	 * @param {import('../../index.js').Platform} platform
+	 * @param {string} topic
+	 * @param {string} event
+	 * @param {unknown} data
+	 * @param {ReplayPublishOptions | null} [options]
+	 * @param {{ seq: number, attempted: boolean, persisted: boolean }} [observation]
+	 * @returns {boolean}
+	 */
+	function publishWithObservation(platform, topic, event, data, options, observation) {
+		// The buffer's own refusals and the copy of the data come first and
+		// change nothing. The copy runs before the topic is read, because it
+		// can run application code (a getter, a toJSON) that publishes to
+		// this buffer itself.
+		const seq = options == null ? undefined : publishSeq(options);
+		let snapshot = data;
+		if (data != null && typeof data === 'object') {
+			try { snapshot = structuredClone(data); } catch { snapshot = JSON.parse(JSON.stringify(data)); }
+		}
+		let state = topics.get(topic);
+		let prevFloor = floorForPublish(state, seq);
+		if (platform == null) {
+			throw new TypeError('replay: platform must be an object with a publish() method');
+		}
+		// Resolve and validate platform.publish before mutating buffer state or
+		// marking an operational attempt, so missing/invalid platforms and
+		// throwing accessors always throw cleanly rather than turning into an
+		// operational outcome. Re-read topic state in case the accessor mutated it.
+		const publishFn = platform.publish;
+		if (typeof publishFn !== 'function') {
+			throw new TypeError('replay: platform.publish must be a function');
+		}
+		if (platform !== lastPlatform) {
+			state = topics.get(topic);
+			prevFloor = floorForPublish(state, seq);
+			lastPlatform = platform;
+		} else {
+			state = topics.get(topic);
+			prevFloor = floorForPublish(state, seq);
+		}
+		// Commit before calling the platform: a delivery policy can publish to
+		// this buffer again from inside platform.publish, and that publish
+		// must see this one's seq. The platform refuses (a name that is not a
+		// string, data the envelope cannot carry) before it delivers anything,
+		// so when it throws, only code it ran while serializing the data (a
+		// toJSON or a getter) could have published in between; the undo below
+		// runs only when nothing published to this topic meanwhile, and then
+		// restores exactly what this call changed. The eviction that makes
+		// room for a new topic waits until the platform call has ended, and
+		// does not happen when the undo removed the topic again.
+		if (state === undefined) {
+			const firstSeq = seq ?? 1;
+			const buf = new Array(maxSize);
+			buf[0] = { seq: firstSeq, topic, event, data: snapshot };
+			// The first message inherits the vacant generation. Making
+			// room for its topic after publish leaves that cursor valid.
+			state = { topic, older: null, newer: null, seq: firstSeq, epoch: vacantEpoch, buf, start: 0, len: 1 };
+			if (seq !== undefined) state[CALLER_FLOOR] = seq - 1;
+			topics.set(topic, state);
+			appendTopic(state);
+			if (observation) observation.seq = firstSeq;
+			return publishNew(platform, publishFn, topic, event, data, state, firstSeq, observation);
+		}
+		touchTopicState(state);
+		// Push into the ring. start + len stays below twice the size, so one
+		// subtraction replaces the division a modulo would cost on every
+		// publish. On a caller-numbered topic, overwriting the oldest message
+		// raises the floor to its seq: seqs only grow within a generation,
+		// and a cursor below it can no longer be continued from this buffer.
+		// A counter-numbered topic keeps no floor, and does not read the
+		// overwritten message, whose memory is usually cold by then.
+		const prevSeq = state.seq, prevStart = state.start, prevLen = state.len;
+		let slot = prevStart + prevLen;
+		if (slot >= maxSize) slot -= maxSize;
+		const overwritten = state.buf[slot];
+		/** @type {BufferedMessage} */
+		const msg = { seq: seq !== undefined ? seq : prevSeq + 1, topic, event, data: snapshot };
+		state.seq = msg.seq;
+		if (prevLen < maxSize) {
+			state.len = prevLen + 1;
+		} else {
+			if (seq !== undefined) state[CALLER_FLOOR] = overwritten.seq;
+			state.start = prevStart + 1 === maxSize ? 0 : prevStart + 1;
+		}
+		state.buf[slot] = msg;
+		if (observation) observation.seq = msg.seq;
+		try {
+			if (observation) observation.attempted = true;
+			// Stamp the buffer's own authoritative seq onto the broadcast frame
+			// instead of letting platform.publish allocate an independent
+			// in-memory counter. Without this the wire seq and the replay seq
+			// are two spaces that diverge across a restart (or across cluster
+			// instances once a shared backend is the authority), so a resuming
+			// client gap-fills its live _lastSeq against the wrong offsets and
+			// duplicates or drops events.
+			return publishFn.call(platform, topic, event, data, { seq: msg.seq });
+		} catch (err) {
+			const stillCurrent = topics.get(topic) === state;
+			let rolledBack = false;
+			if (stillCurrent && state.seq === msg.seq) {
+				state.buf[slot] = overwritten;
+				state.seq = prevSeq;
+				if (prevFloor !== undefined) state[CALLER_FLOOR] = prevFloor;
+				state.start = prevStart;
+				state.len = prevLen;
+				rolledBack = true;
+			}
+			if (observation) observation.persisted = stillCurrent && !rolledBack;
+			throw err;
+		}
+	}
+
 	/** @type {ReplayBuffer} */
 	const buffer = {
 		publish(platform, topic, event, data, options) {
-			// The buffer's own refusals and the copy of the data come first and
-			// change nothing. The copy runs before the topic is read, because it
-			// can run application code (a getter, a toJSON) that publishes to
-			// this buffer itself.
-			const seq = options == null ? undefined : publishSeq(options);
-			let snapshot = data;
-			if (data != null && typeof data === 'object') {
-				try { snapshot = structuredClone(data); } catch { snapshot = JSON.parse(JSON.stringify(data)); }
-			}
-			let state = topics.get(topic);
-			let prevFloor = floorForPublish(state, seq);
-			if (platform !== lastPlatform && platform != null) {
-				// Reading a new platform's publish accessor can itself publish or
-				// replace the generation. Refusals precede the accessor, then the
-				// ring and its rollback snapshot must reflect anything it changed.
-				const publish = platform.publish;
-				state = topics.get(topic);
-				prevFloor = floorForPublish(state, seq);
-				if (typeof publish === 'function') lastPlatform = platform;
-			}
-			// Commit before calling the platform: a delivery policy can publish to
-			// this buffer again from inside platform.publish, and that publish
-			// must see this one's seq. The platform refuses (a name that is not a
-			// string, data the envelope cannot carry) before it delivers anything,
-			// so when it throws, only code it ran while serializing the data (a
-			// toJSON or a getter) could have published in between; the undo below
-			// runs only when nothing published to this topic meanwhile, and then
-			// restores exactly what this call changed. The eviction that makes
-			// room for a new topic waits until the platform call has ended, and
-			// does not happen when the undo removed the topic again.
-			if (state === undefined) {
-				const firstSeq = seq ?? 1;
-				const buf = new Array(maxSize);
-				buf[0] = { seq: firstSeq, topic, event, data: snapshot };
-				// The first message inherits the vacant generation. Making
-				// room for its topic after publish leaves that cursor valid.
-				state = { topic, older: null, newer: null, seq: firstSeq, epoch: vacantEpoch, buf, start: 0, len: 1 };
-				if (seq !== undefined) state[CALLER_FLOOR] = seq - 1;
-				topics.set(topic, state);
-				appendTopic(state);
-				return publishNew(platform, topic, event, data, state, firstSeq);
-			}
-			touchTopicState(state);
-			// Push into the ring. start + len stays below twice the size, so one
-			// subtraction replaces the division a modulo would cost on every
-			// publish. On a caller-numbered topic, overwriting the oldest message
-			// raises the floor to its seq: seqs only grow within a generation,
-			// and a cursor below it can no longer be continued from this buffer.
-			// A counter-numbered topic keeps no floor, and does not read the
-			// overwritten message, whose memory is usually cold by then.
-			const prevSeq = state.seq, prevStart = state.start, prevLen = state.len;
-			let slot = prevStart + prevLen;
-			if (slot >= maxSize) slot -= maxSize;
-			const overwritten = state.buf[slot];
-			/** @type {BufferedMessage} */
-			const msg = { seq: seq !== undefined ? seq : prevSeq + 1, topic, event, data: snapshot };
-			state.seq = msg.seq;
-			if (prevLen < maxSize) {
-				state.len = prevLen + 1;
-			} else {
-				if (seq !== undefined) state[CALLER_FLOOR] = overwritten.seq;
-				state.start = prevStart + 1 === maxSize ? 0 : prevStart + 1;
-			}
-			state.buf[slot] = msg;
+			return publishWithObservation(platform, topic, event, data, options);
+		},
+
+		publishOutcome(platform, topic, event, data, options) {
+			const observation = { seq: 0, attempted: false, persisted: false };
 			try {
-				// Stamp the buffer's own authoritative seq onto the broadcast frame
-				// instead of letting platform.publish allocate an independent
-				// in-memory counter. Without this the wire seq and the replay seq
-				// are two spaces that diverge across a restart (or across cluster
-				// instances once a shared backend is the authority), so a resuming
-				// client gap-fills its live _lastSeq against the wrong offsets and
-				// duplicates or drops events.
-				return platform.publish(topic, event, data, { seq: msg.seq });
-			} catch (err) {
-				if (topics.get(topic) === state && state.seq === msg.seq) {
-					state.buf[slot] = overwritten;
-					state.seq = prevSeq;
-					if (prevFloor !== undefined) state[CALLER_FLOOR] = prevFloor;
-					state.start = prevStart;
-					state.len = prevLen;
+				const broadcasted = publishWithObservation(platform, topic, event, data, options, observation);
+				return { outcome: 'committed', persisted: true, broadcasted, phase: 'complete', seq: observation.seq };
+			} catch (error) {
+				// Input refusals and platform-accessor failures happen before this
+				// publish owns a storage or transport attempt, so they keep throwing.
+				if (!observation.attempted) throw error;
+				if (observation.persisted) {
+					return { outcome: 'fanout-failed', persisted: true, broadcasted: null, phase: 'fanout', seq: observation.seq, error };
 				}
-				throw err;
+				// The in-memory row was rolled back (or cleared/evicted), and a
+				// transport that threw may already have delivered a partial fan-out.
+				// Never turn that into a storage rejection that a caller could safely
+				// publish again.
+				return { outcome: 'indeterminate', persisted: false, broadcasted: null, phase: 'fanout', seq: observation.seq, error };
 			}
 		},
 

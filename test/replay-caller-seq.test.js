@@ -40,7 +40,7 @@ const uncopyable = () => ({ fn() {}, big: 1n });
 
 describe('replay features', () => {
 	it('declares exactly the shipped capabilities, frozen', () => {
-		expect(replayModule.features).toEqual({ callerSeq: true });
+		expect(replayModule.features).toEqual({ callerSeq: true, publishOutcome: true });
 		expect(Object.isFrozen(replayModule.features)).toBe(true);
 		expect(() => { /** @type {any} */ (replayModule.features).callerSeq = false; }).toThrow(TypeError);
 		expect(replayModule.features.callerSeq).toBe(true);

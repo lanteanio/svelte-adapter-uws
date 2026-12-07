@@ -1,0 +1,123 @@
+import { fileURLToPath } from 'node:url';
+import ts from 'typescript';
+import { expect, it } from 'vitest';
+
+it('types ReplayPublishOutcome variants, synchronous ReplayBuffer, and async ReplayOutcomePublisher cleanly', () => {
+	const fixture = fileURLToPath(new URL('./replay-outcome-consumer.mts', import.meta.url));
+	const source = `
+import {
+	createReplay,
+	features,
+	type ReplayBuffer,
+	type ReplayOutcomePublisher,
+	type ReplayPublishOutcome,
+	type ReplayPublishPhase
+} from '../src/plugins/replay/server.js';
+import type { Platform } from '../src/index.js';
+
+const hasOutcome: true = features.publishOutcome;
+const replay: ReplayBuffer = createReplay();
+declare const platform: Platform;
+
+// Synchronous ReplayBuffer.publishOutcome returns ReplayPublishOutcome directly (never a Promise union).
+const syncOutcome: ReplayPublishOutcome = replay.publishOutcome(platform, 'chat', 'created', { id: 1 });
+const phase: ReplayPublishPhase = syncOutcome.phase;
+const maybeErr: unknown = syncOutcome.error;
+
+function handleOutcome(outcome: ReplayPublishOutcome): number | null {
+	switch (outcome.outcome) {
+		case 'committed': {
+			const persisted: true = outcome.persisted;
+			const broadcasted: boolean = outcome.broadcasted;
+			const p: 'complete' = outcome.phase;
+			const seq: number = outcome.seq;
+			const noErr: undefined = outcome.error;
+			void persisted; void broadcasted; void p; void noErr;
+			return seq;
+		}
+		case 'storage-rejected': {
+			const persisted: false = outcome.persisted;
+			const broadcasted: false = outcome.broadcasted;
+			const p: 'storage' = outcome.phase;
+			const noSeq: undefined = outcome.seq;
+			void persisted; void broadcasted; void p; void noSeq;
+			return null;
+		}
+		case 'degraded': {
+			const persisted: false = outcome.persisted;
+			const broadcasted: boolean = outcome.broadcasted;
+			const p: 'complete' = outcome.phase;
+			const noSeq: undefined = outcome.seq;
+			void persisted; void broadcasted; void p; void noSeq;
+			return null;
+		}
+		case 'fanout-failed': {
+			const persisted: true = outcome.persisted;
+			const broadcasted: null = outcome.broadcasted;
+			const p: 'fanout' = outcome.phase;
+			const seq: number = outcome.seq;
+			void persisted; void broadcasted; void p;
+			return seq;
+		}
+		case 'retention-failed': {
+			const persisted: true = outcome.persisted;
+			const broadcasted: boolean | null = outcome.broadcasted;
+			const p: 'retention' = outcome.phase;
+			const seq: number = outcome.seq;
+			void persisted; void broadcasted; void p;
+			return seq;
+		}
+		case 'indeterminate': {
+			const persisted: boolean | null = outcome.persisted;
+			const broadcasted: boolean | null = outcome.broadcasted;
+			const p: 'storage' | 'retention' | 'fanout' = outcome.phase;
+			const seq: number | undefined = outcome.seq;
+			void persisted; void broadcasted; void p;
+			return seq ?? null;
+		}
+	}
+}
+
+// Asynchronous durable backend implements ReplayOutcomePublisher<Promise<ReplayPublishOutcome>> cleanly.
+const asyncStore: ReplayOutcomePublisher<Promise<ReplayPublishOutcome>> = {
+	async publishOutcome(_p, _topic, _event, _data, _options) {
+		return {
+			outcome: 'storage-rejected',
+			persisted: false,
+			broadcasted: false,
+			phase: 'storage',
+			error: new Error('insert failed')
+		};
+	}
+};
+
+// Generic helper accepts both synchronous ReplayBuffer and asynchronous shared backends.
+async function publishAny(target: ReplayOutcomePublisher): Promise<number | null> {
+	return handleOutcome(await target.publishOutcome(platform, 'chat', 'msg', null));
+}
+
+void hasOutcome;
+void phase;
+void maybeErr;
+void publishAny(replay);
+void publishAny(asyncStore);
+`;
+
+	for (const exactOptionalPropertyTypes of [false, true]) {
+		const options = {
+			strict: true, exactOptionalPropertyTypes, noEmit: true, skipLibCheck: true,
+			module: ts.ModuleKind.NodeNext, target: ts.ScriptTarget.ES2022, types: []
+		};
+		const host = ts.createCompilerHost(options);
+		const getSource = host.getSourceFile;
+		const isFixture = (p) => p.replaceAll('\\', '/') === fixture.replaceAll('\\', '/');
+		host.getSourceFile = (p, ...args) => isFixture(p)
+			? ts.createSourceFile(p, source, options.target)
+			: getSource(p, ...args);
+		const program = ts.createProgram([fixture], options, host);
+		const diagnostics = ts.getPreEmitDiagnostics(program);
+		expect(ts.formatDiagnosticsWithColorAndContext(diagnostics, {
+			getCanonicalFileName: (p) => p, getCurrentDirectory: () => process.cwd(), getNewLine: () => '\n'
+		}), `exactOptionalPropertyTypes=${exactOptionalPropertyTypes}`).toBe('');
+	}
+});
