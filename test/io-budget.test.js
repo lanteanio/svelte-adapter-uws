@@ -1472,7 +1472,9 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// Re-pinned for IPv4-mapped IPv6 canonicalization in utils/address.js and
 	// Origin/CSRF hardening in utils/origin.js (reached transitively via utils.js);
 	// off every frame path, zero extra payload copies.
-	ingress: 'b5ced0c1b553e9fd059babe8fdb8ba6658ac0ca06d6ab397a7009fa051994586',
+	// Re-pinned for 0x05 binary clock-sync helpers in wire.js and binary=false
+	// parameter on delivery-authorization.control; zero extra payload copies.
+	ingress: 'ebaf40217f3bf9071305261575c90b2916b0873083f54d67ff1fa3348cdf8856',
 	// Re-pinned for the publishWireBatch stamping-loop change: the
 	// drift is three scalar locals (a running highest seq and message/byte
 	// accumulators) plus the move of `maxSeenSeq.set`, `stats.m/b` and
@@ -2890,7 +2892,10 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// Re-pinned for utils/address.js, utils/origin.js, handler/config.js, and
 	// handler/relay.js + relay-ring.js updates (reached transitively); zero extra
 	// payload copies on WebSocket publish or ingress paths.
-	platform: 'e5b9517cfb18628c670b1a8df32872f7976175db2e9b79635fd3e2503c02f22e',
+	// Re-pinned for zero-clone publishWireBatch exclusion pass, 0x05 binary
+	// clock-sync helpers in wire.js, and binary control-egress forwarding;
+	// zero extra frame-byte copies entered.
+	platform: '6b0c9e550f2eca2923e7be7abc20bd2eadd88ed8facefd85be2578746fa0da59',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,
@@ -3511,7 +3516,9 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// Re-pinned for IPv4-mapped IPv6 canonicalization in utils/address.js and
 	// Origin/CSRF hardening in utils/origin.js (reached transitively via utils.js);
 	// zero extra payload copies.
-	'wire-fanout': 'b4204669e44cfab0324543800b96684151bba1fe817c407af1e1d4ac168fb74b',
+	// Re-pinned for zero-clone deliverStatefulWireBatch exclusion handling and
+	// 0x05 binary clock-sync helpers in wire.js; zero extra payload copies.
+	'wire-fanout': '6a3d4f40c613d839e9413a7f1e119f3a18b0d4aa8934451cf780988dbf238396',
 	// Re-pinned for the replenish backlog report, whose drift is this graph's
 	// own root module: requestNFrame's optional `queued` serialization arm (a
 	// client-to-server control-frame builder, called on no server frame path)
@@ -3547,7 +3554,9 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// and zero-copy subarray parse view.
 	// Re-pinned for ByteReader._takeRange/utf8/bytes helpers (owned copies for
 	// TAG_BYTES); buildBinaryFrame and parseBinaryFrame are unchanged.
-	wire: 'd83be175d8739e58ca2c9427123226a01e48749b881a0dc036284e0fbc0eb892',
+	// Re-pinned for WIRE_CLOCK_SYNC_TAG (0x05) ping/pong builders/parsers in
+	// wire.js; buildBinaryFrame and parseBinaryFrame are unchanged.
+	wire: 'af2b42c4ef1ad840832157fa398e6bd2d46b6ee0adb07fda7ce3dd8b4ff723a9',
 	// The recipient delivery boundary. It retains every frame a fan-out path
 	// hands it while a policy decides, so its whole module is sealed here and
 	// assertDeliveryGateCopyAuthority holds it to reference retention: no copy
@@ -3719,7 +3728,9 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// exceedsPendingResumeCap in shared utils and WeakMap label caching in
 	// utils/metrics.js reached transitively; delivery-authorization.js itself
 	// is untouched and no frame byte is copied.
-	'delivery-authorization': '0864ffe53a484572d3e1fdac332ede9b9270a38b6e22d74b585df4d106785438',
+	// Re-pinned for optional binary = false parameter on control() forwarding
+	// 17-byte 0x05 clock-sync pongs by reference without copying frame bytes.
+	'delivery-authorization': 'ca59b761db6d013e8003c429c97e2aadb5b192c91272984579bab6e4dd10e757',
 });
 /**
  * Insert a mutation at its marker. A marker that no longer occurs in the source
@@ -6707,7 +6718,7 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 		// A parameter default binds neither a holder nor a socket to anything else.
 		for (const [from, to, message] of [
 			['topic = null, cache = null, receipt = null) {', 'topic = null, cache = globalThis, receipt = null) {', 'outside a declared holder'],
-			['control(ws, payload, compress = false, receipt = null) {', 'control(ws = { send: onDrop }, payload, compress = false, receipt = null) {',
+			['control(ws, payload, compress = false, receipt = null, binary = false) {', 'control(ws = { send: onDrop }, payload, compress = false, receipt = null, binary = false) {',
 				'ws parameter outside its checked functions']
 		]) {
 			const defaulted = GATE_SOURCE.replace(from, to);

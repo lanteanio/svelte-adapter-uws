@@ -185,8 +185,8 @@ const PLUGIN_BROTLI = {
 	'replay/client': 11184,
 	'crdt/client': 6343,
 	'crdt/channel': 36170,
-	'cursor/client': 18290,
-	'smooth/client': 23393
+	'cursor/client': 18421,
+	'smooth/client': 24095
 };
 
 describe('browser client bundle size', () => {
