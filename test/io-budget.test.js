@@ -1453,7 +1453,9 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// utils/metrics.js; scalar/Map bookkeeping only, no frame byte is copied.
 	// Re-pinned for ingress-bind id < 1 validation in ingress.js (scalar integer
 	// check only; no inbound frame byte is copied).
-	ingress: '133e1c017ccfd4ec77944be26af3b2d5feef616a2037ee936833c4a5ddd711f9',
+	// Re-pinned for optional cap parameter on wireIdAnnounce in wire.js
+	// (control-frame JSON string serialization only; no binary frame byte copied).
+	ingress: '71e42a64a1f0ecaaec4cda0b9939ab5c1d26778242e49cd97c786178d2ef7933',
 	// Re-pinned for the publishWireBatch stamping-loop change: the
 	// drift is three scalar locals (a running highest seq and message/byte
 	// accumulators) plus the move of `maxSeenSeq.set`, `stats.m/b` and
@@ -2859,7 +2861,10 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// Re-pinned for bumpOutUserData reuse, guarded assert() context allocations,
 	// cached 4-string sharedTopics cohort entries, and empty JSON cohort publish
 	// skip when sharedJsonCohortRefs === 0; no extra frame-byte copy entered.
-	platform: '9f2cf0b21244a2e6399f0b144d93f983cc8cc549917d470facf01f33aa3ed414',
+	// Re-pinned for optional cap parameter on wireIdAnnounce in wire.js and
+	// resumedFrame(ref) helper in resume-authorization.js (control-frame JSON
+	// string serialization only; no binary frame byte copied).
+	platform: '12740250c926bcf0fc29038e3ea86fe81702f0a2fc7486de96622534bce42694',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,
@@ -3471,7 +3476,9 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// wire.js, MAX_PENDING_RESUMES_PER_CONNECTION / WS_PENDING_RESUMES /
 	// exceedsPendingResumeCap in shared utils, and WeakMap label caching in
 	// utils/metrics.js; wire-fanout.js itself is unchanged, no byte copy entered.
-	'wire-fanout': 'e271d089965793edcabf1e5a46207ba4f03f10adf23f14996618167ff694287c',
+	// Re-pinned for optional cap parameter on wireIdAnnounce in wire.js
+	// reached transitively; wire-fanout.js itself is unchanged, no byte copied.
+	'wire-fanout': '15492aafa81b1e518e0d47d3b0aa2ddca56de6b6c536e69837dbccabcf50e89d',
 	// Re-pinned for the replenish backlog report, whose drift is this graph's
 	// own root module: requestNFrame's optional `queued` serialization arm (a
 	// client-to-server control-frame builder, called on no server frame path)
@@ -3500,7 +3507,9 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// Re-pinned for canonical 8-byte ByteReader.varint() and safe-integer
 	// ByteWriter.varint() guards in wire.js (scalar integer checks only; no
 	// frame byte is allocated or copied beyond the existing counted path).
-	wire: '9e407afb1d4aa6da34d46217897b83249c6dc1550563cd61b893809773c196ae',
+	// Re-pinned for optional cap parameter on wireIdAnnounce in wire.js
+	// (JSON control-frame string builder only; binary frame builders unchanged).
+	wire: '4df830ee37be5444fe614c66c9763843a57c1cf356cefd364b9733f730f866cc',
 	// The recipient delivery boundary. It retains every frame a fan-out path
 	// hands it while a policy decides, so its whole module is sealed here and
 	// assertDeliveryGateCopyAuthority holds it to reference retention: no copy

@@ -146,15 +146,17 @@ const HEADROOM_BYTES = 100;
 // Includes callback containment, negotiated ingress refusal, compact wire bounds,
 // subscribe-ack hooks for ordered replay recovery, the per-attempt resolveUrl provider,
 // seq.epoch:1 per-frame replay generation decoding and cursor pairing, canonical 8-byte
-// varint bounds, per-wireId codec/topic-metadata caching, and subscriber-gated eventsStore.
+// varint bounds, per-wireId codec/topic-metadata caching, subscriber-gated eventsStore,
+// wire-id.cap / welcome.maxPayloadLength / serverCaps extensibility, CRDT binary
+// upstream ingress, and presence.protocol:2 client capability negotiation.
 const RECORDED = {
-	status: 5406,
-	connect: 11317,
-	connectCore: 6794,
-	on: 9898,
-	crud: 10504,
-	'namespace connect + status': 11444,
-	full: 13597
+	status: 5519,
+	connect: 11604,
+	connectCore: 6920,
+	on: 10189,
+	crud: 10791,
+	'namespace connect + status': 11707,
+	full: 13912
 };
 
 describe('cursor entry points', () => {
@@ -178,12 +180,12 @@ describe('cursor entry points', () => {
 
 const RPC_IMPORTS = "import { connectCore, status, failure, overloads, revoked, onRequest } from 'svelte-adapter-uws/client'; globalThis.keep = [connectCore, status, failure, overloads, revoked, onRequest];";
 const PLUGIN_BROTLI = {
-	'presence/client': 10857,
-	'replay/client': 10674,
-	'crdt/client': 5933,
-	'crdt/channel': 34846,
-	'cursor/client': 17801,
-	'smooth/client': 20967
+	'presence/client': 11172,
+	'replay/client': 10957,
+	'crdt/client': 6093,
+	'crdt/channel': 35999,
+	'cursor/client': 18081,
+	'smooth/client': 21240
 };
 
 describe('browser client bundle size', () => {

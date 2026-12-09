@@ -32,6 +32,7 @@
 	"src/plugins/revocation/server.js": ["indexedIdentity.set","recent.set","revokedSockets.set","socketsByIdentity.set"],
 	"src/plugins/channels/server.js": ["validators.set"],
 	"src/plugins/crdt/channel.js": ["facetKinds.set","out.set","t.set","type.observe"],
+	"src/plugins/crdt/decode.js": ["out.set"],
 	"src/plugins/crdt/replica.js": ["byClient.set","clientRefs.set","missing.set","outcomes.set","pending.set","restByClient.set","retryByClient.set","topics.set","virtualAdded.set","virtualState.set"],
 	"src/plugins/cursor/canvas-fallback.js": ["feedStore.set","map.set"],
 	"src/plugins/cursor/client.js": ["canvasHosts.set","feedStore.set","host.handles.set","map.set","roster.set"],
