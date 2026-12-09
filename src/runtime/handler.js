@@ -22,7 +22,7 @@ import { emitOperationalEvent, formatDiagnostic, diagnosticError } from './diagn
 import { privateValueMetadata } from './utils/observability-privacy.js';
 import { probeOsPressureSources, emitPressureMetricTelemetry } from './utils/os-pressure.js';
 import { parseCookies, createCookies } from './cookies.js';
-import { mimeLookup, parse_as_bytes, parse_origin, writeChunkWithBackpressure, drainCoalesced, computePressureReason, computeTopPublishers, nextTopicSeq, createHlc, processEpoch, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, esc, isValidWireTopic, createScopedTopic, isOriginAllowed, isAuthOriginAccepted, describeUnsafeSameOriginConfig, addressScope, createUpgradeAdmission, negotiateRejection, buildAccessibleCapacityRefusalPage, isCursorLaneUpgrade, resolveWaitingRoom, createWaitingRoomRequest, sendWaitingRoomPage, jitterRetryAfter, REFUSAL_RETRY_AFTER_SECONDS, createPollCounter, containMetricInstrument, mirrorRegistry, beginMetricRegistration, createPreAttachCounter, readFdLimits, countOpenFds, applyCapacityReason, createPosture, recordAdmissionRefusal, resolveRequestId, assert, fatal, readAssertionCounts, wireAssertionMetrics, beginPendingSubscribe, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, releaseDerivedSubscriptions, pendingSubscribeTotal, hasAnyPrefixSubscribeGate, runPrefixSubscribeGate, setSubscriptionAccountingHook, addLogicalSubscription, removeLogicalSubscription, accountClosedLogicalSubscriptions, isSettledSubscriptionRegistry, isSubscriptionSettled, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_COALESCED, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_STATS, WS_PLATFORM, CARRY_REQUEST_ID, CARRY_TRACE_CONTEXT, WS_CONNECTION_PERMIT, WS_CAPS, WS_TOPIC_IDS, WS_WIRE_STATE, WS_LEASE, WS_SHARED_COHORTS, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, TOPIC_SEQS_WARN_THRESHOLD, PUBLISH_WARN_DEDUP_MAX } from './utils.js';
+import { mimeLookup, parse_as_bytes, parse_origin, writeChunkWithBackpressure, drainCoalesced, computePressureReason, computeTopPublishers, nextTopicSeq, createHlc, processEpoch, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, esc, isValidWireTopic, createScopedTopic, isOriginAllowed, isAuthOriginAccepted, describeUnsafeSameOriginConfig, addressScope, createUpgradeAdmission, negotiateRejection, buildAccessibleCapacityRefusalPage, isCursorLaneUpgrade, resolveWaitingRoom, createWaitingRoomRequest, sendWaitingRoomPage, jitterRetryAfter, REFUSAL_RETRY_AFTER_SECONDS, createPollCounter, containMetricInstrument, mirrorRegistry, beginMetricRegistration, createPreAttachCounter, readFdLimits, countOpenFds, applyCapacityReason, createPosture, recordAdmissionRefusal, resolveRequestId, assert, fatal, readAssertionCounts, wireAssertionMetrics, beginPendingSubscribe, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, releaseDerivedSubscriptions, pendingSubscribeTotal, hasAnyPrefixSubscribeGate, runPrefixSubscribeGate, setSubscriptionAccountingHook, addLogicalSubscription, removeLogicalSubscription, accountClosedLogicalSubscriptions, isSettledSubscriptionRegistry, isSubscriptionSettled, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_COALESCED, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_PENDING_RESUMES, WS_STATS, WS_PLATFORM, CARRY_REQUEST_ID, CARRY_TRACE_CONTEXT, WS_CONNECTION_PERMIT, WS_CAPS, WS_TOPIC_IDS, WS_WIRE_STATE, WS_LEASE, WS_SHARED_COHORTS, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_RESUMES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, TOPIC_SEQS_WARN_THRESHOLD, PUBLISH_WARN_DEDUP_MAX } from './utils.js';
 import { buildBinaryFrame, allocWireId, wireIdAnnounce, createCapCounts, createLeaseState, leasePressureValue, leaseGrantSize, leaseReportedSaturation, samplePressureValue, leaseGrantFrame, controlFrameTooLargeFrame, isControlFramePrefix, DEFAULT_GRANT } from './wire.js';
 import { dispatchIngressFrame, bindIngress, ingressOkFrame, ingressBoundFrame, ingressRefusedFrame, WIRE_INGRESS_CAP } from './handler/ingress.js';
 import { registerGameIngress, gameLaneClusterSafe, relayClientGame, GAME_FANOUT_CAP } from './handler/game-ingress.js';
@@ -60,7 +60,7 @@ import { joinSharedCohort, leaveSharedCohort, releaseSharedJsonCohorts } from '.
 import { beginResumeCapture, discardResumeCapture, flushResumeTopic, coveredSeqFor } from './handler/resume-buffer.js';
 import { signalRelayGaps, signalRelayStreamReset } from './handler/lifecycle.js';
 import { releaseSharedWireId } from './handler/shared-wire-id.js';
-import { carriesPreParsedEnvelope, deniesWireSystemTopicSubscribe, deniesWireSubscribePreHook, deniesWireSubscribeLanding, wantsRecover, recoverIsRevoked, deniesRefLessRecover, deniesRefLessRecoverBatch, recoverRequiresRefFrame, exceedsSubscriptionCap, exceedsPendingSubscribeCap } from './utils/subscribe-policy.js';
+import { carriesPreParsedEnvelope, deniesWireSystemTopicSubscribe, deniesWireSubscribePreHook, deniesWireSubscribeLanding, wantsRecover, recoverIsRevoked, deniesRefLessRecover, deniesRefLessRecoverBatch, recoverRequiresRefFrame, exceedsSubscriptionCap, exceedsPendingSubscribeCap, exceedsPendingResumeCap } from './utils/subscribe-policy.js';
 import { startPostureExport } from './utils/posture-export.js';
 import { hasMultipleWorkers } from './handler/cluster-sequence-policy.js';
 import { isUpgradeResponse, snapshotUpgradeHeaders, warnSetCookieOnUpgradeOnce } from './utils/upgrade-headers.js';
@@ -3059,7 +3059,7 @@ if (WS_ENABLED) {
 						for (let i = 256; i < msg.topics.length; i++) {
 							if (typeof msg.topics[i] === 'string') {
 								if (_keptAll !== null) { if (msg.topics.indexOf(msg.topics[i]) < 256) _handBack.push([msg.topics[i], 'BATCH_OVERFLOW']); else returnDeferredRecover(msg.topics[i], _keptAll.get(msg.topics[i]), 'BATCH_OVERFLOW'); }
-								sendSubscribeDenied(ws, msg.topics[i], ref, 'BATCH_OVERFLOW');
+								if (sendSubscribeDenied(ws, msg.topics[i], ref, 'BATCH_OVERFLOW') === CONTROL_GONE) return;
 							}
 						}
 
@@ -3068,11 +3068,11 @@ if (WS_ENABLED) {
 						const valid = [];
 						for (const topic of topics) {
 							if (!isValidWireTopic(topic, ALLOW_NON_ASCII_TOPICS)) {
-								sendSubscribeDenied(ws, typeof topic === 'string' ? topic : '', ref, 'INVALID_TOPIC');
+								if (sendSubscribeDenied(ws, typeof topic === 'string' ? topic : '', ref, 'INVALID_TOPIC') === CONTROL_GONE) return;
 								continue;
 							}
 							if (deniesWireSystemTopicSubscribe({ allowSystem: ALLOW_SYSTEM_TOPIC_SUBSCRIBE, topic })) {
-								sendSubscribeDenied(ws, topic, ref, 'INVALID_TOPIC');
+								if (sendSubscribeDenied(ws, topic, ref, 'INVALID_TOPIC') === CONTROL_GONE) return;
 								continue;
 							}
 							valid.push(topic);
@@ -3113,7 +3113,7 @@ if (WS_ENABLED) {
 							if (_headroom < valid.length) {
 								for (let i = Math.max(_headroom, 0); i < valid.length; i++) {
 									if (_keptAll !== null) { if (valid.indexOf(valid[i]) < Math.max(_headroom, 0)) _handBack.push([valid[i], authzDenied?.[i] ? 'FORBIDDEN' : 'RATE_LIMITED']); else returnDeferredRecover(valid[i], _keptAll.get(valid[i]), authzDenied?.[i] ? 'FORBIDDEN' : 'RATE_LIMITED'); }
-									sendSubscribeDenied(ws, valid[i], ref, authzDenied?.[i] ? 'FORBIDDEN' : 'RATE_LIMITED');
+									if (sendSubscribeDenied(ws, valid[i], ref, authzDenied?.[i] ? 'FORBIDDEN' : 'RATE_LIMITED') === CONTROL_GONE) return;
 								}
 								valid.length = Math.max(_headroom, 0);
 							}
@@ -3298,6 +3298,7 @@ if (WS_ENABLED) {
 							// One scope for every topic's resume flush in this batch.
 							const fanout = deliveryAuthorization.begin();
 							try {
+								let controlGone = false;
 								for (let i = 0; i < valid.length; i++) {
 									const topic = valid[i];
 									const subs = userData[WS_SUBSCRIPTIONS];
@@ -3335,7 +3336,7 @@ if (WS_ENABLED) {
 											runUnsubscribeHook(wsModule.unsubscribe, ws, topic, { platform: batchUd[WS_PLATFORM] });
 										}
 										if (_keptAll !== null) _handBack.push([topic, denial]);
-										sendSubscribeDenied(ws, topic, ref, denial);
+										if (!controlGone && sendSubscribeDenied(ws, topic, ref, denial) === CONTROL_GONE) controlGone = true;
 										continue;
 									}
 									// Post-await re-check: idempotent ack on race with another
@@ -3346,35 +3347,35 @@ if (WS_ENABLED) {
 										// not ack it.
 										const heldVerdict = settleHeldSubscribe(batchUd, topic, batchTokens[i]);
 										if (heldVerdict === 'ack') {
-											sendSubscribed(ws, topic, ref);
+											if (!controlGone && sendSubscribed(ws, topic, ref) === CONTROL_GONE) controlGone = true;
 											continue;
 										}
 										if (heldVerdict === 'deny-unwind') {
 											unwindRevokedMembership(ws, topic);
 											runUnsubscribeHook(wsModule.unsubscribe, ws, topic, { platform: batchUd[WS_PLATFORM] });
 										}
-										sendSubscribeDenied(ws, topic, ref, 'FORBIDDEN');
+										if (!controlGone && sendSubscribeDenied(ws, topic, ref, 'FORBIDDEN') === CONTROL_GONE) controlGone = true;
 										continue;
 									}
-									if (isClosePending(ws)) {
+									if (controlGone || isClosePending(ws)) {
 										settlePendingSubscribe(batchUd, topic, batchTokens[i]);
 										continue;
 									}
 									if (exceedsSubscriptionCap({ held, size: subs.size, max: MAX_SUBSCRIPTIONS_PER_CONNECTION })) {
 										settlePendingSubscribe(batchUd, topic, batchTokens[i]);
 										if (_keptAll !== null) _handBack.push([topic, 'RATE_LIMITED']);
-										sendSubscribeDenied(ws, topic, ref, 'RATE_LIMITED');
+										if (!controlGone && sendSubscribeDenied(ws, topic, ref, 'RATE_LIMITED') === CONTROL_GONE) controlGone = true;
 										continue;
 									}
 									// Revocation tombstone: a platform.unsubscribe that landed during
 									// the hook or resume awaits cancelled this topic - discard the
 									// grant and answer the client truthfully rather than acking it.
 									if (!settlePendingSubscribe(batchUd, topic, batchTokens[i], true)) {
-										sendSubscribeDenied(ws, topic, ref, 'FORBIDDEN');
+										if (!controlGone && sendSubscribeDenied(ws, topic, ref, 'FORBIDDEN') === CONTROL_GONE) controlGone = true;
 										continue;
 									}
 									try { ws.subscribe(topic); }
-									catch { counters.closedWsAborts++; continue; }
+									catch { counters.closedWsAborts++; controlGone = true; continue; }
 									addLogicalSubscription(subs, topic);
 									subscribed++;
 									// Flush frames held for this topic during the resume window, in
@@ -3391,7 +3392,7 @@ if (WS_ENABLED) {
 									}
 									if (isClosePending(ws) || isSettledSubscriptionRegistry(subs)) break;
 									if (subs.has(topic) && sharedTopics.has(topic)) joinSharedCohort(ws, userData, topic, sharedTopics.get(topic));
-									sendSubscribed(ws, topic, ref);
+									if (!controlGone && sendSubscribed(ws, topic, ref) === CONTROL_GONE) controlGone = true;
 								}
 							} finally {
 								deliveryAuthorization.finish(fanout);
@@ -3536,6 +3537,11 @@ if (WS_ENABLED) {
 								if (sendControl(ws, replayDeniedFrame(authorized.refused[i][0], authorized.refused[i][1])) === CONTROL_GONE) return;
 							}
 							if (Object.keys(authorized.seqs).length > 0) {
+								if (exceedsPendingResumeCap({ pending: resumeUd[WS_PENDING_RESUMES] ?? 0, max: MAX_PENDING_RESUMES_PER_CONNECTION })) {
+									try { ws.end(1013, 'Too many concurrent resumes'); } catch { counters.closedWsAborts++; }
+									return;
+								}
+								resumeUd[WS_PENDING_RESUMES] = (resumeUd[WS_PENDING_RESUMES] ?? 0) + 1;
 								try {
 									// Await the hook so per-topic replay flushes
 									// __replay frames before the `resumed` ack
@@ -3551,6 +3557,9 @@ if (WS_ENABLED) {
 									});
 								} catch (err) {
 									reportResumeHookError(err);
+								} finally {
+									const prev = resumeUd[WS_PENDING_RESUMES];
+									resumeUd[WS_PENDING_RESUMES] = typeof prev === 'number' && prev > 0 ? prev - 1 : 0;
 								}
 							}
 						}

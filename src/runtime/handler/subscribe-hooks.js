@@ -6,7 +6,7 @@ import { WS_COALESCED, WS_PLATFORM, assert, drainCoalesced, drainCoalescedEntry,
 import { ALLOW_NON_ASCII_TOPICS } from './config.js';
 import { counters, wsConnections } from './state.js';
 import { bumpOutUserData } from './pressure-metrics.js';
-import { sendControl } from './control-egress.js';
+import { sendControl, CONTROL_DELIVERED } from './control-egress.js';
 import { emitOperationalEvent, diagnosticError } from '../diagnostic.js';
 import { ADAPTER_ERROR_IDS } from '../error-registry.js';
 import { privateValueMetadata } from '../utils/observability-privacy.js';
@@ -191,9 +191,10 @@ export function hasUserSubscribeHook() {
  * @param {import('uWebSockets.js').WebSocket<any>} ws
  * @param {string} topic
  * @param {number | string | null} ref
+ * @returns {0 | 1 | 2}
  */
 export function sendSubscribed(ws, topic, ref) {
-	if (ref === null) return;
+	if (ref === null) return CONTROL_DELIVERED;
 	// epoch is an additive best-effort field. A throw in the live topicEpoch
 	// delegate (a per-topic store authority can be wired here in a cluster)
 	// must not block the ack or be charged to counters.closedWsAborts - that counter is
@@ -205,7 +206,7 @@ export function sendSubscribed(ws, topic, ref) {
 		const p = ws.getUserData()[WS_PLATFORM];
 		if (p && typeof p.topicEpoch === 'function') epoch = p.topicEpoch(topic);
 	} catch { epoch = topicEpochValue(topic); }
-	sendControl(ws, JSON.stringify({ type: 'subscribed', topic, ref, epoch }));
+	return sendControl(ws, JSON.stringify({ type: 'subscribed', topic, ref, epoch }));
 }
 
 /**
@@ -218,11 +219,12 @@ export function sendSubscribed(ws, topic, ref) {
  * @param {unknown} topic
  * @param {number | string | null} ref
  * @param {string} reason
+ * @returns {0 | 1 | 2}
  */
 export function sendSubscribeDenied(ws, topic, ref, reason) {
-	if (ref === null) return;
+	if (ref === null) return CONTROL_DELIVERED;
 	const wireTopic = typeof topic === 'string' ? topic : '';
-	sendControl(ws, JSON.stringify({ type: 'subscribe-denied', topic: wireTopic, ref, reason }));
+	return sendControl(ws, JSON.stringify({ type: 'subscribe-denied', topic: wireTopic, ref, reason }));
 }
 
 const coalescedContinuations = new WeakSet();

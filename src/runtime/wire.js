@@ -96,8 +96,11 @@ export class ByteWriter {
 		this._buf[this.len++] = n & 0xff;
 	}
 
-	/** Write an unsigned LEB128 varint. @param {number} value - non-negative, < 2^53 */
+	/** Write an unsigned LEB128 varint. @param {number} value - non-negative safe integer (< 2^53) */
 	varint(value) {
+		if (!Number.isSafeInteger(value) || value < 0) {
+			throw new RangeError('wire: invalid varint value');
+		}
 		// Math (not >>>) so values above 2^31 stay correct - `seq` can exceed
 		// 32 bits on a long-lived high-throughput topic.
 		while (value > 0x7f) {
@@ -178,16 +181,28 @@ export class ByteReader {
 		const first = this._buf[this.pos];
 		if (first === undefined) throw new RangeError('wire: read past end');
 		if (first < 0x80) { this.pos++; return first; }
-		let result = 0;
-		let mul = 1;
-		let b;
-		do {
-			b = this._buf[this.pos++];
+		let result = first & 0x7f;
+		let mul = 128;
+		this.pos++;
+		// Safe unsigned integers (< 2^53) fit in at most 8 canonical LEB128
+		// bytes: 7*7 = 49 payload bits in bytes 0..6, plus 4 bits (<= 0x0f) in
+		// byte 7. Reject longer encodings, values above MAX_SAFE_INTEGER, and
+		// non-canonical overlong forms (trailing 0x00 byte) before multiplication
+		// can overflow to Infinity / NaN.
+		for (let byteIndex = 1; byteIndex < 8; byteIndex++) {
+			const b = this._buf[this.pos++];
 			if (b === undefined) throw new RangeError('wire: read past end');
+			if ((b & 0x80) === 0) {
+				if (b === 0 || (byteIndex === 7 && b > 0x0f)) {
+					throw new RangeError('wire: invalid varint');
+				}
+				return result + b * mul;
+			}
+			if (byteIndex === 7) throw new RangeError('wire: varint overflow');
 			result += (b & 0x7f) * mul;
 			mul *= 128;
-		} while (b & 0x80);
-		return result;
+		}
+		throw new RangeError('wire: varint overflow');
 	}
 
 	/** @returns {number} big-endian float32 */

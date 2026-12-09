@@ -78,6 +78,14 @@ export const WS_PENDING_SUBSCRIBES = Symbol.for('adapter-uws.ws.pending-subscrib
 export const WS_PENDING_SUBSCRIBES_TOTAL = Symbol.for('adapter-uws.ws.pending-subscribes-total');
 
 /**
+ * Per-connection count of `resume` hook invocations currently in flight.
+ * Bounded by `MAX_PENDING_RESUMES_PER_CONNECTION` so a connection flooding
+ * `resume` frames against a slow replay store cannot pile up unbounded
+ * concurrent application work.
+ */
+export const WS_PENDING_RESUMES = Symbol.for('adapter-uws.ws.pending-resumes');
+
+/**
  * Per-connection recoveries a whole-session `resume` frame named for topics the
  * connection did not hold yet, while an authorization was in force: topic ->
  * `{ offset, epoch }`. The next subscribe frame naming the topic takes its entry,
@@ -1773,6 +1781,7 @@ export const CONNECTION_SLOTS = Object.freeze([
 	WS_SUBSCRIPTIONS,
 	WS_PENDING_SUBSCRIBES,
 	WS_PENDING_SUBSCRIBES_TOTAL,
+	WS_PENDING_RESUMES,
 	WS_RESUME_OFFSETS,
 	WS_PUBLISH_GRANT,
 	WS_ATTRIBUTION,

@@ -98,6 +98,11 @@ function writeRoster(w, map) {
  */
 function readRoster(r) {
 	const count = r.varint();
+	// Minimum per-entry bytes: 1-byte key length varint + 1-byte JSON length
+	// varint + at least 1 byte of valid JSON text.
+	if (!Number.isSafeInteger(count) || count < 0 || count > r.remaining / 3) {
+		throw new RangeError('presence: roster count exceeds remaining input');
+	}
 	/** @type {Record<string, any>} */
 	const obj = {};
 	for (let i = 0; i < count; i++) {

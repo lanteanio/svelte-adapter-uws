@@ -358,6 +358,9 @@ function slotsFor(dict, key) {
 	return s;
 }
 
+/** Defensive ceiling on bulk / catalog entry counts. */
+const CURSOR_COLLECTION_MAX = DEFAULT_MAX_ENTRIES;
+
 /**
  * Encode a cursor wire event into a codec payload.
  *
@@ -400,7 +403,7 @@ export function encodeCursor(event, data, state) {
 				return w.take();
 			}
 			case 'bulk': {
-				if (!Array.isArray(data)) return null;
+				if (!Array.isArray(data) || data.length > CURSOR_COLLECTION_MAX) return null;
 				// Validate every entry before interning any key: a frame that
 				// returns null falls back to JSON and must leave the dict untouched.
 				for (let i = 0; i < data.length; i++) {
@@ -457,8 +460,8 @@ export function encodeCursor(event, data, state) {
 				return w.take();
 			}
 			case 'catalog': {
-				if (Array.isArray(data) && data.some(entry => entry?.renew === true)) return null;
-				if (!Array.isArray(data)) return null;
+				if (!Array.isArray(data) || data.length > CURSOR_COLLECTION_MAX) return null;
+				if (data.some(entry => entry?.renew === true)) return null;
 				// Validate + pre-serialize every entry before interning any key,
 				// for the same dict-stays-untouched-on-fallback reason as bulk.
 				const userJsons = new Array(data.length);
@@ -487,15 +490,16 @@ export function encodeCursor(event, data, state) {
 }
 
 /**
- * Read an entry count and verify enough bytes remain for that many minimum-
- * sized entries before allocating the output array.
+ * Read an entry count and verify it stays within the collection cap and that
+ * enough bytes remain for that many minimum-sized entries before allocating
+ * the output array.
  * @param {ByteReader} r
  * @param {number} minEntryBytes
  * @returns {number | null}
  */
 function readBoundedCount(r, minEntryBytes) {
 	const count = r.varint();
-	if (!Number.isSafeInteger(count) || count < 0 || count > r.remaining / minEntryBytes) return null;
+	if (!Number.isSafeInteger(count) || count < 0 || count > CURSOR_COLLECTION_MAX || count > r.remaining / minEntryBytes) return null;
 	return count;
 }
 

@@ -59,6 +59,17 @@ export const MAX_PENDING_REQUESTS_PER_CONNECTION = 1_000_000;
  */
 export const MAX_PENDING_SUBSCRIBES_PER_CONNECTION = 4096;
 
+/**
+ * Max concurrent in-flight `resume` hook invocations one connection may hold
+ * at once before further `resume` frames close the connection with `1013`
+ * (`Too many concurrent resumes`). Each `resume` frame invokes the app's
+ * async `resume` hook (typically replay-store reads), so without a bound one
+ * connection flooding `resume` frames against a slow replay store can pile up
+ * unbounded concurrent application work. 256 is far above any healthy
+ * reconnect flow while bounding worst-case per-connection concurrency.
+ */
+export const MAX_PENDING_RESUMES_PER_CONNECTION = 256;
+
 /** Max distinct keys in the per-connection sendCoalesced buffer before the oldest insertion-order entry is dropped on insert. */
 export const MAX_COALESCED_KEYS_PER_CONNECTION = 1_000_000;
 

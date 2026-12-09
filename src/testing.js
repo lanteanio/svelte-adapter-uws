@@ -12,7 +12,7 @@ import { now, monotonicNow, wallEpoch, setTimer, clearTimer, setImmediateTimer, 
 import { assertMountPath, assertDistinctMounts } from './runtime/utils/mount-path.js';
 import { parseCookies } from './runtime/cookies.js';
 import { collectRequestHeaders, framingRefusal, isFramingHeader } from './runtime/utils/request-headers.js';
-import { stampSeq, stampSeqValue, resolveEntrySeq, readCommitHook, readBatchCommitHook, runBatchEntryCommits, throwCommitErrors, reportBatchCommits, settleBatchCommits, resolveSendSeq, resolveReceivedSeq, assertStampableSeq, throwInvalidSeq, processEpoch, topicEpochValue, mintTopicEpoch, overrideTopicEpoch, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, CoalescedQueue, drainCoalesced, drainCoalescedEntry, supersededCoalesced, esc, isValidWireTopic, createScopedTopic, createTopicHelperCache, resolveRequestId, createChaosState, createUpgradeAdmission, negotiateRejection, buildAccessibleCapacityRefusalPage, isCursorLaneUpgrade, resolveWaitingRoom, createWaitingRoomRequest, sendWaitingRoomPage, jitterRetryAfter, REFUSAL_RETRY_AFTER_SECONDS, createPollCounter, containMetricInstrument, mirrorRegistry, beginMetricRegistration, createMetricMirror, detachPluginMetricMirror, readMetricMirror, validateMetricsRegistry, createPreAttachCounter, applyCapacityReason, NO_SAMPLER_PUBLISH_RATE, createPosture, recordAdmissionRefusal, readAssertionCounts, assert, fatal, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_COALESCED, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_STATS, WS_PLATFORM, WS_REQUEST_ID_KEY, CARRY_REQUEST_ID, WS_CONNECTION_PERMIT, WS_CAPS, WS_ATTRIBUTION, WS_TOPIC_IDS, WS_WIRE_STATE, WS_LEASE, WS_SHARED_COHORTS, WS_CONTROL_BUDGET, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, TOPIC_SEQS_WARN_THRESHOLD, PUBLISH_WARN_DEDUP_MAX } from './runtime/utils.js';
+import { stampSeq, stampSeqValue, resolveEntrySeq, readCommitHook, readBatchCommitHook, runBatchEntryCommits, throwCommitErrors, reportBatchCommits, settleBatchCommits, resolveSendSeq, resolveReceivedSeq, assertStampableSeq, throwInvalidSeq, processEpoch, topicEpochValue, mintTopicEpoch, overrideTopicEpoch, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, CoalescedQueue, drainCoalesced, drainCoalescedEntry, supersededCoalesced, esc, isValidWireTopic, createScopedTopic, createTopicHelperCache, resolveRequestId, createChaosState, createUpgradeAdmission, negotiateRejection, buildAccessibleCapacityRefusalPage, isCursorLaneUpgrade, resolveWaitingRoom, createWaitingRoomRequest, sendWaitingRoomPage, jitterRetryAfter, REFUSAL_RETRY_AFTER_SECONDS, createPollCounter, containMetricInstrument, mirrorRegistry, beginMetricRegistration, createMetricMirror, detachPluginMetricMirror, readMetricMirror, validateMetricsRegistry, createPreAttachCounter, applyCapacityReason, NO_SAMPLER_PUBLISH_RATE, createPosture, recordAdmissionRefusal, readAssertionCounts, assert, fatal, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_COALESCED, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_PENDING_RESUMES, WS_STATS, WS_PLATFORM, WS_REQUEST_ID_KEY, CARRY_REQUEST_ID, WS_CONNECTION_PERMIT, WS_CAPS, WS_ATTRIBUTION, WS_TOPIC_IDS, WS_WIRE_STATE, WS_LEASE, WS_SHARED_COHORTS, WS_CONTROL_BUDGET, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_RESUMES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, TOPIC_SEQS_WARN_THRESHOLD, PUBLISH_WARN_DEDUP_MAX } from './runtime/utils.js';
 import { createSeqBound } from './runtime/utils/seq-bound.js';
 import { createByteBudget, controlFrameBytes, MAX_CONTROL_EGRESS_BYTES, CONTROL_EGRESS_WINDOW_MS, CONTROL_FLOOD_CLOSE_CODE } from './runtime/utils/byte-budget.js';
 import { mergeSamples } from './runtime/utils/metrics-merge.js';
@@ -25,7 +25,7 @@ import { webSocketHandshakeRefusal, isWebSocketUpgradeAttempt, readUwsHandshake 
 import { invalidRequestTarget, invalidHost } from './runtime/utils/request-target.js';
 import { deliverStatefulWireBatch, deliverStatelessWireFanout, encodeStatelessWirePayload } from './runtime/handler/wire-fanout.js';
 import { isUpgradeResponse, snapshotUpgradeHeaders, warnSetCookieOnUpgradeOnce } from './runtime/utils/upgrade-headers.js';
-import { carriesPreParsedEnvelope, deniesWireSystemTopicSubscribe, deniesWireSubscribePreHook, deniesWireSubscribeLanding, wantsRecover, recoverIsRevoked, deniesRefLessRecover, deniesRefLessRecoverBatch, recoverRequiresRefFrame, exceedsSubscriptionCap, exceedsPendingSubscribeCap, deniesUngrantedObserve } from './runtime/utils/subscribe-policy.js';
+import { carriesPreParsedEnvelope, deniesWireSystemTopicSubscribe, deniesWireSubscribePreHook, deniesWireSubscribeLanding, wantsRecover, recoverIsRevoked, deniesRefLessRecover, deniesRefLessRecoverBatch, recoverRequiresRefFrame, exceedsSubscriptionCap, exceedsPendingSubscribeCap, exceedsPendingResumeCap, deniesUngrantedObserve } from './runtime/utils/subscribe-policy.js';
 import { beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, releaseDerivedSubscriptions, hasAnyPrefixSubscribeGate, hasMatchingPrefixSubscribeGate, runPrefixSubscribeGate, isAuthorizationHook, requiresObserverMembership, isSubscriptionSettled, isSettledSubscriptionRegistry, WS_REVOKED_UNSUBSCRIBE, WS_COHORT_JOIN, WS_COHORT_LEAVE, WS_SYNC_TOPIC_EPOCH, WS_RELEASE_MEMBERSHIP } from './runtime/utils/ws-symbols.js';
 import { dispatchIngressFrame, bindIngress, ingressOkFrame, ingressBoundFrame, ingressRefusedFrame, WIRE_INGRESS_CAP } from './runtime/handler/ingress.js';
 import { LIVENESS_CAP, LIVENESS_FRAME, isLivenessProbe } from './runtime/handler/liveness.js';
@@ -831,9 +831,35 @@ export async function createTestServer(options = {}) {
 		}
 		return await runSubscribeHookT(ws, hookTopic, topic, authorizationOnly);
 	}
+	const CONTROL_DELIVERED_T = 0;
+	const CONTROL_REFUSED_T = 1;
+	const CONTROL_GONE_T = 2;
+
+	/**
+	 * Classify a budgeted control send into production's delivered / refused /
+	 * gone outcomes so batch ack/denial loops stop as soon as the connection
+	 * closes or blows its control budget, without dropping backpressure-refused
+	 * sends on a still-open socket.
+	 * @param {any} ws
+	 * @param {string} payload
+	 * @returns {0 | 1 | 2}
+	 */
+	function sendControlStatusT(ws, payload) {
+		const abortsBefore = closedWsAbortsT;
+		const result = sendControlT(ws, payload);
+		if (result !== 2) return CONTROL_DELIVERED_T;
+		if (closedWsAbortsT !== abortsBefore || !wsConnections.has(ws) || isClosePending(ws)) return CONTROL_GONE_T;
+		try {
+			if (ws.getUserData()[WS_CONTROL_BUDGET] === null) return CONTROL_GONE_T;
+		} catch {
+			return CONTROL_GONE_T;
+		}
+		return CONTROL_REFUSED_T;
+	}
+
 	/** @param {any} ws @param {string} topic @param {number | string | null} ref */
 	function sendSubscribedT(ws, topic, ref) {
-		if (ref === null) return;
+		if (ref === null) return CONTROL_DELIVERED_T;
 		// Mirror the production handler: carry the topic's current generation
 		// on the ack, read from the per-connection platform's topicEpoch so a
 		// test that overrides it (modeling a per-topic store authority) is
@@ -846,14 +872,14 @@ export async function createTestServer(options = {}) {
 			if (p && typeof p.topicEpoch === 'function') epoch = p.topicEpoch(topic);
 		} catch { epoch = processEpoch(); }
 		const payload = JSON.stringify({ type: 'subscribed', topic, ref, epoch });
-		sendControlT(ws, payload);
+		return sendControlStatusT(ws, payload);
 	}
 	/** @param {any} ws @param {unknown} topic @param {number | string | null} ref @param {string} reason */
 	function sendDeniedT(ws, topic, ref, reason) {
-		if (ref === null) return;
+		if (ref === null) return CONTROL_DELIVERED_T;
 		const wireTopic = typeof topic === 'string' ? topic : '';
 		const payload = JSON.stringify({ type: 'subscribe-denied', topic: wireTopic, ref, reason });
-		sendControlT(ws, payload);
+		return sendControlStatusT(ws, payload);
 	}
 
 	// The simulator injects an in-memory app + a uWS helper bundle via the
@@ -4472,17 +4498,17 @@ export async function createTestServer(options = {}) {
 								for (let i = 256; i < msg.topics.length; i++) {
 									if (typeof msg.topics[i] === 'string') {
 										if (_keptAll !== null) { if (msg.topics.indexOf(msg.topics[i]) < 256) _handBack.push([msg.topics[i], 'BATCH_OVERFLOW']); else returnDeferredRecover(msg.topics[i], _keptAll.get(msg.topics[i]), 'BATCH_OVERFLOW'); }
-										sendDeniedT(ws, msg.topics[i], ref, 'BATCH_OVERFLOW');
+										if (sendDeniedT(ws, msg.topics[i], ref, 'BATCH_OVERFLOW') === CONTROL_GONE_T) return;
 									}
 								}
 								const valid = [];
 								for (const topic of msg.topics.slice(0, 256)) {
 									if (!isValidWireTopic(topic, ALLOW_NON_ASCII_TOPICS_T)) {
-										sendDeniedT(ws, typeof topic === 'string' ? topic : '', ref, 'INVALID_TOPIC');
+										if (sendDeniedT(ws, typeof topic === 'string' ? topic : '', ref, 'INVALID_TOPIC') === CONTROL_GONE_T) return;
 										continue;
 									}
 									if (deniesWireSystemTopicSubscribe({ allowSystem: ALLOW_SYSTEM_TOPIC_SUBSCRIBE_T, topic })) {
-										sendDeniedT(ws, topic, ref, 'INVALID_TOPIC');
+										if (sendDeniedT(ws, topic, ref, 'INVALID_TOPIC') === CONTROL_GONE_T) return;
 										continue;
 									}
 									valid.push(topic);
@@ -4522,7 +4548,7 @@ export async function createTestServer(options = {}) {
 									if (_headroom < valid.length) {
 										for (let i = Math.max(_headroom, 0); i < valid.length; i++) {
 											if (_keptAll !== null) { if (valid.indexOf(valid[i]) < Math.max(_headroom, 0)) _handBack.push([valid[i], authzDeniedT?.[i] ? 'FORBIDDEN' : 'RATE_LIMITED']); else returnDeferredRecover(valid[i], _keptAll.get(valid[i]), authzDeniedT?.[i] ? 'FORBIDDEN' : 'RATE_LIMITED'); }
-											sendDeniedT(ws, valid[i], ref, authzDeniedT?.[i] ? 'FORBIDDEN' : 'RATE_LIMITED');
+											if (sendDeniedT(ws, valid[i], ref, authzDeniedT?.[i] ? 'FORBIDDEN' : 'RATE_LIMITED') === CONTROL_GONE_T) return;
 										}
 										valid.length = Math.max(_headroom, 0);
 									}
@@ -4632,6 +4658,7 @@ export async function createTestServer(options = {}) {
 									// One scope for every topic's resume flush in this batch.
 									const fanout = deliveryAuthorization.begin();
 									try {
+										let controlGone = false;
 										for (let i = 0; i < valid.length; i++) {
 											const topic = valid[i];
 											// Re-evaluated HERE against the current grant set, not from the
@@ -4663,7 +4690,7 @@ export async function createTestServer(options = {}) {
 													runUnsubscribeHook(handler.unsubscribe, ws, topic, { platform: batchUd[WS_PLATFORM] });
 												}
 												if (_keptAll !== null) _handBack.push([topic, denial]);
-												sendDeniedT(ws, topic, ref, denial);
+												if (!controlGone && sendDeniedT(ws, topic, ref, denial) === CONTROL_GONE_T) controlGone = true;
 												continue;
 											}
 											if (held) {
@@ -4672,35 +4699,35 @@ export async function createTestServer(options = {}) {
 												// not ack it.
 												const heldVerdict = settleHeldSubscribe(batchUd, topic, batchTokens[i]);
 												if (heldVerdict === 'ack') {
-													sendSubscribedT(ws, topic, ref);
+													if (!controlGone && sendSubscribedT(ws, topic, ref) === CONTROL_GONE_T) controlGone = true;
 													continue;
 												}
 												if (heldVerdict === 'deny-unwind') {
 													unwindRevokedMembership(ws, topic);
 													runUnsubscribeHook(handler.unsubscribe, ws, topic, { platform: batchUd[WS_PLATFORM] });
 												}
-												sendDeniedT(ws, topic, ref, 'FORBIDDEN');
+												if (!controlGone && sendDeniedT(ws, topic, ref, 'FORBIDDEN') === CONTROL_GONE_T) controlGone = true;
 												continue;
 											}
-											if (isClosePending(ws)) {
+											if (controlGone || isClosePending(ws)) {
 												settlePendingSubscribe(batchUd, topic, batchTokens[i]);
 												continue;
 											}
 											if (exceedsSubscriptionCap({ held, size: udSubs.size, max: MAX_SUBSCRIPTIONS_PER_CONNECTION })) {
 												settlePendingSubscribe(batchUd, topic, batchTokens[i]);
 												if (_keptAll !== null) _handBack.push([topic, 'RATE_LIMITED']);
-												sendDeniedT(ws, topic, ref, 'RATE_LIMITED');
+												if (!controlGone && sendDeniedT(ws, topic, ref, 'RATE_LIMITED') === CONTROL_GONE_T) controlGone = true;
 												continue;
 											}
 											// Revocation tombstone: a platform.unsubscribe that landed during
 											// the hook or resume awaits cancelled this topic - discard the
 											// grant and answer the client truthfully rather than acking it.
 											if (!settlePendingSubscribe(batchUd, topic, batchTokens[i], true)) {
-												sendDeniedT(ws, topic, ref, 'FORBIDDEN');
+												if (!controlGone && sendDeniedT(ws, topic, ref, 'FORBIDDEN') === CONTROL_GONE_T) controlGone = true;
 												continue;
 											}
 											try { ws.subscribe(topic); }
-											catch { closedWsAbortsT++; continue; }
+											catch { closedWsAbortsT++; controlGone = true; continue; }
 											addLogicalSubscription(udSubs, topic);
 											if (_batchCap) {
 												// Batch: honor only a per-topic map watermark; a bare number is ambiguous
@@ -4711,7 +4738,7 @@ export async function createTestServer(options = {}) {
 											}
 											if (isClosePending(ws) || isSettledSubscriptionRegistry(udSubs)) break;
 											if (udSubs.has(topic) && sharedTopicsT.has(topic)) joinCohortT(ws, batchUd, topic, sharedTopicsT.get(topic));
-											sendSubscribedT(ws, topic, ref);
+											if (!controlGone && sendSubscribedT(ws, topic, ref) === CONTROL_GONE_T) controlGone = true;
 										}
 									} finally {
 										deliveryAuthorization.finish(fanout);
@@ -4774,6 +4801,11 @@ export async function createTestServer(options = {}) {
 											(resumeUdT[WS_CONTROL_BUDGET] === null || closedWsAbortsT !== abortsBefore)) return;
 									}
 									if (Object.keys(authorizedT.seqs).length > 0) {
+										if (exceedsPendingResumeCap({ pending: resumeUdT[WS_PENDING_RESUMES] ?? 0, max: MAX_PENDING_RESUMES_PER_CONNECTION })) {
+											try { ws.end(1013, 'Too many concurrent resumes'); } catch { closedWsAbortsT++; }
+											return;
+										}
+										resumeUdT[WS_PENDING_RESUMES] = (resumeUdT[WS_PENDING_RESUMES] ?? 0) + 1;
 										try {
 											// Mirror production: await the user hook so
 											// per-topic replay completes before the
@@ -4787,6 +4819,9 @@ export async function createTestServer(options = {}) {
 											});
 										} catch (err) {
 											reportResumeHookError(err);
+										} finally {
+											const prev = resumeUdT[WS_PENDING_RESUMES];
+											resumeUdT[WS_PENDING_RESUMES] = typeof prev === 'number' && prev > 0 ? prev - 1 : 0;
 										}
 									}
 								}

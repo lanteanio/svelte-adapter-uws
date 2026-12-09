@@ -811,7 +811,8 @@ export function decodeSmooth(payload, state, schemaVersion = SMOOTH_SCHEMA_VERSI
 			case OP_UPDATE_BATCH: {
 				const t = readDeltaStamp(r, dict);
 				const count = r.varint();
-				if (!Number.isSafeInteger(count) || count === 0 || count > UPDATE_BATCH_MAX) return null;
+				// Minimum per-entry bytes: 1-byte sub-op + 1-byte keyref.
+				if (!Number.isSafeInteger(count) || count === 0 || count > UPDATE_BATCH_MAX || count > r.remaining / 2) return null;
 				// Byte-aligned pass: every entry's sub-op, keyref, and head. The
 				// repeat-set entries resolve their field list from the mirror map;
 				// an unknown list is a desync and drops the whole frame.

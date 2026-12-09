@@ -71,6 +71,7 @@ const POLICY_NAMES = [
 	'wantsRecover',
 	'recoverIsRevoked',
 	'exceedsSubscriptionCap',
+	'exceedsPendingResumeCap',
 	// The observer lane's grant recheck. Listed so the export-ownership rule
 	// and the binding-shadow ban apply to the ONE predicate whose lane has no
 	// second line of defence - a nested-scope shadow of this name could
@@ -1188,7 +1189,8 @@ describe('every socket surface routes its subscribe decisions through the shared
 		{ fn: 'deniesWireSubscribeLanding', min: 2 },
 		{ fn: 'wantsRecover', min: 2 },
 		{ fn: 'recoverIsRevoked', min: 2 },
-		{ fn: 'exceedsSubscriptionCap', min: 6 }        // 2 wire + 2 batch + 2 platform.subscribe
+		{ fn: 'exceedsSubscriptionCap', min: 6 },       // 2 wire + 2 batch + 2 platform.subscribe
+		{ fn: 'exceedsPendingResumeCap', min: 1 }       // one resume lane per surface
 	];
 
 	for (const { label, files } of SURFACES) {

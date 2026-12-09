@@ -276,6 +276,25 @@ export function exceedsPendingSubscribeCap({ pending, max }) {
 }
 
 /**
+ * Whether the per-connection in-flight `resume` hook cap refuses this resume
+ * frame. Counts `resume` hook invocations currently in flight on the
+ * connection so a flood of `resume` frames against a slow replay store cannot
+ * accumulate unbounded concurrent work.
+ *
+ * @param {object} input
+ * @param {number} input.pending - current in-flight resume count
+ * @param {number} input.max
+ * @returns {boolean}
+ */
+export function exceedsPendingResumeCap({ pending, max }) {
+	// Fail closed on a missing or non-numeric cap or count, same reasoning as
+	// exceedsPendingSubscribeCap.
+	if (typeof max !== 'number' || Number.isNaN(max)) return true;
+	if (typeof pending !== 'number' || Number.isNaN(pending) || pending < 0) return true;
+	return pending >= max;
+}
+
+/**
  * An observer requires confirmed membership under an armed grant policy, a
  * matching prefix gate, or a subscription hook without the observer opt-in.
  * An open application can serve an unheld observer when every exported hook
