@@ -3420,13 +3420,14 @@ export default function uws(options = {}) {
 			if (state.startupUpdate) await state.startupUpdate.ready;
 			if (!isCurrent(state, generation)) return;
 			state.activeLoad = activeLoad;
-			if (!useEnvironmentRunner) {
-				// Legacy transforms started in the invalidation millisecond are not
-				// cached by Vite. Import on a later tick so HTTP reuses this graph.
-				const invalidatedAt = Date.now();
-				do { await new Promise(resolve => setTimeout(resolve, 1)); }
-				while (Date.now() <= invalidatedAt);
-			}
+			// Transforms started in the same millisecond as module invalidation are
+			// not cached by Vite (`timestamp > mod.lastInvalidationTimestamp`), in
+			// both legacy ssrLoadModule and Vite 6/7/8 environment-runner reloads,
+			// leaving `transformResult` null and splitting the HTTP and WS graphs.
+			// Wait for `Date.now()` to advance past `invalidatedAt` before importing.
+			const invalidatedAt = Date.now();
+			do { await new Promise(resolve => setTimeout(resolve, 1)); }
+			while (Date.now() <= invalidatedAt);
 			if (!isCurrent(state, generation)) return;
 			const handlerId = state.path && handlerImport(state) + state.handlerQuery;
 			const legacyIds = state.vite5 ? [state.metricsId, handlerId].filter(Boolean).map(viteFile) : [];
