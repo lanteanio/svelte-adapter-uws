@@ -16,7 +16,7 @@ import { stampSeq, stampSeqValue, resolveEntrySeq, readCommitHook, readBatchComm
 import { createSeqBound } from './runtime/utils/seq-bound.js';
 import { createByteBudget, controlFrameBytes, MAX_CONTROL_EGRESS_BYTES, CONTROL_EGRESS_WINDOW_MS, CONTROL_FLOOD_CLOSE_CODE } from './runtime/utils/byte-budget.js';
 import { mergeSamples } from './runtime/utils/metrics-merge.js';
-import { buildBinaryFrame, buildBinaryGenerationFrame, allocWireId, retireWireId, wireIdAnnounce, createCapCounts, createLeaseState, leaseGrantFrame, leaseReportedSaturation, controlFrameTooLargeFrame, isControlFramePrefix, DEFAULT_GRANT } from './runtime/wire.js';
+import { buildBinaryFrame, buildBinaryGenerationFrame, allocWireId, retireWireId, wireIdAnnounce, createCapCounts, createLeaseState, leaseGrantFrame, leaseReportedSaturation, controlFrameTooLargeFrame, isControlFramePrefix, DEFAULT_GRANT, WIRE_CLOCK_SYNC_TAG, buildClockSyncPong, parseClockSyncPing } from './runtime/wire.js';
 import { REPLAY_GENERATION_CAP, isReplayGenerationEpoch, readPublishEpoch, resolvePublishEpoch, resolveSendEpoch, withEnvelopeEpoch } from './runtime/replay-generation.js';
 import { createSharedWireIdTable, createSharedTopicsFullReporter, sharedTopicAvailable } from './runtime/handler/shared-wire-id.js';
 import { FORBIDDEN_METHODS, send400, send405, endText, endBodyless, sendHandshakeRefusal, assertResponseStatus, scanFraming, sendFramingRefusal } from './runtime/handler/http-helpers.js';
@@ -1119,10 +1119,10 @@ export async function createTestServer(options = {}) {
 	 * 1 on slow-drain (the dispatch is queued; tests assert via timing).
 	 *
 	 * @param {import('uWebSockets.js').WebSocket<any>} ws
-	 * @param {string} payload
+	 * @param {string | Uint8Array} payload
 	 * @param {boolean} [countStats] - false for topic broadcasts
 	 */
-	function sendOutboundT(ws, payload, countStats = true, kind = OUTBOUND_APPLICATION, cache = null, receipt = null) {
+	function sendOutboundT(ws, payload, countStats = true, kind = OUTBOUND_APPLICATION, cache = null, receipt = null, binary = false) {
 		if (chaos.shouldDropOutbound()) {
 			if (!receipt) return 0;
 			receipt.onDrop();
@@ -1132,7 +1132,7 @@ export async function createTestServer(options = {}) {
 		if (delay > 0) {
 			setTimer(() => {
 				let result;
-				try { result = gateSendT(ws, payload, kind, cache, receipt); }
+				try { result = gateSendT(ws, payload, kind, cache, receipt, binary); }
 				catch { closedWsAbortsT++; return; }
 				if (result === 2 && receipt?.status !== 2) receipt?.onDrop?.();
 				else if (countStats && result !== 2) bumpOutT(ws, payload);
@@ -1140,7 +1140,7 @@ export async function createTestServer(options = {}) {
 			return 1;
 		}
 		let result;
-		try { result = gateSendT(ws, payload, kind, cache, receipt); }
+		try { result = gateSendT(ws, payload, kind, cache, receipt, binary); }
 		catch { closedWsAbortsT++; return 2; }
 		if (countStats && result !== 2) bumpOutT(ws, payload);
 		return result;
@@ -1149,8 +1149,8 @@ export async function createTestServer(options = {}) {
 	// The delivery boundary's three text lanes: an application frame the
 	// policy checks, a control frame it only orders, and a latest-value frame
 	// it refuses while it holds earlier frames.
-	function gateSendT(ws, payload, kind, cache, receipt = null) {
-		if (kind === OUTBOUND_CONTROL) return deliveryAuthorization.control(ws, payload, false, receipt);
+	function gateSendT(ws, payload, kind, cache, receipt = null, binary = false) {
+		if (kind === OUTBOUND_CONTROL) return deliveryAuthorization.control(ws, payload, false, receipt, binary);
 		if (kind === OUTBOUND_REPLACEABLE) return deliveryAuthorization.sendReplaceable(ws, payload);
 		return deliveryAuthorization.send(ws, payload, false, false, null, cache);
 	}
@@ -1187,26 +1187,29 @@ export async function createTestServer(options = {}) {
 	 * charged here, exactly as in production.
 	 *
 	 * @param {import('uWebSockets.js').WebSocket<any>} ws
-	 * @param {string} payload
+	 * @param {string | Uint8Array} payload
+	 * @param {any} [receipt]
+	 * @param {boolean} [binary]
 	 */
-	function sendControlT(ws, payload, receipt = null) {
+	function sendControlT(ws, payload, receipt = null, binary = false) {
 		if (isClosePending(ws)) return 2;
 		let ud;
 		try { ud = ws.getUserData(); }
-		catch { return sendOutboundT(ws, payload, true, OUTBOUND_CONTROL, null, receipt); }
+		catch { return sendOutboundT(ws, payload, true, OUTBOUND_CONTROL, null, receipt, binary); }
 		let budget = ud[WS_CONTROL_BUDGET];
 		if (budget === null) return 2;
 		if (budget === undefined) {
 			budget = createByteBudget(MAX_CONTROL_EGRESS_BYTES, CONTROL_EGRESS_WINDOW_MS, monotonicNow);
 			ud[WS_CONTROL_BUDGET] = budget;
 		}
-		if (!budget(controlFrameBytes(payload))) {
+		const frameBytes = binary ? /** @type {Uint8Array} */ (payload).byteLength : controlFrameBytes(/** @type {string} */ (payload));
+		if (!budget(frameBytes)) {
 			ud[WS_CONTROL_BUDGET] = null;
 			try { ws.end(CONTROL_FLOOD_CLOSE_CODE, 'control frame budget exhausted'); }
 			catch { closedWsAbortsT++; }
 			return 2;
 		}
-		return sendOutboundT(ws, payload, true, OUTBOUND_CONTROL, null, receipt);
+		return sendOutboundT(ws, payload, true, OUTBOUND_CONTROL, null, receipt, binary);
 	}
 
 	/**
@@ -4323,11 +4326,28 @@ export async function createTestServer(options = {}) {
 			try {
 				if (isClosePending(ws) || failedOpenConnections.has(ws)) return;
 				bumpInT(ws, message);
+				const binaryBytes = isBinary ? new Uint8Array(message) : null;
+				// Binary clock-sync ping (client->server 0x05, provisional liveness:1),
+				// mirroring handler.js.
+				if (binaryBytes !== null && binaryBytes.byteLength > 0 && binaryBytes[0] === WIRE_CLOCK_SYNC_TAG) {
+					const cud = ws.getUserData();
+					const ccaps = cud[WS_CAPS];
+					if (ccaps !== undefined && ccaps.has(LIVENESS_CAP)) {
+						const ping = parseClockSyncPing(binaryBytes);
+						if (ping !== null) {
+							const s = wallEpoch();
+							if (typeof s === 'number' && Number.isFinite(s)) {
+								sendControlT(ws, buildClockSyncPong(ping.c, s), null, true);
+							}
+						}
+						return;
+					}
+				}
 				// Binary ingress (client->server 0x03), mirroring the production
 				// handler: an ingress-capable connection's id-addressed binary frames
 				// decode and route here ahead of the JSON control block and the app
 				// hook. Only an actual 0x03 frame pays the cap lookup.
-				if (isBinary && new Uint8Array(message)[0] === 0x03) {
+				if (binaryBytes !== null && binaryBytes[0] === 0x03) {
 					const iud = ws.getUserData();
 					const icaps = iud[WS_CAPS];
 					if (icaps !== undefined && icaps.has(WIRE_INGRESS_CAP)) {
@@ -5042,7 +5062,14 @@ export async function createTestServer(options = {}) {
 								return;
 							}
 							if (msg.type === 'liveness' && isLivenessProbe(message, ws.getUserData()[WS_CAPS])) {
-								sendControlT(ws, LIVENESS_FRAME);
+								let reply = LIVENESS_FRAME;
+								if (typeof msg.c === 'number' && Number.isFinite(msg.c) && Object.keys(msg).length === 2) {
+									const s = wallEpoch();
+									if (typeof s === 'number' && Number.isFinite(s)) {
+										reply = '{"type":"liveness","c":' + msg.c + ',"s":' + s + '}';
+									}
+								}
+								sendControlT(ws, reply);
 								return;
 							}
 						} else {

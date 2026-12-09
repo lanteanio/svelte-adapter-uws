@@ -95,22 +95,25 @@ export const CONTROL_GONE = 2;
  * more than it saves.
  *
  * @param {import('uWebSockets.js').WebSocket<any>} ws
- * @param {string} payload
+ * @param {string | Uint8Array} payload
+ * @param {any} [receipt]
+ * @param {boolean} [binary]
  * @returns {0 | 1 | 2} CONTROL_DELIVERED, CONTROL_REFUSED or CONTROL_GONE
  */
-export function sendControl(ws, payload, receipt = null) {
+export function sendControl(ws, payload, receipt = null, binary = false) {
 	if (isClosePending(ws)) return CONTROL_GONE;
 	let userData = null;
 	try { userData = ws.getUserData(); }
 	catch {
 		// No connection left to charge; the caller's own send fails anyway.
 	}
-	if (userData !== null && !chargeControlEgressUserData(userData, controlFrameBytes(payload))) {
+	const frameBytes = binary ? /** @type {Uint8Array} */ (payload).byteLength : controlFrameBytes(/** @type {string} */ (payload));
+	if (userData !== null && !chargeControlEgressUserData(userData, frameBytes)) {
 		refuseControlFlood(ws, userData);
 		return CONTROL_GONE;
 	}
 	let result;
-	try { result = deliveryAuthorization.control(ws, payload, false, receipt); }
+	try { result = deliveryAuthorization.control(ws, payload, false, receipt, binary); }
 	catch {
 		counters.closedWsAborts++;
 		return CONTROL_GONE;

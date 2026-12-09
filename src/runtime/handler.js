@@ -23,12 +23,12 @@ import { privateValueMetadata } from './utils/observability-privacy.js';
 import { probeOsPressureSources, emitPressureMetricTelemetry } from './utils/os-pressure.js';
 import { parseCookies, createCookies } from './cookies.js';
 import { mimeLookup, parse_as_bytes, parse_origin, writeChunkWithBackpressure, drainCoalesced, computePressureReason, computeTopPublishers, nextTopicSeq, createHlc, processEpoch, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, esc, isValidWireTopic, createScopedTopic, isOriginAllowed, isAuthOriginAccepted, canonicalizeAllowedOrigins, describeUnsafeSameOriginConfig, addressScope, createUpgradeAdmission, negotiateRejection, buildAccessibleCapacityRefusalPage, isCursorLaneUpgrade, resolveWaitingRoom, createWaitingRoomRequest, sendWaitingRoomPage, jitterRetryAfter, REFUSAL_RETRY_AFTER_SECONDS, createPollCounter, containMetricInstrument, mirrorRegistry, beginMetricRegistration, createPreAttachCounter, readFdLimits, countOpenFds, applyCapacityReason, createPosture, recordAdmissionRefusal, resolveRequestId, assert, fatal, readAssertionCounts, wireAssertionMetrics, beginPendingSubscribe, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, releaseDerivedSubscriptions, pendingSubscribeTotal, hasAnyPrefixSubscribeGate, runPrefixSubscribeGate, setSubscriptionAccountingHook, addLogicalSubscription, removeLogicalSubscription, accountClosedLogicalSubscriptions, isSettledSubscriptionRegistry, isSubscriptionSettled, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_COALESCED, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_PENDING_RESUMES, WS_STATS, WS_PLATFORM, CARRY_REQUEST_ID, CARRY_TRACE_CONTEXT, WS_CONNECTION_PERMIT, WS_CAPS, WS_TOPIC_IDS, WS_WIRE_STATE, WS_LEASE, WS_SHARED_COHORTS, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_RESUMES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, TOPIC_SEQS_WARN_THRESHOLD, PUBLISH_WARN_DEDUP_MAX } from './utils.js';
-import { buildBinaryFrame, allocWireId, wireIdAnnounce, createCapCounts, createLeaseState, leasePressureValue, leaseGrantSize, leaseReportedSaturation, samplePressureValue, leaseGrantFrame, controlFrameTooLargeFrame, isControlFramePrefix, DEFAULT_GRANT } from './wire.js';
+import { buildBinaryFrame, allocWireId, wireIdAnnounce, createCapCounts, createLeaseState, leasePressureValue, leaseGrantSize, leaseReportedSaturation, samplePressureValue, leaseGrantFrame, controlFrameTooLargeFrame, isControlFramePrefix, DEFAULT_GRANT, WIRE_CLOCK_SYNC_TAG, buildClockSyncPong, parseClockSyncPing } from './wire.js';
 import { dispatchIngressFrame, bindIngress, ingressOkFrame, ingressBoundFrame, ingressRefusedFrame, WIRE_INGRESS_CAP } from './handler/ingress.js';
 import { registerGameIngress, gameLaneClusterSafe, relayClientGame, GAME_FANOUT_CAP } from './handler/game-ingress.js';
 import { WS_CURSOR_MOVE_DISPATCH, dispatchCursorMoveToMessageHook, registerCursorMoveIngress } from './handler/cursor-ingress.js';
 import { seqBound } from './handler/seq-bound.js';
-import { now, monotonicNow, processMonotonicNow, randomUuid, randomFloat, randomU32, randomBytes, setTimer, setIntervalTimer, clearTimer, clearIntervalTimer, setImmediateTimer, microtask } from './runtime.js';
+import { now, monotonicNow, processMonotonicNow, wallEpoch, randomUuid, randomFloat, randomU32, randomBytes, setTimer, setIntervalTimer, clearTimer, clearIntervalTimer, setImmediateTimer, microtask } from './runtime.js';
 import { statePool, envelopePrefixCache, staticCache, prerenderedDirStyle, wsConnections, failedOpenPendingCloses, topicPublishStats, topicSubscriberCounts, pressureSnapshot, pressureListeners, publishRateListeners, lastPublishWarnAt, capCounts, gameFanoutSockets, decodeCache, counters, maxSeenSeq, divergenceDiagnostics, sharedTopics, subscribeAuth, originStreams, streamTracking, takeConfirmedGaps, GAP_CONFIRM_MS } from './handler/state.js';
 import { computeStateHash, partitionActiveTopics } from './invariants.js';
 import { DIVERGENCE_TOPIC_LIMIT, summarizeTopicSequences } from './divergence-diagnostics.js';
@@ -2667,6 +2667,24 @@ if (WS_ENABLED) {
 				fatal(connPlatform, 'ws.platform-missing-in-message', null);
 				bumpInUserData(ud, message);
 				const msgBytes = new Uint8Array(message);
+				// Binary clock-sync ping (client->server 0x05, provisional liveness:1):
+				// answered immediately as a budgeted control frame outside message
+				// admission and flow control. Unnegotiated connections pass 0x05
+				// untouched to the application hook; malformed 0x05 on a negotiated
+				// connection is silently dropped.
+				if (isBinary && msgBytes.byteLength > 0 && msgBytes[0] === WIRE_CLOCK_SYNC_TAG) {
+					const ccaps = ud[WS_CAPS];
+					if (ccaps !== undefined && ccaps.has(LIVENESS_CAP)) {
+						const ping = parseClockSyncPing(msgBytes);
+						if (ping !== null) {
+							const s = wallEpoch();
+							if (typeof s === 'number' && Number.isFinite(s)) {
+								sendControl(ws, buildClockSyncPong(ping.c, s), null, true);
+							}
+						}
+						return;
+					}
+				}
 				// Binary ingress (client->server 0x03): a connection that advertised
 				// `wire.ingress:1` sends id-addressed binary frames the demux decodes
 				// and routes here, ahead of the JSON control block and the app hook.
@@ -3663,7 +3681,14 @@ if (WS_ENABLED) {
 						// Answer a liveness probe in kind, last in the chain so no other
 						// control frame pays for the check. Without the negotiated token
 						// the frame is application data and falls through to the message hook.
-						sendControl(ws, LIVENESS_FRAME);
+						let reply = LIVENESS_FRAME;
+						if (typeof msg.c === 'number' && Number.isFinite(msg.c) && Object.keys(msg).length === 2) {
+							const s = wallEpoch();
+							if (typeof s === 'number' && Number.isFinite(s)) {
+								reply = '{"type":"liveness","c":' + msg.c + ',"s":' + s + '}';
+							}
+						}
+						sendControl(ws, reply);
 						return;
 					}
 				}

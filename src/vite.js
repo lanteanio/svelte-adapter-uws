@@ -22,7 +22,7 @@ import { bodylessCanClose, declaresBody } from './runtime/handler/http-helpers.j
 import { readResponseBytes, discardResponseBody } from './runtime/handler/response-body.js';
 import { parseCookies, createCookies } from './runtime/cookies.js';
 import { parse_as_bytes, parse_origin, esc, isValidWireTopic, createScopedTopic, createTopicHelperCache, resolveRequestId, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, CoalescedQueue, drainCoalesced, drainCoalescedEntry, supersededCoalesced, nextTopicSeq, stampSeq, resolveEntrySeq, NO_SAMPLER_PUBLISH_RATE, readCommitHook, readBatchCommitHook, runBatchEntryCommits, throwCommitErrors, settleBatchCommits, resolveSendSeq, resolveReceivedSeq, throwInvalidSeq, createHlc, processEpoch, topicEpochValue, mintTopicEpoch, overrideTopicEpoch, isAuthOriginAccepted, isOriginAllowed, canonicalizeAllowedOrigins, assert, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_PENDING_RESUMES, WS_STATS, WS_PLATFORM, CARRY_REQUEST_ID, WS_CAPS, WS_ATTRIBUTION, WS_LEASE, WS_CONTROL_BUDGET, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_RESUMES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, PUBLISH_WARN_DEDUP_MAX } from './runtime/utils.js';
-import { createLeaseState, leaseGrantFrame, leaseReportedSaturation, controlFrameTooLargeFrame, isControlFramePrefix, DEFAULT_GRANT } from './runtime/wire.js';
+import { createLeaseState, leaseGrantFrame, leaseReportedSaturation, controlFrameTooLargeFrame, isControlFramePrefix, DEFAULT_GRANT, WIRE_CLOCK_SYNC_TAG, buildClockSyncPong, parseClockSyncPing } from './runtime/wire.js';
 import { REPLAY_GENERATION_CAP, isReplayGenerationEpoch, readPublishEpoch, resolvePublishEpoch, resolveSendEpoch, withEnvelopeEpoch } from './runtime/replay-generation.js';
 import { isAuthorizationHook, requiresObserverMembership, isSubscriptionSettled, isSettledSubscriptionRegistry, releaseDerivedSubscriptions, beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, hasAnyPrefixSubscribeGate, hasMatchingPrefixSubscribeGate, runPrefixSubscribeGate, WS_REVOKED_UNSUBSCRIBE, WS_SYNC_TOPIC_EPOCH, WS_RELEASE_MEMBERSHIP } from './runtime/utils/ws-symbols.js';
 import { runUnsubscribeHook } from './runtime/utils/unsubscribe-hook.js';
@@ -576,7 +576,7 @@ import { renderAppShell, createDashboardSnapshots, checkDashboardAccess } from '
 import { registerGameIngress, relayClientGame, prepareGamePublish } from './runtime/handler/game-ingress.js';
 import { describeValue } from './runtime/utils/option-values.js';
 import { WS_CURSOR_MOVE_DISPATCH, dispatchCursorMoveToMessageHook, registerCursorMoveIngress } from './runtime/handler/cursor-ingress.js';
-import { now, monotonicNow, randomFloat, randomU32, randomUuid, randomBytes } from './runtime/runtime.js';
+import { now, monotonicNow, wallEpoch, randomFloat, randomU32, randomUuid, randomBytes } from './runtime/runtime.js';
 
 /**
  * Vite plugin that provides WebSocket support during development.
@@ -975,8 +975,8 @@ export default function uws(options = {}) {
 		catch { closedWsAbortsV++; return 2; }
 	}
 
-	function controlAuthorizedV(ws, payload) {
-		try { return deliveryAuthorization.control(ws, payload); }
+	function controlAuthorizedV(ws, payload, binary = false) {
+		try { return deliveryAuthorization.control(ws, payload, false, null, binary); }
 		catch { closedWsAbortsV++; return 2; }
 	}
 	/**
@@ -2888,14 +2888,15 @@ export default function uws(options = {}) {
 	 * never charged here, exactly as in production.
 	 *
 	 * @param {import('ws').WebSocket} ws
-	 * @param {string} payload
+	 * @param {string | Uint8Array} payload
+	 * @param {boolean} [binary]
 	 * @returns {0 | 1 | 2}
 	 */
-	function sendControlV(ws, payload) {
+	function sendControlV(ws, payload, binary = false) {
 		const ud = /** @type {any} */ (ws).__userData;
-		if (!chargeControlV(ud, payload, () => endDevSocket(ws, CONTROL_FLOOD_CLOSE_CODE, 'control frame budget exhausted'))) return CONTROL_GONE_V;
+		if (!chargeControlV(ud, payload, () => endDevSocket(ws, CONTROL_FLOOD_CLOSE_CODE, 'control frame budget exhausted'), binary)) return CONTROL_GONE_V;
 		if (ws.readyState !== 1) return CONTROL_GONE_V;
-		const result = controlAuthorizedV(wsWrappers.get(ws) || ws, payload);
+		const result = controlAuthorizedV(wsWrappers.get(ws) || ws, payload, binary);
 		if (result !== 2) {
 			bumpOutV(ud, payload);
 			return CONTROL_DELIVERED_V;
@@ -2921,10 +2922,11 @@ export default function uws(options = {}) {
 	 * Charge one control frame to the connection's window. False means the frame
 	 * must not be sent: the connection was cut here, or had been cut already.
 	 * @param {any} ud
-	 * @param {string} payload
+	 * @param {string | Uint8Array} payload
 	 * @param {() => void} cut
+	 * @param {boolean} [binary]
 	 */
-	function chargeControlV(ud, payload, cut) {
+	function chargeControlV(ud, payload, cut, binary = false) {
 		if (!ud) return true;
 		let budget = ud[WS_CONTROL_BUDGET];
 		if (budget === null) return false;
@@ -2932,7 +2934,8 @@ export default function uws(options = {}) {
 			budget = createByteBudget(MAX_CONTROL_EGRESS_BYTES, CONTROL_EGRESS_WINDOW_MS, monotonicNow);
 			ud[WS_CONTROL_BUDGET] = budget;
 		}
-		if (!budget(controlFrameBytes(payload))) {
+		const frameBytes = binary ? /** @type {Uint8Array} */ (payload).byteLength : controlFrameBytes(/** @type {string} */ (payload));
+		if (!budget(frameBytes)) {
 			ud[WS_CONTROL_BUDGET] = null;
 			try { cut(); } catch {}
 			return false;
@@ -5736,6 +5739,22 @@ export default function uws(options = {}) {
 						const arrayBuffer = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
 						bumpInV(userData, arrayBuffer);
 
+						// Binary clock-sync ping (client->server 0x05, provisional liveness:1),
+						// mirroring handler.js and testing.js.
+						if (isBinary && buf.byteLength > 0 && buf[0] === WIRE_CLOCK_SYNC_TAG) {
+							const ccaps = userData[WS_CAPS];
+							if (ccaps !== undefined && ccaps.has(LIVENESS_CAP)) {
+								const ping = parseClockSyncPing(buf);
+								if (ping !== null) {
+									const s = wallEpoch();
+									if (typeof s === 'number' && Number.isFinite(s)) {
+										sendControlV(ws, buildClockSyncPong(ping.c, s), true);
+									}
+								}
+								return;
+							}
+						}
+
 						// Binary ingress (client->server 0x03), mirroring the production
 						// handler: an ingress-capable connection's id-addressed binary
 						// frames decode and route here ahead of the JSON control block
@@ -6453,7 +6472,14 @@ export default function uws(options = {}) {
 									return;
 								}
 								if (msg.type === 'liveness' && isLivenessProbe(buf, /** @type {any} */ (ws).__userData?.[WS_CAPS])) {
-									sendControlV(ws, LIVENESS_FRAME);
+									let reply = LIVENESS_FRAME;
+									if (typeof msg.c === 'number' && Number.isFinite(msg.c) && Object.keys(msg).length === 2) {
+										const s = wallEpoch();
+										if (typeof s === 'number' && Number.isFinite(s)) {
+											reply = '{"type":"liveness","c":' + msg.c + ',"s":' + s + '}';
+										}
+									}
+									sendControlV(ws, reply);
 									return;
 								}
 							} else {

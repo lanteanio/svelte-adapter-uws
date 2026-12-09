@@ -833,20 +833,20 @@ export function createDeliveryAuthorization(surface = {}) {
 		 * Send one protocol control frame or payload-free adapter marker. It is
 		 * never checked, only ordered behind held frames.
 		 */
-		control(ws, payload, compress = false, receipt = null) {
-			if (authorize === null) return ws.send(payload, false, compress);
+		control(ws, payload, compress = false, receipt = null, binary = false) {
+			if (authorize === null) return ws.send(payload, binary, compress);
 			if (released.has(ws)) throw closedSocketError();
 			if (isClosePending(ws)) return dropPendingReceipt(receipt);
 			if (inPolicy > 0) {
 				if (receipt !== null) receipt.held = true;
 				defer(() => {
 					if (released.has(ws)) return;
-					admit(ws, CONTROL, payload, false, compress, null, null, receipt);
+					admit(ws, CONTROL, payload, binary, compress, null, null, receipt);
 				});
 				return 0;
 			}
 			enter();
-			try { return admit(ws, CONTROL, payload, false, compress, null, null, receipt); }
+			try { return admit(ws, CONTROL, payload, binary, compress, null, null, receipt); }
 			finally { leave(); }
 		},
 

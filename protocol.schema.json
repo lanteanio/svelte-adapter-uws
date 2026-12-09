@@ -354,9 +354,13 @@
       "required": ["type", "reason", "scope"]
     },
     "liveness": {
-      "description": "Application-level liveness probe and its answer (PROTOCOL.md section 3.12). Only on a connection whose hello advertised liveness:1: the server sends {\"type\":\"liveness\"} right after that hello and answers each client probe with {\"type\":\"liveness\"}. Optional additive fields are permitted per section 10; any liveness-typed frame from a connection that did not negotiate liveness:1 (or without the section 1.1 control prefix) is application data. Provisional: section 3.12 carries its wire status.",
+      "description": "Application-level liveness probe and clock-sync ping/pong (PROTOCOL.md section 3.12). Only on a connection whose hello advertised liveness:1: the server sends {\"type\":\"liveness\"} right after that hello, answers bare probes (or probes with unrecognized additive fields or non-finite c) with {\"type\":\"liveness\"}, and answers {\"type\":\"liveness\",\"c\":<finiteNumber>} with {\"type\":\"liveness\",\"c\":<c>,\"s\":<serverWallEpochMs>}. Optional additive fields are permitted per section 10; any liveness-typed frame from a connection that did not negotiate liveness:1 (or without the section 1.1 control prefix) is application data. Provisional: section 3.12 carries its wire status.",
       "type": "object",
-      "properties": { "type": { "const": "liveness" } },
+      "properties": {
+        "type": { "const": "liveness" },
+        "c": { "type": "number", "description": "Optional finite client monotonic millisecond timestamp echoed in clock-sync replies." },
+        "s": { "type": "number", "description": "Optional finite server wall-clock epoch millisecond timestamp stamped in clock-sync replies." }
+      },
       "required": ["type"]
     },
     "data-event": {

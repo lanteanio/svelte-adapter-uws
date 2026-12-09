@@ -46,6 +46,7 @@
 import { containSubscriber } from '../../client-store.js';
 import { reportStoreFailure } from '../../client-diagnostic.js';
 import { on, status, registerWireCodec, bindIngress } from '../../client.js';
+import { subscribeClockSync } from '../../client-clock-sync.js';
 import { monotonicNow, now, setTimer, clearTimer } from '../../client-runtime.js';
 import { createPredictor } from './predict.js';
 import { createSmoother, SAMPLE_EMPTY } from './interpolate.js';
@@ -866,6 +867,7 @@ export function createSmoothChannel(options) {
 		if (s === 'open') resync(prevStatus === 'suspended' ? 'soft' : 'fresh');
 		prevStatus = s;
 	});
+	const clockSyncUnsub = subscribeClockSync(smoother.clock);
 
 	return {
 		/**
@@ -1180,6 +1182,7 @@ export function createSmoothChannel(options) {
 			if (smoothName !== null && _cellChannels.get(smoothName) === ingestCell) _cellChannels.delete(smoothName);
 			cellOf.clear();
 			if (tapUnsub !== null) tapUnsub();
+			clockSyncUnsub();
 			statusUnsub();
 			cancelFrame(raf);
 			raf = null;

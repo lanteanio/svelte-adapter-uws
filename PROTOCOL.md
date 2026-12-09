@@ -725,7 +725,8 @@ immediately.
 
 | Frame | Dir | Shape |
 |---|---|---|
-| `liveness` | both | `{"type":"liveness"}` |
+| `liveness` | both | `{"type":"liveness","c"?:<number>,"s"?:<number>}` |
+| `0x05` binary | both | c->s: `[0x05][c:f64 BE]` (9 bytes); s->c: `[0x05][c:f64 BE][s:f64 BE]` (17 bytes) |
 
 **Wire status:** provisional (see Meta). The token, the frame and the rules
 below can still change before they freeze; an implementer that ships them
@@ -742,20 +743,39 @@ re-sent `hello` while it still probes.
 
 A probe is any control-prefixed (`{"type":`, section 1.1) text frame within
 section 1.2's control-frame ceiling whose `type` is `"liveness"` on a connection
-that negotiated `liveness:1`. Optional additive fields (such as future RTT or
-clock-sync metadata) are permitted per section 10: the server ignores fields it
-does not recognize and answers each probe with `{"type":"liveness"}`. Any
-`liveness`-typed frame that lacks the section 1.1 `{"type":` prefix, or arrives
-on a connection that did not negotiate the token, is not a probe: the server
-forwards it to the application message handler unchanged (section 1.4) and does
-not answer it. The server never sends a `liveness` frame to a connection that
-did not negotiate the token. A client MUST NOT probe before it holds the
-confirmation for the current connection; like every capability the token is
-connection-scoped (section 2), so a reconnect learns it again.
+that negotiated `liveness:1`. Two clock-sync forms ride this same `liveness:1`
+capability without introducing a new `hello.caps` token:
 
-The answer is a core control frame, outside established-message admission
-(3.11) and flow control (3.6), and the server keeps no state for it: a probe
-costs one small frame in each direction.
+- **JSON timestamped form.** When a `liveness` probe carries only `type` and a
+  finite numeric `c` (`{"type":"liveness","c":<clientMonoMs>}`), the server
+  answers with `{"type":"liveness","c":<c>,"s":<serverUnixMs>}`, echoing `c`
+  and stamping `s` with the server's Unix time in milliseconds. Bare
+  `{"type":"liveness"}`, or any `liveness` probe carrying a non-finite `c` or
+  unrecognized additive fields, is answered with bare `{"type":"liveness"}`
+  (preserving section 10 forward extensibility).
+- **Binary `0x05` form.** A connection that negotiated `liveness:1` MAY send a
+  9-byte binary clock-sync ping `[0x05][c:f64 BE]` where `c` is a finite
+  IEEE-754 big-endian float64 client monotonic millisecond timestamp. The server
+  answers with a 17-byte binary pong `[0x05][c:f64 BE][s:f64 BE]` echoing `c`
+  and appending the server's Unix time in milliseconds `s` as a big-endian
+  float64. A malformed `0x05` binary frame on a `liveness:1` connection (byte
+  length other than 9 or non-finite `c`) is silently dropped and never reaches
+  the application handler.
+
+Any `liveness`-typed text frame that lacks the section 1.1 `{"type":` prefix,
+any `liveness`-typed text frame on a connection that did not negotiate
+`liveness:1`, and any `0x05` binary frame on a connection that did not negotiate
+`liveness:1`, is not a probe: the server forwards it to the application message
+handler unchanged (section 1.4) and does not answer it. The server never sends a
+`liveness` or `0x05` frame to a connection that did not negotiate the token. A
+client MUST NOT probe before it holds the confirmation for the current
+connection; like every capability the token is connection-scoped (section 2), so
+a reconnect learns it again.
+
+The answer (text or binary `0x05`) is a core control frame, outside
+established-message admission (3.11) and flow control (3.6), bounded by the
+per-connection control-frame egress budget, and the server keeps no state for
+it: a probe costs one small frame in each direction.
 
 The reference client probes a socket that has received nothing for an idle
 window it draws once per connection between 30 and 35 seconds, and drops it
@@ -979,6 +999,11 @@ payload), and MUST NOT emit `0x04` in the ingress direction.
   numbered frame, encoded as an unsigned LEB128 varint.
 - `payload` - opaque codec bytes; the framework does not inspect them. Their
   layout is the plugin codec's own contract.
+
+A separate binary leading byte `0x05` is assigned to provisional `liveness:1`
+clock-sync ping/pong frames (section 3.12): `[0x05][c:f64 BE]` (9 bytes, c->s)
+and `[0x05][c:f64 BE][s:f64 BE]` (17 bytes, s->c). It carries no `schemaVersion`,
+`topicId`, or `seq`.
 
 ### 6.2 Topic-id binding and id range
 
@@ -2674,7 +2699,8 @@ application MUST NOT define its own `__`-prefixed topics.
 | `0x02` | Upload cancel (`svelte-realtime`, client to server) |
 | `0x03` | Topic payload (egress) / ingress payload (section 6) |
 | `0x04` | Topic payload with replay generation (egress, gated by `seq.epoch:1`, section 6) |
-| `0x05`-`0xFF` | Reserved |
+| `0x05` | Clock-sync ping/pong (both directions, gated by `liveness:1`, provisional, section 3.12) |
+| `0x06`-`0xFF` | Reserved |
 
 A Reserved value is not an open slot: it is assignable only behind a future
 negotiated capability token (sections 5, 10), whether that token arrives in
@@ -2885,6 +2911,7 @@ These non-choices are deliberate and are recorded so they are not relitigated:
 | data-event envelope | both | 4 |
 | `0x03` binary | both | 6 |
 | `0x04` binary (replay generation, gated by `seq.epoch:1`) | s->c | 6 |
+| `0x05` binary (clock-sync ping/pong, gated by `liveness:1`; provisional) | both | 3.12 |
 | plugin ingress (`cursor`, `presence-*`, `replay`, ...) | c->s | 8 |
 | varint-length + kind stream record (carriage; inner frame unchanged) | both | 15.1 |
 | close record (`kind` `0x02`; the WebSocket close frame's payload) | both | 15.4 |

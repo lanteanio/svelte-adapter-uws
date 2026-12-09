@@ -17,9 +17,12 @@
  *     from below, biased only by the fastest frame's transit time.
  *   - A request/reply pair (`seed`) additionally yields an UPPER bound from
  *     the send leg: `stamp - sendMono` equals the true offset PLUS the
- *     upstream delay. The target is clamped under the freshest upper bound
- *     while it is fresh, so a queue of slow frames can never push the
- *     estimate above what the round trip proved.
+ *     upstream delay. The upper-bound minimum is kept in symmetric coarse time
+ *     buckets alongside the lower-bound maximum so noisy congestion spikes do
+ *     not loosen a tight recent ceiling, while stale ceilings rotate out with
+ *     drift (and remain bounded by `upperTtlMs`). The target is clamped under
+ *     the freshest active upper bound, so a queue of slow frames can never
+ *     push the estimate above what the round trip proved.
  *
  * The lower-bound maximum is kept in coarse time buckets and the maximum is
  * taken over the last few buckets, so the estimate tracks slow clock drift
@@ -54,14 +57,14 @@ export function createServerClock(options = {}) {
 	const snapMs = options.snapMs === undefined ? 1000 : options.snapMs;
 	const upperTtlMs = options.upperTtlMs === undefined ? 300000 : options.upperTtlMs;
 
-	// Lower-bound maxima per bucket; -Infinity marks an empty bucket. The
-	// array is fixed-size and reused - nothing here allocates after creation.
+	// Lower-bound maxima and symmetric upper-bound minima per bucket;
+	// -Infinity / Infinity mark empty buckets. Fixed-size and reused - nothing
+	// here allocates after creation.
 	const buckets = new Float64Array(bucketCount).fill(-Infinity);
+	const upperBuckets = new Float64Array(bucketCount).fill(Infinity);
+	const upperBucketAt = new Float64Array(bucketCount).fill(-Infinity);
 	let bucketBase = -1; // monotonic time the current bucket started, -1 = never
 	let bucketIndex = 0;
-
-	let upperBound = Infinity;
-	let upperAtMono = -Infinity;
 
 	let applied = 0;
 	let hasApplied = false;
@@ -73,20 +76,48 @@ export function createServerClock(options = {}) {
 			bucketBase = mono;
 			return;
 		}
-		while (mono - bucketBase >= bucketMs) {
+		const elapsed = mono - bucketBase;
+		if (elapsed < bucketMs) return;
+		const steps = Math.floor(elapsed / bucketMs);
+		if (steps >= bucketCount) {
+			buckets.fill(-Infinity);
+			upperBuckets.fill(Infinity);
+			upperBucketAt.fill(-Infinity);
+			bucketBase = mono;
+			bucketIndex = 0;
+			return;
+		}
+		for (let s = 0; s < steps; s++) {
 			bucketBase += bucketMs;
 			bucketIndex = (bucketIndex + 1) % bucketCount;
 			buckets[bucketIndex] = -Infinity;
+			upperBuckets[bucketIndex] = Infinity;
+			upperBucketAt[bucketIndex] = -Infinity;
 		}
 	}
 
-	function target() {
+	function currentLower() {
 		let max = -Infinity;
 		for (let i = 0; i < bucketCount; i++) {
 			if (buckets[i] > max) max = buckets[i];
 		}
+		return max;
+	}
+
+	function currentUpper(mono) {
+		let min = Infinity;
+		for (let i = 0; i < bucketCount; i++) {
+			const v = upperBuckets[i];
+			if (v < min && (mono - upperBucketAt[i]) <= upperTtlMs) min = v;
+		}
+		return min;
+	}
+
+	function target(mono) {
+		const max = currentLower();
 		if (max === -Infinity) return null;
-		return max > upperBound ? upperBound : max;
+		const upper = currentUpper(mono);
+		return max > upper ? upper : max;
 	}
 
 	return {
@@ -102,7 +133,6 @@ export function createServerClock(options = {}) {
 			rotate(recvMono);
 			const cand = serverT - recvMono;
 			if (cand > buckets[bucketIndex]) buckets[bucketIndex] = cand;
-			if (recvMono - upperAtMono > upperTtlMs) upperBound = Infinity;
 		},
 
 		/**
@@ -118,8 +148,15 @@ export function createServerClock(options = {}) {
 			if (typeof sendMono !== 'number' || !Number.isFinite(sendMono)) return;
 			if (typeof recvMono !== 'number' || !Number.isFinite(recvMono) || recvMono < sendMono) return;
 			this.sample(serverT, recvMono);
-			upperBound = serverT - sendMono;
-			upperAtMono = recvMono;
+			const upperCand = serverT - sendMono;
+			if (
+				upperBuckets[bucketIndex] === Infinity ||
+				(recvMono - upperBucketAt[bucketIndex]) > upperTtlMs ||
+				upperCand < upperBuckets[bucketIndex]
+			) {
+				upperBuckets[bucketIndex] = upperCand;
+				upperBucketAt[bucketIndex] = recvMono;
+			}
 		},
 
 		/**
@@ -130,7 +167,7 @@ export function createServerClock(options = {}) {
 		 * @returns {number | null}
 		 */
 		estServerNow(monoNow) {
-			const t = target();
+			const t = target(monoNow);
 			if (t === null) return hasApplied ? monoNow + applied : null;
 			if (!hasApplied) {
 				applied = t;
@@ -152,6 +189,23 @@ export function createServerClock(options = {}) {
 			return monoNow + applied;
 		},
 
+		/**
+		 * Current two-sided offset uncertainty `max(0, upper - lower)` in ms at
+		 * `monoNow`, or `Infinity` when unseeded or without an active upper bound.
+		 * Pure read: does not advance the slew limiter or mutate buckets.
+		 * @param {number} monoNow
+		 * @returns {number}
+		 */
+		uncertainty(monoNow) {
+			if (typeof monoNow !== 'number' || !Number.isFinite(monoNow)) return Infinity;
+			const lower = currentLower();
+			if (lower === -Infinity) return Infinity;
+			const upper = currentUpper(monoNow);
+			if (upper === Infinity) return Infinity;
+			const span = upper - lower;
+			return span > 0 ? span : 0;
+		},
+
 		/** The currently applied offset (ms), or `null` before the first sample. */
 		offset() {
 			return hasApplied ? applied : null;
@@ -160,10 +214,10 @@ export function createServerClock(options = {}) {
 		/** Forget everything (a reconnect may land on a different machine). */
 		reset() {
 			buckets.fill(-Infinity);
+			upperBuckets.fill(Infinity);
+			upperBucketAt.fill(-Infinity);
 			bucketBase = -1;
 			bucketIndex = 0;
-			upperBound = Infinity;
-			upperAtMono = -Infinity;
 			applied = 0;
 			hasApplied = false;
 			lastSlewMono = -Infinity;

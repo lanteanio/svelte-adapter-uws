@@ -103,5 +103,77 @@ describe('createServerClock', () => {
 		c.reset();
 		expect(c.estServerNow(200)).toBe(null);
 		expect(c.offset()).toBe(null);
+		expect(c.uncertainty(200)).toBe(Infinity);
+	});
+
+	it('keeps the tightest upper bound inside a bucket against noisy congestion spikes', () => {
+		const c = createServerClock({ bucketMs: 1000, buckets: 4, slewRate: 1000 });
+		// True offset 10_000. First probe: tight RTT = 10ms (send=100, server=10_105, recv=110)
+		// -> lower = 9_995, upper = 10_005.
+		c.seed(10_105, 100, 110);
+		expect(c.uncertainty(110)).toBe(10);
+		// Second probe in the same bucket hits an upstream congestion spike (RTT = 400ms):
+		// send=200, server=10_550, recv=600 -> upperCand = 10_350 (much looser!).
+		c.seed(10_550, 200, 600);
+		// The tighter 10_005 upper bound must be preserved rather than overwritten.
+		expect(c.uncertainty(600)).toBe(10);
+		// A queued slow frame claiming offset 10_200 is still clamped at 10_005.
+		c.sample(10_200 + 650, 650);
+		c.estServerNow(650);
+		expect(c.offset()).toBe(10_005);
+	});
+
+	it('rotates stale upper buckets out symmetrically so upward offset drift is tracked', () => {
+		const c = createServerClock({ bucketMs: 100, buckets: 2, slewRate: 1000, upperTtlMs: 300_000 });
+		// Initial offset = 10_000 (RTT = 10ms -> lower = 9_995, upper = 10_005).
+		c.seed(10_005, 0, 10);
+		c.estServerNow(10);
+		expect(c.offset()).toBe(9_995);
+
+		// Client clock now runs slow relative to server: true offset rises to 10_200.
+		// Advance past 2 buckets (>= 200ms) so the initial bucket's tight 10_005 ceiling rotates out.
+		c.seed(10_200 + 250, 245, 255); // upper = 10_205, lower = 10_195
+		c.seed(10_200 + 400, 395, 405); // upper = 10_205, lower = 10_195
+		c.estServerNow(405);
+		expect(c.offset()).toBe(10_195);
+		expect(c.uncertainty(405)).toBe(10);
+	});
+
+	it('clears all buckets cleanly on a huge monotonic jump', () => {
+		const c = createServerClock({ bucketMs: 100, buckets: 4, slewRate: 1000 });
+		c.seed(5_000, 0, 10);
+		expect(c.uncertainty(10)).toBe(10);
+		// Jump forward by 100,000 buckets (10,000 seconds) - must not hang or retain old bounds.
+		c.seed(10_005_000, 10_000_000, 10_000_020);
+		c.estServerNow(10_000_020);
+		expect(c.offset()).toBe(4_980);
+		expect(c.uncertainty(10_000_020)).toBe(20);
+	});
+
+	it('replaces an expired upper bound inside the same bucket even if looser', () => {
+		const c = createServerClock({ bucketMs: 30_000, buckets: 4, upperTtlMs: 500, slewRate: 1000 });
+		c.seed(2_000, 0, 10); // upper = 2000 at mono=10
+		expect(c.uncertainty(10)).toBe(10);
+		// Past upperTtlMs inside the same 30s bucket: old upper is expired.
+		expect(c.uncertainty(600)).toBe(Infinity);
+		// A new looser seed (upper = 2_500) replaces the expired upper entry.
+		c.seed(3_200, 700, 720); // upper = 2_500, lower = 2_480
+		expect(c.uncertainty(720)).toBe(20);
+		c.estServerNow(720);
+		expect(c.offset()).toBe(2_480);
+	});
+
+	it('uncertainty returns Infinity when unseeded/unbounded and clamps negative spans to 0', () => {
+		const c = createServerClock({ upperTtlMs: 1000 });
+		expect(c.uncertainty(0)).toBe(Infinity);
+		expect(c.uncertainty(NaN)).toBe(Infinity);
+		// One-way sample only: unbounded above.
+		c.sample(10_000, 100);
+		expect(c.uncertainty(100)).toBe(Infinity);
+		// Seed with upper below an already-recorded optimistic lower -> clamped to 0.
+		c.seed(9_000, 150, 170); // upper = 8_850, lower stays 9_900 -> max(0, -1050) = 0
+		expect(c.uncertainty(170)).toBe(0);
+		// Past upperTtlMs -> unbounded again.
+		expect(c.uncertainty(1_200)).toBe(Infinity);
 	});
 });

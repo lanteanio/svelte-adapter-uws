@@ -36,6 +36,9 @@ export const WIRE_BINARY_TAG = 0x03;
 /** Leading byte of a generation-stamped binary topic-PAYLOAD frame (`seq.epoch:1`). */
 export const WIRE_BINARY_GENERATION_TAG = 0x04;
 
+/** Leading byte of a binary clock-sync ping/pong frame (provisional `liveness:1`). */
+export const WIRE_CLOCK_SYNC_TAG = 0x05;
+
 /** Bit 7 of `schemaVersion` on `0x03` frames: omits the `seq` varint (decodes as `seq = 0`). */
 export const WIRE_FLAG_NO_SEQ = 0x80;
 
@@ -393,6 +396,72 @@ export function parseBinaryFrame(bytes) {
 	} catch {
 		return null;
 	}
+}
+
+/**
+ * Build a 9-byte binary clock-sync ping frame (`[0x05][c:f64 BE]`).
+ * Pure: zero `node:` imports.
+ *
+ * @param {number} clientMonoMs - finite client monotonic millisecond timestamp
+ * @returns {Uint8Array}
+ */
+export function buildClockSyncPing(clientMonoMs) {
+	if (typeof clientMonoMs !== 'number' || !Number.isFinite(clientMonoMs)) {
+		throw new RangeError('wire: clock-sync timestamp must be finite');
+	}
+	const frame = new Uint8Array(9);
+	frame[0] = WIRE_CLOCK_SYNC_TAG;
+	new DataView(frame.buffer, frame.byteOffset, 9).setFloat64(1, clientMonoMs, false);
+	return frame;
+}
+
+/**
+ * Build a 17-byte binary clock-sync pong frame (`[0x05][c:f64 BE][s:f64 BE]`).
+ * Pure: zero `node:` imports.
+ *
+ * @param {number} clientMonoMs - finite echoed client monotonic millisecond timestamp
+ * @param {number} serverWallMs - finite server wall-clock epoch millisecond timestamp
+ * @returns {Uint8Array}
+ */
+export function buildClockSyncPong(clientMonoMs, serverWallMs) {
+	if (typeof clientMonoMs !== 'number' || !Number.isFinite(clientMonoMs) ||
+		typeof serverWallMs !== 'number' || !Number.isFinite(serverWallMs)) {
+		throw new RangeError('wire: clock-sync timestamp must be finite');
+	}
+	const frame = new Uint8Array(17);
+	frame[0] = WIRE_CLOCK_SYNC_TAG;
+	const view = new DataView(frame.buffer, frame.byteOffset, 17);
+	view.setFloat64(1, clientMonoMs, false);
+	view.setFloat64(9, serverWallMs, false);
+	return frame;
+}
+
+/**
+ * Parse a 9-byte binary clock-sync ping frame (`[0x05][c:f64 BE]`).
+ * Returns `null` for wrong tag, wrong length, or non-finite `c`.
+ *
+ * @param {Uint8Array} bytes
+ * @returns {{ c: number } | null}
+ */
+export function parseClockSyncPing(bytes) {
+	if (!bytes || bytes.byteLength !== 9 || bytes[0] !== WIRE_CLOCK_SYNC_TAG) return null;
+	const c = new DataView(bytes.buffer, bytes.byteOffset, 9).getFloat64(1, false);
+	return Number.isFinite(c) ? { c } : null;
+}
+
+/**
+ * Parse a 17-byte binary clock-sync pong frame (`[0x05][c:f64 BE][s:f64 BE]`).
+ * Returns `null` for wrong tag, wrong length, or non-finite `c` / `s`.
+ *
+ * @param {Uint8Array} bytes
+ * @returns {{ c: number, s: number } | null}
+ */
+export function parseClockSyncPong(bytes) {
+	if (!bytes || bytes.byteLength !== 17 || bytes[0] !== WIRE_CLOCK_SYNC_TAG) return null;
+	const view = new DataView(bytes.buffer, bytes.byteOffset, 17);
+	const c = view.getFloat64(1, false);
+	const s = view.getFloat64(9, false);
+	return Number.isFinite(c) && Number.isFinite(s) ? { c, s } : null;
 }
 
 /**

@@ -726,6 +726,8 @@ function createConnection(options, urlResolver, authPreflight, openTransport = (
 	let ingressOkSeen = false;
 	/** @type {ReturnType<import('./client-ingress.js').withIngress> | null} */
 	let ingress = null;
+	/** @type {{ onLiveness: (msg?: any) => void, onBinary: (data: ArrayBuffer) => boolean, onClose: () => void } | null} */
+	let clockSync = null;
 	/** @type {number | null} */
 	let serverMaxPayloadLength = null;
 	/** @type {readonly string[] | null} */
@@ -1059,6 +1061,7 @@ function createConnection(options, urlResolver, authPreflight, openTransport = (
 						if (debug) console.warn('[ws] binary frame too large, dropped:', rawEvent.data.byteLength, 'bytes');
 						return;
 					}
+					if (clockSync !== null && clockSync.onBinary(rawEvent.data)) return;
 					receiver?.binary(rawEvent.data);
 					return;
 				}
@@ -1243,6 +1246,7 @@ function createConnection(options, urlResolver, authPreflight, openTransport = (
 						livenessIdleMs = LIVENESS_IDLE_MS + randomFloat() * LIVENESS_SPREAD_MS;
 						armLiveness(livenessIdleMs);
 					}
+					if (clockSync !== null) clockSync.onLiveness(msg);
 					return;
 				}
 			} catch {
@@ -1546,6 +1550,8 @@ function createConnection(options, urlResolver, authPreflight, openTransport = (
 		if (livenessTimer !== null) clearTimer(livenessTimer);
 		livenessTimer = null;
 		probeOutstanding = false;
+		livenessSupported = false;
+		if (clockSync !== null) clockSync.onClose();
 	}
 
 	/** @param {number} delay */
@@ -1899,6 +1905,10 @@ function createConnection(options, urlResolver, authPreflight, openTransport = (
 		// Attach binary ingress only when a consumer asks for its first binding.
 		_ingress(factory) {
 			return ingress ??= factory(() => ws, debug, ingressOkSeen);
+		},
+		// Attach demand-driven clock sync only when a consumer (e.g. smooth) subscribes.
+		_clockSync(factory) {
+			return clockSync ??= factory(() => ws, () => livenessSupported);
 		},
 		// An auxiliary WebSocket can reuse only this connection's static URL.
 		// Resolver grants belong to the main connection.
