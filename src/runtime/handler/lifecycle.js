@@ -889,7 +889,9 @@ export function relayPublishBatched(events, compress) {
 	}
 	for (const ws of wsConnections) {
 		if (isClosePending(ws)) continue;
-		const ud = ws.getUserData();
+		let ud;
+		try { ud = ws.getUserData(); } catch { continue; }
+		if (!ud) continue;
 		const subs = ud[WS_SUBSCRIPTIONS];
 		if (!subs || subs.size === 0) continue;
 		let touchesAny = false;
@@ -1123,7 +1125,9 @@ export function signalRelayGaps(gaps, rehydrate = false) {
 	}
 	for (const ws of wsConnections) {
 		if (isClosePending(ws)) continue;
-		const ud = ws.getUserData();
+		let ud;
+		try { ud = ws.getUserData(); } catch { continue; }
+		if (!ud) continue;
 		const caps = ud[WS_CAPS];
 		if (caps === undefined || !caps.has(RELAY_RESYNC_CAP)) continue;
 		const subs = ud[WS_SUBSCRIPTIONS];

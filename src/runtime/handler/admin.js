@@ -20,6 +20,7 @@ function runAdminHandler(request, res, state, span, headOnly) {
 					close = await close;
 					if (close === null || state.aborted) return;
 				}
+				state.responseStarted = true;
 				sendAdminError(res, 500, 'internal error', headOnly, close);
 				return;
 			}
@@ -39,12 +40,13 @@ function runAdminHandler(request, res, state, span, headOnly) {
 				message: 'The admin handler failed; the request was answered 500.',
 				attributes: { error: diagnosticError(err) }
 			});
-			if (state.aborted) return;
+			if (state.aborted || state.responseStarted) return;
 			let close = answerBody(state);
 			if (close !== false) {
 				close = await close;
-				if (close === null || state.aborted) return;
+				if (close === null || state.aborted || state.responseStarted) return;
 			}
+			state.responseStarted = true;
 			sendAdminError(res, 500, 'internal error', headOnly, close);
 		});
 }
@@ -103,7 +105,7 @@ function sendAdminError(res, status, message, headOnly = false, closeConnection 
  *
  * @param {import('uWebSockets.js').HttpResponse} res
  * @param {Response} response
- * @param {{ aborted: boolean, cancelResponse: (() => void) | null }} state -
+ * @param {{ aborted: boolean, responseStarted?: boolean, body?: any, cancelResponse: (() => void) | null }} state -
  *   a disconnect calls `cancelResponse`, which stops the body read
  * @param {boolean} [headOnly]
  */
@@ -112,21 +114,23 @@ async function writeAdminResponse(res, response, state, headOnly = false) {
 	try {
 		if (response.body) body = await readResponseBytes(response.body, state);
 	} catch {
-		if (state.aborted) return;
+		if (state.aborted || state.responseStarted) return;
 		let close = answerBody(state);
 		if (close !== false) {
 			close = await close;
-			if (close === null || state.aborted) return;
+			if (close === null || state.aborted || state.responseStarted) return;
 		}
+		state.responseStarted = true;
 		sendAdminError(res, 500, 'internal error', headOnly, close);
 		return;
 	}
-	if (state.aborted) return;
+	if (state.aborted || state.responseStarted) return;
 	let close = state.body ? state.body.answer((body !== null && body.byteLength > 0) || bodylessCanClose(response.status, responseContentLength(response.headers))) : false;
 	if (close !== false) {
 		close = await close;
-		if (close === null || state.aborted) return;
+		if (close === null || state.aborted || state.responseStarted) return;
 	}
+	state.responseStarted = true;
 	res.cork(() => {
 		res.writeStatus(String(response.status));
 		let hasContentTypeOptions = false;
@@ -218,8 +222,8 @@ export function handleAdminRequest(res, req) {
 	// Shared abort flag, mandatory uWS pattern: set onAborted before any async
 	// work so an aborted request never writes to a freed response. Not pooled:
 	// nothing else ever owns it, so its body is never released early.
-	/** @type {{ aborted: boolean, bodyReceived: boolean, body: any, cancelResponse: (() => void) | null }} */
-	const state = { aborted: false, bodyReceived: false, body: null, cancelResponse: null };
+	/** @type {{ aborted: boolean, responseStarted: boolean, bodyReceived: boolean, body: any, cancelResponse: (() => void) | null }} */
+	const state = { aborted: false, responseStarted: false, bodyReceived: false, body: null, cancelResponse: null };
 	/** @type {AbortController | null} */
 	let controller = null;
 	// Aborted as the SSR lane aborts it: on a disconnect before the body arrived.

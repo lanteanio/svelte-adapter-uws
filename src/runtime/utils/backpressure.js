@@ -13,16 +13,19 @@ import { MAX_COALESCED_SELF_REPLACEMENTS } from './caps.js';
  * @param {{ cork: (fn: () => void) => void, write: (value: any) => boolean, onWritable: (fn: () => boolean) => void }} res
  * @param {any} value
  * @param {number} [timeoutMs]
- * @param {{ cancelResponse?: (() => void) | null }} [state]
+ * @param {{ aborted?: boolean, cancelResponse?: (() => void) | null }} [state]
  * @returns {true | Promise<boolean>} true if the write succeeded without drain; otherwise a promise that resolves true on drain or false on timeout or cancellation.
  */
 export function writeChunkWithBackpressure(res, value, timeoutMs = 30000, state) {
+	if (state?.aborted) return Promise.resolve(false);
 	let ok = false;
 	/** @type {Promise<boolean> | null} */
 	let drainPromise = null;
 	res.cork(() => {
+		if (state?.aborted) return;
 		ok = res.write(value);
 		if (!ok) {
+			if (state?.aborted) return;
 			drainPromise = new Promise((resolve) => {
 				const previousCancel = state?.cancelResponse;
 				let settled = false;
@@ -45,6 +48,7 @@ export function writeChunkWithBackpressure(res, value, timeoutMs = 30000, state)
 			});
 		}
 	});
+	if (state?.aborted && drainPromise === null) return Promise.resolve(false);
 	return ok ? true : /** @type {Promise<boolean>} */ (drainPromise);
 }
 

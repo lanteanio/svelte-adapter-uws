@@ -493,6 +493,7 @@ export async function authorizeDerivedSubscribe(ws, topic, authorize) {
 	let ud;
 	try { ud = ws.getUserData(); } catch { return false; }
 	const subs = ud[WS_SUBSCRIPTIONS];
+	if (isSettledSubscriptionRegistry(subs) || reportsClosed(ws)) return false;
 	// Bounded like every other lane that parks in authorization. This one is
 	// client-triggered too (a presence sync or cursor snapshot frame runs the
 	// app's authorization chain through it), so leaving it unbounded would
@@ -532,38 +533,44 @@ export async function authorizeDerivedSubscribe(ws, topic, authorize) {
  */
 function closeEnrolment(ws, ud, topic, token, allowed, granted) {
 	const subs = ud[WS_SUBSCRIPTIONS];
-	if (!allowed) {
-		if (settleDeniedSubscribe(ud, topic, token, subs instanceof Set && subs.has(topic)) === 'deny-unwind') {
-			unwindRevokedMembership(ws, topic);
-			ud[WS_PLATFORM]?.[WS_REVOKED_UNSUBSCRIBE]?.(ws, topic, ud);
+	const closed = isSettledSubscriptionRegistry(subs) || reportsClosed(ws);
+	if (!closed) {
+		if (!allowed) {
+			if (settleDeniedSubscribe(ud, topic, token, subs instanceof Set && subs.has(topic)) === 'deny-unwind') {
+				unwindRevokedMembership(ws, topic);
+				ud[WS_PLATFORM]?.[WS_REVOKED_UNSUBSCRIBE]?.(ws, topic, ud);
+			}
+			return false;
 		}
-		return false;
-	}
-	// Allow path. A topic HELD at this landing closes the enrolment through
-	// the held-provenance read instead of the plain settle, for the same
-	// reason the surface lanes' held branches do: the plain settle answers
-	// only 'was this attempt revoked', and a revoked answer must still decide
-	// what happens to the standing membership. settleHeldSubscribe's 'deny'
-	// deferral hands that decision to the LAST in-flight attempt - which can
-	// be this lane, when a revoked wire sibling's hook installed the
-	// membership and its landing deferred here. Settling plain at this exit
-	// refused the tap and walked away: revocation honored on paper, socket
-	// still subscribed to the base topic until disconnect. An 'ack' means
-	// current authority backs the membership (it predates every attempt, or
-	// a re-grant landed after the revocation), so the tap may install.
-	if (subs instanceof Set && subs.has(topic)) {
-		const verdict = settleHeldSubscribe(ud, topic, token);
-		if (verdict === 'ack') return true;
-		if (verdict === 'deny-unwind') {
-			unwindRevokedMembership(ws, topic);
-			ud[WS_PLATFORM]?.[WS_REVOKED_UNSUBSCRIBE]?.(ws, topic, ud);
+		// Allow path. A topic HELD at this landing closes the enrolment through
+		// the held-provenance read instead of the plain settle, for the same
+		// reason the surface lanes' held branches do: the plain settle answers
+		// only 'was this attempt revoked', and a revoked answer must still decide
+		// what happens to the standing membership. settleHeldSubscribe's 'deny'
+		// deferral hands that decision to the LAST in-flight attempt - which can
+		// be this lane, when a revoked wire sibling's hook installed the
+		// membership and its landing deferred here. Settling plain at this exit
+		// refused the tap and walked away: revocation honored on paper, socket
+		// still subscribed to the base topic until disconnect. An 'ack' means
+		// current authority backs the membership (it predates every attempt, or
+		// a re-grant landed after the revocation), so the tap may install.
+		if (subs instanceof Set && subs.has(topic)) {
+			const verdict = settleHeldSubscribe(ud, topic, token);
+			if (verdict === 'ack') return true;
+			if (verdict === 'deny-unwind') {
+				unwindRevokedMembership(ws, topic);
+				ud[WS_PLATFORM]?.[WS_REVOKED_UNSUBSCRIBE]?.(ws, topic, ud);
+			}
+			return false;
 		}
-		return false;
 	}
 	// settlePendingSubscribe closes the enrolment AND reports whether this
 	// subscribe survived: false means a revocation bumped the epoch while the
-	// authorization was parked.
-	return settlePendingSubscribe(ud, topic, token, granted);
+	// authorization was parked. When the socket closed mid-await, settling with
+	// granted=false clears pending state without mutating membership or running
+	// hooks on a closed handle.
+	const survived = settlePendingSubscribe(ud, topic, token, !closed && granted);
+	return !closed && survived;
 }
 
 

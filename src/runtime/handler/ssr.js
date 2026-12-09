@@ -1126,6 +1126,10 @@ function endBoundedBody(res, body, state) {
 		state.cancelResponse = stop;
 		res.onWritable((offset) => {
 			if (!open) return true;
+			if (state.aborted) {
+				settle();
+				return true;
+			}
 			if (body.byteLength !== total) {
 				if (finish()) {
 					state.closedByServer = true;
@@ -1135,11 +1139,16 @@ function endBoundedBody(res, body, state) {
 			}
 			let ok = false;
 			res.cork(() => {
+				if (state.aborted) {
+					settle();
+					ok = true;
+					return;
+				}
 				const [written, done] = res.tryEnd(body.subarray(offset), total);
 				ok = written;
-				if (done) settle();
+				if (done || state.aborted) settle();
 			});
-			return ok;
+			return ok || state.aborted;
 		});
 	});
 }
@@ -1318,6 +1327,7 @@ class FramedBody {
 	 * @returns {true | Promise<boolean>}
 	 */
 	send(out, final, alreadyCorked = false) {
+		if (this.state.aborted) return Promise.resolve(false);
 		const { res, total } = this;
 		const start = this.sent;
 		const length = out.byteLength;
@@ -1327,6 +1337,7 @@ class FramedBody {
 			if (alreadyCorked) ok = res.tryEnd(out, total)[0];
 			else res.cork(() => { ok = res.tryEnd(out, total)[0]; });
 		}
+		if (this.state.aborted) return Promise.resolve(false);
 		if (ok) return true;
 		return new Promise((resolve, reject) => {
 			const state = this.state;
@@ -1345,7 +1356,10 @@ class FramedBody {
 			let timer = setTimer(() => settle(false), DRAIN_DEADLINE_MS);
 			state.cancelResponse = cancel;
 			res.onWritable((offset) => {
-				if (settled) return true;
+				if (settled || state.aborted) {
+					settle(false);
+					return true;
+				}
 				// The unsent part is read from the chunk as the socket drains.
 				if (out.byteLength !== length) {
 					if (end()) reject(detachedChunk());
@@ -1357,7 +1371,14 @@ class FramedBody {
 					timer = setTimer(() => settle(false), DRAIN_DEADLINE_MS);
 				}
 				let written = false;
-				res.cork(() => { written = res.tryEnd(out.subarray(offset - start), total)[0]; });
+				res.cork(() => {
+					if (state.aborted) return;
+					written = res.tryEnd(out.subarray(offset - start), total)[0];
+				});
+				if (state.aborted) {
+					settle(false);
+					return true;
+				}
 				if (written) settle(true);
 				return written;
 			});
@@ -1575,7 +1596,7 @@ export async function writeResponse(res, response, state, acceptEncoding, headOn
 						framed = new FramedBody(res, /** @type {number} */ (framedLength(response.status, writeHeaders(res, response))), state, target, requestId);
 						opened = framed.push(body, true);
 					});
-				} else if (!startBoundedBody(res, response, body, encoding)) {
+				} else if (!startBoundedBody(res, response, body, encoding) && !state.aborted) {
 					await endBoundedBody(res, body, state);
 				}
 				if (framed !== null) {
@@ -1609,15 +1630,16 @@ export async function writeResponse(res, response, state, acceptEncoding, headOn
 			if (declared !== null) {
 				framed = new FramedBody(res, declared, state, target, requestId);
 				opened = framed.push(firstBytes, true);
-				if (opened === true && secondBytes !== null) {
+				if (opened === true && !state.aborted && secondBytes !== null) {
 					opened = framed.push(secondBytes, true);
 					secondBytes = null;
 				}
 				return;
 			}
 			res.write(firstBytes);
-			if (secondBytes) res.write(secondBytes);
+			if (secondBytes && !state.aborted) res.write(secondBytes);
 		});
+		if (state.aborted) return;
 		if (framed !== null) {
 			/** @type {Uint8Array | null} */
 			let ready = secondBytes;

@@ -609,7 +609,7 @@ function endStaticBody(res, body) {
 	let pending = body;
 	res.onAborted(() => { pending = null; });
 	const [, done] = res.tryEnd(body, total);
-	if (done) {
+	if (done || pending === null) {
 		pending = null;
 		return;
 	}
@@ -617,8 +617,12 @@ function endStaticBody(res, body) {
 		if (pending === null) return true;
 		let writable = false;
 		res.cork(() => {
+			if (pending === null) {
+				writable = true;
+				return;
+			}
 			const [ok, finished] = res.tryEnd(pending.subarray(offset), total);
-			writable = ok;
+			writable = ok || pending === null;
 			if (finished) pending = null;
 		});
 		return writable;

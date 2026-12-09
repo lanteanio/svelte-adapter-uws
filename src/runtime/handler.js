@@ -1810,6 +1810,7 @@ if (WS_ENABLED) {
 							close = await close;
 							if (close === null || state.aborted) return;
 						}
+						state.responseStarted = true;
 						res.cork(() => {
 							res.writeStatus('401 Unauthorized');
 							res.writeHeader('content-type', 'text/plain');
@@ -1830,6 +1831,7 @@ if (WS_ENABLED) {
 							close = await close;
 							if (close === null || state.aborted) return;
 						}
+						state.responseStarted = true;
 						res.cork(() => {
 							res.writeStatus(String(result.status));
 							const nominated = responseConnectionHeaders(result.headers);
@@ -1854,6 +1856,7 @@ if (WS_ENABLED) {
 					// the rest of the body instead.
 					const done = answerBody(state, false);
 					if (done !== false && ((await done) === null || state.aborted)) return;
+					state.responseStarted = true;
 					res.cork(() => {
 						res.writeStatus('204 No Content');
 						for (const c of cookies._serialize()) res.writeHeader('set-cookie', c);
@@ -1874,11 +1877,13 @@ if (WS_ENABLED) {
 						message: 'The WebSocket authentication endpoint failed.',
 						attributes: { requestId: authRequestId, error: diagnosticError(err) }
 					});
+					if (state.aborted || state.responseStarted) return;
 					let close = answerBody(state);
 					if (close !== false) {
 						close = await close;
-						if (close === null || state.aborted) return;
+						if (close === null || state.aborted || state.responseStarted) return;
 					}
+					state.responseStarted = true;
 					send500(res, authRequestId, false, close);
 				});
 			if (tracingEnabled) {
@@ -2364,6 +2369,7 @@ if (WS_ENABLED) {
 			const url = query ? req.getUrl() + '?' + query : req.getUrl();
 
 			let aborted = false;
+			let responseStarted = false;
 			/** @type {'hook' | 'deferred'} */
 			let hookStage = 'hook';
 			res.onAborted(() => {
@@ -2379,7 +2385,8 @@ if (WS_ENABLED) {
 			if (wsOptions.upgradeTimeout > 0) {
 				timer = setTimer(() => {
 					timedOut = true;
-					if (!aborted) {
+					if (!aborted && !responseStarted) {
+						responseStarted = true;
 						mUpgradeRejected?.inc({ reason: 'auth_timeout' });
 						traceUpgradeRejection(req, headers, 'auth_timeout');
 						if (wsDebug) debugUpgradeRefused(wsRequestId, debugClientScope(clientIp), 504, 'auth_timeout');
@@ -2436,11 +2443,12 @@ if (WS_ENABLED) {
 					: new Promise((resolve) => setImmediateTimer(resolve, result)))
 				.then((result) => {
 					clearTimer(timer);
-					if (aborted || timedOut) return;
+					if (aborted || timedOut || responseStarted) return;
 					if (result === false) {
 						mUpgradeRejected?.inc({ reason: 'auth_rejected' });
 						traceUpgradeRejection(req, headers, 'auth_rejected');
 						if (wsDebug) debugUpgradeRefused(wsRequestId, debugClientScope(clientIp), 401, 'auth_rejected');
+						responseStarted = true;
 						res.cork(() => {
 							res.writeStatus('401 Unauthorized');
 							res.writeHeader('content-type', 'text/plain');
@@ -2495,8 +2503,9 @@ if (WS_ENABLED) {
 					const pacingOutcome = admission.admit(() => {
 						// Recheck after possible setImmediate defer: the client
 						// may have hung up between admission and execution.
-						if (aborted || timedOut) { releaseInFlight(); return; }
+						if (aborted || timedOut || responseStarted) { releaseInFlight(); return; }
 						try {
+							responseStarted = true;
 							res.cork(() => {
 								if (safeHeaders) {
 									// Write the switching-protocols status line BEFORE any
@@ -2527,7 +2536,10 @@ if (WS_ENABLED) {
 						}
 					});
 					// This path runs after the native request handle has expired.
-					if (pacingOutcome === null) rejectDeferredOverflow(headers, wsRequestId, clientIp);
+					if (pacingOutcome === null) {
+						responseStarted = true;
+						rejectDeferredOverflow(headers, wsRequestId, clientIp);
+					}
 					else if (pacingOutcome === false) hookStage = 'deferred';
 				})
 				.catch((err) => {
@@ -2541,7 +2553,8 @@ if (WS_ENABLED) {
 						message: 'The WebSocket upgrade hook failed.',
 						attributes: { requestId: wsRequestId, error: diagnosticError(err) }
 					});
-					if (!aborted && !timedOut) {
+					if (!aborted && !timedOut && !responseStarted) {
+						responseStarted = true;
 						mUpgradeRejected?.inc({ reason: 'hook_error' });
 						traceUpgradeRejection(req, headers, 'hook_error');
 						if (wsDebug) debugUpgradeRefused(wsRequestId, debugClientScope(clientIp), 500, 'hook_error');
@@ -2820,7 +2833,12 @@ if (WS_ENABLED) {
 						// pending-subscribe set; the landing below checks the
 						// tombstone and discards the grant (revocation TOCTOU).
 						const pendingToken = beginPendingSubscribe(pendingUd, msg.topic, subs.has(msg.topic));
+						const abortPending = () => { settlePendingSubscribe(pendingUd, msg.topic, pendingToken); };
 						const denial = await runUserSubscribeGate(ws, msg.topic, 'wire');
+						if (isSettledSubscriptionRegistry(subs) || !wsConnections.has(ws)) {
+							abortPending();
+							return;
+						}
 						if (denial !== null) {
 							// The hook denied, but it may have installed tracked membership
 							// (a plugin join) before deciding, and a revocation may have
@@ -2933,6 +2951,10 @@ if (WS_ENABLED) {
 								try {
 									_covered = await wsModule.resume(ws, { sessionId: pendingUd[WS_SESSION_ID], lastSeenSeqs: { [msg.topic]: _recover.offset }, lastSeenEpochs: _rEpochs, platform: pendingUd[WS_PLATFORM] });
 								} catch (err) { reportRecoverHookError(err); }
+								if (isSettledSubscriptionRegistry(subs) || !wsConnections.has(ws)) {
+									abortPending();
+									return;
+								}
 								// Re-check after the await: a concurrent subscribe may have added
 								// it, so the client is already live and the buffered frames would
 								// be duplicates - discard them.
@@ -2966,8 +2988,8 @@ if (WS_ENABLED) {
 							// post-revocation authority and then refusing the install left a
 							// revoked sibling's landing reading that mark as current. The batch
 							// and dev lanes already check first; this makes the single lane agree.
-							if (isClosePending(ws)) {
-								settlePendingSubscribe(pendingUd, msg.topic, pendingToken);
+							if (isClosePending(ws) || isSettledSubscriptionRegistry(subs) || !wsConnections.has(ws)) {
+								abortPending();
 								return;
 							}
 							if (deniesWireSubscribeLanding({ armed: subscribeAuth.enabled, hasUserHook: hasUserSubscribeHook() && !subscribeAuth.strict, held: subs.has(msg.topic), topic: msg.topic })) {
@@ -3169,6 +3191,9 @@ if (WS_ENABLED) {
 						// path installed the membership anyway.
 						const batchUd = userData;
 						const batchTokens = valid.map((t) => beginPendingSubscribe(batchUd, t, batchUd[WS_SUBSCRIPTIONS].has(t)));
+						const abortBatchPending = (start = 0) => {
+							for (let j = start; j < valid.length; j++) settlePendingSubscribe(batchUd, valid[j], batchTokens[j], false);
+						};
 						// A topic the grant gate already denied must not reach the hook at
 						// all. The single-subscribe path denies before its hook runs; this
 						// path used to compute `authzDenied` and then call the hooks over
@@ -3186,8 +3211,8 @@ if (WS_ENABLED) {
 									? { denial: null, topic: t }
 									: runPrefixSubscribeGate(ws, t, 'wire-batch', reportSubscribeHookError, ALLOW_NON_ASCII_TOPICS)))
 							: null;
-						if (prefixGateResults !== null && isSubscriptionSettled(ws)) {
-							for (let i = 0; i < valid.length; i++) settlePendingSubscribe(batchUd, valid[i], batchTokens[i], false);
+						if (prefixGateResults !== null && (isSettledSubscriptionRegistry(batchUd[WS_SUBSCRIPTIONS]) || !wsConnections.has(ws) || isSubscriptionSettled(ws))) {
+							abortBatchPending();
 							return;
 						}
 						// Never hand the hook the landing queue itself. Hooks receive
@@ -3210,6 +3235,10 @@ if (WS_ENABLED) {
 						const batchDenials = hookTopics.length > 0
 							? await runSubscribeBatchHook(ws, hookTopics, hookWireTopics)
 							: null;
+						if (hookTopics.length > 0 && (isSettledSubscriptionRegistry(batchUd[WS_SUBSCRIPTIONS]) || !wsConnections.has(ws))) {
+							abortBatchPending();
+							return;
+						}
 						// When falling back to per-topic, run the hooks in parallel so
 						// a slow async hook on N topics is one round-trip not N.
 						const perTopicDenials = batchDenials === null && wsModule.subscribe
@@ -3218,6 +3247,10 @@ if (WS_ENABLED) {
 									? null
 									: runSubscribeHook(ws, prefixGateResults !== null ? prefixGateResults[i].topic : t, t)))
 							: null;
+						if (isSettledSubscriptionRegistry(batchUd[WS_SUBSCRIPTIONS]) || !wsConnections.has(ws)) {
+							abortBatchPending();
+							return;
+						}
 
 						// Resume-on-subscribe (batch): gap-fill every recover-tagged topic that
 						// passed the auth gate in one resume-hook call, before the subscribe loop
@@ -3328,6 +3361,10 @@ if (WS_ENABLED) {
 								try {
 									_batchCovered = await wsModule.resume(ws, { sessionId: userData[WS_SESSION_ID], lastSeenSeqs: _recoverSeqs, lastSeenEpochs: _recoverEpochs || undefined, platform: userData[WS_PLATFORM] });
 								} catch (err) { reportRecoverHookError(err); }
+								if (isSettledSubscriptionRegistry(batchUd[WS_SUBSCRIPTIONS]) || !wsConnections.has(ws)) {
+									abortBatchPending();
+									return;
+								}
 							}
 							// One scope for every topic's resume flush in this batch.
 							const fanout = deliveryAuthorization.begin();
@@ -3336,6 +3373,10 @@ if (WS_ENABLED) {
 								for (let i = 0; i < valid.length; i++) {
 									const topic = valid[i];
 									const subs = userData[WS_SUBSCRIPTIONS];
+									if (isSettledSubscriptionRegistry(subs) || !wsConnections.has(ws)) {
+										abortBatchPending(i);
+										break;
+									}
 									// The server-grant gate is re-evaluated HERE, against the current
 									// grant set, rather than trusting the `authzDenied` reading taken
 									// before the awaits. The tombstone below only fires for revocation
@@ -3422,9 +3463,15 @@ if (WS_ENABLED) {
 										// A close here ends the connection, so the topics after this one
 										// have nobody to ack and nothing to flush to. Stop the loop; the
 										// sweep below still closes their buffers, and it reads no socket.
-										if (flushResumeTopic(_batchCap, topic, _cov)) break;
+										if (flushResumeTopic(_batchCap, topic, _cov)) {
+											abortBatchPending(i + 1);
+											break;
+										}
 									}
-									if (isClosePending(ws) || isSettledSubscriptionRegistry(subs)) break;
+									if (isClosePending(ws) || isSettledSubscriptionRegistry(subs) || !wsConnections.has(ws)) {
+										abortBatchPending(i + 1);
+										break;
+									}
 									if (subs.has(topic)) {
 										const sharedEntry = resolveSharedTopicOnSubscribe(topic);
 										if (sharedEntry !== undefined) joinSharedCohort(ws, userData, topic, sharedEntry);
@@ -3611,6 +3658,7 @@ if (WS_ENABLED) {
 						// server, so its gap-fill can interleave with live frames; the client
 						// orders them by seq. Recovering with `recover` on the subscribe avoids
 						// that, which is why the bundled client does.
+						if (isSettledSubscriptionRegistry(ud[WS_SUBSCRIPTIONS]) || !wsConnections.has(ws)) return;
 						sendControl(ws, resumedFrame(msg.ref));
 						if (wsDebug) console.log('[ws] resume sessionId=%s', msg.sessionId);
 							} catch (error) {
