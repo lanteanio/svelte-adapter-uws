@@ -1,3 +1,4 @@
+import { isArrayBuffer } from 'node:util/types';
 import { recordTraceException, traceOperation, tracingEnabled } from '../tracing.js';
 import { emitOperationalEvent, diagnosticError } from '../diagnostic.js';
 import { ADAPTER_ERROR_IDS, adapterErrorDefinition } from '../error-registry.js';
@@ -145,6 +146,31 @@ function lifecycleHookFailed(ws, report, closeReason, err) {
 	}
 }
 
+/**
+ * Return an independent ArrayBuffer copy of a transient native transport
+ * buffer so an async hook that yields before reading it cannot observe bytes
+ * overwritten by a subsequent native callback. Zero-byte inputs allocate a
+ * fresh empty ArrayBuffer without copying backing storage.
+ *
+ * @template T
+ * @param {T} value
+ * @returns {T | ArrayBuffer}
+ */
+export function copyTransientArrayBuffer(value) {
+	if (value instanceof ArrayBuffer) {
+		return value.byteLength === 0 ? new ArrayBuffer(0) : value.slice(0);
+	}
+	if (ArrayBuffer.isView(value)) {
+		return value.byteLength === 0
+			? new ArrayBuffer(0)
+			: new Uint8Array(value.buffer, value.byteOffset, value.byteLength).slice().buffer;
+	}
+	if (typeof value === 'object' && value !== null && isArrayBuffer(value)) {
+		return value.byteLength === 0 ? new ArrayBuffer(0) : new Uint8Array(value).slice().buffer;
+	}
+	return value;
+}
+
 // The hosts call `open`, `drain` and `close` from a transport callback and
 // never await the result. A synchronous throw out of a uWS callback is an
 // uncaughtException and a rejection is an unhandled rejection; either one
@@ -157,16 +183,21 @@ function lifecycleHookFailed(ws, report, closeReason, err) {
 // throws would otherwise leave through the seam the catch is here to close.
 // An export that is present but not a function is still called, so its
 // TypeError is reported for every connection rather than skipped in silence.
-function runLifecycleHook(handlers, name, ws, context, report, closeReason) {
-	if (handlers?.[name] == null) return;
+function invokeLifecycleHook(handlers, hook, ws, context, report, closeReason) {
 	try {
-		const result = handlers[name](ws, context);
+		const result = typeof hook === 'function' ? hook.call(handlers, ws, context) : hook(ws, context);
 		if (result != null && typeof result.then === 'function') {
 			result.then(ignoreFulfilled, (err) => lifecycleHookFailed(ws, report, closeReason, err));
 		}
 	} catch (err) {
 		lifecycleHookFailed(ws, report, closeReason, err);
 	}
+}
+
+function runLifecycleHook(handlers, name, ws, context, report, closeReason) {
+	const hook = handlers?.[name];
+	if (hook == null) return;
+	invokeLifecycleHook(handlers, hook, ws, context, report, closeReason);
 }
 
 function ignoreFulfilled() {}
@@ -203,5 +234,13 @@ export function runDrainHook(handlers, ws, context) {
  * @param {any} context
  */
 export function runCloseHook(handlers, ws, context) {
-	runLifecycleHook(handlers, 'close', ws, context, reportCloseHook, null);
+	const hook = handlers?.close;
+	if (hook == null) return;
+	let safeContext = context;
+	if (typeof hook === 'function') {
+		const message = context?.message;
+		const retained = copyTransientArrayBuffer(message);
+		if (retained !== message) safeContext = { ...context, message: retained };
+	}
+	invokeLifecycleHook(handlers, hook, ws, safeContext, reportCloseHook, null);
 }

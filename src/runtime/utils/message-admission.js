@@ -1,6 +1,6 @@
 import { isTestInvariantFailure } from './assertions.js';
 import { monotonicNow } from '../runtime.js';
-import { runMessageHook } from './hook-boundary.js';
+import { copyTransientArrayBuffer, runMessageHook } from './hook-boundary.js';
 import { emitOperationalEvent, diagnosticError } from '../diagnostic.js';
 import { ADAPTER_ERROR_IDS } from '../error-registry.js';
 import { WS_PLATFORM } from './ws-symbols.js';
@@ -293,9 +293,20 @@ function contextBytes(context) {
 function retainedContext(context) {
 	const data = context?.data;
 	let retained = data;
-	if (data instanceof ArrayBuffer) retained = data.slice(0);
-	else if (ArrayBuffer.isView(data)) retained = new Uint8Array(data.buffer, data.byteOffset, data.byteLength).slice();
+	if (data instanceof ArrayBuffer) {
+		retained = data.byteLength === 0 ? new ArrayBuffer(0) : data.slice(0);
+	} else if (ArrayBuffer.isView(data)) {
+		retained = data.byteLength === 0
+			? new Uint8Array(0)
+			: new Uint8Array(data.buffer, data.byteOffset, data.byteLength).slice();
+	}
 	return { ...context, data: retained };
+}
+
+function retainedHookContext(context) {
+	const data = context?.data;
+	const retained = copyTransientArrayBuffer(data);
+	return retained === data ? context : { ...context, data: retained };
 }
 
 async function runQueuedAdmittedWork(wait, ws, queuedContext, work, onOverload) {
@@ -475,6 +486,11 @@ async function runQueuedAdmittedHook(wait, hook, ws, queuedContext, onOverload) 
 /**
  * Run an application message hook through the gate.
  *
+ * Copies a transient payload buffer synchronously once on admission
+ * (disabled, immediate, or queued) before returning to the native socket host
+ * so an async hook can `await` safely without observing overwritten scratch
+ * memory. Rejected frames and unmounted hooks skip the copy.
+ *
  * @param {ReturnType<typeof createMessageAdmission>} admission
  * @param {unknown} hook
  * @param {object} ws
@@ -483,10 +499,19 @@ async function runQueuedAdmittedHook(wait, hook, ws, queuedContext, onOverload) 
  */
 export function runAdmittedMessageHook(admission, hook, ws, context, onOverload) {
 	if (typeof hook !== 'function') return;
-	if (!admission.enabled) return runMessageHook(hook, ws, context);
+	if (!admission.enabled) return runMessageHook(hook, ws, retainedHookContext(context));
 	const decision = admission.enter(ws, contextBytes(context));
 	if (decision.ok === null) {
-		return runQueuedAdmittedHook(decision.wait, hook, ws, retainedContext(context), onOverload);
+		let queuedContext;
+		try {
+			queuedContext = retainedHookContext(context);
+		} catch (err) {
+			decision.wait.then((result) => {
+				if (result && result.ok) result.release();
+			});
+			throw err;
+		}
+		return runQueuedAdmittedHook(decision.wait, hook, ws, queuedContext, onOverload);
 	}
 	if (!decision.ok) {
 		if (decision.reason !== 'connection_closed') {
@@ -494,5 +519,12 @@ export function runAdmittedMessageHook(admission, hook, ws, context, onOverload)
 		}
 		return;
 	}
-	return runMessageHook(hook, ws, context).finally(() => { decision.release(); });
+	let ownedContext;
+	try {
+		ownedContext = retainedHookContext(context);
+	} catch (err) {
+		decision.release();
+		throw err;
+	}
+	return runMessageHook(hook, ws, ownedContext).finally(() => { decision.release(); });
 }
