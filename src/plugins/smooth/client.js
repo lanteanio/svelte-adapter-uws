@@ -99,19 +99,33 @@ registerWireCodec(SMOOTH_TOPIC_PREFIX, {
 // capability (the attach-once contract). Stateless (no per-connection dictionary).
 /** @type {Map<string, (decoded: { event: string, data: any, t?: number }, cellKey: string) => void>} */
 const _cellChannels = new Map();
+
+/**
+ * Parse a cell topic `<CELL_TOPIC_PREFIX><name>#<cellKey>`, splitting on the
+ * last `'#'` so a topic name containing `'#'` still resolves. Returns `null`
+ * for a malformed topic.
+ * @param {string} topic
+ * @returns {{ name: string, cellKey: string } | null}
+ */
+function parseCellTopic(topic) {
+	if (typeof topic !== 'string' || !topic.startsWith(CELL_TOPIC_PREFIX)) return null;
+	const rest = topic.slice(CELL_TOPIC_PREFIX.length);
+	const hash = rest.lastIndexOf('#');
+	if (hash < 0) return null;
+	return { name: rest.slice(0, hash), cellKey: rest.slice(hash + 1) };
+}
+
 registerWireCodec(CELL_TOPIC_PREFIX, {
 	capability: CELL_CAPABILITY,
 	sink: true,
-	decode(payload, _state, schemaVersion, _seq, topic) {
+	parseTopic: parseCellTopic,
+	decode(payload, _state, schemaVersion, _seq, topic, parsedCell) {
+		const cell = parsedCell !== undefined ? parsedCell : parseCellTopic(topic);
+		if (!cell) return;
+		const sink = _cellChannels.get(cell.name);
+		if (!sink) return;
 		const decoded = decodeCell(payload, schemaVersion);
-		if (!decoded || typeof topic !== 'string') return;
-		// topic = `<CELL_TOPIC_PREFIX><name>#<cellKey>`; split on the LAST '#' so a
-		// name containing '#' (unusual but legal) still resolves.
-		const rest = topic.slice(CELL_TOPIC_PREFIX.length);
-		const hash = rest.lastIndexOf('#');
-		if (hash < 0) return;
-		const sink = _cellChannels.get(rest.slice(0, hash));
-		if (sink) sink(decoded, rest.slice(hash + 1));
+		if (decoded) sink(decoded, cell.cellKey);
 	}
 });
 

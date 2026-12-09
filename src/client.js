@@ -3,7 +3,7 @@ import { clientWritable as writable, subscribeContained } from './client-store.j
 import { reportStoreFailure, reportInvalidKey } from './client-diagnostic.js';
 import { now, setTimer, setIntervalTimer, clearTimer, clearIntervalTimer, microtask, nextReconnectDelay } from './client-runtime.js';
 import { withIngress } from './client-ingress.js';
-import { singleton, connectionFollowers, wireCodecs, ensureConnection, followStore, classifyCloseCode } from './client-connection.js';
+import { singleton, connectionFollowers, setWireCodec, ensureConnection, followStore, classifyCloseCode } from './client-connection.js';
 import { managedTopics, makeScan, withTopics } from './client-topics.js';
 import { connectCore } from './client-core.js';
 
@@ -59,14 +59,17 @@ export function setTopicManaged(topic) {
  * NOT track `lastSeenSeqs` for a sink codec's topic, so a sink codec that needs
  * resume must recover its own state (e.g. a CRDT codec resyncs via a
  * state-vector diff, not seq replay). `decode` receives the frame's `seq` as a
- * fourth argument and the resolved topic name as a fifth, for codecs that want
- * them (a multi-document sink routes frames by topic).
+ * fourth argument, the resolved topic name as a fifth, and any value returned
+ * by `parseTopic(topic)` (cached once per announced `wire-id` and refreshed if
+ * the codec registry changes) as a sixth, for codecs that want them (a
+ * multi-document or cell sink routes frames by topic without re-parsing on
+ * every frame).
  *
  * @param {string} prefix - topic-name prefix the codec owns (e.g. '__cursor:')
- * @param {{ capability: string, capabilities?: string[], sink?: boolean, state?: { onAttach?: () => any, onDetach?: (state: any) => void }, decode: (payload: Uint8Array, state?: any, schemaVersion?: number, seq?: number, topic?: string) => ({ event: string, data: any } | null | void) }} codec
+ * @param {{ capability: string, capabilities?: string[], sink?: boolean, parseTopic?: (topic: string) => unknown, state?: { onAttach?: () => any, onDetach?: (state: any) => void }, decode: (payload: Uint8Array, state?: any, schemaVersion?: number, seq?: number, topic?: string, parsedTopic?: any) => ({ event: string, data: any } | null | void) }} codec
  */
 export function registerWireCodec(prefix, codec) {
-	wireCodecs.set(prefix, codec);
+	setWireCodec(prefix, codec);
 	// The topic plane decodes the frames a codec is registered for, so going
 	// through withTopics keeps the plane in every bundle that registers one -
 	// a sink codec reached only through this call still gets its frames.

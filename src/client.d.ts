@@ -998,11 +998,14 @@ export function bindIngress(kind: string, target: unknown): IngressBinding;
  * the framework does NOT track `lastSeenSeqs` for a sink codec's topic, so a
  * sink codec that needs resume must recover its own state (e.g. a CRDT codec
  * resyncs via a state-vector diff, not seq replay). `decode` receives the
- * frame's `seq` as a fourth argument and the resolved topic name as a fifth,
- * for codecs that want them (a multi-document sink routes frames by topic).
+ * frame's `seq` as a fourth argument, the resolved topic name as a fifth, and
+ * any value returned by `parseTopic(topic)` (cached once per announced
+ * `wire-id` and refreshed if the codec registry changes) as a sixth, for
+ * codecs that want them (a multi-document or cell sink routes frames by topic
+ * without re-parsing on every frame).
  *
  * @param prefix - topic-name prefix the codec owns (e.g. `'__cursor:'`)
- * @param codec - `{ capability, capabilities?, sink?, state?, decode }`
+ * @param codec - `{ capability, capabilities?, sink?, parseTopic?, state?, decode }`
  */
 export function registerWireCodec(
 	prefix: string,
@@ -1010,6 +1013,7 @@ export function registerWireCodec(
 		capability: string;
 		capabilities?: string[];
 		sink?: boolean;
+		parseTopic?: (topic: string) => unknown;
 		state?: {
 			onAttach?: () => unknown;
 			onDetach?: (state: unknown) => void;
@@ -1019,7 +1023,8 @@ export function registerWireCodec(
 			state?: unknown,
 			schemaVersion?: number,
 			seq?: number,
-			topic?: string
+			topic?: string,
+			parsedTopic?: unknown
 		) => { event: string; data: unknown } | null | void;
 	}
 ): void;

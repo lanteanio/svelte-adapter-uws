@@ -43,9 +43,22 @@ export const connectionFollowers = new Set();
  * stateful wire (the cursor short-id dictionary, or a future apply-in-place
  * CRDT codec); the decoder then receives that state plus the frame's
  * `schemaVersion` so it can dispatch between schema revisions.
- * @type {Map<string, { capability: string, capabilities?: string[], state?: { onAttach?: () => any, onDetach?: (state: any) => void }, decode: (payload: Uint8Array, state?: any, schemaVersion?: number, seq?: number, topic?: string) => ({ event: string, data: any } | null) }>}
+ * @type {Map<string, { capability: string, capabilities?: string[], sink?: boolean, parseTopic?: (topic: string) => any, state?: { onAttach?: () => any, onDetach?: (state: any) => void }, decode: (payload: Uint8Array, state?: any, schemaVersion?: number, seq?: number, topic?: string, parsedTopic?: any) => ({ event: string, data: any } | null | void) }>}
  */
 export const wireCodecs = new Map();
+
+let wireCodecsVersion = 0;
+
+/**
+ * Register a client-side wire codec and bump the registry version so cached
+ * per-`wireId` codec matches invalidate lazily on the next inbound frame.
+ * @param {string} prefix
+ * @param {{ capability: string, capabilities?: string[], sink?: boolean, parseTopic?: (topic: string) => any, state?: { onAttach?: () => any, onDetach?: (state: any) => void }, decode: (payload: Uint8Array, state?: any, schemaVersion?: number, seq?: number, topic?: string, parsedTopic?: any) => ({ event: string, data: any } | null | void) }} codec
+ */
+export function setWireCodec(prefix, codec) {
+	wireCodecs.set(prefix, codec);
+	wireCodecsVersion++;
+}
 
 /**
  * UTF-8 byte length of a string, allocation-free (no TextEncoder buffer).
@@ -97,18 +110,42 @@ function buildHelloCaps() {
  * Resolve a topic name to its registered wire codec (and its prefix, for
  * per-connection state keying) by longest matching prefix.
  * @param {string} topic
- * @returns {{ prefix: string, codec: { capability: string, capabilities?: string[], sink?: boolean, state?: { onAttach?: () => any, onDetach?: (state: any) => void }, decode: (payload: Uint8Array, state?: any, schemaVersion?: number, seq?: number, topic?: string) => ({ event: string, data: any } | null | void) } } | null}
+ * @returns {{ prefix: string, codec: { capability: string, capabilities?: string[], sink?: boolean, parseTopic?: (topic: string) => any, state?: { onAttach?: () => any, onDetach?: (state: any) => void }, decode: (payload: Uint8Array, state?: any, schemaVersion?: number, seq?: number, topic?: string, parsedTopic?: any) => ({ event: string, data: any } | null | void) } } | null}
  */
 function wireCodecForTopic(topic) {
-	let best = null;
+	let bestPrefix = '';
+	let bestCodec = null;
 	let bestLen = -1;
 	for (const [prefix, codec] of wireCodecs) {
 		if (topic.startsWith(prefix) && prefix.length > bestLen) {
-			best = { prefix, codec };
+			bestPrefix = prefix;
+			bestCodec = codec;
 			bestLen = prefix.length;
 		}
 	}
-	return best;
+	return bestCodec === null ? null : { prefix: bestPrefix, codec: bestCodec };
+}
+
+/**
+ * Per-`wireId` cached routing entry: the announced topic name, longest
+ * matching wire codec, any codec-owned parsed topic metadata, and the
+ * `wireCodecsVersion` stamp at which they were computed.
+ * @typedef {{ topic: string, match: { prefix: string, codec: any } | null, parsedTopic: any, codecVersion: number }} WireIdEntry
+ */
+
+/**
+ * Refresh a `wireId` entry's cached codec match and parsed topic metadata
+ * against the current `wireCodecs` registry.
+ * @param {WireIdEntry} entry
+ */
+function refreshWireEntry(entry) {
+	const match = wireCodecForTopic(entry.topic);
+	entry.match = match;
+	entry.parsedTopic = undefined;
+	entry.codecVersion = wireCodecsVersion;
+	if (match && typeof match.codec.parseTopic === 'function') {
+		try { entry.parsedTopic = match.codec.parseTopic(entry.topic); } catch { /* malformed topic */ }
+	}
 }
 
 /**
@@ -222,23 +259,23 @@ export function isSourceGapFrame(msg) {
  * turn a game-lane frame into the event its JSON envelope would carry for
  * `deliver`. Shared by the topic plane and the frame state, so both read a
  * binary frame the same way.
- * @param {Map<number, string>} wireIds
+ * @param {Map<number, WireIdEntry>} wireIds
  * @param {ArrayBuffer} data
  * @param {boolean} debug
  * @param {(event: any) => void} deliver
- * @param {(match: { prefix: string, codec: any }, parsed: { schemaVersion: number, topicId: number, seq: number, payload: Uint8Array }, topic: string) => void} codecFrame
+ * @param {(match: { prefix: string, codec: any }, parsed: { schemaVersion: number, topicId: number, seq: number, payload: Uint8Array, epoch?: number }, topic: string, parsedTopic?: any) => void} codecFrame
  */
 export function readBinaryFrame(wireIds, data, debug, deliver, codecFrame) {
 	const parsed = parseBinaryFrame(new Uint8Array(data));
 	if (!parsed) return;
-	const topic = wireIds.get(parsed.topicId);
-	if (topic === undefined) {
+	const entry = wireIds.get(parsed.topicId);
+	if (entry === undefined) {
 		if (debug) console.warn('[ws] 0x03 frame for unknown topicId', parsed.topicId);
 		return;
 	}
-	const match = wireCodecForTopic(topic);
-	if (match) {
-		codecFrame(match, parsed, topic);
+	if (entry.codecVersion !== wireCodecsVersion) refreshWireEntry(entry);
+	if (entry.match) {
+		codecFrame(entry.match, parsed, entry.topic, entry.parsedTopic);
 		return;
 	}
 	// Compact game fan-out (PROTOCOL.md 6.7): a 0x03 frame for a
@@ -252,7 +289,7 @@ export function readBinaryFrame(wireIds, data, debug, deliver, codecFrame) {
 	let value;
 	try { value = decodeValue(parsed.payload); } catch { value = null; }
 	if (Array.isArray(value) && typeof value[0] === 'string') {
-		const out = { topic, event: value[0], data: value[1] };
+		const out = { topic: entry.topic, event: value[0], data: value[1] };
 		if (parsed.seq > 0) {
 			out.seq = parsed.seq;
 			if (typeof parsed.epoch === 'number') out.epoch = parsed.epoch;
@@ -264,13 +301,16 @@ export function readBinaryFrame(wireIds, data, debug, deliver, codecFrame) {
 /**
  * Record a binary topic-id the server assigned. It arrives before the first
  * binary frame for the topic (same socket, ordered), so a later `0x03` frame's
- * numeric id resolves to this topic name.
- * @param {Map<number, string>} wireIds
+ * numeric id resolves to this topic name and cached codec match.
+ * @param {Map<number, WireIdEntry>} wireIds
  * @param {{ topic: string, id: number }} msg
  * @param {boolean} debug
  */
 function recordWireId(wireIds, msg, debug) {
-	wireIds.set(msg.id, msg.topic);
+	/** @type {WireIdEntry} */
+	const entry = { topic: msg.topic, match: null, parsedTopic: undefined, codecVersion: -1 };
+	refreshWireEntry(entry);
+	wireIds.set(msg.id, entry);
 	if (debug) console.log(formatDiagnostic({
 		source: 'svelte-adapter-uws',
 		component: 'client.wire',
@@ -294,7 +334,7 @@ function recordWireId(wireIds, msg, debug) {
  */
 function createFrameState(debug) {
 	const frames = {
-		/** @type {Map<number, string>} */
+		/** @type {Map<number, WireIdEntry>} */
 		wireIds: new Map(),
 		/** @type {Map<string, number>} */
 		seqs: new Map(),

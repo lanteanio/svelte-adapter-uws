@@ -263,11 +263,11 @@ describe('the two copies of the sequence rules', () => {
 		// plane's stores, the frame state's latest event. Anything more - a
 		// late envelope field, another sequence rule - belongs above, in both.
 		expect(plane().tail).toEqual([
-			'eventsStore.set(wsEvent);',
+			'latestEvent=wsEvent;',
+			'if(eventsSubscribed)eventsStore.set(wsEvent);',
 			'consttStore=topicStores.get(msg.topic);',
 			'if(tStore)tStore.set(wsEvent);',
-			'consteStore=eventStores.get(`${msg.topic}\\0${msg.event}`);',
-			'if(eStore)eStore.set(wsEvent.sourceGap===true?{data:msg.data,sourceGap:true}:{data:msg.data});'
+			'if(eventStores.size>0){consteStore=eventStores.get(`${msg.topic}\\0${msg.event}`);if(eStore)eStore.set(wsEvent.sourceGap===true?{data:msg.data,sourceGap:true}:{data:msg.data});}'
 		]);
 		expect(frameState().tail).toEqual(['frames.latest=wsEvent;']);
 	});

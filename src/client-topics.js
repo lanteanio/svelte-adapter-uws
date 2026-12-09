@@ -146,10 +146,21 @@ function createTopicPlane(connection, link) {
 	const epochedTopics = frames.epoched;
 
 	// Starts from the latest event the connection saw before this plane
-	// attached, if any; the plane keeps the store from here on.
-	/** @type {import('svelte/store').Writable<import('./client.js').WSEvent | null>} */
-	const eventsStore = writable(frames.latest);
+	// attached, if any; kept in a plain variable while nobody subscribes to
+	// `events` so the hot dispatch path skips store writes when unused.
+	/** @type {import('./client.js').WSEvent | null} */
+	let latestEvent = frames.latest;
 	frames.latest = null;
+	let eventsSubscribed = false;
+	/** @type {import('svelte/store').Writable<import('./client.js').WSEvent | null>} */
+	const eventsStore = writable(null, (set) => {
+		eventsSubscribed = true;
+		set(latestEvent);
+		return () => {
+			eventsSubscribed = false;
+			set(null);
+		};
+	});
 
 	/** @type {Map<string, import('svelte/store').Writable<import('./client.js').WSEvent | null>>} */
 	const topicStores = new Map();
@@ -791,25 +802,30 @@ function createTopicPlane(connection, link) {
 				if (pending) pending.epoch = -1;
 			}
 		}
-		eventsStore.set(wsEvent);
+		latestEvent = wsEvent;
+		if (eventsSubscribed) eventsStore.set(wsEvent);
 		const tStore = topicStores.get(msg.topic);
 		if (tStore) tStore.set(wsEvent);
-		const eStore = eventStores.get(`${msg.topic}\0${msg.event}`);
-		if (eStore) eStore.set(wsEvent.sourceGap === true ? { data: msg.data, sourceGap: true } : { data: msg.data });
+		if (eventStores.size > 0) {
+			const eStore = eventStores.get(`${msg.topic}\0${msg.event}`);
+			if (eStore) eStore.set(wsEvent.sourceGap === true ? { data: msg.data, sourceGap: true } : { data: msg.data });
+		}
 	}
 
 	/**
 	 * Decode a `0x03` frame on a topic with a registered codec.
 	 * @param {{ prefix: string, codec: any }} match
-	 * @param {{ schemaVersion: number, seq: number, payload: Uint8Array }} parsed
+	 * @param {{ schemaVersion: number, seq: number, payload: Uint8Array, epoch?: number }} parsed
 	 * @param {string} topic
+	 * @param {any} [parsedTopic]
 	 */
-	function codecFrame(match, parsed, topic) {
+	function codecFrame(match, parsed, topic, parsedTopic) {
 		// The resolved topic name rides as the fifth decode argument so a
 		// sink codec that serves several documents on one prefix can route
 		// the frame to the right replica; per-PREFIX decoder state cannot
-		// carry that. Non-sink codecs ignore it.
-		const decoded = match.codec.decode(parsed.payload, ensureDecoderState(match.prefix, match.codec), parsed.schemaVersion, parsed.seq, topic);
+		// carry that. Any codec-owned parsed topic metadata cached on the
+		// wire-id entry rides as the sixth. Non-sink codecs ignore them.
+		const decoded = match.codec.decode(parsed.payload, ensureDecoderState(match.prefix, match.codec), parsed.schemaVersion, parsed.seq, topic, parsedTopic);
 		// A sink codec applies the frame in place inside decode (e.g.
 		// into a local document replica) and drives its own reactive
 		// surface, so there is no store event to dispatch even when
