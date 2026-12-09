@@ -1474,7 +1474,10 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// off every frame path, zero extra payload copies.
 	// Re-pinned for 0x05 binary clock-sync helpers in wire.js and binary=false
 	// parameter on delivery-authorization.control; zero extra payload copies.
-	ingress: 'ebaf40217f3bf9071305261575c90b2916b0873083f54d67ff1fa3348cdf8856',
+	// Re-pinned for hook-boundary copyTransientArrayBuffer, origin.js wildcard
+	// absent-Origin auth check, and state.js sharedTopicPrefixes; off every
+	// internal frame path, zero extra copies on ingress.
+	ingress: 'e4b51a64f6396de9ea370f053ae2b2c73c7bce8afa4e10761feb0435d0e39607',
 	// Re-pinned for the publishWireBatch stamping-loop change: the
 	// drift is three scalar locals (a running highest seq and message/byte
 	// accumulators) plus the move of `maxSeenSeq.set`, `stats.m/b` and
@@ -2895,7 +2898,10 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// Re-pinned for zero-clone publishWireBatch exclusion pass, 0x05 binary
 	// clock-sync helpers in wire.js, and binary control-egress forwarding;
 	// zero extra frame-byte copies entered.
-	platform: '6b0c9e550f2eca2923e7be7abc20bd2eadd88ed8facefd85be2578746fa0da59',
+	// Re-pinned for O(1) publishBatched fast path, prefix-registered
+	// sharedTopics enrollment, hook-boundary user-hook isolation, and origin.js
+	// wildcard auth check; zero extra payload copies on publish or ingress.
+	platform: '59dd4564415426092fabbabaf399d033f7868320d6eb12e8c7d4cd280e7bcf2f',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,
@@ -3518,7 +3524,10 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// zero extra payload copies.
 	// Re-pinned for zero-clone deliverStatefulWireBatch exclusion handling and
 	// 0x05 binary clock-sync helpers in wire.js; zero extra payload copies.
-	'wire-fanout': '6a3d4f40c613d839e9413a7f1e119f3a18b0d4aa8934451cf780988dbf238396',
+	// Re-pinned for hook-boundary copyTransientArrayBuffer and origin.js
+	// wildcard auth check (reached transitively via utils.js); zero extra
+	// payload copies on wire fan-out.
+	'wire-fanout': '1c75aeef0b50afd6ec3d11af1dccfd2bdab90822c8a5e564a1c7ce20e5593c1a',
 	// Re-pinned for the replenish backlog report, whose drift is this graph's
 	// own root module: requestNFrame's optional `queued` serialization arm (a
 	// client-to-server control-frame builder, called on no server frame path)

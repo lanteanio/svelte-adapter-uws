@@ -194,6 +194,7 @@ export function isAuthOriginAccepted(headers, originCtx) {
 		});
 	}
 
+	if (originCtx.allowedOrigins === '*') return true;
 	if (sfs === 'same-origin') return true;
 	if (sfs !== '') return false;
 	const xrw = (headers['x-requested-with'] || '').trim().toLowerCase();
