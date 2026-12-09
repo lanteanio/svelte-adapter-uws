@@ -59,6 +59,10 @@ function labelMatrix(left, right) {
 
 const HTTP_LABELS = labelMatrix(HTTP_METHODS, HTTP_OUTCOMES);
 const WS_MESSAGE_LABELS = labelMatrix(WS_KINDS, WS_MESSAGE_OUTCOMES);
+const WS_TEXT_OK = WS_MESSAGE_LABELS.text.ok;
+const WS_TEXT_ERROR = WS_MESSAGE_LABELS.text.error;
+const WS_BINARY_OK = WS_MESSAGE_LABELS.binary.ok;
+const WS_BINARY_ERROR = WS_MESSAGE_LABELS.binary.error;
 const UPGRADE_LABELS = Object.freeze(Object.fromEntries(
 	UPGRADE_OUTCOMES.map((outcome) => [outcome, Object.freeze({ outcome })])
 ));
@@ -238,25 +242,61 @@ export function createTransportMetricHooks(instruments, clock) {
 			if ((instruments.wsMessages !== undefined || instruments.wsMessageDuration !== undefined) &&
 				typeof behavior.message === 'function') {
 				const message = behavior.message;
-				measured.message = async function transportMeasuredMessage(ws, data, isBinary) {
-					const kind = isBinary ? 'binary' : 'text';
-					const started = instruments.wsMessageDuration === undefined ? 0 : clock();
-					let outcome = 'ok';
+				const wsMessages = instruments.wsMessages;
+				const wsMessageDuration = instruments.wsMessageDuration;
+				/** @param {Readonly<Record<string, string>>} labels @param {number} started */
+				const recordMessage = (labels, started) => {
+					wsMessages?.inc(labels);
+					if (wsMessageDuration !== undefined) {
+						wsMessageDuration.observe(
+							labels,
+							Math.max(0, clock() - started) / 1000
+						);
+					}
+				};
+				measured.message = function transportMeasuredMessage(ws, data, isBinary) {
+					const started = wsMessageDuration === undefined ? 0 : clock();
+					let result;
+					let then;
 					try {
-						return await message(ws, data, isBinary);
+						result = message(ws, data, isBinary);
+						if (result !== null && (typeof result === 'object' || typeof result === 'function')) {
+							then = result.then;
+						}
 					} catch (error) {
-						outcome = 'error';
+						recordMessage(isBinary ? WS_BINARY_ERROR : WS_TEXT_ERROR, started);
 						throw error;
-					} finally {
-						const labels = WS_MESSAGE_LABELS[kind][outcome];
-						instruments.wsMessages?.inc(labels);
-						if (instruments.wsMessageDuration !== undefined) {
-							instruments.wsMessageDuration.observe(
-								labels,
-								Math.max(0, clock() - started) / 1000
-							);
+					}
+					if (typeof then !== 'function') {
+						recordMessage(isBinary ? WS_BINARY_OK : WS_TEXT_OK, started);
+						return result;
+					}
+					const okLabels = isBinary ? WS_BINARY_OK : WS_TEXT_OK;
+					const errorLabels = isBinary ? WS_BINARY_ERROR : WS_TEXT_ERROR;
+					const onOk = (value) => {
+						recordMessage(okLabels, started);
+						return value;
+					};
+					const onErr = (error) => {
+						recordMessage(errorLabels, started);
+						throw error;
+					};
+					if (then === Promise.prototype.then) {
+						try {
+							if (result.constructor === Promise) {
+								return then.call(result, onOk, onErr);
+							}
+						} catch (error) {
+							return Promise.reject(error).then(undefined, onErr);
 						}
 					}
+					return new Promise((resolve, reject) => {
+						try {
+							then.call(result, resolve, reject);
+						} catch (error) {
+							reject(error);
+						}
+					}).then(onOk, onErr);
 				};
 			}
 
