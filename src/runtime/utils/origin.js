@@ -15,18 +15,32 @@ import { invalidHost } from './request-target.js';
  */
 
 /**
+ * Plain HTTP(S) origin grammar checked before WHATWG `URL` parsing: `http://`
+ * or `https://` followed by a non-empty authority free of path/query/fragment
+ * delimiters, backslashes, userinfo `@`, whitespace, and ASCII control
+ * characters, with at most a single optional trailing `/`. Checked up front
+ * because `new URL()` silently strips leading/trailing C0 controls and internal
+ * tabs/newlines, normalizes backslashes and missing scheme slashes, and
+ * resolves dot-segment paths (`/.`, `/..`, `/./`) to `/`.
+ */
+const RAW_HTTP_ORIGIN = /^https?:\/\/([^/?#\\@\s\x00-\x1f\x7f]+)\/?$/i;
+
+/**
  * Canonicalize a single `allowedOrigins` entry when it is a plain `http:` or
- * `https:` origin (lowercasing scheme/host and stripping default ports `:80`
- * and `:443`). Non-HTTP(S), non-URL, and entries carrying userinfo, paths,
- * queries, or fragments are kept verbatim so custom non-browser origins keep
- * working without silently widening malformed entries.
+ * `https:` origin (lowercasing scheme/host, stripping default ports `:80` and
+ * `:443`, and trimming a single trailing `/`). Non-HTTP(S), non-URL, and
+ * entries carrying ASCII controls, whitespace, userinfo, non-root or
+ * dot-segment paths, backslashes, queries, or fragments are kept verbatim so
+ * custom non-browser origins keep working without silently widening malformed
+ * entries.
  *
  * @param {string} entry
  * @returns {string}
  */
 function canonicalizeOriginEntry(entry) {
 	if (typeof entry !== 'string') return entry;
-	if (entry.includes('?') || entry.includes('#') || entry.includes('@')) return entry;
+	const match = RAW_HTTP_ORIGIN.exec(entry);
+	if (!match || match[1].endsWith(':')) return entry;
 	try {
 		const parsed = new URL(entry);
 		if (

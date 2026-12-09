@@ -18,13 +18,17 @@ describe('canonicalizeAllowedOrigins', () => {
 			'HTTP://LOCALHOST:80',
 			'https://Example.COM:8443',
 			'http://[2001:DB8::1]:80',
-			'https://example.com/'
+			'http://[::1]:5173',
+			'https://example.com/',
+			'https://example.com:443/'
 		])).toEqual([
 			'https://example.com',
 			'https://app.example.com',
 			'http://localhost',
 			'https://example.com:8443',
 			'http://[2001:db8::1]',
+			'http://[::1]:5173',
+			'https://example.com',
 			'https://example.com'
 		]);
 	});
@@ -38,12 +42,43 @@ describe('canonicalizeAllowedOrigins', () => {
 			'https://user:pass@example.com',
 			'https://example.com?q=1',
 			'https://example.com?',
+			'https://example.com/?',
 			'https://example.com#frag',
 			'https://example.com#',
+			'https://example.com/#',
 			'https://@example.com',
 			'blob:https://example.com/1234'
 		];
 		expect(canonicalizeAllowedOrigins(entries)).toEqual(entries);
+	});
+
+	it('preserves malformed dot-segment, backslash, missing-slash, empty-port, whitespace, and control-char entries verbatim', () => {
+		const malformed = [
+			'https://example.com/.',
+			'https://example.com/..',
+			'https://example.com/./',
+			'https://example.com/../',
+			'https://example.com/a/..',
+			'https://example.com/%2e',
+			'https://example.com//',
+			'https://example.com\\',
+			'https:\\\\example.com',
+			'https:example.com',
+			'https:/example.com',
+			'https:///example.com',
+			'https://example.com:',
+			'https://example.com:/',
+			'http://[::1]:',
+			' https://example.com',
+			'https://example.com ',
+			'https://example.com\r\n',
+			'https://exa\tmple.com',
+			'ht\ttps://example.com',
+			'\x00https://example.com',
+			'https://example.com\x1f',
+			'https://example.com\x7f'
+		];
+		expect(canonicalizeAllowedOrigins(malformed)).toEqual(malformed);
 	});
 });
 
@@ -113,12 +148,22 @@ describe('isOriginAllowed hardening', () => {
 			'https://user:pass@example.com',
 			'https://evil.com@example.com',
 			'https://example.com/',
+			'https://example.com/.',
+			'https://example.com/..',
+			'https://example.com/./',
 			'https://example.com/path',
+			'https://example.com\\',
+			'https:example.com',
 			'https://example.com?query=1',
 			'https://example.com#hash',
 			'https://example.com:443',
 			' https://example.com',
 			'https://example.com ',
+			'https://example.com\r\n',
+			'https://exa\tmple.com',
+			'\x00https://example.com',
+			'https://example.com\x1f',
+			'https://example.com\x7f',
 			'HTTPS://EXAMPLE.COM',
 			'null'
 		])('rejects non-serialized or non-http(s) Origin %j in both same-origin and pinnedOrigin modes', (badOrigin) => {
@@ -153,6 +198,26 @@ describe('isOriginAllowed hardening', () => {
 			expect(isOriginAllowed('capacitor://localhost', { host: 'api.example.com' }, ctx)).toBe(true);
 			expect(isOriginAllowed('custom-client', { host: 'api.example.com' }, ctx)).toBe(true);
 			expect(isOriginAllowed('other-client', { host: 'api.example.com' }, ctx)).toBe(false);
+		});
+
+		it('does not widen malformed allowlist entries with dot segments or ASCII controls to match a real origin', () => {
+			const ctx = {
+				...baseCtx,
+				allowedOrigins: [
+					'https://example.com/.',
+					'https://example.com/..',
+					'https://example.com/./',
+					'https://example.com\\',
+					'https:example.com',
+					' https://example.com',
+					'https://example.com\r\n',
+					'https://exa\tmple.com',
+					'\x00https://example.com',
+					'https://example.com\x1f',
+					'https://example.com\x7f'
+				]
+			};
+			expect(isOriginAllowed('https://example.com', { host: 'api.example.com' }, ctx)).toBe(false);
 		});
 	});
 
