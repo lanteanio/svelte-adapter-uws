@@ -42,12 +42,47 @@
 
 import { clearTimer, microtask, monotonicNow, setTimer } from './runtime.js';
 
-const HEADER_BYTES = 64;
-const WRITE_IDX = 0; // Int32Array index of the write position (own cache line)
-const READ_IDX = 8; // Int32Array index of the read position (own cache line)
+export const HEADER_BYTES = 256;
+export const RING_HEADER_BYTES = HEADER_BYTES;
+export const WRITE_IDX = 0; // Int32Array index of the write position (byte 0, producer cache-line pair [0..127])
+export const WRITER_WAITING = 1; // Int32Array index of the writer-waiting flag (byte 4, producer cache-line pair [0..127])
+export const READ_IDX = 32; // Int32Array index of the read position (byte 128, consumer cache-line pair [128..255])
+export const READER_WAITING = 33; // Int32Array index of the reader-waiting flag (byte 132, consumer cache-line pair [128..255])
+
+const HEADER_I32_LEN = HEADER_BYTES / 4;
+const ENCODE_SCRATCH_INIT_BYTES = 4096;
+const ENCODE_SCRATCH_MAX_BYTES = 65536;
 
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
+
+let encodeScratch = new Uint8Array(ENCODE_SCRATCH_INIT_BYTES);
+let encodeScratchView = Buffer.from(encodeScratch.buffer, 0, encodeScratch.byteLength);
+let encodeScratchDv = new DataView(encodeScratch.buffer, 0, encodeScratch.byteLength);
+
+/**
+ * Acquire a reusable scratch view up to `ENCODE_SCRATCH_MAX_BYTES` (64 KiB),
+ * falling back to a single pooled `Buffer.allocUnsafe` for rare oversized frames.
+ * Callers must consume or copy the returned subarray before the next scratch encode.
+ * @param {number} size
+ */
+function acquireEncodeScratch(size) {
+	if (size <= ENCODE_SCRATCH_MAX_BYTES) {
+		if (size > encodeScratch.byteLength) {
+			const nextCap = Math.min(ENCODE_SCRATCH_MAX_BYTES, powerOfTwo(size));
+			encodeScratch = new Uint8Array(nextCap);
+			encodeScratchView = Buffer.from(encodeScratch.buffer, 0, nextCap);
+			encodeScratchDv = new DataView(encodeScratch.buffer, 0, nextCap);
+		}
+		return { out: encodeScratch, view: encodeScratchView, dv: encodeScratchDv };
+	}
+	const view = Buffer.allocUnsafe(size);
+	return {
+		out: new Uint8Array(view.buffer, view.byteOffset, size),
+		view,
+		dv: new DataView(view.buffer, view.byteOffset, size)
+	};
+}
 
 /** Round up to a power of two (ring math masks positions). */
 function powerOfTwo(n) {
@@ -80,7 +115,7 @@ export class RingWriter {
 	 * }} [options]
 	 */
 	constructor(sab, options = {}) {
-		this.i32 = new Int32Array(sab, 0, 16);
+		this.i32 = new Int32Array(sab, 0, HEADER_I32_LEN);
 		this.data = new Uint8Array(sab, HEADER_BYTES);
 		this.cap = this.data.length;
 		this.mask = this.cap - 1;
@@ -111,6 +146,7 @@ export class RingWriter {
 		this.onOverflow = options.onOverflow ?? null;
 		this.ageTimer = null;
 		this.flushArmed = false;
+		this.needsNotify = false;
 		this.closed = false;
 		/**
 		 * The raw READ_IDX observed by the last _push that could not fit all
@@ -124,8 +160,9 @@ export class RingWriter {
 
 	/**
 	 * Append framed bytes to the stream. Never blocks and never reorders:
-	 * whatever does not fit right now is queued and flushed as the consumer
-	 * frees space. Call `notify()` after a batch of writes to wake the reader.
+	 * whatever does not fit right now is queued (copied so scratch buffers are
+	 * never aliased) and flushed as the consumer frees space. Call `notify()` or
+	 * `flushNotify()` after a batch of writes to wake the reader.
 	 * @param {Uint8Array} bytes
 	 */
 	write(bytes) {
@@ -157,16 +194,17 @@ export class RingWriter {
 			if (this.pendingBytes > this.maxPendingBytes) {
 				return this._overflow('bytes', bytes.length);
 			}
-			// Something is already queued: append behind it (order).
-			this.pending.push(bytes);
+			// Something is already queued: copy and append behind it (order, scratch-safe).
+			this.pending.push(bytes.slice());
 			this.pendingBytes += bytes.length;
 			this._armFlush();
 			return true;
 		}
 		const n = this._push(bytes, 0);
 		if (n < bytes.length) {
-			this.pending.push(bytes);
-			this.pendingOffset = n;
+			// Copy only the unpushed tail so scratch buffers are never aliased in pending.
+			this.pending.push(bytes.slice(n));
+			this.pendingOffset = 0;
 			this.pendingBytes = bytes.length - n;
 			this.pendingSince = this._now();
 			this._armAgeLimit();
@@ -189,14 +227,32 @@ export class RingWriter {
 		return true;
 	}
 
-	/** Wake the reader. One notify covers every write since the last one. */
+	/**
+	 * Wake the reader if parked (`READER_WAITING !== 0`). One notify covers every
+	 * write since the last one. Seq-cst ordering against `_push`'s `WRITE_IDX`
+	 * store and the reader's Dekker store/load prevents lost wakeups.
+	 */
 	notify() {
-		Atomics.notify(this.i32, WRITE_IDX);
+		this.needsNotify = false;
+		if (Atomics.load(this.i32, READER_WAITING) !== 0) {
+			return Atomics.notify(this.i32, WRITE_IDX, 1);
+		}
+		return 0;
 	}
 
-	/** Unblock any pending flush wait and refuse further writes. */
+	/**
+	 * Notify the reader only if bytes were pushed since the last notify.
+	 * Useful for batched fan-out loops that touch a subset of peer rings.
+	 */
+	flushNotify() {
+		if (!this.needsNotify) return 0;
+		return this.notify();
+	}
+
+	/** Unblock any pending waits and refuse further writes. */
 	close() {
 		this.closed = true;
+		this.needsNotify = false;
 		this.pending.length = 0;
 		this.pendingHead = 0;
 		this.pendingOffset = 0;
@@ -206,7 +262,9 @@ export class RingWriter {
 			this._clearTimer(this.ageTimer);
 			this.ageTimer = null;
 		}
-		// Wake our own read-position wait so the armed flush observes `closed`.
+		Atomics.store(this.i32, WRITER_WAITING, 0);
+		// Unconditionally wake both indices so no parked waiter can hang on teardown.
+		Atomics.notify(this.i32, WRITE_IDX);
 		Atomics.notify(this.i32, READ_IDX);
 	}
 
@@ -279,6 +337,7 @@ export class RingWriter {
 			this.data.set(bytes.subarray(offset + firstPart, offset + n), 0);
 		}
 		Atomics.store(this.i32, WRITE_IDX, (write + n) | 0);
+		this.needsNotify = true;
 		return n;
 	}
 
@@ -288,11 +347,13 @@ export class RingWriter {
 			this._overflow(crossed, 0);
 			return;
 		}
+		let pushed = false;
 		while (this.pendingBytes > 0) {
 			const head = this.pending[this.pendingHead];
 			if (head === undefined) break;
 			const n = this._push(head, this.pendingOffset);
 			if (n === 0) break;
+			pushed = true;
 			// The consumer freed space, so this peer is draining. The age ceiling
 			// is a STALL detector, and without this it was stamped once when the
 			// backlog opened and never touched again - so it measured "the backlog
@@ -317,29 +378,36 @@ export class RingWriter {
 				this.ageTimer = null;
 			}
 		}
-		this.notify();
+		if (pushed) this.notify();
 		if (this.pendingBytes > 0) this._armFlush();
 	}
 
 	_armFlush() {
 		if (this.flushArmed || this.closed) return;
 		this.flushArmed = true;
-		// Wait for the consumer to advance the read position PAST the value
-		// the failed push observed. waitAsync's atomic compare is the
-		// predicate re-check: if the consumer already advanced (and sent its
-		// only notify) between the failed push and this registration, the
-		// compare fails ('not-equal') and the microtask retry below flushes
-		// immediately. Re-loading the index here instead would register
-		// against the post-advance value and sleep through a wake-up that
-		// already happened.
-		const res = Atomics.waitAsync(this.i32, READ_IDX, this.readSnapshot);
 		const resume = () => {
+			Atomics.store(this.i32, WRITER_WAITING, 0);
 			this.flushArmed = false;
 			if (this.closed) return;
 			this._flushPending();
 		};
+		// Dekker protocol: publish WRITER_WAITING = 1 BEFORE re-reading READ_IDX.
+		// Seq-cst guarantees either we see the consumer's READ_IDX advance here,
+		// or the consumer sees WRITER_WAITING === 1 after its READ_IDX store and
+		// invokes Atomics.notify(READ_IDX).
+		Atomics.store(this.i32, WRITER_WAITING, 1);
+		const currentRead = Atomics.load(this.i32, READ_IDX);
+		if (currentRead !== this.readSnapshot) {
+			Atomics.store(this.i32, WRITER_WAITING, 0);
+			microtask(resume);
+			return;
+		}
+		const res = Atomics.waitAsync(this.i32, READ_IDX, currentRead);
 		if (res.async) res.value.then(resume);
-		else microtask(resume);
+		else {
+			Atomics.store(this.i32, WRITER_WAITING, 0);
+			microtask(resume);
+		}
 	}
 }
 
@@ -347,6 +415,8 @@ export class RingWriter {
  * The consuming side of one ring. Exactly one reader may exist per buffer.
  * Emits each complete frame (INCLUDING its 4-byte length prefix, so a
  * forwarder can re-write it verbatim) to `onFrame` in stream order.
+ * Note: `frame` passed to `onFrame` is a borrowed view valid for the synchronous
+ * duration of the callback; callers retaining bytes asynchronously must copy.
  */
 export class RingReader {
 	/**
@@ -354,11 +424,13 @@ export class RingReader {
 	 * @param {(frame: Uint8Array) => void} onFrame
 	 * @param {{
 	 *   maxFrameBytes?: number,
-	 *   onOversized?: (event: { declaredBytes: number, maxFrameBytes: number }) => void
+	 *   onOversized?: (event: { declaredBytes: number, maxFrameBytes: number }) => void,
+	 *   onDrainStart?: () => void,
+	 *   onDrainEnd?: () => void
 	 * }} [options]
 	 */
 	constructor(sab, onFrame, options = {}) {
-		this.i32 = new Int32Array(sab, 0, 16);
+		this.i32 = new Int32Array(sab, 0, HEADER_I32_LEN);
 		this.data = new Uint8Array(sab, HEADER_BYTES);
 		this.cap = this.data.length;
 		this.mask = this.cap - 1;
@@ -377,8 +449,18 @@ export class RingReader {
 		 */
 		this.maxFrameBytes = options.maxFrameBytes ?? Infinity;
 		this.onOversized = options.onOversized ?? null;
-		/** Carry-over of a frame straddling drains. @type {Uint8Array | null} */
+		this.onDrainStart = options.onDrainStart ?? null;
+		this.onDrainEnd = options.onDrainEnd ?? null;
+		/** Direct-parse entry buffer (used by unit tests calling `_parse()`). @type {Uint8Array | null} */
 		this.acc = null;
+		/** 1..3 header bytes straddling a drain boundary. */
+		this._hdrBuf = new Uint8Array(4);
+		this._hdrLen = 0;
+		/** Exact-sized reassembly buffer for one frame straddling ring refills. @type {Uint8Array | null} */
+		this._partial = null;
+		this._partialPos = 0;
+		/** Reusable ring-drain scratch buffer (grown lazily up to `this.cap`). @type {Uint8Array | null} */
+		this._drainBuf = null;
 		this.closed = false;
 		this.waiting = false;
 	}
@@ -392,69 +474,213 @@ export class RingReader {
 	close() {
 		this.closed = true;
 		this.acc = null;
+		this._partial = null;
+		this._partialPos = 0;
+		this._hdrLen = 0;
+		this._drainBuf = null;
+		Atomics.store(this.i32, READER_WAITING, 0);
+		// Unconditionally wake both indices so no parked waiter can hang on teardown.
 		Atomics.notify(this.i32, WRITE_IDX);
+		Atomics.notify(this.i32, READ_IDX);
+	}
+
+	/**
+	 * Copy `count` bytes starting at `ringRead` from the circular SAB into `buf`.
+	 * @param {Uint8Array} buf
+	 * @param {number} dstOffset
+	 * @param {number} ringRead
+	 * @param {number} count
+	 */
+	_copyFromRing(buf, dstOffset, ringRead, count) {
+		const at = ringRead & this.mask;
+		const firstPart = Math.min(count, this.cap - at);
+		buf.set(this.data.subarray(at, at + firstPart), dstOffset);
+		if (count > firstPart) {
+			buf.set(this.data.subarray(0, count - firstPart), dstOffset + firstPart);
+		}
+	}
+
+	/** @param {number} size */
+	_ensureDrainBuf(size) {
+		if (this._drainBuf === null || this._drainBuf.byteLength < size) {
+			this._drainBuf = new Uint8Array(Math.min(this.cap, powerOfTwo(size)));
+		}
+		return this._drainBuf;
 	}
 
 	_drain() {
 		if (this.closed) return;
 		let writeRaw = 0;
-		for (;;) {
-			writeRaw = Atomics.load(this.i32, WRITE_IDX);
-			const write = writeRaw >>> 0;
-			const read = Atomics.load(this.i32, READ_IDX) >>> 0;
-			const avail = (write - read) >>> 0;
-			if (avail === 0) break;
-			// Copy everything out and free the ring space immediately (the
-			// producer's flush wait wakes on this advance), then parse frames
-			// from the private copy - framing never holds ring space hostage.
-			const carried = this.acc === null ? 0 : this.acc.length;
-			const buf = new Uint8Array(carried + avail);
-			if (carried > 0) buf.set(this.acc, 0);
-			const at = read & this.mask;
-			const firstPart = Math.min(avail, this.cap - at);
-			buf.set(this.data.subarray(at, at + firstPart), carried);
-			if (avail > firstPart) {
-				buf.set(this.data.subarray(0, avail - firstPart), carried + firstPart);
+		let drained = false;
+		try {
+			for (;;) {
+				writeRaw = Atomics.load(this.i32, WRITE_IDX);
+				const write = writeRaw >>> 0;
+				const read = Atomics.load(this.i32, READ_IDX) >>> 0;
+				const avail = (write - read) >>> 0;
+				if (avail === 0) break;
+				if (!drained) {
+					drained = true;
+					if (this.onDrainStart !== null) {
+						try { this.onDrainStart(); } catch { /* never wedge the drain */ }
+					}
+					if (this.closed) return;
+				}
+				// Copy everything out and free the ring space immediately (the
+				// producer's flush wait wakes on this advance), then parse frames
+				// from the private copy - framing never holds ring space hostage.
+				let completedPartial = null;
+				let tailLen = 0;
+				/** @type {Uint8Array | null} */
+				let tailBuf = null;
+				if (this._partial !== null) {
+					// O(K) linear straddling reassembly: copy directly from the ring
+					// into the single exact-sized frame buffer without re-allocating.
+					const need = this._partial.length - this._partialPos;
+					const take = Math.min(avail, need);
+					this._copyFromRing(this._partial, this._partialPos, read, take);
+					this._partialPos += take;
+					if (this._partialPos === this._partial.length) {
+						completedPartial = this._partial;
+						this._partial = null;
+						this._partialPos = 0;
+					}
+					tailLen = avail - take;
+					if (tailLen > 0) {
+						tailBuf = this._ensureDrainBuf(tailLen);
+						this._copyFromRing(tailBuf, 0, (read + take) >>> 0, tailLen);
+					}
+				} else {
+					tailLen = avail;
+					tailBuf = this._ensureDrainBuf(avail);
+					this._copyFromRing(tailBuf, 0, read, avail);
+				}
+				Atomics.store(this.i32, READ_IDX, (read + avail) | 0);
+				if (Atomics.load(this.i32, WRITER_WAITING) !== 0) {
+					Atomics.notify(this.i32, READ_IDX, 1);
+				}
+				if (completedPartial !== null) {
+					try {
+						this.onFrame(completedPartial);
+					} catch {
+						// A throwing consumer must not wedge the stream; the frame
+						// boundary is intact, continue with the next frame.
+					}
+					if (this.closed) return;
+				}
+				if (tailLen > 0) {
+					this._parseChunk(/** @type {Uint8Array} */ (tailBuf).subarray(0, tailLen));
+					if (this.closed) return;
+				}
 			}
-			Atomics.store(this.i32, READ_IDX, (read + avail) | 0);
-			Atomics.notify(this.i32, READ_IDX);
-			this.acc = buf;
-			this._parse();
-			if (this.closed) return;
+		} finally {
+			if (drained && this.onDrainEnd !== null) {
+				try { this.onDrainEnd(); } catch { /* never wedge the drain */ }
+			}
 		}
-		this._armWait(writeRaw);
+		if (!this.closed) this._armWait(writeRaw);
 	}
 
 	_parse() {
-		let buf = /** @type {Uint8Array} */ (this.acc);
+		const buf = this.acc;
+		if (buf === null || buf.length === 0) {
+			this.acc = null;
+			return;
+		}
+		this.acc = null;
+		this._parseChunk(buf);
+	}
+
+	/** @param {Uint8Array} chunk */
+	_parseChunk(chunk) {
 		let offset = 0;
-		while (buf.length - offset >= 4) {
-			// Unsigned. `|` yields a SIGNED 32-bit result, so a prefix with bit 31
-			// set decoded NEGATIVE - and a negative length passes every guard
-			// below: it is not greater than the ceiling, so the oversized refusal
-			// is skipped; `buf.length - offset - 4 < len` is false against a
-			// negative, so the wait-for-more-bytes break never fires; and
-			// `offset += 4 + len` drives the parse offset deeply negative, after
-			// which the loop emits empty frames four bytes at a time until it
-			// climbs back to zero. A corrupt or hostile prefix therefore wedged
-			// the reader thread that the ceiling exists to protect. Read as
-			// unsigned, the same bytes are simply an enormous frame, which is
-			// what they claim to be and what the ceiling already knows how to
-			// refuse.
+		if (this._partial !== null) {
+			const buf = this._partial;
+			const need = buf.length - this._partialPos;
+			const take = Math.min(need, chunk.length);
+			buf.set(chunk.subarray(0, take), this._partialPos);
+			this._partialPos += take;
+			offset += take;
+			if (this._partialPos < buf.length) return;
+			this._partial = null;
+			this._partialPos = 0;
+			try {
+				this.onFrame(buf);
+			} catch {
+				// Stream boundary intact; continue with the next frame.
+			}
+			if (this.closed) return;
+		}
+		if (this._hdrLen > 0 && offset < chunk.length) {
+			const needHdr = 4 - this._hdrLen;
+			const takeHdr = Math.min(needHdr, chunk.length - offset);
+			for (let i = 0; i < takeHdr; i++) this._hdrBuf[this._hdrLen + i] = chunk[offset + i];
+			this._hdrLen += takeHdr;
+			offset += takeHdr;
+			if (this._hdrLen < 4) return;
+			this._hdrLen = 0;
 			const len =
-				(buf[offset] | (buf[offset + 1] << 8) | (buf[offset + 2] << 16) | (buf[offset + 3] << 24)) >>> 0;
+				(this._hdrBuf[0] | (this._hdrBuf[1] << 8) | (this._hdrBuf[2] << 16) | (this._hdrBuf[3] << 24)) >>> 0;
 			if (len > this.maxFrameBytes) {
-				// Decided from the length PREFIX, before waiting for the rest: the
-				// point is not to allocate for it. Stopping the reader is the honest
-				// answer - the stream cannot be resynchronised past a frame this
-				// side refuses to hold, and continuing would mean reassembling it
-				// anyway just to skip it.
 				try { this.onOversized?.({ declaredBytes: len, maxFrameBytes: this.maxFrameBytes }); } catch { /* never wedge the drain */ }
 				this.close();
 				return;
 			}
-			if (buf.length - offset - 4 < len) break;
-			const frame = buf.subarray(offset, offset + 4 + len);
+			const buf = new Uint8Array(4 + len);
+			buf[0] = this._hdrBuf[0];
+			buf[1] = this._hdrBuf[1];
+			buf[2] = this._hdrBuf[2];
+			buf[3] = this._hdrBuf[3];
+			const takeBody = Math.min(len, chunk.length - offset);
+			if (takeBody > 0) buf.set(chunk.subarray(offset, offset + takeBody), 4);
+			offset += takeBody;
+			if (takeBody < len) {
+				this._partial = buf;
+				this._partialPos = 4 + takeBody;
+				return;
+			}
+			try {
+				this.onFrame(buf);
+			} catch {
+				// Stream boundary intact; continue with the next frame.
+			}
+			if (this.closed) return;
+		}
+		while (offset < chunk.length) {
+			const rem = chunk.length - offset;
+			if (rem < 4) {
+				for (let i = 0; i < rem; i++) this._hdrBuf[i] = chunk[offset + i];
+				this._hdrLen = rem;
+				return;
+			}
+			// Unsigned. `|` yields a SIGNED 32-bit result, so a prefix with bit 31
+			// set decoded NEGATIVE - and a negative length passes every guard
+			// below: it is not greater than the ceiling, so the oversized refusal
+			// is skipped; `rem - 4 < len` is false against a negative, so the
+			// wait-for-more-bytes branch never fires; and `offset += 4 + len`
+			// drives the parse offset deeply negative. Read as unsigned, the same
+			// bytes are simply an enormous frame, which the ceiling refuses before
+			// allocating.
+			const len =
+				(chunk[offset] | (chunk[offset + 1] << 8) | (chunk[offset + 2] << 16) | (chunk[offset + 3] << 24)) >>> 0;
+			if (len > this.maxFrameBytes) {
+				// Decided from the length PREFIX, before allocating: the point is
+				// not to allocate for it. Stopping the reader is the honest answer -
+				// the stream cannot be resynchronised past a frame this side refuses
+				// to hold, and continuing would mean reassembling it anyway just to
+				// skip it.
+				try { this.onOversized?.({ declaredBytes: len, maxFrameBytes: this.maxFrameBytes }); } catch { /* never wedge the drain */ }
+				this.close();
+				return;
+			}
+			if (rem - 4 < len) {
+				const buf = new Uint8Array(4 + len);
+				buf.set(chunk.subarray(offset, chunk.length), 0);
+				this._partial = buf;
+				this._partialPos = rem;
+				return;
+			}
+			const frame = chunk.subarray(offset, offset + 4 + len);
 			offset += 4 + len;
 			try {
 				this.onFrame(frame);
@@ -463,32 +689,39 @@ export class RingReader {
 				// boundary is intact, continue with the next frame.
 			}
 			if (this.closed) return;
-			buf = /** @type {Uint8Array} */ (this.acc);
 		}
-		this.acc = offset === 0 ? buf : (buf.length - offset > 0 ? buf.slice(offset) : null);
-		if (this.acc !== null && this.acc.length === 0) this.acc = null;
 	}
 
 	/**
 	 * Park until the producer advances the write position past the value the
-	 * empty verdict was computed from. As in the writer's flush wait, the
-	 * carried value is load-bearing: a producer advance (and its one notify)
-	 * landing between the empty check and this registration fails the
-	 * waitAsync compare and retries via microtask, instead of sleeping on the
-	 * post-advance value with bytes already in the ring.
+	 * empty verdict was computed from. Uses Dekker store-load ordering with
+	 * `READER_WAITING` so producer `notify()` can skip `Atomics.notify` when the
+	 * reader is actively draining without ever risking a lost wakeup.
 	 * @param {number} expectedWrite raw WRITE_IDX observed when avail hit 0
 	 */
 	_armWait(expectedWrite) {
 		if (this.waiting || this.closed) return;
 		this.waiting = true;
-		const res = Atomics.waitAsync(this.i32, WRITE_IDX, expectedWrite);
 		const resume = () => {
+			Atomics.store(this.i32, READER_WAITING, 0);
 			this.waiting = false;
 			if (this.closed) return;
 			this._drain();
 		};
+		// Dekker protocol: publish READER_WAITING = 1 BEFORE re-reading WRITE_IDX.
+		Atomics.store(this.i32, READER_WAITING, 1);
+		const currentWrite = Atomics.load(this.i32, WRITE_IDX);
+		if (currentWrite !== expectedWrite) {
+			Atomics.store(this.i32, READER_WAITING, 0);
+			microtask(resume);
+			return;
+		}
+		const res = Atomics.waitAsync(this.i32, WRITE_IDX, currentWrite);
 		if (res.async) res.value.then(resume);
-		else microtask(resume);
+		else {
+			Atomics.store(this.i32, READER_WAITING, 0);
+			microtask(resume);
+		}
 	}
 }
 
@@ -517,6 +750,10 @@ export class RingReader {
 const KIND_PUBLISH = 1;
 const KIND_PUBLISH_BATCHED = 2;
 const KIND_PUBLISH_COALESCED = 3;
+// Process-internal wire-publish variant: `data` already rides inside `envelope`'s
+// `"data":` field, so the sender skips a second `JSON.stringify(data)` and duplicate
+// UTF-8 payload bytes; the receiver extracts `JSON.parse(envelope).data` once.
+const KIND_PUBLISH_WIRE = 4;
 
 /** Keep non-string TextEncoder coercion at its original position. @param {any} value @returns {string | Uint8Array} */
 function prepareRelayText(value) { return typeof value === 'string' ? value : textEncoder.encode(value); }
@@ -529,13 +766,12 @@ function writeRelayText(out, view, offset, value, bytes) {
 }
 
 /**
- * Encode one relayed publish. Field semantics identical to the postMessage
- * form batchRelay ships. `data` must be JSON-serializable (it is by
- * construction: the envelope carrying the same value is already a JSON
- * string); a value that cannot stringify makes this THROW, and the caller
- * falls back to the structured-clone path for that message.
+ * Shared publish frame writer. When `scratch` is true, encodes into the module's
+ * reusable scratch buffer (valid until the next scratch encode); otherwise allocates
+ * an exact, independent, transferable `Uint8Array`. When `dataInEnvelope` is true
+ * and `data !== undefined`, uses `KIND_PUBLISH_WIRE` to avoid double JSON.
  */
-export function encodePublishFrame(topic, envelope, compress, seq, capability, event, data, origin, ord, birth, generation, epoch) {
+function writePublishFrame(scratch, dataInEnvelope, topic, envelope, compress, seq, capability, event, data, origin, ord, birth, generation, epoch) {
 	const topicB = prepareRelayText(topic), topicBytes = relayTextBytes(topicB);
 	const envB = prepareRelayText(envelope), envBytes = relayTextBytes(envB);
 	const hasSeq = typeof seq === 'number';
@@ -544,7 +780,9 @@ export function encodePublishFrame(topic, envelope, compress, seq, capability, e
 	const capBytes = capB === null ? 0 : relayTextBytes(capB);
 	const eventB = event !== undefined ? prepareRelayText(event) : null;
 	const eventBytes = eventB === null ? 0 : relayTextBytes(eventB);
-	const dataB = data !== undefined ? prepareRelayText(JSON.stringify(data)) : null;
+	const hasData = data !== undefined;
+	const useWireKind = dataInEnvelope && hasData;
+	const dataB = hasData && !useWireKind ? prepareRelayText(JSON.stringify(data)) : null;
 	const dataBytes = dataB === null ? 0 : relayTextBytes(dataB);
 	const hasOrigin = typeof origin === 'number' && typeof ord === 'number' && typeof birth === 'number';
 	const hasGeneration = hasOrigin && Number.isSafeInteger(generation) && generation > 0;
@@ -557,18 +795,28 @@ export function encodePublishFrame(topic, envelope, compress, seq, capability, e
 	if (hasOrigin) len += 4 + 8 + 8;
 	if (hasGeneration) len += 8;
 	if (hasEpoch) len += 4;
-	// A dedicated allocation owns exactly this frame; every byte is written below.
-	const view = Buffer.allocUnsafeSlow(4 + len);
-	const out = new Uint8Array(view.buffer);
-	const dv = new DataView(out.buffer);
+	const total = 4 + len;
+	let out;
+	let view;
+	let dv;
+	if (scratch) {
+		const acquired = acquireEncodeScratch(total);
+		out = acquired.out;
+		view = acquired.view;
+		dv = acquired.dv;
+	} else {
+		out = new Uint8Array(total);
+		view = Buffer.from(out.buffer, 0, total);
+		dv = new DataView(out.buffer, 0, total);
+	}
 	dv.setUint32(0, len, true);
-	out[4] = KIND_PUBLISH;
+	out[4] = useWireKind ? KIND_PUBLISH_WIRE : KIND_PUBLISH;
 	out[5] =
 		(compress ? 1 : 0) |
 		(hasSeq ? 2 : 0) |
 		(capB !== null ? 4 : 0) |
 		(eventB !== null ? 8 : 0) |
-		(dataB !== null ? 16 : 0) |
+		(hasData ? 16 : 0) |
 		(hasOrigin ? 32 : 0) |
 		(hasGeneration ? 64 : 0) |
 		(hasEpoch ? 128 : 0);
@@ -588,7 +836,58 @@ export function encodePublishFrame(topic, envelope, compress, seq, capability, e
 	}
 	if (hasGeneration) { dv.setFloat64(o, generation, true); o += 8; }
 	if (hasEpoch) { dv.setUint32(o, /** @type {number} */ (epoch), true); o += 4; }
-	return out;
+	return scratch ? out.subarray(0, total) : out;
+}
+
+/**
+ * Encode one relayed publish. Field semantics identical to the postMessage
+ * form batchRelay ships. `data` must be JSON-serializable (it is by
+ * construction: the envelope carrying the same value is already a JSON
+ * string); a value that cannot stringify makes this THROW, and the caller
+ * falls back to the structured-clone path for that message.
+ */
+export function encodePublishFrame(topic, envelope, compress, seq, capability, event, data, origin, ord, birth, generation, epoch) {
+	return writePublishFrame(false, false, topic, envelope, compress, seq, capability, event, data, origin, ord, birth, generation, epoch);
+}
+
+/**
+ * Hot-path publish frame encoder using the reusable scratch buffer.
+ * Returned view is valid only until the next scratch encode call.
+ */
+export function encodePublishFrameScratch(topic, envelope, compress, seq, capability, event, data, origin, ord, birth, generation, epoch, dataInEnvelope = false) {
+	return writePublishFrame(true, dataInEnvelope, topic, envelope, compress, seq, capability, event, data, origin, ord, birth, generation, epoch);
+}
+
+/**
+ * Shared batched publish frame writer.
+ * @param {boolean} scratch
+ * @param {any} events
+ * @param {boolean} [compress]
+ */
+function writePublishBatchedFrame(scratch, events, compress) {
+	const eventsJson = JSON.stringify(events) ?? '';
+	const eventsBytes = Buffer.byteLength(eventsJson);
+	const len = 1 + 1 + 4 + eventsBytes;
+	const total = 4 + len;
+	let out;
+	let view;
+	let dv;
+	if (scratch) {
+		const acquired = acquireEncodeScratch(total);
+		out = acquired.out;
+		view = acquired.view;
+		dv = acquired.dv;
+	} else {
+		out = new Uint8Array(total);
+		view = Buffer.from(out.buffer, 0, total);
+		dv = new DataView(out.buffer, 0, total);
+	}
+	dv.setUint32(0, len, true);
+	out[4] = KIND_PUBLISH_BATCHED;
+	out[5] = compress ? 1 : 0;
+	dv.setUint32(6, eventsBytes, true);
+	view.write(eventsJson, 10, eventsBytes, 'utf8');
+	return scratch ? out.subarray(0, total) : out;
 }
 
 /**
@@ -596,19 +895,58 @@ export function encodePublishFrame(topic, envelope, compress, seq, capability, e
  * `events` cannot stringify; the caller falls back to structured clone.
  */
 export function encodePublishBatchedFrame(events, compress) {
-	const eventsJson = JSON.stringify(events) ?? '';
-	const eventsBytes = Buffer.byteLength(eventsJson);
-	const len = 1 + 1 + 4 + eventsBytes;
-	// Keep the writer's dedicated allocation and expose a plain frame view.
-	const view = Buffer.allocUnsafeSlow(4 + len);
-	const out = new Uint8Array(view.buffer);
-	const dv = new DataView(out.buffer);
+	return writePublishBatchedFrame(false, events, compress);
+}
+
+/**
+ * Hot-path batched publish encoder using the reusable scratch buffer.
+ * Returned view is valid only until the next scratch encode call.
+ */
+export function encodePublishBatchedFrameScratch(events, compress) {
+	return writePublishBatchedFrame(true, events, compress);
+}
+
+/**
+ * Shared coalesced frame writer.
+ * @param {boolean} scratch
+ * @param {string} topic
+ * @param {string} event
+ * @param {string} key
+ * @param {string} json
+ */
+function writePublishCoalescedFrame(scratch, topic, event, key, json) {
+	const topicB = prepareRelayText(topic), topicBytes = relayTextBytes(topicB);
+	const eventB = prepareRelayText(event), eventBytes = relayTextBytes(eventB);
+	const keyB = prepareRelayText(key), keyBytes = relayTextBytes(keyB);
+	const dataB = prepareRelayText(json), dataBytes = relayTextBytes(dataB);
+	const len = 1 + 1 + 2 + topicBytes + 2 + eventBytes + 4 + keyBytes + 4 + dataBytes;
+	const total = 4 + len;
+	let out;
+	let view;
+	let dv;
+	if (scratch) {
+		const acquired = acquireEncodeScratch(total);
+		out = acquired.out;
+		view = acquired.view;
+		dv = acquired.dv;
+	} else {
+		out = new Uint8Array(total);
+		view = Buffer.from(out.buffer, 0, total);
+		dv = new DataView(out.buffer, 0, total);
+	}
 	dv.setUint32(0, len, true);
-	out[4] = KIND_PUBLISH_BATCHED;
-	out[5] = compress ? 1 : 0;
-	dv.setUint32(6, eventsBytes, true);
-	view.write(eventsJson, 10, eventsBytes, 'utf8');
-	return out;
+	out[4] = KIND_PUBLISH_COALESCED;
+	out[5] = 0;
+	let o = 6;
+	dv.setUint16(o, topicBytes, true); o += 2;
+	writeRelayText(out, view, o, topicB, topicBytes); o += topicBytes;
+	dv.setUint16(o, eventBytes, true); o += 2;
+	writeRelayText(out, view, o, eventB, eventBytes); o += eventBytes;
+	dv.setUint32(o, keyBytes, true); o += 4;
+	writeRelayText(out, view, o, keyB, keyBytes); o += keyBytes;
+	dv.setUint32(o, dataBytes, true); o += 4;
+	writeRelayText(out, view, o, dataB, dataBytes);
+	return scratch ? out.subarray(0, total) : out;
 }
 
 /**
@@ -620,26 +958,19 @@ export function encodePublishBatchedFrame(events, compress) {
  * @param {string} json
  */
 export function encodePublishCoalescedFrame(topic, event, key, json) {
-	const topicB = textEncoder.encode(topic);
-	const eventB = textEncoder.encode(event);
-	const keyB = textEncoder.encode(key);
-	const dataB = textEncoder.encode(json);
-	const len = 1 + 1 + 2 + topicB.length + 2 + eventB.length + 4 + keyB.length + 4 + dataB.length;
-	const out = new Uint8Array(4 + len);
-	const dv = new DataView(out.buffer);
-	dv.setUint32(0, len, true);
-	out[4] = KIND_PUBLISH_COALESCED;
-	out[5] = 0;
-	let o = 6;
-	dv.setUint16(o, topicB.length, true); o += 2;
-	out.set(topicB, o); o += topicB.length;
-	dv.setUint16(o, eventB.length, true); o += 2;
-	out.set(eventB, o); o += eventB.length;
-	dv.setUint32(o, keyB.length, true); o += 4;
-	out.set(keyB, o); o += keyB.length;
-	dv.setUint32(o, dataB.length, true); o += 4;
-	out.set(dataB, o);
-	return out;
+	return writePublishCoalescedFrame(false, topic, event, key, json);
+}
+
+/**
+ * Hot-path coalesced frame encoder using the reusable scratch buffer.
+ * Returned view is valid only until the next scratch encode call.
+ * @param {string} topic
+ * @param {string} event
+ * @param {string} key
+ * @param {string} json
+ */
+export function encodePublishCoalescedFrameScratch(topic, event, key, json) {
+	return writePublishCoalescedFrame(true, topic, event, key, json);
 }
 
 /**
@@ -650,7 +981,7 @@ export function encodePublishCoalescedFrame(topic, event, key, json) {
 export function decodeRelayFrame(frame) {
 	const dv = new DataView(frame.buffer, frame.byteOffset, frame.byteLength);
 	const kind = frame[4];
-	if (kind === KIND_PUBLISH) {
+	if (kind === KIND_PUBLISH || kind === KIND_PUBLISH_WIRE) {
 		const flags = frame[5];
 		let o = 6;
 		const topicLen = dv.getUint16(o, true); o += 2;
@@ -671,8 +1002,12 @@ export function decodeRelayFrame(frame) {
 		}
 		let data;
 		if (flags & 16) {
-			const n = dv.getUint32(o, true); o += 4;
-			data = JSON.parse(textDecoder.decode(frame.subarray(o, o + n))); o += n;
+			if (kind === KIND_PUBLISH_WIRE) {
+				data = JSON.parse(envelope).data;
+			} else {
+				const n = dv.getUint32(o, true); o += 4;
+				data = JSON.parse(textDecoder.decode(frame.subarray(o, o + n))); o += n;
+			}
 		}
 		let origin;
 		let ord;

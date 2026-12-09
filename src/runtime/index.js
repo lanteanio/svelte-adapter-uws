@@ -768,18 +768,31 @@ if (is_primary) {
 			// the primary never parses relay traffic, it moves bytes. Ring
 			// activity also proves the worker alive (the same reasoning as the
 			// any-postMessage-advances-the-heartbeat rule: a worker saturating
-			// the relay is busy, not dead).
+			// the relay is busy, not dead). Sample the heartbeat clock once per
+			// drain and defer peer Atomics.notify to onDrainEnd (at most one
+			// wake-up per touched peer per drain).
+			/** @type {Array<RingWriter>} */
+			const touchedPeerWriters = [];
 			meta.ringReader = new RingReader(relay_ring.up, (frame) => {
-				meta.lastHeartbeat = monotonicNow();
 				for (const [w, m] of workers) {
 					if (w !== worker && m.ringWriter !== null && relayRingEligible(m)) {
-						const accepted = m.ringWriter.write(frame);
-						if (accepted) {
-							m.ringWriter.notify();
+						const peerWriter = m.ringWriter;
+						const wasDirty = peerWriter.needsNotify;
+						if (peerWriter.write(frame) && !wasDirty && peerWriter.needsNotify) {
+							touchedPeerWriters.push(peerWriter);
 						}
 					}
 				}
 			}, {
+				onDrainStart: () => {
+					meta.lastHeartbeat = monotonicNow();
+				},
+				onDrainEnd: () => {
+					for (let i = 0; i < touchedPeerWriters.length; i++) {
+						touchedPeerWriters[i].flushNotify();
+					}
+					touchedPeerWriters.length = 0;
+				},
 				// Generous headroom over the sender's ENVELOPE ceiling: a frame also
 				// carries the topic, the event, the raw payload and the stream
 				// stamps, so it is legitimately a multiple of the envelope it was

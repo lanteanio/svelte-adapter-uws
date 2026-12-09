@@ -1,8 +1,8 @@
 import { parentPort, threadId } from 'node:worker_threads';
-import { clearTimer, setTimer } from '../runtime.js';
+import { clearImmediateTimer, setImmediateTimer } from '../runtime.js';
 import { createRelayOrdinalStreams } from '../utils/relay-streams.js';
-import { streamTracking } from './state.js';
-import { encodePublishFrame, encodePublishBatchedFrame, encodePublishCoalescedFrame } from '../relay-ring.js';
+import { envelopePrefixCache, streamTracking } from './state.js';
+import { encodePublishFrameScratch, encodePublishBatchedFrameScratch, encodePublishCoalescedFrameScratch } from '../relay-ring.js';
 
 /**
  * Per-topic outbound relay streams: what this worker has handed to the relay.
@@ -62,7 +62,7 @@ function nextRelayOrdinal(topic) {
 /** @type {Array<RelayQueued> | null} */
 let relayBatch = null;
 
-/** @type {ReturnType<typeof setTimeout> | null} */
+/** @type {ReturnType<typeof setImmediate> | null} */
 let relayTimer = null;
 
 /**
@@ -87,7 +87,7 @@ export function setRelayRingWriter(writer) {
  */
 export function closeRelayRingWriter() {
 	if (relayTimer !== null) {
-		clearTimer(relayTimer);
+		clearImmediateTimer(relayTimer);
 		relayTimer = null;
 	}
 	relayBatch = null;
@@ -220,7 +220,10 @@ export function batchRelay(topic, envelope, compress, seq, capability, event, da
 /** @param {RelayQueued} message @param {boolean} commit */
 function queueRelay(message, commit) {
 	if (commit) {
-		if (relayTimer !== null) clearTimer(relayTimer);
+		if (relayTimer !== null) {
+			clearImmediateTimer(relayTimer);
+			relayTimer = null;
+		}
 		if (relayBatch === null) relayBatch = [message];
 		else relayBatch.push(message);
 		return flushRelayBatch(message);
@@ -230,11 +233,11 @@ function queueRelay(message, commit) {
 	return true;
 }
 
-/** Open the per-tick relay batch: the first queued message of a tick arms its flush. */
+/** Open the per-turn relay batch: the first queued message arms a same-turn setImmediate flush. */
 function armRelayBatch() {
 	relayBatch = [];
-	relayTimer = setTimer(flushRelayBatch, 0);
-	if (relayTimer.unref) relayTimer.unref();
+	relayTimer = setImmediateTimer(flushRelayBatch);
+	if (relayTimer && relayTimer.unref) relayTimer.unref();
 }
 
 /**
@@ -300,9 +303,17 @@ function flushRelayBatch(commit) {
 		for (const m of admitted) {
 			let frame;
 			try {
-				frame = m.coalesced === true
-					? encodePublishCoalescedFrame(m.topic, /** @type {string} */ (m.event), /** @type {string} */ (m.key), /** @type {string} */ (m.json))
-					: encodePublishFrame(m.topic, m.envelope, m.compress, m.seq, m.capability, m.event, m.data, m.origin, m.ord, m.birth, m.generation, m.epoch);
+				if (m.coalesced === true) {
+					frame = encodePublishCoalescedFrameScratch(m.topic, /** @type {string} */ (m.event), /** @type {string} */ (m.key), /** @type {string} */ (m.json));
+				} else {
+					let dataInEnvelope = false;
+					if (m.data !== undefined && typeof m.event === 'string' && typeof m.topic === 'string' && typeof m.envelope === 'string') {
+						const byTopic = /** @type {Map<string, string> | undefined} */ (/** @type {any} */ (envelopePrefixCache.get(m.event)));
+						const prefix = byTopic !== undefined ? byTopic.get(m.topic) : undefined;
+						if (prefix !== undefined && m.envelope.startsWith(prefix)) dataInEnvelope = true;
+					}
+					frame = encodePublishFrameScratch(m.topic, m.envelope, m.compress, m.seq, m.capability, m.event, m.data, m.origin, m.ord, m.birth, m.generation, m.epoch, dataInEnvelope);
+				}
 			} catch {
 				// Unreachable by construction (`data` produced the JSON
 				// envelope, so it stringifies) - but a defensive fallback
@@ -438,7 +449,7 @@ export function relayBatched(events, compress) {
 	if (ringWriter !== null) {
 		let frame;
 		try {
-			frame = encodePublishBatchedFrame(events, compress);
+			frame = encodePublishBatchedFrameScratch(events, compress);
 		} catch {
 			if (parentPort === null) return false;
 			try {

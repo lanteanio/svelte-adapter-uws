@@ -9,6 +9,9 @@ import { describe, it, expect } from 'vitest';
 import { Worker } from 'node:worker_threads';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
+	HEADER_BYTES,
+	WRITE_IDX,
+	READ_IDX,
 	createRelayRingBuffer,
 	RingWriter,
 	RingReader,
@@ -578,15 +581,15 @@ describe('ring stream', () => {
 	it('writer: a consumer advance in the check/register gap does not strand the pending flush', async () => {
 		const sab = createRelayRingBuffer(1024);
 		const writer = new RingWriter(sab);
-		const i32 = new Int32Array(sab, 0, 16);
+		const i32 = new Int32Array(sab, 0, HEADER_BYTES / 4);
 		writer.write(new Uint8Array(writer.cap)); // fills the ring exactly
 		writer.flushArmed = true; // hold registration open across the gap
 		const extra = encodePublishFrame('t', '{}', false, 1, undefined, undefined, undefined);
 		writer.write(extra); // failed push: verdict computed, spill queued
 		expect(writer.pendingBytes).toBe(extra.length);
 		// The consumer drains everything and sends its ONE notify inside the gap.
-		Atomics.store(i32, 8, Atomics.load(i32, 0));
-		Atomics.notify(i32, 8);
+		Atomics.store(i32, READ_IDX, Atomics.load(i32, WRITE_IDX));
+		Atomics.notify(i32, READ_IDX);
 		writer.flushArmed = false;
 		writer._armFlush(); // registers AFTER the advance the old code slept through
 		await until(() => writer.pendingBytes === 0);
