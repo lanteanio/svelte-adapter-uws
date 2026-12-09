@@ -29,7 +29,7 @@ export const SHARED_WIRE_ID_BASE = 1;
  * a cohort refcount. The real handler uses ONE process/worker-global instance (a
  * client only ever talks to its home worker); the in-process test harness creates one
  * PER server so two test servers never co-mingle ids or refcounts.
- * @returns {{ acquire(topic: string): number, release(topic: string): void, get(topic: string): (number | undefined), refs(topic: string): number, acquireJson(topic: string): void, releaseJson(topic: string): void, jsonRefs(topic: string): number, cohortRefs(topic: string): number, reset(): void }}
+ * @returns {{ acquire(topic: string): number, release(topic: string): (number | undefined), get(topic: string): (number | undefined), refs(topic: string): number, acquireJson(topic: string): void, releaseJson(topic: string): void, jsonRefs(topic: string): number, cohortRefs(topic: string): number, reset(): void }}
  */
 export function createSharedWireIdTable() {
 	/** @type {Map<string, { id: number, refs: number }>} */
@@ -48,8 +48,12 @@ export function createSharedWireIdTable() {
 		},
 		release(topic) {
 			const entry = byTopic.get(topic);
-			if (entry === undefined) return;
-			if (--entry.refs <= 0) byTopic.delete(topic);
+			if (entry === undefined) return undefined;
+			if (--entry.refs <= 0) {
+				byTopic.delete(topic);
+				return entry.id;
+			}
+			return undefined;
 		},
 		get(topic) {
 			const entry = byTopic.get(topic);
@@ -184,9 +188,11 @@ const _default = createSharedWireIdTable();
  */
 export const acquireSharedWireId = _default.acquire;
 /**
- * Release one cohort reference; reclaims the entry (retires the id) on the last one.
+ * Release one cohort reference; reclaims the entry (retires the id) on the last one
+ * and returns the retired numeric id, or undefined if refs remain or no entry existed.
  * Safe to call for a topic with no entry.
  * @param {string} topic
+ * @returns {number | undefined}
  */
 export const releaseSharedWireId = _default.release;
 /**

@@ -135,13 +135,20 @@ function describe(payload, binary, topic) {
 	if (value.type === 'batch') {
 		const events = value.events;
 		if (!Array.isArray(events) || events.length === 0) throw new TypeError('Invalid delivery batch');
+		const defaultTopic = typeof value.topic === 'string' ? value.topic : null;
+		const defaultEvent = typeof value.event === 'string' ? value.event : null;
 		const messages = new Array(events.length);
 		for (let i = 0; i < events.length; i++) {
 			const item = events[i];
-			if (item === null || typeof item !== 'object' || typeof item.topic !== 'string') {
+			if (item === null || typeof item !== 'object') {
 				throw new TypeError('Unattributed batch delivery');
 			}
-			messages[i] = message(item.topic, item.event ?? null, item.data, false);
+			const itemTopic = typeof item.topic === 'string' ? item.topic : defaultTopic;
+			if (itemTopic === null) {
+				throw new TypeError('Unattributed batch delivery');
+			}
+			const itemEvent = item.event !== undefined ? item.event : defaultEvent;
+			messages[i] = message(itemTopic, itemEvent ?? null, item.data, false);
 		}
 		return Object.freeze(messages);
 	}

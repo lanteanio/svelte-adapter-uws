@@ -193,22 +193,18 @@ describeUWS('shared binary fan-out via cohort topics', () => {
 		await until(() => peer.frames.binary.length === binBeforeTopic + 1);
 		expect(parseBinaryFrame(peer.frames.binary.at(-1)).topicId).toBe(originalId);
 
-		// Unsubscribing TOPIC leaves an idle slot that a new subscribed topic reclaims.
+		// Unsubscribing TOPIC eagerly prunes its now-empty slot so a new subscribed topic promotes cleanly.
 		peer.ws.send(JSON.stringify({ type: 'unsubscribe', topic: TOPIC }));
 		await subscribeOne('barrier', nextRef++);
-		// Drive reclamation until TOPIC's now-idle slot is evicted.
-		for (let i = 0; i < cap && registry.has(TOPIC); i++) {
-			publish('barrier');
-		}
 		expect(registry.has(TOPIC)).toBe(false);
+		publish('barrier');
 		expect(registry.has('barrier')).toBe(true);
 
 		// Re-subscribing and publishing TOPIC after another slot opens draws a fresh higher ID.
 		peer.ws.send(JSON.stringify({ type: 'unsubscribe', topic: 'barrier' }));
 		await subscribeOne(TOPIC, nextRef++);
-		for (let i = 0; i < cap && !registry.has(TOPIC); i++) {
-			publish(TOPIC);
-		}
+		expect(registry.has('barrier')).toBe(false);
+		publish(TOPIC);
 		expect(registry.has(TOPIC)).toBe(true);
 		await until(() => peer.frames.wireIds.some((w) => w.topic === TOPIC && w.id > originalId));
 		const freshId = peer.frames.wireIds.filter((w) => w.topic === TOPIC).at(-1).id;

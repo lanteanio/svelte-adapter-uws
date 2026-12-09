@@ -22,8 +22,8 @@ import { emitOperationalEvent, formatDiagnostic, diagnosticError } from './diagn
 import { privateValueMetadata } from './utils/observability-privacy.js';
 import { probeOsPressureSources, emitPressureMetricTelemetry } from './utils/os-pressure.js';
 import { parseCookies, createCookies } from './cookies.js';
-import { mimeLookup, parse_as_bytes, parse_origin, writeChunkWithBackpressure, drainCoalesced, computePressureReason, computeTopPublishers, nextTopicSeq, createHlc, processEpoch, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, esc, isValidWireTopic, createScopedTopic, isOriginAllowed, isAuthOriginAccepted, canonicalizeAllowedOrigins, describeUnsafeSameOriginConfig, addressScope, createUpgradeAdmission, negotiateRejection, buildAccessibleCapacityRefusalPage, isCursorLaneUpgrade, resolveWaitingRoom, createWaitingRoomRequest, sendWaitingRoomPage, jitterRetryAfter, REFUSAL_RETRY_AFTER_SECONDS, createPollCounter, containMetricInstrument, mirrorRegistry, beginMetricRegistration, createPreAttachCounter, readFdLimits, countOpenFds, applyCapacityReason, createPosture, recordAdmissionRefusal, resolveRequestId, assert, fatal, readAssertionCounts, wireAssertionMetrics, beginPendingSubscribe, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, releaseDerivedSubscriptions, pendingSubscribeTotal, hasAnyPrefixSubscribeGate, runPrefixSubscribeGate, setSubscriptionAccountingHook, addLogicalSubscription, removeLogicalSubscription, accountClosedLogicalSubscriptions, isSettledSubscriptionRegistry, isSubscriptionSettled, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_COALESCED, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_PENDING_RESUMES, WS_STATS, WS_PLATFORM, CARRY_REQUEST_ID, CARRY_TRACE_CONTEXT, WS_CONNECTION_PERMIT, WS_CAPS, WS_TOPIC_IDS, WS_WIRE_STATE, WS_LEASE, WS_SHARED_COHORTS, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_RESUMES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, TOPIC_SEQS_WARN_THRESHOLD, PUBLISH_WARN_DEDUP_MAX } from './utils.js';
-import { buildBinaryFrame, allocWireId, wireIdAnnounce, createCapCounts, createLeaseState, leasePressureValue, leaseGrantSize, leaseReportedSaturation, samplePressureValue, leaseGrantFrame, controlFrameTooLargeFrame, isControlFramePrefix, DEFAULT_GRANT, WIRE_CLOCK_SYNC_TAG, buildClockSyncPong, parseClockSyncPing } from './wire.js';
+import { mimeLookup, parse_as_bytes, parse_origin, writeChunkWithBackpressure, drainCoalesced, computePressureReason, computeTopPublishers, nextTopicSeq, createHlc, processEpoch, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, esc, isValidWireTopic, createScopedTopic, isOriginAllowed, isAuthOriginAccepted, canonicalizeAllowedOrigins, describeUnsafeSameOriginConfig, addressScope, createUpgradeAdmission, negotiateRejection, buildAccessibleCapacityRefusalPage, isCursorLaneUpgrade, resolveWaitingRoom, createWaitingRoomRequest, sendWaitingRoomPage, jitterRetryAfter, REFUSAL_RETRY_AFTER_SECONDS, createPollCounter, containMetricInstrument, mirrorRegistry, beginMetricRegistration, createPreAttachCounter, readFdLimits, countOpenFds, applyCapacityReason, createPosture, recordAdmissionRefusal, resolveRequestId, assert, fatal, readAssertionCounts, wireAssertionMetrics, beginPendingSubscribe, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, releaseDerivedSubscriptions, pendingSubscribeTotal, hasAnyPrefixSubscribeGate, runPrefixSubscribeGate, setSubscriptionAccountingHook, addLogicalSubscription, removeLogicalSubscription, accountClosedLogicalSubscriptions, isSettledSubscriptionRegistry, isSubscriptionSettled, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_COALESCED, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_PENDING_RESUMES, WS_STATS, WS_PLATFORM, CARRY_REQUEST_ID, CARRY_TRACE_CONTEXT, WS_CONNECTION_PERMIT, WS_CAPS, WS_TOPIC_IDS, WS_WIRE_STATE, WS_LEASE, WS_SHARED_COHORTS, WS_ANNOUNCED_SHARED_IDS, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_RESUMES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, TOPIC_SEQS_WARN_THRESHOLD, PUBLISH_WARN_DEDUP_MAX } from './utils.js';
+import { buildBinaryFrame, allocWireId, wireIdAnnounce, createCapCounts, createLeaseState, leasePressureValue, leaseGrantSize, leaseReportedSaturation, samplePressureValue, leaseGrantFrame, controlFrameTooLargeFrame, isControlFramePrefix, DEFAULT_GRANT, WIRE_CLOCK_SYNC_TAG, buildClockSyncPong, parseClockSyncPing, HELLO_OK_CAP, WIRE_ID_BATCH_CAP, helloOkFrame, wireIdRetireFrame, evictUnsubscribedTopicWireIds } from './wire.js';
 import { dispatchIngressFrame, bindIngress, ingressOkFrame, ingressBoundFrame, ingressRefusedFrame, WIRE_INGRESS_CAP } from './handler/ingress.js';
 import { registerGameIngress, gameLaneClusterSafe, relayClientGame, GAME_FANOUT_CAP } from './handler/game-ingress.js';
 import { WS_CURSOR_MOVE_DISPATCH, dispatchCursorMoveToMessageHook, registerCursorMoveIngress } from './handler/cursor-ingress.js';
@@ -56,7 +56,7 @@ import { sendControl, CONTROL_REFUSED, CONTROL_GONE } from './handler/control-eg
 import { authorizeResumeTopics, replayDeniedFrame, resumedFrame, takeDeferredRecover, takeDeferredRecovers, returnDeferredRecover } from './utils/resume-authorization.js';
 import { LIVENESS_CAP, LIVENESS_FRAME, isLivenessProbe } from './handler/liveness.js';
 import { ensureWireId, ensureWireState, wireStatePoisoned, poisonWireState, detachWireStates } from './handler/wire-state.js';
-import { joinSharedCohort, leaveSharedCohort, releaseSharedJsonCohorts } from './handler/cohort.js';
+import { joinSharedCohort, joinSharedCohortsBatch, leaveSharedCohort, pruneSharedTopic, releaseSharedJsonCohorts } from './handler/cohort.js';
 import { beginResumeCapture, discardResumeCapture, flushResumeTopic, coveredSeqFor } from './handler/resume-buffer.js';
 import { signalRelayGaps, signalRelayStreamReset } from './handler/lifecycle.js';
 import { releaseSharedWireId } from './handler/shared-wire-id.js';
@@ -3043,46 +3043,71 @@ if (WS_ENABLED) {
 							}
 						})();
 					}
-					if (msg.type === 'unsubscribe' && typeof msg.topic === 'string') {
-						// A client unsubscribing while its OWN subscribe for the same topic is
-						// still parked in an async authorization hook is the same TOCTOU
-						// platform.unsubscribe has: the membership does not exist yet, so
-						// removing it is a no-op and the parked subscribe installs it after the
-						// app's unsubscribe hook has already run. Tombstone it so the landing
-						// discards the grant.
-						tombstonePendingSubscribe(ud, msg.topic);
-						// The observer taps are authority derived from the base topic. A
-						// client-driven revocation must release them just like
-						// platform.unsubscribe does; otherwise leaving `room` removes the
-						// base membership while `__cursor:room` / `__presence:room` keeps
-						// delivering private fan-out (and cursor keeps accepting writes).
-						releaseDerivedSubscriptions(ws, msg.topic);
-						ws.unsubscribe(msg.topic);
+					if ((msg.type === 'unsubscribe' && typeof msg.topic === 'string') ||
+						(msg.type === 'unsubscribe-batch' && Array.isArray(msg.topics))) {
+						const isBatch = msg.type === 'unsubscribe-batch';
+						const topics = isBatch ? msg.topics : [msg.topic];
+						const limit = isBatch ? Math.min(topics.length, 256) : 1;
 						const udSubs = ud[WS_SUBSCRIPTIONS];
 						assert(udSubs instanceof Set, 'subs.shape-unsubscribe', null);
-						removeLogicalSubscription(udSubs, msg.topic);
-						// Read and write are granted together and are dropped together,
-						// on this path as on platform.unsubscribe and the plugin evict
-						// primitive. The client-driven `game` lane carries no topic, so
-						// a binding left behind here keeps publishing into a room the
-						// sender just left.
-						if (ud[WS_PUBLISH_GRANT] === msg.topic) ud[WS_PUBLISH_GRANT] = undefined;
-						// Drop the cohort memberships + release the shared wire-id ref for a
-						// shared topic, so an unsubscribed client stops receiving its
-						// cohort-split publishes. No-op for an ordinary topic.
-						{
-							const sharedEntry = sharedTopics.get(msg.topic);
-							if (sharedEntry !== undefined) leaveSharedCohort(ws, ud, msg.topic, sharedEntry);
+						/** @type {number[] | null} */
+						let retiredIds = null;
+						for (let i = 0; i < limit; i++) {
+							if (isBatch && (isClosePending(ws) || isSettledSubscriptionRegistry(udSubs))) break;
+							const topic = topics[i];
+							if (typeof topic !== 'string') continue;
+							// A client unsubscribing while its OWN subscribe for the same topic is
+							// still parked in an async authorization hook is the same TOCTOU
+							// platform.unsubscribe has: the membership does not exist yet, so
+							// removing it is a no-op and the parked subscribe installs it after the
+							// app's unsubscribe hook has already run. Tombstone it so the landing
+							// discards the grant.
+							tombstonePendingSubscribe(ud, topic);
+							// The observer taps are authority derived from the base topic. A
+							// client-driven revocation must release them just like
+							// platform.unsubscribe does; otherwise leaving `room` removes the
+							// base membership while `__cursor:room` / `__presence:room` keeps
+							// delivering private fan-out (and cursor keeps accepting writes).
+							releaseDerivedSubscriptions(ws, topic);
+							if (isBatch) {
+								try { ws.unsubscribe(topic); }
+								catch { counters.closedWsAborts++; break; }
+							} else {
+								ws.unsubscribe(topic);
+							}
+							removeLogicalSubscription(udSubs, topic);
+							// Read and write are granted together and are dropped together,
+							// on this path as on platform.unsubscribe and the plugin evict
+							// primitive. The client-driven `game` lane carries no topic, so
+							// a binding left behind here keeps publishing into a room the
+							// sender just left.
+							if (ud[WS_PUBLISH_GRANT] === topic) ud[WS_PUBLISH_GRANT] = undefined;
+							// Drop the cohort memberships + release the shared wire-id ref for a
+							// shared topic, so an unsubscribed client stops receiving its
+							// cohort-split publishes. No-op for an ordinary topic.
+							const sharedEntry = sharedTopics.get(topic);
+							if (sharedEntry !== undefined) {
+								const retired = leaveSharedCohort(ws, ud, topic, sharedEntry, true);
+								if (retired !== undefined) (retiredIds ??= []).push(retired);
+							}
+							if (wsDebug) console.log(formatDiagnostic({
+								source: 'svelte-adapter-uws',
+								component: 'runtime.subscription',
+								event: 'runtime.subscription.removed',
+								severity: 'debug',
+								message: 'A client topic subscription was removed.',
+								attributes: { topicRef: privateValueMetadata(topic, 'topic').ref }
+							}));
+							runUnsubscribeHook(wsModule.unsubscribe, ws, topic, { platform: connPlatform });
 						}
-						if (wsDebug) console.log(formatDiagnostic({
-							source: 'svelte-adapter-uws',
-							component: 'runtime.subscription',
-							event: 'runtime.subscription.removed',
-							severity: 'debug',
-							message: 'A client topic subscription was removed.',
-							attributes: { topicRef: privateValueMetadata(msg.topic, 'topic').ref }
-						}));
-						runUnsubscribeHook(wsModule.unsubscribe, ws, msg.topic, { platform: connPlatform });
+						const evicted = evictUnsubscribedTopicWireIds(ud, WS_TOPIC_IDS, WS_SUBSCRIPTIONS);
+						if (evicted.length > 0) {
+							if (retiredIds === null) retiredIds = evicted;
+							else for (let i = 0; i < evicted.length; i++) retiredIds.push(evicted[i]);
+						}
+						if (retiredIds !== null && retiredIds.length > 0 && !isClosePending(ws) && !isSettledSubscriptionRegistry(udSubs) && ud[WS_CAPS]?.has(WIRE_ID_BATCH_CAP)) {
+							sendControl(ws, wireIdRetireFrame(retiredIds));
+						}
 						return;
 					}
 					if (msg.type === 'subscribe-batch' && Array.isArray(msg.topics)) {
@@ -3370,6 +3395,12 @@ if (WS_ENABLED) {
 							const fanout = deliveryAuthorization.begin();
 							try {
 								let controlGone = false;
+								const canBatchWireIds = Boolean(userData[WS_CAPS]?.has(WIRE_ID_BATCH_CAP));
+								/** @type {Array<{ topic: string, entry: any }> | null} */
+								let pendingCohortJoins = null;
+								/** @type {string[] | null} */
+								let deferredSubscribedAcks = null;
+								const deferAcksForWireBatch = canBatchWireIds && _batchCap === null;
 								for (let i = 0; i < valid.length; i++) {
 									const topic = valid[i];
 									const subs = userData[WS_SUBSCRIPTIONS];
@@ -3474,9 +3505,27 @@ if (WS_ENABLED) {
 									}
 									if (subs.has(topic)) {
 										const sharedEntry = resolveSharedTopicOnSubscribe(topic);
-										if (sharedEntry !== undefined) joinSharedCohort(ws, userData, topic, sharedEntry);
+										if (sharedEntry !== undefined) {
+											if (canBatchWireIds) {
+												(pendingCohortJoins ??= []).push({ topic, entry: sharedEntry });
+											} else {
+												joinSharedCohort(ws, userData, topic, sharedEntry);
+											}
+										}
 									}
-									if (!controlGone && sendSubscribed(ws, topic, ref) === CONTROL_GONE) controlGone = true;
+									if (deferAcksForWireBatch) {
+										(deferredSubscribedAcks ??= []).push(topic);
+									} else if (!controlGone && sendSubscribed(ws, topic, ref) === CONTROL_GONE) {
+										controlGone = true;
+									}
+								}
+								if (pendingCohortJoins !== null && !controlGone && !isClosePending(ws) && !isSettledSubscriptionRegistry(userData[WS_SUBSCRIPTIONS]) && wsConnections.has(ws)) {
+									joinSharedCohortsBatch(ws, userData, pendingCohortJoins);
+								}
+								if (deferredSubscribedAcks !== null) {
+									for (let j = 0; j < deferredSubscribedAcks.length; j++) {
+										if (!controlGone && sendSubscribed(ws, deferredSubscribedAcks[j], ref) === CONTROL_GONE) controlGone = true;
+									}
 								}
 							} finally {
 								deliveryAuthorization.finish(fanout);
@@ -3537,9 +3586,18 @@ if (WS_ENABLED) {
 						if (sharedTopics.size > 0) {
 							const subs = ud[WS_SUBSCRIPTIONS];
 							if (subs) {
-								for (const topic of subs) {
-									const sharedEntry = sharedTopics.get(topic);
-									if (sharedEntry !== undefined) joinSharedCohort(ws, ud, topic, sharedEntry);
+								if (caps.has(WIRE_ID_BATCH_CAP)) {
+									const joins = [];
+									for (const topic of subs) {
+										const sharedEntry = sharedTopics.get(topic);
+										if (sharedEntry !== undefined) joins.push({ topic, entry: sharedEntry });
+									}
+									if (joins.length > 0) joinSharedCohortsBatch(ws, ud, joins);
+								} else {
+									for (const topic of subs) {
+										const sharedEntry = sharedTopics.get(topic);
+										if (sharedEntry !== undefined) joinSharedCohort(ws, ud, topic, sharedEntry);
+									}
 								}
 							}
 						}
@@ -3548,6 +3606,8 @@ if (WS_ENABLED) {
 						// immediate send path byte-identical. Only the first hello
 						// allocates the slot and emits the first window so a
 						// re-sent hello (lazy-plugin re-advertise) does not reset it.
+						let leaseGrant = null;
+						let leaseSlot = null;
 						if (caps.has('lease') && !ud[WS_LEASE]) {
 							// The server is grant-and-observe, not enforcing: it sizes
 							// and hands out windows the client paces itself against. It
@@ -3561,22 +3621,36 @@ if (WS_ENABLED) {
 							window.grant();
 							const slot = { gate: window, saturation: 0, saturationTick: -1, regrant: false };
 							ud[WS_LEASE] = slot;
-							// Echo that the capability is honoured, then hand out
-							// the first window. Additive: old clients never sent the
-							// cap so never receive these.
-							sendControl(ws, '{"type":"lease-ok"}');
-							sendLeaseGrant(ws, slot, g);
+							leaseGrant = g;
+							leaseSlot = slot;
 						}
-						// Opt-in confirm for binary ingress. When the client advertised
-						// the ingress cap, echo `ingress-ok` (mirror of lease-ok) so it
-						// knows this server understands ingress and may announce
-						// bindings. Old clients never send the cap, so never receive it.
-						if (caps.has(WIRE_INGRESS_CAP)) {
-							sendControl(ws, ingressOkFrame());
+						if (caps.has(HELLO_OK_CAP)) {
+							const sent = sendControl(ws, helloOkFrame({
+								t: wallEpoch(),
+								lease: leaseGrant,
+								ingress: caps.has(WIRE_INGRESS_CAP),
+								liveness: caps.has(LIVENESS_CAP)
+							}));
+							if (leaseSlot !== null) leaseSlot.regrant = sent === CONTROL_REFUSED;
+						} else {
+							if (leaseSlot !== null && leaseGrant !== null) {
+								// Echo that the capability is honoured, then hand out
+								// the first window. Additive: old clients never sent the
+								// cap so never receive these.
+								sendControl(ws, '{"type":"lease-ok"}');
+								sendLeaseGrant(ws, leaseSlot, leaseGrant);
+							}
+							// Opt-in confirm for binary ingress. When the client advertised
+							// the ingress cap, echo `ingress-ok` (mirror of lease-ok) so it
+							// knows this server understands ingress and may announce
+							// bindings. Old clients never send the cap, so never receive it.
+							if (caps.has(WIRE_INGRESS_CAP)) {
+								sendControl(ws, ingressOkFrame());
+							}
+							// Liveness confirm: the echo tells the client this server answers
+							// its probes. Old clients never send the token, so never receive it.
+							if (caps.has(LIVENESS_CAP)) sendControl(ws, LIVENESS_FRAME);
 						}
-						// Liveness confirm: the echo tells the client this server answers
-						// its probes. Old clients never send the token, so never receive it.
-						if (caps.has(LIVENESS_CAP)) sendControl(ws, LIVENESS_FRAME);
 						if (wsDebug) console.log('[ws] hello caps=%o', [...caps]);
 						return;
 					}
@@ -3887,7 +3961,17 @@ if (WS_ENABLED) {
 				// Emptied once released, so nothing that still holds the userData can
 				// release a reference twice.
 				const sharedCohorts = userData[WS_SHARED_COHORTS];
-				if (sharedCohorts) { for (const t of sharedCohorts) releaseSharedWireId(t); sharedCohorts.clear(); }
+				if (sharedCohorts) {
+					for (const t of sharedCohorts) {
+						releaseSharedWireId(t);
+						pruneSharedTopic(t);
+					}
+					sharedCohorts.clear();
+				}
+				if (userData[WS_ANNOUNCED_SHARED_IDS]) {
+					userData[WS_ANNOUNCED_SHARED_IDS].clear();
+					userData[WS_ANNOUNCED_SHARED_IDS] = undefined;
+				}
 				releaseSharedJsonCohorts(userData);
 				if (wsDebug) console.log('[ws] close code=%d connections=%d', code, wsConnections.size);
 			}

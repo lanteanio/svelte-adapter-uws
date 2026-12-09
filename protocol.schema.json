@@ -83,16 +83,20 @@
   "oneOf": [
     { "$ref": "#/$defs/welcome" },
     { "$ref": "#/$defs/hello" },
+    { "$ref": "#/$defs/hello-ok" },
     { "$ref": "#/$defs/lease-ok" },
     { "$ref": "#/$defs/subscribe" },
     { "$ref": "#/$defs/subscribe-batch" },
     { "$ref": "#/$defs/unsubscribe" },
+    { "$ref": "#/$defs/unsubscribe-batch" },
     { "$ref": "#/$defs/subscribed" },
     { "$ref": "#/$defs/subscribe-denied" },
     { "$ref": "#/$defs/batch" },
     { "$ref": "#/$defs/request" },
     { "$ref": "#/$defs/reply" },
     { "$ref": "#/$defs/wire-id" },
+    { "$ref": "#/$defs/wire-id-batch" },
+    { "$ref": "#/$defs/wire-id-retire" },
     { "$ref": "#/$defs/resume" },
     { "$ref": "#/$defs/resumed" },
     { "$ref": "#/$defs/lease" },
@@ -150,6 +154,26 @@
       },
       "required": ["type", "caps"]
     },
+    "hello-ok": {
+      "description": "Server -> client coalesced post-hello control confirmation (PROTOCOL.md section 3.1), emitted only when the client advertised hello.ok:1.",
+      "type": "object",
+      "properties": {
+        "type": { "const": "hello-ok" },
+        "t": { "type": "number", "description": "Server wall-clock epoch millisecond timestamp anchor." },
+        "unsubscribeBatch": { "type": "boolean" },
+        "lease": {
+          "type": "object",
+          "properties": {
+            "count": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+            "ttlMs": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }
+          },
+          "required": ["count", "ttlMs"]
+        },
+        "ingress": { "type": "boolean" },
+        "liveness": { "type": "boolean" }
+      },
+      "required": ["type", "t"]
+    },
     "lease-ok": {
       "type": "object",
       "properties": { "type": { "const": "lease-ok" } },
@@ -183,6 +207,15 @@
       },
       "required": ["type", "topic"]
     },
+    "unsubscribe-batch": {
+      "description": "Client -> server silent batch unsubscribe of up to 256 topics (PROTOCOL.md section 3.2).",
+      "type": "object",
+      "properties": {
+        "type": { "const": "unsubscribe-batch" },
+        "topics": { "type": "array", "items": { "type": "string" } }
+      },
+      "required": ["type", "topics"]
+    },
     "subscribed": {
       "type": "object",
       "properties": {
@@ -203,13 +236,66 @@
       },
       "required": ["type", "topic", "ref", "reason"]
     },
+    "batch-item": {
+      "description": "A batch event entry when topic (and optionally event) is hoisted to the enclosing batch envelope (PROTOCOL.md section 3.3).",
+      "type": "object",
+      "properties": {
+        "type": false,
+        "topic": { "type": "string" },
+        "event": { "type": "string" },
+        "data": {},
+        "seq": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+        "epoch": { "type": "integer", "minimum": 0, "maximum": 4294967295 },
+        "j": { "type": "number" },
+        "id": { "type": ["number", "string"] }
+      },
+      "dependentRequired": {
+        "epoch": ["seq"]
+      }
+    },
     "batch": {
       "type": "object",
       "properties": {
         "type": { "const": "batch" },
-        "events": { "type": "array", "items": { "$ref": "#/$defs/data-event" } }
+        "topic": { "type": "string" },
+        "event": { "type": "string" },
+        "events": { "type": "array" }
       },
-      "required": ["type", "events"]
+      "required": ["type", "events"],
+      "dependentRequired": {
+        "event": ["topic"]
+      },
+      "if": {
+        "required": ["topic", "event"]
+      },
+      "then": {
+        "properties": {
+          "events": { "type": "array", "items": { "$ref": "#/$defs/batch-item" } }
+        }
+      },
+      "else": {
+        "if": {
+          "required": ["topic"]
+        },
+        "then": {
+          "properties": {
+            "events": {
+              "type": "array",
+              "items": {
+                "allOf": [
+                  { "$ref": "#/$defs/batch-item" },
+                  { "required": ["event"] }
+                ]
+              }
+            }
+          }
+        },
+        "else": {
+          "properties": {
+            "events": { "type": "array", "items": { "$ref": "#/$defs/data-event" } }
+          }
+        }
+      }
     },
     "request": {
       "type": "object",
@@ -240,6 +326,39 @@
         "cap": { "type": "string", "minLength": 1 }
       },
       "required": ["type", "topic", "id"]
+    },
+    "wire-id-batch": {
+      "description": "Server -> client prefix-compressed batch topic-id announcement with optional retirements (PROTOCOL.md section 3.4), gated by wire.id.batch:1.",
+      "type": "object",
+      "properties": {
+        "type": { "const": "wire-id-batch" },
+        "p": { "type": "string" },
+        "m": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": { "type": ["string", "integer"] }
+          }
+        },
+        "r": {
+          "type": "array",
+          "items": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
+        },
+        "cap": { "type": "string", "minLength": 1 }
+      },
+      "required": ["type", "p", "m"]
+    },
+    "wire-id-retire": {
+      "description": "Server -> client retirement of dead or evicted numeric topic ids (PROTOCOL.md section 3.4), gated by wire.id.batch:1.",
+      "type": "object",
+      "properties": {
+        "type": { "const": "wire-id-retire" },
+        "ids": {
+          "type": "array",
+          "items": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
+        }
+      },
+      "required": ["type", "ids"]
     },
     "resume": {
       "type": "object",

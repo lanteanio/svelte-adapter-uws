@@ -12,11 +12,11 @@ import { now, monotonicNow, wallEpoch, setTimer, clearTimer, setImmediateTimer, 
 import { assertMountPath, assertDistinctMounts } from './runtime/utils/mount-path.js';
 import { parseCookies } from './runtime/cookies.js';
 import { collectRequestHeaders, framingRefusal, isFramingHeader } from './runtime/utils/request-headers.js';
-import { stampSeq, stampSeqValue, resolveEntrySeq, readCommitHook, readBatchCommitHook, runBatchEntryCommits, throwCommitErrors, reportBatchCommits, settleBatchCommits, resolveSendSeq, resolveReceivedSeq, assertStampableSeq, throwInvalidSeq, processEpoch, topicEpochValue, mintTopicEpoch, overrideTopicEpoch, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, CoalescedQueue, drainCoalesced, drainCoalescedEntry, supersededCoalesced, esc, isValidWireTopic, createScopedTopic, createTopicHelperCache, resolveRequestId, createChaosState, createUpgradeAdmission, negotiateRejection, buildAccessibleCapacityRefusalPage, isCursorLaneUpgrade, resolveWaitingRoom, createWaitingRoomRequest, sendWaitingRoomPage, jitterRetryAfter, REFUSAL_RETRY_AFTER_SECONDS, createPollCounter, containMetricInstrument, mirrorRegistry, beginMetricRegistration, createMetricMirror, detachPluginMetricMirror, readMetricMirror, validateMetricsRegistry, createPreAttachCounter, applyCapacityReason, NO_SAMPLER_PUBLISH_RATE, createPosture, recordAdmissionRefusal, readAssertionCounts, assert, fatal, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_COALESCED, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_PENDING_RESUMES, WS_STATS, WS_PLATFORM, WS_REQUEST_ID_KEY, CARRY_REQUEST_ID, WS_CONNECTION_PERMIT, WS_CAPS, WS_ATTRIBUTION, WS_TOPIC_IDS, WS_WIRE_STATE, WS_LEASE, WS_SHARED_COHORTS, WS_CONTROL_BUDGET, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_RESUMES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, TOPIC_SEQS_WARN_THRESHOLD, PUBLISH_WARN_DEDUP_MAX } from './runtime/utils.js';
+import { stampSeq, stampSeqValue, resolveEntrySeq, readCommitHook, readBatchCommitHook, runBatchEntryCommits, throwCommitErrors, reportBatchCommits, settleBatchCommits, resolveSendSeq, resolveReceivedSeq, assertStampableSeq, throwInvalidSeq, processEpoch, topicEpochValue, mintTopicEpoch, overrideTopicEpoch, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, CoalescedQueue, drainCoalesced, drainCoalescedEntry, supersededCoalesced, esc, isValidWireTopic, createScopedTopic, createTopicHelperCache, resolveRequestId, createChaosState, createUpgradeAdmission, negotiateRejection, buildAccessibleCapacityRefusalPage, isCursorLaneUpgrade, resolveWaitingRoom, createWaitingRoomRequest, sendWaitingRoomPage, jitterRetryAfter, REFUSAL_RETRY_AFTER_SECONDS, createPollCounter, containMetricInstrument, mirrorRegistry, beginMetricRegistration, createMetricMirror, detachPluginMetricMirror, readMetricMirror, validateMetricsRegistry, createPreAttachCounter, applyCapacityReason, NO_SAMPLER_PUBLISH_RATE, createPosture, recordAdmissionRefusal, readAssertionCounts, assert, fatal, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_COALESCED, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_PENDING_RESUMES, WS_STATS, WS_PLATFORM, WS_REQUEST_ID_KEY, CARRY_REQUEST_ID, WS_CONNECTION_PERMIT, WS_CAPS, WS_ATTRIBUTION, WS_TOPIC_IDS, WS_WIRE_STATE, WS_LEASE, WS_SHARED_COHORTS, WS_ANNOUNCED_SHARED_IDS, WS_CONTROL_BUDGET, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_RESUMES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, TOPIC_SEQS_WARN_THRESHOLD, PUBLISH_WARN_DEDUP_MAX } from './runtime/utils.js';
 import { createSeqBound } from './runtime/utils/seq-bound.js';
 import { createByteBudget, controlFrameBytes, MAX_CONTROL_EGRESS_BYTES, CONTROL_EGRESS_WINDOW_MS, CONTROL_FLOOD_CLOSE_CODE } from './runtime/utils/byte-budget.js';
 import { mergeSamples } from './runtime/utils/metrics-merge.js';
-import { buildBinaryFrame, buildBinaryGenerationFrame, allocWireId, retireWireId, wireIdAnnounce, createCapCounts, createLeaseState, leaseGrantFrame, leaseReportedSaturation, controlFrameTooLargeFrame, isControlFramePrefix, DEFAULT_GRANT, WIRE_CLOCK_SYNC_TAG, buildClockSyncPong, parseClockSyncPing } from './runtime/wire.js';
+import { buildBinaryFrame, buildBinaryGenerationFrame, allocWireId, retireWireId, wireIdAnnounce, createCapCounts, createLeaseState, leaseGrantFrame, leaseReportedSaturation, controlFrameTooLargeFrame, isControlFramePrefix, DEFAULT_GRANT, WIRE_CLOCK_SYNC_TAG, buildClockSyncPong, parseClockSyncPing, HELLO_OK_CAP, WIRE_ID_BATCH_CAP, BATCH_HOIST_CAP, MAX_ANNOUNCED_WIRE_IDS, WIRE_ID_BATCH_CHUNK_SIZE, helloOkFrame, wireIdBatchFrame, wireIdRetireFrame, evictUnsubscribedTopicWireIds, wrapHoistedBatchEnvelope } from './runtime/wire.js';
 import { REPLAY_GENERATION_CAP, isReplayGenerationEpoch, readPublishEpoch, resolvePublishEpoch, resolveSendEpoch, withEnvelopeEpoch } from './runtime/replay-generation.js';
 import { createSharedWireIdTable, createSharedTopicsFullReporter, sharedTopicAvailable } from './runtime/handler/shared-wire-id.js';
 import { registerSharedCodecPrefixes, matchSharedTopicPrefix } from './runtime/handler/state.js';
@@ -1499,12 +1499,52 @@ export async function createTestServer(options = {}) {
 		const set = jsonCohortMembersT.get(ud);
 		if (set && set.delete(topic)) sharedWireIds.releaseJson(topic);
 	}
+	function pruneSharedTopicT(topic) {
+		if (sharedWireIds.cohortRefs(topic) === 0 && app.numSubscribers(topic) === 0) {
+			sharedTopicsT.delete(topic);
+		}
+	}
 	function releaseSharedJsonCohortsT(ud) {
 		const set = jsonCohortMembersT.get(ud);
 		if (!set) return;
-		for (const topic of set) sharedWireIds.releaseJson(topic);
+		for (const topic of set) {
+			sharedWireIds.releaseJson(topic);
+			pruneSharedTopicT(topic);
+		}
 		set.clear();
 		jsonCohortMembersT.delete(ud);
+	}
+	function planAnnouncedEvictionsT(announced, cohorts, newEntries, excludeTopics) {
+		const topics = [];
+		const ids = [];
+		if (!announced) return { topics, ids };
+		let excess = announced.size + newEntries - MAX_ANNOUNCED_WIRE_IDS;
+		if (excess <= 0) return { topics, ids };
+		for (const [oldTopic, oldId] of announced) {
+			if (excess <= 0) break;
+			if (cohorts && cohorts.has(oldTopic)) continue;
+			if (excludeTopics && excludeTopics.has(oldTopic)) continue;
+			topics.push(oldTopic);
+			ids.push(oldId);
+			excess--;
+		}
+		return { topics, ids };
+	}
+	function commitBinaryCohortT(ws, ud, topic, id, names, wantsEpoch) {
+		let announced = ud[WS_ANNOUNCED_SHARED_IDS];
+		if (!announced) { announced = new Map(); ud[WS_ANNOUNCED_SHARED_IDS] = announced; }
+		announced.delete(topic);
+		announced.set(topic, id);
+		let cohorts = ud[WS_SHARED_COHORTS];
+		if (!cohorts) { cohorts = new Set(); ud[WS_SHARED_COHORTS] = cohorts; }
+		cohorts.add(topic);
+		leaveJsonCohortRefT(ud, topic);
+		const targetBin = wantsEpoch ? names.binEpoch : names.bin;
+		const otherBin = wantsEpoch ? names.bin : names.binEpoch;
+		try { ws.unsubscribe(names.json); } catch { closedWsAbortsT++; }
+		try { ws.unsubscribe(names.jsonEpoch); } catch { closedWsAbortsT++; }
+		try { ws.unsubscribe(otherBin); } catch { closedWsAbortsT++; }
+		try { subscribeToCohort(ws, targetBin); } catch { closedWsAbortsT++; }
 	}
 	function joinCohortT(ws, ud, topic, entryOrCap) {
 		if (isClosePending(ws)) return;
@@ -1513,7 +1553,8 @@ export async function createTestServer(options = {}) {
 		const caps = ud[WS_CAPS];
 		const isEntry = typeof entryOrCap === 'object' && entryOrCap !== null;
 		const capability = isEntry ? entryOrCap.capability : entryOrCap;
-		const { bin, binEpoch, json, jsonEpoch } = isEntry ? entryOrCap : cohortTopicsT(topic);
+		const names = isEntry ? entryOrCap : cohortTopicsT(topic);
+		const { bin, binEpoch, json, jsonEpoch } = names;
 		const wantsEpoch = Boolean(caps && caps.has(REPLAY_GENERATION_CAP));
 		const targetBin = wantsEpoch ? binEpoch : bin;
 		const otherBin = wantsEpoch ? bin : binEpoch;
@@ -1522,47 +1563,195 @@ export async function createTestServer(options = {}) {
 		if (caps && caps.has(capability) && !wireStatePoisonedT(ud, capability)) {
 			const held = ud[WS_SHARED_COHORTS];
 			if (held && held.has(topic)) {
+				const announced = ud[WS_ANNOUNCED_SHARED_IDS];
+				if (announced && announced.has(topic)) {
+					const curId = announced.get(topic);
+					announced.delete(topic);
+					announced.set(topic, curId);
+				}
 				try { ws.unsubscribe(otherBin); } catch { closedWsAbortsT++; }
 				try { subscribeToCohort(ws, targetBin); } catch { closedWsAbortsT++; }
 				return;
 			}
 			const id = sharedWireIds.acquire(topic);
-			if (sendControlT(ws, wireIdAnnounce(topic, id)) === 2) {
+			const announced = ud[WS_ANNOUNCED_SHARED_IDS];
+			if (announced !== undefined && announced.get(topic) === id) {
+				commitBinaryCohortT(ws, ud, topic, id, names, wantsEpoch);
+				return;
+			}
+			const staleId = announced !== undefined ? announced.get(topic) : undefined;
+			const evict = planAnnouncedEvictionsT(announced, held, staleId === undefined ? 1 : 0, new Set([topic]));
+			const wantsBatch = caps.has(WIRE_ID_BATCH_CAP);
+			let retireIds = null;
+			if (wantsBatch) {
+				if (staleId !== undefined) (retireIds ??= []).push(staleId);
+				if (evict.ids.length > 0) {
+					if (retireIds === null) retireIds = evict.ids;
+					else for (let i = 0; i < evict.ids.length; i++) retireIds.push(evict.ids[i]);
+				}
+			}
+			const frame = wantsBatch && retireIds !== null && retireIds.length > 0
+				? wireIdBatchFrame([[topic, id]], retireIds)
+				: wireIdAnnounce(topic, id);
+			if (sendControlT(ws, frame) === 2) {
 				sharedWireIds.release(topic);
 				if (ud[WS_CONTROL_BUDGET] !== null && !isClosePending(ws) && !(subs && isSettledSubscriptionRegistry(subs))) {
 					try { ws.unsubscribe(otherJson); } catch { closedWsAbortsT++; }
 					try { if (subscribeToCohort(ws, targetJson)) joinJsonCohortRefT(ud, topic); } catch { closedWsAbortsT++; }
 				}
+				pruneSharedTopicT(topic);
 				return;
 			}
-			let cohorts = ud[WS_SHARED_COHORTS];
-			if (!cohorts) { cohorts = new Set(); ud[WS_SHARED_COHORTS] = cohorts; }
-			cohorts.add(topic);
-			leaveJsonCohortRefT(ud, topic);
-			try { ws.unsubscribe(json); } catch { closedWsAbortsT++; }
-			try { ws.unsubscribe(jsonEpoch); } catch { closedWsAbortsT++; }
-			try { ws.unsubscribe(otherBin); } catch { closedWsAbortsT++; }
-			try { subscribeToCohort(ws, targetBin); } catch { closedWsAbortsT++; }
+			if (announced !== undefined) {
+				for (let i = 0; i < evict.topics.length; i++) announced.delete(evict.topics[i]);
+			}
+			commitBinaryCohortT(ws, ud, topic, id, names, wantsEpoch);
 		} else {
 			const held = ud[WS_SHARED_COHORTS];
 			if (held && held.delete(topic)) {
-				sharedWireIds.release(topic);
+				const retiredId = sharedWireIds.release(topic);
 				try { ws.unsubscribe(bin); } catch { closedWsAbortsT++; }
 				try { ws.unsubscribe(binEpoch); } catch { closedWsAbortsT++; }
+				if (retiredId !== undefined) {
+					const announced = ud[WS_ANNOUNCED_SHARED_IDS];
+					if (announced && announced.get(topic) === retiredId) announced.delete(topic);
+					if (!isClosePending(ws) && caps && caps.has(WIRE_ID_BATCH_CAP)) {
+						sendControlT(ws, wireIdRetireFrame([retiredId]));
+					}
+				}
+				if (isClosePending(ws) || (subs && isSettledSubscriptionRegistry(subs))) {
+					pruneSharedTopicT(topic);
+					return;
+				}
 			}
 			try { ws.unsubscribe(otherJson); } catch { closedWsAbortsT++; }
 			try { if (subscribeToCohort(ws, targetJson)) joinJsonCohortRefT(ud, topic); } catch { closedWsAbortsT++; }
 		}
 	}
-	function leaveCohortT(ws, ud, topic, entry) {
+	function joinCohortsBatchT(ws, ud, items) {
+		if (items.length === 0 || isClosePending(ws)) return;
+		const subs = ud[WS_SUBSCRIPTIONS];
+		if (subs && isSettledSubscriptionRegistry(subs)) return;
+		const caps = ud[WS_CAPS];
+		if (!caps || !caps.has(WIRE_ID_BATCH_CAP)) {
+			for (let i = 0; i < items.length; i++) {
+				joinCohortT(ws, ud, items[i].topic, items[i].entry);
+			}
+			return;
+		}
+		const wantsEpoch = caps.has(REPLAY_GENERATION_CAP);
+		const seen = new Set();
+		const pending = [];
+		const announced = ud[WS_ANNOUNCED_SHARED_IDS];
+		const held = ud[WS_SHARED_COHORTS];
+		const releasePending = (fromIndex) => {
+			for (let j = fromIndex; j < pending.length; j++) {
+				sharedWireIds.release(pending[j].topic);
+				pruneSharedTopicT(pending[j].topic);
+			}
+		};
+		for (let i = 0; i < items.length; i++) {
+			if (isClosePending(ws) || (subs && isSettledSubscriptionRegistry(subs))) {
+				releasePending(0);
+				return;
+			}
+			const { topic, entry } = items[i];
+			if (seen.has(topic)) continue;
+			seen.add(topic);
+			if (!caps.has(entry.capability) || wireStatePoisonedT(ud, entry.capability) || (held && held.has(topic))) {
+				joinCohortT(ws, ud, topic, entry);
+				if (isClosePending(ws) || (subs && isSettledSubscriptionRegistry(subs))) {
+					releasePending(0);
+					return;
+				}
+				continue;
+			}
+			const liveId = sharedWireIds.get(topic);
+			if (liveId !== undefined && announced !== undefined && announced.get(topic) === liveId) {
+				const id = sharedWireIds.acquire(topic);
+				commitBinaryCohortT(ws, ud, topic, id, entry, wantsEpoch);
+				continue;
+			}
+			const id = sharedWireIds.acquire(topic);
+			const staleId = announced !== undefined ? announced.get(topic) : undefined;
+			pending.push({ topic, id, entry, staleId });
+		}
+		if (pending.length === 0) return;
+		const pendingTopics = new Set(pending.map((p) => p.topic));
+		for (let start = 0; start < pending.length; start += WIRE_ID_BATCH_CHUNK_SIZE) {
+			if (isClosePending(ws) || (subs && isSettledSubscriptionRegistry(subs))) {
+				releasePending(start);
+				return;
+			}
+			const end = Math.min(start + WIRE_ID_BATCH_CHUNK_SIZE, pending.length);
+			const count = end - start;
+			const pairs = new Array(count);
+			const retireIds = [];
+			let newTopics = 0;
+			for (let i = 0; i < count; i++) {
+				const item = pending[start + i];
+				pairs[i] = [item.topic, item.id];
+				if (item.staleId !== undefined) retireIds.push(item.staleId);
+				else newTopics++;
+			}
+			const currentAnnounced = ud[WS_ANNOUNCED_SHARED_IDS];
+			const evict = planAnnouncedEvictionsT(currentAnnounced, ud[WS_SHARED_COHORTS], newTopics, pendingTopics);
+			for (let i = 0; i < evict.ids.length; i++) retireIds.push(evict.ids[i]);
+			const frame = (pairs.length === 1 && retireIds.length === 0)
+				? wireIdAnnounce(pairs[0][0], pairs[0][1])
+				: wireIdBatchFrame(pairs, retireIds.length > 0 ? retireIds : null);
+			const res = sendControlT(ws, frame);
+			if (res !== 2) {
+				if (currentAnnounced !== undefined) {
+					for (let i = 0; i < evict.topics.length; i++) currentAnnounced.delete(evict.topics[i]);
+				}
+				for (let i = start; i < end; i++) {
+					const item = pending[i];
+					commitBinaryCohortT(ws, ud, item.topic, item.id, item.entry, wantsEpoch);
+				}
+			} else {
+				const gone = ud[WS_CONTROL_BUDGET] === null || isClosePending(ws) || Boolean(subs && isSettledSubscriptionRegistry(subs));
+				for (let i = start; i < end; i++) {
+					const item = pending[i];
+					sharedWireIds.release(item.topic);
+					if (!gone) {
+						const targetJson = wantsEpoch ? item.entry.jsonEpoch : item.entry.json;
+						const otherJson = wantsEpoch ? item.entry.json : item.entry.jsonEpoch;
+						try { ws.unsubscribe(otherJson); } catch { closedWsAbortsT++; }
+						try { if (subscribeToCohort(ws, targetJson)) joinJsonCohortRefT(ud, item.topic); } catch { closedWsAbortsT++; }
+					}
+					pruneSharedTopicT(item.topic);
+				}
+				if (gone) {
+					for (let i = end; i < pending.length; i++) {
+						sharedWireIds.release(pending[i].topic);
+						pruneSharedTopicT(pending[i].topic);
+					}
+					return;
+				}
+			}
+		}
+	}
+	function leaveCohortT(ws, ud, topic, entry, deferRetire = false) {
 		const { bin, binEpoch, json, jsonEpoch } = entry ?? cohortTopicsT(topic);
 		try { ws.unsubscribe(bin); } catch { closedWsAbortsT++; }
 		try { ws.unsubscribe(binEpoch); } catch { closedWsAbortsT++; }
 		try { ws.unsubscribe(json); } catch { closedWsAbortsT++; }
 		try { ws.unsubscribe(jsonEpoch); } catch { closedWsAbortsT++; }
+		let retiredId;
 		const cohorts = ud[WS_SHARED_COHORTS];
-		if (cohorts && cohorts.delete(topic)) sharedWireIds.release(topic);
+		if (cohorts && cohorts.delete(topic)) retiredId = sharedWireIds.release(topic);
 		leaveJsonCohortRefT(ud, topic);
+		pruneSharedTopicT(topic);
+		if (retiredId !== undefined) {
+			const announced = ud[WS_ANNOUNCED_SHARED_IDS];
+			if (announced && announced.get(topic) === retiredId) announced.delete(topic);
+			const subs = ud[WS_SUBSCRIPTIONS];
+			if (!deferRetire && !isClosePending(ws) && !(subs && isSettledSubscriptionRegistry(subs)) && ud[WS_CAPS]?.has(WIRE_ID_BATCH_CAP)) {
+				sendControlT(ws, wireIdRetireFrame([retiredId]));
+			}
+		}
+		return retiredId;
 	}
 
 	// Per-test-server LRU cache of scoped topic helpers (module-global would bind
@@ -3316,6 +3505,10 @@ export async function createTestServer(options = {}) {
 			removeLogicalSubscription(subs, topic);
 			const sharedEntry = sharedTopicsT.get(topic);
 			if (sharedEntry !== undefined) leaveCohortT(ws, ud, topic, sharedEntry);
+			const evictedTopicIds = evictUnsubscribedTopicWireIds(ud, WS_TOPIC_IDS, WS_SUBSCRIPTIONS);
+			if (evictedTopicIds.length > 0 && !isClosePending(ws) && ud[WS_CAPS]?.has(WIRE_ID_BATCH_CAP)) {
+				sendControlT(ws, wireIdRetireFrame(evictedTopicIds));
+			}
 			runUnsubscribeHook(handler.unsubscribe, ws, topic, { platform: ud[WS_PLATFORM] });
 			return true;
 		},
@@ -3427,14 +3620,19 @@ export async function createTestServer(options = {}) {
 			const operation = deliveryAuthorization.begin();
 			try {
 				const firstTopic = messages[0].topic;
+				const firstEvent = messages[0].event;
 				let allSameTopic = true;
+				let allSameEvent = typeof firstEvent === 'string';
 				for (let i = 1; i < messages.length; i++) {
-					if (messages[i].topic !== firstTopic) { allSameTopic = false; break; }
+					if (messages[i].topic !== firstTopic) { allSameTopic = false; allSameEvent = false; break; }
+					if (allSameEvent && messages[i].event !== firstEvent) allSameEvent = false;
 				}
 				let allSeeAll = true;
 				let everyoneCapable = true;
 				let anyEpochPeer = false;
 				let allEpochPeers = true;
+				let anyHoistPeer = false;
+				let allHoistPeers = allSameTopic;
 				let batchTopics = null;
 				if (!allSameTopic) {
 					batchTopics = new Set();
@@ -3449,14 +3647,18 @@ export async function createTestServer(options = {}) {
 				}
 				const connCount = wsConnections.size;
 				const epochPeers = allSameTopic && anySequenced ? capCountsT.count(REPLAY_GENERATION_CAP) : 0;
+				const hoistPeers = allSameTopic ? capCountsT.count(BATCH_HOIST_CAP) : 0;
 				const singleTopicO1 = allSameTopic
 					&& !deliveryAuthorization.armed
 					&& (connCount === 0
 						|| (capCountsT.count('batch') >= connCount
-							&& (!anySequenced || epochPeers === 0 || epochPeers >= connCount)));
+							&& (!anySequenced || epochPeers === 0 || epochPeers >= connCount)
+							&& (hoistPeers === 0 || hoistPeers >= connCount)));
 				if (singleTopicO1) {
 					anyEpochPeer = connCount > 0 && anySequenced && epochPeers >= connCount;
 					allEpochPeers = true;
+					anyHoistPeer = connCount > 0 && hoistPeers >= connCount;
+					allHoistPeers = true;
 				} else {
 					for (const ws of wsConnections) {
 						const ud = ws.getUserData();
@@ -3478,6 +3680,10 @@ export async function createTestServer(options = {}) {
 						if (!caps || !caps.has('batch')) { everyoneCapable = false; break; }
 						if (caps.has(REPLAY_GENERATION_CAP)) anyEpochPeer = true;
 						else allEpochPeers = false;
+						if (allSameTopic) {
+							if (caps.has(BATCH_HOIST_CAP)) anyHoistPeer = true;
+							else allHoistPeers = false;
+						}
 					}
 				}
 				if ((!allSameTopic && !allSeeAll) || !everyoneCapable) {
@@ -3559,17 +3765,24 @@ export async function createTestServer(options = {}) {
 						if (events[i].epochEnv !== null) { hasAnyEpoch = true; break; }
 					}
 				}
-				const legacySlice = new Array(events.length);
+				const mixedEpoch = hasAnyEpoch && !allEpochPeers;
+				const mixedHoist = allSameTopic && anyHoistPeer && !allHoistPeers;
+				const legacySlice = (!hasAnyEpoch || !allEpochPeers || mixedHoist || chaos.scenario !== null) ? new Array(events.length) : null;
 				const epochSlice = hasAnyEpoch ? new Array(events.length) : null;
 				for (let i = 0; i < events.length; i++) {
-					legacySlice[i] = events[i].env;
+					if (legacySlice !== null) legacySlice[i] = events[i].env;
 					if (epochSlice !== null) epochSlice[i] = events[i].epochEnv ?? events[i].env;
 				}
-				const legacyBatchEnv = (!hasAnyEpoch || !allEpochPeers) ? wrapBatchEnvelope(legacySlice) : null;
-				const epochBatchEnv = epochSlice !== null ? wrapBatchEnvelope(epochSlice) : null;
-				if (chaos.scenario !== null || (hasAnyEpoch && !allEpochPeers)) {
-					const legacyCache = deliveryAuthorization.cache();
-					const epochCache = epochBatchEnv !== null ? deliveryAuthorization.cache() : null;
+				const hoistedEvent = allSameEvent ? firstEvent : null;
+				if (chaos.scenario !== null || mixedEpoch || mixedHoist) {
+					let legacyBatchEnv = null;
+					let epochBatchEnv = null;
+					let hoistedLegacyEnv = null;
+					let hoistedEpochEnv = null;
+					let legacyCache = null;
+					let epochCache = null;
+					let hoistedLegacyCache = null;
+					let hoistedEpochCache = null;
 					for (const ws of wsConnections) {
 						if (isClosePending(ws)) continue;
 						let ud;
@@ -3585,12 +3798,51 @@ export async function createTestServer(options = {}) {
 							}
 						}
 						if (!receives) continue;
-						const wantsEpoch = epochBatchEnv !== null && Boolean(ud[WS_CAPS]?.has(REPLAY_GENERATION_CAP));
-						sendOutboundT(ws, wantsEpoch ? /** @type {string} */ (epochBatchEnv) : /** @type {string} */ (legacyBatchEnv), false, OUTBOUND_APPLICATION, wantsEpoch ? epochCache : legacyCache);
+						const caps = ud[WS_CAPS];
+						const wantsEpoch = hasAnyEpoch && Boolean(caps && caps.has(REPLAY_GENERATION_CAP));
+						const wantsHoist = allSameTopic && Boolean(caps && caps.has(BATCH_HOIST_CAP));
+						let frame;
+						let cache;
+						if (wantsHoist) {
+							if (wantsEpoch) {
+								if (hoistedEpochEnv === null) {
+									hoistedEpochEnv = wrapHoistedBatchEnvelope(/** @type {string[]} */ (epochSlice), firstTopic, hoistedEvent);
+									hoistedEpochCache = deliveryAuthorization.cache();
+								}
+								frame = hoistedEpochEnv;
+								cache = hoistedEpochCache;
+							} else {
+								if (hoistedLegacyEnv === null) {
+									hoistedLegacyEnv = wrapHoistedBatchEnvelope(/** @type {string[]} */ (legacySlice), firstTopic, hoistedEvent);
+									hoistedLegacyCache = deliveryAuthorization.cache();
+								}
+								frame = hoistedLegacyEnv;
+								cache = hoistedLegacyCache;
+							}
+						} else if (wantsEpoch) {
+							if (epochBatchEnv === null) {
+								epochBatchEnv = wrapBatchEnvelope(/** @type {string[]} */ (epochSlice));
+								epochCache = deliveryAuthorization.cache();
+							}
+							frame = epochBatchEnv;
+							cache = epochCache;
+						} else {
+							if (legacyBatchEnv === null) {
+								legacyBatchEnv = wrapBatchEnvelope(/** @type {string[]} */ (legacySlice));
+								legacyCache = deliveryAuthorization.cache();
+							}
+							frame = legacyBatchEnv;
+							cache = legacyCache;
+						}
+						sendOutboundT(ws, frame, false, OUTBOUND_APPLICATION, cache);
 					}
 				} else {
 					const fanoutTopic = allSameTopic ? firstTopic : messages[0].topic;
-					deliveryAuthorization.publish(app, wsConnections, fanoutTopic, hasAnyEpoch ? /** @type {string} */ (epochBatchEnv) : /** @type {string} */ (legacyBatchEnv), false, false);
+					const targetSlice = hasAnyEpoch ? /** @type {string[]} */ (epochSlice) : /** @type {string[]} */ (legacySlice);
+					const sharedBatchEnv = (allSameTopic && anyHoistPeer)
+						? wrapHoistedBatchEnvelope(targetSlice, firstTopic, hoistedEvent)
+						: wrapBatchEnvelope(targetSlice);
+					deliveryAuthorization.publish(app, wsConnections, fanoutTopic, sharedBatchEnv, false, false);
 				}
 				/** @type {unknown[] | null} */
 				let commitErrors = null;
@@ -3876,6 +4128,8 @@ export async function createTestServer(options = {}) {
 					let everyoneCapable = true;
 					let anyEpochPeer = false;
 					let allEpochPeers = true;
+					let anyHoistPeer = false;
+					let allHoistPeers = allSameTopic;
 					let batchTopics = null;
 					if (!allSameTopic) {
 						batchTopics = new Set();
@@ -3902,6 +4156,10 @@ export async function createTestServer(options = {}) {
 						if (!caps || !caps.has('batch')) { everyoneCapable = false; break; }
 						if (caps.has(REPLAY_GENERATION_CAP)) anyEpochPeer = true;
 						else allEpochPeers = false;
+						if (allSameTopic) {
+							if (caps.has(BATCH_HOIST_CAP)) anyHoistPeer = true;
+							else allHoistPeers = false;
+						}
 					}
 					const epochAt = (i) => (typeof events[i].seq === 'number' && isReplayGenerationEpoch(events[i].epoch) ? events[i].epoch : null);
 					if ((!allSameTopic && !allSeeAll) || !everyoneCapable) {
@@ -3917,26 +4175,67 @@ export async function createTestServer(options = {}) {
 							if (epochAt(i) !== null) { hasAnyEpoch = true; break; }
 						}
 					}
-					if (hasAnyEpoch && !allEpochPeers) {
+					const mixedEpochR = hasAnyEpoch && !allEpochPeers;
+					const mixedHoistR = allSameTopic && anyHoistPeer && !allHoistPeers;
+					if (mixedEpochR || mixedHoistR) {
 						const legacySlice = new Array(events.length);
-						const epochSlice = new Array(events.length);
+						const epochSlice = hasAnyEpoch ? new Array(events.length) : null;
 						for (let i = 0; i < events.length; i++) {
 							const ep = epochAt(i);
 							legacySlice[i] = events[i].env;
-							epochSlice[i] = ep !== null ? withEnvelopeEpoch(events[i].env, ep) : events[i].env;
+							if (epochSlice !== null) epochSlice[i] = ep !== null ? withEnvelopeEpoch(events[i].env, ep) : events[i].env;
 						}
-						const legacyBatchEnv = wrapBatchEnvelope(legacySlice);
-						const epochBatchEnv = wrapBatchEnvelope(epochSlice);
-						const legacyCache = deliveryAuthorization.cache();
-						const epochCache = deliveryAuthorization.cache();
+						let legacyBatchEnv = null;
+						let epochBatchEnv = null;
+						let hoistedLegacyEnv = null;
+						let hoistedEpochEnv = null;
+						let legacyCache = null;
+						let epochCache = null;
+						let hoistedLegacyCache = null;
+						let hoistedEpochCache = null;
 						for (const ws of wsConnections) {
 							if (isClosePending(ws)) continue;
 							let ud;
 							try { ud = ws.getUserData(); } catch { continue; }
 							const subs = ud[WS_SUBSCRIPTIONS];
 							if (!subs || !subs.has(fanoutTopic)) continue;
-							const wantsEpoch = Boolean(ud[WS_CAPS]?.has(REPLAY_GENERATION_CAP));
-							sendOutboundT(ws, wantsEpoch ? epochBatchEnv : legacyBatchEnv, false, OUTBOUND_APPLICATION, wantsEpoch ? epochCache : legacyCache);
+							const caps = ud[WS_CAPS];
+							const wantsEpoch = hasAnyEpoch && Boolean(caps && caps.has(REPLAY_GENERATION_CAP));
+							const wantsHoist = allSameTopic && Boolean(caps && caps.has(BATCH_HOIST_CAP));
+							let frame;
+							let cache;
+							if (wantsHoist) {
+								if (wantsEpoch) {
+									if (hoistedEpochEnv === null) {
+										hoistedEpochEnv = wrapHoistedBatchEnvelope(/** @type {string[]} */ (epochSlice), firstTopic, null);
+										hoistedEpochCache = deliveryAuthorization.cache();
+									}
+									frame = hoistedEpochEnv;
+									cache = hoistedEpochCache;
+								} else {
+									if (hoistedLegacyEnv === null) {
+										hoistedLegacyEnv = wrapHoistedBatchEnvelope(/** @type {string[]} */ (legacySlice), firstTopic, null);
+										hoistedLegacyCache = deliveryAuthorization.cache();
+									}
+									frame = hoistedLegacyEnv;
+									cache = hoistedLegacyCache;
+								}
+							} else if (wantsEpoch) {
+								if (epochBatchEnv === null) {
+									epochBatchEnv = wrapBatchEnvelope(/** @type {string[]} */ (epochSlice));
+									epochCache = deliveryAuthorization.cache();
+								}
+								frame = epochBatchEnv;
+								cache = epochCache;
+							} else {
+								if (legacyBatchEnv === null) {
+									legacyBatchEnv = wrapBatchEnvelope(/** @type {string[]} */ (legacySlice));
+									legacyCache = deliveryAuthorization.cache();
+								}
+								frame = legacyBatchEnv;
+								cache = legacyCache;
+							}
+							sendOutboundT(ws, frame, false, OUTBOUND_APPLICATION, cache);
 						}
 						return;
 					}
@@ -3945,7 +4244,9 @@ export async function createTestServer(options = {}) {
 						const ep = hasAnyEpoch ? epochAt(i) : null;
 						relaySlice[i] = ep !== null ? withEnvelopeEpoch(events[i].env, ep) : events[i].env;
 					}
-					const sharedBatchEnv = wrapBatchEnvelope(relaySlice);
+					const sharedBatchEnv = (allSameTopic && anyHoistPeer)
+						? wrapHoistedBatchEnvelope(relaySlice, firstTopic, null)
+						: wrapBatchEnvelope(relaySlice);
 					deliveryAuthorization.publish(app, wsConnections, fanoutTopic, sharedBatchEnv, false, false);
 					return;
 				}
@@ -4649,27 +4950,53 @@ export async function createTestServer(options = {}) {
 								sendSubscribedT(ws, msg.topic, ref);
 								return;
 							}
-							if (msg.type === 'unsubscribe' && typeof msg.topic === 'string') {
-								// Same TOCTOU as platform.unsubscribe: a subscribe for this topic may
-								// still be parked in the app's authorization hook, so the membership
-								// does not exist yet and removing it is a no-op.
-								tombstonePendingSubscribe(ws.getUserData(), msg.topic);
-								// The observer taps are authority derived from the base topic: a
-								// client-driven revocation must release them just like
-								// platform.unsubscribe does, or leaving `room` removes the base
-								// membership while `__cursor:room` / `__presence:room` keeps
-								// delivering private fan-out (and cursor keeps accepting writes).
-								releaseDerivedSubscriptions(ws, msg.topic);
-								ws.unsubscribe(msg.topic);
-								const wireSubs = ws.getUserData()[WS_SUBSCRIPTIONS];
-								if (wireSubs) removeLogicalSubscription(wireSubs, msg.topic);
-								// Read access gone means write access gone, as production and the
-								// platform.unsubscribe above both do.
+							if ((msg.type === 'unsubscribe' && typeof msg.topic === 'string') ||
+								(msg.type === 'unsubscribe-batch' && Array.isArray(msg.topics))) {
+								const isBatch = msg.type === 'unsubscribe-batch';
+								const topics = isBatch ? msg.topics : [msg.topic];
+								const limit = isBatch ? Math.min(topics.length, 256) : 1;
 								const udWireUnsub = ws.getUserData();
-								if (udWireUnsub[WS_PUBLISH_GRANT] === msg.topic) udWireUnsub[WS_PUBLISH_GRANT] = undefined;
-								const sharedEntry = sharedTopicsT.get(msg.topic);
-								if (sharedEntry !== undefined) leaveCohortT(ws, udWireUnsub, msg.topic, sharedEntry);
-								runUnsubscribeHook(handler.unsubscribe, ws, msg.topic, { platform: udWireUnsub[WS_PLATFORM] });
+								const wireSubs = udWireUnsub[WS_SUBSCRIPTIONS];
+								let retiredIds = null;
+								for (let i = 0; i < limit; i++) {
+									if (isBatch && (isClosePending(ws) || (wireSubs && isSettledSubscriptionRegistry(wireSubs)))) break;
+									const topic = topics[i];
+									if (typeof topic !== 'string') continue;
+									// Same TOCTOU as platform.unsubscribe: a subscribe for this topic may
+									// still be parked in the app's authorization hook, so the membership
+									// does not exist yet and removing it is a no-op.
+									tombstonePendingSubscribe(udWireUnsub, topic);
+									// The observer taps are authority derived from the base topic: a
+									// client-driven revocation must release them just like
+									// platform.unsubscribe does, or leaving `room` removes the base
+									// membership while `__cursor:room` / `__presence:room` keeps
+									// delivering private fan-out (and cursor keeps accepting writes).
+									releaseDerivedSubscriptions(ws, topic);
+									if (isBatch) {
+										try { ws.unsubscribe(topic); }
+										catch { closedWsAbortsT++; break; }
+									} else {
+										ws.unsubscribe(topic);
+									}
+									if (wireSubs) removeLogicalSubscription(wireSubs, topic);
+									// Read access gone means write access gone, as production and the
+									// platform.unsubscribe above both do.
+									if (udWireUnsub[WS_PUBLISH_GRANT] === topic) udWireUnsub[WS_PUBLISH_GRANT] = undefined;
+									const sharedEntry = sharedTopicsT.get(topic);
+									if (sharedEntry !== undefined) {
+										const retired = leaveCohortT(ws, udWireUnsub, topic, sharedEntry, true);
+										if (retired !== undefined) (retiredIds ??= []).push(retired);
+									}
+									runUnsubscribeHook(handler.unsubscribe, ws, topic, { platform: udWireUnsub[WS_PLATFORM] });
+								}
+								const evictedTopicIds = evictUnsubscribedTopicWireIds(udWireUnsub, WS_TOPIC_IDS, WS_SUBSCRIPTIONS);
+								if (evictedTopicIds.length > 0) {
+									if (retiredIds === null) retiredIds = evictedTopicIds;
+									else for (let i = 0; i < evictedTopicIds.length; i++) retiredIds.push(evictedTopicIds[i]);
+								}
+								if (retiredIds !== null && retiredIds.length > 0 && !isClosePending(ws) && !(wireSubs && isSettledSubscriptionRegistry(wireSubs)) && udWireUnsub[WS_CAPS]?.has(WIRE_ID_BATCH_CAP)) {
+									sendControlT(ws, wireIdRetireFrame(retiredIds));
+								}
 								return;
 							}
 							if (msg.type === 'hello' && Array.isArray(msg.caps)) {
@@ -4685,9 +5012,18 @@ export async function createTestServer(options = {}) {
 								if (sharedTopicsT.size > 0) {
 									const subs = helloUd[WS_SUBSCRIPTIONS];
 									if (subs) {
-										for (const topic of subs) {
-											const sharedEntry = sharedTopicsT.get(topic);
-											if (sharedEntry !== undefined) joinCohortT(ws, helloUd, topic, sharedEntry);
+										if (caps.has(WIRE_ID_BATCH_CAP)) {
+											const joins = [];
+											for (const topic of subs) {
+												const sharedEntry = sharedTopicsT.get(topic);
+												if (sharedEntry !== undefined) joins.push({ topic, entry: sharedEntry });
+											}
+											if (joins.length > 0) joinCohortsBatchT(ws, helloUd, joins);
+										} else {
+											for (const topic of subs) {
+												const sharedEntry = sharedTopicsT.get(topic);
+												if (sharedEntry !== undefined) joinCohortT(ws, helloUd, topic, sharedEntry);
+											}
 										}
 									}
 								}
@@ -4701,20 +5037,42 @@ export async function createTestServer(options = {}) {
 								// backlog on request-n. The harness pins the static
 								// default window so the wire transcript is stable;
 								// production sizes it from live worker posture.
+								let leaseGrantT = null;
+								let leaseSlotT = null;
 								if (caps.has('lease') && !helloUd[WS_LEASE]) {
 									const window = createLeaseState({ requestCount: DEFAULT_GRANT.requestCount, ttlMs: DEFAULT_GRANT.ttlMs });
 									window.grant();
 									const slot = { gate: window, saturation: 0, regrant: false };
 									helloUd[WS_LEASE] = slot;
-									sendControlT(ws, '{"type":"lease-ok"}');
-									sendLeaseGrantT(ws, slot);
+									leaseGrantT = { count: DEFAULT_GRANT.requestCount, ttlMs: DEFAULT_GRANT.ttlMs };
+									leaseSlotT = slot;
 								}
-								// Opt-in confirm for binary ingress (mirror of lease-ok).
-								if (caps.has(WIRE_INGRESS_CAP)) {
-									sendControlT(ws, ingressOkFrame());
+								if (caps.has(HELLO_OK_CAP)) {
+									const res = sendControlT(ws, helloOkFrame({
+										t: wallEpoch(),
+										lease: leaseGrantT,
+										ingress: caps.has(WIRE_INGRESS_CAP),
+										liveness: caps.has(LIVENESS_CAP)
+									}));
+									if (leaseSlotT !== null) {
+										let gone = !wsConnections.has(ws) || isClosePending(ws);
+										if (!gone) {
+											try { gone = ws.getUserData()[WS_CONTROL_BUDGET] === null; } catch { gone = true; }
+										}
+										leaseSlotT.regrant = res === 2 && !gone && chaos.scenario === null;
+									}
+								} else {
+									if (leaseSlotT !== null) {
+										sendControlT(ws, '{"type":"lease-ok"}');
+										sendLeaseGrantT(ws, leaseSlotT);
+									}
+									// Opt-in confirm for binary ingress (mirror of lease-ok).
+									if (caps.has(WIRE_INGRESS_CAP)) {
+										sendControlT(ws, ingressOkFrame());
+									}
+									// Liveness confirm, mirroring the production handler.
+									if (caps.has(LIVENESS_CAP)) sendControlT(ws, LIVENESS_FRAME);
 								}
-								// Liveness confirm, mirroring the production handler.
-								if (caps.has(LIVENESS_CAP)) sendControlT(ws, LIVENESS_FRAME);
 								return;
 							}
 							if (msg.type === 'subscribe-batch' && Array.isArray(msg.topics)) {
@@ -4898,6 +5256,10 @@ export async function createTestServer(options = {}) {
 									const fanout = deliveryAuthorization.begin();
 									try {
 										let controlGone = false;
+										const canBatchWireIdsT = Boolean(batchUd[WS_CAPS]?.has(WIRE_ID_BATCH_CAP));
+										let pendingCohortJoinsT = null;
+										let deferredSubscribedAcksT = null;
+										const deferAcksForWireBatchT = canBatchWireIdsT && _batchCap === null;
 										for (let i = 0; i < valid.length; i++) {
 											const topic = valid[i];
 											// Re-evaluated HERE against the current grant set, not from the
@@ -4978,9 +5340,27 @@ export async function createTestServer(options = {}) {
 											if (isClosePending(ws) || isSettledSubscriptionRegistry(udSubs)) break;
 											if (udSubs.has(topic)) {
 												const sharedEntry = resolveSharedTopicOnSubscribeT(topic);
-												if (sharedEntry !== undefined) joinCohortT(ws, batchUd, topic, sharedEntry);
+												if (sharedEntry !== undefined) {
+													if (canBatchWireIdsT) {
+														(pendingCohortJoinsT ??= []).push({ topic, entry: sharedEntry });
+													} else {
+														joinCohortT(ws, batchUd, topic, sharedEntry);
+													}
+												}
 											}
-											if (!controlGone && sendSubscribedT(ws, topic, ref) === CONTROL_GONE_T) controlGone = true;
+											if (deferAcksForWireBatchT) {
+												(deferredSubscribedAcksT ??= []).push(topic);
+											} else if (!controlGone && sendSubscribedT(ws, topic, ref) === CONTROL_GONE_T) {
+												controlGone = true;
+											}
+										}
+										if (pendingCohortJoinsT !== null && !controlGone && !isClosePending(ws) && !isSettledSubscriptionRegistry(udSubs)) {
+											joinCohortsBatchT(ws, batchUd, pendingCohortJoinsT);
+										}
+										if (deferredSubscribedAcksT !== null) {
+											for (let j = 0; j < deferredSubscribedAcksT.length; j++) {
+												if (!controlGone && sendSubscribedT(ws, deferredSubscribedAcksT[j], ref) === CONTROL_GONE_T) controlGone = true;
+											}
 										}
 									} finally {
 										deliveryAuthorization.finish(fanout);
@@ -5233,7 +5613,17 @@ export async function createTestServer(options = {}) {
 				// getUserData after close, so a late tracked leave would otherwise
 				// find the topic here and release its reference a second time.
 				const sc = ud[WS_SHARED_COHORTS];
-				if (sc) { for (const t of sc) sharedWireIds.release(t); sc.clear(); }
+				if (sc) {
+					for (const t of sc) {
+						sharedWireIds.release(t);
+						pruneSharedTopicT(t);
+					}
+					sc.clear();
+				}
+				if (ud[WS_ANNOUNCED_SHARED_IDS]) {
+					ud[WS_ANNOUNCED_SHARED_IDS].clear();
+					ud[WS_ANNOUNCED_SHARED_IDS] = undefined;
+				}
 				releaseSharedJsonCohortsT(ud);
 				if (ud[WS_LEASE]) ud[WS_LEASE] = undefined;
 			}

@@ -98,7 +98,7 @@ export function utf8ByteLength(s) {
  * @returns {string[]}
  */
 function buildHelloCaps() {
-	const caps = ['batch', 'lease', 'wire.ingress:1', 'game.fanout:1', 'relay.resync:1', 'liveness:1', 'seq.epoch:1'];
+	const caps = ['batch', 'batch.hoist:1', 'lease', 'wire.ingress:1', 'game.fanout:1', 'relay.resync:1', 'liveness:1', 'seq.epoch:1', 'hello.ok:1', 'wire.id.batch:1'];
 	for (const codec of wireCodecs.values()) {
 		const tokens = codec.capabilities || [codec.capability];
 		for (let i = 0; i < tokens.length; i++) caps.push(tokens[i]);
@@ -393,6 +393,7 @@ function createFrameState(debug) {
 		leaseActive: false,
 		/** @type {{ count: number, expiresAt: number } | null} */
 		lease: null,
+		unsubscribeBatch: false,
 		/** @type {import('./client.js').WSEvent | null} */
 		latest: null,
 		/**
@@ -451,6 +452,14 @@ function createFrameState(debug) {
 		 * @returns {boolean} whether the frame was one of these
 		 */
 		control(msg) {
+			if (msg.type === 'hello-ok') {
+				if (msg.unsubscribeBatch === true) frames.unsubscribeBatch = true;
+				if (msg.lease && typeof msg.lease === 'object' && typeof msg.lease.count === 'number' && typeof msg.lease.ttlMs === 'number') {
+					frames.leaseActive = true;
+					frames.lease = { count: msg.lease.count, expiresAt: now() + msg.lease.ttlMs };
+				}
+				return true;
+			}
 			if (msg.type === 'lease-ok') {
 				// The server honours internal flow control: the window is on,
 				// and the first window frame follows.
@@ -465,6 +474,30 @@ function createFrameState(debug) {
 			}
 			if (msg.type === 'wire-id' && typeof msg.topic === 'string' && typeof msg.id === 'number') {
 				recordWireId(frames.wireIds, msg, debug);
+				return true;
+			}
+			if (msg.type === 'wire-id-batch' && Array.isArray(msg.m)) {
+				if (Array.isArray(msg.r)) {
+					for (let i = 0; i < msg.r.length; i++) {
+						const id = msg.r[i];
+						if (Number.isSafeInteger(id) && id >= 1) frames.wireIds.delete(id);
+					}
+				}
+				const prefix = typeof msg.p === 'string' ? msg.p : '';
+				const cap = typeof msg.cap === 'string' && msg.cap.length > 0 ? msg.cap : undefined;
+				for (let i = 0; i < msg.m.length; i++) {
+					const pair = msg.m[i];
+					if (Array.isArray(pair) && pair.length >= 2 && typeof pair[0] === 'string' && Number.isSafeInteger(pair[1]) && pair[1] >= 1) {
+						recordWireId(frames.wireIds, { topic: prefix + pair[0], id: pair[1], cap }, debug);
+					}
+				}
+				return true;
+			}
+			if (msg.type === 'wire-id-retire' && Array.isArray(msg.ids)) {
+				for (let i = 0; i < msg.ids.length; i++) {
+					const id = msg.ids[i];
+					if (Number.isSafeInteger(id) && id >= 1) frames.wireIds.delete(id);
+				}
 				return true;
 			}
 			return false;
@@ -732,6 +765,8 @@ function createConnection(options, urlResolver, authPreflight, openTransport = (
 	let serverMaxPayloadLength = null;
 	/** @type {readonly string[] | null} */
 	let serverCaps = null;
+	/** @type {number | null} */
+	let baseEpochMs = null;
 
 	// sessionStorage key for the previous connection's session id. Scoped
 	// by ws path so two clients on different endpoints in the same tab do
@@ -991,6 +1026,7 @@ function createConnection(options, urlResolver, authPreflight, openTransport = (
 		// fresh encoder dictionary on the new connection, so a stale client
 		// dictionary would resolve ids to the wrong keys.
 		frames?.wireIds.clear();
+		if (frames) frames.unsubscribeBatch = false;
 		plane?.reset();
 		// Ingress ids are stable per binding, but the server reset its binding
 		// map with this fresh connection - clear support/bound so every binding
@@ -1003,6 +1039,7 @@ function createConnection(options, urlResolver, authPreflight, openTransport = (
 		livenessSupported = false;
 		serverMaxPayloadLength = null;
 		serverCaps = null;
+		baseEpochMs = null;
 
 		ws.onopen = () => {
 			if (ws !== sock) return;
@@ -1092,7 +1129,7 @@ function createConnection(options, urlResolver, authPreflight, openTransport = (
 					}
 				}
 				const msg = JSON.parse(rawEvent.data);
-				if (msg.topic && msg.event !== undefined) {
+				if (msg.type === undefined && msg.topic && msg.event !== undefined) {
 					receiver?.event(msg, true);
 					return;
 				}
@@ -1101,10 +1138,17 @@ function createConnection(options, urlResolver, authPreflight, openTransport = (
 					// Demux: drive each contained event through the same
 					// per-topic store ladder a single-event frame would
 					// take. Order matches the server's submitted order.
+					// Hoisted top-level topic/event (under `batch.hoist:1`)
+					// fills in items that omit them.
+					const hoistedTopic = typeof msg.topic === 'string' ? msg.topic : undefined;
+					const hoistedEvent = typeof msg.event === 'string' ? msg.event : undefined;
 					for (let i = 0; i < msg.events.length; i++) {
 						const e = msg.events[i];
-						if (receiver !== null && e && typeof e.topic === 'string' && e.event !== undefined) {
-							receiver.event(e, true);
+						if (receiver === null || !e || typeof e !== 'object') continue;
+						const topic = typeof e.topic === 'string' ? e.topic : hoistedTopic;
+						const event = e.event !== undefined ? e.event : hoistedEvent;
+						if (typeof topic === 'string' && event !== undefined) {
+							receiver.event(topic === e.topic && event === e.event ? e : { ...e, topic, event }, true);
 						}
 					}
 					return;
@@ -1130,6 +1174,31 @@ function createConnection(options, urlResolver, authPreflight, openTransport = (
 				}
 				if (msg.type === 'resumed') {
 					if (debug) console.log('[ws] resumed');
+					return;
+				}
+				if (msg.type === 'hello-ok') {
+					if (typeof msg.t === 'number' && Number.isFinite(msg.t)) baseEpochMs = msg.t;
+					receiver?.control(msg);
+					if (msg.ingress === true) {
+						ingressOkSeen = true;
+						ingress?.available();
+						if (debug) console.log(formatDiagnostic({
+							source: 'svelte-adapter-uws',
+							component: 'client.ingress',
+							event: 'client.ingress.available',
+							severity: 'debug',
+							message: 'The server supports binary ingress.',
+							attributes: null
+						}));
+					}
+					if (msg.liveness === true) {
+						if (!livenessSupported) {
+							livenessSupported = true;
+							livenessIdleMs = LIVENESS_IDLE_MS + randomFloat() * LIVENESS_SPREAD_MS;
+							armLiveness(livenessIdleMs);
+						}
+						if (clockSync !== null) clockSync.onLiveness(msg);
+					}
 					return;
 				}
 				if (receiver?.control(msg)) return;
@@ -1264,6 +1333,7 @@ function createConnection(options, urlResolver, authPreflight, openTransport = (
 			clearLiveness();
 			serverMaxPayloadLength = null;
 			serverCaps = null;
+			baseEpochMs = null;
 			ws = null;
 			const generation = connectionGeneration;
 			if (debug) console.log('[ws] disconnected');
@@ -1494,6 +1564,7 @@ function createConnection(options, urlResolver, authPreflight, openTransport = (
 		clearLiveness();
 		serverMaxPayloadLength = null;
 		serverCaps = null;
+		baseEpochMs = null;
 		reconnectAdvisory = null;
 		const sock = ws;
 		ws = null;
@@ -1655,6 +1726,7 @@ function createConnection(options, urlResolver, authPreflight, openTransport = (
 		clearLiveness();
 		serverMaxPayloadLength = null;
 		serverCaps = null;
+		baseEpochMs = null;
 		permaClosedStore.set(true);
 		if (activityTimer) {
 			clearIntervalTimer(activityTimer);
@@ -1900,6 +1972,7 @@ function createConnection(options, urlResolver, authPreflight, openTransport = (
 		get bufferedAmount() { return ws?.bufferedAmount ?? 0; },
 		get maxPayloadLength() { return serverMaxPayloadLength; },
 		get serverCaps() { return serverCaps; },
+		get baseEpochMs() { return baseEpochMs; },
 		onRequest,
 		_resendHello: resendHello,
 		// Attach binary ingress only when a consumer asks for its first binding.

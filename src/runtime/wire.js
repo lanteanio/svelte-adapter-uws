@@ -514,6 +514,52 @@ export function retireWireId(ud, slotKey, topic, expectedId = undefined) {
 	else topics?.delete(topic);
 }
 
+/** Capability token gating coalesced `hello-ok` replies (`PROTOCOL.md` section 3.1). */
+export const HELLO_OK_CAP = 'hello.ok:1';
+
+/** Capability token gating `wire-id-batch` and `wire-id-retire` frames (`PROTOCOL.md` section 3.4). */
+export const WIRE_ID_BATCH_CAP = 'wire.id.batch:1';
+
+/** Capability token gating top-level `topic`/`event` hoisting on `batch` frames (`PROTOCOL.md` section 3.3). */
+export const BATCH_HOIST_CAP = 'batch.hoist:1';
+
+/** Per-connection LRU cap for announced shared wire-ids and retained per-connection wire-ids. */
+export const MAX_ANNOUNCED_WIRE_IDS = 512;
+
+/** Maximum topic bindings emitted per `wire-id-batch` control frame. */
+export const WIRE_ID_BATCH_CHUNK_SIZE = 128;
+
+/**
+ * Evict oldest unsubscribed per-connection entries from `WS_TOPIC_IDS` when the
+ * map exceeds `maxEntries`, returning the retired numeric IDs. Entries held in
+ * `ud[subSlotKey]` or pinned in `gameJson` fallback mode are preserved.
+ *
+ * @param {any} ud - ws.getUserData()
+ * @param {symbol} slotKey - the WS_TOPIC_IDS symbol
+ * @param {symbol} subSlotKey - the WS_SUBSCRIPTIONS symbol
+ * @param {number} [maxEntries]
+ * @returns {number[]}
+ */
+export function evictUnsubscribedTopicWireIds(ud, slotKey, subSlotKey, maxEntries = MAX_ANNOUNCED_WIRE_IDS) {
+	const byName = ud[slotKey]?.byName;
+	if (!byName || byName.size <= maxEntries) return [];
+	const subs = ud[subSlotKey];
+	/** @type {number[]} */
+	const retired = [];
+	for (const [topic, entry] of byName) {
+		if (byName.size <= maxEntries) break;
+		if (subs && subs.has(topic)) continue;
+		if (typeof entry === 'number') {
+			byName.delete(topic);
+			retired.push(entry);
+		} else if (entry && !entry.gameJson) {
+			byName.delete(topic);
+			if (typeof entry.id === 'number') retired.push(entry.id);
+		}
+	}
+	return retired;
+}
+
 /**
  * Build the `{type:'wire-id'}` control frame announcing which numeric topic-id
  * maps to which topic name, so an inbound `0x03` frame resolves to a topic.
@@ -527,6 +573,116 @@ export function retireWireId(ud, slotKey, topic, expectedId = undefined) {
 export function wireIdAnnounce(topic, id, cap) {
 	const capField = typeof cap === 'string' && cap.length > 0 ? ',"cap":' + JSON.stringify(cap) : '';
 	return '{"type":"wire-id","topic":' + JSON.stringify(topic) + ',"id":' + id + capField + '}';
+}
+
+/**
+ * Compute the longest common UTF-16 prefix of an array of `[topic, id]` pairs,
+ * avoiding splitting a UTF-16 surrogate pair. For fewer than 2 entries returns
+ * `""` so single-entry batches do not duplicate the full topic name in `p`.
+ * @param {Array<[string, number]>} entries
+ * @returns {string}
+ */
+function commonTopicPrefix(entries) {
+	if (entries.length < 2) return '';
+	let prefix = entries[0][0];
+	for (let i = 1; i < entries.length && prefix.length > 0; i++) {
+		const topic = entries[i][0];
+		const limit = Math.min(prefix.length, topic.length);
+		let j = 0;
+		while (j < limit && prefix.charCodeAt(j) === topic.charCodeAt(j)) j++;
+		if (j < prefix.length) prefix = prefix.slice(0, j);
+	}
+	if (prefix.length > 0) {
+		const last = prefix.charCodeAt(prefix.length - 1);
+		if (last >= 0xd800 && last <= 0xdbff) prefix = prefix.slice(0, -1);
+	}
+	return prefix;
+}
+
+/**
+ * Build a prefix-compressed `wire-id-batch` control frame for `wire.id.batch:1`
+ * peers: `{"type":"wire-id-batch","p":"<prefix>","m":[["<suffix>",<id>],...],"r"?:[<id>,...],"cap"?:"<cap>"}`.
+ *
+ * @param {Array<[string, number]>} entries - `[topic, id]` assignments
+ * @param {number[] | null} [retiredIds] - optional retired numeric IDs to evict on the client
+ * @param {string} [cap] - optional explicit capability token for all bindings in `entries`
+ * @returns {string}
+ */
+export function wireIdBatchFrame(entries, retiredIds = null, cap = undefined) {
+	const prefix = commonTopicPrefix(entries);
+	const prefixLen = prefix.length;
+	const mapped = new Array(entries.length);
+	for (let i = 0; i < entries.length; i++) {
+		const suffix = prefixLen > 0 ? entries[i][0].slice(prefixLen) : entries[i][0];
+		mapped[i] = '[' + JSON.stringify(suffix) + ',' + entries[i][1] + ']';
+	}
+	let frame = '{"type":"wire-id-batch","p":' + JSON.stringify(prefix) + ',"m":[' + mapped.join(',') + ']';
+	if (retiredIds !== null && retiredIds.length > 0) {
+		frame += ',"r":[' + retiredIds.join(',') + ']';
+	}
+	if (typeof cap === 'string' && cap.length > 0) {
+		frame += ',"cap":' + JSON.stringify(cap);
+	}
+	return frame + '}';
+}
+
+/**
+ * Build a `wire-id-retire` control frame for `wire.id.batch:1` peers:
+ * `{"type":"wire-id-retire","ids":[<id>,...]}`.
+ *
+ * @param {number[]} ids
+ * @returns {string}
+ */
+export function wireIdRetireFrame(ids) {
+	return '{"type":"wire-id-retire","ids":[' + ids.join(',') + ']}';
+}
+
+/**
+ * Build the coalesced `hello-ok` control frame for `hello.ok:1` peers,
+ * collapsing post-hello `lease-ok`, initial `lease`, `ingress-ok`, and initial
+ * `liveness` confirmations into one frame carrying the server wall-epoch
+ * millisecond anchor `t` and `unsubscribeBatch: true`.
+ *
+ * @param {{ t: number, lease?: { count: number, ttlMs: number } | null, ingress?: boolean, liveness?: boolean }} opts
+ * @returns {string}
+ */
+export function helloOkFrame(opts) {
+	let frame = '{"type":"hello-ok","t":' + opts.t + ',"unsubscribeBatch":true';
+	if (opts.lease != null) {
+		frame += ',"lease":{"count":' + (opts.lease.count | 0) + ',"ttlMs":' + (opts.lease.ttlMs | 0) + '}';
+	}
+	if (opts.ingress === true) frame += ',"ingress":true';
+	if (opts.liveness === true) frame += ',"liveness":true';
+	return frame + '}';
+}
+
+/**
+ * Wrap pre-built per-event JSON envelopes into a hoisted `batch` frame for
+ * `batch.hoist:1` peers, lifting the shared `topic` (and optional shared
+ * `event`) to top-level fields and omitting them from each element of `events`.
+ *
+ * @param {string[]} eventEnvelopes
+ * @param {string} topic
+ * @param {string | null} [event]
+ * @returns {string}
+ */
+export function wrapHoistedBatchEnvelope(eventEnvelopes, topic, event = null) {
+	const topicJson = JSON.stringify(topic);
+	const eventJson = event !== null ? JSON.stringify(event) : null;
+	const stripPrefix = eventJson !== null
+		? '{"topic":' + topicJson + ',"event":' + eventJson + ','
+		: '{"topic":' + topicJson + ',';
+	const header = eventJson !== null
+		? '{"type":"batch","topic":' + topicJson + ',"event":' + eventJson + ',"events":['
+		: '{"type":"batch","topic":' + topicJson + ',"events":[';
+	if (eventEnvelopes.length === 0) return header + ']}';
+	const stripLen = stripPrefix.length;
+	const items = new Array(eventEnvelopes.length);
+	for (let i = 0; i < eventEnvelopes.length; i++) {
+		const env = eventEnvelopes[i];
+		items[i] = env.startsWith(stripPrefix) ? '{' + env.slice(stripLen) : env;
+	}
+	return header + items.join(',') + ']}';
 }
 
 /**

@@ -227,6 +227,7 @@ either direction.
 |---|---|---|
 | `welcome` | s->c | `{"type":"welcome","sessionId":"<uuid>","maxPayloadLength"?:<int>,"caps"?:["<string>", ...]}` |
 | `hello` | c->s | `{"type":"hello","caps":["batch","lease", ...]}` |
+| `hello-ok` | s->c | `{"type":"hello-ok","t":<number>,"unsubscribeBatch"?:true,"lease"?:{"count":<int>,"ttlMs":<int>},"ingress"?:true,"liveness"?:true}` |
 | `lease-ok` | s->c | `{"type":"lease-ok"}` |
 
 `welcome` is sent once, unprompted, as the first server frame. It carries the
@@ -239,6 +240,17 @@ client's own inbound DoS guard (section 1.3). `hello` advertises the client's
 decodable capabilities (section 5); it is OPTIONAL. `lease-ok` confirms the
 server will honour credit-based flow control for a client that advertised
 `lease`.
+
+When `hello.caps` includes `hello.ok:1`, the server coalesces its post-`hello`
+confirmations (`lease-ok`, the initial `lease` grant, `ingress-ok`, and the
+initial `liveness` confirmation) into a single `hello-ok` frame instead of
+emitting those frames individually. `hello-ok` always carries `t` (the server's
+Unix-millisecond timestamp anchor) and `unsubscribeBatch: true`
+(advertising support for `unsubscribe-batch`, section 3.2), plus `lease` (on
+the first `hello` carrying `lease` only), `ingress: true` (when
+`wire.ingress:1` was advertised), and `liveness: true` (when `liveness:1` was
+advertised). Connections that do not advertise `hello.ok:1` continue receiving
+the individual legacy control frames unchanged.
 
 A re-sent `hello` REPLACES the connection's capability set (it is not merged);
 this supports a lazily-loaded plugin re-advertising an extended set. Two effects
@@ -259,6 +271,7 @@ advertising a token the server does not know is harmless.
 | `subscribe` | c->s | `{"type":"subscribe","topic":"<string>","ref":<int\|string>,"recover"?:{"offset":<int>,"epoch"?:<int>}}` |
 | `subscribe-batch` | c->s | `{"type":"subscribe-batch","topics":["<string>", ...],"ref":<int\|string>,"recover"?:{"<topic>":{"offset":<int>,"epoch"?:<int>}}}` |
 | `unsubscribe` | c->s | `{"type":"unsubscribe","topic":"<string>"}` |
+| `unsubscribe-batch` | c->s | `{"type":"unsubscribe-batch","topics":["<string>", ...]}` |
 | `subscribed` | s->c | `{"type":"subscribed","topic":"<string>","ref":<int\|string>,"epoch":<int>}` |
 | `subscribe-denied` | s->c | `{"type":"subscribe-denied","topic":"<string>","ref":<int\|string>,"reason":"<string>"}` |
 
@@ -287,6 +300,13 @@ advertising a token the server does not know is harmless.
   1.2.)
 - `unsubscribe` carries no `ref` and is not acked; the server drops the
   subscription silently.
+- `unsubscribe-batch` caps at **256 topics per frame**, carries no `ref`, and is
+  not acked; the server drops each string entry in order with the same semantics
+  as `unsubscribe` (including pending-subscribe cancellation, shared-cohort
+  departure, and unsubscribe hooks). Clients SHOULD send `unsubscribe-batch`
+  only when `hello-ok` reported `unsubscribeBatch: true`, falling back to
+  individual `unsubscribe` frames against older servers, and SHOULD chunk well
+  below the 8192-byte control-frame ceiling (section 1.2).
 - A duplicate `subscribe` to a topic already subscribed is acked idempotently
   with the same `subscribed` shape (no double-count). Any authorization gate
   (below) re-runs on the duplicate, so a topic whose authorization has since been
@@ -367,7 +387,7 @@ retry blindly.
 
 | Frame | Dir | Shape |
 |---|---|---|
-| `batch` | s->c | `{"type":"batch","events":[<data-event>, ...]}` |
+| `batch` | s->c | `{"type":"batch","topic"?:"<string>","event"?:"<string>","events":[<data-event>, ...]}` |
 | `request` | s->c | `{"type":"request","ref":<int\|string>,"event":"<string>","data":<any\|null>}` |
 | `reply` | c->s | `{"type":"reply","ref":<int\|string>,"data":<any\|null>}` or `{"type":"reply","ref":<int\|string>,"error":"<string>"}` |
 
@@ -375,6 +395,13 @@ retry blindly.
   only to a client that advertised the `batch` capability. A client decodes it by
   dispatching each element as if it had arrived on its own. Batched events never
   carry `j` (section 4): they are envelopes produced without a jitter window.
+  When the client also advertised `batch.hoist:1` and every item in the batch
+  shares the same `topic` (and optionally the same `event`), the server MAY hoist
+  `topic` (and `event`, when `topic` is also hoisted) to the top-level `batch`
+  object and omit the hoisted field(s) from individual entries in `events`. A
+  `batch.hoist:1` receiver fills each item's missing `topic` and `event` from the
+  enclosing `batch` envelope before dispatch; connections without `batch.hoist:1`
+  always receive full per-item `topic` and `event` fields.
 - `request` is a server-initiated round-trip: the client answers with `reply`
   carrying the same `ref`. A `reply` with a string `error` field is a rejection;
   otherwise `data` is the result. The server times the pending request out
@@ -387,6 +414,8 @@ retry blindly.
 | Frame | Dir | Shape |
 |---|---|---|
 | `wire-id` | s->c | `{"type":"wire-id","topic":"<string>","id":<int>,"cap"?:"<string>"}` |
+| `wire-id-batch` | s->c | `{"type":"wire-id-batch","p":"<string>","m":[["<suffix>",<int>], ...],"r"?:[<int>, ...],"cap"?:"<string>"}` |
+| `wire-id-retire` | s->c | `{"type":"wire-id-retire","ids":[<int>, ...]}` |
 
 Binds a numeric `id` to a topic name so the client can resolve an inbound `0x03`
 frame (which carries only the numeric id). See section 6. The optional non-empty
@@ -396,6 +425,19 @@ frame (which carries only the numeric id). See section 6. The optional non-empty
 directly to the compact game fan-out decoder; when any other `cap` is present,
 the client routes by registered capability token and MUST drop binary frames for
 an unrecognized `cap` rather than falling back to `game.fanout:1`.
+
+When `hello.caps` includes `wire.id.batch:1`, the server MAY coalesce multiple
+topic-id announcements into `wire-id-batch` and MAY evict obsolete ids via
+`wire-id-retire` (or inline via `wire-id-batch.r`). In `wire-id-batch`, `p` is
+the common topic-name prefix (possibly `""`), each `[suffix, id]` pair in `m`
+binds `p + suffix` to `id` (sharing the optional `cap`), and each numeric id in
+optional `r` is deleted from the client's `wire-id` map. `wire-id-retire`
+deletes every numeric id in `ids` from the client's `wire-id` map when the
+server reclaims a dead shared topic id (whose last subscriber left) or evicts
+an unsubscribed entry from its per-connection announced-id cache (bounded at
+512 entries per connection; still-live shared ids are retained across temporary
+unsubscribes so re-entry skips re-announcing). Connections that did not
+advertise `wire.id.batch:1` receive individual `wire-id` frames only.
 
 ### 3.5 Resume
 
@@ -885,8 +927,9 @@ token guards. There is no per-topic negotiation and no server-driven downgrade
 handshake - capability is connection-level and one-directional (the client
 declares what it can decode; the server honours it or falls back to JSON).
 
-The reference client assembles `caps` as `["batch", "lease", "wire.ingress:1",
-"game.fanout:1", "relay.resync:1", "liveness:1", "seq.epoch:1"]` plus every token each
+The reference client assembles `caps` as `["batch", "batch.hoist:1", "lease",
+"wire.ingress:1", "game.fanout:1", "relay.resync:1", "liveness:1",
+"seq.epoch:1", "hello.ok:1", "wire.id.batch:1"]` plus every token each
 registered wire codec can decode.
 
 ### 5.1 Capability registry
@@ -898,7 +941,10 @@ token here.
 | Token | Binary | schema version | Gates |
 |---|---|---|---|
 | `batch` | no | n/a | Server may coalesce multiple events into one `batch` frame. |
+| `batch.hoist:1` | no | n/a | Top-level `topic` (and optional `event`) hoisting on `batch` frames (section 3.3); effective alongside `batch`. |
 | `lease` | no | n/a | Credit-based flow control (`lease` / `request-n`, section 3.6). |
+| `hello.ok:1` | no | n/a | Coalesces post-`hello` control confirmations into one `hello-ok` frame carrying Unix-ms timestamp `t` and `unsubscribeBatch: true` (section 3.1). |
+| `wire.id.batch:1` | no | n/a | Enables prefix-compressed `wire-id-batch` announcements and `wire-id-retire` id evictions (section 3.4). |
 | `cursor.protocol:2` | yes | 1 | Binary cursor wire, full-string keys (stateless). The GATING token for the whole cursor family: without it no cursor binary is sent at all. |
 | `cursor.protocol:3` | yes | 2 | Binary cursor wire, per-connection short-id dictionary. Effective only alongside `cursor.protocol:2`; advertised alone it has no effect (no cursor binary is sent). |
 | `cursor.protocol:4` | yes | 3 | Binary cursor wire, time-stamped short-id dictionary. Effective only alongside `cursor.protocol:2` AND `cursor.protocol:3`; without `:3` it has no effect (the connection falls back to the schema-version-1 full-string encode). |
@@ -906,6 +952,9 @@ token here.
 | `presence.protocol:1` | yes | 1 | Binary presence roster wire. |
 | `crdt.protocol:1` | yes | 1 | Binary CRDT update wire (opaque bytes; JSON fallback when absent). |
 | `smooth.protocol:1` | yes | 1 | Binary smoothed-entity state wire (server to client). |
+| `smooth.protocol:2` | yes | 2 | Binary smoothed-entity state wire, revision 2 (server to client). |
+| `cellsnap.protocol:1` | yes | 1 | Binary spatial cell-snapshot state wire (server to client). |
+| `cellsnap.protocol:2` | yes | 2 | Binary spatial cell-snapshot state wire, revision 2 (server to client). |
 | `wire.ingress:1` | yes | n/a | Client-to-server binary payload frames (sections 3.8, 6.5). |
 | `game.fanout:1` | yes | 1 | Server-to-client compact binary fan-out of the `game` lane (section 6.7); the egress mirror of the `game:1` ingress twin. Independent of `wire.ingress:1`. |
 | `relay.resync:1` | no | n/a | Unsolicited `__replay:{topic}` `gap` markers (section 8.1): the server MAY tell this connection, outside any `replay` request or resume, that it proved it lost relayed frames for a topic the connection subscribes. |
@@ -927,6 +976,20 @@ Rules:
    of an existing field requires a new token version.
 4. **Absence is JSON.** Old client, old server, or a missing token all converge on
    the same JSON path.
+
+### 5.1b Ingress kind registry
+
+`ingress-bind` frames (section 3.8) bind a client-allocated ingress id to a
+versioned `kind` token on connections that negotiated `wire.ingress:1`. This
+table is the formal registry of core and plugin ingress kinds:
+
+| Kind | schema version | Target | Payload / meaning |
+|---|---|---|---|
+| `smooth.command:1` | 1 | `{topic}` | Smoothed-entity command batch: `[count:varint]` followed by `[idDelta:varint][cmd:wire-value]` entries (section 6.5). |
+| `smooth.command:2` | 2 | `{topic}` | Smoothed-entity command batch, revision 2: compact schema-version-2 binary command encoding (section 6.5). |
+| `game:1` | omitted | none (derived from publish grant) | Client-driven relay binary twin: single `wire-value` array `[event, data]` or `[event, data, id]` (section 6.6). |
+| `cursor.move:1` | 1 | `{topic}` | Binary cursor-movement ingress frame bound to a cursor topic (section 6.5). |
+| `crdt.update:1` | 1 | `{topic}` | Binary CRDT update ingress frame bound to a CRDT document topic (section 6.5). |
 
 ### 5.2 Not capability tokens
 
@@ -2661,8 +2724,10 @@ Client reconnects, re-subscribes with recover:{offset, epoch}
 Framework-defined `type` values. An unrecognized `type` is passed through
 (server: to the app handler; client: ignored) per section 1.4.
 
-`welcome`, `hello`, `lease-ok`, `subscribe`, `subscribe-batch`, `unsubscribe`,
+`welcome`, `hello`, `hello-ok`, `lease-ok`, `subscribe`, `subscribe-batch`,
+`unsubscribe`, `unsubscribe-batch`,
 `subscribed`, `subscribe-denied`, `batch`, `request`, `reply`, `wire-id`,
+`wire-id-batch`, `wire-id-retire`,
 `resume`, `resumed`, `lease`, `request-n`, `error`, `ingress-ok`,
 `ingress-bind`, `ingress-bound`, `ingress-refused`, `reconnect`, `game`, `game-denied`,
 `message-overloaded`, `liveness`, and the
@@ -2884,16 +2949,20 @@ These non-choices are deliberate and are recorded so they are not relitigated:
 |---|---|---|
 | `welcome` | s->c | 3.1 |
 | `hello` | c->s | 3.1 |
+| `hello-ok` | s->c | 3.1 |
 | `lease-ok` | s->c | 3.1 |
 | `subscribe` | c->s | 3.2 |
 | `subscribe-batch` | c->s | 3.2 |
 | `unsubscribe` | c->s | 3.2 |
+| `unsubscribe-batch` | c->s | 3.2 |
 | `subscribed` | s->c | 3.2 |
 | `subscribe-denied` | s->c | 3.2 |
 | `batch` | s->c | 3.3 |
 | `request` | s->c | 3.3 |
 | `reply` | c->s | 3.3 |
 | `wire-id` | s->c | 3.4 |
+| `wire-id-batch` | s->c | 3.4 |
+| `wire-id-retire` | s->c | 3.4 |
 | `resume` | c->s | 3.5 |
 | `resumed` | s->c | 3.5 |
 | `lease` | s->c | 3.6 |

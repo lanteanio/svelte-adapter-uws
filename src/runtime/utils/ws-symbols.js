@@ -1714,6 +1714,17 @@ export const WS_WIRE_STATE = Symbol.for('adapter-uws.ws.wire-state');
 export const WS_SHARED_COHORTS = Symbol.for('adapter-uws.ws.shared-cohorts');
 
 /**
+ * Per-connection LRU `Map<topic, id>` (capped at 512 unsubscribed entries) of
+ * server-wide shared wire-ids already announced to this socket. On re-entry to
+ * a topic whose shared wire-id is still live (`announced.get(topic) === id`),
+ * the server touches the LRU entry and skips re-announcing completely. Stale or
+ * LRU-evicted unsubscribed IDs are retired via `wire-id-batch.r` /
+ * `wire-id-retire` for `wire.id.batch:1` peers. Allocated lazily on the first
+ * binary cohort join and cleared on close.
+ */
+export const WS_ANNOUNCED_SHARED_IDS = Symbol.for('adapter-uws.ws.announced-shared-ids');
+
+/**
  * Marks a WebSocket that owns one `upgradeAdmission.maxConnections` permit.
  * The upgrade callback reserves it, `open` promotes the carrier the permit
  * crossed the upgrade on to this Symbol, and `close` releases it exactly once. Absent when
@@ -1801,6 +1812,7 @@ export const CONNECTION_SLOTS = Object.freeze([
 	WS_TOPIC_IDS,
 	WS_WIRE_STATE,
 	WS_SHARED_COHORTS,
+	WS_ANNOUNCED_SHARED_IDS,
 	WS_CONNECTION_PERMIT,
 	WS_INGRESS_BINDINGS,
 	WS_LEASE,

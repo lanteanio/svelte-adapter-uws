@@ -421,6 +421,43 @@ function createTopicPlane(connection, link) {
 		}
 	}
 
+	// Unsubscribe coalescer (active when the server confirmed `unsubscribeBatch`
+	// via `hello-ok`). Multiple release()/unsubscribe() calls in the same microtask
+	// collapse to a single `unsubscribe-batch` frame; a single topic stays a plain
+	// `unsubscribe` frame. Legacy servers without `hello-ok` keep synchronous
+	// per-topic `unsubscribe` frames unchanged.
+	/** @type {string[] | null} */
+	let pendingUnsubscribes = null;
+	let pendingUnsubscribeGen = -1;
+
+	function flushPendingUnsubscribes() {
+		const batch = pendingUnsubscribes;
+		const gen = pendingUnsubscribeGen;
+		pendingUnsubscribes = null;
+		if (!batch || batch.length === 0 || gen !== connectionGeneration()) return;
+		const ws = socket();
+		if (!ws || ws.readyState !== SOCKET_OPEN) return;
+		/** @type {Set<string>} */
+		const seen = new Set();
+		/** @type {string[]} */
+		const topics = [];
+		for (let i = 0; i < batch.length; i++) {
+			const t = batch[i];
+			if (!topicRefCounts.has(t) && !seen.has(t)) {
+				seen.add(t);
+				topics.push(t);
+			}
+		}
+		if (topics.length === 0) return;
+		if (topics.length === 1) {
+			ws.send(JSON.stringify({ type: 'unsubscribe', topic: topics[0] }));
+			return;
+		}
+		for (const { topics: chunk } of chunkSubscriptions(topics, false)) {
+			ws.send(JSON.stringify({ type: 'unsubscribe-batch', topics: chunk }));
+		}
+	}
+
 	// Topics the server refused with RATE_LIMITED, waiting to be asked for
 	// again. That reason means a per-connection bound was momentarily full,
 	// not that the topic is forbidden - the server frees the budget as its
@@ -627,7 +664,16 @@ function createTopicPlane(connection, link) {
 		// also sends its own release frame stays correct.
 		const ws = socket();
 		if (ws?.readyState === SOCKET_OPEN) {
-			ws.send(JSON.stringify({ type: 'unsubscribe', topic }));
+			if (frames.unsubscribeBatch) {
+				if (!pendingUnsubscribes) {
+					pendingUnsubscribes = [];
+					pendingUnsubscribeGen = connectionGeneration();
+					microtask(flushPendingUnsubscribes);
+				}
+				pendingUnsubscribes.push(topic);
+			} else {
+				ws.send(JSON.stringify({ type: 'unsubscribe', topic }));
+			}
 		}
 	}
 
@@ -879,11 +925,13 @@ function createTopicPlane(connection, link) {
 		attempt() {
 			pendingRecoveries.clear();
 			pendingRetryRefs.clear();
+			pendingUnsubscribes = null;
 		},
 		// A new socket: the server resets its codec state (the core drops the
 		// topic-ids it reassigns).
 		reset() {
 			resetWireDecoderStates();
+			pendingUnsubscribes = null;
 		},
 		open() {
 			// Resubscribe every tracked topic, attaching per-topic recovery
@@ -920,7 +968,9 @@ function createTopicPlane(connection, link) {
 			// queued flow-controlled sends.
 			if (frames.control(msg)) {
 				_flowActive = frames.leaseActive;
-				if (msg.type === 'lease') _applyFlowWindow(frames.lease);
+				if ((msg.type === 'lease' || (msg.type === 'hello-ok' && msg.lease != null && typeof msg.lease === 'object' && typeof msg.lease.count === 'number' && typeof msg.lease.ttlMs === 'number')) && frames.lease !== null) {
+					_applyFlowWindow(frames.lease);
+				}
 				return true;
 			}
 			if (msg.type === 'subscribed' && typeof msg.topic === 'string') {

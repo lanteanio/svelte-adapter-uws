@@ -22,7 +22,7 @@ import { bodylessCanClose, declaresBody } from './runtime/handler/http-helpers.j
 import { readResponseBytes, discardResponseBody } from './runtime/handler/response-body.js';
 import { parseCookies, createCookies } from './runtime/cookies.js';
 import { parse_as_bytes, parse_origin, esc, isValidWireTopic, createScopedTopic, createTopicHelperCache, resolveRequestId, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, CoalescedQueue, drainCoalesced, drainCoalescedEntry, supersededCoalesced, nextTopicSeq, stampSeq, resolveEntrySeq, NO_SAMPLER_PUBLISH_RATE, readCommitHook, readBatchCommitHook, runBatchEntryCommits, throwCommitErrors, settleBatchCommits, resolveSendSeq, resolveReceivedSeq, throwInvalidSeq, createHlc, processEpoch, topicEpochValue, mintTopicEpoch, overrideTopicEpoch, isAuthOriginAccepted, isOriginAllowed, canonicalizeAllowedOrigins, assert, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_PENDING_RESUMES, WS_STATS, WS_PLATFORM, CARRY_REQUEST_ID, WS_CAPS, WS_ATTRIBUTION, WS_LEASE, WS_CONTROL_BUDGET, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_RESUMES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, PUBLISH_WARN_DEDUP_MAX } from './runtime/utils.js';
-import { createLeaseState, leaseGrantFrame, leaseReportedSaturation, controlFrameTooLargeFrame, isControlFramePrefix, DEFAULT_GRANT, WIRE_CLOCK_SYNC_TAG, buildClockSyncPong, parseClockSyncPing } from './runtime/wire.js';
+import { createLeaseState, leaseGrantFrame, leaseReportedSaturation, controlFrameTooLargeFrame, isControlFramePrefix, DEFAULT_GRANT, WIRE_CLOCK_SYNC_TAG, buildClockSyncPong, parseClockSyncPing, HELLO_OK_CAP, BATCH_HOIST_CAP, helloOkFrame, wrapHoistedBatchEnvelope } from './runtime/wire.js';
 import { REPLAY_GENERATION_CAP, isReplayGenerationEpoch, readPublishEpoch, resolvePublishEpoch, resolveSendEpoch, withEnvelopeEpoch } from './runtime/replay-generation.js';
 import { isAuthorizationHook, requiresObserverMembership, isSubscriptionSettled, isSettledSubscriptionRegistry, releaseDerivedSubscriptions, beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, hasAnyPrefixSubscribeGate, hasMatchingPrefixSubscribeGate, runPrefixSubscribeGate, WS_REVOKED_UNSUBSCRIBE, WS_SYNC_TOPIC_EPOCH, WS_RELEASE_MEMBERSHIP } from './runtime/utils/ws-symbols.js';
 import { runUnsubscribeHook } from './runtime/utils/unsubscribe-hook.js';
@@ -1269,9 +1269,12 @@ export default function uws(options = {}) {
 		const operation = deliveryAuthorization.begin();
 		try {
 			const firstTopic = messages[0].topic;
+			const firstEvent = messages[0].event;
 			let allSameTopic = true;
+			let allSameEvent = typeof firstEvent === 'string';
 			for (let i = 1; i < messages.length; i++) {
-				if (messages[i].topic !== firstTopic) { allSameTopic = false; break; }
+				if (messages[i].topic !== firstTopic) { allSameTopic = false; allSameEvent = false; break; }
+				if (messages[i].event !== firstEvent) allSameEvent = false;
 			}
 			let allSeeAll = allSameTopic;
 			let batchTopics = null;
@@ -1355,8 +1358,12 @@ export default function uws(options = {}) {
 			const slice = new Array(events.length);
 			for (let i = 0; i < events.length; i++) slice[i] = events[i].env;
 			const sharedBatchEnv = wrapBatchEnvelope(slice);
+			/** @type {string | null} */
+			let hoistedBatchEnv = null;
 			// One parse per envelope for the whole walk.
 			const batchCache = deliveryAuthorization.cache();
+			/** @type {ReturnType<typeof deliveryAuthorization.cache> | null} */
+			let hoistedBatchCache = null;
 			const eventCaches = batchCache === null ? null : events.map(() => deliveryAuthorization.cache());
 			for (const [ws, topics] of subscriptions) {
 				if (ws.readyState !== 1) continue;
@@ -1372,7 +1379,15 @@ export default function uws(options = {}) {
 				const userData = /** @type {any} */ (ws).__userData || {};
 				const caps = userData[WS_CAPS];
 				if (caps && caps.has('batch')) {
-					sendAuthorizedV(wsWrappers.get(ws) || ws, sharedBatchEnv, false, false, null, batchCache);
+					if (allSameTopic && caps.has(BATCH_HOIST_CAP)) {
+						if (hoistedBatchEnv === null) {
+							hoistedBatchEnv = wrapHoistedBatchEnvelope(slice, firstTopic, allSameEvent ? firstEvent : null);
+							hoistedBatchCache = deliveryAuthorization.cache();
+						}
+						sendAuthorizedV(wsWrappers.get(ws) || ws, hoistedBatchEnv, false, false, null, hoistedBatchCache);
+					} else {
+						sendAuthorizedV(wsWrappers.get(ws) || ws, sharedBatchEnv, false, false, null, batchCache);
+					}
 				} else {
 					for (let i = 0; i < events.length; i++) {
 						sendAuthorizedV(wsWrappers.get(ws) || ws, events[i].env, false, false, null, eventCaches === null ? null : eventCaches[i]);
@@ -6015,22 +6030,31 @@ export default function uws(options = {}) {
 									sendSubscribedV(ws, msg.topic, ref);
 									return;
 								}
-								if (msg.type === 'unsubscribe' && typeof msg.topic === 'string') {
+								if ((msg.type === 'unsubscribe' && typeof msg.topic === 'string') ||
+									(msg.type === 'unsubscribe-batch' && Array.isArray(msg.topics))) {
 									// A client-driven unsubscribe is a revocation too: it must
 									// cancel this connection's own subscribe if one is still
 									// parked in its authorization hook, or the parked frame
 									// lands afterwards and re-installs the membership the
 									// client just asked to drop. Production tombstones here for
 									// exactly this TOCTOU.
+									const isBatch = msg.type === 'unsubscribe-batch';
+									const topics = isBatch ? msg.topics.slice(0, 256) : [msg.topic];
 									const uudV = /** @type {any} */ (ws).__userData;
-									if (uudV) tombstonePendingSubscribe(uudV, msg.topic);
-									subscriptions.get(ws)?.delete(msg.topic);
+									const wsSubs = subscriptions.get(ws);
 									const wireSubs = uudV?.[WS_SUBSCRIPTIONS];
-									if (wireSubs) removeLogicalSubscription(wireSubs, msg.topic);
-									// Read access gone means write access gone, as production does.
-									if (uudV && uudV[WS_PUBLISH_GRANT] === msg.topic) uudV[WS_PUBLISH_GRANT] = undefined;
-									releaseDerivedSubscriptions(wrapped, msg.topic);
-									runUnsubscribeHook(userHandlers.unsubscribe, wrapped, msg.topic, { platform: wrapped.getUserData()[WS_PLATFORM] });
+									for (let i = 0; i < topics.length; i++) {
+										if (isBatch && ws.readyState !== 1) break;
+										const topic = topics[i];
+										if (typeof topic !== 'string') continue;
+										if (uudV) tombstonePendingSubscribe(uudV, topic);
+										wsSubs?.delete(topic);
+										if (wireSubs) removeLogicalSubscription(wireSubs, topic);
+										// Read access gone means write access gone, as production does.
+										if (uudV && uudV[WS_PUBLISH_GRANT] === topic) uudV[WS_PUBLISH_GRANT] = undefined;
+										releaseDerivedSubscriptions(wrapped, topic);
+										runUnsubscribeHook(userHandlers.unsubscribe, wrapped, topic, { platform: wrapped.getUserData()[WS_PLATFORM] });
+									}
 									return;
 								}
 								if (msg.type === 'hello' && Array.isArray(msg.caps)) {
@@ -6046,19 +6070,33 @@ export default function uws(options = {}) {
 										// allocates the slot and emits the first window;
 										// absence of the cap keeps the immediate send
 										// path byte-identical.
+										/** @type {{ count: number, ttlMs: number } | undefined} */
+										let leaseGrantV;
 										if (caps.has('lease') && !ud[WS_LEASE]) {
 											const gate = createLeaseState({ requestCount: DEFAULT_GRANT.requestCount, ttlMs: DEFAULT_GRANT.ttlMs });
 											gate.grant();
 											ud[WS_LEASE] = { gate, saturation: 0 };
-											sendControlV(ws, '{"type":"lease-ok"}');
-											sendControlV(ws, leaseGrantFrame(DEFAULT_GRANT.requestCount, DEFAULT_GRANT.ttlMs));
+											leaseGrantV = { count: DEFAULT_GRANT.requestCount, ttlMs: DEFAULT_GRANT.ttlMs };
 										}
-										// Opt-in confirm for binary ingress (mirror of lease-ok).
-										if (caps.has(WIRE_INGRESS_CAP)) {
-											sendControlV(ws, ingressOkFrame());
+										if (caps.has(HELLO_OK_CAP)) {
+											sendControlV(ws, helloOkFrame({
+												t: wallEpoch(),
+												lease: leaseGrantV,
+												ingress: caps.has(WIRE_INGRESS_CAP),
+												liveness: caps.has(LIVENESS_CAP)
+											}));
+										} else {
+											if (leaseGrantV !== undefined) {
+												sendControlV(ws, '{"type":"lease-ok"}');
+												sendControlV(ws, leaseGrantFrame(leaseGrantV.count, leaseGrantV.ttlMs));
+											}
+											// Opt-in confirm for binary ingress (mirror of lease-ok).
+											if (caps.has(WIRE_INGRESS_CAP)) {
+												sendControlV(ws, ingressOkFrame());
+											}
+											// Liveness confirm, mirroring the production handler.
+											if (caps.has(LIVENESS_CAP)) sendControlV(ws, LIVENESS_FRAME);
 										}
-										// Liveness confirm, mirroring the production handler.
-										if (caps.has(LIVENESS_CAP)) sendControlV(ws, LIVENESS_FRAME);
 									}
 									return;
 								}
