@@ -34,7 +34,7 @@ const factories = [
 	['createCrdtWireCodec', createCrdtWireCodec, { binary: null }, 'binar', 'binary'],
 	['createCrdtAuthority', createCrdtAuthority, { persist: null, debounceWait: null, debounceMaxWait: null, snapshotEvery: null, flushTimeout: null, persistOnEmpty: null, gc: null, onError: null }, 'debounceWiat', 'debounceWait'],
 	['createCrdtChannel', (o) => createCrdtChannel({ transport: crdtTransport, ...o }), { gc: null, reconcileIntervalMs: null }, 'reconcileIntervalMss', 'reconcileIntervalMs'],
-	['createSmoothChannel', (o) => createSmoothChannel({ apply, initial: null, transport: smoothTransport, ...o }), { computeError: null, errorThreshold: null, smoothTimeMs: null, windowCap: null, windowMaxAgeMs: null, interpolationMs: null, extrapolateMs: null, snapGapMs: null, snapSpeedPerSec: null, stallMs: null, resumeEaseMs: null, cmdRate: null, wire: null }, 'smoothTimeMss', 'smoothTimeMs']
+	['createSmoothChannel', (o) => createSmoothChannel({ apply, initial: null, transport: smoothTransport, ...o }), { computeError: null, errorThreshold: null, smoothTimeMs: null, windowCap: null, windowMaxAgeMs: null, interpolationMs: null, extrapolateMs: null, snapGapMs: null, snapSpeedPerSec: null, stallMs: null, resumeEaseMs: null, cmdRate: null, wire: null, mode: null }, 'smoothTimeMss', 'smoothTimeMs']
 ];
 
 function dispose(value) { value?.destroy?.(); }
@@ -126,6 +126,25 @@ describe('smooth option validation and ingress ownership', () => {
 			cmdRate: 1000 / 2147483648,
 			transport: { ...smoothTransport, ingress: { topic: 'commands' } }
 		})).toThrow(/2147483647/);
+		expect(bind).not.toHaveBeenCalled();
+	});
+
+	it('rejects an invalid mode with a plain Error before acquiring an ingress binding', () => {
+		const bind = vi.spyOn(client, 'bindIngress').mockReturnValue({ send: () => false, live: () => false, dispose() {} });
+		for (const mode of ['fast', 1, true, {}]) {
+			try {
+				createSmoothChannel({
+					apply,
+					initial: {},
+					mode,
+					transport: { ...smoothTransport, ingress: { topic: 'commands' } }
+				});
+				throw new TypeError('accepted invalid mode');
+			} catch (error) {
+				expect(Object.getPrototypeOf(error)).toBe(Error.prototype);
+				expect(error.message).toContain('mode');
+			}
+		}
 		expect(bind).not.toHaveBeenCalled();
 	});
 

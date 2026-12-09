@@ -12,6 +12,76 @@ export { createSharedRandom, type SharedRandom } from './random.js';
 export type SmoothFreshness = 'live' | 'coasting' | 'stale';
 
 /**
+ * How frames are driven on a smooth channel:
+ * - `'push'` (default): the channel runs an internal `requestAnimationFrame`
+ *   loop once `onFrame` is attached (and a fallback flush timer when headless),
+ *   delivering fresh state snapshots to `onFrame`.
+ * - `'pull'`: the channel never schedules `requestAnimationFrame` or a fallback
+ *   command-flush timer; the caller drives flushing, stall/overflow checks,
+ *   prediction rendering, and remote interpolation by calling `sample()` from
+ *   its own frame loop (e.g. a canvas, WebGL, PixiJS, or Three.js render loop)
+ *   with zero per-frame allocations. `onFrame` throws in `'pull'` mode.
+ */
+export type SmoothRenderMode = 'push' | 'pull';
+
+/**
+ * Per-entity remote visitor invoked by {@link SmoothChannel.sample} and
+ * {@link SmoothChannel.forEachRemote}.
+ *
+ * Positional remote states receive their interpolated `x`/`y` coordinates and
+ * {@link SmoothFreshness} (`'live' | 'coasting' | 'stale'`), or the raw
+ * `state.x` and numeric `state.y` (`NaN` when `state.y` is not a number) with
+ * `freshness === undefined` when the smoother has no samples yet for that key.
+ * Non-positional remote states receive `NaN, NaN` and `freshness === undefined`.
+ * `state` is the latest authoritative remote state without cloning or mutation;
+ * do not mutate it in place.
+ */
+export type SmoothRemoteVisitor<State = any> = (
+	key: string,
+	x: number,
+	y: number,
+	state: State,
+	freshness: SmoothFreshness | undefined
+) => void;
+
+/**
+ * Reused local-entity sample view exposed on {@link SmoothSample.local}.
+ *
+ * Owned by the channel and mutated in place on every {@link SmoothChannel.sample}
+ * call so the frame loop allocates nothing per frame. Read its fields before the
+ * next `sample()` call and do not mutate `state` (it is the uncloned
+ * `channel.predicted` reference, or `null` after `destroy()`).
+ */
+export interface SmoothLocalSample<State = any> {
+	/** The uncloned predicted state (or `null` after `destroy()`). */
+	readonly state: State;
+	/** Rendered local `x` coordinate (prediction plus sweep and correction easing), or `NaN` when non-positional. */
+	readonly x: number;
+	/** Rendered local `y` coordinate (prediction plus sweep and correction easing), or `NaN` when non-positional. */
+	readonly y: number;
+	/** `true` when `state` carries a numeric `x` coordinate and `x`/`y` hold rendered coordinates. */
+	readonly positional: boolean;
+}
+
+/**
+ * Reused frame sample view returned by {@link SmoothChannel.sample}.
+ *
+ * Owned by the channel and mutated in place on every `sample()` call (zero
+ * per-frame allocations). Read its fields within the current frame before the
+ * next `sample()` call.
+ */
+export interface SmoothSample<State = any> {
+	/** The reused local-entity sample view. */
+	readonly local: SmoothLocalSample<State>;
+	/** `true` when local state, remote state, interpolation playback, or a stall transition changed this frame. */
+	readonly changed: boolean;
+	/** Render instant on the estimated server time axis computed for this frame (suitable for `shoot(cmd, { rt: frame.renderTime })`). */
+	readonly renderTime: number;
+	/** Number of remote entities currently tracked. */
+	readonly remoteCount: number;
+}
+
+/**
  * Symbol key under which each remote frame state carries its {@link SmoothFreshness}.
  * A Symbol, so it never collides with an app field and stays invisible to JSON
  * and `for...in`; read `state[SMOOTH_FRESHNESS]` on a remote entity to dim or
@@ -154,6 +224,14 @@ export interface SmoothChannelOptions<State = any, Command = any> {
 		state?: { pack: (state: State) => any; unpack: (packed: any) => State };
 		command?: { pack: (cmd: Command) => any; unpack: (packed: any) => Command };
 	};
+	/**
+	 * Frame delivery mode: `'push'` (default) runs an internal
+	 * `requestAnimationFrame` loop once `onFrame` is attached; `'pull'` disables
+	 * internal rAF and fallback flush timers so the caller drives the channel
+	 * zero-allocation from its own frame loop via `sample()` and
+	 * `forEachRemote()`.
+	 */
+	mode?: SmoothRenderMode;
 }
 
 export interface SmoothChannelEvent<Data = any> {
@@ -197,8 +275,36 @@ export interface SmoothChannel<State = any, Command = any> {
 	 * the rendered local state (prediction plus any decaying correction);
 	 * `remote` maps entity keys to interpolated states, each positional state
 	 * carrying its {@link SmoothFreshness} under the {@link SMOOTH_FRESHNESS}
-	 * Symbol key. */
+	 * Symbol key. Throws when the channel was created with `mode: 'pull'`. */
 	onFrame(cb: (local: State, remote: Map<string, State>) => void): void;
+	/**
+	 * Advance the channel for one render frame (flushing queued commands per
+	 * `cmdRate`, checking remote stall and prediction overflow, advancing
+	 * interpolation delay slew, and rendering local prediction/easing) and
+	 * return the channel-owned reused {@link SmoothSample} view without
+	 * allocating per frame.
+	 *
+	 * Pass a {@link SmoothRemoteVisitor} to visit every tracked remote entity
+	 * inline, or omit it to check `frame.changed` first and call
+	 * {@link SmoothChannel.forEachRemote} only on frames that need redrawing.
+	 * Works in both `'pull'` and `'push'` modes.
+	 *
+	 * Browser `requestAnimationFrame` callers should omit `monoNow`: do not pass
+	 * the rAF callback's `DOMHighResTimeStamp`, because the channel's internal
+	 * monotonic clock (`monotonicNow()`) is epoch-anchored rather than
+	 * timeOrigin-relative. Supply `monoNow` only from a deterministic harness or
+	 * clock on the same epoch-anchored monotonic axis.
+	 */
+	sample(): SmoothSample<State>;
+	sample(visitor: SmoothRemoteVisitor<State> | undefined, monoNow?: number): SmoothSample<State>;
+	sample(monoNow: number | undefined, visitor?: SmoothRemoteVisitor<State>): SmoothSample<State>;
+	/**
+	 * Visit every tracked remote entity at the most recent {@link SmoothChannel.sample}
+	 * render instant without allocating a `Map`, iterator, or per-entity state
+	 * clones. If called before the first `sample()`, initializes the render time
+	 * from the current monotonic clock. No-op after `destroy()`.
+	 */
+	forEachRemote(visitor: SmoothRemoteVisitor<State>): void;
 	/** Observe prediction-killed transitions (overflow and recovery). */
 	onOverflow(cb: (overflowed: boolean) => void): void;
 	/**

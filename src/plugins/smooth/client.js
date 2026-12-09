@@ -56,7 +56,7 @@ import { CELL_CAPABILITY, CELL_TOPIC_PREFIX, decodeCell } from './cell-decode.js
 import { readPluginOptions, assertTimerCeiling } from '../_shared/options.js';
 
 const OPTION_KEYS = new Set([
-	'apply', 'initial', 'transport', 'computeError', 'errorThreshold', 'smoothTimeMs', 'windowCap', 'windowMaxAgeMs', 'interpolationMs', 'extrapolateMs', 'snapGapMs', 'snapSpeedPerSec', 'stallMs', 'resumeEaseMs', 'cmdRate', 'wire'
+	'apply', 'initial', 'transport', 'computeError', 'errorThreshold', 'smoothTimeMs', 'windowCap', 'windowMaxAgeMs', 'interpolationMs', 'extrapolateMs', 'snapGapMs', 'snapSpeedPerSec', 'stallMs', 'resumeEaseMs', 'cmdRate', 'wire', 'mode'
 ]);
 const NULL_STATE_KEYS = new Set(['initial']);
 const WIRE_OPTION_KEYS = new Set(['state', 'command']);
@@ -182,7 +182,8 @@ function checkWirePair(pair, label) {
  *   wire?: {
  *     state?: { pack: (state: any) => any, unpack: (packed: any) => any },
  *     command?: { pack: (cmd: any) => any, unpack: (packed: any) => any }
- *   }
+ *   },
+ *   mode?: 'push' | 'pull'
  * }} options
  *
  * `wire` declares the topic's wire views - app-owned codec pairs applied at
@@ -245,6 +246,10 @@ export function createSmoothChannel(options) {
 		wireState = checkWirePair(options.wire.state, 'wire.state');
 		wireCommand = checkWirePair(options.wire.command, 'wire.command');
 	}
+	if (options.mode !== undefined && options.mode !== 'push' && options.mode !== 'pull') {
+		throw new Error("smooth: mode must be 'push' or 'pull'");
+	}
+	const pullMode = options.mode === 'pull';
 
 	// Binary ingress: when the transport declares an ingress target (the RPC
 	// command path + its room args), bind it so a flush can transmit the batch
@@ -350,7 +355,48 @@ export function createSmoothChannel(options) {
 	let raf = null;
 
 	const localPoint = { x: 0, y: 0 };
-	const samplePoint = { x: 0, y: 0 };
+	const samplePoint = { x: 0, y: 0, fresh: 0 };
+	const frameLocal = { state: options.initial, x: NaN, y: NaN, positional: false };
+	const frameView = { local: frameLocal, changed: false, renderTime: 0, remoteCount: 0 };
+	let activeRenderTime = 0;
+	let hasSampled = false;
+	let stepping = false;
+	/** @type {((key: string, x: number, y: number, state: any, freshness: 'live' | 'coasting' | 'stale' | undefined) => void) | null} */
+	let activeVisitor = null;
+
+	function clearFrameView() {
+		frameLocal.state = null;
+		frameLocal.x = NaN;
+		frameLocal.y = NaN;
+		frameLocal.positional = false;
+		frameView.changed = false;
+		frameView.renderTime = 0;
+		frameView.remoteCount = 0;
+		return frameView;
+	}
+
+	function visitRemoteEntry(state, key) {
+		if (state !== null && typeof state === 'object' && typeof state.x === 'number') {
+			const s = smoother.sampleInto(key, activeRenderTime, samplePoint);
+			if (s === SAMPLE_EMPTY) {
+				activeVisitor(key, state.x, typeof state.y === 'number' ? state.y : NaN, state, undefined);
+			} else {
+				activeVisitor(key, samplePoint.x, samplePoint.y, state, FRESHNESS_LABEL[samplePoint.fresh]);
+			}
+		} else {
+			activeVisitor(key, NaN, NaN, state, undefined);
+		}
+	}
+
+	function runRemoteVisitor(visitor) {
+		const prev = activeVisitor;
+		activeVisitor = visitor;
+		try {
+			merged.forEach(visitRemoteEntry);
+		} finally {
+			activeVisitor = prev;
+		}
+	}
 
 	// One authority update (a single frame, or one entry of a batched frame).
 	// `ev` is the per-entity envelope the smoother ingests; `d` its data.
@@ -613,6 +659,7 @@ export function createSmoothChannel(options) {
 				// different machine, so the old offset estimate and ring axis
 				// must not survive into the new seed.
 				smoother.reset();
+				hasSampled = false;
 				if (stampT !== undefined) smoother.clock.seed(stampT, sendMono, recvMono);
 				const { own, bulk } = applyCatalog(states);
 				if (bulk.length > 0) {
@@ -638,10 +685,19 @@ export function createSmoothChannel(options) {
 			});
 	}
 
+	// A channel without a frame consumer (headless commanding) still flushes:
+	// the render loop is the flush pump only while it runs. Pull mode suppresses
+	// the fallback timer so the caller's own frame loop owns flush cadence.
+	let flushTimer = null;
+
 	function flush(monoNow) {
 		if (outQueue.length === 0) return;
 		if (monoNow - lastFlushMono < minFlushMs) return;
 		lastFlushMono = monoNow;
+		if (flushTimer !== null) {
+			clearTimer(flushTimer);
+			flushTimer = null;
+		}
 		const batch = outQueue;
 		outQueue = [];
 		// Binary ingress when the binding is live: encode only then (no wasted
@@ -657,11 +713,8 @@ export function createSmoothChannel(options) {
 		transport.sendCommand(batch);
 	}
 
-	// A channel without a frame consumer (headless commanding) still flushes:
-	// the render loop is the flush pump only while it runs.
-	let flushTimer = null;
 	function scheduleFlush() {
-		if (raf !== null || flushTimer !== null || destroyed) return;
+		if (pullMode || raf !== null || flushTimer !== null || destroyed) return;
 		flushTimer = setTimer(() => {
 			flushTimer = null;
 			const mono = monotonicNow();
@@ -670,51 +723,65 @@ export function createSmoothChannel(options) {
 		}, Math.max(minFlushMs, 16));
 	}
 
+	function stepFrame(mono) {
+		stepping = true;
+		try {
+			flush(mono);
+			if (destroyed) return false;
+			// Frame-arrival stall: while remote entities are tracked, a gap past
+			// stallMs since the last inbound authority frame means the remote world
+			// went quiet on a still-open socket (a blackout prediction overflow never
+			// sees, because that watches the LOCAL command window). Report the
+			// transition; the per-entity `SMOOTH_FRESHNESS` tag shows which entities.
+			if (lastFrameAt >= 0) {
+				const nextStalled = merged.size > 0 && mono - lastFrameAt > stallMs;
+				if (nextStalled !== stalled) {
+					stalled = nextStalled;
+					if (stallCb) stallCb(nextStalled);
+					if (destroyed) return false;
+					dirty = true;
+				}
+			}
+			if (predictor.checkOverflow(mono)) {
+				// The server went silent past the window bound: surface it and
+				// run a recovery sync - retried at a modest cadence while the
+				// episode persists, so a sync that failed during the same stall
+				// does not strand the channel on a healthy connection.
+				if (!wasOverflowed) {
+					notifyOverflow(true);
+					if (destroyed) return false;
+					resync();
+				} else if (!syncInFlight && mono - lastSyncAttemptMono > 1000) {
+					resync();
+				}
+			}
+			// Capture the last frame's motion verdict BEFORE beginFrame resets the
+			// accumulator: the getter answers for the sampling the PREVIOUS frame
+			// ran, and reading it after the reset left the gate blind to
+			// interpolation playback - remote entities then advanced only on the
+			// frames a packet happened to land in, quantizing motion to the wire
+			// rate. The flag only bridges playback: once every ring settles it
+			// stays false and the loop goes quiet again.
+			const hadMotion = smoother.motionPending;
+			activeRenderTime = smoother.beginFrame(mono);
+			hasSampled = true;
+			const localMotion = predictor.renderInto(localPoint, mono);
+			// Retain the preceding local verdict so the settling frame is painted.
+			const changed = dirty || hadMotion || localMotion || localMotionPending;
+			if (changed) {
+				localMotionPending = localMotion;
+				dirty = false;
+			}
+			return changed;
+		} finally {
+			stepping = false;
+		}
+	}
+
 	function loop() {
 		if (destroyed) return;
 		raf = scheduleFrame(loop);
-		const mono = monotonicNow();
-		flush(mono);
-		// Frame-arrival stall: while remote entities are tracked, a gap past
-		// stallMs since the last inbound authority frame means the remote world
-		// went quiet on a still-open socket (a blackout prediction overflow never
-		// sees, because that watches the LOCAL command window). Report the
-		// transition; the per-entity `SMOOTH_FRESHNESS` tag shows which entities.
-		if (lastFrameAt >= 0) {
-			const nextStalled = merged.size > 0 && mono - lastFrameAt > stallMs;
-			if (nextStalled !== stalled) {
-				stalled = nextStalled;
-				if (stallCb) stallCb(nextStalled);
-				dirty = true;
-			}
-		}
-		if (predictor.checkOverflow(mono)) {
-			// The server went silent past the window bound: surface it and
-			// run a recovery sync - retried at a modest cadence while the
-			// episode persists, so a sync that failed during the same stall
-			// does not strand the channel on a healthy connection.
-			if (!wasOverflowed) {
-				notifyOverflow(true);
-				resync();
-			} else if (!syncInFlight && mono - lastSyncAttemptMono > 1000) {
-				resync();
-			}
-		}
-		// Capture the last frame's motion verdict BEFORE beginFrame resets the
-		// accumulator: the getter answers for the sampling the PREVIOUS frame
-		// ran, and reading it after the reset left the gate blind to
-		// interpolation playback - remote entities then advanced only on the
-		// frames a packet happened to land in, quantizing motion to the wire
-		// rate. The flag only bridges playback: once every ring settles it
-		// stays false and the loop goes quiet again.
-		const hadMotion = smoother.motionPending;
-		const renderTime = smoother.beginFrame(mono);
-		const localMotion = predictor.renderInto(localPoint, mono);
-		// Retain the preceding local verdict so the settling frame is painted.
-		if (!dirty && !hadMotion && !localMotion && !localMotionPending) return;
-		localMotionPending = localMotion;
-		dirty = false;
-		if (frameCb === null) return;
+		if (!stepFrame(monotonicNow()) || frameCb === null) return;
 
 		const predicted = predictor.predicted;
 		let local = predicted;
@@ -724,7 +791,7 @@ export function createSmoothChannel(options) {
 		const remote = new Map();
 		for (const [key, state] of merged) {
 			if (state !== null && typeof state === 'object' && typeof state.x === 'number') {
-				const s = smoother.sampleInto(key, renderTime, samplePoint);
+				const s = smoother.sampleInto(key, activeRenderTime, samplePoint);
 				if (s === SAMPLE_EMPTY) {
 					remote.set(key, state);
 				} else {
@@ -855,12 +922,73 @@ export function createSmoothChannel(options) {
 		/**
 		 * Attach the per-frame consumer and start the render loop. One
 		 * consumer per channel; the reactive wrapper above owns fan-out.
+		 * Throws in `'pull'` mode.
 		 * @param {(local: any, remote: Map<string, any>) => void} cb
 		 */
 		onFrame(cb) {
+			if (pullMode) {
+				throw new Error("smooth: onFrame cannot be used in 'pull' mode; call sample() from your own frame loop");
+			}
 			frameCb = cb;
 			dirty = true;
 			if (raf === null && !destroyed) raf = scheduleFrame(loop);
+		},
+
+		/**
+		 * Advance one render frame without per-frame allocations (flushes queued
+		 * commands per `cmdRate`, checks remote stall and prediction overflow,
+		 * advances interpolation, and renders local prediction/easing) and return
+		 * the reused channel-owned frame view. Accepts `sample()`,
+		 * `sample(visitor, monoNow?)`, or `sample(monoNow?, visitor?)`. Browser
+		 * rAF callers should omit `monoNow` because the internal monotonic clock
+		 * is epoch-anchored rather than `DOMHighResTimeStamp`.
+		 * @param {any} [a]
+		 * @param {any} [b]
+		 * @returns {{ local: { state: any, x: number, y: number, positional: boolean }, changed: boolean, renderTime: number, remoteCount: number }}
+		 */
+		sample(a, b) {
+			if (stepping || activeVisitor !== null) {
+				throw new Error('smooth: sample() cannot be called re-entrantly');
+			}
+			if (destroyed) return clearFrameView();
+			let visitor = null;
+			let monoNow;
+			if (typeof a === 'function') {
+				visitor = a;
+				monoNow = b;
+			} else if (typeof b === 'function') {
+				visitor = b;
+				monoNow = a;
+			} else {
+				monoNow = typeof a === 'number' ? a : b;
+			}
+			const mono = typeof monoNow === 'number' && Number.isFinite(monoNow) ? monoNow : monotonicNow();
+			const changed = stepFrame(mono);
+			if (destroyed) return clearFrameView();
+			const predicted = predictor.predicted;
+			frameLocal.state = predicted;
+			frameLocal.positional = predicted !== null && typeof predicted === 'object' && typeof predicted.x === 'number';
+			frameLocal.x = localPoint.x;
+			frameLocal.y = localPoint.y;
+			frameView.changed = changed;
+			frameView.renderTime = activeRenderTime;
+			frameView.remoteCount = merged.size;
+			if (visitor !== null) runRemoteVisitor(visitor);
+			return frameView;
+		},
+
+		/**
+		 * Visit every tracked remote entity at the most recent `sample()` render
+		 * instant without allocating a `Map`, iterator, or per-entity clones.
+		 * @param {(key: string, x: number, y: number, state: any, freshness: 'live' | 'coasting' | 'stale' | undefined) => void} visitor
+		 */
+		forEachRemote(visitor) {
+			if (destroyed || typeof visitor !== 'function') return;
+			if (!hasSampled) {
+				activeRenderTime = smoother.beginFrame(monotonicNow());
+				hasSampled = true;
+			}
+			runRemoteVisitor(visitor);
 		},
 
 		/**
@@ -1012,6 +1140,9 @@ export function createSmoothChannel(options) {
 			frameCb = null;
 			overflowCb = null;
 			eventCb = null;
+			stallCb = null;
+			hasSampled = false;
+			clearFrameView();
 			outQueue = [];
 			if (ingressHandle !== null) ingressHandle.dispose();
 			merged.clear();
