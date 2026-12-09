@@ -651,7 +651,10 @@ const COPY_AUTHORITY_SYNTAX = Object.freeze({
 	// and combined sharedCohortRefs reclamation occupancy, all-capable
 	// non-poisoned non-shared walks via lazy getEnvelope, and per-lane
 	// stateless batch pre-pass); no extra frame-byte copy entered.
-	publishWire: '74554a812cecd8e5976a4d95fb58fb81b12dcfe32f48bf2108376e3a853e7506',
+	// Re-pinned for cached 4-string sharedTopics entries (bin/binEpoch/json/jsonEpoch)
+	// and skipping native app.publish on empty JSON cohorts when sharedJsonCohortRefs === 0
+	// even with a materialized envelope; no extra frame-byte copy entered.
+	publishWire: '2e5133e9fee3e9774ec69bfaff25678271a4a6e968dd1ab3658949fe5aa458f8',
 	// Re-pinned for lazy fallback JSON envelope materialization via zero-arg
 	// io.getEnvelope() (contained with try/catch, single throw per walk) only
 	// on rare fallback sends; zero binary bytes are read or copied.
@@ -1448,7 +1451,9 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// wire.js, MAX_PENDING_RESUMES_PER_CONNECTION / WS_PENDING_RESUMES /
 	// exceedsPendingResumeCap in shared utils, and WeakMap label caching in
 	// utils/metrics.js; scalar/Map bookkeeping only, no frame byte is copied.
-	ingress: '6fb4903a7a5a1d9f70327f4d6e5850d659a2a1402fe0767602c031ed90f6f22f',
+	// Re-pinned for ingress-bind id < 1 validation in ingress.js (scalar integer
+	// check only; no inbound frame byte is copied).
+	ingress: '133e1c017ccfd4ec77944be26af3b2d5feef616a2037ee936833c4a5ddd711f9',
 	// Re-pinned for the publishWireBatch stamping-loop change: the
 	// drift is three scalar locals (a running highest seq and message/byte
 	// accumulators) plus the move of `maxSeenSeq.set`, `stats.m/b` and
@@ -2851,7 +2856,10 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// wire.js, MAX_PENDING_RESUMES_PER_CONNECTION / WS_PENDING_RESUMES /
 	// exceedsPendingResumeCap in shared utils, and WeakMap label caching in
 	// utils/metrics.js; scalar/Map bookkeeping only, no frame byte is copied.
-	platform: 'a7c496f069298017ec0b764abcd039e8a90c396b23306cd3294ebded4fccda7c',
+	// Re-pinned for bumpOutUserData reuse, guarded assert() context allocations,
+	// cached 4-string sharedTopics cohort entries, and empty JSON cohort publish
+	// skip when sharedJsonCohortRefs === 0; no extra frame-byte copy entered.
+	platform: '9f2cf0b21244a2e6399f0b144d93f983cc8cc549917d470facf01f33aa3ed414',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,
