@@ -225,14 +225,20 @@ either direction.
 
 | Frame | Dir | Shape |
 |---|---|---|
-| `welcome` | s->c | `{"type":"welcome","sessionId":"<uuid>"}` |
+| `welcome` | s->c | `{"type":"welcome","sessionId":"<uuid>","maxPayloadLength"?:<int>,"caps"?:["<string>", ...]}` |
 | `hello` | c->s | `{"type":"hello","caps":["batch","lease", ...]}` |
 | `lease-ok` | s->c | `{"type":"lease-ok"}` |
 
-`welcome` is sent once, unprompted, as the first server frame. It carries only
-the session id (used by `resume`). `hello` advertises the client's decodable
-capabilities (section 5); it is OPTIONAL. `lease-ok` confirms the server will
-honour credit-based flow control for a client that advertised `lease`.
+`welcome` is sent once, unprompted, as the first server frame. It carries the
+session id (used by `resume`), and MAY also carry two optional additive fields:
+`maxPayloadLength` (a positive integer advertising the server's configured
+inbound message limit in bytes) and `caps` (an array of non-empty server
+capability tokens). Both fields are connection-scoped and reset on reconnect;
+`maxPayloadLength` is advisory for outbound sizing and MUST NOT raise a browser
+client's own inbound DoS guard (section 1.3). `hello` advertises the client's
+decodable capabilities (section 5); it is OPTIONAL. `lease-ok` confirms the
+server will honour credit-based flow control for a client that advertised
+`lease`.
 
 A re-sent `hello` REPLACES the connection's capability set (it is not merged);
 this supports a lazily-loaded plugin re-advertising an extended set. Two effects
@@ -380,17 +386,23 @@ retry blindly.
 
 | Frame | Dir | Shape |
 |---|---|---|
-| `wire-id` | s->c | `{"type":"wire-id","topic":"<string>","id":<int>}` |
+| `wire-id` | s->c | `{"type":"wire-id","topic":"<string>","id":<int>,"cap"?:"<string>"}` |
 
 Binds a numeric `id` to a topic name so the client can resolve an inbound `0x03`
-frame (which carries only the numeric id). See section 6.
+frame (which carries only the numeric id). See section 6. The optional non-empty
+`cap` string names the capability codec that owns frames for this binding: when
+`cap` is absent, the client resolves the codec by topic prefix with
+`game.fanout:1` fallback; when `cap` is `"game.fanout:1"`, the client routes
+directly to the compact game fan-out decoder; when any other `cap` is present,
+the client routes by registered capability token and MUST drop binary frames for
+an unrecognized `cap` rather than falling back to `game.fanout:1`.
 
 ### 3.5 Resume
 
 | Frame | Dir | Shape |
 |---|---|---|
-| `resume` | c->s | `{"type":"resume","sessionId":"<uuid>","lastSeenSeqs":{"<topic>":<int>},"lastSeenEpochs"?:{"<topic>":<int>}}` |
-| `resumed` | s->c | `{"type":"resumed"}` |
+| `resume` | c->s | `{"type":"resume","sessionId":"<uuid>","lastSeenSeqs":{"<topic>":<int>},"lastSeenEpochs"?:{"<topic>":<int>},"ref"?:<int\|string>}` |
+| `resumed` | s->c | `{"type":"resumed","ref"?:<int\|string>}` |
 
 See section 7. Resume-on-subscribe (`recover`, section 3.2) is the reference
 client's mechanism; the whole-session `resume` frame is retained for compatibility.
@@ -423,6 +435,14 @@ For each key it refuses outright the server sends the
 `code`, ahead of `resumed`, so the client drops that topic's offset instead of
 reading the ack as covering it. `lastSeenEpochs` entries are read only for
 topics that are also `lastSeenSeqs` keys.
+
+`ref` is an OPTIONAL client-allocated correlation id (a safe integer or string,
+matching section 3.2). When a recognized `resume` carries a valid `ref`, the
+server echoes that `ref` on its `resumed` reply; when `ref` is absent or not a
+string or safe integer, the server omits `ref` and emits `{"type":"resumed"}`.
+Clients that send keyed `resume` frames correlate keyed `resumed` replies
+independently across concurrent resumes while falling back conservatively when
+an older server answers with an unkeyed `{"type":"resumed"}`.
 
 ### 3.6 Flow control (optional)
 
@@ -720,13 +740,16 @@ already holds as a no-op. A re-sent `hello` without the token replaces the set
 (3.1), so the server stops answering; a client MUST NOT drop the token from a
 re-sent `hello` while it still probes.
 
-The probe is the exact 19-byte text frame `{"type":"liveness"}`: no other
-field, no whitespace, no escape. A client MUST send it in exactly that form. Any
-other frame whose `type` is `liveness` - one with further fields, or spelled
-differently - is not a probe: the server forwards it to the application message
-handler unchanged (section 1.4) and does not answer it. The same holds for every
-frame from a connection that did not negotiate the token, and the server never
-sends a `liveness` frame to one. A client MUST NOT probe before it holds the
+A probe is any control-prefixed (`{"type":`, section 1.1) text frame within
+section 1.2's control-frame ceiling whose `type` is `"liveness"` on a connection
+that negotiated `liveness:1`. Optional additive fields (such as future RTT or
+clock-sync metadata) are permitted per section 10: the server ignores fields it
+does not recognize and answers each probe with `{"type":"liveness"}`. Any
+`liveness`-typed frame that lacks the section 1.1 `{"type":` prefix, or arrives
+on a connection that did not negotiate the token, is not a probe: the server
+forwards it to the application message handler unchanged (section 1.4) and does
+not answer it. The server never sends a `liveness` frame to a connection that
+did not negotiate the token. A client MUST NOT probe before it holds the
 confirmation for the current connection; like every capability the token is
 connection-scoped (section 2), so a reconnect learns it again.
 
@@ -1734,6 +1757,12 @@ reliable lane's `hello.caps`: after the stream opens, `hello` still negotiates
 This separation prevents a CONNECT routing intermediary from silently enabling
 an inner codec the endpoint never advertised.
 
+`lantean-cap` is transport-owned carriage metadata. Servers and intermediaries
+that expose the CONNECT request's query parameters to application routing or
+authentication hooks SHOULD strip `lantean-cap` parameters from application
+query views, while clients appending `lantean-cap` to an already-signed URL
+preserve existing query bytes untouched.
+
 ### 14.8 Multiplexed datagrams (the `lantean.dgram:1` carriage)
 
 **Wire status: provisional.** The carriage is additive within revision 1 (see
@@ -2065,6 +2094,16 @@ limit alone, exactly as on WebSocket. The two limits are independent and answer
 differently: a record-limit breach resets the lane, while a client-to-server
 control record that reaches section 1.2's ceiling is answered with the ordinary
 `error` control frame (section 3.7) on the same stream and leaves the lane open.
+
+A server enforcing the bounded recovery-window hold above without an explicit
+hook-timeout configuration SHOULD default its hold deadline to **30 seconds**
+from the later of the hold's start and the window's opening, resetting the lane
+with `RECORD_TOO_LARGE` once that deadline elapses. When a server advertises
+`welcome.maxPayloadLength` (section 3.1) on the reliable stream, a client MAY
+clamp its outbound message limit to `[125, 34359738367]` using that advisory
+value and scale its pending-byte bound to at least
+`max(1,048,576, sendMessageLimit)` (section 15.6) while keeping its own inbound
+receiver cap bounded independently.
 
 ### 15.2 Negotiation and topology
 

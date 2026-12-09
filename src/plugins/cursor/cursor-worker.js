@@ -243,7 +243,11 @@ export function attachCursorWorker(scope) {
 			return;
 		}
 		if (msg.type === 'wire-id' && typeof msg.topic === 'string' && typeof msg.id === 'number') {
-			wireIdMap.set(msg.id, msg.topic);
+			if (typeof msg.cap === 'string' && msg.cap.length > 0 && !msg.cap.startsWith('cursor.protocol:')) {
+				wireIdMap.delete(msg.id);
+			} else {
+				wireIdMap.set(msg.id, msg.topic);
+			}
 		}
 		// Everything else (welcome, subscribed, unknown control frames) is
 		// irrelevant to this socket and ignored silently.

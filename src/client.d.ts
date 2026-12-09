@@ -863,6 +863,20 @@ export interface WSConnection {
 	readonly bufferedAmount: number;
 
 	/**
+	 * Maximum inbound message payload length in bytes advertised by the server
+	 * in the current connection's `welcome` frame, or `null` when absent or
+	 * disconnected. Advisory for outbound sizing; does not raise the client's
+	 * own 1 MiB inbound frame guard.
+	 */
+	readonly maxPayloadLength: number | null;
+
+	/**
+	 * Server capability tokens advertised in the current connection's `welcome`
+	 * frame, or `null` when absent or disconnected.
+	 */
+	readonly serverCaps: readonly string[] | null;
+
+	/**
 	 * Pause this connection until resumeOnline(). Cancels the current socket or
 	 * auth attempt and emits disconnected immediately, preserving subscriptions,
 	 * listeners and queued messages. Browser events and retry timers cannot
@@ -916,6 +930,7 @@ export function connect(options?: ConnectOptions): WSConnection;
 export type WSCoreConnection = Pick<WSConnection,
 	| 'status' | 'failure' | 'overloads' | 'revoked' | 'onRequest'
 	| 'send' | 'sendQueued' | 'sendSerialized' | 'bufferedAmount'
+	| 'maxPayloadLength' | 'serverCaps'
 	| 'simulateOffline' | 'resumeOnline' | 'close'
 >;
 

@@ -127,10 +127,39 @@ function wireCodecForTopic(topic) {
 }
 
 /**
- * Per-`wireId` cached routing entry: the announced topic name, longest
- * matching wire codec, any codec-owned parsed topic metadata, and the
- * `wireCodecsVersion` stamp at which they were computed.
- * @typedef {{ topic: string, match: { prefix: string, codec: any } | null, parsedTopic: any, codecVersion: number }} WireIdEntry
+ * Resolve an explicit capability token announced on a `wire-id` frame to its
+ * registered wire codec (and its prefix, for per-connection state keying).
+ * When multiple prefixes register the same capability, prefer the longest
+ * matching topic prefix, falling back to the first matching codec.
+ * @param {string} cap
+ * @param {string} topic
+ * @returns {{ prefix: string, codec: { capability: string, capabilities?: string[], sink?: boolean, parseTopic?: (topic: string) => any, state?: { onAttach?: () => any, onDetach?: (state: any) => void }, decode: (payload: Uint8Array, state?: any, schemaVersion?: number, seq?: number, topic?: string, parsedTopic?: any) => ({ event: string, data: any } | null | void) } } | null}
+ */
+function wireCodecForCap(cap, topic) {
+	let firstMatch = null;
+	let bestPrefix = '';
+	let bestCodec = null;
+	let bestLen = -1;
+	for (const [prefix, codec] of wireCodecs) {
+		if (codec.capability === cap || (Array.isArray(codec.capabilities) && codec.capabilities.includes(cap))) {
+			if (firstMatch === null) firstMatch = { prefix, codec };
+			if (topic.startsWith(prefix) && prefix.length > bestLen) {
+				bestPrefix = prefix;
+				bestCodec = codec;
+				bestLen = prefix.length;
+			}
+		}
+	}
+	return bestCodec !== null ? { prefix: bestPrefix, codec: bestCodec } : firstMatch;
+}
+
+/**
+ * Per-`wireId` cached routing entry: the announced topic name, optional
+ * explicit capability token, matching wire codec, any codec-owned parsed topic
+ * metadata, whether an unrecognized explicit capability must drop frames
+ * instead of falling back to `game.fanout:1`, and the `wireCodecsVersion` stamp
+ * at which they were computed.
+ * @typedef {{ topic: string, cap: string | undefined, match: { prefix: string, codec: any } | null, parsedTopic: any, dropUnknownCap: boolean, codecVersion: number }} WireIdEntry
  */
 
 /**
@@ -139,10 +168,27 @@ function wireCodecForTopic(topic) {
  * @param {WireIdEntry} entry
  */
 function refreshWireEntry(entry) {
+	entry.parsedTopic = undefined;
+	entry.dropUnknownCap = false;
+	entry.codecVersion = wireCodecsVersion;
+	if (entry.cap !== undefined) {
+		if (entry.cap === 'game.fanout:1') {
+			entry.match = null;
+			return;
+		}
+		const match = wireCodecForCap(entry.cap, entry.topic);
+		entry.match = match;
+		if (!match) {
+			entry.dropUnknownCap = true;
+			return;
+		}
+		if (typeof match.codec.parseTopic === 'function') {
+			try { entry.parsedTopic = match.codec.parseTopic(entry.topic); } catch { /* malformed topic */ }
+		}
+		return;
+	}
 	const match = wireCodecForTopic(entry.topic);
 	entry.match = match;
-	entry.parsedTopic = undefined;
-	entry.codecVersion = wireCodecsVersion;
 	if (match && typeof match.codec.parseTopic === 'function') {
 		try { entry.parsedTopic = match.codec.parseTopic(entry.topic); } catch { /* malformed topic */ }
 	}
@@ -278,6 +324,7 @@ export function readBinaryFrame(wireIds, data, debug, deliver, codecFrame) {
 		codecFrame(entry.match, parsed, entry.topic, entry.parsedTopic);
 		return;
 	}
+	if (entry.dropUnknownCap) return;
 	// Compact game fan-out (PROTOCOL.md 6.7): a 0x03 frame for a
 	// known topic with NO prefix codec is the game lane's egress
 	// twin - the client advertised game.fanout:1 and the server
@@ -303,12 +350,13 @@ export function readBinaryFrame(wireIds, data, debug, deliver, codecFrame) {
  * binary frame for the topic (same socket, ordered), so a later `0x03` frame's
  * numeric id resolves to this topic name and cached codec match.
  * @param {Map<number, WireIdEntry>} wireIds
- * @param {{ topic: string, id: number }} msg
+ * @param {{ topic: string, id: number, cap?: unknown }} msg
  * @param {boolean} debug
  */
 function recordWireId(wireIds, msg, debug) {
+	const cap = typeof msg.cap === 'string' && msg.cap.length > 0 ? msg.cap : undefined;
 	/** @type {WireIdEntry} */
-	const entry = { topic: msg.topic, match: null, parsedTopic: undefined, codecVersion: -1 };
+	const entry = { topic: msg.topic, cap, match: null, parsedTopic: undefined, dropUnknownCap: false, codecVersion: -1 };
 	refreshWireEntry(entry);
 	wireIds.set(msg.id, entry);
 	if (debug) console.log(formatDiagnostic({
@@ -678,6 +726,10 @@ function createConnection(options, urlResolver, authPreflight, openTransport = (
 	let ingressOkSeen = false;
 	/** @type {ReturnType<import('./client-ingress.js').withIngress> | null} */
 	let ingress = null;
+	/** @type {number | null} */
+	let serverMaxPayloadLength = null;
+	/** @type {readonly string[] | null} */
+	let serverCaps = null;
 
 	// sessionStorage key for the previous connection's session id. Scoped
 	// by ws path so two clients on different endpoints in the same tab do
@@ -947,6 +999,8 @@ function createConnection(options, urlResolver, authPreflight, openTransport = (
 		// server echoes the token.
 		clearLiveness();
 		livenessSupported = false;
+		serverMaxPayloadLength = null;
+		serverCaps = null;
 
 		ws.onopen = () => {
 			if (ws !== sock) return;
@@ -1053,6 +1107,20 @@ function createConnection(options, urlResolver, authPreflight, openTransport = (
 					return;
 				}
 				if (msg.type === 'welcome' && typeof msg.sessionId === 'string') {
+					serverMaxPayloadLength = Number.isSafeInteger(msg.maxPayloadLength) && msg.maxPayloadLength >= 1
+						? msg.maxPayloadLength
+						: null;
+					if (Array.isArray(msg.caps)) {
+						/** @type {string[]} */
+						const parsedCaps = [];
+						for (let i = 0; i < msg.caps.length; i++) {
+							const token = msg.caps[i];
+							if (typeof token === 'string' && token.length > 0) parsedCaps.push(token);
+						}
+						serverCaps = Object.freeze(parsedCaps);
+					} else {
+						serverCaps = null;
+					}
 					storeSessionId(msg.sessionId);
 					if (debug) console.log('[ws] welcome sessionId=%s', msg.sessionId);
 					return;
@@ -1190,6 +1258,8 @@ function createConnection(options, urlResolver, authPreflight, openTransport = (
 			reconnectAttemptReserved = false;
 			clearSubscriptionRetries();
 			clearLiveness();
+			serverMaxPayloadLength = null;
+			serverCaps = null;
 			ws = null;
 			const generation = connectionGeneration;
 			if (debug) console.log('[ws] disconnected');
@@ -1418,6 +1488,8 @@ function createConnection(options, urlResolver, authPreflight, openTransport = (
 		clearReconnect(true);
 		clearSubscriptionRetries();
 		clearLiveness();
+		serverMaxPayloadLength = null;
+		serverCaps = null;
 		reconnectAdvisory = null;
 		const sock = ws;
 		ws = null;
@@ -1575,6 +1647,8 @@ function createConnection(options, urlResolver, authPreflight, openTransport = (
 		clearReconnect();
 		clearSubscriptionRetries();
 		clearLiveness();
+		serverMaxPayloadLength = null;
+		serverCaps = null;
 		permaClosedStore.set(true);
 		if (activityTimer) {
 			clearIntervalTimer(activityTimer);
@@ -1818,6 +1892,8 @@ function createConnection(options, urlResolver, authPreflight, openTransport = (
 		// each chunk, check `conn.bufferedAmount` against a high-water
 		// mark and back off until it drops below a low-water mark.
 		get bufferedAmount() { return ws?.bufferedAmount ?? 0; },
+		get maxPayloadLength() { return serverMaxPayloadLength; },
+		get serverCaps() { return serverCaps; },
 		onRequest,
 		_resendHello: resendHello,
 		// Attach binary ingress only when a consumer asks for its first binding.

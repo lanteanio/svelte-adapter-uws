@@ -259,3 +259,18 @@ function pickResumeEpochs(epochs, topics) {
 export function replayDeniedFrame(topic, code) {
 	return '{"topic":' + JSON.stringify('__replay:' + topic) + ',"event":"denied","data":{"code":' + JSON.stringify(code) + '}}';
 }
+
+/**
+ * Build the `resumed` acknowledgement frame for a recognized `resume`.
+ * Echoes `ref` when the client supplied a valid correlation id (a string or
+ * finite safe integer); omits it otherwise so unkeyed resumes keep the exact
+ * `{"type":"resumed"}` shape.
+ *
+ * @param {unknown} [ref]
+ * @returns {string}
+ */
+export function resumedFrame(ref) {
+	if (typeof ref === 'string') return '{"type":"resumed","ref":' + JSON.stringify(ref) + '}';
+	if (typeof ref === 'number' && Number.isSafeInteger(ref)) return '{"type":"resumed","ref":' + ref + '}';
+	return '{"type":"resumed"}';
+}

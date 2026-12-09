@@ -1,6 +1,7 @@
 import {
 	createStreamRecordReader, encodeStreamClose, encodeStreamMessage,
-	MAX_PENDING_STREAM_RECORDS, MAX_STREAM_MESSAGE_BYTES, STREAM_ERROR, StreamRecordError
+	MAX_EXPRESSIBLE_STREAM_MESSAGE_BYTES, MAX_PENDING_STREAM_RECORDS,
+	MAX_STREAM_MESSAGE_BYTES, MIN_STREAM_MESSAGE_BYTES, STREAM_ERROR, StreamRecordError
 } from './client-stream-records.js';
 import { clearTimer, setTimer } from './client-runtime.js';
 
@@ -69,13 +70,22 @@ async function refuseIncomingStreams(streams, reason) {
 	finally { incoming.releaseLock(); }
 }
 
+/** @param {unknown} ref @returns {ref is number | string} */
+function hasResumeRef(ref) {
+	return typeof ref === 'string' || (typeof ref === 'number' && Number.isSafeInteger(ref));
+}
+
 // The reliable binding must give up unanswered recoveries after a size reset.
 // Keep counts per lane independently from the topic plane's ordinary retry state.
-function createRecoveryLedger() {
+export function createRecoveryLedger() {
 	/** @type {Map<string, { requests: number, recover: boolean }>} */
 	const subscribe = new Map();
-	const resume = new Set();
-	let resumeRequests = 0;
+	/** @type {Set<string>} */
+	const unkeyedResume = new Set();
+	let unkeyedResumeRequests = 0;
+	/** @type {Array<{ ref: number | string, topics: Set<string> }>} */
+	const keyedResumes = [];
+	let legacyUnkeyedAcks = 0;
 
 	/** @param {unknown} topic @param {unknown} offset */
 	function addSubscribe(topic, offset) {
@@ -94,8 +104,15 @@ function createRecoveryLedger() {
 				for (const topic of frame.topics) if (typeof topic === 'string') addSubscribe(topic, frame.recover?.[topic]?.offset);
 			}
 			if (frame?.type === 'resume' && typeof frame.sessionId === 'string' && frame.lastSeenSeqs && typeof frame.lastSeenSeqs === 'object') {
-				resumeRequests++;
-				for (const [topic, offset] of Object.entries(frame.lastSeenSeqs)) if (recoveryOffset(offset)) resume.add(topic);
+				if (hasResumeRef(frame.ref)) {
+					/** @type {Set<string>} */
+					const topics = new Set();
+					for (const [topic, offset] of Object.entries(frame.lastSeenSeqs)) if (recoveryOffset(offset)) topics.add(topic);
+					keyedResumes.push({ ref: frame.ref, topics });
+				} else {
+					unkeyedResumeRequests++;
+					for (const [topic, offset] of Object.entries(frame.lastSeenSeqs)) if (recoveryOffset(offset)) unkeyedResume.add(topic);
+				}
 			}
 		},
 		/** @param {any} frame */
@@ -104,11 +121,40 @@ function createRecoveryLedger() {
 				const entry = subscribe.get(frame.topic);
 				if (entry && --entry.requests === 0) subscribe.delete(frame.topic);
 			}
-			if (frame?.type === 'resumed' && resumeRequests > 0 && --resumeRequests === 0) resume.clear();
+			if (frame?.type === 'resumed') {
+				if (hasResumeRef(frame.ref)) {
+					const idx = keyedResumes.findIndex((entry) => entry.ref === frame.ref);
+					if (idx !== -1) {
+						keyedResumes.splice(idx, 1);
+						if (legacyUnkeyedAcks > 0 && keyedResumes.length <= legacyUnkeyedAcks) {
+							keyedResumes.length = 0;
+							legacyUnkeyedAcks = 0;
+						}
+					}
+				} else if (unkeyedResumeRequests > 0) {
+					if (--unkeyedResumeRequests === 0) unkeyedResume.clear();
+				} else if (keyedResumes.length === 1) {
+					// Conservative 1-entry interop fallback: a legacy server that
+					// predates `resume.ref` replies with unkeyed `{"type":"resumed"}`.
+					keyedResumes.shift();
+					legacyUnkeyedAcks = 0;
+				} else if (keyedResumes.length > 1) {
+					legacyUnkeyedAcks++;
+					if (legacyUnkeyedAcks >= keyedResumes.length) {
+						keyedResumes.length = 0;
+						legacyUnkeyedAcks = 0;
+					}
+				}
+			}
 		},
 		unanswered() {
-			for (const [topic, entry] of subscribe) if (entry.recover) resume.add(topic);
-			return resume;
+			/** @type {Set<string>} */
+			const out = new Set(unkeyedResume);
+			for (const entry of keyedResumes) {
+				for (const topic of entry.topics) out.add(topic);
+			}
+			for (const [topic, entry] of subscribe) if (entry.recover) out.add(topic);
+			return out;
 		}
 	};
 }
@@ -125,6 +171,8 @@ export function openReliableStream(url) {
 	const TransportError = globalThis.WebTransportError;
 	const recovery = createRecoveryLedger();
 	let readyState = 0;
+	let sendMessageLimit = MAX_STREAM_MESSAGE_BYTES;
+	let pendingByteLimit = MAX_STREAM_MESSAGE_BYTES;
 	let pendingBytes = 0;
 	let pendingRecords = 0;
 	let sendFinished = false;
@@ -201,6 +249,10 @@ export function openReliableStream(url) {
 		const frame = parseControl(data);
 		if (readyState === 0) {
 			if (frame?.type !== 'welcome' || typeof frame.sessionId !== 'string') return;
+			if (Number.isSafeInteger(frame.maxPayloadLength) && frame.maxPayloadLength >= 1) {
+				sendMessageLimit = Math.min(Math.max(MIN_STREAM_MESSAGE_BYTES, frame.maxPayloadLength), MAX_EXPRESSIBLE_STREAM_MESSAGE_BYTES);
+				pendingByteLimit = Math.max(MAX_STREAM_MESSAGE_BYTES, sendMessageLimit);
+			}
 			readyState = 1;
 			socket.onopen?.();
 		}
@@ -228,8 +280,8 @@ export function openReliableStream(url) {
 		send(data) {
 			if (readyState !== 1 || !writer) return false;
 			try {
-				const { record, messageBytes } = encodeStreamMessage(data === undefined ? 'undefined' : data);
-				if (pendingBytes + messageBytes > MAX_STREAM_MESSAGE_BYTES || pendingRecords >= MAX_PENDING_STREAM_RECORDS) {
+				const { record, messageBytes } = encodeStreamMessage(data === undefined ? 'undefined' : data, sendMessageLimit);
+				if (pendingBytes + messageBytes > pendingByteLimit || pendingRecords >= MAX_PENDING_STREAM_RECORDS) {
 					reset(STREAM_ERROR.SLOW_CONSUMER);
 					return false;
 				}

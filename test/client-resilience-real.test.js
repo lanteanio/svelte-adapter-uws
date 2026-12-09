@@ -70,7 +70,7 @@ for (const surface of ['built', 'testing', 'vite']) {
 
 		const hookCount = (c) => c.frames.filter((f) => f.includes(HOOK_EVENT)).length;
 
-		it('confirms the token after hello and answers every exact probe in kind, never through the hook', async () => {
+		it('confirms the token after hello and answers every control-prefixed probe in kind, never through the hook', async () => {
 			const c = await rawClient(server.wsUrl, server.wsOptions);
 			try {
 				c.send(JSON.stringify({ type: 'hello', caps: ['liveness:1'] }));
@@ -78,27 +78,32 @@ for (const surface of ['built', 'testing', 'vite']) {
 				c.send('{"type":"liveness"}');
 				c.send('{"type":"liveness"}');
 				await waitFor(() => c.liveness() === 3, 'answers');
-				// A marker frame the hook does see, so the absence below is read
-				// after everything sent before it was handled.
-				c.send('{"type":"liveness","marker":true}');
+				// A marker frame without the section 1.1 `{"type":` prefix that the
+				// hook does see, so the absence above is read after everything sent
+				// before it was handled.
+				c.send('{ "type":"liveness"}');
 				await waitFor(() => hookCount(c) === 1, 'marker');
-				expect(c.frames.find((f) => f.includes(HOOK_EVENT))).toContain('"bytes":33');
+				expect(c.frames.find((f) => f.includes(HOOK_EVENT))).toContain('"bytes":20');
 				expect(c.liveness()).toBe(3);
 			} finally {
 				await c.close();
 			}
 		});
 
-		it('hands every other liveness-typed frame of a negotiated connection to the application', async () => {
+		it('accepts additive fields on a negotiated connection and answers with bare liveness', async () => {
 			const c = await rawClient(server.wsUrl, server.wsOptions);
 			try {
 				c.send(JSON.stringify({ type: 'hello', caps: ['liveness:1'] }));
 				await waitFor(() => c.liveness() === 1, 'confirmation');
+				c.send('{"type":"liveness","x":1}');
 				c.send('{"type":"liveness","payload":{"x":1}}');
-				c.send('{ "type":"liveness"}');
 				c.send('{"type":"liveness" }');
-				await waitFor(() => hookCount(c) === 3, 'pass-through');
-				expect(c.liveness(), 'none of them is answered').toBe(1);
+				await waitFor(() => c.liveness() === 4, 'additive answers');
+				// A leading space before `"type":` fails section 1.1's byte-prefix
+				// rule and still reaches the application message hook.
+				c.send('{ "type":"liveness"}');
+				await waitFor(() => hookCount(c) === 1, 'prefix pass-through');
+				expect(c.liveness(), 'non-prefixed frame is not answered').toBe(4);
 			} finally {
 				await c.close();
 			}

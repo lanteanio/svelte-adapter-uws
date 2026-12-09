@@ -1,5 +1,7 @@
 // Lantean Protocol, section 15.1. The length excludes the prefix and kind.
 export const MAX_STREAM_MESSAGE_BYTES = 1_048_576;
+export const MIN_STREAM_MESSAGE_BYTES = 125;
+export const MAX_EXPRESSIBLE_STREAM_MESSAGE_BYTES = 34_359_738_367;
 export const MAX_PENDING_STREAM_RECORDS = 65_536;
 export const STREAM_ERROR = /** @type {const} */ ({
 	NO_ERROR: 0,
@@ -28,10 +30,10 @@ function validCloseCode(code) {
 	return (code >= 1000 && code <= 1003) || (code >= 1007 && code <= 1014) || (code >= 3000 && code <= 4999);
 }
 
-/** @param {number} kind @param {Uint8Array} payload */
-function encodeRecord(kind, payload) {
+/** @param {number} kind @param {Uint8Array} payload @param {number} [maxBytes] */
+function encodeRecord(kind, payload, maxBytes = MAX_STREAM_MESSAGE_BYTES) {
 	let length = payload.byteLength;
-	if (length > MAX_STREAM_MESSAGE_BYTES) throw new StreamRecordError(STREAM_ERROR.RECORD_TOO_LARGE);
+	if (length > maxBytes) throw new StreamRecordError(STREAM_ERROR.RECORD_TOO_LARGE);
 	const prefix = [];
 	do {
 		const group = length % 128;
@@ -45,17 +47,17 @@ function encodeRecord(kind, payload) {
 	return record;
 }
 
-/** @param {string | ArrayBuffer | ArrayBufferView} message */
-export function encodeStreamMessage(message) {
+/** @param {string | ArrayBuffer | ArrayBufferView} message @param {number} [maxBytes] */
+export function encodeStreamMessage(message, maxBytes = MAX_STREAM_MESSAGE_BYTES) {
 	if (typeof message === 'string') {
-		if (message.length > MAX_STREAM_MESSAGE_BYTES) throw new StreamRecordError(STREAM_ERROR.RECORD_TOO_LARGE);
+		if (message.length > maxBytes) throw new StreamRecordError(STREAM_ERROR.RECORD_TOO_LARGE);
 		const payload = new TextEncoder().encode(message);
-		return { record: encodeRecord(TEXT, payload), messageBytes: payload.byteLength };
+		return { record: encodeRecord(TEXT, payload, maxBytes), messageBytes: payload.byteLength };
 	}
 	const payload = ArrayBuffer.isView(message)
 		? new Uint8Array(message.buffer, message.byteOffset, message.byteLength)
 		: new Uint8Array(message);
-	return { record: encodeRecord(BINARY, payload), messageBytes: payload.byteLength };
+	return { record: encodeRecord(BINARY, payload, maxBytes), messageBytes: payload.byteLength };
 }
 
 /** @param {number} [code] @param {string} [reason] */

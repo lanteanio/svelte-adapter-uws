@@ -400,12 +400,16 @@ export function retireWireId(ud, slotKey, topic, expectedId = undefined) {
 /**
  * Build the `{type:'wire-id'}` control frame announcing which numeric topic-id
  * maps to which topic name, so an inbound `0x03` frame resolves to a topic.
+ * When a non-empty `cap` token is supplied, it is included on the frame so
+ * receivers can route directly by capability without topic-prefix inference.
  * @param {string} topic
  * @param {number} id
+ * @param {string} [cap]
  * @returns {string}
  */
-export function wireIdAnnounce(topic, id) {
-	return '{"type":"wire-id","topic":' + JSON.stringify(topic) + ',"id":' + id + '}';
+export function wireIdAnnounce(topic, id, cap) {
+	const capField = typeof cap === 'string' && cap.length > 0 ? ',"cap":' + JSON.stringify(cap) : '';
+	return '{"type":"wire-id","topic":' + JSON.stringify(topic) + ',"id":' + id + capField + '}';
 }
 
 /**

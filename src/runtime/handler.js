@@ -53,7 +53,7 @@ import { guardSocketTopics, LogicalSubscriptionSet } from './utils/subscription-
 import { DEFAULT_CLOSE_DRAIN_TIMEOUT_MS, guardCloseFrames, endWithCloseGuard, isClosePending, flushPendingClose, clearPendingClose, getCloseDeadlineIntent, isDeferredRecoveryClose } from './utils/close-frame.js';
 import { LEAVE_CLOSE_CODE } from './utils/close-contract.js';
 import { sendControl, CONTROL_REFUSED, CONTROL_GONE } from './handler/control-egress.js';
-import { authorizeResumeTopics, replayDeniedFrame, takeDeferredRecover, takeDeferredRecovers, returnDeferredRecover } from './utils/resume-authorization.js';
+import { authorizeResumeTopics, replayDeniedFrame, resumedFrame, takeDeferredRecover, takeDeferredRecovers, returnDeferredRecover } from './utils/resume-authorization.js';
 import { LIVENESS_CAP, LIVENESS_FRAME, isLivenessProbe } from './handler/liveness.js';
 import { ensureWireId, ensureWireState, wireStatePoisoned, poisonWireState, detachWireStates } from './handler/wire-state.js';
 import { joinSharedCohort, leaveSharedCohort, releaseSharedJsonCohorts } from './handler/cohort.js';
@@ -2632,7 +2632,7 @@ if (WS_ENABLED) {
 					};
 				}
 				openContext = createOpenContext(wsModule, userData[WS_PLATFORM], ws);
-				sendControl(ws, '{"type":"welcome","sessionId":"' + sessionId + '"}');
+				sendControl(ws, '{"type":"welcome","sessionId":"' + sessionId + '","maxPayloadLength":' + (wsOptions.maxPayloadLength ?? 1048576) + '}');
 				wsConnections.add(ws);
 				if (wsDebug) {
 					debugUpgradeAdmitted(wsPlatform.requestId, sessionId, upgradeDebug);
@@ -3579,7 +3579,7 @@ if (WS_ENABLED) {
 						// server, so its gap-fill can interleave with live frames; the client
 						// orders them by seq. Recovering with `recover` on the subscribe avoids
 						// that, which is why the bundled client does.
-						sendControl(ws, '{"type":"resumed"}');
+						sendControl(ws, resumedFrame(msg.ref));
 						if (wsDebug) console.log('[ws] resume sessionId=%s', msg.sessionId);
 						return;
 					}

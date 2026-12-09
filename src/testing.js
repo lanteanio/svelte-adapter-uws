@@ -33,7 +33,7 @@ import { registerGameIngress, relayClientGame, GAME_FANOUT_CAP, GAME_FANOUT_SCHE
 import { WS_CURSOR_MOVE_DISPATCH, dispatchCursorMoveToMessageHook, registerCursorMoveIngress } from './runtime/handler/cursor-ingress.js';
 import { containMessageWorkFailure, createMessageAdmission, messageOverloadedFrame, runAdmittedMessageHook, runAdmittedMessageWork } from './runtime/utils/message-admission.js';
 import { runUnsubscribeHook } from './runtime/utils/unsubscribe-hook.js';
-import { authorizeResumeTopics, replayDeniedFrame, takeDeferredRecover, takeDeferredRecovers, returnDeferredRecover } from './runtime/utils/resume-authorization.js';
+import { authorizeResumeTopics, replayDeniedFrame, resumedFrame, takeDeferredRecover, takeDeferredRecovers, returnDeferredRecover } from './runtime/utils/resume-authorization.js';
 import { createOpenContext, getMountedMessageHook, runOpenHook, runDrainHook, runCloseHook } from './runtime/utils/hook-boundary.js';
 import { guardSocketTopics, subscribeToCohort } from './runtime/utils/subscription-topics.js';
 import { DEFAULT_CLOSE_DRAIN_TIMEOUT_MS, guardCloseFrames, endWithCloseGuard, closeFrameReason, isClosePending, flushPendingClose, clearPendingClose, getCloseDeadlineIntent, isDeferredRecoveryClose } from './runtime/utils/close-frame.js';
@@ -4156,7 +4156,7 @@ export async function createTestServer(options = {}) {
 					};
 				}
 				openContext = createOpenContext(handler, userData[WS_PLATFORM], ws);
-				const welcome = '{"type":"welcome","sessionId":"' + sessionId + '"}';
+				const welcome = '{"type":"welcome","sessionId":"' + sessionId + '","maxPayloadLength":' + maxPayloadLength + '}';
 				sendControlT(ws, welcome);
 				wsConnections.add(ws);
 			} catch (err) {
@@ -4851,7 +4851,7 @@ export async function createTestServer(options = {}) {
 										}
 									}
 								}
-								sendControlT(ws, '{"type":"resumed"}');
+								sendControlT(ws, resumedFrame(msg.ref));
 								return;
 							}
 							if (msg.type === 'request-n') {
