@@ -50,7 +50,28 @@ import { monotonicNow, now, setTimer, clearTimer } from '../../client-runtime.js
 import { createPredictor } from './predict.js';
 import { createSmoother, SAMPLE_EMPTY } from './interpolate.js';
 import { CompactValueLimitError } from '../../runtime/wire-value.js';
-import { SMOOTH_CAPABILITY, SMOOTH_TOPIC_PREFIX, SmoothDecodeDict, decodeSmooth, SMOOTH_COMMAND_CAPABILITY, SMOOTH_COMMAND_SCHEMA_VERSION, encodeSmoothCommandBatch } from './codec.js';
+import {
+	SMOOTH_CAPABILITY,
+	SMOOTH_TOPIC_PREFIX,
+	SmoothDecodeDict,
+	decodeSmooth,
+	SMOOTH_COMMAND_CAPABILITY,
+	SMOOTH_COMMAND_SCHEMA_VERSION,
+	encodeSmoothCommandBatch,
+	SMOOTH_COMMAND_V2_CAP,
+	SMOOTH_COMMAND_V2_SCHEMA_VERSION,
+	CMD_OP_BATCH,
+	CMD_OP_CENTER,
+	CMD_OP_CENTER_CLEAR,
+	CMD_OP_SHOOT,
+	CMD_FLAG_ABSOLUTE,
+	createCommandV2EncoderState,
+	resetCommandV2State,
+	prepareSmoothCommandV2,
+	encodeSmoothCenterV2,
+	encodeSmoothCenterClearV2,
+	encodeSmoothShootV2
+} from './codec.js';
 import { CELL_CAPABILITY, CELL_TOPIC_PREFIX, decodeCell } from './cell-decode.js';
 
 import { readPluginOptions, assertTimerCeiling } from '../_shared/options.js';
@@ -60,6 +81,21 @@ const OPTION_KEYS = new Set([
 ]);
 const NULL_STATE_KEYS = new Set(['initial']);
 const WIRE_OPTION_KEYS = new Set(['state', 'command']);
+const BUNDLER_OPTION_KEYS = new Set(['maxBatch', 'flushIntervalMs', 'redundantCommands', 'send', 'absolute']);
+const BUNDLER_MAX_BATCH = 4096;
+const BUNDLER_MAX_REDUNDANT = 16;
+
+// Re-export smooth command v2 constants for callers binding a `smooth.command:2`
+// ingress channel alongside `createCommandBundler`.
+export {
+	SMOOTH_COMMAND_V2_CAP,
+	SMOOTH_COMMAND_V2_SCHEMA_VERSION,
+	CMD_OP_BATCH,
+	CMD_OP_CENTER,
+	CMD_OP_CENTER_CLEAR,
+	CMD_OP_SHOOT,
+	CMD_FLAG_ABSOLUTE
+} from './codec.js';
 
 // The deterministic generator the predictor seeds per command, re-exported so
 // an app can draw the same reproducible randomness outside `apply` (world
@@ -1162,6 +1198,284 @@ export function createSmoothChannel(options) {
 			merged.clear();
 			smoother.reset();
 			predictor.reset();
+		}
+	};
+}
+
+/**
+ * Create an opt-in `smooth.command:2` command bundler and binary sub-op sender.
+ *
+ * Packs up to `maxBatch` consecutive sim-tick commands into one `CMD_OP_BATCH`
+ * payload (flushing when full, on `flushIntervalMs`, or on explicit `flush()`),
+ * optionally prepends the last `redundantCommands` (`0..16`) sent commands with
+ * `CMD_FLAG_ABSOLUTE` for loss resilience over unreliable transports, and
+ * commits `encoderState.prevCmdId` ONLY after `send(bytes, schemaVersion)`
+ * returns truthy. Also exposes `sendCenter`, `sendCenterClear`, and `sendShoot`
+ * for binary sub-ops on the same ingress binding.
+ *
+ * @param {{
+ *   send: (bytes: Uint8Array, schemaVersion: number) => boolean,
+ *   maxBatch?: number,
+ *   flushIntervalMs?: number,
+ *   redundantCommands?: number,
+ *   absolute?: boolean
+ * }} options
+ */
+export function createCommandBundler(options) {
+	if (options === null || typeof options !== 'object') {
+		throw new Error('smooth: createCommandBundler requires an options object with send');
+	}
+	options = readPluginOptions(options, {
+		factory: 'createCommandBundler',
+		types: 'SmoothCommandBundlerOptions in svelte-adapter-uws/plugins/smooth/client',
+		known: BUNDLER_OPTION_KEYS
+	});
+	const send = options.send;
+	if (typeof send !== 'function') {
+		throw new Error('smooth: send must be a function (bytes, schemaVersion) => boolean');
+	}
+	const maxBatch = options.maxBatch === undefined ? 16 : options.maxBatch;
+	if (typeof maxBatch !== 'number' || !Number.isInteger(maxBatch) || maxBatch < 1 || maxBatch > BUNDLER_MAX_BATCH) {
+		throw new Error('smooth: maxBatch must be an integer between 1 and ' + BUNDLER_MAX_BATCH);
+	}
+	const flushIntervalMs = options.flushIntervalMs === undefined ? 0 : options.flushIntervalMs;
+	if (typeof flushIntervalMs !== 'number' || !Number.isFinite(flushIntervalMs) || flushIntervalMs < 0) {
+		throw new Error('smooth: flushIntervalMs must be a finite number >= 0');
+	}
+	if (flushIntervalMs > 0) {
+		assertTimerCeiling('smooth: command bundler flushIntervalMs', flushIntervalMs);
+	}
+	const redundantCommands = options.redundantCommands === undefined ? 0 : options.redundantCommands;
+	if (typeof redundantCommands !== 'number' || !Number.isInteger(redundantCommands) || redundantCommands < 0 || redundantCommands > BUNDLER_MAX_REDUNDANT) {
+		throw new Error('smooth: redundantCommands must be an integer between 0 and ' + BUNDLER_MAX_REDUNDANT);
+	}
+	if (options.absolute !== undefined && typeof options.absolute !== 'boolean') {
+		throw new Error('smooth: absolute must be a boolean');
+	}
+	const alwaysAbsolute = options.absolute === true;
+
+	const encoderState = createCommandV2EncoderState();
+	/** @type {Array<{ id: number, input: any }>} */
+	let pending = [];
+	/** @type {Array<{ id: number, input: any }>} */
+	let history = [];
+	let timer = null;
+	let destroyed = false;
+	let needsAbsolute = false;
+	let flushing = false;
+	let flushRequested = false;
+	let resetEpoch = 0;
+
+	/** @param {Array<{ id: number, input: any }>} batch */
+	function recordHistory(batch) {
+		if (redundantCommands === 0 || batch.length === 0) return;
+		const firstId = batch[0].id;
+		while (history.length > 0 && history[history.length - 1].id >= firstId) {
+			history.pop();
+		}
+		for (let i = 0; i < batch.length; i++) history.push(batch[i]);
+		if (history.length > redundantCommands) {
+			history = history.slice(history.length - redundantCommands);
+		}
+	}
+
+	function flush() {
+		if (destroyed) return false;
+		if (flushing) {
+			flushRequested = true;
+			return false;
+		}
+		if (pending.length === 0) return false;
+		flushing = true;
+		let result = false;
+		try {
+			do {
+				flushRequested = false;
+				if (destroyed || pending.length === 0) break;
+				if (timer !== null) {
+					clearTimer(timer);
+					timer = null;
+				}
+				const fresh = pending;
+				pending = [];
+				let entries = fresh;
+				let hasRedundant = false;
+				const nonMonotoneToHistory = history.length > 0 && fresh[0].id <= history[history.length - 1].id;
+				if (redundantCommands > 0 && history.length > 0) {
+					const firstFreshId = fresh[0].id;
+					const maxPrefix = Math.min(history.length, BUNDLER_MAX_BATCH - fresh.length);
+					if (maxPrefix > 0) {
+						const start = history.length - maxPrefix;
+						/** @type {Array<{ id: number, input: any }>} */
+						const combined = [];
+						for (let i = start; i < history.length; i++) {
+							if (history[i].id < firstFreshId) combined.push(history[i]);
+						}
+						if (combined.length > 0) {
+							hasRedundant = true;
+							for (let i = 0; i < fresh.length; i++) combined.push(fresh[i]);
+							entries = combined;
+						}
+					}
+				}
+				const useAbsolute = alwaysAbsolute || needsAbsolute || hasRedundant || nonMonotoneToHistory;
+				const prepared = prepareSmoothCommandV2({ op: 'batch', entries }, encoderState, { absolute: useAbsolute });
+				const epoch = resetEpoch;
+				let ok = false;
+				try {
+					ok = Boolean(send(prepared.bytes, SMOOTH_COMMAND_V2_SCHEMA_VERSION));
+				} catch (error) {
+					if (!destroyed && epoch === resetEpoch) {
+						needsAbsolute = true;
+					}
+					throw error;
+				}
+				if (!destroyed && epoch === resetEpoch) {
+					if (ok) {
+						prepared.commit();
+						needsAbsolute = false;
+						recordHistory(fresh);
+					} else {
+						needsAbsolute = true;
+					}
+				}
+				result = ok;
+			} while (flushRequested && !destroyed && pending.length > 0);
+		} finally {
+			flushing = false;
+			flushRequested = false;
+		}
+		return result;
+	}
+
+	return {
+		/**
+		 * Queue one command (`push(id, input)` or `push({ id, input })` /
+		 * `push({ id, cmd })`). Auto-flushes immediately once `pendingCount`
+		 * reaches `maxBatch`, or schedules `flushIntervalMs` when configured.
+		 *
+		 * @param {number | { id: number, input?: any, cmd?: any }} idOrEntry
+		 * @param {any} [maybeInput]
+		 * @returns {boolean}
+		 */
+		push(idOrEntry, maybeInput) {
+			if (destroyed) return false;
+			let id;
+			let input;
+			if (typeof idOrEntry === 'object' && idOrEntry !== null) {
+				id = idOrEntry.id;
+				input = 'input' in idOrEntry ? idOrEntry.input : idOrEntry.cmd;
+			} else {
+				id = idOrEntry;
+				input = maybeInput;
+			}
+			if (typeof id !== 'number' || !Number.isSafeInteger(id) || id < 0) {
+				throw new RangeError('smooth: command id must be a non-negative safe integer');
+			}
+			if (pending.length > 0) {
+				const last = pending[pending.length - 1];
+				if (id < last.id) {
+					throw new RangeError('smooth: pending command ids must be non-decreasing');
+				}
+				if (id === last.id) {
+					last.input = input;
+					return true;
+				}
+			}
+			pending.push({ id, input });
+			if (pending.length >= maxBatch) {
+				flush();
+			} else if (flushIntervalMs > 0 && timer === null) {
+				timer = setTimer(() => {
+					timer = null;
+					flush();
+				}, flushIntervalMs);
+			}
+			return true;
+		},
+
+		/**
+		 * Flush all currently queued commands into one `CMD_OP_BATCH` frame.
+		 * Returns `true` when a frame was sent and accepted by `send`.
+		 * @returns {boolean}
+		 */
+		flush,
+
+		/**
+		 * Send a binary `CMD_OP_CENTER` (`0x02`, 9-byte payload) over the same binding.
+		 * @param {number} x
+		 * @param {number} y
+		 * @returns {boolean}
+		 */
+		sendCenter(x, y) {
+			if (destroyed) return false;
+			const bytes = encodeSmoothCenterV2(x, y);
+			return Boolean(send(bytes, SMOOTH_COMMAND_V2_SCHEMA_VERSION));
+		},
+
+		/**
+		 * Send a binary `CMD_OP_CENTER_CLEAR` (`0x03`, 1-byte payload) over the same binding.
+		 * @returns {boolean}
+		 */
+		sendCenterClear() {
+			if (destroyed) return false;
+			return Boolean(send(encodeSmoothCenterClearV2(), SMOOTH_COMMAND_V2_SCHEMA_VERSION));
+		},
+
+		/**
+		 * Send a binary `CMD_OP_SHOOT` (`0x04`) over the same binding.
+		 * @param {{ id?: number, x?: number, y?: number, angle?: number, data?: any }} [opts]
+		 * @returns {boolean}
+		 */
+		sendShoot(opts) {
+			if (destroyed) return false;
+			const bytes = encodeSmoothShootV2(opts);
+			return Boolean(send(bytes, SMOOTH_COMMAND_V2_SCHEMA_VERSION));
+		},
+
+		/** Reset encoder delta state, pending queue, and redundant history (call on reconnect). */
+		reset() {
+			resetEpoch++;
+			flushRequested = false;
+			if (timer !== null) {
+				clearTimer(timer);
+				timer = null;
+			}
+			pending = [];
+			history = [];
+			needsAbsolute = false;
+			resetCommandV2State(encoderState);
+		},
+
+		/** Stop timers, drop pending/history buffers, and mark the bundler destroyed. */
+		destroy() {
+			if (destroyed) return;
+			destroyed = true;
+			resetEpoch++;
+			flushRequested = false;
+			if (timer !== null) {
+				clearTimer(timer);
+				timer = null;
+			}
+			pending = [];
+			history = [];
+			needsAbsolute = false;
+			resetCommandV2State(encoderState);
+		},
+
+		/** Number of commands currently buffered awaiting flush. */
+		get pendingCount() {
+			return pending.length;
+		},
+
+		/** Last committed `prevCmdId` on the underlying `smooth.command:2` encoder state. */
+		get prevCmdId() {
+			return encoderState.prevCmdId;
+		},
+
+		/** Whether the encoder delta chain has committed at least one batch since init/reset. */
+		get initialized() {
+			return encoderState.initialized;
 		}
 	};
 }

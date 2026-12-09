@@ -392,3 +392,94 @@ export interface SmoothChannelStats {
 export function createSmoothChannel<State = any, Command = any>(
 	options: SmoothChannelOptions<State, Command>
 ): SmoothChannel<State, Command>;
+
+/** Ingress kind / capability for smooth command wire v2 (`'smooth.command:2'`). */
+export const SMOOTH_COMMAND_V2_CAP: 'smooth.command:2';
+
+/** 1-byte in-frame schema version for the smooth command v2 (ingress) wire (`2`). */
+export const SMOOTH_COMMAND_V2_SCHEMA_VERSION: 2;
+
+/** Smooth command v2 sub-op: bundled command batch (`0x01`). */
+export const CMD_OP_BATCH: 1;
+
+/** Smooth command v2 sub-op: interest center update (`0x02`). */
+export const CMD_OP_CENTER: 2;
+
+/** Smooth command v2 sub-op: interest center clear (`0x03`). */
+export const CMD_OP_CENTER_CLEAR: 3;
+
+/** Smooth command v2 sub-op: binary shoot event (`0x04`). */
+export const CMD_OP_SHOOT: 4;
+
+/** Batch flag bit 0: first entry `cmdId` is encoded as an absolute varint (`0x01`). */
+export const CMD_FLAG_ABSOLUTE: 1;
+
+/** Options for {@link createCommandBundler}. */
+export interface SmoothCommandBundlerOptions {
+	/**
+	 * Transport send callback receiving the encoded `smooth.command:2` payload
+	 * bytes and schema version (`2`). Return `true` when the transport accepted
+	 * the frame (committing `prevCmdId`), or `false` when declined/dropped (the
+	 * encoder state stays at the last committed watermark and the next flush
+	 * self-heals with `CMD_FLAG_ABSOLUTE`).
+	 */
+	send: (bytes: Uint8Array, schemaVersion: number) => boolean;
+	/** Maximum buffered commands before auto-flushing into one `CMD_OP_BATCH` frame (`1..4096`, default `16`). */
+	maxBatch?: number;
+	/** Optional timer-driven flush cadence in ms (`0` disables timer, default `0`). */
+	flushIntervalMs?: number;
+	/**
+	 * Number of previously sent commands (`0..16`, default `0`) kept in a ring
+	 * buffer and prepended with `CMD_FLAG_ABSOLUTE` on each batch flush so
+	 * unreliable transports survive K-packet loss with zero gaps.
+	 */
+	redundantCommands?: number;
+	/** Always set `CMD_FLAG_ABSOLUTE` on every batch frame (e.g. for unreliable datagrams, default `false`). */
+	absolute?: boolean;
+}
+
+/** Shoot sub-op payload accepted by {@link SmoothCommandBundler.sendShoot}. */
+export interface SmoothCommandV2ShootOptions<Data = any> {
+	id?: number;
+	x?: number;
+	y?: number;
+	angle?: number;
+	data?: Data;
+}
+
+/** Bundled `smooth.command:2` client sender returned by {@link createCommandBundler}. */
+export interface SmoothCommandBundler<Input = any> {
+	/** Queue a command by `(id, input)` pair; auto-flushes at `maxBatch` or on `flushIntervalMs`. */
+	push(id: number, input: Input): boolean;
+	/** Queue a command entry (`{ id, input }` or `{ id, cmd }`); auto-flushes at `maxBatch` or on `flushIntervalMs`. */
+	push(entry: { id: number; input: Input } | { id: number; cmd: Input }): boolean;
+	/** Flush all buffered commands into one `CMD_OP_BATCH` frame; returns whether `send` accepted it. */
+	flush(): boolean;
+	/** Send a binary `CMD_OP_CENTER` (`0x02`, 9-byte payload) over the same binding. */
+	sendCenter(x: number, y: number): boolean;
+	/** Send a binary `CMD_OP_CENTER_CLEAR` (`0x03`, 1-byte payload) over the same binding. */
+	sendCenterClear(): boolean;
+	/** Send a binary `CMD_OP_SHOOT` (`0x04`) over the same binding. */
+	sendShoot<Data = any>(opts?: SmoothCommandV2ShootOptions<Data>): boolean;
+	/** Reset encoder delta state, pending buffer, and redundant history (call on reconnect). */
+	reset(): void;
+	/** Stop timers, clear buffers, and mark the bundler destroyed. */
+	destroy(): void;
+	/** Number of commands currently buffered awaiting flush. */
+	readonly pendingCount: number;
+	/** Last committed `prevCmdId` on the underlying `smooth.command:2` encoder state. */
+	readonly prevCmdId: number;
+	/** Whether the encoder delta chain has committed at least one batch since init/reset. */
+	readonly initialized: boolean;
+}
+
+/**
+ * Create an opt-in `smooth.command:2` command bundler and binary sub-op sender.
+ * Packs consecutive sim-tick commands into one `CMD_OP_BATCH` frame, supports
+ * optional last-K redundant command resends with `CMD_FLAG_ABSOLUTE`, commits
+ * `prevCmdId` only on truthy `send`, and provides `sendCenter`,
+ * `sendCenterClear`, and `sendShoot` helpers on the same binding.
+ */
+export function createCommandBundler<Input = any>(
+	options: SmoothCommandBundlerOptions
+): SmoothCommandBundler<Input>;

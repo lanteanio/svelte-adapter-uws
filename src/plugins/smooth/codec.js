@@ -124,6 +124,52 @@ export const SMOOTH_COMMAND_SCHEMA_VERSION = 1;
 /** Defensive ceiling on the decoded command count (a flush batch is tiny). */
 const SMOOTH_COMMAND_MAX = 4096;
 
+/** Defensive ceiling on decoded collection lengths in smooth command v2. */
+export const SMOOTH_COLLECTION_MAX = 65536;
+
+/**
+ * Ingress kind / capability for smooth command wire v2: stateful `prevCmdId`
+ * delta compression across ordered frames, optional `CMD_FLAG_ABSOLUTE` reset
+ * for unreliable / redundant resends, and binary multiplexed sub-ops (`batch`,
+ * `center`, `center-clear`, `shoot`) on one `0x03` ingress binding.
+ */
+export const SMOOTH_COMMAND_V2_CAP = 'smooth.command:2';
+
+/** Alias for {@link SMOOTH_COMMAND_V2_CAP} matching the v1 capability name. */
+export const SMOOTH_COMMAND_V2_CAPABILITY = SMOOTH_COMMAND_V2_CAP;
+
+/** 1-byte in-frame schema version for the smooth command v2 (ingress) wire. */
+export const SMOOTH_COMMAND_V2_SCHEMA_VERSION = 2;
+
+/** Smooth command v2 sub-op: bundled command batch. */
+export const CMD_OP_BATCH = 0x01;
+
+/** Smooth command v2 sub-op: interest center update (`[0x02][x:f32][y:f32]`). */
+export const CMD_OP_CENTER = 0x02;
+
+/** Smooth command v2 sub-op: interest center clear (`[0x03]`). */
+export const CMD_OP_CENTER_CLEAR = 0x03;
+
+/** Smooth command v2 sub-op: lag-compensated / binary shoot event. */
+export const CMD_OP_SHOOT = 0x04;
+
+/** Batch flag bit 0: first entry `cmdId` is encoded as an absolute varint. */
+export const CMD_FLAG_ABSOLUTE = 0x01;
+
+/** Shoot flag bit 0: optional `id:varint` is present. */
+export const CMD_SHOOT_FLAG_ID = 0x01;
+
+/** Shoot flag bit 1: optional `x:f32 BE, y:f32 BE` coordinates are present. */
+export const CMD_SHOOT_FLAG_XY = 0x02;
+
+/** Shoot flag bit 2: optional `angle:f32 BE` is present. */
+export const CMD_SHOOT_FLAG_ANGLE = 0x04;
+
+/** Shoot flag bit 3: optional `data:wire-value` payload is present. */
+export const CMD_SHOOT_FLAG_DATA = 0x08;
+
+const CMD_SHOOT_FLAGS_MASK = CMD_SHOOT_FLAG_ID | CMD_SHOOT_FLAG_XY | CMD_SHOOT_FLAG_ANGLE | CMD_SHOOT_FLAG_DATA;
+
 /**
  * Encode a smooth command flush batch into an ingress `0x03` payload.
  *
@@ -207,6 +253,409 @@ export function decodeSmoothCommandBatch(payload, schemaVersion = SMOOTH_COMMAND
 		}
 		out.length = n;
 		return out;
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * True when `v` is a finite number that survives IEEE-754 float32 narrowing
+ * without overflowing to +/-Infinity.
+ * @param {unknown} v
+ * @returns {boolean}
+ */
+function isFiniteF32(v) {
+	return typeof v === 'number' && Number.isFinite(v) && Number.isFinite(Math.fround(v));
+}
+
+/**
+ * Create a per-binding encoder state for `smooth.command:2`.
+ * Tracks the last committed command id so consecutive ordered batches encode
+ * their first entry as a 1-byte delta (`id - prevCmdId`) instead of an
+ * absolute varint. Reset on reconnect.
+ *
+ * @returns {{ prevCmdId: number, initialized: boolean }}
+ */
+export function createCommandV2EncoderState() {
+	return { prevCmdId: 0, initialized: false };
+}
+
+/**
+ * Create a per-binding decoder state for `smooth.command:2`.
+ * Mirrors {@link createCommandV2EncoderState} and advances transactionally
+ * only after an entire batch frame decodes cleanly with zero trailing bytes.
+ *
+ * @returns {{ prevCmdId: number, initialized: boolean }}
+ */
+export function createCommandV2DecoderState() {
+	return { prevCmdId: 0, initialized: false };
+}
+
+/**
+ * Advance a `smooth.command:2` state watermark after a batch send/decode
+ * succeeds. Uses `Math.max` once initialized so an absolute redundant resend
+ * carrying older ids never moves the watermark backwards.
+ *
+ * @param {{ prevCmdId: number, initialized: boolean }} state
+ * @param {number} lastCmdId
+ */
+export function commitCommandV2EncoderState(state, lastCmdId) {
+	if (!state || typeof lastCmdId !== 'number' || !Number.isSafeInteger(lastCmdId) || lastCmdId < 0) return;
+	if (!state.initialized) {
+		state.prevCmdId = lastCmdId;
+		state.initialized = true;
+	} else if (lastCmdId > state.prevCmdId) {
+		state.prevCmdId = lastCmdId;
+	}
+}
+
+/**
+ * Reset a `smooth.command:2` encoder or decoder state back to its initial
+ * uninitialized baseline (used on reconnect / rebind).
+ *
+ * @param {{ prevCmdId: number, initialized: boolean } | null | undefined} state
+ */
+export function resetCommandV2State(state) {
+	if (!state) return;
+	state.prevCmdId = 0;
+	state.initialized = false;
+}
+
+/**
+ * Validate and serialize a `CMD_OP_BATCH` payload without mutating `state`.
+ *
+ * @param {Array<{ id: number, input?: any, cmd?: any }>} entries
+ * @param {{ prevCmdId: number, initialized: boolean } | null | undefined} [state]
+ * @param {{ absolute?: boolean }} [options]
+ * @returns {{ bytes: Uint8Array, hasEntries: boolean, lastId: number }}
+ */
+function buildCommandBatchV2(entries, state, options) {
+	if (!Array.isArray(entries)) {
+		throw new TypeError('smooth: command v2 batch entries must be an array');
+	}
+	const count = entries.length;
+	if (count > SMOOTH_COMMAND_MAX || count > SMOOTH_COLLECTION_MAX) {
+		throw new CompactValueLimitError('smooth: command count exceeded');
+	}
+	let prevCheck = -1;
+	for (let i = 0; i < count; i++) {
+		const entry = entries[i];
+		if (entry === null || typeof entry !== 'object') {
+			throw new RangeError('smooth: invalid command entry');
+		}
+		const id = entry.id;
+		if (typeof id !== 'number' || !Number.isSafeInteger(id) || id < 0) {
+			throw new RangeError('smooth: command id must be a non-negative safe integer');
+		}
+		if (i > 0 && id < prevCheck) {
+			throw new RangeError('smooth: command batch ids must be non-decreasing');
+		}
+		prevCheck = id;
+	}
+	const hasState = state !== null && state !== undefined;
+	const statePrev = hasState ? state.prevCmdId : 0;
+	if (hasState && (typeof statePrev !== 'number' || !Number.isSafeInteger(statePrev) || statePrev < 0)) {
+		throw new RangeError('smooth: invalid encoder prevCmdId state');
+	}
+	const useAbsolute = options?.absolute === true || !hasState || !state.initialized || (count > 0 && entries[0].id <= statePrev);
+	const flags = useAbsolute ? CMD_FLAG_ABSOLUTE : 0;
+	const w = new ByteWriter(8 + count * 8);
+	w.u8(CMD_OP_BATCH);
+	w.u8(flags);
+	w.varint(count);
+	let prev = useAbsolute ? 0 : statePrev;
+	for (let i = 0; i < count; i++) {
+		const entry = entries[i];
+		const id = entry.id;
+		w.varint(i === 0 && useAbsolute ? id : id - prev);
+		prev = id;
+		writeValue(w, 'input' in entry ? entry.input : entry.cmd);
+	}
+	return { bytes: w.take(), hasEntries: count > 0, lastId: prev };
+}
+
+/**
+ * Encode a `smooth.command:2` `CMD_OP_BATCH` (`0x01`) payload.
+ *
+ * Only commits `state.prevCmdId` after encoding completes cleanly (and never
+ * when `options.commit === false`), so a validation error, compact-value limit
+ * error, or declined transport send never desynchronizes the ordered delta chain.
+ *
+ * @param {Array<{ id: number, input?: any, cmd?: any }>} entries
+ * @param {{ prevCmdId: number, initialized: boolean } | null | undefined} [state]
+ * @param {{ absolute?: boolean, commit?: boolean }} [options]
+ * @returns {Uint8Array}
+ */
+export function encodeSmoothCommandBatchV2(entries, state, options) {
+	const built = buildCommandBatchV2(entries, state, options);
+	if (state && built.hasEntries && options?.commit !== false) {
+		commitCommandV2EncoderState(state, built.lastId);
+	}
+	return built.bytes;
+}
+
+/**
+ * Encode a `smooth.command:2` `CMD_OP_CENTER` (`0x02`) payload:
+ * exact 9 bytes (`[0x02][x:f32 BE][y:f32 BE]`). Rejects non-finite float32
+ * coordinates.
+ *
+ * @param {number} x
+ * @param {number} y
+ * @returns {Uint8Array}
+ */
+export function encodeSmoothCenterV2(x, y) {
+	if (!isFiniteF32(x) || !isFiniteF32(y)) {
+		throw new RangeError('smooth: center coordinates must be finite float32 values');
+	}
+	const w = new ByteWriter(9);
+	w.u8(CMD_OP_CENTER);
+	w.f32(x);
+	w.f32(y);
+	return w.take();
+}
+
+/**
+ * Encode a `smooth.command:2` `CMD_OP_CENTER_CLEAR` (`0x03`) payload:
+ * exact 1 byte (`[0x03]`).
+ *
+ * @returns {Uint8Array}
+ */
+export function encodeSmoothCenterClearV2() {
+	return Uint8Array.of(CMD_OP_CENTER_CLEAR);
+}
+
+/**
+ * Encode a `smooth.command:2` `CMD_OP_SHOOT` (`0x04`) payload:
+ * `[0x04][flags:u8][id?:varint][x?:f32, y?:f32][angle?:f32][data?:wire-value]`.
+ *
+ * @param {{ id?: number, x?: number, y?: number, angle?: number, data?: any }} [opts]
+ * @returns {Uint8Array}
+ */
+export function encodeSmoothShootV2(opts = {}) {
+	if (opts === null || typeof opts !== 'object') {
+		throw new TypeError('smooth: shoot options must be an object');
+	}
+	let flags = 0;
+	if (opts.id !== undefined) {
+		if (typeof opts.id !== 'number' || !Number.isSafeInteger(opts.id) || opts.id < 0) {
+			throw new RangeError('smooth: shoot id must be a non-negative safe integer');
+		}
+		flags |= CMD_SHOOT_FLAG_ID;
+	}
+	if (opts.x !== undefined || opts.y !== undefined) {
+		if (!isFiniteF32(opts.x) || !isFiniteF32(opts.y)) {
+			throw new RangeError('smooth: shoot x and y must both be finite float32 values');
+		}
+		flags |= CMD_SHOOT_FLAG_XY;
+	}
+	if (opts.angle !== undefined) {
+		if (!isFiniteF32(opts.angle)) {
+			throw new RangeError('smooth: shoot angle must be a finite float32 value');
+		}
+		flags |= CMD_SHOOT_FLAG_ANGLE;
+	}
+	if (opts.data !== undefined) {
+		flags |= CMD_SHOOT_FLAG_DATA;
+	}
+	const w = new ByteWriter(24);
+	w.u8(CMD_OP_SHOOT);
+	w.u8(flags);
+	if (flags & CMD_SHOOT_FLAG_ID) w.varint(/** @type {number} */ (opts.id));
+	if (flags & CMD_SHOOT_FLAG_XY) {
+		w.f32(/** @type {number} */ (opts.x));
+		w.f32(/** @type {number} */ (opts.y));
+	}
+	if (flags & CMD_SHOOT_FLAG_ANGLE) w.f32(/** @type {number} */ (opts.angle));
+	if (flags & CMD_SHOOT_FLAG_DATA) writeValue(w, opts.data);
+	return w.take();
+}
+
+/**
+ * Prepare a `smooth.command:2` message without committing encoder state until
+ * the caller invokes `commit()` after the transport accepts the frame.
+ *
+ * @param {{ op: 'batch', entries: Array<{ id: number, input?: any, cmd?: any }>, absolute?: boolean }
+ *   | { op: 'center', x: number, y: number }
+ *   | { op: 'center-clear' }
+ *   | { op: 'shoot', id?: number, x?: number, y?: number, angle?: number, data?: any }} msg
+ * @param {{ prevCmdId: number, initialized: boolean } | null | undefined} [state]
+ * @param {{ absolute?: boolean }} [options]
+ * @returns {{ bytes: Uint8Array, nextPrevCmdId: number, commit: () => void }}
+ */
+export function prepareSmoothCommandV2(msg, state, options) {
+	if (msg === null || typeof msg !== 'object') {
+		throw new TypeError('smooth: command v2 message must be an object');
+	}
+	switch (msg.op) {
+		case 'batch': {
+			const batchOpts = options?.absolute !== undefined
+				? options
+				: (msg.absolute !== undefined ? { ...options, absolute: msg.absolute } : options);
+			const built = buildCommandBatchV2(msg.entries, state, batchOpts);
+			const nextPrevCmdId = built.hasEntries
+				? (state && state.initialized ? Math.max(state.prevCmdId, built.lastId) : built.lastId)
+				: (state ? state.prevCmdId : 0);
+			let committed = false;
+			return {
+				bytes: built.bytes,
+				nextPrevCmdId,
+				commit() {
+					if (committed) return;
+					committed = true;
+					if (state && built.hasEntries) commitCommandV2EncoderState(state, built.lastId);
+				}
+			};
+		}
+		case 'center':
+			return { bytes: encodeSmoothCenterV2(msg.x, msg.y), nextPrevCmdId: state ? state.prevCmdId : 0, commit() {} };
+		case 'center-clear':
+			return { bytes: encodeSmoothCenterClearV2(), nextPrevCmdId: state ? state.prevCmdId : 0, commit() {} };
+		case 'shoot':
+			return { bytes: encodeSmoothShootV2(msg), nextPrevCmdId: state ? state.prevCmdId : 0, commit() {} };
+		default:
+			throw new RangeError('smooth: unknown command v2 op');
+	}
+}
+
+/**
+ * Encode a discriminated `smooth.command:2` message (`batch`, `center`,
+ * `center-clear`, or `shoot`).
+ *
+ * @param {{ op: 'batch', entries: Array<{ id: number, input?: any, cmd?: any }>, absolute?: boolean }
+ *   | { op: 'center', x: number, y: number }
+ *   | { op: 'center-clear' }
+ *   | { op: 'shoot', id?: number, x?: number, y?: number, angle?: number, data?: any }} msg
+ * @param {{ prevCmdId: number, initialized: boolean } | null | undefined} [state]
+ * @param {{ absolute?: boolean, commit?: boolean }} [options]
+ * @returns {Uint8Array}
+ */
+export function encodeSmoothCommandV2(msg, state, options) {
+	if (msg === null || typeof msg !== 'object') {
+		throw new TypeError('smooth: command v2 message must be an object');
+	}
+	switch (msg.op) {
+		case 'batch': {
+			const batchOpts = options?.absolute !== undefined
+				? options
+				: (msg.absolute !== undefined ? { ...options, absolute: msg.absolute } : options);
+			return encodeSmoothCommandBatchV2(msg.entries, state, batchOpts);
+		}
+		case 'center':
+			return encodeSmoothCenterV2(msg.x, msg.y);
+		case 'center-clear':
+			return encodeSmoothCenterClearV2();
+		case 'shoot':
+			return encodeSmoothShootV2(msg);
+		default:
+			throw new RangeError('smooth: unknown command v2 op');
+	}
+}
+
+/**
+ * Decode a `smooth.command:2` payload into its discriminated sub-op object.
+ * Returns `null` on an unknown schema version, unknown sub-op, unknown flags,
+ * non-finite float32, over-cap count, truncation, or trailing garbage.
+ *
+ * Decoder state advances TRANSACTIONALLY: `state.prevCmdId` and
+ * `state.initialized` are mutated only after every entry in a `CMD_OP_BATCH`
+ * frame decodes cleanly and `r.done` is confirmed.
+ *
+ * @param {Uint8Array} payload
+ * @param {{ prevCmdId: number, initialized: boolean } | null | undefined} [state]
+ * @param {number} [schemaVersion]
+ * @returns {{ op: 'batch', entries: Array<{ id: number, input: any }>, absolute: boolean }
+ *   | { op: 'center', x: number, y: number }
+ *   | { op: 'center-clear' }
+ *   | { op: 'shoot', id?: number, x?: number, y?: number, angle?: number, data?: any }
+ *   | null}
+ */
+export function decodeSmoothCommandV2(payload, state, schemaVersion = SMOOTH_COMMAND_V2_SCHEMA_VERSION) {
+	if (schemaVersion !== SMOOTH_COMMAND_V2_SCHEMA_VERSION) return null;
+	if (!(payload instanceof Uint8Array) || payload.byteLength === 0) return null;
+	try {
+		const r = new ByteReader(payload);
+		const op = r.u8();
+		switch (op) {
+			case CMD_OP_BATCH: {
+				const flags = r.u8();
+				if ((flags & ~CMD_FLAG_ABSOLUTE) !== 0) return null;
+				const absolute = (flags & CMD_FLAG_ABSOLUTE) !== 0;
+				const hasState = state !== null && state !== undefined;
+				if (!absolute) {
+					if (
+						!hasState ||
+						state.initialized !== true ||
+						typeof state.prevCmdId !== 'number' ||
+						!Number.isSafeInteger(state.prevCmdId) ||
+						state.prevCmdId < 0
+					) {
+						return null;
+					}
+				}
+				const count = r.varint();
+				if (!Number.isSafeInteger(count) || count > SMOOTH_COMMAND_MAX || count > SMOOTH_COLLECTION_MAX || count > r.remaining / 2) {
+					return null;
+				}
+				const entries = new Array(count);
+				let prev = absolute ? 0 : /** @type {{ prevCmdId: number }} */ (state).prevCmdId;
+				for (let i = 0; i < count; i++) {
+					const delta = r.varint();
+					if (!Number.isSafeInteger(delta)) return null;
+					const id = i === 0 && absolute ? delta : prev + delta;
+					if (!Number.isSafeInteger(id) || id < 0) return null;
+					if (i > 0 && id < prev) return null;
+					const input = readValue(r);
+					prev = id;
+					entries[i] = { id, input };
+				}
+				if (!r.done) return null;
+				if (hasState && count > 0) {
+					commitCommandV2EncoderState(state, prev);
+				}
+				return { op: 'batch', entries, absolute };
+			}
+			case CMD_OP_CENTER: {
+				if (r.remaining !== 8) return null;
+				const x = r.f32();
+				const y = r.f32();
+				if (!Number.isFinite(x) || !Number.isFinite(y) || !r.done) return null;
+				return { op: 'center', x, y };
+			}
+			case CMD_OP_CENTER_CLEAR: {
+				if (!r.done) return null;
+				return { op: 'center-clear' };
+			}
+			case CMD_OP_SHOOT: {
+				const flags = r.u8();
+				if ((flags & ~CMD_SHOOT_FLAGS_MASK) !== 0) return null;
+				/** @type {{ op: 'shoot', id?: number, x?: number, y?: number, angle?: number, data?: any }} */
+				const out = { op: 'shoot' };
+				if (flags & CMD_SHOOT_FLAG_ID) {
+					const id = r.varint();
+					if (!Number.isSafeInteger(id)) return null;
+					out.id = id;
+				}
+				if (flags & CMD_SHOOT_FLAG_XY) {
+					const x = r.f32();
+					const y = r.f32();
+					if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+					out.x = x;
+					out.y = y;
+				}
+				if (flags & CMD_SHOOT_FLAG_ANGLE) {
+					const angle = r.f32();
+					if (!Number.isFinite(angle)) return null;
+					out.angle = angle;
+				}
+				if (flags & CMD_SHOOT_FLAG_DATA) {
+					out.data = readValue(r);
+				}
+				if (!r.done) return null;
+				return out;
+			}
+			default:
+				return null;
+		}
 	} catch {
 		return null;
 	}
