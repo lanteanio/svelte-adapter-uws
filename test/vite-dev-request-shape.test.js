@@ -1373,12 +1373,40 @@ describe('the dev auth body\'s held answer', () => {
 			/** @type {boolean | null | undefined} */
 			let decided;
 			const answer = /** @type {Promise<boolean | null>} */ (input.answer(true)).then((close) => (decided = close));
-			req.emit('data', Buffer.alloc(10));
+			req.emit('data', Buffer.alloc(64 * 1024));
 			await settleTurn();
 			await expect(reader.read()).rejects.toThrow('Request body not read');
 			expect(decided).toBeUndefined();
 			req.emit('end');
 			expect(await answer).toBe(false);
+		});
+	});
+
+	it('keeps a split body below the 64 KiB queue cap readable for a reader that drains after the answer', async () => {
+		await withHeldTimers(runtimeUrl, WAIT_LIMIT_MS, async () => {
+			const req = fakeRequest();
+			const input = authRequestBody(/** @type {any} */ (req), 64 * 1024, { refuse: () => {}, close: () => {} });
+			const reader = input.body.getReader();
+			/** @type {boolean | null | undefined} */
+			let decided;
+			const answer = /** @type {Promise<boolean | null>} */ (input.answer(true)).then((close) => (decided = close));
+			const first = Buffer.alloc(32 * 1024, 1);
+			const second = Buffer.alloc(16 * 1024, 2);
+			req.emit('data', first);
+			await settleTurn();
+			expect(decided).toBeUndefined();
+			req.emit('data', second);
+			await settleTurn();
+			req.emit('end');
+			expect(await answer).toBe(false);
+			/** @type {Uint8Array[]} */
+			const chunks = [];
+			for (;;) {
+				const { done, value } = await reader.read();
+				if (done) break;
+				chunks.push(value);
+			}
+			expect(Buffer.concat(chunks)).toEqual(Buffer.concat([first, second]));
 		});
 	});
 

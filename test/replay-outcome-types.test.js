@@ -103,6 +103,7 @@ void publishAny(replay);
 void publishAny(asyncStore);
 `;
 
+	let previousProgram;
 	for (const exactOptionalPropertyTypes of [false, true]) {
 		const options = {
 			strict: true, exactOptionalPropertyTypes, noEmit: true, skipLibCheck: true,
@@ -114,10 +115,11 @@ void publishAny(asyncStore);
 		host.getSourceFile = (p, ...args) => isFixture(p)
 			? ts.createSourceFile(p, source, options.target)
 			: getSource(p, ...args);
-		const program = ts.createProgram([fixture], options, host);
+		const program = ts.createProgram([fixture], options, host, previousProgram);
+		previousProgram = program;
 		const diagnostics = ts.getPreEmitDiagnostics(program);
 		expect(ts.formatDiagnosticsWithColorAndContext(diagnostics, {
 			getCanonicalFileName: (p) => p, getCurrentDirectory: () => process.cwd(), getNewLine: () => '\n'
 		}), `exactOptionalPropertyTypes=${exactOptionalPropertyTypes}`).toBe('');
 	}
-});
+}, 30_000);

@@ -834,6 +834,7 @@ export function authenticate() { return Response.json(snapshot()); }
 		const watchedHooks = existsSync(hooks) && !discoveryScenario ? basename(hooks) : null;
 		await until(() => Object.entries(server.watcher.getWatched()).some(([directory, files]) => resolve(directory) === resolve(fixture, 'src') && (!watchedHooks || files.includes(watchedHooks))), 'Handler watcher registration');
 		await delay(150);
+		probeRoute.resetCold();
 		origin = 'http://127.0.0.1:' + server.httpServer.address().port;
 	}
 	function connect() {
@@ -891,6 +892,7 @@ export function authenticate() { return Response.json(snapshot()); }
 	async function restart() {
 		for (const socket of sockets) socket.terminate();
 		await bounded(server.restart(), 'Server restart');
+		probeRoute.resetCold();
 		origin = 'http://127.0.0.1:' + server.httpServer.address().port;
 	}
 	try {
@@ -1231,6 +1233,7 @@ export function authenticate() { return Response.json(snapshot()); }
 			const first = await healthy('first');
 			await save(config, originalConfig.toString() + '\n// Restart lifecycle configuration.\n', false);
 			await until(() => probe.events.some(event => event.name === 'init:end' && event.owner !== first.owner), 'Configuration restart initialization');
+			probeRoute.resetCold();
 			origin = 'http://127.0.0.1:' + server.httpServer.address().port;
 			const current = await eventuallyHealthy('first');
 			assert.notEqual(current.owner, first.owner);

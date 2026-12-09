@@ -2,38 +2,45 @@ import assert from 'node:assert/strict';
 import { WebSocket } from 'ws';
 import { startRealRuntime } from './real-runtime.js';
 
-function makeDeepArrayJson(depth) {
-	return '['.repeat(depth) + '0' + ']'.repeat(depth);
-}
+// Candidate payload shapes: plain nested arrays overflow V8's recursive
+// JSON.stringify path, while indexed-property objects force V8 builds with the
+// iterative FastJsonStringifier to bail out to the recursive slow path.
+const shapes = [
+	(d) => '['.repeat(d) + '0' + ']'.repeat(d),
+	(d) => '{"999999":' + '['.repeat(d) + '0' + ']'.repeat(d) + '}',
+	(d) => '['.repeat(d) + '{"0":0}' + ']'.repeat(d)
+];
 
-// Find a nesting depth whose JSON game frame stays under the 8 KiB control cap,
-// parses cleanly with JSON.parse, and overflows JSON.stringify on this worker's
-// reduced V8 stack.
+// Find a nesting shape and depth whose JSON game frame stays under the 8 KiB
+// control cap, parses cleanly with JSON.parse, and overflows JSON.stringify on
+// this worker's reduced V8 stack.
 let depth = 0;
 let deepDataFrame = '';
 let deepIdFrame = '';
-for (const candidate of [3500, 3000, 2500, 2000, 1500, 1200, 1000]) {
-	const arr = makeDeepArrayJson(candidate);
-	const dataFrame = `{"type":"game","event":"move","data":${arr},"id":11}`;
-	const idFrame = `{"type":"game","event":"move","data":0,"id":${arr}}`;
-	if (Buffer.byteLength(dataFrame) >= 8192 || Buffer.byteLength(idFrame) >= 8192) continue;
-	let parsed;
-	try {
-		parsed = JSON.parse(dataFrame);
-	} catch {
-		continue;
-	}
-	let overflowed = false;
-	try {
-		JSON.stringify(parsed.data);
-	} catch (err) {
-		overflowed = err instanceof RangeError;
-	}
-	if (overflowed) {
-		depth = candidate;
-		deepDataFrame = dataFrame;
-		deepIdFrame = idFrame;
-		break;
+outer: for (const build of shapes) {
+	for (const candidate of [3500, 3000, 2500, 2000, 1500, 1200, 1000, 800]) {
+		const payload = build(candidate);
+		const dataFrame = `{"type":"game","event":"move","data":${payload},"id":11}`;
+		const idFrame = `{"type":"game","event":"move","data":0,"id":${payload}}`;
+		if (Buffer.byteLength(dataFrame) >= 8192 || Buffer.byteLength(idFrame) >= 8192) continue;
+		let parsed;
+		try {
+			parsed = JSON.parse(dataFrame);
+		} catch {
+			continue;
+		}
+		let overflowed = false;
+		try {
+			JSON.stringify(parsed.data);
+		} catch (err) {
+			overflowed = err instanceof RangeError;
+		}
+		if (overflowed) {
+			depth = candidate;
+			deepDataFrame = dataFrame;
+			deepIdFrame = idFrame;
+			break outer;
+		}
 	}
 }
 assert.ok(depth > 0, 'reduced stack must let JSON.parse succeed while JSON.stringify throws RangeError under 8 KiB');

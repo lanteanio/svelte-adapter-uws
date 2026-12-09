@@ -68,6 +68,7 @@ server.platform.requestId;
 // @ts-expect-error The returned worker platform has no sampler subscriptions.
 server.platform.onPublishRate(() => {});
 `;
+	let previousProgram;
 	for (const exactOptionalPropertyTypes of [false, true]) {
 		const options = {
 			strict: true, exactOptionalPropertyTypes, noEmit: true, skipLibCheck: true,
@@ -79,10 +80,11 @@ server.platform.onPublishRate(() => {});
 		host.getSourceFile = (path, ...args) => isFixture(path)
 			? ts.createSourceFile(path, source, options.target)
 			: getSource(path, ...args);
-		const program = ts.createProgram([fixture], options, host);
+		const program = ts.createProgram([fixture], options, host, previousProgram);
+		previousProgram = program;
 		const diagnostics = ts.getPreEmitDiagnostics(program);
 		expect(ts.formatDiagnosticsWithColorAndContext(diagnostics, {
 			getCanonicalFileName: path => path, getCurrentDirectory: () => process.cwd(), getNewLine: () => '\n'
 		}), `exactOptionalPropertyTypes=${exactOptionalPropertyTypes}`).toBe('');
 	}
-});
+}, 30_000);

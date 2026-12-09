@@ -158,13 +158,13 @@ export function authRequestBody(req, limit, { refuse, close }) {
 		return !(declared > drainEnd);
 	};
 	// A reader holding the body while its answer waits has to keep up: a queue
-	// still unread once this read pass is over fails the body, and the answer
+	// still full once this read pass is over fails the body, and the answer
 	// waits for the rest to be discarded instead.
 	const checkKeepsUp = () => {
 		if (keepUpCheck !== null) return;
 		keepUpCheck = setImmediateTimer(() => {
 			keepUpCheck = null;
-			if (settled || complete || queuedBytes === 0) return;
+			if (settled || complete || queuedBytes < BODY_HIGH_WATER_MARK) return;
 			settle(new Error('Request body not read'));
 			if (waiting !== null && !unused()) stopWaiting();
 		});
@@ -219,17 +219,19 @@ export function authRequestBody(req, limit, { refuse, close }) {
 			else (queued ??= []).push(chunk);
 			queuedBytes += chunk.byteLength;
 		}
-		if (answering) checkKeepsUp();
-		else if (queuedBytes >= BODY_HIGH_WATER_MARK && pauseTask === null && pauseTimer === null) {
-			pauseTask = setImmediateTimer(() => {
-				pauseTask = null;
-				if (settled || complete || answering || queuedBytes < BODY_HIGH_WATER_MARK) return;
-				req.pause();
-				pauseTimer = unref(setTimer(() => {
-					pauseTimer = null;
-					req.resume();
-				}, BODY_PAUSE_LIMIT_MS));
-			});
+		if (queuedBytes >= BODY_HIGH_WATER_MARK) {
+			if (answering) checkKeepsUp();
+			else if (pauseTask === null && pauseTimer === null) {
+				pauseTask = setImmediateTimer(() => {
+					pauseTask = null;
+					if (settled || complete || answering || queuedBytes < BODY_HIGH_WATER_MARK) return;
+					req.pause();
+					pauseTimer = unref(setTimer(() => {
+						pauseTimer = null;
+						req.resume();
+					}, BODY_PAUSE_LIMIT_MS));
+				});
+			}
 		}
 	};
 	const body = new ReadableStream({
@@ -305,7 +307,7 @@ export function authRequestBody(req, limit, { refuse, close }) {
 				answering = true;
 				stopPause();
 				req.resume();
-				if (queuedBytes > 0) checkKeepsUp();
+				if (queuedBytes >= BODY_HIGH_WATER_MARK) checkKeepsUp();
 			} else {
 				settle(new Error('Request completed'));
 			}

@@ -135,6 +135,7 @@ export function authenticate() { return Response.json(snapshot()); }
 		// A plugin reused across a restart keeps reloading on file events.
 		if (watching) {
 			await bounded(server.restart(), 'Server restart');
+			probeRoute.resetCold();
 			origin = 'http://127.0.0.1:' + server.httpServer.address().port;
 			const restarted = await healthy('first');
 			writeFileSync(hooks + '.next', handler('second'));
@@ -157,6 +158,7 @@ export function authenticate() { return Response.json(snapshot()); }
 			if (value !== previous.body.value) writeFileSync(hooks, handler(value));
 			const closed = new Promise(resolveResult => previous.ws.once('close', code => resolveResult(code)));
 			await bounded(server.restart(), 'Server restart');
+			probeRoute.resetCold();
 			await bounded(closed, 'Retired connection close');
 			origin = 'http://127.0.0.1:' + server.httpServer.address().port;
 			const current = await healthy(value);

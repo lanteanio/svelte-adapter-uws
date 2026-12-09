@@ -43,7 +43,7 @@ export function runRestartSmoke(fixture) {
 	for (const mode of RESTART_SMOKE_MODES) {
 		const result = runSmokeChild(
 			[script, '--fixture', fixture, '--mode', mode],
-			45000 + COLD_ROUTE_EXTRA_MS,
+			45000 + 3 * COLD_ROUTE_EXTRA_MS,
 			[hooks, dependency, route, hooks + '.next'],
 			[routeDir]
 		);
