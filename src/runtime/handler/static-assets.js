@@ -59,28 +59,169 @@ const NON_ASCII = /[^\x00-\x7f]/;
 const __dirname = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 /**
- * Recursively walk a directory and call fn for each file.
- * @param {string} dir
- * @param {(relPath: string, absPath: string) => void} fn
- * @param {string} prefix
+ * Normalize a canonical directory path for `visitedDirs` membership checks.
+ * Windows filesystems are case-insensitive, so junctions pointing at the same
+ * directory with different drive or segment casing collapse to one key.
+ * @param {string} p
+ * @returns {string}
  */
-function walk(dir, fn, prefix = '') {
-	if (!fs.existsSync(dir)) return;
-	for (const entry of fs.readdirSync(dir)) {
-		const rel = prefix ? `${prefix}/${entry}` : entry;
-		// Dot-segment paths never enter the index, so the request path has
-		// nothing to bypass - the cache simply has no entry, and an encoded
-		// traversal decodes to a key that is not there. A refused directory is
-		// not descended into either, so an unpacked .git is never even read.
-		// `.well-known` stays served; excludedDotPath carries the exact rule,
-		// and the build warns about every path this skips.
-		if (!STATIC_DOTFILES && excludedDotPath(rel)) continue;
-		const abs = path.join(dir, entry);
-		if (fs.statSync(abs).isDirectory()) {
-			walk(abs, fn, rel);
-		} else {
-			fn(rel, abs);
+function dirVisitKey(p) {
+	return process.platform === 'win32' ? p.toLowerCase() : p;
+}
+
+/**
+ * Return the POSIX-style relative path of `targetReal` within `rootReal` when
+ * `targetReal` is confined to `rootReal` and allowed under `STATIC_DOTFILES`,
+ * or `null` if it escapes `rootReal` or targets a dot-excluded path.
+ * @param {string} rootReal
+ * @param {string} targetReal
+ * @returns {string | null}
+ */
+function confinedRelative(rootReal, targetReal) {
+	const rel = path.relative(rootReal, targetReal);
+	if (rel !== '' && (rel === '..' || rel.startsWith('..' + path.sep) || rel.startsWith('../') || path.isAbsolute(rel))) {
+		return null;
+	}
+	const posixRel = rel.replace(/\\/g, '/');
+	if (!STATIC_DOTFILES && posixRel !== '' && excludedDotPath(posixRel)) {
+		return null;
+	}
+	return posixRel;
+}
+
+/**
+ * Resolve `filePath` to a regular file confined within `rootReal`, or null if
+ * missing, a directory/non-file, a broken symlink, pointing outside `rootReal`,
+ * or targeting a dot-excluded path when `STATIC_DOTFILES` is disabled.
+ * @param {string} filePath
+ * @param {string} rootReal
+ * @returns {string | null}
+ */
+function resolveConfinedFile(filePath, rootReal) {
+	let lstat;
+	try {
+		lstat = fs.lstatSync(filePath);
+	} catch {
+		return null;
+	}
+	if (lstat.isSymbolicLink()) {
+		let targetReal;
+		try {
+			targetReal = fs.realpathSync(filePath);
+		} catch {
+			return null;
 		}
+		if (confinedRelative(rootReal, targetReal) === null) return null;
+		try {
+			return fs.statSync(targetReal).isFile() ? targetReal : null;
+		} catch {
+			return null;
+		}
+	}
+	return lstat.isFile() ? filePath : null;
+}
+
+/**
+ * Recursively walk a directory and call fn for each confined regular file.
+ * Resolves the root once, skips broken, out-of-root, or dot-excluded symlink
+ * targets, and tracks every visited real directory globally so symlink cycles,
+ * dense cliques, and diamond DAGs run in O(V + E). Real directories are always
+ * walked before deferred symlinked directories so a symlink cannot shadow a
+ * canonical directory path.
+ * @param {string} rootDir
+ * @param {(relPath: string, absPath: string, rootReal: string, resolvedPath: string) => void} fn
+ */
+function walk(rootDir, fn) {
+	let rootReal;
+	try {
+		rootReal = fs.realpathSync(rootDir);
+	} catch {
+		return;
+	}
+	let rootStat;
+	try {
+		rootStat = fs.statSync(rootReal);
+	} catch {
+		return;
+	}
+	if (!rootStat.isDirectory()) return;
+
+	/** @type {Set<string>} */
+	const visitedDirs = new Set([dirVisitKey(rootReal)]);
+	/** @type {{ targetReal: string, rel: string }[]} */
+	const deferredSymlinkDirs = [];
+
+	/**
+	 * @param {string} dir
+	 * @param {string} prefix
+	 */
+	function visit(dir, prefix) {
+		let entries;
+		try {
+			entries = fs.readdirSync(dir);
+		} catch {
+			return;
+		}
+		for (const entry of entries) {
+			const rel = prefix ? `${prefix}/${entry}` : entry;
+			// Dot-segment paths never enter the index, so the request path has
+			// nothing to bypass - the cache simply has no entry, and an encoded
+			// traversal decodes to a key that is not there. A refused directory is
+			// not descended into either, so an unpacked .git is never even read.
+			// `.well-known` stays served; excludedDotPath carries the exact rule,
+			// and the build warns about every path this skips.
+			if (!STATIC_DOTFILES && excludedDotPath(rel)) continue;
+			const abs = path.join(dir, entry);
+			let lstat;
+			try {
+				lstat = fs.lstatSync(abs);
+			} catch {
+				continue;
+			}
+			if (lstat.isSymbolicLink()) {
+				let targetReal;
+				try {
+					targetReal = fs.realpathSync(abs);
+				} catch {
+					continue;
+				}
+				if (confinedRelative(rootReal, targetReal) === null) continue;
+				let targetStat;
+				try {
+					targetStat = fs.statSync(targetReal);
+				} catch {
+					continue;
+				}
+				if (targetStat.isDirectory()) {
+					deferredSymlinkDirs.push({ targetReal, rel });
+				} else if (targetStat.isFile()) {
+					fn(rel, abs, rootReal, targetReal);
+				}
+			} else if (lstat.isDirectory()) {
+				let dirReal;
+				try {
+					dirReal = fs.realpathSync(abs);
+				} catch {
+					continue;
+				}
+				if (confinedRelative(rootReal, dirReal) === null) continue;
+				const key = dirVisitKey(dirReal);
+				if (visitedDirs.has(key)) continue;
+				visitedDirs.add(key);
+				visit(dirReal, rel);
+			} else if (lstat.isFile()) {
+				fn(rel, abs, rootReal, abs);
+			}
+		}
+	}
+
+	visit(rootReal, '');
+	for (let i = 0; i < deferredSymlinkDirs.length; i++) {
+		const { targetReal, rel } = deferredSymlinkDirs[i];
+		const key = dirVisitKey(targetReal);
+		if (visitedDirs.has(key)) continue;
+		visitedDirs.add(key);
+		visit(targetReal, rel);
 	}
 }
 
@@ -193,14 +334,14 @@ function cacheCleanPath(name, entry, directory) {
 export function cacheDir(dir, urlPrefix, immutable, staticHeaders = null, staticCacheControl = null) {
 	// The directory walker starts below base; appPath still includes it.
 	const immutablePrefix = `${appPath.slice(base.length)}/immutable/`;
-	walk(dir, (relPath, absPath) => {
+	walk(dir, (relPath, absPath, rootReal, resolvedPath) => {
 		if (PRECOMPRESS && (relPath.endsWith('.br') || relPath.endsWith('.gz')) &&
-			fs.statSync(absPath.slice(0, -3), { throwIfNoEntry: false })?.isFile()) return;
+			resolveConfinedFile(absPath.slice(0, -3), rootReal) !== null) return;
 
 		const urlPath = `${urlPrefix}/${relPath}`;
 		const contentType = mimeLookup(relPath);
-		const buffer = fs.readFileSync(absPath);
-		const stat = fs.statSync(absPath);
+		const buffer = fs.readFileSync(resolvedPath);
+		const stat = fs.statSync(resolvedPath);
 
 		/** @type {[string, string][]} */
 		const headers = [
@@ -239,13 +380,13 @@ export function cacheDir(dir, urlPrefix, immutable, staticHeaders = null, static
 		const entry = { buffer, contentType, etag, hasPercentInName: urlPath.includes('%'), lastModifiedMs, lastModified, headers: merged, revalidationHeaders: revalidationHeaders(merged) };
 
 		if (PRECOMPRESS) {
-			const brPath = absPath + '.br';
-			const gzPath = absPath + '.gz';
-			if (fs.statSync(brPath, { throwIfNoEntry: false })?.isFile()) {
+			const brPath = resolveConfinedFile(absPath + '.br', rootReal);
+			const gzPath = resolveConfinedFile(absPath + '.gz', rootReal);
+			if (brPath !== null) {
 				const brBuf = fs.readFileSync(brPath);
 				if (brBuf.byteLength < buffer.byteLength) entry.brBuffer = brBuf;
 			}
-			if (fs.statSync(gzPath, { throwIfNoEntry: false })?.isFile()) {
+			if (gzPath !== null) {
 				const gzBuf = fs.readFileSync(gzPath);
 				if (gzBuf.byteLength < buffer.byteLength) entry.gzBuffer = gzBuf;
 			}

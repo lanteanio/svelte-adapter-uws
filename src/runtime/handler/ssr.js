@@ -131,9 +131,13 @@ function sharingKey(base_origin, url, headers) {
 // separate Buffer per chunk. Reduces GC pressure for typical form/JSON bodies.
 const SMALL_BODY_THRESHOLD = 65536;
 
-// Dynamic response compression: only compress text content types above a threshold.
-// Static files use build-time precompression and are never affected by this.
+// Dynamic response compression: only compress text content types within
+// [COMPRESS_MIN_SIZE, MAX_DYNAMIC_COMPRESS_BYTES]. Static files use build-time
+// precompression and are never affected by this. The upper bound keeps
+// synchronous brotli/gzip off multi-megabyte dynamic bodies so a single large
+// response cannot stall the event loop.
 const COMPRESS_MIN_SIZE = 1024;
+export const MAX_DYNAMIC_COMPRESS_BYTES = 1024 * 1024;
 
 // BREACH defense: dynamic compression of credentialed responses turns the
 // response length into a side channel that leaks any secret reflected
@@ -988,6 +992,19 @@ async function handleSSRTraced(res, method, url, headers, remoteAddress, state, 
 }
 
 /**
+ * Weaken a strong ETag (`"..."` -> `W/"..."`) when dynamic content-coding
+ * transforms the representation bytes (RFC 9110 8.8.3.3). Already-weak tags
+ * (`W/"..."`) and non-quoted values are preserved unchanged.
+ *
+ * @param {string} value
+ * @returns {string}
+ */
+export function weakenStrongEtag(value) {
+	const trimmed = value.trim();
+	return trimmed.startsWith('"') ? `W/${trimmed}` : value;
+}
+
+/**
  * Write response headers inside a cork. Injects a default
  * `x-content-type-options: nosniff` if the response did not already set
  * one - the header is safe in every legitimate scenario (it tells the
@@ -1012,9 +1029,11 @@ async function handleSSRTraced(res, method, url, headers, remoteAddress, state, 
  *
  * @param {import('uWebSockets.js').HttpResponse} res
  * @param {Response} response
+ * @param {boolean} [weakenEtag] - weaken strong ETags when dynamic
+ *   content-coding is applied (RFC 9110 8.8.3.3)
  * @returns {string | null}
  */
-function writeHeaders(res, response) {
+function writeHeaders(res, response, weakenEtag = false) {
 	res.writeStatus(String(response.status));
 	let hasContentTypeOptions = false;
 	let length = null;
@@ -1028,7 +1047,8 @@ function writeHeaders(res, response) {
 		if (key === 'transfer-encoding') coded = true;
 		if (key === 'set-cookie' || key === 'date' || isResponseHopHeader(key, nominated)) continue;
 		if (key === 'x-content-type-options') hasContentTypeOptions = true;
-		res.writeHeader(key, responseHeaderBytes(value));
+		const outValue = weakenEtag && key === 'etag' ? weakenStrongEtag(value) : value;
+		res.writeHeader(key, responseHeaderBytes(outValue));
 	}
 	if (!hasContentTypeOptions) {
 		res.writeHeader('x-content-type-options', 'nosniff');
@@ -1059,7 +1079,7 @@ const SSR_BACKPRESSURE_THRESHOLD = 64 * 1024;
 function startBoundedBody(res, response, body, encoding) {
 	let finished = false;
 	res.cork(() => {
-		writeHeaders(res, response);
+		writeHeaders(res, response, encoding !== '');
 		if (encoding) {
 			res.writeHeader('content-encoding', encoding);
 			res.writeHeader('vary', 'Accept-Encoding');
@@ -1382,7 +1402,7 @@ function closeAtCheckPhase(res, state) {
  * @param {string} [target] the request target and
  * @param {string} [requestId] the request id, for a length mismatch report
  */
-async function writeResponse(res, response, state, acceptEncoding, headOnly = false, target = '', requestId = '') {
+export async function writeResponse(res, response, state, acceptEncoding, headOnly = false, target = '', requestId = '') {
 	assertResponseStatus(response.status);
 	// No body - write headers + end in a single cork (one syscall). What the
 	// response may say about its length - and when a declared Content-Length
@@ -1503,9 +1523,11 @@ async function writeResponse(res, response, state, acceptEncoding, headOnly = fa
 				let body = firstBytes;
 				let encoding = '';
 				// A partial answer stays as it is: its Content-Range counts the
-				// bytes of the uncompressed representation.
-				if (acceptEncoding && body.byteLength >= COMPRESS_MIN_SIZE && response.status !== 206 &&
-					!response.headers.has('content-encoding') && !declaresOtherLength(response, body)) {
+				// bytes of the uncompressed representation. Bodies above
+				// MAX_DYNAMIC_COMPRESS_BYTES skip synchronous compression so a
+				// multi-megabyte dynamic response cannot stall the event loop.
+				if (acceptEncoding && body.byteLength >= COMPRESS_MIN_SIZE && body.byteLength <= MAX_DYNAMIC_COMPRESS_BYTES &&
+					response.status !== 206 && !response.headers.has('content-encoding') && !declaresOtherLength(response, body)) {
 					const ctRaw = response.headers.get('content-type') || '';
 					const semi = ctRaw.indexOf(';');
 					const ct = semi === -1 ? ctRaw : ctRaw.slice(0, semi).trimEnd();
@@ -1534,7 +1556,7 @@ async function writeResponse(res, response, state, acceptEncoding, headOnly = fa
 				let opened = true;
 				if (close !== false || body.byteLength <= SSR_BACKPRESSURE_THRESHOLD) {
 					res.cork(() => {
-						const length = writeHeaders(res, response);
+						const length = writeHeaders(res, response, encoding !== '');
 						if (encoding) {
 							res.writeHeader('content-encoding', encoding);
 							res.writeHeader('vary', 'Accept-Encoding');
