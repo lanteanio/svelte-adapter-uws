@@ -289,9 +289,10 @@ function executeDiscardedByteReaderClone(bytes) {
 	}
 	const reader = new CloningByteReader(bytes);
 	reader.u8();
-	const schemaVersion = reader.u8();
+	const schemaByte = reader.u8();
+	const schemaVersion = schemaByte & 0x7f;
 	const topicId = reader.varint();
-	const seq = reader.varint();
+	const seq = (schemaByte & 0x80) !== 0 ? 0 : reader.varint();
 	return {
 		counts,
 		hidden: reader.hidden,
@@ -654,7 +655,10 @@ const COPY_AUTHORITY_SYNTAX = Object.freeze({
 	// Re-pinned for cached 4-string sharedTopics entries (bin/binEpoch/json/jsonEpoch)
 	// and skipping native app.publish on empty JSON cohorts when sharedJsonCohortRefs === 0
 	// even with a materialized envelope; no extra frame-byte copy entered.
-	publishWire: '2e5133e9fee3e9774ec69bfaff25678271a4a6e968dd1ab3658949fe5aa458f8',
+	// Re-pinned for stateful wire.canEncode decline fast-path routing directly
+	// to native publishJsonFanout (pure O(1) predicate + JSON publish skip of
+	// wsConnections walk); no extra frame-byte copy entered.
+	publishWire: '687979c3f31e593417fe3077f74ff5bdea8cb71aa8296974a31df634168ead60',
 	// Re-pinned for lazy fallback JSON envelope materialization via zero-arg
 	// io.getEnvelope() (contained with try/catch, single throw per walk) only
 	// on rare fallback sends; zero binary bytes are read or copied.
@@ -671,8 +675,11 @@ const COPY_AUTHORITY_SYNTAX = Object.freeze({
 	encodeStatelessWirePayload: 'b95ac428cd6a9de9f7a14db3135023ff29ce5f000caa587faa093e29fe7cefac',
 	allocate: 'd76794d74a23fee1aa0913a38cc231f8dc42793accba687e0167bedd5d6ab1ba',
 	copy: '2d371b9cbe141c928ad53c75ea116f666dc3091ea8e4d2b948c327682021c576',
-	buildBinaryFrame: '84b0b451c4aa442f8268f81a848a0fdebfd11b93572351a9e06936dd875f2c8d',
-	parseBinaryFrame: '1096cf87797134f129f97582c9bf537dcf7183d44b16bf0e4fa9c713e11f4529'
+	// Re-pinned for WIRE_FLAG_NO_SEQ (0x80 on schemaVersion) eliding seq === 0
+	// varint on 0x03 frames and rejecting bit 7 on 0x04 frames; same single
+	// frame allocation/copy and zero-copy subarray parse view.
+	buildBinaryFrame: 'e2260ca57ac51b937ca6f975b30698ed1e2afa57dbaa4bc70ee5c3ab95cd9911',
+	parseBinaryFrame: 'ea9d6a3bd0dfb5503e9eb2b824ba0635d3aba293420ebd48147d08de39fec629'
 });
 
 // Named-function seals are necessary but not sufficient: ESM bindings can be
@@ -1455,7 +1462,9 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// check only; no inbound frame byte is copied).
 	// Re-pinned for optional cap parameter on wireIdAnnounce in wire.js
 	// (control-frame JSON string serialization only; no binary frame byte copied).
-	ingress: '71e42a64a1f0ecaaec4cda0b9939ab5c1d26778242e49cd97c786178d2ef7933',
+	// Re-pinned for parity-partitioned wire ids, WIRE_FLAG_NO_SEQ in wire.js,
+	// and bumpInUserData in pressure-metrics.js; zero extra payload copies.
+	ingress: '820dcb00520d81b42d7ec18791bfd363e8412336fb081d92a8bbc381bfe47a29',
 	// Re-pinned for the publishWireBatch stamping-loop change: the
 	// drift is three scalar locals (a running highest seq and message/byte
 	// accumulators) plus the move of `maxSeenSeq.set`, `stats.m/b` and
@@ -2864,7 +2873,10 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// Re-pinned for optional cap parameter on wireIdAnnounce in wire.js and
 	// resumedFrame(ref) helper in resume-authorization.js (control-frame JSON
 	// string serialization only; no binary frame byte copied).
-	platform: '12740250c926bcf0fc29038e3ea86fe81702f0a2fc7486de96622534bce42694',
+	// Re-pinned for stateful wire.canEncode decline fast-path, parity-partitioned
+	// shared wire ids, WIRE_FLAG_NO_SEQ, binaryFrameChargeBytes seq===0 adjustment,
+	// and bumpInUserData; zero extra payload copies.
+	platform: 'eddd01048103aecce029094c0205aef3623112258c75c761353af1499db04773',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,
@@ -3478,7 +3490,9 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// utils/metrics.js; wire-fanout.js itself is unchanged, no byte copy entered.
 	// Re-pinned for optional cap parameter on wireIdAnnounce in wire.js
 	// reached transitively; wire-fanout.js itself is unchanged, no byte copied.
-	'wire-fanout': '15492aafa81b1e518e0d47d3b0aa2ddca56de6b6c536e69837dbccabcf50e89d',
+	// Re-pinned for parity-partitioned wire ids, WIRE_FLAG_NO_SEQ in wire.js,
+	// and bumpInUserData in pressure-metrics.js; zero extra payload copies.
+	'wire-fanout': '954c83bc7478349398c13c3da0afd22148b4fd3b4de6ae506fc81d7d029c4ece',
 	// Re-pinned for the replenish backlog report, whose drift is this graph's
 	// own root module: requestNFrame's optional `queued` serialization arm (a
 	// client-to-server control-frame builder, called on no server frame path)
@@ -3509,7 +3523,10 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// frame byte is allocated or copied beyond the existing counted path).
 	// Re-pinned for optional cap parameter on wireIdAnnounce in wire.js
 	// (JSON control-frame string builder only; binary frame builders unchanged).
-	wire: '4df830ee37be5444fe614c66c9763843a57c1cf356cefd364b9733f730f866cc',
+	// Re-pinned for parity-partitioned allocWireId (even) and WIRE_FLAG_NO_SEQ
+	// 0x80 on 0x03 frames (rejected on 0x04); same single frame allocation/copy
+	// and zero-copy subarray parse view.
+	wire: 'f589b70128bc74894811862b0e8487d8c281bae3754510d1e346b9d4de2b0862',
 	// The recipient delivery boundary. It retains every frame a fan-out path
 	// hands it while a policy decides, so its whole module is sealed here and
 	// assertDeliveryGateCopyAuthority holds it to reference retention: no copy
@@ -6195,16 +6212,16 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 
 		const source = new Uint8Array(64).fill(0x6a);
 		const frame = buildBinaryFrame(3, 1, 0, source);
-		expect(frame.byteLength).toBe(68);
+		expect(frame.byteLength).toBe(67);
 		expect(executeDelegatedSendClones(new Array(6).fill(frame)))
-			.toEqual({ copies: 6, bytes: 408, writes: 6 });
+			.toEqual({ copies: 6, bytes: 402, writes: 6 });
 
 		const delegatedIOProof = executeDelegatedDefaultFrameIOClone(source);
 		expect(delegatedIOProof.counts).toEqual({ copies: 1, bytes: 64 });
 		expect(delegatedIOProof.frame).toEqual(frame);
 
 		const readerProof = executeDiscardedByteReaderClone(frame);
-		expect(readerProof.counts).toEqual({ copies: 1, bytes: 68 });
+		expect(readerProof.counts).toEqual({ copies: 1, bytes: 67 });
 		expect(readerProof.hidden).toEqual(frame);
 		expect(readerProof.hidden.buffer).not.toBe(frame.buffer);
 		expect(readerProof.parsed.payload.buffer).toBe(frame.buffer);
@@ -6290,7 +6307,7 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 		expect(proof.clones[0]).toHaveLength(64);
 		expect(proof.clones[0]).toEqual(source);
 		expect(proof.clones[0].buffer).not.toBe(source.buffer);
-		expect(proof.frame).toHaveLength(68);
+		expect(proof.frame).toHaveLength(67);
 		expect(proof.parsed?.payload).toEqual(source);
 		expect(proof.parsed?.payload.buffer).toBe(proof.frame.buffer);
 	});
@@ -6329,7 +6346,7 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 		expect(proof.clones[0]).toHaveLength(64);
 		expect(proof.clones[0]).toEqual(source);
 		expect(proof.clones[0].buffer).not.toBe(source.buffer);
-		expect(proof.frame).toHaveLength(68);
+		expect(proof.frame).toHaveLength(67);
 		expect(proof.parsed?.payload).toEqual(source);
 		expect(proof.parsed?.payload.buffer).toBe(proof.frame.buffer);
 	}, 15_000);
@@ -6356,7 +6373,7 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 		expect(proof.clones[0]).toHaveLength(64);
 		expect(proof.clones[0]).toEqual(source);
 		expect(proof.clones[0].buffer).not.toBe(source.buffer);
-		expect(proof.frame).toHaveLength(68);
+		expect(proof.frame).toHaveLength(67);
 		expect(proof.parsed?.payload).toEqual(source);
 		expect(proof.parsed?.payload.buffer).toBe(proof.frame.buffer);
 	});
@@ -6434,17 +6451,17 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 		const source = new Uint8Array(64).fill(0x6a);
 		const frame = buildBinaryFrame(3, 1, 0, source);
 		expect(executeEvalSendRebindClones(new Array(6).fill(frame)))
-			.toEqual({ copies: 6, bytes: 408, writes: 6 });
+			.toEqual({ copies: 6, bytes: 402, writes: 6 });
 
 		const setProof = executePrototypeSetDelegation(source);
 		expect(setProof.counts).toEqual({ copies: 1, bytes: 64 });
 		expect(setProof.frame).toEqual(frame);
 
 		const ingressProof = executePrototypeSubarrayDataViewDelegation(frame);
-		expect(ingressProof.counts).toEqual({ copies: 1, bytes: 68 });
+		expect(ingressProof.counts).toEqual({ copies: 1, bytes: 67 });
 		expect(ingressProof.clones).toHaveLength(1);
 		expect(Object.prototype.toString.call(ingressProof.clones[0])).toBe('[object DataView]');
-		expect(ingressProof.clones[0].byteLength).toBe(68);
+		expect(ingressProof.clones[0].byteLength).toBe(67);
 		expect(ingressProof.clones[0].buffer).not.toBe(frame.buffer);
 		expect(ingressProof.parsed.payload.buffer).toBe(frame.buffer);
 		expect(ingressProof.parsed.payload).toEqual(source);
@@ -6491,9 +6508,9 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 		expect(copyProof.target).toEqual(source);
 
 		const frame = buildBinaryFrame(3, 1, 0, source);
-		expect(frame.byteLength).toBe(68);
+		expect(frame.byteLength).toBe(67);
 		const parseProof = executeDiscardedParseClone(frame);
-		expect(parseProof.counts).toEqual({ copies: 1, bytes: 68 });
+		expect(parseProof.counts).toEqual({ copies: 1, bytes: 67 });
 		expect(parseProof.hidden).toEqual(frame);
 		expect(parseProof.hidden.buffer).not.toBe(frame.buffer);
 		expect(parseProof.parsed?.payload.buffer).toBe(frame.buffer);
@@ -6525,7 +6542,7 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 
 	it('structurally permits only the counted frame allocation and payload copy', () => {
 		expect(() => assertFrameBuilderAuthority(WIRE_SOURCE)).not.toThrow();
-		const marker = '\tconst headerLength = 2 + lengthOfVarint(topicId) + lengthOfVarint(seq);';
+		const marker = '\tconst headerLength = 2 + lengthOfVarint(topicId) + (noSeq ? 0 : lengthOfVarint(seq));';
 		for (const bypass of [
 			'payload.slice();',
 			'payload.buffer.slice(payload.byteOffset, payload.byteOffset + payload.byteLength);',
