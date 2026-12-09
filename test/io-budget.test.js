@@ -1469,7 +1469,10 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// and bumpInUserData in pressure-metrics.js; zero extra payload copies.
 	// Re-pinned for ByteReader.utf8/bytes helpers in wire.js (wire-value v2);
 	// parseBinaryFrame and ingress zero-copy subarray views are unchanged.
-	ingress: 'f657dc57eec6ce7d7d4242258949cf9a44a7c920fcd6a02c876648d22be4402b',
+	// Re-pinned for IPv4-mapped IPv6 canonicalization in utils/address.js and
+	// Origin/CSRF hardening in utils/origin.js (reached transitively via utils.js);
+	// off every frame path, zero extra payload copies.
+	ingress: 'b5ced0c1b553e9fd059babe8fdb8ba6658ac0ca06d6ab397a7009fa051994586',
 	// Re-pinned for the publishWireBatch stamping-loop change: the
 	// drift is three scalar locals (a running highest seq and message/byte
 	// accumulators) plus the move of `maxSeenSeq.set`, `stats.m/b` and
@@ -2884,7 +2887,10 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// Re-pinned for lazy stateful JSON envelope materialization, two-level
 	// envelope-cache.js (cap 4096), and wire-value v2 ByteReader helpers;
 	// zero extra frame-byte copies entered.
-	platform: '89c0b787a658410a93ad62eb27c4d0d142f22f26bc041eaf4a67338052ae4263',
+	// Re-pinned for utils/address.js, utils/origin.js, handler/config.js, and
+	// handler/relay.js + relay-ring.js updates (reached transitively); zero extra
+	// payload copies on WebSocket publish or ingress paths.
+	platform: 'e5b9517cfb18628c670b1a8df32872f7976175db2e9b79635fd3e2503c02f22e',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,
@@ -3502,7 +3508,10 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// and bumpInUserData in pressure-metrics.js; zero extra payload copies.
 	// Re-pinned for lazy envelope/cache hooks on deliverStatefulWireBatch
 	// and ByteReader.utf8/bytes helpers in wire.js; zero extra payload copies.
-	'wire-fanout': '37ae026a9072126183b54c80650cd1f28da3b54bfcb6a5b01595a5baf8548e7e',
+	// Re-pinned for IPv4-mapped IPv6 canonicalization in utils/address.js and
+	// Origin/CSRF hardening in utils/origin.js (reached transitively via utils.js);
+	// zero extra payload copies.
+	'wire-fanout': 'b4204669e44cfab0324543800b96684151bba1fe817c407af1e1d4ac168fb74b',
 	// Re-pinned for the replenish backlog report, whose drift is this graph's
 	// own root module: requestNFrame's optional `queued` serialization arm (a
 	// client-to-server control-frame builder, called on no server frame path)

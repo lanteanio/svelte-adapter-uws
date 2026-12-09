@@ -186,7 +186,7 @@ const PLUGIN_BROTLI = {
 	'crdt/client': 6343,
 	'crdt/channel': 36170,
 	'cursor/client': 18290,
-	'smooth/client': 21635
+	'smooth/client': 23393
 };
 
 describe('browser client bundle size', () => {

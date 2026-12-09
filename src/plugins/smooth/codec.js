@@ -168,7 +168,7 @@ export const CMD_SHOOT_FLAG_ANGLE = 0x04;
 /** Shoot flag bit 3: optional `data:wire-value` payload is present. */
 export const CMD_SHOOT_FLAG_DATA = 0x08;
 
-const CMD_SHOOT_FLAGS_MASK = CMD_SHOOT_FLAG_ID | CMD_SHOOT_FLAG_XY | CMD_SHOOT_FLAG_ANGLE | CMD_SHOOT_FLAG_DATA;
+const CMD_SHOOT_FLAGS_MASK = 0x0f;
 
 /**
  * Encode a smooth command flush batch into an ingress `0x03` payload.
