@@ -3233,6 +3233,14 @@ export interface Platform {
 		wire?: {
 			capability: string;
 			schemaVersion: number;
+			/**
+			 * Optional pure O(1) pre-filter for stateful codecs. Returning `false`
+			 * guarantees `encode(event, data, state)` returns `null` for every
+			 * connection state (regardless of `schemaVersion` or dictionary state),
+			 * allowing the runtime to skip the per-connection stateful walk and take
+			 * the native JSON fan-out directly.
+			 */
+			canEncode?: (event: string, data: unknown) => boolean;
 			encode: (event: string, data: unknown, state?: unknown) => Uint8Array | null;
 			shared?: boolean;
 			state?: {
@@ -3287,6 +3295,14 @@ export interface Platform {
 		wire: {
 			capability: string;
 			schemaVersion: number;
+			/**
+			 * Optional pure O(1) pre-filter for stateful codecs. Returning `false`
+			 * guarantees `encode(event, data, state)` returns `null` for every
+			 * connection state (regardless of `schemaVersion` or dictionary state),
+			 * allowing `publishWire` to skip the per-connection stateful walk and
+			 * take the native JSON fan-out directly.
+			 */
+			canEncode?: (event: string, data: unknown) => boolean;
 			encode: (event: string, data: unknown, state?: unknown) => Uint8Array | null;
 			/**
 			 * Stateless codec only: route this topic through native cohort fan-out so
@@ -3354,6 +3370,12 @@ export interface Platform {
 		wire: {
 			capability: string;
 			schemaVersion: number;
+			/**
+			 * Optional pure O(1) pre-filter. Returning `false` guarantees
+			 * `encode(event, data, state)` returns `null` for every connection state
+			 * (regardless of `schemaVersion` or dictionary state).
+			 */
+			canEncode?: (event: string, data: unknown) => boolean;
 			encode: (event: string, data: unknown, state?: unknown) => Uint8Array | null;
 			state?: {
 				onAttach: (ws: WebSocket<any>) => unknown;
@@ -3430,6 +3452,15 @@ export interface Platform {
 		wire: {
 			capability: string;
 			schemaVersion: number;
+			/**
+			 * Optional pure O(1) pre-filter for stateful codecs. Returning `false`
+			 * guarantees `encode(event, data, state)` returns `null` for every
+			 * connection state (regardless of `schemaVersion` or dictionary state).
+			 * When both `<event>-batch` and every entry's `<event>` return `false`,
+			 * `publishWireBatch` skips the per-connection stateful walk and fans out
+			 * via native JSON publishes.
+			 */
+			canEncode?: (event: string, data: unknown) => boolean;
 			encode: (event: string, data: unknown, state?: unknown) => Uint8Array | null;
 			state?: {
 				onAttach: (ws: WebSocket<any>) => unknown;
@@ -3502,6 +3533,12 @@ export interface Platform {
 		wire: {
 			capability: string;
 			schemaVersion: number;
+			/**
+			 * Optional pure O(1) pre-filter. Returning `false` guarantees
+			 * `encode(event, data, state)` returns `null` for every connection state
+			 * (regardless of `schemaVersion` or dictionary state).
+			 */
+			canEncode?: (event: string, data: unknown) => boolean;
 			encode: (event: string, data: unknown, state?: unknown) => Uint8Array | null;
 			state?: {
 				onAttach: (ws: WebSocket<any>) => unknown;
@@ -3524,6 +3561,12 @@ export interface Platform {
 	registerWireCodec(wire: {
 		capability: string;
 		schemaVersion: number;
+		/**
+		 * Optional pure O(1) pre-filter for stateful codecs. Returning `false`
+		 * guarantees `encode(event, data, state)` returns `null` for every
+		 * connection state (regardless of `schemaVersion` or dictionary state).
+		 */
+		canEncode?: (event: string, data: unknown) => boolean;
 		encode: (event: string, data: unknown, state?: unknown) => Uint8Array | null;
 		/** Stateless shared codec (see `publishWire`). Registering a `shared: true`
 		 *  codec is what lets the clustered relay re-derive it and run the cohort split

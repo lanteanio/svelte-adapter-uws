@@ -54,7 +54,7 @@
  */
 
 import { createSharedRandom } from './random.js';
-import { SMOOTH_CAPABILITY, SMOOTH_SCHEMA_VERSION, SMOOTH_TOPIC_PREFIX, SmoothEncodeDict, encodeSmooth } from './codec.js';
+import { SMOOTH_CAPABILITY, SMOOTH_SCHEMA_VERSION, SMOOTH_TOPIC_PREFIX, SmoothEncodeDict, encodeSmooth, canEncodeSmooth } from './codec.js';
 import { WS_CAPS } from '../../runtime/utils.js';
 import { pluginMetricRegistry } from '../../runtime/utils/metrics.js';
 import { wallEpoch } from '../../runtime/runtime.js';
@@ -67,7 +67,7 @@ const WIRE_OPTION_KEYS = new Set(['binary', 'timeSource']);
 // surface through one subpath (the topic prefix names the wire topics, the
 // generator serves command-id-seeded draws outside `apply`).
 export { createSharedRandom } from './random.js';
-export { SMOOTH_CAPABILITY, SMOOTH_SCHEMA_VERSION, SMOOTH_TOPIC_PREFIX } from './codec.js';
+export { SMOOTH_CAPABILITY, SMOOTH_SCHEMA_VERSION, SMOOTH_TOPIC_PREFIX, canEncodeSmooth } from './codec.js';
 // Binary ingress (client->server smooth commands): the decoder + kind/schema a
 // consumer (svelte-realtime) registers a route for, plus the core
 // `registerIngress` seam it registers through. Colocated here because realtime
@@ -946,6 +946,7 @@ export function createSmoothWireCodec(options = {}) {
 	return {
 		capability: SMOOTH_CAPABILITY,
 		schemaVersion: SMOOTH_SCHEMA_VERSION,
+		canEncode: canEncodeSmooth,
 		encode: encodeSmooth,
 		state: {
 			onAttach(ws) {

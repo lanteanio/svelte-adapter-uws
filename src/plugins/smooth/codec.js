@@ -460,6 +460,43 @@ function writeDeltaBody(w, bw, dict, key, s, plan) {
 }
 
 /**
+ * Pure O(1) predicate mirroring {@link encodeSmooth}'s event/shape dispatch:
+ * returns `false` only when `encodeSmooth(event, data, state)` is guaranteed
+ * to return `null` for EVERY connection state (regardless of `schemaVersion`
+ * or dictionary state). Lets `publishWire` / `publishWireBatch` bypass the
+ * per-connection stateful walk for declined events (e.g. discrete `'event'`
+ * or `'sync'` frames) and fan out via a single native JSON publish instead.
+ *
+ * @param {string} event
+ * @param {unknown} data
+ * @returns {boolean}
+ */
+export function canEncodeSmooth(event, data) {
+	try {
+		switch (event) {
+			case 'update':
+				return Boolean(data) && typeof /** @type {any} */ (data).key === 'string' && /** @type {any} */ (data).data !== undefined;
+			case 'update-batch': {
+				const u = data && Array.isArray(/** @type {any} */ (data).updates) ? /** @type {any} */ (data).updates : null;
+				return u !== null && u.length > 0 && u.length <= UPDATE_BATCH_MAX;
+			}
+			case 'ack': {
+				const d = /** @type {any} */ (data);
+				if (!d || typeof d.id !== 'number' || !Number.isSafeInteger(d.id) || d.id < 0) return false;
+				if (typeof d.t !== 'number' || !Number.isFinite(d.t) || d.t < 0) return false;
+				return Number.isSafeInteger(Math.floor(d.t));
+			}
+			case 'remove':
+				return Boolean(data) && typeof /** @type {any} */ (data).key === 'string';
+			default:
+				return false;
+		}
+	} catch {
+		return false;
+	}
+}
+
+/**
  * Encode a smooth wire event into a codec payload.
  *
  * @param {string} event - 'update' | 'update-batch' | 'ack' | 'remove'

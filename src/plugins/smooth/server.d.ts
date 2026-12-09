@@ -261,9 +261,23 @@ export function createSmoothWireCodec(options?: {
 }): {
 	capability: string;
 	schemaVersion: number;
+	/**
+	 * Pure O(1) pre-filter: returning `false` guarantees `encode(event, data, state)`
+	 * returns `null` for every connection state (regardless of `schemaVersion` or
+	 * dictionary state), letting `publishWire` / `publishWireBatch` skip the
+	 * per-connection stateful walk and fan out via a single native JSON publish.
+	 */
+	canEncode: (event: string, data: unknown) => boolean;
 	encode: (event: string, data: any, state?: any) => Uint8Array | null;
 	state: { onAttach(ws: any): any; onDetach(ws: any, state: any): void };
 } | null;
+
+/**
+ * Pure O(1) predicate matching `encodeSmooth`: returns `false` only when
+ * `encodeSmooth(event, data, state)` is guaranteed to return `null` for every
+ * connection state (regardless of `schemaVersion` or dictionary state).
+ */
+export function canEncodeSmooth(event: string, data: unknown): boolean;
 
 /** Negotiated capability token for the smooth binary wire. */
 export const SMOOTH_CAPABILITY: string;

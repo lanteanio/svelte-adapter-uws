@@ -70,6 +70,51 @@ import { createRelayCodecReporter } from '../utils/relay-codec-report.js';
 const RELAY_CODEC_FAILED = Symbol('adapter-uws.relay-codec-failed');
 
 /**
+ * Consult a stateful wire codec's optional pure O(1) `canEncode(event, data)`
+ * predicate. Returning `true` means the codec guarantees `encode(event, data, state)`
+ * returns `null` for every connection state, so the caller can bypass the
+ * per-connection stateful walk. On the relay path (`isRelay`), exceptions are
+ * contained and fail open (`false`) so a throwing predicate can never crash
+ * cross-worker dispatch; on the origin path, exceptions propagate before any
+ * seq/watermark/stats/resume mutation.
+ *
+ * @param {any} wire
+ * @param {string} event
+ * @param {unknown} data
+ * @param {boolean} isRelay
+ * @returns {boolean}
+ */
+function codecDeclinesWire(wire, event, data, isRelay) {
+	if (typeof wire.canEncode !== 'function') return false;
+	if (isRelay) {
+		try { return wire.canEncode(event, data) === false; }
+		catch { return false; }
+	}
+	return wire.canEncode(event, data) === false;
+}
+
+/**
+ * Pure O(1)-per-entry batch counterpart to {@link codecDeclinesWire}: returns
+ * `true` only when BOTH `<event>-batch` AND every individual entry `<event>`
+ * decline, so a batch whose per-entry fallback would still binary-encode any
+ * entry stays on the stateful path.
+ *
+ * @param {any} wire
+ * @param {string} event
+ * @param {unknown[]} datas
+ * @param {boolean} [isRelay]
+ * @returns {boolean}
+ */
+function codecDeclinesWireBatch(wire, event, datas, isRelay = false) {
+	if (typeof wire.canEncode !== 'function') return false;
+	if (!codecDeclinesWire(wire, event + '-batch', { updates: datas }, isRelay)) return false;
+	for (let i = 0; i < datas.length; i++) {
+		if (!codecDeclinesWire(wire, event, datas[i], isRelay)) return false;
+	}
+	return true;
+}
+
+/**
  * One relay-receive encode. An undefined state calls the stateless arity.
  * @param {any} wire @param {string} event @param {unknown} data @param {any} state
  * @param {{ failure: string | null, connections: number }} report
@@ -677,6 +722,7 @@ export const platform = {
 			// will send binary needs it; the JSON fast path below never calls the codec.
 			const statelessEncodes = !wire.state && (excludeWs !== null || capCounts.has(wire.capability));
 			const payload = !statelessEncodes ? null : isRelay ? relayStatelessWirePayload(wire, event, data, topic) : prepared !== null && prepared.encoded ? prepared.payload : encodeStatelessWirePayload(wire, event, data);
+			const statefulDeclined = Boolean(wire.state) && codecDeclinesWire(wire, event, data, isRelay);
 			const shared = !wire.state && wire.shared && excludeWs === null;
 			let sharedEntry;
 			let needEnvelope = true;
@@ -738,12 +784,13 @@ export const platform = {
 			// caps-less subscriber; it flushes on subscribe. One guarded size check.
 			if (resumeBuffers.size > 0) captureResumeFrame(topic, seq, materializeEnvelope(), compress, epoch);
 
-			const relayCap = relayed && getWireCodec(wire.capability) ? wire.capability : undefined;
+			const relayCap = relayed && !statefulDeclined && getWireCodec(wire.capability) ? wire.capability : undefined;
 			const relayEvent = relayCap !== undefined ? event : undefined;
 			const relayData = relayCap !== undefined ? data : undefined;
 
-			// JSON fast path: no live connection wants binary for this codec.
-			if (excludeWs === null && !capCounts.has(wire.capability)) {
+			// JSON fast path: no live connection wants binary for this codec, or a
+			// stateful codec declined this event up front via its pure O(1) predicate.
+			if (excludeWs === null && (statefulDeclined || !capCounts.has(wire.capability))) {
 				const jsonEnv = materializeEnvelope();
 				if (!isRelay) chargePublishEgress(topic, egressTenant, 1, recipients, jsonEnv.length, chargeableBytes(jsonEnv, recipients));
 				const result = publishJsonFanout(topic, jsonEnv, epoch, compress);
@@ -759,6 +806,27 @@ export const platform = {
 			const seqOnWire = seq == null ? 0 : seq;
 			let epochEnvelope = null;
 			const getEpochEnvelope = () => (epoch !== null ? (epochEnvelope ??= withEnvelopeEpoch(envelope, epoch)) : envelope);
+
+			// Stateful codec declined this event while excluding a local socket:
+			// route straight to JSON delivery without calling ensureWireState or
+			// wire.encode while preserving excludeWs and seq.epoch:1.
+			if (statefulDeclined) {
+				if (!isRelay) chargePublishEgress(topic, egressTenant, 1, recipients, envelope.length, chargeableBytes(envelope, recipients));
+				const delivered = deliverStatelessWireFanout(wire, null, {
+					topic, envelope, epoch, epochEnvelope: epoch !== null ? getEpochEnvelope() : null,
+					seq: seqOnWire, excludeWs, connections: wsConnections,
+					ensureId: ensureWireId, isPoisoned: wireStatePoisoned,
+					poison: poisonWireState, compress, counters,
+					cache: deliveryAuthorization.cache(),
+					epochCache: epoch !== null ? deliveryAuthorization.cache() : null
+				});
+				let relayAdmitted = false;
+				if (relayed) {
+					relayAdmitted = batchRelay(topic, envelope, compressIntent, seq, undefined, undefined, undefined, onCommit !== undefined, epoch);
+				}
+				if (onCommit !== undefined) onCommit({ relayed: relayAdmitted, seq });
+				return delivered || relayed;
+			}
 
 			// Stateful codec (per-connection dictionary / apply-state)
 			if (wire.state) {
@@ -1388,6 +1456,9 @@ export const platform = {
 			// Serialization reads the snapshot, never the caller: application code
 			// has already run by the second iteration.
 			const prefix = envelopePrefix(topic, event);
+			const batchDeclined = codecDeclinesWireBatch(wire, event, datas, false);
+			const effectiveRelayCap = batchDeclined ? undefined : relayCap;
+			const needsEncodeData = !batchDeclined && needsData;
 			for (let i = 0; i < count; i++) envs[i] = prefix + (wireJson ? wireJson[i] : envelopeData(datas[i]));
 			for (let i = 0; i < count; i++) {
 				// A resolved entry seq overrides the shared options for this entry:
@@ -1464,10 +1535,11 @@ export const platform = {
 				}
 			};
 
-			// JSON fast path: no live connection wants binary for this codec and no
+			// JSON fast path: no live connection wants binary for this codec (or the
+			// stateful codec declined the whole batch and every entry up front) and no
 			// entry excludes a socket - N native fan-outs, byte-identical to N
 			// publishWire calls.
-			if (!anyExclude && !capCounts.has(wire.capability)) {
+			if (!anyExclude && (batchDeclined || !capCounts.has(wire.capability))) {
 				for (let i = 0; i < count; i++) {
 					const result = publishJsonFanout(topic, envs[i], seqs[i] > 0 ? batchEpoch : null, compress, epochEnvs !== null ? epochEnvs[i] : null);
 					counters.publishOutcomeHook?.(result);
@@ -1494,7 +1566,7 @@ export const platform = {
 						if (epochJsonCaches !== null) epochCacheList = [];
 						for (let i = 0; i < count; i++) {
 							if (excludes[i] === ws) continue;
-							if (needsData) dataList.push(datas[i]);
+							if (needsEncodeData) dataList.push(datas[i]);
 							envList.push(envs[i]);
 							if (epochEnvList !== null) epochEnvList.push(epochEnvs[i]);
 							seqList.push(seqs[i]);
@@ -1507,7 +1579,7 @@ export const platform = {
 					const wantsEpoch = epochEnvList !== null && Boolean(caps && caps.has(REPLAY_GENERATION_CAP));
 					const activeEnvList = wantsEpoch ? epochEnvList : envList;
 					const activeCacheList = wantsEpoch ? epochCacheList : cacheList;
-					if (!caps || !caps.has(wire.capability) || !needsData) {
+					if (batchDeclined || !caps || !caps.has(wire.capability) || !needsEncodeData) {
 						sendJson(ws, activeEnvList, activeCacheList);
 						continue;
 					}
@@ -1531,9 +1603,9 @@ export const platform = {
 			if (relayed) {
 				if (onCommit !== undefined) entryRelayed = new Array(count);
 				for (let i = 0; i < count; i++) {
-					const ev = relayCap !== undefined ? event : undefined;
-					const committed = batchRelay(topic, envs[i], compressIntent, seqs[i] === 0 ? null : seqs[i], relayCap,
-						ev, relayCap !== undefined ? datas[i] : undefined, onCommit !== undefined, seqs[i] === 0 ? null : batchEpoch);
+					const ev = effectiveRelayCap !== undefined ? event : undefined;
+					const committed = batchRelay(topic, envs[i], compressIntent, seqs[i] === 0 ? null : seqs[i], effectiveRelayCap,
+						ev, effectiveRelayCap !== undefined ? datas[i] : undefined, onCommit !== undefined, seqs[i] === 0 ? null : batchEpoch);
 					if (onCommit !== undefined) /** @type {boolean[]} */ (entryRelayed)[i] = committed;
 				}
 			}
