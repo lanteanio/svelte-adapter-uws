@@ -1934,7 +1934,7 @@ describeUWS('built production handler backpressure-safe close wiring (in-process
 		capturedWsBehavior.drain(postFlush.ws);
 		expect(isBuiltClosePending(postFlush.ws)).toBe(false);
 		expect(() => capturedWsBehavior.drain(postFlush.ws)).not.toThrow();
-		await expect(capturedWsBehavior.message(postFlush.ws, new TextEncoder().encode('{"type":"ping"}').buffer, false)).resolves.toBeUndefined();
+		expect(capturedWsBehavior.message(postFlush.ws, new TextEncoder().encode('{"type":"ping"}').buffer, false)).toBeUndefined();
 		capturedWsBehavior.close(postFlush.ws, 1011, new ArrayBuffer(0));
 		capturedWsBehavior.open(postFlush.ws);
 		expect(readHookCalls('setup-failure-post-flush')).toEqual([]);

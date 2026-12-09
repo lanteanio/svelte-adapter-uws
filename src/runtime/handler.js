@@ -44,7 +44,7 @@ import { batchRelay } from './handler/relay.js';
 import { readHlc } from './handler/hlc.js';
 import { textDecoder, ssl_cert, ssl_key, is_tls, origin, xff_depth, address_header, protocol_header, host_header, port_header, body_size_limit, bodyLimitFor, resolveClientIp, resolveTransportAddress, _t_app, app, wsDebug, closeHookRegistered, get_origin, WS_COMPRESSION_ON, ADMIN_PATH } from './handler/config.js';
 import { cacheDir, clientDir, prerenderedDir, _t_static, serveStatic, DECODE_CACHE_MAX, tryPrerendered } from './handler/static-assets.js';
-import { bumpIn, bumpOut, maybeWarnTopicRegistry, BATCH_FRAME_WARN_BYTES, warnLargeBatchFrame, grantSizeFor, resolvePressureThresholds, setOsPressureSources, startPressureSampling, stopPressureSampling } from './handler/pressure-metrics.js';
+import { bumpInUserData, bumpOut, maybeWarnTopicRegistry, BATCH_FRAME_WARN_BYTES, warnLargeBatchFrame, grantSizeFor, resolvePressureThresholds, setOsPressureSources, startPressureSampling, stopPressureSampling } from './handler/pressure-metrics.js';
 import { hasRef, runSubscribeHook, runSubscribeBatchHook, runUserSubscribeGate, hasUserSubscribeHook, sendSubscribed, sendSubscribeDenied, flushCoalescedFor } from './handler/subscribe-hooks.js';
 import { deliveryAuthorization } from './handler/delivery-authorization.js';
 import { runUnsubscribeHook } from './utils/unsubscribe-hook.js';
@@ -2650,26 +2650,27 @@ if (WS_ENABLED) {
 			if (wsModule.open) runOpenHook(wsModule, ws, openContext);
 		},
 
-		message: async (ws, message, isBinary) => {
+		message: (ws, message, isBinary) => {
 			try {
 				if (isClosePending(ws) || failedOpenConnections.has(ws)) return;
 				// A message on a connection with no platform slot means open never ran or
 				// the slot was clobbered - unrecoverable. One truthiness check (the property
 				// read happens regardless), so the hot path is unchanged.
-				fatal(ws.getUserData()[WS_PLATFORM], 'ws.platform-missing-in-message', null);
-				bumpIn(ws, message);
+				const ud = ws.getUserData();
+				const connPlatform = ud[WS_PLATFORM];
+				fatal(connPlatform, 'ws.platform-missing-in-message', null);
+				bumpInUserData(ud, message);
+				const msgBytes = new Uint8Array(message);
 				// Binary ingress (client->server 0x03): a connection that advertised
 				// `wire.ingress:1` sends id-addressed binary frames the demux decodes
 				// and routes here, ahead of the JSON control block and the app hook.
 				// Only an actual 0x03 frame pays the capability lookup; every other
 				// binary frame (realtime's outbound-only 0x01/0x02 and the 0x00 binary
 				// RPC) reads one leading byte and falls through unchanged.
-				if (isBinary && new Uint8Array(message)[0] === 0x03 /* WIRE_BINARY_TAG, ingress direction */) {
-					const iud = ws.getUserData();
-					const icaps = iud[WS_CAPS];
+				if (isBinary && msgBytes[0] === 0x03 /* WIRE_BINARY_TAG, ingress direction */) {
+					const icaps = ud[WS_CAPS];
 					if (icaps !== undefined && icaps.has(WIRE_INGRESS_CAP)) {
-						await runAdmittedMessageWork(messageAdmission, ws, { data: message, platform: iud[WS_PLATFORM] }, runIngressApplicationWork, rejectApplicationMessage);
-						return;
+						return runAdmittedMessageWork(messageAdmission, ws, { data: msgBytes, platform: connPlatform }, runIngressApplicationWork, rejectApplicationMessage);
 					}
 				}
 				// Oversized control-shaped frame: a text frame beginning `{"type":`
@@ -2681,8 +2682,7 @@ if (WS_ENABLED) {
 				// envelopes (`{"topic":`) and application JSON frames whose
 				// first key is not `"type"` (such as `{"sync":` or `{"types":`)
 				// are not control-shaped and fall through unchanged.
-				const msgBytes = !isBinary ? new Uint8Array(message) : null;
-				if (msgBytes !== null && msgBytes.byteLength >= 8192 && isControlFramePrefix(msgBytes)) {
+				if (!isBinary && msgBytes.byteLength >= 8192 && isControlFramePrefix(msgBytes)) {
 					// Charged and counted like every other control-demux send
 					// (welcome, lease-ok, resumed, ingress-ok, subscribe-denied). An
 					// error frame is outbound traffic like any other: a close hook's
@@ -2707,11 +2707,11 @@ if (WS_ENABLED) {
 				// they don't re-run TextDecoder + JSON.parse on every frame.
 				/** @type {any} */
 				let msg;
-				if (msgBytes !== null && msgBytes.byteLength < 8192 && isControlFramePrefix(msgBytes)) {
+				if (!isBinary && msgBytes.byteLength < 8192 && isControlFramePrefix(msgBytes)) {
 					/** @type {any} */
 					let parsed;
 					try {
-						parsed = JSON.parse(textDecoder.decode(message));
+						parsed = JSON.parse(textDecoder.decode(msgBytes));
 					} catch {
 						parsed = undefined;
 					}
@@ -2721,18 +2721,19 @@ if (WS_ENABLED) {
 						// The shape question is the shared policy's, not this
 						// surface's, because all three surfaces have to answer it
 						// the same way and this one used to answer it differently.
-						await runAdmittedMessageHook(messageAdmission, getMountedMessageHook(ws), ws, { data: message, isBinary, msg, platform: ws.getUserData()[WS_PLATFORM] }, rejectApplicationMessage);
-						return;
+						return runAdmittedMessageHook(messageAdmission, getMountedMessageHook(ws), ws, { data: message, isBinary, msg, platform: connPlatform }, rejectApplicationMessage);
 					}
 					msg = parsed;
 					if (msg.type === 'subscribe' && typeof msg.topic === 'string') {
+						return (async () => {
+							try {
 						const ref = hasRef(msg.ref) ? msg.ref : null;
 						// A recovery a whole-session resume frame deferred to this topic is taken
 						// by this frame, so a refused subscribe leaves nothing behind, except that a
 						// refusal asking for a retry hands it back below (returnDeferredRecover). It
 						// rides as the `recover` the frame did not carry only when the frame has a
 						// ref to hear the answer and no `recover` field.
-						const _kept = takeDeferredRecover(ws.getUserData(), msg.topic);
+						const _kept = takeDeferredRecover(ud, msg.topic);
 						const _recover = msg.recover !== undefined ? msg.recover : (ref !== null ? _kept : undefined);
 						// History asked for with no way to answer: EVERY gate and
 						// denial on this path - the topic checks included - is silent
@@ -2753,7 +2754,7 @@ if (WS_ENABLED) {
 							sendSubscribeDenied(ws, msg.topic, ref, 'INVALID_TOPIC');
 							return;
 						}
-						const subs = ws.getUserData()[WS_SUBSCRIPTIONS];
+						const subs = ud[WS_SUBSCRIPTIONS];
 						// The subscription slot is assigned a Set once at open and never
 						// reassigned; a non-Set here is unrecoverable heap/dispatch corruption.
 						// One instanceof guard, identical in cost to the assert it replaces.
@@ -2770,11 +2771,11 @@ if (WS_ENABLED) {
 						// granted is hard-denied here UNLESS the app ships its own subscribe
 						// hook, which then decides via `runUserSubscribeGate` below. `isNew`
 						// is exactly "not already server-authorized on this connection".
-						if (deniesWireSubscribePreHook({ armed: subscribeAuth.enabled, hasUserHook: hasUserSubscribeHook() && !subscribeAuth.strict, held: !isNew && !membershipUnconfirmed(ws.getUserData(), msg.topic), topic: msg.topic })) {
+						if (deniesWireSubscribePreHook({ armed: subscribeAuth.enabled, hasUserHook: hasUserSubscribeHook() && !subscribeAuth.strict, held: !isNew && !membershipUnconfirmed(ud, msg.topic), topic: msg.topic })) {
 							sendSubscribeDenied(ws, msg.topic, ref, 'FORBIDDEN');
 							return;
 						}
-						const pendingUd = ws.getUserData();
+						const pendingUd = ud;
 						// In-flight authorization is bounded BEFORE it begins: every
 						// pending attempt is a live hook invocation (typically a DB or
 						// session-store query), and the landed cap above cannot see
@@ -2990,7 +2991,10 @@ if (WS_ENABLED) {
 							attributes: { topicRef: privateValueMetadata(msg.topic, 'topic').ref }
 						}));
 						sendSubscribed(ws, msg.topic, ref);
-						return;
+							} catch (error) {
+								containMessageWorkFailure(ws, error);
+							}
+						})();
 					}
 					if (msg.type === 'unsubscribe' && typeof msg.topic === 'string') {
 						// A client unsubscribing while its OWN subscribe for the same topic is
@@ -2999,7 +3003,7 @@ if (WS_ENABLED) {
 						// removing it is a no-op and the parked subscribe installs it after the
 						// app's unsubscribe hook has already run. Tombstone it so the landing
 						// discards the grant.
-						tombstonePendingSubscribe(ws.getUserData(), msg.topic);
+						tombstonePendingSubscribe(ud, msg.topic);
 						// The observer taps are authority derived from the base topic. A
 						// client-driven revocation must release them just like
 						// platform.unsubscribe does; otherwise leaving `room` removes the
@@ -3007,7 +3011,7 @@ if (WS_ENABLED) {
 						// delivering private fan-out (and cursor keeps accepting writes).
 						releaseDerivedSubscriptions(ws, msg.topic);
 						ws.unsubscribe(msg.topic);
-						const udSubs = ws.getUserData()[WS_SUBSCRIPTIONS];
+						const udSubs = ud[WS_SUBSCRIPTIONS];
 						assert(udSubs instanceof Set, 'subs.shape-unsubscribe', null);
 						removeLogicalSubscription(udSubs, msg.topic);
 						// Read and write are granted together and are dropped together,
@@ -3015,16 +3019,13 @@ if (WS_ENABLED) {
 						// primitive. The client-driven `game` lane carries no topic, so
 						// a binding left behind here keeps publishing into a room the
 						// sender just left.
-						{
-							const _ud = ws.getUserData();
-							if (_ud[WS_PUBLISH_GRANT] === msg.topic) _ud[WS_PUBLISH_GRANT] = undefined;
-						}
+						if (ud[WS_PUBLISH_GRANT] === msg.topic) ud[WS_PUBLISH_GRANT] = undefined;
 						// Drop the cohort memberships + release the shared wire-id ref for a
 						// shared topic, so an unsubscribed client stops receiving its
 						// cohort-split publishes. No-op for an ordinary topic.
 						{
 							const sharedEntry = sharedTopics.get(msg.topic);
-							if (sharedEntry !== undefined) leaveSharedCohort(ws, ws.getUserData(), msg.topic, sharedEntry);
+							if (sharedEntry !== undefined) leaveSharedCohort(ws, ud, msg.topic, sharedEntry);
 						}
 						if (wsDebug) console.log(formatDiagnostic({
 							source: 'svelte-adapter-uws',
@@ -3034,10 +3035,12 @@ if (WS_ENABLED) {
 							message: 'A client topic subscription was removed.',
 							attributes: { topicRef: privateValueMetadata(msg.topic, 'topic').ref }
 						}));
-						runUnsubscribeHook(wsModule.unsubscribe, ws, msg.topic, { platform: ws.getUserData()[WS_PLATFORM] });
+						runUnsubscribeHook(wsModule.unsubscribe, ws, msg.topic, { platform: connPlatform });
 						return;
 					}
 					if (msg.type === 'subscribe-batch' && Array.isArray(msg.topics)) {
+						return (async () => {
+							try {
 						// Sent by the client store on reconnect to resubscribe all topics
 						// in a single message instead of N individual subscribe messages.
 						// Cap at 256 topics. Topics past the cap are denied LOUDLY
@@ -3046,7 +3049,7 @@ if (WS_ENABLED) {
 						// never come, with no signal which topics were never subscribed.
 						const topics = msg.topics.slice(0, 256);
 						const ref = hasRef(msg.ref) ? msg.ref : null;
-						const userData = ws.getUserData();
+						const userData = ud;
 						assert(userData[WS_SUBSCRIPTIONS] instanceof Set, 'subs.shape-batch', null);
 						// Every topic this frame names takes what a resume frame deferred to it,
 						// handed back only by a refusal asking for a retry; see the single lane.
@@ -3421,14 +3424,17 @@ if (WS_ENABLED) {
 							returnDeferredRecover(_hb, _keptAll.get(_hb), _handBack[h][1]);
 						}
 						if (wsDebug) console.log('[ws] subscribe-batch count=%d', subscribed);
-						return;
+							} catch (error) {
+								containMessageWorkFailure(ws, error);
+							}
+						})();
 					}
 					if (msg.type === 'reply' && hasRef(msg.ref)) {
 						// Reply to a server-initiated request. Look up the pending
 						// promise on this connection's userData, clear its timeout,
 						// and resolve / reject accordingly. Refs scoped per-WS so a
 						// stray reply from one connection cannot affect another.
-						const pending = ws.getUserData()[WS_PENDING_REQUESTS];
+						const pending = ud[WS_PENDING_REQUESTS];
 						const entry = pending?.get(msg.ref);
 						if (entry) {
 							if (typeof entry.resolve !== 'function') assert(false, 'request.entry-resolve-shape', { ref: msg.ref });
@@ -3449,7 +3455,6 @@ if (WS_ENABLED) {
 						for (let i = 0; i < msg.caps.length; i++) {
 							if (typeof msg.caps[i] === 'string') caps.add(msg.caps[i]);
 						}
-						const ud = ws.getUserData();
 						// Maintain the live per-capability connection counts so the
 						// binary publish fast path knows whether any client wants
 						// binary. A re-sent hello replaces the prior set; diff it.
@@ -3505,12 +3510,14 @@ if (WS_ENABLED) {
 					}
 					if (msg.type === 'resume' && typeof msg.sessionId === 'string' &&
 						msg.lastSeenSeqs && typeof msg.lastSeenSeqs === 'object') {
+						return (async () => {
+							try {
 						// Client presents the previous session id plus per-topic
 						// lastSeenSeqs so the user's resume hook can fill the gap
 						// (typically by calling replay.replay(ws, topic, sinceSeq, platform)
 						// for each topic). The hook is optional - if unset, we still
 						// ack so the client can switch to live mode.
-						assert(ws.getUserData()[WS_PLATFORM], 'ws.platform-missing-in-resume', null);
+						assert(connPlatform, 'ws.platform-missing-in-resume', null);
 						// Per-topic generation the client last saw, parallel to
 						// lastSeenSeqs and keyed the same. Additive: an old client
 						// omits it, and the hook then treats every topic as a match
@@ -3532,8 +3539,8 @@ if (WS_ENABLED) {
 							// so the membership it reads is the membership the hook is
 							// called under. Each refused key is told, so the client
 							// re-snapshots it instead of trusting the ack.
-							const resumeUd = ws.getUserData();
-							const resumePlatform = resumeUd[WS_PLATFORM];
+							const resumeUd = ud;
+							const resumePlatform = connPlatform;
 							const authorized = authorizeResumeTopics({
 								ud: resumeUd,
 								seqs: msg.lastSeenSeqs,
@@ -3581,14 +3588,17 @@ if (WS_ENABLED) {
 						// that, which is why the bundled client does.
 						sendControl(ws, resumedFrame(msg.ref));
 						if (wsDebug) console.log('[ws] resume sessionId=%s', msg.sessionId);
-						return;
+							} catch (error) {
+								containMessageWorkFailure(ws, error);
+							}
+						})();
 					}
 					if (msg.type === 'request-n') {
 						// Window-replenish request from an opted-in connection.
 						// Re-grant from the current worker posture and hand the
 						// client a fresh window. Connections that never opted in
 						// have no slot; the request is a no-op for them.
-						const slot = ws.getUserData()[WS_LEASE];
+						const slot = ud[WS_LEASE];
 						if (slot) {
 							// Saturation comes from the frame's reported backlog, clamped to
 							// 0..1 when this connection holds a granted window and deduplicated
@@ -3620,7 +3630,6 @@ if (WS_ENABLED) {
 						// id to binary. An unknown kind gets no binding and no ack - the
 						// client keeps that destination on its JSON fallback, never a
 						// silent drop.
-						const ud = ws.getUserData();
 						if (!ud?.[WS_CAPS]?.has(WIRE_INGRESS_CAP)) return;
 						const bound = bindIngress(ud, ws, msg.id, msg.kind, msg.target);
 						if (bound === true) {
@@ -3642,10 +3651,9 @@ if (WS_ENABLED) {
 						// `data` carries the raw frame so the byte-rate buckets charge
 						// this lane like every other application-work lane; the game
 						// work itself reads only `msg`.
-						await runAdmittedMessageWork(messageAdmission, ws, { msg, platform, data: message }, runGameApplicationWork, rejectApplicationMessage);
-						return;
+						return runAdmittedMessageWork(messageAdmission, ws, { msg, platform, data: message }, runGameApplicationWork, rejectApplicationMessage);
 					}
-					if (msg.type === 'liveness' && isLivenessProbe(message, ws.getUserData()[WS_CAPS])) {
+					if (msg.type === 'liveness' && isLivenessProbe(message, ud[WS_CAPS])) {
 						// Answer a liveness probe in kind, last in the chain so no other
 						// control frame pays for the check. Without the negotiated token
 						// the frame is application data and falls through to the message hook.
@@ -3656,7 +3664,7 @@ if (WS_ENABLED) {
 				// Delegate everything else to the user's handler (if provided).
 				// `msg` is the JSON-parsed envelope when the prefix matched + parsed
 				// to an object + no control type matched; otherwise undefined.
-				await runAdmittedMessageHook(messageAdmission, getMountedMessageHook(ws), ws, { data: message, isBinary, msg, platform: ws.getUserData()[WS_PLATFORM] }, rejectApplicationMessage);
+				return runAdmittedMessageHook(messageAdmission, getMountedMessageHook(ws), ws, { data: message, isBinary, msg, platform: connPlatform }, rejectApplicationMessage);
 			} catch (error) {
 				containMessageWorkFailure(ws, error);
 			}

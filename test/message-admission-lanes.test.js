@@ -203,13 +203,13 @@ describe('application-message admission containment', () => {
 		// platform call on any surface would bypass its input and error policy.
 		expect(occurrences(source, /\brelayClientGame\(/g)).toBe(1);
 		expect(occurrences(source, /\.publishGame\(/g)).toBe(0);
-		expect(occurrences(source, /await runAdmittedMessageHook\(/g)).toBe(hookBoundaries);
+		expect(occurrences(source, /(?:await|return) runAdmittedMessageHook\(/g)).toBe(hookBoundaries);
 		expect(ingressDefinition).toContain('dispatchIngressFrame(');
 		expect(gameDefinition).toContain('return relayClientGame(');
 
 		// Both named sinks must be passed through the common boundary exactly
 		// once. Replacing either call with a direct dispatch is a failing mutation.
-		expect(occurrences(source, new RegExp(`await runAdmittedMessageWork\\(messageAdmission, [^\\n]+${ingressWork},`, 'g'))).toBe(1);
-		expect(occurrences(source, new RegExp(`await runAdmittedMessageWork\\(messageAdmission, [^\\n]+${gameWork},`, 'g'))).toBe(1);
+		expect(occurrences(source, new RegExp(`(?:await|return) runAdmittedMessageWork\\(messageAdmission, [^\\n]+${ingressWork},`, 'g'))).toBe(1);
+		expect(occurrences(source, new RegExp(`(?:await|return) runAdmittedMessageWork\\(messageAdmission, [^\\n]+${gameWork},`, 'g'))).toBe(1);
 	});
 });

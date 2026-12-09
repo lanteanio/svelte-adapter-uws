@@ -87,7 +87,7 @@ describe('message-hook exception containment', () => {
 		});
 	}
 
-	it('is awaited at every app-message delegation on all three surfaces', () => {
+	it('is awaited or returned at every app-message delegation on all three surfaces', () => {
 		const surfaces = [
 			['src/runtime/handler.js', 2],
 			['src/testing.js', 1],
@@ -98,8 +98,8 @@ describe('message-hook exception containment', () => {
 			const source = readFileSync(new URL(`../${file}`, import.meta.url), 'utf8');
 			const root = parse(source, { ecmaVersion: 'latest', sourceType: 'module' });
 			let imported = false;
-			let awaited = 0;
-			let unawaited = 0;
+			let contained = 0;
+			let uncontained = 0;
 
 			const visit = (node, parent = null) => {
 				if (!node || typeof node !== 'object') return;
@@ -119,8 +119,8 @@ describe('message-hook exception containment', () => {
 				if (node.type === 'CallExpression' &&
 					node.callee?.type === 'Identifier' &&
 					node.callee.name === 'runAdmittedMessageHook') {
-					if (parent?.type === 'AwaitExpression' && parent.argument === node) awaited++;
-					else unawaited++;
+					if ((parent?.type === 'AwaitExpression' || parent?.type === 'ReturnStatement') && parent.argument === node) contained++;
+					else uncontained++;
 				}
 				for (const [key, child] of Object.entries(node)) {
 					if (key === 'type' || key === 'start' || key === 'end') continue;
@@ -130,8 +130,8 @@ describe('message-hook exception containment', () => {
 			visit(root);
 
 			expect(imported, `${file} must import the real shared boundary unaliased`).toBe(true);
-			expect(unawaited, `${file} has an unawaited admitted message-hook boundary`).toBe(0);
-			expect(awaited, `${file} must contain every app-message delegation`).toBe(expectedCalls);
+			expect(uncontained, `${file} has an unawaited admitted message-hook boundary`).toBe(0);
+			expect(contained, `${file} must contain every app-message delegation`).toBe(expectedCalls);
 		}
 	});
 });

@@ -40,6 +40,19 @@ export function bumpIn(ws, message) {
 }
 
 /**
+ * bumpIn for a caller that already holds the connection's userData.
+ * @param {any} userData
+ * @param {ArrayBuffer | string} message
+ */
+export function bumpInUserData(userData, message) {
+	if (!closeHookRegistered) return;
+	const stats = userData[WS_STATS];
+	if (!stats) return;
+	stats.messagesIn++;
+	stats.bytesIn += typeof message === 'string' ? message.length : message.byteLength;
+}
+
+/**
  * Bump the per-connection outbound counters for a direct send to this
  * connection (welcome / resumed / subscribe-ack / reply / send /
  * sendCoalesced / sendTo). Topic `publish()` fan-out is not counted -

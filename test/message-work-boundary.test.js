@@ -42,12 +42,12 @@ const admissions = {
 
 describe('admitted message work is contained', () => {
 	for (const [label, make] of Object.entries(admissions)) {
-		it(`${label}: a synchronous throw closes the connection 1011 and is reported`, async () => {
+		it(`${label}: a synchronous throw closes the connection 1011 and is reported`, () => {
 			const events = captureEvents();
 			const ws = fakeSocket();
 			const admission = make();
 			const outcome = runAdmittedMessageWork(admission, ws, { data: new ArrayBuffer(4) }, () => { throw new Error('boom'); }, () => {});
-			await expect(outcome).resolves.toBeUndefined();
+			expect(outcome).toBeUndefined();
 			expect(ws.closes).toEqual([[1011, 'Message handling error']]);
 			const reported = events.filter((e) => e.event === 'ws.message-work.failed');
 			expect(reported).toHaveLength(1);
@@ -65,11 +65,11 @@ describe('admitted message work is contained', () => {
 			expect(events.filter((e) => e.event === 'ws.message-work.failed')).toHaveLength(1);
 		});
 
-		it(`${label}: work that succeeds is not reported and leaves the connection open`, async () => {
+		it(`${label}: work that succeeds is not reported and leaves the connection open`, () => {
 			const events = captureEvents();
 			const ws = fakeSocket();
 			const admission = make();
-			await expect(runAdmittedMessageWork(admission, ws, { data: new ArrayBuffer(4) }, () => 7, () => {})).resolves.toBe(7);
+			expect(runAdmittedMessageWork(admission, ws, { data: new ArrayBuffer(4) }, () => 7, () => {})).toBe(7);
 			expect(ws.closes).toEqual([]);
 			expect(events.filter((e) => e.event === 'ws.message-work.failed')).toEqual([]);
 		});
@@ -114,9 +114,10 @@ it('preserves test-mode framework invariant failures and contains an unavailable
 	const gate = createMessageAdmission(undefined);
 	const events = captureEvents();
 	const ws = fakeSocket();
-	await expect(runAdmittedMessageWork(gate, ws, {}, () => assert(false, 'test.game.work'), () => {})).rejects.toThrow('test.game.work');
+	expect(() => runAdmittedMessageWork(gate, ws, {}, () => assert(false, 'test.game.work'), () => {})).toThrow('test.game.work');
+	await expect(runAdmittedMessageWork(gate, ws, {}, async () => assert(false, 'test.game.work'), () => {})).rejects.toThrow('test.game.work');
 	ws.end = () => { throw new Error('closed'); };
-	await expect(runAdmittedMessageWork(gate, ws, {}, () => { throw new Error('work unavailable'); }, () => {})).resolves.toBeUndefined();
+	expect(runAdmittedMessageWork(gate, ws, {}, () => { throw new Error('work unavailable'); }, () => {})).toBeUndefined();
 	expect(events.filter(e => e.event === 'ws.message-work.failed')).toHaveLength(1);
 });
 
