@@ -79,3 +79,55 @@ export const CRDT_SCHEMA_VERSION: number;
 
 /** The reserved topic-name prefix CRDT frames ride on (`__crdt:`). */
 export const CRDT_TOPIC_PREFIX: string;
+
+/** Ingress kind for the client->server CRDT binary update wire (`crdt.update:1`). */
+export const CRDT_INGRESS_KIND: string;
+
+/** 1-byte in-frame schema version for the CRDT binary ingress wire. */
+export const CRDT_INGRESS_SCHEMA_VERSION: number;
+
+/**
+ * Encode one client->server CRDT update ingress payload
+ * (`[mountId:varint][raw update bytes...]`), or `null` for an empty update,
+ * invalid bytes, or out-of-range `mountId`.
+ */
+export function encodeCrdtIngressUpdate(
+	update: Uint8Array | number[],
+	mountId?: number
+): Uint8Array | null;
+
+/**
+ * Decode a client->server CRDT update ingress payload back into
+ * `{ mountId, bytes }` (`bytes` is a zero-copy view), or `null` on an unknown
+ * schema version, out-of-range `mountId`, or empty/malformed payload.
+ */
+export function decodeCrdtIngressUpdate(
+	payload: Uint8Array,
+	schemaVersion?: number
+): { mountId: number; bytes: Uint8Array } | null;
+
+/** Detect bind-time ingress policy support through a namespace import. */
+export const features: Readonly<{ ingressBind: true }>;
+
+/**
+ * Register the server-side handler for a binary ingress `kind` (the core
+ * client->server `0x03` transport seam, re-exported here for consumers that
+ * already load this plugin).
+ */
+export function registerIngress(
+	kind: string,
+	handler: {
+		/** Accept the bounded destination synchronously before storing it. */
+		bind?: (ws: unknown, target: unknown, platform: unknown) => boolean;
+		decode: (payload: Uint8Array, schemaVersion: number, seq: number, state: unknown) => unknown;
+		route: (
+			ws: unknown,
+			target: unknown,
+			value: unknown,
+			platform: unknown,
+			seq: number,
+			sendControl: (ws: unknown, payload: string) => unknown
+		) => unknown | Promise<unknown>;
+		state?: { onAttach?: (ws: unknown) => unknown };
+	}
+): void;

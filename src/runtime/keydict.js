@@ -48,8 +48,23 @@
 export const DEFAULT_MAX_ENTRIES = 65536;
 
 /**
+ * Strict total order for LRU eviction: oldest `lastUsed` first, breaking ties
+ * by oldest insertion order (`insertSeq`), matching a Map-insertion-order
+ * linear scan identically.
+ * @param {{ lastUsed: number, insertSeq: number }} a
+ * @param {{ lastUsed: number, insertSeq: number }} b
+ */
+function entryBefore(a, b) {
+	return a.lastUsed < b.lastUsed || (a.lastUsed === b.lastUsed && a.insertSeq < b.insertSeq);
+}
+
+/**
  * Per-connection encoder dictionary: maps each key to a small integer id so a
  * frame carries a 1-2 byte ref rather than the full key string on every entry.
+ *
+ * Uses an indexed binary min-heap keyed by `(lastUsed, insertSeq)` so LRU
+ * eviction at `maxEntries` runs in O(log N) while keeping tie-breaking
+ * byte-identical to a Map-insertion-order scan.
  */
 export class KeyEncodeDict {
 	/**
@@ -60,8 +75,11 @@ export class KeyEncodeDict {
 		this.maxEntries = maxEntries;
 		/** @type {((evictedKey: string, reusedId: number) => void) | undefined} */
 		this.onEvict = onEvict;
-		/** @type {Map<string, { id: number, lastUsed: number }>} */
+		/** @type {Map<string, { key: string, id: number, lastUsed: number, insertSeq: number, heapIdx: number }>} */
 		this.byKey = new Map();
+		/** @type {Array<{ key: string, id: number, lastUsed: number, insertSeq: number, heapIdx: number }>} */
+		this._heap = [];
+		this._insertSeq = 0;
 		this.nextId = 0;
 		// Monotonic per-frame counter. `beginFrame()` advances it; an entry's
 		// `lastUsed` records the frame it was last referenced, so eviction can
@@ -75,6 +93,21 @@ export class KeyEncodeDict {
 	}
 
 	/**
+	 * Pin an already-interned key to the current frame clock without emitting a
+	 * wire reference, keeping the min-heap invariant intact (used by multi-pass
+	 * batch encoders before allocating new ids in the same frame).
+	 * @param {string} key
+	 */
+	touch(key) {
+		const entry = this.byKey.get(key);
+		if (entry === undefined || entry.lastUsed === this.clock) return;
+		const prev = entry.lastUsed;
+		entry.lastUsed = this.clock;
+		if (this.clock > prev) this._siftDown(entry.heapIdx);
+		else this._siftUp(entry.heapIdx);
+	}
+
+	/**
 	 * Write a keyref for `key`: a REF (`varint(id + 2)`) when the key is already
 	 * interned, otherwise a KEY-ASSIGN (`varint(0)`, `varint(id)`, key string)
 	 * after allocating an id - or an INLINE (`varint(1)`, key string) when the
@@ -85,7 +118,12 @@ export class KeyEncodeDict {
 	writeKey(w, key) {
 		const entry = this.byKey.get(key);
 		if (entry !== undefined) {
-			entry.lastUsed = this.clock;
+			if (entry.lastUsed !== this.clock) {
+				const prev = entry.lastUsed;
+				entry.lastUsed = this.clock;
+				if (this.clock > prev) this._siftDown(entry.heapIdx);
+				else this._siftUp(entry.heapIdx);
+			}
 			w.varint(entry.id + 2);
 			return;
 		}
@@ -95,32 +133,73 @@ export class KeyEncodeDict {
 			w.str(key);
 			return;
 		}
-		this.byKey.set(key, { id, lastUsed: this.clock });
+		const next = { key, id, lastUsed: this.clock, insertSeq: this._insertSeq++, heapIdx: this._heap.length };
+		this._heap.push(next);
+		this._siftUp(next.heapIdx);
+		this.byKey.set(key, next);
 		w.varint(0);
 		w.varint(id);
 		w.str(key);
 	}
 
+	/** @param {number} idx */
+	_siftUp(idx) {
+		const heap = this._heap;
+		const node = heap[idx];
+		while (idx > 0) {
+			const parentIdx = (idx - 1) >> 1;
+			const parent = heap[parentIdx];
+			if (!entryBefore(node, parent)) break;
+			heap[idx] = parent;
+			parent.heapIdx = idx;
+			idx = parentIdx;
+		}
+		heap[idx] = node;
+		node.heapIdx = idx;
+	}
+
+	/** @param {number} idx */
+	_siftDown(idx) {
+		const heap = this._heap;
+		const n = heap.length;
+		const node = heap[idx];
+		while (true) {
+			const left = (idx << 1) + 1;
+			if (left >= n) break;
+			let smallest = left;
+			const right = left + 1;
+			if (right < n && entryBefore(heap[right], heap[left])) smallest = right;
+			const child = heap[smallest];
+			if (!entryBefore(child, node)) break;
+			heap[idx] = child;
+			child.heapIdx = idx;
+			idx = smallest;
+		}
+		heap[idx] = node;
+		node.heapIdx = idx;
+	}
+
 	/** @returns {number} a usable id, or -1 when none can be freed this frame. */
 	_alloc() {
+		if (this.byKey.size === 0 && this._heap.length > 0) this._heap.length = 0;
 		if (this.nextId < this.maxEntries) return this.nextId++;
+		const heap = this._heap;
+		if (heap.length === 0) return -1;
 		// At cap: reclaim the least-recently-used id whose last use predates the
 		// current frame, so a key this frame just assigned is never evicted by a
 		// later key in the same frame.
-		let victimKey;
-		let victimUsed = Infinity;
-		let victimId = -1;
-		for (const [k, e] of this.byKey) {
-			if (e.lastUsed < this.clock && e.lastUsed < victimUsed) {
-				victimUsed = e.lastUsed;
-				victimKey = k;
-				victimId = e.id;
-			}
+		const victim = heap[0];
+		if (victim.lastUsed >= this.clock) return -1;
+		const last = heap.pop();
+		if (heap.length > 0) {
+			heap[0] = last;
+			last.heapIdx = 0;
+			this._siftDown(0);
 		}
-		if (victimId < 0) return -1;
-		this.byKey.delete(victimKey);
-		if (this.onEvict) this.onEvict(victimKey, victimId);
-		return victimId;
+		victim.heapIdx = -1;
+		this.byKey.delete(victim.key);
+		if (this.onEvict) this.onEvict(victim.key, victim.id);
+		return victim.id;
 	}
 }
 

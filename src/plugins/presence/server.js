@@ -38,12 +38,23 @@ const TOPIC_PREFIX = '__presence:';
 registerDerivedTopicPrefix(TOPIC_PREFIX);
 
 import { assertSafeTopic } from '../_shared/topic.js';
-import { encodePresence, PRESENCE_CAPABILITY, PRESENCE_SCHEMA_VERSION } from './codec.js';
+import {
+	encodePresence,
+	PRESENCE_CAPABILITY,
+	PRESENCE_CAPABILITY_V2,
+	PRESENCE_SCHEMA_VERSION,
+	PRESENCE_SCHEMA_VERSION_V2
+} from './codec.js';
 import { setTimer, clearTimer, setIntervalTimer, clearIntervalTimer } from '../../runtime/runtime.js';
-import { trackedSubscribe, trackedUnsubscribe, registerDerivedTopicPrefix, markSideEffectHooks, authorizeDerivedSubscribe } from '../../runtime/utils.js';
+import { WS_CAPS, trackedSubscribe, trackedUnsubscribe, registerDerivedTopicPrefix, markSideEffectHooks, authorizeDerivedSubscribe } from '../../runtime/utils.js';
 import { isSensitiveFieldName, isStructurallyUnsafeFieldName, MAX_PROJECTION_DEPTH, exceedsDepth, isUnsafeProjectionFieldName } from '../_shared/sensitive.js';
 import { readPluginOptions, assertBooleanOption, assertStringArrayOption, assertTimerCeiling } from '../_shared/options.js';
 import { mayHoldAfterClose } from '../../runtime/utils/close-contract.js';
+
+export { PRESENCE_CAPABILITY_V2, PRESENCE_SCHEMA_VERSION_V2 } from './codec.js';
+
+/** Frozen singleton state handed to connections that advertised `presence.protocol:2` (zero per-connection allocations). */
+const PRESENCE_V2_STATE = /* @__PURE__ */ Object.freeze({ schemaVersion: PRESENCE_SCHEMA_VERSION_V2 });
 
 /** The keys createPresence reads; anything else draws one unknown-key warning. */
 const PRESENCE_OPTION_KEYS = new Set([
@@ -1722,11 +1733,14 @@ export function createPresence(options = {}) {
 }
 
 /**
- * Build the presence binary wire codec (`presence.protocol:1`, stateless).
+ * Build the presence binary wire codec (`presence.protocol:1` / additive
+ * `presence.protocol:2` for binary field-update diffs).
  * Exported so the cluster-backed variant (`svelte-adapter-uws-extensions`
  * `redis/presence`) builds the IDENTICAL codec from one definition - no drift.
- * `null` when `binary: false` (JSON for everyone). Stateless: one encode is fanned
- * out to all subscribers (encode-once-send-many).
+ * `null` when `binary: false` (JSON for everyone). Connections advertising
+ * `presence.protocol:2` share one frozen singleton state (zero per-connection
+ * allocations); v1-only connections attach as `null` and keep the shared v1
+ * stateless encode.
  * @param {{ binary?: boolean }} [options]
  */
 export function createPresenceWireCodec(options = {}) {
@@ -1735,5 +1749,17 @@ export function createPresenceWireCodec(options = {}) {
 	assertBooleanOption('presence: binary', options.binary);
 	return options.binary === false
 		? null
-		: { capability: PRESENCE_CAPABILITY, schemaVersion: PRESENCE_SCHEMA_VERSION, encode: encodePresence };
+		: {
+			capability: PRESENCE_CAPABILITY,
+			schemaVersion: PRESENCE_SCHEMA_VERSION,
+			encode: encodePresence,
+			state: {
+				onAttach(ws) {
+					let caps;
+					try { caps = ws.getUserData()[WS_CAPS]; } catch { return null; }
+					return caps && caps.has(PRESENCE_CAPABILITY_V2) ? PRESENCE_V2_STATE : null;
+				},
+				onDetach() {}
+			}
+		};
 }

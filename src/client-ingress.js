@@ -67,10 +67,11 @@ function createIngressPlane(socket, debug, supported) {
 
 	/**
 	 * Bind an ingress destination for a consumer. Returns a handle whose
-	 * `send(schemaVersion, payload)` emits a `0x03` frame when the binding is
-	 * live (returns true; a volatile drop under backpressure also returns true),
-	 * or returns false when the binding is not live so the caller uses its JSON
-	 * fallback. `live()` reports the current state; `dispose()` drops it.
+	 * `send(schemaVersion, payload, options)` emits a `0x03` frame when the
+	 * binding is live (returns true; a volatile drop under backpressure also
+	 * returns true unless `options.volatile === false`), or returns false when
+	 * the binding is not live so the caller uses its JSON fallback. `live()`
+	 * reports the current state; `dispose()` drops it.
 	 * @param {string} kind
 	 * @param {any} target
 	 * @param {boolean} [reusable] allow serial destination replacement on this id
@@ -93,11 +94,15 @@ function createIngressPlane(socket, debug, supported) {
 			reannounce() {
 				if (binding.state !== BOUND && ingressSupported) sendIngressAnnounce(id, binding);
 			},
-			/** @param {number} schemaVersion @param {Uint8Array} payload */
-			send(schemaVersion, payload) {
+			/**
+			 * @param {number} schemaVersion
+			 * @param {Uint8Array} payload
+			 * @param {{ volatile?: boolean }} [options]
+			 */
+			send(schemaVersion, payload, options) {
 				const ws = socket();
 				if (binding.state !== BOUND || ws?.readyState !== SOCKET_OPEN) return false;
-				if ((ws.bufferedAmount ?? 0) > INGRESS_BACKPRESSURE_BYTES) return true;
+				if (options?.volatile !== false && (ws.bufferedAmount ?? 0) > INGRESS_BACKPRESSURE_BYTES) return true;
 				binding.seq++;
 				ws.send(buildBinaryFrame(schemaVersion, id, binding.seq, payload));
 				return true;

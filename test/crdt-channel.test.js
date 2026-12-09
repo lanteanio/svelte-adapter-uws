@@ -49,9 +49,15 @@ globalThis.window = /** @type {any} */ ({ location: { protocol: 'http:', host: '
 
 const clientModule = await import('../src/client.js');
 const { createCrdtChannel } = await import('../src/plugins/crdt/channel.js');
-const { encodeCrdt, CRDT_SCHEMA_VERSION } = await import('../src/plugins/crdt/codec.js');
+const {
+	encodeCrdt,
+	CRDT_SCHEMA_VERSION,
+	CRDT_INGRESS_KIND,
+	CRDT_INGRESS_SCHEMA_VERSION,
+	decodeCrdtIngressUpdate
+} = await import('../src/plugins/crdt/codec.js');
 const { CRDT_TOPIC_PREFIX } = await import('../src/plugins/crdt/client.js');
-const { buildBinaryFrame } = await import('../src/runtime/wire.js');
+const { buildBinaryFrame, parseBinaryFrame } = await import('../src/runtime/wire.js');
 
 const flush = (ms = 15) => new Promise((r) => setTimeout(r, ms));
 
@@ -1072,5 +1078,164 @@ describe('background reconcile (terminal drop)', () => {
 		} finally {
 			resetRuntimeEnv();
 		}
+	});
+});
+
+describe('CRDT binary upstream ingress (crdt.update:1)', () => {
+	function ingressBindsOf(mock) {
+		return mock._sent
+			.filter((f) => typeof f === 'string')
+			.map((f) => JSON.parse(f))
+			.filter((m) => m.type === 'ingress-bind');
+	}
+
+	function binaryFramesOf(mock) {
+		return mock._sent.filter((f) => f instanceof Uint8Array);
+	}
+
+	it('binds crdt.update:1, uses JSON while unbound, and switches to binary ingress once bound', async () => {
+		const s = makeServer();
+		const target = { path: 'docs.notes', args: ['doc-1'] };
+		s.transport.ingress = target;
+		const ch = createCrdtChannel({ transport: s.transport });
+		await flush();
+		const mock = MockWebSocket._last;
+
+		// Before ingress-ok / ingress-bound, updates fall back cleanly to JSON.
+		ch.map().set('a', 1);
+		expect(s.uploads.length).toBe(1);
+		expect(binaryFramesOf(mock).length).toBe(0);
+
+		// Server confirms ingress support -> client announces the crdt.update:1 binding.
+		mock.emit({ type: 'ingress-ok' });
+		const binds = ingressBindsOf(mock);
+		expect(binds.length).toBe(1);
+		expect(binds[0].kind).toBe(CRDT_INGRESS_KIND);
+		expect(binds[0].target).toEqual(target);
+
+		// Server acknowledges binding -> live updates travel as 0x03 binary ingress frames.
+		mock.emit({ type: 'ingress-bound', id: binds[0].id });
+		const uploadsBefore = s.uploads.length;
+		ch.map().set('b', 2);
+
+		expect(s.uploads.length).toBe(uploadsBefore);
+		const frames = binaryFramesOf(mock);
+		expect(frames.length).toBe(1);
+		const parsed = parseBinaryFrame(frames[0]);
+		expect(parsed.topicId).toBe(binds[0].id);
+		expect(parsed.schemaVersion).toBe(CRDT_INGRESS_SCHEMA_VERSION);
+		const decoded = decodeCrdtIngressUpdate(parsed.payload, parsed.schemaVersion);
+		expect(decoded).not.toBeNull();
+		expect(Number.isInteger(decoded.mountId)).toBe(true);
+		Y.applyUpdate(s.doc, decoded.bytes);
+		expect(s.doc.getMap('root').get('b')).toBe(2);
+
+		ch.destroy();
+	});
+
+	it('never silently drops reliable CRDT binary ingress frames under high socket bufferedAmount', async () => {
+		const s = makeServer();
+		s.transport.ingress = { path: 'docs.reliable', args: [] };
+		const ch = createCrdtChannel({ transport: s.transport });
+		await flush();
+		const mock = MockWebSocket._last;
+
+		mock.emit({ type: 'ingress-ok' });
+		const bind = ingressBindsOf(mock)[0];
+		mock.emit({ type: 'ingress-bound', id: bind.id });
+
+		// Exceed the 4 MiB volatile ingress backpressure ceiling: reliable
+		// CRDT updates (`volatile: false`) must STILL be sent, never dropped.
+		mock.bufferedAmount = 8 * 1024 * 1024;
+		ch.text().insert(0, 'must-not-drop');
+
+		const frames = binaryFramesOf(mock);
+		expect(frames.length).toBe(1);
+		const decoded = decodeCrdtIngressUpdate(parseBinaryFrame(frames[0]).payload);
+		Y.applyUpdate(s.doc, decoded.bytes);
+		expect(s.doc.getText('root').toString()).toBe('must-not-drop');
+
+		// Contrast: default volatile bindIngress still drops silently above 4 MiB.
+		const vol = clientModule.bindIngress('smooth.command:1', { path: 'x' });
+		const volBind = ingressBindsOf(mock).find((b) => b.kind === 'smooth.command:1');
+		mock.emit({ type: 'ingress-bound', id: volBind.id });
+		const framesBefore = binaryFramesOf(mock).length;
+		expect(vol.send(1, new Uint8Array([1, 2, 3]))).toBe(true);
+		expect(binaryFramesOf(mock).length).toBe(framesBefore);
+
+		vol.dispose();
+		ch.destroy();
+	});
+
+	it('honors transport.canSendBinaryUpdate and falls back to JSON when it returns false', async () => {
+		const s = makeServer();
+		const sizes = [];
+		let allow = false;
+		s.transport.ingress = { path: 'docs.guarded', args: [] };
+		s.transport.canSendBinaryUpdate = (byteLength) => {
+			sizes.push(byteLength);
+			return allow;
+		};
+		const ch = createCrdtChannel({ transport: s.transport });
+		await flush();
+		const mock = MockWebSocket._last;
+
+		mock.emit({ type: 'ingress-ok' });
+		const bind = ingressBindsOf(mock)[0];
+		mock.emit({ type: 'ingress-bound', id: bind.id });
+
+		ch.map().set('via', 'json');
+		expect(sizes.length).toBe(1);
+		expect(sizes[0]).toBeGreaterThan(0);
+		expect(s.uploads.length).toBe(1);
+		expect(binaryFramesOf(mock).length).toBe(0);
+
+		allow = true;
+		ch.map().set('via', 'binary');
+		expect(sizes.length).toBe(2);
+		expect(s.uploads.length).toBe(1);
+		expect(binaryFramesOf(mock).length).toBe(1);
+
+		ch.destroy();
+	});
+
+	it('flushes offline edits through binary ingress when live, reannounces on resync when unbound, and disposes on destroy', async () => {
+		const s = makeServer();
+		s.transport.ingress = { path: 'docs.offline', args: [] };
+		const ch = createCrdtChannel({ transport: s.transport });
+		await flush();
+		const mock = MockWebSocket._last;
+
+		// Server sent ingress-ok, initial announce happened, but server has not bound yet.
+		mock.emit({ type: 'ingress-ok' });
+		expect(ingressBindsOf(mock).length).toBe(1);
+
+		// A manual resync settles while still unbound -> channel reannounces!
+		ch.resync();
+		await flush();
+		const binds = ingressBindsOf(mock);
+		expect(binds.length).toBe(2);
+		expect(binds[1].id).toBe(binds[0].id);
+
+		// Bind becomes live; now simulate a resync where the client has edits
+		// the server lacks (offline flush path).
+		mock.emit({ type: 'ingress-bound', id: binds[0].id });
+		const emptySv = Array.from(Y.encodeStateVector(new Y.Doc()));
+		const origSync = s.transport.sync;
+		s.transport.sync = (sv, mountId) => origSync(sv, mountId).then((r) => ({ ...r, sv: emptySv }));
+		ch.map().set('k', 'v');
+		const binBefore = binaryFramesOf(mock).length;
+		const uploadsBefore = s.uploads.length;
+
+		ch.resync();
+		await flush();
+		expect(s.uploads.length).toBe(uploadsBefore);
+		expect(binaryFramesOf(mock).length).toBe(binBefore + 1);
+
+		// Destroy disposes the binding so a subsequent ingress-ok does not reannounce it.
+		const bindsBeforeDestroy = ingressBindsOf(mock).length;
+		ch.destroy();
+		mock.emit({ type: 'ingress-ok' });
+		expect(ingressBindsOf(mock).length).toBe(bindsBeforeDestroy);
 	});
 });

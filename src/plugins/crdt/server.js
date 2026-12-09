@@ -27,8 +27,17 @@ export {
 	createCrdtWireCodec,
 	encodeCrdt,
 	decodeCrdt,
+	encodeCrdtIngressUpdate,
+	decodeCrdtIngressUpdate,
 	connectionAcceptsCrdtBinary,
 	CRDT_CAPABILITY,
 	CRDT_SCHEMA_VERSION,
-	CRDT_TOPIC_PREFIX
+	CRDT_TOPIC_PREFIX,
+	CRDT_INGRESS_KIND,
+	CRDT_INGRESS_SCHEMA_VERSION
 } from './codec.js';
+
+export { registerIngress } from '../../runtime/handler/ingress.js';
+
+/** Feature flags exposed through a namespace import. */
+export const features = /* @__PURE__ */ Object.freeze({ ingressBind: true });

@@ -10,7 +10,9 @@ import {
 	encodePresence,
 	decodePresence,
 	PRESENCE_CAPABILITY,
-	PRESENCE_SCHEMA_VERSION
+	PRESENCE_CAPABILITY_V2,
+	PRESENCE_SCHEMA_VERSION,
+	PRESENCE_SCHEMA_VERSION_V2
 } from '../src/plugins/presence/codec.js';
 
 const SV = PRESENCE_SCHEMA_VERSION;
@@ -127,7 +129,7 @@ describe('presence binary wire (presence.protocol:1)', () => {
 		const good = encodePresence('state', { a: { id: 'a' } });
 		expect(decodePresence(good, null, 99)).toBeNull();
 		expect(decodePresence(good, null, 0)).toBeNull();
-		expect(decodePresence(good, null, 2)).toBeNull();
+		expect(decodePresence(good, null, 3)).toBeNull();
 	});
 
 	it('drops an unknown opcode without throwing', () => {
@@ -187,5 +189,78 @@ describe('presence roster __proto__ keys (JSON.parse parity)', () => {
 		expect(out.data.joins.__proto__).toEqual({ trusted: true });
 		expect(Object.getPrototypeOf(out.data.joins)).toBe(Object.prototype);
 		expect(out.data.joins.trusted).toBeUndefined();
+	});
+});
+
+describe('presence binary wire v2 (presence.protocol:2, schemaVersion 2)', () => {
+	const V2_STATE = { schemaVersion: PRESENCE_SCHEMA_VERSION_V2 };
+
+	it('exposes the v2 capability token and schema version', () => {
+		expect(PRESENCE_CAPABILITY_V2).toBe('presence.protocol:2');
+		expect(PRESENCE_SCHEMA_VERSION_V2).toBe(2);
+	});
+
+	it('encodes and decodes update-bearing diffs with OP_DIFF_UPDATES (op 4) under schemaVersion 2', () => {
+		const data = {
+			joins: { '1': { id: '1', name: 'Alice' } },
+			leaves: { '2': { id: '2', name: 'Bob' } },
+			updates: { '3': { typing: true, selection: { start: 0, end: 5 } } }
+		};
+		const payload = encodePresence('diff', data, V2_STATE);
+		expect(payload).not.toBeNull();
+		expect(payload[0]).toBe(4); // OP_DIFF_UPDATES
+		const decoded = decodePresence(payload, null, PRESENCE_SCHEMA_VERSION_V2);
+		expect(decoded).toEqual({ event: 'diff', data });
+	});
+
+	it('keeps pure join/leave diffs on OP_DIFF (op 2) identically for v1 and v2', () => {
+		const data = { joins: { '1': { id: '1' } }, leaves: {} };
+		const v1 = encodePresence('diff', data);
+		const v2 = encodePresence('diff', data, V2_STATE);
+		const v2Empty = encodePresence('diff', { ...data, updates: {} }, V2_STATE);
+		expect(v1[0]).toBe(2);
+		expect([...v2]).toEqual([...v1]);
+		expect([...v2Empty]).toEqual([...v1]);
+		expect(decodePresence(v2, null, PRESENCE_SCHEMA_VERSION_V2)).toEqual({ event: 'diff', data });
+	});
+
+	it('still falls back to JSON for update-bearing diffs under v1 state', () => {
+		const data = { joins: {}, leaves: {}, updates: { '1': { typing: true } } };
+		expect(encodePresence('diff', data, null)).toBeNull();
+		expect(encodePresence('diff', data, { schemaVersion: 1 })).toBeNull();
+	});
+
+	it('falls back to JSON when updates is malformed or unserializable', () => {
+		expect(encodePresence('diff', { joins: {}, leaves: {}, updates: [1] }, V2_STATE)).toBeNull();
+		expect(encodePresence('diff', { joins: {}, leaves: {}, updates: 'bad' }, V2_STATE)).toBeNull();
+		expect(encodePresence('diff', { joins: {}, leaves: {}, updates: [1] })).toBeNull();
+		expect(encodePresence('diff', { joins: {}, leaves: {}, updates: { a: { v: 1n } } }, V2_STATE)).toBeNull();
+	});
+
+	it('rejects OP_DIFF_UPDATES if framed with schemaVersion 1, and accepts v1 ops under schemaVersion 2', () => {
+		const diffUpdates = encodePresence('diff', { joins: {}, leaves: {}, updates: { '1': { typing: true } } }, V2_STATE);
+		expect(decodePresence(diffUpdates, null, PRESENCE_SCHEMA_VERSION)).toBeNull();
+		expect(decodePresence(encodePresence('state', { '1': { id: '1' } }, V2_STATE), null, PRESENCE_SCHEMA_VERSION_V2))
+			.toEqual({ event: 'state', data: { '1': { id: '1' } } });
+		expect(decodePresence(encodePresence('heartbeat', { '1': { id: '1' } }, V2_STATE), null, PRESENCE_SCHEMA_VERSION_V2))
+			.toEqual({ event: 'heartbeat', data: { '1': { id: '1' } } });
+	});
+
+	it('preserves __proto__ own-property safety and bounds checks in OP_DIFF_UPDATES updates roster', () => {
+		const data = { joins: {}, leaves: {}, updates: JSON.parse('{"__proto__":{"typing":true}}') };
+		const payload = encodePresence('diff', data, V2_STATE);
+		const decoded = decodePresence(payload, null, PRESENCE_SCHEMA_VERSION_V2);
+		expect(Object.prototype.hasOwnProperty.call(decoded.data.updates, '__proto__')).toBe(true);
+		expect(decoded.data.updates.__proto__).toEqual({ typing: true });
+		expect(Object.getPrototypeOf(decoded.data.updates)).toBe(Object.prototype);
+		expect(decoded.data.updates.typing).toBeUndefined();
+
+		// Oversized update roster count rejected without allocating.
+		const w = new ByteWriter(16);
+		w.u8(4); // OP_DIFF_UPDATES
+		w.varint(0); // joins
+		w.varint(0); // leaves
+		w.varint(1_000_000); // bogus updates count
+		expect(decodePresence(w.take(), null, PRESENCE_SCHEMA_VERSION_V2)).toBeNull();
 	});
 });

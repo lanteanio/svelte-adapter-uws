@@ -52,7 +52,16 @@ import { WS_CAPS } from '../../runtime/utils/ws-symbols.js';
 import { readPluginOptions, assertBooleanOption } from '../_shared/options.js';
 import { CRDT_CAPABILITY, CRDT_SCHEMA_VERSION, OP_UPDATE, OP_SNAPSHOT, OP_SYNC_REQUEST } from './decode.js';
 
-export { CRDT_CAPABILITY, CRDT_TOPIC_PREFIX, CRDT_SCHEMA_VERSION, decodeCrdt } from './decode.js';
+export {
+	CRDT_CAPABILITY,
+	CRDT_TOPIC_PREFIX,
+	CRDT_SCHEMA_VERSION,
+	CRDT_INGRESS_KIND,
+	CRDT_INGRESS_SCHEMA_VERSION,
+	decodeCrdt,
+	encodeCrdtIngressUpdate,
+	decodeCrdtIngressUpdate
+} from './decode.js';
 
 const WIRE_OPTION_KEYS = new Set(['binary']);
 

@@ -568,10 +568,7 @@ export function encodeSmooth(event, data, state) {
 				// Pin every already-interned key in this batch to the current frame
 				// clock before any allocation runs so a new key in Pass 2 can never
 				// evict a later key in the same batch whose delta was planned in Pass 1.
-				for (let i = 0; i < u.length; i++) {
-					const existing = dict.byKey.get(u[i].key);
-					if (existing !== undefined) existing.lastUsed = dict.clock;
-				}
+				for (let i = 0; i < u.length; i++) dict.touch(u[i].key);
 				// Assembly: shared stamp, then per entry a sub-op byte + keyref +
 				// that op's byte-aligned head; every entity's numeric values ride
 				// ONE trailing bit block in entry order.

@@ -5,9 +5,10 @@
  * `0x03` topic frame (see src/runtime/wire.js for the frame envelope). The payload is
  * `[op:u8][op-args...]`, one op per presence wire event:
  *
- *   STATE      [op][count:varint]({key}{dataJson})*
- *   DIFF       [op][joinCount:varint]({key}{dataJson})*[leaveCount:varint]({key}{dataJson})*
- *   HEARTBEAT  [op][count:varint]({key}{dataJson})*
+ *   STATE        [op][count:varint]({key}{dataJson})*
+ *   DIFF         [op][joinCount:varint]({key}{dataJson})*[leaveCount:varint]({key}{dataJson})*
+ *   HEARTBEAT    [op][count:varint]({key}{dataJson})*
+ *   DIFF_UPDATES [op][joinCount:varint]({key}{dataJson})*[leaveCount:varint]({key}{dataJson})*[updateCount:varint]({key}{fieldsJson})*  (schemaVersion 2)
  *
  * where `{key}` is a length-prefixed UTF-8 user key and `{dataJson}` is a
  * length-prefixed UTF-8 string of `JSON.stringify(data)`. STATE and HEARTBEAT
@@ -23,16 +24,17 @@
  *     JSON envelope is the `0x03` framing plus the short per-connection topic id
  *     (vs the repeated channel-name string in every JSON frame), not the value
  *     bytes themselves.
- *   - The codec is STATELESS: no per-connection short-id key dictionary. Presence
- *     publishes are infrequent (a diff on join/leave, one heartbeat per interval)
- *     but every state / heartbeat fans the WHOLE roster to every subscriber, so
- *     the encode-once-send-many path (one encode per publish, regardless of
- *     subscriber count) is the right trade. A per-connection dictionary would
- *     re-encode per subscriber to collapse keys that are already short
+ *   - The codec has NO per-connection short-id key dictionary: presence
+ *     publishes are infrequent (a diff on join/leave/update, one heartbeat per
+ *     interval) and every state / heartbeat fans the WHOLE roster to every
+ *     subscriber, so avoiding per-connection key tables keeps memory O(1). A
+ *     per-connection dictionary would collapse keys that are already short
  *     (`"42"`, `"<instanceId>:42"`, a user id) - a CPU-for-bytes loss at
- *     presence's fan-out, the opposite of the cursor channel's economics. A
- *     dictionary could be added later as an additive `presence.protocol:2` if a
- *     bench ever justifies it, exactly as the cursor wire did.
+ *     presence's fan-out, the opposite of the cursor channel's economics.
+ *     `presence.protocol:2` (schemaVersion 2) is an additive schema extension
+ *     that adds `OP_DIFF_UPDATES` for field-level updates using a single shared
+ *     frozen state singleton (zero per-connection allocation), while v1 clients
+ *     keep the shared stateless encode and fall back to JSON for update diffs.
  *   - A diff's `leaves` carry their data too, not keys-only: the decoded
  *     `{ joins, leaves }` is then byte-for-byte the value the JSON path produced,
  *     so the binary and JSON transports stay a true 1:1 with no field that
@@ -54,12 +56,19 @@ import { ByteWriter, ByteReader } from '../../runtime/wire.js';
 /** Negotiated capability for the presence binary wire. Bumped only for an incompatible schema. */
 export const PRESENCE_CAPABILITY = 'presence.protocol:1';
 
-/** 1-byte in-frame schema version for the presence wire. */
+/** Additive capability enabling binary field-update diffs (`OP_DIFF_UPDATES`, schemaVersion 2). */
+export const PRESENCE_CAPABILITY_V2 = 'presence.protocol:2';
+
+/** 1-byte in-frame schema version for the presence wire (v1). */
 export const PRESENCE_SCHEMA_VERSION = 1;
+
+/** 1-byte in-frame schema version for the presence wire with binary field updates (v2). */
+export const PRESENCE_SCHEMA_VERSION_V2 = 2;
 
 const OP_STATE = 1;
 const OP_DIFF = 2;
 const OP_HEARTBEAT = 3;
+const OP_DIFF_UPDATES = 4;
 
 /**
  * Write a `{ [key]: value }` roster as `[count:varint]({key}{valueJson})*`.
@@ -126,10 +135,12 @@ function readRoster(r) {
  *
  * @param {string} event - one of 'state' | 'diff' | 'heartbeat'
  * @param {any} data - the same value `platform.publish`/`send` would carry
+ * @param {{ schemaVersion?: number } | null} [state] - per-connection schema state (`schemaVersion: 2` enables `OP_DIFF_UPDATES`)
  * @returns {Uint8Array | null} payload bytes, or null to fall back to JSON
  */
-export function encodePresence(event, data) {
+export function encodePresence(event, data, state) {
 	try {
+		const sv = state && typeof state.schemaVersion === 'number' ? state.schemaVersion : PRESENCE_SCHEMA_VERSION;
 		switch (event) {
 			case 'state':
 			case 'heartbeat': {
@@ -144,22 +155,35 @@ export function encodePresence(event, data) {
 			}
 			case 'diff': {
 				if (data === null || typeof data !== 'object' || Array.isArray(data)) return null;
-				// A field-level `updates` map is carried only by the JSON form (the
-				// binary DIFF op is `{joins, leaves}` by schema 1). Fall back to JSON
-				// for an update-bearing diff so `updates` is never silently dropped;
-				// a binary-capable client merges it from the JSON frame the same way.
-				// Pure join/leave diffs (the overwhelming common case) stay binary.
-				if (data.updates != null && typeof data.updates === 'object' && Object.keys(data.updates).length > 0) return null;
 				const joins = data.joins == null ? {} : data.joins;
 				const leaves = data.leaves == null ? {} : data.leaves;
 				// A diff whose joins/leaves are present but not plain objects is
 				// malformed for the binary form - fall back to JSON (lossless)
 				// rather than silently emitting an empty diff.
 				if (typeof joins !== 'object' || Array.isArray(joins) || typeof leaves !== 'object' || Array.isArray(leaves)) return null;
+				// A field-level `updates` map rides `OP_DIFF_UPDATES` under
+				// schemaVersion 2; schemaVersion 1 clients fall back to JSON so
+				// `updates` is never silently dropped. Empty/absent `updates`
+				// keeps `OP_DIFF` identically for both v1 and v2.
+				let updates = null;
+				if (data.updates != null) {
+					if (typeof data.updates !== 'object' || Array.isArray(data.updates)) return null;
+					if (Object.keys(data.updates).length > 0) {
+						if (sv < PRESENCE_SCHEMA_VERSION_V2) return null;
+						updates = data.updates;
+					}
+				}
 				const w = new ByteWriter(64);
-				w.u8(OP_DIFF);
-				writeRoster(w, joins);
-				writeRoster(w, leaves);
+				if (updates !== null) {
+					w.u8(OP_DIFF_UPDATES);
+					writeRoster(w, joins);
+					writeRoster(w, leaves);
+					writeRoster(w, updates);
+				} else {
+					w.u8(OP_DIFF);
+					writeRoster(w, joins);
+					writeRoster(w, leaves);
+				}
 				return w.take();
 			}
 			default:
@@ -185,7 +209,7 @@ export function encodePresence(event, data) {
  * @returns {{ event: string, data: any } | null}
  */
 export function decodePresence(payload, state, schemaVersion = PRESENCE_SCHEMA_VERSION) {
-	if (schemaVersion !== PRESENCE_SCHEMA_VERSION) {
+	if (schemaVersion !== PRESENCE_SCHEMA_VERSION && schemaVersion !== PRESENCE_SCHEMA_VERSION_V2) {
 		return null; // unknown schema: drop rather than mis-decode
 	}
 	try {
@@ -200,6 +224,13 @@ export function decodePresence(payload, state, schemaVersion = PRESENCE_SCHEMA_V
 				const joins = readRoster(r);
 				const leaves = readRoster(r);
 				return { event: 'diff', data: { joins, leaves } };
+			}
+			case OP_DIFF_UPDATES: {
+				if (schemaVersion !== PRESENCE_SCHEMA_VERSION_V2) return null;
+				const joins = readRoster(r);
+				const leaves = readRoster(r);
+				const updates = readRoster(r);
+				return { event: 'diff', data: { joins, leaves, updates } };
 			}
 			default:
 				return null;

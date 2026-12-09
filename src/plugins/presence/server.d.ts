@@ -475,17 +475,25 @@ export function createPresence<UserData = unknown, Selected extends Record<strin
 	options?: PresenceOptions<UserData, Selected>
 ): PresenceTracker<Selected>;
 
+/** Additive capability enabling binary field-update diffs (`presence.protocol:2`). */
+export const PRESENCE_CAPABILITY_V2: string;
+
+/** 1-byte in-frame schema version for the presence wire with binary field updates (`2`). */
+export const PRESENCE_SCHEMA_VERSION_V2: number;
+
 /**
- * Build the presence binary wire codec (`presence.protocol:1`, stateless)
- * without creating a tracker.
+ * Build the presence binary wire codec (`presence.protocol:1` / additive
+ * `presence.protocol:2` for binary field-update diffs) without creating a tracker.
  *
  * Exported so a cluster-backed presence backend (e.g.
  * `svelte-adapter-uws-extensions/redis/presence`) builds the IDENTICAL codec
  * from one definition - the in-memory and cluster presence backends never drift
  * on the wire. Hand the result to `platform.publishWire` / `platform.sendWire`.
  *
- * Returns `null` when `binary: false` (JSON for every client). The codec is
- * stateless: one roster frame is encoded once and fanned out to all subscribers.
+ * Returns `null` when `binary: false` (JSON for every client). Connections that
+ * advertised `presence.protocol:2` receive a shared frozen state object
+ * (`{ schemaVersion: 2 }`); v1-only connections attach as `null` and keep the
+ * shared v1 encode-once-send-many path.
  *
  * @param options - Only `binary` is read.
  */
@@ -494,5 +502,9 @@ export function createPresenceWireCodec(
 ): {
 	capability: string;
 	schemaVersion: number;
-	encode: (event: string, data: unknown, state?: unknown) => Uint8Array | null;
+	encode: (event: string, data: unknown, state?: { schemaVersion?: number } | null) => Uint8Array | null;
+	state: {
+		onAttach(ws: unknown): { readonly schemaVersion: number } | null;
+		onDetach(ws: unknown, state: unknown): void;
+	};
 } | null;

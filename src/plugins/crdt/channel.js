@@ -46,9 +46,10 @@
  */
 
 import * as Y from 'yjs';
-import { on, status } from '../../client.js';
+import { on, status, bindIngress } from '../../client.js';
 import { randomU32, setTimer, clearTimer } from '../../client-runtime.js';
 import { onCrdtFrame, CRDT_TOPIC_PREFIX } from './client.js';
+import { CRDT_INGRESS_KIND, CRDT_INGRESS_SCHEMA_VERSION, encodeCrdtIngressUpdate } from './decode.js';
 
 import { readPluginOptions, assertBooleanOption, assertTimerCeiling } from '../_shared/options.js';
 
@@ -145,8 +146,10 @@ function isEmptyUpdate(u8) {
  * @param {{
  *   transport: {
  *     sendUpdate: (bytes: number[]) => void,
- *     sync: (stateVector: number[]) => Promise<{ topic?: string, access?: any, diff?: number[] | Uint8Array, sv?: number[] | Uint8Array } | null | undefined>,
- *     close?: () => void
+ *     sync: (stateVector: number[], mountId: number) => Promise<{ topic?: string, access?: any, diff?: number[] | Uint8Array, sv?: number[] | Uint8Array } | null | undefined>,
+ *     close?: (mountId: number) => void,
+ *     ingress?: Record<string, unknown>,
+ *     canSendBinaryUpdate?: (byteLength: number) => boolean
  *   },
  *   gc?: boolean,
  *   reconcileIntervalMs?: number
@@ -181,6 +184,13 @@ export function createCrdtChannel(options) {
 	// two argument tuples normalizing to one name), and the server counts
 	// mounts - not syncs - so one mount's close never severs the others.
 	const mountId = randomU32();
+	// Binary upstream ingress: when the transport declares an ingress target,
+	// bind `crdt.update:1` so updates travel as raw `0x03` frames with zero
+	// `Array.from` / JSON serialization overhead. Reliable (`volatile: false`):
+	// frames are never silently dropped under client socket backpressure, and
+	// any not-yet-live or over-cap update falls back cleanly to JSON.
+	const ingressTarget = transport.ingress && typeof transport.ingress === 'object' ? transport.ingress : null;
+	const ingressHandle = ingressTarget !== null ? bindIngress(CRDT_INGRESS_KIND, ingressTarget) : null;
 
 	let destroyed = false;
 	let synced = false;
@@ -237,6 +247,25 @@ export function createCrdtChannel(options) {
 		notifyState();
 	}
 
+	/**
+	 * Send one local update upstream via binary ingress when live and within
+	 * the transport's binary size guard, otherwise fall back to JSON.
+	 * @param {Uint8Array} u8
+	 */
+	function sendUpstream(u8) {
+		if (
+			ingressHandle !== null &&
+			ingressHandle.live() &&
+			(typeof transport.canSendBinaryUpdate !== 'function' || transport.canSendBinaryUpdate(u8.byteLength))
+		) {
+			const payload = encodeCrdtIngressUpdate(u8, mountId);
+			if (payload !== null && ingressHandle.send(CRDT_INGRESS_SCHEMA_VERSION, payload, { volatile: false })) {
+				return;
+			}
+		}
+		transport.sendUpdate(Array.from(u8));
+	}
+
 	// Forward every locally-originated update upstream. Updates applied from
 	// the wire carry REMOTE_ORIGIN and are never re-sent (no echo storm). An
 	// update emitted before the channel is synced is deliberately NOT sent:
@@ -246,7 +275,7 @@ export function createCrdtChannel(options) {
 	function onDocUpdate(update, origin) {
 		if (destroyed || origin === REMOTE_ORIGIN) return;
 		if (!synced) return;
-		transport.sendUpdate(Array.from(update));
+		sendUpstream(update);
 	}
 	doc.on('update', onDocUpdate);
 
@@ -462,7 +491,7 @@ export function createCrdtChannel(options) {
 							mine = Y.encodeStateAsUpdate(doc, serverSv);
 						} catch { /* malformed server vector: skip the upload, stay correct */ }
 						if (mine !== null && !isEmptyUpdate(mine)) {
-							transport.sendUpdate(Array.from(mine));
+							sendUpstream(mine);
 							if (destroyed) return;
 						}
 					}
@@ -476,6 +505,7 @@ export function createCrdtChannel(options) {
 				const wasSynced = synced;
 				synced = true;
 				clearRetry();
+				if (ingressHandle !== null && !ingressHandle.live()) ingressHandle.reannounce();
 				if (degraded) {
 					setDegraded(false); // notifies with the fresh synced + access values
 				} else if (!wasSynced || accessChanged) {
@@ -773,6 +803,7 @@ export function createCrdtChannel(options) {
 			// follow-up close once it settles. Lossy by contract: a lost
 			// close frame self-heals when the connection drops.
 			if (everSynced || inFlightSyncs > 0) closeMount();
+			ingressHandle?.dispose();
 			statusUnsub();
 			frameUnsub();
 			if (tapUnsub !== null) tapUnsub();

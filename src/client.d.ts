@@ -948,11 +948,13 @@ export function connectCore(options?: ConnectOptions): WSCoreConnection;
 export interface IngressBinding {
 	/**
 	 * Emit a `0x03` ingress frame for this binding. Returns `true` when the frame
-	 * was sent (a volatile drop under backpressure also returns `true`), or
-	 * `false` when the binding is not currently live so the caller must use its
-	 * own fallback transport - a message is never silently lost.
+	 * was sent (when `options?.volatile !== false`, a volatile drop under
+	 * backpressure also returns `true`; pass `{ volatile: false }` for reliable
+	 * ingress that must not be silently dropped under backpressure), or `false`
+	 * when the binding is not currently live so the caller must use its own
+	 * fallback transport - a message is never silently lost.
 	 */
-	send(schemaVersion: number, payload: Uint8Array): boolean;
+	send(schemaVersion: number, payload: Uint8Array, options?: { volatile?: boolean }): boolean;
 	/** Whether binary sends are currently accepted. */
 	live(): boolean;
 	/**

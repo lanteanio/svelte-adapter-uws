@@ -82,11 +82,11 @@ export function registerWireCodec(prefix, codec) {
  * to negotiate an id-addressed `0x03` ingress binding for a `kind` + opaque
  * `target`; it returns a handle:
  *
- *   - `send(schemaVersion, payload)` emits a `0x03` frame when the binding is
- *     live (returns true; a volatile drop under backpressure also returns
- *     true), or returns false when the binding is not yet/never live so the
- *     caller uses its existing JSON fallback - a command is never silently
- *     lost.
+ *   - `send(schemaVersion, payload, options)` emits a `0x03` frame when the
+ *     binding is live (returns true; a volatile drop under backpressure also
+ *     returns true unless `options.volatile === false`), or returns false when
+ *     the binding is not yet/never live so the caller uses its existing JSON
+ *     fallback - a command is never silently lost.
  *   - `live()` reports whether binary sends are currently accepted.
  *   - `dispose()` releases the binding.
  *
@@ -96,7 +96,7 @@ export function registerWireCodec(prefix, codec) {
  *
  * @param {string} kind - the binding kind (e.g. `'smooth.command:1'`)
  * @param {any} target - opaque destination the server-side handler interprets
- * @returns {{ send: (schemaVersion: number, payload: Uint8Array) => boolean, live: () => boolean, dispose: () => void }}
+ * @returns {{ send: (schemaVersion: number, payload: Uint8Array, options?: { volatile?: boolean }) => boolean, live: () => boolean, reannounce: () => void, dispose: () => void }}
  */
 export function bindIngress(kind, target) {
 	let binding = null;
@@ -108,7 +108,7 @@ export function bindIngress(kind, target) {
 		}
 	})).subscribe(value => { binding = value; });
 	return {
-		send(schemaVersion, payload) { return binding?.send(schemaVersion, payload) ?? false; },
+		send(schemaVersion, payload, options) { return binding?.send(schemaVersion, payload, options) ?? false; },
 		live() { return binding?.live() ?? false; },
 		reannounce() { binding?.reannounce(); },
 		dispose() { stop(); binding = null; }

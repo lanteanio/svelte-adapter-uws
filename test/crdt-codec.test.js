@@ -20,10 +20,15 @@ import {
 import {
 	encodeCrdt,
 	decodeCrdt,
+	encodeCrdtIngressUpdate,
+	decodeCrdtIngressUpdate,
 	createCrdtWireCodec,
 	CRDT_CAPABILITY,
-	CRDT_SCHEMA_VERSION
+	CRDT_SCHEMA_VERSION,
+	CRDT_INGRESS_KIND,
+	CRDT_INGRESS_SCHEMA_VERSION
 } from '../src/plugins/crdt/codec.js';
+import * as crdtServer from '../src/plugins/crdt/server.js';
 
 const SV = CRDT_SCHEMA_VERSION;
 
@@ -160,6 +165,82 @@ describe('createCrdtWireCodec', () => {
 		// A stateless codec shares one encode across all subscribers; the document
 		// replica holds the state, not the wire.
 		expect(createCrdtWireCodec().state).toBeUndefined();
+	});
+});
+
+describe('CRDT binary upstream ingress (crdt.update:1)', () => {
+	it('exposes the ingress kind, schema version, helpers, registerIngress, and features on plugins/crdt', () => {
+		expect(CRDT_INGRESS_KIND).toBe('crdt.update:1');
+		expect(CRDT_INGRESS_SCHEMA_VERSION).toBe(1);
+		expect(crdtServer.CRDT_INGRESS_KIND).toBe('crdt.update:1');
+		expect(crdtServer.CRDT_INGRESS_SCHEMA_VERSION).toBe(1);
+		expect(crdtServer.encodeCrdtIngressUpdate).toBe(encodeCrdtIngressUpdate);
+		expect(crdtServer.decodeCrdtIngressUpdate).toBe(decodeCrdtIngressUpdate);
+		expect(typeof crdtServer.registerIngress).toBe('function');
+		expect(crdtServer.features).toEqual({ ingressBind: true });
+		expect(Object.isFrozen(crdtServer.features)).toBe(true);
+	});
+
+	it('round-trips Uint8Array and byte-array updates across mountId boundaries with zero-copy decode', () => {
+		const raw = new Uint8Array([0x01, 0x02, 0x80, 0xff, 0x00, 0x03]);
+		for (const mountId of [0, 1, 127, 128, 16383, 16384, 0x1fffff, 0x200000, 0x0fffffff, 0x10000000, 0xffffffff]) {
+			const payload = encodeCrdtIngressUpdate(raw, mountId);
+			expect(payload).toBeInstanceOf(Uint8Array);
+			const fromArray = encodeCrdtIngressUpdate(Array.from(raw), mountId);
+			expect([...payload]).toEqual([...fromArray]);
+			// Single exact-size allocation: backing buffer matches byteLength.
+			expect(payload.buffer.byteLength).toBe(payload.byteLength);
+
+			const decoded = decodeCrdtIngressUpdate(payload, CRDT_INGRESS_SCHEMA_VERSION);
+			expect(decoded).not.toBeNull();
+			expect(decoded.mountId).toBe(mountId);
+			expect([...decoded.bytes]).toEqual([...raw]);
+			// Zero-copy view into the input payload.
+			expect(decoded.bytes.buffer).toBe(payload.buffer);
+		}
+		// Default mountId is 0.
+		const def = decodeCrdtIngressUpdate(encodeCrdtIngressUpdate(raw));
+		expect(def.mountId).toBe(0);
+		expect([...def.bytes]).toEqual([...raw]);
+	});
+
+	it('returns null from encodeCrdtIngressUpdate for empty updates, invalid bytes, or out-of-range mountId', () => {
+		expect(encodeCrdtIngressUpdate(new Uint8Array(0), 1)).toBeNull();
+		expect(encodeCrdtIngressUpdate([], 1)).toBeNull();
+		expect(encodeCrdtIngressUpdate(null, 1)).toBeNull();
+		expect(encodeCrdtIngressUpdate('abc', 1)).toBeNull();
+		expect(encodeCrdtIngressUpdate([1, 256], 1)).toBeNull();
+		expect(encodeCrdtIngressUpdate([1, -1], 1)).toBeNull();
+		expect(encodeCrdtIngressUpdate([1, 1.5], 1)).toBeNull();
+		expect(encodeCrdtIngressUpdate(new Uint8Array([1]), -1)).toBeNull();
+		expect(encodeCrdtIngressUpdate(new Uint8Array([1]), 1.5)).toBeNull();
+		expect(encodeCrdtIngressUpdate(new Uint8Array([1]), 0x100000000)).toBeNull();
+		expect(encodeCrdtIngressUpdate(new Uint8Array([1]), Number.NaN)).toBeNull();
+	});
+
+	it('returns null from decodeCrdtIngressUpdate for wrong schema, empty tail, bad mountId, or truncated varint', () => {
+		const good = encodeCrdtIngressUpdate(new Uint8Array([9, 8, 7]), 42);
+		expect(decodeCrdtIngressUpdate(good, 0)).toBeNull();
+		expect(decodeCrdtIngressUpdate(good, 2)).toBeNull();
+		expect(decodeCrdtIngressUpdate(/** @type {any} */ ('bad'), 1)).toBeNull();
+		expect(decodeCrdtIngressUpdate(new Uint8Array(0), 1)).toBeNull();
+		// Valid varint mountId (0) with no update bytes after it.
+		expect(decodeCrdtIngressUpdate(new Uint8Array([0]), 1)).toBeNull();
+		// Multi-byte varint mountId (128) with empty update tail.
+		expect(decodeCrdtIngressUpdate(new Uint8Array([0x80, 0x01]), 1)).toBeNull();
+		// Truncated varint (continuation bit set on final byte).
+		expect(decodeCrdtIngressUpdate(new Uint8Array([0x80]), 1)).toBeNull();
+		// Overlong non-canonical varints (trailing zero continuation byte).
+		expect(decodeCrdtIngressUpdate(new Uint8Array([0x80, 0x00, 1]), 1)).toBeNull();
+		expect(decodeCrdtIngressUpdate(new Uint8Array([0x81, 0x00, 1]), 1)).toBeNull();
+		expect(decodeCrdtIngressUpdate(new Uint8Array([0x80, 0x80, 0x00, 1]), 1)).toBeNull();
+		// 6-byte varint (exceeds 32-bit mountId ceiling).
+		expect(decodeCrdtIngressUpdate(new Uint8Array([0x80, 0x80, 0x80, 0x80, 0x80, 0x01, 1]), 1)).toBeNull();
+		// mountId > 0xffffffff (0x100000000 = 2^32).
+		const w = new ByteWriter(16);
+		w.varint(0x100000000);
+		w.u8(1);
+		expect(decodeCrdtIngressUpdate(w.take(), 1)).toBeNull();
 	});
 });
 

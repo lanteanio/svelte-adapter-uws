@@ -25,6 +25,18 @@ export interface CrdtChannelTransport {
 	} | null | undefined>;
 	/** Optional: tell the server this mount is gone (reference release before socket close). */
 	close?: (mountId: number) => void;
+	/**
+	 * Optional: opaque binary ingress destination for `crdt.update:1`. When
+	 * provided, the channel binds an upstream `0x03` ingress id and sends raw
+	 * update bytes directly (falling back to `sendUpdate` while unbound or
+	 * rejected by `canSendBinaryUpdate`).
+	 */
+	ingress?: Record<string, unknown>;
+	/**
+	 * Optional: predicate checked before sending an update over binary ingress.
+	 * Returning `false` routes that update through `sendUpdate` instead.
+	 */
+	canSendBinaryUpdate?: (byteLength: number) => boolean;
 }
 
 /** A keyed container facet over the local replica. */

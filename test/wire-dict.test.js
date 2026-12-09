@@ -18,6 +18,13 @@ import {
 	CURSOR_SCHEMA_VERSION_DICT,
 	CURSOR_SCHEMA_VERSION_STREAM
 } from '../src/plugins/cursor/codec.js';
+import {
+	encodeSmooth,
+	decodeSmooth,
+	SmoothEncodeDict,
+	SmoothDecodeDict,
+	SMOOTH_SCHEMA_VERSION
+} from '../src/plugins/smooth/codec.js';
 
 const SV = CURSOR_SCHEMA_VERSION_DICT;
 
@@ -275,5 +282,206 @@ describe('KeyEncodeDict / KeyDecodeDict capacity and eviction hooks', () => {
 			expect(dec.slots.size).toBeLessThanOrEqual(2);
 			expect([...enc.slots.keys()].sort()).toEqual([...dec.slots.keys()].sort());
 		}
+	});
+});
+
+describe('KeyEncodeDict indexed min-heap oracle, scale, and smooth batch pinning', () => {
+	/** Clean-room linear-scan reference matching the original Map-order LRU semantics. */
+	class LinearRefEncodeDict {
+		constructor(maxEntries, onEvict) {
+			this.maxEntries = maxEntries;
+			this.onEvict = onEvict;
+			this.byKey = new Map();
+			this.nextId = 0;
+			this.clock = 0;
+		}
+		beginFrame() { this.clock++; }
+		touch(key) {
+			const e = this.byKey.get(key);
+			if (e !== undefined) e.lastUsed = this.clock;
+		}
+		writeKey(w, key) {
+			const e = this.byKey.get(key);
+			if (e !== undefined) {
+				e.lastUsed = this.clock;
+				w.varint(e.id + 2);
+				return;
+			}
+			const id = this._alloc();
+			if (id < 0) {
+				w.varint(1);
+				w.str(key);
+				return;
+			}
+			this.byKey.set(key, { id, lastUsed: this.clock });
+			w.varint(0);
+			w.varint(id);
+			w.str(key);
+		}
+		_alloc() {
+			if (this.nextId < this.maxEntries) return this.nextId++;
+			let victimKey;
+			let victimUsed = Infinity;
+			let victimId = -1;
+			for (const [k, e] of this.byKey) {
+				if (e.lastUsed < this.clock && e.lastUsed < victimUsed) {
+					victimUsed = e.lastUsed;
+					victimKey = k;
+					victimId = e.id;
+				}
+			}
+			if (victimId < 0) return -1;
+			this.byKey.delete(victimKey);
+			if (this.onEvict) this.onEvict(victimKey, victimId);
+			return victimId;
+		}
+	}
+
+	function assertHeapInvariant(dict) {
+		const h = dict._heap;
+		expect(h.length).toBe(dict.byKey.size);
+		for (let i = 0; i < h.length; i++) {
+			expect(h[i].heapIdx).toBe(i);
+			expect(dict.byKey.get(h[i].key)).toBe(h[i]);
+			const left = (i << 1) + 1;
+			const right = left + 1;
+			if (left < h.length) {
+				expect(h[i].lastUsed < h[left].lastUsed || (h[i].lastUsed === h[left].lastUsed && h[i].insertSeq < h[left].insertSeq)).toBe(true);
+			}
+			if (right < h.length) {
+				expect(h[i].lastUsed < h[right].lastUsed || (h[i].lastUsed === h[right].lastUsed && h[i].insertSeq < h[right].insertSeq)).toBe(true);
+			}
+		}
+	}
+
+	it('is 100% byte-for-byte identical to a linear-scan reference across 500 randomized frames', () => {
+		// Deterministic xorshift32 PRNG.
+		let seed = 0x51a7f319;
+		const nextU32 = () => {
+			seed ^= seed << 13;
+			seed ^= seed >>> 17;
+			seed ^= seed << 5;
+			return seed >>> 0;
+		};
+
+		for (const maxEntries of [1, 4, 16, 32]) {
+			const frameHeapEvicts = [];
+			const frameRefEvicts = [];
+			const heapDict = new KeyEncodeDict(maxEntries, (k, id) => frameHeapEvicts.push([k, id]));
+			const refDict = new LinearRefEncodeDict(maxEntries, (k, id) => frameRefEvicts.push([k, id]));
+			const dec = new KeyDecodeDict(maxEntries);
+			const keyPool = maxEntries * 3;
+
+			for (let frame = 0; frame < 500; frame++) {
+				frameHeapEvicts.length = 0;
+				frameRefEvicts.length = 0;
+				heapDict.beginFrame();
+				refDict.beginFrame();
+				// Mix small updates, bursts, ties, touches, and overflow frames (> maxEntries).
+				const mode = nextU32() % 10;
+				const count = mode === 0 ? maxEntries + 4 : 1 + (nextU32() % (maxEntries + 1));
+
+				// Optional pre-frame pinning via touch() (mirrors smooth batch Pass 1).
+				if (mode === 1 || mode === 2) {
+					const pins = 1 + (nextU32() % Math.min(4, keyPool));
+					for (let p = 0; p < pins; p++) {
+						const k = 'k' + (nextU32() % keyPool);
+						heapDict.touch(k);
+						refDict.touch(k);
+					}
+				}
+
+				const wHeap = new ByteWriter(64);
+				const wRef = new ByteWriter(64);
+				const frameKeys = [];
+				for (let i = 0; i < count; i++) {
+					const k = 'k' + (nextU32() % keyPool);
+					frameKeys.push(k);
+					heapDict.writeKey(wHeap, k);
+					refDict.writeKey(wRef, k);
+				}
+
+				const bHeap = wHeap.take();
+				const bRef = wRef.take();
+				if (bHeap.length !== bRef.length || !bHeap.every((v, idx) => v === bRef[idx])) {
+					expect(bHeap).toEqual(bRef);
+				}
+				if (frameHeapEvicts.length > 0 || frameRefEvicts.length > 0) {
+					expect(frameHeapEvicts).toEqual(frameRefEvicts);
+				}
+				if (frame % 25 === 0) assertHeapInvariant(heapDict);
+
+				// Verify every frame decodes cleanly through KeyDecodeDict.
+				const r = new ByteReader(bHeap);
+				for (let i = 0; i < frameKeys.length; i++) {
+					if (dec.readKey(r) !== frameKeys[i]) expect(false).toBe(true);
+				}
+			}
+			assertHeapInvariant(heapDict);
+		}
+	});
+
+	it('handles 4096-entry scale with sustained evictions while preserving heap and decode lockstep', () => {
+		const CAP = 4096;
+		let evictions = 0;
+		const enc = new KeyEncodeDict(CAP, () => { evictions++; });
+		const dec = new KeyDecodeDict(CAP);
+
+		// Fill all 4096 slots across 64 frames (64 keys/frame).
+		for (let f = 0; f < 64; f++) {
+			enc.beginFrame();
+			const w = new ByteWriter(512);
+			for (let j = 0; j < 64; j++) enc.writeKey(w, 'e:' + (f * 64 + j));
+			const r = new ByteReader(w.take());
+			for (let j = 0; j < 64; j++) expect(dec.readKey(r)).toBe('e:' + (f * 64 + j));
+		}
+		expect(enc.byKey.size).toBe(CAP);
+		expect(evictions).toBe(0);
+
+		// Churn 4096 brand-new keys across 64 frames -> every insert evicts O(log N).
+		for (let f = 0; f < 64; f++) {
+			enc.beginFrame();
+			const w = new ByteWriter(512);
+			for (let j = 0; j < 64; j++) enc.writeKey(w, 'n:' + (f * 64 + j));
+			const r = new ByteReader(w.take());
+			for (let j = 0; j < 64; j++) expect(dec.readKey(r)).toBe('n:' + (f * 64 + j));
+		}
+		expect(evictions).toBe(CAP);
+		expect(enc.byKey.size).toBe(CAP);
+		expect(dec.byId.size).toBe(CAP);
+		assertHeapInvariant(enc);
+	});
+
+	it('keeps SmoothEncodeDict and SmoothDecodeDict lockstepped when a batch pins keys and triggers LRU eviction', () => {
+		let t = 1000;
+		const enc = new SmoothEncodeDict(() => (t += 16), 3);
+		const dec = new SmoothDecodeDict(3);
+
+		// Seed 3 keys: k0 (oldest), k1, k2 (newest).
+		for (const [key, x] of [['k0', 1], ['k1', 2], ['k2', 3]]) {
+			const payload = encodeSmooth('update', { key, data: { x, hp: 100 } }, enc);
+			expect(decodeSmooth(payload, dec, SMOOTH_SCHEMA_VERSION)?.data).toEqual({ key, data: { x, hp: 100 } });
+		}
+
+		// Batch contains a brand-new key 'k3' FIRST, followed by 'k0' (which was
+		// the heap root / oldest key!). Smooth Pass 1 calls dict.touch('k0'),
+		// pushing 'k0' down the min-heap so 'k3' evicts 'k1' instead of 'k0',
+		// keeping 'k0's planned delta valid!
+		const batch = {
+			updates: [
+				{ key: 'k3', data: { x: 4, hp: 100 } },
+				{ key: 'k0', data: { x: 1.5, hp: 100 } }
+			]
+		};
+		const batchPayload = encodeSmooth('update-batch', batch, enc);
+		expect(batchPayload).not.toBeNull();
+		const decoded = decodeSmooth(batchPayload, dec, SMOOTH_SCHEMA_VERSION);
+		expect(decoded?.event).toBe('update-batch');
+		expect(decoded?.data.updates).toEqual(batch.updates);
+		expect(enc.byKey.has('k0')).toBe(true);
+		expect(enc.byKey.has('k1')).toBe(false);
+		expect(enc.byKey.has('k2')).toBe(true);
+		expect(enc.byKey.has('k3')).toBe(true);
+		assertHeapInvariant(enc);
 	});
 });

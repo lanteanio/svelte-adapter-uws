@@ -1,8 +1,13 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { createPresence } from '../src/plugins/presence/server.js';
-import { encodePresence } from '../src/plugins/presence/codec.js';
+import {
+	createPresence,
+	createPresenceWireCodec,
+	PRESENCE_CAPABILITY_V2,
+	PRESENCE_SCHEMA_VERSION_V2
+} from '../src/plugins/presence/server.js';
+import { encodePresence, decodePresence } from '../src/plugins/presence/codec.js';
 import { mockWs, mockPlatform } from './_helpers.js';
-import { WS_SUBSCRIPTIONS, MAX_SUBSCRIPTIONS_PER_CONNECTION } from '../src/runtime/utils.js';
+import { WS_SUBSCRIPTIONS, WS_CAPS, MAX_SUBSCRIPTIONS_PER_CONNECTION } from '../src/runtime/utils.js';
 
 describe('presence plugin - server', () => {
 	let presence;
@@ -1886,6 +1891,37 @@ describe('presence plugin - binary wire', () => {
 		expect(wire).not.toContain('private');
 		expect(wire).not.toContain('Bearer secret');
 		expect(wire).not.toContain('sid=secret');
+	});
+
+	it('createPresenceWireCodec attaches a shared frozen v2 state for presence.protocol:2 sockets and null for v1', () => {
+		expect(PRESENCE_CAPABILITY_V2).toBe('presence.protocol:2');
+		expect(PRESENCE_SCHEMA_VERSION_V2).toBe(2);
+
+		const codec = createPresenceWireCodec();
+		expect(codec.capability).toBe('presence.protocol:1');
+		expect(codec.schemaVersion).toBe(1);
+		expect(typeof codec.state.onAttach).toBe('function');
+		expect(typeof codec.state.onDetach).toBe('function');
+
+		const wsV1 = mockWs({ id: '1' });
+		wsV1.getUserData()[WS_CAPS] = new Set(['presence.protocol:1']);
+		const wsV2A = mockWs({ id: '2' });
+		wsV2A.getUserData()[WS_CAPS] = new Set(['presence.protocol:1', 'presence.protocol:2']);
+		const wsV2B = mockWs({ id: '3' });
+		wsV2B.getUserData()[WS_CAPS] = new Set(['presence.protocol:1', 'presence.protocol:2']);
+
+		expect(codec.state.onAttach(wsV1)).toBeNull();
+		const sA = codec.state.onAttach(wsV2A);
+		const sB = codec.state.onAttach(wsV2B);
+		expect(sA).toEqual({ schemaVersion: 2 });
+		expect(sA).toBe(sB); // frozen singleton, zero per-connection allocation
+		expect(Object.isFrozen(sA)).toBe(true);
+
+		const diff = { joins: {}, leaves: {}, updates: { '1': { typing: true } } };
+		expect(codec.encode('diff', diff, null)).toBeNull(); // v1 falls back to JSON
+		const payload = codec.encode('diff', diff, sA);
+		expect(payload).not.toBeNull();
+		expect(decodePresence(payload, null, sA.schemaVersion)).toEqual({ event: 'diff', data: diff });
 	});
 
 	it('multi-tab dedup: the encoded roster carries each key once regardless of tab count', () => {
