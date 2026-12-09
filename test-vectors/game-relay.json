@@ -54,7 +54,7 @@
   ],
   "binaryTwin": {
     "description": "The 0x03 binary twin (ingress kind `game:1`, PROTOCOL.md section 6.6) of the FIRST transcript step: the same event/data/id carried compact-encoded instead of as a JSON `game` frame, producing the identical fan-out. Layout [0x03][schemaVersion:u8][ingressId:varint][seq:varint][payload], payload = encodeValue(['move',{dx:1,dy:0},5]) (the generic value codec, PROTOCOL.md 6.3). The frame's own seq is the per-binding ingress counter; the ROOM seq is stamped on fan-out (1). A native decoder A/Bs against this.",
-    "hexFrame": "03010101060305046d6f7665070202647803020264790300030a",
+    "hexFrame": "0301010163446d6f76650702026478a1026479a0a5",
     "decoded": { "schemaVersion": 1, "ingressId": 1, "ingressSeq": 1, "value": ["move", { "dx": 1, "dy": 0 }, 5] }
   }
 }

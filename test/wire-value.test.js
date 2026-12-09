@@ -5,7 +5,24 @@
 // without changing what the handler receives).
 
 import { describe, it, expect } from 'vitest';
-import { encodeValue, decodeValue, writeValue, readValue } from '../src/runtime/wire-value.js';
+import vm from 'node:vm';
+import {
+	encodeValue,
+	decodeValue,
+	writeValue,
+	readValue,
+	CompactValueLimitError,
+	TAG_INT,
+	TAG_FLOAT,
+	TAG_STRING,
+	TAG_ARRAY,
+	TAG_BYTES,
+	TAG_F32,
+	INLINE_STR_BASE,
+	INLINE_ARR_BASE,
+	INLINE_INT_BIAS,
+	MAX_VALUE_BYTES
+} from '../src/runtime/wire-value.js';
 import { ByteWriter, ByteReader } from '../src/runtime/wire.js';
 
 /** Round trip a value through the codec. */
@@ -24,6 +41,8 @@ describe('compact value decode limits', () => {
 			// A count of two cannot fit one remaining byte, even with empty keys.
 			expect(() => decodeValue(Uint8Array.of(tag, 2, 0))).toThrow('container count exceeds remaining input');
 		}
+		// INLINE_ARR(2) also checks remaining input before allocating.
+		expect(() => decodeValue(Uint8Array.of(INLINE_ARR_BASE | 2, 0))).toThrow('container count exceeds remaining input');
 	});
 
 	it('accepts 64 nested containers and rejects the next level', () => {
@@ -32,8 +51,10 @@ describe('compact value decode limits', () => {
 		expect(roundTrip(value)).toEqual(value);
 		expect(() => encodeValue([value])).toThrow('nesting limit exceeded');
 		const legal = encodeValue(value);
-		const wrapped = Uint8Array.of(6, 1, ...legal);
-		expect(() => decodeValue(wrapped)).toThrow('nesting limit exceeded');
+		const wrappedLong = Uint8Array.of(6, 1, ...legal);
+		expect(() => decodeValue(wrappedLong)).toThrow('nesting limit exceeded');
+		const wrappedInline = Uint8Array.of(INLINE_ARR_BASE | 1, ...legal);
+		expect(() => decodeValue(wrappedInline)).toThrow('nesting limit exceeded');
 	});
 
 	it('shares the node allowance across top-level values read from the same frame', () => {
@@ -84,14 +105,29 @@ describe('wire-value round trips', () => {
 		}
 	});
 
-	it.each([NaN, Infinity, -Infinity])('rejects non-finite floating values from the reader (%s)', (value) => {
-		class NonFiniteReader extends ByteReader {
+	it.each([NaN, Infinity, -Infinity])('rejects non-finite f64 values from the reader (%s)', (value) => {
+		class NonFiniteF64Reader extends ByteReader {
 			f64() {
 				super.f64();
 				return value;
 			}
 		}
-		const reader = new NonFiniteReader(encodeValue(0.5));
+		const encoded = encodeValue(0.1);
+		expect(encoded[0]).toBe(TAG_FLOAT);
+		const reader = new NonFiniteF64Reader(encoded);
+		expect(() => readValue(reader)).toThrow('wire-value: non-finite float');
+	});
+
+	it.each([NaN, Infinity, -Infinity])('rejects non-finite f32 values from the reader (%s)', (value) => {
+		class NonFiniteF32Reader extends ByteReader {
+			f32() {
+				super.f32();
+				return value;
+			}
+		}
+		const encoded = encodeValue(0.5);
+		expect(encoded[0]).toBe(TAG_F32);
+		const reader = new NonFiniteF32Reader(encoded);
 		expect(() => readValue(reader)).toThrow('wire-value: non-finite float');
 	});
 
@@ -160,8 +196,13 @@ describe('wire-value robustness', () => {
 		expect(() => decodeValue(full.subarray(0, 2))).toThrow(RangeError);
 	});
 
-	it('throws on an unknown tag byte', () => {
-		expect(() => decodeValue(new Uint8Array([99]))).toThrow(RangeError);
+	it('throws on every unassigned tag byte (0x0A..0x3F and 0x70..0x7F)', () => {
+		for (let tag = 0x0a; tag <= 0x3f; tag++) {
+			expect(() => decodeValue(new Uint8Array([tag]))).toThrow('wire-value: unknown tag ' + tag);
+		}
+		for (let tag = 0x70; tag <= 0x7f; tag++) {
+			expect(() => decodeValue(new Uint8Array([tag]))).toThrow('wire-value: unknown tag ' + tag);
+		}
 	});
 
 	it('rejects overflowing integer varints instead of decoding NaN or -Infinity', () => {
@@ -229,5 +270,201 @@ describe('wire-value __proto__ keys (JSON.parse parity)', () => {
 		expect(out.__proto__).toBe(null);
 		expect(Object.getPrototypeOf(out)).toBe(Object.prototype);
 		expect(out.hasOwnProperty('a')).toBe(true); // still callable, unlike a null-proto object
+	});
+});
+
+describe('wire-value v2 compact tags', () => {
+	it('encodes integers -32..95 as 1-byte INLINE_INT and maps -0 to 0 (0xA0)', () => {
+		for (let n = -32; n <= 95; n++) {
+			const encoded = encodeValue(n);
+			expect(encoded.length).toBe(1);
+			expect(encoded[0]).toBe(n + INLINE_INT_BIAS);
+			expect(decodeValue(encoded)).toBe(n);
+		}
+		const negZero = encodeValue(-0);
+		expect([...negZero]).toEqual([INLINE_INT_BIAS]);
+		expect(Object.is(decodeValue(negZero), 0)).toBe(true);
+
+		// Just outside the inline integer window falls back to TAG_INT.
+		expect(encodeValue(-33)[0]).toBe(TAG_INT);
+		expect(decodeValue(encodeValue(-33))).toBe(-33);
+		expect(encodeValue(96)[0]).toBe(TAG_INT);
+		expect(decodeValue(encodeValue(96))).toBe(96);
+	});
+
+	it('auto-selects TAG_F32 (5 bytes) for lossless float32 values and TAG_FLOAT (9 bytes) otherwise', () => {
+		for (const v of [0.5, -2.5, 12.5, -34.25, 2 ** -149, 2 ** 52, -(2 ** 52) - 2 ** 30]) {
+			const encoded = encodeValue(v);
+			expect(encoded.length).toBe(5);
+			expect(encoded[0]).toBe(TAG_F32);
+			expect(decodeValue(encoded)).toBe(v);
+		}
+		for (const v of [0.1, 0.2, 0.3, Math.PI, Number.MAX_SAFE_INTEGER, -Number.MAX_SAFE_INTEGER, 1e-300, 1e300]) {
+			const encoded = encodeValue(v);
+			expect(encoded.length).toBe(9);
+			expect(encoded[0]).toBe(TAG_FLOAT);
+			expect(decodeValue(encoded)).toBe(v);
+		}
+		// Reject raw IEEE-754 f32 NaN, +Infinity, -Infinity on the wire.
+		expect(() => decodeValue(Uint8Array.of(TAG_F32, 0x7f, 0xc0, 0x00, 0x00))).toThrow('wire-value: non-finite float');
+		expect(() => decodeValue(Uint8Array.of(TAG_F32, 0x7f, 0x80, 0x00, 0x00))).toThrow('wire-value: non-finite float');
+		expect(() => decodeValue(Uint8Array.of(TAG_F32, 0xff, 0x80, 0x00, 0x00))).toThrow('wire-value: non-finite float');
+		// Truncated f32 throws RangeError.
+		expect(() => decodeValue(Uint8Array.of(TAG_F32, 0x3f, 0x00))).toThrow(RangeError);
+	});
+
+	it('encodes 0..31 UTF-8 byte strings as INLINE_STR and longer UTF-8 byte strings as TAG_STRING', () => {
+		const empty = encodeValue('');
+		expect([...empty]).toEqual([INLINE_STR_BASE]);
+		expect(decodeValue(empty)).toBe('');
+
+		const maxAscii = 'a'.repeat(31);
+		const enc31 = encodeValue(maxAscii);
+		expect(enc31.length).toBe(32);
+		expect(enc31[0]).toBe(INLINE_STR_BASE | 31);
+		expect(decodeValue(enc31)).toBe(maxAscii);
+
+		const overAscii = 'a'.repeat(32);
+		const enc32 = encodeValue(overAscii);
+		expect(enc32[0]).toBe(TAG_STRING);
+		expect(enc32.length).toBe(34);
+		expect(decodeValue(enc32)).toBe(overAscii);
+
+		// Multibyte UTF-8: 10 '€' = 30 UTF-8 bytes (INLINE_STR), 11 '€' = 33 UTF-8 bytes (TAG_STRING despite .length === 11).
+		const tenEuro = '€'.repeat(10);
+		const encTen = encodeValue(tenEuro);
+		expect(encTen[0]).toBe(INLINE_STR_BASE | 30);
+		expect(encTen.length).toBe(31);
+		expect(decodeValue(encTen)).toBe(tenEuro);
+
+		const elevenEuro = '€'.repeat(11);
+		expect(elevenEuro.length).toBe(11);
+		const encEleven = encodeValue(elevenEuro);
+		expect(encEleven[0]).toBe(TAG_STRING);
+		expect(encEleven.length).toBe(35);
+		expect(decodeValue(encEleven)).toBe(elevenEuro);
+
+		// Truncated INLINE_STR throws RangeError.
+		expect(() => decodeValue(Uint8Array.of(INLINE_STR_BASE | 4, 0x61, 0x62))).toThrow(RangeError);
+	});
+
+	it('encodes 0..15 element arrays as INLINE_ARR and >=16 element arrays as TAG_ARRAY', () => {
+		const empty = encodeValue([]);
+		expect([...empty]).toEqual([INLINE_ARR_BASE]);
+		expect(decodeValue(empty)).toEqual([]);
+
+		const arr15 = Array.from({ length: 15 }, (_, i) => i);
+		const enc15 = encodeValue(arr15);
+		expect(enc15[0]).toBe(INLINE_ARR_BASE | 15);
+		expect(enc15.length).toBe(16);
+		expect(decodeValue(enc15)).toEqual(arr15);
+
+		const arr16 = Array.from({ length: 16 }, (_, i) => i);
+		const enc16 = encodeValue(arr16);
+		expect(enc16[0]).toBe(TAG_ARRAY);
+		expect(enc16[1]).toBe(16);
+		expect(enc16.length).toBe(18);
+		expect(decodeValue(enc16)).toEqual(arr16);
+	});
+
+	it('encodes Uint8Array and Buffer via TAG_BYTES and decodes owned Uint8Array copies', () => {
+		const slab = new Uint8Array([0x00, 0xde, 0xad, 0xbe, 0xef, 0x00]);
+		const sub = slab.subarray(1, 5);
+		const encoded = encodeValue(sub);
+		expect(encoded[0]).toBe(TAG_BYTES);
+		expect(encoded[1]).toBe(4);
+		expect([...encoded.subarray(2)]).toEqual([0xde, 0xad, 0xbe, 0xef]);
+
+		const decoded = decodeValue(encoded);
+		expect(decoded).toBeInstanceOf(Uint8Array);
+		expect([...decoded]).toEqual([0xde, 0xad, 0xbe, 0xef]);
+		expect(decoded.buffer).not.toBe(encoded.buffer);
+		expect(decoded.buffer.byteLength).toBe(4);
+		encoded[2] = 0x00;
+		expect(decoded[0]).toBe(0xde);
+
+		// Empty Uint8Array and Node Buffer both round-trip cleanly as Uint8Array.
+		const emptyEnc = encodeValue(new Uint8Array(0));
+		expect([...emptyEnc]).toEqual([TAG_BYTES, 0]);
+		const emptyDec = decodeValue(emptyEnc);
+		expect(emptyDec).toBeInstanceOf(Uint8Array);
+		expect(emptyDec.byteLength).toBe(0);
+		expect(emptyDec.buffer).not.toBe(emptyEnc.buffer);
+
+		const bufDec = decodeValue(encodeValue(Buffer.from([1, 2, 3])));
+		expect(Buffer.isBuffer(bufDec)).toBe(false);
+		expect(bufDec).toBeInstanceOf(Uint8Array);
+		expect([...bufDec]).toEqual([1, 2, 3]);
+
+		// Decoding TAG_BYTES from a Node Buffer returns an owned plain Uint8Array
+		// (never an aliased Buffer view pinning Node's shared slab).
+		const bufWire = Buffer.from([TAG_BYTES, 3, 0x10, 0x20, 0x30]);
+		const fromBuf = decodeValue(bufWire);
+		expect(Buffer.isBuffer(fromBuf)).toBe(false);
+		expect(fromBuf).toBeInstanceOf(Uint8Array);
+		expect([...fromBuf]).toEqual([0x10, 0x20, 0x30]);
+		expect(fromBuf.buffer).not.toBe(bufWire.buffer);
+		expect(fromBuf.buffer.byteLength).toBe(fromBuf.byteLength);
+		bufWire[2] = 0xff;
+		expect(fromBuf[0]).toBe(0x10);
+
+		const emptyBufWire = Buffer.from([TAG_BYTES, 0]);
+		const emptyFromBuf = decodeValue(emptyBufWire);
+		expect(Buffer.isBuffer(emptyFromBuf)).toBe(false);
+		expect(emptyFromBuf).toBeInstanceOf(Uint8Array);
+		expect(emptyFromBuf.byteLength).toBe(0);
+		expect(emptyFromBuf.buffer).not.toBe(emptyBufWire.buffer);
+		expect(emptyFromBuf.buffer.byteLength).toBe(0);
+
+		// Cross-realm Uint8Array encodes as TAG_BYTES; non-Uint8Array views keep JSON parity.
+		const crossRealm = vm.runInNewContext('new Uint8Array([1, 2, 3])');
+		expect(crossRealm instanceof Uint8Array).toBe(false);
+		const crossEncoded = encodeValue(crossRealm);
+		expect(crossEncoded[0]).toBe(TAG_BYTES);
+		const crossDecoded = decodeValue(crossEncoded);
+		expect(crossDecoded).toBeInstanceOf(Uint8Array);
+		expect([...crossDecoded]).toEqual([1, 2, 3]);
+		expect(roundTrip(new Int32Array([4, 5]))).toEqual(jsonRoundTrip(new Int32Array([4, 5])));
+
+		// Nested inside objects and arrays.
+		const nested = { kind: 'blob', bytes: new Uint8Array([9, 8, 7]), list: [new Uint8Array([1])] };
+		expect(roundTrip(nested)).toEqual(nested);
+	});
+
+	it('enforces MAX_VALUE_BYTES (1 MiB) and remaining-bytes bounds on TAG_BYTES', () => {
+		const exact = new Uint8Array(MAX_VALUE_BYTES);
+		exact[0] = 0x42;
+		exact[MAX_VALUE_BYTES - 1] = 0x99;
+		const decoded = roundTrip(exact);
+		expect(decoded.byteLength).toBe(MAX_VALUE_BYTES);
+		expect(decoded[0]).toBe(0x42);
+		expect(decoded[MAX_VALUE_BYTES - 1]).toBe(0x99);
+
+		const over = new Uint8Array(MAX_VALUE_BYTES + 1);
+		expect(() => encodeValue(over)).toThrow(CompactValueLimitError);
+		expect(() => encodeValue(over)).toThrow('byte slice limit exceeded');
+
+		// Decode rejects declared length > MAX_VALUE_BYTES even if input were large enough.
+		const w = new ByteWriter(8);
+		w.u8(TAG_BYTES);
+		w.varint(MAX_VALUE_BYTES + 1);
+		expect(() => decodeValue(w.take())).toThrow('byte slice limit exceeded');
+
+		// Decode rejects declared length exceeding remaining bytes before allocating.
+		expect(() => decodeValue(Uint8Array.of(TAG_BYTES, 10, 1, 2))).toThrow(RangeError);
+	});
+
+	it('remains 100% backward-compatible with v1 long-form wire bytes', () => {
+		// v1 game-fanout-compact move-with-id vector: ['move', { dx: 1, dy: 0 }, 5]
+		const v1Move = Uint8Array.from(Buffer.from('060305046d6f7665070202647803020264790300030a', 'hex'));
+		expect(decodeValue(v1Move)).toEqual(['move', { dx: 1, dy: 0 }, 5]);
+		// v1 webtransport-stream game.fanout:1 vector payload: ['move', { n: 5 }]
+		const v1Wt = Uint8Array.from(Buffer.from('060205046d6f76650701016e030a', 'hex'));
+		expect(decodeValue(v1Wt)).toEqual(['move', { n: 5 }]);
+		// v1 long-form small negative integer (-1 -> TAG_INT, zigzag 1)
+		expect(decodeValue(Uint8Array.of(TAG_INT, 1))).toBe(-1);
+		// v1 long-form empty string and empty array
+		expect(decodeValue(Uint8Array.of(TAG_STRING, 0))).toBe('');
+		expect(decodeValue(Uint8Array.of(TAG_ARRAY, 0))).toEqual([]);
 	});
 });

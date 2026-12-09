@@ -232,13 +232,39 @@ export class ByteReader {
 		return v;
 	}
 
+	/** @param {number} len @returns {number} */
+	_takeRange(len) {
+		if (!Number.isSafeInteger(len) || len < 0 || len > this.remaining) throw new RangeError('wire: read past end');
+		const start = this.pos;
+		this.pos = start + len;
+		return start;
+	}
+
+	/**
+	 * Read an exact-length UTF-8 string without a length prefix.
+	 * @param {number} len
+	 * @returns {string}
+	 */
+	utf8(len) {
+		const start = this._takeRange(len);
+		return DEC.decode(this._buf.subarray(start, start + len));
+	}
+
 	/** @returns {string} length-prefixed UTF-8 string */
 	str() {
-		const len = this.varint();
-		if (!Number.isSafeInteger(len) || len > this.remaining) throw new RangeError('wire: read past end');
-		const s = DEC.decode(this._buf.subarray(this.pos, this.pos + len));
-		this.pos += len;
-		return s;
+		return this.utf8(this.varint());
+	}
+
+	/**
+	 * Read an exact-length owned byte slice without a length prefix.
+	 * Copies into a fresh plain `Uint8Array` so callers never retain a view over
+	 * an incoming frame slab (including Node `Buffer`, whose `.slice()` aliases).
+	 * @param {number} len
+	 * @returns {Uint8Array}
+	 */
+	bytes(len) {
+		const start = this._takeRange(len);
+		return new Uint8Array(this._buf.subarray(start, start + len));
 	}
 
 	/** @returns {Uint8Array} a zero-copy view of the bytes from the cursor to the

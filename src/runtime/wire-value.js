@@ -1,62 +1,88 @@
 /**
- * Generic compact binary codec for the JSON value space (null, boolean,
- * number, string, array, plain object). Encodes a value to bytes and decodes
- * it back, matching `JSON.stringify` / `JSON.parse` round-trip semantics
- * exactly - so a value carried through this codec reaches the far side
- * observationally identical to the same value carried as JSON text. That
- * equivalence is the contract that lets a binary transport (e.g. the `0x03`
- * ingress frame) replace a JSON transport without changing what the handler
+ * Generic compact binary codec (`wire-value`, PROTOCOL.md section 6.3.1) for
+ * the JSON value space (null, boolean, number, string, array, plain object)
+ * plus raw byte slices (`Uint8Array`). Encodes a value to bytes and decodes it
+ * back, matching `JSON.stringify` / `JSON.parse` round-trip semantics on the
+ * JSON value space so a binary transport (e.g. the `0x03` ingress / egress
+ * frame) can replace a JSON transport without changing what the handler
  * receives.
  *
- * The point is to remove the `JSON.parse` on the hot path: a value packed by an
+ * The point is to remove `JSON.parse` on the hot path: a value packed by an
  * app's `wire.command.pack` (a compact array/number/object) encodes here into
  * bytes the receiver reads with zero `JSON.parse`. It is deliberately schema-
- * free - any packed value works with no per-app codec declaration (the idiot-
- * proof zero-config path). A consumer that wants a tighter, schema-specific
- * encoding still can; this is the general default.
+ * free - any packed value works with no per-app codec declaration. A consumer
+ * that wants a tighter, schema-specific encoding still can; this is the
+ * general default.
  *
  * Layout: `[tag:u8][tag-specific...]`
- *   0 NULL     -                          null / undefined / non-finite number
- *   1 FALSE    -                          false
- *   2 TRUE     -                          true
- *   3 INT      [zigzag varint]            integer in [-2^52, 2^52 - 1]
- *   4 FLOAT    [f64 big-endian]           any other finite number
- *   5 STRING   [varint len][utf8]         string
- *   6 ARRAY    [varint count][value...]   array (element gaps -> null)
- *   7 OBJECT   [varint count][str,value]  plain object (undefined values dropped)
+ *   0x00       NULL        -                           null / undefined / non-finite number
+ *   0x01       FALSE       -                           false
+ *   0x02       TRUE        -                           true
+ *   0x03       INT         [zigzag varint]             integer in [-2^52, 2^52 - 1]
+ *   0x04       FLOAT       [f64 big-endian]            finite double
+ *   0x05       STRING      [varint len][utf8]          UTF-8 string
+ *   0x06       ARRAY       [varint count][value...]    array (element gaps -> null)
+ *   0x07       OBJECT      [varint count][str,value]   plain object (undefined values dropped)
+ *   0x08       BYTES       [varint len][raw bytes]     raw byte slice (owned Uint8Array, <= 1 MiB)
+ *   0x09       F32         [f32 big-endian]            lossless finite float32 (Math.fround(v) === v)
+ *   0x0A..0x3F RESERVED    -                           unassigned (decoders throw RangeError)
+ *   0x40..0x5F INLINE_STR  [utf8 (tag & 0x1f) bytes]   UTF-8 string of 0..31 bytes
+ *   0x60..0x6F INLINE_ARR  [value * (tag & 0x0f)]      array of 0..15 elements
+ *   0x70..0x7F RESERVED    -                           unassigned (decoders throw RangeError)
+ *   0x80..0xFF INLINE_INT  -                           signed integer (tag - 0xA0), -32..95
  *
- * JSON parity rules, applied so binary == JSON round trip:
+ * JSON parity rules, applied so binary == JSON round trip on JSON values:
  *   - `undefined`, functions and symbols: dropped from objects (key omitted),
  *     coerced to null inside arrays and at the top level - exactly as
  *     `JSON.stringify` treats them.
  *   - non-finite numbers (NaN, +/-Infinity): encoded as null, as JSON does.
- *     A floating value on the wire must decode to a finite number.
+ *     A floating value (f32 or f64) on the wire must decode to a finite number.
  *   - a `__proto__` object key decodes to an own data property (never a
  *     prototype swap), exactly as `JSON.parse` defines it.
- *   - integers within [-2^52, 2^52 - 1] use the zigzag varint (compact, exact); every
- *     other finite number uses f64 (full double precision - command payloads
- *     are arbitrary app data, not screen coordinates, so f32 would lose bits).
+ *   - integers in [-32, 95] use 1-byte INLINE_INT (`-0` maps to `0`, matching
+ *     JSON); other integers in [-2^52, 2^52 - 1] use TAG_INT zigzag varint;
+ *     other finite numbers use TAG_F32 when `Math.fround(v) === v` (lossless)
+ *     and TAG_FLOAT (f64) otherwise.
  *
- * Integer math (not bit shifts) carries the zigzag past 2^31 so large ids /
- * counts stay exact. A malformed / truncated buffer throws a RangeError from
- * the reader, which the caller turns into a dropped frame.
+ * Decoders accept both the compact inline forms and the v1 long forms
+ * (`0x03`, `0x05`, `0x06`) for every value. A malformed / truncated buffer
+ * throws a RangeError from the reader, which the caller turns into a dropped
+ * frame.
  *
  * @module svelte-adapter-uws/src/runtime/wire-value
  */
 
 import { ByteWriter, ByteReader } from './wire.js';
 
-const TAG_NULL = 0;
-const TAG_FALSE = 1;
-const TAG_TRUE = 2;
-const TAG_INT = 3;
-const TAG_FLOAT = 4;
-const TAG_STRING = 5;
-const TAG_ARRAY = 6;
-const TAG_OBJECT = 7;
+export const TAG_NULL = 0x00;
+export const TAG_FALSE = 0x01;
+export const TAG_TRUE = 0x02;
+export const TAG_INT = 0x03;
+export const TAG_FLOAT = 0x04;
+export const TAG_STRING = 0x05;
+export const TAG_ARRAY = 0x06;
+export const TAG_OBJECT = 0x07;
+export const TAG_BYTES = 0x08;
+export const TAG_F32 = 0x09;
 
-const MAX_VALUE_DEPTH = 64;
-const MAX_VALUE_NODES = 65536;
+export const INLINE_STR_BASE = 0x40;
+export const INLINE_STR_MAX = 31;
+const INLINE_STR_END = 0x5f;
+
+export const INLINE_ARR_BASE = 0x60;
+export const INLINE_ARR_MAX = 15;
+const INLINE_ARR_END = 0x6f;
+
+export const INLINE_INT_BASE = 0x80;
+export const INLINE_INT_BIAS = 0xa0;
+export const INLINE_INT_MIN = -32;
+export const INLINE_INT_MAX = 95;
+
+export const MAX_VALUE_DEPTH = 64;
+export const MAX_VALUE_NODES = 65536;
+export const MAX_VALUE_BYTES = 1_048_576;
+
+const ENC = /* @__PURE__ */ new TextEncoder();
 
 // Callers can decline compact encoding while letting unrelated application errors propagate.
 export class CompactValueLimitError extends RangeError {}
@@ -65,12 +91,13 @@ export class CompactValueLimitError extends RangeError {}
  * Reserve every direct child before allocating a container. Nested
  * containers then share the remaining node budget with all of their siblings.
  * @param {ByteReader} r
+ * @param {number} count
  * @param {number} depth
  * @param {number} minimumBytes - one tag per value, plus a key length for objects
+ * @returns {number}
  */
-function readCount(r, depth, minimumBytes) {
+function reserveReadCount(r, count, depth, minimumBytes) {
 	if (depth >= MAX_VALUE_DEPTH) throw new RangeError('wire-value: nesting limit exceeded');
-	const count = r.varint();
 	if (!Number.isSafeInteger(count) || count > r.remaining / minimumBytes) {
 		throw new RangeError('wire-value: container count exceeds remaining input');
 	}
@@ -79,14 +106,40 @@ function readCount(r, depth, minimumBytes) {
 	return count;
 }
 
+/**
+ * Read a varint container child count and reserve every direct child slot.
+ * @param {ByteReader} r
+ * @param {number} depth
+ * @param {number} minimumBytes - one tag per value, plus a key length for objects
+ * @returns {number}
+ */
+function readCount(r, depth, minimumBytes) {
+	if (depth >= MAX_VALUE_DEPTH) throw new RangeError('wire-value: nesting limit exceeded');
+	return reserveReadCount(r, r.varint(), depth, minimumBytes);
+}
+
+/**
+ * Reserve and decode an array of `count` elements at `depth`.
+ * @param {ByteReader} r
+ * @param {number} count
+ * @param {number} depth
+ * @returns {any[]}
+ */
+function readArray(r, count, depth) {
+	const n = reserveReadCount(r, count, depth, 1);
+	const out = new Array(n);
+	for (let i = 0; i < n; i++) out[i] = readNode(r, depth + 1);
+	return out;
+}
+
 // Integers in [-2^52, 2^52 - 1] survive the zigzag varint inside the safe
 // integer range (< 2^53): -2^52 maps to 2^53 - 1 and 2^52 - 1 maps to 2^53 - 2.
-// Larger integers ride the f64 path (still exact for safe integers up to 2^53,
-// and precision-preserving beyond).
+// Larger integers ride the f32 (when lossless) or f64 path (exact for safe
+// integers up to 2^53, and precision-preserving beyond).
 const INT_LIMIT = 0x10000000000000; // 2^52
 
 /**
- * Write one JSON value.
+ * Write one value using the compact value codec.
  * @param {import('./wire.js').ByteWriter} w
  * @param {any} v
  */
@@ -105,20 +158,51 @@ function writeNode(w, v, depth) {
 	if (t === 'number') {
 		if (!Number.isFinite(v)) { w.u8(TAG_NULL); return; }
 		if (Number.isInteger(v) && v >= -INT_LIMIT && v < INT_LIMIT) {
+			if (v >= INLINE_INT_MIN && v <= INLINE_INT_MAX) {
+				// Map -0 cleanly to 0 (0xA0), matching JSON and v1 zigzag semantics.
+				w.u8(v === 0 ? INLINE_INT_BIAS : v + INLINE_INT_BIAS);
+				return;
+			}
 			w.u8(TAG_INT);
 			// zigzag: map signed -> unsigned so small-magnitude negatives stay short.
 			w.varint(v >= 0 ? v * 2 : v * -2 - 1);
+			return;
+		}
+		if (Math.fround(v) === v) {
+			w.u8(TAG_F32);
+			w.f32(v);
 			return;
 		}
 		w.u8(TAG_FLOAT);
 		w.f64(v);
 		return;
 	}
-	if (t === 'string') { w.u8(TAG_STRING); w.str(v); return; }
+	if (t === 'string') {
+		const bytes = ENC.encode(v);
+		if (bytes.byteLength <= INLINE_STR_MAX) {
+			w.u8(INLINE_STR_BASE | bytes.byteLength);
+		} else {
+			w.u8(TAG_STRING);
+			w.varint(bytes.byteLength);
+		}
+		w.bytes(bytes);
+		return;
+	}
+	if (v instanceof Uint8Array || (ArrayBuffer.isView(v) && Object.prototype.toString.call(v) === '[object Uint8Array]')) {
+		if (v.byteLength > MAX_VALUE_BYTES) throw new CompactValueLimitError('wire-value: byte slice limit exceeded');
+		w.u8(TAG_BYTES);
+		w.varint(v.byteLength);
+		w.bytes(/** @type {Uint8Array} */ (v));
+		return;
+	}
 	if (Array.isArray(v)) {
 		reserveChildren(w, v.length, depth);
-		w.u8(TAG_ARRAY);
-		w.varint(v.length);
+		if (v.length <= INLINE_ARR_MAX) {
+			w.u8(INLINE_ARR_BASE | v.length);
+		} else {
+			w.u8(TAG_ARRAY);
+			w.varint(v.length);
+		}
 		for (let i = 0; i < v.length; i++) writeNode(w, v[i], depth + 1);
 		return;
 	}
@@ -153,6 +237,7 @@ function writeNode(w, v, depth) {
 	w.u8(TAG_NULL);
 }
 
+/** @param {ByteWriter} w @param {number} count @param {number} depth */
 function reserveChildren(w, count, depth) {
 	if (depth >= MAX_VALUE_DEPTH) throw new CompactValueLimitError('wire-value: nesting limit exceeded');
 	if (count > MAX_VALUE_NODES - w.valueNodes) throw new CompactValueLimitError('wire-value: node limit exceeded');
@@ -160,7 +245,7 @@ function reserveChildren(w, count, depth) {
 }
 
 /**
- * Read one JSON value written by {@link writeValue}.
+ * Read one value written by {@link writeValue}.
  * @param {import('./wire.js').ByteReader} r
  * @returns {any}
  */
@@ -178,6 +263,12 @@ export function readValue(r) {
  */
 function readNode(r, depth) {
 	const tag = r.u8();
+	if (tag >= INLINE_INT_BASE) return tag - INLINE_INT_BIAS;
+	if (tag >= INLINE_STR_BASE) {
+		if (tag <= INLINE_STR_END) return r.utf8(tag & 0x1f);
+		if (tag <= INLINE_ARR_END) return readArray(r, tag & 0x0f, depth);
+		throw new RangeError('wire-value: unknown tag ' + tag);
+	}
 	switch (tag) {
 		case TAG_NULL: return null;
 		case TAG_FALSE: return false;
@@ -188,18 +279,16 @@ function readNode(r, depth) {
 			// un-zigzag: even -> +u/2, odd -> -(u+1)/2. Integer math throughout.
 			return (u % 2 === 0) ? u / 2 : -(u + 1) / 2;
 		}
-		case TAG_FLOAT: {
-			const value = r.f64();
+		case TAG_FLOAT:
+		case TAG_F32: {
+			const value = tag === TAG_F32 ? r.f32() : r.f64();
 			if (!Number.isFinite(value)) throw new RangeError('wire-value: non-finite float');
 			return value;
 		}
 		case TAG_STRING: return r.str();
-		case TAG_ARRAY: {
-			const n = readCount(r, depth, 1);
-			const out = new Array(n);
-			for (let i = 0; i < n; i++) out[i] = readNode(r, depth + 1);
-			return out;
-		}
+		case TAG_ARRAY:
+			if (depth >= MAX_VALUE_DEPTH) throw new RangeError('wire-value: nesting limit exceeded');
+			return readArray(r, r.varint(), depth);
 		case TAG_OBJECT: {
 			const n = readCount(r, depth, 2);
 			/** @type {Record<string, any>} */
@@ -219,13 +308,18 @@ function readNode(r, depth) {
 			}
 			return out;
 		}
+		case TAG_BYTES: {
+			const len = r.varint();
+			if (!Number.isSafeInteger(len) || len > MAX_VALUE_BYTES) throw new RangeError('wire-value: byte slice limit exceeded');
+			return r.bytes(len);
+		}
 		default:
 			throw new RangeError('wire-value: unknown tag ' + tag);
 	}
 }
 
 /**
- * Encode a single JSON value to an exact-length byte buffer.
+ * Encode a single value to an exact-length byte buffer.
  * @param {any} v
  * @returns {Uint8Array}
  */

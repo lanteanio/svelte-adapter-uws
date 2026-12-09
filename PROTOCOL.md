@@ -1046,6 +1046,81 @@ The framework helpers a plugin codec builds on:
   neither `KEY-ASSIGN` nor `INLINE` key floods can grow decoder memory
   unboundedly.
 
+#### 6.3.1 Generic compact value codec (`wire-value`) (normative)
+
+The schema-free compact value codec used by `smooth.command:1` (section 6.5),
+`game:1` (section 6.6), `game.fanout:1` (section 6.7), and compact literal
+fields in `smooth.protocol:1` encodes the JSON value space plus raw byte slices
+as a self-describing `[tag:u8][payload...]` stream. On JSON values, an encode
+followed by a decode MUST match `JSON.stringify` / `JSON.parse` round-trip
+semantics:
+
+| Tag byte(s) | Name | Payload | Decoded value / notes |
+| --- | --- | --- | --- |
+| `0x00` | `TAG_NULL` | none | `null` (also encodes `undefined`, non-finite numbers, and unsupported JS scalars) |
+| `0x01` | `TAG_FALSE` | none | `false` |
+| `0x02` | `TAG_TRUE` | none | `true` |
+| `0x03` | `TAG_INT` | `[zigzag:varint]` | Signed integer in `[-2^52, 2^52 - 1]`: `v >= 0 ? v * 2 : v * -2 - 1`; decode `(u % 2 === 0) ? u / 2 : -(u + 1) / 2` |
+| `0x04` | `TAG_FLOAT` | `[f64]` (8-byte BE) | Finite IEEE-754 double; decoders MUST reject `NaN` and `+/-Infinity` |
+| `0x05` | `TAG_STRING` | `[str]` (`[len:varint][utf8]`) | UTF-8 string |
+| `0x06` | `TAG_ARRAY` | `[count:varint][value...]` | Array of `count` nested `wire-value` elements |
+| `0x07` | `TAG_OBJECT` | `[count:varint]([key:str][value])...` | Plain object; each key is a raw `str` primitive (not tagged) |
+| `0x08` | `TAG_BYTES` | `[len:varint][raw bytes]` | Raw byte slice of `len` bytes (`len <= 1048576`); decoders return an owned copy |
+| `0x09` | `TAG_F32` | `[f32]` (4-byte BE) | Finite IEEE-754 single; decoders MUST reject `NaN` and `+/-Infinity` |
+| `0x0A..0x3F` | reserved | - | Unassigned; decoders MUST reject with a decode error |
+| `0x40..0x5F` | `INLINE_STR` | `[utf8]` (`tag & 0x1f` bytes) | UTF-8 string of `0..31` UTF-8 bytes |
+| `0x60..0x6F` | `INLINE_ARR` | `[value...]` (`tag & 0x0f` items) | Array of `0..15` nested `wire-value` elements |
+| `0x70..0x7F` | reserved | - | Unassigned; decoders MUST reject with a decode error |
+| `0x80..0xFF` | `INLINE_INT` | none | Signed integer `tag - 0xA0` (`-32..95`; `0x80` = `-32`, `0xA0` = `0`, `0xFF` = `95`) |
+
+Encoder selection rules:
+
+- **Integers** - a finite integer `v` in `[-32, 95]` encodes as the single-byte
+  `INLINE_INT` tag `v + 0xA0` (`-0` maps to `0xA0` and decodes as `0`, matching
+  JSON). Any other integer in `[-2^52, 2^52 - 1]` encodes as `TAG_INT` with an
+  unsigned LEB128 zigzag varint.
+- **Floating-point and wider numbers** - any other finite number encodes as
+  `TAG_F32` when single-precision round-trips losslessly (`Math.fround(v) === v`),
+  and as `TAG_FLOAT` (`f64`) otherwise. Non-finite numbers (`NaN`, `+/-Infinity`)
+  encode as `TAG_NULL`.
+- **Strings** - encoders compute the UTF-8 byte length (NOT UTF-16 code unit
+  count). Strings of `0..31` UTF-8 bytes encode as `INLINE_STR` (`0x40 | byteLength`)
+  followed by the UTF-8 bytes; longer strings encode as `TAG_STRING` followed by
+  a varint byte length and the UTF-8 bytes.
+- **Byte slices** - raw byte buffers (`Uint8Array`) encode as `TAG_BYTES`
+  followed by `[len:varint][raw bytes]`. Encoders MUST reject slices longer than
+  `1048576` bytes (1 MiB).
+- **Arrays** - arrays of `0..15` elements encode as `INLINE_ARR` (`0x60 | count`)
+  followed by the encoded elements; longer arrays encode as `TAG_ARRAY` followed
+  by `[count:varint]` and the encoded elements.
+- **Objects** - plain objects omit own-enumerable keys whose value is
+  `undefined`, a function, or a symbol (matching `JSON.stringify`), then emit
+  `TAG_OBJECT`, `[keptCount:varint]`, and each `[key:str][value]` pair.
+
+Decoder requirements and resource bounds:
+
+- **Backward compatibility** - decoders MUST accept both the compact inline tags
+  (`INLINE_INT`, `INLINE_STR`, `INLINE_ARR`) and the long-form tags (`TAG_INT`,
+  `TAG_STRING`, `TAG_ARRAY`) for every value, regardless of magnitude or length.
+- **Unassigned tags and non-finite floats** - decoders MUST reject any byte in
+  `0x0A..0x3F` or `0x70..0x7F`, any `TAG_INT` varint exceeding `2^53 - 1`, and
+  any `TAG_F32` or `TAG_FLOAT` payload decoding to `NaN` or `+/-Infinity`.
+- **Container and byte-slice bounds** - decoders MUST enforce at most **64**
+  nested containers, at most **65,536** value nodes across a frame (counting
+  roots, containers, and element/property values; object keys are raw `str`
+  primitives outside the node count), and at most **1,048,576** bytes (`1 MiB`)
+  for any single `TAG_BYTES` slice. Before allocating a container (`TAG_ARRAY`,
+  `INLINE_ARR`, or `TAG_OBJECT`), the decoder MUST verify that the nesting depth
+  is below 64, that `count` fits in the remaining frame bytes (at least 1 byte
+  per array element and 2 bytes per object pair), and that `count` fits in the
+  remaining per-frame node budget. Before copying a `TAG_BYTES` slice, the
+  decoder MUST verify that `len <= 1048576` and `len` does not exceed the
+  remaining frame bytes, and MUST return an owned copy so decoded values do not
+  pin the incoming frame buffer.
+- **Prototype safety** - a `"__proto__"` object key MUST be defined as an own
+  enumerable data property on the decoded object (matching `JSON.parse`), never
+  invoking a prototype setter.
+
 ### 6.4 Backward compatibility and degradation
 
 A topic is sent in `0x03` form only to a connection that advertised the matching
@@ -1097,9 +1172,8 @@ interchangeable and a deployment can serve both on the same destination.
 The first consumer is the smoothed-entity command channel (`smooth.command:1`): a
 flush batch of `{id, cmd}` commands encodes as `[count:varint]` then, per command,
 `[idDelta:varint][cmd]`, where `cmd` is encoded with the generic compact value
-codec (a tagged encoding of the JSON value space - null, boolean, integer as a
-zigzag varint, other numbers as f64, string, array, object - matching a
-`JSON.stringify`/`JSON.parse` round trip exactly). The decoded batch is identical
+codec (`wire-value`, section 6.3.1 - matching a `JSON.stringify`/`JSON.parse`
+round trip on the JSON value space). The decoded batch is identical
 to what the JSON path delivers. The adapter accepts up to 64 nested containers
 and 65,536 compact values per frame, counting roots, containers and their
 values. Object keys are length-prefixed strings outside the node count.

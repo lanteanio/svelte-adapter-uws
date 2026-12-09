@@ -52,6 +52,64 @@ describe('ByteWriter / ByteReader', () => {
 		r.u8();
 		expect(() => r.u8()).toThrow(RangeError);
 	});
+
+	it('reads exact-length UTF-8 strings via utf8(len) and rejects invalid lengths', () => {
+		const raw = new TextEncoder().encode('hello€🎮');
+		const r = new ByteReader(raw);
+		expect(r.utf8(0)).toBe('');
+		expect(r.utf8(5)).toBe('hello');
+		expect(r.utf8(3)).toBe('€');
+		expect(r.utf8(4)).toBe('🎮');
+		expect(r.done).toBe(true);
+		expect(() => r.utf8(1)).toThrow(RangeError);
+		expect(() => new ByteReader(raw).utf8(-1)).toThrow(RangeError);
+		expect(() => new ByteReader(raw).utf8(1.5)).toThrow(RangeError);
+		expect(() => new ByteReader(raw).utf8(raw.length + 1)).toThrow(RangeError);
+	});
+
+	it('reads owned byte slices via bytes(len) without pinning the input buffer', () => {
+		const slab = new Uint8Array([0xaa, 0x01, 0x02, 0x03, 0xbb]);
+		const view = slab.subarray(1, 4);
+		const r = new ByteReader(view);
+		const empty = r.bytes(0);
+		expect(empty).toBeInstanceOf(Uint8Array);
+		expect(empty.byteLength).toBe(0);
+		expect(empty.buffer).not.toBe(slab.buffer);
+
+		const slice = r.bytes(3);
+		expect([...slice]).toEqual([0x01, 0x02, 0x03]);
+		expect(slice.buffer).not.toBe(slab.buffer);
+		expect(slice.buffer.byteLength).toBe(3);
+		slab[1] = 0xff;
+		expect(slice[0]).toBe(0x01);
+
+		expect(r.done).toBe(true);
+		expect(() => r.bytes(1)).toThrow(RangeError);
+		expect(() => new ByteReader(view).bytes(-1)).toThrow(RangeError);
+		expect(() => new ByteReader(view).bytes(4)).toThrow(RangeError);
+	});
+
+	it('returns owned plain Uint8Array copies when reading bytes(len) from a Node Buffer', () => {
+		const input = Buffer.from([0x11, 0x22, 0x33]);
+		const r = new ByteReader(input);
+
+		const empty = r.bytes(0);
+		expect(Buffer.isBuffer(empty)).toBe(false);
+		expect(empty).toBeInstanceOf(Uint8Array);
+		expect(empty.byteLength).toBe(0);
+		expect(empty.buffer).not.toBe(input.buffer);
+		expect(empty.buffer.byteLength).toBe(0);
+
+		const out = r.bytes(3);
+		expect(Buffer.isBuffer(out)).toBe(false);
+		expect(out).toBeInstanceOf(Uint8Array);
+		expect([...out]).toEqual([0x11, 0x22, 0x33]);
+		expect(out.buffer).not.toBe(input.buffer);
+		expect(out.buffer.byteLength).toBe(out.byteLength);
+		input[0] = 0xff;
+		expect(out[0]).toBe(0x11);
+		expect(r.done).toBe(true);
+	});
 });
 
 describe('buildBinaryFrame / parseBinaryFrame', () => {
