@@ -17,7 +17,7 @@ import { egressGate, resolvePublishTenant, admitPublishEgress, admitTopicEgress,
 import { buildBinaryFrame, buildBinaryGenerationFrame } from '../wire.js';
 import { REPLAY_GENERATION_CAP, isReplayGenerationEpoch, readPublishEpoch, resolvePublishEpoch, resolveSendEpoch, withEnvelopeEpoch } from '../replay-generation.js';
 import { now, monotonicNow, clearTimer, setTimer, randomBytes, randomFloat, randomU32, randomUuid } from '../runtime.js';
-import { capCounts, gameFanoutSockets, captureResumeFrame, counters, maxSeenSeq, divergenceDiagnostics, pressureListeners, pressureSnapshot, publishRateListeners, recordSeen, recordStampedSeen, resumeBuffers, sharedTopics, subscribeAuth, topicSeqs, topicSubscriberCounts, wsConnections } from './state.js';
+import { capCounts, gameFanoutSockets, captureResumeFrame, counters, maxSeenSeq, divergenceDiagnostics, pressureListeners, pressureSnapshot, publishRateListeners, recordSeen, recordStampedSeen, resumeBuffers, sharedTopics, sharedTopicPrefixes, registerSharedCodecPrefixes, matchSharedTopicPrefix, subscribeAuth, topicSeqs, topicSubscriberCounts, wsConnections } from './state.js';
 import { captureDeferredBodies, deferredBodies, prepareBatchPublications, completeSerializedEnvelope, finishGameEnvelope } from '../utils/epoch.js';
 import { app, wsDebug, WS_COMPRESSION_ON, ALLOW_NON_ASCII_TOPICS } from './config.js';
 import { envelopePrefix } from './envelope-cache.js';
@@ -358,6 +358,34 @@ function requestSocket(ws, event, data, options, topic) {
 	});
 }
 
+/**
+ * Return the `sharedTopics` entry for `topic`, pre-registering it on the first
+ * subscription when `topic` matches a registered `shared: true` prefix.
+ *
+ * Pre-registration only fires when this socket is the sole live subscriber
+ * (`topicSubscriberCounts.get(topic) === 1`), so an earlier non-cohorted
+ * subscriber (subscribed before `registerWireCodec` ran, via another lane, or
+ * during `MAX_SHARED_TOPICS` saturation) can never be stranded outside the
+ * cohorts: leaving `sharedTopics` unset lets the first `publishWire` run its
+ * retroactive migration walk across every current subscriber. Respects the
+ * `MAX_SHARED_TOPICS` ceiling via `sharedTopicAvailable`.
+ *
+ * @param {string} topic
+ * @returns {{ capability: string, bin: string, binEpoch: string, json: string, jsonEpoch: string } | undefined}
+ */
+export function resolveSharedTopicOnSubscribe(topic) {
+	let entry = sharedTopics.get(topic);
+	if (entry !== undefined) return entry;
+	if (sharedTopicPrefixes.length === 0) return undefined;
+	const capability = matchSharedTopicPrefix(sharedTopicPrefixes, topic);
+	if (capability === null) return undefined;
+	if ((topicSubscriberCounts.get(topic) || 0) !== 1) return undefined;
+	if (!sharedTopicAvailable(sharedTopics, topic, app, sharedCohortRefs)) return undefined;
+	entry = createSharedTopicEntry(topic, capability);
+	sharedTopics.set(topic, entry);
+	return entry;
+}
+
 /** @type {import('../../index.js').Platform} */
 export const platform = {
 	authorizeDelivery(callback, options) { deliveryAuthorization.configure(callback, options); },
@@ -390,7 +418,8 @@ export const platform = {
 		return removeLogicalSubscription(ud[WS_SUBSCRIPTIONS], topic);
 	},
 	[WS_COHORT_JOIN](ws, ud, topic) {
-		const entry = sharedTopics.get(topic);
+		if (isClosePending(ws)) return;
+		const entry = resolveSharedTopicOnSubscribe(topic);
 		if (entry !== undefined) joinSharedCohort(ws, ud, topic, entry);
 	},
 	[WS_COHORT_LEAVE](ws, ud, topic) {
@@ -1742,10 +1771,26 @@ export const platform = {
 	 * the plugin per call, not at construction, so registration is lazy rather than at
 	 * setup. Idempotent; the last registration for a capability wins. A no-op for a
 	 * null codec or one with no string capability.
-	 * @param {{ capability: string, schemaVersion: number, encode: Function, state?: any } | null} wire
+	 *
+	 * Stateless `shared: true` codecs may also declare `sharedPrefix` /
+	 * `sharedPrefixes` or pass `(prefix, wire)` so matching subscriptions join their
+	 * binary/JSON cohort immediately in O(1) instead of waiting for the first
+	 * `publishWire` to scan live connections.
+	 *
+	 * @param {string | { capability: string, schemaVersion: number, encode: Function, shared?: boolean, sharedPrefix?: string, sharedPrefixes?: readonly string[], state?: any } | null} wireOrPrefix
+	 * @param {{ capability: string, schemaVersion: number, encode: Function, shared?: boolean, sharedPrefix?: string, sharedPrefixes?: readonly string[], state?: any } | null} [maybeWire]
 	 */
-	registerWireCodec(wire) {
+	registerWireCodec(wireOrPrefix, maybeWire) {
+		let prefix;
+		let wire;
+		if (typeof wireOrPrefix === 'string') {
+			prefix = wireOrPrefix;
+			wire = maybeWire;
+		} else {
+			wire = wireOrPrefix;
+		}
 		_registerWireCodec(wire);
+		registerSharedCodecPrefixes(sharedTopicPrefixes, wire, prefix);
 	},
 
 	/**
@@ -2577,9 +2622,9 @@ export const platform = {
 		try { ws.subscribe(topic); }
 		catch { counters.closedWsAborts++; return null; }
 		addLogicalSubscription(subs, topic);
-		// Programmatic join of an already-shared topic cohorts the socket too.
+		// Programmatic join of an already-shared or prefix-registered shared topic cohorts the socket immediately.
 		if (!isClosePending(ws)) {
-			const sharedEntry = sharedTopics.get(topic);
+			const sharedEntry = resolveSharedTopicOnSubscribe(topic);
 			if (sharedEntry !== undefined) joinSharedCohort(ws, ud, topic, sharedEntry);
 		}
 		return null;
@@ -3129,26 +3174,49 @@ export const platform = {
 				batchTopics = new Set();
 				for (let i = 0; i < messages.length; i++) batchTopics.add(messages[i].topic);
 			}
-			for (const ws of wsConnections) {
-				const ud = ws.getUserData();
-				const subs = ud[WS_SUBSCRIPTIONS];
-				if (!subs || subs.size === 0) continue;
-				let touchesAny = false;
-				if (allSameTopic) {
-					touchesAny = subs.has(firstTopic);
-				} else {
-					let touchesAll = true;
-					for (const t of /** @type {Set<string>} */ (batchTopics)) {
-						if (subs.has(t)) touchesAny = true;
-						else touchesAll = false;
-					}
-					if (touchesAny && !touchesAll) { allSeeAll = false; break; }
+			// O(1) single-topic fast path: when every message targets one topic, no
+			// delivery policy is armed, and every connected socket advertises `batch`
+			// without a mixed `seq.epoch:1` split across sequenced entries, the native
+			// `app.publish(topic, batchFrame)` fan-out is guaranteed sound with zero
+			// `wsConnections` walk or `ws.getUserData()` reads.
+			let anySequenced = false;
+			if (allSameTopic) {
+				for (let i = 0; i < msgSeqs.length; i++) {
+					if (msgSeqs[i] !== false && msgSeqs[i] !== null) { anySequenced = true; break; }
 				}
-				if (!touchesAny) continue;
-				const caps = ud[WS_CAPS];
-				if (!caps || !caps.has('batch')) { everyoneCapable = false; break; }
-				if (caps.has(REPLAY_GENERATION_CAP)) anyEpochPeer = true;
-				else allEpochPeers = false;
+			}
+			const connCount = wsConnections.size;
+			const epochPeers = allSameTopic && anySequenced ? capCounts.count(REPLAY_GENERATION_CAP) : 0;
+			const singleTopicO1 = allSameTopic
+				&& !deliveryAuthorization.armed
+				&& (connCount === 0
+					|| (capCounts.count('batch') >= connCount
+						&& (!anySequenced || epochPeers === 0 || epochPeers >= connCount)));
+			if (singleTopicO1) {
+				anyEpochPeer = connCount > 0 && anySequenced && epochPeers >= connCount;
+				allEpochPeers = true;
+			} else {
+				for (const ws of wsConnections) {
+					const ud = ws.getUserData();
+					const subs = ud[WS_SUBSCRIPTIONS];
+					if (!subs || subs.size === 0) continue;
+					let touchesAny = false;
+					if (allSameTopic) {
+						touchesAny = subs.has(firstTopic);
+					} else {
+						let touchesAll = true;
+						for (const t of /** @type {Set<string>} */ (batchTopics)) {
+							if (subs.has(t)) touchesAny = true;
+							else touchesAll = false;
+						}
+						if (touchesAny && !touchesAll) { allSeeAll = false; break; }
+					}
+					if (!touchesAny) continue;
+					const caps = ud[WS_CAPS];
+					if (!caps || !caps.has('batch')) { everyoneCapable = false; break; }
+					if (caps.has(REPLAY_GENERATION_CAP)) anyEpochPeer = true;
+					else allEpochPeers = false;
+				}
 			}
 
 			if ((!allSameTopic && !allSeeAll) || !everyoneCapable) {

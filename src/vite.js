@@ -2020,7 +2020,7 @@ export default function uws(options = {}) {
 			// re-encode. Dev is single-process with no relay and delegates publishWire to
 			// JSON, so registration has nothing to drive: a no-op keeps the dev/prod
 			// surface in parity (see the contract above) without dead machinery.
-			registerWireCodec(_wire) {},
+			registerWireCodec(_wireOrPrefix, _maybeWire) {},
 			batch(messages, options) {
 				const onCommit = readCommitHook(options, 'batch');
 				// Every message's options are snapshotted and its value vetted

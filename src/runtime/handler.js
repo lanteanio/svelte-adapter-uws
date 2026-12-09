@@ -246,7 +246,7 @@ if (setSubscriptionAccountingHook(adjustTotalSubscriptions)) {
 		attributes: {}
 	});
 }
-import { platform } from './handler/platform.js';
+import { platform, resolveSharedTopicOnSubscribe } from './handler/platform.js';
 import { readBody, handleSSR, answerBody } from './handler/ssr.js';
 import { readResponseBytes, discardResponseBody } from './handler/response-body.js';
 import { requestDone, isDraining, lifecycleState, noteUpgradedSocketClosed } from './handler/lifecycle.js';
@@ -2999,11 +2999,12 @@ if (WS_ENABLED) {
 						} finally {
 							if (_cap) discardResumeCapture(_cap);
 						}
-						// A topic already promoted to shared fan-out cohorts this new joiner
-						// into the right cohort (announcing the server-wide id now) so the
-						// next cohort-split publish reaches it. No-op for an ordinary topic.
+						// A topic already promoted to shared fan-out (or matching a registered
+						// shared-topic prefix) cohorts this new joiner into the right cohort
+						// (announcing the server-wide id now) so the next cohort-split publish
+						// reaches it without scanning live connections. No-op for an ordinary topic.
 						if (!isClosePending(ws) && !isSettledSubscriptionRegistry(subs) && subs.has(msg.topic)) {
-							const sharedEntry = sharedTopics.get(msg.topic);
+							const sharedEntry = resolveSharedTopicOnSubscribe(msg.topic);
 							if (sharedEntry !== undefined) joinSharedCohort(ws, pendingUd, msg.topic, sharedEntry);
 						}
 						if (wsDebug) console.log(formatDiagnostic({
@@ -3425,7 +3426,7 @@ if (WS_ENABLED) {
 									}
 									if (isClosePending(ws) || isSettledSubscriptionRegistry(subs)) break;
 									if (subs.has(topic)) {
-										const sharedEntry = sharedTopics.get(topic);
+										const sharedEntry = resolveSharedTopicOnSubscribe(topic);
 										if (sharedEntry !== undefined) joinSharedCohort(ws, userData, topic, sharedEntry);
 									}
 									if (!controlGone && sendSubscribed(ws, topic, ref) === CONTROL_GONE) controlGone = true;

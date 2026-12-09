@@ -595,6 +595,7 @@ export function createCellWireCodec(options?: {
 	schemaVersion: number;
 	encode: (event: string, data: { key: string; data?: any; t?: number }) => Uint8Array | null;
 	shared: true;
+	sharedPrefix: string;
 } | null;
 
 /**

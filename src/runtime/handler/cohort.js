@@ -14,7 +14,9 @@ import { isClosePending } from '../utils/close-frame.js';
 import { WS_CAPS, WS_SHARED_COHORTS, WS_SUBSCRIPTIONS, isSettledSubscriptionRegistry } from '../utils.js';
 import { wireIdAnnounce } from '../wire.js';
 import { REPLAY_GENERATION_CAP } from '../replay-generation.js';
-import { counters } from './state.js';
+import { counters, MAX_SHARED_TOPIC_PREFIXES, registerSharedTopicPrefix, registerSharedCodecPrefixes, matchSharedTopicPrefix } from './state.js';
+
+export { MAX_SHARED_TOPIC_PREFIXES, registerSharedTopicPrefix, registerSharedCodecPrefixes, matchSharedTopicPrefix };
 import { sendControl, CONTROL_DELIVERED, CONTROL_REFUSED } from './control-egress.js';
 import { wireStatePoisoned } from './wire-state.js';
 import { acquireSharedWireId, releaseSharedWireId, acquireSharedJsonCohort, releaseSharedJsonCohort } from './shared-wire-id.js';

@@ -19,6 +19,7 @@ import { mergeSamples } from './runtime/utils/metrics-merge.js';
 import { buildBinaryFrame, buildBinaryGenerationFrame, allocWireId, retireWireId, wireIdAnnounce, createCapCounts, createLeaseState, leaseGrantFrame, leaseReportedSaturation, controlFrameTooLargeFrame, isControlFramePrefix, DEFAULT_GRANT, WIRE_CLOCK_SYNC_TAG, buildClockSyncPong, parseClockSyncPing } from './runtime/wire.js';
 import { REPLAY_GENERATION_CAP, isReplayGenerationEpoch, readPublishEpoch, resolvePublishEpoch, resolveSendEpoch, withEnvelopeEpoch } from './runtime/replay-generation.js';
 import { createSharedWireIdTable, createSharedTopicsFullReporter, sharedTopicAvailable } from './runtime/handler/shared-wire-id.js';
+import { registerSharedCodecPrefixes, matchSharedTopicPrefix } from './runtime/handler/state.js';
 import { FORBIDDEN_METHODS, send400, send405, endText, endBodyless, sendHandshakeRefusal, assertResponseStatus, scanFraming, sendFramingRefusal } from './runtime/handler/http-helpers.js';
 import { readResponseBytes, discardResponseBody } from './runtime/handler/response-body.js';
 import { webSocketHandshakeRefusal, isWebSocketUpgradeAttempt, readUwsHandshake } from './runtime/utils/ws-handshake.js';
@@ -1385,8 +1386,10 @@ export async function createTestServer(options = {}) {
 	}
 
 	// Per-server shared-fan-out topic registry (mirror of handler/state.js
-	// sharedTopics): a topic enters on its first shared publish with subscribers.
+	// sharedTopics): a topic enters on its first shared publish with subscribers,
+	// or immediately on subscribe when its prefix was registered for a shared codec.
 	const sharedTopicsT = new Map();
+	const sharedTopicPrefixesT = [];
 	const reportSharedTopicsFullT = createSharedTopicsFullReporter({ monotonicNow });
 
 	// Relay-receive codec containment, mirroring handler/platform.js: a codec
@@ -1468,6 +1471,21 @@ export async function createTestServer(options = {}) {
 			json: topic + '\0json',
 			jsonEpoch: topic + '\0json4'
 		};
+	}
+	function resolveSharedTopicOnSubscribeT(topic) {
+		let entry = sharedTopicsT.get(topic);
+		if (entry !== undefined) return entry;
+		if (sharedTopicPrefixesT.length === 0) return undefined;
+		const capability = matchSharedTopicPrefix(sharedTopicPrefixesT, topic);
+		if (capability === null) return undefined;
+		// Only pre-promote when this socket is the sole subscriber so no earlier
+		// un-cohorted subscriber (subscribed before registerWireCodec or while
+		// saturated) can be stranded outside the cohorts.
+		if (app.numSubscribers(topic) !== 1) return undefined;
+		if (!sharedTopicAvailable(sharedTopicsT, topic, app, sharedWireIds.cohortRefs)) return undefined;
+		entry = createSharedTopicEntryT(topic, capability);
+		sharedTopicsT.set(topic, entry);
+		return entry;
 	}
 	const jsonCohortMembersT = new WeakMap();
 	function joinJsonCohortRefT(ud, topic) {
@@ -1923,7 +1941,8 @@ export async function createTestServer(options = {}) {
 			return removeLogicalSubscription(ud[WS_SUBSCRIPTIONS], topic);
 		},
 		[WS_COHORT_JOIN](ws, ud, topic) {
-			const entry = sharedTopicsT.get(topic);
+			if (isClosePending(ws)) return;
+			const entry = resolveSharedTopicOnSubscribeT(topic);
 			if (entry !== undefined) joinCohortT(ws, ud, topic, entry);
 		},
 		[WS_COHORT_LEAVE](ws, ud, topic) {
@@ -2803,8 +2822,17 @@ export async function createTestServer(options = {}) {
 				deliveryAuthorization.finish(operation);
 			}
 		},
-		registerWireCodec(wire) {
+		registerWireCodec(wireOrPrefix, maybeWire) {
+			let prefix;
+			let wire;
+			if (typeof wireOrPrefix === 'string') {
+				prefix = wireOrPrefix;
+				wire = maybeWire;
+			} else {
+				wire = wireOrPrefix;
+			}
 			if (wire && typeof wire.capability === 'string') byCapabilityT.set(wire.capability, wire);
+			registerSharedCodecPrefixes(sharedTopicPrefixesT, wire, prefix);
 		},
 		relayPublishWire(topic, event, data, capability, seq, compress, epoch = null) {
 			const codec = byCapabilityT.get(capability);
@@ -3202,7 +3230,7 @@ export async function createTestServer(options = {}) {
 			catch { closedWsAbortsT++; return null; }
 			addLogicalSubscription(subs, topic);
 			if (!isClosePending(ws)) {
-				const sharedEntry = sharedTopicsT.get(topic);
+				const sharedEntry = resolveSharedTopicOnSubscribeT(topic);
 				if (sharedEntry !== undefined) joinCohortT(ws, ud, topic, sharedEntry);
 			}
 			return null;
@@ -3412,26 +3440,45 @@ export async function createTestServer(options = {}) {
 					batchTopics = new Set();
 					for (let i = 0; i < messages.length; i++) batchTopics.add(messages[i].topic);
 				}
-				for (const ws of wsConnections) {
-					const ud = ws.getUserData();
-					const subs = ud[WS_SUBSCRIPTIONS];
-					if (!subs || subs.size === 0) continue;
-					let touchesAny = false;
-					if (allSameTopic) {
-						touchesAny = subs.has(firstTopic);
-					} else {
-						let touchesAll = true;
-						for (const t of batchTopics) {
-							if (subs.has(t)) touchesAny = true;
-							else touchesAll = false;
-						}
-						if (touchesAny && !touchesAll) { allSeeAll = false; break; }
+				let anySequenced = false;
+				if (allSameTopic) {
+					for (let i = 0; i < snapshots.length; i++) {
+						const s = snapshots[i]?.seq;
+						if (s !== false && s !== null) { anySequenced = true; break; }
 					}
-					if (!touchesAny) continue;
-					const caps = ud[WS_CAPS];
-					if (!caps || !caps.has('batch')) { everyoneCapable = false; break; }
-					if (caps.has(REPLAY_GENERATION_CAP)) anyEpochPeer = true;
-					else allEpochPeers = false;
+				}
+				const connCount = wsConnections.size;
+				const epochPeers = allSameTopic && anySequenced ? capCountsT.count(REPLAY_GENERATION_CAP) : 0;
+				const singleTopicO1 = allSameTopic
+					&& !deliveryAuthorization.armed
+					&& (connCount === 0
+						|| (capCountsT.count('batch') >= connCount
+							&& (!anySequenced || epochPeers === 0 || epochPeers >= connCount)));
+				if (singleTopicO1) {
+					anyEpochPeer = connCount > 0 && anySequenced && epochPeers >= connCount;
+					allEpochPeers = true;
+				} else {
+					for (const ws of wsConnections) {
+						const ud = ws.getUserData();
+						const subs = ud[WS_SUBSCRIPTIONS];
+						if (!subs || subs.size === 0) continue;
+						let touchesAny = false;
+						if (allSameTopic) {
+							touchesAny = subs.has(firstTopic);
+						} else {
+							let touchesAll = true;
+							for (const t of batchTopics) {
+								if (subs.has(t)) touchesAny = true;
+								else touchesAll = false;
+							}
+							if (touchesAny && !touchesAll) { allSeeAll = false; break; }
+						}
+						if (!touchesAny) continue;
+						const caps = ud[WS_CAPS];
+						if (!caps || !caps.has('batch')) { everyoneCapable = false; break; }
+						if (caps.has(REPLAY_GENERATION_CAP)) anyEpochPeer = true;
+						else allEpochPeers = false;
+					}
 				}
 				if ((!allSameTopic && !allSeeAll) || !everyoneCapable) {
 					if (egressAccountT.enabled && !admitBatchEgressT(messages, null)) return;
@@ -4596,7 +4643,7 @@ export async function createTestServer(options = {}) {
 									if (_cap) discardResumeCaptureT(_cap);
 								}
 								if (!isClosePending(ws) && !isSettledSubscriptionRegistry(subs) && subs.has(msg.topic)) {
-									const sharedEntry = sharedTopicsT.get(msg.topic);
+									const sharedEntry = resolveSharedTopicOnSubscribeT(msg.topic);
 									if (sharedEntry !== undefined) joinCohortT(ws, pendingUd, msg.topic, sharedEntry);
 								}
 								sendSubscribedT(ws, msg.topic, ref);
@@ -4930,7 +4977,7 @@ export async function createTestServer(options = {}) {
 											}
 											if (isClosePending(ws) || isSettledSubscriptionRegistry(udSubs)) break;
 											if (udSubs.has(topic)) {
-												const sharedEntry = sharedTopicsT.get(topic);
+												const sharedEntry = resolveSharedTopicOnSubscribeT(topic);
 												if (sharedEntry !== undefined) joinCohortT(ws, batchUd, topic, sharedEntry);
 											}
 											if (!controlGone && sendSubscribedT(ws, topic, ref) === CONTROL_GONE_T) controlGone = true;

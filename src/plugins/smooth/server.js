@@ -71,6 +71,7 @@ import { pluginMetricRegistry } from '../../runtime/utils/metrics.js';
 import { wallEpoch } from '../../runtime/runtime.js';
 
 import { readPluginOptions, assertBooleanOption } from '../_shared/options.js';
+import { createCellWireCodec as _createCellWireCodec, decodeCell, CELL_CAPABILITY, CELL_SCHEMA_VERSION, CELL_TOPIC_PREFIX } from './cell-codec.js';
 
 const AUTHORITY_OPTION_KEYS = new Set(['apply', 'onMissing', 'queueCap', 'maxCommandsPerTick', 'validateCommand', 'metrics', 'onEvict']);
 const WIRE_OPTION_KEYS = new Set(['binary', 'timeSource']);
@@ -121,7 +122,19 @@ export const features = /* @__PURE__ */ Object.freeze({ ingressBind: true, evict
 // of the smooth codec: `shared: true`, so a cell topic fans out natively to its
 // subscribers. Consumed by the realtime smooth server (per-cell publish) and the
 // smooth client (decode). See ./cell-codec.js.
-export { createCellWireCodec, decodeCell, CELL_CAPABILITY, CELL_SCHEMA_VERSION, CELL_TOPIC_PREFIX } from './cell-codec.js';
+export { decodeCell, CELL_CAPABILITY, CELL_SCHEMA_VERSION, CELL_TOPIC_PREFIX };
+
+/**
+ * Build the stateless cell-snapshot wire codec with its canonical shared-topic
+ * prefix (`CELL_TOPIC_PREFIX`) attached so `platform.registerWireCodec(codec)`
+ * enrolls cell subscribers into binary cohorts immediately in O(1).
+ * @param {{ binary?: boolean }} [options]
+ */
+export function createCellWireCodec(options) {
+	const codec = _createCellWireCodec(options);
+	if (codec === null) return null;
+	return { ...codec, sharedPrefix: CELL_TOPIC_PREFIX };
+}
 
 /**
  * A failed drain's committed output. Publish `partial` exactly as a successful

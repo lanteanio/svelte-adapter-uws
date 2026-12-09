@@ -3555,8 +3555,15 @@ export interface Platform {
 	 * on a worker other than the publisher's receive the JSON envelope. The bundled
 	 * cursor and presence plugins register their codec automatically on first use;
 	 * call this only for a custom plugin-author codec you publish through
-	 * `publishWire`. Idempotent (last registration per capability wins); a no-op in
-	 * single-process mode (no relay) and for a codec with no string capability.
+	 * `publishWire`. Idempotent (last registration per capability wins); relay
+	 * re-encoding is a no-op in single-process mode, while stateless `shared: true`
+	 * prefix registration applies in both single-process and clustered deployments.
+	 * A no-op for a codec with no string capability.
+	 *
+	 * Stateless `shared: true` codecs may also declare `sharedPrefix` /
+	 * `sharedPrefixes` (or pass `(prefix, wire)`) so subscriptions to matching
+	 * topics enroll into their binary/JSON cohort immediately in O(1) instead of
+	 * scanning live connections on the first `publishWire`.
 	 */
 	registerWireCodec(wire: {
 		capability: string;
@@ -3572,6 +3579,28 @@ export interface Platform {
 		 *  codec is what lets the clustered relay re-derive it and run the cohort split
 		 *  on each receiving worker. Same shape the codec carries to `publishWire`. */
 		shared?: boolean;
+		/**
+		 * Optional topic prefix for a stateless `shared: true` codec. Subscriptions to
+		 * topics starting with this prefix enroll into the binary/JSON cohort immediately
+		 * at subscribe time (O(1)) instead of waiting for the first `publishWire` to scan
+		 * live connections.
+		 */
+		sharedPrefix?: string;
+		/** Optional list of topic prefixes for a stateless `shared: true` codec (see `sharedPrefix`). */
+		sharedPrefixes?: readonly string[];
+		state?: {
+			onAttach: (ws: WebSocket<any>) => unknown;
+			onDetach?: (ws: WebSocket<any>, state: unknown) => void;
+		};
+	}): void;
+	registerWireCodec(prefix: string, wire: {
+		capability: string;
+		schemaVersion: number;
+		canEncode?: (event: string, data: unknown) => boolean;
+		encode: (event: string, data: unknown, state?: unknown) => Uint8Array | null;
+		shared?: boolean;
+		sharedPrefix?: string;
+		sharedPrefixes?: readonly string[];
 		state?: {
 			onAttach: (ws: WebSocket<any>) => unknown;
 			onDetach?: (ws: WebSocket<any>, state: unknown) => void;
