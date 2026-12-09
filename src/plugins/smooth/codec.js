@@ -297,6 +297,11 @@ export class SmoothEncodeDict extends KeyEncodeDict {
 		// lock-step by the decode dictionary.
 		/** @type {Map<string, string[]>} */
 		this.lastNum = new Map();
+		this.onEvict = (evictedKey) => {
+			this.baseline.delete(evictedKey);
+			this.slots.delete(evictedKey);
+			this.lastNum.delete(evictedKey);
+		};
 	}
 }
 
@@ -304,14 +309,15 @@ export class SmoothEncodeDict extends KeyEncodeDict {
  * Per-connection decoder dictionary for the smooth wire. Reset on reconnect.
  */
 export class SmoothDecodeDict extends KeyDecodeDict {
-	constructor() {
-		super();
+	/** @param {number} [maxEntries] */
+	constructor(maxEntries = DEFAULT_MAX_ENTRIES) {
+		super(maxEntries);
 		this.schemaVersion = SMOOTH_SCHEMA_VERSION;
 		this.lastT = -1;
 		// The decode-side twins of the encoder's field-delta state: the field-name
 		// dictionary, the last-reconstructed state per key (the basis the next
 		// delta applies onto), and the per-(key,field) numeric stream slots.
-		this.fields = new KeyDecodeDict();
+		this.fields = new KeyDecodeDict(maxEntries);
 		/** @type {Map<string, any>} */
 		this.baseline = new Map();
 		/** @type {Map<string, Map<string, ReturnType<typeof createStreamSlot>>>} */
@@ -319,6 +325,11 @@ export class SmoothDecodeDict extends KeyDecodeDict {
 		// Decode-side twin of the encoder's `lastNum` (see SmoothEncodeDict).
 		/** @type {Map<string, string[]>} */
 		this.lastNum = new Map();
+		this.onEvict = (evictedKey) => {
+			this.baseline.delete(evictedKey);
+			this.slots.delete(evictedKey);
+			this.lastNum.delete(evictedKey);
+		};
 	}
 }
 
@@ -466,6 +477,7 @@ export function encodeSmooth(event, data, state) {
 		switch (event) {
 			case 'update': {
 				if (!data || typeof data.key !== 'string') return null;
+				if (!(dict.maxEntries >= 1)) return null;
 				const s = data.data;
 				if (isXY(s)) {
 					const w = new ByteWriter(24);
@@ -528,7 +540,7 @@ export function encodeSmooth(event, data, state) {
 				// (the decoder applies entries in order against shared per-key
 				// state); a duplicate rejects the batch.
 				const u = data && Array.isArray(data.updates) ? data.updates : null;
-				if (u === null || u.length === 0 || u.length > UPDATE_BATCH_MAX) return null;
+				if (u === null || u.length === 0 || u.length > UPDATE_BATCH_MAX || !(u.length <= dict.maxEntries)) return null;
 				const plans = new Array(u.length);
 				let valueNodes = 0;
 				const seen = new Set();
@@ -552,6 +564,13 @@ export function encodeSmooth(event, data, state) {
 					const json = JSON.stringify(s);
 					if (typeof json !== 'string') return null;
 					plans[i] = { sub: OP_STATE, json };
+				}
+				// Pin every already-interned key in this batch to the current frame
+				// clock before any allocation runs so a new key in Pass 2 can never
+				// evict a later key in the same batch whose delta was planned in Pass 1.
+				for (let i = 0; i < u.length; i++) {
+					const existing = dict.byKey.get(u[i].key);
+					if (existing !== undefined) existing.lastUsed = dict.clock;
 				}
 				// Assembly: shared stamp, then per entry a sub-op byte + keyref +
 				// that op's byte-aligned head; every entity's numeric values ride
@@ -702,11 +721,22 @@ function setDecodedField(out, field, value) {
  * @param {import('../../runtime/wire-bits.js').BitReader | null} br
  */
 function applyDeltaEntry(dict, key, head, br) {
+	const maxKeys = dict.maxEntries ?? DEFAULT_MAX_ENTRIES;
+	const maxFields = dict.fields?.maxEntries ?? DEFAULT_MAX_ENTRIES;
 	const prev = dict.baseline.get(key);
+	if (prev === undefined && !(dict.baseline.size < maxKeys)) {
+		throw new RangeError('wire: smooth baseline capacity exceeded');
+	}
+	if (!dict.lastNum.has(key) && !(dict.lastNum.size < maxKeys)) {
+		throw new RangeError('wire: smooth delta history capacity exceeded');
+	}
+	let keySlots = dict.slots.get(key);
+	if (head.numFields.length > 0 && keySlots === undefined && !(dict.slots.size < maxKeys)) {
+		throw new RangeError('wire: smooth stream slots capacity exceeded');
+	}
 	const out = prev === undefined ? {} : { ...prev };
 	for (let i = 0; i < head.litPairs.length; i++) setDecodedField(out, head.litPairs[i][0], head.litPairs[i][1]);
 	for (let i = 0; i < head.remFields.length; i++) delete out[head.remFields[i]];
-	let keySlots = dict.slots.get(key);
 	if (head.numFields.length > 0) {
 		if (keySlots === undefined) {
 			keySlots = new Map();
@@ -716,6 +746,9 @@ function applyDeltaEntry(dict, key, head, br) {
 			const f = head.numFields[i];
 			let slot = keySlots.get(f);
 			if (slot === undefined) {
+				if (!(keySlots.size < maxFields)) {
+					throw new RangeError('wire: smooth field stream slots capacity exceeded');
+				}
 				slot = createStreamSlot();
 				keySlots.set(f, slot);
 			}

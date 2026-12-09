@@ -117,8 +117,8 @@
     "recover-one": {
       "type": "object",
       "properties": {
-        "offset": { "type": "integer" },
-        "epoch": { "type": "integer", "description": "Opaque per-process generation token, compared for equality only. Never a timestamp: do not interpret, render as a date, or store in a time-typed column. It changes when the server's seq space resets, which is the only fact a client reads from it." }
+        "offset": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+        "epoch": { "type": "integer", "minimum": 0, "maximum": 9007199254740991, "description": "Opaque per-process generation token, compared for equality only. Never a timestamp: do not interpret, render as a date, or store in a time-typed column. It changes when the server's seq space resets, which is the only fact a client reads from it." }
       },
       "required": ["offset"]
     },
@@ -135,8 +135,8 @@
       "type": "object",
       "properties": {
         "type": { "const": "reconnect" },
-        "windowMs": { "type": "integer", "exclusiveMinimum": 0 },
-        "afterMs": { "type": "integer", "minimum": 0 }
+        "windowMs": { "type": "integer", "exclusiveMinimum": 0, "maximum": 9007199254740991 },
+        "afterMs": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }
       },
       "required": ["type", "windowMs"]
     },
@@ -187,7 +187,7 @@
         "type": { "const": "subscribed" },
         "topic": { "type": "string" },
         "ref": { "$ref": "#/$defs/ref" },
-        "epoch": { "type": "integer", "description": "Opaque per-process generation token, compared for equality only. Never a timestamp: do not interpret, render as a date, or store in a time-typed column. A reconnecting client compares it to the one it last saw; a different value means the server's seq space reset and the client must re-read rather than trust its old offsets." }
+        "epoch": { "type": "integer", "minimum": 0, "maximum": 9007199254740991, "description": "Opaque per-process generation token, compared for equality only. Never a timestamp: do not interpret, render as a date, or store in a time-typed column. A reconnecting client compares it to the one it last saw; a different value means the server's seq space reset and the client must re-read rather than trust its old offsets." }
       },
       "required": ["type", "topic", "ref", "epoch"]
     },
@@ -234,7 +234,7 @@
       "properties": {
         "type": { "const": "wire-id" },
         "topic": { "type": "string" },
-        "id": { "type": "integer" }
+        "id": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
       },
       "required": ["type", "topic", "id"]
     },
@@ -257,8 +257,8 @@
       "type": "object",
       "properties": {
         "type": { "const": "lease" },
-        "count": { "type": "integer" },
-        "ttlMs": { "type": "integer" }
+        "count": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+        "ttlMs": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }
       },
       "required": ["type", "count", "ttlMs"]
     },
@@ -266,8 +266,8 @@
       "type": "object",
       "properties": {
         "type": { "const": "request-n" },
-        "n": { "type": "integer" },
-        "queued": { "type": "integer", "description": "The sender's permit-starved backlog at request time: how many sends are waiting because the current window is spent or expired. Optional and additive; absent or zero claims no backlog. Advisory and untrusted: a server clamps any use of it and never requires it for a grant decision." }
+        "n": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+        "queued": { "type": "integer", "minimum": 0, "maximum": 9007199254740991, "description": "The sender's permit-starved backlog at request time: how many sends are waiting because the current window is spent or expired. Optional and additive; absent or zero claims no backlog. Advisory and untrusted: a server clamps any use of it and never requires it for a grant decision." }
       },
       "required": ["type", "n"]
     },
@@ -276,8 +276,9 @@
       "properties": {
         "type": { "const": "error" },
         "code": { "type": "string" },
-        "limit": { "type": "integer" },
-        "size": { "type": "integer" }
+        "limit": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+        "size": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+        "topic": { "type": ["string", "null"] }
       },
       "required": ["type", "code"]
     },
@@ -290,17 +291,17 @@
       "type": "object",
       "properties": {
         "type": { "const": "ingress-bind" },
-        "id": { "type": "integer" },
+        "id": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
         "kind": { "type": "string" },
         "target": {}
       },
-      "required": ["type", "id", "kind", "target"]
+      "required": ["type", "id", "kind"]
     },
     "ingress-bound": {
       "type": "object",
       "properties": {
         "type": { "const": "ingress-bound" },
-        "id": { "type": "integer" }
+        "id": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
       },
       "required": ["type", "id"]
     },
@@ -309,7 +310,7 @@
       "type": "object",
       "properties": {
         "type": { "const": "ingress-refused" },
-        "id": { "type": "integer" }
+        "id": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
       },
       "required": ["type", "id"]
     },
@@ -341,7 +342,7 @@
         "type": { "const": "message-overloaded" },
         "reason": { "enum": ["rate_limit", "concurrency_limit", "queue_full"] },
         "scope": { "enum": ["connection", "global"] },
-        "retryAfterMs": { "type": "integer", "minimum": 1 }
+        "retryAfterMs": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
       },
       "required": ["type", "reason", "scope"]
     },
@@ -356,13 +357,14 @@
       "description": "The published-event carrier. No `type` field: identified by `topic` + `event`. `epoch` is an opaque uint32 replay generation token paired with `seq` for connections that negotiated `seq.epoch:1`; omitted whenever `seq` is absent. `id` appears only on the fan-out of a `game`-lane frame (section 3.10), echoing the sender's input id.",
       "type": "object",
       "properties": {
+        "type": false,
         "topic": { "type": "string" },
         "event": { "type": "string" },
         "data": {},
-        "seq": { "type": "integer" },
+        "seq": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
         "epoch": { "type": "integer", "minimum": 0, "maximum": 4294967295, "description": "Opaque uint32 replay generation token paired with `seq`, compared for equality only. Emitted on numbered live frames only for connections that negotiated `seq.epoch:1`; omitted whenever `seq` is absent." },
         "j": { "type": "number" },
-        "id": { "$ref": "#/$defs/ref" }
+        "id": { "type": ["number", "string"] }
       },
       "required": ["topic", "event"],
       "dependentRequired": {
@@ -381,7 +383,7 @@
       "description": "Server-authored notice of a possible external-source delivery gap on one application topic (PROTOCOL.md section 4.1). Invalidate saved resume offsets and fetch authoritative state. Uses ordinary publish authorization and relay, without a capability token or application sequence number.",
       "type": "object",
       "properties": {
-        "topic": { "type": "string", "minLength": 1, "pattern": "^(?!__)" },
+        "topic": { "type": "string", "minLength": 1, "not": { "pattern": "^__" } },
         "event": { "const": "__realtime.gap" },
         "data": {
           "type": "object",

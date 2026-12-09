@@ -307,6 +307,9 @@ export class CursorStreamEncodeDict extends CursorTimeEncodeDict {
 		this.schemaVersion = CURSOR_SCHEMA_VERSION_STREAM;
 		/** @type {Map<string, { x: ReturnType<typeof createStreamSlot>, y: ReturnType<typeof createStreamSlot> }>} */
 		this.slots = new Map();
+		this.onEvict = (evictedKey) => {
+			this.slots.delete(evictedKey);
+		};
 	}
 }
 
@@ -319,14 +322,18 @@ export class CursorStreamEncodeDict extends CursorTimeEncodeDict {
  * schemaVersion-3 frames. Reset on reconnect.
  */
 export class CursorDecodeDict extends KeyDecodeDict {
-	constructor() {
-		super();
+	/** @param {number} [maxEntries] */
+	constructor(maxEntries = DEFAULT_MAX_ENTRIES) {
+		super(maxEntries);
 		this.schemaVersion = CURSOR_SCHEMA_VERSION_DICT;
 		this.lastT = -1;
 		// Per-cursor value-stream state, the decode twin of the schemaVersion-4
 		// encoder's `slots`. Populated only by v4 frames; inert on older wires.
 		/** @type {Map<string, { x: ReturnType<typeof createStreamSlot>, y: ReturnType<typeof createStreamSlot> }>} */
 		this.slots = new Map();
+		this.onEvict = (evictedKey) => {
+			this.slots.delete(evictedKey);
+		};
 	}
 }
 
@@ -352,6 +359,10 @@ const readStamp = readDeltaStamp;
 function slotsFor(dict, key) {
 	let s = dict.slots.get(key);
 	if (s === undefined) {
+		const limit = dict.maxEntries ?? DEFAULT_MAX_ENTRIES;
+		if (!(dict.slots.size < limit)) {
+			throw new RangeError('wire: cursor stream slots capacity exceeded');
+		}
 		s = { x: createStreamSlot(), y: createStreamSlot() };
 		dict.slots.set(key, s);
 	}
@@ -383,6 +394,7 @@ export function encodeCursor(event, data, state) {
 		switch (event) {
 			case 'update': {
 				if (!data || typeof data.key !== 'string' || !isXY(data.data)) return null;
+				if (streamed && !(dict.maxEntries >= 1)) return null;
 				// A legacy update carries the full 16-byte roster key and two floats.
 				const w = new ByteWriter(dict ? 24 : 26);
 				w.u8(OP_UPDATE);
@@ -409,6 +421,13 @@ export function encodeCursor(event, data, state) {
 				for (let i = 0; i < data.length; i++) {
 					const e = data[i];
 					if (!e || typeof e.key !== 'string' || !isXY(e.data)) return null;
+				}
+				if (streamed && !(data.length <= dict.maxEntries)) {
+					const distinct = new Set();
+					for (let i = 0; i < data.length; i++) {
+						distinct.add(data[i].key);
+						if (!(distinct.size <= dict.maxEntries)) return null;
+					}
 				}
 				const w = new ByteWriter(16 + data.length * (dict ? 16 : 25));
 				w.u8(OP_BULK);

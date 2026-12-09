@@ -4,16 +4,19 @@
 // encode and that connection's client-side decode would.
 
 import { describe, it, expect } from 'vitest';
-import { buildBinaryFrame } from '../src/runtime/wire.js';
+import { buildBinaryFrame, ByteWriter, ByteReader } from '../src/runtime/wire.js';
+import { KeyEncodeDict, KeyDecodeDict, DEFAULT_MAX_ENTRIES } from '../src/runtime/keydict.js';
 import {
 	encodeCursor,
 	decodeCursor,
 	CursorEncodeDict,
+	CursorStreamEncodeDict,
 	CursorDecodeDict,
 	CURSOR_CAPABILITY,
 	CURSOR_SCHEMA_VERSION,
 	CURSOR_CAPABILITY_DICT,
-	CURSOR_SCHEMA_VERSION_DICT
+	CURSOR_SCHEMA_VERSION_DICT,
+	CURSOR_SCHEMA_VERSION_STREAM
 } from '../src/plugins/cursor/codec.js';
 
 const SV = CURSOR_SCHEMA_VERSION_DICT;
@@ -202,5 +205,75 @@ describe('cursor dictionary wire (schemaVersion 2)', () => {
 		const payload = encodeCursor('update', { key: 'x', data: { x: 1, y: 2 } }, enc);
 		const frame = buildBinaryFrame(CURSOR_SCHEMA_VERSION_DICT, 3, 5, payload);
 		expect(frame[1]).toBe(CURSOR_SCHEMA_VERSION_DICT);
+	});
+});
+
+describe('KeyEncodeDict / KeyDecodeDict capacity and eviction hooks', () => {
+	function keyAssignBytes(id, key) {
+		const w = new ByteWriter(16);
+		w.varint(0);
+		w.varint(id);
+		w.str(key);
+		return w.take();
+	}
+
+	it('enforces DEFAULT_MAX_ENTRIES (65,536) and custom maxEntries in KeyDecodeDict.readKey', () => {
+		const decDefault = new KeyDecodeDict();
+		expect(decDefault.maxEntries).toBe(DEFAULT_MAX_ENTRIES);
+		expect(DEFAULT_MAX_ENTRIES).toBe(65536);
+
+		// Highest valid id (65535) succeeds; 65536 throws RangeError without inserting.
+		expect(decDefault.readKey(new ByteReader(keyAssignBytes(DEFAULT_MAX_ENTRIES - 1, 'ok')))).toBe('ok');
+		expect(() => decDefault.readKey(new ByteReader(keyAssignBytes(DEFAULT_MAX_ENTRIES, 'oob')))).toThrow(RangeError);
+		expect(decDefault.byId.has(DEFAULT_MAX_ENTRIES)).toBe(false);
+
+		const decSmall = new KeyDecodeDict(2);
+		expect(decSmall.readKey(new ByteReader(keyAssignBytes(0, 'a')))).toBe('a');
+		expect(decSmall.readKey(new ByteReader(keyAssignBytes(1, 'b')))).toBe('b');
+		expect(() => decSmall.readKey(new ByteReader(keyAssignBytes(2, 'c')))).toThrow(RangeError);
+		expect(decSmall.byId.size).toBe(2);
+	});
+
+	it('invokes onEvict in lockstep on KeyEncodeDict and KeyDecodeDict when reusing an id', () => {
+		const encEvicted = [];
+		const decEvicted = [];
+		const enc = new KeyEncodeDict(2, (key, id) => encEvicted.push([key, id]));
+		const dec = new KeyDecodeDict(2, (key, id) => decEvicted.push([key, id]));
+
+		for (const key of ['a', 'b', 'c', 'd']) {
+			enc.beginFrame();
+			const w = new ByteWriter(16);
+			enc.writeKey(w, key);
+			expect(dec.readKey(new ByteReader(w.take()))).toBe(key);
+		}
+		expect(encEvicted).toEqual([['a', 0], ['b', 1]]);
+		expect(decEvicted).toEqual([['a', 0], ['b', 1]]);
+
+		// Re-assigning the same key to its existing id does not fire onEvict.
+		expect(dec.readKey(new ByteReader(keyAssignBytes(0, 'c')))).toBe('c');
+		expect(decEvicted).toEqual([['a', 0], ['b', 1]]);
+	});
+
+	it('keeps CursorStreamEncodeDict and CursorDecodeDict slots lockstepped and bounded on LRU eviction', () => {
+		let t = 1000;
+		const enc = new CursorStreamEncodeDict(() => (t += 16), 2);
+		const dec = new CursorDecodeDict(2);
+
+		for (const [key, x, y] of [
+			['a', 10, 20],
+			['b', 30, 40],
+			['a', 11, 21],
+			['c', 50, 60], // evicts b
+			['b', 99, 88], // re-appears fresh, evicts a
+			['a', 1, 2]    // re-appears fresh, evicts c
+		]) {
+			const payload = encodeCursor('update', { key, data: { x, y } }, enc);
+			expect(payload).not.toBeNull();
+			const decoded = decodeCursor(payload, dec, CURSOR_SCHEMA_VERSION_STREAM);
+			expect(decoded?.data).toEqual({ key, data: { x, y } });
+			expect(enc.slots.size).toBeLessThanOrEqual(2);
+			expect(dec.slots.size).toBeLessThanOrEqual(2);
+			expect([...enc.slots.keys()].sort()).toEqual([...dec.slots.keys()].sort());
+		}
 	});
 });

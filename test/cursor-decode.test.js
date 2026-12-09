@@ -6,6 +6,10 @@
 
 import { describe, it, expect, vi } from 'vitest';
 import { applyEvent, mergeOutput, sweepExpired, sweepRoster } from '../src/plugins/cursor/decode.js';
+import { ByteWriter } from '../src/runtime/wire.js';
+import { BitWriter } from '../src/runtime/wire-bits.js';
+import { createStreamSlot, writeStreamValue } from '../src/runtime/wire-stream.js';
+import { DEFAULT_MAX_ENTRIES } from '../src/runtime/keydict.js';
 import {
 	decodeCursor,
 	encodeCursor,
@@ -286,5 +290,76 @@ describe('decodeCursor count bounds', () => {
 		// Second identical frame encodes every position in 4 bits (dod === 0 for x and y).
 		const minimalStream = encodeCursor('bulk', entries, enc);
 		expect(decodeCursor(minimalStream, dec, CURSOR_SCHEMA_VERSION_STREAM)?.data).toEqual(entries);
+	});
+});
+
+describe('decodeCursor stateful dictionary bounds', () => {
+	function inlineStreamUpdate(key, x, y, stamp = 0) {
+		const w = new ByteWriter(32);
+		w.u8(1); // OP_UPDATE
+		w.varint(stamp);
+		w.varint(1); // INLINE keyref (v === 1)
+		w.str(key);
+		const bw = new BitWriter();
+		writeStreamValue(bw, createStreamSlot(), Math.fround(x));
+		writeStreamValue(bw, createStreamSlot(), Math.fround(y));
+		w.bytes(bw.finish());
+		return w.take();
+	}
+
+	function keyAssignDictUpdate(id, key, x, y) {
+		const w = new ByteWriter(32);
+		w.u8(1); // OP_UPDATE
+		w.varint(0); // KEY-ASSIGN (v === 0)
+		w.varint(id);
+		w.str(key);
+		w.f32(x);
+		w.f32(y);
+		return w.take();
+	}
+
+	it('rejects KEY-ASSIGN ids at or above the 65,536 dictionary cap', () => {
+		const dec = new CursorDecodeDict();
+		expect(decodeCursor(keyAssignDictUpdate(DEFAULT_MAX_ENTRIES - 1, 'edge', 1, 2), dec, CURSOR_SCHEMA_VERSION_DICT))
+			.toEqual({ event: 'update', data: { key: 'edge', data: { x: 1, y: 2 } } });
+		expect(decodeCursor(keyAssignDictUpdate(DEFAULT_MAX_ENTRIES, 'overflow', 1, 2), dec, CURSOR_SCHEMA_VERSION_DICT))
+			.toBeNull();
+		expect(dec.byId.has(DEFAULT_MAX_ENTRIES)).toBe(false);
+	});
+
+	it('bounds CursorDecodeDict.slots against adversarial INLINE (v === 1) key floods', () => {
+		const dec = new CursorDecodeDict(3);
+		for (let i = 0; i < 3; i++) {
+			const res = decodeCursor(inlineStreamUpdate(`k${i}`, i, i + 1, i === 0 ? 1000 : 16), dec, CURSOR_SCHEMA_VERSION_STREAM);
+			expect(res?.data).toEqual({ key: `k${i}`, data: { x: i, y: i + 1 } });
+		}
+		expect(dec.slots.size).toBe(3);
+
+		// A 4th distinct INLINE key exceeds the cap and fails cleanly without growing slots.
+		expect(decodeCursor(inlineStreamUpdate('k3', 9, 9, 16), dec, CURSOR_SCHEMA_VERSION_STREAM)).toBeNull();
+		expect(dec.slots.size).toBe(3);
+		expect(dec.slots.has('k3')).toBe(false);
+
+		// Default cap enforces DEFAULT_MAX_ENTRIES (65,536) on CursorDecodeDict.slots.
+		const decDefault = new CursorDecodeDict();
+		for (let i = 0; i < DEFAULT_MAX_ENTRIES; i++) {
+			decDefault.slots.set(`p${i}`, { x: createStreamSlot(), y: createStreamSlot() });
+		}
+		expect(decodeCursor(inlineStreamUpdate('overflow', 1, 2, 1000), decDefault, CURSOR_SCHEMA_VERSION_STREAM)).toBeNull();
+		expect(decDefault.slots.size).toBe(DEFAULT_MAX_ENTRIES);
+	});
+
+	it('falls back cleanly without mutating encoder state when a streamed bulk exceeds maxEntries distinct keys', () => {
+		let t = 1000;
+		const enc = new CursorStreamEncodeDict(() => (t += 16), 2);
+		const entries = [
+			{ key: 'a', data: { x: 1, y: 2 } },
+			{ key: 'b', data: { x: 3, y: 4 } },
+			{ key: 'c', data: { x: 5, y: 6 } }
+		];
+		expect(encodeCursor('bulk', entries, enc)).toBeNull();
+		expect(enc.byKey.size).toBe(0);
+		expect(enc.slots.size).toBe(0);
+		expect(enc.lastT).toBe(-1);
 	});
 });

@@ -154,7 +154,7 @@ function ingressBindPolicy(handler) {
  * @returns {boolean | null} null when the registered owner refuses the binding
  */
 export function bindIngress(ud, ws, id, kind, target) {
-	if (!Number.isSafeInteger(id) || id < 0) return false;
+	if (!Number.isSafeInteger(id) || id < 1) return false;
 	const handler = getIngress(kind);
 	if (!handler) return false;
 	let map = ud[WS_INGRESS_BINDINGS];

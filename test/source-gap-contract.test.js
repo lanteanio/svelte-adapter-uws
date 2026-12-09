@@ -26,13 +26,16 @@ describe('external-source gap envelope', () => {
 		expect(validate({ type: 'batch', events: [{ topic: 'todos', event: '__realtime.gap', data: {} }] })).toBe(false);
 	});
 
-	it('keeps sequenced game fan-out with the same name distinct from a notice', () => {
+	it('keeps sequenced game fan-out and control frames with the same name distinct from a notice', () => {
 		const game = { topic: 'room', event: '__realtime.gap', data: null, seq: 1, id: 'input' };
 		expect(validate(game)).toBe(true);
 		expect(validateNotice(game)).toBe(false);
-		const control = { type: 'application', topic: 'room', event: '__realtime.gap', data: { source: 'database-notify' } };
-		expect(validate(control)).toBe(true);
-		expect(validateNotice(control)).toBe(false);
+		const appControl = { type: 'application', topic: 'room', event: '__realtime.gap', data: { source: 'database-notify' } };
+		expect(validate(appControl)).toBe(false);
+		expect(validateNotice(appControl)).toBe(false);
+		const coreControl = { type: 'request', ref: 1, topic: 'room', event: '__realtime.gap', data: { source: 'database-notify' } };
+		expect(validate(coreControl)).toBe(true);
+		expect(validateNotice(coreControl)).toBe(false);
 	});
 });
 

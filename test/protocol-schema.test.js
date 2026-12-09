@@ -81,11 +81,14 @@ const binaryVector = JSON.parse(readFileSync(new URL('../test-vectors/binary.jso
 const generationVector = JSON.parse(readFileSync(new URL('../test-vectors/generation.json', import.meta.url), 'utf8'));
 const streamVector = JSON.parse(readFileSync(new URL('../test-vectors/webtransport-stream.json', import.meta.url), 'utf8'));
 
-// A minimal JSON Schema validator covering exactly the subset protocol.schema.json
-// uses: $ref (local), type (string or array), const, enum, minimum, exclusiveMinimum, required, properties,
-// additionalProperties (false only), items, oneOf, and the empty schema {} (matches anything). Kept dependency-free
-// so the schema is enforced in CI without pulling a validator into the tree; a
-// third party validates the same schema with any standard tool.
+// A minimal JSON Schema validator covering the subset protocol.schema.json
+// uses: boolean schemas (true/false), $ref (local), type (string or array),
+// const, enum, minimum, maximum, exclusiveMinimum, minLength, pattern, not,
+// required, dependentRequired, properties, additionalProperties (false only),
+// items, oneOf, anyOf, allOf, if/then/else, and the empty schema {} (matches
+// anything). Kept dependency-free so the schema is enforced in CI without
+// pulling a validator into the tree; a third party validates the same schema
+// with any standard tool.
 function resolveRef(ref) {
 	if (!ref.startsWith('#/')) throw new Error('only local refs supported: ' + ref);
 	let node = root;
@@ -111,8 +114,10 @@ function matchesType(want, v) {
 }
 
 function validate(schema, value, path = '$') {
-	if (schema.$ref) return validate(resolveRef(schema.$ref), value, path);
+	if (schema === true) return [];
+	if (schema === false) return [`${path}: forbidden by false schema`];
 	const errors = [];
+	if (schema.$ref) errors.push(...validate(resolveRef(schema.$ref), value, path));
 	// Empty schema {} matches anything.
 	if (schema.type && !matchesType(schema.type, value)) {
 		errors.push(`${path}: expected type ${JSON.stringify(schema.type)}, got ${typeOf(value)}`);
@@ -133,25 +138,34 @@ function validate(schema, value, path = '$') {
 	if ('exclusiveMinimum' in schema && typeof value === 'number' && value <= schema.exclusiveMinimum) {
 		errors.push(`${path}: ${value} <= exclusiveMinimum ${schema.exclusiveMinimum}`);
 	}
+	if ('minLength' in schema && typeof value === 'string' && value.length < schema.minLength) {
+		errors.push(`${path}: length ${value.length} < minLength ${schema.minLength}`);
+	}
+	if ('pattern' in schema && typeof value === 'string' && !new RegExp(schema.pattern).test(value)) {
+		errors.push(`${path}: ${JSON.stringify(value)} does not match pattern ${JSON.stringify(schema.pattern)}`);
+	}
+	if ('not' in schema && validate(schema.not, value, path).length === 0) {
+		errors.push(`${path}: must not match "not" subschema`);
+	}
 	if (schema.required) {
 		for (const key of schema.required) {
-			if (value == null || typeof value !== 'object' || !(key in value)) {
+			if (value == null || typeof value !== 'object' || Array.isArray(value) || !Object.hasOwn(value, key)) {
 				errors.push(`${path}: missing required "${key}"`);
 			}
 		}
 	}
 	if (schema.dependentRequired && value && typeof value === 'object' && !Array.isArray(value)) {
 		for (const [key, deps] of Object.entries(schema.dependentRequired)) {
-			if (key in value) {
+			if (Object.hasOwn(value, key)) {
 				for (const dep of deps) {
-					if (!(dep in value)) errors.push(`${path}: "${key}" requires "${dep}"`);
+					if (!Object.hasOwn(value, dep)) errors.push(`${path}: "${key}" requires "${dep}"`);
 				}
 			}
 		}
 	}
 	if (schema.properties && value && typeof value === 'object' && !Array.isArray(value)) {
 		for (const [key, sub] of Object.entries(schema.properties)) {
-			if (key in value) errors.push(...validate(sub, value[key], `${path}.${key}`));
+			if (Object.hasOwn(value, key)) errors.push(...validate(sub, value[key], `${path}.${key}`));
 		}
 	}
 	if (schema.additionalProperties === false && schema.properties && value && typeof value === 'object' && !Array.isArray(value)) {
@@ -162,10 +176,25 @@ function validate(schema, value, path = '$') {
 	if (schema.items && Array.isArray(value)) {
 		value.forEach((el, i) => errors.push(...validate(schema.items, el, `${path}[${i}]`)));
 	}
+	if (schema.allOf) {
+		for (const sub of schema.allOf) errors.push(...validate(sub, value, path));
+	}
+	if (schema.anyOf) {
+		if (!schema.anyOf.some((sub) => validate(sub, value, path).length === 0)) {
+			errors.push(`${path}: matched 0 of anyOf`);
+		}
+	}
 	if (schema.oneOf) {
 		const matches = schema.oneOf.filter((sub) => validate(sub, value, path).length === 0);
 		if (matches.length !== 1) {
 			errors.push(`${path}: matched ${matches.length} of oneOf (expected exactly 1)`);
+		}
+	}
+	if ('if' in schema) {
+		if (validate(schema.if, value, path).length === 0) {
+			if ('then' in schema) errors.push(...validate(schema.then, value, path));
+		} else if ('else' in schema) {
+			errors.push(...validate(schema.else, value, path));
 		}
 	}
 	return errors;
@@ -220,9 +249,84 @@ describe('protocol.schema.json (the Lantean protocol, revision 1)', () => {
 		expect(frame).toEqual({ type: 'ingress-refused', id: 12 });
 		expect(validate(root, frame)).toEqual([]);
 		expect(validate(root.$defs['ingress-refused'], frame)).toEqual([]);
-		for (const malformed of [{ type: frame.type }, { ...frame, id: '12' }, { ...frame, id: 12.5 }]) {
+		for (const malformed of [{ type: frame.type }, { ...frame, id: '12' }, { ...frame, id: 12.5 }, { ...frame, id: 0 }, { ...frame, id: -1 }]) {
 			expect(isValid(root, malformed)).toBe(false);
 		}
+	});
+
+	it('uses only RE2-compatible patterns (no lookarounds) anywhere in protocol.schema.json', () => {
+		const patterns = [];
+		const collect = (node, path = '$') => {
+			if (!node || typeof node !== 'object') return;
+			if (Array.isArray(node)) {
+				node.forEach((item, i) => collect(item, `${path}[${i}]`));
+				return;
+			}
+			for (const [key, val] of Object.entries(node)) {
+				if (key === 'pattern' && typeof val === 'string') patterns.push({ path: `${path}.pattern`, pattern: val });
+				else collect(val, `${path}.${key}`);
+			}
+		};
+		collect(root);
+		expect(patterns.length).toBeGreaterThanOrEqual(2);
+		for (const { path, pattern } of patterns) {
+			expect(pattern, `${path} contains RE2-incompatible lookaround`).not.toMatch(/\(\?[=!<]/);
+		}
+		// Verify source-gap-event enforces non-__ topic via { not: { pattern: "^__" } }.
+		expect(isValid(root, { topic: 'todos', event: '__realtime.gap', data: { source: 'db' } })).toBe(true);
+		expect(isValid(root, { topic: '__presence:todos', event: '__realtime.gap', data: { source: 'db' } })).toBe(false);
+		expect(isValid(root, { topic: '', event: '__realtime.gap', data: { source: 'db' } })).toBe(false);
+	});
+
+	it('validates error.topic, targetless ingress-bind, float data-event.id, and excludes type from data-event', () => {
+		expect(validate(root, { type: 'error', code: 'RECOVER_REQUIRES_REF', topic: 'room:1' })).toEqual([]);
+		expect(validate(root, { type: 'error', code: 'RECOVER_REQUIRES_REF', topic: null })).toEqual([]);
+		expect(isValid(root, { type: 'error', code: 'RECOVER_REQUIRES_REF', topic: 42 })).toBe(false);
+
+		expect(validate(root, { type: 'ingress-bind', id: 1, kind: 'game:1' })).toEqual([]);
+		expect(validate(root, { type: 'ingress-bind', id: 4294967299, kind: 'smooth.command:1', target: { topic: 'arena:1' } })).toEqual([]);
+		expect(isValid(root, { type: 'ingress-bind', id: 0, kind: 'game:1' })).toBe(false);
+		expect(isValid(root, { type: 'ingress-bound', id: 0 })).toBe(false);
+
+		expect(validate(root, { topic: 'arena:1', event: 'move', data: { dx: 2 }, seq: 3, id: 2.5 })).toEqual([]);
+		expect(validate(root, { topic: 'arena:1', event: 'move', data: { dx: 2 }, seq: 3, id: 'turn-3' })).toEqual([]);
+		expect(isValid(root, { type: 'application', topic: 'arena:1', event: 'move', data: null })).toBe(false);
+		expect(validate(root, { type: 'request', ref: 1, topic: 'arena:1', event: 'ping', data: null })).toEqual([]);
+	});
+
+	it('enforces safe integer bounds while allowing backend epochs up to MAX_SAFE_INTEGER', () => {
+		const MAX = Number.MAX_SAFE_INTEGER;
+		expect(validate(root, { type: 'subscribe', topic: 'a', ref: 1, recover: { offset: 0, epoch: 1720094400000 } })).toEqual([]);
+		expect(validate(root, { type: 'subscribed', topic: 'a', ref: 1, epoch: MAX })).toEqual([]);
+		expect(isValid(root, { type: 'subscribe', topic: 'a', ref: 1, recover: { offset: -1 } })).toBe(false);
+		expect(isValid(root, { type: 'subscribe', topic: 'a', ref: 1, recover: { offset: 0, epoch: -1 } })).toBe(false);
+		expect(isValid(root, { type: 'subscribed', topic: 'a', ref: 1, epoch: -1 })).toBe(false);
+		expect(isValid(root, { type: 'subscribed', topic: 'a', ref: 1, epoch: MAX + 1 })).toBe(false);
+		expect(isValid(root, { type: 'wire-id', topic: 'a', id: 0 })).toBe(false);
+		expect(isValid(root, { type: 'wire-id', topic: 'a', id: -1 })).toBe(false);
+		expect(validate(root, { type: 'wire-id', topic: 'a', id: MAX })).toEqual([]);
+		expect(isValid(root, { type: 'lease', count: -1, ttlMs: 1000 })).toBe(false);
+		expect(isValid(root, { type: 'lease', count: 1, ttlMs: -1 })).toBe(false);
+		expect(validate(root, { type: 'lease', count: 0, ttlMs: 0 })).toEqual([]);
+		expect(isValid(root, { type: 'request-n', n: 0 })).toBe(false);
+		expect(isValid(root, { type: 'request-n', n: 1, queued: -1 })).toBe(false);
+		expect(validate(root, { type: 'request-n', n: 1, queued: 0 })).toEqual([]);
+		expect(isValid(root, { type: 'error', code: 'CONTROL_FRAME_TOO_LARGE', limit: -1, size: 10 })).toBe(false);
+		expect(isValid(root, { type: 'error', code: 'CONTROL_FRAME_TOO_LARGE', limit: 8192, size: -1 })).toBe(false);
+		expect(isValid(root, { topic: 'a', event: 'e', seq: 0 })).toBe(false);
+		expect(isValid(root, { topic: 'a', event: 'e', seq: -1 })).toBe(false);
+		expect(isValid(root, { topic: 'a', event: 'e', seq: MAX + 1 })).toBe(false);
+	});
+
+	it('documents canonical <=8-byte varints and the 65,536 stateful decoder dictionary cap in section 6.3', () => {
+		const section63 = flatProtocol.slice(flatProtocol.indexOf('### 6.3 '), flatProtocol.indexOf('### 6.4 '));
+		expect(section63).toContain('0..2^53 - 1');
+		expect(section63).toContain('9007199254740991');
+		expect(section63).toContain('at most 8 bytes long');
+		expect(section63).toContain('<= 0x0f');
+		expect(section63).toContain('non-canonical overlong encodings');
+		expect(section63).toContain('**65,536** entries');
+		expect(section63).toContain('>= 65536');
 	});
 });
 

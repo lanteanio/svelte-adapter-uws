@@ -1,4 +1,8 @@
 import { describe, it, expect } from 'vitest';
+import { ByteWriter } from '../src/runtime/wire.js';
+import { BitWriter } from '../src/runtime/wire-bits.js';
+import { createStreamSlot, writeStreamValue } from '../src/runtime/wire-stream.js';
+import { DEFAULT_MAX_ENTRIES } from '../src/runtime/keydict.js';
 import {
 	encodeSmooth,
 	decodeSmooth,
@@ -576,5 +580,182 @@ describe('field-delta __proto__ field names (JSON.parse parity)', () => {
 		expect(Object.prototype.hasOwnProperty.call(data, '__proto__')).toBe(true);
 		expect(data.__proto__).toBe(3);
 		expect(Object.getPrototypeOf(data)).toBe(Object.prototype);
+	});
+});
+
+describe('smooth stateful dictionary bounds', () => {
+	function inlineDeltaFrame(key, field, value, stamp = 0) {
+		const w = new ByteWriter(32);
+		w.u8(5); // OP_STATE_DELTA
+		w.varint(stamp);
+		w.varint(1); // INLINE entity key (v === 1)
+		w.str(key);
+		w.varint(1); // nNum = 1
+		w.varint(1); // INLINE field name (v === 1)
+		w.str(field);
+		w.varint(0); // nLit = 0
+		w.varint(0); // nRem = 0
+		const bw = new BitWriter();
+		writeStreamValue(bw, createStreamSlot(), value);
+		w.bytes(bw.finish());
+		return w.take();
+	}
+
+	function inlineBatchDeltaFrame(entries, stamp = 0) {
+		const w = new ByteWriter(64);
+		w.u8(7); // OP_UPDATE_BATCH
+		w.varint(stamp);
+		w.varint(entries.length);
+		const bw = new BitWriter();
+		for (const { key, field, value } of entries) {
+			w.u8(5); // OP_STATE_DELTA
+			w.varint(1); // INLINE entity key
+			w.str(key);
+			w.varint(1); // nNum = 1
+			w.varint(1); // INLINE field name
+			w.str(field);
+			w.varint(0); // nLit = 0
+			w.varint(0); // nRem = 0
+			writeStreamValue(bw, createStreamSlot(), value);
+		}
+		w.bytes(bw.finish());
+		return w.take();
+	}
+
+	it('rejects KEY-ASSIGN ids >= 65,536 on both entity keys and field names', () => {
+		const dec = new SmoothDecodeDict();
+		// Entity key id === 65536 on OP_XY
+		const badEntity = new ByteWriter(24);
+		badEntity.u8(2); // OP_XY
+		badEntity.varint(1000);
+		badEntity.varint(0); // KEY-ASSIGN
+		badEntity.varint(DEFAULT_MAX_ENTRIES);
+		badEntity.str('k');
+		badEntity.f32(1);
+		badEntity.f32(2);
+		expect(decodeSmooth(badEntity.take(), dec)).toBeNull();
+		expect(dec.byId.size).toBe(0);
+
+		// Field name id === 65536 on OP_STATE_DELTA
+		const badField = new ByteWriter(24);
+		badField.u8(5); // OP_STATE_DELTA
+		badField.varint(1000);
+		badField.varint(1); // INLINE entity key
+		badField.str('k');
+		badField.varint(1); // nNum = 1
+		badField.varint(0); // KEY-ASSIGN field
+		badField.varint(DEFAULT_MAX_ENTRIES);
+		badField.str('hp');
+		badField.varint(0);
+		badField.varint(0);
+		const bw = new BitWriter();
+		writeStreamValue(bw, createStreamSlot(), 10);
+		badField.bytes(bw.finish());
+		expect(decodeSmooth(badField.take(), dec)).toBeNull();
+		expect(dec.fields.byId.size).toBe(0);
+		expect(dec.baseline.size).toBe(0);
+	});
+
+	it('bounds SmoothDecodeDict baseline, slots, and lastNum against adversarial INLINE key floods', () => {
+		const dec = new SmoothDecodeDict(3);
+		for (let i = 0; i < 3; i++) {
+			const out = decodeSmooth(inlineDeltaFrame(`e${i}`, 'hp', 10 + i, i === 0 ? 1000 : 16), dec);
+			expect(out?.data).toEqual({ key: `e${i}`, data: { hp: 10 + i } });
+		}
+		expect(dec.baseline.size).toBe(3);
+		expect(dec.slots.size).toBe(3);
+		expect(dec.lastNum.size).toBe(3);
+
+		// A 4th distinct INLINE key on OP_STATE_DELTA is rejected cleanly.
+		expect(decodeSmooth(inlineDeltaFrame('e3', 'hp', 99, 16), dec)).toBeNull();
+		expect(dec.baseline.size).toBe(3);
+		expect(dec.slots.size).toBe(3);
+		expect(dec.lastNum.size).toBe(3);
+
+		// Same bound applies inside OP_UPDATE_BATCH.
+		expect(decodeSmooth(inlineBatchDeltaFrame([{ key: 'e4', field: 'hp', value: 50 }], 16), dec)).toBeNull();
+		expect(dec.baseline.size).toBe(3);
+
+		// Default SmoothDecodeDict cap enforces DEFAULT_MAX_ENTRIES (65,536).
+		const decDefault = new SmoothDecodeDict();
+		for (let i = 0; i < DEFAULT_MAX_ENTRIES; i++) {
+			decDefault.baseline.set(`k${i}`, { hp: i });
+		}
+		expect(decodeSmooth(inlineDeltaFrame('overflow', 'hp', 1, 1000), decDefault)).toBeNull();
+		expect(decDefault.baseline.size).toBe(DEFAULT_MAX_ENTRIES);
+	});
+
+	it('stays in lockstep across single-entity and update-batch LRU eviction with symmetric dicts', () => {
+		const enc = new SmoothEncodeDict(scriptedTime([1000, 1016, 1032, 1048, 1064, 1080]), 2);
+		const dec = new SmoothDecodeDict(2);
+
+		// Seed two keys (fills symmetric id space of 2; uses 2 non-{x,y} fields so field-delta runs).
+		const f1 = encodeSmooth('update-batch', {
+			updates: [
+				{ key: 'a', data: { hp: 100, mp: 20 } },
+				{ key: 'b', data: { hp: 90, mp: 40 } }
+			]
+		}, enc);
+		expect(decodeSmooth(f1, dec)?.data.updates).toEqual([
+			{ key: 'a', data: { hp: 100, mp: 20 } },
+			{ key: 'b', data: { hp: 90, mp: 40 } }
+		]);
+
+		// Batch introducing 'c' while updating 'a' (repeating its numeric set via OP_STATE_DELTA_SAME):
+		// pinning 'a' ensures 'b' is evicted instead of 'a', so Pass 1's plan for 'a' stays valid and
+		// both encoder and decoder clear 'b' in lockstep.
+		const f2 = encodeSmooth('update-batch', {
+			updates: [
+				{ key: 'c', data: { hp: 80, mp: 60 } },
+				{ key: 'a', data: { hp: 95, mp: 25 } }
+			]
+		}, enc);
+		expect(decodeSmooth(f2, dec)?.data.updates).toEqual([
+			{ key: 'c', data: { hp: 80, mp: 60 } },
+			{ key: 'a', data: { hp: 95, mp: 25 } }
+		]);
+		for (const d of [enc, dec]) {
+			expect(d.baseline.size).toBeLessThanOrEqual(2);
+			expect(d.slots.size).toBeLessThanOrEqual(2);
+			expect(d.lastNum.size).toBeLessThanOrEqual(2);
+		}
+		expect([...enc.baseline.keys()].sort()).toEqual(['a', 'c']);
+		expect([...dec.baseline.keys()].sort()).toEqual(['a', 'c']);
+
+		// Sequential single-entity updates past the symmetric cap evict LRU cleanly on both ends,
+		// and a previously evicted key ('b') re-enters as first-sight with full reconstruction.
+		for (const [key, data] of [
+			['d', { hp: 70, mp: 10 }],
+			['b', { hp: 60, mp: 12 }],
+			['a', { hp: 50, mp: 14 }]
+		]) {
+			const frame = encodeSmooth('update', { key, data }, enc);
+			expect(frame).not.toBeNull();
+			expect(decodeSmooth(frame, dec)?.data).toEqual({ key, data });
+			for (const d of [enc, dec]) {
+				expect(d.baseline.size).toBeLessThanOrEqual(2);
+				expect(d.slots.size).toBeLessThanOrEqual(2);
+				expect(d.lastNum.size).toBeLessThanOrEqual(2);
+			}
+			expect([...enc.baseline.keys()].sort()).toEqual([...dec.baseline.keys()].sort());
+		}
+
+		// A batch larger than maxEntries returns null without mutating encoder state.
+		const beforeKeys = [...enc.baseline.keys()].sort();
+		const beforeT = enc.lastT;
+		expect(encodeSmooth('update-batch', {
+			updates: [
+				{ key: 'k1', data: { hp: 1, mp: 2 } },
+				{ key: 'k2', data: { hp: 2, mp: 3 } },
+				{ key: 'k3', data: { hp: 3, mp: 4 } }
+			]
+		}, enc)).toBeNull();
+		expect([...enc.baseline.keys()].sort()).toEqual(beforeKeys);
+		expect(enc.lastT).toBe(beforeT);
+
+		// A zero-capacity dict declines single updates before advancing lastT.
+		const zeroEnc = new SmoothEncodeDict(scriptedTime([5000]), 0);
+		expect(encodeSmooth('update', { key: 'x', data: { hp: 1, mp: 2 } }, zeroEnc)).toBeNull();
+		expect(zeroEnc.lastT).toBe(-1);
 	});
 });

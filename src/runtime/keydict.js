@@ -52,9 +52,14 @@ export const DEFAULT_MAX_ENTRIES = 65536;
  * frame carries a 1-2 byte ref rather than the full key string on every entry.
  */
 export class KeyEncodeDict {
-	/** @param {number} [maxEntries] */
-	constructor(maxEntries = DEFAULT_MAX_ENTRIES) {
+	/**
+	 * @param {number} [maxEntries]
+	 * @param {(evictedKey: string, reusedId: number) => void} [onEvict]
+	 */
+	constructor(maxEntries = DEFAULT_MAX_ENTRIES, onEvict = undefined) {
 		this.maxEntries = maxEntries;
+		/** @type {((evictedKey: string, reusedId: number) => void) | undefined} */
+		this.onEvict = onEvict;
 		/** @type {Map<string, { id: number, lastUsed: number }>} */
 		this.byKey = new Map();
 		this.nextId = 0;
@@ -114,6 +119,7 @@ export class KeyEncodeDict {
 		}
 		if (victimId < 0) return -1;
 		this.byKey.delete(victimKey);
+		if (this.onEvict) this.onEvict(victimKey, victimId);
 		return victimId;
 	}
 }
@@ -124,7 +130,14 @@ export class KeyEncodeDict {
  * `Map.get` and no per-entry string decode. Reset on reconnect.
  */
 export class KeyDecodeDict {
-	constructor() {
+	/**
+	 * @param {number} [maxEntries]
+	 * @param {(prevKey: string, id: number) => void} [onEvict]
+	 */
+	constructor(maxEntries = DEFAULT_MAX_ENTRIES, onEvict = undefined) {
+		this.maxEntries = maxEntries;
+		/** @type {((prevKey: string, id: number) => void) | undefined} */
+		this.onEvict = onEvict;
 		/** @type {Map<number, string>} */
 		this.byId = new Map();
 	}
@@ -142,8 +155,16 @@ export class KeyDecodeDict {
 		if (v === 0) {
 			const id = r.varint();
 			if (!Number.isSafeInteger(id)) throw new RangeError('wire: key id varint overflow');
+			if (!(id >= 0 && id < this.maxEntries)) throw new RangeError('wire: key id out of range');
 			const key = r.str();
+			const prev = this.byId.get(id);
+			if (prev === undefined && !(this.byId.size < this.maxEntries)) {
+				throw new RangeError('wire: key dictionary capacity exceeded');
+			}
 			this.byId.set(id, key);
+			if (prev !== undefined && prev !== key && this.onEvict) {
+				this.onEvict(prev, id);
+			}
 			return key;
 		}
 		if (v === 1) return r.str();

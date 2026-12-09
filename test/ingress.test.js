@@ -254,6 +254,16 @@ describe('bindIngress', () => {
 		expect(gameBindTarget).toBeUndefined();
 		expect(ud[WS_INGRESS_BINDINGS].get(4).target).toBeUndefined();
 	});
+	it('rejects id 0 and non-positive or non-safe integer ids', () => {
+		registerIngress('k:1', { decode: (p) => p, route: () => {} });
+		const ud = {};
+		const ws = mockWs(ud);
+		for (const badId of [0, -1, 1.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1, '1']) {
+			expect(bindIngress(ud, ws, badId, 'k:1', {})).toBe(false);
+		}
+		expect(ud[WS_INGRESS_BINDINGS]).toBeUndefined();
+		expect(bindIngress(ud, ws, 1, 'k:1', {})).toBe(true);
+	});
 	it('stores a binding for a known kind and returns true', () => {
 		registerIngress('k:1', { decode: (p) => p, route: () => {} });
 		const ud = {};

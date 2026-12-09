@@ -560,7 +560,7 @@ the ignore rule is what makes adding one safe.
 | Frame | Dir | Shape |
 |---|---|---|
 | `ingress-ok` | s->c | `{"type":"ingress-ok"}` |
-| `ingress-bind` | c->s | `{"type":"ingress-bind","id":<int>,"kind":"<string>","target":<any>}` |
+| `ingress-bind` | c->s | `{"type":"ingress-bind","id":<int>,"kind":"<string>","target"?:<any>}` |
 | `ingress-bound` | s->c | `{"type":"ingress-bound","id":<int>}` |
 | `ingress-refused` | s->c | `{"type":"ingress-refused","id":<int>}` |
 
@@ -756,7 +756,7 @@ The carrier for every published event. It has no `type` field - it is identified
 by the presence of `topic` + `event`:
 
 ```
-{"topic":"<string>","event":"<string>","data":<any>,"seq"?:<int>,"epoch"?:<int>,"j"?:<number>,"id"?:<int|string>}
+{"topic":"<string>","event":"<string>","data":<any>,"seq"?:<int>,"epoch"?:<int>,"j"?:<number>,"id"?:<number|string>}
 ```
 
 - `data` is any JSON value (or `null`).
@@ -977,15 +977,34 @@ record every `wire-id` mapping on arrival.
 
 The framework helpers a plugin codec builds on:
 
-- **varint** - unsigned LEB128: 7 data bits per byte, least-significant byte
-  first, continuation bit `0x80` set on every byte but the last. A decoder MUST
-  advance the accumulated value by multiplication/division (or 64-bit-safe math),
-  NOT a 32-bit shift, so values above 2^32 (section 6.2) round-trip exactly and a
-  sequence number is never truncated.
+- **varint** - canonical unsigned LEB128 carrying an unsigned safe integer in
+  `0..2^53 - 1` (`9007199254740991`): 7 data bits per byte, least-significant
+  byte first, continuation bit `0x80` set on every byte but the last. Because
+  values above `2^53 - 1` cannot be represented, a canonical varint is at most
+  8 bytes long, with byte index 7 (the 8th byte) carrying at most 4 payload bits
+  (`<= 0x0f`, continuation bit clear). Senders MUST emit the minimal canonical
+  form. Decoders MUST advance the accumulated value by multiplication/division
+  (or 64-bit-safe math), NOT a 32-bit shift, so values above 2^32 (section 6.2)
+  round-trip exactly and a sequence number is never truncated, and MUST reject
+  varints exceeding 8 bytes, values exceeding `2^53 - 1` (8th byte `> 0x0f`),
+  and non-canonical overlong encodings (a multi-byte varint whose trailing byte
+  is `0x00`).
 - **f32** - 4-byte big-endian IEEE-754 single precision.
 - **f64** - 8-byte big-endian IEEE-754 double precision.
 - **str** - a varint byte-length prefix followed by that many UTF-8 bytes (not
   null-terminated).
+- **Per-connection key dictionaries (stateful codecs)** - stateful binary codecs
+  (such as `cursor.protocol:3`+ and `smooth.protocol:1`) intern repeated key and
+  field-name strings into per-connection short-id dictionaries (`v == 0`
+  `KEY-ASSIGN` binding `id -> key`, `v == 1` `INLINE` key without binding,
+  `v >= 2` `REF` resolving `id = v - 2`). Each dictionary id space is bounded to
+  at most **65,536** entries (`0..65535`). Decoders MUST reject any `KEY-ASSIGN`
+  whose `id` is `>= 65536` or that would grow the dictionary past 65,536
+  entries. Re-assigning an existing `id` evicts the previously bound key; any
+  associated per-key codec state (such as cursor value-stream slots or smooth
+  delta state) MUST be evicted or bounded to the same 65,536-entry cap so
+  neither `KEY-ASSIGN` nor `INLINE` key floods can grow decoder memory
+  unboundedly.
 
 ### 6.4 Backward compatibility and degradation
 
