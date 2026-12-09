@@ -1,5 +1,15 @@
 import { describe, it, expect } from 'vitest';
-import { isSafeUrl, checkUrl, checkUrlResolved, classifyAddress, isAddressSafe } from '../src/safe-url.js';
+import { createServer } from 'node:http';
+import { request as httpRequest } from 'node:http';
+import {
+	isSafeUrl,
+	checkUrl,
+	checkUrlResolved,
+	classifyAddress,
+	isAddressSafe,
+	createPinnedLookup,
+	validateRedirectHop
+} from '../src/safe-url.js';
 
 describe('safe-url: blocked ranges (strict mode, the zero-config default)', () => {
 	it('blocks IPv4 loopback 127.0.0.0/8 and allows the just-outside member', () => {
@@ -118,7 +128,7 @@ describe('safe-url: blocked IPv6 ranges', () => {
 	});
 
 	it('allows a public IPv6 literal', () => {
-		expect(checkUrl('http://[2001:db8::1]/')).toEqual({ safe: true });
+		expect(checkUrl('http://[2001:4860:4860::8888]/')).toEqual({ safe: true });
 		expect(checkUrl('http://[2606:4700:4700::1111]/')).toEqual({ safe: true });
 	});
 
@@ -176,8 +186,8 @@ describe('safe-url: IPv4-embedding transition mechanisms (NAT64 / 6to4 / Teredo)
 	it('blocks Teredo 2001::/32 outright as reserved (XOR-obfuscated embedded IPv4)', () => {
 		expect(checkUrl('http://[2001:0::7f00:1]/')).toEqual({ safe: false, reason: 'reserved' });
 		expect(checkUrl('http://[2001::]/')).toEqual({ safe: false, reason: 'reserved' });
-		// 2001:db8::/32 (documentation) is NOT Teredo and stays public.
-		expect(checkUrl('http://[2001:db8::1]/')).toEqual({ safe: true });
+		// A genuinely public 2001::/16 address outside Teredo and RFC 3849 stays public.
+		expect(checkUrl('http://[2001:4860:4860::8888]/')).toEqual({ safe: true });
 	});
 });
 
@@ -309,23 +319,32 @@ describe('safe-url: checkUrlResolved (resolved-address snapshot check)', () => {
 
 	it('blocks when the name resolves to the metadata IP', async () => {
 		const r = await checkUrlResolved('http://innocent.example/', {
-			resolve: async () => ['203.0.113.10', '169.254.169.254']
+			resolve: async () => ['93.184.216.34', '169.254.169.254']
 		});
 		expect(r).toEqual({ safe: false, reason: 'metadata' });
 	});
 
 	it('blocks when the name resolves into CGNAT or Alibaba metadata space', async () => {
 		const r = await checkUrlResolved('http://innocent.example/', {
-			resolve: async () => ['203.0.113.10', '100.100.100.200']
+			resolve: async () => ['93.184.216.34', '100.100.100.200']
 		});
 		expect(r).toEqual({ safe: false, reason: 'cgnat' });
 	});
 
-	it('allows a name that resolves only to public addresses', async () => {
+	it('allows a name that resolves only to public addresses and returns them frozen in order', async () => {
+		const raw = ['93.184.216.34', '2606:4700:4700::1111'];
 		const r = await checkUrlResolved('http://good.example/', {
-			resolve: async () => ['93.184.216.34', '2606:4700:4700::1111']
+			resolve: async () => raw
 		});
-		expect(r).toEqual({ safe: true });
+		expect(r).toEqual({
+			safe: true,
+			addresses: ['93.184.216.34', '2606:4700:4700::1111'],
+			hostname: 'good.example'
+		});
+		expect(Object.isFrozen(r.addresses)).toBe(true);
+		// Mutating the resolver's array must not mutate the returned snapshot.
+		raw.push('127.0.0.1');
+		expect(r.addresses).toEqual(['93.184.216.34', '2606:4700:4700::1111']);
 	});
 
 	it('returns unresolved-host when the resolver throws', async () => {
@@ -349,12 +368,13 @@ describe('safe-url: checkUrlResolved (resolved-address snapshot check)', () => {
 		expect(r).toEqual({ safe: true });
 	});
 
-	it('does not resolve an IP literal (already classified) even with a resolver', async () => {
+	it('does not resolve an IP literal (already classified) even with a resolver, returning the canonical literal', async () => {
 		let called = false;
 		const r = await checkUrlResolved('http://8.8.8.8/', {
 			resolve: async () => { called = true; return '127.0.0.1'; }
 		});
-		expect(r).toEqual({ safe: true });
+		expect(r).toEqual({ safe: true, addresses: ['8.8.8.8'], hostname: '8.8.8.8' });
+		expect(Object.isFrozen(r.addresses)).toBe(true);
 		expect(called).toBe(false);
 	});
 
@@ -433,7 +453,7 @@ describe('safe-url: classifyAddress / isAddressSafe (bare-IP companion)', () => 
 	it('returns null (and isAddressSafe true) for a genuinely public IP', () => {
 		expect(classifyAddress('8.8.8.8')).toBeNull();
 		expect(classifyAddress('128.0.0.1')).toBeNull();
-		expect(classifyAddress('[2001:db8::1]')).toBeNull();
+		expect(classifyAddress('[2001:4860:4860::8888]')).toBeNull();
 		expect(classifyAddress('2606:4700:4700::1111')).toBeNull(); // bare public IPv6
 		expect(isAddressSafe('8.8.8.8')).toBe(true);
 		expect(isAddressSafe('2606:4700:4700::1111')).toBe(true);
@@ -720,13 +740,13 @@ describe('IPv4-embedding transition prefixes', () => {
 		// so unlike 6to4 and NAT64 the address cannot be recognised by its prefix.
 		// On a host with an ISATAP tunnel on that /64 these reach the embedded
 		// address, so the guard has to look at the identifier instead.
-		expect(classifyAddress('2001:db8::5efe:a9fe:a9fe')).toBe('metadata');
-		expect(classifyAddress('2001:db8::5efe:c0a8:1')).toBe('rfc1918');
-		expect(classifyAddress('2001:db8::200:5efe:7f00:1')).toBe('loopback');
 		expect(classifyAddress('2a01:4f8:1:2::5efe:a9fe:a9fe')).toBe('metadata');
+		expect(classifyAddress('2a01:4f8:1:2::5efe:c0a8:1')).toBe('rfc1918');
+		expect(classifyAddress('2a01:4f8:1:2:200:5efe:7f00:1')).toBe('loopback');
+		expect(classifyAddress('2001:4860:1:2::5efe:a9fe:a9fe')).toBe('metadata');
 		// A public embedded address stays allowed - the identifier is not itself
 		// grounds for blocking.
-		expect(classifyAddress('2001:db8::5efe:808:808')).toBeNull();
+		expect(classifyAddress('2a01:4f8:1:2::5efe:808:808')).toBeNull();
 		// The link-local spelling was already covered by fe80::/10.
 		expect(classifyAddress('fe80::5efe:a9fe:a9fe')).toBe('link-local');
 	});
@@ -761,8 +781,8 @@ describe('IPv4-embedding transition prefixes', () => {
 	it('blocks Teredo outright (its embedded IPv4 is XOR-obfuscated)', () => {
 		expect(classifyAddress('2001:0:4136:e378:8000:63bf:3fff:fdd2')).toBe('reserved');
 		expect(classifyAddress('2001::1')).toBe('reserved');
-		// 2001:db8::/32 is documentation space, not Teredo - must not be caught.
-		expect(classifyAddress('2001:db8::1')).toBeNull();
+		// Public global unicast inside 2001::/16 (outside Teredo and 2001:db8::/32) is allowed.
+		expect(classifyAddress('2001:4860:4860::8888')).toBeNull();
 	});
 });
 
@@ -776,24 +796,26 @@ describe('NAT64 reading coverage', () => {
 	// covered, however many addresses happen to pass through it.
 
 	it('matches the RFC 6052 Table 1 /40 and /56 layouts independently of the encoder helper', () => {
-		// Start from the RFC's exact prefixes and public 192.0.2.33 examples:
-		//   2001:db8:100::/40     -> 2001:db8:1c0:2:21::
-		//   2001:db8:122:300::/56 -> 2001:db8:122:3c0:0:221::
-		// Then replace those four IPv4 octets in the same documented bit slots.
+		// Follows RFC 6052 Table 1 bit positions under a non-documentation unicast
+		// NSP (`2a01:4f8:100::/40` and `2a01:4f8:122:300::/56`), with public
+		// 93.184.216.34 (0x5d.0xb8.0xd8.0x22) and RFC 5737 / private addresses in
+		// the exact documented bit slots.
 		// These literals are deliberately not produced by nat64Embed(): the test
 		// oracle is the RFC table, so a mirrored bug in reader and helper cannot
 		// make the suite self-consistent.
-		const p40 = { nat64Prefix: '2001:db8:100::/40' };
-		expect(classifyAddress('2001:db8:1c0:2:21::', p40)).toBeNull();           // 192.0.2.33
-		expect(classifyAddress('2001:db8:1c0:a801:1::', p40)).toBe('rfc1918');   // 192.168.1.1
-		expect(classifyAddress('2001:db8:1a9:fea9:fe::', p40)).toBe('metadata'); // 169.254.169.254
-		expect(classifyAddress('2001:db8:164:6464:c8::', p40)).toBe('cgnat');    // 100.100.100.200
+		const p40 = { nat64Prefix: '2a01:4f8:100::/40' };
+		expect(classifyAddress('2a01:4f8:15d:b8d8:22::', p40)).toBeNull();          // 93.184.216.34 (public)
+		expect(classifyAddress('2a01:4f8:1c0:2:21::', p40)).toBe('reserved');       // 192.0.2.33 (RFC 5737 doc)
+		expect(classifyAddress('2a01:4f8:1c0:a801:1::', p40)).toBe('rfc1918');      // 192.168.1.1
+		expect(classifyAddress('2a01:4f8:1a9:fea9:fe::', p40)).toBe('metadata');    // 169.254.169.254
+		expect(classifyAddress('2a01:4f8:164:6464:c8::', p40)).toBe('cgnat');       // 100.100.100.200
 
-		const p56 = { nat64Prefix: '2001:db8:122:300::/56' };
-		expect(classifyAddress('2001:db8:122:3c0:0:221::', p56)).toBeNull();           // 192.0.2.33
-		expect(classifyAddress('2001:db8:122:3c0:a8:101::', p56)).toBe('rfc1918');     // 192.168.1.1
-		expect(classifyAddress('2001:db8:122:3a9:fe:a9fe::', p56)).toBe('metadata');  // 169.254.169.254
-		expect(classifyAddress('2001:db8:122:364:64:64c8::', p56)).toBe('cgnat');     // 100.100.100.200
+		const p56 = { nat64Prefix: '2a01:4f8:122:300::/56' };
+		expect(classifyAddress('2a01:4f8:122:35d:b8:d822::', p56)).toBeNull();      // 93.184.216.34 (public)
+		expect(classifyAddress('2a01:4f8:122:3c0:0:221::', p56)).toBe('reserved');  // 192.0.2.33 (RFC 5737 doc)
+		expect(classifyAddress('2a01:4f8:122:3c0:a8:101::', p56)).toBe('rfc1918');  // 192.168.1.1
+		expect(classifyAddress('2a01:4f8:122:3a9:fe:a9fe::', p56)).toBe('metadata');// 169.254.169.254
+		expect(classifyAddress('2a01:4f8:122:364:64:64c8::', p56)).toBe('cgnat');   // 100.100.100.200
 	});
 	it('blocks a private IPv4 embedded under the /56 layout', () => {
 		// /56 puts the first octet in the LOW byte of group 3 (bits 56-63) and
@@ -945,12 +967,12 @@ describe('NAT64 reading coverage', () => {
 		// RFC 6052 lets an operator source a Network-Specific Prefix from their own
 		// address space, so the declaration cannot be restricted to the well-known
 		// range.
-		const own = { nat64Prefix: '2001:db8:1::/96' };
-		expect(classifyAddress('2001:db8:1::a9fe:a9fe', own)).toBe('metadata');
-		expect(classifyAddress('2001:db8:1::c0a8:101', own)).toBe('rfc1918');
-		expect(classifyAddress('2001:db8:1::808:808', own)).toBeNull();
+		const own = { nat64Prefix: '2a01:4f8:1::/96' };
+		expect(classifyAddress('2a01:4f8:1::a9fe:a9fe', own)).toBe('metadata');
+		expect(classifyAddress('2a01:4f8:1::c0a8:101', own)).toBe('rfc1918');
+		expect(classifyAddress('2a01:4f8:1::808:808', own)).toBeNull();
 		// An address OUTSIDE the declared prefix is untouched by the declaration.
-		expect(classifyAddress('2001:db8:2::a9fe:a9fe', own)).toBeNull();
+		expect(classifyAddress('2a01:4f8:2::a9fe:a9fe', own)).toBeNull();
 
 		// Every RFC 6052 length is usable as a declaration.
 		for (const len of [32, 40, 48, 56, 64, 96]) {
@@ -1119,7 +1141,7 @@ describe('non-NAT64 rules added alongside the transition-prefix work', () => {
 			),
 			expect(
 				checkUrlResolved('http://example.com/', { resolve: async () => ['8.8.8.8'] })
-			).resolves.toEqual({ safe: true }),
+			).resolves.toEqual({ safe: true, addresses: ['8.8.8.8'], hostname: 'example.com' }),
 			expect(
 				checkUrlResolved('http://example.com/', { resolve: async () => ['10.0.0.1'] })
 			).resolves.toEqual({ safe: false, reason: 'rfc1918' })
@@ -1165,7 +1187,9 @@ describe('nat64Prefix reaches every entry point that documents it', () => {
 			reason: 'rfc1918'
 		});
 		expect(await checkUrlResolved('http://example.com/', { ...DECL, resolve })).toEqual({
-			safe: true
+			safe: true,
+			addresses: ['64:ff9b:1:a::808:808'],
+			hostname: 'example.com'
 		});
 		// ... and a genuinely private resolved address is still refused under the
 		// same declaration, so this is disambiguation and not an escape hatch.
@@ -1289,5 +1313,628 @@ describe('a declaration that does not match the network', () => {
 		// A public embedded address through the same declaration stays allowed, so
 		// the identifier alone is not grounds for refusing.
 		expect(classifyAddress('2a01:4f8:1:2:0:5efe:808:808', decl)).toBeNull();
+	});
+});
+
+describe('safe-url: empty / dot-only / empty-label host bypasses', () => {
+	it('rejects http://./ and other dot-only or empty-label hosts as parse-error', () => {
+		for (const url of [
+			'http://./',
+			'https://./',
+			'http://../',
+			'http://.../',
+			'http://localhost../',
+			'http://.localhost/',
+			'http://a..localhost/',
+			'http://metadata../',
+			'http://example..com/'
+		]) {
+			expect(checkUrl(url), url).toEqual({ safe: false, reason: 'parse-error' });
+			expect(isSafeUrl(url), url).toBe(false);
+		}
+	});
+
+	it('short-circuits checkUrlResolved on http://./ without calling resolve', async () => {
+		let called = false;
+		const r = await checkUrlResolved('http://./', {
+			resolve: async () => { called = true; return ['8.8.8.8']; }
+		});
+		expect(r).toEqual({ safe: false, reason: 'parse-error' });
+		expect(called).toBe(false);
+	});
+
+	it('rejects dot-only, empty, non-IP, and malformed resolver entries as unresolved-host', async () => {
+		const badResults = [
+			['.'],
+			['..'],
+			['...'],
+			['93.184.216.34', '.'],
+			[''],
+			['   '],
+			['8.8.8.8.'],
+			['[not:valid:::::]'],
+			[/** @type {any} */ (null)],
+			[/** @type {any} */ (undefined)],
+			[/** @type {any} */ (123)],
+			[{ address: '.' }],
+			[{ address: '' }],
+			[{ get address() { throw new Error('hostile getter'); } }]
+		];
+		for (let i = 0; i < badResults.length; i++) {
+			const returned = badResults[i];
+			const r = await checkUrlResolved('http://good.example/', {
+				resolve: async () => returned
+			});
+			expect(r, 'case #' + i).toEqual({ safe: false, reason: 'unresolved-host' });
+		}
+	});
+});
+
+describe('safe-url: RFC 6761 *.localhost and expanded cloud metadata hostnames', () => {
+	it('blocks *.localhost subdomains (case-insensitive, with or without trailing dot)', () => {
+		for (const url of [
+			'http://a.localhost/',
+			'http://sub.a.localhost/',
+			'http://sub.a.localhost./',
+			'https://SUB.A.LOCALHOST.:8443/admin',
+			'http://deep.nested.foo.localhost/path'
+		]) {
+			expect(checkUrl(url), url).toEqual({ safe: false, reason: 'loopback' });
+			expect(isSafeUrl(url), url).toBe(false);
+		}
+		expect(classifyAddress('a.localhost')).toBe('loopback');
+		expect(classifyAddress('SUB.A.LOCALHOST.')).toBe('loopback');
+
+		// Non-localhost domains that merely contain the substring stay allowed.
+		expect(checkUrl('http://notlocalhost/')).toEqual({ safe: true });
+		expect(checkUrl('http://localhost.example.com/')).toEqual({ safe: true });
+	});
+
+	it('blocks all cloud metadata hostnames (GCP and AWS EC2, case and trailing-dot normalised)', () => {
+		const hosts = [
+			'metadata',
+			'METADATA.',
+			'metadata.goog',
+			'METADATA.GOOG',
+			'metadata.goog.',
+			'metadata.google.internal',
+			'METADATA.GOOGLE.INTERNAL.',
+			'instance-data',
+			'INSTANCE-DATA.',
+			'instance-data.ec2.internal',
+			'INSTANCE-DATA.EC2.INTERNAL.'
+		];
+		for (const host of hosts) {
+			expect(checkUrl('http://' + host + '/latest/meta-data/'), host).toEqual({
+				safe: false,
+				reason: 'metadata'
+			});
+			expect(classifyAddress(host), host).toBe('metadata');
+		}
+		// Unrelated hosts remain allowed.
+		expect(checkUrl('http://metadata.example.com/')).toEqual({ safe: true });
+		expect(checkUrl('http://instance-data.example.com/')).toEqual({ safe: true });
+	});
+
+	it('blocks resolver responses containing *.localhost or metadata hostnames', async () => {
+		expect(
+			await checkUrlResolved('http://good.example/', { resolve: async () => ['a.localhost'] })
+		).toEqual({ safe: false, reason: 'loopback' });
+		expect(
+			await checkUrlResolved('http://good.example/', { resolve: async () => ['metadata.goog'] })
+		).toEqual({ safe: false, reason: 'metadata' });
+		expect(
+			await checkUrlResolved('http://good.example/', { resolve: async () => ['instance-data.ec2.internal'] })
+		).toEqual({ safe: false, reason: 'metadata' });
+	});
+});
+
+describe('safe-url: strict mode validation (fail closed on unknown/invalid mode)', () => {
+	it('fails closed with invalid-mode for unknown, mistyped, empty, or non-string modes', async () => {
+		const badModes = ['allowList', 'STRICT', 'OFF', 'permissive', '', null, false, true, 123, {}];
+		for (const bad of badModes) {
+			const opts = { mode: /** @type {any} */ (bad), allow: ['example.com'] };
+			expect(checkUrl('https://example.com/', opts), String(bad)).toEqual({
+				safe: false,
+				reason: 'invalid-mode'
+			});
+			expect(isSafeUrl('https://example.com/', opts), String(bad)).toBe(false);
+
+			let resolvedCalled = false;
+			const res = await checkUrlResolved('https://example.com/', {
+				...opts,
+				resolve: async () => { resolvedCalled = true; return ['93.184.216.34']; }
+			});
+			expect(res, String(bad)).toEqual({ safe: false, reason: 'invalid-mode' });
+			expect(resolvedCalled).toBe(false);
+		}
+	});
+
+	it('fails closed on non-object options or non-array allow in allowlist mode', () => {
+		expect(checkUrl('https://example.com/', /** @type {any} */ ('strict'))).toEqual({
+			safe: false,
+			reason: 'invalid-mode'
+		});
+		expect(checkUrl('https://example.com/', { mode: 'allowlist', allow: /** @type {any} */ ('example.com') })).toEqual({
+			safe: false,
+			reason: 'not-allowlisted'
+		});
+		expect(checkUrl('https://example.com/', { mode: 'allowlist', allow: /** @type {any} */ ([null, undefined, 42]) })).toEqual({
+			safe: false,
+			reason: 'not-allowlisted'
+		});
+	});
+});
+
+describe('safe-url: embedded userinfo rejection', () => {
+	it('rejects URLs with username, password, or empty @ / :@ authority userinfo', () => {
+		for (const url of [
+			'http://user:pass@example.com/',
+			'https://user:pass@example.com/hook',
+			'http://user@example.com/',
+			'http://:pass@example.com/',
+			'http://@example.com/',
+			'http://:@example.com/',
+			'http:@example.com/',
+			'http:/@example.com/',
+			'http:\\\\@example.com/',
+			'http://\\@example.com/'
+		]) {
+			expect(checkUrl(url), url).toEqual({ safe: false, reason: 'userinfo' });
+			expect(isSafeUrl(url), url).toBe(false);
+		}
+	});
+
+	it('rejects embedded userinfo even when the host is on the allowlist', () => {
+		const opts = { mode: 'allowlist', allow: ['example.com'] };
+		expect(checkUrl('https://user:pass@example.com/', opts)).toEqual({ safe: false, reason: 'userinfo' });
+		expect(checkUrl('https://@example.com/', opts)).toEqual({ safe: false, reason: 'userinfo' });
+	});
+
+	it('still reports range reason when userinfo targets a blocked IP', () => {
+		expect(checkUrl('http://example.com@127.0.0.1/')).toEqual({ safe: false, reason: 'loopback' });
+		expect(checkUrl('http://@169.254.169.254/')).toEqual({ safe: false, reason: 'metadata' });
+	});
+
+	it('does not falsely reject @ in path, query, or fragment', () => {
+		expect(checkUrl('https://example.com/@alice')).toEqual({ safe: true });
+		expect(checkUrl('https://example.com/users/@alice/profile')).toEqual({ safe: true });
+		expect(checkUrl('https://example.com/?email=a@b.com')).toEqual({ safe: true });
+		expect(checkUrl('https://example.com/#@section')).toEqual({ safe: true });
+	});
+
+	it('short-circuits checkUrlResolved on userinfo without calling resolve', async () => {
+		let called = false;
+		const r = await checkUrlResolved('https://user:pass@example.com/', {
+			resolve: async () => { called = true; return ['93.184.216.34']; }
+		});
+		expect(r).toEqual({ safe: false, reason: 'userinfo' });
+		expect(called).toBe(false);
+	});
+});
+
+describe('safe-url: RFC 6666 discard-only and RFC 5737 / RFC 3849 documentation ranges', () => {
+	it('blocks RFC 6666 discard-only 100::/64 and allows just outside', () => {
+		expect(checkUrl('http://[100::]/')).toEqual({ safe: false, reason: 'reserved' });
+		expect(checkUrl('http://[100::1]/')).toEqual({ safe: false, reason: 'reserved' });
+		expect(checkUrl('http://[100:0:0:0:ffff:ffff:ffff:ffff]/')).toEqual({ safe: false, reason: 'reserved' });
+		expect(classifyAddress('100::1')).toBe('reserved');
+		// Just outside /64 is not in the discard-only prefix.
+		expect(checkUrl('http://[100:0:0:1::1]/')).toEqual({ safe: true });
+		expect(classifyAddress('100:0:0:1::1')).toBeNull();
+	});
+
+	it('blocks RFC 5737 IPv4 documentation ranges (192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24)', () => {
+		for (const ip of [
+			'192.0.2.0', '192.0.2.1', '192.0.2.255',
+			'198.51.100.0', '198.51.100.1', '198.51.100.255',
+			'203.0.113.0', '203.0.113.1', '203.0.113.255'
+		]) {
+			expect(checkUrl('http://' + ip + '/'), ip).toEqual({ safe: false, reason: 'reserved' });
+			expect(classifyAddress(ip), ip).toBe('reserved');
+		}
+		// Unwrapped through IPv4-mapped IPv6 and NAT64 as well.
+		expect(classifyAddress('::ffff:192.0.2.1')).toBe('reserved');
+		expect(classifyAddress('64:ff9b::203.0.113.1')).toBe('reserved');
+		// Adjacent public neighbours stay allowed.
+		for (const pub of [
+			'192.0.1.255', '192.0.3.0',
+			'198.51.99.255', '198.51.101.0',
+			'203.0.112.255', '203.0.114.0'
+		]) {
+			expect(checkUrl('http://' + pub + '/'), pub).toEqual({ safe: true });
+			expect(classifyAddress(pub), pub).toBeNull();
+		}
+	});
+
+	it('blocks RFC 3849 IPv6 documentation range 2001:db8::/32 and allows neighbours', () => {
+		expect(checkUrl('http://[2001:db8::]/')).toEqual({ safe: false, reason: 'reserved' });
+		expect(checkUrl('http://[2001:db8::1]/')).toEqual({ safe: false, reason: 'reserved' });
+		expect(checkUrl('http://[2001:db8:ffff:ffff::1]/')).toEqual({ safe: false, reason: 'reserved' });
+		expect(classifyAddress('2001:db8::1')).toBe('reserved');
+		// Adjacent /32 neighbours outside Teredo and RFC 3849 stay allowed.
+		expect(checkUrl('http://[2001:db7::1]/')).toEqual({ safe: true });
+		expect(checkUrl('http://[2001:db9::1]/')).toEqual({ safe: true });
+	});
+});
+
+describe('safe-url: TOCTOU pinning (checkUrlResolved + createPinnedLookup + validateRedirectHop)', () => {
+	it('canonicalises obfuscated IPv4, expanded/bracketed IPv6, and { address } records in checkUrlResolved', async () => {
+		const r = await checkUrlResolved('https://dual.example./hook', {
+			resolve: async () => [
+				'0x08.0x08.0x08.0x08',
+				'[2606:4700:4700:0000:0000:0000:0000:1111]',
+				{ address: '93.184.216.34' }
+			]
+		});
+		expect(r).toEqual({
+			safe: true,
+			addresses: ['8.8.8.8', '2606:4700:4700::1111', '93.184.216.34'],
+			hostname: 'dual.example'
+		});
+		expect(Object.isFrozen(r.addresses)).toBe(true);
+	});
+
+	it('createPinnedLookup supports (host, cb), (host, family, cb), (host, options, cb), and { all: true }', () => {
+		const input = ['93.184.216.34', '2606:4700:4700::1111', '1.1.1.1'];
+		const lookup = createPinnedLookup(input);
+		// Mutating caller input after creation must have no effect.
+		input[0] = '127.0.0.1';
+
+		// 2-arg form (hostname, cb) -> first address in resolution order
+		let res = null;
+		lookup('dual.example', (err, addr, fam) => { res = { err, addr, fam }; });
+		expect(res).toEqual({ err: null, addr: '93.184.216.34', fam: 4 });
+
+		// 3-arg numeric family form
+		lookup('dual.example', 6, (err, addr, fam) => { res = { err, addr, fam }; });
+		expect(res).toEqual({ err: null, addr: '2606:4700:4700::1111', fam: 6 });
+
+		// 3-arg options form with family string
+		lookup('dual.example', { family: 'IPv6' }, (err, addr, fam) => { res = { err, addr, fam }; });
+		expect(res).toEqual({ err: null, addr: '2606:4700:4700::1111', fam: 6 });
+
+		// { all: true } returns fresh copies of all pinned records in order
+		let allRes = null;
+		lookup('dual.example', { all: true }, (err, addrs) => { allRes = { err, addrs }; });
+		expect(allRes).toEqual({
+			err: null,
+			addrs: [
+				{ address: '93.184.216.34', family: 4 },
+				{ address: '2606:4700:4700::1111', family: 6 },
+				{ address: '1.1.1.1', family: 4 }
+			]
+		});
+		// Mutating returned array/records must not taint subsequent calls.
+		allRes.addrs[0].address = '127.0.0.1';
+		allRes.addrs.pop();
+		lookup('dual.example', { all: true, family: 4 }, (err, addrs) => { allRes = { err, addrs }; });
+		expect(allRes).toEqual({
+			err: null,
+			addrs: [
+				{ address: '93.184.216.34', family: 4 },
+				{ address: '1.1.1.1', family: 4 }
+			]
+		});
+	});
+
+	it('createPinnedLookup returns ENOTFOUND when requested family is absent or invalid', () => {
+		const lookup = createPinnedLookup(['93.184.216.34']);
+		let err6 = null;
+		lookup('v4only.example', { family: 6 }, (err) => { err6 = err; });
+		expect(err6).toBeInstanceOf(Error);
+		expect(err6.code).toBe('ENOTFOUND');
+
+		let errBad = null;
+		lookup('v4only.example', { family: /** @type {any} */ (5) }, (err) => { errBad = err; });
+		expect(errBad).toBeInstanceOf(Error);
+		expect(errBad.code).toBe('ENOTFOUND');
+	});
+
+	it('createPinnedLookup with hostname binding rejects mismatched hostnames with ENOTFOUND', () => {
+		const lookup = createPinnedLookup(['93.184.216.34'], { hostname: 'Good.Example.' });
+
+		let ok = null;
+		lookup('good.example', (err, addr, fam) => { ok = { err, addr, fam }; });
+		expect(ok).toEqual({ err: null, addr: '93.184.216.34', fam: 4 });
+
+		let okTrailing = null;
+		lookup('GOOD.EXAMPLE.', { all: true }, (err, addrs) => { okTrailing = { err, addrs }; });
+		expect(okTrailing).toEqual({ err: null, addrs: [{ address: '93.184.216.34', family: 4 }] });
+
+		let denied = null;
+		lookup('evil.example', (err) => { denied = err; });
+		expect(denied).toBeInstanceOf(Error);
+		expect(denied.code).toBe('ENOTFOUND');
+	});
+
+	it('createPinnedLookup throws TypeError eagerly on empty, non-IP, or private addresses by default', () => {
+		expect(() => createPinnedLookup([])).toThrow(TypeError);
+		expect(() => createPinnedLookup(/** @type {any} */ ('8.8.8.8'))).toThrow(TypeError);
+		expect(() => createPinnedLookup(['example.com'])).toThrow(TypeError);
+		expect(() => createPinnedLookup(['.'])).toThrow(TypeError);
+		expect(() => createPinnedLookup(['127.0.0.1'])).toThrow(TypeError);
+		expect(() => createPinnedLookup(['169.254.169.254'])).toThrow(TypeError);
+		expect(() => createPinnedLookup(['192.0.2.1'])).toThrow(TypeError);
+		expect(() => createPinnedLookup(['93.184.216.34'], { hostname: '.' })).toThrow(TypeError);
+		// Explicit allowPrivate opt-in permits private IP literals (still rejects hostnames).
+		const privLookup = createPinnedLookup(['127.0.0.1'], { allowPrivate: true });
+		let r = null;
+		privLookup('local.test', (err, addr, fam) => { r = { err, addr, fam }; });
+		expect(r).toEqual({ err: null, addr: '127.0.0.1', fam: 4 });
+		expect(() => createPinnedLookup(['localhost'], { allowPrivate: true })).toThrow(TypeError);
+	});
+
+	it('createPinnedLookup works end-to-end with node:http while preserving the Host header', async () => {
+		let seenHost = '';
+		const server = createServer((req, res) => {
+			seenHost = req.headers.host || '';
+			res.writeHead(200, { 'content-type': 'text/plain' });
+			res.end('pinned-ok');
+		});
+		await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+		try {
+			const addr = /** @type {import('node:net').AddressInfo} */ (server.address());
+			const lookup = createPinnedLookup(['127.0.0.1'], {
+				hostname: 'rebind.example',
+				allowPrivate: true
+			});
+			const body = await new Promise((resolve, reject) => {
+				const req = httpRequest(
+					`http://rebind.example:${addr.port}/hook`,
+					{ lookup, agent: false },
+					(res) => {
+						let data = '';
+						res.setEncoding('utf8');
+						res.on('data', (chunk) => { data += chunk; });
+						res.on('end', () => resolve(data));
+					}
+				);
+				req.on('error', reject);
+				req.end();
+			});
+			expect(body).toBe('pinned-ok');
+			expect(seenHost).toBe(`rebind.example:${addr.port}`);
+		} finally {
+			await new Promise((resolve) => server.close(resolve));
+		}
+	});
+
+	it('validateRedirectHop resolves relative & protocol-relative targets and pins resolved addresses', async () => {
+		const resolve = async (host) => {
+			if (host === 'cdn.example') return ['93.184.216.34'];
+			if (host === 'origin.example') return ['1.1.1.1'];
+			return ['127.0.0.1'];
+		};
+
+		const rel = await validateRedirectHop('https://origin.example/start', '/next/@alice?a=1', { resolve });
+		expect(rel).toEqual({
+			safe: true,
+			url: 'https://origin.example/next/@alice?a=1',
+			addresses: ['1.1.1.1'],
+			hostname: 'origin.example'
+		});
+		expect(Object.isFrozen(rel.addresses)).toBe(true);
+
+		const protoRel = await validateRedirectHop('https://origin.example/start', '//cdn.example/file', { resolve });
+		expect(protoRel).toEqual({
+			safe: true,
+			url: 'https://cdn.example/file',
+			addresses: ['93.184.216.34'],
+			hostname: 'cdn.example'
+		});
+
+		// Without a resolver, returns literal-validated { safe: true, url }.
+		const litOnly = await validateRedirectHop('https://origin.example/a', '/b');
+		expect(litOnly).toEqual({ safe: true, url: 'https://origin.example/b' });
+	});
+
+	it('validateRedirectHop blocks scheme switches, https->http downgrades, SSRF targets, and userinfo', async () => {
+		let resolveCalls = 0;
+		const resolve = async () => { resolveCalls++; return ['93.184.216.34']; };
+
+		expect(await validateRedirectHop('https://a.example/', 'file:///etc/passwd', { resolve }))
+			.toEqual({ safe: false, reason: 'bad-scheme' });
+		expect(await validateRedirectHop('https://a.example/', 'javascript:alert(1)', { resolve }))
+			.toEqual({ safe: false, reason: 'bad-scheme' });
+		expect(await validateRedirectHop('https://a.example/', 'http://b.example/down', { resolve }))
+			.toEqual({ safe: false, reason: 'protocol-downgrade' });
+		expect(await validateRedirectHop('https://a.example/', 'https://169.254.169.254/latest', { resolve }))
+			.toEqual({ safe: false, reason: 'metadata' });
+		expect(await validateRedirectHop('https://a.example/', 'https://sub.localhost/admin', { resolve }))
+			.toEqual({ safe: false, reason: 'loopback' });
+		expect(await validateRedirectHop('https://a.example/', 'https://metadata.goog/', { resolve }))
+			.toEqual({ safe: false, reason: 'metadata' });
+		expect(await validateRedirectHop('https://a.example/', 'https://./', { resolve }))
+			.toEqual({ safe: false, reason: 'parse-error' });
+		expect(await validateRedirectHop('https://a.example/', 'https://user:pass@b.example/', { resolve }))
+			.toEqual({ safe: false, reason: 'userinfo' });
+		expect(await validateRedirectHop('https://a.example/', '//@b.example/', { resolve }))
+			.toEqual({ safe: false, reason: 'userinfo' });
+		expect(await validateRedirectHop('https://a.example/', '\\\\@b.example/', { resolve }))
+			.toEqual({ safe: false, reason: 'userinfo' });
+		expect(await validateRedirectHop('https://a.example/', '', { resolve }))
+			.toEqual({ safe: false, reason: 'parse-error' });
+		expect(await validateRedirectHop('https://a.example/', null, { resolve }))
+			.toEqual({ safe: false, reason: 'parse-error' });
+		expect(await validateRedirectHop('not-a-url', '/next', { resolve }))
+			.toEqual({ safe: false, reason: 'parse-error' });
+		expect(await validateRedirectHop('file:///etc/passwd', 'https://a.example/', { resolve }))
+			.toEqual({ safe: false, reason: 'bad-scheme' });
+		expect(await validateRedirectHop('https://a.example/', '/next', { mode: /** @type {any} */ ('allowList'), resolve }))
+			.toEqual({ safe: false, reason: 'invalid-mode' });
+		// None of the literal/downgrade/userinfo rejections above should invoke DNS resolution.
+		expect(resolveCalls).toBe(0);
+
+		// Redirect target that resolves to a private IP is blocked.
+		expect(
+			await validateRedirectHop('https://a.example/', 'https://rebind.example/', {
+				resolve: async () => ['127.0.0.1']
+			})
+		).toEqual({ safe: false, reason: 'loopback' });
+
+		// Explicit allowDowngrade permits https -> http when destination is safe.
+		expect(
+			await validateRedirectHop('https://a.example/', 'http://b.example/ok', {
+				allowDowngrade: true,
+				resolve
+			})
+		).toEqual({
+			safe: true,
+			url: 'http://b.example/ok',
+			addresses: ['93.184.216.34'],
+			hostname: 'b.example'
+		});
+
+		// Allowlist mode is enforced on redirect targets.
+		expect(
+			await validateRedirectHop('https://ok.example/', 'https://other.example/', {
+				mode: 'allowlist',
+				allow: ['ok.example']
+			})
+		).toEqual({ safe: false, reason: 'not-allowlisted' });
+	});
+});
+
+describe('safe-url: adversarial edge-case regressions', () => {
+	it('rejects backslash-userinfo SSRF parser differentials while keeping valid @ paths/queries/fragments', async () => {
+		for (const url of [
+			'http://example.com\\@127.0.0.1/',
+			'https://example.com\\@169.254.169.254/latest/meta-data/',
+			'http://good.example\\foo@127.0.0.1/'
+		]) {
+			expect(checkUrl(url), url).toEqual({ safe: false, reason: 'userinfo' });
+			expect(isSafeUrl(url), url).toBe(false);
+		}
+
+		// Redirect Location with backslash-userinfo must also fail closed without resolving.
+		let called = false;
+		const resolve = async () => { called = true; return ['93.184.216.34']; };
+		expect(
+			await validateRedirectHop('https://a.example/', 'https://example.com\\@127.0.0.1/', { resolve })
+		).toEqual({ safe: false, reason: 'userinfo' });
+		expect(
+			await validateRedirectHop('https://a.example/', '//example.com\\@127.0.0.1/', { resolve })
+		).toEqual({ safe: false, reason: 'userinfo' });
+		expect(called).toBe(false);
+
+		// Valid URLs with @ after `/`, `?`, or `#` stay allowed.
+		for (const okUrl of [
+			'http://example.com/@user',
+			'http://example.com:8080/@user',
+			'http://example.com/a?x=@1',
+			'http://example.com/#@1'
+		]) {
+			expect(checkUrl(okUrl), okUrl).toEqual({ safe: true });
+		}
+	});
+
+	it('rejects null, array, and throwing-getter options and reads options.mode at most once', async () => {
+		for (const badOpts of [
+			null,
+			[],
+			['strict'],
+			{ get mode() { throw new Error('boom'); } }
+		]) {
+			expect(checkUrl('https://example.com/', /** @type {any} */ (badOpts))).toEqual({
+				safe: false,
+				reason: 'invalid-mode'
+			});
+			expect(await checkUrlResolved('https://example.com/', /** @type {any} */ (badOpts))).toEqual({
+				safe: false,
+				reason: 'invalid-mode'
+			});
+			expect(
+				await validateRedirectHop('https://a.example/', '/next', /** @type {any} */ (badOpts))
+			).toEqual({ safe: false, reason: 'invalid-mode' });
+		}
+
+		// Flip-flopping getter: strict on read 1, off on read 2. Must be read ONCE
+		// so checkUrlResolved / validateRedirectHop cannot switch from strict to off.
+		let resolvedReads = 0;
+		const r1 = await checkUrlResolved('https://rebind.example/', {
+			get mode() {
+				resolvedReads++;
+				return resolvedReads === 1 ? 'strict' : 'off';
+			},
+			resolve: async () => ['127.0.0.1']
+		});
+		expect(resolvedReads).toBe(1);
+		expect(r1).toEqual({ safe: false, reason: 'loopback' });
+
+		let redirectReads = 0;
+		const r2 = await validateRedirectHop('https://a.example/', 'https://rebind.example/', {
+			get mode() {
+				redirectReads++;
+				return redirectReads === 1 ? 'strict' : 'off';
+			},
+			resolve: async () => ['127.0.0.1']
+		});
+		expect(redirectReads).toBe(1);
+		expect(r2).toEqual({ safe: false, reason: 'loopback' });
+	});
+
+	it('createPinnedLookup rejects sparse arrays and array options eagerly with TypeError', () => {
+		expect(() => createPinnedLookup(new Array(2))).toThrow(TypeError);
+		// eslint-disable-next-line no-sparse-arrays
+		expect(() => createPinnedLookup([, '93.184.216.34'])).toThrow(TypeError);
+		expect(() => createPinnedLookup(['93.184.216.34'], /** @type {any} */ ([]))).toThrow(TypeError);
+	});
+
+	it('checkUrlResolved fails closed on throwing array getters, throwing iterators, and sparse arrays', async () => {
+		const throwingIndex = [];
+		Object.defineProperty(throwingIndex, 0, {
+			enumerable: true,
+			get() { throw new Error('boom-index'); }
+		});
+		throwingIndex.length = 1;
+		expect(
+			await checkUrlResolved('https://good.example/', { resolve: async () => throwingIndex })
+		).toEqual({ safe: false, reason: 'unresolved-host' });
+
+		const throwingIter = ['93.184.216.34'];
+		Object.defineProperty(throwingIter, Symbol.iterator, {
+			value() { throw new Error('boom-iterator'); }
+		});
+		// Indexed snapshot reads element 0 safely without invoking [Symbol.iterator].
+		expect(
+			await checkUrlResolved('https://good.example/', { resolve: async () => throwingIter })
+		).toEqual({
+			safe: true,
+			addresses: ['93.184.216.34'],
+			hostname: 'good.example'
+		});
+
+		const sparse = new Array(2);
+		expect(
+			await checkUrlResolved('https://good.example/', { resolve: async () => sparse })
+		).toEqual({ safe: false, reason: 'unresolved-host' });
+		// eslint-disable-next-line no-sparse-arrays
+		const leadingHole = [, '93.184.216.34'];
+		expect(
+			await checkUrlResolved('https://good.example/', { resolve: async () => leadingHole })
+		).toEqual({ safe: false, reason: 'unresolved-host' });
+	});
+
+	it('rejects malformed IPv6 :: zero-fill, non-final IPv4 tail, and leading-zero IPv4 tail octets', () => {
+		// RFC 4291: `::` must compress at least one zero group.
+		expect(classifyAddress('1:2:3:4::5:6:7:8')).toBe('parse-error');
+		expect(isAddressSafe('1:2:3:4::5:6:7:8')).toBe(false);
+		// Dotted-quad IPv4 tail is only permitted in the final half.
+		expect(classifyAddress('1.2.3.4::1')).toBe('parse-error');
+		expect(isAddressSafe('1.2.3.4::1')).toBe(false);
+		// Multi-digit leading-zero octets in IPv4-in-IPv6 tail are invalid.
+		expect(classifyAddress('::ffff:012.0.0.1')).toBe('parse-error');
+		expect(classifyAddress('::ffff:127.00.0.1')).toBe('parse-error');
+		expect(isAddressSafe('::ffff:012.0.0.1')).toBe(false);
+		// Single '0' octets remain valid and classify properly.
+		expect(classifyAddress('::ffff:0.0.0.1')).toBe('unspecified');
+	});
+
+	it('blocks localhost.localdomain as loopback (case and trailing-dot normalised)', () => {
+		expect(checkUrl('http://localhost.localdomain/')).toEqual({ safe: false, reason: 'loopback' });
+		expect(checkUrl('https://LOCALHOST.LOCALDOMAIN./admin')).toEqual({ safe: false, reason: 'loopback' });
+		expect(classifyAddress('localhost.localdomain')).toBe('loopback');
+		expect(isSafeUrl('http://localhost.localdomain/')).toBe(false);
 	});
 });

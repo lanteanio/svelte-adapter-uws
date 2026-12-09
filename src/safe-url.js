@@ -15,11 +15,12 @@
  * a numeric IP (in any encoding) is normalised and matched against the
  * blocked ranges; a host that is a DNS name is classified on its literal
  * text only. The async `checkUrlResolved` also classifies the addresses from
- * a caller-supplied resolver. This checks one DNS snapshot; it does not pin
- * the destination of a later request. The transport must use those same
- * checked addresses, preserve hostname/TLS identity, and validate each redirect.
- * Keeping the resolver an argument (rather than importing `node:dns`) keeps
- * the module isomorphic and trivially testable.
+ * a caller-supplied resolver and returns the validated canonical addresses
+ * so the caller can pin the outbound connection with `createPinnedLookup`
+ * (closing the TOCTOU DNS-rebinding window while preserving `Host` and TLS
+ * SNI / certificate verification) and validate each redirect hop with
+ * `validateRedirectHop`. Keeping the resolver an argument (rather than
+ * importing `node:dns`) keeps the module isomorphic and trivially testable.
  *
  * This is the single canonical copy for the ecosystem: it lives here in the
  * adapter (the layer every package depends on) and is re-exported by
@@ -28,23 +29,25 @@
  *
  * Blocked classes (in `strict` and `allowlist` modes):
  *
- * - loopback: IPv4 `127.0.0.0/8`, IPv6 `::1`, and the `localhost` hostname
+ * - loopback: IPv4 `127.0.0.0/8`, IPv6 `::1`, and RFC 6761 `localhost`,
+ *   `*.localhost`, and `localhost.localdomain` hostnames
  * - link-local IPv4: `169.254.0.0/16`
  * - cloud metadata: `169.254.169.254`, the IPv6 form `fd00:ec2::254`, and the
- *   `metadata.google.internal` and bare `metadata` hostnames (reported as
- *   `metadata`) - on GCP the DNS search domain makes the short spelling reach
- *   the same endpoint
+ *   `metadata`, `metadata.goog`, `metadata.google.internal`, `instance-data`,
+ *   and `instance-data.ec2.internal` hostnames (reported as `metadata`)
  * - RFC1918 private IPv4: `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`
  * - RFC 6598 CGNAT shared address space: `100.64.0.0/10` (reported as
  *   `cgnat`) - carrier-grade NAT internals, Tailscale, and Alibaba Cloud's
  *   instance metadata at `100.100.100.200`
  * - other special-purpose IPv4: IETF protocol assignments `192.0.0.0/24`
- *   (which include the RFC 7050 NAT64 discovery names), benchmark
+ *   (which include the RFC 7050 NAT64 discovery names), RFC 5737 documentation
+ *   ranges `192.0.2.0/24`, `198.51.100.0/24`, and `203.0.113.0/24`, benchmark
  *   `198.18.0.0/15`, multicast `224.0.0.0/4`, and reserved `240.0.0.0/4`
  * - unspecified IPv4 `0.0.0.0/8` and IPv6 `::`
  * - IPv6 unique-local (ULA): `fc00::/7` (both `fc00::/8` and `fd00::/8`), and
  *   deprecated site-local `fec0::/10`, still routed on older internal networks
- * - IPv6 link-local `fe80::/10` and multicast `ff00::/8`
+ * - IPv6 link-local `fe80::/10`, multicast `ff00::/8`, RFC 6666 discard-only
+ *   `100::/64`, and RFC 3849 documentation `2001:db8::/32`
  * - IPv4-mapped / IPv4-compatible / IPv4-translated IPv6 (`::ffff:a.b.c.d`,
  *   `::a.b.c.d`, `::ffff:0:a.b.c.d`) are unwrapped to the embedded IPv4 and
  *   re-checked against every IPv4 rule, so `::ffff:169.254.169.254` cannot
@@ -67,24 +70,32 @@
  *   deployment is entitled to use - NOT, as this once claimed, the literal
  *   reading of the RFC. It costs real destinations; see `checkUrl` on how a
  *   deployment pins its own prefix to avoid paying for it
+ * - embedded userinfo: URLs carrying `user:pass@`, `user@`, `:pass@`, or empty
+ *   `@` / `:@` in the authority are rejected (`userinfo`)
  * - bad scheme: anything that is not `http:` or `https:` (blocks `file:`,
  *   `gopher:`, `ftp:`, `data:`, `redis:`, ...)
  *
  * IP-obfuscation evasions are normalised before matching: decimal
  * (`http://2130706433/`), hex (`http://0x7f000001/`, `http://0x7f.0.0.1/`),
- * octal (`http://0177.0.0.1/`), and short forms (`http://127.1/`). Userinfo
- * smuggling (`http://expected.com@127.0.0.1/`) is defeated by reading the
- * parsed `URL.hostname`, never the raw string.
+ * octal (`http://0177.0.0.1/`), and short forms (`http://127.1/`). Empty or
+ * dot-only hosts (`http://./`, `http://../`) and empty DNS labels are refused
+ * as `parse-error`.
  *
  * @module svelte-adapter-uws/safe-url
  */
 
-// `metadata` bare is deliberate alongside the FQDN: on a GCP instance the
-// DNS search domain makes `http://metadata/computeMetadata/v1/` reach the
-// instance metadata server just as `metadata.google.internal` does, so
-// blocking only the fully-qualified form leaves the obvious short spelling
-// open on exactly the platform the rule exists for.
-const METADATA_HOSTNAMES = new Set(['metadata.google.internal', 'metadata']);
+// Cloud instance metadata hostnames (normalised lowercase, trailing dot
+// stripped). Includes both the FQDNs and the short search-domain spellings
+// that resolve to the metadata service on GCP (`metadata`, `metadata.goog`,
+// `metadata.google.internal`) and AWS EC2 (`instance-data`,
+// `instance-data.ec2.internal`).
+const METADATA_HOSTNAMES = new Set([
+	'metadata',
+	'metadata.goog',
+	'metadata.google.internal',
+	'instance-data',
+	'instance-data.ec2.internal'
+]);
 
 /**
  * Parse a host string as an IPv4 address, honouring the permissive
@@ -177,6 +188,11 @@ function classifyIpv4(addr) {
 	// NAT64 discovery names 192.0.0.170 / .171 - infrastructure, not a
 	// destination an app should be fetching.
 	if (a === 192 && b === 0 && c === 0) return 'reserved';
+	// RFC 5737 documentation ranges (TEST-NET-1, TEST-NET-2, TEST-NET-3) -
+	// never routable on the public internet.
+	if (a === 192 && b === 0 && c === 2) return 'reserved';
+	if (a === 198 && b === 51 && c === 100) return 'reserved';
+	if (a === 203 && b === 0 && c === 113) return 'reserved';
 	// 224.0.0.0/4 multicast and 240.0.0.0/4 reserved (incl. 255.255.255.255).
 	if (a >= 224 && a <= 239) return 'multicast';
 	if (a >= 240) return 'reserved';
@@ -207,18 +223,19 @@ function parseIpv6(host) {
 	 * Expand a colon-separated run of hex groups, with an optional trailing
 	 * dotted-quad IPv4 tail, into 16-bit group values.
 	 * @param {string} run
+	 * @param {boolean} allowV4Tail
 	 * @returns {number[] | null}
 	 */
-	function expand(run) {
+	function expand(run, allowV4Tail) {
 		if (run.length === 0) return [];
 		const tokens = run.split(':');
 		/** @type {number[]} */
 		const groups = [];
 		for (let i = 0; i < tokens.length; i++) {
 			const tok = tokens[i];
-			// A dotted-quad tail is only legal as the final token.
+			// A dotted-quad tail is only legal as the final token of the final half.
 			if (tok.indexOf('.') !== -1) {
-				if (i !== tokens.length - 1) return null;
+				if (!allowV4Tail || i !== tokens.length - 1) return null;
 				const v4 = parseDottedQuadV6Tail(tok);
 				if (v4 === null) return null;
 				groups.push((v4 >>> 16) & 0xffff, v4 & 0xffff);
@@ -231,23 +248,25 @@ function parseIpv6(host) {
 	}
 
 	if (halves.length === 2) {
-		const head = expand(halves[0]);
-		const tail = expand(halves[1]);
+		const head = expand(halves[0], false);
+		const tail = expand(halves[1], true);
 		if (head === null || tail === null) return null;
 		const fill = 8 - head.length - tail.length;
-		if (fill < 0) return null;
+		// `::` must compress at least one zero group per RFC 4291.
+		if (fill < 1) return null;
 		return head.concat(new Array(fill).fill(0), tail);
 	}
 
-	const groups = expand(host);
+	const groups = expand(host, true);
 	if (groups === null || groups.length !== 8) return null;
 	return groups;
 }
 
 /**
  * Parse the dotted-quad tail of an IPv4-in-IPv6 literal. Stricter than
- * `parseIpv4` (exactly four 0-255 decimal octets, no octal/hex/short
- * forms) because that is the only form the IPv6 grammar permits.
+ * `parseIpv4` (exactly four 0-255 decimal octets, no leading zeros, no
+ * octal/hex/short forms) because that is the only form the IPv6 grammar
+ * permits.
  *
  * @param {string} tail
  * @returns {number | null}
@@ -258,6 +277,7 @@ function parseDottedQuadV6Tail(tail) {
 	let addr = 0;
 	for (const part of parts) {
 		if (!/^[0-9]{1,3}$/.test(part)) return null;
+		if (part.length > 1 && part[0] === '0') return null;
 		const n = parseInt(part, 10);
 		if (n > 255) return null;
 		addr = addr * 256 + n;
@@ -291,6 +311,7 @@ function parseDottedQuadV6Tail(tail) {
  * `fe80::/10`, site-local `fec0::/10`, and multicast `ff00::/8`.
  *
  * @param {number[]} g - Eight 16-bit groups.
+ * @param {{ groups: number[], len: number } | null} [nat64]
  * @returns {('loopback' | 'link-local' | 'metadata' | 'rfc1918' | 'unspecified' | 'ula' | 'cgnat' | 'benchmark' | 'multicast' | 'reserved') | null}
  */
 function classifyIpv6(g, nat64) {
@@ -341,6 +362,8 @@ function classifyIpv6(g, nat64) {
 	// v6 equivalent (ff02::1 all-nodes, ff02::fb mDNS, ff05::1:3 site DHCP)
 	// is just as unsuitable as an outbound HTTP destination.
 	if ((g[0] & 0xff00) === 0xff00) return 'multicast';
+	// 100::/64 RFC 6666 discard-only prefix - never a valid public target.
+	if (g[0] === 0x0100 && g[1] === 0 && g[2] === 0 && g[3] === 0) return 'reserved';
 
 	// 64:ff9b::/32 - the span containing the NAT64 well-known prefix
 	// 64:ff9b::/96 and the RFC 8215 local-use prefix 64:ff9b:1::/48.
@@ -488,6 +511,9 @@ function classifyIpv6(g, nat64) {
 	// use, which stands on its own; the obfuscation is only why decoding the
 	// client half would be the wrong way to handle it.
 	if (g[0] === 0x2001 && g[1] === 0) return 'reserved';
+	// 2001:db8::/32 (RFC 3849 documentation prefix) - never routable on the
+	// public internet.
+	if (g[0] === 0x2001 && g[1] === 0x0db8) return 'reserved';
 
 	// ISATAP (RFC 5214) - the IPv4 sits in the low 32 bits behind a `0000:5efe`
 	// or `0200:5efe` interface identifier, under ANY unicast prefix. Unlike 6to4
@@ -615,24 +641,94 @@ function nat64InPrefix(g, prefix, len) {
 }
 
 /**
- * Classify a hostname (the value of `URL.hostname`, or a bare host string)
- * by its literal text. Returns a blocked reason, or `null` when the literal
- * is not a known-private host (a public IP or a DNS name).
+ * Format an unsigned 32-bit IPv4 address as canonical dotted-decimal text.
  *
- * A bracketed value (`[::1]`) is treated as IPv6; a value that parses as a
- * numeric IPv4 in any encoding is classified as IPv4; the `localhost` and
- * `metadata.google.internal` hostnames are matched by name. Anything else
- * is a DNS name and returns `null`; `checkUrlResolved` can classify a
+ * @param {number} addr
+ * @returns {string}
+ */
+function formatIpv4(addr) {
+	return ((addr >>> 24) & 0xff) + '.' +
+		((addr >>> 16) & 0xff) + '.' +
+		((addr >>> 8) & 0xff) + '.' +
+		(addr & 0xff);
+}
+
+/**
+ * Format eight 16-bit IPv6 groups in canonical RFC 5952 compressed form
+ * (lowercase hex, longest run of at least two zero groups replaced with `::`,
+ * leftmost run breaking ties).
+ *
+ * @param {number[]} g
+ * @returns {string}
+ */
+function formatIpv6(g) {
+	let bestStart = -1;
+	let bestLen = 0;
+	let curStart = -1;
+	let curLen = 0;
+	for (let i = 0; i < 8; i++) {
+		if (g[i] === 0) {
+			if (curStart === -1) curStart = i;
+			curLen++;
+			if (curLen > bestLen) {
+				bestStart = curStart;
+				bestLen = curLen;
+			}
+		} else {
+			curStart = -1;
+			curLen = 0;
+		}
+	}
+	if (bestLen < 2) {
+		return g.map((x) => x.toString(16)).join(':');
+	}
+	const head = g.slice(0, bestStart).map((x) => x.toString(16)).join(':');
+	const tail = g.slice(bestStart + bestLen).map((x) => x.toString(16)).join(':');
+	return head + '::' + tail;
+}
+
+/**
+ * Parse a bare (or bracketed IPv6) IP literal and return its canonical
+ * address string and address family (`4` or `6`), or `null` when the input is
+ * not a valid IP literal. Never accepts hostnames, trailing dots, or empty
+ * strings.
+ *
+ * @param {string} raw
+ * @returns {{ address: string, family: 4 | 6 } | null}
+ */
+function parseCanonicalIp(raw) {
+	if (typeof raw !== 'string' || raw.length === 0) return null;
+	if (raw.indexOf(':') !== -1) {
+		const inner = raw.startsWith('[') && raw.endsWith(']') ? raw.slice(1, -1) : raw;
+		if (inner.indexOf('[') !== -1 || inner.indexOf(']') !== -1) return null;
+		const groups = parseIpv6(inner);
+		if (groups === null) return null;
+		return { address: formatIpv6(groups), family: 6 };
+	}
+	const v4 = parseIpv4(raw);
+	if (v4 === null) return null;
+	return { address: formatIpv4(v4), family: 4 };
+}
+
+/**
+ * Classify a hostname (the value of `URL.hostname`, or a bare host string)
+ * by its literal text. Returns a blocked reason, `{ dnsName }` for a DNS name,
+ * or `null` when the literal is a public IP address.
+ *
+ * A bracketed value (`[::1]`) is treated as IPv6; empty / dot-only /
+ * empty-label hosts (`.`, `..`, `localhost..`, `.localhost`) are rejected as
+ * `parse-error`; RFC 6761 `localhost` / `*.localhost` and cloud metadata
+ * hostnames are matched by name; a numeric IPv4 in any encoding is classified
+ * as IPv4. Anything else is a DNS name; `checkUrlResolved` can classify a
  * caller-supplied address snapshot separately.
  *
  * @param {string} hostname
+ * @param {{ groups: number[], len: number } | null} [nat64]
  * @returns {{ reason: string } | { dnsName: string } | null}
  */
 function classifyHost(hostname, nat64) {
-	// Normalise trailing dot (the root-zone form `localhost.`) and case.
+	// Normalise case first; bracketed IPv6 is handled before dot-label rules.
 	let host = hostname.toLowerCase();
-	if (host.endsWith('.')) host = host.slice(0, -1);
-	if (host.length === 0) return null;
 
 	// Bracketed IPv6 literal.
 	if (host.startsWith('[') && host.endsWith(']')) {
@@ -643,8 +739,21 @@ function classifyHost(hostname, nat64) {
 		return reason ? { reason } : null;
 	}
 
+	// Normalise at most one trailing root-zone dot (`localhost.` -> `localhost`).
+	// Empty, dot-only (`.`, `..`, `...`), leading-dot (`.localhost`), double-dot
+	// (`a..localhost`), or multi-trailing-dot (`localhost..`) hosts are invalid
+	// and must fail closed instead of looking safe.
+	if (host.endsWith('.')) host = host.slice(0, -1);
+	if (host.length === 0 || host.startsWith('.') || host.endsWith('.') || host.indexOf('..') !== -1) {
+		return { reason: 'parse-error' };
+	}
+
 	// Hostname matches (case/trailing-dot already normalised).
-	if (host === 'localhost') return { reason: 'loopback' };
+	// RFC 6761 reserves `localhost` and every subdomain `*.localhost` as
+	// loopback; `localhost.localdomain` is the standard Linux `/etc/hosts` alias.
+	if (host === 'localhost' || host.endsWith('.localhost') || host === 'localhost.localdomain') {
+		return { reason: 'loopback' };
+	}
 	if (METADATA_HOSTNAMES.has(host)) return { reason: 'metadata' };
 
 	// Numeric IPv4 in any encoding.
@@ -659,26 +768,163 @@ function classifyHost(hostname, nat64) {
 }
 
 /**
+ * Resolve and validate `options.mode`. Absent (`options === undefined`) or
+ * `options.mode === undefined` defaults to `'strict'`; `null`, arrays,
+ * non-objects, throwing getters, or any value outside
+ * `'strict' | 'allowlist' | 'off'` return `null` so callers fail closed.
+ * Reads `options.mode` at most once.
+ *
+ * @param {SafeUrlOptions | undefined} options
+ * @returns {SafeUrlMode | null}
+ */
+function parseMode(options) {
+	if (options === undefined) return 'strict';
+	if (options === null || typeof options !== 'object' || Array.isArray(options)) return null;
+	let rawMode;
+	try {
+		rawMode = options.mode;
+	} catch {
+		return null;
+	}
+	if (rawMode === undefined) return 'strict';
+	if (rawMode === 'strict' || rawMode === 'allowlist' || rawMode === 'off') {
+		return rawMode;
+	}
+	return null;
+}
+
+/**
+ * Return `true` when `url` carries embedded userinfo (`user:pass@host`,
+ * `user@host`, `:pass@host`, empty `@host` / `:@host` which WHATWG `URL`
+ * normalises away, or backslash-separated `example.com\@127.0.0.1` which
+ * causes RFC 3986 vs WHATWG authority parser differentials).
+ *
+ * Stops only at `/`, `?`, or `#` (not `\`), so `@` in a path
+ * (`/users/@alice`), query (`?email=a@b`), or fragment (`#@top`) is never
+ * mistaken for userinfo while `http://example.com\@127.0.0.1/` is refused.
+ *
+ * @param {string} rawUrl
+ * @param {URL} parsed
+ * @returns {boolean}
+ */
+function hasEmbeddedUserinfo(rawUrl, parsed) {
+	if (parsed.username !== '' || parsed.password !== '') return true;
+	if (typeof rawUrl !== 'string') return false;
+	const cleaned = rawUrl
+		.replace(/^[\u0000-\u0020]+|[\u0000-\u0020]+$/g, '')
+		.replace(/[\t\r\n]/g, '');
+	const match = /^https?:[/\\]*([^/?#]*)/i.exec(cleaned);
+	return match !== null && match[1].indexOf('@') !== -1;
+}
+
+/**
+ * Return `true` when a raw redirect `Location` header carries an empty-userinfo
+ * `@` or backslash-userinfo parser-differential (`//@host`, `\\@host`,
+ * `http://@host`, `https://example.com\@127.0.0.1/`, etc.) that WHATWG
+ * `new URL(location, from)` would otherwise strip or split into a path.
+ *
+ * @param {string} rawLocation
+ * @param {string} fromProtocol
+ * @returns {boolean}
+ */
+function hasRawRedirectUserinfo(rawLocation, fromProtocol) {
+	if (typeof rawLocation !== 'string') return false;
+	const cleaned = rawLocation
+		.replace(/^[\u0000-\u0020]+|[\u0000-\u0020]+$/g, '')
+		.replace(/[\t\r\n]/g, '');
+	const schemeMatch = /^(https?:)/i.exec(cleaned);
+	if (schemeMatch) {
+		const sameScheme = schemeMatch[1].toLowerCase() === fromProtocol;
+		const rest = cleaned.slice(schemeMatch[1].length);
+		// With the same special scheme, WHATWG requires >= 2 slashes to enter
+		// the authority state; with a different scheme any number of slashes
+		// enters authority.
+		const authMatch = sameScheme
+			? /^[/\\]{2,}([^/?#]*)/.exec(rest)
+			: /^[/\\]*([^/?#]*)/.exec(rest);
+		return authMatch !== null && authMatch[1].indexOf('@') !== -1;
+	}
+	const relAuthMatch = /^[/\\]{2,}([^/?#]*)/.exec(cleaned);
+	return relAuthMatch !== null && relAuthMatch[1].indexOf('@') !== -1;
+}
+
+/**
+ * Normalise a hostname for pinned-lookup binding comparisons: lowercase, strip
+ * surrounding IPv6 brackets, strip a single trailing root-zone dot, and reject
+ * empty / dot-only / empty-label values.
+ *
+ * @param {unknown} hostname
+ * @returns {string | null}
+ */
+function normalizeLookupHostname(hostname) {
+	if (typeof hostname !== 'string') return null;
+	let host = hostname.trim().toLowerCase();
+	if (host.length === 0) return null;
+	if (host.startsWith('[') && host.endsWith(']')) {
+		const inner = host.slice(1, -1);
+		const groups = parseIpv6(inner);
+		return groups === null ? null : formatIpv6(groups);
+	}
+	if (host.indexOf(':') !== -1) {
+		const groups = parseIpv6(host);
+		return groups === null ? null : formatIpv6(groups);
+	}
+	if (host.endsWith('.')) host = host.slice(0, -1);
+	if (host.length === 0 || host.startsWith('.') || host.endsWith('.') || host.indexOf('..') !== -1) {
+		return null;
+	}
+	return host;
+}
+
+/**
+ * Extract an address string from a resolver entry (`string` or
+ * `{ address: string }`), failing closed on any other shape or throwing getter.
+ *
+ * @param {unknown} item
+ * @returns {string | null}
+ */
+function extractAddressString(item) {
+	if (typeof item === 'string') return item.length > 0 ? item : null;
+	if (item !== null && typeof item === 'object') {
+		try {
+			const addr = /** @type {{ address?: unknown }} */ (item).address;
+			return typeof addr === 'string' && addr.length > 0 ? addr : null;
+		} catch {
+			return null;
+		}
+	}
+	return null;
+}
+
+/**
  * @typedef {'strict' | 'allowlist' | 'off'} SafeUrlMode
+ */
+
+/**
+ * @typedef {string | { address: string }} ResolvedAddressInput
  */
 
 /**
  * @typedef {Object} SafeUrlOptions
  * @property {SafeUrlMode} [mode] - Policy posture. `strict` (default) blocks
- *   every private/loopback/metadata literal. `allowlist` additionally
- *   requires the host to be in `allow`. `off` skips the range checks - for an
- *   IP literal and, on the `checkUrlResolved` path, for a resolved address too
- *   - but still enforces the http(s) scheme gate.
+ *   every private/loopback/metadata literal and embedded userinfo. `allowlist`
+ *   additionally requires the host to be in `allow`. `off` skips the range
+ *   checks - for an IP literal and, on the `checkUrlResolved` path, for a
+ *   resolved address too - but still enforces the http(s) scheme gate. An
+ *   unknown or invalid `mode` fails closed with `invalid-mode`.
  * @property {string[]} [allow] - Allowlisted hostnames for `allowlist` mode.
  *   Matched case-insensitively against `URL.hostname` (trailing dot
  *   stripped). The SSRF ranges are still enforced, so allowlisting a private
  *   host does not re-open it.
- * @property {(hostname: string) => Promise<string | string[]>} [resolve] -
- *   Resolver used only by `checkUrlResolved` to classify one DNS snapshot.
- *   It does not bind the destination of a later connection.
+ * @property {(hostname: string) => Promise<ResolvedAddressInput | ResolvedAddressInput[]>} [resolve] -
+ *   Resolver used by `checkUrlResolved` and `validateRedirectHop` to classify
+ *   one DNS snapshot. Returns one address or an array of addresses (strings or
+ *   `{ address }` records such as `dns.promises.lookup(h, { all: true })`).
+ *   Pass the returned `addresses` to `createPinnedLookup` so the transport
+ *   connects only to the validated snapshot.
  * @property {string} [nat64Prefix] - The deployment's own NAT64 prefix, in
  *   `<address>/<length>` form (`'64:ff9b::/96'`, `'64:ff9b:1:a::/96'`,
- *   `'2001:db8:1::/96'`). Optional, and only relevant on a NAT64 network. For
+ *   `'2a01:4f8:1::/96'`). Optional, and only relevant on a NAT64 network. For
  *   a Network-Specific Prefix outside `64:ff9b::/32`, it is REQUIRED for this
  *   guard to recognise that the ordinary-looking IPv6 range carries IPv4.
  *
@@ -710,12 +956,15 @@ function classifyHost(hostname, nat64) {
 
 /**
  * The full vocabulary of rejection reasons across this module. Not every
- * function produces every member: `unresolved-host` is only from
- * `checkUrlResolved`, `not-allowlisted` only in `allowlist` mode, and
- * `not-an-ip` only from `classifyAddress` (a non-IP string handed to the
- * address classifier).
+ * function produces every member: `unresolved-host` is from
+ * `checkUrlResolved` / `validateRedirectHop`, `not-allowlisted` only in
+ * `allowlist` mode, `not-an-ip` only from `classifyAddress`, `invalid-mode`
+ * when `options.mode` is not one of `'strict' | 'allowlist' | 'off'`,
+ * `userinfo` when a URL carries embedded credentials or an empty `@`
+ * authority prefix, and `protocol-downgrade` when `validateRedirectHop`
+ * refuses an `https:` to `http:` redirect.
  *
- * @typedef {('loopback' | 'rfc1918' | 'link-local' | 'metadata' | 'ula' | 'unspecified' | 'cgnat' | 'benchmark' | 'multicast' | 'reserved' | 'unresolved-host' | 'not-allowlisted' | 'bad-scheme' | 'parse-error' | 'not-an-ip')} SafeUrlReason
+ * @typedef {('loopback' | 'rfc1918' | 'link-local' | 'metadata' | 'ula' | 'unspecified' | 'cgnat' | 'benchmark' | 'multicast' | 'reserved' | 'unresolved-host' | 'not-allowlisted' | 'bad-scheme' | 'parse-error' | 'not-an-ip' | 'invalid-mode' | 'userinfo' | 'protocol-downgrade')} SafeUrlReason
  */
 
 /**
@@ -725,18 +974,61 @@ function classifyHost(hostname, nat64) {
  */
 
 /**
- * Validate a URL against the SSRF blocked ranges, returning the reason it
- * was rejected (or `{ safe: true }`). Pure and synchronous: classifies the
- * literal host. See module JSDoc for the blocked classes. `checkUrlResolved`
- * also classifies a DNS snapshot; the transport must bind the checked addresses.
+ * @typedef {Object} CheckUrlResolvedResult
+ * @property {boolean} safe
+ * @property {SafeUrlReason} [reason]
+ * @property {readonly string[]} [addresses]
+ * @property {string} [hostname]
+ */
+
+/**
+ * @typedef {Object} PinnedLookupAddress
+ * @property {string} address
+ * @property {4 | 6} family
+ */
+
+/**
+ * @typedef {Object} PinnedLookupOptions
+ * @property {string} [hostname] - Optional hostname to bind this lookup to.
+ *   When set, any lookup for a different hostname fails closed with
+ *   `ENOTFOUND` instead of serving the pinned addresses.
+ * @property {boolean} [allowPrivate] - Set `true` only when deliberately
+ *   pinning private/non-public IP literals (for example alongside
+ *   `mode: 'off'`). Default `false`: every address is verified against
+ *   `classifyAddress` and private/reserved ranges throw `TypeError`.
+ * @property {string} [nat64Prefix] - Forwarded to `classifyAddress` when
+ *   `allowPrivate` is not `true`.
+ */
+
+/**
+ * @typedef {Object} ValidateRedirectOptions
+ * @property {SafeUrlMode} [mode]
+ * @property {string[]} [allow]
+ * @property {(hostname: string) => Promise<ResolvedAddressInput | ResolvedAddressInput[]>} [resolve]
+ * @property {string} [nat64Prefix]
+ * @property {boolean} [allowDowngrade] - Permit an `https:` to `http:`
+ *   redirect. Default `false` (fails closed with `protocol-downgrade`).
+ */
+
+/**
+ * @typedef {Object} ValidateRedirectResult
+ * @property {boolean} safe
+ * @property {SafeUrlReason} [reason]
+ * @property {string} [url]
+ * @property {readonly string[]} [addresses]
+ * @property {string} [hostname]
+ */
+
+/**
+ * Internal implementation of `checkUrl` taking a pre-validated `mode` so
+ * `options.mode` is never read more than once across layered entry points.
  *
  * @param {string} url
- * @param {SafeUrlOptions} [options]
+ * @param {SafeUrlOptions | undefined} options
+ * @param {SafeUrlMode} mode
  * @returns {CheckUrlResult}
  */
-export function checkUrl(url, options) {
-	const mode = (options && options.mode) || 'strict';
-
+function checkUrlWithMode(url, options, mode) {
 	let parsed;
 	try {
 		parsed = new URL(url);
@@ -757,22 +1049,50 @@ export function checkUrl(url, options) {
 		return { safe: false, reason: /** @type {any} */ (classified.reason) };
 	}
 
+	// Reject embedded userinfo (`user:pass@host`, `@host`, `:@host`, and
+	// backslash-userinfo `example.com\@127.0.0.1`) in strict and allowlist
+	// modes: credentials and `@` authority differentials are SSRF vectors.
+	// Checked after `classifyHost` so a private host behind userinfo
+	// (`http://expected.com@127.0.0.1/`) still reports its range.
+	if (hasEmbeddedUserinfo(url, parsed)) {
+		return { safe: false, reason: 'userinfo' };
+	}
+
 	// `allowlist` mode: the host must additionally be on the allow list. The
 	// range check above already ran, so an allowlisted private host stays
 	// blocked.
 	if (mode === 'allowlist') {
-		const allow = (options && options.allow) || [];
+		const rawAllow = options ? options.allow : undefined;
+		const allow = Array.isArray(rawAllow) ? rawAllow : [];
 		let host = parsed.hostname.toLowerCase();
 		if (host.endsWith('.')) host = host.slice(0, -1);
 		const allowed = allow.some((entry) => {
-			let e = String(entry).toLowerCase();
+			if (typeof entry !== 'string') return false;
+			let e = entry.toLowerCase();
 			if (e.endsWith('.')) e = e.slice(0, -1);
-			return e === host;
+			return e.length > 0 && e === host;
 		});
 		if (!allowed) return { safe: false, reason: 'not-allowlisted' };
 	}
 
 	return { safe: true };
+}
+
+/**
+ * Validate a URL against the SSRF blocked ranges, returning the reason it
+ * was rejected (or `{ safe: true }`). Pure and synchronous: classifies the
+ * literal host. See module JSDoc for the blocked classes. `checkUrlResolved`
+ * also classifies a DNS snapshot and returns the validated canonical addresses
+ * so the transport can bind them via `createPinnedLookup`.
+ *
+ * @param {string} url
+ * @param {SafeUrlOptions} [options]
+ * @returns {CheckUrlResult}
+ */
+export function checkUrl(url, options) {
+	const mode = parseMode(options);
+	if (mode === null) return { safe: false, reason: 'invalid-mode' };
+	return checkUrlWithMode(url, options, mode);
 }
 
 /**
@@ -809,9 +1129,8 @@ export function isSafeUrl(url, options) {
  * and a malformed literal returns `'parse-error'`, so a hostname can never
  * masquerade as a safe address. A name is not classified by resolution here -
  * resolve it first (see `checkUrlResolved`) and classify the resulting address.
- * The hostnames `localhost`, `metadata.google.internal` and the bare `metadata`
- * are the name-based blocks and still report their range (`loopback` /
- * `metadata`).
+ * The hostnames `localhost` / `*.localhost` and cloud metadata hostnames are
+ * the name-based blocks and still report their range (`loopback` / `metadata`).
  *
  * @param {string} ip - A bare IP literal: an IPv4 in any encoding, or an IPv6
  *   with or without brackets.
@@ -820,17 +1139,17 @@ export function isSafeUrl(url, options) {
  * @returns {SafeUrlReason | null}
  */
 export function classifyAddress(ip, options) {
+	// Empty or dot-only inputs ('' / '.' / '..') are never IP literals.
+	if (typeof ip !== 'string' || ip.length === 0 || /^\.+$/.test(ip)) return 'not-an-ip';
 	// A bare (unbracketed) IPv6 must be bracketed before it reaches classifyHost,
 	// which distinguishes IPv6 by the surrounding brackets; a bracketed value and
 	// every IPv4 encoding pass through unchanged.
-	if (typeof ip !== 'string') return 'not-an-ip';
 	const host = ip.indexOf(':') !== -1 && ip[0] !== '[' ? '[' + ip + ']' : ip;
 	const classified = classifyHost(host, parseNat64Prefix(options && options.nat64Prefix));
 	if (classified === null) {
-		// classifyHost returns null for a real PUBLIC IP literal AND for a host that
-		// normalises to empty ('' or '.'). Only the former is null-safe; confirm the
-		// input actually parses as an IP, else it is not an IP literal at all and
-		// MUST be non-null (null would let an empty forwarded-for hop read as safe).
+		// Confirm the un-normalised input actually parses as a bare IP literal
+		// (so e.g. a trailing-dot numeric like `8.8.8.8.` cannot pass as a bare
+		// IP literal).
 		const bare = host[0] === '[' ? host.slice(1, -1) : host;
 		if (bare.length === 0) return 'not-an-ip';
 		return (parseIpv4(bare) !== null || parseIpv6(bare) !== null) ? null : 'not-an-ip';
@@ -862,38 +1181,22 @@ export function isAddressSafe(ip, options) {
 }
 
 /**
- * Classify the literal URL and a caller-supplied DNS snapshot. Runs the
- * synchronous literal check first; if that
- * blocks, returns immediately. Otherwise, when the host is a DNS name (not
- * an IP literal) and a `resolve` function is supplied, resolves the name and
- * re-checks every resolved address against the SSRF ranges, so a
- * public-looking name that resolves to a private address is rejected with
- * the address's reason. A resolver that throws yields
- * `{ safe: false, reason: 'unresolved-host' }`.
- *
- * Without a resolver this is identical to `checkUrl`: a public DNS name
- * passes the literal check. Supplying `resolve` classifies its returned
- * addresses but does not connect or return/bind them for a later request.
- * The transport must use that same checked snapshot, preserve the original
- * hostname for HTTP Host and TLS certificate verification, and revalidate
- * every redirect destination. A later independent DNS lookup can return a
- * different address. In `off` mode the resolver path is skipped
- * entirely (the literal result is returned as-is), so `off` uniformly bypasses
- * the range checks for both IP literals and DNS names.
+ * Internal implementation of `checkUrlResolved` taking a pre-validated `mode`
+ * so `options.mode` is read at most once.
  *
  * @param {string} url
- * @param {SafeUrlOptions} [options]
- * @returns {Promise<CheckUrlResult>}
+ * @param {SafeUrlOptions | undefined} options
+ * @param {SafeUrlMode} mode
+ * @returns {Promise<CheckUrlResolvedResult>}
  */
-export async function checkUrlResolved(url, options) {
-	const literal = checkUrl(url, options);
+async function checkUrlResolvedWithMode(url, options, mode) {
+	const literal = checkUrlWithMode(url, options, mode);
 	if (!literal.safe) return literal;
 
 	// `off` skips the range checks by contract; that has to hold on the resolved
 	// path too. Otherwise a literal private IP passes (checkUrl short-circuited)
 	// while a DNS name resolving to the same private IP would be blocked here -
 	// an asymmetry the `off` opt-out is meant to rule out.
-	const mode = (options && options.mode) || 'strict';
 	if (mode === 'off') return literal;
 
 	const resolve = options && options.resolve;
@@ -904,38 +1207,319 @@ export async function checkUrlResolved(url, options) {
 	const parsed = new URL(url);
 	const nat64 = parseNat64Prefix(options && options.nat64Prefix);
 	const classified = classifyHost(parsed.hostname, nat64);
-	// Only a DNS name needs resolution; an IP literal was already classified.
-	if (!classified || !('dnsName' in classified)) return literal;
+	if (classified && 'reason' in classified) {
+		return { safe: false, reason: /** @type {any} */ (classified.reason) };
+	}
 
-	let addresses;
+	// Only a DNS name needs resolution; an IP literal was already classified.
+	// Still return the canonical IP in `addresses` so callers can pass
+	// `result.addresses` to `createPinnedLookup` uniformly for every safe URL.
+	if (classified === null) {
+		const bareLiteral = parsed.hostname.endsWith('.') ? parsed.hostname.slice(0, -1) : parsed.hostname;
+		const canon = parseCanonicalIp(bareLiteral);
+		if (canon === null) return { safe: false, reason: 'parse-error' };
+		return {
+			safe: true,
+			addresses: Object.freeze([canon.address]),
+			hostname: canon.address
+		};
+	}
+
+	// Snapshot the resolver's output by index inside try/catch so a hostile
+	// array getter, throwing `length`, throwing `[Symbol.iterator]`, or sparse
+	// array hole fails closed as `unresolved-host` instead of throwing.
+	/** @type {unknown[]} */
+	const rawAddresses = [];
 	try {
 		const resolved = await resolve(classified.dnsName);
-		addresses = Array.isArray(resolved) ? resolved : [resolved];
+		if (Array.isArray(resolved)) {
+			const len = resolved.length;
+			for (let i = 0; i < len; i++) {
+				rawAddresses.push(resolved[i]);
+			}
+		} else {
+			rawAddresses.push(resolved);
+		}
 	} catch {
 		return { safe: false, reason: 'unresolved-host' };
 	}
 
 	// An empty result must fail closed. The address classification loop does
-	// not run with zero addresses, so a custom
-	// `resolve` returning [] on NODATA (a documented extension point) would
-	// silently mark every host safe.
-	if (addresses.length === 0) return { safe: false, reason: 'unresolved-host' };
+	// not run with zero addresses, so a custom `resolve` returning [] on NODATA
+	// would otherwise silently mark every host safe.
+	if (rawAddresses.length === 0) return { safe: false, reason: 'unresolved-host' };
 
-	for (const addr of addresses) {
-		if (typeof addr !== 'string' || addr.length === 0) {
+	/** @type {string[]} */
+	const canonicalAddresses = [];
+	for (let i = 0; i < rawAddresses.length; i++) {
+		const rawAddr = extractAddressString(rawAddresses[i]);
+		if (rawAddr === null) {
 			return { safe: false, reason: 'unresolved-host' };
 		}
-		// A resolver may hand back a bracketed or bare IPv6; classifyHost
-		// accepts both.
-		const c = classifyHost(addr.indexOf(':') !== -1 && addr[0] !== '[' ? '[' + addr + ']' : addr, nat64);
-		if (c && 'reason' in c) {
-			return { safe: false, reason: /** @type {any} */ (c.reason) };
+		const reason = classifyAddress(rawAddr, options);
+		if (reason !== null) {
+			if (reason === 'not-an-ip' || reason === 'parse-error') {
+				return { safe: false, reason: 'unresolved-host' };
+			}
+			return { safe: false, reason };
 		}
-		if (c && 'dnsName' in c) {
-			// The resolver returned a non-address string; treat as unresolved.
+		const canon = parseCanonicalIp(rawAddr);
+		if (canon === null) {
 			return { safe: false, reason: 'unresolved-host' };
+		}
+		canonicalAddresses.push(canon.address);
+	}
+
+	return {
+		safe: true,
+		addresses: Object.freeze(canonicalAddresses),
+		hostname: classified.dnsName
+	};
+}
+
+/**
+ * Classify the literal URL and a caller-supplied DNS snapshot. Runs the
+ * synchronous literal check first; if that blocks, returns immediately without
+ * calling `resolve`. Otherwise, when `mode !== 'off'` and a `resolve` function
+ * is supplied:
+ *
+ * - If the host is already an IP literal, `resolve` is not called and the
+ *   canonical literal address is returned in `addresses`.
+ * - If the host is a DNS name, resolves it and validates EVERY returned entry
+ *   through `classifyAddress` and canonical IP parsing. Empty results,
+ *   non-IP entries (such as `'.'` or a hostname), malformed literals, or a
+ *   throwing resolver fail closed with `{ safe: false, reason: 'unresolved-host' }`;
+ *   any blocked IP fails closed with that range's exact reason.
+ *
+ * On success with `resolve` supplied, returns `{ safe: true, addresses, hostname }`
+ * where `addresses` is a frozen array of canonical IP strings in resolution
+ * order. Pass `addresses` (and `hostname`) to `createPinnedLookup` so the
+ * outbound transport connects only to those checked addresses, closing the
+ * TOCTOU DNS-rebinding window while preserving HTTP `Host` and TLS SNI /
+ * certificate verification. Revalidate every redirect with
+ * `validateRedirectHop`.
+ *
+ * Without a resolver, or in `off` mode, this returns the literal `checkUrl`
+ * result without resolving.
+ *
+ * @param {string} url
+ * @param {SafeUrlOptions} [options]
+ * @returns {Promise<CheckUrlResolvedResult>}
+ */
+export async function checkUrlResolved(url, options) {
+	const mode = parseMode(options);
+	if (mode === null) return { safe: false, reason: 'invalid-mode' };
+	return checkUrlResolvedWithMode(url, options, mode);
+}
+
+/**
+ * Create a Node `dns.lookup`-compatible callback pinned to a pre-validated set
+ * of canonical IP addresses (typically `result.addresses` from
+ * `checkUrlResolved`). Pass the returned function as `{ lookup, agent: false }`
+ * to `http.request` / `https.request` / `net.connect` (or an HTTP client's
+ * custom lookup hook) so the socket connects ONLY to the already-validated
+ * addresses with no second DNS query and no TOCTOU rebinding window, while
+ * keeping the original URL hostname for the HTTP `Host` header and TLS SNI /
+ * certificate verification.
+ *
+ * Supports all three Node `dns.lookup` call signatures:
+ * `(hostname, cb)`, `(hostname, family, cb)`, and `(hostname, options, cb)`
+ * with both single-address returns and `{ all: true }` (used by Node's
+ * Happy Eyeballs `autoSelectFamily`).
+ *
+ * Throws `TypeError` eagerly if `addresses` is empty, contains a non-IP entry,
+ * or (unless `options.allowPrivate` is `true`) contains any address in a
+ * blocked SSRF range.
+ *
+ * @param {readonly ResolvedAddressInput[]} addresses
+ * @param {PinnedLookupOptions} [options]
+ * @returns {(hostname: string, optionsOrCb: any, cb?: any) => void}
+ */
+export function createPinnedLookup(addresses, options) {
+	if (!Array.isArray(addresses) || addresses.length === 0) {
+		throw new TypeError('createPinnedLookup: addresses must be a non-empty array of IP addresses');
+	}
+	if (options !== undefined && (options === null || typeof options !== 'object' || Array.isArray(options))) {
+		throw new TypeError('createPinnedLookup: options must be an object when supplied');
+	}
+
+	let boundHostname = null;
+	if (options && options.hostname !== undefined) {
+		boundHostname = normalizeLookupHostname(options.hostname);
+		if (boundHostname === null) {
+			throw new TypeError('createPinnedLookup: options.hostname must be a valid non-empty hostname');
 		}
 	}
 
-	return { safe: true };
+	const allowPrivate = Boolean(options && options.allowPrivate);
+	// Explicit indexed loop rather than `.map()` so sparse array holes
+	// (`new Array(2)`, `[, '93.184.216.34']`) throw eagerly instead of leaving
+	// empty slots that crash at lookup time.
+	/** @type {Readonly<PinnedLookupAddress>[]} */
+	const pinnedList = [];
+	for (let i = 0; i < addresses.length; i++) {
+		const raw = extractAddressString(addresses[i]);
+		if (raw === null) {
+			throw new TypeError('createPinnedLookup: every address must be a non-empty IP string');
+		}
+		const canon = parseCanonicalIp(raw);
+		if (canon === null) {
+			throw new TypeError('createPinnedLookup: "' + raw + '" is not a valid IP literal');
+		}
+		if (!allowPrivate) {
+			const reason = classifyAddress(canon.address, options);
+			if (reason !== null) {
+				throw new TypeError('createPinnedLookup: refused non-public address "' + canon.address + '" (' + reason + ')');
+			}
+		}
+		pinnedList.push(Object.freeze({ address: canon.address, family: canon.family }));
+	}
+	/** @type {ReadonlyArray<Readonly<PinnedLookupAddress>>} */
+	const pinned = Object.freeze(pinnedList);
+
+	/**
+	 * Build an `ENOTFOUND`-shaped error matching Node's `dns.lookup` contract.
+	 * @param {string} message
+	 * @param {unknown} host
+	 * @returns {Error}
+	 */
+	function lookupError(message, host) {
+		const err = new Error(message);
+		/** @type {any} */ (err).code = 'ENOTFOUND';
+		/** @type {any} */ (err).hostname = typeof host === 'string' ? host : '';
+		return err;
+	}
+
+	return function pinnedLookup(hostname, optionsOrCb, maybeCb) {
+		let lookupOptions;
+		let cb;
+		if (typeof optionsOrCb === 'function') {
+			lookupOptions = {};
+			cb = optionsOrCb;
+		} else {
+			lookupOptions = typeof optionsOrCb === 'number'
+				? { family: optionsOrCb }
+				: (optionsOrCb && typeof optionsOrCb === 'object' ? optionsOrCb : {});
+			cb = maybeCb;
+		}
+		if (typeof cb !== 'function') {
+			throw new TypeError('createPinnedLookup: callback must be a function');
+		}
+
+		if (boundHostname !== null) {
+			const requested = normalizeLookupHostname(hostname);
+			if (requested === null || requested !== boundHostname) {
+				cb(lookupError('pinned lookup refused unexpected hostname: ' + String(hostname), hostname));
+				return;
+			}
+		}
+
+		let family = 0;
+		const rawFamily = lookupOptions.family;
+		if (rawFamily === undefined || rawFamily === null || rawFamily === 0) {
+			family = 0;
+		} else if (rawFamily === 4 || rawFamily === 'IPv4') {
+			family = 4;
+		} else if (rawFamily === 6 || rawFamily === 'IPv6') {
+			family = 6;
+		} else {
+			cb(lookupError('pinned lookup: invalid address family ' + String(rawFamily), hostname));
+			return;
+		}
+
+		const matching = family === 0
+			? pinned
+			: pinned.filter((entry) => entry.family === family);
+
+		if (matching.length === 0) {
+			cb(lookupError('pinned lookup: no validated address for family ' + family, hostname));
+			return;
+		}
+
+		if (lookupOptions.all) {
+			// Return a fresh copy so transport code (e.g. autoSelectFamily) cannot
+			// mutate the pinned list across calls.
+			cb(null, matching.map((entry) => ({ address: entry.address, family: entry.family })));
+			return;
+		}
+
+		cb(null, matching[0].address, matching[0].family);
+	};
+}
+
+/**
+ * Validate one HTTP redirect hop (`fromUrl` -> `location`) against the SSRF
+ * policy before following it. Resolves relative and protocol-relative
+ * `Location` headers against `fromUrl`, enforces the http(s) scheme gate,
+ * blocks `https:` to `http:` protocol downgrades by default (opt out with
+ * `allowDowngrade: true`), rejects embedded userinfo (including raw empty
+ * `//@host` authority prefixes), and runs `checkUrlResolved` on the target URL.
+ *
+ * When safe, returns `{ safe: true, url }` plus `addresses` and `hostname`
+ * whenever `resolve` was supplied (and `mode !== 'off'`), ready to pass into
+ * `createPinnedLookup` for the next hop.
+ *
+ * @param {string} fromUrl
+ * @param {string | null | undefined} location
+ * @param {ValidateRedirectOptions} [options]
+ * @returns {Promise<ValidateRedirectResult>}
+ */
+export async function validateRedirectHop(fromUrl, location, options) {
+	const mode = parseMode(options);
+	if (mode === null) return { safe: false, reason: 'invalid-mode' };
+
+	let from;
+	try {
+		from = new URL(fromUrl);
+	} catch {
+		return { safe: false, reason: 'parse-error' };
+	}
+	if (from.protocol !== 'http:' && from.protocol !== 'https:') {
+		return { safe: false, reason: 'bad-scheme' };
+	}
+
+	if (typeof location !== 'string' || location.trim().length === 0) {
+		return { safe: false, reason: 'parse-error' };
+	}
+
+	let next;
+	try {
+		next = new URL(location, from);
+	} catch {
+		return { safe: false, reason: 'parse-error' };
+	}
+
+	if (next.protocol !== 'http:' && next.protocol !== 'https:') {
+		return { safe: false, reason: 'bad-scheme' };
+	}
+
+	const allowDowngrade = Boolean(options && options.allowDowngrade);
+	if (!allowDowngrade && from.protocol === 'https:' && next.protocol === 'http:') {
+		return { safe: false, reason: 'protocol-downgrade' };
+	}
+
+	// Run the synchronous literal check first so private/loopback targets still
+	// report their specific range reason, and catch raw empty-userinfo or
+	// backslash-userinfo redirects (`//@example.com/`, `https://a.com\@127.0.0.1/`)
+	// before invoking any DNS resolver.
+	const literal = checkUrlWithMode(next.href, options, mode);
+	if (!literal.safe) return literal;
+
+	if (mode !== 'off' && hasRawRedirectUserinfo(location, from.protocol)) {
+		return { safe: false, reason: 'userinfo' };
+	}
+
+	const checked = await checkUrlResolvedWithMode(next.href, options, mode);
+	if (!checked.safe) return checked;
+
+	if (checked.addresses !== undefined) {
+		return {
+			safe: true,
+			url: next.href,
+			addresses: checked.addresses,
+			hostname: checked.hostname
+		};
+	}
+
+	return { safe: true, url: next.href };
 }

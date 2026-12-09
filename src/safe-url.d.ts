@@ -10,20 +10,27 @@
  * Pure logic, no `node:dns` import: the synchronous `isSafeUrl` / `checkUrl`
  * classify the literal host (numeric IPs in any encoding are normalised and
  * range-checked; DNS names are classified on their literal text only). The
- * async `checkUrlResolved` classifies a caller-supplied DNS snapshot. A later
- * connection must use those checked addresses, preserve hostname/TLS identity
- * and validate each redirect; an independent lookup can return other addresses.
+ * async `checkUrlResolved` classifies a caller-supplied DNS snapshot and
+ * returns the validated canonical `addresses` so the caller can pin the
+ * outbound socket with `createPinnedLookup` (closing the TOCTOU DNS-rebinding
+ * window while preserving `Host` and TLS SNI / certificate verification) and
+ * validate each redirect hop with `validateRedirectHop`.
  *
- * Blocked: loopback (`127.0.0.0/8`, `::1`, `localhost`), link-local IPv4
- * (`169.254.0.0/16`), cloud metadata (`169.254.169.254`, `fd00:ec2::254`,
- * `metadata.google.internal` and bare `metadata`), RFC1918 (`10/8`,
- * `172.16/12`, `192.168/16`), RFC 6598 CGNAT shared space (`100.64.0.0/10`,
- * incl. Alibaba Cloud's `100.100.100.200` metadata), IETF protocol assignments
- * (`192.0.0.0/24`), benchmark (`198.18.0.0/15`), multicast (`224.0.0.0/4`),
- * reserved (`240.0.0.0/4`), unspecified (`0.0.0.0/8`, `::`), IPv6 ULA
- * (`fc00::/7`) and site-local (`fec0::/10`), IPv6 link-local (`fe80::/10`),
- * IPv6 multicast (`ff00::/8`), and IPv4-mapped / compatible / translated IPv6
- * forms (unwrapped to the embedded IPv4).
+ * Blocked: loopback (`127.0.0.0/8`, `::1`, RFC 6761 `localhost`,
+ * `*.localhost`, and `localhost.localdomain`), link-local IPv4 (`169.254.0.0/16`), cloud metadata
+ * (`169.254.169.254`, `fd00:ec2::254`, `metadata`, `metadata.goog`,
+ * `metadata.google.internal`, `instance-data`, `instance-data.ec2.internal`),
+ * RFC1918 (`10/8`, `172.16/12`, `192.168/16`), RFC 6598 CGNAT shared space
+ * (`100.64.0.0/10`, incl. Alibaba Cloud's `100.100.100.200` metadata), IETF
+ * protocol assignments (`192.0.0.0/24`), RFC 5737 documentation ranges
+ * (`192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24`), benchmark
+ * (`198.18.0.0/15`), multicast (`224.0.0.0/4`), reserved (`240.0.0.0/4`),
+ * unspecified (`0.0.0.0/8`, `::`), IPv6 ULA (`fc00::/7`) and site-local
+ * (`fec0::/10`), IPv6 link-local (`fe80::/10`), IPv6 multicast (`ff00::/8`),
+ * RFC 6666 discard-only (`100::/64`), RFC 3849 documentation
+ * (`2001:db8::/32`), embedded URL userinfo (`user:pass@`, `@`), and
+ * IPv4-mapped / compatible / translated IPv6 forms (unwrapped to the embedded
+ * IPv4).
  *
  * The IPv4-embedding transition mechanisms are covered the same way: NAT64
  * across the whole of `64:ff9b::/32` (the span holding the well-known
@@ -38,8 +45,8 @@
  * (`2001::/32`) is blocked outright as `reserved`.
  *
  * Non-http(s) schemes are rejected in every mode. IP-obfuscation evasions
- * (decimal / octal / hex / short-form IPv4, IPv4-mapped IPv6, userinfo
- * smuggling, trailing-dot, case) are normalised before matching.
+ * (decimal / octal / hex / short-form IPv4, IPv4-mapped IPv6, empty / dot-only
+ * hosts, trailing-dot, case) are normalised or rejected before matching.
  *
  * This is the single canonical copy: `svelte-adapter-uws-extensions/safe-url`
  * re-exports it and `svelte-realtime` imports it directly.
@@ -47,15 +54,19 @@
 
 /**
  * Policy posture. `strict` (default) blocks every private/loopback/metadata
- * literal. `allowlist` additionally requires the host to be in `allow`.
- * `off` is the explicit, reviewable opt-out: it skips the range checks - for
- * an IP literal and, on the `checkUrlResolved` path, for a resolved address
- * too - but still enforces the http(s) scheme gate.
+ * literal and embedded userinfo. `allowlist` additionally requires the host to
+ * be in `allow`. `off` is the explicit, reviewable opt-out: it skips the range
+ * checks - for an IP literal and, on the `checkUrlResolved` path, for a
+ * resolved address too - but still enforces the http(s) scheme gate. Any other
+ * value fails closed with `invalid-mode`.
  */
 export type SafeUrlMode = 'strict' | 'allowlist' | 'off';
 
+/** One address returned by a custom `resolve` callback (string or `dns.lookup` record). */
+export type ResolvedAddressInput = string | { address: string };
+
 export interface SafeUrlOptions {
-	/** Policy posture. Defaults to `strict`. */
+	/** Policy posture. Defaults to `strict`. Unknown values fail closed with `invalid-mode`. */
 	mode?: SafeUrlMode;
 	/**
 	 * Allowlisted hostnames for `allowlist` mode. Matched case-insensitively
@@ -64,14 +75,16 @@ export interface SafeUrlOptions {
 	 */
 	allow?: string[];
 	/**
-	 * Resolver used only by `checkUrlResolved` to classify one DNS snapshot.
-	 * It does not bind a later connection. Returns one address or an array of
-	 * addresses (e.g. a thin wrapper over `dns.promises.resolve`).
+	 * Resolver used by `checkUrlResolved` and `validateRedirectHop` to classify
+	 * one DNS snapshot. Returns one address or an array of addresses (strings or
+	 * `{ address }` records such as `dns.promises.lookup(h, { all: true })`).
+	 * Pass the returned `addresses` to `createPinnedLookup` to pin the
+	 * connection to that exact snapshot.
 	 */
-	resolve?: (hostname: string) => Promise<string | string[]>;
+	resolve?: (hostname: string) => Promise<ResolvedAddressInput | ResolvedAddressInput[]>;
 	/**
 	 * The deployment's own NAT64 prefix, as `<address>/<length>`
-	 * (`'64:ff9b::/96'`, `'64:ff9b:1:a::/96'`, `'2001:db8:1::/96'`). Optional,
+	 * (`'64:ff9b::/96'`, `'64:ff9b:1:a::/96'`, `'2a01:4f8:1::/96'`). Optional,
 	 * and only relevant on a NAT64 network. For a Network-Specific Prefix outside
 	 * `64:ff9b::/32`, it is REQUIRED for this guard to recognise that the
 	 * ordinary-looking IPv6 range carries IPv4.
@@ -113,9 +126,13 @@ export interface SafeUrlOptions {
 
 /**
  * Why a URL or address was rejected. Not every function produces every member:
- * `unresolved-host` is reported by `checkUrlResolved` when the resolver throws
- * or returns a non-address; `not-allowlisted` only in `allowlist` mode;
- * `not-an-ip` only by `classifyAddress` when handed a non-IP string.
+ * `unresolved-host` is reported by `checkUrlResolved` / `validateRedirectHop`
+ * when the resolver throws, returns empty, or returns a non-address;
+ * `not-allowlisted` only in `allowlist` mode; `not-an-ip` only by
+ * `classifyAddress` when handed a non-IP string; `invalid-mode` when
+ * `options.mode` is not one of `'strict' | 'allowlist' | 'off'`; `userinfo`
+ * when a URL embeds credentials or an empty `@` authority prefix; and
+ * `protocol-downgrade` when `validateRedirectHop` blocks `https:` to `http:`.
  */
 export type SafeUrlReason =
 	| 'loopback'
@@ -132,11 +149,107 @@ export type SafeUrlReason =
 	| 'not-allowlisted'
 	| 'bad-scheme'
 	| 'parse-error'
-	| 'not-an-ip';
+	| 'not-an-ip'
+	| 'invalid-mode'
+	| 'userinfo'
+	| 'protocol-downgrade';
 
 export interface CheckUrlResult {
 	safe: boolean;
 	reason?: SafeUrlReason;
+}
+
+export interface CheckUrlResolvedResult extends CheckUrlResult {
+	/**
+	 * Frozen array of validated canonical IP addresses in resolution order,
+	 * present when `safe` is `true`, `mode !== 'off'`, and `resolve` was
+	 * supplied. Pass to `createPinnedLookup` to close the TOCTOU DNS-rebinding
+	 * window.
+	 */
+	addresses?: readonly string[];
+	/**
+	 * Normalised lowercase hostname (single trailing dot / IPv6 brackets
+	 * stripped) that was validated when `addresses` is present.
+	 */
+	hostname?: string;
+}
+
+export interface PinnedLookupAddress {
+	address: string;
+	family: 4 | 6;
+}
+
+export interface PinnedLookupOptions {
+	/**
+	 * Optional hostname to bind the lookup to. When set, any lookup for a
+	 * different hostname fails closed with `ENOTFOUND` instead of serving the
+	 * pinned addresses.
+	 */
+	hostname?: string;
+	/**
+	 * Set `true` only when deliberately pinning non-public IP literals (e.g.
+	 * alongside `mode: 'off'`). Default `false`: every address is verified
+	 * against `classifyAddress` and blocked ranges throw `TypeError`.
+	 */
+	allowPrivate?: boolean;
+	/** Forwarded to `classifyAddress` when `allowPrivate` is not `true`. */
+	nat64Prefix?: string;
+}
+
+export interface PinnedLookupError extends Error {
+	code?: string;
+	hostname?: string;
+}
+
+export interface PinnedLookupCallOptions {
+	family?: number | 'IPv4' | 'IPv6' | undefined;
+	all?: boolean | undefined;
+	hints?: number | undefined;
+	verbatim?: boolean | undefined;
+}
+
+export interface PinnedLookupFunction {
+	(
+		hostname: string,
+		callback: (err: PinnedLookupError | null, address: string, family: number) => void
+	): void;
+	(
+		hostname: string,
+		family: number,
+		callback: (err: PinnedLookupError | null, address: string, family: number) => void
+	): void;
+	(
+		hostname: string,
+		options: PinnedLookupCallOptions & { all: true },
+		callback: (err: PinnedLookupError | null, addresses: PinnedLookupAddress[]) => void
+	): void;
+	(
+		hostname: string,
+		options: PinnedLookupCallOptions | undefined,
+		callback: (err: PinnedLookupError | null, address: string, family: number) => void
+	): void;
+	(
+		hostname: string,
+		options: PinnedLookupCallOptions | number | undefined,
+		callback: (
+			err: PinnedLookupError | null,
+			address: string | PinnedLookupAddress[],
+			family?: number
+		) => void
+	): void;
+}
+
+export interface ValidateRedirectOptions extends SafeUrlOptions {
+	/**
+	 * Permit an `https:` to `http:` redirect. Default `false` (fails closed
+	 * with `protocol-downgrade`).
+	 */
+	allowDowngrade?: boolean;
+}
+
+export interface ValidateRedirectResult extends CheckUrlResolvedResult {
+	/** Resolved canonical redirect target URL, present when `safe` is `true`. */
+	url?: string;
 }
 
 /**
@@ -156,8 +269,8 @@ export function isSafeUrl(url: string, options?: SafeUrlOptions): boolean;
 /**
  * Validate a URL against the SSRF blocked ranges, returning the reason it
  * was rejected (or `{ safe: true }`). Pure and synchronous: classifies the
- * literal host. `checkUrlResolved` also classifies a DNS snapshot; the
- * transport must bind the checked addresses.
+ * literal host. `checkUrlResolved` also classifies a DNS snapshot and returns
+ * the validated addresses for `createPinnedLookup`.
  */
 export function checkUrl(url: string, options?: SafeUrlOptions): CheckUrlResult;
 
@@ -191,7 +304,7 @@ export function classifyAddress(ip: string, options?: SafeUrlOptions): SafeUrlRe
  * Boolean address gate: `true` only when `ip` is a real, public IP literal -
  * the address-level companion to `isSafeUrl`. A private/loopback/metadata
  * address, a malformed literal, and a non-IP string (a DNS name) all return
- * `false`. Equivalent to `classifyAddress(ip) === null`. `options` is accepted
+ * `false`. Equivalent to `classifyAddress(ip) === null`. `options` is
  * consulted for `nat64Prefix` only; the mode and allow-list posture is a URL-level
  * concern and is ignored here.
  */
@@ -199,16 +312,59 @@ export function isAddressSafe(ip: string, options?: SafeUrlOptions): boolean;
 
 /**
  * Classify the literal URL and a caller-supplied DNS snapshot. Runs the
- * synchronous literal check first; if that
- * blocks, returns immediately. Otherwise, when the host is a DNS name and a
- * `resolve` function is supplied, resolves the name and re-checks every
- * resolved address against the SSRF ranges. A resolver that throws yields
- * `{ safe: false, reason: 'unresolved-host' }`. Without a resolver this is
- * identical to `checkUrl`. In `off` mode the resolver path is skipped, so the
- * range checks are bypassed for both IP literals and DNS names.
+ * synchronous literal check first; if that blocks, returns immediately.
+ * Otherwise, when `mode !== 'off'` and a `resolve` function is supplied:
  *
- * This does not connect or return/bind the checked addresses. The transport
- * must use the same snapshot, preserve HTTP Host and TLS hostname verification,
- * and revalidate redirects. A later independent lookup can return other addresses.
+ * - For an IP literal, `resolve` is not called and `{ safe: true, addresses, hostname }`
+ *   is returned with the canonical literal IP.
+ * - For a DNS name, resolves it and validates EVERY returned entry through
+ *   `classifyAddress` and canonical IP parsing. A throwing resolver, empty
+ *   result, or non-IP entry yields `{ safe: false, reason: 'unresolved-host' }`.
+ *   On success returns `{ safe: true, addresses, hostname }` where `addresses`
+ *   is a frozen array of canonical IP strings in resolution order.
+ *
+ * Pass `addresses` (and `hostname`) to `createPinnedLookup` so the outbound
+ * transport connects only to those checked addresses, closing the TOCTOU
+ * DNS-rebinding window while preserving HTTP `Host` and TLS SNI / certificate
+ * verification. Without a resolver, or in `off` mode, returns the literal
+ * `checkUrl` result.
  */
-export function checkUrlResolved(url: string, options?: SafeUrlOptions): Promise<CheckUrlResult>;
+export function checkUrlResolved(
+	url: string,
+	options?: SafeUrlOptions
+): Promise<CheckUrlResolvedResult>;
+
+/**
+ * Create a Node `dns.lookup`-compatible callback pinned to a pre-validated set
+ * of canonical IP addresses (typically `result.addresses` from
+ * `checkUrlResolved`). Pass as `{ lookup, agent: false }` to `http.request` /
+ * `https.request` / `net.connect` so the connection cannot suffer TOCTOU DNS
+ * rebinding while keeping the original hostname for HTTP `Host` and TLS
+ * certificate verification.
+ *
+ * Supports `(hostname, cb)`, `(hostname, family, cb)`, and
+ * `(hostname, options, cb)` with both `{ all: true }` and single-address
+ * responses. Throws `TypeError` eagerly on empty arrays, non-IP entries, or
+ * (unless `options.allowPrivate` is `true`) blocked SSRF ranges.
+ */
+export function createPinnedLookup(
+	addresses: readonly ResolvedAddressInput[],
+	options?: PinnedLookupOptions
+): PinnedLookupFunction;
+
+/**
+ * Validate one HTTP redirect hop (`fromUrl` -> `location`) against the SSRF
+ * policy before following it. Resolves relative and protocol-relative
+ * `Location` headers, enforces http(s), blocks `https:` -> `http:` downgrades
+ * by default, rejects embedded userinfo, and runs `checkUrlResolved` on the
+ * resolved target URL.
+ *
+ * When safe, returns `{ safe: true, url }` plus `addresses` and `hostname`
+ * whenever `resolve` was supplied (and `mode !== 'off'`), ready to pass into
+ * `createPinnedLookup` for the next hop.
+ */
+export function validateRedirectHop(
+	fromUrl: string,
+	location: string | null | undefined,
+	options?: ValidateRedirectOptions
+): Promise<ValidateRedirectResult>;
