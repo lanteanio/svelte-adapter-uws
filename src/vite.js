@@ -4744,9 +4744,11 @@ export default function uws(options = {}) {
 			// function: production has no auth route without one, and the app
 			// answers it.
 			const refuseBeforeRouting = async (req, res, next) => {
-				const target = req.originalUrl || req.url || '';
-				if (target[0] === '/' && target.split(/[?#]/)[0] !== wsAuthPath) return next();
-				const invalid = invalidRequestTarget(target, undefined);
+				const rawTarget = req.originalUrl || req.url;
+				const target = typeof rawTarget === 'string' ? rawTarget : '';
+				const isOriginForm = target.charCodeAt(0) === 47;
+				if (isOriginForm && target.split(/[?#]/)[0] !== wsAuthPath) return next();
+				const invalid = !isOriginForm || invalidRequestTarget(target, undefined);
 				if (!invalid && req.method !== 'OPTIONS') return next();
 				if (!invalid) {
 					req.on('error', ignoreRequestError);

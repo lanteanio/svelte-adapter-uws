@@ -90,7 +90,7 @@ export function handleRequest(res, req) {
 	// Every refusal from here on is decided before a body reader exists. One
 	// whose request still has a body coming is written once that body has been
 	// read and discarded, within the drain limit (see refuseRequest).
-	if (invalidRequestTarget(pathname, query)) return refuseRequest(res, req, (close) => send400(res, method === 'head', close));
+	if (!pathname || pathname.charCodeAt(0) !== 47 || invalidRequestTarget(pathname, query)) return refuseRequest(res, req, (close) => send400(res, method === 'head', close));
 	if (canonicalRedirectEnabled && tryCanonicalHostRedirect(res, req, pathname, query, method)) return;
 
 	// === STATIC FILE FAST PATH ===
