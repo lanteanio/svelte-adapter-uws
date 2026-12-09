@@ -74,14 +74,115 @@ function connect(port, { origin, host = 'attacker.example' } = {}) {
 describe('Vite dev Host policy', () => {
 	it('accepts local, literal, configured and resolved additional names at DNS label boundaries', () => {
 		const accepts = devHostPolicy({ server: { host: 'dev.team.test', allowedHosts: ['.project.test'] }, additionalAllowedHosts: ['console.team.test'] });
-		for (const host of ['localhost:5173', 'app.localhost', '127.0.0.1:5173', '192.0.2.1', '[::1]:5173', 'dev.team.test', 'project.test', 'app.project.test', 'console.team.test']) {
+		for (const host of ['localhost:5173', 'LOCALHOST:5173', 'app.localhost', 'Foo.LOCALHOST:5173', '127.0.0.1:5173', '192.0.2.1', '[::1]:5173', 'dev.team.test', 'project.test', 'PROJECT.TEST', 'app.project.test', 'APP.Project.Test:5173', 'console.team.test']) {
 			expect(accepts(host), host).toBe(true);
 		}
-		for (const host of [undefined, 'unlisted.test', 'otherproject.test', 'project.test.other', 'localhost.other', 'PROJECT.TEST']) {
+		for (const host of [undefined, 'unlisted.test', 'otherproject.test', 'project.test.other', 'localhost.other']) {
 			expect(accepts(host), host).toBe(false);
 		}
 		expect(devHostPolicy({ server: { origin: 'https://public.team.test:4443' } })('public.team.test:5173')).toBe(true);
 		expect(devHostPolicy({ server: { allowedHosts: true } })('custom.test')).toBe(true);
+	});
+
+	it('normalizes incoming Host headers and configured DNS entries case-insensitively', () => {
+		const exact = devHostPolicy({
+			server: {
+				host: 'Dev.Team.Test',
+				origin: 'https://Public.Team.Test:4443',
+				allowedHosts: ['Example.COM']
+			},
+			additionalAllowedHosts: ['Console.Team.Test']
+		});
+		for (const host of [
+			'LOCALHOST',
+			'LOCALHOST:5173',
+			'LocalHost:8080',
+			'Foo.LOCALHOST:5173',
+			'a.B.LocalHost',
+			'example.com',
+			'Example.COM',
+			'EXAMPLE.COM:5173',
+			'DEV.TEAM.TEST:5173',
+			'PUBLIC.TEAM.TEST:5173',
+			'CONSOLE.TEAM.TEST:5173'
+		]) {
+			expect(exact(host), host).toBe(true);
+		}
+		for (const host of ['sub.example.com', 'evil-example.com', 'example.com.evil.test']) {
+			expect(exact(host), host).toBe(false);
+		}
+
+		const wildcard = devHostPolicy({
+			server: { allowedHosts: ['.Example.COM'] },
+			additionalAllowedHosts: ['.Extra.Test']
+		});
+		for (const host of [
+			'example.com',
+			'Example.COM',
+			'EXAMPLE.COM:5173',
+			'app.example.com',
+			'APP.Example.COM:5173',
+			'a.b.EXAMPLE.com',
+			'SUB.EXTRA.TEST:5173'
+		]) {
+			expect(wildcard(host), host).toBe(true);
+		}
+		for (const host of ['evil-example.com', 'EVIL-Example.COM:5173', 'example.com.evil.test', '.example.com', 'example.com.', 'app.example.com.']) {
+			expect(wildcard(host), host).toBe(false);
+		}
+
+		// Unicode characters whose lower-case form folds to ASCII (U+212A Kelvin sign -> 'k',
+		// U+017F long s -> 's') must not accidentally match ASCII hostnames.
+		expect(devHostPolicy({ server: { allowedHosts: ['\u212A.test'] } })('k.test')).toBe(false);
+		expect(devHostPolicy({ server: { allowedHosts: ['\u017F.test'] } })('s.test')).toBe(false);
+	});
+
+	it('handles IPv6 literals and rejects malformed or attack Host headers', () => {
+		const accepts = devHostPolicy({ server: { allowedHosts: ['Example.COM', '.Example.ORG', '.', '..', ''] } });
+		for (const host of ['[::1]', '[::1]:5173', '[FE80::1]', '[FE80::1]:5173', '[fe80::1]:5173', '[2001:DB8::1]:8080', '[::FFFF:127.0.0.1]:5173']) {
+			expect(accepts(host), host).toBe(true);
+		}
+		for (const host of [
+			undefined,
+			'',
+			' ',
+			':5173',
+			'.',
+			'.localhost',
+			'.LOCALHOST:5173',
+			'.example.org',
+			'a..b.localhost',
+			'a..b.example.org',
+			'evil..',
+			'localhost.',
+			'foo.localhost.',
+			'example.com.',
+			'evil.test.',
+			'evil-example.org',
+			'evil-localhost',
+			'user@localhost:5173',
+			'localhost@evil.test',
+			'localhost/path',
+			'localhost?query=1',
+			'localhost#frag',
+			'localhost\\path',
+			'localhost:5173:8080',
+			'example.com:abc',
+			'[1:2:3]',
+			'[:::]',
+			'[::1',
+			'[::1]extra',
+			'[::1]:abc',
+			'[fe80::1%25eth0]',
+			'[]'
+		]) {
+			expect(accepts(host), String(host)).toBe(false);
+		}
+
+		const allowAll = devHostPolicy({ server: { allowedHosts: true } });
+		for (const host of [undefined, '', ':5173', 'user@localhost', 'localhost/path', 'localhost?q', 'localhost#f', 'localhost\\path']) {
+			expect(allowAll(host), String(host)).toBe(false);
+		}
 	});
 
 	it('admits local and configured development hosts to authentication and upgrades', async () => {
