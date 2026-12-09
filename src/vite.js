@@ -85,6 +85,51 @@ const initContext = new AsyncLocalStorage();
 // entered. Both stores hold numbers only, so a store that outlives its
 // server retains nothing of it.
 const coordinatorScope = new AsyncLocalStorage();
+// Process-wide dev-lifecycle owner coordinator. Shared across dual-module loads
+// via Symbol.for so evaluation-time module code, init, shutdown, and platform
+// lookups attribute every callback to the owning handler instance without
+// strongly retaining any server, state, instance, or platform reference.
+const DEV_LIFECYCLE_CONTEXT_KEY = Symbol.for('svelte-adapter-uws.dev-lifecycle-context');
+const DEV_LIFECYCLE_OWNER = Symbol.for('svelte-adapter-uws.dev-lifecycle-owner');
+
+function createDevLifecycleContext() {
+	const existing = globalThis[DEV_LIFECYCLE_CONTEXT_KEY];
+	if (existing) return existing;
+	const als = new AsyncLocalStorage();
+	let nextId = 0;
+	const scopedOwner = () => als.getStore() ?? null;
+	const ownerOf = (platform) => {
+		if (!platform || typeof platform !== 'object') return null;
+		try { return platform[DEV_LIFECYCLE_OWNER] ?? null; }
+		catch { return null; }
+	};
+	const context = Object.freeze({
+		ownerSymbol: DEV_LIFECYCLE_OWNER,
+		createOwner() {
+			return Object.freeze({ id: ++nextId });
+		},
+		run(owner, fn) {
+			return als.run(owner ?? null, fn);
+		},
+		exit(fn) {
+			return als.exit(fn);
+		},
+		scopedOwner,
+		ownerOf,
+		currentOwner(platform) {
+			return scopedOwner() ?? ownerOf(platform);
+		}
+	});
+	Object.defineProperty(globalThis, DEV_LIFECYCLE_CONTEXT_KEY, {
+		value: context,
+		configurable: true,
+		writable: true,
+		enumerable: false
+	});
+	return context;
+}
+
+const devLifecycle = createDevLifecycleContext();
 let nextLegacyChain = 0;
 let nextLegacyState = 0;
 const legacyImportMessage = 'Waiting for an earlier Vite 5 WebSocket handler import to finish. If it never settles, fix its module-scope initialization and restart the dev process.';
@@ -1710,7 +1755,7 @@ export default function uws(options = {}) {
 	}
 
 	function createPlatformEpoch() {
-		const epoch = { handlers: retiredHandlers, platform: null, abandoned: false, metrics: null, configuredMetrics: null };
+		const epoch = { handlers: retiredHandlers, platform: null, abandoned: false, metrics: null, configuredMetrics: null, owner: null };
 		const getHandlers = () => epoch.handlers;
 		// A queued game drains here after its public call captured the bytes.
 		function publishGameToRoom(senderWs, topic, event, data, id, captured) {
@@ -2529,6 +2574,14 @@ export default function uws(options = {}) {
 			// causal stamp, so the per-publish hot path is untouched in dev too.
 			hlc: devHlc
 		};
+		// Expose the owning dev-lifecycle token before builtinKeys is captured so
+		// replacePlatform never copies a retired epoch's owner onto a new epoch,
+		// while Object.create(platform) child platforms inherit this getter.
+		Object.defineProperty(platform, DEV_LIFECYCLE_OWNER, {
+			get() { return epoch.owner; },
+			enumerable: false,
+			configurable: false
+		});
 		// Captured at platform construction so deferred replay never re-enters a
 		// caller-installed external-bus wrapper on this epoch's platform.
 		const builtinPublishWireBatch = platform.publishWireBatch;
@@ -2966,7 +3019,8 @@ export default function uws(options = {}) {
 	async function runLifecycleHook(instance, hook) {
 		if (typeof instance.handlers[hook] !== 'function') return;
 		const call = () => Promise.resolve().then(() => instance.handlers[hook]({ platform: instance.platform }));
-		const running = hook === 'init' ? initContext.run(instance, call) : call();
+		const runHook = hook === 'init' ? () => initContext.run(instance, call) : call;
+		const running = devLifecycle.run(instance.owner, runHook);
 		if (hook === 'init') {
 			instance.initializing = running;
 			const settle = () => {
@@ -3293,7 +3347,7 @@ export default function uws(options = {}) {
 				const reconciling = state.reconcilingSplits ??= new Set();
 				if (reconciling.has(splitKey)) return result;
 				reconciling.add(splitKey);
-				void (async () => {
+				void devLifecycle.exit(() => (async () => {
 					try {
 						// Yield past cachedModule -> cachedRequest so Vite assigns
 						// node.promise (or commits synchronous exports) before we wait.
@@ -3318,7 +3372,7 @@ export default function uws(options = {}) {
 					} finally {
 						reconciling.delete(splitKey);
 					}
-				})();
+				})());
 			}
 			return result;
 		}
@@ -3360,7 +3414,7 @@ export default function uws(options = {}) {
 		const retry = state.retryOnCreate;
 		state.retryOnCreate = false;
 		let initFailed = false;
-		const work = (async () => {
+		const work = devLifecycle.exit(() => (async () => {
 			await gate;
 			await state.listening;
 			if (state.startupUpdate) await state.startupUpdate.ready;
@@ -3408,9 +3462,10 @@ export default function uws(options = {}) {
 			const addedBefore = legacyImportsAdded;
 			let metrics = null;
 			let metricsNs = null;
+			const evalOwner = devLifecycle.createOwner();
 			// Track both imports as one graph operation. An unfinished registry
 			// import can poison a later Vite 5 graph just like a handler import.
-			const loading = (async () => {
+			const loading = devLifecycle.run(evalOwner, () => (async () => {
 				if (state.metrics) {
 					try {
 						const ns = metricsNs = await state.load(state.metricsId);
@@ -3423,7 +3478,7 @@ export default function uws(options = {}) {
 				}
 				if (!isCurrent(state, generation)) return {};
 				return handlerId ? state.load(state.handlerRequest || handlerId) : {};
-			})();
+			})());
 			if (!useEnvironmentRunner) {
 				state.currentLoad = loading;
 				void loading.then(
@@ -3526,9 +3581,10 @@ export default function uws(options = {}) {
 				platformEpoch.handlers = handlers;
 				platformEpoch.configuredMetrics = metrics;
 				platformEpoch.metrics = metrics;
+				platformEpoch.owner = evalOwner;
 				// Read after the old shutdown, which may restore what it wrapped.
 				const wrappedBefore = previous && !previous.epoch.abandoned ? wrappedBuiltins(previous.epoch) : [];
-				const instance = { handlers, stopped: false, epoch: platformEpoch, platform, wrappedBefore, written: new Set() };
+				const instance = { handlers, stopped: false, epoch: platformEpoch, platform, owner: evalOwner, wrappedBefore, written: new Set() };
 				state.active = instance;
 				try { await runLifecycleHook(instance, 'init'); }
 				catch (error) {
@@ -3577,7 +3633,7 @@ export default function uws(options = {}) {
 					console.error('[adapter-uws] If this error comes from a locked platform property: custom platform properties written outside init carry over to the next development platform with their descriptors, so keep them configurable and writable, and give accessors a setter, when init sets them again. Restart the dev process to clear a locked property.');
 				}
 			});
-		});
+		}));
 		state.ready = work;
 		if (lifecycleState === state) setHandlerReady(work);
 		return work;
@@ -4811,7 +4867,7 @@ export default function uws(options = {}) {
 			let runnerReloadReady;
 			state.load = loadDevModule = async (id) => {
 				if (useEnvironmentRunner) {
-					await (runnerReloadReady ??= connectRunnerReload(server, state));
+					await (runnerReloadReady ??= devLifecycle.exit(() => connectRunnerReload(server, state)));
 					const loads = state.runnerLoads ??= new Set();
 					const entry = { id, pending: true };
 					loads.add(entry);
@@ -4819,15 +4875,15 @@ export default function uws(options = {}) {
 						return await server.environments.ssr.runner.import(viteFile(id));
 					} finally {
 						entry.pending = false;
-						state.endStartup?.(id);
+						devLifecycle.exit(() => state.endStartup?.(id));
 						loads.delete(entry);
 					}
 				}
 				const loading = server.ssrLoadModule(viteFile(id));
-				watchEvaluatedModules(server, state);
+				devLifecycle.exit(() => watchEvaluatedModules(server, state));
 				if (!state.endStartup) return loading;
 				try { return await loading; }
-				finally { state.endStartup?.(id); }
+				finally { devLifecycle.exit(() => state.endStartup?.(id)); }
 			};
 
 			if (state.vite5) watchLegacySsrUrls(server, state);
@@ -4884,10 +4940,10 @@ export default function uws(options = {}) {
 				// A configure post hook can start this import before its first
 				// transform. Leave genuine watcher notifications untouched while
 				// deferring synthetic reconciliation for this physical file.
-				const entry = { key, file, checking: false, finish: async () => {
+				const entry = { key, file, checking: false, finish: () => devLifecycle.exit(async () => {
 					const observed = await startupRevision(revisions, pendingSnapshot?.native, id, currentSource);
 					finishEntry(entry, observed);
-				} };
+				}) };
 				selected.set(key, entry);
 				waiting.add(startupFileKey(file));
 			}

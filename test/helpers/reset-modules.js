@@ -13,6 +13,7 @@ for (const key of [
 	'adapter-uws.prefix-subscribe-gates',
 	'svelte-adapter-uws.ingress-registry',
 	'svelte-adapter-uws.dashboard-contributors',
+	'svelte-adapter-uws.dev-lifecycle-context',
 	'lantean.operational-event-sink.v1',
 	'lantean.operational-event-sink-registry.v1'
 ]) {
