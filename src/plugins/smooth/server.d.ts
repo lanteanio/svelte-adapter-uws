@@ -208,6 +208,12 @@ export interface SmoothAuthority<State = any, Command = any> {
 	 * The caller publishes `updates` (excluding
 	 * each entity's owner for commanded updates) and sends each ack to its
 	 * owner after this returns.
+	 *
+	 * The returned result object, its `updates`/`acks`/`events` arrays, and the
+	 * `updates`/`acks` entry objects are reused across non-reentrant `drain()`
+	 * calls; callers retaining them across ticks should copy them. Re-entrant
+	 * calls and `SmoothDrainError.partial` return detached arrays and entries.
+	 *
 	 * A failed callback throws SmoothDrainError: publish its committed `partial`
 	 * result once before handling its original `cause`. Do not call drain again
 	 * to recover that output. Failed batches stay queued; callback side effects

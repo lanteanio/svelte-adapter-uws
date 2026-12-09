@@ -174,10 +174,88 @@ export function createSmoothAuthority(options) {
 	 *   lastCommand: any,
 	 *   active: boolean,
 	 *   clientEvicted: number,
-	 *   serverEvicted: number
+	 *   serverEvicted: number,
+	 *   _update: { key: string, state: any, ws: any, commanded: boolean },
+	 *   _ack: { key: string, ws: any, id: number, state: any }
 	 * }>}
 	 */
 	const entities = new Map();
+
+	/**
+	 * Reverse index from socket (or sentinel owner value) to entity key(s) so
+	 * `removeWs(ws)` removes only the entities owned by `ws` in O(k) instead of
+	 * scanning all live entities. Stores a bare `string` key in the common
+	 * 1-entity-per-socket case (zero `Set` allocation per player) and promotes
+	 * to a `Set<string>` only when a second distinct key binds to the same owner.
+	 * `NaN` owners are never indexed because `NaN === NaN` is false under strict
+	 * equality.
+	 * @type {Map<any, string | Set<string>>}
+	 */
+	const keysByWs = new Map();
+
+	/**
+	 * @param {any} ws
+	 * @param {string} key
+	 */
+	function linkWsKey(ws, key) {
+		if (ws !== ws) return;
+		const existing = keysByWs.get(ws);
+		if (existing === undefined) {
+			keysByWs.set(ws, key);
+		} else if (typeof existing === 'string' || !(existing instanceof Set)) {
+			if (existing !== key) keysByWs.set(ws, new Set([existing, key]));
+		} else {
+			existing.add(key);
+		}
+	}
+
+	/**
+	 * @param {any} ws
+	 * @param {string} key
+	 */
+	function unlinkWsKey(ws, key) {
+		if (ws !== ws) return;
+		const existing = keysByWs.get(ws);
+		if (existing === undefined) return;
+		if (existing === key) {
+			keysByWs.delete(ws);
+		} else if (existing instanceof Set) {
+			existing.delete(key);
+			if (existing.size === 0) {
+				keysByWs.delete(ws);
+			} else if (existing.size === 1) {
+				for (const remaining of existing) {
+					keysByWs.set(ws, remaining);
+					break;
+				}
+			}
+		}
+	}
+
+	/**
+	 * Release cached references on an entity's reusable drain slots so stale
+	 * state or socket objects are never retained past a tick where the entity
+	 * did not emit.
+	 * @param {{ _update: { state: any, ws: any }, _ack: { state: any, ws: any } }} e
+	 */
+	function clearEntitySlots(e) {
+		e._update.state = undefined;
+		e._update.ws = null;
+		e._ack.state = undefined;
+		e._ack.ws = null;
+	}
+
+	// Reusable tick output containers. Non-reentrant `drain()` calls overwrite
+	// slots by index and truncate once at the end so steady-state ticks never
+	// allocate result arrays or shrink V8's backing store to EmptyFixedArray.
+	/** @type {Array<{ key: string, state: any, ws: any, commanded: boolean }>} */
+	const scratchUpdates = [];
+	/** @type {Array<{ key: string, ws: any, id: number, state: any }>} */
+	const scratchAcks = [];
+	/** @type {Array<{ type: string, key: string, data: any, id: number, opts: any, ws: any, commanded: boolean }>} */
+	const scratchEvents = [];
+	const scratchResult = { updates: scratchUpdates, acks: scratchAcks, events: scratchEvents, idle: true };
+	let draining = false;
 
 	/**
 	 * Record an eviction after the queue mutation has settled. Only invoked on
@@ -221,7 +299,7 @@ export function createSmoothAuthority(options) {
 	// from the SAME command id and per-command emit ordinal on both sides, so the
 	// client's optimistic event and this authoritative copy share a key with zero
 	// coordination (an explicit `opts.key` overrides it).
-	const eventSink = [];
+	let eventSink = [];
 	let currentId = 0;
 	let eventOrdinal = 0;
 	// Server-initiated commands (ctx.applyTo, e.g. a lag-compensated hit applying
@@ -254,12 +332,33 @@ export function createSmoothAuthority(options) {
 		ensure(key, ws, initialState, opts) {
 			let e = entities.get(key);
 			if (e === undefined) {
-				e = { key, state: initialState, ws, queue: [], lastAckedId: 0, lastCommand: undefined, active: opts !== undefined && opts.active === true, clientEvicted: 0, serverEvicted: 0 };
+				e = {
+					key,
+					state: initialState,
+					ws,
+					queue: [],
+					serverQueue: undefined,
+					lastAckedId: 0,
+					lastCommand: undefined,
+					active: opts !== undefined && opts.active === true,
+					clientEvicted: 0,
+					serverEvicted: 0,
+					_update: { key, state: undefined, ws: null, commanded: false },
+					_ack: { key, ws: null, id: 0, state: undefined }
+				};
 				entities.set(key, e);
+				linkWsKey(ws, key);
 			} else if (e.ws !== ws) {
+				unlinkWsKey(e.ws, key);
 				e.ws = ws;
+				linkWsKey(ws, key);
 				e.queue.length = 0;
 				e.lastAckedId = 0;
+				// Detach fresh slots instead of mutating the previous ones in place, so
+				// a rebind while the caller is still consuming the current tick's result
+				// never blanks out live updates/acks while immediately dropping old refs on `e`.
+				e._update = { key, state: undefined, ws: null, commanded: false };
+				e._ack = { key, ws: null, id: 0, state: undefined };
 			}
 			return { state: e.state, lastAckedId: e.lastAckedId };
 		},
@@ -394,6 +493,11 @@ export function createSmoothAuthority(options) {
 		 * produces no acknowledgement, so the owner must receive the
 		 * broadcast or render a frozen entity everyone else sees gliding).
 		 *
+		 * The returned result object, its `updates`/`acks`/`events` arrays, and
+		 * the `updates`/`acks` entry objects are reused across non-reentrant
+		 * `drain()` calls; callers retaining them across ticks should copy them.
+		 * Re-entrant calls and `SmoothDrainError.partial` return detached copies.
+		 *
 		 * @returns {{
 		 *   updates: Array<{ key: string, state: any, ws: any, commanded: boolean }>,
 		 *   acks: Array<{ key: string, ws: any, id: number, state: any }>,
@@ -408,153 +512,310 @@ export function createSmoothAuthority(options) {
 		 *   and only committed updates, acknowledgements and events as `partial`.
 		 */
 		drain() {
-			const updates = [];
-			const acks = [];
-			const events = [];
-			if (entities.size === 0) return { updates, acks, events, idle: true };
+			const reentrant = draining;
+			if (entities.size === 0) {
+				if (reentrant) return { updates: [], acks: [], events: [], idle: true };
+				if (scratchUpdates.length !== 0) scratchUpdates.length = 0;
+				if (scratchAcks.length !== 0) scratchAcks.length = 0;
+				if (scratchEvents.length !== 0) scratchEvents.length = 0;
+				scratchResult.idle = true;
+				return scratchResult;
+			}
+
+			let prevEventSink;
+			let prevCtxKey;
+			let prevCurrentId;
+			let prevEventOrdinal;
+			let updates;
+			let acks;
+			let events;
+			if (reentrant) {
+				prevEventSink = eventSink;
+				eventSink = [];
+				prevCtxKey = ctx.key;
+				prevCurrentId = currentId;
+				prevEventOrdinal = eventOrdinal;
+				updates = [];
+				acks = [];
+				events = [];
+			} else {
+				draining = true;
+				updates = scratchUpdates;
+				acks = scratchAcks;
+				events = scratchEvents;
+			}
+
+			let updateCount = 0;
+			let ackCount = 0;
+			let eventCount = 0;
 			let idle = true;
 			let failures;
-			// Iterating `entities.values()` reads `e.key` directly without
-			// allocating a `[key, e]` entry tuple per entity on every tick.
-			for (const e of entities.values()) {
-				const key = e.key;
-				// Attribution for this entity's applications (client-commanded and
-				// server-injected alike): `apply` reads it as `ctx.key`.
-				ctx.key = key;
-				const before = e.state;
-				let commanded = false;
-				if (e.queue.length > 0) {
-					let s = e.state;
-					/** @type {number | null} */
-					let cmdId = null;
-					let cmd;
-					// The default keeps its dynamic full-drain behavior. A bounded
-					// tick owns its prefix before apply can enqueue more work, so
-					// queueCap eviction can only change the waiting tail. When the
-					// entire queue fits within the budget, detach it directly instead
-					// of splicing.
-					let queue;
-					if (maxCommandsPerTick === Infinity) {
-						queue = e.queue;
-					} else if (e.queue.length <= maxCommandsPerTick) {
-						queue = e.queue;
-						e.queue = [];
-					} else {
-						queue = e.queue.splice(0, maxCommandsPerTick);
-					}
-					try {
-						for (let i = 0; i < queue.length; i++) {
-							const c = queue[i];
-							cmdId = c.id;
-							cmd = c.cmd;
-							rng.reseed(cmdId);
-							currentId = cmdId;
-							eventOrdinal = 0;
-							s = apply(s, cmd, ctx);
+			let completed = false;
+
+			try {
+				// Iterating `entities.values()` reads `e.key` directly without
+				// allocating a `[key, e]` entry tuple per entity on every tick.
+				for (const e of entities.values()) {
+					const key = e.key;
+					// Attribution for this entity's applications (client-commanded and
+					// server-injected alike): `apply` reads it as `ctx.key`.
+					ctx.key = key;
+					const before = e.state;
+					let commanded = false;
+					if (e.queue.length > 0) {
+						let s = e.state;
+						/** @type {number | null} */
+						let cmdId = null;
+						let cmd;
+						// The default keeps its dynamic full-drain behavior. A bounded
+						// tick owns its prefix before apply can enqueue more work, so
+						// queueCap eviction can only change the waiting tail. When the
+						// entire queue fits within the budget, detach it directly instead
+						// of splicing.
+						let queue;
+						if (maxCommandsPerTick === Infinity) {
+							queue = e.queue;
+						} else if (e.queue.length <= maxCommandsPerTick) {
+							queue = e.queue;
+							e.queue = [];
+						} else {
+							queue = e.queue.splice(0, maxCommandsPerTick);
 						}
-					} catch (error) {
-						if (eventSink.length !== 0) eventSink.length = 0;
-						if (queue !== e.queue) {
-							// State is committed only after the whole prefix succeeds.
-							// Restore it for retry, subject to the usual drop-oldest cap;
-							// callback side effects remain the caller's responsibility.
-							e.queue = queue.concat(e.queue);
-							const overflow = e.queue.length - queueCap;
-							if (overflow > 0) {
-								const spliced = e.queue.splice(0, overflow).length;
-								if (spliced > 0) recordEviction(key, e, 'client', spliced);
+						try {
+							for (let i = 0; i < queue.length; i++) {
+								const c = queue[i];
+								cmdId = c.id;
+								cmd = c.cmd;
+								rng.reseed(cmdId);
+								currentId = cmdId;
+								eventOrdinal = 0;
+								s = apply(s, cmd, ctx);
 							}
+						} catch (error) {
+							if (eventSink.length !== 0) eventSink.length = 0;
+							if (queue !== e.queue) {
+								// State is committed only after the whole prefix succeeds.
+								// Restore it for retry, subject to the usual drop-oldest cap;
+								// callback side effects remain the caller's responsibility.
+								e.queue = queue.concat(e.queue);
+								const overflow = e.queue.length - queueCap;
+								if (overflow > 0) {
+									const spliced = e.queue.splice(0, overflow).length;
+									if (spliced > 0) recordEviction(key, e, 'client', spliced);
+								}
+							}
+							if (!reentrant) clearEntitySlots(e);
+							(failures ??= []).push({ key, commandId: cmdId, cause: error });
+							continue;
 						}
-						(failures ??= []).push({ key, commandId: cmdId, cause: error });
-						continue;
-					}
-					if (queue === e.queue) e.queue.length = 0;
-					e.state = s;
-					e.lastAckedId = /** @type {number} */ (cmdId);
-					e.lastCommand = cmd;
-					e.active = true;
-					commanded = true;
-					// Events accumulate in `eventSink` until the whole prefix commits,
-					// so a throwing command never pollutes `events` and no-event ticks
-					// skip `eventSink.length = 0` inside the hot command loop.
-					if (eventSink.length !== 0) {
-						const ws = e.ws;
-						for (let j = 0; j < eventSink.length; j++) {
-							const ev = eventSink[j];
-							ev.ws = ws;
-							ev.commanded = true;
-							events.push(ev);
-						}
-						eventSink.length = 0;
-					}
-				} else if (onMissing !== undefined && e.active === true) {
-					let s;
-					try { s = onMissing(e.state, e.lastCommand); }
-					catch (error) {
-						if (eventSink.length !== 0) eventSink.length = 0;
-						(failures ??= []).push({ key, commandId: null, cause: error });
-						continue;
-					}
-					if (s === undefined || s === e.state) {
-						e.active = false;
-					} else {
+						if (queue === e.queue) e.queue.length = 0;
 						e.state = s;
+						e.lastAckedId = /** @type {number} */ (cmdId);
+						e.lastCommand = cmd;
+						e.active = true;
+						commanded = true;
+						// Events accumulate in `eventSink` until the whole prefix commits,
+						// so a throwing command never pollutes `events` and no-event ticks
+						// skip `eventSink.length = 0` inside the hot command loop.
+						if (eventSink.length !== 0) {
+							const ws = e.ws;
+							for (let j = 0; j < eventSink.length; j++) {
+								const ev = eventSink[j];
+								ev.ws = ws;
+								ev.commanded = true;
+								events[eventCount++] = ev;
+							}
+							eventSink.length = 0;
+						}
+					} else if (onMissing !== undefined && e.active === true) {
+						let s;
+						try { s = onMissing(e.state, e.lastCommand); }
+						catch (error) {
+							if (eventSink.length !== 0) eventSink.length = 0;
+							if (!reentrant) clearEntitySlots(e);
+							(failures ??= []).push({ key, commandId: null, cause: error });
+							continue;
+						}
+						if (s === undefined || s === e.state) {
+							e.active = false;
+						} else {
+							e.state = s;
+						}
+					} else {
+						e.active = false;
 					}
+					// Server-initiated commands (ctx.applyTo) apply after the owner's own
+					// commands so the acknowledgement below carries the final state (no
+					// reconciliation flicker when a victim moves and is hit on the same
+					// tick). They emit events to the owner too (commanded:false) and never
+					// acknowledge: a still victim has no ack, so its update must reach it.
+					let injected = false;
+					const sq = e.serverQueue;
+					if (sq !== undefined && sq.length > 0) {
+						let s = e.state;
+						/** @type {number | null} */
+						let cmdId = null;
+						try {
+							for (let i = 0; i < sq.length; i++) {
+								const c = sq[i];
+								cmdId = c.id;
+								rng.reseed(cmdId);
+								currentId = cmdId;
+								eventOrdinal = 0;
+								s = apply(s, c.cmd, ctx);
+							}
+						} catch (error) {
+							if (eventSink.length !== 0) eventSink.length = 0;
+							// The owner or onMissing phase already committed. Expose its
+							// result before stopping, without replaying it on the retry.
+							if (commanded) {
+								if (reentrant) {
+									acks[ackCount++] = { key, ws: e.ws, id: e.lastAckedId, state: e.state };
+								} else {
+									const ack = e._ack;
+									ack.ws = e.ws;
+									ack.id = e.lastAckedId;
+									ack.state = e.state;
+									acks[ackCount++] = ack;
+								}
+							} else if (!reentrant) {
+								e._ack.ws = null;
+								e._ack.state = undefined;
+							}
+							if (e.state !== before) {
+								if (reentrant) {
+									updates[updateCount++] = { key, state: e.state, ws: e.ws, commanded };
+								} else {
+									const upd = e._update;
+									upd.state = e.state;
+									upd.ws = e.ws;
+									upd.commanded = commanded;
+									updates[updateCount++] = upd;
+								}
+							} else if (!reentrant) {
+								e._update.ws = null;
+								e._update.state = undefined;
+							}
+							(failures ??= []).push({ key, commandId: cmdId, cause: error });
+							continue;
+						}
+						sq.length = 0;
+						e.state = s;
+						injected = true;
+						if (eventSink.length !== 0) {
+							const ws = e.ws;
+							for (let j = 0; j < eventSink.length; j++) {
+								const ev = eventSink[j];
+								ev.ws = ws;
+								events[eventCount++] = ev;
+							}
+							eventSink.length = 0;
+						}
+					}
+					// The ack carries the FINAL state (including any injection), so the
+					// owner reconciles to the truth in one step. The update is commanded
+					// (owner-excluded) only when the owner commanded AND was not injected
+					// into - an injected, non-commanding victim is delivered its update.
+					if (commanded) {
+						if (reentrant) {
+							acks[ackCount++] = { key, ws: e.ws, id: e.lastAckedId, state: e.state };
+						} else {
+							const ack = e._ack;
+							ack.ws = e.ws;
+							ack.id = e.lastAckedId;
+							ack.state = e.state;
+							acks[ackCount++] = ack;
+						}
+					} else if (!reentrant) {
+						e._ack.ws = null;
+						e._ack.state = undefined;
+					}
+					if (e.state !== before) {
+						const updCommanded = commanded && !injected;
+						if (reentrant) {
+							updates[updateCount++] = { key, state: e.state, ws: e.ws, commanded: updCommanded };
+						} else {
+							const upd = e._update;
+							upd.state = e.state;
+							upd.ws = e.ws;
+							upd.commanded = updCommanded;
+							updates[updateCount++] = upd;
+						}
+					} else if (!reentrant) {
+						e._update.ws = null;
+						e._update.state = undefined;
+					}
+					if (commanded || injected || e.active === true || e.queue.length > 0) idle = false;
+				}
+				if (failures !== undefined) {
+					if (reentrant) {
+						throw new SmoothDrainError(failures[0].cause, { updates, acks, events, idle: false }, failures);
+					}
+					// Detach the committed snapshot from the reusable scratch arrays
+					// and entity slots so subsequent drains cannot mutate `err.partial`.
+					const partialUpdates = new Array(updateCount);
+					for (let i = 0; i < updateCount; i++) {
+						const u = updates[i];
+						partialUpdates[i] = { key: u.key, state: u.state, ws: u.ws, commanded: u.commanded };
+						u.state = undefined;
+						u.ws = null;
+					}
+					const partialAcks = new Array(ackCount);
+					for (let i = 0; i < ackCount; i++) {
+						const a = acks[i];
+						partialAcks[i] = { key: a.key, ws: a.ws, id: a.id, state: a.state };
+						a.state = undefined;
+						a.ws = null;
+					}
+					const partialEvents = new Array(eventCount);
+					for (let i = 0; i < eventCount; i++) partialEvents[i] = events[i];
+					updateCount = 0;
+					ackCount = 0;
+					scratchUpdates.length = 0;
+					scratchAcks.length = 0;
+					scratchEvents.length = 0;
+					throw new SmoothDrainError(
+						failures[0].cause,
+						{ updates: partialUpdates, acks: partialAcks, events: partialEvents, idle: false },
+						failures
+					);
+				}
+				if (reentrant) return { updates, acks, events, idle };
+				// Truncate once at the end rather than setting `.length = 0` at the
+				// top of `drain()`, so steady-state ticks keep V8's backing store.
+				if (updates.length !== updateCount) updates.length = updateCount;
+				if (acks.length !== ackCount) acks.length = ackCount;
+				if (events.length !== eventCount) events.length = eventCount;
+				scratchResult.idle = idle;
+				completed = true;
+				return scratchResult;
+			} finally {
+				if (reentrant) {
+					eventSink = /** @type {any[]} */ (prevEventSink);
+					ctx.key = /** @type {string | null} */ (prevCtxKey);
+					currentId = /** @type {number} */ (prevCurrentId);
+					eventOrdinal = /** @type {number} */ (prevEventOrdinal);
 				} else {
-					e.active = false;
-				}
-				// Server-initiated commands (ctx.applyTo) apply after the owner's own
-				// commands so the acknowledgement below carries the final state (no
-				// reconciliation flicker when a victim moves and is hit on the same
-				// tick). They emit events to the owner too (commanded:false) and never
-				// acknowledge: a still victim has no ack, so its update must reach it.
-				let injected = false;
-				const sq = e.serverQueue;
-				if (sq !== undefined && sq.length > 0) {
-					let s = e.state;
-					/** @type {number | null} */
-					let cmdId = null;
-					try {
-						for (let i = 0; i < sq.length; i++) {
-							const c = sq[i];
-							cmdId = c.id;
-							rng.reseed(cmdId);
-							currentId = cmdId;
-							eventOrdinal = 0;
-							s = apply(s, c.cmd, ctx);
+					if (!completed) {
+						for (let i = 0; i < updateCount; i++) {
+							const u = updates[i];
+							u.state = undefined;
+							u.ws = null;
 						}
-					} catch (error) {
+						for (let i = 0; i < ackCount; i++) {
+							const a = acks[i];
+							a.state = undefined;
+							a.ws = null;
+						}
+						if (scratchUpdates.length !== 0) scratchUpdates.length = 0;
+						if (scratchAcks.length !== 0) scratchAcks.length = 0;
+						if (scratchEvents.length !== 0) scratchEvents.length = 0;
 						if (eventSink.length !== 0) eventSink.length = 0;
-						// The owner or onMissing phase already committed. Expose its
-						// result before stopping, without replaying it on the retry.
-						if (commanded) acks.push({ key, ws: e.ws, id: e.lastAckedId, state: e.state });
-						if (e.state !== before) updates.push({ key, state: e.state, ws: e.ws, commanded });
-						(failures ??= []).push({ key, commandId: cmdId, cause: error });
-						continue;
 					}
-					sq.length = 0;
-					e.state = s;
-					injected = true;
-					if (eventSink.length !== 0) {
-						const ws = e.ws;
-						for (let j = 0; j < eventSink.length; j++) {
-							const ev = eventSink[j];
-							ev.ws = ws;
-							events.push(ev);
-						}
-						eventSink.length = 0;
-					}
+					ctx.key = null;
+					draining = false;
 				}
-				// The ack carries the FINAL state (including any injection), so the
-				// owner reconciles to the truth in one step. The update is commanded
-				// (owner-excluded) only when the owner commanded AND was not injected
-				// into - an injected, non-commanding victim is delivered its update.
-				if (commanded) acks.push({ key, ws: e.ws, id: e.lastAckedId, state: e.state });
-				if (e.state !== before) updates.push({ key, state: e.state, ws: e.ws, commanded: commanded && !injected });
-				if (commanded || injected || e.active === true || e.queue.length > 0) idle = false;
 			}
-			if (failures !== undefined) throw new SmoothDrainError(failures[0].cause, { updates, acks, events, idle: false }, failures);
-			return { updates, acks, events, idle };
 		},
 
 		/**
@@ -562,7 +823,11 @@ export function createSmoothAuthority(options) {
 		 * @param {string} key
 		 */
 		remove(key) {
-			return entities.delete(key);
+			const e = entities.get(key);
+			if (e === undefined) return false;
+			unlinkWsKey(e.ws, key);
+			entities.delete(key);
+			return true;
 		},
 
 		/**
@@ -571,12 +836,16 @@ export function createSmoothAuthority(options) {
 		 * @returns {string[]} the removed keys, for departure broadcasts
 		 */
 		removeWs(ws) {
+			if (ws !== ws) return [];
+			const existing = keysByWs.get(ws);
+			if (existing === undefined) return [];
+			keysByWs.delete(ws);
+			if (typeof existing === 'string' || !(existing instanceof Set)) {
+				return entities.delete(existing) ? [existing] : [];
+			}
 			const removed = [];
-			for (const [key, e] of entities) {
-				if (e.ws === ws) {
-					entities.delete(key);
-					removed.push(key);
-				}
+			for (const key of existing) {
+				if (entities.delete(key)) removed.push(key);
 			}
 			return removed;
 		},
