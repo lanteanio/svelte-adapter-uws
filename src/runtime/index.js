@@ -1468,6 +1468,22 @@ if (is_primary) {
 	// entering the draining state and closing the sockets are two separate acts
 	// at two separate moments - see the drain-before-delay ordering below.
 	const { beginDrain, abortInFlightRequests } = await import('./handler/lifecycle.js');
+	const { closeRelayRingWriter } = await import('./handler/relay.js');
+
+	/** @type {RingReader | null} */
+	let relayReader = null;
+
+	/**
+	 * Close this worker's shared-memory relay reader and outbound ring writer so
+	 * any parked `Atomics.waitAsync` promises and pending spill/batch timers settle
+	 * cleanly before the worker thread exits. Idempotent and safe before relay init.
+	 */
+	function closeWorkerRelay() {
+		const reader = relayReader;
+		relayReader = null;
+		try { reader?.close?.(); } catch { /* best-effort teardown */ }
+		try { closeRelayRingWriter(); } catch { /* best-effort teardown */ }
+	}
 
 	// Clean worker-thread exit. A worker thread holds uWS's untracked libuv socket
 	// handles, so a bare process.exit() aborts the whole process
@@ -1491,6 +1507,9 @@ if (is_primary) {
 		if (isMainThread) { process.exit(code); return; }
 		if (workerExiting) return;
 		workerExiting = true;
+		// Release the worker's relay rings before teardown so no Atomics.waitAsync
+		// promise remains parked on either SharedArrayBuffer when the thread exits.
+		closeWorkerRelay();
 		const exitNextTurn = () => {
 			const t = setTimer(() => process.exit(code), 0);
 			if (t && t.unref) t.unref();
@@ -1498,6 +1517,7 @@ if (is_primary) {
 		const finish = () => {
 			// Again, for a request that started while the primary was answering.
 			try { abortInFlightRequests(); } catch { /* the close below still stands */ }
+			closeWorkerRelay();
 			try { forceCloseApp(); } catch { /* nothing to close */ }
 			if (!detachesBeforeExit) { exitNextTurn(); return; }
 			// Exit only once no socket is left: a TLS handshake the close missed
@@ -1766,6 +1786,7 @@ if (is_primary) {
 				prefix ? ' ' + prefix.trim() : ''), err);
 		} finally {
 			clearTimer(budget_timer);
+			closeWorkerRelay();
 			const spent = (monotonicNow() - t_close).toFixed(0);
 			if (drained && cleaned) console.log(`[svelte-adapter-uws] ${prefix}Shutdown complete in ${spent}ms.`);
 			else console.error(`[svelte-adapter-uws] ${prefix}Shutdown finished in ${spent}ms but was NOT clean (see the lines above).`);
@@ -1996,14 +2017,15 @@ if (is_primary) {
 				noteRelayFrameRefused(lane);
 			});
 		}
-		if (workerData?.relayRing) {
+		if (workerData?.relayRing && !workerExiting && !shutting_down) {
 			// The up writer carries the SAME ceilings as the primary's down
 			// writers. Without them a stalled PRIMARY let every publishing worker
 			// spill without bound in its own heap - the mirror image of the defect
 			// the down-direction ceilings were added for, and the direction nobody
 			// had bounded. The action differs: a worker cannot quarantine the
 			// primary, so it reports and exits through the supervised path that
-			// already replaces it.
+			// already replaces it. Route through exitWorkerClean(1) rather than bare
+			// process.exit(1) so uWS closes its native handles before thread teardown.
 			setRelayRingWriter(new RingWriter(workerData.relayRing.up, {
 				maxPendingBytes: workerData.relayRing.maxPendingBytes,
 				maxPendingAgeMs: workerData.relayRing.maxPendingAgeMs,
@@ -2017,10 +2039,10 @@ if (is_primary) {
 						message: 'This worker could not hand its relay backlog to the primary within its spill ceiling and is exiting to be replaced.',
 						attributes: { reason: event.reason, droppedBytes: event.droppedBytes, pendingAgeMs: event.pendingAgeMs }
 					});
-					process.exit(1);
+					exitWorkerClean(1);
 				}
 			}));
-			const relayReader = new RingReader(workerData.relayRing.down, (frame) => {
+			relayReader = new RingReader(workerData.relayRing.down, (frame) => {
 				const msg = decodeRelayFrame(frame);
 				if (msg === null) return;
 				if (msg.type === 'publish') {
@@ -2046,7 +2068,9 @@ if (is_primary) {
 		// relay frames, so that a boot of any length cannot fill a ring nobody
 		// is reading yet. Posted after the reader is started, so the first
 		// frame the primary sends has somewhere to be drained to.
-		try { parentPort?.postMessage({ type: 'relay-attached' }); } catch {}
+		if (!workerExiting && !shutting_down) {
+			try { parentPort?.postMessage({ type: 'relay-attached' }); } catch {}
+		}
 	}
 
 	// Single-process signal handlers are armed before `start()`, up where the boot

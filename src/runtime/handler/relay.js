@@ -72,10 +72,28 @@ let relayTimer = null;
  * @type {import('../relay-ring.js').RingWriter | null}
  */
 let ringWriter = null;
+let ringWriterClosed = false;
 
 /** Wired once at worker startup by runtime/index.js. */
 export function setRelayRingWriter(writer) {
 	ringWriter = writer;
+	ringWriterClosed = false;
+}
+
+/**
+ * Close the outbound ring writer (if any) and drop any queued per-tick relay
+ * batch so no `Atomics.waitAsync` flush wait, age timer, or pending flush timer
+ * remains alive during worker teardown. Idempotent and safe before init.
+ */
+export function closeRelayRingWriter() {
+	if (relayTimer !== null) {
+		clearTimer(relayTimer);
+		relayTimer = null;
+	}
+	relayBatch = null;
+	if (ringWriter === null || ringWriterClosed) return;
+	ringWriterClosed = true;
+	try { ringWriter?.close?.(); } catch { /* best-effort teardown */ }
 }
 
 /**
@@ -272,6 +290,7 @@ function flushRelayBatch(commit) {
 		}
 	}
 	if (ringWriter !== null) {
+		if (ringWriterClosed || ringWriter.closed) return false;
 		// Ring path: each message is encoded to bytes ONCE here; the
 		// primary forwards the framed bytes verbatim (no clone, no
 		// parse) and only receiving workers decode. One notify wakes
@@ -403,7 +422,7 @@ export function relayBatched(events, compress) {
 			}
 		}
 	}
-	if (ringWriter !== null && ringWriter.closed) return false;
+	if (ringWriter !== null && (ringWriterClosed || ringWriter.closed)) return false;
 	const streamBatch = streamTracking.enabled && events.length > 0
 		? relayStreams.beginBatch(events.map((e) => e.topic))
 		: null;
