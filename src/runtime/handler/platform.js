@@ -1631,15 +1631,14 @@ export const platform = {
 				if (batchBytes === 0) batchBytes = env.length;
 				batchWireBytes += chargeableBytes(env, 1);
 			};
-			const sendJsonFor = (ws, idxList, wantsEpoch) => {
-				const len = idxList === null ? count : idxList.length;
-				for (let i = 0; i < len; i++) {
-					const orig = idxList === null ? i : idxList[i];
-					const useEpoch = wantsEpoch && seqs[orig] > 0;
-					const env = useEpoch ? epochEnvAt(orig) : envAt(orig);
+			const sendJsonFor = (ws, excluded, wantsEpoch) => {
+				for (let i = 0; i < count; i++) {
+					if (excluded && excludes[i] === ws) continue;
+					const useEpoch = wantsEpoch && seqs[i] > 0;
+					const env = useEpoch ? epochEnvAt(i) : envAt(i);
 					if (env === null) continue;
 					if (!charged) onBatchJsonBytes(env);
-					const cache = cacheAt(orig, useEpoch);
+					const cache = cacheAt(i, useEpoch);
 					try { deliveryAuthorization.send(ws, env, false, compress, null, cache); } catch { counters.closedWsAborts++; return; }
 				}
 			};
@@ -1664,50 +1663,45 @@ export const platform = {
 					}
 
 				} else {
+					const getEnvelope = (i, useEpoch) => (useEpoch ? epochEnvAt(i) : envAt(i));
+					const getCache = jsonCaches === null ? undefined : (i, useEpoch) => cacheAt(i, useEpoch);
+					const onBinaryBytes = charged ? undefined : onBatchBinaryBytes;
+					const onJsonBytes = charged ? undefined : onBatchJsonBytes;
 					for (const ws of wsConnections) {
 						let ud;
 						try { ud = ws.getUserData(); } catch { continue; }
 						const subs = ud[WS_SUBSCRIPTIONS];
 						if (!subs || !subs.has(topic)) continue;
-						let dataList = datas;
-						let seqList = seqs;
-						let idxList = null;
+						let excluded = false;
+						let includedCount = count;
 						if (anyExclude) {
-							dataList = [];
-							seqList = [];
-							idxList = [];
+							includedCount = 0;
 							for (let i = 0; i < count; i++) {
-								if (excludes[i] === ws) continue;
-								if (needsEncodeData) dataList.push(datas[i]);
-								seqList.push(seqs[i]);
-								idxList.push(i);
+								if (excludes[i] !== ws) includedCount++;
 							}
-							if (idxList.length === 0) continue;
+							if (includedCount === 0) continue;
+							excluded = includedCount < count;
 						}
 						const caps = ud[WS_CAPS];
 						const wantsEpoch = batchEpoch !== null && Boolean(caps && caps.has(REPLAY_GENERATION_CAP));
 						if (batchDeclined || !caps || !caps.has(wire.capability) || !needsEncodeData) {
-							sendJsonFor(ws, idxList, wantsEpoch);
+							sendJsonFor(ws, excluded, wantsEpoch);
 							continue;
 						}
 						const state = ensureWireState(ws, ud, wire);
 						if (state == null) {
-							sendJsonFor(ws, idxList, wantsEpoch);
+							sendJsonFor(ws, excluded, wantsEpoch);
 							continue;
 						}
 						deliverStatefulWireBatch({
-							wire, event, datas: dataList, envelopes: null,
-							getEnvelope: idxList === null
-								? (i, useEpoch) => (useEpoch ? epochEnvAt(i) : envAt(i))
-								: (i, useEpoch) => (useEpoch ? epochEnvAt(idxList[i]) : envAt(idxList[i])),
-							getCache: jsonCaches === null
-								? undefined
-								: idxList === null
-									? (i, useEpoch) => cacheAt(i, useEpoch)
-									: (i, useEpoch) => cacheAt(idxList[i], useEpoch),
-							onBinaryBytes: charged ? undefined : onBatchBinaryBytes,
-							onJsonBytes: charged ? undefined : onBatchJsonBytes,
-							seqs: seqList, epoch: batchEpoch,
+							wire, event, datas, envelopes: null,
+							getEnvelope,
+							getCache,
+							onBinaryBytes,
+							onJsonBytes,
+							seqs, epoch: batchEpoch,
+							excludes: excluded ? excludes : null,
+							includedCount,
 							state, ws, ud, topic, ensureId: ensureWireId,
 							poison: poisonWireState, compress, counters
 						});

@@ -128,6 +128,8 @@ export function deliverStatelessWireFanout(wire, payload, io) {
  *   onJsonBytes?: (env: string) => void,
  *   seqs: number[],
  *   epoch?: number | null,
+ *   excludes?: unknown[] | null,
+ *   includedCount?: number,
  *   state: any,
  *   ws: any,
  *   ud: any,
@@ -151,12 +153,29 @@ export function deliverStatefulWireBatch(io) {
 	const schemaVersion = typeof io.state.schemaVersion === 'number'
 		? io.state.schemaVersion
 		: io.wire.schemaVersion;
-	// Payloads arrive already read out of the caller's entries. Reading them
-	// here would be a SECOND read of application-owned objects, after the JSON
-	// envelopes above were built from the first - so a payload's toJSON could
-	// hand this codec something the JSON subscribers never saw, under one seq.
-	const updates = new Array(io.datas.length);
-	for (let i = 0; i < io.datas.length; i++) updates[i] = io.datas[i];
+	// Payloads arrive already read out of the caller's entries. When this
+	// subscriber is not excluded from any entry, pass the snapshotted array
+	// directly with zero per-subscriber cloning; only when entries are skipped
+	// for this socket do we compact one minimal view for the batch codec.
+	const ex = io.excludes || null;
+	let updates;
+	let lastIncluded = io.datas.length - 1;
+	if (ex !== null) {
+		const len = io.datas.length;
+		const cap = io.includedCount;
+		updates = cap !== undefined ? new Array(cap) : [];
+		let n = 0;
+		lastIncluded = -1;
+		for (let i = 0; i < len; i++) {
+			if (ex[i] === io.ws) continue;
+			updates[n++] = io.datas[i];
+			lastIncluded = i;
+		}
+		if (n === 0) return 1;
+		if (cap !== undefined && n !== cap) updates.length = n;
+	} else {
+		updates = io.datas;
+	}
 	const payload = io.wire.encode(io.event + '-batch', { updates }, io.state);
 
 	const jsonEnvAt = (i) => {
@@ -183,6 +202,7 @@ export function deliverStatefulWireBatch(io) {
 	const sendJsonFrom = (start) => {
 		let result = 1;
 		for (let i = start; i < io.datas.length; i++) {
+			if (ex !== null && ex[i] === io.ws) continue;
 			result = sendJsonEntry(i);
 			if (result === SEND_THROWN) break;
 		}
@@ -192,6 +212,7 @@ export function deliverStatefulWireBatch(io) {
 	if (payload == null) {
 		let result = 1;
 		for (let i = 0; i < io.datas.length; i++) {
+			if (ex !== null && ex[i] === io.ws) continue;
 			const entryPayload = io.wire.encode(io.event, io.datas[i], io.state);
 			if (entryPayload == null) {
 				result = sendJsonEntry(i);
@@ -221,7 +242,7 @@ export function deliverStatefulWireBatch(io) {
 		io.poison(io.ws, io.ud, io.wire.capability);
 		return sendJsonFrom(0);
 	}
-	const frame = buildEntryFrame(id, io.seqs[io.seqs.length - 1], payload);
+	const frame = buildEntryFrame(id, io.seqs[lastIncluded], payload);
 	if (io.onBinaryBytes) io.onBinaryBytes(frame.length);
 	const result = send(io, io.ws, frame, true);
 	if (result === 2) io.poison(io.ws, io.ud, io.wire.capability);

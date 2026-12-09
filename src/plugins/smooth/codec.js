@@ -746,6 +746,22 @@ export class SmoothEncodeDict extends KeyEncodeDict {
 		// lock-step by the decode dictionary.
 		/** @type {Map<string, string[]>} */
 		this.lastNum = new Map();
+		// Reusable per-connection scratch buffers for delta planning and
+		// update-batch encoding. Cleared in `finally` after every synchronous
+		// encode so no entity payload references or serialized literal buffers
+		// are ever retained past a call; `_planning` guards re-entrancy.
+		this._planning = false;
+		/** @type {string[]} */
+		this._numBuf = [];
+		/** @type {string[]} */
+		this._litBuf = [];
+		/** @type {string[]} */
+		this._remBuf = [];
+		/** @type {Set<string>} */
+		this._seen = new Set();
+		/** @type {Array<ReturnType<typeof createPlanSlot>>} */
+		this._planPool = [];
+		this._singlePlan = createPlanSlot();
 		this.onEvict = (evictedKey) => {
 			this.baseline.delete(evictedKey);
 			this.slots.delete(evictedKey);
@@ -782,10 +798,34 @@ export class SmoothDecodeDict extends KeyDecodeDict {
 	}
 }
 
-/** True when `a` (a string array) equals `b` element-for-element in order. */
-function sameFieldList(a, b) {
-	if (b === undefined || a.length !== b.length) return false;
-	for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+/** Create an empty reusable delta/batch plan slot. */
+function createPlanSlot() {
+	return {
+		sub: 0,
+		same: false,
+		numStart: 0,
+		numEnd: 0,
+		litStart: 0,
+		litEnd: 0,
+		remStart: 0,
+		remEnd: 0,
+		litBytes: /** @type {Uint8Array | null} */ (null),
+		litOffsets: /** @type {number[] | null} */ (null),
+		valueNodes: 0,
+		json: /** @type {string | null} */ (null)
+	};
+}
+
+/**
+ * True when `buf[start .. start + len - 1]` equals `b` element-for-element in order.
+ * @param {string[]} buf
+ * @param {number} start
+ * @param {number} len
+ * @param {string[] | undefined} b
+ */
+function sameFieldSlice(buf, start, len, b) {
+	if (b === undefined || len !== b.length) return false;
+	for (let i = 0; i < len; i++) if (buf[start + i] !== b[i]) return false;
 	return true;
 }
 
@@ -796,56 +836,78 @@ function sameFieldList(a, b) {
  * any dictionary state is touched - the caller turns the throw into a JSON
  * fallback / a rejected batch with both ends' state intact), which fields
  * dropped out, and whether the numeric set repeats the key's previous delta
- * frame (the repeat-set form). Read-only over the dictionary.
+ * frame (the repeat-set form). Read-only over the dictionary; writes field
+ * names into caller-owned scratch slices and populates `slot` in place so
+ * steady-state ticks allocate zero arrays or plan objects.
  *
  * @param {SmoothEncodeDict} dict
  * @param {string} key
  * @param {Record<string, any>} s
- * @param {number} [valueNodes] compact values planned for earlier entries in this frame
+ * @param {number} valueNodes compact values planned for earlier entries in this frame
+ * @param {ReturnType<typeof createPlanSlot>} slot
+ * @param {string[]} numBuf
+ * @param {string[]} litBuf
+ * @param {string[]} remBuf
  */
-function planDelta(dict, key, s, valueNodes = 0) {
+function planDelta(dict, key, s, valueNodes, slot, numBuf, litBuf, remBuf) {
 	const prev = dict.baseline.get(key);
-	const keys = Object.keys(s);
-	const numChanged = [];
-	const litChanged = [];
-	for (let i = 0; i < keys.length; i++) {
-		const k = keys[i];
+	const numStart = numBuf.length;
+	const litStart = litBuf.length;
+	const remStart = remBuf.length;
+	for (const k in s) {
+		if (!Object.prototype.hasOwnProperty.call(s, k)) continue;
 		const v = s[k];
 		if (!isKeptValue(v)) continue;
-		if (prev !== undefined && v === prev[k]) continue;
-		if (typeof v === 'number' && Number.isFinite(v)) numChanged.push(k);
-		else litChanged.push(k);
+		if (prev !== undefined && Object.prototype.hasOwnProperty.call(prev, k) && v === prev[k]) continue;
+		if (typeof v === 'number' && Number.isFinite(v)) numBuf.push(k);
+		else litBuf.push(k);
 	}
-	const removed = [];
 	if (prev !== undefined) {
-		const pkeys = Object.keys(prev);
-		for (let i = 0; i < pkeys.length; i++) {
-			const k = pkeys[i];
+		for (const k in prev) {
+			if (!Object.prototype.hasOwnProperty.call(prev, k)) continue;
 			if (!isKeptValue(prev[k])) continue;
-			if (isKeptValue(s[k])) continue;
-			removed.push(k);
+			if (Object.prototype.hasOwnProperty.call(s, k) && isKeptValue(s[k])) continue;
+			remBuf.push(k);
 		}
 	}
+	const numEnd = numBuf.length;
+	const litEnd = litBuf.length;
+	const remEnd = remBuf.length;
+	const numCount = numEnd - numStart;
+	const litCount = litEnd - litStart;
+	const remCount = remEnd - remStart;
 	// Pre-serialize the literal values into one scratch buffer with per-value
 	// offsets, so assembly interleaves [fieldref, value] without running the
 	// (throw-capable) value codec after a dictionary mutation.
 	let litBytes = null;
 	let litOffsets = null;
-	if (litChanged.length > 0) {
+	if (litCount > 0) {
 		const lw = new ByteWriter(16);
 		lw.valueNodes = valueNodes;
-		litOffsets = new Array(litChanged.length + 1);
+		litOffsets = new Array(litCount + 1);
 		litOffsets[0] = 0;
-		for (let i = 0; i < litChanged.length; i++) {
-			writeValue(lw, s[litChanged[i]]);
+		for (let i = 0; i < litCount; i++) {
+			writeValue(lw, s[litBuf[litStart + i]]);
 			litOffsets[i + 1] = lw.len;
 		}
 		litBytes = lw.take();
 		valueNodes = lw.valueNodes;
 	}
-	const same = prev !== undefined && litChanged.length === 0 && removed.length === 0 &&
-		numChanged.length > 0 && sameFieldList(numChanged, dict.lastNum.get(key));
-	return { numChanged, litChanged, removed, litBytes, litOffsets, same, valueNodes };
+	const same = prev !== undefined && litCount === 0 && remCount === 0 &&
+		numCount > 0 && sameFieldSlice(numBuf, numStart, numCount, dict.lastNum.get(key));
+	// A repeat-set entry replays dict.lastNum.get(key) during assembly, so
+	// release its scratch slice immediately to keep numBuf bounded on large batches.
+	if (same) numBuf.length = numStart;
+	slot.same = same;
+	slot.numStart = numStart;
+	slot.numEnd = same ? numStart : numEnd;
+	slot.litStart = litStart;
+	slot.litEnd = litEnd;
+	slot.remStart = remStart;
+	slot.remEnd = remEnd;
+	slot.litBytes = litBytes;
+	slot.litOffsets = litOffsets;
+	slot.valueNodes = valueNodes;
 }
 
 /**
@@ -859,30 +921,52 @@ function planDelta(dict, key, s, valueNodes = 0) {
  * @param {SmoothEncodeDict} dict
  * @param {string} key
  * @param {Record<string, any>} s
- * @param {ReturnType<typeof planDelta>} plan
+ * @param {ReturnType<typeof createPlanSlot>} plan
+ * @param {string[]} numBuf
+ * @param {string[]} litBuf
+ * @param {string[]} remBuf
+ * @returns {boolean} true when numeric bits were written to `bw`
  */
-function writeDeltaBody(w, bw, dict, key, s, plan) {
+function writeDeltaBody(w, bw, dict, key, s, plan, numBuf, litBuf, remBuf) {
 	dict.writeKey(w, key);
-	if (!plan.same) {
-		w.varint(plan.numChanged.length);
-		for (let i = 0; i < plan.numChanged.length; i++) dict.fields.writeKey(w, plan.numChanged[i]);
-		w.varint(plan.litChanged.length);
-		for (let i = 0; i < plan.litChanged.length; i++) {
-			dict.fields.writeKey(w, plan.litChanged[i]);
-			w.bytes(plan.litBytes.subarray(plan.litOffsets[i], plan.litOffsets[i + 1]));
+	/** @type {string[]} */
+	let numList;
+	let numStart;
+	let numCount;
+	if (plan.same) {
+		numList = /** @type {string[]} */ (dict.lastNum.get(key));
+		numStart = 0;
+		numCount = numList.length;
+	} else {
+		numList = numBuf;
+		numStart = plan.numStart;
+		numCount = plan.numEnd - numStart;
+		const litStart = plan.litStart;
+		const litCount = plan.litEnd - litStart;
+		const remStart = plan.remStart;
+		const remCount = plan.remEnd - remStart;
+		w.varint(numCount);
+		for (let i = 0; i < numCount; i++) dict.fields.writeKey(w, numBuf[numStart + i]);
+		w.varint(litCount);
+		for (let i = 0; i < litCount; i++) {
+			dict.fields.writeKey(w, litBuf[litStart + i]);
+			w.bytes(/** @type {Uint8Array} */ (plan.litBytes).subarray(
+				/** @type {number[]} */ (plan.litOffsets)[i],
+				/** @type {number[]} */ (plan.litOffsets)[i + 1]
+			));
 		}
-		w.varint(plan.removed.length);
-		for (let i = 0; i < plan.removed.length; i++) dict.fields.writeKey(w, plan.removed[i]);
+		w.varint(remCount);
+		for (let i = 0; i < remCount; i++) dict.fields.writeKey(w, remBuf[remStart + i]);
 	}
 	// Per-(key,field) numeric slots for the temporal streams.
 	let keySlots = dict.slots.get(key);
-	if (plan.numChanged.length > 0) {
+	if (numCount > 0) {
 		if (keySlots === undefined) {
 			keySlots = new Map();
 			dict.slots.set(key, keySlots);
 		}
-		for (let i = 0; i < plan.numChanged.length; i++) {
-			const k = plan.numChanged[i];
+		for (let i = 0; i < numCount; i++) {
+			const k = numList[numStart + i];
 			let slot = keySlots.get(k);
 			if (slot === undefined) {
 				slot = createStreamSlot();
@@ -898,14 +982,25 @@ function writeDeltaBody(w, bw, dict, key, s, plan) {
 	// drops its slot so a later numeric value first-sights. A repeat-set frame
 	// by definition has neither.
 	if (keySlots !== undefined && !plan.same) {
-		for (let i = 0; i < plan.litChanged.length; i++) keySlots.delete(plan.litChanged[i]);
-		for (let i = 0; i < plan.removed.length; i++) keySlots.delete(plan.removed[i]);
+		for (let i = plan.litStart; i < plan.litEnd; i++) keySlots.delete(litBuf[i]);
+		for (let i = plan.remStart; i < plan.remEnd; i++) keySlots.delete(remBuf[i]);
 	}
 	// Advance the baseline only after the whole body is built - the freeze
 	// discipline the stamp and key dicts keep. Store the state reference
 	// itself: the next frame's reference-inequality reads it.
 	dict.baseline.set(key, s);
-	if (!plan.same) dict.lastNum.set(key, plan.numChanged);
+	if (!plan.same) {
+		let savedNum = dict.lastNum.get(key);
+		if (savedNum === undefined) {
+			savedNum = new Array(numCount);
+			for (let i = 0; i < numCount; i++) savedNum[i] = numBuf[numStart + i];
+			dict.lastNum.set(key, savedNum);
+		} else {
+			savedNum.length = numCount;
+			for (let i = 0; i < numCount; i++) savedNum[i] = numBuf[numStart + i];
+		}
+	}
+	return numCount > 0;
 }
 
 /**
@@ -986,22 +1081,38 @@ export function encodeSmooth(event, data, state) {
 					// full-state round trip. When the numeric set repeats the key's
 					// previous delta frame with no literals and no removals (steady
 					// motion), the repeat-set op elides the field list entirely.
-					let plan;
+					const reuse = !dict._planning && dict._numBuf !== undefined;
+					const numBuf = reuse ? dict._numBuf : [];
+					const litBuf = reuse ? dict._litBuf : [];
+					const remBuf = reuse ? dict._remBuf : [];
+					const plan = reuse ? dict._singlePlan : createPlanSlot();
+					if (reuse) dict._planning = true;
 					try {
-						plan = planDelta(dict, data.key, s);
-					} catch {
-						// A literal the value codec cannot carry: JSON fallback with
-						// every dictionary untouched (planDelta is read-only).
-						return null;
+						try {
+							planDelta(dict, data.key, s, 0, plan, numBuf, litBuf, remBuf);
+						} catch {
+							// A literal the value codec cannot carry: JSON fallback with
+							// every dictionary untouched (planDelta is read-only).
+							return null;
+						}
+						dict.fields.beginFrame();
+						const w = new ByteWriter(32);
+						w.u8(plan.same ? OP_STATE_DELTA_SAME : OP_STATE_DELTA);
+						writeDeltaStamp(w, dict);
+						const bw = new BitWriter();
+						const hasBits = writeDeltaBody(w, bw, dict, data.key, s, plan, numBuf, litBuf, remBuf);
+						if (hasBits) w.bytes(bw.finish());
+						return w.take();
+					} finally {
+						if (reuse) {
+							numBuf.length = 0;
+							litBuf.length = 0;
+							remBuf.length = 0;
+							plan.litBytes = null;
+							plan.litOffsets = null;
+							dict._planning = false;
+						}
 					}
-					dict.fields.beginFrame();
-					const w = new ByteWriter(32);
-					w.u8(plan.same ? OP_STATE_DELTA_SAME : OP_STATE_DELTA);
-					writeDeltaStamp(w, dict);
-					const bw = new BitWriter();
-					writeDeltaBody(w, bw, dict, data.key, s, plan);
-					if (plan.numChanged.length > 0) w.bytes(bw.finish());
-					return w.take();
 				}
 				// Array / primitive / null state: the full JSON encoding. Serialize
 				// before the stamp is written or any key interned, so a
@@ -1027,64 +1138,92 @@ export function encodeSmooth(event, data, state) {
 				// state); a duplicate rejects the batch.
 				const u = data && Array.isArray(data.updates) ? data.updates : null;
 				if (u === null || u.length === 0 || u.length > UPDATE_BATCH_MAX || !(u.length <= dict.maxEntries)) return null;
-				const plans = new Array(u.length);
-				let valueNodes = 0;
-				const seen = new Set();
-				for (let i = 0; i < u.length; i++) {
-					const e = u[i];
-					if (!e || typeof e.key !== 'string') return null;
-					if (seen.has(e.key)) return null;
-					seen.add(e.key);
-					const s = e.data;
-					if (isXY(s)) {
-						plans[i] = { sub: OP_XY };
-						continue;
+				const reuse = !dict._planning && dict._numBuf !== undefined;
+				const numBuf = reuse ? dict._numBuf : [];
+				const litBuf = reuse ? dict._litBuf : [];
+				const remBuf = reuse ? dict._remBuf : [];
+				const seen = reuse ? dict._seen : new Set();
+				const plans = reuse ? dict._planPool : new Array(u.length);
+				if (reuse) dict._planning = true;
+				let plannedCount = 0;
+				try {
+					let valueNodes = 0;
+					for (let i = 0; i < u.length; i++) {
+						const e = u[i];
+						if (!e || typeof e.key !== 'string') return null;
+						if (seen.has(e.key)) return null;
+						seen.add(e.key);
+						let slot = plans[i];
+						if (slot === undefined) {
+							slot = createPlanSlot();
+							plans[i] = slot;
+						}
+						plannedCount = i + 1;
+						const s = e.data;
+						if (isXY(s)) {
+							slot.sub = OP_XY;
+							continue;
+						}
+						if (s === undefined) return null;
+						if (s !== null && typeof s === 'object' && !Array.isArray(s)) {
+							planDelta(dict, e.key, s, valueNodes, slot, numBuf, litBuf, remBuf);
+							valueNodes = slot.valueNodes;
+							slot.sub = slot.same ? OP_STATE_DELTA_SAME : OP_STATE_DELTA;
+							continue;
+						}
+						const json = JSON.stringify(s);
+						if (typeof json !== 'string') return null;
+						slot.sub = OP_STATE;
+						slot.json = json;
 					}
-					if (s === undefined) return null;
-					if (s !== null && typeof s === 'object' && !Array.isArray(s)) {
-						const plan = planDelta(dict, e.key, s, valueNodes);
-						valueNodes = plan.valueNodes;
-						plans[i] = { sub: plan.same ? OP_STATE_DELTA_SAME : OP_STATE_DELTA, plan };
-						continue;
+					// Pin every already-interned key in this batch to the current frame
+					// clock before any allocation runs so a new key in Pass 2 can never
+					// evict a later key in the same batch whose delta was planned in Pass 1.
+					for (let i = 0; i < u.length; i++) dict.touch(u[i].key);
+					// Assembly: shared stamp, then per entry a sub-op byte + keyref +
+					// that op's byte-aligned head; every entity's numeric values ride
+					// ONE trailing bit block in entry order.
+					dict.fields.beginFrame();
+					const w = new ByteWriter(64);
+					w.u8(OP_UPDATE_BATCH);
+					writeDeltaStamp(w, dict);
+					w.varint(u.length);
+					const bw = new BitWriter();
+					let anyBits = false;
+					for (let i = 0; i < u.length; i++) {
+						const e = u[i];
+						const p = plans[i];
+						w.u8(p.sub);
+						if (p.sub === OP_XY) {
+							dict.writeKey(w, e.key);
+							w.f32(e.data.x);
+							w.f32(e.data.y);
+							continue;
+						}
+						if (p.sub === OP_STATE) {
+							dict.writeKey(w, e.key);
+							w.str(/** @type {string} */ (p.json));
+							continue;
+						}
+						if (writeDeltaBody(w, bw, dict, e.key, e.data, p, numBuf, litBuf, remBuf)) anyBits = true;
 					}
-					const json = JSON.stringify(s);
-					if (typeof json !== 'string') return null;
-					plans[i] = { sub: OP_STATE, json };
+					if (anyBits) w.bytes(bw.finish());
+					return w.take();
+				} finally {
+					if (reuse) {
+						seen.clear();
+						numBuf.length = 0;
+						litBuf.length = 0;
+						remBuf.length = 0;
+						for (let i = 0; i < plannedCount; i++) {
+							const slot = plans[i];
+							slot.litBytes = null;
+							slot.litOffsets = null;
+							slot.json = null;
+						}
+						dict._planning = false;
+					}
 				}
-				// Pin every already-interned key in this batch to the current frame
-				// clock before any allocation runs so a new key in Pass 2 can never
-				// evict a later key in the same batch whose delta was planned in Pass 1.
-				for (let i = 0; i < u.length; i++) dict.touch(u[i].key);
-				// Assembly: shared stamp, then per entry a sub-op byte + keyref +
-				// that op's byte-aligned head; every entity's numeric values ride
-				// ONE trailing bit block in entry order.
-				dict.fields.beginFrame();
-				const w = new ByteWriter(64);
-				w.u8(OP_UPDATE_BATCH);
-				writeDeltaStamp(w, dict);
-				w.varint(u.length);
-				const bw = new BitWriter();
-				let anyBits = false;
-				for (let i = 0; i < u.length; i++) {
-					const e = u[i];
-					const p = plans[i];
-					w.u8(p.sub);
-					if (p.sub === OP_XY) {
-						dict.writeKey(w, e.key);
-						w.f32(e.data.x);
-						w.f32(e.data.y);
-						continue;
-					}
-					if (p.sub === OP_STATE) {
-						dict.writeKey(w, e.key);
-						w.str(p.json);
-						continue;
-					}
-					writeDeltaBody(w, bw, dict, e.key, e.data, p.plan);
-					if (p.plan.numChanged.length > 0) anyBits = true;
-				}
-				if (anyBits) w.bytes(bw.finish());
-				return w.take();
 			}
 			case 'ack': {
 				if (!data || typeof data.id !== 'number' || !Number.isSafeInteger(data.id) || data.id < 0) return null;
