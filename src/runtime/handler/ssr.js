@@ -12,7 +12,7 @@ import { resolveRequestId, writeChunkWithBackpressure } from '../utils.js';
 import { randomUuid, setTimer, clearTimer, setImmediateTimer, clearImmediateTimer } from '../runtime.js';
 import { PayloadTooLargeError, send400, send413, send500, endText, endBodyless, bodylessCanClose, assertResponseStatus, declaresBody, refuseHeaders, drainLimit, DRAIN_ALLOWANCE } from './http-helpers.js';
 import { untrustedHop } from '../utils/trusted-proxies.js';
-import { origin, address_header, bodyLimitFor, get_origin, WS_COMPRESSION_ON, trusted_proxies, resolveClientIp } from './config.js';
+import { origin, address_header, bodyLimitFor, get_origin, isTrustedProxyPeer, WS_COMPRESSION_ON, trusted_proxies, resolveClientIp } from './config.js';
 import { platform } from './platform.js';
 import { base as basePath, routePatterns } from '../manifest-bridge.js';
 import { declaresBodyPastCap, isDedupBufferable, readBodyUpTo, requestMayShare, responseMayBeShared, streamOwnedBytes, PublicKeys } from './ssr-dedup.js';
@@ -649,9 +649,10 @@ async function handleSSRTraced(res, method, url, headers, remoteAddress, state, 
 		// is written once a body still coming has been read and discarded,
 		// within the drain limit. It takes the abort callback, which only a
 		// body reader needs, so the lane can hand its state back at once.
+		const directPeerTrusted = isTrustedProxyPeer(directAddress, remoteAddress);
 		let base_origin;
 		try {
-			base_origin = origin || get_origin(headers);
+			base_origin = origin || get_origin(headers, directPeerTrusted);
 		} catch {
 			refuseHeaders(res, headers, (close) => send400(res, headOnly, close));
 			return;

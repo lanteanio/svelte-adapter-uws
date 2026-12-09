@@ -13,7 +13,7 @@ import { parseCanonicalHostAliases } from '../utils/canonical-host.js';
 import { wsModule } from '../ws-handler-bridge.js';
 import { parse_as_bytes, parse_origin, originFromHeaders, OriginHeaderError, refusedHeaderSetting } from '../utils.js';
 import { monotonicNow } from '../runtime.js';
-import { createTrustedProxyMatcher, createClientIpResolver } from '../utils/trusted-proxies.js';
+import { createTrustedProxyMatcher, createClientIpResolver, untrustedHop } from '../utils/trusted-proxies.js';
 
 export const textDecoder = new TextDecoder();
 
@@ -180,12 +180,33 @@ export const wsDebug = WS_ENABLED && env('WS_DEBUG', '') === '1';
 // when no hook is registered.
 export const closeHookRegistered = WS_ENABLED && !!wsModule.close;
 
-/** Where `get_origin` reads the origin from. Default scheme: 'https' for SSLApp. */
+/**
+ * Whether the transport peer may supply configured forwarding headers
+ * (`HOST_HEADER`, `PROTOCOL_HEADER`, `PORT_HEADER`). Always true when
+ * `TRUSTED_PROXIES` is not configured.
+ *
+ * @param {string} directAddress - Direct socket peer address
+ * @param {string} [effectiveAddress] - Effective transport address after any PROXY-protocol substitution
+ * @returns {boolean}
+ */
+export function isTrustedProxyPeer(directAddress, effectiveAddress = directAddress) {
+	return untrustedHop(trusted_proxies, effectiveAddress, directAddress) === null;
+}
+
+/** Where `get_origin` reads the origin from for a trusted proxy peer. Default scheme: 'https' for SSLApp. */
 const ORIGIN_SOURCE = Object.freeze({
 	isTls: is_tls,
 	protocolHeader: protocol_header,
 	hostHeader: host_header,
 	portHeader: port_header
+});
+
+/** Where `get_origin` reads the origin from for an untrusted peer (ignores forwarding headers). */
+const DIRECT_ORIGIN_SOURCE = Object.freeze({
+	isTls: is_tls,
+	protocolHeader: '',
+	hostHeader: '',
+	portHeader: ''
 });
 
 let warnedRefusedProxyHeader = false;
@@ -195,22 +216,25 @@ let warnedRefusedProxyHeader = false;
  * for a value that cannot be part of one, and every lane that calls this
  * answers that 400.
  *
- * WARNING: PROTOCOL_HEADER / HOST_HEADER / PORT_HEADER are trusted as-is.
- * Only use these behind a trusted reverse proxy that overwrites the headers.
- * Never expose them when the adapter is directly internet-facing.
+ * When `directPeerTrusted` is `false` (the direct peer did not match
+ * `TRUSTED_PROXIES`), `PROTOCOL_HEADER` / `HOST_HEADER` / `PORT_HEADER` are
+ * ignored and the origin is derived strictly from the `Host` header and the
+ * listener's actual TLS state.
  *
  * @param {Record<string, string>} headers
+ * @param {boolean} [directPeerTrusted=true]
  * @returns {string}
  */
-export function get_origin(headers) {
+export function get_origin(headers, directPeerTrusted = true) {
+	const source = directPeerTrusted ? ORIGIN_SOURCE : DIRECT_ORIGIN_SOURCE;
 	try {
-		return originFromHeaders(headers, ORIGIN_SOURCE);
+		return originFromHeaders(headers, source);
 	} catch (err) {
 		// A refused CONFIGURED header is most often the proxy writing it
 		// wrong, and then every request is answered 400 - say so once, with
 		// the setting that names it. A refused Host header is only the client's.
 		if (!warnedRefusedProxyHeader && err instanceof OriginHeaderError) {
-			const setting = refusedHeaderSetting(err.header, ORIGIN_SOURCE, ENV_PREFIX);
+			const setting = refusedHeaderSetting(err.header, source, ENV_PREFIX);
 			if (setting !== null) {
 				warnedRefusedProxyHeader = true;
 				console.warn(`[svelte-adapter-uws] Answered a request 400 Bad Request: ${err.message} ` +

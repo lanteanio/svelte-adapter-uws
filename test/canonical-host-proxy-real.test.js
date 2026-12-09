@@ -9,13 +9,13 @@ describeUWS('canonical hosts behind configured proxy headers', () => {
 		server = await startRealRuntime({ variant: 'canonicalproxy', env: {
 			ORIGIN: 'https://example.com', CANONICAL_HOST_ALIASES: 'www.example.com:8443',
 			HOST_HEADER: 'x-site-host', PORT_HEADER: 'x-site-port', PROTOCOL_HEADER: 'x-site-proto',
-			// Existing TRUSTED_PROXIES governs address identity, not these host headers.
-			TRUSTED_PROXIES: '192.0.2.1'
+			// Localhost is listed so the forwarding headers are trusted on this peer.
+			TRUSTED_PROXIES: '127.0.0.1'
 		} });
 	}, 400000);
 	afterAll(async () => { await server?.stop(); });
 
-	it('keeps the existing host-header trust on an unlisted peer and uses the last repeated proxy line', async () => {
+	it('honors configured host headers from a listed trusted peer and uses the last repeated proxy line', async () => {
 		const response = await requestWire(server.port, '/test.txt?keep=%2F', { host: 'container-name', headers: [
 			['X-Site-Host', 'attacker.example'], ['X-Site-Host', 'WWW.EXAMPLE.COM:3000'],
 			['X-Site-Port', '1234'], ['X-Site-Port', '8443'], ['X-Site-Proto', 'https']

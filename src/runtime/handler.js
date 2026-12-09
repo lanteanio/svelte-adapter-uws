@@ -22,7 +22,7 @@ import { emitOperationalEvent, formatDiagnostic, diagnosticError } from './diagn
 import { privateValueMetadata } from './utils/observability-privacy.js';
 import { probeOsPressureSources, emitPressureMetricTelemetry } from './utils/os-pressure.js';
 import { parseCookies, createCookies } from './cookies.js';
-import { mimeLookup, parse_as_bytes, parse_origin, writeChunkWithBackpressure, drainCoalesced, computePressureReason, computeTopPublishers, nextTopicSeq, createHlc, processEpoch, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, esc, isValidWireTopic, createScopedTopic, isOriginAllowed, isAuthOriginAccepted, describeUnsafeSameOriginConfig, addressScope, createUpgradeAdmission, negotiateRejection, buildAccessibleCapacityRefusalPage, isCursorLaneUpgrade, resolveWaitingRoom, createWaitingRoomRequest, sendWaitingRoomPage, jitterRetryAfter, REFUSAL_RETRY_AFTER_SECONDS, createPollCounter, containMetricInstrument, mirrorRegistry, beginMetricRegistration, createPreAttachCounter, readFdLimits, countOpenFds, applyCapacityReason, createPosture, recordAdmissionRefusal, resolveRequestId, assert, fatal, readAssertionCounts, wireAssertionMetrics, beginPendingSubscribe, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, releaseDerivedSubscriptions, pendingSubscribeTotal, hasAnyPrefixSubscribeGate, runPrefixSubscribeGate, setSubscriptionAccountingHook, addLogicalSubscription, removeLogicalSubscription, accountClosedLogicalSubscriptions, isSettledSubscriptionRegistry, isSubscriptionSettled, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_COALESCED, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_PENDING_RESUMES, WS_STATS, WS_PLATFORM, CARRY_REQUEST_ID, CARRY_TRACE_CONTEXT, WS_CONNECTION_PERMIT, WS_CAPS, WS_TOPIC_IDS, WS_WIRE_STATE, WS_LEASE, WS_SHARED_COHORTS, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_RESUMES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, TOPIC_SEQS_WARN_THRESHOLD, PUBLISH_WARN_DEDUP_MAX } from './utils.js';
+import { mimeLookup, parse_as_bytes, parse_origin, writeChunkWithBackpressure, drainCoalesced, computePressureReason, computeTopPublishers, nextTopicSeq, createHlc, processEpoch, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, esc, isValidWireTopic, createScopedTopic, isOriginAllowed, isAuthOriginAccepted, canonicalizeAllowedOrigins, describeUnsafeSameOriginConfig, addressScope, createUpgradeAdmission, negotiateRejection, buildAccessibleCapacityRefusalPage, isCursorLaneUpgrade, resolveWaitingRoom, createWaitingRoomRequest, sendWaitingRoomPage, jitterRetryAfter, REFUSAL_RETRY_AFTER_SECONDS, createPollCounter, containMetricInstrument, mirrorRegistry, beginMetricRegistration, createPreAttachCounter, readFdLimits, countOpenFds, applyCapacityReason, createPosture, recordAdmissionRefusal, resolveRequestId, assert, fatal, readAssertionCounts, wireAssertionMetrics, beginPendingSubscribe, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, releaseDerivedSubscriptions, pendingSubscribeTotal, hasAnyPrefixSubscribeGate, runPrefixSubscribeGate, setSubscriptionAccountingHook, addLogicalSubscription, removeLogicalSubscription, accountClosedLogicalSubscriptions, isSettledSubscriptionRegistry, isSubscriptionSettled, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_COALESCED, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_PENDING_RESUMES, WS_STATS, WS_PLATFORM, CARRY_REQUEST_ID, CARRY_TRACE_CONTEXT, WS_CONNECTION_PERMIT, WS_CAPS, WS_TOPIC_IDS, WS_WIRE_STATE, WS_LEASE, WS_SHARED_COHORTS, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_RESUMES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, TOPIC_SEQS_WARN_THRESHOLD, PUBLISH_WARN_DEDUP_MAX } from './utils.js';
 import { buildBinaryFrame, allocWireId, wireIdAnnounce, createCapCounts, createLeaseState, leasePressureValue, leaseGrantSize, leaseReportedSaturation, samplePressureValue, leaseGrantFrame, controlFrameTooLargeFrame, isControlFramePrefix, DEFAULT_GRANT } from './wire.js';
 import { dispatchIngressFrame, bindIngress, ingressOkFrame, ingressBoundFrame, ingressRefusedFrame, WIRE_INGRESS_CAP } from './handler/ingress.js';
 import { registerGameIngress, gameLaneClusterSafe, relayClientGame, GAME_FANOUT_CAP } from './handler/game-ingress.js';
@@ -42,7 +42,7 @@ import { acquireState, releaseState, openRequestSignal, closeRequestSignal } fro
 import { ENVELOPE_CACHE_MAX, envelopePrefix } from './handler/envelope-cache.js';
 import { batchRelay } from './handler/relay.js';
 import { readHlc } from './handler/hlc.js';
-import { textDecoder, ssl_cert, ssl_key, is_tls, origin, xff_depth, address_header, protocol_header, host_header, port_header, body_size_limit, bodyLimitFor, resolveClientIp, resolveTransportAddress, _t_app, app, wsDebug, closeHookRegistered, get_origin, WS_COMPRESSION_ON, ADMIN_PATH } from './handler/config.js';
+import { textDecoder, ssl_cert, ssl_key, is_tls, origin, xff_depth, address_header, protocol_header, host_header, port_header, body_size_limit, bodyLimitFor, resolveClientIp, resolveTransportAddress, isTrustedProxyPeer, _t_app, app, wsDebug, closeHookRegistered, get_origin, WS_COMPRESSION_ON, ADMIN_PATH } from './handler/config.js';
 import { cacheDir, clientDir, prerenderedDir, _t_static, serveStatic, DECODE_CACHE_MAX, tryPrerendered } from './handler/static-assets.js';
 import { bumpInUserData, bumpOut, maybeWarnTopicRegistry, BATCH_FRAME_WARN_BYTES, warnLargeBatchFrame, grantSizeFor, resolvePressureThresholds, setOsPressureSources, startPressureSampling, stopPressureSampling } from './handler/pressure-metrics.js';
 import { hasRef, runSubscribeHook, runSubscribeBatchHook, runUserSubscribeGate, hasUserSubscribeHook, sendSubscribed, sendSubscribeDenied, flushCoalescedFor } from './handler/subscribe-hooks.js';
@@ -700,7 +700,7 @@ if (WS_ENABLED) {
 	}
 
 	const wsOptions = WS_OPTIONS;
-	const allowedOrigins = wsOptions.allowedOrigins || 'same-origin';
+	const allowedOrigins = canonicalizeAllowedOrigins(wsOptions.allowedOrigins || 'same-origin');
 
 	// Refuse to start when the same-origin policy has no fronting trust to
 	// pin against (no ORIGIN env, no HOST_HEADER env, no native TLS, no
@@ -721,11 +721,13 @@ if (WS_ENABLED) {
 	});
 	if (_unsafeOriginErr) throw new Error(_unsafeOriginErr);
 
-	// CSRF defense for the authenticate POST endpoint: by default the
-	// request must carry one of `x-requested-with: XMLHttpRequest`,
-	// `Sec-Fetch-Site: same-origin`, or an `Origin` header that matches the
-	// configured `allowedOrigins`. Apps that need to accept this endpoint
-	// from native (non-browser) clients without these headers can set
+	// CSRF defense for the authenticate POST endpoint: by default
+	// `Sec-Fetch-Site: cross-site` and any disallowed `Origin` header are
+	// rejected unconditionally. When `Origin` is absent and `Sec-Fetch-Site`
+	// is not `cross-site`, `Sec-Fetch-Site: same-origin` or (when
+	// `Sec-Fetch-Site` is also absent) `x-requested-with: XMLHttpRequest` is
+	// accepted. Apps that need to accept this endpoint from native
+	// (non-browser) clients without these headers can set
 	// `websocket.authPathRequireOrigin: false` in svelte.config.js.
 	const AUTH_PATH_REQUIRE_ORIGIN = wsOptions.authPathRequireOrigin !== false;
 
@@ -1656,6 +1658,7 @@ if (WS_ENABLED) {
 			const method = 'POST';
 			const url = req.getUrl() + (req.getQuery() ? '?' + req.getQuery() : '');
 			const authAddr = resolveTransportAddress(res);
+			const directPeerTrusted = isTrustedProxyPeer(authAddr.direct, authAddr.effective);
 			const clientIp = resolveClientIp(authAddr.effective, authHeaders, authAddr.direct);
 
 			// A refusal before the body is read is written once a body still
@@ -1665,6 +1668,7 @@ if (WS_ENABLED) {
 				hostHeader: host_header,
 				protocolHeader: protocol_header,
 				portHeader: port_header,
+				directPeerTrusted,
 				// Same ORIGIN-env pin as the upgrade-side check below.
 				pinnedOrigin: origin,
 				isTls: is_tls,
@@ -1712,7 +1716,7 @@ if (WS_ENABLED) {
 			// guard for the same reason.
 			let base_origin;
 			try {
-				base_origin = origin || get_origin(authHeaders);
+				base_origin = origin || get_origin(authHeaders, directPeerTrusted);
 			} catch {
 				refuseHeaders(res, authHeaders, (close) => send400(res, false, close));
 				return;
@@ -2184,6 +2188,7 @@ if (WS_ENABLED) {
 			// real client address, not the proxy address, and an untrusted
 			// peer cannot spoof its rate-limit identity.
 			const upgradeAddr = resolveTransportAddress(res);
+			const directPeerTrusted = isTrustedProxyPeer(upgradeAddr.direct, upgradeAddr.effective);
 			const clientIp = resolveClientIp(upgradeAddr.effective, headers, upgradeAddr.direct);
 
 			// Rate limit upgrade requests per IP using a sliding window (0 =
@@ -2273,6 +2278,7 @@ if (WS_ENABLED) {
 				hostHeader: host_header,
 				protocolHeader: protocol_header,
 				portHeader: port_header,
+				directPeerTrusted,
 				// The ORIGIN env (already parsed + URL-normalized for SSR) is
 				// the authoritative same-origin pin when set - the startup
 				// guard above counts it as a pin, so the check must compare

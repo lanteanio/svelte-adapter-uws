@@ -1,5 +1,5 @@
 import { responseConnectionHeaders, responseContentLength, isResponseHopHeader, responseHeaderBytes } from '../utils/response-headers.js';
-import { origin, get_origin, bodyLimitFor, ADMIN_PATH } from './config.js';
+import { origin, get_origin, resolveTransportAddress, isTrustedProxyPeer, bodyLimitFor, ADMIN_PATH } from './config.js';
 import { METHODS, FORBIDDEN_METHODS, send405, endBodyless, bodylessCanClose, assertResponseStatus, declaresBody, refuseRequest, refuseHeaders, deferFramingRefusal, settleEscapedRequest } from './http-helpers.js';
 import { readBody, answerBody } from './ssr.js';
 import { openRequestSignal, closeRequestSignal } from './state-pool.js';
@@ -243,9 +243,11 @@ export function handleAdminRequest(res, req) {
 	const carriesBody = !headOnly && METHOD !== 'GET' && declaresBody(headers);
 	/** @param {boolean} close */
 	const badRequest = (close) => sendAdminError(res, 400, 'bad request', headOnly, close);
+	const adminAddr = resolveTransportAddress(res);
+	const directPeerTrusted = isTrustedProxyPeer(adminAddr.direct, adminAddr.effective);
 	let base_origin;
 	try {
-		base_origin = origin || get_origin(headers);
+		base_origin = origin || get_origin(headers, directPeerTrusted);
 	} catch {
 		refuseHeaders(res, headers, badRequest);
 		return;

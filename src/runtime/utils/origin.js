@@ -3,15 +3,62 @@ import { invalidHost } from './request-target.js';
 /**
  * @typedef {Object} OriginCheckContext
  * @property {'*' | 'same-origin' | string[]} allowedOrigins
- * @property {string} [hostHeader]    - lowercased name of a HOST_HEADER env override (e.g. 'x-forwarded-host')
- * @property {string} [protocolHeader] - lowercased name of a PROTOCOL_HEADER env override
- * @property {string} [portHeader]    - lowercased name of a PORT_HEADER env override
- * @property {string} [pinnedOrigin]  - URL-normalized ORIGIN env value (url.origin); when set, the
- *                                      same-origin branch compares the request Origin against this
- *                                      pin instead of the attacker-controlled Host header
- * @property {boolean} isTls          - true when running under SSLApp
- * @property {boolean} hasUpgradeHook - true when the user supplied an upgrade handler (used to decide whether to accept Origin-less clients)
+ * @property {string} [hostHeader]        - lowercased name of a HOST_HEADER env override (e.g. 'x-forwarded-host')
+ * @property {string} [protocolHeader]    - lowercased name of a PROTOCOL_HEADER env override
+ * @property {string} [portHeader]        - lowercased name of a PORT_HEADER env override
+ * @property {boolean} [directPeerTrusted] - whether the transport peer is trusted to supply proxy headers (defaults to true)
+ * @property {string} [pinnedOrigin]      - URL-normalized ORIGIN env value (url.origin); when set, the
+ *                                          same-origin branch compares the request Origin against this
+ *                                          pin instead of the attacker-controlled Host header
+ * @property {boolean} isTls              - true when running under SSLApp
+ * @property {boolean} hasUpgradeHook     - true when the user supplied an upgrade handler (used to decide whether to accept Origin-less clients)
  */
+
+/**
+ * Canonicalize a single `allowedOrigins` entry when it is a plain `http:` or
+ * `https:` origin (lowercasing scheme/host and stripping default ports `:80`
+ * and `:443`). Non-HTTP(S), non-URL, and entries carrying userinfo, paths,
+ * queries, or fragments are kept verbatim so custom non-browser origins keep
+ * working without silently widening malformed entries.
+ *
+ * @param {string} entry
+ * @returns {string}
+ */
+function canonicalizeOriginEntry(entry) {
+	if (typeof entry !== 'string') return entry;
+	if (entry.includes('?') || entry.includes('#') || entry.includes('@')) return entry;
+	try {
+		const parsed = new URL(entry);
+		if (
+			(parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+			parsed.username === '' &&
+			parsed.password === '' &&
+			parsed.pathname === '/' &&
+			parsed.search === '' &&
+			parsed.hash === ''
+		) {
+			return parsed.origin;
+		}
+	} catch {
+		// Non-URL / custom non-browser Origin string: preserve verbatim.
+	}
+	return entry;
+}
+
+/**
+ * Canonicalize an `allowedOrigins` policy once at startup. Wildcard (`'*'`),
+ * `'same-origin'`, and non-array values are returned unchanged; array
+ * allowlists return a new array with HTTP(S) origin entries normalized to
+ * their serialized `URL.origin` form.
+ *
+ * @template {'*' | 'same-origin' | string[]} T
+ * @param {T} allowedOrigins
+ * @returns {T}
+ */
+export function canonicalizeAllowedOrigins(allowedOrigins) {
+	if (!Array.isArray(allowedOrigins)) return allowedOrigins;
+	return /** @type {T} */ (allowedOrigins.map(canonicalizeOriginEntry));
+}
 
 /**
  * Decide whether a WebSocket upgrade request's Origin should be accepted
@@ -46,28 +93,42 @@ export function isOriginAllowed(reqOrigin, headers, ctx) {
 	if (ctx.allowedOrigins === 'same-origin') {
 		try {
 			const parsed = new URL(reqOrigin);
+			// Require an exact serialized http(s) origin: reject non-http(s)
+			// schemes such as `blob:https://...` or `file://` as well as values
+			// carrying userinfo, trailing slashes, paths, queries, fragments,
+			// whitespace, or redundant default ports.
+			if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || parsed.origin !== reqOrigin) {
+				return false;
+			}
 			// A configured ORIGIN env is the authoritative pin (the deployment's
 			// canonical public origin): compare against it and never against the
 			// Host header, which a non-browser client controls. Both sides are
 			// URL-normalized (url.origin = scheme://host:port, default port
 			// omitted) so the comparison is exact.
-			if (ctx.pinnedOrigin) return parsed.origin === new URL(ctx.pinnedOrigin).origin;
-			const requestHost = (ctx.hostHeader && headers[ctx.hostHeader]) || headers['host'];
+			if (ctx.pinnedOrigin) {
+				const pinned = new URL(ctx.pinnedOrigin);
+				if (pinned.protocol !== 'http:' && pinned.protocol !== 'https:') return false;
+				return parsed.origin === pinned.origin;
+			}
+			const trustProxyHeaders = ctx.directPeerTrusted !== false;
+			const requestHost = (trustProxyHeaders && ctx.hostHeader && headers[ctx.hostHeader]) || headers['host'];
 			// A value that is not an authority names no host to be the same
 			// origin as, and the port merge below would otherwise tidy some of
 			// them (`a:80:`) into one.
 			if (!requestHost || invalidHost(requestHost)) return false;
-			const requestScheme = ctx.protocolHeader
-				? (headers[ctx.protocolHeader] || (ctx.isTls ? 'https' : 'http'))
-				: (ctx.isTls ? 'https' : 'http');
+			const rawScheme = (trustProxyHeaders && ctx.protocolHeader && headers[ctx.protocolHeader])
+				|| (ctx.isTls ? 'https' : 'http');
+			const requestScheme = rawScheme.toLowerCase();
+			if (requestScheme !== 'http' && requestScheme !== 'https') return false;
 			// Merge PORT_HEADER into the host the same way get_origin() does,
 			// so proxies that split host/port across headers still match.
-			const requestPort = ctx.portHeader ? headers[ctx.portHeader] : undefined;
+			const requestPort = trustProxyHeaders && ctx.portHeader ? headers[ctx.portHeader] : undefined;
 			let expectedHost = requestHost;
 			if (requestPort) {
 				if (!PORT.test(requestPort)) return false;
 				expectedHost = withPort(requestHost, requestPort);
 			}
+			expectedHost = expectedHost.toLowerCase();
 			// Strip the default port so "example.com" matches "example.com:443"
 			// (URL.host omits the port when it is the default for the scheme).
 			// Anchored to the end: an unanchored strip would eat the ':80' inside
@@ -79,7 +140,12 @@ export function isOriginAllowed(reqOrigin, headers, ctx) {
 			return false;
 		}
 	}
-	if (Array.isArray(ctx.allowedOrigins)) return ctx.allowedOrigins.includes(reqOrigin);
+	if (Array.isArray(ctx.allowedOrigins)) {
+		for (let i = 0; i < ctx.allowedOrigins.length; i++) {
+			if (canonicalizeOriginEntry(ctx.allowedOrigins[i]) === reqOrigin) return true;
+		}
+		return false;
+	}
 	return false;
 }
 
@@ -92,20 +158,17 @@ export function isOriginAllowed(reqOrigin, headers, ctx) {
  * victim's cookie rides along, executing those side effects on the victim's
  * behalf.
  *
- * Returns `true` when at least one of the following holds:
- *   - `x-requested-with: XMLHttpRequest` is present. Cross-origin browsers
- *     cannot forge custom headers without first passing a CORS preflight,
- *     and this endpoint never approves one. The adapter client always
- *     stamps this header on its preflight POST.
- *   - `Sec-Fetch-Site: same-origin` is present. Modern browsers stamp this
- *     header on every navigation/fetch automatically; it cannot be forged
- *     from script.
- *   - `Origin` is present and matches the configured `allowedOrigins`
- *     policy via the same logic the WebSocket upgrade uses (see
- *     `isOriginAllowed`). `hasUpgradeHook` is forced false so a missing
- *     `Origin` header is always rejected here, even when the upgrade-side
- *     check would have accepted it (the upgrade hook authenticates
- *     non-browser clients itself; this endpoint must not).
+ * Rejects immediately when:
+ *   - `Sec-Fetch-Site` is `cross-site`, even when `x-requested-with` is set.
+ *   - `Origin` is present and does not satisfy the configured `allowedOrigins`
+ *     policy via `isOriginAllowed` (with `hasUpgradeHook: false`), even when
+ *     `x-requested-with` or `Sec-Fetch-Site: same-origin` is set.
+ *
+ * When `Origin` is absent and `Sec-Fetch-Site` is not `cross-site`, returns
+ * `true` when:
+ *   - `Sec-Fetch-Site: same-origin` is present, OR
+ *   - `Sec-Fetch-Site` is absent and `x-requested-with: XMLHttpRequest` is
+ *     present (fallback signal for the adapter client and legacy browsers).
  *
  * Apps that need to accept this endpoint from native (non-browser) clients
  * without these headers can opt out at the call site.
@@ -115,19 +178,26 @@ export function isOriginAllowed(reqOrigin, headers, ctx) {
  * @returns {boolean}
  */
 export function isAuthOriginAccepted(headers, originCtx) {
-	const xrw = (headers['x-requested-with'] || '').toLowerCase();
-	if (xrw === 'xmlhttprequest') return true;
-	const sfs = (headers['sec-fetch-site'] || '').toLowerCase();
+	const sfs = (headers['sec-fetch-site'] || '').trim().toLowerCase();
+	if (sfs === 'cross-site') return false;
+
+	if (headers['origin'] !== undefined) {
+		return isOriginAllowed(headers['origin'], /** @type {Record<string, string>} */ (headers), {
+			allowedOrigins: originCtx.allowedOrigins,
+			hostHeader: originCtx.hostHeader,
+			protocolHeader: originCtx.protocolHeader,
+			portHeader: originCtx.portHeader,
+			directPeerTrusted: originCtx.directPeerTrusted,
+			pinnedOrigin: originCtx.pinnedOrigin,
+			isTls: originCtx.isTls,
+			hasUpgradeHook: false
+		});
+	}
+
 	if (sfs === 'same-origin') return true;
-	return isOriginAllowed(headers['origin'], /** @type {Record<string, string>} */ (headers), {
-		allowedOrigins: originCtx.allowedOrigins,
-		hostHeader: originCtx.hostHeader,
-		protocolHeader: originCtx.protocolHeader,
-		portHeader: originCtx.portHeader,
-		pinnedOrigin: originCtx.pinnedOrigin,
-		isTls: originCtx.isTls,
-		hasUpgradeHook: false
-	});
+	if (sfs !== '') return false;
+	const xrw = (headers['x-requested-with'] || '').trim().toLowerCase();
+	return xrw === 'xmlhttprequest';
 }
 
 /**

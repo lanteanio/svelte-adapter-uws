@@ -944,11 +944,12 @@ describe('the dev plugin over plain HTTP/1.1', () => {
 
 	it('keeps on the 500 the headers middleware ahead of the plugin set', async () => {
 		// Vite's CORS middleware admits a localhost origin before the plugin runs.
+		const origin = `http://127.0.0.1:${server.port}`;
 		const res = await send(server.port, '/__ws/auth', {
-			headers: { 'x-requested-with': 'XMLHttpRequest', 'x-auth-broken-body': '1', origin: 'http://localhost:5173' }
+			headers: { 'x-requested-with': 'XMLHttpRequest', 'x-auth-broken-body': '1', origin }
 		});
 		expect(res.status).toBe(500);
-		expect(res.headers['access-control-allow-origin']).toBe('http://localhost:5173');
+		expect(res.headers['access-control-allow-origin']).toBe(origin);
 	});
 
 	it('drops nominated Response cookies and length but keeps separately serialized cookies', async () => {
