@@ -63,7 +63,7 @@
 	"src/runtime/handler/codec-registry.js": ["byCapability.set"],
 	"src/runtime/handler/cohort.js": ["jsonCohortMembers.set"],
 	"src/runtime/handler/egress-budget.js": ["evictionWarnAt.set","refusalWarnAt.set","topicPublishStats.set"],
-	"src/runtime/handler/envelope-cache.js": ["envelopePrefixCache.set"],
+	"src/runtime/handler/envelope-cache.js": ["byTopic.set","envelopePrefixCache.set"],
 	"src/runtime/handler/ingress.js": ["map.set","registry().set"],
 	"src/runtime/handler/lifecycle.js": ["byTopic.set","outcomes.set"],
 	"src/runtime/handler/metrics-snapshot.js": ["pending.set"],

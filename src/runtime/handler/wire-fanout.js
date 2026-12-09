@@ -120,8 +120,14 @@ export function deliverStatelessWireFanout(wire, payload, io) {
  *   wire: { capability: string, schemaVersion: number, encode: Function },
  *   event: string,
  *   datas: unknown[],
- *   envelopes: string[],
+ *   envelopes?: string[] | null,
+ *   epochEnvelopes?: string[] | null,
+ *   getEnvelope?: (index: number, useEpoch: boolean) => (string | null),
+ *   getCache?: (index: number, useEpoch: boolean) => (object | null),
+ *   onBinaryBytes?: (bytes: number) => void,
+ *   onJsonBytes?: (env: string) => void,
  *   seqs: number[],
+ *   epoch?: number | null,
  *   state: any,
  *   ws: any,
  *   ud: any,
@@ -131,7 +137,10 @@ export function deliverStatelessWireFanout(wire, payload, io) {
  *   send?: (ws: any, value: string | Uint8Array, binary: boolean, topic: string, cache?: object | null) => unknown,
  *   compress?: boolean,
  *   counters?: { closedWsAborts: number },
- *   buildFrame?: typeof buildBinaryFrame
+ *   buildFrame?: typeof buildBinaryFrame,
+ *   buildGenerationFrame?: typeof buildBinaryGenerationFrame,
+ *   caches?: Array<object | null> | null,
+ *   epochCaches?: Array<object | null> | null
  * }} io
  */
 export function deliverStatefulWireBatch(io) {
@@ -150,18 +159,31 @@ export function deliverStatefulWireBatch(io) {
 	for (let i = 0; i < io.datas.length; i++) updates[i] = io.datas[i];
 	const payload = io.wire.encode(io.event + '-batch', { updates }, io.state);
 
-	const jsonEnvAt = (i) => (wantsEpoch && io.seqs[i] > 0
-		? (io.epochEnvelopes ? io.epochEnvelopes[i] : withEnvelopeEpoch(io.envelopes[i], epoch))
-		: io.envelopes[i]);
-	const jsonCacheAt = (i) => (wantsEpoch && io.seqs[i] > 0 ? io.epochCaches?.[i] : io.caches?.[i]);
+	const jsonEnvAt = (i) => {
+		if (io.getEnvelope) return io.getEnvelope(i, wantsEpoch && io.seqs[i] > 0);
+		return wantsEpoch && io.seqs[i] > 0
+			? (io.epochEnvelopes ? io.epochEnvelopes[i] : withEnvelopeEpoch(io.envelopes[i], epoch))
+			: io.envelopes[i];
+	};
+	const jsonCacheAt = (i) => {
+		if (io.getCache) return io.getCache(i, wantsEpoch && io.seqs[i] > 0);
+		return wantsEpoch && io.seqs[i] > 0 ? io.epochCaches?.[i] : io.caches?.[i];
+	};
 	const buildEntryFrame = (id, seq, bytes) => (wantsEpoch && seq > 0
 		? buildGenFrame(schemaVersion, id, seq, epoch, bytes)
 		: buildFrame(schemaVersion, id, seq, bytes));
 
+	const sendJsonEntry = (i) => {
+		const env = jsonEnvAt(i);
+		if (env == null) return 1;
+		if (io.onJsonBytes) io.onJsonBytes(env);
+		return send(io, io.ws, env, false, jsonCacheAt(i));
+	};
+
 	const sendJsonFrom = (start) => {
 		let result = 1;
-		for (let i = start; i < io.envelopes.length; i++) {
-			result = send(io, io.ws, jsonEnvAt(i), false, jsonCacheAt(i));
+		for (let i = start; i < io.datas.length; i++) {
+			result = sendJsonEntry(i);
 			if (result === SEND_THROWN) break;
 		}
 		return result;
@@ -172,7 +194,7 @@ export function deliverStatefulWireBatch(io) {
 		for (let i = 0; i < io.datas.length; i++) {
 			const entryPayload = io.wire.encode(io.event, io.datas[i], io.state);
 			if (entryPayload == null) {
-				result = send(io, io.ws, jsonEnvAt(i), false, jsonCacheAt(i));
+				result = sendJsonEntry(i);
 				continue;
 			}
 			if (!isUint8Array(entryPayload)) throw new TypeError('wire.encode must return Uint8Array or null');
@@ -181,7 +203,9 @@ export function deliverStatefulWireBatch(io) {
 				io.poison(io.ws, io.ud, io.wire.capability);
 				return sendJsonFrom(i);
 			}
-			result = send(io, io.ws, buildEntryFrame(id, io.seqs[i], entryPayload), true);
+			const frame = buildEntryFrame(id, io.seqs[i], entryPayload);
+			if (io.onBinaryBytes) io.onBinaryBytes(frame.length);
+			result = send(io, io.ws, frame, true);
 			if (result === SEND_THROWN) return result;
 			if (result === 2) {
 				io.poison(io.ws, io.ud, io.wire.capability);
@@ -197,7 +221,9 @@ export function deliverStatefulWireBatch(io) {
 		io.poison(io.ws, io.ud, io.wire.capability);
 		return sendJsonFrom(0);
 	}
-	const result = send(io, io.ws, buildEntryFrame(id, io.seqs[io.seqs.length - 1], payload), true);
+	const frame = buildEntryFrame(id, io.seqs[io.seqs.length - 1], payload);
+	if (io.onBinaryBytes) io.onBinaryBytes(frame.length);
+	const result = send(io, io.ws, frame, true);
 	if (result === 2) io.poison(io.ws, io.ud, io.wire.capability);
 	return result;
 }
