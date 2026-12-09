@@ -69,6 +69,13 @@ speak the identical wire.
   (sections 1.3, 5 and 15.4, appendices C.1 and E). While that line reads
   anything other than frozen an implementer MUST NOT read the commitment above
   as covering them.
+
+  The `lantean.dgram:1` CONNECT capability token is provisional under section
+  14.8's own wire-status line, along with its section 14.7 and appendix C.5
+  registry rows and every reference to it elsewhere in this document (section
+  14.4 and appendix E). While that line reads anything other than frozen an
+  implementer MUST NOT read the revision-1 freeze commitment above as covering
+  it.
 - **Errata:** corrections that document shipped behavior more accurately (never a
   wire change) land as editorial updates to this revision; report them on the
   repository issue tracker. A wire change lands as a new revision.
@@ -1614,7 +1621,9 @@ The datagram carriage carries the `game` lane and nothing else. It carries no
 compact `game` fan-out. Membership comes from CONNECT acceptance and its
 carriage capabilities come only from section 14.7. A combined session may
 carry all of those reliable frames on section 15's stream; they never appear
-as datagrams.
+as datagrams. Section 14.8 is the additive exception for multiplexed
+loss-tolerant payloads when `lantean.dgram:1` is negotiated alongside
+`lantean.reliable:1`.
 Liveness is the QUIC transport's own idle/keepalive machinery; the ping
 expectations of section 1.3 do not apply. WebTransport STREAMS are reserved:
 a session that did not declare `lantean.reliable:1` at CONNECT MUST NOT open
@@ -1698,12 +1707,105 @@ The registered CONNECT tokens are:
 |---|---|
 | `game.fanout:1` | Compact server-to-client datagram fan-out (14.6); absence falls back to JSON datagrams. |
 | `lantean.reliable:1` | Permission to open the one reliable bidirectional stream defined by section 15. |
+| `lantean.dgram:1` | Multiplexed non-zero-id `0x03`/`0x04` datagrams paired with `lantean.reliable:1` (14.8; provisional). |
 
 CONNECT declarations gate only WebTransport carriage. They do not populate the
 reliable lane's `hello.caps`: after the stream opens, `hello` still negotiates
 `batch`, `lease`, and binary codec tokens exactly as section 5 specifies.
 This separation prevents a CONNECT routing intermediary from silently enabling
 an inner codec the endpoint never advertised.
+
+### 14.8 Multiplexed datagrams (the `lantean.dgram:1` carriage)
+
+**Wire status: provisional.** The carriage is additive within revision 1 (see
+Meta): its framing, eligibility rules, and negotiation details can still change
+before they freeze, and an implementer that ships it tracks this line.
+
+Sections 14.1-14.6 bind one implicit CONNECT-scoped `game` room to id `0`.
+This section defines an optional hybrid carriage that pairs QUIC datagrams with
+section 15's reliable bidirectional stream on the same WebTransport session so
+stream-bound, loss-tolerant binary payloads can travel as unreliable datagrams
+without head-of-line blocking, while control, recovery, and stateful traffic
+remain on the reliable stream.
+
+- **Negotiation and pairing.** A client declares this carriage at CONNECT via
+  section 14.7's query carrier (`?lantean-cap=lantean.dgram%3A1`);
+  `lantean.dgram:1` MUST NOT appear in `hello.caps`, which continues to
+  negotiate inner codecs and protocol features solely on the section 15 stream.
+  `lantean.dgram:1` is effective ONLY when `lantean.reliable:1` is also
+  declared at CONNECT on the same session. Declared alone without
+  `lantean.reliable:1`, it has no reliable control plane to bind non-zero ids
+  and grants no multiplexed datagram carriage (the session stays on sections
+  14.1-14.6 unchanged).
+- **Datagram framing (no new leading byte).** Multiplexed datagrams reuse the
+  existing `0x03` and `0x04` binary header layouts of sections 6.1 and 6.5
+  without introducing any new leading byte:
+
+  ```
+  c->s: [0x03][schemaVersion:u8][ingressId:varint][seq:varint][payload ...]
+  s->c: [0x03][schemaVersion:u8][topicId:varint][seq:varint][payload ...]
+  s->c: [0x04][schemaVersion:u8][topicId:varint][seq:varint][epoch:varint][payload ...]
+  ```
+
+  - **Client -> Server (ingress):** carries `[0x03]` with `ingressId >= 1`
+    bound via `ingress-bind` and confirmed by `ingress-bound` (sections 3.8,
+    6.5) on the session's section 15 reliable stream (requiring `wire.ingress:1`
+    in `hello.caps`). `ingressId` `0` stays exclusively reserved for section
+    14.2's implicit `game:1` room binding. A client MUST NOT send `0x04` in the
+    ingress direction (section 6).
+  - **Server -> Client (egress):** carries `[0x03]` with `topicId >= 1`
+    announced via `wire-id` (sections 3.4, 6.2) on the session's section 15
+    reliable stream, or `[0x04]` when `seq.epoch:1` was negotiated in
+    `hello.caps` and `seq >= 1` (section 6.1), carrying the opaque uint32
+    replay generation `epoch` (`0..4294967295`; compared by equality only and
+    never a timestamp). `topicId` `0` stays exclusively reserved for section
+    14.6's implicit `game.fanout:1` room binding.
+  - Direction disambiguates ingress (`ingressId`) from egress (`topicId`), and
+    id `0` versus `id >= 1` separates section 14's implicit single-room lane
+    from section 14.8's stream-bound multiplexed datagrams.
+- **Stateless/self-contained eligibility.** Unreliable QUIC datagrams MAY be
+  lost, duplicated, or reordered without transport recovery. Stateful
+  cross-frame codecs - any codec relying on per-connection dictionaries or
+  inter-frame delta state - MUST NOT ride `lantean.dgram:1`. Only
+  self-contained, loss-tolerant payloads (for example stateless cell snapshots,
+  self-contained absolute or redundant-tail command batches, stateless cursor
+  frames, or stateless `game` frames) MAY ride `lantean.dgram:1`. Control
+  frames (`welcome`, `hello`, `subscribe`, `subscribe-batch`, `unsubscribe`,
+  `subscribed`, `subscribe-denied`, `wire-id`, `ingress-ok`, `ingress-bind`,
+  `ingress-bound`, `ingress-refused`, `resume`, `resumed`, `batch`, `lease`,
+  `lease-ok`, `request-n`, `request`, `reply`, `error`, `reconnect`,
+  `message-overloaded`, `liveness`, and section 15.4 close records) MUST remain
+  on the section 15 reliable stream and MUST NOT be sent as datagrams.
+- **MTU bound, fallback, and fault isolation.** Each QUIC datagram carries
+  exactly one logical frame; this carriage defines no application-layer
+  fragmentation. Applications SHOULD keep datagram-eligible payloads
+  comfortably under a conservative path MTU (~1,200 bytes total / ~1 KB
+  payload). A frame exceeding the session's `maxDatagramSize` MUST NOT be sent
+  as a datagram: the sender either drops volatile loss-tolerant payloads or
+  falls back automatically to the section 15 reliable stream. When
+  `lantean.dgram:1` is not negotiated, or on non-WebTransport transports such
+  as WebSocket/WSS, all traffic rides the reliable stream transparently without
+  changing inner payload codecs. A receiver that reads a malformed datagram
+  (for example a truncated varint, an unknown leading byte, or a `0x04` frame
+  with `seq == 0` or `epoch > 4294967295`), an unbound `id >= 1`, or a datagram
+  for an ineligible stateful-only binding MUST silently drop that single
+  datagram and MUST NOT reset the section 15 reliable stream or close the
+  WebTransport session.
+- **Ordering and resume isolation.** There is no cross-carriage ordering
+  guarantee between datagrams and section 15's reliable stream; an early
+  egress datagram that overtakes its `wire-id` control frame (or a premature
+  ingress datagram arriving before its `ingress-bind` is installed) is simply
+  dropped as unbound. Receivers MUST NOT advance reliable resume offsets
+  (`lastSeenSeqs`, section 7) from unreliable datagram traffic (consistent with
+  section 15.7), and sequence gaps on datagram-delivered topics are tolerated as
+  loss rather than repaired via section 7 resume or gap-fill.
+- **Security.** Sections 14.5 and 12 apply: the CONNECT `origin` header SHOULD
+  be checked as on WebSocket; every non-zero `topicId` and `ingressId` remains
+  gated by reliable-stream authorization (`subscribe` authorization,
+  `ingress-bind`, and publish grants) so an unauthorized peer cannot mint or
+  spoof a binding; and a server SHOULD enforce per-session datagram ingress
+  rate limits and admission controls, dropping excess datagrams or closing a
+  session that persists past denial.
 
 ---
 
@@ -2444,6 +2546,7 @@ values are:
 |---|---|
 | `game.fanout:1` | Decode compact `game` fan-out datagrams (14.6). |
 | `lantean.reliable:1` | Permit the reliable bidirectional stream (15). |
+| `lantean.dgram:1` | Multiplexed non-zero-id `0x03`/`0x04` datagrams paired with `lantean.reliable:1` (14.8; provisional). |
 
 ### C.6 WebTransport reliable-stream error registry
 
@@ -2629,6 +2732,11 @@ These non-choices are deliberate and are recorded so they are not relitigated:
 | plugin ingress (`cursor`, `presence-*`, `replay`, ...) | c->s | 8 |
 | varint-length + kind stream record (carriage; inner frame unchanged) | both | 15.1 |
 | close record (`kind` `0x02`; the WebSocket close frame's payload) | both | 15.4 |
+| multiplexed `0x03`/`0x04` datagram (carriage; `0x03` both, `0x04` s->c; gated by `lantean.dgram:1` + `lantean.reliable:1`; provisional) | both | 14.8 |
+
+*Provisional entries:* `liveness` (`liveness:1`, section 3.12) and multiplexed
+`0x03`/`0x04` datagrams (`lantean.dgram:1`, section 14.8) remain provisional
+under their sections' wire-status lines (see Meta).
 
 ---
 

@@ -7,7 +7,8 @@
     "connectCapabilityQueryKey": "lantean-cap",
     "connectCapabilities": {
       "game.fanout:1": "compact-datagram-fanout",
-      "lantean.reliable:1": "reliable-bidirectional-stream"
+      "lantean.reliable:1": "reliable-bidirectional-stream",
+      "lantean.dgram:1": "multiplexed-unreliable-datagrams"
     },
     "reliableStream": {
       "opener": "client",
@@ -52,6 +53,23 @@
       "RECORD_TOO_LARGE": 2,
       "PROTOCOL_ERROR": 3,
       "SLOW_CONSUMER": 4
+    },
+    "multiplexedDatagrams": {
+      "capability": "lantean.dgram:1",
+      "status": "provisional",
+      "requires": "lantean.reliable:1",
+      "leadingBytes": {
+        "ingress": [3],
+        "egress": [3, 4]
+      },
+      "reservedImplicitId": 0,
+      "minimumBoundId": 1,
+      "controlFramesAllowed": false,
+      "statefulCodecsAllowed": false,
+      "fragmentationAllowed": false,
+      "advancesResumeOffset": false,
+      "oversizeAction": ["drop", "reliable-stream-fallback"],
+      "malformedAction": "drop-datagram-only"
     }
   },
   "x-close-reasons": {

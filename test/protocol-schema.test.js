@@ -448,7 +448,8 @@ describe('WebTransport reliable-stream carriage', () => {
 		expect(wt.connectCapabilityQueryKey).toBe('lantean-cap');
 		expect(wt.connectCapabilities).toEqual({
 			'game.fanout:1': 'compact-datagram-fanout',
-			'lantean.reliable:1': 'reliable-bidirectional-stream'
+			'lantean.reliable:1': 'reliable-bidirectional-stream',
+			'lantean.dgram:1': 'multiplexed-unreliable-datagrams'
 		});
 		expect(wt.reliableStream).toEqual({
 			opener: 'client',
@@ -2323,5 +2324,123 @@ describe('epoch is an opaque generation token', () => {
 		const epochParagraphs = flatProtocol.split('\n\n').filter((paragraph) => /\bepochs?\b/i.test(paragraph));
 		expect(epochParagraphs.length).toBeGreaterThan(5);
 		for (const paragraph of epochParagraphs) expect(paragraph).not.toMatch(/wall-clock|generation stamp/i);
+	});
+});
+
+describe('WebTransport multiplexed datagrams (lantean.dgram:1)', () => {
+	const dgramHeading = '### 14.8 Multiplexed datagrams (the `lantean.dgram:1` carriage)';
+
+	function section148() {
+		const start = protocol.indexOf(dgramHeading);
+		const end = protocol.indexOf('\n## 15. ');
+		expect(start, 'section 14.8 heading present').toBeGreaterThan(protocol.indexOf('### 14.7 CONNECT capability declarations'));
+		expect(end, 'section 14.8 precedes section 15').toBeGreaterThan(start);
+		return protocol.slice(start, end);
+	}
+
+	it('pins the multiplexed datagram schema metadata and CONNECT capability', () => {
+		const wt = root['x-webtransport'];
+		expect(wt.connectCapabilities['lantean.dgram:1']).toBe('multiplexed-unreliable-datagrams');
+		expect(wt.multiplexedDatagrams).toEqual({
+			capability: 'lantean.dgram:1',
+			status: 'provisional',
+			requires: 'lantean.reliable:1',
+			leadingBytes: {
+				ingress: [3],
+				egress: [3, 4]
+			},
+			reservedImplicitId: 0,
+			minimumBoundId: 1,
+			controlFramesAllowed: false,
+			statefulCodecsAllowed: false,
+			fragmentationAllowed: false,
+			advancesResumeOffset: false,
+			oversizeAction: ['drop', 'reliable-stream-fallback'],
+			malformedAction: 'drop-datagram-only'
+		});
+		expect(Object.keys(wt.connectCapabilities)).toContain(wt.multiplexedDatagrams.capability);
+		expect(Object.keys(wt.connectCapabilities)).toContain(wt.multiplexedDatagrams.requires);
+	});
+
+	it('marks section 14.8 provisional consistently in Meta and section 14.8 without altering section 15 freeze status', () => {
+		const body = section148();
+		const flatBody = body.replace(/\s+/g, ' ');
+		expect(flatBody).toContain('**Wire status: provisional.** The carriage is additive within revision 1');
+		const metaParagraphs = metaBlock.split(/\n\s*\n/).map((p) => p.replace(/\s+/g, ' ').trim());
+		const dgramMeta = metaParagraphs.find((p) => p.startsWith('The `lantean.dgram:1` CONNECT capability token'));
+		expect(dgramMeta, 'Meta provisional paragraph for lantean.dgram:1').toBeDefined();
+		expect(dgramMeta).toContain('provisional under section 14.8\'s own wire-status line');
+		for (const ref of ['14.8', '14.7', 'C.5', '14.4', 'appendix E']) {
+			expect(dgramMeta, `Meta lantean.dgram:1 paragraph must mention ${ref}`).toContain(ref);
+		}
+		expect(dgramMeta).toContain('While that line reads anything other than frozen an implementer MUST NOT read the revision-1 freeze commitment above as covering it.');
+		expect(metaBlock).toContain('Section 15 is frozen within revision 1.');
+	});
+
+	it('requires pairing with lantean.reliable:1 at CONNECT and excludes hello.caps', () => {
+		const flatBody = section148().replace(/\s+/g, ' ');
+		expect(flatBody).toContain('?lantean-cap=lantean.dgram%3A1');
+		expect(flatBody).toContain('`lantean.dgram:1` MUST NOT appear in `hello.caps`');
+		expect(flatBody).toContain('`lantean.dgram:1` is effective ONLY when `lantean.reliable:1` is also declared at CONNECT');
+		expect(flatBody).toContain('Declared alone without `lantean.reliable:1`, it has no reliable control plane to bind non-zero ids and grants no multiplexed datagram carriage');
+	});
+
+	it('reuses 0x03/0x04 headers with non-zero stream-bound ids and reserves id 0', () => {
+		const body = section148();
+		const flatBody = body.replace(/\s+/g, ' ');
+		expect(body).toContain('c->s: [0x03][schemaVersion:u8][ingressId:varint][seq:varint][payload ...]');
+		expect(body).toContain('s->c: [0x03][schemaVersion:u8][topicId:varint][seq:varint][payload ...]');
+		expect(body).toContain('s->c: [0x04][schemaVersion:u8][topicId:varint][seq:varint][epoch:varint][payload ...]');
+		expect(flatBody).toContain('without introducing any new leading byte');
+		expect(flatBody).toContain('`ingressId >= 1` bound via `ingress-bind` and confirmed by `ingress-bound`');
+		expect(flatBody).toContain('`ingressId` `0` stays exclusively reserved for section 14.2\'s implicit `game:1` room binding');
+		expect(flatBody).toContain('A client MUST NOT send `0x04` in the ingress direction');
+		expect(flatBody).toContain('`topicId >= 1` announced via `wire-id`');
+		expect(flatBody).toContain('when `seq.epoch:1` was negotiated in `hello.caps` and `seq >= 1`');
+		expect(flatBody).toContain('`topicId` `0` stays exclusively reserved for section 14.6\'s implicit `game.fanout:1` room binding');
+	});
+
+	it('enforces stateless/self-contained eligibility, oversize fallback, fault isolation, and resume isolation', () => {
+		const flatBody = section148().replace(/\s+/g, ' ');
+		expect(flatBody).toContain('Stateful cross-frame codecs - any codec relying on per-connection dictionaries or inter-frame delta state - MUST NOT ride `lantean.dgram:1`');
+		expect(flatBody).toContain('Only self-contained, loss-tolerant payloads');
+		expect(flatBody).toContain('MUST remain on the section 15 reliable stream and MUST NOT be sent as datagrams');
+		expect(flatBody).toContain('this carriage defines no application-layer fragmentation');
+		expect(flatBody).toContain('A frame exceeding the session\'s `maxDatagramSize` MUST NOT be sent as a datagram: the sender either drops volatile loss-tolerant payloads or falls back automatically to the section 15 reliable stream');
+		expect(flatBody).toContain('on non-WebTransport transports such as WebSocket/WSS, all traffic rides the reliable stream transparently');
+		expect(flatBody).toContain('MUST silently drop that single datagram and MUST NOT reset the section 15 reliable stream or close the WebTransport session');
+		expect(flatBody).toContain('an early egress datagram that overtakes its `wire-id` control frame (or a premature ingress datagram arriving before its `ingress-bind` is installed) is simply dropped as unbound');
+		expect(flatBody).toContain('Receivers MUST NOT advance reliable resume offsets (`lastSeenSeqs`, section 7) from unreliable datagram traffic');
+		expect(flatBody).toContain('sequence gaps on datagram-delivered topics are tolerated as loss rather than repaired via section 7 resume or gap-fill');
+	});
+
+	it('covers lantean.dgram:1 in sections 14.4, 14.7, appendix C.5, and appendix E', () => {
+		const section144 = protocol.slice(protocol.indexOf('### 14.4 '), protocol.indexOf('### 14.5 ')).replace(/\s+/g, ' ');
+		expect(section144).toContain('Section 14.8 is the additive exception for multiplexed loss-tolerant payloads when `lantean.dgram:1` is negotiated alongside `lantean.reliable:1`.');
+		const section147 = protocol.slice(protocol.indexOf('### 14.7 '), protocol.indexOf(dgramHeading));
+		const row147 = section147.split('\n').find((line) => line.startsWith('| `lantean.dgram:1` |'));
+		expect(row147, '14.7 table row for lantean.dgram:1').toBeTruthy();
+		expect(row147).toContain('14.8');
+		expect(row147).toContain('provisional');
+		const c5 = protocol.slice(protocol.indexOf('### C.5 '), protocol.indexOf('### C.6 '));
+		const rowC5 = c5.split('\n').find((line) => line.startsWith('| `lantean.dgram:1` |'));
+		expect(rowC5, 'C.5 table row for lantean.dgram:1').toBeTruthy();
+		expect(rowC5).toContain('14.8');
+		expect(rowC5).toContain('provisional');
+		const appendixERaw = protocol.slice(protocol.indexOf('## Appendix E.'), protocol.indexOf('## Appendix F.'));
+		const rowE = appendixERaw.split('\n').find((line) => line.startsWith('| multiplexed `0x03`/`0x04` datagram '));
+		expect(rowE, 'Appendix E table row for multiplexed datagrams').toBeTruthy();
+		expect(rowE).toContain('`0x03` both, `0x04` s->c');
+		expect(rowE).toContain('`lantean.dgram:1`');
+		expect(rowE).toContain('`lantean.reliable:1`');
+		expect(rowE).toContain('provisional');
+		expect(rowE).toMatch(/\| both \| 14\.8 \|$/);
+		const footnoteE = appendixERaw.split(/\n\s*\n/).map((p) => p.replace(/\s+/g, ' ').trim()).find((p) => p.startsWith('*Provisional entries:*'));
+		expect(footnoteE, 'Appendix E provisional footnote').toBeDefined();
+		expect(footnoteE).toContain('`liveness:1`');
+		expect(footnoteE).toContain('3.12');
+		expect(footnoteE).toContain('`lantean.dgram:1`');
+		expect(footnoteE).toContain('14.8');
+		expect(footnoteE).toContain('provisional');
 	});
 });
