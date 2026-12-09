@@ -658,7 +658,10 @@ const COPY_AUTHORITY_SYNTAX = Object.freeze({
 	// Re-pinned for stateful wire.canEncode decline fast-path routing directly
 	// to native publishJsonFanout (pure O(1) predicate + JSON publish skip of
 	// wsConnections walk); no extra frame-byte copy entered.
-	publishWire: '687979c3f31e593417fe3077f74ff5bdea8cb71aa8296974a31df634168ead60',
+	// Re-pinned for lazy stateful JSON envelope materialization and lazy
+	// sharedFrameById allocation on stateful publishWire/publishWireBatch;
+	// zero extra frame-byte copies entered.
+	publishWire: 'b88b0e101ff5544b0eb9087d21d00cbc14c7c9802ad687b171baa97648f2bfce',
 	// Re-pinned for lazy fallback JSON envelope materialization via zero-arg
 	// io.getEnvelope() (contained with try/catch, single throw per walk) only
 	// on rare fallback sends; zero binary bytes are read or copied.
@@ -1464,7 +1467,9 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// (control-frame JSON string serialization only; no binary frame byte copied).
 	// Re-pinned for parity-partitioned wire ids, WIRE_FLAG_NO_SEQ in wire.js,
 	// and bumpInUserData in pressure-metrics.js; zero extra payload copies.
-	ingress: '820dcb00520d81b42d7ec18791bfd363e8412336fb081d92a8bbc381bfe47a29',
+	// Re-pinned for ByteReader.utf8/bytes helpers in wire.js (wire-value v2);
+	// parseBinaryFrame and ingress zero-copy subarray views are unchanged.
+	ingress: 'f657dc57eec6ce7d7d4242258949cf9a44a7c920fcd6a02c876648d22be4402b',
 	// Re-pinned for the publishWireBatch stamping-loop change: the
 	// drift is three scalar locals (a running highest seq and message/byte
 	// accumulators) plus the move of `maxSeenSeq.set`, `stats.m/b` and
@@ -2876,7 +2881,10 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// Re-pinned for stateful wire.canEncode decline fast-path, parity-partitioned
 	// shared wire ids, WIRE_FLAG_NO_SEQ, binaryFrameChargeBytes seq===0 adjustment,
 	// and bumpInUserData; zero extra payload copies.
-	platform: 'eddd01048103aecce029094c0205aef3623112258c75c761353af1499db04773',
+	// Re-pinned for lazy stateful JSON envelope materialization, two-level
+	// envelope-cache.js (cap 4096), and wire-value v2 ByteReader helpers;
+	// zero extra frame-byte copies entered.
+	platform: '89c0b787a658410a93ad62eb27c4d0d142f22f26bc041eaf4a67338052ae4263',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,
@@ -3492,7 +3500,9 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// reached transitively; wire-fanout.js itself is unchanged, no byte copied.
 	// Re-pinned for parity-partitioned wire ids, WIRE_FLAG_NO_SEQ in wire.js,
 	// and bumpInUserData in pressure-metrics.js; zero extra payload copies.
-	'wire-fanout': '954c83bc7478349398c13c3da0afd22148b4fd3b4de6ae506fc81d7d029c4ece',
+	// Re-pinned for lazy envelope/cache hooks on deliverStatefulWireBatch
+	// and ByteReader.utf8/bytes helpers in wire.js; zero extra payload copies.
+	'wire-fanout': '37ae026a9072126183b54c80650cd1f28da3b54bfcb6a5b01595a5baf8548e7e',
 	// Re-pinned for the replenish backlog report, whose drift is this graph's
 	// own root module: requestNFrame's optional `queued` serialization arm (a
 	// client-to-server control-frame builder, called on no server frame path)
@@ -3526,7 +3536,9 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// Re-pinned for parity-partitioned allocWireId (even) and WIRE_FLAG_NO_SEQ
 	// 0x80 on 0x03 frames (rejected on 0x04); same single frame allocation/copy
 	// and zero-copy subarray parse view.
-	wire: 'f589b70128bc74894811862b0e8487d8c281bae3754510d1e346b9d4de2b0862',
+	// Re-pinned for ByteReader._takeRange/utf8/bytes helpers (owned copies for
+	// TAG_BYTES); buildBinaryFrame and parseBinaryFrame are unchanged.
+	wire: 'd83be175d8739e58ca2c9427123226a01e48749b881a0dc036284e0fbc0eb892',
 	// The recipient delivery boundary. It retains every frame a fan-out path
 	// hands it while a policy decides, so its whole module is sealed here and
 	// assertDeliveryGateCopyAuthority holds it to reference retention: no copy
