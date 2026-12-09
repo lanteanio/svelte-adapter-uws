@@ -1444,7 +1444,11 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// and copy paths are unchanged.
 	// Re-pinned for pure 8-byte isControlFramePrefix helper in wire.js
 	// (read-only scalar byte comparisons; no frame byte is allocated or copied).
-	ingress: '265fb280ad21ee1f9634489b1a4c046d92dfc8739882aeab919d165352bc2655',
+	// Re-pinned for canonical 8-byte ByteReader/ByteWriter varint bounds in
+	// wire.js, MAX_PENDING_RESUMES_PER_CONNECTION / WS_PENDING_RESUMES /
+	// exceedsPendingResumeCap in shared utils, and WeakMap label caching in
+	// utils/metrics.js; scalar/Map bookkeeping only, no frame byte is copied.
+	ingress: '6fb4903a7a5a1d9f70327f4d6e5850d659a2a1402fe0767602c031ed90f6f22f',
 	// Re-pinned for the publishWireBatch stamping-loop change: the
 	// drift is three scalar locals (a running highest seq and message/byte
 	// accumulators) plus the move of `maxSeenSeq.set`, `stats.m/b` and
@@ -2843,7 +2847,11 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// frame-byte copy entered.
 	// Re-pinned for pure 8-byte isControlFramePrefix helper in wire.js
 	// (read-only scalar byte comparisons; no frame byte is allocated or copied).
-	platform: '1282699a7e4f550487234ff7508b08b9bce0c37f3c3f069821e4ca92ba53b7df',
+	// Re-pinned for canonical 8-byte ByteReader/ByteWriter varint bounds in
+	// wire.js, MAX_PENDING_RESUMES_PER_CONNECTION / WS_PENDING_RESUMES /
+	// exceedsPendingResumeCap in shared utils, and WeakMap label caching in
+	// utils/metrics.js; scalar/Map bookkeeping only, no frame byte is copied.
+	platform: 'a7c496f069298017ec0b764abcd039e8a90c396b23306cd3294ebded4fccda7c',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,
@@ -3451,7 +3459,11 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// deliverStatelessWireFanout; zero binary bytes are read or copied.
 	// Re-pinned for pure 8-byte isControlFramePrefix helper in wire.js
 	// (read-only scalar byte comparisons; no frame byte is allocated or copied).
-	'wire-fanout': '372d75d0c2812988b40649024269c85f6e4a0332a829e153934a4be9206806e7',
+	// Re-pinned for canonical 8-byte ByteReader/ByteWriter varint bounds in
+	// wire.js, MAX_PENDING_RESUMES_PER_CONNECTION / WS_PENDING_RESUMES /
+	// exceedsPendingResumeCap in shared utils, and WeakMap label caching in
+	// utils/metrics.js; wire-fanout.js itself is unchanged, no byte copy entered.
+	'wire-fanout': 'e271d089965793edcabf1e5a46207ba4f03f10adf23f14996618167ff694287c',
 	// Re-pinned for the replenish backlog report, whose drift is this graph's
 	// own root module: requestNFrame's optional `queued` serialization arm (a
 	// client-to-server control-frame builder, called on no server frame path)
@@ -3477,7 +3489,10 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// parseBinaryFrame to decode 0x04 with the same zero-copy subarray view.
 	// Re-pinned for pure 8-byte isControlFramePrefix helper in wire.js
 	// (read-only scalar byte comparisons; no frame byte is allocated or copied).
-	wire: 'd24b3ff7cb919b3b3977e4d71e6dae7a9bd854d83a759bb1af6d1c5fddbd2e1f',
+	// Re-pinned for canonical 8-byte ByteReader.varint() and safe-integer
+	// ByteWriter.varint() guards in wire.js (scalar integer checks only; no
+	// frame byte is allocated or copied beyond the existing counted path).
+	wire: '9e407afb1d4aa6da34d46217897b83249c6dc1550563cd61b893809773c196ae',
 	// The recipient delivery boundary. It retains every frame a fan-out path
 	// hands it while a policy decides, so its whole module is sealed here and
 	// assertDeliveryGateCopyAuthority holds it to reference retention: no copy
@@ -3645,7 +3660,11 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// continuation and mid-decision useGameEnvelope re-check, pump catch failed
 	// marking, admit useGameEnvelope/receipt fallback handling, and binary-only
 	// fallbackBytes accounting; no frame bytes are copied.
-	'delivery-authorization': '1a64d8f662b543ca2bb6487832fae0237dfeadf6a327077c560c437de16cbc1b',
+	// Re-pinned for MAX_PENDING_RESUMES_PER_CONNECTION / WS_PENDING_RESUMES /
+	// exceedsPendingResumeCap in shared utils and WeakMap label caching in
+	// utils/metrics.js reached transitively; delivery-authorization.js itself
+	// is untouched and no frame byte is copied.
+	'delivery-authorization': '0864ffe53a484572d3e1fdac332ede9b9270a38b6e22d74b585df4d106785438',
 });
 /**
  * Insert a mutation at its marker. A marker that no longer occurs in the source
