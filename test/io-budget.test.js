@@ -1477,7 +1477,9 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// Re-pinned for hook-boundary copyTransientArrayBuffer, origin.js wildcard
 	// absent-Origin auth check, and state.js sharedTopicPrefixes; off every
 	// internal frame path, zero extra copies on ingress.
-	ingress: 'e4b51a64f6396de9ea370f053ae2b2c73c7bce8afa4e10761feb0435d0e39607',
+	// Re-pinned for ws-symbols.js closed/settled-socket guards in closeEnrolment
+	// and authorizeDerivedSubscribe (reached transitively); off every frame path.
+	ingress: 'a91641ef3a3bb048773ad467c88a8c00403e95a422c40f71185e4ab59d1ce13d',
 	// Re-pinned for the publishWireBatch stamping-loop change: the
 	// drift is three scalar locals (a running highest seq and message/byte
 	// accumulators) plus the move of `maxSeenSeq.set`, `stats.m/b` and
@@ -2901,7 +2903,9 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// Re-pinned for O(1) publishBatched fast path, prefix-registered
 	// sharedTopics enrollment, hook-boundary user-hook isolation, and origin.js
 	// wildcard auth check; zero extra payload copies on publish or ingress.
-	platform: '59dd4564415426092fabbabaf399d033f7868320d6eb12e8c7d4cd280e7bcf2f',
+	// Re-pinned for ws-symbols.js closed/settled-socket guards in closeEnrolment
+	// and authorizeDerivedSubscribe (reached transitively); zero extra copies.
+	platform: 'f35c688d19f80be5c9dd035f9181cb66ff4b251879c7e430d46fd72f2175b93d',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,
@@ -3527,7 +3531,9 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// Re-pinned for hook-boundary copyTransientArrayBuffer and origin.js
 	// wildcard auth check (reached transitively via utils.js); zero extra
 	// payload copies on wire fan-out.
-	'wire-fanout': '1c75aeef0b50afd6ec3d11af1dccfd2bdab90822c8a5e564a1c7ce20e5593c1a',
+	// Re-pinned for ws-symbols.js closed/settled-socket guards (reached
+	// transitively via utils.js); zero extra payload copies on wire fan-out.
+	'wire-fanout': '4ae2a05ddd3ed7bda5da3403f60ec8ded4faed12bfc9b1b1933c300bc10f2a19',
 	// Re-pinned for the replenish backlog report, whose drift is this graph's
 	// own root module: requestNFrame's optional `queued` serialization arm (a
 	// client-to-server control-frame builder, called on no server frame path)
@@ -3739,7 +3745,9 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// is untouched and no frame byte is copied.
 	// Re-pinned for optional binary = false parameter on control() forwarding
 	// 17-byte 0x05 clock-sync pongs by reference without copying frame bytes.
-	'delivery-authorization': 'ca59b761db6d013e8003c429c97e2aadb5b192c91272984579bab6e4dd10e757',
+	// Re-pinned for ws-symbols.js closed/settled-socket guards (reached
+	// transitively); delivery-authorization body is unchanged.
+	'delivery-authorization': '7c68b2a1fe4483a8e22248675f4c9a4c3c7b15162aae1b38e7ffc2e33d1a226b',
 });
 /**
  * Insert a mutation at its marker. A marker that no longer occurs in the source
