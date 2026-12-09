@@ -223,7 +223,7 @@ describe('createClientIpResolver with TRUSTED_PROXIES', () => {
 		// Bracketed IPv6 with port, bracketed IPv6 without port, and IPv4-mapped [::ffff:ip]:port.
 		expect(resolve('10.0.0.5', { 'x-forwarded-for': '[2001:db8::1]:12345, [::ffff:10.0.0.5]:443' })).toBe('2001:db8::1');
 		expect(resolve('10.0.0.5', { 'x-forwarded-for': '[2001:db8::1], [2001:db8:cafe::2]:8443' })).toBe('2001:db8::1');
-		expect(resolve('10.0.0.5', { 'x-forwarded-for': '[::ffff:198.51.100.7]:443, 10.0.0.5:443' })).toBe('::ffff:198.51.100.7');
+		expect(resolve('10.0.0.5', { 'x-forwarded-for': '[::ffff:198.51.100.7]:443, 10.0.0.5:443' })).toBe('198.51.100.7');
 		// Bare IPv6 is never corrupted by IPv4:port splitting.
 		expect(resolve('10.0.0.5', { 'x-forwarded-for': '2001:db8::1, 2001:db8:cafe::2' })).toBe('2001:db8::1');
 		expect(resolve('10.0.0.5', { 'x-forwarded-for': '2001:db8::1' })).toBe('2001:db8::1');

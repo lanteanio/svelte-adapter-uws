@@ -10,6 +10,8 @@
  * `runtime/handler/config.js` wires the env knobs into it.
  */
 
+import { parseIpLiteral } from './address.js';
+
 /**
  * Longest a non-XFF address header may be before it stops being an address.
  * The widest real spelling (expanded IPv6, brackets, port, zone id) is under
@@ -52,126 +54,49 @@ function detachFromHeader(value) {
 }
 
 /**
- * Remove an address's brackets and IPv6 zone ID before parsing it. A
- * dual-stack uWS listener prints IPv4 clients as eight IPv6 hex groups.
- * The matcher recognizes mapped addresses by their parsed 96-bit prefix.
- * @param {string} ip
+ * Convert an 8-hextet IPv6 array into a 128-bit unsigned BigInt.
+ * @param {number[]} hextets
+ * @returns {bigint}
+ */
+function hextetsToBigInt(hextets) {
+	let out = 0n;
+	for (let i = 0; i < 8; i++) {
+		out = (out << 16n) | BigInt(hextets[i]);
+	}
+	return out;
+}
+
+/**
+ * Canonicalize a single IP address string when it parses as a valid IP
+ * literal: all IPv4-mapped IPv6 spellings unwrap to canonical dotted-quad
+ * IPv4 (`1.2.3.4`), pure IPv6 addresses normalize per RFC 5952, and brackets
+ * plus valid `:port` suffixes are stripped. Non-address values are returned
+ * unchanged.
+ *
+ * @param {string} value
  * @returns {string}
  */
-function normalizeIp(ip) {
-	let host = String(ip || '').trim().toLowerCase();
-	if (host.startsWith('[') && host.endsWith(']')) {
-		host = host.slice(1, -1);
-		if (!host.includes(':')) return '';
-	}
-	const pct = host.indexOf('%');
-	if (pct !== -1) {
-		const zone = host.slice(pct + 1);
-		host = host.slice(0, pct);
-		const v6 = v6ToBigInt(host);
-		if (v6 === null || (v6 >> 32n) === MAPPED_PREFIX || !/^[0-9a-z_.~-]+$/.test(zone)) return '';
-	}
-	return host;
-}
-
-// The upper 96 bits of an IPv4-mapped IPv6 address.
-const MAPPED_PREFIX = 0xffffn;
-
-/**
- * Parse an IPv4 dotted quad to its 32-bit value, or null if not IPv4.
- * @param {string} host
- * @returns {number | null}
- */
-function v4ToInt(host) {
-	if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(host)) return null;
-	const o = host.split('.');
-	let out = 0;
-	for (let i = 0; i < 4; i++) {
-		const n = Number(o[i]);
-		if (n > 255) return null;
-		out = out * 256 + n;
-	}
-	return out;
-}
-
-/**
- * Parse an IPv6 literal (optionally with an embedded IPv4 tail) to a 128-bit
- * BigInt, or null if malformed.
- * @param {string} host
- * @returns {bigint | null}
- */
-function v6ToBigInt(host) {
-	if (host.indexOf(':') === -1) return null;
-	let head = host;
-	let tailGroups = [];
-	// Embedded IPv4 tail (e.g. ::ffff:1.2.3.4) becomes two 16-bit groups.
-	const lastColon = host.lastIndexOf(':');
-	const tail = host.slice(lastColon + 1);
-	if (tail.indexOf('.') !== -1) {
-		const v4 = v4ToInt(tail);
-		if (v4 === null) return null;
-		head = host.slice(0, lastColon + 1) + '0:0';
-		tailGroups = [(v4 >>> 16) & 0xffff, v4 & 0xffff];
-	}
-	const parts = head.split('::');
-	if (parts.length > 2) return null;
-	const left = parts[0] ? parts[0].split(':') : [];
-	const right = parts.length === 2 && parts[1] ? parts[1].split(':') : [];
-	const missing = 8 - left.length - right.length;
-	if (parts.length === 2 ? missing <= 0 : missing !== 0) return null;
-	const groups = [...left, ...Array(parts.length === 2 ? missing : 0).fill('0'), ...right];
-	if (groups.length !== 8) return null;
-	if (tailGroups.length) {
-		groups[6] = tailGroups[0].toString(16);
-		groups[7] = tailGroups[1].toString(16);
-	}
-	let out = 0n;
-	for (const g of groups) {
-		if (!/^[0-9a-f]{1,4}$/.test(g)) return null;
-		out = (out << 16n) | BigInt(parseInt(g, 16));
-	}
-	return out;
-}
-
-/**
- * Return true when `port` is a decimal TCP/UDP port number (0-65535).
- * @param {string} port
- * @returns {boolean}
- */
-function isValidPort(port) {
-	if (!/^\d{1,5}$/.test(port)) return false;
-	return Number(port) <= 65535;
-}
-
-/**
- * Return true when `value` is a valid IPv6 literal, optionally carrying a
- * valid zone ID on a non-mapped address.
- * @param {string} value
- * @returns {boolean}
- */
-function isValidV6Literal(value) {
-	const lower = value.toLowerCase();
-	const pct = lower.indexOf('%');
-	if (pct === -1) return v6ToBigInt(lower) !== null;
-	const host = lower.slice(0, pct);
-	const zone = lower.slice(pct + 1);
-	const v6 = v6ToBigInt(host);
-	return v6 !== null && (v6 >> 32n) !== MAPPED_PREFIX && /^[0-9a-z_.~-]+$/.test(zone);
+function canonicalizeAddress(value) {
+	if (!value) return value;
+	const parsed = parseIpLiteral(value.trim(), true);
+	return parsed === null ? value : parsed.canonical;
 }
 
 /**
  * Normalize one `X-Forwarded-For` hop before allowlist matching and return.
  *
- * - IPv4 with trailing decimal port (`a.b.c.d:port`, 0-65535) strips `:port`
- *   only when the host parses as IPv4 (bare IPv6 contains multiple colons and
- *   is never split here).
- * - Bracketed IPv6 with or without trailing port (`[2001:db8::1]:port`,
- *   `[2001:db8::1]`, `[::ffff:10.0.0.1]:port`) strips brackets and optional
- *   `:port` when the bracketed host parses as IPv6.
- * - Bare IPv4, bare IPv6, and non-address tokens (such as `"unknown"` or
- *   obfuscated identifiers) are returned trimmed verbatim. Non-address tokens
- *   do not match `TRUSTED_PROXIES` and stop the walk as unlisted so an
- *   upstream hop never skips past an unverified `"unknown"` entry.
+ * - IPv4 with optional trailing decimal port (`a.b.c.d:port`, 0-65535) strips
+ *   `:port` only when the host parses as IPv4.
+ * - All IPv4-mapped IPv6 forms (`::ffff:a.b.c.d`, `::ffff:0102:0304`,
+ *   `0000:0000:0000:0000:0000:ffff:0102:0304`, mixed case, and bracketed with
+ *   optional `:port`) canonicalize to dotted-quad IPv4 (`a.b.c.d`).
+ * - Pure IPv6 literals (bare, expanded, compressed, bracketed with optional
+ *   `:port`, and non-mapped zone-scoped) strip brackets/port and normalize per
+ *   RFC 5952 (`0000:...:0001` -> `::1`).
+ * - Non-address tokens (such as `"unknown"` or obfuscated identifiers) and
+ *   malformed literals are returned trimmed verbatim. Non-address tokens do
+ *   not match `TRUSTED_PROXIES` and stop the walk as unlisted so an upstream
+ *   hop never skips past an unverified `"unknown"` entry.
  *
  * @param {string} raw
  * @returns {string}
@@ -179,24 +104,8 @@ function isValidV6Literal(value) {
 function normalizeXffEntry(raw) {
 	const entry = raw.trim();
 	if (!entry) return '';
-	if (entry.startsWith('[')) {
-		const close = entry.indexOf(']');
-		if (close !== -1) {
-			const rest = entry.slice(close + 1);
-			if (rest === '' || (rest.startsWith(':') && isValidPort(rest.slice(1)))) {
-				const inner = entry.slice(1, close);
-				if (isValidV6Literal(inner)) return inner;
-			}
-		}
-		return entry;
-	}
-	const colon = entry.indexOf(':');
-	if (colon !== -1 && entry.indexOf(':', colon + 1) === -1) {
-		const host = entry.slice(0, colon);
-		const port = entry.slice(colon + 1);
-		if (v4ToInt(host) !== null && isValidPort(port)) return host;
-	}
-	return entry;
+	const parsed = parseIpLiteral(entry, true);
+	return parsed === null ? entry : parsed.canonical;
 }
 
 /**
@@ -225,53 +134,56 @@ export function createTrustedProxyMatcher(spec, setting = 'TRUSTED_PROXIES') {
 	const ipv6 = [];
 	for (const entry of entries) {
 		const slash = entry.indexOf('/');
-		const host = normalizeIp(slash === -1 ? entry : entry.slice(0, slash));
-		let v4 = v4ToInt(host);
-		const v6 = v4 === null ? v6ToBigInt(host) : null;
-		if (v4 === null && v6 === null) {
+		const rawHost = (slash === -1 ? entry : entry.slice(0, slash)).trim();
+		const parsed = parseIpLiteral(rawHost, false);
+		if (parsed === null) {
 			throw new Error(`${setting} entry "${entry}" is not a valid IP address or CIDR range`);
 		}
-		const maxBits = v4 === null ? 128 : 32;
+		const maxBits = parsed.family === 4 && !parsed.mapped ? 32 : 128;
 		const prefix = slash === -1 ? null : entry.slice(slash + 1);
 		let bits = prefix === null ? maxBits : Number(prefix);
 		if ((prefix !== null && !/^\d+$/.test(prefix)) || bits > maxBits) {
 			throw new Error(`${setting} entry "${entry}" has an invalid prefix length (0-${maxBits})`);
 		}
-		if (v6 !== null && (v6 >> 32n) === MAPPED_PREFIX) {
+		if (parsed.family === 4 && parsed.mapped) {
 			// A mapped /104 and an IPv4 /8 name the same network. Also accept
 			// the historical dotted spelling ::ffff:10.0.0.0/8.
-			const dotted = host.startsWith('::ffff:') && host.includes('.');
+			const dotted = rawHost.includes('.');
 			if (dotted && bits > 32 && bits < 96) {
 				throw new Error(`${setting} entry "${entry}" has an invalid mapped prefix length (0-32 or 96-128)`);
 			}
 			const legacyDotted = dotted && bits <= 32;
 			if (bits >= 96 || legacyDotted) {
-				v4 = Number(v6 & 0xffffffffn);
-				if (!legacyDotted) bits -= 96;
+				const v4Bits = legacyDotted ? bits : bits - 96;
+				const mask = v4Bits === 0 ? 0 : (~0 << (32 - v4Bits)) >>> 0;
+				ipv4.push({ mask, net: (parsed.v4 & mask) >>> 0 });
+			} else {
+				const v6 = (0xffffn << 32n) | BigInt(parsed.v4);
+				const shift = BigInt(128 - bits);
+				ipv6.push({ shift, net: v6 >> shift });
 			}
-		}
-		if (v4 !== null) {
+		} else if (parsed.family === 4) {
 			const mask = bits === 0 ? 0 : (~0 << (32 - bits)) >>> 0;
-			ipv4.push({ mask, net: (v4 & mask) >>> 0 });
+			ipv4.push({ mask, net: (parsed.v4 & mask) >>> 0 });
 		} else {
+			const v6 = hextetsToBigInt(parsed.hextets);
 			const shift = BigInt(128 - bits);
-			ipv6.push({ shift, net: /** @type {bigint} */ (v6) >> shift });
+			ipv6.push({ shift, net: v6 >> shift });
 		}
 	}
 	return {
 		match(ip) {
-			const host = normalizeIp(ip);
-			let v4 = v4ToInt(host);
-			if (v4 === null) {
-				const v6 = v6ToBigInt(host);
-				if (v6 === null) return false;
-				if ((v6 >> 32n) !== MAPPED_PREFIX) {
-					for (const rule of ipv6) if ((v6 >> rule.shift) === rule.net) return true;
-					return false;
-				}
-				v4 = Number(v6 & 0xffffffffn);
+			const candidate = String(ip || '').trim();
+			if (!candidate) return false;
+			const parsed = parseIpLiteral(candidate, true);
+			if (parsed === null) return false;
+			if (parsed.family === 4) {
+				const v4 = parsed.v4;
+				for (const rule of ipv4) if (((v4 & rule.mask) >>> 0) === rule.net) return true;
+				return false;
 			}
-			for (const rule of ipv4) if (((v4 & rule.mask) >>> 0) === rule.net) return true;
+			const v6 = hextetsToBigInt(parsed.hextets);
+			for (const rule of ipv6) if ((v6 >> rule.shift) === rule.net) return true;
 			return false;
 		}
 	};
@@ -307,7 +219,7 @@ export function untrustedHop(matcher, rawIp, directIp) {
  * PROXY-protocol address when that is configured and trusted, else the
  * socket peer); `directIp` is always the socket peer. Header trust is
  * decided on who handed the request on (see untrustedHop), never on a
- * forwarded claim, and an untrusted header answers `rawIp`.
+ * forwarded claim, and an untrusted header answers the canonicalized `rawIp`.
  *
  * @param {{
  *   addressHeader: string,
@@ -319,16 +231,16 @@ export function untrustedHop(matcher, rawIp, directIp) {
  */
 export function createClientIpResolver({ addressHeader, xffDepth, matcher, onUntrusted }) {
 	return function resolveClientIp(rawIp, headers, directIp = rawIp) {
-		if (!addressHeader) return rawIp;
+		if (!addressHeader) return canonicalizeAddress(rawIp);
 		const value = headers[addressHeader];
-		if (!value) return rawIp;
+		if (!value) return canonicalizeAddress(rawIp);
 		const refused = untrustedHop(matcher, rawIp, directIp);
 		if (refused !== null) {
 			onUntrusted?.(refused, refused === directIp ? 'socket peer' : 'PROXY-protocol source');
-			return rawIp;
+			return canonicalizeAddress(rawIp);
 		}
 		if (addressHeader === 'x-forwarded-for') {
-			if (!(xffDepth >= 1)) return rawIp;
+			if (!(xffDepth >= 1)) return canonicalizeAddress(rawIp);
 			// TRUNCATE FROM THE HEAD, do not fall back to the socket address.
 			//
 			// This branch used to answer `rawIp` for anything over the bound, which
@@ -352,27 +264,28 @@ export function createClientIpResolver({ addressHeader, xffDepth, matcher, onUnt
 			if (bounded.length !== value.length) addresses.shift();
 			const available = addresses.length;
 			// Work inwards from the trusted header writer. Normalize each hop
-			// (stripping IPv4 :port and IPv6 brackets/optional :port) before
-			// matching and before returning. Only a listed proxy can vouch for
-			// the next address; stop at the first unlisted hop, even on a chain
-			// shorter than `xffDepth`. Fall back to `rawIp` only when every
-			// present entry in a short chain is listed (or an entry is blank).
+			// (stripping IPv4 :port and IPv6 brackets/optional :port, and
+			// canonicalizing IPv4-mapped IPv6 and expanded IPv6) before matching
+			// and before returning. Only a listed proxy can vouch for the next
+			// address; stop at the first unlisted hop, even on a chain shorter
+			// than `xffDepth`. Fall back to `rawIp` only when every present entry
+			// in a short chain is listed (or an entry is blank).
 			if (matcher) {
 				const walk = Math.min(xffDepth - 1, available);
 				for (let i = 1; i <= walk; i++) {
 					const hop = normalizeXffEntry(addresses[available - i]);
-					if (!hop) return rawIp;
+					if (!hop) return canonicalizeAddress(rawIp);
 					if (!matcher.match(hop)) return detachFromHeader(hop);
 				}
-				if (xffDepth > available) return rawIp;
+				if (xffDepth > available) return canonicalizeAddress(rawIp);
 				const target = normalizeXffEntry(addresses[available - xffDepth]);
-				return target ? detachFromHeader(target) : rawIp;
+				return target ? detachFromHeader(target) : canonicalizeAddress(rawIp);
 			}
 			// Without an allowlist, keep positional selection and fall back to
 			// the effective transport address when the chain is too short.
-			if (xffDepth > available) return rawIp;
+			if (xffDepth > available) return canonicalizeAddress(rawIp);
 			const target = normalizeXffEntry(addresses[available - xffDepth]);
-			return target ? detachFromHeader(target) : rawIp;
+			return target ? detachFromHeader(target) : canonicalizeAddress(rawIp);
 		}
 		// THIS BRANCH REQUIRES A SINGLE HEADER LINE, and gets one. Every
 		// configured address header EXCEPT the literal `x-forwarded-for` reaches
@@ -416,6 +329,6 @@ export function createClientIpResolver({ addressHeader, xffDepth, matcher, onUnt
 		if (value.length > MAX_ADDRESS_HEADER_LENGTH) {
 			return detachFromHeader(value.slice(0, MAX_ADDRESS_HEADER_LENGTH));
 		}
-		return value;
+		return canonicalizeAddress(value);
 	};
 }

@@ -7,57 +7,7 @@
 // key length as well as the entry count - and a second door written by hand
 // would have reproduced the shape while missing at least one of them.
 
-/**
- * Expand an IPv6 literal to its eight normalized hex groups, or null when it
- * is not one. Null means "do not fold" everywhere below, so anything this
- * cannot read keeps its full value and shares a bucket with nothing.
- *
- * @param {string} host - lowercased, bracket- and zone-free
- * @returns {string[] | null}
- */
-function expandIpv6(host) {
-	let head = host;
-	/** @type {string[] | null} */
-	let tail = null;
-
-	// An embedded IPv4 tail (::ffff:1.2.3.4) stands in for the last two groups.
-	const lastColon = host.lastIndexOf(':');
-	const last = host.slice(lastColon + 1);
-	if (last.indexOf('.') !== -1) {
-		const octets = last.split('.');
-		if (octets.length !== 4) return null;
-		const n = [];
-		for (const octet of octets) {
-			if (!/^\d{1,3}$/.test(octet)) return null;
-			const value = Number(octet);
-			if (value > 255) return null;
-			n.push(value);
-		}
-		head = host.slice(0, lastColon + 1) + '0:0';
-		tail = [(((n[0] << 8) | n[1]) >>> 0).toString(16), (((n[2] << 8) | n[3]) >>> 0).toString(16)];
-	}
-
-	const parts = head.split('::');
-	if (parts.length > 2) return null;
-	const left = parts[0] ? parts[0].split(':') : [];
-	const right = parts.length === 2 && parts[1] ? parts[1].split(':') : [];
-	const missing = 8 - left.length - right.length;
-	if (parts.length === 2 ? missing < 0 : missing !== 0) return null;
-
-	const groups = [...left, ...Array(parts.length === 2 ? missing : 0).fill('0'), ...right];
-	if (groups.length !== 8) return null;
-	if (tail) { groups[6] = tail[0]; groups[7] = tail[1]; }
-	// Every group is VALIDATED - a malformed tail must not fold, or a crafted
-	// `ADDRESS_HEADER` value could be made to land in a real client's bucket and
-	// spend its allowance. Only the first four are NORMALIZED, because only
-	// those four appear in the /64 key; the parseInt/toString round-trip on the
-	// other four was pure waste on a per-request path.
-	for (let i = 0; i < 8; i++) {
-		if (!/^[0-9a-f]{1,4}$/.test(groups[i])) return null;
-		if (i < 4) groups[i] = parseInt(groups[i], 16).toString(16);
-	}
-	return groups;
-}
+import { parseIpLiteral } from './address.js';
 
 /**
  * The bucket one client gets.
@@ -71,19 +21,27 @@ function expandIpv6(host) {
  * Cloudflare all key IPv6 on /64 for this reason. 6to4 is the exception:
  * `2002:V4ADDR::/48` gives one site the whole /48, so it is keyed on /48.
  *
- * IPv4 keeps its full address, and so does anything that does not parse as a
- * global IPv6 address:
+ * IPv4 keeps its full canonical dotted-quad address (unwrapping every
+ * IPv4-mapped IPv6 spelling - dotted quad, compressed hex, uWS expanded hex,
+ * mixed case, and bracketed-with-port - onto the same bucket), and non-routed
+ * or shared-prefix IPv6 addresses keep their full canonical RFC 5952 address
+ * (always stripping brackets and valid ephemeral ports):
  *
- * - IPv4-mapped (`::ffff:1.2.3.4`) is what an IPv4 client looks like on a
- *   dual-stack listener, and its /64 is shared by the whole IPv4 internet.
- * - Any address whose first four groups are zero - `::1`, `::`, the
- *   IPv4-compatible and IPv4-mapped forms written in hex - has the same
- *   problem for the same reason.
- * - A scoped/zone-qualified or malformed bracketed value is not treated as a
- *   global literal. This also prevents an attacker-controlled address header
- *   from spelling a victim's key followed by ignored garbage.
- * - With `ADDRESS_HEADER` set the value is a client-supplied string that need
- *   not be an address at all.
+ * - IPv4-mapped (`::ffff:1.2.3.4`, `::ffff:0102:0304`,
+ *   `0000:0000:0000:0000:0000:ffff:0102:0304`, `[::ffff:1.2.3.4]:12345`) is
+ *   what an IPv4 client looks like on a dual-stack listener or behind a proxy,
+ *   and its /64 is shared by the whole IPv4 internet. Canonicalizing all four
+ *   spellings to `1.2.3.4` avoids splitting one client across four buckets
+ *   while keeping distinct IPv4 clients separate.
+ * - Any non-mapped address whose first four groups are zero - `::1`, `::`,
+ *   IPv4-compatible forms - keeps its canonical full address rather than
+ *   folding to `/64`.
+ * - Shared-prefix ranges (NAT64 `64:ff9b::/32`, Teredo `2001::/32`, link-local
+ *   `fe80::/10`) and zone-qualified IPv6 literals keep their full canonical
+ *   address (plus `%zone` when present) without brackets or ephemeral ports,
+ *   never folding into a global `/64`.
+ * - Malformed literals and opaque `ADDRESS_HEADER` tokens are returned
+ *   unchanged so crafted inputs cannot collide with a real client's bucket.
  *
  * Merging distinct clients into one bucket is a far worse error than failing
  * to merge one client's addresses, so every uncertain case declines to fold.
@@ -107,82 +65,41 @@ export function rateLimitKey(clientIp, maxKeyLen) {
 }
 
 /**
+ * Canonicalize an IP literal (stripping brackets and valid ephemeral ports,
+ * unwrapping IPv4-mapped IPv6 to dotted-quad IPv4, and compressing pure IPv6
+ * per RFC 5952) and fold global unicast IPv6 to its allocation prefix.
+ *
+ * Every valid-IP return path emits a canonical host or prefix, never raw
+ * `value` with `:port` or brackets attached.
+ *
  * @param {string} value
  * @returns {string}
  */
 function foldToPrefix(value) {
-	let host = value;
+	// Fast exit for bare IPv4 and opaque non-address tokens that carry neither
+	// a colon (port / IPv6 separator) nor a leading bracket.
+	if (value.indexOf(':') === -1 && value.charCodeAt(0) !== 91) return value;
 
-	// A bracketed literal, with or without a port: [2001:db8::1]:443
-	if (host.charCodeAt(0) === 91) {
-		const end = host.indexOf(']');
-		if (end === -1) return value;
-		const suffix = host.slice(end + 1);
-		if (suffix !== '') {
-			if (!/^:\d{1,5}$/.test(suffix) || Number(suffix.slice(1)) > 65535) return value;
-		}
-		host = host.slice(1, end);
-	}
-	if (host.indexOf(':') === -1) return value; // IPv4, or an opaque header value
+	const parsed = parseIpLiteral(value, true);
+	if (parsed === null) return value;
 
-	// Fast path for the shape uWS actually emits. On a dual-stack listener
-	// `getRemoteAddressAsText()` returns the fully expanded form, so an IPv4
-	// client arrives as `0000:0000:0000:0000:0000:ffff:7f00:0001` - which the
-	// zero-prefix rule below refuses to fold anyway. Recognising the leading
-	// zero groups here skips a full parse whose result is thrown away, on what
-	// is the common case for every IPv4 client on a `::` listener.
-	if (host.charCodeAt(0) === 48 || host.charCodeAt(0) === 58) {
-		if (/^(0{1,4}:){4}|^::/.test(host)) return value;
-	}
+	// IPv4 (including `a.b.c.d:port` and all IPv4-mapped IPv6 forms):
+	// canonical dotted quad without port or brackets.
+	if (parsed.family === 4) return parsed.canonical;
 
-	const pct = host.indexOf('%');
-	if (pct !== -1) return value; // scoped/zone-qualified, not a global literal
-	host = host.toLowerCase();
+	// Zone-qualified IPv6 (`fe80::1%eth0`, `[fe80::1%eth0]:54321`,
+	// `2001:db8:1:2::1%eth0`): keep canonical address + zone without port or
+	// brackets, and never fold into a global /64 bucket.
+	if (parsed.zone !== '') return parsed.canonical;
 
-	// `1.2.3.4:5678` has a colon but is IPv4 with a port, not IPv6 - and the
-	// port is dropped, exactly as the bracketed IPv6 form above drops it.
-	//
-	// A port is not part of a client's identity, it is part of one CONNECTION's.
-	// Behind a proxy that writes `ip:port` as the client address - Azure App
-	// Service does, and so does nginx configured with `$remote_addr:$remote_port`
-	// - every request from one client arrives on a fresh ephemeral port, so
-	// keeping it put every request in a bucket of its own: no ceiling could ever
-	// refuse, and the entry cap silently absorbed the churn. Folding here also
-	// makes the two spellings of one client agree, so a deployment that gains or
-	// loses that proxy does not change who is metered together.
-	//
-	// Bounded like the bracketed path: something that is not a plausible port is
-	// not a port, and an opaque header value is kept whole rather than truncated
-	// at its first colon.
-	//
-	// BOTH HALVES are checked, not only the port. Four dot-separated runs of up
-	// to three digits is a shape, not an address: `999.999.999.999:80` and
-	// `256.0.0.1:443` match it and are not IPv4. Folding those would take this
-	// module past what it promises - with a configured address header the value
-	// is attacker-controlled and opaque, so normalising two distinct ones onto a
-	// shared prefix merges identities into one bucket, which is the failure
-	// direction the rest of this function refuses to risk. A leading zero is
-	// refused for a related reason rather than because it cannot be parsed:
-	// `010.1.1.1` is decimal here and octal to something else on the path, so
-	// two readers would disagree about who is being metered together.
-	const withPort = /^(\d{1,3}(?:\.\d{1,3}){3}):(\d{1,5})$/.exec(host);
-	if (withPort !== null) {
-		if (Number(withPort[2]) > 65535) return value;
-		for (const octet of withPort[1].split('.')) {
-			if (octet.length > 1 && octet.charCodeAt(0) === 48) return value;
-			if (Number(octet) > 255) return value;
-		}
-		return withPort[1];
-	}
+	const h = parsed.hextets;
 
-	const groups = expandIpv6(host);
-	if (groups === null) return value;
-	// A zero /64 is not a routing prefix anyone is allocated - see above.
-	if (groups[0] === '0' && groups[1] === '0' && groups[2] === '0' && groups[3] === '0') return value;
+	// A zero /64 (`::1`, `::`, IPv4-compatible forms) is not a routed
+	// allocation prefix; keep the full canonical address (port/brackets stripped).
+	if (h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0) return parsed.canonical;
 
 	// Prefixes where the /64 is SHARED BY UNRELATED CLIENTS, so folding merges
-	// people who have nothing to do with each other. Same failure the
-	// IPv4-mapped exemption above exists for, and the more dangerous half:
+	// people who have nothing to do with each other:
 	//
 	// - NAT64 (`64:ff9b::/32`, RFC 6052 + the RFC 8215 local-use range): a
 	//   server behind a translator sees EVERY IPv4 client as `64:ff9b::a.b.c.d`,
@@ -191,17 +108,17 @@ function foldToPrefix(value) {
 	// - Teredo (`2001::/32`): the /64 identifies the relay, not the host.
 	// - Link-local (`fe80::/10`): one /64 for an entire LAN.
 	//
-	// The address is kept whole instead, which is what these three were doing
-	// before the fold existed.
-	if (groups[0] === '64' && groups[1] === 'ff9b') return value;
-	if (groups[0] === '2001' && groups[1] === '0') return value;
-	const first = parseInt(groups[0], 16);
-	if ((first & 0xffc0) === 0xfe80) return value;
+	// Keep the full canonical address (port/brackets stripped) instead of /64.
+	if (h[0] === 0x64 && h[1] === 0xff9b) return parsed.canonical;
+	if (h[0] === 0x2001 && h[1] === 0) return parsed.canonical;
+	if ((h[0] & 0xffc0) === 0xfe80) return parsed.canonical;
 
 	// 6to4 gives one site `2002:V4ADDR::/48`. Folding only the ordinary /64
 	// leaves that site 65,536 independently metered subnet buckets.
-	if (groups[0] === '2002') return `${groups[0]}:${groups[1]}:${groups[2]}::`;
-	return `${groups[0]}:${groups[1]}:${groups[2]}:${groups[3]}::`;
+	if (h[0] === 0x2002) {
+		return `${h[0].toString(16)}:${h[1].toString(16)}:${h[2].toString(16)}::`;
+	}
+	return `${h[0].toString(16)}:${h[1].toString(16)}:${h[2].toString(16)}:${h[3].toString(16)}::`;
 }
 
 /**
