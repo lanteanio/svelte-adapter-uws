@@ -36,8 +36,28 @@ import { monotonicNow } from '../runtime.js';
 import { createByteBudget, controlFrameBytes, MAX_CONTROL_EGRESS_BYTES, CONTROL_EGRESS_WINDOW_MS, CONTROL_FLOOD_CLOSE_CODE } from '../utils/byte-budget.js';
 import { WS_CONTROL_BUDGET, WS_PLATFORM } from '../utils/ws-symbols.js';
 import { isClosePending } from '../utils/close-frame.js';
-import { bumpOut } from './pressure-metrics.js';
+import { bumpOutUserData } from './pressure-metrics.js';
 import { emitOperationalEvent } from '../diagnostic.js';
+
+/**
+ * Charge control-frame bytes against an already-fetched userData object.
+ * @param {any} userData
+ * @param {number} bytes
+ * @returns {boolean} false when this connection has exhausted its window
+ */
+function chargeControlEgressUserData(userData, bytes) {
+	let budget = userData[WS_CONTROL_BUDGET];
+	// A null slot is the cut signal, not an empty one: this connection has
+	// already blown its budget and been told so. Refusing here rather than
+	// building a fresh budget is what stops the window from resetting under a
+	// connection that is on its way out.
+	if (budget === null) return false;
+	if (budget === undefined) {
+		budget = createByteBudget(MAX_CONTROL_EGRESS_BYTES, CONTROL_EGRESS_WINDOW_MS, monotonicNow);
+		userData[WS_CONTROL_BUDGET] = budget;
+	}
+	return budget(bytes);
+}
 
 /**
  * Charge control-frame bytes to a connection's budget.
@@ -56,17 +76,7 @@ export function chargeControlEgress(ws, bytes) {
 		// No connection left to charge; the caller's own send fails anyway.
 		return true;
 	}
-	let budget = userData[WS_CONTROL_BUDGET];
-	// A null slot is the cut signal, not an empty one: this connection has
-	// already blown its budget and been told so. Refusing here rather than
-	// building a fresh budget is what stops the window from resetting under a
-	// connection that is on its way out.
-	if (budget === null) return false;
-	if (budget === undefined) {
-		budget = createByteBudget(MAX_CONTROL_EGRESS_BYTES, CONTROL_EGRESS_WINDOW_MS, monotonicNow);
-		userData[WS_CONTROL_BUDGET] = budget;
-	}
-	return budget(bytes);
+	return chargeControlEgressUserData(userData, bytes);
 }
 
 /** The control frame reached the socket - written, or queued behind backpressure. */
@@ -90,8 +100,13 @@ export const CONTROL_GONE = 2;
  */
 export function sendControl(ws, payload, receipt = null) {
 	if (isClosePending(ws)) return CONTROL_GONE;
-	if (!chargeControlEgress(ws, controlFrameBytes(payload))) {
-		refuseControlFlood(ws);
+	let userData = null;
+	try { userData = ws.getUserData(); }
+	catch {
+		// No connection left to charge; the caller's own send fails anyway.
+	}
+	if (userData !== null && !chargeControlEgressUserData(userData, controlFrameBytes(payload))) {
+		refuseControlFlood(ws, userData);
 		return CONTROL_GONE;
 	}
 	let result;
@@ -103,7 +118,7 @@ export function sendControl(ws, payload, receipt = null) {
 	// Only bytes that reached the wire are counted out, matching platform.send:
 	// a frame refused past the backpressure limit never went anywhere.
 	if (result === 2) return CONTROL_REFUSED;
-	bumpOut(ws, payload);
+	if (userData !== null) bumpOutUserData(userData, payload);
 	return CONTROL_DELIVERED;
 }
 
@@ -124,13 +139,13 @@ export function sendControl(ws, payload, receipt = null) {
  *
  * @param {import('uWebSockets.js').WebSocket<any>} ws
  */
-function refuseControlFlood(ws) {
+function refuseControlFlood(ws, userData) {
 	try {
-		const userData = ws.getUserData();
-		if (userData[WS_CONTROL_BUDGET] === null) return;
+		const ud = userData ?? ws.getUserData();
+		if (ud[WS_CONTROL_BUDGET] === null) return;
 		// The slot doubles as the signal: a null budget means this connection has
 		// already been cut, and nothing further is charged to it.
-		userData[WS_CONTROL_BUDGET] = null;
+		ud[WS_CONTROL_BUDGET] = null;
 		emitOperationalEvent({
 			source: 'svelte-adapter-uws',
 			component: 'runtime.control-egress',
@@ -141,7 +156,7 @@ function refuseControlFlood(ws) {
 			// The connection's upgrade request id is what an operator joins against
 			// the access log to find the client; the event is pseudonymous because
 			// that id is on it, and useless without it.
-			attributes: { requestId: userData[WS_PLATFORM]?.requestId ?? null, limit: MAX_CONTROL_EGRESS_BYTES, windowMs: CONTROL_EGRESS_WINDOW_MS }
+			attributes: { requestId: ud[WS_PLATFORM]?.requestId ?? null, limit: MAX_CONTROL_EGRESS_BYTES, windowMs: CONTROL_EGRESS_WINDOW_MS }
 		});
 		ws.end(CONTROL_FLOOD_CLOSE_CODE, 'control frame budget exhausted');
 	} catch {

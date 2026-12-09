@@ -13,7 +13,7 @@ import { app, is_tls, _t_app, WS_COMPRESSION_ON, reconnect_dispersal_ms, ssl_cer
 import { platform, publishJsonFanout, relayPublishWire } from './platform.js';
 import { REPLAY_GENERATION_CAP, isReplayGenerationEpoch, withEnvelopeEpoch } from '../replay-generation.js';
 import { deliveryAuthorization } from './delivery-authorization.js';
-import { bumpOut, stopPressureSampling } from './pressure-metrics.js';
+import { bumpOutUserData, stopPressureSampling } from './pressure-metrics.js';
 import { applyServerNames, certExpiryAlert, createCertWatcher, createTlsDegradedLedger, readCertIdentity } from '../utils/tls-reload.js';
 import { ADAPTER_ERROR_IDS, adapterConsoleLine } from '../error-registry.js';
 import { seqBound } from './seq-bound.js';
@@ -847,12 +847,16 @@ export function relayPublish(topic, envelope, compress, seq, capability, event, 
  */
 export function relayPublishBatched(events, compress) {
 	if (!Array.isArray(events) || events.length === 0) return;
-	assert(typeof events[0].topic === 'string', 'relay.batched-topic-type', {
-		first: typeof events[0].topic
-	});
-	assert(typeof events[0].env === 'string', 'relay.batched-env-type', {
-		first: typeof events[0].env
-	});
+	if (typeof events[0].topic !== 'string') {
+		assert(false, 'relay.batched-topic-type', {
+			first: typeof events[0].topic
+		});
+	}
+	if (typeof events[0].env !== 'string') {
+		assert(false, 'relay.batched-env-type', {
+			first: typeof events[0].env
+		});
+	}
 
 	// Advance this worker's highest observed seq per topic from the carried
 	// metadata, ungated by the fast/slow fan-out decision below and by whether
@@ -961,7 +965,7 @@ export function relayPublishBatched(events, compress) {
 				try {
 					const res = deliveryAuthorization.send(ws, frame, false, compressBatch, null, wantsEpoch ? epochCache : legacyCache);
 					if (res !== 2) {
-						bumpOut(ws, frame);
+						bumpOutUserData(ud, frame);
 						delivered = true;
 					}
 				} catch { counters.closedWsAborts++; }
@@ -1137,7 +1141,7 @@ export function signalRelayGaps(gaps, rehydrate = false) {
 				gone = true;
 				continue;
 			}
-			bumpOut(ws, entry.marker);
+			bumpOutUserData(ud, entry.marker);
 			entry.signalled++;
 		}
 	}

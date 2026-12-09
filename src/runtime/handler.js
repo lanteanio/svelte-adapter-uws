@@ -2977,7 +2977,10 @@ if (WS_ENABLED) {
 						// A topic already promoted to shared fan-out cohorts this new joiner
 						// into the right cohort (announcing the server-wide id now) so the
 						// next cohort-split publish reaches it. No-op for an ordinary topic.
-						if (!isClosePending(ws) && !isSettledSubscriptionRegistry(subs) && subs.has(msg.topic) && sharedTopics.has(msg.topic)) joinSharedCohort(ws, pendingUd, msg.topic, sharedTopics.get(msg.topic));
+						if (!isClosePending(ws) && !isSettledSubscriptionRegistry(subs) && subs.has(msg.topic)) {
+							const sharedEntry = sharedTopics.get(msg.topic);
+							if (sharedEntry !== undefined) joinSharedCohort(ws, pendingUd, msg.topic, sharedEntry);
+						}
 						if (wsDebug) console.log(formatDiagnostic({
 							source: 'svelte-adapter-uws',
 							component: 'runtime.subscription',
@@ -3019,7 +3022,10 @@ if (WS_ENABLED) {
 						// Drop the cohort memberships + release the shared wire-id ref for a
 						// shared topic, so an unsubscribed client stops receiving its
 						// cohort-split publishes. No-op for an ordinary topic.
-						if (sharedTopics.has(msg.topic)) leaveSharedCohort(ws, ws.getUserData(), msg.topic);
+						{
+							const sharedEntry = sharedTopics.get(msg.topic);
+							if (sharedEntry !== undefined) leaveSharedCohort(ws, ws.getUserData(), msg.topic, sharedEntry);
+						}
 						if (wsDebug) console.log(formatDiagnostic({
 							source: 'svelte-adapter-uws',
 							component: 'runtime.subscription',
@@ -3391,7 +3397,10 @@ if (WS_ENABLED) {
 										if (flushResumeTopic(_batchCap, topic, _cov)) break;
 									}
 									if (isClosePending(ws) || isSettledSubscriptionRegistry(subs)) break;
-									if (subs.has(topic) && sharedTopics.has(topic)) joinSharedCohort(ws, userData, topic, sharedTopics.get(topic));
+									if (subs.has(topic)) {
+										const sharedEntry = sharedTopics.get(topic);
+										if (sharedEntry !== undefined) joinSharedCohort(ws, userData, topic, sharedEntry);
+									}
 									if (!controlGone && sendSubscribed(ws, topic, ref) === CONTROL_GONE) controlGone = true;
 								}
 							} finally {
@@ -3422,8 +3431,8 @@ if (WS_ENABLED) {
 						const pending = ws.getUserData()[WS_PENDING_REQUESTS];
 						const entry = pending?.get(msg.ref);
 						if (entry) {
-							assert(typeof entry.resolve === 'function', 'request.entry-resolve-shape', { ref: msg.ref });
-							assert(typeof entry.reject === 'function', 'request.entry-reject-shape', { ref: msg.ref });
+							if (typeof entry.resolve !== 'function') assert(false, 'request.entry-resolve-shape', { ref: msg.ref });
+							if (typeof entry.reject !== 'function') assert(false, 'request.entry-reject-shape', { ref: msg.ref });
 							pending.delete(msg.ref);
 							clearTimer(entry.timer);
 							if (typeof msg.error === 'string') entry.reject(new Error(msg.error));
@@ -3452,8 +3461,8 @@ if (WS_ENABLED) {
 							const subs = ud[WS_SUBSCRIPTIONS];
 							if (subs) {
 								for (const topic of subs) {
-									const cap = sharedTopics.get(topic);
-									if (cap !== undefined) joinSharedCohort(ws, ud, topic, cap);
+									const sharedEntry = sharedTopics.get(topic);
+									if (sharedEntry !== undefined) joinSharedCohort(ws, ud, topic, sharedEntry);
 								}
 							}
 						}

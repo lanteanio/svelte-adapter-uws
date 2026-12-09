@@ -63,6 +63,25 @@ export function cohortTopics(topic) {
 }
 
 /**
+ * Build a cached shared-topic registry entry holding the codec capability and
+ * all four precomputed cohort topic strings (legacy and `seq.epoch:1` for
+ * binary and JSON). Stored once in `sharedTopics` at promotion so hot-path
+ * publishes and cohort joins/leaves do zero per-call string allocations.
+ * @param {string} topic
+ * @param {string} capability
+ * @returns {{ capability: string, bin: string, binEpoch: string, json: string, jsonEpoch: string }}
+ */
+export function createSharedTopicEntry(topic, capability) {
+	return {
+		capability,
+		bin: topic + '\0bin',
+		binEpoch: topic + '\0bin4',
+		json: topic + '\0json',
+		jsonEpoch: topic + '\0json4'
+	};
+}
+
+/**
  * Subscribe a connection to the cohort matching its capabilities for a shared topic,
  * exactly once per (connection, topic). A binary-capable, un-poisoned connection is
  * announced the topic's server-wide wire-id and joins the binary cohort (`binEpoch`
@@ -72,13 +91,15 @@ export function cohortTopics(topic) {
  * @param {import('uWebSockets.js').WebSocket<any>} ws
  * @param {any} ud - ws.getUserData()
  * @param {string} topic
- * @param {string} capability
+ * @param {string | { capability: string, bin: string, binEpoch: string, json: string, jsonEpoch: string }} entryOrCap
  */
-export function joinSharedCohort(ws, ud, topic, capability) {
+export function joinSharedCohort(ws, ud, topic, entryOrCap) {
 	if (isClosePending(ws)) return;
 	const subs = ud[WS_SUBSCRIPTIONS];
 	if (subs && isSettledSubscriptionRegistry(subs)) return;
-	const { bin, binEpoch, json, jsonEpoch } = cohortTopics(topic);
+	const isEntry = typeof entryOrCap === 'object' && entryOrCap !== null;
+	const capability = isEntry ? entryOrCap.capability : entryOrCap;
+	const { bin, binEpoch, json, jsonEpoch } = isEntry ? entryOrCap : cohortTopics(topic);
 	const caps = ud[WS_CAPS];
 	const wantsEpoch = Boolean(caps && caps.has(REPLAY_GENERATION_CAP));
 	const targetBin = wantsEpoch ? binEpoch : bin;
@@ -130,9 +151,10 @@ export function joinSharedCohort(ws, ud, topic, capability) {
  * @param {import('uWebSockets.js').WebSocket<any>} ws
  * @param {any} ud - ws.getUserData()
  * @param {string} topic
+ * @param {{ bin: string, binEpoch: string, json: string, jsonEpoch: string }} [entry]
  */
-export function leaveSharedCohort(ws, ud, topic) {
-	const { bin, binEpoch, json, jsonEpoch } = cohortTopics(topic);
+export function leaveSharedCohort(ws, ud, topic, entry) {
+	const { bin, binEpoch, json, jsonEpoch } = entry ?? cohortTopics(topic);
 	try { ws.unsubscribe(bin); } catch { counters.closedWsAborts++; }
 	try { ws.unsubscribe(binEpoch); } catch { counters.closedWsAborts++; }
 	try { ws.unsubscribe(json); } catch { counters.closedWsAborts++; }

@@ -250,8 +250,8 @@ export function chargePublishEgress(topic, tenantId, messages, deliveries, envel
 		// Cold path: a brand-new topic just entered the registry - the cheap
 		// place to check the topic-cardinality warn threshold.
 		maybeWarnTopicRegistry();
-	} else {
-		assert(typeof s.m === 'number' && typeof s.b === 'number' && typeof s.d === 'number', 'topic.stats-shape', {
+	} else if (typeof s.m !== 'number' || typeof s.b !== 'number' || typeof s.d !== 'number') {
+		assert(false, 'topic.stats-shape', {
 			messagesType: typeof s.m,
 			bytesType: typeof s.b,
 			deliveriesType: typeof s.d

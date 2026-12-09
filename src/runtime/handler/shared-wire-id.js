@@ -97,9 +97,9 @@ export const SHARED_TOPICS_FULL_REPORT_INTERVAL_MS = 60_000;
  * Check up to SHARED_TOPIC_RECLAIM_SCAN oldest entries per new subscribed topic
  * at saturation. Rotate occupied entries to the back and reclaim the first idle
  * entry (no native subscribers and no live binary or JSON cohort refs). An occupied slot
- * keeps its capability and current binary wire-id. If a window is occupied, the
+ * keeps its cached entry (capability + cohort strings) and current binary wire-id. If a window is occupied, the
  * next admission starts with the following window.
- * @param {Map<string, string>} topics
+ * @param {Map<string, string | { capability: string, bin: string, binEpoch: string, json: string, jsonEpoch: string }>} topics
  * @param {string} topic
  * @param {{numSubscribers(topic: string): number}} app
  * @param {(topic: string) => number} refs
@@ -107,12 +107,12 @@ export const SHARED_TOPICS_FULL_REPORT_INTERVAL_MS = 60_000;
 export function sharedTopicAvailable(topics, topic, app, refs) {
 	if (topics.size < MAX_SHARED_TOPICS || topics.has(topic)) return true;
 	let scanned = 0;
-	for (const [oldTopic, capability] of topics) {
+	for (const [oldTopic, entry] of topics) {
 		if (scanned++ >= SHARED_TOPIC_RECLAIM_SCAN) break;
 		const occupied = refs(oldTopic) > 0 || app.numSubscribers(oldTopic) > 0;
 		topics.delete(oldTopic);
 		if (!occupied) return true;
-		topics.set(oldTopic, capability);
+		topics.set(oldTopic, entry);
 	}
 	return false;
 }

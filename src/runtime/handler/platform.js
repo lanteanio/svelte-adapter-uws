@@ -23,7 +23,7 @@ import { app, wsDebug, WS_COMPRESSION_ON, ALLOW_NON_ASCII_TOPICS } from './confi
 import { envelopePrefix } from './envelope-cache.js';
 import { batchRelay, batchRelayCoalesced, relayBatched } from './relay.js';
 import { readHlc } from './hlc.js';
-import { BATCH_FRAME_WARN_BYTES, bumpOut, warnLargeBatchFrame } from './pressure-metrics.js';
+import { BATCH_FRAME_WARN_BYTES, bumpOut, bumpOutUserData, warnLargeBatchFrame } from './pressure-metrics.js';
 import { flushCoalescedFor, runUserSubscribeGate } from './subscribe-hooks.js';
 import { ensureWireId, ensureWireState, poisonWireState, wireStatePoisoned, hasPoisonedWireCap } from './wire-state.js';
 import { GAME_FANOUT_CAP, GAME_FANOUT_SCHEMA_VERSION, gameRoomUsesJson, markGameRoomJson, gameDeliveryReceipt, hasGameFanoutRecipient, encodeGameCompact, prepareGamePublish, assertGameLaneClusterSafe } from './game-ingress.js';
@@ -45,7 +45,7 @@ const RELAY_RECEIVE = Symbol('adapter-uws.relay-receive');
 // did not serialize itself.
 const BATCH_PREPARED = Symbol('adapter-uws.batch-prepared');
 import { registerWireCodec as _registerWireCodec, getWireCodec } from './codec-registry.js';
-import { cohortTopics, joinSharedCohort, leaveSharedCohort } from './cohort.js';
+import { createSharedTopicEntry, joinSharedCohort, leaveSharedCohort } from './cohort.js';
 import { getSharedWireId, sharedWireIdRefs, sharedJsonCohortRefs, sharedCohortRefs, sharedTopicAvailable, reportSharedTopicsFull } from './shared-wire-id.js';
 import { deliverStatefulWireBatch, deliverStatelessWireFanout, encodeStatelessWirePayload } from './wire-fanout.js';
 import { runtimeVersionInfo } from '../version-info.js';
@@ -252,7 +252,7 @@ export function publishJsonFanout(topic, legacyEnvelope, epoch, compress, epochE
 		try {
 			const res = deliveryAuthorization.send(ws, frame, false, compress, null, wantsEpoch ? epochCache : legacyCache);
 			if (res !== 2) {
-				bumpOut(ws, frame);
+				bumpOutUserData(ud, frame);
 				delivered = true;
 			}
 		} catch {
@@ -309,7 +309,7 @@ function requestSocket(ws, event, data, options, topic) {
 			)));
 			return;
 		}
-		if (entry.status !== 2) bumpOut(ws, payload);
+		if (entry.status !== 2) bumpOutUserData(userData, payload);
 	});
 }
 
@@ -345,10 +345,12 @@ export const platform = {
 		return removeLogicalSubscription(ud[WS_SUBSCRIPTIONS], topic);
 	},
 	[WS_COHORT_JOIN](ws, ud, topic) {
-		if (sharedTopics.has(topic)) joinSharedCohort(ws, ud, topic, sharedTopics.get(topic));
+		const entry = sharedTopics.get(topic);
+		if (entry !== undefined) joinSharedCohort(ws, ud, topic, entry);
 	},
 	[WS_COHORT_LEAVE](ws, ud, topic) {
-		if (sharedTopics.has(topic)) leaveSharedCohort(ws, ud, topic);
+		const entry = sharedTopics.get(topic);
+		if (entry !== undefined) leaveSharedCohort(ws, ud, topic, entry);
 	},
 	[WS_SYNC_TOPIC_EPOCH](topic, epoch) {
 		if (isReplayGenerationEpoch(epoch) && topicEpochValue(topic) !== epoch) overrideTopicEpoch(topic, epoch);
@@ -676,12 +678,12 @@ export const platform = {
 			const statelessEncodes = !wire.state && (excludeWs !== null || capCounts.has(wire.capability));
 			const payload = !statelessEncodes ? null : isRelay ? relayStatelessWirePayload(wire, event, data, topic) : prepared !== null && prepared.encoded ? prepared.payload : encodeStatelessWirePayload(wire, event, data);
 			const shared = !wire.state && wire.shared && excludeWs === null;
-			let existingSharedCap;
+			let sharedEntry;
 			let needEnvelope = true;
 			if (preparedBody == null && !wire.state && payload != null && !relayed && resumeBuffers.size === 0 && capCounts.has(wire.capability)) {
 				if (shared) {
-					existingSharedCap = sharedTopics.get(topic);
-					if (existingSharedCap !== undefined) {
+					sharedEntry = sharedTopics.get(topic);
+					if (sharedEntry !== undefined) {
 						needEnvelope = sharedJsonCohortRefs(topic) > 0;
 					}
 				} else if (wsConnections.size > 0 && !hasPoisonedWireCap(wire.capability) && capCounts.count(wire.capability) >= wsConnections.size) {
@@ -867,8 +869,8 @@ export const platform = {
 			// frame and reuses it for every binary send.
 			let sharedAdmitted = false;
 			if (shared && payload != null) {
-				if (existingSharedCap === undefined) existingSharedCap = sharedTopics.get(topic);
-				if (existingSharedCap !== undefined) {
+				if (sharedEntry === undefined) sharedEntry = sharedTopics.get(topic);
+				if (sharedEntry !== undefined) {
 					sharedAdmitted = true;
 				} else if (app.numSubscribers(topic) > 0) {
 					if (sharedTopicAvailable(sharedTopics, topic, app, sharedCohortRefs)) {
@@ -912,19 +914,21 @@ export const platform = {
 			}
 
 			if (shared) {
-				if (existingSharedCap === undefined) {
-					sharedTopics.set(topic, wire.capability);
+				if (sharedEntry === undefined) {
+					sharedEntry = createSharedTopicEntry(topic, wire.capability);
+					sharedTopics.set(topic, sharedEntry);
 					for (const ws of wsConnections) {
 						if (isClosePending(ws)) continue;
 						let ud;
 						try { ud = ws.getUserData(); } catch { continue; }
 						const subs = ud[WS_SUBSCRIPTIONS];
 						if (!subs || !subs.has(topic)) continue;
-						joinSharedCohort(ws, ud, topic, wire.capability);
+						joinSharedCohort(ws, ud, topic, sharedEntry);
 					}
 				}
-				if (envelope === null && sharedJsonCohortRefs(topic) > 0) materializeEnvelope();
-				const { bin, binEpoch, json, jsonEpoch } = cohortTopics(topic);
+				const hasJsonCohort = sharedJsonCohortRefs(topic) > 0;
+				if (envelope === null && hasJsonCohort) materializeEnvelope();
+				const { bin, binEpoch, json, jsonEpoch } = sharedEntry;
 				if (!isRelay) {
 					const frameBytes = binaryFrameChargeBytes(payload.length, seqOnWire);
 					const binCount = Math.min(sharedWireIdRefs(topic), recipients);
@@ -956,7 +960,7 @@ export const platform = {
 				}
 				let jsonResult = false;
 				if (hasLegacyPeers || !hasEpochPeers) {
-					if (envelope !== null) {
+					if (hasJsonCohort && envelope !== null) {
 						const res = deliveryAuthorization.publish(app, wsConnections, json, envelope, false, compress);
 						counters.publishOutcomeHook?.(res);
 						jsonResult = jsonResult || res;
@@ -965,7 +969,7 @@ export const platform = {
 					}
 				}
 				if (hasEpochPeers) {
-					if (envelope !== null) {
+					if (hasJsonCohort && envelope !== null) {
 						const res = deliveryAuthorization.publish(app, wsConnections, jsonEpoch, useEpochFrame ? getEpochEnvelope() : envelope, false, compress);
 						counters.publishOutcomeHook?.(res);
 						jsonResult = jsonResult || res;
@@ -1617,7 +1621,7 @@ export const platform = {
 				const json = completeSerializedEnvelope(body, seq, null, epoch);
 				let result;
 				try { result = deliveryAuthorization.send(ws, json, false, compress); } catch { counters.closedWsAborts++; return 2; }
-				if (result !== 2) bumpOut(ws, json);
+				if (result !== 2) bumpOutUserData(ud, json);
 				return result;
 			}
 			if (!isUint8Array(payload)) throw new TypeError('wire.encode must return Uint8Array or null');
@@ -1628,7 +1632,7 @@ export const platform = {
 				const json = completeSerializedEnvelope(body, seq, null, epoch);
 				let result;
 				try { result = deliveryAuthorization.send(ws, json, false, compress); } catch { counters.closedWsAborts++; return 2; }
-				if (result !== 2) bumpOut(ws, json);
+				if (result !== 2) bumpOutUserData(ud, json);
 				return result;
 			}
 			const frame = epoch !== null && seq !== null
@@ -1636,7 +1640,7 @@ export const platform = {
 				: buildBinaryFrame(schemaVersion, id, seq === null ? 0 : seq, payload);
 			let result;
 			try { result = deliveryAuthorization.send(ws, frame, true, compress, topic); } catch { counters.closedWsAborts++; return 2; }
-			if (result !== 2) bumpOut(ws, frame);
+			if (result !== 2) bumpOutUserData(ud, frame);
 			if (result === 2 && wire.state) poisonWireState(ws, ud, wire.capability);
 			return result;
 
@@ -1707,7 +1711,7 @@ export const platform = {
 					const d = source === null ? entries[i].data : source[i];
 					const json = (bodies ? bodies[i] : envelopePrefix(topic, event) + envelopeData(d)) + '}';
 					try { result = deliveryAuthorization.send(ws, json, false, compress); } catch { counters.closedWsAborts++; return 2; }
-					if (result !== 2) bumpOut(ws, json);
+					if (result !== 2) bumpOutUserData(ud, json);
 				}
 				return result;
 			};
@@ -1734,7 +1738,7 @@ export const platform = {
 					if (p == null) {
 						const json = (bodies ? bodies[i] : envelopePrefix(topic, event) + envelopeData(datas[i])) + '}';
 						try { result = deliveryAuthorization.send(ws, json, false, compress); } catch { counters.closedWsAborts++; return 2; }
-						if (result !== 2) bumpOut(ws, json);
+						if (result !== 2) bumpOutUserData(ud, json);
 						continue;
 					}
 					if (!isUint8Array(p)) throw new TypeError('sendWireBatch: wire.encode must return Uint8Array or null');
@@ -1745,7 +1749,7 @@ export const platform = {
 					}
 					const frame = buildBinaryFrame(schemaVersion, id, 0, p);
 					try { result = deliveryAuthorization.send(ws, frame, true, compress, topic); } catch { counters.closedWsAborts++; return 2; }
-					if (result !== 2) bumpOut(ws, frame);
+					if (result !== 2) bumpOutUserData(ud, frame);
 					if (result === 2) {
 						poisonWireState(ws, ud, wire.capability);
 						return sendJsonFrom(i + 1, datas, 2);
@@ -1764,7 +1768,7 @@ export const platform = {
 			const frame = buildBinaryFrame(schemaVersion, id, 0, payload);
 			let result;
 			try { result = deliveryAuthorization.send(ws, frame, true, compress, topic); } catch { counters.closedWsAborts++; return 2; }
-			if (result !== 2) bumpOut(ws, frame);
+			if (result !== 2) bumpOutUserData(ud, frame);
 			if (result === 2) poisonWireState(ws, ud, wire.capability);
 			return result;
 		} finally {
@@ -2387,7 +2391,10 @@ export const platform = {
 		catch { counters.closedWsAborts++; return null; }
 		addLogicalSubscription(subs, topic);
 		// Programmatic join of an already-shared topic cohorts the socket too.
-		if (!isClosePending(ws) && sharedTopics.has(topic)) joinSharedCohort(ws, ws.getUserData(), topic, sharedTopics.get(topic));
+		if (!isClosePending(ws)) {
+			const sharedEntry = sharedTopics.get(topic);
+			if (sharedEntry !== undefined) joinSharedCohort(ws, ud, topic, sharedEntry);
+		}
 		return null;
 	},
 
@@ -2682,7 +2689,7 @@ export const platform = {
 				try { ud = ws.getUserData(); } catch { continue; }
 				const subs = ud[WS_SUBSCRIPTIONS];
 				if (!subs || !subs.has(topic)) continue;
-				try { const result = deliveryAuthorization.send(ws, envelope, false, false, null, envelopeCache); if (result !== 2) bumpOut(ws, envelope); delivered++; }
+				try { const result = deliveryAuthorization.send(ws, envelope, false, false, null, envelopeCache); if (result !== 2) bumpOutUserData(ud, envelope); delivered++; }
 				catch { counters.closedWsAborts++; }
 			}
 		} finally {
@@ -2756,7 +2763,8 @@ export const platform = {
 		try { ws.unsubscribe(topic); }
 		catch { counters.closedWsAborts++; return false; }
 		removeLogicalSubscription(subs, topic);
-		if (sharedTopics.has(topic)) leaveSharedCohort(ws, ws.getUserData(), topic);
+		const sharedEntry = sharedTopics.get(topic);
+		if (sharedEntry !== undefined) leaveSharedCohort(ws, ud, topic, sharedEntry);
 		runUnsubscribeHook(wsModule.unsubscribe, ws, topic, { platform: ws.getUserData()[WS_PLATFORM] });
 		return true;
 	},
@@ -3066,7 +3074,9 @@ export const platform = {
 				}
 				const legacyBatchEnv = wrapBatchEnvelope(legacySlice);
 				const epochBatchEnv = wrapBatchEnvelope(epochSlice);
-				assert(legacyBatchEnv.length > 0 && epochBatchEnv.length > 0, 'envelope.batch-empty', { events: events.length });
+				if (legacyBatchEnv.length === 0 || epochBatchEnv.length === 0) {
+					assert(false, 'envelope.batch-empty', { events: events.length });
+				}
 				if (epochBatchEnv.length > BATCH_FRAME_WARN_BYTES) warnLargeBatchFrame(epochBatchEnv.length);
 				const legacyCache = deliveryAuthorization.cache();
 				const epochCache = deliveryAuthorization.cache();
@@ -3082,7 +3092,7 @@ export const platform = {
 					try {
 						const res = deliveryAuthorization.send(ws, frame, false, compressBatch, null, wantsEpoch ? epochCache : legacyCache);
 						if (res !== 2) {
-							bumpOut(ws, frame);
+							bumpOutUserData(ud, frame);
 							result = true;
 						}
 					} catch { counters.closedWsAborts++; }
@@ -3092,7 +3102,9 @@ export const platform = {
 				const slice = new Array(events.length);
 				for (let i = 0; i < events.length; i++) slice[i] = (hasAnyEpoch && events[i].epochEnv !== null) ? events[i].epochEnv : events[i].env;
 				const sharedBatchEnv = wrapBatchEnvelope(slice);
-				assert(sharedBatchEnv.length > 0, 'envelope.batch-empty', { events: events.length });
+				if (sharedBatchEnv.length === 0) {
+					assert(false, 'envelope.batch-empty', { events: events.length });
+				}
 				if (sharedBatchEnv.length > BATCH_FRAME_WARN_BYTES) {
 					warnLargeBatchFrame(sharedBatchEnv.length);
 				}
@@ -3523,12 +3535,20 @@ function publishGameToRoom(senderWs, topic, event, data, id, captured) {
 					jsonSubs[i] = null;
 					if (!wsConnections.has(ws) || !subs.has(topic)) continue;
 					let wantsEpoch = false;
+					let ud = null;
 					if (epochEnvelope !== null) {
-						try { wantsEpoch = Boolean(ws.getUserData()[WS_CAPS]?.has(REPLAY_GENERATION_CAP)); } catch { continue; }
+						try { ud = ws.getUserData(); wantsEpoch = Boolean(ud[WS_CAPS]?.has(REPLAY_GENERATION_CAP)); } catch { continue; }
 					}
 					const jsonFrame = wantsEpoch ? /** @type {string} */ (epochEnvelope) : envelope;
 					const jsonCache = wantsEpoch ? epochEnvelopeCache : envelopeCache;
-					try { const result = deliveryAuthorization.send(ws, jsonFrame, false, false, null, jsonCache); if (result !== 2) bumpOut(ws, jsonFrame); delivered++; }
+					try {
+						const result = deliveryAuthorization.send(ws, jsonFrame, false, false, null, jsonCache);
+						if (result !== 2) {
+							if (ud !== null) bumpOutUserData(ud, jsonFrame);
+							else bumpOut(ws, jsonFrame);
+						}
+						delivered++;
+					}
 					catch { counters.closedWsAborts++; }
 				}
 			} else if (sharedPayload === null) {
@@ -3541,7 +3561,7 @@ function publishGameToRoom(senderWs, topic, event, data, id, captured) {
 					const wantsEpoch = epochEnvelope !== null && Boolean(ud[WS_CAPS]?.has(REPLAY_GENERATION_CAP));
 					const jsonFrame = wantsEpoch ? /** @type {string} */ (epochEnvelope) : envelope;
 					const jsonCache = wantsEpoch ? epochEnvelopeCache : envelopeCache;
-					try { const result = deliveryAuthorization.send(ws, jsonFrame, false, false, null, jsonCache); if (result !== 2) bumpOut(ws, jsonFrame); delivered++; }
+					try { const result = deliveryAuthorization.send(ws, jsonFrame, false, false, null, jsonCache); if (result !== 2) bumpOutUserData(ud, jsonFrame); delivered++; }
 					catch { counters.closedWsAborts++; }
 				}
 			} else {
@@ -3559,7 +3579,7 @@ function publishGameToRoom(senderWs, topic, event, data, id, captured) {
 						const wid = ensureWireId(ws, ud, topic);
 						if (wid === -1) {
 							markGameRoomJson(ud, topic, seqOnWire);
-							try { const result = deliveryAuthorization.send(ws, jsonFrame, false, false, null, jsonCache); if (result !== 2) bumpOut(ws, jsonFrame); delivered++; }
+							try { const result = deliveryAuthorization.send(ws, jsonFrame, false, false, null, jsonCache); if (result !== 2) bumpOutUserData(ud, jsonFrame); delivered++; }
 							catch { counters.closedWsAborts++; }
 							continue;
 						}
@@ -3597,13 +3617,13 @@ function publishGameToRoom(senderWs, topic, event, data, id, captured) {
 						try {
 							const result = deliveryAuthorization.send(ws, frame, true, false, topic, null, receipt);
 							if (result === 2) markGameRoomJson(ud, topic, seqOnWire);
-							else bumpOut(ws, frame);
+							else bumpOutUserData(ud, frame);
 							delivered++;
 						}
 						catch { counters.closedWsAborts++; }
 						continue;
 					}
-					try { const result = deliveryAuthorization.send(ws, jsonFrame, false, false, null, jsonCache); if (result !== 2) bumpOut(ws, jsonFrame); delivered++; }
+					try { const result = deliveryAuthorization.send(ws, jsonFrame, false, false, null, jsonCache); if (result !== 2) bumpOutUserData(ud, jsonFrame); delivered++; }
 					catch { counters.closedWsAborts++; }
 				}
 			}

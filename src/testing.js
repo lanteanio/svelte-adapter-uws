@@ -1423,6 +1423,15 @@ export async function createTestServer(options = {}) {
 			jsonEpoch: topic + '\0json4'
 		};
 	}
+	function createSharedTopicEntryT(topic, capability) {
+		return {
+			capability,
+			bin: topic + '\0bin',
+			binEpoch: topic + '\0bin4',
+			json: topic + '\0json',
+			jsonEpoch: topic + '\0json4'
+		};
+	}
 	const jsonCohortMembersT = new WeakMap();
 	function joinJsonCohortRefT(ud, topic) {
 		let set = jsonCohortMembersT.get(ud);
@@ -1442,12 +1451,14 @@ export async function createTestServer(options = {}) {
 		set.clear();
 		jsonCohortMembersT.delete(ud);
 	}
-	function joinCohortT(ws, ud, topic, capability) {
+	function joinCohortT(ws, ud, topic, entryOrCap) {
 		if (isClosePending(ws)) return;
 		const subs = ud[WS_SUBSCRIPTIONS];
 		if (subs && isSettledSubscriptionRegistry(subs)) return;
 		const caps = ud[WS_CAPS];
-		const { bin, binEpoch, json, jsonEpoch } = cohortTopicsT(topic);
+		const isEntry = typeof entryOrCap === 'object' && entryOrCap !== null;
+		const capability = isEntry ? entryOrCap.capability : entryOrCap;
+		const { bin, binEpoch, json, jsonEpoch } = isEntry ? entryOrCap : cohortTopicsT(topic);
 		const wantsEpoch = Boolean(caps && caps.has(REPLAY_GENERATION_CAP));
 		const targetBin = wantsEpoch ? binEpoch : bin;
 		const otherBin = wantsEpoch ? bin : binEpoch;
@@ -1488,8 +1499,8 @@ export async function createTestServer(options = {}) {
 			try { if (subscribeToCohort(ws, targetJson)) joinJsonCohortRefT(ud, topic); } catch { closedWsAbortsT++; }
 		}
 	}
-	function leaveCohortT(ws, ud, topic) {
-		const { bin, binEpoch, json, jsonEpoch } = cohortTopicsT(topic);
+	function leaveCohortT(ws, ud, topic, entry) {
+		const { bin, binEpoch, json, jsonEpoch } = entry ?? cohortTopicsT(topic);
 		try { ws.unsubscribe(bin); } catch { closedWsAbortsT++; }
 		try { ws.unsubscribe(binEpoch); } catch { closedWsAbortsT++; }
 		try { ws.unsubscribe(json); } catch { closedWsAbortsT++; }
@@ -1875,10 +1886,12 @@ export async function createTestServer(options = {}) {
 			return removeLogicalSubscription(ud[WS_SUBSCRIPTIONS], topic);
 		},
 		[WS_COHORT_JOIN](ws, ud, topic) {
-			if (sharedTopicsT.has(topic)) joinCohortT(ws, ud, topic, sharedTopicsT.get(topic));
+			const entry = sharedTopicsT.get(topic);
+			if (entry !== undefined) joinCohortT(ws, ud, topic, entry);
 		},
 		[WS_COHORT_LEAVE](ws, ud, topic) {
-			if (sharedTopicsT.has(topic)) leaveCohortT(ws, ud, topic);
+			const entry = sharedTopicsT.get(topic);
+			if (entry !== undefined) leaveCohortT(ws, ud, topic, entry);
 		},
 		[WS_SYNC_TOPIC_EPOCH](topic, epoch) {
 			if (isReplayGenerationEpoch(epoch) && topicEpochValue(topic) !== epoch) overrideTopicEpoch(topic, epoch);
@@ -2055,12 +2068,12 @@ export async function createTestServer(options = {}) {
 					}
 				}
 				const shared = !wire.state && wire.shared && excludeWs === null;
-				let existingSharedCap;
+				let sharedEntry;
 				let needEnvelope = true;
 				if (preparedBody == null && !wire.state && payload != null && !relayed && resumeBuffersT.size === 0 && capCountsT.has(wire.capability)) {
 					if (shared) {
-						existingSharedCap = sharedTopicsT.get(topic);
-						if (existingSharedCap !== undefined) {
+						sharedEntry = sharedTopicsT.get(topic);
+						if (sharedEntry !== undefined) {
 							needEnvelope = sharedWireIds.jsonRefs(topic) > 0;
 						}
 					} else if (wsConnections.size > 0 && !hasPoisonedWireCapT(wire.capability) && capCountsT.count(wire.capability) >= wsConnections.size) {
@@ -2193,8 +2206,8 @@ export async function createTestServer(options = {}) {
 				}
 				let sharedAdmitted = false;
 				if (shared && payload != null) {
-					if (existingSharedCap === undefined) existingSharedCap = sharedTopicsT.get(topic);
-					if (existingSharedCap !== undefined) {
+					if (sharedEntry === undefined) sharedEntry = sharedTopicsT.get(topic);
+					if (sharedEntry !== undefined) {
 						sharedAdmitted = true;
 					} else if (app.numSubscribers(topic) > 0) {
 						if (sharedTopicAvailable(sharedTopicsT, topic, app, sharedWireIds.cohortRefs)) {
@@ -2226,19 +2239,21 @@ export async function createTestServer(options = {}) {
 
 				}
 				if (shared) {
-					if (existingSharedCap === undefined) {
-						sharedTopicsT.set(topic, wire.capability);
+					if (sharedEntry === undefined) {
+						sharedEntry = createSharedTopicEntryT(topic, wire.capability);
+						sharedTopicsT.set(topic, sharedEntry);
 						for (const ws of wsConnections) {
 							if (isClosePending(ws)) continue;
 							let ud;
 							try { ud = ws.getUserData(); } catch { continue; }
 							const subs = ud[WS_SUBSCRIPTIONS];
 							if (!subs || !subs.has(topic)) continue;
-							joinCohortT(ws, ud, topic, wire.capability);
+							joinCohortT(ws, ud, topic, sharedEntry);
 						}
 					}
-					if (env === null && sharedWireIds.jsonRefs(topic) > 0) materializeEnv();
-					const { bin, binEpoch, json, jsonEpoch } = cohortTopicsT(topic);
+					const hasJsonCohort = sharedWireIds.jsonRefs(topic) > 0;
+					if (env === null && hasJsonCohort) materializeEnv();
+					const { bin, binEpoch, json, jsonEpoch } = sharedEntry;
 					if (!isRelay) {
 						const binCount = Math.min(sharedWireIds.refs(topic), recipients);
 						const jsonCount = recipients - binCount;
@@ -2255,8 +2270,8 @@ export async function createTestServer(options = {}) {
 					const epochBinFrame = id !== undefined && hasEpochPeers
 						? (useEpochFrame ? buildBinaryGenerationFrame(wire.schemaVersion, id, seqOnWire, epoch, payload) : buildBinaryFrame(wire.schemaVersion, id, seqOnWire, payload))
 						: null;
-					const publishLegacyJson = env !== null && (hasLegacyPeers || !hasEpochPeers);
-					const epochJsonFrame = env !== null && hasEpochPeers ? (useEpochFrame ? getEpochEnv() : env) : null;
+					const publishLegacyJson = hasJsonCohort && env !== null && (hasLegacyPeers || !hasEpochPeers);
+					const epochJsonFrame = hasJsonCohort && env !== null && hasEpochPeers ? (useEpochFrame ? getEpochEnv() : env) : null;
 					let delivered = false;
 					if (chaos.scenario === null) {
 						if (legacyBinFrame) delivered = deliveryAuthorization.publish(app, wsConnections, bin, legacyBinFrame, true, false, topic) || delivered;
@@ -3034,7 +3049,10 @@ export async function createTestServer(options = {}) {
 			try { ws.subscribe(topic); }
 			catch { closedWsAbortsT++; return null; }
 			addLogicalSubscription(subs, topic);
-			if (!isClosePending(ws) && sharedTopicsT.has(topic)) joinCohortT(ws, ws.getUserData(), topic, sharedTopicsT.get(topic));
+			if (!isClosePending(ws)) {
+				const sharedEntry = sharedTopicsT.get(topic);
+				if (sharedEntry !== undefined) joinCohortT(ws, ud, topic, sharedEntry);
+			}
 			return null;
 		},
 		// `opts`, not `options`: the enclosing createTestServer(options) is in scope
@@ -3116,7 +3134,8 @@ export async function createTestServer(options = {}) {
 			try { ws.unsubscribe(topic); }
 			catch { closedWsAbortsT++; return false; }
 			removeLogicalSubscription(subs, topic);
-			if (sharedTopicsT.has(topic)) leaveCohortT(ws, ws.getUserData(), topic);
+			const sharedEntry = sharedTopicsT.get(topic);
+			if (sharedEntry !== undefined) leaveCohortT(ws, ud, topic, sharedEntry);
 			runUnsubscribeHook(handler.unsubscribe, ws, topic, { platform: ud[WS_PLATFORM] });
 			return true;
 		},
@@ -4407,7 +4426,10 @@ export async function createTestServer(options = {}) {
 								} finally {
 									if (_cap) discardResumeCaptureT(_cap);
 								}
-								if (!isClosePending(ws) && !isSettledSubscriptionRegistry(subs) && subs.has(msg.topic) && sharedTopicsT.has(msg.topic)) joinCohortT(ws, pendingUd, msg.topic, sharedTopicsT.get(msg.topic));
+								if (!isClosePending(ws) && !isSettledSubscriptionRegistry(subs) && subs.has(msg.topic)) {
+									const sharedEntry = sharedTopicsT.get(msg.topic);
+									if (sharedEntry !== undefined) joinCohortT(ws, pendingUd, msg.topic, sharedEntry);
+								}
 								sendSubscribedT(ws, msg.topic, ref);
 								return;
 							}
@@ -4429,7 +4451,8 @@ export async function createTestServer(options = {}) {
 								// platform.unsubscribe above both do.
 								const udWireUnsub = ws.getUserData();
 								if (udWireUnsub[WS_PUBLISH_GRANT] === msg.topic) udWireUnsub[WS_PUBLISH_GRANT] = undefined;
-								if (sharedTopicsT.has(msg.topic)) leaveCohortT(ws, ws.getUserData(), msg.topic);
+								const sharedEntry = sharedTopicsT.get(msg.topic);
+								if (sharedEntry !== undefined) leaveCohortT(ws, udWireUnsub, msg.topic, sharedEntry);
 								runUnsubscribeHook(handler.unsubscribe, ws, msg.topic, { platform: udWireUnsub[WS_PLATFORM] });
 								return;
 							}
@@ -4447,8 +4470,8 @@ export async function createTestServer(options = {}) {
 									const subs = helloUd[WS_SUBSCRIPTIONS];
 									if (subs) {
 										for (const topic of subs) {
-											const cap = sharedTopicsT.get(topic);
-											if (cap !== undefined) joinCohortT(ws, helloUd, topic, cap);
+											const sharedEntry = sharedTopicsT.get(topic);
+											if (sharedEntry !== undefined) joinCohortT(ws, helloUd, topic, sharedEntry);
 										}
 									}
 								}
@@ -4737,7 +4760,10 @@ export async function createTestServer(options = {}) {
 												if (flushResumeTopicT(_batchCap, topic, _cov)) break;
 											}
 											if (isClosePending(ws) || isSettledSubscriptionRegistry(udSubs)) break;
-											if (udSubs.has(topic) && sharedTopicsT.has(topic)) joinCohortT(ws, batchUd, topic, sharedTopicsT.get(topic));
+											if (udSubs.has(topic)) {
+												const sharedEntry = sharedTopicsT.get(topic);
+												if (sharedEntry !== undefined) joinCohortT(ws, batchUd, topic, sharedEntry);
+											}
 											if (!controlGone && sendSubscribedT(ws, topic, ref) === CONTROL_GONE_T) controlGone = true;
 										}
 									} finally {
