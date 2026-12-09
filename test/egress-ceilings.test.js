@@ -262,11 +262,11 @@ describe('the charge is serialized bytes times recipients', () => {
 		const before = { ...server.platform.pressure.egress };
 		expect(server.platform.publishWire('feed', 'e', { big: 'x'.repeat(200) }, wire, { seq: false })).toBe(true);
 		const after = server.platform.pressure.egress;
-		// One recipient, frame = tag + schemaVersion + id varint + seq varint
-		// + payload = 3 + 1 + 8. The 200-char JSON envelope must NOT be the
-		// charged size on this lane.
+		// One recipient, unsequenced (seq === 0): tag + schemaVersion|0x80 + id varint
+		// + payload = 3 + 8 (no seq varint). The 200-char JSON envelope must NOT be
+		// the charged size on this lane.
 		expect(after.deliveries - before.deliveries).toBe(1);
-		expect(after.bytes - before.bytes).toBe(12);
+		expect(after.bytes - before.bytes).toBe(11);
 		await sleep(120);
 		expect(binaryClient.binary.length).toBeGreaterThan(0);
 	});

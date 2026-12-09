@@ -194,6 +194,7 @@ describeUWS('joinSharedCohort holds one wire-id reference per membership', () =>
 		cohort.joinSharedCohort(ws, ud, TOPIC, CAP);
 		const id = table.getSharedWireId(TOPIC);
 		expect(id).toBeGreaterThanOrEqual(table.SHARED_WIRE_ID_BASE);
+		expect(id % 2).toBe(1);
 
 		cohort.leaveSharedCohort(ws, ud, TOPIC);
 		expect(table.sharedWireIdRefs(TOPIC)).toBe(0);
@@ -201,7 +202,9 @@ describeUWS('joinSharedCohort holds one wire-id reference per membership', () =>
 		// A later cohort draws a fresh id: the reclaimed one is retired.
 		const next = fakeSocket();
 		cohort.joinSharedCohort(next.ws, next.ud, TOPIC, CAP);
-		expect(table.getSharedWireId(TOPIC)).not.toBe(id);
+		const nextId = table.getSharedWireId(TOPIC);
+		expect(nextId).not.toBe(id);
+		expect(nextId % 2).toBe(1);
 	});
 
 	it('two members hold two references and leave one at a time', () => {

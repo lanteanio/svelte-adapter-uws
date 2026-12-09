@@ -119,10 +119,10 @@ describeUWS('binary wire mechanism (0x03 + publishWire)', () => {
 
 		// A: a wire-id announce (text) then a binary 0x03 frame that decodes to n=7.
 		const announce = await a.waitFor((f) => f.parsed?.type === 'wire-id' && f.parsed.topic === 'room');
-		expect(announce.parsed.id).toBe(1);
+		expect(announce.parsed.id).toBe(2);
 		const binFrame = await a.waitFor((f) => f.binary);
 		expect(binFrame.parsed).not.toBeNull();
-		expect(binFrame.parsed.topicId).toBe(1);
+		expect(binFrame.parsed.topicId).toBe(2);
 		expect(binFrame.parsed.seq).toBeGreaterThan(0);
 		expect(decodeTest(binFrame.parsed.payload)).toEqual({ event: 'tick', data: { n: 7 } });
 

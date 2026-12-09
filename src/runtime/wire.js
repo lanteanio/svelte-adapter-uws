@@ -9,13 +9,18 @@
  * The `0x03` frame envelope, owned by the framework (not the plugin codec):
  *
  *   [0x03][schemaVersion:u8][topicId:varint][seq:varint][codec payload...]
+ *   [0x03][schemaVersion|0x80:u8][topicId:varint][codec payload...]  (when seq === 0)
  *
- * `topicId` is the per-connection short id assigned by the server and
- * advertised to the client out-of-band (see the `wire-id` control frame).
- * `seq` is the per-topic monotonic sequence (0 means "no seq", matching the
- * seq-less single-target send path). The codec payload is opaque to the
- * framework - a plugin's `wire.encode` produced it and that plugin's
- * `wire.decode` consumes it.
+ * `topicId` is the short id assigned by the server and advertised to the
+ * client out-of-band (see the `wire-id` control frame): positive even integers
+ * (`2, 4, 6...`) for per-connection allocations and positive odd integers
+ * (`1, 3, 5...`) for server-wide shared cohorts. `seq` is the per-topic
+ * monotonic sequence (0 means "no seq", matching the seq-less single-target
+ * send and ingress paths; senders set bit 7 (`WIRE_FLAG_NO_SEQ = 0x80`) on
+ * `schemaVersion` and omit the `seq` varint, while decoders continue to accept
+ * legacy bit-7-clear frames with explicit `seq = 0`). The codec payload is
+ * opaque to the framework - a plugin's `wire.encode` produced it and that
+ * plugin's `wire.decode` consumes it.
  *
  * Integers use unsigned LEB128 varints. Division/multiplication (not bit
  * shifts) carry values past 2^31 so a long-lived per-topic `seq` never wraps
@@ -30,6 +35,12 @@ export const WIRE_BINARY_TAG = 0x03;
 
 /** Leading byte of a generation-stamped binary topic-PAYLOAD frame (`seq.epoch:1`). */
 export const WIRE_BINARY_GENERATION_TAG = 0x04;
+
+/** Bit 7 of `schemaVersion` on `0x03` frames: omits the `seq` varint (decodes as `seq = 0`). */
+export const WIRE_FLAG_NO_SEQ = 0x80;
+
+/** Lower 7-bit mask extracting the plugin codec `schemaVersion` (`0..127`). */
+export const WIRE_SCHEMA_VERSION_MASK = 0x7f;
 
 const ENC = /* @__PURE__ */ new TextEncoder();
 const DEC = /* @__PURE__ */ new TextDecoder();
@@ -241,9 +252,9 @@ export class ByteReader {
 /**
  * Build a complete `0x03` topic-PAYLOAD frame from a codec payload.
  *
- * @param {number} schemaVersion - 1-byte plugin codec schema version
- * @param {number} topicId - per-connection short topic id
- * @param {number} seq - per-topic monotonic seq, or 0 for "no seq"
+ * @param {number} schemaVersion - 7-bit plugin codec schema version (`0..127`; bit 7 is set automatically when `seq === 0`)
+ * @param {number} topicId - per-connection (even) or shared-cohort (odd) short topic id
+ * @param {number} seq - per-topic monotonic seq, or 0 for "no seq" (omits the `seq` varint via `WIRE_FLAG_NO_SEQ`)
  * @param {Uint8Array} payload - bytes returned by the plugin's `wire.encode`
  * @param {{ allocate: (length: number) => Uint8Array, copy: (target: Uint8Array, source: Uint8Array, offset: number) => void }} [io]
  *   Injectable counting boundary for deterministic I/O-budget tests. Production
@@ -253,7 +264,7 @@ export class ByteReader {
 export function buildBinaryFrame(schemaVersion, topicId, seq, payload, io = activeFrameIO) {
 	// Exact sizing avoids ByteWriter's grow-buffer allocation plus take() copy.
 	// One outbound frame is one allocation and one bulk copy of the codec payload;
-	// the four small header fields are written directly into the destination.
+	// the small header fields are written directly into the destination.
 	const lengthOfVarint = (value) => {
 		let length = 1;
 		while (value > 0x7f) {
@@ -262,11 +273,12 @@ export function buildBinaryFrame(schemaVersion, topicId, seq, payload, io = acti
 		}
 		return length;
 	};
-	const headerLength = 2 + lengthOfVarint(topicId) + lengthOfVarint(seq);
+	const noSeq = seq === 0;
+	const headerLength = 2 + lengthOfVarint(topicId) + (noSeq ? 0 : lengthOfVarint(seq));
 	const frame = io.allocate(headerLength + payload.length);
 	let at = 0;
 	frame[at++] = WIRE_BINARY_TAG;
-	frame[at++] = schemaVersion & 0xff;
+	frame[at++] = (schemaVersion & WIRE_SCHEMA_VERSION_MASK) | (noSeq ? WIRE_FLAG_NO_SEQ : 0);
 	const writeVarint = (value) => {
 		while (value > 0x7f) {
 			frame[at++] = (value & 0x7f) | 0x80;
@@ -275,7 +287,7 @@ export function buildBinaryFrame(schemaVersion, topicId, seq, payload, io = acti
 		frame[at++] = value & 0x7f;
 	};
 	writeVarint(topicId);
-	writeVarint(seq);
+	if (!noSeq) writeVarint(seq);
 	io.copy(frame, payload, at);
 	return frame;
 }
@@ -285,7 +297,7 @@ export function buildBinaryFrame(schemaVersion, topicId, seq, payload, io = acti
  * Layout: `[0x04][schemaVersion:u8][topicId:varint][seq:varint][epoch:varint][payload...]`.
  * Keeps the exact single allocation and single bulk copy budget of `buildBinaryFrame`.
  *
- * @param {number} schemaVersion - 1-byte plugin codec schema version
+ * @param {number} schemaVersion - 7-bit plugin codec schema version (bit 7 is forbidden on `0x04`)
  * @param {number} topicId - per-connection or shared short topic id
  * @param {number} seq - positive per-topic monotonic seq
  * @param {number} epoch - unsigned 32-bit topic generation
@@ -306,7 +318,7 @@ export function buildBinaryGenerationFrame(schemaVersion, topicId, seq, epoch, p
 	const frame = io.allocate(headerLength + payload.length);
 	let at = 0;
 	frame[at++] = WIRE_BINARY_GENERATION_TAG;
-	frame[at++] = schemaVersion & 0xff;
+	frame[at++] = schemaVersion & WIRE_SCHEMA_VERSION_MASK;
 	const writeVarint = (value) => {
 		while (value > 0x7f) {
 			frame[at++] = (value & 0x7f) | 0x80;
@@ -336,16 +348,21 @@ export function parseBinaryFrame(bytes) {
 	try {
 		const r = new ByteReader(bytes);
 		r.u8(); // tag, already checked
-		const schemaVersion = r.u8();
-		const topicId = r.varint();
-		const seq = r.varint();
+		const svByte = r.u8();
+		const noSeq = (svByte & WIRE_FLAG_NO_SEQ) !== 0;
+		const schemaVersion = svByte & WIRE_SCHEMA_VERSION_MASK;
 		if (tag === WIRE_BINARY_GENERATION_TAG) {
+			if (noSeq) return null;
+			const topicId = r.varint();
+			const seq = r.varint();
 			const epoch = r.varint();
 			if (!Number.isSafeInteger(seq) || seq < 1 || !Number.isInteger(epoch) || epoch < 0 || epoch > 0xffffffff) {
 				return null;
 			}
 			return { schemaVersion, topicId, seq, epoch, payload: bytes.subarray(r.pos) };
 		}
+		const topicId = r.varint();
+		const seq = noSeq ? 0 : r.varint();
 		return { schemaVersion, topicId, seq, payload: bytes.subarray(r.pos) };
 	} catch {
 		return null;
@@ -358,6 +375,10 @@ export function parseBinaryFrame(bytes) {
  * object. Shared across the prod / test / dev platform implementations so the
  * id space is identical in all three.
  *
+ * Per-connection ids are positive even integers (`2, 4, 6...`, never `0` which
+ * stays reserved for WebTransport datagram implicit room bindings), keeping
+ * them provably disjoint from server-wide shared-cohort odd ids (`1, 3, 5...`).
+ *
  * @param {any} ud - ws.getUserData()
  * @param {symbol} slotKey - the WS_TOPIC_IDS symbol
  * @param {string} topic
@@ -366,7 +387,7 @@ export function parseBinaryFrame(bytes) {
 export function allocWireId(ud, slotKey, topic) {
 	let slot = ud[slotKey];
 	if (!slot) {
-		slot = { byName: new Map(), next: 1 };
+		slot = { byName: new Map(), next: 2 };
 		ud[slotKey] = slot;
 	}
 	const existing = slot.byName.get(topic);
@@ -374,7 +395,8 @@ export function allocWireId(ud, slotKey, topic) {
 	// same topic entry. Its numeric binding is still available to other codecs.
 	if (typeof existing === 'number') return { id: existing, isNew: false };
 	if (existing?.id != null) return { id: existing.id, isNew: false };
-	const id = slot.next++;
+	const id = slot.next;
+	slot.next += 2;
 	if (existing) existing.id = id;
 	else slot.byName.set(topic, id);
 	return { id, isNew: true };

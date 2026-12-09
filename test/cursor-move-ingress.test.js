@@ -27,7 +27,7 @@ import {
 	dispatchIngressFrame,
 	_resetIngressRegistry
 } from '../src/runtime/handler/ingress.js';
-import { buildBinaryFrame, parseBinaryFrame } from '../src/runtime/wire.js';
+import { buildBinaryFrame, parseBinaryFrame, WIRE_FLAG_NO_SEQ } from '../src/runtime/wire.js';
 import { withIngress } from '../src/client-ingress.js';
 import { createTestServer } from '../src/testing.js';
 import { createInMemoryApp, createInMemoryUwsHelpers } from '../src/sim.js';
@@ -198,24 +198,33 @@ describe('cursor.move:1 float64 codec & wire byte budget', () => {
 		expect(rt.y).toBe(highPrecision.y);
 	});
 
-	it('achieves exact 20-byte wire frame vs 93-102 bytes JSON for a UUID room', () => {
+	it('achieves exact 19-byte seq-omitted (and 20-byte explicit-seq) wire frame vs 93-102 bytes JSON for a UUID room', () => {
 		const uuidRoom = '550e8400-e29b-41d4-a716-446655440000';
 		const coords = { x: 156.25, y: 82.5 };
 		const jsonBytes = Buffer.byteLength(JSON.stringify({ type: 'cursor', topic: uuidRoom, data: coords }));
 		const payload = encodeCursorMove(coords);
+		const noSeqFrame = buildBinaryFrame(CURSOR_MOVE_SCHEMA_VERSION, 1, 0, payload);
 		const wireFrame = buildBinaryFrame(CURSOR_MOVE_SCHEMA_VERSION, 1, 1, payload);
 
 		expect(jsonBytes).toBe(93);
+		expect(noSeqFrame.byteLength).toBe(19);
+		expect(noSeqFrame[0]).toBe(0x03);
+		expect(noSeqFrame[1]).toBe(CURSOR_MOVE_SCHEMA_VERSION | WIRE_FLAG_NO_SEQ);
 		expect(wireFrame.byteLength).toBe(20);
 		expect(wireFrame[0]).toBe(0x03);
 		expect(wireFrame[1]).toBe(CURSOR_MOVE_SCHEMA_VERSION);
-		expect(wireFrame.byteLength / jsonBytes).toBeLessThan(0.25);
+		expect(noSeqFrame.byteLength / jsonBytes).toBeLessThan(0.25);
 
 		const longerCoords = { x: 156.251234, y: 82.512345 };
 		const longerJsonBytes = Buffer.byteLength(JSON.stringify({ type: 'cursor', topic: uuidRoom, data: longerCoords }));
-		const longerWireFrame = buildBinaryFrame(CURSOR_MOVE_SCHEMA_VERSION, 1, 2, encodeCursorMove(longerCoords));
+		const longerWireFrame = buildBinaryFrame(CURSOR_MOVE_SCHEMA_VERSION, 1, 0, encodeCursorMove(longerCoords));
 		expect(longerJsonBytes).toBe(102);
-		expect(longerWireFrame.byteLength).toBe(20);
+		expect(longerWireFrame.byteLength).toBe(19);
+
+		const parsedNoSeq = parseBinaryFrame(noSeqFrame);
+		expect(parsedNoSeq).not.toBeNull();
+		expect(parsedNoSeq.seq).toBe(0);
+		expect(decodeCursorMove(parsedNoSeq.payload, parsedNoSeq.schemaVersion)).toEqual(coords);
 
 		const parsed = parseBinaryFrame(wireFrame);
 		expect(parsed).not.toBeNull();
@@ -906,7 +915,7 @@ describe('cursor client move() end-to-end against createTestServer (binary uplin
 		return { recorded, sockets };
 	}
 
-	it('sends 20-byte binary frames for plain {x,y}, preserves sender echo & exact float64, falls back for extra fields, and re-binds on reconnect', async () => {
+	it('sends 19-byte binary frames for plain {x,y}, preserves sender echo & exact float64, falls back for extra fields, and re-binds on reconnect', async () => {
 		const cursors = createCursor({ throttle: 0, topicThrottle: 0, binary: false, select: (u) => ({ id: u.id }) });
 		const serverSockets = new Set();
 		let n = 0;
@@ -942,7 +951,7 @@ describe('cursor client move() end-to-end against createTestServer (binary uplin
 			await waitUntil(() => recorded.some((f) => !f.binary && f.text.includes('"cursor.move:1"')));
 			await sleep(25);
 
-			// Plain { x, y } move rides a 20-byte 0x03 binary frame, preserving exact float64 and sender echo!
+			// Plain { x, y } move rides a 19-byte 0x03 seq-omitted binary frame, preserving exact float64 and sender echo!
 			const beforeBinary = recorded.length;
 			const exact = { x: 156.25123456789, y: 82.59876543211 };
 			move(room, exact);
@@ -950,9 +959,9 @@ describe('cursor client move() end-to-end against createTestServer (binary uplin
 
 			const binarySent = recorded.slice(beforeBinary).filter((f) => f.binary);
 			expect(binarySent.length).toBeGreaterThanOrEqual(1);
-			expect(binarySent[0].bytes).toBe(20);
+			expect(binarySent[0].bytes).toBe(19);
 			expect(binarySent[0].data[0]).toBe(0x03);
-			expect(binarySent[0].data[1]).toBe(CURSOR_MOVE_SCHEMA_VERSION);
+			expect(binarySent[0].data[1]).toBe(CURSOR_MOVE_SCHEMA_VERSION | WIRE_FLAG_NO_SEQ);
 			expect(latestMap.size).toBe(1);
 			expect([...latestMap.values()][0].data).toEqual(exact);
 
@@ -991,8 +1000,9 @@ describe('cursor client move() end-to-end against createTestServer (binary uplin
 
 			const postBinary = recorded.slice(beforePostReconnect).filter((f) => f.binary);
 			expect(postBinary.length).toBeGreaterThanOrEqual(1);
-			expect(postBinary[0].bytes).toBe(20);
+			expect(postBinary[0].bytes).toBe(19);
 			expect(postBinary[0].data[0]).toBe(0x03);
+			expect(postBinary[0].data[1]).toBe(CURSOR_MOVE_SCHEMA_VERSION | WIRE_FLAG_NO_SEQ);
 		} finally {
 			unsub();
 		}
@@ -1167,7 +1177,7 @@ describe('cursor client move() fallback, bounded binding cap, and backpressure (
 		flushRaf();
 		const recycledMove = sock1.sent.slice(afterReplace);
 		expect(recycledMove).toHaveLength(1);
-		expect(parseBinaryFrame(recycledMove[0])).toMatchObject({ topicId: binds[0].id, seq: 2 });
+		expect(parseBinaryFrame(recycledMove[0])).toMatchObject({ topicId: binds[0].id, seq: 0 });
 
 		// Closing and opening a brand-new connection gets a fresh bounded table (no leaked bindings).
 		activeConn.close();
@@ -1230,7 +1240,7 @@ describe('cursor client move() fallback, bounded binding cap, and backpressure (
 		const resumed = sock.sent.slice(beforeResume);
 		expect(resumed).toHaveLength(1);
 		expect(resumed[0]).toBeInstanceOf(Uint8Array);
-		expect(resumed[0].byteLength).toBe(20);
+		expect(resumed[0].byteLength).toBe(19);
 	});
 });
 

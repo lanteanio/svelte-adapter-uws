@@ -14,7 +14,9 @@ import {
 	wireIdAnnounce,
 	createCapCounts,
 	WIRE_BINARY_TAG,
-	WIRE_BINARY_GENERATION_TAG
+	WIRE_BINARY_GENERATION_TAG,
+	WIRE_FLAG_NO_SEQ,
+	WIRE_SCHEMA_VERSION_MASK
 } from '../src/runtime/wire.js';
 import {
 	encodeCursor,
@@ -106,7 +108,37 @@ describe('buildBinaryFrame / parseBinaryFrame', () => {
 		expect([...parsed.payload]).toEqual([1, 2, 3, 4]);
 	});
 
-	it('rejects 0x04 frames with seq === 0, epoch > uint32, or truncated epoch', () => {
+	it('omits the seq varint via WIRE_FLAG_NO_SEQ (0x80) when seq === 0 on 0x03 frames', () => {
+		const payload = new Uint8Array([0xaa, 0xbb, 0xcc]);
+		const frame = buildBinaryFrame(1, 1, 0, payload);
+		expect(Buffer.from(frame).toString('hex')).toBe('038101aabbcc');
+		expect(frame[0]).toBe(WIRE_BINARY_TAG);
+		expect(frame[1]).toBe(1 | WIRE_FLAG_NO_SEQ);
+		expect(frame[1] & WIRE_SCHEMA_VERSION_MASK).toBe(1);
+		const parsed = parseBinaryFrame(frame);
+		expect(parsed).not.toBeNull();
+		expect(parsed.schemaVersion).toBe(1);
+		expect(parsed.topicId).toBe(1);
+		expect(parsed.seq).toBe(0);
+		expect([...parsed.payload]).toEqual([0xaa, 0xbb, 0xcc]);
+	});
+
+	it('decodes legacy bit-7-clear 0x03 frames with explicit seq = 0x00 for backward compatibility', () => {
+		const legacy = Buffer.from('03010100aabbcc', 'hex');
+		const parsed = parseBinaryFrame(legacy);
+		expect(parsed).not.toBeNull();
+		expect(parsed.schemaVersion).toBe(1);
+		expect(parsed.topicId).toBe(1);
+		expect(parsed.seq).toBe(0);
+		expect([...parsed.payload]).toEqual([0xaa, 0xbb, 0xcc]);
+	});
+
+	it('rejects 0x04 frames with bit 7 set, seq === 0, epoch > uint32, or truncated epoch', () => {
+		const bit7OnGen = Buffer.from('0481010111aabbcc', 'hex');
+		expect(parseBinaryFrame(bit7OnGen)).toBeNull();
+		const masked = buildBinaryGenerationFrame(1 | WIRE_FLAG_NO_SEQ, 7, 1, 17, new Uint8Array([9]));
+		expect(masked[1]).toBe(1);
+		expect(parseBinaryFrame(masked)).toMatchObject({ schemaVersion: 1, topicId: 7, seq: 1, epoch: 17 });
 		const badSeq = buildBinaryGenerationFrame(1, 7, 0, 17, new Uint8Array([9]));
 		expect(parseBinaryFrame(badSeq)).toBeNull();
 		const badEpoch = buildBinaryGenerationFrame(1, 7, 1, 0x100000000, new Uint8Array([9]));
@@ -117,12 +149,13 @@ describe('buildBinaryFrame / parseBinaryFrame', () => {
 });
 
 describe('wire id + cap-count helpers', () => {
-	it('allocWireId assigns monotonic per-connection ids and reuses them', () => {
+	it('allocWireId assigns monotonic positive even per-connection ids and reuses them', () => {
 		const ud = {};
 		const SLOT = Symbol('topic-ids');
-		expect(allocWireId(ud, SLOT, 'a')).toEqual({ id: 1, isNew: true });
-		expect(allocWireId(ud, SLOT, 'b')).toEqual({ id: 2, isNew: true });
-		expect(allocWireId(ud, SLOT, 'a')).toEqual({ id: 1, isNew: false });
+		expect(allocWireId(ud, SLOT, 'a')).toEqual({ id: 2, isNew: true });
+		expect(allocWireId(ud, SLOT, 'b')).toEqual({ id: 4, isNew: true });
+		expect(allocWireId(ud, SLOT, 'c')).toEqual({ id: 6, isNew: true });
+		expect(allocWireId(ud, SLOT, 'a')).toEqual({ id: 2, isNew: false });
 	});
 
 	it('retired ids are never reused and leave other topics and connections alone', () => {
@@ -130,14 +163,14 @@ describe('wire id + cap-count helpers', () => {
 		const first = {};
 		const second = {};
 		retireWireId(first, slot, 'a');
-		expect(allocWireId(first, slot, 'a').id).toBe(1);
-		expect(allocWireId(first, slot, 'b').id).toBe(2);
-		expect(allocWireId(second, slot, 'a').id).toBe(1);
+		expect(allocWireId(first, slot, 'a').id).toBe(2);
+		expect(allocWireId(first, slot, 'b').id).toBe(4);
+		expect(allocWireId(second, slot, 'a').id).toBe(2);
 		retireWireId(first, slot, 'a');
 		retireWireId(first, slot, 'a');
-		expect(allocWireId(first, slot, 'a')).toEqual({ id: 3, isNew: true });
-		expect(allocWireId(first, slot, 'b')).toEqual({ id: 2, isNew: false });
-		expect(allocWireId(second, slot, 'a')).toEqual({ id: 1, isNew: false });
+		expect(allocWireId(first, slot, 'a')).toEqual({ id: 6, isNew: true });
+		expect(allocWireId(first, slot, 'b')).toEqual({ id: 4, isNew: false });
+		expect(allocWireId(second, slot, 'a')).toEqual({ id: 2, isNew: false });
 	});
 
 	it('wireIdAnnounce builds a parseable control frame', () => {

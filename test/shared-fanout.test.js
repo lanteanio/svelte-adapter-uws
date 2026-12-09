@@ -226,13 +226,14 @@ describeUWS('shared binary fan-out via cohort topics', () => {
 
 		server.platform.publishWire(TOPIC, 'snapshot', { tick: 1, n: 42 }, sharedCodec());
 
-		// Binary client: a wire-id announce for the topic carrying a SERVER-WIDE id
-		// (partitioned above the per-connection id space), then the 0x03 frame.
+		// Binary client: a wire-id announce for the topic carrying a SERVER-WIDE odd id
+		// (parity-partitioned against even per-connection ids), then the 0x03 frame.
 		await until(() => bin.frames.binary.length >= 1);
 		expect(bin.frames.wireIds.length).toBe(1);
 		const announced = bin.frames.wireIds[0];
 		expect(announced.topic).toBe(TOPIC);
 		expect(announced.id).toBeGreaterThanOrEqual(SHARED_WIRE_ID_BASE);
+		expect(announced.id % 2).toBe(1);
 		const frame = parseBinaryFrame(bin.frames.binary[0]);
 		expect(frame).toBeTruthy();
 		expect(frame.schemaVersion).toBe(SCHEMA);
@@ -377,6 +378,7 @@ describeUWS('shared binary fan-out via cohort topics', () => {
 		await until(() => bBin.frames.binary.length >= 1);
 		const frame = parseBinaryFrame(bBin.frames.binary[0]);
 		expect(frame.topicId).toBeGreaterThanOrEqual(SHARED_WIRE_ID_BASE);
+		expect(frame.topicId % 2).toBe(1);
 		expect(frame.seq).toBe(relayed.seq); // origin seq preserved across the relay
 		expect(decodePayload(frame.payload)).toEqual({ event: 'snapshot', data: { tick: 9 } });
 		await until(() => bJson.frames.json.length >= 1);
@@ -488,6 +490,7 @@ describeUWS('a tracked join on createTestServer joins that server\'s cohort', ()
 		await c.op('plugin-join');
 		expect(c.frames.wireIds).toHaveLength(1);
 		expect(c.frames.wireIds[0].id).toBeGreaterThanOrEqual(SHARED_WIRE_ID_BASE);
+		expect(c.frames.wireIds[0].id % 2).toBe(1);
 
 		server.platform.publishWire(TOPIC, 'snapshot', { tick: 1 }, sharedCodec());
 		await c.op('noop');

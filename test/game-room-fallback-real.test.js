@@ -210,7 +210,7 @@ it('retires a held wire-id and authorizes every queued game as JSON after the an
 	await new Promise(done => setImmediate(done));
 	expect(sent).toEqual([JSON.parse(trigger), announce, ...expected]);
 	expect(decisions).toEqual([[false, 'wait'], [false, 'move'], [false, 'move']]);
-	expect(allocWireId(ud, WS_TOPIC_IDS, topic)).toEqual({ id: id + 1, isNew: true });
+	expect(allocWireId(ud, WS_TOPIC_IDS, topic)).toEqual({ id: id + 2, isNew: true });
 	expect(gameRoomUsesJson(ud, topic)).toBe(true);
 	expect(gate.holding).toBe(0);
 });
@@ -343,7 +343,7 @@ it('retires a held wire-id and authorizes every queued game as JSON after the an
 			expect(refusedAnnounce).toBe(true);
 			expect(gameRoomUsesJson(native.getUserData(), room)).toBe(true);
 			expect(gameRoomUsesJson(native.getUserData(), other)).toBe(false);
-			expect(allocWireId(native.getUserData(), WS_TOPIC_IDS, room)).toEqual({ id: allocated.id + 2, isNew: true });
+			expect(allocWireId(native.getUserData(), WS_TOPIC_IDS, room)).toEqual({ id: allocated.id + 4, isNew: true });
 			expect(peer.events).toEqual([
 				[room, 3, 'move', 1, 'json'],
 				[other, 1, 'move', 9, 'binary']

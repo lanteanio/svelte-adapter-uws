@@ -6,29 +6,23 @@
 // so a shared topic gets ONE id server-wide here, announced to each binary client on
 // its cohort subscribe.
 //
-// Id-space partition: the per-connection allocator (wire.js allocWireId) hands out
-// ids 1, 2, 3... and NEVER reclaims them - the counter is monotonic, one id per
-// distinct topic a connection has ever been sent a binary frame for. A connection
-// that is on both ordinary (per-connection-id) topics and shared (global-id) topics
-// keeps ONE id -> topic map, so the two id spaces MUST stay disjoint or the client
-// resolves the wrong topic. Global ids therefore start at SHARED_WIRE_ID_BASE = 2^32:
-// for a per-connection counter to reach that it would need 2^32 live `byName` Map
-// entries (~hundreds of GB), exhausting the worker heap long before - so a
-// per-connection id can never reach a shared one. (The varint encodes the full value
-// with division/multiplication, so a 5-byte id round-trips exactly; the few extra
-// header bytes are paid only by the shared tier, against a large snapshot payload.)
-// A reclaim-on-unsubscribe free-list for the per-connection allocator would bound the
-// counter to the concurrent-subscription cap and make the partition provable rather
-// than heap-bounded; it touches the hot per-connection wire path and is deferred.
+// Id-space partition: parity-partitioned across the entire safe integer space.
+// The per-connection allocator (wire.js allocWireId) hands out positive EVEN
+// ids (2, 4, 6...) and NEVER reclaims them (0 stays reserved for WebTransport
+// datagram implicit room bindings). This table hands out positive ODD ids
+// (1, 3, 5..., stride +2). A connection on both ordinary and shared topics
+// keeps ONE id -> topic map; even and odd spaces are provably disjoint without
+// paying a 5-byte varint header: the first 64 shared topics fit in 1 varint
+// byte (1..127) and the first 8,192 fit in 2 bytes (1..16,383).
 
 import { monotonicNow } from '../runtime.js';
 import { emitOperationalEvent } from '../diagnostic.js';
 import { ADAPTER_ERROR_IDS } from '../error-registry.js';
 
-// First global id. Far above any per-connection id could reach before the worker
-// heap is exhausted (the per-connection allocator is monotonic + unreclaimed); also
-// well above MAX_SUBSCRIPTIONS_PER_CONNECTION, the concurrent-subscription cap.
-export const SHARED_WIRE_ID_BASE = 0x100000000; // 2^32
+// First server-wide shared id (odd parity: 1, 3, 5...). Per-connection ids use
+// even parity (2, 4, 6...), so the two spaces are provably disjoint while
+// keeping the first 64 shared topics in a single varint byte.
+export const SHARED_WIRE_ID_BASE = 1;
 
 /**
  * Create an isolated server-wide wire-id table: capability-agnostic topic -> id with
@@ -48,7 +42,7 @@ export function createSharedWireIdTable() {
 	return {
 		acquire(topic) {
 			let entry = byTopic.get(topic);
-			if (entry === undefined) { entry = { id: nextId++, refs: 0 }; byTopic.set(topic, entry); }
+			if (entry === undefined) { entry = { id: nextId, refs: 0 }; nextId += 2; byTopic.set(topic, entry); }
 			entry.refs++;
 			return entry.id;
 		},

@@ -64,7 +64,7 @@ for (const surface of ['built', 'testing']) {
 				const refused = await command(observer, 'exercise', 'exercised', { id, lane: 'wire', kind: firstKind, mode: 'dropped' });
 				expect(refused.error).toBeNull();
 				const announcement = JSON.parse(Buffer.from(refused.sends[0].hex, 'hex').toString());
-				expect(announcement).toEqual({ type: 'wire-id', topic, id: 1 });
+				expect(announcement).toEqual({ type: 'wire-id', topic, id: 2 });
 				expect(refused.sends[0].result).toBe(2);
 				client.ws._socket.resume();
 				await expect.poll(async () => (await command(observer, 'buffered', 'buffered', { id })).bytes, { timeout: 5000 }).toBe(0);
@@ -74,7 +74,7 @@ for (const surface of ['built', 'testing']) {
 				await waitFor(() => client.frames.some(frame => frame.binary));
 				const delivered = client.frames.filter(frame => frame.binary || frame.parsed?.type === 'wire-id');
 				expect(delivered).toHaveLength(2);
-				expect(delivered[0].parsed).toEqual({ type: 'wire-id', topic, id: 2 });
+				expect(delivered[0].parsed).toEqual({ type: 'wire-id', topic, id: 4 });
 				expect(delivered[1].binary).toBe(true);
 				const decoded = parseBinaryFrame(delivered[1].raw);
 				expect(decoded.topicId).toBe(delivered[0].parsed.id);
@@ -87,7 +87,7 @@ for (const surface of ['built', 'testing']) {
 				await command(observer, 'warm', 'warmed', { id, lane: 'wire', kind: secondKind });
 				await waitFor(() => client.frames.filter(frame => frame.binary).length === 2);
 				expect(client.frames.filter(frame => frame.parsed?.type === 'wire-id')).toHaveLength(1);
-				expect(parseBinaryFrame(client.frames.filter(frame => frame.binary)[1].raw).topicId).toBe(2);
+				expect(parseBinaryFrame(client.frames.filter(frame => frame.binary)[1].raw).topicId).toBe(4);
 			} finally { await close(client); }
 		}, 30000);
 	});

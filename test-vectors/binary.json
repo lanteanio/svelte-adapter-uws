@@ -1,5 +1,5 @@
 {
-  "description": "A server-to-client 0x03 binary topic frame (PROTOCOL.md section 6.1, appendix A). The topicId is at or above 2^32 because it is a shared-cohort id (section 6.2); a decoder using 32-bit varint shifts reads the wrong value. Decode the varints with division / 64-bit-safe math.",
+  "description": "A server-to-client 0x03 binary topic frame (PROTOCOL.md section 6.1, appendix A). The primary vector carries a wide odd topicId above 2^32 so a decoder using 32-bit varint shifts reads the wrong value; decode varints with division / 64-bit-safe math. The noSeq vector exercises bit 7 (0x80) of schemaVersion omitting the seq varint (decoded as seq = 0).",
   "hexFrame": "03018180808010ac02aabbcc",
   "decoded": {
     "tag": 3,
@@ -7,5 +7,16 @@
     "topicId": 4294967297,
     "seq": 300,
     "payloadHex": "aabbcc"
+  },
+  "noSeq": {
+    "description": "A 0x03 binary topic frame with bit 7 (0x80) set on schemaVersion, omitting the seq varint (decoded as seq = 0).",
+    "hexFrame": "038101aabbcc",
+    "decoded": {
+      "tag": 3,
+      "schemaVersion": 1,
+      "topicId": 1,
+      "seq": 0,
+      "payloadHex": "aabbcc"
+    }
   }
 }

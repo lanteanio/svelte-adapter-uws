@@ -17,7 +17,7 @@ const BOUND = 2;
 function createIngressPlane(socket, debug, supported) {
 	let ingressSupported = supported;
 	let ingressNextId = 1;
-	/** @type {Map<number, { kind: string, target: any, state: number, seq: number, reusable: boolean }>} */
+	/** @type {Map<number, { kind: string, target: any, state: number, reusable: boolean }>} */
 	const ingressBindings = new Map();
 	// Volatile drop threshold for ingress sends: above it a frame is dropped
 	// (recovered by the consumer's own reconciliation) rather than growing the
@@ -41,7 +41,7 @@ function createIngressPlane(socket, debug, supported) {
 	// the server's `ingress-ok` confirms support on the new connection.
 	function resetIngress() {
 		ingressSupported = false;
-		for (const b of ingressBindings.values()) { b.state = UNBOUND; b.seq = 0; }
+		for (const b of ingressBindings.values()) b.state = UNBOUND;
 	}
 
 	// Server confirmed it speaks ingress on this connection: announce every
@@ -78,7 +78,7 @@ function createIngressPlane(socket, debug, supported) {
 	 */
 	function bindIngressDest(kind, target, reusable = false) {
 		const id = ingressNextId++;
-		const binding = { kind, target, state: UNBOUND, seq: 0, reusable };
+		const binding = { kind, target, state: UNBOUND, reusable };
 		ingressBindings.set(id, binding);
 		if (ingressSupported) sendIngressAnnounce(id, binding);
 		return {
@@ -103,8 +103,7 @@ function createIngressPlane(socket, debug, supported) {
 				const ws = socket();
 				if (binding.state !== BOUND || ws?.readyState !== SOCKET_OPEN) return false;
 				if (options?.volatile !== false && (ws.bufferedAmount ?? 0) > INGRESS_BACKPRESSURE_BYTES) return true;
-				binding.seq++;
-				ws.send(buildBinaryFrame(schemaVersion, id, binding.seq, payload));
+				ws.send(buildBinaryFrame(schemaVersion, id, 0, payload));
 				return true;
 			},
 			// The server acknowledges only the id. Wait for the earlier response

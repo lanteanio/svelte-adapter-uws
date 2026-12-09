@@ -83,7 +83,7 @@ for (const surface of ['production', 'testing']) {
 			for (const [index, peer] of peers.entries()) {
 				await barrier(peer);
 				const frames = peer.compact.filter(frame => frame.value[0] === 'move');
-				expect(frames.map(frame => frame.topicId)).toEqual([[1, 2, 3, 1, 2][index], [1, 2, 3, 1, 2][index]]);
+				expect(frames.map(frame => frame.topicId)).toEqual([[2, 4, 6, 2, 4][index], [2, 4, 6, 2, 4][index]]);
 				expect(frames.map(frame => [frame.seq, frame.value])).toEqual([[1, ['move', { step: 1 }, 7]], [2, ['move', { step: 2 }, 7]]]);
 				peer.client.close();
 			}
@@ -201,7 +201,7 @@ for (const surface of ['production', 'testing']) {
 				expect(refusedAnnounce).toBe(1);
 				expect(gameRoomUsesJson(userData, room)).toBe(true);
 				expect(gameRoomUsesJson(userData, otherRoom)).toBe(false);
-				expect(allocWireId(userData, WS_TOPIC_IDS, room)).toEqual({ id: pending.id + 2, isNew: true });
+				expect(allocWireId(userData, WS_TOPIC_IDS, room)).toEqual({ id: pending.id + 4, isNew: true });
 				platform.publishGame(null, room, 'second', { x: 3 }, 23);
 				await barrier(target);
 				const json = target.client.frames.flatMap(raw => { try { return [JSON.parse(raw)]; } catch { return []; } });

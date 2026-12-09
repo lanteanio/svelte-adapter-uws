@@ -945,6 +945,7 @@ payload), and MUST NOT emit `0x04` in the ingress direction.
 
 ```
 [0x03][schemaVersion:u8][topicId:varint][seq:varint][payload ...]
+[0x03][schemaVersion|0x80:u8][topicId:varint][payload ...]           (seq == 0)
 [0x04][schemaVersion:u8][topicId:varint][seq:varint][epoch:varint][payload ...]
 ```
 
@@ -953,18 +954,27 @@ payload), and MUST NOT emit `0x04` in the ingress direction.
   frames to connections that did not negotiate `seq.epoch:1`.
 - `0x04` - the generation-tagged egress demux byte (one octet), emitted ONLY by
   the server to connections that negotiated `seq.epoch:1` and ONLY when
-  `seq >= 1`. A receiver MUST reject a `0x04` frame whose `seq` is `0` or whose
-  `epoch` exceeds `4294967295` (uint32).
-- `schemaVersion` - one unsigned byte; the fine gate within a capability token
-  (section 5). A client rejects a version its codec does not implement.
+  `seq >= 1`. A receiver MUST reject a `0x04` frame whose `schemaVersion` byte
+  has bit 7 (`0x80`) set, whose `seq` is `0`, or whose `epoch` exceeds
+  `4294967295` (uint32).
+- `schemaVersion` - one unsigned byte. Bits 0-6 (`0x7f`) carry the 7-bit plugin
+  codec schema version (`0..127`), the fine gate within a capability token
+  (section 5). Bit 7 (`0x80`, `WIRE_FLAG_NO_SEQ`) is a flag on `0x03` frames:
+  when set, the `seq` varint is omitted from the wire header and decodes as
+  `seq == 0`; when clear, the `seq` varint is present (decoders continue to
+  accept legacy bit-7-clear `0x03` frames carrying an explicit `0x00` `seq`
+  varint). Senders SHOULD set bit 7 and omit `seq` whenever `seq == 0` on a
+  `0x03` frame. Bit 7 MUST be clear on `0x04` frames. A client rejects a schema
+  version its codec does not implement.
 - `topicId` - the numeric topic id (egress) or ingress id (section 6.5),
   announced by a `wire-id` frame (section 3.4, 6.2) at or before the first `0x03`
   or `0x04` frame that uses it. See section 6.2 for the id value range.
 - `seq` - the per-topic monotonic sequence number (the same value the JSON
-  envelope carries in `seq`). On `0x03` it is `0` in two cases: the publisher disabled
-  sequencing for the topic, OR the frame is a single-target send that lies
-  outside the topic's sequence space. A client MUST NOT treat a `0` seq as a
-  meaningful position. On `0x04`, `seq` MUST be at least `1`.
+  envelope carries in `seq`). On `0x03` it is `0` (and omitted via bit 7 `0x80`)
+  in three cases: the publisher disabled sequencing for the topic, the frame is
+  a single-target send that lies outside the topic's sequence space, or the
+  frame is an ingress frame (section 6.5). A client MUST NOT treat a `0` seq as
+  a meaningful position. On `0x04`, `seq` MUST be at least `1`.
 - `epoch` (`0x04` only) - the opaque uint32 replay generation token for this
   numbered frame, encoded as an unsigned LEB128 varint.
 - `payload` - opaque codec bytes; the framework does not inspect them. Their
@@ -972,20 +982,27 @@ payload), and MUST NOT emit `0x04` in the ingress direction.
 
 ### 6.2 Topic-id binding and id range
 
-A `0x03` frame carries a numeric `topicId`, never a topic name. `topicId` is an
-unsigned integer up to 2^53-1. A client MUST decode and store it as such (the
-varint decode of section 6.3 uses division, not 32-bit shifts, for this reason):
+A `0x03` or `0x04` frame carries a numeric `topicId`, never a topic name.
+`topicId` is an unsigned integer up to 2^53-1. A client MUST decode and store it
+as such (the varint decode of section 6.3 uses division, not 32-bit shifts, for
+this reason), and resolves any `topicId` strictly through the `wire-id` mappings
+it has recorded rather than assuming a fixed numeric range. The reference server
+partitions its two monotonic id spaces by parity so they remain provably
+disjoint across `1..2^53 - 1` without widening headers:
 
-- **Per-connection ids start at 1.** The server allocates one lazily, on the
+- **Per-connection ids are positive even integers starting at 2 (`2, 4, 6, ...`).**
+  `0` is never allocated because section 14.6 reserves it for the WebTransport
+  datagram implicit room binding. The server allocates an even id lazily, on the
   first binary frame it sends for a topic to a given connection, and announces it
   in a `wire-id` frame on the same ordered socket immediately before that first
   binary frame. The binding resets on reconnect.
-- **Shared (cohort) fan-out ids are large.** A topic promoted to shared fan-out
-  (a cohort of connections receiving one server-encoded frame) announces a
-  SERVER-WIDE id allocated from 2^32 upward - so ids at or above 4294967296 occur
-  in normal operation. A client that stores topic ids in a 32-bit integer, or
-  decodes the varint with 32-bit shifts, WILL break the moment a deployment uses
-  a shared codec.
+- **Shared (cohort) fan-out ids are positive odd integers starting at 1 (`1, 3, 5, ...`).**
+  A topic promoted to shared fan-out (a cohort of connections receiving one
+  server-encoded frame) announces a SERVER-WIDE odd id, keeping the first 64
+  shared topics in a 1-byte varint (`1..127`) and up to 8,192 in 2 bytes. Older
+  servers allocated shared ids from 2^32 upward (4294967296 and above), and a
+  long-lived monotonic counter can exceed 32 bits, so a client MUST still decode
+  and store any `topicId` up to 2^53-1 without 32-bit truncation.
 
 A shared-fan-out `wire-id` is announced at COHORT-JOIN time - at subscribe for
 a topic already promoted to shared fan-out, or at the topic's FIRST shared
@@ -1056,14 +1073,17 @@ off the JSON control envelope (and off the per-frame `JSON.parse` it costs). The
 layout is identical:
 
 ```
-[0x03][schemaVersion:u8][ingressId:varint][seq:varint][payload ...]
+[0x03][schemaVersion|0x80:u8][ingressId:varint][payload ...]         (seq omitted, default)
+[0x03][schemaVersion:u8][ingressId:varint][seq:varint][payload ...]  (explicit seq, legacy)
 ```
 
 The only reinterpretation is the id slot: it carries a client-allocated *ingress
 id*, bound to a destination by an `ingress-bind` frame (section 3.8) and confirmed
-by `ingress-bound` before the first `0x03` ingress frame. `schemaVersion` selects
-the destination codec's payload revision; `seq` is a per-binding monotonic counter
-(`0` allowed); `payload` is the consumer's encoded value, opaque to the framework.
+by `ingress-bound` before the first `0x03` ingress frame. `schemaVersion` (bits
+0-6) selects the destination codec's payload revision; the reference client sets
+bit 7 (`0x80`, section 6.1) to omit the `seq` varint (`seq == 0`), while servers
+continue to accept bit-7-clear frames carrying an explicit `seq` varint;
+`payload` is the consumer's encoded value, opaque to the framework.
 
 The ingress id space is client-allocated and per-connection (starting at 1), fully
 separate from the server-allocated topic-id space of the egress direction, so the
@@ -1098,7 +1118,8 @@ registered as the ingress kind **`game:1`** - it introduces no new leading byte
 and no new framing:
 
 ```
-[0x03][schemaVersion:u8][ingressId:varint][seq:varint][payload ...]
+[0x03][schemaVersion|0x80:u8][ingressId:varint][payload ...]         (seq omitted, default)
+[0x03][schemaVersion:u8][ingressId:varint][seq:varint][payload ...]  (explicit seq, legacy)
 ```
 
 - The client `ingress-bind`s an id to kind `game:1` with **no `target`** (the
@@ -1109,9 +1130,10 @@ and no new framing:
   generic codec the `smooth.command:1` kind also uses, so the ingress seam stays
   one codec table): the array `[event, data]`, or `[event, data, id]` when the
   client supplied an input id. A decoded non-array, or a `game`-with-no-grant, is a
-  denial (below), never a crash. The frame's `seq` slot is the per-binding ingress
-  counter (section 6.5); the authoritative ROOM seq is the one the server stamps on
-  fan-out, as in the JSON lane.
+  denial (below), never a crash. The frame's `seq` slot is omitted via bit 7
+  (`0x80`) by default (or carries an explicit legacy ingress counter, section 6.5);
+  the authoritative ROOM seq is the one the server stamps on fan-out, as in the
+  JSON lane.
 - Decode routes to the same server primitive the JSON lane calls
   (`platform.publishGame(ws, grant, event, data, id)`), so the fan-out is
   byte-identical to the JSON lane's fan-out: the JSON lane is the conformance
@@ -1185,7 +1207,7 @@ shared `0x03` ingress transport (section 6.5), registered as ingress kind
 **`cursor.move:1`**:
 
 ```
-[0x03][schemaVersion:u8][ingressId:varint][seq:varint][x:f64][y:f64]
+[0x03][schemaVersion|0x80:u8][ingressId:varint][x:f64][y:f64]
 ```
 
 - The client `ingress-bind`s a per-connection id to kind `cursor.move:1` with
@@ -1194,8 +1216,9 @@ shared `0x03` ingress transport (section 6.5), registered as ingress kind
   target shape is refused with `ingress-refused` (section 3.8).
 - `schemaVersion` is `1`. `payload` is exactly 16 bytes: two big-endian
   IEEE-754 `f64` values (`x` then `y`, section 6.3), preserving finite JS
-  numbers bit-for-bit without float32 narrowing (20 bytes total on the wire
-  when `ingressId` and `seq` fit in one varint byte each).
+  numbers bit-for-bit without float32 narrowing (19 bytes total on the wire
+  when `ingressId` fits in one varint byte and `seq` is omitted via bit 7
+  `0x80`, or 20 bytes with an explicit 1-byte `seq` varint).
 - A frame with an unknown `schemaVersion`, byte length other than 16, or a
   non-finite decoded float (`NaN` or `Infinity`) is dropped.
 - A valid frame decodes to the logical message
@@ -2476,9 +2499,10 @@ Reading the `0x03` frame byte by byte:
 - `01` - schema version 1.
 - `81 80 80 80 10` - `topicId` varint. LEB128, least-significant byte first,
   continuation bit `0x80`: `0x01 + (0x00<<7) + (0x00<<14) + (0x00<<21) + (0x10<<28)`
-  = `1 + (16 * 2^28)` = `4294967297`. This id is at or above 2^32 because
-  `arena:1` is a shared-cohort topic (section 6.2) - a client decoding this with
-  32-bit shifts would read the wrong number.
+  = `1 + (16 * 2^28)` = `4294967297`. This wide odd id sits above 2^32
+  (exercising the legacy shared-cohort base and long-lived monotonic counters,
+  section 6.2) - a client decoding this with 32-bit shifts would read the wrong
+  number.
 - `AC 02` - `seq` varint: `0x2C + (0x02<<7)` = `44 + 256` = `300`.
 - `AA BB CC` - payload, opaque to the framework (the `smooth.protocol:1` codec's
   own bytes).

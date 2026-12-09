@@ -1,5 +1,5 @@
 {
-  "description": "A server-to-client 0x04 binary topic frame carrying a uint32 replay generation token (PROTOCOL.md section 6.1, gated by seq.epoch:1). The topicId is above 2^32 (a shared-cohort id, section 6.2). Decoders MUST reject 0x04 frames with seq === 0 or epoch outside uint32.",
+  "description": "A server-to-client 0x04 binary topic frame carrying a uint32 replay generation token (PROTOCOL.md section 6.1, gated by seq.epoch:1). The wide odd topicId sits above 2^32 (section 6.2) so decoders using 32-bit varint shifts fail. Decoders MUST reject 0x04 frames with bit 7 set on schemaVersion, seq === 0, or epoch outside uint32.",
   "hexFrame": "04018180808010ac0211aabbcc",
   "decoded": {
     "tag": 4,
@@ -17,6 +17,10 @@
     {
       "reason": "0x04 epoch exceeds uint32",
       "hexFrame": "04018180808010ac028080808010aabbcc"
+    },
+    {
+      "reason": "0x04 forbids bit 7 (WIRE_FLAG_NO_SEQ) on schemaVersion",
+      "hexFrame": "0481010111aabbcc"
     }
   ]
 }

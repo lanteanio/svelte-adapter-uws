@@ -740,8 +740,10 @@ describe('tenant resolution', () => {
 
 describe('binaryFrameChargeBytes', () => {
 	it('prices the frame header plus payload with a varint seq', () => {
-		// tag + schemaVersion + 1-byte topic id + 1-byte seq + payload
-		expect(binaryFrameChargeBytes(10, 0)).toBe(14);
+		// Unsequenced (seq === 0): tag + schemaVersion|0x80 + 1-byte topic id + payload (no seq varint)
+		expect(binaryFrameChargeBytes(10, 0)).toBe(13);
+		// Sequenced: tag + schemaVersion + 1-byte topic id + 1-byte seq + payload
+		expect(binaryFrameChargeBytes(10, 1)).toBe(14);
 		expect(binaryFrameChargeBytes(10, 127)).toBe(14);
 		// A two-byte seq varint widens the header by one.
 		expect(binaryFrameChargeBytes(10, 128)).toBe(15);
