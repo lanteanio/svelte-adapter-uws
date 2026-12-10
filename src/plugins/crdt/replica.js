@@ -715,10 +715,89 @@ function mergeNormalizedClientLists(left, right) {
 const MAX_PREVIEWED_CASCADE_ITEMS = 64;
 const CASCADE_GROWTH_BYTES_PER_ITEM = 128;
 
+/** @type {WeakMap<Uint8Array, Map<number, number> | null>} */
+const PENDING_FLOORS = new WeakMap();
+
+/**
+ * Lowest pending clock per client of one retained pending buffer (struct
+ * starts for `pendingStructs.update`, range starts for `pendingDs`), decoded
+ * once per buffer. `null` when the buffer does not decode.
+ * @param {Uint8Array} buffer
+ * @param {boolean} deletes
+ * @returns {Map<number, number> | null}
+ */
+function pendingFloor(buffer, deletes) {
+	const cached = PENDING_FLOORS.get(buffer);
+	if (cached !== undefined) return cached;
+	/** @type {Map<number, number> | null} */
+	let floor = new Map();
+	/** @param {Map<number, number>} map @param {number} client @param {number} clock */
+	const lower = (map, client, clock) => {
+		const min = map.get(client);
+		if (min === undefined || clock < min) map.set(client, clock);
+	};
+	try {
+		const decoded = Y.decodeUpdateV2(buffer);
+		if (deletes) {
+			for (const [client, ranges] of decoded.ds.clients) {
+				for (let i = 0; i < ranges.length; i++) lower(floor, client, ranges[i].clock);
+			}
+		} else {
+			for (const struct of decoded.structs) {
+				if (!(struct instanceof Y.Skip)) lower(floor, struct.id.client, struct.id.clock);
+			}
+		}
+	} catch {
+		floor = null;
+	}
+	PENDING_FLOORS.set(buffer, floor);
+	return floor;
+}
+
+/**
+ * Upper bound on what retained pending buffers add to a replica's retained
+ * bytes on top of the canonical encoding of its integrated history alone,
+ * which `encodeStateAsUpdate` merges with both buffers. Per client the
+ * integrated run is contiguous from clock 0. A pending run past its end
+ * costs at most one Skip between the two (one tag and one safe varuint,
+ * nine bytes); spare eight bytes cover growth of the client count. A pending
+ * struct that starts inside the integrated run is dropped or sliced by the
+ * merge, and a slice can re-encode one struct per side with a new left
+ * origin (two safe varuints): 32 bytes per such struct. A merged delete set
+ * is the union of both range lists, where shared client headers and
+ * coalesced ranges only shrink it, with eight more spare bytes. The raw
+ * buffers are retained as well and count once more. The charge holds for
+ * any later integrated history while both buffers stay untouched and no
+ * client clock moves past its lowest pending struct, so no new struct
+ * starts inside the integrated run.
+ * @param {Uint8Array | null} structs `pendingStructs.update` (V2)
+ * @param {Uint8Array | null} deletes `pendingDs` (V2)
+ * @param {import('yjs').Doc['store']} store
+ * @returns {number} the charge, or -1 when a buffer does not convert
+ */
+function pendingChargeOf(structs, deletes, store) {
+	let charge = 0;
+	if (structs !== null) {
+		const snapshot = Y.convertUpdateFormatV2ToV1(structs);
+		const clients = readStrictVarUint(snapshot, { pos: 0 });
+		if (clients < 1) return -1;
+		let inside = 0;
+		for (const struct of Y.decodeUpdateV2(structs).structs) {
+			if (!(struct instanceof Y.Skip) && struct.id.clock < Y.getState(store, struct.id.client)) inside++;
+		}
+		charge += snapshot.byteLength + clients * 9 + 8 + inside * 32 + structs.byteLength;
+	}
+	if (deletes !== null) {
+		charge += Y.convertUpdateFormatV2ToV1(deletes).byteLength + 8 + deletes.byteLength;
+	}
+	return charge;
+}
+
 const INVALID_UPDATE_ANALYSIS = Object.freeze({
 	valid: false,
 	noop: false,
 	createsPending: false,
+	touchesPending: false,
 	hasComplexDelete: false,
 	cascadeItems: 0,
 	numStructs: 0,
@@ -729,6 +808,7 @@ const EMPTY_UPDATE_ANALYSIS = Object.freeze({
 	valid: true,
 	noop: true,
 	createsPending: false,
+	touchesPending: false,
 	hasComplexDelete: false,
 	cascadeItems: 0,
 	numStructs: 0,
@@ -739,6 +819,7 @@ const TEXT_INSERT_ANALYSIS = Object.freeze({
 	valid: true,
 	noop: false,
 	createsPending: false,
+	touchesPending: false,
 	hasComplexDelete: false,
 	cascadeItems: 0,
 	numStructs: 1,
@@ -866,7 +947,9 @@ function isAnchoredTextInsert(u8, doc) {
  *
  * Also reports in O(u8.length) whether the update is a guaranteed no-op
  * (`noop`), whether it would create unintegrated pending structs/deletes
- * (`createsPending`), whether it needs exact staging for a complex delete
+ * (`createsPending`), whether applying it would retry, apply or reach
+ * past retained pending structs/deletes (`touchesPending`), whether it needs
+ * exact staging for a complex delete
  * (`hasComplexDelete`), and its struct/delete counts for the conservative
  * direct-apply byte bound.
  *
@@ -876,6 +959,7 @@ function isAnchoredTextInsert(u8, doc) {
  *   valid: boolean,
  *   noop: boolean,
  *   createsPending: boolean,
+ *   touchesPending: boolean,
  *   clockGap?: Y.ID | null,
  *   hasComplexDelete: boolean,
  *   cascadeItems?: number,
@@ -1223,7 +1307,39 @@ function analyzeUpdate(u8, doc) {
 	const pass1 = simulateIntegrate(incomingByClient);
 	if (!pass1.ok) return INVALID_UPDATE_ANALYSIS;
 
+	// Whether applying this update would touch the retained pending buffers
+	// or move past their charge (pendingChargeOf): a pending delete range
+	// whose client clock it reaches (Yjs re-reads `pendingDs` after every
+	// update), a client clock moved past its lowest pending struct, or a
+	// pending struct retry once a missing clock is reached.
+	let touchesPending = false;
+	if (doc.store.pendingDs) {
+		const floor = pendingFloor(doc.store.pendingDs, true);
+		if (floor === null) {
+			touchesPending = true;
+		} else {
+			for (const [client, clock] of floor) {
+				if (clock < vGetState(client)) {
+					touchesPending = true;
+					break;
+				}
+			}
+		}
+	}
 	const pending = doc.store.pendingStructs;
+	if (pending && !touchesPending) {
+		const floor = pendingFloor(pending.update, false);
+		if (floor === null) {
+			touchesPending = true;
+		} else {
+			for (const [client, clock] of virtualState) {
+				if (clock > (floor.get(client) ?? Infinity)) {
+					touchesPending = true;
+					break;
+				}
+			}
+		}
+	}
 	if (pending) {
 		let retry = false;
 		for (const [client, clock] of pending.missing) {
@@ -1233,6 +1349,7 @@ function analyzeUpdate(u8, doc) {
 			}
 		}
 		if (retry) {
+			touchesPending = true;
 			let pendingDecoded;
 			try {
 				pendingDecoded = Y.decodeUpdateV2(pending.update);
@@ -1294,7 +1411,10 @@ function analyzeUpdate(u8, doc) {
 					if (!(st instanceof Y.Item) || st.content instanceof Y.ContentDoc) {
 						hasComplexDelete = true;
 					} else if (st.content instanceof Y.ContentType && !hasComplexDelete) {
-						if (decoded.structs.length !== 0 || doc.store.pendingStructs || doc.store.pendingDs) {
+						// Retained pending structures stay out of the cascade:
+						// an update that would retry or apply them takes
+						// exact staging (`touchesPending`).
+						if (decoded.structs.length !== 0) {
 							hasComplexDelete = true;
 						} else {
 							const count = countCascadeItems(st.content.type, MAX_PREVIEWED_CASCADE_ITEMS - cascadeItems);
@@ -1314,6 +1434,7 @@ function analyzeUpdate(u8, doc) {
 		valid: true,
 		noop,
 		createsPending,
+		touchesPending,
 		clockGap: createsPending && !hasComplexDelete && !doc.store.pendingDs && numDeleteRanges === 0 &&
 			decoded.structs.length === 1 && first instanceof Y.Item &&
 			first.id.clock > Y.getState(doc.store, first.id.client) ? first.id : null,
@@ -1536,6 +1657,8 @@ export function createCrdtAuthority(options = {}) {
 	 *   docBytesBound: number,
 	 *   docBytesExact: boolean,
 	 *   pendingBaseBytesBound: number | null,
+	 *   pendingBaseExact: boolean,
+	 *   pendingChargeBytes: number,
 	 *   cachedEncoded: Uint8Array | null,
 	 *   refs: number,
 	 *   loading: Promise<void> | null,
@@ -1890,6 +2013,8 @@ export function createCrdtAuthority(options = {}) {
 			docBytesBound: EMPTY_DOC_ENCODED_BYTES,
 			docBytesExact: true,
 			pendingBaseBytesBound: null,
+			pendingBaseExact: false,
+			pendingChargeBytes: 0,
 			cachedEncoded: null,
 			refs: 0,
 			loading: null,
@@ -2127,6 +2252,40 @@ export function createCrdtAuthority(options = {}) {
 	}
 
 	/**
+	 * Measure the integrated history alone, with both pending buffers set
+	 * aside for one encode, and the fixed charge of those buffers. Leaves
+	 * `pendingBaseBytesBound` null when a buffer does not convert, which keeps
+	 * later updates on exact staging.
+	 * @param {TopicRecord} rec
+	 */
+	function measurePendingBase(rec) {
+		const store = rec.doc.store;
+		const structs = store.pendingStructs;
+		const deletes = store.pendingDs;
+		rec.pendingBaseBytesBound = null;
+		rec.pendingBaseExact = false;
+		let integrated;
+		let charge;
+		try {
+			store.pendingStructs = null;
+			store.pendingDs = null;
+			try {
+				integrated = Y.encodeStateAsUpdate(rec.doc).byteLength;
+			} finally {
+				store.pendingStructs = structs;
+				store.pendingDs = deletes;
+			}
+			charge = pendingChargeOf(structs?.update ?? null, deletes, store);
+		} catch {
+			return;
+		}
+		if (charge < 0) return;
+		rec.pendingBaseBytesBound = integrated;
+		rec.pendingBaseExact = true;
+		rec.pendingChargeBytes = charge;
+	}
+
+	/**
 	 * Preview a single item whose own client clock is ahead of the replica.
 	 * Yjs parks it before inspecting its other dependencies, so the preview
 	 * needs only the pending buffer from earlier clock gaps.
@@ -2141,19 +2300,14 @@ export function createCrdtAuthority(options = {}) {
 		try {
 			const addition = Y.convertUpdateFormatV1ToV2(u8);
 			const update = previous === null ? addition : Y.mergeUpdatesV2([previous.update, addition]);
-			// The integrated history and pending suffix do not overlap. Their
-			// V1 merge adds at most one Skip per pending client between the
-			// two histories (one tag and one safe varuint). The spare eight
-			// bytes cover growth of the total client count.
-			const pendingSnapshot = Y.convertUpdateFormatV2ToV1(update);
-			const clients = readStrictVarUint(pendingSnapshot, { pos: 0 });
-			if (clients < 1) return null;
-			const bound = baseBytes + pendingSnapshot.byteLength + clients * 9 + 8 + update.byteLength;
+			const charge = pendingChargeOf(update, null, rec.doc.store);
+			if (charge < 0) return null;
+			const bound = baseBytes + charge;
 			const missing = new Map(previous?.missing);
 			// A retry becomes possible once the stored clock exceeds this gap.
 			const missingClock = Math.min(missing.get(gap.client) ?? gap.clock, gap.clock - 1);
 			missing.set(gap.client, missingClock);
-			return { pending: { missing, update }, bound, baseBytes };
+			return { pending: { missing, update }, bound, baseBytes, charge };
 		} catch {
 			return null;
 		}
@@ -2227,15 +2381,20 @@ export function createCrdtAuthority(options = {}) {
 			if (u8.length <= MAX_CACHED_NOOP_BYTES) rec.lastNoop = new Uint8Array(u8);
 			return { ok: true, applied: false, bytes: null, code: 'DUPLICATE', documentBytes: reportedBytes };
 		}
-		// Fast path: when no pending structs/deletes exist or would be created,
-		// cascading deletes have a conservative bound, and the post-merge upper
-		// bound stays within maxDocumentBytes, apply directly to rec.doc
-		// in O(u8.length) with zero full-doc clone or encode.
+		// Fast path: when the update neither creates pending structs/deletes
+		// nor retries or applies retained ones, cascading deletes have a
+		// conservative bound, and the post-merge upper bound stays within
+		// maxDocumentBytes, apply directly to rec.doc in O(u8.length) with
+		// zero full-doc clone or encode.
+		const store = rec.doc.store;
+		const keptStructs = store.pendingStructs;
+		const keptStructsUpdate = keptStructs?.update ?? null;
+		const keptDeletes = store.pendingDs;
+		const holdsPending = keptStructs !== null || keptDeletes !== null;
 		const directEligible =
-			!rec.doc.store.pendingStructs &&
-			!rec.doc.store.pendingDs &&
 			!analysis.createsPending &&
-			!analysis.hasComplexDelete;
+			!analysis.hasComplexDelete &&
+			!(holdsPending && analysis.touchesPending);
 		if (directEligible) {
 			// A delete-only cascade never splits a descendant or introduces
 			// content. Charge each visited whole item for a potential new
@@ -2245,13 +2404,37 @@ export function createCrdtAuthority(options = {}) {
 			const expansion =
 				u8.byteLength * 8 + analysis.numStructs * 128 + analysis.numDeleteRanges * 160 +
 				(analysis.cascadeItems ?? 0) * CASCADE_GROWTH_BYTES_PER_ITEM + 256;
-			if (rec.docBytesBound + expansion > maxDocumentBytes && !rec.docBytesExact) {
-				// Re-tighten to exact bytes once (caching the encoded snapshot so
-				// if staging is still required below, rec.doc is not re-encoded).
-				refreshExactBytes(rec, true);
+			// Retained pending buffers stay untouched by such an update, so
+			// only the integrated history grows, by at most `expansion` as on
+			// a pending-free replica. The retained total then stays within
+			// that history's own bound plus the buffers' fixed charge
+			// (pendingChargeOf), which needs no full encode per update.
+			let base;
+			let charge = 0;
+			if (holdsPending) {
+				if (rec.pendingBaseBytesBound === null || (
+					!rec.pendingBaseExact &&
+					rec.pendingBaseBytesBound + expansion + rec.pendingChargeBytes > maxDocumentBytes
+				)) {
+					measurePendingBase(rec);
+				}
+				base = rec.pendingBaseBytesBound;
+				charge = rec.pendingChargeBytes;
+			} else {
+				if (rec.docBytesBound + expansion > maxDocumentBytes && !rec.docBytesExact) {
+					// Re-tighten to exact bytes once (caching the encoded snapshot so
+					// if staging is still required below, rec.doc is not re-encoded).
+					refreshExactBytes(rec, true);
+				}
+				base = rec.docBytesBound;
 			}
-			if (rec.docBytesBound + expansion <= maxDocumentBytes) {
+			if (base !== null && base + expansion + charge <= maxDocumentBytes) {
 				let transaction;
+				let strayDeletes = null;
+				// Yjs re-reads and re-encodes `pendingDs` after every update.
+				// With no range reachable that pass changes nothing, so the
+				// buffer sits out and keeps exactly the bytes it was charged.
+				store.pendingDs = null;
 				try {
 					transaction = Y.transact(rec.doc, tx => {
 						Y.applyUpdate(rec.doc, u8, REMOTE_ORIGIN);
@@ -2259,17 +2442,36 @@ export function createCrdtAuthority(options = {}) {
 					}, REMOTE_ORIGIN);
 				} catch {
 					return { ok: false, applied: false, bytes: null, code: 'MALFORMED_UPDATE', documentBytes: rec.docBytesExact ? rec.docBytes : rec.docBytesBound };
+				} finally {
+					strayDeletes = store.pendingDs;
+					store.pendingDs = strayDeletes === null || keptDeletes === null
+						? strayDeletes ?? keptDeletes
+						: Y.mergeUpdatesV2([strayDeletes, keptDeletes]);
 				}
+				const drifted = strayDeletes !== null || store.pendingStructs !== keptStructs ||
+					(store.pendingStructs?.update ?? null) !== keptStructsUpdate;
 				let changed = transaction.changed.size > 0 || transaction.deleteSet.clients.size > 0;
 				if (!changed) for (const [client, clock] of transaction.afterState) {
 					if (transaction.beforeState.get(client) !== clock) { changed = true; break; }
 				}
-				if (!changed) {
+				if (!changed && !drifted) {
 					if (u8.length <= MAX_CACHED_NOOP_BYTES) rec.lastNoop = new Uint8Array(u8);
 					return { ok: true, applied: false, bytes: null, code: 'DUPLICATE', documentBytes: rec.docBytesExact ? rec.docBytes : rec.docBytesBound };
 				}
-				rec.docBytesBound += expansion;
-				rec.docBytesExact = false;
+				if (drifted) {
+					// Reachable only if the analysis misjudged pending state:
+					// drop the stale charge and return to measured bytes.
+					rec.pendingBaseBytesBound = null;
+					refreshExactBytes(rec);
+				} else if (holdsPending) {
+					rec.pendingBaseBytesBound += expansion;
+					rec.pendingBaseExact = false;
+					rec.docBytesBound = rec.pendingBaseBytesBound + charge;
+					rec.docBytesExact = false;
+				} else {
+					rec.docBytesBound += expansion;
+					rec.docBytesExact = false;
+				}
 				recordAdmission(topic, rec);
 				return { ok: true, applied: true, bytes: u8, code: null, documentBytes: rec.docBytesExact ? rec.docBytes : rec.docBytesBound };
 			}
@@ -2282,8 +2484,12 @@ export function createCrdtAuthority(options = {}) {
 					return { ok: true, applied: false, bytes: null, code: 'DUPLICATE', documentBytes: reportedBytes };
 				}
 				if (preview.bound <= maxDocumentBytes) {
+					// A pending-free replica's whole retained size is its
+					// integrated history, exact when its total was exact.
+					if (keptStructs === null) rec.pendingBaseExact = rec.docBytesExact;
 					rec.doc.store.pendingStructs = preview.pending;
 					rec.pendingBaseBytesBound = preview.baseBytes;
+					rec.pendingChargeBytes = preview.charge;
 					rec.docBytesBound = preview.bound;
 					rec.docBytesExact = false;
 					recordAdmission(topic, rec);
@@ -2346,6 +2552,11 @@ export function createCrdtAuthority(options = {}) {
 			rec.docBytesBound = next.totalBytes;
 			rec.docBytesExact = true;
 			rec.pendingBaseBytesBound = null;
+			if (staged.store.pendingStructs !== null || staged.store.pendingDs !== null) {
+				// Price the pending buffers once here, so later updates that
+				// leave them alone keep the fast path without an encode.
+				measurePendingBase(rec);
+			}
 			recordAdmission(topic, rec, next.encoded);
 			return { ok: true, applied: true, bytes: u8, code: null, documentBytes: next.totalBytes };
 		} finally {

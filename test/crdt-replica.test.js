@@ -2152,6 +2152,102 @@ describe('document and update byte budgets', () => {
 		}
 	});
 
+	// One frame that leaves pending state behind (a struct past its client's
+	// clock, a struct anchored on a client the replica has never seen, or a
+	// delete of a range nobody has written yet) must not push every later
+	// unrelated edit through a full-document rebuild. The encode counter is
+	// the rebuild witness: the staged path encodes the replica at least once.
+	it.each(['clock gap', 'unknown origin', 'unknown range delete'])(
+		'keeps unrelated edits off the staged rebuild while a %s stays pending',
+		async (kind) => {
+			const editor = new Y.Doc();
+			const notes = editor.getText('notes');
+			const root = editor.getMap('root');
+			notes.insert(0, 'Agenda for the planning meeting. '.repeat(64));
+			root.set('owner', 'ops');
+			for (let i = 0; i < 3; i++) {
+				const entry = new Y.Map();
+				root.set('entry:' + i, entry);
+				entry.set('n', i);
+			}
+			const initial = Y.encodeStateAsUpdate(editor);
+			const peer = new Y.Doc();
+			const origin = new Y.Doc();
+			let missing;
+			let frame;
+			if (kind === 'clock gap') {
+				const text = peer.getText('notes');
+				missing = captureUpdate(peer, () => text.insert(0, 'early '));
+				frame = captureUpdate(peer, () => text.insert(text.length, 'late'));
+			} else if (kind === 'unknown origin') {
+				missing = captureUpdate(origin, () => origin.getText('notes').insert(0, 'anchor'));
+				Y.applyUpdate(peer, missing);
+				frame = captureUpdate(peer, () => peer.getText('notes').insert(3, 'ed'));
+			} else {
+				missing = captureUpdate(peer, () => peer.getText('notes').insert(0, 'draft'));
+				frame = captureUpdate(peer, () => peer.getText('notes').delete(0, 5));
+			}
+			const reference = new Y.Doc();
+			Y.applyUpdate(reference, initial);
+			const retainedBytes = () => Y.encodeStateAsUpdate(reference).byteLength
+				+ (reference.store.pendingStructs?.update.byteLength ?? 0)
+				+ (reference.store.pendingDs?.byteLength ?? 0);
+			Y.applyUpdate(reference, frame);
+			expect(reference.store.pendingStructs !== null || reference.store.pendingDs !== null).toBe(true);
+			const authority = createCrdtAuthority({ persist: { load: async () => initial } });
+			// Its ceiling is the exact retained size once the frame is merged.
+			const tight = createCrdtAuthority({
+				maxDocumentBytes: retainedBytes(),
+				persist: { load: async () => initial }
+			});
+			try {
+				await authority.acquire('t');
+				await tight.acquire('t');
+				expect(authority.admitUpdate('t', frame)).toMatchObject({ ok: true, applied: true });
+				expect(tight.admitUpdate('t', frame)).toMatchObject({ ok: true, applied: true });
+				const tightBefore = tight.diff('t');
+				const edits = [
+					() => notes.insert(0, '!'),
+					() => root.set('owner', 'platform'),
+					() => root.delete('entry:0'),
+					() => notes.insert(notes.length, ' Done.')
+				];
+				for (const [i, edit] of edits.entries()) {
+					const update = captureUpdate(editor, edit);
+					if (i === 0) {
+						// The ceiling still holds with pending state retained,
+						// and a refusal leaves the replica untouched.
+						expect(tight.admitUpdate('t', update)).toMatchObject({ ok: false, code: 'DOCUMENT_TOO_LARGE' });
+						expect(tight.diff('t')).toEqual(tightBefore);
+					}
+					const encodes = Y.encodeStateAsUpdate.mock.calls.length;
+					const result = authority.admitUpdate('t', update);
+					expect(result).toMatchObject({ ok: true, applied: true });
+					expect(Y.encodeStateAsUpdate.mock.calls).toHaveLength(encodes);
+					Y.applyUpdate(reference, update);
+					expect(result.documentBytes).toBeGreaterThanOrEqual(retainedBytes());
+				}
+				expect(authority.documentBytes('t')).toBe(retainedBytes());
+				expect(authority.diff('t')).toEqual(Y.encodeStateAsUpdate(reference));
+
+				// Filling the hole integrates the pending state exactly as Yjs does.
+				expect(authority.admitUpdate('t', missing)).toMatchObject({ ok: true, applied: true });
+				Y.applyUpdate(reference, missing);
+				expect(reference.store.pendingStructs).toBeNull();
+				expect(reference.store.pendingDs).toBeNull();
+				expect(authority.diff('t')).toEqual(Y.encodeStateAsUpdate(reference));
+				expect(authority.documentBytes('t')).toBe(retainedBytes());
+			} finally {
+				authority.destroy();
+				tight.destroy();
+				editor.destroy();
+				peer.destroy();
+				origin.destroy();
+				reference.destroy();
+			}
+		}
+	);
+
 	it('bounds repeated unique-update growth (10x 100 KiB reproducer) under the default 1 MiB ceiling with zero partial mutation', async () => {
 		let stores = 0;
 		const auth = createCrdtAuthority({
