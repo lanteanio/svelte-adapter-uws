@@ -313,8 +313,21 @@ describe('every surface hands its control sender to the shared routes', () => {
 		// ~1.8x under-charge the production sites no longer have.
 		const testing = read('../src/testing.js');
 		expectStatement(testing, 'const result = sendControlT(ws, wireIdAnnounce(topic, id), gameAnnouncementReceipt(ud, topic, id));', 'testing.js ensureWireIdT');
-		expectStatement(testing, 'if (sendControlT(ws, wireIdAnnounce(topic, id)) === 2) {', 'testing.js joinCohortT');
-		expect(testing).not.toMatch(/sendOutboundT\(ws, wireIdAnnounce/);
+		// The cohort path builds a single announce, or a wire-id-batch when it
+		// also retires ids, and sends whichever it built through the charged sender.
+		expectStatementBlock(testing, [
+			'const frame = wantsBatch && retireIds !== null && retireIds.length > 0',
+			'? wireIdBatchFrame([[topic, id]], retireIds)',
+			': wireIdAnnounce(topic, id);',
+			'if (sendControlT(ws, frame) === 2) {'
+		], 'testing.js joinCohortT');
+		expectStatementBlock(testing, [
+			'const frame = (pairs.length === 1 && retireIds.length === 0)',
+			'? wireIdAnnounce(pairs[0][0], pairs[0][1])',
+			': wireIdBatchFrame(pairs, retireIds.length > 0 ? retireIds : null);',
+			'const res = sendControlT(ws, frame);'
+		], 'testing.js joinCohortsBatchT');
+		expect(testing).not.toMatch(/sendOutboundT\(ws, wireId(Announce|BatchFrame|RetireFrame)\(/);
 	});
 
 	it('the dev plugin answers the JSON game lane through its budgeted sender', () => {
