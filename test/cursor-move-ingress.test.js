@@ -203,7 +203,7 @@ describe('cursor.move:1 float64 codec & wire byte budget', () => {
 		const coords = { x: 156.25, y: 82.5 };
 		const jsonBytes = Buffer.byteLength(JSON.stringify({ type: 'cursor', topic: uuidRoom, data: coords }));
 		const payload = encodeCursorMove(coords);
-		const noSeqFrame = buildBinaryFrame(CURSOR_MOVE_SCHEMA_VERSION, 1, 0, payload);
+		const noSeqFrame = buildBinaryFrame(CURSOR_MOVE_SCHEMA_VERSION | WIRE_FLAG_NO_SEQ, 1, 0, payload);
 		const wireFrame = buildBinaryFrame(CURSOR_MOVE_SCHEMA_VERSION, 1, 1, payload);
 
 		expect(jsonBytes).toBe(93);
@@ -217,7 +217,7 @@ describe('cursor.move:1 float64 codec & wire byte budget', () => {
 
 		const longerCoords = { x: 156.251234, y: 82.512345 };
 		const longerJsonBytes = Buffer.byteLength(JSON.stringify({ type: 'cursor', topic: uuidRoom, data: longerCoords }));
-		const longerWireFrame = buildBinaryFrame(CURSOR_MOVE_SCHEMA_VERSION, 1, 0, encodeCursorMove(longerCoords));
+		const longerWireFrame = buildBinaryFrame(CURSOR_MOVE_SCHEMA_VERSION | WIRE_FLAG_NO_SEQ, 1, 0, encodeCursorMove(longerCoords));
 		expect(longerJsonBytes).toBe(102);
 		expect(longerWireFrame.byteLength).toBe(19);
 
@@ -1240,7 +1240,41 @@ describe('cursor client move() fallback, bounded binding cap, and backpressure (
 		const resumed = sock.sent.slice(beforeResume);
 		expect(resumed).toHaveLength(1);
 		expect(resumed[0]).toBeInstanceOf(Uint8Array);
-		expect(resumed[0].byteLength).toBe(19);
+		// The legacy ingress-ok confirms ingress but not wire.noseq:1, so the
+		// frame keeps its explicit zero seq.
+		expect(resumed[0].byteLength).toBe(20);
+	});
+
+	it.each([
+		['a hello-ok that answers wire.noseq:1', { noSeq: true }, 19, CURSOR_MOVE_SCHEMA_VERSION | WIRE_FLAG_NO_SEQ],
+		['a hello-ok without noSeq, as a server that predates the short layout sends', {}, 20, CURSOR_MOVE_SCHEMA_VERSION]
+	])('omits the zero seq on ingress only after %s', async (_label, fields, bytes, versionByte) => {
+		const { flushRaf } = setupMockEnv();
+		const { connect } = await import('../src/client.js');
+		const { move } = await import('../src/plugins/cursor/client.js');
+
+		activeConn = connect({ url: 'ws://app.test/ws' });
+		await sleep(10);
+		const sock = MockIngressSocket.last;
+		const hello = JSON.parse(sock.sent.find((f) => typeof f === 'string' && f.includes('"hello"')));
+		expect(hello.caps).toContain('wire.noseq:1');
+		sock.receive({ type: 'hello-ok', t: 1, unsubscribeBatch: true, ingress: true, ...fields });
+
+		move('noseq-room', { x: 1, y: 2 });
+		const bind = sock.sent
+			.filter((f) => typeof f === 'string')
+			.map((m) => JSON.parse(m))
+			.find((m) => m.type === 'ingress-bind' && m.kind === CURSOR_MOVE_INGRESS_KIND);
+		sock.receive({ type: 'ingress-bound', id: bind.id });
+		flushRaf();
+		const before = sock.sent.length;
+		move('noseq-room', { x: 3, y: 4 });
+		flushRaf();
+		const [frame] = sock.sent.slice(before);
+		expect(frame).toBeInstanceOf(Uint8Array);
+		expect(frame.byteLength).toBe(bytes);
+		expect(frame[1]).toBe(versionByte);
+		expect(parseBinaryFrame(frame)).toMatchObject({ topicId: bind.id, seq: 0 });
 	});
 });
 

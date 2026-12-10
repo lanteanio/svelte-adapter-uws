@@ -16,7 +16,7 @@ import { stampSeq, stampSeqValue, resolveEntrySeq, readCommitHook, readBatchComm
 import { createSeqBound } from './runtime/utils/seq-bound.js';
 import { createByteBudget, controlFrameBytes, MAX_CONTROL_EGRESS_BYTES, CONTROL_EGRESS_WINDOW_MS, CONTROL_FLOOD_CLOSE_CODE } from './runtime/utils/byte-budget.js';
 import { mergeSamples } from './runtime/utils/metrics-merge.js';
-import { buildBinaryFrame, buildBinaryGenerationFrame, allocWireId, retireWireId, wireIdAnnounce, createCapCounts, createLeaseState, leaseGrantFrame, leaseReportedSaturation, controlFrameTooLargeFrame, isControlFramePrefix, DEFAULT_GRANT, WIRE_CLOCK_SYNC_TAG, buildClockSyncPong, parseClockSyncPing, HELLO_OK_CAP, WIRE_ID_BATCH_CAP, BATCH_HOIST_CAP, MAX_ANNOUNCED_WIRE_IDS, WIRE_ID_BATCH_CHUNK_SIZE, helloOkFrame, wireIdBatchFrame, wireIdRetireFrame, evictUnsubscribedTopicWireIds, wrapHoistedBatchEnvelope } from './runtime/wire.js';
+import { buildBinaryFrame, buildBinaryGenerationFrame, allocWireId, retireWireId, wireIdAnnounce, createCapCounts, createLeaseState, leaseGrantFrame, leaseReportedSaturation, controlFrameTooLargeFrame, isControlFramePrefix, DEFAULT_GRANT, WIRE_CLOCK_SYNC_TAG, buildClockSyncPong, parseClockSyncPing, HELLO_OK_CAP, WIRE_ID_BATCH_CAP, BATCH_HOIST_CAP, WIRE_FLAG_NO_SEQ, WIRE_NO_SEQ_CAP, MAX_ANNOUNCED_WIRE_IDS, WIRE_ID_BATCH_CHUNK_SIZE, helloOkFrame, wireIdBatchFrame, wireIdRetireFrame, evictUnsubscribedTopicWireIds, wrapHoistedBatchEnvelope } from './runtime/wire.js';
 import { REPLAY_GENERATION_CAP, isReplayGenerationEpoch, readPublishEpoch, resolvePublishEpoch, resolveSendEpoch, withEnvelopeEpoch } from './runtime/replay-generation.js';
 import { createSharedWireIdTable, createSharedTopicsFullReporter, sharedTopicAvailable } from './runtime/handler/shared-wire-id.js';
 import { registerSharedCodecPrefixes, matchSharedTopicPrefix } from './runtime/handler/state.js';
@@ -2493,9 +2493,13 @@ export async function createTestServer(options = {}) {
 								frame = sharedEpochFrameById.get(id);
 								if (!frame) { frame = buildBinaryGenerationFrame(wire.schemaVersion, id, seqOnWire, epoch, sharedPayload); sharedEpochFrameById.set(id, frame); }
 							} else {
+								// The short layout for a wire.noseq:1 peer is memoized under the
+								// negated id, which no assigned id (always positive) can be.
+								const noSeq = seqOnWire === 0 && caps.has(WIRE_NO_SEQ_CAP);
+								const key = noSeq ? -id : id;
 								sharedFrameById ??= new Map();
-								frame = sharedFrameById.get(id);
-								if (!frame) { frame = buildBinaryFrame(wire.schemaVersion, id, seqOnWire, sharedPayload); sharedFrameById.set(id, frame); }
+								frame = sharedFrameById.get(key);
+								if (!frame) { frame = buildBinaryFrame(noSeq ? wire.schemaVersion | WIRE_FLAG_NO_SEQ : wire.schemaVersion, id, seqOnWire, sharedPayload); sharedFrameById.set(key, frame); }
 							}
 							sendWireFanoutT(ws, frame, true, topic);
 						} else {
@@ -2517,7 +2521,7 @@ export async function createTestServer(options = {}) {
 							}
 							const frame = wantsEpoch
 								? buildBinaryGenerationFrame(sv, id, seqOnWire, epoch, payload)
-								: buildBinaryFrame(sv, id, seqOnWire, payload);
+								: buildBinaryFrame(caps.has(WIRE_NO_SEQ_CAP) ? sv | WIRE_FLAG_NO_SEQ : sv, id, seqOnWire, payload);
 							const result = sendWireFanoutT(ws, frame, true, topic);
 							if (result === 2) poisonWireStateT(ws, ud, wire.capability);
 						}
@@ -2590,11 +2594,15 @@ export async function createTestServer(options = {}) {
 					// when the value has no JSON form, as production.
 					if (env === null && hasJsonCohort && lateEnv() === null) unsent += sharedWireIds.jsonRefs(topic);
 					const { bin, binEpoch, json, jsonEpoch } = sharedEntry;
+					// Every member of a binary cohort gets the same bytes, so a zero seq
+					// is omitted only when every connection negotiated wire.noseq:1.
+					const cohortNoSeq = seqOnWire === 0 && capCountsT.count(WIRE_NO_SEQ_CAP) >= wsConnections.size;
+					const cohortSchemaVersion = cohortNoSeq ? wire.schemaVersion | WIRE_FLAG_NO_SEQ : wire.schemaVersion;
 					if (!isRelay) {
 						const binCount = Math.min(sharedWireIds.refs(topic), recipients);
 						const jsonCount = recipients - binCount;
 						chargeEgressT(topic, egressTenant, 1, recipients,
-							binaryFrameChargeBytes(payload.length, seqOnWire) * binCount +
+							binaryFrameChargeBytes(payload.length, seqOnWire, cohortNoSeq) * binCount +
 							(jsonCount > 0 && env !== null ? chargeableBytes(env, jsonCount) : 0));
 					}
 					const id = sharedWireIds.get(topic);
@@ -2602,9 +2610,9 @@ export async function createTestServer(options = {}) {
 					const hasLegacyPeers = epochPeers < wsConnections.size;
 					const hasEpochPeers = epochPeers > 0;
 					const useEpochFrame = epoch !== null && seqOnWire > 0;
-					const legacyBinFrame = id !== undefined && (hasLegacyPeers || !hasEpochPeers) ? buildBinaryFrame(wire.schemaVersion, id, seqOnWire, payload) : null;
+					const legacyBinFrame = id !== undefined && (hasLegacyPeers || !hasEpochPeers) ? buildBinaryFrame(cohortSchemaVersion, id, seqOnWire, payload) : null;
 					const epochBinFrame = id !== undefined && hasEpochPeers
-						? (useEpochFrame ? buildBinaryGenerationFrame(wire.schemaVersion, id, seqOnWire, epoch, payload) : buildBinaryFrame(wire.schemaVersion, id, seqOnWire, payload))
+						? (useEpochFrame ? buildBinaryGenerationFrame(wire.schemaVersion, id, seqOnWire, epoch, payload) : buildBinaryFrame(cohortSchemaVersion, id, seqOnWire, payload))
 						: null;
 					const publishLegacyJson = hasJsonCohort && env !== null && (hasLegacyPeers || !hasEpochPeers);
 					const epochJsonFrame = hasJsonCohort && env !== null && hasEpochPeers ? (useEpochFrame ? getEpochEnv() : env) : null;
@@ -2630,8 +2638,10 @@ export async function createTestServer(options = {}) {
 					return isRelay ? delivered : true;
 				}
 				if (!isRelay) {
+					// One charge for the whole walk: the short layout only when every
+					// connection negotiated it, else at most a byte over per recipient.
 					const wireBytes = capCountsT.has(wire.capability) || env === null
-						? binaryFrameChargeBytes(payload.length, seqOnWire) * recipients
+						? binaryFrameChargeBytes(payload.length, seqOnWire, seqOnWire === 0 && capCountsT.count(WIRE_NO_SEQ_CAP) >= wsConnections.size) * recipients
 						: chargeableBytes(env, recipients);
 					chargeEgressT(topic, egressTenant, 1, recipients, wireBytes);
 				}
@@ -3077,7 +3087,7 @@ export async function createTestServer(options = {}) {
 				}
 				const frame = epoch !== null && seq !== null
 					? buildBinaryGenerationFrame(schemaVersion, id, seq, epoch, payload)
-					: buildBinaryFrame(schemaVersion, id, seq === null ? 0 : seq, payload);
+					: buildBinaryFrame(caps.has(WIRE_NO_SEQ_CAP) ? schemaVersion | WIRE_FLAG_NO_SEQ : schemaVersion, id, seq === null ? 0 : seq, payload);
 				const result = sendOutboundBinaryT(ws, frame, true, topic);
 				if (result === 2 && wire.state) poisonWireStateT(ws, ud, wire.capability);
 				return result;
@@ -3133,7 +3143,8 @@ export async function createTestServer(options = {}) {
 				// directly rather than copied into a second array.
 				const datas = new Array(count);
 				for (let i = 0; i < count; i++) datas[i] = entries[i].data;
-				const schemaVersion = typeof state.schemaVersion === 'number' ? state.schemaVersion : wire.schemaVersion;
+				const codecVersion = typeof state.schemaVersion === 'number' ? state.schemaVersion : wire.schemaVersion;
+				const schemaVersion = caps.has(WIRE_NO_SEQ_CAP) ? codecVersion | WIRE_FLAG_NO_SEQ : codecVersion;
 				const payload = wire.encode(event + '-batch', { updates: datas }, state);
 				if (payload == null) {
 					let result = 1;
@@ -5058,7 +5069,8 @@ export async function createTestServer(options = {}) {
 										t: wallEpoch(),
 										lease: leaseGrantT,
 										ingress: caps.has(WIRE_INGRESS_CAP),
-										liveness: caps.has(LIVENESS_CAP)
+										liveness: caps.has(LIVENESS_CAP),
+										noSeq: caps.has(WIRE_NO_SEQ_CAP)
 									}));
 									if (leaseSlotT !== null) {
 										let gone = !wsConnections.has(ws) || isClosePending(ws);

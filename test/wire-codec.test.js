@@ -166,9 +166,21 @@ describe('buildBinaryFrame / parseBinaryFrame', () => {
 		expect([...parsed.payload]).toEqual([1, 2, 3, 4]);
 	});
 
+	it('writes a zero seq out unless the caller passes WIRE_FLAG_NO_SEQ for a wire.noseq:1 peer', () => {
+		// A peer that did not negotiate the short layout reads the seq varint
+		// unconditionally, so the default is the full header.
+		const payload = new Uint8Array([0xaa, 0xbb, 0xcc]);
+		const legacy = buildBinaryFrame(1, 1, 0, payload);
+		expect(Buffer.from(legacy).toString('hex')).toBe('03010100aabbcc');
+		expect(parseBinaryFrame(legacy)).toMatchObject({ schemaVersion: 1, topicId: 1, seq: 0 });
+		// The flag only ever omits a zero seq; a stamped seq is written and the bit cleared.
+		const stamped = buildBinaryFrame(1 | WIRE_FLAG_NO_SEQ, 1, 5, payload);
+		expect(Buffer.from(stamped).toString('hex')).toBe('03010105aabbcc');
+	});
+
 	it('omits the seq varint via WIRE_FLAG_NO_SEQ (0x80) when seq === 0 on 0x03 frames', () => {
 		const payload = new Uint8Array([0xaa, 0xbb, 0xcc]);
-		const frame = buildBinaryFrame(1, 1, 0, payload);
+		const frame = buildBinaryFrame(1 | WIRE_FLAG_NO_SEQ, 1, 0, payload);
 		expect(Buffer.from(frame).toString('hex')).toBe('038101aabbcc');
 		expect(frame[0]).toBe(WIRE_BINARY_TAG);
 		expect(frame[1]).toBe(1 | WIRE_FLAG_NO_SEQ);

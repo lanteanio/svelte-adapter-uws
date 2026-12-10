@@ -284,9 +284,11 @@ export function message(ws, ctx) {
 		// each cohort the split publishes to takes its own native call. The
 		// split is reached only while some connection advertises the
 		// capability; otherwise the publish takes the JSON fast path.
+		// `options` passes publish options through, `{ seq: false }` for an
+		// unsequenced cohort frame.
 		platform.publishWire(msg.topic, 'snapshot', { n: msg.n ?? 1 }, {
 			capability: 'fixture.shared:1', schemaVersion: 1, shared: true, encode: () => new Uint8Array([msg.n ?? 1])
-		});
+		}, msg.options);
 	}
 	if (msg.type === 'broadcast') {
 		// `inflate` synthesizes a large payload server-side: the inbound frame

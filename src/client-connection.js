@@ -99,7 +99,7 @@ export function utf8ByteLength(s) {
  * @returns {string[]}
  */
 export function buildHelloCaps() {
-	const caps = ['batch', 'batch.hoist:1', 'lease', 'wire.ingress:1', 'game.fanout:1', 'relay.resync:1', 'liveness:1', 'seq.epoch:1', 'hello.ok:1', 'wire.id.batch:1'];
+	const caps = ['batch', 'batch.hoist:1', 'lease', 'wire.ingress:1', 'game.fanout:1', 'relay.resync:1', 'liveness:1', 'seq.epoch:1', 'hello.ok:1', 'wire.id.batch:1', 'wire.noseq:1'];
 	for (const codec of wireCodecs.values()) {
 		const tokens = codec.capabilities || [codec.capability];
 		for (let i = 0; i < tokens.length; i++) caps.push(tokens[i]);
@@ -758,6 +758,9 @@ function createConnection(options, urlResolver, authPreflight, openTransport = (
 	}
 
 	let ingressOkSeen = false;
+	// The server's hello-ok answered `wire.noseq:1`: it parses ingress frames
+	// that omit their zero seq. A server that never says so gets the full header.
+	let ingressNoSeq = false;
 	/** @type {ReturnType<import('./client-ingress.js').withIngress> | null} */
 	let ingress = null;
 	/** @type {{ onLiveness: (msg?: any) => void, onBinary: (data: ArrayBuffer) => boolean, onClose: () => void } | null} */
@@ -1033,6 +1036,7 @@ function createConnection(options, urlResolver, authPreflight, openTransport = (
 		// map with this fresh connection - clear support/bound so every binding
 		// re-announces once the new connection's `ingress-ok` arrives.
 		ingressOkSeen = false;
+		ingressNoSeq = false;
 		ingress?.reset();
 		// Liveness is per connection too: probing resumes once this socket's
 		// server echoes the token.
@@ -1183,6 +1187,7 @@ function createConnection(options, urlResolver, authPreflight, openTransport = (
 				}
 				if (msg.type === 'hello-ok') {
 					if (typeof msg.t === 'number' && Number.isFinite(msg.t)) baseEpochMs = msg.t;
+					ingressNoSeq = msg.noSeq === true;
 					receiver?.control(msg);
 					if (msg.ingress === true) {
 						ingressOkSeen = true;
@@ -1982,7 +1987,7 @@ function createConnection(options, urlResolver, authPreflight, openTransport = (
 		_resendHello: resendHello,
 		// Attach binary ingress only when a consumer asks for its first binding.
 		_ingress(factory) {
-			return ingress ??= factory(() => ws, debug, ingressOkSeen);
+			return ingress ??= factory(() => ws, debug, ingressOkSeen, () => ingressNoSeq);
 		},
 		// Attach demand-driven clock sync only when a consumer (e.g. smooth) subscribes.
 		_clockSync(factory) {

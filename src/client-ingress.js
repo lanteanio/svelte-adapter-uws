@@ -1,5 +1,5 @@
 import { SOCKET_OPEN } from './client-connection.js';
-import { buildBinaryFrame } from './runtime/wire.js';
+import { WIRE_FLAG_NO_SEQ, buildBinaryFrame } from './runtime/wire.js';
 import { formatDiagnostic } from './client-diagnostic.js';
 
 const UNBOUND = 0;
@@ -13,8 +13,9 @@ const BOUND = 2;
  * @param {() => WebSocket | null} socket
  * @param {boolean} debug
  * @param {boolean} supported
+ * @param {() => boolean} [noSeq] whether the server accepts frames that omit their zero seq
  */
-function createIngressPlane(socket, debug, supported) {
+function createIngressPlane(socket, debug, supported, noSeq = () => false) {
 	let ingressSupported = supported;
 	let ingressNextId = 1;
 	/** @type {Map<number, { kind: string, target: any, state: number, reusable: boolean }>} */
@@ -103,7 +104,7 @@ function createIngressPlane(socket, debug, supported) {
 				const ws = socket();
 				if (binding.state !== BOUND || ws?.readyState !== SOCKET_OPEN) return false;
 				if (options?.volatile !== false && (ws.bufferedAmount ?? 0) > INGRESS_BACKPRESSURE_BYTES) return true;
-				ws.send(buildBinaryFrame(schemaVersion, id, 0, payload));
+				ws.send(buildBinaryFrame(noSeq() ? schemaVersion | WIRE_FLAG_NO_SEQ : schemaVersion, id, 0, payload));
 				return true;
 			},
 			// The server acknowledges only the id. Wait for the earlier response

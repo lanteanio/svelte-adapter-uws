@@ -9,18 +9,19 @@
  * The `0x03` frame envelope, owned by the framework (not the plugin codec):
  *
  *   [0x03][schemaVersion:u8][topicId:varint][seq:varint][codec payload...]
- *   [0x03][schemaVersion|0x80:u8][topicId:varint][codec payload...]  (when seq === 0)
+ *   [0x03][schemaVersion|0x80:u8][topicId:varint][codec payload...]  (seq === 0, `wire.noseq:1`)
  *
  * `topicId` is the short id assigned by the server and advertised to the
  * client out-of-band (see the `wire-id` control frame): positive even integers
  * (`2, 4, 6...`) for per-connection allocations and positive odd integers
  * (`1, 3, 5...`) for server-wide shared cohorts. `seq` is the per-topic
  * monotonic sequence (0 means "no seq", matching the seq-less single-target
- * send and ingress paths; senders set bit 7 (`WIRE_FLAG_NO_SEQ = 0x80`) on
- * `schemaVersion` and omit the `seq` varint, while decoders continue to accept
- * legacy bit-7-clear frames with explicit `seq = 0`). The codec payload is
- * opaque to the framework - a plugin's `wire.encode` produced it and that
- * plugin's `wire.decode` consumes it.
+ * send and ingress paths). Toward a peer that negotiated `wire.noseq:1` a
+ * sender sets bit 7 (`WIRE_FLAG_NO_SEQ = 0x80`) on `schemaVersion` and omits a
+ * zero `seq` varint; every other peer gets the explicit `seq = 0` it parses.
+ * Decoders accept both. The codec payload is opaque to the framework - a
+ * plugin's `wire.encode` produced it and that plugin's `wire.decode` consumes
+ * it.
  *
  * Integers use unsigned LEB128 varints. Division/multiplication (not bit
  * shifts) carry values past 2^31 so a long-lived per-topic `seq` never wraps
@@ -41,6 +42,13 @@ export const WIRE_CLOCK_SYNC_TAG = 0x05;
 
 /** Bit 7 of `schemaVersion` on `0x03` frames: omits the `seq` varint (decodes as `seq = 0`). */
 export const WIRE_FLAG_NO_SEQ = 0x80;
+
+/**
+ * Capability token for the bit-7 `0x03` layout (`PROTOCOL.md` sections 5.1 and
+ * 6.1). A peer without it reads the `seq` varint unconditionally, so it is only
+ * ever sent the explicit `seq = 0`.
+ */
+export const WIRE_NO_SEQ_CAP = 'wire.noseq:1';
 
 /** Lower 7-bit mask extracting the plugin codec `schemaVersion` (`0..127`). */
 export const WIRE_SCHEMA_VERSION_MASK = 0x7f;
@@ -281,9 +289,11 @@ export class ByteReader {
 /**
  * Build a complete `0x03` topic-PAYLOAD frame from a codec payload.
  *
- * @param {number} schemaVersion - 7-bit plugin codec schema version (`0..127`; bit 7 is set automatically when `seq === 0`)
+ * @param {number} schemaVersion - 7-bit plugin codec schema version (`0..127`).
+ *   OR in `WIRE_FLAG_NO_SEQ` only for a peer that negotiated `wire.noseq:1`: a
+ *   zero `seq` is then omitted. Without the flag a zero `seq` is written out.
  * @param {number} topicId - per-connection (even) or shared-cohort (odd) short topic id
- * @param {number} seq - per-topic monotonic seq, or 0 for "no seq" (omits the `seq` varint via `WIRE_FLAG_NO_SEQ`)
+ * @param {number} seq - per-topic monotonic seq, or 0 for "no seq"
  * @param {Uint8Array} payload - bytes returned by the plugin's `wire.encode`
  * @param {{ allocate: (length: number) => Uint8Array, copy: (target: Uint8Array, source: Uint8Array, offset: number) => void }} [io]
  *   Injectable counting boundary for deterministic I/O-budget tests. Production
@@ -302,7 +312,7 @@ export function buildBinaryFrame(schemaVersion, topicId, seq, payload, io = acti
 		}
 		return length;
 	};
-	const noSeq = seq === 0;
+	const noSeq = seq === 0 && (schemaVersion & WIRE_FLAG_NO_SEQ) !== 0;
 	const headerLength = 2 + lengthOfVarint(topicId) + (noSeq ? 0 : lengthOfVarint(seq));
 	const frame = io.allocate(headerLength + payload.length);
 	let at = 0;
@@ -641,9 +651,11 @@ export function wireIdRetireFrame(ids) {
  * Build the coalesced `hello-ok` control frame for `hello.ok:1` peers,
  * collapsing post-hello `lease-ok`, initial `lease`, `ingress-ok`, and initial
  * `liveness` confirmations into one frame carrying the server wall-epoch
- * millisecond anchor `t` and `unsubscribeBatch: true`.
+ * millisecond anchor `t` and `unsubscribeBatch: true`. `noSeq: true` answers a
+ * `wire.noseq:1` hello: the server accepts bit-7 `0x03` ingress frames, so the
+ * client may omit their zero `seq`.
  *
- * @param {{ t: number, lease?: { count: number, ttlMs: number } | null, ingress?: boolean, liveness?: boolean }} opts
+ * @param {{ t: number, lease?: { count: number, ttlMs: number } | null, ingress?: boolean, liveness?: boolean, noSeq?: boolean }} opts
  * @returns {string}
  */
 export function helloOkFrame(opts) {
@@ -653,6 +665,7 @@ export function helloOkFrame(opts) {
 	}
 	if (opts.ingress === true) frame += ',"ingress":true';
 	if (opts.liveness === true) frame += ',"liveness":true';
+	if (opts.noSeq === true) frame += ',"noSeq":true';
 	return frame + '}';
 }
 

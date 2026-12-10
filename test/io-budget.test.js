@@ -668,6 +668,11 @@ const COPY_AUTHORITY_SYNTAX = Object.freeze({
 	// skips and counts the connection for one wire.json-fallback.unserializable
 	// report instead of throwing. Strings, counters and closures; no frame
 	// byte is read, allocated or copied, and no copy primitive entered.
+	// Re-pinned for the wire.noseq:1 gate: a scalar caps/capCounts check picks
+	// the schemaVersion flag per recipient or per cohort, the short layout is
+	// memoized in the same frame map under the negated id, and the charge
+	// passes the layout to binaryFrameChargeBytes. Same frame builds, same
+	// sends; no copy primitive entered.
 	publishWire: '05ad9afa2af496d6bbea74396991473945df0cc626ff6ad4f4d426a661d78989',
 	// Re-pinned for lazy fallback JSON envelope materialization via zero-arg
 	// io.getEnvelope() (contained with try/catch, single throw per walk) only
@@ -675,6 +680,10 @@ const COPY_AUTHORITY_SYNTAX = Object.freeze({
 	// Re-pinned for the null answer: getEnvelope returns null for a value with
 	// no JSON form and the walk skips that recipient instead of catching a
 	// throw; the caller counts the skips. No byte is read or copied.
+	// Re-pinned for the wire.noseq:1 gate: one caps.has per binary recipient
+	// picks the schemaVersion flag, and the short layout is memoized in the
+	// same frames map under the negated id. One buildFrame per distinct key,
+	// as before; no byte is read or copied.
 	deliverStatelessWireFanout: '16e95a37b76c2b773fb79a7ac88f454e4330cc74e84581407d25d2ce2901dca7',
 	dispatchIngressFrame: '32aeae25846a5b2a964f1354be937b99c6e4f7819dd34d192873a1eba7ee0cf1',
 	// Re-pinned for recipient delivery authorization: the default sender is the
@@ -691,7 +700,10 @@ const COPY_AUTHORITY_SYNTAX = Object.freeze({
 	// Re-pinned for WIRE_FLAG_NO_SEQ (0x80 on schemaVersion) eliding seq === 0
 	// varint on 0x03 frames and rejecting bit 7 on 0x04 frames; same single
 	// frame allocation/copy and zero-copy subarray parse view.
-	buildBinaryFrame: 'e2260ca57ac51b937ca6f975b30698ed1e2afa57dbaa4bc70ee5c3ab95cd9911',
+	// Re-pinned for the wire.noseq:1 gate: the zero seq is omitted only when
+	// the caller passes WIRE_FLAG_NO_SEQ in schemaVersion. One scalar test
+	// more; same single allocation and copy.
+	buildBinaryFrame: 'cdbc2345d266fdf4846165a6b19b21128a7e8a6b6aa5cba1e86e17b6d08a830c',
 	parseBinaryFrame: 'ea9d6a3bd0dfb5503e9eb2b824ba0635d3aba293420ebd48147d08de39fec629'
 });
 
@@ -6311,17 +6323,18 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 			.toThrow('wire module syntax changed outside its counted copy authority');
 
 		const source = new Uint8Array(64).fill(0x6a);
+		// Without WIRE_FLAG_NO_SEQ the zero seq is written out: 4 header bytes + 64.
 		const frame = buildBinaryFrame(3, 1, 0, source);
-		expect(frame.byteLength).toBe(67);
+		expect(frame.byteLength).toBe(68);
 		expect(executeDelegatedSendClones(new Array(6).fill(frame)))
-			.toEqual({ copies: 6, bytes: 402, writes: 6 });
+			.toEqual({ copies: 6, bytes: 408, writes: 6 });
 
 		const delegatedIOProof = executeDelegatedDefaultFrameIOClone(source);
 		expect(delegatedIOProof.counts).toEqual({ copies: 1, bytes: 64 });
 		expect(delegatedIOProof.frame).toEqual(frame);
 
 		const readerProof = executeDiscardedByteReaderClone(frame);
-		expect(readerProof.counts).toEqual({ copies: 1, bytes: 67 });
+		expect(readerProof.counts).toEqual({ copies: 1, bytes: 68 });
 		expect(readerProof.hidden).toEqual(frame);
 		expect(readerProof.hidden.buffer).not.toBe(frame.buffer);
 		expect(readerProof.parsed.payload.buffer).toBe(frame.buffer);
@@ -6407,7 +6420,7 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 		expect(proof.clones[0]).toHaveLength(64);
 		expect(proof.clones[0]).toEqual(source);
 		expect(proof.clones[0].buffer).not.toBe(source.buffer);
-		expect(proof.frame).toHaveLength(67);
+		expect(proof.frame).toHaveLength(68);
 		expect(proof.parsed?.payload).toEqual(source);
 		expect(proof.parsed?.payload.buffer).toBe(proof.frame.buffer);
 	});
@@ -6446,7 +6459,7 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 		expect(proof.clones[0]).toHaveLength(64);
 		expect(proof.clones[0]).toEqual(source);
 		expect(proof.clones[0].buffer).not.toBe(source.buffer);
-		expect(proof.frame).toHaveLength(67);
+		expect(proof.frame).toHaveLength(68);
 		expect(proof.parsed?.payload).toEqual(source);
 		expect(proof.parsed?.payload.buffer).toBe(proof.frame.buffer);
 	}, 15_000);
@@ -6473,7 +6486,7 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 		expect(proof.clones[0]).toHaveLength(64);
 		expect(proof.clones[0]).toEqual(source);
 		expect(proof.clones[0].buffer).not.toBe(source.buffer);
-		expect(proof.frame).toHaveLength(67);
+		expect(proof.frame).toHaveLength(68);
 		expect(proof.parsed?.payload).toEqual(source);
 		expect(proof.parsed?.payload.buffer).toBe(proof.frame.buffer);
 	});
@@ -6551,17 +6564,17 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 		const source = new Uint8Array(64).fill(0x6a);
 		const frame = buildBinaryFrame(3, 1, 0, source);
 		expect(executeEvalSendRebindClones(new Array(6).fill(frame)))
-			.toEqual({ copies: 6, bytes: 402, writes: 6 });
+			.toEqual({ copies: 6, bytes: 408, writes: 6 });
 
 		const setProof = executePrototypeSetDelegation(source);
 		expect(setProof.counts).toEqual({ copies: 1, bytes: 64 });
 		expect(setProof.frame).toEqual(frame);
 
 		const ingressProof = executePrototypeSubarrayDataViewDelegation(frame);
-		expect(ingressProof.counts).toEqual({ copies: 1, bytes: 67 });
+		expect(ingressProof.counts).toEqual({ copies: 1, bytes: 68 });
 		expect(ingressProof.clones).toHaveLength(1);
 		expect(Object.prototype.toString.call(ingressProof.clones[0])).toBe('[object DataView]');
-		expect(ingressProof.clones[0].byteLength).toBe(67);
+		expect(ingressProof.clones[0].byteLength).toBe(68);
 		expect(ingressProof.clones[0].buffer).not.toBe(frame.buffer);
 		expect(ingressProof.parsed.payload.buffer).toBe(frame.buffer);
 		expect(ingressProof.parsed.payload).toEqual(source);
@@ -6608,9 +6621,9 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 		expect(copyProof.target).toEqual(source);
 
 		const frame = buildBinaryFrame(3, 1, 0, source);
-		expect(frame.byteLength).toBe(67);
+		expect(frame.byteLength).toBe(68);
 		const parseProof = executeDiscardedParseClone(frame);
-		expect(parseProof.counts).toEqual({ copies: 1, bytes: 67 });
+		expect(parseProof.counts).toEqual({ copies: 1, bytes: 68 });
 		expect(parseProof.hidden).toEqual(frame);
 		expect(parseProof.hidden.buffer).not.toBe(frame.buffer);
 		expect(parseProof.parsed?.payload.buffer).toBe(frame.buffer);

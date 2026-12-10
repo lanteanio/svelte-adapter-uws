@@ -315,7 +315,7 @@ describe('smooth.command:2 binary sub-ops (OP_CENTER, OP_CENTER_CLEAR, OP_SHOOT)
 		expect(payload.byteLength).toBe(9);
 		expect(payload[0]).toBe(CMD_OP_CENTER);
 
-		const frame = buildBinaryFrame(SMOOTH_COMMAND_V2_SCHEMA_VERSION, 1, 0, payload);
+		const frame = buildBinaryFrame(SMOOTH_COMMAND_V2_SCHEMA_VERSION | WIRE_FLAG_NO_SEQ, 1, 0, payload);
 		expect(frame.byteLength).toBe(12);
 		expect(frame[0]).toBe(WIRE_BINARY_TAG);
 		expect(frame[1]).toBe(SMOOTH_COMMAND_V2_SCHEMA_VERSION | WIRE_FLAG_NO_SEQ);

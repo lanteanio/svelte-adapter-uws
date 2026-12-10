@@ -235,7 +235,7 @@ either direction.
 |---|---|---|
 | `welcome` | s->c | `{"type":"welcome","sessionId":"<uuid>","maxPayloadLength"?:<int>,"caps"?:["<string>", ...]}` |
 | `hello` | c->s | `{"type":"hello","caps":["batch","lease", ...]}` |
-| `hello-ok` | s->c | `{"type":"hello-ok","t":<number>,"unsubscribeBatch"?:true,"lease"?:{"count":<int>,"ttlMs":<int>},"ingress"?:true,"liveness"?:true}` |
+| `hello-ok` | s->c | `{"type":"hello-ok","t":<number>,"unsubscribeBatch"?:true,"lease"?:{"count":<int>,"ttlMs":<int>},"ingress"?:true,"liveness"?:true,"noSeq"?:true}` |
 | `lease-ok` | s->c | `{"type":"lease-ok"}` |
 
 `welcome` is sent once, unprompted, as the first server frame. It carries the
@@ -256,9 +256,11 @@ emitting those frames individually. `hello-ok` always carries `t` (the server's
 Unix-millisecond timestamp anchor) and `unsubscribeBatch: true`
 (advertising support for `unsubscribe-batch`, section 3.2), plus `lease` (on
 the first `hello` carrying `lease` only), `ingress: true` (when
-`wire.ingress:1` was advertised), and `liveness: true` (when `liveness:1` was
-advertised). Connections that do not advertise `hello.ok:1` continue receiving
-the individual legacy control frames unchanged.
+`wire.ingress:1` was advertised), `liveness: true` (when `liveness:1` was
+advertised), and `noSeq: true` (when `wire.noseq:1` was advertised: the server
+accepts `0x03` ingress frames that omit a zero `seq`, section 6.5).
+Connections that do not advertise `hello.ok:1` continue receiving the
+individual legacy control frames unchanged.
 
 A re-sent `hello` REPLACES the connection's capability set (it is not merged);
 this supports a lazily-loaded plugin re-advertising an extended set. Two effects
@@ -937,8 +939,9 @@ declares what it can decode; the server honours it or falls back to JSON).
 
 The reference client assembles `caps` as `["batch", "batch.hoist:1", "lease",
 "wire.ingress:1", "game.fanout:1", "relay.resync:1", "liveness:1",
-"seq.epoch:1", "hello.ok:1", "wire.id.batch:1"]` plus every token each
-registered wire codec can decode.
+"seq.epoch:1", "hello.ok:1", "wire.id.batch:1", "wire.noseq:1"]` plus every
+token each registered wire codec can decode. On the WebTransport reliable
+stream (section 15) it sends the same list without `liveness:1`.
 
 ### 5.1 Capability registry
 
@@ -953,6 +956,7 @@ token here.
 | `lease` | no | n/a | Credit-based flow control (`lease` / `request-n`, section 3.6). |
 | `hello.ok:1` | no | n/a | Coalesces post-`hello` control confirmations into one `hello-ok` frame carrying Unix-ms timestamp `t` and `unsubscribeBatch: true` (section 3.1). |
 | `wire.id.batch:1` | no | n/a | Enables prefix-compressed `wire-id-batch` announcements and `wire-id-retire` id evictions (section 3.4). |
+| `wire.noseq:1` | yes | n/a | `0x03` frames whose `schemaVersion` bit 7 omits a zero `seq` varint (section 6.1): the server sends that layout only to this connection, and the client sends it on ingress only after `hello-ok` carried `noSeq: true` (section 6.5). |
 | `cursor.protocol:2` | yes | 1 | Binary cursor wire, full-string keys (stateless). The GATING token for the whole cursor family: without it no cursor binary is sent at all. |
 | `cursor.protocol:3` | yes | 2 | Binary cursor wire, per-connection short-id dictionary. Effective only alongside `cursor.protocol:2`; advertised alone it has no effect (no cursor binary is sent). |
 | `cursor.protocol:4` | yes | 3 | Binary cursor wire, time-stamped short-id dictionary. Effective only alongside `cursor.protocol:2` AND `cursor.protocol:3`; without `:3` it has no effect (the connection falls back to the schema-version-1 full-string encode). |
@@ -1037,7 +1041,7 @@ payload), and MUST NOT emit `0x04` in the ingress direction.
 
 ```
 [0x03][schemaVersion:u8][topicId:varint][seq:varint][payload ...]
-[0x03][schemaVersion|0x80:u8][topicId:varint][payload ...]           (seq == 0)
+[0x03][schemaVersion|0x80:u8][topicId:varint][payload ...]           (seq == 0, wire.noseq:1)
 [0x04][schemaVersion:u8][topicId:varint][seq:varint][epoch:varint][payload ...]
 ```
 
@@ -1053,17 +1057,22 @@ payload), and MUST NOT emit `0x04` in the ingress direction.
   codec schema version (`0..127`), the fine gate within a capability token
   (section 5). Bit 7 (`0x80`, `WIRE_FLAG_NO_SEQ`) is a flag on `0x03` frames:
   when set, the `seq` varint is omitted from the wire header and decodes as
-  `seq == 0`; when clear, the `seq` varint is present (decoders continue to
-  accept legacy bit-7-clear `0x03` frames carrying an explicit `0x00` `seq`
-  varint). Senders SHOULD set bit 7 and omit `seq` whenever `seq == 0` on a
-  `0x03` frame. Bit 7 MUST be clear on `0x04` frames. A client rejects a schema
-  version its codec does not implement.
+  `seq == 0`; when clear, the `seq` varint is present, including an explicit
+  `0x00`. A receiver that negotiated `wire.noseq:1` accepts both forms. The
+  layout is negotiated because a receiver without the token reads the `seq`
+  varint unconditionally: a server sets bit 7 and omits a zero `seq` only on a
+  frame to a connection that advertised `wire.noseq:1`, and SHOULD do so there;
+  every other connection gets the explicit `0x00`. A frame shared byte for byte
+  by several connections (a shared cohort, section 6.2) uses bit 7 only when
+  every one of them may receive it. The client direction is section 6.5. Bit 7
+  MUST be clear on `0x04` frames. A client rejects a schema version its codec
+  does not implement.
 - `topicId` - the numeric topic id (egress) or ingress id (section 6.5),
   announced by a `wire-id` frame (section 3.4, 6.2) at or before the first `0x03`
   or `0x04` frame that uses it. See section 6.2 for the id value range.
 - `seq` - the per-topic monotonic sequence number (the same value the JSON
-  envelope carries in `seq`). On `0x03` it is `0` (and omitted via bit 7 `0x80`)
-  in three cases: the publisher disabled sequencing for the topic, the frame is
+  envelope carries in `seq`). On `0x03` it is `0` (omitted via bit 7 `0x80`
+  where the layout was negotiated) in three cases: the publisher disabled sequencing for the topic, the frame is
   a single-target send that lies outside the topic's sequence space, or the
   frame is an ingress frame (section 6.5). A client MUST NOT treat a `0` seq as
   a meaningful position. On `0x04`, `seq` MUST be at least `1`.
@@ -1245,17 +1254,20 @@ off the JSON control envelope (and off the per-frame `JSON.parse` it costs). The
 layout is identical:
 
 ```
-[0x03][schemaVersion|0x80:u8][ingressId:varint][payload ...]         (seq omitted, default)
-[0x03][schemaVersion:u8][ingressId:varint][seq:varint][payload ...]  (explicit seq, legacy)
+[0x03][schemaVersion:u8][ingressId:varint][seq:varint][payload ...]  (explicit seq)
+[0x03][schemaVersion|0x80:u8][ingressId:varint][payload ...]         (seq omitted, after hello-ok noSeq)
 ```
 
 The only reinterpretation is the id slot: it carries a client-allocated *ingress
 id*, bound to a destination by an `ingress-bind` frame (section 3.8) and confirmed
 by `ingress-bound` before the first `0x03` ingress frame. `schemaVersion` (bits
-0-6) selects the destination codec's payload revision; the reference client sets
-bit 7 (`0x80`, section 6.1) to omit the `seq` varint (`seq == 0`), while servers
-continue to accept bit-7-clear frames carrying an explicit `seq` varint;
-`payload` is the consumer's encoded value, opaque to the framework.
+0-6) selects the destination codec's payload revision; `payload` is the
+consumer's encoded value, opaque to the framework. The reference client sends
+`seq` `0`. It sets bit 7 (`0x80`, section 6.1) and omits that `seq` varint only
+after the server's `hello-ok` carried `noSeq: true` in answer to its
+`wire.noseq:1` (section 3.1); a server that never says so gets the explicit
+`seq`, which every server parses. A server that confirms `noSeq` accepts both
+forms.
 
 The ingress id space is client-allocated and per-connection (starting at 1), fully
 separate from the server-allocated topic-id space of the egress direction, so the
@@ -1293,8 +1305,8 @@ registered as the ingress kind **`game:1`** - it introduces no new leading byte
 and no new framing:
 
 ```
-[0x03][schemaVersion|0x80:u8][ingressId:varint][payload ...]         (seq omitted, default)
-[0x03][schemaVersion:u8][ingressId:varint][seq:varint][payload ...]  (explicit seq, legacy)
+[0x03][schemaVersion:u8][ingressId:varint][seq:varint][payload ...]  (explicit seq)
+[0x03][schemaVersion|0x80:u8][ingressId:varint][payload ...]         (seq omitted, after hello-ok noSeq)
 ```
 
 - The client `ingress-bind`s an id to kind `game:1` with **no `target`** (the
@@ -1305,9 +1317,9 @@ and no new framing:
   generic codec the `smooth.command:1` kind also uses, so the ingress seam stays
   one codec table): the array `[event, data]`, or `[event, data, id]` when the
   client supplied an input id. A decoded non-array, or a `game`-with-no-grant, is a
-  denial (below), never a crash. The frame's `seq` slot is omitted via bit 7
-  (`0x80`) by default (or carries an explicit legacy ingress counter, section 6.5);
-  the authoritative ROOM seq is the one the server stamps on fan-out, as in the
+  denial (below), never a crash. The frame's `seq` slot carries `0`, or is
+  omitted via bit 7 (`0x80`) under the negotiation of section 6.5; the
+  authoritative ROOM seq is the one the server stamps on fan-out, as in the
   JSON lane.
 - Decode routes to the same server primitive the JSON lane calls
   (`platform.publishGame(ws, grant, event, data, id)`), so the fan-out is
@@ -1382,7 +1394,8 @@ shared `0x03` ingress transport (section 6.5), registered as ingress kind
 **`cursor.move:1`**:
 
 ```
-[0x03][schemaVersion|0x80:u8][ingressId:varint][x:f64][y:f64]
+[0x03][schemaVersion:u8][ingressId:varint][seq:varint][x:f64][y:f64]
+[0x03][schemaVersion|0x80:u8][ingressId:varint][x:f64][y:f64]   (after hello-ok noSeq)
 ```
 
 - The client `ingress-bind`s a per-connection id to kind `cursor.move:1` with
@@ -1391,9 +1404,9 @@ shared `0x03` ingress transport (section 6.5), registered as ingress kind
   target shape is refused with `ingress-refused` (section 3.8).
 - `schemaVersion` is `1`. `payload` is exactly 16 bytes: two big-endian
   IEEE-754 `f64` values (`x` then `y`, section 6.3), preserving finite JS
-  numbers bit-for-bit without float32 narrowing (19 bytes total on the wire
-  when `ingressId` fits in one varint byte and `seq` is omitted via bit 7
-  `0x80`, or 20 bytes with an explicit 1-byte `seq` varint).
+  numbers bit-for-bit without float32 narrowing (20 bytes total on the wire
+  when `ingressId` fits in one varint byte, or 19 bytes once `seq` is omitted
+  via bit 7 `0x80` under the negotiation of section 6.5).
 - A frame with an unknown `schemaVersion`, byte length other than 16, or a
   non-finite decoded float (`NaN` or `Infinity`) is dropped.
 - A valid frame decodes to the logical message

@@ -170,7 +170,8 @@
           "required": ["count", "ttlMs"]
         },
         "ingress": { "type": "boolean" },
-        "liveness": { "type": "boolean" }
+        "liveness": { "type": "boolean" },
+        "noSeq": { "type": "boolean", "description": "Answers wire.noseq:1: the server accepts 0x03 ingress frames that omit a zero seq (PROTOCOL.md section 6.5)." }
       },
       "required": ["type", "t"]
     },

@@ -708,18 +708,19 @@ export function normalizeEgressOptions(input) {
 /**
  * The number of bytes a `0x03` binary frame puts on the wire for one
  * recipient: tag + schemaVersion + a one-byte topic-id varint + the seq
- * varint (omitted when `seq === 0` via the `WIRE_FLAG_NO_SEQ` header bit) +
- * the codec payload. Topic ids above 127 widen their varint by a byte per
- * frame that this charge does not see - a documented approximation, bounded
- * to single bytes, taken so the charge never needs the per-connection id
- * resolution the walk performs.
+ * varint + the codec payload. Topic ids above 127 widen their varint by a
+ * byte per frame that this charge does not see - a documented approximation,
+ * bounded to single bytes, taken so the charge never needs the per-connection
+ * id resolution the walk performs.
  *
  * @param {number} payloadLength
  * @param {number} seq - the on-wire seq (0 when unstamped)
+ * @param {boolean} [noSeq] - the frame omits a zero seq (`WIRE_FLAG_NO_SEQ`),
+ *   which only a recipient that negotiated `wire.noseq:1` is sent
  * @returns {number}
  */
-export function binaryFrameChargeBytes(payloadLength, seq) {
-	if (seq === 0) return 3 + payloadLength;
+export function binaryFrameChargeBytes(payloadLength, seq, noSeq = false) {
+	if (seq === 0 && noSeq) return 3 + payloadLength;
 	let seqLen = 1;
 	let v = seq;
 	while (v > 0x7f) {

@@ -1,6 +1,6 @@
 import { deliveryAuthorization } from './delivery-authorization.js';
 import { isUint8Array } from 'node:util/types';
-import { buildBinaryFrame, buildBinaryGenerationFrame } from '../wire.js';
+import { WIRE_FLAG_NO_SEQ, WIRE_NO_SEQ_CAP, buildBinaryFrame, buildBinaryGenerationFrame } from '../wire.js';
 import { WS_CAPS, WS_SUBSCRIPTIONS } from '../utils.js';
 import { REPLAY_GENERATION_CAP, withEnvelopeEpoch } from '../replay-generation.js';
 
@@ -103,10 +103,15 @@ export function deliverStatelessWireFanout(wire, payload, io) {
 				epochFrames.set(id, frame);
 			}
 		} else {
-			frame = frames.get(id);
+			// Only a wire.noseq:1 peer may be sent a frame that omits its zero
+			// seq. That layout is memoized under the negated id, which no
+			// assigned id (always positive) can be.
+			const noSeq = io.seq === 0 && caps.has(WIRE_NO_SEQ_CAP);
+			const key = noSeq ? -id : id;
+			frame = frames.get(key);
 			if (!frame) {
-				frame = buildFrame(wire.schemaVersion, id, io.seq, payload);
-				frames.set(id, frame);
+				frame = buildFrame(noSeq ? wire.schemaVersion | WIRE_FLAG_NO_SEQ : wire.schemaVersion, id, io.seq, payload);
+				frames.set(key, frame);
 			}
 		}
 		if (send(io, ws, frame, true) !== SEND_THROWN) delivered = true;
@@ -149,10 +154,12 @@ export function deliverStatefulWireBatch(io) {
 	const buildFrame = io.buildFrame || buildBinaryFrame;
 	const buildGenFrame = io.buildGenerationFrame || buildBinaryGenerationFrame;
 	const epoch = io.epoch != null ? io.epoch : null;
-	const wantsEpoch = epoch !== null && Boolean(io.ud?.[WS_CAPS]?.has(REPLAY_GENERATION_CAP));
+	const caps = io.ud?.[WS_CAPS];
+	const wantsEpoch = epoch !== null && Boolean(caps?.has(REPLAY_GENERATION_CAP));
 	const schemaVersion = typeof io.state.schemaVersion === 'number'
 		? io.state.schemaVersion
 		: io.wire.schemaVersion;
+	const frameVersion = caps?.has(WIRE_NO_SEQ_CAP) ? schemaVersion | WIRE_FLAG_NO_SEQ : schemaVersion;
 	// Payloads arrive already read out of the caller's entries. When this
 	// subscriber is not excluded from any entry, pass the snapshotted array
 	// directly with zero per-subscriber cloning; only when entries are skipped
@@ -190,7 +197,7 @@ export function deliverStatefulWireBatch(io) {
 	};
 	const buildEntryFrame = (id, seq, bytes) => (wantsEpoch && seq > 0
 		? buildGenFrame(schemaVersion, id, seq, epoch, bytes)
-		: buildFrame(schemaVersion, id, seq, bytes));
+		: buildFrame(frameVersion, id, seq, bytes));
 
 	const sendJsonEntry = (i) => send(io, io.ws, jsonEnvAt(i), false, jsonCacheAt(i));
 

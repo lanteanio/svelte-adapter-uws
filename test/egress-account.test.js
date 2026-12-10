@@ -740,8 +740,13 @@ describe('tenant resolution', () => {
 
 describe('binaryFrameChargeBytes', () => {
 	it('prices the frame header plus payload with a varint seq', () => {
-		// Unsequenced (seq === 0): tag + schemaVersion|0x80 + 1-byte topic id + payload (no seq varint)
-		expect(binaryFrameChargeBytes(10, 0)).toBe(13);
+		// Unsequenced (seq === 0) with the explicit zero seq every peer parses.
+		expect(binaryFrameChargeBytes(10, 0)).toBe(14);
+		// Unsequenced toward a wire.noseq:1 recipient: tag + schemaVersion|0x80 +
+		// 1-byte topic id + payload (no seq varint).
+		expect(binaryFrameChargeBytes(10, 0, true)).toBe(13);
+		// The flag never shortens a stamped seq.
+		expect(binaryFrameChargeBytes(10, 1, true)).toBe(14);
 		// Sequenced: tag + schemaVersion + 1-byte topic id + 1-byte seq + payload
 		expect(binaryFrameChargeBytes(10, 1)).toBe(14);
 		expect(binaryFrameChargeBytes(10, 127)).toBe(14);
