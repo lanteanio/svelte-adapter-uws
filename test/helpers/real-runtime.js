@@ -277,10 +277,13 @@ export function freePort() {
  * it at module eval - which is why this helper sets it rather than the caller.
  * Callers use unprefixed names; the variant supplies its configured prefix.
  *
- * @param {{ variant?: string, env?: Record<string, string|undefined> }} [opts]
+ * `host` is the bind address. The returned URLs dial 127.0.0.1 whatever it is,
+ * so `'::'` gives a dual-stack listener reached by an IPv4 client.
+ *
+ * @param {{ variant?: string, env?: Record<string, string|undefined>, host?: string }} [opts]
  * @returns {Promise<{ port: number, wsUrl: string, httpUrl: string, handler: any, stop: () => Promise<void> }>}
  */
-export async function startRealRuntime({ variant = 'default', env = {} } = {}) {
+export async function startRealRuntime({ variant = 'default', env = {}, host = '127.0.0.1' } = {}) {
 	const built = buildFixtureOnce(variant);
 	if (!built) throw new Error(`fixture variant "${variant}" failed to build`);
 
@@ -363,7 +366,7 @@ export async function startRealRuntime({ variant = 'default', env = {} } = {}) {
 		}
 
 		const port = await freePort();
-		await handler.start('127.0.0.1', port);
+		await handler.start(host, port);
 
 		/** @type {Promise<void> | undefined} */
 		let stopping;

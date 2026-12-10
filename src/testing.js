@@ -24,6 +24,7 @@ import { FORBIDDEN_METHODS, send400, send405, endText, endBodyless, sendHandshak
 import { readResponseBytes, discardResponseBody } from './runtime/handler/response-body.js';
 import { webSocketHandshakeRefusal, isWebSocketUpgradeAttempt, readUwsHandshake } from './runtime/utils/ws-handshake.js';
 import { invalidRequestTarget, invalidHost } from './runtime/utils/request-target.js';
+import { canonicalizeAddress } from './runtime/utils/address.js';
 import { deliverStatefulWireBatch, deliverStatelessWireFanout, encodeStatelessWirePayload } from './runtime/handler/wire-fanout.js';
 import { isUpgradeResponse, snapshotUpgradeHeaders, warnSetCookieOnUpgradeOnce } from './runtime/utils/upgrade-headers.js';
 import { carriesPreParsedEnvelope, deniesWireSystemTopicSubscribe, deniesWireSubscribePreHook, deniesWireSubscribeLanding, wantsRecover, recoverIsRevoked, deniesRefLessRecover, deniesRefLessRecoverBatch, recoverRequiresRefFrame, exceedsSubscriptionCap, exceedsPendingSubscribeCap, exceedsPendingResumeCap, deniesUngrantedObserve } from './runtime/utils/subscribe-policy.js';
@@ -4466,7 +4467,9 @@ export async function createTestServer(options = {}) {
 			};
 			const query = req.getQuery();
 			const url = query ? req.getUrl() + '?' + query : req.getUrl();
-			const rawIp = new TextDecoder().decode(res.getRemoteAddressAsText());
+			// The spelling production reports: a dotted quad for an IPv4 client of the
+			// wildcard (dual-stack) listener, RFC 5952 text for IPv6.
+			const clientIp = canonicalizeAddress(new TextDecoder().decode(res.getRemoteAddressAsText()));
 
 			const wsRequestId = resolveRequestId(headers['x-request-id']) || randomUuid();
 
@@ -4480,7 +4483,7 @@ export async function createTestServer(options = {}) {
 					if (refuseDrainingUpgrade(releaseInFlight)) return;
 					try {
 						res.cork(() => {
-							upgradeWithConnectionPermit({ remoteAddress: rawIp, [CARRY_REQUEST_ID]: wsRequestId });
+							upgradeWithConnectionPermit({ remoteAddress: clientIp, [CARRY_REQUEST_ID]: wsRequestId });
 						});
 						mUpgradeAdmittedT?.inc();
 					} finally {
@@ -4502,7 +4505,7 @@ export async function createTestServer(options = {}) {
 			// slot (releaseInFlight would never run).
 			let upgradeHookResult;
 			try {
-				upgradeHookResult = handler.upgrade({ headers, cookies, url, remoteAddress: rawIp, requestId: wsRequestId });
+				upgradeHookResult = handler.upgrade({ headers, cookies, url, remoteAddress: clientIp, requestId: wsRequestId });
 			} catch (err) {
 				upgradeHookResult = Promise.reject(err);
 			}
@@ -4541,7 +4544,7 @@ export async function createTestServer(options = {}) {
 						userData = result || {};
 					}
 					userData = copyUpgradeUserData(userData);
-					if (!userData.remoteAddress) userData.remoteAddress = rawIp;
+					if (!userData.remoteAddress) userData.remoteAddress = clientIp;
 					userData[CARRY_REQUEST_ID] = wsRequestId;
 					const pacingOutcome = admission.admit(() => {
 						if (aborted) { releaseInFlight(); return; }

@@ -244,6 +244,23 @@ export function parseIpLiteral(input, allowPort = true) {
 }
 
 /**
+ * The spelling every surface reports a client address in. An IPv4 client is
+ * a dotted quad whichever socket family it arrived on: the expanded text uWS
+ * prints for it on a dual-stack listener and Node's `::ffff:a.b.c.d` both
+ * unwrap. An IPv6 address is RFC 5952 compressed lowercase, and brackets plus
+ * a valid `:port` suffix are dropped. A value that is not an address literal
+ * comes back unchanged.
+ *
+ * @param {string} value
+ * @returns {string}
+ */
+export function canonicalizeAddress(value) {
+	if (!value) return value;
+	const parsed = parseIpLiteral(value.trim(), true);
+	return parsed === null ? value : parsed.canonical;
+}
+
+/**
  * Classify a 32-bit unsigned IPv4 address into its coarse network scope.
  * @param {number} u32
  * @returns {'loopback' | 'private' | 'link-local' | 'public'}

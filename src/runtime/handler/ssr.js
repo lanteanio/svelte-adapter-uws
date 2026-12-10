@@ -12,6 +12,7 @@ import { resolveRequestId, writeChunkWithBackpressure } from '../utils.js';
 import { randomUuid, setTimer, clearTimer, setImmediateTimer, clearImmediateTimer } from '../runtime.js';
 import { PayloadTooLargeError, send400, send413, send500, endText, endBodyless, bodylessCanClose, assertResponseStatus, declaresBody, refuseHeaders, drainLimit, DRAIN_ALLOWANCE } from './http-helpers.js';
 import { untrustedHop } from '../utils/trusted-proxies.js';
+import { canonicalizeAddress } from '../utils/address.js';
 import { origin, address_header, bodyLimitFor, get_origin, isTrustedProxyPeer, WS_COMPRESSION_ON, trusted_proxies, resolveClientIp } from './config.js';
 import { platform } from './platform.js';
 import { base as basePath, routePatterns } from '../manifest-bridge.js';
@@ -716,7 +717,10 @@ async function handleSSRTraced(res, method, url, headers, remoteAddress, state, 
 		// Branch at definition time on the module-level constant address_header.
 		// In the common case (no proxy), the closure captures only remoteAddress
 		// and V8 sees a trivially-inlinable one-liner. When address_header IS set,
-		// the closure captures the full set of proxy variables.
+		// the closure captures the full set of proxy variables. Both answer the
+		// canonical spelling the authenticate and upgrade paths report, so one
+		// client is one address on every surface; the parse runs only when the
+		// app asks.
 		const getClientAddress = address_header
 			? () => {
 				if (!(address_header in headers) && untrustedHop(trusted_proxies, remoteAddress, directAddress) === null) {
@@ -726,7 +730,7 @@ async function handleSSRTraced(res, method, url, headers, remoteAddress, state, 
 				}
 				return resolveClientIp(remoteAddress, headers, directAddress);
 			}
-			: () => remoteAddress;
+			: () => canonicalizeAddress(remoteAddress);
 
 		// Per-request platform: same surface as the shared platform (publish,
 		// pressure, connections, etc.) plus a unique requestId for structured

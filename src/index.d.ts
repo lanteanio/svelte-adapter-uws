@@ -2057,7 +2057,12 @@ export interface UpgradeContext {
 	cookies: Record<string, string>;
 	/** The request URL path, including query string if present (e.g. '/ws?token=abc'). */
 	url: string;
-	/** Remote IP address. */
+	/**
+	 * Client IP address (honoring `ADDRESS_HEADER` / `XFF_DEPTH`). Canonical:
+	 * an IPv4 client is a dotted quad even on a dual-stack listener, IPv6 is
+	 * RFC 5952 compressed lowercase. SSR `event.getClientAddress()`, the
+	 * `authenticate` event and `userData.remoteAddress` report the same string.
+	 */
 	remoteAddress: string;
 	/**
 	 * Per-connection correlation id. Reads `X-Request-ID` from the upgrade
@@ -2088,7 +2093,11 @@ export interface AuthenticateContext {
 	cookies: AuthenticateCookies;
 	/** The request URL path, including query string if present. */
 	url: string;
-	/** Remote IP address (honoring `ADDRESS_HEADER` / `XFF_DEPTH`). */
+	/**
+	 * Client IP address (honoring `ADDRESS_HEADER` / `XFF_DEPTH`), in the same
+	 * canonical spelling as SSR `event.getClientAddress()` and the `upgrade`
+	 * context: a dotted quad for an IPv4 client, RFC 5952 text for IPv6.
+	 */
 	remoteAddress: string;
 	/** Shorthand for returning `remoteAddress`. Matches the SvelteKit event shape. */
 	getClientAddress: () => string;

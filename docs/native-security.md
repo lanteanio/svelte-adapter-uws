@@ -323,6 +323,23 @@ origin from `Host` and the listener's own TLS state.
 The installed package records its build source in `source_commit`.
 [Upstream build flags](https://github.com/uNetworking/uWebSockets.js/blob/faf115275bb9c55edf739a06406849e42e89ec04/build.c#L134-L157).
 
+## One spelling per client address
+
+SSR `event.getClientAddress()`, the `authenticate` event (`remoteAddress` and
+`getClientAddress()`), the `upgrade` context's `remoteAddress` and
+`ws.getUserData().remoteAddress` report the same string for one client, with or
+without `ADDRESS_HEADER`, so an app can compare or store it across HTTP and
+WebSocket. An IPv4 client is a dotted quad (`203.0.113.7`) even on a dual-stack
+`HOST=::` listener, where the socket sees it as an IPv4-mapped IPv6 address and
+uWS prints `0000:0000:0000:0000:0000:ffff:cb00:7107`. IPv6 is RFC 5952
+compressed lowercase (`2001:db8::1`, `::1`), and a forwarded address loses its
+brackets and port. A forwarded value that is not an IP address, such as
+`unknown`, is passed on as written. The upgrade and authentication rate limits
+key on the same address. `createTestServer` and `vite dev` report the same
+spelling; under `vite dev` that includes SvelteKit's own `getClientAddress()`,
+which reads the request socket. `ws.getRemoteAddressAsText()` is the
+uWebSockets.js call itself and still returns the socket's own text.
+
 ## Native TLS cipher policy
 
 SSL_CIPHER_POLICY=aead is the default. TLS 1.2 accepts only ECDHE with AES-GCM or

@@ -150,6 +150,11 @@ export const FIXTURE_VARIANTS = {
 	},
 	// One upgrade per tick, so two hooks settling together defer the second,
 	// and a one-second upgrade timeout for the lane whose hook never settles.
+	clientaddress: {
+		out: 'build-client-address',
+		handler: './src/hooks.ws.client-address.js',
+		websocket: { allowedOrigins: '*', authPathRateLimit: 0, upgradeRateLimit: 100 }
+	},
 	upgradelanes: {
 		out: 'build-upgrade-lanes',
 		handler: './src/hooks.ws.upgrade-lanes.js',

@@ -10,7 +10,7 @@
  * `runtime/handler/config.js` wires the env knobs into it.
  */
 
-import { parseIpLiteral } from './address.js';
+import { canonicalizeAddress, parseIpLiteral } from './address.js';
 
 /**
  * Longest a non-XFF address header may be before it stops being an address.
@@ -64,22 +64,6 @@ function hextetsToBigInt(hextets) {
 		out = (out << 16n) | BigInt(hextets[i]);
 	}
 	return out;
-}
-
-/**
- * Canonicalize a single IP address string when it parses as a valid IP
- * literal: all IPv4-mapped IPv6 spellings unwrap to canonical dotted-quad
- * IPv4 (`1.2.3.4`), pure IPv6 addresses normalize per RFC 5952, and brackets
- * plus valid `:port` suffixes are stripped. Non-address values are returned
- * unchanged.
- *
- * @param {string} value
- * @returns {string}
- */
-function canonicalizeAddress(value) {
-	if (!value) return value;
-	const parsed = parseIpLiteral(value.trim(), true);
-	return parsed === null ? value : parsed.canonical;
 }
 
 /**

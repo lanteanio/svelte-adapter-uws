@@ -55,10 +55,12 @@ export const APP_STATUS = 299;
  *   h2?: boolean,
  *   cors?: import('vite').CorsOptions | boolean,
  *   tls?: { key: string, cert: string },
- *   adapter?: Record<string, unknown>
+ *   adapter?: Record<string, unknown>,
+ *   host?: string,
+ *   app?: (req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse) => void
  * }} [options]
  */
-export async function bootViteDev({ pluginOptions = {}, handler = {}, preserveHandler = false, ready, allowedHosts = true, h2 = false, tls, cors, adapter } = {}) {
+export async function bootViteDev({ pluginOptions = {}, handler = {}, preserveHandler = false, ready, allowedHosts = true, h2 = false, tls, cors, adapter, host = '127.0.0.1', app } = {}) {
 	// An empty root keeps Vite's static and public-dir middlewares from serving
 	// anything in this repository at the paths the suites probe.
 	const root = mkdtempSync(join(tmpdir(), 'uws-vite-dev-'));
@@ -89,7 +91,7 @@ export async function bootViteDev({ pluginOptions = {}, handler = {}, preserveHa
 				handlerModule(handler, ready, preserveHandler),
 				...(adapter === undefined ? [] : [kitConfig(adapter)]),
 				uws({ handler: '/virtual-dev-handler', ...pluginOptions }),
-				appStandIn()
+				appStandIn(app)
 			]
 		});
 		// Not `server.listen()`, which reads port 0 as unset and walks up from
@@ -98,7 +100,7 @@ export async function bootViteDev({ pluginOptions = {}, handler = {}, preserveHa
 		const httpServer = server.httpServer;
 		await new Promise((resolve, reject) => {
 			httpServer.once('error', reject);
-			httpServer.listen(0, '127.0.0.1', () => {
+			httpServer.listen(0, host, () => {
 				httpServer.off('error', reject);
 				resolve(undefined);
 			});
@@ -154,18 +156,22 @@ function kitConfig(adapter) {
 	return { name: 'test-kit-config', api: { options: { kit: { adapter } } } };
 }
 
-/** @returns {import('vite').Plugin} */
-function appStandIn() {
+/**
+ * @param {((req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse) => void) | undefined} app
+ *   answers in place of the stand-in, from the same position in the stack
+ * @returns {import('vite').Plugin}
+ */
+function appStandIn(app) {
 	return {
 		name: 'test-app-stand-in',
 		configureServer(server) {
 			return () => {
-				server.middlewares.use((req, res) => {
+				server.middlewares.use(app ?? ((req, res) => {
 					req.resume();
 					res.statusCode = APP_STATUS;
 					res.setHeader('content-type', 'text/plain');
 					res.end('app');
-				});
+				}));
 			};
 		}
 	};
