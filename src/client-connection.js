@@ -1129,7 +1129,11 @@ function createConnection(options, urlResolver, authPreflight, openTransport = (
 					}
 				}
 				const msg = JSON.parse(rawEvent.data);
-				if (msg.type === undefined && msg.topic && msg.event !== undefined) {
+				// An envelope that carries a `type` of its own is still a data
+				// event (PROTOCOL.md section 4.1). The one exception is a
+				// `batch` frame whose topic and event were hoisted beside its
+				// `events` array (section 3.3).
+				if (msg.topic && msg.event !== undefined && (msg.type !== 'batch' || !Array.isArray(msg.events))) {
 					receiver?.event(msg, true);
 					return;
 				}
