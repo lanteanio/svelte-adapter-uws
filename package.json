@@ -366,7 +366,8 @@
 		"verify:sim": "node scripts/verify.js sim",
 		"verify:pr": "npm run verify:suite && npm run verify:sim",
 		"verify:full": "npm run verify:pr && npm run test:e2e",
-		"audit:locks": "node scripts/check-dependency-audits.js"
+		"audit:locks": "node scripts/check-dependency-audits.js",
+		"siblings": "node scripts/siblings.js"
 	},
 	"engines": {
 		"node": ">=22.0.0"

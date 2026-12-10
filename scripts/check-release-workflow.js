@@ -169,6 +169,7 @@ const EXPECTED_SCRIPTS = {
 	'prepack': 'node scripts/check-uws-binaries.js --require-uws --quiet',
 	'prepublishOnly': 'npm run check',
 	'audit:locks': 'node scripts/check-dependency-audits.js',
+	'siblings': 'node scripts/siblings.js',
 	'check:publish': 'publint && attw --pack . --profile esm-only',
 	'check:links': 'node scripts/check-links.js',
 	'check:entry-points': 'node scripts/check-entry-points.js',
