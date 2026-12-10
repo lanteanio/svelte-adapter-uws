@@ -820,7 +820,7 @@ function createConnection(options, urlResolver, authPreflight, openTransport = (
 	// whichever of the two takes inbound frames: the frame state until a plane
 	// attaches, the plane from then on. `link` is the narrow view of this
 	// connection the plane works through.
-	/** @type {null | { attempt: () => void, reset: () => void, open: () => void, clear: () => void, event: (msg: any, json?: boolean) => void, binary: (data: ArrayBuffer) => void, control: (msg: any) => boolean }} */
+	/** @type {null | { flush: () => void, attempt: () => void, reset: () => void, open: () => void, clear: () => void, event: (msg: any, json?: boolean) => void, binary: (data: ArrayBuffer) => void, control: (msg: any) => boolean }} */
 	let plane = null;
 	const frames = frameStateFactory === null ? null : frameStateFactory(debug);
 	/** @type {null | { event: (msg: any, json?: boolean) => void, binary: (data: ArrayBuffer) => void, control: (msg: any) => boolean }} */
@@ -1285,12 +1285,14 @@ function createConnection(options, urlResolver, authPreflight, openTransport = (
 						.then(() => requestHandler(msg.event, msg.data))
 						.then((result) => {
 							if (ws?.readyState === SOCKET_OPEN) {
+								plane?.flush();
 								ws.send(JSON.stringify({ type: 'reply', ref, data: result ?? null }));
 							}
 						})
 						.catch((err) => {
 							const message = err && err.message ? String(err.message) : String(err);
 							if (ws?.readyState === SOCKET_OPEN) {
+								plane?.flush();
 								ws.send(JSON.stringify({ type: 'reply', ref, error: message }));
 							}
 						});
@@ -1499,6 +1501,7 @@ function createConnection(options, urlResolver, authPreflight, openTransport = (
 			const serialized = serializeForSend(data);
 			// A caller's toJSON can pause or close the connection while serializing.
 			if (ws !== sock || sock.readyState !== SOCKET_OPEN) return false;
+			plane?.flush();
 			sock.send(serialized);
 			return true;
 		} else if (debug) {
@@ -1519,6 +1522,7 @@ function createConnection(options, urlResolver, authPreflight, openTransport = (
 	function sendSerialized(text) {
 		if (typeof text !== 'string') throw new TypeError('sendSerialized requires a string');
 		if (!ws || ws.readyState !== SOCKET_OPEN) return false;
+		plane?.flush();
 		ws.send(text);
 		return true;
 	}
@@ -1539,6 +1543,7 @@ function createConnection(options, urlResolver, authPreflight, openTransport = (
 		const serialized = serializeForSend(data);
 		if (ws?.readyState === SOCKET_OPEN) {
 			if (debug) console.log('[ws] send ->', data);
+			plane?.flush();
 			ws.send(serialized);
 		} else {
 			if (sendQueue.length >= MAX_QUEUE_SIZE) {

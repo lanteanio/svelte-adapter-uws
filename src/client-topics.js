@@ -396,6 +396,10 @@ function createTopicPlane(connection, link) {
 		const batch = pendingSubscribes;
 		pendingSubscribes = null;
 		if (!batch || batch.length === 0) return;
+		// A release made before this flush goes out first, as it did when
+		// unsubscribes were sent at once: at the subscription cap, the freed
+		// slot has to reach the server before the subscribe that uses it.
+		flushPendingUnsubscribes();
 		const ws = socket();
 		if (!ws || ws.readyState !== SOCKET_OPEN) return;
 		// Route the flow-controlled SUBSCRIBE through the window. Topics
@@ -425,7 +429,10 @@ function createTopicPlane(connection, link) {
 	// via `hello-ok`). Multiple release()/unsubscribe() calls in the same microtask
 	// collapse to a single `unsubscribe-batch` frame; a single topic stays a plain
 	// `unsubscribe` frame. Legacy servers without `hello-ok` keep synchronous
-	// per-topic `unsubscribe` frames unchanged.
+	// per-topic `unsubscribe` frames unchanged. Coalescing never reorders the
+	// wire: any frame sent before the microtask flushes the held unsubscribes
+	// ahead of it (see `flush` below), so a later message that makes the server
+	// subscribe the socket again is not undone by an earlier release.
 	/** @type {string[] | null} */
 	let pendingUnsubscribes = null;
 	let pendingUnsubscribeGen = -1;
@@ -922,6 +929,9 @@ function createTopicPlane(connection, link) {
 
 	return {
 		// A new attempt starts: recoveries and retries of the old socket are void.
+		// Another frame is about to leave on this socket: unsubscribes held for
+		// coalescing go first.
+		flush: flushPendingUnsubscribes,
 		attempt() {
 			pendingRecoveries.clear();
 			pendingRetryRefs.clear();
