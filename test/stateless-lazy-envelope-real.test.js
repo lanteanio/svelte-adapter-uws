@@ -327,6 +327,15 @@ for (const surface of ['production', 'testing']) {
 }
 
 suite('lazy stateless envelope under chaos and egress ceilings (testing)', () => {
+	// The wire-state lifecycle checks drive the built module. Global setup builds
+	// the default variant before the run, so this hook only confirms the build
+	// once and imports it, outside every test's own budget.
+	let builtWireState;
+	beforeAll(async () => {
+		expect(buildFixtureOnce('default')).toBe(true);
+		builtWireState = await import(pathToFileURL(fileURLToPath(new URL('./fixture/build/handler/wire-state.js', import.meta.url))).href);
+	}, 400000);
+
 	it('delivers binary-only promoted shared frames under chaos mode and enforces armed egress ceilings without null-deref', async () => {
 		const { createTestServer } = await import('../src/testing.js');
 		const s = await createTestServer({
@@ -565,9 +574,7 @@ suite('lazy stateless envelope under chaos and egress ceilings (testing)', () =>
 		expect(sentFrames).toEqual([{ name: 'good', isBinary: true, len: expect.any(Number) }]);
 
 		// 3. Direct wire-state lifecycle: post-close null sentinel, double detach, sync close inside onDetach, and re-entrant poison inside onDetach.
-		expect(buildFixtureOnce('default')).toBe(true);
-		const builtWireState = fileURLToPath(new URL('./fixture/build/handler/wire-state.js', import.meta.url));
-		const { ensureWireState, poisonWireState, detachWireStates, hasPoisonedWireCap } = await import(pathToFileURL(builtWireState).href);
+		const { ensureWireState, poisonWireState, detachWireStates, hasPoisonedWireCap } = builtWireState;
 		const capSentinel = 'test.sentinel:1';
 		const closedUd = {};
 		detachWireStates({}, closedUd);
