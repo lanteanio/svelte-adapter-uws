@@ -227,6 +227,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The server recognizes a control frame only by its exact first eight bytes, `{"type":`, on the native runtime, `createTestServer` and `vite dev`. Application text frames of 8 KiB or more whose fourth byte is `y`, such as `{"sync":...}` or `[{"y":...}]`, now reach the message hook instead of being refused with `CONTROL_FRAME_TOO_LARGE`. Two smaller consequences for hand-written clients and message hooks: a small frame such as `{"sync":1}` now reaches the message hook with `ctx.msg` undefined, and a frame with whitespace before the colon (`{"type" :"subscribe",...}`) is delivered to the application as data and gets no ack. PROTOCOL.md section 1.1 already requires compact JSON with `type` first, so clients that follow it are unaffected.
+
+- `protocol.schema.json` now defines the `ingress-refused` frame as PROTOCOL.md section 3.8 specifies: `type` and an integer `id`, both required. A validator built from the 0.6.0-next.97 schema rejected the frame that the native runtime, `createTestServer` and `vite dev` send when a bind is refused.
+
 - SSR streams with a declared length reuse the header cork for response chunks that are ready to write.
 
 - CRDT admission checks ordinary anchored text inserts directly before Yjs applies them. Multi-item updates, unresolved anchors and pending merges use the full integration preview.
