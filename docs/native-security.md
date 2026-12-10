@@ -316,6 +316,10 @@ Set `PROXY_PROTOCOL=1` to use the address supplied by the proxy. With
 the adapter uses its claim. To also accept `ADDRESS_HEADER`, the source named
 in the preamble must be a listed HTTP proxy. Otherwise the adapter uses that
 source as the client address. Without a preamble the direct peer stays in use.
+The same rule gates `HOST_HEADER`, `PROTOCOL_HEADER` and `PORT_HEADER`: with
+`TRUSTED_PROXIES` configured, the adapter reads them only when the direct peer
+and any PROXY-protocol source are listed, and otherwise builds the request
+origin from `Host` and the listener's own TLS state.
 The installed package records its build source in `source_commit`.
 [Upstream build flags](https://github.com/uNetworking/uWebSockets.js/blob/faf115275bb9c55edf739a06406849e42e89ec04/build.c#L134-L157).
 

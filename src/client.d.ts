@@ -876,6 +876,9 @@ export interface WSConnection {
 	 */
 	readonly serverCaps: readonly string[] | null;
 
+	/** Server Unix time in ms from the current connection's `hello-ok` frame (`t`), or `null` before it arrives and after a disconnect. */
+	readonly baseEpochMs: number | null;
+
 	/**
 	 * Pause this connection until resumeOnline(). Cancels the current socket or
 	 * auth attempt and emits disconnected immediately, preserving subscriptions,
@@ -930,7 +933,7 @@ export function connect(options?: ConnectOptions): WSConnection;
 export type WSCoreConnection = Pick<WSConnection,
 	| 'status' | 'failure' | 'overloads' | 'revoked' | 'onRequest'
 	| 'send' | 'sendQueued' | 'sendSerialized' | 'bufferedAmount'
-	| 'maxPayloadLength' | 'serverCaps'
+	| 'maxPayloadLength' | 'serverCaps' | 'baseEpochMs'
 	| 'simulateOffline' | 'resumeOnline' | 'close'
 >;
 

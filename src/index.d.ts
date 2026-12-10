@@ -1818,11 +1818,12 @@ export interface WebSocketOptions {
 
 	/**
 	 * Require an `Origin`-equivalent header on the `/__ws/auth` POST
-	 * endpoint (CSRF defense). When `true`, the request must satisfy at
-	 * least one of: `x-requested-with: XMLHttpRequest`, `Sec-Fetch-Site:
-	 * same-origin`, or an `Origin` header matching `allowedOrigins`. The
-	 * adapter client always stamps `x-requested-with` so the browser path
-	 * is unaffected.
+	 * endpoint (CSRF defense). When `true`, `Sec-Fetch-Site: cross-site` is
+	 * refused; a request with an `Origin` passes only when that origin
+	 * passes `allowedOrigins`; one without passes under `allowedOrigins:
+	 * '*'`, with `Sec-Fetch-Site: same-origin`, or, when `Sec-Fetch-Site` is
+	 * absent, with `x-requested-with: XMLHttpRequest`, which the adapter
+	 * client always stamps.
 	 *
 	 * Set `false` to accept native (non-browser) clients without those
 	 * headers.

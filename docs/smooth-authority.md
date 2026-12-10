@@ -76,6 +76,10 @@ function runTick() {
 runTick();
 ```
 
+**Mechanics:** The codec's `canEncode`, also exported as
+`canEncodeSmooth(event, data)`, reports the events it declines, so a declined
+publish without `excludeWs` goes out as one native JSON publish.
+
 ## Handle callback failures
 
 **Mechanics:** After an `apply` or `onMissing` failure, `drain()` finishes the other
