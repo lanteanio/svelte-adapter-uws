@@ -148,16 +148,24 @@ const HEADROOM_BYTES = 100;
 // seq.epoch:1 per-frame replay generation decoding and cursor pairing, canonical 8-byte
 // varint bounds, per-wireId codec/topic-metadata caching, subscriber-gated eventsStore,
 // wire-id.cap / welcome.maxPayloadLength / serverCaps extensibility, CRDT binary
-// upstream ingress, presence.protocol:2 client capability negotiation, and
-// wire-value v2 compact inline/f32/bytes tags.
+// upstream ingress, presence.protocol:2 client capability negotiation,
+// wire-value v2 compact inline/f32/bytes tags, the coalesced hello-ok reply,
+// wire-id-batch and wire-id-retire decoding, batch.hoist:1 topic/event filling,
+// and unsubscribe-batch coalescing. status and connectCore link no topic plane
+// but still carry the connection core's hello-ok branch (baseEpochMs anchor,
+// ingress and liveness confirmation), the hoisted batch demux and three more
+// hello tokens; wire-id-batch decoding and unsubscribe coalescing live in the
+// topic plane.
+// Folding the duplicated ingress and liveness confirmation paths into shared
+// helpers saves about 215 raw bytes but no Brotli bytes, so they stay inline.
 const RECORDED = {
-	status: 5519,
-	connect: 11797,
-	connectCore: 6920,
-	on: 10391,
-	crud: 11022,
-	'namespace connect + status': 11948,
-	full: 14138
+	status: 5750,
+	connect: 12385,
+	connectCore: 7152,
+	on: 10976,
+	crud: 11603,
+	'namespace connect + status': 12535,
+	full: 14667
 };
 
 describe('cursor entry points', () => {
@@ -181,12 +189,12 @@ describe('cursor entry points', () => {
 
 const RPC_IMPORTS = "import { connectCore, status, failure, overloads, revoked, onRequest } from 'svelte-adapter-uws/client'; globalThis.keep = [connectCore, status, failure, overloads, revoked, onRequest];";
 const PLUGIN_BROTLI = {
-	'presence/client': 11387,
-	'replay/client': 11184,
-	'crdt/client': 6343,
-	'crdt/channel': 36170,
-	'cursor/client': 18421,
-	'smooth/client': 24095
+	'presence/client': 11978,
+	'replay/client': 11763,
+	'crdt/client': 6675,
+	'crdt/channel': 36761,
+	'cursor/client': 18920,
+	'smooth/client': 24668
 };
 
 describe('browser client bundle size', () => {
