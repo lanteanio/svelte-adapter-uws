@@ -521,7 +521,7 @@ suite('lazy stateless envelope under chaos and egress ceilings (testing)', () =>
 		}
 	});
 
-	it('keeps saturated 4096 shared topics occupied for JSON cohort refs, contains non-JSON fallback throws mid-fanout, and does not leak shared wire-ids on resume denial under slow drain', async () => {
+	it('keeps saturated 4096 shared topics occupied for JSON cohort refs, skips recipients a missing JSON form cannot reach, and does not leak shared wire-ids on resume denial under slow drain', async () => {
 		// 1. Saturated 4096 sharedTopics reclamation must treat jsonRefs > 0 as occupied.
 		const table = createSharedWireIdTable();
 		const topics = new Map();
@@ -534,7 +534,7 @@ suite('lazy stateless envelope under chaos and egress ceilings (testing)', () =>
 		table.releaseJson('t:0');
 		expect(table.jsonRefs('t:0')).toBe(0);
 
-		// 2. deliverStatelessWireFanout contains non-JSON getEnvelope() throw once per walk and still delivers binary to healthy peers.
+		// 2. deliverStatelessWireFanout asks getEnvelope() once per recipient that needs JSON while none is held, skips a recipient on null, and still delivers binary to healthy peers.
 		const cap = 'test.nonjson-fallback:1';
 		const sentFrames = [];
 		const makeMockWs = (name) => ({
@@ -553,7 +553,7 @@ suite('lazy stateless envelope under chaos and egress ceilings (testing)', () =>
 			{
 				topic: 'room',
 				envelope: null,
-				getEnvelope: () => { getEnvelopeCalls++; throw new TypeError('Do not know how to serialize a BigInt'); },
+				getEnvelope: () => { getEnvelopeCalls++; return null; },
 				epoch: null,
 				epochEnvelope: null,
 				seq: 5,
@@ -569,7 +569,7 @@ suite('lazy stateless envelope under chaos and egress ceilings (testing)', () =>
 			}
 		);
 		expect(poisonedCount).toBe(2);
-		expect(getEnvelopeCalls).toBe(1);
+		expect(getEnvelopeCalls).toBe(2);
 		expect(delivered).toBe(true);
 		expect(sentFrames).toEqual([{ name: 'good', isBinary: true, len: expect.any(Number) }]);
 

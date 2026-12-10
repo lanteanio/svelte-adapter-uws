@@ -27,12 +27,17 @@ export function encodeStatelessWirePayload(wire, event, data) {
  * production platform and the test platform call this implementation, so the
  * encode-once walk cannot drift between them.
  *
+ * Without an `envelope`, `getEnvelope` is asked for the JSON form whenever a
+ * recipient needs it and none is held yet. It returns null when the value has
+ * no JSON form; that recipient is skipped, and the caller, which counts those
+ * answers, reports them.
+ *
  * @param {{ capability: string, schemaVersion: number }} wire
  * @param {Uint8Array | null} payload
  * @param {{
  *   topic: string,
  *   envelope: string | null,
- *   getEnvelope?: () => string,
+ *   getEnvelope?: () => (string | null),
  *   seq: number,
  *   excludeWs?: any,
  *   connections: Iterable<any>,
@@ -55,7 +60,6 @@ export function deliverStatelessWireFanout(wire, payload, io) {
 	const buildGenFrame = io.buildGenerationFrame || buildBinaryGenerationFrame;
 	const epoch = io.epoch != null && io.seq > 0 ? io.epoch : null;
 	let envelope = io.envelope;
-	let envelopeFailed = false;
 	let epochEnvelope = io.epochEnvelope ?? null;
 	const epochCache = io.epochCache ?? null;
 	let delivered = false;
@@ -70,9 +74,8 @@ export function deliverStatelessWireFanout(wire, payload, io) {
 		const wantsEpoch = epoch !== null && !!(caps && caps.has(REPLAY_GENERATION_CAP));
 		if (payload == null || !caps || !caps.has(wire.capability) || io.isPoisoned(ud, wire.capability)) {
 			if (envelope == null) {
-				if (envelopeFailed) continue;
-				try { envelope = io.getEnvelope(); }
-				catch { envelopeFailed = true; continue; }
+				envelope = io.getEnvelope();
+				if (envelope == null) continue;
 			}
 			const env = wantsEpoch ? (epochEnvelope ??= withEnvelopeEpoch(envelope, epoch)) : envelope;
 			if (send(io, ws, env, false, wantsEpoch ? epochCache : io.cache) !== SEND_THROWN) delivered = true;
@@ -83,9 +86,8 @@ export function deliverStatelessWireFanout(wire, payload, io) {
 		if (id === -1) {
 			io.poison(ws, ud, wire.capability);
 			if (envelope == null) {
-				if (envelopeFailed) continue;
-				try { envelope = io.getEnvelope(); }
-				catch { envelopeFailed = true; continue; }
+				envelope = io.getEnvelope();
+				if (envelope == null) continue;
 			}
 			const env = wantsEpoch ? (epochEnvelope ??= withEnvelopeEpoch(envelope, epoch)) : envelope;
 			if (send(io, ws, env, false, wantsEpoch ? epochCache : io.cache) !== SEND_THROWN) delivered = true;
@@ -122,10 +124,8 @@ export function deliverStatelessWireFanout(wire, payload, io) {
  *   datas: unknown[],
  *   envelopes?: string[] | null,
  *   epochEnvelopes?: string[] | null,
- *   getEnvelope?: (index: number, useEpoch: boolean) => (string | null),
+ *   getEnvelope?: (index: number, useEpoch: boolean) => string,
  *   getCache?: (index: number, useEpoch: boolean) => (object | null),
- *   onBinaryBytes?: (bytes: number) => void,
- *   onJsonBytes?: (env: string) => void,
  *   seqs: number[],
  *   epoch?: number | null,
  *   excludes?: unknown[] | null,
@@ -192,12 +192,7 @@ export function deliverStatefulWireBatch(io) {
 		? buildGenFrame(schemaVersion, id, seq, epoch, bytes)
 		: buildFrame(schemaVersion, id, seq, bytes));
 
-	const sendJsonEntry = (i) => {
-		const env = jsonEnvAt(i);
-		if (env == null) return 1;
-		if (io.onJsonBytes) io.onJsonBytes(env);
-		return send(io, io.ws, env, false, jsonCacheAt(i));
-	};
+	const sendJsonEntry = (i) => send(io, io.ws, jsonEnvAt(i), false, jsonCacheAt(i));
 
 	const sendJsonFrom = (start) => {
 		let result = 1;
@@ -224,9 +219,7 @@ export function deliverStatefulWireBatch(io) {
 				io.poison(io.ws, io.ud, io.wire.capability);
 				return sendJsonFrom(i);
 			}
-			const frame = buildEntryFrame(id, io.seqs[i], entryPayload);
-			if (io.onBinaryBytes) io.onBinaryBytes(frame.length);
-			result = send(io, io.ws, frame, true);
+			result = send(io, io.ws, buildEntryFrame(id, io.seqs[i], entryPayload), true);
 			if (result === SEND_THROWN) return result;
 			if (result === 2) {
 				io.poison(io.ws, io.ud, io.wire.capability);
@@ -242,9 +235,7 @@ export function deliverStatefulWireBatch(io) {
 		io.poison(io.ws, io.ud, io.wire.capability);
 		return sendJsonFrom(0);
 	}
-	const frame = buildEntryFrame(id, io.seqs[lastIncluded], payload);
-	if (io.onBinaryBytes) io.onBinaryBytes(frame.length);
-	const result = send(io, io.ws, frame, true);
+	const result = send(io, io.ws, buildEntryFrame(id, io.seqs[lastIncluded], payload), true);
 	if (result === 2) io.poison(io.ws, io.ud, io.wire.capability);
 	return result;
 }

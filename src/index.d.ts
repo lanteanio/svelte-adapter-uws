@@ -3267,6 +3267,25 @@ export interface Platform {
 	 * thrown before its wire id or frame is sent. Codec exceptions propagate;
 	 * earlier deliveries and publish bookkeeping are not rolled back.
 	 *
+	 * `data` is serialized before the seq is stamped whenever this call needs
+	 * its JSON form, so a value with no JSON form (a BigInt, a cycle, a
+	 * `toJSON` that throws, a function) throws `TypeError` then, with no seq,
+	 * watermark or frame left behind. The call needs it unless every one of
+	 * these holds when it is made: the codec has no `state` and `encode`
+	 * returned bytes for this value; nothing relays the frame to other workers
+	 * or holds it for a resuming client; and the topic is a `shared` topic
+	 * already promoted with no JSON-reading subscriber, or every connection
+	 * advertises the capability and none has been degraded to JSON. A stateful
+	 * codec always needs it, because any connection's `encode` may return
+	 * `null` once the walk runs. So the same value can go out as binary while
+	 * every reader decodes it and refuse once a JSON reader is present; convert
+	 * values such as a BigInt before publishing. A connection that needs the
+	 * JSON form only after the stamp (its wire-id announcement was dropped
+	 * under backpressure, or it joined during the call) does not receive a
+	 * frame that has none, and the runtime reports it as the operational
+	 * event `wire.json-fallback.unserializable`. The vite dev server delivers
+	 * JSON to every client, so there it always needs the JSON form.
+	 *
 	 * @param topic - Topic string
 	 * @param event - Event name (the codec maps it to an opcode)
 	 * @param data - Payload (passed to `wire.encode`, or JSON-serialized on fallback)
@@ -3418,13 +3437,17 @@ export interface Platform {
 	 * reconnect. A stateless codec routes through the per-entry path unchanged.
 	 * Non-null batch and per-entry codec results must be Uint8Array values.
 	 * An invalid result throws TypeError before its wire id or frame is sent.
-	 * Both lanes serialize every entry before the first is stamped or sent,
-	 * and the stateless lane also encodes each payload it will send first, so
-	 * a value with no JSON form, or a stateless codec that throws or returns an
-	 * invalid result, refuses the whole call with nothing delivered or
-	 * stamped. A stateful codec encodes against each connection's own state
-	 * during the walk, and that encode cannot be taken back once it ran, so
-	 * its exception propagates with earlier deliveries and bookkeeping kept.
+	 * Both lanes serialize every entry that needs its JSON form before the
+	 * first is stamped or sent, and the stateless lane also encodes each
+	 * payload it will send first, so a value with no JSON form where one is
+	 * needed, or a stateless codec that throws or returns an invalid result,
+	 * refuses the whole call with nothing delivered or stamped. The stateful
+	 * lane always needs every entry's JSON form; a stateless entry needs it
+	 * exactly when `publishWire` would for the same value, decided for the
+	 * whole batch before its first entry is stamped. A stateful codec encodes
+	 * against each connection's own state during the walk, and that encode
+	 * cannot be taken back once it ran, so its exception propagates with
+	 * earlier deliveries and bookkeeping kept.
 	 *
 	 * The whole array is read before any of it is published. The length and the
 	 * options object are pinned on entry, and every entry's `data`,
@@ -3495,11 +3518,11 @@ export interface Platform {
 			 * reported entries with the same `seq` and options.
 			 *
 			 * Nothing is reported for an entry that was not delivered: a refused
-			 * batch (a thrown contract violation, a value with no JSON form, a
-			 * stateless codec that throws or returns a non-Uint8Array, an egress
-			 * refusal or an empty array) delivers and reports nothing, and when
-			 * an exception propagates after entries were delivered, only those
-			 * entries are reported before it. The report runs where the
+			 * batch (a thrown contract violation, a value with no JSON form where
+			 * the call needs one, a stateless codec that throws or returns a
+			 * non-Uint8Array, an egress refusal or an empty array) delivers and
+			 * reports nothing, and when an exception propagates after entries
+			 * were delivered, only those entries are reported before it. The report runs where the
 			 * built-in relay commits, inside the call. A deferred call (one made
 			 * while a delivery policy is deciding) reports when it runs.
 			 *

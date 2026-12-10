@@ -2,8 +2,8 @@
 
 Search this page with the exact stable ID, code, event, or beginning of the message you saw.
 Every failure emitted as a diagnostic event is indexed below with its cause, what it means
-for traffic, whether anything recovers on its own, and what to do next: 62 entries
-against the 68 distinct diagnostic events emitted from the scanned sources, plus
+for traffic, whether anything recovers on its own, and what to do next: 63 entries
+against the 69 distinct diagnostic events emitted from the scanned sources, plus
 30 entries indexing consequential plain console lines that never enter the diagnostic
 pipeline - each such line is printed through the registry and carries its stable ID tag, so
 the emitted text cannot drift from the prefix indexed here. The remaining emitted events are
@@ -116,13 +116,14 @@ generate and ship their own runtime-owned references on the same release channel
 | [ADAPTER-ERR-POSTURE-TRANSITION](#adapter-err-posture-transition) | `ws.protection-posture.transition` | `[ws] protection posture ` |
 | [ADAPTER-ERR-WORKER-EXIT-SIGKILL](#adapter-err-worker-exit-sigkill) | `cluster.worker-exit-sigkill` | `[primary] worker ` |
 | [ADAPTER-ERR-SHARED-TOPICS-FULL](#adapter-err-shared-topics-full) | `wire.shared-topics.full` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.wire event=wire.shared-topics.full severity=warn] Shared binary topic registry is full; additional subscribed shared topics fall back to JSON.` |
+| [ADAPTER-ERR-WIRE-FALLBACK-UNSERIALIZABLE](#adapter-err-wire-fallback-unserializable) | `wire.json-fallback.unserializable` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.wire event=wire.json-fallback.unserializable severity=error] A wire publish value had no JSON form when a connection needed its JSON envelope; that connection did not receive the frame.` |
 | [ADAPTER-ERR-GROUP-ASYNC-ON-JOIN](#adapter-err-group-async-on-join) | `group.async-on-join.rejected` | `[lantean/diagnostic source=svelte-adapter-uws component=plugins.groups event=group.async-on-join.rejected severity=error] An async group onJoin hook rejected after the join was refused.` |
 
 ## Emitted diagnostic event coverage
 
 This inventory is derived at generation time by scanning `src/runtime/`, `src/observability.js`,
-and `src/vite.js` for emitted diagnostic events; the runtime emits 68 distinct events.
-The 62 indexed above carry stable IDs and full operator guidance; the remaining 6
+and `src/vite.js` for emitted diagnostic events; the runtime emits 69 distinct events.
+The 63 indexed above carry stable IDs and full operator guidance; the remaining 6
 are informational. That split is enforced by severity rather than by a list: an emitted event
 is exempt from the indexed reference only while every severity it is emitted at is
 informational, so promoting one to a warning or an error fails generation until it is indexed.
@@ -190,6 +191,7 @@ Indexed events:
 - `ws.upgrade.deferred-failed` - [ADAPTER-ERR-UPGRADE-DEFERRED](#adapter-err-upgrade-deferred)
 - `ws.waiting-room.renderer-failed` - [ADAPTER-ERR-WAITING-ROOM-FALLBACK](#adapter-err-waiting-room-fallback)
 - `wire.shared-topics.full` - [ADAPTER-ERR-SHARED-TOPICS-FULL](#adapter-err-shared-topics-full)
+- `wire.json-fallback.unserializable` - [ADAPTER-ERR-WIRE-FALLBACK-UNSERIALIZABLE](#adapter-err-wire-fallback-unserializable)
 - `group.async-on-join.rejected` - [ADAPTER-ERR-GROUP-ASYNC-ON-JOIN](#adapter-err-group-async-on-join)
 
 Indexed console lines (no diagnostic event; the searchable key is the printed prefix and
@@ -1344,6 +1346,18 @@ searchable log prefix is:
 - **Next action:** Check whether shared binary fan-out is being used on high-cardinality per-user or short-lived topics instead of shared room topics, or reduce concurrent subscribed shared topics per worker below 4096.
 - **Runtime help:** `docs/errors.md#adapter-err-shared-topics-full`
 - **Runtime sources:** [src/runtime/handler/shared-wire-id.js](../src/runtime/handler/shared-wire-id.js), [src/runtime/handler/platform.js](../src/runtime/handler/platform.js), [src/testing.js](../src/testing.js)
+
+<a id="adapter-err-wire-fallback-unserializable"></a>
+## `ADAPTER-ERR-WIRE-FALLBACK-UNSERIALIZABLE`
+
+- **Code/event:** `wire.json-fallback.unserializable`
+- **Message prefix:** `[lantean/diagnostic source=svelte-adapter-uws component=runtime.wire event=wire.json-fallback.unserializable severity=error] A wire publish value had no JSON form when a connection needed its JSON envelope; that connection did not receive the frame.`
+- **Cause:** publishWire or publishWireBatch did not serialize the value before stamping it, because nothing known at that moment needed its JSON form: a stateless codec encoded it, nothing relayed it or held it for a resuming client, and the topic was a promoted shared topic with no JSON reader or every live connection decoded the codec. A connection then needed the JSON envelope after the seq was stamped - its wire-id announcement was dropped under backpressure, it joined the topic's JSON readers during the call, or a stateful codec declined to encode a frame relayed from another worker - and the value is a BigInt, a cycle, a `toJSON` that throws, or another value JSON has no form for.
+- **Consequence:** Those connections miss this one frame and see a gap in its seq; every other recipient received it, and the seq, watermark and publish accounting stand. A connection that fell back because its binary wire was degraded stays on JSON for the capability until it reconnects, so later publishes of such a value refuse with a TypeError before they stamp instead of reaching this point.
+- **Automatic recovery:** None for the frame. A client that tracks seq can recover the gap the way it recovers any dropped frame.
+- **Next action:** Publish values that have a JSON form, or convert them (for example a BigInt to a string) before publishing: whether the call needs the JSON form depends on who is connected, so the same value refuses as soon as a JSON reader is present. The event is emitted once per codec per minute; a later event with a repeated count above zero summarizes the publishes in that minute that were not reported on their own, and its topic and connections are null. The serialization error is not reported because it can echo the payload; reproduce with the same value in a test.
+- **Runtime help:** `docs/errors.md#adapter-err-wire-fallback-unserializable`
+- **Runtime sources:** [src/runtime/handler/platform.js](../src/runtime/handler/platform.js), [src/testing.js](../src/testing.js)
 
 <a id="adapter-err-group-async-on-join"></a>
 ## `ADAPTER-ERR-GROUP-ASYNC-ON-JOIN`

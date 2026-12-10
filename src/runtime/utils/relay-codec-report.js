@@ -11,6 +11,10 @@
  * `repeated` counts relayed frames whose encode failed and that were not
  * reported on their own. A stateful codec's failing frame may degrade several
  * connections; the summary counts the frame once, not its connections.
+ *
+ * The same bound serves `wire.json-fallback.unserializable`, with one fixed
+ * failure kind per codec: there `repeated` counts publishes that left
+ * connections without a JSON form and were not reported on their own.
  */
 
 /** Length of one reporting interval per codec and failure kind. */

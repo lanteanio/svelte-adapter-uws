@@ -661,11 +661,21 @@ const COPY_AUTHORITY_SYNTAX = Object.freeze({
 	// Re-pinned for lazy stateful JSON envelope materialization and lazy
 	// sharedFrameById allocation on stateful publishWire/publishWireBatch;
 	// zero extra frame-byte copies entered.
-	publishWire: 'b88b0e101ff5544b0eb9087d21d00cbc14c7c9802ad687b171baa97648f2bfce',
+	// Re-pinned for the JSON form decision: the stateful origin serializes
+	// before the stamp again and charges egress at the envelope size before
+	// its walk, a batch-prepared entry keeps its batch's decision, and a JSON
+	// form needed only after the stamp comes from lateEnvelope, whose failure
+	// skips and counts the connection for one wire.json-fallback.unserializable
+	// report instead of throwing. Strings, counters and closures; no frame
+	// byte is read, allocated or copied, and no copy primitive entered.
+	publishWire: '05ad9afa2af496d6bbea74396991473945df0cc626ff6ad4f4d426a661d78989',
 	// Re-pinned for lazy fallback JSON envelope materialization via zero-arg
 	// io.getEnvelope() (contained with try/catch, single throw per walk) only
 	// on rare fallback sends; zero binary bytes are read or copied.
-	deliverStatelessWireFanout: 'e6c8c4185daa0ef1cd9c94f5c32d1c742e09196948647d1920d80d54ef73a6b2',
+	// Re-pinned for the null answer: getEnvelope returns null for a value with
+	// no JSON form and the walk skips that recipient instead of catching a
+	// throw; the caller counts the skips. No byte is read or copied.
+	deliverStatelessWireFanout: '16e95a37b76c2b773fb79a7ac88f454e4330cc74e84581407d25d2ce2901dca7',
 	dispatchIngressFrame: '32aeae25846a5b2a964f1354be937b99c6e4f7819dd34d192873a1eba7ee0cf1',
 	// Re-pinned for recipient delivery authorization: the default sender is the
 	// imported delivery boundary's send, and both senders receive io.topic and a

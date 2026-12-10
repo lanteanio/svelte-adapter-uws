@@ -1,4 +1,13 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+// When a wire publish builds its JSON envelope, and what a value with no JSON
+// form does on each lane. A call serializes before the stamp whenever it needs
+// the JSON form, so such a value refuses with nothing stamped or delivered.
+// A stateful codec always needs it at the origin, because any connection's
+// encode may decline to JSON during the walk. A stateless codec skips it only
+// while every reader decodes binary. A connection that needs the JSON form only
+// after the stamp is skipped and reported as wire.json-fallback.unserializable,
+// never thrown at a caller whose frame has already gone out.
+
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { hasUWS, startRealRuntime, connectRealClient } from './helpers/real-runtime.js';
@@ -6,8 +15,10 @@ import { parseBinaryFrame } from '../src/runtime/wire.js';
 import { REPLAY_GENERATION_CAP } from '../src/runtime/replay-generation.js';
 import { createSmoothWireCodec, SMOOTH_CAPABILITY } from '../src/plugins/smooth/server.js';
 import { decodeSmooth, SmoothDecodeDict } from '../src/plugins/smooth/codec.js';
+import { setOperationalEventSink } from '../src/observability.js';
 
 const suite = hasUWS ? describe : describe.skip;
+const UNSENT_EVENT = 'wire.json-fallback.unserializable';
 
 function trackedPayload(obj) {
 	let calls = 0;
@@ -21,19 +32,43 @@ function trackedPayload(obj) {
 	return { value, calls: () => calls };
 }
 
+function jsonFrames(client) {
+	return client.frames.flatMap((raw) => { try { return [JSON.parse(raw)]; } catch { return []; } });
+}
+
+/** Data envelopes on one topic, leaving out control frames such as subscribed and wire-id. */
+function dataFrames(client, topic) {
+	return jsonFrames(client).filter((f) => f.topic === topic && typeof f.event === 'string');
+}
+
+/** Refuse wire-id announcements on one socket, as a full send buffer would. */
+function dropAnnouncements(socket) {
+	const origSend = socket.send;
+	socket.send = function (payload, binary, compress) {
+		if (!binary && typeof payload === 'string' && payload.includes('"type":"wire-id"')) return 2;
+		return origSend.call(this, payload, binary, compress);
+	};
+	return () => { socket.send = origSend; };
+}
+
 for (const surface of ['production', 'testing']) {
-	suite('lazy stateful JSON envelope serialization on ' + surface, () => {
+	suite('wire publish JSON form on ' + surface, () => {
 		let server;
 		let platform;
+		let relay;
 		let connections;
 		let serial = 0;
 		const clients = [];
+		/** @type {any[]} */
+		let unsentRecords = [];
 
 		beforeAll(async () => {
 			if (surface === 'production') {
 				server = await startRealRuntime();
 				const built = fileURLToPath(new URL('./fixture/build/handler/', import.meta.url));
-				({ platform } = await import(pathToFileURL(path.join(built, 'platform.js')).href));
+				const platformModule = await import(pathToFileURL(path.join(built, 'platform.js')).href);
+				platform = platformModule.platform;
+				relay = platformModule.relayPublishWire;
 				({ wsConnections: connections } = await import(pathToFileURL(path.join(built, 'state.js')).href));
 			} else {
 				const { createTestServer } = await import('../src/testing.js');
@@ -46,17 +81,22 @@ for (const surface of ['production', 'testing']) {
 					}
 				});
 				platform = server.platform;
+				relay = (...args) => platform.relayPublishWire(...args);
 			}
+			setOperationalEventSink((record) => { if (record.event === UNSENT_EVENT) unsentRecords.push(record); });
 		}, 400000);
 
+		afterEach(() => { unsentRecords = []; });
+
 		afterAll(async () => {
+			setOperationalEventSink(null);
 			for (const client of clients) client.close();
 			if (surface === 'production') await server?.stop();
 			else await server?.close();
 		});
 
 		async function connect(topics, caps = []) {
-			const token = surface + '-stateful-lazy-' + ++serial;
+			const token = surface + '-json-form-' + ++serial;
 			const client = await connectRealClient(server.wsUrl, {
 				headers: { cookie: 'token=' + token, 'x-token': token }
 			});
@@ -84,28 +124,33 @@ for (const surface of ['production', 'testing']) {
 			expect(await target.client.waitFor((f) => f?.event === event, 2000)).not.toBeNull();
 		}
 
-		it('skips envelopeData() on binary-only stateful publishWire and publishWireBatch and resumes when a JSON peer joins', async () => {
+		async function closeAll(...peers) {
+			for (const peer of peers) peer.client.close();
+			await expect.poll(() => connections.size).toBe(0);
+		}
+
+		it('serializes a stateful publish once before the stamp, whoever is connected', async () => {
 			const smoothCodec = createSmoothWireCodec({ timeSource: () => 5000 });
-			const topic = 'stateful-lazy-smooth-' + ++serial;
+			const topic = 'stateful-json-form-' + ++serial;
 			const p1 = await connect([topic], [SMOOTH_CAPABILITY]);
 			const p2 = await connect([topic], [SMOOTH_CAPABILITY, REPLAY_GENERATION_CAP]);
 			const dict1 = new SmoothDecodeDict();
 			const dict2 = new SmoothDecodeDict();
 			try {
-				// 1. Binary-only stateful publishWire: 0 outer JSON.stringify calls.
+				// Every connection decodes the codec, and the value is still
+				// serialized once: the stateful encode may decline at any of them.
 				const single = trackedPayload({ key: 'k1', data: { x: 10, y: 20 } });
 				platform.publishWire(topic, 'update', single.value, smoothCodec);
-				expect(single.calls()).toBe(0);
+				expect(single.calls()).toBe(1);
 
-				// 2. Binary-only stateful publishWireBatch (including per-entry excludeWs): 0 JSON.stringify calls.
 				const b1 = trackedPayload({ key: 'k1', data: { x: 12, y: 24 } });
 				const b2 = trackedPayload({ key: 'k2', data: { x: 30, y: 40 } });
 				platform.publishWireBatch(topic, 'update', [
 					{ data: b1.value, excludeWs: p1.socket },
 					{ data: b2.value }
 				], smoothCodec);
-				expect(b1.calls()).toBe(0);
-				expect(b2.calls()).toBe(0);
+				expect(b1.calls()).toBe(1);
+				expect(b2.calls()).toBe(1);
 
 				await barrier(p1);
 				await barrier(p2);
@@ -127,15 +172,14 @@ for (const surface of ['production', 'testing']) {
 				expect(d2b?.event).toBe('update-batch');
 				expect(d2b?.data?.updates).toHaveLength(2);
 
-				// 3. Upfront declined event (canEncode === false) takes JSON fast path (1 JSON.stringify).
+				// An event the codec declines up front takes the JSON fast path.
 				const declined = trackedPayload({ type: 'boom', dmg: 5 });
 				platform.publishWire(topic, 'event', declined.value, smoothCodec);
 				expect(declined.calls()).toBe(1);
 				await barrier(p1);
-				const p1Json = p1.client.frames.flatMap((raw) => { try { return [JSON.parse(raw)]; } catch { return []; } });
-				expect(p1Json.some((f) => f.topic === topic && f.event === 'event' && f.data?.type === 'boom')).toBe(true);
+				expect(jsonFrames(p1.client).some((f) => f.topic === topic && f.event === 'event' && f.data?.type === 'boom')).toBe(true);
 
-				// 4. Invalid topic/event throws BEFORE calling wire.encode or stamping seq even when lazy.
+				// An invalid topic or event throws before the codec runs or a seq is taken.
 				let encodeCalled = false;
 				const guardedCodec = {
 					capability: SMOOTH_CAPABILITY,
@@ -149,16 +193,15 @@ for (const surface of ['production', 'testing']) {
 				expect(encodeCalled).toBe(false);
 				platform.publishWire(topic, 'update', { key: 'k3', data: { x: 1, y: 2 } }, smoothCodec);
 				await barrier(p1);
-				// Previous declined 'event' took seqBeforeBad + 1, so this publish is seqBeforeBad + 2.
+				// The declined 'event' took seqBeforeBad + 1.
 				expect(p1.binaryFrames[p1.binaryFrames.length - 1].seq).toBe(seqBeforeBad + 2);
 
-				// 5. When a JSON-only peer joins, JSON envelope serialization resumes (1 call per publish/entry).
+				// A JSON-only peer changes nothing about how often the value is serialized.
 				const jsonPeer = await connect([topic], []);
 				try {
 					const mixedSingle = trackedPayload({ key: 'k4', data: { x: 50, y: 60 } });
 					platform.publishWire(topic, 'update', mixedSingle.value, smoothCodec);
 					expect(mixedSingle.calls()).toBe(1);
-
 					const mixedBatch1 = trackedPayload({ key: 'k5', data: { x: 70, y: 80 } });
 					const mixedBatch2 = trackedPayload({ key: 'k6', data: { x: 90, y: 100 } });
 					platform.publishWireBatch(topic, 'update', [
@@ -167,39 +210,59 @@ for (const surface of ['production', 'testing']) {
 					], smoothCodec);
 					expect(mixedBatch1.calls()).toBe(1);
 					expect(mixedBatch2.calls()).toBe(1);
-
 					await barrier(jsonPeer);
-					const jsonFrames = jsonPeer.client.frames.flatMap((raw) => { try { return [JSON.parse(raw)]; } catch { return []; } });
-					expect(jsonFrames.some((f) => f.topic === topic && f.data?.key === 'k4')).toBe(true);
-					expect(jsonFrames.some((f) => f.topic === topic && f.data?.key === 'k5')).toBe(true);
-					expect(jsonFrames.some((f) => f.topic === topic && f.data?.key === 'k6')).toBe(true);
+					const frames = jsonFrames(jsonPeer.client);
+					for (const key of ['k4', 'k5', 'k6']) expect(frames.some((f) => f.topic === topic && f.data?.key === key)).toBe(true);
 				} finally {
 					jsonPeer.client.close();
 					await expect.poll(() => connections.has(jsonPeer.socket)).toBe(false);
 				}
-
-				// 6. Once the JSON peer leaves, lazy skipping drops back to 0 calls.
-				const afterLeave = trackedPayload({ key: 'k7', data: { x: 11, y: 22 } });
-				platform.publishWire(topic, 'update', afterLeave.value, smoothCodec);
-				expect(afterLeave.calls()).toBe(0);
-				const afterLeaveBatch = trackedPayload({ key: 'k8', data: { x: 33, y: 44 } });
-				platform.publishWireBatch(topic, 'update', [{ data: afterLeaveBatch.value }], smoothCodec);
-				expect(afterLeaveBatch.calls()).toBe(0);
 			} finally {
-				p1.client.close();
-				p2.client.close();
-				await expect.poll(() => connections.size).toBe(0);
+				await closeAll(p1, p2);
 			}
 		});
 
-		it('lazily materializes JSON at most once across multiple fallback sockets on decline, baseline state, and wire-id drop', async () => {
-			const cap = 'stateful.lazy-fallback:1';
+		it('refuses a value with no JSON form on the stateful lane before anything is stamped, with every connection binary-capable', async () => {
+			const smoothCodec = createSmoothWireCodec({ timeSource: () => 5000 });
+			const acceptAll = {
+				capability: 'stateful.accept-all:1',
+				schemaVersion: 1,
+				state: { onAttach: () => ({}) },
+				encode: () => Uint8Array.of(1)
+			};
+			const topic = 'stateful-refusal-' + ++serial;
+			const p1 = await connect([topic], [SMOOTH_CAPABILITY, acceptAll.capability]);
+			const circular = { x: 1 };
+			circular.self = circular;
+			try {
+				expect(platform.publishWire(topic, 'update', { key: 'a', data: { x: 1, y: 2 } }, smoothCodec)).toBe(true);
+				// The smooth codec cannot encode these either and would decline to
+				// JSON for every connection; the call refuses before that walk runs.
+				expect(() => platform.publishWire(topic, 'update', { key: 'a', data: circular }, smoothCodec)).toThrow(TypeError);
+				expect(() => platform.publishWire(topic, 'update', { key: 'a', data: { n: 1n } }, smoothCodec)).toThrow(TypeError);
+				expect(() => platform.publishWireBatch(topic, 'update', [
+					{ data: { key: 'b', data: { x: 3, y: 4 } } },
+					{ data: { key: 'c', data: circular } }
+				], smoothCodec)).toThrow(TypeError);
+				// A codec that would encode the value refuses it all the same.
+				expect(() => platform.publishWire(topic, 'tick', { n: 1n }, acceptAll)).toThrow(TypeError);
+				expect(() => platform.publishWireBatch(topic, 'tick', [{ data: { n: 1 } }, { data: { n: 2n } }], acceptAll)).toThrow(TypeError);
+				expect(platform.publishWire(topic, 'update', { key: 'a', data: { x: 5, y: 6 } }, smoothCodec)).toBe(true);
+				await barrier(p1);
+				expect(p1.binaryFrames.map((f) => f.seq)).toEqual([1, 2]);
+				expect(dataFrames(p1.client, topic)).toEqual([]);
+				expect(unsentRecords).toEqual([]);
+			} finally {
+				await closeAll(p1);
+			}
+		});
+
+		it('serializes once for every fallback socket on decline, baseline state and a dropped wire-id', async () => {
+			const cap = 'stateful.fallback:1';
 			const topic = 'stateful-fallback-' + ++serial;
 			const p1 = await connect([topic], [cap]);
 			const p2 = await connect([topic], [cap, REPLAY_GENERATION_CAP]);
 			try {
-				// 1. Stateful publishWire where wire.encode declines (returns null) for BOTH sockets:
-				// envelopeData() must be called exactly ONCE and cached for the second socket.
 				const decliningCodec = {
 					capability: cap,
 					schemaVersion: 3,
@@ -211,193 +274,298 @@ for (const surface of ['production', 'testing']) {
 				expect(singleDecline.calls()).toBe(1);
 				await barrier(p1);
 				await barrier(p2);
-				const p1Json = p1.client.frames.flatMap((raw) => { try { return [JSON.parse(raw)]; } catch { return []; } });
-				const p2Json = p2.client.frames.flatMap((raw) => { try { return [JSON.parse(raw)]; } catch { return []; } });
-				const f1 = p1Json.find((f) => f.topic === topic && f.data?.n === 101);
-				const f2 = p2Json.find((f) => f.topic === topic && f.data?.n === 101);
+				const f1 = jsonFrames(p1.client).find((f) => f.topic === topic && f.data?.n === 101);
+				const f2 = jsonFrames(p2.client).find((f) => f.topic === topic && f.data?.n === 101);
 				expect(f1).toBeDefined();
 				expect(f2).toBeDefined();
 				expect(f2.seq).toBe(f1.seq);
 				expect(typeof f2.epoch).toBe('number');
-
-				// 2. Stateful publishWireBatch where batch declines and ONLY entry 1 declines per-entry
-				// across BOTH sockets (with per-entry excludeWs): entry 0 & 2 pay 0 toJSON calls,
-				// entry 1 pays exactly 1 toJSON call across both sockets.
-				const capPartial = 'stateful.lazy-partial:1';
-				const topicPartial = 'stateful-partial-' + ++serial;
-				const q1 = await connect([topicPartial], [capPartial]);
-				const q2 = await connect([topicPartial], [capPartial, REPLAY_GENERATION_CAP]);
-				try {
-					const partialCodec = {
-						capability: capPartial,
-						schemaVersion: 4,
-						state: { onAttach: () => ({ ok: true }) },
-						encode(ev, data) {
-							if (ev.endsWith('-batch')) return null;
-							if (data.decline) return null;
-							return Uint8Array.of(data.n);
-						}
-					};
-					// Disconnect p1/p2 temporarily? No - p1/p2 don't have capPartial so close p1/p2 first
-					// or test with only q1/q2 connected so capCounts.count(capPartial) === wsConnections.size.
-					p1.client.close();
-					p2.client.close();
-					await expect.poll(() => connections.size).toBe(2);
-
-					const e0 = trackedPayload({ n: 1, decline: false });
-					const e1 = trackedPayload({ n: 2, decline: true });
-					const e2 = trackedPayload({ n: 3, decline: false });
-					platform.publishWireBatch(topicPartial, 'tick', [
-						{ data: e0.value, excludeWs: q1.socket },
-						{ data: e1.value },
-						{ data: e2.value }
-					], partialCodec);
-					expect(e0.calls()).toBe(0);
-					expect(e1.calls()).toBe(1);
-					expect(e2.calls()).toBe(0);
-
-					await barrier(q1);
-					await barrier(q2);
-					// q1 got e2 binary + e1 JSON; q2 got e0 & e2 binary + e1 JSON with epoch.
-					expect(q1.binaryFrames.map((f) => f.payload[0])).toEqual([3]);
-					expect(q2.binaryFrames.map((f) => f.payload[0])).toEqual([1, 3]);
-					const q1Json = q1.client.frames.flatMap((raw) => { try { return [JSON.parse(raw)]; } catch { return []; } });
-					const q2Json = q2.client.frames.flatMap((raw) => { try { return [JSON.parse(raw)]; } catch { return []; } });
-					const q1Fallback = q1Json.find((f) => f.topic === topicPartial && f.data?.n === 2);
-					const q2Fallback = q2Json.find((f) => f.topic === topicPartial && f.data?.n === 2);
-					expect(q1Fallback).toBeDefined();
-					expect(q2Fallback).toBeDefined();
-					expect(q2Fallback.seq).toBe(q1Fallback.seq);
-					expect(typeof q2Fallback.epoch).toBe('number');
-
-					// 3. Baseline state (onAttach returns null) exercises lazy sharedFrameById allocation
-					// with 0 JSON.stringify calls on binary success!
-					const capBaseline = 'stateful.lazy-baseline:1';
-					const topicBase = 'stateful-base-' + ++serial;
-					q1.client.close();
-					q2.client.close();
-					await expect.poll(() => connections.size).toBe(0);
-
-					const b1 = await connect([topicBase], [capBaseline]);
-					const b2 = await connect([topicBase], [capBaseline, REPLAY_GENERATION_CAP]);
-					try {
-						const baselineCodec = {
-							capability: capBaseline,
-							schemaVersion: 5,
-							state: { onAttach: () => null },
-							encode: (_ev, data) => Uint8Array.of(data.n)
-						};
-						const basePayload = trackedPayload({ n: 42 });
-						platform.publishWire(topicBase, 'tick', basePayload.value, baselineCodec);
-						expect(basePayload.calls()).toBe(0);
-						await barrier(b1);
-						await barrier(b2);
-						expect(b1.binaryFrames.map((f) => f.payload[0])).toEqual([42]);
-						expect(b2.binaryFrames.map((f) => f.payload[0])).toEqual([42]);
-						expect(typeof b2.binaryFrames[0].epoch).toBe('number');
-
-						// 4. Wire-id announce drop on a fresh topic lazily materializes JSON once and poisons socket.
-						const topicDrop = 'stateful-drop-' + ++serial;
-						for (const peer of [b1, b2]) {
-							peer.client.send({ type: 'subscribe', topic: topicDrop, ref: 55 });
-							expect(await peer.client.waitFor((f) => f?.type === 'subscribed' && f.ref === 55, 2000)).not.toBeNull();
-						}
-						const statefulCodec = {
-							capability: capBaseline,
-							schemaVersion: 5,
-							state: { onAttach: () => ({ live: true }) },
-							encode: (_ev, data) => Uint8Array.of(data.n)
-						};
-						// Use a separate fresh capability so onAttach runs cleanly on b1/b2.
-						const capDrop = 'stateful.lazy-drop:1';
-						b1.client.send({ type: 'hello', caps: [capBaseline, capDrop] });
-						b2.client.send({ type: 'hello', caps: [capBaseline, capDrop, REPLAY_GENERATION_CAP] });
-						await barrier(b1);
-						await barrier(b2);
-						statefulCodec.capability = capDrop;
-
-						const origSend = b2.socket.send;
-						b2.socket.send = function (payload, binary, compress) {
-							if (!binary && typeof payload === 'string' && payload.includes('"type":"wire-id"')) return 2;
-							return origSend.call(this, payload, binary, compress);
-						};
-						const dropPayload = trackedPayload({ n: 77 });
-						try {
-							platform.publishWire(topicDrop, 'tick', dropPayload.value, statefulCodec);
-						} finally {
-							b2.socket.send = origSend;
-						}
-						expect(dropPayload.calls()).toBe(1);
-						await barrier(b1);
-						await barrier(b2);
-						const b2Json = b2.client.frames.flatMap((raw) => { try { return [JSON.parse(raw)]; } catch { return []; } });
-						expect(b2Json.some((f) => f.topic === topicDrop && f.data?.n === 77)).toBe(true);
-
-						// b2 is now poisoned for capDrop: unserializable payload must throw pre-stamp (no seq gap).
-						const seqBeforeBad = b1.binaryFrames[b1.binaryFrames.length - 1].seq;
-						expect(() => platform.publishWire(topicDrop, 'tick', { bad: 1n }, statefulCodec)).toThrow(TypeError);
-						expect(() => platform.publishWireBatch(topicDrop, 'tick', [
-							{ data: { n: 88 } },
-							{ data: { bad: 1n } }
-						], statefulCodec)).toThrow(TypeError);
-						platform.publishWire(topicDrop, 'tick', { n: 89 }, statefulCodec);
-						await barrier(b1);
-						expect(b1.binaryFrames[b1.binaryFrames.length - 1].seq).toBe(seqBeforeBad + 1);
-					} finally {
-						b1.client.close();
-						b2.client.close();
-					}
-				} finally {
-					q1.client.close();
-					q2.client.close();
-				}
 			} finally {
-				p1.client.close();
-				p2.client.close();
-				await expect.poll(() => connections.size).toBe(0);
+				await closeAll(p1, p2);
+			}
+
+			// A batch the codec declines as a whole, and per entry for one entry only.
+			const capPartial = 'stateful.partial:1';
+			const topicPartial = 'stateful-partial-' + ++serial;
+			const q1 = await connect([topicPartial], [capPartial]);
+			const q2 = await connect([topicPartial], [capPartial, REPLAY_GENERATION_CAP]);
+			try {
+				const partialCodec = {
+					capability: capPartial,
+					schemaVersion: 4,
+					state: { onAttach: () => ({ ok: true }) },
+					encode(ev, data) {
+						if (ev.endsWith('-batch')) return null;
+						if (data.decline) return null;
+						return Uint8Array.of(data.n);
+					}
+				};
+				const e0 = trackedPayload({ n: 1, decline: false });
+				const e1 = trackedPayload({ n: 2, decline: true });
+				const e2 = trackedPayload({ n: 3, decline: false });
+				platform.publishWireBatch(topicPartial, 'tick', [
+					{ data: e0.value, excludeWs: q1.socket },
+					{ data: e1.value },
+					{ data: e2.value }
+				], partialCodec);
+				expect([e0.calls(), e1.calls(), e2.calls()]).toEqual([1, 1, 1]);
+				await barrier(q1);
+				await barrier(q2);
+				expect(q1.binaryFrames.map((f) => f.payload[0])).toEqual([3]);
+				expect(q2.binaryFrames.map((f) => f.payload[0])).toEqual([1, 3]);
+				const q1Fallback = jsonFrames(q1.client).find((f) => f.topic === topicPartial && f.data?.n === 2);
+				const q2Fallback = jsonFrames(q2.client).find((f) => f.topic === topicPartial && f.data?.n === 2);
+				expect(q1Fallback).toBeDefined();
+				expect(q2Fallback).toBeDefined();
+				expect(q2Fallback.seq).toBe(q1Fallback.seq);
+				expect(typeof q2Fallback.epoch).toBe('number');
+			} finally {
+				await closeAll(q1, q2);
+			}
+
+			// A connection whose state factory returns null takes the baseline encode.
+			const capBaseline = 'stateful.baseline:1';
+			const topicBase = 'stateful-base-' + ++serial;
+			const b1 = await connect([topicBase], [capBaseline]);
+			const b2 = await connect([topicBase], [capBaseline, REPLAY_GENERATION_CAP]);
+			try {
+				const baselineCodec = {
+					capability: capBaseline,
+					schemaVersion: 5,
+					state: { onAttach: () => null },
+					encode: (_ev, data) => Uint8Array.of(data.n)
+				};
+				const basePayload = trackedPayload({ n: 42 });
+				platform.publishWire(topicBase, 'tick', basePayload.value, baselineCodec);
+				expect(basePayload.calls()).toBe(1);
+				await barrier(b1);
+				await barrier(b2);
+				expect(b1.binaryFrames.map((f) => f.payload[0])).toEqual([42]);
+				expect(b2.binaryFrames.map((f) => f.payload[0])).toEqual([42]);
+				expect(typeof b2.binaryFrames[0].epoch).toBe('number');
+
+				// A dropped wire-id announcement sends that socket the envelope
+				// the call already built, and poisons it.
+				const capDrop = 'stateful.drop:1';
+				const topicDrop = 'stateful-drop-' + ++serial;
+				for (const peer of [b1, b2]) {
+					peer.client.send({ type: 'subscribe', topic: topicDrop, ref: 55 });
+					expect(await peer.client.waitFor((f) => f?.type === 'subscribed' && f.ref === 55, 2000)).not.toBeNull();
+				}
+				b1.client.send({ type: 'hello', caps: [capBaseline, capDrop] });
+				b2.client.send({ type: 'hello', caps: [capBaseline, capDrop, REPLAY_GENERATION_CAP] });
+				await barrier(b1);
+				await barrier(b2);
+				const statefulCodec = {
+					capability: capDrop,
+					schemaVersion: 5,
+					state: { onAttach: () => ({ live: true }) },
+					encode: (_ev, data) => Uint8Array.of(data.n)
+				};
+				const restore = dropAnnouncements(b2.socket);
+				const dropPayload = trackedPayload({ n: 77 });
+				try {
+					platform.publishWire(topicDrop, 'tick', dropPayload.value, statefulCodec);
+				} finally {
+					restore();
+				}
+				expect(dropPayload.calls()).toBe(1);
+				await barrier(b1);
+				await barrier(b2);
+				expect(jsonFrames(b2.client).some((f) => f.topic === topicDrop && f.data?.n === 77)).toBe(true);
+				const seqBeforeBad = b1.binaryFrames[b1.binaryFrames.length - 1].seq;
+				expect(() => platform.publishWire(topicDrop, 'tick', { bad: 1n }, statefulCodec)).toThrow(TypeError);
+				expect(() => platform.publishWireBatch(topicDrop, 'tick', [
+					{ data: { n: 88 } },
+					{ data: { bad: 1n } }
+				], statefulCodec)).toThrow(TypeError);
+				platform.publishWire(topicDrop, 'tick', { n: 89 }, statefulCodec);
+				await barrier(b1);
+				expect(b1.binaryFrames[b1.binaryFrames.length - 1].seq).toBe(seqBeforeBad + 1);
+			} finally {
+				await closeAll(b1, b2);
 			}
 		});
 
-		it('contains unserializable fallback throws mid-walk so healthy binary peers still receive frames', async () => {
-			const cap = 'stateful.lazy-contain:1';
-			const topic = 'stateful-contain-' + ++serial;
+		it('skips the JSON form on a stateless wire only while every reader decodes binary, and refuses once a JSON reader is present', async () => {
+			const cap = 'stateless.json-form:1';
+			const walkCodec = { capability: cap, schemaVersion: 1, encode: () => Uint8Array.of(7) };
+			const sharedCodec = { ...walkCodec, shared: true };
+			const walkTopic = 'stateless-walk-' + ++serial;
+			const sharedTopic = 'stateless-shared-' + ++serial;
+			const p1 = await connect([walkTopic, sharedTopic], [cap]);
+			let jsonPeer = null;
+			try {
+				// Every connection decodes the codec: the value never needs a JSON form.
+				expect(platform.publishWire(walkTopic, 'tick', { n: 1n }, walkCodec)).toBe(true);
+				expect(platform.publishWireBatch(walkTopic, 'tick', [{ data: { n: 2n } }], walkCodec)).toBe(true);
+				// The first shared publish promotes the topic and still serializes.
+				expect(platform.publishWire(sharedTopic, 'tick', { n: 1 }, sharedCodec)).toBe(true);
+				expect(platform.publishWire(sharedTopic, 'tick', { n: 2n }, sharedCodec)).toBe(true);
+				await barrier(p1);
+				expect(p1.binaryFrames.map((f) => f.seq)).toEqual([1, 2, 1, 2]);
+
+				// A JSON reader makes the same values refuse before they stamp.
+				jsonPeer = await connect([walkTopic, sharedTopic], []);
+				expect(() => platform.publishWire(walkTopic, 'tick', { n: 3n }, walkCodec)).toThrow(TypeError);
+				expect(() => platform.publishWireBatch(walkTopic, 'tick', [{ data: { n: 3 } }, { data: { n: 4n } }], walkCodec)).toThrow(TypeError);
+				expect(() => platform.publishWire(sharedTopic, 'tick', { n: 3n }, sharedCodec)).toThrow(TypeError);
+				expect(() => platform.publishWireBatch(sharedTopic, 'tick', [{ data: { n: 3 } }, { data: { n: 4n } }], sharedCodec)).toThrow(TypeError);
+				expect(platform.publishWire(walkTopic, 'tick', { n: 5 }, walkCodec)).toBe(true);
+				expect(platform.publishWire(sharedTopic, 'tick', { n: 5 }, sharedCodec)).toBe(true);
+				await barrier(p1);
+				await barrier(jsonPeer);
+				expect(p1.binaryFrames.map((f) => f.seq)).toEqual([1, 2, 1, 2, 3, 3]);
+				const delivered = jsonFrames(jsonPeer.client).filter((f) => f.event === 'tick');
+				expect(delivered.map((f) => [f.topic, f.seq, f.data.n])).toEqual([[walkTopic, 3, 5], [sharedTopic, 3, 5]]);
+				expect(unsentRecords).toEqual([]);
+			} finally {
+				await closeAll(p1, ...(jsonPeer ? [jsonPeer] : []));
+			}
+		});
+
+		it('skips and reports a connection that needs the JSON form only after the stamp', async () => {
+			const cap = 'stateless.late-single:1';
+			const codec = { capability: cap, schemaVersion: 1, encode: () => Uint8Array.of(7) };
+			const topic = 'late-single-' + ++serial;
 			const p1 = await connect([topic], [cap]);
 			const p2 = await connect([topic], [cap]);
 			try {
-				let callIdx = 0;
-				const flakyCodec = {
-					capability: cap,
-					schemaVersion: 1,
-					state: { onAttach: () => ({ slot: ++callIdx }) },
-					encode(ev, data, state) {
-						if (ev.endsWith('-batch')) return null;
-						// First socket declines (triggers lazy JSON fallback on unserializable data);
-						// second socket encodes binary.
-						if (state.slot === 1) return null;
-						return Uint8Array.of(99);
-					}
-				};
-				// Both publishWire and publishWireBatch must contain BigInt fallback failure without aborting p2.
-				expect(() => platform.publishWire(topic, 'tick', { bad: 1n }, flakyCodec)).not.toThrow();
-				expect(() => platform.publishWireBatch(topic, 'tick', [{ data: { bad: 1n } }], flakyCodec)).not.toThrow();
+				// p2's first frame on the topic needs a wire id; its announcement is
+				// refused, so it falls back to JSON after the seq was stamped.
+				const restore = dropAnnouncements(p2.socket);
+				let result;
+				try {
+					result = platform.publishWire(topic, 'tick', { n: 1n }, codec);
+				} finally {
+					restore();
+				}
+				expect(result).toBe(true);
 				await barrier(p1);
 				await barrier(p2);
-				expect(p2.binaryFrames.length).toBe(2);
-				expect(p2.binaryFrames[0].payload[0]).toBe(99);
-				expect(p2.binaryFrames[1].payload[0]).toBe(99);
+				expect(p1.binaryFrames.map((f) => f.seq)).toEqual([1]);
+				expect(p2.binaryFrames).toEqual([]);
+				expect(dataFrames(p2.client, topic)).toEqual([]);
+				expect(unsentRecords).toHaveLength(1);
+				expect(unsentRecords[0]).toMatchObject({
+					component: 'runtime.wire',
+					severity: 'error',
+					dataClass: 'pseudonymous',
+					attributes: { errorId: 'ADAPTER-ERR-WIRE-FALLBACK-UNSERIALIZABLE', capability: cap, connections: 1, repeated: 0 }
+				});
+				expect(unsentRecords[0].attributes.topic).toMatchObject({ kind: 'topic', ref: expect.stringMatching(/^topic:/) });
+				expect(JSON.stringify(unsentRecords[0])).not.toContain(topic);
+
+				// p2 now reads this capability as JSON, so the next such value
+				// refuses before it stamps.
+				expect(() => platform.publishWire(topic, 'tick', { n: 2n }, codec)).toThrow(TypeError);
+				expect(platform.publishWire(topic, 'tick', { n: 3 }, codec)).toBe(true);
+				await barrier(p1);
+				await barrier(p2);
+				expect(p1.binaryFrames.map((f) => f.seq)).toEqual([1, 2]);
+				expect(dataFrames(p2.client, topic).map((f) => [f.seq, f.data.n])).toEqual([[2, 3]]);
 			} finally {
+				await closeAll(p1, p2);
+			}
+		});
+
+		it('keeps a stateless batch decision for its later entries and reports the connection one of them cannot reach', async () => {
+			const cap = 'stateless.late-batch:1';
+			const codec = { capability: cap, schemaVersion: 1, encode: (_ev, data) => Uint8Array.of(typeof data.n === 'bigint' ? 0 : data.n) };
+			const topic = 'late-batch-' + ++serial;
+			const p1 = await connect([topic], [cap]);
+			const p2 = await connect([topic], [cap]);
+			try {
+				// Entry 0's walk loses p2's announcement and poisons it; entry 1
+				// then needs a JSON form for p2 that it does not have.
+				const restore = dropAnnouncements(p2.socket);
+				let result;
+				try {
+					result = platform.publishWireBatch(topic, 'tick', [{ data: { n: 1 } }, { data: { n: 2n } }], codec);
+				} finally {
+					restore();
+				}
+				expect(result).toBe(true);
+				await barrier(p1);
+				await barrier(p2);
+				expect(p1.binaryFrames.map((f) => [f.seq, f.payload[0]])).toEqual([[1, 1], [2, 0]]);
+				expect(dataFrames(p2.client, topic).map((f) => [f.seq, f.data.n])).toEqual([[1, 1]]);
+				expect(unsentRecords).toHaveLength(1);
+				expect(unsentRecords[0].attributes).toMatchObject({ capability: cap, connections: 1 });
+			} finally {
+				await closeAll(p1, p2);
+			}
+		});
+
+		it('contains a relayed stateful frame with no JSON form and reports the connection its codec declined', async () => {
+			const cap = 'stateful.relay-late:1';
+			let attached = 0;
+			let declineSlot = 0;
+			const codec = {
+				capability: cap,
+				schemaVersion: 1,
+				state: { onAttach: () => ({ slot: ++attached }) },
+				encode: (_ev, _data, state) => (state.slot === declineSlot ? null : Uint8Array.of(9))
+			};
+			platform.registerWireCodec(codec);
+			const topic = 'relay-late-' + ++serial;
+			const p1 = await connect([topic], [cap]);
+			const p2 = await connect([topic], [cap]);
+			try {
+				// Attach both states with a frame that has a JSON form.
+				relay(topic, 'tick', { n: 1 }, cap, 4, false);
+				await barrier(p1);
+				await barrier(p2);
+				expect([p1.binaryFrames.length, p2.binaryFrames.length]).toEqual([1, 1]);
+				declineSlot = 1;
+				expect(() => relay(topic, 'tick', { n: 1n }, cap, 5, false)).not.toThrow();
+				await barrier(p1);
+				await barrier(p2);
+				const frames = [p1.binaryFrames.map((f) => f.seq), p2.binaryFrames.map((f) => f.seq)].sort((a, b) => a.length - b.length);
+				expect(frames).toEqual([[4], [4, 5]]);
+				for (const peer of [p1, p2]) expect(dataFrames(peer.client, topic)).toEqual([]);
+				expect(unsentRecords).toHaveLength(1);
+				expect(unsentRecords[0].attributes).toMatchObject({ capability: cap, connections: 1 });
+			} finally {
+				await closeAll(p1, p2);
+			}
+		});
+
+		it('never throws once the seq is stamped when the last capable connection leaves during the call', async () => {
+			const cap = 'stateless.leave-mid-call:1';
+			const sharedCodec = { capability: cap, schemaVersion: 1, shared: true, encode: () => Uint8Array.of(1) };
+			const topic = 'leave-mid-call-' + ++serial;
+			const p1 = await connect([topic], [cap]);
+			expect(platform.publishWire(topic, 'tick', { n: 1 }, sharedCodec)).toBe(true);
+			await barrier(p1);
+			const ownTopicEpoch = Object.prototype.hasOwnProperty.call(platform, 'topicEpoch');
+			const originalTopicEpoch = platform.topicEpoch;
+			let closedDuringCall = false;
+			platform.topicEpoch = function (t) {
+				platform.topicEpoch = originalTopicEpoch;
+				p1.socket.end(1000, 'bye');
+				closedDuringCall = !connections.has(p1.socket);
+				return originalTopicEpoch.call(this, t);
+			};
+			try {
+				let result;
+				expect(() => { result = platform.publishWire(topic, 'tick', { n: 2n }, sharedCodec); }).not.toThrow();
+				expect(closedDuringCall).toBe(true);
+				expect(result).toBe(false);
+			} finally {
+				if (ownTopicEpoch) platform.topicEpoch = originalTopicEpoch;
+				else delete platform.topicEpoch;
 				p1.client.close();
-				p2.client.close();
 				await expect.poll(() => connections.size).toBe(0);
 			}
 		});
 	});
 }
 
-suite('lazy stateful envelope under resume, relay, egress ceilings, and topicEpoch socket close (testing)', () => {
-	it('materializes JSON when resume or relay is active, charges egress bytes without null-deref, and survives topicEpoch socket close', async () => {
+suite('stateful envelope under resume, relay and egress ceilings (testing)', () => {
+	it('builds the envelope once when resume or relay is active and charges egress at its size', async () => {
 		const { createTestServer } = await import('../src/testing.js');
-		const cap = 'stateful.lazy-opts:1';
+		const cap = 'stateful.opts:1';
 		const topic = 'stateful-opts-topic';
 		const sockets = [];
 		const relayFrames = [];
@@ -411,7 +579,7 @@ suite('lazy stateful envelope under resume, relay, egress ceilings, and topicEpo
 			}
 		};
 
-		// 1. Relay active (__onPublish): materializes JSON envelope for relay.
+		// Relay active (__onPublish): the relay carries the envelope.
 		const sRelay = await createTestServer({
 			__onPublish: (frame) => relayFrames.push(frame)
 		});
@@ -436,7 +604,7 @@ suite('lazy stateful envelope under resume, relay, egress ceilings, and topicEpo
 			await sRelay.close();
 		}
 
-		// 2. Resume capture active: materializes JSON envelope for captureResumeFrame.
+		// Resume capture active: the resuming client receives the held envelopes.
 		let resumeSingleCalls = -1;
 		let resumeBatchCalls = -1;
 		const sResume = await createTestServer({
@@ -467,7 +635,8 @@ suite('lazy stateful envelope under resume, relay, egress ceilings, and topicEpo
 			await sResume.close();
 		}
 
-		// 3. Armed egress byte ceiling + topicEpoch closing all sockets mid-call (no null-deref).
+		// An armed egress byte ceiling refuses once the envelope-sized charges
+		// pass it, and closing every socket inside topicEpoch does not break a call.
 		const sEgress = await createTestServer({
 			egress: { windowMs: 60000, topic: { bytes: 120 } },
 			handler: { open: (ws) => { sockets.push(ws); } }
@@ -485,12 +654,11 @@ suite('lazy stateful envelope under resume, relay, egress ceilings, and topicEpo
 				const ok = i % 2 === 0
 					? sEgress.platform.publishWire(topic, 'tick', p.value, statefulCodec)
 					: sEgress.platform.publishWireBatch(topic, 'tick', [{ data: p.value }], statefulCodec);
-				expect(p.calls()).toBe(0);
 				if (!ok) { refused = true; break; }
+				expect(p.calls()).toBe(1);
 			}
 			expect(refused).toBe(true);
 
-			// Separate topic to verify topicEpoch closing the last capable socket mid-call.
 			const epochTopic = 'stateful-epoch-close';
 			cEgress.send({ type: 'subscribe', topic: epochTopic, ref: 2 });
 			expect(await cEgress.waitFor((f) => f?.type === 'subscribed' && f.ref === 2, 2000)).not.toBeNull();

@@ -297,7 +297,11 @@ describe('dev wire batch serialization', () => {
 		ws.send(JSON.stringify({ type: 'subscribe', topic, ref: topic }));
 		await expect.poll(() => frames.some(frame => frame.type === 'subscribed' && frame.ref === topic), { timeout: 3000 }).toBe(true);
 		const wire = { capability: 'serialization.dev:1', schemaVersion: 1, encode: () => null };
-		for (const codec of [wire, { ...wire, state: {} }]) {
+		// Dev hands every client the JSON envelope, so every wire call needs
+		// the JSON form, whatever the codec would encode.
+		const encoding = { capability: 'serialization.dev-encodes:1', schemaVersion: 1, encode: () => new Uint8Array([1]) };
+		for (const codec of [wire, { ...wire, state: {} }, encoding, { ...encoding, shared: true }]) {
+			expect(() => platform.publishWire(topic, 'refused', 1n, codec)).toThrow(TypeError);
 			expect(() => platform.publishWireBatch(topic, 'refused', [{ data: 'first' }, { data: 1n }], codec)).toThrow(TypeError);
 		}
 		platform.publishWireBatch(topic, 'value', [{ data: 'after' }], wire);
