@@ -673,7 +673,8 @@ const COPY_AUTHORITY_SYNTAX = Object.freeze({
 	// memoized in the same frame map under the negated id, and the charge
 	// passes the layout to binaryFrameChargeBytes. Same frame builds, same
 	// sends; no copy primitive entered.
-	publishWire: '05ad9afa2af496d6bbea74396991473945df0cc626ff6ad4f4d426a661d78989',
+	// The wire.noseq:1 layout selection (a scalar caps or capCounts check choosing the schemaVersion flag, the short frame memoized under the negated id) combined with the once-per-call serialization decision moves it; no frame byte is copied.
+	publishWire: '089c68e6076c1f23e165d60e0dcc3e4245f6dc5bc62863c2a84e5d19b101d7d3',
 	// Re-pinned for lazy fallback JSON envelope materialization via zero-arg
 	// io.getEnvelope() (contained with try/catch, single throw per walk) only
 	// on rare fallback sends; zero binary bytes are read or copied.
@@ -684,7 +685,8 @@ const COPY_AUTHORITY_SYNTAX = Object.freeze({
 	// picks the schemaVersion flag, and the short layout is memoized in the
 	// same frames map under the negated id. One buildFrame per distinct key,
 	// as before; no byte is read or copied.
-	deliverStatelessWireFanout: '16e95a37b76c2b773fb79a7ac88f454e4330cc74e84581407d25d2ce2901dca7',
+	// The wire.noseq:1 layout selection (a scalar caps or capCounts check choosing the schemaVersion flag, the short frame memoized under the negated id) combined with the once-per-call serialization decision moves it; no frame byte is copied.
+	deliverStatelessWireFanout: '8b896107c729fc57fbe97a48a0b96a544ab5b3a91b3eb44fa4fc646c2e3627e7',
 	dispatchIngressFrame: '32aeae25846a5b2a964f1354be937b99c6e4f7819dd34d192873a1eba7ee0cf1',
 	// Re-pinned for recipient delivery authorization: the default sender is the
 	// imported delivery boundary's send, and both senders receive io.topic and a
@@ -1509,7 +1511,8 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// inbound frame byte is read, allocated or copied.
 	// utils/address.js (canonicalizeAddress, string parsing only) moves it too, through utils.js.
 	// The once-per-call serialization decision in platform.js and wire-fanout.js and the unserializable-fallback report in error-registry.js and utils/relay-codec-report.js move it where they are in this graph; JSON string work only, no frame byte is copied.
-	ingress: '91dce60cadcb5f0ce2123fb0dbd0b88208f8cf00df71844a3b5e15cebf80c017',
+	// The wire.noseq:1 layout selection (a scalar caps or capCounts check choosing the schemaVersion flag, the short frame memoized under the negated id) combined with the once-per-call serialization decision moves it; no frame byte is copied.
+	ingress: '309a098d63b748da6b7d958b04e08a1bc637578063722b9c119c446c990d060f',
 	// Re-pinned for the publishWireBatch stamping-loop change: the
 	// drift is three scalar locals (a running highest seq and message/byte
 	// accumulators) plus the move of `maxSeenSeq.set`, `stats.m/b` and
@@ -2948,7 +2951,8 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// copy primitive entered.
 	// utils/address.js (canonicalizeAddress, string parsing only) moves it too, through utils.js.
 	// The once-per-call serialization decision in platform.js and wire-fanout.js and the unserializable-fallback report in error-registry.js and utils/relay-codec-report.js move it where they are in this graph; JSON string work only, no frame byte is copied.
-	platform: '3201b8b1f40306629463626442e549bef0204e848b8bfea06af353733855a0c5',
+	// The wire.noseq:1 layout selection (a scalar caps or capCounts check choosing the schemaVersion flag, the short frame memoized under the negated id) combined with the once-per-call serialization decision moves it; no frame byte is copied.
+	platform: 'e37ff3fda766ef90e60487b80c0d1df1cc2a38ca167c1d6532ea89cda52e47ed',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,
@@ -3584,7 +3588,8 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// copied.
 	// utils/address.js (canonicalizeAddress, string parsing only) moves it too, through utils.js.
 	// The once-per-call serialization decision in platform.js and wire-fanout.js and the unserializable-fallback report in error-registry.js and utils/relay-codec-report.js move it where they are in this graph; JSON string work only, no frame byte is copied.
-	'wire-fanout': 'ef5f406db0cb19cb1c18b05bcccad3d4d41e3269757430c322243f77bfe9f3e6',
+	// The wire.noseq:1 layout selection (a scalar caps or capCounts check choosing the schemaVersion flag, the short frame memoized under the negated id) combined with the once-per-call serialization decision moves it; no frame byte is copied.
+	'wire-fanout': 'f26713c5b2fbd19021c619dcbddea3dae70bd895715fe90c96f8f910400c8f92',
 	// Re-pinned for the replenish backlog report, whose drift is this graph's
 	// own root module: requestNFrame's optional `queued` serialization arm (a
 	// client-to-server control-frame builder, called on no server frame path)
@@ -3628,7 +3633,8 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// wrapHoistedBatchEnvelope JSON string builders in wire.js; buildBinaryFrame
 	// and parseBinaryFrame are unchanged.
 	// utils/address.js (canonicalizeAddress, string parsing only) moves it too, through utils.js.
-	wire: '800203fa07f349e2fd7e4780583b342f66bb502e03e8621cb0900382e6bd1ee7',
+	// The wire.noseq:1 layout selection (a scalar caps or capCounts check choosing the schemaVersion flag, the short frame memoized under the negated id) combined with the once-per-call serialization decision moves it; no frame byte is copied.
+	wire: 'aef305ae7c8d35ae5108d79120619cf14c5904f82649f2668106889a8b6b6914',
 	// The recipient delivery boundary. It retains every frame a fan-out path
 	// hands it while a policy decides, so its whole module is sealed here and
 	// assertDeliveryGateCopyAuthority holds it to reference retention: no copy
