@@ -1479,7 +1479,13 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// internal frame path, zero extra copies on ingress.
 	// Re-pinned for ws-symbols.js closed/settled-socket guards in closeEnrolment
 	// and authorizeDerivedSubscribe (reached transitively); off every frame path.
-	ingress: 'a91641ef3a3bb048773ad467c88a8c00403e95a422c40f71185e4ab59d1ce13d',
+	// Re-pinned for raw allowlist validation in utils/origin.js (a RegExp
+	// checked against configured origin entries at startup) and one Symbol.for
+	// slot in ws-symbols.js, both reached through utils.js, and the hello-ok,
+	// wire-id-batch and wire-id-retire control-frame string builders in wire.js,
+	// reached through parseBinaryFrame. ingress.js itself is unchanged and no
+	// inbound frame byte is read, allocated or copied.
+	ingress: '268965e22b4d18551d3cdbe4918c664435f20c068a688d046a0ee5c60ef20a61',
 	// Re-pinned for the publishWireBatch stamping-loop change: the
 	// drift is three scalar locals (a running highest seq and message/byte
 	// accumulators) plus the move of `maxSeenSeq.set`, `stats.m/b` and
@@ -2905,7 +2911,18 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// wildcard auth check; zero extra payload copies on publish or ingress.
 	// Re-pinned for ws-symbols.js closed/settled-socket guards in closeEnrolment
 	// and authorizeDerivedSubscribe (reached transitively); zero extra copies.
-	platform: 'f35c688d19f80be5c9dd035f9181cb66ff4b251879c7e430d46fd72f2175b93d',
+	// Re-pinned for this graph's root and the modules it imports directly:
+	// unsubscribe-time retirement of evicted per-connection ids and lazily built
+	// batch.hoist:1 JSON batch envelopes in publishBatched; wire-id-batch and
+	// wire-id-retire announcements, the per-connection announced-id LRU and
+	// eager sharedTopics pruning in handler/cohort.js, with shared-wire-id.js
+	// release returning the reclaimed id; the hoisted-batch describe() in
+	// utils/delivery-authorization.js; and the control-frame string builders in
+	// wire.js. utils/origin.js (raw allowlist validation) and ws-symbols.js (one
+	// Symbol.for slot) move it through utils.js. Map bookkeeping and JSON string
+	// frames only; no binary frame byte is read, allocated or copied, and no
+	// copy primitive entered.
+	platform: 'fa5f89fa5d92093b74efaebc8b84a93b0359092e434e373f14c373fb171ec2ea',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,
@@ -3533,7 +3550,13 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// payload copies on wire fan-out.
 	// Re-pinned for ws-symbols.js closed/settled-socket guards (reached
 	// transitively via utils.js); zero extra payload copies on wire fan-out.
-	'wire-fanout': '4ae2a05ddd3ed7bda5da3403f60ec8ded4faed12bfc9b1b1933c300bc10f2a19',
+	// Re-pinned for the hoisted-batch describe() in delivery-authorization.js
+	// and the hello-ok, wire-id-batch and wire-id-retire control-frame builders
+	// in wire.js, both imported directly, and raw allowlist validation in
+	// utils/origin.js and one Symbol.for slot in ws-symbols.js, both reached
+	// through utils.js. wire-fanout.js itself is unchanged and no frame byte is
+	// copied.
+	'wire-fanout': '8be8303064867d76316adb9d905b5423463cdd4e7c296aaf0a4538f5ec10af38',
 	// Re-pinned for the replenish backlog report, whose drift is this graph's
 	// own root module: requestNFrame's optional `queued` serialization arm (a
 	// client-to-server control-frame builder, called on no server frame path)
@@ -3571,7 +3594,12 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// TAG_BYTES); buildBinaryFrame and parseBinaryFrame are unchanged.
 	// Re-pinned for WIRE_CLOCK_SYNC_TAG (0x05) ping/pong builders/parsers in
 	// wire.js; buildBinaryFrame and parseBinaryFrame are unchanged.
-	wire: 'af2b42c4ef1ad840832157fa398e6bd2d46b6ee0adb07fda7ce3dd8b4ff723a9',
+	// Re-pinned for the hello.ok:1, wire.id.batch:1 and batch.hoist:1 tokens,
+	// evictUnsubscribedTopicWireIds (a walk over the per-connection id Map) and
+	// the helloOkFrame, wireIdBatchFrame, wireIdRetireFrame and
+	// wrapHoistedBatchEnvelope JSON string builders in wire.js; buildBinaryFrame
+	// and parseBinaryFrame are unchanged.
+	wire: '800203fa07f349e2fd7e4780583b342f66bb502e03e8621cb0900382e6bd1ee7',
 	// The recipient delivery boundary. It retains every frame a fan-out path
 	// hands it while a policy decides, so its whole module is sealed here and
 	// assertDeliveryGateCopyAuthority holds it to reference retention: no copy
@@ -3747,7 +3775,11 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// 17-byte 0x05 clock-sync pongs by reference without copying frame bytes.
 	// Re-pinned for ws-symbols.js closed/settled-socket guards (reached
 	// transitively); delivery-authorization body is unchanged.
-	'delivery-authorization': '7c68b2a1fe4483a8e22248675f4c9a4c3c7b15162aae1b38e7ffc2e33d1a226b',
+	// Re-pinned for describe() filling a batch item's missing topic and event
+	// from a batch.hoist:1 envelope's top-level fields, and one Symbol.for slot
+	// in ws-symbols.js, which this module imports; the parsed JSON value is read
+	// as before and no frame byte is copied.
+	'delivery-authorization': '84a6375bd9d372cfb02dc9176c2d3cb6be6f9b71a595213d35296f1adbff651d',
 });
 /**
  * Insert a mutation at its marker. A marker that no longer occurs in the source
