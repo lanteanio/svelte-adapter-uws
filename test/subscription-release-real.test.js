@@ -96,10 +96,13 @@ for (const surface of ['testing', 'vite', 'built']) {
 			if (outcome === 'revoke') expect((await command(client, 'revoke', 'revoked', topic)).removed).toBe(true);
 			expect(await finish(client, 1, b, outcome === 'deny' ? 'FORBIDDEN' : undefined)).toBe(outcome === 'allow' ? null : 'FORBIDDEN');
 			const live = outcome === 'allow' ? 1 : 0;
-			expect(await command(client, 'probe', 'state', topic)).toMatchObject({ logical: live, native: live, derived: 0, grant: null, cohorts: surface === 'vite' ? 0 : live });
+			// The release emptied the shared topic, so it left the registry: the
+			// later admission joins no cohort until the next shared publish forms one.
+			expect(await command(client, 'probe', 'state', topic)).toMatchObject({ logical: live, native: live, derived: 0, grant: null, cohorts: 0 });
 			const after = await command(client, 'publish', 'published', topic);
 			expect(deliveries(client, after.nonce)).toEqual(outcome === 'allow' ? (surface === 'vite' ? ['base', 'shared'] : ['base']) : []);
 			expect(client.binary.includes(after.nonce)).toBe(outcome === 'allow' && surface !== 'vite');
+			expect(await command(client, 'probe', 'state', topic)).toMatchObject({ logical: live, native: live, cohorts: surface === 'vite' ? 0 : live });
 			assertAccounted();
 			client.close();
 		});

@@ -274,9 +274,13 @@ describeUWS('the test server announces one wire id per cohort membership', () =>
 		await sleep(50);
 		const b = await connectClient(server.wsUrl, [CAP]);
 		clients.push(b);
+		// The emptied topic left the shared registry, so the subscribe joins no
+		// cohort: an announce would have arrived before the ack. The next shared
+		// publish forms the new cohort.
+		expect(b.frames.wireIds).toHaveLength(0);
+		server.platform.publishWire(TOPIC, 'snapshot', { tick: 3 }, sharedCodec());
 		await until(() => b.frames.wireIds.length >= 1, 'the new cohort announce');
 		expect(b.frames.wireIds[0].id, 'a reclaimed id is retired, so the next cohort draws a new one').not.toBe(firstId);
-		server.platform.publishWire(TOPIC, 'snapshot', { tick: 3 }, sharedCodec());
 		await until(() => b.frames.binary.length >= 1, 'a shared frame on the new id');
 		expect(parseBinaryFrame(b.frames.binary[0]).topicId).toBe(b.frames.wireIds[0].id);
 	});
