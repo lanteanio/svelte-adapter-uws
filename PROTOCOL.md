@@ -2592,16 +2592,26 @@ the times the client has named it in `topic` or `topics` of any `subscribe` or
 `subscribe-batch` on that lane that carries a number or string `ref`, with or
 without `recover`, since a `ref` can be reused (a request without one is never
 acked and does not count, section 3.2), and a `resume` frame of section 3.5's
-shape, answered by a `resumed`: since `resumed` names no frame, the client
-counts as unanswered the topics of every `resume` frame it sent after the last
-time it had read as many `resumed` frames as it had sent `resume` frames. A
-`replay` request does not count. A request the server refuses with an `error`
-(section 3.7) gets none of these answers, so its topics stay unanswered for the
-rest of the lane; for a `resume` frame that reaches the topics of every later
-`resume` frame too, since the two counts never meet again; that is the intended
-outcome, a re-snapshot of those topics at each later reset, and a client that
-resends a refused frame in smaller pieces names its topics again, which counts
-like any other request. The reset names no topic, so every unanswered recovery
+shape, answered by a `resumed`. A keyed `resume` frame, one whose `ref` is a
+string or safe integer, is answered by a `resumed` that echoes that `ref`; keyed
+frames sharing a `ref` are answered in the order they were sent. A `resumed`
+without a `ref` names no frame: while unkeyed `resume` frames are unanswered,
+each one answers one of them, and the client counts as unanswered the topics of
+every unkeyed `resume` frame it sent since the last time none was unanswered. An
+unkeyed `resumed` read while no unkeyed `resume` frame is unanswered comes from
+a server that does not echo `ref` (section 3.5); the client counts those, and
+once their number reaches the number of keyed `resume` frames still unanswered
+it counts all of them as answered and starts that count again, so with one keyed
+frame outstanding the first such `resumed` answers it. A `replay` request does
+not count. A request the server refuses with an `error` (section 3.7) gets none
+of these answers, so its topics stay unanswered for the rest of the lane; for an
+unkeyed `resume` frame that reaches the topics of every later unkeyed `resume`
+frame too, and for a keyed one sent to a server that does not echo `ref` the
+topics of every later keyed frame, since the two counts never meet again; that
+is the intended outcome, a re-snapshot of those topics at each later reset, and
+a client that resends a refused frame in smaller pieces names its topics again,
+which counts like any other request. The reset names no topic, so every
+unanswered recovery
 counts as truncated; the cost is a re-snapshot of each. A stream client MUST
 take a topic's resume offset only from frames for that topic, as 15.1 defines
 them, that a reliable lane or a WebSocket carries, never from `__replay:{topic}`
