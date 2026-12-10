@@ -10,6 +10,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 <!-- consumer-release-summary:start -->
 ### Consumer summary
 
+- **Breaking Changes: the platform contract requires deliverReceived and setMetrics.** `PLATFORM_CONTRACT` and `TEST_PLATFORM_CONTRACT` from `svelte-adapter-uws/platform-contract` now list `platform.deliverReceived()` and `platform.setMetrics()`, so `assertPlatformContract` throws a `PLATFORM_ACTIVATION_FAILED` error naming both when a hand-built, wrapped or mocked platform that lacks them is activated.
+  - **Affects:** Companion packages, wrappers and tests that build, wrap or mock a platform object and pass it where the adapter's platform contract is checked.
+  - **Action:** Implement or forward both members: `deliverReceived(topic, event, data?, options?)`, which returns a boolean, and `setMetrics(registry)`, which returns nothing. A wrapper forwards both calls to the platform it wraps.
+  - **Requires:** No new dependency or option.
+  - **Compatibility:** The check throws when the consumer calls `assertPlatformContract` at activation and never warns; the adapter's own runtime does not run it. The platforms of the production runtime, `vite dev`, `createTestServer` from `svelte-adapter-uws/testing` and the `svelte-adapter-uws/sim` simulator, which runs on `createTestServer`, already provide both, so tests built on them need no change.
+  - **Detail:** [Breaking changes engineering detail](#breaking-changes).
+
 - **Added: replay generation tokens ride on numbered live frames.** Connections that advertise `seq.epoch:1` now receive each numbered live frame paired with its uint32 replay generation token on JSON data-event envelopes and `0x04` binary frames, allowing the browser client to fence delayed old-generation frames without discarding a valid same-generation cursor or forcing a full reload after reconnect.
   - **Affects:** Applications and libraries using sequenced live publishes, `createReplay()`, binary wire codecs, or resume-on-subscribe across the production runtime, `createTestServer`, `vite dev`, `svelte-adapter-uws/sim`, and the bundled browser client.
   - **Action:** None; the bundled client negotiates `seq.epoch:1` automatically and pairs live `seq` cursors with their generation token. Callers publishing externally numbered events can pass an optional uint32 `options.epoch` to override `platform.topicEpoch(topic)`.
@@ -87,6 +94,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - **Compatibility:** Existing replay data and truncation events keep their shapes. The client store also emits a denied event with a refusal code.
   - **Detail:** [Replay engineering detail](#added).
 
+- **Added: outbound requests can pin the addresses a safe-url check approved.** `checkUrlResolved` returns the checked `addresses` and `hostname`, `createPinnedLookup` turns them into a `lookup` function for `http.request`, `https.request` or `net.connect`, and `validateRedirectHop` checks each redirect before it is followed, so a second DNS answer can no longer steer the request to a private address.
+  - **Affects:** Server code that fetches user-supplied URLs, such as webhooks, link previews or avatar imports, through `svelte-adapter-uws/safe-url`.
+  - **Action:** Pass `result.addresses` and `result.hostname` to `createPinnedLookup` and make the request with `{ lookup, agent: false }`; turn off automatic redirects and call `validateRedirectHop` for every `Location`.
+  - **Requires:** A `resolve` callback on the check, for example a wrapper over `dns.promises.lookup(host, { all: true })`.
+  - **Compatibility:** Additive; `checkUrlResolved` results gain optional `addresses` and `hostname`, and `resolve` may return `{ address }` records as well as strings.
+  - **Detail:** [Added engineering detail](#added).
+
+- **Added: joining and leaving topics needs fewer control frames.** A client that advertises `hello.ok:1`, `wire.id.batch:1` and `batch.hoist:1`, as the bundled WebSocket client does, gets one `hello-ok` in place of four confirmations, prefix-compressed `wire-id-batch` announcements with `wire-id-retire` evictions, and batches that name a shared topic once, and it leaves topics with `unsubscribe-batch`.
+  - **Affects:** Applications with many topics per connection, such as spatial cells or rooms, and authors of third-party clients.
+  - **Action:** None for the bundled client; a third-party client opts in by advertising the tokens in `hello.caps` as PROTOCOL.md sections 3.1 to 3.4 describe.
+  - **Requires:** Server and client from this prerelease.
+  - **Compatibility:** Capability-gated; a client that advertises none of the tokens keeps the separate `lease-ok`, `lease`, `ingress-ok` and `liveness` confirmations, single `wire-id` frames and full batch items. The server accepts `unsubscribe-batch` with up to 256 topics from any client.
+  - **Detail:** [Added engineering detail](#added).
+
+- **Added: clock sync rides the liveness capability.** On a connection that negotiated `liveness:1`, a `liveness` probe carrying a numeric `c` is answered with the server's Unix time in `s`, a 9-byte `0x05` binary ping gets a 17-byte pong, and the smooth client uses these probes while a channel is subscribed to estimate server time.
+  - **Affects:** Applications using the smooth plugin, and third-party clients that negotiate `liveness:1`.
+  - **Action:** None.
+  - **Requires:** Server and client from this prerelease; `liveness:1` stays provisional (PROTOCOL.md section 3.12).
+  - **Compatibility:** On a connection without `liveness:1`, `0x05` binary frames and `liveness` frames reach the message hook as before. On a negotiated connection a binary frame that starts with `0x05` is a clock-sync ping and never reaches the hook. A plain `connect()` sends no clock probes.
+  - **Detail:** [Added engineering detail](#added).
+
+- **Changed: binary frames use a new header and value encoding.** A `0x03` frame with `seq` 0 sets bit 7 of its schema-version byte and omits `seq`, wire ids are even per connection and odd for shared topics, and compact values gain inline tags, so a peer on an earlier 0.6.0 prerelease cannot read binary frames from this one.
+  - **Affects:** Deployments upgrading from an earlier 0.6.0 prerelease, including third-party clients and native servers that parse binary frames.
+  - **Action:** Deploy server and client bundle together and reload open tabs that still run an older bundle; within the 0.6 prereleases client and server always move together.
+  - **Requires:** No new option.
+  - **Compatibility:** JSON frames are unchanged. This version still decodes a `0x03` frame with an explicit zero `seq` and the long-form value tags, but an older decoder misreads the new header and rejects the new tags. The protocol freezes with the 0.6.0 release (PROTOCOL.md, Meta).
+  - **Detail:** [Changed engineering detail](#changed).
+
+- **Changed: SSR compression stops at 1 MiB and weakens strong ETags.** Dynamic brotli or gzip compression skips bodies over 1 MiB so one large response cannot stall the event loop, and when the adapter compresses a body it sends the application's strong `ETag` with a `W/` prefix, as RFC 9110 requires for a transformed representation.
+  - **Affects:** Pages and endpoints that return dynamic bodies over 1 MiB or set a strong `ETag` on a compressible response.
+  - **Action:** Compress very large bodies yourself if they must go out compressed, and compare the `ETag` of a compressed response weakly, as `If-None-Match` already does.
+  - **Requires:** No new option.
+  - **Compatibility:** Bodies up to 1 MiB compress as before, uncompressed responses keep their strong tag, static files are unaffected, and a strong `If-Match` no longer matches a weakened tag.
+  - **Detail:** [Changed engineering detail](#changed).
+
 - **Fixed: backpressured native closes preserve server close intent.** Native WebSockets defer a close frame until it fits and retain an explicit close code and reason in the server hook if the drain deadline expires, so application cleanup can handle revocation and overload closes consistently.
   - **Affects:** Applications running on the production uWebSockets.js server or `createTestServer` whose slow consumers receive server-initiated closes (`4429`, `4403`, `1013`, `1008`, or custom codes) while backpressured.
   - **Action:** None; optionally tune `websocket.closeDrainTimeoutMs` (default `5000` ms) to bound how long an unresponsive peer waits before forceful termination.
@@ -126,6 +168,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - **Action:** None. A client that sends an empty or over-long event name must rename it.
   - **Requires:** No new dependency or option.
   - **Compatibility:** A JSON frame whose name held one of those characters used to exit the production worker, while `vite dev` and `createTestServer` passed it to the app's `message` hook and the binary `game:1` frame was dropped without an answer. An empty or over-long event used to be relayed and is now refused. A deeply nested game ID or payload that failed serialization could also terminate the production worker. The adapter now refuses that frame with `INVALID`. Failures inside adapter-owned control and ingress handling close only that connection with 1011 and report `ADAPTER-ERR-MESSAGE-WORK`.
+  - **Detail:** [Fixed engineering detail](#fixed).
+
+- **Fixed: async message and close hooks can read their data after an await.** The `data` a `message` hook receives and the close hook's `message` are now copies the hook owns on every server surface, so a hook that reads them after an `await` no longer meets a detached buffer, throws a `TypeError` and closes the connection with 1011.
+  - **Affects:** Applications whose `message` or `close` hook is async and reads the frame or close reason after awaiting.
+  - **Action:** None.
+  - **Requires:** No new dependency or option.
+  - **Compatibility:** Each frame that reaches the `message` hook costs one copy of its payload. Binary ingress payloads given to a `registerIngress` decoder remain views that are valid only during the call.
+  - **Detail:** [Fixed engineering detail](#fixed).
+
+- **Fixed: a relay spill overflow replaces one worker instead of ending the process.** In a clustered deployment, a worker whose outbound relay ring overflows its spill ceiling now leaves through the clean worker exit and is replaced, where it used to call `process.exit` in a thread holding native handles, which on Linux aborted the primary and every other worker.
+  - **Affects:** Clustered deployments using relay rings whose primary stops draining.
+  - **Action:** None.
+  - **Requires:** No new dependency or option.
+  - **Compatibility:** The overflowing worker still exits with code 1, and worker shutdown now also closes both relay rings.
   - **Detail:** [Fixed engineering detail](#fixed).
 
 - **Security: the release workflow hands job outputs to the publish job as data.** The publish job no longer pastes the verify job's artifact name and digest into its scripts, where code run during verification could turn them into commands under the publication identity, and no longer names the tarball in a form npm reads as a GitHub repository.
@@ -169,7 +225,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - **Requires:** No new option or dependency.
   - **Compatibility:** WebSocket upgrade requests using a method other than GET receive HTTP 405 before the application's upgrade hook runs.
   - **Detail:** [Security engineering detail](#security).
+
+- **Security: forwarded host, protocol and port headers need a listed proxy.** With `TRUSTED_PROXIES` set, the adapter reads `HOST_HEADER`, `PROTOCOL_HEADER` and `PORT_HEADER` only from a listed peer, and behind PROXY protocol only when the named source is listed too, so a client that reaches the listener directly cannot choose the origin behind CSRF checks and `/__ws/auth`.
+  - **Affects:** Deployments that set `TRUSTED_PROXIES` together with any of those headers, including HAProxy in HTTP mode with `send-proxy-v2`.
+  - **Action:** List every proxy that writes the headers in `TRUSTED_PROXIES`, and with PROXY protocol also the source the preamble names, or pin `ORIGIN`. Behind an unlisted hop the adapter builds URLs from `Host` and the listener's own TLS state, and SvelteKit can then refuse form posts with 403.
+  - **Requires:** No new dependency or option.
+  - **Compatibility:** Without `TRUSTED_PROXIES` the headers are read as before. `vite dev` and `createTestServer` read none of them.
+  - **Detail:** [Security engineering detail](#security).
+
+- **Security: the authentication endpoint decides on Origin first.** `/__ws/auth` refuses `Sec-Fetch-Site: cross-site`, decides a request that carries `Origin` by `allowedOrigins` alone, and counts `x-requested-with: XMLHttpRequest` only when neither `Origin` nor `Sec-Fetch-Site` is present, so a foreign page can no longer authenticate by sending that header along with its own `Origin`.
+  - **Affects:** Applications that export `authenticate`, and native clients that call the endpoint.
+  - **Action:** None for the bundled browser client. A native client sends either no `Origin` and `x-requested-with: XMLHttpRequest`, or an allowed `Origin`; set `websocket.authPathRequireOrigin: false` to accept clients that send neither.
+  - **Requires:** No new dependency or option.
+  - **Compatibility:** Under `allowedOrigins: '*'` a request without `Origin` is accepted and a `cross-site` one is refused. Under `same-origin` an `Origin` must be the exact serialized origin, compared case-insensitively, on upgrades too, and the entries of an `allowedOrigins` array are canonicalized at startup in production and `vite dev`.
+  - **Detail:** [Security engineering detail](#security).
+
+- **Security: safe-url refuses more SSRF forms.** `isSafeUrl`, `checkUrl` and `checkUrlResolved` now refuse `*.localhost`, `localhost.localdomain`, the `metadata.goog` and `instance-data` metadata names, embedded userinfo, documentation address ranges, `100::/64`, empty or dot-only hosts and an empty resolver answer, and an unknown `mode` fails closed with `invalid-mode` instead of running as `strict`.
+  - **Affects:** Code that uses `svelte-adapter-uws/safe-url`.
+  - **Action:** Fix a mistyped `mode`, and handle the reasons `invalid-mode`, `userinfo` and `protocol-downgrade` if your code switches on `reason`.
+  - **Requires:** No new dependency or option.
+  - **Compatibility:** A URL that passed before can now be refused; public destinations and the existing reasons are unchanged.
+  - **Detail:** [Security engineering detail](#security).
+
+- **Security: static files stay inside the build output.** A symbolic link or junction in the client or prerendered output is indexed only when its real target lies inside the same output directory and is not an excluded dot path, so a link that points elsewhere answers 404 instead of serving files from outside the build.
+  - **Affects:** Deployments whose build output contains links, such as a linked media folder.
+  - **Action:** Copy linked content into the build output, or serve it from a route.
+  - **Requires:** No new dependency or option.
+  - **Compatibility:** Links that stay inside the output keep working, and a directory reachable through two paths is indexed once, under its real path.
+  - **Detail:** [Security engineering detail](#security).
 <!-- consumer-release-summary:end -->
+
+### Breaking Changes
+
+- `PLATFORM_CONTRACT` and `TEST_PLATFORM_CONTRACT` from `svelte-adapter-uws/platform-contract` require two worker members that 0.6.0-next.97 did not list: `deliverReceived(topic: string, event: string, data?: unknown, options?): boolean` and `setMetrics(registry: MetricsRegistry): void`. A platform that a consumer builds by hand, wraps or mocks and then passes to code that calls `assertPlatformContract(platform, contract, { context })`, as companion packages do when they activate, now fails that call with a `TypeError` whose `code` is `PLATFORM_ACTIVATION_FAILED` and whose `failures` list both members as `missing`. The check throws and never warns, and the adapter's own runtime does not run it. Implement both members, or forward both to the platform you wrap. The platforms of the production runtime, `vite dev`, `createTestServer` from `svelte-adapter-uws/testing` and the `svelte-adapter-uws/sim` simulator, which runs on `createTestServer`, already provide both, so tests built on them need no change.
 
 ### Added
 
@@ -185,7 +273,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Use `connectWebTransport` from [`svelte-adapter-uws/client/webtransport`](./docs/client-webtransport.md) to run the bundled client over one reliable stream with a compatible HTTPS endpoint.
 
-- The [WebTransport reliable-stream binding](./PROTOCOL.md#15-the-webtransport-reliable-stream-binding) is frozen within protocol Revision 1. Use the `lantean.reliable:1` CONNECT capability for this carriage.
+- The [WebTransport reliable-stream binding](./PROTOCOL.md#15-the-webtransport-reliable-stream-binding) is part of protocol Revision 1 and freezes with it at the 0.6.0 release. Use the `lantean.reliable:1` CONNECT capability for this carriage.
 
 - Libraries can register a [subscribe gate for a topic prefix](./docs/tenancy.md#library-owned-subscribe-gates) through `svelte-adapter-uws/subscriptions`. The gate runs before app hooks and can pass them a logical topic while keeping wire membership on the original topic. Use `hasPrefixSubscribeGate` and `getPrefixSubscribeGates` to verify installation.
 
@@ -224,6 +312,54 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `registerIngress(kind, handler)` accepts an optional synchronous `bind(ws, target, platform)` callback that approves or refuses each `{ type: 'ingress-bind' }` request before state attaches or the binding is stored. `bind()` and `route()` each receive an independent JSON-reparsed copy of the bounded `target`, a refused bind drops any prior binding for that id and replies with `{ type: 'ingress-refused', id }` across the native runtime, `createTestServer`, and `vite dev`, and `svelte-adapter-uws/plugins/smooth` exports frozen `features.ingressBind: true` so consumers can detect bind-time policy support through a namespace import.
 
 - `createSmoothAuthority` in `src/plugins/smooth/server.js` now tracks every command evicted at `queueCap` across oversized client batches, client queue splice overflow, `drain()` rollback overflow under `maxCommandsPerTick`, and server-injected `inject()` shifts. Evictions are counted per entity separately for `client` and `server` queues (`get(key).clientEvicted` / `serverEvicted`, `stats(key)` in O(1), and `stats()` with cumulative `evicted`, `onEvictErrorsTotal`, and prototype-safe `byEntity`; per-entity state drops on `remove`/`removeWs`). Optional `onEvict(key, count, reason)` fires after queue mutations settle with throws contained, optional `metrics` registers and emits the manifest-declared optional counter `smooth_commands_evicted_total{queue}` (`queue` in `'client' | 'server'`, mirrored into `platform.metricsSnapshot()` once the registry is attached to the native runtime or test server, including when the app loads its own copy of the Smooth plugin or creates the authority before attaching the registry), and `features.evictionStats` is exported as `true`. Covered by `test/smooth-authority.test.js`, `test/smooth-drain-types.test.js`, and `test/metrics-label-contract.test.js`.
+
+- `svelte-adapter-uws/safe-url` exports `createPinnedLookup(addresses, options?)` and `validateRedirectHop(fromUrl, location, options?)`, and `checkUrlResolved` returns `{ safe: true, addresses, hostname }` when a `resolve` callback was given and `mode` is not `off`: `addresses` is a frozen array of the checked canonical IPs in resolution order, and an IP-literal host is returned without calling `resolve`. `createPinnedLookup` returns a `dns.lookup`-compatible function that answers only from those addresses (single answer, `family` filter and `{ all: true }`), fails a lookup for another name with `ENOTFOUND` when `options.hostname` is set, and throws `TypeError` for an empty list, a non-IP entry, or a blocked address unless `allowPrivate: true`; pass it as `{ lookup, agent: false }` so `Host`, SNI and certificate verification keep the original name. `validateRedirectHop` resolves a relative or protocol-relative `Location`, keeps http(s), refuses an `https:` to `http:` downgrade with `protocol-downgrade` unless `allowDowngrade: true`, refuses embedded userinfo, and runs `checkUrlResolved` on the target, returning its `url` with `addresses` and `hostname` for the next hop. `resolve` may return `{ address }` records as well as strings. The declarations add `CheckUrlResolvedResult`, `PinnedLookupOptions`, `PinnedLookupFunction`, `ValidateRedirectOptions`, `ValidateRedirectResult` and `ResolvedAddressInput`.
+
+- Four control frames cut handshake and topic-churn traffic, each behind a `hello.caps` token that the bundled WebSocket client advertises. With `hello.ok:1` the server folds `lease-ok`, the first `lease` grant, `ingress-ok` and the `liveness` confirmation into one `hello-ok` frame that carries the server's Unix-millisecond time `t` and `unsubscribeBatch: true`; the client connection exposes `t` as `baseEpochMs`, `null` before the frame arrives and after a disconnect. With `wire.id.batch:1` it announces wire ids in `wire-id-batch` frames (`p` prefix, `m` pairs of suffix and id, optional `r` ids to forget, optional `cap`, at most 128 pairs per frame) and forgets ids with `wire-id-retire` (`ids`) when a shared topic's last subscriber leaves or a connection's 512-entry announced-id cache evicts an unsubscribed entry; a still-live shared id survives a temporary unsubscribe, so re-entry needs no new announcement. With `batch.hoist:1` a `batch` frame whose items share a `topic` (and `event`) states it once at the top level. `unsubscribe-batch` (up to 256 topics, no `ref`, no ack) is accepted from every client, and the bundled client sends it when `hello-ok` advertised it. The production runtime, `createTestServer` and `vite dev` implement all four, `protocol.schema.json` defines them, PROTOCOL.md section 5.1 registers the new tokens with `smooth.protocol:2`, `cellsnap.protocol:1` and `cellsnap.protocol:2`, and the new section 5.1b registers the ingress kinds `smooth.command:1`, `smooth.command:2`, `game:1`, `cursor.move:1` and `crdt.update:1`.
+
+- Clock sync rides the provisional `liveness:1` capability (PROTOCOL.md section 3.12). A probe `{"type":"liveness","c":<n>}` with a finite `c` and no other field is answered `{"type":"liveness","c":<n>,"s":<serverUnixMs>}`, and a 9-byte binary ping `[0x05][c:f64]` gets a 17-byte `[0x05][c:f64][s:f64]`, both outside message admission and inside the control-frame egress budget, on the production runtime, `createTestServer` and `vite dev`. A malformed `0x05` frame on a negotiated connection is dropped; without `liveness:1` it reaches the message hook as before. While a channel is subscribed the smooth client sends three probes 100 ms apart and then one every 5 seconds, and a plain `connect()` sends none. Appendix C.3 assigns the leading byte `0x05`.
+
+- The `welcome` frame carries `maxPayloadLength`, the server's inbound message limit, on the production runtime, `createTestServer` and `vite dev`, and may carry a `caps` array of server capability tokens (PROTOCOL.md section 3.1). The client connection exposes both as `maxPayloadLength` and `serverCaps`, `null` until a `welcome` arrives and again after a disconnect; the limit is advisory and does not raise the client's own 1 MiB inbound guard, and the WebTransport client sizes its outbound record limit and pending-byte bound from it. A `resume` frame may carry a `ref`, which the server echoes on its `resumed` reply, and the WebTransport client correlates keyed replies one by one. A `wire-id` frame may carry `cap`, naming the codec that owns the binding: the bundled client routes by it and drops binary frames for an unknown `cap` instead of decoding them as `game.fanout:1`. The reference server does not send `cap`.
+
+- The CRDT client channel sends updates upstream as raw bytes over a `crdt.update:1` binary ingress binding when its transport supplies `ingress` (the bind target) and `canSendBinaryUpdate(byteLength)` allows the update, and uses `sendUpdate` while the binding is not live or the predicate refuses. It sends them with `{ volatile: false }`, an option `IngressBinding.send(schemaVersion, payload, options?)` now accepts so a reliable payload is not dropped under backpressure. `svelte-adapter-uws/plugins/crdt` exports `CRDT_INGRESS_KIND`, `CRDT_INGRESS_SCHEMA_VERSION`, `encodeCrdtIngressUpdate`, `decodeCrdtIngressUpdate` (payload `[mountId:varint][update bytes]`; the decoded `bytes` is a zero-copy view, so copy it before keeping it past the ingress `route` call), `features` and `registerIngress`. The presence codec adds `presence.protocol:2` (`PRESENCE_CAPABILITY_V2`, `PRESENCE_SCHEMA_VERSION_V2` from `svelte-adapter-uws/plugins/presence`), which carries a diff's field `updates` as a binary op; the bundled presence client advertises both versions, and a connection that advertises only `presence.protocol:1` keeps the version 1 frames.
+
+- Wire codecs passed to `publishWire`, `publishWireBatch`, `sendWire`, `sendWireBatch` and `platform.registerWireCodec` may declare `canEncode(event, data)`, a pure predicate whose `false` promises that `encode` returns `null` for that event and data in every connection state. A stateful codec's declined publish then goes out as one native JSON publish instead of a per-connection walk unless `excludeWs` is set, and `publishWireBatch` does the same when `<event>-batch` and every entry decline; a throw from `canEncode` refuses the publish. The smooth wire codec implements it, and `svelte-adapter-uws/plugins/smooth` exports the same predicate as `canEncodeSmooth(event, data)`.
+
+- `platform.registerWireCodec(prefix, wire)` and the `sharedPrefix` / `sharedPrefixes` fields of a stateless `shared: true` codec register topic prefixes whose subscribers join the codec's binary or JSON cohort at subscribe time, so the first `publishWire` to a new topic under the prefix does not walk every live connection. Only stateless `shared: true` codecs with a string capability register prefixes, at most 128 per worker (further prefixes are ignored), and the longest matching prefix wins. `createCellWireCodec` from `svelte-adapter-uws/plugins/smooth` returns a codec carrying `sharedPrefix: CELL_TOPIC_PREFIX`.
+
+- `registerWireCodec(prefix, codec)` from `svelte-adapter-uws/client` accepts an optional `parseTopic(topic)`. The client calls it once per announced wire id, and again after the codec registry changes, and passes its result to `decode` as a sixth argument; a throw is contained and leaves that argument `undefined`. The client caches the matched codec and parsed topic per wire id, so a binary frame costs one map lookup instead of a prefix scan.
+
+- PROTOCOL.md section 14.8 specifies `lantean.dgram:1`, a provisional CONNECT capability that carries loss-tolerant `0x03` and `0x04` frames with stream-bound non-zero ids as QUIC datagrams beside the reliable stream, and `protocol.schema.json` adds it to `x-webtransport.connectCapabilities` with a `multiplexedDatagrams` block. The package does not implement this carriage.
+
+- `createSmoothChannel` accepts `mode: 'pull'`, which schedules no `requestAnimationFrame` loop and no fallback flush timer. The caller drives the channel from its own frame loop with `sample(visitor?, monoNow?)`, which flushes queued commands, checks stalls, renders prediction and interpolation and returns a reused `SmoothSample` view, and with `forEachRemote(visitor)`, which visits the tracked remote entities at the last sample instant without allocating. `onFrame` throws in pull mode, a pull channel that never calls `sample()` never flushes commands, and a browser caller omits `monoNow` rather than passing the `requestAnimationFrame` timestamp. The client types add `SmoothRenderMode`, `SmoothRemoteVisitor`, `SmoothLocalSample` and `SmoothSample`.
+
+- The smooth plugin adds the `smooth.command:2` ingress kind. `createCommandBundler({ send, maxBatch?, flushIntervalMs?, redundantCommands?, absolute? })` from `svelte-adapter-uws/plugins/smooth/client` packs consecutive commands into one batch frame with id deltas against a per-binding base, can resend up to 16 earlier commands for unreliable carriage, and sends `center`, `center-clear` and `shoot` sub-ops. `smoothCommandV2IngressCodec({ authority })` from `svelte-adapter-uws/plugins/smooth` decodes them into the authority's queue, and the server entry exports the encoders, decoders and constants (`encodeSmoothCommandV2`, `decodeSmoothCommandV2`, `CMD_OP_BATCH` and the rest) with `features.commandV2: true`.
+
+### Changed
+
+- The `0x03` binary header omits `seq` when it is 0: the sender sets bit 7 (`0x80`) of the schema-version byte and leaves the varint out, so a plugin schema version uses the low 7 bits. Decoders still accept a bit-7-clear `0x03` frame with an explicit `seq` and refuse a `0x04` frame with bit 7 set. Per-connection wire ids are even numbers from 2 and shared-topic ids odd numbers from 1, so the first 64 shared topics fit a 1-byte varint where shared ids used to start at 2^32. The bundled client's ingress frames omit `seq`, so a `registerIngress` handler receives `seq` 0 from it, and `binaryFrameChargeBytes(payloadLength, 0)` from `svelte-adapter-uws/egress` charges the shorter header. A 0.6.0-next.97 peer reads the flagged byte as a schema version of 128 or more and cannot exchange these frames with this version ([migration note](./docs/migrations/0.5-to-0.6.md#wire-and-storage-compatibility)).
+
+- The compact value codec (`wire-value`, now specified in PROTOCOL.md section 6.3.1) that `game:1`, `game.fanout:1`, `smooth.command:1` and smooth literal fields use encodes integers from -32 to 95 in one byte, strings of up to 31 UTF-8 bytes and arrays of up to 15 elements with an inline length, finite numbers that survive `Math.fround` as `f32`, and a `Uint8Array` as raw bytes (`TAG_BYTES`, at most 1 MiB, decoded as an owned `Uint8Array`). Decoders accept the inline and the long forms alike and reject unassigned tags and non-finite floats. Schema versions are unchanged, so a 0.6.0-next.97 decoder rejects these payloads.
+
+- On a connection that negotiated `liveness:1`, every control-prefixed `liveness` frame within the control-frame ceiling is a probe: one with extra fields is answered and no longer reaches the message hook. 0.6.0-next.97 treated only the exact 19-byte `{"type":"liveness"}` as a probe. A larger `welcome` (it now carries `maxPayloadLength`) adds a few bytes to `bytesOut` in the close hook context.
+
+- `ADAPTER-ERR-RELAY-FRAME-REFUSED` no longer claims that local subscribers received the refused publish: its message prefix ends with "was not sent to other workers.", its consequence separates ordinary and batched publishes, whose local subscribers did receive it, from `platform.relayCoalesced`, which delivers nothing locally, and its next action tells a topic, event or codec capability over the fixed 65,535-byte UTF-8 name limit to shorten the name, because raising `CLUSTER_RELAY_MAX_FRAME_KB` cannot make it fit. The `relay_frame_refused_total` help text, `docs/errors.md`, the observability runbook and alert rules say the same. Log matchers that include the old prefix sentence need updating.
+
+- A stateful `publishWire` whose event the codec declines through `canEncode` returns the native publish result, as a stateless JSON publish does: `false` when no subscriber on this worker holds the topic and nothing was relayed, where the per-connection walk returned `true`. Codecs without `canEncode` are unaffected.
+
+- `ingress-bind` ids start at 1, and a bind with id 0 is not bound on any server surface. `protocol.schema.json` bounds the protocol's integer fields to `0..2^53-1` (ids and data-event `seq` from 1), makes `ingress-bind.target` optional and lets a data-event `id` be any number or a string. PROTOCOL.md section 6.3 requires canonical varints and caps stateful key dictionaries at 65,536 entries, and the cursor and smooth decoders enforce the cap.
+
+- Dynamic SSR compression applies only to bodies of at most 1 MiB (`MAX_DYNAMIC_COMPRESS_BYTES`); a larger body goes out uncompressed so synchronous brotli or gzip cannot stall the event loop. When the adapter compresses a response, a strong `ETag` from the application is sent with a `W/` prefix (RFC 9110 section 8.8.3.3), on single-chunk and declared-length bodies alike, without changing the headers shared with deduplicated requests; an already weak tag is unchanged.
+
+- Stateless `publishWire` and `publishWireBatch` build the JSON envelope only when a recipient needs it: a JSON-only subscriber, a relay target, a resume buffer or a delivery policy. Shared-cohort membership is counted in the shared wire-id table. On a topic whose recipients all decode the binary codec, a value with no JSON form (a `BigInt`, a cycle) is encoded by the codec and delivered without an error, and the same call throws a `TypeError` once a JSON recipient needs the envelope.
+
+- Stateful `publishWire` and `publishWireBatch` serialize the JSON envelope only for a connection whose codec declines the event, and cache envelope prefixes per topic and event, at most 4,096 in total.
+
+- `createSmoothAuthority().drain()` reuses its result object, arrays and per-entity update and ack objects on every tick, and clears a slot's `state` and `ws` on a later quiet tick; copy anything you keep past the next `drain()`. A re-entrant drain and the `partial` of a `SmoothDrainError` return detached copies. `removeWs(ws)` finds a socket's entities through an index and returns their keys in link order.
+
+- `createSmoothAuthority().enqueue` drops a command whose id is not above the last id accepted for its binding, on the JSON and binary paths alike, so a redundant or repeated command runs once; a socket rebind resets the watermark.
+
+- The address the adapter resolves for a client has one spelling: an IPv4-mapped IPv6 address in any form, including the expanded form uWS reports on a dual-stack listener, becomes the dotted quad, and other IPv6 addresses take their canonical short form. The upgrade hook's `remoteAddress`, `userData.remoteAddress`, and the auth event's `remoteAddress` and `getClientAddress()` carry that form.
 
 ### Fixed
 
@@ -352,7 +488,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - TypeScript callers can now call `cursors.detach(ws, topic)` to leave a cursor room. Calls that pass a platform as a third argument still compile.
 
-- Corrected the `checkUrlResolved` documentation, which previously overstated the helper as closing DNS rebinding. `checkUrlResolved` classifies one DNS snapshot without pinning the socket, so callers making outbound requests must bind the transport to the checked addresses, preserve hostname verification, and validate every redirect.
+- Corrected the `checkUrlResolved` documentation, which previously overstated the helper as closing DNS rebinding. `checkUrlResolved` classifies one DNS snapshot and does not pin the socket by itself: pass its `addresses` and `hostname` to `createPinnedLookup` for the request, and check every redirect with `validateRedirectHop`.
 
 - Creating a replay topic writes its first ring entry directly and checks for one eviction after the platform publish. A synchronous nested publish still protects every topic whose first publish is in progress.
 
@@ -406,6 +542,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Cursor clients now re-send their current viewport rectangle when the server's snapshot `catalog` arrives (after async `subscribe` admission installs the `__cursor:` tap) and after reconnects, and only record the last-sent viewport signature when an open socket accepts the frame. Covers `cursor(topic, { viewport })`, standalone `reportViewport()`, and the canvas render worker without requiring further client viewport movement (`test/cursor-viewport-real.test.js`, `test/cursor-viewport-client.test.js`, `test/cursor-worker.test.js`).
 
+- `open_fds` reads `NaN` while the process cannot read its descriptor directory, including when every descriptor is in use, instead of keeping the last count, and reads the count again once the directory is readable.
+
+- Each `createTestServer` instance mirrors metrics into its own store: `metricsSnapshot()` reports only that server's series, a closed server stops receiving plugin writes, and `platform.setMetrics()` on a closed server throws `Error('Test server is closed')`. Plugins given the same application registry still share that registry's counters, so give independent servers separate registries.
+
+- Under `vite dev` with SvelteKit 3, a generated module loaded through a `resolve.alias` specifier that is not a path, such as `<sveltekit:generated>/env/config.js`, no longer fails with `ERR_MODULE_NOT_FOUND`: the module tracker rewrites only root-relative and drive-letter paths.
+
+- Client-reported lease saturation enters worker pressure when the pressure sample is taken, weighted by the connections open at that moment, instead of being latched as a peak when the report arrives, so a client that reports saturation and disconnects before the sample no longer raises worker pressure. The close path deducts a connection's report before any later teardown step can throw.
+
+- Under `authorizeDelivery`, a frame the transport drops while the socket's send buffer is empty (an oversized frame with `closeOnBackpressureLimit: false`) no longer stops later queued frames from draining, a deferred send dropped on overflow notifies its receipt, and a room whose wire id was announced for a binary codec and then reused by `publishGame` falls back to JSON when that announcement is dropped, on the production runtime and `createTestServer`.
+
+- Under `vite dev`, the authentication endpoint applies its body pause and slow-reader checks only once 64 KiB of unread body is queued, as production does; a smaller unread remainder no longer fails the body.
+
+- After a `vite dev` reload under Vite's environment runner (Vite 6, 7 and 8), the WebSocket handler re-imports only once `Date.now()` has passed the invalidation time, so Vite caches the transform and HTTP and WebSocket requests share one module evaluation, as legacy `ssrLoadModule` reloads already did.
+
+- A clustered worker whose outbound relay ring overflows its spill ceiling exits through the clean worker exit with code 1 and is replaced; it used to call `process.exit(1)` inside a thread holding uWebSockets.js handles, which on Linux aborted the primary and every other worker. Worker shutdown and that exit close the worker's relay rings first, and a worker that receives a shutdown during boot attaches no ring.
+
+- The smooth client's clock estimator keeps its upper bound in time buckets, like its lower bound, so one delayed sync sample no longer widens the clock uncertainty until that bound expires.
+
+- The cluster primary's posture-export timer no longer keeps the process alive once everything else has stopped.
+
+- The `data` passed to a `message` hook and the close hook's `message` are copies the hook owns, on the production runtime, `createTestServer` and `vite dev`. uWebSockets.js detaches the frame buffer when its callback returns, so an async hook that read either one after an `await` threw a `TypeError` and the connection closed with 1011. Binary ingress payloads given to a `registerIngress` decoder stay zero-copy views, valid only during the call.
+
+- The production server answers a request whose target does not start with `/`, such as `OPTIONS * HTTP/1.1`, with 400 before static, prerendered or SSR handling, draining a declared or chunked body first within the 8 MiB drain limit, and `vite dev` refuses such a target before its middleware chain, the authentication path included.
+
+- On the production runtime, `admin()`, `/__ws/auth` and the upgrade route no longer write a second `500` onto a response they had already started when a later step throws; a response aborted during a write no longer arms `onWritable` or a drain timer; a socket that closes while its `subscribe` or `subscribe-batch` hook is pending gets no `subscribed` answer, recovery or `resume` hook call after its `close` hook; and the relay fan-out skips a socket whose user data can no longer be read.
+
+- The `vite dev` host policy compares DNS names ASCII-case-insensitively, so `Host: App.Example` matches `server.allowedHosts: ['app.example']`, never matches through Unicode case folding, and refuses a name with an empty label.
+
 - Vite development handler reload now tracks in-flight SSR module-runner fetches across HMR updates, failed-import retries, and `server.hmr: false` reloads, rebuilding once after superseded fetches settle instead of comparing only entry namespace identity so a save racing a shared dependency's first transform never retains revision 1. On Vite 5, HTTP file-ID imports of a shared dependency use the same SSR evaluation as the WebSocket handler, including when HTTP starts at the update broadcast. On Vite 6 and later, it observes `evaluatedModules.invalidateModule` to reconcile HTTP and WebSocket imports during an SSR update. On SvelteKit 3 with `server.hmr: false`, the handler reimports after its own SSR graph processes the edit, including when an asynchronous `watchChange` hook delays the update. It follows `moduleGraph.onFileChange` on the SvelteKit 2 legacy path when `server.hmr: false` (coordinating with delayed async `watchChange` hooks), and tries the original key in `getModulesByFile` before resolving relative paths against `server.watch.cwd` so non-absolute virtual module lookups still succeed (`test/vite-watcher-startup.mjs`, `test/vite-runner-hmr.mjs`, `test/vite-kit-loading.test.js`).
 
 ### Security
@@ -444,6 +608,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `parseCookies` trims ASCII spaces and horizontal tabs from cookie names and preserves other characters in the header value it receives. The native runtime passes the header through uWebSockets.js header normalization before the JavaScript cookie parser runs.
 
 - With `TRUSTED_PROXIES` configured, `X-Forwarded-For` chains shorter than `XFF_DEPTH` are now walked from right to left to return the first unlisted hop instead of falling back immediately to the proxy transport address; fallback to the effective transport address applies only when every entry present in a short chain is listed (or when no allowlist is configured).
+
+- With `TRUSTED_PROXIES` configured, `HOST_HEADER`, `PROTOCOL_HEADER` and `PORT_HEADER` are read only when the socket peer is listed and, when a PROXY protocol preamble replaced the transport address, the source it names is listed too; otherwise the request's origin comes from `Host` and the listener's own TLS state. The rule covers SSR `event.url` and the CSRF origin check, the shared-render key, `/__ws/auth` (its `request.url` and origin check), the upgrade origin check, `admin()` and canonical-host redirects. Without `TRUSTED_PROXIES` the headers are read as before; `vite dev` and `createTestServer` read none of them.
+
+- The `/__ws/auth` CSRF check refuses `Sec-Fetch-Site: cross-site` in every configuration. A request that carries `Origin` is decided by `allowedOrigins` alone, so `x-requested-with` no longer admits a foreign `Origin`. Without `Origin`, `allowedOrigins: '*'` or `Sec-Fetch-Site: same-origin` admits the request, any other `Sec-Fetch-Site` value refuses it, and `x-requested-with: XMLHttpRequest` admits it only when `Sec-Fetch-Site` is absent. Under `same-origin` the upgrade and auth checks accept only an exact serialized http(s) `Origin` and compare host and scheme case-insensitively, so a trailing slash, a default port, userinfo, a path or a non-http scheme is refused. `allowedOrigins` arrays are canonicalized at startup in production and `vite dev` (lowercase scheme and host, default port and one trailing slash removed, IDN and IPv4 shorthand as a browser serializes them); an entry with a path, query, fragment, userinfo, backslash, whitespace or control character is kept verbatim and matches only that exact string.
+
+- The SSRF classifier in `svelte-adapter-uws/safe-url` refuses `*.localhost` and `localhost.localdomain`, the metadata names `metadata.goog`, `instance-data` and `instance-data.ec2.internal`, the RFC 5737 documentation ranges, `2001:db8::/32` and `100::/64`, empty or dot-only hosts such as `http://./`, and URLs with embedded userinfo or an empty `@` (`userinfo`). An unknown, `null` or array `mode` fails closed with `invalid-mode` instead of being treated as `strict`, and a resolver that returns no address, or an entry that is not an IP, gives `unresolved-host`.
+
+- The static index follows a symbolic link or junction in the client or prerendered output only when its real target lies inside that same output directory and is not an excluded dot path; other links, including a `.br` or `.gz` variant that links outside, are skipped at startup and answer 404. Each real directory is indexed once, under its real path, which also bounds link cycles, and a directory alias such as `latest -> v3` serves only under `v3`.
+
+- Binary decoders refuse a non-canonical or overlong varint and any varint above 2^53-1. The cursor codec caps bulk and catalog entry counts, the presence decoder checks a roster count against the remaining bytes, and the smooth decoder bounds update-batch counts by the frame length. A connection may have at most 256 `resume` hooks in flight; a further `resume` frame closes it with 1013 `Too many concurrent resumes`. A `subscribe-batch` stops sending answers once the connection's control channel is gone.
+
+- Upgrade and auth rate-limit keys fold every spelling of one client into one bucket: IPv4-mapped IPv6 in dotted, hex or fully expanded form and IPv4 with a port become the dotted quad, and a bracketed IPv6 address loses its port before the /64 fold, so rotating ports or spellings no longer yields fresh buckets. The private-address check behind the proxy warning classifies the expanded forms uWS reports the same way.
 
 - **Accepted native bytes reach fresh installs.** The package bundles the accepted JavaScript wrappers and prebuilt native binaries, checks the exact publication archive against their digests, and loads only that verified package-local payload. Generated servers retain this boundary when the consumer installs another addon or disables lifecycle scripts.
 
