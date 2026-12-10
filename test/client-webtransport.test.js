@@ -345,7 +345,8 @@ describe('opt-in reliable connection', () => {
 			peer.incomingUni.enqueue(new ReadableStream({ cancel: (error) => { refused.push(error.streamErrorCode); } }));
 			await expect.poll(() => refused).toEqual(Array(3).fill(STREAM_ERROR.STREAM_LIMIT));
 			expect(peer.sent[0]).toMatchObject({ type: 'hello' });
-			expect(peer.sent[0].caps).not.toContain('liveness:1');
+			// The WebSocket hello minus liveness:1, which QUIC liveness replaces.
+			expect(peer.sent[0].caps).toEqual(['batch', 'batch.hoist:1', 'lease', 'wire.ingress:1', 'game.fanout:1', 'relay.resync:1', 'seq.epoch:1', 'hello.ok:1', 'wire.id.batch:1']);
 			peer.push({ topic: 'board', event: 'moved', data: [1, 2], seq: 1 });
 			await expect.poll(() => seen).toEqual([{ topic: 'board', event: 'moved', data: [1, 2], seq: 1 }]);
 			connection.send(new Uint8Array([9, 0, 7]).subarray(1));

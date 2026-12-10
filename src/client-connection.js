@@ -95,9 +95,10 @@ export function utf8ByteLength(s) {
  * The list is the same whether or not the bundle links the topic plane, so the
  * hello never depends on what an application imports. Without the plane there
  * is no subscription for the frames these capabilities enable to arrive on.
+ * The WebTransport reliable lane derives its own list from this one.
  * @returns {string[]}
  */
-function buildHelloCaps() {
+export function buildHelloCaps() {
 	const caps = ['batch', 'batch.hoist:1', 'lease', 'wire.ingress:1', 'game.fanout:1', 'relay.resync:1', 'liveness:1', 'seq.epoch:1', 'hello.ok:1', 'wire.id.batch:1'];
 	for (const codec of wireCodecs.values()) {
 		const tokens = codec.capabilities || [codec.capability];

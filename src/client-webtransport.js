@@ -1,18 +1,14 @@
-import { singleton, singletonClosed, wireCodecs } from './client-connection.js';
+import { buildHelloCaps, singleton, singletonClosed } from './client-connection.js';
 import { connectStreamCore } from './client-stream-core.js';
 import { withTopics } from './client-topics.js';
 import { openReliableStream, reliableStreamUrl } from './client-webtransport-socket.js';
 
 const reliableConnections = new WeakSet();
 
-function reliableHelloCaps() {
-	const caps = ['batch', 'lease', 'wire.ingress:1', 'game.fanout:1', 'relay.resync:1', 'seq.epoch:1'];
-	for (const codec of wireCodecs.values()) {
-		const tokens = codec.capabilities || [codec.capability];
-		for (let i = 0; i < tokens.length; i++) caps.push(tokens[i]);
-	}
-	return caps;
-}
+// The reliable stream carries the WebSocket protocol unchanged (PROTOCOL.md
+// section 15.3), so it advertises the WebSocket hello minus `liveness:1`:
+// QUIC liveness already covers what that frame detects (section 15.4).
+const reliableHelloCaps = () => buildHelloCaps().filter((token) => token !== 'liveness:1');
 
 /**
  * Validate HTTPS in this entry, carry it as WSS through the shared WebSocket
