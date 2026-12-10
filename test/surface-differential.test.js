@@ -29,6 +29,7 @@ import { createServer } from 'node:http';
 import { hasUWS, startRealRuntime, connectRealClient } from './helpers/real-runtime.js';
 import { createGroup } from '../src/plugins/groups/server.js';
 import { authorizeReplay } from '../src/plugins/replay/server.js';
+import { isSubscriptionSettled } from '../src/subscriptions.js';
 
 const SUBSCRIPTIONS_SLOT = Symbol.for('adapter-uws.ws.subscriptions');
 
@@ -73,6 +74,9 @@ function grantHandler() {
 	const delayed = new WeakMap();
 	const delayedByTopic = new Map();
 	const replayStoreCalls = new Map();
+	const heldReplayReads = new Map();
+	const replayResults = new Map();
+	const heldReplaySockets = new Map();
 	const pluginSubscribe = group.hooks.subscribe;
 	async function subscribe(ws, topic, { platform }) {
 		platform.send(ws, 'probe', 'hook-entered', { topic });
@@ -140,17 +144,59 @@ function grantHandler() {
 				platform.send(ws, 'probe', 'observe-result', { topic: msg.topic, ref: msg.ref, denial: denial ?? null });
 			}
 			if (msg?.type === 'replay') {
-				await authorizeReplay(ws, msg.topic, platform, msg.reqId, async (reqId) => {
+				await authorizeReplay(ws, msg.topic, platform, msg.reqId, async (reqId, send) => {
 					replayStoreCalls.set(String(reqId), (replayStoreCalls.get(String(reqId)) ?? 0) + 1);
 					await Promise.resolve();
-					platform.send(ws, `__replay:${msg.topic}`, 'msg', {
-						reqId,
-						seq: 1,
-						event: 'stored',
-						data: { topic: msg.topic, since: msg.since }
-					});
-					platform.send(ws, `__replay:${msg.topic}`, 'end', { reqId });
+					send('msg', { reqId, seq: 1, event: 'stored', data: { topic: msg.topic, since: msg.since } });
+					send('end', { reqId });
 				});
+			}
+			// An external store whose read stays open until `release-replay-read`, so
+			// a test can end the membership while the read is in flight. Not awaited:
+			// the release can arrive as a later message on this same connection.
+			if (msg?.type === 'replay-held') {
+				const key = String(msg.reqId);
+				heldReplaySockets.set(key, ws);
+				void authorizeReplay(ws, msg.topic, platform, msg.reqId, async (reqId, send) => {
+					const read = new Promise((resolve) => { heldReplayReads.set(key, resolve); });
+					platform.send(ws, 'probe', 'replay-read-started', { reqId });
+					await read;
+					if (send('msg', { reqId, seq: 1, event: 'stored', data: { topic: msg.topic } })) send('end', { reqId });
+				}).then(
+					(result) => { replayResults.set(key, result); },
+					(error) => { replayResults.set(key, 'threw: ' + error.message); }
+				);
+			}
+			if (msg?.type === 'release-replay-read') {
+				const release = heldReplayReads.get(String(msg.reqId));
+				heldReplayReads.delete(String(msg.reqId));
+				heldReplaySockets.delete(String(msg.reqId));
+				release?.();
+				platform.send(ws, 'probe', 'replay-read-released', { reqId: msg.reqId, released: release !== undefined });
+			}
+			if (msg?.type === 'replay-result') {
+				const key = String(msg.reqId);
+				platform.send(ws, 'probe', 'replay-result', {
+					reqId: msg.reqId,
+					queryId: msg.queryId,
+					settled: replayResults.has(key),
+					result: replayResults.get(key) ?? null
+				});
+			}
+			// Whether the connection that opened a held replay has closed as far as
+			// its subscription registry is concerned, so a test releases the read only
+			// once the close has landed.
+			if (msg?.type === 'held-replay-settled') {
+				const held = heldReplaySockets.get(String(msg.reqId));
+				platform.send(ws, 'probe', 'held-replay-settled', {
+					reqId: msg.reqId,
+					queryId: msg.queryId,
+					settled: held !== undefined && isSubscriptionSettled(held)
+				});
+			}
+			if (msg?.type === 'revoke') {
+				const revoked = platform.unsubscribe(ws, msg.topic);
+				platform.send(ws, 'probe', 'revoked', { topic: msg.topic, revoked });
 			}
 			if (msg?.type === 'replay-store-count') {
 				platform.send(ws, 'probe', 'replay-store-count', {
@@ -281,6 +327,62 @@ function clientApi(raw) {
 			raw.send({ type: 'replay-store-count', reqId, queryId });
 			const hit = await raw.waitFor((p) => p?.event === 'replay-store-count' && p?.data?.reqId === reqId && p?.data?.queryId === queryId, 2000);
 			return hit === null ? -1 : ((hit.parsed ?? hit).data?.count ?? -1);
+		},
+		/** Open an external replay whose store read stays held, and wait until the store is reading. */
+		async startHeldReplay(topic, reqId) {
+			raw.send({ type: 'replay-held', topic, since: 0, reqId });
+			return (await raw.waitFor((p) => p?.event === 'replay-read-started' && p?.data?.reqId === reqId, 2000)) !== null;
+		},
+		async releaseHeldReplay(reqId) {
+			raw.send({ type: 'release-replay-read', reqId });
+			const hit = await raw.waitFor((p) => p?.event === 'replay-read-released' && p?.data?.reqId === reqId, 2000);
+			return hit === null ? false : Boolean((hit.parsed ?? hit).data?.released);
+		},
+		/** Wait until the connection that opened a held replay has closed on the server. */
+		async heldReplaySettled(reqId) {
+			for (let attempt = 0; attempt < 40; attempt++) {
+				const queryId = `settled-${attempt}`;
+				raw.send({ type: 'held-replay-settled', reqId, queryId });
+				const hit = await raw.waitFor((p) => p?.event === 'held-replay-settled' && p?.data?.reqId === reqId && p?.data?.queryId === queryId, 2000);
+				if (hit === null) return false;
+				if ((hit.parsed ?? hit).data?.settled) return true;
+				await new Promise((r) => setTimeout(r, 25));
+			}
+			return false;
+		},
+		async revoke(topic) {
+			raw.send({ type: 'revoke', topic });
+			const hit = await raw.waitFor((p) => p?.event === 'revoked' && p?.data?.topic === topic, 2000);
+			return hit === null ? null : Boolean((hit.parsed ?? hit).data?.revoked);
+		},
+		unsubscribeWire(topic) {
+			raw.send({ type: 'unsubscribe', topic });
+		},
+		/** A held replay's terminal frame, and how many history frames reached the client. */
+		async heldReplayOutcome(topic, reqId) {
+			const own = (p) => p?.topic === `__replay:${topic}` && p?.data?.reqId === reqId;
+			const terminal = await raw.waitFor((p) => own(p) && (p.event === 'end' || p.event === 'denied'), 2000);
+			// Anything the server wrote behind the terminal frame arrives as well.
+			await new Promise((r) => setTimeout(r, 50));
+			const history = raw.frames.filter((frame) => {
+				try { const p = JSON.parse(frame); return own(p) && p.event === 'msg'; } catch { return false; }
+			}).length;
+			if (terminal === null) return { terminal: '(no answer)', code: null, history };
+			const frame = terminal.parsed ?? terminal;
+			return { terminal: frame.event, code: frame.data?.code ?? null, history };
+		},
+		/** What authorizeReplay resolved to for a held replay, once it settled. */
+		async replayResult(reqId) {
+			for (let attempt = 0; attempt < 40; attempt++) {
+				const queryId = `result-${attempt}`;
+				raw.send({ type: 'replay-result', reqId, queryId });
+				const hit = await raw.waitFor((p) => p?.event === 'replay-result' && p?.data?.reqId === reqId && p?.data?.queryId === queryId, 2000);
+				if (hit === null) return '(no answer)';
+				const data = (hit.parsed ?? hit).data;
+				if (data?.settled) return data.result;
+				await new Promise((r) => setTimeout(r, 25));
+			}
+			return '(unsettled)';
 		},
 		async startDelayedGrant(topic) {
 			raw.send({ type: 'start-delayed-grant', topic });
@@ -422,6 +524,7 @@ async function bootDev() {
 /** The `ws`-based client shape the real-runtime helper exposes, for the two in-process surfaces. */
 function wsClient(ws, frames) {
 	return {
+		frames,
 		send: (obj) => ws.send(JSON.stringify(obj)),
 		async waitFor(predicate, ms = 500) {
 			const deadline = Date.now() + ms;
@@ -720,6 +823,97 @@ const SCENARIOS = [
 			await new Promise((r) => setTimeout(r, 40));
 			const storeCalls = await probe.replayStoreCount('pending-close', 'after');
 			return { storeCalls };
+		}
+	},
+	{
+		name: 'an external replay sends its held read while membership holds',
+		expected: {
+			started: true,
+			outcome: { terminal: 'end', code: null, history: 1 },
+			result: null
+		},
+		async run(surface) {
+			const c = await surface.client();
+			expect((await c.grant('held-room')).granted).toBe(true);
+			const started = await c.startHeldReplay('held-room', 'held-allow');
+			expect(await c.releaseHeldReplay('held-allow')).toBe(true);
+			const outcome = await c.heldReplayOutcome('held-room', 'held-allow');
+			return { started, outcome, result: await c.replayResult('held-allow') };
+		}
+	},
+	{
+		name: 'a server revocation during the external store read stops its history',
+		expected: {
+			started: true,
+			revoked: true,
+			outcome: { terminal: 'denied', code: 'FORBIDDEN', history: 0 },
+			result: 'FORBIDDEN'
+		},
+		async run(surface) {
+			const c = await surface.client();
+			expect((await c.grant('held-room')).granted).toBe(true);
+			const started = await c.startHeldReplay('held-room', 'held-revoke');
+			const revoked = await c.revoke('held-room');
+			expect(await c.releaseHeldReplay('held-revoke')).toBe(true);
+			const outcome = await c.heldReplayOutcome('held-room', 'held-revoke');
+			return { started, revoked, outcome, result: await c.replayResult('held-revoke') };
+		}
+	},
+	{
+		name: 'a client unsubscribe during the external store read stops its history',
+		expected: {
+			started: true,
+			outcome: { terminal: 'denied', code: 'FORBIDDEN', history: 0 },
+			result: 'FORBIDDEN'
+		},
+		async run(surface) {
+			const c = await surface.client();
+			expect((await c.grant('held-room')).granted).toBe(true);
+			const started = await c.startHeldReplay('held-room', 'held-unsubscribe');
+			// Frames on one connection are handled in order, so the unsubscribe has
+			// landed before the release below reaches the message hook.
+			c.unsubscribeWire('held-room');
+			expect(await c.releaseHeldReplay('held-unsubscribe')).toBe(true);
+			const outcome = await c.heldReplayOutcome('held-room', 'held-unsubscribe');
+			return { started, outcome, result: await c.replayResult('held-unsubscribe') };
+		}
+	},
+	{
+		name: 'a revocation followed by a fresh grant during the external store read still stops its history',
+		expected: {
+			started: true,
+			revoked: true,
+			regranted: true,
+			outcome: { terminal: 'denied', code: 'FORBIDDEN', history: 0 },
+			result: 'FORBIDDEN'
+		},
+		async run(surface) {
+			const c = await surface.client();
+			expect((await c.grant('held-room')).granted).toBe(true);
+			const started = await c.startHeldReplay('held-room', 'held-regrant');
+			const revoked = await c.revoke('held-room');
+			const regranted = (await c.grant('held-room')).granted;
+			expect(await c.releaseHeldReplay('held-regrant')).toBe(true);
+			const outcome = await c.heldReplayOutcome('held-room', 'held-regrant');
+			return { started, revoked, regranted, outcome, result: await c.replayResult('held-regrant') };
+		}
+	},
+	{
+		name: 'closing the socket during the external store read sends nothing and resolves the denial',
+		expected: {
+			started: true,
+			settled: true,
+			result: 'FORBIDDEN'
+		},
+		async run(surface) {
+			const c = await surface.client();
+			const probe = await surface.client();
+			expect((await c.grant('held-room')).granted).toBe(true);
+			const started = await c.startHeldReplay('held-room', 'held-close');
+			c.close();
+			const settled = await probe.heldReplaySettled('held-close');
+			expect(await probe.releaseHeldReplay('held-close')).toBe(true);
+			return { started, settled, result: await probe.replayResult('held-close') };
 		}
 	},
 	{

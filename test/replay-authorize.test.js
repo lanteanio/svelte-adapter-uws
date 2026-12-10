@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { authorizeReplay, createReplay } from 'svelte-adapter-uws/plugins/replay';
-import { trackedUnsubscribe } from 'svelte-adapter-uws/subscriptions';
+import { trackedSubscribe, trackedUnsubscribe } from 'svelte-adapter-uws/subscriptions';
 import {
 	accountClosedLogicalSubscriptions,
 	beginPendingSubscribe,
@@ -9,6 +9,7 @@ import {
 import { mockPlatform, mockWs } from './_helpers.js';
 
 const SUBSCRIPTIONS = Symbol.for('adapter-uws.ws.subscriptions');
+const REMOVAL_LISTENERS = Symbol.for('adapter-uws.subscription-removal-listeners');
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 function deferred() {
@@ -146,7 +147,7 @@ describe('authorizeReplay', () => {
 		}]);
 	});
 
-	it('denies and never invokes the store when a pending subscribe is cancelled or denied in phase 1', async () => {
+	it('denies and never invokes the store when the pending subscribe it waits for is cancelled or denied', async () => {
 		const { ws, subscriptions } = socket();
 		const ud = ws.getUserData();
 		const token = beginPendingSubscribe(ud, 'room', false);
@@ -300,6 +301,193 @@ describe('authorizeReplay', () => {
 		const oversized = 'x'.repeat(257);
 		expect(await authorizeReplay(ws, 'room', platform, oversized, (reqId) => { received = reqId; })).toBeNull();
 		expect(received).toBeUndefined();
+	});
+
+	it('sends every frame through send while the membership holds and releases its observer', async () => {
+		const { ws, subscriptions } = socket(['room']);
+		const platform = mockPlatform();
+		const answers = [];
+		expect(await authorizeReplay(ws, 'room', platform, 30, async (reqId, send) => {
+			await Promise.resolve();
+			answers.push(send('msg', { reqId, seq: 1, event: 'a', data: 1 }));
+			answers.push(send('msg', { reqId, seq: 2, event: 'b', data: 2 }));
+			answers.push(send('end', { reqId }));
+		})).toBeNull();
+		expect(answers).toEqual([true, true, true]);
+		expect(platform.sent).toEqual([
+			{ ws, topic: '__replay:room', event: 'msg', data: { reqId: 30, seq: 1, event: 'a', data: 1 } },
+			{ ws, topic: '__replay:room', event: 'msg', data: { reqId: 30, seq: 2, event: 'b', data: 2 } },
+			{ ws, topic: '__replay:room', event: 'end', data: { reqId: 30 } }
+		]);
+		expect(Object.hasOwn(subscriptions, REMOVAL_LISTENERS)).toBe(false);
+	});
+
+	it('refuses history when an unsubscribe lands while the store read is in flight', async () => {
+		const { ws } = socket(['room']);
+		const platform = mockPlatform();
+		const entered = deferred();
+		const read = deferred();
+		const answers = [];
+		const pending = authorizeReplay(ws, 'room', platform, 31, async (reqId, send) => {
+			entered.resolve();
+			await read.promise;
+			answers.push(send('msg', { reqId, seq: 1, event: 'secret', data: 'history' }));
+			answers.push(send('end', { reqId }));
+		});
+
+		await entered.promise;
+		trackedUnsubscribe(ws, 'room');
+		read.resolve();
+
+		expect(await pending).toBe('FORBIDDEN');
+		expect(answers).toEqual([false, false]);
+		expect(platform.sent).toEqual([{
+			ws,
+			topic: '__replay:room',
+			event: 'denied',
+			data: { code: 'FORBIDDEN', reqId: 31 }
+		}]);
+	});
+
+	it('stops at the first frame that finds the membership gone and denies once', async () => {
+		const { ws } = socket(['room']);
+		const platform = mockPlatform();
+		const entered = deferred();
+		const nextPage = deferred();
+		const answers = [];
+		const pending = authorizeReplay(ws, 'room', platform, 'paged', async (reqId, send) => {
+			answers.push(send('msg', { reqId, seq: 1, event: 'first', data: null }));
+			entered.resolve();
+			await nextPage.promise;
+			answers.push(send('msg', { reqId, seq: 2, event: 'second', data: null }));
+			answers.push(send('msg', { reqId, seq: 3, event: 'third', data: null }));
+			answers.push(send('end', { reqId }));
+		});
+
+		await entered.promise;
+		trackedUnsubscribe(ws, 'room');
+		nextPage.resolve();
+
+		expect(await pending).toBe('FORBIDDEN');
+		expect(answers).toEqual([true, false, false, false]);
+		expect(platform.sent.map(({ topic, event, data }) => ({ topic, event, data }))).toEqual([
+			{ topic: '__replay:room', event: 'msg', data: { reqId: 'paged', seq: 1, event: 'first', data: null } },
+			{ topic: '__replay:room', event: 'denied', data: { code: 'FORBIDDEN', reqId: 'paged' } }
+		]);
+	});
+
+	it('keeps refusing when the membership ends and a new one begins during the read', async () => {
+		const { ws, subscriptions } = socket(['room']);
+		const platform = mockPlatform();
+		const entered = deferred();
+		const read = deferred();
+		const answers = [];
+		const pending = authorizeReplay(ws, 'room', platform, 32, async (reqId, send) => {
+			entered.resolve();
+			await read.promise;
+			answers.push(send('msg', { reqId, seq: 1, event: 'secret', data: 'history' }));
+		});
+
+		await entered.promise;
+		trackedUnsubscribe(ws, 'room');
+		trackedSubscribe(ws, 'room');
+		expect(subscriptions.has('room')).toBe(true);
+		read.resolve();
+
+		expect(await pending).toBe('FORBIDDEN');
+		expect(answers).toEqual([false]);
+		expect(platform.sent).toEqual([{
+			ws,
+			topic: '__replay:room',
+			event: 'denied',
+			data: { code: 'FORBIDDEN', reqId: 32 }
+		}]);
+	});
+
+	it('sends no history to a socket that closed during the read and resolves the denial', async () => {
+		const { ws, subscriptions } = socket(['room']);
+		const platform = mockPlatform();
+		const entered = deferred();
+		const read = deferred();
+		const answers = [];
+		const pending = authorizeReplay(ws, 'room', platform, 33, async (reqId, send) => {
+			entered.resolve();
+			await read.promise;
+			answers.push(send('msg', { reqId, seq: 1, event: 'secret', data: 'history' }));
+			answers.push(send('end', { reqId }));
+		});
+
+		await entered.promise;
+		ws.close();
+		accountClosedLogicalSubscriptions(subscriptions);
+		read.resolve();
+
+		expect(await pending).toBe('FORBIDDEN');
+		expect(answers).toEqual([false, false]);
+		expect(platform.sent.filter(({ event }) => event !== 'denied')).toEqual([]);
+	});
+
+	it('refuses history once the socket reports itself closed, before its close accounting has run', async () => {
+		// A server-initiated close leaves a window between the socket reporting
+		// itself closed and the close callback settling its subscriptions; no
+		// removal is announced in it, so only the per-frame membership read
+		// sees it.
+		const { ws } = socket(['room']);
+		const platform = mockPlatform();
+		const entered = deferred();
+		const read = deferred();
+		const answers = [];
+		const pending = authorizeReplay(ws, 'room', platform, 37, async (reqId, send) => {
+			entered.resolve();
+			await read.promise;
+			answers.push(send('msg', { reqId, seq: 1, event: 'secret', data: 'history' }));
+		});
+
+		await entered.promise;
+		ws.close();
+		read.resolve();
+
+		expect(await pending).toBe('FORBIDDEN');
+		expect(answers).toEqual([false]);
+		expect(platform.sent.filter(({ event }) => event !== 'denied')).toEqual([]);
+	});
+
+	it('gives a revoked unregistered system topic the code admission gives it unheld', async () => {
+		const { ws } = socket(['__internal']);
+		const platform = mockPlatform();
+		const entered = deferred();
+		const read = deferred();
+		const pending = authorizeReplay(ws, '__internal', platform, 34, async (reqId, send) => {
+			entered.resolve();
+			await read.promise;
+			send('msg', { reqId, seq: 1, event: 'secret', data: 'history' });
+		});
+
+		await entered.promise;
+		trackedUnsubscribe(ws, '__internal');
+		read.resolve();
+
+		expect(await pending).toBe('INVALID_TOPIC');
+		expect(platform.sent).toEqual([{
+			ws,
+			topic: '__replay:__internal',
+			event: 'denied',
+			data: { code: 'INVALID_TOPIC', reqId: 34 }
+		}]);
+	});
+
+	it('throws when send is called after the store operation settled, and releases its observer on a store error', async () => {
+		const { ws, subscriptions } = socket(['room']);
+		const platform = mockPlatform();
+		let kept;
+		expect(await authorizeReplay(ws, 'room', platform, 35, (_reqId, send) => { kept = send; })).toBeNull();
+		expect(() => kept('msg', { seq: 1 })).toThrow(new Error('replay: send called after the replay callback settled'));
+		expect(platform.sent).toEqual([]);
+
+		await expect(authorizeReplay(ws, 'room', platform, 36, async () => {
+			throw new Error('store down');
+		})).rejects.toThrow('store down');
+		expect(Object.hasOwn(subscriptions, REMOVAL_LISTENERS)).toBe(false);
 	});
 
 	it('matches createReplay().handleReplay() admission outcomes side by side', async () => {

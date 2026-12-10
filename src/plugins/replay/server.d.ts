@@ -98,10 +98,30 @@ export interface ReplayPublishOptions {
 }
 
 /**
- * The store operation admitted by {@link authorizeReplay}. Receives the bounded
- * request id to echo on the operation's own `msg` and `end` responses.
+ * Sends one `__replay:{topic}` frame of a replay {@link authorizeReplay}
+ * admitted, as `platform.send(ws, '__replay:' + topic, event, data)` would.
+ *
+ * Each call first checks that the connection still holds confirmed membership
+ * in the topic and that the membership admission saw has not ended since: an
+ * unsubscribe, a revocation or a socket close while the store read was in
+ * flight ends it, and a later re-subscribe does not restore it. When it has
+ * ended, nothing is sent, the terminal `__replay:{topic}` `denied` event goes out
+ * once (`{ code, reqId? }`, with the code admission gives a connection that
+ * does not hold the topic), and this and every later call return `false`.
+ * Returns `true` when the frame was sent.
+ *
+ * Valid until the store operation settles; a call after that throws.
  */
-export type ReplayAdmittedHandler = (reqId: number | string | undefined) => void | Promise<void>;
+export type ReplaySend = (event: string, data?: unknown) => boolean;
+
+/**
+ * The store operation admitted by {@link authorizeReplay}. Receives the bounded
+ * request id to echo on the operation's own `msg` and `end` responses, and the
+ * {@link ReplaySend} to send them with. Send history only through `send`: a
+ * direct `platform.send` after the store's own await can reach a connection
+ * whose membership ended while the read was in flight.
+ */
+export type ReplayAdmittedHandler = (reqId: number | string | undefined, send: ReplaySend) => void | Promise<void>;
 
 /**
  * Admit a client-initiated replay request, then invoke an external store's
@@ -113,28 +133,31 @@ export type ReplayAdmittedHandler = (reqId: number | string | undefined) => void
  * requires confirmed membership before and after authorization, and verifies
  * access through `platform.checkSubscribe(ws, topic, { requireGrant: true })`.
  * An unsubscribe or socket close while either wait is in progress cancels
- * admission. The store operation is never invoked on a refusal.
+ * admission. The store operation is never invoked on a refusal. One that lands
+ * while the store operation runs makes its {@link ReplaySend} refuse, so no
+ * history reaches a connection that no longer holds the topic.
  *
  * On refusal, sends the usual terminal `__replay:{topic}` `denied` event
  * (`{ code, reqId? }`) and resolves to the denial reason string. On admission,
- * awaits `replay` and resolves to `null`; an error from the store operation
- * propagates. At most 64 replay operations per connection may be in flight;
- * further requests are denied with `RATE_LIMITED`.
+ * awaits `replay` and resolves to `null`, or to the denial reason when `send`
+ * refused a frame because the membership ended meanwhile; an error from the
+ * store operation propagates. At most 64 replay operations per connection may
+ * be in flight; further requests are denied with `RATE_LIMITED`.
  *
  * The callback receives the sanitized request id: a finite number, a string of
  * at most 256 UTF-16 code units, or `undefined`. Use it on the store's own
- * `__replay:{topic}` `msg` and `end` frames. No new request option or wire field
- * is needed; the store keeps its cursor and generation in the callback closure.
+ * `__replay:{topic}` `msg` and `end` frames, sent through `send`. No new request
+ * option or wire field is needed; the store keeps its cursor and generation in
+ * the callback closure.
  *
  * @example
  * ```js
- * const denial = await authorizeReplay(ws, frame.topic, platform, frame.reqId, async (reqId) => {
+ * const denial = await authorizeReplay(ws, frame.topic, platform, frame.reqId, async (reqId, send) => {
  *   const { events } = await store.read(frame.topic, frame.since, frame.epoch);
  *   for (const event of events) {
- *     const payload = reqId === undefined ? event : { ...event, reqId };
- *     platform.send(ws, `__replay:${frame.topic}`, 'msg', payload);
+ *     if (!send('msg', reqId === undefined ? event : { ...event, reqId })) return;
  *   }
- *   platform.send(ws, `__replay:${frame.topic}`, 'end', reqId === undefined ? null : { reqId });
+ *   send('end', reqId === undefined ? null : { reqId });
  * });
  * ```
  */

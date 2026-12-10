@@ -35,6 +35,7 @@ import {
 	isPluginOwnedTopic,
 	isSubscriptionSettled,
 	membershipUnconfirmed,
+	observeSubscriptionRemovals,
 	waitForPendingSubscribe
 } from '../../runtime/utils/ws-symbols.js';
 import { describeKind } from '../_shared/value-kind.js';
@@ -77,6 +78,17 @@ function hasConfirmedMembership(ws, topic) {
 }
 
 /**
+ * The reason a replay of `topic` is refused when the connection does not hold
+ * confirmed membership in it.
+ * @param {string} topic
+ * @returns {'INVALID_TOPIC' | 'FORBIDDEN'}
+ */
+function unheldReplayReason(topic) {
+	const isDoubleUnderscore = topic.charCodeAt(0) === 95 && topic.charCodeAt(1) === 95;
+	return (!isPluginOwnedTopic(topic) && isDoubleUnderscore) ? 'INVALID_TOPIC' : 'FORBIDDEN';
+}
+
+/**
  * Keep only bounded wire-valid request correlation ids (short string or finite number).
  * @param {unknown} reqId
  * @returns {number | string | undefined}
@@ -116,9 +128,7 @@ async function checkReplayAdmission(ws, topic, platform) {
 	}
 	if (!platform || typeof platform.checkSubscribe !== 'function') return 'FORBIDDEN';
 	await waitForPendingSubscribe(ws, topic);
-	const isDoubleUnderscore = topic.charCodeAt(0) === 95 && topic.charCodeAt(1) === 95;
-	const isPluginTopic = isPluginOwnedTopic(topic);
-	const unheldReason = (!isPluginTopic && isDoubleUnderscore) ? 'INVALID_TOPIC' : 'FORBIDDEN';
+	const unheldReason = unheldReplayReason(topic);
 	if (!hasConfirmedMembership(ws, topic)) return unheldReason;
 
 	let reason = null;
@@ -131,15 +141,23 @@ async function checkReplayAdmission(ws, topic, platform) {
 }
 
 /**
+ * @typedef {(event: string, data?: unknown) => boolean} ReplaySend
+ * @typedef {(reqId: number | string | undefined, send: ReplaySend) => void | Promise<void>} ReplayAdmittedHandler
+ */
+
+/**
  * Admit a client-initiated replay, then let an external store serve it.
  * The callback runs only after the same admission decision as handleReplay;
- * it receives the bounded request id to echo on the store's own responses.
+ * it receives the bounded request id to echo on the store's own responses,
+ * and a `send` that delivers a `__replay:{topic}` frame only while the
+ * membership admission saw still stands. Resolves to the denial reason when
+ * `send` refused a frame for that.
  * Accepts `(ws, topic, platform, reqId, callback)` or `(ws, topic, platform, callback)`.
  * @param {any} ws
  * @param {string} topic
  * @param {import('../../index.js').Platform} platform
- * @param {number | string | undefined | ((reqId: number | string | undefined) => void | Promise<void>)} reqIdOrCallback
- * @param {((reqId: number | string | undefined) => void | Promise<void>)} [maybeCallback]
+ * @param {number | string | undefined | ReplayAdmittedHandler} reqIdOrCallback
+ * @param {ReplayAdmittedHandler} [maybeCallback]
  * @returns {Promise<string | null>}
  */
 export async function authorizeReplay(ws, topic, platform, reqIdOrCallback, maybeCallback) {
@@ -177,8 +195,40 @@ export async function authorizeReplay(ws, topic, platform, reqIdOrCallback, mayb
 			sendReplayDenied(ws, topic, platform, denial, safeReqId);
 			return denial;
 		}
-		await replay(safeReqId);
-		return null;
+		// The store's own read can outlast the membership admission saw: an
+		// unsubscribe, a revocation or a close can land while it is in flight,
+		// a window the in-memory buffer never opens because it sends in the
+		// same turn. `send` re-checks confirmed membership before every frame,
+		// and refuses for good once that membership has ended, even if a new
+		// one began after it: the revoked request gets its terminal `denied`
+		// once, and nothing more of its history.
+		let ended = false;
+		let settled = false;
+		/** @type {string | null} */
+		let refused = null;
+		const stopObserving = observeSubscriptionRemovals(ws, (removed) => {
+			if (removed === null || removed === topic) ended = true;
+		});
+		if (stopObserving === null) ended = true;
+		/** @type {ReplaySend} */
+		const send = (event, data) => {
+			if (settled) throw new Error('replay: send called after the replay callback settled');
+			if (refused !== null) return false;
+			if (ended || !hasConfirmedMembership(ws, topic)) {
+				refused = unheldReplayReason(topic);
+				sendReplayDenied(ws, topic, platform, refused, safeReqId);
+				return false;
+			}
+			platform.send(ws, TOPIC_PREFIX + topic, event, data);
+			return true;
+		};
+		try {
+			await replay(safeReqId, send);
+		} finally {
+			settled = true;
+			stopObserving?.();
+		}
+		return refused;
 	} finally {
 		const next = (inflightReplays.get(ws) ?? 1) - 1;
 		if (next <= 0) inflightReplays.delete(ws);

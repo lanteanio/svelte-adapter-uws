@@ -223,18 +223,17 @@ import { authorizeReplay } from "svelte-adapter-uws/plugins/replay";
 
 export async function message(ws, { msg, platform }) {
   if (msg?.type !== "replay") return;
-  await authorizeReplay(ws, msg.topic, platform, msg.reqId, async (reqId) => {
+  await authorizeReplay(ws, msg.topic, platform, msg.reqId, async (reqId, send) => {
     const { events } = await store.read(msg.topic, msg.since, msg.epoch);
     for (const event of events) {
-      const payload = reqId === undefined ? event : { ...event, reqId };
-      platform.send(ws, `__replay:${msg.topic}`, "msg", payload);
+      if (!send("msg", reqId === undefined ? event : { ...event, reqId })) return;
     }
-    platform.send(ws, `__replay:${msg.topic}`, "end", reqId === undefined ? null : { reqId });
+    send("end", reqId === undefined ? null : { reqId });
   });
 }
 ```
 
-`authorizeReplay()` waits for an existing in-flight topic subscription, requires confirmed membership before and after `platform.checkSubscribe(ws, topic, { requireGrant: true })`, and honours unsubscribe cancellation and socket close while waiting. It invokes the store callback only after admission. Refusals send the same `__replay:{topic}` `denied` event and return the same reason as the in-memory buffer, including `RATE_LIMITED` above 64 in-flight replay operations on one connection. The callback receives the sanitized `reqId` for its own `msg` and `end` frames; store errors propagate. Production, `createTestServer`, and Vite all apply this same check through their platform objects.
+`authorizeReplay()` waits for an existing in-flight topic subscription, requires confirmed membership before and after `platform.checkSubscribe(ws, topic, { requireGrant: true })`, and honours unsubscribe cancellation and socket close while waiting. It invokes the store callback only after admission. Refusals send the same `__replay:{topic}` `denied` event and return the same reason as the in-memory buffer, including `RATE_LIMITED` above 64 in-flight replay operations on one connection. The callback receives the sanitized `reqId` for its own `msg` and `end` frames, and a `send(event, data)` to send them with; store errors propagate. The store's read is asynchronous, so the client can unsubscribe, the server can revoke the subscription, or the socket can close while it is in flight. `send` checks confirmed membership before every frame: once the membership admission saw has ended, even if the client subscribed again since, it sends nothing, sends the terminal `denied` event once with the code a connection without the topic gets, and returns `false`, and `authorizeReplay()` resolves to that code. Send history only through `send`, and only until the callback settles; a call after that throws. Production, `createTestServer`, and Vite all apply this same check through their platform objects.
 
 Subscribe on the client with gap-free delivery:
 
