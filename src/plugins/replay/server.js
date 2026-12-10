@@ -44,6 +44,56 @@ import { readPluginOptions } from '../_shared/options.js';
 /** The keys createReplay reads; anything else draws one unknown-key warning. */
 const REPLAY_OPTION_KEYS = new Set(['size', 'maxTopics']);
 
+// The highest seq a buffer delivered on each topic and the epoch it delivered
+// it under, shared by every buffer in the process as the platform's topic
+// epochs are. A buffer that starts a topic adopts the platform's epoch for it
+// only when no buffer already delivered the seq it is about to issue under
+// that epoch: such an epoch names a sequence, and reusing it lets a cursor read
+// in the old sequence continue in the new one with matching numbers. Bounded
+// like the platform's per-topic epoch overrides; an evicted topic reverts to
+// adopting.
+const MAX_DELIVERED_TOPICS = 4096;
+/** @type {Map<string, { epoch: number, seq: number }>} */
+const deliveredSeqs = new Map();
+
+/** @param {string} topic @param {number} epoch @param {number} seq */
+function noteDelivered(topic, epoch, seq) {
+	const last = deliveredSeqs.get(topic);
+	if (last !== undefined && last.epoch === epoch) {
+		if (seq > last.seq) last.seq = seq;
+		return;
+	}
+	deliveredSeqs.delete(topic);
+	deliveredSeqs.set(topic, { epoch, seq });
+	if (deliveredSeqs.size > MAX_DELIVERED_TOPICS) deliveredSeqs.delete(deliveredSeqs.keys().next().value);
+}
+
+/**
+ * The platform's epoch for `topic` when the platform keeps one in step with
+ * its buffers, else undefined.
+ * @param {any} platform
+ * @param {string} topic
+ * @returns {number | undefined}
+ */
+function platformTopicEpoch(platform, topic) {
+	if (platform == null || typeof platform[WS_SYNC_TOPIC_EPOCH] !== 'function' || typeof platform.topicEpoch !== 'function') return undefined;
+	let epoch;
+	try { epoch = platform.topicEpoch(topic); } catch { return undefined; }
+	return Number.isInteger(epoch) && epoch >= 0 && epoch <= 0xffffffff ? epoch : undefined;
+}
+
+/**
+ * Whether a buffer already delivered `firstSeq` or a later seq on `topic`
+ * under `epoch`, so a sequence starting at `firstSeq` must not reuse it.
+ * @param {string} topic
+ * @param {number} epoch
+ * @param {number} firstSeq
+ */
+function namesDeliveredSequence(topic, epoch, firstSeq) {
+	const last = deliveredSeqs.get(topic);
+	return last !== undefined && last.epoch === epoch && last.seq >= firstSeq;
+}
+
 const TOPIC_PREFIX = '__replay:';
 
 /** Bounded concurrent in-flight replay requests per connection to prevent waiter exhaustion. */
@@ -763,6 +813,7 @@ export function createReplay(options = {}) {
 			if (observation) observation.attempted = true;
 			const result = publishFn.call(platform, topic, event, data, { seq, epoch: state.epoch });
 			syncPlatformEpoch(platform, topic, state.epoch);
+			noteDelivered(topic, state.epoch, seq);
 			return result;
 		} catch (err) {
 			const stillCurrent = topics.get(topic) === state;
@@ -840,17 +891,17 @@ export function createReplay(options = {}) {
 			buf[0] = { seq: firstSeq, topic, event, data: snapshot };
 			let initialEpoch = vacantEpoch;
 			const wasObservedVacant = observedVacantTopics.delete(topic);
-			if (!wasObservedVacant && typeof platform[WS_SYNC_TOPIC_EPOCH] === 'function' && typeof platform.topicEpoch === 'function') {
-				try {
-					const platformEpoch = platform.topicEpoch(topic);
-					if (Number.isInteger(platformEpoch) && platformEpoch >= 0 && platformEpoch <= 0xffffffff) {
-						initialEpoch = platformEpoch;
-					}
-				} catch { /* fall back to vacantEpoch */ }
+			if (!wasObservedVacant) {
+				const platformEpoch = platformTopicEpoch(platform, topic);
+				if (platformEpoch !== undefined) {
+					if (!namesDeliveredSequence(topic, platformEpoch, firstSeq)) initialEpoch = platformEpoch;
+					else if (initialEpoch === platformEpoch) initialEpoch = nextVacantEpoch(platformEpoch);
+				}
 			}
-			// The first message inherits the vacant generation (or the platform's
-			// topic epoch when no cursor was read while vacant, keeping cold
-			// subscribed acks aligned with the first live publish).
+			// The first message inherits the vacant generation, or the platform's
+			// topic epoch when no cursor was read while vacant and that epoch
+			// names no sequence yet, keeping cold subscribed acks aligned with
+			// the first live publish.
 			state = { topic, older: null, newer: null, seq: firstSeq, epoch: initialEpoch, buf, start: 0, len: 1 };
 			if (seq !== undefined) state[CALLER_FLOOR] = seq - 1;
 			topics.set(topic, state);
@@ -892,6 +943,7 @@ export function createReplay(options = {}) {
 			// duplicates or drops events.
 			const result = publishFn.call(platform, topic, event, data, { seq: msg.seq, epoch: state.epoch });
 			syncPlatformEpoch(platform, topic, state.epoch);
+			noteDelivered(topic, state.epoch, msg.seq);
 			return result;
 		} catch (err) {
 			const stillCurrent = topics.get(topic) === state;
@@ -1016,14 +1068,19 @@ export function createReplay(options = {}) {
 			touchTopic(topic);
 			const state = topics.get(topic);
 			let effectiveEpoch = state ? state.epoch : vacantEpoch;
-			if (!state && !observedVacantTopics.has(topic) && platform != null &&
-				typeof platform[WS_SYNC_TOPIC_EPOCH] === 'function' && typeof platform.topicEpoch === 'function') {
-				try {
-					const platformEpoch = platform.topicEpoch(topic);
-					if (Number.isInteger(platformEpoch) && platformEpoch >= 0 && platformEpoch <= 0xffffffff) {
-						effectiveEpoch = platformEpoch;
+			if (!state && !observedVacantTopics.has(topic)) {
+				// A vacant topic whose platform epoch already names a delivered
+				// sequence answers with the vacant generation instead, and pins it
+				// so the subscribed acks and this buffer's first publish carry it.
+				const platformEpoch = platformTopicEpoch(platform, topic);
+				if (platformEpoch !== undefined) {
+					if (!namesDeliveredSequence(topic, platformEpoch, 1)) effectiveEpoch = platformEpoch;
+					else {
+						if (vacantEpoch === platformEpoch) nextVacantEpoch(platformEpoch);
+						effectiveEpoch = vacantEpoch;
+						noteVacantObserved(topic);
 					}
-				} catch { /* fall back to vacantEpoch */ }
+				}
 			}
 			if (state || observedVacantTopics.has(topic)) syncPlatformEpoch(platform, topic, effectiveEpoch);
 			if (epoch !== undefined && epoch !== null && epoch !== effectiveEpoch) {

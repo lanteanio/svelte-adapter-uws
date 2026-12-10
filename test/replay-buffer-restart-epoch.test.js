@@ -1,0 +1,147 @@
+// A replay buffer that replaces another on the same platform restarts the
+// topic's numbering at 1, so it must not reuse the epoch the earlier buffer
+// numbered under: a cursor read in the old sequence would otherwise match the
+// new one and gap-fill from the wrong history. A topic no buffer numbered yet
+// keeps sharing the platform's epoch, so a subscriber that arrived before the
+// first publish stays resumable.
+
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { WebSocket } from 'ws';
+import { createTestServer } from '../src/testing.js';
+import { createReplay } from '../src/plugins/replay/server.js';
+import { hasUWS, startRealRuntime } from './helpers/real-runtime.js';
+import { variantOut } from './fixture/variants.js';
+
+const ROOT = fileURLToPath(new URL('..', import.meta.url));
+let n = 0;
+const topicName = (label) => 'restart-' + label + '-' + process.pid + '-' + ++n;
+
+async function until(predicate, what, ms = 3000) {
+	const deadline = Date.now() + ms;
+	while (!predicate()) {
+		if (Date.now() > deadline) throw new Error('timed out waiting for ' + what);
+		await new Promise((resolve) => setTimeout(resolve, 10));
+	}
+}
+
+async function connect(url, topic) {
+	const ws = new WebSocket(url);
+	const frames = [];
+	ws.on('message', (data, binary) => { if (!binary) frames.push(JSON.parse(data.toString())); });
+	await new Promise((resolve, reject) => { ws.once('open', resolve); ws.once('error', reject); });
+	ws.send(JSON.stringify({ type: 'hello', caps: ['seq.epoch:1'] }));
+	ws.send(JSON.stringify({ type: 'subscribe', topic, ref: 1 }));
+	await until(() => frames.some((f) => f.type === 'subscribed'), 'the subscribed ack');
+	return { ws, frames, ack: frames.find((f) => f.type === 'subscribed') };
+}
+
+/** The data events a client received, without its acks. */
+const rows = (client) => client.frames.filter((f) => f.event === 'row');
+
+/** Number `count` publishes on `topic` through `buffer`. */
+function publish(buffer, platform, topic, count, from = 1) {
+	for (let i = from; i < from + count; i++) buffer.publish(platform, topic, 'row', { i });
+}
+
+describe('a replacement replay buffer on createTestServer', () => {
+	let server;
+	const sockets = [];
+	const clients = [];
+	afterEach(async () => {
+		for (const c of clients.splice(0)) c.ws.terminate();
+		sockets.length = 0;
+		await server?.close();
+		server = null;
+	});
+
+	it('numbers the topic under a new epoch even after it passes the old cursor', async () => {
+		server = await createTestServer({ handler: { open(ws) { sockets.push(ws); } } });
+		const topic = topicName('caught-up');
+		const client = await connect(server.wsUrl, topic);
+		clients.push(client);
+		const first = createReplay({ size: 10 });
+		publish(first, server.platform, topic, 3);
+		const oldEpoch = first.currentEpoch(topic);
+		await until(() => rows(client).length === 3, 'the first three frames');
+		expect(rows(client).map((f) => [f.seq, f.epoch])).toEqual([[1, oldEpoch], [2, oldEpoch], [3, oldEpoch]]);
+
+		const second = createReplay({ size: 10 });
+		publish(second, server.platform, topic, 4);
+		const newEpoch = second.currentEpoch(topic);
+		expect(newEpoch).not.toBe(oldEpoch);
+		expect(server.platform.topicEpoch(topic)).toBe(newEpoch);
+		await until(() => rows(client).length === 7, 'the next four frames');
+		expect(rows(client).slice(3).every((f) => f.epoch === newEpoch)).toBe(true);
+
+		// The old cursor (3, oldEpoch) is past nothing in the new sequence it can trust.
+		expect(second.read(topic, 3, oldEpoch).complete).toBe(false);
+		expect(second.since(topic, 3, oldEpoch)).toBeNull();
+		second.replay(sockets[0], topic, 3, server.platform, 'r1', oldEpoch);
+		await until(() => client.frames.some((f) => f.topic === '__replay:' + topic && f.data?.reqId === 'r1'), 'the replay answer');
+		const answer = client.frames.filter((f) => f.topic === '__replay:' + topic);
+		expect(answer).toEqual([{ topic: '__replay:' + topic, event: 'end', data: { reqId: 'r1', truncated: true } }]);
+	});
+
+	it('answers an old cursor as truncated before the replacement published, and pins the new epoch', async () => {
+		server = await createTestServer({ handler: { open(ws) { sockets.push(ws); } } });
+		const topic = topicName('vacant');
+		const client = await connect(server.wsUrl, topic);
+		clients.push(client);
+		const first = createReplay({ size: 10 });
+		publish(first, server.platform, topic, 3);
+		const oldEpoch = first.currentEpoch(topic);
+
+		const second = createReplay({ size: 10 });
+		second.replay(sockets[0], topic, 3, server.platform, 'r2', oldEpoch);
+		await until(() => client.frames.some((f) => f.topic === '__replay:' + topic), 'the replay answer');
+		expect(client.frames.find((f) => f.topic === '__replay:' + topic).data).toEqual({ reqId: 'r2', truncated: true });
+		// A subscriber arriving now and the first publish agree on the new epoch.
+		const late = await connect(server.wsUrl, topic);
+		clients.push(late);
+		expect(late.ack.epoch).not.toBe(oldEpoch);
+		publish(second, server.platform, topic, 1);
+		expect(second.currentEpoch(topic)).toBe(late.ack.epoch);
+	});
+
+	it('keeps sharing the platform epoch on a topic no buffer numbered yet', async () => {
+		server = await createTestServer({});
+		const topic = topicName('cold');
+		const client = await connect(server.wsUrl, topic);
+		clients.push(client);
+		const buffer = createReplay({ size: 10 });
+		publish(buffer, server.platform, topic, 1);
+		expect(buffer.currentEpoch(topic)).toBe(client.ack.epoch);
+		await until(() => rows(client).length > 0, 'the first frame');
+		expect(rows(client)[0]).toMatchObject({ seq: 1, epoch: client.ack.epoch });
+	});
+});
+
+(hasUWS ? describe : describe.skip)('a replacement replay buffer on the built runtime', () => {
+	let runtime;
+	let platform;
+	beforeAll(async () => {
+		runtime = await startRealRuntime({ variant: 'default' });
+		({ platform } = await import(pathToFileURL(path.join(ROOT, 'test/fixture', variantOut('default'), 'handler/platform.js')).href));
+	}, 400000);
+	afterAll(async () => { await runtime?.stop(); });
+
+	it('numbers the topic under a new epoch and keeps a never-numbered topic on the platform epoch', () => {
+		const topic = topicName('prod');
+		const first = createReplay({ size: 10 });
+		publish(first, platform, topic, 3);
+		const oldEpoch = first.currentEpoch(topic);
+		const second = createReplay({ size: 10 });
+		publish(second, platform, topic, 4);
+		expect(second.currentEpoch(topic)).not.toBe(oldEpoch);
+		expect(platform.topicEpoch(topic)).toBe(second.currentEpoch(topic));
+		expect(second.read(topic, 3, oldEpoch).complete).toBe(false);
+
+		const cold = topicName('prod-cold');
+		const coldEpoch = platform.topicEpoch(cold);
+		const third = createReplay({ size: 10 });
+		publish(third, platform, cold, 1);
+		expect(third.currentEpoch(cold)).toBe(coldEpoch);
+	});
+});
