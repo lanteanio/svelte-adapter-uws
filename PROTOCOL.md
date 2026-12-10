@@ -41,17 +41,24 @@ speak the identical wire.
 
 - **Canonical location:** `PROTOCOL.md` in the `svelte-adapter-uws` repository.
 - **Revision:** 1.
-- **Date:** 2026-07-05.
+- **Date:** 2026-12-09, the date of the last wire change. Once revision 1
+  freezes, this line carries the freeze date.
 - **Applies to:** `svelte-adapter-uws` 0.6.0 and later, its bundled client, and
   `svelte-realtime` built on it.
-- **Status: frozen.** Revision 1 is a backward-compatibility commitment: within
-  the 0.6.x line the control-frame shapes, the data-event envelope, the binary
-  `0x03` layout, and the capability-token mechanics in this document will not
-  change incompatibly. The wire evolves only additively - new optional fields,
+- **Status: not yet frozen.** Revision 1 freezes with the 0.6.0 release on the
+  main line of the reference implementation. Until then a 0.6.0-next.N
+  prerelease may change any surface of this document incompatibly, so both ends
+  of a connection must run the same prerelease. From the 0.6.0 release on,
+  revision 1 is a backward-compatibility commitment: within the 0.6.x line the
+  control-frame shapes, the data-event envelope, the binary `0x03` layout, and
+  the capability-token mechanics in this document will not change
+  incompatibly. The wire then evolves only additively - new optional fields,
   new capability tokens, new schema versions within a token - per section 5 and
   section 10. A change that is not additive ships as revision 2 behind a new
   token and is never a silent reinterpretation of anything frozen here. The
   exceptions are the surfaces still marked provisional under Additive additions.
+  Where a section or the companion schema calls a surface frozen, that surface
+  belongs to this commitment, which takes effect with the 0.6.0 release.
 - **Additive additions.** A new optional carriage or token that no existing peer
   can observe until it opts in lands inside this revision rather than as a new
   one and stays provisional until it freezes. **Section 15's wire-status line
@@ -78,7 +85,8 @@ speak the identical wire.
   it.
 - **Errata:** corrections that document shipped behavior more accurately (never a
   wire change) land as editorial updates to this revision; report them on the
-  repository issue tracker. A wire change lands as a new revision.
+  repository issue tracker. After the freeze, a wire change lands as a new
+  revision.
 - **License:** this document may be reproduced, in whole or in part (including
   its frame tables), to implement or describe the protocol.
 
@@ -950,6 +958,7 @@ token here.
 | `cursor.protocol:4` | yes | 3 | Binary cursor wire, time-stamped short-id dictionary. Effective only alongside `cursor.protocol:2` AND `cursor.protocol:3`; without `:3` it has no effect (the connection falls back to the schema-version-1 full-string encode). |
 | `cursor.protocol:5` | yes | 4 | Binary cursor wire, time-stamped short-id dictionary with temporally-streamed positions: each cursor's position is bit-packed against its own previous sample, and the streamed value is the float32-narrowed position, so the decoded value is identical to the schema-version-3 wire's. Effective only alongside `cursor.protocol:2` AND `:3` AND `:4`; without the full ladder the connection stays on its highest complete rung. |
 | `presence.protocol:1` | yes | 1 | Binary presence roster wire. |
+| `presence.protocol:2` | yes | 2 | Binary presence wire that also carries a diff's field-level `updates` as a binary op. Effective only alongside `presence.protocol:1`. |
 | `crdt.protocol:1` | yes | 1 | Binary CRDT update wire (opaque bytes; JSON fallback when absent). |
 | `smooth.protocol:1` | yes | 1 | Binary smoothed-entity state wire (server to client). |
 | `smooth.protocol:2` | yes | 2 | Binary smoothed-entity state wire, revision 2 (server to client). |
@@ -965,7 +974,7 @@ Rules:
 
 1. **Per-feature, versioned tokens.** Each binary plugin owns its token and
    versions it independently. A future incompatible schema ships as a new token
-   version (for example a hypothetical `presence.protocol:2`); a client that does
+   version (for example `presence.protocol:2`); a client that does
    not know it simply never advertises it and keeps the version it knows, or JSON.
 2. **The schema version is the fine gate within a token.** It is the second byte
    of every `0x03` frame (section 6). The cursor family shares one gating token
@@ -989,7 +998,7 @@ table is the formal registry of core and plugin ingress kinds:
 | `smooth.command:2` | 2 | `{topic}` | Smoothed-entity command batch, revision 2: compact schema-version-2 binary command encoding (section 6.5). |
 | `game:1` | omitted | none (derived from publish grant) | Client-driven relay binary twin: single `wire-value` array `[event, data]` or `[event, data, id]` (section 6.6). |
 | `cursor.move:1` | 1 | `{topic}` | Binary cursor-movement ingress frame bound to a cursor topic (section 6.5). |
-| `crdt.update:1` | 1 | `{topic}` | Binary CRDT update ingress frame bound to a CRDT document topic (section 6.5). |
+| `crdt.update:1` | 1 | `{topic}` | Binary CRDT update ingress frame bound to a CRDT document topic: `[mountId:varint]` followed by the raw update bytes (section 6.5). |
 
 ### 5.2 Not capability tokens
 
@@ -1617,8 +1626,9 @@ author can ignore all of it:
 - There is no wire version number, by design: the capability tokens ARE the
   versioning (appendix D). A client and server negotiate feature by feature.
 - A zero-`hello`, JSON-only client is a fully supported first-class client.
-- This document is revision 1, frozen for the 0.6.x line (see Meta). The shapes
-  above are stable; only additive changes land within revision 1.
+- This document is revision 1, which freezes for the 0.6.x line with the 0.6.0
+  release (see Meta). From then on the shapes above are stable and only additive
+  changes land within revision 1.
 - Application close codes this protocol gives a meaning form a registry
   (appendix C.7). Its rows are additive within a revision: a peer that does not
   know a code treats it as any other close of that code.
@@ -1976,7 +1986,9 @@ remain on the reliable stream.
 
   ```
   c->s: [0x03][schemaVersion:u8][ingressId:varint][seq:varint][payload ...]
+  c->s: [0x03][schemaVersion|0x80:u8][ingressId:varint][payload ...]   (seq == 0)
   s->c: [0x03][schemaVersion:u8][topicId:varint][seq:varint][payload ...]
+  s->c: [0x03][schemaVersion|0x80:u8][topicId:varint][payload ...]     (seq == 0)
   s->c: [0x04][schemaVersion:u8][topicId:varint][seq:varint][epoch:varint][payload ...]
   ```
 
@@ -2003,8 +2015,9 @@ remain on the reliable stream.
   self-contained, loss-tolerant payloads (for example stateless cell snapshots,
   self-contained absolute or redundant-tail command batches, stateless cursor
   frames, or stateless `game` frames) MAY ride `lantean.dgram:1`. Control
-  frames (`welcome`, `hello`, `subscribe`, `subscribe-batch`, `unsubscribe`,
-  `subscribed`, `subscribe-denied`, `wire-id`, `ingress-ok`, `ingress-bind`,
+  frames (`welcome`, `hello`, `hello-ok`, `subscribe`, `subscribe-batch`,
+  `unsubscribe`, `unsubscribe-batch`, `subscribed`, `subscribe-denied`,
+  `wire-id`, `wire-id-batch`, `wire-id-retire`, `ingress-ok`, `ingress-bind`,
   `ingress-bound`, `ingress-refused`, `resume`, `resumed`, `batch`, `lease`,
   `lease-ok`, `request-n`, `request`, `reply`, `error`, `reconnect`,
   `message-overloaded`, `liveness`, and section 15.4 close records) MUST remain

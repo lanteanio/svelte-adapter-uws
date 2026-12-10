@@ -499,9 +499,11 @@ so in the changelog entry.
 all four legs, including "the runtime exports this name but the declaration does
 not", so this one fails loudly rather than needing archaeology.
 
-**A wire change.** `PROTOCOL.md` is the canonical document and revision 1 is
-frozen: within 0.6.x the frame shapes, the envelope, the binary layout and the
-capability-token mechanics evolve **additively** only. A wire change means
+**A wire change.** `PROTOCOL.md` is the canonical document. Revision 1 freezes
+with the 0.6.0 release (see its Meta section): from then on, within 0.6.x the
+frame shapes, the envelope, the binary layout and the capability-token
+mechanics evolve **additively** only. Until then an incompatible change also
+needs a note in the 0.5-to-0.6 migration guide. A wire change means
 `PROTOCOL.md`, `protocol.schema.json`, a vector in `test-vectors/`, and the
 codec on every surface that encodes or decodes it. `test/protocol-schema.test.js`
 validates the vectors against the schema with a dependency-free validator, so
