@@ -1129,12 +1129,12 @@ describe('visitor safety, destroy(), and push-mode compatibility', () => {
 		try {
 			await drainMicrotasks();
 
-			// Batch 1 flushes immediately on sample() and cancels its timer.
+			// The first batch flushes immediately on sample() and cancels its timer.
 			const id1 = ch.command({ dx: 1, dy: 0 });
 			ch.sample(fakeMono);
 			expect(t.sent).toEqual([[{ id: id1, cmd: { dx: 1, dy: 0 } }]]);
 
-			// Batch 2 queued 20ms later (within 50ms minFlushMs) schedules a fallback flushTimer.
+			// The second batch, queued 20ms later (within 50ms minFlushMs), schedules a fallback flushTimer.
 			fakeMono += 20;
 			const id2 = ch.command({ dx: 2, dy: 0 });
 			const armed = [...pendingTimers.keys()];

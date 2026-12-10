@@ -42,7 +42,7 @@
  *   - integers in [-32, 95] use 1-byte INLINE_INT (`-0` maps to `0`, matching
  *     JSON); other integers in [-2^52, 2^52 - 1] use TAG_INT zigzag varint;
  *     other finite numbers use TAG_F32 when `Math.fround(v) === v` (lossless)
- *     and TAG_FLOAT (f64) otherwise.
+ *     and TAG_FLOAT, a 64-bit float, otherwise.
  *
  * Decoders accept both the compact inline forms and the v1 long forms
  * (`0x03`, `0x05`, `0x06`) for every value. A malformed / truncated buffer

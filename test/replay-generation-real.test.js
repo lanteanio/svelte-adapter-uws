@@ -517,7 +517,7 @@ suite('end-to-end replay generation pairing with the bundled browser client', ()
 			srvSock.send(JSON.stringify({ topic, event: 'm', data: 'legacy-1', seq: 5 }));
 			await waitFor(() => got.some((e) => e.data === 'legacy-1'), 'legacy-1');
 
-			// Outage + reconnect to a restarted generation E2; subscribe hook holds the ack open.
+			// Outage + reconnect to a restarted server generation; subscribe hook holds the ack open.
 			win.dispatchEvent(new Event('pagehide'));
 			await waitFor(() => delayedServer.platform.subscribers(topic) === 0, 'offline-1');
 			const e2 = delayedServer.platform.bumpTopicEpoch(topic);
@@ -587,7 +587,7 @@ suite('end-to-end replay generation pairing with the bundled browser client', ()
 			reconnSock.send(JSON.stringify({ topic, event: 'm', data: 'legacy-1', seq: 5 }));
 			await waitFor(() => got.some((e) => e.data === 'legacy-1'), 'legacy-1');
 
-			// Reconnect to a restarted generation E2; hold subscribe ack open.
+			// Reconnect to a restarted server generation; hold subscribe ack open.
 			win.dispatchEvent(new Event('pagehide'));
 			await waitFor(() => delayedServer.platform.subscribers(topic) === 0, 'offline-1');
 			const e2 = delayedServer.platform.bumpTopicEpoch(topic);
