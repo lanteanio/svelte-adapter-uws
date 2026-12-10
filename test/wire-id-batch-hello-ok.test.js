@@ -37,6 +37,8 @@ import { connectCore, registerWireCodec } from '../src/client.js';
 import { withTopics } from '../src/client-topics.js';
 
 const describeUWS = hasUWS ? describe : describe.skip;
+// Builds the fixture and boots the built handler in a worker inside the test body.
+const REAL_TEST_BUDGET_MS = REAL_BOOT_BUDGET_MS + 30_000;
 const fixtureDir = fileURLToPath(new URL('./fixture', import.meta.url));
 const buildDir = path.join(fixtureDir, 'build');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -1330,7 +1332,7 @@ const { pathToFileURL } = require('node:url');
 		expect(eb3.events[0].epoch).toBeUndefined();
 
 		await rpc({ cmd: 'stop' });
-	}, REAL_BOOT_BUDGET_MS + 30_000);
+	}, REAL_TEST_BUDGET_MS);
 });
 
 describe('PROTOCOL.md and protocol.schema.json registry completeness', () => {
