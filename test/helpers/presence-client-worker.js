@@ -10,8 +10,12 @@ globalThis.window = new EventTarget();
 globalThis.WebSocket = class extends WebSocket {
 	constructor(target) {
 		super(target, { headers: { cookie: 'token=' + token } });
+		// The bundled client advertises hello.ok:1, so a current server grants
+		// the first window inside hello-ok; a server without it sends lease-ok.
 		this.addEventListener('message', ({ data }) => {
-			if (typeof data === 'string' && JSON.parse(data).type === 'lease-ok') {
+			if (typeof data !== 'string') return;
+			const msg = JSON.parse(data);
+			if (msg.type === 'lease-ok' || (msg.type === 'hello-ok' && typeof msg.lease?.count === 'number')) {
 				parentPort.postMessage({ type: 'lease-ready' });
 			}
 		});
