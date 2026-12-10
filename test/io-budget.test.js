@@ -1496,7 +1496,8 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// reached through parseBinaryFrame. ingress.js itself is unchanged and no
 	// inbound frame byte is read, allocated or copied.
 	// utils/address.js (canonicalizeAddress, string parsing only) moves it too, through utils.js.
-	ingress: '268965e22b4d18551d3cdbe4918c664435f20c068a688d046a0ee5c60ef20a61',
+	// The once-per-call serialization decision in platform.js and wire-fanout.js and the unserializable-fallback report in error-registry.js and utils/relay-codec-report.js move it where they are in this graph; JSON string work only, no frame byte is copied.
+	ingress: '91dce60cadcb5f0ce2123fb0dbd0b88208f8cf00df71844a3b5e15cebf80c017',
 	// Re-pinned for the publishWireBatch stamping-loop change: the
 	// drift is three scalar locals (a running highest seq and message/byte
 	// accumulators) plus the move of `maxSeenSeq.set`, `stats.m/b` and
@@ -2934,7 +2935,8 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// frames only; no binary frame byte is read, allocated or copied, and no
 	// copy primitive entered.
 	// utils/address.js (canonicalizeAddress, string parsing only) moves it too, through utils.js.
-	platform: 'fa5f89fa5d92093b74efaebc8b84a93b0359092e434e373f14c373fb171ec2ea',
+	// The once-per-call serialization decision in platform.js and wire-fanout.js and the unserializable-fallback report in error-registry.js and utils/relay-codec-report.js move it where they are in this graph; JSON string work only, no frame byte is copied.
+	platform: '3201b8b1f40306629463626442e549bef0204e848b8bfea06af353733855a0c5',
 	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
 	// payloads the batch already read (`io.datas`) instead of reaching back into
 	// the caller's entry objects for `.data`. Same count of encodes and writes,
@@ -3569,7 +3571,8 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// through utils.js. wire-fanout.js itself is unchanged and no frame byte is
 	// copied.
 	// utils/address.js (canonicalizeAddress, string parsing only) moves it too, through utils.js.
-	'wire-fanout': '8be8303064867d76316adb9d905b5423463cdd4e7c296aaf0a4538f5ec10af38',
+	// The once-per-call serialization decision in platform.js and wire-fanout.js and the unserializable-fallback report in error-registry.js and utils/relay-codec-report.js move it where they are in this graph; JSON string work only, no frame byte is copied.
+	'wire-fanout': 'ef5f406db0cb19cb1c18b05bcccad3d4d41e3269757430c322243f77bfe9f3e6',
 	// Re-pinned for the replenish backlog report, whose drift is this graph's
 	// own root module: requestNFrame's optional `queued` serialization arm (a
 	// client-to-server control-frame builder, called on no server frame path)
@@ -3794,7 +3797,8 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// in ws-symbols.js, which this module imports; the parsed JSON value is read
 	// as before and no frame byte is copied.
 	// utils/address.js (canonicalizeAddress, string parsing only) moves it too, through utils.js.
-	'delivery-authorization': '84a6375bd9d372cfb02dc9176c2d3cb6be6f9b71a595213d35296f1adbff651d',
+	// The once-per-call serialization decision in platform.js and wire-fanout.js and the unserializable-fallback report in error-registry.js and utils/relay-codec-report.js move it where they are in this graph; JSON string work only, no frame byte is copied.
+	'delivery-authorization': '534491c9355739ac995d89355713e990f0a6880dbc96f164e3b804377a517d96',
 });
 /**
  * Insert a mutation at its marker. A marker that no longer occurs in the source
