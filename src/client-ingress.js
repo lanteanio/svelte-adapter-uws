@@ -14,8 +14,10 @@ const BOUND = 2;
  * @param {boolean} debug
  * @param {boolean} supported
  * @param {() => boolean} [noSeq] whether the server accepts frames that omit their zero seq
+ * @param {() => void} [flushHeld] sends the unsubscribes the topic plane holds
+ *   for coalescing, so an ingress frame never overtakes an earlier release
  */
-function createIngressPlane(socket, debug, supported, noSeq = () => false) {
+function createIngressPlane(socket, debug, supported, noSeq = () => false, flushHeld = () => {}) {
 	let ingressSupported = supported;
 	let ingressNextId = 1;
 	/** @type {Map<number, { kind: string, target: any, state: number, reusable: boolean }>} */
@@ -31,6 +33,7 @@ function createIngressPlane(socket, debug, supported, noSeq = () => false) {
 		const announce = JSON.stringify({ type: 'ingress-bind', id, kind: binding.kind, target: binding.target });
 		if (binding.reusable) binding.state = AWAITING_BIND;
 		try {
+			flushHeld();
 			ws.send(announce);
 		} catch (error) {
 			binding.state = UNBOUND;
@@ -104,6 +107,7 @@ function createIngressPlane(socket, debug, supported, noSeq = () => false) {
 				const ws = socket();
 				if (binding.state !== BOUND || ws?.readyState !== SOCKET_OPEN) return false;
 				if (options?.volatile !== false && (ws.bufferedAmount ?? 0) > INGRESS_BACKPRESSURE_BYTES) return true;
+				flushHeld();
 				ws.send(buildBinaryFrame(noSeq() ? schemaVersion | WIRE_FLAG_NO_SEQ : schemaVersion, id, 0, payload));
 				return true;
 			},

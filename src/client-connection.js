@@ -1992,7 +1992,7 @@ function createConnection(options, urlResolver, authPreflight, openTransport = (
 		_resendHello: resendHello,
 		// Attach binary ingress only when a consumer asks for its first binding.
 		_ingress(factory) {
-			return ingress ??= factory(() => ws, debug, ingressOkSeen, () => ingressNoSeq);
+			return ingress ??= factory(() => ws, debug, ingressOkSeen, () => ingressNoSeq, () => plane?.flush());
 		},
 		// Attach demand-driven clock sync only when a consumer (e.g. smooth) subscribes.
 		_clockSync(factory) {

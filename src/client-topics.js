@@ -352,6 +352,7 @@ function createTopicPlane(connection, link) {
 	function sendRecoveryFrame(frame) {
 		const ws = socket();
 		if (!ws || ws.readyState !== SOCKET_OPEN) return;
+		flushPendingUnsubscribes();
 		const text = JSON.stringify(frame);
 		if (frame.recover) {
 			for (const topic of Object.keys(frame.recover)) {
@@ -430,9 +431,16 @@ function createTopicPlane(connection, link) {
 	// collapse to a single `unsubscribe-batch` frame; a single topic stays a plain
 	// `unsubscribe` frame. Legacy servers without `hello-ok` keep synchronous
 	// per-topic `unsubscribe` frames unchanged. Coalescing never reorders the
-	// wire: any frame sent before the microtask flushes the held unsubscribes
-	// ahead of it (see `flush` below), so a later message that makes the server
-	// subscribe the socket again is not undone by an earlier release.
+	// wire: every later frame that names topics or reaches application code
+	// flushes the held unsubscribes ahead of it, so a later message that makes
+	// the server subscribe the socket again is not undone by an earlier
+	// release. That is the coalesced subscribe and the recovery frame here, and
+	// through `flush` below the connection's send, sendQueued, sendSerialized
+	// and request replies, and the ingress bind announce and binary ingress
+	// frame. Exempt are the frames that touch no topic membership: `hello`
+	// (capabilities only; on a fresh socket nothing can be held, since batching
+	// turns on with that socket's `hello-ok`), `request-n` (the flow-control
+	// window) and `liveness` with its clock-sync ping (connection health).
 	/** @type {string[] | null} */
 	let pendingUnsubscribes = null;
 	let pendingUnsubscribeGen = -1;
