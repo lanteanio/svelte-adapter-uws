@@ -158,14 +158,18 @@ const HEADROOM_BYTES = 100;
 // topic plane.
 // Folding the duplicated ingress and liveness confirmation paths into shared
 // helpers saves about 215 raw bytes but no Brotli bytes, so they stay inline.
+// The negotiated zero-seq layout (wire.noseq:1 and the hello-ok noSeq answer), the
+// rule that keeps type-carrying data envelopes on the data path, and flushing held
+// unsubscribes before every later membership-relevant frame add 30 to 139 brotli
+// bytes per entry over the previous record.
 const RECORDED = {
-	status: 5750,
-	connect: 12385,
-	connectCore: 7152,
-	on: 10976,
-	crud: 11603,
-	'namespace connect + status': 12535,
-	full: 14667
+	status: 5800,
+	connect: 12415,
+	connectCore: 7187,
+	on: 11045,
+	crud: 11700,
+	'namespace connect + status': 12617,
+	full: 14806
 };
 
 describe('cursor entry points', () => {
