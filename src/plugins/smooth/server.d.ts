@@ -177,8 +177,14 @@ export interface SmoothAuthority<State = any, Command = any> {
 	 * entity costs no onMissing calls until its first command.
 	 */
 	ensure(key: string, ws: any, initialState: State, opts?: { active?: boolean }): { state: State; lastAckedId: number };
-	/** Queue commands for the next tick; true when anything was queued. */
-	enqueue(key: string, commands: Array<{ id: number; cmd: Command }>): boolean;
+	/**
+	 * Queue commands for the next tick; true when anything was queued.
+	 * Command ids must increase per binding: a command whose id is not above
+	 * the binding's last accepted id is dropped, and binding the key to a new
+	 * socket (`ensure` with another `ws`) resets that counter. When `ws` is
+	 * given, the commands are refused unless that socket owns the entity.
+	 */
+	enqueue(key: string, commands: Array<{ id: number; cmd: Command }>, ws?: any): boolean;
 	/**
 	 * Apply a server-initiated command to an entity (e.g. a lag-compensated hit
 	 * applying damage). Runs through the same `apply` on the next `drain()` but
@@ -209,10 +215,9 @@ export interface SmoothAuthority<State = any, Command = any> {
 	 * each entity's owner for commanded updates) and sends each ack to its
 	 * owner after this returns.
 	 *
-	 * The returned result object, its `updates`/`acks`/`events` arrays, and the
-	 * `updates`/`acks` entry objects are reused across non-reentrant `drain()`
-	 * calls; callers retaining them across ticks should copy them. Re-entrant
-	 * calls and `SmoothDrainError.partial` return detached arrays and entries.
+	 * Every call returns a fresh result object, fresh arrays and fresh entry
+	 * objects, so a caller may keep them across ticks; `SmoothDrainError.partial`
+	 * is detached the same way.
 	 *
 	 * A failed callback throws SmoothDrainError: publish its committed `partial`
 	 * result once before handling its original `cause`. Do not call drain again
@@ -503,7 +508,12 @@ export interface SmoothCommandV2IngressOptions<Input = any, ShootData = any> {
 		seq: number,
 		sendControl: (ws: unknown, payload: string) => unknown
 	) => unknown;
-	/** Optional authority to enqueue decoded batch commands into when `onBatch` is omitted. */
+	/**
+	 * Optional authority to enqueue decoded batch commands into when `onBatch` is
+	 * omitted. It is called as `enqueue(key, commands, ws)` with the sending
+	 * socket and must refuse a key that socket does not own; the authority from
+	 * `createSmoothAuthority` does.
+	 */
 	authority?: Pick<SmoothAuthority<any, any>, 'enqueue'>;
 	/** Optional entity-key resolver used with `authority` (defaults to string `target` or `target.key`). */
 	resolveKey?: (ws: unknown, target: unknown, platform: unknown) => string | null | undefined;

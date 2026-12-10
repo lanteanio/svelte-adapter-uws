@@ -1027,3 +1027,57 @@ describe('smooth.command:2 adversarial review regressions', () => {
 		expect(authValidated.drain().acks[0]).toMatchObject({ id: 1, state: 6 });
 	});
 });
+
+describe('smooth.command:2 ingress ownership and command id rule', () => {
+	function batchOf(ids) {
+		return { op: 'batch', absolute: true, entries: ids.map((id) => ({ id, input: { dx: id } })) };
+	}
+
+	it('refuses a batch whose bind target names an entity the sending socket does not own', () => {
+		const authority = createSmoothAuthority({ apply: (s, c) => ({ x: s.x + c.dx, y: s.y }) });
+		const alice = mockWs();
+		const bob = mockWs();
+		authority.ensure('alice', alice, { x: 0, y: 0 });
+		authority.ensure('bob', bob, { x: 0, y: 0 });
+		const handler = smoothCommandV2IngressCodec({ authority });
+
+		// Alice binds bob's key and tries to drive it, including with the largest safe id,
+		// which would otherwise raise bob's id watermark and lock bob out.
+		expect(handler.route(alice, { key: 'bob' }, batchOf([1, Number.MAX_SAFE_INTEGER]), null, 1, () => {})).toBe(false);
+		expect(handler.route(alice, 'bob', batchOf([2]), null, 2, () => {})).toBe(false);
+		expect(authority.get('bob').queue).toEqual([]);
+		expect(authority.get('bob').lastAcceptedCmdId).toBe(-1);
+
+		// Bob still drives his own entity, and alice still drives hers.
+		expect(handler.route(bob, { key: 'bob' }, batchOf([1]), null, 3, () => {})).toBe(true);
+		expect(handler.route(alice, 'alice', batchOf([1]), null, 4, () => {})).toBe(true);
+		const tick = authority.drain();
+		expect(tick.acks.map((a) => [a.key, a.id])).toEqual([['alice', 1], ['bob', 1]]);
+	});
+
+	it('enqueue without a socket keeps the trusted server-side behaviour', () => {
+		const authority = createSmoothAuthority({ apply: (s, c) => ({ x: s.x + c.dx, y: s.y }) });
+		authority.ensure('npc', null, { x: 0, y: 0 });
+		expect(authority.enqueue('npc', [{ id: 1, cmd: { dx: 1 } }])).toBe(true);
+		expect(authority.enqueue('npc', [{ id: 2, cmd: { dx: 1 } }], mockWs())).toBe(false);
+	});
+
+	it('drops a command id that is not above the last accepted id and resets on rebind', () => {
+		const applied = [];
+		const authority = createSmoothAuthority({ apply: (s, c) => { applied.push(c); return s + c; } });
+		const ws1 = mockWs();
+		const ws2 = mockWs();
+		authority.ensure('p', ws1, 0);
+		expect(authority.enqueue('p', [{ id: 5, cmd: 5 }])).toBe(true);
+		expect(authority.enqueue('p', [{ id: 5, cmd: 50 }])).toBe(false);
+		expect(authority.enqueue('p', [{ id: 4, cmd: 40 }])).toBe(false);
+		expect(authority.enqueue('p', [{ id: 6, cmd: 6 }])).toBe(true);
+		authority.drain();
+		expect(applied).toEqual([5, 6]);
+		// A rebind to another socket starts a fresh id stream.
+		authority.ensure('p', ws2, 0);
+		expect(authority.enqueue('p', [{ id: 1, cmd: 1 }])).toBe(true);
+		authority.drain();
+		expect(applied).toEqual([5, 6, 1]);
+	});
+});

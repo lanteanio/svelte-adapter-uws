@@ -1271,7 +1271,11 @@ flush batch of `{id, cmd}` commands encodes as `[count:varint]` then, per comman
 `[idDelta:varint][cmd]`, where `cmd` is encoded with the generic compact value
 codec (`wire-value`, section 6.3.1 - matching a `JSON.stringify`/`JSON.parse`
 round trip on the JSON value space). The decoded batch is identical
-to what the JSON path delivers. The adapter accepts up to 64 nested containers
+to what the JSON path delivers. On either path, command ids must increase
+per binding: the reference authority drops a command whose id is not above
+the last id it accepted for that binding, and a rebind of the entity to a new
+connection starts a fresh id sequence. A client that resends recent commands
+for loss tolerance relies on this to have each applied once. The adapter accepts up to 64 nested containers
 and 65,536 compact values per frame, counting roots, containers and their
 values. Object keys are length-prefixed strings outside the node count.
 Declared child counts must fit the remaining bytes before a container is

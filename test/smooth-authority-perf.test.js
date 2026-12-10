@@ -183,8 +183,8 @@ describe('createSmoothAuthority - removeWs reverse index', () => {
 	});
 });
 
-describe('createSmoothAuthority - drain scratch reuse and safety', () => {
-	it('reuses result, array, and per-entity update/ack slot identities across consecutive ticks', () => {
+describe('createSmoothAuthority - drain results and safety', () => {
+	it('returns fresh result, array and entry objects that later ticks never change', () => {
 		const a = createSmoothAuthority({
 			apply(s, c, ctx) {
 				if (c.fire) ctx.emitEvent('shot', { dx: c.dx });
@@ -218,19 +218,28 @@ describe('createSmoothAuthority - drain scratch reuse and safety', () => {
 		expect(r1.events).toHaveLength(1);
 		expect(r1.idle).toBe(false);
 
-		// Tick 2: same steady-state entities -> exact same object and array identities.
+		// Tick 2: a caller that kept tick 1's result must find it unchanged.
 		a.enqueue('a', [{ id: 2, cmd: { dx: 3, dy: 0 } }]);
 		a.enqueue('b', [{ id: 2, cmd: { dx: 4, dy: 0, fire: true } }]);
 		const r2 = a.drain();
 
-		expect(r2).toBe(r1);
-		expect(r2.updates).toBe(updatesArr1);
-		expect(r2.acks).toBe(acksArr1);
-		expect(r2.events).toBe(eventsArr1);
-		expect(r2.updates[0]).toBe(updSlotA);
-		expect(r2.updates[1]).toBe(updSlotB);
-		expect(r2.acks[0]).toBe(ackSlotA);
-		expect(r2.acks[1]).toBe(ackSlotB);
+		expect(r2).not.toBe(r1);
+		expect(r2.updates).not.toBe(updatesArr1);
+		expect(r2.acks).not.toBe(acksArr1);
+		expect(r2.events).not.toBe(eventsArr1);
+		expect(r2.updates[0]).not.toBe(updSlotA);
+		expect(r2.acks[0]).not.toBe(ackSlotA);
+		expect(updatesArr1).toEqual([
+			{ key: 'a', state: { x: 1, y: 0 }, ws: wsA, commanded: true },
+			{ key: 'b', state: { x: 12, y: 0 }, ws: wsB, commanded: true }
+		]);
+		expect(acksArr1).toEqual([
+			{ key: 'a', ws: wsA, id: 1, state: { x: 1, y: 0 } },
+			{ key: 'b', ws: wsB, id: 1, state: { x: 12, y: 0 } }
+		]);
+		expect(eventsArr1).toHaveLength(1);
+		expect(updSlotB.state).toEqual({ x: 12, y: 0 });
+		expect(ackSlotB.ws).toBe(wsB);
 
 		expect(r2.updates).toEqual([
 			{ key: 'a', state: { x: 4, y: 0 }, ws: wsA, commanded: true },
@@ -244,7 +253,7 @@ describe('createSmoothAuthority - drain scratch reuse and safety', () => {
 		expect(r2.events[0]).toMatchObject({ type: 'shot', key: '2:0', ws: wsB, commanded: true });
 	});
 
-	it('shrinks scratch arrays accurately on quieter, idle, and empty-authority ticks', () => {
+	it('reports quieter, idle and empty-authority ticks without changing earlier results', () => {
 		const a = createSmoothAuthority({
 			apply(s, c, ctx) {
 				ctx.emitEvent('step', c.dx);
@@ -270,7 +279,8 @@ describe('createSmoothAuthority - drain scratch reuse and safety', () => {
 		// Quieter tick: only 'b' moves -> arrays shrink cleanly to length 1.
 		a.enqueue('b', [{ id: 2, cmd: { dx: 5 } }]);
 		const t2 = a.drain();
-		expect(t2).toBe(t1);
+		expect(t2).not.toBe(t1);
+		expect(t1.updates).toHaveLength(3);
 		expect(t2.updates).toEqual([{ key: 'b', state: { x: 7, y: 0 }, ws: wsB, commanded: true }]);
 		expect(t2.acks).toEqual([{ key: 'b', ws: wsB, id: 2, state: { x: 7, y: 0 } }]);
 		expect(t2.events).toHaveLength(1);
@@ -278,7 +288,7 @@ describe('createSmoothAuthority - drain scratch reuse and safety', () => {
 
 		// Idle tick: arrays shrink to length 0.
 		const t3 = a.drain();
-		expect(t3).toBe(t1);
+		expect(t3).not.toBe(t1);
 		expect(t3.updates).toEqual([]);
 		expect(t3.acks).toEqual([]);
 		expect(t3.events).toEqual([]);
@@ -292,11 +302,12 @@ describe('createSmoothAuthority - drain scratch reuse and safety', () => {
 		a.remove('b');
 		a.remove('c');
 		const t5 = a.drain();
-		expect(t5).toBe(t1);
+		expect(t5).not.toBe(t1);
+		expect(t4.updates).toHaveLength(1);
 		expect(t5).toEqual({ updates: [], acks: [], events: [], idle: true });
 	});
 
-	it('clears stale state and ws references on unused slots during idle ticks and partial emits', () => {
+	it('keeps returned entries intact while every drain clears the entity slots', () => {
 		const a = createSmoothAuthority({
 			apply: (s, c) => (c.move ? { x: s.x + 1, y: 0 } : s),
 			onMissing: (s, last) => (last?.glide ? { x: s.x + 1, y: 0 } : s)
@@ -309,35 +320,40 @@ describe('createSmoothAuthority - drain scratch reuse and safety', () => {
 		// Tick 1: 'a' moves (both ack and update emitted).
 		a.enqueue('a', [{ id: 1, cmd: { move: true } }]);
 		const t1 = a.drain();
-		const ackSlotA = t1.acks[0];
-		const updSlotA = t1.updates[0];
-		expect(ackSlotA.ws).toBe(wsA);
-		expect(ackSlotA.state).toEqual({ x: 1, y: 0 });
-		expect(updSlotA.ws).toBe(wsA);
-		expect(updSlotA.state).toEqual({ x: 1, y: 0 });
+		const ackA = t1.acks[0];
+		const updA = t1.updates[0];
+		expect(ackA).toEqual({ key: 'a', ws: wsA, id: 1, state: { x: 1, y: 0 } });
+		expect(updA).toEqual({ key: 'a', state: { x: 1, y: 0 }, ws: wsA, commanded: true });
+		const rec = a.get('a');
+		const slotsCleared = () => {
+			expect(rec._update.ws).toBeNull();
+			expect(rec._update.state).toBeUndefined();
+			expect(rec._ack.ws).toBeNull();
+			expect(rec._ack.state).toBeUndefined();
+		};
+		slotsCleared();
 
-		// Tick 2: 'a' is idle while 'b' moves -> 'a' slots must clear stale refs.
+		// Tick 2: 'a' is idle while 'b' moves; what tick 1 returned stays intact.
 		a.enqueue('b', [{ id: 1, cmd: { move: true } }]);
 		a.drain();
-		expect(ackSlotA.ws).toBeNull();
-		expect(ackSlotA.state).toBeUndefined();
-		expect(updSlotA.ws).toBeNull();
-		expect(updSlotA.state).toBeUndefined();
+		slotsCleared();
+		expect(ackA).toEqual({ key: 'a', ws: wsA, id: 1, state: { x: 1, y: 0 } });
+		expect(updA).toEqual({ key: 'a', state: { x: 1, y: 0 }, ws: wsA, commanded: true });
 
 		// Tick 3: 'a' commands with a no-op (ack emitted, update NOT emitted).
 		a.enqueue('a', [{ id: 2, cmd: { move: false, glide: true } }]);
-		a.drain();
-		expect(ackSlotA.ws).toBe(wsA);
-		expect(ackSlotA.state).toEqual({ x: 1, y: 0 });
-		expect(updSlotA.ws).toBeNull();
-		expect(updSlotA.state).toBeUndefined();
+		const t3 = a.drain();
+		expect(t3.acks).toEqual([{ key: 'a', ws: wsA, id: 2, state: { x: 1, y: 0 } }]);
+		expect(t3.updates).toEqual([]);
+		slotsCleared();
 
 		// Tick 4: 'a' glides via onMissing (update emitted, ack NOT emitted).
-		a.drain();
-		expect(updSlotA.ws).toBe(wsA);
-		expect(updSlotA.state).toEqual({ x: 2, y: 0 });
-		expect(ackSlotA.ws).toBeNull();
-		expect(ackSlotA.state).toBeUndefined();
+		const t4 = a.drain();
+		expect(t4.updates).toHaveLength(1);
+		expect(t4.updates[0]).toMatchObject({ key: 'a', state: { x: 2, y: 0 }, ws: wsA });
+		expect(t4.acks).toEqual([]);
+		slotsCleared();
+		expect(t3.acks[0].state).toEqual({ x: 1, y: 0 });
 	});
 
 	it('preserves live current-tick drain entries across post-drain remove, removeWs, and ensure rebind', () => {
@@ -386,11 +402,11 @@ describe('createSmoothAuthority - drain scratch reuse and safety', () => {
 		// The next drain uses 'a's fresh detached slots and truncates removed entries cleanly.
 		a.enqueue('a', [{ id: 1, cmd: { dx: 10, dy: 0 } }]);
 		const next = a.drain();
-		expect(next).toBe(tick);
+		expect(next).not.toBe(tick);
 		expect(next.updates).toEqual([{ key: 'a', state: { x: 11, y: 0 }, ws: wsA2, commanded: true }]);
 		expect(next.acks).toEqual([{ key: 'a', ws: wsA2, id: 1, state: { x: 11, y: 0 } }]);
-		expect(next.updates[0]).toBe(recA._update);
-		expect(next.acks[0]).toBe(recA._ack);
+		expect(next.updates[0]).not.toBe(recA._update);
+		expect(next.acks[0]).not.toBe(recA._ack);
 		expect(next.updates[0]).not.toBe(oldUpdA);
 		expect(next.acks[0]).not.toBe(oldAckA);
 		// Old detached slots from before the rebind were never mutated by the subsequent tick.
@@ -444,17 +460,21 @@ describe('createSmoothAuthority - drain scratch reuse and safety', () => {
 		expect(partial.events[0]).toMatchObject({ type: 'evt', data: 'commit-ok', ws: wsOk, commanded: true });
 		expect(partial.idle).toBe(false);
 
-		// Entity slots must not be aliased to err.partial and must be cleared after error.
+		// err.partial aliases neither the warm-up result nor the entity slots; the
+		// warm-up result is untouched and the entity slots are cleared.
 		expect(partialUpdate0).not.toBe(okUpdSlot);
 		expect(partialAck0).not.toBe(okAckSlot);
-		expect(okUpdSlot.ws).toBeNull();
-		expect(okUpdSlot.state).toBeUndefined();
-		expect(okAckSlot.ws).toBeNull();
-		expect(okAckSlot.state).toBeUndefined();
-		expect(badUpdSlot.ws).toBeNull();
-		expect(badUpdSlot.state).toBeUndefined();
-		expect(badAckSlot.ws).toBeNull();
-		expect(badAckSlot.state).toBeUndefined();
+		expect(okUpdSlot).toEqual({ key: 'ok', state: { x: 1, y: 0 }, ws: wsOk, commanded: true });
+		expect(okAckSlot).toEqual({ key: 'ok', ws: wsOk, id: 1, state: { x: 1, y: 0 } });
+		expect(badUpdSlot).toEqual({ key: 'bad', state: { x: 1, y: 0 }, ws: wsBad, commanded: true });
+		expect(badAckSlot).toEqual({ key: 'bad', ws: wsBad, id: 1, state: { x: 1, y: 0 } });
+		for (const key of ['ok', 'bad']) {
+			const rec = a.get(key);
+			expect(rec._update.ws).toBeNull();
+			expect(rec._update.state).toBeUndefined();
+			expect(rec._ack.ws).toBeNull();
+			expect(rec._ack.state).toBeUndefined();
+		}
 
 		// Run subsequent successful drains and verify err.partial is completely untouched.
 		a.remove('bad');
@@ -536,10 +556,10 @@ describe('createSmoothAuthority - drain scratch reuse and safety', () => {
 			['after', '10:1', 10, { who: 'b', tag: 'outer-b' }, 'b']
 		]);
 
-		// Subsequent top-level drain reuses the outer scratch buffers and never mutates innerResult.
+		// A subsequent top-level drain returns a fresh result and never mutates innerResult.
 		authority.enqueue('a', [{ id: 3, cmd: { dx: 100, tag: 'next-a' } }]);
 		const nextResult = authority.drain();
-		expect(nextResult).toBe(outerResult);
+		expect(nextResult).not.toBe(outerResult);
 		expect(nextResult.updates).toEqual([{ key: 'a', state: { x: 151, y: 0 }, ws: wsA, commanded: true }]);
 		expect(innerResult.updates).toEqual([{ key: 'a', state: { x: 51, y: 0 }, ws: wsA, commanded: true }]);
 		expect(innerResult.acks).toEqual([{ key: 'a', ws: wsA, id: 2, state: { x: 51, y: 0 } }]);
@@ -634,13 +654,13 @@ describe('createSmoothAuthority - drain scratch reuse and safety', () => {
 		const tick2 = authority.drain();
 		expect(emptyInner).toEqual({ updates: [], acks: [], events: [], idle: true });
 		expect(emptyInner).not.toBe(tick2);
-		expect(tick2).toBe(tick1);
+		expect(tick2).not.toBe(tick1);
 		expect(tick2.updates).toEqual([{ key: 'b', state: { x: 7, y: 0 }, ws: wsB, commanded: true }]);
 		expect(tick2.acks).toEqual([{ key: 'b', ws: wsB, id: 2, state: { x: 7, y: 0 } }]);
 
 		// After outer drain finishes, authority is empty and draining flag is cleanly reset.
 		const tick3 = authority.drain();
-		expect(tick3).toBe(tick1);
+		expect(tick3).not.toBe(tick1);
 		expect(tick3).toEqual({ updates: [], acks: [], events: [], idle: true });
 	});
 
@@ -659,7 +679,7 @@ describe('createSmoothAuthority - drain scratch reuse and safety', () => {
 		a.ensure('b', wsB, { x: 0, y: 0 });
 		a.ensure('c', wsC, { x: 0, y: 0 });
 
-		// Warm up once to obtain the reusable scratch result and array identities.
+		// Warm up once; the result it returns must survive the failing drain untouched.
 		const warm = a.drain();
 
 		// Entity 'a' commits (populating scratchUpdates[0], scratchAcks[0], scratchEvents[0]
@@ -691,9 +711,7 @@ describe('createSmoothAuthority - drain scratch reuse and safety', () => {
 		expect(recA._update.state).toBeUndefined();
 		expect(recA._ack.ws).toBeNull();
 		expect(recA._ack.state).toBeUndefined();
-		expect(warm.updates).toEqual([]);
-		expect(warm.acks).toEqual([]);
-		expect(warm.events).toEqual([]);
+		expect(warm).toEqual({ updates: [], acks: [], events: [], idle: true });
 
 		// Restore 'b' and verify subsequent drains succeed cleanly with no leaked events
 		// from eventSink and with scratch reuse active (draining reset to false).
@@ -705,13 +723,13 @@ describe('createSmoothAuthority - drain scratch reuse and safety', () => {
 		});
 		a.enqueue('c', [{ id: 1, cmd: { dx: 11, tag: 'c-clean' } }]);
 		const after1 = a.drain();
-		expect(after1).toBe(warm);
+		expect(after1).not.toBe(warm);
 		expect(after1.updates).toEqual([{ key: 'c', state: { x: 11, y: 0 }, ws: wsC, commanded: true }]);
 		expect(after1.acks).toEqual([{ key: 'c', ws: wsC, id: 1, state: { x: 11, y: 0 } }]);
 		expect(after1.events.map(e => [e.type, e.data, e.ws === wsC])).toEqual([['evt', 'c-clean', true]]);
 
 		const after2 = a.drain();
-		expect(after2).toBe(warm);
+		expect(after2).not.toBe(after1);
 		expect(after2).toEqual({ updates: [], acks: [], events: [], idle: true });
 	});
 });

@@ -299,16 +299,16 @@ export function createSmoothAuthority(options) {
 		e._ack.ws = null;
 	}
 
-	// Reusable tick output containers. Non-reentrant `drain()` calls overwrite
-	// slots by index and truncate once at the end so steady-state ticks never
-	// allocate result arrays or shrink V8's backing store to EmptyFixedArray.
+	// Reusable tick work arrays. Non-reentrant `drain()` calls overwrite slots by
+	// index and truncate once at the end so steady-state ticks never shrink V8's
+	// backing store to EmptyFixedArray; the result handed to the caller is
+	// always a fresh copy.
 	/** @type {Array<{ key: string, state: any, ws: any, commanded: boolean }>} */
 	const scratchUpdates = [];
 	/** @type {Array<{ key: string, ws: any, id: number, state: any }>} */
 	const scratchAcks = [];
 	/** @type {Array<{ type: string, key: string, data: any, id: number, opts: any, ws: any, commanded: boolean }>} */
 	const scratchEvents = [];
-	const scratchResult = { updates: scratchUpdates, acks: scratchAcks, events: scratchEvents, idle: true };
 	let draining = false;
 
 	/**
@@ -423,13 +423,19 @@ export function createSmoothAuthority(options) {
 		 * Queue commands for the next tick. Unknown keys are ignored (the
 		 * sync request creates the entity before its first command). Returns
 		 * true when anything was queued - the caller's cue to arm its tick.
+		 * A command whose id is not above the binding's last accepted id is
+		 * dropped; a rebind of the key to another socket resets that counter.
+		 * When `ws` is given, the commands are refused unless that socket owns
+		 * the entity, so a client cannot drive another client's entity.
 		 * @param {string} key
 		 * @param {Array<{ id: number, cmd: any }>} commands
+		 * @param {any} [ws]
 		 * @returns {boolean}
 		 */
-		enqueue(key, commands) {
+		enqueue(key, commands, ws) {
 			const e = entities.get(key);
 			if (e === undefined || !Array.isArray(commands)) return false;
+			if (ws !== undefined && e.ws !== ws) return false;
 			const len = commands.length;
 			if (len === 0) return false;
 			// Only the newest `queueCap` entries of an oversized batch can
@@ -595,8 +601,7 @@ export function createSmoothAuthority(options) {
 				if (scratchUpdates.length !== 0) scratchUpdates.length = 0;
 				if (scratchAcks.length !== 0) scratchAcks.length = 0;
 				if (scratchEvents.length !== 0) scratchEvents.length = 0;
-				scratchResult.idle = true;
-				return scratchResult;
+				return { updates: [], acks: [], events: [], idle: true };
 			}
 
 			let prevEventSink;
@@ -858,14 +863,32 @@ export function createSmoothAuthority(options) {
 					);
 				}
 				if (reentrant) return { updates, acks, events, idle };
+				// Hand out fresh objects: a caller may keep what drain() returned
+				// across ticks, so nothing returned may alias the scratch arrays or
+				// the per-entity slots the next drain overwrites.
+				const outUpdates = new Array(updateCount);
+				for (let i = 0; i < updateCount; i++) {
+					const u = updates[i];
+					outUpdates[i] = { key: u.key, state: u.state, ws: u.ws, commanded: u.commanded };
+					u.state = undefined;
+					u.ws = null;
+				}
+				const outAcks = new Array(ackCount);
+				for (let i = 0; i < ackCount; i++) {
+					const a = acks[i];
+					outAcks[i] = { key: a.key, ws: a.ws, id: a.id, state: a.state };
+					a.state = undefined;
+					a.ws = null;
+				}
+				const outEvents = new Array(eventCount);
+				for (let i = 0; i < eventCount; i++) outEvents[i] = events[i];
 				// Truncate once at the end rather than setting `.length = 0` at the
 				// top of `drain()`, so steady-state ticks keep V8's backing store.
 				if (updates.length !== updateCount) updates.length = updateCount;
 				if (acks.length !== ackCount) acks.length = ackCount;
 				if (events.length !== eventCount) events.length = eventCount;
-				scratchResult.idle = idle;
 				completed = true;
-				return scratchResult;
+				return { updates: outUpdates, acks: outAcks, events: outEvents, idle };
 			} finally {
 				if (reentrant) {
 					eventSink = /** @type {any[]} */ (prevEventSink);
@@ -1067,7 +1090,7 @@ export function createSmoothWireCodec(options = {}) {
  *   onCenter?: (ws: any, target: any, msg: { op: 'center', x: number, y: number }, platform: any, seq: number, sendControl: (ws: any, payload: string) => unknown) => unknown,
  *   onCenterClear?: (ws: any, target: any, msg: { op: 'center-clear' }, platform: any, seq: number, sendControl: (ws: any, payload: string) => unknown) => unknown,
  *   onShoot?: (ws: any, target: any, msg: { op: 'shoot', id?: number, x?: number, y?: number, angle?: number, data?: any }, platform: any, seq: number, sendControl: (ws: any, payload: string) => unknown) => unknown,
- *   authority?: { enqueue: (key: string, commands: Array<{ id: number, cmd: any }>) => boolean },
+ *   authority?: { enqueue: (key: string, commands: Array<{ id: number, cmd: any }>, ws?: any) => boolean },
  *   resolveKey?: (ws: any, target: any, platform: any) => string | null | undefined,
  *   unpackCommand?: (input: any) => any
  * }} [options]
@@ -1124,7 +1147,9 @@ export function smoothCommandV2IngressCodec(options = {}) {
 								cmd: unpackCommand !== undefined ? unpackCommand(entry.input) : entry.input
 							};
 						}
-						return authority.enqueue(key, batch);
+						// The key comes from the client's bind target, so pass the sending
+						// socket and let the authority refuse an entity it does not own.
+						return authority.enqueue(key, batch, ws);
 					}
 					return;
 				case 'center':
