@@ -623,8 +623,11 @@ const stateUrl = pathToFileURL(path.join(fileURLToPath(new URL('./fixture', impo
 	});
 
 	it('applies method selection and both reserved HTTP lanes', async () => {
+		// The auth lane checks a present Origin against the variant's allowlist
+		// before its body budget, and Sec-Fetch-Site does not stand in for it, so
+		// these uploads carry the one origin the list admits.
 		for (const path of ['/body-budget/method', '/__ws/auth', '/__realtime/body']) {
-			const { request, response } = upload(path, { 'transfer-encoding': 'chunked', 'sec-fetch-site': 'same-origin' });
+			const { request, response } = upload(path, { origin: 'http://allowed.test', 'transfer-encoding': 'chunked' });
 			try { request.end(Buffer.alloc(2048)); expect((await response).status).toBe(413); }
 			finally { request.destroy(); }
 		}
