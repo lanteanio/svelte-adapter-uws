@@ -3644,7 +3644,7 @@ export interface Platform {
 	 * Publish multiple messages, returning per-message delivery results.
 	 *
 	 * **NOT wire-level batching.** Under the hood this is a `for` loop
-	 * calling `publish()` once per message, so N submitted messages still
+	 * calling the built-in `publish()` once per message, so N submitted messages still
 	 * produce N WebSocket frames per subscribed connection. For
 	 * one-frame-per-subscriber wire batching, use `publishBatched()`.
 	 *
