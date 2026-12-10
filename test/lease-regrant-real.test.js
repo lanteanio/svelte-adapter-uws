@@ -111,7 +111,9 @@ describeUWS.each([
 		const client = await import('../src/client.js?lease-regrant-' + Date.now());
 		const conn = client.connect({ path: parsed.pathname, reconnectInterval: 60000 });
 		teardown.push(() => conn.close?.());
-		const window = () => raw.filter((f) => f.includes('"type":"lease"')).length;
+		// The bundled client advertises hello.ok:1, so its first window rides
+		// in hello-ok; later windows are standalone lease frames.
+		const window = () => raw.filter((f) => f.includes('"type":"lease"') || (f.includes('"type":"hello-ok"') && f.includes('"lease":{'))).length;
 		expect(await until(() => window() >= 1 && socket !== null), 'the hello window arrives').toBe(true);
 		// Stop reading and push the server past maxBackpressure, then spend the
 		// window one flow-controlled send at a time: the low-water replenish is
