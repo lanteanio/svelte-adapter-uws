@@ -465,7 +465,7 @@ describe('trimmed bundles run', () => {
 		return { report: JSON.parse(out.trim().split('\n').pop()), text: readFileSync(file, 'utf8') };
 	}
 
-	const CAPS = ['batch', 'lease', 'wire.ingress:1', 'game.fanout:1', 'relay.resync:1', 'liveness:1', 'seq.epoch:1'];
+	const CAPS = ['batch', 'batch.hoist:1', 'lease', 'wire.ingress:1', 'game.fanout:1', 'relay.resync:1', 'liveness:1', 'seq.epoch:1', 'hello.ok:1', 'wire.id.batch:1'];
 
 	it('reports status from a bundle that imports only status, with the full hello', async () => {
 		const { report, text } = await run('status', `
