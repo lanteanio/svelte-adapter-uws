@@ -216,6 +216,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm ci --prefix heads/svelte-adapter-uws/test/fixture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # The adapter suite drives the Kit 3 and Svelte 4 fixtures too; they
+          # install the packed adapter, as in the suite job of test.yml.
+          npm ci --prefix heads/svelte-adapter-uws/test/fixtures/kit3 --install-links
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm ci --prefix heads/svelte-adapter-uws/test/fixtures/svelte4 --install-links
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm ci --prefix heads/svelte-adapter-uws-extensions
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm ci --prefix heads/svelte-realtime
