@@ -557,6 +557,18 @@ describe('cross-repo heads workflow', () => {
 		});
 	});
 
+	it('checks out realtime with its full history for its unit suite', () => {
+		const start = workflow.indexOf('\n  own-tree-check-unit:\n');
+		expect(start).toBeGreaterThan(-1);
+		const rest = workflow.slice(start + 1);
+		const next = rest.search(/\n  [a-z0-9-]+:\n/);
+		const job = next === -1 ? rest : rest.slice(0, next);
+		const step = job.slice(job.indexOf('- name: Check out realtime revision'));
+		const checkout = step.slice(0, step.indexOf('\n      - ', 1));
+		expect(checkout).toContain('repository: lanteanio/svelte-realtime');
+		expect(checkout).toMatch(/^ {10}fetch-depth: 0$/m);
+	});
+
 	it('is read-only, cancellable, bounded, and preserves evidence', () => {
 		expect(workflow).toMatch(/permissions:\s+contents: read/);
 		expect(workflow).toContain('cancel-in-progress: true');

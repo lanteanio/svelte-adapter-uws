@@ -194,7 +194,10 @@ jobs:
           persist-credentials: false
       - name: Check out realtime revision
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        # The realtime unit suite repacks released commits from main and checks
+        # the dev lineage, so it needs every branch, as in its own CI.
         with:
+          fetch-depth: 0
           repository: lanteanio/svelte-realtime
           path: heads/svelte-realtime
           ref: ${{ env.REALTIME_REF }}
