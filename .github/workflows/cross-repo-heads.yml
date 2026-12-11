@@ -89,6 +89,11 @@ jobs:
             refs = $refs
           } | ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8NoBOM "provenance/$($env:RUNNER_OS).json"
 
+      # npm pack runs the adapter prepack, which verifies the bundled
+      # uWebSockets.js binaries, so the adapter head needs its dependencies.
+      - name: Install adapter head dependencies
+        run: npm ci --prefix heads/svelte-adapter-uws
+
       # This blocking rung proves that all three publish-shaped tarballs install
       # into an empty consumer and resolve one coherent peer graph.
       - name: Pack and install heads; verify peers
@@ -294,11 +299,14 @@ jobs:
           node-version-file: 'heads/svelte-adapter-uws/.nvmrc'
           cache: 'npm'
           cache-dependency-path: |
+            heads/svelte-adapter-uws/package-lock.json
             heads/svelte-realtime/package-lock.json
             heads/svelte-realtime/test/fixture/package-lock.json
-      - name: Install realtime and fixture dependencies
+      - name: Install adapter, realtime and fixture dependencies
         shell: pwsh
         run: |
+          npm ci --prefix heads/svelte-adapter-uws
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm ci --prefix heads/svelte-realtime
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm ci --prefix heads/svelte-realtime/test/fixture
@@ -382,9 +390,13 @@ jobs:
         with:
           node-version-file: 'heads/svelte-adapter-uws/.nvmrc'
           cache: 'npm'
-          cache-dependency-path: heads/svelte-adapter-uws-extensions/package-lock.json
-      - name: Install extensions dependencies
-        run: npm ci --prefix heads/svelte-adapter-uws-extensions
+          cache-dependency-path: |
+            heads/svelte-adapter-uws/package-lock.json
+            heads/svelte-adapter-uws-extensions/package-lock.json
+      - name: Install adapter and extensions dependencies
+        run: |
+          npm ci --prefix heads/svelte-adapter-uws
+          npm ci --prefix heads/svelte-adapter-uws-extensions
       - name: Pack heads for extensions integration overlay
         shell: pwsh
         run: |
